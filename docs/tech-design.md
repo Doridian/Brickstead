@@ -41,6 +41,8 @@ Brick shapes are data files, not code. Each shape defines:
 
 Shapes are capped at 320 units in their largest dimension (32 studs), so a brick reaches at most one section past its origin's section.
 
+**Special pieces** (`pieces.rs`) are built in code from rings of points lofted into faces: round bricks and plates, cones, domes, a dish, flat tiles, a flower, a palm leaf, a plant, seaweed, a coral fan, crystals, a coin, a gold bar, a fence and a lamp post. Each keeps a box-shaped `solid` core that carries its studs and hides neighbours, and a bounding `boxes` for occupancy; the rest is free faces. Worldgen places them, and they're picked up with the middle button.
+
 ### 3.2 Instances
 
 Each section stores its bricks as a struct-of-arrays:
@@ -226,8 +228,10 @@ The interest volume per player is an ellipsoid. Most of it is air (never stored)
 
   The top of every column ends exactly at the plate-rounded surface (tested).
 - **Depth.** A second grid of 4×8 slots is used wherever the whole big slot is at least 8 courses below the surface. Every 2×4 slot lies inside exactly one 4×8 slot, so the tiers never overlap. This cuts buried brick counts about 4×. Breaking them yields big bricks, which is where "turn bricks into other bricks" comes in.
-- **Materials (v0):** green within one brick of the surface, brown down to 8 courses, dark grey below.
-- **(next)** Slopes at the surface, 3D density (caves, overhangs), biomes.
+- **Materials:** the biome's top (green, snow, sand, pale magic moss; tan on beaches, sand green on deep sea floors) within one brick of the surface, then brown (sand then sandstone in deserts) down to 8 courses, dark grey below.
+- **Biomes and oceans** (`biome.rs`). Two smooth noises over about 8 km, temperature and moisture, pick a biome per stud column: snowy where cold; desert (dry) or tropical (wet) where hot; temperate between, with patches of magical woods where it's wet. A third, slower "continent" noise sinks the land: where it dips, the height eases from the land's own down to a rolling sea floor about 9.4 m below sea level, so coasts shelve off into deep oceans. The 6 km around the origin are always land. Under the sea, a whole 4×8 slot of open water is laid as one big brick, which keeps oceans cheap. In the snow the top plate of the water is ice, a see-through solid (drawn like glass), so you can walk on frozen lakes and see what's under them.
+- **Features** (`features.rs`): one per 32-stud structure cell at most, picked by the cell's hash and the biome at its middle: pines with snowy layers, snowmen, igloos and ice spikes in the snow; cacti, dry plants, sandstone rocks and stepped pyramids with gold tips in the desert; palms and flowerbeds in the tropics; giant mushrooms, crystal spikes and fairy rings in magical woods; bushes in temperate woods (which keep their trees, rocks and flowers). On the sea floor: coral reefs (fans, domes, pillars and seaweed in bright colours) in warm water, seaweed beds, treasure chests and shipwrecks. A feature is kept only if none of its pieces dips into the terrain; underwater ones must also stay a plate under the surface. Water flows around what stands in it: the plate cells structures fill are skipped when water is laid. They use the special pieces of §3.1, which are only found this way (and picked up with the middle button).
+- **(next)** Slopes at the surface, 3D density (caves, mines, crystal caves), settlements (cities with bank vaults, magical towns, science stations, resorts).
 - **Structures** (trees, cities) are planned on a coarse grid, so any section can ask "which structures overlap me?" without generating its neighbours. Their bricks are not `natural`; trees and buildings are held up through their connections.
 
 ### 10.3 Coarse generation for LOD

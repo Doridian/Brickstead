@@ -21,7 +21,29 @@ pub const LIGHT_GREY: Colour = Colour(9);
 pub const DARK_GREY: Colour = Colour(10);
 pub const WATER: Colour = Colour(11);
 pub const LAMP: Colour = Colour(12);
+pub const ORANGE: Colour = Colour(13);
+pub const LIME: Colour = Colour(14);
+pub const MEDIUM_BLUE: Colour = Colour(15);
+pub const DARK_BLUE: Colour = Colour(16);
+pub const DARK_RED: Colour = Colour(17);
+pub const PURPLE: Colour = Colour(18);
+pub const PINK: Colour = Colour(19);
+pub const SAND_GREEN: Colour = Colour(20);
+pub const DARK_TAN: Colour = Colour(21);
+pub const REDDISH_BROWN: Colour = Colour(22);
 pub const GLASS: Colour = Colour(23);
+pub const ICE: Colour = Colour(24);
+pub const SNOW: Colour = Colour(25);
+pub const SANDSTONE: Colour = Colour(26);
+pub const GOLD: Colour = Colour(27);
+pub const TEAL: Colour = Colour(28);
+pub const LAVENDER: Colour = Colour(29);
+pub const MAGENTA: Colour = Colour(30);
+pub const CORAL: Colour = Colour(31);
+pub const CREAM: Colour = Colour(32);
+pub const ASPHALT: Colour = Colour(33);
+pub const CRYSTAL_PINK: Colour = Colour(34);
+pub const CRYSTAL_BLUE: Colour = Colour(35);
 
 pub const COLOURS: &[ColourDef] = &[
     ColourDef {
@@ -122,6 +144,55 @@ pub const COLOURS: &[ColourDef] = &[
         name: "glass",
         rgb: [226, 240, 244],
     },
+    // For the biomes and places worldgen makes.
+    ColourDef {
+        name: "ice",
+        rgb: [176, 218, 236],
+    },
+    ColourDef {
+        name: "snow",
+        rgb: [250, 252, 255],
+    },
+    ColourDef {
+        name: "sandstone",
+        rgb: [214, 170, 110],
+    },
+    ColourDef {
+        name: "gold",
+        rgb: [222, 170, 36],
+    },
+    ColourDef {
+        name: "teal",
+        rgb: [0, 146, 150],
+    },
+    ColourDef {
+        name: "lavender",
+        rgb: [182, 154, 222],
+    },
+    ColourDef {
+        name: "magenta",
+        rgb: [196, 34, 132],
+    },
+    ColourDef {
+        name: "coral",
+        rgb: [255, 112, 88],
+    },
+    ColourDef {
+        name: "cream",
+        rgb: [240, 228, 196],
+    },
+    ColourDef {
+        name: "asphalt",
+        rgb: [62, 64, 68],
+    },
+    ColourDef {
+        name: "crystal_pink",
+        rgb: [255, 128, 224],
+    },
+    ColourDef {
+        name: "crystal_blue",
+        rgb: [112, 224, 255],
+    },
 ];
 
 /// Whether bricks of this colour are water: walked through (swum in),
@@ -131,13 +202,15 @@ pub fn is_water(c: Colour) -> bool {
 }
 
 /// Whether bricks of this colour are glass: solid, but see-through.
+/// Ice is too, so frozen seas still show what's under them.
 pub fn is_glass(c: Colour) -> bool {
-    c == GLASS
+    c == GLASS || c == ICE
 }
 
-/// Whether bricks of this colour glow and light what's around them.
+/// Whether bricks of this colour glow and light what's around them:
+/// lamps, and the crystals that light caves.
 pub fn is_lamp(c: Colour) -> bool {
-    c == LAMP
+    c == LAMP || c == CRYSTAL_PINK || c == CRYSTAL_BLUE
 }
 
 /// Whether bricks of this colour are see-through (drawn blended, and

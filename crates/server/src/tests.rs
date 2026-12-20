@@ -1082,7 +1082,10 @@ fn bricks_dropped_in_water_float() {
         server.tick();
     }
     drain(&a);
-    assert!(server.wg.surface_height(x, z) < SEA_LEVEL - 30, "deep enough");
+    assert!(
+        server.wg.surface_height(x, z) < SEA_LEVEL - 30,
+        "deep enough"
+    );
     let raft = Brick {
         kind: superbrick_common::shape::BrickKind {
             shape: server.reg.by_name("brick_4x4").unwrap(),

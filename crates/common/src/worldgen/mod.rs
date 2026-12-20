@@ -17,9 +17,12 @@
 //! A section generates every slot that overlaps it, and keeps the pieces
 //! whose origin lies inside it. No section depends on its neighbours.
 
+pub mod biome;
+mod features;
 pub mod noise;
 mod structures;
 
+pub use biome::Biome;
 pub use structures::{Rock, Tree, rocks_in, trees_in};
 
 use std::collections::HashMap;
@@ -35,7 +38,7 @@ use crate::section::{BrickFlags, Section, SectionBrick};
 use crate::shape::{BrickKind, Colour, ShapeId, ShapeRegistry};
 
 /// Bump whenever output changes for any input.
-pub const GEN_VERSION: u16 = 7;
+pub const GEN_VERSION: u16 = 8;
 
 /// The water surface, in units. Columns whose terrain ends below it are
 /// filled with water bricks up to here.
@@ -57,8 +60,8 @@ const DIRT_DEPTH: i64 = 8 * COURSE;
 /// Largest slot footprint, in units: the heightmap margin a section needs.
 const MAX_SLOT: i64 = 8 * STUD;
 
-/// Height-field octaves as (wavelength, amplitude), in units.
-const OCTAVES: &[(f64, f64)] = &[
+/// Land height-field octaves as (wavelength, amplitude), in units.
+pub(crate) const OCTAVES: &[(f64, f64)] = &[
     (16000.0, 700.0),
     (4000.0, 500.0),
     (1500.0, 200.0),
@@ -118,6 +121,8 @@ impl Pattern {
         )
     }
 }
+
+type Blocked = std::collections::HashSet<(i64, i64, i64)>;
 
 pub struct WorldGen {
     seed: u64,
@@ -183,7 +188,18 @@ impl WorldGen {
 
     /// Terrain surface height at a point, in units.
     pub fn surface_height(&self, x: i64, z: i64) -> i64 {
-        noise::fbm2(self.seed, x as f64, z as f64, OCTAVES).floor() as i64
+        biome::natural_height(self.seed, x as f64, z as f64).floor() as i64
+    }
+
+    /// The biome at a point.
+    pub fn biome(&self, x: i64, z: i64) -> Biome {
+        biome::biome(self.seed, x as f64, z as f64)
+    }
+
+    /// What the top of the column at (x, z) looks like from far away,
+    /// given its surface height `h`: water (or ice), sand, grass, snow...
+    pub fn surface_colour(&self, x: i64, z: i64, h: i64) -> Colour {
+        biome::top_colour(self.seed, x, z, h)
     }
 
     /// Section y range `(lo, hi)` of column (x, z), in sections, that
@@ -229,12 +245,32 @@ impl WorldGen {
                     );
                 }
             };
+        // Plate cells structures fill, (x / STUD, y / PLATE, z / STUD),
+        // which water flows around. Water bricks can reach past the
+        // section's sides, so look a little beyond them.
+        let mut blocked = Blocked::default();
+        const REACH: i64 = 16 * STUD;
         structures::for_each(
             self,
-            (origin.x, origin.x + SIZE),
+            (origin.x - REACH, origin.x + SIZE + REACH),
             (origin.y, origin.y + SIZE),
-            (origin.z, origin.z + SIZE),
-            |p, shape, orient, colour| insert(p, shape, orient, colour, BrickFlags::default()),
+            (origin.z - REACH, origin.z + SIZE + REACH),
+            |p, shape, orient, colour| {
+                if p.y < SEA_LEVEL {
+                    let s = reg.get(shape).expect("built-in shape");
+                    for b in s.placed_boxes(orient) {
+                        let (lo, hi) = (p + b.min.as_i64vec3(), p + b.max.as_i64vec3());
+                        for y in lo.y.div_euclid(PLATE)..(hi.y + PLATE - 1).div_euclid(PLATE) {
+                            for z in lo.z.div_euclid(STUD)..(hi.z + STUD - 1).div_euclid(STUD) {
+                                for x in lo.x.div_euclid(STUD)..(hi.x + STUD - 1).div_euclid(STUD) {
+                                    blocked.insert((x, y, z));
+                                }
+                            }
+                        }
+                    }
+                }
+                insert(p, shape, orient, colour, BrickFlags::default())
+            },
         );
         let mut emit = |p: I64Vec3, shape: ShapeId, orient: Orientation, colour: Colour| {
             insert(p, shape, orient, colour, BrickFlags::NATURAL)
@@ -270,7 +306,8 @@ impl WorldGen {
         }
 
         // Water: from each column's terrain top up to the sea, laid in the
-        // same slots and courses as terrain.
+        // same slots and courses as terrain; big bricks where a whole big
+        // slot is open sea, top to bottom of the course.
         let lowest = heights.min - PLATE;
         let (first, last) = (
             origin.y.max(lowest).div_euclid(COURSE),
@@ -278,9 +315,30 @@ impl WorldGen {
         );
         for course in first..=last {
             let y0 = course * COURSE;
-            let slot = self.small[course.rem_euclid(2) as usize];
+            let parity = course.rem_euclid(2) as usize;
+            let (big, slot) = (self.big[parity], self.small[parity]);
+            let open = |x: i64, z: i64| {
+                let floor = heights.max_over(x, z, big.size);
+                (floor + PLATE / 2).div_euclid(PLATE) * PLATE <= y0
+                    && y0 + COURSE <= SEA_LEVEL - COURSE
+                    && !(0..big.size.1 / STUD).any(|j| {
+                        (0..big.size.0 / STUD).any(|i| {
+                            (0..3).any(|k| {
+                                blocked.contains(&(x / STUD + i, y0 / PLATE + k, z / STUD + j))
+                            })
+                        })
+                    })
+            };
+            big.for_each_slot(origin, |x, z| {
+                if open(x, z) {
+                    emit(I64Vec3::new(x, y0, z), big.shape, big.orient, colour::WATER);
+                }
+            });
             slot.for_each_slot(origin, |x, z| {
-                self.flood_slot(&heights, x, y0, z, slot, &mut emit)
+                let (bx, bz) = big.containing(x, z);
+                if !open(bx, bz) {
+                    self.flood_slot(&heights, &blocked, x, y0, z, slot, &mut emit)
+                }
             });
         }
         out
@@ -288,9 +346,11 @@ impl WorldGen {
 
     /// Fill the water in one small slot of the course at `y0`: per stud
     /// column, the plates between its terrain top and the sea.
+    #[allow(clippy::too_many_arguments)]
     fn flood_slot(
         &self,
         heights: &Heights,
+        blocked: &Blocked,
         x: i64,
         y0: i64,
         z: i64,
@@ -298,18 +358,21 @@ impl WorldGen {
         emit: &mut impl FnMut(I64Vec3, ShapeId, Orientation, Colour),
     ) {
         let (wx, wz) = (slot.size.0 / STUD, slot.size.1 / STUD);
-        // Plate layers of this course under water, per column, as a range.
-        let layers: Vec<(i64, i64)> = (0..wz)
+        // Plate layers of this course under water, per column, as bits.
+        let layers: Vec<u8> = (0..wz)
             .flat_map(|cz| (0..wx).map(move |cx| (cx, cz)))
             .map(|(cx, cz)| {
-                let h = heights.at(x + cx * STUD, z + cz * STUD);
+                let (px, pz) = (x + cx * STUD, z + cz * STUD);
+                let h = heights.at(px, pz);
                 let top = (h + PLATE / 2).div_euclid(PLATE) * PLATE;
                 let lo = ((top.max(y0) - y0) / PLATE).min(3);
                 let hi = ((SEA_LEVEL.min(y0 + COURSE) - y0) / PLATE).max(0);
-                (lo, hi.max(lo))
+                (lo..hi)
+                    .filter(|k| !blocked.contains(&(px / STUD, y0 / PLATE + k, pz / STUD)))
+                    .fold(0, |bits, k| bits | 1 << k)
             })
             .collect();
-        if layers.iter().all(|&(lo, hi)| lo == hi) {
+        if layers.iter().all(|&bits| bits == 0) {
             return;
         }
         let mut piece = |cx: i64, cz: i64, sx: i64, sz: i64, y: i64, brick: bool| {
@@ -318,21 +381,24 @@ impl WorldGen {
             } else {
                 (self.pieces[&(sz, sx, brick)], Orientation::yaw(1))
             };
-            emit(
-                I64Vec3::new(x + cx * STUD, y, z + cz * STUD),
-                shape,
-                orient,
-                colour::WATER,
-            );
+            // Frozen over where it's cold: the top of the water is ice.
+            let top = y + if brick { COURSE } else { PLATE };
+            let (px, pz) = (x + cx * STUD, z + cz * STUD);
+            let colour = if top == SEA_LEVEL && heights.biome_at(px, pz) == Biome::Snowy {
+                colour::ICE
+            } else {
+                colour::WATER
+            };
+            emit(I64Vec3::new(px, y, pz), shape, orient, colour);
         };
-        let mut mask: Vec<bool> = layers.iter().map(|&r| r == (0, 3)).collect();
+        let mut mask: Vec<bool> = layers.iter().map(|&bits| bits == 0b111).collect();
         cover(&mut mask, wx, wz, |cx, cz, sx, sz| {
             piece(cx, cz, sx, sz, y0, true)
         });
         for layer in 0..3 {
             let mut mask: Vec<bool> = layers
                 .iter()
-                .map(|&(lo, hi)| (lo, hi) != (0, 3) && lo <= layer && layer < hi)
+                .map(|&bits| bits != 0b111 && bits & 1 << layer != 0)
                 .collect();
             cover(&mut mask, wx, wz, |cx, cz, sx, sz| {
                 piece(cx, cz, sx, sz, y0 + layer * PLATE, false)
@@ -370,17 +436,11 @@ impl WorldGen {
                 .min()
                 .expect("pieces are not empty");
             let depth = surface - top;
-            let colour = if depth < GRASS_DEPTH {
-                if surface < SEA_LEVEL + BEACH_HEIGHT {
-                    colour::TAN
-                } else {
-                    colour::GREEN
-                }
-            } else if depth < DIRT_DEPTH {
-                colour::BROWN
-            } else {
-                colour::DARK_GREY
-            };
+            let colour = biome::ground(
+                heights.biome_at(x + cx * STUD, z + cz * STUD),
+                surface,
+                depth,
+            );
             let (shape, orient) = if sx <= sz {
                 (self.pieces[&(sx, sz, brick)], Orientation::yaw(0))
             } else {
@@ -435,6 +495,8 @@ struct Heights {
     z0: i64,
     width: i64,
     data: Vec<i64>,
+    /// The biome of each stud column.
+    biomes: Vec<Biome>,
     min: i64,
     max: i64,
 }
@@ -444,9 +506,12 @@ impl Heights {
         let (x0, z0) = (origin.x - MAX_SLOT, origin.z - MAX_SLOT);
         let width = (SIZE + 2 * MAX_SLOT) / STUD;
         let mut data = Vec::with_capacity((width * width) as usize);
+        let mut biomes = Vec::with_capacity((width * width) as usize);
         for j in 0..width {
             for i in 0..width {
-                data.push(wg.surface_height(x0 + i * STUD + STUD / 2, z0 + j * STUD + STUD / 2));
+                let (x, z) = (x0 + i * STUD + STUD / 2, z0 + j * STUD + STUD / 2);
+                data.push(wg.surface_height(x, z));
+                biomes.push(wg.biome(x, z));
             }
         }
         let max = data.iter().copied().max().expect("heightmap is not empty");
@@ -456,6 +521,7 @@ impl Heights {
             z0,
             width,
             data,
+            biomes,
             min,
             max,
         }
@@ -466,6 +532,21 @@ impl Heights {
         let (i, j) = ((x - self.x0) / STUD, (z - self.z0) / STUD);
         debug_assert!((0..self.width).contains(&i) && (0..self.width).contains(&j));
         self.data[(j * self.width + i) as usize]
+    }
+
+    /// Biome of the stud column starting at world (x, z).
+    fn biome_at(&self, x: i64, z: i64) -> Biome {
+        let (i, j) = ((x - self.x0) / STUD, (z - self.z0) / STUD);
+        self.biomes[(j * self.width + i) as usize]
+    }
+
+    /// Highest stud column in a footprint starting at (x, z).
+    fn max_over(&self, x: i64, z: i64, size: (i64, i64)) -> i64 {
+        (0..size.1 / STUD)
+            .flat_map(|j| (0..size.0 / STUD).map(move |i| (i, j)))
+            .map(|(i, j)| self.at(x + i * STUD, z + j * STUD))
+            .max()
+            .expect("footprints are not empty")
     }
 
     /// Lowest stud column in a footprint starting at (x, z).

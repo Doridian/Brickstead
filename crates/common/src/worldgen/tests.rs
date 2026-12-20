@@ -46,9 +46,9 @@ fn golden() {
         let pos = surface_section_at(&wg, pos);
         hash ^= fnv1a(&blob(&reg, &wg, pos)).rotate_left(offset.x as u32);
     }
-    assert_eq!(GEN_VERSION, 7);
+    assert_eq!(GEN_VERSION, 8);
     assert_eq!(
-        hash, 0x6fb2_b84d_377a_c991,
+        hash, 0x18e9_e6ea_8476_6344,
         "worldgen output changed: {hash:#x}"
     );
 }
@@ -213,7 +213,7 @@ fn structures_stand_on_the_terrain() {
         .filter(|b| b.kind.colour == crate::colour::LIGHT_GREY)
         .count();
     assert!(grey > 0, "no rocks");
-    let flower = reg.by_name("plate_1x1").unwrap();
+    let flower = reg.by_name("flower").unwrap();
     let flowers = tree_bricks_all
         .iter()
         .filter(|b| b.kind.shape == flower)
@@ -275,4 +275,134 @@ fn seas_fill_low_ground() {
     });
     assert_eq!(bed + water, SEA_LEVEL, "bed {bed}, water {water}");
     assert!(water > PLATE);
+}
+
+/// Generate the sections around world point (x, z) from the sea floor up
+/// to past the structures, place them all (failing on any overlap) and
+/// return the world.
+fn build_around(reg: &ShapeRegistry, wg: &WorldGen, x: i64, z: i64) -> World {
+    let mut world = World::new();
+    let centre = SectionPos::containing(I64Vec3::new(x, 0, z));
+    for dz in -1..=1 {
+        for dx in -1..=1 {
+            let col = centre.0 + IVec3::new(dx, 0, dz);
+            let (lo, hi) = wg.column_bounds(col.x, col.z);
+            let hi = hi.max(SectionPos::containing(I64Vec3::new(0, SEA_LEVEL, 0)).0.y);
+            for y in lo - 1..=hi + 1 {
+                let pos = SectionPos(IVec3::new(col.x, y, col.z));
+                for (_, b) in wg.generate(reg, pos).iter() {
+                    let brick = crate::world::Brick {
+                        kind: b.kind,
+                        pos: pos.origin() + b.pos.get().as_i64vec3(),
+                        orient: b.orient,
+                        flags: b.flags,
+                    };
+                    if let Err(e) = world.place(reg, brick) {
+                        let name = &reg.get(brick.kind.shape).unwrap().name;
+                        let other = match e {
+                            crate::world::PlaceError::Overlap(r) => world.get(r).map(|o| {
+                                (
+                                    reg.get(o.kind.shape).unwrap().name.clone(),
+                                    o.pos,
+                                    o.kind.colour,
+                                )
+                            }),
+                            _ => None,
+                        };
+                        panic!("{name} {brick:?} overlaps {other:?}");
+                    }
+                }
+            }
+        }
+    }
+    world
+}
+
+/// Each biome's features turn up somewhere, fit the terrain and the
+/// water without overlapping, and hang together on natural ground.
+#[test]
+fn every_biome_has_its_features() {
+    let reg = ShapeRegistry::builtin();
+    let wg = WorldGen::new(SEED, &reg);
+    let wanted = [
+        ("cone_2x2", crate::colour::SNOW, "a pine"),
+        ("round_brick_2x2", crate::colour::SNOW, "a snowman"),
+        ("round_brick_2x2", crate::colour::GREEN, "a cactus"),
+        ("palm_leaf", crate::colour::GREEN, "a palm"),
+        ("dome_4x4", crate::colour::RED, "a mushroom"),
+        ("coral_fan", crate::colour::CORAL, "a reef"),
+        ("seaweed", crate::colour::GREEN, "seaweed"),
+    ];
+    let mut found = vec![None; wanted.len()];
+    let mut biomes = std::collections::HashSet::new();
+    'search: for r in 0..400i64 {
+        for k in 0..(8 * r).max(1) {
+            // Walk rings of cells outwards from the origin.
+            let side = 2 * r;
+            let (cx, cz) = match (k / side.max(1), k % side.max(1)) {
+                _ if r == 0 => (0, 0),
+                (0, t) => (-r + t, -r),
+                (1, t) => (r, -r + t),
+                (2, t) => (r - t, r),
+                (_, t) => (-r, r - t),
+            };
+            let (x, z) = (cx * structures::CELL, cz * structures::CELL);
+            biomes.insert(wg.biome(x, z));
+            let Some(pieces) = features::feature(&wg, cx, cz) else {
+                continue;
+            };
+            for (i, (name, colour, _)) in wanted.iter().enumerate() {
+                let shape = reg.by_name(name).unwrap();
+                if found[i].is_none() && pieces.iter().any(|p| p.1 == shape && p.3 == *colour) {
+                    found[i] = Some((x + structures::CELL / 2, z + structures::CELL / 2));
+                }
+            }
+            if found.iter().all(Option::is_some) && biomes.len() == 5 {
+                break 'search;
+            }
+        }
+    }
+    assert_eq!(biomes.len(), 5, "only these biomes: {biomes:?}");
+    for (i, at) in found.iter().enumerate() {
+        let (x, z) = at.unwrap_or_else(|| panic!("no {}", wanted[i].2));
+        let world = build_around(&reg, &wg, x, z);
+        let mut built = Vec::new();
+        for (pos, section) in world.sections() {
+            for (_, b) in section.iter() {
+                let p = pos.origin() + b.pos.get().as_i64vec3();
+                let near = (p.x - x).abs() < 400 && (p.z - z).abs() < 400;
+                if near && !b.flags.contains(BrickFlags::NATURAL) {
+                    built.push(crate::world::Brick {
+                        kind: b.kind,
+                        pos: p,
+                        orient: b.orient,
+                        flags: b.flags,
+                    });
+                }
+            }
+        }
+        assert!(!built.is_empty(), "{} is not there", wanted[i].2);
+        let falling = crate::connect::unsupported(&reg, &world, &built);
+        assert!(
+            falling.is_empty(),
+            "{}: {} loose groups: {:?}",
+            wanted[i].2,
+            falling.len(),
+            falling.first()
+        );
+    }
+}
+
+/// Far from home there are oceans much deeper than the lakes.
+#[test]
+fn oceans_are_deep() {
+    let reg = ShapeRegistry::builtin();
+    let wg = WorldGen::new(SEED, &reg);
+    assert!(wg.surface_height(0, 0) > SEA_LEVEL, "spawn is on land");
+    let deepest = (-60..60)
+        .flat_map(|j| (-60..60).map(move |i| (i * 2000, j * 2000)))
+        .map(|(x, z)| wg.surface_height(x, z))
+        .min()
+        .unwrap();
+    assert!(deepest < SEA_LEVEL - 600, "deepest floor {deepest}");
 }

@@ -1,0 +1,673 @@
+//! Special pieces that aren't boxes: round bricks and cones, domes,
+//! flowers, leaves, crystals, coral, seaweed, coins and bars, tiles and
+//! the like. Most are found out in the world (and picked up with a middle
+//! click) rather than in the hotbar.
+//!
+//! Round shapes are octagons whose corners sit on whole units: a ring is
+//! traced around a centre with its straight sides chamfered.
+
+use glam::IVec3;
+
+use crate::lattice::{UNITS_PER_BRICK, UNITS_PER_PLATE, UNITS_PER_STUD, UnitBox};
+use crate::orientation::Dir;
+use crate::shape::{BrickShape, Connector, ConnectorKind, ShapeFace};
+
+const S: i32 = UNITS_PER_STUD;
+const P: i32 = UNITS_PER_PLATE;
+const B: i32 = UNITS_PER_BRICK;
+
+/// An octagon around (cx, cz) with half-width `r` and corners cut by
+/// `cut` (about 0.3 r looks round), as (x, z) corners counter-clockwise
+/// seen from above. `r` 0 is a point.
+fn octagon(cx: i32, cz: i32, r: i32, cut: i32) -> Vec<(i32, i32)> {
+    if r == 0 {
+        return vec![(cx, cz)];
+    }
+    let (a, b) = (r, r - cut);
+    vec![
+        (cx + b, cz + a),
+        (cx + a, cz + b),
+        (cx + a, cz - b),
+        (cx + b, cz - a),
+        (cx - b, cz - a),
+        (cx - a, cz - b),
+        (cx - a, cz + b),
+        (cx - b, cz + a),
+    ]
+}
+
+/// A round outline of half-width `r` (in units, for a ring around a
+/// centre).
+fn round(cx: i32, cz: i32, r: i32) -> Vec<(i32, i32)> {
+    octagon(cx, cz, r, (r * 3 + 5) / 10)
+}
+
+/// The faces of a solid of revolution: rings (height, outline) from the
+/// bottom up, each outline the same number of corners or a single point,
+/// joined by side faces; capped below and above if the end rings aren't
+/// points. Faces face away from the vertical axis through (cx, cz).
+fn loft(cx: i32, cz: i32, rings: &[(i32, Vec<(i32, i32)>)]) -> Vec<ShapeFace> {
+    let axis = |y: i32| IVec3::new(cx, y, cz);
+    let mut faces = Vec::new();
+    for w in rings.windows(2) {
+        let ((y0, lo), (y1, hi)) = (&w[0], &w[1]);
+        let n = lo.len().max(hi.len());
+        let at = |ring: &[(i32, i32)], y: i32, i: usize| {
+            let (x, z) = ring[i % ring.len()];
+            IVec3::new(x, y, z)
+        };
+        for i in 0..n {
+            let (a, b) = (at(lo, *y0, i), at(lo, *y0, i + 1));
+            let (c, d) = (at(hi, *y1, i + 1), at(hi, *y1, i));
+            let mid = (a + b + c + d) / 4;
+            let out = mid - axis(mid.y);
+            let corners = if a == b {
+                [a, c, d, d]
+            } else if c == d {
+                [a, b, c, c]
+            } else {
+                [a, b, c, d]
+            };
+            faces.push(ShapeFace::facing(corners, 0, out));
+        }
+    }
+    let cap = |faces: &mut Vec<ShapeFace>, y: i32, ring: &[(i32, i32)], out: IVec3| {
+        if ring.len() < 3 {
+            return;
+        }
+        let c = axis(y);
+        for i in 0..ring.len() {
+            let (x0, z0) = ring[i];
+            let (x1, z1) = ring[(i + 1) % ring.len()];
+            let (a, b) = (IVec3::new(x0, y, z0), IVec3::new(x1, y, z1));
+            faces.push(ShapeFace::facing([c, a, b, b], 0, out));
+        }
+    };
+    let (y, ring) = &rings[0];
+    cap(&mut faces, *y, ring, IVec3::NEG_Y);
+    let (y, ring) = &rings[rings.len() - 1];
+    cap(&mut faces, *y, ring, IVec3::Y);
+    faces
+}
+
+/// Studs on top (at height `y`) and anti-studs underneath (at 0) over a
+/// footprint of studs, as chosen.
+fn connectors(sx: i32, sz: i32, top: Option<i32>, bottom: bool) -> Vec<Connector> {
+    let mut out = Vec::new();
+    for x in 0..sx {
+        for z in 0..sz {
+            let (cx, cz) = (x * S + S / 2, z * S + S / 2);
+            if let Some(y) = top {
+                out.push(Connector {
+                    pos: IVec3::new(cx, y, cz),
+                    dir: Dir::PosY,
+                    kind: ConnectorKind::Stud,
+                });
+            }
+            if bottom {
+                out.push(Connector {
+                    pos: IVec3::new(cx, 0, cz),
+                    dir: Dir::NegY,
+                    kind: ConnectorKind::AntiStud,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// A shape drawn as `faces`, occupying `boxes`, with `solid` hiding
+/// neighbours' faces and carrying its studs.
+fn special(
+    name: &str,
+    boxes: Vec<UnitBox>,
+    solid: Vec<UnitBox>,
+    faces: Vec<ShapeFace>,
+    connectors: Vec<Connector>,
+) -> BrickShape {
+    let mut s = BrickShape::new(name, boxes, connectors);
+    s.solid = solid;
+    s.faces = faces;
+    s
+}
+
+fn bx(x0: i32, y0: i32, z0: i32, x1: i32, y1: i32, z1: i32) -> UnitBox {
+    UnitBox::new(IVec3::new(x0, y0, z0), IVec3::new(x1, y1, z1))
+}
+
+/// Both sides of a thin flat piece: the face as given and its back.
+fn both_sides(faces: &mut Vec<ShapeFace>, corners: [IVec3; 4], normal: IVec3) {
+    faces.push(ShapeFace::facing(corners, 0, normal));
+    faces.push(ShapeFace::facing(corners, 0, -normal));
+}
+
+/// A round brick or plate `studs` across (1 or 2), `h` tall, with studs.
+fn round_brick(name: &str, studs: i32, h: i32) -> BrickShape {
+    let w = studs * S;
+    let c = w / 2;
+    let ring = round(c, c, c);
+    // The square inside the round carries the studs and hides neighbours.
+    let inset = (w * 3 + 10) / 20;
+    special(
+        name,
+        vec![bx(0, 0, 0, w, h, w)],
+        vec![bx(inset, 0, inset, w - inset, h, w - inset)],
+        loft(c, c, &[(0, ring.clone()), (h, ring)]),
+        connectors(studs, studs, Some(h), true),
+    )
+}
+
+/// A cone `studs` across (1 or 2), `h` tall, up to a flat top `top_r`
+/// across (half-width), with a stud there for the small one.
+fn cone(name: &str, studs: i32, h: i32, top_r: i32) -> BrickShape {
+    let w = studs * S;
+    let c = w / 2;
+    let top = if studs == 1 { Some(h) } else { None };
+    let inset = c - top_r.max(2);
+    special(
+        name,
+        vec![bx(0, 0, 0, w, h, w)],
+        vec![
+            bx(3, 0, 3, w - 3, P, w - 3),
+            bx(inset, 0, inset, w - inset, h, w - inset),
+        ],
+        loft(c, c, &[(0, round(c, c, c)), (h, round(c, c, top_r))]),
+        {
+            let mut v = connectors(studs, studs, None, true);
+            if let Some(y) = top {
+                v.push(Connector {
+                    pos: IVec3::new(c, y, c),
+                    dir: Dir::PosY,
+                    kind: ConnectorKind::Stud,
+                });
+            }
+            v
+        },
+    )
+}
+
+/// A dome `studs` across, `h` tall: a rounded cap on anti-studs.
+fn dome(name: &str, studs: i32, h: i32) -> BrickShape {
+    let w = studs * S;
+    let c = w / 2;
+    let rings = vec![
+        (0, round(c, c, c)),
+        (h * 2 / 5, round(c, c, c * 9 / 10)),
+        (h * 3 / 4, round(c, c, c * 3 / 5)),
+        (h, round(c, c, c / 4)),
+    ];
+    special(
+        name,
+        vec![bx(0, 0, 0, w, h, w)],
+        vec![
+            bx(3, 0, 3, w - 3, P, w - 3),
+            bx(c / 3, 0, c / 3, w - c / 3, h * 2 / 5, w - c / 3),
+        ],
+        loft(c, c, &rings),
+        connectors(studs, studs, None, true),
+    )
+}
+
+/// A dish `studs` across: a shallow bowl open to the sky, on a stem.
+fn dish(name: &str, studs: i32) -> BrickShape {
+    let w = studs * S;
+    let c = w / 2;
+    let h = B;
+    let stem = round(c, c, S / 2);
+    let mut faces = loft(c, c, &[(0, stem.clone()), (P, stem)]);
+    // The bowl: outside from the stem's top out to the rim, inside back
+    // down to a shallow middle.
+    let outer = [
+        (P, round(c, c, S / 2)),
+        (h * 2 / 3, round(c, c, c * 3 / 4)),
+        (h, round(c, c, c)),
+    ];
+    for w2 in outer.windows(2) {
+        faces.extend(
+            loft(c, c, &[w2[0].clone(), w2[1].clone()])
+                .into_iter()
+                .filter(|f| {
+                    // Sides only: drop the caps the pair would get.
+                    f.corners.iter().map(|v| v.y).min() != f.corners.iter().map(|v| v.y).max()
+                }),
+        );
+    }
+    let inner = [
+        (h, round(c, c, c - 1)),
+        (h * 5 / 6, round(c, c, c / 2)),
+        (h * 2 / 3, round(c, c, 0)),
+    ];
+    for w2 in inner.windows(2) {
+        // Seen from above: facing in towards the axis and up.
+        for f in loft(c, c, &[w2[1].clone(), w2[0].clone()]) {
+            let [a, b, cc, d] = f.corners;
+            let flat =
+                [a, b, cc, d].iter().map(|v| v.y).min() == [a, b, cc, d].iter().map(|v| v.y).max();
+            if !flat {
+                faces.push(ShapeFace::facing(
+                    [a, b, cc, d],
+                    0,
+                    IVec3::new(c, 4 * h, c) - (a + cc) / 2,
+                ));
+            }
+        }
+    }
+    // The rim: a thin ring between outside and inside.
+    let (o, i) = (round(c, c, c), round(c, c, c - 1));
+    for k in 0..o.len() {
+        let n = (k + 1) % o.len();
+        let v = |(x, z): (i32, i32)| IVec3::new(x, h, z);
+        faces.push(ShapeFace::facing(
+            [v(o[k]), v(o[n]), v(i[n]), v(i[k])],
+            0,
+            IVec3::Y,
+        ));
+    }
+    special(
+        name,
+        vec![bx(0, 0, 0, w, h, w)],
+        vec![bx(
+            c - S / 2 + 1,
+            0,
+            c - S / 2 + 1,
+            c + S / 2 - 1,
+            P,
+            c + S / 2 - 1,
+        )],
+        faces,
+        vec![Connector {
+            pos: IVec3::new(c, 0, c),
+            dir: Dir::NegY,
+            kind: ConnectorKind::AntiStud,
+        }],
+    )
+}
+
+/// A flower on a 1×1 plate: four rounded petals round the middle.
+fn flower(name: &str) -> BrickShape {
+    let c = S / 2;
+    // Petals out to the corners' middles, pinched between.
+    let star: Vec<(i32, i32)> = vec![
+        (c, c + 5),
+        (c + 2, c + 2),
+        (c + 5, c),
+        (c + 2, c - 2),
+        (c, c - 5),
+        (c - 2, c - 2),
+        (c - 5, c),
+        (c - 2, c + 2),
+    ];
+    // A little cup: petals splay up from a narrower base.
+    let base: Vec<(i32, i32)> = star
+        .iter()
+        .map(|&(x, z)| (c + (x - c) / 2, c + (z - c) / 2))
+        .collect();
+    let mut faces = loft(c, c, &[(0, base), (P - 1, star.clone())]);
+    // The middle: a little round boss.
+    let mid = round(c, c, 2);
+    faces.extend(loft(c, c, &[(P - 1, mid.clone()), (P, mid)]));
+    special(
+        name,
+        vec![bx(0, 0, 0, S, P, S)],
+        vec![bx(3, 0, 3, 7, P, 7)],
+        faces,
+        connectors(1, 1, None, true),
+    )
+}
+
+/// A palm leaf: a 1×1 base that clips onto a stud, and a long frond
+/// drooping three studs out along +Z.
+fn palm_leaf(name: &str) -> BrickShape {
+    let h = 3 * P;
+    let base = bx(0, h - P, 0, S, h, S);
+    let mut faces = loft(
+        S / 2,
+        S / 2,
+        &[
+            (h - P, round(S / 2, S / 2, S / 2)),
+            (h, round(S / 2, S / 2, S / 2)),
+        ],
+    );
+    // The frond's spine, sampled from the base out to the tip.
+    let spine = [
+        (S, h, 4),
+        (2 * S, h - 2, 5),
+        (3 * S, h - 5, 5),
+        (4 * S - 2, h - 10, 0),
+    ];
+    let p = IVec3::new;
+    let mut left = vec![p(S / 2 - 3, h, S / 2)];
+    let mut right = vec![p(S / 2 + 3, h, S / 2)];
+    for &(z, y, half) in &spine {
+        left.push(p(S / 2 - half, y, z));
+        right.push(p(S / 2 + half, y, z));
+    }
+    for k in 0..left.len() - 1 {
+        let quad = [left[k], right[k], right[k + 1], left[k + 1]];
+        let quad = if quad[2] == quad[3] {
+            [quad[0], quad[1], quad[2], quad[2]]
+        } else {
+            quad
+        };
+        let along = (left[k + 1] + right[k + 1]) - (left[k] + right[k]);
+        let up = along.cross(IVec3::X).abs() * IVec3::new(0, 1, 0);
+        both_sides(&mut faces, quad, up.max(IVec3::Y));
+    }
+    special(
+        name,
+        vec![base, bx(0, 0, S, S, h, 4 * S)],
+        vec![base],
+        faces,
+        vec![Connector {
+            pos: p(S / 2, h - P, S / 2),
+            dir: Dir::NegY,
+            kind: ConnectorKind::AntiStud,
+        }],
+    )
+}
+
+/// Thin blades fanning up from a 1×1 plate: grass, or a small plant.
+fn tuft(name: &str) -> BrickShape {
+    let h = 2 * B;
+    let c = S / 2;
+    let p = IVec3::new;
+    let mut faces = loft(c, c, &[(0, round(c, c, 4)), (P, round(c, c, 4))]);
+    let blades = [
+        (1, 0, h, 1),
+        (-1, 1, h - 6, 2),
+        (0, -1, h - 3, 3),
+        (1, 1, h - 9, 2),
+        (-1, -1, h - 4, 1),
+    ];
+    for &(dx, dz, top, lean) in &blades {
+        let (bx0, bz0) = (c + dx, c + dz);
+        let tip = p(bx0 + dx * lean, top, bz0 + dz * lean + lean);
+        let a = p(bx0 - 1, P, bz0);
+        let b = p(bx0 + 1, P, bz0);
+        both_sides(&mut faces, [a, b, tip, tip], p(0, 0, 1));
+    }
+    special(
+        name,
+        vec![bx(0, 0, 0, S, h, S)],
+        vec![bx(2, 0, 2, 8, P, 8)],
+        faces,
+        connectors(1, 1, None, true),
+    )
+}
+
+/// Seaweed: a ribbon swaying up from a 1×1 plate.
+fn seaweed(name: &str) -> BrickShape {
+    let h = 4 * B;
+    let c = S / 2;
+    let p = IVec3::new;
+    let mut faces = loft(c, c, &[(0, round(c, c, 4)), (P, round(c, c, 4))]);
+    let sway = [0, 3, 4, 1, -3, -4, -1, 2];
+    let step = (h - P) / (sway.len() as i32 - 1);
+    for k in 0..sway.len() - 1 {
+        let (y0, y1) = (P + k as i32 * step, P + (k as i32 + 1) * step);
+        let (x0, x1) = (c + sway[k], c + sway[k + 1]);
+        let w = |k: usize| 3 - (k as i32 * 2 / sway.len() as i32);
+        let quad = [
+            p(x0, y0, c - w(k)),
+            p(x0, y0, c + w(k)),
+            p(x1, y1, c + w(k + 1)),
+            p(x1, y1, c - w(k + 1)),
+        ];
+        both_sides(&mut faces, quad, p(1, 0, 0));
+    }
+    special(
+        name,
+        vec![bx(0, 0, 0, S, h, S)],
+        vec![bx(2, 0, 2, 8, P, 8)],
+        faces,
+        connectors(1, 1, None, true),
+    )
+}
+
+/// A coral fan: a flat, lobed fan two studs wide standing on a 1×2 plate.
+fn coral_fan(name: &str) -> BrickShape {
+    let (w, h) = (2 * S, 2 * B + P);
+    let p = IVec3::new;
+    let z = S / 2;
+    let mut faces = Vec::new();
+    // The plate: a rounded 1×2 strip.
+    let strip = vec![(18, 8), (18, 2), (2, 2), (2, 8)];
+    faces.extend(loft(S, z, &[(0, strip.clone()), (P, strip)]));
+    // Lobes round the top, as triangles from the foot.
+    let foot = p(S, P, z);
+    let rim = [
+        (1, P + 6),
+        (2, P + 14),
+        (5, h - 2),
+        (10, h),
+        (15, h - 2),
+        (18, P + 14),
+        (19, P + 6),
+    ];
+    for k in 0..rim.len() - 1 {
+        let (a, b) = (rim[k], rim[k + 1]);
+        both_sides(
+            &mut faces,
+            [foot, p(a.0, a.1, z), p(b.0, b.1, z), p(b.0, b.1, z)],
+            p(0, 0, 1),
+        );
+    }
+    special(
+        name,
+        vec![bx(0, 0, 0, w, h, S)],
+        vec![bx(2, 0, 2, w - 2, P, S - 2)],
+        faces,
+        vec![
+            Connector {
+                pos: p(S / 2, 0, z),
+                dir: Dir::NegY,
+                kind: ConnectorKind::AntiStud,
+            },
+            Connector {
+                pos: p(S + S / 2, 0, z),
+                dir: Dir::NegY,
+                kind: ConnectorKind::AntiStud,
+            },
+        ],
+    )
+}
+
+/// A crystal `studs` across: an octagonal prism up to a point.
+fn crystal(name: &str, studs: i32, h: i32) -> BrickShape {
+    let w = studs * S;
+    let c = w / 2;
+    let r = c - 1;
+    let body = h * 2 / 3;
+    let rings = vec![
+        (0, round(c, c, r * 4 / 5)),
+        (body / 3, round(c, c, r)),
+        (body, round(c, c, r * 4 / 5)),
+        (h, round(c, c, 0)),
+    ];
+    special(
+        name,
+        vec![bx(0, 0, 0, w, h, w)],
+        vec![
+            bx(3, 0, 3, w - 3, P, w - 3),
+            bx(c - r / 2, 0, c - r / 2, c + r / 2, body, c + r / 2),
+        ],
+        loft(c, c, &rings),
+        connectors(studs, studs, None, true),
+    )
+}
+
+/// A round coin: a thin 1×1 disc.
+fn coin(name: &str) -> BrickShape {
+    let c = S / 2;
+    let ring = round(c, c, 4);
+    special(
+        name,
+        vec![bx(0, 0, 0, S, 2, S)],
+        vec![bx(2, 0, 2, 8, 2, 8)],
+        loft(c, c, &[(0, ring.clone()), (2, ring)]),
+        connectors(1, 1, None, true),
+    )
+}
+
+/// A gold bar: a 1×2 plate-high block, narrower on top.
+fn bar(name: &str) -> BrickShape {
+    let (w, d) = (S, 2 * S);
+    let p = IVec3::new;
+    let bottom = [p(0, 0, 0), p(w, 0, 0), p(w, 0, d), p(0, 0, d)];
+    let top = [
+        p(2, P, 2),
+        p(w - 2, P, 2),
+        p(w - 2, P, d - 2),
+        p(2, P, d - 2),
+    ];
+    let mut faces = vec![
+        ShapeFace::facing(bottom, 0b1111, IVec3::NEG_Y),
+        ShapeFace::facing(top, 0b1111, IVec3::Y),
+    ];
+    for k in 0..4 {
+        let n = (k + 1) % 4;
+        let mid = (bottom[k] + bottom[n] + top[k] + top[n]) / 4;
+        faces.push(ShapeFace::facing(
+            [bottom[k], bottom[n], top[n], top[k]],
+            0b1111,
+            mid - p(w / 2, mid.y, d / 2),
+        ));
+    }
+    special(
+        name,
+        vec![bx(0, 0, 0, w, P, d)],
+        vec![bx(2, 0, 2, w - 2, P, d - 2)],
+        faces,
+        connectors(1, 2, None, true),
+    )
+}
+
+/// A smooth tile: a plate with no studs, for floors and roads.
+fn tile(name: &str, sx: i32, sz: i32) -> BrickShape {
+    BrickShape::new(
+        name,
+        vec![bx(0, 0, 0, sx * S, P, sz * S)],
+        connectors(sx, sz, None, true),
+    )
+}
+
+/// A fence one stud deep and four long: posts at the ends and the middle,
+/// two rails between, on a plate.
+fn fence(name: &str) -> BrickShape {
+    let (l, h) = (4 * S, 2 * B);
+    let mut boxes = vec![bx(0, 0, 3, l, P, 7)];
+    for x in [0, l / 2 - 1, l - 2] {
+        boxes.push(bx(x, P, 4, x + 2, h, 6));
+    }
+    boxes.push(bx(0, h - 6, 4, l, h - 4, 6));
+    boxes.push(bx(0, P + 6, 4, l, P + 8, 6));
+    // Occupies its whole stud row; drawn as its posts and rails.
+    let mut s = BrickShape::new(
+        name,
+        vec![bx(0, 0, 0, l, h, S)],
+        connectors(4, 1, None, true),
+    );
+    s.solid = boxes;
+    s
+}
+
+/// A lamp post: a thin pole on a 1×1 plate with a lamp box on top.
+fn lamp_post(name: &str) -> BrickShape {
+    let h = 6 * B;
+    let boxes = vec![
+        bx(1, 0, 1, 9, P, 9),
+        bx(4, P, 4, 6, h - P - 2, 6),
+        bx(2, h - P - 2, 2, 8, h, 8),
+    ];
+    let mut s = BrickShape::new(
+        name,
+        vec![bx(0, 0, 0, S, h, S)],
+        connectors(1, 1, None, true),
+    );
+    s.solid = boxes;
+    s
+}
+
+/// Every special piece, to register after the plain bricks.
+pub fn all() -> Vec<BrickShape> {
+    vec![
+        round_brick("round_brick_1x1", 1, B),
+        round_brick("round_plate_1x1", 1, P),
+        round_brick("round_brick_2x2", 2, B),
+        round_brick("round_plate_2x2", 2, P),
+        cone("cone_1x1", 1, B, 2),
+        cone("cone_2x2", 2, 2 * B, 0),
+        cone("cone_4x4", 4, 4 * B, 0),
+        dome("dome_2x2", 2, B),
+        dome("dome_4x4", 4, 2 * B),
+        dish("dish_4x4", 4),
+        flower("flower"),
+        palm_leaf("palm_leaf"),
+        tuft("plant"),
+        seaweed("seaweed"),
+        coral_fan("coral_fan"),
+        crystal("crystal_1x1", 1, 2 * B),
+        crystal("crystal_2x2", 2, 4 * B),
+        coin("coin"),
+        bar("gold_bar"),
+        tile("tile_1x1", 1, 1),
+        tile("tile_1x2", 1, 2),
+        tile("tile_2x2", 2, 2),
+        tile("tile_2x4", 2, 4),
+        tile("tile_4x4", 4, 4),
+        fence("fence_1x4"),
+        lamp_post("lamp_post"),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn special_pieces_are_well_formed() {
+        for s in all() {
+            for f in &s.faces {
+                for v in f.corners {
+                    assert!(
+                        v.cmpge(s.bounds.min).all() && v.cmple(s.bounds.max).all(),
+                        "{}: {v} outside {:?}",
+                        s.name,
+                        s.bounds
+                    );
+                }
+                let [a, b, c, _] = f.corners;
+                assert_ne!(
+                    (b - a).cross(c - a),
+                    IVec3::ZERO,
+                    "{}: degenerate {f:?}",
+                    s.name
+                );
+            }
+            for c in &s.connectors {
+                let on_solid = s
+                    .solid
+                    .iter()
+                    .any(|b| c.pos.cmpge(b.min).all() && c.pos.cmple(b.max).all());
+                let on_box = s
+                    .boxes
+                    .iter()
+                    .any(|b| c.pos.cmpge(b.min).all() && c.pos.cmple(b.max).all());
+                assert!(
+                    on_solid || (s.faces.is_empty() && on_box),
+                    "{}: {c:?}",
+                    s.name
+                );
+            }
+            for b in &s.solid {
+                assert!(
+                    s.boxes
+                        .iter()
+                        .any(|o| b.min.cmpge(o.min).all() && b.max.cmple(o.max).all()),
+                    "{}: solid {b:?} outside its boxes",
+                    s.name
+                );
+            }
+        }
+    }
+}

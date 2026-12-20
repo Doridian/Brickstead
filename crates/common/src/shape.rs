@@ -58,13 +58,20 @@ pub struct ShapeFace {
 impl ShapeFace {
     /// A face with corners in either winding, put counter-clockwise as seen
     /// from `outward`.
-    fn facing(corners: [IVec3; 4], edges: u8, outward: IVec3) -> Self {
+    pub(crate) fn facing(corners: [IVec3; 4], edges: u8, outward: IVec3) -> Self {
         let [a, b, c, d] = corners;
         if (b - a).cross(c - a).dot(outward) >= 0 {
             return Self { corners, edges };
         }
-        // Reversed: a d c b, with the edges following.
         let bit = |i: u8| edges >> i & 1;
+        if c == d {
+            // A triangle reversed: a c b, keeping the repeat last.
+            return Self {
+                corners: [a, c, b, b],
+                edges: bit(3) | bit(1) << 1 | bit(0) << 3,
+            };
+        }
+        // Reversed: a d c b, with the edges following.
         Self {
             corners: [a, d, c, b],
             edges: bit(3) | bit(2) << 1 | bit(1) << 2 | bit(0) << 3,
@@ -429,6 +436,9 @@ impl ShapeRegistry {
         }
         reg.register(BrickShape::seat("seat_2x2"))
             .expect("builtin shapes are valid");
+        for s in crate::pieces::all() {
+            reg.register(s).expect("builtin shapes are valid");
+        }
         reg
     }
 

@@ -8,9 +8,9 @@
 //! Player edits don't show in the distance yet.
 
 use glam::{DVec2, DVec3, IVec2};
-use superbrick_common::colour::{BROWN, DARK_GREEN, DARK_GREY, GREEN, TAN, WATER};
+use superbrick_common::colour::{BROWN, DARK_GREEN, DARK_GREY};
 use superbrick_common::lattice::SECTION_SIZE;
-use superbrick_common::worldgen::{BEACH_HEIGHT, SEA_LEVEL, Tree, WorldGen, rocks_in, trees_in};
+use superbrick_common::worldgen::{SEA_LEVEL, Tree, WorldGen, rocks_in, trees_in};
 
 use crate::mesh::{Quad, SectionMesh, pack_pos};
 
@@ -128,34 +128,23 @@ pub fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
     // Heights in cells, with a one-cell border for the sides.
     const B: usize = CELLS + 2;
     let mut heights = [0i64; B * B];
-    // Cells under the sea are drawn as water at sea level.
-    let mut wet = [false; B * B];
-    // Dry cells near the sea are sand.
-    let mut sandy = [false; B * B];
+    // Each cell's top: water (or ice) at sea level under the sea, else
+    // the biome's ground.
+    let mut tops = [0u16; B * B];
     let sea = (SEA_LEVEL + cell / 2).div_euclid(cell);
     for j in 0..B {
         for i in 0..B {
             let x = ox + (i as i64 - 1) * cell + cell / 2;
             let z = oz + (j as i64 - 1) * cell + cell / 2;
             let h = wg.surface_height(x, z);
-            wet[j * B + i] = h < SEA_LEVEL;
-            sandy[j * B + i] = (SEA_LEVEL..SEA_LEVEL + BEACH_HEIGHT).contains(&h);
+            tops[j * B + i] = wg.surface_colour(x, z, h).0;
             heights[j * B + i] =
                 (h + cell / 2)
                     .div_euclid(cell)
                     .max(if h < SEA_LEVEL { sea } else { i64::MIN });
         }
     }
-    let top_colour = |i: i64, j: i64| {
-        let at = (j + 1) as usize * B + (i + 1) as usize;
-        if wet[at] {
-            WATER.0
-        } else if sandy[at] {
-            TAN.0
-        } else {
-            GREEN.0
-        }
-    };
+    let top_colour = |i: i64, j: i64| tops[(j + 1) as usize * B + (i + 1) as usize];
     let base = *heights.iter().min().expect("non-empty");
     // Inner cell (i, j) relative to the base.
     let h = |i: i64, j: i64| -> i32 {

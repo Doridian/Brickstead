@@ -14,7 +14,7 @@ use crate::orientation::Orientation;
 use crate::shape::{Colour, ShapeId, ShapeRegistry};
 
 /// Grid cell side, in units (32 studs).
-const CELL: i64 = 32 * STUD;
+pub(crate) const CELL: i64 = 32 * STUD;
 /// Chance per cell of a tree, then of a rock, in percent.
 const CHANCE: u64 = 35;
 const ROCK_CHANCE: u64 = 10;
@@ -43,6 +43,9 @@ pub struct Shapes {
     stone: ShapeId,
     pebble: ShapeId,
     flower: ShapeId,
+    /// Every built-in shape by name, and each one's bounds, for features.
+    by_name: std::collections::HashMap<String, ShapeId>,
+    bounds: Vec<crate::lattice::UnitBox>,
 }
 
 impl Shapes {
@@ -54,14 +57,45 @@ impl Shapes {
             boulder: get("brick_4x6"),
             stone: get("brick_2x4"),
             pebble: get("plate_2x2"),
-            flower: get("plate_1x1"),
+            flower: get("flower"),
+            by_name: (0..reg.len() as u16)
+                .filter_map(|i| Some((reg.get(ShapeId(i))?.name.clone(), ShapeId(i))))
+                .collect(),
+            bounds: (0..reg.len() as u16)
+                .filter_map(|i| Some(reg.get(ShapeId(i))?.bounds))
+                .collect(),
         }
+    }
+
+    pub(crate) fn get(&self, name: &str) -> ShapeId {
+        *self
+            .by_name
+            .get(name)
+            .unwrap_or_else(|| panic!("no built-in shape {name}"))
+    }
+
+    /// The size of a shape turned by `o`, in units.
+    pub(crate) fn size(&self, shape: ShapeId, o: Orientation) -> glam::IVec3 {
+        o.apply_box(self.bounds[shape.0 as usize]).size()
+    }
+
+    /// Where to place a shape turned by `o` so that the part of it whose
+    /// corner is at `local` (in its own frame) has its corner at `at`.
+    pub(crate) fn place_part(
+        &self,
+        shape: ShapeId,
+        o: Orientation,
+        local: crate::lattice::UnitBox,
+        at: I64Vec3,
+    ) -> I64Vec3 {
+        let offset = -o.apply_box(self.bounds[shape.0 as usize]).min;
+        at - (o.apply_box(local).min + offset).as_i64vec3()
     }
 }
 
 /// Plate-rounded terrain top of the stud column starting at (x, z): where
 /// worldgen ends that column.
-fn column_top(wg: &WorldGen, x: i64, z: i64) -> i64 {
+pub(crate) fn column_top(wg: &WorldGen, x: i64, z: i64) -> i64 {
     let h = wg.surface_height(x + STUD / 2, z + STUD / 2);
     (h + PLATE / 2).div_euclid(PLATE) * PLATE
 }
@@ -78,6 +112,17 @@ pub fn for_each(
     for cz in z0.div_euclid(CELL)..=(z1 - 1).div_euclid(CELL) {
         for cx in x0.div_euclid(CELL)..=(x1 - 1).div_euclid(CELL) {
             tree(wg, cx, cz, (y0, y1), &mut emit);
+            let feature = if plan(wg, cx, cz).is_none() && rock_plan(wg, cx, cz).is_none() {
+                super::features::feature(wg, cx, cz)
+            } else {
+                None
+            };
+            for &(p, shape, orient, colour) in feature.iter().flatten() {
+                let top = p.y + wg.structures.size(shape, orient).y as i64;
+                if p.y < y1 && top > y0 {
+                    emit(p, shape, orient, colour);
+                }
+            }
             let rock = rock_plan(wg, cx, cz);
             if let Some(rock) = rock
                 && rock.ground < y1
@@ -87,7 +132,7 @@ pub fn for_each(
                     emit(p, shape, orient, colour);
                 }
             }
-            flowers(wg, cx, cz, rock, (y0, y1), &mut emit);
+            flowers(wg, cx, cz, rock, feature.as_deref(), (y0, y1), &mut emit);
         }
     }
 }
@@ -128,10 +173,15 @@ pub fn trees_in(
     }
 }
 
+/// Whether cell (cx, cz) is in the green woods, where trees and rocks are.
+fn temperate(wg: &WorldGen, cx: i64, cz: i64) -> bool {
+    wg.biome(cx * CELL + CELL / 2, cz * CELL + CELL / 2) == super::Biome::Temperate
+}
+
 /// The tree in cell (cx, cz), if one grows there.
 fn plan(wg: &WorldGen, cx: i64, cz: i64) -> Option<Tree> {
     let h = hash2(wg.seed ^ SALT, cx, cz);
-    if h % 100 >= CHANCE {
+    if h % 100 >= CHANCE || !temperate(wg, cx, cz) {
         return None;
     }
     // Trunk corner, in studs from the cell corner, so the widest canopy
@@ -305,14 +355,25 @@ fn flowers(
     cx: i64,
     cz: i64,
     rock: Option<Rock>,
+    feature: Option<&[super::features::Piece]>,
     (y0, y1): (i64, i64),
     emit: &mut impl FnMut(I64Vec3, ShapeId, Orientation, Colour),
 ) {
+    // Flowers grow in green woods; elsewhere biomes have their own.
+    let mid = (cx * CELL + CELL / 2, cz * CELL + CELL / 2);
+    let biome = wg.biome(mid.0, mid.1);
+    if !matches!(biome, super::Biome::Temperate | super::Biome::Magical) {
+        return;
+    }
     let h = hash2(wg.seed ^ FLOWER_SALT, cx, cz);
     if h % 100 >= FLOWER_CHANCE {
         return;
     }
-    let colour = FLOWER_COLOURS[((h >> 8) % FLOWER_COLOURS.len() as u64) as usize];
+    let colour = if biome == super::Biome::Magical {
+        colour::LAVENDER
+    } else {
+        FLOWER_COLOURS[((h >> 8) % FLOWER_COLOURS.len() as u64) as usize]
+    };
     let room = (CELL / STUD - PATCH) as u64;
     let px = cx * CELL + ((h >> 12) % room) as i64 * STUD;
     let pz = cz * CELL + ((h >> 28) % room) as i64 * STUD;
@@ -324,6 +385,10 @@ fn flowers(
     if let Some(r) = rock {
         let (w, d) = r.footprint();
         taken.push((r.x, r.x + w, r.z, r.z + d));
+    }
+    for &(p, shape, orient, _) in feature.into_iter().flatten() {
+        let size = wg.structures.size(shape, orient);
+        taken.push((p.x, p.x + size.x as i64, p.z, p.z + size.z as i64));
     }
     let mut seen = Vec::new();
     for k in 0..PATCH_FLOWERS {
@@ -357,7 +422,7 @@ fn flowers(
 /// The rock in cell (cx, cz), if there is one: cells without a tree.
 fn rock_plan(wg: &WorldGen, cx: i64, cz: i64) -> Option<Rock> {
     let h = hash2(wg.seed ^ SALT, cx, cz);
-    if !(CHANCE..CHANCE + ROCK_CHANCE).contains(&(h % 100)) {
+    if !(CHANCE..CHANCE + ROCK_CHANCE).contains(&(h % 100)) || !temperate(wg, cx, cz) {
         return None;
     }
     let big = (h >> 8).is_multiple_of(3);
