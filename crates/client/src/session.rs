@@ -367,9 +367,11 @@ impl Session {
         self.idle_since = None;
     }
 
-    /// Other players' eye positions and facings.
-    pub fn players(&self) -> impl Iterator<Item = (DVec3, f32)> + '_ {
-        self.players.values().map(|&(_, shown)| shown)
+    /// Other players' ids, eye positions and facings.
+    pub fn players(&self) -> impl Iterator<Item = (u32, DVec3, f32)> + '_ {
+        self.players
+            .iter()
+            .map(|(&id, &(_, (eye, yaw)))| (id, eye, yaw))
     }
 
     /// Time of day as a fraction (0 midnight, 0.5 noon), once joined.

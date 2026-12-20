@@ -106,17 +106,15 @@ fn lit(glyph: u32, x: i32, y: i32) -> bool {
     return ((bits >> ((u32(y) % 4u) * 5u + u32(x))) & 1u) != 0u;
 }
 
-fn text(p: vec2<f32>) -> vec4<f32> {
-    let cell = CELL * FONT_PX;
-    let bottom = g.screen.y - (MARGIN + SLOT + 16.0);
-    let rows = (bottom - p.y) / cell.y;
-    if rows < 0.0 || rows >= 12.0 {
-        return vec4(0.0);
-    }
-    let row = u32(rows);
+// Text row `row` at pixel `p`, for a line whose first cell's top left
+// corner is at `origin`: a glyph pixel, its shadow, a dark band behind the
+// line (with half a cell of margin), or nothing.
+fn line_at(p: vec2<f32>, row: u32, origin: vec2<f32>) -> vec4<f32> {
     let info = g.text_lines[row];
-    let cols = (p.x - TEXT_LEFT) / cell.x;
-    if info.x <= 0.0 || cols < -0.5 || cols >= info.y + 0.5 {
+    let cell = CELL * FONT_PX;
+    let cols = (p.x - origin.x) / cell.x;
+    let ys = (p.y - origin.y) / cell.y;
+    if info.x <= 0.0 || cols < -0.5 || cols >= info.y + 0.5 || ys < 0.0 || ys >= 1.0 {
         return vec4(0.0);
     }
     let band = vec4(0.0, 0.0, 0.0, 0.55 * info.x);
@@ -127,9 +125,8 @@ fn text(p: vec2<f32>) -> vec4<f32> {
     let i = row * 96u + col;
     let glyph = (g.text[i / 16u][(i / 4u) % 4u] >> ((i % 4u) * 8u)) & 0xffu;
     // The pixel within the cell; the glyph sits one font pixel down.
-    let top = bottom - f32(row + 1u) * cell.y;
-    let fx = i32((p.x - TEXT_LEFT - f32(col) * cell.x) / FONT_PX);
-    let fy = i32((p.y - top) / FONT_PX) - 1;
+    let fx = i32((p.x - origin.x - f32(col) * cell.x) / FONT_PX);
+    let fy = i32((p.y - origin.y) / FONT_PX) - 1;
     if lit(glyph, fx, fy) {
         return vec4(1.0, 1.0, 1.0, info.x);
     }
@@ -138,6 +135,32 @@ fn text(p: vec2<f32>) -> vec4<f32> {
         return vec4(0.0, 0.0, 0.0, 0.9 * info.x);
     }
     return band;
+}
+
+// The chat, stacked over the hotbar, and the name tags over players.
+fn text(p: vec2<f32>) -> vec4<f32> {
+    let cell = CELL * FONT_PX;
+    let bottom = g.screen.y - (MARGIN + SLOT + 16.0);
+    let rows = (bottom - p.y) / cell.y;
+    if rows >= 0.0 && rows < 12.0 {
+        let row = u32(rows);
+        let c = line_at(p, row, vec2(TEXT_LEFT, bottom - f32(row + 1u) * cell.y));
+        if c.a > 0.0 {
+            return c;
+        }
+    }
+    for (var row = 12u; row < 20u; row++) {
+        let info = g.text_lines[row];
+        if info.x <= 0.0 {
+            break;
+        }
+        let origin = info.zw - vec2(info.y * cell.x * 0.5, cell.y);
+        let c = line_at(p, row, origin);
+        if c.a > 0.0 {
+            return c;
+        }
+    }
+    return vec4(0.0);
 }
 
 @fragment

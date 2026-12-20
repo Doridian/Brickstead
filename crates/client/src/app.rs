@@ -24,6 +24,8 @@ use crate::terrain::{Terrain, TerrainEvent};
 /// World seed until there is a server to ask.
 /// The singleplayer world, unless `SUPERBRICK_SEED` (natively) or
 /// `?seed=` (in the browser) picks another.
+/// How far above a player's eye their name tag floats, in units.
+const LABEL_ABOVE_EYE: f64 = 20.0;
 const DEFAULT_SEED: u64 = 1;
 
 /// The singleplayer world's seed.
@@ -374,7 +376,12 @@ impl App {
         renderer.set_avatars(
             self.session
                 .players()
-                .map(|(eye, yaw)| crate::avatar::origin(eye, yaw)),
+                .map(|(_, eye, yaw)| crate::avatar::origin(eye, yaw)),
+        );
+        renderer.set_labels(
+            self.session
+                .players()
+                .map(|(id, eye, _)| (eye + DVec3::Y * LABEL_ABOVE_EYE, format!("player {id}"))),
         );
         renderer.advance(dt);
         // Dev aid: SUPERBRICK_SCREENSHOT=file.png saves one frame once

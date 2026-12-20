@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use anyhow::Context;
-use glam::{DQuat, DVec3, Vec3};
+use glam::{DQuat, DVec3, Vec2, Vec3};
 use superbrick_common::colour::COLOURS;
 use superbrick_common::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE, SectionPos};
 use wgpu::util::DeviceExt;
@@ -60,13 +60,34 @@ struct Globals {
     sun_dir: [f32; 4],
     /// The overlay's pixel font (see `font::packed`).
     font: [[u32; 4]; crate::font::FONT_VECS],
-    /// Text lines, bottom first: glyph indices, four to a word.
+    /// Text lines: glyph indices, four to a word. The chat's lines, bottom
+    /// first, then name tags.
     text: [[u32; 4]; TEXT_VECS],
-    /// Per text line: opacity, length.
-    text_lines: [[f32; 4]; crate::chat::LINES],
+    /// Per text line: opacity, length, and for a name tag where its bottom
+    /// centre is on screen, in pixels.
+    text_lines: [[f32; 4]; TEXT_ROWS],
 }
 
-const TEXT_VECS: usize = crate::chat::LINES * crate::chat::LINE_CHARS / 16;
+/// Name tags drawn at once: the nearest.
+const LABELS: usize = 8;
+const TEXT_ROWS: usize = crate::chat::LINES + LABELS;
+const TEXT_VECS: usize = TEXT_ROWS * crate::chat::LINE_CHARS / 16;
+/// Name tags fade out over this range of distances, in units.
+const LABEL_FADE: (f32, f32) = (3000.0, 4000.0);
+
+type Text = ([[u32; 4]; TEXT_VECS], [[f32; 4]; TEXT_ROWS]);
+
+/// Put `line` in text row `row`, with its opacity and screen position.
+fn put_line(text: &mut Text, row: usize, line: &str, alpha: f32, at: [f32; 2]) {
+    use crate::chat::LINE_CHARS;
+    let mut len = 0;
+    for (col, c) in line.chars().take(LINE_CHARS).enumerate() {
+        let i = row * LINE_CHARS + col;
+        text.0[i / 16][(i / 4) % 4] |= (crate::font::index(c) as u32) << ((i % 4) * 8);
+        len = col + 1;
+    }
+    text.1[row] = [alpha, len as f32, at[0], at[1]];
+}
 
 /// Lamps lighting the scene at once: the nearest ones.
 const MAX_LIGHTS: usize = 32;
@@ -108,8 +129,10 @@ pub struct Renderer {
     ao_layout: wgpu::BindGroupLayout,
     ao_bind: wgpu::BindGroup,
     hud: Option<crate::build::Hud>,
-    /// Text drawn over the hotbar (see `Globals::text`).
-    text: ([[u32; 4]; TEXT_VECS], [[f32; 4]; crate::chat::LINES]),
+    /// Chat text drawn over the hotbar (see `Globals::text`).
+    text: Text,
+    /// Name tags: where they float and what they say.
+    labels: Vec<(DVec3, String)>,
     font: [[u32; 4]; crate::font::FONT_VECS],
     ghost_terrain: wgpu::RenderPipeline,
     ghost_studs: wgpu::RenderPipeline,
@@ -484,6 +507,7 @@ impl Renderer {
             ao_bind,
             hud: None,
             text: bytemuck::Zeroable::zeroed(),
+            labels: Vec::new(),
             font: crate::font::packed(),
             ghost_terrain,
             ghost_studs,
@@ -528,17 +552,51 @@ impl Renderer {
     /// Lines of text to show over the hotbar, bottom first, with their
     /// opacity.
     pub fn set_text(&mut self, lines: &[(String, f32)]) {
-        use crate::chat::LINE_CHARS;
         self.text = bytemuck::Zeroable::zeroed();
         for (row, (line, alpha)) in lines.iter().take(crate::chat::LINES).enumerate() {
-            let mut len = 0;
-            for (col, c) in line.chars().take(LINE_CHARS).enumerate() {
-                let i = row * LINE_CHARS + col;
-                self.text.0[i / 16][(i / 4) % 4] |= (crate::font::index(c) as u32) << ((i % 4) * 8);
-                len = col + 1;
-            }
-            self.text.1[row] = [*alpha, len as f32, 0.0, 0.0];
+            put_line(&mut self.text, row, line, *alpha, [0.0; 2]);
         }
+    }
+
+    /// Name tags to float at world positions.
+    pub fn set_labels(&mut self, labels: impl IntoIterator<Item = (DVec3, String)>) {
+        self.labels.clear();
+        self.labels.extend(labels);
+    }
+
+    /// The chat text with the nearest name tags in front of the camera
+    /// added, placed on screen.
+    fn text_with_labels(&self, camera: &Camera, view_proj: glam::Mat4) -> Text {
+        let mut text = self.text;
+        let size = Vec2::new(self.config.width as f32, self.config.height as f32);
+        let mut shown: Vec<(f32, Vec2, &str)> = self
+            .labels
+            .iter()
+            .filter_map(|(pos, line)| {
+                let rel = (*pos - camera.pos).as_vec3();
+                let clip = view_proj * rel.extend(1.0);
+                let dist = rel.length();
+                if clip.w <= 1.0 || dist >= LABEL_FADE.1 {
+                    return None;
+                }
+                let ndc = clip.truncate().truncate() / clip.w;
+                let px = (Vec2::new(ndc.x, -ndc.y) * 0.5 + 0.5) * size;
+                Some((dist, px, line.as_str()))
+            })
+            .collect();
+        shown.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (k, (dist, px, line)) in shown.into_iter().take(LABELS).enumerate() {
+            let alpha =
+                1.0 - ((dist - LABEL_FADE.0) / (LABEL_FADE.1 - LABEL_FADE.0)).clamp(0.0, 1.0);
+            put_line(
+                &mut text,
+                crate::chat::LINES + k,
+                line,
+                alpha,
+                px.to_array(),
+            );
+        }
+        text
     }
 
     /// Show a translucent placement preview, or none.
@@ -699,6 +757,7 @@ impl Renderer {
         for (out, l) in lights.iter_mut().zip(&lamps) {
             *out = [l.x, l.y, l.z, 0.0];
         }
+        let text = self.text_with_labels(camera, globals_view_proj);
         let globals = Globals {
             view_proj: globals_view_proj.to_cols_array_2d(),
             shadow_proj: shadow_proj.to_cols_array_2d(),
@@ -723,8 +782,8 @@ impl Renderer {
             inv_view_proj: globals_view_proj.inverse().to_cols_array_2d(),
             sun_dir: [sky.dir.x, sky.dir.y, sky.dir.z, sky.angle],
             font: self.font,
-            text: self.text.0,
-            text_lines: self.text.1,
+            text: text.0,
+            text_lines: text.1,
             lights,
             slots: {
                 let mut slots = [[0.0; 4]; 8];
