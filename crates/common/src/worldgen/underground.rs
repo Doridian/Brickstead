@@ -482,10 +482,15 @@ fn chest_spot((x, z): (i64, i64), dir: (i64, i64), floor: i64) -> (i64, i64, i64
     }
 }
 
-/// The mine cells under a structure cell's or section's area.
+/// How far past its cell a mine can reach (its cavern, beyond a dead end
+/// near the cell's edge).
+const MINE_REACH: i64 = 600;
+
+/// The mine cells whose mines can reach into an area.
 fn mine_cells(x: (i64, i64), z: (i64, i64)) -> impl Iterator<Item = (i64, i64)> {
-    let (mx0, mx1) = (x.0.div_euclid(MINE), (x.1 - 1).div_euclid(MINE));
-    let (mz0, mz1) = (z.0.div_euclid(MINE), (z.1 - 1).div_euclid(MINE));
+    let r = MINE_REACH;
+    let (mx0, mx1) = ((x.0 - r).div_euclid(MINE), (x.1 - 1 + r).div_euclid(MINE));
+    let (mz0, mz1) = ((z.0 - r).div_euclid(MINE), (z.1 - 1 + r).div_euclid(MINE));
     (mz0..=mz1).flat_map(move |mz| (mx0..=mx1).map(move |mx| (mx, mz)))
 }
 
