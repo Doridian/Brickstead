@@ -185,6 +185,8 @@ pub enum ServerMsg {
     /// A line for the chat: something a player said, or who joined or
     /// left.
     Chat(String),
+    /// The time of day was changed: it is now this (as in `Welcome`).
+    Day(f64),
 }
 
 #[derive(Clone, Debug, PartialEq, bitcode::Encode, bitcode::Decode)]

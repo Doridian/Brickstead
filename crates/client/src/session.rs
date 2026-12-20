@@ -290,6 +290,7 @@ impl Session {
                     self.day = Some((day, Instant::now()));
                 }
                 ServerMsg::Chat(line) => self.chat.push(line),
+                ServerMsg::Day(day) => self.day = Some((day, Instant::now())),
                 ServerMsg::Players(list) => {
                     let old = std::mem::take(&mut self.players);
                     self.players = list

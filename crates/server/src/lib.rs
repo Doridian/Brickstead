@@ -162,6 +162,8 @@ impl Client {
 
 pub struct Server {
     seed: u64,
+    /// Added to the time of day by `/time`.
+    day_shift: f64,
     reg: ShapeRegistry,
     wg: WorldGen,
     saves: Option<Box<dyn Saves>>,
@@ -221,6 +223,7 @@ impl Server {
             modified: HashSet::new(),
             unsaved: HashSet::new(),
             ticks: 0,
+            day_shift: 0.0,
             next_id: 0,
             constructs: Vec::new(),
             next_construct: 0,
@@ -347,7 +350,9 @@ impl Server {
                     .take(protocol::CHAT_MAX)
                     .collect();
                 let text = text.trim();
-                if !text.is_empty() {
+                if let Some(command) = text.strip_prefix('/') {
+                    self.command(i, command);
+                } else if !text.is_empty() {
                     let line = format!("player {}: {text}", c.id);
                     log::info!("{line}");
                     self.chat(line);
@@ -417,6 +422,56 @@ impl Server {
 
     /// Send an applied edit to every client that has its column, and to
     /// `asker` (client index and edit number) in any case.
+    /// Carry out a chat command from client `i`.
+    fn command(&mut self, i: usize, command: &str) {
+        let id = self.clients[i].id;
+        let mut words = command.split_whitespace();
+        let reply = match (words.next(), words.next()) {
+            (Some("help"), _) => {
+                "commands: /time [noon|midnight|dawn|dusk|0-1], /who, /tp x y z (metres)".into()
+            }
+            (Some("who"), _) => {
+                let ids: Vec<String> = self
+                    .clients
+                    .iter()
+                    .filter(|c| c.player.is_some() && !c.gone)
+                    .map(|c| format!("player {}", c.id))
+                    .collect();
+                format!("here: {}", ids.join(", "))
+            }
+            (Some("time"), None) => {
+                let minutes = (self.day() * 24.0 * 60.0) as u32;
+                format!("it is {:02}:{:02}", minutes / 60, minutes % 60)
+            }
+            (Some("time"), Some(when)) => {
+                let to = match when {
+                    "midnight" => Some(0.0),
+                    "dawn" => Some(0.25),
+                    "noon" => Some(0.5),
+                    "dusk" => Some(0.75),
+                    n => n.parse::<f64>().ok().filter(|d| (0.0..=1.0).contains(d)),
+                };
+                match to {
+                    Some(to) => {
+                        self.day_shift += to - self.day();
+                        let day = self.day();
+                        for c in &mut self.clients {
+                            if c.player.is_some() && !c.gone {
+                                c.send(ServerMsg::Day(day));
+                            }
+                        }
+                        self.chat(format!("player {id} set the time to {when}"));
+                        return;
+                    }
+                    None => "usage: /time [noon|midnight|dawn|dusk|0-1]".into(),
+                }
+            }
+            (Some(other), _) => format!("unknown command /{other}; try /help"),
+            (None, _) => "try /help".into(),
+        };
+        self.clients[i].send(ServerMsg::Chat(reply));
+    }
+
     /// Send a chat line to every player.
     fn chat(&mut self, line: String) {
         for c in &mut self.clients {
@@ -502,7 +557,7 @@ impl Server {
     /// Time of day, as a fraction: a server starts in the morning.
     pub fn day(&self) -> f64 {
         let elapsed = self.ticks as f64 / TICK_HZ as f64;
-        (START_OF_DAY + elapsed / protocol::DAY_SECONDS).fract()
+        (START_OF_DAY + self.day_shift + elapsed / protocol::DAY_SECONDS).rem_euclid(1.0)
     }
 
     /// A brick's bounds grown by a unit, which covers its connectors.

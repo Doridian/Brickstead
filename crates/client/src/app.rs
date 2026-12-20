@@ -321,6 +321,27 @@ impl App {
         }
     }
 
+    /// Send a chat line, or carry out a command that's ours to do: `/tp x y
+    /// z` moves the camera there (in metres). The server does the rest.
+    fn say(&mut self, line: String) {
+        let Some(args) = line.strip_prefix("/tp") else {
+            self.session.chat(line);
+            return;
+        };
+        let at: Vec<f64> = args
+            .split_whitespace()
+            .map_while(|w| w.parse().ok())
+            .filter(|v: &f64| v.is_finite())
+            .collect();
+        match at[..] {
+            [x, y, z] => {
+                self.camera.pos = DVec3::new(x, y, z) * 100.0;
+                self.chat.push(format!("moved to {x} {y} {z}"));
+            }
+            _ => self.chat.push("usage: /tp x y z (metres)".into()),
+        }
+    }
+
     /// The debug overlay: where we are, which way we face, the time of day
     /// and how hard the renderer works.
     fn debug_lines(&self) -> Vec<String> {
@@ -440,7 +461,7 @@ impl App {
                 "P" => self.click(MouseButton::Right),
                 "B" => self.click(MouseButton::Left),
                 "M" => self.click(MouseButton::Middle),
-                say if say.starts_with("T=") => self.session.chat(say[2..].to_string()),
+                say if say.starts_with("T=") => self.say(say[2..].to_string()),
                 "D" => self.debug = !self.debug,
                 "Z" => self.undo(false),
                 "Y" => self.undo(true),
@@ -616,7 +637,7 @@ impl ApplicationHandler<UserEvent> for App {
                         match code {
                             KeyCode::Enter | KeyCode::NumpadEnter => {
                                 if let Some(line) = self.chat.close() {
-                                    self.session.chat(line);
+                                    self.say(line);
                                 }
                             }
                             KeyCode::Escape => drop(self.chat.close()),

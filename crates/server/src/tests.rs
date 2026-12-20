@@ -756,3 +756,39 @@ fn chat_reaches_every_player_and_floods_are_cut() {
     server.tick();
     assert_eq!(chat(&a), ["player 2 left"]);
 }
+
+#[test]
+fn chat_commands_answer_the_asker_and_set_the_time_for_all() {
+    let mut server = Server::new(1, None);
+    let a = join_as(&mut server, DVec3::ZERO, [1; 16]);
+    let b = join_as(&mut server, DVec3::ZERO, [2; 16]);
+    server.tick();
+    drain(&a);
+    drain(&b);
+    a.send(ClientMsg::Chat("/who".into())).unwrap();
+    server.tick();
+    let msgs = drain(&a);
+    assert!(msgs.contains(&ServerMsg::Chat("here: player 1, player 2".into())));
+    assert!(drain(&b).is_empty());
+    for _ in 0..CHAT_TICKS {
+        server.tick();
+    }
+    b.send(ClientMsg::Chat("/time noon".into())).unwrap();
+    server.tick();
+    for end in [&a, &b] {
+        let msgs = drain(end);
+        let day = msgs.iter().find_map(|m| match m {
+            ServerMsg::Day(d) => Some(*d),
+            _ => None,
+        });
+        assert!((day.unwrap() - 0.5).abs() < 1e-9);
+        assert!(msgs.contains(&ServerMsg::Chat("player 2 set the time to noon".into())));
+    }
+    assert!((server.day() - 0.5).abs() < 1e-3);
+    for _ in 0..CHAT_TICKS {
+        server.tick();
+    }
+    a.send(ClientMsg::Chat("/fly".into())).unwrap();
+    server.tick();
+    assert!(drain(&a).contains(&ServerMsg::Chat("unknown command /fly; try /help".into())));
+}
