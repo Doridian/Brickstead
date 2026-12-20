@@ -46,9 +46,9 @@ fn golden() {
         let pos = surface_section_at(&wg, pos);
         hash ^= fnv1a(&blob(&reg, &wg, pos)).rotate_left(offset.x as u32);
     }
-    assert_eq!(GEN_VERSION, 11);
+    assert_eq!(GEN_VERSION, 12);
     assert_eq!(
-        hash, 0x7d56_2dcc_a174_fa92,
+        hash, 0x9656_ea0e_77f8_a93a,
         "worldgen output changed: {hash:#x}"
     );
 }
@@ -594,4 +594,37 @@ fn column_bounds_reach_below_caverns() {
         "streamed down to {} but the cavern floor is at {floor}",
         lo as i64 * SIZE
     );
+}
+
+/// Some caves open to the sky near spawn, on dry land outside towns, and
+/// nothing is built over their mouths.
+#[test]
+fn caves_have_mouths() {
+    let reg = ShapeRegistry::builtin();
+    let wg = WorldGen::new(SEED, &reg);
+    let r = 8000;
+    let mouths: Vec<_> = underground::hollows(&wg, (-r, r), (-r, r))
+        .into_iter()
+        .filter(|h| h.roofless && !h.is_room())
+        .collect();
+    assert!(mouths.len() >= 5, "only {} cave mouths", mouths.len());
+    for m in &mouths {
+        let (x, y, z) = m.top();
+        assert!(
+            y >= wg.surface_height(x, z),
+            "a mouth at {x},{z} stays underground"
+        );
+        assert!(
+            towns::at(SEED, x, z, true).is_none(),
+            "a mouth in a town at {x},{z}"
+        );
+        let (cx, cz) = (
+            x.div_euclid(structures::CELL),
+            z.div_euclid(structures::CELL),
+        );
+        assert!(
+            structures::kept_clear(&wg, cx, cz),
+            "something stands over the mouth at {x},{z}"
+        );
+    }
 }

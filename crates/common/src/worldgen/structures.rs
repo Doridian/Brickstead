@@ -178,7 +178,7 @@ pub fn trees_in(
 
 /// Whether structure cell (cx, cz) must stay empty: over a mine's way in,
 /// or in or round a town.
-fn kept_clear(wg: &WorldGen, cx: i64, cz: i64) -> bool {
+pub(crate) fn kept_clear(wg: &WorldGen, cx: i64, cz: i64) -> bool {
     let (x0, z0) = (cx * CELL, cz * CELL);
     super::underground::reserved(wg, cx, cz)
         || super::towns::covers(wg.seed, (x0, x0 + CELL), (z0, z0 + CELL))

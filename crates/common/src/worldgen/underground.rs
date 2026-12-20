@@ -6,8 +6,8 @@
 //! generating its neighbours. Terrain leaves out every plate cell (one
 //! stud by one plate) whose middle is inside a hollow. Natural hollows
 //! stay `ROOF` under the surface, so nothing on top loses its footing;
-//! only a mine's stairway breaks out into the open, and structure cells
-//! over it are kept clear.
+//! only cave mouths and a mine's stairway break out into the open, and
+//! structure cells over them are kept clear.
 //!
 //! Things inside (mine timbers, lamps, rails, carts, chests, crystals,
 //! stalagmites) are placed on floors found by asking the same hollows, and
@@ -92,7 +92,7 @@ pub struct Hollow {
     hi: DVec3,
     kind: Kind,
     /// Carved even close under (or over) the surface.
-    roofless: bool,
+    pub(crate) roofless: bool,
     /// Walls within reach of it take this colour.
     tint: Option<Colour>,
 }
@@ -153,6 +153,27 @@ impl Hollow {
         (((p - c) / (r + 60.0)).length_squared() < 1.0).then_some(tint)
     }
 
+    /// Whether it's a box (a mine's stairway or corridor, a vault).
+    pub fn is_room(&self) -> bool {
+        matches!(self.kind, Kind::Box)
+    }
+
+    /// The highest point of its axis (a cave mouth's opening), in units.
+    pub fn top(&self) -> (i64, i64, i64) {
+        let p = match self.kind {
+            Kind::Capsule { a, b, .. } => {
+                if a.y > b.y {
+                    a
+                } else {
+                    b
+                }
+            }
+            Kind::Ellipsoid { c, .. } => c,
+            Kind::Box => (self.lo + self.hi) / 2.0,
+        };
+        (p.x as i64, p.y as i64, p.z as i64)
+    }
+
     /// The lowest point it can reach, in units.
     pub fn bottom(&self) -> i64 {
         self.lo.y.floor() as i64
@@ -208,6 +229,19 @@ fn plan_caves(wg: &WorldGen, cx: i64, cz: i64) -> Vec<Hollow> {
             out.push(Hollow::capsule(p, q, r));
             p = q;
         }
+        // A third of them open to the sky: a tunnel climbing back from the
+        // start, away from where the worm heads, to the hillside.
+        if rnd(hw, 40).is_multiple_of(3) {
+            let start = DVec3::new(
+                sx as f64,
+                (ground - range(hw, 3, 150, 750)) as f64,
+                sz as f64,
+            );
+            let (dx, dz) = HEADINGS[(range(hw, 4, 0, 16) as usize + 8) % 16];
+            if let Some(m) = mouth(wg, start, (dx, dz), r) {
+                out.push(m);
+            }
+        }
     }
     // Now and then a cavern, deep down; a third of them (all of them in
     // magical woods) full of crystals.
@@ -237,6 +271,29 @@ fn plan_caves(wg: &WorldGen, cx: i64, cz: i64) -> Vec<Hollow> {
         out.push(Hollow::ellipsoid(c, r, tint));
     }
     out
+}
+
+/// A cave mouth from `start` up towards heading (dx, dz): the first point
+/// on a slope of about 1 in 2 that's in the open, a little above the
+/// ground, and not in a town or under the sea; or none within reach.
+fn mouth(wg: &WorldGen, start: DVec3, (dx, dz): (f64, f64), r: f64) -> Option<Hollow> {
+    for step in 1..=24 {
+        let run = step as f64 * 50.0;
+        let q = start + DVec3::new(dx * run, run * 0.55, dz * run);
+        let (x, z) = (q.x as i64, q.z as i64);
+        let ground = wg.surface_height(x, z);
+        if q.y < (ground + r as i64 / 3) as f64 {
+            continue;
+        }
+        let wet = ground < SEA_LEVEL + BEACH_HEIGHT;
+        if wet || super::towns::at(wg.seed, x, z, true).is_some() {
+            return None;
+        }
+        let mut h = Hollow::capsule(start, q, r);
+        h.roofless = true;
+        return Some(h);
+    }
+    None
 }
 
 /// An old mine: a stairway down from a hillside, then corridors.
@@ -497,6 +554,18 @@ fn mine_cells(x: (i64, i64), z: (i64, i64)) -> impl Iterator<Item = (i64, i64)> 
 /// Whether structure cell (cx, cz) must stay clear for a mine's way in.
 pub fn reserved(wg: &WorldGen, cx: i64, cz: i64) -> bool {
     let (x0, z0) = (cx * CELL, cz * CELL);
+    // Cave mouths, with room round them for what stands nearby.
+    let (ax, az) = ((x0 - CAVE).div_euclid(CAVE), (z0 - CAVE).div_euclid(CAVE));
+    for kz in az..=az + 2 {
+        for kx in ax..=ax + 2 {
+            let open = caves(wg, kx, kz).iter().any(|h| {
+                h.roofless && h.overlaps((x0 - 80, x0 + CELL + 80), (z0 - 80, z0 + CELL + 80))
+            });
+            if open {
+                return true;
+            }
+        }
+    }
     let (mx, mz) = (x0.div_euclid(MINE), z0.div_euclid(MINE));
     if !may_have_mine(wg, mx, mz) {
         return false;
