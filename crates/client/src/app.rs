@@ -241,6 +241,7 @@ impl App {
             log::error!("lost connection to the server");
             return true;
         }
+        renderer.set_avatars(self.session.players().map(crate::avatar::origin));
         // Dev aid: SUPERBRICK_SCREENSHOT=file.png saves one frame once
         // terrain has loaded, then exits.
         // Dev aid: SUPERBRICK_ACTIONS="P,P,C,P,B" runs building actions one
@@ -368,6 +369,7 @@ impl ApplicationHandler<UserEvent> for App {
                     renderer.resize(window.inner_size());
                     window.request_redraw();
                 }
+                renderer.set_avatar_mesh(&crate::avatar::mesh(&ShapeRegistry::builtin()));
                 self.renderer = Some(renderer);
             }
         }

@@ -3,6 +3,7 @@
 //! from the frame loop until it moves to a Web Worker. Natively a session
 //! can also join a server over WebTransport (§7.2).
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use glam::DVec3;
@@ -18,6 +19,12 @@ use crate::terrain::{Terrain, TerrainEvent};
 /// streams over several ticks, so a single idle frame proves little).
 const SETTLE: Duration = Duration::from_millis(500);
 
+/// Movement within a section is reported at most this often.
+const REPORT_INTERVAL: Duration = Duration::from_millis(100);
+
+/// How quickly drawn players catch up with reported positions, per second.
+const PLAYER_EASE: f64 = 12.0;
+
 pub struct Session {
     /// `None` only while dropping.
     end: Option<ClientEnd>,
@@ -28,8 +35,12 @@ pub struct Session {
     #[cfg(not(target_arch = "wasm32"))]
     runtime: Option<(tokio::runtime::Runtime, tokio::task::JoinHandle<()>)>,
     terrain: Option<Terrain>,
-    /// Section the server was last told the camera is in.
-    reported: Option<SectionPos>,
+    /// Where the server was last told the camera is, and when.
+    reported: Option<(DVec3, Instant)>,
+    /// Other players: where the server says they are, and where they are
+    /// drawn, easing towards that.
+    players: HashMap<u32, (DVec3, DVec3)>,
+    last_update: Option<Instant>,
     idle_since: Option<Instant>,
     /// Spawn point from the server, until the app takes it.
     spawn: Option<DVec3>,
@@ -68,6 +79,8 @@ impl Session {
             runtime: None,
             terrain: None,
             reported: None,
+            players: HashMap::new(),
+            last_update: None,
             idle_since: None,
             spawn: None,
             #[cfg(target_arch = "wasm32")]
@@ -99,6 +112,8 @@ impl Session {
             runtime: Some((runtime, task)),
             terrain: None,
             reported: None,
+            players: HashMap::new(),
+            last_update: None,
             idle_since: None,
             spawn: None,
         })
@@ -113,10 +128,30 @@ impl Session {
         #[cfg(target_arch = "wasm32")]
         self.server.tick();
 
-        let section = SectionPos::containing(cam.floor().as_i64vec3());
-        if self.reported != Some(section) {
+        let now = Instant::now();
+        let dt = self
+            .last_update
+            .map_or(0.0, |t| (now - t).as_secs_f64().min(0.25));
+        self.last_update = Some(now);
+
+        // Report a new section at once (it decides what's streamed), other
+        // movement at most every REPORT_INTERVAL.
+        let section = |p: DVec3| SectionPos::containing(p.floor().as_i64vec3());
+        let report = match self.reported {
+            None => true,
+            Some((p, t)) => {
+                section(p) != section(cam)
+                    || (p.distance_squared(cam) > 1.0 && now - t >= REPORT_INTERVAL)
+            }
+        };
+        if report {
             self.end().send(ClientMsg::Position(cam))?;
-            self.reported = Some(section);
+            self.reported = Some((cam, now));
+        }
+
+        let ease = 1.0 - (-dt * PLAYER_EASE).exp();
+        for (target, shown) in self.players.values_mut() {
+            *shown += (*target - *shown) * ease;
         }
 
         while let Some(msg) = self.end().try_recv()? {
@@ -129,6 +164,16 @@ impl Session {
                     log::info!("joined: seed {seed}, generator v{gen_version}");
                     self.terrain = Some(Terrain::new(seed));
                     self.spawn = Some(spawn);
+                }
+                ServerMsg::Players(list) => {
+                    let old = std::mem::take(&mut self.players);
+                    self.players = list
+                        .into_iter()
+                        .map(|p| {
+                            let shown = old.get(&p.id).map_or(p.pos, |&(_, s)| s);
+                            (p.id, (p.pos, shown))
+                        })
+                        .collect();
                 }
                 msg => match &mut self.terrain {
                     Some(t) => t.handle(msg, &mut emit),
@@ -172,6 +217,11 @@ impl Session {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn settle_again(&mut self) {
         self.idle_since = None;
+    }
+
+    /// Other players' eye positions.
+    pub fn players(&self) -> impl Iterator<Item = DVec3> + '_ {
+        self.players.values().map(|&(_, shown)| shown)
     }
 
     /// The spawn point, once, when the server has sent it.

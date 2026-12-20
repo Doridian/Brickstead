@@ -78,6 +78,14 @@ pub enum EditOp {
     Remove(WireBrick),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, bitcode::Encode, bitcode::Decode)]
+pub struct PlayerState {
+    /// Stable for as long as the player stays connected.
+    pub id: u32,
+    /// Eye position, in lattice units.
+    pub pos: DVec3,
+}
+
 #[derive(Clone, Debug, PartialEq, bitcode::Encode, bitcode::Decode)]
 pub enum ServerMsg {
     Welcome {
@@ -86,6 +94,9 @@ pub enum ServerMsg {
         /// Where a player starts, in lattice units.
         spawn: DVec3,
     },
+    /// Every other player the client can see, replacing the last list.
+    /// Sent when it changes, at most a few times a second.
+    Players(Vec<PlayerState>),
     /// Sections of column (x, z) above `top` are empty and won't be sent.
     /// Sent before any section of the column.
     Column {
@@ -219,6 +230,10 @@ mod tests {
                 gen_version: 1,
                 spawn: DVec3::new(0.5, -1e9, 7.0),
             },
+            ServerMsg::Players(vec![PlayerState {
+                id: 3,
+                pos: DVec3::new(-1.5, 2.0, 1e12),
+            }]),
             ServerMsg::Column {
                 x: -4,
                 z: i32::MAX,

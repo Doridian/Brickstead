@@ -256,3 +256,40 @@ fn digging_down_streams_the_sections_below() {
         .count();
     assert_eq!(again, 0);
 }
+
+#[test]
+fn players_see_each_other() {
+    let mut server = Server::new(1, None);
+    let a = join(&mut server, DVec3::ZERO);
+    let b = join(&mut server, DVec3::new(100.0, 0.0, 0.0));
+    let players = |msgs: &[ServerMsg]| {
+        msgs.iter()
+            .filter_map(|m| match m {
+                ServerMsg::Players(p) => Some(p.clone()),
+                _ => None,
+            })
+            .next_back()
+    };
+    for _ in 0..3 {
+        server.tick();
+    }
+    let seen_by_a = players(&drain(&a)).unwrap();
+    assert_eq!(seen_by_a.len(), 1);
+    assert_eq!(seen_by_a[0].pos, DVec3::new(100.0, 0.0, 0.0));
+    let seen_by_b = players(&drain(&b)).unwrap();
+    assert_eq!(seen_by_b[0].pos, DVec3::ZERO);
+    assert_ne!(seen_by_a[0].id, seen_by_b[0].id);
+
+    // Nothing new while nobody moves.
+    for _ in 0..3 {
+        server.tick();
+    }
+    assert!(players(&drain(&a)).is_none());
+
+    // A leaving player disappears from the list.
+    drop(b);
+    for _ in 0..3 {
+        server.tick();
+    }
+    assert_eq!(players(&drain(&a)), Some(vec![]));
+}

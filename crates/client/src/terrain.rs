@@ -109,7 +109,7 @@ impl Terrain {
                 from_version,
                 op,
             } => self.edit(section, from_version, op, emit),
-            ServerMsg::Welcome { .. } => {}
+            ServerMsg::Welcome { .. } | ServerMsg::Players(_) => {}
         }
     }
 

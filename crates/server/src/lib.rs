@@ -9,12 +9,12 @@
 
 use std::collections::{HashMap, HashSet};
 
-use glam::{I64Vec3, IVec2, IVec3};
+use glam::{DVec3, I64Vec3, IVec2, IVec3};
 use superbrick_common::compress;
 use superbrick_common::encode::{self, SectionMeta};
 use superbrick_common::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE, SectionPos, WorldBox, split};
 use superbrick_common::protocol::{
-    self, ClientEnd, ClientMsg, EditOp, SectionData, ServerEnd, ServerMsg,
+    self, ClientEnd, ClientMsg, EditOp, PlayerState, SectionData, ServerEnd, ServerMsg,
 };
 use superbrick_common::region::{Backend, RegionError, RegionStore};
 use superbrick_common::section::Section;
@@ -30,6 +30,9 @@ pub mod net;
 pub const SPAWN_HEIGHT: i64 = 60;
 
 pub const TICK_HZ: u32 = 30;
+
+/// Player positions go out at most this often, in ticks (10 Hz).
+const PLAYERS_INTERVAL: u64 = 3;
 /// Columns are streamed within this radius (sections, horizontal). Clients
 /// mesh one less, since a section needs all its neighbours.
 pub const STREAM_RADIUS: i32 = 6;
@@ -63,6 +66,11 @@ where
 
 struct Client {
     end: ServerEnd,
+    id: u32,
+    /// Eye position, once the client has said.
+    pos: Option<DVec3>,
+    /// The players list last sent.
+    players: Vec<PlayerState>,
     /// Column the client is in, once it has said where it is.
     centre: Option<IVec2>,
     /// Columns sent (completely or in part), with the lowest section sent.
@@ -98,6 +106,7 @@ pub struct Server {
     /// Modified sections not saved since their last change.
     unsaved: HashSet<SectionPos>,
     ticks: u64,
+    next_id: u32,
 }
 
 impl Server {
@@ -115,14 +124,19 @@ impl Server {
             modified: HashSet::new(),
             unsaved: HashSet::new(),
             ticks: 0,
+            next_id: 0,
         }
     }
 
     /// Connect an in-process client.
     pub fn connect(&mut self) -> ClientEnd {
         let (client, server) = protocol::in_process();
+        self.next_id += 1;
         self.clients.push(Client {
             end: server,
+            id: self.next_id,
+            pos: None,
+            players: Vec::new(),
             centre: None,
             sent: HashMap::new(),
             pending: Vec::new(),
@@ -132,9 +146,9 @@ impl Server {
     }
 
     /// Where players start: above the ground at the origin.
-    pub fn spawn(&self) -> glam::DVec3 {
+    pub fn spawn(&self) -> DVec3 {
         let ground = self.wg.surface_height(0, 0);
-        glam::DVec3::new(0.0, (ground + SPAWN_HEIGHT) as f64, 0.0)
+        DVec3::new(0.0, (ground + SPAWN_HEIGHT) as f64, 0.0)
     }
 
     pub fn has_clients(&self) -> bool {
@@ -161,6 +175,9 @@ impl Server {
             self.stream(i);
         }
         self.clients.retain(|c| !c.gone);
+        if self.ticks.is_multiple_of(PLAYERS_INTERVAL) {
+            self.send_players();
+        }
         if self.ticks.is_multiple_of(SAVE_INTERVAL) {
             self.save();
         }
@@ -185,6 +202,7 @@ impl Server {
                 let s = SectionPos::containing(p.floor().as_i64vec3()).0;
                 let centre = IVec2::new(s.x, s.z);
                 let c = &mut self.clients[i];
+                c.pos = Some(p);
                 if c.centre != Some(centre) {
                     c.centre = Some(centre);
                     retarget(c, centre);
@@ -376,6 +394,27 @@ impl Server {
             }
             budget = budget.saturating_sub((top - lo + 1).max(1) as usize);
             self.clients[i].sent.insert(col, lo.min(top));
+        }
+    }
+
+    /// Tell each client where everyone else is, if that changed.
+    fn send_players(&mut self) {
+        let all: Vec<PlayerState> = self
+            .clients
+            .iter()
+            .filter_map(|c| {
+                Some(PlayerState {
+                    id: c.id,
+                    pos: c.pos?,
+                })
+            })
+            .collect();
+        for c in &mut self.clients {
+            let others: Vec<_> = all.iter().filter(|p| p.id != c.id).copied().collect();
+            if others != c.players {
+                c.players = others.clone();
+                c.send(ServerMsg::Players(others));
+            }
         }
     }
 

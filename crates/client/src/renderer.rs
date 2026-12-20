@@ -67,6 +67,9 @@ pub struct Renderer {
     ghost_studs: wgpu::RenderPipeline,
     /// Placement preview, drawn translucent over everything else.
     ghost: Option<(SectionPos, GpuSection)>,
+    /// Other players: one mesh, drawn at each origin.
+    avatar: Option<GpuSection>,
+    avatars: Vec<glam::DVec3>,
     sections: HashMap<SectionPos, GpuSection>,
     /// Dev aid: save the next frame to this PNG file.
     #[cfg(not(target_arch = "wasm32"))]
@@ -287,6 +290,8 @@ impl Renderer {
             ghost_terrain,
             ghost_studs,
             ghost: None,
+            avatar: None,
+            avatars: Vec::new(),
             sections: HashMap::new(),
             #[cfg(not(target_arch = "wasm32"))]
             capture: None,
@@ -311,6 +316,17 @@ impl Renderer {
     /// Show a translucent placement preview, or none.
     pub fn set_ghost(&mut self, ghost: Option<(SectionPos, &SectionMesh)>) {
         self.ghost = ghost.map(|(pos, mesh)| (pos, self.gpu_section(mesh)));
+    }
+
+    /// The mesh drawn for each other player.
+    pub fn set_avatar_mesh(&mut self, mesh: &SectionMesh) {
+        self.avatar = Some(self.gpu_section(mesh));
+    }
+
+    /// Where to draw the avatar mesh's section origin this frame.
+    pub fn set_avatars(&mut self, origins: impl IntoIterator<Item = glam::DVec3>) {
+        self.avatars.clear();
+        self.avatars.extend(origins);
     }
 
     fn gpu_section(&self, mesh: &SectionMesh) -> GpuSection {
@@ -390,13 +406,21 @@ impl Renderer {
 
         // Offsets are computed in f64 so they're exact before the cast.
         let draws: Vec<_> = self.sections.iter().collect();
-        // The ghost's offset goes last, at index draws.len().
+        // After the sections come the ghost's offset, then the avatars'.
+        let ghost_at = draws.len() as u32;
+        let avatars_at = ghost_at + self.ghost.is_some() as u32;
+        let avatars = if self.avatar.is_some() {
+            &self.avatars[..]
+        } else {
+            &[]
+        };
         let offsets: Vec<[f32; 4]> = draws
             .iter()
-            .map(|(pos, _)| *pos)
-            .chain(self.ghost.as_ref().map(|(pos, _)| pos))
-            .map(|pos| {
-                let o = pos.origin().as_dvec3() - camera.pos;
+            .map(|(pos, _)| pos.origin().as_dvec3())
+            .chain(self.ghost.as_ref().map(|(pos, _)| pos.origin().as_dvec3()))
+            .chain(avatars.iter().copied())
+            .map(|origin| {
+                let o = origin - camera.pos;
                 [o.x as f32, o.y as f32, o.z as f32, 0.0]
             })
             .collect();
@@ -485,8 +509,22 @@ impl Renderer {
                 let first = (i as u32) << STUD_INDEX_BITS;
                 pass.draw(0..STUD_VERTS, first..first + section.studs);
             }
+            if let Some(avatar) = &self.avatar
+                && !avatars.is_empty()
+            {
+                pass.set_bind_group(1, &avatar.bind, &[]);
+                pass.set_pipeline(&self.terrain);
+                for i in avatars_at..avatars_at + avatars.len() as u32 {
+                    pass.draw(0..avatar.quads * 6, i..i + 1);
+                }
+                pass.set_pipeline(&self.studs);
+                for i in avatars_at..avatars_at + avatars.len() as u32 {
+                    let first = i << STUD_INDEX_BITS;
+                    pass.draw(0..STUD_VERTS, first..first + avatar.studs);
+                }
+            }
             if let Some((_, ghost)) = &self.ghost {
-                let i = draws.len() as u32;
+                let i = ghost_at;
                 pass.set_bind_group(1, &ghost.bind, &[]);
                 pass.set_pipeline(&self.ghost_terrain);
                 pass.draw(0..ghost.quads * 6, i..i + 1);
