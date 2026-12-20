@@ -102,6 +102,24 @@ impl Builder {
         true
     }
 
+    /// Take the shape, colour and turn of the brick under the crosshair:
+    /// its slot if the hotbar has the shape, else in place of the selected
+    /// one. Returns whether there was a brick.
+    pub fn pick(&mut self, terrain: &Terrain, eye: DVec3, dir: DVec3) -> bool {
+        let Some((brick, _, _)) = terrain.raycast(eye, dir, REACH) else {
+            return false;
+        };
+        match self.hotbar.iter().position(|&s| s == brick.kind.shape) {
+            Some(slot) => self.selected = slot,
+            None => self.hotbar[self.selected] = brick.kind.shape,
+        }
+        self.colour = brick.kind.colour.0;
+        if let Some(yaw) = (0..4).find(|&y| Orientation::yaw(y) == brick.orient) {
+            self.yaw = yaw;
+        }
+        true
+    }
+
     /// The edit for breaking the brick under the crosshair.
     pub fn break_target(&self, terrain: &Terrain, eye: DVec3, dir: DVec3) -> Option<EditOp> {
         let (brick, _, _) = terrain.raycast(eye, dir, REACH)?;

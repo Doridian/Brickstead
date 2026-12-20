@@ -270,7 +270,7 @@ impl App {
         renderer.set_hud(self.builder.hud(terrain.registry()));
     }
 
-    /// Break (left) or place (right) at the crosshair.
+    /// Break (left), place (right) or pick (middle) at the crosshair.
     fn click(&mut self, button: MouseButton) {
         let Some(terrain) = self.session.terrain() else {
             return;
@@ -286,6 +286,10 @@ impl App {
                 .place_brick(terrain, eye, dir)
                 .filter(|b| !self.inside_player(terrain, b))
                 .map(|b| EditOp::Place(WireBrick::new(&b))),
+            MouseButton::Middle => {
+                self.builder.pick(terrain, eye, dir);
+                None
+            }
             _ => None,
         };
         if let Some(op) = op {
@@ -345,8 +349,8 @@ impl App {
         // Dev aid: SUPERBRICK_SCREENSHOT=file.png saves one frame once
         // terrain has loaded, then exits.
         // Dev aid: SUPERBRICK_ACTIONS="P,P,C,P,B" runs building actions one
-        // at a time once terrain has settled (P place, B break, C colour,
-        // R rotate, F walk/fly, W wait half a second, 1-6 shape).
+        // at a time once terrain has settled (P place, B break, M pick, C
+        // colour, R rotate, F walk/fly, W wait half a second, 1-6 shape).
         #[cfg(not(target_arch = "wasm32"))]
         if self.session.is_loaded()
             && self.wait_until.is_none_or(|t| now >= t)
@@ -356,6 +360,7 @@ impl App {
             match action.as_str() {
                 "P" => self.click(MouseButton::Right),
                 "B" => self.click(MouseButton::Left),
+                "M" => self.click(MouseButton::Middle),
                 "C" => drop(self.builder.key(KeyCode::KeyC)),
                 "R" => drop(self.builder.key(KeyCode::KeyR)),
                 "F" => drop(self.fly.key(KeyCode::KeyF, ElementState::Pressed)),
