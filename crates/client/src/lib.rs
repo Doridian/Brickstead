@@ -9,6 +9,7 @@ mod build;
 mod camera;
 mod chat;
 mod font;
+mod inventory;
 mod jobs;
 mod light;
 mod lod;
@@ -22,6 +23,7 @@ mod sky;
 mod sky_gpu;
 mod sound;
 mod terrain;
+mod ui;
 mod water;
 mod weather;
 #[cfg(target_arch = "wasm32")]
