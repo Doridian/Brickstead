@@ -20,6 +20,8 @@
 pub mod noise;
 mod trees;
 
+pub use trees::{Tree, trees_in};
+
 use std::collections::HashMap;
 
 use glam::I64Vec3;

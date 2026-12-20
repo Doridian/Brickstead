@@ -62,16 +62,47 @@ pub fn for_each(
     }
 }
 
-fn tree(
+/// Where a tree stands, for drawing it simplified far away.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tree {
+    /// The trunk's corner and the terrain top it stands on, in units.
+    pub x: i64,
+    pub z: i64,
+    pub ground: i64,
+    /// Trunk height in units; the canopy sits on top.
+    pub trunk: i64,
+}
+
+impl Tree {
+    /// Trunk width, canopy width (centred on the trunk) and canopy
+    /// height, in units.
+    pub const TRUNK_WIDTH: i64 = 2 * STUD;
+    pub const CANOPY_WIDTH: i64 = CANOPY[0] * STUD;
+    pub const CANOPY_HEIGHT: i64 = CANOPY.len() as i64 * COURSE;
+}
+
+/// Every tree whose cell overlaps x in `x0..x1`, z in `z0..z1`. A tree
+/// lies wholly inside its cell, and cells tile sections exactly.
+pub fn trees_in(
     wg: &WorldGen,
-    cx: i64,
-    cz: i64,
-    (y0, y1): (i64, i64),
-    emit: &mut impl FnMut(I64Vec3, ShapeId, Orientation, Colour),
+    (x0, x1): (i64, i64),
+    (z0, z1): (i64, i64),
+    mut f: impl FnMut(Tree),
 ) {
+    for cz in z0.div_euclid(CELL)..=(z1 - 1).div_euclid(CELL) {
+        for cx in x0.div_euclid(CELL)..=(x1 - 1).div_euclid(CELL) {
+            if let Some(t) = plan(wg, cx, cz) {
+                f(t);
+            }
+        }
+    }
+}
+
+/// The tree in cell (cx, cz), if one grows there.
+fn plan(wg: &WorldGen, cx: i64, cz: i64) -> Option<Tree> {
     let h = hash2(wg.seed ^ SALT, cx, cz);
     if h % 100 >= CHANCE {
-        return;
+        return None;
     }
     // Trunk corner, in studs from the cell corner, so the widest canopy
     // layer (two studs out from the trunk) stays a stud inside the cell.
@@ -86,10 +117,6 @@ fn tree(
         .map(|(i, j)| column_top(wg, tx + i * STUD, tz + j * STUD))
         .max()
         .expect("four columns");
-    let top = ground + trunk * COURSE + CANOPY.len() as i64 * COURSE;
-    if top <= y0 || ground >= y1 {
-        return;
-    }
     // No tree where the slope would push terrain into the canopy.
     let canopy_y = ground + trunk * COURSE;
     let half = CANOPY[0] / 2 - 1;
@@ -97,10 +124,35 @@ fn tree(
         (-half..CANOPY[0] - half)
             .all(|i| column_top(wg, tx + i * STUD, tz + j * STUD) + COURSE <= canopy_y)
     });
-    if !clear {
+    clear.then_some(Tree {
+        x: tx,
+        z: tz,
+        ground,
+        trunk: trunk * COURSE,
+    })
+}
+
+fn tree(
+    wg: &WorldGen,
+    cx: i64,
+    cz: i64,
+    (y0, y1): (i64, i64),
+    emit: &mut impl FnMut(I64Vec3, ShapeId, Orientation, Colour),
+) {
+    let Some(Tree {
+        x: tx,
+        z: tz,
+        ground,
+        trunk,
+    }) = plan(wg, cx, cz)
+    else {
+        return;
+    };
+    let canopy_y = ground + trunk;
+    if canopy_y + Tree::CANOPY_HEIGHT <= y0 || ground >= y1 {
         return;
     }
-
+    let trunk = trunk / COURSE;
     let shapes = &wg.trees;
     for k in 0..trunk {
         emit(

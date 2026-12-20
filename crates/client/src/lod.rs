@@ -8,9 +8,9 @@
 //! Player edits don't show in the distance yet.
 
 use glam::{DVec2, DVec3, IVec2};
-use superbrick_common::colour::{BROWN, GREEN};
+use superbrick_common::colour::{BROWN, DARK_GREEN, GREEN};
 use superbrick_common::lattice::SECTION_SIZE;
-use superbrick_common::worldgen::WorldGen;
+use superbrick_common::worldgen::{Tree, WorldGen, trees_in};
 
 use crate::mesh::{Quad, SectionMesh, pack_pos};
 
@@ -20,6 +20,8 @@ const CELLS: usize = 32;
 const CELL: i64 = 20;
 /// The coarsest level; a node there covers 32 × 32 columns.
 pub const MAX_LEVEL: u8 = 6;
+/// Trees are drawn up to this level; beyond it they'd be under a pixel.
+const TREE_LEVEL: u8 = 3;
 /// A node is split while the camera is closer than this many node widths.
 const SPLIT: f64 = 3.0;
 /// Coarsest nodes are drawn out to this many node widths.
@@ -242,6 +244,39 @@ pub fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
         }
     }
 
+    // Trees as boxes, near enough to still be seen.
+    if key.level <= TREE_LEVEL {
+        let size = key.span() as i64 * SECTION_SIZE as i64;
+        // A box in units, relative to the node origin, rounded to cells.
+        let mut cuboid = |min: [i64; 3], max: [i64; 3], colour: u16| {
+            let c = |v: i64| v.div_euclid(cell);
+            let r = |v: i64| (v + cell / 2).div_euclid(cell);
+            let (x0, z0) = (r(min[0]), r(min[2]));
+            let (x1, z1) = (r(max[0]).max(x0 + 1), r(max[2]).max(z0 + 1));
+            let y0 = (r(min[1]) - base).clamp(0, 1022);
+            let y1 = (c(max[1] + cell - 1) - base).clamp(y0 + 1, 1023);
+            let [x0, x1, y0, y1, z0, z1] = [x0, x1, y0, y1, z0, z1].map(|v| v as i32);
+            let (w, h, d) = (x1 - x0, y1 - y0, z1 - z0);
+            quad([x0, y1, z0], d, w, 2, colour);
+            quad([x1, y0, z0], h, d, 0, colour);
+            quad([x0, y0, z0], h, d, 1, colour);
+            quad([x0, y0, z1], w, h, 4, colour);
+            quad([x0, y0, z0], w, h, 5, colour);
+        };
+        trees_in(wg, (ox, ox + size), (oz, oz + size), |t| {
+            let (x, z) = (t.x - ox, t.z - oz);
+            let top = t.ground + t.trunk;
+            let w = Tree::TRUNK_WIDTH;
+            cuboid([x, t.ground, z], [x + w, top, z + w], BROWN.0);
+            let inset = (Tree::CANOPY_WIDTH - w) / 2;
+            cuboid(
+                [x - inset, top, z - inset],
+                [x + w + inset, top + Tree::CANOPY_HEIGHT, z + w + inset],
+                DARK_GREEN.0,
+            );
+        });
+    }
+
     LodMesh {
         origin: DVec3::new(ox as f64, (base * cell) as f64, oz as f64),
         scale: cell as f32,
@@ -304,7 +339,8 @@ mod tests {
                 .mesh
                 .quads
                 .iter()
-                .filter(|q| q.face() == 2)
+                .filter(|q| q.face() == 2 && q.colour != DARK_GREEN.0 as u32)
+                .filter(|q| q.colour != BROWN.0 as u32)
                 .map(|q| q.area())
                 .sum();
             assert_eq!(top_area, (CELLS * CELLS) as i64, "level {level}");
