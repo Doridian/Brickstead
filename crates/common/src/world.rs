@@ -155,6 +155,30 @@ impl World {
         Ok(found)
     }
 
+    /// Every brick `brick` would overlap.
+    pub fn overlapping(&self, reg: &ShapeRegistry, brick: &Brick) -> Vec<Brick> {
+        let Some(shape) = reg.get(brick.kind.shape) else {
+            return Vec::new();
+        };
+        let boxes: Vec<WorldBox> = shape
+            .placed_boxes(brick.orient)
+            .map(|b| b.to_world(brick.pos))
+            .collect();
+        let bounds = shape.placed_bounds(brick.orient).to_world(brick.pos);
+        let mut out = Vec::new();
+        self.query(reg, bounds, |_, other| {
+            let hit = reg.get(other.kind.shape).is_some_and(|s| {
+                s.placed_boxes(other.orient)
+                    .map(|b| b.to_world(other.pos))
+                    .any(|ob| boxes.iter().any(|b| b.intersects(ob)))
+            });
+            if hit {
+                out.push(other);
+            }
+        });
+        out
+    }
+
     pub fn place(&mut self, reg: &ShapeRegistry, brick: Brick) -> Result<BrickRef, PlaceError> {
         if let Some(r) = self.find_overlap(reg, &brick)? {
             return Err(PlaceError::Overlap(r));
@@ -223,6 +247,18 @@ impl World {
         dir: DVec3,
         max: f64,
     ) -> Option<RayHit> {
+        self.raycast_by(reg, origin, dir, max, |_| true)
+    }
+
+    /// [`World::raycast`], passing through bricks `hits` turns down.
+    pub fn raycast_by(
+        &self,
+        reg: &ShapeRegistry,
+        origin: DVec3,
+        dir: DVec3,
+        max: f64,
+        hits: impl Fn(&Brick) -> bool,
+    ) -> Option<RayHit> {
         let mut best: Option<RayHit> = None;
         let mut t0 = 0.0;
         while t0 < max {
@@ -236,6 +272,9 @@ impl World {
                 let Some(shape) = reg.get(brick.kind.shape) else {
                     return;
                 };
+                if !hits(&brick) {
+                    return;
+                }
                 for bx in shape.placed_boxes(brick.orient) {
                     // Relative to the origin, so f64 stays exact.
                     let lo = (brick.pos + bx.min.as_i64vec3()).as_dvec3() - origin;

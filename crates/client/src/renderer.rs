@@ -849,7 +849,8 @@ fn create_pipeline(
             buffers: &[],
         },
         primitive: wgpu::PrimitiveState {
-            cull_mode: tested.then_some(wgpu::Face::Back),
+            // Water's surface shows from below too.
+            cull_mode: (tested && pass != Pass::Clear).then_some(wgpu::Face::Back),
             ..Default::default()
         },
         depth_stencil: Some(wgpu::DepthStencilState {

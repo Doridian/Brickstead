@@ -207,14 +207,33 @@ impl Terrain {
 
     /// The first brick along a ray, with the face hit and the distance.
     pub fn raycast(&self, origin: DVec3, dir: DVec3, max: f64) -> Option<(Brick, Dir, f64)> {
-        let hit = self.world.raycast(&self.ctx.reg, origin, dir, max)?;
+        // Aim through water, at what's under it.
+        let hit = self
+            .world
+            .raycast_by(&self.ctx.reg, origin, dir, max, |b| {
+                !superbrick_common::colour::is_clear(b.kind.colour)
+            })?;
         Some((self.world.get(hit.brick)?, hit.face, hit.t))
     }
 
-    /// Every occupancy box of the bricks whose bounds meet `region`.
-    pub fn solid_boxes(&self, region: WorldBox, mut f: impl FnMut(WorldBox)) {
+    /// Every occupancy box of the solid (not see-through) bricks whose
+    /// bounds meet `region`: what walking collides with.
+    pub fn solid_boxes(&self, region: WorldBox, f: impl FnMut(WorldBox)) {
+        self.boxes(region, false, f);
+    }
+
+    /// Every occupancy box of the see-through (water) bricks meeting
+    /// `region`.
+    pub fn water_boxes(&self, region: WorldBox, f: impl FnMut(WorldBox)) {
+        self.boxes(region, true, f);
+    }
+
+    fn boxes(&self, region: WorldBox, clear: bool, mut f: impl FnMut(WorldBox)) {
         let reg = &self.ctx.reg;
         self.world.query(reg, region, |_, b| {
+            if superbrick_common::colour::is_clear(b.kind.colour) != clear {
+                return;
+            }
             let Some(shape) = reg.get(b.kind.shape) else {
                 return;
             };
@@ -236,11 +255,10 @@ impl Terrain {
     }
 
     /// Whether the server would take `brick` as far as we can tell: it fits
-    /// without overlapping anything and connects to something (§6).
+    /// without overlapping anything but water and connects to something
+    /// (§6).
     pub fn can_place(&self, brick: &Brick) -> bool {
-        let reg = &self.ctx.reg;
-        matches!(self.world.find_overlap(reg, brick), Ok(None))
-            && connect::connects(reg, &self.world, brick)
+        connect::displaced(&self.ctx.reg, &self.world, brick).is_some()
     }
 
     /// Apply our own edit `seq` straight away, ahead of the server's answer
@@ -1073,5 +1091,65 @@ mod tests {
         run(&mut fly, &mut cam, 1.0);
         assert!(cam.pos.z > 330.0, "{}", cam.pos.z);
         assert!((cam.pos.y - 174.0).abs() < 1e-6, "on the wall: {}", cam.pos);
+    }
+
+    #[test]
+    fn walkers_sink_slowly_in_water_and_swim_up() {
+        use winit::event::ElementState;
+        use winit::keyboard::KeyCode;
+
+        use crate::camera::{Camera, FlyController};
+
+        let mut t = Terrain::new(1);
+        let reg = ShapeRegistry::builtin();
+        let place = |t: &mut Terrain, pos: [i64; 3], colour| {
+            let b = Brick {
+                kind: superbrick_common::shape::BrickKind {
+                    shape: reg.by_name("brick_8x8").unwrap(),
+                    colour,
+                },
+                pos: I64Vec3::from_array(pos),
+                orient: Default::default(),
+                flags: superbrick_common::section::BrickFlags::NATURAL,
+            };
+            t.world.place(&reg, b).unwrap();
+        };
+        // A floor topped at y = 100 with 120 units of water on it.
+        place(&mut t, [0, 88, 0], superbrick_common::colour::GREEN);
+        for k in 0..10 {
+            place(
+                &mut t,
+                [0, 100 + k * 12, 0],
+                superbrick_common::colour::WATER,
+            );
+        }
+        for y in -1..=1 {
+            t.known.insert(SectionPos(IVec3::new(0, y, 0)));
+        }
+        let mut cam = Camera::new(DVec3::new(40.0, 400.0, 40.0));
+        let mut fly = FlyController::default();
+        fly.key(KeyCode::KeyF, ElementState::Pressed);
+        let dt = 1.0 / 60.0;
+        let run = |fly: &mut FlyController, cam: &mut Camera, secs: f64| {
+            let mut lowest = f64::MAX;
+            for _ in 0..(secs / dt as f64) as usize {
+                fly.update(cam, dt, Some(&t));
+                lowest = lowest.min(cam.pos.y);
+            }
+            lowest
+        };
+        // Falls in, then sinks no faster than swimming pace.
+        run(&mut fly, &mut cam, 0.7);
+        let y = cam.pos.y;
+        assert!(y < 270.0, "in the water: {y}");
+        run(&mut fly, &mut cam, 0.5);
+        assert!(y - cam.pos.y <= 0.5 * 60.0 + 1.0, "sank {}", y - cam.pos.y);
+        // Comes to rest on the floor.
+        run(&mut fly, &mut cam, 5.0);
+        assert!((cam.pos.y - 150.0).abs() < 1e-6, "{}", cam.pos.y);
+        // Space swims back up to the surface.
+        fly.key(KeyCode::Space, ElementState::Pressed);
+        run(&mut fly, &mut cam, 3.0);
+        assert!(cam.pos.y > 220.0 + 50.0 - 56.0, "{}", cam.pos.y);
     }
 }

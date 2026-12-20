@@ -46,9 +46,9 @@ fn golden() {
         let pos = surface_section_at(&wg, pos);
         hash ^= fnv1a(&blob(&reg, &wg, pos)).rotate_left(offset.x as u32);
     }
-    assert_eq!(GEN_VERSION, 4);
+    assert_eq!(GEN_VERSION, 5);
     assert_eq!(
-        hash, 0x6ca4_8932_5cbc_3414,
+        hash, 0xb268_21c1_174c_ab6b,
         "worldgen output changed: {hash:#x}"
     );
 }
@@ -217,8 +217,8 @@ fn trees_stand_on_the_terrain() {
     assert!(falling.is_empty(), "{} unsupported groups", falling.len());
 }
 
-/// Low ground is covered by water plates topped at sea level, which don't
-/// overlap the terrain under them.
+/// Low ground is filled with water up to sea level, without overlapping
+/// the terrain under it.
 #[test]
 fn seas_fill_low_ground() {
     let reg = ShapeRegistry::builtin();
@@ -257,4 +257,16 @@ fn seas_fill_low_ground() {
         }
     });
     assert_eq!(top, Some((SEA_LEVEL, crate::colour::WATER)));
+    // Water fills the column from the lake bed up, with no gap.
+    let (mut bed, mut water) = (i64::MIN, 0);
+    world.query(&reg, column, |_, b| {
+        let h = reg.get(b.kind.shape).unwrap().placed_bounds(b.orient).max.y as i64;
+        if b.kind.colour == crate::colour::WATER {
+            water += h;
+        } else {
+            bed = bed.max(b.pos.y + h);
+        }
+    });
+    assert_eq!(bed + water, SEA_LEVEL, "bed {bed}, water {water}");
+    assert!(water > PLATE);
 }

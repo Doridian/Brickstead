@@ -35,10 +35,10 @@ use crate::section::{BrickFlags, Section, SectionBrick};
 use crate::shape::{BrickKind, Colour, ShapeId, ShapeRegistry};
 
 /// Bump whenever output changes for any input.
-pub const GEN_VERSION: u16 = 4;
+pub const GEN_VERSION: u16 = 5;
 
 /// The water surface, in units. Columns whose terrain ends below it are
-/// covered by a layer of water plates whose tops are here.
+/// filled with water bricks up to here.
 pub const SEA_LEVEL: i64 = -160;
 
 const STUD: i64 = UNITS_PER_STUD as i64;
@@ -262,36 +262,75 @@ impl WorldGen {
             });
         }
 
-        // The water layer: plates over every stud column below the sea.
-        let water_y = SEA_LEVEL - PLATE;
-        if (origin.y..origin.y + SIZE).contains(&water_y) {
-            let course = water_y.div_euclid(COURSE);
+        // Water: from each column's terrain top up to the sea, laid in the
+        // same slots and courses as terrain.
+        let lowest = heights.min - PLATE;
+        let (first, last) = (
+            origin.y.max(lowest).div_euclid(COURSE),
+            (origin.y + SIZE - 1).min(SEA_LEVEL - 1).div_euclid(COURSE),
+        );
+        for course in first..=last {
+            let y0 = course * COURSE;
             let slot = self.small[course.rem_euclid(2) as usize];
             slot.for_each_slot(origin, |x, z| {
-                let (wx, wz) = (slot.size.0 / STUD, slot.size.1 / STUD);
-                let mut mask: Vec<bool> = (0..wz)
-                    .flat_map(|cz| (0..wx).map(move |cx| (cx, cz)))
-                    .map(|(cx, cz)| {
-                        let h = heights.at(x + cx * STUD, z + cz * STUD);
-                        (h + PLATE / 2).div_euclid(PLATE) * PLATE <= water_y
-                    })
-                    .collect();
-                cover(&mut mask, wx, wz, |cx, cz, sx, sz| {
-                    let (shape, orient) = if sx <= sz {
-                        (self.pieces[&(sx, sz, false)], Orientation::yaw(0))
-                    } else {
-                        (self.pieces[&(sz, sx, false)], Orientation::yaw(1))
-                    };
-                    emit(
-                        I64Vec3::new(x + cx * STUD, water_y, z + cz * STUD),
-                        shape,
-                        orient,
-                        colour::WATER,
-                    );
-                });
+                self.flood_slot(&heights, x, y0, z, slot, &mut emit)
             });
         }
         out
+    }
+
+    /// Fill the water in one small slot of the course at `y0`: per stud
+    /// column, the plates between its terrain top and the sea.
+    fn flood_slot(
+        &self,
+        heights: &Heights,
+        x: i64,
+        y0: i64,
+        z: i64,
+        slot: Pattern,
+        emit: &mut impl FnMut(I64Vec3, ShapeId, Orientation, Colour),
+    ) {
+        let (wx, wz) = (slot.size.0 / STUD, slot.size.1 / STUD);
+        // Plate layers of this course under water, per column, as a range.
+        let layers: Vec<(i64, i64)> = (0..wz)
+            .flat_map(|cz| (0..wx).map(move |cx| (cx, cz)))
+            .map(|(cx, cz)| {
+                let h = heights.at(x + cx * STUD, z + cz * STUD);
+                let top = (h + PLATE / 2).div_euclid(PLATE) * PLATE;
+                let lo = ((top.max(y0) - y0) / PLATE).min(3);
+                let hi = ((SEA_LEVEL.min(y0 + COURSE) - y0) / PLATE).max(0);
+                (lo, hi.max(lo))
+            })
+            .collect();
+        if layers.iter().all(|&(lo, hi)| lo == hi) {
+            return;
+        }
+        let mut piece = |cx: i64, cz: i64, sx: i64, sz: i64, y: i64, brick: bool| {
+            let (shape, orient) = if sx <= sz {
+                (self.pieces[&(sx, sz, brick)], Orientation::yaw(0))
+            } else {
+                (self.pieces[&(sz, sx, brick)], Orientation::yaw(1))
+            };
+            emit(
+                I64Vec3::new(x + cx * STUD, y, z + cz * STUD),
+                shape,
+                orient,
+                colour::WATER,
+            );
+        };
+        let mut mask: Vec<bool> = layers.iter().map(|&r| r == (0, 3)).collect();
+        cover(&mut mask, wx, wz, |cx, cz, sx, sz| {
+            piece(cx, cz, sx, sz, y0, true)
+        });
+        for layer in 0..3 {
+            let mut mask: Vec<bool> = layers
+                .iter()
+                .map(|&(lo, hi)| (lo, hi) != (0, 3) && lo <= layer && layer < hi)
+                .collect();
+            cover(&mut mask, wx, wz, |cx, cz, sx, sz| {
+                piece(cx, cz, sx, sz, y0 + layer * PLATE, false)
+            });
+        }
     }
 
     /// Fill one small slot, following the surface per stud column.
@@ -385,6 +424,7 @@ struct Heights {
     z0: i64,
     width: i64,
     data: Vec<i64>,
+    min: i64,
     max: i64,
 }
 
@@ -399,11 +439,13 @@ impl Heights {
             }
         }
         let max = data.iter().copied().max().expect("heightmap is not empty");
+        let min = data.iter().copied().min().expect("heightmap is not empty");
         Self {
             x0,
             z0,
             width,
             data,
+            min,
             max,
         }
     }

@@ -616,3 +616,71 @@ fn days_pass() {
     server.ticks = per_day * 3;
     assert!((server.day() - START_OF_DAY).abs() < 1e-6);
 }
+
+#[test]
+fn building_in_water_takes_the_water_out() {
+    use superbrick_common::colour::{RED, WATER};
+    use superbrick_common::worldgen::SEA_LEVEL;
+    let (x, z) = (-1900, -600);
+    let at = DVec3::new(x as f64, 0.0, z as f64);
+    let mut server = Server::new(1, None);
+    let a = join(&mut server, at);
+    for _ in 0..5 {
+        server.tick();
+    }
+    drain(&a);
+    // The top of the lake bed, under the water.
+    let h = server.wg.surface_height(x, z);
+    server.load_around(WorldBox {
+        min: I64Vec3::new(x, h - 100, z),
+        max: I64Vec3::new(x + 10, SEA_LEVEL + 100, z + 10),
+    });
+    let mut bed = i64::MIN;
+    let reg = &server.reg;
+    let probe = WorldBox {
+        min: I64Vec3::new(x + 5, h - 100, z + 5),
+        max: I64Vec3::new(x + 6, SEA_LEVEL + 100, z + 6),
+    };
+    server.world.query(reg, probe, |_, b| {
+        if b.kind.colour != WATER {
+            let top = reg.get(b.kind.shape).unwrap().placed_bounds(b.orient).max.y as i64;
+            bed = bed.max(b.pos.y + top);
+        }
+    });
+    assert!(bed < SEA_LEVEL - 12, "a lake here: bed {bed}");
+
+    let brick = Brick {
+        kind: superbrick_common::shape::BrickKind {
+            shape: reg.by_name("brick_1x1").unwrap(),
+            colour: RED,
+        },
+        pos: I64Vec3::new(x, bed, z),
+        orient: superbrick_common::orientation::Orientation::IDENTITY,
+        flags: Default::default(),
+    };
+    // Not on the water's surface, though: water holds nothing up.
+    let afloat = Brick {
+        pos: I64Vec3::new(x, SEA_LEVEL, z),
+        ..brick
+    };
+    a.send(ClientMsg::Edit(1, EditOp::Place(WireBrick::new(&afloat))))
+        .unwrap();
+    a.send(ClientMsg::Edit(2, EditOp::Place(WireBrick::new(&brick))))
+        .unwrap();
+    server.tick();
+    let msgs = drain(&a);
+    assert!(msgs.contains(&ServerMsg::Rejected { seq: 1 }));
+    let ops: Vec<EditOp> = edits(&msgs).into_iter().map(|(_, _, op)| op).collect();
+    let (last, removed) = ops.split_last().unwrap();
+    assert_eq!(*last, EditOp::Place(WireBrick::new(&brick)));
+    assert!(!removed.is_empty());
+    for op in removed {
+        let EditOp::Remove(w) = op else {
+            panic!("{op:?}")
+        };
+        assert_eq!(w.brick(&server.reg).unwrap().kind.colour, WATER);
+    }
+    let world_brick = server.world.find(&server.reg, brick.key());
+    assert!(world_brick.is_some());
+    assert!(server.world.overlapping(&server.reg, &brick).len() == 1);
+}

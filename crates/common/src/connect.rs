@@ -80,6 +80,22 @@ pub fn connects(reg: &ShapeRegistry, world: &World, brick: &Brick) -> bool {
     !connected(reg, world, brick).is_empty()
 }
 
+/// The water bricks placing `brick` would take out of `world`, if placing
+/// it is otherwise fine: it overlaps nothing but water, and connects to
+/// something other than water (which holds nothing up). `None` if it
+/// can't be placed.
+pub fn displaced(reg: &ShapeRegistry, world: &World, brick: &Brick) -> Option<Vec<Brick>> {
+    use crate::colour::is_clear;
+    let in_way = world.overlapping(reg, brick);
+    if !in_way.iter().all(|b| is_clear(b.kind.colour)) {
+        return None;
+    }
+    connected(reg, world, brick)
+        .iter()
+        .any(|b| !is_clear(b.kind.colour))
+        .then_some(in_way)
+}
+
 /// Bricks a support search visits before giving up and assuming the
 /// component is held (which keeps a huge build from stalling the server).
 pub const SEARCH_LIMIT: usize = 4096;

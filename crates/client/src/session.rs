@@ -266,7 +266,16 @@ impl Session {
     pub fn edit(&mut self, op: EditOp) {
         self.next_seq = self.next_seq.wrapping_add(1);
         let seq = self.next_seq;
-        if !self.terrain.as_mut().is_some_and(|t| t.predict(seq, op)) {
+        let Some(t) = self.terrain.as_mut() else {
+            return;
+        };
+        // Placing into water isn't predicted (the server takes the water
+        // out first); anything else that can't apply would be refused.
+        let into_water = match op {
+            EditOp::Place(w) => w.brick(t.registry()).is_some_and(|b| t.can_place(&b)),
+            EditOp::Remove(_) => false,
+        };
+        if !t.predict(seq, op) && !into_water {
             return;
         }
         // A lost connection shows up in the next update.

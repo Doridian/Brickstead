@@ -343,8 +343,17 @@ impl Server {
             EditOp::Place(w) => {
                 let brick = w.brick(&self.reg)?;
                 self.load_around(self.reach(&brick));
-                if !connect::connects(&self.reg, &self.world, &brick) {
-                    return None;
+                // Building in water takes out the water in the way.
+                for water in connect::displaced(&self.reg, &self.world, &brick)? {
+                    let r = self.world.find(&self.reg, water.key())?;
+                    self.world.remove(&self.reg, r)?;
+                    let (section, from_version) = self.touched(r.section);
+                    self.broadcast_edit(
+                        section,
+                        from_version,
+                        EditOp::Remove(WireBrick::new(&water)),
+                        None,
+                    );
                 }
                 self.world.place(&self.reg, brick).ok()?
             }

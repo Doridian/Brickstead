@@ -94,6 +94,12 @@ const GRAVITY: f64 = 1100.0;
 const JUMP_SPEED: f64 = 290.0;
 /// Ledges up to one brick high are stepped onto without jumping.
 const STEP: f64 = 12.0;
+/// In water: gravity is weaker, sinking is slow and Space swims up (units
+/// per second², per second, per second). Moving through it is slower.
+const WATER_GRAVITY: f64 = 250.0;
+const SINK_SPEED: f64 = 60.0;
+const SWIM_SPEED: f64 = 90.0;
+const SWIM_SLOWDOWN: f64 = 0.6;
 
 /// Moving the camera. Flying is spectator-style: WASD moves in the look
 /// direction projected onto the horizontal plane, Space and Shift move
@@ -222,11 +228,14 @@ impl FlyController {
             return;
         }
         let body = self.body(camera).expect("walking");
-        let speed = WALK_SPEED * if self.sprint { WALK_SPRINT } else { 1.0 };
+        let wet = physics::wet(t, body);
+        let speed = WALK_SPEED
+            * if self.sprint { WALK_SPRINT } else { 1.0 }
+            * if wet { SWIM_SLOWDOWN } else { 1.0 };
         let step = dir * speed * dt;
         let (mut moved, blocked) = physics::sweep(t, body, step);
-        // Walk up a ledge instead of into it.
-        if self.on_ground && (blocked[0] || blocked[2]) {
+        // Walk (or swim) up a ledge instead of into it.
+        if (self.on_ground || wet) && (blocked[0] || blocked[2]) {
             let (up, _) = physics::sweep(t, body, DVec3::Y * STEP);
             let raised = body.translate(up);
             let (across, _) = physics::sweep(t, raised, step);
@@ -237,10 +246,18 @@ impl FlyController {
         }
         let body = body.translate(moved);
 
-        if self.on_ground && self.up {
-            self.fall = JUMP_SPEED;
+        if wet {
+            self.fall = if self.up {
+                SWIM_SPEED
+            } else {
+                (self.fall - WATER_GRAVITY * dt).max(-SINK_SPEED)
+            };
+        } else {
+            if self.on_ground && self.up {
+                self.fall = JUMP_SPEED;
+            }
+            self.fall -= GRAVITY * dt;
         }
-        self.fall -= GRAVITY * dt;
         let (dy, hit) = physics::sweep(t, body, DVec3::Y * self.fall * dt);
         self.on_ground = hit[1] && self.fall < 0.0;
         if hit[1] {

@@ -26,6 +26,17 @@ impl Aabb {
     }
 }
 
+/// Whether `b` is in water.
+pub fn wet(terrain: &Terrain, b: Aabb) -> bool {
+    let region = WorldBox {
+        min: b.min.floor().as_i64vec3(),
+        max: b.max.ceil().as_i64vec3(),
+    };
+    let mut wet = false;
+    terrain.water_boxes(region, |w| wet |= b.intersects(w));
+    wet
+}
+
 /// Move `b` by up to `delta`: vertically first, then along x and z, each
 /// stopped by the first brick in the way. Returns how far it moved and on
 /// which axes it was stopped. Boxes it already overlaps don't stop it, so
