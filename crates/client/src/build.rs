@@ -16,7 +16,7 @@ use crate::terrain::Terrain;
 pub const REACH: f64 = 400.0;
 
 /// Shapes on the number keys, in pages that Tab switches between.
-const PAGES: [[&str; 8]; 2] = [
+const PAGES: [[&str; 8]; 3] = [
     [
         "brick_2x4",
         "brick_2x2",
@@ -36,6 +36,18 @@ const PAGES: [[&str; 8]; 2] = [
         "slope_4x2",
         "slope_inverted_2x2",
         "slope_inverted_1x2",
+    ],
+    // Electricity: panels and batteries, lamps (in the lamp colour) and
+    // wires (in copper) of any shape.
+    [
+        "solar_panel_2x2",
+        "battery_1x1",
+        "battery_2x2",
+        "round_brick_1x1",
+        "plate_1x2",
+        "plate_1x4",
+        "tile_1x2",
+        "lamp_post",
     ],
 ];
 const SLOTS: usize = PAGES[0].len();
@@ -144,6 +156,11 @@ impl Builder {
                 let n = COLOURS.len() as u16;
                 let step = if code == KeyCode::KeyC { 1 } else { n - 1 };
                 self.colour = (self.colour + step) % n;
+                if !superbrick_common::colour::is_buildable(superbrick_common::shape::Colour(
+                    self.colour,
+                )) {
+                    self.colour = (self.colour + step) % n;
+                }
                 log::info!("colour: {}", COLOURS[self.colour as usize].name);
                 return true;
             }

@@ -586,6 +586,49 @@ fn lamp_post(name: &str) -> BrickShape {
     s
 }
 
+/// A 2 × 2 solar panel: a tile framed round its edge, with a cross
+/// dividing it into four cells.
+fn solar_panel(name: &str) -> BrickShape {
+    let w = 2 * S;
+    let mut boxes = vec![bx(0, 0, 0, w, P - 1, w)];
+    for (x0, z0, x1, z1) in [
+        (0, 0, w, 1),
+        (0, w - 1, w, w),
+        (0, 1, 1, w - 1),
+        (w - 1, 1, w, w - 1),
+        (S - 1, 1, S + 1, w - 1),
+        (1, S - 1, w - 1, S + 1),
+    ] {
+        boxes.push(bx(x0, P - 1, z0, x1, P, z1));
+    }
+    let mut s = BrickShape::new(
+        name,
+        vec![bx(0, 0, 0, w, P, w)],
+        connectors(2, 2, None, true),
+    );
+    s.solid = boxes;
+    s
+}
+
+/// A battery `studs` square: a brick a little lower than usual with a
+/// terminal standing on it under each stud.
+fn battery(name: &str, studs: i32) -> BrickShape {
+    let w = studs * S;
+    let mut boxes = vec![bx(0, 0, 0, w, B - 2, w)];
+    for x in 0..studs {
+        for z in 0..studs {
+            boxes.push(bx(x * S + 2, B - 2, z * S + 2, x * S + 8, B, z * S + 8));
+        }
+    }
+    let mut s = BrickShape::new(
+        name,
+        vec![bx(0, 0, 0, w, B, w)],
+        connectors(studs, studs, Some(B), true),
+    );
+    s.solid = boxes;
+    s
+}
+
 /// Every special piece, to register after the plain bricks.
 pub fn all() -> Vec<BrickShape> {
     vec![
@@ -615,6 +658,9 @@ pub fn all() -> Vec<BrickShape> {
         tile("tile_4x4", 4, 4),
         fence("fence_1x4"),
         lamp_post("lamp_post"),
+        solar_panel("solar_panel_2x2"),
+        battery("battery_1x1", 1),
+        battery("battery_2x2", 2),
     ]
 }
 

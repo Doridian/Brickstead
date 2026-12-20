@@ -335,7 +335,7 @@ fn pine(wg: &WorldGen, b: &mut Build, (x, z): (i64, i64), h: u64) -> Option<()> 
 }
 
 /// A tower in red and white bands on a stone plinth, with a lamp behind
-/// glass under a red cone.
+/// glass on a battery, under a copper cap with solar panels and red cones.
 fn lighthouse(wg: &WorldGen, b: &mut Build, (x, z): (i64, i64), h: u64) -> Option<()> {
     let g = flat(wg, x, z, 8, 8, COURSE)?;
     b.fill(x, g, z, 8, 8, false, colour::DARK_GREY);
@@ -352,19 +352,36 @@ fn lighthouse(wg: &WorldGen, b: &mut Build, (x, z): (i64, i64), h: u64) -> Optio
     }
     b.fill(tx, y, tz, 6, 6, true, colour::DARK_GREY);
     y += PLATE;
-    for _ in 0..2 {
-        b.put(
-            "brick_2x2",
-            tx + 2 * STUD,
-            y,
-            tz + 2 * STUD,
-            0,
-            colour::LAMP,
-        );
+    for k in 0..3 {
+        let (shape, c) = if k == 0 {
+            ("battery_2x2", colour::BLACK)
+        } else {
+            ("brick_2x2", colour::LAMP)
+        };
+        b.put(shape, tx + 2 * STUD, y, tz + 2 * STUD, 0, c);
         b.ring(tx + STUD, y, tz + STUD, 4, 4, 1, 0, colour::GLASS);
         y += COURSE;
     }
-    b.put("cone_4x4", tx + STUD, y, tz + STUD, 0, colour::RED);
+    b.fill(tx + STUD, y, tz + STUD, 4, 4, true, colour::COPPER);
+    y += PLATE;
+    for (i, j) in [(0, 0), (1, 1)] {
+        b.put(
+            "solar_panel_2x2",
+            tx + (1 + 2 * i) * STUD,
+            y,
+            tz + (1 + 2 * j) * STUD,
+            0,
+            colour::DARK_BLUE,
+        );
+        b.put(
+            "cone_2x2",
+            tx + (3 - 2 * i) * STUD,
+            y,
+            tz + (1 + 2 * j) * STUD,
+            0,
+            colour::RED,
+        );
+    }
     Some(())
 }
 

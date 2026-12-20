@@ -565,9 +565,11 @@ fn building(
     wall_course(b, (x, top, z), (w, d), trim, None, false);
 }
 
-/// A street lamp standing at (x, y, z).
+/// A solar street light at (x, z) on y: a post, a battery, the lamp, and
+/// a solar panel over it (reaching a stud to +x and +z) that keeps it lit
+/// through the night (§5.2).
 pub(crate) fn street_lamp(b: &mut Build, x: i64, y: i64, z: i64) {
-    for k in 0..5 {
+    for k in 0..4 {
         b.put(
             "round_brick_1x1",
             x,
@@ -577,7 +579,22 @@ pub(crate) fn street_lamp(b: &mut Build, x: i64, y: i64, z: i64) {
             colour::DARK_GREY,
         );
     }
-    b.put("round_brick_1x1", x, y + 5 * COURSE, z, 0, colour::LAMP);
+    solar_lamp(b, x, y + 4 * COURSE, z);
+}
+
+/// A battery at (x, z) on y, a lamp on it and a solar panel on that: two
+/// courses and a plate, enough to keep the lamp lit all night.
+pub(crate) fn solar_lamp(b: &mut Build, x: i64, y: i64, z: i64) {
+    b.put("battery_1x1", x, y, z, 0, colour::BLACK);
+    b.put("round_brick_1x1", x, y + COURSE, z, 0, colour::LAMP);
+    b.put(
+        "solar_panel_2x2",
+        x,
+        y + 2 * COURSE,
+        z,
+        0,
+        colour::DARK_BLUE,
+    );
 }
 
 /// A small park tree on a 4 × 4 spot.
@@ -846,7 +863,7 @@ fn bank(wg: &WorldGen, b: &mut Build, t: &Town, x: i64, z: i64) {
             floor,
             z + cz * STUD,
             0,
-            colour::LAMP,
+            colour::FLAME,
         );
     }
     for k in 0..6 {
@@ -1144,7 +1161,7 @@ fn station(b: &mut Build, t: &Town) {
         };
         b.put("round_brick_1x1", mx, y + k * COURSE, mz, 0, c);
     }
-    b.put("round_brick_1x1", mx, y + 14 * COURSE, mz, 0, colour::LAMP);
+    solar_lamp(b, mx, y + 14 * COURSE, mz);
     // Solar panels in rows.
     for row in 0..3 {
         for k in 0..4 {
@@ -1152,7 +1169,16 @@ fn station(b: &mut Build, t: &Town) {
             plan.paint(i, j, 4, 2, None);
             let (x, z) = at(i, j);
             b.put("brick_2x4", x, y, z, 1, colour::LIGHT_GREY);
-            b.put("tile_2x4", x, y + COURSE, z, 1, colour::DARK_BLUE);
+            for k in 0..2 {
+                b.put(
+                    "solar_panel_2x2",
+                    x + 2 * k * STUD,
+                    y + COURSE,
+                    z,
+                    0,
+                    colour::DARK_BLUE,
+                );
+            }
         }
     }
     // Fuel tanks.
@@ -1518,7 +1544,7 @@ fn castle(b: &mut Build, t: &Town) {
     // Torches on the wall either side of the gate.
     for dx in [gate - 1, gate + 6] {
         let (tx, tz) = at(10 + dx, 5);
-        b.put("round_brick_1x1", tx, top, tz, 0, colour::LAMP);
+        b.put("round_brick_1x1", tx, top, tz, 0, colour::FLAME);
     }
     // The keep, and a path to it from the gate.
     let (kx, kz) = at(w / 2 - 8, w / 2 - 8);

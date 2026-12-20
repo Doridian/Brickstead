@@ -16,6 +16,7 @@ mod lod;
 mod mesh;
 mod particles;
 mod physics;
+mod power;
 mod renderer;
 mod session;
 mod sky;

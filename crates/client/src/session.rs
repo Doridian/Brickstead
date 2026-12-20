@@ -345,6 +345,13 @@ impl Session {
         self.terrain.as_ref()
     }
 
+    /// Tell the world the time of day, for solar power.
+    pub fn set_day(&mut self, day: f64) {
+        if let Some(t) = &mut self.terrain {
+            t.day = day;
+        }
+    }
+
     /// Change the world: shown at once, then confirmed or undone by the
     /// server. Edits that can't apply to what we have aren't sent.
     pub fn edit(&mut self, op: EditOp) {

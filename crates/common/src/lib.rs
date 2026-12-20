@@ -10,6 +10,7 @@ pub mod encode;
 pub mod lattice;
 pub mod orientation;
 pub mod pieces;
+pub mod power;
 pub mod protocol;
 pub mod region;
 pub mod section;

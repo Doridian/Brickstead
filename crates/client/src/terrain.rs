@@ -12,6 +12,7 @@
 //! generated), and every section whose faces they can change is meshed
 //! again. If a version doesn't match, the client asks for the column anew.
 
+use crate::power::Power;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
@@ -96,6 +97,10 @@ pub struct Terrain {
     outbox: Vec<ClientMsg>,
     /// Constructs: their bricks as spawned, and where they are now.
     constructs: HashMap<u32, Loose>,
+    /// Which lamps have power.
+    power: Power,
+    /// The time of day (0 midnight, 0.5 noon), for solar power.
+    pub day: f64,
     ctx: Arc<Context>,
 }
 
@@ -119,6 +124,8 @@ impl Terrain {
     fn with_context(ctx: Arc<Context>) -> Self {
         Self {
             jobs: Jobs::new(ctx.clone()),
+            power: Power::new(&ctx.reg),
+            day: 0.5,
             ctx,
             remesh: HashSet::new(),
             pending_edits: HashMap::new(),
@@ -409,11 +416,16 @@ impl Terrain {
             max: brick.pos + size,
         });
         self.reroof(SectionPos::containing(brick.pos));
-        // Light from or around it reaches further than its bricks touch.
+        self.relight_near(brick.pos, brick.pos + size);
+    }
+
+    /// Relight the sections that light from or around the box `lo..hi`
+    /// reaches: further than its bricks touch.
+    fn relight_near(&mut self, lo: I64Vec3, hi: I64Vec3) {
         let reach = light::REACH as i64;
         let s = I64Vec3::splat(SECTION_SIZE as i64);
-        let lo = (brick.pos - reach).div_euclid(s);
-        let hi = (brick.pos + size + reach).div_euclid(s);
+        let lo = (lo - reach).div_euclid(s);
+        let hi = (hi + reach).div_euclid(s);
         for z in lo.z..=hi.z {
             for y in lo.y..=hi.y {
                 for x in lo.x..=hi.x {
@@ -598,6 +610,11 @@ impl Terrain {
             }
         }
 
+        // Lamps that went on or off light differently, and look it.
+        for lamp in self.power.update(&self.ctx.reg, &self.world, self.day) {
+            self.relight_near(lamp, lamp + 1);
+        }
+
         let cap = self.jobs.capacity();
         if self.dirty {
             self.dirty = false;
@@ -618,7 +635,7 @@ impl Terrain {
                 let mut snapshot = World::new();
                 for n in neighbourhood(pos) {
                     if let Some(s) = self.world.section_arc(n) {
-                        snapshot.insert_section(n, s.clone());
+                        snapshot.insert_section(n, self.power.as_drawn(&self.ctx.reg, n, s));
                     }
                 }
                 self.unmeshed.remove(&pos);

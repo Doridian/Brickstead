@@ -670,6 +670,8 @@ impl App {
             self.fly
                 .update(&mut self.camera, dt, self.session.terrain());
         }
+        let day = self.day();
+        self.session.set_day(day);
         let Some(renderer) = &mut self.renderer else {
             return false;
         };

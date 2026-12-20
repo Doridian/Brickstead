@@ -46,6 +46,12 @@ pub const CRYSTAL_PINK: Colour = Colour(34);
 pub const CRYSTAL_BLUE: Colour = Colour(35);
 pub const BLUE_GLASS: Colour = Colour(36);
 pub const TEAL_GLASS: Colour = Colour(37);
+/// Carries electricity (§5.2), whatever its shape.
+pub const COPPER: Colour = Colour(38);
+/// Fire: glows like a lamp but needs no power.
+pub const FLAME: Colour = Colour(39);
+/// How an unpowered lamp is drawn; not for building with.
+pub const LAMP_OFF: Colour = Colour(40);
 
 pub const COLOURS: &[ColourDef] = &[
     ColourDef {
@@ -204,6 +210,18 @@ pub const COLOURS: &[ColourDef] = &[
         name: "teal_glass",
         rgb: [90, 190, 190],
     },
+    ColourDef {
+        name: "copper",
+        rgb: [196, 112, 60],
+    },
+    ColourDef {
+        name: "flame",
+        rgb: [255, 150, 40],
+    },
+    ColourDef {
+        name: "lamp_off",
+        rgb: [176, 160, 112],
+    },
 ];
 
 /// Whether bricks of this colour are water: walked through (swum in),
@@ -221,7 +239,13 @@ pub fn is_glass(c: Colour) -> bool {
 /// Whether bricks of this colour glow and light what's around them:
 /// lamps, and the crystals that light caves.
 pub fn is_lamp(c: Colour) -> bool {
-    c == LAMP || c == CRYSTAL_PINK || c == CRYSTAL_BLUE
+    c == LAMP || c == FLAME || c == CRYSTAL_PINK || c == CRYSTAL_BLUE
+}
+
+/// Whether players build with this colour (not just how something is
+/// drawn).
+pub fn is_buildable(c: Colour) -> bool {
+    c != LAMP_OFF
 }
 
 /// Whether bricks of this colour are see-through (drawn blended, and

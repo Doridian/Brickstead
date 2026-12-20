@@ -843,7 +843,7 @@ fn furnish(wg: &WorldGen, m: &Mine, mx: i64, mz: i64) -> Vec<Piece> {
                     floor + 5 * COURSE - PLATE,
                     lz,
                     0,
-                    colour::LAMP,
+                    colour::FLAME,
                     false,
                 );
             }

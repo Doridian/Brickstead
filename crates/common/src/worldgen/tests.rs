@@ -46,7 +46,7 @@ fn golden() {
         let pos = surface_section_at(&wg, pos);
         hash ^= fnv1a(&blob(&reg, &wg, pos)).rotate_left(offset.x as u32);
     }
-    assert_eq!(GEN_VERSION, 18);
+    assert_eq!(GEN_VERSION, 19);
     assert_eq!(
         hash, 0x639b_8bb6_8d70_23d3,
         "worldgen output changed: {hash:#x}"
@@ -339,7 +339,7 @@ fn every_biome_has_its_features() {
         ("dome_4x4", crate::colour::RED, "a mushroom"),
         ("coral_fan", crate::colour::CORAL, "a reef"),
         ("seaweed", crate::colour::GREEN, "seaweed"),
-        ("cone_4x4", crate::colour::RED, "a lighthouse"),
+        ("solar_panel_2x2", crate::colour::DARK_BLUE, "a lighthouse"),
     ];
     let mut found = vec![None; wanted.len()];
     let mut biomes = std::collections::HashSet::new();
@@ -472,7 +472,7 @@ fn the_mine_by_spawn_is_furnished() {
         "no timbers: {kinds:?}"
     );
     assert!(
-        has("round_plate_1x1", crate::colour::LAMP),
+        has("round_plate_1x1", crate::colour::FLAME),
         "no lamps: {kinds:?}"
     );
     assert!(
@@ -719,5 +719,54 @@ fn bridges_stand() {
             "{class:?} bridge at {p}: {} loose groups",
             falling.len()
         );
+    }
+}
+
+/// Every lamp built in the spawn city and on a lighthouse has the solar
+/// panels and batteries to stay lit all day and night (§5.2).
+#[test]
+fn built_lamps_have_power() {
+    use crate::power;
+    let reg = ShapeRegistry::builtin();
+    let wg = WorldGen::new(SEED, &reg);
+    let roles = power::Roles::new(&reg);
+    // A sun up from 6:00 to 18:00, strongest at noon.
+    let sun = |day: f64| {
+        let t = (day - 0.25) * 2.0;
+        if (0.0..=1.0).contains(&t) {
+            (std::f64::consts::PI * t).sin() as f32 * 0.94
+        } else {
+            0.0
+        }
+    };
+    for (what, x, z, at_least) in [
+        ("the city", 1160, 1160, 30),
+        ("the lighthouse", 480, 3360, 2),
+    ] {
+        let (world, _) = build_around(&reg, &wg, x, z);
+        let parts: Vec<power::Part> = world
+            .sections()
+            .flat_map(|(pos, section)| {
+                power::parts(&reg, &roles, pos.origin(), section.iter().map(|(_, b)| b))
+            })
+            .collect();
+        let (of, nets) = power::networks(&parts);
+        let lamps: Vec<usize> = (0..parts.len())
+            .filter(|&i| parts[i].role == power::Role::Lamp)
+            .collect();
+        assert!(
+            lamps.len() >= at_least,
+            "{what}: only {} lamps",
+            lamps.len()
+        );
+        for i in lamps {
+            let net = &nets[of[i]];
+            let on = power::schedule(net, sun);
+            assert!(
+                on.iter().all(|&o| o),
+                "{what}: lamp at {} dark some of the day: {net:?}",
+                parts[i].pos
+            );
+        }
     }
 }
