@@ -35,7 +35,7 @@ use crate::section::{BrickFlags, Section, SectionBrick};
 use crate::shape::{BrickKind, Colour, ShapeId, ShapeRegistry};
 
 /// Bump whenever output changes for any input.
-pub const GEN_VERSION: u16 = 5;
+pub const GEN_VERSION: u16 = 6;
 
 /// The water surface, in units. Columns whose terrain ends below it are
 /// filled with water bricks up to here.
@@ -50,6 +50,9 @@ const SIZE: i64 = SECTION_SIZE as i64;
 const DEEP: i64 = 8 * COURSE;
 /// Depth below the surface (measured from a piece's top) of each material.
 const GRASS_DEPTH: i64 = COURSE;
+/// Ground less than this far above the sea (and the lake beds under it)
+/// is sand instead of grass.
+pub const BEACH_HEIGHT: i64 = COURSE;
 const DIRT_DEPTH: i64 = 8 * COURSE;
 /// Largest slot footprint, in units: the heightmap margin a section needs.
 const MAX_SLOT: i64 = 8 * STUD;
@@ -364,7 +367,11 @@ impl WorldGen {
                 .expect("pieces are not empty");
             let depth = surface - top;
             let colour = if depth < GRASS_DEPTH {
-                colour::GREEN
+                if surface < SEA_LEVEL + BEACH_HEIGHT {
+                    colour::TAN
+                } else {
+                    colour::GREEN
+                }
             } else if depth < DIRT_DEPTH {
                 colour::BROWN
             } else {

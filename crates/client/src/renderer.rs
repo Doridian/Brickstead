@@ -707,6 +707,8 @@ impl Renderer {
                 }
             }
             // See-through faces, after everything opaque.
+            let [r, g, b] = CLEAR_FILTER;
+            pass.set_blend_constant(wgpu::Color { r, g, b, a: 1.0 });
             pass.set_pipeline(&self.clear_terrain);
             for (i, (_, section)) in draws.iter().enumerate() {
                 if section.clear_quads == 0 || !section_seen(&offsets[i]) {
@@ -821,6 +823,10 @@ impl Renderer {
 }
 
 /// How a pipeline treats depth and colour.
+/// How much of the light behind water gets through it, per channel
+/// (linear): it keeps blue and loses red, like real water.
+const CLEAR_FILTER: [f64; 3] = [0.22, 0.42, 0.55];
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Pass {
     /// Opaque scene geometry: depth-tested and written, back faces culled.
@@ -884,7 +890,19 @@ fn create_pipeline(
             compilation_options: Default::default(),
             targets: &[Some(wgpu::ColorTargetState {
                 format,
-                blend: (!scene).then_some(wgpu::BlendState::ALPHA_BLENDING),
+                blend: match pass {
+                    Pass::Scene => None,
+                    // Its own colour, plus what's behind it through a filter.
+                    Pass::Clear => Some(wgpu::BlendState {
+                        color: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::SrcAlpha,
+                            dst_factor: wgpu::BlendFactor::Constant,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                        alpha: wgpu::BlendComponent::OVER,
+                    }),
+                    Pass::Ghost | Pass::Overlay => Some(wgpu::BlendState::ALPHA_BLENDING),
+                },
                 write_mask: wgpu::ColorWrites::ALL,
             })],
         }),
