@@ -28,6 +28,8 @@ cargo run -p superbrick-server   # dedicated server
 python3 -m http.server -d web    # then open http://localhost:8000 in a WebGPU browser
 ```
 
+To check the web client without a GPU or a display, `python3 web/shot.py http://localhost:8000/ /tmp/profile 20 shot.png` runs it in headless Chromium with software WebGPU, prints its console and saves a screenshot.
+
 Client controls: click to capture the mouse, Escape to release. WASD to fly, Space/Shift for up/down, Control to sprint, scroll wheel to change speed. F switches to walking (Space jumps, one-brick ledges are stepped up) and back. Left click breaks the brick under the crosshair, right click places one against it; 1–6 pick the shape, R rotates, C cycles the colour.
 
 Multiplayer: `cargo run -p superbrick-server -- [--port 4433] [--seed 1] [--world DIR]` serves a world over WebTransport and prints the certificate hash (also kept in `cert-hash` in the world folder; the certificate is replaced every 10 days). Join natively with `SUPERBRICK_CONNECT=https://localhost:4433 SUPERBRICK_CERT_HASH=<hash> cargo run`. In the browser, open the page with `?connect=https://localhost:4433&hash=<hash>`.

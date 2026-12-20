@@ -17,14 +17,17 @@ mod sky;
 mod terrain;
 #[cfg(target_arch = "wasm32")]
 mod webnet;
+#[cfg(target_arch = "wasm32")]
+mod websave;
 
 pub use app::run;
 
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen::prelude::wasm_bindgen(start)]
-pub fn wasm_start() {
+pub async fn wasm_start() {
     console_error_panic_hook::set_once();
     console_log::init_with_level(log::Level::Info).expect("failed to init logger");
+    websave::load(app::SEED).await;
     if let Err(err) = run() {
         log::error!("{err:?}");
     }

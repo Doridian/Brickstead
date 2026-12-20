@@ -254,3 +254,39 @@ fn file_store_round_trip() {
     store.close_all();
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn memory_backend_keeps_sections_and_reports_changed_files() {
+    let files = SharedFiles::default();
+    let pos = SectionPos(IVec3::new(3, -1, 40));
+    let mut store = RegionStore::new(MemBackend {
+        files: files.clone(),
+    });
+    assert_eq!(store.load(pos).unwrap(), None);
+    store.save([(pos, &b"hello"[..], 1)]).unwrap();
+    store.backend_mut().write_file("players.bin", b"p").unwrap();
+    let dirty = files.lock().unwrap().take_dirty();
+    assert_eq!(
+        dirty,
+        vec!["players.bin".to_owned(), "r.0.-1.5.sbr".to_owned()]
+    );
+    assert!(files.lock().unwrap().take_dirty().is_empty());
+
+    // A fresh store over a copy of the files (as after a reload) sees it.
+    let copy = MemFiles {
+        files: files.lock().unwrap().files.clone(),
+        ..Default::default()
+    };
+    let mut again = RegionStore::new(MemBackend {
+        files: std::sync::Arc::new(std::sync::Mutex::new(copy)),
+    });
+    assert_eq!(again.load(pos).unwrap().as_deref(), Some(&b"hello"[..]));
+    assert_eq!(
+        again
+            .backend_mut()
+            .read_file("players.bin")
+            .unwrap()
+            .as_deref(),
+        Some(&b"p"[..])
+    );
+}

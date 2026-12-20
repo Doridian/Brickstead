@@ -53,10 +53,16 @@ pub struct Session {
     spawn: Option<(DVec3, Option<f32>)>,
     /// Time of day from the server, and when it said so.
     day: Option<(f64, Instant)>,
-    /// The local server, ticked inline; `None` when joined to a remote one.
+    /// The local server, ticked inline at its own rate, with the time
+    /// it's behind by; `None` when joined to a remote one.
     #[cfg(target_arch = "wasm32")]
-    server: Option<Server>,
+    server: Option<(Server, f64)>,
 }
+
+/// The inline server catches up at most this many ticks a frame, so a
+/// slow frame doesn't snowball.
+#[cfg(target_arch = "wasm32")]
+const MAX_TICKS_PER_FRAME: u32 = 4;
 
 impl Session {
     pub fn singleplayer(seed: u64) -> Self {
@@ -98,7 +104,7 @@ impl Session {
             spawn: None,
             day: None,
             #[cfg(target_arch = "wasm32")]
-            server: Some(server),
+            server: Some((server, 0.0)),
         }
     }
 
@@ -170,16 +176,27 @@ impl Session {
         budget: Duration,
         mut emit: impl FnMut(TerrainEvent),
     ) -> Result<(), Disconnected> {
-        #[cfg(target_arch = "wasm32")]
-        if let Some(server) = &mut self.server {
-            server.tick();
-        }
-
         let now = Instant::now();
         let dt = self
             .last_update
             .map_or(0.0, |t| (now - t).as_secs_f64().min(0.25));
         self.last_update = Some(now);
+
+        #[cfg(target_arch = "wasm32")]
+        #[cfg(target_arch = "wasm32")]
+        if let Some((server, behind)) = &mut self.server {
+            let period = 1.0 / superbrick_server::TICK_HZ as f64;
+            *behind += dt;
+            for _ in 0..MAX_TICKS_PER_FRAME {
+                if *behind < period {
+                    break;
+                }
+                server.tick();
+                *behind -= period;
+            }
+            // Past the cap, the world just runs slow.
+            *behind = behind.min(period);
+        }
 
         // Report a new section at once (it decides what's streamed), other
         // movement at most every REPORT_INTERVAL.
@@ -335,8 +352,8 @@ impl Drop for Session {
 }
 
 /// Where singleplayer worlds are saved: `saves/seed-<seed>` in the working
-/// directory, or `$SUPERBRICK_SAVES/seed-<seed>`. Browser saves (OPFS) come
-/// later.
+/// directory, or `$SUPERBRICK_SAVES/seed-<seed>`; in the browser, the
+/// origin-private file system (see `websave`).
 fn saves(seed: u64) -> Option<Box<dyn superbrick_server::Saves>> {
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -352,7 +369,10 @@ fn saves(seed: u64) -> Option<Box<dyn superbrick_server::Saves>> {
         }
     }
     #[cfg(target_arch = "wasm32")]
-    let _ = seed;
+    if let Some(files) = crate::websave::take(seed) {
+        use superbrick_common::region::{MemBackend, RegionStore};
+        return Some(Box::new(RegionStore::new(MemBackend { files })));
+    }
     None
 }
 

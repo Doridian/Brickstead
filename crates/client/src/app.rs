@@ -22,7 +22,7 @@ use crate::session::Session;
 use crate::terrain::{Terrain, TerrainEvent};
 
 /// World seed until there is a server to ask.
-const SEED: u64 = 1;
+pub(crate) const SEED: u64 = 1;
 /// Spawn height above the terrain surface, in units (about 2 m).
 /// Time per frame spent generating and meshing terrain.
 const TERRAIN_BUDGET: Duration = Duration::from_millis(6);

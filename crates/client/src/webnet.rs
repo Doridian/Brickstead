@@ -61,6 +61,11 @@ extern "C" {
     async fn wt_sleep(ms: i32);
 }
 
+/// Wait `ms` milliseconds.
+pub async fn sleep(ms: i32) {
+    wt_sleep(ms).await;
+}
+
 /// Start joining `url`, trusting a self-signed certificate with SHA-256
 /// `hash` if given. Returns at once; the endpoint hangs up if the
 /// connection fails or ends.

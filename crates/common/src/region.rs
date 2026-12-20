@@ -523,7 +523,7 @@ impl Backend for FsBackend {
     type Storage = std::fs::File;
 
     fn open(&mut self, r: IVec3, create: bool) -> io::Result<Option<std::fs::File>> {
-        let path = self.dir.join(format!("r.{}.{}.{}.sbr", r.x, r.y, r.z));
+        let path = self.dir.join(region_name(r));
         let file = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -579,6 +579,137 @@ impl Storage for std::fs::File {
 
     fn sync(&mut self) -> io::Result<()> {
         self.sync_data()
+    }
+}
+
+/// Files of a world kept in memory, shared between a [`MemBackend`] and
+/// whatever copies them somewhere lasting (the browser client mirrors
+/// them to its origin-private file system).
+#[derive(Default)]
+pub struct MemFiles {
+    pub files: HashMap<String, Vec<u8>>,
+    /// Files changed since `take_dirty` last ran.
+    dirty: std::collections::BTreeSet<String>,
+}
+
+impl MemFiles {
+    /// The names of the files changed since the last call.
+    pub fn take_dirty(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.dirty).into_iter().collect()
+    }
+
+    /// Count `name` as changed (again).
+    pub fn mark_dirty(&mut self, name: String) {
+        self.dirty.insert(name);
+    }
+}
+
+pub type SharedFiles = std::sync::Arc<std::sync::Mutex<MemFiles>>;
+
+/// Region files (and other world files) in a [`MemFiles`].
+pub struct MemBackend {
+    pub files: SharedFiles,
+}
+
+fn region_name(r: IVec3) -> String {
+    format!("r.{}.{}.{}.sbr", r.x, r.y, r.z)
+}
+
+impl Backend for MemBackend {
+    type Storage = MemStorage;
+
+    fn open(&mut self, r: IVec3, create: bool) -> io::Result<Option<MemStorage>> {
+        let name = region_name(r);
+        let mut files = self.files.lock().expect("lock poisoned");
+        if !files.files.contains_key(&name) {
+            if !create {
+                return Ok(None);
+            }
+            files.files.insert(name.clone(), Vec::new());
+            files.dirty.insert(name.clone());
+        }
+        Ok(Some(MemStorage {
+            files: self.files.clone(),
+            name,
+        }))
+    }
+
+    fn read_file(&mut self, name: &str) -> io::Result<Option<Vec<u8>>> {
+        Ok(self
+            .files
+            .lock()
+            .expect("lock poisoned")
+            .files
+            .get(name)
+            .cloned())
+    }
+
+    fn write_file(&mut self, name: &str, data: &[u8]) -> io::Result<()> {
+        let mut files = self.files.lock().expect("lock poisoned");
+        files.files.insert(name.to_owned(), data.to_vec());
+        files.dirty.insert(name.to_owned());
+        Ok(())
+    }
+}
+
+/// One region file of a [`MemBackend`].
+pub struct MemStorage {
+    files: SharedFiles,
+    name: String,
+}
+
+impl MemStorage {
+    fn with<T>(
+        &self,
+        f: impl FnOnce(&mut Vec<u8>, &mut std::collections::BTreeSet<String>) -> T,
+    ) -> T {
+        let mut files = self.files.lock().expect("lock poisoned");
+        let MemFiles { files, dirty } = &mut *files;
+        f(files.entry(self.name.clone()).or_default(), dirty)
+    }
+}
+
+impl Storage for MemStorage {
+    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+        self.with(|data, _| {
+            let src = usize::try_from(offset)
+                .ok()
+                .and_then(|o| data.get(o..o.checked_add(buf.len())?))
+                .ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof))?;
+            buf.copy_from_slice(src);
+            Ok(())
+        })
+    }
+
+    fn write_at(&mut self, offset: u64, src: &[u8]) -> io::Result<()> {
+        let name = self.name.clone();
+        self.with(|data, dirty| {
+            let o = usize::try_from(offset)
+                .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+            if data.len() < o + src.len() {
+                data.resize(o + src.len(), 0);
+            }
+            data[o..o + src.len()].copy_from_slice(src);
+            dirty.insert(name);
+            Ok(())
+        })
+    }
+
+    fn size(&mut self) -> io::Result<u64> {
+        Ok(self.with(|data, _| data.len() as u64))
+    }
+
+    fn truncate(&mut self, len: u64) -> io::Result<()> {
+        let name = self.name.clone();
+        self.with(|data, dirty| {
+            data.resize(len as usize, 0);
+            dirty.insert(name);
+        });
+        Ok(())
+    }
+
+    fn sync(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 
