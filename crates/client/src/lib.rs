@@ -11,6 +11,7 @@ mod chat;
 mod clouds;
 mod font;
 mod jobs;
+mod light;
 mod lod;
 mod mesh;
 mod particles;

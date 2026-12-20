@@ -1,0 +1,520 @@
+//! Light (§5.1): daylight from the sky and the glow of lamps and crystals,
+//! flooded through the space bricks leave open, so caves, mines and rooms
+//! are dark unless something lights them.
+//!
+//! Light lives in cells of 20 units (2 studs), 32 to a section side. A
+//! cell is *opaque* when the solid boxes of the bricks in it cover it seen
+//! along some axis (at stud × plate resolution), so a wall one stud thick
+//! or a floor of plates stops light, a fence or a lamp post doesn't. Each
+//! of three channels runs 0..=15: sky light, straight down from an open
+//! sky without fading (dimmed by water it passes), then one step less per
+//! cell sideways or around corners; and lamp and crystal light, 15 at the
+//! source and one less per cell.
+//!
+//! A section's light is worked out with its mesh, from the same 3 × 3 × 3
+//! neighbourhood: light reaches at most 15 cells, so everything that can
+//! light the section is within the box of 16 cells around it. What's above
+//! the neighbourhood arrives as [`Roofs`]: the cell columns something
+//! opaque covers higher up, kept per section on the main thread.
+//!
+//! The result is a `DIM`³ RGBA texture: the section's cells and a one-cell
+//! border, so filtering is seamless across sections. Opaque cells take one
+//! less than their brightest neighbour, so filtering towards them darkens
+//! corners a little rather than to black.
+
+use glam::IVec3;
+use superbrick_common::colour;
+use superbrick_common::lattice::{SECTION_SIZE, SectionPos, UnitBox};
+use superbrick_common::section::Section;
+use superbrick_common::shape::{Colour, ShapeRegistry};
+use superbrick_common::world::World;
+
+/// Cell size in units.
+pub const CELL: i32 = 20;
+/// Cells per section side.
+pub const N: i32 = SECTION_SIZE / CELL;
+/// Texture side: the section's cells and a border.
+pub const DIM: usize = N as usize + 2;
+/// Brightest light level.
+pub const MAX: u8 = 15;
+/// Cells around a section that can still light it.
+const MARGIN: i32 = MAX as i32 + 1;
+
+/// Cell columns (bit `x + 32 z`) that something opaque in a section covers.
+pub type Roof = [u64; 16];
+/// For a section's 3 × 3 columns (index `(dz + 1) * 3 + dx + 1`): the cell
+/// columns covered higher up than its neighbourhood.
+pub type Roofs = [Roof; 9];
+
+/// Sub-cells occupied, bit `sx + 2 sz + 4 sy` (2 studs × 5 plates × 2 studs).
+const SOLID: u32 = (1 << 20) - 1;
+const WATER: u32 = 1 << 20;
+const LAMP: u32 = 1 << 21;
+const CRYSTAL: u32 = 1 << 22;
+
+/// Whether the solid sub-cells `m` cover the cell seen along some axis.
+fn opaque(m: u32) -> bool {
+    let m = m & SOLID;
+    let down = (m | m >> 4 | m >> 8 | m >> 12 | m >> 16) & 0xf == 0xf;
+    let along_x = (m | m >> 1) & 0x55555 == 0x55555;
+    let along_z = (m | m >> 2) & 0x33333 == 0x33333;
+    down || along_x || along_z
+}
+
+/// Whether the solid sub-cells `m` seal the cell's face towards `dir`
+/// (-x, +x, -y, +y, -z, +z): the layer of sub-cells along it is full. Light
+/// can't cross that face, even out of a cell it lights itself (a lamp on
+/// a floor plate sharing its cell).
+fn sealed(m: u32, dir: usize) -> bool {
+    let m = m & SOLID;
+    match dir {
+        0 => m & 0x55555 == 0x55555,
+        1 => (m >> 1) & 0x55555 == 0x55555,
+        2 => m & 0xf == 0xf,
+        3 => (m >> 16) & 0xf == 0xf,
+        4 => m & 0x33333 == 0x33333,
+        _ => (m >> 2) & 0x33333 == 0x33333,
+    }
+}
+
+/// What a brick of colour `c` is to light: a flag, or solid (0).
+fn kind(c: Colour) -> Option<u32> {
+    if colour::is_glass(c) {
+        None // see-through
+    } else if colour::is_water(c) {
+        Some(WATER)
+    } else if c == colour::LAMP {
+        Some(LAMP)
+    } else if c == colour::CRYSTAL_PINK || c == colour::CRYSTAL_BLUE {
+        Some(CRYSTAL)
+    } else {
+        Some(0)
+    }
+}
+
+/// A box of cells, in cells relative to a section's origin.
+struct Grid {
+    lo: IVec3,
+    size: IVec3,
+    cells: Vec<u32>,
+    // Scratch per axis: (cell offset, sub-cell bits).
+    axes: [Vec<(i32, u32)>; 3],
+}
+
+impl Grid {
+    fn new(lo: IVec3, size: IVec3) -> Self {
+        Self {
+            lo,
+            size,
+            cells: vec![0; (size.x * size.y * size.z) as usize],
+            axes: Default::default(),
+        }
+    }
+
+    fn index(&self, c: IVec3) -> usize {
+        (c.x + self.size.x * (c.y + self.size.y * c.z)) as usize
+    }
+
+    /// The box in section-local units it covers.
+    fn units(&self) -> UnitBox {
+        UnitBox::new(self.lo * CELL, (self.lo + self.size) * CELL)
+    }
+
+    /// Mark what `b` (section-local units) fills: its sub-cells as solid,
+    /// or with `flag`, every cell it reaches into.
+    fn raster(&mut self, b: UnitBox, flag: u32) {
+        // Sub-cells per cell and their size, per axis.
+        const PER: [i32; 3] = [2, 5, 2];
+        const SUB: [i32; 3] = [10, 4, 10];
+        for a in 0..3 {
+            let out = &mut self.axes[a];
+            out.clear();
+            let (sub, per) = (SUB[a], PER[a]);
+            let ceil = |v: i32| -((-v).div_euclid(sub));
+            // Sub-cells whose middles are inside the box.
+            let lo = ceil(b.min[a] - sub / 2).max(self.lo[a] * per);
+            let hi = ceil(b.max[a] - sub / 2).min((self.lo[a] + self.size[a]) * per);
+            for s in lo..hi {
+                let cell = s.div_euclid(per) - self.lo[a];
+                let bit = 1 << (s.rem_euclid(per));
+                match out.last_mut() {
+                    Some((c, bits)) if *c == cell => *bits |= bit,
+                    _ => out.push((cell, bit)),
+                }
+            }
+        }
+        let [xs, ys, zs] = std::mem::take(&mut self.axes);
+        for &(z, zm) in &zs {
+            for &(x, xm) in &xs {
+                let xz = if zm & 1 != 0 { xm } else { 0 } | if zm & 2 != 0 { xm << 2 } else { 0 };
+                for &(y, ym) in &ys {
+                    let mut m = 0;
+                    for sy in 0..5 {
+                        if ym >> sy & 1 != 0 {
+                            m |= xz << (4 * sy);
+                        }
+                    }
+                    let i = self.index(IVec3::new(x, y, z));
+                    self.cells[i] |= if flag == 0 { m } else { flag };
+                }
+            }
+        }
+        self.axes = [xs, ys, zs];
+    }
+
+    /// Every brick of `section`, whose origin is `offset` units from ours,
+    /// that reaches into the grid.
+    fn add(&mut self, reg: &ShapeRegistry, section: &Section, offset: IVec3) {
+        let units = self.units();
+        let query = UnitBox::new(units.min - offset, units.max - offset);
+        section.query(reg, query, |_, b| {
+            let Some(flag) = kind(b.kind.colour) else {
+                return;
+            };
+            let Some(shape) = reg.get(b.kind.shape) else {
+                return;
+            };
+            let at = b.pos.get() + offset;
+            for s in shape.placed_solid(b.orient) {
+                self.raster(s.translate(at), flag);
+            }
+        });
+    }
+}
+
+/// The cell columns something opaque in `section` covers.
+pub fn roof(reg: &ShapeRegistry, section: &Section) -> Roof {
+    let mut grid = Grid::new(IVec3::ZERO, IVec3::splat(N));
+    grid.add(reg, section, IVec3::ZERO);
+    let mut out = [0; 16];
+    for z in 0..N {
+        for x in 0..N {
+            if (0..N).any(|y| opaque(grid.cells[grid.index(IVec3::new(x, y, z))])) {
+                let bit = (x + N * z) as usize;
+                out[bit / 64] |= 1 << (bit % 64);
+            }
+        }
+    }
+    out
+}
+
+/// A section's light, as `DIM`³ texels of RGBA: sky, lamp and crystal
+/// light (0..=255), and 255. `world` holds the section's neighbourhood.
+pub fn light(reg: &ShapeRegistry, world: &World, pos: SectionPos, roofs: &Roofs) -> Vec<u8> {
+    // The section, the margin around it, and up to the top of the section
+    // above (whose bricks shade it from straight above).
+    let lo = IVec3::splat(-MARGIN);
+    let size = IVec3::new(N + 2 * MARGIN, MARGIN + 2 * N, N + 2 * MARGIN);
+    let mut grid = Grid::new(lo, size);
+    for dz in -1..=1 {
+        for dy in -1..=1 {
+            for dx in -1..=1 {
+                let d = IVec3::new(dx, dy, dz);
+                if let Some(s) = world.section(SectionPos(pos.0 + d)) {
+                    grid.add(reg, s, d * SECTION_SIZE);
+                }
+            }
+        }
+    }
+    let cells = &grid.cells;
+    let len = cells.len();
+    let (sx, sy) = (size.x as usize, size.y as usize);
+
+    // Sky: straight down every column the roofs leave open.
+    let mut sky = vec![0u8; len];
+    let mut queue = Buckets::default();
+    for k in 0..size.z {
+        for i in 0..size.x {
+            let (cx, cz) = (lo.x + i, lo.z + k);
+            let roof = &roofs[((cz.div_euclid(N) + 1) * 3 + cx.div_euclid(N) + 1) as usize];
+            let bit = (cx.rem_euclid(N) + N * cz.rem_euclid(N)) as usize;
+            let mut level = if roof[bit / 64] >> (bit % 64) & 1 != 0 {
+                0
+            } else {
+                MAX
+            };
+            for j in (0..size.y).rev() {
+                let idx = grid.index(IVec3::new(i, j, k));
+                let m = cells[idx];
+                if opaque(m) {
+                    level = 0;
+                } else if level > 0 {
+                    if m & WATER != 0 {
+                        level -= 1;
+                    }
+                    sky[idx] = level;
+                    queue.push(level, idx);
+                }
+            }
+        }
+    }
+    flood(&mut sky, cells, &mut queue, size);
+
+    let mut glow = |flag: u32| {
+        let mut levels = vec![0u8; len];
+        for (idx, &m) in cells.iter().enumerate() {
+            if m & flag != 0 {
+                levels[idx] = MAX;
+                queue.push(MAX, idx);
+            }
+        }
+        flood(&mut levels, cells, &mut queue, size);
+        levels
+    };
+    let lamp = glow(LAMP);
+    let crystal = glow(CRYSTAL);
+
+    // The section and a border of one cell.
+    let mut out = vec![0u8; DIM * DIM * DIM * 4];
+    let mut texel = 0;
+    for z in -1..=N {
+        for y in -1..=N {
+            for x in -1..=N {
+                let c = IVec3::new(x, y, z) - lo;
+                let idx = grid.index(c);
+                let solid = opaque(cells[idx]);
+                for (ch, levels) in [&sky, &lamp, &crystal].into_iter().enumerate() {
+                    let mut v = levels[idx];
+                    if solid {
+                        let near = [
+                            idx - 1,
+                            idx + 1,
+                            idx - sx,
+                            idx + sx,
+                            idx - sx * sy,
+                            idx + sx * sy,
+                        ];
+                        // Inside the grid: the border is well within it.
+                        v = near
+                            .iter()
+                            .map(|&n| levels[n])
+                            .max()
+                            .unwrap_or(0)
+                            .saturating_sub(1);
+                    }
+                    out[texel + ch] = (v as u32 * 255 / MAX as u32) as u8;
+                }
+                out[texel + 3] = 255;
+                texel += 4;
+            }
+        }
+    }
+    out
+}
+
+/// Cells waiting to spread their light, by level.
+#[derive(Default)]
+struct Buckets([Vec<usize>; MAX as usize + 1]);
+
+impl Buckets {
+    fn push(&mut self, level: u8, idx: usize) {
+        self.0[level as usize].push(idx);
+    }
+}
+
+/// Spread light from brightest to dimmest: one level less per cell into
+/// every open neighbour (two through water) across a face neither seals,
+/// keeping the brightest.
+fn flood(levels: &mut [u8], cells: &[u32], queue: &mut Buckets, size: IVec3) {
+    let (sx, sy, sz) = (size.x as usize, size.y as usize, size.z as usize);
+    for level in (2..=MAX).rev() {
+        let list = std::mem::take(&mut queue.0[level as usize]);
+        for &idx in &list {
+            if levels[idx] != level {
+                continue; // brightened since
+            }
+            let (x, y, z) = (idx % sx, idx / sx % sy, idx / (sx * sy));
+            let near = [
+                (x > 0).then(|| idx - 1),
+                (x + 1 < sx).then(|| idx + 1),
+                (y > 0).then(|| idx - sx),
+                (y + 1 < sy).then(|| idx + sx),
+                (z > 0).then(|| idx - sx * sy),
+                (z + 1 < sz).then(|| idx + sx * sy),
+            ];
+            for (dir, n) in near.into_iter().enumerate() {
+                let Some(n) = n else { continue };
+                let m = cells[n];
+                if opaque(m) || sealed(cells[idx], dir) || sealed(m, dir ^ 1) {
+                    continue;
+                }
+                let to = (level - 1).saturating_sub((m & WATER != 0) as u8);
+                if to > levels[n] {
+                    levels[n] = to;
+                    queue.push(to, n);
+                }
+            }
+        }
+        queue.0[level as usize] = list;
+        queue.0[level as usize].clear();
+    }
+    for b in &mut queue.0 {
+        b.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use glam::I64Vec3;
+    use superbrick_common::orientation::Orientation;
+    use superbrick_common::section::BrickFlags;
+    use superbrick_common::shape::BrickKind;
+    use superbrick_common::world::Brick;
+
+    use super::*;
+
+    fn place(world: &mut World, reg: &ShapeRegistry, name: &str, pos: [i64; 3], c: Colour) {
+        world
+            .place(
+                reg,
+                Brick {
+                    kind: BrickKind {
+                        shape: reg.by_name(name).unwrap(),
+                        colour: c,
+                    },
+                    pos: I64Vec3::from_array(pos),
+                    orient: Orientation::yaw(0),
+                    flags: BrickFlags::default(),
+                },
+            )
+            .unwrap();
+    }
+
+    /// Light at section cell (x, y, z): sky, lamp, crystal (0..=255).
+    fn at(light: &[u8], x: i32, y: i32, z: i32) -> [u8; 3] {
+        let i = ((x + 1) as usize + DIM * ((y + 1) as usize + DIM * (z + 1) as usize)) * 4;
+        [light[i], light[i + 1], light[i + 2]]
+    }
+
+    /// A closed box of 4 × 4 bricks (80 units, 4 cells) per side, hollow
+    /// inside, with its corner at `o`, built from plates and 1-stud walls.
+    fn hollow_box(world: &mut World, reg: &ShapeRegistry, o: [i64; 3], size: i64) {
+        let grey = colour::LIGHT_GREY;
+        for y in (0..size).step_by(4) {
+            for a in (0..size).step_by(10) {
+                for b in (0..size).step_by(10) {
+                    let edge = |v: i64| v == 0 || v == size - 10;
+                    let wall = y == 0 || y == size - 4 || edge(a) || edge(b);
+                    if wall {
+                        place(
+                            world,
+                            reg,
+                            "plate_1x1",
+                            [o[0] + a, o[1] + y, o[2] + b],
+                            grey,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_sky_lights_the_open_and_not_a_closed_room() {
+        let reg = ShapeRegistry::builtin();
+        let mut world = World::new();
+        hollow_box(&mut world, &reg, [200, 200, 200], 160);
+        let l = light(&reg, &world, SectionPos::default(), &[[0; 16]; 9]);
+        assert_eq!(at(&l, 2, 2, 2)[0], 255, "open air");
+        assert_eq!(at(&l, 14, 14, 14)[0], 0, "inside the room");
+        // Lit beside the room, under its overhang a little less.
+        assert_eq!(at(&l, 9, 12, 14)[0], 255);
+    }
+
+    #[test]
+    fn a_lamp_lights_its_room_with_distance() {
+        let reg = ShapeRegistry::builtin();
+        let mut world = World::new();
+        hollow_box(&mut world, &reg, [200, 200, 200], 240);
+        place(&mut world, &reg, "brick_1x1", [300, 204, 300], colour::LAMP);
+        let l = light(&reg, &world, SectionPos::default(), &[[0; 16]; 9]);
+        let lamp = |x, y, z| at(&l, x, y, z)[1];
+        // The lamp's cell also holds the floor, so is opaque; just above
+        // it is one step from the lamp.
+        assert_eq!(lamp(15, 11, 15), (14 * 255 / 15) as u8);
+        assert!(lamp(15, 14, 15) < lamp(15, 11, 15));
+        assert!(lamp(15, 14, 15) > 0);
+        // None outside the walls.
+        assert_eq!(lamp(15, 10, 8), 0);
+        assert_eq!(at(&l, 15, 12, 15)[0], 0, "no sky inside");
+    }
+
+    #[test]
+    fn a_roof_far_above_shades_the_column() {
+        let reg = ShapeRegistry::builtin();
+        let world = World::new();
+        let mut roofs = [[0u64; 16]; 9];
+        // Cell column (5, 5) of our own column is covered higher up.
+        let bit = 5 + 32 * 5;
+        roofs[4][bit / 64] |= 1 << (bit % 64);
+        let l = light(&reg, &world, SectionPos::default(), &roofs);
+        // Shaded below, but lit from the side: one step down per cell.
+        assert_eq!(at(&l, 5, 10, 5)[0], (14 * 255 / 15) as u8);
+        assert_eq!(at(&l, 6, 10, 5)[0], 255);
+    }
+
+    #[test]
+    fn roofs_cover_only_where_bricks_are() {
+        let reg = ShapeRegistry::builtin();
+        let mut world = World::new();
+        place(
+            &mut world,
+            &reg,
+            "plate_2x2",
+            [100, 300, 100],
+            colour::LIGHT_GREY,
+        );
+        // A single stud can't cover a 2-stud cell.
+        place(
+            &mut world,
+            &reg,
+            "plate_1x1",
+            [300, 300, 300],
+            colour::LIGHT_GREY,
+        );
+        let r = roof(&reg, world.section(SectionPos::default()).unwrap());
+        let covered = |x: usize, z: usize| r[(x + 32 * z) / 64] >> ((x + 32 * z) % 64) & 1 != 0;
+        assert!(covered(5, 5));
+        assert!(!covered(15, 15));
+        assert_eq!(r.iter().map(|w| w.count_ones()).sum::<u32>(), 1);
+    }
+
+    /// Cost on real terrain. Run with `cargo test --release -p
+    /// superbrick-client light_cost -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn light_cost() {
+        let reg = ShapeRegistry::builtin();
+        let wg = superbrick_common::worldgen::WorldGen::new(1, &reg);
+        for (x, z) in [(0, 0), (3, -2), (-5, 4)] {
+            let (lo, hi) = wg.column_bounds(x, z);
+            for y in lo..=hi {
+                let pos = SectionPos(IVec3::new(x, y, z));
+                let mut world = World::new();
+                for dz in -1..=1 {
+                    for dy in -1..=1 {
+                        for dx in -1..=1 {
+                            let p = SectionPos(pos.0 + IVec3::new(dx, dy, dz));
+                            world.insert_section(p, wg.generate(&reg, p));
+                        }
+                    }
+                }
+                let t = web_time::Instant::now();
+                let l = light(&reg, &world, pos, &[[0; 16]; 9]);
+                let lit = t.elapsed();
+                let t = web_time::Instant::now();
+                let m = crate::mesh::mesh_section(&reg, &world, pos);
+                let meshed = t.elapsed();
+                let t = web_time::Instant::now();
+                let r = roof(&reg, world.section(pos).unwrap());
+                println!(
+                    "{pos:?}: light {lit:?} mesh {meshed:?} roof {:?} ({} quads, {} roofed, sky sum {})",
+                    t.elapsed(),
+                    m.quads.len(),
+                    r.iter().map(|w| w.count_ones()).sum::<u32>(),
+                    l.chunks(4).map(|c| c[0] as u64).sum::<u64>()
+                );
+            }
+        }
+    }
+}

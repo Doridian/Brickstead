@@ -27,6 +27,7 @@ struct VsOut {
     @location(8) @interpolate(flat) tv: vec3<f32>,
     @location(6) @interpolate(flat) scale: f32,
     @location(9) @interpolate(flat) side: f32,
+    @location(10) @interpolate(flat) origin: vec3<f32>,
 };
 
 const CORNERS = array<vec2<f32>, 4>(vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(1.0, 1.0), vec2(0.0, 1.0));
@@ -77,6 +78,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
     out.tv = rotate(d.rot, v);
     out.scale = d.origin.w;
     out.side = blend_side(d);
+    out.origin = d.origin.xyz;
     return out;
 }
 
@@ -273,7 +275,7 @@ fn colour(in: VsOut) -> vec3<f32> {
     if base_a.a > 1.5 {
         return col * (1.05 + 0.15 * n.y);
     }
-    return shade(col, n, in.rel);
+    return shade(col, n, in.rel, light_at(in.rel, n, in.origin));
 }
 
 @fragment
@@ -465,7 +467,10 @@ fn water(in: VsOut, front: bool) -> vec4<f32> {
 
     // Light scattered back out of the water, and foam where it meets the
     // shore.
-    let light = g.sun.w * 1.5 + max(sun_dir.y, 0.0) * sun_strength * sunlit;
+    // In a cave, only what light reaches it.
+    let lit = light_at(in.rel, vec3(0.0, 1.0, 0.0), in.origin);
+    let glow = LAMP_LIGHT * lit.y * lit.y + CRYSTAL_LIGHT * lit.z * lit.z;
+    let light = (g.sun.w * 1.5 + max(sun_dir.y, 0.0) * sun_strength * sunlit) * lit.x * lit.x + DARK + dot(glow, vec3(0.33));
     let deep = WATER_DEEP * light;
     let foam = (1.0 - smoothstep(0.0, 5.0, thick))
         * (0.6 + 0.4 * sin(0.4 * (in.rel.x + g.water.y) + 0.3 * (in.rel.z + g.water.z) + 2.0 * g.water.x));
@@ -478,7 +483,7 @@ fn water(in: VsOut, front: bool) -> vec4<f32> {
         let scene = textureLoad(scene_colour, spx, 0).rgb;
         var body = scene * through + deep * (1.0 - through);
         body = mix(body, foam_colour, foam * 0.6);
-        let rgb = body * (1.0 - fresnel) + reflected * fresnel + vec3(glint);
+        let rgb = body * (1.0 - fresnel) + (reflected * fresnel + vec3(glint)) * lit.x;
         return vec4(mix(rgb, g.sky.rgb, fog), 1.0);
     }
 
@@ -486,7 +491,7 @@ fn water(in: VsOut, front: bool) -> vec4<f32> {
     // blue even where it's shallow.
     let cover = max(max(1.0 - dot(through, vec3(1.0 / 3.0)), 0.18), foam * 0.6);
     let own = mix(mix(deep, base * 0.5 * light, 0.5), foam_colour, foam * 0.6);
-    let rgb = own * cover * (1.0 - fresnel) + reflected * fresnel + vec3(glint);
+    let rgb = own * cover * (1.0 - fresnel) + (reflected * fresnel + vec3(glint)) * lit.x;
     let alpha = 1.0 - (1.0 - cover) * (1.0 - fresnel);
     return vec4(mix(rgb, g.sky.rgb * alpha, fog), alpha);
 }

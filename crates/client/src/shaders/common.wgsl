@@ -16,10 +16,6 @@ struct Globals {
     hud: vec4<f32>,
     // Per hotbar slot: studs in x and z, 1 for a plate, 1 for a slope.
     slots: array<vec4<f32>, 8>,
-    // x: how many of `lights` are in use.
-    light_count: vec4<f32>,
-    // Camera-relative lamp positions, nearest first.
-    lights: array<vec4<f32>, 32>,
     // Clip space to camera-relative position.
     inv_view_proj: mat4x4<f32>,
     // xyz: towards the sun, unscaled. w: how far the sky has turned.
@@ -46,22 +42,26 @@ struct Globals {
     lod_fade: vec4<f32>,
 };
 
-// How far a lamp's light reaches (units), and its colour and strength.
-const LAMP_REACH = 500.0;
-const LAMP_LIGHT = vec3(1.0, 0.72, 0.4) * 1.6;
+// Light from lamps and from glowing crystals at full strength.
+const LAMP_LIGHT = vec3(1.0, 0.72, 0.4) * 1.5;
+const CRYSTAL_LIGHT = vec3(0.75, 0.55, 1.0) * 1.2;
+// Faint light everywhere, so the darkest cave still shows its shapes.
+const DARK = 0.025;
 
-// Light from the nearby lamps at camera-relative `rel` with normal `n`.
-fn lamplight(rel: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
-    var total = 0.0;
-    for (var i = 0u; i < u32(g.light_count.x); i++) {
-        let to = g.lights[i].xyz - rel;
-        let d = length(to);
-        let fall = clamp(1.0 - d / LAMP_REACH, 0.0, 1.0);
-        // Half-wrapped, so faces turned partly away still catch some.
-        let facing = dot(n, to / max(d, 1e-3)) * 0.5 + 0.5;
-        total += fall * fall * facing;
-    }
-    return LAMP_LIGHT * total;
+// A section's light (light.rs): sky, lamp and crystal light per 20-unit
+// cell, with a border of one cell. Draws without their own see daylight.
+@group(1) @binding(3) var light_tex: texture_3d<f32>;
+@group(1) @binding(4) var light_sampler: sampler;
+const LIGHT_CELL = 20.0;
+const LIGHT_DIM = 34.0;
+
+// Sky, lamp and crystal light (0..1) by a surface at `rel` (camera-
+// relative) facing `n`, in a draw whose origin is at `origin`: sampled half
+// a cell out from it, in the open.
+fn light_at(rel: vec3<f32>, n: vec3<f32>, origin: vec3<f32>) -> vec3<f32> {
+    let p = rel - origin + n * (LIGHT_CELL * 0.5);
+    let uvw = (p / LIGHT_CELL + 1.0) / LIGHT_DIM;
+    return textureSampleLevel(light_tex, light_sampler, uvw, 0.0).rgb;
 }
 
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -155,13 +155,18 @@ fn sunlight(rel: vec3<f32>, n: vec3<f32>) -> f32 {
 }
 
 // Simple sun + sky lighting with distance fog. `rel` is camera-relative.
-fn shade(base: vec3<f32>, n: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
-    var sun = max(dot(n, g.sun.xyz), 0.0);
+// `light`: sky, lamp and crystal light there (see `light_at`). Sunlight
+// needs an open sky as well as the shadow map's say-so, which doesn't reach
+// far, so caves stay dark at any distance.
+fn shade(base: vec3<f32>, n: vec3<f32>, rel: vec3<f32>, light: vec3<f32>) -> vec3<f32> {
+    let sky = light.x;
+    var sun = max(dot(n, g.sun.xyz), 0.0) * smoothstep(0.6, 0.95, sky);
     if sun > 0.0 {
         sun *= sunlight(rel, n);
     }
-    let sky_light = (0.4 + 0.2 * n.y) * g.sun.w;
-    let col = base * (sky_light + 0.85 * sun + lamplight(rel, n));
+    let sky_light = (0.4 + 0.2 * n.y) * g.sun.w * sky * sky;
+    let glow = LAMP_LIGHT * light.y * light.y + CRYSTAL_LIGHT * light.z * light.z;
+    let col = base * (sky_light + 0.85 * sun + DARK + glow);
     let fog = 1.0 - exp(-length(rel) * g.sky.w);
     return mix(col, g.sky.rgb, fog);
 }

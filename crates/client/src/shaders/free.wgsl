@@ -24,6 +24,7 @@ struct VsOut {
     @location(5) @interpolate(flat) c2: vec3<f32>,
     @location(6) @interpolate(flat) c3: vec3<f32>,
     @location(7) @interpolate(flat) side: f32,
+    @location(8) @interpolate(flat) origin: vec3<f32>,
 };
 
 const ORDER = array<u32, 6>(0u, 1u, 2u, 0u, 2u, 3u);
@@ -49,6 +50,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
     out.normal = normalize(cross(c[1] - c[0], c[2] - c[0]));
     out.colour_edges = q.colour_edges;
     out.side = blend_side(offsets[section]);
+    out.origin = offsets[section].origin.xyz;
     out.c0 = c[0];
     out.c1 = c[1];
     out.c2 = c[2];
@@ -92,7 +94,7 @@ fn colour(in: VsOut) -> vec3<f32> {
     if base_a.a > 1.5 {
         return col * (1.05 + 0.15 * in.normal.y);
     }
-    return shade(col, in.normal, in.rel);
+    return shade(col, in.normal, in.rel, light_at(in.rel, in.normal, in.origin));
 }
 
 @fragment

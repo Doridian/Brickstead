@@ -15,6 +15,7 @@ use superbrick_common::world::World;
 use superbrick_common::worldgen::WorldGen;
 use superbrick_common::{compress, encode};
 
+use crate::light::{self, Roof, Roofs};
 use crate::lod::{self, LodKey, LodMesh};
 use crate::mesh::{SectionMesh, mesh_section};
 
@@ -22,14 +23,16 @@ pub enum Job {
     Generate(SectionPos),
     /// Decompress and decode a section blob from the server.
     Decode(SectionPos, Vec<u8>),
-    /// Mesh a section; the world holds it and its 26 neighbours.
-    Mesh(SectionPos, World),
+    /// Mesh and light a section; the world holds it and its 26
+    /// neighbours, the roofs what's above them.
+    Mesh(SectionPos, World, Box<Roofs>),
     /// Build a far-terrain node.
     Lod(LodKey),
 }
 
 pub enum Done {
-    Generated(SectionPos, Box<Section>),
+    /// A section, and the cell columns it roofs over.
+    Generated(SectionPos, Box<Section>, Roof),
     Meshed(SectionPos, SectionMesh),
     Lod(LodKey, LodMesh),
 }
@@ -43,23 +46,37 @@ pub struct Context {
 impl Context {
     fn run(&self, job: Job) -> Done {
         match job {
-            Job::Generate(pos) => Done::Generated(pos, Box::new(self.wg.generate(&self.reg, pos))),
+            Job::Generate(pos) => self.generated(pos, self.wg.generate(&self.reg, pos)),
             Job::Decode(pos, blob) => {
                 let section = compress::decompress(&blob)
                     .map_err(|e| e.to_string())
                     .and_then(|raw| encode::decode(&raw, &self.reg).map_err(|e| e.to_string()));
                 match section {
-                    Ok((section, _meta)) => Done::Generated(pos, Box::new(section)),
+                    Ok((section, _meta)) => self.generated(pos, section),
                     Err(err) => {
                         // Shown as a hole rather than stopping the game.
                         log::error!("section {:?} from the server: {err}", pos.0);
-                        Done::Generated(pos, Box::default())
+                        self.generated(pos, Section::new())
                     }
                 }
             }
-            Job::Mesh(pos, world) => Done::Meshed(pos, mesh_section(&self.reg, &world, pos)),
+            Job::Mesh(pos, world, roofs) => Done::Meshed(pos, self.mesh(&world, pos, &roofs)),
             Job::Lod(key) => Done::Lod(key, lod::mesh(&self.wg, key)),
         }
+    }
+
+    fn generated(&self, pos: SectionPos, section: Section) -> Done {
+        let roof = light::roof(&self.reg, &section);
+        Done::Generated(pos, Box::new(section), roof)
+    }
+
+    /// A section's mesh, lit unless there's nothing to light.
+    fn mesh(&self, world: &World, pos: SectionPos, roofs: &Roofs) -> SectionMesh {
+        let mut m = mesh_section(&self.reg, world, pos);
+        if !m.is_empty() {
+            m.light = light::light(&self.reg, world, pos, roofs);
+        }
+        m
     }
 }
 
@@ -243,14 +260,14 @@ pub mod web {
     enum WireJob {
         Generate([i32; 3]),
         Decode([i32; 3], Vec<u8>),
-        Mesh([i32; 3], Vec<([i32; 3], Vec<u8>)>),
+        Mesh([i32; 3], Vec<([i32; 3], Vec<u8>)>, Vec<[u64; 16]>),
         Lod(u8, i32, i32),
     }
 
     #[derive(bitcode::Encode, bitcode::Decode)]
     enum WireDone {
         /// A section in the save encoding, uncompressed.
-        Section([i32; 3], Vec<u8>),
+        Section([i32; 3], Vec<u8>, [u64; 16]),
         Meshed([i32; 3], WireMesh),
         Lod((u8, i32, i32), [f64; 3], f32, WireMesh),
     }
@@ -260,7 +277,7 @@ pub mod web {
         quads: Vec<u8>,
         studs: Vec<u8>,
         free: Vec<u8>,
-        lights: Vec<[f32; 3]>,
+        light: Vec<u8>,
         clear_quads: u32,
         clear_studs: u32,
         glass_quads: u32,
@@ -273,7 +290,7 @@ pub mod web {
                 quads: bytemuck::cast_slice(&m.quads).to_vec(),
                 studs: bytemuck::cast_slice(&m.studs).to_vec(),
                 free: bytemuck::cast_slice(&m.free).to_vec(),
-                lights: m.lights.clone(),
+                light: m.light.clone(),
                 clear_quads: m.clear_quads,
                 clear_studs: m.clear_studs,
                 glass_quads: m.glass_quads,
@@ -286,7 +303,7 @@ pub mod web {
                 quads: bytemuck::pod_collect_to_vec::<u8, Quad>(&self.quads),
                 studs: bytemuck::pod_collect_to_vec::<u8, Stud>(&self.studs),
                 free: bytemuck::pod_collect_to_vec::<u8, FreeQuad>(&self.free),
-                lights: self.lights.clone(),
+                light: self.light.clone(),
                 clear_quads: self.clear_quads,
                 clear_studs: self.clear_studs,
                 glass_quads: self.glass_quads,
@@ -309,7 +326,7 @@ pub mod web {
         let done = match job {
             WireJob::Generate(p) => {
                 let s = ctx.wg.generate(&ctx.reg, SectionPos(IVec3::from_array(p)));
-                WireDone::Section(p, encode_section(ctx, &s))
+                WireDone::Section(p, encode_section(ctx, &s), crate::light::roof(&ctx.reg, &s))
             }
             WireJob::Decode(p, blob) => {
                 // Passed on still encoded; the decompression is the work.
@@ -317,9 +334,11 @@ pub mod web {
                     log::error!("section {p:?} from the server: {err}");
                     encode_section(ctx, &Section::new())
                 });
-                WireDone::Section(p, raw)
+                let roof = encode::decode(&raw, &ctx.reg)
+                    .map_or([0; 16], |(s, _)| crate::light::roof(&ctx.reg, &s));
+                WireDone::Section(p, raw, roof)
             }
-            WireJob::Mesh(p, sections) => {
+            WireJob::Mesh(p, sections, roofs) => {
                 let mut world = World::new();
                 for (q, data) in sections {
                     if let Ok((s, _)) = encode::decode(&data, &ctx.reg) {
@@ -327,10 +346,8 @@ pub mod web {
                     }
                 }
                 let pos = SectionPos(IVec3::from_array(p));
-                WireDone::Meshed(
-                    p,
-                    WireMesh::new(&crate::mesh::mesh_section(&ctx.reg, &world, pos)),
-                )
+                let roofs: [[u64; 16]; 9] = roofs.try_into().unwrap_or([[0; 16]; 9]);
+                WireDone::Meshed(p, WireMesh::new(&ctx.mesh(&world, pos, &roofs)))
             }
             WireJob::Lod(level, x, z) => {
                 let m = crate::lod::mesh(&ctx.wg, LodKey { level, x, z });
@@ -444,12 +461,13 @@ pub mod web {
             let wire = match job {
                 Job::Generate(p) => WireJob::Generate(p.0.to_array()),
                 Job::Decode(p, blob) => WireJob::Decode(p.0.to_array(), blob),
-                Job::Mesh(p, world) => WireJob::Mesh(
+                Job::Mesh(p, world, roofs) => WireJob::Mesh(
                     p.0.to_array(),
                     world
                         .sections()
                         .map(|(q, s)| (q.0.to_array(), encode_section(&self.ctx, s)))
                         .collect(),
+                    roofs.to_vec(),
                 ),
                 Job::Lod(k) => WireJob::Lod(k.level, k.x, k.z),
             };
@@ -480,7 +498,7 @@ pub mod web {
                 };
                 pool.busy[i] -= 1;
                 match bitcode::decode::<WireDone>(&bytes) {
-                    Ok(WireDone::Section(p, raw)) => {
+                    Ok(WireDone::Section(p, raw, roof)) => {
                         let section = encode::decode(&raw, &self.ctx.reg)
                             .map(|(s, _)| s)
                             .unwrap_or_else(|err| {
@@ -490,6 +508,7 @@ pub mod web {
                         out.push(Done::Generated(
                             SectionPos(IVec3::from_array(p)),
                             Box::new(section),
+                            roof,
                         ));
                     }
                     Ok(WireDone::Meshed(p, m)) => {

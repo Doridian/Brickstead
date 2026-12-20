@@ -26,6 +26,7 @@ use superbrick_common::world::{Brick, World};
 use superbrick_common::worldgen::GEN_VERSION;
 
 use crate::jobs::{self, Context, Done, Job, Jobs};
+use crate::light::{self, Roof, Roofs};
 use crate::lod::{self, LodKey, LodMesh};
 use crate::mesh::SectionMesh;
 
@@ -64,6 +65,9 @@ pub struct Terrain {
     loading: HashSet<SectionPos>,
     /// Sections whose bricks are in `world` (or which are empty).
     known: HashSet<SectionPos>,
+    /// The cell columns each known section roofs over, for lighting the
+    /// sections below.
+    roofs: HashMap<SectionPos, Roof>,
     meshing: HashSet<SectionPos>,
     meshed: HashSet<SectionPos>,
     /// Known sections not meshed yet, and whether one may have become
@@ -133,6 +137,7 @@ impl Terrain {
             incoming: VecDeque::new(),
             loading: HashSet::new(),
             known: HashSet::new(),
+            roofs: HashMap::new(),
             meshing: HashSet::new(),
             meshed: HashSet::new(),
             unmeshed: HashSet::new(),
@@ -403,6 +408,7 @@ impl Terrain {
             min: brick.pos,
             max: brick.pos + size,
         });
+        self.reroof(SectionPos::containing(brick.pos));
     }
 
     fn edit(
@@ -507,6 +513,7 @@ impl Terrain {
         self.unmeshed.retain(|p| !here(p));
         self.remesh.retain(|p| !here(p));
         self.pending_edits.retain(|p, _| !here(p));
+        self.roofs.retain(|p, _| !here(p));
         let world = &mut self.world;
         self.known.retain(|p| {
             if here(p) {
@@ -527,11 +534,14 @@ impl Terrain {
     pub fn update(&mut self, cam: DVec3, budget: Duration, mut emit: impl FnMut(TerrainEvent)) {
         for done in self.jobs.poll(budget) {
             match done {
-                Done::Generated(pos, section) => {
+                Done::Generated(pos, section, roof) => {
                     if !self.loading.remove(&pos) {
                         continue; // forgotten meanwhile
                     }
                     self.known.insert(pos);
+                    if roof != [0; 16] {
+                        self.roofs.insert(pos, roof);
+                    }
                     if !section.is_empty() {
                         self.world.insert_section(pos, *section);
                     }
@@ -591,7 +601,8 @@ impl Terrain {
                 }
                 self.unmeshed.remove(&pos);
                 self.meshing.insert(pos);
-                self.jobs.submit(Job::Mesh(pos, snapshot));
+                let roofs = Box::new(self.roofs_over(pos));
+                self.jobs.submit(Job::Mesh(pos, snapshot, roofs));
             }
         }
 
@@ -664,10 +675,102 @@ impl Terrain {
 
     /// Whether every neighbour of a known section is known: bricks reach at
     /// most one section past their owner, so these are all that can touch it.
+    /// So must everything above them be, which can shade it.
     fn ready(&self, pos: SectionPos) -> bool {
-        neighbourhood(pos).all(|n| {
+        let known = |n: SectionPos| {
             self.known.contains(&n) || self.columns.get(&column(n)).is_some_and(|&top| n.0.y > top)
-        })
+        };
+        neighbourhood(pos).all(known)
+            && neighbourhood(pos)
+                .filter(|n| n.0.y == pos.0.y + 1)
+                .all(|n| {
+                    let top = self.columns.get(&column(n)).copied().unwrap_or(n.0.y);
+                    (n.0.y + 1..=top).all(|y| known(SectionPos(IVec3::new(n.0.x, y, n.0.z))))
+                })
+    }
+
+    /// What's covered above `pos`'s neighbourhood, per column around it.
+    fn roofs_over(&self, pos: SectionPos) -> Roofs {
+        let mut out = [[0; 16]; 9];
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                let roof = &mut out[((dz + 1) * 3 + dx + 1) as usize];
+                let (x, z) = (pos.0.x + dx, pos.0.z + dz);
+                let top = self
+                    .columns
+                    .get(&IVec2::new(x, z))
+                    .copied()
+                    .unwrap_or(pos.0.y);
+                for y in pos.0.y + 2..=top {
+                    if let Some(r) = self.roofs.get(&SectionPos(IVec3::new(x, y, z))) {
+                        for (o, w) in roof.iter_mut().zip(r) {
+                            *o |= w;
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// After an edit in `pos`, work out its roof again; where that changed
+    /// what's covered, light the sections below again, down to where
+    /// something else covers it anyway.
+    fn reroof(&mut self, pos: SectionPos) {
+        let Some(section) = self.world.section(pos) else {
+            return;
+        };
+        let new = light::roof(&self.ctx.reg, section);
+        let old = self.roofs.get(&pos).copied().unwrap_or([0; 16]);
+        if new == old {
+            return;
+        }
+        if new == [0; 16] {
+            self.roofs.remove(&pos);
+        } else {
+            self.roofs.insert(pos, new);
+        }
+        let mut changed: Roof = std::array::from_fn(|i| old[i] ^ new[i]);
+        // Where something higher up covers it, nothing changes below.
+        for (p, r) in &self.roofs {
+            if column(*p) == column(pos) && p.0.y > pos.0.y {
+                for (c, w) in changed.iter_mut().zip(r) {
+                    *c &= !w;
+                }
+            }
+        }
+        // Below the neighbourhood of `pos` (which meshes again anyway).
+        let mut y = pos.0.y - 2;
+        let lowest = self
+            .known
+            .iter()
+            .filter(|p| column(**p) == column(pos))
+            .map(|p| p.0.y)
+            .min();
+        while lowest.is_some_and(|l| y >= l) && changed != [0; 16] {
+            for dz in -1..=1 {
+                for dx in -1..=1 {
+                    let p = SectionPos(pos.0 + IVec3::new(dx, 0, dz));
+                    let p = SectionPos(IVec3::new(p.0.x, y, p.0.z));
+                    if self.meshing.contains(&p) {
+                        self.remesh.insert(p);
+                    } else if self.meshed.remove(&p) {
+                        self.unmeshed.insert(p);
+                    }
+                }
+            }
+            // Sections further down are covered by this one too.
+            if let Some(r) = self
+                .roofs
+                .get(&SectionPos(IVec3::new(pos.0.x, y + 1, pos.0.z)))
+            {
+                for (c, w) in changed.iter_mut().zip(r) {
+                    *c &= !w;
+                }
+            }
+            y -= 1;
+        }
+        self.dirty = true;
     }
 }
 

@@ -55,10 +55,6 @@ struct Globals {
     hud: [f32; 4],
     /// Per hotbar slot: studs in x and z, 1 for a plate.
     slots: [[f32; 4]; 8],
-    /// x: how many of `lights` are in use.
-    light_count: [f32; 4],
-    /// Camera-relative lamp positions, nearest first.
-    lights: [[f32; 4]; MAX_LIGHTS],
     /// Clip space to camera-relative position, for the sky.
     inv_view_proj: [[f32; 4]; 4],
     /// Towards the sun, unscaled; w: how far the sky has turned.
@@ -89,6 +85,47 @@ struct Globals {
 const SECTION_MARK: f32 = 2.0;
 const LOD_MARK: f32 = -2.0;
 
+/// A cube of light texels (see [`crate::light`]), `side` to an edge.
+fn light_texture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    side: usize,
+    texels: &[u8],
+) -> wgpu::TextureView {
+    let size = wgpu::Extent3d {
+        width: side as u32,
+        height: side as u32,
+        depth_or_array_layers: side as u32,
+    };
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("light"),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D3,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: &texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        texels,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(side as u32 * 4),
+            rows_per_image: Some(side as u32),
+        },
+        size,
+    );
+    texture.create_view(&Default::default())
+}
+
 /// Ripples on the water drawn at once.
 pub const MAX_RIPPLES: usize = 16;
 /// Matches `WAVE_PERIOD` in terrain.wgsl.
@@ -118,16 +155,11 @@ fn put_line(text: &mut Text, row: usize, line: &str, alpha: f32, at: [f32; 2]) {
     text.1[row] = [alpha, len as f32, at[0], at[1]];
 }
 
-/// Lamps lighting the scene at once: the nearest ones.
-const MAX_LIGHTS: usize = 32;
-
 /// A section's geometry on the GPU.
 struct GpuSection {
     bind: wgpu::BindGroup,
     /// Faces of shapes that aren't boxes.
     free: u32,
-    /// Section-local lamp positions.
-    lights: Vec<Vec3>,
     /// Opaque quads and studs; the see-through ones follow them.
     quads: u32,
     studs: u32,
@@ -163,6 +195,10 @@ pub struct Renderer {
     /// Water's surface, drawn after the opaque scene with its depth to hand.
     water_pipeline: wgpu::RenderPipeline,
     section_layout: wgpu::BindGroupLayout,
+    /// Samples sections' light textures.
+    light_sampler: wgpu::Sampler,
+    /// Light for draws that have none of their own: full daylight.
+    daylight: wgpu::TextureView,
     terrain: wgpu::RenderPipeline,
     studs: wgpu::RenderPipeline,
     overlay: wgpu::RenderPipeline,
@@ -378,8 +414,31 @@ impl Renderer {
                 storage_entry(0, wgpu::ShaderStages::VERTEX),
                 storage_entry(1, wgpu::ShaderStages::VERTEX),
                 storage_entry(2, wgpu::ShaderStages::VERTEX),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D3,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
             ],
         });
+        let light_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("light"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let daylight = light_texture(&device, &queue, 1, &[255, 0, 0, 255]);
         let globals_bind =
             create_globals_bind(&device, &globals_layout, &globals, &colours, &offsets);
         let hud_globals = device.create_buffer(&wgpu::BufferDescriptor {
@@ -663,6 +722,8 @@ impl Renderer {
             water: (0.0, Vec::new(), false),
             water_pipeline,
             section_layout,
+            light_sampler,
+            daylight,
             terrain,
             studs,
             overlay,
@@ -835,6 +896,8 @@ impl Renderer {
         let quads = self.storage("section quads", bytemuck::cast_slice(&mesh.quads));
         let studs = self.storage("section studs", bytemuck::cast_slice(&mesh.studs));
         let free = self.storage("section free faces", bytemuck::cast_slice(&mesh.free));
+        let light = (!mesh.light.is_empty())
+            .then(|| light_texture(&self.device, &self.queue, crate::light::DIM, &mesh.light));
         // Bindings can't be empty, so empty lists share a dummy buffer.
         fn or_empty<'a>(
             b: &'a Option<wgpu::Buffer>,
@@ -858,12 +921,21 @@ impl Renderer {
                     binding: 2,
                     resource: or_empty(&free, &self.empty),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(
+                        light.as_ref().unwrap_or(&self.daylight),
+                    ),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::Sampler(&self.light_sampler),
+                },
             ],
         });
         GpuSection {
             bind,
             free: mesh.free.len() as u32,
-            lights: mesh.lights.iter().map(|&l| Vec3::from_array(l)).collect(),
             quads: mesh.quads.len() as u32 - mesh.clear_quads,
             studs: mesh.studs.len() as u32 - mesh.clear_studs,
             clear_quads: mesh.clear_quads - mesh.glass_quads,
@@ -1004,22 +1076,6 @@ impl Renderer {
             self.shadow_sun = sun;
         }
         let shadow_proj = shadow_proj(camera.pos, self.shadow_sun);
-        // The lamps nearest the camera.
-        let mut lamps: Vec<Vec3> = self
-            .sections
-            .iter()
-            .filter(|(_, s)| !s.lights.is_empty())
-            .flat_map(|(pos, s)| {
-                let o = (pos.origin().as_dvec3() - camera.pos).as_vec3();
-                s.lights.iter().map(move |&l| o + l)
-            })
-            .collect();
-        lamps.sort_by(|a, b| a.length_squared().total_cmp(&b.length_squared()));
-        lamps.truncate(MAX_LIGHTS);
-        let mut lights = [[0.0; 4]; MAX_LIGHTS];
-        for (out, l) in lights.iter_mut().zip(&lamps) {
-            *out = [l.x, l.y, l.z, 0.0];
-        }
         let text = self.text_with_labels(camera, globals_view_proj);
         let globals = Globals {
             view_proj: globals_view_proj.to_cols_array_2d(),
@@ -1042,13 +1098,11 @@ impl Renderer {
                     h.yaw as f32 + if self.hotbar.is_empty() { 0.0 } else { 4.0 },
                 ]
             }),
-            light_count: [lamps.len() as f32, 0.0, 0.0, 0.0],
             inv_view_proj: globals_view_proj.inverse().to_cols_array_2d(),
             sun_dir: [sky.dir.x, sky.dir.y, sky.dir.z, sky.angle],
             font: self.font,
             text: text.0,
             text_lines: text.1,
-            lights,
             water: {
                 let wrap = |v: f64| v.rem_euclid(WAVE_PERIOD) as f32;
                 [
@@ -1629,7 +1683,6 @@ impl Renderer {
             sun: [sun.x, sun.y, sun.z, 1.0],
             sky: [0.0; 4],
             stud_fade: [1e6, 2e6, 0.0, 0.0],
-            light_count: [0.0; 4],
             lod_fade: [0.0; 4],
             ..*scene
         };

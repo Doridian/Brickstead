@@ -23,6 +23,7 @@ struct VsOut {
     @location(1) normal: vec3<f32>,
     @location(2) @interpolate(flat) colour: u32,
     @location(3) @interpolate(flat) side: f32,
+    @location(4) @interpolate(flat) origin: vec3<f32>,
 };
 
 @vertex
@@ -76,6 +77,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) inst: u32) -
     out.clip = g.view_proj * vec4(rel, 1.0);
     out.rel = rel;
     out.side = blend_side(d);
+    out.origin = d.origin.xyz;
     out.normal = normal;
     out.colour = s.face_colour >> 3u;
     return out;
@@ -87,7 +89,8 @@ fn colour(in: VsOut) -> vec3<f32> {
     if c.a > 1.5 {
         return c.rgb * (0.95 + 0.25 * normalize(in.normal).y);
     }
-    return shade(c.rgb, normalize(in.normal), in.rel);
+    let n = normalize(in.normal);
+    return shade(c.rgb, n, in.rel, light_at(in.rel, n, in.origin));
 }
 
 @fragment

@@ -39,9 +39,9 @@ pub struct SectionMesh {
     pub studs: Vec<Stud>,
     /// Faces of shapes that aren't boxes, always opaque.
     pub free: Vec<FreeQuad>,
-    /// Section-local centres of the lamp bricks, which light their
-    /// surroundings.
-    pub lights: Vec<[f32; 3]>,
+    /// The section's light (see [`crate::light`]): `DIM`³ RGBA texels, or
+    /// none (unlit, as in full daylight).
+    pub light: Vec<u8>,
     pub clear_quads: u32,
     pub clear_studs: u32,
     pub glass_quads: u32,
@@ -184,17 +184,12 @@ pub fn mesh_section(reg: &ShapeRegistry, world: &World, pos: SectionPos) -> Sect
     // Opaque faces, then water, then glass.
     let mut layers: [HashMap<(u8, i32), Side>; 3] = Default::default();
     let layer = |c| if is_glass(c) { 2 } else { is_clear(c) as usize };
-    let mut lights = Vec::new();
     let mut free = Vec::new();
     let mut extent: Option<UnitBox> = None;
     for (_, brick) in section.iter() {
         let origin = brick.pos.get();
         let sh = shape(brick.kind.shape);
         let planes = &mut layers[layer(brick.kind.colour)];
-        if superbrick_common::colour::is_lamp(brick.kind.colour) {
-            let b = sh.placed_bounds(brick.orient).translate(origin);
-            lights.push(((b.min + b.max).as_vec3() / 2.0).to_array());
-        }
         let b = sh.placed_bounds(brick.orient).translate(origin);
         extent = Some(extent.map_or(b, |e| UnitBox::new(e.min.min(b.min), e.max.max(b.max))));
         let offset = sh.placement_offset(brick.orient) + origin;
@@ -298,7 +293,6 @@ pub fn mesh_section(reg: &ShapeRegistry, world: &World, pos: SectionPos) -> Sect
             mesh_side(face, plane, side, &mut scratch, out);
         }
     }
-    out.lights = lights;
     out.free = free;
     out.glass_quads = glass.quads.len() as u32;
     out.glass_studs = glass.studs.len() as u32;
