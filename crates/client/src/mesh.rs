@@ -25,7 +25,7 @@
 use std::collections::HashMap;
 use superbrick_common::colour::{is_clear, is_glass};
 
-use superbrick_common::lattice::{SectionPos, UnitBox};
+use superbrick_common::lattice::{SectionPos, UNITS_PER_STUD, UnitBox};
 use superbrick_common::orientation::Dir;
 use superbrick_common::shape::{ConnectorKind, ShapeRegistry};
 use superbrick_common::world::World;
@@ -71,7 +71,11 @@ pub struct Stud {
 /// - `pos`: section-local minimum corner, 3 × 10 bits (x, y, z).
 /// - `size`: extent along the face's u and v axes (10 bits each), face
 ///   index (3 bits) and edge flags (4 bits: u-min, u-max, v-min, v-max).
-/// - `colour`: colour index.
+/// - `colour`: colour index (16 bits). Above it, for a brick's own bottom
+///   face (whichever way the brick is turned): a flag (bit 16), then where
+///   its stud grid starts, as the quad's offset from the brick's corner
+///   modulo a stud along u and v (4 bits each), and how deep its hollow
+///   is in units (7 bits), for drawing the hollow underside.
 ///
 /// Faces are numbered +X, -X, +Y, -Y, +Z, -Z. For a face on axis `a`, u is
 /// axis `(a + 1) % 3` and v is axis `(a + 2) % 3`, so u × v points along +a.
@@ -100,6 +104,11 @@ impl Quad {
         (self.size >> 20 & 7) as u8
     }
 
+    /// The colour index, without the underside bits above it.
+    pub fn colour_index(&self) -> u16 {
+        self.colour as u16
+    }
+
     /// Area in square units.
     pub fn area(&self) -> i64 {
         (self.size & 0x3ff) as i64 * (self.size >> 10 & 0x3ff) as i64
@@ -117,6 +126,9 @@ struct Rect {
 struct Emitter {
     rect: Rect,
     colour: u16,
+    /// This is the brick's own bottom face, and its box's height (units)
+    /// above it.
+    under: Option<i32>,
 }
 
 /// Faces on one side of one plane: those to draw, the opposite faces
@@ -187,6 +199,17 @@ pub fn mesh_section(reg: &ShapeRegistry, world: &World, pos: SectionPos) -> Sect
         extent = Some(extent.map_or(b, |e| UnitBox::new(e.min.min(b.min), e.max.max(b.max))));
         let offset = sh.placement_offset(brick.orient) + origin;
         let drawn_as_boxes = sh.faces.is_empty();
+        // The brick's own bottom, wherever it's turned to face: the side of
+        // its bounds its -Y points to. (Water shows no underside.)
+        let bottom = face_of(brick.orient.apply_dir(Dir::NegY));
+        let bounds = sh.placed_bounds(brick.orient).translate(origin);
+        let axis = (bottom / 2) as usize;
+        let bottom_plane = if bottom.is_multiple_of(2) {
+            bounds.max[axis]
+        } else {
+            bounds.min[axis]
+        };
+        let hollow = !superbrick_common::colour::is_water(brick.kind.colour);
         for b in sh.placed_solid(brick.orient) {
             for (face, plane, rect) in faces(b.translate(origin)) {
                 let side = planes.entry((face, plane)).or_default();
@@ -194,6 +217,8 @@ pub fn mesh_section(reg: &ShapeRegistry, world: &World, pos: SectionPos) -> Sect
                     side.emit.push(Emitter {
                         rect,
                         colour: brick.kind.colour.0,
+                        under: (hollow && face == bottom && plane == bottom_plane)
+                            .then(|| b.max[axis] - b.min[axis]),
                     });
                 } else {
                     side.carry.push(rect);
@@ -390,13 +415,23 @@ fn mesh_side(face: u8, plane: i32, side: &Side, s: &mut Scratch, out: &mut Secti
                 | ((u1 == e.rect.u1) as u32) << 1
                 | ((v0 == e.rect.v0) as u32) << 2
                 | ((v1 == e.rect.v1) as u32) << 3;
+            let stud = UNITS_PER_STUD;
+            let under = match e.under {
+                // The hollow goes up to a top as thick as a wall.
+                Some(height) => {
+                    1 | ((u0 - e.rect.u0).rem_euclid(stud) as u32) << 1
+                        | ((v0 - e.rect.v0).rem_euclid(stud) as u32) << 5
+                        | ((height - 1).clamp(0, 127) as u32) << 9
+                }
+                None => 0,
+            };
             out.quads.push(Quad {
                 pos: at(u0, v0),
                 size: (u1 - u0) as u32
                     | ((v1 - v0) as u32) << 10
                     | (face as u32) << 20
                     | edges << 23,
-                colour: e.colour as u32,
+                colour: e.colour as u32 | under << 16,
             });
         }
     }
@@ -558,10 +593,45 @@ mod tests {
         assert_eq!(faces(3), 1);
         assert_eq!(faces(0), 1);
         assert_eq!(faces(1), 1);
-        assert!(clear.iter().all(|q| q.colour == water.0 as u32));
+        assert!(clear.iter().all(|q| q.colour_index() == water.0));
         // A liquid: no studs, and the two plates' tops are one quad.
         assert_eq!(m.clear_studs, 0);
         assert_eq!(faces(2), 1);
+    }
+
+    #[test]
+    fn a_bricks_own_bottom_is_marked_however_it_is_turned() {
+        let reg = ShapeRegistry::builtin();
+        for index in 0..24 {
+            let orient = Orientation::new(index).unwrap();
+            let mut world = World::new();
+            let brick = Brick {
+                kind: BrickKind {
+                    shape: reg.by_name("brick_2x4").unwrap(),
+                    colour: Colour(0),
+                },
+                pos: I64Vec3::new(200, 200, 200),
+                orient,
+                flags: BrickFlags::default(),
+            };
+            world.place(&reg, brick).unwrap();
+            let m = mesh_section(&reg, &world, SectionPos::default());
+            let under: Vec<&Quad> = m.quads.iter().filter(|q| q.colour >> 16 & 1 != 0).collect();
+            let bottom = face_of(orient.apply_dir(Dir::NegY));
+            assert!(
+                under.iter().all(|q| q.face() == bottom),
+                "orientation {index}: only its bottom face"
+            );
+            let area: u32 = under
+                .iter()
+                .map(|q| (q.size & 1023) * (q.size >> 10 & 1023))
+                .sum();
+            assert_eq!(area, 20 * 40, "orientation {index}: the whole 2x4 bottom");
+            // A whole face from its own corner: the stud grid starts at 0;
+            // the hollow is a brick's height less its top.
+            assert!(under.iter().all(|q| q.colour >> 17 & 255 == 0));
+            assert!(under.iter().all(|q| q.colour >> 25 == 11));
+        }
     }
 
     #[test]
@@ -628,7 +698,7 @@ mod tests {
         assert_eq!(m.clear_quads, 9);
         assert_eq!(m.quads.len() - m.clear_quads as usize, 6);
         let glass_quads = &m.quads[m.quads.len() - 9..];
-        assert!(glass_quads.iter().all(|q| q.colour == glass.0 as u32));
+        assert!(glass_quads.iter().all(|q| q.colour_index() == glass.0));
         assert_eq!(m.glass_studs, 2);
     }
 }

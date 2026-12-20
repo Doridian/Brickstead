@@ -383,7 +383,8 @@ impl App {
         });
         // Locked pointer, or a scripted screenshot.
         #[cfg(not(target_arch = "wasm32"))]
-        let showing = self.grabbed || self.screenshot.is_some();
+        let showing = self.grabbed
+            || (self.screenshot.is_some() && std::env::var_os("SUPERBRICK_NO_GHOST").is_none());
         #[cfg(target_arch = "wasm32")]
         let showing = self.grabbed;
         let brick = brick.filter(|_| showing);

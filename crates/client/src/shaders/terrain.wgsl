@@ -18,9 +18,13 @@ struct VsOut {
     @location(2) @interpolate(flat) size: vec2<f32>,
     @location(3) @interpolate(flat) face_edges_colour: vec3<u32>,
     @location(4) @interpolate(flat) normal: vec3<f32>,
-    // Position in the section (or construct), in units: the stud grid
-    // lines up with it. Only meaningful at scale 1 (bricks, not far LOD).
-    @location(5) grid: vec3<f32>,
+    // For a brick's own bottom face: bit 0, then where the stud grid starts
+    // (offset from the brick's corner along u and v, 4 bits each), then
+    // how deep its hollow is (units, 7 bits).
+    @location(5) @interpolate(flat) under: u32,
+    // The quad's u and v axes, as drawn.
+    @location(7) @interpolate(flat) tu: vec3<f32>,
+    @location(8) @interpolate(flat) tv: vec3<f32>,
     @location(6) @interpolate(flat) scale: f32,
 };
 
@@ -65,9 +69,11 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
     out.rel = rel;
     out.local = local;
     out.size = size;
-    out.face_edges_colour = vec3(face, (q.size >> 23u) & 15u, q.colour);
+    out.face_edges_colour = vec3(face, (q.size >> 23u) & 15u, q.colour & 0xffffu);
     out.normal = rotate(d.rot, face_normal(face));
-    out.grid = p + u * local.x + v * local.y;
+    out.under = q.colour >> 16u;
+    out.tu = rotate(d.rot, u);
+    out.tv = rotate(d.rot, v);
     out.scale = d.origin.w;
     return out;
 }
@@ -101,25 +107,109 @@ const TUBE_OUT = 4.05;
 const TUBE_IN = 3.2;
 const PIN = 1.5;
 
-// How much light reaches point `xz` of a downward face whose nearest real
-// brick edge is `d` away: the open cavity is dark, walls, tubes and pins
-// catch the light, with a soft rim where each drops into the cavity.
-fn underside(xz: vec2<f32>, d: f32, aa: f32, size: vec2<f32>, edges: u32) -> f32 {
-    // A downward face's quad runs u along z and v along x.
-    let narrow_x = size.y <= 10.5 && (edges & 12u) == 12u;
-    let narrow_z = size.x <= 10.5 && (edges & 3u) == 3u;
+// Distance (units) from point `local` of a quad to its nearest real brick
+// edge; edges that only come from culling don't count.
+fn edge_distance(local: vec2<f32>, size: vec2<f32>, edges: u32) -> f32 {
+    let big = 1e6;
+    let du0 = select(big, local.x, (edges & 1u) != 0u);
+    let du1 = select(big, size.x - local.x, (edges & 2u) != 0u);
+    let dv0 = select(big, local.y, (edges & 4u) != 0u);
+    let dv1 = select(big, size.y - local.y, (edges & 8u) != 0u);
+    return min(min(du0, du1), min(dv0, dv1));
+}
+
+// Signed distance (units, in the face's plane) from point `local` of a
+// brick's bottom face to the solid parts of its hollow underside: the
+// walls round its edges, tubes, pins. Negative inside them. `start` is
+// where the stud grid starts in the quad.
+fn hollow_sdf(local: vec2<f32>, start: vec2<f32>, size: vec2<f32>, edges: u32) -> f32 {
+    var f = edge_distance(local, size, edges) - WALL;
+    let uv = start + local;
+    let narrow_v = size.y <= 10.5 && (edges & 12u) == 12u;
+    let narrow_u = size.x <= 10.5 && (edges & 3u) == 3u;
+    let corner = round(uv / 10.0) * 10.0;
+    if narrow_u || narrow_v {
+        var pin = corner;
+        if narrow_u { pin.x = floor(uv.x / 10.0) * 10.0 + 5.0; }
+        if narrow_v { pin.y = floor(uv.y / 10.0) * 10.0 + 5.0; }
+        if edge_distance(pin - start, size, edges) >= 3.0 {
+            f = min(f, length(uv - pin) - PIN);
+        }
+    } else if edge_distance(corner - start, size, edges) >= TUBE_OUT + 0.5 {
+        let ring = abs(length(uv - corner) - (TUBE_IN + TUBE_OUT) * 0.5) - (TUBE_OUT - TUBE_IN) * 0.5;
+        f = min(f, ring);
+    }
+    return f;
+}
+
+// How lit what the view meets in a brick's hollow underside is (a factor
+// on the face's colour). The view ray (`ray`: along the quad's u and v,
+// and into the hollow) is traced from the face into the hollow, `depth`
+// units deep: it meets the side of a wall, tube or pin, darker the deeper
+// it is, or the dark inside of the brick's top. Relief without polygons.
+fn hollow_relief(local: vec2<f32>, start: vec2<f32>, size: vec2<f32>, edges: u32, depth: f32, ray: vec3<f32>, tu: vec3<f32>, tv: vec3<f32>) -> f32 {
+    if hollow_sdf(local, start, size, edges) <= 0.0 {
+        // The bottom edge of a wall, tube or pin: the face itself.
+        return 1.0;
+    }
+    let across = max(length(ray.xy), 1e-4);
+    var p = local;
+    var z = 0.0;
+    var side = false;
+    for (var i = 0; i < 32; i++) {
+        let f = hollow_sdf(p, start, size, edges);
+        if f < 0.03 {
+            side = true;
+            break;
+        }
+        // Far enough along the ray to move `f` across: nothing is nearer.
+        let step = f / across;
+        let to_top = (depth - z) / ray.z;
+        if step >= to_top {
+            p += ray.xy * to_top;
+            z = depth;
+            break;
+        }
+        p += ray.xy * step;
+        z += ray.z * step;
+    }
+    if !side {
+        // The inside of the top, darker in the corners.
+        let open = smoothstep(0.0, 4.0, hollow_sdf(p, start, size, edges));
+        return 0.28 * (0.6 + 0.4 * open);
+    }
+    // A wall, tube or pin's side: facing out of the solid, lit a little
+    // by the sun, and darker deeper in.
+    let e = 0.05;
+    let grad = normalize(vec2(
+        hollow_sdf(p + vec2(e, 0.0), start, size, edges) - hollow_sdf(p - vec2(e, 0.0), start, size, edges),
+        hollow_sdf(p + vec2(0.0, e), start, size, edges) - hollow_sdf(p - vec2(0.0, e), start, size, edges),
+    ) + vec2(1e-6));
+    let n = tu * grad.x + tv * grad.y;
+    let sun = normalize(g.sun.xyz + vec3(0.0, 1e-4, 0.0));
+    let lit = 0.75 + 0.35 * dot(n, sun);
+    return lit * mix(1.0, 0.35, z / max(depth, 1.0));
+}
+
+// How much light reaches point `uv` of a brick's bottom face (in its
+// quad's axes, from the brick's stud grid) whose nearest real brick edge
+// is `d` away: the open cavity is dark, walls, tubes and pins catch the
+// light, with a soft rim where each drops into the cavity.
+fn underside(uv: vec2<f32>, d: f32, aa: f32, size: vec2<f32>, edges: u32) -> f32 {
+    let narrow_v = size.y <= 10.5 && (edges & 12u) == 12u;
+    let narrow_u = size.x <= 10.5 && (edges & 3u) == 3u;
     var solid = 1.0 - smoothstep(WALL - aa, WALL + aa, d);
-    let corner = round(xz / 10.0) * 10.0;
-    if narrow_x || narrow_z {
+    let corner = round(uv / 10.0) * 10.0;
+    if narrow_u || narrow_v {
         // A pin on the centre line, between each pair of studs.
         var pin = corner;
-        if narrow_x { pin.x = floor(xz.x / 10.0) * 10.0 + 5.0; }
-        if narrow_z { pin.y = floor(xz.y / 10.0) * 10.0 + 5.0; }
-        let r = length(xz - pin);
+        if narrow_u { pin.x = floor(uv.x / 10.0) * 10.0 + 5.0; }
+        if narrow_v { pin.y = floor(uv.y / 10.0) * 10.0 + 5.0; }
+        let r = length(uv - pin);
         solid = max(solid, (1.0 - smoothstep(PIN - aa, PIN + aa, r)) * step(3.0, d));
     } else {
         // A tube at each stud corner that isn't on the brick's edge.
-        let r = length(xz - corner);
+        let r = length(uv - corner);
         let ring = smoothstep(TUBE_IN - aa, TUBE_IN + aa, r) * (1.0 - smoothstep(TUBE_OUT - aa, TUBE_OUT + aa, r));
         solid = max(solid, ring * step(TUBE_OUT + 0.5, d));
     }
@@ -161,9 +251,21 @@ fn colour(in: VsOut) -> vec3<f32> {
     var col = base * (1.0 - 0.25 * bevel) * (1.0 - 0.6 * gap);
     // A brick's underside is hollow: a thin wall round the edge, tubes
     // where four studs meet (studs below clip in round them), and pins
-    // along a brick one stud wide.
-    if face == 3u && in.scale == 1.0 {
-        col *= underside(in.grid.xz, d, aa, in.size, edges);
+    // along a brick one stud wide. On the brick's own bottom, whichever
+    // way it's turned.
+    if (in.under & 1u) != 0u && in.scale == 1.0 {
+        let start = vec2(f32((in.under >> 1u) & 15u), f32((in.under >> 5u) & 15u));
+        let depth = f32((in.under >> 9u) & 127u);
+        let view = normalize(in.rel);
+        let ray = vec3(dot(view, in.tu), dot(view, in.tv), max(dot(view, -n), 0.05));
+        // Traced up close; drawn flat once a pixel is too big for it.
+        let flat = underside(start + in.local, d, aa, in.size, edges);
+        if aa < 0.5 {
+            let relief = hollow_relief(in.local, start, in.size, edges, depth, ray, in.tu, in.tv);
+            col *= mix(relief, flat, smoothstep(0.25, 0.5, aa));
+        } else {
+            col *= flat;
+        }
     }
     // Lamps (alpha 2) glow: unlit, through the fog, with their edges.
     if base_a.a > 1.5 {
