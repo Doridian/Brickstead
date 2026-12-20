@@ -35,7 +35,13 @@ const STEP: i64 = 40;
 /// Street lamps along a freeway, this many studs apart.
 const LAMPS: i64 = 32;
 /// The longest bridge, in units.
-const MAX_SPAN: i64 = 2400;
+const MAX_SPAN: i64 = 4800;
+/// Bridges shorter than this are beams on piers; up to `SUSPENDED`,
+/// stone arches; longer, suspension bridges.
+const ARCHED: i64 = 800;
+const SUSPENDED: i64 = 2000;
+/// A stone bridge's arches, this many studs from pier to pier.
+const ARCH: i64 = 16;
 /// Bridge piers, this many studs apart.
 const PIERS: i64 = 12;
 
@@ -87,9 +93,25 @@ pub struct Road {
     ends: [(i64, i64, i64); 2],
     /// Where its two legs meet.
     corner: (i64, i64),
-    /// Bridges: where the road is a deck over water or a valley, as the
-    /// range along it (exclusive) and the deck's height.
-    bridges: Vec<(i64, i64, i64)>,
+    /// Where the road is a deck over water or a valley.
+    bridges: Vec<Bridge>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Style {
+    Beam,
+    Arch,
+    Suspension,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Bridge {
+    /// The range along the road (exclusive).
+    s0: i64,
+    s1: i64,
+    /// The road surface's height on the deck.
+    h: i64,
+    style: Style,
 }
 
 /// The land's height without roads (what towns make of the natural land).
@@ -111,12 +133,20 @@ impl Road {
         self.class.width() * STUD / 2
     }
 
-    /// The deck's height, if the road is a bridge `s` units along it.
-    fn bridge(&self, s: i64) -> Option<i64> {
-        self.bridges
-            .iter()
-            .find(|b| s > b.0 && s < b.1)
-            .map(|b| b.2)
+    /// The bridge the road is on `s` units along it, if any.
+    fn bridge(&self, s: i64) -> Option<Bridge> {
+        self.bridges.iter().find(|b| s > b.s0 && s < b.s1).copied()
+    }
+
+    /// The leg the road is on `s` units along it, and how far along that
+    /// leg's axis.
+    fn locate(&self, s: i64) -> Option<(Leg, i64)> {
+        self.legs.iter().find_map(|&l| {
+            let dir = if l.from == l.lo { 1 } else { -1 };
+            (l.s0..=l.s0 + l.hi - l.lo)
+                .contains(&s)
+                .then_some((l, l.from + dir * (s - l.s0)))
+        })
     }
 
     /// The road's height `s` units along it.
@@ -414,7 +444,8 @@ fn plan(seed: u64, a: &Town, b: &Town, x_first: bool) -> Option<Road> {
             (ground as f64 + (h - ground) as f64 * k).floor() as i64
         })
         .collect();
-    let bridges = bridges(&raw, &mut heights, |i| {
+    let turn = (corner.0 - pa.0).abs() + (corner.1 - pa.1).abs();
+    let bridges = bridges(&raw, &mut heights, turn, |i| {
         let (x, z) = at(i as i64 * STEP);
         inside(a, x, z) || inside(b, x, z)
     })?;
@@ -430,13 +461,15 @@ fn plan(seed: u64, a: &Town, b: &Town, x_first: bool) -> Option<Road> {
 
 /// Bridges along a road with the land's heights `raw` and its own
 /// `heights` (every `STEP`), which are raised to each deck and ramp up to
-/// it; `in_town` says which samples are in a town. None if the road would
-/// need too long a bridge, one over too deep water, or more bridge than road.
+/// it; `turn` is how far along the road turns its corner, and `in_town`
+/// says which samples are in a town. None if the road would need too long
+/// a bridge, one over too deep water, or more bridge than road.
 fn bridges(
     raw: &[i64],
     heights: &mut [i64],
+    turn: i64,
     in_town: impl Fn(usize) -> bool,
-) -> Option<Vec<(i64, i64, i64)>> {
+) -> Option<Vec<Bridge>> {
     let n = raw.len();
     // Water, or ground well below the road.
     let low: Vec<bool> = (0..n)
@@ -456,7 +489,7 @@ fn bridges(
         }
         let len = (j - i + 1) as i64 * STEP;
         let deepest = raw[i..=j].iter().min().copied().unwrap_or(0);
-        if len > MAX_SPAN || deepest < SEA_LEVEL - 16 * COURSE {
+        if len > MAX_SPAN || deepest < SEA_LEVEL - 24 * COURSE {
             return None;
         }
         total += len;
@@ -490,7 +523,20 @@ fn bridges(
     Some(
         spans
             .into_iter()
-            .map(|(a, b, h)| (a as i64 * STEP, b as i64 * STEP, h))
+            .map(|(a, b, h)| {
+                let (s0, s1) = (a as i64 * STEP, b as i64 * STEP);
+                let len = s1 - s0;
+                // A suspension bridge's towers need it to run straight.
+                let straight = turn <= s0 || turn >= s1;
+                let style = if len < ARCHED {
+                    Style::Beam
+                } else if len < SUSPENDED || !straight {
+                    Style::Arch
+                } else {
+                    Style::Suspension
+                };
+                Bridge { s0, s1, h, style }
+            })
             .collect(),
     )
 }
@@ -527,7 +573,7 @@ pub fn adjust(seed: u64, x: i64, z: i64, land: i64) -> i64 {
             // Under a bridge the land stays, cut away a course below the
             // deck if it reaches up to it.
             let h = match road.bridge(n.s) {
-                Some(deck) => land.min(deck - 2 * PLATE - COURSE),
+                Some(b) => land.min(b.h - 2 * PLATE - COURSE),
                 None => road.height(n.s),
             };
             best = Some((n.out, h));
@@ -599,9 +645,17 @@ fn marking(road: &Road, leg: Leg, x: i64, z: i64) -> Colour {
 enum Cell {
     /// A tile on the ground at this height.
     Paved(i64, Colour),
-    /// A bridge deck whose road surface is at this height: plates under
-    /// it, a tile (or a kerb at its edges) on it.
-    Deck(i64, Colour, bool),
+    /// A bridge deck: plates under the road surface, a tile (or a kerb
+    /// at its edges) on it.
+    Deck {
+        /// The road surface's height.
+        h: i64,
+        colour: Colour,
+        edge: bool,
+        style: Style,
+        /// The column's corner along the road's axis.
+        t: i64,
+    },
 }
 
 /// What the first of `found` roads over stud column (x, z) (its corner)
@@ -613,14 +667,16 @@ fn cell(wg: &WorldGen, found: &[Rc<Option<Road>>], x: i64, z: i64) -> Option<Cel
         let n = road.near(mx, mz).filter(|n| n.out < 0)?;
         let colour = marking(road, n.leg, mx, mz);
         Some(match road.bridge(n.s) {
-            Some(deck) => {
-                let p = if n.leg.along_x { mz } else { mx };
+            Some(b) => {
+                let (t, p) = if n.leg.along_x { (x, mz) } else { (z, mx) };
                 let across = (p - (n.leg.at - road.half())).div_euclid(STUD);
-                Cell::Deck(
-                    deck,
+                Cell::Deck {
+                    h: b.h,
                     colour,
-                    across == 0 || across == road.class.width() - 1,
-                )
+                    edge: across == 0 || across == road.class.width() - 1,
+                    style: b.style,
+                    t,
+                }
             }
             None => Cell::Paved(super::structures::column_top(wg, x, z), colour),
         })
@@ -696,19 +752,44 @@ pub fn for_each(wg: &WorldGen, x: (i64, i64), z: (i64, i64), mut emit: impl FnMu
         }
         lay(&mut b, bx, bz, &cells, &|c| match c {
             Cell::Paved(h, c) => Some((h, "tile", c)),
-            Cell::Deck(h, _, true) => Some((h, "brick", colour::LIGHT_GREY)),
-            Cell::Deck(h, c, false) => Some((h, "tile", c)),
+            Cell::Deck {
+                h,
+                edge: true,
+                style,
+                ..
+            } => Some((h, "brick", stone(style))),
+            Cell::Deck { h, colour, .. } => Some((h, "tile", colour)),
         });
         lay(&mut b, bx, bz, &cells, &|c| match c {
-            Cell::Deck(h, _, _) => Some((h - 2 * PLATE, "plate", colour::LIGHT_GREY)),
+            Cell::Deck { h, style, .. } => Some((h - 2 * PLATE, "plate", stone(style))),
             Cell::Paved(..) => None,
         });
+        // A stone bridge's sides hang down to arches between its piers.
+        for (k, c) in cells.iter().enumerate() {
+            let Some(Cell::Deck {
+                h,
+                edge: true,
+                style: Style::Arch,
+                t,
+                ..
+            }) = *c
+            else {
+                continue;
+            };
+            let (cx, cz) = (bx + (k as i64 % 4) * STUD, bz + (k as i64 / 4) * STUD);
+            let u = 2 * t.div_euclid(STUD).rem_euclid(ARCH) + 1 - ARCH;
+            let depth = 2 * COURSE * u * u / ((ARCH - 1) * (ARCH - 1));
+            let top = h - 2 * PLATE;
+            let ground = super::structures::column_top(wg, cx, cz);
+            let bottom = (top - depth.div_euclid(PLATE) * PLATE).max(ground);
+            column(&mut b, "1x1", cx, (bottom, top), cz, stone(Style::Arch));
+        }
     }
     // The deck's upper plates, staggered so each holds those beside it.
     for (bx, bz) in blocks(2) {
         let cells = cells_of(bx, bz);
         lay(&mut b, bx, bz, &cells, &|c| match c {
-            Cell::Deck(h, _, _) => Some((h - PLATE, "plate", colour::DARK_GREY)),
+            Cell::Deck { h, .. } => Some((h - PLATE, "plate", colour::DARK_GREY)),
             Cell::Paved(..) => None,
         });
     }
@@ -733,15 +814,16 @@ pub fn for_each(wg: &WorldGen, x: (i64, i64), z: (i64, i64), mut emit: impl FnMu
                     let deck = |t: i64| {
                         let (cx, cz) = if l.along_x { (t, p) } else { (p, t) };
                         match cell(wg, &found, cx, cz) {
-                            Some(Cell::Deck(h, ..)) => Some(h),
+                            Some(Cell::Deck { h, style, .. }) => Some((h, style)),
                             _ => None,
                         }
                     };
-                    let Some(h) = deck(t).filter(|_| deck(t + STUD).is_some()) else {
+                    let Some((h, style)) = deck(t).filter(|_| deck(t + STUD).is_some()) else {
                         continue;
                     };
                     let end = deck(t - STUD).is_none() || deck(t + 2 * STUD).is_none();
-                    if !end && t.div_euclid(2 * STUD).rem_euclid(PIERS / 2) != 0 {
+                    let every = if style == Style::Arch { ARCH } else { PIERS };
+                    if !end && t.div_euclid(2 * STUD).rem_euclid(every / 2) != 0 {
                         continue;
                     }
                     let ground = (0..4)
@@ -754,17 +836,13 @@ pub fn for_each(wg: &WorldGen, x: (i64, i64), z: (i64, i64), mut emit: impl FnMu
                         })
                         .max()
                         .expect("four columns");
-                    let top = h - 2 * PLATE;
-                    let mut y = ground;
-                    while y + COURSE <= top {
-                        b.put("brick_2x2", px, y, pz, 0, colour::LIGHT_GREY);
-                        y += COURSE;
-                    }
-                    while y + PLATE <= top {
-                        b.put("plate_2x2", px, y, pz, 0, colour::LIGHT_GREY);
-                        y += PLATE;
-                    }
+                    column(&mut b, "2x2", px, (ground, h - 2 * PLATE), pz, stone(style));
                 }
+            }
+        }
+        for br in &road.bridges {
+            if br.style == Style::Suspension {
+                suspension(wg, &mut b, road, br, x, z);
             }
         }
     }
@@ -797,6 +875,112 @@ pub fn for_each(wg: &WorldGen, x: (i64, i64), z: (i64, i64), mut emit: impl FnMu
     }
     for p in b.out {
         emit(p);
+    }
+}
+
+/// What a bridge's piers, kerbs and lower deck are made of.
+fn stone(style: Style) -> Colour {
+    match style {
+        Style::Beam | Style::Suspension => colour::LIGHT_GREY,
+        Style::Arch => colour::TAN,
+    }
+}
+
+/// A column of `size` bricks (and plates to make up the height) at (x, z)
+/// from y0 up to y1.
+fn column(b: &mut Build, size: &str, x: i64, (y0, y1): (i64, i64), z: i64, c: Colour) {
+    let mut y = y0;
+    while y < y1 && (y1 - y) % COURSE != 0 {
+        b.put(&format!("plate_{size}"), x, y, z, 0, c);
+        y += PLATE;
+    }
+    while y + COURSE <= y1 {
+        b.put(&format!("brick_{size}"), x, y, z, 0, c);
+        y += COURSE;
+    }
+}
+
+/// A suspension bridge's towers either side of the deck a sixth of the
+/// way in from each end, a beam across their tops, and hangers rising from
+/// the kerbs to the cable (a red cap on each), which sags between the
+/// towers and falls from them to the deck's ends: the pieces of it with
+/// their corner in x0..x1, z0..z1.
+fn suspension(
+    wg: &WorldGen,
+    b: &mut Build,
+    road: &Road,
+    br: &Bridge,
+    x: (i64, i64),
+    z: (i64, i64),
+) {
+    let len = br.s1 - br.s0;
+    let snap = |s: i64| s.div_euclid(2 * STUD) * 2 * STUD;
+    let (Some((leg, ta)), Some((_, tb))) = (
+        road.locate(snap(br.s0 + len / 6)),
+        road.locate(snap(br.s1 - len / 6)),
+    ) else {
+        return;
+    };
+    let snap_t = |t: i64| t.div_euclid(2 * STUD) * 2 * STUD;
+    let (ta, tb) = (snap_t(ta.min(tb)), snap_t(ta.max(tb)));
+    let w = road.class.width();
+    let low_side = leg.at - road.half();
+    let place = |t: i64, across: i64| {
+        let p = low_side + across * STUD;
+        if leg.along_x { (t, p) } else { (p, t) }
+    };
+    let inside = |(px, pz): (i64, i64)| (x.0..x.1).contains(&px) && (z.0..z.1).contains(&pz);
+    let top = br.h + 16 * COURSE;
+    let half = (w + 4) / 2;
+    for t in [ta, tb] {
+        for across in [-2, w] {
+            let (px, pz) = place(t, across);
+            if inside((px, pz)) {
+                let ground = (0..4)
+                    .map(|k| {
+                        super::structures::column_top(wg, px + (k % 2) * STUD, pz + (k / 2) * STUD)
+                    })
+                    .max()
+                    .expect("four columns");
+                column(b, "2x2", px, (ground, top), pz, colour::RED);
+            }
+        }
+        // The beam across, in two halves, each on its tower.
+        for across in [-2, -2 + half] {
+            let (px, pz) = place(t, across);
+            if inside((px, pz)) {
+                let yaw = if leg.along_x { 0 } else { 1 };
+                b.put(&format!("plate_2x{half}"), px, top, pz, yaw, colour::RED);
+            }
+        }
+    }
+    // Hangers every 4 studs, from the kerb up to the cable.
+    let ends = |s: i64| road.locate(s).map(|(_, t)| snap_t(t));
+    let (Some(e0), Some(e1)) = (ends(br.s0 + STEP), ends(br.s1 - STEP)) else {
+        return;
+    };
+    let (e0, e1) = (e0.min(e1), e0.max(e1));
+    let (low, high) = (br.h + 2 * COURSE, top - COURSE);
+    let mut t = e0.div_euclid(4 * STUD) * 4 * STUD + 4 * STUD;
+    while t < e1 - 2 * STUD {
+        // How far up the cable is, 0 at its lowest and 1 at a tower.
+        let up = if t <= ta {
+            (t - e0) as f64 / (ta - e0).max(1) as f64
+        } else if t >= tb {
+            (e1 - t) as f64 / (e1 - tb).max(1) as f64
+        } else {
+            ((2 * t - ta - tb) as f64 / (tb - ta) as f64).abs()
+        };
+        let y = low + (((high - low) as f64 * up * up) as i64).div_euclid(PLATE) * PLATE;
+        let tower = (t - ta).abs() < 3 * STUD || (t - tb).abs() < 3 * STUD;
+        for across in [0, w - 1] {
+            let (px, pz) = place(t, across);
+            if inside((px, pz)) && !tower {
+                column(b, "1x1", px, (br.h + COURSE, y), pz, colour::DARK_GREY);
+                b.put("round_plate_1x1", px, y, pz, 0, colour::RED);
+            }
+        }
+        t += 4 * STUD;
     }
 }
 
@@ -834,7 +1018,7 @@ pub fn sample(seed: u64, r: i64) -> Vec<(Class, glam::I64Vec3)> {
 
 /// The middle of each bridge near spawn, at its deck's height, for tests.
 #[cfg(test)]
-pub fn bridge_sample(seed: u64, r: i64) -> Vec<(Class, glam::I64Vec3)> {
+pub fn bridge_sample(seed: u64, r: i64) -> Vec<(String, glam::I64Vec3)> {
     let mut out = Vec::new();
     for tz in -r..=r {
         for tx in -r..=r {
@@ -843,14 +1027,15 @@ pub fn bridge_sample(seed: u64, r: i64) -> Vec<(Class, glam::I64Vec3)> {
                 let Some(road) = r.as_ref() else {
                     continue;
                 };
-                for &(s0, s1, h) in &road.bridges {
-                    let s = (s0 + s1) / 2;
+                for br in &road.bridges {
+                    let (s, h) = ((br.s0 + br.s1) / 2, br.h);
                     for l in &road.legs {
                         if (l.s0..=l.s0 + l.hi - l.lo).contains(&(s)) {
                             let dir = if l.from == l.lo { 1 } else { -1 };
                             let t = l.from + dir * (s - l.s0);
                             let (x, z) = if l.along_x { (t, l.at) } else { (l.at, t) };
-                            out.push((road.class, glam::I64Vec3::new(x, h, z)));
+                            let what = format!("{:?} {:?} {}", road.class, br.style, br.s1 - br.s0);
+                            out.push((what, glam::I64Vec3::new(x, h, z)));
                         }
                     }
                 }

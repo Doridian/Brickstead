@@ -46,7 +46,7 @@ fn golden() {
         let pos = surface_section_at(&wg, pos);
         hash ^= fnv1a(&blob(&reg, &wg, pos)).rotate_left(offset.x as u32);
     }
-    assert_eq!(GEN_VERSION, 17);
+    assert_eq!(GEN_VERSION, 18);
     assert_eq!(
         hash, 0x639b_8bb6_8d70_23d3,
         "worldgen output changed: {hash:#x}"
@@ -673,15 +673,21 @@ fn roads_join_towns() {
     }
 }
 
-/// Roads cross water and valleys on bridges that stand on their piers,
-/// with the water flowing round them.
+/// Roads cross water and valleys on bridges (beams, stone arches and
+/// suspension bridges) that stand on their piers and towers.
 #[test]
 fn bridges_stand() {
     let reg = ShapeRegistry::builtin();
     let wg = WorldGen::new(SEED, &reg);
-    let found = roads::bridge_sample(SEED, 6);
-    assert!(found.len() >= 2, "only {found:?}");
-    for &(class, p) in found.iter().take(4) {
+    let found = roads::bridge_sample(SEED, 8);
+    // One of each style.
+    let mut picked = Vec::new();
+    for style in ["Beam", "Arch", "Suspension"] {
+        let one = found.iter().find(|(what, _)| what.contains(style));
+        picked.push(one.unwrap_or_else(|| panic!("no {style} bridge in {found:?}")));
+    }
+    for (class, p) in picked {
+        let p = *p;
         let (world, bottom) = build_around(&reg, &wg, p.x, p.z);
         let mut built = Vec::new();
         let mut piers = 0;
