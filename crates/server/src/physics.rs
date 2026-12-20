@@ -2,7 +2,10 @@
 //!
 //! Each construct is one dynamic body made of a cuboid per occupancy box
 //! of its bricks. Bricks of the world near any body are mirrored as fixed
-//! colliders, refreshed every tick. Rapier works in metres; one metre is
+//! colliders, refreshed every tick, except water: that's kept as where
+//! each stud column is wet, and pushes up on whatever is in it by how much
+//! of it is under water (bricks are hollow, so they float), and drags on
+//! it. Rapier works in metres; one metre is
 //! [`UNITS_PER_METRE`] lattice units (10 studs), which keeps bricks at a
 //! size its default tolerances suit.
 
@@ -29,6 +32,12 @@ const DRIVE_SPEED: f32 = 8.0;
 const DRIVE_GRIP: f32 = 3.0;
 const TURN_SPEED: f32 = 1.6;
 const UPRIGHT: f32 = 3.0;
+/// How much of a brick floats under water at rest: water pushes up this
+/// much harder than a body's weight per volume.
+const FLOAT_DEPTH: f32 = 0.5;
+/// Drag in water, per second, on each part by how fast it moves.
+const WATER_DRAG: f32 = 8.0;
+const STUD: i64 = superbrick_common::lattice::UNITS_PER_STUD as i64;
 
 fn to_r(v: DVec3) -> rapier3d::math::Vector {
     let v = (v / UNITS_PER_METRE).as_vec3();
@@ -45,6 +54,9 @@ pub struct Physics {
     statics: HashMap<BrickKey, Vec<ColliderHandle>>,
     /// Bodies being driven, and how.
     drivers: HashMap<RigidBodyHandle, Driver>,
+    /// Water near the bodies: per stud column (corner / 10), the lowest
+    /// and highest wet y, in units.
+    water: HashMap<(i64, i64), (i64, i64)>,
 }
 
 #[derive(Clone)]
@@ -64,6 +76,7 @@ impl Physics {
             world,
             statics: HashMap::new(),
             drivers: HashMap::new(),
+            water: HashMap::new(),
         }
     }
 
@@ -171,8 +184,29 @@ impl Physics {
             return;
         }
         let mut wanted = HashSet::new();
+        self.water.clear();
         for &region in regions {
             world.query(reg, region, |_, b| {
+                if superbrick_common::colour::is_water(b.kind.colour) {
+                    for bx in reg
+                        .get(b.kind.shape)
+                        .into_iter()
+                        .flat_map(|s| s.placed_boxes(b.orient))
+                    {
+                        let w = bx.to_world(b.pos);
+                        for z in
+                            (w.min.z.div_euclid(STUD)..).take(((w.max.z - w.min.z) / STUD) as usize)
+                        {
+                            for x in (w.min.x.div_euclid(STUD)..)
+                                .take(((w.max.x - w.min.x) / STUD) as usize)
+                            {
+                                let e = self.water.entry((x, z)).or_insert((w.min.y, w.max.y));
+                                *e = (e.0.min(w.min.y), e.1.max(w.max.y));
+                            }
+                        }
+                    }
+                    return;
+                }
                 let key = b.key();
                 wanted.insert(key);
                 if self.statics.contains_key(&key) {
@@ -256,17 +290,26 @@ impl Physics {
                 rapier3d::math::Vector::new(0.0, -1.0, 0.0),
             );
             let reach = ((HOVER + start) / UNITS_PER_METRE) as f32;
-            let Some((_, toi)) = self.world.cast_ray(&ray, reach, true, filter) else {
+            let ground = self
+                .world
+                .cast_ray(&ray, reach, true, filter)
+                .map(|(_, toi)| toi as f64 * UNITS_PER_METRE - start);
+            // It skims over water as over ground.
+            let column = ((p.x as i64).div_euclid(STUD), (p.z as i64).div_euclid(STUD));
+            let water = self
+                .water
+                .get(&column)
+                .map(|&(_, top)| p.y - top as f64)
+                .filter(|&gap| gap > -start && gap < HOVER);
+            let Some(gap) = [ground, water].into_iter().flatten().reduce(f64::min) else {
                 continue;
             };
-            let gap = toi as f64 * UNITS_PER_METRE - start;
             let squeeze = ((HOVER - gap) / HOVER).clamp(0.0, 1.0) as f32;
             let rise = b.linvel().y;
             pushes.push((k * squeeze - damping * rise).max(0.0));
         }
         let grounded = !pushes.is_empty();
         let b = &mut self.world.bodies[h];
-        b.reset_forces(true);
         // All at the centre of mass: pushing at the corners would twist a
         // small lopsided body about every axis, and levelling is done
         // directly below anyway.
@@ -292,14 +335,73 @@ impl Physics {
         b.set_angvel(rapier3d::math::Vector::new(tilt.x, wy, tilt.z), true);
     }
 
-    /// Advance one server tick, driving driven bodies every substep.
+    /// Push up on (and drag) each part of each awake body by how much of
+    /// it is under water.
+    fn float(&mut self) {
+        if self.water.is_empty() {
+            return;
+        }
+        let density_ratio = 1.0 / FLOAT_DEPTH;
+        let g = GRAVITY;
+        let handles: Vec<RigidBodyHandle> = self
+            .world
+            .bodies
+            .iter()
+            .filter(|(_, b)| b.is_dynamic() && !b.is_sleeping())
+            .map(|(h, _)| h)
+            .collect();
+        for h in handles {
+            let mut pushes = Vec::new();
+            for &c in self.world.bodies[h].colliders() {
+                let collider = &self.world.colliders[c];
+                let aabb = collider.compute_aabb();
+                let (lo, hi) = (from_r(aabb.mins), from_r(aabb.maxs));
+                let mid = (lo + hi) / 2.0;
+                let column = (
+                    (mid.x as i64).div_euclid(STUD),
+                    (mid.z as i64).div_euclid(STUD),
+                );
+                let Some(&(bottom, top)) = self.water.get(&column) else {
+                    continue;
+                };
+                let (wet_lo, wet_hi) = (lo.y.max(bottom as f64), hi.y.min(top as f64));
+                if wet_hi <= wet_lo {
+                    continue;
+                }
+                let share = ((wet_hi - wet_lo) / (hi.y - lo.y).max(1e-6)) as f32;
+                let mass = collider.mass();
+                let at = DVec3::new(mid.x, (wet_lo + wet_hi) / 2.0, mid.z);
+                pushes.push((at, mass * share));
+            }
+            if pushes.is_empty() {
+                continue;
+            }
+            let b = &mut self.world.bodies[h];
+            for (at, wet_mass) in pushes {
+                let point = to_r(at);
+                let v = b.velocity_at_point(point);
+                let lift = rapier3d::math::Vector::new(0.0, wet_mass * density_ratio * g, 0.0);
+                let drag = -v * (wet_mass * density_ratio * WATER_DRAG);
+                b.add_force_at_point(lift + drag, point, false);
+            }
+        }
+    }
+
+    /// Advance one server tick: every substep, driven bodies drive and
+    /// water holds things up.
     pub fn step(&mut self) {
         for _ in 0..SUBSTEPS {
+            for (_, b) in self.world.bodies.iter_mut() {
+                if b.is_dynamic() && !b.is_sleeping() {
+                    b.reset_forces(false);
+                }
+            }
             let drivers: Vec<(RigidBodyHandle, Driver)> =
                 self.drivers.iter().map(|(&h, d)| (h, d.clone())).collect();
             for (h, d) in &drivers {
                 self.push(*h, d);
             }
+            self.float();
             self.world.step();
         }
     }

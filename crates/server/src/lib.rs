@@ -34,6 +34,8 @@ mod physics;
 
 use physics::Physics;
 
+mod flow;
+
 /// How high above the ground players spawn, in lattice units (5 bricks).
 pub const SPAWN_HEIGHT: i64 = 60;
 
@@ -222,6 +224,8 @@ pub struct Server {
     next_construct: u32,
     /// Whether the constructs changed since they were last saved.
     constructs_unsaved: bool,
+    /// Gaps water may flow into.
+    flow: flow::Flow,
     physics: Physics,
     /// Where every player that has visited was last.
     seen: HashMap<PlayerId, Seen>,
@@ -300,6 +304,7 @@ impl Server {
             next_id: 0,
             constructs,
             constructs_unsaved: false,
+            flow: Default::default(),
             next_construct,
             physics,
         }
@@ -370,6 +375,7 @@ impl Server {
         }
         self.clients.retain(|c| !c.gone);
         self.step_constructs();
+        self.flow();
         if self.ticks.is_multiple_of(PLAYERS_INTERVAL) {
             self.send_players();
         }
@@ -585,7 +591,7 @@ impl Server {
         }
     }
 
-    fn broadcast_edit(
+    pub(crate) fn broadcast_edit(
         &mut self,
         section: SectionPos,
         from_version: u64,
@@ -620,6 +626,8 @@ impl Server {
                 for water in connect::displaced(&self.reg, &self.world, &brick)? {
                     let r = self.world.find(&self.reg, water.key())?;
                     self.world.remove(&self.reg, r)?;
+                    // What the new brick doesn't take of it refills.
+                    self.flow_into(&water);
                     let (section, from_version) = self.touched(r.section);
                     self.broadcast_edit(
                         section,
@@ -639,6 +647,7 @@ impl Server {
                 self.load_around(self.reach(&brick));
                 *freed = connect::connected(&self.reg, &self.world, &brick);
                 self.world.remove(&self.reg, r)?;
+                self.flow_into(&brick);
                 self.unrest_above(&brick, freed);
                 r
             }
@@ -652,7 +661,7 @@ impl Server {
 
     /// Bookkeeping for a change to `section`; returns it with its version
     /// before the change.
-    fn touched(&mut self, section: SectionPos) -> (SectionPos, u64) {
+    pub(crate) fn touched(&mut self, section: SectionPos) -> (SectionPos, u64) {
         let version = self.world.section(section).map_or(0, |s| s.version());
         self.modified.insert(section);
         self.unsaved.insert(section);
@@ -708,6 +717,7 @@ impl Server {
                 continue;
             };
             self.world.remove(&self.reg, r);
+            self.flow_into(b);
             let (section, from_version) = self.touched(r.section);
             self.broadcast_edit(
                 section,
@@ -979,7 +989,7 @@ impl Server {
     }
 
     /// Wake every construct near `region`: the world it rests on changed.
-    fn wake_near(&mut self, region: WorldBox) {
+    pub(crate) fn wake_near(&mut self, region: WorldBox) {
         let margin = I64Vec3::splat(UNITS_PER_STUD as i64);
         for c in &mut self.constructs {
             let b = self.physics.bounds(c.body);
@@ -992,7 +1002,7 @@ impl Server {
     }
 
     /// The occupancy boxes of `b`, in world units.
-    fn boxes_of(&self, b: &Brick) -> Vec<WorldBox> {
+    pub(crate) fn boxes_of(&self, b: &Brick) -> Vec<WorldBox> {
         self.reg
             .get(b.kind.shape)
             .map(|s| {
@@ -1188,7 +1198,7 @@ impl Server {
     }
 
     /// Load every section whose bricks could overlap `b`.
-    fn load_around(&mut self, b: WorldBox) {
+    pub(crate) fn load_around(&mut self, b: WorldBox) {
         let s = SECTION_SIZE as i64;
         let reach = (SECTION_SIZE + MAX_BRICK_EXTENT) as i64;
         let lo = (b.min - reach).div_euclid(I64Vec3::splat(s)) + 1;

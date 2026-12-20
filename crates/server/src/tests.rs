@@ -1003,3 +1003,112 @@ fn settled_bricks_fall_again_when_their_support_goes() {
     });
     assert_eq!(spawned, Some(2), "the two fall again");
 }
+
+#[test]
+fn water_flows_back_into_holes_dug_under_it() {
+    use superbrick_common::colour::WATER;
+    use superbrick_common::worldgen::SEA_LEVEL;
+    let (x, z) = (-1900, -600);
+    let mut server = Server::new(1, None);
+    let a = join(&mut server, DVec3::new(x as f64, 0.0, z as f64));
+    for _ in 0..5 {
+        server.tick();
+    }
+    drain(&a);
+    let h = server.wg.surface_height(x, z);
+    let area = WorldBox {
+        min: I64Vec3::new(x - 100, h - 200, z - 100),
+        max: I64Vec3::new(x + 100, SEA_LEVEL + 100, z + 100),
+    };
+    server.load_around(area);
+    // The highest non-water brick under (x + 5, z + 5): the lake bed.
+    let probe = WorldBox {
+        min: I64Vec3::new(x + 5, h - 200, z + 5),
+        max: I64Vec3::new(x + 6, SEA_LEVEL, z + 6),
+    };
+    let mut bed: Option<Brick> = None;
+    server.world.query(&server.reg, probe, |_, b| {
+        if b.kind.colour != WATER && bed.is_none_or(|o| b.pos.y > o.pos.y) {
+            bed = Some(b);
+        }
+    });
+    let bed = bed.expect("a lake bed");
+    let water_volume = |server: &Server| {
+        let mut v = 0;
+        server.world.query(&server.reg, area, |_, b| {
+            if b.kind.colour == WATER {
+                for bx in server.boxes_of(&b) {
+                    v += (bx.max - bx.min).element_product();
+                }
+            }
+        });
+        v
+    };
+    let before = water_volume(&server);
+    a.send(ClientMsg::Position(
+        bed.pos.as_dvec3() + DVec3::new(0.0, 100.0, 0.0),
+    ))
+    .unwrap();
+    a.send(ClientMsg::Edit(1, EditOp::Remove(WireBrick::new(&bed))))
+        .unwrap();
+    server.tick();
+    assert!(server.world.find(&server.reg, bed.key()).is_none(), "dug");
+    for _ in 0..200 {
+        server.tick();
+        if server.flow.is_empty() {
+            break;
+        }
+    }
+    assert!(server.flow.is_empty(), "the water settles");
+    let size = server.boxes_of(&bed)[0];
+    let hole = (size.max - size.min).element_product();
+    // The hole is under water now, and nothing more: no water above the sea.
+    assert_eq!(water_volume(&server), before + hole);
+    let msgs = drain(&a);
+    let fills = edits(&msgs)
+        .iter()
+        .filter(|(_, _, op)| matches!(op, EditOp::Place(w) if w.colour == WATER.0))
+        .count();
+    assert!(fills > 0, "clients see it fill");
+}
+
+#[test]
+fn bricks_dropped_in_water_float() {
+    use superbrick_common::worldgen::SEA_LEVEL;
+    let (x, z) = (-1900, -600);
+    let mut server = Server::new(1, None);
+    let a = join(&mut server, DVec3::new(x as f64, 0.0, z as f64));
+    for _ in 0..5 {
+        server.tick();
+    }
+    drain(&a);
+    assert!(server.wg.surface_height(x, z) < SEA_LEVEL - 30, "deep enough");
+    let raft = Brick {
+        kind: superbrick_common::shape::BrickKind {
+            shape: server.reg.by_name("brick_4x4").unwrap(),
+            colour: superbrick_common::colour::RED,
+        },
+        pos: I64Vec3::new(x, SEA_LEVEL + 60, z),
+        orient: superbrick_common::orientation::Orientation::IDENTITY,
+        flags: Default::default(),
+    };
+    let k = server.lift_out(vec![raft], None);
+    let (id, body) = (server.constructs[k].id, server.constructs[k].body);
+    let mut lowest = f64::MAX;
+    for _ in 0..TICK_HZ * 10 {
+        server.tick();
+        lowest = lowest.min(server.physics.pose(body).0.y);
+        if server.constructs.iter().any(|c| c.id == id && c.asleep) {
+            break;
+        }
+    }
+    let (at, rot) = server.physics.pose(body);
+    // Its centre is 6 above its bottom: half under, the centre near the
+    // surface; and level.
+    assert!(
+        (at.y - SEA_LEVEL as f64).abs() < 4.0,
+        "floats at the surface: {at} (dipped to {lowest})"
+    );
+    assert!(lowest > SEA_LEVEL as f64 - 30.0, "didn't sink: {lowest}");
+    assert!((rot * DVec3::Y).y > 0.99, "level");
+}
