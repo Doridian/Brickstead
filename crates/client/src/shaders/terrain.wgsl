@@ -87,6 +87,8 @@ const BEVEL = 0.6;
 const GAP = 0.15;
 
 fn colour(in: VsOut) -> vec3<f32> {
+    // Derivatives first: they need uniform control flow (no branch above).
+    let aa = max(fwidth(in.local.x), fwidth(in.local.y));
     let face = in.face_edges_colour.x;
     let edges = in.face_edges_colour.y;
     let base_a = colours[in.face_edges_colour.z];
@@ -111,7 +113,6 @@ fn colour(in: VsOut) -> vec3<f32> {
     let dv0 = select(big, in.local.y, (edges & 4u) != 0u);
     let dv1 = select(big, in.size.y - in.local.y, (edges & 8u) != 0u);
     let d = min(min(du0, du1), min(dv0, dv1));
-    let aa = max(fwidth(in.local.x), fwidth(in.local.y));
     let gap = 1.0 - smoothstep(GAP - aa, GAP + aa, d);
     let bevel = 1.0 - smoothstep(0.0, BEVEL + aa, d);
 

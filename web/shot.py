@@ -47,6 +47,9 @@ def pump(timeout):
             elif m.get("method") == "Runtime.consoleAPICalled":
                 args = m["params"]["args"]
                 print("CONSOLE", " ".join(str(a.get("value", a.get("description", ""))) for a in args), flush=True)
+            elif m.get("method") == "Log.entryAdded":
+                e = m["params"]["entry"]
+                print("LOG", e.get("level"), e.get("text"), flush=True)
             elif m.get("method") == "Runtime.exceptionThrown":
                 print("EXCEPTION", m["params"]["exceptionDetails"].get("text"), flush=True)
 def call(method, params=None, session=None, timeout=30):
@@ -58,6 +61,7 @@ def call(method, params=None, session=None, timeout=30):
 tid = call("Target.createTarget", {"url": "about:blank"})["targetId"]
 sid = call("Target.attachToTarget", {"targetId": tid, "flatten": True})["sessionId"]
 call("Runtime.enable", session=sid)
+call("Log.enable", session=sid)
 call("Target.setAutoAttach", {"autoAttach": True, "waitForDebuggerOnStart": False, "flatten": True}, session=sid)
 call("Page.enable", session=sid)
 call("Page.navigate", {"url": url}, session=sid)
