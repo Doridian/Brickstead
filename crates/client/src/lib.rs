@@ -13,6 +13,7 @@ mod mesh;
 mod physics;
 mod renderer;
 mod session;
+mod sky;
 mod terrain;
 #[cfg(target_arch = "wasm32")]
 mod webnet;

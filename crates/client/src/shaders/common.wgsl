@@ -2,7 +2,7 @@
 
 struct Globals {
     view_proj: mat4x4<f32>,
-    // xyz: direction towards the sun. w: unused.
+    // xyz: towards the sun, scaled by its strength. w: ambient light level.
     sun: vec4<f32>,
     // rgb: sky colour, also used for fog. a: fog density per unit.
     sky: vec4<f32>,
@@ -47,7 +47,7 @@ fn face_normal(face: u32) -> vec3<f32> {
 // Simple sun + sky lighting with distance fog. `rel` is camera-relative.
 fn shade(base: vec3<f32>, n: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
     let sun = max(dot(n, g.sun.xyz), 0.0);
-    let sky_light = 0.55 + 0.25 * n.y;
+    let sky_light = (0.55 + 0.25 * n.y) * g.sun.w;
     let col = base * (sky_light + 0.6 * sun);
     let fog = 1.0 - exp(-length(rel) * g.sky.w);
     return mix(col, g.sky.rgb, fog);

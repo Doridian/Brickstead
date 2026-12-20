@@ -79,6 +79,9 @@ where
 
 /// Bricks falling as one rigid body, straight down, until they hit
 /// something and are put back into the world (§6; Rapier comes later).
+/// Time of day when a server starts.
+const START_OF_DAY: f64 = 0.35;
+
 struct Construct {
     id: u32,
     /// Where the bricks were when they came loose.
@@ -245,11 +248,12 @@ impl Server {
                     log::warn!("client has generator v{gen_version}, server v{GEN_VERSION}");
                 }
                 log::info!("player {} joined", self.clients[i].id);
-                let (seed, spawn) = (self.seed, self.spawn());
+                let (seed, spawn, day) = (self.seed, self.spawn(), self.day());
                 self.clients[i].send(ServerMsg::Welcome {
                     seed,
                     gen_version: GEN_VERSION,
                     spawn,
+                    day,
                 });
                 for c in &self.constructs {
                     let bricks = c.bricks.iter().map(WireBrick::new).collect();
@@ -370,6 +374,12 @@ impl Server {
             *top = (*top).max(section.0.y);
         }
         (section, version - 1)
+    }
+
+    /// Time of day, as a fraction: a server starts in the morning.
+    pub fn day(&self) -> f64 {
+        let elapsed = self.ticks as f64 / TICK_HZ as f64;
+        (START_OF_DAY + elapsed / protocol::DAY_SECONDS).fract()
     }
 
     /// A brick's bounds grown by a unit, which covers its connectors.

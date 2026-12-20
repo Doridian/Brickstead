@@ -605,3 +605,14 @@ fn a_felled_tree_falls() {
     let rel: Vec<_> = landed.iter().map(|w| w.position() - foot.pos).collect();
     assert!(beyond > landed.len() / 2, "it fell towards {down}: {rel:?}");
 }
+
+#[test]
+fn days_pass() {
+    let mut server = Server::new(1, None);
+    assert!((server.day() - START_OF_DAY).abs() < 1e-9);
+    let per_day = (protocol::DAY_SECONDS * TICK_HZ as f64) as u64;
+    server.ticks = per_day / 2;
+    assert!((server.day() - (START_OF_DAY + 0.5).fract()).abs() < 1e-6);
+    server.ticks = per_day * 3;
+    assert!((server.day() - START_OF_DAY).abs() < 1e-6);
+}

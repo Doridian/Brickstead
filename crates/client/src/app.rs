@@ -186,6 +186,19 @@ impl App {
     }
 
     /// Returns true when the app should exit.
+    /// Time of day to draw: the server's, or the morning until it's said.
+    /// Dev aid: SUPERBRICK_DAY=0.8 fixes it (0 midnight, 0.5 noon).
+    fn day(&self) -> f64 {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(day) = std::env::var("SUPERBRICK_DAY")
+            .ok()
+            .and_then(|d| d.parse().ok())
+        {
+            return day;
+        }
+        self.session.day().unwrap_or(0.35)
+    }
+
     /// Whether `brick` would overlap the walking player.
     fn inside_player(&self, terrain: &Terrain, brick: &Brick) -> bool {
         let Some(body) = self.fly.body(&self.camera) else {
@@ -341,6 +354,7 @@ impl App {
         }
         self.update_ghost();
         self.update_hud();
+        let sky = crate::sky::at(self.day());
         let Some(renderer) = &mut self.renderer else {
             return false;
         };
@@ -358,7 +372,7 @@ impl App {
         };
         #[cfg(target_arch = "wasm32")]
         let exit = false;
-        renderer.render(&self.camera);
+        renderer.render(&self.camera, sky);
 
         self.title.frames += 1;
         let since = now - *self.title.since.get_or_insert(now);

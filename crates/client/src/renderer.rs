@@ -18,7 +18,6 @@ use crate::mesh::{SectionMesh, Stud};
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 /// Linear sky colour, also the fog colour.
-const SKY: [f32; 3] = [0.4, 0.6, 0.9];
 /// Studs shrink into the surface between these camera distances (units).
 const STUD_FADE: [f32; 2] = [1200.0, 1800.0];
 /// Vertices per stud; matches `studs.wgsl`.
@@ -459,14 +458,14 @@ impl Renderer {
         (self.sections.len(), quads, studs)
     }
 
-    pub fn render(&mut self, camera: &Camera) {
+    pub fn render(&mut self, camera: &Camera, sky: crate::sky::Sky) {
         let aspect = self.config.width as f32 / self.config.height as f32;
-        let sun = glam::Vec3::new(0.4, 0.8, 0.3).normalize();
+        let (sun, colour) = (sky.sun, sky.colour);
         let globals_view_proj = camera.view_proj(aspect);
         let globals = Globals {
             view_proj: globals_view_proj.to_cols_array_2d(),
-            sun: [sun.x, sun.y, sun.z, 0.0],
-            sky: [SKY[0], SKY[1], SKY[2], FOG_DENSITY],
+            sun: [sun.x, sun.y, sun.z, sky.ambient],
+            sky: [colour.x, colour.y, colour.z, FOG_DENSITY],
             stud_fade: [STUD_FADE[0], STUD_FADE[1], 0.0, 0.0],
             screen: [
                 self.config.width as f32,
@@ -596,9 +595,9 @@ impl Renderer {
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: SKY[0] as f64,
-                            g: SKY[1] as f64,
-                            b: SKY[2] as f64,
+                            r: colour.x as f64,
+                            g: colour.y as f64,
+                            b: colour.z as f64,
                             a: 1.0,
                         }),
                         store: wgpu::StoreOp::Store,

@@ -111,6 +111,9 @@ pub enum ServerMsg {
         gen_version: u16,
         /// Where a player starts, in lattice units.
         spawn: DVec3,
+        /// Time of day as a fraction (0 midnight, 0.5 noon); it advances
+        /// one day per `DAY_SECONDS`.
+        day: f64,
     },
     /// Every other player the client can see, replacing the last list.
     /// Sent when it changes, at most a few times a second.
@@ -196,6 +199,9 @@ pub fn column_of(pos: SectionPos) -> (i32, i32) {
 pub fn section_in(x: i32, y: i32, z: i32) -> SectionPos {
     SectionPos(IVec3::new(x, y, z))
 }
+
+/// Seconds in a game day.
+pub const DAY_SECONDS: f64 = 20.0 * 60.0;
 
 /// Largest network frame accepted, in bytes.
 pub const MAX_FRAME: usize = 16 << 20;
@@ -344,6 +350,7 @@ mod tests {
                 seed: u64::MAX,
                 gen_version: 1,
                 spawn: DVec3::new(0.5, -1e9, 7.0),
+                day: 0.75,
             },
             ServerMsg::Players(vec![PlayerState {
                 id: 3,

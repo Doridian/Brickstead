@@ -50,6 +50,8 @@ pub struct Session {
     idle_since: Option<Instant>,
     /// Spawn point from the server, until the app takes it.
     spawn: Option<DVec3>,
+    /// Time of day from the server, and when it said so.
+    day: Option<(f64, Instant)>,
     /// The local server, ticked inline; `None` when joined to a remote one.
     #[cfg(target_arch = "wasm32")]
     server: Option<Server>,
@@ -92,6 +94,7 @@ impl Session {
             next_seq: 0,
             idle_since: None,
             spawn: None,
+            day: None,
             #[cfg(target_arch = "wasm32")]
             server: Some(server),
         }
@@ -117,6 +120,7 @@ impl Session {
             next_seq: 0,
             idle_since: None,
             spawn: None,
+            day: None,
             server: None,
         }
     }
@@ -151,6 +155,7 @@ impl Session {
             next_seq: 0,
             idle_since: None,
             spawn: None,
+            day: None,
         })
     }
 
@@ -207,10 +212,12 @@ impl Session {
                     seed,
                     gen_version,
                     spawn,
+                    day,
                 } => {
                     log::info!("joined: seed {seed}, generator v{gen_version}");
                     self.terrain = Some(Terrain::new(seed));
                     self.spawn = Some(spawn);
+                    self.day = Some((day, Instant::now()));
                 }
                 ServerMsg::Players(list) => {
                     let old = std::mem::take(&mut self.players);
@@ -275,6 +282,13 @@ impl Session {
     /// Other players' eye positions and facings.
     pub fn players(&self) -> impl Iterator<Item = (DVec3, f32)> + '_ {
         self.players.values().map(|&(_, shown)| shown)
+    }
+
+    /// Time of day as a fraction (0 midnight, 0.5 noon), once joined.
+    pub fn day(&self) -> Option<f64> {
+        self.day.map(|(day, at)| {
+            (day + at.elapsed().as_secs_f64() / superbrick_common::protocol::DAY_SECONDS).fract()
+        })
     }
 
     /// The spawn point, once, when the server has sent it.
