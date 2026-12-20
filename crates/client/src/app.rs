@@ -125,6 +125,7 @@ pub fn run() -> anyhow::Result<()> {
             .unwrap_or_default(),
         fly: FlyController::default(),
         builder: Builder::new(&ShapeRegistry::builtin()),
+        history: crate::build::History::default(),
         ghost: None,
         last_frame: None,
         grabbed: false,
@@ -152,6 +153,8 @@ struct App {
     camera: Camera,
     fly: FlyController,
     builder: Builder,
+    /// Our own edits, for Z (undo) and Y (redo).
+    history: crate::build::History,
     /// The spawn point the camera was placed relative to.
     spawn: DVec3,
     clouds: crate::clouds::Clouds,
@@ -299,6 +302,19 @@ impl App {
         };
         if let Some(op) = op {
             self.session.edit(op);
+            self.history.record(op);
+        }
+    }
+
+    /// Undo (Z) or redo (Y) our own last edit.
+    fn undo(&mut self, redo: bool) {
+        let op = if redo {
+            self.history.redo()
+        } else {
+            self.history.undo()
+        };
+        if let Some(op) = op {
+            self.session.edit(op);
         }
     }
 
@@ -354,8 +370,9 @@ impl App {
         // Dev aid: SUPERBRICK_SCREENSHOT=file.png saves one frame once
         // terrain has loaded, then exits.
         // Dev aid: SUPERBRICK_ACTIONS="P,P,C,P,B" runs building actions one
-        // at a time once terrain has settled (P place, B break, M pick, C
-        // colour, R rotate, F walk/fly, W wait half a second, 1-6 shape).
+        // at a time once terrain has settled (P place, B break, M pick, Z
+        // undo, Y redo, C colour, R rotate, F walk/fly, W wait half a
+        // second, 1-6 shape).
         #[cfg(not(target_arch = "wasm32"))]
         if self.session.is_loaded()
             && self.wait_until.is_none_or(|t| now >= t)
@@ -366,6 +383,8 @@ impl App {
                 "P" => self.click(MouseButton::Right),
                 "B" => self.click(MouseButton::Left),
                 "M" => self.click(MouseButton::Middle),
+                "Z" => self.undo(false),
+                "Y" => self.undo(true),
                 "C" => drop(self.builder.key(KeyCode::KeyC)),
                 "R" => drop(self.builder.key(KeyCode::KeyR)),
                 "F" => drop(self.fly.key(KeyCode::KeyF, ElementState::Pressed)),
@@ -526,7 +545,11 @@ impl ApplicationHandler<UserEvent> for App {
                     && event.state == ElementState::Pressed
                     && !event.repeat
                 {
-                    self.builder.key(code);
+                    match code {
+                        KeyCode::KeyZ => self.undo(false),
+                        KeyCode::KeyY => self.undo(true),
+                        _ => drop(self.builder.key(code)),
+                    }
                 }
             }
             WindowEvent::MouseInput {

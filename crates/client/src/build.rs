@@ -145,6 +145,50 @@ impl Builder {
     }
 }
 
+/// The player's own edits, for undo and redo. Undoing sends the opposite
+/// edit, which the server checks like any other: it fails if the world
+/// has moved on (the brick was since built over, say).
+#[derive(Default)]
+pub struct History {
+    done: Vec<EditOp>,
+    undone: Vec<EditOp>,
+}
+
+impl History {
+    /// Edits remembered.
+    const MAX: usize = 256;
+
+    /// Remember an edit just made; it ends any redoing.
+    pub fn record(&mut self, op: EditOp) {
+        self.done.push(op);
+        if self.done.len() > Self::MAX {
+            self.done.remove(0);
+        }
+        self.undone.clear();
+    }
+
+    /// The edit that undoes the last one.
+    pub fn undo(&mut self) -> Option<EditOp> {
+        let op = self.done.pop()?;
+        self.undone.push(op);
+        Some(opposite(op))
+    }
+
+    /// The last undone edit, again.
+    pub fn redo(&mut self) -> Option<EditOp> {
+        let op = self.undone.pop()?;
+        self.done.push(op);
+        Some(op)
+    }
+}
+
+fn opposite(op: EditOp) -> EditOp {
+    match op {
+        EditOp::Place(b) => EditOp::Remove(b),
+        EditOp::Remove(b) => EditOp::Place(b),
+    }
+}
+
 /// Minimum corner for a brick of `size` placed against a face at `hit`:
 /// flush with the face along its normal, centred on the hit point and
 /// snapped to studs along x and z. Against a side face it shares the
@@ -187,5 +231,32 @@ mod tests {
         assert_eq!((min.x, min.y), (80, 8));
         let min = placement(DVec3::new(5.0, 36.0, 5.0), Dir::NegY, size, 36);
         assert_eq!(min.y, 24);
+    }
+
+    #[test]
+    fn undo_reverses_edits_and_redo_brings_them_back() {
+        let reg = ShapeRegistry::builtin();
+        let brick = |x| {
+            WireBrick::new(&Brick {
+                kind: BrickKind {
+                    shape: reg.by_name("brick_1x1").unwrap(),
+                    colour: Colour(2),
+                },
+                pos: I64Vec3::new(x, 0, 0),
+                orient: Orientation::IDENTITY,
+                flags: BrickFlags::default(),
+            })
+        };
+        let mut h = History::default();
+        h.record(EditOp::Place(brick(0)));
+        h.record(EditOp::Remove(brick(10)));
+        assert_eq!(h.undo(), Some(EditOp::Place(brick(10))));
+        assert_eq!(h.undo(), Some(EditOp::Remove(brick(0))));
+        assert_eq!(h.undo(), None);
+        assert_eq!(h.redo(), Some(EditOp::Place(brick(0))));
+        // A new edit drops what was left to redo.
+        h.record(EditOp::Place(brick(20)));
+        assert_eq!(h.redo(), None);
+        assert_eq!(h.undo(), Some(EditOp::Remove(brick(20))));
     }
 }
