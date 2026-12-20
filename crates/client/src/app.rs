@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use glam::DVec3;
-use superbrick_common::shape::ShapeRegistry;
-use superbrick_common::worldgen::WorldGen;
+use std::time::Duration;
+
 use web_time::Instant;
 use winit::application::ApplicationHandler;
 use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, WindowEvent};
@@ -12,11 +12,14 @@ use winit::window::{CursorGrabMode, Window, WindowId};
 
 use crate::camera::{Camera, FlyController};
 use crate::renderer::Renderer;
+use crate::terrain::{Terrain, TerrainEvent};
 
 /// World seed until there is a server to ask.
 const SEED: u64 = 1;
 /// Spawn height above the terrain surface, in units (about 2 m).
 const SPAWN_HEIGHT: i64 = 60;
+/// Time per frame spent generating and meshing terrain.
+const TERRAIN_BUDGET: Duration = Duration::from_millis(6);
 /// Longest frame step fed to movement, so a stall doesn't teleport the camera.
 const MAX_DT: f32 = 0.1;
 
@@ -28,13 +31,32 @@ pub enum UserEvent {
 
 pub fn run() -> anyhow::Result<()> {
     let event_loop = EventLoop::<UserEvent>::with_user_event().build()?;
-    let ground_y = WorldGen::new(SEED, &ShapeRegistry::builtin()).surface_height(0, 0);
+    let terrain = Terrain::new(SEED);
+    let ground_y = terrain.surface_height(0, 0);
+    #[allow(unused_mut)]
+    let mut camera = Camera::new(DVec3::new(0.0, (ground_y + SPAWN_HEIGHT) as f64, 0.0));
+    // Dev aid: SUPERBRICK_CAMERA="dx,dy,dz,yaw,pitch" (units relative to
+    // spawn, degrees).
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Ok(spec) = std::env::var("SUPERBRICK_CAMERA") {
+        let v: Vec<f64> = spec
+            .split(',')
+            .map(|x| x.trim().parse())
+            .collect::<Result<_, _>>()?;
+        anyhow::ensure!(v.len() == 5, "SUPERBRICK_CAMERA needs 5 numbers");
+        camera.pos += DVec3::new(v[0], v[1], v[2]);
+        camera.yaw = (v[3] as f32).to_radians();
+        camera.pitch = (v[4] as f32).to_radians();
+    }
     let app = App {
         proxy: Some(event_loop.create_proxy()),
         window: None,
         renderer: None,
-        ground_y,
-        camera: Camera::new(DVec3::new(0.0, (ground_y + SPAWN_HEIGHT) as f64, 0.0)),
+        terrain,
+        title: TitleStats::default(),
+        camera,
+        #[cfg(not(target_arch = "wasm32"))]
+        screenshot: std::env::var_os("SUPERBRICK_SCREENSHOT").map(Into::into),
         fly: FlyController::default(),
         last_frame: None,
         grabbed: false,
@@ -57,13 +79,15 @@ struct App {
     proxy: Option<EventLoopProxy<UserEvent>>,
     window: Option<Arc<Window>>,
     renderer: Option<Renderer>,
-    /// Terrain height at the spawn point, where the placeholder grid is drawn.
-    ground_y: i64,
+    terrain: Terrain,
+    title: TitleStats,
     camera: Camera,
     fly: FlyController,
     last_frame: Option<Instant>,
     /// Whether the pointer is locked for mouse look.
     grabbed: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    screenshot: Option<std::path::PathBuf>,
 }
 
 impl App {
@@ -107,7 +131,8 @@ impl App {
         self.grabbed
     }
 
-    fn frame(&mut self) {
+    /// Returns true when the app should exit.
+    fn frame(&mut self) -> bool {
         let now = Instant::now();
         let dt = self
             .last_frame
@@ -115,10 +140,59 @@ impl App {
         self.last_frame = Some(now);
 
         self.fly.update(&mut self.camera, dt);
-        if let Some(renderer) = &mut self.renderer {
-            renderer.render(&self.camera);
+        let Some(renderer) = &mut self.renderer else {
+            return false;
+        };
+        self.terrain
+            .update(self.camera.pos, TERRAIN_BUDGET, |event| match event {
+                TerrainEvent::Upload(pos, quads) => renderer.upload_section(pos, &quads),
+                TerrainEvent::Remove(pos) => renderer.remove_section(pos),
+            });
+        // Dev aid: SUPERBRICK_SCREENSHOT=file.png saves one frame once
+        // terrain has loaded, then exits.
+        #[cfg(not(target_arch = "wasm32"))]
+        let exit = match &self.screenshot {
+            Some(path) if self.terrain.is_idle() => {
+                renderer.capture_next_frame(path.clone());
+                true
+            }
+            _ => false,
+        };
+        #[cfg(target_arch = "wasm32")]
+        let exit = false;
+        renderer.render(&self.camera);
+
+        self.title.frames += 1;
+        let since = now - *self.title.since.get_or_insert(now);
+        if since >= Duration::from_secs(1) {
+            let fps = self.title.frames as f64 / since.as_secs_f64();
+            let (sections, quads) = renderer.stats();
+            let loading = if self.terrain.is_idle() {
+                ""
+            } else {
+                ", loading"
+            };
+            if let Some(window) = &self.window {
+                window.set_title(&format!(
+                    "{} - {fps:.0} fps, {sections} sections, {:.2}M quads{loading}",
+                    superbrick_common::GAME_NAME,
+                    quads as f64 / 1e6,
+                ));
+            }
+            self.title = TitleStats {
+                frames: 0,
+                since: Some(now),
+            };
         }
+        exit
     }
+}
+
+/// Frame counter for the stats shown in the window title.
+#[derive(Default)]
+struct TitleStats {
+    frames: u32,
+    since: Option<Instant>,
 }
 
 impl ApplicationHandler<UserEvent> for App {
@@ -144,9 +218,8 @@ impl ApplicationHandler<UserEvent> for App {
         self.window = Some(window.clone());
 
         let display = event_loop.owned_display_handle();
-        let ground_y = self.ground_y;
         let init = async move {
-            let renderer = Renderer::new(window, display, ground_y as f64)
+            let renderer = Renderer::new(window, display)
                 .await
                 .expect("failed to initialise renderer");
             // Fails only if the event loop already exited.
@@ -201,7 +274,9 @@ impl ApplicationHandler<UserEvent> for App {
                 self.fly.release_all();
             }
             WindowEvent::RedrawRequested => {
-                self.frame();
+                if self.frame() {
+                    event_loop.exit();
+                }
                 if let Some(window) = &self.window {
                     window.request_redraw();
                 }

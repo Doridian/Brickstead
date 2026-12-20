@@ -5,7 +5,9 @@
 
 mod app;
 mod camera;
+mod mesh;
 mod renderer;
+mod terrain;
 
 pub use app::run;
 

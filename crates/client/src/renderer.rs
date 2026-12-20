@@ -1,18 +1,24 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use anyhow::Context;
-use bytemuck::Zeroable;
-use glam::DVec3;
-use superbrick_common::lattice::SECTION_SIZE;
+use superbrick_common::colour::COLOURS;
+use superbrick_common::lattice::SectionPos;
 use wgpu::util::DeviceExt;
 use winit::dpi::PhysicalSize;
 use winit::event_loop::OwnedDisplayHandle;
 use winit::window::Window;
 
 use crate::camera::Camera;
+use crate::mesh::Quad;
 
 /// Depth is reversed (near = 1, infinity = 0) for precision at distance.
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+
+/// Linear sky colour, also the fog colour.
+const SKY: [f32; 3] = [0.4, 0.6, 0.9];
+/// Fog density per unit: about 50% at the 5-section full-detail radius.
+const FOG_DENSITY: f32 = 0.00022;
 
 /// Per-frame values shared by all passes. Matches `Globals` in the shaders.
 #[repr(C)]
@@ -20,10 +26,14 @@ const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 struct Globals {
     /// For a camera at the origin: geometry is drawn camera-relative.
     view_proj: [[f32; 4]; 4],
-    inv_view_proj: [[f32; 4]; 4],
-    /// xyz: camera position modulo one section; w: ground plane height
-    /// relative to the camera.
-    cam_frac: [f32; 4],
+    sun: [f32; 4],
+    sky: [f32; 4],
+}
+
+/// A section's quads on the GPU.
+struct GpuSection {
+    bind: wgpu::BindGroup,
+    quads: u32,
 }
 
 pub struct Renderer {
@@ -33,10 +43,18 @@ pub struct Renderer {
     config: wgpu::SurfaceConfiguration,
     depth: wgpu::TextureView,
     globals: wgpu::Buffer,
+    colours: wgpu::Buffer,
+    /// Camera-relative section offsets, one per draw, rewritten every frame.
+    offsets: wgpu::Buffer,
+    offsets_cap: usize,
+    globals_layout: wgpu::BindGroupLayout,
     globals_bind: wgpu::BindGroup,
-    grid: wgpu::RenderPipeline,
-    /// Height of the placeholder ground plane, in units.
-    ground_y: f64,
+    section_layout: wgpu::BindGroupLayout,
+    terrain: wgpu::RenderPipeline,
+    sections: HashMap<SectionPos, GpuSection>,
+    /// Dev aid: save the next frame to this PNG file.
+    #[cfg(not(target_arch = "wasm32"))]
+    capture: Option<std::path::PathBuf>,
 }
 
 /// Native builds use Vulkan (override with `WGPU_BACKEND`); the web build
@@ -49,12 +67,30 @@ fn backends() -> wgpu::Backends {
     wgpu::Backends::from_env().unwrap_or(default)
 }
 
+fn srgb_to_linear(c: u8) -> f32 {
+    let c = c as f32 / 255.0;
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn storage_entry(binding: u32, visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Storage { read_only: true },
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    }
+}
+
 impl Renderer {
-    pub async fn new(
-        window: Arc<Window>,
-        display: OwnedDisplayHandle,
-        ground_y: f64,
-    ) -> anyhow::Result<Self> {
+    pub async fn new(window: Arc<Window>, display: OwnedDisplayHandle) -> anyhow::Result<Self> {
         let mut desc = wgpu::InstanceDescriptor::new_with_display_handle(Box::new(display));
         desc.backends = backends();
         let instance = wgpu::Instance::new(desc);
@@ -74,7 +110,8 @@ impl Renderer {
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("device"),
-                required_limits: wgpu::Limits::downlevel_webgl2_defaults()
+                // Storage buffers in the vertex stage rule out WebGL2.
+                required_limits: wgpu::Limits::downlevel_defaults()
                     .using_resolution(adapter.limits()),
                 ..Default::default()
             })
@@ -93,43 +130,64 @@ impl Renderer {
         {
             config.format = format;
         }
+        if caps.usages.contains(wgpu::TextureUsages::COPY_SRC) {
+            config.usage |= wgpu::TextureUsages::COPY_SRC;
+        }
         surface.configure(&device, &config);
 
-        let globals = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        let globals = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("globals"),
-            contents: bytemuck::bytes_of(&Globals::zeroed()),
+            size: size_of::<Globals>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
         });
+        let colour_data: Vec<[f32; 4]> = COLOURS
+            .iter()
+            .map(|c| {
+                let [r, g, b] = c.rgb.map(srgb_to_linear);
+                [r, g, b, 1.0]
+            })
+            .collect();
+        let colours = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("colours"),
+            contents: bytemuck::cast_slice(&colour_data),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
+        let offsets_cap = 256;
+        let offsets = create_offsets(&device, offsets_cap);
+
         let globals_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("globals"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
                 },
-                count: None,
-            }],
+                storage_entry(1, wgpu::ShaderStages::FRAGMENT),
+                storage_entry(2, wgpu::ShaderStages::VERTEX),
+            ],
         });
-        let globals_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("globals"),
-            layout: &globals_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: globals.as_entire_binding(),
-            }],
+        let section_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("section"),
+            entries: &[storage_entry(0, wgpu::ShaderStages::VERTEX)],
         });
+        let globals_bind =
+            create_globals_bind(&device, &globals_layout, &globals, &colours, &offsets);
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("globals"),
-            bind_group_layouts: &[Some(&globals_layout)],
+            label: Some("terrain"),
+            bind_group_layouts: &[Some(&globals_layout), Some(&section_layout)],
             immediate_size: 0,
         });
 
-        let shader = device.create_shader_module(wgpu::include_wgsl!("shaders/grid.wgsl"));
-        let grid = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("grid"),
+        let shader = device.create_shader_module(wgpu::include_wgsl!("shaders/terrain.wgsl"));
+        let terrain = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("terrain"),
             layout: Some(&layout),
             vertex: wgpu::VertexState {
                 module: &shader,
@@ -137,7 +195,10 @@ impl Renderer {
                 compilation_options: Default::default(),
                 buffers: &[],
             },
-            primitive: wgpu::PrimitiveState::default(),
+            primitive: wgpu::PrimitiveState {
+                cull_mode: Some(wgpu::Face::Back),
+                ..Default::default()
+            },
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: DEPTH_FORMAT,
                 depth_write_enabled: Some(true),
@@ -164,9 +225,16 @@ impl Renderer {
             config,
             depth,
             globals,
+            colours,
+            offsets,
+            offsets_cap,
+            globals_layout,
             globals_bind,
-            grid,
-            ground_y,
+            section_layout,
+            terrain,
+            sections: HashMap::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            capture: None,
         })
     }
 
@@ -180,22 +248,77 @@ impl Renderer {
         self.depth = create_depth(&self.device, &self.config);
     }
 
+    pub fn upload_section(&mut self, pos: SectionPos, quads: &[Quad]) {
+        let buffer = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("section quads"),
+                contents: bytemuck::cast_slice(quads),
+                usage: wgpu::BufferUsages::STORAGE,
+            });
+        let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("section"),
+            layout: &self.section_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: buffer.as_entire_binding(),
+            }],
+        });
+        let quads = quads.len() as u32;
+        self.sections.insert(pos, GpuSection { bind, quads });
+    }
+
+    /// Save the next rendered frame as a PNG (native only).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn capture_next_frame(&mut self, path: std::path::PathBuf) {
+        self.capture = Some(path);
+    }
+
+    pub fn remove_section(&mut self, pos: SectionPos) {
+        self.sections.remove(&pos);
+    }
+
+    /// Number of sections and quads currently on the GPU.
+    pub fn stats(&self) -> (usize, u64) {
+        let quads = self.sections.values().map(|s| s.quads as u64).sum();
+        (self.sections.len(), quads)
+    }
+
     pub fn render(&mut self, camera: &Camera) {
         let aspect = self.config.width as f32 / self.config.height as f32;
-        let view_proj = camera.view_proj(aspect);
-        let frac = camera.pos.rem_euclid(DVec3::splat(SECTION_SIZE as f64));
+        let sun = glam::Vec3::new(0.4, 0.8, 0.3).normalize();
         let globals = Globals {
-            view_proj: view_proj.to_cols_array_2d(),
-            inv_view_proj: view_proj.inverse().to_cols_array_2d(),
-            cam_frac: [
-                frac.x as f32,
-                frac.y as f32,
-                frac.z as f32,
-                (self.ground_y - camera.pos.y) as f32,
-            ],
+            view_proj: camera.view_proj(aspect).to_cols_array_2d(),
+            sun: [sun.x, sun.y, sun.z, 0.0],
+            sky: [SKY[0], SKY[1], SKY[2], FOG_DENSITY],
         };
         self.queue
             .write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
+
+        // Offsets are computed in f64 so they're exact before the cast.
+        let draws: Vec<_> = self.sections.iter().collect();
+        let offsets: Vec<[f32; 4]> = draws
+            .iter()
+            .map(|(pos, _)| {
+                let o = pos.origin().as_dvec3() - camera.pos;
+                [o.x as f32, o.y as f32, o.z as f32, 0.0]
+            })
+            .collect();
+        if offsets.len() > self.offsets_cap {
+            self.offsets_cap = offsets.len().next_power_of_two();
+            self.offsets = create_offsets(&self.device, self.offsets_cap);
+            self.globals_bind = create_globals_bind(
+                &self.device,
+                &self.globals_layout,
+                &self.globals,
+                &self.colours,
+                &self.offsets,
+            );
+        }
+        if !offsets.is_empty() {
+            self.queue
+                .write_buffer(&self.offsets, 0, bytemuck::cast_slice(&offsets));
+        }
 
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame)
@@ -221,9 +344,9 @@ impl Renderer {
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: 0.4,
-                            g: 0.6,
-                            b: 0.9,
+                            r: SKY[0] as f64,
+                            g: SKY[1] as f64,
+                            b: SKY[2] as f64,
                             a: 1.0,
                         }),
                         store: wgpu::StoreOp::Store,
@@ -241,13 +364,128 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
+            pass.set_pipeline(&self.terrain);
             pass.set_bind_group(0, &self.globals_bind, &[]);
-            pass.set_pipeline(&self.grid);
-            pass.draw(0..3, 0..1);
+            for (i, (_, section)) in draws.iter().enumerate() {
+                pass.set_bind_group(1, &section.bind, &[]);
+                let i = i as u32;
+                pass.draw(0..section.quads * 6, i..i + 1);
+            }
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        match self.capture.take() {
+            Some(path) => {
+                if let Err(err) = self.save_frame(encoder, &frame.texture, &path) {
+                    log::error!("saving {}: {err:?}", path.display());
+                }
+            }
+            None => {
+                self.queue.submit([encoder.finish()]);
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
         self.queue.submit([encoder.finish()]);
         self.queue.present(frame);
     }
+
+    /// Finish `encoder` with a copy of `texture` and write it out as PNG.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn save_frame(
+        &self,
+        mut encoder: wgpu::CommandEncoder,
+        texture: &wgpu::Texture,
+        path: &std::path::Path,
+    ) -> anyhow::Result<()> {
+        use wgpu::TextureFormat as F;
+        let bgra = match texture.format() {
+            F::Bgra8Unorm | F::Bgra8UnormSrgb => true,
+            F::Rgba8Unorm | F::Rgba8UnormSrgb => false,
+            other => anyhow::bail!("can't save surface format {other:?}"),
+        };
+        anyhow::ensure!(
+            texture.usage().contains(wgpu::TextureUsages::COPY_SRC),
+            "surface can't be copied from"
+        );
+        let (w, h) = (texture.width(), texture.height());
+        let row = (w * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("capture"),
+            size: row as u64 * h as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row),
+                    rows_per_image: None,
+                },
+            },
+            texture.size(),
+        );
+        self.queue.submit([encoder.finish()]);
+        let slice = buffer.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |r| r.expect("map capture buffer"));
+        self.device.poll(wgpu::PollType::wait_indefinitely())?;
+
+        let data = slice.get_mapped_range()?;
+        let mut pixels = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h as usize {
+            for px in data[y * row as usize..][..w as usize * 4]
+                .as_chunks::<4>()
+                .0
+            {
+                let &[a, b, c, _] = px;
+                pixels.extend(if bgra { [c, b, a, 255] } else { [a, b, c, 255] });
+            }
+        }
+        let mut enc =
+            png::Encoder::new(std::io::BufWriter::new(std::fs::File::create(path)?), w, h);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.write_header()?.write_image_data(&pixels)?;
+        log::info!("saved {}", path.display());
+        Ok(())
+    }
+}
+
+fn create_offsets(device: &wgpu::Device, cap: usize) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("section offsets"),
+        size: (cap * size_of::<[f32; 4]>()) as u64,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
+fn create_globals_bind(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    globals: &wgpu::Buffer,
+    colours: &wgpu::Buffer,
+    offsets: &wgpu::Buffer,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("globals"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: globals.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: colours.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: offsets.as_entire_binding(),
+            },
+        ],
+    })
 }
 
 fn create_depth(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> wgpu::TextureView {

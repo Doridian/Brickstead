@@ -1,0 +1,332 @@
+//! Section meshing: brick boxes to culled, merged face quads (§5).
+//!
+//! Every box face lies on an axis-aligned plane. A face is hidden where a
+//! box on the other side has its opposite face on the same plane; since
+//! bricks never overlap, that is the only way anything can touch it. So
+//! the mesher groups faces by plane and side, subtracts the opposite
+//! faces, and merges what is left into rectangles.
+//!
+//! Each plane is rasterised on a compressed grid made of the rectangle
+//! edges that occur in it, so the cost depends on the number of faces,
+//! not on their size in units.
+//!
+//! Merging stays within one brick face for now, and each quad records
+//! which of its edges are real brick edges, so the shader can draw seams.
+//! Merging across bricks with seam lists (§5, step 3) comes later.
+
+use std::collections::HashMap;
+
+use superbrick_common::lattice::{SectionPos, UnitBox};
+use superbrick_common::shape::ShapeRegistry;
+use superbrick_common::world::World;
+
+/// One visible rectangle of a brick face, as read by `terrain.wgsl`.
+///
+/// - `pos`: section-local minimum corner, 3 × 10 bits (x, y, z).
+/// - `size`: extent along the face's u and v axes (10 bits each), face
+///   index (3 bits) and edge flags (4 bits: u-min, u-max, v-min, v-max).
+/// - `colour`: colour index.
+///
+/// Faces are numbered +X, -X, +Y, -Y, +Z, -Z. For a face on axis `a`, u is
+/// axis `(a + 1) % 3` and v is axis `(a + 2) % 3`, so u × v points along +a.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct Quad {
+    pub pos: u32,
+    pub size: u32,
+    pub colour: u32,
+}
+
+#[cfg(test)]
+impl Quad {
+    pub fn face(&self) -> u8 {
+        (self.size >> 20 & 7) as u8
+    }
+
+    /// Area in square units.
+    pub fn area(&self) -> i64 {
+        (self.size & 0x3ff) as i64 * (self.size >> 10 & 0x3ff) as i64
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Rect {
+    u0: i32,
+    v0: i32,
+    u1: i32,
+    v1: i32,
+}
+
+struct Emitter {
+    rect: Rect,
+    colour: u16,
+}
+
+/// Faces on one side of one plane: those to draw, and the opposite faces
+/// that hide them.
+#[derive(Default)]
+struct Side {
+    emit: Vec<Emitter>,
+    hide: Vec<Rect>,
+}
+
+/// The six faces of a box as (face index, plane coordinate, rectangle).
+fn faces(b: UnitBox) -> impl Iterator<Item = (u8, i32, Rect)> {
+    (0..3).flat_map(move |a| {
+        let (u, v) = ((a + 1) % 3, (a + 2) % 3);
+        let rect = Rect {
+            u0: b.min[u],
+            v0: b.min[v],
+            u1: b.max[u],
+            v1: b.max[v],
+        };
+        let a8 = a as u8;
+        [(a8 * 2, b.max[a], rect), (a8 * 2 + 1, b.min[a], rect)]
+    })
+}
+
+/// Mesh the bricks owned by section `pos`. Bricks in neighbouring sections
+/// only hide faces, so neighbours must be present in `world` for faces on
+/// the border to be culled.
+pub fn mesh_section(reg: &ShapeRegistry, world: &World, pos: SectionPos) -> Vec<Quad> {
+    let Some(section) = world.section(pos) else {
+        return Vec::new();
+    };
+    let shape = |id| {
+        reg.get(id)
+            .expect("world holds a shape the registry does not know")
+    };
+
+    let mut planes: HashMap<(u8, i32), Side> = HashMap::new();
+    let mut extent: Option<UnitBox> = None;
+    for (_, brick) in section.iter() {
+        let origin = brick.pos.get();
+        for b in shape(brick.kind.shape).placed_boxes(brick.orient) {
+            let b = b.translate(origin);
+            extent = Some(extent.map_or(b, |e| UnitBox::new(e.min.min(b.min), e.max.max(b.max))));
+            for (face, plane, rect) in faces(b) {
+                planes.entry((face, plane)).or_default().emit.push(Emitter {
+                    rect,
+                    colour: brick.kind.colour.0,
+                });
+            }
+        }
+    }
+    let Some(extent) = extent else {
+        return Vec::new();
+    };
+
+    // Everything touching our bricks, own bricks included.
+    let origin = pos.origin();
+    let query = UnitBox::new(extent.min - 1, extent.max + 1).to_world(origin);
+    world.query(reg, query, |_, brick| {
+        let at = (brick.pos - origin).as_ivec3();
+        for b in shape(brick.kind.shape).placed_boxes(brick.orient) {
+            for (face, plane, rect) in faces(b.translate(at)) {
+                if let Some(side) = planes.get_mut(&(face ^ 1, plane)) {
+                    side.hide.push(rect);
+                }
+            }
+        }
+    });
+
+    let mut out = Vec::new();
+    let mut scratch = Scratch::default();
+    for (&(face, plane), side) in &planes {
+        mesh_side(face, plane, side, &mut scratch, &mut out);
+    }
+    out
+}
+
+#[derive(Default)]
+struct Scratch {
+    us: Vec<i32>,
+    vs: Vec<i32>,
+    cells: Vec<u32>,
+}
+
+const EMPTY: u32 = u32::MAX;
+
+fn mesh_side(face: u8, plane: i32, side: &Side, s: &mut Scratch, out: &mut Vec<Quad>) {
+    s.us.clear();
+    s.vs.clear();
+    for r in side.emit.iter().map(|e| &e.rect).chain(&side.hide) {
+        s.us.extend([r.u0, r.u1]);
+        s.vs.extend([r.v0, r.v1]);
+    }
+    s.us.sort_unstable();
+    s.us.dedup();
+    s.vs.sort_unstable();
+    s.vs.dedup();
+    let (nu, nv) = (s.us.len() - 1, s.vs.len() - 1);
+    s.cells.clear();
+    s.cells.resize(nu * nv, EMPTY);
+
+    let span = |coords: &[i32], lo: i32, hi: i32| {
+        let a = coords.binary_search(&lo).expect("edge is in the grid");
+        let b = coords.binary_search(&hi).expect("edge is in the grid");
+        a..b
+    };
+    for (i, e) in side.emit.iter().enumerate() {
+        for iv in span(&s.vs, e.rect.v0, e.rect.v1) {
+            s.cells[iv * nu..][span(&s.us, e.rect.u0, e.rect.u1)].fill(i as u32);
+        }
+    }
+    for r in &side.hide {
+        for iv in span(&s.vs, r.v0, r.v1) {
+            s.cells[iv * nu..][span(&s.us, r.u0, r.u1)].fill(EMPTY);
+        }
+    }
+
+    // Greedy merge of cells from the same face rectangle.
+    let axis = (face / 2) as usize;
+    let (ua, va) = ((axis + 1) % 3, (axis + 2) % 3);
+    for iv in 0..nv {
+        for iu in 0..nu {
+            let c = s.cells[iv * nu + iu];
+            if c == EMPTY {
+                continue;
+            }
+            let mut w = 1;
+            while iu + w < nu && s.cells[iv * nu + iu + w] == c {
+                w += 1;
+            }
+            let mut h = 1;
+            while iv + h < nv && s.cells[(iv + h) * nu + iu..][..w].iter().all(|&x| x == c) {
+                h += 1;
+            }
+            for row in iv..iv + h {
+                s.cells[row * nu + iu..][..w].fill(EMPTY);
+            }
+
+            let e = &side.emit[c as usize];
+            let (u0, u1, v0, v1) = (s.us[iu], s.us[iu + w], s.vs[iv], s.vs[iv + h]);
+            let edges = (u0 == e.rect.u0) as u32
+                | ((u1 == e.rect.u1) as u32) << 1
+                | ((v0 == e.rect.v0) as u32) << 2
+                | ((v1 == e.rect.v1) as u32) << 3;
+            let mut p = [0i32; 3];
+            p[axis] = plane;
+            p[ua] = u0;
+            p[va] = v0;
+            debug_assert!(p.iter().all(|&c| (0..1024).contains(&c)), "{p:?}");
+            out.push(Quad {
+                pos: p[0] as u32 | (p[1] as u32) << 10 | (p[2] as u32) << 20,
+                size: (u1 - u0) as u32
+                    | ((v1 - v0) as u32) << 10
+                    | (face as u32) << 20
+                    | edges << 23,
+                colour: e.colour as u32,
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use glam::I64Vec3;
+    use superbrick_common::orientation::Orientation;
+    use superbrick_common::section::BrickFlags;
+    use superbrick_common::shape::{BrickKind, Colour};
+    use superbrick_common::world::Brick;
+
+    use super::*;
+
+    fn place(world: &mut World, reg: &ShapeRegistry, name: &str, pos: [i64; 3], yaw: u8) {
+        world
+            .place(
+                reg,
+                Brick {
+                    kind: BrickKind {
+                        shape: reg.by_name(name).unwrap(),
+                        colour: Colour(0),
+                    },
+                    pos: I64Vec3::from_array(pos),
+                    orient: Orientation::yaw(yaw),
+                    flags: BrickFlags::default(),
+                },
+            )
+            .unwrap();
+    }
+
+    /// Total visible area per face direction.
+    fn areas(quads: &[Quad]) -> [i64; 6] {
+        let mut a = [0; 6];
+        for q in quads {
+            a[q.face() as usize] += q.area();
+        }
+        a
+    }
+
+    #[test]
+    fn lone_brick_has_six_faces() {
+        let reg = ShapeRegistry::builtin();
+        let mut world = World::new();
+        place(&mut world, &reg, "brick_2x4", [0, 0, 0], 0);
+        let q = mesh_section(&reg, &world, SectionPos::default());
+        assert_eq!(q.len(), 6);
+        assert!(q.iter().all(|q| q.size >> 23 == 0b1111));
+        // 20 × 12 × 40 units.
+        assert_eq!(areas(&q), [480, 480, 800, 800, 240, 240]);
+    }
+
+    #[test]
+    fn stacked_bricks_hide_the_shared_face() {
+        let reg = ShapeRegistry::builtin();
+        let mut world = World::new();
+        place(&mut world, &reg, "brick_2x4", [0, 0, 0], 0);
+        // A 2x2 on top of the first half: covers 20 × 20 of the 20 × 40 top.
+        place(&mut world, &reg, "brick_2x2", [0, 12, 0], 0);
+        let q = mesh_section(&reg, &world, SectionPos::default());
+        let a = areas(&q);
+        assert_eq!(
+            a[2],
+            800 - 400 + 400,
+            "+Y: rest of the 2x4 plus the 2x2 top"
+        );
+        assert_eq!(a[3], 800, "-Y: only the 2x4 underside");
+        // The uncovered part of the 2x4 top is one quad with a cut edge.
+        let partial: Vec<_> = q
+            .iter()
+            .filter(|q| q.face() == 2 && q.size >> 23 != 0b1111)
+            .collect();
+        assert_eq!(partial.len(), 1);
+        assert_eq!(partial[0].area(), 400);
+    }
+
+    #[test]
+    fn neighbours_hide_faces_across_section_borders() {
+        let reg = ShapeRegistry::builtin();
+        let mut world = World::new();
+        // Section (0,0,0) brick touching x = 640 from below; neighbour's
+        // brick starts at x = 640.
+        place(&mut world, &reg, "brick_2x2", [620, 0, 0], 0);
+        place(&mut world, &reg, "brick_2x2", [640, 0, 0], 0);
+        let own = mesh_section(&reg, &world, SectionPos::default());
+        assert_eq!(areas(&own)[0], 0, "+X face is hidden by the neighbour");
+        let theirs = mesh_section(&reg, &world, SectionPos(glam::IVec3::X));
+        assert_eq!(areas(&theirs)[1], 0, "-X face is hidden by us");
+    }
+
+    #[test]
+    fn solid_block_only_shows_its_hull() {
+        let reg = ShapeRegistry::builtin();
+        let mut world = World::new();
+        // 4 × 4 × 2 bricks, alternating orientation per course.
+        for y in 0..2 {
+            for i in 0..4 {
+                for j in 0..2 {
+                    let (pos, yaw) = if y % 2 == 0 {
+                        ([i * 20, y * 12, j * 40], 0)
+                    } else {
+                        ([j * 40, y * 12, i * 20], 1)
+                    };
+                    place(&mut world, &reg, "brick_2x4", pos, yaw);
+                }
+            }
+        }
+        let q = mesh_section(&reg, &world, SectionPos::default());
+        // 80 × 24 × 80 block.
+        assert_eq!(areas(&q), [1920, 1920, 6400, 6400, 1920, 1920]);
+    }
+}

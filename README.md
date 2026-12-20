@@ -30,6 +30,8 @@ python3 -m http.server -d web    # then open http://localhost:8000 in a WebGPU b
 
 Client controls: click to capture the mouse, Escape to release. WASD to fly, Space/Shift for up/down, Control to sprint, scroll wheel to change speed.
 
+Native dev aids: `SUPERBRICK_CAMERA="dx,dy,dz,yaw,pitch"` moves the start camera (units from spawn, degrees), and `SUPERBRICK_SCREENSHOT=out.png` saves a frame once terrain has loaded, then exits.
+
 Tests run natively with `cargo test`. The worldgen determinism test also has to pass in wasm (run under Node):
 
 ```sh
