@@ -30,6 +30,8 @@ const STUD_INDEX_BITS: u32 = 20;
 const SHADOW_SIZE: u32 = 2048;
 const SHADOW_RANGE: f64 = 1600.0;
 const SHADOW_DEPTH: f64 = 6000.0;
+/// How far the sun turns (radians) before the shadow map follows.
+const SHADOW_SUN_STEP: f32 = 0.005;
 
 /// Fog density per unit: about 50% at the 5-section full-detail radius.
 const FOG_DENSITY: f32 = 0.00003;
@@ -160,6 +162,8 @@ pub struct Renderer {
     /// The sun's shadow map, the depth-only pipeline drawing it and the
     /// bind group the lit passes read it through.
     shadow_view: wgpu::TextureView,
+    /// The sun direction the shadow map was last turned to.
+    shadow_sun: Vec3,
     shadow: wgpu::RenderPipeline,
     shadow_bind: wgpu::BindGroup,
     /// Placement preview, drawn translucent over everything else.
@@ -605,6 +609,7 @@ impl Renderer {
             glass_terrain,
             glass_studs,
             shadow_view,
+            shadow_sun: Vec3::ZERO,
             shadow,
             shadow_bind,
             ghost: None,
@@ -869,7 +874,15 @@ impl Renderer {
         let aspect = self.config.width as f32 / self.config.height as f32;
         let (sun, colour) = (sky.sun, sky.colour);
         let globals_view_proj = camera.view_proj(aspect);
-        let shadow_proj = shadow_proj(camera.pos, sun);
+        // The shadow map turns with the sun only in steps: every turn moves
+        // the texel grid it's snapped to, and turning a little each frame
+        // makes shadow edges jitter by a texel.
+        let turned = self.shadow_sun.angle_between(sun);
+        // The first frame's angle is NaN (from zero): take the sun then too.
+        if turned.is_nan() || turned > SHADOW_SUN_STEP {
+            self.shadow_sun = sun;
+        }
+        let shadow_proj = shadow_proj(camera.pos, self.shadow_sun);
         // The lamps nearest the camera.
         let mut lamps: Vec<Vec3> = self
             .sections
