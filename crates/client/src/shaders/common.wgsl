@@ -8,6 +8,8 @@ struct Globals {
     sky: vec4<f32>,
     // x, y: distance (units) where studs start shrinking and are gone.
     stud_fade: vec4<f32>,
+    // xy: framebuffer size in pixels.
+    screen: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;

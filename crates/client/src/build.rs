@@ -2,7 +2,7 @@
 
 use glam::{DVec3, I64Vec3};
 use superbrick_common::colour::COLOURS;
-use superbrick_common::lattice::{UNITS_PER_PLATE, UNITS_PER_STUD};
+use superbrick_common::lattice::UNITS_PER_STUD;
 use superbrick_common::orientation::{Dir, Orientation};
 use superbrick_common::protocol::{EditOp, WireBrick};
 use superbrick_common::section::BrickFlags;
@@ -79,16 +79,12 @@ impl Builder {
     /// The edit for placing the selected brick against the face under the
     /// crosshair. The server decides whether it fits.
     pub fn place_target(&self, terrain: &Terrain, eye: DVec3, dir: DVec3) -> Option<EditOp> {
-        let (_, face, t) = terrain.raycast(eye, dir, REACH)?;
+        let (target, face, t) = terrain.raycast(eye, dir, REACH)?;
+        let reg = terrain.registry();
         let shape = self.hotbar[self.selected];
         let orient = Orientation::yaw(self.yaw);
-        let size = terrain
-            .registry()
-            .get(shape)?
-            .placed_bounds(orient)
-            .size()
-            .as_i64vec3();
-        let pos = placement(eye + dir * t, face, size);
+        let size = reg.get(shape)?.placed_bounds(orient).size().as_i64vec3();
+        let pos = placement(eye + dir * t, face, size, target.pos.y);
         Some(EditOp::Place(WireBrick::new(&Brick {
             kind: BrickKind {
                 shape,
@@ -103,8 +99,9 @@ impl Builder {
 
 /// Minimum corner for a brick of `size` placed against a face at `hit`:
 /// flush with the face along its normal, centred on the hit point and
-/// snapped to studs (x, z) or plates (y) along the other axes.
-pub fn placement(hit: DVec3, face: Dir, size: I64Vec3) -> I64Vec3 {
+/// snapped to studs along x and z. Against a side face it shares the
+/// bottom of the targeted brick (`target_y`), continuing its course.
+pub fn placement(hit: DVec3, face: Dir, size: I64Vec3, target_y: i64) -> I64Vec3 {
     let n = face.vec();
     let axis = (0..3).find(|&a| n[a] != 0).expect("faces are axis-aligned");
     let mut min = I64Vec3::ZERO;
@@ -112,12 +109,10 @@ pub fn placement(hit: DVec3, face: Dir, size: I64Vec3) -> I64Vec3 {
         min[a] = if a == axis {
             let plane = hit[a].round() as i64;
             if n[a] > 0 { plane } else { plane - size[a] }
+        } else if a == 1 {
+            target_y
         } else {
-            let grid = if a == 1 {
-                UNITS_PER_PLATE
-            } else {
-                UNITS_PER_STUD
-            } as f64;
+            let grid = UNITS_PER_STUD as f64;
             ((hit[a] - size[a] as f64 / 2.0) / grid).round() as i64 * grid as i64
         };
     }
@@ -131,21 +126,18 @@ mod tests {
     #[test]
     fn placed_on_top_sits_flush_and_on_studs() {
         // Hitting the top of something at y = 48, near x = 33, z = 71.
-        let min = placement(
-            DVec3::new(33.2, 48.0, 71.9),
-            Dir::PosY,
-            I64Vec3::new(20, 12, 40),
-        );
+        let size = I64Vec3::new(20, 12, 40);
+        let min = placement(DVec3::new(33.2, 48.0, 71.9), Dir::PosY, size, 36);
         assert_eq!(min, I64Vec3::new(20, 48, 50));
     }
 
     #[test]
     fn placed_against_a_side_or_underneath_sits_flush() {
         let size = I64Vec3::new(20, 12, 40);
-        let min = placement(DVec3::new(100.0, 13.0, 5.0), Dir::NegX, size);
-        assert_eq!(min.x, 80);
-        assert_eq!(min.y % 4, 0);
-        let min = placement(DVec3::new(5.0, 36.0, 5.0), Dir::NegY, size);
+        // Against a side: continues the targeted brick's course.
+        let min = placement(DVec3::new(100.0, 13.0, 5.0), Dir::NegX, size, 8);
+        assert_eq!((min.x, min.y), (80, 8));
+        let min = placement(DVec3::new(5.0, 36.0, 5.0), Dir::NegY, size, 36);
         assert_eq!(min.y, 24);
     }
 }

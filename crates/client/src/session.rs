@@ -19,7 +19,11 @@ use crate::terrain::{Terrain, TerrainEvent};
 const SETTLE: Duration = Duration::from_millis(500);
 
 pub struct Session {
-    end: ClientEnd,
+    /// `None` only while dropping.
+    end: Option<ClientEnd>,
+    /// The local server's thread, joined on drop so it can save.
+    #[cfg(not(target_arch = "wasm32"))]
+    server_thread: Option<std::thread::JoinHandle<()>>,
     terrain: Option<Terrain>,
     /// Section the server was last told the camera is in.
     reported: Option<SectionPos>,
@@ -30,7 +34,7 @@ pub struct Session {
 
 impl Session {
     pub fn singleplayer(seed: u64) -> Self {
-        let mut server = Server::new(seed, None);
+        let mut server = Server::new(seed, saves(seed));
         let end = server.connect();
         end.send(ClientMsg::Hello {
             gen_version: GEN_VERSION,
@@ -38,7 +42,7 @@ impl Session {
         .expect("server just started");
 
         #[cfg(not(target_arch = "wasm32"))]
-        std::thread::Builder::new()
+        let server_thread = std::thread::Builder::new()
             .name("server".into())
             .spawn(move || {
                 let period = Duration::from_secs(1) / superbrick_server::TICK_HZ;
@@ -52,7 +56,9 @@ impl Session {
             .expect("failed to spawn server thread");
 
         Self {
-            end,
+            end: Some(end),
+            #[cfg(not(target_arch = "wasm32"))]
+            server_thread: Some(server_thread),
             terrain: None,
             reported: None,
             idle_since: None,
@@ -72,11 +78,11 @@ impl Session {
 
         let section = SectionPos::containing(cam.floor().as_i64vec3());
         if self.reported != Some(section) {
-            self.end.send(ClientMsg::Position(cam))?;
+            self.end().send(ClientMsg::Position(cam))?;
             self.reported = Some(section);
         }
 
-        while let Some(msg) = self.end.try_recv()? {
+        while let Some(msg) = self.end().try_recv()? {
             match msg {
                 ServerMsg::Welcome { seed, gen_version } => {
                     log::info!("joined: seed {seed}, generator v{gen_version}");
@@ -92,7 +98,10 @@ impl Session {
         if let Some(t) = &mut self.terrain {
             t.update(cam, budget, &mut emit);
             for msg in t.take_outbox() {
-                self.end.send(msg)?;
+                self.end
+                    .as_ref()
+                    .expect("connected until dropped")
+                    .send(msg)?;
             }
             if t.is_idle() {
                 self.idle_since.get_or_insert_with(Instant::now);
@@ -103,6 +112,10 @@ impl Session {
         Ok(())
     }
 
+    fn end(&self) -> &ClientEnd {
+        self.end.as_ref().expect("connected until dropped")
+    }
+
     pub fn terrain(&self) -> Option<&Terrain> {
         self.terrain.as_ref()
     }
@@ -110,11 +123,52 @@ impl Session {
     /// Ask the server to change the world.
     pub fn edit(&mut self, op: EditOp) {
         // A lost connection shows up in the next update.
-        let _ = self.end.send(ClientMsg::Edit(op));
+        let _ = self.end().send(ClientMsg::Edit(op));
+    }
+
+    /// Wait for terrain to settle again before `is_loaded` (after an edit).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn settle_again(&mut self) {
+        self.idle_since = None;
     }
 
     /// Terrain around the camera has finished loading.
     pub fn is_loaded(&self) -> bool {
         self.idle_since.is_some_and(|t| t.elapsed() >= SETTLE)
     }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        // Hanging up stops the server, which saves on its way out.
+        self.end = None;
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(t) = self.server_thread.take()
+            && t.join().is_err()
+        {
+            log::error!("server thread panicked");
+        }
+    }
+}
+
+/// Where singleplayer worlds are saved: `saves/seed-<seed>` in the working
+/// directory, or `$SUPERBRICK_SAVES/seed-<seed>`. Browser saves (OPFS) come
+/// later.
+fn saves(seed: u64) -> Option<Box<dyn superbrick_server::Saves>> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use superbrick_common::region::{FsBackend, RegionStore};
+        let root = std::env::var_os("SUPERBRICK_SAVES").unwrap_or_else(|| "saves".into());
+        let dir = std::path::Path::new(&root).join(format!("seed-{seed}"));
+        match FsBackend::new(&dir) {
+            Ok(b) => {
+                log::info!("saving to {}", dir.display());
+                return Some(Box::new(RegionStore::new(b)));
+            }
+            Err(err) => log::error!("can't save to {}: {err}", dir.display()),
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = seed;
+    None
 }

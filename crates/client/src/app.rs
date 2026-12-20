@@ -62,6 +62,10 @@ pub fn run() -> anyhow::Result<()> {
         camera,
         #[cfg(not(target_arch = "wasm32"))]
         screenshot: std::env::var_os("SUPERBRICK_SCREENSHOT").map(Into::into),
+        #[cfg(not(target_arch = "wasm32"))]
+        actions: std::env::var("SUPERBRICK_ACTIONS")
+            .map(|a| a.split(',').map(|s| s.trim().to_uppercase()).collect())
+            .unwrap_or_default(),
         fly: FlyController::default(),
         builder: Builder::new(&ShapeRegistry::builtin()),
         last_frame: None,
@@ -95,6 +99,8 @@ struct App {
     grabbed: bool,
     #[cfg(not(target_arch = "wasm32"))]
     screenshot: Option<std::path::PathBuf>,
+    #[cfg(not(target_arch = "wasm32"))]
+    actions: std::collections::VecDeque<String>,
 }
 
 impl App {
@@ -181,9 +187,42 @@ impl App {
         }
         // Dev aid: SUPERBRICK_SCREENSHOT=file.png saves one frame once
         // terrain has loaded, then exits.
+        // Dev aid: SUPERBRICK_ACTIONS="P,P,C,P,B" runs building actions one
+        // at a time once terrain has settled (P place, B break, C colour,
+        // R rotate, 1-6 shape).
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.session.is_loaded()
+            && let Some(action) = self.actions.pop_front()
+        {
+            self.session.settle_again();
+            match action.as_str() {
+                "P" => self.click(MouseButton::Right),
+                "B" => self.click(MouseButton::Left),
+                "C" => drop(self.builder.key(KeyCode::KeyC)),
+                "R" => drop(self.builder.key(KeyCode::KeyR)),
+                d if d.len() == 1 && d.as_bytes()[0].is_ascii_digit() => {
+                    let code = [
+                        KeyCode::Digit1,
+                        KeyCode::Digit2,
+                        KeyCode::Digit3,
+                        KeyCode::Digit4,
+                        KeyCode::Digit5,
+                        KeyCode::Digit6,
+                    ];
+                    let i = (d.as_bytes()[0] - b'1') as usize;
+                    if let Some(&c) = code.get(i) {
+                        self.builder.key(c);
+                    }
+                }
+                other => log::warn!("unknown action {other:?}"),
+            }
+        }
+        let Some(renderer) = &mut self.renderer else {
+            return false;
+        };
         #[cfg(not(target_arch = "wasm32"))]
         let exit = match &self.screenshot {
-            Some(path) if self.session.is_loaded() => {
+            Some(path) if self.session.is_loaded() && self.actions.is_empty() => {
                 renderer.capture_next_frame(path.clone());
                 true
             }

@@ -36,6 +36,7 @@ struct Globals {
     sun: [f32; 4],
     sky: [f32; 4],
     stud_fade: [f32; 4],
+    screen: [f32; 4],
 }
 
 /// A section's geometry on the GPU.
@@ -61,6 +62,7 @@ pub struct Renderer {
     section_layout: wgpu::BindGroupLayout,
     terrain: wgpu::RenderPipeline,
     studs: wgpu::RenderPipeline,
+    overlay: wgpu::RenderPipeline,
     sections: HashMap<SectionPos, GpuSection>,
     /// Dev aid: save the next frame to this PNG file.
     #[cfg(not(target_arch = "wasm32"))]
@@ -207,6 +209,7 @@ impl Renderer {
                 include_str!("shaders/common.wgsl"),
                 include_str!("shaders/terrain.wgsl")
             ),
+            Pass::Scene,
         );
         let studs = create_pipeline(
             &device,
@@ -217,6 +220,23 @@ impl Renderer {
                 include_str!("shaders/common.wgsl"),
                 include_str!("shaders/studs.wgsl")
             ),
+            Pass::Scene,
+        );
+        let overlay_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("overlay"),
+            bind_group_layouts: &[Some(&globals_layout)],
+            immediate_size: 0,
+        });
+        let overlay = create_pipeline(
+            &device,
+            &overlay_layout,
+            config.format,
+            "overlay",
+            concat!(
+                include_str!("shaders/common.wgsl"),
+                include_str!("shaders/overlay.wgsl")
+            ),
+            Pass::Overlay,
         );
 
         let depth = create_depth(&device, &config);
@@ -235,6 +255,7 @@ impl Renderer {
             section_layout,
             terrain,
             studs,
+            overlay,
             sections: HashMap::new(),
             #[cfg(not(target_arch = "wasm32"))]
             capture: None,
@@ -319,6 +340,12 @@ impl Renderer {
             sun: [sun.x, sun.y, sun.z, 0.0],
             sky: [SKY[0], SKY[1], SKY[2], FOG_DENSITY],
             stud_fade: [STUD_FADE[0], STUD_FADE[1], 0.0, 0.0],
+            screen: [
+                self.config.width as f32,
+                self.config.height as f32,
+                0.0,
+                0.0,
+            ],
         };
         self.queue
             .write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
@@ -417,6 +444,8 @@ impl Renderer {
                 let first = (i as u32) << STUD_INDEX_BITS;
                 pass.draw(0..STUD_VERTS, first..first + section.studs);
             }
+            pass.set_pipeline(&self.overlay);
+            pass.draw(0..3, 0..1);
         }
         #[cfg(not(target_arch = "wasm32"))]
         match self.capture.take() {
@@ -498,13 +527,24 @@ impl Renderer {
     }
 }
 
+/// How a pipeline treats depth and colour.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pass {
+    /// Opaque scene geometry: depth-tested and written, back faces culled.
+    Scene,
+    /// Screen overlay: drawn on top, alpha-blended.
+    Overlay,
+}
+
 fn create_pipeline(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
     format: wgpu::TextureFormat,
     label: &str,
     source: &'static str,
+    pass: Pass,
 ) -> wgpu::RenderPipeline {
+    let scene = pass == Pass::Scene;
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(label),
         source: wgpu::ShaderSource::Wgsl(source.into()),
@@ -519,13 +559,17 @@ fn create_pipeline(
             buffers: &[],
         },
         primitive: wgpu::PrimitiveState {
-            cull_mode: Some(wgpu::Face::Back),
+            cull_mode: scene.then_some(wgpu::Face::Back),
             ..Default::default()
         },
         depth_stencil: Some(wgpu::DepthStencilState {
             format: DEPTH_FORMAT,
-            depth_write_enabled: Some(true),
-            depth_compare: Some(wgpu::CompareFunction::Greater),
+            depth_write_enabled: Some(scene),
+            depth_compare: Some(if scene {
+                wgpu::CompareFunction::Greater
+            } else {
+                wgpu::CompareFunction::Always
+            }),
             stencil: Default::default(),
             bias: Default::default(),
         }),
@@ -534,7 +578,11 @@ fn create_pipeline(
             module: &shader,
             entry_point: Some("fs_main"),
             compilation_options: Default::default(),
-            targets: &[Some(format.into())],
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: (!scene).then_some(wgpu::BlendState::ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
         }),
         multiview_mask: None,
         cache: None,
