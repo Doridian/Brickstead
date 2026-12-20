@@ -10,17 +10,19 @@
 use std::collections::{HashMap, HashSet};
 
 use glam::{DVec3, I64Vec3, IVec2, IVec3};
-use superbrick_common::compress;
 use superbrick_common::encode::{self, SectionMeta};
+use superbrick_common::lattice::UNITS_PER_PLATE;
 use superbrick_common::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE, SectionPos, WorldBox, split};
 use superbrick_common::protocol::{
-    self, ClientEnd, ClientMsg, EditOp, PlayerState, SectionData, ServerEnd, ServerMsg,
+    self, ClientEnd, ClientMsg, EditOp, PlayerState, SectionData, ServerEnd, ServerMsg, WireBrick,
 };
 use superbrick_common::region::{Backend, RegionError, RegionStore};
 use superbrick_common::section::Section;
 use superbrick_common::shape::ShapeRegistry;
+use superbrick_common::world::Brick;
 use superbrick_common::world::World;
 use superbrick_common::worldgen::{GEN_VERSION, WorldGen};
+use superbrick_common::{compress, connect};
 
 /// Server tick rate.
 #[cfg(not(target_arch = "wasm32"))]
@@ -70,6 +72,22 @@ where
     }
 }
 
+/// Bricks falling as one rigid body, straight down, until they hit
+/// something and are put back into the world (§6; Rapier comes later).
+struct Construct {
+    id: u32,
+    /// Where the bricks were when they came loose.
+    bricks: Vec<Brick>,
+    /// How far it has fallen, in units (negative).
+    fall: f64,
+    /// Downward speed, units per second.
+    speed: f64,
+}
+
+/// Units per second², and the most a construct falls per second.
+const GRAVITY: f64 = 2000.0;
+const TERMINAL_SPEED: f64 = 3000.0;
+
 struct Client {
     end: ServerEnd,
     id: u32,
@@ -115,6 +133,9 @@ pub struct Server {
     unsaved: HashSet<SectionPos>,
     ticks: u64,
     next_id: u32,
+    /// Falling bodies of bricks, until they land.
+    constructs: Vec<Construct>,
+    next_construct: u32,
 }
 
 impl Server {
@@ -134,6 +155,8 @@ impl Server {
             unsaved: HashSet::new(),
             ticks: 0,
             next_id: 0,
+            constructs: Vec::new(),
+            next_construct: 0,
         }
     }
 
@@ -184,6 +207,7 @@ impl Server {
             self.stream(i);
         }
         self.clients.retain(|c| !c.gone);
+        self.step_constructs();
         if self.ticks.is_multiple_of(PLAYERS_INTERVAL) {
             self.send_players();
         }
@@ -207,6 +231,12 @@ impl Server {
                     gen_version: GEN_VERSION,
                     spawn,
                 });
+                for c in &self.constructs {
+                    let (id, offset) = (c.id, c.fall);
+                    let bricks = c.bricks.iter().map(WireBrick::new).collect();
+                    self.clients[i].send(ServerMsg::ConstructSpawn { id, bricks });
+                    self.clients[i].send(ServerMsg::ConstructMove { id, offset });
+                }
             }
             ClientMsg::Position(p) => {
                 let s = SectionPos::containing(p.floor().as_i64vec3()).0;
@@ -227,7 +257,8 @@ impl Server {
                 }
             }
             ClientMsg::Edit(seq, op) => {
-                let applied = self.apply(op);
+                let mut freed = Vec::new();
+                let applied = self.apply(op, &mut freed);
                 log::debug!(
                     "edit {op:?}: {}",
                     if applied.is_some() {
@@ -240,36 +271,48 @@ impl Server {
                     self.clients[i].send(ServerMsg::Rejected { seq });
                     return;
                 };
-                let col = IVec2::new(section.0.x, section.0.z);
-                for (j, c) in self.clients.iter_mut().enumerate() {
-                    let mine = j == i;
-                    if mine || c.sent.contains_key(&col) {
-                        c.send(ServerMsg::Edit {
-                            section,
-                            from_version,
-                            op,
-                            seq: mine.then_some(seq),
-                        });
-                    }
-                }
-                self.deepen(section);
+                self.broadcast_edit(section, from_version, op, Some((i, seq)));
+                self.detach_unsupported(&freed);
             }
         }
     }
 
-    /// Apply an edit if it is valid. Returns the section it changed and
-    /// that section's version before the change.
-    fn apply(&mut self, op: EditOp) -> Option<(SectionPos, u64)> {
+    /// Send an applied edit to every client that has its column, and to
+    /// `asker` (client index and edit number) in any case.
+    fn broadcast_edit(
+        &mut self,
+        section: SectionPos,
+        from_version: u64,
+        op: EditOp,
+        asker: Option<(usize, u32)>,
+    ) {
+        let col = IVec2::new(section.0.x, section.0.z);
+        for (j, c) in self.clients.iter_mut().enumerate() {
+            let seq = asker.and_then(|(i, seq)| (i == j).then_some(seq));
+            if seq.is_some() || c.sent.contains_key(&col) {
+                c.send(ServerMsg::Edit {
+                    section,
+                    from_version,
+                    op,
+                    seq,
+                });
+            }
+        }
+        self.deepen(section);
+    }
+
+    /// Apply an edit if it is valid: a placed brick must fit and connect to
+    /// something. Returns the section it changed and that section's version
+    /// before the change. A removed brick's neighbours go to `freed`, to
+    /// check whether they're still held.
+    fn apply(&mut self, op: EditOp, freed: &mut Vec<Brick>) -> Option<(SectionPos, u64)> {
         let r = match op {
             EditOp::Place(w) => {
                 let brick = w.brick(&self.reg)?;
-                let shape = self.reg.get(brick.kind.shape)?;
-                let bounds = shape.placed_bounds(brick.orient);
-                let b = WorldBox {
-                    min: brick.pos,
-                    max: brick.pos + bounds.max.as_i64vec3(),
-                };
-                self.load_around(b);
+                self.load_around(self.reach(&brick));
+                if !connect::connects(&self.reg, &self.world, &brick) {
+                    return None;
+                }
                 self.world.place(&self.reg, brick).ok()?
             }
             EditOp::Remove(w) => {
@@ -277,18 +320,165 @@ impl Server {
                 let (owner, _) = split(key.pos);
                 self.load(owner);
                 let r = self.world.find(&self.reg, key)?;
+                let brick = self.world.get(r)?;
+                self.load_around(self.reach(&brick));
+                *freed = connect::connected(&self.reg, &self.world, &brick);
                 self.world.remove(&self.reg, r)?;
                 r
             }
         };
-        let version = self.world.section(r.section).map_or(0, |s| s.version());
-        self.modified.insert(r.section);
-        self.unsaved.insert(r.section);
-        let col = IVec2::new(r.section.0.x, r.section.0.z);
+        Some(self.touched(r.section))
+    }
+
+    /// Bookkeeping for a change to `section`; returns it with its version
+    /// before the change.
+    fn touched(&mut self, section: SectionPos) -> (SectionPos, u64) {
+        let version = self.world.section(section).map_or(0, |s| s.version());
+        self.modified.insert(section);
+        self.unsaved.insert(section);
+        let col = IVec2::new(section.0.x, section.0.z);
         if let Some(top) = self.tops.get_mut(&col) {
-            *top = (*top).max(r.section.0.y);
+            *top = (*top).max(section.0.y);
         }
-        Some((r.section, version - 1))
+        (section, version - 1)
+    }
+
+    /// A brick's bounds grown by a unit, which covers its connectors.
+    fn reach(&self, brick: &Brick) -> WorldBox {
+        let size = self
+            .reg
+            .get(brick.kind.shape)
+            .map_or(IVec3::ZERO, |s| s.placed_bounds(brick.orient).max);
+        WorldBox {
+            min: brick.pos - I64Vec3::ONE,
+            max: brick.pos + size.as_i64vec3() + I64Vec3::ONE,
+        }
+    }
+
+    /// Turn every component that can no longer reach a natural brick from
+    /// `freed` into a falling construct.
+    fn detach_unsupported(&mut self, freed: &[Brick]) {
+        if freed.is_empty() {
+            return;
+        }
+        let falling = connect::unsupported_with(
+            |b| {
+                let reach = self.reach(b);
+                self.load_around(reach);
+                connect::connected(&self.reg, &self.world, b)
+            },
+            freed,
+        );
+        for bricks in falling {
+            for b in &bricks {
+                let Some(r) = self.world.find(&self.reg, b.key()) else {
+                    continue;
+                };
+                self.world.remove(&self.reg, r);
+                let (section, from_version) = self.touched(r.section);
+                self.broadcast_edit(
+                    section,
+                    from_version,
+                    EditOp::Remove(WireBrick::new(b)),
+                    None,
+                );
+            }
+            self.next_construct += 1;
+            let id = self.next_construct;
+            log::debug!("{} bricks fall as construct {id}", bricks.len());
+            let wire: Vec<WireBrick> = bricks.iter().map(WireBrick::new).collect();
+            for c in &mut self.clients {
+                c.send(ServerMsg::ConstructSpawn {
+                    id,
+                    bricks: wire.clone(),
+                });
+            }
+            self.constructs.push(Construct {
+                id,
+                bricks,
+                fall: 0.0,
+                speed: 0.0,
+            });
+        }
+    }
+
+    /// Move falling constructs; land those that hit something.
+    fn step_constructs(&mut self) {
+        let dt = 1.0 / TICK_HZ as f64;
+        let plate = UNITS_PER_PLATE as i64;
+        let mut i = 0;
+        while i < self.constructs.len() {
+            let c = &mut self.constructs[i];
+            c.speed = (c.speed + GRAVITY * dt).min(TERMINAL_SPEED);
+            let (id, from) = (c.id, c.fall);
+            let to = from - c.speed * dt;
+            // Every plate step passed this tick, top down.
+            let first = (from / plate as f64).ceil() as i64 * plate - plate;
+            let last = (to / plate as f64).ceil() as i64 * plate;
+            let mut landed = None;
+            let mut level = first;
+            while level >= last {
+                if self.construct_hits(i, level) {
+                    landed = Some(level + plate);
+                    break;
+                }
+                level -= plate;
+            }
+            match landed {
+                Some(level) => self.land(i, level),
+                None => {
+                    self.constructs[i].fall = to;
+                    for c in &mut self.clients {
+                        c.send(ServerMsg::ConstructMove { id, offset: to });
+                    }
+                    i += 1;
+                }
+            }
+        }
+    }
+
+    /// Whether construct `i` moved by `dy` units overlaps the world.
+    fn construct_hits(&mut self, i: usize, dy: i64) -> bool {
+        let moved: Vec<Brick> = self.constructs[i]
+            .bricks
+            .iter()
+            .map(|b| Brick {
+                pos: b.pos + I64Vec3::new(0, dy, 0),
+                ..*b
+            })
+            .collect();
+        moved.iter().any(|b| {
+            let reach = self.reach(b);
+            self.load_around(reach);
+            !matches!(self.world.find_overlap(&self.reg, b), Ok(None))
+        })
+    }
+
+    /// Put construct `i`'s bricks back into the world, moved by `dy` units.
+    fn land(&mut self, i: usize, dy: i64) {
+        let c = self.constructs.remove(i);
+        for b in &c.bricks {
+            let b = Brick {
+                pos: b.pos + I64Vec3::new(0, dy, 0),
+                ..*b
+            };
+            match self.world.place(&self.reg, b) {
+                Ok(r) => {
+                    let (section, from_version) = self.touched(r.section);
+                    self.broadcast_edit(
+                        section,
+                        from_version,
+                        EditOp::Place(WireBrick::new(&b)),
+                        None,
+                    );
+                }
+                Err(err) => log::error!("construct {} brick lost on landing: {err:?}", c.id),
+            }
+        }
+        log::debug!("construct {} landed {} units down", c.id, -dy);
+        for client in &mut self.clients {
+            client.send(ServerMsg::ConstructGone { id: c.id });
+        }
     }
 
     /// Load every section whose bricks could overlap `b`.
@@ -535,6 +725,13 @@ impl Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
+        // Let anything still falling land, so it's saved.
+        for _ in 0..TICK_HZ * 60 {
+            if self.constructs.is_empty() {
+                break;
+            }
+            self.step_constructs();
+        }
         self.save();
     }
 }

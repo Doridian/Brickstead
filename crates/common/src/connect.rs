@@ -1,0 +1,221 @@
+//! The connection graph (§6): which bricks hold which. Two bricks are
+//! connected where a stud of one meets an anti-stud of the other at the
+//! same point, facing opposite ways. The graph isn't stored: edges are
+//! found from the spatial grid when needed.
+//!
+//! Natural (worldgen) bricks are anchors. Every other brick must reach one
+//! through the graph, or it's unsupported.
+
+use std::collections::{HashSet, VecDeque};
+
+use glam::I64Vec3;
+
+use crate::lattice::WorldBox;
+use crate::orientation::Dir;
+use crate::section::BrickFlags;
+use crate::shape::{ConnectorKind, ShapeRegistry};
+use crate::world::{Brick, BrickKey, World};
+
+/// A connector of a placed brick, in world units.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WorldConnector {
+    pub pos: I64Vec3,
+    pub dir: Dir,
+    pub kind: ConnectorKind,
+}
+
+impl WorldConnector {
+    fn mates(&self, other: &WorldConnector) -> bool {
+        self.pos == other.pos
+            && self.dir.vec() == -other.dir.vec()
+            && matches!(
+                (self.kind, other.kind),
+                (ConnectorKind::Stud, ConnectorKind::AntiStud)
+                    | (ConnectorKind::AntiStud, ConnectorKind::Stud)
+            )
+    }
+}
+
+/// `brick`'s connectors, in world units.
+pub fn connectors(reg: &ShapeRegistry, brick: &Brick) -> Vec<WorldConnector> {
+    let Some(shape) = reg.get(brick.kind.shape) else {
+        return Vec::new();
+    };
+    let offset = shape.placement_offset(brick.orient);
+    shape
+        .connectors
+        .iter()
+        .map(|c| WorldConnector {
+            pos: brick.pos + (brick.orient.apply(c.pos) + offset).as_i64vec3(),
+            dir: brick.orient.apply_dir(c.dir),
+            kind: c.kind,
+        })
+        .collect()
+}
+
+/// The bricks in `world` that `brick` is connected to. `brick` itself
+/// needn't be in the world (as when checking a placement).
+pub fn connected(reg: &ShapeRegistry, world: &World, brick: &Brick) -> Vec<Brick> {
+    let mine = connectors(reg, brick);
+    let mut out: Vec<Brick> = Vec::new();
+    for c in &mine {
+        let probe = WorldBox {
+            min: c.pos - I64Vec3::ONE,
+            max: c.pos + I64Vec3::ONE,
+        };
+        world.query(reg, probe, |_, other| {
+            if other == *brick || out.contains(&other) {
+                return;
+            }
+            if connectors(reg, &other).iter().any(|o| o.mates(c)) {
+                out.push(other);
+            }
+        });
+    }
+    out
+}
+
+/// Whether `brick` would connect to anything already in `world`.
+pub fn connects(reg: &ShapeRegistry, world: &World, brick: &Brick) -> bool {
+    !connected(reg, world, brick).is_empty()
+}
+
+/// Bricks a support search visits before giving up and assuming the
+/// component is held (which keeps a huge build from stalling the server).
+pub const SEARCH_LIMIT: usize = 4096;
+
+/// Every brick that lost its support when the bricks in `removed` left
+/// `world` (they must already be gone): whole components, grouped, that
+/// can no longer reach a natural brick. `neighbours` are the bricks the
+/// removed ones were connected to.
+pub fn unsupported(reg: &ShapeRegistry, world: &World, neighbours: &[Brick]) -> Vec<Vec<Brick>> {
+    unsupported_with(|b| connected(reg, world, b), neighbours)
+}
+
+/// [`unsupported`] with the graph's edges given by `connected`, for callers
+/// that load parts of the world as the search reaches them.
+pub fn unsupported_with(
+    mut connected: impl FnMut(&Brick) -> Vec<Brick>,
+    neighbours: &[Brick],
+) -> Vec<Vec<Brick>> {
+    let mut held: HashSet<BrickKey> = HashSet::new();
+    let mut falling: Vec<Vec<Brick>> = Vec::new();
+    let mut seen_falling: HashSet<BrickKey> = HashSet::new();
+    for start in neighbours {
+        let k = start.key();
+        if held.contains(&k) || seen_falling.contains(&k) {
+            continue;
+        }
+        let mut visited: Vec<Brick> = vec![*start];
+        let mut keys: HashSet<BrickKey> = HashSet::from([k]);
+        let mut queue = VecDeque::from([*start]);
+        let mut anchored = false;
+        while let Some(b) = queue.pop_front() {
+            if b.flags.contains(BrickFlags::NATURAL) || held.contains(&b.key()) {
+                anchored = true;
+                break;
+            }
+            if visited.len() > SEARCH_LIMIT {
+                anchored = true;
+                break;
+            }
+            for n in connected(&b) {
+                if keys.insert(n.key()) {
+                    visited.push(n);
+                    queue.push_back(n);
+                }
+            }
+        }
+        if anchored {
+            held.extend(keys);
+        } else {
+            seen_falling.extend(keys);
+            falling.push(visited);
+        }
+    }
+    falling
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shape::{BrickKind, Colour};
+
+    fn brick(reg: &ShapeRegistry, name: &str, pos: [i64; 3], natural: bool) -> Brick {
+        Brick {
+            kind: BrickKind {
+                shape: reg.by_name(name).unwrap(),
+                colour: Colour(2),
+            },
+            pos: I64Vec3::from_array(pos),
+            orient: Default::default(),
+            flags: if natural {
+                BrickFlags::NATURAL
+            } else {
+                BrickFlags::default()
+            },
+        }
+    }
+
+    #[test]
+    fn stacked_bricks_connect_and_side_by_side_ones_dont() {
+        let reg = ShapeRegistry::builtin();
+        let mut world = World::new();
+        let base = brick(&reg, "brick_2x4", [0, 0, 0], true);
+        world.place(&reg, base).unwrap();
+        // On top, overlapping by one stud row.
+        let top = brick(&reg, "brick_2x2", [0, 12, 30], false);
+        assert_eq!(connected(&reg, &world, &top), vec![base]);
+        // Beside it, touching but not engaged.
+        let beside = brick(&reg, "brick_2x2", [20, 0, 0], false);
+        assert!(!connects(&reg, &world, &beside));
+        // Underneath, from below: its studs meet the base's anti-studs.
+        let under = brick(&reg, "plate_2x2", [0, -4, 0], false);
+        assert_eq!(connected(&reg, &world, &under), vec![base]);
+        // Floating just above, not touching.
+        let above = brick(&reg, "brick_2x2", [0, 16, 0], false);
+        assert!(!connects(&reg, &world, &above));
+    }
+
+    #[test]
+    fn removing_a_support_frees_whats_above_only() {
+        let reg = ShapeRegistry::builtin();
+        let mut world = World::new();
+        let ground = brick(&reg, "brick_4x8", [0, 0, 0], true);
+        let pillar = brick(&reg, "brick_1x1", [0, 12, 0], false);
+        let a = brick(&reg, "brick_2x2", [0, 24, 0], false);
+        let b = brick(&reg, "brick_2x2", [0, 36, 0], false);
+        // A second, separately anchored tower.
+        let other = brick(&reg, "brick_1x1", [10, 12, 30], false);
+        for x in [ground, pillar, a, b, other] {
+            world.place(&reg, x).unwrap();
+        }
+        let neighbours = connected(&reg, &world, &pillar);
+        let r = world.find(&reg, pillar.key()).unwrap();
+        world.remove(&reg, r);
+        let falling = unsupported(&reg, &world, &neighbours);
+        assert_eq!(falling.len(), 1);
+        let mut keys: Vec<_> = falling[0].iter().map(|b| b.pos.y).collect();
+        keys.sort();
+        assert_eq!(keys, vec![24, 36]);
+
+        // Bricks still held through another path stay.
+        let mut world = World::new();
+        let left = brick(&reg, "brick_1x1", [0, 12, 0], false);
+        let right = brick(&reg, "brick_1x1", [30, 12, 0], false);
+        let bridge = brick(&reg, "brick_1x4", [0, 24, 0], false);
+        for x in [ground, left, right] {
+            world.place(&reg, x).unwrap();
+        }
+        let bridge = Brick {
+            orient: crate::orientation::Orientation::yaw(1),
+            ..bridge
+        };
+        world.place(&reg, bridge).unwrap();
+        let neighbours = connected(&reg, &world, &left);
+        assert_eq!(neighbours.len(), 2, "ground and bridge");
+        let r = world.find(&reg, left.key()).unwrap();
+        world.remove(&reg, r);
+        assert!(unsupported(&reg, &world, &neighbours).is_empty());
+    }
+}

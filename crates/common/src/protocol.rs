@@ -135,6 +135,23 @@ pub enum ServerMsg {
     Rejected {
         seq: u32,
     },
+    /// Bricks that lost their support and now fall as one body. They have
+    /// already been removed from the world by `Edit`s; this is for drawing
+    /// them where they were.
+    ConstructSpawn {
+        id: u32,
+        bricks: Vec<WireBrick>,
+    },
+    /// How far construct `id` has fallen, in units (negative).
+    ConstructMove {
+        id: u32,
+        offset: f64,
+    },
+    /// The construct has landed: its bricks are back in the world, placed
+    /// by `Edit`s sent just before.
+    ConstructGone {
+        id: u32,
+    },
     /// The client should drop this column's sections; the server will
     /// send them again if they come back into range.
     ForgetColumn {

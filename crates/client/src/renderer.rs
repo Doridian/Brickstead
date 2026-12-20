@@ -71,6 +71,8 @@ pub struct Renderer {
     /// Other players: one mesh, drawn at each origin.
     avatar: Option<GpuSection>,
     avatars: Vec<glam::DVec3>,
+    /// Falling constructs: how far each has fallen, and its sections.
+    constructs: HashMap<u32, (f64, Vec<(SectionPos, GpuSection)>)>,
     /// Far terrain: origin, scale and mesh of each node.
     lods: HashMap<LodKey, (glam::DVec3, f32, GpuSection)>,
     sections: HashMap<SectionPos, GpuSection>,
@@ -296,6 +298,7 @@ impl Renderer {
             avatar: None,
             avatars: Vec::new(),
             lods: HashMap::new(),
+            constructs: HashMap::new(),
             sections: HashMap::new(),
             #[cfg(not(target_arch = "wasm32"))]
             capture: None,
@@ -383,6 +386,25 @@ impl Renderer {
         self.sections.remove(&pos);
     }
 
+    pub fn add_construct(&mut self, id: u32, meshes: &[(SectionPos, SectionMesh)]) {
+        let gpu = meshes
+            .iter()
+            .filter(|(_, m)| !m.is_empty())
+            .map(|(p, m)| (*p, self.gpu_section(m)))
+            .collect();
+        self.constructs.insert(id, (0.0, gpu));
+    }
+
+    pub fn move_construct(&mut self, id: u32, offset: f64) {
+        if let Some(c) = self.constructs.get_mut(&id) {
+            c.0 = offset;
+        }
+    }
+
+    pub fn remove_construct(&mut self, id: u32) {
+        self.constructs.remove(&id);
+    }
+
     pub fn upload_lod(&mut self, key: LodKey, lod: &LodMesh) {
         let gpu = self.gpu_section(&lod.mesh);
         self.lods.insert(key, (lod.origin, lod.scale, gpu));
@@ -434,6 +456,16 @@ impl Renderer {
         };
         let lods: Vec<_> = self.lods.values().collect();
         let lods_at = avatars_at + avatars.len() as u32;
+        let moving: Vec<(glam::DVec3, &GpuSection)> = self
+            .constructs
+            .values()
+            .flat_map(|(dy, sections)| {
+                sections
+                    .iter()
+                    .map(move |(p, g)| (p.origin().as_dvec3() + glam::DVec3::new(0.0, *dy, 0.0), g))
+            })
+            .collect();
+        let moving_at = lods_at + lods.len() as u32;
         let offsets: Vec<[f32; 4]> = draws
             .iter()
             .map(|(pos, _)| (pos.origin().as_dvec3(), 1.0))
@@ -444,6 +476,7 @@ impl Renderer {
             )
             .chain(avatars.iter().map(|&a| (a, 1.0)))
             .chain(lods.iter().map(|(origin, scale, _)| (*origin, *scale)))
+            .chain(moving.iter().map(|(origin, _)| (*origin, 1.0)))
             .map(|(origin, scale)| {
                 let o = origin - camera.pos;
                 [o.x as f32, o.y as f32, o.z as f32, scale]
@@ -530,6 +563,11 @@ impl Renderer {
                 let i = lods_at + i as u32;
                 pass.draw(0..lod.quads * 6, i..i + 1);
             }
+            for (i, (_, g)) in moving.iter().enumerate() {
+                pass.set_bind_group(1, &g.bind, &[]);
+                let i = moving_at + i as u32;
+                pass.draw(0..g.quads * 6, i..i + 1);
+            }
             pass.set_pipeline(&self.studs);
             for (i, (_, section)) in draws.iter().enumerate() {
                 if section.studs == 0 || !near_studs(&offsets[i]) {
@@ -538,6 +576,15 @@ impl Renderer {
                 pass.set_bind_group(1, &section.bind, &[]);
                 let first = (i as u32) << STUD_INDEX_BITS;
                 pass.draw(0..STUD_VERTS, first..first + section.studs);
+            }
+            for (i, (_, g)) in moving.iter().enumerate() {
+                let i = moving_at + i as u32;
+                if g.studs == 0 || !near_studs(&offsets[i as usize]) {
+                    continue;
+                }
+                pass.set_bind_group(1, &g.bind, &[]);
+                let first = i << STUD_INDEX_BITS;
+                pass.draw(0..STUD_VERTS, first..first + g.studs);
             }
             if let Some(avatar) = &self.avatar
                 && !avatars.is_empty()

@@ -74,15 +74,47 @@ fn disconnected_clients_are_dropped() {
 }
 
 /// A red 2x2 brick standing on the terrain at spawn.
-fn tower_brick(server: &Server, height: i64) -> WireBrick {
-    let ground = server.wg.surface_height(0, 0) + 2 * 12;
+/// The top of the natural terrain in the stud column at x, z in 0..10.
+fn ground_top(server: &mut Server) -> i64 {
+    let probe = WorldBox {
+        min: I64Vec3::new(5, -10_000, 5),
+        max: I64Vec3::new(6, 10_000, 6),
+    };
+    let h = server.wg.surface_height(5, 5);
+    server.load_around(WorldBox {
+        min: I64Vec3::new(0, h - 100, 0),
+        max: I64Vec3::new(10, h + 100, 10),
+    });
+    let mut top = i64::MIN;
+    let reg = &server.reg;
+    server.world.query(reg, probe, |_, b| {
+        if !b
+            .flags
+            .contains(superbrick_common::section::BrickFlags::NATURAL)
+        {
+            return;
+        }
+        let size = reg.get(b.kind.shape).unwrap().placed_bounds(b.orient).max;
+        top = top.max(b.pos.y + size.y as i64);
+    });
+    top
+}
+
+/// A 1×1 brick in a stack on the ground at x, z in 0..10: `n` bricks up
+/// (0 sits on the ground).
+fn tower_brick(server: &mut Server, n: i64) -> WireBrick {
+    let y = ground_top(server) + 12 * n;
+    brick_at(server, y)
+}
+
+fn brick_at(server: &Server, y: i64) -> WireBrick {
     let reg = &server.reg;
     WireBrick::new(&Brick {
         kind: superbrick_common::shape::BrickKind {
-            shape: reg.by_name("brick_2x2").unwrap(),
+            shape: reg.by_name("brick_1x1").unwrap(),
             colour: superbrick_common::colour::RED,
         },
-        pos: I64Vec3::new(0, ground + height, 0),
+        pos: I64Vec3::new(0, y, 0),
         orient: superbrick_common::orientation::Orientation::IDENTITY,
         flags: Default::default(),
     })
@@ -116,7 +148,7 @@ fn edits_reach_every_client_that_has_the_section() {
     }
 
     // Placing in free air works; placing into the same space doesn't.
-    let brick = tower_brick(&server, 200);
+    let brick = tower_brick(&mut server, 0);
     a.send(ClientMsg::Edit(0, EditOp::Place(brick))).unwrap();
     a.send(ClientMsg::Edit(0, EditOp::Place(brick))).unwrap();
     server.tick();
@@ -144,7 +176,8 @@ fn bricks_overlapping_terrain_are_refused() {
     server.tick();
     drain(&a);
     // Well inside the ground.
-    let brick = tower_brick(&server, -200);
+    let y = ground_top(&mut server) - 200;
+    let brick = brick_at(&server, y);
     a.send(ClientMsg::Edit(0, EditOp::Place(brick))).unwrap();
     server.tick();
     assert!(edits(&drain(&a)).is_empty());
@@ -161,7 +194,7 @@ fn edits_survive_a_restart_and_stream_as_full_sections() {
         let a = join(&mut server, DVec3::ZERO);
         server.tick();
         drain(&a);
-        let brick = tower_brick(&server, 0);
+        let brick = tower_brick(&mut server, 0);
         a.send(ClientMsg::Edit(0, EditOp::Place(brick))).unwrap();
         server.tick();
         edits(&drain(&a))[0].0
@@ -190,7 +223,7 @@ fn edits_survive_a_restart_and_stream_as_full_sections() {
     assert_eq!(decoded.len(), pristine.len() + 1);
 
     // And the brick is still there to be removed.
-    let brick = tower_brick(&server, 0);
+    let brick = tower_brick(&mut server, 0);
     a.send(ClientMsg::Edit(0, EditOp::Remove(brick))).unwrap();
     server.tick();
     assert_eq!(edits(&drain(&a)).len(), 1);
@@ -316,17 +349,21 @@ fn sections_sent(msgs: &[ServerMsg]) -> HashMap<SectionPos, SectionData> {
 #[test]
 fn towers_above_the_surface_stream_after_a_restart() {
     let (dir, saves) = temp_saves("tower");
-    // A brick two sections above the ground: a floating build is enough,
-    // since nothing checks support yet.
     let high = {
         let mut server = Server::new(1, Some(saves()));
         let a = join(&mut server, DVec3::ZERO);
         server.tick();
         drain(&a);
-        let brick = tower_brick(&server, 2 * SECTION_SIZE as i64);
-        a.send(ClientMsg::Edit(0, EditOp::Place(brick))).unwrap();
+        // A connected tower reaching two sections up.
+        let n = 2 * SECTION_SIZE as i64 / 12 + 1;
+        for k in 0..=n {
+            let brick = tower_brick(&mut server, k);
+            a.send(ClientMsg::Edit(0, EditOp::Place(brick))).unwrap();
+        }
         server.tick();
-        edits(&drain(&a))[0].0
+        let placed = edits(&drain(&a));
+        assert_eq!(placed.len() as i64, n + 1);
+        placed.last().unwrap().0
     };
     let mut server = Server::new(1, Some(saves()));
     let a = join(&mut server, DVec3::ZERO);
@@ -352,7 +389,7 @@ fn far_sections_unload_once_saved() {
     let a = join(&mut server, DVec3::ZERO);
     server.tick();
     drain(&a);
-    let brick = tower_brick(&server, 0);
+    let brick = tower_brick(&mut server, 0);
     a.send(ClientMsg::Edit(0, EditOp::Place(brick))).unwrap();
     server.tick();
     let section = edits(&drain(&a))[0].0;
@@ -391,4 +428,69 @@ fn far_sections_unload_once_saved() {
     assert_eq!(edits(&drain(&b)).len(), 1);
     drop(server);
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn floating_bricks_are_refused() {
+    let mut server = Server::new(1, None);
+    let a = join(&mut server, DVec3::ZERO);
+    server.tick();
+    drain(&a);
+    let y = ground_top(&mut server) + 4;
+    a.send(ClientMsg::Edit(5, EditOp::Place(brick_at(&server, y))))
+        .unwrap();
+    server.tick();
+    let msgs = drain(&a);
+    assert!(edits(&msgs).is_empty());
+    assert!(msgs.contains(&ServerMsg::Rejected { seq: 5 }));
+}
+
+#[test]
+fn a_cut_tower_falls_and_lands_on_its_stump() {
+    let mut server = Server::new(1, None);
+    let a = join(&mut server, DVec3::ZERO);
+    server.tick();
+    drain(&a);
+    let tower: Vec<_> = (0..5).map(|k| tower_brick(&mut server, k)).collect();
+    for b in &tower {
+        a.send(ClientMsg::Edit(0, EditOp::Place(*b))).unwrap();
+    }
+    server.tick();
+    assert_eq!(edits(&drain(&a)).len(), 5);
+
+    // Knock out the second brick: the three above come loose together.
+    a.send(ClientMsg::Edit(0, EditOp::Remove(tower[1])))
+        .unwrap();
+    server.tick();
+    let msgs = drain(&a);
+    let removed: Vec<_> = edits(&msgs).into_iter().map(|(_, _, op)| op).collect();
+    assert_eq!(removed.len(), 4, "the cut brick and the three above");
+    let spawned = msgs.iter().find_map(|m| match m {
+        ServerMsg::ConstructSpawn { id, bricks } => Some((*id, bricks.clone())),
+        _ => None,
+    });
+    let (id, bricks) = spawned.expect("a construct");
+    assert_eq!(bricks.len(), 3);
+
+    // It falls one brick's height and is put back on the stump.
+    let mut landed = Vec::new();
+    for _ in 0..30 {
+        server.tick();
+        let msgs = drain(&a);
+        landed.extend(edits(&msgs).into_iter().map(|(_, _, op)| op));
+        if msgs.contains(&ServerMsg::ConstructGone { id }) {
+            break;
+        }
+    }
+    let mut ys: Vec<i64> = landed
+        .iter()
+        .map(|op| match op {
+            EditOp::Place(w) => w.pos[1],
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    ys.sort();
+    let base = tower[0].pos[1];
+    assert_eq!(ys, vec![base + 12, base + 24, base + 36]);
+    assert!(server.constructs.is_empty());
 }

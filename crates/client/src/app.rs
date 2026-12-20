@@ -173,7 +173,7 @@ impl App {
         let dir = self.camera.forward().as_dvec3().normalize();
         let brick = self.session.terrain().and_then(|t| {
             let b = self.builder.place_brick(t, eye, dir)?;
-            t.fits(&b).then_some(b)
+            t.can_place(&b).then_some(b)
         });
         // Locked pointer, or a scripted screenshot.
         #[cfg(not(target_arch = "wasm32"))]
@@ -238,6 +238,9 @@ impl App {
                 TerrainEvent::Remove(pos) => renderer.remove_section(pos),
                 TerrainEvent::UploadLod(key, lod) => renderer.upload_lod(key, &lod),
                 TerrainEvent::RemoveLod(key) => renderer.remove_lod(key),
+                TerrainEvent::Construct(id, meshes) => renderer.add_construct(id, &meshes),
+                TerrainEvent::ConstructMove(id, dy) => renderer.move_construct(id, dy),
+                TerrainEvent::ConstructGone(id) => renderer.remove_construct(id),
             });
         if update.is_err() {
             log::error!("lost connection to the server");

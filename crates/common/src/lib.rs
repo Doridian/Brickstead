@@ -5,6 +5,7 @@
 
 pub mod colour;
 pub mod compress;
+pub mod connect;
 pub mod encode;
 pub mod lattice;
 pub mod orientation;

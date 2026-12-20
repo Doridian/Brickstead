@@ -17,6 +17,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use glam::{DVec3, I64Vec3, IVec2, IVec3};
+use superbrick_common::connect;
 use superbrick_common::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE, SectionPos, WorldBox};
 use superbrick_common::orientation::Dir;
 use superbrick_common::protocol::{ClientMsg, EditOp, SectionData, ServerMsg};
@@ -33,6 +34,11 @@ pub enum TerrainEvent {
     Remove(SectionPos),
     UploadLod(LodKey, LodMesh),
     RemoveLod(LodKey),
+    /// A falling body of bricks, meshed per section in world coordinates.
+    Construct(u32, Vec<(SectionPos, SectionMesh)>),
+    /// How far construct `id` has fallen (units, negative).
+    ConstructMove(u32, f64),
+    ConstructGone(u32),
 }
 
 /// One of our own edits, applied before the server confirmed it.
@@ -162,6 +168,27 @@ impl Terrain {
                 self.replay();
                 log::info!("edit {seq} was refused");
             }
+            ServerMsg::ConstructSpawn { id, bricks } => {
+                let reg = &self.ctx.reg;
+                let mut world = World::new();
+                for w in bricks {
+                    if let Some(b) = w.brick(reg) {
+                        let _ = world.place(reg, b);
+                    }
+                }
+                let meshes = world
+                    .sections()
+                    .map(|(pos, _)| pos)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .map(|pos| (pos, crate::mesh::mesh_section(reg, &world, pos)))
+                    .collect();
+                emit(TerrainEvent::Construct(id, meshes));
+            }
+            ServerMsg::ConstructMove { id, offset } => {
+                emit(TerrainEvent::ConstructMove(id, offset))
+            }
+            ServerMsg::ConstructGone { id } => emit(TerrainEvent::ConstructGone(id)),
             ServerMsg::Welcome { .. } | ServerMsg::Players(_) => {}
         }
     }
@@ -181,9 +208,12 @@ impl Terrain {
         Some((self.world.get(hit.brick)?, hit.face, hit.t))
     }
 
-    /// Whether a brick would fit without overlapping what we know of.
-    pub fn fits(&self, brick: &Brick) -> bool {
-        matches!(self.world.find_overlap(&self.ctx.reg, brick), Ok(None))
+    /// Whether the server would take `brick` as far as we can tell: it fits
+    /// without overlapping anything and connects to something (§6).
+    pub fn can_place(&self, brick: &Brick) -> bool {
+        let reg = &self.ctx.reg;
+        matches!(self.world.find_overlap(reg, brick), Ok(None))
+            && connect::connects(reg, &self.world, brick)
     }
 
     /// Apply our own edit `seq` straight away, ahead of the server's answer
@@ -209,6 +239,9 @@ impl Terrain {
         let brick = match op {
             EditOp::Place(w) => {
                 let brick = w.brick(reg)?;
+                if !connect::connects(reg, &self.world, &brick) {
+                    return None;
+                }
                 self.world.place(reg, brick).ok()?;
                 brick
             }
@@ -615,7 +648,7 @@ mod tests {
             TerrainEvent::Remove(p) => {
                 shown.borrow_mut().remove(&p);
             }
-            TerrainEvent::UploadLod(..) | TerrainEvent::RemoveLod(_) => {}
+            _ => {}
         };
         let start = Instant::now();
         let mut idle_ticks = 0;
@@ -679,7 +712,7 @@ mod tests {
             TerrainEvent::Remove(p) => {
                 shown.borrow_mut().remove(&p);
             }
-            TerrainEvent::UploadLod(..) | TerrainEvent::RemoveLod(_) => {}
+            _ => {}
         };
         let mut step = |t: &mut Terrain, cam: DVec3| {
             end.send(ClientMsg::Position(cam)).unwrap();
@@ -736,7 +769,6 @@ mod tests {
     #[test]
     fn edits_apply_and_remesh() {
         use superbrick_common::protocol::{EditOp, WireBrick};
-        use superbrick_common::shape::{BrickKind, Colour};
 
         let mut server = Server::new(1, None);
         let end = server.connect();
@@ -773,55 +805,45 @@ mod tests {
         };
         settle(&mut t);
 
-        let reg = ShapeRegistry::builtin();
-        let ground = jobs::context(1).wg.surface_height(0, 0);
-        let brick = |y: i64| {
-            WireBrick::new(&Brick {
-                kind: BrickKind {
-                    shape: reg.by_name("brick_2x2").unwrap(),
-                    colour: Colour(2),
-                },
-                pos: I64Vec3::new(0, y, 0),
-                orient: superbrick_common::orientation::Orientation::IDENTITY,
-                flags: Default::default(),
-            })
-        };
-        // One just above the ground, one two sections up in the sky.
-        let low = brick(ground + 30);
-        let high = brick(ground + 2 * SECTION_SIZE as i64);
-        for b in [low, high] {
-            end.send(ClientMsg::Edit(0, EditOp::Place(b))).unwrap();
+        // A tower of 1×1 bricks from the ground to two sections up.
+        let top = ground_top(&t, 0, 0);
+        let n = 2 * SECTION_SIZE as i64 / 12 + 1;
+        let tower: Vec<_> = (0..=n).map(|k| one_by_one([0, top + 12 * k, 0])).collect();
+        let (low, high) = (tower[0], tower[n as usize]);
+        for b in &tower {
+            end.send(ClientMsg::Edit(0, EditOp::Place(*b))).unwrap();
         }
         uploads.borrow_mut().clear();
         settle(&mut t);
 
-        // Both are in the client's world and visible to a raycast.
+        // All in the client's world; the top is what a raycast finds.
+        let reg = ShapeRegistry::builtin();
+        assert!(t.world.find(&reg, low.key(&reg).unwrap()).is_some());
         let down = DVec3::NEG_Y;
         let hit = |t: &Terrain, y: i64| {
-            t.raycast(DVec3::new(10.0, y as f64, 10.0), down, 100.0)
+            t.raycast(DVec3::new(5.0, y as f64, 5.0), down, 100.0)
                 .map(|(b, face, _)| (WireBrick::new(&b), face))
         };
-        assert_eq!(hit(&t, ground + 80), Some((low, Dir::PosY)));
-        assert_eq!(hit(&t, ground + 2 * 640 + 50), Some((high, Dir::PosY)));
-        let high_section = SectionPos::containing(I64Vec3::from_array(high.pos));
+        let above = high.pos[1] + 50;
+        assert_eq!(hit(&t, above), Some((high, Dir::PosY)));
+        let high_section = SectionPos::containing(high.position());
         assert!(uploads.borrow().contains(&high_section));
         assert!(
             uploads
                 .borrow()
-                .contains(&SectionPos::containing(I64Vec3::from_array(low.pos)))
+                .contains(&SectionPos::containing(low.position()))
         );
 
-        // Removing the high one takes it away again.
+        // Removing the top one takes it away again.
         end.send(ClientMsg::Edit(0, EditOp::Remove(high))).unwrap();
         settle(&mut t);
-        assert_eq!(hit(&t, ground + 2 * 640 + 50), None);
+        assert_eq!(hit(&t, above), Some((tower[n as usize - 1], Dir::PosY)));
         assert!(t.known.contains(&high_section));
     }
 
     #[test]
     fn predicted_edits_show_at_once_and_settle() {
         use superbrick_common::protocol::{EditOp, WireBrick};
-        use superbrick_common::shape::{BrickKind, Colour};
 
         let mut server = Server::new(1, None);
         let end = server.connect();
@@ -853,22 +875,13 @@ mod tests {
             assert!(start.elapsed() < Duration::from_secs(120), "stuck");
         }
 
-        let reg = ShapeRegistry::builtin();
-        let ground = jobs::context(1).wg.surface_height(0, 0);
-        let brick = WireBrick::new(&Brick {
-            kind: BrickKind {
-                shape: reg.by_name("brick_2x2").unwrap(),
-                colour: Colour(2),
-            },
-            pos: I64Vec3::new(0, ground + 30, 0),
-            orient: superbrick_common::orientation::Orientation::IDENTITY,
-            flags: Default::default(),
-        });
+        let ground = ground_top(&t, 0, 0);
+        let brick = one_by_one([0, ground, 0]);
         let section = SectionPos::containing(brick.position());
         let version = |t: &Terrain| t.world.section(section).unwrap().version();
         let hit = |t: &Terrain| {
             t.raycast(
-                DVec3::new(10.0, (ground + 80) as f64, 10.0),
+                DVec3::new(5.0, (ground + 80) as f64, 5.0),
                 DVec3::NEG_Y,
                 100.0,
             )
@@ -892,10 +905,9 @@ mod tests {
 
         // Another player gets a brick into the same spot first: ours is
         // refused, and theirs replaces our prediction.
-        let ours = WireBrick {
-            pos: [40, ground + 30, 0],
-            ..brick
-        };
+        let ours = one_by_one([40, ground_top(&t, 40, 0), 0]);
+        let ours_section = SectionPos::containing(ours.position());
+        let ours_v0 = t.world.section(ours_section).unwrap().version();
         let theirs = WireBrick { colour: 4, ..ours };
         assert!(t.predict(3, EditOp::Place(ours)));
         other
@@ -906,16 +918,53 @@ mod tests {
         pump(&mut t, 3);
         let at = |t: &Terrain, x: f64| {
             t.raycast(
-                DVec3::new(x, (ground + 80) as f64, 10.0),
+                DVec3::new(x, (ours.pos[1] + 80) as f64, 5.0),
                 DVec3::NEG_Y,
                 100.0,
             )
             .map(|(b, _, _)| WireBrick::new(&b))
         };
-        assert_eq!(at(&t, 50.0), Some(theirs));
+        assert_eq!(at(&t, 45.0), Some(theirs));
         assert!(t.predictions.is_empty());
         assert_eq!(t.dropped, 1);
-        assert_eq!(version(&t), v0 + 2);
+        // Only theirs changed its section.
+        let ours_v = t.world.section(ours_section).unwrap().version();
+        assert_eq!(ours_v, ours_v0 + 1);
         drop(other);
+    }
+
+    /// The top of the natural terrain in the stud column at x..x+10,
+    /// z..z+10, as the client has it.
+    fn ground_top(t: &Terrain, x: i64, z: i64) -> i64 {
+        let reg = &t.ctx.reg;
+        let probe = WorldBox {
+            min: I64Vec3::new(x + 5, -100_000, z + 5),
+            max: I64Vec3::new(x + 6, 100_000, z + 6),
+        };
+        let mut top = i64::MIN;
+        t.world.query(reg, probe, |_, b| {
+            if b.flags
+                .contains(superbrick_common::section::BrickFlags::NATURAL)
+            {
+                let size = reg.get(b.kind.shape).unwrap().placed_bounds(b.orient).max;
+                top = top.max(b.pos.y + size.y as i64);
+            }
+        });
+        assert!(top > i64::MIN, "no ground at {x}, {z}");
+        top
+    }
+
+    /// A red 1×1 brick with its minimum corner at `pos`.
+    fn one_by_one(pos: [i64; 3]) -> superbrick_common::protocol::WireBrick {
+        let reg = ShapeRegistry::builtin();
+        superbrick_common::protocol::WireBrick::new(&Brick {
+            kind: superbrick_common::shape::BrickKind {
+                shape: reg.by_name("brick_1x1").unwrap(),
+                colour: superbrick_common::shape::Colour(2),
+            },
+            pos: I64Vec3::from_array(pos),
+            orient: superbrick_common::orientation::Orientation::IDENTITY,
+            flags: Default::default(),
+        })
     }
 }
