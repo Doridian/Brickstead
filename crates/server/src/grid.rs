@@ -9,6 +9,11 @@
 //! section doesn't load it: a changed one is read from the saves, an
 //! untouched one runs only the generator's built pieces
 //! (`WorldGen::built`). A few are looked at each tick.
+//!
+//! Parts whose cells touch at a face, whatever their roles, form a
+//! *group*. Every power network, signal network and connection between
+//! them lies within one group, so each group is worked out on its own,
+//! and a change works out again only the groups it touches.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -24,6 +29,15 @@ pub const INDEX_PER_TICK: usize = 96;
 pub const GATE_TICKS: u64 = 3;
 /// Most sections whose parts are kept.
 const INDEX_MAX: usize = 200_000;
+/// The six face neighbours of a cell.
+const FACES: [I64Vec3; 6] = [
+    I64Vec3::X,
+    I64Vec3::NEG_X,
+    I64Vec3::Y,
+    I64Vec3::NEG_Y,
+    I64Vec3::Z,
+    I64Vec3::NEG_Z,
+];
 
 /// Lamps and light pipes that went on and off.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -41,18 +55,18 @@ impl Changes {
     }
 }
 
-pub struct Grid {
-    roles: Roles,
-    suns: [f32; SLOTS],
-    /// The furthest any piece reaches from its position, in units.
-    reach: i64,
-    /// Each looked-at section's parts (empty for none).
-    parts: HashMap<SectionPos, Vec<Part>>,
-    /// Sections to look at, and that set.
-    queue: VecDeque<SectionPos>,
-    queued: HashSet<SectionPos>,
-    /// Parts changed since the networks were found.
-    dirty: bool,
+type PartId = u32;
+type GroupId = u32;
+
+struct Slot {
+    part: Part,
+    group: Option<GroupId>,
+}
+
+/// Parts that touch, worked out together.
+#[derive(Default)]
+struct Group {
+    parts: Vec<PartId>,
     circuit: Circuit,
     /// Each logic element's power network, and each network's day.
     element_net: Vec<usize>,
@@ -62,14 +76,40 @@ pub struct Grid {
     /// Each light pipe and its signal network.
     pipes: Vec<(I64Vec3, usize)>,
     signals: Vec<bool>,
+}
+
+pub struct Grid {
+    roles: Roles,
+    suns: [f32; SLOTS],
+    /// The furthest any piece reaches from its position, in units.
+    reach: i64,
+    /// Each looked-at section's parts (empty for none).
+    sections: HashMap<SectionPos, Vec<PartId>>,
+    slots: Vec<Option<Slot>>,
+    free_slots: Vec<PartId>,
+    /// Which part fills each cell.
+    cells: HashMap<I64Vec3, PartId>,
+    groups: Vec<Option<Group>>,
+    free_groups: Vec<GroupId>,
+    /// Parts to be grouped again: new ones, and those of groups broken up.
+    loose: HashSet<PartId>,
+    /// Sections to look at, and that set.
+    queue: VecDeque<SectionPos>,
+    queued: HashSet<SectionPos>,
     /// Lit now.
     lit_lamps: HashSet<I64Vec3>,
     lit_pipes: HashSet<I64Vec3>,
     /// Pipes lit when last saved that haven't been looked at since: their
     /// signals are kept for when they are.
     remembered: HashSet<I64Vec3>,
+    /// Lamps and pipes whose state may have changed since the last update.
+    touched: HashSet<I64Vec3>,
+    /// Groups to work out the lit lamps and pipes of.
+    stale: HashSet<GroupId>,
     /// The slot last worked out for.
     slot: Option<usize>,
+    /// Parts grouped again so far (to see that changes stay local).
+    pub regrouped: usize,
 }
 
 impl Grid {
@@ -84,20 +124,22 @@ impl Grid {
                 .map(|s| s.bounds.size().max_element() as i64)
                 .max()
                 .unwrap_or(0),
-            parts: HashMap::new(),
+            sections: HashMap::new(),
+            slots: Vec::new(),
+            free_slots: Vec::new(),
+            cells: HashMap::new(),
+            groups: Vec::new(),
+            free_groups: Vec::new(),
+            loose: HashSet::new(),
             queue: VecDeque::new(),
             queued: HashSet::new(),
-            dirty: false,
-            circuit: Circuit::default(),
-            element_net: Vec::new(),
-            schedules: Vec::new(),
-            lamps: Vec::new(),
-            pipes: Vec::new(),
-            signals: Vec::new(),
             lit_lamps: HashSet::new(),
             lit_pipes: HashSet::new(),
             remembered: lit_pipes,
+            touched: HashSet::new(),
+            stale: HashSet::new(),
             slot: None,
+            regrouped: 0,
         }
     }
 
@@ -116,12 +158,14 @@ impl Grid {
 
     /// Whether section `pos` has been looked at.
     pub fn has(&self, pos: SectionPos) -> bool {
-        self.parts.contains_key(&pos)
+        self.sections.contains_key(&pos)
     }
 
     /// Look at `pos` when there's time, if it hasn't been.
     pub fn want(&mut self, pos: SectionPos) {
-        if !self.parts.contains_key(&pos) && self.parts.len() < INDEX_MAX && self.queued.insert(pos)
+        if !self.sections.contains_key(&pos)
+            && self.sections.len() < INDEX_MAX
+            && self.queued.insert(pos)
         {
             self.queue.push_back(pos);
         }
@@ -135,11 +179,39 @@ impl Grid {
                 break;
             };
             self.queued.remove(&p);
-            if !self.parts.contains_key(&p) {
+            if !self.sections.contains_key(&p) {
                 out.push(p);
             }
         }
         out
+    }
+
+    fn cells_of(p: &Part) -> impl Iterator<Item = I64Vec3> {
+        let (lo, hi) = (p.lo, p.hi);
+        (lo.z..hi.z).flat_map(move |z| {
+            (lo.y..hi.y).flat_map(move |y| (lo.x..hi.x).map(move |x| I64Vec3::new(x, y, z)))
+        })
+    }
+
+    /// Break up group `g`: its parts are grouped again at the next update.
+    fn break_up(&mut self, g: GroupId) {
+        let Some(group) = self.groups[g as usize].take() else {
+            return;
+        };
+        self.free_groups.push(g);
+        self.stale.remove(&g);
+        for &(p, _, _) in &group.lamps {
+            self.touched.insert(p);
+        }
+        for &(p, _) in &group.pipes {
+            self.touched.insert(p);
+        }
+        for id in group.parts {
+            if let Some(s) = self.slots[id as usize].as_mut() {
+                s.group = None;
+                self.loose.insert(id);
+            }
+        }
     }
 
     /// Section `pos` is now `section` (None: empty).
@@ -147,29 +219,115 @@ impl Grid {
         let parts = section.map_or_else(Vec::new, |s| {
             power::parts(reg, &self.roles, pos.origin(), s.iter().map(|(_, b)| b))
         });
-        let old = self.parts.insert(pos, parts);
-        let now = &self.parts[&pos];
-        if old.as_ref() != Some(now)
-            && !(old.as_ref().is_none_or(|o| o.is_empty()) && now.is_empty())
-        {
-            self.dirty = true;
+        let old = self.sections.remove(&pos).unwrap_or_default();
+        let same = old.len() == parts.len()
+            && old.iter().zip(&parts).all(|(&id, p)| {
+                self.slots[id as usize]
+                    .as_ref()
+                    .is_some_and(|s| s.part == *p)
+            });
+        if same {
+            self.sections.insert(pos, old);
+            return;
+        }
+        // The old parts go, and their groups are worked out again.
+        for id in old {
+            let Some(slot) = self.slots[id as usize].take() else {
+                continue;
+            };
+            if let Some(g) = slot.group {
+                self.break_up(g);
+            }
+            self.loose.remove(&id);
+            self.touched.insert(slot.part.pos);
+            for c in Self::cells_of(&slot.part) {
+                if self.cells.get(&c) == Some(&id) {
+                    self.cells.remove(&c);
+                }
+            }
+            self.free_slots.push(id);
+        }
+        // The new ones join, with the groups they touch.
+        let mut ids = Vec::with_capacity(parts.len());
+        for part in parts {
+            let id = self.free_slots.pop().unwrap_or_else(|| {
+                self.slots.push(None);
+                (self.slots.len() - 1) as PartId
+            });
+            for c in Self::cells_of(&part) {
+                self.cells.insert(c, id);
+            }
+            self.slots[id as usize] = Some(Slot { part, group: None });
+            self.loose.insert(id);
+            ids.push(id);
+        }
+        for &id in &ids {
+            let part = self.slots[id as usize].as_ref().expect("just put").part;
+            let near: HashSet<GroupId> = Self::cells_of(&part)
+                .flat_map(|c| FACES.map(|d| c + d))
+                .filter_map(|c| self.cells.get(&c))
+                .filter_map(|&j| self.slots[j as usize].as_ref()?.group)
+                .collect();
+            for g in near {
+                self.break_up(g);
+            }
+        }
+        self.sections.insert(pos, ids);
+    }
+
+    /// Group the loose parts, and work out each new group.
+    fn regroup(&mut self) {
+        let mut loose: Vec<PartId> = std::mem::take(&mut self.loose).into_iter().collect();
+        loose.sort_unstable();
+        self.regrouped += loose.len();
+        let mut seen: HashSet<PartId> = HashSet::new();
+        for start in loose {
+            if !seen.insert(start) {
+                continue;
+            }
+            // Flood out over touching cells.
+            let mut members = vec![start];
+            let mut i = 0;
+            while i < members.len() {
+                let part = self.slots[members[i] as usize].as_ref().expect("live").part;
+                i += 1;
+                for c in Self::cells_of(&part) {
+                    for d in FACES {
+                        if let Some(&j) = self.cells.get(&(c + d))
+                            && seen.insert(j)
+                        {
+                            members.push(j);
+                        }
+                    }
+                }
+            }
+            members.sort_unstable();
+            let g = self.free_groups.pop().unwrap_or_else(|| {
+                self.groups.push(None);
+                (self.groups.len() - 1) as GroupId
+            });
+            for &m in &members {
+                self.slots[m as usize].as_mut().expect("live").group = Some(g);
+            }
+            let group = self.work_out(members);
+            self.groups[g as usize] = Some(group);
+            self.stale.insert(g);
         }
     }
 
-    /// Find the networks again if anything changed, and ask for the
-    /// sections they reach towards.
-    fn rebuild(&mut self) {
-        if !std::mem::take(&mut self.dirty) {
-            return;
-        }
-        let all: Vec<Part> = self.parts.values().flatten().copied().collect();
+    /// The networks and circuit of a group of parts, and the sections they
+    /// reach towards.
+    fn work_out(&mut self, members: Vec<PartId>) -> Group {
+        let all: Vec<Part> = members
+            .iter()
+            .map(|&m| self.slots[m as usize].as_ref().expect("live").part)
+            .collect();
         let (of, nets) = power::networks(&all);
         let circuit = power::circuit(&all);
         let mut rooted = vec![false; nets.len()];
         for (i, p) in all.iter().enumerate() {
             rooted[of[i]] |= p.role == Role::Lamp || p.role.is_logic();
         }
-        let mut reached = HashSet::new();
         let cell = I64Vec3::new(10, 4, 10);
         let size = I64Vec3::splat(SECTION_SIZE as i64);
         for (i, p) in all.iter().enumerate() {
@@ -184,16 +342,13 @@ impl Grid {
             for z in lo.z..=hi.z {
                 for y in lo.y..=hi.y {
                     for x in lo.x..=hi.x {
-                        reached.insert(SectionPos(IVec3::new(x as i32, y as i32, z as i32)));
+                        self.want(SectionPos(IVec3::new(x as i32, y as i32, z as i32)));
                     }
                 }
             }
         }
-        for s in reached {
-            self.want(s);
-        }
         let suns = self.suns;
-        self.schedules = nets
+        let schedules = nets
             .iter()
             .map(|n| power::schedule(n, |d| suns[power::slot(d)]))
             .collect();
@@ -207,69 +362,238 @@ impl Grid {
             }
         }
         let switched: HashMap<usize, Vec<usize>> = circuit.lamps.iter().cloned().collect();
-        self.lamps = all
+        let lamps = all
             .iter()
             .enumerate()
             .filter(|(_, p)| p.role == Role::Lamp)
             .map(|(i, p)| (p.pos, of[i], switched.get(&i).cloned().unwrap_or_default()))
             .collect();
-        self.element_net = circuit.elements.iter().map(|e| of[e.part]).collect();
-        self.circuit = circuit;
-        self.signals = signals;
-        self.pipes = pipes;
-        self.slot = None;
+        let element_net = circuit.elements.iter().map(|e| of[e.part]).collect();
+        Group {
+            parts: members,
+            circuit,
+            element_net,
+            schedules,
+            lamps,
+            pipes,
+            signals,
+        }
     }
 
     /// Move on to time of day `day`; `gate` when the logic takes a step.
     /// Returns what went on and off.
     pub fn update(&mut self, day: f64, gate: bool) -> Changes {
-        self.rebuild();
+        self.regroup();
         let slot = power::slot(day);
-        let mut changed = self.slot != Some(slot);
+        if self.slot != Some(slot) {
+            self.stale.extend(
+                self.groups
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, g)| g.is_some())
+                    .map(|(i, _)| i as GroupId),
+            );
+        }
         self.slot = Some(slot);
         if gate {
-            let powered: Vec<bool> = self
-                .element_net
-                .iter()
-                .map(|&n| self.schedules[n][slot])
-                .collect();
-            let next = self
-                .circuit
-                .step(&self.signals, &powered, self.suns[slot] > 0.02);
-            if next != self.signals {
-                self.signals = next;
-                changed = true;
+            let sunny = self.suns[slot] > 0.02;
+            for (i, g) in self.groups.iter_mut().enumerate() {
+                let Some(g) = g else { continue };
+                if g.circuit.elements.is_empty() {
+                    continue;
+                }
+                let powered: Vec<bool> = g
+                    .element_net
+                    .iter()
+                    .map(|&n| g.schedules[n][slot])
+                    .collect();
+                let next = g.circuit.step(&g.signals, &powered, sunny);
+                if next != g.signals {
+                    g.signals = next;
+                    self.stale.insert(i as GroupId);
+                }
             }
         }
-        if !changed {
+        // What was lit before, of everything that may have changed.
+        let mut touched = std::mem::take(&mut self.touched);
+        for &g in &self.stale {
+            let g = self.groups[g as usize].as_ref().expect("stale groups live");
+            touched.extend(g.lamps.iter().map(|l| l.0));
+            touched.extend(g.pipes.iter().map(|p| p.0));
+        }
+        if touched.is_empty() {
             return Changes::default();
         }
-        let signals = &self.signals;
-        let on = |nets: &[usize]| nets.is_empty() || nets.iter().any(|&n| signals[n]);
-        let lamps: HashSet<I64Vec3> = self
-            .lamps
+        let before: Vec<(I64Vec3, bool, bool)> = touched
             .iter()
-            .filter(|(_, n, by)| self.schedules[*n][slot] && on(by))
-            .map(|&(p, _, _)| p)
+            .map(|&p| (p, self.lit_lamps.contains(&p), self.lit_pipes.contains(&p)))
             .collect();
-        let pipes: HashSet<I64Vec3> = self
-            .pipes
-            .iter()
-            .filter(|&&(_, n)| signals[n])
-            .map(|&(p, _)| p)
-            .collect();
-        let diff = |new: &HashSet<I64Vec3>, old: &HashSet<I64Vec3>| {
-            (
-                new.difference(old).copied().collect::<Vec<_>>(),
-                old.difference(new).copied().collect::<Vec<_>>(),
-            )
-        };
-        let out = Changes {
-            lamps: diff(&lamps, &self.lit_lamps),
-            pipes: diff(&pipes, &self.lit_pipes),
-        };
-        self.lit_lamps = lamps;
-        self.lit_pipes = pipes;
+        for p in &touched {
+            self.lit_lamps.remove(p);
+            self.lit_pipes.remove(p);
+        }
+        for g in std::mem::take(&mut self.stale) {
+            let g = self.groups[g as usize].as_ref().expect("stale groups live");
+            let signals = &g.signals;
+            let on = |nets: &[usize]| nets.is_empty() || nets.iter().any(|&n| signals[n]);
+            for (p, n, by) in &g.lamps {
+                if g.schedules[*n][slot] && on(by) {
+                    self.lit_lamps.insert(*p);
+                }
+            }
+            for &(p, n) in &g.pipes {
+                if signals[n] {
+                    self.lit_pipes.insert(p);
+                }
+            }
+        }
+        let mut out = Changes::default();
+        for (p, lamp, pipe) in before {
+            match (lamp, self.lit_lamps.contains(&p)) {
+                (false, true) => out.lamps.0.push(p),
+                (true, false) => out.lamps.1.push(p),
+                _ => {}
+            }
+            match (pipe, self.lit_pipes.contains(&p)) {
+                (false, true) => out.pipes.0.push(p),
+                (true, false) => out.pipes.1.push(p),
+                _ => {}
+            }
+        }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use superbrick_common::colour;
+    use superbrick_common::orientation::Orientation;
+    use superbrick_common::section::BrickFlags;
+    use superbrick_common::shape::{BrickKind, Colour};
+    use superbrick_common::world::{Brick, World};
+
+    fn place(
+        world: &mut World,
+        reg: &ShapeRegistry,
+        name: &str,
+        c: Colour,
+        p: [i64; 3],
+    ) -> SectionPos {
+        world
+            .place(
+                reg,
+                Brick {
+                    kind: BrickKind {
+                        shape: reg.by_name(name).unwrap(),
+                        colour: c,
+                    },
+                    pos: I64Vec3::from_array(p),
+                    orient: Orientation::IDENTITY,
+                    flags: BrickFlags::default(),
+                },
+            )
+            .unwrap()
+            .section
+    }
+
+    /// A long powered line of lamps across many sections, and far away a
+    /// little circuit: changing the circuit works out only its own group,
+    /// and what's lit is the same as working everything out afresh.
+    #[test]
+    fn changes_stay_local() {
+        let reg = ShapeRegistry::builtin();
+        let mut world = World::new();
+        let mut touched = HashSet::new();
+        for k in 0..200 {
+            let z = -80 * k;
+            touched.insert(place(
+                &mut world,
+                &reg,
+                "plate_1x8",
+                colour::COPPER,
+                [0, 0, z],
+            ));
+            if k % 40 == 0 {
+                touched.insert(place(
+                    &mut world,
+                    &reg,
+                    "round_brick_1x1",
+                    colour::LAMP,
+                    [0, 4, z],
+                ));
+            }
+        }
+        for z in [-15920, -15840, -15760] {
+            touched.insert(place(
+                &mut world,
+                &reg,
+                "battery_2x2",
+                colour::BLACK,
+                [0, 4, z],
+            ));
+        }
+        let far = [5000, 0, 5000];
+        touched.insert(place(&mut world, &reg, "plate_4x4", colour::COPPER, far));
+        touched.insert(place(
+            &mut world,
+            &reg,
+            "battery_1x1",
+            colour::BLACK,
+            [5000, 4, 5000],
+        ));
+        let mut grid = Grid::new(&reg, HashSet::new());
+        for &s in &touched {
+            grid.set(&reg, s, world.section(s));
+        }
+        grid.update(0.0, true);
+        let line = grid.lit_lamps().len();
+        assert_eq!(line, 5);
+        let before = grid.regrouped;
+        let s = place(&mut world, &reg, "switch_on", colour::RED, [5020, 4, 5000]);
+        let pipe = [5030, 4, 5000];
+        let s2 = place(&mut world, &reg, "light_pipe_1x4", colour::WHITE, pipe);
+        grid.set(&reg, s, world.section(s));
+        grid.set(&reg, s2, world.section(s2));
+        let mut changes = Changes::default();
+        for _ in 0..3 {
+            let c = grid.update(0.0, true);
+            changes.pipes.0.extend(c.pipes.0);
+        }
+        assert!(
+            grid.regrouped - before < 10,
+            "{} parts regrouped",
+            grid.regrouped - before
+        );
+        assert_eq!(changes.pipes.0, vec![I64Vec3::from_array(pipe)]);
+        assert_eq!(grid.lit_lamps().len(), line);
+        // The same as afresh.
+        let mut fresh = Grid::new(&reg, HashSet::new());
+        for &s in touched.iter().chain([&s, &s2]) {
+            fresh.set(&reg, s, world.section(s));
+        }
+        for _ in 0..3 {
+            fresh.update(0.0, true);
+        }
+        assert_eq!(fresh.lit_lamps(), grid.lit_lamps());
+        assert_eq!(fresh.lit_pipes(), grid.lit_pipes());
+        // Cutting the line in the middle darkens the far half.
+        let mid = SectionPos::containing(I64Vec3::new(0, 0, -6400));
+        let cut: Vec<_> = world
+            .section(mid)
+            .unwrap()
+            .iter()
+            .filter(|(_, b)| b.pos.get().z == 0)
+            .map(|(slot, _)| slot)
+            .collect();
+        for slot in cut {
+            world.remove(
+                &reg,
+                superbrick_common::world::BrickRef { section: mid, slot },
+            );
+        }
+        grid.set(&reg, mid, world.section(mid));
+        grid.update(0.0, true);
+        assert!(grid.lit_lamps().len() < line && !grid.lit_lamps().is_empty());
     }
 }
