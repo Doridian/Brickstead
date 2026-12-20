@@ -156,16 +156,22 @@ impl Renderer {
         let mut config = surface
             .get_default_config(&adapter, size.width.max(1), size.height.max(1))
             .context("surface not supported by adapter")?;
-        // Prefer an sRGB format so lighting math happens in linear space.
+        // Render through an sRGB format so lighting math happens in linear
+        // space: the surface's own if it has one, else an sRGB view of it
+        // (WebGPU canvases only come in plain formats).
         let caps = surface.get_capabilities(&adapter);
         if let Some(format) = caps
             .formats
             .iter()
             .copied()
-            .find(|f| f.add_srgb_suffix() == *f)
+            .find(|f| f.remove_srgb_suffix() != *f)
         {
             config.format = format;
+        } else {
+            config.view_formats = vec![config.format.add_srgb_suffix()];
         }
+        let target_format = config.format.add_srgb_suffix();
+        log::info!("surface {:?}, drawing as {target_format:?}", config.format);
         if caps.usages.contains(wgpu::TextureUsages::COPY_SRC) {
             config.usage |= wgpu::TextureUsages::COPY_SRC;
         }
@@ -227,7 +233,7 @@ impl Renderer {
         let terrain = create_pipeline(
             &device,
             &layout,
-            config.format,
+            target_format,
             "terrain",
             concat!(
                 include_str!("shaders/common.wgsl"),
@@ -238,7 +244,7 @@ impl Renderer {
         let studs = create_pipeline(
             &device,
             &layout,
-            config.format,
+            target_format,
             "studs",
             concat!(
                 include_str!("shaders/common.wgsl"),
@@ -257,7 +263,7 @@ impl Renderer {
         let ghost_terrain = create_pipeline(
             &device,
             &layout,
-            config.format,
+            target_format,
             "ghost terrain",
             terrain_src,
             Pass::Ghost,
@@ -265,7 +271,7 @@ impl Renderer {
         let ghost_studs = create_pipeline(
             &device,
             &layout,
-            config.format,
+            target_format,
             "ghost studs",
             studs_src,
             Pass::Ghost,
@@ -273,7 +279,7 @@ impl Renderer {
         let clear_terrain = create_pipeline(
             &device,
             &layout,
-            config.format,
+            target_format,
             "clear terrain",
             terrain_src,
             Pass::Clear,
@@ -281,7 +287,7 @@ impl Renderer {
         let clear_studs = create_pipeline(
             &device,
             &layout,
-            config.format,
+            target_format,
             "clear studs",
             studs_src,
             Pass::Clear,
@@ -294,7 +300,7 @@ impl Renderer {
         let overlay = create_pipeline(
             &device,
             &overlay_layout,
-            config.format,
+            target_format,
             "overlay",
             concat!(
                 include_str!("shaders/common.wgsl"),
@@ -608,7 +614,10 @@ impl Renderer {
                 return;
             }
         };
-        let view = frame.texture.create_view(&Default::default());
+        let view = frame.texture.create_view(&wgpu::TextureViewDescriptor {
+            format: Some(self.config.format.add_srgb_suffix()),
+            ..Default::default()
+        });
 
         let mut encoder = self.device.create_command_encoder(&Default::default());
         {
