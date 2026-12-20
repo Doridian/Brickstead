@@ -1,13 +1,14 @@
-//! Structures (§10.2): trees and rocks. Planned on a coarse grid of cells,
-//! at most one structure per cell and wholly inside it, so a section finds
-//! the structures that reach into it without generating its neighbours.
+//! Structures (§10.2): trees, rocks and flowers. Planned on a coarse grid
+//! of cells, at most one tree or rock per cell (and a flower patch beside
+//! it) wholly inside it, so a section finds the structures that reach into
+//! it without generating its neighbours.
 //! Structure bricks are not natural: they stand on the terrain through
 //! their studs, and fall if cut loose.
 
 use glam::I64Vec3;
 
 use super::noise::hash2;
-use super::{COURSE, PLATE, SEA_LEVEL, STUD, WorldGen};
+use super::{BEACH_HEIGHT, COURSE, PLATE, SEA_LEVEL, STUD, WorldGen};
 use crate::colour;
 use crate::orientation::Orientation;
 use crate::shape::{Colour, ShapeId, ShapeRegistry};
@@ -27,6 +28,13 @@ const CANOPY: [i64; 3] = [6, 4, 2];
 /// How far a tree reaches above the terrain under its trunk, in units.
 pub const MAX_HEIGHT: i64 = (MIN_TRUNK + TRUNK_RANGE as i64 + CANOPY.len() as i64) * COURSE;
 const SALT: u64 = 0x7ee5_0000_0000_0001;
+/// Percent of cells with a patch of flowers, which are this many studs
+/// across and hold up to this many.
+const FLOWER_CHANCE: u64 = 40;
+const PATCH: i64 = 7;
+const PATCH_FLOWERS: u64 = 9;
+const FLOWER_SALT: u64 = 0xf10e_0000_0000_0002;
+const FLOWER_COLOURS: [Colour; 3] = [colour::RED, colour::YELLOW, colour::WHITE];
 
 pub struct Shapes {
     trunk: ShapeId,
@@ -34,6 +42,7 @@ pub struct Shapes {
     boulder: ShapeId,
     stone: ShapeId,
     pebble: ShapeId,
+    flower: ShapeId,
 }
 
 impl Shapes {
@@ -45,6 +54,7 @@ impl Shapes {
             boulder: get("brick_4x6"),
             stone: get("brick_2x4"),
             pebble: get("plate_2x2"),
+            flower: get("plate_1x1"),
         }
     }
 }
@@ -68,7 +78,8 @@ pub fn for_each(
     for cz in z0.div_euclid(CELL)..=(z1 - 1).div_euclid(CELL) {
         for cx in x0.div_euclid(CELL)..=(x1 - 1).div_euclid(CELL) {
             tree(wg, cx, cz, (y0, y1), &mut emit);
-            if let Some(rock) = rock_plan(wg, cx, cz)
+            let rock = rock_plan(wg, cx, cz);
+            if let Some(rock) = rock
                 && rock.ground < y1
                 && rock.ground + Rock::MAX_HEIGHT > y0
             {
@@ -76,6 +87,7 @@ pub fn for_each(
                     emit(p, shape, orient, colour);
                 }
             }
+            flowers(wg, cx, cz, rock, (y0, y1), &mut emit);
         }
     }
 }
@@ -282,6 +294,62 @@ pub fn rocks_in(
             if let Some(r) = rock_plan(wg, cx, cz) {
                 f(r);
             }
+        }
+    }
+}
+
+/// The patch of flowers in cell (cx, cz), if it has one: single plates on
+/// grass, kept off the cell's tree trunk and rock.
+fn flowers(
+    wg: &WorldGen,
+    cx: i64,
+    cz: i64,
+    rock: Option<Rock>,
+    (y0, y1): (i64, i64),
+    emit: &mut impl FnMut(I64Vec3, ShapeId, Orientation, Colour),
+) {
+    let h = hash2(wg.seed ^ FLOWER_SALT, cx, cz);
+    if h % 100 >= FLOWER_CHANCE {
+        return;
+    }
+    let colour = FLOWER_COLOURS[((h >> 8) % FLOWER_COLOURS.len() as u64) as usize];
+    let room = (CELL / STUD - PATCH) as u64;
+    let px = cx * CELL + ((h >> 12) % room) as i64 * STUD;
+    let pz = cz * CELL + ((h >> 28) % room) as i64 * STUD;
+    // What else stands in the cell, as [x0, x1) × [z0, z1) in units.
+    let mut taken = Vec::new();
+    if let Some(t) = plan(wg, cx, cz) {
+        taken.push((t.x, t.x + Tree::TRUNK_WIDTH, t.z, t.z + Tree::TRUNK_WIDTH));
+    }
+    if let Some(r) = rock {
+        let (w, d) = r.footprint();
+        taken.push((r.x, r.x + w, r.z, r.z + d));
+    }
+    let mut seen = Vec::new();
+    for k in 0..PATCH_FLOWERS {
+        let f = hash2(h, k as i64, 0);
+        let x = px + (f % PATCH as u64) as i64 * STUD;
+        let z = pz + ((f >> 16) % PATCH as u64) as i64 * STUD;
+        if seen.contains(&(x, z))
+            || taken
+                .iter()
+                .any(|&(x0, x1, z0, z1)| (x0..x1).contains(&x) && (z0..z1).contains(&z))
+        {
+            continue;
+        }
+        seen.push((x, z));
+        let ground = column_top(wg, x, z);
+        // On grass only: not sand, not under water.
+        if wg.surface_height(x + STUD / 2, z + STUD / 2) < SEA_LEVEL + BEACH_HEIGHT {
+            continue;
+        }
+        if ground < y1 && ground + PLATE > y0 {
+            emit(
+                I64Vec3::new(x, ground, z),
+                wg.structures.flower,
+                Orientation::IDENTITY,
+                colour,
+            );
         }
     }
 }

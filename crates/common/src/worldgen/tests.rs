@@ -46,9 +46,9 @@ fn golden() {
         let pos = surface_section_at(&wg, pos);
         hash ^= fnv1a(&blob(&reg, &wg, pos)).rotate_left(offset.x as u32);
     }
-    assert_eq!(GEN_VERSION, 6);
+    assert_eq!(GEN_VERSION, 7);
     assert_eq!(
-        hash, 0x96a1_3422_eaff_fdee,
+        hash, 0x6fb2_b84d_377a_c991,
         "worldgen output changed: {hash:#x}"
     );
 }
@@ -164,7 +164,7 @@ fn surface_follows_height_field() {
 /// Trees grow, never overlap anything, and every tree brick is held up
 /// through the connection graph by natural terrain.
 #[test]
-fn trees_stand_on_the_terrain() {
+fn structures_stand_on_the_terrain() {
     let reg = ShapeRegistry::builtin();
     let wg = WorldGen::new(SEED, &reg);
     let surface = surface_section(&wg);
@@ -213,6 +213,12 @@ fn trees_stand_on_the_terrain() {
         .filter(|b| b.kind.colour == crate::colour::LIGHT_GREY)
         .count();
     assert!(grey > 0, "no rocks");
+    let flower = reg.by_name("plate_1x1").unwrap();
+    let flowers = tree_bricks_all
+        .iter()
+        .filter(|b| b.kind.shape == flower)
+        .count();
+    assert!(flowers > 0, "no flowers");
     let falling = crate::connect::unsupported(&reg, &world, &inner);
     assert!(falling.is_empty(), "{} unsupported groups", falling.len());
 }
