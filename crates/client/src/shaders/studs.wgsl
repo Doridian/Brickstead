@@ -74,8 +74,18 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) inst: u32) -
     return out;
 }
 
+fn colour(in: VsOut) -> vec3<f32> {
+    let base = colours[in.colour].rgb;
+    return shade(base, normalize(in.normal), in.rel);
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    let base = colours[in.colour].rgb;
-    return vec4(shade(base, normalize(in.normal), in.rel), 1.0);
+    return vec4(colour(in), 1.0);
+}
+
+// Placement preview, as in terrain.wgsl.
+@fragment
+fn fs_ghost(in: VsOut) -> @location(0) vec4<f32> {
+    return vec4(mix(colour(in), vec3(1.0), 0.25), 0.55);
 }

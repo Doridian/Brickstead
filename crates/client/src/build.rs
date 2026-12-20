@@ -79,21 +79,26 @@ impl Builder {
     /// The edit for placing the selected brick against the face under the
     /// crosshair. The server decides whether it fits.
     pub fn place_target(&self, terrain: &Terrain, eye: DVec3, dir: DVec3) -> Option<EditOp> {
+        let brick = self.place_brick(terrain, eye, dir)?;
+        Some(EditOp::Place(WireBrick::new(&brick)))
+    }
+
+    /// The brick the selection would place at the crosshair.
+    pub fn place_brick(&self, terrain: &Terrain, eye: DVec3, dir: DVec3) -> Option<Brick> {
         let (target, face, t) = terrain.raycast(eye, dir, REACH)?;
         let reg = terrain.registry();
         let shape = self.hotbar[self.selected];
         let orient = Orientation::yaw(self.yaw);
         let size = reg.get(shape)?.placed_bounds(orient).size().as_i64vec3();
-        let pos = placement(eye + dir * t, face, size, target.pos.y);
-        Some(EditOp::Place(WireBrick::new(&Brick {
+        Some(Brick {
             kind: BrickKind {
                 shape,
                 colour: Colour(self.colour),
             },
-            pos,
+            pos: placement(eye + dir * t, face, size, target.pos.y),
             orient,
             flags: BrickFlags::default(),
-        })))
+        })
     }
 }
 

@@ -63,6 +63,10 @@ pub struct Renderer {
     terrain: wgpu::RenderPipeline,
     studs: wgpu::RenderPipeline,
     overlay: wgpu::RenderPipeline,
+    ghost_terrain: wgpu::RenderPipeline,
+    ghost_studs: wgpu::RenderPipeline,
+    /// Placement preview, drawn translucent over everything else.
+    ghost: Option<(SectionPos, GpuSection)>,
     sections: HashMap<SectionPos, GpuSection>,
     /// Dev aid: save the next frame to this PNG file.
     #[cfg(not(target_arch = "wasm32"))]
@@ -222,6 +226,30 @@ impl Renderer {
             ),
             Pass::Scene,
         );
+        let terrain_src = concat!(
+            include_str!("shaders/common.wgsl"),
+            include_str!("shaders/terrain.wgsl")
+        );
+        let studs_src = concat!(
+            include_str!("shaders/common.wgsl"),
+            include_str!("shaders/studs.wgsl")
+        );
+        let ghost_terrain = create_pipeline(
+            &device,
+            &layout,
+            config.format,
+            "ghost terrain",
+            terrain_src,
+            Pass::Ghost,
+        );
+        let ghost_studs = create_pipeline(
+            &device,
+            &layout,
+            config.format,
+            "ghost studs",
+            studs_src,
+            Pass::Ghost,
+        );
         let overlay_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("overlay"),
             bind_group_layouts: &[Some(&globals_layout)],
@@ -256,6 +284,9 @@ impl Renderer {
             terrain,
             studs,
             overlay,
+            ghost_terrain,
+            ghost_studs,
+            ghost: None,
             sections: HashMap::new(),
             #[cfg(not(target_arch = "wasm32"))]
             capture: None,
@@ -273,6 +304,16 @@ impl Renderer {
     }
 
     pub fn upload_section(&mut self, pos: SectionPos, mesh: &SectionMesh) {
+        let section = self.gpu_section(mesh);
+        self.sections.insert(pos, section);
+    }
+
+    /// Show a translucent placement preview, or none.
+    pub fn set_ghost(&mut self, ghost: Option<(SectionPos, &SectionMesh)>) {
+        self.ghost = ghost.map(|(pos, mesh)| (pos, self.gpu_section(mesh)));
+    }
+
+    fn gpu_section(&self, mesh: &SectionMesh) -> GpuSection {
         assert!(mesh.studs.len() < 1 << STUD_INDEX_BITS, "too many studs");
         // Bindings can't be empty, so empty lists get one dummy element.
         let quads = self.storage("section quads", bytemuck::cast_slice(&mesh.quads), 12);
@@ -295,14 +336,11 @@ impl Renderer {
                 },
             ],
         });
-        self.sections.insert(
-            pos,
-            GpuSection {
-                bind,
-                quads: mesh.quads.len() as u32,
-                studs: mesh.studs.len() as u32,
-            },
-        );
+        GpuSection {
+            bind,
+            quads: mesh.quads.len() as u32,
+            studs: mesh.studs.len() as u32,
+        }
     }
 
     fn storage(&self, label: &str, data: &[u8], min: usize) -> wgpu::Buffer {
@@ -352,9 +390,12 @@ impl Renderer {
 
         // Offsets are computed in f64 so they're exact before the cast.
         let draws: Vec<_> = self.sections.iter().collect();
+        // The ghost's offset goes last, at index draws.len().
         let offsets: Vec<[f32; 4]> = draws
             .iter()
-            .map(|(pos, _)| {
+            .map(|(pos, _)| *pos)
+            .chain(self.ghost.as_ref().map(|(pos, _)| pos))
+            .map(|pos| {
                 let o = pos.origin().as_dvec3() - camera.pos;
                 [o.x as f32, o.y as f32, o.z as f32, 0.0]
             })
@@ -444,6 +485,15 @@ impl Renderer {
                 let first = (i as u32) << STUD_INDEX_BITS;
                 pass.draw(0..STUD_VERTS, first..first + section.studs);
             }
+            if let Some((_, ghost)) = &self.ghost {
+                let i = draws.len() as u32;
+                pass.set_bind_group(1, &ghost.bind, &[]);
+                pass.set_pipeline(&self.ghost_terrain);
+                pass.draw(0..ghost.quads * 6, i..i + 1);
+                pass.set_pipeline(&self.ghost_studs);
+                let first = i << STUD_INDEX_BITS;
+                pass.draw(0..STUD_VERTS, first..first + ghost.studs);
+            }
             pass.set_pipeline(&self.overlay);
             pass.draw(0..3, 0..1);
         }
@@ -532,6 +582,9 @@ impl Renderer {
 enum Pass {
     /// Opaque scene geometry: depth-tested and written, back faces culled.
     Scene,
+    /// Translucent preview: depth-tested but not written, alpha-blended,
+    /// using the `fs_ghost` entry point.
+    Ghost,
     /// Screen overlay: drawn on top, alpha-blended.
     Overlay,
 }
@@ -545,6 +598,7 @@ fn create_pipeline(
     pass: Pass,
 ) -> wgpu::RenderPipeline {
     let scene = pass == Pass::Scene;
+    let tested = pass != Pass::Overlay;
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(label),
         source: wgpu::ShaderSource::Wgsl(source.into()),
@@ -559,13 +613,13 @@ fn create_pipeline(
             buffers: &[],
         },
         primitive: wgpu::PrimitiveState {
-            cull_mode: scene.then_some(wgpu::Face::Back),
+            cull_mode: tested.then_some(wgpu::Face::Back),
             ..Default::default()
         },
         depth_stencil: Some(wgpu::DepthStencilState {
             format: DEPTH_FORMAT,
             depth_write_enabled: Some(scene),
-            depth_compare: Some(if scene {
+            depth_compare: Some(if tested {
                 wgpu::CompareFunction::Greater
             } else {
                 wgpu::CompareFunction::Always
@@ -576,7 +630,11 @@ fn create_pipeline(
         multisample: wgpu::MultisampleState::default(),
         fragment: Some(wgpu::FragmentState {
             module: &shader,
-            entry_point: Some("fs_main"),
+            entry_point: Some(if pass == Pass::Ghost {
+                "fs_ghost"
+            } else {
+                "fs_main"
+            }),
             compilation_options: Default::default(),
             targets: &[Some(wgpu::ColorTargetState {
                 format,

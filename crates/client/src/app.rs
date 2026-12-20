@@ -11,8 +11,11 @@ use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Window, WindowId};
 
+use superbrick_common::world::{Brick, World};
+
 use crate::build::Builder;
 use crate::camera::{Camera, FlyController};
+use crate::mesh::mesh_section;
 use crate::renderer::Renderer;
 use crate::session::Session;
 use crate::terrain::TerrainEvent;
@@ -68,6 +71,7 @@ pub fn run() -> anyhow::Result<()> {
             .unwrap_or_default(),
         fly: FlyController::default(),
         builder: Builder::new(&ShapeRegistry::builtin()),
+        ghost: None,
         last_frame: None,
         grabbed: false,
     };
@@ -94,6 +98,8 @@ struct App {
     camera: Camera,
     fly: FlyController,
     builder: Builder,
+    /// The brick the placement preview shows.
+    ghost: Option<Brick>,
     last_frame: Option<Instant>,
     /// Whether the pointer is locked for mouse look.
     grabbed: bool,
@@ -145,6 +151,36 @@ impl App {
     }
 
     /// Returns true when the app should exit.
+    /// Point the placement preview at where a right click would build.
+    fn update_ghost(&mut self) {
+        let eye = self.camera.pos;
+        let dir = self.camera.forward().as_dvec3().normalize();
+        let brick = self.session.terrain().and_then(|t| {
+            let b = self.builder.place_brick(t, eye, dir)?;
+            t.fits(&b).then_some(b)
+        });
+        // Locked pointer, or a scripted screenshot.
+        #[cfg(not(target_arch = "wasm32"))]
+        let showing = self.grabbed || self.screenshot.is_some();
+        #[cfg(target_arch = "wasm32")]
+        let showing = self.grabbed;
+        let brick = brick.filter(|_| showing);
+        if brick == self.ghost {
+            return;
+        }
+        self.ghost = brick;
+        let (Some(renderer), Some(terrain)) = (&mut self.renderer, self.session.terrain()) else {
+            return;
+        };
+        let reg = terrain.registry();
+        let mesh = brick.and_then(|b| {
+            let mut world = World::new();
+            let r = world.place(reg, b).ok()?;
+            Some((r.section, mesh_section(reg, &world, r.section)))
+        });
+        renderer.set_ghost(mesh.as_ref().map(|(p, m)| (*p, m)));
+    }
+
     /// Break (left) or place (right) at the crosshair.
     fn click(&mut self, button: MouseButton) {
         let Some(terrain) = self.session.terrain() else {
@@ -217,6 +253,7 @@ impl App {
                 other => log::warn!("unknown action {other:?}"),
             }
         }
+        self.update_ghost();
         let Some(renderer) = &mut self.renderer else {
             return false;
         };

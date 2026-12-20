@@ -65,8 +65,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
 const BEVEL = 0.6;
 const GAP = 0.15;
 
-@fragment
-fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+fn colour(in: VsOut) -> vec3<f32> {
     let face = in.face_edges_colour.x;
     let edges = in.face_edges_colour.y;
     let base = colours[in.face_edges_colour.z].rgb;
@@ -86,5 +85,16 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let bevel = 1.0 - smoothstep(0.0, BEVEL + aa, d);
 
     var col = base * (1.0 - 0.25 * bevel) * (1.0 - 0.6 * gap);
-    return vec4(shade(col, n, in.rel), 1.0);
+    return shade(col, n, in.rel);
+}
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    return vec4(colour(in), 1.0);
+}
+
+// Placement preview: brightened and translucent.
+@fragment
+fn fs_ghost(in: VsOut) -> @location(0) vec4<f32> {
+    return vec4(mix(colour(in), vec3(1.0), 0.25), 0.55);
 }

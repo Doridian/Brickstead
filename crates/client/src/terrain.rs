@@ -128,6 +128,11 @@ impl Terrain {
         Some((self.world.get(hit.brick)?, hit.face, hit.t))
     }
 
+    /// Whether a brick would fit without overlapping what we know of.
+    pub fn fits(&self, brick: &Brick) -> bool {
+        matches!(self.world.find_overlap(&self.ctx.reg, brick), Ok(None))
+    }
+
     fn edit(
         &mut self,
         section: SectionPos,
