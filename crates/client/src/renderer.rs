@@ -100,6 +100,8 @@ pub struct Renderer {
     /// Far terrain: origin, scale and mesh of each node.
     /// Far terrain: origin, cell size, mesh, and the mesh's size in units.
     lods: HashMap<LodKey, (glam::DVec3, f32, GpuSection, DVec3)>,
+    /// The cloud layer: where it's drawn and its mesh.
+    clouds: Option<(DVec3, GpuSection)>,
     sections: HashMap<SectionPos, GpuSection>,
     /// Dev aid: save the next frame to this PNG file.
     #[cfg(not(target_arch = "wasm32"))]
@@ -196,12 +198,15 @@ impl Renderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        // The palette, then the clouds' colour (see `clouds::COLOUR`),
+        // whose alpha of 0 asks the shaders to light it as cloud.
         let colour_data: Vec<[f32; 4]> = COLOURS
             .iter()
             .map(|c| {
                 let [r, g, b] = c.rgb.map(srgb_to_linear);
                 [r, g, b, 1.0]
             })
+            .chain([[1.0, 1.0, 1.0, 0.0]])
             .collect();
         let colours = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("colours"),
@@ -421,6 +426,7 @@ impl Renderer {
             ghost: None,
             avatar: None,
             avatars: Vec::new(),
+            clouds: None,
             lods: HashMap::new(),
             constructs: HashMap::new(),
             sections: HashMap::new(),
@@ -560,6 +566,15 @@ impl Renderer {
         self.lods.insert(key, (lod.origin, lod.scale, gpu, extent));
     }
 
+    /// Move the cloud layer to `origin`, with a new mesh if given.
+    pub fn set_clouds(&mut self, origin: DVec3, mesh: Option<&SectionMesh>) {
+        if let Some(mesh) = mesh {
+            self.clouds = Some((origin, self.gpu_section(mesh)));
+        } else if let Some((o, _)) = &mut self.clouds {
+            *o = origin;
+        }
+    }
+
     pub fn remove_lod(&mut self, key: LodKey) {
         self.lods.remove(&key);
     }
@@ -635,7 +650,8 @@ impl Renderer {
                     .map(move |(p, g)| (glide.place(p.origin().as_dvec3()), g))
             })
             .collect();
-        let moving_at = lods_at + lods.len() as u32;
+        let clouds_at = lods_at + lods.len() as u32;
+        let moving_at = clouds_at + self.clouds.is_some() as u32;
         let still = DQuat::IDENTITY;
         let offsets: Vec<[f32; 8]> = draws
             .iter()
@@ -649,6 +665,11 @@ impl Renderer {
             .chain(
                 lods.iter()
                     .map(|(origin, scale, _, _)| (*origin, *scale, still)),
+            )
+            .chain(
+                self.clouds
+                    .as_ref()
+                    .map(|(origin, _)| (*origin, crate::clouds::SCALE, still)),
             )
             .chain(moving.iter().map(|((origin, rot), _)| (*origin, 1.0, *rot)))
             .map(|(origin, scale, rot)| {
@@ -803,6 +824,10 @@ impl Renderer {
                 pass.set_bind_group(1, &lod.bind, &[]);
                 let i = lods_at + i as u32;
                 pass.draw(0..lod.quads * 6, i..i + 1);
+            }
+            if let Some((_, clouds)) = &self.clouds {
+                pass.set_bind_group(1, &clouds.bind, &[]);
+                pass.draw(0..clouds.quads * 6, clouds_at..clouds_at + 1);
             }
             for (i, (_, g)) in moving.iter().enumerate() {
                 pass.set_bind_group(1, &g.bind, &[]);

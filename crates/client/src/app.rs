@@ -111,6 +111,8 @@ pub fn run() -> anyhow::Result<()> {
         renderer: None,
         session,
         spawn,
+        clouds: crate::clouds::Clouds::new(seed),
+        started: Instant::now(),
         title: TitleStats::default(),
         camera,
         #[cfg(not(target_arch = "wasm32"))]
@@ -152,6 +154,9 @@ struct App {
     builder: Builder,
     /// The spawn point the camera was placed relative to.
     spawn: DVec3,
+    clouds: crate::clouds::Clouds,
+    /// When the game started, for the clouds' drift.
+    started: Instant,
     /// The brick the placement preview shows.
     ghost: Option<Brick>,
     last_frame: Option<Instant>,
@@ -402,6 +407,10 @@ impl App {
         };
         #[cfg(target_arch = "wasm32")]
         let exit = false;
+        let (origin, mesh) = self
+            .clouds
+            .update(self.camera.pos, (now - self.started).as_secs_f64());
+        renderer.set_clouds(origin, mesh.as_ref());
         renderer.render(&self.camera, sky);
 
         self.title.frames += 1;

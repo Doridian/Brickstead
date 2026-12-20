@@ -7,6 +7,7 @@ mod app;
 mod avatar;
 mod build;
 mod camera;
+mod clouds;
 mod jobs;
 mod lod;
 mod mesh;
