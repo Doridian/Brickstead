@@ -130,6 +130,10 @@ pub struct WorldGen {
 }
 
 impl WorldGen {
+    pub fn seed(&self) -> u64 {
+        self.seed
+    }
+
     pub fn new(seed: u64, reg: &ShapeRegistry) -> Self {
         let shape = |name: &str| {
             reg.by_name(name)

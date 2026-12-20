@@ -27,8 +27,36 @@ pub use app::run;
 pub async fn wasm_start() {
     console_error_panic_hook::set_once();
     console_log::init_with_level(log::Level::Info).expect("failed to init logger");
+    // In a Web Worker (see web/worker.js) there's no game to start.
+    if web_sys::window().is_none() {
+        return;
+    }
     websave::load(app::SEED).await;
     if let Err(err) = run() {
         log::error!("{err:?}");
     }
+}
+
+#[cfg(target_arch = "wasm32")]
+thread_local! {
+    static WORKER: std::cell::OnceCell<std::sync::Arc<jobs::Context>> =
+        const { std::cell::OnceCell::new() };
+}
+
+/// Set up a Web Worker for the world with this seed (in two halves, as
+/// JavaScript numbers can't hold it).
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn worker_init(seed_lo: u32, seed_hi: u32) {
+    let seed = seed_lo as u64 | (seed_hi as u64) << 32;
+    WORKER.with(|w| {
+        let _ = w.set(jobs::context(seed));
+    });
+}
+
+/// Run one job in a Web Worker: bytes in, bytes out (`jobs::web`).
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn worker_run(job: &[u8]) -> Vec<u8> {
+    WORKER.with(|w| jobs::web::run(w.get().expect("worker_init first"), job))
 }

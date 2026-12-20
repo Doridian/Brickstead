@@ -48,6 +48,8 @@ pub struct Session {
     /// Number of the last edit sent.
     next_seq: u32,
     idle_since: Option<Instant>,
+    /// When the session started, until the terrain first finishes loading.
+    started: Option<Instant>,
     /// Spawn point (and facing, for a returning player) from the server,
     /// until the app takes it.
     spawn: Option<(DVec3, Option<f32>)>,
@@ -101,6 +103,7 @@ impl Session {
             last_update: None,
             next_seq: 0,
             idle_since: None,
+            started: Some(Instant::now()),
             spawn: None,
             day: None,
             #[cfg(target_arch = "wasm32")]
@@ -128,6 +131,7 @@ impl Session {
             last_update: None,
             next_seq: 0,
             idle_since: None,
+            started: Some(Instant::now()),
             spawn: None,
             day: None,
             server: None,
@@ -164,6 +168,7 @@ impl Session {
             last_update: None,
             next_seq: 0,
             idle_since: None,
+            started: Some(Instant::now()),
             spawn: None,
             day: None,
         })
@@ -267,6 +272,11 @@ impl Session {
                     .send(msg)?;
             }
             if t.is_idle() {
+                if self.idle_since.is_none()
+                    && let Some(started) = self.started.take()
+                {
+                    log::info!("terrain loaded in {:.1} s", started.elapsed().as_secs_f64());
+                }
                 self.idle_since.get_or_insert_with(Instant::now);
             } else {
                 self.idle_since = None;
