@@ -18,6 +18,10 @@ struct VsOut {
     @location(2) @interpolate(flat) size: vec2<f32>,
     @location(3) @interpolate(flat) face_edges_colour: vec3<u32>,
     @location(4) @interpolate(flat) normal: vec3<f32>,
+    // Position in the section (or construct), in units: the stud grid
+    // lines up with it. Only meaningful at scale 1 (bricks, not far LOD).
+    @location(5) grid: vec3<f32>,
+    @location(6) @interpolate(flat) scale: f32,
 };
 
 const CORNERS = array<vec2<f32>, 4>(vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(1.0, 1.0), vec2(0.0, 1.0));
@@ -61,6 +65,8 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
     out.size = size;
     out.face_edges_colour = vec3(face, (q.size >> 23u) & 15u, q.colour);
     out.normal = rotate(d.rot, face_normal(face));
+    out.grid = p + u * local.x + v * local.y;
+    out.scale = d.origin.w;
     return out;
 }
 
@@ -85,6 +91,38 @@ fn vs_shadow(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u
 // of the dark gap line itself.
 const BEVEL = 0.6;
 const GAP = 0.15;
+
+// Wall thickness and tube radii (outer, inner) and pin radius of a
+// brick's underside, in units.
+const WALL = 1.2;
+const TUBE_OUT = 4.05;
+const TUBE_IN = 3.2;
+const PIN = 1.5;
+
+// How much light reaches point `xz` of a downward face whose nearest real
+// brick edge is `d` away: the open cavity is dark, walls, tubes and pins
+// catch the light, with a soft rim where each drops into the cavity.
+fn underside(xz: vec2<f32>, d: f32, aa: f32, size: vec2<f32>, edges: u32) -> f32 {
+    // A downward face's quad runs u along z and v along x.
+    let narrow_x = size.y <= 10.5 && (edges & 12u) == 12u;
+    let narrow_z = size.x <= 10.5 && (edges & 3u) == 3u;
+    var solid = 1.0 - smoothstep(WALL - aa, WALL + aa, d);
+    let corner = round(xz / 10.0) * 10.0;
+    if narrow_x || narrow_z {
+        // A pin on the centre line, between each pair of studs.
+        var pin = corner;
+        if narrow_x { pin.x = floor(xz.x / 10.0) * 10.0 + 5.0; }
+        if narrow_z { pin.y = floor(xz.y / 10.0) * 10.0 + 5.0; }
+        let r = length(xz - pin);
+        solid = max(solid, (1.0 - smoothstep(PIN - aa, PIN + aa, r)) * step(3.0, d));
+    } else {
+        // A tube at each stud corner that isn't on the brick's edge.
+        let r = length(xz - corner);
+        let ring = smoothstep(TUBE_IN - aa, TUBE_IN + aa, r) * (1.0 - smoothstep(TUBE_OUT - aa, TUBE_OUT + aa, r));
+        solid = max(solid, ring * step(TUBE_OUT + 0.5, d));
+    }
+    return mix(0.35, 1.0, solid);
+}
 
 fn colour(in: VsOut) -> vec3<f32> {
     // Derivatives first: they need uniform control flow (no branch above).
@@ -119,6 +157,12 @@ fn colour(in: VsOut) -> vec3<f32> {
     let bevel = 1.0 - smoothstep(0.0, BEVEL + aa, d);
 
     var col = base * (1.0 - 0.25 * bevel) * (1.0 - 0.6 * gap);
+    // A brick's underside is hollow: a thin wall round the edge, tubes
+    // where four studs meet (studs below clip in round them), and pins
+    // along a brick one stud wide.
+    if face == 3u && in.scale == 1.0 {
+        col *= underside(in.grid.xz, d, aa, in.size, edges);
+    }
     // Lamps (alpha 2) glow: unlit, through the fog, with their edges.
     if base_a.a > 1.5 {
         return col * (1.05 + 0.15 * n.y);

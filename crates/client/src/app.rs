@@ -148,7 +148,7 @@ pub fn run() -> anyhow::Result<()> {
                 a.split(',')
                     .map(|s| match s.trim() {
                         // Chat text keeps its case.
-                        s if s.starts_with("T=") => s.to_string(),
+                        s if s.starts_with("T=") || s.starts_with("V=") => s.to_string(),
                         s => s.to_uppercase(),
                     })
                     .collect()
@@ -602,6 +602,14 @@ impl App {
                 "B" => self.click(MouseButton::Left),
                 "M" => self.click(MouseButton::Middle),
                 say if say.starts_with("T=") => self.say(say[2..].to_string()),
+                view if view.starts_with("V=") => {
+                    // V=yaw,pitch: turn the camera (degrees).
+                    let mut it = view[2..].split(';').map(|v| v.trim().parse::<f32>());
+                    if let (Some(Ok(yaw)), Some(Ok(pitch))) = (it.next(), it.next()) {
+                        self.camera.yaw = yaw.to_radians();
+                        self.camera.pitch = pitch.to_radians();
+                    }
+                }
                 "D" => self.debug = !self.debug,
                 "Z" => self.undo(false),
                 "Y" => self.undo(true),
