@@ -280,6 +280,7 @@ The radii below are tunable.
 1. ~~`common`~~ (done): lattice math, 24 orientations, shape definitions, section SoA storage, spatial grid, encode/decode, with round-trip and size tests.
 2. ~~Worldgen v0~~ (done): height field, slot grids, surface decomposition, depth tiers, golden test on native and wasm. The measurements in §3.4 support the full-brick decision; pattern fill records aren't needed.
 3. Client: meshing (culling, merging, seams, stud list), camera, flying. Render generated sections.
+   - ~~Camera and flying~~ (done): free-fly camera, camera-relative rendering with reversed infinite depth, placeholder stud grid at spawn height.
 4. Region file store with a native backend; OPFS backend after that.
 5. Server and transport: in-process first, then WebTransport. Section streaming, edits, pristine sections.
 6. Residency tiers, LOD pyramid, GPU-driven renderer.

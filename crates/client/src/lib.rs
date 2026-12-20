@@ -4,6 +4,7 @@
 //! in the browser, so one renderer serves both targets.
 
 mod app;
+mod camera;
 mod renderer;
 
 pub use app::run;

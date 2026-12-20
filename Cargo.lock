@@ -1849,14 +1849,18 @@ name = "superbrick-client"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bytemuck",
  "console_error_panic_hook",
  "console_log",
  "env_logger",
+ "glam",
  "log",
  "pollster",
  "superbrick-common",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+ "web-sys",
+ "web-time",
  "wgpu",
  "winit",
 ]
