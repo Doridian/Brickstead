@@ -22,7 +22,28 @@ use crate::session::Session;
 use crate::terrain::{Terrain, TerrainEvent};
 
 /// World seed until there is a server to ask.
-pub(crate) const SEED: u64 = 1;
+/// The singleplayer world, unless `SUPERBRICK_SEED` (natively) or
+/// `?seed=` (in the browser) picks another.
+const DEFAULT_SEED: u64 = 1;
+
+/// The singleplayer world's seed.
+fn seed() -> u64 {
+    #[cfg(not(target_arch = "wasm32"))]
+    let chosen = std::env::var("SUPERBRICK_SEED").ok();
+    #[cfg(target_arch = "wasm32")]
+    let chosen = web_sys::window()
+        .and_then(|w| w.location().search().ok())
+        .and_then(|s| web_sys::UrlSearchParams::new_with_str(&s).ok())
+        .and_then(|p| p.get("seed"));
+    match chosen.map(|s| s.trim().parse()) {
+        Some(Ok(seed)) => seed,
+        Some(Err(_)) => {
+            log::warn!("the seed must be a whole number: playing seed {DEFAULT_SEED}");
+            DEFAULT_SEED
+        }
+        None => DEFAULT_SEED,
+    }
+}
 /// Spawn height above the terrain surface, in units (about 2 m).
 /// Time per frame spent generating and meshing terrain.
 const TERRAIN_BUDGET: Duration = Duration::from_millis(6);
@@ -39,7 +60,8 @@ pub fn run() -> anyhow::Result<()> {
     let event_loop = EventLoop::<UserEvent>::with_user_event().build()?;
     // Start where singleplayer would spawn; the camera moves by however far
     // the server's spawn turns out to be from that, when it arrives.
-    let ground_y = superbrick_common::worldgen::WorldGen::new(SEED, &ShapeRegistry::builtin())
+    let seed = seed();
+    let ground_y = superbrick_common::worldgen::WorldGen::new(seed, &ShapeRegistry::builtin())
         .surface_height(0, 0);
     let spawn = DVec3::new(
         0.0,
@@ -66,7 +88,7 @@ pub fn run() -> anyhow::Result<()> {
     #[cfg(not(target_arch = "wasm32"))]
     let session = match std::env::var("SUPERBRICK_CONNECT") {
         Ok(url) => Session::connect(&url, std::env::var("SUPERBRICK_CERT_HASH").ok().as_deref())?,
-        Err(_) => Session::singleplayer(SEED),
+        Err(_) => Session::singleplayer(seed),
     };
     // In the browser, ?connect=https://host:port&hash=<hex> joins a server.
     #[cfg(target_arch = "wasm32")]
@@ -80,7 +102,7 @@ pub fn run() -> anyhow::Result<()> {
                 let hash = param("hash").and_then(|h| crate::webnet::parse_hash(&h));
                 Session::connect(&url, hash)
             }
-            None => Session::singleplayer(SEED),
+            None => Session::singleplayer(seed),
         }
     };
     let app = App {
