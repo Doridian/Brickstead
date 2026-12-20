@@ -137,6 +137,7 @@ pub fn run() -> anyhow::Result<()> {
         builder: Builder::new(&ShapeRegistry::builtin()),
         history: crate::build::History::default(),
         chat: crate::chat::Chat::default(),
+        particles: Default::default(),
         debug: false,
         ghost: None,
         last_frame: None,
@@ -168,6 +169,7 @@ struct App {
     /// Our own edits, for Z (undo) and Y (redo).
     history: crate::build::History,
     chat: crate::chat::Chat,
+    particles: crate::particles::Particles,
     /// Whether the debug overlay (F3) shows.
     debug: bool,
     /// The spawn point the camera was placed relative to.
@@ -315,6 +317,16 @@ impl App {
             }
             _ => None,
         };
+        if let (Some(EditOp::Remove(w)), Some(terrain)) = (op, self.session.terrain()) {
+            let reg = terrain.registry();
+            if let Some((brick, shape)) =
+                w.brick(reg).and_then(|b| Some((b, reg.get(b.kind.shape)?)))
+            {
+                let b = shape.placed_bounds(brick.orient).to_world(brick.pos);
+                self.particles
+                    .burst(b.min.as_dvec3(), b.max.as_dvec3(), brick.kind.colour.0);
+            }
+        }
         if let Some(op) = op {
             self.session.edit(op);
             self.history.record(op);
@@ -522,6 +534,9 @@ impl App {
             .clouds
             .update(self.camera.pos, (now - self.started).as_secs_f64());
         renderer.set_clouds(origin, mesh.as_ref());
+        self.particles.update(dt as f64);
+        let bits = self.particles.mesh();
+        renderer.set_particles(bits.as_ref().map(|(o, m)| (*o, m)));
         renderer.render(&self.camera, sky);
 
         self.title.frames += 1;

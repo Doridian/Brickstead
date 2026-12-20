@@ -13,6 +13,7 @@ mod font;
 mod jobs;
 mod lod;
 mod mesh;
+mod particles;
 mod physics;
 mod renderer;
 mod session;

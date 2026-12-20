@@ -173,6 +173,8 @@ pub struct Renderer {
     lods: HashMap<LodKey, (glam::DVec3, f32, GpuSection, DVec3)>,
     /// The cloud layer: where it's drawn and its mesh.
     clouds: Option<(DVec3, GpuSection)>,
+    /// Bits of broken bricks, likewise.
+    particles: Option<(DVec3, GpuSection)>,
     sections: HashMap<SectionPos, GpuSection>,
     /// Dev aid: save the next frame to this PNG file.
     #[cfg(not(target_arch = "wasm32"))]
@@ -588,6 +590,7 @@ impl Renderer {
             avatar: None,
             avatars: Vec::new(),
             clouds: None,
+            particles: None,
             lods: HashMap::new(),
             constructs: HashMap::new(),
             sections: HashMap::new(),
@@ -813,6 +816,11 @@ impl Renderer {
         }
     }
 
+    /// Draw bits of broken bricks at `origin`, or none.
+    pub fn set_particles(&mut self, particles: Option<(DVec3, &SectionMesh)>) {
+        self.particles = particles.map(|(origin, mesh)| (origin, self.gpu_section(mesh)));
+    }
+
     pub fn remove_lod(&mut self, key: LodKey) {
         self.lods.remove(&key);
     }
@@ -913,7 +921,8 @@ impl Renderer {
             })
             .collect();
         let clouds_at = lods_at + lods.len() as u32;
-        let moving_at = clouds_at + self.clouds.is_some() as u32;
+        let particles_at = clouds_at + self.clouds.is_some() as u32;
+        let moving_at = particles_at + self.particles.is_some() as u32;
         let still = DQuat::IDENTITY;
         let offsets: Vec<[f32; 8]> = draws
             .iter()
@@ -932,6 +941,11 @@ impl Renderer {
                 self.clouds
                     .as_ref()
                     .map(|(origin, _)| (*origin, crate::clouds::SCALE, still)),
+            )
+            .chain(
+                self.particles
+                    .as_ref()
+                    .map(|(origin, _)| (*origin, crate::particles::SCALE, still)),
             )
             .chain(moving.iter().map(|((origin, rot), _)| (*origin, 1.0, *rot)))
             .map(|(origin, scale, rot)| {
@@ -1108,6 +1122,10 @@ impl Renderer {
             if let Some((_, clouds)) = &self.clouds {
                 pass.set_bind_group(1, &clouds.bind, &[]);
                 pass.draw(0..clouds.quads * 6, clouds_at..clouds_at + 1);
+            }
+            if let Some((_, bits)) = &self.particles {
+                pass.set_bind_group(1, &bits.bind, &[]);
+                pass.draw(0..bits.quads * 6, particles_at..particles_at + 1);
             }
             for (i, (_, g)) in moving.iter().enumerate() {
                 pass.set_bind_group(1, &g.bind, &[]);
