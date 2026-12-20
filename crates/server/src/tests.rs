@@ -494,3 +494,49 @@ fn a_cut_tower_falls_and_lands_on_its_stump() {
     assert_eq!(ys, vec![base + 12, base + 24, base + 36]);
     assert!(server.constructs.is_empty());
 }
+
+#[test]
+fn a_felled_tree_falls() {
+    let mut server = Server::new(1, None);
+    let a = join(&mut server, DVec3::ZERO);
+    server.tick();
+    drain(&a);
+    // Find the foot of a tree near the spawn: the lowest brick of a trunk.
+    let h = server.wg.surface_height(0, 0);
+    let area = WorldBox {
+        min: I64Vec3::new(-640, h - 400, -640),
+        max: I64Vec3::new(640, h + 400, 640),
+    };
+    server.load_around(area);
+    let trunk = server.reg.by_name("brick_2x2").unwrap();
+    let mut feet = Vec::new();
+    server.world.query(&server.reg, area, |_, b| {
+        if b.kind.shape == trunk
+            && b.kind.colour == superbrick_common::colour::BROWN
+            && !b
+                .flags
+                .contains(superbrick_common::section::BrickFlags::NATURAL)
+        {
+            feet.push(b);
+        }
+    });
+    feet.sort_by_key(|b| b.pos.y);
+    let foot = *feet
+        .iter()
+        .find(|f| !feet.iter().any(|o| o.pos == f.pos - I64Vec3::new(0, 12, 0)))
+        .expect("a tree near the spawn");
+
+    a.send(ClientMsg::Edit(0, EditOp::Remove(WireBrick::new(&foot))))
+        .unwrap();
+    server.tick();
+    let msgs = drain(&a);
+    let bricks = msgs
+        .iter()
+        .find_map(|m| match m {
+            ServerMsg::ConstructSpawn { bricks, .. } => Some(bricks.len()),
+            _ => None,
+        })
+        .expect("the tree comes loose");
+    // At least the rest of a three-brick trunk and three canopy layers.
+    assert!(bricks >= 5, "{bricks}");
+}
