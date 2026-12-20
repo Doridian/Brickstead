@@ -856,8 +856,8 @@ impl Renderer {
             slots: {
                 let mut slots = [[0.0; 4]; 8];
                 if let Some(h) = &self.hud {
-                    for (out, &(x, z, plate)) in slots.iter_mut().zip(&h.slots) {
-                        *out = [x as f32, z as f32, plate as u8 as f32, 0.0];
+                    for (out, &(x, z, plate, slope)) in slots.iter_mut().zip(&h.slots) {
+                        *out = [x as f32, z as f32, plate as u8 as f32, slope as u8 as f32];
                     }
                 }
                 slots

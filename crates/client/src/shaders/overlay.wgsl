@@ -75,7 +75,20 @@ fn hotbar(p: vec2<f32>) -> vec4<f32> {
         let cell = fract(c / STUD_PX) - 0.5;
         let r = length(cell);
         var col = base;
-        if r < 0.3 {
+        // A slope's studs are along its back (-Z, turned with the shape);
+        // in front of them it slopes away, darker further down.
+        var back = 0.0;
+        if slot.w > 0.5 {
+            switch select(0u, u32(g.hud.w) & 3u, selected) {
+                case 0u: { back = c.y; }
+                case 1u: { back = c.x; }
+                case 2u: { back = size.y - c.y; }
+                default: { back = size.x - c.x; }
+            }
+        }
+        if back > STUD_PX {
+            col = base * (0.95 - 0.35 * (back - STUD_PX) / STUD_PX);
+        } else if r < 0.3 {
             col = base * 1.15 + 0.04;
         } else if r < 0.36 {
             col = base * 0.7;

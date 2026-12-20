@@ -34,8 +34,9 @@ pub struct Hud {
     pub colour: u16,
     /// Quarter turns about +Y of the selected shape.
     pub yaw: u8,
-    /// Per slot: footprint in studs (x, z), and whether it's a plate.
-    pub slots: [(u8, u8, bool); HOTBAR.len()],
+    /// Per slot: footprint in studs (x, z), whether it's a plate, and
+    /// whether it's a slope (sloping down towards +Z).
+    pub slots: [(u8, u8, bool, bool); HOTBAR.len()],
 }
 
 pub struct Builder {
@@ -60,7 +61,7 @@ impl Builder {
     }
 
     pub fn hud(&self, reg: &ShapeRegistry) -> Hud {
-        let mut slots = [(0, 0, false); HOTBAR.len()];
+        let mut slots = [(0, 0, false, false); HOTBAR.len()];
         for (slot, &id) in slots.iter_mut().zip(&self.hotbar) {
             if let Some(shape) = reg.get(id) {
                 let size = shape.bounds.size();
@@ -69,6 +70,7 @@ impl Builder {
                     (size.x / stud) as u8,
                     (size.z / stud) as u8,
                     size.y < superbrick_common::lattice::UNITS_PER_BRICK,
+                    !shape.faces.is_empty(),
                 );
             }
         }

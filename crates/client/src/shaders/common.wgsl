@@ -14,7 +14,7 @@ struct Globals {
     screen: vec4<f32>,
     // Hotbar: selected slot, colour index, slot count, selected yaw.
     hud: vec4<f32>,
-    // Per hotbar slot: studs in x and z, 1 for a plate.
+    // Per hotbar slot: studs in x and z, 1 for a plate, 1 for a slope.
     slots: array<vec4<f32>, 8>,
     // x: how many of `lights` are in use.
     light_count: vec4<f32>,
