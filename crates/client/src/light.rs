@@ -85,7 +85,7 @@ fn kind(c: Colour) -> Option<u32> {
         None // see-through
     } else if colour::is_water(c) {
         Some(WATER)
-    } else if c == colour::LAMP || c == colour::FLAME {
+    } else if c == colour::LAMP || c == colour::FLAME || c == colour::LAVA {
         // Unlit lamps come recoloured (power.rs).
         Some(LAMP)
     } else if c == colour::CRYSTAL_PINK || c == colour::CRYSTAL_BLUE {

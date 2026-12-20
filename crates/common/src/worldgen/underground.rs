@@ -1,5 +1,6 @@
 //! What's under the ground (§10): caves, caverns (some full of glowing
-//! crystals) and old mines.
+//! crystals), old mines, and far down in the basalt of the deep layers,
+//! great caverns with lakes of lava.
 //!
 //! Everything here is a list of hollows, planned per coarse cell from the
 //! cell's hash, so any section can ask which hollows reach it without
@@ -95,6 +96,8 @@ pub struct Hollow {
     pub(crate) roofless: bool,
     /// Walls within reach of it take this colour.
     tint: Option<Colour>,
+    /// Lava fills it up to here: those cells are lava, not open.
+    lava: Option<f64>,
 }
 
 impl Hollow {
@@ -105,6 +108,7 @@ impl Hollow {
             kind: Kind::Capsule { a, b, r },
             roofless: false,
             tint: None,
+            lava: None,
         }
     }
 
@@ -115,6 +119,7 @@ impl Hollow {
             kind: Kind::Ellipsoid { c, r },
             roofless: false,
             tint,
+            lava: None,
         }
     }
 
@@ -125,6 +130,7 @@ impl Hollow {
             kind: Kind::Box,
             roofless,
             tint,
+            lava: None,
         }
     }
 
@@ -143,8 +149,23 @@ impl Hollow {
         }
     }
 
-    /// Whether `p` is in the shell round a tinted cavern or room.
+    /// Whether `p` is open: inside, and over any lava.
+    fn opens(&self, p: DVec3) -> bool {
+        self.contains(p) && self.lava.is_none_or(|l| p.y >= l)
+    }
+
+    /// Whether `p` is in the shell round a tinted cavern or room (or in
+    /// its lava, or the obsidian lava cools to round its shore).
     fn tints(&self, p: DVec3) -> Option<Colour> {
+        if let (Some(l), Kind::Ellipsoid { c, r }) = (self.lava, &self.kind) {
+            if p.y < l && self.contains(p) {
+                return Some(colour::LAVA);
+            }
+            let shore = p.y < l + COURSE as f64 && p.y > l - 3.0 * COURSE as f64;
+            if shore && ((p - *c) / (*r + 50.0)).length_squared() < 1.0 {
+                return Some(colour::OBSIDIAN);
+            }
+        }
         let tint = self.tint?;
         let Kind::Ellipsoid { c, r } = self.kind else {
             let inside = p.cmpge(self.lo - 30.0).all() && p.cmplt(self.hi + 30.0).all();
@@ -172,6 +193,11 @@ impl Hollow {
             Kind::Box => (self.lo + self.hi) / 2.0,
         };
         (p.x as i64, p.y as i64, p.z as i64)
+    }
+
+    /// The surface of the lava lake in it, if it has one.
+    pub fn lava(&self) -> Option<i64> {
+        self.lava.map(|l| l as i64)
     }
 
     /// The lowest point it can reach, in units.
@@ -269,6 +295,24 @@ fn plan_caves(wg: &WorldGen, cx: i64, cz: i64) -> Vec<Hollow> {
         };
         let tint = (magic || h >> 44 & 3 == 0).then_some(shade);
         out.push(Hollow::ellipsoid(c, r, tint));
+    }
+    // Rarely, far down in the deep layers, a great cavern with a lake of
+    // lava across its floor.
+    if h >> 48 & 15 == 0 {
+        let (x, z) = (
+            ox + range(h, 60, 200, CAVE - 200),
+            oz + range(h, 61, 200, CAVE - 200),
+        );
+        let r = DVec3::new(
+            range(h, 62, 450, 900) as f64,
+            range(h, 63, 220, 340) as f64,
+            range(h, 64, 450, 900) as f64,
+        );
+        let c = DVec3::new(x as f64, range(h, 65, -2700, -2300) as f64, z as f64);
+        let mut cavern = Hollow::ellipsoid(c, r, None);
+        let level = (c.y - r.y * 0.4) as i64;
+        cavern.lava = Some(level.div_euclid(PLATE) as f64 * PLATE as f64);
+        out.push(cavern);
     }
     out
 }
@@ -631,7 +675,7 @@ impl<'a> Carver<'a> {
         let roofed = y + PLATE <= surface - ROOF;
         self.hollows
             .iter()
-            .any(|h| (roofed || h.roofless) && h.contains(p))
+            .any(|h| (roofed || h.roofless) && h.opens(p))
     }
 
     fn surface(&self, x: i64, z: i64) -> i64 {
@@ -684,7 +728,7 @@ impl<'a> Carver<'a> {
                             (cy + PLATE / 2) as f64,
                             (cz + STUD / 2) as f64,
                         );
-                        if (h.roofless || cy + PLATE <= roofed_below) && h.contains(p) {
+                        if (h.roofless || cy + PLATE <= roofed_below) && h.opens(p) {
                             f(cx / STUD, cy.div_euclid(PLATE), cz.div_euclid(STUD));
                         }
                         cy += PLATE;
@@ -1033,7 +1077,8 @@ fn cavern_pieces(carver: &Carver, s: &Shapes, h: &Hollow, seed: u64, out: &mut V
                 while y > lowest && carver.open(x, y - PLATE, z) {
                     y -= PLATE;
                 }
-                if y > lowest && carver.open(x, y, z) {
+                let on_lava = h.lava.is_some_and(|l| y as f64 <= l);
+                if y > lowest && carver.open(x, y, z) && !on_lava {
                     let mut g = Group::new(carver, s);
                     let big = k >> 20 & 3 == 0;
                     match crystals {
@@ -1052,7 +1097,11 @@ fn cavern_pieces(carver: &Carver, s: &Shapes, h: &Hollow, seed: u64, out: &mut V
                             y,
                             z,
                             0,
-                            colour::LIGHT_GREY,
+                            if h.lava.is_some() {
+                                colour::BASALT
+                            } else {
+                                colour::LIGHT_GREY
+                            },
                             true,
                         ),
                     }

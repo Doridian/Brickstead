@@ -52,8 +52,14 @@ pub fn oceanness(seed: u64, x: f64, z: f64) -> f64 {
     smoothstep(-0.12, -0.42, c + home * 0.8)
 }
 
-/// The land's height before anything is built on it, in units.
+/// The land's height before anything is built on it, in units:
+/// volcanoes included.
 pub fn natural_height(seed: u64, x: f64, z: f64) -> f64 {
+    super::volcano::raise(seed, x, z, land_height(seed, x, z))
+}
+
+/// The land's height without volcanoes, in units.
+pub fn land_height(seed: u64, x: f64, z: f64) -> f64 {
     let land = fbm2(seed, x, z, OCTAVES);
     let sea = oceanness(seed, x, z);
     if sea <= 0.0 {
@@ -135,6 +141,9 @@ pub fn ground(biome: Biome, surface: i64, depth: i64) -> Colour {
 
 /// The top of a column whose surface is at `h`, as seen from far away.
 pub fn top_colour(seed: u64, x: i64, z: i64, h: i64) -> Colour {
+    if let Some(c) = super::volcano::top_colour(seed, x, z, h) {
+        return c;
+    }
     let b = biome(seed, x as f64, z as f64);
     if h < SEA_LEVEL {
         return if b == Biome::Snowy {

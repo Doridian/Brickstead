@@ -160,6 +160,9 @@ fn try_town(seed: u64, tx: i64, tz: i64, h: u64) -> Option<Town> {
         let snap = |v: i64| v.div_euclid(8 * STUD) * 8 * STUD;
         let x0 = snap(ox + range(h, 1, margin, TOWN - margin - size));
         let z0 = snap(oz + range(h, 2, margin, TOWN - margin - size));
+        if super::volcano::covers(seed, (x0, x0 + size), (z0, z0 + size), FALL + 200) {
+            return None;
+        }
         let (mut lo, mut hi, mut sum, mut n) = (f64::MAX, f64::MIN, 0.0, 0.0);
         let mut x = x0;
         while x <= x0 + size {

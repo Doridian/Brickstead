@@ -1,14 +1,56 @@
-//! Bits of brick that fly out when a brick is broken: client-side scenery
-//! only. Each is a little cube in the brick's colour, thrown out and up,
-//! falling and shrinking away within a second. They're meshed afresh each
-//! frame (a few dozen quads) on a fine grid and drawn like scaled terrain.
+//! Client-side scenery, little cubes meshed afresh each frame on a fine
+//! grid and drawn like scaled terrain:
+//!
+//! - bits of brick that fly out when a brick is broken, in its colour,
+//!   thrown out and up, falling and shrinking away within a second;
+//! - bubbles rising from the lava of volcanoes under the sea, wobbling up
+//!   to the surface, where they pop;
+//! - smoke drifting up out of volcanoes' craters on land.
+//!
+//! Everything is meshed around the camera, so only what's within reach of
+//! it (half the grid) is drawn.
 
 use glam::DVec3;
+use superbrick_common::colour;
+use superbrick_common::worldgen::{SEA_LEVEL, volcano};
 
 use crate::mesh::{Quad, SectionMesh, pack_pos};
 
-/// Units per mesh unit: particles are placed to half a unit.
-pub const SCALE: f32 = 0.5;
+/// Units per mesh unit: particles are placed to a unit.
+pub const SCALE: f32 = 1.0;
+/// At most this many particles at once; vents stop puffing past it.
+const MAX: usize = 800;
+/// Vents puff only this close to the camera, in units.
+const VENT_REACH: f64 = 1500.0;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Kind {
+    Bit,
+    Bubble,
+    Smoke,
+}
+
+/// A volcano's lava pool, as particles see it: its middle, its radius
+/// (units), and whether it's under the sea.
+#[derive(Clone, Copy, Debug)]
+pub struct Vent {
+    pub at: DVec3,
+    pub radius: f64,
+    pub underwater: bool,
+}
+
+/// The vents of world `seed` near `cam`.
+pub fn vents_near(seed: u64, cam: DVec3) -> Vec<Vent> {
+    let (x, z) = (cam.x as i64, cam.z as i64);
+    let r = VENT_REACH as i64;
+    volcano::near(seed, (x - r, x + r), (z - r, z + r), 0)
+        .map(|v| Vent {
+            at: DVec3::new(v.x as f64, v.lava as f64, v.z as f64),
+            radius: v.pool() as f64,
+            underwater: v.underwater,
+        })
+        .collect()
+}
 /// How many bits a broken brick makes, how long they last (seconds), how
 /// big they start (units), and how hard they fall (units per second²).
 const COUNT: usize = 14;
@@ -21,6 +63,27 @@ struct Particle {
     vel: DVec3,
     age: f64,
     colour: u16,
+    kind: Kind,
+}
+
+impl Particle {
+    /// How long it lasts, in seconds.
+    fn life(&self) -> f64 {
+        match self.kind {
+            Kind::Bit => LIFE,
+            Kind::Bubble => 30.0,
+            Kind::Smoke => 7.0,
+        }
+    }
+
+    /// How big it is now, in units.
+    fn size(&self) -> f64 {
+        match self.kind {
+            Kind::Bit => SIZE * (1.0 - self.age / LIFE),
+            Kind::Bubble => (3.0 + self.age * 0.3).min(6.0),
+            Kind::Smoke => (8.0 + self.age * 5.0) * (1.0 - (self.age / 7.0).powi(4)),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -28,6 +91,8 @@ pub struct Particles {
     list: Vec<Particle>,
     /// xorshift state.
     rng: u64,
+    /// Where the camera is, which the mesh is built around.
+    focus: Option<DVec3>,
 }
 
 impl Particles {
@@ -44,28 +109,99 @@ impl Particles {
                 vel: out + up,
                 age,
                 colour,
+                kind: Kind::Bit,
             });
         }
     }
 
     pub fn update(&mut self, dt: f64) {
         for p in &mut self.list {
-            p.vel.y -= GRAVITY * dt;
-            p.pos += p.vel * dt;
+            match p.kind {
+                Kind::Bit => p.vel.y -= GRAVITY * dt,
+                Kind::Bubble => {
+                    // Rising faster as they go, wobbling side to side.
+                    p.vel.y = (p.vel.y + 40.0 * dt).min(160.0);
+                    let w = (p.age * 5.0 + p.vel.x).sin() * 25.0;
+                    p.pos.x += w * dt;
+                }
+                Kind::Smoke => {
+                    p.vel.y *= 1.0 - 0.1 * dt;
+                }
+            }
+            if p.kind != Kind::Bubble {
+                p.pos += p.vel * dt;
+            } else {
+                p.pos.y += p.vel.y * dt;
+                p.pos.z += p.vel.z * dt;
+            }
             p.age += dt;
         }
-        self.list.retain(|p| p.age < LIFE);
+        let surface = SEA_LEVEL as f64 - 2.0;
+        self.list
+            .retain(|p| p.age < p.life() && !(p.kind == Kind::Bubble && p.pos.y >= surface));
+    }
+
+    /// Puff bubbles and smoke out of the vents near the camera at `cam`,
+    /// for `dt` seconds.
+    pub fn vents(&mut self, cam: DVec3, vents: &[Vent], dt: f64) {
+        self.focus = Some(cam);
+        for v in vents {
+            let near = (v.at - cam).length() < VENT_REACH;
+            if !near || self.list.len() >= MAX {
+                continue;
+            }
+            let rate = if v.underwater { 40.0 } else { 6.0 };
+            let n = rate * dt;
+            let count = n.floor() as usize + (self.next() < n.fract()) as usize;
+            for _ in 0..count {
+                // Somewhere on the pool, a little over it.
+                let (a, r) = (
+                    self.next() * std::f64::consts::TAU,
+                    self.next().sqrt() * v.radius,
+                );
+                let at = v.at + DVec3::new(a.cos() * r, 4.0, a.sin() * r);
+                let p = if v.underwater {
+                    Particle {
+                        pos: at,
+                        vel: DVec3::new(self.next() * 6.0, 30.0 + 40.0 * self.next(), 0.0),
+                        age: 0.0,
+                        colour: colour::GLASS.0,
+                        kind: Kind::Bubble,
+                    }
+                } else {
+                    let drift = DVec3::new(self.next() - 0.5, 0.0, self.next() - 0.5) * 30.0;
+                    Particle {
+                        pos: at,
+                        vel: drift + DVec3::Y * (60.0 + 40.0 * self.next()),
+                        age: 0.0,
+                        colour: if self.next() < 0.5 {
+                            colour::DARK_GREY.0
+                        } else {
+                            colour::ASH.0
+                        },
+                        kind: Kind::Smoke,
+                    }
+                };
+                self.list.push(p);
+            }
+        }
     }
 
     /// Where to draw the particles and their mesh, if there are any.
     pub fn mesh(&self) -> Option<(DVec3, SectionMesh)> {
         let first = self.list.first()?;
-        let min = self.list.iter().fold(first.pos, |m, p| m.min(p.pos));
         let step = SCALE as f64;
-        let origin = (min / step).floor() * step - DVec3::splat(SIZE);
+        let origin = match self.focus {
+            // The grid is centred on the camera.
+            Some(f) => (f / step).floor() * step - DVec3::splat(511.0 * step),
+            None => {
+                let min = self.list.iter().fold(first.pos, |m, p| m.min(p.pos));
+                (min / step).floor() * step - DVec3::splat(SIZE)
+            }
+        };
         let mut mesh = SectionMesh::default();
         for p in &self.list {
-            let s = (SIZE * (1.0 - p.age / LIFE) / step).round() as i32;
+            let s = (p.size() / step).round() as i32;
             let c = ((p.pos - origin) / step).round().as_ivec3();
             if s < 1 || c.min_element() < s || c.max_element() + s >= 1023 {
                 continue;
@@ -122,5 +258,37 @@ mod tests {
         }
         assert!(p.list.is_empty());
         assert!(p.mesh().is_none());
+    }
+
+    #[test]
+    fn bubbles_rise_from_a_vent_and_pop_at_the_surface() {
+        let mut p = Particles::default();
+        let floor = SEA_LEVEL as f64 - 400.0;
+        let vent = Vent {
+            at: DVec3::new(0.0, floor, 0.0),
+            radius: 50.0,
+            underwater: true,
+        };
+        let cam = DVec3::new(100.0, floor + 100.0, 0.0);
+        for _ in 0..30 {
+            p.vents(cam, &[vent], 0.05);
+            p.update(0.05);
+        }
+        assert!(!p.list.is_empty());
+        assert!(
+            p.list
+                .iter()
+                .all(|b| b.kind == Kind::Bubble && b.pos.y > floor)
+        );
+        let (_, mesh) = p.mesh().unwrap();
+        assert!(!mesh.quads.is_empty());
+        // Without puffing more, they all reach the surface and pop.
+        for _ in 0..400 {
+            p.update(0.05);
+        }
+        assert!(p.list.is_empty());
+        // Far from the camera nothing puffs.
+        p.vents(cam + DVec3::X * 1e5, &[vent], 1.0);
+        assert!(p.list.is_empty());
     }
 }

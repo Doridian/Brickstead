@@ -855,6 +855,10 @@ impl App {
             .update(self.camera.pos, (now - self.started).as_secs_f64());
         renderer.set_clouds(origin, mesh.as_ref());
         self.particles.update(dt as f64);
+        if let Some(seed) = self.session.terrain().map(|t| t.seed()) {
+            let vents = crate::particles::vents_near(seed, self.camera.pos);
+            self.particles.vents(self.camera.pos, &vents, dt as f64);
+        }
         let bits = self.particles.mesh();
         renderer.set_particles(bits.as_ref().map(|(o, m)| (*o, m)));
         let underwater = self
