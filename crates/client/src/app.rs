@@ -24,6 +24,10 @@ use crate::terrain::{Terrain, TerrainEvent};
 /// World seed until there is a server to ask.
 /// The singleplayer world, unless `SUPERBRICK_SEED` (natively) or
 /// `?seed=` (in the browser) picks another.
+/// Holding a mouse button breaks or places again after `REPEAT_DELAY`,
+/// then every `REPEAT_EVERY`.
+const REPEAT_DELAY: Duration = Duration::from_millis(350);
+const REPEAT_EVERY: Duration = Duration::from_millis(200);
 /// How far above a player's eye their name tag floats, in units.
 const LABEL_ABOVE_EYE: f64 = 20.0;
 const DEFAULT_SEED: u64 = 1;
@@ -138,6 +142,7 @@ pub fn run() -> anyhow::Result<()> {
         history: crate::build::History::default(),
         chat: crate::chat::Chat::default(),
         particles: Default::default(),
+        held: None,
         debug: false,
         ghost: None,
         last_frame: None,
@@ -170,6 +175,8 @@ struct App {
     history: crate::build::History,
     chat: crate::chat::Chat,
     particles: crate::particles::Particles,
+    /// A mouse button held down to break or place again, and when next.
+    held: Option<(MouseButton, Instant)>,
     /// Whether the debug overlay (F3) shows.
     debug: bool,
     /// The spawn point the camera was placed relative to.
@@ -502,6 +509,17 @@ impl App {
                 other => log::warn!("unknown action {other:?}"),
             }
         }
+        // A held button breaks or places again every so often.
+        if let Some((button, at)) = self.held
+            && now >= at
+        {
+            if self.pointer_locked() && !self.chat.is_typing() {
+                self.click(button);
+                self.held = Some((button, now + REPEAT_EVERY));
+            } else {
+                self.held = None;
+            }
+        }
         self.update_ghost();
         self.update_hud();
         for line in self.session.take_chat() {
@@ -704,9 +722,24 @@ impl ApplicationHandler<UserEvent> for App {
                 state: ElementState::Pressed,
                 button,
                 ..
-            } if self.pointer_locked() => self.click(button),
+            } if self.pointer_locked() => {
+                self.click(button);
+                if matches!(button, MouseButton::Left | MouseButton::Right) {
+                    self.held = Some((button, Instant::now() + REPEAT_DELAY));
+                }
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Released,
+                button,
+                ..
+            } => {
+                if self.held.is_some_and(|(b, _)| b == button) {
+                    self.held = None;
+                }
+            }
             WindowEvent::MouseWheel { delta, .. } => self.fly.scroll(delta),
             WindowEvent::Focused(false) => {
+                self.held = None;
                 self.set_grab(false);
                 self.fly.release_all();
             }
