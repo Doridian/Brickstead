@@ -12,7 +12,7 @@ use winit::window::Window;
 
 use crate::camera::{Camera, Frustum};
 use crate::lod::{LodKey, LodMesh};
-use crate::mesh::{SectionMesh, Stud};
+use crate::mesh::SectionMesh;
 
 /// Depth is reversed (near = 1, infinity = 0) for precision at distance.
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -131,6 +131,8 @@ pub struct Renderer {
     overlay: wgpu::RenderPipeline,
     /// The sky, drawn first behind everything.
     sky: wgpu::RenderPipeline,
+    /// Bound in place of an empty list: big enough for one of anything.
+    empty: wgpu::Buffer,
     /// Faces of shapes that aren't boxes: drawn, as a preview, and into the
     /// shadow map.
     free: wgpu::RenderPipeline,
@@ -533,6 +535,11 @@ impl Renderer {
             Pass::Overlay,
         );
 
+        let empty = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("empty list"),
+            contents: &[0; 64],
+            usage: wgpu::BufferUsages::STORAGE,
+        });
         let depth = create_depth(&device, &config);
         let ao_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ao"),
@@ -569,6 +576,7 @@ impl Renderer {
             free,
             free_ghost,
             free_shadow,
+            empty,
             ao,
             ao_layout,
             ao_bind,
@@ -701,33 +709,31 @@ impl Renderer {
 
     fn gpu_section(&self, mesh: &SectionMesh) -> GpuSection {
         assert!(mesh.studs.len() < 1 << STUD_INDEX_BITS, "too many studs");
-        // Bindings can't be empty, so empty lists get one dummy element.
-        let quads = self.storage("section quads", bytemuck::cast_slice(&mesh.quads), 12);
-        let studs = self.storage(
-            "section studs",
-            bytemuck::cast_slice(&mesh.studs),
-            size_of::<Stud>(),
-        );
-        let free = self.storage(
-            "section free faces",
-            bytemuck::cast_slice(&mesh.free),
-            size_of::<crate::mesh::FreeQuad>(),
-        );
+        let quads = self.storage("section quads", bytemuck::cast_slice(&mesh.quads));
+        let studs = self.storage("section studs", bytemuck::cast_slice(&mesh.studs));
+        let free = self.storage("section free faces", bytemuck::cast_slice(&mesh.free));
+        // Bindings can't be empty, so empty lists share a dummy buffer.
+        fn or_empty<'a>(
+            b: &'a Option<wgpu::Buffer>,
+            empty: &'a wgpu::Buffer,
+        ) -> wgpu::BindingResource<'a> {
+            b.as_ref().unwrap_or(empty).as_entire_binding()
+        }
         let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("section"),
             layout: &self.section_layout,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: quads.as_entire_binding(),
+                    resource: or_empty(&quads, &self.empty),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: studs.as_entire_binding(),
+                    resource: or_empty(&studs, &self.empty),
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
-                    resource: free.as_entire_binding(),
+                    resource: or_empty(&free, &self.empty),
                 },
             ],
         });
@@ -744,14 +750,16 @@ impl Renderer {
         }
     }
 
-    fn storage(&self, label: &str, data: &[u8], min: usize) -> wgpu::Buffer {
-        let zeros = vec![0u8; min];
-        self.device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some(label),
-                contents: if data.is_empty() { &zeros } else { data },
-                usage: wgpu::BufferUsages::STORAGE,
-            })
+    /// A storage buffer holding `data`, or none for no data.
+    fn storage(&self, label: &str, data: &[u8]) -> Option<wgpu::Buffer> {
+        (!data.is_empty()).then(|| {
+            self.device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some(label),
+                    contents: data,
+                    usage: wgpu::BufferUsages::STORAGE,
+                })
+        })
     }
 
     /// Save the next rendered frame as a PNG (native only).
