@@ -148,9 +148,27 @@ pub struct Endpoint<Send, Recv> {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Disconnected;
 
+impl std::fmt::Display for Disconnected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the other side hung up")
+    }
+}
+
+impl std::error::Error for Disconnected {}
+
 impl<S, R> Endpoint<S, R> {
     pub fn send(&self, msg: S) -> Result<(), Disconnected> {
         self.tx.send(msg).map_err(|_| Disconnected)
+    }
+
+    /// Wait for the next message.
+    pub fn recv(&self) -> Result<R, Disconnected> {
+        self.rx.recv().map_err(|_| Disconnected)
+    }
+
+    /// The sending and receiving halves, to use from different threads.
+    pub fn into_parts(self) -> (Sender<S>, Receiver<R>) {
+        (self.tx, self.rx)
     }
 
     /// The next message, if one is waiting.

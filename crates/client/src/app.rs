@@ -56,11 +56,20 @@ pub fn run() -> anyhow::Result<()> {
         camera.yaw = (v[3] as f32).to_radians();
         camera.pitch = (v[4] as f32).to_radians();
     }
+    // SUPERBRICK_CONNECT=https://host:port joins a server instead, with
+    // SUPERBRICK_CERT_HASH for a self-signed certificate.
+    #[cfg(not(target_arch = "wasm32"))]
+    let session = match std::env::var("SUPERBRICK_CONNECT") {
+        Ok(url) => Session::connect(&url, std::env::var("SUPERBRICK_CERT_HASH").ok().as_deref())?,
+        Err(_) => Session::singleplayer(SEED),
+    };
+    #[cfg(target_arch = "wasm32")]
+    let session = Session::singleplayer(SEED);
     let app = App {
         proxy: Some(event_loop.create_proxy()),
         window: None,
         renderer: None,
-        session: Session::singleplayer(SEED),
+        session,
         title: TitleStats::default(),
         camera,
         #[cfg(not(target_arch = "wasm32"))]

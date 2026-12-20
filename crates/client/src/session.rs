@@ -1,7 +1,7 @@
-//! The client's connection to a game: for now always singleplayer, with
-//! the server in-process (§7.1). Natively it runs on its own thread; in
-//! the browser it is ticked from the frame loop until it moves to a Web
-//! Worker.
+//! The client's connection to a game. Singleplayer runs the server
+//! in-process (§7.1): natively on its own thread, in the browser ticked
+//! from the frame loop until it moves to a Web Worker. Natively a session
+//! can also join a server over WebTransport (§7.2).
 
 use std::time::Duration;
 
@@ -24,6 +24,9 @@ pub struct Session {
     /// The local server's thread, joined on drop so it can save.
     #[cfg(not(target_arch = "wasm32"))]
     server_thread: Option<std::thread::JoinHandle<()>>,
+    /// Drives a remote connection.
+    #[cfg(not(target_arch = "wasm32"))]
+    runtime: Option<(tokio::runtime::Runtime, tokio::task::JoinHandle<()>)>,
     terrain: Option<Terrain>,
     /// Section the server was last told the camera is in.
     reported: Option<SectionPos>,
@@ -59,12 +62,42 @@ impl Session {
             end: Some(end),
             #[cfg(not(target_arch = "wasm32"))]
             server_thread: Some(server_thread),
+            #[cfg(not(target_arch = "wasm32"))]
+            runtime: None,
             terrain: None,
             reported: None,
             idle_since: None,
             #[cfg(target_arch = "wasm32")]
             server,
         }
+    }
+
+    /// Join a server at `url` (`https://host:port`), trusting a self-signed
+    /// certificate with SHA-256 `cert_hash` (hex) if given. Blocks until
+    /// connected.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn connect(url: &str, cert_hash: Option<&str>) -> anyhow::Result<Self> {
+        let hash = cert_hash
+            .map(superbrick_server::net::parse_hash)
+            .transpose()?;
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .thread_name("net")
+            .enable_all()
+            .build()?;
+        let (end, task) = runtime.block_on(superbrick_server::net::connect(url, hash))?;
+        end.send(ClientMsg::Hello {
+            gen_version: GEN_VERSION,
+        })?;
+        log::info!("connected to {url}");
+        Ok(Self {
+            end: Some(end),
+            server_thread: None,
+            runtime: Some((runtime, task)),
+            terrain: None,
+            reported: None,
+            idle_since: None,
+        })
     }
 
     pub fn update(
@@ -142,6 +175,11 @@ impl Drop for Session {
     fn drop(&mut self) {
         // Hanging up stops the server, which saves on its way out.
         self.end = None;
+        // Let a remote connection say goodbye (it gives up after 500 ms).
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some((rt, task)) = self.runtime.take() {
+            let _ = rt.block_on(task);
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(t) = self.server_thread.take()
             && t.join().is_err()

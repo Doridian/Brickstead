@@ -23,6 +23,9 @@ use superbrick_common::world::World;
 use superbrick_common::worldgen::{GEN_VERSION, WorldGen};
 
 /// Server tick rate.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod net;
+
 pub const TICK_HZ: u32 = 30;
 /// Columns are streamed within this radius (sections, horizontal). Clients
 /// mesh one less, since a section needs all its neighbours.
