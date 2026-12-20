@@ -94,6 +94,11 @@ pub struct Renderer {
     overlay: wgpu::RenderPipeline,
     /// The sky, drawn first behind everything.
     sky: wgpu::RenderPipeline,
+    /// Ambient occlusion, from the depth buffer once the opaque scene is
+    /// drawn.
+    ao: wgpu::RenderPipeline,
+    ao_layout: wgpu::BindGroupLayout,
+    ao_bind: wgpu::BindGroup,
     hud: Option<crate::build::Hud>,
     ghost_terrain: wgpu::RenderPipeline,
     ghost_studs: wgpu::RenderPipeline,
@@ -431,6 +436,21 @@ impl Renderer {
         );
 
         let depth = create_depth(&device, &config);
+        let ao_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("ao"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Depth,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            }],
+        });
+        let ao_bind = create_ao_bind(&device, &ao_layout, &depth);
+        let ao = create_ao_pipeline(&device, &globals_layout, &ao_layout, target_format);
         Ok(Self {
             surface,
             device,
@@ -448,6 +468,9 @@ impl Renderer {
             studs,
             overlay,
             sky,
+            ao,
+            ao_layout,
+            ao_bind,
             hud: None,
             ghost_terrain,
             ghost_studs,
@@ -476,6 +499,7 @@ impl Renderer {
         self.config.height = size.height;
         self.surface.configure(&self.device, &self.config);
         self.depth = create_depth(&self.device, &self.config);
+        self.ao_bind = create_ao_bind(&self.device, &self.ao_layout, &self.depth);
     }
 
     pub fn upload_section(&mut self, pos: SectionPos, mesh: &SectionMesh) {
@@ -850,7 +874,7 @@ impl Renderer {
                     view: &self.depth,
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(0.0),
-                        store: wgpu::StoreOp::Discard,
+                        store: wgpu::StoreOp::Store,
                     }),
                     stencil_ops: None,
                 }),
@@ -922,6 +946,55 @@ impl Renderer {
                     pass.draw(0..STUD_VERTS, first..first + avatar.studs);
                 }
             }
+        }
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("ao"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.ao);
+            pass.set_bind_group(0, &self.globals_bind, &[]);
+            pass.set_bind_group(1, &self.ao_bind, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("see-through"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_bind_group(0, &self.globals_bind, &[]);
+            pass.set_bind_group(2, &self.shadow_bind, &[]);
             // See-through faces, after everything opaque.
             let [r, g, b] = CLEAR_FILTER;
             pass.set_blend_constant(wgpu::Color { r, g, b, a: 1.0 });
@@ -1235,6 +1308,78 @@ fn create_globals_bind(
     })
 }
 
+fn create_ao_bind(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    depth: &wgpu::TextureView,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("ao"),
+        layout,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: wgpu::BindingResource::TextureView(depth),
+        }],
+    })
+}
+
+/// The ambient occlusion pass: a fullscreen triangle whose output
+/// multiplies what's drawn.
+fn create_ao_pipeline(
+    device: &wgpu::Device,
+    globals: &wgpu::BindGroupLayout,
+    ao: &wgpu::BindGroupLayout,
+    format: wgpu::TextureFormat,
+) -> wgpu::RenderPipeline {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("ao"),
+        source: wgpu::ShaderSource::Wgsl(
+            concat!(
+                include_str!("shaders/common.wgsl"),
+                include_str!("shaders/ao.wgsl")
+            )
+            .into(),
+        ),
+    });
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("ao"),
+        bind_group_layouts: &[Some(globals), Some(ao)],
+        immediate_size: 0,
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("ao"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_main"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(wgpu::BlendState {
+                    color: wgpu::BlendComponent {
+                        src_factor: wgpu::BlendFactor::Zero,
+                        dst_factor: wgpu::BlendFactor::Src,
+                        operation: wgpu::BlendOperation::Add,
+                    },
+                    alpha: wgpu::BlendComponent::OVER,
+                }),
+                write_mask: wgpu::ColorWrites::COLOR,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
 fn create_depth(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> wgpu::TextureView {
     device
         .create_texture(&wgpu::TextureDescriptor {
@@ -1248,7 +1393,8 @@ fn create_depth(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> w
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: DEPTH_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            // Read back for ambient occlusion.
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
             texture_binding_view_dimension: None,
         })
