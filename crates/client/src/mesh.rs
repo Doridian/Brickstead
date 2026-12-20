@@ -265,12 +265,25 @@ pub fn mesh_section(reg: &ShapeRegistry, world: &World, pos: SectionPos) -> Sect
         } else {
             0..
         };
-        for b in shape(brick.kind.shape).placed_solid(brick.orient) {
+        let sh = shape(brick.kind.shape);
+        for b in sh.placed_solid(brick.orient) {
             for (face, plane, rect) in faces(b.translate(at)) {
                 for planes in &mut layers[hides.clone()] {
                     if let Some(side) = planes.get_mut(&(face ^ 1, plane)) {
                         side.hide.push(rect);
                     }
+                }
+            }
+        }
+        // Water fills a cell only where nothing is, so it stops at the
+        // whole bounds of a shape that isn't a box (a weed, a coral); its
+        // surface there would show as a box of air around the piece. Seen
+        // from the water, the bounds hide it, as if the water reached in.
+        if !sh.faces.is_empty() {
+            let b = sh.placed_bounds(brick.orient).translate(at);
+            for (face, plane, rect) in faces(b) {
+                if let Some(side) = layers[1].get_mut(&(face ^ 1, plane)) {
+                    side.hide.push(rect);
                 }
             }
         }
@@ -462,6 +475,57 @@ mod tests {
                 },
             )
             .unwrap();
+    }
+
+    #[test]
+    fn water_reaches_into_the_bounds_of_odd_shapes() {
+        let reg = ShapeRegistry::builtin();
+        let mut world = World::new();
+        // Seaweed with water on every side of its bounds.
+        place(&mut world, &reg, "seaweed", [100, 0, 100], 0);
+        let size = reg
+            .get(reg.by_name("seaweed").unwrap())
+            .unwrap()
+            .placed_bounds(Orientation::yaw(0))
+            .size();
+        let water = |world: &mut World, pos: I64Vec3| {
+            world
+                .place(
+                    &reg,
+                    Brick {
+                        kind: BrickKind {
+                            shape: reg.by_name("plate_1x1").unwrap(),
+                            colour: superbrick_common::colour::WATER,
+                        },
+                        pos,
+                        orient: Orientation::yaw(0),
+                        flags: BrickFlags::default(),
+                    },
+                )
+                .unwrap();
+        };
+        for y in (0..size.y as i64).step_by(4) {
+            for z in (90..110 + size.z as i64).step_by(10) {
+                for x in (90..110 + size.x as i64).step_by(10) {
+                    let inside = (100..100 + size.x as i64).contains(&x)
+                        && (100..100 + size.z as i64).contains(&z);
+                    if !inside {
+                        water(&mut world, I64Vec3::new(x, y, z));
+                    }
+                }
+            }
+        }
+        let m = mesh_section(&reg, &world, SectionPos::default());
+        let water_faces = &m.quads[(m.quads.len() as u32 - m.clear_quads) as usize..];
+        let inward = water_faces.iter().filter(|q| {
+            let p = [q.pos & 1023, q.pos >> 10 & 1023, q.pos >> 20 & 1023];
+            let (x, z) = (p[0] as i64, p[2] as i64);
+            q.face() != 2
+                && q.face() != 3
+                && (100..=100 + size.x as i64).contains(&x)
+                && (100..=100 + size.z as i64).contains(&z)
+        });
+        assert_eq!(inward.count(), 0, "water shows a wall around the seaweed");
     }
 
     /// Total visible area per face direction.
