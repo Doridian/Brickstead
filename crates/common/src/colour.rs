@@ -52,6 +52,14 @@ pub const COPPER: Colour = Colour(38);
 pub const FLAME: Colour = Colour(39);
 /// How an unpowered lamp is drawn; not for building with.
 pub const LAMP_OFF: Colour = Colour(40);
+/// The dark stone of the deep layers and volcanoes.
+pub const BASALT: Colour = Colour(41);
+/// Molten rock: glows, and lights what's around it.
+pub const LAVA: Colour = Colour(42);
+/// Glassy black rock where lava cooled fast.
+pub const OBSIDIAN: Colour = Colour(43);
+/// Grey volcanic ash over a volcano's slopes.
+pub const ASH: Colour = Colour(44);
 
 pub const COLOURS: &[ColourDef] = &[
     ColourDef {
@@ -222,6 +230,22 @@ pub const COLOURS: &[ColourDef] = &[
         name: "lamp_off",
         rgb: [176, 160, 112],
     },
+    ColourDef {
+        name: "basalt",
+        rgb: [62, 58, 60],
+    },
+    ColourDef {
+        name: "lava",
+        rgb: [255, 96, 16],
+    },
+    ColourDef {
+        name: "obsidian",
+        rgb: [28, 20, 38],
+    },
+    ColourDef {
+        name: "ash",
+        rgb: [118, 112, 108],
+    },
 ];
 
 /// Whether bricks of this colour are water: walked through (swum in),
@@ -239,7 +263,7 @@ pub fn is_glass(c: Colour) -> bool {
 /// Whether bricks of this colour glow and light what's around them:
 /// lamps, and the crystals that light caves.
 pub fn is_lamp(c: Colour) -> bool {
-    c == LAMP || c == FLAME || c == CRYSTAL_PINK || c == CRYSTAL_BLUE
+    c == LAMP || c == FLAME || c == LAVA || c == CRYSTAL_PINK || c == CRYSTAL_BLUE
 }
 
 /// Whether players build with this colour (not just how something is

@@ -321,6 +321,9 @@ fn inside(t: &Town, x: i64, z: i64) -> bool {
 
 /// Whether any town but `a` and `b` is in x0..x1, z0..z1.
 fn blocked(seed: u64, a: &Town, b: &Town, (x0, x1, z0, z1): (i64, i64, i64, i64)) -> bool {
+    if super::volcano::covers(seed, (x0, x1), (z0, z1), 0) {
+        return true;
+    }
     for tz in (z0 - TOWN).div_euclid(TOWN)..=(z1 + TOWN).div_euclid(TOWN) {
         for tx in (x0 - TOWN).div_euclid(TOWN)..=(x1 + TOWN).div_euclid(TOWN) {
             let t = towns::town(seed, tx, tz);

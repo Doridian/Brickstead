@@ -24,6 +24,7 @@ pub mod roads;
 mod structures;
 pub mod towns;
 pub mod underground;
+pub mod volcano;
 
 pub use biome::Biome;
 pub use structures::{Rock, Tree, rocks_in, trees_in};
@@ -41,7 +42,7 @@ use crate::section::{BrickFlags, Section, SectionBrick};
 use crate::shape::{BrickKind, Colour, ShapeId, ShapeRegistry};
 
 /// Bump whenever output changes for any input.
-pub const GEN_VERSION: u16 = 19;
+pub const GEN_VERSION: u16 = 20;
 
 /// The water surface, in units. Columns whose terrain ends below it are
 /// filled with water bricks up to here.
@@ -51,6 +52,14 @@ const STUD: i64 = UNITS_PER_STUD as i64;
 const PLATE: i64 = UNITS_PER_PLATE as i64;
 const COURSE: i64 = UNITS_PER_BRICK as i64;
 const SIZE: i64 = SECTION_SIZE as i64;
+
+/// The bottom of the world: nothing is generated below it, and its
+/// lowest courses are black bedrock.
+pub const FLOOR: i64 = -3240;
+const BEDROCK: i64 = 2 * COURSE;
+/// Around where the deep layers' basalt takes over from grey stone.
+const DEEP_STONE: i64 = -1500;
+const DEEP_SALT: u64 = 0xdee9_0000_0000_0042;
 
 /// A big slot is used when its top is at least this far below the surface.
 const DEEP: i64 = 8 * COURSE;
@@ -340,7 +349,10 @@ impl WorldGen {
         let top =
             (hi.max(SEA_LEVEL) + COURSE + structures::MAX_HEIGHT).max(built.unwrap_or(i64::MIN));
         (
-            (lo - 4 * COURSE).min(deepest - COURSE).div_euclid(SIZE) as i32,
+            (lo - 4 * COURSE)
+                .min(deepest - COURSE)
+                .max(FLOOR)
+                .div_euclid(SIZE) as i32,
             top.div_euclid(SIZE) as i32,
         )
     }
@@ -391,8 +403,11 @@ impl WorldGen {
 
     pub fn generate(&self, reg: &ShapeRegistry, pos: SectionPos) -> Section {
         let origin = pos.origin();
-        let heights = Heights::new(self, origin);
         let mut out = Section::new();
+        if origin.y + SIZE <= FLOOR {
+            return out;
+        }
+        let heights = Heights::new(self, origin);
         if origin.y >= heights.max.max(SEA_LEVEL) + structures::MAX_HEIGHT {
             let built = towns::top_in(
                 self,
@@ -472,7 +487,7 @@ impl WorldGen {
             insert(p, shape, orient, colour, BrickFlags::NATURAL)
         };
 
-        let first = origin.y.div_euclid(COURSE);
+        let first = origin.y.max(FLOOR).div_euclid(COURSE);
         let last = (origin.y + SIZE - 1).div_euclid(COURSE);
         // Hollows: the plate cells caves and mines leave open.
         let region = (
@@ -516,10 +531,14 @@ impl WorldGen {
                         (y0 + COURSE - PLATE / 2) as f64,
                         (z + big.size.1 / 2) as f64,
                     );
-                    let colour = ground
-                        .tint(mid)
-                        .or_else(|| underground::ore(self, p))
-                        .unwrap_or(colour::DARK_GREY);
+                    let colour = if p.y < FLOOR + BEDROCK {
+                        colour::BLACK
+                    } else {
+                        ground
+                            .tint(mid)
+                            .or_else(|| underground::ore(self, p))
+                            .unwrap_or_else(|| self.stone(p))
+                    };
                     emit(p, big.shape, big.orient, colour);
                 }
             });
@@ -632,6 +651,29 @@ impl WorldGen {
         }
     }
 
+    /// Plain stone at `p`: grey, then basalt in the deep layers (and
+    /// inside volcanoes), and black bedrock at the bottom of the world.
+    fn stone(&self, p: I64Vec3) -> Colour {
+        if p.y < FLOOR + BEDROCK {
+            return colour::BLACK;
+        }
+        if let Some(c) = volcano::stone(self.seed, p.x, p.y, p.z) {
+            return c;
+        }
+        let line = DEEP_STONE as f64
+            + noise::fbm2(
+                self.seed ^ DEEP_SALT,
+                p.x as f64,
+                p.z as f64,
+                &[(1400.0, 160.0), (300.0, 40.0)],
+            );
+        if (p.y as f64) < line {
+            colour::BASALT
+        } else {
+            colour::DARK_GREY
+        }
+    }
+
     /// Fill one small slot, following the surface per stud column.
     fn lay_slot(
         &self,
@@ -669,7 +711,11 @@ impl WorldGen {
                 .expect("pieces are not empty");
             let depth = surface - top;
             let p = I64Vec3::new(x + cx * STUD, y, z + cz * STUD);
-            let mut colour = biome::ground(heights.biome_at(p.x, p.z), surface, depth);
+            let mut colour = volcano::ground(self.seed, p.x, p.z, surface, depth)
+                .unwrap_or_else(|| biome::ground(heights.biome_at(p.x, p.z), surface, depth));
+            if colour == colour::DARK_GREY {
+                colour = self.stone(p);
+            }
             if depth >= GRASS_DEPTH {
                 // Tinted by the middle of its top.
                 let mid = glam::DVec3::new(

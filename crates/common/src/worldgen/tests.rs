@@ -46,9 +46,20 @@ fn golden() {
         let pos = surface_section_at(&wg, pos);
         hash ^= fnv1a(&blob(&reg, &wg, pos)).rotate_left(offset.x as u32);
     }
-    assert_eq!(GEN_VERSION, 19);
+    // A volcano's crater and a lava lake far down.
+    for (k, p) in [
+        I64Vec3::new(-5948, 600, -26863),
+        I64Vec3::new(-13211, -2600, -19559),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let pos = SectionPos::containing(p);
+        hash ^= fnv1a(&blob(&reg, &wg, pos)).rotate_left(11 + k as u32);
+    }
+    assert_eq!(GEN_VERSION, 20);
     assert_eq!(
-        hash, 0x639b_8bb6_8d70_23d3,
+        hash, 0x7d7a_d527_7249_3135,
         "worldgen output changed: {hash:#x}"
     );
 }
@@ -100,7 +111,8 @@ fn empty_above_solid_below() {
             .is_empty()
     );
 
-    let deep = wg.generate(&reg, SectionPos(surface.0 - IVec3::Y * 10));
+    let deep_pos = SectionPos(surface.0 - IVec3::Y * 3);
+    let deep = wg.generate(&reg, deep_pos);
     let big = reg.by_name("brick_4x8").unwrap();
     assert!(deep.iter().all(|(_, b)| b.kind.shape == big));
     // Every unit of a buried section is covered: brick volumes with origin
@@ -108,7 +120,24 @@ fn empty_above_solid_below() {
     // balanced by those crossing in, since the pattern is periodic).
     let volume: i64 = deep.iter().map(|(_, b)| b.bounds(&reg).volume()).sum();
     let s = SIZE;
-    assert_eq!(volume, s * s * (s / COURSE) * COURSE);
+    let y0 = deep_pos.origin().y;
+    let courses = (y0 + s - 1).div_euclid(COURSE) - (y0 - 1).div_euclid(COURSE);
+    assert_eq!(volume, s * s * courses * COURSE);
+    // Deep down the stone is basalt.
+    assert!(deep.iter().any(|(_, b)| b.kind.colour == colour::BASALT));
+
+    // The world ends at its floor, on black bedrock.
+    let floor = SectionPos::containing(I64Vec3::new(0, FLOOR, 0));
+    let bottom = wg.generate(&reg, floor);
+    assert!(!bottom.is_empty());
+    for (_, b) in bottom.iter() {
+        let y = floor.origin().y + b.pos.get().y as i64;
+        assert!(y >= FLOOR, "{y}");
+        if y < FLOOR + BEDROCK {
+            assert_eq!(b.kind.colour, colour::BLACK);
+        }
+    }
+    assert!(wg.generate(&reg, SectionPos(floor.0 - IVec3::Y)).is_empty());
 }
 
 /// The top of every stud column is the surface height rounded to the
@@ -802,4 +831,109 @@ fn built_has_the_parts_of_generate() {
         }
     }
     assert!(found > 100, "only {found} parts");
+}
+
+/// Far down, great caverns hold lakes of lava: lava bricks under open
+/// cells, with obsidian round the shore and basalt walls.
+#[test]
+fn deep_caverns_hold_lava_lakes() {
+    let reg = ShapeRegistry::builtin();
+    let wg = WorldGen::new(SEED, &reg);
+    let lake = underground::hollows(&wg, (-20000, 20000), (-20000, 20000))
+        .into_iter()
+        .find_map(|h| h.lava().map(|l| (h.top(), l)))
+        .expect("a lava cavern");
+    let ((x, _, z), level) = lake;
+    eprintln!("lava lake at ({x}, {level}, {z})");
+    let mut world = World::new();
+    let mid = SectionPos::containing(I64Vec3::new(x, level, z));
+    for (dx, dy, dz) in
+        (-1..=1).flat_map(|a| (-1..=1).flat_map(move |b| (-1..=1).map(move |c| (a, b, c))))
+    {
+        let pos = SectionPos(mid.0 + IVec3::new(dx, dy, dz));
+        let section = wg.generate(&reg, pos);
+        for (_, b) in section.iter() {
+            world
+                .place(
+                    &reg,
+                    crate::world::Brick {
+                        kind: b.kind,
+                        pos: pos.origin() + b.pos.get().as_i64vec3(),
+                        orient: b.orient,
+                        flags: b.flags,
+                    },
+                )
+                .unwrap();
+        }
+    }
+    let at = |y: i64| {
+        let mut c = None;
+        world.query(
+            &reg,
+            crate::lattice::WorldBox {
+                min: I64Vec3::new(x, y, z),
+                max: I64Vec3::new(x + 1, y + 1, z + 1),
+            },
+            |_, b| c = Some(b.kind.colour),
+        );
+        c
+    };
+    assert_eq!(at(level - 1), Some(colour::LAVA), "under the surface");
+    assert_eq!(at(level + 1), None, "over it");
+    let mut colours = std::collections::HashSet::new();
+    for (_, s) in world.sections() {
+        colours.extend(s.iter().map(|(_, b)| b.kind.colour));
+    }
+    assert!(colours.contains(&colour::OBSIDIAN) && colours.contains(&colour::BASALT));
+}
+
+/// Volcanoes stand on land and under the sea, with lava in their
+/// craters, and towns, roads and trees keep off them.
+#[test]
+fn volcanoes_have_lava_and_stand_alone() {
+    let reg = ShapeRegistry::builtin();
+    let wg = WorldGen::new(SEED, &reg);
+    let all: Vec<_> = volcano::near(SEED, (-60000, 60000), (-60000, 60000), 0).collect();
+    assert!(all.iter().any(|v| !v.underwater) && all.iter().any(|v| v.underwater));
+    for v in &all {
+        let r = v.radius();
+        for (i, j) in (-4..=4).flat_map(|i| (-4..=4).map(move |j| (i, j))) {
+            if i * i + j * j > 16 {
+                continue;
+            }
+            let (x, z) = (v.x + i * r / 4, v.z + j * r / 4);
+            assert!(towns::at(SEED, x, z, true).is_none(), "{v:?}");
+        }
+        let pool = v.pool() / 2;
+        assert!(!roads::covers(
+            SEED,
+            (v.x - pool, v.x + pool),
+            (v.z - pool, v.z + pool)
+        ));
+        assert_eq!(wg.surface_height(v.x, v.z), v.lava, "{v:?}");
+    }
+    // The nearest land volcano's crater is lava at the top.
+    let v = all
+        .iter()
+        .filter(|v| !v.underwater)
+        .min_by_key(|v| v.x.abs() + v.z.abs())
+        .unwrap();
+    eprintln!("volcano at ({}, {}, {})", v.x, v.lava, v.z);
+    let pos = SectionPos::containing(I64Vec3::new(v.x, v.lava - 1, v.z));
+    let section = wg.generate(&reg, pos);
+    let top = section
+        .iter()
+        .filter(|(_, b)| {
+            let p = pos.origin() + b.pos.get().as_i64vec3();
+            let size = reg
+                .get(b.kind.shape)
+                .unwrap()
+                .placed_bounds(b.orient)
+                .max
+                .as_i64vec3();
+            (p.x..p.x + size.x).contains(&v.x) && (p.z..p.z + size.z).contains(&v.z)
+        })
+        .max_by_key(|(_, b)| b.pos.get().y)
+        .map(|(_, b)| b.kind.colour);
+    assert_eq!(top, Some(colour::LAVA));
 }

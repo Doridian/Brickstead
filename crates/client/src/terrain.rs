@@ -121,6 +121,11 @@ impl Terrain {
         Self::with_context(jobs::context(seed))
     }
 
+    /// The world's seed.
+    pub fn seed(&self) -> u64 {
+        self.ctx.wg.seed()
+    }
+
     fn with_context(ctx: Arc<Context>) -> Self {
         Self {
             jobs: Jobs::new(ctx.clone()),
