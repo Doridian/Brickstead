@@ -448,6 +448,8 @@ impl Server {
     /// Simulate falling constructs for a tick; land those that are still.
     fn step_constructs(&mut self) {
         if self.constructs.is_empty() {
+            // Nothing to collide with any more.
+            self.physics.sync_statics(&self.reg, &self.world, &[]);
             return;
         }
         // What they could hit this tick: the world around each.

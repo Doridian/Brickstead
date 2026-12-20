@@ -128,6 +128,9 @@ impl Physics {
     /// Mirror the bricks of `world` that meet any of `regions` as fixed
     /// colliders, and drop the ones no region needs any more.
     pub fn sync_statics(&mut self, reg: &ShapeRegistry, world: &World, regions: &[WorldBox]) {
+        if regions.is_empty() && self.statics.is_empty() {
+            return;
+        }
         let mut wanted = HashSet::new();
         for &region in regions {
             world.query(reg, region, |_, b| {
