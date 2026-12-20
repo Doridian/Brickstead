@@ -1,0 +1,11 @@
+- minecraft-ish game, but building with lego-style bricks instead (so not cubes, but bricks of premade shapes and sizes)
+- physical blocks, no floating trees
+- some way to turn bricks into other bricks
+- factory gameplay loop
+- NPCs/mobs
+- multiplayer
+- realistic look
+- create: aeronautics style way to build vehicles
+- worldgen: nature, cities
+- tech: lego tech style (so bricks with cable in between, axles, etc), metal blocks that slide against each other for contacts, physical redstone-like
+
