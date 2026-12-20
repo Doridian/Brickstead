@@ -41,7 +41,7 @@ use crate::section::{BrickFlags, Section, SectionBrick};
 use crate::shape::{BrickKind, Colour, ShapeId, ShapeRegistry};
 
 /// Bump whenever output changes for any input.
-pub const GEN_VERSION: u16 = 16;
+pub const GEN_VERSION: u16 = 17;
 
 /// The water surface, in units. Columns whose terrain ends below it are
 /// filled with water bricks up to here.
@@ -379,27 +379,35 @@ impl WorldGen {
         // section's sides, so look a little beyond them.
         let mut blocked = Blocked::default();
         const REACH: i64 = 16 * STUD;
+        let mut built = |p: I64Vec3, shape: ShapeId, orient: Orientation, colour: Colour| {
+            if p.y < SEA_LEVEL {
+                let s = reg.get(shape).expect("built-in shape");
+                for b in s.placed_boxes(orient) {
+                    let (lo, hi) = (p + b.min.as_i64vec3(), p + b.max.as_i64vec3());
+                    for y in lo.y.div_euclid(PLATE)..(hi.y + PLATE - 1).div_euclid(PLATE) {
+                        for z in lo.z.div_euclid(STUD)..(hi.z + STUD - 1).div_euclid(STUD) {
+                            for x in lo.x.div_euclid(STUD)..(hi.x + STUD - 1).div_euclid(STUD) {
+                                blocked.insert((x, y, z));
+                            }
+                        }
+                    }
+                }
+            }
+            insert(p, shape, orient, colour, BrickFlags::default())
+        };
         structures::for_each(
             self,
             (origin.x - REACH, origin.x + SIZE + REACH),
             (origin.y, origin.y + SIZE),
             (origin.z - REACH, origin.z + SIZE + REACH),
-            |p, shape, orient, colour| {
-                if p.y < SEA_LEVEL {
-                    let s = reg.get(shape).expect("built-in shape");
-                    for b in s.placed_boxes(orient) {
-                        let (lo, hi) = (p + b.min.as_i64vec3(), p + b.max.as_i64vec3());
-                        for y in lo.y.div_euclid(PLATE)..(hi.y + PLATE - 1).div_euclid(PLATE) {
-                            for z in lo.z.div_euclid(STUD)..(hi.z + STUD - 1).div_euclid(STUD) {
-                                for x in lo.x.div_euclid(STUD)..(hi.x + STUD - 1).div_euclid(STUD) {
-                                    blocked.insert((x, y, z));
-                                }
-                            }
-                        }
-                    }
-                }
-                insert(p, shape, orient, colour, BrickFlags::default())
-            },
+            &mut built,
+        );
+        // Roads too: bridge piers stand in water.
+        roads::for_each(
+            self,
+            (origin.x - REACH, origin.x + SIZE + REACH),
+            (origin.z - REACH, origin.z + SIZE + REACH),
+            |(p, shape, orient, colour)| built(p, shape, orient, colour),
         );
         underground::for_each(
             self,
@@ -415,12 +423,7 @@ impl WorldGen {
             (origin.z, origin.z + SIZE),
             |p, shape, orient, colour| insert(p, shape, orient, colour, BrickFlags::default()),
         );
-        roads::for_each(
-            self,
-            (origin.x, origin.x + SIZE),
-            (origin.z, origin.z + SIZE),
-            |(p, shape, orient, colour)| insert(p, shape, orient, colour, BrickFlags::default()),
-        );
+
         let mut emit = |p: I64Vec3, shape: ShapeId, orient: Orientation, colour: Colour| {
             insert(p, shape, orient, colour, BrickFlags::NATURAL)
         };

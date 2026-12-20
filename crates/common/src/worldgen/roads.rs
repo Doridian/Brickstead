@@ -34,6 +34,10 @@ const SMOOTH: i64 = 400;
 const STEP: i64 = 40;
 /// Street lamps along a freeway, this many studs apart.
 const LAMPS: i64 = 32;
+/// The longest bridge, in units.
+const MAX_SPAN: i64 = 2400;
+/// Bridge piers, this many studs apart.
+const PIERS: i64 = 12;
 
 /// Kinds of road, widest first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -83,6 +87,9 @@ pub struct Road {
     ends: [(i64, i64, i64); 2],
     /// Where its two legs meet.
     corner: (i64, i64),
+    /// Bridges: where the road is a deck over water or a valley, as the
+    /// range along it (exclusive) and the deck's height.
+    bridges: Vec<(i64, i64, i64)>,
 }
 
 /// The land's height without roads (what towns make of the natural land).
@@ -102,6 +109,14 @@ struct Near {
 impl Road {
     fn half(&self) -> i64 {
         self.class.width() * STUD / 2
+    }
+
+    /// The deck's height, if the road is a bridge `s` units along it.
+    fn bridge(&self, s: i64) -> Option<i64> {
+        self.bridges
+            .iter()
+            .find(|b| s > b.0 && s < b.1)
+            .map(|b| b.2)
     }
 
     /// The road's height `s` units along it.
@@ -377,13 +392,8 @@ fn plan(seed: u64, a: &Town, b: &Town, x_first: bool) -> Option<Road> {
             land(seed, x, z)
         })
         .collect();
-    let wet = raw.iter().filter(|&&h| h < SEA_LEVEL).count();
-    let deep = raw.iter().any(|&h| h < SEA_LEVEL - 10 * COURSE);
-    if deep || wet * 2 > raw.len() {
-        return None;
-    }
     let w = (SMOOTH / STEP) as usize;
-    let heights = (0..raw.len())
+    let mut heights: Vec<i64> = (0..raw.len())
         .map(|i| {
             let (lo, hi) = (i.saturating_sub(w), (i + w).min(raw.len() - 1));
             let avg = raw[lo..=hi].iter().sum::<i64>() / (hi - lo + 1) as i64;
@@ -404,13 +414,85 @@ fn plan(seed: u64, a: &Town, b: &Town, x_first: bool) -> Option<Road> {
             (ground as f64 + (h - ground) as f64 * k).floor() as i64
         })
         .collect();
+    let bridges = bridges(&raw, &mut heights, |i| {
+        let (x, z) = at(i as i64 * STEP);
+        inside(a, x, z) || inside(b, x, z)
+    })?;
     Some(Road {
         class,
         legs,
         heights,
         ends: [(a.x0, a.z0, a.size), (b.x0, b.z0, b.size)],
         corner,
+        bridges,
     })
+}
+
+/// Bridges along a road with the land's heights `raw` and its own
+/// `heights` (every `STEP`), which are raised to each deck and ramp up to
+/// it; `in_town` says which samples are in a town. None if the road would
+/// need too long a bridge, one over too deep water, or more bridge than road.
+fn bridges(
+    raw: &[i64],
+    heights: &mut [i64],
+    in_town: impl Fn(usize) -> bool,
+) -> Option<Vec<(i64, i64, i64)>> {
+    let n = raw.len();
+    // Water, or ground well below the road.
+    let low: Vec<bool> = (0..n)
+        .map(|i| !in_town(i) && (raw[i] < SEA_LEVEL || raw[i] < heights[i] - 5 * COURSE))
+        .collect();
+    let mut spans = Vec::new();
+    let mut i = 0;
+    let mut total = 0;
+    while i < n {
+        if !low[i] {
+            i += 1;
+            continue;
+        }
+        let mut j = i;
+        while j + 1 < n && low[j + 1] {
+            j += 1;
+        }
+        let len = (j - i + 1) as i64 * STEP;
+        let deepest = raw[i..=j].iter().min().copied().unwrap_or(0);
+        if len > MAX_SPAN || deepest < SEA_LEVEL - 16 * COURSE {
+            return None;
+        }
+        total += len;
+        // From the dry samples either side.
+        let (a, b) = (i.saturating_sub(1), (j + 1).min(n - 1));
+        let h = heights[a].max(heights[b]).max(SEA_LEVEL + 3 * COURSE);
+        let h = (h + PLATE - 1).div_euclid(PLATE) * PLATE;
+        spans.push((a, b, h));
+        i = j + 1;
+    }
+    if total * 2 > n as i64 * STEP {
+        return None;
+    }
+    // Ramps up to each deck, 1 in 3, then the decks themselves.
+    for &(a, b, h) in &spans {
+        for d in 1..=(3 * 16 * COURSE / STEP) as usize {
+            let rise = h - d as i64 * STEP / 3;
+            for k in [a.checked_sub(d), Some(b + d).filter(|&k| k < n)]
+                .into_iter()
+                .flatten()
+            {
+                if !in_town(k) {
+                    heights[k] = heights[k].max(rise);
+                }
+            }
+        }
+    }
+    for &(a, b, h) in &spans {
+        heights[a..=b].iter_mut().for_each(|v| *v = h);
+    }
+    Some(
+        spans
+            .into_iter()
+            .map(|(a, b, h)| (a as i64 * STEP, b as i64 * STEP, h))
+            .collect(),
+    )
 }
 
 /// Every road that can reach into x0..x1, z0..z1.
@@ -442,7 +524,13 @@ pub fn adjust(seed: u64, x: i64, z: i64, land: i64) -> i64 {
         if let Some(n) = road.near(x, z)
             && best.is_none_or(|(out, _)| n.out < out)
         {
-            best = Some((n.out, road.height(n.s)));
+            // Under a bridge the land stays, cut away a course below the
+            // deck if it reaches up to it.
+            let h = match road.bridge(n.s) {
+                Some(deck) => land.min(deck - 2 * PLATE - COURSE),
+                None => road.height(n.s),
+            };
+            best = Some((n.out, h));
         }
     }
     let Some((out, h)) = best else {
@@ -506,66 +594,205 @@ fn marking(road: &Road, leg: Leg, x: i64, z: i64) -> Colour {
     }
 }
 
-/// Every piece of road (tiles, and lamps along freeways) whose stud
-/// columns are in x0..x1, z0..z1, which must be on the stud grid.
+/// What a road makes of a stud column.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Cell {
+    /// A tile on the ground at this height.
+    Paved(i64, Colour),
+    /// A bridge deck whose road surface is at this height: plates under
+    /// it, a tile (or a kerb at its edges) on it.
+    Deck(i64, Colour, bool),
+}
+
+/// What the first of `found` roads over stud column (x, z) (its corner)
+/// makes of it.
+fn cell(wg: &WorldGen, found: &[Rc<Option<Road>>], x: i64, z: i64) -> Option<Cell> {
+    let (mx, mz) = (x + STUD / 2, z + STUD / 2);
+    found.iter().find_map(|r| {
+        let road = r.as_ref().as_ref().expect("only roads");
+        let n = road.near(mx, mz).filter(|n| n.out < 0)?;
+        let colour = marking(road, n.leg, mx, mz);
+        Some(match road.bridge(n.s) {
+            Some(deck) => {
+                let p = if n.leg.along_x { mz } else { mx };
+                let across = (p - (n.leg.at - road.half())).div_euclid(STUD);
+                Cell::Deck(
+                    deck,
+                    colour,
+                    across == 0 || across == road.class.width() - 1,
+                )
+            }
+            None => Cell::Paved(super::structures::column_top(wg, x, z), colour),
+        })
+    })
+}
+
+/// Every piece of road (tiles, bridges, and lamps along freeways) placed
+/// at a stud column in x0..x1, z0..z1, which must be on the stud grid.
+/// Pieces are laid out on a grid fixed in the world, so asking about any
+/// area gives the same pieces (some reaching a little beyond it).
 pub fn for_each(wg: &WorldGen, x: (i64, i64), z: (i64, i64), mut emit: impl FnMut(Piece)) {
     let seed = wg.seed;
-    let found = roads_in(seed, x, z);
+    // Pieces up to 4 studs from their corner, which may be outside.
+    let found = roads_in(seed, (x.0, x.1 + 4 * STUD), (z.0, z.1 + 4 * STUD));
     if found.is_empty() {
         return;
     }
-    let (w, d) = ((x.1 - x.0) / STUD, (z.1 - z.0) / STUD);
-    // Tiles: each stud column's colour and height, then covered a height
-    // and colour at a time.
-    let mut cells: Vec<Option<(i64, Colour)>> = vec![None; (w * d) as usize];
-    let mut lamps = Vec::new();
+    let mut b = Build::new(&wg.structures);
+    const B: i64 = 4 * STUD;
+    // Blocks of 4 × 4 studs whose corner is in the area, at an offset of
+    // `off` studs.
+    let blocks = |off: i64| {
+        let o = off * STUD;
+        let (bx0, bz0) = (
+            (x.0 - o).div_euclid(B) * B + o,
+            (z.0 - o).div_euclid(B) * B + o,
+        );
+        (0..)
+            .map(move |k| bz0 + k * B)
+            .take_while(move |&bz| bz < z.1)
+            .flat_map(move |bz| {
+                (0..)
+                    .map(move |k| bx0 + k * B)
+                    .take_while(move |&bx| bx < x.1)
+                    .map(move |bx| (bx, bz))
+            })
+            .filter(move |&(bx, bz)| bx >= x.0 && bz >= z.0)
+    };
+    // Each block's cells, then covered a kind at a time.
+    let lay = |b: &mut Build,
+               bx: i64,
+               bz: i64,
+               cells: &[Option<Cell>; 16],
+               what: &dyn Fn(Cell) -> Option<(i64, &'static str, Colour)>| {
+        let mut kinds: Vec<(i64, &'static str, Colour)> =
+            cells.iter().flatten().filter_map(|&c| what(c)).collect();
+        kinds.sort_by_key(|&(h, k, c)| (h, k, c.0));
+        kinds.dedup();
+        for (h, kind, c) in kinds {
+            let mut mask: Vec<bool> = cells
+                .iter()
+                .map(|&k| k.and_then(what) == Some((h, kind, c)))
+                .collect();
+            let sizes = if kind == "brick" { KERB } else { TILES };
+            b.cover(bx, h, bz, 4, 4, &mut mask, kind, sizes, c);
+        }
+    };
+    let cells_of = |bx: i64, bz: i64| -> [Option<Cell>; 16] {
+        std::array::from_fn(|k| {
+            cell(
+                wg,
+                &found,
+                bx + (k as i64 % 4) * STUD,
+                bz + (k as i64 / 4) * STUD,
+            )
+        })
+    };
+    // Tiles, kerbs and the deck's lower plates.
+    for (bx, bz) in blocks(0) {
+        let cells = cells_of(bx, bz);
+        if cells.iter().all(Option::is_none) {
+            continue;
+        }
+        lay(&mut b, bx, bz, &cells, &|c| match c {
+            Cell::Paved(h, c) => Some((h, "tile", c)),
+            Cell::Deck(h, _, true) => Some((h, "brick", colour::LIGHT_GREY)),
+            Cell::Deck(h, c, false) => Some((h, "tile", c)),
+        });
+        lay(&mut b, bx, bz, &cells, &|c| match c {
+            Cell::Deck(h, _, _) => Some((h - 2 * PLATE, "plate", colour::LIGHT_GREY)),
+            Cell::Paved(..) => None,
+        });
+    }
+    // The deck's upper plates, staggered so each holds those beside it.
+    for (bx, bz) in blocks(2) {
+        let cells = cells_of(bx, bz);
+        lay(&mut b, bx, bz, &cells, &|c| match c {
+            Cell::Deck(h, _, _) => Some((h - PLATE, "plate", colour::DARK_GREY)),
+            Cell::Paved(..) => None,
+        });
+    }
+    // Piers: 2 × 2 columns from the ground up to the deck, in from its
+    // edges, every so often and at each end.
     for r in &found {
         let road = r.as_ref().as_ref().expect("only roads");
-        for j in 0..d {
-            for i in 0..w {
-                let (cx, cz) = (x.0 + i * STUD, z.0 + j * STUD);
-                if cells[(j * w + i) as usize].is_some() {
-                    continue;
-                }
-                let (mx, mz) = (cx + STUD / 2, cz + STUD / 2);
-                if let Some(n) = road.near(mx, mz)
-                    && n.out < 0
-                {
-                    let top = super::structures::column_top(wg, cx, cz);
-                    cells[(j * w + i) as usize] = Some((top, marking(road, n.leg, mx, mz)));
-                }
-            }
+        if road.bridges.is_empty() {
+            continue;
         }
-        if road.class == Class::Freeway {
-            for l in &road.legs {
-                let first = (l.lo + road.half()).div_euclid(LAMPS * STUD) + 1;
-                let last = (l.hi - road.half()).div_euclid(LAMPS * STUD);
-                for k in first..=last {
-                    let t = k * LAMPS * STUD;
-                    for side in [-1, 1] {
-                        let p = l.at + side * (road.half() + STUD) - (side < 0) as i64 * STUD;
-                        let (lx, lz) = if l.along_x { (t, p) } else { (p, t) };
-                        if (x.0..x.1).contains(&lx) && (z.0..z.1).contains(&lz) {
-                            lamps.push((lx, lz));
+        let w = road.class.width();
+        let acrosses: &[i64] = if w > 4 { &[1, w - 3] } else { &[1] };
+        for l in &road.legs {
+            for &across in acrosses {
+                let p = l.at - road.half() + across * STUD;
+                let t0 = l.lo.div_euclid(2 * STUD) * 2 * STUD;
+                for t in (t0..=l.hi).step_by(2 * STUD as usize) {
+                    let (px, pz) = if l.along_x { (t, p) } else { (p, t) };
+                    if !(x.0..x.1).contains(&px) || !(z.0..z.1).contains(&pz) {
+                        continue;
+                    }
+                    let deck = |t: i64| {
+                        let (cx, cz) = if l.along_x { (t, p) } else { (p, t) };
+                        match cell(wg, &found, cx, cz) {
+                            Some(Cell::Deck(h, ..)) => Some(h),
+                            _ => None,
                         }
+                    };
+                    let Some(h) = deck(t).filter(|_| deck(t + STUD).is_some()) else {
+                        continue;
+                    };
+                    let end = deck(t - STUD).is_none() || deck(t + 2 * STUD).is_none();
+                    if !end && t.div_euclid(2 * STUD).rem_euclid(PIERS / 2) != 0 {
+                        continue;
+                    }
+                    let ground = (0..4)
+                        .map(|k| {
+                            super::structures::column_top(
+                                wg,
+                                px + (k % 2) * STUD,
+                                pz + (k / 2) * STUD,
+                            )
+                        })
+                        .max()
+                        .expect("four columns");
+                    let top = h - 2 * PLATE;
+                    let mut y = ground;
+                    while y + COURSE <= top {
+                        b.put("brick_2x2", px, y, pz, 0, colour::LIGHT_GREY);
+                        y += COURSE;
+                    }
+                    while y + PLATE <= top {
+                        b.put("plate_2x2", px, y, pz, 0, colour::LIGHT_GREY);
+                        y += PLATE;
                     }
                 }
             }
         }
     }
-    let mut b = Build::new(&wg.structures);
-    let mut kinds: Vec<(i64, Colour)> = cells.iter().flatten().copied().collect();
-    kinds.sort_by_key(|&(h, c)| (h, c.0));
-    kinds.dedup();
-    for (h, c) in kinds {
-        let mut mask: Vec<bool> = cells.iter().map(|&k| k == Some((h, c))).collect();
-        b.cover(x.0, h, z.0, w, d, &mut mask, "tile", TILES, c);
-    }
-    for (lx, lz) in lamps {
-        // Not on the road itself (where another leg passes).
-        if paving(seed, lx, lz).is_none() {
-            let top = super::structures::column_top(wg, lx, lz);
-            towns::street_lamp(&mut b, lx, top, lz);
+    // Lamps along freeways, off the road, not on bridges.
+    for r in &found {
+        let road = r.as_ref().as_ref().expect("only roads");
+        if road.class != Class::Freeway {
+            continue;
+        }
+        for l in &road.legs {
+            let first = (l.lo + road.half()).div_euclid(LAMPS * STUD) + 1;
+            let last = (l.hi - road.half()).div_euclid(LAMPS * STUD);
+            for k in first..=last {
+                let t = k * LAMPS * STUD;
+                if road.bridge(l.s0 + (t - l.from).abs()).is_some() {
+                    continue;
+                }
+                for side in [-1, 1] {
+                    let p = l.at + side * (road.half() + STUD) - (side < 0) as i64 * STUD;
+                    let (lx, lz) = if l.along_x { (t, p) } else { (p, t) };
+                    // Not on the road itself (where another leg passes).
+                    let inside = (x.0..x.1).contains(&lx) && (z.0..z.1).contains(&lz);
+                    if inside && paving(seed, lx, lz).is_none() {
+                        let top = super::structures::column_top(wg, lx, lz);
+                        towns::street_lamp(&mut b, lx, top, lz);
+                    }
+                }
+            }
         }
     }
     for p in b.out {
@@ -573,6 +800,8 @@ pub fn for_each(wg: &WorldGen, x: (i64, i64), z: (i64, i64), mut emit: impl FnMu
     }
 }
 
+/// Kerb bricks along a deck's edge.
+const KERB: &[(i64, i64)] = &[(1, 4), (4, 1), (1, 2), (2, 1), (1, 1)];
 const TILES: &[(i64, i64)] = &[(4, 4), (2, 4), (4, 2), (2, 2), (1, 2), (2, 1), (1, 1)];
 
 /// The pieces of every road with a stud column in the area, for tests.
@@ -596,6 +825,34 @@ pub fn sample(seed: u64, r: i64) -> Vec<(Class, glam::I64Vec3)> {
                     let (x, z) = if l.along_x { (t, l.at) } else { (l.at, t) };
                     let s = l.s0 + (t - l.from).abs();
                     out.push((road.class, glam::I64Vec3::new(x, road.height(s), z)));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The middle of each bridge near spawn, at its deck's height, for tests.
+#[cfg(test)]
+pub fn bridge_sample(seed: u64, r: i64) -> Vec<(Class, glam::I64Vec3)> {
+    let mut out = Vec::new();
+    for tz in -r..=r {
+        for tx in -r..=r {
+            for city in [false, true] {
+                let r = road(seed, tx, tz, city);
+                let Some(road) = r.as_ref() else {
+                    continue;
+                };
+                for &(s0, s1, h) in &road.bridges {
+                    let s = (s0 + s1) / 2;
+                    for l in &road.legs {
+                        if (l.s0..=l.s0 + l.hi - l.lo).contains(&(s)) {
+                            let dir = if l.from == l.lo { 1 } else { -1 };
+                            let t = l.from + dir * (s - l.s0);
+                            let (x, z) = if l.along_x { (t, l.at) } else { (l.at, t) };
+                            out.push((road.class, glam::I64Vec3::new(x, h, z)));
+                        }
+                    }
                 }
             }
         }

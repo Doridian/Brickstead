@@ -46,7 +46,7 @@ fn golden() {
         let pos = surface_section_at(&wg, pos);
         hash ^= fnv1a(&blob(&reg, &wg, pos)).rotate_left(offset.x as u32);
     }
-    assert_eq!(GEN_VERSION, 16);
+    assert_eq!(GEN_VERSION, 17);
     assert_eq!(
         hash, 0x639b_8bb6_8d70_23d3,
         "worldgen output changed: {hash:#x}"
@@ -668,6 +668,49 @@ fn roads_join_towns() {
         assert!(
             falling.is_empty(),
             "{class:?} at {p}: {} loose groups",
+            falling.len()
+        );
+    }
+}
+
+/// Roads cross water and valleys on bridges that stand on their piers,
+/// with the water flowing round them.
+#[test]
+fn bridges_stand() {
+    let reg = ShapeRegistry::builtin();
+    let wg = WorldGen::new(SEED, &reg);
+    let found = roads::bridge_sample(SEED, 6);
+    assert!(found.len() >= 2, "only {found:?}");
+    for &(class, p) in found.iter().take(4) {
+        let (world, bottom) = build_around(&reg, &wg, p.x, p.z);
+        let mut built = Vec::new();
+        let mut piers = 0;
+        for (pos, section) in world.sections() {
+            for (_, b) in section.iter() {
+                let q = pos.origin() + b.pos.get().as_i64vec3();
+                let near =
+                    (q.x - p.x).abs() < 400 && (q.z - p.z).abs() < 400 && q.y >= bottom + SIZE;
+                if near && !b.flags.contains(BrickFlags::NATURAL) {
+                    piers += (reg.get(b.kind.shape).unwrap().name == "brick_2x2") as usize;
+                    built.push(crate::world::Brick {
+                        kind: b.kind,
+                        pos: q,
+                        orient: b.orient,
+                        flags: b.flags,
+                    });
+                }
+            }
+        }
+        assert!(
+            built.len() > 40,
+            "{class:?} bridge at {p}: only {} pieces",
+            built.len()
+        );
+        assert!(piers > 0, "{class:?} bridge at {p}: no piers");
+        let falling = crate::connect::unsupported(&reg, &world, &built);
+        assert!(
+            falling.is_empty(),
+            "{class:?} bridge at {p}: {} loose groups",
             falling.len()
         );
     }
