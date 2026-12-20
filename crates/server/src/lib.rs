@@ -216,7 +216,7 @@ impl Server {
                     c.pending.push(col);
                 }
             }
-            ClientMsg::Edit(op) => {
+            ClientMsg::Edit(seq, op) => {
                 let applied = self.apply(op);
                 log::debug!(
                     "edit {op:?}: {}",
@@ -226,19 +226,23 @@ impl Server {
                         "refused"
                     }
                 );
-                if let Some((section, from_version)) = applied {
-                    let col = IVec2::new(section.0.x, section.0.z);
-                    for c in &mut self.clients {
-                        if c.sent.contains_key(&col) {
-                            c.send(ServerMsg::Edit {
-                                section,
-                                from_version,
-                                op,
-                            });
-                        }
+                let Some((section, from_version)) = applied else {
+                    self.clients[i].send(ServerMsg::Rejected { seq });
+                    return;
+                };
+                let col = IVec2::new(section.0.x, section.0.z);
+                for (j, c) in self.clients.iter_mut().enumerate() {
+                    let mine = j == i;
+                    if mine || c.sent.contains_key(&col) {
+                        c.send(ServerMsg::Edit {
+                            section,
+                            from_version,
+                            op,
+                            seq: mine.then_some(seq),
+                        });
                     }
-                    self.deepen(section);
                 }
+                self.deepen(section);
             }
         }
     }

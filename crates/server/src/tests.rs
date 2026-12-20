@@ -95,6 +95,7 @@ fn edits(msgs: &[ServerMsg]) -> Vec<(SectionPos, u64, EditOp)> {
                 section,
                 from_version,
                 op,
+                ..
             } => Some((*section, *from_version, *op)),
             _ => None,
         })
@@ -116,8 +117,8 @@ fn edits_reach_every_client_that_has_the_section() {
 
     // Placing in free air works; placing into the same space doesn't.
     let brick = tower_brick(&server, 200);
-    a.send(ClientMsg::Edit(EditOp::Place(brick))).unwrap();
-    a.send(ClientMsg::Edit(EditOp::Place(brick))).unwrap();
+    a.send(ClientMsg::Edit(0, EditOp::Place(brick))).unwrap();
+    a.send(ClientMsg::Edit(0, EditOp::Place(brick))).unwrap();
     server.tick();
     let (ea, eb) = (edits(&drain(&a)), edits(&drain(&b)));
     assert_eq!(ea.len(), 1);
@@ -126,12 +127,12 @@ fn edits_reach_every_client_that_has_the_section() {
     let (section, v0, _) = ea[0];
 
     // Removing it again bumps the version once more.
-    b.send(ClientMsg::Edit(EditOp::Remove(brick))).unwrap();
+    b.send(ClientMsg::Edit(0, EditOp::Remove(brick))).unwrap();
     server.tick();
     let ea = edits(&drain(&a));
     assert_eq!(ea, vec![(section, v0 + 1, EditOp::Remove(brick))]);
     // Gone: a second removal is ignored.
-    b.send(ClientMsg::Edit(EditOp::Remove(brick))).unwrap();
+    b.send(ClientMsg::Edit(0, EditOp::Remove(brick))).unwrap();
     server.tick();
     assert!(edits(&drain(&a)).is_empty());
 }
@@ -144,7 +145,7 @@ fn bricks_overlapping_terrain_are_refused() {
     drain(&a);
     // Well inside the ground.
     let brick = tower_brick(&server, -200);
-    a.send(ClientMsg::Edit(EditOp::Place(brick))).unwrap();
+    a.send(ClientMsg::Edit(0, EditOp::Place(brick))).unwrap();
     server.tick();
     assert!(edits(&drain(&a)).is_empty());
 }
@@ -161,7 +162,7 @@ fn edits_survive_a_restart_and_stream_as_full_sections() {
         server.tick();
         drain(&a);
         let brick = tower_brick(&server, 0);
-        a.send(ClientMsg::Edit(EditOp::Place(brick))).unwrap();
+        a.send(ClientMsg::Edit(0, EditOp::Place(brick))).unwrap();
         server.tick();
         edits(&drain(&a))[0].0
         // Dropping the server saves.
@@ -190,7 +191,7 @@ fn edits_survive_a_restart_and_stream_as_full_sections() {
 
     // And the brick is still there to be removed.
     let brick = tower_brick(&server, 0);
-    a.send(ClientMsg::Edit(EditOp::Remove(brick))).unwrap();
+    a.send(ClientMsg::Edit(0, EditOp::Remove(brick))).unwrap();
     server.tick();
     assert_eq!(edits(&drain(&a)).len(), 1);
     drop(server);
@@ -223,7 +224,7 @@ fn digging_down_streams_the_sections_below() {
         let r = superbrick_common::world::BrickRef { section: pos, slot };
         (r, server.world.get(r).unwrap())
     };
-    a.send(ClientMsg::Edit(EditOp::Remove(WireBrick::new(&brick))))
+    a.send(ClientMsg::Edit(0, EditOp::Remove(WireBrick::new(&brick))))
         .unwrap();
     server.tick();
     let msgs = drain(&a);
@@ -247,7 +248,7 @@ fn digging_down_streams_the_sections_below() {
         }
     }
     // Not sent twice.
-    a.send(ClientMsg::Edit(EditOp::Place(WireBrick::new(&brick))))
+    a.send(ClientMsg::Edit(0, EditOp::Place(WireBrick::new(&brick))))
         .unwrap();
     server.tick();
     let again = drain(&a)

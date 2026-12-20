@@ -41,6 +41,8 @@ pub struct Session {
     /// drawn, easing towards that.
     players: HashMap<u32, (DVec3, DVec3)>,
     last_update: Option<Instant>,
+    /// Number of the last edit sent.
+    next_seq: u32,
     idle_since: Option<Instant>,
     /// Spawn point from the server, until the app takes it.
     spawn: Option<DVec3>,
@@ -81,6 +83,7 @@ impl Session {
             reported: None,
             players: HashMap::new(),
             last_update: None,
+            next_seq: 0,
             idle_since: None,
             spawn: None,
             #[cfg(target_arch = "wasm32")]
@@ -114,6 +117,7 @@ impl Session {
             reported: None,
             players: HashMap::new(),
             last_update: None,
+            next_seq: 0,
             idle_since: None,
             spawn: None,
         })
@@ -207,10 +211,16 @@ impl Session {
         self.terrain.as_ref()
     }
 
-    /// Ask the server to change the world.
+    /// Change the world: shown at once, then confirmed or undone by the
+    /// server. Edits that can't apply to what we have aren't sent.
     pub fn edit(&mut self, op: EditOp) {
+        self.next_seq = self.next_seq.wrapping_add(1);
+        let seq = self.next_seq;
+        if !self.terrain.as_mut().is_some_and(|t| t.predict(seq, op)) {
+            return;
+        }
         // A lost connection shows up in the next update.
-        let _ = self.end().send(ClientMsg::Edit(op));
+        let _ = self.end().send(ClientMsg::Edit(seq, op));
     }
 
     /// Wait for terrain to settle again before `is_loaded` (after an edit).

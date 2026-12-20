@@ -177,6 +177,13 @@ impl World {
         Some(to_world(r.section, b))
     }
 
+    /// Set a section's version, as when undoing a predicted edit.
+    pub fn set_version(&mut self, pos: SectionPos, version: u64) {
+        if let Some(s) = self.sections.get_mut(&pos) {
+            Arc::make_mut(s).set_version(version);
+        }
+    }
+
     /// Look a brick up by its [`BrickKey`].
     pub fn find(&self, reg: &ShapeRegistry, key: BrickKey) -> Option<BrickRef> {
         let shape = reg.get(key.shape)?;

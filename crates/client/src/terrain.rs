@@ -32,6 +32,17 @@ pub enum TerrainEvent {
     Remove(SectionPos),
 }
 
+/// One of our own edits, applied before the server confirmed it.
+struct Prediction {
+    seq: u32,
+    op: EditOp,
+    /// The brick placed or removed.
+    brick: Brick,
+    /// The section that owns it, and its version before the edit.
+    section: SectionPos,
+    version: u64,
+}
+
 pub struct Terrain {
     jobs: Jobs,
     world: World,
@@ -53,6 +64,12 @@ pub struct Terrain {
     remesh: HashSet<SectionPos>,
     /// Edits for sections still loading, in order.
     pending_edits: HashMap<SectionPos, Vec<(u64, EditOp)>>,
+    /// Our own edits, applied ahead of the server's answer, oldest first.
+    predictions: Vec<Prediction>,
+    /// Predictions taken off by `rewind`, newest first, for `replay`.
+    unwound: Vec<Prediction>,
+    /// Predictions dropped because the server's state contradicted them.
+    dropped: usize,
     /// Messages for the server.
     outbox: Vec<ClientMsg>,
     ctx: Arc<Context>,
@@ -73,6 +90,9 @@ impl Terrain {
             ctx,
             remesh: HashSet::new(),
             pending_edits: HashMap::new(),
+            predictions: Vec::new(),
+            unwound: Vec::new(),
+            dropped: 0,
             outbox: Vec::new(),
             world: World::new(),
             columns: HashMap::new(),
@@ -108,7 +128,22 @@ impl Terrain {
                 section,
                 from_version,
                 op,
-            } => self.edit(section, from_version, op, emit),
+                seq,
+            } => {
+                // The server's edits apply beneath our predictions.
+                self.rewind();
+                self.edit(section, from_version, op, emit);
+                if let Some(seq) = seq {
+                    self.unwound.retain(|p| p.seq != seq);
+                }
+                self.replay();
+            }
+            ServerMsg::Rejected { seq } => {
+                self.rewind();
+                self.unwound.retain(|p| p.seq != seq);
+                self.replay();
+                log::info!("edit {seq} was refused");
+            }
             ServerMsg::Welcome { .. } | ServerMsg::Players(_) => {}
         }
     }
@@ -131,6 +166,95 @@ impl Terrain {
     /// Whether a brick would fit without overlapping what we know of.
     pub fn fits(&self, brick: &Brick) -> bool {
         matches!(self.world.find_overlap(&self.ctx.reg, brick), Ok(None))
+    }
+
+    /// Apply our own edit `seq` straight away, ahead of the server's answer
+    /// (§7.3). Returns false if it can't apply to what we have, in which
+    /// case the server would refuse it too.
+    pub fn predict(&mut self, seq: u32, op: EditOp) -> bool {
+        let section = SectionPos::containing(op.wire().position());
+        if !self.known.contains(&section) {
+            return false;
+        }
+        let Some(p) = self.apply_prediction(seq, op) else {
+            return false;
+        };
+        self.predictions.push(p);
+        true
+    }
+
+    /// Apply `op` without checking versions, remembering how to undo it.
+    fn apply_prediction(&mut self, seq: u32, op: EditOp) -> Option<Prediction> {
+        let reg = &self.ctx.reg;
+        let section = SectionPos::containing(op.wire().position());
+        let version = self.world.section(section).map_or(0, |s| s.version());
+        let brick = match op {
+            EditOp::Place(w) => {
+                let brick = w.brick(reg)?;
+                self.world.place(reg, brick).ok()?;
+                brick
+            }
+            EditOp::Remove(w) => {
+                let r = self.world.find(reg, w.key(reg)?)?;
+                self.world.remove(reg, r)?
+            }
+        };
+        self.remesh_brick(&brick);
+        Some(Prediction {
+            seq,
+            op,
+            brick,
+            section,
+            version,
+        })
+    }
+
+    /// Undo every prediction, newest first, back to the server's state.
+    fn rewind(&mut self) {
+        for p in std::mem::take(&mut self.predictions).into_iter().rev() {
+            let reg = &self.ctx.reg;
+            match p.op {
+                EditOp::Place(_) => {
+                    let key = p.brick.key();
+                    if let Some(r) = self.world.find(reg, key) {
+                        self.world.remove(reg, r);
+                    }
+                }
+                EditOp::Remove(_) => {
+                    let _ = self.world.place(reg, p.brick);
+                }
+            }
+            self.world.set_version(p.section, p.version);
+            self.remesh_brick(&p.brick);
+            self.unwound.push(p);
+        }
+    }
+
+    /// Apply the rewound predictions again, oldest first, dropping any that
+    /// no longer fit the server's state.
+    fn replay(&mut self) {
+        for p in std::mem::take(&mut self.unwound).into_iter().rev() {
+            match self.apply_prediction(p.seq, p.op) {
+                Some(again) => self.predictions.push(again),
+                None => {
+                    self.dropped += 1;
+                    log::info!("edit {} no longer applies; dropped", p.seq);
+                }
+            }
+        }
+    }
+
+    fn remesh_brick(&mut self, brick: &Brick) {
+        let shape = self
+            .ctx
+            .reg
+            .get(brick.kind.shape)
+            .expect("checked when applied");
+        let size = shape.placed_bounds(brick.orient).max.as_i64vec3();
+        self.remesh_around(WorldBox {
+            min: brick.pos,
+            max: brick.pos + size,
+        });
     }
 
     fn edit(
@@ -195,12 +319,7 @@ impl Terrain {
             self.resync(column(section), emit);
             return;
         };
-        let shape = reg.get(brick.kind.shape).expect("checked when applied");
-        let size = shape.placed_bounds(brick.orient).max.as_i64vec3();
-        self.remesh_around(WorldBox {
-            min: brick.pos,
-            max: brick.pos + size,
-        });
+        self.remesh_brick(&brick);
     }
 
     /// Mesh again every section owning bricks that touch `b`.
@@ -585,7 +704,7 @@ mod tests {
         let low = brick(ground + 30);
         let high = brick(ground + 2 * SECTION_SIZE as i64);
         for b in [low, high] {
-            end.send(ClientMsg::Edit(EditOp::Place(b))).unwrap();
+            end.send(ClientMsg::Edit(0, EditOp::Place(b))).unwrap();
         }
         uploads.borrow_mut().clear();
         settle(&mut t);
@@ -607,9 +726,110 @@ mod tests {
         );
 
         // Removing the high one takes it away again.
-        end.send(ClientMsg::Edit(EditOp::Remove(high))).unwrap();
+        end.send(ClientMsg::Edit(0, EditOp::Remove(high))).unwrap();
         settle(&mut t);
         assert_eq!(hit(&t, ground + 2 * 640 + 50), None);
         assert!(t.known.contains(&high_section));
+    }
+
+    #[test]
+    fn predicted_edits_show_at_once_and_settle() {
+        use superbrick_common::protocol::{EditOp, WireBrick};
+        use superbrick_common::shape::{BrickKind, Colour};
+
+        let mut server = Server::new(1, None);
+        let end = server.connect();
+        // A second player, who only edits.
+        let other = server.connect();
+        let mut t = Terrain::new(1);
+        end.send(ClientMsg::Hello {
+            gen_version: GEN_VERSION,
+        })
+        .unwrap();
+        let cam = DVec3::ZERO;
+        end.send(ClientMsg::Position(cam)).unwrap();
+        let mut pump = |t: &mut Terrain, ticks: usize| {
+            for _ in 0..ticks {
+                server.tick();
+                while let Some(msg) = end.try_recv().unwrap() {
+                    t.handle(msg, &mut |_| {});
+                }
+                t.update(cam, Duration::from_millis(50), &mut |_| {});
+                for msg in t.take_outbox() {
+                    end.send(msg).unwrap();
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        let start = Instant::now();
+        while !t.is_idle() || start.elapsed() < Duration::from_millis(200) {
+            pump(&mut t, 1);
+            assert!(start.elapsed() < Duration::from_secs(120), "stuck");
+        }
+
+        let reg = ShapeRegistry::builtin();
+        let ground = jobs::context(1).wg.surface_height(0, 0);
+        let brick = WireBrick::new(&Brick {
+            kind: BrickKind {
+                shape: reg.by_name("brick_2x2").unwrap(),
+                colour: Colour(2),
+            },
+            pos: I64Vec3::new(0, ground + 30, 0),
+            orient: superbrick_common::orientation::Orientation::IDENTITY,
+            flags: Default::default(),
+        });
+        let section = SectionPos::containing(brick.position());
+        let version = |t: &Terrain| t.world.section(section).unwrap().version();
+        let hit = |t: &Terrain| {
+            t.raycast(
+                DVec3::new(10.0, (ground + 80) as f64, 10.0),
+                DVec3::NEG_Y,
+                100.0,
+            )
+            .map(|(b, _, _)| WireBrick::new(&b))
+        };
+        let v0 = version(&t);
+
+        // Shown before the server has heard of it.
+        assert!(t.predict(1, EditOp::Place(brick)));
+        assert_eq!(hit(&t), Some(brick));
+        // A second copy can't be predicted: it overlaps the first.
+        assert!(!t.predict(2, EditOp::Place(brick)));
+
+        // Confirmed: one brick, one version step, nothing left pending.
+        end.send(ClientMsg::Edit(1, EditOp::Place(brick))).unwrap();
+        pump(&mut t, 3);
+        assert_eq!(hit(&t), Some(brick));
+        assert_eq!(version(&t), v0 + 1);
+        assert!(t.predictions.is_empty());
+        assert_eq!(t.dropped, 0, "a confirmed edit isn't a conflict");
+
+        // Another player gets a brick into the same spot first: ours is
+        // refused, and theirs replaces our prediction.
+        let ours = WireBrick {
+            pos: [40, ground + 30, 0],
+            ..brick
+        };
+        let theirs = WireBrick { colour: 4, ..ours };
+        assert!(t.predict(3, EditOp::Place(ours)));
+        other
+            .send(ClientMsg::Edit(1, EditOp::Place(theirs)))
+            .unwrap();
+        pump(&mut t, 1);
+        end.send(ClientMsg::Edit(3, EditOp::Place(ours))).unwrap();
+        pump(&mut t, 3);
+        let at = |t: &Terrain, x: f64| {
+            t.raycast(
+                DVec3::new(x, (ground + 80) as f64, 10.0),
+                DVec3::NEG_Y,
+                100.0,
+            )
+            .map(|(b, _, _)| WireBrick::new(&b))
+        };
+        assert_eq!(at(&t, 50.0), Some(theirs));
+        assert!(t.predictions.is_empty());
+        assert_eq!(t.dropped, 1);
+        assert_eq!(version(&t), v0 + 2);
+        drop(other);
     }
 }

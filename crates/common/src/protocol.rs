@@ -21,8 +21,9 @@ pub enum ClientMsg {
     },
     /// Where the player's view is, in world units. Drives streaming.
     Position(DVec3),
-    /// Ask to change the world. The server applies it or ignores it.
-    Edit(EditOp),
+    /// Ask to change the world. The client numbers its edits; the server
+    /// answers each with an `Edit` carrying that number, or `Rejected`.
+    Edit(u32, EditOp),
     /// The client lost track of a column (e.g. an edit didn't fit its
     /// copy): send it again from scratch.
     Resend {
@@ -41,7 +42,20 @@ pub struct WireBrick {
     pub orient: u8,
 }
 
+impl EditOp {
+    /// The brick placed or removed.
+    pub fn wire(&self) -> &WireBrick {
+        match self {
+            EditOp::Place(w) | EditOp::Remove(w) => w,
+        }
+    }
+}
+
 impl WireBrick {
+    pub fn position(&self) -> I64Vec3 {
+        I64Vec3::from_array(self.pos)
+    }
+
     pub fn new(b: &Brick) -> Self {
         Self {
             shape: b.kind.shape.0,
@@ -109,11 +123,17 @@ pub enum ServerMsg {
         data: SectionData,
     },
     /// An applied edit to a section the client has. `from_version` is the
-    /// section's version before it; afterwards it is one higher.
+    /// section's version before it; afterwards it is one higher. `seq` is
+    /// set only for the client that asked for it, which always gets it.
     Edit {
         section: SectionPos,
         from_version: u64,
         op: EditOp,
+        seq: Option<u32>,
+    },
+    /// The client's edit `seq` was refused; it should undo its prediction.
+    Rejected {
+        seq: u32,
     },
     /// The client should drop this column's sections; the server will
     /// send them again if they come back into range.
@@ -213,12 +233,15 @@ mod tests {
         let client = [
             ClientMsg::Hello { gen_version: 3 },
             ClientMsg::Position(DVec3::new(1.5, -2e9, 7.25)),
-            ClientMsg::Edit(EditOp::Remove(WireBrick {
-                shape: 3,
-                colour: 0,
-                pos: [-1, 1 << 40, 5],
-                orient: 23,
-            })),
+            ClientMsg::Edit(
+                7,
+                EditOp::Remove(WireBrick {
+                    shape: 3,
+                    colour: 0,
+                    pos: [-1, 1 << 40, 5],
+                    orient: 23,
+                }),
+            ),
             ClientMsg::Resend { x: 1, z: 2 },
         ];
         for m in client {
