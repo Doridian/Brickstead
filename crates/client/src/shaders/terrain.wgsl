@@ -116,6 +116,10 @@ fn colour(in: VsOut) -> vec3<f32> {
     let bevel = 1.0 - smoothstep(0.0, BEVEL + aa, d);
 
     var col = base * (1.0 - 0.25 * bevel) * (1.0 - 0.6 * gap);
+    // Lamps (alpha 2) glow: unlit, through the fog, with their edges.
+    if base_a.a > 1.5 {
+        return col * (1.05 + 0.15 * n.y);
+    }
     return shade(col, n, in.rel);
 }
 

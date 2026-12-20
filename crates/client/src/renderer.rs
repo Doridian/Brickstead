@@ -50,11 +50,20 @@ struct Globals {
     hud: [f32; 4],
     /// Per hotbar slot: studs in x and z, 1 for a plate.
     slots: [[f32; 4]; 8],
+    /// x: how many of `lights` are in use.
+    light_count: [f32; 4],
+    /// Camera-relative lamp positions, nearest first.
+    lights: [[f32; 4]; MAX_LIGHTS],
 }
+
+/// Lamps lighting the scene at once: the nearest ones.
+const MAX_LIGHTS: usize = 32;
 
 /// A section's geometry on the GPU.
 struct GpuSection {
     bind: wgpu::BindGroup,
+    /// Section-local lamp positions.
+    lights: Vec<Vec3>,
     /// Opaque quads and studs; the see-through ones follow them.
     quads: u32,
     studs: u32,
@@ -205,6 +214,12 @@ impl Renderer {
             .map(|c| {
                 let [r, g, b] = c.rgb.map(srgb_to_linear);
                 [r, g, b, 1.0]
+            })
+            .zip(0..)
+            .map(|([r, g, b, _], i)| {
+                // Alpha 2 marks a glowing colour.
+                let glow = superbrick_common::colour::is_lamp(superbrick_common::shape::Colour(i));
+                [r, g, b, if glow { 2.0 } else { 1.0 }]
             })
             .chain([[1.0, 1.0, 1.0, 0.0]])
             .collect();
@@ -496,6 +511,7 @@ impl Renderer {
         });
         GpuSection {
             bind,
+            lights: mesh.lights.iter().map(|&l| Vec3::from_array(l)).collect(),
             quads: mesh.quads.len() as u32 - mesh.clear_quads,
             studs: mesh.studs.len() as u32 - mesh.clear_studs,
             clear_quads: mesh.clear_quads,
@@ -596,6 +612,22 @@ impl Renderer {
         let (sun, colour) = (sky.sun, sky.colour);
         let globals_view_proj = camera.view_proj(aspect);
         let shadow_proj = shadow_proj(camera.pos, sun);
+        // The lamps nearest the camera.
+        let mut lamps: Vec<Vec3> = self
+            .sections
+            .iter()
+            .filter(|(_, s)| !s.lights.is_empty())
+            .flat_map(|(pos, s)| {
+                let o = (pos.origin().as_dvec3() - camera.pos).as_vec3();
+                s.lights.iter().map(move |&l| o + l)
+            })
+            .collect();
+        lamps.sort_by(|a, b| a.length_squared().total_cmp(&b.length_squared()));
+        lamps.truncate(MAX_LIGHTS);
+        let mut lights = [[0.0; 4]; MAX_LIGHTS];
+        for (out, l) in lights.iter_mut().zip(&lamps) {
+            *out = [l.x, l.y, l.z, 0.0];
+        }
         let globals = Globals {
             view_proj: globals_view_proj.to_cols_array_2d(),
             shadow_proj: shadow_proj.to_cols_array_2d(),
@@ -616,6 +648,8 @@ impl Renderer {
                     h.yaw as f32,
                 ]
             }),
+            light_count: [lamps.len() as f32, 0.0, 0.0, 0.0],
+            lights,
             slots: {
                 let mut slots = [[0.0; 4]; 8];
                 if let Some(h) = &self.hud {

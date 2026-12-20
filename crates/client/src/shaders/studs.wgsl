@@ -78,8 +78,12 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) inst: u32) -
 }
 
 fn colour(in: VsOut) -> vec3<f32> {
-    let base = colours[in.colour].rgb;
-    return shade(base, normalize(in.normal), in.rel);
+    let c = colours[in.colour];
+    // Lamps glow (see terrain.wgsl).
+    if c.a > 1.5 {
+        return c.rgb * (0.95 + 0.25 * normalize(in.normal).y);
+    }
+    return shade(c.rgb, normalize(in.normal), in.rel);
 }
 
 @fragment

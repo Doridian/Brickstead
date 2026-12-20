@@ -33,6 +33,9 @@ use superbrick_common::world::World;
 pub struct SectionMesh {
     pub quads: Vec<Quad>,
     pub studs: Vec<Stud>,
+    /// Section-local centres of the lamp bricks, which light their
+    /// surroundings.
+    pub lights: Vec<[f32; 3]>,
     pub clear_quads: u32,
     pub clear_studs: u32,
 }
@@ -147,11 +150,16 @@ pub fn mesh_section(reg: &ShapeRegistry, world: &World, pos: SectionPos) -> Sect
 
     // Opaque faces, then see-through ones.
     let mut layers: [HashMap<(u8, i32), Side>; 2] = Default::default();
+    let mut lights = Vec::new();
     let mut extent: Option<UnitBox> = None;
     for (_, brick) in section.iter() {
         let origin = brick.pos.get();
         let sh = shape(brick.kind.shape);
         let planes = &mut layers[is_clear(brick.kind.colour) as usize];
+        if superbrick_common::colour::is_lamp(brick.kind.colour) {
+            let b = sh.placed_bounds(brick.orient).translate(origin);
+            lights.push(((b.min + b.max).as_vec3() / 2.0).to_array());
+        }
         for b in sh.placed_boxes(brick.orient) {
             let b = b.translate(origin);
             extent = Some(extent.map_or(b, |e| UnitBox::new(e.min.min(b.min), e.max.max(b.max))));
@@ -211,6 +219,7 @@ pub fn mesh_section(reg: &ShapeRegistry, world: &World, pos: SectionPos) -> Sect
     for (&(face, plane), side) in &layers[1] {
         mesh_side(face, plane, side, &mut scratch, &mut clear);
     }
+    out.lights = lights;
     out.clear_quads = clear.quads.len() as u32;
     out.clear_studs = clear.studs.len() as u32;
     out.quads.append(&mut clear.quads);

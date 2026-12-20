@@ -20,6 +20,7 @@ pub const TAN: Colour = Colour(8);
 pub const LIGHT_GREY: Colour = Colour(9);
 pub const DARK_GREY: Colour = Colour(10);
 pub const WATER: Colour = Colour(11);
+pub const LAMP: Colour = Colour(12);
 
 pub const COLOURS: &[ColourDef] = &[
     ColourDef {
@@ -70,7 +71,16 @@ pub const COLOURS: &[ColourDef] = &[
         name: "water",
         rgb: [62, 128, 196],
     },
+    ColourDef {
+        name: "lamp",
+        rgb: [255, 214, 140],
+    },
 ];
+
+/// Whether bricks of this colour glow and light what's around them.
+pub fn is_lamp(c: Colour) -> bool {
+    c == LAMP
+}
 
 /// Whether bricks of this colour are see-through (drawn blended, and
 /// hiding only other see-through faces).

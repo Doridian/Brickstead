@@ -16,7 +16,29 @@ struct Globals {
     hud: vec4<f32>,
     // Per hotbar slot: studs in x and z, 1 for a plate.
     slots: array<vec4<f32>, 8>,
+    // x: how many of `lights` are in use.
+    light_count: vec4<f32>,
+    // Camera-relative lamp positions, nearest first.
+    lights: array<vec4<f32>, 32>,
 };
+
+// How far a lamp's light reaches (units), and its colour and strength.
+const LAMP_REACH = 500.0;
+const LAMP_LIGHT = vec3(1.0, 0.72, 0.4) * 1.6;
+
+// Light from the nearby lamps at camera-relative `rel` with normal `n`.
+fn lamplight(rel: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    var total = 0.0;
+    for (var i = 0u; i < u32(g.light_count.x); i++) {
+        let to = g.lights[i].xyz - rel;
+        let d = length(to);
+        let fall = clamp(1.0 - d / LAMP_REACH, 0.0, 1.0);
+        // Half-wrapped, so faces turned partly away still catch some.
+        let facing = dot(n, to / max(d, 1e-3)) * 0.5 + 0.5;
+        total += fall * fall * facing;
+    }
+    return LAMP_LIGHT * total;
+}
 
 @group(0) @binding(0) var<uniform> g: Globals;
 // Linear RGB per colour index.
@@ -84,7 +106,7 @@ fn shade(base: vec3<f32>, n: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
         sun *= sunlight(rel, n);
     }
     let sky_light = (0.4 + 0.2 * n.y) * g.sun.w;
-    let col = base * (sky_light + 0.85 * sun);
+    let col = base * (sky_light + 0.85 * sun + lamplight(rel, n));
     let fog = 1.0 - exp(-length(rel) * g.sky.w);
     return mix(col, g.sky.rgb, fog);
 }

@@ -259,6 +259,7 @@ pub mod web {
     struct WireMesh {
         quads: Vec<u8>,
         studs: Vec<u8>,
+        lights: Vec<[f32; 3]>,
         clear_quads: u32,
         clear_studs: u32,
     }
@@ -268,6 +269,7 @@ pub mod web {
             Self {
                 quads: bytemuck::cast_slice(&m.quads).to_vec(),
                 studs: bytemuck::cast_slice(&m.studs).to_vec(),
+                lights: m.lights.clone(),
                 clear_quads: m.clear_quads,
                 clear_studs: m.clear_studs,
             }
@@ -277,6 +279,7 @@ pub mod web {
             SectionMesh {
                 quads: bytemuck::pod_collect_to_vec::<u8, Quad>(&self.quads),
                 studs: bytemuck::pod_collect_to_vec::<u8, Stud>(&self.studs),
+                lights: self.lights.clone(),
                 clear_quads: self.clear_quads,
                 clear_studs: self.clear_studs,
             }
