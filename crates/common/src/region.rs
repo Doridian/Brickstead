@@ -437,6 +437,24 @@ impl<B: Backend> RegionStore<B> {
         }
     }
 
+    /// The highest saved section of column (x, z) above `y`, if any. Reads
+    /// region headers only, going up until a region has no file.
+    pub fn top_above(&mut self, x: i32, z: i32, y: i32) -> Result<Option<i32>, RegionError> {
+        let mut top = None;
+        let mut key = region_of(SectionPos(IVec3::new(x, y + 1, z)));
+        while let Some(r) = self.region(key, false)? {
+            let lo = (key.y * REGION_SIZE).max(y + 1);
+            for sy in lo..(key.y + 1) * REGION_SIZE {
+                let pos = SectionPos(IVec3::new(x, sy, z));
+                if r.contains(Region::<B::Storage>::index(pos)) {
+                    top = Some(sy);
+                }
+            }
+            key.y += 1;
+        }
+        Ok(top)
+    }
+
     /// Save blobs as (position, blob, section version). Each region's share
     /// of the batch is written atomically; regions that grew too sparse are
     /// compacted afterwards.

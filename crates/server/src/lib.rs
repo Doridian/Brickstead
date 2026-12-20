@@ -49,6 +49,8 @@ pub trait Saves: Send {
     /// Save (position, compressed blob, section version) atomically per
     /// region.
     fn save(&mut self, sections: &[(SectionPos, Vec<u8>, u64)]) -> Result<(), RegionError>;
+    /// The highest saved section of column (x, z) above `y`.
+    fn top_above(&mut self, x: i32, z: i32, y: i32) -> Result<Option<i32>, RegionError>;
 }
 
 impl<B: Backend + Send> Saves for RegionStore<B>
@@ -61,6 +63,10 @@ where
 
     fn save(&mut self, sections: &[(SectionPos, Vec<u8>, u64)]) -> Result<(), RegionError> {
         RegionStore::save(self, sections.iter().map(|(p, b, v)| (*p, &b[..], *v)))
+    }
+
+    fn top_above(&mut self, x: i32, z: i32, y: i32) -> Result<Option<i32>, RegionError> {
+        RegionStore::top_above(self, x, z, y)
     }
 }
 
@@ -97,6 +103,8 @@ pub struct Server {
     clients: Vec<Client>,
     /// Column bounds cache, (lo, hi) in sections.
     columns: HashMap<IVec2, (i32, i32)>,
+    /// Highest non-empty section of each column, counting edits, cached.
+    tops: HashMap<IVec2, i32>,
     /// The server's copy of the sections edits have needed so far.
     world: World,
     /// Sections in `world` (it only stores non-empty ones).
@@ -119,6 +127,7 @@ impl Server {
             saves,
             clients: Vec::new(),
             columns: HashMap::new(),
+            tops: HashMap::new(),
             world: World::new(),
             loaded: HashSet::new(),
             modified: HashSet::new(),
@@ -180,6 +189,7 @@ impl Server {
         }
         if self.ticks.is_multiple_of(SAVE_INTERVAL) {
             self.save();
+            self.unload_far();
         }
     }
 
@@ -274,6 +284,10 @@ impl Server {
         let version = self.world.section(r.section).map_or(0, |s| s.version());
         self.modified.insert(r.section);
         self.unsaved.insert(r.section);
+        let col = IVec2::new(r.section.0.x, r.section.0.z);
+        if let Some(top) = self.tops.get_mut(&col) {
+            *top = (*top).max(r.section.0.y);
+        }
         Some((r.section, version - 1))
     }
 
@@ -379,13 +393,7 @@ impl Server {
                 .min()
                 .expect("nine columns")
                 - 1;
-            // Edited sections can rise above the generated surface.
-            let top = self
-                .modified
-                .iter()
-                .filter(|p| p.0.x == col.x && p.0.z == col.y)
-                .map(|p| p.0.y)
-                .fold(hi, i32::max);
+            let top = self.top(col, hi);
             self.clients[i].send(ServerMsg::Column {
                 x: col.x,
                 z: col.y,
@@ -447,6 +455,54 @@ impl Server {
         }
     }
 
+    /// The highest section of a column worth sending: the generated
+    /// surface, or higher where players have built, in this run or one
+    /// before (found in the saves' region headers).
+    fn top(&mut self, col: IVec2, hi: i32) -> i32 {
+        if let Some(&top) = self.tops.get(&col) {
+            return top;
+        }
+        let mut top = self
+            .modified
+            .iter()
+            .filter(|p| p.0.x == col.x && p.0.z == col.y)
+            .map(|p| p.0.y)
+            .fold(hi, i32::max);
+        if let Some(saves) = self.saves.as_mut() {
+            match saves.top_above(col.x, col.y, top) {
+                Ok(saved) => top = saved.map_or(top, |s| s.max(top)),
+                Err(err) => log::error!("finding column ({}, {}) in saves: {err}", col.x, col.y),
+            }
+        }
+        self.tops.insert(col, top);
+        top
+    }
+
+    /// Drop loaded sections no client is near, once they're safe to lose:
+    /// unmodified (the generator makes them again) or saved.
+    fn unload_far(&mut self) {
+        let can_save = self.saves.is_some();
+        let near: HashSet<IVec2> = self
+            .clients
+            .iter()
+            .flat_map(|c| c.sent.keys().copied())
+            .collect();
+        let far: Vec<SectionPos> = self
+            .loaded
+            .iter()
+            .copied()
+            .filter(|p| !near.contains(&IVec2::new(p.0.x, p.0.z)))
+            .filter(|p| !self.modified.contains(p) || (can_save && !self.unsaved.contains(p)))
+            .collect();
+        for pos in &far {
+            self.loaded.remove(pos);
+            self.world.remove_section(*pos);
+        }
+        if !far.is_empty() {
+            log::debug!("unloaded {} sections", far.len());
+        }
+    }
+
     /// Surface section range of a column, cached.
     fn bounds(&mut self, col: IVec2) -> (i32, i32) {
         let wg = &self.wg;
@@ -457,7 +513,8 @@ impl Server {
     }
 
     fn section_data(&mut self, pos: SectionPos) -> SectionData {
-        if self.modified.contains(&pos) {
+        // Modified sections not loaded have been saved; read them below.
+        if self.modified.contains(&pos) && self.loaded.contains(&pos) {
             return SectionData::Full(self.blob(pos));
         }
         let saved = self.saves.as_mut().map(|s| s.load(pos)).transpose();

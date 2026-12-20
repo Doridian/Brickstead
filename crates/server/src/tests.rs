@@ -294,3 +294,101 @@ fn players_see_each_other() {
     }
     assert_eq!(players(&drain(&a)), Some(vec![]));
 }
+
+fn temp_saves(name: &str) -> (std::path::PathBuf, impl Fn() -> Box<dyn Saves>) {
+    let dir = std::env::temp_dir().join(format!("superbrick-server-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let d = dir.clone();
+    (dir, move || -> Box<dyn Saves> {
+        Box::new(RegionStore::new(FsBackend::new(&d).unwrap()))
+    })
+}
+
+fn sections_sent(msgs: &[ServerMsg]) -> HashMap<SectionPos, SectionData> {
+    msgs.iter()
+        .filter_map(|m| match m {
+            ServerMsg::Section { pos, data } => Some((*pos, data.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn towers_above_the_surface_stream_after_a_restart() {
+    let (dir, saves) = temp_saves("tower");
+    // A brick two sections above the ground: a floating build is enough,
+    // since nothing checks support yet.
+    let high = {
+        let mut server = Server::new(1, Some(saves()));
+        let a = join(&mut server, DVec3::ZERO);
+        server.tick();
+        drain(&a);
+        let brick = tower_brick(&server, 2 * SECTION_SIZE as i64);
+        a.send(ClientMsg::Edit(0, EditOp::Place(brick))).unwrap();
+        server.tick();
+        edits(&drain(&a))[0].0
+    };
+    let mut server = Server::new(1, Some(saves()));
+    let a = join(&mut server, DVec3::ZERO);
+    server.tick();
+    let msgs = drain(&a);
+    let top = msgs.iter().find_map(|m| match m {
+        ServerMsg::Column { x: 0, z: 0, top } => Some(*top),
+        _ => None,
+    });
+    assert_eq!(top, Some(high.0.y));
+    assert!(matches!(
+        sections_sent(&msgs).get(&high),
+        Some(SectionData::Full(_))
+    ));
+    drop(server);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn far_sections_unload_once_saved() {
+    let (dir, saves) = temp_saves("unload");
+    let mut server = Server::new(1, Some(saves()));
+    let a = join(&mut server, DVec3::ZERO);
+    server.tick();
+    drain(&a);
+    let brick = tower_brick(&server, 0);
+    a.send(ClientMsg::Edit(0, EditOp::Place(brick))).unwrap();
+    server.tick();
+    let section = edits(&drain(&a))[0].0;
+    assert!(server.loaded.contains(&section));
+
+    // Nobody near: after the next save it's gone from memory.
+    let far = (FORGET_RADIUS + 5) as f64 * SECTION_SIZE as f64;
+    a.send(ClientMsg::Position(DVec3::new(far, 0.0, 0.0)))
+        .unwrap();
+    for _ in 0..SAVE_INTERVAL {
+        server.tick();
+    }
+    drain(&a);
+    assert!(!server.loaded.contains(&section));
+    assert!(server.world.section(section).is_none());
+
+    // It streams from the saves, with the brick, to whoever comes back.
+    let b = join(&mut server, DVec3::ZERO);
+    server.tick();
+    let Some(SectionData::Full(blob)) = sections_sent(&drain(&b)).remove(&section) else {
+        panic!("section not streamed in full");
+    };
+    let raw = compress::decompress(&blob).unwrap();
+    let (decoded, _) = encode::decode(&raw, &server.reg).unwrap();
+    let mut world = World::new();
+    world.insert_section(section, decoded);
+    assert!(
+        world
+            .find(&server.reg, brick.key(&server.reg).unwrap())
+            .is_some()
+    );
+
+    // And edits load it again.
+    b.send(ClientMsg::Edit(0, EditOp::Remove(brick))).unwrap();
+    server.tick();
+    assert_eq!(edits(&drain(&b)).len(), 1);
+    drop(server);
+    let _ = std::fs::remove_dir_all(dir);
+}
