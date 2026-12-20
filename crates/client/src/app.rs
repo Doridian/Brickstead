@@ -254,26 +254,35 @@ impl App {
         let Some(renderer) = &mut self.renderer else {
             return false;
         };
-        let update = self
-            .session
-            .update(self.camera.pos, TERRAIN_BUDGET, |event| match event {
-                TerrainEvent::Upload(pos, mesh) => renderer.upload_section(pos, &mesh),
-                TerrainEvent::Remove(pos) => renderer.remove_section(pos),
-                TerrainEvent::UploadLod(key, lod) => renderer.upload_lod(key, &lod),
-                TerrainEvent::RemoveLod(key) => renderer.remove_lod(key),
-                TerrainEvent::Construct(id, centre, meshes) => {
-                    renderer.add_construct(id, centre, &meshes)
-                }
-                TerrainEvent::ConstructMove(id, offset, rot) => {
-                    renderer.move_construct(id, offset, rot)
-                }
-                TerrainEvent::ConstructGone(id) => renderer.remove_construct(id),
-            });
+        let update =
+            self.session
+                .update(
+                    self.camera.pos,
+                    self.camera.yaw,
+                    TERRAIN_BUDGET,
+                    |event| match event {
+                        TerrainEvent::Upload(pos, mesh) => renderer.upload_section(pos, &mesh),
+                        TerrainEvent::Remove(pos) => renderer.remove_section(pos),
+                        TerrainEvent::UploadLod(key, lod) => renderer.upload_lod(key, &lod),
+                        TerrainEvent::RemoveLod(key) => renderer.remove_lod(key),
+                        TerrainEvent::Construct(id, centre, meshes) => {
+                            renderer.add_construct(id, centre, &meshes)
+                        }
+                        TerrainEvent::ConstructMove(id, offset, rot) => {
+                            renderer.move_construct(id, offset, rot)
+                        }
+                        TerrainEvent::ConstructGone(id) => renderer.remove_construct(id),
+                    },
+                );
         if update.is_err() {
             log::error!("lost connection to the server");
             return true;
         }
-        renderer.set_avatars(self.session.players().map(crate::avatar::origin));
+        renderer.set_avatars(
+            self.session
+                .players()
+                .map(|(eye, yaw)| crate::avatar::origin(eye, yaw)),
+        );
         renderer.advance(dt);
         // Dev aid: SUPERBRICK_SCREENSHOT=file.png saves one frame once
         // terrain has loaded, then exits.

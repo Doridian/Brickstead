@@ -107,6 +107,7 @@ struct Client {
     id: u32,
     /// Eye position, once the client has said.
     pos: Option<DVec3>,
+    yaw: f32,
     /// The players list last sent.
     players: Vec<PlayerState>,
     /// Column the client is in, once it has said where it is.
@@ -184,6 +185,7 @@ impl Server {
             end: server,
             id: self.next_id,
             pos: None,
+            yaw: 0.0,
             players: Vec::new(),
             centre: None,
             sent: HashMap::new(),
@@ -265,6 +267,11 @@ impl Server {
                 if c.centre != Some(centre) {
                     c.centre = Some(centre);
                     retarget(c, centre);
+                }
+            }
+            ClientMsg::Look(yaw) => {
+                if yaw.is_finite() {
+                    self.clients[i].yaw = yaw;
                 }
             }
             ClientMsg::Resend { x, z } => {
@@ -737,6 +744,7 @@ impl Server {
                 Some(PlayerState {
                     id: c.id,
                     pos: c.pos?,
+                    yaw: c.yaw,
                 })
             })
             .collect();

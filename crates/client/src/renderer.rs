@@ -71,7 +71,7 @@ pub struct Renderer {
     ghost: Option<(SectionPos, GpuSection)>,
     /// Other players: one mesh, drawn at each origin.
     avatar: Option<GpuSection>,
-    avatars: Vec<glam::DVec3>,
+    avatars: Vec<(DVec3, DQuat)>,
     /// Falling constructs: how far each is drawn as having fallen, and
     /// its sections.
     constructs: HashMap<u32, (Glide, Vec<(SectionPos, GpuSection)>)>,
@@ -334,7 +334,7 @@ impl Renderer {
     }
 
     /// Where to draw the avatar mesh's section origin this frame.
-    pub fn set_avatars(&mut self, origins: impl IntoIterator<Item = glam::DVec3>) {
+    pub fn set_avatars(&mut self, origins: impl IntoIterator<Item = (DVec3, DQuat)>) {
         self.avatars.clear();
         self.avatars.extend(origins);
     }
@@ -498,7 +498,7 @@ impl Renderer {
                     .as_ref()
                     .map(|(pos, _)| (pos.origin().as_dvec3(), 1.0, still)),
             )
-            .chain(avatars.iter().map(|&a| (a, 1.0, still)))
+            .chain(avatars.iter().map(|&(a, rot)| (a, 1.0, rot)))
             .chain(
                 lods.iter()
                     .map(|(origin, scale, _, _)| (*origin, *scale, still)),

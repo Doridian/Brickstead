@@ -320,6 +320,13 @@ fn players_see_each_other() {
     }
     assert!(players(&drain(&a)).is_none());
 
+    // Turning is seen too.
+    b.send(ClientMsg::Look(1.5)).unwrap();
+    for _ in 0..3 {
+        server.tick();
+    }
+    assert_eq!(players(&drain(&a)).unwrap()[0].yaw, 1.5);
+
     // A leaving player disappears from the list.
     drop(b);
     for _ in 0..3 {

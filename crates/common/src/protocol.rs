@@ -21,6 +21,8 @@ pub enum ClientMsg {
     },
     /// Where the player's view is, in world units. Drives streaming.
     Position(DVec3),
+    /// Which way the player faces: radians about +Y, 0 along -Z.
+    Look(f32),
     /// Ask to change the world. The client numbers its edits; the server
     /// answers each with an `Edit` carrying that number, or `Rejected`.
     Edit(u32, EditOp),
@@ -98,6 +100,8 @@ pub struct PlayerState {
     pub id: u32,
     /// Eye position, in lattice units.
     pub pos: DVec3,
+    /// Facing, as in `ClientMsg::Look`.
+    pub yaw: f32,
 }
 
 #[derive(Clone, Debug, PartialEq, bitcode::Encode, bitcode::Decode)]
@@ -255,6 +259,7 @@ mod tests {
         let client = [
             ClientMsg::Hello { gen_version: 3 },
             ClientMsg::Position(DVec3::new(1.5, -2e9, 7.25)),
+            ClientMsg::Look(1.25),
             ClientMsg::Edit(
                 7,
                 EditOp::Remove(WireBrick {
@@ -278,6 +283,7 @@ mod tests {
             ServerMsg::Players(vec![PlayerState {
                 id: 3,
                 pos: DVec3::new(-1.5, 2.0, 1e12),
+                yaw: -2.5,
             }]),
             ServerMsg::Column {
                 x: -4,
