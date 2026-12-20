@@ -90,8 +90,62 @@ fn hotbar(p: vec2<f32>) -> vec4<f32> {
     return out;
 }
 
+// Text: chat lines stacked over the hotbar, white on a dark band, each
+// font pixel FONT_PX screen pixels.
+const FONT_PX = 2.0;
+const CELL = vec2(6.0, 10.0);
+const TEXT_LEFT = 10.0;
+
+// Whether pixel (x, y) of glyph `glyph` is lit.
+fn lit(glyph: u32, x: i32, y: i32) -> bool {
+    if x < 0 || x >= 5 || y < 0 || y >= 8 {
+        return false;
+    }
+    let w = glyph * 2u + u32(y) / 4u;
+    let bits = g.font[w / 4u][w % 4u];
+    return ((bits >> ((u32(y) % 4u) * 5u + u32(x))) & 1u) != 0u;
+}
+
+fn text(p: vec2<f32>) -> vec4<f32> {
+    let cell = CELL * FONT_PX;
+    let bottom = g.screen.y - (MARGIN + SLOT + 16.0);
+    let rows = (bottom - p.y) / cell.y;
+    if rows < 0.0 || rows >= 12.0 {
+        return vec4(0.0);
+    }
+    let row = u32(rows);
+    let info = g.text_lines[row];
+    let cols = (p.x - TEXT_LEFT) / cell.x;
+    if info.x <= 0.0 || cols < -0.5 || cols >= info.y + 0.5 {
+        return vec4(0.0);
+    }
+    let band = vec4(0.0, 0.0, 0.0, 0.55 * info.x);
+    if cols < 0.0 || cols >= info.y {
+        return band;
+    }
+    let col = u32(cols);
+    let i = row * 96u + col;
+    let glyph = (g.text[i / 16u][(i / 4u) % 4u] >> ((i % 4u) * 8u)) & 0xffu;
+    // The pixel within the cell; the glyph sits one font pixel down.
+    let top = bottom - f32(row + 1u) * cell.y;
+    let fx = i32((p.x - TEXT_LEFT - f32(col) * cell.x) / FONT_PX);
+    let fy = i32((p.y - top) / FONT_PX) - 1;
+    if lit(glyph, fx, fy) {
+        return vec4(1.0, 1.0, 1.0, info.x);
+    }
+    // A shadow down and to the right of each lit pixel.
+    if lit(glyph, fx - 1, fy - 1) {
+        return vec4(0.0, 0.0, 0.0, 0.9 * info.x);
+    }
+    return band;
+}
+
 @fragment
 fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
+    let words = text(frag.xy);
+    if words.a > 0.0 {
+        return words;
+    }
     let hud = hotbar(frag.xy);
     let cross = crosshair(frag.xy);
     let a = cross.a + hud.a * (1.0 - cross.a);

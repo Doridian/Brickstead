@@ -192,7 +192,7 @@ impl Terrain {
                 emit(TerrainEvent::ConstructMove(id, offset, rot))
             }
             ServerMsg::ConstructGone { id } => emit(TerrainEvent::ConstructGone(id)),
-            ServerMsg::Welcome { .. } | ServerMsg::Players(_) => {}
+            ServerMsg::Welcome { .. } | ServerMsg::Players(_) | ServerMsg::Chat(_) => {}
         }
     }
 

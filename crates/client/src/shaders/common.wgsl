@@ -24,6 +24,13 @@ struct Globals {
     inv_view_proj: mat4x4<f32>,
     // xyz: towards the sun, unscaled. w: how far the sky has turned.
     sun_dir: vec4<f32>,
+    // The overlay's pixel font: two words a glyph, rows 0-3 then 4-7, five
+    // bits a row.
+    font: array<vec4<u32>, 48>,
+    // Text lines, bottom first: glyph indices, four to a word, 96 a line.
+    text: array<vec4<u32>, 72>,
+    // Per text line: opacity, length.
+    text_lines: array<vec4<f32>, 12>,
 };
 
 // How far a lamp's light reaches (units), and its colour and strength.

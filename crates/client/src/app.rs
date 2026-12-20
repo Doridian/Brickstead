@@ -121,11 +121,20 @@ pub fn run() -> anyhow::Result<()> {
         wait_until: None,
         #[cfg(not(target_arch = "wasm32"))]
         actions: std::env::var("SUPERBRICK_ACTIONS")
-            .map(|a| a.split(',').map(|s| s.trim().to_uppercase()).collect())
+            .map(|a| {
+                a.split(',')
+                    .map(|s| match s.trim() {
+                        // Chat text keeps its case.
+                        s if s.starts_with("T=") => s.to_string(),
+                        s => s.to_uppercase(),
+                    })
+                    .collect()
+            })
             .unwrap_or_default(),
         fly: FlyController::default(),
         builder: Builder::new(&ShapeRegistry::builtin()),
         history: crate::build::History::default(),
+        chat: crate::chat::Chat::default(),
         ghost: None,
         last_frame: None,
         grabbed: false,
@@ -155,6 +164,7 @@ struct App {
     builder: Builder,
     /// Our own edits, for Z (undo) and Y (redo).
     history: crate::build::History,
+    chat: crate::chat::Chat,
     /// The spawn point the camera was placed relative to.
     spawn: DVec3,
     clouds: crate::clouds::Clouds,
@@ -372,7 +382,7 @@ impl App {
         // Dev aid: SUPERBRICK_ACTIONS="P,P,C,P,B" runs building actions one
         // at a time once terrain has settled (P place, B break, M pick, Z
         // undo, Y redo, C colour, R rotate, F walk/fly, W wait half a
-        // second, 1-6 shape).
+        // second, 1-6 shape, T=text say text).
         #[cfg(not(target_arch = "wasm32"))]
         if self.session.is_loaded()
             && self.wait_until.is_none_or(|t| now >= t)
@@ -383,6 +393,7 @@ impl App {
                 "P" => self.click(MouseButton::Right),
                 "B" => self.click(MouseButton::Left),
                 "M" => self.click(MouseButton::Middle),
+                say if say.starts_with("T=") => self.session.chat(say[2..].to_string()),
                 "Z" => self.undo(false),
                 "Y" => self.undo(true),
                 "C" => drop(self.builder.key(KeyCode::KeyC)),
@@ -408,6 +419,12 @@ impl App {
         }
         self.update_ghost();
         self.update_hud();
+        for line in self.session.take_chat() {
+            self.chat.push(line);
+        }
+        if let Some(renderer) = &mut self.renderer {
+            renderer.set_text(&self.chat.lines(now));
+        }
         let sky = crate::sky::at(self.day());
         let Some(renderer) = &mut self.renderer else {
             return false;
@@ -537,6 +554,35 @@ impl ApplicationHandler<UserEvent> for App {
                 let PhysicalKey::Code(code) = event.physical_key else {
                     return;
                 };
+                let pressed = event.state == ElementState::Pressed;
+                if self.chat.is_typing() {
+                    if pressed {
+                        match code {
+                            KeyCode::Enter | KeyCode::NumpadEnter => {
+                                if let Some(line) = self.chat.close() {
+                                    self.session.chat(line);
+                                }
+                            }
+                            KeyCode::Escape => drop(self.chat.close()),
+                            KeyCode::Backspace => self.chat.backspace(),
+                            _ => {
+                                if let Some(text) = &event.text {
+                                    self.chat.type_text(text);
+                                }
+                            }
+                        }
+                    }
+                    return;
+                }
+                if pressed
+                    && !event.repeat
+                    && self.pointer_locked()
+                    && matches!(code, KeyCode::KeyT | KeyCode::Enter)
+                {
+                    self.chat.open();
+                    self.fly.release_all();
+                    return;
+                }
                 if code == KeyCode::Escape && event.state == ElementState::Pressed {
                     self.set_grab(false);
                     self.fly.release_all();

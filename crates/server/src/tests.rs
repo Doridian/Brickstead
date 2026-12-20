@@ -41,9 +41,10 @@ fn streams_nearest_columns_and_forgets_far_ones() {
     server.tick();
     let msgs = drain(&client);
     assert!(matches!(msgs[0], ServerMsg::Welcome { seed: 1, .. }));
-    assert!(matches!(msgs[1], ServerMsg::Column { x: 0, z: 0, .. }));
+    assert!(matches!(&msgs[1], ServerMsg::Chat(line) if line == "player 1 joined"));
+    assert!(matches!(msgs[2], ServerMsg::Column { x: 0, z: 0, .. }));
     assert!(matches!(
-        msgs[2],
+        msgs[3],
         ServerMsg::Section {
             data: SectionData::Pristine { .. },
             ..
@@ -724,4 +725,34 @@ fn players_come_back_where_they_left() {
     assert_ne!(fresh.0, there);
     drop(server);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn chat_reaches_every_player_and_floods_are_cut() {
+    let mut server = Server::new(1, None);
+    let a = join_as(&mut server, DVec3::ZERO, [1; 16]);
+    let b = join_as(&mut server, DVec3::ZERO, [2; 16]);
+    server.tick();
+    let chat = |end: &ClientEnd| -> Vec<String> {
+        drain(end)
+            .into_iter()
+            .filter_map(|m| match m {
+                ServerMsg::Chat(line) => Some(line),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(chat(&a), ["player 1 joined", "player 2 joined"]);
+    // Player 2 wasn't in yet when player 1 joined.
+    assert_eq!(chat(&b), ["player 2 joined"]);
+    a.send(ClientMsg::Chat("  hi\u{7}  there ".into())).unwrap();
+    a.send(ClientMsg::Chat("again".into())).unwrap();
+    b.send(ClientMsg::Chat("x".repeat(500))).unwrap();
+    server.tick();
+    let long = format!("player 2: {}", "x".repeat(protocol::CHAT_MAX));
+    assert_eq!(chat(&a), ["player 1: hi  there".to_string(), long.clone()]);
+    assert_eq!(chat(&b), ["player 1: hi  there".to_string(), long]);
+    drop(b);
+    server.tick();
+    assert_eq!(chat(&a), ["player 2 left"]);
 }

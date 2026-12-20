@@ -55,6 +55,8 @@ pub struct Session {
     spawn: Option<(DVec3, Option<f32>)>,
     /// Time of day from the server, and when it said so.
     day: Option<(f64, Instant)>,
+    /// Chat lines from the server, until the app takes them.
+    chat: Vec<String>,
     /// The local server, ticked inline at its own rate, with the time
     /// it's behind by; `None` when joined to a remote one.
     #[cfg(target_arch = "wasm32")]
@@ -112,6 +114,7 @@ impl Session {
             started: Some(Instant::now()),
             spawn: None,
             day: None,
+            chat: Vec::new(),
             #[cfg(target_arch = "wasm32")]
             server: Some((server, 0.0)),
         }
@@ -137,6 +140,7 @@ impl Session {
             started: Some(Instant::now()),
             spawn: None,
             day: None,
+            chat: Vec::new(),
             server: None,
         }
     }
@@ -164,6 +168,7 @@ impl Session {
             started: Some(Instant::now()),
             spawn: None,
             day: None,
+            chat: Vec::new(),
             server: None,
         }
     }
@@ -201,6 +206,7 @@ impl Session {
             started: Some(Instant::now()),
             spawn: None,
             day: None,
+            chat: Vec::new(),
         })
     }
 
@@ -276,6 +282,7 @@ impl Session {
                     self.spawn = Some((spawn, yaw));
                     self.day = Some((day, Instant::now()));
                 }
+                ServerMsg::Chat(line) => self.chat.push(line),
                 ServerMsg::Players(list) => {
                     let old = std::mem::take(&mut self.players);
                     self.players = list
@@ -342,6 +349,16 @@ impl Session {
         }
         // A lost connection shows up in the next update.
         let _ = self.end().send(ClientMsg::Edit(seq, op));
+    }
+
+    /// Say `line` in the chat.
+    pub fn chat(&mut self, line: String) {
+        let _ = self.end().send(ClientMsg::Chat(line));
+    }
+
+    /// Chat lines that arrived since the last call.
+    pub fn take_chat(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.chat)
     }
 
     /// Wait for terrain to settle again before `is_loaded` (after an edit).

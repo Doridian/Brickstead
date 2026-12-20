@@ -58,7 +58,15 @@ struct Globals {
     inv_view_proj: [[f32; 4]; 4],
     /// Towards the sun, unscaled; w: how far the sky has turned.
     sun_dir: [f32; 4],
+    /// The overlay's pixel font (see `font::packed`).
+    font: [[u32; 4]; crate::font::FONT_VECS],
+    /// Text lines, bottom first: glyph indices, four to a word.
+    text: [[u32; 4]; TEXT_VECS],
+    /// Per text line: opacity, length.
+    text_lines: [[f32; 4]; crate::chat::LINES],
 }
+
+const TEXT_VECS: usize = crate::chat::LINES * crate::chat::LINE_CHARS / 16;
 
 /// Lamps lighting the scene at once: the nearest ones.
 const MAX_LIGHTS: usize = 32;
@@ -100,6 +108,9 @@ pub struct Renderer {
     ao_layout: wgpu::BindGroupLayout,
     ao_bind: wgpu::BindGroup,
     hud: Option<crate::build::Hud>,
+    /// Text drawn over the hotbar (see `Globals::text`).
+    text: ([[u32; 4]; TEXT_VECS], [[f32; 4]; crate::chat::LINES]),
+    font: [[u32; 4]; crate::font::FONT_VECS],
     ghost_terrain: wgpu::RenderPipeline,
     ghost_studs: wgpu::RenderPipeline,
     clear_terrain: wgpu::RenderPipeline,
@@ -472,6 +483,8 @@ impl Renderer {
             ao_layout,
             ao_bind,
             hud: None,
+            text: bytemuck::Zeroable::zeroed(),
+            font: crate::font::packed(),
             ghost_terrain,
             ghost_studs,
             clear_terrain,
@@ -510,6 +523,22 @@ impl Renderer {
     /// What the hotbar shows.
     pub fn set_hud(&mut self, hud: crate::build::Hud) {
         self.hud = Some(hud);
+    }
+
+    /// Lines of text to show over the hotbar, bottom first, with their
+    /// opacity.
+    pub fn set_text(&mut self, lines: &[(String, f32)]) {
+        use crate::chat::LINE_CHARS;
+        self.text = bytemuck::Zeroable::zeroed();
+        for (row, (line, alpha)) in lines.iter().take(crate::chat::LINES).enumerate() {
+            let mut len = 0;
+            for (col, c) in line.chars().take(LINE_CHARS).enumerate() {
+                let i = row * LINE_CHARS + col;
+                self.text.0[i / 16][(i / 4) % 4] |= (crate::font::index(c) as u32) << ((i % 4) * 8);
+                len = col + 1;
+            }
+            self.text.1[row] = [*alpha, len as f32, 0.0, 0.0];
+        }
     }
 
     /// Show a translucent placement preview, or none.
@@ -693,6 +722,9 @@ impl Renderer {
             light_count: [lamps.len() as f32, 0.0, 0.0, 0.0],
             inv_view_proj: globals_view_proj.inverse().to_cols_array_2d(),
             sun_dir: [sky.dir.x, sky.dir.y, sky.dir.z, sky.angle],
+            font: self.font,
+            text: self.text.0,
+            text_lines: self.text.1,
             lights,
             slots: {
                 let mut slots = [[0.0; 4]; 8];

@@ -39,6 +39,9 @@ pub const SPAWN_HEIGHT: i64 = 60;
 
 pub const TICK_HZ: u32 = 30;
 
+/// A player may chat at most once in this many ticks.
+const CHAT_TICKS: u64 = 10;
+
 /// Player positions go out at most this often, in ticks (10 Hz).
 const PLAYERS_INTERVAL: u64 = 3;
 /// Columns are streamed within this radius (sections, horizontal). Clients
@@ -145,6 +148,8 @@ struct Client {
     pending: Vec<IVec2>,
     /// Set when sending failed: the client is gone.
     gone: bool,
+    /// The tick of the client's last chat line, against flooding.
+    chatted: Option<u64>,
 }
 
 impl Client {
@@ -238,6 +243,7 @@ impl Server {
             sent: HashMap::new(),
             pending: Vec::new(),
             gone: false,
+            chatted: None,
         });
         client
     }
@@ -264,6 +270,10 @@ impl Server {
                     Err(protocol::Disconnected) => {
                         self.clients[i].gone = true;
                         log::info!("player {} left", self.clients[i].id);
+                        if self.clients[i].player.is_some() {
+                            let id = self.clients[i].id;
+                            self.chat(format!("player {id} left"));
+                        }
                         break;
                     }
                 }
@@ -300,7 +310,7 @@ impl Server {
                     self.clients[i].id,
                     if seen.is_some() { " again" } else { "" }
                 );
-                self.clients[i].player = Some(player);
+                let again = self.clients[i].player.replace(player).is_some();
                 let (seed, day) = (self.seed, self.day());
                 let spawn = seen.map_or_else(|| self.spawn(), |s| DVec3::from_array(s.pos));
                 self.clients[i].send(ServerMsg::Welcome {
@@ -318,6 +328,29 @@ impl Server {
                         centre: c.centre.to_array(),
                     });
                     self.clients[i].send(self.physics.motion(c.id, c.body, c.centre));
+                }
+                if !again {
+                    let id = self.clients[i].id;
+                    self.chat(format!("player {id} joined"));
+                }
+            }
+            ClientMsg::Chat(text) => {
+                let c = &mut self.clients[i];
+                // Only from players who've said hello, at most a few a second.
+                if c.player.is_none() || c.chatted.is_some_and(|t| self.ticks < t + CHAT_TICKS) {
+                    return;
+                }
+                c.chatted = Some(self.ticks);
+                let text: String = text
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .take(protocol::CHAT_MAX)
+                    .collect();
+                let text = text.trim();
+                if !text.is_empty() {
+                    let line = format!("player {}: {text}", c.id);
+                    log::info!("{line}");
+                    self.chat(line);
                 }
             }
             ClientMsg::Position(p) => {
@@ -384,6 +417,15 @@ impl Server {
 
     /// Send an applied edit to every client that has its column, and to
     /// `asker` (client index and edit number) in any case.
+    /// Send a chat line to every player.
+    fn chat(&mut self, line: String) {
+        for c in &mut self.clients {
+            if c.player.is_some() && !c.gone {
+                c.send(ServerMsg::Chat(line.clone()));
+            }
+        }
+    }
+
     fn broadcast_edit(
         &mut self,
         section: SectionPos,

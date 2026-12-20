@@ -36,7 +36,12 @@ pub enum ClientMsg {
     /// The client lost track of a column (e.g. an edit didn't fit its
     /// copy): send it again from scratch.
     Resend { x: i32, z: i32 },
+    /// A line of chat for everyone.
+    Chat(String),
 }
+
+/// Longest chat line the server passes on, in characters.
+pub const CHAT_MAX: usize = 100;
 
 /// A brick on the wire. Peers are untrusted, so it is checked when turned
 /// back into a [`Brick`].
@@ -177,6 +182,9 @@ pub enum ServerMsg {
         x: i32,
         z: i32,
     },
+    /// A line for the chat: something a player said, or who joined or
+    /// left.
+    Chat(String),
 }
 
 #[derive(Clone, Debug, PartialEq, bitcode::Encode, bitcode::Decode)]
