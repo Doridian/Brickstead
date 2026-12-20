@@ -228,6 +228,13 @@ impl App {
         renderer.set_ghost(mesh.as_ref().map(|(p, m)| (*p, m)));
     }
 
+    fn update_hud(&mut self) {
+        let (Some(renderer), Some(terrain)) = (&mut self.renderer, self.session.terrain()) else {
+            return;
+        };
+        renderer.set_hud(self.builder.hud(terrain.registry()));
+    }
+
     /// Break (left) or place (right) at the crosshair.
     fn click(&mut self, button: MouseButton) {
         let Some(terrain) = self.session.terrain() else {
@@ -333,6 +340,7 @@ impl App {
             }
         }
         self.update_ghost();
+        self.update_hud();
         let Some(renderer) = &mut self.renderer else {
             return false;
         };

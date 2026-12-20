@@ -25,6 +25,17 @@ const HOTBAR: [&str; 6] = [
     "plate_2x2",
 ];
 
+/// What the hotbar shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hud {
+    pub selected: usize,
+    pub colour: u16,
+    /// Quarter turns about +Y of the selected shape.
+    pub yaw: u8,
+    /// Per slot: footprint in studs (x, z), and whether it's a plate.
+    pub slots: [(u8, u8, bool); HOTBAR.len()],
+}
+
 pub struct Builder {
     hotbar: Vec<ShapeId>,
     selected: usize,
@@ -43,6 +54,27 @@ impl Builder {
             selected: 0,
             colour: superbrick_common::colour::RED.0,
             yaw: 0,
+        }
+    }
+
+    pub fn hud(&self, reg: &ShapeRegistry) -> Hud {
+        let mut slots = [(0, 0, false); HOTBAR.len()];
+        for (slot, &id) in slots.iter_mut().zip(&self.hotbar) {
+            if let Some(shape) = reg.get(id) {
+                let size = shape.bounds.size();
+                let stud = UNITS_PER_STUD;
+                *slot = (
+                    (size.x / stud) as u8,
+                    (size.z / stud) as u8,
+                    size.y < superbrick_common::lattice::UNITS_PER_BRICK,
+                );
+            }
+        }
+        Hud {
+            selected: self.selected,
+            colour: self.colour,
+            yaw: self.yaw,
+            slots,
         }
     }
 

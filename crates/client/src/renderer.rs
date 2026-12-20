@@ -39,6 +39,10 @@ struct Globals {
     sky: [f32; 4],
     stud_fade: [f32; 4],
     screen: [f32; 4],
+    /// Hotbar: selected slot, colour index, slot count, selected yaw.
+    hud: [f32; 4],
+    /// Per hotbar slot: studs in x and z, 1 for a plate.
+    slots: [[f32; 4]; 8],
 }
 
 /// A section's geometry on the GPU.
@@ -65,6 +69,7 @@ pub struct Renderer {
     terrain: wgpu::RenderPipeline,
     studs: wgpu::RenderPipeline,
     overlay: wgpu::RenderPipeline,
+    hud: Option<crate::build::Hud>,
     ghost_terrain: wgpu::RenderPipeline,
     ghost_studs: wgpu::RenderPipeline,
     /// Placement preview, drawn translucent over everything else.
@@ -295,6 +300,7 @@ impl Renderer {
             terrain,
             studs,
             overlay,
+            hud: None,
             ghost_terrain,
             ghost_studs,
             ghost: None,
@@ -321,6 +327,11 @@ impl Renderer {
     pub fn upload_section(&mut self, pos: SectionPos, mesh: &SectionMesh) {
         let section = self.gpu_section(mesh);
         self.sections.insert(pos, section);
+    }
+
+    /// What the hotbar shows.
+    pub fn set_hud(&mut self, hud: crate::build::Hud) {
+        self.hud = Some(hud);
     }
 
     /// Show a translucent placement preview, or none.
@@ -463,6 +474,23 @@ impl Renderer {
                 0.0,
                 0.0,
             ],
+            hud: self.hud.map_or([0.0; 4], |h| {
+                [
+                    h.selected as f32,
+                    h.colour as f32,
+                    h.slots.len() as f32,
+                    h.yaw as f32,
+                ]
+            }),
+            slots: {
+                let mut slots = [[0.0; 4]; 8];
+                if let Some(h) = &self.hud {
+                    for (out, &(x, z, plate)) in slots.iter_mut().zip(&h.slots) {
+                        *out = [x as f32, z as f32, plate as u8 as f32, 0.0];
+                    }
+                }
+                slots
+            },
         };
         self.queue
             .write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));

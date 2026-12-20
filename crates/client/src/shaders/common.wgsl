@@ -10,6 +10,10 @@ struct Globals {
     stud_fade: vec4<f32>,
     // xy: framebuffer size in pixels.
     screen: vec4<f32>,
+    // Hotbar: selected slot, colour index, slot count, selected yaw.
+    hud: vec4<f32>,
+    // Per hotbar slot: studs in x and z, 1 for a plate.
+    slots: array<vec4<f32>, 8>,
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
