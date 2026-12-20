@@ -13,12 +13,42 @@
 //! Merging stays within one brick face for now, and each quad records
 //! which of its edges are real brick edges, so the shader can draw seams.
 //! Merging across bricks with seam lists (§5, step 3) comes later.
+//!
+//! Studs are listed separately for an instanced pass. Until the connection
+//! graph exists, a stud counts as engaged (hidden) when the face under it
+//! is covered, which falls out of the same rasterisation.
 
 use std::collections::HashMap;
 
 use superbrick_common::lattice::{SectionPos, UnitBox};
-use superbrick_common::shape::ShapeRegistry;
+use superbrick_common::orientation::Dir;
+use superbrick_common::shape::{ConnectorKind, ShapeRegistry};
 use superbrick_common::world::World;
+
+/// A section's renderable geometry.
+#[derive(Default)]
+pub struct SectionMesh {
+    pub quads: Vec<Quad>,
+    pub studs: Vec<Stud>,
+}
+
+impl SectionMesh {
+    pub fn is_empty(&self) -> bool {
+        self.quads.is_empty() && self.studs.is_empty()
+    }
+}
+
+/// A visible stud, as read by `studs.wgsl`.
+///
+/// - `pos`: section-local centre of the stud's base, 3 × 10 bits.
+/// - `face_colour`: direction it points (face index, 3 bits) and colour
+///   index (shifted left by 3).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct Stud {
+    pub pos: u32,
+    pub face_colour: u32,
+}
 
 /// One visible rectangle of a brick face, as read by `terrain.wgsl`.
 ///
@@ -62,12 +92,25 @@ struct Emitter {
     colour: u16,
 }
 
-/// Faces on one side of one plane: those to draw, and the opposite faces
-/// that hide them.
+/// Faces on one side of one plane: those to draw, the opposite faces
+/// that hide them, and studs standing on them as (u, v, colour).
 #[derive(Default)]
 struct Side {
     emit: Vec<Emitter>,
     hide: Vec<Rect>,
+    studs: Vec<(i32, i32, u16)>,
+}
+
+/// Face index of a direction (the numbering used by [`Quad`]).
+fn face_of(d: Dir) -> u8 {
+    match d {
+        Dir::PosX => 0,
+        Dir::NegX => 1,
+        Dir::PosY => 2,
+        Dir::NegY => 3,
+        Dir::PosZ => 4,
+        Dir::NegZ => 5,
+    }
 }
 
 /// The six faces of a box as (face index, plane coordinate, rectangle).
@@ -88,9 +131,9 @@ fn faces(b: UnitBox) -> impl Iterator<Item = (u8, i32, Rect)> {
 /// Mesh the bricks owned by section `pos`. Bricks in neighbouring sections
 /// only hide faces, so neighbours must be present in `world` for faces on
 /// the border to be culled.
-pub fn mesh_section(reg: &ShapeRegistry, world: &World, pos: SectionPos) -> Vec<Quad> {
+pub fn mesh_section(reg: &ShapeRegistry, world: &World, pos: SectionPos) -> SectionMesh {
     let Some(section) = world.section(pos) else {
-        return Vec::new();
+        return SectionMesh::default();
     };
     let shape = |id| {
         reg.get(id)
@@ -101,7 +144,8 @@ pub fn mesh_section(reg: &ShapeRegistry, world: &World, pos: SectionPos) -> Vec<
     let mut extent: Option<UnitBox> = None;
     for (_, brick) in section.iter() {
         let origin = brick.pos.get();
-        for b in shape(brick.kind.shape).placed_boxes(brick.orient) {
+        let sh = shape(brick.kind.shape);
+        for b in sh.placed_boxes(brick.orient) {
             let b = b.translate(origin);
             extent = Some(extent.map_or(b, |e| UnitBox::new(e.min.min(b.min), e.max.max(b.max))));
             for (face, plane, rect) in faces(b) {
@@ -111,9 +155,22 @@ pub fn mesh_section(reg: &ShapeRegistry, world: &World, pos: SectionPos) -> Vec<
                 });
             }
         }
+        let offset = sh.placement_offset(brick.orient) + origin;
+        for c in sh
+            .connectors
+            .iter()
+            .filter(|c| c.kind == ConnectorKind::Stud)
+        {
+            let p = brick.orient.apply(c.pos) + offset;
+            let face = face_of(brick.orient.apply_dir(c.dir));
+            let a = (face / 2) as usize;
+            let side = planes.entry((face, p[a])).or_default();
+            side.studs
+                .push((p[(a + 1) % 3], p[(a + 2) % 3], brick.kind.colour.0));
+        }
     }
     let Some(extent) = extent else {
-        return Vec::new();
+        return SectionMesh::default();
     };
 
     // Everything touching our bricks, own bricks included.
@@ -130,12 +187,17 @@ pub fn mesh_section(reg: &ShapeRegistry, world: &World, pos: SectionPos) -> Vec<
         }
     });
 
-    let mut out = Vec::new();
+    let mut out = SectionMesh::default();
     let mut scratch = Scratch::default();
     for (&(face, plane), side) in &planes {
         mesh_side(face, plane, side, &mut scratch, &mut out);
     }
     out
+}
+
+fn pack_pos(p: [i32; 3]) -> u32 {
+    debug_assert!(p.iter().all(|&c| (0..1024).contains(&c)), "{p:?}");
+    p[0] as u32 | (p[1] as u32) << 10 | (p[2] as u32) << 20
 }
 
 #[derive(Default)]
@@ -147,7 +209,7 @@ struct Scratch {
 
 const EMPTY: u32 = u32::MAX;
 
-fn mesh_side(face: u8, plane: i32, side: &Side, s: &mut Scratch, out: &mut Vec<Quad>) {
+fn mesh_side(face: u8, plane: i32, side: &Side, s: &mut Scratch, out: &mut SectionMesh) {
     s.us.clear();
     s.vs.clear();
     for r in side.emit.iter().map(|e| &e.rect).chain(&side.hide) {
@@ -178,9 +240,32 @@ fn mesh_side(face: u8, plane: i32, side: &Side, s: &mut Scratch, out: &mut Vec<Q
         }
     }
 
-    // Greedy merge of cells from the same face rectangle.
     let axis = (face / 2) as usize;
     let (ua, va) = ((axis + 1) % 3, (axis + 2) % 3);
+    let at = |u: i32, v: i32| {
+        let mut p = [0i32; 3];
+        p[axis] = plane;
+        p[ua] = u;
+        p[va] = v;
+        pack_pos(p)
+    };
+
+    // A stud shows where the face under it does.
+    for &(u, v, colour) in &side.studs {
+        let iu = s.us.partition_point(|&x| x <= u);
+        let iv = s.vs.partition_point(|&x| x <= v);
+        let shown = (1..=nu).contains(&iu)
+            && (1..=nv).contains(&iv)
+            && s.cells[(iv - 1) * nu + iu - 1] != EMPTY;
+        if shown {
+            out.studs.push(Stud {
+                pos: at(u, v),
+                face_colour: face as u32 | (colour as u32) << 3,
+            });
+        }
+    }
+
+    // Greedy merge of cells from the same face rectangle.
     for iv in 0..nv {
         for iu in 0..nu {
             let c = s.cells[iv * nu + iu];
@@ -205,13 +290,8 @@ fn mesh_side(face: u8, plane: i32, side: &Side, s: &mut Scratch, out: &mut Vec<Q
                 | ((u1 == e.rect.u1) as u32) << 1
                 | ((v0 == e.rect.v0) as u32) << 2
                 | ((v1 == e.rect.v1) as u32) << 3;
-            let mut p = [0i32; 3];
-            p[axis] = plane;
-            p[ua] = u0;
-            p[va] = v0;
-            debug_assert!(p.iter().all(|&c| (0..1024).contains(&c)), "{p:?}");
-            out.push(Quad {
-                pos: p[0] as u32 | (p[1] as u32) << 10 | (p[2] as u32) << 20,
+            out.quads.push(Quad {
+                pos: at(u0, v0),
                 size: (u1 - u0) as u32
                     | ((v1 - v0) as u32) << 10
                     | (face as u32) << 20
@@ -263,7 +343,9 @@ mod tests {
         let reg = ShapeRegistry::builtin();
         let mut world = World::new();
         place(&mut world, &reg, "brick_2x4", [0, 0, 0], 0);
-        let q = mesh_section(&reg, &world, SectionPos::default());
+        let m = mesh_section(&reg, &world, SectionPos::default());
+        assert_eq!(m.studs.len(), 8);
+        let q = m.quads;
         assert_eq!(q.len(), 6);
         assert!(q.iter().all(|q| q.size >> 23 == 0b1111));
         // 20 × 12 × 40 units.
@@ -277,7 +359,16 @@ mod tests {
         place(&mut world, &reg, "brick_2x4", [0, 0, 0], 0);
         // A 2x2 on top of the first half: covers 20 × 20 of the 20 × 40 top.
         place(&mut world, &reg, "brick_2x2", [0, 12, 0], 0);
-        let q = mesh_section(&reg, &world, SectionPos::default());
+        let m = mesh_section(&reg, &world, SectionPos::default());
+        // 4 studs on the 2x2, 4 left uncovered on the 2x4.
+        assert_eq!(m.studs.len(), 8);
+        assert!(
+            m.studs
+                .iter()
+                .filter(|s| s.pos >> 10 & 1023 == 12)
+                .all(|s| s.pos >> 20 & 1023 >= 20)
+        );
+        let q = m.quads;
         let a = areas(&q);
         assert_eq!(
             a[2],
@@ -302,9 +393,9 @@ mod tests {
         // brick starts at x = 640.
         place(&mut world, &reg, "brick_2x2", [620, 0, 0], 0);
         place(&mut world, &reg, "brick_2x2", [640, 0, 0], 0);
-        let own = mesh_section(&reg, &world, SectionPos::default());
+        let own = mesh_section(&reg, &world, SectionPos::default()).quads;
         assert_eq!(areas(&own)[0], 0, "+X face is hidden by the neighbour");
-        let theirs = mesh_section(&reg, &world, SectionPos(glam::IVec3::X));
+        let theirs = mesh_section(&reg, &world, SectionPos(glam::IVec3::X)).quads;
         assert_eq!(areas(&theirs)[1], 0, "-X face is hidden by us");
     }
 
@@ -325,7 +416,10 @@ mod tests {
                 }
             }
         }
-        let q = mesh_section(&reg, &world, SectionPos::default());
+        let m = mesh_section(&reg, &world, SectionPos::default());
+        // Only the top course's studs show: 4 × 2 bricks × 8 studs.
+        assert_eq!(m.studs.len(), 64);
+        let q = m.quads;
         // 80 × 24 × 80 block.
         assert_eq!(areas(&q), [1920, 1920, 6400, 6400, 1920, 1920]);
     }

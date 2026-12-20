@@ -145,7 +145,7 @@ impl App {
         };
         self.terrain
             .update(self.camera.pos, TERRAIN_BUDGET, |event| match event {
-                TerrainEvent::Upload(pos, quads) => renderer.upload_section(pos, &quads),
+                TerrainEvent::Upload(pos, mesh) => renderer.upload_section(pos, &mesh),
                 TerrainEvent::Remove(pos) => renderer.remove_section(pos),
             });
         // Dev aid: SUPERBRICK_SCREENSHOT=file.png saves one frame once
@@ -166,17 +166,19 @@ impl App {
         let since = now - *self.title.since.get_or_insert(now);
         if since >= Duration::from_secs(1) {
             let fps = self.title.frames as f64 / since.as_secs_f64();
-            let (sections, quads) = renderer.stats();
+            let (sections, quads, studs) = renderer.stats();
             let loading = if self.terrain.is_idle() {
                 ""
             } else {
                 ", loading"
             };
+            log::debug!("{fps:.0} fps, {sections} sections, {quads} quads, {studs} studs{loading}");
             if let Some(window) = &self.window {
                 window.set_title(&format!(
-                    "{} - {fps:.0} fps, {sections} sections, {:.2}M quads{loading}",
+                    "{} - {fps:.0} fps, {sections} sections, {:.2}M quads, {:.2}M studs{loading}",
                     superbrick_common::GAME_NAME,
                     quads as f64 / 1e6,
+                    studs as f64 / 1e6,
                 ));
             }
             self.title = TitleStats {

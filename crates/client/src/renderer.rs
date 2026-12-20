@@ -3,20 +3,27 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use superbrick_common::colour::COLOURS;
-use superbrick_common::lattice::SectionPos;
+use superbrick_common::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE, SectionPos};
 use wgpu::util::DeviceExt;
 use winit::dpi::PhysicalSize;
 use winit::event_loop::OwnedDisplayHandle;
 use winit::window::Window;
 
 use crate::camera::Camera;
-use crate::mesh::Quad;
+use crate::mesh::{SectionMesh, Stud};
 
 /// Depth is reversed (near = 1, infinity = 0) for precision at distance.
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 /// Linear sky colour, also the fog colour.
 const SKY: [f32; 3] = [0.4, 0.6, 0.9];
+/// Studs shrink into the surface between these camera distances (units).
+const STUD_FADE: [f32; 2] = [1200.0, 1800.0];
+/// Vertices per stud; matches `studs.wgsl`.
+const STUD_VERTS: u32 = 12 * 9;
+/// Stud indices take the low bits of `instance_index`; the draw slot the rest.
+const STUD_INDEX_BITS: u32 = 20;
+
 /// Fog density per unit: about 50% at the 5-section full-detail radius.
 const FOG_DENSITY: f32 = 0.00022;
 
@@ -28,12 +35,14 @@ struct Globals {
     view_proj: [[f32; 4]; 4],
     sun: [f32; 4],
     sky: [f32; 4],
+    stud_fade: [f32; 4],
 }
 
-/// A section's quads on the GPU.
+/// A section's geometry on the GPU.
 struct GpuSection {
     bind: wgpu::BindGroup,
     quads: u32,
+    studs: u32,
 }
 
 pub struct Renderer {
@@ -51,6 +60,7 @@ pub struct Renderer {
     globals_bind: wgpu::BindGroup,
     section_layout: wgpu::BindGroupLayout,
     terrain: wgpu::RenderPipeline,
+    studs: wgpu::RenderPipeline,
     sections: HashMap<SectionPos, GpuSection>,
     /// Dev aid: save the next frame to this PNG file.
     #[cfg(not(target_arch = "wasm32"))]
@@ -175,7 +185,10 @@ impl Renderer {
         });
         let section_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("section"),
-            entries: &[storage_entry(0, wgpu::ShaderStages::VERTEX)],
+            entries: &[
+                storage_entry(0, wgpu::ShaderStages::VERTEX),
+                storage_entry(1, wgpu::ShaderStages::VERTEX),
+            ],
         });
         let globals_bind =
             create_globals_bind(&device, &globals_layout, &globals, &colours, &offsets);
@@ -185,37 +198,26 @@ impl Renderer {
             immediate_size: 0,
         });
 
-        let shader = device.create_shader_module(wgpu::include_wgsl!("shaders/terrain.wgsl"));
-        let terrain = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("terrain"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: wgpu::PrimitiveState {
-                cull_mode: Some(wgpu::Face::Back),
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Greater),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: wgpu::MultisampleState::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(config.format.into())],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        let terrain = create_pipeline(
+            &device,
+            &layout,
+            config.format,
+            "terrain",
+            concat!(
+                include_str!("shaders/common.wgsl"),
+                include_str!("shaders/terrain.wgsl")
+            ),
+        );
+        let studs = create_pipeline(
+            &device,
+            &layout,
+            config.format,
+            "studs",
+            concat!(
+                include_str!("shaders/common.wgsl"),
+                include_str!("shaders/studs.wgsl")
+            ),
+        );
 
         let depth = create_depth(&device, &config);
         Ok(Self {
@@ -232,6 +234,7 @@ impl Renderer {
             globals_bind,
             section_layout,
             terrain,
+            studs,
             sections: HashMap::new(),
             #[cfg(not(target_arch = "wasm32"))]
             capture: None,
@@ -248,24 +251,47 @@ impl Renderer {
         self.depth = create_depth(&self.device, &self.config);
     }
 
-    pub fn upload_section(&mut self, pos: SectionPos, quads: &[Quad]) {
-        let buffer = self
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("section quads"),
-                contents: bytemuck::cast_slice(quads),
-                usage: wgpu::BufferUsages::STORAGE,
-            });
+    pub fn upload_section(&mut self, pos: SectionPos, mesh: &SectionMesh) {
+        assert!(mesh.studs.len() < 1 << STUD_INDEX_BITS, "too many studs");
+        // Bindings can't be empty, so empty lists get one dummy element.
+        let quads = self.storage("section quads", bytemuck::cast_slice(&mesh.quads), 12);
+        let studs = self.storage(
+            "section studs",
+            bytemuck::cast_slice(&mesh.studs),
+            size_of::<Stud>(),
+        );
         let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("section"),
             layout: &self.section_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: buffer.as_entire_binding(),
-            }],
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: quads.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: studs.as_entire_binding(),
+                },
+            ],
         });
-        let quads = quads.len() as u32;
-        self.sections.insert(pos, GpuSection { bind, quads });
+        self.sections.insert(
+            pos,
+            GpuSection {
+                bind,
+                quads: mesh.quads.len() as u32,
+                studs: mesh.studs.len() as u32,
+            },
+        );
+    }
+
+    fn storage(&self, label: &str, data: &[u8], min: usize) -> wgpu::Buffer {
+        let zeros = vec![0u8; min];
+        self.device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(label),
+                contents: if data.is_empty() { &zeros } else { data },
+                usage: wgpu::BufferUsages::STORAGE,
+            })
     }
 
     /// Save the next rendered frame as a PNG (native only).
@@ -278,10 +304,11 @@ impl Renderer {
         self.sections.remove(&pos);
     }
 
-    /// Number of sections and quads currently on the GPU.
-    pub fn stats(&self) -> (usize, u64) {
+    /// Sections, quads and studs currently on the GPU.
+    pub fn stats(&self) -> (usize, u64, u64) {
         let quads = self.sections.values().map(|s| s.quads as u64).sum();
-        (self.sections.len(), quads)
+        let studs = self.sections.values().map(|s| s.studs as u64).sum();
+        (self.sections.len(), quads, studs)
     }
 
     pub fn render(&mut self, camera: &Camera) {
@@ -291,6 +318,7 @@ impl Renderer {
             view_proj: camera.view_proj(aspect).to_cols_array_2d(),
             sun: [sun.x, sun.y, sun.z, 0.0],
             sky: [SKY[0], SKY[1], SKY[2], FOG_DENSITY],
+            stud_fade: [STUD_FADE[0], STUD_FADE[1], 0.0, 0.0],
         };
         self.queue
             .write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
@@ -304,6 +332,15 @@ impl Renderer {
                 [o.x as f32, o.y as f32, o.z as f32, 0.0]
             })
             .collect();
+        // Sections that may have studs within the fade distance: nearest
+        // point of the section's box (studs may overhang by a brick).
+        let stud_reach = STUD_FADE[1] as f64 + MAX_BRICK_EXTENT as f64;
+        let near_studs = |o: &[f32; 4]| {
+            let size = SECTION_SIZE as f64;
+            let d = glam::DVec3::new(o[0] as f64, o[1] as f64, o[2] as f64);
+            let nearest = (-d).clamp(glam::DVec3::ZERO, glam::DVec3::splat(size));
+            (d + nearest).length() < stud_reach
+        };
         if offsets.len() > self.offsets_cap {
             self.offsets_cap = offsets.len().next_power_of_two();
             self.offsets = create_offsets(&self.device, self.offsets_cap);
@@ -370,6 +407,15 @@ impl Renderer {
                 pass.set_bind_group(1, &section.bind, &[]);
                 let i = i as u32;
                 pass.draw(0..section.quads * 6, i..i + 1);
+            }
+            pass.set_pipeline(&self.studs);
+            for (i, (_, section)) in draws.iter().enumerate() {
+                if section.studs == 0 || !near_studs(&offsets[i]) {
+                    continue;
+                }
+                pass.set_bind_group(1, &section.bind, &[]);
+                let first = (i as u32) << STUD_INDEX_BITS;
+                pass.draw(0..STUD_VERTS, first..first + section.studs);
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -450,6 +496,49 @@ impl Renderer {
         log::info!("saved {}", path.display());
         Ok(())
     }
+}
+
+fn create_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    format: wgpu::TextureFormat,
+    label: &str,
+    source: &'static str,
+) -> wgpu::RenderPipeline {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some(label),
+        source: wgpu::ShaderSource::Wgsl(source.into()),
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: wgpu::PrimitiveState {
+            cull_mode: Some(wgpu::Face::Back),
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Greater),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_main"),
+            compilation_options: Default::default(),
+            targets: &[Some(format.into())],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 fn create_offsets(device: &wgpu::Device, cap: usize) -> wgpu::Buffer {

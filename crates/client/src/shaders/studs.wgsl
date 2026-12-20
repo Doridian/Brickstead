@@ -1,0 +1,81 @@
+// Studs as instanced cylinders built from `vertex_index`. One draw per
+// section; `instance_index` packs the section's draw slot (high bits) and
+// the stud index (low 20 bits). Prefixed with common.wgsl.
+
+struct Stud {
+    pos: u32,
+    face_colour: u32,
+};
+
+@group(1) @binding(1) var<storage, read> studs: array<Stud>;
+
+const SEGMENTS = 12u;
+// Per segment: a side quad (6 vertices) and a top-cap triangle (3).
+const VERTS_PER_SEGMENT = 9u;
+// A real stud is 4.8 mm wide and 1.7 mm tall at 0.8 mm per unit.
+const RADIUS = 3.0;
+const HEIGHT = 2.1;
+const TAU = 6.283185307;
+
+struct VsOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) rel: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) @interpolate(flat) colour: u32,
+};
+
+@vertex
+fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) inst: u32) -> VsOut {
+    let s = studs[inst & 0xfffffu];
+    let base = offsets[inst >> 20u].xyz + unpack_pos(s.pos);
+    let face = s.face_colour & 7u;
+
+    // Right-handed frame (u, v, n) with n along the stud.
+    let axis = face / 2u;
+    var u = AXES[(axis + 1u) % 3u];
+    var v = AXES[(axis + 2u) % 3u];
+    if (face & 1u) == 1u {
+        let t = u;
+        u = v;
+        v = t;
+    }
+    let n = face_normal(face);
+
+    // Shrink studs into the surface with distance.
+    let dist = length(base);
+    let h = HEIGHT * clamp((g.stud_fade.y - dist) / (g.stud_fade.y - g.stud_fade.x), 0.0, 1.0);
+
+    let seg = vi / VERTS_PER_SEGMENT;
+    let k = vi % VERTS_PER_SEGMENT;
+    // (segment step, on top) per vertex; side quad wound counter-clockwise
+    // from outside, then the cap fan.
+    var step = array<u32, 9>(0u, 1u, 1u, 0u, 1u, 0u, 0u, 0u, 1u);
+    var top = array<bool, 9>(false, false, true, false, true, true, true, true, true);
+    let a = f32(seg + step[k]) / f32(SEGMENTS) * TAU;
+    let radial = cos(a) * u + sin(a) * v;
+    var p = radial * RADIUS;
+    var normal = radial;
+    if k >= 6u {
+        normal = n;
+        if k == 6u {
+            p = vec3(0.0);
+        }
+    }
+    if top[k] {
+        p += n * h;
+    }
+
+    let rel = base + p;
+    var out: VsOut;
+    out.clip = g.view_proj * vec4(rel, 1.0);
+    out.rel = rel;
+    out.normal = normal;
+    out.colour = s.face_colour >> 3u;
+    return out;
+}
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    let base = colours[in.colour].rgb;
+    return vec4(shade(base, normalize(in.normal), in.rel), 1.0);
+}

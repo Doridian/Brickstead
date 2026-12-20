@@ -1,14 +1,6 @@
 // Brick face quads, pulled from a storage buffer (see `mesh.rs` for the
 // packing). One draw per section; `instance_index` selects the section's
-// camera-relative offset.
-
-struct Globals {
-    view_proj: mat4x4<f32>,
-    // xyz: direction towards the sun. w: unused.
-    sun: vec4<f32>,
-    // rgb: sky colour, also used for fog. a: fog density per unit.
-    sky: vec4<f32>,
-};
+// camera-relative offset. Prefixed with common.wgsl.
 
 struct Quad {
     pos: u32,
@@ -16,11 +8,6 @@ struct Quad {
     colour: u32,
 };
 
-@group(0) @binding(0) var<uniform> g: Globals;
-// Linear RGB per colour index.
-@group(0) @binding(1) var<storage, read> colours: array<vec4<f32>>;
-// Section origin minus camera position, per draw instance.
-@group(0) @binding(2) var<storage, read> offsets: array<vec4<f32>>;
 @group(1) @binding(0) var<storage, read> quads: array<Quad>;
 
 struct VsOut {
@@ -32,7 +19,6 @@ struct VsOut {
     @location(3) @interpolate(flat) face_edges_colour: vec3<u32>,
 };
 
-const AXES = array<vec3<f32>, 3>(vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0), vec3(0.0, 0.0, 1.0));
 const CORNERS = array<vec2<f32>, 4>(vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(1.0, 1.0), vec2(0.0, 1.0));
 // Counter-clockwise seen from the front for positive faces; reversed for
 // negative ones.
@@ -53,7 +39,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
         c = CORNERS[ORDER_POS[corner_i]];
     }
 
-    let p = vec3(f32(q.pos & 1023u), f32((q.pos >> 10u) & 1023u), f32((q.pos >> 20u) & 1023u));
+    let p = unpack_pos(q.pos);
     let size = vec2(f32(q.size & 1023u), f32((q.size >> 10u) & 1023u));
     let u = AXES[(axis + 1u) % 3u];
     let v = AXES[(axis + 2u) % 3u];
@@ -85,10 +71,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let edges = in.face_edges_colour.y;
     let base = colours[in.face_edges_colour.z].rgb;
 
-    var n = AXES[face / 2u];
-    if (face & 1u) == 1u {
-        n = -n;
-    }
+    let n = face_normal(face);
 
     // Distance to the nearest real brick edge; edges of a quad that only
     // come from culling are ignored.
@@ -102,13 +85,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let gap = 1.0 - smoothstep(GAP - aa, GAP + aa, d);
     let bevel = 1.0 - smoothstep(0.0, BEVEL + aa, d);
 
-    let sun = max(dot(n, g.sun.xyz), 0.0);
-    let sky_light = 0.55 + 0.25 * n.y;
-    var col = base * (sky_light + 0.6 * sun);
-    col *= 1.0 - 0.25 * bevel;
-    col *= 1.0 - 0.6 * gap;
-
-    let fog = 1.0 - exp(-length(in.rel) * g.sky.w);
-    col = mix(col, g.sky.rgb, fog);
-    return vec4(col, 1.0);
+    var col = base * (1.0 - 0.25 * bevel) * (1.0 - 0.6 * gap);
+    return vec4(shade(col, n, in.rel), 1.0);
 }

@@ -15,7 +15,7 @@ use superbrick_common::world::World;
 use superbrick_common::worldgen::WorldGen;
 use web_time::Instant;
 
-use crate::mesh::{Quad, mesh_section};
+use crate::mesh::{SectionMesh, mesh_section};
 
 /// Full-detail radius, in sections (horizontal).
 const RADIUS: i32 = 5;
@@ -28,7 +28,7 @@ const SAMPLE_STEP: i64 = 40;
 const DEPTH_MARGIN: i64 = 4 * UNITS_PER_BRICK as i64;
 
 pub enum TerrainEvent {
-    Upload(SectionPos, Vec<Quad>),
+    Upload(SectionPos, SectionMesh),
     Remove(SectionPos),
 }
 
@@ -94,10 +94,10 @@ impl Terrain {
             for n in neighbourhood(pos) {
                 self.generate(n);
             }
-            let quads = mesh_section(&self.reg, &self.world, pos);
+            let mesh = mesh_section(&self.reg, &self.world, pos);
             self.meshed.insert(pos);
-            if !quads.is_empty() {
-                emit(TerrainEvent::Upload(pos, quads));
+            if !mesh.is_empty() {
+                emit(TerrainEvent::Upload(pos, mesh));
             }
         }
     }
@@ -206,10 +206,11 @@ mod tests {
             }
             let bricks = t.world.section(pos).map_or(0, |s| s.len());
             let start = Instant::now();
-            let quads = mesh_section(&t.reg, &t.world, pos);
+            let mesh = mesh_section(&t.reg, &t.world, pos);
             println!(
-                "section y={y}: {bricks} bricks -> {} quads in {:?}",
-                quads.len(),
+                "section y={y}: {bricks} bricks -> {} quads, {} studs in {:?}",
+                mesh.quads.len(),
+                mesh.studs.len(),
                 start.elapsed()
             );
         }

@@ -282,6 +282,7 @@ The radii below are tunable.
 3. Client: meshing (culling, merging, seams, stud list), camera, flying. Render generated sections.
    - ~~Camera and flying~~ (done): free-fly camera, camera-relative rendering with reversed infinite depth.
    - ~~Section streaming and culled meshing~~ (done): the client generates sections around the camera itself (stand-in for a server), meshes them under a per-frame time budget, with face culling across section borders and merging within each brick face. Quads carry brick-edge flags for seam shading. Surface section ≈ 4k quads in ~5 ms (release).
+   - ~~Studs~~ (done): instanced cylinders built in the vertex shader, shrinking out between ~35 and ~55 m. Until the connection graph exists, a stud is hidden when the face under it is covered. A radius-5 view is ~300k quads and ~330k studs; rendering is far from the bottleneck.
 4. Region file store with a native backend; OPFS backend after that.
 5. Server and transport: in-process first, then WebTransport. Section streaming, edits, pristine sections.
 6. Residency tiers, LOD pyramid, GPU-driven renderer.
