@@ -46,9 +46,9 @@ fn golden() {
         let pos = surface_section_at(&wg, pos);
         hash ^= fnv1a(&blob(&reg, &wg, pos)).rotate_left(offset.x as u32);
     }
-    assert_eq!(GEN_VERSION, 1);
+    assert_eq!(GEN_VERSION, 2);
     assert_eq!(
-        hash, 0x40f4_9bf0_db95_2ef9,
+        hash, 0x6fc2_11c4_8392_da1f,
         "worldgen output changed: {hash:#x}"
     );
 }
@@ -143,6 +143,10 @@ fn surface_follows_height_field() {
             };
             let mut top = i64::MIN;
             world.query(&reg, column, |_, b| {
+                // Terrain only: trees stand on top of it.
+                if !b.flags.contains(BrickFlags::NATURAL) {
+                    return;
+                }
                 let bounds = reg.get(b.kind.shape).unwrap().placed_bounds(b.orient);
                 top = top.max(b.pos.y + bounds.max.y as i64);
             });
@@ -155,4 +159,54 @@ fn surface_follows_height_field() {
         }
     }
     assert!(checked > 1000, "only {checked} columns checked");
+}
+
+/// Trees grow, never overlap anything, and every tree brick is held up
+/// through the connection graph by natural terrain.
+#[test]
+fn trees_stand_on_the_terrain() {
+    let reg = ShapeRegistry::builtin();
+    let wg = WorldGen::new(SEED, &reg);
+    let surface = surface_section(&wg);
+    let mut world = World::new();
+    for z in -1..=1 {
+        for x in -1..=1 {
+            let col = IVec3::new(x, 0, z) + surface.0;
+            let (lo, hi) = wg.column_bounds(col.x, col.z);
+            for y in lo - 1..=hi {
+                let pos = SectionPos(IVec3::new(col.x, y, col.z));
+                for (_, b) in wg.generate(&reg, pos).iter() {
+                    let brick = crate::world::Brick {
+                        kind: b.kind,
+                        pos: pos.origin() + b.pos.get().as_i64vec3(),
+                        orient: b.orient,
+                        flags: b.flags,
+                    };
+                    world.place(&reg, brick).expect("no overlaps");
+                }
+            }
+        }
+    }
+    let mut tree_bricks = Vec::new();
+    for (pos, section) in world.sections() {
+        for (_, b) in section.iter() {
+            if !b.flags.contains(BrickFlags::NATURAL) {
+                tree_bricks.push(crate::world::Brick {
+                    kind: b.kind,
+                    pos: pos.origin() + b.pos.get().as_i64vec3(),
+                    orient: b.orient,
+                    flags: b.flags,
+                });
+            }
+        }
+    }
+    // Only judge trees well inside the generated area.
+    let inner = |b: &crate::world::Brick| {
+        let o = surface.origin();
+        (b.pos.x - o.x).abs() < 600 && (b.pos.z - o.z).abs() < 600
+    };
+    let inner: Vec<_> = tree_bricks.into_iter().filter(inner).collect();
+    assert!(inner.len() >= 6, "only {} tree bricks", inner.len());
+    let falling = crate::connect::unsupported(&reg, &world, &inner);
+    assert!(falling.is_empty(), "{} unsupported groups", falling.len());
 }

@@ -18,6 +18,7 @@
 //! whose origin lies inside it. No section depends on its neighbours.
 
 pub mod noise;
+mod trees;
 
 use std::collections::HashMap;
 
@@ -32,7 +33,7 @@ use crate::section::{BrickFlags, Section, SectionBrick};
 use crate::shape::{BrickKind, Colour, ShapeId, ShapeRegistry};
 
 /// Bump whenever output changes for any input.
-pub const GEN_VERSION: u16 = 1;
+pub const GEN_VERSION: u16 = 2;
 
 const STUD: i64 = UNITS_PER_STUD as i64;
 const PLATE: i64 = UNITS_PER_PLATE as i64;
@@ -116,6 +117,7 @@ pub struct WorldGen {
     big: [Pattern; 2],
     /// (studs x ≤ studs z, is brick) → shape.
     pieces: HashMap<(i64, i64, bool), ShapeId>,
+    trees: trees::Shapes,
 }
 
 impl WorldGen {
@@ -162,6 +164,7 @@ impl WorldGen {
                 },
             ],
             pieces,
+            trees: trees::Shapes::new(reg),
         }
     }
 
@@ -187,7 +190,7 @@ impl WorldGen {
         }
         (
             (lo - 4 * COURSE).div_euclid(SIZE) as i32,
-            (hi + COURSE).div_euclid(SIZE) as i32,
+            (hi + COURSE + trees::MAX_HEIGHT).div_euclid(SIZE) as i32,
         )
     }
 
@@ -195,22 +198,33 @@ impl WorldGen {
         let origin = pos.origin();
         let heights = Heights::new(self, origin);
         let mut out = Section::new();
-        if origin.y >= heights.max {
+        if origin.y >= heights.max + trees::MAX_HEIGHT {
             return out;
         }
+        let mut insert =
+            |p: I64Vec3, shape: ShapeId, orient: Orientation, colour: Colour, flags| {
+                let local = p - origin;
+                if local.cmpge(I64Vec3::ZERO).all() && local.cmplt(I64Vec3::splat(SIZE)).all() {
+                    out.insert(
+                        reg,
+                        SectionBrick {
+                            kind: BrickKind { shape, colour },
+                            pos: LocalPos::new(local.as_ivec3()),
+                            orient,
+                            flags,
+                        },
+                    );
+                }
+            };
+        trees::for_each(
+            self,
+            (origin.x, origin.x + SIZE),
+            (origin.y, origin.y + SIZE),
+            (origin.z, origin.z + SIZE),
+            |p, shape, orient, colour| insert(p, shape, orient, colour, BrickFlags::default()),
+        );
         let mut emit = |p: I64Vec3, shape: ShapeId, orient: Orientation, colour: Colour| {
-            let local = p - origin;
-            if local.cmpge(I64Vec3::ZERO).all() && local.cmplt(I64Vec3::splat(SIZE)).all() {
-                out.insert(
-                    reg,
-                    SectionBrick {
-                        kind: BrickKind { shape, colour },
-                        pos: LocalPos::new(local.as_ivec3()),
-                        orient,
-                        flags: BrickFlags::NATURAL,
-                    },
-                );
-            }
+            insert(p, shape, orient, colour, BrickFlags::NATURAL)
         };
 
         let first = origin.y.div_euclid(COURSE);
