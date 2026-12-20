@@ -278,7 +278,9 @@ pub(crate) mod tests {
                 }
             }
         }
-        w.remove_section(SectionPos::default()).unwrap_or_default()
+        w.remove_section(SectionPos::default())
+            .map(std::sync::Arc::unwrap_or_clone)
+            .unwrap_or_default()
     }
 
     fn hilly(x: i32, z: i32) -> i32 {

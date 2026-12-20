@@ -2,6 +2,7 @@
 //! span section borders.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use glam::{I64Vec3, IVec3};
 use thiserror::Error;
@@ -55,9 +56,11 @@ pub enum PlaceError {
     Overlap(BrickRef),
 }
 
-#[derive(Debug, Default)]
+/// Sections are shared copy-on-write, so cloning a world or handing a
+/// few sections to another thread copies pointers, not bricks.
+#[derive(Clone, Debug, Default)]
 pub struct World {
-    sections: HashMap<SectionPos, Section>,
+    sections: HashMap<SectionPos, Arc<Section>>,
 }
 
 impl World {
@@ -66,18 +69,27 @@ impl World {
     }
 
     pub fn section(&self, pos: SectionPos) -> Option<&Section> {
+        self.sections.get(&pos).map(|s| &**s)
+    }
+
+    /// The shared handle to a section, for cheap snapshots.
+    pub fn section_arc(&self, pos: SectionPos) -> Option<&Arc<Section>> {
         self.sections.get(&pos)
     }
 
     pub fn sections(&self) -> impl Iterator<Item = (SectionPos, &Section)> {
-        self.sections.iter().map(|(&p, s)| (p, s))
+        self.sections.iter().map(|(&p, s)| (p, &**s))
     }
 
-    pub fn insert_section(&mut self, pos: SectionPos, section: Section) -> Option<Section> {
-        self.sections.insert(pos, section)
+    pub fn insert_section(
+        &mut self,
+        pos: SectionPos,
+        section: impl Into<Arc<Section>>,
+    ) -> Option<Arc<Section>> {
+        self.sections.insert(pos, section.into())
     }
 
-    pub fn remove_section(&mut self, pos: SectionPos) -> Option<Section> {
+    pub fn remove_section(&mut self, pos: SectionPos) -> Option<Arc<Section>> {
         self.sections.remove(&pos)
     }
 
@@ -148,7 +160,7 @@ impl World {
             return Err(PlaceError::Overlap(r));
         }
         let (section, local) = split(brick.pos);
-        let slot = self.sections.entry(section).or_default().insert(
+        let slot = Arc::make_mut(self.sections.entry(section).or_default()).insert(
             reg,
             SectionBrick {
                 kind: brick.kind,
@@ -161,7 +173,7 @@ impl World {
     }
 
     pub fn remove(&mut self, reg: &ShapeRegistry, r: BrickRef) -> Option<Brick> {
-        let b = self.sections.get_mut(&r.section)?.remove(reg, r.slot)?;
+        let b = Arc::make_mut(self.sections.get_mut(&r.section)?).remove(reg, r.slot)?;
         Some(to_world(r.section, b))
     }
 

@@ -5,6 +5,7 @@
 
 mod app;
 mod camera;
+mod jobs;
 mod mesh;
 mod renderer;
 mod terrain;
