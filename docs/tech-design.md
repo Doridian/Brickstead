@@ -1,0 +1,263 @@
+# SuperBrick technical design
+
+Status: v2, 2026-12-19. Decisions taken are recorded in §12. Items marked **(later)** are deliberately deferred.
+
+## 1. Summary
+
+| Area | Decision |
+|---|---|
+| Scale | Minifig scale: 1 stud ≈ 0.35 m (adjustable later; all data is in lattice units) |
+| Grid | Cubic lattice, 1 unit = 1/10 stud = 1/4 plate. All 24 orientations and half-stud offsets land on it. |
+| World | **Everything is bricks**, terrain included. Liquids **(later)** get their own layer. |
+| Chunks | **Sections** of 640³ units (64 studs × 160 plates × 64 studs ≈ 22 m cube), addressed by `IVec3`, no height limit |
+| Support | Worldgen terrain bricks are anchors. Every other brick must connect to an anchor through the connection graph; a component that can't becomes a **construct** (rigid body). Vehicles are constructs. |
+| Authority | Dedicated authoritative server. Singleplayer runs the same server in-process (a thread natively, a Web Worker in the browser). |
+| Transport | WebTransport (QUIC) only, for native and browser clients. No WebSocket fallback. |
+| Saving | Minecraft style: every generated section is saved. Region files of 8³ sections, copy-on-write slots, zstd, written incrementally off-thread. |
+| Worldgen | Deterministic and versioned. Clients regenerate pristine sections themselves when their generator version matches, to save bandwidth. |
+| Rendering | Per-section meshes with face culling between bricks and coplanar merging. Studs in a separate instanced pass. |
+| LOD | Voxy-style mip pyramid of voxelized sections, rendered GPU-driven |
+
+## 2. Scale and lattice
+
+Lego proportions are stud : plate : brick = 5 : 2 : 6. The lattice unit is **1/10 stud** (= 1/4 plate):
+
+- stud = 10 units, plate = 4, brick = 12. The lattice is cubic, so sideways building (SNOT) and all 24 orientations stay on-grid.
+- Jumper-plate half-stud offsets (5 units) are representable.
+- Rotations other than 90° (hinges, turntables, spinning axles) are not stored in the grid. They are joints between constructs (§6).
+
+At minifig scale 1 unit ≈ 3.5 cm. That is far too fine for voxels, which is why the world is stored as **brick instances**, not cells.
+
+## 3. Bricks
+
+### 3.1 Shapes
+
+Brick shapes are data files, not code. Each shape defines:
+
+- **render geometry:** for box-like bricks, a list of face rectangles with cull tags, so faces can be culled and merged; arbitrary meshes for slopes, rounds and so on;
+- **collision:** a few boxes, plus convex hulls for non-box parts;
+- **connection points:** studs, anti-studs, pin holes, axle holes, bar clips, each with position, direction and type;
+- **occupancy:** the unit-space boxes it fills, used for overlap tests.
+
+Shapes are capped at 320 units in their largest dimension (32 studs), so a brick reaches at most one section past its origin's section.
+
+### 3.2 Instances
+
+Each section stores its bricks as a struct-of-arrays:
+
+| Field | Size | Notes |
+|---|---|---|
+| `kind` | u16 | Index into the section palette of (shape, colour/material) |
+| `pos` | u32 | Section-local origin, 3 × 10 bits (0..640), plus 2 flag bits (`natural`, `has_state`) |
+| `orient` | u8 | One of 24 orientations |
+| state | sparse map | Only for bricks with state (tech, containers): `slot → State` |
+
+- That is about 7 bytes per brick in memory, before indices.
+- A brick belongs to the section containing its origin.
+- Brick IDs are `(section, slot)` with slot reuse. Every section has a monotonically increasing `version`; network edits reference slots and versions (§7.3).
+
+### 3.3 Derived per-section indices
+
+These are rebuilt on load and never saved:
+
+- **Spatial grid:** a stud-column × 4-plate bucket grid of slot lists, used for overlap tests, raycasts and neighbour lookup. Bricks reaching into this section from a neighbour are registered here too, as foreign references.
+- **Connection graph:** the edges between engaged connection points, including edges that cross section borders. A stud covered by a connection is also "hidden" for rendering (§5).
+- **Boundary masks:** for each of the 6 faces, a coverage bitmap at stud × plate resolution saying which parts of the section boundary are fully covered. Neighbours can then cull faces against a section without expanding it (§9.2).
+
+### 3.4 Brick density
+
+A section is about 11,000 m³. Solid ground built from 2×4 bricks (≈ 0.4 m³ each) is about 25k bricks per section; with larger bricks in the deep fill, about 5–10k.
+
+That is roughly 5–8× Minecraft's memory per unit volume, which is fine on desktop. For the browser, it is the reason for the residency tiers in §9.2 and the reason to build with wasm `memory64` (shipped in Chrome and Firefox) once it's stable in Rust tooling.
+
+## 4. Sections and vertical infinity
+
+- The section key is `IVec3` (i32 per axis). World positions are `i64` units. Rendering and physics work relative to the camera or body, in f32, so precision doesn't degrade far from the origin.
+- There is no world top or bottom, which has three consequences:
+  - **Light:** sunlight can't propagate down from a world ceiling. Rendering uses shadow maps plus GI (the realistic look needs them anyway). Gameplay light levels, such as mob spawning in the dark, are computed lazily per section from a per-column "highest occluder" index, plus light-emitting bricks.
+  - **Worldgen bounds:** worldgen must generate any section independently, and exposes per-column bounds (min/max solid height, structure bounding boxes). Fully-air sections are therefore never generated or stored, and buried sections can stay dormant (§9.2).
+  - **Interest volumes** are 3D ellipsoids that are flatter vertically, not columns.
+
+## 5. Meshing
+
+Meshing turns a section's bricks into renderable geometry. It runs on worker threads and is triggered by edits, rate-limited per section.
+
+1. **Face culling.** For each brick face with a cull tag, look up neighbouring bricks through the spatial grid and rasterize their touching faces onto the face rectangle at unit resolution. A fully covered face is dropped. Faces are small (a 2×4 side is 40×12 units), so this is cheap.
+2. **Stud culling** comes free from the connection graph: an engaged stud is invisible. The remaining studs go into a per-section **stud list** (4 bytes each) drawn as one instanced pass.
+3. **Coplanar merging.** Visible box faces are grouped by (plane, material) and greedily merged into larger rectangles in 2D. This is the Minecraft greedy-meshing trick, but on brick faces instead of cell faces.
+4. **Non-box shapes** (slopes, rounds, Technic parts) contribute their meshes as-is. They are culled only by whole-face cull tags.
+
+**Brick seams.** Merging erases the edges between bricks, which a realistic Lego look needs. Merged quads therefore keep a per-quad seam pattern: the split positions along each axis, packed into a small side buffer. The fragment shader then draws bevel and gap shading at those lines. Within about one section of the camera, real bevelled geometry can be used instead.
+
+The output is quads in a storage buffer (vertex pulling, no vertex buffers), plus a richer vertex format for arbitrary meshes and the stud list.
+
+## 6. Support, constructs and vehicles
+
+- Bricks form a **connection graph**. Worldgen terrain bricks carry the `natural` flag and are **anchors**, which is the Minecraft-like answer to "what holds up the world": the ground just is. Everything else (player builds, trees, generated structures) must reach an anchor through the graph.
+- When a brick is removed, a bounded search runs from each former neighbour back to an anchor. A component that can't reach one becomes a **construct**. This is how cut trees fall over.
+- A **construct** is a rigid body with its own brick storage, in local coordinates and the same SoA format. Vehicles, falling debris and moving machinery are all constructs. Placing a construct so it connects to anchored bricks merges it back into the world.
+- Joints (hinge, axle, slider, turntable) connect constructs to each other or to the world. This covers Technic-style mechanisms and Aeronautics-style vehicles.
+- Physics uses Rapier (pure Rust, works in wasm). Construct colliders are greedy-merged boxes from brick collision boxes. World collision is built lazily, only for sections near dynamic bodies.
+- **(later)** Structural stress. The connection graph can carry load data when this is added. Until then, a natural brick left floating (dug around) stays put, as in Minecraft.
+
+## 7. Multiplayer
+
+### 7.1 Topology
+
+- One authoritative server holds the world. Clients send inputs and intents ("place brick X here") and receive state.
+- Singleplayer runs an in-process server, as Minecraft does. On native it is a thread; in the browser it is a Web Worker running a second wasm instance and talking over `postMessage`. The transport is a trait, so game code doesn't know the difference.
+- Server tick: fixed 30 Hz, with physics sub-stepped as needed.
+
+### 7.2 Transport
+
+- **WebTransport over QUIC** (HTTP/3) only. The server uses `wtransport`; native clients use the same crate as a client; browsers use the built-in API. Modern browsers only, so there is no WebSocket fallback.
+- Self-hosted servers without a real certificate use WebTransport's `serverCertificateHashes`: a self-signed ECDSA certificate valid for at most 14 days, rotated automatically. The hash is shared in the server address or invite.
+- Messages are encoded with `bitcode`. Bulk world payloads are zstd-compressed (§8.3).
+
+### 7.3 What is replicated, and how
+
+| Data | Channel | Scheme |
+|---|---|---|
+| Sections (full detail) | Reliable stream, by priority | Streamed by distance and view direction within the full-detail radius. Payload is `Pristine(gen_version)` or `Full(version, compressed blob)`. |
+| Section edits | Reliable, ordered per section | Batched per tick: `{section, from_version, ops[]}`, where ops are place/remove brick or set state. If a client sees a version gap, it drops the section and requests it again. |
+| LOD sections | Reliable stream, low priority | Keyed by `(level, pos)`. The client generates pristine LOD itself when generator versions match (§10.3). |
+| Entities (players, mobs, construct transforms) | Datagrams | Snapshot deltas against the last baseline the client acknowledged (Quake 3 style). Clients interpolate about 100 ms behind. |
+| Construct contents | Reliable | Like sections. A world brick turning into a construct is sent as `Detach{slots…, construct_id}`, and the client moves its own copy instead of downloading it again. |
+| Discrete events (chat, inventory, sounds) | Reliable | Plain messages |
+
+- **Pristine sections.** The server tracks for each section whether it is still exactly as generated, and under which `gen_version`. When the client's generator has that version, the client generates the section itself and receives only a few bytes. Otherwise, it gets the blob. With full-brick terrain this matters: solid sections are thousands of bricks.
+- **Client prediction:**
+  - **Own movement:** predicted and reconciled against server snapshots.
+  - **Brick place/break:** applied optimistically with a sequence number. The server confirms or rejects, and a rejection rolls back.
+  - **Vehicles:** server-authoritative with input prediction on the driven construct, to be revisited after a playable prototype.
+
+## 8. Saving (Minecraft style)
+
+### 8.1 What gets saved
+
+- Every section that has been generated is saved, as generated or as modified. Terrain doesn't change when the generator changes; new generator versions only apply to new sections, which can show seams at the border between old and new terrain. Each section records its `gen_version` and a `pristine` bit. The bit lets the server offer pristine sections cheaply over the network (§7.3) and lets a future "trim unmodified sections" tool prune them.
+- Constructs are saved in their own file by construct ID, since they move between regions. Players are saved separately.
+
+### 8.2 Region files
+
+- One file per 8³ sections, addressed by region key `IVec3`.
+- Header: 512 entries of `(offset, length, crc32, section_version)`, written twice (A/B) with a generation counter.
+- Data is allocated in 256-byte slots. Writes go to free space first; then the inactive header copy is updated and becomes current. A crash mid-write leaves the previous version intact, with no journal needed.
+- Free space is rebuilt from the header when the file opens. The file is compacted when more than about 40% of it is dead.
+- Storage backend is a trait: `std::fs` natively, and OPFS (Origin Private File System) with sync access handles in the browser's server worker.
+
+### 8.3 Section encoding
+
+```
+SectionBlob := format_version u16 | gen_version u16 | flags | bricks | brick_state
+bricks      := palette[(shape, colour)] | count | Morton-sorted, delta-coded records
+record      := Δpos (Morton delta, varint) | palette idx (varint) | orient (5 bits) | flags
+```
+
+- Worldgen terrain is laid in regular bond patterns (§10.2), so Morton-ordered deltas repeat heavily and zstd collapses them. A zstd dictionary trained on typical sections is shipped with the game.
+- Natively this uses the `zstd` crate; in wasm it uses `ruzstd` (pure Rust; its encoder only has fast levels). Cross-decoding is tested in CI.
+- Rough sizes, to confirm with real worldgen:
+  - empty section: not stored;
+  - regular buried fill: about 1–3 KB;
+  - surface or irregular section: about 5–20 KB;
+  - player builds: about 2–3 B per brick.
+- **Escape hatch:** if terrain sections turn out too big, format v2 can add **pattern fill records** (bond pattern + material + region mask), which describe thousands of regular bricks in a few bytes. Readers expand them into normal instances, so nothing above the encoder changes.
+
+### 8.4 Computational cost
+
+- A save never walks the world. Each section has a dirty flag; the save task takes a snapshot of dirty sections on the tick thread (a memcpy of the SoA arrays) and encodes, compresses and writes them on a worker.
+- Autosave is continuous: dirty sections are written within N seconds, rate-limited, rather than in periodic full flushes.
+- Load: decompress, then rebuild derived indices (§3.3) on workers. A section counts as active only when its indices exist.
+
+## 9. Memory and residency
+
+### 9.1 Why this matters
+
+Full-brick terrain is the main memory cost, so sections live in one of three tiers and only the ones that matter are fully expanded.
+
+### 9.2 Tiers
+
+| Tier | Holds | Used for |
+|---|---|---|
+| **Active** | SoA arrays, all derived indices, meshes | Sections near players or dynamic bodies, or next to air within the render radius |
+| **Dormant** | Compressed blob in RAM, plus boundary masks and a "fully solid" flag | Buried sections inside the interest volume. Neighbours cull against the boundary masks without expanding them. They expand the moment someone digs or explodes into them. |
+| **Unloaded** | On disk only | Everything else |
+
+The interest volume per player is an ellipsoid. Most of it is air (never stored) or buried rock (dormant), so the active set is roughly the surface shell.
+
+## 10. Worldgen
+
+### 10.1 Determinism
+
+- Worldgen is a pure function `(seed, gen_version, section) → bricks`. It must give bit-identical results on x86-64, ARM and wasm32, which the pristine-section network optimization relies on.
+- Rules:
+  - no platform `libm`: use the pure-Rust `libm` crate or integer/fixed-point noise;
+  - no FMA contraction;
+  - no `HashMap` iteration order;
+  - no threading-dependent order.
+- CI runs a golden test that hashes generated sections on native and in wasm and fails on any mismatch.
+
+### 10.2 Laying bricks
+
+- **Global bond patterns.** Terrain uses patterns defined on global coordinates, such as running bond with 2×4 bricks offset per course. Each pattern slot has a fixed origin, so a section generates exactly the slots whose origins fall inside it without consulting neighbours. Bricks that stick out into a neighbour are fine, because that neighbour generates the same slot and knows it isn't the origin.
+- **Filling slots.** The density field is sampled per slot:
+  - fully inside → the full brick, of the material for that depth and biome;
+  - fully outside → nothing;
+  - partial → the slot is decomposed deterministically into smaller bricks, plates or slopes that follow the surface. Slopes at the surface give smooth hills.
+- **Depth.** Deeper fill switches to patterns of larger bricks (fewer instances). Breaking them yields big bricks, which is where "turn bricks into other bricks" comes in.
+- **Structures** (trees, cities) are planned on a coarse grid, so any section can ask "which structures overlap me?" without generating its neighbours. Their bricks are not `natural`; trees and buildings are held up through their connections.
+
+### 10.3 Coarse generation for LOD
+
+Every stage can be sampled at LOD level *n*, producing voxelized LOD sections directly at reduced resolution without laying bricks first. Structures provide coarse proxies. This lets clients draw a far horizon of areas nobody has visited, without server help.
+
+## 11. LOD (Voxy-style)
+
+### 11.1 Data
+
+- **LOD level 1** voxelizes a section into a 32³ grid of 20-unit (2-stud) cells: majority material, plus a coverage value.
+- **Level n** is 32³ cells covering 2ⁿ⁻¹ sections per axis, built by downsampling 2×2×2 children.
+- On the server, a modified section marks its LOD parents dirty. They are rebuilt lazily and rate-limited, then stored in a LOD region store with the same file format as §8.2, and streamed to clients.
+
+### 11.2 Distances
+
+The radii below are tunable.
+
+| Range | Representation |
+|---|---|
+| ≤ ~4 sections (~90 m) | Full detail: brick meshes, studs and seams |
+| ~4–8 | Full-detail mesh without studs (studs fade out) |
+| beyond | LOD levels 1, 2, 3…: each roughly doubles the distance. Seven levels reach several km. |
+
+### 11.3 Rendering
+
+- **GPU-driven.** All section and LOD meshes live in one suballocated buffer pool. Each mesh has a GPU-side draw record. A compute pass does frustum and Hi-Z occlusion culling and writes indirect draw arguments, followed by `multi_draw_indexed_indirect`. wgpu 31 supports this on WebGPU too, where it is emulated as a loop of indirect draws.
+- **Quads.** LOD meshes are greedy-meshed quads of 8 bytes each (position, size, face, material).
+- `first_instance` in indirect draws is optional on WebGPU, so per-draw data is looked up from `instance_index` plus a base in the draw record. Native and web use the same scheme.
+- Constructs reuse section meshing in local space and are drawn with a per-construct transform.
+
+## 12. Threads and the browser
+
+- **Native:** the tick thread, a worker pool (meshing, compression, worldgen, I/O, index rebuilds) and the render thread.
+- **Browser:** shared-memory wasm threads still need nightly Rust with a rebuilt `std`, plus COOP/COEP headers. To stay on stable Rust, the browser build uses separate wasm instances in separate Web Workers that exchange messages. Jobs must be self-contained (section blob in, mesh or indices out). Native workers are written the same way, so one code path serves both.
+
+## 13. Decision log
+
+| # | Question | Decision |
+|---|---|---|
+| 1 | World scale | Minifig scale for now; the player can be resized later |
+| 2 | Terrain representation | Everything is bricks; liquids later, as a separate layer |
+| 3 | Saves | Minecraft style: save everything generated |
+| 4 | WebSocket fallback | No: modern browsers only |
+| 5 | Structural stress | Later |
+| 6 | Vehicle authority | Server-authoritative for now; revisit after a playable prototype |
+
+## 14. Build order
+
+1. `common`: lattice math, 24 orientations, shape definitions, section SoA storage, spatial grid, encode/decode, with round-trip and size tests.
+2. Worldgen v0: terrain bond patterns, slots and surface decomposition. Add the native/wasm determinism golden test. **Measure bricks per section and blob sizes early**: this validates the full-brick decision and tells us whether pattern fill records are needed.
+3. Client: meshing (culling, merging, seams, stud list), camera, flying. Render generated sections.
+4. Region file store with a native backend; OPFS backend after that.
+5. Server and transport: in-process first, then WebTransport. Section streaming, edits, pristine sections.
+6. Residency tiers, LOD pyramid, GPU-driven renderer.
+7. Connection graph, constructs, Rapier.
