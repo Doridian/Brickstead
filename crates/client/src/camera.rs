@@ -10,6 +10,9 @@ use std::f32::consts::FRAC_PI_2;
 use glam::camera::rh::{proj::directx, view};
 use glam::{DVec3, Mat4, Vec3};
 use superbrick_common::lattice::UNITS_PER_STUD;
+
+use crate::physics::{self, Aabb};
+use crate::terrain::Terrain;
 use winit::event::{ElementState, MouseScrollDelta};
 use winit::keyboard::KeyCode;
 
@@ -60,9 +63,23 @@ const MAX_SPEED: f32 = 2000.0;
 /// Radians per pixel of mouse motion.
 const MOUSE_SENSITIVITY: f32 = 0.0025;
 
-/// Spectator-style flying: WASD moves in the look direction projected onto
-/// the horizontal plane, Space and Shift move straight up and down, Control
-/// sprints and the scroll wheel changes the base speed.
+/// Walking: the player's box, relative to the eye, in units.
+const HALF_WIDTH: f64 = 4.0;
+const EYE: f64 = 50.0;
+const HEIGHT: f64 = 56.0;
+/// Units per second (sprinting multiplies), units/s², jump speed.
+const WALK_SPEED: f64 = 140.0;
+const WALK_SPRINT: f64 = 1.6;
+const GRAVITY: f64 = 1100.0;
+const JUMP_SPEED: f64 = 290.0;
+/// Ledges up to one brick high are stepped onto without jumping.
+const STEP: f64 = 12.0;
+
+/// Moving the camera. Flying is spectator-style: WASD moves in the look
+/// direction projected onto the horizontal plane, Space and Shift move
+/// straight up and down, Control sprints and the scroll wheel changes the
+/// base speed. F switches to walking, with gravity and collision, where
+/// Space jumps.
 pub struct FlyController {
     forward: bool,
     back: bool,
@@ -73,6 +90,10 @@ pub struct FlyController {
     sprint: bool,
     /// Base speed, in studs per second.
     speed: f32,
+    walking: bool,
+    /// Vertical speed while walking, units per second.
+    fall: f64,
+    on_ground: bool,
 }
 
 impl Default for FlyController {
@@ -86,6 +107,9 @@ impl Default for FlyController {
             down: false,
             sprint: false,
             speed: 30.0,
+            walking: false,
+            fall: 0.0,
+            on_ground: false,
         }
     }
 }
@@ -102,6 +126,14 @@ impl FlyController {
             KeyCode::Space => &mut self.up,
             KeyCode::ShiftLeft | KeyCode::ShiftRight => &mut self.down,
             KeyCode::ControlLeft | KeyCode::ControlRight => &mut self.sprint,
+            KeyCode::KeyF => {
+                if pressed {
+                    self.walking = !self.walking;
+                    self.fall = 0.0;
+                    log::info!("{}", if self.walking { "walking" } else { "flying" });
+                }
+                return true;
+            }
             _ => return false,
         };
         *slot = pressed;
@@ -113,6 +145,9 @@ impl FlyController {
     pub fn release_all(&mut self) {
         *self = Self {
             speed: self.speed,
+            walking: self.walking,
+            fall: self.fall,
+            on_ground: self.on_ground,
             ..Self::default()
         };
     }
@@ -132,18 +167,60 @@ impl FlyController {
         self.speed = (self.speed * 1.2f32.powf(steps)).clamp(MIN_SPEED, MAX_SPEED);
     }
 
-    pub fn update(&self, camera: &mut Camera, dt: f32) {
+    /// Move the camera. Walking needs the terrain to collide with; without
+    /// it (still joining) the camera flies.
+    pub fn update(&mut self, camera: &mut Camera, dt: f32, terrain: Option<&Terrain>) {
         let axis = |pos: bool, neg: bool| pos as i32 as f32 - neg as i32 as f32;
         let (sy, cy) = camera.yaw.sin_cos();
         let ahead = Vec3::new(-sy, 0.0, -cy);
         let right = Vec3::new(cy, 0.0, -sy);
-        let dir = ahead * axis(self.forward, self.back)
-            + right * axis(self.right, self.left)
-            + Vec3::Y * axis(self.up, self.down);
+        let flat = ahead * axis(self.forward, self.back) + right * axis(self.right, self.left);
+        if let (true, Some(t)) = (self.walking, terrain) {
+            self.walk(camera, flat.normalize_or_zero().as_dvec3(), dt as f64, t);
+            return;
+        }
+        let dir = flat + Vec3::Y * axis(self.up, self.down);
         let Some(dir) = dir.try_normalize() else {
             return;
         };
         let speed = self.speed * if self.sprint { 5.0 } else { 1.0 } * UNITS_PER_STUD as f32;
         camera.pos += (dir * speed * dt).as_dvec3();
+    }
+
+    fn walk(&mut self, camera: &mut Camera, dir: DVec3, dt: f64, t: &Terrain) {
+        // Stand still where the ground hasn't arrived yet.
+        let feet = camera.pos - DVec3::new(0.0, EYE + 1.0, 0.0);
+        if !t.has_section(feet) || !t.has_section(camera.pos) {
+            return;
+        }
+        let body = Aabb {
+            min: camera.pos - DVec3::new(HALF_WIDTH, EYE, HALF_WIDTH),
+            max: camera.pos + DVec3::new(HALF_WIDTH, HEIGHT - EYE, HALF_WIDTH),
+        };
+        let speed = WALK_SPEED * if self.sprint { WALK_SPRINT } else { 1.0 };
+        let step = dir * speed * dt;
+        let (mut moved, blocked) = physics::sweep(t, body, step);
+        // Walk up a ledge instead of into it.
+        if self.on_ground && (blocked[0] || blocked[2]) {
+            let (up, _) = physics::sweep(t, body, DVec3::Y * STEP);
+            let raised = body.translate(up);
+            let (across, _) = physics::sweep(t, raised, step);
+            let (down, _) = physics::sweep(t, raised.translate(across), -up);
+            if across.length_squared() > moved.length_squared() + 1e-9 {
+                moved = up + across + down;
+            }
+        }
+        let body = body.translate(moved);
+
+        if self.on_ground && self.up {
+            self.fall = JUMP_SPEED;
+        }
+        self.fall -= GRAVITY * dt;
+        let (dy, hit) = physics::sweep(t, body, DVec3::Y * self.fall * dt);
+        self.on_ground = hit[1] && self.fall < 0.0;
+        if hit[1] {
+            self.fall = 0.0;
+        }
+        camera.pos += moved + dy;
     }
 }

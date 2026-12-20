@@ -208,6 +208,30 @@ impl Terrain {
         Some((self.world.get(hit.brick)?, hit.face, hit.t))
     }
 
+    /// Every occupancy box of the bricks whose bounds meet `region`.
+    pub fn solid_boxes(&self, region: WorldBox, mut f: impl FnMut(WorldBox)) {
+        let reg = &self.ctx.reg;
+        self.world.query(reg, region, |_, b| {
+            let Some(shape) = reg.get(b.kind.shape) else {
+                return;
+            };
+            for bx in shape.placed_boxes(b.orient) {
+                f(bx.to_world(b.pos));
+            }
+        });
+    }
+
+    /// Whether we have the section at `p` (or know it's empty sky), so
+    /// what's solid there is known.
+    pub fn has_section(&self, p: DVec3) -> bool {
+        let pos = SectionPos::containing(p.floor().as_i64vec3());
+        self.known.contains(&pos)
+            || self
+                .columns
+                .get(&column(pos))
+                .is_some_and(|&top| pos.0.y > top)
+    }
+
     /// Whether the server would take `brick` as far as we can tell: it fits
     /// without overlapping anything and connects to something (§6).
     pub fn can_place(&self, brick: &Brick) -> bool {
@@ -966,5 +990,85 @@ mod tests {
             orient: superbrick_common::orientation::Orientation::IDENTITY,
             flags: Default::default(),
         })
+    }
+
+    #[test]
+    fn walking_lands_steps_up_ledges_and_stops_at_walls() {
+        use winit::event::ElementState;
+        use winit::keyboard::KeyCode;
+
+        use crate::camera::{Camera, FlyController};
+
+        let mut t = Terrain::new(1);
+        let reg = ShapeRegistry::builtin();
+        let place = |t: &mut Terrain, name: &str, pos: [i64; 3]| {
+            let b = Brick {
+                kind: superbrick_common::shape::BrickKind {
+                    shape: reg.by_name(name).unwrap(),
+                    colour: superbrick_common::shape::Colour(5),
+                },
+                pos: I64Vec3::from_array(pos),
+                orient: Default::default(),
+                flags: superbrick_common::section::BrickFlags::NATURAL,
+            };
+            t.world.place(&reg, b).unwrap();
+        };
+        // A floor at y = 100, from z = 0 to 400, then a one-brick ledge,
+        // then a two-brick wall further on.
+        for z in (0..400).step_by(80) {
+            for x in (0..80).step_by(80) {
+                place(&mut t, "brick_8x8", [x, 88, z]);
+            }
+        }
+        for x in (0..80).step_by(80) {
+            place(&mut t, "brick_8x8", [x, 100, 160]);
+            place(&mut t, "brick_8x8", [x, 100, 320]);
+            place(&mut t, "brick_8x8", [x, 112, 320]);
+        }
+        for y in -1..=1 {
+            t.known.insert(SectionPos(IVec3::new(0, y, 0)));
+            t.known.insert(SectionPos(IVec3::new(0, y, -1)));
+        }
+
+        let mut cam = Camera::new(DVec3::new(40.0, 300.0, 40.0));
+        // Facing +z.
+        cam.yaw = std::f32::consts::PI;
+        let mut fly = FlyController::default();
+        fly.key(KeyCode::KeyF, ElementState::Pressed);
+        let dt = 1.0 / 60.0;
+        let run = |fly: &mut FlyController, cam: &mut Camera, secs: f64| {
+            for _ in 0..(secs / dt as f64) as usize {
+                fly.update(cam, dt, Some(&t));
+            }
+        };
+        // Falls to the floor: eye 50 above its top.
+        run(&mut fly, &mut cam, 2.0);
+        assert!((cam.pos.y - 150.0).abs() < 1e-6, "{}", cam.pos.y);
+
+        // Walks forward onto the ledge without jumping, off it again, and
+        // stops at the wall, which is two bricks high.
+        fly.key(KeyCode::KeyW, ElementState::Pressed);
+        run(&mut fly, &mut cam, 1.2);
+        assert!(
+            (cam.pos.y - 162.0).abs() < 1e-6,
+            "on the ledge: {}",
+            cam.pos
+        );
+        run(&mut fly, &mut cam, 2.0);
+        assert!((cam.pos.y - 150.0).abs() < 1e-6, "{}", cam.pos);
+        assert!(
+            (cam.pos.z - (320.0 - 4.0)).abs() < 1e-6,
+            "at the wall: {}",
+            cam.pos.z
+        );
+
+        // Jumping gets over it.
+        fly.key(KeyCode::Space, ElementState::Pressed);
+        run(&mut fly, &mut cam, 0.4);
+        fly.key(KeyCode::Space, ElementState::Released);
+        fly.key(KeyCode::KeyW, ElementState::Released);
+        run(&mut fly, &mut cam, 1.0);
+        assert!(cam.pos.z > 330.0, "{}", cam.pos.z);
+        assert!((cam.pos.y - 174.0).abs() < 1e-6, "on the wall: {}", cam.pos);
     }
 }

@@ -10,6 +10,7 @@ mod camera;
 mod jobs;
 mod lod;
 mod mesh;
+mod physics;
 mod renderer;
 mod session;
 mod terrain;

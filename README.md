@@ -28,13 +28,13 @@ cargo run -p superbrick-server   # dedicated server
 python3 -m http.server -d web    # then open http://localhost:8000 in a WebGPU browser
 ```
 
-Client controls: click to capture the mouse, Escape to release. WASD to fly, Space/Shift for up/down, Control to sprint, scroll wheel to change speed. Left click breaks the brick under the crosshair, right click places one against it; 1–6 pick the shape, R rotates, C cycles the colour.
+Client controls: click to capture the mouse, Escape to release. WASD to fly, Space/Shift for up/down, Control to sprint, scroll wheel to change speed. F switches to walking (Space jumps, one-brick ledges are stepped up) and back. Left click breaks the brick under the crosshair, right click places one against it; 1–6 pick the shape, R rotates, C cycles the colour.
 
 Multiplayer: `cargo run -p superbrick-server -- [--port 4433] [--seed 1] [--world DIR]` serves a world over WebTransport and prints the certificate hash. Join natively with `SUPERBRICK_CONNECT=https://localhost:4433 SUPERBRICK_CERT_HASH=<hash> cargo run`.
 
 Singleplayer worlds are saved to `saves/seed-<seed>` in the working directory (override the parent with `SUPERBRICK_SAVES`).
 
-Native dev aids: `SUPERBRICK_CAMERA="dx,dy,dz,yaw,pitch"` moves the start camera (units from spawn, degrees), `SUPERBRICK_ACTIONS="P,P,C,P,B"` runs building actions once terrain has loaded (P place, B break, C colour, R rotate, 1–6 shape), and `SUPERBRICK_SCREENSHOT=out.png` saves a frame once everything has settled, then exits.
+Native dev aids: `SUPERBRICK_CAMERA="dx,dy,dz,yaw,pitch"` moves the start camera (units from spawn, degrees), `SUPERBRICK_ACTIONS="P,P,C,P,B"` runs building actions once terrain has loaded (P place, B break, C colour, R rotate, F walk/fly, 1–6 shape), and `SUPERBRICK_SCREENSHOT=out.png` saves a frame once everything has settled, then exits.
 
 Tests run natively with `cargo test`. The worldgen determinism test also has to pass in wasm (run under Node):
 

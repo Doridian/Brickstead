@@ -227,7 +227,8 @@ impl App {
             self.camera.pos += spawn - self.spawn;
             self.spawn = spawn;
         }
-        self.fly.update(&mut self.camera, dt);
+        self.fly
+            .update(&mut self.camera, dt, self.session.terrain());
         let Some(renderer) = &mut self.renderer else {
             return false;
         };
@@ -251,7 +252,7 @@ impl App {
         // terrain has loaded, then exits.
         // Dev aid: SUPERBRICK_ACTIONS="P,P,C,P,B" runs building actions one
         // at a time once terrain has settled (P place, B break, C colour,
-        // R rotate, 1-6 shape).
+        // R rotate, F walk/fly, 1-6 shape).
         #[cfg(not(target_arch = "wasm32"))]
         if self.session.is_loaded()
             && let Some(action) = self.actions.pop_front()
@@ -262,6 +263,7 @@ impl App {
                 "B" => self.click(MouseButton::Left),
                 "C" => drop(self.builder.key(KeyCode::KeyC)),
                 "R" => drop(self.builder.key(KeyCode::KeyR)),
+                "F" => drop(self.fly.key(KeyCode::KeyF, ElementState::Pressed)),
                 d if d.len() == 1 && d.as_bytes()[0].is_ascii_digit() => {
                     let code = [
                         KeyCode::Digit1,
