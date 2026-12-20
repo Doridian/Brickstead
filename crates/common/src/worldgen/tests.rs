@@ -46,9 +46,9 @@ fn golden() {
         let pos = surface_section_at(&wg, pos);
         hash ^= fnv1a(&blob(&reg, &wg, pos)).rotate_left(offset.x as u32);
     }
-    assert_eq!(GEN_VERSION, 8);
+    assert_eq!(GEN_VERSION, 9);
     assert_eq!(
-        hash, 0x18e9_e6ea_8476_6344,
+        hash, 0x142e_8b40_1699_cb1c,
         "worldgen output changed: {hash:#x}"
     );
 }
@@ -279,16 +279,18 @@ fn seas_fill_low_ground() {
 
 /// Generate the sections around world point (x, z) from the sea floor up
 /// to past the structures, place them all (failing on any overlap) and
-/// return the world.
-fn build_around(reg: &ShapeRegistry, wg: &WorldGen, x: i64, z: i64) -> World {
+/// return the world and the bottom of what was generated.
+fn build_around(reg: &ShapeRegistry, wg: &WorldGen, x: i64, z: i64) -> (World, i64) {
     let mut world = World::new();
+    let mut bottom = i64::MAX;
     let centre = SectionPos::containing(I64Vec3::new(x, 0, z));
     for dz in -1..=1 {
         for dx in -1..=1 {
             let col = centre.0 + IVec3::new(dx, 0, dz);
             let (lo, hi) = wg.column_bounds(col.x, col.z);
             let hi = hi.max(SectionPos::containing(I64Vec3::new(0, SEA_LEVEL, 0)).0.y);
-            for y in lo - 1..=hi + 1 {
+            bottom = bottom.min((lo - 3) as i64 * SIZE);
+            for y in lo - 3..=hi + 1 {
                 let pos = SectionPos(IVec3::new(col.x, y, col.z));
                 for (_, b) in wg.generate(reg, pos).iter() {
                     let brick = crate::world::Brick {
@@ -315,7 +317,7 @@ fn build_around(reg: &ShapeRegistry, wg: &WorldGen, x: i64, z: i64) -> World {
             }
         }
     }
-    world
+    (world, bottom)
 }
 
 /// Each biome's features turn up somewhere, fit the terrain and the
@@ -365,12 +367,14 @@ fn every_biome_has_its_features() {
     assert_eq!(biomes.len(), 5, "only these biomes: {biomes:?}");
     for (i, at) in found.iter().enumerate() {
         let (x, z) = at.unwrap_or_else(|| panic!("no {}", wanted[i].2));
-        let world = build_around(&reg, &wg, x, z);
+        let (world, bottom) = build_around(&reg, &wg, x, z);
         let mut built = Vec::new();
         for (pos, section) in world.sections() {
             for (_, b) in section.iter() {
                 let p = pos.origin() + b.pos.get().as_i64vec3();
-                let near = (p.x - x).abs() < 400 && (p.z - z).abs() < 400;
+                // Inside, and above the lowest section (whose bricks may
+                // rest on ones not generated).
+                let near = (p.x - x).abs() < 400 && (p.z - z).abs() < 400 && p.y >= bottom + SIZE;
                 if near && !b.flags.contains(BrickFlags::NATURAL) {
                     built.push(crate::world::Brick {
                         kind: b.kind,
@@ -388,7 +392,10 @@ fn every_biome_has_its_features() {
             "{}: {} loose groups: {:?}",
             wanted[i].2,
             falling.len(),
-            falling.first()
+            falling.first().map(|g| g
+                .iter()
+                .map(|b| (reg.get(b.kind.shape).unwrap().name.clone(), b.pos))
+                .collect::<Vec<_>>())
         );
     }
 }
@@ -405,4 +412,84 @@ fn oceans_are_deep() {
         .min()
         .unwrap();
     assert!(deepest < SEA_LEVEL - 600, "deepest floor {deepest}");
+}
+
+/// The mine by the origin is dug into the ground: a stairway open to the
+/// sky leads down to corridors with timbers, lamps and rails, and a
+/// crystal cavern; everything in it fits the rock and is held up.
+#[test]
+fn the_mine_by_spawn_is_furnished() {
+    let reg = ShapeRegistry::builtin();
+    let wg = WorldGen::new(SEED, &reg);
+    let mine = underground::mine(&wg, 0, 0);
+    let mine = mine.as_ref().as_ref().expect("a mine by the origin");
+    let (x0, z0, x1, z1) = mine.entrance();
+    let (ex, ez) = ((x0 + x1) / 2, (z0 + z1) / 2);
+    let mut kinds = std::collections::HashMap::new();
+    let mut checked = 0;
+    for (x, z) in mine.places() {
+        let (world, bottom) = build_around(&reg, &wg, x, z);
+        let mut built = Vec::new();
+        for (pos, section) in world.sections() {
+            for (_, b) in section.iter() {
+                let p = pos.origin() + b.pos.get().as_i64vec3();
+                let near = (p.x - x).abs() < 600 && (p.z - z).abs() < 600 && p.y >= bottom + SIZE;
+                if near
+                    && !b.flags.contains(BrickFlags::NATURAL)
+                    && p.y < wg.surface_height(p.x, p.z) - 40
+                {
+                    let name = reg.get(b.kind.shape).unwrap().name.clone();
+                    *kinds.entry((name, b.kind.colour)).or_insert(0) += 1;
+                    built.push(crate::world::Brick {
+                        kind: b.kind,
+                        pos: p,
+                        orient: b.orient,
+                        flags: b.flags,
+                    });
+                }
+            }
+        }
+        checked += built.len();
+        let falling = crate::connect::unsupported(&reg, &world, &built);
+        assert!(
+            falling.is_empty(),
+            "{} loose groups near {x},{z}: {:?}",
+            falling.len(),
+            falling.first()
+        );
+    }
+    let has = |name: &str, colour| kinds.keys().any(|(n, c)| n == name && *c == colour);
+    assert!(checked > 50, "only {checked} pieces underground: {kinds:?}");
+    assert!(
+        has("brick_1x1", crate::colour::BROWN),
+        "no timbers: {kinds:?}"
+    );
+    assert!(
+        has("round_plate_1x1", crate::colour::LAMP),
+        "no lamps: {kinds:?}"
+    );
+    assert!(
+        has("tile_1x2", crate::colour::DARK_GREY),
+        "no rails: {kinds:?}"
+    );
+    assert!(
+        has("crystal_1x1", crate::colour::CRYSTAL_PINK)
+            || has("crystal_1x1", crate::colour::CRYSTAL_BLUE),
+        "no crystals: {kinds:?}"
+    );
+    // The way in is open to the sky: at the entrance there's no ground
+    // over the first step.
+    let (world, _) = build_around(&reg, &wg, ex, ez);
+    let ground = wg.surface_height(ex, ez);
+    let column = crate::lattice::WorldBox {
+        min: I64Vec3::new(ex + 1, ground - 2 * COURSE, ez + 1),
+        max: I64Vec3::new(ex + 2, ground + 400, ez + 2),
+    };
+    let mut over = 0;
+    world.query(&reg, column, |_, b| {
+        if b.flags.contains(BrickFlags::NATURAL) {
+            over += 1;
+        }
+    });
+    assert_eq!(over, 0, "the stairway is roofed over at {ex},{ez}");
 }

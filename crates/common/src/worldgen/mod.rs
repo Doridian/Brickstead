@@ -21,6 +21,7 @@ pub mod biome;
 mod features;
 pub mod noise;
 mod structures;
+pub mod underground;
 
 pub use biome::Biome;
 pub use structures::{Rock, Tree, rocks_in, trees_in};
@@ -38,7 +39,7 @@ use crate::section::{BrickFlags, Section, SectionBrick};
 use crate::shape::{BrickKind, Colour, ShapeId, ShapeRegistry};
 
 /// Bump whenever output changes for any input.
-pub const GEN_VERSION: u16 = 8;
+pub const GEN_VERSION: u16 = 9;
 
 /// The water surface, in units. Columns whose terrain ends below it are
 /// filled with water bricks up to here.
@@ -123,6 +124,92 @@ impl Pattern {
 }
 
 type Blocked = std::collections::HashSet<(i64, i64, i64)>;
+
+/// Which plate cells of a region are hollowed out, as bits.
+struct Open {
+    /// The region's first stud column and plate, in cells.
+    x0: i64,
+    y0: i64,
+    z0: i64,
+    w: i64,
+    h: i64,
+    bits: Vec<u64>,
+    any: bool,
+}
+
+impl Open {
+    fn new(x: (i64, i64), y: (i64, i64), z: (i64, i64), used: bool) -> Self {
+        let (w, h) = ((x.1 - x.0) / STUD, (y.1 - y.0) / PLATE);
+        let d = (z.1 - z.0) / STUD;
+        let n = if used { (w * h * d + 63) / 64 } else { 0 };
+        Self {
+            x0: x.0 / STUD,
+            y0: y.0.div_euclid(PLATE),
+            z0: z.0 / STUD,
+            w,
+            h,
+            bits: vec![0; n as usize],
+            any: false,
+        }
+    }
+
+    fn index(&self, x: i64, y: i64, z: i64) -> Option<usize> {
+        let (i, k, j) = (x - self.x0, y - self.y0, z - self.z0);
+        let inside = (0..self.w).contains(&i) && (0..self.h).contains(&k) && j >= 0;
+        let at = ((j * self.h + k) * self.w + i) as usize;
+        (inside && at / 64 < self.bits.len()).then_some(at)
+    }
+
+    /// Mark the cell (x / STUD, y / PLATE, z / STUD).
+    fn set(&mut self, x: i64, y: i64, z: i64) {
+        if let Some(at) = self.index(x, y, z) {
+            self.bits[at / 64] |= 1 << (at % 64);
+            self.any = true;
+        }
+    }
+
+    fn get(&self, x: i64, y: i64, z: i64) -> bool {
+        self.any
+            && self
+                .index(x, y, z)
+                .is_some_and(|at| self.bits[at / 64] >> (at % 64) & 1 != 0)
+    }
+
+    fn is_empty(&self) -> bool {
+        !self.any
+    }
+}
+
+/// The ground around a section: surface heights, and the cells hollowed
+/// out of it.
+struct Ground<'a> {
+    heights: &'a Heights,
+    open: &'a Open,
+    carver: &'a underground::Carver<'a>,
+}
+
+impl Ground<'_> {
+    fn is_open(&self, x: i64, y: i64, z: i64) -> bool {
+        self.open.get(x / STUD, y.div_euclid(PLATE), z / STUD)
+    }
+
+    fn any_open(&self, x: i64, y0: i64, z: i64, size: (i64, i64)) -> bool {
+        !self.open.is_empty()
+            && (0..size.1 / STUD).any(|j| {
+                (0..size.0 / STUD).any(|i| {
+                    (0..3).any(|k| self.is_open(x + i * STUD, y0 + k * PLATE, z + j * STUD))
+                })
+            })
+    }
+
+    fn tint(&self, p: glam::DVec3) -> Option<Colour> {
+        if self.carver.is_empty() {
+            None
+        } else {
+            self.carver.tint(p)
+        }
+    }
+}
 
 pub struct WorldGen {
     seed: u64,
@@ -272,12 +359,41 @@ impl WorldGen {
                 insert(p, shape, orient, colour, BrickFlags::default())
             },
         );
+        underground::for_each(
+            self,
+            (origin.x, origin.x + SIZE),
+            (origin.y, origin.y + SIZE),
+            (origin.z, origin.z + SIZE),
+            |p, shape, orient, colour| insert(p, shape, orient, colour, BrickFlags::default()),
+        );
         let mut emit = |p: I64Vec3, shape: ShapeId, orient: Orientation, colour: Colour| {
             insert(p, shape, orient, colour, BrickFlags::NATURAL)
         };
 
         let first = origin.y.div_euclid(COURSE);
         let last = (origin.y + SIZE - 1).div_euclid(COURSE);
+        // Hollows: the plate cells caves and mines leave open.
+        let region = (
+            (heights.x0, heights.x0 + heights.width * STUD),
+            (heights.z0, heights.z0 + heights.width * STUD),
+        );
+        let carver = underground::Carver::new(self, region.0, region.1);
+        let ys = (first * COURSE, (last + 1) * COURSE);
+        let mut open = Open::new(region.0, ys, region.1, !carver.is_empty());
+        if !carver.is_empty() {
+            carver.each_open(
+                region.0,
+                ys,
+                region.1,
+                |x, z| heights.at(x, z),
+                |x, y, z| open.set(x, y, z),
+            );
+        }
+        let ground = Ground {
+            heights: &heights,
+            open: &open,
+            carver: &carver,
+        };
         for course in first..=last {
             let y0 = course * COURSE;
             if y0 >= heights.max {
@@ -285,22 +401,30 @@ impl WorldGen {
             }
             let parity = course.rem_euclid(2) as usize;
             let (big, small) = (self.big[parity], self.small[parity]);
-            let deep = |x: i64, z: i64| heights.min_over(x, z, big.size) - (y0 + COURSE) >= DEEP;
+            let deep = |x: i64, z: i64| {
+                heights.min_over(x, z, big.size) - (y0 + COURSE) >= DEEP
+                    && !ground.any_open(x, y0, z, big.size)
+            };
 
             big.for_each_slot(origin, |x, z| {
                 if deep(x, z) {
-                    emit(
-                        I64Vec3::new(x, y0, z),
-                        big.shape,
-                        big.orient,
-                        colour::DARK_GREY,
+                    let p = I64Vec3::new(x, y0, z);
+                    let mid = glam::DVec3::new(
+                        (x + big.size.0 / 2) as f64,
+                        (y0 + COURSE - PLATE / 2) as f64,
+                        (z + big.size.1 / 2) as f64,
                     );
+                    let colour = ground
+                        .tint(mid)
+                        .or_else(|| underground::ore(self, p))
+                        .unwrap_or(colour::DARK_GREY);
+                    emit(p, big.shape, big.orient, colour);
                 }
             });
             small.for_each_slot(origin, |x, z| {
                 let (bx, bz) = big.containing(x, z);
                 if !deep(bx, bz) {
-                    self.lay_slot(&heights, x, y0, z, small, &mut emit);
+                    self.lay_slot(&ground, x, y0, z, small, &mut emit);
                 }
             });
         }
@@ -409,22 +533,28 @@ impl WorldGen {
     /// Fill one small slot, following the surface per stud column.
     fn lay_slot(
         &self,
-        heights: &Heights,
+        ground: &Ground,
         x: i64,
         y0: i64,
         z: i64,
         slot: Pattern,
         emit: &mut impl FnMut(I64Vec3, ShapeId, Orientation, Colour),
     ) {
+        let heights = ground.heights;
         let (wx, wz) = (slot.size.0 / STUD, slot.size.1 / STUD);
         let cell_h = |cx: i64, cz: i64| heights.at(x + cx * STUD, z + cz * STUD);
-        // Plates of this course each stud column gets: the surface rounded
-        // to the nearest plate.
-        let plates: Vec<i64> = (0..wz)
+        // Plates of this course each stud column gets: those under the
+        // surface rounded to the nearest plate, less any hollowed out.
+        let plates: Vec<u8> = (0..wz)
             .flat_map(|cz| (0..wx).map(move |cx| (cx, cz)))
-            .map(|(cx, cz)| ((cell_h(cx, cz) - y0 + PLATE / 2).div_euclid(PLATE)).clamp(0, 3))
+            .map(|(cx, cz)| {
+                let n = ((cell_h(cx, cz) - y0 + PLATE / 2).div_euclid(PLATE)).clamp(0, 3);
+                (0..n)
+                    .filter(|&k| !ground.is_open(x + cx * STUD, y0 + k * PLATE, z + cz * STUD))
+                    .fold(0u8, |bits, k| bits | 1 << k)
+            })
             .collect();
-        if plates.iter().all(|&n| n == 0) {
+        if plates.iter().all(|&bits| bits == 0) {
             return;
         }
 
@@ -436,11 +566,21 @@ impl WorldGen {
                 .min()
                 .expect("pieces are not empty");
             let depth = surface - top;
-            let colour = biome::ground(
-                heights.biome_at(x + cx * STUD, z + cz * STUD),
-                surface,
-                depth,
-            );
+            let p = I64Vec3::new(x + cx * STUD, y, z + cz * STUD);
+            let mut colour = biome::ground(heights.biome_at(p.x, p.z), surface, depth);
+            if depth >= DIRT_DEPTH {
+                // Tinted by the middle of its top.
+                let mid = glam::DVec3::new(
+                    (p.x + sx * STUD / 2) as f64,
+                    (top - PLATE / 2) as f64,
+                    (p.z + sz * STUD / 2) as f64,
+                );
+                if let Some(tint) = ground.tint(mid) {
+                    colour = tint;
+                } else if let Some(ore) = underground::ore(self, p) {
+                    colour = ore;
+                }
+            }
             let (shape, orient) = if sx <= sz {
                 (self.pieces[&(sx, sz, brick)], Orientation::yaw(0))
             } else {
@@ -454,12 +594,15 @@ impl WorldGen {
             );
         };
 
-        let mut mask: Vec<bool> = plates.iter().map(|&n| n == 3).collect();
+        let mut mask: Vec<bool> = plates.iter().map(|&bits| bits == 0b111).collect();
         cover(&mut mask, wx, wz, |cx, cz, sx, sz| {
             piece(cx, cz, sx, sz, y0, true)
         });
         for layer in 0..3 {
-            let mut mask: Vec<bool> = plates.iter().map(|&n| n > layer && n < 3).collect();
+            let mut mask: Vec<bool> = plates
+                .iter()
+                .map(|&bits| bits != 0b111 && bits & 1 << layer != 0)
+                .collect();
             cover(&mut mask, wx, wz, |cx, cz, sx, sz| {
                 piece(cx, cz, sx, sz, y0 + layer * PLATE, false)
             });

@@ -111,6 +111,9 @@ pub fn for_each(
 ) {
     for cz in z0.div_euclid(CELL)..=(z1 - 1).div_euclid(CELL) {
         for cx in x0.div_euclid(CELL)..=(x1 - 1).div_euclid(CELL) {
+            if super::underground::reserved(wg, cx, cz) {
+                continue;
+            }
             tree(wg, cx, cz, (y0, y1), &mut emit);
             let feature = if plan(wg, cx, cz).is_none() && rock_plan(wg, cx, cz).is_none() {
                 super::features::feature(wg, cx, cz)
@@ -176,6 +179,7 @@ pub fn trees_in(
 /// Whether cell (cx, cz) is in the green woods, where trees and rocks are.
 fn temperate(wg: &WorldGen, cx: i64, cz: i64) -> bool {
     wg.biome(cx * CELL + CELL / 2, cz * CELL + CELL / 2) == super::Biome::Temperate
+        && !super::underground::reserved(wg, cx, cz)
 }
 
 /// The tree in cell (cx, cz), if one grows there.

@@ -1,0 +1,1043 @@
+//! What's under the ground (§10): caves, caverns (some full of glowing
+//! crystals) and old mines.
+//!
+//! Everything here is a list of hollows, planned per coarse cell from the
+//! cell's hash, so any section can ask which hollows reach it without
+//! generating its neighbours. Terrain leaves out every plate cell (one
+//! stud by one plate) whose middle is inside a hollow. Natural hollows
+//! stay `ROOF` under the surface, so nothing on top loses its footing;
+//! only a mine's stairway breaks out into the open, and structure cells
+//! over it are kept clear.
+//!
+//! Things inside (mine timbers, lamps, rails, carts, chests, crystals,
+//! stalagmites) are placed on floors found by asking the same hollows, and
+//! only where every cell they fill is open and the cells under them solid.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use glam::{DVec3, I64Vec3};
+
+use super::features::{Build, Piece};
+use super::noise::{hash2, mix};
+use super::structures::{CELL, Shapes};
+use super::{BEACH_HEIGHT, COURSE, PLATE, SEA_LEVEL, STUD, WorldGen};
+use crate::colour;
+use crate::shape::Colour;
+
+/// Natural hollows keep at least this much ground over them.
+pub const ROOF: i64 = 60;
+/// Caves and caverns are planned on cells this wide.
+const CAVE: i64 = 1280;
+/// Mines are planned on cells this wide (a whole number of structure
+/// cells).
+const MINE: i64 = 2560;
+/// Corridors are this many studs wide and units tall.
+const WIDE: i64 = 6;
+const TALL: i64 = 64;
+/// How deep under the lowest ground nearby a mine's corridors run.
+const MINE_DEPTH: i64 = 400;
+/// Out of 100 mine cells, how many have a mine (the one at the origin
+/// always does).
+const MINE_CHANCE: u64 = 30;
+
+const CAVE_SALT: u64 = 0xca7e_0000_0000_0031;
+const MINE_SALT: u64 = 0x313e_0000_0000_0032;
+const ORE_SALT: u64 = 0x07e5_0000_0000_0033;
+
+/// Sixteen headings around a circle, as (x, z), so worms turn without
+/// trigonometry (which isn't bit-identical across platforms).
+const H: f64 = std::f64::consts::FRAC_1_SQRT_2;
+const HEADINGS: [(f64, f64); 16] = [
+    (1.0, 0.0),
+    (0.92388, 0.38268),
+    (H, H),
+    (0.38268, 0.92388),
+    (0.0, 1.0),
+    (-0.38268, 0.92388),
+    (-H, H),
+    (-0.92388, 0.38268),
+    (-1.0, 0.0),
+    (-0.92388, -0.38268),
+    (-H, -H),
+    (-0.38268, -0.92388),
+    (0.0, -1.0),
+    (0.38268, -0.92388),
+    (H, -H),
+    (0.92388, -0.38268),
+];
+
+fn rnd(h: u64, k: u64) -> u64 {
+    mix(h ^ k.wrapping_mul(0x9e37_79b9_7f4a_7c15))
+}
+
+/// A number in `lo..hi` from `h`'s `k`th draw.
+fn range(h: u64, k: u64, lo: i64, hi: i64) -> i64 {
+    lo + (rnd(h, k) % (hi - lo) as u64) as i64
+}
+
+#[derive(Clone, Debug)]
+enum Kind {
+    Capsule { a: DVec3, b: DVec3, r: f64 },
+    Ellipsoid { c: DVec3, r: DVec3 },
+    Box,
+}
+
+#[derive(Clone, Debug)]
+pub struct Hollow {
+    lo: DVec3,
+    hi: DVec3,
+    kind: Kind,
+    /// Carved even close under (or over) the surface.
+    roofless: bool,
+    /// Walls within reach of it take this colour.
+    tint: Option<Colour>,
+}
+
+impl Hollow {
+    fn capsule(a: DVec3, b: DVec3, r: f64) -> Self {
+        Self {
+            lo: a.min(b) - r,
+            hi: a.max(b) + r,
+            kind: Kind::Capsule { a, b, r },
+            roofless: false,
+            tint: None,
+        }
+    }
+
+    fn ellipsoid(c: DVec3, r: DVec3, tint: Option<Colour>) -> Self {
+        Self {
+            lo: c - r,
+            hi: c + r,
+            kind: Kind::Ellipsoid { c, r },
+            roofless: false,
+            tint,
+        }
+    }
+
+    fn room(lo: I64Vec3, hi: I64Vec3, roofless: bool) -> Self {
+        Self {
+            lo: lo.as_dvec3(),
+            hi: hi.as_dvec3(),
+            kind: Kind::Box,
+            roofless,
+            tint: None,
+        }
+    }
+
+    fn contains(&self, p: DVec3) -> bool {
+        if p.cmplt(self.lo).any() || p.cmpge(self.hi).any() {
+            return false;
+        }
+        match self.kind {
+            Kind::Box => true,
+            Kind::Ellipsoid { c, r } => ((p - c) / r).length_squared() < 1.0,
+            Kind::Capsule { a, b, r } => {
+                let ab = b - a;
+                let t = ((p - a).dot(ab) / ab.length_squared()).clamp(0.0, 1.0);
+                (a + ab * t - p).length_squared() < r * r
+            }
+        }
+    }
+
+    /// Whether `p` is in the shell round a tinted cavern.
+    fn tints(&self, p: DVec3) -> Option<Colour> {
+        let Kind::Ellipsoid { c, r } = self.kind else {
+            return None;
+        };
+        let tint = self.tint?;
+        (((p - c) / (r + 60.0)).length_squared() < 1.0).then_some(tint)
+    }
+
+    fn overlaps(&self, (x0, x1): (i64, i64), (z0, z1): (i64, i64)) -> bool {
+        self.hi.x > x0 as f64
+            && self.lo.x < x1 as f64
+            && self.hi.z > z0 as f64
+            && self.lo.z < z1 as f64
+    }
+}
+
+/// The caves and caverns of cave cell (cx, cz), planned once per thread.
+fn caves(wg: &WorldGen, cx: i64, cz: i64) -> Rc<Vec<Hollow>> {
+    let key = (wg.seed, cx, cz);
+    if let Some(c) = CAVES.with(|c| c.borrow().get(&key).cloned()) {
+        return c;
+    }
+    let out = Rc::new(plan_caves(wg, cx, cz));
+    CAVES.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.len() > CACHE {
+            c.clear();
+        }
+        c.insert(key, out.clone());
+    });
+    out
+}
+
+fn plan_caves(wg: &WorldGen, cx: i64, cz: i64) -> Vec<Hollow> {
+    let h = hash2(wg.seed ^ CAVE_SALT, cx, cz);
+    let (ox, oz) = (cx * CAVE, cz * CAVE);
+    let mut out = Vec::new();
+    // Worms: a few winding tunnels, each within reach of its start.
+    for w in 0..(h % 3) {
+        let hw = rnd(h, 100 + w);
+        let (sx, sz) = (ox + range(hw, 1, 0, CAVE), oz + range(hw, 2, 0, CAVE));
+        let ground = wg.surface_height(sx, sz);
+        let mut p = DVec3::new(
+            sx as f64,
+            (ground - range(hw, 3, 150, 750)) as f64,
+            sz as f64,
+        );
+        let mut heading = range(hw, 4, 0, 16) as usize;
+        let r = range(hw, 5, 45, 80) as f64;
+        for s in 0..6 {
+            let len = range(hw, 10 + s, 100, 150) as f64;
+            heading = (heading + [15, 0, 1][(rnd(hw, 20 + s) % 3) as usize]) % 16;
+            let (dx, dz) = HEADINGS[heading];
+            let dy = range(hw, 30 + s, -40, 41) as f64;
+            let q = p + DVec3::new(dx * len, dy, dz * len);
+            out.push(Hollow::capsule(p, q, r));
+            p = q;
+        }
+    }
+    // Now and then a cavern, deep down; a third of them (all of them in
+    // magical woods) full of crystals.
+    if h >> 40 & 3 == 0 {
+        let (x, z) = (
+            ox + range(h, 50, 300, CAVE - 300),
+            oz + range(h, 51, 300, CAVE - 300),
+        );
+        let ground = wg.surface_height(x, z);
+        let r = DVec3::new(
+            range(h, 52, 200, 420) as f64,
+            range(h, 53, 100, 160) as f64,
+            range(h, 54, 200, 420) as f64,
+        );
+        let c = DVec3::new(
+            x as f64,
+            (ground - 600 - range(h, 55, 0, 400)) as f64,
+            z as f64,
+        );
+        let magic = wg.biome(x, z) == super::Biome::Magical;
+        let shade = if h >> 46 & 1 == 0 {
+            colour::PURPLE
+        } else {
+            colour::DARK_BLUE
+        };
+        let tint = (magic || h >> 44 & 3 == 0).then_some(shade);
+        out.push(Hollow::ellipsoid(c, r, tint));
+    }
+    out
+}
+
+/// An old mine: a stairway down from a hillside, then corridors.
+pub struct Mine {
+    hollows: Vec<Hollow>,
+    /// The stairway's footprint, which structures keep clear of.
+    entrance: (i64, i64, i64, i64),
+    /// Corridors as (x0, z0, x1, z1, floor, along x).
+    corridors: Vec<(i64, i64, i64, i64, i64, bool)>,
+    /// Stair slices as (x0, z0, x1, z1, floor, along x).
+    steps: Vec<(i64, i64, i64, i64, i64, bool)>,
+    /// Dead ends, where chests stand: (x, z) of a 4 × 2 spot, and floor.
+    ends: Vec<(i64, i64, i64)>,
+    seed: u64,
+}
+
+type Cache<T> = RefCell<HashMap<(u64, i64, i64), Rc<T>>>;
+/// Plans kept per thread before the caches start over.
+const CACHE: usize = 512;
+
+thread_local! {
+    static MINES: Cache<Option<Mine>> = RefCell::new(HashMap::new());
+    static MINE_PIECES: Cache<Vec<Piece>> = RefCell::new(HashMap::new());
+    static CAVES: Cache<Vec<Hollow>> = RefCell::new(HashMap::new());
+    static CAVERN_PIECES: Cache<Vec<Piece>> = RefCell::new(HashMap::new());
+}
+
+/// Whether mine cell (mx, mz) is one that might have a mine (cheap).
+fn may_have_mine(wg: &WorldGen, mx: i64, mz: i64) -> bool {
+    (mx, mz) == (0, 0) || hash2(wg.seed ^ MINE_SALT, mx, mz) % 100 < MINE_CHANCE
+}
+
+/// The mine in mine cell (mx, mz), if there is one, planned once per
+/// thread (it's a pure function of the seed and cell).
+pub fn mine(wg: &WorldGen, mx: i64, mz: i64) -> Rc<Option<Mine>> {
+    if !may_have_mine(wg, mx, mz) {
+        return Rc::new(None);
+    }
+    let key = (wg.seed, mx, mz);
+    if let Some(m) = MINES.with(|c| c.borrow().get(&key).cloned()) {
+        return m;
+    }
+    let m = Rc::new(plan_mine(wg, mx, mz));
+    MINES.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.len() > CACHE {
+            c.clear();
+        }
+        c.insert(key, m.clone());
+    });
+    m
+}
+
+impl Mine {
+    /// The stairway's footprint.
+    pub fn entrance(&self) -> (i64, i64, i64, i64) {
+        self.entrance
+    }
+
+    /// The middle of the cavern the mine broke into, if it did.
+    pub fn cavern(&self) -> Option<DVec3> {
+        self.hollows.iter().find_map(|h| match h.kind {
+            Kind::Ellipsoid { c, .. } => Some(c),
+            _ => None,
+        })
+    }
+
+    /// Points along the mine, a corridor's middle and dead end each.
+    pub fn places(&self) -> Vec<(i64, i64)> {
+        self.corridors
+            .iter()
+            .flat_map(|&(x0, z0, x1, z1, _, _)| {
+                [((x0 + x1) / 2, (z0 + z1) / 2), (x0, z0), (x1, z1)]
+            })
+            .collect()
+    }
+}
+
+/// The floor rectangle `from..from + len` studs along `dir` of a corridor
+/// whose start edge is centred on (x, z).
+fn rect(x: i64, z: i64, dir: (i64, i64), from: i64, len: i64) -> (i64, i64, i64, i64) {
+    let half = WIDE / 2 * STUD;
+    let (a, b) = (from * STUD, (from + len) * STUD);
+    match dir {
+        (1, 0) => (x + a, z - half, x + b, z + half),
+        (-1, 0) => (x - b, z - half, x - a, z + half),
+        (0, 1) => (x - half, z + a, x + half, z + b),
+        _ => (x - half, z - b, x + half, z - a),
+    }
+}
+
+/// The mine in mine cell (mx, mz), if there is one.
+fn plan_mine(wg: &WorldGen, mx: i64, mz: i64) -> Option<Mine> {
+    let h = hash2(wg.seed ^ MINE_SALT, mx, mz);
+    // The mine by the origin tries harder to find a place.
+    let tries = if (mx, mz) == (0, 0) { 24 } else { 1 };
+    (0..tries).find_map(|t| try_mine(wg, mx, mz, if t == 0 { h } else { rnd(h, 1000 + t) }))
+}
+
+fn try_mine(wg: &WorldGen, mx: i64, mz: i64, h: u64) -> Option<Mine> {
+    let (ox, oz) = (mx * MINE, mz * MINE);
+    let snap = |v: i64| v.div_euclid(STUD) * STUD;
+    let (ex, ez) = (
+        snap(ox + range(h, 1, 700, MINE - 700)),
+        snap(oz + range(h, 2, 700, MINE - 700)),
+    );
+    let ground = wg.surface_height(ex, ez);
+    if ground < SEA_LEVEL + BEACH_HEIGHT {
+        return None;
+    }
+    // Dig into the hill: towards the highest ground nearby.
+    let dirs = [(1, 0), (0, 1), (-1, 0), (0, -1)];
+    let dir = *dirs
+        .iter()
+        .max_by_key(|(dx, dz)| wg.surface_height(ex + dx * 300, ez + dz * 300))
+        .expect("four directions");
+    let lowest = (-6..=6)
+        .flat_map(|j| (-6..=6).map(move |i| (i, j)))
+        .map(|(i, j)| wg.surface_height(ex + i * 200, ez + j * 200))
+        .min()
+        .expect("samples");
+    let top = (ground - PLATE).div_euclid(COURSE) * COURSE;
+    let floor = (lowest - MINE_DEPTH).div_euclid(COURSE) * COURSE;
+    if floor >= top {
+        return None;
+    }
+    let inside = |(x0, z0, x1, z1): (i64, i64, i64, i64)| {
+        x0 >= ox + 100 && z0 >= oz + 100 && x1 <= ox + MINE - 100 && z1 <= oz + MINE - 100
+    };
+    let mut m = Mine {
+        hollows: Vec::new(),
+        entrance: (0, 0, 0, 0),
+        corridors: Vec::new(),
+        steps: Vec::new(),
+        ends: Vec::new(),
+        seed: h,
+    };
+    // The stairway: one course down every two studs.
+    let n = (top - floor) / COURSE;
+    let along_x = dir.1 == 0;
+    let whole = rect(ex, ez, dir, 0, 2 * n);
+    if !inside(whole) {
+        return None;
+    }
+    m.entrance = whole;
+    for k in 0..n {
+        let (x0, z0, x1, z1) = rect(ex, ez, dir, 2 * k, 2);
+        let y = top - k * COURSE;
+        m.steps.push((x0, z0, x1, z1, y, along_x));
+        // Open to the sky above the step, so the way in is a cutting.
+        m.hollows.push(Hollow::room(
+            I64Vec3::new(x0, y, z0),
+            I64Vec3::new(x1, y + TALL.max(top + 4 * COURSE - y), z1),
+            true,
+        ));
+    }
+    // The main corridor carries on, and branches leave it to both sides.
+    let start = 2 * n;
+    let mut len = range(h, 3, 40, 100);
+    while len > 10 && !inside(rect(ex, ez, dir, start, len)) {
+        len -= 10;
+    }
+    if len <= 10 {
+        return None;
+    }
+    let corridor = |m: &mut Mine, r: (i64, i64, i64, i64), along_x: bool| {
+        m.corridors.push((r.0, r.1, r.2, r.3, floor, along_x));
+        m.hollows.push(Hollow::room(
+            I64Vec3::new(r.0, floor, r.1),
+            I64Vec3::new(r.2, floor + TALL, r.3),
+            false,
+        ));
+    };
+    corridor(&mut m, rect(ex, ez, dir, start, len), along_x);
+    let (dx, dz) = dir;
+    let end = (
+        ex + dx * (start + len) * STUD,
+        ez + dz * (start + len) * STUD,
+    );
+    m.ends.push(chest_spot(end, dir, floor));
+    let mut ends = vec![(end, dir)];
+    for b in 0..range(h, 4, 1, 4) {
+        let at = start + range(h, 10 + b as u64, 4, len - WIDE / 2);
+        let side = if rnd(h, 20 + b as u64) & 1 == 0 {
+            (-dz, dx)
+        } else {
+            (dz, -dx)
+        };
+        let (cx, cz) = (ex + dx * at * STUD, ez + dz * at * STUD);
+        let mut blen = range(h, 30 + b as u64, 20, 70);
+        while blen > 8 && !inside(rect(cx, cz, side, WIDE / 2, blen)) {
+            blen -= 8;
+        }
+        if blen <= 8 {
+            continue;
+        }
+        corridor(&mut m, rect(cx, cz, side, WIDE / 2, blen), side.1 == 0);
+        let bend = (
+            cx + side.0 * (WIDE / 2 + blen) * STUD,
+            cz + side.1 * (WIDE / 2 + blen) * STUD,
+        );
+        m.ends.push(chest_spot(bend, side, floor));
+        ends.push((bend, side));
+    }
+    // Half the mines (and the one by the origin) broke into a crystal
+    // cavern at one of their dead ends.
+    if (mx, mz) == (0, 0) || h >> 50 & 1 == 0 {
+        let ((x, z), d) = ends[(rnd(h, 60) % ends.len() as u64) as usize];
+        let r = DVec3::new(260.0, 130.0, 260.0);
+        let c = DVec3::new(
+            (x + d.0 * 240) as f64,
+            (floor + 90) as f64,
+            (z + d.1 * 240) as f64,
+        );
+        let tint = if h >> 52 & 1 == 0 {
+            colour::PURPLE
+        } else {
+            colour::DARK_BLUE
+        };
+        m.hollows.push(Hollow::ellipsoid(c, r, Some(tint)));
+    }
+    Some(m)
+}
+
+/// Where a 4 × 2 chest goes at the dead end (x, z) of a corridor heading
+/// `dir`: against the end wall, in the middle.
+fn chest_spot((x, z): (i64, i64), dir: (i64, i64), floor: i64) -> (i64, i64, i64) {
+    match dir {
+        (1, 0) => (x - 4 * STUD, z - STUD, floor),
+        (-1, 0) => (x, z - STUD, floor),
+        (0, 1) => (x - 2 * STUD, z - 2 * STUD, floor),
+        _ => (x - 2 * STUD, z, floor),
+    }
+}
+
+/// The mine cells under a structure cell's or section's area.
+fn mine_cells(x: (i64, i64), z: (i64, i64)) -> impl Iterator<Item = (i64, i64)> {
+    let (mx0, mx1) = (x.0.div_euclid(MINE), (x.1 - 1).div_euclid(MINE));
+    let (mz0, mz1) = (z.0.div_euclid(MINE), (z.1 - 1).div_euclid(MINE));
+    (mz0..=mz1).flat_map(move |mz| (mx0..=mx1).map(move |mx| (mx, mz)))
+}
+
+/// Whether structure cell (cx, cz) must stay clear for a mine's way in.
+pub fn reserved(wg: &WorldGen, cx: i64, cz: i64) -> bool {
+    let (x0, z0) = (cx * CELL, cz * CELL);
+    let (mx, mz) = (x0.div_euclid(MINE), z0.div_euclid(MINE));
+    if !may_have_mine(wg, mx, mz) {
+        return false;
+    }
+    mine(wg, mx, mz).as_ref().as_ref().is_some_and(|m| {
+        let (a, b, c, d) = m.entrance;
+        a < x0 + CELL && c > x0 && b < z0 + CELL && d > z0
+    })
+}
+
+/// Every hollow that reaches into x0..x1, z0..z1.
+pub fn hollows(wg: &WorldGen, x: (i64, i64), z: (i64, i64)) -> Vec<Hollow> {
+    let mut out = Vec::new();
+    let (cx0, cx1) = ((x.0 - CAVE).div_euclid(CAVE), (x.1 + CAVE).div_euclid(CAVE));
+    let (cz0, cz1) = ((z.0 - CAVE).div_euclid(CAVE), (z.1 + CAVE).div_euclid(CAVE));
+    for cz in cz0..=cz1 {
+        for cx in cx0..=cx1 {
+            out.extend(
+                caves(wg, cx, cz)
+                    .iter()
+                    .filter(|h| h.overlaps(x, z))
+                    .cloned(),
+            );
+        }
+    }
+    for (mx, mz) in mine_cells(x, z) {
+        if let Some(m) = mine(wg, mx, mz).as_ref() {
+            out.extend(m.hollows.iter().filter(|h| h.overlaps(x, z)).cloned());
+        }
+    }
+    out
+}
+
+/// Answers which plate cells are open, from a set of hollows.
+pub struct Carver<'a> {
+    wg: &'a WorldGen,
+    hollows: Vec<Hollow>,
+}
+
+impl<'a> Carver<'a> {
+    pub fn new(wg: &'a WorldGen, x: (i64, i64), z: (i64, i64)) -> Self {
+        Self {
+            wg,
+            hollows: hollows(wg, x, z),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.hollows.is_empty()
+    }
+
+    /// Whether the cell of stud column (x, z) (its corner) and the plate
+    /// starting at `y` is open, given the column's surface height.
+    pub fn open_under(&self, x: i64, y: i64, z: i64, surface: i64) -> bool {
+        let p = DVec3::new(
+            (x + STUD / 2) as f64,
+            (y + PLATE / 2) as f64,
+            (z + STUD / 2) as f64,
+        );
+        let roofed = y + PLATE <= surface - ROOF;
+        self.hollows
+            .iter()
+            .any(|h| (roofed || h.roofless) && h.contains(p))
+    }
+
+    fn surface(&self, x: i64, z: i64) -> i64 {
+        self.wg.surface_height(x + STUD / 2, z + STUD / 2)
+    }
+
+    pub fn open(&self, x: i64, y: i64, z: i64) -> bool {
+        self.open_under(x, y, z, self.surface(x, z))
+    }
+
+    /// Whether the cell is ground: under the (plate-rounded) surface and
+    /// not hollowed out.
+    fn solid(&self, x: i64, y: i64, z: i64) -> bool {
+        let s = self.surface(x, z);
+        y + PLATE <= (s + PLATE / 2).div_euclid(PLATE) * PLATE && !self.open_under(x, y, z, s)
+    }
+
+    /// The tint of the wall at point `p`, if any.
+    pub fn tint(&self, p: DVec3) -> Option<Colour> {
+        self.hollows.iter().find_map(|h| h.tints(p))
+    }
+
+    /// Call `f` with every open cell of the region, as (x / STUD, y /
+    /// PLATE, z / STUD), given each column's surface.
+    pub fn each_open(
+        &self,
+        x: (i64, i64),
+        y: (i64, i64),
+        z: (i64, i64),
+        surface: impl Fn(i64, i64) -> i64,
+        mut f: impl FnMut(i64, i64, i64),
+    ) {
+        for h in &self.hollows {
+            let lo =
+                |v: f64, min: i64, step: i64| ((v.floor() as i64).div_euclid(step) * step).max(min);
+            let hi = |v: f64, max: i64| (v.ceil() as i64).min(max);
+            let (x0, x1) = (lo(h.lo.x, x.0, STUD), hi(h.hi.x, x.1));
+            let (y0, y1) = (lo(h.lo.y, y.0, PLATE), hi(h.hi.y, y.1));
+            let (z0, z1) = (lo(h.lo.z, z.0, STUD), hi(h.hi.z, z.1));
+            let mut cz = z0;
+            while cz < z1 {
+                let mut cx = x0;
+                while cx < x1 {
+                    let s = surface(cx, cz);
+                    let roofed_below = s - ROOF;
+                    let mut cy = y0;
+                    while cy < y1 {
+                        let p = DVec3::new(
+                            (cx + STUD / 2) as f64,
+                            (cy + PLATE / 2) as f64,
+                            (cz + STUD / 2) as f64,
+                        );
+                        if (h.roofless || cy + PLATE <= roofed_below) && h.contains(p) {
+                            f(cx / STUD, cy.div_euclid(PLATE), cz.div_euclid(STUD));
+                        }
+                        cy += PLATE;
+                    }
+                    cx += STUD;
+                }
+                cz += STUD;
+            }
+        }
+    }
+
+    /// Whether a piece of `size` at `p` fits: every cell it fills is open,
+    /// and (if `standing`) every cell under its footprint is ground.
+    fn fits(&self, p: I64Vec3, size: glam::IVec3, standing: bool) -> bool {
+        let (w, d, t) = (
+            size.x as i64 / STUD,
+            size.z as i64 / STUD,
+            (size.y as i64 + PLATE - 1) / PLATE,
+        );
+        (0..d).all(|j| {
+            (0..w).all(|i| {
+                let (x, z) = (p.x + i * STUD, p.z + j * STUD);
+                (0..t).all(|k| self.open(x, p.y + k * PLATE, z))
+                    && (!standing || self.solid(x, p.y - PLATE, z))
+            })
+        })
+    }
+}
+
+/// Ore: some deep stone is gold or iron instead.
+pub fn ore(wg: &WorldGen, p: I64Vec3) -> Option<Colour> {
+    let h = hash2(
+        wg.seed ^ ORE_SALT ^ (p.y as u64).wrapping_mul(0x2545_f491_4f6c_dd1d),
+        p.x,
+        p.z,
+    );
+    match h % 1000 {
+        0..12 => Some(colour::GOLD),
+        12..30 => Some(colour::LIGHT_GREY),
+        _ => None,
+    }
+}
+
+/// Pieces of a group, kept only if all of them fit.
+struct Group<'a, 'b> {
+    carver: &'a Carver<'b>,
+    s: &'a Shapes,
+    b: Build<'a>,
+    /// Which pieces must stand on ground.
+    standing: Vec<bool>,
+}
+
+impl<'a, 'b> Group<'a, 'b> {
+    fn new(carver: &'a Carver<'b>, s: &'a Shapes) -> Self {
+        Self {
+            carver,
+            s,
+            b: Build::new(s),
+            standing: Vec::new(),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn put(&mut self, name: &str, x: i64, y: i64, z: i64, yaw: u8, c: Colour, standing: bool) {
+        self.b.put(name, x, y, z, yaw, c);
+        self.standing.push(standing);
+    }
+
+    fn fill(&mut self, x: i64, y: i64, z: i64, w: i64, d: i64, c: Colour) {
+        let before = self.b.out.len();
+        self.b.fill(x, y, z, w, d, true, c);
+        self.standing.resize(self.b.out.len().max(before), false);
+    }
+
+    fn finish(self, out: &mut Vec<Piece>) {
+        let ok = self
+            .b
+            .out
+            .iter()
+            .zip(&self.standing)
+            .all(|(&(p, shape, o, _), &standing)| {
+                self.carver.fits(p, self.s.size(shape, o), standing)
+            });
+        if ok {
+            out.extend(self.b.out);
+        }
+    }
+}
+
+/// The pieces inside a mine: timbers with lamps, rails, carts, chests,
+/// and the crystals of its cavern.
+fn mine_pieces(wg: &WorldGen, mx: i64, mz: i64) -> Rc<Vec<Piece>> {
+    let key = (wg.seed, mx, mz);
+    if let Some(p) = MINE_PIECES.with(|c| c.borrow().get(&key).cloned()) {
+        return p;
+    }
+    let plan = mine(wg, mx, mz);
+    let pieces = Rc::new(match plan.as_ref() {
+        Some(m) => furnish(wg, m, mx, mz),
+        None => Vec::new(),
+    });
+    MINE_PIECES.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.len() > CACHE {
+            c.clear();
+        }
+        c.insert(key, pieces.clone());
+    });
+    pieces
+}
+
+fn furnish(wg: &WorldGen, m: &Mine, mx: i64, mz: i64) -> Vec<Piece> {
+    let s = &wg.structures;
+    let carver = Carver::new(
+        wg,
+        (mx * MINE - CAVE, (mx + 1) * MINE + CAVE),
+        (mz * MINE - CAVE, (mz + 1) * MINE + CAVE),
+    );
+    let mut out = Vec::new();
+    let timber = colour::BROWN;
+    // A frame across a corridor at the strip (x0, z0)-(x1, z1), one stud
+    // deep, on `floor`.
+    let frame =
+        |out: &mut Vec<Piece>, (x0, z0, x1, z1): (i64, i64, i64, i64), floor: i64, lamp: bool| {
+            let mut g = Group::new(&carver, s);
+            let (far_x, far_z) = (x1 - STUD, z1 - STUD);
+            for k in 0..5 {
+                g.put("brick_1x1", x0, floor + k * COURSE, z0, 0, timber, k == 0);
+                g.put(
+                    "brick_1x1",
+                    far_x,
+                    floor + k * COURSE,
+                    far_z,
+                    0,
+                    timber,
+                    k == 0,
+                );
+            }
+            g.fill(
+                x0,
+                floor + 5 * COURSE,
+                z0,
+                (x1 - x0) / STUD,
+                (z1 - z0) / STUD,
+                timber,
+            );
+            if lamp {
+                let (mx, mz) = ((x0 + x1) / 2, (z0 + z1) / 2);
+                let (lx, lz) = (
+                    (mx - STUD / 2).div_euclid(STUD) * STUD,
+                    (mz - STUD / 2).div_euclid(STUD) * STUD,
+                );
+                g.put(
+                    "round_plate_1x1",
+                    lx,
+                    floor + 5 * COURSE - PLATE,
+                    lz,
+                    0,
+                    colour::LAMP,
+                    false,
+                );
+            }
+            g.finish(out);
+        };
+    let strip = |(x0, z0, x1, z1): (i64, i64, i64, i64), along_x: bool, t: i64| {
+        if along_x {
+            (x0 + t * STUD, z0, x0 + (t + 1) * STUD, z1)
+        } else {
+            (x0, z0 + t * STUD, x1, z0 + (t + 1) * STUD)
+        }
+    };
+    for (k, &(x0, z0, x1, z1, floor, along_x)) in m.steps.iter().enumerate() {
+        if k % 4 == 2 {
+            frame(
+                &mut out,
+                strip((x0, z0, x1, z1), along_x, 0),
+                floor,
+                k % 16 == 10,
+            );
+        }
+    }
+    for (c, &(x0, z0, x1, z1, floor, along_x)) in m.corridors.iter().enumerate() {
+        let r = (x0, z0, x1, z1);
+        let len = if along_x {
+            (x1 - x0) / STUD
+        } else {
+            (z1 - z0) / STUD
+        };
+        let mut t = 4;
+        while t < len - 1 {
+            frame(&mut out, strip(r, along_x, t), floor, (t / 8) % 4 == 1);
+            t += 8;
+        }
+        // Rails down the middle, with now and then a cart of gold on them.
+        let cart_at = if rnd(m.seed, 70 + c as u64).is_multiple_of(3) {
+            range(m.seed, 80 + c as u64, 6, (len - 6).max(7))
+        } else {
+            -100
+        };
+        let mut t = 0;
+        while t + 2 <= len {
+            if (cart_at..cart_at + 4).contains(&t) {
+                t += 2;
+                continue;
+            }
+            // Not under a chest.
+            let (rx, rz) = if along_x {
+                (x0 + t * STUD, z0)
+            } else {
+                (x0, z0 + t * STUD)
+            };
+            let (rw, rd) = if along_x {
+                (2 * STUD, z1 - z0)
+            } else {
+                (x1 - x0, 2 * STUD)
+            };
+            let chest = m.ends.iter().any(|&(cx, cz, _)| {
+                cx < rx + rw && cx + 4 * STUD > rx && cz < rz + rd && cz + 2 * STUD > rz
+            });
+            if chest {
+                t += 2;
+                continue;
+            }
+            let mut g = Group::new(&carver, s);
+            for rail in [WIDE / 2 - 1, WIDE / 2] {
+                let (x, z, yaw) = if along_x {
+                    (x0 + t * STUD, z0 + rail * STUD, 1)
+                } else {
+                    (x0 + rail * STUD, z0 + t * STUD, 0)
+                };
+                g.put("tile_1x2", x, floor, z, yaw, colour::DARK_GREY, true);
+            }
+            g.finish(&mut out);
+            t += 2;
+        }
+        if cart_at >= 0 {
+            let mut g = Group::new(&carver, s);
+            let (x, z) = if along_x {
+                (x0 + cart_at * STUD, z0 + STUD)
+            } else {
+                (x0 + STUD, z0 + cart_at * STUD)
+            };
+            g.put("plate_4x4", x, floor, z, 0, colour::DARK_GREY, true);
+            let y = floor + PLATE;
+            if along_x {
+                g.put("brick_1x4", x, y, z, 1, colour::REDDISH_BROWN, false);
+                g.put(
+                    "brick_1x4",
+                    x,
+                    y,
+                    z + 3 * STUD,
+                    1,
+                    colour::REDDISH_BROWN,
+                    false,
+                );
+                g.put("brick_1x2", x, y, z + STUD, 0, colour::REDDISH_BROWN, false);
+                g.put(
+                    "brick_1x2",
+                    x + 3 * STUD,
+                    y,
+                    z + STUD,
+                    0,
+                    colour::REDDISH_BROWN,
+                    false,
+                );
+            } else {
+                g.put("brick_1x4", x, y, z, 0, colour::REDDISH_BROWN, false);
+                g.put(
+                    "brick_1x4",
+                    x + 3 * STUD,
+                    y,
+                    z,
+                    0,
+                    colour::REDDISH_BROWN,
+                    false,
+                );
+                g.put("brick_1x2", x + STUD, y, z, 1, colour::REDDISH_BROWN, false);
+                g.put(
+                    "brick_1x2",
+                    x + STUD,
+                    y,
+                    z + 3 * STUD,
+                    1,
+                    colour::REDDISH_BROWN,
+                    false,
+                );
+            }
+            g.put("gold_bar", x + STUD, y, z + STUD, 0, colour::GOLD, false);
+            g.put(
+                "gold_bar",
+                x + 2 * STUD,
+                y,
+                z + STUD,
+                0,
+                colour::GOLD,
+                false,
+            );
+            g.finish(&mut out);
+        }
+    }
+    for &(x, z, floor) in &m.ends {
+        let mut g = Group::new(&carver, s);
+        let mut b = Build::new(s);
+        super::features::treasure(&mut b, x, floor, z);
+        for (i, &(p, shape, o, c)) in b.out.iter().enumerate() {
+            g.b.out.push((p, shape, o, c));
+            g.standing.push(i == 0);
+        }
+        g.finish(&mut out);
+    }
+    for h in &m.hollows {
+        cavern_pieces(&carver, s, h, m.seed, &mut out);
+    }
+    out
+}
+
+/// Crystals in a tinted cavern, stalagmites in a plain one.
+fn cavern_pieces(carver: &Carver, s: &Shapes, h: &Hollow, seed: u64, out: &mut Vec<Piece>) {
+    let Kind::Ellipsoid { c, r } = h.kind else {
+        return;
+    };
+    let crystals = h.tint.map(|t| {
+        if t == colour::PURPLE {
+            colour::CRYSTAL_PINK
+        } else {
+            colour::CRYSTAL_BLUE
+        }
+    });
+    let snap = |v: f64| (v.floor() as i64).div_euclid(3 * STUD) * 3 * STUD;
+    let (x0, x1) = (snap(c.x - r.x), snap(c.x + r.x));
+    let (z0, z1) = (snap(c.z - r.z), snap(c.z + r.z));
+    let mut z = z0;
+    while z <= z1 {
+        let mut x = x0;
+        while x <= x1 {
+            let k = hash2(seed ^ 0xc7a1, x, z);
+            let roll = k % 100;
+            let want = match crystals {
+                Some(_) => roll < 14,
+                None => roll < 5,
+            };
+            if want {
+                // Down from the middle to the floor.
+                let mut y = (c.y as i64).div_euclid(PLATE) * PLATE;
+                let lowest = (c.y - r.y) as i64 - PLATE;
+                while y > lowest && carver.open(x, y - PLATE, z) {
+                    y -= PLATE;
+                }
+                if y > lowest && carver.open(x, y, z) {
+                    let mut g = Group::new(carver, s);
+                    let big = k >> 20 & 3 == 0;
+                    match crystals {
+                        Some(c) => g.put(
+                            if big { "crystal_2x2" } else { "crystal_1x1" },
+                            x,
+                            y,
+                            z,
+                            0,
+                            c,
+                            true,
+                        ),
+                        None => g.put(
+                            if big { "cone_2x2" } else { "cone_1x1" },
+                            x,
+                            y,
+                            z,
+                            0,
+                            colour::LIGHT_GREY,
+                            true,
+                        ),
+                    }
+                    g.finish(out);
+                }
+            }
+            x += 3 * STUD;
+        }
+        z += 3 * STUD;
+    }
+}
+
+/// Call `emit` with every underground piece overlapping the region.
+pub fn for_each(
+    wg: &WorldGen,
+    x: (i64, i64),
+    y: (i64, i64),
+    z: (i64, i64),
+    mut emit: impl FnMut(I64Vec3, crate::shape::ShapeId, crate::orientation::Orientation, Colour),
+) {
+    let s = &wg.structures;
+    let mut each = |pieces: &[Piece]| {
+        for &(p, shape, o, c) in pieces {
+            let size = s.size(shape, o);
+            let hits = p.x < x.1
+                && p.x + size.x as i64 > x.0
+                && p.z < z.1
+                && p.z + size.z as i64 > z.0
+                && p.y < y.1
+                && p.y + size.y as i64 > y.0;
+            if hits {
+                emit(p, shape, o, c);
+            }
+        }
+    };
+    for (mx, mz) in mine_cells(x, z) {
+        if may_have_mine(wg, mx, mz) {
+            each(&mine_pieces(wg, mx, mz));
+        }
+    }
+    // Caverns' own pieces, by the cave cell that plans them.
+    let (cx0, cx1) = ((x.0 - CAVE).div_euclid(CAVE), (x.1 + CAVE).div_euclid(CAVE));
+    let (cz0, cz1) = ((z.0 - CAVE).div_euclid(CAVE), (z.1 + CAVE).div_euclid(CAVE));
+    for cz in cz0..=cz1 {
+        for cx in cx0..=cx1 {
+            if caves(wg, cx, cz)
+                .iter()
+                .any(|h| matches!(h.kind, Kind::Ellipsoid { .. }) && h.overlaps(x, z))
+            {
+                each(&cavern_furnishings(wg, cx, cz));
+            }
+        }
+    }
+}
+
+/// The pieces in cave cell (cx, cz)'s caverns, worked out once per thread.
+fn cavern_furnishings(wg: &WorldGen, cx: i64, cz: i64) -> Rc<Vec<Piece>> {
+    let key = (wg.seed, cx, cz);
+    if let Some(p) = CAVERN_PIECES.with(|c| c.borrow().get(&key).cloned()) {
+        return p;
+    }
+    let mut out = Vec::new();
+    for h in caves(wg, cx, cz)
+        .iter()
+        .filter(|h| matches!(h.kind, Kind::Ellipsoid { .. }))
+    {
+        let carver = Carver::new(
+            wg,
+            (h.lo.x as i64 - STUD, h.hi.x as i64 + STUD),
+            (h.lo.z as i64 - STUD, h.hi.z as i64 + STUD),
+        );
+        cavern_pieces(&carver, &wg.structures, h, hash2(wg.seed, cx, cz), &mut out);
+    }
+    let out = Rc::new(out);
+    CAVERN_PIECES.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.len() > CACHE {
+            c.clear();
+        }
+        c.insert(key, out.clone());
+    });
+    out
+}
