@@ -1,0 +1,30 @@
+[package]
+name = "superbrick-client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "superbrick"
+path = "src/main.rs"
+
+[dependencies]
+superbrick-common.workspace = true
+anyhow = "1.0.105"
+log = "0.4.35"
+wgpu = "31.0.1"
+winit = "0.30.13"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+env_logger = "0.11.13"
+pollster = "1.0.3"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+console_error_panic_hook = "0.1.7"
+console_log = "1.1.0"
+wasm-bindgen = "0.2.130"
+wasm-bindgen-futures = "0.4.80"
