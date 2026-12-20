@@ -71,6 +71,8 @@ fn rotate(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
 
 // Opacity of see-through bricks.
 const CLEAR_ALPHA = 0.45;
+// How much of a glass face's own colour shows over what's behind it.
+const GLASS_ALPHA = 0.22;
 
 const AXES = array<vec3<f32>, 3>(vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0), vec3(0.0, 0.0, 1.0));
 

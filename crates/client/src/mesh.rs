@@ -23,7 +23,7 @@
 //! is covered, which falls out of the same rasterisation.
 
 use std::collections::HashMap;
-use superbrick_common::colour::is_clear;
+use superbrick_common::colour::{is_clear, is_glass};
 
 use superbrick_common::lattice::{SectionPos, UnitBox};
 use superbrick_common::orientation::Dir;
@@ -32,7 +32,7 @@ use superbrick_common::world::World;
 
 /// A section's renderable geometry. The last `clear_quads` quads and
 /// `clear_studs` studs are see-through and drawn blended after everything
-/// else.
+/// else: water, then the last `glass_quads` and `glass_studs`, glass.
 #[derive(Default)]
 pub struct SectionMesh {
     pub quads: Vec<Quad>,
@@ -44,6 +44,8 @@ pub struct SectionMesh {
     pub lights: Vec<[f32; 3]>,
     pub clear_quads: u32,
     pub clear_studs: u32,
+    pub glass_quads: u32,
+    pub glass_studs: u32,
 }
 
 impl SectionMesh {
@@ -167,15 +169,16 @@ pub fn mesh_section(reg: &ShapeRegistry, world: &World, pos: SectionPos) -> Sect
             .expect("world holds a shape the registry does not know")
     };
 
-    // Opaque faces, then see-through ones.
-    let mut layers: [HashMap<(u8, i32), Side>; 2] = Default::default();
+    // Opaque faces, then water, then glass.
+    let mut layers: [HashMap<(u8, i32), Side>; 3] = Default::default();
+    let layer = |c| if is_glass(c) { 2 } else { is_clear(c) as usize };
     let mut lights = Vec::new();
     let mut free = Vec::new();
     let mut extent: Option<UnitBox> = None;
     for (_, brick) in section.iter() {
         let origin = brick.pos.get();
         let sh = shape(brick.kind.shape);
-        let planes = &mut layers[is_clear(brick.kind.colour) as usize];
+        let planes = &mut layers[layer(brick.kind.colour)];
         if superbrick_common::colour::is_lamp(brick.kind.colour) {
             let b = sh.placed_bounds(brick.orient).translate(origin);
             lights.push(((b.min + b.max).as_vec3() / 2.0).to_array());
@@ -248,19 +251,23 @@ pub fn mesh_section(reg: &ShapeRegistry, world: &World, pos: SectionPos) -> Sect
 
     let mut out = SectionMesh::default();
     let mut clear = SectionMesh::default();
+    let mut glass = SectionMesh::default();
     let mut scratch = Scratch::default();
-    for (&(face, plane), side) in &layers[0] {
-        mesh_side(face, plane, side, &mut scratch, &mut out);
-    }
-    for (&(face, plane), side) in &layers[1] {
-        mesh_side(face, plane, side, &mut scratch, &mut clear);
+    for (planes, out) in layers.iter().zip([&mut out, &mut clear, &mut glass]) {
+        for (&(face, plane), side) in planes {
+            mesh_side(face, plane, side, &mut scratch, out);
+        }
     }
     out.lights = lights;
     out.free = free;
-    out.clear_quads = clear.quads.len() as u32;
-    out.clear_studs = clear.studs.len() as u32;
+    out.glass_quads = glass.quads.len() as u32;
+    out.glass_studs = glass.studs.len() as u32;
+    out.clear_quads = (clear.quads.len() + glass.quads.len()) as u32;
+    out.clear_studs = (clear.studs.len() + glass.studs.len()) as u32;
     out.quads.append(&mut clear.quads);
+    out.quads.append(&mut glass.quads);
     out.studs.append(&mut clear.studs);
+    out.studs.append(&mut glass.studs);
     out
 }
 
@@ -574,5 +581,41 @@ mod tests {
         // -Z faces: the back brick's back, and the front brick's back above
         // the lip.
         assert_eq!(a[5], 20 * 12 + 20 * 8);
+    }
+
+    #[test]
+    fn glass_comes_last_and_hides_only_see_through_faces() {
+        let reg = ShapeRegistry::builtin();
+        let mut world = World::new();
+        let glass = superbrick_common::colour::GLASS;
+        let mut put = |pos: [i64; 3], colour: Colour| {
+            world
+                .place(
+                    &reg,
+                    Brick {
+                        kind: BrickKind {
+                            shape: reg.by_name("brick_1x1").unwrap(),
+                            colour,
+                        },
+                        pos: I64Vec3::from_array(pos),
+                        orient: Orientation::IDENTITY,
+                        flags: BrickFlags::default(),
+                    },
+                )
+                .unwrap();
+        };
+        put([100, 100, 100], glass);
+        put([110, 100, 100], glass);
+        put([120, 100, 100], Colour(0));
+        let m = mesh_section(&reg, &world, SectionPos::default());
+        // Two glass bricks in a row: 9 faces of 12 (not where they touch
+        // each other or the white brick); the white brick's face against
+        // the glass still shows, through it.
+        assert_eq!(m.glass_quads, 9);
+        assert_eq!(m.clear_quads, 9);
+        assert_eq!(m.quads.len() - m.clear_quads as usize, 6);
+        let glass_quads = &m.quads[m.quads.len() - 9..];
+        assert!(glass_quads.iter().all(|q| q.colour == glass.0 as u32));
+        assert_eq!(m.glass_studs, 2);
     }
 }

@@ -142,3 +142,9 @@ fn fs_ghost(in: VsOut) -> @location(0) vec4<f32> {
 fn fs_clear(in: VsOut) -> @location(0) vec4<f32> {
     return vec4(colour(in), CLEAR_ALPHA);
 }
+
+// Glass: lit and faintly tinted, mostly see-through.
+@fragment
+fn fs_glass(in: VsOut) -> @location(0) vec4<f32> {
+    return vec4(colour(in), GLASS_ALPHA);
+}

@@ -85,14 +85,14 @@ pub fn connects(reg: &ShapeRegistry, world: &World, brick: &Brick) -> bool {
 /// something other than water (which holds nothing up). `None` if it
 /// can't be placed.
 pub fn displaced(reg: &ShapeRegistry, world: &World, brick: &Brick) -> Option<Vec<Brick>> {
-    use crate::colour::is_clear;
+    use crate::colour::is_water;
     let in_way = world.overlapping(reg, brick);
-    if !in_way.iter().all(|b| is_clear(b.kind.colour)) {
+    if !in_way.iter().all(|b| is_water(b.kind.colour)) {
         return None;
     }
     connected(reg, world, brick)
         .iter()
-        .any(|b| !is_clear(b.kind.colour))
+        .any(|b| !is_water(b.kind.colour))
         .then_some(in_way)
 }
 

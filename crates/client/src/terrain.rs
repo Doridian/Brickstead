@@ -211,27 +211,26 @@ impl Terrain {
         let hit = self
             .world
             .raycast_by(&self.ctx.reg, origin, dir, max, |b| {
-                !superbrick_common::colour::is_clear(b.kind.colour)
+                !superbrick_common::colour::is_water(b.kind.colour)
             })?;
         Some((self.world.get(hit.brick)?, hit.face, hit.t))
     }
 
-    /// Every occupancy box of the solid (not see-through) bricks whose
-    /// bounds meet `region`: what walking collides with.
+    /// Every occupancy box of the solid (not water) bricks whose bounds
+    /// meet `region`: what walking collides with.
     pub fn solid_boxes(&self, region: WorldBox, f: impl FnMut(WorldBox)) {
         self.boxes(region, false, f);
     }
 
-    /// Every occupancy box of the see-through (water) bricks meeting
-    /// `region`.
+    /// Every occupancy box of the water bricks meeting `region`.
     pub fn water_boxes(&self, region: WorldBox, f: impl FnMut(WorldBox)) {
         self.boxes(region, true, f);
     }
 
-    fn boxes(&self, region: WorldBox, clear: bool, mut f: impl FnMut(WorldBox)) {
+    fn boxes(&self, region: WorldBox, water: bool, mut f: impl FnMut(WorldBox)) {
         let reg = &self.ctx.reg;
         self.world.query(reg, region, |_, b| {
-            if superbrick_common::colour::is_clear(b.kind.colour) != clear {
+            if superbrick_common::colour::is_water(b.kind.colour) != water {
                 return;
             }
             let Some(shape) = reg.get(b.kind.shape) else {

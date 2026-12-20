@@ -263,6 +263,8 @@ pub mod web {
         lights: Vec<[f32; 3]>,
         clear_quads: u32,
         clear_studs: u32,
+        glass_quads: u32,
+        glass_studs: u32,
     }
 
     impl WireMesh {
@@ -274,6 +276,8 @@ pub mod web {
                 lights: m.lights.clone(),
                 clear_quads: m.clear_quads,
                 clear_studs: m.clear_studs,
+                glass_quads: m.glass_quads,
+                glass_studs: m.glass_studs,
             }
         }
 
@@ -285,6 +289,8 @@ pub mod web {
                 lights: self.lights.clone(),
                 clear_quads: self.clear_quads,
                 clear_studs: self.clear_studs,
+                glass_quads: self.glass_quads,
+                glass_studs: self.glass_studs,
             }
         }
     }

@@ -105,8 +105,11 @@ struct GpuSection {
     /// Opaque quads and studs; the see-through ones follow them.
     quads: u32,
     studs: u32,
+    /// Water quads and studs, then glass ones.
     clear_quads: u32,
     clear_studs: u32,
+    glass_quads: u32,
+    glass_studs: u32,
 }
 
 pub struct Renderer {
@@ -150,6 +153,8 @@ pub struct Renderer {
     ghost_studs: wgpu::RenderPipeline,
     clear_terrain: wgpu::RenderPipeline,
     clear_studs: wgpu::RenderPipeline,
+    glass_terrain: wgpu::RenderPipeline,
+    glass_studs: wgpu::RenderPipeline,
     /// The sun's shadow map, the depth-only pipeline drawing it and the
     /// bind group the lit passes read it through.
     shadow_view: wgpu::TextureView,
@@ -482,6 +487,22 @@ impl Renderer {
             studs_src,
             Pass::Clear,
         );
+        let glass_terrain = create_pipeline(
+            &device,
+            &layout,
+            target_format,
+            "glass terrain",
+            terrain_src,
+            Pass::Glass,
+        );
+        let glass_studs = create_pipeline(
+            &device,
+            &layout,
+            target_format,
+            "glass studs",
+            studs_src,
+            Pass::Glass,
+        );
         let overlay_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("overlay"),
             bind_group_layouts: &[Some(&globals_layout)],
@@ -558,6 +579,8 @@ impl Renderer {
             ghost_studs,
             clear_terrain,
             clear_studs,
+            glass_terrain,
+            glass_studs,
             shadow_view,
             shadow,
             shadow_bind,
@@ -711,8 +734,10 @@ impl Renderer {
             lights: mesh.lights.iter().map(|&l| Vec3::from_array(l)).collect(),
             quads: mesh.quads.len() as u32 - mesh.clear_quads,
             studs: mesh.studs.len() as u32 - mesh.clear_studs,
-            clear_quads: mesh.clear_quads,
-            clear_studs: mesh.clear_studs,
+            clear_quads: mesh.clear_quads - mesh.glass_quads,
+            clear_studs: mesh.clear_studs - mesh.glass_studs,
+            glass_quads: mesh.glass_quads,
+            glass_studs: mesh.glass_studs,
         }
     }
 
@@ -1210,16 +1235,42 @@ impl Renderer {
                 let first = ((i as u32) << STUD_INDEX_BITS) + section.studs;
                 pass.draw(0..STUD_VERTS, first..first + section.clear_studs);
             }
+            // Glass, after water.
+            pass.set_pipeline(&self.glass_terrain);
+            for (i, (_, section)) in draws.iter().enumerate() {
+                if section.glass_quads == 0 || !section_seen(&offsets[i]) {
+                    continue;
+                }
+                pass.set_bind_group(1, &section.bind, &[]);
+                let from = (section.quads + section.clear_quads) * 6;
+                let i = i as u32;
+                pass.draw(from..from + section.glass_quads * 6, i..i + 1);
+            }
+            pass.set_pipeline(&self.glass_studs);
+            for (i, (_, section)) in draws.iter().enumerate() {
+                if section.glass_studs == 0
+                    || !near_studs(&offsets[i])
+                    || !section_seen(&offsets[i])
+                {
+                    continue;
+                }
+                pass.set_bind_group(1, &section.bind, &[]);
+                let first = ((i as u32) << STUD_INDEX_BITS) + section.studs + section.clear_studs;
+                pass.draw(0..STUD_VERTS, first..first + section.glass_studs);
+            }
             if let Some((_, ghost)) = &self.ghost {
                 let i = ghost_at;
                 pass.set_bind_group(1, &ghost.bind, &[]);
+                // All of it, see-through parts too.
+                let quads = ghost.quads + ghost.clear_quads + ghost.glass_quads;
+                let studs = ghost.studs + ghost.clear_studs + ghost.glass_studs;
                 pass.set_pipeline(&self.ghost_terrain);
-                pass.draw(0..ghost.quads * 6, i..i + 1);
+                pass.draw(0..quads * 6, i..i + 1);
                 pass.set_pipeline(&self.free_ghost);
                 pass.draw(0..ghost.free * 6, i..i + 1);
                 pass.set_pipeline(&self.ghost_studs);
                 let first = i << STUD_INDEX_BITS;
-                pass.draw(0..STUD_VERTS, first..first + ghost.studs);
+                pass.draw(0..STUD_VERTS, first..first + studs);
             }
             pass.set_pipeline(&self.overlay);
             pass.draw(0..3, 0..1);
@@ -1316,8 +1367,11 @@ enum Pass {
     /// Translucent preview: depth-tested but not written, alpha-blended,
     /// using the `fs_ghost` entry point.
     Ghost,
-    /// See-through bricks (water): like `Ghost`, with `fs_clear`.
+    /// Water: like `Ghost`, with `fs_clear`, seen through a coloured
+    /// filter (`CLEAR_FILTER`), from both sides.
     Clear,
+    /// Glass: like `Ghost`, with `fs_glass`.
+    Glass,
     /// Screen overlay: drawn on top, alpha-blended.
     Overlay,
 }
@@ -1367,6 +1421,7 @@ fn create_pipeline(
             entry_point: Some(match pass {
                 Pass::Ghost => "fs_ghost",
                 Pass::Clear => "fs_clear",
+                Pass::Glass => "fs_glass",
                 Pass::Scene | Pass::Overlay => "fs_main",
             }),
             compilation_options: Default::default(),
@@ -1383,7 +1438,9 @@ fn create_pipeline(
                         },
                         alpha: wgpu::BlendComponent::OVER,
                     }),
-                    Pass::Ghost | Pass::Overlay => Some(wgpu::BlendState::ALPHA_BLENDING),
+                    Pass::Ghost | Pass::Glass | Pass::Overlay => {
+                        Some(wgpu::BlendState::ALPHA_BLENDING)
+                    }
                 },
                 write_mask: wgpu::ColorWrites::ALL,
             })],
