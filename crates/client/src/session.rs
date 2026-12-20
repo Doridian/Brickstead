@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use glam::DVec3;
 use superbrick_common::lattice::SectionPos;
-use superbrick_common::protocol::{ClientEnd, ClientMsg, Disconnected, ServerMsg};
+use superbrick_common::protocol::{ClientEnd, ClientMsg, Disconnected, EditOp, ServerMsg};
 use superbrick_common::worldgen::GEN_VERSION;
 use superbrick_server::Server;
 use web_time::Instant;
@@ -91,6 +91,9 @@ impl Session {
 
         if let Some(t) = &mut self.terrain {
             t.update(cam, budget, &mut emit);
+            for msg in t.take_outbox() {
+                self.end.send(msg)?;
+            }
             if t.is_idle() {
                 self.idle_since.get_or_insert_with(Instant::now);
             } else {
@@ -98,6 +101,16 @@ impl Session {
             }
         }
         Ok(())
+    }
+
+    pub fn terrain(&self) -> Option<&Terrain> {
+        self.terrain.as_ref()
+    }
+
+    /// Ask the server to change the world.
+    pub fn edit(&mut self, op: EditOp) {
+        // A lost connection shows up in the next update.
+        let _ = self.end.send(ClientMsg::Edit(op));
     }
 
     /// Terrain around the camera has finished loading.

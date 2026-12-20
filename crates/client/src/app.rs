@@ -3,6 +3,7 @@ use std::sync::Arc;
 use glam::DVec3;
 use std::time::Duration;
 
+use superbrick_common::shape::ShapeRegistry;
 use web_time::Instant;
 use winit::application::ApplicationHandler;
 use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, WindowEvent};
@@ -10,6 +11,7 @@ use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Window, WindowId};
 
+use crate::build::Builder;
 use crate::camera::{Camera, FlyController};
 use crate::renderer::Renderer;
 use crate::session::Session;
@@ -34,11 +36,8 @@ pub fn run() -> anyhow::Result<()> {
     let event_loop = EventLoop::<UserEvent>::with_user_event().build()?;
     // Singleplayer knows the seed, so it can place the spawn before the
     // server has sent anything.
-    let ground_y = superbrick_common::worldgen::WorldGen::new(
-        SEED,
-        &superbrick_common::shape::ShapeRegistry::builtin(),
-    )
-    .surface_height(0, 0);
+    let ground_y = superbrick_common::worldgen::WorldGen::new(SEED, &ShapeRegistry::builtin())
+        .surface_height(0, 0);
     #[allow(unused_mut)]
     let mut camera = Camera::new(DVec3::new(0.0, (ground_y + SPAWN_HEIGHT) as f64, 0.0));
     // Dev aid: SUPERBRICK_CAMERA="dx,dy,dz,yaw,pitch" (units relative to
@@ -64,6 +63,7 @@ pub fn run() -> anyhow::Result<()> {
         #[cfg(not(target_arch = "wasm32"))]
         screenshot: std::env::var_os("SUPERBRICK_SCREENSHOT").map(Into::into),
         fly: FlyController::default(),
+        builder: Builder::new(&ShapeRegistry::builtin()),
         last_frame: None,
         grabbed: false,
     };
@@ -89,6 +89,7 @@ struct App {
     title: TitleStats,
     camera: Camera,
     fly: FlyController,
+    builder: Builder,
     last_frame: Option<Instant>,
     /// Whether the pointer is locked for mouse look.
     grabbed: bool,
@@ -138,6 +139,25 @@ impl App {
     }
 
     /// Returns true when the app should exit.
+    /// Break (left) or place (right) at the crosshair.
+    fn click(&mut self, button: MouseButton) {
+        let Some(terrain) = self.session.terrain() else {
+            return;
+        };
+        let (eye, dir) = (
+            self.camera.pos,
+            self.camera.forward().as_dvec3().normalize(),
+        );
+        let op = match button {
+            MouseButton::Left => self.builder.break_target(terrain, eye, dir),
+            MouseButton::Right => self.builder.place_target(terrain, eye, dir),
+            _ => None,
+        };
+        if let Some(op) = op {
+            self.session.edit(op);
+        }
+    }
+
     fn frame(&mut self) -> bool {
         let now = Instant::now();
         let dt = self
@@ -272,8 +292,12 @@ impl ApplicationHandler<UserEvent> for App {
                 if code == KeyCode::Escape && event.state == ElementState::Pressed {
                     self.set_grab(false);
                     self.fly.release_all();
-                } else if self.pointer_locked() {
-                    self.fly.key(code, event.state);
+                } else if self.pointer_locked()
+                    && !self.fly.key(code, event.state)
+                    && event.state == ElementState::Pressed
+                    && !event.repeat
+                {
+                    self.builder.key(code);
                 }
             }
             WindowEvent::MouseInput {
@@ -281,6 +305,11 @@ impl ApplicationHandler<UserEvent> for App {
                 button: MouseButton::Left,
                 ..
             } if !self.pointer_locked() => self.set_grab(true),
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button,
+                ..
+            } if self.pointer_locked() => self.click(button),
             WindowEvent::MouseWheel { delta, .. } => self.fly.scroll(delta),
             WindowEvent::Focused(false) => {
                 self.set_grab(false);

@@ -6,15 +6,22 @@
 //! known: received, or above the top of its column. So the ring of
 //! sections at the edge of what the server sent is never meshed, which is
 //! why the server streams one section further than the client shows.
+//!
+//! Edits arrive from the server with the section version they apply to.
+//! They are applied in order (queued while their section is still being
+//! generated), and every section whose faces they can change is meshed
+//! again. If a version doesn't match, the client asks for the column anew.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
-use glam::{DVec3, IVec2, IVec3};
-use superbrick_common::lattice::SectionPos;
-use superbrick_common::protocol::{SectionData, ServerMsg};
-use superbrick_common::world::World;
+use glam::{DVec3, I64Vec3, IVec2, IVec3};
+use superbrick_common::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE, SectionPos, WorldBox};
+use superbrick_common::orientation::Dir;
+use superbrick_common::protocol::{ClientMsg, EditOp, SectionData, ServerMsg};
+use superbrick_common::shape::ShapeRegistry;
+use superbrick_common::world::{Brick, World};
 use superbrick_common::worldgen::GEN_VERSION;
 
 use crate::jobs::{self, Context, Done, Job, Jobs};
@@ -42,6 +49,13 @@ pub struct Terrain {
     /// ready since the last check.
     unmeshed: HashSet<SectionPos>,
     dirty: bool,
+    /// Sections edited while a mesh job for them was running.
+    remesh: HashSet<SectionPos>,
+    /// Edits for sections still loading, in order.
+    pending_edits: HashMap<SectionPos, Vec<(u64, EditOp)>>,
+    /// Messages for the server.
+    outbox: Vec<ClientMsg>,
+    ctx: Arc<Context>,
 }
 
 fn column(pos: SectionPos) -> IVec2 {
@@ -55,7 +69,11 @@ impl Terrain {
 
     fn with_context(ctx: Arc<Context>) -> Self {
         Self {
-            jobs: Jobs::new(ctx),
+            jobs: Jobs::new(ctx.clone()),
+            ctx,
+            remesh: HashSet::new(),
+            pending_edits: HashMap::new(),
+            outbox: Vec::new(),
             world: World::new(),
             columns: HashMap::new(),
             incoming: VecDeque::new(),
@@ -86,8 +104,125 @@ impl Terrain {
             }
             ServerMsg::Section { pos, data } => self.incoming.push_back((pos, data)),
             ServerMsg::ForgetColumn { x, z } => self.forget(IVec2::new(x, z), emit),
+            ServerMsg::Edit {
+                section,
+                from_version,
+                op,
+            } => self.edit(section, from_version, op, emit),
             ServerMsg::Welcome { .. } => {}
         }
+    }
+
+    pub fn registry(&self) -> &ShapeRegistry {
+        &self.ctx.reg
+    }
+
+    /// Messages to send to the server.
+    pub fn take_outbox(&mut self) -> Vec<ClientMsg> {
+        std::mem::take(&mut self.outbox)
+    }
+
+    /// The first brick along a ray, with the face hit and the distance.
+    pub fn raycast(&self, origin: DVec3, dir: DVec3, max: f64) -> Option<(Brick, Dir, f64)> {
+        let hit = self.world.raycast(&self.ctx.reg, origin, dir, max)?;
+        Some((self.world.get(hit.brick)?, hit.face, hit.t))
+    }
+
+    fn edit(
+        &mut self,
+        section: SectionPos,
+        from_version: u64,
+        op: EditOp,
+        emit: &mut impl FnMut(TerrainEvent),
+    ) {
+        let col = column(section);
+        let Some(&top) = self.columns.get(&col) else {
+            return; // a column we don't have
+        };
+        if section.0.y > top {
+            // Building upwards: everything up to here was empty.
+            for y in top + 1..=section.0.y {
+                self.known.insert(SectionPos(IVec3::new(col.x, y, col.y)));
+            }
+            self.columns.insert(col, section.0.y);
+        }
+        if self.known.contains(&section) {
+            self.apply(section, from_version, op, emit);
+        } else if self.loading.contains(&section)
+            || self.incoming.iter().any(|(p, _)| *p == section)
+        {
+            self.pending_edits
+                .entry(section)
+                .or_default()
+                .push((from_version, op));
+        }
+        // Otherwise it's below what we were sent: nothing to show.
+    }
+
+    fn apply(
+        &mut self,
+        section: SectionPos,
+        from_version: u64,
+        op: EditOp,
+        emit: &mut impl FnMut(TerrainEvent),
+    ) {
+        let reg = &self.ctx.reg;
+        let version = self.world.section(section).map_or(0, |s| s.version());
+        let changed = (version == from_version)
+            .then(|| match op {
+                EditOp::Place(w) => {
+                    let brick = w.brick(reg)?;
+                    self.world.place(reg, brick).ok()?;
+                    Some(brick)
+                }
+                EditOp::Remove(w) => {
+                    let key = w.key(reg)?;
+                    let r = self.world.find(reg, key)?;
+                    self.world.remove(reg, r)
+                }
+            })
+            .flatten();
+        let Some(brick) = changed else {
+            log::warn!(
+                "edit to section {:?} (v{from_version}) doesn't fit our v{version}; resyncing",
+                section.0
+            );
+            self.resync(column(section), emit);
+            return;
+        };
+        let shape = reg.get(brick.kind.shape).expect("checked when applied");
+        let size = shape.placed_bounds(brick.orient).max.as_i64vec3();
+        self.remesh_around(WorldBox {
+            min: brick.pos,
+            max: brick.pos + size,
+        });
+    }
+
+    /// Mesh again every section owning bricks that touch `b`.
+    fn remesh_around(&mut self, b: WorldBox) {
+        let s = SECTION_SIZE as i64;
+        let reach = (SECTION_SIZE + MAX_BRICK_EXTENT) as i64;
+        let lo = (b.min - 1 - reach).div_euclid(I64Vec3::splat(s)) + 1;
+        let hi = b.max.div_euclid(I64Vec3::splat(s));
+        for z in lo.z..=hi.z {
+            for y in lo.y..=hi.y {
+                for x in lo.x..=hi.x {
+                    let p = SectionPos(IVec3::new(x as i32, y as i32, z as i32));
+                    if self.meshing.contains(&p) {
+                        self.remesh.insert(p);
+                    } else if self.meshed.remove(&p) || self.known.contains(&p) {
+                        // The old mesh stays up until the new one replaces it.
+                        self.unmeshed.insert(p);
+                    }
+                }
+            }
+        }
+        self.dirty = true;
+    }
+
+    fn resync(&mut self, col: IVec2, emit: &mut impl FnMut(TerrainEvent)) {
+        self.forget(col, emit);
+        self.outbox.push(ClientMsg::Resend { x: col.x, z: col.y });
     }
 
     fn forget(&mut self, col: IVec2, emit: &mut impl FnMut(TerrainEvent)) {
@@ -98,6 +233,8 @@ impl Terrain {
         self.loading.retain(|p| !here(p));
         self.meshing.retain(|p| !here(p));
         self.unmeshed.retain(|p| !here(p));
+        self.remesh.retain(|p| !here(p));
+        self.pending_edits.retain(|p, _| !here(p));
         let world = &mut self.world;
         self.known.retain(|p| {
             if here(p) {
@@ -128,11 +265,22 @@ impl Terrain {
                     }
                     self.unmeshed.insert(pos);
                     self.dirty = true;
+                    for (from_version, op) in self.pending_edits.remove(&pos).unwrap_or_default() {
+                        self.apply(pos, from_version, op, &mut emit);
+                    }
                 }
                 Done::Meshed(pos, mesh) => {
                     if self.meshing.remove(&pos) {
-                        self.meshed.insert(pos);
-                        if !mesh.is_empty() {
+                        if self.remesh.remove(&pos) {
+                            self.unmeshed.insert(pos);
+                            self.dirty = true;
+                        } else {
+                            self.meshed.insert(pos);
+                        }
+                        // Even an outdated mesh beats the one shown.
+                        if mesh.is_empty() {
+                            emit(TerrainEvent::Remove(pos));
+                        } else {
                             emit(TerrainEvent::Upload(pos, mesh));
                         }
                     }
@@ -371,5 +519,92 @@ mod tests {
         // Nothing left over from the flight.
         assert!(t.known.iter().all(|&p| kept(column(p))));
         assert!(t.columns.keys().all(|&col| kept(col)));
+    }
+
+    /// Edits from the server land in the client's world and the sections
+    /// they touch are meshed again, including above the generated surface.
+    #[test]
+    fn edits_apply_and_remesh() {
+        use superbrick_common::protocol::{EditOp, WireBrick};
+        use superbrick_common::shape::{BrickKind, Colour};
+
+        let mut server = Server::new(1, None);
+        let end = server.connect();
+        let mut t = Terrain::new(1);
+        end.send(ClientMsg::Hello {
+            gen_version: GEN_VERSION,
+        })
+        .unwrap();
+        let cam = DVec3::ZERO;
+        end.send(ClientMsg::Position(cam)).unwrap();
+
+        let uploads = std::cell::RefCell::new(Vec::new());
+        let mut on_event = |e| {
+            if let TerrainEvent::Upload(p, _) = e {
+                uploads.borrow_mut().push(p);
+            }
+        };
+        let mut settle = |t: &mut Terrain| {
+            let start = Instant::now();
+            let mut idle_ticks = 0;
+            while idle_ticks < 5 {
+                server.tick();
+                while let Some(msg) = end.try_recv().unwrap() {
+                    t.handle(msg, &mut on_event);
+                }
+                t.update(cam, Duration::from_millis(50), &mut on_event);
+                for msg in t.take_outbox() {
+                    end.send(msg).unwrap();
+                }
+                idle_ticks = if t.is_idle() { idle_ticks + 1 } else { 0 };
+                assert!(start.elapsed() < Duration::from_secs(120), "stuck");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        settle(&mut t);
+
+        let reg = ShapeRegistry::builtin();
+        let ground = jobs::context(1).wg.surface_height(0, 0);
+        let brick = |y: i64| {
+            WireBrick::new(&Brick {
+                kind: BrickKind {
+                    shape: reg.by_name("brick_2x2").unwrap(),
+                    colour: Colour(2),
+                },
+                pos: I64Vec3::new(0, y, 0),
+                orient: superbrick_common::orientation::Orientation::IDENTITY,
+                flags: Default::default(),
+            })
+        };
+        // One just above the ground, one two sections up in the sky.
+        let low = brick(ground + 30);
+        let high = brick(ground + 2 * SECTION_SIZE as i64);
+        for b in [low, high] {
+            end.send(ClientMsg::Edit(EditOp::Place(b))).unwrap();
+        }
+        uploads.borrow_mut().clear();
+        settle(&mut t);
+
+        // Both are in the client's world and visible to a raycast.
+        let down = DVec3::NEG_Y;
+        let hit = |t: &Terrain, y: i64| {
+            t.raycast(DVec3::new(10.0, y as f64, 10.0), down, 100.0)
+                .map(|(b, face, _)| (WireBrick::new(&b), face))
+        };
+        assert_eq!(hit(&t, ground + 80), Some((low, Dir::PosY)));
+        assert_eq!(hit(&t, ground + 2 * 640 + 50), Some((high, Dir::PosY)));
+        let high_section = SectionPos::containing(I64Vec3::from_array(high.pos));
+        assert!(uploads.borrow().contains(&high_section));
+        assert!(
+            uploads
+                .borrow()
+                .contains(&SectionPos::containing(I64Vec3::from_array(low.pos)))
+        );
+
+        // Removing the high one takes it away again.
+        end.send(ClientMsg::Edit(EditOp::Remove(high))).unwrap();
+        settle(&mut t);
+        assert_eq!(hit(&t, ground + 2 * 640 + 50), None);
+        assert!(t.known.contains(&high_section));
     }
 }

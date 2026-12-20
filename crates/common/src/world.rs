@@ -4,11 +4,11 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use glam::{I64Vec3, IVec3};
+use glam::{DVec3, I64Vec3, IVec3};
 use thiserror::Error;
 
 use crate::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE, SectionPos, WorldBox, split};
-use crate::orientation::Orientation;
+use crate::orientation::{Dir, Orientation};
 use crate::section::{BrickFlags, Section, SectionBrick, Slot};
 use crate::shape::{BrickKind, ShapeId, ShapeRegistry};
 
@@ -193,6 +193,98 @@ impl World {
     }
 }
 
+/// Where a ray first enters a brick.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RayHit {
+    pub brick: BrickRef,
+    /// Distance along the ray, in units.
+    pub t: f64,
+    /// The face that was hit.
+    pub face: Dir,
+}
+
+/// Length of each stretch of ray queried at once, in units.
+const RAY_STEP: f64 = 64.0;
+
+impl World {
+    /// The first brick a ray hits within `max` units. `dir` must be
+    /// normalised. Bricks the ray starts inside are ignored.
+    pub fn raycast(
+        &self,
+        reg: &ShapeRegistry,
+        origin: DVec3,
+        dir: DVec3,
+        max: f64,
+    ) -> Option<RayHit> {
+        let mut best: Option<RayHit> = None;
+        let mut t0 = 0.0;
+        while t0 < max {
+            let t1 = (t0 + RAY_STEP).min(max);
+            let (a, b) = (origin + dir * t0, origin + dir * t1);
+            let query = WorldBox {
+                min: a.min(b).floor().as_i64vec3() - 1,
+                max: a.max(b).ceil().as_i64vec3() + 1,
+            };
+            self.query(reg, query, |r, brick| {
+                let Some(shape) = reg.get(brick.kind.shape) else {
+                    return;
+                };
+                for bx in shape.placed_boxes(brick.orient) {
+                    // Relative to the origin, so f64 stays exact.
+                    let lo = (brick.pos + bx.min.as_i64vec3()).as_dvec3() - origin;
+                    let hi = (brick.pos + bx.max.as_i64vec3()).as_dvec3() - origin;
+                    if let Some((t, face)) = ray_box(dir, lo, hi)
+                        && t <= max
+                        && best.is_none_or(|h| t < h.t)
+                    {
+                        best = Some(RayHit { brick: r, t, face });
+                    }
+                }
+            });
+            // A hit before t1 can't be beaten by anything further on:
+            // whatever the ray enters earlier was in this or an earlier query.
+            if best.is_some_and(|h| h.t <= t1) {
+                return best;
+            }
+            t0 = t1;
+        }
+        best
+    }
+}
+
+/// Slab test for a ray from the origin. Returns the entry distance and
+/// the face entered, or `None` on a miss or when the origin is inside.
+fn ray_box(dir: DVec3, lo: DVec3, hi: DVec3) -> Option<(f64, Dir)> {
+    let mut enter = f64::NEG_INFINITY;
+    let mut exit = f64::INFINITY;
+    let mut face = Dir::PosY;
+    for a in 0..3 {
+        if dir[a] == 0.0 {
+            if lo[a] > 0.0 || hi[a] < 0.0 {
+                return None;
+            }
+            continue;
+        }
+        let (n, f) = (lo[a] / dir[a], hi[a] / dir[a]);
+        let (near, far) = (n.min(f), n.max(f));
+        if near > enter {
+            enter = near;
+            // Entering through the min side means the face points -axis.
+            let negative = dir[a] > 0.0;
+            face = match (a, negative) {
+                (0, true) => Dir::NegX,
+                (0, false) => Dir::PosX,
+                (1, true) => Dir::NegY,
+                (1, false) => Dir::PosY,
+                (_, true) => Dir::NegZ,
+                (_, false) => Dir::PosZ,
+            };
+        }
+        exit = exit.min(far);
+    }
+    (enter <= exit && enter >= 0.0).then_some((enter, face))
+}
+
 fn to_world(section: SectionPos, b: SectionBrick) -> Brick {
     Brick {
         kind: b.kind,
@@ -217,6 +309,53 @@ mod tests {
             orient,
             flags: BrickFlags::default(),
         }
+    }
+
+    #[test]
+    fn raycast_finds_the_nearest_face() {
+        let reg = ShapeRegistry::builtin();
+        let mut w = World::new();
+        let near = w
+            .place(
+                &reg,
+                brick(
+                    &reg,
+                    "brick_2x2",
+                    I64Vec3::new(0, 0, 0),
+                    Orientation::IDENTITY,
+                ),
+            )
+            .unwrap();
+        let far = w
+            .place(
+                &reg,
+                brick(
+                    &reg,
+                    "brick_2x2",
+                    I64Vec3::new(0, 0, -500),
+                    Orientation::IDENTITY,
+                ),
+            )
+            .unwrap();
+        // Looking down at the top of the first brick from above.
+        let down = w
+            .raycast(&reg, DVec3::new(10.0, 100.0, 10.0), DVec3::NEG_Y, 1000.0)
+            .unwrap();
+        assert_eq!((down.brick, down.face), (near, Dir::PosY));
+        assert!((down.t - 88.0).abs() < 1e-9);
+        // Along -Z from in front: hits the near one's +Z face first.
+        let along = DVec3::new(10.0, 6.0, 300.0);
+        let h = w.raycast(&reg, along, DVec3::NEG_Z, 2000.0).unwrap();
+        assert_eq!((h.brick, h.face), (near, Dir::PosZ));
+        // Without the near one, finds the far one several steps away,
+        // across the section border.
+        w.remove(&reg, near);
+        let h = w.raycast(&reg, along, DVec3::NEG_Z, 2000.0).unwrap();
+        assert_eq!((h.brick, h.face), (far, Dir::PosZ));
+        assert!((h.t - 780.0).abs() < 1e-9);
+        // Out of reach, or pointing away.
+        assert!(w.raycast(&reg, along, DVec3::NEG_Z, 700.0).is_none());
+        assert!(w.raycast(&reg, along, DVec3::Z, 2000.0).is_none());
     }
 
     #[test]

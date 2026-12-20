@@ -1,0 +1,151 @@
+//! Building: what the player has selected and where a new brick goes.
+
+use glam::{DVec3, I64Vec3};
+use superbrick_common::colour::COLOURS;
+use superbrick_common::lattice::{UNITS_PER_PLATE, UNITS_PER_STUD};
+use superbrick_common::orientation::{Dir, Orientation};
+use superbrick_common::protocol::{EditOp, WireBrick};
+use superbrick_common::section::BrickFlags;
+use superbrick_common::shape::{BrickKind, Colour, ShapeId, ShapeRegistry};
+use superbrick_common::world::Brick;
+use winit::keyboard::KeyCode;
+
+use crate::terrain::Terrain;
+
+/// How far the player can reach, in units (about 14 m).
+pub const REACH: f64 = 400.0;
+
+/// Shapes on the number keys.
+const HOTBAR: [&str; 6] = [
+    "brick_2x4",
+    "brick_2x2",
+    "brick_1x2",
+    "brick_1x1",
+    "plate_2x4",
+    "plate_2x2",
+];
+
+pub struct Builder {
+    hotbar: Vec<ShapeId>,
+    selected: usize,
+    colour: u16,
+    /// Quarter turns about +Y.
+    yaw: u8,
+}
+
+impl Builder {
+    pub fn new(reg: &ShapeRegistry) -> Self {
+        Self {
+            hotbar: HOTBAR
+                .iter()
+                .map(|n| reg.by_name(n).expect("hotbar shapes are built in"))
+                .collect(),
+            selected: 0,
+            colour: superbrick_common::colour::RED.0,
+            yaw: 0,
+        }
+    }
+
+    /// Handle a key press; returns whether it was a building key.
+    pub fn key(&mut self, code: KeyCode) -> bool {
+        let slot = match code {
+            KeyCode::Digit1 => 0,
+            KeyCode::Digit2 => 1,
+            KeyCode::Digit3 => 2,
+            KeyCode::Digit4 => 3,
+            KeyCode::Digit5 => 4,
+            KeyCode::Digit6 => 5,
+            KeyCode::KeyR => {
+                self.yaw = (self.yaw + 1) % 4;
+                return true;
+            }
+            KeyCode::KeyC => {
+                self.colour = (self.colour + 1) % COLOURS.len() as u16;
+                log::info!("colour: {}", COLOURS[self.colour as usize].name);
+                return true;
+            }
+            _ => return false,
+        };
+        self.selected = slot.min(self.hotbar.len() - 1);
+        true
+    }
+
+    /// The edit for breaking the brick under the crosshair.
+    pub fn break_target(&self, terrain: &Terrain, eye: DVec3, dir: DVec3) -> Option<EditOp> {
+        let (brick, _, _) = terrain.raycast(eye, dir, REACH)?;
+        Some(EditOp::Remove(WireBrick::new(&brick)))
+    }
+
+    /// The edit for placing the selected brick against the face under the
+    /// crosshair. The server decides whether it fits.
+    pub fn place_target(&self, terrain: &Terrain, eye: DVec3, dir: DVec3) -> Option<EditOp> {
+        let (_, face, t) = terrain.raycast(eye, dir, REACH)?;
+        let shape = self.hotbar[self.selected];
+        let orient = Orientation::yaw(self.yaw);
+        let size = terrain
+            .registry()
+            .get(shape)?
+            .placed_bounds(orient)
+            .size()
+            .as_i64vec3();
+        let pos = placement(eye + dir * t, face, size);
+        Some(EditOp::Place(WireBrick::new(&Brick {
+            kind: BrickKind {
+                shape,
+                colour: Colour(self.colour),
+            },
+            pos,
+            orient,
+            flags: BrickFlags::default(),
+        })))
+    }
+}
+
+/// Minimum corner for a brick of `size` placed against a face at `hit`:
+/// flush with the face along its normal, centred on the hit point and
+/// snapped to studs (x, z) or plates (y) along the other axes.
+pub fn placement(hit: DVec3, face: Dir, size: I64Vec3) -> I64Vec3 {
+    let n = face.vec();
+    let axis = (0..3).find(|&a| n[a] != 0).expect("faces are axis-aligned");
+    let mut min = I64Vec3::ZERO;
+    for a in 0..3 {
+        min[a] = if a == axis {
+            let plane = hit[a].round() as i64;
+            if n[a] > 0 { plane } else { plane - size[a] }
+        } else {
+            let grid = if a == 1 {
+                UNITS_PER_PLATE
+            } else {
+                UNITS_PER_STUD
+            } as f64;
+            ((hit[a] - size[a] as f64 / 2.0) / grid).round() as i64 * grid as i64
+        };
+    }
+    min
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn placed_on_top_sits_flush_and_on_studs() {
+        // Hitting the top of something at y = 48, near x = 33, z = 71.
+        let min = placement(
+            DVec3::new(33.2, 48.0, 71.9),
+            Dir::PosY,
+            I64Vec3::new(20, 12, 40),
+        );
+        assert_eq!(min, I64Vec3::new(20, 48, 50));
+    }
+
+    #[test]
+    fn placed_against_a_side_or_underneath_sits_flush() {
+        let size = I64Vec3::new(20, 12, 40);
+        let min = placement(DVec3::new(100.0, 13.0, 5.0), Dir::NegX, size);
+        assert_eq!(min.x, 80);
+        assert_eq!(min.y % 4, 0);
+        let min = placement(DVec3::new(5.0, 36.0, 5.0), Dir::NegY, size);
+        assert_eq!(min.y, 24);
+    }
+}

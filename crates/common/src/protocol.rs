@@ -6,9 +6,13 @@
 
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 
-use glam::{DVec3, IVec3};
+use glam::{DVec3, I64Vec3, IVec3};
 
 use crate::lattice::SectionPos;
+use crate::orientation::Orientation;
+use crate::section::BrickFlags;
+use crate::shape::{BrickKind, Colour, ShapeId, ShapeRegistry};
+use crate::world::{Brick, BrickKey};
 
 #[derive(Clone, Debug, PartialEq, bitcode::Encode, bitcode::Decode)]
 pub enum ClientMsg {
@@ -17,6 +21,61 @@ pub enum ClientMsg {
     },
     /// Where the player's view is, in world units. Drives streaming.
     Position(DVec3),
+    /// Ask to change the world. The server applies it or ignores it.
+    Edit(EditOp),
+    /// The client lost track of a column (e.g. an edit didn't fit its
+    /// copy): send it again from scratch.
+    Resend {
+        x: i32,
+        z: i32,
+    },
+}
+
+/// A brick on the wire. Peers are untrusted, so it is checked when turned
+/// back into a [`Brick`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, bitcode::Encode, bitcode::Decode)]
+pub struct WireBrick {
+    pub shape: u16,
+    pub colour: u16,
+    pub pos: [i64; 3],
+    pub orient: u8,
+}
+
+impl WireBrick {
+    pub fn new(b: &Brick) -> Self {
+        Self {
+            shape: b.kind.shape.0,
+            colour: b.kind.colour.0,
+            pos: b.pos.to_array(),
+            orient: b.orient.index(),
+        }
+    }
+
+    /// The brick, if its shape and orientation exist. Bricks from the
+    /// network are never natural.
+    pub fn brick(&self, reg: &ShapeRegistry) -> Option<Brick> {
+        reg.get(ShapeId(self.shape))?;
+        Some(Brick {
+            kind: BrickKind {
+                shape: ShapeId(self.shape),
+                colour: Colour(self.colour),
+            },
+            pos: I64Vec3::from_array(self.pos),
+            orient: Orientation::new(self.orient)?,
+            flags: BrickFlags::default(),
+        })
+    }
+
+    pub fn key(&self, reg: &ShapeRegistry) -> Option<BrickKey> {
+        self.brick(reg).map(|b| b.key())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, bitcode::Encode, bitcode::Decode)]
+pub enum EditOp {
+    Place(WireBrick),
+    /// Remove the brick with this key; colour is ignored.
+    Remove(WireBrick),
 }
 
 #[derive(Clone, Debug, PartialEq, bitcode::Encode, bitcode::Decode)]
@@ -35,6 +94,13 @@ pub enum ServerMsg {
     Section {
         pos: SectionPos,
         data: SectionData,
+    },
+    /// An applied edit to a section the client has. `from_version` is the
+    /// section's version before it; afterwards it is one higher.
+    Edit {
+        section: SectionPos,
+        from_version: u64,
+        op: EditOp,
     },
     /// The client should drop this column's sections; the server will
     /// send them again if they come back into range.
@@ -116,6 +182,13 @@ mod tests {
         let client = [
             ClientMsg::Hello { gen_version: 3 },
             ClientMsg::Position(DVec3::new(1.5, -2e9, 7.25)),
+            ClientMsg::Edit(EditOp::Remove(WireBrick {
+                shape: 3,
+                colour: 0,
+                pos: [-1, 1 << 40, 5],
+                orient: 23,
+            })),
+            ClientMsg::Resend { x: 1, z: 2 },
         ];
         for m in client {
             assert_eq!(from_wire::<ClientMsg>(&to_wire(&m)).unwrap(), m);
@@ -143,6 +216,21 @@ mod tests {
         for m in server {
             assert_eq!(from_wire::<ServerMsg>(&to_wire(&m)).unwrap(), m);
         }
+    }
+
+    #[test]
+    fn wire_bricks_are_checked() {
+        let reg = ShapeRegistry::builtin();
+        let ok = WireBrick {
+            shape: reg.by_name("brick_2x4").unwrap().0,
+            colour: 2,
+            pos: [1, 2, 3],
+            orient: 5,
+        };
+        let b = ok.brick(&reg).unwrap();
+        assert_eq!(WireBrick::new(&b), ok);
+        assert!(WireBrick { orient: 24, ..ok }.brick(&reg).is_none());
+        assert!(WireBrick { shape: 60000, ..ok }.brick(&reg).is_none());
     }
 
     #[test]
