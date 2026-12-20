@@ -5,16 +5,29 @@
 //! ```
 //!
 //! It prints a URL and certificate hash for clients
-//! (`SUPERBRICK_CONNECT` and `SUPERBRICK_CERT_HASH`).
+//! (`SUPERBRICK_CONNECT` and `SUPERBRICK_CERT_HASH`), and keeps the current
+//! hash in `cert-hash` in the world folder: certificates are replaced every
+//! 10 days.
 
 use std::net::{Ipv6Addr, SocketAddr};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
 use superbrick_common::region::{FsBackend, RegionStore};
 use superbrick_server::net::{self, ConnectRequest, Listener};
 use superbrick_server::{Server, TICK_HZ};
+
+/// Certificates last 14 days; a new one is swapped in well before that.
+/// Clients joining after a rotation need the new hash, which is logged and
+/// written to `cert-hash` in the world folder.
+const ROTATE_EVERY: Duration = Duration::from_secs(10 * 24 * 60 * 60);
+
+fn write_hash(path: &std::path::Path, hash: &str) {
+    if let Err(err) = std::fs::write(path, format!("{hash}\n")) {
+        log::warn!("couldn't write {}: {err}", path.display());
+    }
+}
 
 struct Args {
     port: u16,
@@ -60,9 +73,28 @@ fn main() -> anyhow::Result<()> {
     let identity = net::self_signed()?;
     let hash = net::cert_hash(&identity);
     let addr = SocketAddr::from((Ipv6Addr::UNSPECIFIED, args.port));
-    let listener = rt.block_on(async { Listener::bind(addr, identity) })?;
+    let listener = Arc::new(rt.block_on(async { Listener::bind(addr, identity) })?);
+    let hash_file = world.join("cert-hash");
+    write_hash(&hash_file, &hash);
     let (connect, requests) = mpsc::channel::<ConnectRequest>();
-    rt.spawn(listener.run(connect));
+    rt.spawn(listener.clone().run(connect));
+    rt.spawn(async move {
+        loop {
+            tokio::time::sleep(ROTATE_EVERY).await;
+            let rotated = net::self_signed().and_then(|identity| {
+                let hash = net::cert_hash(&identity);
+                listener.rotate(identity)?;
+                Ok(hash)
+            });
+            match rotated {
+                Ok(hash) => {
+                    log::info!("new certificate hash SUPERBRICK_CERT_HASH={hash}");
+                    write_hash(&hash_file, &hash);
+                }
+                Err(err) => log::error!("certificate rotation failed: {err:#}"),
+            }
+        }
+    });
     let (stop_tx, stop) = mpsc::channel::<()>();
     rt.spawn(async move {
         #[cfg(unix)]

@@ -99,8 +99,8 @@ async fn read_frame(recv: &mut RecvStream) -> anyhow::Result<Option<Vec<u8>>> {
 }
 
 /// A self-signed certificate usable with `serverCertificateHashes`: valid
-/// for 14 days, the most browsers accept. Rotation comes later; for now a
-/// restart makes a new one.
+/// for 14 days, the most browsers accept, so a long-running server swaps
+/// in a new one with [`Listener::rotate`].
 pub fn self_signed() -> anyhow::Result<Identity> {
     Ok(Identity::self_signed(["localhost", "127.0.0.1", "::1"])?)
 }
@@ -133,14 +133,27 @@ pub struct Listener {
 }
 
 impl Listener {
-    pub fn bind(addr: SocketAddr, identity: Identity) -> anyhow::Result<Self> {
-        let config = ServerConfig::builder()
+    fn config(addr: SocketAddr, identity: Identity) -> ServerConfig {
+        ServerConfig::builder()
             .with_bind_address(addr)
             .with_identity(identity)
             .keep_alive_interval(Some(Duration::from_secs(3)))
-            .build();
-        let endpoint = wtransport::Endpoint::server(config).context("binding")?;
+            .build()
+    }
+
+    pub fn bind(addr: SocketAddr, identity: Identity) -> anyhow::Result<Self> {
+        let endpoint =
+            wtransport::Endpoint::server(Self::config(addr, identity)).context("binding")?;
         Ok(Self { endpoint })
+    }
+
+    /// Present `identity` to new connections from now on; open ones are
+    /// unaffected.
+    pub fn rotate(&self, identity: Identity) -> anyhow::Result<()> {
+        let config = Self::config(self.local_addr(), identity);
+        self.endpoint
+            .reload_config(config, false)
+            .context("reloading the certificate")
     }
 
     pub fn local_addr(&self) -> SocketAddr {
@@ -148,7 +161,7 @@ impl Listener {
     }
 
     /// Accept clients forever, asking `connect` for each one's endpoint.
-    pub async fn run(self, connect: mpsc::Sender<ConnectRequest>) {
+    pub async fn run(self: std::sync::Arc<Self>, connect: mpsc::Sender<ConnectRequest>) {
         loop {
             let incoming = self.endpoint.accept().await;
             let connect = connect.clone();
@@ -219,6 +232,33 @@ mod tests {
     use super::*;
     use crate::Server;
 
+    /// After a rotation, new clients need the new hash.
+    #[test]
+    fn rotated_certificates_need_the_new_hash() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let (old, new) = (self_signed().unwrap(), self_signed().unwrap());
+        let (old_hash, new_hash) = (cert_hash(&old), cert_hash(&new));
+        assert_ne!(old_hash, new_hash);
+        let listener = rt
+            .block_on(async { Listener::bind("127.0.0.1:0".parse().unwrap(), old) })
+            .map(std::sync::Arc::new)
+            .unwrap();
+        let url = format!("https://127.0.0.1:{}", listener.local_addr().port());
+        let (connect_tx, _requests) = mpsc::channel::<ConnectRequest>();
+        rt.spawn(listener.clone().run(connect_tx));
+        let try_hash = |hash: &str| {
+            let hash = parse_hash(hash).unwrap();
+            rt.block_on(async {
+                tokio::time::timeout(Duration::from_secs(5), connect(&url, Some(hash))).await
+            })
+            .is_ok_and(|r| r.is_ok())
+        };
+        assert!(try_hash(&old_hash));
+        listener.rotate(new).unwrap();
+        assert!(!try_hash(&old_hash));
+        assert!(try_hash(&new_hash));
+    }
+
     /// A real server over WebTransport on localhost, with a client that
     /// trusts it by certificate hash.
     #[test]
@@ -231,7 +271,7 @@ mod tests {
             .unwrap();
         let url = format!("https://127.0.0.1:{}", listener.local_addr().port());
         let (connect, requests) = mpsc::channel::<ConnectRequest>();
-        rt.spawn(listener.run(connect));
+        rt.spawn(std::sync::Arc::new(listener).run(connect));
 
         let (client, task) = rt.block_on(super::connect(&url, Some(hash))).unwrap();
         client
