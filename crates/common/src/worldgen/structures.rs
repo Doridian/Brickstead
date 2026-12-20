@@ -7,7 +7,7 @@
 use glam::I64Vec3;
 
 use super::noise::hash2;
-use super::{COURSE, PLATE, STUD, WorldGen};
+use super::{COURSE, PLATE, SEA_LEVEL, STUD, WorldGen};
 use crate::colour;
 use crate::orientation::Orientation;
 use crate::shape::{Colour, ShapeId, ShapeRegistry};
@@ -135,6 +135,10 @@ fn plan(wg: &WorldGen, cx: i64, cz: i64) -> Option<Tree> {
         .map(|(i, j)| column_top(wg, tx + i * STUD, tz + j * STUD))
         .max()
         .expect("four columns");
+    // Nothing grows under water.
+    if ground < SEA_LEVEL {
+        return None;
+    }
     // No tree where the slope would push terrain into the canopy.
     let canopy_y = ground + trunk * COURSE;
     let half = CANOPY[0] / 2 - 1;
@@ -308,7 +312,7 @@ fn rock_plan(wg: &WorldGen, cx: i64, cz: i64) -> Option<Rock> {
         .map(|(i, j)| column_top(wg, x + i * STUD, z + j * STUD))
         .collect();
     let (lo, hi) = (*tops.iter().min()?, *tops.iter().max()?);
-    if hi - lo > ROCK_SLOPE {
+    if hi - lo > ROCK_SLOPE || hi < SEA_LEVEL {
         return None;
     }
     rock.ground = hi;

@@ -35,7 +35,11 @@ use crate::section::{BrickFlags, Section, SectionBrick};
 use crate::shape::{BrickKind, Colour, ShapeId, ShapeRegistry};
 
 /// Bump whenever output changes for any input.
-pub const GEN_VERSION: u16 = 3;
+pub const GEN_VERSION: u16 = 4;
+
+/// The water surface, in units. Columns whose terrain ends below it are
+/// covered by a layer of water plates whose tops are here.
+pub const SEA_LEVEL: i64 = -160;
 
 const STUD: i64 = UNITS_PER_STUD as i64;
 const PLATE: i64 = UNITS_PER_PLATE as i64;
@@ -192,7 +196,7 @@ impl WorldGen {
         }
         (
             (lo - 4 * COURSE).div_euclid(SIZE) as i32,
-            (hi + COURSE + structures::MAX_HEIGHT).div_euclid(SIZE) as i32,
+            (hi.max(SEA_LEVEL) + COURSE + structures::MAX_HEIGHT).div_euclid(SIZE) as i32,
         )
     }
 
@@ -200,7 +204,7 @@ impl WorldGen {
         let origin = pos.origin();
         let heights = Heights::new(self, origin);
         let mut out = Section::new();
-        if origin.y >= heights.max + structures::MAX_HEIGHT {
+        if origin.y >= heights.max.max(SEA_LEVEL) + structures::MAX_HEIGHT {
             return out;
         }
         let mut insert =
@@ -255,6 +259,36 @@ impl WorldGen {
                 if !deep(bx, bz) {
                     self.lay_slot(&heights, x, y0, z, small, &mut emit);
                 }
+            });
+        }
+
+        // The water layer: plates over every stud column below the sea.
+        let water_y = SEA_LEVEL - PLATE;
+        if (origin.y..origin.y + SIZE).contains(&water_y) {
+            let course = water_y.div_euclid(COURSE);
+            let slot = self.small[course.rem_euclid(2) as usize];
+            slot.for_each_slot(origin, |x, z| {
+                let (wx, wz) = (slot.size.0 / STUD, slot.size.1 / STUD);
+                let mut mask: Vec<bool> = (0..wz)
+                    .flat_map(|cz| (0..wx).map(move |cx| (cx, cz)))
+                    .map(|(cx, cz)| {
+                        let h = heights.at(x + cx * STUD, z + cz * STUD);
+                        (h + PLATE / 2).div_euclid(PLATE) * PLATE <= water_y
+                    })
+                    .collect();
+                cover(&mut mask, wx, wz, |cx, cz, sx, sz| {
+                    let (shape, orient) = if sx <= sz {
+                        (self.pieces[&(sx, sz, false)], Orientation::yaw(0))
+                    } else {
+                        (self.pieces[&(sz, sx, false)], Orientation::yaw(1))
+                    };
+                    emit(
+                        I64Vec3::new(x + cx * STUD, water_y, z + cz * STUD),
+                        shape,
+                        orient,
+                        colour::WATER,
+                    );
+                });
             });
         }
         out

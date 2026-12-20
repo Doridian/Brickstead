@@ -46,9 +46,9 @@ fn golden() {
         let pos = surface_section_at(&wg, pos);
         hash ^= fnv1a(&blob(&reg, &wg, pos)).rotate_left(offset.x as u32);
     }
-    assert_eq!(GEN_VERSION, 3);
+    assert_eq!(GEN_VERSION, 4);
     assert_eq!(
-        hash, 0x726f_1c4d_7690_01ed,
+        hash, 0x6ca4_8932_5cbc_3414,
         "worldgen output changed: {hash:#x}"
     );
 }
@@ -215,4 +215,46 @@ fn trees_stand_on_the_terrain() {
     assert!(grey > 0, "no rocks");
     let falling = crate::connect::unsupported(&reg, &world, &inner);
     assert!(falling.is_empty(), "{} unsupported groups", falling.len());
+}
+
+/// Low ground is covered by water plates topped at sea level, which don't
+/// overlap the terrain under them.
+#[test]
+fn seas_fill_low_ground() {
+    let reg = ShapeRegistry::builtin();
+    let wg = WorldGen::new(SEED, &reg);
+    let (x, z) = (-100..100)
+        .flat_map(|j| (-100..100).map(move |i| (i * 640, j * 640)))
+        .find(|&(x, z)| wg.surface_height(x + 5, z + 5) < SEA_LEVEL - 40)
+        .expect("some low ground");
+    let pos = SectionPos::containing(I64Vec3::new(x, SEA_LEVEL - PLATE, z));
+    let mut world = World::new();
+    for dz in -1..=1 {
+        for dy in -1..=0 {
+            for dx in -1..=1 {
+                let p = SectionPos(pos.0 + IVec3::new(dx, dy, dz));
+                for (_, b) in wg.generate(&reg, p).iter() {
+                    let brick = crate::world::Brick {
+                        kind: b.kind,
+                        pos: p.origin() + b.pos.get().as_i64vec3(),
+                        orient: b.orient,
+                        flags: b.flags,
+                    };
+                    world.place(&reg, brick).expect("no overlaps");
+                }
+            }
+        }
+    }
+    let column = crate::lattice::WorldBox {
+        min: I64Vec3::new(x + 1, SEA_LEVEL - 400, z + 1),
+        max: I64Vec3::new(x + 2, SEA_LEVEL + 400, z + 2),
+    };
+    let mut top = None;
+    world.query(&reg, column, |_, b| {
+        let h = reg.get(b.kind.shape).unwrap().placed_bounds(b.orient).max.y as i64;
+        if top.is_none_or(|(t, _)| b.pos.y + h > t) {
+            top = Some((b.pos.y + h, b.kind.colour));
+        }
+    });
+    assert_eq!(top, Some((SEA_LEVEL, crate::colour::WATER)));
 }

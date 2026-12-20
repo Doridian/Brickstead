@@ -19,6 +19,7 @@ pub const BROWN: Colour = Colour(7);
 pub const TAN: Colour = Colour(8);
 pub const LIGHT_GREY: Colour = Colour(9);
 pub const DARK_GREY: Colour = Colour(10);
+pub const WATER: Colour = Colour(11);
 
 pub const COLOURS: &[ColourDef] = &[
     ColourDef {
@@ -64,6 +65,10 @@ pub const COLOURS: &[ColourDef] = &[
     ColourDef {
         name: "dark_grey",
         rgb: [108, 110, 104],
+    },
+    ColourDef {
+        name: "water",
+        rgb: [62, 128, 196],
     },
 ];
 

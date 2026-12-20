@@ -8,9 +8,9 @@
 //! Player edits don't show in the distance yet.
 
 use glam::{DVec2, DVec3, IVec2};
-use superbrick_common::colour::{BROWN, DARK_GREEN, DARK_GREY, GREEN};
+use superbrick_common::colour::{BROWN, DARK_GREEN, DARK_GREY, GREEN, WATER};
 use superbrick_common::lattice::SECTION_SIZE;
-use superbrick_common::worldgen::{Tree, WorldGen, rocks_in, trees_in};
+use superbrick_common::worldgen::{SEA_LEVEL, Tree, WorldGen, rocks_in, trees_in};
 
 use crate::mesh::{Quad, SectionMesh, pack_pos};
 
@@ -128,14 +128,23 @@ pub fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
     // Heights in cells, with a one-cell border for the sides.
     const B: usize = CELLS + 2;
     let mut heights = [0i64; B * B];
+    // Cells under the sea are drawn as water at sea level.
+    let mut wet = [false; B * B];
+    let sea = (SEA_LEVEL + cell / 2).div_euclid(cell);
     for j in 0..B {
         for i in 0..B {
             let x = ox + (i as i64 - 1) * cell + cell / 2;
             let z = oz + (j as i64 - 1) * cell + cell / 2;
             let h = wg.surface_height(x, z);
-            heights[j * B + i] = (h + cell / 2).div_euclid(cell);
+            wet[j * B + i] = h < SEA_LEVEL;
+            heights[j * B + i] =
+                (h + cell / 2)
+                    .div_euclid(cell)
+                    .max(if h < SEA_LEVEL { sea } else { i64::MIN });
         }
     }
+    let water = |i: i64, j: i64| wet[(j + 1) as usize * B + (i + 1) as usize];
+    let top_colour = |i: i64, j: i64| if water(i, j) { WATER.0 } else { GREEN.0 };
     let base = *heights.iter().min().expect("non-empty");
     // Inner cell (i, j) relative to the base.
     let h = |i: i64, j: i64| -> i32 {
@@ -160,7 +169,10 @@ pub fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
                 continue;
             }
             let top = h(i, j);
-            let same = |i: i64, j: i64| !done[(j * n + i) as usize] && h(i, j) == top;
+            let colour = top_colour(i, j);
+            let same = |i: i64, j: i64| {
+                !done[(j * n + i) as usize] && h(i, j) == top && top_colour(i, j) == colour
+            };
             let mut w = 1;
             while i + w < n && same(i + w, j) {
                 w += 1;
@@ -174,7 +186,7 @@ pub fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
                     done[(jj * n + ii) as usize] = true;
                 }
             }
-            quad([i as i32, top, j as i32], d as i32, w as i32, 2, GREEN.0);
+            quad([i as i32, top, j as i32], d as i32, w as i32, 2, colour);
         }
     }
 
@@ -195,24 +207,25 @@ pub fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
                 let top = h(i, j);
                 let beyond = h(ni, nj);
                 let edge = !(0..n).contains(&ni) || !(0..n).contains(&nj);
+                let (ours, theirs) = (top_colour(i, j), top_colour(ni, nj));
                 if edge {
-                    out_spans[k as usize] = Some((0, top));
+                    out_spans[k as usize] = Some((0, top, ours));
                     if beyond > top {
-                        in_spans[k as usize] = Some((top, beyond));
+                        in_spans[k as usize] = Some((top, beyond, theirs));
                     }
                 } else if beyond < top {
-                    out_spans[k as usize] = Some((beyond, top));
+                    out_spans[k as usize] = Some((beyond, top, ours));
                 }
             }
             for (spans, f) in [(&out_spans, face), (&in_spans, face ^ 1)] {
                 let mut k = 0;
                 while k < CELLS {
-                    let Some((lo, hi)) = spans[k] else {
+                    let Some((lo, hi, band)) = spans[k] else {
                         k += 1;
                         continue;
                     };
                     let mut len = 1;
-                    while k + len < CELLS && spans[k + len] == Some((lo, hi)) {
+                    while k + len < CELLS && spans[k + len] == Some((lo, hi, band)) {
                         len += 1;
                     }
                     let (i, j) = if along_z {
@@ -225,9 +238,10 @@ pub fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
                     } else {
                         (j + dz.max(0)) as i32
                     };
-                    // Grass on the top cell of every side, earth below.
+                    // Grass (or water) on the top cell of every side, earth
+                    // below.
                     let split = (hi - 1).max(lo);
-                    for (lo, hi, colour) in [(lo, split, BROWN.0), (split, hi, GREEN.0)] {
+                    for (lo, hi, colour) in [(lo, split, BROWN.0), (split, hi, band)] {
                         if hi <= lo {
                             continue;
                         }
