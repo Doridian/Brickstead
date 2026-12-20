@@ -475,6 +475,18 @@ impl Circuit {
     }
 }
 
+/// How strongly the sun shines on a panel at a time of day, 0 to 1: its
+/// strength times how high it stands.
+pub fn sun(day: f64) -> f32 {
+    let sky = crate::sky::at(day);
+    sky.sun.length() * sky.dir.y.max(0.0)
+}
+
+/// The sun in each slot of the day.
+pub fn suns() -> [f32; SLOTS] {
+    std::array::from_fn(|k| sun(k as f64 / SLOTS as f64))
+}
+
 /// The slot of a time of day (0 midnight, 0.5 noon).
 pub fn slot(day: f64) -> usize {
     ((day.rem_euclid(1.0) * SLOTS as f64) as usize).min(SLOTS - 1)

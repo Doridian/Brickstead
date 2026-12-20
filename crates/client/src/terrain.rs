@@ -97,12 +97,8 @@ pub struct Terrain {
     outbox: Vec<ClientMsg>,
     /// Constructs: their bricks as spawned, and where they are now.
     constructs: HashMap<u32, Loose>,
-    /// Which lamps have power.
+    /// Which lamps and light pipes are lit, as the server says.
     power: Power,
-    /// The time of day (0 midnight, 0.5 noon), for solar power.
-    pub day: f64,
-    /// When it was made: a steady clock for the logic's gate delays.
-    started: web_time::Instant,
     ctx: Arc<Context>,
 }
 
@@ -132,8 +128,6 @@ impl Terrain {
         Self {
             jobs: Jobs::new(ctx.clone()),
             power: Power::new(&ctx.reg),
-            day: 0.5,
-            started: web_time::Instant::now(),
             ctx,
             remesh: HashSet::new(),
             pending_edits: HashMap::new(),
@@ -179,15 +173,31 @@ impl Terrain {
                 self.dirty = true;
             }
             ServerMsg::Section { pos, data } => self.incoming.push_back((pos, data)),
-            ServerMsg::Parts { pos, data } => match data {
-                SectionData::Pristine { gen_version } if gen_version == GEN_VERSION => {
-                    self.jobs.submit(Job::Parts(pos, None));
+            ServerMsg::Lit {
+                reset,
+                lamps_on,
+                lamps_off,
+                pipes_on,
+                pipes_off,
+            } => {
+                let toggled = self
+                    .power
+                    .lit(reset, (lamps_on, lamps_off), (pipes_on, pipes_off));
+                // Lamps that went on or off light differently, and look it.
+                for lamp in toggled.lamps {
+                    self.relight_near(lamp, lamp + 1);
                 }
-                SectionData::Pristine { gen_version } => {
-                    log::error!("section {:?} needs generator v{gen_version}", pos.0);
+                // Light pipes only look different: their sections are
+                // meshed again.
+                let pipes: HashSet<SectionPos> = toggled
+                    .pipes
+                    .iter()
+                    .map(|&p| SectionPos::containing(p))
+                    .collect();
+                for s in pipes {
+                    self.relight(s);
                 }
-                SectionData::Full(blob) => self.jobs.submit(Job::Parts(pos, Some(blob))),
-            },
+            }
             ServerMsg::ForgetColumn { x, z } => self.forget(IVec2::new(x, z), emit),
             ServerMsg::Edit {
                 section,
@@ -571,6 +581,7 @@ impl Terrain {
         self.remesh.retain(|p| !here(p));
         self.pending_edits.retain(|p, _| !here(p));
         self.roofs.retain(|p, _| !here(p));
+        self.power.forget(|p| here(&p));
         let world = &mut self.world;
         self.known.retain(|p| {
             if here(p) {
@@ -608,7 +619,7 @@ impl Terrain {
                         self.apply(pos, from_version, op, &mut emit);
                     }
                 }
-                Done::Parts(pos, parts) => self.power.far_parts(pos, parts, &self.known),
+
                 Done::Lod(key, mesh) => {
                     self.lod_meshing.remove(&key);
                     if self.lod_wanted.contains(&key) && self.lod_shown.insert(key) {
@@ -634,36 +645,6 @@ impl Terrain {
             }
         }
 
-        // Lamps that went on or off light differently, and look it.
-        let columns = &self.columns;
-        let coming = |p: SectionPos| columns.contains_key(&column(p));
-        let secs = self.started.elapsed().as_secs_f64();
-        let toggled = self.power.update(
-            &self.ctx.reg,
-            &self.world,
-            &self.known,
-            &coming,
-            self.day,
-            secs,
-        );
-        for lamp in toggled.lamps {
-            self.relight_near(lamp, lamp + 1);
-        }
-        // Light pipes only look different: their sections are meshed again.
-        let fibers: HashSet<SectionPos> = toggled
-            .fibers
-            .iter()
-            .map(|&p| SectionPos::containing(p))
-            .collect();
-        for s in fibers {
-            self.relight(s);
-        }
-        // Sections that power networks reach into, asked for a batch at a time.
-        let wanted = self.power.take_wanted();
-        for batch in wanted.chunks(superbrick_common::protocol::WATCH_MAX) {
-            self.outbox.push(ClientMsg::WatchParts(batch.to_vec()));
-        }
-
         let cap = self.jobs.capacity();
         if self.dirty {
             self.dirty = false;
@@ -684,7 +665,7 @@ impl Terrain {
                 let mut snapshot = World::new();
                 for n in neighbourhood(pos) {
                     if let Some(s) = self.world.section_arc(n) {
-                        snapshot.insert_section(n, self.power.as_drawn(&self.ctx.reg, n, s));
+                        snapshot.insert_section(n, self.power.as_drawn(n, s, &self.ctx.reg));
                     }
                 }
                 self.unmeshed.remove(&pos);

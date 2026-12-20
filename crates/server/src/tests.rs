@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use glam::DVec3;
 use superbrick_common::protocol::WireBrick;
 use superbrick_common::region::FsBackend;
@@ -42,10 +44,11 @@ fn streams_nearest_columns_and_forgets_far_ones() {
     let msgs = drain(&client);
     assert!(matches!(msgs[0], ServerMsg::Welcome { seed: 1, .. }));
     assert!(matches!(msgs[1], ServerMsg::Weather { forced: None, .. }));
-    assert!(matches!(&msgs[2], ServerMsg::Chat(line) if line == "player 1 joined"));
-    assert!(matches!(msgs[3], ServerMsg::Column { x: 0, z: 0, .. }));
+    assert!(matches!(msgs[2], ServerMsg::Lit { reset: true, .. }));
+    assert!(matches!(&msgs[3], ServerMsg::Chat(line) if line == "player 1 joined"));
+    assert!(matches!(msgs[4], ServerMsg::Column { x: 0, z: 0, .. }));
     assert!(matches!(
-        msgs[4],
+        msgs[5],
         ServerMsg::Section {
             data: SectionData::Pristine { .. },
             ..
@@ -803,7 +806,8 @@ fn chat_commands_answer_the_asker_and_set_the_time_for_all() {
     server.tick();
     let msgs = drain(&a);
     assert!(msgs.contains(&ServerMsg::Chat("here: player 1, player 2".into())));
-    assert!(drain(&b).is_empty());
+    // (Lamps may come on meanwhile: that isn't chat.)
+    assert!(drain(&b).iter().all(|m| matches!(m, ServerMsg::Lit { .. })));
     for _ in 0..CHAT_TICKS {
         server.tick();
     }
@@ -1117,42 +1121,126 @@ fn bricks_dropped_in_water_float() {
     assert!((rot * DVec3::Y).y > 0.99, "level");
 }
 
-/// A client far away can watch a section for its electrical parts: it
-/// gets it at once (pristine, until it's built on), and again, whole,
-/// whenever it changes.
+/// What a client has been told is lit: lamps and light pipes.
+fn lit(msgs: &[ServerMsg], lamps: &mut HashSet<[i64; 3]>, pipes: &mut HashSet<[i64; 3]>) {
+    for m in msgs {
+        if let ServerMsg::Lit {
+            reset,
+            lamps_on,
+            lamps_off,
+            pipes_on,
+            pipes_off,
+        } = m
+        {
+            if *reset {
+                lamps.clear();
+                pipes.clear();
+            }
+            lamps.extend(lamps_on);
+            pipes.extend(pipes_on);
+            for p in lamps_off {
+                lamps.remove(p);
+            }
+            for p in pipes_off {
+                pipes.remove(p);
+            }
+        }
+    }
+}
+
+/// The server lights the spawn city's solar street lights at night and
+/// tells the players; at noon they're off (the sun's up, but the lamps
+/// are lit then too: they have power all day).
 #[test]
-fn watched_sections_are_sent_and_resent_on_change() {
-    let mut server = Server::new(1, None);
-    let near = join(&mut server, DVec3::ZERO);
-    let far = join(&mut server, DVec3::new(1e6, 0.0, 0.0));
-    for _ in 0..5 {
+fn the_server_lights_street_lights() {
+    let mut server = Server::new(0x5eed, None);
+    let a = join(&mut server, DVec3::new(1160.0, 100.0, 1160.0));
+    a.send(ClientMsg::Chat("/time midnight".into())).unwrap();
+    let (mut lamps, mut pipes) = (HashSet::new(), HashSet::new());
+    for _ in 0..200 {
+        server.tick();
+        lit(&drain(&a), &mut lamps, &mut pipes);
+    }
+    let city = lamps
+        .iter()
+        .filter(|p| (640..1700).contains(&p[0]) && (640..1700).contains(&p[2]))
+        .count();
+    assert!(city >= 30, "only {city} city lamps lit");
+}
+
+/// Build `name` straight into the world at `p` (in front of spawn, up in
+/// the air), as the demo does.
+fn put(
+    server: &mut Server,
+    name: &str,
+    colour: superbrick_common::shape::Colour,
+    p: [i64; 3],
+) -> Brick {
+    let b = Brick {
+        kind: superbrick_common::shape::BrickKind {
+            shape: server.reg.by_name(name).unwrap(),
+            colour,
+        },
+        pos: I64Vec3::new(p[0], 3000 + p[1], p[2] - 300),
+        orient: superbrick_common::orientation::Orientation::IDENTITY,
+        flags: Default::default(),
+    };
+    server.load_around(WorldBox {
+        min: b.pos - 400,
+        max: b.pos + 400,
+    });
+    let r = server.world.place(&server.reg, b).unwrap();
+    server.touched(r.section);
+    b
+}
+
+/// A switch on a battery-powered copper plate lights the light pipe
+/// beside it once flipped on, for every player, and it stays lit after a
+/// restart.
+#[test]
+fn switches_light_pipes_and_it_lasts() {
+    use superbrick_common::colour as c;
+    let (dir, saves) = temp_saves("logic");
+    let pipe;
+    let switch;
+    {
+        let mut server = Server::new(1, Some(saves()));
+        let a = join(&mut server, DVec3::new(0.0, 3000.0, -300.0));
+        put(&mut server, "plate_4x4", c::COPPER, [0, 0, 0]);
+        put(&mut server, "battery_1x1", c::BLACK, [0, 4, 0]);
+        switch = put(&mut server, "switch_off", c::RED, [20, 4, 0]);
+        pipe = put(&mut server, "light_pipe_1x4", c::WHITE, [30, 4, 0])
+            .pos
+            .to_array();
+        let (mut lamps, mut pipes) = (HashSet::new(), HashSet::new());
+        for _ in 0..10 {
+            server.tick();
+        }
+        lit(&drain(&a), &mut lamps, &mut pipes);
+        assert!(!pipes.contains(&pipe));
+        a.send(ClientMsg::Toggle(WireBrick::new(&switch))).unwrap();
+        for _ in 0..10 {
+            server.tick();
+        }
+        lit(&drain(&a), &mut lamps, &mut pipes);
+        assert!(pipes.contains(&pipe));
+        // A second player is told on joining.
+        let b = join(&mut server, DVec3::new(0.0, 3000.0, -300.0));
+        server.tick();
+        let (mut l2, mut p2) = (HashSet::new(), HashSet::new());
+        lit(&drain(&b), &mut l2, &mut p2);
+        assert!(p2.contains(&pipe));
+    }
+    let mut server = Server::new(1, Some(saves()));
+    let a = join(&mut server, DVec3::new(0.0, 3000.0, -300.0));
+    let (mut lamps, mut pipes) = (HashSet::new(), HashSet::new());
+    for _ in 0..60 {
         server.tick();
     }
-    drain(&near);
-    drain(&far);
-    let brick = tower_brick(&mut server, 0);
-    let section = SectionPos::containing(brick.brick(&server.reg).unwrap().pos);
-    far.send(ClientMsg::WatchParts(vec![section])).unwrap();
-    server.tick();
-    let parts = |msgs: Vec<ServerMsg>| -> Vec<(SectionPos, SectionData)> {
-        msgs.into_iter()
-            .filter_map(|m| match m {
-                ServerMsg::Parts { pos, data } => Some((pos, data)),
-                _ => None,
-            })
-            .collect()
-    };
-    let got = parts(drain(&far));
-    assert_eq!(got.len(), 1);
-    assert!(matches!(got[0], (p, SectionData::Pristine { .. }) if p == section));
-
-    near.send(ClientMsg::Edit(0, EditOp::Place(brick))).unwrap();
-    server.tick();
-    let got = parts(drain(&far));
-    assert_eq!(got.len(), 1);
-    assert!(matches!(got[0], (p, SectionData::Full(_)) if p == section));
-    // The client that has the section gets the edit, not parts.
-    assert!(parts(drain(&near)).is_empty());
+    lit(&drain(&a), &mut lamps, &mut pipes);
+    assert!(pipes.contains(&pipe), "lit again after the restart");
+    drop(server);
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// `/weather storm` makes it storm everywhere for a while, for everyone,
@@ -1294,4 +1382,35 @@ fn logic_demo() {
     put("light_pipe_1x4", c::WHITE, [80, 4, 90], east);
     put("round_brick_1x1", c::LAMP, [120, 4, 90], flat);
     drop(server);
+}
+
+/// A lamp by the player lights from a battery 40 m away, along copper,
+/// though after a restart nothing there has been loaded or streamed: the
+/// server follows the network into the saves.
+#[test]
+fn power_reaches_past_what_is_loaded() {
+    use superbrick_common::colour as c;
+    let (dir, saves) = temp_saves("far-power");
+    let lamp;
+    {
+        let mut server = Server::new(1, Some(saves()));
+        lamp = put(&mut server, "round_brick_1x1", c::LAMP, [0, 4, 0])
+            .pos
+            .to_array();
+        for k in 0..50 {
+            put(&mut server, "plate_1x8", c::COPPER, [0, 0, -80 * k]);
+        }
+        put(&mut server, "battery_2x2", c::BLACK, [0, 4, -3920]);
+    }
+    let mut server = Server::new(1, Some(saves()));
+    let a = join(&mut server, DVec3::new(0.0, 3000.0, -300.0));
+    a.send(ClientMsg::Chat("/time midnight".into())).unwrap();
+    let (mut lamps, mut pipes) = (HashSet::new(), HashSet::new());
+    for _ in 0..120 {
+        server.tick();
+        lit(&drain(&a), &mut lamps, &mut pipes);
+    }
+    assert!(lamps.contains(&lamp));
+    drop(server);
+    let _ = std::fs::remove_dir_all(dir);
 }

@@ -28,6 +28,7 @@ use superbrick_common::world::World;
 use superbrick_common::worldgen::{GEN_VERSION, WorldGen};
 use superbrick_common::{compress, connect};
 
+mod grid;
 /// Server tick rate.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod net;
@@ -73,7 +74,13 @@ pub trait Saves: Send {
     /// The saved constructs (as [`Server::save`] wrote them), if any.
     fn load_constructs(&mut self) -> std::io::Result<Option<Vec<u8>>>;
     fn save_constructs(&mut self, data: &[u8]) -> std::io::Result<()>;
+    /// The saved logic signals (as [`Server::save`] wrote them), if any.
+    fn load_signals(&mut self) -> std::io::Result<Option<Vec<u8>>>;
+    fn save_signals(&mut self, data: &[u8]) -> std::io::Result<()>;
 }
+
+/// File the lit light pipes are saved in, in a world's folder.
+const SIGNALS_FILE: &str = "signals.bin";
 
 /// File the players are saved in, in a world's folder.
 const PLAYERS_FILE: &str = "players.bin";
@@ -110,6 +117,14 @@ where
 
     fn save_constructs(&mut self, data: &[u8]) -> std::io::Result<()> {
         self.backend_mut().write_file(CONSTRUCTS_FILE, data)
+    }
+
+    fn load_signals(&mut self) -> std::io::Result<Option<Vec<u8>>> {
+        self.backend_mut().read_file(SIGNALS_FILE)
+    }
+
+    fn save_signals(&mut self, data: &[u8]) -> std::io::Result<()> {
+        self.backend_mut().write_file(SIGNALS_FILE, data)
     }
 }
 
@@ -190,8 +205,6 @@ struct Client {
     gone: bool,
     /// The tick of the client's last chat line, against flooding.
     chatted: Option<u64>,
-    /// Sections it watches for their electrical parts.
-    watching: HashSet<SectionPos>,
 }
 
 impl Client {
@@ -231,6 +244,10 @@ pub struct Server {
     next_construct: u32,
     /// Whether the constructs changed since they were last saved.
     constructs_unsaved: bool,
+    /// Power and logic: which lamps and light pipes are lit.
+    grid: grid::Grid,
+    /// Signals changed since they were last saved.
+    signals_unsaved: bool,
     /// Gaps water may flow into.
     flow: flow::Flow,
     physics: Physics,
@@ -269,6 +286,19 @@ impl Server {
             }
             _ => Vec::new(),
         };
+        let lit_pipes: HashSet<I64Vec3> = match saves.as_mut().map(|s| s.load_signals()) {
+            Some(Ok(Some(data))) => bitcode::decode::<Vec<[i64; 3]>>(&data)
+                .map(|v| v.into_iter().map(I64Vec3::from_array).collect())
+                .unwrap_or_else(|err| {
+                    log::error!("reading signals: {err}");
+                    HashSet::new()
+                }),
+            Some(Err(err)) => {
+                log::error!("reading signals: {err}");
+                HashSet::new()
+            }
+            _ => HashSet::new(),
+        };
         let mut physics = Physics::new(TICK_HZ);
         let constructs: Vec<Construct> = saved
             .into_iter()
@@ -293,6 +323,8 @@ impl Server {
             .collect();
         let next_construct = constructs.iter().map(|c| c.id).max().unwrap_or(0);
         Self {
+            grid: grid::Grid::new(&reg, lit_pipes),
+            signals_unsaved: false,
             seen,
             seen_unsaved: false,
             seed,
@@ -334,7 +366,6 @@ impl Server {
             pending: Vec::new(),
             gone: false,
             chatted: None,
-            watching: HashSet::new(),
         });
         client
     }
@@ -351,6 +382,7 @@ impl Server {
 
     pub fn tick(&mut self) {
         self.ticks += 1;
+        self.power();
         if self.forced.is_some_and(|(_, until)| self.ticks >= until) {
             self.forced = None;
             self.send_weather();
@@ -427,6 +459,15 @@ impl Server {
                 });
                 let weather = self.weather();
                 self.clients[i].send(weather);
+                let all = |set: &HashSet<I64Vec3>| set.iter().map(|p| p.to_array()).collect();
+                let lit = ServerMsg::Lit {
+                    reset: true,
+                    lamps_on: all(self.grid.lit_lamps()),
+                    lamps_off: Vec::new(),
+                    pipes_on: all(self.grid.lit_pipes()),
+                    pipes_off: Vec::new(),
+                };
+                self.clients[i].send(lit);
                 for c in &self.constructs {
                     let bricks = c.bricks.iter().map(WireBrick::new).collect();
                     self.clients[i].send(ServerMsg::ConstructSpawn {
@@ -516,16 +557,7 @@ impl Server {
                 self.release(id);
             }
             ClientMsg::Toggle(w) => self.toggle(w),
-            ClientMsg::WatchParts(sections) => {
-                for pos in sections.into_iter().take(protocol::WATCH_MAX) {
-                    if self.clients[i].watching.len() >= protocol::WATCHED_MAX {
-                        break;
-                    }
-                    self.clients[i].watching.insert(pos);
-                    let data = self.section_data(pos);
-                    self.clients[i].send(ServerMsg::Parts { pos, data });
-                }
-            }
+
             ClientMsg::Resend { x, z } => {
                 let c = &mut self.clients[i];
                 let col = IVec2::new(x, z);
@@ -623,6 +655,41 @@ impl Server {
         self.clients[i].send(ServerMsg::Chat(reply));
     }
 
+    /// Look at a few more sections for their electrical parts, and tell
+    /// everyone what went on or off.
+    fn power(&mut self) {
+        for pos in self.grid.next_wanted(grid::INDEX_PER_TICK) {
+            if self.loaded.contains(&pos) {
+                self.grid.set(&self.reg, pos, self.world.section(pos));
+            } else if let Some(s) = self.load_saved(pos) {
+                self.grid.set(&self.reg, pos, Some(&s));
+            } else {
+                let built = self.wg.built(&self.reg, pos);
+                self.grid.set(&self.reg, pos, Some(&built));
+            }
+        }
+        let changes = self
+            .grid
+            .update(self.day(), self.ticks.is_multiple_of(grid::GATE_TICKS));
+        if changes.is_empty() {
+            return;
+        }
+        self.signals_unsaved |= !changes.pipes.0.is_empty() || !changes.pipes.1.is_empty();
+        let arr = |v: &[I64Vec3]| v.iter().map(|p| p.to_array()).collect::<Vec<_>>();
+        let msg = ServerMsg::Lit {
+            reset: false,
+            lamps_on: arr(&changes.lamps.0),
+            lamps_off: arr(&changes.lamps.1),
+            pipes_on: arr(&changes.pipes.0),
+            pipes_off: arr(&changes.pipes.1),
+        };
+        for c in &mut self.clients {
+            if c.player.is_some() && !c.gone {
+                c.send(msg.clone());
+            }
+        }
+    }
+
     /// The weather clock, in seconds: it starts somewhere of the seed's
     /// choosing and runs with the ticks.
     fn weather_secs(&self) -> f64 {
@@ -675,17 +742,7 @@ impl Server {
                 });
             }
         }
-        // Clients watching it from afar get it whole again.
-        let watched = |c: &Client| c.watching.contains(&section) && !c.sent.contains_key(&col);
-        if self.clients.iter().any(watched) {
-            let data = self.section_data(section);
-            for c in self.clients.iter_mut().filter(|c| watched(c)) {
-                c.send(ServerMsg::Parts {
-                    pos: section,
-                    data: data.clone(),
-                });
-            }
-        }
+
         self.deepen(section);
     }
 
@@ -778,6 +835,8 @@ impl Server {
     /// Bookkeeping for a change to `section`; returns it with its version
     /// before the change.
     pub(crate) fn touched(&mut self, section: SectionPos) -> (SectionPos, u64) {
+        self.grid
+            .set(&self.reg, section, self.world.section(section));
         let version = self.world.section(section).map_or(0, |s| s.version());
         self.modified.insert(section);
         self.unsaved.insert(section);
@@ -786,6 +845,12 @@ impl Server {
             *top = (*top).max(section.0.y);
         }
         (section, version - 1)
+    }
+
+    /// Set the time of day, from which it goes on (no one is told: for
+    /// before anyone joins).
+    pub fn set_day(&mut self, to: f64) {
+        self.day_shift += to - self.day();
     }
 
     /// Time of day, as a fraction: a server starts in the morning.
@@ -1340,6 +1405,9 @@ impl Server {
             }
             None => self.wg.generate(&self.reg, pos),
         };
+        if !self.grid.has(pos) {
+            self.grid.set(&self.reg, pos, Some(&section));
+        }
         if !section.is_empty() {
             self.world.insert_section(pos, section);
         }
@@ -1409,6 +1477,20 @@ impl Server {
                 Err(err) => log::error!("saving constructs: {err}"),
             }
         }
+        if let Some(saves) = self.saves.as_mut()
+            && self.signals_unsaved
+        {
+            let list: Vec<[i64; 3]> = self
+                .grid
+                .saved_pipes()
+                .iter()
+                .map(|p| p.to_array())
+                .collect();
+            match saves.save_signals(&bitcode::encode(&list)) {
+                Ok(()) => self.signals_unsaved = false,
+                Err(err) => log::error!("saving signals: {err}"),
+            }
+        }
         if self.unsaved.is_empty() || self.saves.is_none() {
             return;
         }
@@ -1456,6 +1538,7 @@ impl Server {
                 let pos = protocol::section_in(col.x, y, col.y);
                 let data = self.section_data(pos);
                 self.clients[i].send(ServerMsg::Section { pos, data });
+                self.grid.want(pos);
             }
             budget = budget.saturating_sub((top - lo + 1).max(1) as usize);
             self.clients[i].sent.insert(col, lo.min(top));
@@ -1500,6 +1583,7 @@ impl Server {
                         let pos = protocol::section_in(col.x, y, col.y);
                         let data = self.section_data(pos);
                         self.clients[i].send(ServerMsg::Section { pos, data });
+                        self.grid.want(pos);
                     }
                     if floor < lo {
                         self.clients[i].sent.insert(col, floor);

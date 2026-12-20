@@ -84,6 +84,15 @@ impl Session {
             Err(err) => log::warn!("no server worker ({err:?}): running it inline, unsaved"),
         }
         let mut server = Server::new(seed, saves(seed));
+        // Dev aid: SUPERBRICK_DAY sets the time the world runs at too, for
+        // solar power and daylight sensors (the app holds the sky there).
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(day) = std::env::var("SUPERBRICK_DAY")
+            .ok()
+            .and_then(|d| d.parse().ok())
+        {
+            server.set_day(day);
+        }
         let end = server.connect();
         end.send(ClientMsg::Hello {
             gen_version: GEN_VERSION,
@@ -353,13 +362,6 @@ impl Session {
 
     pub fn terrain(&self) -> Option<&Terrain> {
         self.terrain.as_ref()
-    }
-
-    /// Tell the world the time of day, for solar power.
-    pub fn set_day(&mut self, day: f64) {
-        if let Some(t) = &mut self.terrain {
-            t.day = day;
-        }
     }
 
     /// Change the world: shown at once, then confirmed or undone by the

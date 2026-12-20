@@ -19,7 +19,7 @@ mod physics;
 mod power;
 mod renderer;
 mod session;
-mod sky;
+use superbrick_common::sky;
 mod sky_gpu;
 mod sound;
 mod terrain;
