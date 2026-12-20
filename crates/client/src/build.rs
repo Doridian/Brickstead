@@ -15,17 +15,30 @@ use crate::terrain::Terrain;
 /// How far the player can reach, in units (about 14 m).
 pub const REACH: f64 = 400.0;
 
-/// Shapes on the number keys.
-const HOTBAR: [&str; 8] = [
-    "brick_2x4",
-    "brick_2x2",
-    "brick_1x2",
-    "brick_1x1",
-    "plate_2x4",
-    "plate_2x2",
-    "slope_2x2",
-    "slope_1x2",
+/// Shapes on the number keys, in pages that Tab switches between.
+const PAGES: [[&str; 8]; 2] = [
+    [
+        "brick_2x4",
+        "brick_2x2",
+        "brick_1x2",
+        "brick_1x1",
+        "plate_2x4",
+        "plate_2x2",
+        "slope_2x2",
+        "slope_1x2",
+    ],
+    [
+        "brick_1x4",
+        "brick_2x6",
+        "plate_1x2",
+        "plate_1x4",
+        "plate_4x4",
+        "slope_4x2",
+        "slope_inverted_2x2",
+        "slope_inverted_1x2",
+    ],
 ];
+const SLOTS: usize = PAGES[0].len();
 
 /// What the hotbar shows.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -36,11 +49,15 @@ pub struct Hud {
     pub yaw: u8,
     /// Per slot: footprint in studs (x, z), whether it's a plate, and
     /// whether it's a slope (sloping down towards +Z).
-    pub slots: [(u8, u8, bool, bool); HOTBAR.len()],
+    pub slots: [(u8, u8, bool, bool); SLOTS],
 }
 
 pub struct Builder {
+    /// The shapes on the current page's keys.
     hotbar: Vec<ShapeId>,
+    /// Every page, as last left (a pick replaces a slot's shape).
+    pages: Vec<Vec<ShapeId>>,
+    page: usize,
     selected: usize,
     colour: u16,
     /// Quarter turns about +Y.
@@ -49,11 +66,18 @@ pub struct Builder {
 
 impl Builder {
     pub fn new(reg: &ShapeRegistry) -> Self {
+        let pages: Vec<Vec<ShapeId>> = PAGES
+            .iter()
+            .map(|page| {
+                page.iter()
+                    .map(|n| reg.by_name(n).expect("hotbar shapes are built in"))
+                    .collect()
+            })
+            .collect();
         Self {
-            hotbar: HOTBAR
-                .iter()
-                .map(|n| reg.by_name(n).expect("hotbar shapes are built in"))
-                .collect(),
+            hotbar: pages[0].clone(),
+            pages,
+            page: 0,
             selected: 0,
             colour: superbrick_common::colour::RED.0,
             yaw: 0,
@@ -61,7 +85,7 @@ impl Builder {
     }
 
     pub fn hud(&self, reg: &ShapeRegistry) -> Hud {
-        let mut slots = [(0, 0, false, false); HOTBAR.len()];
+        let mut slots = [(0, 0, false, false); SLOTS];
         for (slot, &id) in slots.iter_mut().zip(&self.hotbar) {
             if let Some(shape) = reg.get(id) {
                 let size = shape.bounds.size();
@@ -70,7 +94,14 @@ impl Builder {
                     (size.x / stud) as u8,
                     (size.z / stud) as u8,
                     size.y < superbrick_common::lattice::UNITS_PER_BRICK,
-                    !shape.faces.is_empty(),
+                    // Drawn as a slope when its studs don't cover it.
+                    !shape.faces.is_empty()
+                        && shape
+                            .connectors
+                            .iter()
+                            .filter(|c| c.kind == superbrick_common::shape::ConnectorKind::Stud)
+                            .count()
+                            < (size.x / stud * size.z / stud) as usize,
                 );
             }
         }
@@ -95,6 +126,12 @@ impl Builder {
             KeyCode::Digit8 => 7,
             KeyCode::KeyR => {
                 self.yaw = (self.yaw + 1) % 4;
+                return true;
+            }
+            KeyCode::Tab => {
+                self.pages[self.page] = std::mem::take(&mut self.hotbar);
+                self.page = (self.page + 1) % self.pages.len();
+                self.hotbar = self.pages[self.page].clone();
                 return true;
             }
             KeyCode::KeyC | KeyCode::KeyX => {

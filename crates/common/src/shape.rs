@@ -220,6 +220,91 @@ impl BrickShape {
         Self::new(name, vec![UnitBox::new(IVec3::ZERO, size)], connectors)
     }
 
+    /// An inverted slope, `studs_x` wide and two studs deep, a brick tall:
+    /// flat on top with studs, standing on the back row only and sloping
+    /// up underneath towards +Z to a plate-high lip at the front.
+    pub fn inverted_slope(name: impl Into<String>, studs_x: i32) -> Self {
+        let (w, s, h, lip) = (
+            studs_x * UNITS_PER_STUD,
+            UNITS_PER_STUD,
+            UNITS_PER_BRICK,
+            UNITS_PER_PLATE,
+        );
+        let (d, low) = (2 * s, h - lip);
+        let p = IVec3::new;
+        let mut connectors = Vec::new();
+        for x in 0..studs_x {
+            let cx = x * s + s / 2;
+            for z in 0..2 {
+                connectors.push(Connector {
+                    pos: p(cx, h, z * s + s / 2),
+                    dir: Dir::PosY,
+                    kind: ConnectorKind::Stud,
+                });
+            }
+            connectors.push(Connector {
+                pos: p(cx, 0, s / 2),
+                dir: Dir::NegY,
+                kind: ConnectorKind::AntiStud,
+            });
+        }
+        let all = 0b1111;
+        let mut faces = vec![
+            // Top, back, the bottom of the back row, front lip and the
+            // slope underneath.
+            ShapeFace::facing(
+                [p(0, h, 0), p(w, h, 0), p(w, h, d), p(0, h, d)],
+                all,
+                IVec3::Y,
+            ),
+            ShapeFace::facing(
+                [p(0, 0, 0), p(w, 0, 0), p(w, h, 0), p(0, h, 0)],
+                all,
+                IVec3::NEG_Z,
+            ),
+            ShapeFace::facing(
+                [p(0, 0, 0), p(w, 0, 0), p(w, 0, s), p(0, 0, s)],
+                all,
+                IVec3::NEG_Y,
+            ),
+            ShapeFace::facing(
+                [p(0, low, d), p(w, low, d), p(w, h, d), p(0, h, d)],
+                all,
+                IVec3::Z,
+            ),
+            ShapeFace::facing(
+                [p(0, 0, s), p(w, 0, s), p(w, low, d), p(0, low, d)],
+                all,
+                p(0, -(d - s), low),
+            ),
+        ];
+        // The sides: a trapezoid below the lip and a rectangle above, with
+        // no seam between them.
+        for (x, out) in [(0, IVec3::NEG_X), (w, IVec3::X)] {
+            faces.push(ShapeFace::facing(
+                [p(x, 0, 0), p(x, 0, s), p(x, low, d), p(x, low, 0)],
+                0b1011,
+                out,
+            ));
+            faces.push(ShapeFace::facing(
+                [p(x, low, 0), p(x, low, d), p(x, h, d), p(x, h, 0)],
+                0b1110,
+                out,
+            ));
+        }
+        let mut shape = Self::new(
+            name,
+            vec![UnitBox::new(IVec3::ZERO, p(w, h, d))],
+            connectors,
+        );
+        shape.solid = vec![
+            UnitBox::new(IVec3::ZERO, p(w, h, s)),
+            UnitBox::new(p(0, low, s), p(w, h, d)),
+        ];
+        shape.faces = faces;
+        shape
+    }
+
     /// Offset that puts the rotated bounding box's minimum corner at the
     /// placement position: a brick placed at `pos` occupies
     /// `pos + o.apply_box(b) + placement_offset(o)` for each box `b`.
@@ -300,6 +385,13 @@ impl ShapeRegistry {
             reg.register(BrickShape::slope(format!("slope_{x}x2"), x))
                 .expect("builtin shapes are valid");
         }
+        for x in [1, 2] {
+            reg.register(BrickShape::inverted_slope(
+                format!("slope_inverted_{x}x2"),
+                x,
+            ))
+            .expect("builtin shapes are valid");
+        }
         reg
     }
 
@@ -346,7 +438,21 @@ mod tests {
 
     #[test]
     fn slopes_face_outwards_and_stay_inside_their_box() {
-        let s = BrickShape::slope("s", 2);
+        for s in [
+            BrickShape::slope("s", 2),
+            BrickShape::inverted_slope("i", 2),
+        ] {
+            check_slope(&s);
+        }
+        assert!(ShapeRegistry::builtin().by_name("slope_2x2").is_some());
+        assert!(
+            ShapeRegistry::builtin()
+                .by_name("slope_inverted_1x2")
+                .is_some()
+        );
+    }
+
+    fn check_slope(s: &BrickShape) {
         assert_eq!(s.bounds, UnitBox::new(IVec3::ZERO, IVec3::new(20, 12, 20)));
         assert_eq!(s.faces.len(), 9);
         let centre = (s.bounds.min + s.bounds.max).as_vec3() / 2.0;
@@ -364,13 +470,15 @@ mod tests {
         for b in &s.solid {
             assert!(b.min.cmpge(s.bounds.min).all() && b.max.cmple(s.bounds.max).all());
         }
-        let studs = s
-            .connectors
-            .iter()
-            .filter(|c| c.kind == ConnectorKind::Stud)
-            .count();
-        assert_eq!(studs, 2);
-        assert!(ShapeRegistry::builtin().by_name("slope_2x2").is_some());
+        // Every connector sits on a solid box's face.
+        for c in &s.connectors {
+            assert!(
+                s.solid
+                    .iter()
+                    .any(|b| c.pos.cmpge(b.min).all() && c.pos.cmple(b.max).all()),
+                "{c:?}"
+            );
+        }
     }
 
     #[test]

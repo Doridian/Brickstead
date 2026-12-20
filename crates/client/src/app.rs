@@ -450,7 +450,7 @@ impl App {
         // Dev aid: SUPERBRICK_ACTIONS="P,P,C,P,B" runs building actions one
         // at a time once terrain has settled (P place, B break, M pick, Z
         // undo, Y redo, C colour, R rotate, F walk/fly, W wait half a
-        // second, 1-8 shape, T=text say text).
+        // second, 1-8 shape, TAB next page, T=text say text).
         #[cfg(not(target_arch = "wasm32"))]
         if self.session.is_loaded()
             && self.wait_until.is_none_or(|t| now >= t)
@@ -467,6 +467,7 @@ impl App {
                 "Y" => self.undo(true),
                 "C" => drop(self.builder.key(KeyCode::KeyC)),
                 "X" => drop(self.builder.key(KeyCode::KeyX)),
+                "TAB" => drop(self.builder.key(KeyCode::Tab)),
                 "R" => drop(self.builder.key(KeyCode::KeyR)),
                 "F" => drop(self.fly.key(KeyCode::KeyF, ElementState::Pressed)),
                 "W" => self.wait_until = Some(now + Duration::from_millis(500)),
