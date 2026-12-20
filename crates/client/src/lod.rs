@@ -10,7 +10,7 @@
 use glam::{DVec2, DVec3, IVec2};
 use superbrick_common::colour::{BROWN, DARK_GREEN, DARK_GREY};
 use superbrick_common::lattice::SECTION_SIZE;
-use superbrick_common::worldgen::{SEA_LEVEL, Tree, WorldGen, rocks_in, trees_in};
+use superbrick_common::worldgen::{SEA_LEVEL, Tree, WorldGen, rocks_in, towns, trees_in};
 
 use crate::mesh::{Quad, SectionMesh, pack_pos};
 
@@ -27,6 +27,21 @@ const TREE_LEVEL: u8 = 3;
 const SPLIT: f64 = 3.0;
 /// Coarsest nodes are drawn out to this many node widths.
 const VIEW: f64 = 6.0;
+/// Distances from the camera (units) over which streamed sections give way
+/// to far terrain, dithered. Within 3.6 columns everything is meshed for
+/// a camera anywhere in its column (with the server's `STREAM_RADIUS` 6
+/// and the 3 × 3 neighbourhood meshing needs), and a circle fits that area
+/// best, so full detail ends in a round, soft edge instead of a staircase
+/// of columns.
+pub const FADE: (f64, f64) = (1950.0, 2270.0);
+
+/// Whether column `col` is near enough the camera, in column `centre`,
+/// that far terrain never shows there: wholly within the start of the fade
+/// wherever in its column the camera is.
+pub fn hidden(col: IVec2, centre: IVec2) -> bool {
+    let d = (col - centre).abs() + 1;
+    (d.as_dvec2() * SECTION_SIZE as f64).length() <= FADE.0
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct LodKey {
@@ -144,7 +159,11 @@ pub fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
                     .max(if h < SEA_LEVEL { sea } else { i64::MIN });
         }
     }
+    // Side colour below each cell's top: earth, or a building's walls.
+    let mut sides = [BROWN.0; B * B];
+    raise_towns(wg, key, &mut heights, &mut tops, &mut sides);
     let top_colour = |i: i64, j: i64| tops[(j + 1) as usize * B + (i + 1) as usize];
+    let side_colour = |i: i64, j: i64| sides[(j + 1) as usize * B + (i + 1) as usize];
     let base = *heights.iter().min().expect("non-empty");
     // Inner cell (i, j) relative to the base.
     let h = |i: i64, j: i64| -> i32 {
@@ -207,7 +226,8 @@ pub fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
                 let top = h(i, j);
                 let beyond = h(ni, nj);
                 let edge = !(0..n).contains(&ni) || !(0..n).contains(&nj);
-                let (ours, theirs) = (top_colour(i, j), top_colour(ni, nj));
+                let ours = (top_colour(i, j), side_colour(i, j));
+                let theirs = (top_colour(ni, nj), side_colour(ni, nj));
                 if edge {
                     out_spans[k as usize] = Some((0, top, ours));
                     if beyond > top {
@@ -220,12 +240,12 @@ pub fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
             for (spans, f) in [(&out_spans, face), (&in_spans, face ^ 1)] {
                 let mut k = 0;
                 while k < CELLS {
-                    let Some((lo, hi, band)) = spans[k] else {
+                    let Some((lo, hi, (band, side))) = spans[k] else {
                         k += 1;
                         continue;
                     };
                     let mut len = 1;
-                    while k + len < CELLS && spans[k + len] == Some((lo, hi, band)) {
+                    while k + len < CELLS && spans[k + len] == spans[k] {
                         len += 1;
                     }
                     let (i, j) = if along_z {
@@ -238,10 +258,10 @@ pub fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
                     } else {
                         (j + dz.max(0)) as i32
                     };
-                    // Grass (or water) on the top cell of every side, earth
-                    // below.
+                    // Grass (or water, or a roof) on the top cell of every
+                    // side, earth (or walls) below.
                     let split = (hi - 1).max(lo);
-                    for (lo, hi, colour) in [(lo, split, BROWN.0), (split, hi, band)] {
+                    for (lo, hi, colour) in [(lo, split, side), (split, hi, band)] {
                         if hi <= lo {
                             continue;
                         }
@@ -308,6 +328,62 @@ pub fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
     }
 }
 
+/// Raise the cells (with a one-cell border, as in `mesh`) that towns build
+/// on: to where their pieces, stacked from the top down, cover half the
+/// cell (so a lone lamp post doesn't make a spike), with that piece's
+/// colour on top and the colour deeper down on the sides.
+fn raise_towns(
+    wg: &WorldGen,
+    key: LodKey,
+    heights: &mut [i64],
+    tops: &mut [u16],
+    sides: &mut [u16],
+) {
+    const B: i64 = CELLS as i64 + 2;
+    let cell = key.cell();
+    let (ox, oz) = key.origin();
+    let (x0, z0) = (ox - cell, oz - cell);
+    let (x1, z1) = (x0 + B * cell, z0 + B * cell);
+    // Per cell: (top, area covered, colour) of each piece over it.
+    let mut stacks: Vec<Vec<(i64, i64, u16)>> = Vec::new();
+    towns::boxes_in(wg, (x0, x1), (z0, z1), |min, max, colour| {
+        if stacks.is_empty() {
+            stacks.resize_with((B * B) as usize, Vec::new);
+        }
+        let i0 = ((min.x - x0).div_euclid(cell)).max(0);
+        let i1 = ((max.x - 1 - x0).div_euclid(cell)).min(B - 1);
+        let j0 = ((min.z - z0).div_euclid(cell)).max(0);
+        let j1 = ((max.z - 1 - z0).div_euclid(cell)).min(B - 1);
+        for j in j0..=j1 {
+            let (cz0, cz1) = (z0 + j * cell, z0 + (j + 1) * cell);
+            let dz = max.z.min(cz1) - min.z.max(cz0);
+            for i in i0..=i1 {
+                let (cx0, cx1) = (x0 + i * cell, x0 + (i + 1) * cell);
+                let dx = max.x.min(cx1) - min.x.max(cx0);
+                stacks[(j * B + i) as usize].push((max.y, dx * dz, colour.0));
+            }
+        }
+    });
+    let area = cell * cell;
+    for (k, stack) in stacks.iter_mut().enumerate() {
+        stack.sort_unstable_by_key(|&(top, _, _)| std::cmp::Reverse(top));
+        let mut covered = 0;
+        let mut roof = None;
+        for &(top, a, colour) in stack.iter() {
+            covered += a;
+            if roof.is_none() && 2 * covered >= area {
+                roof = Some((top, colour));
+                tops[k] = colour;
+                sides[k] = colour;
+                heights[k] = heights[k].max((top + cell / 2).div_euclid(cell));
+            } else if roof.is_some_and(|(t, c)| covered >= 3 * area && colour != c && top < t) {
+                sides[k] = colour;
+                break;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
@@ -360,8 +436,14 @@ mod tests {
                 .mesh
                 .quads
                 .iter()
-                .filter(|q| q.face() == 2 && q.colour != DARK_GREEN.0 as u32)
-                .filter(|q| q.colour != BROWN.0 as u32 && q.colour != DARK_GREY.0 as u32)
+                .filter(|q| q.face() == 2)
+                // Trees and rocks are drawn too up to `TREE_LEVEL`.
+                .filter(|q| {
+                    level > TREE_LEVEL
+                        || ![DARK_GREEN, BROWN, DARK_GREY]
+                            .iter()
+                            .any(|c| q.colour == c.0 as u32)
+                })
                 .map(|q| q.area())
                 .sum();
             assert_eq!(top_area, (CELLS * CELLS) as i64, "level {level}");
@@ -370,5 +452,33 @@ mod tests {
                 "level {level}: poorly merged"
             );
         }
+    }
+
+    #[test]
+    fn towns_stand_in_the_distance() {
+        let wg = WorldGen::new(1, &ShapeRegistry::builtin());
+        let t = towns::town(1, 0, 0);
+        let t = t.as_ref().as_ref().expect("a town by spawn");
+        let span = SECTION_SIZE as i64;
+        let key = LodKey {
+            level: 1,
+            x: (t.x0 + t.size / 2).div_euclid(span) as i32,
+            z: (t.z0 + t.size / 2).div_euclid(span) as i32,
+        };
+        const B: usize = CELLS + 2;
+        let (mut heights, mut tops, mut sides) = ([i64::MIN; B * B], [0; B * B], [BROWN.0; B * B]);
+        raise_towns(&wg, key, &mut heights, &mut tops, &mut sides);
+        let ground = t.ground.div_euclid(key.cell());
+        let tall = heights.iter().filter(|&&h| h > ground + 8).count();
+        let paved = heights
+            .iter()
+            .filter(|&&h| h >= ground - 1 && h <= ground + 1)
+            .count();
+        assert!(tall > 20, "only {tall} cells of buildings");
+        assert!(paved > 20, "only {paved} cells of streets");
+        assert!(
+            sides.iter().filter(|&&c| c != BROWN.0).count() > tall,
+            "walls keep earth's colour"
+        );
     }
 }

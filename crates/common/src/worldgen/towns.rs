@@ -286,6 +286,37 @@ pub fn for_each(
     }
 }
 
+/// The bounding boxes (min, max corners in units) and colours of the town
+/// pieces above ground in an area, for drawing towns in the distance.
+pub fn boxes_in(
+    wg: &WorldGen,
+    x: (i64, i64),
+    z: (i64, i64),
+    mut f: impl FnMut(I64Vec3, I64Vec3, Colour),
+) {
+    let s = &wg.structures;
+    for tz in z.0.div_euclid(TOWN)..=(z.1 - 1).div_euclid(TOWN) {
+        for tx in x.0.div_euclid(TOWN)..=(x.1 - 1).div_euclid(TOWN) {
+            let town = town(wg.seed, tx, tz);
+            let Some(t) = town.as_ref() else {
+                continue;
+            };
+            let near = t.x0 < x.1 && t.x0 + t.size > x.0 && t.z0 < z.1 && t.z0 + t.size > z.0;
+            if !near {
+                continue;
+            }
+            let pieces = cached(&PIECES, (wg.seed, tx, tz), || build(wg, t));
+            for &(p, shape, o, c) in pieces.iter() {
+                let max = p + s.size(shape, o).as_i64vec3();
+                let hits = p.x < x.1 && max.x > x.0 && p.z < z.1 && max.z > z.0;
+                if hits && max.y > t.ground {
+                    f(p, max, c);
+                }
+            }
+        }
+    }
+}
+
 fn build(wg: &WorldGen, t: &Town) -> Vec<Piece> {
     let mut b = Build::new(&wg.structures);
     match t.kind {

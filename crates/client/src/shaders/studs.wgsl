@@ -22,6 +22,7 @@ struct VsOut {
     @location(0) rel: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) @interpolate(flat) colour: u32,
+    @location(3) @interpolate(flat) side: f32,
 };
 
 @vertex
@@ -74,6 +75,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) inst: u32) -
     var out: VsOut;
     out.clip = g.view_proj * vec4(rel, 1.0);
     out.rel = rel;
+    out.side = blend_side(d);
     out.normal = normal;
     out.colour = s.face_colour >> 3u;
     return out;
@@ -90,7 +92,11 @@ fn colour(in: VsOut) -> vec3<f32> {
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    return vec4(colour(in), 1.0);
+    let c = colour(in);
+    if blended_out(in.side, in.rel, in.clip.xy) {
+        discard;
+    }
+    return vec4(c, 1.0);
 }
 
 // Placement preview, as in terrain.wgsl.
@@ -102,5 +108,9 @@ fn fs_ghost(in: VsOut) -> @location(0) vec4<f32> {
 // Glass: lit and faintly tinted, mostly see-through.
 @fragment
 fn fs_glass(in: VsOut) -> @location(0) vec4<f32> {
-    return vec4(colour(in), GLASS_ALPHA);
+    let c = colour(in);
+    if blended_out(in.side, in.rel, in.clip.xy) {
+        discard;
+    }
+    return vec4(c, GLASS_ALPHA);
 }

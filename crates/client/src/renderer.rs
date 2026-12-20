@@ -78,7 +78,16 @@ struct Globals {
     refract: [f32; 4],
     /// Ripples: camera-relative x and z, age in seconds, strength.
     ripples: [[f32; 4]; MAX_RIPPLES],
+    /// Where full detail gives way to far terrain: distances (units) where
+    /// the dithered blend starts and ends; z is 1 when blending at all.
+    lod_fade: [f32; 4],
 }
+
+/// Marks in a draw's rotation (`w` of a quaternion with no xyz, which
+/// leaves it the identity): a streamed section, which fades out with
+/// distance, and far terrain, which fades in.
+const SECTION_MARK: f32 = 2.0;
+const LOD_MARK: f32 = -2.0;
 
 /// Ripples on the water drawn at once.
 pub const MAX_RIPPLES: usize = 16;
@@ -1050,6 +1059,12 @@ impl Renderer {
                 ]
             },
             refract: [self.refract as u8 as f32, 0.0, 0.0, 0.0],
+            lod_fade: [
+                crate::lod::FADE.0 as f32,
+                crate::lod::FADE.1 as f32,
+                1.0,
+                0.0,
+            ],
             ripples: {
                 let mut out = [[0.0; 4]; MAX_RIPPLES];
                 for (o, (at, age, strength)) in out.iter_mut().zip(&self.water.1) {
@@ -1099,7 +1114,7 @@ impl Renderer {
         let particles_at = clouds_at + self.clouds.is_some() as u32;
         let moving_at = particles_at + self.particles.is_some() as u32;
         let still = DQuat::IDENTITY;
-        let offsets: Vec<[f32; 8]> = draws
+        let mut offsets: Vec<[f32; 8]> = draws
             .iter()
             .map(|(pos, _)| (pos.origin().as_dvec3(), 1.0, still))
             .chain(
@@ -1133,6 +1148,12 @@ impl Renderer {
             .chain(hud_offsets.iter().copied())
             .collect();
         let hotbar_at = (offsets.len() - hud_offsets.len()) as u32;
+        for o in &mut offsets[..draws.len()] {
+            o[7] = SECTION_MARK;
+        }
+        for o in &mut offsets[lods_at as usize..][..lods.len()] {
+            o[7] = LOD_MARK;
+        }
         // Sections that may have studs within the fade distance: nearest
         // point of the section's box (studs may overhang by a brick).
         let stud_reach = STUD_FADE[1] as f64 + MAX_BRICK_EXTENT as f64;
@@ -1609,6 +1630,7 @@ impl Renderer {
             sky: [0.0; 4],
             stud_fade: [1e6, 2e6, 0.0, 0.0],
             light_count: [0.0; 4],
+            lod_fade: [0.0; 4],
             ..*scene
         };
         let Some(hud) = self.hud else {

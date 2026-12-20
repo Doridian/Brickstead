@@ -26,6 +26,7 @@ struct VsOut {
     @location(7) @interpolate(flat) tu: vec3<f32>,
     @location(8) @interpolate(flat) tv: vec3<f32>,
     @location(6) @interpolate(flat) scale: f32,
+    @location(9) @interpolate(flat) side: f32,
 };
 
 const CORNERS = array<vec2<f32>, 4>(vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(1.0, 1.0), vec2(0.0, 1.0));
@@ -75,6 +76,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
     out.tu = rotate(d.rot, u);
     out.tv = rotate(d.rot, v);
     out.scale = d.origin.w;
+    out.side = blend_side(d);
     return out;
 }
 
@@ -276,7 +278,11 @@ fn colour(in: VsOut) -> vec3<f32> {
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    return vec4(colour(in), 1.0);
+    let c = colour(in);
+    if blended_out(in.side, in.rel, in.clip.xy) {
+        discard;
+    }
+    return vec4(c, 1.0);
 }
 
 // Placement preview: brightened and translucent.
@@ -288,7 +294,11 @@ fn fs_ghost(in: VsOut) -> @location(0) vec4<f32> {
 // Glass: lit and faintly tinted, mostly see-through.
 @fragment
 fn fs_glass(in: VsOut) -> @location(0) vec4<f32> {
-    return vec4(colour(in), GLASS_ALPHA);
+    let c = colour(in);
+    if blended_out(in.side, in.rel, in.clip.xy) {
+        discard;
+    }
+    return vec4(c, GLASS_ALPHA);
 }
 
 // ---------------------------------------------------------------------------
@@ -388,6 +398,14 @@ fn view_depth(z: f32) -> f32 {
 
 @fragment
 fn fs_water(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let c = water(in, front);
+    if blended_out(in.side, in.rel, in.clip.xy) {
+        discard;
+    }
+    return c;
+}
+
+fn water(in: VsOut, front: bool) -> vec4<f32> {
     // Units a pixel covers here (before any branching, for fwidth).
     let footprint = max(length(fwidth(in.rel.xz)), 1e-3);
     let base = colours[in.face_edges_colour.z].rgb;

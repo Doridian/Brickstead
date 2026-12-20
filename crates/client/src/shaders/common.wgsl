@@ -41,6 +41,9 @@ struct Globals {
     // Ripples on the water: camera-relative x and z, age (seconds), and
     // strength (0 for none).
     ripples: array<vec4<f32>, 16>,
+    // Full detail gives way to far terrain between distances x and y
+    // (units), dithered; z: 1 to blend at all.
+    lod_fade: vec4<f32>,
 };
 
 // How far a lamp's light reaches (units), and its colour and strength.
@@ -72,6 +75,36 @@ struct Draw {
     rot: vec4<f32>,
 };
 @group(0) @binding(2) var<storage, read> offsets: array<Draw>;
+
+// Which side of the blend into far terrain a draw is on, from the mark in
+// its rotation's w (renderer.rs): 1 a streamed section, -1 far terrain,
+// 0 neither (always drawn).
+fn blend_side(d: Draw) -> f32 {
+    if d.rot.w > 1.5 {
+        return 1.0;
+    }
+    if d.rot.w < -1.5 {
+        return -1.0;
+    }
+    return 0.0;
+}
+
+// Whether a fragment of a draw on blend side `side` at camera-relative `rel`
+// and pixel `pix` gives way to the other side. The two sides use the same
+// threshold, so each pixel of the band shows exactly one of them, without
+// gaps or z-fighting where they overlap.
+fn blended_out(side: f32, rel: vec3<f32>, pix: vec2<f32>) -> bool {
+    if side == 0.0 || g.lod_fade.z == 0.0 {
+        return false;
+    }
+    let t = clamp((length(rel.xz) - g.lod_fade.x) / (g.lod_fade.y - g.lod_fade.x), 0.0, 1.0);
+    // Interleaved gradient noise: a fine, even dither.
+    let n = fract(52.9829189 * fract(dot(pix, vec2(0.06711056, 0.00583715))));
+    if side > 0.0 {
+        return t > n;
+    }
+    return t <= n;
+}
 
 fn rotate(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
     return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v);

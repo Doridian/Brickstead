@@ -273,6 +273,8 @@ The radii below are tunable.
 - **Quads.** LOD meshes are greedy-meshed quads of 8 bytes each (position, size, face, material).
 - `first_instance` in indirect draws is optional on WebGPU, so per-draw data is looked up from `instance_index` plus a base in the draw record. Native and web use the same scheme.
 - Constructs reuse section meshing in local space and are drawn with a per-construct transform.
+- **Blending.** Streamed sections and far terrain cross over between 1950 and 2270 units from the camera, a circle that always lies within the meshed columns. Each fragment in that band is dithered (interleaved gradient noise) to one side or the other with the same threshold. So the edge of full detail is round and soft instead of a staircase of columns, and stale far nodes that still overlap new sections can't z-fight with them. Far terrain is selected everywhere outside the start of the band.
+- **Towns in the distance.** Far nodes raise their cells to the town pieces over them. A cell's height is where those pieces, stacked from the top down, cover half its area (so a lone lamp post doesn't make a spike). It is topped with that piece's colour, and its sides take the colour found deeper down (walls under a roof).
 
 ## 12. Threads and the browser
 

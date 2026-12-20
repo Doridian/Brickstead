@@ -627,7 +627,7 @@ impl Terrain {
         let centre = IVec2::new(s.x, s.z);
         if self.lod_centre != Some(centre) {
             self.lod_centre = Some(centre);
-            self.lod_wanted = lod::select(cam, |col| full_detail(col, centre))
+            self.lod_wanted = lod::select(cam, |col| lod::hidden(col, centre))
                 .into_iter()
                 .collect();
             let mut queue: Vec<LodKey> = self
@@ -669,15 +669,6 @@ impl Terrain {
             self.known.contains(&n) || self.columns.get(&column(n)).is_some_and(|&top| n.0.y > top)
         })
     }
-}
-
-/// Whether column `col` is drawn in full detail with the camera in column
-/// `centre`: the server streams columns within `STREAM_RADIUS`, and a
-/// column is meshed once its whole 3 × 3 neighbourhood has arrived.
-fn full_detail(col: IVec2, centre: IVec2) -> bool {
-    let r = superbrick_server::STREAM_RADIUS;
-    (-1..=1)
-        .all(|dz| (-1..=1).all(|dx| (col + IVec2::new(dx, dz) - centre).length_squared() <= r * r))
 }
 
 fn neighbourhood(pos: SectionPos) -> impl Iterator<Item = SectionPos> {
@@ -775,11 +766,24 @@ mod tests {
         }
         assert!(expected > 50);
         assert!(t.unmeshed.iter().all(|&p| !t.ready(p)));
-        // Far terrain is complete, and covers no column shown in detail.
+        // Far terrain is complete, stays out of the columns that never
+        // show it, and the shown columns reach past where it fades in.
         assert!(!t.lod_wanted.is_empty());
         assert_eq!(t.lod_shown, t.lod_wanted);
+        let centre = column(SectionPos::containing(cam.floor().as_i64vec3()));
         for k in t.lod_shown.iter().filter(|k| k.level == 1) {
-            assert!(!shown_cols.contains(&IVec2::new(k.x, k.z)), "{k:?}");
+            assert!(!lod::hidden(IVec2::new(k.x, k.z), centre), "{k:?}");
+        }
+        for z in -r..=r {
+            for x in -r..=r {
+                let near = (IVec2::new(x, z) - centre).abs().as_dvec2() * SECTION_SIZE as f64;
+                if (near - SECTION_SIZE as f64).max(glam::DVec2::ZERO).length() < lod::FADE.1 {
+                    assert!(
+                        shown_cols.contains(&IVec2::new(x, z)),
+                        "column {x},{z} inside the fade"
+                    );
+                }
+            }
         }
 
         end.send(ClientMsg::Position(DVec3::new(1e7, 0.0, 0.0)))

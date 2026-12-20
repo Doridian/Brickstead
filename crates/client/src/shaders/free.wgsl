@@ -23,6 +23,7 @@ struct VsOut {
     @location(4) @interpolate(flat) c1: vec3<f32>,
     @location(5) @interpolate(flat) c2: vec3<f32>,
     @location(6) @interpolate(flat) c3: vec3<f32>,
+    @location(7) @interpolate(flat) side: f32,
 };
 
 const ORDER = array<u32, 6>(0u, 1u, 2u, 0u, 2u, 3u);
@@ -47,6 +48,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
     // Corners 0, 1, 2 are never the same (only 2 and 3 may be).
     out.normal = normalize(cross(c[1] - c[0], c[2] - c[0]));
     out.colour_edges = q.colour_edges;
+    out.side = blend_side(offsets[section]);
     out.c0 = c[0];
     out.c1 = c[1];
     out.c2 = c[2];
@@ -95,7 +97,11 @@ fn colour(in: VsOut) -> vec3<f32> {
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    return vec4(colour(in), 1.0);
+    let c = colour(in);
+    if blended_out(in.side, in.rel, in.clip.xy) {
+        discard;
+    }
+    return vec4(c, 1.0);
 }
 
 @fragment
@@ -106,5 +112,9 @@ fn fs_ghost(in: VsOut) -> @location(0) vec4<f32> {
 // Glass: lit and faintly tinted, mostly see-through.
 @fragment
 fn fs_glass(in: VsOut) -> @location(0) vec4<f32> {
-    return vec4(colour(in), GLASS_ALPHA);
+    let c = colour(in);
+    if blended_out(in.side, in.rel, in.clip.xy) {
+        discard;
+    }
+    return vec4(c, GLASS_ALPHA);
 }
