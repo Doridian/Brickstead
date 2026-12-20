@@ -32,6 +32,9 @@ fn rotate(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
     return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v);
 }
 
+// Opacity of see-through bricks.
+const CLEAR_ALPHA = 0.45;
+
 const AXES = array<vec3<f32>, 3>(vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0), vec3(0.0, 0.0, 1.0));
 
 fn unpack_pos(p: u32) -> vec3<f32> {

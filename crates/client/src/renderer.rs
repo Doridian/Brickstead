@@ -47,8 +47,11 @@ struct Globals {
 /// A section's geometry on the GPU.
 struct GpuSection {
     bind: wgpu::BindGroup,
+    /// Opaque quads and studs; the see-through ones follow them.
     quads: u32,
     studs: u32,
+    clear_quads: u32,
+    clear_studs: u32,
 }
 
 pub struct Renderer {
@@ -71,6 +74,8 @@ pub struct Renderer {
     hud: Option<crate::build::Hud>,
     ghost_terrain: wgpu::RenderPipeline,
     ghost_studs: wgpu::RenderPipeline,
+    clear_terrain: wgpu::RenderPipeline,
+    clear_studs: wgpu::RenderPipeline,
     /// Placement preview, drawn translucent over everything else.
     ghost: Option<(SectionPos, GpuSection)>,
     /// Other players: one mesh, drawn at each origin.
@@ -265,6 +270,22 @@ impl Renderer {
             studs_src,
             Pass::Ghost,
         );
+        let clear_terrain = create_pipeline(
+            &device,
+            &layout,
+            config.format,
+            "clear terrain",
+            terrain_src,
+            Pass::Clear,
+        );
+        let clear_studs = create_pipeline(
+            &device,
+            &layout,
+            config.format,
+            "clear studs",
+            studs_src,
+            Pass::Clear,
+        );
         let overlay_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("overlay"),
             bind_group_layouts: &[Some(&globals_layout)],
@@ -302,6 +323,8 @@ impl Renderer {
             hud: None,
             ghost_terrain,
             ghost_studs,
+            clear_terrain,
+            clear_studs,
             ghost: None,
             avatar: None,
             avatars: Vec::new(),
@@ -374,8 +397,10 @@ impl Renderer {
         });
         GpuSection {
             bind,
-            quads: mesh.quads.len() as u32,
-            studs: mesh.studs.len() as u32,
+            quads: mesh.quads.len() as u32 - mesh.clear_quads,
+            studs: mesh.studs.len() as u32 - mesh.clear_studs,
+            clear_quads: mesh.clear_quads,
+            clear_studs: mesh.clear_studs,
         }
     }
 
@@ -672,6 +697,28 @@ impl Renderer {
                     pass.draw(0..STUD_VERTS, first..first + avatar.studs);
                 }
             }
+            // See-through faces, after everything opaque.
+            pass.set_pipeline(&self.clear_terrain);
+            for (i, (_, section)) in draws.iter().enumerate() {
+                if section.clear_quads == 0 || !section_seen(&offsets[i]) {
+                    continue;
+                }
+                pass.set_bind_group(1, &section.bind, &[]);
+                let (from, i) = (section.quads * 6, i as u32);
+                pass.draw(from..from + section.clear_quads * 6, i..i + 1);
+            }
+            pass.set_pipeline(&self.clear_studs);
+            for (i, (_, section)) in draws.iter().enumerate() {
+                if section.clear_studs == 0
+                    || !near_studs(&offsets[i])
+                    || !section_seen(&offsets[i])
+                {
+                    continue;
+                }
+                pass.set_bind_group(1, &section.bind, &[]);
+                let first = ((i as u32) << STUD_INDEX_BITS) + section.studs;
+                pass.draw(0..STUD_VERTS, first..first + section.clear_studs);
+            }
             if let Some((_, ghost)) = &self.ghost {
                 let i = ghost_at;
                 pass.set_bind_group(1, &ghost.bind, &[]);
@@ -772,6 +819,8 @@ enum Pass {
     /// Translucent preview: depth-tested but not written, alpha-blended,
     /// using the `fs_ghost` entry point.
     Ghost,
+    /// See-through bricks (water): like `Ghost`, with `fs_clear`.
+    Clear,
     /// Screen overlay: drawn on top, alpha-blended.
     Overlay,
 }
@@ -817,10 +866,10 @@ fn create_pipeline(
         multisample: wgpu::MultisampleState::default(),
         fragment: Some(wgpu::FragmentState {
             module: &shader,
-            entry_point: Some(if pass == Pass::Ghost {
-                "fs_ghost"
-            } else {
-                "fs_main"
+            entry_point: Some(match pass {
+                Pass::Ghost => "fs_ghost",
+                Pass::Clear => "fs_clear",
+                Pass::Scene | Pass::Overlay => "fs_main",
             }),
             compilation_options: Default::default(),
             targets: &[Some(wgpu::ColorTargetState {

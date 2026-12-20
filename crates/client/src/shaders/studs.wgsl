@@ -92,3 +92,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 fn fs_ghost(in: VsOut) -> @location(0) vec4<f32> {
     return vec4(mix(colour(in), vec3(1.0), 0.25), 0.55);
 }
+
+// Studs of see-through bricks, as in terrain.wgsl.
+@fragment
+fn fs_clear(in: VsOut) -> @location(0) vec4<f32> {
+    return vec4(colour(in), CLEAR_ALPHA);
+}

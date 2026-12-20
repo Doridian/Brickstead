@@ -303,7 +303,7 @@ pub fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
         scale: cell as f32,
         mesh: SectionMesh {
             quads,
-            studs: Vec::new(),
+            ..Default::default()
         },
     }
 }

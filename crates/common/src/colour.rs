@@ -72,6 +72,12 @@ pub const COLOURS: &[ColourDef] = &[
     },
 ];
 
+/// Whether bricks of this colour are see-through (drawn blended, and
+/// hiding only other see-through faces).
+pub fn is_clear(c: Colour) -> bool {
+    c == WATER
+}
+
 pub fn get(c: Colour) -> Option<&'static ColourDef> {
     COLOURS.get(c.0 as usize)
 }

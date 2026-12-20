@@ -19,17 +19,22 @@
 //! is covered, which falls out of the same rasterisation.
 
 use std::collections::HashMap;
+use superbrick_common::colour::is_clear;
 
 use superbrick_common::lattice::{SectionPos, UnitBox};
 use superbrick_common::orientation::Dir;
 use superbrick_common::shape::{ConnectorKind, ShapeRegistry};
 use superbrick_common::world::World;
 
-/// A section's renderable geometry.
+/// A section's renderable geometry. The last `clear_quads` quads and
+/// `clear_studs` studs are see-through and drawn blended after everything
+/// else.
 #[derive(Default)]
 pub struct SectionMesh {
     pub quads: Vec<Quad>,
     pub studs: Vec<Stud>,
+    pub clear_quads: u32,
+    pub clear_studs: u32,
 }
 
 impl SectionMesh {
@@ -140,11 +145,13 @@ pub fn mesh_section(reg: &ShapeRegistry, world: &World, pos: SectionPos) -> Sect
             .expect("world holds a shape the registry does not know")
     };
 
-    let mut planes: HashMap<(u8, i32), Side> = HashMap::new();
+    // Opaque faces, then see-through ones.
+    let mut layers: [HashMap<(u8, i32), Side>; 2] = Default::default();
     let mut extent: Option<UnitBox> = None;
     for (_, brick) in section.iter() {
         let origin = brick.pos.get();
         let sh = shape(brick.kind.shape);
+        let planes = &mut layers[is_clear(brick.kind.colour) as usize];
         for b in sh.placed_boxes(brick.orient) {
             let b = b.translate(origin);
             extent = Some(extent.map_or(b, |e| UnitBox::new(e.min.min(b.min), e.max.max(b.max))));
@@ -173,25 +180,41 @@ pub fn mesh_section(reg: &ShapeRegistry, world: &World, pos: SectionPos) -> Sect
         return SectionMesh::default();
     };
 
-    // Everything touching our bricks, own bricks included.
+    // Everything touching our bricks, own bricks included. Opaque bricks
+    // hide any face against them; see-through ones only see-through faces.
     let origin = pos.origin();
     let query = UnitBox::new(extent.min - 1, extent.max + 1).to_world(origin);
     world.query(reg, query, |_, brick| {
         let at = (brick.pos - origin).as_ivec3();
+        let hides = if is_clear(brick.kind.colour) {
+            1..
+        } else {
+            0..
+        };
         for b in shape(brick.kind.shape).placed_boxes(brick.orient) {
             for (face, plane, rect) in faces(b.translate(at)) {
-                if let Some(side) = planes.get_mut(&(face ^ 1, plane)) {
-                    side.hide.push(rect);
+                for planes in &mut layers[hides.clone()] {
+                    if let Some(side) = planes.get_mut(&(face ^ 1, plane)) {
+                        side.hide.push(rect);
+                    }
                 }
             }
         }
     });
 
     let mut out = SectionMesh::default();
+    let mut clear = SectionMesh::default();
     let mut scratch = Scratch::default();
-    for (&(face, plane), side) in &planes {
+    for (&(face, plane), side) in &layers[0] {
         mesh_side(face, plane, side, &mut scratch, &mut out);
     }
+    for (&(face, plane), side) in &layers[1] {
+        mesh_side(face, plane, side, &mut scratch, &mut clear);
+    }
+    out.clear_quads = clear.quads.len() as u32;
+    out.clear_studs = clear.studs.len() as u32;
+    out.quads.append(&mut clear.quads);
+    out.studs.append(&mut clear.studs);
     out
 }
 
@@ -422,5 +445,43 @@ mod tests {
         let q = m.quads;
         // 80 × 24 × 80 block.
         assert_eq!(areas(&q), [1920, 1920, 6400, 6400, 1920, 1920]);
+    }
+
+    #[test]
+    fn water_shows_what_is_under_it_but_hides_itself() {
+        let reg = ShapeRegistry::builtin();
+        let mut world = World::new();
+        let mut put = |name: &str, pos: [i64; 3], colour: Colour| {
+            world
+                .place(
+                    &reg,
+                    Brick {
+                        kind: BrickKind {
+                            shape: reg.by_name(name).unwrap(),
+                            colour,
+                        },
+                        pos: I64Vec3::from_array(pos),
+                        orient: Orientation::IDENTITY,
+                        flags: BrickFlags::default(),
+                    },
+                )
+                .unwrap();
+        };
+        let water = superbrick_common::colour::WATER;
+        put("brick_2x2", [100, 100, 100], Colour(0));
+        put("plate_2x2", [100, 112, 100], water);
+        put("plate_2x2", [120, 112, 100], water);
+        let m = mesh_section(&reg, &world, SectionPos(Default::default()));
+        let (opaque, clear) = m.quads.split_at(m.quads.len() - m.clear_quads as usize);
+        // The brick's top still shows, through the water.
+        assert!(opaque.iter().any(|q| q.face() == 2));
+        // The water's bottom on the brick is hidden, and so are the two
+        // plates' touching sides; the second plate's bottom is open.
+        let faces = |f: u8| clear.iter().filter(|q| q.face() == f).count();
+        assert_eq!(faces(3), 1);
+        assert_eq!(faces(0), 1);
+        assert_eq!(faces(1), 1);
+        assert!(clear.iter().all(|q| q.colour == water.0 as u32));
+        assert_eq!(m.clear_studs, 8);
     }
 }
