@@ -220,6 +220,41 @@ impl BrickShape {
         Self::new(name, vec![UnitBox::new(IVec3::ZERO, size)], connectors)
     }
 
+    /// A seat, two studs square: a plate-high front half to sit on,
+    /// facing -Z, and a back four plates tall with two studs on top.
+    pub fn seat(name: impl Into<String>) -> Self {
+        let s = UNITS_PER_STUD;
+        let p = UNITS_PER_PLATE;
+        let mut connectors = Vec::new();
+        for x in [s / 2, s + s / 2] {
+            connectors.push(Connector {
+                pos: IVec3::new(x, 4 * p, s + s / 2),
+                dir: Dir::PosY,
+                kind: ConnectorKind::Stud,
+            });
+            for z in [s / 2, s + s / 2] {
+                connectors.push(Connector {
+                    pos: IVec3::new(x, 0, z),
+                    dir: Dir::NegY,
+                    kind: ConnectorKind::AntiStud,
+                });
+            }
+        }
+        Self::new(
+            name,
+            vec![
+                UnitBox::new(IVec3::ZERO, IVec3::new(2 * s, p, s)),
+                UnitBox::new(IVec3::new(0, 0, s), IVec3::new(2 * s, 4 * p, 2 * s)),
+            ],
+            connectors,
+        )
+    }
+
+    /// Whether this is something to sit in and drive from.
+    pub fn is_seat(&self) -> bool {
+        self.name.starts_with("seat")
+    }
+
     /// An inverted slope, `studs_x` wide and two studs deep, a brick tall:
     /// flat on top with studs, standing on the back row only and sloping
     /// up underneath towards +Z to a plate-high lip at the front.
@@ -392,6 +427,8 @@ impl ShapeRegistry {
             ))
             .expect("builtin shapes are valid");
         }
+        reg.register(BrickShape::seat("seat_2x2"))
+            .expect("builtin shapes are valid");
         reg
     }
 

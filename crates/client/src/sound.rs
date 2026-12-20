@@ -259,6 +259,9 @@ mod output {
     /// Sounds playing: samples and how far through.
     type Voices = Arc<Mutex<Vec<(Vec<f32>, usize)>>>;
 
+    /// Frames per audio buffer asked for.
+    const BUFFER_FRAMES: u32 = 1024;
+
     pub struct Output {
         voices: Voices,
         rate: f32,
@@ -273,12 +276,21 @@ mod output {
                 .map_err(|e| log::warn!("audio config: {e}"))
                 .ok()?;
             let format = config.sample_format();
+            // A roomier buffer than ALSA's default (about 20 ms), so busy
+            // frames (terrain loading) don't starve it.
+            let buffer = match *config.buffer_size() {
+                cpal::SupportedBufferSize::Range { min, max } => {
+                    cpal::BufferSize::Fixed(BUFFER_FRAMES.clamp(min, max))
+                }
+                cpal::SupportedBufferSize::Unknown => cpal::BufferSize::Default,
+            };
             log::info!(
                 "audio: {} Hz, {} channels, {format:?}",
                 config.sample_rate(),
                 config.channels()
             );
-            let config: cpal::StreamConfig = config.into();
+            let mut config: cpal::StreamConfig = config.into();
+            config.buffer_size = buffer;
             let channels = config.channels as usize;
             let voices = Voices::default();
             let mix = {
@@ -298,7 +310,11 @@ mod output {
                     voices.retain(|(samples, at)| *at < samples.len());
                 }
             };
-            let err = |e| log::warn!("audio: {e}");
+            // A glitch now and then isn't worth a line in the log.
+            let err = |e: cpal::Error| match e.kind() {
+                cpal::ErrorKind::Xrun => log::debug!("audio: {e}"),
+                _ => log::warn!("audio: {e}"),
+            };
             let stream = match format {
                 cpal::SampleFormat::I16 => device.build_output_stream(
                     config,

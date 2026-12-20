@@ -195,7 +195,8 @@ impl Terrain {
             ServerMsg::Welcome { .. }
             | ServerMsg::Players(_)
             | ServerMsg::Chat(_)
-            | ServerMsg::Day(_) => {}
+            | ServerMsg::Day(_)
+            | ServerMsg::Riding(_) => {}
         }
     }
 

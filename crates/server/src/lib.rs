@@ -117,7 +117,20 @@ struct Construct {
     /// Ticks it has been still for, and ticks since it came loose.
     still: u32,
     age: u32,
+    /// Who's driving it, if it's a vehicle being driven. It doesn't land
+    /// while driven.
+    ride: Option<Driving>,
 }
+
+struct Driving {
+    /// The driving client's id.
+    client: u32,
+}
+
+/// How far from a seat a player may board it (units), and the most bricks
+/// a vehicle may have.
+const BOARD_REACH: f64 = 800.0;
+const MAX_VEHICLE_BRICKS: usize = 2048;
 
 /// A construct lands after being still this many ticks, or this long
 /// after coming loose whatever it's doing.
@@ -285,6 +298,15 @@ impl Server {
         for i in 0..self.clients.len() {
             self.stream(i);
         }
+        let gone: Vec<u32> = self
+            .clients
+            .iter()
+            .filter(|c| c.gone)
+            .map(|c| c.id)
+            .collect();
+        for id in gone {
+            self.release(id);
+        }
         self.clients.retain(|c| !c.gone);
         self.step_constructs();
         if self.ticks.is_multiple_of(PLAYERS_INTERVAL) {
@@ -389,6 +411,25 @@ impl Server {
                         self.seen_unsaved = true;
                     }
                 }
+            }
+            ClientMsg::Board(seat) => self.board(i, seat),
+            ClientMsg::Drive { throttle, steer } => {
+                let id = self.clients[i].id;
+                let driven = self
+                    .constructs
+                    .iter()
+                    .find(|c| c.ride.as_ref().is_some_and(|r| r.client == id));
+                if let Some(c) = driven {
+                    self.physics.steer(
+                        c.body,
+                        throttle.clamp(-1, 1) as f32,
+                        steer.clamp(-1, 1) as f32,
+                    );
+                }
+            }
+            ClientMsg::Leave => {
+                let id = self.clients[i].id;
+                self.release(id);
             }
             ClientMsg::Resend { x, z } => {
                 let c = &mut self.clients[i];
@@ -587,58 +628,182 @@ impl Server {
             freed,
         );
         for bricks in falling {
-            for b in &bricks {
-                let Some(r) = self.world.find(&self.reg, b.key()) else {
-                    continue;
-                };
-                self.world.remove(&self.reg, r);
-                let (section, from_version) = self.touched(r.section);
-                self.broadcast_edit(
-                    section,
-                    from_version,
-                    EditOp::Remove(WireBrick::new(b)),
-                    None,
-                );
-            }
-            self.next_construct += 1;
-            let id = self.next_construct;
-            log::debug!("{} bricks fall as construct {id}", bricks.len());
-            let wire: Vec<WireBrick> = bricks.iter().map(WireBrick::new).collect();
-            let bounds = bricks
-                .iter()
-                .map(|b| self.reach(b))
-                .reduce(|a, b| WorldBox {
-                    min: a.min.min(b.min),
-                    max: a.max.max(b.max),
-                })
-                .expect("components are not empty");
-            let centre = (bounds.min + bounds.max) / 2;
-            // Topple away from whoever cut it.
-            let away = cutter
-                .map(|p| centre.as_dvec3() - p)
-                .map(|d| DVec3::new(d.x, 0.0, d.z).normalize_or_zero())
-                .unwrap_or_default();
-            let spin = DVec3::Y.cross(away) * TOPPLE_SPIN;
-            // Turning about the base, not the centre: the centre moves.
-            let push = away * TOPPLE_SPIN * (centre.y - bounds.min.y) as f64;
-            let body = self
-                .physics
-                .add_body(&self.reg, &bricks, centre, spin, push);
-            for c in &mut self.clients {
-                c.send(ServerMsg::ConstructSpawn {
-                    id,
-                    bricks: wire.clone(),
-                    centre: centre.to_array(),
-                });
-            }
-            self.constructs.push(Construct {
+            self.lift_out(bricks, cutter);
+        }
+    }
+
+    /// Take `bricks` out of the world and make them a construct, pushed
+    /// over away from `cutter` if given. Returns its index.
+    fn lift_out(&mut self, bricks: Vec<Brick>, cutter: Option<DVec3>) -> usize {
+        for b in &bricks {
+            let Some(r) = self.world.find(&self.reg, b.key()) else {
+                continue;
+            };
+            self.world.remove(&self.reg, r);
+            let (section, from_version) = self.touched(r.section);
+            self.broadcast_edit(
+                section,
+                from_version,
+                EditOp::Remove(WireBrick::new(b)),
+                None,
+            );
+        }
+        self.next_construct += 1;
+        let id = self.next_construct;
+        log::debug!("{} bricks fall as construct {id}", bricks.len());
+        let wire: Vec<WireBrick> = bricks.iter().map(WireBrick::new).collect();
+        let bounds = bricks
+            .iter()
+            .map(|b| self.reach(b))
+            .reduce(|a, b| WorldBox {
+                min: a.min.min(b.min),
+                max: a.max.max(b.max),
+            })
+            .expect("components are not empty");
+        let centre = (bounds.min + bounds.max) / 2;
+        // Topple away from whoever cut it.
+        let away = cutter
+            .map(|p| centre.as_dvec3() - p)
+            .map(|d| DVec3::new(d.x, 0.0, d.z).normalize_or_zero())
+            .unwrap_or_default();
+        let spin = DVec3::Y.cross(away) * TOPPLE_SPIN;
+        // Turning about the base, not the centre: the centre moves.
+        let push = away * TOPPLE_SPIN * (centre.y - bounds.min.y) as f64;
+        let body = self
+            .physics
+            .add_body(&self.reg, &bricks, centre, spin, push);
+        for c in &mut self.clients {
+            c.send(ServerMsg::ConstructSpawn {
                 id,
-                bricks,
-                centre,
-                body,
-                still: 0,
-                age: 0,
+                bricks: wire.clone(),
+                centre: centre.to_array(),
             });
+        }
+        self.constructs.push(Construct {
+            id,
+            bricks,
+            centre,
+            body,
+            still: 0,
+            age: 0,
+            ride: None,
+        });
+        self.constructs.len() - 1
+    }
+
+    /// Client `i` wants to drive from `seat`: lift the seat and every
+    /// brick joined to it (short of anchors) out of the world as a
+    /// construct they drive.
+    fn board(&mut self, i: usize, seat: WireBrick) {
+        let c = &self.clients[i];
+        let (Some(_), Some(eye)) = (c.player, c.pos) else {
+            return;
+        };
+        let id = c.id;
+        if self
+            .constructs
+            .iter()
+            .any(|k| k.ride.as_ref().is_some_and(|r| r.client == id))
+        {
+            return;
+        }
+        let Some(seat) = seat.brick(&self.reg) else {
+            return;
+        };
+        let Some(shape) = self.reg.get(seat.kind.shape).filter(|s| s.is_seat()) else {
+            return;
+        };
+        // Where the driver sits: the middle of the seat's front half.
+        let base = shape
+            .placed_boxes(seat.orient)
+            .next()
+            .expect("a seat has boxes")
+            .to_world(seat.pos);
+        let sit = DVec3::new(
+            (base.min.x + base.max.x) as f64 / 2.0,
+            base.max.y as f64,
+            (base.min.z + base.max.z) as f64 / 2.0,
+        );
+        let reach = self.reach(&seat);
+        self.load_around(reach);
+        let mid = (reach.min + reach.max).as_dvec3() / 2.0;
+        if self.world.find(&self.reg, seat.key()).is_none() || mid.distance(eye) > BOARD_REACH {
+            return;
+        }
+        let forward = seat.orient.apply(IVec3::NEG_Z).as_dvec3();
+
+        // Everything joined to the seat that isn't an anchor.
+        let mut bricks = vec![seat];
+        let mut seen = HashSet::from([seat.key()]);
+        let mut k = 0;
+        while k < bricks.len() {
+            let b = bricks[k];
+            k += 1;
+            let reach = self.reach(&b);
+            self.load_around(reach);
+            for n in connect::connected(&self.reg, &self.world, &b) {
+                if n.flags.anchors() || !seen.insert(n.key()) {
+                    continue;
+                }
+                bricks.push(n);
+                if bricks.len() > MAX_VEHICLE_BRICKS {
+                    self.clients[i].send(ServerMsg::Chat(format!(
+                        "too big to drive: more than {MAX_VEHICLE_BRICKS} bricks"
+                    )));
+                    return;
+                }
+            }
+        }
+        let (lo, hi) = bricks
+            .iter()
+            .filter_map(|b| {
+                Some(
+                    self.reg
+                        .get(b.kind.shape)?
+                        .placed_bounds(b.orient)
+                        .to_world(b.pos),
+                )
+            })
+            .fold((I64Vec3::MAX, I64Vec3::MIN), |(lo, hi), w| {
+                (lo.min(w.min), hi.max(w.max))
+            });
+        let k = self.lift_out(bricks, None);
+        let c = &mut self.constructs[k];
+        let centre = c.centre.as_dvec3();
+        let inset = UNITS_PER_STUD as f64 / 2.0;
+        let (lo, hi) = (lo.as_dvec3() + inset, hi.as_dvec3() - inset);
+        let corners = [(lo.x, lo.z), (hi.x, lo.z), (lo.x, hi.z), (hi.x, hi.z)]
+            .map(|(x, z)| DVec3::new(x, lo.y, z) - centre)
+            .to_vec();
+        let seat = sit - centre;
+        c.ride = Some(Driving { client: id });
+        self.physics.drive(c.body, corners, forward);
+        let ride = protocol::Ride {
+            id: c.id,
+            seat: seat.to_array(),
+            forward: forward.to_array(),
+        };
+        log::info!(
+            "player {id} drives construct {} ({} bricks)",
+            c.id,
+            c.bricks.len()
+        );
+        self.clients[i].send(ServerMsg::Riding(Some(ride)));
+    }
+
+    /// Client `id` stops driving, if they were: their vehicle coasts and
+    /// lands like anything else.
+    fn release(&mut self, id: u32) {
+        for c in &mut self.constructs {
+            if c.ride.as_ref().is_some_and(|r| r.client == id) {
+                c.ride = None;
+                c.still = 0;
+                c.age = 0;
+                self.physics.release(c.body);
+            }
+        }
+        if let Some(client) = self.clients.iter_mut().find(|c| c.id == id && !c.gone) {
+            client.send(ServerMsg::Riding(None));
         }
     }
 
@@ -677,6 +842,10 @@ impl Server {
             } else {
                 0
             };
+            if c.ride.is_some() {
+                c.age = 0;
+                c.still = 0;
+            }
             if c.still >= STILL_TICKS || c.age >= MAX_FALL_TICKS {
                 self.land(i);
                 continue;
@@ -1061,7 +1230,16 @@ impl Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
-        // Let anything still falling land, so it's saved.
+        // Let anything still falling land, so it's saved (vehicles too,
+        // once nobody drives them).
+        let drivers: Vec<u32> = self
+            .constructs
+            .iter()
+            .filter_map(|c| Some(c.ride.as_ref()?.client))
+            .collect();
+        for id in drivers {
+            self.release(id);
+        }
         while !self.constructs.is_empty() {
             self.step_constructs();
         }

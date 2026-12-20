@@ -23,6 +23,15 @@ const GRAVITY: f32 = 20.0;
 /// A body counts as still below these speeds (m/s, rad/s).
 const STILL_SPEED: f32 = 0.05;
 const STILL_SPIN: f32 = 0.1;
+/// A driven vehicle floats on springs at its bottom corners, each pushing
+/// up when the ground is within `HOVER` units below it.
+const HOVER: f64 = 36.0;
+/// Top speed (m/s), how quickly it gets there (per second), turning speed
+/// (rad/s), and how hard it rights itself (rad/s per radian of tilt).
+const DRIVE_SPEED: f32 = 8.0;
+const DRIVE_GRIP: f32 = 3.0;
+const TURN_SPEED: f32 = 1.6;
+const UPRIGHT: f32 = 3.0;
 
 fn to_r(v: DVec3) -> rapier3d::math::Vector {
     let v = (v / UNITS_PER_METRE).as_vec3();
@@ -37,6 +46,16 @@ pub struct Physics {
     world: PhysicsWorld,
     /// Fixed colliders mirroring world bricks.
     statics: HashMap<BrickKey, Vec<ColliderHandle>>,
+    /// Bodies being driven, and how.
+    drivers: HashMap<RigidBodyHandle, Driver>,
+}
+
+#[derive(Clone)]
+struct Driver {
+    corners: Vec<DVec3>,
+    forward: DVec3,
+    throttle: f32,
+    steer: f32,
 }
 
 impl Physics {
@@ -47,6 +66,7 @@ impl Physics {
         Self {
             world,
             statics: HashMap::new(),
+            drivers: HashMap::new(),
         }
     }
 
@@ -81,6 +101,7 @@ impl Physics {
     }
 
     pub fn remove_body(&mut self, h: RigidBodyHandle) {
+        self.drivers.remove(&h);
         self.world.remove_body_with_colliders(h, true);
     }
 
@@ -163,9 +184,104 @@ impl Physics {
         }
     }
 
-    /// Advance one server tick.
+    /// Start driving body `h`: it hovers on springs at `corners` (its
+    /// bottom corners, units from its centre in its own frame) and heads
+    /// along `forward` (its own frame) as `steer` says.
+    pub fn drive(&mut self, h: RigidBodyHandle, corners: Vec<DVec3>, forward: DVec3) {
+        self.drivers.insert(
+            h,
+            Driver {
+                corners,
+                forward,
+                throttle: 0.0,
+                steer: 0.0,
+            },
+        );
+    }
+
+    /// Set a driven body's `throttle` (-1 to 1, forwards) and `steer` (-1
+    /// to 1, left).
+    pub fn steer(&mut self, h: RigidBodyHandle, throttle: f32, steer: f32) {
+        if let Some(d) = self.drivers.get_mut(&h) {
+            d.throttle = throttle;
+            d.steer = steer;
+        }
+    }
+
+    /// Stop driving body `h`: no more springs or engine.
+    pub fn release(&mut self, h: RigidBodyHandle) {
+        if self.drivers.remove(&h).is_some() {
+            self.world.bodies[h].reset_forces(true);
+        }
+    }
+
+    /// Set the forces on a driven body for the next physics step.
+    fn push(&mut self, h: RigidBodyHandle, d: &Driver) {
+        let dt = self.world.integration_parameters.dt;
+        let (pos, rot) = self.pose(h);
+        let b = &self.world.bodies[h];
+        let mass = b.mass();
+        let n = d.corners.len().max(1) as f32;
+        // At rest every spring is half squeezed and they carry the weight;
+        // damped critically.
+        let k = 2.0 * mass * GRAVITY / n;
+        let stiffness = k / (HOVER / UNITS_PER_METRE) as f32;
+        let damping = 2.0 * (stiffness * n * mass).sqrt() / n;
+        let filter = QueryFilter::default().exclude_rigid_body(h);
+        let mut pushes: Vec<f32> = Vec::new();
+        for &c in &d.corners {
+            let p = pos + rot * c;
+            // From a little inside, so a step it's touching still counts.
+            let start = 2.0;
+            let ray = Ray::new(
+                to_r(p + DVec3::Y * start),
+                rapier3d::math::Vector::new(0.0, -1.0, 0.0),
+            );
+            let reach = ((HOVER + start) / UNITS_PER_METRE) as f32;
+            let Some((_, toi)) = self.world.cast_ray(&ray, reach, true, filter) else {
+                continue;
+            };
+            let gap = toi as f64 * UNITS_PER_METRE - start;
+            let squeeze = ((HOVER - gap) / HOVER).clamp(0.0, 1.0) as f32;
+            let rise = b.linvel().y;
+            pushes.push((k * squeeze - damping * rise).max(0.0));
+        }
+        let grounded = !pushes.is_empty();
+        let b = &mut self.world.bodies[h];
+        b.reset_forces(true);
+        // All at the centre of mass: pushing at the corners would twist a
+        // small lopsided body about every axis, and levelling is done
+        // directly below anyway.
+        let up: f32 = pushes.iter().sum();
+        b.add_force(rapier3d::math::Vector::new(0.0, up, 0.0), true);
+        let v = b.linvel();
+        let w = b.angvel();
+        let mut ahead = (rot * d.forward).as_vec3();
+        ahead.y = 0.0;
+        let ahead = ahead.normalize_or_zero();
+        let up = (rot * DVec3::Y).as_vec3();
+        // Stay level: turn the body's up straight towards the sky.
+        let tilt = up.cross(Vec3::Y) * UPRIGHT;
+        let mut wy = w.y;
+        if grounded {
+            let want = ahead * d.throttle * DRIVE_SPEED;
+            let push = (want - Vec3::new(v.x, 0.0, v.z)) * DRIVE_GRIP * mass;
+            b.add_force(rapier3d::math::Vector::new(push.x, 0.0, push.z), true);
+            // Held firmly: a lopsided body's tilt corrections leak into
+            // its spin.
+            wy += (d.steer * TURN_SPEED - wy) * (30.0 * dt).min(1.0);
+        }
+        b.set_angvel(rapier3d::math::Vector::new(tilt.x, wy, tilt.z), true);
+    }
+
+    /// Advance one server tick, driving driven bodies every substep.
     pub fn step(&mut self) {
         for _ in 0..SUBSTEPS {
+            let drivers: Vec<(RigidBodyHandle, Driver)> =
+                self.drivers.iter().map(|(&h, d)| (h, d.clone())).collect();
+            for (h, d) in &drivers {
+                self.push(*h, d);
+            }
             self.world.step();
         }
     }

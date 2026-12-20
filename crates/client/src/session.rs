@@ -9,7 +9,7 @@ use std::time::Duration;
 use glam::DVec3;
 use superbrick_common::lattice::SectionPos;
 use superbrick_common::protocol::{
-    ClientEnd, ClientMsg, Disconnected, EditOp, PlayerState, ServerMsg,
+    ClientEnd, ClientMsg, Disconnected, EditOp, PlayerState, Ride, ServerMsg, WireBrick,
 };
 use superbrick_common::worldgen::GEN_VERSION;
 use superbrick_server::Server;
@@ -57,6 +57,8 @@ pub struct Session {
     day: Option<(f64, Instant)>,
     /// Chat lines from the server, until the app takes them.
     chat: Vec<String>,
+    /// The vehicle we're driving, if any.
+    riding: Option<Ride>,
     /// The world's seed, once joined.
     seed: Option<u64>,
     /// The local server, ticked inline at its own rate, with the time
@@ -117,6 +119,7 @@ impl Session {
             spawn: None,
             day: None,
             chat: Vec::new(),
+            riding: None,
             seed: None,
             #[cfg(target_arch = "wasm32")]
             server: Some((server, 0.0)),
@@ -144,6 +147,7 @@ impl Session {
             spawn: None,
             day: None,
             chat: Vec::new(),
+            riding: None,
             seed: None,
             server: None,
         }
@@ -173,6 +177,7 @@ impl Session {
             spawn: None,
             day: None,
             chat: Vec::new(),
+            riding: None,
             seed: None,
             server: None,
         }
@@ -212,6 +217,7 @@ impl Session {
             spawn: None,
             day: None,
             chat: Vec::new(),
+            riding: None,
             seed: None,
         })
     }
@@ -291,6 +297,7 @@ impl Session {
                 }
                 ServerMsg::Chat(line) => self.chat.push(line),
                 ServerMsg::Day(day) => self.day = Some((day, Instant::now())),
+                ServerMsg::Riding(ride) => self.riding = ride,
                 ServerMsg::Players(list) => {
                     let old = std::mem::take(&mut self.players);
                     self.players = list
@@ -362,6 +369,24 @@ impl Session {
     /// Say `line` in the chat.
     pub fn chat(&mut self, line: String) {
         let _ = self.end().send(ClientMsg::Chat(line));
+    }
+
+    /// Ask to drive from the seat `seat`.
+    pub fn board(&mut self, seat: WireBrick) {
+        let _ = self.end().send(ClientMsg::Board(seat));
+    }
+
+    pub fn leave(&mut self) {
+        let _ = self.end().send(ClientMsg::Leave);
+    }
+
+    pub fn drive(&mut self, throttle: i8, steer: i8) {
+        let _ = self.end().send(ClientMsg::Drive { throttle, steer });
+    }
+
+    /// The vehicle we're driving, if any.
+    pub fn riding(&self) -> Option<Ride> {
+        self.riding
     }
 
     /// The world's seed, once joined.

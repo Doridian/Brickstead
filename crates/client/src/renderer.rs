@@ -265,6 +265,19 @@ impl Renderer {
         if caps.usages.contains(wgpu::TextureUsages::COPY_SRC) {
             config.usage |= wgpu::TextureUsages::COPY_SRC;
         }
+        // Wait for the display (which with variable refresh follows the
+        // frame rate up to its maximum) rather than drawing thousands of
+        // frames nobody sees; SUPERBRICK_VSYNC=0 draws flat out.
+        #[cfg(not(target_arch = "wasm32"))]
+        let vsync = std::env::var("SUPERBRICK_VSYNC").map_or(true, |v| v != "0");
+        #[cfg(target_arch = "wasm32")]
+        let vsync = true;
+        config.present_mode = if vsync {
+            wgpu::PresentMode::AutoVsync
+        } else {
+            wgpu::PresentMode::AutoNoVsync
+        };
+        log::info!("present mode {:?}", config.present_mode);
         surface.configure(&device, &config);
 
         let globals = device.create_buffer(&wgpu::BufferDescriptor {
@@ -785,6 +798,13 @@ impl Renderer {
         if let Some(c) = self.constructs.get_mut(&id) {
             c.0.retarget(offset, rot);
         }
+    }
+
+    /// Where a point of construct `id` is drawn now, given relative to its
+    /// centre in its own frame, and how the construct is turned.
+    pub fn construct_point(&self, id: u32, local: DVec3) -> Option<(DVec3, DQuat)> {
+        let (glide, _) = self.constructs.get(&id)?;
+        Some(glide.place(glide.centre + local))
     }
 
     /// Move falling constructs on toward their latest server offsets.

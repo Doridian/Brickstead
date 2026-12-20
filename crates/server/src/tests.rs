@@ -792,3 +792,95 @@ fn chat_commands_answer_the_asker_and_set_the_time_for_all() {
     server.tick();
     assert!(drain(&a).contains(&ServerMsg::Chat("unknown command /fly; try /help".into())));
 }
+
+#[test]
+fn a_seat_drives_what_is_built_around_it_and_lands_when_left() {
+    let mut server = Server::new(1, None);
+    let top = ground_top(&mut server) as f64;
+    let a = join(&mut server, DVec3::new(5.0, top + 60.0, 60.0));
+    server.tick();
+    drain(&a);
+    // A seat on a one-brick pillar, facing -z.
+    let pillar = tower_brick(&mut server, 0);
+    let seat = WireBrick {
+        shape: server.reg.by_name("seat_2x2").unwrap().0,
+        pos: [0, pillar.pos[1] + 12, 0],
+        ..pillar
+    };
+    a.send(ClientMsg::Edit(1, EditOp::Place(pillar))).unwrap();
+    a.send(ClientMsg::Edit(2, EditOp::Place(seat))).unwrap();
+    server.tick();
+    assert_eq!(edits(&drain(&a)).len(), 2, "both placed");
+
+    a.send(ClientMsg::Board(seat)).unwrap();
+    server.tick();
+    let msgs = drain(&a);
+    let ride = msgs
+        .iter()
+        .find_map(|m| match m {
+            ServerMsg::Riding(r) => *r,
+            _ => None,
+        })
+        .expect("riding");
+    assert_eq!(ride.forward, [0.0, 0.0, -1.0]);
+    assert_eq!(edits(&msgs).len(), 2, "both lifted out");
+    let body = server.constructs[0].body;
+    let (start, _) = server.physics.pose(body);
+
+    // It rises onto its springs and hovers.
+    for _ in 0..45 {
+        server.tick();
+    }
+    let (hover, _) = server.physics.pose(body);
+    assert!(hover.y > start.y + 5.0, "hovers: {start} -> {hover}");
+    assert!(
+        hover.y < start.y + 60.0,
+        "not flying off: {start} -> {hover}"
+    );
+
+    // Forwards is -z.
+    a.send(ClientMsg::Drive {
+        throttle: 1,
+        steer: 0,
+    })
+    .unwrap();
+    for _ in 0..45 {
+        server.tick();
+    }
+    let (ahead, _) = server.physics.pose(body);
+    assert!(ahead.z < hover.z - 200.0, "drove: {hover} -> {ahead}");
+
+    // Steering left turns it anticlockwise from above.
+    a.send(ClientMsg::Drive {
+        throttle: 0,
+        steer: 1,
+    })
+    .unwrap();
+    for _ in 0..20 {
+        server.tick();
+    }
+    let (_, rot) = server.physics.pose(body);
+    let f = rot * DVec3::NEG_Z;
+    assert!(f.x < -0.3, "turned left: {f}");
+
+    // Getting out lets it settle back into the world.
+    drain(&a);
+    a.send(ClientMsg::Leave).unwrap();
+    let mut placed = 0;
+    let mut riding_none = false;
+    for _ in 0..300 {
+        server.tick();
+        let msgs = drain(&a);
+        riding_none |= msgs.contains(&ServerMsg::Riding(None));
+        placed += edits(&msgs)
+            .iter()
+            .filter(|(_, _, op)| matches!(op, EditOp::Place(_)))
+            .count();
+        if server.constructs.is_empty() {
+            break;
+        }
+    }
+    assert!(riding_none);
+    assert!(server.constructs.is_empty(), "landed");
+    assert_eq!(placed, 2);
+}

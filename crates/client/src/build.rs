@@ -30,7 +30,7 @@ const PAGES: [[&str; 8]; 2] = [
     [
         "brick_1x4",
         "brick_2x6",
-        "plate_1x2",
+        "seat_2x2",
         "plate_1x4",
         "plate_4x4",
         "slope_4x2",

@@ -28,6 +28,8 @@ use crate::terrain::{Terrain, TerrainEvent};
 /// then every `REPEAT_EVERY`.
 const REPEAT_DELAY: Duration = Duration::from_millis(350);
 const REPEAT_EVERY: Duration = Duration::from_millis(200);
+/// How high a seated driver's eye is above the seat.
+const SEATED_EYE: f64 = 30.0;
 /// How far above a player's eye their name tag floats, in units.
 const LABEL_ABOVE_EYE: f64 = 20.0;
 const DEFAULT_SEED: u64 = 1;
@@ -133,6 +135,14 @@ pub fn run() -> anyhow::Result<()> {
         #[cfg(not(target_arch = "wasm32"))]
         wait_until: None,
         #[cfg(not(target_arch = "wasm32"))]
+        min_frame: std::env::var("SUPERBRICK_FPS")
+            .ok()
+            .and_then(|f| f.parse::<f64>().ok())
+            .filter(|&f| f > 0.0)
+            .map(|f| Duration::from_secs_f64(1.0 / f)),
+        #[cfg(not(target_arch = "wasm32"))]
+        frame_due: None,
+        #[cfg(not(target_arch = "wasm32"))]
         actions: std::env::var("SUPERBRICK_ACTIONS")
             .map(|a| {
                 a.split(',')
@@ -150,6 +160,8 @@ pub fn run() -> anyhow::Result<()> {
         chat: crate::chat::Chat::default(),
         particles: Default::default(),
         held: None,
+        ride_yaw: None,
+        driven: (0, 0),
         debug: false,
         ghost: None,
         last_frame: None,
@@ -185,6 +197,10 @@ struct App {
     audio: crate::sound::Audio,
     /// A mouse button held down to break or place again, and when next.
     held: Option<(MouseButton, Instant)>,
+    /// While driving: the vehicle's heading last frame (to turn the view
+    /// with it) and the controls last sent.
+    ride_yaw: Option<f64>,
+    driven: (i8, i8),
     /// Whether the debug overlay (F3) shows.
     debug: bool,
     /// The spawn point the camera was placed relative to.
@@ -202,6 +218,12 @@ struct App {
     /// Scripted actions pause until then.
     #[cfg(not(target_arch = "wasm32"))]
     wait_until: Option<Instant>,
+    /// Shortest time between frames, from SUPERBRICK_FPS, and when the
+    /// last capped frame was due.
+    #[cfg(not(target_arch = "wasm32"))]
+    min_frame: Option<Duration>,
+    #[cfg(not(target_arch = "wasm32"))]
+    frame_due: Option<Instant>,
     #[cfg(not(target_arch = "wasm32"))]
     actions: std::collections::VecDeque<String>,
 }
@@ -431,6 +453,36 @@ impl App {
     }
 
     /// Undo (Z) or redo (Y) our own last edit.
+    /// Get into the seat under the crosshair and drive, or get out.
+    fn ride(&mut self) {
+        if self.session.riding().is_some() {
+            self.session.leave();
+            return;
+        }
+        let Some(terrain) = self.session.terrain() else {
+            return;
+        };
+        let (eye, dir) = (
+            self.camera.pos,
+            self.camera.forward().as_dvec3().normalize(),
+        );
+        let seat = match self.builder.break_target(terrain, eye, dir) {
+            Some(EditOp::Remove(w)) => w,
+            _ => return,
+        };
+        let reg = terrain.registry();
+        if seat
+            .brick(reg)
+            .and_then(|b| reg.get(b.kind.shape))
+            .is_some_and(|s| s.is_seat())
+        {
+            self.session.board(seat);
+            self.audio.play(crate::sound::Sound::Tick, 1.0);
+        } else {
+            self.chat.push("aim at a seat and press E to drive".into());
+        }
+    }
+
     fn undo(&mut self, redo: bool) {
         let op = if redo {
             self.history.redo()
@@ -457,8 +509,11 @@ impl App {
                 self.camera.yaw = yaw;
             }
         }
-        self.fly
-            .update(&mut self.camera, dt, self.session.terrain());
+        let riding = self.session.riding();
+        if riding.is_none() {
+            self.fly
+                .update(&mut self.camera, dt, self.session.terrain());
+        }
         let Some(renderer) = &mut self.renderer else {
             return false;
         };
@@ -497,6 +552,39 @@ impl App {
                 .map(|(id, eye, _)| (eye + DVec3::Y * LABEL_ABOVE_EYE, format!("player {id}"))),
         );
         renderer.advance(dt);
+        // Riding: sit in the seat, turning with the vehicle, and send the
+        // controls when they change.
+        match riding {
+            Some(ride) => {
+                if let Some((seat, rot)) =
+                    renderer.construct_point(ride.id, DVec3::from_array(ride.seat))
+                {
+                    self.camera.pos = seat + DVec3::Y * SEATED_EYE;
+                    let f = rot * DVec3::from_array(ride.forward);
+                    let yaw = (-f.x).atan2(-f.z);
+                    // Face the way the seat does on getting in, then turn
+                    // with the vehicle.
+                    match self.ride_yaw {
+                        Some(last) => self.camera.yaw += (yaw - last) as f32,
+                        None => self.camera.yaw = yaw as f32,
+                    }
+                    self.ride_yaw = Some(yaw);
+                }
+                let axes = if self.chat.is_typing() {
+                    (0, 0)
+                } else {
+                    self.fly.axes()
+                };
+                if axes != self.driven {
+                    self.driven = axes;
+                    self.session.drive(axes.0, axes.1);
+                }
+            }
+            None => {
+                self.ride_yaw = None;
+                self.driven = (0, 0);
+            }
+        }
         // Dev aid: SUPERBRICK_SCREENSHOT=file.png saves one frame once
         // terrain has loaded, then exits.
         // Dev aid: SUPERBRICK_ACTIONS="P,P,C,P,B" runs building actions one
@@ -517,6 +605,7 @@ impl App {
                 "D" => self.debug = !self.debug,
                 "Z" => self.undo(false),
                 "Y" => self.undo(true),
+                "E" => self.ride(),
                 "C" => drop(self.builder.key(KeyCode::KeyC)),
                 "X" => drop(self.builder.key(KeyCode::KeyX)),
                 "TAB" => drop(self.builder.key(KeyCode::Tab)),
@@ -750,6 +839,7 @@ impl ApplicationHandler<UserEvent> for App {
                     match code {
                         KeyCode::KeyZ => self.undo(false),
                         KeyCode::KeyY => self.undo(true),
+                        KeyCode::KeyE => self.ride(),
                         KeyCode::KeyM => {
                             self.audio.muted = !self.audio.muted;
                             let state = if self.audio.muted { "off" } else { "on" };
@@ -796,6 +886,17 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::RedrawRequested => {
                 if self.frame() {
                     event_loop.exit();
+                }
+                // SUPERBRICK_FPS=n caps the frame rate below the display's.
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(min) = self.min_frame {
+                    let next = self.frame_due.map_or(Instant::now(), |d| d + min);
+                    let now = Instant::now();
+                    if next > now {
+                        std::thread::sleep(next - now);
+                    }
+                    // Don't try to catch up after a slow frame.
+                    self.frame_due = Some(next.max(now));
                 }
                 if let Some(window) = &self.window {
                     window.request_redraw();

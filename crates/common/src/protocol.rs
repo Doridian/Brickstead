@@ -38,6 +38,13 @@ pub enum ClientMsg {
     Resend { x: i32, z: i32 },
     /// A line of chat for everyone.
     Chat(String),
+    /// Get into this seat and drive what's built around it.
+    Board(WireBrick),
+    /// How the driver is steering: each -1, 0 or 1. `throttle` 1 is
+    /// forwards, `steer` 1 turns left.
+    Drive { throttle: i8, steer: i8 },
+    /// Get out of the vehicle.
+    Leave,
 }
 
 /// Longest chat line the server passes on, in characters.
@@ -187,6 +194,19 @@ pub enum ServerMsg {
     Chat(String),
     /// The time of day was changed: it is now this (as in `Welcome`).
     Day(f64),
+    /// You're now driving construct `id` (or nothing).
+    Riding(Option<Ride>),
+}
+
+/// Where a driver sits in their vehicle, in the construct's own frame:
+/// relative to its `centre`, before its rotation.
+#[derive(Clone, Copy, Debug, PartialEq, bitcode::Encode, bitcode::Decode)]
+pub struct Ride {
+    pub id: u32,
+    /// The middle of the seat's top.
+    pub seat: [f64; 3],
+    /// Which way the seat faces (unit, horizontal).
+    pub forward: [f64; 3],
 }
 
 #[derive(Clone, Debug, PartialEq, bitcode::Encode, bitcode::Decode)]

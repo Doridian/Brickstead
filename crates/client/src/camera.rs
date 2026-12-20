@@ -226,6 +226,14 @@ impl FlyController {
         camera.pos += (dir * speed * dt).as_dvec3();
     }
 
+    /// Which movement keys are held, as (forwards, left): each -1, 0 or 1.
+    pub fn axes(&self) -> (i8, i8) {
+        (
+            self.forward as i8 - self.back as i8,
+            self.left as i8 - self.right as i8,
+        )
+    }
+
     /// The sounds walking has made since last asked.
     pub fn take_sounds(&mut self) -> Vec<(Sound, f32)> {
         std::mem::take(&mut self.sounds)
