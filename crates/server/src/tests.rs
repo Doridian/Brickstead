@@ -196,3 +196,63 @@ fn edits_survive_a_restart_and_stream_as_full_sections() {
     drop(server);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn digging_down_streams_the_sections_below() {
+    let mut server = Server::new(1, None);
+    let a = join(&mut server, DVec3::ZERO);
+    server.tick();
+    let lowest = drain(&a)
+        .iter()
+        .filter_map(|m| match m {
+            ServerMsg::Section { pos, .. } if pos.0.x == 0 && pos.0.z == 0 => Some(pos.0.y),
+            _ => None,
+        })
+        .min()
+        .unwrap();
+
+    // Remove a natural brick from the lowest section sent.
+    let pos = protocol::section_in(0, lowest, 0);
+    server.load(pos);
+    let (_, brick) = {
+        let section = server
+            .world
+            .section(pos)
+            .expect("buried sections are solid");
+        let (slot, _) = section.iter().next().unwrap();
+        let r = superbrick_common::world::BrickRef { section: pos, slot };
+        (r, server.world.get(r).unwrap())
+    };
+    a.send(ClientMsg::Edit(EditOp::Remove(WireBrick::new(&brick))))
+        .unwrap();
+    server.tick();
+    let msgs = drain(&a);
+    assert_eq!(edits(&msgs).len(), 1);
+    // Two more sections below, in all nine columns around it.
+    let below: HashSet<_> = msgs
+        .iter()
+        .filter_map(|m| match m {
+            ServerMsg::Section { pos, .. } => Some(*pos),
+            _ => None,
+        })
+        .collect();
+    for dz in -1..=1 {
+        for dx in -1..=1 {
+            for y in [lowest - 2, lowest - 1] {
+                assert!(
+                    below.contains(&protocol::section_in(dx, y, dz)),
+                    "{dx},{y},{dz}"
+                );
+            }
+        }
+    }
+    // Not sent twice.
+    a.send(ClientMsg::Edit(EditOp::Place(WireBrick::new(&brick))))
+        .unwrap();
+    server.tick();
+    let again = drain(&a)
+        .iter()
+        .filter(|m| matches!(m, ServerMsg::Section { .. }))
+        .count();
+    assert_eq!(again, 0);
+}

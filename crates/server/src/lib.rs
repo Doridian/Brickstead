@@ -59,8 +59,8 @@ struct Client {
     end: ServerEnd,
     /// Column the client is in, once it has said where it is.
     centre: Option<IVec2>,
-    /// Columns sent (completely or in part).
-    sent: HashSet<IVec2>,
+    /// Columns sent (completely or in part), with the lowest section sent.
+    sent: HashMap<IVec2, i32>,
     /// Columns still to send, nearest first.
     pending: Vec<IVec2>,
     /// Set when sending failed: the client is gone.
@@ -118,7 +118,7 @@ impl Server {
         self.clients.push(Client {
             end: server,
             centre: None,
-            sent: HashSet::new(),
+            sent: HashMap::new(),
             pending: Vec::new(),
             gone: false,
         });
@@ -180,16 +180,25 @@ impl Server {
             ClientMsg::Resend { x, z } => {
                 let c = &mut self.clients[i];
                 let col = IVec2::new(x, z);
-                if c.sent.remove(&col) {
+                if c.sent.remove(&col).is_some() {
                     // Next in line.
                     c.pending.push(col);
                 }
             }
             ClientMsg::Edit(op) => {
-                if let Some((section, from_version)) = self.apply(op) {
+                let applied = self.apply(op);
+                log::debug!(
+                    "edit {op:?}: {}",
+                    if applied.is_some() {
+                        "applied"
+                    } else {
+                        "refused"
+                    }
+                );
+                if let Some((section, from_version)) = applied {
                     let col = IVec2::new(section.0.x, section.0.z);
                     for c in &mut self.clients {
-                        if c.sent.contains(&col) {
+                        if c.sent.contains_key(&col) {
                             c.send(ServerMsg::Edit {
                                 section,
                                 from_version,
@@ -197,6 +206,7 @@ impl Server {
                             });
                         }
                     }
+                    self.deepen(section);
                 }
             }
         }
@@ -352,7 +362,32 @@ impl Server {
                 self.clients[i].send(ServerMsg::Section { pos, data });
             }
             budget = budget.saturating_sub((top - lo + 1).max(1) as usize);
-            self.clients[i].sent.insert(col);
+            self.clients[i].sent.insert(col, lo.min(top));
+        }
+    }
+
+    /// After an edit in `section`, make sure clients have everything below
+    /// it that can now show: digging down exposes the section underneath,
+    /// which needs its own lower neighbours to be meshed.
+    fn deepen(&mut self, section: SectionPos) {
+        let floor = section.0.y - 2;
+        for i in 0..self.clients.len() {
+            for dz in -1..=1 {
+                for dx in -1..=1 {
+                    let col = IVec2::new(section.0.x + dx, section.0.z + dz);
+                    let Some(&lo) = self.clients[i].sent.get(&col) else {
+                        continue;
+                    };
+                    for y in (floor..lo).rev() {
+                        let pos = protocol::section_in(col.x, y, col.y);
+                        let data = self.section_data(pos);
+                        self.clients[i].send(ServerMsg::Section { pos, data });
+                    }
+                    if floor < lo {
+                        self.clients[i].sent.insert(col, floor);
+                    }
+                }
+            }
         }
     }
 
@@ -395,7 +430,7 @@ fn retarget(c: &mut Client, centre: IVec2) {
     let within = |p: IVec2, r: i32| (p - centre).length_squared() <= r * r;
     let forget: Vec<_> = c
         .sent
-        .iter()
+        .keys()
         .copied()
         .filter(|&col| !within(col, FORGET_RADIUS))
         .collect();
@@ -406,7 +441,7 @@ fn retarget(c: &mut Client, centre: IVec2) {
     let r = STREAM_RADIUS;
     c.pending = (-r..=r)
         .flat_map(|z| (-r..=r).map(move |x| centre + IVec2::new(x, z)))
-        .filter(|&col| within(col, r) && !c.sent.contains(&col))
+        .filter(|&col| within(col, r) && !c.sent.contains_key(&col))
         .collect();
     // Farthest first, so the nearest pops off the end.
     c.pending
