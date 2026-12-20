@@ -28,7 +28,9 @@ struct VsOut {
 fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) inst: u32) -> VsOut {
     let s = studs[inst & 0xfffffu];
     let d = offsets[inst >> 20u];
-    let base = d.origin.xyz + rotate(d.rot, unpack_pos(s.pos));
+    // Scaled like everything else in the draw (the hotbar's bricks).
+    let w = d.origin.w;
+    let base = d.origin.xyz + rotate(d.rot, unpack_pos(s.pos) * w);
     let face = s.face_colour & 7u;
 
     // Right-handed frame (u, v, n) with n along the stud.
@@ -46,7 +48,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) inst: u32) -
 
     // Shrink studs into the surface with distance.
     let dist = length(base);
-    let h = HEIGHT * clamp((g.stud_fade.y - dist) / (g.stud_fade.y - g.stud_fade.x), 0.0, 1.0);
+    let h = w * HEIGHT * clamp((g.stud_fade.y - dist) / (g.stud_fade.y - g.stud_fade.x), 0.0, 1.0);
 
     let seg = vi / VERTS_PER_SEGMENT;
     let k = vi % VERTS_PER_SEGMENT;
@@ -56,7 +58,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) inst: u32) -
     var top = array<bool, 9>(false, false, true, false, true, true, true, true, true);
     let a = f32(seg + step[k]) / f32(SEGMENTS) * TAU;
     let radial = cos(a) * u + sin(a) * v;
-    var p = radial * RADIUS;
+    var p = radial * RADIUS * w;
     var normal = radial;
     if k >= 6u {
         normal = n;

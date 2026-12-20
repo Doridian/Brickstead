@@ -58,6 +58,10 @@ fn hotbar(p: vec2<f32>) -> vec4<f32> {
     }
     var out = vec4(vec3(0.0), select(0.35, 0.5, selected));
 
+    // The bricks themselves are drawn in 3D over the slots (bit 4).
+    if (u32(g.hud.w) & 4u) != 0u {
+        return out;
+    }
     let slot = g.slots[u32(i)];
     var studs = slot.xy;
     if selected && (u32(g.hud.w) & 1u) == 1u {

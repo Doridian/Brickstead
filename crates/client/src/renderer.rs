@@ -127,6 +127,13 @@ pub struct Renderer {
     offsets_cap: usize,
     globals_layout: wgpu::BindGroupLayout,
     globals_bind: wgpu::BindGroup,
+    /// The hotbar's own globals (a screen-space camera and a fixed light)
+    /// and bind group, for drawing its bricks.
+    hud_globals: wgpu::Buffer,
+    hud_bind: wgpu::BindGroup,
+    /// Each hotbar slot's brick: its mesh, the middle of its bounds and
+    /// their size (units), if the slot has one.
+    hotbar: Vec<Option<(GpuSection, Vec3, Vec3)>>,
     section_layout: wgpu::BindGroupLayout,
     terrain: wgpu::RenderPipeline,
     studs: wgpu::RenderPipeline,
@@ -341,6 +348,14 @@ impl Renderer {
         });
         let globals_bind =
             create_globals_bind(&device, &globals_layout, &globals, &colours, &offsets);
+        let hud_globals = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("hotbar globals"),
+            size: size_of::<Globals>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let hud_bind =
+            create_globals_bind(&device, &globals_layout, &hud_globals, &colours, &offsets);
         let shadow_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("shadow map"),
             entries: &[
@@ -585,6 +600,9 @@ impl Renderer {
             offsets_cap,
             globals_layout,
             globals_bind,
+            hud_globals,
+            hud_bind,
+            hotbar: Vec::new(),
             section_layout,
             terrain,
             studs,
@@ -715,6 +733,18 @@ impl Renderer {
     }
 
     /// The mesh drawn for each other player.
+    /// The hotbar's bricks, one per slot: a mesh with the middle and size
+    /// of its bounds.
+    pub fn set_hotbar(&mut self, slots: &[Option<(SectionMesh, Vec3, Vec3)>]) {
+        self.hotbar = slots
+            .iter()
+            .map(|s| {
+                s.as_ref()
+                    .map(|(mesh, mid, size)| (self.gpu_section(mesh), *mid, *size))
+            })
+            .collect();
+    }
+
     pub fn set_avatar_mesh(&mut self, mesh: &SectionMesh) {
         self.avatar = Some(self.gpu_section(mesh));
     }
@@ -917,7 +947,8 @@ impl Renderer {
                     h.selected as f32,
                     h.colour as f32,
                     h.slots.len() as f32,
-                    h.yaw as f32,
+                    // 4: the bricks are drawn in 3D, not as footprints.
+                    h.yaw as f32 + if self.hotbar.is_empty() { 0.0 } else { 4.0 },
                 ]
             }),
             light_count: [lamps.len() as f32, 0.0, 0.0, 0.0],
@@ -939,6 +970,9 @@ impl Renderer {
         };
         self.queue
             .write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
+        let (hud_globals, hud_offsets) = self.hud_view(&globals);
+        self.queue
+            .write_buffer(&self.hud_globals, 0, bytemuck::bytes_of(&hud_globals));
 
         // Offsets are computed in f64 so they're exact before the cast.
         let draws: Vec<_> = self.sections.iter().collect();
@@ -996,7 +1030,9 @@ impl Renderer {
                     o.x as f32, o.y as f32, o.z as f32, scale, q.x, q.y, q.z, q.w,
                 ]
             })
+            .chain(hud_offsets.iter().copied())
             .collect();
+        let hotbar_at = (offsets.len() - hud_offsets.len()) as u32;
         // Sections that may have studs within the fade distance: nearest
         // point of the section's box (studs may overhang by a brick).
         let stud_reach = STUD_FADE[1] as f64 + MAX_BRICK_EXTENT as f64;
@@ -1020,6 +1056,13 @@ impl Renderer {
                 &self.device,
                 &self.globals_layout,
                 &self.globals,
+                &self.colours,
+                &self.offsets,
+            );
+            self.hud_bind = create_globals_bind(
+                &self.device,
+                &self.globals_layout,
+                &self.hud_globals,
                 &self.colours,
                 &self.offsets,
             );
@@ -1334,6 +1377,59 @@ impl Renderer {
             pass.set_pipeline(&self.overlay);
             pass.draw(0..3, 0..1);
         }
+        if self.hotbar.iter().any(Option::is_some) {
+            // The hotbar's bricks, over everything, in their own depth.
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("hotbar"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0.0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_bind_group(0, &self.hud_bind, &[]);
+            pass.set_bind_group(2, &self.shadow_bind, &[]);
+            let slots: Vec<(u32, &GpuSection)> = self
+                .hotbar
+                .iter()
+                .flatten()
+                .enumerate()
+                .map(|(k, (g, _, _))| (hotbar_at + k as u32, g))
+                .collect();
+            pass.set_pipeline(&self.terrain);
+            for &(i, g) in &slots {
+                pass.set_bind_group(1, &g.bind, &[]);
+                let quads = g.quads + g.clear_quads + g.glass_quads;
+                pass.draw(0..quads * 6, i..i + 1);
+            }
+            pass.set_pipeline(&self.free);
+            for &(i, g) in slots.iter().filter(|(_, g)| g.free > 0) {
+                pass.set_bind_group(1, &g.bind, &[]);
+                pass.draw(0..g.free * 6, i..i + 1);
+            }
+            pass.set_pipeline(&self.studs);
+            for &(i, g) in &slots {
+                pass.set_bind_group(1, &g.bind, &[]);
+                let studs = g.studs + g.clear_studs + g.glass_studs;
+                let first = i << STUD_INDEX_BITS;
+                pass.draw(0..STUD_VERTS, first..first + studs);
+            }
+        }
         #[cfg(not(target_arch = "wasm32"))]
         match self.capture.take() {
             Some(path) => {
@@ -1348,6 +1444,72 @@ impl Renderer {
         #[cfg(target_arch = "wasm32")]
         self.queue.submit([encoder.finish()]);
         self.queue.present(frame);
+    }
+
+    /// The hotbar's globals, from the scene's: a camera in screen pixels
+    /// (y up, looking down -z), a fixed light, no fog, shadow or lamps; and
+    /// an offset per slot brick placing it in its slot, turned to show its
+    /// top, front and side.
+    fn hud_view(&self, scene: &Globals) -> (Globals, Vec<[f32; 8]>) {
+        let (w, h) = (self.config.width as f32, self.config.height as f32);
+        let view_proj = glam::Mat4::from_cols(
+            glam::Vec4::new(2.0 / w, 0.0, 0.0, 0.0),
+            glam::Vec4::new(0.0, 2.0 / h, 0.0, 0.0),
+            glam::Vec4::new(0.0, 0.0, 1.0 / 4000.0, 0.0),
+            glam::Vec4::new(-1.0, -1.0, 0.5, 1.0),
+        );
+        // Everything lands outside the shadow map, so it's all lit.
+        let shadow_proj = glam::Mat4::from_cols(
+            glam::Vec4::ZERO,
+            glam::Vec4::ZERO,
+            glam::Vec4::ZERO,
+            glam::Vec4::new(5.0, 5.0, 0.5, 1.0),
+        );
+        let sun = Vec3::new(-0.35, 0.8, 0.5).normalize();
+        let globals = Globals {
+            view_proj: view_proj.to_cols_array_2d(),
+            shadow_proj: shadow_proj.to_cols_array_2d(),
+            sun: [sun.x, sun.y, sun.z, 1.0],
+            sky: [0.0; 4],
+            stud_fade: [1e6, 2e6, 0.0, 0.0],
+            light_count: [0.0; 4],
+            ..*scene
+        };
+        let Some(hud) = self.hud else {
+            return (globals, Vec::new());
+        };
+        // Matches the overlay's slots (overlay.wgsl).
+        const SLOT: f32 = 56.0;
+        const GAP: f32 = 6.0;
+        const MARGIN: f32 = 14.0;
+        let n = self.hotbar.len() as f32;
+        let left = (w - (n * SLOT + (n - 1.0) * GAP)) / 2.0;
+        let offsets = self
+            .hotbar
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| Some((i, s.as_ref()?)))
+            .map(|(i, (_, mid, size))| {
+                let selected = i == hud.selected;
+                let turn = if selected { hud.yaw } else { 0 };
+                // Three-quarters on: turned about the vertical, then tipped
+                // towards the viewer.
+                let rot = glam::Quat::from_rotation_x(28f32.to_radians())
+                    * glam::Quat::from_rotation_y((-35.0 + 90.0 * turn as f32).to_radians());
+                let fit = if selected { 0.8 } else { 0.7 };
+                let scale = fit * SLOT / size.length().max(1.0);
+                let centre = Vec3::new(
+                    left + i as f32 * (SLOT + GAP) + SLOT / 2.0,
+                    MARGIN + SLOT / 2.0,
+                    0.0,
+                );
+                let origin = centre - rot * (*mid * scale);
+                [
+                    origin.x, origin.y, origin.z, scale, rot.x, rot.y, rot.z, rot.w,
+                ]
+            })
+            .collect();
+        (globals, offsets)
     }
 
     /// Finish `encoder` with a copy of `texture` and write it out as PNG.

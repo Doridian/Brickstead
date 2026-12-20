@@ -30,6 +30,39 @@ const REPEAT_DELAY: Duration = Duration::from_millis(350);
 const REPEAT_EVERY: Duration = Duration::from_millis(200);
 /// How high a seated driver's eye is above the seat.
 const SEATED_EYE: f64 = 30.0;
+
+/// One brick of `shape` in `colour`, meshed on its own for the hotbar, with
+/// the middle and size of its bounds in the mesh's frame.
+fn hotbar_brick(
+    reg: &ShapeRegistry,
+    shape: superbrick_common::shape::ShapeId,
+    colour: u16,
+) -> Option<(crate::mesh::SectionMesh, glam::Vec3, glam::Vec3)> {
+    let bounds = reg.get(shape)?.bounds;
+    let pos = glam::I64Vec3::splat(100);
+    let mut world = World::new();
+    world
+        .place(
+            reg,
+            Brick {
+                kind: superbrick_common::shape::BrickKind {
+                    shape,
+                    colour: superbrick_common::shape::Colour(colour),
+                },
+                pos,
+                orient: Default::default(),
+                flags: Default::default(),
+            },
+        )
+        .ok()?;
+    let mesh = mesh_section(
+        reg,
+        &world,
+        superbrick_common::lattice::SectionPos(Default::default()),
+    );
+    let (min, max) = (bounds.min.as_vec3(), bounds.max.as_vec3());
+    Some((mesh, pos.as_vec3() + (min + max) / 2.0, max - min))
+}
 /// How far above a player's eye their name tag floats, in units.
 const LABEL_ABOVE_EYE: f64 = 20.0;
 const DEFAULT_SEED: u64 = 1;
@@ -161,6 +194,7 @@ pub fn run() -> anyhow::Result<()> {
         particles: Default::default(),
         held: None,
         ride_yaw: None,
+        hotbar_shown: None,
         driven: (0, 0),
         debug: false,
         ghost: None,
@@ -200,6 +234,8 @@ struct App {
     /// While driving: the vehicle's heading last frame (to turn the view
     /// with it) and the controls last sent.
     ride_yaw: Option<f64>,
+    /// The hotbar shapes and colour last meshed for the hotbar.
+    hotbar_shown: Option<(Vec<superbrick_common::shape::ShapeId>, u16)>,
     driven: (i8, i8),
     /// Whether the debug overlay (F3) shows.
     debug: bool,
@@ -330,7 +366,19 @@ impl App {
         let (Some(renderer), Some(terrain)) = (&mut self.renderer, self.session.terrain()) else {
             return;
         };
-        renderer.set_hud(self.builder.hud(terrain.registry()));
+        let reg = terrain.registry();
+        renderer.set_hud(self.builder.hud(reg));
+        // Remesh the hotbar's bricks when the page or colour changes.
+        let showing = self.builder.showing();
+        if self.hotbar_shown.as_ref() != Some(&showing) {
+            let (shapes, colour) = &showing;
+            let slots: Vec<_> = shapes
+                .iter()
+                .map(|&shape| hotbar_brick(reg, shape, *colour))
+                .collect();
+            renderer.set_hotbar(&slots);
+            self.hotbar_shown = Some(showing);
+        }
     }
 
     /// Break (left), place (right) or pick (middle) at the crosshair.

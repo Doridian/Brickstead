@@ -113,6 +113,11 @@ impl Builder {
         }
     }
 
+    /// The current page's shapes and the colour: what the hotbar shows.
+    pub fn showing(&self) -> (Vec<ShapeId>, u16) {
+        (self.hotbar.clone(), self.colour)
+    }
+
     /// Handle a key press; returns whether it was a building key.
     pub fn key(&mut self, code: KeyCode) -> bool {
         let slot = match code {
