@@ -97,8 +97,11 @@ impl Builder {
                 self.yaw = (self.yaw + 1) % 4;
                 return true;
             }
-            KeyCode::KeyC => {
-                self.colour = (self.colour + 1) % COLOURS.len() as u16;
+            KeyCode::KeyC | KeyCode::KeyX => {
+                // C forwards through the palette, X back.
+                let n = COLOURS.len() as u16;
+                let step = if code == KeyCode::KeyC { 1 } else { n - 1 };
+                self.colour = (self.colour + step) % n;
                 log::info!("colour: {}", COLOURS[self.colour as usize].name);
                 return true;
             }

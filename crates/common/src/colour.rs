@@ -75,6 +75,48 @@ pub const COLOURS: &[ColourDef] = &[
         name: "lamp",
         rgb: [255, 214, 140],
     },
+    // More building colours, after the ones worldgen uses so saved indices
+    // keep their meaning.
+    ColourDef {
+        name: "orange",
+        rgb: [242, 128, 32],
+    },
+    ColourDef {
+        name: "lime",
+        rgb: [176, 214, 40],
+    },
+    ColourDef {
+        name: "medium_blue",
+        rgb: [94, 150, 214],
+    },
+    ColourDef {
+        name: "dark_blue",
+        rgb: [24, 52, 98],
+    },
+    ColourDef {
+        name: "dark_red",
+        rgb: [120, 22, 20],
+    },
+    ColourDef {
+        name: "purple",
+        rgb: [118, 54, 140],
+    },
+    ColourDef {
+        name: "pink",
+        rgb: [232, 164, 196],
+    },
+    ColourDef {
+        name: "sand_green",
+        rgb: [150, 184, 160],
+    },
+    ColourDef {
+        name: "dark_tan",
+        rgb: [146, 128, 96],
+    },
+    ColourDef {
+        name: "reddish_brown",
+        rgb: [96, 48, 28],
+    },
 ];
 
 /// Whether bricks of this colour glow and light what's around them.

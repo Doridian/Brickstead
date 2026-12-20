@@ -445,6 +445,7 @@ impl App {
                 "Z" => self.undo(false),
                 "Y" => self.undo(true),
                 "C" => drop(self.builder.key(KeyCode::KeyC)),
+                "X" => drop(self.builder.key(KeyCode::KeyX)),
                 "R" => drop(self.builder.key(KeyCode::KeyR)),
                 "F" => drop(self.fly.key(KeyCode::KeyF, ElementState::Pressed)),
                 "W" => self.wait_until = Some(now + Duration::from_millis(500)),
