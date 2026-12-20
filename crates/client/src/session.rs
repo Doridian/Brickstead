@@ -68,6 +68,12 @@ const MAX_TICKS_PER_FRAME: u32 = 4;
 
 impl Session {
     pub fn singleplayer(seed: u64) -> Self {
+        // In the browser the server runs in a worker if it can.
+        #[cfg(target_arch = "wasm32")]
+        match crate::webserver::start(seed) {
+            Ok(end) => return Self::over(end),
+            Err(err) => log::warn!("no server worker ({err:?}): running it inline, unsaved"),
+        }
         let mut server = Server::new(seed, saves(seed));
         let end = server.connect();
         end.send(ClientMsg::Hello {
@@ -108,6 +114,30 @@ impl Session {
             day: None,
             #[cfg(target_arch = "wasm32")]
             server: Some((server, 0.0)),
+        }
+    }
+
+    /// A session over `end`, with the player's hello sent.
+    #[cfg(target_arch = "wasm32")]
+    fn over(end: ClientEnd) -> Self {
+        end.send(ClientMsg::Hello {
+            gen_version: GEN_VERSION,
+            player: player_id(),
+        })
+        .expect("the pump holds the other end");
+        Self {
+            end: Some(end),
+            terrain: None,
+            reported: None,
+            looked: None,
+            players: HashMap::new(),
+            last_update: None,
+            next_seq: 0,
+            idle_since: None,
+            started: Some(Instant::now()),
+            spawn: None,
+            day: None,
+            server: None,
         }
     }
 
@@ -364,7 +394,7 @@ impl Drop for Session {
 /// Where singleplayer worlds are saved: `saves/seed-<seed>` in the working
 /// directory, or `$SUPERBRICK_SAVES/seed-<seed>`; in the browser, the
 /// origin-private file system (see `websave`).
-fn saves(seed: u64) -> Option<Box<dyn superbrick_server::Saves>> {
+pub(crate) fn saves(seed: u64) -> Option<Box<dyn superbrick_server::Saves>> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         use superbrick_common::region::{FsBackend, RegionStore};

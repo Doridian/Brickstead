@@ -1,7 +1,8 @@
 """Drive headless Chromium (with software WebGPU) over --remote-debugging-pipe:
-open a URL, print its console for SECONDS, then save a screenshot. Serve web/
+open a URL, print its console (workers' too) for SECONDS, then save a screenshot. Serve web/
 first, e.g. `python3 -m http.server -d web 8000`. Reusing PROFILE keeps the
-browser's storage (saves, player id) between runs.
+browser's storage (saves, player id) between runs, for the same origin
+(host and port).
 Usage: web/shot.py URL PROFILE SECONDS OUT.png [JS-to-eval-at-end]"""
 import base64, json, os, subprocess, sys, time, select
 
@@ -39,6 +40,10 @@ def pump(timeout):
             raw, buf = buf.split(b"\0", 1)
             m = json.loads(raw)
             if "id" in m: replies[m["id"]] = m
+            elif m.get("method") == "Target.attachedToTarget":
+                # A worker: hear its console too.
+                send("Runtime.enable", session=m["params"]["sessionId"])
+                send("Runtime.runIfWaitingForDebugger", session=m["params"]["sessionId"])
             elif m.get("method") == "Runtime.consoleAPICalled":
                 args = m["params"]["args"]
                 print("CONSOLE", " ".join(str(a.get("value", a.get("description", ""))) for a in args), flush=True)
@@ -53,6 +58,7 @@ def call(method, params=None, session=None, timeout=30):
 tid = call("Target.createTarget", {"url": "about:blank"})["targetId"]
 sid = call("Target.attachToTarget", {"targetId": tid, "flatten": True})["sessionId"]
 call("Runtime.enable", session=sid)
+call("Target.setAutoAttach", {"autoAttach": True, "waitForDebuggerOnStart": False, "flatten": True}, session=sid)
 call("Page.enable", session=sid)
 call("Page.navigate", {"url": url}, session=sid)
 pump(secs)

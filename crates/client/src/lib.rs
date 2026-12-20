@@ -19,6 +19,8 @@ mod terrain;
 mod webnet;
 #[cfg(target_arch = "wasm32")]
 mod websave;
+#[cfg(target_arch = "wasm32")]
+mod webserver;
 
 pub use app::run;
 
@@ -31,7 +33,6 @@ pub async fn wasm_start() {
     if web_sys::window().is_none() {
         return;
     }
-    websave::load(app::SEED).await;
     if let Err(err) = run() {
         log::error!("{err:?}");
     }
@@ -59,4 +60,18 @@ pub fn worker_init(seed_lo: u32, seed_hi: u32) {
 #[wasm_bindgen::prelude::wasm_bindgen]
 pub fn worker_run(job: &[u8]) -> Vec<u8> {
     WORKER.with(|w| jobs::web::run(w.get().expect("worker_init first"), job))
+}
+
+/// Run the singleplayer server in this Web Worker (see `webserver`).
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub async fn server_main(seed_lo: u32, seed_hi: u32) {
+    webserver::serve(seed_lo as u64 | (seed_hi as u64) << 32).await;
+}
+
+/// Bytes from the game for the server worker.
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn server_feed(bytes: &[u8]) {
+    webserver::feed(bytes);
 }
