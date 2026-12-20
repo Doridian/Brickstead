@@ -100,7 +100,9 @@ fn colour(in: VsOut) -> vec3<f32> {
         let light = 0.75 + 0.2 * n.y + 0.15 * max(dot(n, normalize(g.sun.xyz + vec3(0.0, 1e-4, 0.0))), 0.0);
         // Tinted a little by the sky, which colours them at dusk.
         let tint = mix(vec3(1.0), g.sky.rgb / max(max(g.sky.r, g.sky.g), max(g.sky.b, 1e-3)), 0.35);
-        let col = base * tint * light * max(g.sun.w * 1.25, 0.15);
+        // Dim grey shapes against the stars at night.
+        let level = mix(0.07, 1.25, smoothstep(0.22, 1.0, g.sun.w));
+        let col = base * tint * light * level;
         let fog = 1.0 - exp(-length(in.rel) * g.sky.w);
         return mix(col, g.sky.rgb, fog);
     }

@@ -18,6 +18,10 @@ pub struct Sky {
     /// Ambient light level, 1 at day.
     pub ambient: f32,
     pub colour: Vec3,
+    /// Towards the sun, unscaled: below the horizon at night.
+    pub dir: Vec3,
+    /// How far the sky has turned, in radians: 0 at sunrise.
+    pub angle: f32,
 }
 
 fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
@@ -41,6 +45,8 @@ pub fn at(day: f64) -> Sky {
         sun: dir * smoothstep(-0.05, 0.15, up),
         ambient: NIGHT_LIGHT + (1.0 - NIGHT_LIGHT) * daylight,
         colour,
+        dir,
+        angle,
     }
 }
 

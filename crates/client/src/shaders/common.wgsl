@@ -20,6 +20,10 @@ struct Globals {
     light_count: vec4<f32>,
     // Camera-relative lamp positions, nearest first.
     lights: array<vec4<f32>, 32>,
+    // Clip space to camera-relative position.
+    inv_view_proj: mat4x4<f32>,
+    // xyz: towards the sun, unscaled. w: how far the sky has turned.
+    sun_dir: vec4<f32>,
 };
 
 // How far a lamp's light reaches (units), and its colour and strength.

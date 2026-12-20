@@ -54,6 +54,10 @@ struct Globals {
     light_count: [f32; 4],
     /// Camera-relative lamp positions, nearest first.
     lights: [[f32; 4]; MAX_LIGHTS],
+    /// Clip space to camera-relative position, for the sky.
+    inv_view_proj: [[f32; 4]; 4],
+    /// Towards the sun, unscaled; w: how far the sky has turned.
+    sun_dir: [f32; 4],
 }
 
 /// Lamps lighting the scene at once: the nearest ones.
@@ -88,6 +92,8 @@ pub struct Renderer {
     terrain: wgpu::RenderPipeline,
     studs: wgpu::RenderPipeline,
     overlay: wgpu::RenderPipeline,
+    /// The sky, drawn first behind everything.
+    sky: wgpu::RenderPipeline,
     hud: Option<crate::build::Hud>,
     ghost_terrain: wgpu::RenderPipeline,
     ghost_studs: wgpu::RenderPipeline,
@@ -412,6 +418,17 @@ impl Renderer {
             ),
             Pass::Overlay,
         );
+        let sky = create_pipeline(
+            &device,
+            &overlay_layout,
+            target_format,
+            "sky",
+            concat!(
+                include_str!("shaders/common.wgsl"),
+                include_str!("shaders/sky.wgsl")
+            ),
+            Pass::Overlay,
+        );
 
         let depth = create_depth(&device, &config);
         Ok(Self {
@@ -430,6 +447,7 @@ impl Renderer {
             terrain,
             studs,
             overlay,
+            sky,
             hud: None,
             ghost_terrain,
             ghost_studs,
@@ -649,6 +667,8 @@ impl Renderer {
                 ]
             }),
             light_count: [lamps.len() as f32, 0.0, 0.0, 0.0],
+            inv_view_proj: globals_view_proj.inverse().to_cols_array_2d(),
+            sun_dir: [sky.dir.x, sky.dir.y, sky.dir.z, sky.angle],
             lights,
             slots: {
                 let mut slots = [[0.0; 4]; 8];
@@ -838,8 +858,10 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&self.terrain);
             pass.set_bind_group(0, &self.globals_bind, &[]);
+            pass.set_pipeline(&self.sky);
+            pass.draw(0..3, 0..1);
+            pass.set_pipeline(&self.terrain);
             pass.set_bind_group(2, &self.shadow_bind, &[]);
             for (i, (_, section)) in draws.iter().enumerate() {
                 if !section_seen(&offsets[i]) {
