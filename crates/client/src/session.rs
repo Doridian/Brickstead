@@ -50,8 +50,9 @@ pub struct Session {
     idle_since: Option<Instant>,
     /// Spawn point from the server, until the app takes it.
     spawn: Option<DVec3>,
+    /// The local server, ticked inline; `None` when joined to a remote one.
     #[cfg(target_arch = "wasm32")]
-    server: Server,
+    server: Option<Server>,
 }
 
 impl Session {
@@ -92,7 +93,31 @@ impl Session {
             idle_since: None,
             spawn: None,
             #[cfg(target_arch = "wasm32")]
-            server,
+            server: Some(server),
+        }
+    }
+
+    /// Join a server at `url` over WebTransport, trusting a self-signed
+    /// certificate with SHA-256 `cert_hash` if given. Returns at once; the
+    /// session ends with an error if the connection fails.
+    #[cfg(target_arch = "wasm32")]
+    pub fn connect(url: &str, cert_hash: Option<[u8; 32]>) -> Self {
+        let end = crate::webnet::connect(url.to_owned(), cert_hash);
+        end.send(ClientMsg::Hello {
+            gen_version: GEN_VERSION,
+        })
+        .expect("the pump holds the other end");
+        Self {
+            end: Some(end),
+            terrain: None,
+            reported: None,
+            looked: None,
+            players: HashMap::new(),
+            last_update: None,
+            next_seq: 0,
+            idle_since: None,
+            spawn: None,
+            server: None,
         }
     }
 
@@ -137,7 +162,9 @@ impl Session {
         mut emit: impl FnMut(TerrainEvent),
     ) -> Result<(), Disconnected> {
         #[cfg(target_arch = "wasm32")]
-        self.server.tick();
+        if let Some(server) = &mut self.server {
+            server.tick();
+        }
 
         let now = Instant::now();
         let dt = self

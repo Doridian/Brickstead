@@ -16,9 +16,6 @@ use wtransport::endpoint::IncomingSession;
 use wtransport::tls::Sha256Digest;
 use wtransport::{ClientConfig, Identity, RecvStream, SendStream, ServerConfig};
 
-/// Largest message accepted; a full section is far smaller.
-const MAX_FRAME: usize = 16 << 20;
-
 /// Asks the thread that owns the [`crate::Server`] for a new client.
 pub type ConnectRequest = oneshot::Sender<ClientEnd>;
 
@@ -47,9 +44,7 @@ where
         .expect("failed to spawn forwarding thread");
     let writer = async move {
         while let Some(msg) = out_rx.recv().await {
-            let body = protocol::to_wire(&msg);
-            let len = (body.len() as u32).to_le_bytes();
-            if send.write_all(&len).await.is_err() || send.write_all(&body).await.is_err() {
+            if send.write_all(&protocol::frame(&msg)).await.is_err() {
                 return;
             }
         }
@@ -95,7 +90,7 @@ async fn read_frame(recv: &mut RecvStream) -> anyhow::Result<Option<Vec<u8>>> {
         }
     }
     let len = u32::from_le_bytes(len) as usize;
-    if len > MAX_FRAME {
+    if len > protocol::MAX_FRAME {
         bail!("frame of {len} bytes is too large");
     }
     let mut body = vec![0; len];

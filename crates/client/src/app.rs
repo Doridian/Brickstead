@@ -68,8 +68,21 @@ pub fn run() -> anyhow::Result<()> {
         Ok(url) => Session::connect(&url, std::env::var("SUPERBRICK_CERT_HASH").ok().as_deref())?,
         Err(_) => Session::singleplayer(SEED),
     };
+    // In the browser, ?connect=https://host:port&hash=<hex> joins a server.
     #[cfg(target_arch = "wasm32")]
-    let session = Session::singleplayer(SEED);
+    let session = {
+        let params = web_sys::window()
+            .and_then(|w| w.location().search().ok())
+            .and_then(|s| web_sys::UrlSearchParams::new_with_str(&s).ok());
+        let param = |k: &str| params.as_ref().and_then(|p| p.get(k));
+        match param("connect") {
+            Some(url) => {
+                let hash = param("hash").and_then(|h| crate::webnet::parse_hash(&h));
+                Session::connect(&url, hash)
+            }
+            None => Session::singleplayer(SEED),
+        }
+    };
     let app = App {
         proxy: Some(event_loop.create_proxy()),
         window: None,
@@ -398,9 +411,17 @@ impl ApplicationHandler<UserEvent> for App {
 
         let display = event_loop.owned_display_handle();
         let init = async move {
-            let renderer = Renderer::new(window, display)
-                .await
-                .expect("failed to initialise renderer");
+            let renderer = match Renderer::new(window, display).await {
+                Ok(r) => r,
+                #[cfg(target_arch = "wasm32")]
+                Err(err) => {
+                    log::error!("failed to initialise renderer: {err:?}");
+                    show_page_error("SuperBrick needs a browser with WebGPU.");
+                    return;
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                Err(err) => panic!("failed to initialise renderer: {err:?}"),
+            };
             // Fails only if the event loop already exited.
             let _ = proxy.send_event(UserEvent::RendererReady(renderer));
         };
@@ -480,5 +501,21 @@ impl ApplicationHandler<UserEvent> for App {
         {
             self.fly.mouse_motion(&mut self.camera, dx, dy);
         }
+    }
+}
+
+/// Replace the page with a message, for errors the game can't run past.
+#[cfg(target_arch = "wasm32")]
+fn show_page_error(text: &str) {
+    if let Some(body) = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.body())
+    {
+        body.set_inner_html("");
+        let _ = body.set_attribute(
+            "style",
+            "color:#eee;font:16px sans-serif;display:flex;align-items:center;justify-content:center",
+        );
+        body.set_text_content(Some(text));
     }
 }

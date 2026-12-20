@@ -197,6 +197,47 @@ pub fn section_in(x: i32, y: i32, z: i32) -> SectionPos {
     SectionPos(IVec3::new(x, y, z))
 }
 
+/// Largest network frame accepted, in bytes.
+pub const MAX_FRAME: usize = 16 << 20;
+
+/// A message as sent on a stream: its `bitcode` length (u32 little-endian),
+/// then the bytes.
+pub fn frame<M: bitcode::Encode>(msg: &M) -> Vec<u8> {
+    let body = to_wire(msg);
+    let mut out = Vec::with_capacity(4 + body.len());
+    out.extend((body.len() as u32).to_le_bytes());
+    out.extend(body);
+    out
+}
+
+/// Every complete message at the start of `buf`, removed from it; what's
+/// left is the start of a frame still arriving. Stops at the first frame
+/// that's too large or doesn't decode: the stream can't be trusted past it.
+pub fn take_frames<M: bitcode::DecodeOwned>(buf: &mut Vec<u8>) -> Vec<Result<M, String>> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    while buf.len() - at >= 4 {
+        let len = u32::from_le_bytes(buf[at..at + 4].try_into().expect("4 bytes")) as usize;
+        if len > MAX_FRAME {
+            out.push(Err(format!("frame of {len} bytes")));
+            break;
+        }
+        if buf.len() - at - 4 < len {
+            break;
+        }
+        match from_wire(&buf[at + 4..at + 4 + len]) {
+            Ok(m) => out.push(Ok(m)),
+            Err(e) => {
+                out.push(Err(e.to_string()));
+                break;
+            }
+        }
+        at += 4 + len;
+    }
+    buf.drain(..at);
+    out
+}
+
 /// One end of a connection.
 pub struct Endpoint<Send, Recv> {
     tx: Sender<Send>,
@@ -252,6 +293,30 @@ pub fn in_process() -> (ClientEnd, ServerEnd) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn frames_split_anywhere_reassemble() {
+        let msgs = vec![
+            ClientMsg::Look(0.5),
+            ClientMsg::Position(DVec3::new(1.0, 2.0, 3.0)),
+            ClientMsg::Resend { x: -3, z: 9 },
+        ];
+        let wire: Vec<u8> = msgs.iter().flat_map(frame).collect();
+        for cut in 0..wire.len() {
+            let mut buf = wire[..cut].to_vec();
+            let mut got: Vec<ClientMsg> = take_frames(&mut buf)
+                .into_iter()
+                .map(Result::unwrap)
+                .collect();
+            buf.extend(&wire[cut..]);
+            got.extend(take_frames(&mut buf).into_iter().map(Result::unwrap));
+            assert_eq!(got, msgs, "cut at {cut}");
+            assert!(buf.is_empty());
+        }
+        // An absurd length is refused.
+        let mut bad = u32::MAX.to_le_bytes().to_vec();
+        assert!(take_frames::<ClientMsg>(&mut bad)[0].is_err());
+    }
+
     use super::*;
 
     #[test]

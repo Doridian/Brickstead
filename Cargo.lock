@@ -2888,11 +2888,13 @@ name = "superbrick-client"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bitcode",
  "bytemuck",
  "console_error_panic_hook",
  "console_log",
  "env_logger",
  "glam 0.34.3",
+ "js-sys",
  "log",
  "png",
  "pollster",

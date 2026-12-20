@@ -216,6 +216,7 @@ impl Server {
                     Ok(None) => break,
                     Err(protocol::Disconnected) => {
                         self.clients[i].gone = true;
+                        log::info!("player {} left", self.clients[i].id);
                         break;
                     }
                 }
@@ -243,6 +244,7 @@ impl Server {
                     // client; sending full sections instead comes later.
                     log::warn!("client has generator v{gen_version}, server v{GEN_VERSION}");
                 }
+                log::info!("player {} joined", self.clients[i].id);
                 let (seed, spawn) = (self.seed, self.spawn());
                 self.clients[i].send(ServerMsg::Welcome {
                     seed,
