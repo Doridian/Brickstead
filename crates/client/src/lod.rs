@@ -8,9 +8,9 @@
 //! Player edits don't show in the distance yet.
 
 use glam::{DVec2, DVec3, IVec2};
-use superbrick_common::colour::{BROWN, DARK_GREEN, GREEN};
+use superbrick_common::colour::{BROWN, DARK_GREEN, DARK_GREY, GREEN};
 use superbrick_common::lattice::SECTION_SIZE;
-use superbrick_common::worldgen::{Tree, WorldGen, trees_in};
+use superbrick_common::worldgen::{Tree, WorldGen, rocks_in, trees_in};
 
 use crate::mesh::{Quad, SectionMesh, pack_pos};
 
@@ -20,7 +20,8 @@ const CELLS: usize = 32;
 const CELL: i64 = 20;
 /// The coarsest level; a node there covers 32 × 32 columns.
 pub const MAX_LEVEL: u8 = 6;
-/// Trees are drawn up to this level; beyond it they'd be under a pixel.
+/// Trees and rocks are drawn up to this level; beyond it they'd be under
+/// a pixel.
 const TREE_LEVEL: u8 = 3;
 /// A node is split while the camera is closer than this many node widths.
 const SPLIT: f64 = 3.0;
@@ -263,6 +264,12 @@ pub fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
             quad([x0, y0, z1], w, h, 4, colour);
             quad([x0, y0, z0], w, h, 5, colour);
         };
+        rocks_in(wg, (ox, ox + size), (oz, oz + size), |r| {
+            let (w, d) = r.footprint();
+            let (x, z) = (r.x - ox, r.z - oz);
+            let top = r.ground + if r.big { 2 * 12 } else { 12 };
+            cuboid([x, r.ground, z], [x + w, top, z + d], DARK_GREY.0);
+        });
         trees_in(wg, (ox, ox + size), (oz, oz + size), |t| {
             let (x, z) = (t.x - ox, t.z - oz);
             let top = t.ground + t.trunk;
@@ -340,7 +347,7 @@ mod tests {
                 .quads
                 .iter()
                 .filter(|q| q.face() == 2 && q.colour != DARK_GREEN.0 as u32)
-                .filter(|q| q.colour != BROWN.0 as u32)
+                .filter(|q| q.colour != BROWN.0 as u32 && q.colour != DARK_GREY.0 as u32)
                 .map(|q| q.area())
                 .sum();
             assert_eq!(top_area, (CELLS * CELLS) as i64, "level {level}");

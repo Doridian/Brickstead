@@ -1,7 +1,8 @@
-//! Trees: the first structures (§10.2). Planned on a coarse grid, so a
-//! section finds the trees that reach into it without generating its
-//! neighbours. Tree bricks are not natural: they stand on the terrain
-//! through their studs, and fall if their trunk is cut.
+//! Structures (§10.2): trees and rocks. Planned on a coarse grid of cells,
+//! at most one structure per cell and wholly inside it, so a section finds
+//! the structures that reach into it without generating its neighbours.
+//! Structure bricks are not natural: they stand on the terrain through
+//! their studs, and fall if cut loose.
 
 use glam::I64Vec3;
 
@@ -11,10 +12,13 @@ use crate::colour;
 use crate::orientation::Orientation;
 use crate::shape::{Colour, ShapeId, ShapeRegistry};
 
-/// Grid cell side, in units (32 studs). At most one tree per cell.
+/// Grid cell side, in units (32 studs).
 const CELL: i64 = 32 * STUD;
-/// Chance per cell, in percent.
+/// Chance per cell of a tree, then of a rock, in percent.
 const CHANCE: u64 = 35;
+const ROCK_CHANCE: u64 = 10;
+/// Rocks need ground this flat under them, in units.
+const ROCK_SLOPE: i64 = 2 * PLATE;
 /// Trunk height range, in bricks.
 const MIN_TRUNK: i64 = 3;
 const TRUNK_RANGE: u64 = 4;
@@ -27,6 +31,9 @@ const SALT: u64 = 0x7ee5_0000_0000_0001;
 pub struct Shapes {
     trunk: ShapeId,
     layers: [ShapeId; 3],
+    boulder: ShapeId,
+    stone: ShapeId,
+    pebble: ShapeId,
 }
 
 impl Shapes {
@@ -35,6 +42,9 @@ impl Shapes {
         Self {
             trunk: get("brick_2x2"),
             layers: [get("brick_6x6"), get("brick_4x4"), get("brick_2x2")],
+            boulder: get("brick_4x6"),
+            stone: get("brick_2x4"),
+            pebble: get("plate_2x2"),
         }
     }
 }
@@ -58,6 +68,14 @@ pub fn for_each(
     for cz in z0.div_euclid(CELL)..=(z1 - 1).div_euclid(CELL) {
         for cx in x0.div_euclid(CELL)..=(x1 - 1).div_euclid(CELL) {
             tree(wg, cx, cz, (y0, y1), &mut emit);
+            if let Some(rock) = rock_plan(wg, cx, cz)
+                && rock.ground < y1
+                && rock.ground + Rock::MAX_HEIGHT > y0
+            {
+                for (p, shape, orient, colour) in rock.bricks(&wg.structures) {
+                    emit(p, shape, orient, colour);
+                }
+            }
         }
     }
 }
@@ -153,7 +171,7 @@ fn tree(
         return;
     }
     let trunk = trunk / COURSE;
-    let shapes = &wg.trees;
+    let shapes = &wg.structures;
     for k in 0..trunk {
         emit(
             I64Vec3::new(tx, ground + k * COURSE, tz),
@@ -176,4 +194,123 @@ fn tree(
             colour,
         );
     }
+}
+
+/// A rock: a big or small stack of grey bricks on flat ground.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rock {
+    /// The bottom brick's corner and the terrain top under it, in units.
+    pub x: i64,
+    pub z: i64,
+    pub ground: i64,
+    pub big: bool,
+    /// The bottom brick turned a quarter.
+    turned: bool,
+    /// Where the top piece sits on the one below, in studs.
+    nudge: (i64, i64),
+}
+
+impl Rock {
+    pub const MAX_HEIGHT: i64 = 2 * COURSE + PLATE;
+
+    /// The bottom brick's footprint, in units.
+    pub fn footprint(&self) -> (i64, i64) {
+        let (a, b) = if self.big { (4, 6) } else { (2, 4) };
+        let (x, z) = if self.turned { (b, a) } else { (a, b) };
+        (x * STUD, z * STUD)
+    }
+
+    fn bricks(&self, s: &Shapes) -> Vec<(I64Vec3, ShapeId, Orientation, Colour)> {
+        let turn = if self.turned {
+            Orientation::yaw(1)
+        } else {
+            Orientation::IDENTITY
+        };
+        let at = |x: i64, y: i64, z: i64| {
+            I64Vec3::new(self.x + x * STUD, self.ground + y, self.z + z * STUD)
+        };
+        let (n0, n1) = self.nudge;
+        if self.big {
+            // 2x4 on top, along the long side, then a 2x2 plate.
+            let (sx, sz) = if self.turned {
+                (1 + n0, 1)
+            } else {
+                (1, 1 + n0)
+            };
+            vec![
+                (at(0, 0, 0), s.boulder, turn, colour::DARK_GREY),
+                (at(sx, COURSE, sz), s.stone, turn, colour::LIGHT_GREY),
+                (
+                    at(sx, 2 * COURSE, sz),
+                    s.pebble,
+                    Orientation::IDENTITY,
+                    colour::DARK_GREY,
+                ),
+            ]
+        } else {
+            let (px, pz) = if self.turned {
+                (n1 * 2, 0)
+            } else {
+                (0, n1 * 2)
+            };
+            vec![
+                (at(0, 0, 0), s.stone, turn, colour::DARK_GREY),
+                (
+                    at(px, COURSE, pz),
+                    s.pebble,
+                    Orientation::IDENTITY,
+                    colour::LIGHT_GREY,
+                ),
+            ]
+        }
+    }
+}
+
+/// Every rock whose cell overlaps x in `x0..x1`, z in `z0..z1`.
+pub fn rocks_in(
+    wg: &WorldGen,
+    (x0, x1): (i64, i64),
+    (z0, z1): (i64, i64),
+    mut f: impl FnMut(Rock),
+) {
+    for cz in z0.div_euclid(CELL)..=(z1 - 1).div_euclid(CELL) {
+        for cx in x0.div_euclid(CELL)..=(x1 - 1).div_euclid(CELL) {
+            if let Some(r) = rock_plan(wg, cx, cz) {
+                f(r);
+            }
+        }
+    }
+}
+
+/// The rock in cell (cx, cz), if there is one: cells without a tree.
+fn rock_plan(wg: &WorldGen, cx: i64, cz: i64) -> Option<Rock> {
+    let h = hash2(wg.seed ^ SALT, cx, cz);
+    if !(CHANCE..CHANCE + ROCK_CHANCE).contains(&(h % 100)) {
+        return None;
+    }
+    let big = (h >> 8).is_multiple_of(3);
+    let turned = (h >> 10).is_multiple_of(2);
+    let room = (CELL / STUD - 8) as u64;
+    let x = cx * CELL + (1 + ((h >> 12) % room) as i64) * STUD;
+    let z = cz * CELL + (1 + ((h >> 28) % room) as i64) * STUD;
+    let nudge = (((h >> 44) % 2) as i64, ((h >> 46) % 2) as i64);
+    let mut rock = Rock {
+        x,
+        z,
+        ground: 0,
+        big,
+        turned,
+        nudge,
+    };
+    let (w, d) = rock.footprint();
+    let tops: Vec<i64> = (0..d / STUD)
+        .flat_map(|j| (0..w / STUD).map(move |i| (i, j)))
+        .map(|(i, j)| column_top(wg, x + i * STUD, z + j * STUD))
+        .collect();
+    let (lo, hi) = (*tops.iter().min()?, *tops.iter().max()?);
+    if hi - lo > ROCK_SLOPE {
+        return None;
+    }
+    rock.ground = hi;
+    Some(rock)
 }

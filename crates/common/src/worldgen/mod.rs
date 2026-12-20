@@ -18,9 +18,9 @@
 //! whose origin lies inside it. No section depends on its neighbours.
 
 pub mod noise;
-mod trees;
+mod structures;
 
-pub use trees::{Tree, trees_in};
+pub use structures::{Rock, Tree, rocks_in, trees_in};
 
 use std::collections::HashMap;
 
@@ -35,7 +35,7 @@ use crate::section::{BrickFlags, Section, SectionBrick};
 use crate::shape::{BrickKind, Colour, ShapeId, ShapeRegistry};
 
 /// Bump whenever output changes for any input.
-pub const GEN_VERSION: u16 = 2;
+pub const GEN_VERSION: u16 = 3;
 
 const STUD: i64 = UNITS_PER_STUD as i64;
 const PLATE: i64 = UNITS_PER_PLATE as i64;
@@ -119,7 +119,7 @@ pub struct WorldGen {
     big: [Pattern; 2],
     /// (studs x ≤ studs z, is brick) → shape.
     pieces: HashMap<(i64, i64, bool), ShapeId>,
-    trees: trees::Shapes,
+    structures: structures::Shapes,
 }
 
 impl WorldGen {
@@ -166,7 +166,7 @@ impl WorldGen {
                 },
             ],
             pieces,
-            trees: trees::Shapes::new(reg),
+            structures: structures::Shapes::new(reg),
         }
     }
 
@@ -192,7 +192,7 @@ impl WorldGen {
         }
         (
             (lo - 4 * COURSE).div_euclid(SIZE) as i32,
-            (hi + COURSE + trees::MAX_HEIGHT).div_euclid(SIZE) as i32,
+            (hi + COURSE + structures::MAX_HEIGHT).div_euclid(SIZE) as i32,
         )
     }
 
@@ -200,7 +200,7 @@ impl WorldGen {
         let origin = pos.origin();
         let heights = Heights::new(self, origin);
         let mut out = Section::new();
-        if origin.y >= heights.max + trees::MAX_HEIGHT {
+        if origin.y >= heights.max + structures::MAX_HEIGHT {
             return out;
         }
         let mut insert =
@@ -218,7 +218,7 @@ impl WorldGen {
                     );
                 }
             };
-        trees::for_each(
+        structures::for_each(
             self,
             (origin.x, origin.x + SIZE),
             (origin.y, origin.y + SIZE),

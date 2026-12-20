@@ -46,9 +46,9 @@ fn golden() {
         let pos = surface_section_at(&wg, pos);
         hash ^= fnv1a(&blob(&reg, &wg, pos)).rotate_left(offset.x as u32);
     }
-    assert_eq!(GEN_VERSION, 2);
+    assert_eq!(GEN_VERSION, 3);
     assert_eq!(
-        hash, 0x6fc2_11c4_8392_da1f,
+        hash, 0x726f_1c4d_7690_01ed,
         "worldgen output changed: {hash:#x}"
     );
 }
@@ -205,8 +205,14 @@ fn trees_stand_on_the_terrain() {
         let o = surface.origin();
         (b.pos.x - o.x).abs() < 600 && (b.pos.z - o.z).abs() < 600
     };
+    let tree_bricks_all = tree_bricks.clone();
     let inner: Vec<_> = tree_bricks.into_iter().filter(inner).collect();
     assert!(inner.len() >= 6, "only {} tree bricks", inner.len());
+    let grey = tree_bricks_all
+        .iter()
+        .filter(|b| b.kind.colour == crate::colour::LIGHT_GREY)
+        .count();
+    assert!(grey > 0, "no rocks");
     let falling = crate::connect::unsupported(&reg, &world, &inner);
     assert!(falling.is_empty(), "{} unsupported groups", falling.len());
 }
