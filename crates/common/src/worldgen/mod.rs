@@ -310,8 +310,19 @@ impl WorldGen {
                 hi = hi.max(h);
             }
         }
+        // Down past the deepest cave, mine or vault under it too, so the
+        // sections that can be seen from inside one are all streamed.
+        let deepest = underground::hollows(
+            self,
+            (origin.x, origin.x + SIZE),
+            (origin.z, origin.z + SIZE),
+        )
+        .iter()
+        .map(|h| h.bottom())
+        .min()
+        .unwrap_or(i64::MAX);
         (
-            (lo - 4 * COURSE).div_euclid(SIZE) as i32,
+            (lo - 4 * COURSE).min(deepest - COURSE).div_euclid(SIZE) as i32,
             (hi.max(SEA_LEVEL) + COURSE + structures::MAX_HEIGHT).div_euclid(SIZE) as i32,
         )
     }

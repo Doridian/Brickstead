@@ -576,3 +576,22 @@ fn every_kind_of_town_stands() {
         }
     }
 }
+
+/// Columns over a cavern reach down past its floor, so the server streams
+/// every section that can be seen from inside it.
+#[test]
+fn column_bounds_reach_below_caverns() {
+    let reg = ShapeRegistry::builtin();
+    let wg = WorldGen::new(SEED, &reg);
+    let (mx, mz) = underground::HOME_MINE;
+    let mine = underground::mine(&wg, mx, mz);
+    let c = mine.as_ref().as_ref().unwrap().cavern().expect("a cavern");
+    let col = SectionPos::containing(I64Vec3::new(c.x as i64, 0, c.z as i64)).0;
+    let (lo, _) = wg.column_bounds(col.x, col.z);
+    let floor = c.y as i64 - 130;
+    assert!(
+        (lo as i64) * SIZE < floor,
+        "streamed down to {} but the cavern floor is at {floor}",
+        lo as i64 * SIZE
+    );
+}

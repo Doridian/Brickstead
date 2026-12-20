@@ -153,6 +153,11 @@ impl Hollow {
         (((p - c) / (r + 60.0)).length_squared() < 1.0).then_some(tint)
     }
 
+    /// The lowest point it can reach, in units.
+    pub fn bottom(&self) -> i64 {
+        self.lo.y.floor() as i64
+    }
+
     pub(crate) fn overlaps(&self, (x0, x1): (i64, i64), (z0, z1): (i64, i64)) -> bool {
         self.hi.x > x0 as f64
             && self.lo.x < x1 as f64
