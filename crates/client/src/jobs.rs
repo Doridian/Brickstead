@@ -12,11 +12,14 @@ use superbrick_common::section::Section;
 use superbrick_common::shape::ShapeRegistry;
 use superbrick_common::world::World;
 use superbrick_common::worldgen::WorldGen;
+use superbrick_common::{compress, encode};
 
 use crate::mesh::{SectionMesh, mesh_section};
 
 pub enum Job {
     Generate(SectionPos),
+    /// Decompress and decode a section blob from the server.
+    Decode(SectionPos, Vec<u8>),
     /// Mesh a section; the world holds it and its 26 neighbours.
     Mesh(SectionPos, World),
 }
@@ -36,6 +39,19 @@ impl Context {
     fn run(&self, job: Job) -> Done {
         match job {
             Job::Generate(pos) => Done::Generated(pos, Box::new(self.wg.generate(&self.reg, pos))),
+            Job::Decode(pos, blob) => {
+                let section = compress::decompress(&blob)
+                    .map_err(|e| e.to_string())
+                    .and_then(|raw| encode::decode(&raw, &self.reg).map_err(|e| e.to_string()));
+                match section {
+                    Ok((section, _meta)) => Done::Generated(pos, Box::new(section)),
+                    Err(err) => {
+                        // Shown as a hole rather than stopping the game.
+                        log::error!("section {:?} from the server: {err}", pos.0);
+                        Done::Generated(pos, Box::default())
+                    }
+                }
+            }
             Job::Mesh(pos, world) => Done::Meshed(pos, mesh_section(&self.reg, &world, pos)),
         }
     }

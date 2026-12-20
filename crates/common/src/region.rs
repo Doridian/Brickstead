@@ -381,7 +381,9 @@ fn first_fit(used: &mut Vec<(u64, u64)>, slots: u64) -> u64 {
 /// Where region files live: opens the storage for a region key.
 pub trait Backend {
     type Storage: Storage;
-    fn open(&mut self, region: IVec3) -> io::Result<Self::Storage>;
+    /// Open a region's storage; `None` if it doesn't exist and `create` is
+    /// false.
+    fn open(&mut self, region: IVec3, create: bool) -> io::Result<Option<Self::Storage>>;
 }
 
 /// Region of the section at `pos`.
@@ -393,6 +395,8 @@ pub fn region_of(pos: SectionPos) -> IVec3 {
 pub struct RegionStore<B: Backend> {
     backend: B,
     regions: HashMap<IVec3, Region<B::Storage>>,
+    /// Regions known to have no file, so loads don't keep asking.
+    missing: std::collections::HashSet<IVec3>,
 }
 
 impl<B: Backend> RegionStore<B> {
@@ -400,21 +404,37 @@ impl<B: Backend> RegionStore<B> {
         Self {
             backend,
             regions: HashMap::new(),
+            missing: Default::default(),
         }
     }
 
-    fn region(&mut self, key: IVec3) -> Result<&mut Region<B::Storage>, RegionError> {
+    /// The open region, opening its file if needed; `None` if it has no
+    /// file and `create` is false.
+    fn region(
+        &mut self,
+        key: IVec3,
+        create: bool,
+    ) -> Result<Option<&mut Region<B::Storage>>, RegionError> {
         if !self.regions.contains_key(&key) {
-            let region = Region::open(self.backend.open(key)?)?;
-            self.regions.insert(key, region);
+            if !create && self.missing.contains(&key) {
+                return Ok(None);
+            }
+            let Some(storage) = self.backend.open(key, create)? else {
+                self.missing.insert(key);
+                return Ok(None);
+            };
+            self.missing.remove(&key);
+            self.regions.insert(key, Region::open(storage)?);
         }
-        Ok(self.regions.get_mut(&key).expect("just inserted"))
+        Ok(self.regions.get_mut(&key))
     }
 
     /// The stored blob of a section, if it has been saved.
     pub fn load(&mut self, pos: SectionPos) -> Result<Option<Vec<u8>>, RegionError> {
-        self.region(region_of(pos))?
-            .get(Region::<B::Storage>::index(pos))
+        match self.region(region_of(pos), false)? {
+            Some(r) => r.get(Region::<B::Storage>::index(pos)),
+            None => Ok(None),
+        }
     }
 
     /// Save blobs as (position, blob, section version). Each region's share
@@ -433,7 +453,7 @@ impl<B: Backend> RegionStore<B> {
             });
         }
         for (key, puts) in by_region {
-            let region = self.region(key)?;
+            let region = self.region(key, true)?.expect("created on demand");
             region.put(&puts)?;
             if region.needs_compaction()? {
                 region.compact()?;
@@ -467,14 +487,19 @@ impl FsBackend {
 impl Backend for FsBackend {
     type Storage = std::fs::File;
 
-    fn open(&mut self, r: IVec3) -> io::Result<std::fs::File> {
+    fn open(&mut self, r: IVec3, create: bool) -> io::Result<Option<std::fs::File>> {
         let path = self.dir.join(format!("r.{}.{}.{}.sbr", r.x, r.y, r.z));
-        std::fs::OpenOptions::new()
+        let file = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
-            .create(true)
+            .create(create)
             .truncate(false)
-            .open(path)
+            .open(path);
+        match file {
+            Ok(f) => Ok(Some(f)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound && !create => Ok(None),
+            Err(e) => Err(e),
+        }
     }
 }
 

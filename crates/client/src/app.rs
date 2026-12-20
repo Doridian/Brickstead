@@ -12,7 +12,8 @@ use winit::window::{CursorGrabMode, Window, WindowId};
 
 use crate::camera::{Camera, FlyController};
 use crate::renderer::Renderer;
-use crate::terrain::{Terrain, TerrainEvent};
+use crate::session::Session;
+use crate::terrain::TerrainEvent;
 
 /// World seed until there is a server to ask.
 const SEED: u64 = 1;
@@ -31,8 +32,13 @@ pub enum UserEvent {
 
 pub fn run() -> anyhow::Result<()> {
     let event_loop = EventLoop::<UserEvent>::with_user_event().build()?;
-    let terrain = Terrain::new(SEED);
-    let ground_y = terrain.surface_height(0, 0);
+    // Singleplayer knows the seed, so it can place the spawn before the
+    // server has sent anything.
+    let ground_y = superbrick_common::worldgen::WorldGen::new(
+        SEED,
+        &superbrick_common::shape::ShapeRegistry::builtin(),
+    )
+    .surface_height(0, 0);
     #[allow(unused_mut)]
     let mut camera = Camera::new(DVec3::new(0.0, (ground_y + SPAWN_HEIGHT) as f64, 0.0));
     // Dev aid: SUPERBRICK_CAMERA="dx,dy,dz,yaw,pitch" (units relative to
@@ -52,7 +58,7 @@ pub fn run() -> anyhow::Result<()> {
         proxy: Some(event_loop.create_proxy()),
         window: None,
         renderer: None,
-        terrain,
+        session: Session::singleplayer(SEED),
         title: TitleStats::default(),
         camera,
         #[cfg(not(target_arch = "wasm32"))]
@@ -79,7 +85,7 @@ struct App {
     proxy: Option<EventLoopProxy<UserEvent>>,
     window: Option<Arc<Window>>,
     renderer: Option<Renderer>,
-    terrain: Terrain,
+    session: Session,
     title: TitleStats,
     camera: Camera,
     fly: FlyController,
@@ -143,16 +149,21 @@ impl App {
         let Some(renderer) = &mut self.renderer else {
             return false;
         };
-        self.terrain
+        let update = self
+            .session
             .update(self.camera.pos, TERRAIN_BUDGET, |event| match event {
                 TerrainEvent::Upload(pos, mesh) => renderer.upload_section(pos, &mesh),
                 TerrainEvent::Remove(pos) => renderer.remove_section(pos),
             });
+        if update.is_err() {
+            log::error!("lost connection to the server");
+            return true;
+        }
         // Dev aid: SUPERBRICK_SCREENSHOT=file.png saves one frame once
         // terrain has loaded, then exits.
         #[cfg(not(target_arch = "wasm32"))]
         let exit = match &self.screenshot {
-            Some(path) if self.terrain.is_idle() => {
+            Some(path) if self.session.is_loaded() => {
                 renderer.capture_next_frame(path.clone());
                 true
             }
@@ -167,7 +178,7 @@ impl App {
         if since >= Duration::from_secs(1) {
             let fps = self.title.frames as f64 / since.as_secs_f64();
             let (sections, quads, studs) = renderer.stats();
-            let loading = if self.terrain.is_idle() {
+            let loading = if self.session.is_loaded() {
                 ""
             } else {
                 ", loading"

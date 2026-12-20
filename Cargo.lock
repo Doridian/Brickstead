@@ -1932,6 +1932,7 @@ dependencies = [
  "png",
  "pollster",
  "superbrick-common",
+ "superbrick-server",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
@@ -1958,6 +1959,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "env_logger",
+ "glam",
  "log",
  "superbrick-common",
 ]

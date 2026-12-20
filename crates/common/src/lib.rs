@@ -8,6 +8,7 @@ pub mod compress;
 pub mod encode;
 pub mod lattice;
 pub mod orientation;
+pub mod protocol;
 pub mod region;
 pub mod section;
 pub mod shape;

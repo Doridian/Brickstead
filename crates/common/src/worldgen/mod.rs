@@ -170,6 +170,27 @@ impl WorldGen {
         noise::fbm2(self.seed, x as f64, z as f64, OCTAVES).floor() as i64
     }
 
+    /// Section y range `(lo, hi)` of column (x, z), in sections, that
+    /// contains the terrain surface: everything above `hi` is empty, and
+    /// sections below `lo` are buried under at least a few courses.
+    /// Sampled, so cheap; the margins cover what sampling can miss.
+    pub fn column_bounds(&self, x: i32, z: i32) -> (i32, i32) {
+        const STEP: i64 = 40;
+        let origin = SectionPos(glam::IVec3::new(x, 0, z)).origin();
+        let (mut lo, mut hi) = (i64::MAX, i64::MIN);
+        for j in -1..=SIZE / STEP + 1 {
+            for i in -1..=SIZE / STEP + 1 {
+                let h = self.surface_height(origin.x + i * STEP, origin.z + j * STEP);
+                lo = lo.min(h);
+                hi = hi.max(h);
+            }
+        }
+        (
+            (lo - 4 * COURSE).div_euclid(SIZE) as i32,
+            (hi + COURSE).div_euclid(SIZE) as i32,
+        )
+    }
+
     pub fn generate(&self, reg: &ShapeRegistry, pos: SectionPos) -> Section {
         let origin = pos.origin();
         let heights = Heights::new(self, origin);

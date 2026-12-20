@@ -245,6 +245,8 @@ fn file_store_round_trip() {
         store.save([(a, &da[..], 1), (b, &db[..], 4)]).unwrap();
     }
     let mut store = RegionStore::new(FsBackend::new(&dir).unwrap());
+    // Looking at an unsaved region doesn't create its file.
+    assert_eq!(store.load(SectionPos(IVec3::splat(1000))).unwrap(), None);
     assert_eq!(store.load(a).unwrap(), Some(blob(1, 1234)));
     assert_eq!(store.load(b).unwrap(), Some(blob(2, 99)));
     assert_eq!(store.load(SectionPos(IVec3::new(3, -2, 16))).unwrap(), None);
