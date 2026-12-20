@@ -2,6 +2,8 @@
 
 struct Globals {
     view_proj: mat4x4<f32>,
+    // Camera-relative position to the sun's shadow map (clip space).
+    shadow_proj: mat4x4<f32>,
     // xyz: towards the sun, scaled by its strength. w: ambient light level.
     sun: vec4<f32>,
     // rgb: sky colour, also used for fog. a: fog density per unit.
@@ -47,11 +49,42 @@ fn face_normal(face: u32) -> vec3<f32> {
     return select(n, -n, (face & 1u) == 1u);
 }
 
+// The sun's shadow map (see `renderer.rs`), for the passes that light
+// things; the shadow pass itself doesn't bind it.
+@group(2) @binding(0) var shadow_map: texture_depth_2d;
+@group(2) @binding(1) var shadow_sampler: sampler_comparison;
+
+// How far along its normal a point is pushed before looking it up in the
+// shadow map (units), so surfaces don't shadow themselves.
+const SHADOW_NORMAL_OFFSET = 1.5;
+
+// How much sunlight reaches camera-relative `rel` (normal `n`): 0 in
+// shadow, 1 in the open or outside the map, faded towards its edges.
+fn sunlight(rel: vec3<f32>, n: vec3<f32>) -> f32 {
+    let p = g.shadow_proj * vec4(rel + n * SHADOW_NORMAL_OFFSET, 1.0);
+    let uv = p.xy * vec2(0.5, -0.5) + 0.5;
+    let texel = 1.0 / f32(textureDimensions(shadow_map).x);
+    // Four bilinear comparisons: a soft 3×3-texel footprint.
+    var lit = 0.0;
+    for (var i = 0; i < 4; i++) {
+        let o = (vec2(f32(i & 1), f32(i >> 1u)) - 0.5) * texel;
+        lit += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + o, p.z);
+    }
+    lit *= 0.25;
+    // Fade out over the outer tenth of the map, and past its depth.
+    let edge = max(abs(p.x), abs(p.y));
+    let fade = smoothstep(0.9, 1.0, edge) + select(0.0, 1.0, p.z > 1.0);
+    return mix(lit, 1.0, clamp(fade, 0.0, 1.0));
+}
+
 // Simple sun + sky lighting with distance fog. `rel` is camera-relative.
 fn shade(base: vec3<f32>, n: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
-    let sun = max(dot(n, g.sun.xyz), 0.0);
-    let sky_light = (0.55 + 0.25 * n.y) * g.sun.w;
-    let col = base * (sky_light + 0.6 * sun);
+    var sun = max(dot(n, g.sun.xyz), 0.0);
+    if sun > 0.0 {
+        sun *= sunlight(rel, n);
+    }
+    let sky_light = (0.4 + 0.2 * n.y) * g.sun.w;
+    let col = base * (sky_light + 0.85 * sun);
     let fog = 1.0 - exp(-length(rel) * g.sky.w);
     return mix(col, g.sky.rgb, fog);
 }

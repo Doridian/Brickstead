@@ -25,6 +25,12 @@ const STUD_VERTS: u32 = 12 * 9;
 /// Stud indices take the low bits of `instance_index`; the draw slot the rest.
 const STUD_INDEX_BITS: u32 = 20;
 
+/// The sun's shadow map: its size in texels, the half-width it covers
+/// around the camera and the depth it spans (units).
+const SHADOW_SIZE: u32 = 2048;
+const SHADOW_RANGE: f64 = 1600.0;
+const SHADOW_DEPTH: f64 = 6000.0;
+
 /// Fog density per unit: about 50% at the 5-section full-detail radius.
 const FOG_DENSITY: f32 = 0.00003;
 
@@ -34,6 +40,8 @@ const FOG_DENSITY: f32 = 0.00003;
 struct Globals {
     /// For a camera at the origin: geometry is drawn camera-relative.
     view_proj: [[f32; 4]; 4],
+    /// Camera-relative position to the shadow map's clip space.
+    shadow_proj: [[f32; 4]; 4],
     sun: [f32; 4],
     sky: [f32; 4],
     stud_fade: [f32; 4],
@@ -76,6 +84,11 @@ pub struct Renderer {
     ghost_studs: wgpu::RenderPipeline,
     clear_terrain: wgpu::RenderPipeline,
     clear_studs: wgpu::RenderPipeline,
+    /// The sun's shadow map, the depth-only pipeline drawing it and the
+    /// bind group the lit passes read it through.
+    shadow_view: wgpu::TextureView,
+    shadow: wgpu::RenderPipeline,
+    shadow_bind: wgpu::BindGroup,
     /// Placement preview, drawn translucent over everything else.
     ghost: Option<(SectionPos, GpuSection)>,
     /// Other players: one mesh, drawn at each origin.
@@ -224,11 +237,82 @@ impl Renderer {
         });
         let globals_bind =
             create_globals_bind(&device, &globals_layout, &globals, &colours, &offsets);
+        let shadow_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("shadow map"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                    count: None,
+                },
+            ],
+        });
+        let shadow_view = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("shadow map"),
+                size: wgpu::Extent3d {
+                    width: SHADOW_SIZE,
+                    height: SHADOW_SIZE,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: DEPTH_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            })
+            .create_view(&Default::default());
+        let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("shadow map"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            compare: Some(wgpu::CompareFunction::LessEqual),
+            ..Default::default()
+        });
+        let shadow_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("shadow map"),
+            layout: &shadow_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&shadow_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&shadow_sampler),
+                },
+            ],
+        });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("terrain"),
-            bind_group_layouts: &[Some(&globals_layout), Some(&section_layout)],
+            bind_group_layouts: &[
+                Some(&globals_layout),
+                Some(&section_layout),
+                Some(&shadow_layout),
+            ],
             immediate_size: 0,
         });
+        let shadow_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("shadow"),
+                bind_group_layouts: &[Some(&globals_layout), Some(&section_layout)],
+                immediate_size: 0,
+            });
+        let shadow = create_shadow_pipeline(&device, &shadow_pipeline_layout);
 
         let terrain = create_pipeline(
             &device,
@@ -331,6 +415,9 @@ impl Renderer {
             ghost_studs,
             clear_terrain,
             clear_studs,
+            shadow_view,
+            shadow,
+            shadow_bind,
             ghost: None,
             avatar: None,
             avatars: Vec::new(),
@@ -493,8 +580,10 @@ impl Renderer {
         let aspect = self.config.width as f32 / self.config.height as f32;
         let (sun, colour) = (sky.sun, sky.colour);
         let globals_view_proj = camera.view_proj(aspect);
+        let shadow_proj = shadow_proj(camera.pos, sun);
         let globals = Globals {
             view_proj: globals_view_proj.to_cols_array_2d(),
+            shadow_proj: shadow_proj.to_cols_array_2d(),
             sun: [sun.x, sun.y, sun.z, sky.ambient],
             sky: [colour.x, colour.y, colour.z, FOG_DENSITY],
             stud_fade: [STUD_FADE[0], STUD_FADE[1], 0.0, 0.0],
@@ -621,6 +710,51 @@ impl Renderer {
 
         let mut encoder = self.device.create_command_encoder(&Default::default());
         {
+            // The sun's shadow map: everything near enough to cast into it.
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("shadow"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.shadow_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.shadow);
+            pass.set_bind_group(0, &self.globals_bind, &[]);
+            let shadow_frustum = Frustum::new(shadow_proj);
+            let casts = |o: &[f32; 8], size: f32| {
+                let min = Vec3::new(o[0], o[1], o[2]);
+                shadow_frustum.sees(min, min + Vec3::splat(size))
+            };
+            let size = (SECTION_SIZE + MAX_BRICK_EXTENT) as f32;
+            for (i, (_, section)) in draws.iter().enumerate() {
+                if section.quads == 0 || !casts(&offsets[i], size) {
+                    continue;
+                }
+                pass.set_bind_group(1, &section.bind, &[]);
+                let i = i as u32;
+                pass.draw(0..section.quads * 6, i..i + 1);
+            }
+            for (i, (_, g)) in moving.iter().enumerate() {
+                pass.set_bind_group(1, &g.bind, &[]);
+                let i = moving_at + i as u32;
+                pass.draw(0..g.quads * 6, i..i + 1);
+            }
+            if let Some(avatar) = &self.avatar {
+                pass.set_bind_group(1, &avatar.bind, &[]);
+                for i in avatars_at..avatars_at + avatars.len() as u32 {
+                    pass.draw(0..avatar.quads * 6, i..i + 1);
+                }
+            }
+        }
+        {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("main"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -651,6 +785,7 @@ impl Renderer {
             });
             pass.set_pipeline(&self.terrain);
             pass.set_bind_group(0, &self.globals_bind, &[]);
+            pass.set_bind_group(2, &self.shadow_bind, &[]);
             for (i, (_, section)) in draws.iter().enumerate() {
                 if !section_seen(&offsets[i]) {
                     continue;
@@ -906,6 +1041,78 @@ fn create_pipeline(
                 write_mask: wgpu::ColorWrites::ALL,
             })],
         }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// Camera-relative position to the shadow map's clip space: an
+/// orthographic view down the sun's rays, centred on the camera and
+/// snapped to whole texels in world space so shadows don't shimmer as the
+/// camera moves.
+fn shadow_proj(cam: DVec3, sun: Vec3) -> glam::Mat4 {
+    let dir = if sun.length_squared() > 1e-8 {
+        sun.normalize().as_dvec3()
+    } else {
+        DVec3::Y
+    };
+    let up = if dir.y.abs() > 0.99 {
+        DVec3::Z
+    } else {
+        DVec3::Y
+    };
+    let right = up.cross(dir).normalize();
+    let up = dir.cross(right);
+    // Where the camera falls between texels, along the map's axes.
+    let texel = 2.0 * SHADOW_RANGE / SHADOW_SIZE as f64;
+    let off = |axis: DVec3| cam.dot(axis).rem_euclid(texel);
+    let centre = -(right * off(right) + up * off(up));
+    // Camera-relative values are small, so f32 is exact enough from here.
+    let eye = (centre + dir * SHADOW_DEPTH / 2.0).as_vec3();
+    let view = glam::camera::rh::view::look_at_mat4(eye, centre.as_vec3(), up.as_vec3());
+    let r = SHADOW_RANGE as f32;
+    let proj =
+        glam::camera::rh::proj::directx::orthographic(-r, r, -r, r, 0.0, SHADOW_DEPTH as f32);
+    proj * view
+}
+
+fn create_shadow_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+) -> wgpu::RenderPipeline {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("shadow"),
+        source: wgpu::ShaderSource::Wgsl(
+            concat!(
+                include_str!("shaders/common.wgsl"),
+                include_str!("shaders/terrain.wgsl")
+            )
+            .into(),
+        ),
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("shadow"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_shadow"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Less),
+            stencil: Default::default(),
+            bias: wgpu::DepthBiasState {
+                constant: 1,
+                slope_scale: 1.0,
+                clamp: 0.0,
+            },
+        }),
+        multisample: wgpu::MultisampleState::default(),
+        fragment: None,
         multiview_mask: None,
         cache: None,
     })

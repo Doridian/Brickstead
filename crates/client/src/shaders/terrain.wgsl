@@ -64,6 +64,23 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
     return out;
 }
 
+// The sun's shadow map: just the depth of each quad, seen from the sun.
+@vertex
+fn vs_shadow(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32) -> @builtin(position) vec4<f32> {
+    let q = quads[vi / 6u];
+    let face = (q.size >> 20u) & 7u;
+    let axis = face / 2u;
+    // Winding doesn't matter here: the shadow pass culls nothing.
+    let c = CORNERS[ORDER_POS[vi % 6u]];
+    let p = unpack_pos(q.pos);
+    let size = vec2(f32(q.size & 1023u), f32((q.size >> 10u) & 1023u));
+    let u = AXES[(axis + 1u) % 3u];
+    let v = AXES[(axis + 2u) % 3u];
+    let d = offsets[section];
+    let rel = d.origin.xyz + rotate(d.rot, (p + u * c.x * size.x + v * c.y * size.y) * d.origin.w);
+    return g.shadow_proj * vec4(rel, 1.0);
+}
+
 // Distance (units) at which a brick edge starts to darken, and the width
 // of the dark gap line itself.
 const BEVEL = 0.6;
