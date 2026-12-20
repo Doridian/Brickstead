@@ -22,6 +22,7 @@ use superbrick_common::region::{Backend, RegionError, RegionStore};
 use superbrick_common::section::BrickFlags;
 use superbrick_common::section::Section;
 use superbrick_common::shape::ShapeRegistry;
+use superbrick_common::weather::{self, Weather};
 use superbrick_common::world::Brick;
 use superbrick_common::world::World;
 use superbrick_common::worldgen::{GEN_VERSION, WorldGen};
@@ -40,6 +41,8 @@ mod flow;
 pub const SPAWN_HEIGHT: i64 = 60;
 
 pub const TICK_HZ: u32 = 30;
+/// How long `/weather` forces the weather, in seconds.
+const FORCED_SECS: u64 = 300;
 
 /// A player may chat at most once in this many ticks.
 const CHAT_TICKS: u64 = 10;
@@ -203,6 +206,8 @@ pub struct Server {
     seed: u64,
     /// Added to the time of day by `/time`.
     day_shift: f64,
+    /// The weather forced everywhere by `/weather`, until a tick.
+    forced: Option<(Weather, u64)>,
     reg: ShapeRegistry,
     wg: WorldGen,
     saves: Option<Box<dyn Saves>>,
@@ -303,6 +308,7 @@ impl Server {
             unsaved: HashSet::new(),
             ticks: 0,
             day_shift: 0.0,
+            forced: None,
             next_id: 0,
             constructs,
             constructs_unsaved: false,
@@ -345,6 +351,10 @@ impl Server {
 
     pub fn tick(&mut self) {
         self.ticks += 1;
+        if self.forced.is_some_and(|(_, until)| self.ticks >= until) {
+            self.forced = None;
+            self.send_weather();
+        }
         // Messages first, so streaming below already sees this tick's edits
         // and no client gets both new data and the edit that made it.
         for i in 0..self.clients.len() {
@@ -415,6 +425,8 @@ impl Server {
                     yaw: seen.map(|s| s.yaw),
                     day,
                 });
+                let weather = self.weather();
+                self.clients[i].send(weather);
                 for c in &self.constructs {
                     let bricks = c.bricks.iter().map(WireBrick::new).collect();
                     self.clients[i].send(ServerMsg::ConstructSpawn {
@@ -551,7 +563,7 @@ impl Server {
         let mut words = command.split_whitespace();
         let reply = match (words.next(), words.next()) {
             (Some("help"), _) => {
-                "commands: /time [noon|midnight|dawn|dusk|0-1], /who, /tp x y z (metres)".into()
+                "commands: /time [noon|midnight|dawn|dusk|0-1], /weather [clear|cloudy|rain|storm], /who, /tp x y z (metres)".into()
             }
             (Some("who"), _) => {
                 let ids: Vec<String> = self
@@ -589,10 +601,49 @@ impl Server {
                     None => "usage: /time [noon|midnight|dawn|dusk|0-1]".into(),
                 }
             }
+            (Some("weather"), None) => {
+                let at = self.clients[i].pos.unwrap_or_default();
+                let look = weather::at(self.seed, at.x, at.z, self.weather_secs(), self.forced.map(|f| f.0));
+                format!("the weather here is {}", Weather::of(look).name())
+            }
+            (Some("weather"), Some(kind)) => match Weather::by_name(kind) {
+                Some(w) => {
+                    // Everywhere, for a while; then as it comes again.
+                    self.forced = Some((w, self.ticks + FORCED_SECS * TICK_HZ as u64));
+                    self.send_weather();
+                    self.chat(format!("player {id} made the weather {kind} for a while"));
+                    return;
+                }
+                None => "usage: /weather [clear|cloudy|rain|storm]".into(),
+            },
             (Some(other), _) => format!("unknown command /{other}; try /help"),
             (None, _) => "try /help".into(),
         };
         self.clients[i].send(ServerMsg::Chat(reply));
+    }
+
+    /// The weather clock, in seconds: it starts somewhere of the seed's
+    /// choosing and runs with the ticks.
+    fn weather_secs(&self) -> f64 {
+        (superbrick_common::worldgen::noise::mix(self.seed) % 100_000) as f64
+            + self.ticks as f64 / TICK_HZ as f64
+    }
+
+    fn weather(&self) -> ServerMsg {
+        ServerMsg::Weather {
+            secs: self.weather_secs(),
+            forced: self.forced.map(|f| f.0),
+        }
+    }
+
+    /// Tell everyone the weather.
+    fn send_weather(&mut self) {
+        let msg = self.weather();
+        for c in &mut self.clients {
+            if c.player.is_some() && !c.gone {
+                c.send(msg.clone());
+            }
+        }
     }
 
     /// Send a chat line to every player.

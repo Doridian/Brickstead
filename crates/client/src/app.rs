@@ -165,7 +165,7 @@ pub fn run() -> anyhow::Result<()> {
         renderer: None,
         session,
         spawn,
-        clouds: crate::clouds::Clouds::new(seed),
+        weather: crate::weather::WeatherState::new(seed),
         started: Instant::now(),
         title: TitleStats::default(),
         camera,
@@ -252,7 +252,7 @@ struct App {
     debug: bool,
     /// The spawn point the camera was placed relative to.
     spawn: DVec3,
-    clouds: crate::clouds::Clouds,
+    weather: crate::weather::WeatherState,
     /// When the game started, for the clouds' drift.
     started: Instant,
     /// The brick the placement preview shows.
@@ -329,6 +329,20 @@ impl App {
             return day;
         }
         self.session.day().unwrap_or(0.35)
+    }
+
+    /// The weather clock and forced weather, from the server. Dev aid:
+    /// `SUPERBRICK_WEATHER` forces a kind (clear, cloudy, rain, storm).
+    fn weather_clock(&self) -> Option<(f64, Option<superbrick_common::weather::Weather>)> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(w) = std::env::var("SUPERBRICK_WEATHER")
+            .ok()
+            .and_then(|w| superbrick_common::weather::Weather::by_name(&w))
+        {
+            let secs = self.session.weather().map_or(0.0, |c| c.0);
+            return Some((secs, Some(w)));
+        }
+        self.session.weather()
     }
 
     /// Whether `brick` would overlap the walking player.
@@ -833,6 +847,7 @@ impl App {
             renderer.set_debug_lines(debug.unwrap_or_default());
         }
         let sky = crate::sky::at(self.day());
+        let clock = self.weather_clock();
         let Some(renderer) = &mut self.renderer else {
             return false;
         };
@@ -850,10 +865,19 @@ impl App {
         };
         #[cfg(target_arch = "wasm32")]
         let exit = false;
-        let (origin, mesh) = self
-            .clouds
-            .update(self.camera.pos, (now - self.started).as_secs_f64());
-        renderer.set_clouds(origin, mesh.as_ref());
+        let sky = {
+            let terrain = self.session.terrain();
+            let world = terrain.map(|t| (t.registry(), t.world()));
+            let (view, sounds) = self
+                .weather
+                .update(dt as f64, self.camera.pos, clock, world);
+            for (sound, volume) in sounds {
+                self.audio.play(sound, volume);
+            }
+            let (sky, fog) = crate::weather::sky(sky, &view);
+            renderer.set_weather(view, fog);
+            sky
+        };
         self.particles.update(dt as f64);
         let bits = self.particles.mesh();
         renderer.set_particles(bits.as_ref().map(|(o, m)| (*o, m)));

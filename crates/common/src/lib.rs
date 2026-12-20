@@ -15,6 +15,7 @@ pub mod protocol;
 pub mod region;
 pub mod section;
 pub mod shape;
+pub mod weather;
 pub mod world;
 pub mod worldgen;
 

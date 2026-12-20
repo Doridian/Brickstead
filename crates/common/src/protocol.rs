@@ -209,6 +209,12 @@ pub enum ServerMsg {
     Chat(String),
     /// The time of day was changed: it is now this (as in `Welcome`).
     Day(f64),
+    /// The weather clock (seconds, see `weather::at`) and the weather
+    /// forced everywhere, if any: sent on joining and when it's forced.
+    Weather {
+        secs: f64,
+        forced: Option<crate::weather::Weather>,
+    },
     /// You're now driving construct `id` (or nothing).
     Riding(Option<Ride>),
     /// A section the client watches (`ClientMsg::WatchParts`), as it is

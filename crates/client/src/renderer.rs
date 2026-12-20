@@ -77,6 +77,15 @@ struct Globals {
     /// Where full detail gives way to far terrain: distances (units) where
     /// the dithered blend starts and ends; z is 1 when blending at all.
     lod_fade: [f32; 4],
+    /// The weather (see common.wgsl and `weather::View`).
+    weather: [f32; 4],
+    bolt: [f32; 4],
+    cloud_cam: [f32; 4],
+    grid: [f32; 4],
+    cells: [[f32; 4]; crate::weather::GRID * crate::weather::GRID],
+    precip: [f32; 4],
+    fall: [f32; 4],
+    roofs: [f32; 4],
 }
 
 /// Marks in a draw's rotation (`w` of a quaternion with no xyz, which
@@ -254,8 +263,13 @@ pub struct Renderer {
     /// Far terrain: origin, scale and mesh of each node.
     /// Far terrain: origin, cell size, mesh, and the mesh's size in units.
     lods: HashMap<LodKey, (glam::DVec3, f32, GpuSection, DVec3)>,
-    /// The cloud layer: where it's drawn and its mesh.
-    clouds: Option<(DVec3, GpuSection)>,
+    /// Clouds, rain and snow, and the weather they show.
+    sky_gpu: crate::sky_gpu::SkyGpu,
+    weather: Option<crate::weather::View>,
+    /// The roof heights' first corner, as last uploaded.
+    roofs_origin: DVec3,
+    /// How much the weather thickens the fog.
+    fog_scale: f32,
     /// Bits of broken bricks, likewise.
     particles: Option<(DVec3, GpuSection)>,
     sections: HashMap<SectionPos, GpuSection>,
@@ -367,8 +381,7 @@ impl Renderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        // The palette, then the clouds' colour (see `clouds::COLOUR`),
-        // whose alpha of 0 asks the shaders to light it as cloud.
+        // The palette.
         let colour_data: Vec<[f32; 4]> = COLOURS
             .iter()
             .map(|c| {
@@ -381,7 +394,6 @@ impl Renderer {
                 let glow = superbrick_common::colour::is_lamp(superbrick_common::shape::Colour(i));
                 [r, g, b, if glow { 2.0 } else { 1.0 }]
             })
-            .chain([[1.0, 1.0, 1.0, 0.0]])
             .collect();
         let colours = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("colours"),
@@ -664,6 +676,15 @@ impl Renderer {
             }],
         });
         let ao_bind = create_ao_bind(&device, &ao_layout, &depth);
+        let sky_gpu = crate::sky_gpu::SkyGpu::new(
+            &device,
+            &queue,
+            &globals_layout,
+            &ao_layout,
+            target_format,
+            DEPTH_FORMAT,
+            include_str!("shaders/common.wgsl"),
+        );
         let ao = create_ao_pipeline(&device, &globals_layout, &ao_layout, target_format);
         let water_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("water"),
@@ -755,7 +776,10 @@ impl Renderer {
             ghost: None,
             avatar: None,
             avatars: Vec::new(),
-            clouds: None,
+            sky_gpu,
+            weather: None,
+            roofs_origin: DVec3::ZERO,
+            fog_scale: 1.0,
             particles: None,
             lods: HashMap::new(),
             constructs: HashMap::new(),
@@ -1025,13 +1049,14 @@ impl Renderer {
         self.lods.insert(key, (lod.origin, lod.scale, gpu, extent));
     }
 
-    /// Move the cloud layer to `origin`, with a new mesh if given.
-    pub fn set_clouds(&mut self, origin: DVec3, mesh: Option<&SectionMesh>) {
-        if let Some(mesh) = mesh {
-            self.clouds = Some((origin, self.gpu_section(mesh)));
-        } else if let Some((o, _)) = &mut self.clouds {
-            *o = origin;
+    /// The weather to draw, and how much it thickens the fog.
+    pub fn set_weather(&mut self, view: crate::weather::View, fog_scale: f32) {
+        self.sky_gpu.upload(&self.queue, &view);
+        if let Some((origin, _)) = &view.roofs {
+            self.roofs_origin = *origin;
         }
+        self.weather = Some(view);
+        self.fog_scale = fog_scale;
     }
 
     /// Draw bits of broken bricks at `origin`, or none.
@@ -1064,7 +1089,7 @@ impl Renderer {
             colour = WATER_FOG * (0.25 + 0.75 * sky.ambient);
             UNDERWATER_FOG
         } else {
-            FOG_DENSITY
+            FOG_DENSITY * self.fog_scale
         };
         let globals_view_proj = camera.view_proj(aspect);
         // The shadow map turns with the sun only in steps: every turn moves
@@ -1119,6 +1144,14 @@ impl Renderer {
                 1.0,
                 0.0,
             ],
+            weather: [0.0; 4],
+            bolt: [0.0; 4],
+            cloud_cam: [0.0; 4],
+            grid: [0.0; 4],
+            cells: [[0.0; 4]; crate::weather::GRID * crate::weather::GRID],
+            precip: [0.0; 4],
+            fall: [0.0; 4],
+            roofs: [0.0; 4],
             ripples: {
                 let mut out = [[0.0; 4]; MAX_RIPPLES];
                 for (o, (at, age, strength)) in out.iter_mut().zip(&self.water.1) {
@@ -1137,6 +1170,10 @@ impl Renderer {
                 slots
             },
         };
+        let mut globals = globals;
+        if let Some(w) = &self.weather {
+            self.weather_globals(&mut globals, w, camera.pos);
+        }
         self.queue
             .write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
         let (hud_globals, hud_offsets) = self.hud_view(&globals);
@@ -1164,8 +1201,7 @@ impl Renderer {
                     .map(move |(p, g)| (glide.place(p.origin().as_dvec3()), g))
             })
             .collect();
-        let clouds_at = lods_at + lods.len() as u32;
-        let particles_at = clouds_at + self.clouds.is_some() as u32;
+        let particles_at = lods_at + lods.len() as u32;
         let moving_at = particles_at + self.particles.is_some() as u32;
         let still = DQuat::IDENTITY;
         let mut offsets: Vec<[f32; 8]> = draws
@@ -1180,11 +1216,6 @@ impl Renderer {
             .chain(
                 lods.iter()
                     .map(|(origin, scale, _, _)| (*origin, *scale, still)),
-            )
-            .chain(
-                self.clouds
-                    .as_ref()
-                    .map(|(origin, _)| (*origin, crate::clouds::SCALE, still)),
             )
             .chain(
                 self.particles
@@ -1380,10 +1411,7 @@ impl Renderer {
                 let i = lods_at + i as u32;
                 pass.draw(0..lod.quads * 6, i..i + 1);
             }
-            if let Some((_, clouds)) = &self.clouds {
-                pass.set_bind_group(1, &clouds.bind, &[]);
-                pass.draw(0..clouds.quads * 6, clouds_at..clouds_at + 1);
-            }
+
             if let Some((_, bits)) = &self.particles {
                 pass.set_bind_group(1, &bits.bind, &[]);
                 pass.draw(0..bits.quads * 6, particles_at..particles_at + 1);
@@ -1463,6 +1491,9 @@ impl Renderer {
             pass.set_bind_group(0, &self.globals_bind, &[]);
             pass.set_bind_group(1, &self.ao_bind, &[]);
             pass.draw(0..3, 0..1);
+            if self.weather.is_some() && !underwater {
+                self.sky_gpu.draw_clouds(&mut pass);
+            }
         }
         // The scene so far, for the water to bend and tint.
         let any_water = draws
@@ -1567,6 +1598,9 @@ impl Renderer {
                 let first = ((i as u32) << STUD_INDEX_BITS) + section.studs + section.clear_studs;
                 pass.draw(0..STUD_VERTS, first..first + section.glass_studs);
             }
+            if let Some(w) = self.weather.as_ref().filter(|_| !underwater) {
+                self.sky_gpu.draw_precip(&mut pass, w);
+            }
             if let Some((_, ghost)) = &self.ghost {
                 let i = ghost_at;
                 pass.set_bind_group(1, &ghost.bind, &[]);
@@ -1661,6 +1695,38 @@ impl Renderer {
     /// (y up, looking down -z), a fixed light, no fog, shadow or lamps; and
     /// an offset per slot brick placing it in its slot, turned to show its
     /// top, front and side.
+    /// Fill in the weather's globals for a camera at `cam`.
+    fn weather_globals(&self, g: &mut Globals, w: &crate::weather::View, cam: DVec3) {
+        use crate::sky_gpu::{PRECIP_BOX, RAIN_SPEED, SNOW_SPEED};
+        use crate::weather::{GRID, GRID_STEP, ROOF_CELL, ROOF_CELLS};
+        let [cover, rain, snow, _] = w.here;
+        g.weather = [cover, rain, snow, w.flash];
+        g.bolt = w.strike.map_or([0.0; 4], |s| {
+            [s.at.x as f32, s.at.y as f32, s.at.z as f32, 1.0 + s.seed]
+        });
+        let field = cam + w.drift;
+        g.cloud_cam = [
+            field.x as f32,
+            cam.y as f32,
+            field.z as f32,
+            w.secs.rem_euclid(1000.0) as f32,
+        ];
+        let o = w.grid_origin - cam;
+        g.grid = [o.x as f32, o.z as f32, GRID_STEP as f32, GRID as f32];
+        g.cells = w.grid;
+        let wrap = |v: f64, k: usize| v.rem_euclid(PRECIP_BOX[k]) as f32;
+        g.precip = [wrap(cam.x, 0), wrap(cam.y, 1), wrap(cam.z, 2), 0.0];
+        let wind = superbrick_common::weather::WIND.0 * w.secs;
+        g.fall = [
+            wrap(RAIN_SPEED * w.secs, 1),
+            wrap(SNOW_SPEED * w.secs, 1),
+            wrap(wind, 0),
+            wrap(wind * 0.6, 0),
+        ];
+        let r = self.roofs_origin - cam;
+        g.roofs = [r.x as f32, r.z as f32, ROOF_CELL as f32, ROOF_CELLS as f32];
+    }
+
     fn hud_view(&self, scene: &Globals) -> (Globals, Vec<[f32; 8]>) {
         let (w, h) = (self.config.width as f32, self.config.height as f32);
         let view_proj = glam::Mat4::from_cols(

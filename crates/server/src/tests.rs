@@ -41,10 +41,11 @@ fn streams_nearest_columns_and_forgets_far_ones() {
     server.tick();
     let msgs = drain(&client);
     assert!(matches!(msgs[0], ServerMsg::Welcome { seed: 1, .. }));
-    assert!(matches!(&msgs[1], ServerMsg::Chat(line) if line == "player 1 joined"));
-    assert!(matches!(msgs[2], ServerMsg::Column { x: 0, z: 0, .. }));
+    assert!(matches!(msgs[1], ServerMsg::Weather { forced: None, .. }));
+    assert!(matches!(&msgs[2], ServerMsg::Chat(line) if line == "player 1 joined"));
+    assert!(matches!(msgs[3], ServerMsg::Column { x: 0, z: 0, .. }));
     assert!(matches!(
-        msgs[3],
+        msgs[4],
         ServerMsg::Section {
             data: SectionData::Pristine { .. },
             ..
@@ -1152,4 +1153,32 @@ fn watched_sections_are_sent_and_resent_on_change() {
     assert!(matches!(got[0], (p, SectionData::Full(_)) if p == section));
     // The client that has the section gets the edit, not parts.
     assert!(parts(drain(&near)).is_empty());
+}
+
+/// `/weather storm` makes it storm everywhere for a while, for everyone,
+/// then the weather goes back to the field's.
+#[test]
+fn weather_can_be_forced_for_a_while() {
+    let mut server = Server::new(1, None);
+    let a = join(&mut server, DVec3::ZERO);
+    let b = join(&mut server, DVec3::new(1e6, 0.0, 0.0));
+    server.tick();
+    drain(&a);
+    drain(&b);
+    let forced = |msgs: Vec<ServerMsg>| {
+        msgs.into_iter()
+            .filter_map(|m| match m {
+                ServerMsg::Weather { forced, .. } => Some(forced),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    a.send(ClientMsg::Chat("/weather storm".into())).unwrap();
+    server.tick();
+    assert_eq!(forced(drain(&a)), vec![Some(Weather::Storm)]);
+    assert_eq!(forced(drain(&b)), vec![Some(Weather::Storm)]);
+    for _ in 0..FORCED_SECS * TICK_HZ as u64 {
+        server.tick();
+    }
+    assert_eq!(forced(drain(&b)), vec![None]);
 }

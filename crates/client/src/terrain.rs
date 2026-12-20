@@ -243,8 +243,14 @@ impl Terrain {
             | ServerMsg::Players(_)
             | ServerMsg::Chat(_)
             | ServerMsg::Day(_)
+            | ServerMsg::Weather { .. }
             | ServerMsg::Riding(_) => {}
         }
+    }
+
+    /// The sections the client has.
+    pub fn world(&self) -> &World {
+        &self.world
     }
 
     pub fn registry(&self) -> &ShapeRegistry {

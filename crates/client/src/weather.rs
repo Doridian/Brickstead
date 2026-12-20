@@ -1,0 +1,464 @@
+//! The weather as the client sees it: the server's weather field
+//! (`superbrick_common::weather`) around the camera, eased so it changes
+//! gently, whether it snows, lightning and thunder, and how high the
+//! roofs are around the camera so rain and snow stay outside.
+//!
+//! What it works out goes to the renderer as a [`View`]: the clouds
+//! (`clouds.wgsl`) read the field from a grid of looks around the camera,
+//! so a storm can be seen coming; rain and snow (`weather.wgsl`) fall in a
+//! box around the camera, stopped by the roof heights.
+
+use std::collections::HashMap;
+
+use glam::{DVec3, IVec3, Vec3};
+use superbrick_common::lattice::SectionPos;
+use superbrick_common::section::Section;
+use superbrick_common::shape::ShapeRegistry;
+use superbrick_common::weather::{self, Look, Weather};
+use superbrick_common::world::World;
+use superbrick_common::worldgen::biome::climate;
+
+use crate::sound::{RAIN_EVERY, Rng, Sound};
+
+/// Looks along each side of the grid around the camera, and units
+/// between them.
+pub const GRID: usize = 8;
+pub const GRID_STEP: f64 = 12_000.0;
+/// Roof cells along each side of the heightmap, and units across one.
+pub const ROOF_CELLS: usize = 160;
+pub const ROOF_CELL: i64 = 20;
+/// Seconds the local weather takes to come most of the way to the
+/// field's.
+const EASE: f64 = 6.0;
+/// Speed of sound, in units per second.
+const SOUND: f64 = 34_300.0;
+/// Furthest a strike is, in units.
+const STRIKE_FAR: f64 = 120_000.0;
+/// Seconds a strike's flash lasts.
+const FLASH: f32 = 0.6;
+/// Below this height (units) it may rain; above `SNOW_LINE` it snows.
+const SNOW_LINE: f64 = 1600.0;
+
+/// A strike of lightning: where it hits, camera-relative, how long ago,
+/// and a number to shape its bolt.
+#[derive(Clone, Copy, Debug)]
+pub struct Strike {
+    pub at: DVec3,
+    pub age: f32,
+    pub seed: f32,
+}
+
+/// What the renderer needs.
+#[derive(Clone, Debug)]
+pub struct View {
+    /// Here: cover, rain, snow (share of the rain falling as snow) and
+    /// storm.
+    pub here: [f32; 4],
+    /// Grid looks (cover, rain, snow, storm), row by row in z, and the
+    /// world position of the grid's first point.
+    pub grid: [[f32; 4]; GRID * GRID],
+    pub grid_origin: DVec3,
+    /// How far the clouds have drifted with the wind, in units.
+    pub drift: DVec3,
+    /// How bright the latest strike's flash is now, 0 to 1.
+    pub flash: f32,
+    pub strike: Option<Strike>,
+    /// Roof heights (units, world) over the camera's surroundings, and
+    /// the world position of the first cell's corner, when rebuilt.
+    pub roofs: Option<(DVec3, Vec<f32>)>,
+    /// Seconds, for the rain and snow to fall by.
+    pub secs: f64,
+}
+
+/// What a section was when its roof heights were found: address,
+/// version and brick count (as `power::Seen`).
+type Seen = (usize, u64, usize);
+
+pub struct WeatherState {
+    seed: u64,
+    here: Option<[f32; 4]>,
+    grid: [[f32; 4]; GRID * GRID],
+    grid_origin: DVec3,
+    /// Seconds until the grid is worked out again.
+    grid_in: f64,
+    strike: Option<Strike>,
+    /// Seconds until the next strike, once stormy.
+    next_strike: f64,
+    /// Thunder on its way: seconds until it's heard, and how near.
+    thunder: Vec<(f64, f32)>,
+    rain_in: f32,
+    rng: Rng,
+    /// Each section's highest solid tops per roof cell column (units up
+    /// from its origin; -1 for none), and what it was then.
+    tops: HashMap<SectionPos, (Seen, Box<[i16]>)>,
+    /// The cell the heightmap was centred on and when.
+    roofs_at: Option<(i64, i64)>,
+    roofs_in: f64,
+    secs: f64,
+}
+
+fn smoothstep(e0: f64, e1: f64, x: f64) -> f64 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Cells across a section.
+const SECTION_CELLS: usize = (superbrick_common::lattice::SECTION_SIZE as i64 / ROOF_CELL) as usize;
+
+impl WeatherState {
+    pub fn new(seed: u64) -> Self {
+        Self {
+            seed,
+            here: None,
+            grid: [[0.0; 4]; GRID * GRID],
+            grid_origin: DVec3::ZERO,
+            grid_in: 0.0,
+            strike: None,
+            next_strike: 3.0,
+            thunder: Vec::new(),
+            rain_in: 0.0,
+            rng: Rng::default(),
+            tops: HashMap::new(),
+            roofs_at: None,
+            roofs_in: 0.0,
+            secs: 0.0,
+        }
+    }
+
+    /// How much of the rain falls as snow at `p`: in cold climates, and
+    /// high up.
+    fn snow(&self, p: DVec3) -> f32 {
+        let (t, _) = climate(self.seed, p.x, p.z);
+        let cold = smoothstep(-0.12, -0.3, t);
+        let high = smoothstep(SNOW_LINE - 300.0, SNOW_LINE + 300.0, p.y);
+        cold.max(high) as f32
+    }
+
+    fn look(&self, p: DVec3, clock: (f64, Option<Weather>)) -> [f32; 4] {
+        let Look { cover, rain, storm } = weather::at(self.seed, p.x, p.z, clock.0, clock.1);
+        [cover, rain, self.snow(p), storm]
+    }
+
+    /// Move on by `dt` seconds with the camera at `cam` and the server's
+    /// weather clock (if joined). Returns the sounds to play, with their
+    /// volumes.
+    pub fn update(
+        &mut self,
+        dt: f64,
+        cam: DVec3,
+        clock: Option<(f64, Option<Weather>)>,
+        world: Option<(&ShapeRegistry, &World)>,
+    ) -> (View, Vec<(Sound, f32)>) {
+        let mut sounds = Vec::new();
+        self.secs += dt;
+        let clock = clock.unwrap_or((0.0, Some(Weather::Clear)));
+        let target = self.look(cam, clock);
+        let here = match self.here {
+            None => target,
+            Some(h) => {
+                let k = 1.0 - (-dt / EASE).exp() as f32;
+                std::array::from_fn(|i| h[i] + (target[i] - h[i]) * k)
+            }
+        };
+        self.here = Some(here);
+        self.grid_in -= dt;
+        if self.grid_in <= 0.0 {
+            self.grid_in = 0.5;
+            let half = (GRID as f64 - 1.0) / 2.0;
+            let snap = |v: f64| (v / GRID_STEP).round() * GRID_STEP - half * GRID_STEP;
+            self.grid_origin = DVec3::new(snap(cam.x), 0.0, snap(cam.z));
+            for j in 0..GRID {
+                for i in 0..GRID {
+                    let p = self.grid_origin
+                        + DVec3::new(i as f64 * GRID_STEP, 0.0, j as f64 * GRID_STEP);
+                    self.grid[j * GRID + i] = self.look(p, clock);
+                }
+            }
+        }
+        self.lightning(dt, cam, here, &mut sounds);
+        // Rain you can hear, out of doors or in.
+        let rain = here[1] * (1.0 - here[2]);
+        self.rain_in -= dt as f32;
+        if rain > 0.05 && self.rain_in <= 0.0 {
+            self.rain_in = RAIN_EVERY;
+            sounds.push((Sound::Rain, 0.25 + 0.75 * rain));
+        }
+        let roofs = world.and_then(|(reg, w)| self.roofs(dt, cam, reg, w));
+        let drift = DVec3::new(weather::WIND.0, 0.0, weather::WIND.1) * clock.0;
+        let flash = self.strike.map_or(0.0, |s| flash(s.age));
+        (
+            View {
+                here,
+                grid: self.grid,
+                grid_origin: self.grid_origin,
+                drift,
+                flash,
+                strike: self.strike.filter(|s| s.age < FLASH),
+                roofs,
+                secs: self.secs,
+            },
+            sounds,
+        )
+    }
+
+    /// Strikes in stormy weather nearby, and their thunder.
+    fn lightning(&mut self, dt: f64, cam: DVec3, here: [f32; 4], sounds: &mut Vec<(Sound, f32)>) {
+        if let Some(s) = &mut self.strike {
+            s.age += dt as f32;
+        }
+        // How stormy it is about: here, or in the grid's stormiest look.
+        let near = self.grid.iter().map(|g| g[3]).fold(here[3], f32::max);
+        self.next_strike -= dt * near as f64;
+        if self.next_strike <= 0.0 {
+            self.next_strike = 4.0 + 14.0 * self.rng.next() as f64;
+            // Somewhere stormy: try a few places and take the first.
+            for _ in 0..8 {
+                let a = self.rng.next() as f64 * std::f64::consts::TAU;
+                let r = (0.08 + 0.92 * self.rng.next() as f64) * STRIKE_FAR;
+                let p = DVec3::new(cam.x + r * a.cos(), 0.0, cam.z + r * a.sin());
+                if self.storm_at(p) > 0.5 * self.rng.next() + 0.25 {
+                    let ground =
+                        superbrick_common::worldgen::biome::natural_height(self.seed, p.x, p.z)
+                            .max(superbrick_common::worldgen::SEA_LEVEL as f64);
+                    self.strike = Some(Strike {
+                        at: DVec3::new(p.x, ground, p.z) - cam,
+                        age: 0.0,
+                        seed: self.rng.next() * 1000.0,
+                    });
+                    let near = (1.0 - r / STRIKE_FAR) as f32;
+                    self.thunder.push((r / SOUND, near * near));
+                    break;
+                }
+            }
+        }
+        for t in &mut self.thunder {
+            t.0 -= dt;
+        }
+        self.thunder.retain(|&(t, near)| {
+            if t <= 0.0 {
+                sounds.push((Sound::Thunder { near }, 0.3 + 0.7 * near));
+            }
+            t > 0.0
+        });
+    }
+
+    /// How stormy the grid says it is at `p`.
+    fn storm_at(&self, p: DVec3) -> f32 {
+        let i = ((p.x - self.grid_origin.x) / GRID_STEP).round() as i64;
+        let j = ((p.z - self.grid_origin.z) / GRID_STEP).round() as i64;
+        if (0..GRID as i64).contains(&i) && (0..GRID as i64).contains(&j) {
+            self.grid[j as usize * GRID + i as usize][3]
+        } else {
+            0.0
+        }
+    }
+
+    /// The roof heights around the camera, when they need rebuilding:
+    /// when the camera has moved a few cells, or a while has passed (for
+    /// building and newly loaded sections).
+    fn roofs(
+        &mut self,
+        dt: f64,
+        cam: DVec3,
+        reg: &ShapeRegistry,
+        world: &World,
+    ) -> Option<(DVec3, Vec<f32>)> {
+        let cell = (
+            (cam.x / ROOF_CELL as f64).floor() as i64,
+            (cam.z / ROOF_CELL as f64).floor() as i64,
+        );
+        self.roofs_in -= dt;
+        let moved = self
+            .roofs_at
+            .is_none_or(|(x, z)| (x - cell.0).abs().max((z - cell.1).abs()) > 8);
+        if !moved && self.roofs_in > 0.0 {
+            return None;
+        }
+        self.roofs_in = 0.5;
+        self.roofs_at = Some(cell);
+        let n = ROOF_CELLS as i64;
+        let (x0, z0) = (cell.0 - n / 2, cell.1 - n / 2);
+        let mut out = vec![f32::MIN; ROOF_CELLS * ROOF_CELLS];
+        let size = superbrick_common::lattice::SECTION_SIZE as i64;
+        let sc = SECTION_CELLS as i64;
+        let (sx0, sx1) = ((x0).div_euclid(sc), (x0 + n - 1).div_euclid(sc));
+        let (sz0, sz1) = ((z0).div_euclid(sc), (z0 + n - 1).div_euclid(sc));
+        let mut keep = std::collections::HashSet::new();
+        for (pos, section) in world.sections() {
+            let p = pos.0;
+            if !(sx0..=sx1).contains(&(p.x as i64)) || !(sz0..=sz1).contains(&(p.z as i64)) {
+                continue;
+            }
+            keep.insert(pos);
+            let seen = (
+                section as *const Section as usize,
+                section.version(),
+                section.len(),
+            );
+            let tops = match self.tops.get(&pos) {
+                Some((s, t)) if *s == seen => t,
+                _ => {
+                    let t = section_tops(reg, section);
+                    &self.tops.entry(pos).insert_entry((seen, t)).into_mut().1
+                }
+            };
+            let base = p.y as i64 * size;
+            for cz in 0..sc {
+                let z = p.z as i64 * sc + cz - z0;
+                if !(0..n).contains(&z) {
+                    continue;
+                }
+                for cx in 0..sc {
+                    let x = p.x as i64 * sc + cx - x0;
+                    if !(0..n).contains(&x) {
+                        continue;
+                    }
+                    let top = tops[(cz * sc + cx) as usize];
+                    if top >= 0 {
+                        let o = &mut out[(z * n + x) as usize];
+                        *o = o.max((base + top as i64) as f32);
+                    }
+                }
+            }
+        }
+        self.tops.retain(|p, _| keep.contains(p));
+        Some((
+            DVec3::new((x0 * ROOF_CELL) as f64, 0.0, (z0 * ROOF_CELL) as f64),
+            out,
+        ))
+    }
+}
+
+/// A flash's brightness at `age` seconds: a bright flicker or two, then
+/// gone.
+fn flash(age: f32) -> f32 {
+    if !(0.0..FLASH).contains(&age) {
+        return 0.0;
+    }
+    let first = (-age / 0.06).exp();
+    let second = if age > 0.18 {
+        0.7 * (-(age - 0.18) / 0.1).exp()
+    } else {
+        0.0
+    };
+    first.max(second)
+}
+
+/// The highest top of anything in each roof cell column of `section`,
+/// in units up from its origin, or -1.
+fn section_tops(reg: &ShapeRegistry, section: &Section) -> Box<[i16]> {
+    let n = SECTION_CELLS;
+    let mut tops = vec![-1i16; n * n].into_boxed_slice();
+    let c = ROOF_CELL as i32;
+    for (_, b) in section.iter() {
+        let Some(shape) = reg.get(b.kind.shape) else {
+            continue;
+        };
+        let size = shape.placed_bounds(b.orient).max;
+        let lo: IVec3 = b.pos.get();
+        let hi = lo + size;
+        let top = hi.y.min(superbrick_common::lattice::SECTION_SIZE) as i16;
+        let (x0, x1) = ((lo.x.max(0)) / c, ((hi.x - 1).min(n as i32 * c - 1)) / c);
+        let (z0, z1) = ((lo.z.max(0)) / c, ((hi.z - 1).min(n as i32 * c - 1)) / c);
+        for z in z0..=z1 {
+            for x in x0..=x1 {
+                let t = &mut tops[z as usize * n + x as usize];
+                *t = (*t).max(top);
+            }
+        }
+    }
+    tops
+}
+
+/// The sky as the weather leaves it: overcast greys it and dims the sun,
+/// rain hazes the distance, and lightning lights everything for a moment.
+/// Returns the sky and how much thicker the fog is.
+pub fn sky(mut sky: crate::sky::Sky, view: &View) -> (crate::sky::Sky, f32) {
+    let [cover, rain, _, _] = view.here;
+    let overcast = smoothstep(0.45, 1.0, cover as f64) as f32;
+    let grey = Vec3::splat(sky.colour.dot(Vec3::new(0.3, 0.5, 0.2)));
+    sky.colour = sky.colour.lerp(grey * 0.85, overcast * 0.8);
+    sky.sun *= 1.0 - 0.8 * overcast;
+    sky.ambient *= 1.0 - 0.25 * overcast;
+    let f = view.flash;
+    sky.colour += Vec3::new(0.55, 0.6, 0.8) * f * 0.6;
+    sky.ambient += f * 0.8;
+    (sky, 1.0 + 3.0 * rain)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A roof over the camera shows in the heightmap; open ground beside
+    /// it is lower.
+    #[test]
+    fn roofs_are_found() {
+        let reg = ShapeRegistry::builtin();
+        let mut world = World::new();
+        let place = |world: &mut World, x: i64, y: i64, z: i64| {
+            world
+                .place(
+                    &reg,
+                    superbrick_common::world::Brick {
+                        kind: superbrick_common::shape::BrickKind {
+                            shape: reg.by_name("plate_4x4").unwrap(),
+                            colour: superbrick_common::colour::RED,
+                        },
+                        pos: glam::I64Vec3::new(x, y, z),
+                        orient: Default::default(),
+                        flags: Default::default(),
+                    },
+                )
+                .unwrap();
+        };
+        place(&mut world, 0, 0, 0);
+        place(&mut world, 0, 300, 0);
+        let mut w = WeatherState::new(1);
+        let cam = DVec3::new(15.0, 100.0, 15.0);
+        let (view, _) = w.update(0.1, cam, None, Some((&reg, &world)));
+        let (origin, h) = view.roofs.expect("built on the first update");
+        let at = |x: f64, z: f64| {
+            let i = ((x - origin.x) / ROOF_CELL as f64) as usize;
+            let j = ((z - origin.z) / ROOF_CELL as f64) as usize;
+            h[j * ROOF_CELLS + i]
+        };
+        assert_eq!(at(15.0, 15.0), 304.0);
+        assert_eq!(at(-15.0, 15.0), f32::MIN);
+        // Not again straight away.
+        assert!(
+            w.update(0.1, cam, None, Some((&reg, &world)))
+                .0
+                .roofs
+                .is_none()
+        );
+    }
+
+    /// In a storm, lightning strikes before long, and its thunder follows
+    /// later the further it struck.
+    #[test]
+    fn storms_strike_and_thunder() {
+        let mut w = WeatherState::new(3);
+        let storm = Some((0.0, Some(Weather::Storm)));
+        let (mut flashes, mut thunder) = (0, 0);
+        for _ in 0..(60 * 30) {
+            let (view, sounds) = w.update(1.0 / 30.0, DVec3::ZERO, storm, None);
+            flashes += (view.flash > 0.9) as u32;
+            thunder += sounds
+                .iter()
+                .filter(|(s, _)| matches!(s, Sound::Thunder { .. }))
+                .count();
+            assert_eq!(view.here[3], 1.0);
+        }
+        assert!(flashes >= 3, "{flashes} flashes in a minute");
+        assert!(thunder >= 2, "{thunder} thunder in a minute");
+        // Clear: none.
+        let mut w = WeatherState::new(3);
+        let clear = Some((0.0, Some(Weather::Clear)));
+        for _ in 0..(60 * 30) {
+            let (view, sounds) = w.update(1.0 / 30.0, DVec3::ZERO, clear, None);
+            assert_eq!(view.flash, 0.0);
+            assert!(sounds.is_empty());
+        }
+    }
+}

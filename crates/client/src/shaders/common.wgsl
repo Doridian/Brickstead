@@ -40,6 +40,28 @@ struct Globals {
     // Full detail gives way to far terrain between distances x and y
     // (units), dithered; z: 1 to blend at all.
     lod_fade: vec4<f32>,
+    // The weather here (weather.rs): cloud cover, rain, share of it
+    // falling as snow, and lightning's flash.
+    weather: vec4<f32>,
+    // The latest strike: where it hit (camera-relative); w: its bolt's
+    // seed, 0 when none shows.
+    bolt: vec4<f32>,
+    // The camera in the clouds' field: x and z drifted with the wind, y
+    // its height (world units). w: seconds (wrapping).
+    cloud_cam: vec4<f32>,
+    // The weather grid: first point (camera-relative x, z), units between
+    // points, points along a side.
+    grid: vec4<f32>,
+    // Its looks: cover, rain, snow, storm.
+    cells: array<vec4<f32>, 64>,
+    // The camera's position wrapped to the rain's box.
+    precip: vec4<f32>,
+    // How far rain and snow have fallen, and drifted with the wind, each
+    // wrapped to the box.
+    fall: vec4<f32>,
+    // The roof heights: first cell's corner (camera-relative x, z), units
+    // across a cell, cells along a side.
+    roofs: vec4<f32>,
 };
 
 // Light from lamps and from glowing crystals at full strength.

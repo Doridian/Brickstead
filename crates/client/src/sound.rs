@@ -26,7 +26,16 @@ pub enum Sound {
     Chat,
     /// Picking a shape, colour or turn.
     Tick,
+    /// Thunder, `near` 1 close by (a crack, then rolling) to 0 far away
+    /// (a low rumble).
+    Thunder { near: f32 },
+    /// A few seconds of rain, swelling in and out so that one started
+    /// every `RAIN_EVERY` seconds overlaps into steady rain.
+    Rain,
 }
+
+/// Seconds between `Sound::Rain`s for steady rain.
+pub const RAIN_EVERY: f32 = 2.0;
 
 /// Overall loudness.
 const MASTER: f32 = 0.5;
@@ -92,6 +101,47 @@ pub fn synth(sound: Sound, rate: f32, rng: &mut Rng) -> Vec<f32> {
         }
         Sound::Tick => {
             s.ping(0.0, 3200.0 * wobble, 0.004, 0.12);
+        }
+        Sound::Thunder { near } => {
+            let near = near.clamp(0.0, 1.0);
+            if near > 0.5 {
+                // The crack of a close strike.
+                s.noise(rng, 0.0, 0.05, 0.08, 0.35 * near, 0.6);
+            }
+            // Rolls of rumble, duller the further it is.
+            let bright = 0.004 + 0.03 * near;
+            let rolls = 3 + (rng.next() * 3.0) as usize;
+            for k in 0..rolls {
+                let at = 0.05 + k as f32 * (0.5 + 0.7 * rng.next());
+                let amp = (0.25 + 0.25 * near) * (1.0 - k as f32 / (rolls as f32 + 1.0));
+                let attack = 0.15 + 0.2 * rng.next();
+                s.swell(rng, at, 2.5, attack, 0.8, amp, bright);
+            }
+        }
+        Sound::Rain => {
+            let len = RAIN_EVERY * 2.0;
+            let mut low = 0.0;
+            let mut hiss = 0.0;
+            let n = s.at(len);
+            s.add(0, n, |t| {
+                let r = rng.next() * 2.0 - 1.0;
+                low += 0.08 * (r - low);
+                hiss += 0.6 * (r - hiss);
+                // Rises and falls over its life: overlapping ones sum
+                // steadily.
+                let env = (std::f32::consts::PI * t / len).sin().powi(2);
+                env * (0.5 * low + 0.12 * (hiss - low))
+            });
+            // Drops pattering on things.
+            for _ in 0..40 {
+                let at = len * rng.next();
+                s.ping(
+                    at,
+                    2500.0 + 3000.0 * rng.next(),
+                    0.003,
+                    0.02 + 0.03 * rng.next(),
+                );
+            }
         }
     }
     s.out
@@ -447,6 +497,20 @@ mod tests {
             let tail = s[s.len() - 48..].iter().fold(0.0f32, |m, v| m.max(v.abs()));
             assert!(tail < peak * 0.1, "{sound:?} ends at {tail} of {peak}");
         }
+        // The weather's are long, but end quietly too.
+        for sound in [
+            Sound::Thunder { near: 1.0 },
+            Sound::Thunder { near: 0.0 },
+            Sound::Rain,
+        ] {
+            let s = synth(sound, 48000.0, &mut rng);
+            let peak = s.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+            assert!(s.iter().all(|v| v.is_finite()), "{sound:?}");
+            assert!((0.03..=1.0).contains(&peak), "{sound:?} peak {peak}");
+            assert!(s.len() < 48000 * 8, "{sound:?} lasts {}", s.len());
+            let tail = s[s.len() - 48..].iter().fold(0.0f32, |m, v| m.max(v.abs()));
+            assert!(tail < peak * 0.1, "{sound:?} ends at {tail} of {peak}");
+        }
     }
 
     /// To listen while tuning: `SUPERBRICK_WAVS=dir cargo test -p
@@ -464,6 +528,9 @@ mod tests {
             ("splash", Sound::Splash),
             ("chat", Sound::Chat),
             ("tick", Sound::Tick),
+            ("thunder_near", Sound::Thunder { near: 1.0 }),
+            ("thunder_far", Sound::Thunder { near: 0.0 }),
+            ("rain", Sound::Rain),
         ];
         let mut rng = Rng::default();
         for (name, sound) in sounds {

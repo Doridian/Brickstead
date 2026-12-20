@@ -8,7 +8,6 @@ mod avatar;
 mod build;
 mod camera;
 mod chat;
-mod clouds;
 mod font;
 mod jobs;
 mod light;
@@ -20,9 +19,11 @@ mod power;
 mod renderer;
 mod session;
 mod sky;
+mod sky_gpu;
 mod sound;
 mod terrain;
 mod water;
+mod weather;
 #[cfg(target_arch = "wasm32")]
 mod webnet;
 #[cfg(target_arch = "wasm32")]

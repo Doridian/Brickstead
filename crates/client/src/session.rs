@@ -55,6 +55,9 @@ pub struct Session {
     spawn: Option<(DVec3, Option<f32>)>,
     /// Time of day from the server, and when it said so.
     day: Option<(f64, Instant)>,
+    /// The weather clock and forced weather from the server, and when it
+    /// said so.
+    weather: Option<(f64, Option<superbrick_common::weather::Weather>, Instant)>,
     /// Chat lines from the server, until the app takes them.
     chat: Vec<String>,
     /// The vehicle we're driving, if any.
@@ -118,6 +121,7 @@ impl Session {
             started: Some(Instant::now()),
             spawn: None,
             day: None,
+            weather: None,
             chat: Vec::new(),
             riding: None,
             seed: None,
@@ -146,6 +150,7 @@ impl Session {
             started: Some(Instant::now()),
             spawn: None,
             day: None,
+            weather: None,
             chat: Vec::new(),
             riding: None,
             seed: None,
@@ -176,6 +181,7 @@ impl Session {
             started: Some(Instant::now()),
             spawn: None,
             day: None,
+            weather: None,
             chat: Vec::new(),
             riding: None,
             seed: None,
@@ -216,6 +222,7 @@ impl Session {
             started: Some(Instant::now()),
             spawn: None,
             day: None,
+            weather: None,
             chat: Vec::new(),
             riding: None,
             seed: None,
@@ -297,6 +304,9 @@ impl Session {
                 }
                 ServerMsg::Chat(line) => self.chat.push(line),
                 ServerMsg::Day(day) => self.day = Some((day, Instant::now())),
+                ServerMsg::Weather { secs, forced } => {
+                    self.weather = Some((secs, forced, Instant::now()));
+                }
                 ServerMsg::Riding(ride) => self.riding = ride,
                 ServerMsg::Players(list) => {
                     let old = std::mem::take(&mut self.players);
@@ -432,6 +442,13 @@ impl Session {
         self.day.map(|(day, at)| {
             (day + at.elapsed().as_secs_f64() / superbrick_common::protocol::DAY_SECONDS).fract()
         })
+    }
+
+    /// The weather clock now and the weather forced everywhere, once
+    /// joined.
+    pub fn weather(&self) -> Option<(f64, Option<superbrick_common::weather::Weather>)> {
+        self.weather
+            .map(|(secs, forced, at)| (secs + at.elapsed().as_secs_f64(), forced))
     }
 
     /// The spawn point, once, when the server has sent it.
