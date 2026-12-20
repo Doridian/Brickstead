@@ -16,7 +16,7 @@ use crate::terrain::Terrain;
 pub const REACH: f64 = 400.0;
 
 /// Shapes on the number keys, in pages that Tab switches between.
-const PAGES: [[&str; 8]; 3] = [
+const PAGES: [[&str; 8]; 4] = [
     [
         "brick_2x4",
         "brick_2x2",
@@ -48,6 +48,17 @@ const PAGES: [[&str; 8]; 3] = [
         "plate_1x4",
         "tile_1x2",
         "lamp_post",
+    ],
+    // Logic: light pipes, switches, sensors and gates.
+    [
+        "light_pipe_1x4",
+        "light_pipe_1x2",
+        "light_pipe_up",
+        "switch_off",
+        "daylight_sensor",
+        "gate_and",
+        "gate_or",
+        "gate_not",
     ],
 ];
 const SLOTS: usize = PAGES[0].len();
@@ -376,9 +387,9 @@ mod tests {
         // Picking an unlit lamp builds lit ones.
         assert_eq!(b.colour, superbrick_common::colour::LAMP.0);
         // The pick stays on its page.
-        b.key(KeyCode::Tab);
-        b.key(KeyCode::Tab);
-        b.key(KeyCode::Tab);
+        for _ in 0..PAGES.len() {
+            b.key(KeyCode::Tab);
+        }
         assert_eq!(b.shape(), reg.by_name("flower").unwrap());
     }
 

@@ -79,7 +79,16 @@ fn category(name: &str) -> usize {
         5
     } else if starts(&["coin", "gold_"]) {
         6
-    } else if starts(&["lamp", "solar_", "battery_", "wire"]) {
+    } else if starts(&[
+        "lamp",
+        "solar_",
+        "battery_",
+        "wire",
+        "light_pipe",
+        "gate_",
+        "switch_",
+        "daylight",
+    ]) {
         7
     } else {
         8

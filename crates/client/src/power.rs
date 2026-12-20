@@ -19,13 +19,23 @@ use std::sync::Arc;
 use glam::I64Vec3;
 use superbrick_common::colour;
 use superbrick_common::lattice::SectionPos;
-use superbrick_common::power::{self, Net, Part, Role, Roles, SLOTS};
+use superbrick_common::power::{self, Circuit, Net, Part, Role, Roles, SLOTS};
 use superbrick_common::section::{Section, SectionBrick};
 use superbrick_common::shape::{ShapeId, ShapeRegistry};
 use superbrick_common::world::World;
 
 /// Most sections kept for their parts alone.
 const FAR_MAX: usize = 50_000;
+/// Seconds a gate takes to answer its inputs.
+pub const GATE_DELAY: f64 = 0.1;
+
+/// What changed in an update: lamps that went on or off (their light
+/// changes), and light pipes that did (only how they're drawn does).
+#[derive(Debug, Default, PartialEq)]
+pub struct Toggled {
+    pub lamps: Vec<I64Vec3>,
+    pub fibers: Vec<I64Vec3>,
+}
 
 /// What a section was when its parts were found: its address, version
 /// and brick count.
@@ -35,10 +45,22 @@ pub struct Power {
     roles: Roles,
     /// Each section's parts, and what it was when they were found.
     parts: HashMap<SectionPos, (Seen, Vec<Part>)>,
-    /// Sections with lamps in them.
+    /// Sections with lamps or light pipes in them, which are drawn as
+    /// they're lit.
     lamps: HashSet<SectionPos>,
-    /// Each lamp's network, and each network's day.
-    lamp_net: HashMap<I64Vec3, usize>,
+    /// Each lamp's network and the signal networks switching it (none:
+    /// always on, given power), and each network's day.
+    lamp_net: HashMap<I64Vec3, (usize, Vec<usize>)>,
+    /// The logic, each element's power network, each light pipe's signal
+    /// network, and the signals now.
+    circuit: Circuit,
+    element_net: Vec<usize>,
+    fiber_net: HashMap<I64Vec3, usize>,
+    signals: Vec<bool>,
+    /// When the signals last took a step (seconds).
+    stepped: Option<f64>,
+    /// Light pipes lit now.
+    lit_fibers: HashSet<I64Vec3>,
     schedules: Vec<[bool; SLOTS]>,
     /// Lamps lit now.
     lit: HashSet<I64Vec3>,
@@ -70,6 +92,12 @@ impl Power {
             parts: HashMap::new(),
             lamps: HashSet::new(),
             lamp_net: HashMap::new(),
+            circuit: Circuit::default(),
+            element_net: Vec::new(),
+            fiber_net: HashMap::new(),
+            signals: Vec::new(),
+            stepped: None,
+            lit_fibers: HashSet::new(),
             schedules: Vec::new(),
             lit: HashSet::new(),
             slot: None,
@@ -99,8 +127,9 @@ impl Power {
     }
 
     /// Catch up with the world (whose sections, empty or not, are
-    /// `known`; those `coming` are on their way) at time of day `day`.
-    /// Returns the lamps that went on or off.
+    /// `known`; those `coming` are on their way) at time of day `day` and
+    /// `secs` seconds on a steady clock. Returns what went on or off.
+    #[allow(clippy::too_many_arguments)]
     pub fn update(
         &mut self,
         reg: &ShapeRegistry,
@@ -108,7 +137,8 @@ impl Power {
         known: &HashSet<SectionPos>,
         coming: &dyn Fn(SectionPos) -> bool,
         day: f64,
-    ) -> Vec<I64Vec3> {
+        secs: f64,
+    ) -> Toggled {
         let mut changed = std::mem::take(&mut self.dirty);
         // Sections the client now has count from what it has.
         self.far.retain(|pos, parts| {
@@ -132,7 +162,10 @@ impl Power {
                 let parts = power::parts(reg, &self.roles, origin, section.iter().map(|(_, b)| b));
                 let had = self.parts.get(&pos).is_some_and(|(_, p)| !p.is_empty());
                 changed |= had || !parts.is_empty();
-                if parts.iter().any(|p| p.role == Role::Lamp) {
+                if parts
+                    .iter()
+                    .any(|p| matches!(p.role, Role::Lamp | Role::Fiber))
+                {
                     self.lamps.insert(pos);
                 } else {
                     self.lamps.remove(&pos);
@@ -157,18 +190,45 @@ impl Power {
                 .flat_map(|(p, had)| p.iter().map(move |&q| (q, had)))
                 .unzip();
             let (of, nets) = power::networks(&all);
-            // Grow the networks with a lamp the client has.
+            let circuit = power::circuit(&all);
+            // Grow the networks with a lamp or logic the client has, and
+            // the signal networks with a light pipe it has.
             let mut rooted = vec![false; nets.len()];
+            let mut rooted_signal = vec![false; circuit.signals];
             for (i, p) in all.iter().enumerate() {
-                rooted[of[i]] |= had[i] && p.role == Role::Lamp;
+                rooted[of[i]] |= had[i] && (p.role == Role::Lamp || p.role.is_logic());
+                if let Some(n) = circuit.fiber[i] {
+                    rooted_signal[n] |= had[i];
+                }
             }
             self.want_around(
                 all.iter()
-                    .zip(&of)
-                    .filter(|&(_, &n)| rooted[n])
-                    .map(|(p, _)| p),
+                    .enumerate()
+                    .filter(|&(i, p)| match circuit.fiber[i] {
+                        Some(n) => rooted_signal[n],
+                        None => p.role.is_power() && rooted[of[i]],
+                    })
+                    .map(|(_, p)| p),
                 &|s| known.contains(&s) || coming(s),
             );
+            // Signals carry over to the networks their pipes are in now.
+            let mut signals = vec![false; circuit.signals];
+            let mut fiber_net = HashMap::new();
+            for (i, p) in all.iter().enumerate() {
+                if let Some(n) = circuit.fiber[i] {
+                    let was = self
+                        .fiber_net
+                        .get(&p.pos)
+                        .and_then(|&m| self.signals.get(m));
+                    signals[n] |= was.copied().unwrap_or(false);
+                    fiber_net.insert(p.pos, n);
+                }
+            }
+            let switched: HashMap<usize, Vec<usize>> = circuit.lamps.iter().cloned().collect();
+            self.element_net = circuit.elements.iter().map(|e| of[e.part]).collect();
+            self.signals = signals;
+            self.fiber_net = fiber_net;
+            self.circuit = circuit;
             let suns = self.suns;
             self.schedules = nets
                 .iter()
@@ -176,24 +236,65 @@ impl Power {
                 .collect();
             self.lamp_net = all
                 .iter()
+                .enumerate()
                 .zip(&of)
-                .filter(|(p, _)| p.role == Role::Lamp)
-                .map(|(p, &n)| (p.pos, n))
+                .filter(|((_, p), _)| p.role == Role::Lamp)
+                .map(|((i, p), &n)| (p.pos, (n, switched.get(&i).cloned().unwrap_or_default())))
                 .collect();
         }
         let slot = power::slot(day);
-        if !changed && self.slot == Some(slot) {
-            return Vec::new();
+        // The logic, a gate delay at a time (but not too many at once).
+        let mut stepped = false;
+        let last = *self.stepped.get_or_insert(secs);
+        let steps = ((secs - last) / GATE_DELAY).floor().clamp(0.0, 20.0) as usize;
+        if steps > 0 {
+            self.stepped = Some(if steps == 20 {
+                secs
+            } else {
+                last + steps as f64 * GATE_DELAY
+            });
+            let powered: Vec<bool> = self
+                .element_net
+                .iter()
+                .map(|&n| self.schedules.get(n).is_some_and(|s| s[slot]))
+                .collect();
+            let daylight = self.suns[slot] > 0.02;
+            for _ in 0..steps {
+                let next = self.circuit.step(&self.signals, &powered, daylight);
+                if next == self.signals {
+                    break;
+                }
+                self.signals = next;
+                stepped = true;
+            }
+        }
+        if !changed && !stepped && self.slot == Some(slot) {
+            return Toggled::default();
         }
         self.slot = Some(slot);
+        let signals = &self.signals;
+        let on = |nets: &[usize]| nets.is_empty() || nets.iter().any(|&n| signals[n]);
         let lit: HashSet<I64Vec3> = self
             .lamp_net
             .iter()
-            .filter(|&(_, &n)| self.schedules[n][slot])
+            .filter(|&(_, (n, by))| self.schedules[*n][slot] && on(by))
             .map(|(&p, _)| p)
             .collect();
-        let toggled = lit.symmetric_difference(&self.lit).copied().collect();
+        let lit_fibers: HashSet<I64Vec3> = self
+            .fiber_net
+            .iter()
+            .filter(|&(_, &n)| signals[n])
+            .map(|(&p, _)| p)
+            .collect();
+        let toggled = Toggled {
+            lamps: lit.symmetric_difference(&self.lit).copied().collect(),
+            fibers: lit_fibers
+                .symmetric_difference(&self.lit_fibers)
+                .copied()
+                .collect(),
+        };
         self.lit = lit;
+        self.lit_fibers = lit_fibers;
         toggled
     }
 
@@ -232,7 +333,7 @@ impl Power {
     }
 
     /// Section `pos` as a mesh job should see it: with its unlit lamps
-    /// recoloured, if it has any.
+    /// recoloured, and its light pipes lit or dark, if it has any.
     pub fn as_drawn(
         &self,
         reg: &ShapeRegistry,
@@ -243,21 +344,27 @@ impl Power {
             return section.clone();
         }
         let origin = pos.origin();
-        let unlit: Vec<_> = section
+        let recolour: Vec<_> = section
             .iter()
-            .filter(|(_, b)| {
-                b.kind.colour == colour::LAMP
-                    && !self.lit.contains(&(origin + b.pos.get().as_i64vec3()))
+            .filter_map(|(slot, b)| {
+                let at = origin + b.pos.get().as_i64vec3();
+                let c = match self.roles.of(&b) {
+                    Some(Role::Fiber) if self.lit_fibers.contains(&at) => colour::FIBER_ON,
+                    Some(Role::Fiber) => colour::FIBER_OFF,
+                    Some(Role::Lamp) if !self.lit.contains(&at) => colour::LAMP_OFF,
+                    _ => return None,
+                };
+                Some((slot, b, c))
             })
             .collect();
-        if unlit.is_empty() {
+        if recolour.is_empty() {
             return section.clone();
         }
         let mut copy = (**section).clone();
-        for (slot, b) in unlit {
+        for (slot, b, c) in recolour {
             copy.remove(reg, slot);
             let mut kind = b.kind;
-            kind.colour = colour::LAMP_OFF;
+            kind.colour = c;
             copy.insert(reg, SectionBrick { kind, ..b });
         }
         Arc::new(copy)
@@ -313,7 +420,9 @@ mod tests {
         let mut power = Power::new(&reg);
         let known: HashSet<SectionPos> = [SectionPos::containing(I64Vec3::ZERO)].into();
         let update = |power: &mut Power, world: &World, day: f64| {
-            power.update(&reg, world, &known, &|_| false, day)
+            power
+                .update(&reg, world, &known, &|_| false, day, 0.0)
+                .lamps
         };
         assert!(update(&mut power, &world, 0.5).is_empty());
         assert!(colours(&reg, &power, &world).contains(&colour::LAMP_OFF));
@@ -391,7 +500,8 @@ mod tests {
         let mut power = Power::new(&reg);
         assert!(
             power
-                .update(&reg, &world, &known, &|_| false, 0.0)
+                .update(&reg, &world, &known, &|_| false, 0.0, 0.0)
+                .lamps
                 .is_empty()
         );
         let wanted = power.take_wanted();
@@ -429,7 +539,9 @@ mod tests {
         );
         assert_eq!(parts.len(), 3);
         power.far_parts(next, parts, &known);
-        let toggled = power.update(&reg, &world, &known, &|_| false, 0.0);
+        let toggled = power
+            .update(&reg, &world, &known, &|_| false, 0.0, 0.0)
+            .lamps;
         assert_eq!(toggled, vec![I64Vec3::new(630, 12, 100)]);
         // Changed there (the panel taken away): dark again.
         let parts = power::parts(
@@ -444,7 +556,88 @@ mod tests {
                 .filter(|b| b.kind.colour != colour::DARK_BLUE),
         );
         power.far_parts(next, parts, &known);
-        assert_eq!(power.update(&reg, &world, &known, &|_| false, 0.0).len(), 1);
+        assert_eq!(
+            power
+                .update(&reg, &world, &known, &|_| false, 0.0, 0.0)
+                .lamps
+                .len(),
+            1
+        );
+    }
+
+    /// A switch on a powered copper plate lights the light pipe beside it
+    /// a gate delay later, and the pipe is drawn lit; a switch that's off,
+    /// or has no power, leaves it dark.
+    #[test]
+    fn a_switch_lights_a_light_pipe() {
+        let reg = ShapeRegistry::builtin();
+        let build = |switch: &str, panel: bool| {
+            let mut world = World::new();
+            place(&mut world, &reg, "plate_4x4", [0, 0, 0], colour::COPPER);
+            if panel {
+                place(&mut world, &reg, "battery_1x1", [0, 4, 0], colour::BLACK);
+                place(
+                    &mut world,
+                    &reg,
+                    "solar_panel_2x2",
+                    [0, 16, 0],
+                    colour::DARK_BLUE,
+                );
+            }
+            place(&mut world, &reg, "switch_off", [20, 4, 0], colour::RED);
+            if switch == "switch_on" {
+                let mut w = World::new();
+                std::mem::swap(&mut w, &mut world);
+                for (_, b) in w
+                    .section(SectionPos::containing(I64Vec3::ZERO))
+                    .unwrap()
+                    .iter()
+                {
+                    let mut kind = b.kind;
+                    if reg.get(kind.shape).unwrap().name == "switch_off" {
+                        kind.shape = reg.by_name("switch_on").unwrap();
+                    }
+                    world
+                        .place(
+                            &reg,
+                            Brick {
+                                kind,
+                                pos: b.pos.get().as_i64vec3(),
+                                orient: b.orient,
+                                flags: b.flags,
+                            },
+                        )
+                        .unwrap();
+                }
+            }
+            place(
+                &mut world,
+                &reg,
+                "light_pipe_1x4",
+                [30, 4, 0],
+                colour::WHITE,
+            );
+            world
+        };
+        let known: HashSet<SectionPos> = [SectionPos::containing(I64Vec3::ZERO)].into();
+        let run = |world: &World| {
+            let mut power = Power::new(&reg);
+            let mut fibers = Vec::new();
+            for k in 0..5 {
+                let t = power.update(&reg, world, &known, &|_| false, 0.5, k as f64 * GATE_DELAY);
+                fibers.extend(t.fibers);
+            }
+            (fibers, colours(&reg, &power, world))
+        };
+        let (on, drawn) = run(&build("switch_on", true));
+        assert_eq!(on, vec![I64Vec3::new(30, 4, 0)]);
+        assert!(drawn.contains(&colour::FIBER_ON));
+        let (off, drawn) = run(&build("switch_off", true));
+        assert!(off.is_empty());
+        assert!(drawn.contains(&colour::FIBER_OFF));
+        // With no panel or battery, nothing has power.
+        let (dark, _) = run(&build("switch_on", false));
+        assert!(dark.is_empty());
     }
 
     /// How long keeping up costs with the spawn city's sections loaded.
@@ -470,21 +663,24 @@ mod tests {
         let mut power = Power::new(&reg);
         let t = web_time::Instant::now();
         let known: HashSet<SectionPos> = world.sections().map(|(p, _)| p).collect();
-        let lit = power.update(&reg, &world, &known, &|_| false, 0.0).len();
+        let lit = power
+            .update(&reg, &world, &known, &|_| false, 0.0, 0.0)
+            .lamps
+            .len();
         eprintln!(
             "first: {:?} ({lit} lamps lit, {} sections)",
             t.elapsed(),
             world.sections().count()
         );
         let t = web_time::Instant::now();
-        power.update(&reg, &world, &known, &|_| false, 0.0);
+        power.update(&reg, &world, &known, &|_| false, 0.0, 0.0);
         eprintln!("idle: {:?}", t.elapsed());
         // One section changed: everything rebuilt.
         let pos = world.sections().next().unwrap().0;
         let s = world.remove_section(pos).unwrap();
         world.insert_section(pos, (*s).clone());
         let t = web_time::Instant::now();
-        power.update(&reg, &world, &known, &|_| false, 0.0);
+        power.update(&reg, &world, &known, &|_| false, 0.0, 0.0);
         eprintln!("rebuild: {:?}", t.elapsed());
     }
 }

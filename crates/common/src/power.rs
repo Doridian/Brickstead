@@ -8,6 +8,12 @@
 //! batteries, and the second day says when it can keep its lamps lit. A
 //! network with too few panels or batteries goes dark part of the night,
 //! the same every night, and every client works out the same.
+//!
+//! Logic (§5.3) runs on top: light pipes carry on/off signals between
+//! switches, daylight sensors and gates, which all need power to work.
+//! Light pipes join into signal networks the way copper joins into power
+//! networks, but the two never mix. A signal network is on while anything
+//! driving it is. Lamps touching a light pipe light only while it's on.
 
 use std::collections::HashMap;
 
@@ -15,6 +21,7 @@ use glam::I64Vec3;
 
 use crate::colour;
 use crate::lattice::{UNITS_PER_PLATE, UNITS_PER_STUD};
+use crate::orientation::Dir;
 use crate::section::SectionBrick;
 use crate::shape::{ShapeId, ShapeRegistry};
 
@@ -27,6 +34,17 @@ pub const PANEL: f32 = 5.0;
 pub const BATTERY: f32 = 1.0;
 /// Steps a simulated day is cut into.
 pub const SLOTS: usize = 96;
+/// Power a gate, switch or sensor draws.
+pub const LOGIC: f32 = 0.1;
+
+/// What a logic gate does with its inputs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Gate {
+    Not,
+    And,
+    Or,
+    Xor,
+}
 
 /// What a piece is to electricity.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -39,9 +57,42 @@ pub enum Role {
     Panel(f32),
     /// Holds this much energy.
     Battery(f32),
+    /// A light pipe: carries a signal, not power.
+    Fiber,
+    /// A gate whose output faces this way (its inputs are its left and
+    /// right sides, or its back for NOT).
+    Gate(Gate, Dir),
+    /// A switch, on or off: drives the light pipes beside it.
+    Switch(bool),
+    /// On while the sun is up: drives the light pipes beside it.
+    Sensor,
 }
 
-/// The shapes that have a role whatever their colour.
+impl Role {
+    /// Whether it carries and draws power.
+    pub fn is_power(self) -> bool {
+        self != Role::Fiber
+    }
+
+    /// Whether it's logic that needs power: a gate, switch or sensor.
+    pub fn is_logic(self) -> bool {
+        matches!(self, Role::Gate(..) | Role::Switch(_) | Role::Sensor)
+    }
+}
+
+/// The other state of a switch shape: `switch_off` for `switch_on` and
+/// back.
+pub fn toggled(reg: &ShapeRegistry, shape: ShapeId) -> Option<ShapeId> {
+    let name = &reg.get(shape)?.name;
+    match name.as_str() {
+        "switch_off" => reg.by_name("switch_on"),
+        "switch_on" => reg.by_name("switch_off"),
+        _ => None,
+    }
+}
+
+/// The shapes that have a role whatever their colour. A gate's role is
+/// stored facing +z and turned with its brick.
 #[derive(Clone, Debug)]
 pub struct Roles {
     shapes: HashMap<ShapeId, Role>,
@@ -54,6 +105,17 @@ impl Roles {
             ("solar_panel_2x2", Role::Panel(PANEL)),
             ("battery_1x1", Role::Battery(BATTERY)),
             ("battery_2x2", Role::Battery(4.0 * BATTERY)),
+            ("light_pipe_1x2", Role::Fiber),
+            ("light_pipe_1x4", Role::Fiber),
+            ("light_pipe_1x8", Role::Fiber),
+            ("light_pipe_up", Role::Fiber),
+            ("gate_not", Role::Gate(Gate::Not, Dir::PosZ)),
+            ("gate_and", Role::Gate(Gate::And, Dir::PosZ)),
+            ("gate_or", Role::Gate(Gate::Or, Dir::PosZ)),
+            ("gate_xor", Role::Gate(Gate::Xor, Dir::PosZ)),
+            ("switch_off", Role::Switch(false)),
+            ("switch_on", Role::Switch(true)),
+            ("daylight_sensor", Role::Sensor),
         ] {
             if let Some(id) = reg.by_name(name) {
                 shapes.insert(id, role);
@@ -64,7 +126,10 @@ impl Roles {
 
     pub fn of(&self, b: &SectionBrick) -> Option<Role> {
         if let Some(&r) = self.shapes.get(&b.kind.shape) {
-            Some(r)
+            Some(match r {
+                Role::Gate(g, d) => Role::Gate(g, b.orient.apply_dir(d)),
+                r => r,
+            })
         } else if b.kind.colour == colour::LAMP {
             Some(Role::Lamp)
         } else if b.kind.colour == colour::COPPER {
@@ -138,6 +203,9 @@ pub fn networks(parts: &[Part]) -> (Vec<usize>, Vec<Net>) {
     }
     let mut cells: HashMap<I64Vec3, usize> = HashMap::new();
     for (i, p) in parts.iter().enumerate() {
+        if !p.role.is_power() {
+            continue;
+        }
         for z in p.lo.z..p.hi.z {
             for y in p.lo.y..p.hi.y {
                 for x in p.lo.x..p.hi.x {
@@ -147,6 +215,9 @@ pub fn networks(parts: &[Part]) -> (Vec<usize>, Vec<Net>) {
         }
     }
     for (i, p) in parts.iter().enumerate() {
+        if !p.role.is_power() {
+            continue;
+        }
         for z in p.lo.z..p.hi.z {
             for y in p.lo.y..p.hi.y {
                 for x in p.lo.x..p.hi.x {
@@ -177,7 +248,8 @@ pub fn networks(parts: &[Part]) -> (Vec<usize>, Vec<Net>) {
                 Role::Lamp => net.load += LAMP,
                 Role::Panel(p) => net.panels += p,
                 Role::Battery(c) => net.capacity += c,
-                Role::Wire => {}
+                Role::Gate(..) | Role::Switch(_) | Role::Sensor => net.load += LOGIC,
+                Role::Wire | Role::Fiber => {}
             }
             n
         })
@@ -213,6 +285,196 @@ pub fn schedule(net: &Net, sun: impl Fn(f64) -> f32) -> [bool; SLOTS] {
     on
 }
 
+/// The cells just outside `p`'s face towards `d`.
+fn face(p: &Part, d: Dir) -> impl Iterator<Item = I64Vec3> + use<> {
+    let v = d.vec().as_i64vec3();
+    let (lo, hi) = (p.lo, p.hi);
+    // The layer on that side: one cell thick, just past the face.
+    let (a, b) = (
+        I64Vec3::select(
+            v.cmpgt(I64Vec3::ZERO),
+            hi,
+            I64Vec3::select(v.cmplt(I64Vec3::ZERO), lo - 1, lo),
+        ),
+        I64Vec3::select(
+            v.cmpgt(I64Vec3::ZERO),
+            hi + 1,
+            I64Vec3::select(v.cmplt(I64Vec3::ZERO), lo, hi),
+        ),
+    );
+    (a.z..b.z).flat_map(move |z| {
+        (a.y..b.y).flat_map(move |y| (a.x..b.x).map(move |x| I64Vec3::new(x, y, z)))
+    })
+}
+
+/// Turn horizontal `d` a quarter left (looking down, from +z to -x).
+fn left_of(d: Dir) -> Dir {
+    match d {
+        Dir::PosZ => Dir::NegX,
+        Dir::NegX => Dir::NegZ,
+        Dir::NegZ => Dir::PosX,
+        Dir::PosX => Dir::PosZ,
+        d => d,
+    }
+}
+
+fn opposite(d: Dir) -> Dir {
+    Dir::from_vec(-d.vec()).unwrap_or(d)
+}
+
+/// A piece of logic in a circuit: what it is, which signal networks feed
+/// each of its inputs, and which it drives.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Element {
+    /// Its index among the parts.
+    pub part: usize,
+    pub role: Role,
+    pub inputs: [Vec<usize>; 2],
+    pub outputs: Vec<usize>,
+}
+
+/// The logic among some parts: signal networks of light pipes, and what
+/// drives and reads them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Circuit {
+    /// Each part's signal network, if it's a light pipe.
+    pub fiber: Vec<Option<usize>>,
+    pub signals: usize,
+    pub elements: Vec<Element>,
+    /// Lamps (their part index) and the signal networks that switch them.
+    pub lamps: Vec<(usize, Vec<usize>)>,
+}
+
+/// Work out the circuit among `parts`.
+pub fn circuit(parts: &[Part]) -> Circuit {
+    // Light pipes join where they touch, as copper does.
+    let fibers: Vec<usize> = (0..parts.len())
+        .filter(|&i| parts[i].role == Role::Fiber)
+        .collect();
+    let mut cells: HashMap<I64Vec3, usize> = HashMap::new();
+    for (k, &i) in fibers.iter().enumerate() {
+        let p = &parts[i];
+        for z in p.lo.z..p.hi.z {
+            for y in p.lo.y..p.hi.y {
+                for x in p.lo.x..p.hi.x {
+                    cells.insert(I64Vec3::new(x, y, z), k);
+                }
+            }
+        }
+    }
+    let mut parent: Vec<usize> = (0..fibers.len()).collect();
+    fn find(parent: &mut [usize], mut i: usize) -> usize {
+        while parent[i] != i {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        i
+    }
+    for (c, &k) in &cells {
+        for d in [I64Vec3::X, I64Vec3::Y, I64Vec3::Z] {
+            if let Some(&j) = cells.get(&(c + d)) {
+                let (a, b) = (find(&mut parent, k), find(&mut parent, j));
+                parent[a] = b;
+            }
+        }
+    }
+    let mut index: HashMap<usize, usize> = HashMap::new();
+    let mut fiber = vec![None; parts.len()];
+    let mut net_of = vec![0; fibers.len()];
+    for (k, &i) in fibers.iter().enumerate() {
+        let root = find(&mut parent, k);
+        let n = index.len();
+        let n = *index.entry(root).or_insert(n);
+        fiber[i] = Some(n);
+        net_of[k] = n;
+    }
+    let signals = index.len();
+    // The signal networks beside a face of a part.
+    let beside = |p: &Part, dirs: &[Dir]| -> Vec<usize> {
+        let mut out: Vec<usize> = dirs
+            .iter()
+            .flat_map(|&d| face(p, d))
+            .filter_map(|c| cells.get(&c).map(|&k| net_of[k]))
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    };
+    let sides = [Dir::PosX, Dir::NegX, Dir::PosZ, Dir::NegZ];
+    let mut elements = Vec::new();
+    let mut lamps = Vec::new();
+    for (i, p) in parts.iter().enumerate() {
+        let (inputs, outputs) = match p.role {
+            Role::Gate(Gate::Not, front) => (
+                [beside(p, &[opposite(front)]), Vec::new()],
+                beside(p, &[front]),
+            ),
+            Role::Gate(_, front) => (
+                [
+                    beside(p, &[left_of(front)]),
+                    beside(p, &[opposite(left_of(front))]),
+                ],
+                beside(p, &[front]),
+            ),
+            Role::Switch(_) | Role::Sensor => ([Vec::new(), Vec::new()], beside(p, &sides)),
+            Role::Lamp => {
+                let by = beside(p, &Dir::ALL);
+                if !by.is_empty() {
+                    lamps.push((i, by));
+                }
+                continue;
+            }
+            _ => continue,
+        };
+        elements.push(Element {
+            part: i,
+            role: p.role,
+            inputs,
+            outputs,
+        });
+    }
+    Circuit {
+        fiber,
+        signals,
+        elements,
+        lamps,
+    }
+}
+
+impl Circuit {
+    /// One gate delay on: the signals that follow from `signals`, given
+    /// which elements have power (`powered`, by element) and whether it's
+    /// day.
+    pub fn step(&self, signals: &[bool], powered: &[bool], day: bool) -> Vec<bool> {
+        let mut out = vec![false; self.signals];
+        let on = |nets: &[usize]| {
+            nets.iter()
+                .any(|&n| signals.get(n).copied().unwrap_or(false))
+        };
+        for (e, &power) in self.elements.iter().zip(powered) {
+            if !power {
+                continue;
+            }
+            let [a, b] = &e.inputs;
+            let high = match e.role {
+                Role::Switch(s) => s,
+                Role::Sensor => day,
+                Role::Gate(Gate::Not, _) => !on(a),
+                Role::Gate(Gate::And, _) => on(a) && on(b),
+                Role::Gate(Gate::Or, _) => on(a) || on(b),
+                Role::Gate(Gate::Xor, _) => on(a) != on(b),
+                _ => false,
+            };
+            if high {
+                for &o in &e.outputs {
+                    out[o] = true;
+                }
+            }
+        }
+        out
+    }
+}
+
 /// The slot of a time of day (0 midnight, 0.5 noon).
 pub fn slot(day: f64) -> usize {
     ((day.rem_euclid(1.0) * SLOTS as f64) as usize).min(SLOTS - 1)
@@ -221,6 +483,91 @@ pub fn slot(day: f64) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A switch drives a pipe into an AND gate's left; a sensor drives its
+    /// right; its output pipe is on only while both are, given power. A NOT
+    /// gate after it inverts that.
+    #[test]
+    fn gates_follow_their_inputs() {
+        let one = I64Vec3::ONE;
+        let pipe = |x: i64, z: i64, len: i64| part(x, 0, z, I64Vec3::new(1, 1, len), Role::Fiber);
+        let parts = [
+            // An AND gate at (0..2, 0..2) facing +z.
+            part(
+                0,
+                0,
+                0,
+                I64Vec3::new(2, 1, 2),
+                Role::Gate(Gate::And, Dir::PosZ),
+            ),
+            // Its left (-x) input pipe and the switch beside it.
+            pipe(-1, 0, 2),
+            part(-2, 0, 0, one, Role::Switch(true)),
+            // Its right (+x) input pipe and the sensor beside it.
+            pipe(2, 0, 2),
+            part(3, 0, 0, one, Role::Sensor),
+            // Its output pipe, running on to a NOT gate's back.
+            pipe(0, 2, 2),
+            part(
+                0,
+                0,
+                4,
+                I64Vec3::new(2, 1, 2),
+                Role::Gate(Gate::Not, Dir::PosZ),
+            ),
+            pipe(0, 6, 1),
+            // A lamp on the NOT's output.
+            part(1, 0, 6, one, Role::Lamp),
+        ];
+        let c = circuit(&parts);
+        assert_eq!(c.signals, 4);
+        let net = |i: usize| c.fiber[i].unwrap();
+        assert_eq!(c.lamps, vec![(8, vec![net(7)])]);
+        let settle = |powered: &[bool], day: bool| {
+            let mut s = vec![false; c.signals];
+            for _ in 0..4 {
+                s = c.step(&s, powered, day);
+            }
+            s
+        };
+        let all = vec![true; c.elements.len()];
+        let s = settle(&all, true);
+        assert!(s[net(1)] && s[net(3)] && s[net(5)] && !s[net(7)]);
+        let s = settle(&all, false);
+        assert!(s[net(1)] && !s[net(3)] && !s[net(5)] && s[net(7)]);
+        // Without power nothing drives anything.
+        let s = settle(&vec![false; c.elements.len()], true);
+        assert!(s.iter().all(|&v| !v));
+        // Turned: the gate facing -x reads the pipes at its z sides.
+        let turned = [
+            part(
+                0,
+                0,
+                0,
+                I64Vec3::new(2, 1, 2),
+                Role::Gate(Gate::Or, Dir::NegX),
+            ),
+            pipe(0, -1, 1),
+            pipe(-1, 0, 1),
+        ];
+        let c = circuit(&turned);
+        assert_eq!(c.elements[0].outputs, vec![c.fiber[2].unwrap()]);
+        assert_eq!(c.elements[0].inputs[0], vec![c.fiber[1].unwrap()]);
+    }
+
+    /// Light pipes don't carry power, and copper carries no signal.
+    #[test]
+    fn pipes_and_copper_stay_apart() {
+        let one = I64Vec3::ONE;
+        let parts = [
+            part(0, 0, 0, one, Role::Lamp),
+            part(1, 0, 0, one, Role::Fiber),
+            part(2, 0, 0, one, Role::Panel(PANEL)),
+        ];
+        let (of, nets) = networks(&parts);
+        assert_ne!(of[0], of[2]);
+        assert_eq!(nets[of[2]].load, 0.0);
+    }
 
     /// A sun up from 6:00 to 18:00, strongest at noon.
     fn sun(day: f64) -> f32 {

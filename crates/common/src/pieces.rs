@@ -629,6 +629,93 @@ fn battery(name: &str, studs: i32) -> BrickShape {
     s
 }
 
+/// A light pipe `studs` long along z: a thin rod lying in a plate's
+/// height, which carries a logic signal and glows while it's on.
+fn light_pipe(name: &str, studs: i32) -> BrickShape {
+    let l = studs * S;
+    let mut s = BrickShape::new(
+        name,
+        vec![bx(0, 0, 0, S, P, l)],
+        connectors(1, studs, None, true),
+    );
+    s.solid = vec![bx(3, 0, 0, 7, P, l)];
+    s
+}
+
+/// A light pipe standing a brick tall.
+fn light_pipe_up(name: &str) -> BrickShape {
+    let mut s = BrickShape::new(
+        name,
+        vec![bx(0, 0, 0, S, B, S)],
+        connectors(1, 1, Some(B), true),
+    );
+    s.solid = vec![bx(3, 0, 3, 7, B, 7)];
+    s
+}
+
+/// A logic gate: a 2 × 2 plate with an arrow on top towards its output
+/// (+z) and marks that say what it is: one pip for NOT, a bar for AND,
+/// two pips for OR, three for XOR.
+fn gate(name: &str, pips: &[(i32, i32)]) -> BrickShape {
+    let w = 2 * S;
+    let mut boxes = vec![
+        bx(0, 0, 0, w, P - 1, w),
+        // The arrow: a shaft and a head at the front.
+        bx(9, P - 1, 11, 11, P, 17),
+        bx(6, P - 1, 15, 14, P, 17),
+        bx(8, P - 1, 17, 12, P, 19),
+    ];
+    for &(x0, x1) in pips {
+        boxes.push(bx(x0, P - 1, 3, x1, P, 7));
+    }
+    let mut s = BrickShape::new(
+        name,
+        vec![bx(0, 0, 0, w, P, w)],
+        connectors(2, 2, None, true),
+    );
+    s.solid = boxes;
+    s
+}
+
+/// A switch: a 1 × 2 plate with a lever, back (off) or forward (on).
+fn switch(name: &str, on: bool) -> BrickShape {
+    let (w, l) = (S, 2 * S);
+    let lever = if on {
+        [
+            bx(3, P, 9, 7, 7, 13),
+            bx(3, 7, 12, 7, 10, 16),
+            bx(2, 10, 14, 8, 12, 19),
+        ]
+    } else {
+        [
+            bx(3, P, 7, 7, 7, 11),
+            bx(3, 7, 4, 7, 10, 8),
+            bx(2, 10, 1, 8, 12, 6),
+        ]
+    };
+    let mut boxes = vec![bx(0, 0, 0, w, P, l), bx(2, P - 1, 6, 8, P, 14)];
+    boxes.extend(lever);
+    let mut s = BrickShape::new(
+        name,
+        vec![bx(0, 0, 0, w, B, l)],
+        connectors(1, 2, None, true),
+    );
+    s.solid = boxes;
+    s
+}
+
+/// A daylight sensor: a 1 × 1 plate with a window on top, on while the
+/// sun is up.
+fn sensor(name: &str) -> BrickShape {
+    let mut s = BrickShape::new(
+        name,
+        vec![bx(0, 0, 0, S, 2 * P, S)],
+        connectors(1, 1, None, true),
+    );
+    s.solid = vec![bx(0, 0, 0, S, P, S), bx(2, P, 2, 8, P + 2, 8)];
+    s
+}
+
 /// Every special piece, to register after the plain bricks.
 pub fn all() -> Vec<BrickShape> {
     vec![
@@ -661,6 +748,17 @@ pub fn all() -> Vec<BrickShape> {
         solar_panel("solar_panel_2x2"),
         battery("battery_1x1", 1),
         battery("battery_2x2", 2),
+        light_pipe("light_pipe_1x2", 2),
+        light_pipe("light_pipe_1x4", 4),
+        light_pipe("light_pipe_1x8", 8),
+        light_pipe_up("light_pipe_up"),
+        gate("gate_not", &[(8, 12)]),
+        gate("gate_and", &[(4, 16)]),
+        gate("gate_or", &[(4, 8), (12, 16)]),
+        gate("gate_xor", &[(2, 6), (8, 12), (14, 18)]),
+        switch("switch_off", false),
+        switch("switch_on", true),
+        sensor("daylight_sensor"),
     ]
 }
 

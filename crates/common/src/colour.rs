@@ -60,6 +60,11 @@ pub const LAVA: Colour = Colour(42);
 pub const OBSIDIAN: Colour = Colour(43);
 /// Grey volcanic ash over a volcano's slopes.
 pub const ASH: Colour = Colour(44);
+/// How a light pipe carrying a signal is drawn: glowing, though it lights
+/// nothing around it. Not for building with.
+pub const FIBER_ON: Colour = Colour(45);
+/// How a light pipe without a signal is drawn. Not for building with.
+pub const FIBER_OFF: Colour = Colour(46);
 
 pub const COLOURS: &[ColourDef] = &[
     ColourDef {
@@ -246,6 +251,14 @@ pub const COLOURS: &[ColourDef] = &[
         name: "ash",
         rgb: [118, 112, 108],
     },
+    ColourDef {
+        name: "lit fiber",
+        rgb: [200, 248, 255],
+    },
+    ColourDef {
+        name: "dark fiber",
+        rgb: [48, 58, 66],
+    },
 ];
 
 /// Whether bricks of this colour are water: walked through (swum in),
@@ -269,7 +282,13 @@ pub fn is_lamp(c: Colour) -> bool {
 /// Whether players build with this colour (not just how something is
 /// drawn).
 pub fn is_buildable(c: Colour) -> bool {
-    c != LAMP_OFF
+    c != LAMP_OFF && c != FIBER_ON && c != FIBER_OFF
+}
+
+/// Whether bricks of this colour are drawn glowing: lamps, and lit light
+/// pipes (which light nothing else).
+pub fn glows(c: Colour) -> bool {
+    is_lamp(c) || c == FIBER_ON
 }
 
 /// Whether bricks of this colour are see-through (drawn blended, and

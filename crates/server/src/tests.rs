@@ -1182,3 +1182,116 @@ fn weather_can_be_forced_for_a_while() {
     }
     assert_eq!(forced(drain(&b)), vec![None]);
 }
+
+/// Toggling a switch swaps it for the other state in place, for everyone
+/// who has it; toggling anything else does nothing.
+#[test]
+fn switches_toggle_in_place() {
+    let mut server = Server::new(1, None);
+    let a = join(&mut server, DVec3::ZERO);
+    for _ in 0..5 {
+        server.tick();
+    }
+    drain(&a);
+    // On a brick standing on the ground, so it's clear of plants.
+    let base = tower_brick(&mut server, 0);
+    a.send(ClientMsg::Edit(0, EditOp::Place(base))).unwrap();
+    server.tick();
+    drain(&a);
+    let mut w = tower_brick(&mut server, 1);
+    let mut b = w.brick(&server.reg).unwrap();
+    b.kind.shape = server.reg.by_name("switch_off").unwrap();
+    w = WireBrick::new(&b);
+    a.send(ClientMsg::Edit(0, EditOp::Place(w))).unwrap();
+    server.tick();
+    assert_eq!(edits(&drain(&a)).len(), 1);
+    a.send(ClientMsg::Toggle(w)).unwrap();
+    server.tick();
+    let e = edits(&drain(&a));
+    let on = server.reg.by_name("switch_on").unwrap();
+    assert_eq!(e.len(), 2);
+    assert!(matches!(e[0].2, EditOp::Remove(_)));
+    assert!(matches!(e[1].2, EditOp::Place(p) if p.brick(&server.reg).unwrap().kind.shape == on));
+    // A plain brick isn't a switch.
+    a.send(ClientMsg::Toggle(base)).unwrap();
+    server.tick();
+    assert!(edits(&drain(&a)).is_empty());
+}
+
+/// Dev aid: builds a small logic demo near spawn into a save, for
+/// screenshots: `SUPERBRICK_DEMO=dir cargo test -p superbrick-server
+/// logic_demo -- --ignored`, then run the client with
+/// `SUPERBRICK_SAVES=dir`. Two switches feed an AND gate, then a NOT gate
+/// and a lamp, all on a powered copper deck.
+#[test]
+#[ignore]
+fn logic_demo() {
+    use superbrick_common::orientation::{Dir, Orientation};
+    let root = std::path::PathBuf::from(std::env::var("SUPERBRICK_DEMO").unwrap());
+    let seed: u64 = std::env::var("SUPERBRICK_SEED")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0x5eed);
+    let dir = root.join(format!("seed-{seed}"));
+    let saves = Box::new(RegionStore::new(FsBackend::new(&dir).unwrap()));
+    let mut server = Server::new(seed, Some(saves));
+    let spawn = server.spawn();
+    let (x0, z0) = (0i64, -300i64);
+    let top = (0..=24)
+        .flat_map(|i| (0..=12).map(move |j| (i, j)))
+        .map(|(i, j)| server.wg.surface_height(x0 + i * 10, z0 + j * 10))
+        .max()
+        .unwrap();
+    let y = (top + 40).div_euclid(4) * 4;
+    eprintln!("spawn {spawn:?}, deck at y {y}");
+    let east = (0..4)
+        .map(Orientation::yaw)
+        .find(|o| o.apply_dir(Dir::PosZ) == Dir::PosX)
+        .unwrap();
+    let mut put =
+        |name: &str, colour: superbrick_common::shape::Colour, p: [i64; 3], orient: Orientation| {
+            let b = Brick {
+                kind: superbrick_common::shape::BrickKind {
+                    shape: server.reg.by_name(name).unwrap(),
+                    colour,
+                },
+                pos: I64Vec3::new(x0 + p[0], y + p[1], z0 + p[2]),
+                orient,
+                flags: Default::default(),
+            };
+            server.load_around(WorldBox {
+                min: b.pos - 400,
+                max: b.pos + 400,
+            });
+            let r = server
+                .world
+                .place(&server.reg, b)
+                .unwrap_or_else(|e| panic!("{name} at {p:?}: {e:?}"));
+            server.touched(r.section);
+        };
+    use superbrick_common::colour as c;
+    let flat = Orientation::IDENTITY;
+    for i in 0..6 {
+        for j in 0..3 {
+            put("plate_4x4", c::COPPER, [i * 40, 0, j * 40 + 10], flat);
+        }
+    }
+    put("battery_2x2", c::BLACK, [0, 4, 10], flat);
+    put("solar_panel_2x2", c::DARK_BLUE, [0, 16, 10], flat);
+    // Switches A (on) and B (off), their pipes into the AND's sides.
+    put("switch_on", c::RED, [70, 4, 20], flat);
+    put("switch_off", c::RED, [70, 4, 60], flat);
+    put("light_pipe_1x4", c::WHITE, [80, 4, 30], east);
+    put("light_pipe_1x4", c::WHITE, [80, 4, 60], east);
+    put("gate_and", c::DARK_GREY, [100, 4, 40], east);
+    // Its output, a NOT gate, and a lamp on that.
+    put("light_pipe_1x4", c::WHITE, [120, 4, 40], east);
+    put("gate_not", c::DARK_GREY, [160, 4, 40], east);
+    put("light_pipe_1x4", c::WHITE, [180, 4, 40], east);
+    put("round_brick_1x1", c::LAMP, [220, 4, 40], flat);
+    // A daylight sensor straight onto a pipe and a lamp.
+    put("daylight_sensor", c::WHITE, [70, 4, 90], flat);
+    put("light_pipe_1x4", c::WHITE, [80, 4, 90], east);
+    put("round_brick_1x1", c::LAMP, [120, 4, 90], flat);
+    drop(server);
+}

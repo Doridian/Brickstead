@@ -397,7 +397,7 @@ impl Renderer {
             .zip(0..)
             .map(|([r, g, b, _], i)| {
                 // Alpha 2 marks a glowing colour.
-                let glow = superbrick_common::colour::is_lamp(superbrick_common::shape::Colour(i));
+                let glow = superbrick_common::colour::glows(superbrick_common::shape::Colour(i));
                 [r, g, b, if glow { 2.0 } else { 1.0 }]
             })
             .collect();

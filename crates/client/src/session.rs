@@ -393,6 +393,11 @@ impl Session {
         let _ = self.end().send(ClientMsg::Board(seat));
     }
 
+    /// Flip the switch `brick`.
+    pub fn toggle(&mut self, brick: WireBrick) {
+        let _ = self.end().send(ClientMsg::Toggle(brick));
+    }
+
     pub fn board_construct(&mut self, id: u32, seat: WireBrick) {
         let _ = self.end().send(ClientMsg::BoardConstruct { id, seat });
     }

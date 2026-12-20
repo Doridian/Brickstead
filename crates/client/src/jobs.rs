@@ -281,7 +281,10 @@ pub mod web {
     use super::{Context, Done, Job, Part, inline};
     use crate::lod::{LodKey, LodMesh};
     use crate::mesh::{FreeQuad, Quad, SectionMesh, Stud};
-    use superbrick_common::power::Role;
+    use superbrick_common::orientation::Dir;
+    use superbrick_common::power::{Gate, Role};
+
+    const GATES: [Gate; 4] = [Gate::Not, Gate::And, Gate::Or, Gate::Xor];
 
     /// At most this many workers, however many cores.
     const MAX_WORKERS: usize = 6;
@@ -305,7 +308,9 @@ pub mod web {
     }
 
     /// A part: its brick's position and its cells, both corners, then its
-    /// role (0 wire, 1 lamp, 2 panel, 3 battery) and amount.
+    /// role (0 wire, 1 lamp, 2 panel, 3 battery, 4 light pipe, 5 gate, 6
+    /// switch, 7 sensor) and amount (a gate's kind × 8 + its facing's
+    /// index in `Dir::ALL`; 1 for a switch that's on).
     type WirePart = ([i64; 9], u8, f32);
 
     fn wire_part(p: &Part) -> WirePart {
@@ -318,6 +323,16 @@ pub mod web {
             Role::Lamp => (1, 0.0),
             Role::Panel(w) => (2, w),
             Role::Battery(c) => (3, c),
+            Role::Fiber => (4, 0.0),
+            Role::Gate(g, d) => {
+                let d = Dir::ALL.iter().position(|&e| e == d).unwrap_or(0);
+                (
+                    5,
+                    (GATES.iter().position(|&h| h == g).unwrap_or(0) * 8 + d) as f32,
+                )
+            }
+            Role::Switch(on) => (6, on as u8 as f32),
+            Role::Sensor => (7, 0.0),
         };
         (a, tag, amount)
     }
@@ -329,6 +344,13 @@ pub mod web {
             1 => Role::Lamp,
             2 => Role::Panel(amount),
             3 => Role::Battery(amount),
+            4 => Role::Fiber,
+            5 => {
+                let k = amount as usize;
+                Role::Gate(*GATES.get(k / 8)?, *Dir::ALL.get(k % 8)?)
+            }
+            6 => Role::Switch(amount > 0.5),
+            7 => Role::Sensor,
             _ => return None,
         };
         Some(Part {

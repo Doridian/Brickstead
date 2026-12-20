@@ -515,6 +515,7 @@ impl Server {
                 let id = self.clients[i].id;
                 self.release(id);
             }
+            ClientMsg::Toggle(w) => self.toggle(w),
             ClientMsg::WatchParts(sections) => {
                 for pos in sections.into_iter().take(protocol::WATCH_MAX) {
                     if self.clients[i].watching.len() >= protocol::WATCHED_MAX {
@@ -732,6 +733,46 @@ impl Server {
             self.wake_near(region);
         }
         Some(self.touched(r.section))
+    }
+
+    /// Swap the switch `w` for its other state, in place: same bounds and
+    /// studs, so nothing around it is freed or blocked.
+    fn toggle(&mut self, w: WireBrick) {
+        let Some(key) = w.key(&self.reg) else {
+            return;
+        };
+        let (owner, _) = split(key.pos);
+        self.load(owner);
+        let Some(r) = self.world.find(&self.reg, key) else {
+            return;
+        };
+        let Some(old) = self.world.get(r) else {
+            return;
+        };
+        let Some(shape) = superbrick_common::power::toggled(&self.reg, old.kind.shape) else {
+            return;
+        };
+        let mut new = old;
+        new.kind.shape = shape;
+        self.world.remove(&self.reg, r);
+        let (section, from_version) = self.touched(r.section);
+        self.broadcast_edit(
+            section,
+            from_version,
+            EditOp::Remove(WireBrick::new(&old)),
+            None,
+        );
+        let Ok(r) = self.world.place(&self.reg, new) else {
+            log::warn!("a switch at {} couldn't go back", old.pos);
+            return;
+        };
+        let (section, from_version) = self.touched(r.section);
+        self.broadcast_edit(
+            section,
+            from_version,
+            EditOp::Place(WireBrick::new(&new)),
+            None,
+        );
     }
 
     /// Bookkeeping for a change to `section`; returns it with its version

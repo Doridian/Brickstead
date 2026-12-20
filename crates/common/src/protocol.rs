@@ -54,6 +54,9 @@ pub enum ClientMsg {
     /// the electrical parts in them (§5.2): the client works out power
     /// networks beyond the sections it has. At most `WATCH_MAX` at once.
     WatchParts(Vec<SectionPos>),
+    /// Flip the switch that is this brick (`power::toggled`): it's
+    /// swapped for its other state where it is.
+    Toggle(WireBrick),
 }
 
 /// Most sections one `WatchParts` may name.

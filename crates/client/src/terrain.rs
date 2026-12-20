@@ -101,6 +101,8 @@ pub struct Terrain {
     power: Power,
     /// The time of day (0 midnight, 0.5 noon), for solar power.
     pub day: f64,
+    /// When it was made: a steady clock for the logic's gate delays.
+    started: web_time::Instant,
     ctx: Arc<Context>,
 }
 
@@ -131,6 +133,7 @@ impl Terrain {
             jobs: Jobs::new(ctx.clone()),
             power: Power::new(&ctx.reg),
             day: 0.5,
+            started: web_time::Instant::now(),
             ctx,
             remesh: HashSet::new(),
             pending_edits: HashMap::new(),
@@ -634,11 +637,26 @@ impl Terrain {
         // Lamps that went on or off light differently, and look it.
         let columns = &self.columns;
         let coming = |p: SectionPos| columns.contains_key(&column(p));
-        for lamp in self
-            .power
-            .update(&self.ctx.reg, &self.world, &self.known, &coming, self.day)
-        {
+        let secs = self.started.elapsed().as_secs_f64();
+        let toggled = self.power.update(
+            &self.ctx.reg,
+            &self.world,
+            &self.known,
+            &coming,
+            self.day,
+            secs,
+        );
+        for lamp in toggled.lamps {
             self.relight_near(lamp, lamp + 1);
+        }
+        // Light pipes only look different: their sections are meshed again.
+        let fibers: HashSet<SectionPos> = toggled
+            .fibers
+            .iter()
+            .map(|&p| SectionPos::containing(p))
+            .collect();
+        for s in fibers {
+            self.relight(s);
         }
         // Sections that power networks reach into, asked for a batch at a time.
         let wanted = self.power.take_wanted();

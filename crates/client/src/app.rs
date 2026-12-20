@@ -528,6 +528,20 @@ impl App {
     }
 
     /// Whether E should drive (or get out): riding, or aiming at a seat.
+    /// The switch at the crosshair, if that's what it is.
+    fn aimed_switch(&self) -> Option<Brick> {
+        let terrain = self.session.terrain()?;
+        let reg = terrain.registry();
+        let (eye, dir) = (
+            self.camera.pos,
+            self.camera.forward().as_dvec3().normalize(),
+        );
+        terrain
+            .raycast(eye, dir, crate::build::REACH)
+            .map(|(b, _, _)| b)
+            .filter(|b| superbrick_common::power::toggled(reg, b.kind.shape).is_some())
+    }
+
     fn aiming_at_seat(&self) -> bool {
         if self.session.riding().is_some() {
             return true;
@@ -1179,6 +1193,12 @@ impl ApplicationHandler<UserEvent> for App {
                         KeyCode::KeyZ => self.undo(false),
                         KeyCode::KeyY => self.undo(true),
                         KeyCode::KeyE if self.aiming_at_seat() => self.ride(),
+                        KeyCode::KeyE if self.aimed_switch().is_some() => {
+                            if let Some(b) = self.aimed_switch() {
+                                self.session.toggle(WireBrick::new(&b));
+                                self.audio.play(crate::sound::Sound::Tick, 1.0);
+                            }
+                        }
                         KeyCode::KeyE => self.set_inventory(true),
                         KeyCode::KeyG => self.settle(),
                         KeyCode::KeyM => {
