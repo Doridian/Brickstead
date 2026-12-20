@@ -23,7 +23,6 @@ use crate::terrain::TerrainEvent;
 /// World seed until there is a server to ask.
 const SEED: u64 = 1;
 /// Spawn height above the terrain surface, in units (about 2 m).
-const SPAWN_HEIGHT: i64 = 60;
 /// Time per frame spent generating and meshing terrain.
 const TERRAIN_BUDGET: Duration = Duration::from_millis(6);
 /// Longest frame step fed to movement, so a stall doesn't teleport the camera.
@@ -37,12 +36,17 @@ pub enum UserEvent {
 
 pub fn run() -> anyhow::Result<()> {
     let event_loop = EventLoop::<UserEvent>::with_user_event().build()?;
-    // Singleplayer knows the seed, so it can place the spawn before the
-    // server has sent anything.
+    // Start where singleplayer would spawn; the camera moves by however far
+    // the server's spawn turns out to be from that, when it arrives.
     let ground_y = superbrick_common::worldgen::WorldGen::new(SEED, &ShapeRegistry::builtin())
         .surface_height(0, 0);
+    let spawn = DVec3::new(
+        0.0,
+        (ground_y + superbrick_server::SPAWN_HEIGHT) as f64,
+        0.0,
+    );
     #[allow(unused_mut)]
-    let mut camera = Camera::new(DVec3::new(0.0, (ground_y + SPAWN_HEIGHT) as f64, 0.0));
+    let mut camera = Camera::new(spawn);
     // Dev aid: SUPERBRICK_CAMERA="dx,dy,dz,yaw,pitch" (units relative to
     // spawn, degrees).
     #[cfg(not(target_arch = "wasm32"))]
@@ -70,6 +74,7 @@ pub fn run() -> anyhow::Result<()> {
         window: None,
         renderer: None,
         session,
+        spawn,
         title: TitleStats::default(),
         camera,
         #[cfg(not(target_arch = "wasm32"))]
@@ -107,6 +112,8 @@ struct App {
     camera: Camera,
     fly: FlyController,
     builder: Builder,
+    /// The spawn point the camera was placed relative to.
+    spawn: DVec3,
     /// The brick the placement preview shows.
     ghost: Option<Brick>,
     last_frame: Option<Instant>,
@@ -216,6 +223,10 @@ impl App {
             .map_or(0.0, |last| (now - last).as_secs_f32().min(MAX_DT));
         self.last_frame = Some(now);
 
+        if let Some(spawn) = self.session.take_spawn() {
+            self.camera.pos += spawn - self.spawn;
+            self.spawn = spawn;
+        }
         self.fly.update(&mut self.camera, dt);
         let Some(renderer) = &mut self.renderer else {
             return false;

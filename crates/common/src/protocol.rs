@@ -83,6 +83,8 @@ pub enum ServerMsg {
     Welcome {
         seed: u64,
         gen_version: u16,
+        /// Where a player starts, in lattice units.
+        spawn: DVec3,
     },
     /// Sections of column (x, z) above `top` are empty and won't be sent.
     /// Sent before any section of the column.
@@ -215,6 +217,7 @@ mod tests {
             ServerMsg::Welcome {
                 seed: u64::MAX,
                 gen_version: 1,
+                spawn: DVec3::new(0.5, -1e9, 7.0),
             },
             ServerMsg::Column {
                 x: -4,

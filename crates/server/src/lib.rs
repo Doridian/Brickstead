@@ -26,6 +26,9 @@ use superbrick_common::worldgen::{GEN_VERSION, WorldGen};
 #[cfg(not(target_arch = "wasm32"))]
 pub mod net;
 
+/// How high above the ground players spawn, in lattice units (5 bricks).
+pub const SPAWN_HEIGHT: i64 = 60;
+
 pub const TICK_HZ: u32 = 30;
 /// Columns are streamed within this radius (sections, horizontal). Clients
 /// mesh one less, since a section needs all its neighbours.
@@ -128,6 +131,12 @@ impl Server {
         client
     }
 
+    /// Where players start: above the ground at the origin.
+    pub fn spawn(&self) -> glam::DVec3 {
+        let ground = self.wg.surface_height(0, 0);
+        glam::DVec3::new(0.0, (ground + SPAWN_HEIGHT) as f64, 0.0)
+    }
+
     pub fn has_clients(&self) -> bool {
         !self.clients.is_empty()
     }
@@ -165,10 +174,11 @@ impl Server {
                     // client; sending full sections instead comes later.
                     log::warn!("client has generator v{gen_version}, server v{GEN_VERSION}");
                 }
-                let seed = self.seed;
+                let (seed, spawn) = (self.seed, self.spawn());
                 self.clients[i].send(ServerMsg::Welcome {
                     seed,
                     gen_version: GEN_VERSION,
+                    spawn,
                 });
             }
             ClientMsg::Position(p) => {

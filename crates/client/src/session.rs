@@ -31,6 +31,8 @@ pub struct Session {
     /// Section the server was last told the camera is in.
     reported: Option<SectionPos>,
     idle_since: Option<Instant>,
+    /// Spawn point from the server, until the app takes it.
+    spawn: Option<DVec3>,
     #[cfg(target_arch = "wasm32")]
     server: Server,
 }
@@ -67,6 +69,7 @@ impl Session {
             terrain: None,
             reported: None,
             idle_since: None,
+            spawn: None,
             #[cfg(target_arch = "wasm32")]
             server,
         }
@@ -97,6 +100,7 @@ impl Session {
             terrain: None,
             reported: None,
             idle_since: None,
+            spawn: None,
         })
     }
 
@@ -117,9 +121,14 @@ impl Session {
 
         while let Some(msg) = self.end().try_recv()? {
             match msg {
-                ServerMsg::Welcome { seed, gen_version } => {
+                ServerMsg::Welcome {
+                    seed,
+                    gen_version,
+                    spawn,
+                } => {
                     log::info!("joined: seed {seed}, generator v{gen_version}");
                     self.terrain = Some(Terrain::new(seed));
+                    self.spawn = Some(spawn);
                 }
                 msg => match &mut self.terrain {
                     Some(t) => t.handle(msg, &mut emit),
@@ -163,6 +172,11 @@ impl Session {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn settle_again(&mut self) {
         self.idle_since = None;
+    }
+
+    /// The spawn point, once, when the server has sent it.
+    pub fn take_spawn(&mut self) -> Option<DVec3> {
+        self.spawn.take()
     }
 
     /// Terrain around the camera has finished loading.
