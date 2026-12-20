@@ -46,7 +46,7 @@ fn golden() {
         let pos = surface_section_at(&wg, pos);
         hash ^= fnv1a(&blob(&reg, &wg, pos)).rotate_left(offset.x as u32);
     }
-    assert_eq!(GEN_VERSION, 13);
+    assert_eq!(GEN_VERSION, 14);
     assert_eq!(
         hash, 0x9656_ea0e_77f8_a93a,
         "worldgen output changed: {hash:#x}"
@@ -520,13 +520,13 @@ fn every_kind_of_town_stands() {
                 {
                     found.push((t.kind, tx, tz));
                 }
-                if found.len() == 4 {
+                if found.len() == 6 {
                     break 'search;
                 }
             }
         }
     }
-    assert_eq!(found.len(), 4, "only {found:?}");
+    assert_eq!(found.len(), 6, "only {found:?}");
     let spawn_town = towns::town(SEED, 0, 0);
     assert!(spawn_town.is_some(), "no town by spawn");
     for (kind, tx, tz) in found {

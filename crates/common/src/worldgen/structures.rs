@@ -26,7 +26,14 @@ const TRUNK_RANGE: u64 = 4;
 /// The canopy: (footprint in studs, centred on the trunk) per layer.
 const CANOPY: [i64; 3] = [6, 4, 2];
 /// How far a tree reaches above the terrain under its trunk, in units.
-pub const MAX_HEIGHT: i64 = (MIN_TRUNK + TRUNK_RANGE as i64 + CANOPY.len() as i64) * COURSE;
+const TREE_HEIGHT: i64 = (MIN_TRUNK + TRUNK_RANGE as i64 + CANOPY.len() as i64) * COURSE;
+/// How far any tree or feature (the tallest: a lighthouse) reaches above
+/// the terrain, in units. Towns reach higher; see `towns::top_in`.
+pub const MAX_HEIGHT: i64 = if TREE_HEIGHT > 26 * COURSE {
+    TREE_HEIGHT
+} else {
+    26 * COURSE
+};
 const SALT: u64 = 0x7ee5_0000_0000_0001;
 /// Percent of cells with a patch of flowers, which are this many studs
 /// across and hold up to this many.

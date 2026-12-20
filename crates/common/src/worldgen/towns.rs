@@ -40,6 +40,8 @@ pub enum Kind {
     Magic,
     Station,
     Resort,
+    Village,
+    Castle,
 }
 
 #[derive(Clone, Debug)]
@@ -50,6 +52,10 @@ pub struct Town {
     pub z0: i64,
     pub size: i64,
     pub ground: i64,
+    /// A city's blocks per side.
+    blocks: i64,
+    /// The biome at its middle, for its style.
+    biome: Biome,
     seed: u64,
     /// Hollows dug for it (the bank's stairs and vault).
     hollows: Vec<Hollow>,
@@ -75,6 +81,7 @@ const CACHE: usize = 256;
 thread_local! {
     static TOWNS: Cache<Option<Town>> = RefCell::new(HashMap::new());
     static PIECES: Cache<Vec<Piece>> = RefCell::new(HashMap::new());
+    static TOPS: Cache<i64> = RefCell::new(HashMap::new());
 }
 
 fn cached<T>(
@@ -117,56 +124,78 @@ fn plan(seed: u64, tx: i64, tz: i64) -> Option<Town> {
 fn try_town(seed: u64, tx: i64, tz: i64, h: u64) -> Option<Town> {
     let (ox, oz) = (tx * TOWN, tz * TOWN);
     let mid = (ox + TOWN / 2, oz + TOWN / 2);
-    let kind = match biome::biome(seed, mid.0 as f64, mid.1 as f64) {
-        Biome::Temperate => Kind::City,
+    let biome = biome::biome(seed, mid.0 as f64, mid.1 as f64);
+    let roll = rnd(h, 7) % 100;
+    let spawn = (tx, tz) == (0, 0);
+    let kind = match biome {
+        Biome::Temperate if spawn || roll < 45 => Kind::City,
+        Biome::Temperate if roll < 80 => Kind::Village,
+        Biome::Temperate => Kind::Castle,
         Biome::Magical => Kind::Magic,
-        Biome::Desert | Biome::Snowy => Kind::Station,
-        Biome::Tropical => Kind::Resort,
+        Biome::Desert if roll < 40 => Kind::Station,
+        Biome::Snowy if roll < 40 => Kind::Station,
+        Biome::Snowy if roll >= 70 => Kind::Castle,
+        Biome::Desert | Biome::Snowy => Kind::Village,
+        Biome::Tropical if roll < 70 => Kind::Resort,
+        Biome::Tropical => Kind::Village,
     };
-    let studs = match kind {
-        Kind::City => 104,
-        Kind::Magic => 88,
-        Kind::Station => 64,
-        Kind::Resort => 80,
+    // Cities come in 3 × 3 to 6 × 6 blocks, smaller where the land isn't
+    // flat enough for the size picked.
+    let most = if kind == Kind::City {
+        [3, 4, 4, 5, 5, 6][(rnd(h, 8) % 6) as usize]
+    } else {
+        3
     };
-    let size = studs * STUD;
-    let margin = FALL + 100;
-    let snap = |v: i64| v.div_euclid(8 * STUD) * 8 * STUD;
-    let x0 = snap(ox + range(h, 1, margin, TOWN - margin - size));
-    let z0 = snap(oz + range(h, 2, margin, TOWN - margin - size));
-    let (mut lo, mut hi, mut sum, mut n) = (f64::MAX, f64::MIN, 0.0, 0.0);
-    let mut x = x0;
-    while x <= x0 + size {
-        let mut z = z0;
-        while z <= z0 + size {
-            let v = biome::natural_height(seed, x as f64, z as f64);
-            lo = lo.min(v);
-            hi = hi.max(v);
-            sum += v;
-            n += 1.0;
-            z += 80;
+    let (blocks, x0, z0, size, ground) = (3..=most).rev().find_map(|blocks| {
+        let studs = match kind {
+            Kind::City => 8 + 32 * blocks,
+            Kind::Magic => 88,
+            Kind::Station => 64,
+            Kind::Resort => 80,
+            Kind::Village => 72,
+            Kind::Castle => 80,
+        };
+        let size = studs * STUD;
+        let margin = FALL + 100;
+        let snap = |v: i64| v.div_euclid(8 * STUD) * 8 * STUD;
+        let x0 = snap(ox + range(h, 1, margin, TOWN - margin - size));
+        let z0 = snap(oz + range(h, 2, margin, TOWN - margin - size));
+        let (mut lo, mut hi, mut sum, mut n) = (f64::MAX, f64::MIN, 0.0, 0.0);
+        let mut x = x0;
+        while x <= x0 + size {
+            let mut z = z0;
+            while z <= z0 + size {
+                let v = biome::natural_height(seed, x as f64, z as f64);
+                lo = lo.min(v);
+                hi = hi.max(v);
+                sum += v;
+                n += 1.0;
+                z += 80;
+            }
+            x += 80;
         }
-        x += 80;
-    }
-    if lo < (SEA_LEVEL + COURSE) as f64 || hi - lo > 360.0 {
-        return None;
-    }
-    let ground = ((sum / n) / COURSE as f64).round() as i64 * COURSE;
-    let ground = ground.max(SEA_LEVEL + 2 * COURSE);
+        if lo < (SEA_LEVEL + COURSE) as f64 || hi - lo > 360.0 {
+            return None;
+        }
+        let ground = ((sum / n) / COURSE as f64).round() as i64 * COURSE;
+        Some((blocks, x0, z0, size, ground.max(SEA_LEVEL + 2 * COURSE)))
+    })?;
     let mut t = Town {
         kind,
         x0,
         z0,
         size,
         ground,
+        blocks,
+        biome,
         seed: h,
         hollows: Vec::new(),
         bank: None,
     };
     if kind == Kind::City {
         // The bank takes a block; under it, stairs and a vault.
-        let block = (rnd(h, 3) % 9) as i64;
-        let (bx, bz) = block_corner(&t, block % 3, block / 3);
+        let block = (rnd(h, 3) % (blocks * blocks) as u64) as i64;
+        let (bx, bz) = block_corner(&t, block % blocks, block / blocks);
         t.bank = Some((bx, bz));
         let (stairs, vault) = bank_digs(bx, bz, ground);
         t.hollows.extend(stairs);
@@ -286,6 +315,35 @@ pub fn for_each(
     }
 }
 
+/// The top (units) of the highest town piece over x0..x1, z0..z1, if any
+/// town is there: what's built reaches far above the ground.
+pub fn top_in(wg: &WorldGen, x: (i64, i64), z: (i64, i64)) -> Option<i64> {
+    let mut top = None;
+    for tz in (z.0 - FALL).div_euclid(TOWN)..=(z.1 + FALL).div_euclid(TOWN) {
+        for tx in (x.0 - FALL).div_euclid(TOWN)..=(x.1 + FALL).div_euclid(TOWN) {
+            let town = town(wg.seed, tx, tz);
+            let Some(t) = town.as_ref() else {
+                continue;
+            };
+            let near = t.x0 < x.1 && t.x0 + t.size > x.0 && t.z0 < z.1 && t.z0 + t.size > z.0;
+            if !near {
+                continue;
+            }
+            let high = cached(&TOPS, (wg.seed, tx, tz), || {
+                let pieces = cached(&PIECES, (wg.seed, tx, tz), || build(wg, t));
+                let s = &wg.structures;
+                pieces
+                    .iter()
+                    .map(|&(p, shape, o, _)| p.y + s.size(shape, o).y as i64)
+                    .max()
+                    .unwrap_or(t.ground)
+            });
+            top = top.max(Some(*high));
+        }
+    }
+    top
+}
+
 /// The bounding boxes (min, max corners in units) and colours of the town
 /// pieces above ground in an area, for drawing towns in the distance.
 pub fn boxes_in(
@@ -324,6 +382,8 @@ fn build(wg: &WorldGen, t: &Town) -> Vec<Piece> {
         Kind::Magic => magic(&mut b, t),
         Kind::Station => station(&mut b, t),
         Kind::Resort => resort(wg, &mut b, t),
+        Kind::Village => village(&mut b, t),
+        Kind::Castle => castle(&mut b, t),
     }
     b.out
 }
@@ -571,14 +631,15 @@ fn city(wg: &WorldGen, b: &mut Build, t: &Town) {
     let h = t.seed;
     let w = t.size / STUD;
     let y = t.ground;
+    let n = t.blocks;
     let mut plan = Plan::new(w);
     // Roads every 32 studs, 8 wide, with dashes down the middle.
-    for k in 0..4 {
+    for k in 0..=n {
         let r = 32 * k;
         plan.paint(r, 0, 8, w, Some(colour::ASPHALT));
         plan.paint(0, r, w, 8, Some(colour::ASPHALT));
     }
-    for k in 0..4 {
+    for k in 0..=n {
         let r = 32 * k;
         let mut s = 0;
         while s < w {
@@ -590,9 +651,12 @@ fn city(wg: &WorldGen, b: &mut Build, t: &Town) {
             s += 4;
         }
     }
-    let park = (rnd(h, 4) % 9) as i64;
-    for j in 0..3 {
-        for i in 0..3 {
+    // A park in every nine blocks or so.
+    let parks: Vec<i64> = (0..(n * n + 4) / 9)
+        .map(|k| (rnd(h, 4 + k as u64) % (n * n) as u64) as i64)
+        .collect();
+    for j in 0..n {
+        for i in 0..n {
             let (bx, bz) = (8 + 32 * i, 8 + 32 * j);
             // Sidewalk round the block, lamps at its corners.
             plan.paint(bx, bz, 24, 24, Some(colour::LIGHT_GREY));
@@ -602,7 +666,7 @@ fn city(wg: &WorldGen, b: &mut Build, t: &Town) {
                 street_lamp(b, t.x0 + (bx + cx) * STUD, y, t.z0 + (bz + cz) * STUD);
             }
             let (x, z) = (t.x0 + (bx + 2) * STUD, t.z0 + (bz + 2) * STUD);
-            let k = j * 3 + i;
+            let k = j * n + i;
             let hk = rnd(h, 100 + k as u64);
             if Some((x, z)) == t.bank {
                 bank(wg, b, t, x, z);
@@ -610,12 +674,15 @@ fn city(wg: &WorldGen, b: &mut Build, t: &Town) {
                     let px = bx + 2 + 1 + 5 * k - (k == 3) as i64;
                     plan.paint(px, bz + 1, 1, 1, None);
                 }
-            } else if k == park {
+            } else if parks.contains(&k) {
                 city_park(b, x, y, z, hk);
             } else {
-                // Taller towards the middle of town.
-                let middle = (i == 1) as i64 + (j == 1) as i64;
-                let storeys = range(hk, 1, 1, 4) + middle * range(hk, 2, 1, 4);
+                // Taller towards the middle of town, towers downtown in
+                // the biggest.
+                let c = (n - 1) as f64 / 2.0;
+                let inward = |v: i64| (c - (v as f64 - c).abs()).round() as i64;
+                let middle = inward(i) + inward(j);
+                let storeys = (range(hk, 1, 1, 4) + middle * range(hk, 2, 1, 4)).min(10);
                 let wall = pick(
                     hk,
                     3,
@@ -1165,5 +1232,295 @@ fn resort(wg: &WorldGen, b: &mut Build, t: &Town) {
         b.put("dome_4x4", x, y + 4 * COURSE, z, 0, c);
         plan.paint(i + 3, j, 2, 4, Some(pick(h, 800 + k as u64, &colourful)));
     }
+    plan.tile(b, t);
+}
+
+/// A row of slopes `w` studs long at (x, y, z), facing +z (yaw 0) or -z
+/// (yaw 2), longest pieces first.
+fn slope_row(b: &mut Build, x: i64, y: i64, z: i64, w: i64, yaw: u8, c: Colour) {
+    let mut i = 0;
+    while i < w {
+        let n = [4, 2, 1].into_iter().find(|&k| k <= w - i).expect("1 fits");
+        b.put(&format!("slope_{n}x2"), x + i * STUD, y, z, yaw, c);
+        i += n;
+    }
+}
+
+/// A pitched roof over `w` × `d` studs (d even) on walls topped at `y`:
+/// rows of slopes stepping in a stud a course from the front and back to a
+/// ridge along x, with the side walls built up into gables.
+#[allow(clippy::too_many_arguments)]
+fn gable_roof(b: &mut Build, x: i64, y: i64, z: i64, w: i64, d: i64, roof: Colour, wall: Colour) {
+    let courses = (d - 2) / 2;
+    for k in 0..courses {
+        let yy = y + k * COURSE;
+        slope_row(b, x, yy, z + k * STUD, w, 2, roof);
+        slope_row(b, x, yy, z + (d - 2 - k) * STUD, w, 0, roof);
+        let (g0, g1) = (k + 2, d - 2 - k);
+        if g1 > g0 {
+            b.fill(x, yy, z + g0 * STUD, 1, g1 - g0, false, wall);
+            b.fill(
+                x + (w - 1) * STUD,
+                yy,
+                z + g0 * STUD,
+                1,
+                g1 - g0,
+                false,
+                wall,
+            );
+        }
+    }
+    b.fill(
+        x,
+        y + courses * COURSE,
+        z + courses * STUD,
+        w,
+        2,
+        true,
+        roof,
+    );
+}
+
+/// A cottage: five courses of wall with windows and a door at the front
+/// (low z), a tiled floor, and a pitched roof (or a flat one with a
+/// parapet, where `roof` is none).
+#[allow(clippy::too_many_arguments)]
+fn cottage(
+    b: &mut Build,
+    (x, y, z): (i64, i64, i64),
+    (w, d): (i64, i64),
+    wall: Colour,
+    roof: Option<Colour>,
+    floor: Colour,
+) {
+    let mut mask = vec![true; ((w - 2) * (d - 2)) as usize];
+    b.cover(
+        x + STUD,
+        y,
+        z + STUD,
+        w - 2,
+        d - 2,
+        &mut mask,
+        "tile",
+        TILES,
+        floor,
+    );
+    for c in 0..5 {
+        let window = (c == 2 || c == 3).then_some(colour::GLASS);
+        wall_course(b, (x, y + c * COURSE, z), (w, d), wall, window, true);
+    }
+    let top = y + 5 * COURSE;
+    match roof {
+        Some(r) => gable_roof(b, x, top, z, w, d, r, wall),
+        None => {
+            deck(b, x, top, z, w, d, wall);
+            wall_course(b, (x, top + 2 * PLATE, z), (w, d), wall, None, false);
+        }
+    }
+}
+
+/// A fenced field of crops on `w` × `d` studs (w a multiple of 4, d too).
+fn field(b: &mut Build, x: i64, y: i64, z: i64, w: i64, d: i64, crop: Colour) {
+    b.fill(x, y, z, w, d, true, colour::BROWN);
+    for j in (0..d).step_by(2) {
+        for i in (0..w).step_by(2) {
+            b.put("plant", x + i * STUD, y + PLATE, z + j * STUD, 0, crop);
+        }
+    }
+    for i in (0..w).step_by(4) {
+        b.put(
+            "fence_1x4",
+            x + i * STUD,
+            y,
+            z - STUD,
+            0,
+            colour::REDDISH_BROWN,
+        );
+        b.put(
+            "fence_1x4",
+            x + i * STUD,
+            y,
+            z + d * STUD,
+            0,
+            colour::REDDISH_BROWN,
+        );
+    }
+    for j in (0..d).step_by(4) {
+        b.put(
+            "fence_1x4",
+            x - STUD,
+            y,
+            z + j * STUD,
+            1,
+            colour::REDDISH_BROWN,
+        );
+        b.put(
+            "fence_1x4",
+            x + w * STUD,
+            y,
+            z + j * STUD,
+            1,
+            colour::REDDISH_BROWN,
+        );
+    }
+}
+
+/// A village: paths in a cross round a well, and in each quarter a
+/// cottage or two, or a field. Its look follows the biome.
+fn village(b: &mut Build, t: &Town) {
+    let h = t.seed;
+    let w = t.size / STUD;
+    let y = t.ground;
+    let (walls, roof, path): (&[Colour], Option<&[Colour]>, Colour) = match t.biome {
+        Biome::Snowy => (
+            &[colour::BROWN, colour::REDDISH_BROWN],
+            Some(&[colour::SNOW]),
+            colour::LIGHT_GREY,
+        ),
+        Biome::Desert => (&[colour::SANDSTONE, colour::TAN], None, colour::DARK_TAN),
+        Biome::Tropical => (
+            &[colour::TAN, colour::CREAM],
+            Some(&[colour::DARK_TAN, colour::GREEN]),
+            colour::TAN,
+        ),
+        _ => (
+            &[colour::WHITE, colour::CREAM, colour::TAN],
+            Some(&[colour::RED, colour::DARK_GREY, colour::BROWN]),
+            colour::TAN,
+        ),
+    };
+    let mut plan = Plan::new(w);
+    plan.paint(w / 2 - 2, 0, 4, w, Some(path));
+    plan.paint(0, w / 2 - 2, w, 4, Some(path));
+    plan.paint(w / 2 - 4, w / 2 - 4, 8, 8, Some(path));
+    // The well.
+    let (wx, wz) = (t.x0 + (w / 2 - 2) * STUD, t.z0 + (w / 2 - 2) * STUD);
+    plan.paint(w / 2 - 2, w / 2 - 2, 4, 4, None);
+    for c in 0..2 {
+        b.ring(wx, y + c * COURSE, wz, 4, 4, 1, 0, colour::LIGHT_GREY);
+    }
+    b.fill(wx + STUD, y, wz + STUD, 2, 2, false, colour::WATER);
+    let quarter = w / 2 - 2;
+    let mut fields = 0;
+    for q in 0..4 {
+        let hq = rnd(h, 300 + q);
+        let (qx, qz) = ((q % 2) as i64 * (w / 2 + 2), (q / 2) as i64 * (w / 2 + 2));
+        let (ox, oz) = (t.x0 + qx * STUD, t.z0 + qz * STUD);
+        // Towards the paths: the inner corner of the quarter.
+        let left = q % 2 == 0;
+        let near = q / 2 == 0;
+        if hq.is_multiple_of(4) && fields < 2 {
+            fields += 1;
+            let (fw, fd) = (16, 20);
+            let fx = if left { quarter - 3 - fw } else { 3 };
+            let fz = if near { quarter - 3 - fd } else { 3 };
+            let crop = pick(hq, 3, &[colour::GREEN, colour::YELLOW, colour::LIME]);
+            field(b, ox + fx * STUD, y, oz + fz * STUD, fw, fd, crop);
+            continue;
+        }
+        let houses = 1 + (hq >> 8) % 2;
+        for k in 0..houses as i64 {
+            let hk = rnd(hq, 10 + k as u64);
+            let hw = [8, 10, 12][(hk % 3) as usize];
+            let hd = [8, 10][((hk >> 4) % 2) as usize];
+            // Along the path, one after the other.
+            let along = 2 + k * 16;
+            let hx = if left {
+                quarter - 2 - hw - along + 2
+            } else {
+                along
+            };
+            let hz = if near { quarter - 2 - hd } else { 2 };
+            let wall = pick(hk, 8, walls);
+            let r = roof.map(|r| pick(hk, 12, r));
+            cottage(
+                b,
+                (ox + hx * STUD, y, oz + hz * STUD),
+                (hw, hd),
+                wall,
+                r,
+                colour::REDDISH_BROWN,
+            );
+        }
+        if houses == 1 {
+            let tx = if left { 2 } else { quarter - 6 };
+            let tz = if near { 2 } else { quarter - 6 };
+            park_tree(b, ox + tx * STUD, y, oz + tz * STUD, colour::DARK_GREEN);
+        }
+    }
+    plan.tile(b, t);
+}
+
+/// A castle: towers with pointed roofs at the corners joined by walls with
+/// battlements, a gate at the front (low z) with torches, and a keep in
+/// the middle. In the snow it's a palace of white with blue roofs.
+fn castle(b: &mut Build, t: &Town) {
+    let h = t.seed;
+    let w = t.size / STUD;
+    let y = t.ground;
+    let (stone, roof) = match t.biome {
+        Biome::Snowy => (colour::WHITE, colour::MEDIUM_BLUE),
+        _ => (
+            colour::LIGHT_GREY,
+            pick(h, 3, &[colour::RED, colour::DARK_BLUE, colour::MEDIUM_BLUE]),
+        ),
+    };
+    let (x0, z0) = (t.x0, t.z0);
+    let at = |i: i64, j: i64| (x0 + i * STUD, z0 + j * STUD);
+    // Corner towers.
+    for (i, j) in [(0, 0), (w - 10, 0), (0, w - 10), (w - 10, w - 10)] {
+        let (x, z) = at(i, j);
+        tower(b, x, y, z, 10, 10, stone, roof, h);
+    }
+    // Walls between them, two studs thick and seven courses high, with a
+    // gateway at the front and battlements on top.
+    let len = w - 20;
+    let gate = (len - 6) / 2;
+    for c in 0..7 {
+        let yy = y + c * COURSE;
+        let (fx, fz) = at(10, 4);
+        if c < 5 {
+            b.fill(fx, yy, fz, gate, 2, false, stone);
+            b.fill(
+                fx + (gate + 6) * STUD,
+                yy,
+                fz,
+                len - gate - 6,
+                2,
+                false,
+                stone,
+            );
+        } else {
+            b.fill(fx, yy, fz, len, 2, false, stone);
+        }
+        let (bx, bz) = at(10, w - 6);
+        b.fill(bx, yy, bz, len, 2, false, stone);
+        let (lx, lz) = at(4, 10);
+        b.fill(lx, yy, lz, 2, len, false, stone);
+        let (rx, rz) = at(w - 6, 10);
+        b.fill(rx, yy, rz, 2, len, false, stone);
+    }
+    let top = y + 7 * COURSE;
+    for k in (0..len).step_by(4) {
+        let (fx, fz) = at(10 + k, 4);
+        b.put("brick_1x2", fx, top, fz, 1, stone);
+        let (bx, bz) = at(10 + k, w - 5);
+        b.put("brick_1x2", bx, top, bz, 1, stone);
+        let (lx, lz) = at(4, 10 + k);
+        b.put("brick_1x2", lx, top, lz, 0, stone);
+        let (rx, rz) = at(w - 5, 10 + k);
+        b.put("brick_1x2", rx, top, rz, 0, stone);
+    }
+    // Torches on the wall either side of the gate.
+    for dx in [gate - 1, gate + 6] {
+        let (tx, tz) = at(10 + dx, 5);
+        b.put("round_brick_1x1", tx, top, tz, 0, colour::LAMP);
+    }
+    // The keep, and a path to it from the gate.
+    let (kx, kz) = at(w / 2 - 8, w / 2 - 8);
+    tower(b, kx, y, kz, 16, 14, stone, roof, h);
+    let mut plan = Plan::new(w);
+    plan.paint(w / 2 - 3, 0, 6, w / 2 - 8, Some(colour::DARK_TAN));
+    plan.paint(10 + gate, 4, 6, 2, Some(colour::DARK_TAN));
     plan.tile(b, t);
 }

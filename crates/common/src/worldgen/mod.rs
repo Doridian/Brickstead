@@ -40,7 +40,7 @@ use crate::section::{BrickFlags, Section, SectionBrick};
 use crate::shape::{BrickKind, Colour, ShapeId, ShapeRegistry};
 
 /// Bump whenever output changes for any input.
-pub const GEN_VERSION: u16 = 13;
+pub const GEN_VERSION: u16 = 14;
 
 /// The water surface, in units. Columns whose terrain ends below it are
 /// filled with water bricks up to here.
@@ -289,7 +289,13 @@ impl WorldGen {
     /// What the top of the column at (x, z) looks like from far away,
     /// given its surface height `h`: water (or ice), sand, grass, snow...
     pub fn surface_colour(&self, x: i64, z: i64, h: i64) -> Colour {
-        if towns::at(self.seed, x, z, false).is_some() {
+        // Paved towns; villages and castles keep the land's own colour.
+        let paved = towns::at(self.seed, x, z, false).is_some_and(|t| {
+            t.as_ref()
+                .as_ref()
+                .is_some_and(|t| !matches!(t.kind, towns::Kind::Village | towns::Kind::Castle))
+        });
+        if paved {
             return colour::LIGHT_GREY;
         }
         biome::top_colour(self.seed, x, z, h)
@@ -321,9 +327,16 @@ impl WorldGen {
         .map(|h| h.bottom())
         .min()
         .unwrap_or(i64::MAX);
+        let built = towns::top_in(
+            self,
+            (origin.x, origin.x + SIZE),
+            (origin.z, origin.z + SIZE),
+        );
+        let top =
+            (hi.max(SEA_LEVEL) + COURSE + structures::MAX_HEIGHT).max(built.unwrap_or(i64::MIN));
         (
             (lo - 4 * COURSE).min(deepest - COURSE).div_euclid(SIZE) as i32,
-            (hi.max(SEA_LEVEL) + COURSE + structures::MAX_HEIGHT).div_euclid(SIZE) as i32,
+            top.div_euclid(SIZE) as i32,
         )
     }
 
@@ -332,7 +345,14 @@ impl WorldGen {
         let heights = Heights::new(self, origin);
         let mut out = Section::new();
         if origin.y >= heights.max.max(SEA_LEVEL) + structures::MAX_HEIGHT {
-            return out;
+            let built = towns::top_in(
+                self,
+                (origin.x, origin.x + SIZE),
+                (origin.z, origin.z + SIZE),
+            );
+            if built.is_none_or(|top| origin.y >= top) {
+                return out;
+            }
         }
         let mut insert =
             |p: I64Vec3, shape: ShapeId, orient: Orientation, colour: Colour, flags| {
