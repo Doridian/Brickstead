@@ -13,7 +13,7 @@ pub const SECTION_SIZE: i32 = 640;
 pub const MAX_BRICK_EXTENT: i32 = 320;
 
 /// Position of a section in the world, in sections.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, bitcode::Encode, bitcode::Decode)]
 pub struct SectionPos(pub IVec3);
 
 impl SectionPos {

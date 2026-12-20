@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+bitcode = { version = "0.6.9", features = ["glam"] }
 crc32fast = "1.5.6"
 glam = "0.34.3"
 thiserror = "2.0.21"
