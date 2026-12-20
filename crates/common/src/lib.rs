@@ -3,6 +3,7 @@
 //!
 //! See `docs/tech-design.md` for the design behind these modules.
 
+pub mod colour;
 pub mod compress;
 pub mod encode;
 pub mod lattice;
@@ -10,6 +11,7 @@ pub mod orientation;
 pub mod section;
 pub mod shape;
 pub mod world;
+pub mod worldgen;
 
 /// Name shown in window titles and logs.
 pub const GAME_NAME: &str = "SuperBrick";

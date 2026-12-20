@@ -1,0 +1,158 @@
+use glam::IVec3;
+
+use super::*;
+use crate::encode::{SectionMeta, encode};
+use crate::world::World;
+
+const SEED: u64 = 0x5eed;
+
+fn blob(reg: &ShapeRegistry, wg: &WorldGen, pos: SectionPos) -> Vec<u8> {
+    encode(&wg.generate(reg, pos), reg, SectionMeta::default())
+}
+
+fn fnv1a(data: &[u8]) -> u64 {
+    data.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| {
+        (h ^ b as u64).wrapping_mul(0x100_0000_01b3)
+    })
+}
+
+#[test]
+fn deterministic() {
+    let reg = ShapeRegistry::builtin();
+    let pos = surface_section(&WorldGen::new(SEED, &reg));
+    let a = blob(&reg, &WorldGen::new(SEED, &reg), pos);
+    let b = blob(&reg, &WorldGen::new(SEED, &reg), pos);
+    assert!(!a.is_empty());
+    assert_eq!(a, b);
+    assert_ne!(a, blob(&reg, &WorldGen::new(SEED + 1, &reg), pos));
+}
+
+/// Hash of generated sections. Must match on every platform: run this in
+/// wasm too (`cargo test --target wasm32-unknown-unknown`). If worldgen
+/// output changes on purpose, bump `GEN_VERSION` and update the hash.
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn golden() {
+    let reg = ShapeRegistry::builtin();
+    let wg = WorldGen::new(SEED, &reg);
+    let surface = surface_section(&wg);
+    let mut hash = 0;
+    for offset in [
+        IVec3::ZERO,
+        IVec3::new(-3, 0, 7),
+        IVec3::new(1000, -1, -20000),
+    ] {
+        let pos = SectionPos(surface.0 + offset);
+        let pos = surface_section_at(&wg, pos);
+        hash ^= fnv1a(&blob(&reg, &wg, pos)).rotate_left(offset.x as u32);
+    }
+    assert_eq!(GEN_VERSION, 1);
+    assert_eq!(
+        hash, 0x40f4_9bf0_db95_2ef9,
+        "worldgen output changed: {hash:#x}"
+    );
+}
+
+/// The section in `pos`'s column that contains the surface at its corner.
+fn surface_section_at(wg: &WorldGen, pos: SectionPos) -> SectionPos {
+    let o = pos.origin();
+    SectionPos::containing(I64Vec3::new(o.x, wg.surface_height(o.x, o.z), o.z))
+}
+
+/// Generated sections tile without overlaps, including bricks that cross
+/// section borders, and every brick is in its origin's section.
+#[test]
+fn sections_tile_without_overlap() {
+    let reg = ShapeRegistry::builtin();
+    let wg = WorldGen::new(SEED, &reg);
+    let surface = surface_section(&wg);
+    let mut world = World::new();
+    let mut total = 0;
+    for z in 0..2 {
+        for y in -1..1 {
+            for x in 0..2 {
+                let pos = SectionPos(surface.0 + IVec3::new(x, y, z));
+                let section = wg.generate(&reg, pos);
+                total += section.len();
+                for (_, b) in section.iter() {
+                    let brick = crate::world::Brick {
+                        kind: b.kind,
+                        pos: pos.origin() + b.pos.get().as_i64vec3(),
+                        orient: b.orient,
+                        flags: b.flags,
+                    };
+                    let r = world.place(&reg, brick).expect("generated bricks overlap");
+                    assert_eq!(r.section, pos);
+                }
+            }
+        }
+    }
+    assert!(total > 10_000, "only {total} bricks");
+}
+
+#[test]
+fn empty_above_solid_below() {
+    let reg = ShapeRegistry::builtin();
+    let wg = WorldGen::new(SEED, &reg);
+    let surface = surface_section(&wg);
+    assert!(
+        wg.generate(&reg, SectionPos(surface.0 + IVec3::Y * 10))
+            .is_empty()
+    );
+
+    let deep = wg.generate(&reg, SectionPos(surface.0 - IVec3::Y * 10));
+    let big = reg.by_name("brick_4x8").unwrap();
+    assert!(deep.iter().all(|(_, b)| b.kind.shape == big));
+    // Every unit of a buried section is covered: brick volumes with origin
+    // inside add up to the section volume (bricks crossing out of it are
+    // balanced by those crossing in, since the pattern is periodic).
+    let volume: i64 = deep.iter().map(|(_, b)| b.bounds(&reg).volume()).sum();
+    let s = SIZE;
+    assert_eq!(volume, s * s * (s / COURSE) * COURSE);
+}
+
+/// The top of every stud column is the surface height rounded to the
+/// nearest plate.
+#[test]
+fn surface_follows_height_field() {
+    let reg = ShapeRegistry::builtin();
+    let wg = WorldGen::new(SEED, &reg);
+    let centre = surface_section(&wg);
+    let mut world = World::new();
+    for z in -1..=1 {
+        for y in -2..=2 {
+            for x in -1..=1 {
+                let pos = SectionPos(centre.0 + IVec3::new(x, y, z));
+                world.insert_section(pos, wg.generate(&reg, pos));
+            }
+        }
+    }
+    let origin = centre.origin();
+    let (lo, hi) = (origin.y - 2 * SIZE, origin.y + 3 * SIZE);
+    let mut checked = 0;
+    for cz in 0..SIZE / STUD {
+        for cx in (0..SIZE / STUD).step_by(3) {
+            let (x, z) = (origin.x + cx * STUD, origin.z + cz * STUD);
+            let h = wg.surface_height(x + STUD / 2, z + STUD / 2);
+            if h < lo + COURSE || h >= hi - COURSE {
+                continue;
+            }
+            let column = crate::lattice::WorldBox {
+                min: I64Vec3::new(x + 1, lo, z + 1),
+                max: I64Vec3::new(x + 2, hi, z + 2),
+            };
+            let mut top = i64::MIN;
+            world.query(&reg, column, |_, b| {
+                let bounds = reg.get(b.kind.shape).unwrap().placed_bounds(b.orient);
+                top = top.max(b.pos.y + bounds.max.y as i64);
+            });
+            assert_eq!(
+                top,
+                (h + PLATE / 2).div_euclid(PLATE) * PLATE,
+                "column ({x}, {z}), surface {h}"
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked > 1000, "only {checked} columns checked");
+}

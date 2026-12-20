@@ -28,4 +28,11 @@ cargo run -p superbrick-server   # dedicated server
 python3 -m http.server -d web    # then open http://localhost:8000 in a WebGPU browser
 ```
 
+Tests run natively with `cargo test`. The worldgen determinism test also has to pass in wasm (run under Node):
+
+```sh
+cargo test -p superbrick-common --target wasm32-unknown-unknown --lib
+cargo run --release -p superbrick-common --example worldgen_stats   # brick counts, sizes, timings
+```
+
 The `wasm-bindgen` CLI version must match the `wasm-bindgen` crate version in `Cargo.lock`.

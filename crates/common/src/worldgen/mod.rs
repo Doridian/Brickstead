@@ -1,0 +1,363 @@
+//! World generation v0: a height field laid out in bricks.
+//!
+//! Generation is a pure function of `(seed, GEN_VERSION, section)` and is
+//! bit-identical on every platform (see [`noise`]), so clients can
+//! regenerate pristine sections instead of downloading them.
+//!
+//! # Brick layout
+//!
+//! Terrain is laid in courses one brick (12 units) tall. Each course uses
+//! a fixed global grid of **slots**, and alternate courses turn 90° so
+//! they interlock. A slot is filled with one brick if it is entirely
+//! below the surface. If the surface cuts through it, it is split per stud
+//! column into bricks and plates that follow the surface. Deep below
+//! the surface, 4×8 bricks replace the 2×4s; every small slot lies inside
+//! exactly one big slot, so the two tiers never overlap.
+//!
+//! A section generates every slot that overlaps it, and keeps the pieces
+//! whose origin lies inside it. No section depends on its neighbours.
+
+pub mod noise;
+
+use std::collections::HashMap;
+
+use glam::I64Vec3;
+
+use crate::colour;
+use crate::lattice::{
+    LocalPos, SECTION_SIZE, SectionPos, UNITS_PER_BRICK, UNITS_PER_PLATE, UNITS_PER_STUD,
+};
+use crate::orientation::Orientation;
+use crate::section::{BrickFlags, Section, SectionBrick};
+use crate::shape::{BrickKind, Colour, ShapeId, ShapeRegistry};
+
+/// Bump whenever output changes for any input.
+pub const GEN_VERSION: u16 = 1;
+
+const STUD: i64 = UNITS_PER_STUD as i64;
+const PLATE: i64 = UNITS_PER_PLATE as i64;
+const COURSE: i64 = UNITS_PER_BRICK as i64;
+const SIZE: i64 = SECTION_SIZE as i64;
+
+/// A big slot is used when its top is at least this far below the surface.
+const DEEP: i64 = 8 * COURSE;
+/// Depth below the surface (measured from a piece's top) of each material.
+const GRASS_DEPTH: i64 = COURSE;
+const DIRT_DEPTH: i64 = 8 * COURSE;
+/// Largest slot footprint, in units: the heightmap margin a section needs.
+const MAX_SLOT: i64 = 8 * STUD;
+
+/// Height-field octaves as (wavelength, amplitude), in units.
+const OCTAVES: &[(f64, f64)] = &[
+    (16000.0, 700.0),
+    (4000.0, 500.0),
+    (1500.0, 200.0),
+    (600.0, 80.0),
+    (200.0, 20.0),
+];
+
+/// Piece footprints (studs in x, z) tried when splitting a slot, largest first.
+const PIECES: &[(i64, i64)] = &[
+    (2, 4),
+    (4, 2),
+    (2, 3),
+    (3, 2),
+    (1, 4),
+    (4, 1),
+    (2, 2),
+    (1, 3),
+    (3, 1),
+    (1, 2),
+    (2, 1),
+    (1, 1),
+];
+
+/// One course's slot grid.
+#[derive(Clone, Copy, Debug)]
+struct Pattern {
+    /// Slot footprint in units (x, z).
+    size: (i64, i64),
+    /// Origin of slot (0, 0) in units (x, z).
+    offset: (i64, i64),
+    shape: ShapeId,
+    orient: Orientation,
+}
+
+impl Pattern {
+    /// Slot origins along one axis that overlap `[from, from + SIZE)`.
+    fn slots(size: i64, offset: i64, from: i64) -> impl Iterator<Item = i64> {
+        let first = (from - offset - size).div_euclid(size) + 1;
+        let last = (from + SIZE - 1 - offset).div_euclid(size);
+        (first..=last).map(move |n| offset + n * size)
+    }
+
+    fn for_each_slot(&self, origin: I64Vec3, mut f: impl FnMut(i64, i64)) {
+        for z in Self::slots(self.size.1, self.offset.1, origin.z) {
+            for x in Self::slots(self.size.0, self.offset.0, origin.x) {
+                f(x, z);
+            }
+        }
+    }
+
+    /// Origin of the slot containing the point (x, z).
+    fn containing(&self, x: i64, z: i64) -> (i64, i64) {
+        let snap = |p: i64, size: i64, off: i64| (p - off).div_euclid(size) * size + off;
+        (
+            snap(x, self.size.0, self.offset.0),
+            snap(z, self.size.1, self.offset.1),
+        )
+    }
+}
+
+pub struct WorldGen {
+    seed: u64,
+    /// Indexed by course parity.
+    small: [Pattern; 2],
+    big: [Pattern; 2],
+    /// (studs x ≤ studs z, is brick) → shape.
+    pieces: HashMap<(i64, i64, bool), ShapeId>,
+}
+
+impl WorldGen {
+    pub fn new(seed: u64, reg: &ShapeRegistry) -> Self {
+        let shape = |name: &str| {
+            reg.by_name(name)
+                .unwrap_or_else(|| panic!("worldgen needs builtin shape {name}"))
+        };
+        let mut pieces = HashMap::new();
+        for &(x, z) in PIECES {
+            let (a, b) = (x.min(z), x.max(z));
+            pieces.insert((a, b, true), shape(&format!("brick_{a}x{b}")));
+            pieces.insert((a, b, false), shape(&format!("plate_{a}x{b}")));
+        }
+        let (small, big) = (shape("brick_2x4"), shape("brick_4x8"));
+        Self {
+            seed,
+            small: [
+                Pattern {
+                    size: (2 * STUD, 4 * STUD),
+                    offset: (0, 0),
+                    shape: small,
+                    orient: Orientation::yaw(0),
+                },
+                Pattern {
+                    size: (4 * STUD, 2 * STUD),
+                    offset: (0, 0),
+                    shape: small,
+                    orient: Orientation::yaw(1),
+                },
+            ],
+            big: [
+                Pattern {
+                    size: (4 * STUD, 8 * STUD),
+                    offset: (0, 0),
+                    shape: big,
+                    orient: Orientation::yaw(0),
+                },
+                Pattern {
+                    size: (8 * STUD, 4 * STUD),
+                    offset: (4 * STUD, 0),
+                    shape: big,
+                    orient: Orientation::yaw(1),
+                },
+            ],
+            pieces,
+        }
+    }
+
+    /// Terrain surface height at a point, in units.
+    pub fn surface_height(&self, x: i64, z: i64) -> i64 {
+        noise::fbm2(self.seed, x as f64, z as f64, OCTAVES).floor() as i64
+    }
+
+    pub fn generate(&self, reg: &ShapeRegistry, pos: SectionPos) -> Section {
+        let origin = pos.origin();
+        let heights = Heights::new(self, origin);
+        let mut out = Section::new();
+        if origin.y >= heights.max {
+            return out;
+        }
+        let mut emit = |p: I64Vec3, shape: ShapeId, orient: Orientation, colour: Colour| {
+            let local = p - origin;
+            if local.cmpge(I64Vec3::ZERO).all() && local.cmplt(I64Vec3::splat(SIZE)).all() {
+                out.insert(
+                    reg,
+                    SectionBrick {
+                        kind: BrickKind { shape, colour },
+                        pos: LocalPos::new(local.as_ivec3()),
+                        orient,
+                        flags: BrickFlags::NATURAL,
+                    },
+                );
+            }
+        };
+
+        let first = origin.y.div_euclid(COURSE);
+        let last = (origin.y + SIZE - 1).div_euclid(COURSE);
+        for course in first..=last {
+            let y0 = course * COURSE;
+            if y0 >= heights.max {
+                break;
+            }
+            let parity = course.rem_euclid(2) as usize;
+            let (big, small) = (self.big[parity], self.small[parity]);
+            let deep = |x: i64, z: i64| heights.min_over(x, z, big.size) - (y0 + COURSE) >= DEEP;
+
+            big.for_each_slot(origin, |x, z| {
+                if deep(x, z) {
+                    emit(
+                        I64Vec3::new(x, y0, z),
+                        big.shape,
+                        big.orient,
+                        colour::DARK_GREY,
+                    );
+                }
+            });
+            small.for_each_slot(origin, |x, z| {
+                let (bx, bz) = big.containing(x, z);
+                if !deep(bx, bz) {
+                    self.lay_slot(&heights, x, y0, z, small, &mut emit);
+                }
+            });
+        }
+        out
+    }
+
+    /// Fill one small slot, following the surface per stud column.
+    fn lay_slot(
+        &self,
+        heights: &Heights,
+        x: i64,
+        y0: i64,
+        z: i64,
+        slot: Pattern,
+        emit: &mut impl FnMut(I64Vec3, ShapeId, Orientation, Colour),
+    ) {
+        let (wx, wz) = (slot.size.0 / STUD, slot.size.1 / STUD);
+        let cell_h = |cx: i64, cz: i64| heights.at(x + cx * STUD, z + cz * STUD);
+        // Plates of this course each stud column gets: the surface rounded
+        // to the nearest plate.
+        let plates: Vec<i64> = (0..wz)
+            .flat_map(|cz| (0..wx).map(move |cx| (cx, cz)))
+            .map(|(cx, cz)| ((cell_h(cx, cz) - y0 + PLATE / 2).div_euclid(PLATE)).clamp(0, 3))
+            .collect();
+        if plates.iter().all(|&n| n == 0) {
+            return;
+        }
+
+        let mut piece = |cx: i64, cz: i64, sx: i64, sz: i64, y: i64, brick: bool| {
+            let top = y + if brick { COURSE } else { PLATE };
+            let surface = (cz..cz + sz)
+                .flat_map(|j| (cx..cx + sx).map(move |i| (i, j)))
+                .map(|(i, j)| cell_h(i, j))
+                .min()
+                .expect("pieces are not empty");
+            let depth = surface - top;
+            let colour = if depth < GRASS_DEPTH {
+                colour::GREEN
+            } else if depth < DIRT_DEPTH {
+                colour::BROWN
+            } else {
+                colour::DARK_GREY
+            };
+            let (shape, orient) = if sx <= sz {
+                (self.pieces[&(sx, sz, brick)], Orientation::yaw(0))
+            } else {
+                (self.pieces[&(sz, sx, brick)], Orientation::yaw(1))
+            };
+            emit(
+                I64Vec3::new(x + cx * STUD, y, z + cz * STUD),
+                shape,
+                orient,
+                colour,
+            );
+        };
+
+        let mut mask: Vec<bool> = plates.iter().map(|&n| n == 3).collect();
+        cover(&mut mask, wx, wz, |cx, cz, sx, sz| {
+            piece(cx, cz, sx, sz, y0, true)
+        });
+        for layer in 0..3 {
+            let mut mask: Vec<bool> = plates.iter().map(|&n| n > layer && n < 3).collect();
+            cover(&mut mask, wx, wz, |cx, cz, sx, sz| {
+                piece(cx, cz, sx, sz, y0 + layer * PLATE, false)
+            });
+        }
+    }
+}
+
+/// Greedily cover the set cells of a `wx` × `wz` mask with [`PIECES`],
+/// largest first, clearing them as it goes.
+fn cover(mask: &mut [bool], wx: i64, wz: i64, mut f: impl FnMut(i64, i64, i64, i64)) {
+    let idx = |cx: i64, cz: i64| (cz * wx + cx) as usize;
+    for &(sx, sz) in PIECES {
+        if sx > wx || sz > wz {
+            continue;
+        }
+        for cz in 0..=wz - sz {
+            for cx in 0..=wx - sx {
+                let cells = || (cz..cz + sz).flat_map(move |j| (cx..cx + sx).map(move |i| (i, j)));
+                if cells().all(|(i, j)| mask[idx(i, j)]) {
+                    cells().for_each(|(i, j)| mask[idx(i, j)] = false);
+                    f(cx, cz, sx, sz);
+                }
+            }
+        }
+    }
+}
+
+/// Surface heights per stud column around a section, including the
+/// margin that overlapping slots reach into.
+struct Heights {
+    /// World x, z of the first stud column.
+    x0: i64,
+    z0: i64,
+    width: i64,
+    data: Vec<i64>,
+    max: i64,
+}
+
+impl Heights {
+    fn new(wg: &WorldGen, origin: I64Vec3) -> Self {
+        let (x0, z0) = (origin.x - MAX_SLOT, origin.z - MAX_SLOT);
+        let width = (SIZE + 2 * MAX_SLOT) / STUD;
+        let mut data = Vec::with_capacity((width * width) as usize);
+        for j in 0..width {
+            for i in 0..width {
+                data.push(wg.surface_height(x0 + i * STUD + STUD / 2, z0 + j * STUD + STUD / 2));
+            }
+        }
+        let max = data.iter().copied().max().expect("heightmap is not empty");
+        Self {
+            x0,
+            z0,
+            width,
+            data,
+            max,
+        }
+    }
+
+    /// Height of the stud column starting at world (x, z).
+    fn at(&self, x: i64, z: i64) -> i64 {
+        let (i, j) = ((x - self.x0) / STUD, (z - self.z0) / STUD);
+        debug_assert!((0..self.width).contains(&i) && (0..self.width).contains(&j));
+        self.data[(j * self.width + i) as usize]
+    }
+
+    /// Lowest stud column in a footprint starting at (x, z).
+    fn min_over(&self, x: i64, z: i64, size: (i64, i64)) -> i64 {
+        (0..size.1 / STUD)
+            .flat_map(|j| (0..size.0 / STUD).map(move |i| (i, j)))
+            .map(|(i, j)| self.at(x + i * STUD, z + j * STUD))
+            .min()
+            .expect("footprints are not empty")
+    }
+}
+
+/// Section containing the surface above world (0, 0), for tests and tools.
+pub fn surface_section(wg: &WorldGen) -> SectionPos {
+    SectionPos::containing(I64Vec3::new(0, wg.surface_height(0, 0), 0))
+}
+
+#[cfg(test)]
+mod tests;
