@@ -265,6 +265,7 @@ impl App {
             return true;
         }
         renderer.set_avatars(self.session.players().map(crate::avatar::origin));
+        renderer.advance(dt);
         // Dev aid: SUPERBRICK_SCREENSHOT=file.png saves one frame once
         // terrain has loaded, then exits.
         // Dev aid: SUPERBRICK_ACTIONS="P,P,C,P,B" runs building actions one

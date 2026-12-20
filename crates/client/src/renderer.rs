@@ -71,8 +71,9 @@ pub struct Renderer {
     /// Other players: one mesh, drawn at each origin.
     avatar: Option<GpuSection>,
     avatars: Vec<glam::DVec3>,
-    /// Falling constructs: how far each has fallen, and its sections.
-    constructs: HashMap<u32, (f64, Vec<(SectionPos, GpuSection)>)>,
+    /// Falling constructs: how far each is drawn as having fallen, and
+    /// its sections.
+    constructs: HashMap<u32, (Glide, Vec<(SectionPos, GpuSection)>)>,
     /// Far terrain: origin, scale and mesh of each node.
     lods: HashMap<LodKey, (glam::DVec3, f32, GpuSection)>,
     sections: HashMap<SectionPos, GpuSection>,
@@ -392,12 +393,19 @@ impl Renderer {
             .filter(|(_, m)| !m.is_empty())
             .map(|(p, m)| (*p, self.gpu_section(m)))
             .collect();
-        self.constructs.insert(id, (0.0, gpu));
+        self.constructs.insert(id, (Glide::default(), gpu));
     }
 
     pub fn move_construct(&mut self, id: u32, offset: f64) {
         if let Some(c) = self.constructs.get_mut(&id) {
-            c.0 = offset;
+            c.0.retarget(offset);
+        }
+    }
+
+    /// Move falling constructs on toward their latest server offsets.
+    pub fn advance(&mut self, dt: f32) {
+        for (glide, _) in self.constructs.values_mut() {
+            glide.advance(dt as f64);
         }
     }
 
@@ -459,10 +467,11 @@ impl Renderer {
         let moving: Vec<(glam::DVec3, &GpuSection)> = self
             .constructs
             .values()
-            .flat_map(|(dy, sections)| {
+            .flat_map(|(glide, sections)| {
+                let dy = glide.now();
                 sections
                     .iter()
-                    .map(move |(p, g)| (p.origin().as_dvec3() + glam::DVec3::new(0.0, *dy, 0.0), g))
+                    .map(move |(p, g)| (p.origin().as_dvec3() + glam::DVec3::new(0.0, dy, 0.0), g))
             })
             .collect();
         let moving_at = lods_at + lods.len() as u32;
@@ -816,4 +825,56 @@ fn create_depth(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> w
             texture_binding_view_dimension: None,
         })
         .create_view(&Default::default())
+}
+
+/// One coordinate eased between server updates: each update starts a
+/// straight glide from where it's drawn to the new value, taking one
+/// server tick, so motion is smooth at the cost of a tick's delay.
+#[derive(Clone, Copy, Debug, Default)]
+struct Glide {
+    from: f64,
+    to: f64,
+    /// Seconds since the last update.
+    t: f64,
+}
+
+/// Seconds between server updates.
+const SERVER_TICK: f64 = 1.0 / 30.0;
+
+impl Glide {
+    fn now(&self) -> f64 {
+        self.from + (self.to - self.from) * (self.t / SERVER_TICK).min(1.0)
+    }
+
+    fn retarget(&mut self, to: f64) {
+        *self = Self {
+            from: self.now(),
+            to,
+            t: 0.0,
+        };
+    }
+
+    fn advance(&mut self, dt: f64) {
+        self.t += dt;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn glides_reach_each_target_in_a_tick() {
+        let mut g = Glide::default();
+        g.retarget(-30.0);
+        assert_eq!(g.now(), 0.0);
+        g.advance(SERVER_TICK / 2.0);
+        assert!((g.now() + 15.0).abs() < 1e-9);
+        g.advance(SERVER_TICK);
+        assert_eq!(g.now(), -30.0);
+        // A new target mid-glide starts from where it's drawn.
+        g.retarget(-90.0);
+        g.advance(SERVER_TICK / 2.0);
+        assert!((g.now() + 60.0).abs() < 1e-9);
+    }
 }
