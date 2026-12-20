@@ -9,6 +9,7 @@
 use std::sync::Arc;
 
 use superbrick_common::lattice::SectionPos;
+use superbrick_common::power::{self, Part, Roles};
 use superbrick_common::section::Section;
 use superbrick_common::shape::ShapeRegistry;
 use superbrick_common::world::World;
@@ -28,6 +29,9 @@ pub enum Job {
     Mesh(SectionPos, World, Box<Roofs>),
     /// Build a far-terrain node.
     Lod(LodKey),
+    /// Find the electrical parts of a section the client doesn't have:
+    /// from its blob from the server, or else as generated.
+    Parts(SectionPos, Option<Vec<u8>>),
 }
 
 pub enum Done {
@@ -35,12 +39,14 @@ pub enum Done {
     Generated(SectionPos, Box<Section>, Roof),
     Meshed(SectionPos, SectionMesh),
     Lod(LodKey, LodMesh),
+    Parts(SectionPos, Vec<Part>),
 }
 
 /// What every job needs, shared by all workers.
 pub struct Context {
     pub reg: ShapeRegistry,
     pub wg: WorldGen,
+    pub roles: Roles,
 }
 
 impl Context {
@@ -62,7 +68,30 @@ impl Context {
             }
             Job::Mesh(pos, world, roofs) => Done::Meshed(pos, self.mesh(&world, pos, &roofs)),
             Job::Lod(key) => Done::Lod(key, lod::mesh(&self.wg, key)),
+            Job::Parts(pos, blob) => Done::Parts(pos, self.parts(pos, blob)),
         }
+    }
+
+    /// The electrical parts of a section: in its blob, or as generated
+    /// (where only what's built can have any).
+    fn parts(&self, pos: SectionPos, blob: Option<Vec<u8>>) -> Vec<Part> {
+        let section = match blob {
+            Some(blob) => compress::decompress(&blob)
+                .map_err(|e| e.to_string())
+                .and_then(|raw| encode::decode(&raw, &self.reg).map_err(|e| e.to_string()))
+                .map(|(s, _)| s)
+                .unwrap_or_else(|err| {
+                    log::error!("section {:?} from the server: {err}", pos.0);
+                    Section::new()
+                }),
+            None => self.wg.built(&self.reg, pos),
+        };
+        power::parts(
+            &self.reg,
+            &self.roles,
+            pos.origin(),
+            section.iter().map(|(_, b)| b),
+        )
     }
 
     fn generated(&self, pos: SectionPos, section: Section) -> Done {
@@ -249,9 +278,10 @@ pub mod web {
     use wasm_bindgen::JsCast;
     use wasm_bindgen::prelude::*;
 
-    use super::{Context, Done, Job, inline};
+    use super::{Context, Done, Job, Part, inline};
     use crate::lod::{LodKey, LodMesh};
     use crate::mesh::{FreeQuad, Quad, SectionMesh, Stud};
+    use superbrick_common::power::Role;
 
     /// At most this many workers, however many cores.
     const MAX_WORKERS: usize = 6;
@@ -262,6 +292,7 @@ pub mod web {
         Decode([i32; 3], Vec<u8>),
         Mesh([i32; 3], Vec<([i32; 3], Vec<u8>)>, Vec<[u64; 16]>),
         Lod(u8, i32, i32),
+        Parts([i32; 3], Option<Vec<u8>>),
     }
 
     #[derive(bitcode::Encode, bitcode::Decode)]
@@ -270,6 +301,42 @@ pub mod web {
         Section([i32; 3], Vec<u8>, [u64; 16]),
         Meshed([i32; 3], WireMesh),
         Lod((u8, i32, i32), [f64; 3], f32, WireMesh),
+        Parts([i32; 3], Vec<WirePart>),
+    }
+
+    /// A part: its brick's position and its cells, both corners, then its
+    /// role (0 wire, 1 lamp, 2 panel, 3 battery) and amount.
+    type WirePart = ([i64; 9], u8, f32);
+
+    fn wire_part(p: &Part) -> WirePart {
+        let mut a = [0; 9];
+        a[..3].copy_from_slice(&p.pos.to_array());
+        a[3..6].copy_from_slice(&p.lo.to_array());
+        a[6..].copy_from_slice(&p.hi.to_array());
+        let (tag, amount) = match p.role {
+            Role::Wire => (0, 0.0),
+            Role::Lamp => (1, 0.0),
+            Role::Panel(w) => (2, w),
+            Role::Battery(c) => (3, c),
+        };
+        (a, tag, amount)
+    }
+
+    fn part((a, tag, amount): WirePart) -> Option<Part> {
+        let v = |i: usize| glam::I64Vec3::new(a[i], a[i + 1], a[i + 2]);
+        let role = match tag {
+            0 => Role::Wire,
+            1 => Role::Lamp,
+            2 => Role::Panel(amount),
+            3 => Role::Battery(amount),
+            _ => return None,
+        };
+        Some(Part {
+            pos: v(0),
+            lo: v(3),
+            hi: v(6),
+            role,
+        })
     }
 
     #[derive(bitcode::Encode, bitcode::Decode)]
@@ -349,6 +416,13 @@ pub mod web {
                 let roofs: [[u64; 16]; 9] = roofs.try_into().unwrap_or([[0; 16]; 9]);
                 WireDone::Meshed(p, WireMesh::new(&ctx.mesh(&world, pos, &roofs)))
             }
+            WireJob::Parts(p, blob) => WireDone::Parts(
+                p,
+                ctx.parts(SectionPos(IVec3::from_array(p)), blob)
+                    .iter()
+                    .map(wire_part)
+                    .collect(),
+            ),
             WireJob::Lod(level, x, z) => {
                 let m = crate::lod::mesh(&ctx.wg, LodKey { level, x, z });
                 WireDone::Lod(
@@ -470,6 +544,7 @@ pub mod web {
                     roofs.to_vec(),
                 ),
                 Job::Lod(k) => WireJob::Lod(k.level, k.x, k.z),
+                Job::Parts(p, blob) => WireJob::Parts(p.0.to_array(), blob),
             };
             let bytes = Uint8Array::from(&bitcode::encode(&wire)[..]);
             let (i, _) = pool
@@ -522,6 +597,10 @@ pub mod web {
                             mesh: m.mesh(),
                         },
                     )),
+                    Ok(WireDone::Parts(p, parts)) => out.push(Done::Parts(
+                        SectionPos(IVec3::from_array(p)),
+                        parts.into_iter().filter_map(part).collect(),
+                    )),
                     Err(err) => log::error!("a worker's answer: {err}"),
                 }
                 if start.elapsed() >= budget {
@@ -537,5 +616,6 @@ pub mod web {
 pub fn context(seed: u64) -> Arc<Context> {
     let reg = ShapeRegistry::builtin();
     let wg = WorldGen::new(seed, &reg);
-    Arc::new(Context { reg, wg })
+    let roles = Roles::new(&reg);
+    Arc::new(Context { reg, wg, roles })
 }

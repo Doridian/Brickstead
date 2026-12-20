@@ -770,3 +770,36 @@ fn built_lamps_have_power() {
         }
     }
 }
+
+/// What `built` gives has the same electrical parts as the whole
+/// section, around the spawn city and a lighthouse.
+#[test]
+fn built_has_the_parts_of_generate() {
+    use crate::power;
+    let reg = ShapeRegistry::builtin();
+    let wg = WorldGen::new(SEED, &reg);
+    let roles = power::Roles::new(&reg);
+    let mut found = 0;
+    for (x, z) in [(1160, 1160), (480, 3360)] {
+        let c = SectionPos::containing(I64Vec3::new(x, 0, z)).0;
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                let (lo, hi) = wg.column_bounds(c.x + dx, c.z + dz);
+                for y in lo..=hi + 1 {
+                    let pos = SectionPos(IVec3::new(c.x + dx, y, c.z + dz));
+                    let parts = |s: &Section| {
+                        power::parts(&reg, &roles, pos.origin(), s.iter().map(|(_, b)| b))
+                    };
+                    let (mut all, mut built) =
+                        (parts(&wg.generate(&reg, pos)), parts(&wg.built(&reg, pos)));
+                    let key = |p: &power::Part| (p.pos.to_array(), p.lo.to_array());
+                    all.sort_by_key(key);
+                    built.sort_by_key(key);
+                    assert_eq!(all, built, "{pos:?}");
+                    found += all.len();
+                }
+            }
+        }
+    }
+    assert!(found > 100, "only {found} parts");
+}

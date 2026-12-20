@@ -171,6 +171,15 @@ impl Terrain {
                 self.dirty = true;
             }
             ServerMsg::Section { pos, data } => self.incoming.push_back((pos, data)),
+            ServerMsg::Parts { pos, data } => match data {
+                SectionData::Pristine { gen_version } if gen_version == GEN_VERSION => {
+                    self.jobs.submit(Job::Parts(pos, None));
+                }
+                SectionData::Pristine { gen_version } => {
+                    log::error!("section {:?} needs generator v{gen_version}", pos.0);
+                }
+                SectionData::Full(blob) => self.jobs.submit(Job::Parts(pos, Some(blob))),
+            },
             ServerMsg::ForgetColumn { x, z } => self.forget(IVec2::new(x, z), emit),
             ServerMsg::Edit {
                 section,
@@ -585,6 +594,7 @@ impl Terrain {
                         self.apply(pos, from_version, op, &mut emit);
                     }
                 }
+                Done::Parts(pos, parts) => self.power.far_parts(pos, parts, &self.known),
                 Done::Lod(key, mesh) => {
                     self.lod_meshing.remove(&key);
                     if self.lod_wanted.contains(&key) && self.lod_shown.insert(key) {
@@ -611,8 +621,18 @@ impl Terrain {
         }
 
         // Lamps that went on or off light differently, and look it.
-        for lamp in self.power.update(&self.ctx.reg, &self.world, self.day) {
+        let columns = &self.columns;
+        let coming = |p: SectionPos| columns.contains_key(&column(p));
+        for lamp in self
+            .power
+            .update(&self.ctx.reg, &self.world, &self.known, &coming, self.day)
+        {
             self.relight_near(lamp, lamp + 1);
+        }
+        // Sections that power networks reach into, asked for a batch at a time.
+        let wanted = self.power.take_wanted();
+        for batch in wanted.chunks(superbrick_common::protocol::WATCH_MAX) {
+            self.outbox.push(ClientMsg::WatchParts(batch.to_vec()));
         }
 
         let cap = self.jobs.capacity();

@@ -345,6 +345,50 @@ impl WorldGen {
         )
     }
 
+    /// Only what structures, towns and roads build in a section (no
+    /// terrain, water or caves): enough to find its electrical parts
+    /// (§5.2) without generating all of it.
+    pub fn built(&self, reg: &ShapeRegistry, pos: SectionPos) -> Section {
+        let origin = pos.origin();
+        let mut out = Section::new();
+        let heights = Heights::new(self, origin);
+        if origin.y >= heights.max.max(SEA_LEVEL) + structures::MAX_HEIGHT {
+            let built = towns::top_in(
+                self,
+                (origin.x, origin.x + SIZE),
+                (origin.z, origin.z + SIZE),
+            );
+            if built.is_none_or(|top| origin.y >= top) {
+                return out;
+            }
+        }
+        let mut insert = |p: I64Vec3, shape: ShapeId, orient: Orientation, colour: Colour| {
+            let local = p - origin;
+            if local.cmpge(I64Vec3::ZERO).all() && local.cmplt(I64Vec3::splat(SIZE)).all() {
+                out.insert(
+                    reg,
+                    SectionBrick {
+                        kind: BrickKind { shape, colour },
+                        pos: LocalPos::new(local.as_ivec3()),
+                        orient,
+                        flags: BrickFlags::default(),
+                    },
+                );
+            }
+        };
+        let (xs, ys, zs) = (
+            (origin.x, origin.x + SIZE),
+            (origin.y, origin.y + SIZE),
+            (origin.z, origin.z + SIZE),
+        );
+        structures::for_each(self, xs, ys, zs, &mut insert);
+        towns::for_each(self, xs, ys, zs, &mut insert);
+        roads::for_each(self, xs, zs, |(p, shape, orient, colour)| {
+            insert(p, shape, orient, colour)
+        });
+        out
+    }
+
     pub fn generate(&self, reg: &ShapeRegistry, pos: SectionPos) -> Section {
         let origin = pos.origin();
         let heights = Heights::new(self, origin);

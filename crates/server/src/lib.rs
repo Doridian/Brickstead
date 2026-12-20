@@ -187,6 +187,8 @@ struct Client {
     gone: bool,
     /// The tick of the client's last chat line, against flooding.
     chatted: Option<u64>,
+    /// Sections it watches for their electrical parts.
+    watching: HashSet<SectionPos>,
 }
 
 impl Client {
@@ -326,6 +328,7 @@ impl Server {
             pending: Vec::new(),
             gone: false,
             chatted: None,
+            watching: HashSet::new(),
         });
         client
     }
@@ -500,6 +503,16 @@ impl Server {
                 let id = self.clients[i].id;
                 self.release(id);
             }
+            ClientMsg::WatchParts(sections) => {
+                for pos in sections.into_iter().take(protocol::WATCH_MAX) {
+                    if self.clients[i].watching.len() >= protocol::WATCHED_MAX {
+                        break;
+                    }
+                    self.clients[i].watching.insert(pos);
+                    let data = self.section_data(pos);
+                    self.clients[i].send(ServerMsg::Parts { pos, data });
+                }
+            }
             ClientMsg::Resend { x, z } => {
                 let c = &mut self.clients[i];
                 let col = IVec2::new(x, z);
@@ -607,6 +620,17 @@ impl Server {
                     from_version,
                     op,
                     seq,
+                });
+            }
+        }
+        // Clients watching it from afar get it whole again.
+        let watched = |c: &Client| c.watching.contains(&section) && !c.sent.contains_key(&col);
+        if self.clients.iter().any(watched) {
+            let data = self.section_data(section);
+            for c in self.clients.iter_mut().filter(|c| watched(c)) {
+                c.send(ServerMsg::Parts {
+                    pos: section,
+                    data: data.clone(),
                 });
             }
         }

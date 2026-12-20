@@ -1115,3 +1115,41 @@ fn bricks_dropped_in_water_float() {
     assert!(lowest > SEA_LEVEL as f64 - 30.0, "didn't sink: {lowest}");
     assert!((rot * DVec3::Y).y > 0.99, "level");
 }
+
+/// A client far away can watch a section for its electrical parts: it
+/// gets it at once (pristine, until it's built on), and again, whole,
+/// whenever it changes.
+#[test]
+fn watched_sections_are_sent_and_resent_on_change() {
+    let mut server = Server::new(1, None);
+    let near = join(&mut server, DVec3::ZERO);
+    let far = join(&mut server, DVec3::new(1e6, 0.0, 0.0));
+    for _ in 0..5 {
+        server.tick();
+    }
+    drain(&near);
+    drain(&far);
+    let brick = tower_brick(&mut server, 0);
+    let section = SectionPos::containing(brick.brick(&server.reg).unwrap().pos);
+    far.send(ClientMsg::WatchParts(vec![section])).unwrap();
+    server.tick();
+    let parts = |msgs: Vec<ServerMsg>| -> Vec<(SectionPos, SectionData)> {
+        msgs.into_iter()
+            .filter_map(|m| match m {
+                ServerMsg::Parts { pos, data } => Some((pos, data)),
+                _ => None,
+            })
+            .collect()
+    };
+    let got = parts(drain(&far));
+    assert_eq!(got.len(), 1);
+    assert!(matches!(got[0], (p, SectionData::Pristine { .. }) if p == section));
+
+    near.send(ClientMsg::Edit(0, EditOp::Place(brick))).unwrap();
+    server.tick();
+    let got = parts(drain(&far));
+    assert_eq!(got.len(), 1);
+    assert!(matches!(got[0], (p, SectionData::Full(_)) if p == section));
+    // The client that has the section gets the edit, not parts.
+    assert!(parts(drain(&near)).is_empty());
+}

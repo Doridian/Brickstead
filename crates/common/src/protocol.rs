@@ -50,7 +50,16 @@ pub enum ClientMsg {
     BoardConstruct { id: u32, seat: WireBrick },
     /// Set construct `id` back into the world where it lies.
     Settle { id: u32 },
+    /// Send these sections as `Parts`, now and whenever they change, for
+    /// the electrical parts in them (§5.2): the client works out power
+    /// networks beyond the sections it has. At most `WATCH_MAX` at once.
+    WatchParts(Vec<SectionPos>),
 }
+
+/// Most sections one `WatchParts` may name.
+pub const WATCH_MAX: usize = 256;
+/// Most sections the server watches for a client.
+pub const WATCHED_MAX: usize = 65536;
 
 /// Longest chat line the server passes on, in characters.
 pub const CHAT_MAX: usize = 100;
@@ -202,6 +211,13 @@ pub enum ServerMsg {
     Day(f64),
     /// You're now driving construct `id` (or nothing).
     Riding(Option<Ride>),
+    /// A section the client watches (`ClientMsg::WatchParts`), as it is
+    /// now, to find the electrical parts in it. Not part of the world the
+    /// client has: its column may never be sent.
+    Parts {
+        pos: SectionPos,
+        data: SectionData,
+    },
 }
 
 /// Where a driver sits in their vehicle, in the construct's own frame:
