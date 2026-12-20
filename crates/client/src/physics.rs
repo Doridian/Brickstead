@@ -13,6 +13,11 @@ pub struct Aabb {
 }
 
 impl Aabb {
+    pub fn intersects(self, b: WorldBox) -> bool {
+        let (min, max) = (b.min.as_dvec3(), b.max.as_dvec3());
+        self.min.cmplt(max).all() && min.cmplt(self.max).all()
+    }
+
     pub fn translate(self, d: DVec3) -> Self {
         Self {
             min: self.min + d,

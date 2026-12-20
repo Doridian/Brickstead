@@ -11,6 +11,7 @@ use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Window, WindowId};
 
+use superbrick_common::protocol::{EditOp, WireBrick};
 use superbrick_common::world::{Brick, World};
 
 use crate::build::Builder;
@@ -18,7 +19,7 @@ use crate::camera::{Camera, FlyController};
 use crate::mesh::mesh_section;
 use crate::renderer::Renderer;
 use crate::session::Session;
-use crate::terrain::TerrainEvent;
+use crate::terrain::{Terrain, TerrainEvent};
 
 /// World seed until there is a server to ask.
 const SEED: u64 = 1;
@@ -167,13 +168,25 @@ impl App {
     }
 
     /// Returns true when the app should exit.
+    /// Whether `brick` would overlap the walking player.
+    fn inside_player(&self, terrain: &Terrain, brick: &Brick) -> bool {
+        let Some(body) = self.fly.body(&self.camera) else {
+            return false;
+        };
+        let reg = terrain.registry();
+        reg.get(brick.kind.shape).is_some_and(|s| {
+            s.placed_boxes(brick.orient)
+                .any(|b| body.intersects(b.to_world(brick.pos)))
+        })
+    }
+
     /// Point the placement preview at where a right click would build.
     fn update_ghost(&mut self) {
         let eye = self.camera.pos;
         let dir = self.camera.forward().as_dvec3().normalize();
         let brick = self.session.terrain().and_then(|t| {
             let b = self.builder.place_brick(t, eye, dir)?;
-            t.can_place(&b).then_some(b)
+            (t.can_place(&b) && !self.inside_player(t, &b)).then_some(b)
         });
         // Locked pointer, or a scripted screenshot.
         #[cfg(not(target_arch = "wasm32"))]
@@ -208,7 +221,11 @@ impl App {
         );
         let op = match button {
             MouseButton::Left => self.builder.break_target(terrain, eye, dir),
-            MouseButton::Right => self.builder.place_target(terrain, eye, dir),
+            MouseButton::Right => self
+                .builder
+                .place_brick(terrain, eye, dir)
+                .filter(|b| !self.inside_player(terrain, b))
+                .map(|b| EditOp::Place(WireBrick::new(&b))),
             _ => None,
         };
         if let Some(op) = op {

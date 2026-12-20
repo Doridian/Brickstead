@@ -76,13 +76,6 @@ impl Builder {
         Some(EditOp::Remove(WireBrick::new(&brick)))
     }
 
-    /// The edit for placing the selected brick against the face under the
-    /// crosshair. The server decides whether it fits.
-    pub fn place_target(&self, terrain: &Terrain, eye: DVec3, dir: DVec3) -> Option<EditOp> {
-        let brick = self.place_brick(terrain, eye, dir)?;
-        Some(EditOp::Place(WireBrick::new(&brick)))
-    }
-
     /// The brick the selection would place at the crosshair.
     pub fn place_brick(&self, terrain: &Terrain, eye: DVec3, dir: DVec3) -> Option<Brick> {
         let (target, face, t) = terrain.raycast(eye, dir, REACH)?;

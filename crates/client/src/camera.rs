@@ -187,16 +187,21 @@ impl FlyController {
         camera.pos += (dir * speed * dt).as_dvec3();
     }
 
+    /// The player's box while walking; flying has none.
+    pub fn body(&self, camera: &Camera) -> Option<Aabb> {
+        self.walking.then(|| Aabb {
+            min: camera.pos - DVec3::new(HALF_WIDTH, EYE, HALF_WIDTH),
+            max: camera.pos + DVec3::new(HALF_WIDTH, HEIGHT - EYE, HALF_WIDTH),
+        })
+    }
+
     fn walk(&mut self, camera: &mut Camera, dir: DVec3, dt: f64, t: &Terrain) {
         // Stand still where the ground hasn't arrived yet.
         let feet = camera.pos - DVec3::new(0.0, EYE + 1.0, 0.0);
         if !t.has_section(feet) || !t.has_section(camera.pos) {
             return;
         }
-        let body = Aabb {
-            min: camera.pos - DVec3::new(HALF_WIDTH, EYE, HALF_WIDTH),
-            max: camera.pos + DVec3::new(HALF_WIDTH, HEIGHT - EYE, HALF_WIDTH),
-        };
+        let body = self.body(camera).expect("walking");
         let speed = WALK_SPEED * if self.sprint { WALK_SPRINT } else { 1.0 };
         let step = dir * speed * dt;
         let (mut moved, blocked) = physics::sweep(t, body, step);
