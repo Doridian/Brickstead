@@ -33,6 +33,12 @@ struct Globals {
     // Per text line: opacity, length, and past the chat's lines where its
     // top left corner is on screen.
     text_lines: array<vec4<f32>, 26>,
+    // x: seconds, for waves (wraps). yz: the camera's x and z, wrapped to
+    // WAVE_PERIOD. w: 1 when the camera is under water.
+    water: vec4<f32>,
+    // Ripples on the water: camera-relative x and z, age (seconds), and
+    // strength (0 for none).
+    ripples: array<vec4<f32>, 16>,
 };
 
 // How far a lamp's light reaches (units), and its colour and strength.
@@ -69,8 +75,6 @@ fn rotate(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
     return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v);
 }
 
-// Opacity of see-through bricks.
-const CLEAR_ALPHA = 0.45;
 // How much of a glass face's own colour shows over what's behind it.
 const GLASS_ALPHA = 0.22;
 

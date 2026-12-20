@@ -55,7 +55,9 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
     // Quads meet in T-junctions (a corner in the middle of a neighbour's
     // edge), which rasterise with pixel cracks. Grow each quad by about half
     // a pixel to cover them; overlap between coplanar quads is invisible.
-    let grow = length(rel) * 0.0006;
+    // Not for water, which is blended: overlaps would show as lines.
+    let water = (q.colour & 0xffffu) == WATER_COLOUR;
+    let grow = select(length(rel) * 0.0006, 0.0, water);
     rel += rotate(d.rot, u * (c.x * 2.0 - 1.0) + v * (c.y * 2.0 - 1.0)) * grow;
 
     var out: VsOut;
@@ -181,14 +183,128 @@ fn fs_ghost(in: VsOut) -> @location(0) vec4<f32> {
     return vec4(mix(colour(in), vec3(1.0), 0.25), 0.55);
 }
 
-// See-through bricks, blended over what's behind them.
-@fragment
-fn fs_clear(in: VsOut) -> @location(0) vec4<f32> {
-    return vec4(colour(in), CLEAR_ALPHA);
-}
-
 // Glass: lit and faintly tinted, mostly see-through.
 @fragment
 fn fs_glass(in: VsOut) -> @location(0) vec4<f32> {
     return vec4(colour(in), GLASS_ALPHA);
+}
+
+// ---------------------------------------------------------------------------
+// Water's surface: not bricks but a liquid. Waves ruffle its normal (a few
+// travelling sine waves anchored to the world, plus rings where things
+// disturb it), the sky shows in it more towards grazing angles, the sun
+// glints off it, and it absorbs what's behind it by how much water the
+// view passes through, from the depth buffer: clear in the shallows, deep
+// blue further out, with foam where it laps at the shore.
+
+@group(3) @binding(0) var scene_depth: texture_depth_2d;
+
+// World distance (units) after which the wave pattern repeats; the
+// camera's position comes wrapped to it, so wave vectors are whole
+// multiples of 2π/WAVE_PERIOD.
+const WAVE_PERIOD = 6400.0;
+// The palette's water colour (`colour::WATER`).
+const WATER_COLOUR = 11u;
+const TAU = 6.283185307;
+// How far light gets through the water (units) before most is gone.
+const WATER_CLEAR = 70.0;
+
+// The surface's slope (d height / dx, d height / dz) at world `xz`.
+fn wave_slope(xz: vec2<f32>, t: f32) -> vec2<f32> {
+    // (wave numbers in whole periods, slope amplitude).
+    var waves = array<vec3<f32>, 6>(
+        vec3(31.0, -17.0, 0.05),
+        vec3(-23.0, 41.0, 0.045),
+        vec3(59.0, 37.0, 0.035),
+        vec3(-71.0, 89.0, 0.03),
+        vec3(113.0, -97.0, 0.025),
+        vec3(-151.0, -173.0, 0.02),
+    );
+    var slope = vec2(0.0);
+    for (var i = 0; i < 6; i++) {
+        let k = waves[i].xy * (TAU / WAVE_PERIOD);
+        let kl = length(k);
+        // Deep-water waves: speed from their length (gravity toned down
+        // for toy-sized water).
+        let omega = sqrt(400.0 * kl);
+        slope += waves[i].z * (k / kl) * cos(dot(k, xz) - omega * t);
+    }
+    return slope;
+}
+
+// Rings spreading from where something disturbed the water.
+fn ripple_slope(rel_xz: vec2<f32>) -> vec2<f32> {
+    var slope = vec2(0.0);
+    for (var i = 0; i < 16; i++) {
+        let r = g.ripples[i];
+        if r.w <= 0.0 {
+            continue;
+        }
+        let d = rel_xz - r.xy;
+        let dist = max(length(d), 1e-3);
+        let front = 90.0 * r.z;
+        let width = 12.0 + 20.0 * r.z;
+        let band = exp(-pow((dist - front) / width, 2.0));
+        let amp = r.w * exp(-1.3 * r.z) * band / (1.0 + dist * 0.01);
+        slope += (d / dist) * amp * 0.25 * cos(TAU * (dist - front) / 22.0);
+    }
+    return slope;
+}
+
+@fragment
+fn fs_water(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let base = colours[in.face_edges_colour.z].rgb;
+    let to_eye = normalize(-in.rel);
+    var n = in.normal;
+    // Waves on top faces only; walls of water stay flat.
+    if in.face_edges_colour.x == 2u {
+        let xz = in.rel.xz + g.water.yz;
+        let s = wave_slope(xz, g.water.x) + ripple_slope(in.rel.xz);
+        n = normalize(vec3(-s.x, 1.0, -s.y));
+    }
+    // Seen from underneath.
+    if !front {
+        let lit = base * (0.3 + 0.5 * g.sun.w);
+        return vec4(lit * 0.5, 0.5);
+    }
+
+    // How much water the view passes through to whatever is behind it.
+    let px = vec2<i32>(in.clip.xy);
+    let behind = textureLoad(scene_depth, px, 0);
+    // Reversed infinite depth: view depth is NEAR / depth (NEAR is 1).
+    let z_surface = 1.0 / in.clip.z;
+    var thick = 1e5;
+    if behind > 0.0 {
+        let z_behind = 1.0 / behind;
+        // Along the ray, not just the view axis.
+        thick = max(z_behind - z_surface, 0.0) * length(in.rel) / z_surface;
+    }
+    let through = exp(-thick / WATER_CLEAR);
+
+    // Sky reflected, more of it towards grazing angles.
+    let cos_v = clamp(dot(n, to_eye), 0.0, 1.0);
+    let fresnel = 0.02 + 0.98 * pow(1.0 - cos_v, 5.0);
+    let refl = reflect(-to_eye, n);
+    let sky = mix(g.sky.rgb, g.sky.rgb * vec3(0.6, 0.75, 1.05), clamp(refl.y, 0.0, 1.0));
+    let sunlit = sunlight(in.rel, vec3(0.0, 1.0, 0.0));
+    let glint = pow(max(dot(refl, normalize(g.sun.xyz + vec3(0.0, 1e-4, 0.0))), 0.0), 300.0)
+        * length(g.sun.xyz) * sunlit * 6.0;
+
+    // The water's own colour, lit, where it's deep enough to show.
+    let light = (0.35 + 0.15 * n.y) * g.sun.w + 0.5 * max(dot(n, g.sun.xyz), 0.0) * sunlit;
+    var deep = base * 0.7 * light;
+    // Foam where it meets the shore.
+    let foam = (1.0 - smoothstep(0.0, 5.0, thick))
+        * (0.6 + 0.4 * sin(0.4 * (in.rel.x + g.water.y) + 0.3 * (in.rel.z + g.water.z) + 2.0 * g.water.x));
+    deep = mix(deep, vec3(0.9) * (g.sun.w + 0.3), foam * 0.6);
+    // Always a little blue, even where it's shallow.
+    let cover = max(max(1.0 - through, 0.18), foam * 0.6);
+
+    // Premultiplied: water over what's behind, then the reflection.
+    let body = deep * cover * (1.0 - fresnel);
+    let rgb = body + sky * fresnel + vec3(glint);
+    let alpha = 1.0 - (1.0 - cover) * (1.0 - fresnel);
+    // Fog over the distance, as everything else.
+    let fog = 1.0 - exp(-length(in.rel) * g.sky.w);
+    return vec4(mix(rgb, g.sky.rgb * alpha, fog), alpha);
 }

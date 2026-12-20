@@ -35,6 +35,9 @@ const SHADOW_SUN_STEP: f32 = 0.005;
 
 /// Fog density per unit: about 50% at the 5-section full-detail radius.
 const FOG_DENSITY: f32 = 0.00003;
+/// Under water: the fog's colour (at full daylight) and density per unit.
+const WATER_FOG: Vec3 = Vec3::new(0.08, 0.28, 0.42);
+const UNDERWATER_FOG: f32 = 0.004;
 
 /// Per-frame values shared by all passes. Matches `Globals` in the shaders.
 #[repr(C)]
@@ -68,7 +71,17 @@ struct Globals {
     /// Per text line: opacity, length, and past the chat's lines where its
     /// top left corner is on screen, in pixels.
     text_lines: [[f32; 4]; TEXT_ROWS],
+    /// Seconds (wrapping), the camera's x and z wrapped to the wave period,
+    /// and 1 under water.
+    water: [f32; 4],
+    /// Ripples: camera-relative x and z, age in seconds, strength.
+    ripples: [[f32; 4]; MAX_RIPPLES],
 }
+
+/// Ripples on the water drawn at once.
+pub const MAX_RIPPLES: usize = 16;
+/// Matches `WAVE_PERIOD` in terrain.wgsl.
+const WAVE_PERIOD: f64 = 6400.0;
 
 /// Name tags drawn at once (the nearest), and debug overlay lines.
 const LABELS: usize = 8;
@@ -134,6 +147,10 @@ pub struct Renderer {
     /// Each hotbar slot's brick: its mesh, the middle of its bounds and
     /// their size (units), if the slot has one.
     hotbar: Vec<Option<(GpuSection, Vec3, Vec3)>>,
+    /// See `set_water`.
+    water: (f64, Vec<(DVec3, f32, f32)>, bool),
+    /// Water's surface, drawn after the opaque scene with its depth to hand.
+    water_pipeline: wgpu::RenderPipeline,
     section_layout: wgpu::BindGroupLayout,
     terrain: wgpu::RenderPipeline,
     studs: wgpu::RenderPipeline,
@@ -162,8 +179,6 @@ pub struct Renderer {
     font: [[u32; 4]; crate::font::FONT_VECS],
     ghost_terrain: wgpu::RenderPipeline,
     ghost_studs: wgpu::RenderPipeline,
-    clear_terrain: wgpu::RenderPipeline,
-    clear_studs: wgpu::RenderPipeline,
     glass_terrain: wgpu::RenderPipeline,
     glass_studs: wgpu::RenderPipeline,
     /// The sun's shadow map, the depth-only pipeline drawing it and the
@@ -507,22 +522,6 @@ impl Renderer {
             studs_src,
             Pass::Ghost,
         );
-        let clear_terrain = create_pipeline(
-            &device,
-            &layout,
-            target_format,
-            "clear terrain",
-            terrain_src,
-            Pass::Clear,
-        );
-        let clear_studs = create_pipeline(
-            &device,
-            &layout,
-            target_format,
-            "clear studs",
-            studs_src,
-            Pass::Clear,
-        );
         let glass_terrain = create_pipeline(
             &device,
             &layout,
@@ -588,6 +587,12 @@ impl Renderer {
         });
         let ao_bind = create_ao_bind(&device, &ao_layout, &depth);
         let ao = create_ao_pipeline(&device, &globals_layout, &ao_layout, target_format);
+        let water_pipeline = create_water_pipeline(
+            &device,
+            &[&globals_layout, &section_layout, &shadow_layout, &ao_layout],
+            target_format,
+            terrain_src,
+        );
         Ok(Self {
             surface,
             device,
@@ -603,6 +608,8 @@ impl Renderer {
             hud_globals,
             hud_bind,
             hotbar: Vec::new(),
+            water: (0.0, Vec::new(), false),
+            water_pipeline,
             section_layout,
             terrain,
             studs,
@@ -622,8 +629,6 @@ impl Renderer {
             font: crate::font::packed(),
             ghost_terrain,
             ghost_studs,
-            clear_terrain,
-            clear_studs,
             glass_terrain,
             glass_studs,
             shadow_view,
@@ -733,6 +738,12 @@ impl Renderer {
     }
 
     /// The mesh drawn for each other player.
+    /// Water: seconds since the start (for waves), ripples (where, age in
+    /// seconds, strength) and whether the camera is under water.
+    pub fn set_water(&mut self, time: f64, ripples: Vec<(DVec3, f32, f32)>, underwater: bool) {
+        self.water = (time, ripples, underwater);
+    }
+
     /// The hotbar's bricks, one per slot: a mesh with the middle and size
     /// of its bounds.
     pub fn set_hotbar(&mut self, slots: &[Option<(SectionMesh, Vec3, Vec3)>]) {
@@ -835,6 +846,14 @@ impl Renderer {
         }
     }
 
+    /// Every construct's id and where its centre is drawn now.
+    pub fn construct_centres(&self) -> Vec<(u32, DVec3)> {
+        self.constructs
+            .iter()
+            .map(|(&id, (glide, _))| (id, glide.place(glide.centre).0))
+            .collect()
+    }
+
     /// Where a point of construct `id` is drawn now, given relative to its
     /// centre in its own frame, and how the construct is turned.
     pub fn construct_point(&self, id: u32, local: DVec3) -> Option<(DVec3, DQuat)> {
@@ -902,7 +921,15 @@ impl Renderer {
 
     pub fn render(&mut self, camera: &Camera, sky: crate::sky::Sky) {
         let aspect = self.config.width as f32 / self.config.height as f32;
-        let (sun, colour) = (sky.sun, sky.colour);
+        let (sun, mut colour) = (sky.sun, sky.colour);
+        let underwater = self.water.2;
+        // Under water, the world fades into murky blue close by.
+        let fog_density = if underwater {
+            colour = WATER_FOG * (0.25 + 0.75 * sky.ambient);
+            UNDERWATER_FOG
+        } else {
+            FOG_DENSITY
+        };
         let globals_view_proj = camera.view_proj(aspect);
         // The shadow map turns with the sun only in steps: every turn moves
         // the texel grid it's snapped to, and turning a little each frame
@@ -934,7 +961,7 @@ impl Renderer {
             view_proj: globals_view_proj.to_cols_array_2d(),
             shadow_proj: shadow_proj.to_cols_array_2d(),
             sun: [sun.x, sun.y, sun.z, sky.ambient],
-            sky: [colour.x, colour.y, colour.z, FOG_DENSITY],
+            sky: [colour.x, colour.y, colour.z, fog_density],
             stud_fade: [STUD_FADE[0], STUD_FADE[1], 0.0, 0.0],
             screen: [
                 self.config.width as f32,
@@ -958,6 +985,23 @@ impl Renderer {
             text: text.0,
             text_lines: text.1,
             lights,
+            water: {
+                let wrap = |v: f64| v.rem_euclid(WAVE_PERIOD) as f32;
+                [
+                    self.water.0.rem_euclid(1000.0) as f32,
+                    wrap(camera.pos.x),
+                    wrap(camera.pos.z),
+                    underwater as u8 as f32,
+                ]
+            },
+            ripples: {
+                let mut out = [[0.0; 4]; MAX_RIPPLES];
+                for (o, (at, age, strength)) in out.iter_mut().zip(&self.water.1) {
+                    let rel = *at - camera.pos;
+                    *o = [rel.x as f32, rel.z as f32, *age, *strength];
+                }
+                out
+            },
             slots: {
                 let mut slots = [[0.0; 4]; 8];
                 if let Some(h) = &self.hud {
@@ -1181,8 +1225,10 @@ impl Renderer {
                 multiview_mask: None,
             });
             pass.set_bind_group(0, &self.globals_bind, &[]);
-            pass.set_pipeline(&self.sky);
-            pass.draw(0..3, 0..1);
+            if !underwater {
+                pass.set_pipeline(&self.sky);
+                pass.draw(0..3, 0..1);
+            }
             pass.set_pipeline(&self.terrain);
             pass.set_bind_group(2, &self.shadow_bind, &[]);
             for (i, (_, section)) in draws.iter().enumerate() {
@@ -1288,6 +1334,43 @@ impl Renderer {
             pass.draw(0..3, 0..1);
         }
         {
+            // Water's surface, reading the opaque scene's depth (so the
+            // depth attachment is read-only here).
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("water"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.depth,
+                    depth_ops: None,
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.water_pipeline);
+            pass.set_bind_group(0, &self.globals_bind, &[]);
+            pass.set_bind_group(2, &self.shadow_bind, &[]);
+            pass.set_bind_group(3, &self.ao_bind, &[]);
+            for (i, (_, section)) in draws.iter().enumerate() {
+                let water = section.clear_quads;
+                if water == 0 || !section_seen(&offsets[i]) {
+                    continue;
+                }
+                pass.set_bind_group(1, &section.bind, &[]);
+                let (from, i) = (section.quads * 6, i as u32);
+                pass.draw(from..from + water * 6, i..i + 1);
+            }
+        }
+        {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("see-through"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1313,30 +1396,7 @@ impl Renderer {
             });
             pass.set_bind_group(0, &self.globals_bind, &[]);
             pass.set_bind_group(2, &self.shadow_bind, &[]);
-            // See-through faces, after everything opaque.
-            let [r, g, b] = CLEAR_FILTER;
-            pass.set_blend_constant(wgpu::Color { r, g, b, a: 1.0 });
-            pass.set_pipeline(&self.clear_terrain);
-            for (i, (_, section)) in draws.iter().enumerate() {
-                if section.clear_quads == 0 || !section_seen(&offsets[i]) {
-                    continue;
-                }
-                pass.set_bind_group(1, &section.bind, &[]);
-                let (from, i) = (section.quads * 6, i as u32);
-                pass.draw(from..from + section.clear_quads * 6, i..i + 1);
-            }
-            pass.set_pipeline(&self.clear_studs);
-            for (i, (_, section)) in draws.iter().enumerate() {
-                if section.clear_studs == 0
-                    || !near_studs(&offsets[i])
-                    || !section_seen(&offsets[i])
-                {
-                    continue;
-                }
-                pass.set_bind_group(1, &section.bind, &[]);
-                let first = ((i as u32) << STUD_INDEX_BITS) + section.studs;
-                pass.draw(0..STUD_VERTS, first..first + section.clear_studs);
-            }
+            // (Water was drawn in its own pass, before this one.)
             // Glass, after water.
             pass.set_pipeline(&self.glass_terrain);
             for (i, (_, section)) in draws.iter().enumerate() {
@@ -1415,7 +1475,9 @@ impl Renderer {
             for &(i, g) in &slots {
                 pass.set_bind_group(1, &g.bind, &[]);
                 let quads = g.quads + g.clear_quads + g.glass_quads;
-                pass.draw(0..quads * 6, i..i + 1);
+                if quads > 0 {
+                    pass.draw(0..quads * 6, i..i + 1);
+                }
             }
             pass.set_pipeline(&self.free);
             for &(i, g) in slots.iter().filter(|(_, g)| g.free > 0) {
@@ -1427,7 +1489,9 @@ impl Renderer {
                 pass.set_bind_group(1, &g.bind, &[]);
                 let studs = g.studs + g.clear_studs + g.glass_studs;
                 let first = i << STUD_INDEX_BITS;
-                pass.draw(0..STUD_VERTS, first..first + studs);
+                if studs > 0 {
+                    pass.draw(0..STUD_VERTS, first..first + studs);
+                }
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -1578,8 +1642,6 @@ impl Renderer {
 
 /// How a pipeline treats depth and colour.
 /// How much of the light behind water gets through it, per channel
-/// (linear): it keeps blue and loses red, like real water.
-const CLEAR_FILTER: [f64; 3] = [0.22, 0.42, 0.55];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Pass {
@@ -1588,9 +1650,6 @@ enum Pass {
     /// Translucent preview: depth-tested but not written, alpha-blended,
     /// using the `fs_ghost` entry point.
     Ghost,
-    /// Water: like `Ghost`, with `fs_clear`, seen through a coloured
-    /// filter (`CLEAR_FILTER`), from both sides.
-    Clear,
     /// Glass: like `Ghost`, with `fs_glass`.
     Glass,
     /// Screen overlay: drawn on top, alpha-blended.
@@ -1621,8 +1680,7 @@ fn create_pipeline(
             buffers: &[],
         },
         primitive: wgpu::PrimitiveState {
-            // Water's surface shows from below too.
-            cull_mode: (tested && pass != Pass::Clear).then_some(wgpu::Face::Back),
+            cull_mode: tested.then_some(wgpu::Face::Back),
             ..Default::default()
         },
         depth_stencil: Some(wgpu::DepthStencilState {
@@ -1641,7 +1699,6 @@ fn create_pipeline(
             module: &shader,
             entry_point: Some(match pass {
                 Pass::Ghost => "fs_ghost",
-                Pass::Clear => "fs_clear",
                 Pass::Glass => "fs_glass",
                 Pass::Scene | Pass::Overlay => "fs_main",
             }),
@@ -1650,15 +1707,6 @@ fn create_pipeline(
                 format,
                 blend: match pass {
                     Pass::Scene => None,
-                    // Its own colour, plus what's behind it through a filter.
-                    Pass::Clear => Some(wgpu::BlendState {
-                        color: wgpu::BlendComponent {
-                            src_factor: wgpu::BlendFactor::SrcAlpha,
-                            dst_factor: wgpu::BlendFactor::Constant,
-                            operation: wgpu::BlendOperation::Add,
-                        },
-                        alpha: wgpu::BlendComponent::OVER,
-                    }),
                     Pass::Ghost | Pass::Glass | Pass::Overlay => {
                         Some(wgpu::BlendState::ALPHA_BLENDING)
                     }
@@ -1791,6 +1839,58 @@ fn create_ao_bind(
 
 /// The ambient occlusion pass: a fullscreen triangle whose output
 /// multiplies what's drawn.
+/// Water's surface: drawn from both sides, depth-tested but not written,
+/// blended premultiplied (it works out its own coverage from how much
+/// water the view passes through).
+fn create_water_pipeline(
+    device: &wgpu::Device,
+    layouts: &[&wgpu::BindGroupLayout],
+    format: wgpu::TextureFormat,
+    source: &'static str,
+) -> wgpu::RenderPipeline {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("water"),
+        source: wgpu::ShaderSource::Wgsl(source.into()),
+    });
+    let layouts: Vec<Option<&wgpu::BindGroupLayout>> = layouts.iter().map(|l| Some(*l)).collect();
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("water"),
+        bind_group_layouts: &layouts,
+        immediate_size: 0,
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("water"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: Default::default(),
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::Greater),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_water"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
 fn create_ao_pipeline(
     device: &wgpu::Device,
     globals: &wgpu::BindGroupLayout,

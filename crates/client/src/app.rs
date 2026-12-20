@@ -63,6 +63,9 @@ fn hotbar_brick(
     let (min, max) = (bounds.min.as_vec3(), bounds.max.as_vec3());
     Some((mesh, pos.as_vec3() + (min + max) / 2.0, max - min))
 }
+/// Distance (units) between the ripples a wader or a moving construct
+/// leaves.
+const WADE_STEP: f64 = 30.0;
 /// How far above a player's eye their name tag floats, in units.
 const LABEL_ABOVE_EYE: f64 = 20.0;
 const DEFAULT_SEED: u64 = 1;
@@ -154,6 +157,9 @@ pub fn run() -> anyhow::Result<()> {
     let muted = false;
     let app = App {
         audio: crate::sound::Audio::new(muted),
+        ripples: Default::default(),
+        waded: None,
+        construct_ripples: Default::default(),
         proxy: Some(event_loop.create_proxy()),
         window: None,
         renderer: None,
@@ -229,6 +235,11 @@ struct App {
     chat: crate::chat::Chat,
     particles: crate::particles::Particles,
     audio: crate::sound::Audio,
+    /// Rings on the water, where wading started its last one, and where
+    /// each construct last made one.
+    ripples: crate::water::Ripples,
+    waded: Option<DVec3>,
+    construct_ripples: std::collections::HashMap<u32, DVec3>,
     /// A mouse button held down to break or place again, and when next.
     held: Option<(MouseButton, Instant)>,
     /// While driving: the vehicle's heading last frame (to turn the view
@@ -440,6 +451,12 @@ impl App {
             _ => crate::sound::Sound::Place { size },
         };
         self.audio.play(sound, 1.0);
+        // A brick going into or coming out of water rings it.
+        if let Some(terrain) = self.session.terrain() {
+            let mid = (brick.pos.as_dvec3() * 2.0 + (b.min + b.max).as_dvec3()) / 2.0;
+            let t = (Instant::now() - self.started).as_secs_f64();
+            self.ripples.disturb(terrain, mid, 12.0, t, 0.8);
+        }
     }
 
     /// Send a chat line, or carry out a command that's ours to do: `/tp x y
@@ -501,6 +518,42 @@ impl App {
     }
 
     /// Undo (Z) or redo (Y) our own last edit.
+    /// Ripples from wading through water and from constructs moving in or
+    /// over it.
+    fn make_ripples(&mut self, t: f64) {
+        let Some(terrain) = self.session.terrain() else {
+            return;
+        };
+        let wading = self
+            .fly
+            .body(&self.camera)
+            .filter(|b| crate::physics::wet(terrain, *b));
+        match (wading, self.waded) {
+            (Some(_), Some(from)) if from.distance(self.camera.pos) < WADE_STEP => {}
+            (Some(_), _) => {
+                self.ripples.add(self.camera.pos, t, 0.4);
+                self.waded = Some(self.camera.pos);
+            }
+            (None, _) => self.waded = None,
+        }
+        let Some(renderer) = &self.renderer else {
+            return;
+        };
+        let centres = renderer.construct_centres();
+        self.construct_ripples
+            .retain(|id, _| centres.iter().any(|(c, _)| c == id));
+        for (id, at) in centres {
+            let last = self.construct_ripples.get(&id);
+            if last.is_some_and(|l| l.distance(at) < WADE_STEP) {
+                continue;
+            }
+            self.construct_ripples.insert(id, at);
+            // Its centre may ride well above the water (a hovercraft).
+            self.ripples
+                .disturb(terrain, at - DVec3::Y * 30.0, 30.0, t, 0.6);
+        }
+    }
+
     /// Get into the seat under the crosshair and drive, or get out.
     fn ride(&mut self) {
         if self.session.riding().is_some() {
@@ -708,9 +761,14 @@ impl App {
         if chatted {
             self.audio.play(crate::sound::Sound::Chat, 1.0);
         }
+        let t = (now - self.started).as_secs_f64();
         for (sound, volume) in self.fly.take_sounds() {
+            if sound == crate::sound::Sound::Splash {
+                self.ripples.add(self.camera.pos, t, volume);
+            }
             self.audio.play(sound, volume);
         }
+        self.make_ripples(t);
         let debug = self.debug.then(|| self.debug_lines());
         if let Some(renderer) = &mut self.renderer {
             renderer.set_text(&self.chat.lines(now));
@@ -741,6 +799,11 @@ impl App {
         self.particles.update(dt as f64);
         let bits = self.particles.mesh();
         renderer.set_particles(bits.as_ref().map(|(o, m)| (*o, m)));
+        let underwater = self
+            .session
+            .terrain()
+            .is_some_and(|terrain| crate::water::under(terrain, self.camera.pos));
+        renderer.set_water(t, self.ripples.live(t), underwater);
         renderer.render(&self.camera, sky);
 
         self.title.frames += 1;

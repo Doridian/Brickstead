@@ -210,10 +210,12 @@ pub fn mesh_section(reg: &ShapeRegistry, world: &World, pos: SectionPos) -> Sect
                 colour_edges: brick.kind.colour.0 as u32 | (f.edges as u32) << 16,
             });
         }
+        // Water is drawn as a liquid surface, without studs.
+        let studded = !superbrick_common::colour::is_water(brick.kind.colour);
         for c in sh
             .connectors
             .iter()
-            .filter(|c| c.kind == ConnectorKind::Stud)
+            .filter(|c| studded && c.kind == ConnectorKind::Stud)
         {
             let p = brick.orient.apply(c.pos) + offset;
             let face = face_of(brick.orient.apply_dir(c.dir));
@@ -313,9 +315,18 @@ fn mesh_side(face: u8, plane: i32, side: &Side, s: &mut Scratch, out: &mut Secti
         let b = coords.binary_search(&hi).expect("edge is in the grid");
         a..b
     };
+    // Water is one liquid, not bricks: all of a side's water merges into
+    // the fewest quads (as if it were all the first water brick's face).
+    let mut water = None;
     for (i, e) in side.emit.iter().enumerate() {
+        let id = if superbrick_common::colour::is_water(superbrick_common::shape::Colour(e.colour))
+        {
+            *water.get_or_insert(i)
+        } else {
+            i
+        };
         for iv in span(&s.vs, e.rect.v0, e.rect.v1) {
-            s.cells[iv * nu..][span(&s.us, e.rect.u0, e.rect.u1)].fill(i as u32);
+            s.cells[iv * nu..][span(&s.us, e.rect.u0, e.rect.u1)].fill(id as u32);
         }
     }
     for r in &side.carry {
@@ -514,7 +525,7 @@ mod tests {
     }
 
     #[test]
-    fn water_shows_what_is_under_it_but_hides_itself() {
+    fn water_shows_what_is_under_it_and_is_one_liquid() {
         let reg = ShapeRegistry::builtin();
         let mut world = World::new();
         let mut put = |name: &str, pos: [i64; 3], colour: Colour| {
@@ -548,7 +559,9 @@ mod tests {
         assert_eq!(faces(0), 1);
         assert_eq!(faces(1), 1);
         assert!(clear.iter().all(|q| q.colour == water.0 as u32));
-        assert_eq!(m.clear_studs, 8);
+        // A liquid: no studs, and the two plates' tops are one quad.
+        assert_eq!(m.clear_studs, 0);
+        assert_eq!(faces(2), 1);
     }
 
     #[test]
