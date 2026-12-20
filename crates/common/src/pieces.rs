@@ -213,12 +213,13 @@ fn dish(name: &str, studs: i32) -> BrickShape {
     let w = studs * S;
     let c = w / 2;
     let h = B;
-    let stem = round(c, c, S / 2);
+    // A stem as wide as the 2 × 2 studs it stands on.
+    let stem = round(c, c, S - 1);
     let mut faces = loft(c, c, &[(0, stem.clone()), (P, stem)]);
     // The bowl: outside from the stem's top out to the rim, inside back
     // down to a shallow middle.
     let outer = [
-        (P, round(c, c, S / 2)),
+        (P, round(c, c, S - 1)),
         (h * 2 / 3, round(c, c, c * 3 / 4)),
         (h, round(c, c, c)),
     ];
@@ -266,20 +267,17 @@ fn dish(name: &str, studs: i32) -> BrickShape {
     special(
         name,
         vec![bx(0, 0, 0, w, h, w)],
-        vec![bx(
-            c - S / 2 + 1,
-            0,
-            c - S / 2 + 1,
-            c + S / 2 - 1,
-            P,
-            c + S / 2 - 1,
-        )],
+        vec![bx(c - S + 3, 0, c - S + 3, c + S - 3, P, c + S - 3)],
         faces,
-        vec![Connector {
-            pos: IVec3::new(c, 0, c),
-            dir: Dir::NegY,
-            kind: ConnectorKind::AntiStud,
-        }],
+        // Held by the middle 2 × 2 studs under it.
+        [(-1, -1), (1, -1), (-1, 1), (1, 1)]
+            .into_iter()
+            .map(|(i, k)| Connector {
+                pos: IVec3::new(c + i * S / 2, 0, c + k * S / 2),
+                dir: Dir::NegY,
+                kind: ConnectorKind::AntiStud,
+            })
+            .collect(),
     )
 }
 

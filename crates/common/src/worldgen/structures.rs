@@ -111,7 +111,7 @@ pub fn for_each(
 ) {
     for cz in z0.div_euclid(CELL)..=(z1 - 1).div_euclid(CELL) {
         for cx in x0.div_euclid(CELL)..=(x1 - 1).div_euclid(CELL) {
-            if super::underground::reserved(wg, cx, cz) {
+            if kept_clear(wg, cx, cz) {
                 continue;
             }
             tree(wg, cx, cz, (y0, y1), &mut emit);
@@ -176,10 +176,18 @@ pub fn trees_in(
     }
 }
 
+/// Whether structure cell (cx, cz) must stay empty: over a mine's way in,
+/// or in or round a town.
+fn kept_clear(wg: &WorldGen, cx: i64, cz: i64) -> bool {
+    let (x0, z0) = (cx * CELL, cz * CELL);
+    super::underground::reserved(wg, cx, cz)
+        || super::towns::covers(wg.seed, (x0, x0 + CELL), (z0, z0 + CELL))
+}
+
 /// Whether cell (cx, cz) is in the green woods, where trees and rocks are.
 fn temperate(wg: &WorldGen, cx: i64, cz: i64) -> bool {
     wg.biome(cx * CELL + CELL / 2, cz * CELL + CELL / 2) == super::Biome::Temperate
-        && !super::underground::reserved(wg, cx, cz)
+        && !kept_clear(wg, cx, cz)
 }
 
 /// The tree in cell (cx, cz), if one grows there.

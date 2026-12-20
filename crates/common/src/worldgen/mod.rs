@@ -21,6 +21,7 @@ pub mod biome;
 mod features;
 pub mod noise;
 mod structures;
+pub mod towns;
 pub mod underground;
 
 pub use biome::Biome;
@@ -39,7 +40,7 @@ use crate::section::{BrickFlags, Section, SectionBrick};
 use crate::shape::{BrickKind, Colour, ShapeId, ShapeRegistry};
 
 /// Bump whenever output changes for any input.
-pub const GEN_VERSION: u16 = 9;
+pub const GEN_VERSION: u16 = 10;
 
 /// The water surface, in units. Columns whose terrain ends below it are
 /// filled with water bricks up to here.
@@ -275,7 +276,9 @@ impl WorldGen {
 
     /// Terrain surface height at a point, in units.
     pub fn surface_height(&self, x: i64, z: i64) -> i64 {
-        biome::natural_height(self.seed, x as f64, z as f64).floor() as i64
+        let (x, z) = (x as f64, z as f64);
+        let natural = biome::natural_height(self.seed, x, z);
+        towns::flatten(self.seed, x, z, natural).floor() as i64
     }
 
     /// The biome at a point.
@@ -286,6 +289,9 @@ impl WorldGen {
     /// What the top of the column at (x, z) looks like from far away,
     /// given its surface height `h`: water (or ice), sand, grass, snow...
     pub fn surface_colour(&self, x: i64, z: i64, h: i64) -> Colour {
+        if towns::at(self.seed, x, z, false).is_some() {
+            return colour::LIGHT_GREY;
+        }
         biome::top_colour(self.seed, x, z, h)
     }
 
@@ -360,6 +366,13 @@ impl WorldGen {
             },
         );
         underground::for_each(
+            self,
+            (origin.x, origin.x + SIZE),
+            (origin.y, origin.y + SIZE),
+            (origin.z, origin.z + SIZE),
+            |p, shape, orient, colour| insert(p, shape, orient, colour, BrickFlags::default()),
+        );
+        towns::for_each(
             self,
             (origin.x, origin.x + SIZE),
             (origin.y, origin.y + SIZE),
@@ -568,7 +581,7 @@ impl WorldGen {
             let depth = surface - top;
             let p = I64Vec3::new(x + cx * STUD, y, z + cz * STUD);
             let mut colour = biome::ground(heights.biome_at(p.x, p.z), surface, depth);
-            if depth >= DIRT_DEPTH {
+            if depth >= GRASS_DEPTH {
                 // Tinted by the middle of its top.
                 let mid = glam::DVec3::new(
                     (p.x + sx * STUD / 2) as f64,
@@ -577,7 +590,9 @@ impl WorldGen {
                 );
                 if let Some(tint) = ground.tint(mid) {
                     colour = tint;
-                } else if let Some(ore) = underground::ore(self, p) {
+                } else if depth >= DIRT_DEPTH
+                    && let Some(ore) = underground::ore(self, p)
+                {
                     colour = ore;
                 }
             }

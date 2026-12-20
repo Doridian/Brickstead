@@ -38,8 +38,10 @@ const WIDE: i64 = 6;
 const TALL: i64 = 64;
 /// How deep under the lowest ground nearby a mine's corridors run.
 const MINE_DEPTH: i64 = 400;
-/// Out of 100 mine cells, how many have a mine (the one at the origin
-/// always does).
+/// The mine cell by spawn that always has a mine (south-west of the
+/// origin, clear of the town cell by spawn).
+pub const HOME_MINE: (i64, i64) = (-1, -1);
+/// Out of 100 mine cells, how many have a mine (`HOME_MINE` always does).
 const MINE_CHANCE: u64 = 30;
 
 const CAVE_SALT: u64 = 0xca7e_0000_0000_0031;
@@ -116,13 +118,13 @@ impl Hollow {
         }
     }
 
-    fn room(lo: I64Vec3, hi: I64Vec3, roofless: bool) -> Self {
+    pub(crate) fn room(lo: I64Vec3, hi: I64Vec3, roofless: bool, tint: Option<Colour>) -> Self {
         Self {
             lo: lo.as_dvec3(),
             hi: hi.as_dvec3(),
             kind: Kind::Box,
             roofless,
-            tint: None,
+            tint,
         }
     }
 
@@ -141,16 +143,17 @@ impl Hollow {
         }
     }
 
-    /// Whether `p` is in the shell round a tinted cavern.
+    /// Whether `p` is in the shell round a tinted cavern or room.
     fn tints(&self, p: DVec3) -> Option<Colour> {
-        let Kind::Ellipsoid { c, r } = self.kind else {
-            return None;
-        };
         let tint = self.tint?;
+        let Kind::Ellipsoid { c, r } = self.kind else {
+            let inside = p.cmpge(self.lo - 30.0).all() && p.cmplt(self.hi + 30.0).all();
+            return inside.then_some(tint);
+        };
         (((p - c) / (r + 60.0)).length_squared() < 1.0).then_some(tint)
     }
 
-    fn overlaps(&self, (x0, x1): (i64, i64), (z0, z1): (i64, i64)) -> bool {
+    pub(crate) fn overlaps(&self, (x0, x1): (i64, i64), (z0, z1): (i64, i64)) -> bool {
         self.hi.x > x0 as f64
             && self.lo.x < x1 as f64
             && self.hi.z > z0 as f64
@@ -258,7 +261,7 @@ thread_local! {
 
 /// Whether mine cell (mx, mz) is one that might have a mine (cheap).
 fn may_have_mine(wg: &WorldGen, mx: i64, mz: i64) -> bool {
-    (mx, mz) == (0, 0) || hash2(wg.seed ^ MINE_SALT, mx, mz) % 100 < MINE_CHANCE
+    (mx, mz) == HOME_MINE || hash2(wg.seed ^ MINE_SALT, mx, mz) % 100 < MINE_CHANCE
 }
 
 /// The mine in mine cell (mx, mz), if there is one, planned once per
@@ -324,7 +327,7 @@ fn rect(x: i64, z: i64, dir: (i64, i64), from: i64, len: i64) -> (i64, i64, i64,
 fn plan_mine(wg: &WorldGen, mx: i64, mz: i64) -> Option<Mine> {
     let h = hash2(wg.seed ^ MINE_SALT, mx, mz);
     // The mine by the origin tries harder to find a place.
-    let tries = if (mx, mz) == (0, 0) { 24 } else { 1 };
+    let tries = if (mx, mz) == HOME_MINE { 24 } else { 1 };
     (0..tries).find_map(|t| try_mine(wg, mx, mz, if t == 0 { h } else { rnd(h, 1000 + t) }))
 }
 
@@ -374,6 +377,14 @@ fn try_mine(wg: &WorldGen, mx: i64, mz: i64, h: u64) -> Option<Mine> {
         return None;
     }
     m.entrance = whole;
+    // Not into a town.
+    if super::towns::covers(
+        wg.seed,
+        (whole.0 - 200, whole.2 + 200),
+        (whole.1 - 200, whole.3 + 200),
+    ) {
+        return None;
+    }
     for k in 0..n {
         let (x0, z0, x1, z1) = rect(ex, ez, dir, 2 * k, 2);
         let y = top - k * COURSE;
@@ -383,6 +394,7 @@ fn try_mine(wg: &WorldGen, mx: i64, mz: i64, h: u64) -> Option<Mine> {
             I64Vec3::new(x0, y, z0),
             I64Vec3::new(x1, y + TALL.max(top + 4 * COURSE - y), z1),
             true,
+            None,
         ));
     }
     // The main corridor carries on, and branches leave it to both sides.
@@ -400,6 +412,7 @@ fn try_mine(wg: &WorldGen, mx: i64, mz: i64, h: u64) -> Option<Mine> {
             I64Vec3::new(r.0, floor, r.1),
             I64Vec3::new(r.2, floor + TALL, r.3),
             false,
+            None,
         ));
     };
     corridor(&mut m, rect(ex, ez, dir, start, len), along_x);
@@ -435,7 +448,7 @@ fn try_mine(wg: &WorldGen, mx: i64, mz: i64, h: u64) -> Option<Mine> {
     }
     // Half the mines (and the one by the origin) broke into a crystal
     // cavern at one of their dead ends.
-    if (mx, mz) == (0, 0) || h >> 50 & 1 == 0 {
+    if (mx, mz) == HOME_MINE || h >> 50 & 1 == 0 {
         let ((x, z), d) = ends[(rnd(h, 60) % ends.len() as u64) as usize];
         let r = DVec3::new(260.0, 130.0, 260.0);
         let c = DVec3::new(
@@ -504,6 +517,7 @@ pub fn hollows(wg: &WorldGen, x: (i64, i64), z: (i64, i64)) -> Vec<Hollow> {
             out.extend(m.hollows.iter().filter(|h| h.overlaps(x, z)).cloned());
         }
     }
+    out.extend(super::towns::hollows(wg.seed, x, z));
     out
 }
 

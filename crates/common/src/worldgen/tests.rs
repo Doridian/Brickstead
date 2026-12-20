@@ -46,9 +46,9 @@ fn golden() {
         let pos = surface_section_at(&wg, pos);
         hash ^= fnv1a(&blob(&reg, &wg, pos)).rotate_left(offset.x as u32);
     }
-    assert_eq!(GEN_VERSION, 9);
+    assert_eq!(GEN_VERSION, 10);
     assert_eq!(
-        hash, 0x142e_8b40_1699_cb1c,
+        hash, 0x7d56_2dcc_a174_fa92,
         "worldgen output changed: {hash:#x}"
     );
 }
@@ -301,11 +301,16 @@ fn build_around(reg: &ShapeRegistry, wg: &WorldGen, x: i64, z: i64) -> (World, i
                     };
                     if let Err(e) = world.place(reg, brick) {
                         let name = &reg.get(brick.kind.shape).unwrap().name;
+                        let bounds = |b: &crate::world::Brick| {
+                            let pb = reg.get(b.kind.shape).unwrap().placed_bounds(b.orient);
+                            (b.pos + pb.min.as_i64vec3(), b.pos + pb.max.as_i64vec3())
+                        };
+                        eprintln!("new {name} {:?}", bounds(&brick));
                         let other = match e {
                             crate::world::PlaceError::Overlap(r) => world.get(r).map(|o| {
                                 (
                                     reg.get(o.kind.shape).unwrap().name.clone(),
-                                    o.pos,
+                                    bounds(&o),
                                     o.kind.colour,
                                 )
                             }),
@@ -421,8 +426,9 @@ fn oceans_are_deep() {
 fn the_mine_by_spawn_is_furnished() {
     let reg = ShapeRegistry::builtin();
     let wg = WorldGen::new(SEED, &reg);
-    let mine = underground::mine(&wg, 0, 0);
-    let mine = mine.as_ref().as_ref().expect("a mine by the origin");
+    let (mx, mz) = underground::HOME_MINE;
+    let mine = underground::mine(&wg, mx, mz);
+    let mine = mine.as_ref().as_ref().expect("a mine by spawn");
     let (x0, z0, x1, z1) = mine.entrance();
     let (ex, ez) = ((x0 + x1) / 2, (z0 + z1) / 2);
     let mut kinds = std::collections::HashMap::new();
@@ -492,4 +498,81 @@ fn the_mine_by_spawn_is_furnished() {
         }
     });
     assert_eq!(over, 0, "the stairway is roofed over at {ex},{ez}");
+}
+
+/// Every kind of town turns up, fits its flattened ground without
+/// overlapping anything, and hangs together on natural ground; the city
+/// by spawn has a bank with gold in its vault.
+#[test]
+fn every_kind_of_town_stands() {
+    let reg = ShapeRegistry::builtin();
+    let wg = WorldGen::new(SEED, &reg);
+    let mut found: Vec<(towns::Kind, i64, i64)> = Vec::new();
+    'search: for r in 0..20i64 {
+        for tz in -r..=r {
+            for tx in -r..=r {
+                if tx.abs().max(tz.abs()) != r {
+                    continue;
+                }
+                if let Some(t) = towns::town(SEED, tx, tz).as_ref()
+                    && !found.iter().any(|f| f.0 == t.kind)
+                {
+                    found.push((t.kind, tx, tz));
+                }
+                if found.len() == 4 {
+                    break 'search;
+                }
+            }
+        }
+    }
+    assert_eq!(found.len(), 4, "only {found:?}");
+    let spawn_town = towns::town(SEED, 0, 0);
+    assert!(spawn_town.is_some(), "no town by spawn");
+    for (kind, tx, tz) in found {
+        let t = towns::town(SEED, tx, tz);
+        let t = t.as_ref().as_ref().unwrap();
+        let mut gold = 0;
+        for (i, j) in [(1, 1), (3, 1), (1, 3), (3, 3)] {
+            let (x, z) = (t.x0 + i * t.size / 4, t.z0 + j * t.size / 4);
+            let (world, bottom) = build_around(&reg, &wg, x, z);
+            let mut built = Vec::new();
+            for (pos, section) in world.sections() {
+                for (_, b) in section.iter() {
+                    let p = pos.origin() + b.pos.get().as_i64vec3();
+                    let near =
+                        (p.x - x).abs() < 500 && (p.z - z).abs() < 500 && p.y >= bottom + SIZE;
+                    if near && !b.flags.contains(BrickFlags::NATURAL) {
+                        if b.kind.colour == crate::colour::GOLD && p.y < t.ground {
+                            gold += 1;
+                        }
+                        built.push(crate::world::Brick {
+                            kind: b.kind,
+                            pos: p,
+                            orient: b.orient,
+                            flags: b.flags,
+                        });
+                    }
+                }
+            }
+            assert!(
+                built.len() > 100,
+                "{kind:?}: only {} pieces near {x},{z}",
+                built.len()
+            );
+            let falling = crate::connect::unsupported(&reg, &world, &built);
+            assert!(
+                falling.is_empty(),
+                "{kind:?}: {} loose groups: {:?}",
+                falling.len(),
+                falling.first().map(|g| g
+                    .iter()
+                    .take(4)
+                    .map(|b| (reg.get(b.kind.shape).unwrap().name.clone(), b.pos))
+                    .collect::<Vec<_>>())
+            );
+        }
+        if kind == towns::Kind::City && (tx, tz) == (0, 0) {
+            assert!(gold > 10, "only {gold} gold under the city");
+        }
+    }
 }

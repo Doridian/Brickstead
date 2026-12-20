@@ -81,10 +81,29 @@ impl<'a> Build<'a> {
         if w <= 0 || d <= 0 {
             return;
         }
-        let (wu, du) = (w as usize, d as usize);
-        let mut open = vec![true; wu * du];
+        let mut open = vec![true; (w * d) as usize];
         let kind = if plate { "plate" } else { "brick" };
-        for &(sx, sz) in FILL {
+        self.cover(x, y, z, w, d, &mut open, kind, FILL, colour);
+    }
+
+    /// Cover the set cells of a `w` × `d` stud mask at (x, y, z) with
+    /// pieces named `{kind}_{a}x{b}` of the given footprints, largest
+    /// first, clearing the cells as it goes.
+    #[allow(clippy::too_many_arguments)]
+    pub fn cover(
+        &mut self,
+        x: i64,
+        y: i64,
+        z: i64,
+        w: i64,
+        d: i64,
+        open: &mut [bool],
+        kind: &str,
+        sizes: &[(i64, i64)],
+        colour: Colour,
+    ) {
+        let wu = w as usize;
+        for &(sx, sz) in sizes {
             if sx > w || sz > d {
                 continue;
             }
@@ -128,13 +147,29 @@ impl<'a> Build<'a> {
         let side = (w - gap) / 2;
         if gap > 0 {
             self.fill(x, y, z, side, t, false, colour);
-            self.fill(x + side + gap, y, z, w - side - gap, t, false, colour);
+            self.fill(
+                x + (side + gap) * STUD,
+                y,
+                z,
+                w - side - gap,
+                t,
+                false,
+                colour,
+            );
         } else {
             self.fill(x, y, z, w, t, false, colour);
         }
-        self.fill(x, y, z + d - t, w, t, false, colour);
-        self.fill(x, y, z + t, t, d - 2 * t, false, colour);
-        self.fill(x + w - t, y, z + t, t, d - 2 * t, false, colour);
+        self.fill(x, y, z + (d - t) * STUD, w, t, false, colour);
+        self.fill(x, y, z + t * STUD, t, d - 2 * t, false, colour);
+        self.fill(
+            x + (w - t) * STUD,
+            y,
+            z + t * STUD,
+            t,
+            d - 2 * t,
+            false,
+            colour,
+        );
     }
 }
 
@@ -409,7 +444,7 @@ fn pyramid(wg: &WorldGen, b: &mut Build, (x, z): (i64, i64)) -> Option<()> {
     Some(())
 }
 
-fn palm(wg: &WorldGen, b: &mut Build, (x, z): (i64, i64), h: u64) -> Option<()> {
+pub(crate) fn palm(wg: &WorldGen, b: &mut Build, (x, z): (i64, i64), h: u64) -> Option<()> {
     let (tx, tz) = (x + 3 * STUD, z + 3 * STUD);
     let g = flat(wg, tx, tz, 2, 2, PLATE)?;
     let n = 4 + (h >> 20) as i64 % 4;
