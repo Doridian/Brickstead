@@ -74,6 +74,8 @@ struct Globals {
     /// Seconds (wrapping), the camera's x and z wrapped to the wave period,
     /// and 1 under water.
     water: [f32; 4],
+    /// x: 1 when the water can see the scene behind it (`scene_copy`).
+    refract: [f32; 4],
     /// Ripples: camera-relative x and z, age in seconds, strength.
     ripples: [[f32; 4]; MAX_RIPPLES],
 }
@@ -169,6 +171,14 @@ pub struct Renderer {
     ao: wgpu::RenderPipeline,
     ao_layout: wgpu::BindGroupLayout,
     ao_bind: wgpu::BindGroup,
+    /// What the water pass reads: the opaque depth, and a copy of the
+    /// scene's colour behind the water (when the surface can be copied
+    /// from) to bend it through the waves.
+    water_layout: wgpu::BindGroupLayout,
+    water_bind: wgpu::BindGroup,
+    scene_copy: wgpu::Texture,
+    /// Whether frames can be copied from, for `scene_copy`.
+    refract: bool,
     hud: Option<crate::build::Hud>,
     /// Chat text drawn over the hotbar (see `Globals::text`).
     text: Text,
@@ -587,9 +597,42 @@ impl Renderer {
         });
         let ao_bind = create_ao_bind(&device, &ao_layout, &depth);
         let ao = create_ao_pipeline(&device, &globals_layout, &ao_layout, target_format);
+        let water_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("water"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let scene_copy = create_scene_copy(&device, &config);
+        let refract = config.usage.contains(wgpu::TextureUsages::COPY_SRC);
+        let water_bind = create_water_bind(&device, &water_layout, &depth, &scene_copy, &config);
         let water_pipeline = create_water_pipeline(
             &device,
-            &[&globals_layout, &section_layout, &shadow_layout, &ao_layout],
+            &[
+                &globals_layout,
+                &section_layout,
+                &shadow_layout,
+                &water_layout,
+            ],
             target_format,
             terrain_src,
         );
@@ -622,6 +665,10 @@ impl Renderer {
             ao,
             ao_layout,
             ao_bind,
+            water_layout,
+            water_bind,
+            scene_copy,
+            refract,
             hud: None,
             text: bytemuck::Zeroable::zeroed(),
             labels: Vec::new(),
@@ -657,6 +704,14 @@ impl Renderer {
         self.surface.configure(&self.device, &self.config);
         self.depth = create_depth(&self.device, &self.config);
         self.ao_bind = create_ao_bind(&self.device, &self.ao_layout, &self.depth);
+        self.scene_copy = create_scene_copy(&self.device, &self.config);
+        self.water_bind = create_water_bind(
+            &self.device,
+            &self.water_layout,
+            &self.depth,
+            &self.scene_copy,
+            &self.config,
+        );
     }
 
     pub fn upload_section(&mut self, pos: SectionPos, mesh: &SectionMesh) {
@@ -994,6 +1049,7 @@ impl Renderer {
                     underwater as u8 as f32,
                 ]
             },
+            refract: [self.refract as u8 as f32, 0.0, 0.0, 0.0],
             ripples: {
                 let mut out = [[0.0; 4]; MAX_RIPPLES];
                 for (o, (at, age, strength)) in out.iter_mut().zip(&self.water.1) {
@@ -1333,6 +1389,22 @@ impl Renderer {
             pass.set_bind_group(1, &self.ao_bind, &[]);
             pass.draw(0..3, 0..1);
         }
+        // The scene so far, for the water to bend and tint.
+        let any_water = draws
+            .iter()
+            .enumerate()
+            .any(|(i, (_, s))| s.clear_quads > 0 && section_seen(&offsets[i]));
+        if self.refract && any_water {
+            encoder.copy_texture_to_texture(
+                frame.texture.as_image_copy(),
+                self.scene_copy.as_image_copy(),
+                wgpu::Extent3d {
+                    width: self.config.width,
+                    height: self.config.height,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
         {
             // Water's surface, reading the opaque scene's depth (so the
             // depth attachment is read-only here).
@@ -1359,7 +1431,7 @@ impl Renderer {
             pass.set_pipeline(&self.water_pipeline);
             pass.set_bind_group(0, &self.globals_bind, &[]);
             pass.set_bind_group(2, &self.shadow_bind, &[]);
-            pass.set_bind_group(3, &self.ao_bind, &[]);
+            pass.set_bind_group(3, &self.water_bind, &[]);
             for (i, (_, section)) in draws.iter().enumerate() {
                 let water = section.clear_quads;
                 if water == 0 || !section_seen(&offsets[i]) {
@@ -1837,8 +1909,6 @@ fn create_ao_bind(
     })
 }
 
-/// The ambient occlusion pass: a fullscreen triangle whose output
-/// multiplies what's drawn.
 /// Water's surface: drawn from both sides, depth-tested but not written,
 /// blended premultiplied (it works out its own coverage from how much
 /// water the view passes through).
@@ -1891,6 +1961,8 @@ fn create_water_pipeline(
     })
 }
 
+/// The ambient occlusion pass: a fullscreen triangle whose output
+/// multiplies what's drawn.
 fn create_ao_pipeline(
     device: &wgpu::Device,
     globals: &wgpu::BindGroupLayout,
@@ -1943,6 +2015,52 @@ fn create_ao_pipeline(
         }),
         multiview_mask: None,
         cache: None,
+    })
+}
+
+/// Where the scene's colour is copied for the water to look through.
+fn create_scene_copy(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("scene copy"),
+        size: wgpu::Extent3d {
+            width: config.width,
+            height: config.height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: config.format,
+        usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[config.format.add_srgb_suffix()],
+        texture_binding_view_dimension: None,
+    })
+}
+
+fn create_water_bind(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    depth: &wgpu::TextureView,
+    scene: &wgpu::Texture,
+    config: &wgpu::SurfaceConfiguration,
+) -> wgpu::BindGroup {
+    let scene = scene.create_view(&wgpu::TextureViewDescriptor {
+        format: Some(config.format.add_srgb_suffix()),
+        ..Default::default()
+    });
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("water"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(depth),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(&scene),
+            },
+        ],
     })
 }
 

@@ -45,6 +45,11 @@ pub enum ClientMsg {
     Drive { throttle: i8, steer: i8 },
     /// Get out of the vehicle.
     Leave,
+    /// Get into this seat of construct `id` (as the construct was
+    /// spawned) and drive it.
+    BoardConstruct { id: u32, seat: WireBrick },
+    /// Set construct `id` back into the world where it lies.
+    Settle { id: u32 },
 }
 
 /// Longest chat line the server passes on, in characters.
@@ -161,7 +166,8 @@ pub enum ServerMsg {
     Rejected {
         seq: u32,
     },
-    /// Bricks that lost their support and now fall as one body. They have
+    /// Bricks that lost their support (or a vehicle) and now move as one
+    /// body, until a player settles them. They have
     /// already been removed from the world by `Edit`s; this is for drawing
     /// them where they were.
     ConstructSpawn {
@@ -178,7 +184,7 @@ pub enum ServerMsg {
         /// Quaternion, x y z w.
         rot: [f32; 4],
     },
-    /// The construct has landed: its bricks are back in the world, placed
+    /// The construct was set back into the world: its bricks are placed
     /// by `Edit`s sent just before.
     ConstructGone {
         id: u32,

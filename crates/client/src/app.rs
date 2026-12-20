@@ -343,11 +343,41 @@ impl App {
         })
     }
 
+    /// The construct under the crosshair, if one is nearer than the world:
+    /// its id and the brick aimed at (as the construct was spawned).
+    fn aimed_construct(&self) -> Option<(u32, superbrick_common::world::Brick)> {
+        let terrain = self.session.terrain()?;
+        let (eye, dir) = (
+            self.camera.pos,
+            self.camera.forward().as_dvec3().normalize(),
+        );
+        let world = terrain
+            .raycast(eye, dir, crate::build::REACH)
+            .map_or(crate::build::REACH, |h| h.2);
+        let (id, brick, _) = terrain.raycast_constructs(eye, dir, world)?;
+        Some((id, brick))
+    }
+
+    /// Set the construct under the crosshair back into the world.
+    fn settle(&mut self) {
+        match self.aimed_construct() {
+            Some((id, _)) => {
+                self.session.settle(id);
+                self.audio
+                    .play(crate::sound::Sound::Place { size: 1.0 }, 1.0);
+            }
+            None => self
+                .chat
+                .push("aim at something loose and press G to set it into the world".into()),
+        }
+    }
+
     /// Point the placement preview at where a right click would build.
     fn update_ghost(&mut self) {
         let eye = self.camera.pos;
         let dir = self.camera.forward().as_dvec3().normalize();
-        let brick = self.session.terrain().and_then(|t| {
+        let blocked = self.aimed_construct().is_some();
+        let brick = self.session.terrain().filter(|_| !blocked).and_then(|t| {
             let b = self.builder.place_brick(t, eye, dir)?;
             (t.can_place(&b) && !self.inside_player(t, &b)).then_some(b)
         });
@@ -394,6 +424,14 @@ impl App {
 
     /// Break (left), place (right) or pick (middle) at the crosshair.
     fn click(&mut self, button: MouseButton) {
+        // Loose things aren't built on or broken, but set down first.
+        if self.aimed_construct().is_some() {
+            if !matches!(button, MouseButton::Middle) {
+                self.chat
+                    .push("that's loose: press G to set it into the world first".into());
+            }
+            return;
+        }
         let Some(terrain) = self.session.terrain() else {
             return;
         };
@@ -560,6 +598,22 @@ impl App {
             self.session.leave();
             return;
         }
+        let is_seat = |reg: &superbrick_common::shape::ShapeRegistry,
+                       b: &superbrick_common::world::Brick| {
+            reg.get(b.kind.shape).is_some_and(|s| s.is_seat())
+        };
+        if let Some((id, brick)) = self.aimed_construct() {
+            let Some(reg) = self.session.terrain().map(|t| t.registry()) else {
+                return;
+            };
+            if is_seat(reg, &brick) {
+                self.session.board_construct(id, WireBrick::new(&brick));
+                self.audio.play(crate::sound::Sound::Tick, 1.0);
+            } else {
+                self.chat.push("aim at a seat and press E to drive".into());
+            }
+            return;
+        }
         let Some(terrain) = self.session.terrain() else {
             return;
         };
@@ -715,6 +769,7 @@ impl App {
                 "Z" => self.undo(false),
                 "Y" => self.undo(true),
                 "E" => self.ride(),
+                "G" => self.settle(),
                 "C" => drop(self.builder.key(KeyCode::KeyC)),
                 "X" => drop(self.builder.key(KeyCode::KeyX)),
                 "TAB" => drop(self.builder.key(KeyCode::Tab)),
@@ -959,6 +1014,7 @@ impl ApplicationHandler<UserEvent> for App {
                         KeyCode::KeyZ => self.undo(false),
                         KeyCode::KeyY => self.undo(true),
                         KeyCode::KeyE => self.ride(),
+                        KeyCode::KeyG => self.settle(),
                         KeyCode::KeyM => {
                             self.audio.muted = !self.audio.muted;
                             let state = if self.audio.muted { "off" } else { "on" };

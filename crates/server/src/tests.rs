@@ -460,6 +460,49 @@ fn floating_bricks_are_refused() {
     assert!(msgs.contains(&ServerMsg::Rejected { seq: 5 }));
 }
 
+/// Tick until construct `id` is asleep (at most `ticks`), passing on the
+/// messages `a` gets. Returns them and whether it fell asleep.
+fn rest(server: &mut Server, a: &ClientEnd, id: u32, ticks: u32) -> (Vec<ServerMsg>, bool) {
+    let mut msgs = Vec::new();
+    for _ in 0..ticks {
+        server.tick();
+        msgs.extend(drain(a));
+        let c = server
+            .constructs
+            .iter()
+            .find(|c| c.id == id)
+            .expect("still a construct");
+        if c.asleep {
+            return (msgs, true);
+        }
+    }
+    (msgs, false)
+}
+
+/// Settle construct `id` from `at`; returns the bricks it placed.
+fn settle(server: &mut Server, a: &ClientEnd, id: u32, at: DVec3) -> Vec<WireBrick> {
+    a.send(ClientMsg::Position(at)).unwrap();
+    a.send(ClientMsg::Settle { id }).unwrap();
+    server.tick();
+    let msgs = drain(a);
+    assert!(msgs.contains(&ServerMsg::ConstructGone { id }), "settled");
+    // Each section's edits follow on from each other, or clients would
+    // have to fetch the section again.
+    let mut last: HashMap<SectionPos, u64> = HashMap::new();
+    for (section, from, _) in edits(&msgs) {
+        if let Some(prev) = last.insert(section, from) {
+            assert_eq!(from, prev + 1, "edits in {section:?} skip a version");
+        }
+    }
+    edits(&msgs)
+        .into_iter()
+        .filter_map(|(_, _, op)| match op {
+            EditOp::Place(w) => Some(w),
+            _ => None,
+        })
+        .collect()
+}
+
 #[test]
 fn a_cut_tower_falls_and_lands_on_its_stump() {
     let mut server = Server::new(1, None);
@@ -490,23 +533,26 @@ fn a_cut_tower_falls_and_lands_on_its_stump() {
     let (id, bricks) = spawned.expect("a construct");
     assert_eq!(bricks.len(), 3);
 
-    // It falls one brick's height and is put back on the stump.
-    let mut landed = Vec::new();
-    for _ in 0..120 {
+    // It falls one brick's height onto the stump and stays a body there,
+    // asleep, until settled back into the world.
+    let (msgs, asleep) = rest(&mut server, &a, id, 120);
+    assert!(asleep, "comes to rest");
+    assert!(
+        edits(&msgs).is_empty(),
+        "doesn't rejoin the world by itself"
+    );
+    for _ in 0..30 {
         server.tick();
-        let msgs = drain(&a);
-        landed.extend(edits(&msgs).into_iter().map(|(_, _, op)| op));
-        if msgs.contains(&ServerMsg::ConstructGone { id }) {
-            break;
-        }
     }
-    let mut ys: Vec<i64> = landed
-        .iter()
-        .map(|op| match op {
-            EditOp::Place(w) => w.pos[1],
-            other => panic!("{other:?}"),
-        })
-        .collect();
+    assert!(
+        !drain(&a)
+            .iter()
+            .any(|m| matches!(m, ServerMsg::ConstructMove { .. })),
+        "nothing sent while it sleeps"
+    );
+    let top = tower[0].pos[1] as f64;
+    let landed = settle(&mut server, &a, id, DVec3::new(5.0, top + 100.0, 60.0));
+    let mut ys: Vec<i64> = landed.iter().map(|w| w.pos[1]).collect();
     ys.sort();
     let base = tower[0].pos[1];
     assert_eq!(ys, vec![base + 12, base + 24, base + 36]);
@@ -575,27 +621,14 @@ fn a_felled_tree_falls() {
     assert!(bricks >= 4, "{bricks}");
 
     // It topples over, away from the cutter, and lies where it fell.
-    let mut landed = Vec::new();
-    let mut moves = 0;
-    for _ in 0..TICK_HZ * 20 {
-        server.tick();
-        let msgs = drain(&a);
-        moves += msgs
-            .iter()
-            .filter(|m| matches!(m, ServerMsg::ConstructMove { .. }))
-            .count();
-        landed.extend(edits(&msgs).into_iter().filter_map(|(_, _, op)| match op {
-            EditOp::Place(w) => Some(w),
-            _ => None,
-        }));
-        if msgs.contains(&ServerMsg::ConstructGone { id }) {
-            break;
-        }
-    }
-    assert!(
-        server.constructs.is_empty(),
-        "still falling after {moves} moves"
-    );
+    let (msgs, asleep) = rest(&mut server, &a, id, TICK_HZ * 20);
+    let moves = msgs
+        .iter()
+        .filter(|m| matches!(m, ServerMsg::ConstructMove { .. }))
+        .count();
+    assert!(asleep, "still falling after {moves} moves");
+    let landed = settle(&mut server, &a, id, trunk_middle);
+    assert!(server.constructs.is_empty());
     assert!(
         landed.len() >= bricks - 1,
         "{} of {bricks} landed",
@@ -794,7 +827,7 @@ fn chat_commands_answer_the_asker_and_set_the_time_for_all() {
 }
 
 #[test]
-fn a_seat_drives_what_is_built_around_it_and_lands_when_left() {
+fn a_seat_drives_what_is_built_around_it_and_parks_when_left() {
     let mut server = Server::new(1, None);
     let top = ground_top(&mut server) as f64;
     let a = join(&mut server, DVec3::new(5.0, top + 60.0, 60.0));
@@ -863,24 +896,110 @@ fn a_seat_drives_what_is_built_around_it_and_lands_when_left() {
     let f = rot * DVec3::NEG_Z;
     assert!(f.x < -0.3, "turned left: {f}");
 
-    // Getting out lets it settle back into the world.
+    // Getting out leaves it parked, still a body.
     drain(&a);
     a.send(ClientMsg::Leave).unwrap();
-    let mut placed = 0;
-    let mut riding_none = false;
-    for _ in 0..300 {
-        server.tick();
-        let msgs = drain(&a);
-        riding_none |= msgs.contains(&ServerMsg::Riding(None));
-        placed += edits(&msgs)
+    let id = server.constructs[0].id;
+    let (msgs, asleep) = rest(&mut server, &a, id, 300);
+    assert!(msgs.contains(&ServerMsg::Riding(None)));
+    assert!(asleep, "parks");
+    assert!(edits(&msgs).is_empty());
+
+    // It can be driven again from where it's parked.
+    let (parked, _) = server.physics.pose(body);
+    a.send(ClientMsg::Position(parked)).unwrap();
+    a.send(ClientMsg::BoardConstruct { id, seat }).unwrap();
+    server.tick();
+    assert!(
+        drain(&a)
             .iter()
-            .filter(|(_, _, op)| matches!(op, EditOp::Place(_)))
-            .count();
-        if server.constructs.is_empty() {
-            break;
+            .any(|m| matches!(m, ServerMsg::Riding(Some(_))))
+    );
+    a.send(ClientMsg::Leave).unwrap();
+    let (_, asleep) = rest(&mut server, &a, id, 300);
+    assert!(asleep);
+
+    // Settling sets it back into the world.
+    let placed = settle(&mut server, &a, id, parked);
+    assert!(server.constructs.is_empty(), "settled");
+    assert_eq!(placed.len(), 2);
+}
+
+#[test]
+fn constructs_survive_a_restart() {
+    let (dir, saves) = temp_saves("constructs");
+    let (id, before) = {
+        let mut server = Server::new(1, Some(saves()));
+        let a = join(&mut server, DVec3::ZERO);
+        server.tick();
+        let tower: Vec<_> = (0..3).map(|k| tower_brick(&mut server, k)).collect();
+        for b in &tower {
+            a.send(ClientMsg::Edit(0, EditOp::Place(*b))).unwrap();
         }
+        server.tick();
+        a.send(ClientMsg::Position(DVec3::new(5.0, 1000.0, 5.0)))
+            .unwrap();
+        a.send(ClientMsg::Edit(0, EditOp::Remove(tower[1])))
+            .unwrap();
+        server.tick();
+        let id = server.constructs[0].id;
+        let (_, asleep) = rest(&mut server, &a, id, 120);
+        assert!(asleep);
+        (id, server.physics.pose(server.constructs[0].body))
+    };
+    let mut server = Server::new(1, Some(saves()));
+    assert_eq!(server.constructs.len(), 1);
+    let c = &server.constructs[0];
+    assert_eq!((c.id, c.bricks.len()), (id, 1));
+    let after = server.physics.pose(c.body);
+    assert!(after.0.distance(before.0) < 1e-3, "{after:?} {before:?}");
+    // A joining client is told about it.
+    let a = join(&mut server, DVec3::ZERO);
+    server.tick();
+    let msgs = drain(&a);
+    assert!(
+        msgs.iter()
+            .any(|m| matches!(m, ServerMsg::ConstructSpawn { id: i, .. } if *i == id))
+    );
+    // Still asleep: nothing to simulate.
+    assert!(server.physics.asleep(server.constructs[0].body));
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn settled_bricks_fall_again_when_their_support_goes() {
+    let mut server = Server::new(1, None);
+    let a = join(&mut server, DVec3::ZERO);
+    server.tick();
+    drain(&a);
+    // A tower of four; cut the second so the top two fall onto the stump,
+    // and settle them there, unconnected: they rest on it.
+    let tower: Vec<_> = (0..4).map(|k| tower_brick(&mut server, k)).collect();
+    for b in &tower {
+        a.send(ClientMsg::Edit(0, EditOp::Place(*b))).unwrap();
     }
-    assert!(riding_none);
-    assert!(server.constructs.is_empty(), "landed");
-    assert_eq!(placed, 2);
+    server.tick();
+    a.send(ClientMsg::Position(DVec3::new(5.0, 1000.0, 5.0)))
+        .unwrap();
+    a.send(ClientMsg::Edit(0, EditOp::Remove(tower[1])))
+        .unwrap();
+    server.tick();
+    let id = server.constructs[0].id;
+    assert!(rest(&mut server, &a, id, 120).1);
+    let top = tower[0].pos[1] as f64;
+    let landed = settle(&mut server, &a, id, DVec3::new(5.0, top + 100.0, 60.0));
+    assert_eq!(landed.len(), 2);
+    assert!(server.constructs.is_empty(), "held up by resting");
+
+    // Taking the stump away leaves them resting on nothing: they fall.
+    a.send(ClientMsg::Edit(0, EditOp::Remove(tower[0])))
+        .unwrap();
+    server.tick();
+    let msgs = drain(&a);
+    let spawned = msgs.iter().find_map(|m| match m {
+        ServerMsg::ConstructSpawn { bricks, .. } => Some(bricks.len()),
+        _ => None,
+    });
+    assert_eq!(spawned, Some(2), "the two fall again");
 }

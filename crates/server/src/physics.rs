@@ -18,11 +18,8 @@ use superbrick_common::world::{Brick, BrickKey, World};
 pub const UNITS_PER_METRE: f64 = 100.0;
 /// Physics steps per server tick.
 const SUBSTEPS: usize = 4;
-/// Metres per second².
-const GRAVITY: f32 = 20.0;
-/// A body counts as still below these speeds (m/s, rad/s).
-const STILL_SPEED: f32 = 0.05;
-const STILL_SPIN: f32 = 0.1;
+/// Metres per second²: the same as the player's (11 m/s²).
+const GRAVITY: f32 = 11.0;
 /// A driven vehicle floats on springs at its bottom corners, each pushing
 /// up when the ground is within `HOVER` units below it.
 const HOVER: f64 = 36.0;
@@ -100,6 +97,32 @@ impl Physics {
         handle
     }
 
+    /// Put a body at `at` (where its centre is, in units) turned by `rot`,
+    /// asleep: a construct coming back from a save.
+    pub fn place_asleep(&mut self, h: RigidBodyHandle, at: DVec3, rot: DQuat) {
+        let b = &mut self.world.bodies[h];
+        let q = rot.as_quat();
+        b.set_translation(to_r(at), false);
+        b.set_rotation(
+            rapier3d::math::Rotation::from_xyzw(q.x, q.y, q.z, q.w),
+            false,
+        );
+        b.set_linvel(rapier3d::math::Vector::ZERO, false);
+        b.set_angvel(rapier3d::math::Vector::ZERO, false);
+        b.sleep();
+    }
+
+    /// Whether the body is asleep: at rest, not simulated until something
+    /// wakes it.
+    pub fn asleep(&self, h: RigidBodyHandle) -> bool {
+        self.world.bodies[h].is_sleeping()
+    }
+
+    /// Wake a body: something near it changed.
+    pub fn wake(&mut self, h: RigidBodyHandle) {
+        self.world.bodies[h].wake_up(true);
+    }
+
     pub fn remove_body(&mut self, h: RigidBodyHandle) {
         self.drivers.remove(&h);
         self.world.remove_body_with_colliders(h, true);
@@ -124,11 +147,6 @@ impl Physics {
             offset: moved - centre.as_dvec3(),
             rot: rot.as_quat().to_array(),
         }
-    }
-
-    pub fn still(&self, h: RigidBodyHandle) -> bool {
-        let b = &self.world.bodies[h];
-        b.is_sleeping() || (b.linvel().length() < STILL_SPEED && b.angvel().length() < STILL_SPIN)
     }
 
     /// The body's bounds, in units.

@@ -376,6 +376,14 @@ impl Session {
         let _ = self.end().send(ClientMsg::Board(seat));
     }
 
+    pub fn board_construct(&mut self, id: u32, seat: WireBrick) {
+        let _ = self.end().send(ClientMsg::BoardConstruct { id, seat });
+    }
+
+    pub fn settle(&mut self, id: u32) {
+        let _ = self.end().send(ClientMsg::Settle { id });
+    }
+
     pub fn leave(&mut self) {
         let _ = self.end().send(ClientMsg::Leave);
     }

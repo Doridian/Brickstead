@@ -90,7 +90,17 @@ pub struct Terrain {
     lod_queue: Vec<LodKey>,
     /// Messages for the server.
     outbox: Vec<ClientMsg>,
+    /// Constructs: their bricks as spawned, and where they are now.
+    constructs: HashMap<u32, Loose>,
     ctx: Arc<Context>,
+}
+
+/// A construct as the client knows it, for aiming at.
+struct Loose {
+    world: World,
+    centre: glam::DVec3,
+    offset: glam::DVec3,
+    rot: glam::DQuat,
 }
 
 fn column(pos: SectionPos) -> IVec2 {
@@ -117,6 +127,7 @@ impl Terrain {
             lod_meshing: HashSet::new(),
             lod_queue: Vec::new(),
             outbox: Vec::new(),
+            constructs: HashMap::new(),
             world: World::new(),
             columns: HashMap::new(),
             incoming: VecDeque::new(),
@@ -186,12 +197,27 @@ impl Terrain {
                     .collect();
                 let centre = glam::I64Vec3::from_array(centre).as_dvec3();
                 emit(TerrainEvent::Construct(id, centre, meshes));
+                self.constructs.insert(
+                    id,
+                    Loose {
+                        world,
+                        centre,
+                        offset: glam::DVec3::ZERO,
+                        rot: glam::DQuat::IDENTITY,
+                    },
+                );
             }
             ServerMsg::ConstructMove { id, offset, rot } => {
                 let rot = glam::Quat::from_array(rot).normalize().as_dquat();
+                if let Some(c) = self.constructs.get_mut(&id) {
+                    (c.offset, c.rot) = (offset, rot);
+                }
                 emit(TerrainEvent::ConstructMove(id, offset, rot))
             }
-            ServerMsg::ConstructGone { id } => emit(TerrainEvent::ConstructGone(id)),
+            ServerMsg::ConstructGone { id } => {
+                self.constructs.remove(&id);
+                emit(TerrainEvent::ConstructGone(id))
+            }
             ServerMsg::Welcome { .. }
             | ServerMsg::Players(_)
             | ServerMsg::Chat(_)
@@ -207,6 +233,29 @@ impl Terrain {
     /// Messages to send to the server.
     pub fn take_outbox(&mut self) -> Vec<ClientMsg> {
         std::mem::take(&mut self.outbox)
+    }
+
+    /// The nearest construct brick along a ray, within `max`: the
+    /// construct's id, the brick (where it was as spawned) and the
+    /// distance.
+    pub fn raycast_constructs(
+        &self,
+        origin: glam::DVec3,
+        dir: glam::DVec3,
+        max: f64,
+    ) -> Option<(u32, Brick, f64)> {
+        let mut best: Option<(u32, Brick, f64)> = None;
+        for (&id, c) in &self.constructs {
+            let back = c.rot.inverse();
+            let o = c.centre + back * (origin - c.centre - c.offset);
+            let reach = best.map_or(max, |b| b.2);
+            if let Some(hit) = c.world.raycast(&self.ctx.reg, o, back * dir, reach)
+                && let Some(brick) = c.world.get(hit.brick)
+            {
+                best = Some((id, brick, hit.t));
+            }
+        }
+        best
     }
 
     /// The first brick along a ray, with the face hit and the distance.

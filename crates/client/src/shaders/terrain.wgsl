@@ -190,44 +190,64 @@ fn fs_glass(in: VsOut) -> @location(0) vec4<f32> {
 }
 
 // ---------------------------------------------------------------------------
-// Water's surface: not bricks but a liquid. Waves ruffle its normal (a few
-// travelling sine waves anchored to the world, plus rings where things
-// disturb it), the sky shows in it more towards grazing angles, the sun
-// glints off it, and it absorbs what's behind it by how much water the
-// view passes through, from the depth buffer: clear in the shallows, deep
-// blue further out, with foam where it laps at the shore.
+// Water's surface: not bricks but a liquid. Waves ruffle its normal (a dozen
+// travelling sine waves anchored to the world, finer ones fading out with
+// distance before they'd shimmer, plus rings where things disturb it). The
+// scene behind it (copied just before) is seen bent through the waves and
+// absorbed by how much water the view passes through, red first: clear in
+// the shallows, teal and then deep blue further out. The sky reflects off
+// it more towards grazing angles, the sun glints, and foam laps at the
+// shore. Without a copy of the scene it blends over what's behind instead.
 
 @group(3) @binding(0) var scene_depth: texture_depth_2d;
+@group(3) @binding(1) var scene_colour: texture_2d<f32>;
 
 // World distance (units) after which the wave pattern repeats; the
 // camera's position comes wrapped to it, so wave vectors are whole
 // multiples of 2π/WAVE_PERIOD.
 const WAVE_PERIOD = 6400.0;
+const TAU = 6.283185307;
 // The palette's water colour (`colour::WATER`).
 const WATER_COLOUR = 11u;
-const TAU = 6.283185307;
-// How far light gets through the water (units) before most is gone.
-const WATER_CLEAR = 70.0;
+// How far (units) red, green and blue light get through the water before
+// most of it is gone.
+const WATER_CLEAR = vec3(45.0, 110.0, 170.0);
+// Light scattered back out of deep water.
+const WATER_DEEP = vec3(0.015, 0.09, 0.13);
+// How far (pixels at a thick enough layer) the waves bend what's behind.
+const REFRACT_PIXELS = 28.0;
 
-// The surface's slope (d height / dx, d height / dz) at world `xz`.
-fn wave_slope(xz: vec2<f32>, t: f32) -> vec2<f32> {
+// The surface's slope (d height / dx, d height / dz) at world `xz`, for a
+// pixel that covers `footprint` units.
+fn wave_slope(xz: vec2<f32>, t: f32, footprint: f32) -> vec2<f32> {
     // (wave numbers in whole periods, slope amplitude).
-    var waves = array<vec3<f32>, 6>(
-        vec3(31.0, -17.0, 0.05),
-        vec3(-23.0, 41.0, 0.045),
-        vec3(59.0, 37.0, 0.035),
-        vec3(-71.0, 89.0, 0.03),
-        vec3(113.0, -97.0, 0.025),
-        vec3(-151.0, -173.0, 0.02),
+    var waves = array<vec3<f32>, 12>(
+        vec3(23.0, -11.0, 0.06),
+        vec3(-17.0, 29.0, 0.05),
+        vec3(47.0, 31.0, 0.045),
+        vec3(-61.0, 73.0, 0.04),
+        vec3(97.0, -83.0, 0.035),
+        vec3(-131.0, -149.0, 0.035),
+        vec3(181.0, 67.0, 0.03),
+        vec3(-211.0, 193.0, 0.03),
+        vec3(293.0, -241.0, 0.025),
+        vec3(-353.0, -317.0, 0.025),
+        vec3(463.0, 151.0, 0.02),
+        vec3(-547.0, 499.0, 0.02),
     );
     var slope = vec2(0.0);
-    for (var i = 0; i < 6; i++) {
+    for (var i = 0; i < 12; i++) {
         let k = waves[i].xy * (TAU / WAVE_PERIOD);
         let kl = length(k);
+        // Gone before a wave is under about three pixels long.
+        let fade = clamp((TAU / kl / footprint - 3.0) / 4.0, 0.0, 1.0);
         // Deep-water waves: speed from their length (gravity toned down
         // for toy-sized water).
-        let omega = sqrt(400.0 * kl);
-        slope += waves[i].z * (k / kl) * cos(dot(k, xz) - omega * t);
+        let omega = sqrt(500.0 * kl);
+        // Sharper crests than a sine: a touch of the second harmonic.
+        let ph = dot(k, xz) - omega * t;
+        let shape = cos(ph) + 0.3 * cos(2.0 * ph + 1.0);
+        slope += fade * waves[i].z * (k / kl) * shape;
     }
     return slope;
 }
@@ -246,20 +266,35 @@ fn ripple_slope(rel_xz: vec2<f32>) -> vec2<f32> {
         let width = 12.0 + 20.0 * r.z;
         let band = exp(-pow((dist - front) / width, 2.0));
         let amp = r.w * exp(-1.3 * r.z) * band / (1.0 + dist * 0.01);
-        slope += (d / dist) * amp * 0.25 * cos(TAU * (dist - front) / 22.0);
+        slope += (d / dist) * amp * 0.35 * cos(TAU * (dist - front) / 22.0);
     }
     return slope;
 }
 
+// The sky seen along `dir`: paler and brighter at the horizon.
+fn sky_along(dir: vec3<f32>) -> vec3<f32> {
+    let up = clamp(dir.y, 0.0, 1.0);
+    let horizon = mix(g.sky.rgb, vec3(1.0), 0.3);
+    let zenith = g.sky.rgb * vec3(0.55, 0.7, 1.0);
+    return mix(horizon, zenith, sqrt(up));
+}
+
+// View depth (units) of a reversed infinite depth value (NEAR is 1).
+fn view_depth(z: f32) -> f32 {
+    return 1.0 / max(z, 1e-7);
+}
+
 @fragment
 fn fs_water(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    // Units a pixel covers here (before any branching, for fwidth).
+    let footprint = max(length(fwidth(in.rel.xz)), 1e-3);
     let base = colours[in.face_edges_colour.z].rgb;
     let to_eye = normalize(-in.rel);
     var n = in.normal;
     // Waves on top faces only; walls of water stay flat.
     if in.face_edges_colour.x == 2u {
         let xz = in.rel.xz + g.water.yz;
-        let s = wave_slope(xz, g.water.x) + ripple_slope(in.rel.xz);
+        let s = wave_slope(xz, g.water.x, footprint) + ripple_slope(in.rel.xz);
         n = normalize(vec3(-s.x, 1.0, -s.y));
     }
     // Seen from underneath.
@@ -268,43 +303,70 @@ fn fs_water(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<
         return vec4(lit * 0.5, 0.5);
     }
 
-    // How much water the view passes through to whatever is behind it.
+    let size = vec2<i32>(g.screen.xy);
     let px = vec2<i32>(in.clip.xy);
-    let behind = textureLoad(scene_depth, px, 0);
-    // Reversed infinite depth: view depth is NEAR / depth (NEAR is 1).
-    let z_surface = 1.0 / in.clip.z;
+    let dist = length(in.rel);
+    let z_surface = view_depth(in.clip.z);
+    // Units along the view ray per unit of view depth.
+    let ray = dist / z_surface;
+
+    // How much water the view passes through to what's behind it,
+    // looking a little aside where the waves bend the view (unless what's
+    // there is in front of the water).
+    let straight = textureLoad(scene_depth, px, 0);
     var thick = 1e5;
+    if straight > 0.0 {
+        thick = max(view_depth(straight) - z_surface, 0.0) * ray;
+    }
+    let bend = vec2(n.x, n.z) * REFRACT_PIXELS * clamp(thick / 40.0, 0.0, 1.0)
+        * clamp(300.0 / dist, 0.0, 1.0);
+    var spx = clamp(px + vec2<i32>(bend), vec2(0), size - 1);
+    var behind = textureLoad(scene_depth, spx, 0);
+    if behind > in.clip.z {
+        spx = px;
+        behind = straight;
+    }
+    thick = 1e5;
     if behind > 0.0 {
-        let z_behind = 1.0 / behind;
-        // Along the ray, not just the view axis.
-        thick = max(z_behind - z_surface, 0.0) * length(in.rel) / z_surface;
+        thick = max(view_depth(behind) - z_surface, 0.0) * ray;
     }
     let through = exp(-thick / WATER_CLEAR);
 
-    // Sky reflected, more of it towards grazing angles.
+    // The sky reflected, more of it towards grazing angles, and the sun.
     let cos_v = clamp(dot(n, to_eye), 0.0, 1.0);
     let fresnel = 0.02 + 0.98 * pow(1.0 - cos_v, 5.0);
     let refl = reflect(-to_eye, n);
-    let sky = mix(g.sky.rgb, g.sky.rgb * vec3(0.6, 0.75, 1.05), clamp(refl.y, 0.0, 1.0));
+    let reflected = sky_along(refl);
     let sunlit = sunlight(in.rel, vec3(0.0, 1.0, 0.0));
-    let glint = pow(max(dot(refl, normalize(g.sun.xyz + vec3(0.0, 1e-4, 0.0))), 0.0), 300.0)
-        * length(g.sun.xyz) * sunlit * 6.0;
+    let sun_dir = normalize(g.sun.xyz + vec3(0.0, 1e-4, 0.0));
+    let sun_strength = length(g.sun.xyz);
+    let towards = max(dot(refl, sun_dir), 0.0);
+    let glint = (pow(towards, 900.0) * 10.0 + pow(towards, 60.0) * 0.2) * sun_strength * sunlit;
 
-    // The water's own colour, lit, where it's deep enough to show.
-    let light = (0.35 + 0.15 * n.y) * g.sun.w + 0.5 * max(dot(n, g.sun.xyz), 0.0) * sunlit;
-    var deep = base * 0.7 * light;
-    // Foam where it meets the shore.
+    // Light scattered back out of the water, and foam where it meets the
+    // shore.
+    let light = g.sun.w * 1.5 + max(sun_dir.y, 0.0) * sun_strength * sunlit;
+    let deep = WATER_DEEP * light;
     let foam = (1.0 - smoothstep(0.0, 5.0, thick))
         * (0.6 + 0.4 * sin(0.4 * (in.rel.x + g.water.y) + 0.3 * (in.rel.z + g.water.z) + 2.0 * g.water.x));
-    deep = mix(deep, vec3(0.9) * (g.sun.w + 0.3), foam * 0.6);
-    // Always a little blue, even where it's shallow.
-    let cover = max(max(1.0 - through, 0.18), foam * 0.6);
+    let foam_colour = vec3(0.9) * (g.sun.w + 0.3);
+    let fog = 1.0 - exp(-dist * g.sky.w);
 
-    // Premultiplied: water over what's behind, then the reflection.
-    let body = deep * cover * (1.0 - fresnel);
-    let rgb = body + sky * fresnel + vec3(glint);
+    if g.refract.x > 0.5 {
+        // What's behind, bent, absorbed and filled in by the water's own
+        // light.
+        let scene = textureLoad(scene_colour, spx, 0).rgb;
+        var body = scene * through + deep * (1.0 - through);
+        body = mix(body, foam_colour, foam * 0.6);
+        let rgb = body * (1.0 - fresnel) + reflected * fresnel + vec3(glint);
+        return vec4(mix(rgb, g.sky.rgb, fog), 1.0);
+    }
+
+    // Without the scene: blend over it, premultiplied, always a little
+    // blue even where it's shallow.
+    let cover = max(max(1.0 - dot(through, vec3(1.0 / 3.0)), 0.18), foam * 0.6);
+    let own = mix(mix(deep, base * 0.5 * light, 0.5), foam_colour, foam * 0.6);
+    let rgb = own * cover * (1.0 - fresnel) + reflected * fresnel + vec3(glint);
     let alpha = 1.0 - (1.0 - cover) * (1.0 - fresnel);
-    // Fog over the distance, as everything else.
-    let fog = 1.0 - exp(-length(in.rel) * g.sky.w);
     return vec4(mix(rgb, g.sky.rgb * alpha, fog), alpha);
 }
