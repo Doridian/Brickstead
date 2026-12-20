@@ -10,6 +10,7 @@ mod camera;
 mod chat;
 mod clouds;
 mod font;
+mod inventory;
 mod jobs;
 mod light;
 mod lod;
@@ -22,6 +23,7 @@ mod session;
 mod sky;
 mod sound;
 mod terrain;
+mod ui;
 mod water;
 #[cfg(target_arch = "wasm32")]
 mod webnet;

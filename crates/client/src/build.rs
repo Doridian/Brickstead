@@ -177,15 +177,50 @@ impl Builder {
         let Some((brick, _, _)) = terrain.raycast(eye, dir, REACH) else {
             return false;
         };
+        self.pick_brick(&brick);
+        true
+    }
+
+    /// Take `brick`'s shape, colour and turn, as [`Self::pick`] does.
+    pub fn pick_brick(&mut self, brick: &Brick) {
         match self.hotbar.iter().position(|&s| s == brick.kind.shape) {
             Some(slot) => self.selected = slot,
             None => self.hotbar[self.selected] = brick.kind.shape,
         }
-        self.colour = brick.kind.colour.0;
+        // An unlit lamp is still a lamp to build with.
+        self.colour = if superbrick_common::colour::is_buildable(brick.kind.colour) {
+            brick.kind.colour.0
+        } else {
+            superbrick_common::colour::LAMP.0
+        };
         if let Some(yaw) = (0..4).find(|&y| Orientation::yaw(y) == brick.orient) {
             self.yaw = yaw;
         }
-        true
+    }
+
+    /// Put `shape` in the selected slot (from the inventory).
+    pub fn set_shape(&mut self, shape: ShapeId) {
+        self.hotbar[self.selected] = shape;
+    }
+
+    pub fn set_colour(&mut self, colour: u16) {
+        self.colour = colour;
+    }
+
+    pub fn colour(&self) -> u16 {
+        self.colour
+    }
+
+    /// The selected slot's shape.
+    pub fn shape(&self) -> ShapeId {
+        self.hotbar[self.selected]
+    }
+
+    /// Move the selection `steps` slots along, wrapping (the mouse wheel
+    /// while the inventory is open).
+    pub fn scroll(&mut self, steps: i32) {
+        let n = self.hotbar.len() as i32;
+        self.selected = (self.selected as i32 - steps).rem_euclid(n) as usize;
     }
 
     /// The edit for breaking the brick under the crosshair.
@@ -299,6 +334,62 @@ mod tests {
         assert_eq!((min.x, min.y), (80, 8));
         let min = placement(DVec3::new(5.0, 36.0, 5.0), Dir::NegY, size, 36);
         assert_eq!(min.y, 24);
+    }
+
+    fn brick_of(reg: &ShapeRegistry, name: &str, colour: Colour, yaw: u8) -> Brick {
+        Brick {
+            kind: BrickKind {
+                shape: reg.by_name(name).unwrap(),
+                colour,
+            },
+            pos: I64Vec3::ZERO,
+            orient: Orientation::yaw(yaw),
+            flags: BrickFlags::default(),
+        }
+    }
+
+    #[test]
+    fn pick_selects_the_slot_that_has_the_shape() {
+        let reg = ShapeRegistry::builtin();
+        let mut b = Builder::new(&reg);
+        let slots = b.hotbar.clone();
+        // brick_1x1 is the fourth slot of the first page.
+        b.pick_brick(&brick_of(&reg, "brick_1x1", Colour(5), 1));
+        assert_eq!(b.selected, 3);
+        assert_eq!(b.hotbar, slots, "no slot changed");
+        assert_eq!((b.colour, b.yaw), (5, 1));
+    }
+
+    #[test]
+    fn pick_puts_a_new_shape_in_the_selected_slot() {
+        let reg = ShapeRegistry::builtin();
+        let mut b = Builder::new(&reg);
+        b.key(KeyCode::Digit3);
+        b.pick_brick(&brick_of(
+            &reg,
+            "flower",
+            superbrick_common::colour::LAMP_OFF,
+            0,
+        ));
+        assert_eq!(b.selected, 2);
+        assert_eq!(b.shape(), reg.by_name("flower").unwrap());
+        // Picking an unlit lamp builds lit ones.
+        assert_eq!(b.colour, superbrick_common::colour::LAMP.0);
+        // The pick stays on its page.
+        b.key(KeyCode::Tab);
+        b.key(KeyCode::Tab);
+        b.key(KeyCode::Tab);
+        assert_eq!(b.shape(), reg.by_name("flower").unwrap());
+    }
+
+    #[test]
+    fn scrolling_wraps_round_the_hotbar() {
+        let reg = ShapeRegistry::builtin();
+        let mut b = Builder::new(&reg);
+        b.scroll(1);
+        assert_eq!(b.selected, SLOTS - 1);
+        b.scroll(-2);
+        assert_eq!(b.selected, 1);
     }
 
     #[test]

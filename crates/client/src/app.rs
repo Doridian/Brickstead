@@ -63,6 +63,22 @@ fn hotbar_brick(
     let (min, max) = (bounds.min.as_vec3(), bounds.max.as_vec3());
     Some((mesh, pos.as_vec3() + (min + max) / 2.0, max - min))
 }
+/// The inventory, closed; dev aid: SUPERBRICK_INVENTORY=1 opens it (for
+/// screenshots), or =x,y opens it with the pointer at that pixel.
+fn dev_inventory() -> crate::inventory::Inventory {
+    #[allow(unused_mut)]
+    let mut inv = crate::inventory::Inventory::default();
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Ok(v) = std::env::var("SUPERBRICK_INVENTORY") {
+        inv.set_open(true);
+        let xy: Vec<f32> = v.split(',').filter_map(|n| n.trim().parse().ok()).collect();
+        if let [x, y] = xy[..] {
+            inv.cursor = Some(glam::Vec2::new(x, y));
+        }
+    }
+    inv
+}
+
 /// Distance (units) between the ripples a wader or a moving construct
 /// leaves.
 const WADE_STEP: f64 = 30.0;
@@ -201,6 +217,8 @@ pub fn run() -> anyhow::Result<()> {
         held: None,
         ride_yaw: None,
         hotbar_shown: None,
+        inventory: dev_inventory(),
+        icons_shown: None,
         driven: (0, 0),
         debug: false,
         ghost: None,
@@ -247,6 +265,10 @@ struct App {
     ride_yaw: Option<f64>,
     /// The hotbar shapes and colour last meshed for the hotbar.
     hotbar_shown: Option<(Vec<superbrick_common::shape::ShapeId>, u16)>,
+    /// The creative inventory (E), and the colour its icons were last
+    /// meshed in, while they're shown.
+    inventory: crate::inventory::Inventory,
+    icons_shown: Option<u16>,
     driven: (i8, i8),
     /// Whether the debug overlay (F3) shows.
     debug: bool,
@@ -421,13 +443,105 @@ impl App {
             renderer.set_hotbar(&slots);
             self.hotbar_shown = Some(showing);
         }
+        // The inventory: its panel, and its shapes' icons in the colour.
+        let inv = &mut self.inventory;
+        if !inv.is_open() {
+            if self.icons_shown.take().is_some() {
+                renderer.set_ui(&[]);
+                renderer.set_icons(&[]);
+                renderer.set_icon_places(Vec::new());
+            }
+            return;
+        }
+        let colour = self.builder.colour();
+        inv.layout(reg, renderer.size());
+        let hover = inv.hover();
+        let layout = inv.layout(reg, renderer.size());
+        renderer.set_ui(&layout.draw(
+            reg,
+            hover,
+            (self.builder.shape(), colour),
+            self.builder.hud(reg).selected,
+        ));
+        if self.icons_shown != Some(colour) {
+            let icons: Vec<_> = layout
+                .shape_cells()
+                .map(|(shape, _)| hotbar_brick(reg, shape, colour))
+                .collect();
+            renderer.set_icons(&icons);
+            self.icons_shown = Some(colour);
+        }
+        // The one pointed at turns slowly, to show all of it.
+        let spin = self.started.elapsed().as_secs_f32() * 1.5;
+        let places = layout
+            .shape_cells()
+            .map(|(shape, rect)| {
+                let turn = if hover == Some(crate::inventory::Target::Shape(shape)) {
+                    spin
+                } else {
+                    0.0
+                };
+                (rect.centre(), rect.size.x, turn)
+            })
+            .collect();
+        renderer.set_icon_places(places);
+    }
+
+    /// Open or close the inventory: the pointer goes free to point at it,
+    /// and back to looking round after.
+    fn set_inventory(&mut self, open: bool) {
+        if self.inventory.is_open() == open {
+            return;
+        }
+        self.inventory.set_open(open);
+        self.held = None;
+        self.fly.release_all();
+        self.set_grab(!open);
+        self.audio.play(crate::sound::Sound::Tick, 1.0);
+    }
+
+    /// A click in the open inventory: a shape goes in the selected slot, a
+    /// colour becomes the colour.
+    fn inventory_click(&mut self) {
+        let Some(target) = self.inventory.hover() else {
+            return;
+        };
+        match target {
+            crate::inventory::Target::Shape(shape) => self.builder.set_shape(shape),
+            crate::inventory::Target::Colour(c) => self.builder.set_colour(c),
+        }
+        self.audio.play(crate::sound::Sound::Tick, 1.0);
+    }
+
+    /// Whether E should drive (or get out): riding, or aiming at a seat.
+    fn aiming_at_seat(&self) -> bool {
+        if self.session.riding().is_some() {
+            return true;
+        }
+        let Some(terrain) = self.session.terrain() else {
+            return false;
+        };
+        let reg = terrain.registry();
+        let is_seat = |b: &Brick| reg.get(b.kind.shape).is_some_and(|s| s.is_seat());
+        if let Some((_, brick)) = self.aimed_construct() {
+            return is_seat(&brick);
+        }
+        let (eye, dir) = (
+            self.camera.pos,
+            self.camera.forward().as_dvec3().normalize(),
+        );
+        terrain
+            .raycast(eye, dir, crate::build::REACH)
+            .is_some_and(|(b, _, _)| is_seat(&b))
     }
 
     /// Break (left), place (right) or pick (middle) at the crosshair.
     fn click(&mut self, button: MouseButton) {
         // Loose things aren't built on or broken, but set down first.
-        if self.aimed_construct().is_some() {
-            if !matches!(button, MouseButton::Middle) {
+        if let Some((_, brick)) = self.aimed_construct() {
+            if matches!(button, MouseButton::Middle) {
+                self.builder.pick_brick(&brick);
+            } else {
                 self.chat
                     .push("that's loose: press G to set it into the world first".into());
             }
@@ -1005,6 +1119,26 @@ impl ApplicationHandler<UserEvent> for App {
                     self.debug = !self.debug;
                     return;
                 }
+                if self.inventory.is_open() {
+                    // Open: E or Escape closes it; the hotbar keys still
+                    // work, the walking ones don't.
+                    if pressed && !event.repeat {
+                        match code {
+                            KeyCode::KeyE | KeyCode::Escape => self.set_inventory(false),
+                            _ => {
+                                if self.builder.key(code) {
+                                    self.audio.play(crate::sound::Sound::Tick, 1.0);
+                                }
+                            }
+                        }
+                    }
+                    return;
+                }
+                if pressed && !event.repeat && code == KeyCode::KeyE && !self.pointer_locked() {
+                    // With the pointer already free (after Escape, say).
+                    self.set_inventory(true);
+                    return;
+                }
                 if code == KeyCode::Escape && event.state == ElementState::Pressed {
                     self.set_grab(false);
                     self.fly.release_all();
@@ -1016,7 +1150,8 @@ impl ApplicationHandler<UserEvent> for App {
                     match code {
                         KeyCode::KeyZ => self.undo(false),
                         KeyCode::KeyY => self.undo(true),
-                        KeyCode::KeyE => self.ride(),
+                        KeyCode::KeyE if self.aiming_at_seat() => self.ride(),
+                        KeyCode::KeyE => self.set_inventory(true),
                         KeyCode::KeyG => self.settle(),
                         KeyCode::KeyM => {
                             self.audio.muted = !self.audio.muted;
@@ -1029,6 +1164,19 @@ impl ApplicationHandler<UserEvent> for App {
                             }
                         }
                     }
+                }
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                self.inventory.cursor = Some(glam::Vec2::new(position.x as f32, position.y as f32));
+            }
+            WindowEvent::CursorLeft { .. } => self.inventory.cursor = None,
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button,
+                ..
+            } if self.inventory.is_open() => {
+                if button == MouseButton::Left {
+                    self.inventory_click();
                 }
             }
             WindowEvent::MouseInput {
@@ -1053,6 +1201,19 @@ impl ApplicationHandler<UserEvent> for App {
             } => {
                 if self.held.is_some_and(|(b, _)| b == button) {
                     self.held = None;
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } if self.inventory.is_open() => {
+                // The wheel picks the slot to fill, while the inventory's
+                // open.
+                let steps = match delta {
+                    winit::event::MouseScrollDelta::LineDelta(_, y) => y,
+                    winit::event::MouseScrollDelta::PixelDelta(p) => p.y as f32 / 50.0,
+                };
+                let steps = steps.round() as i32;
+                if steps != 0 {
+                    self.builder.scroll(steps);
+                    self.audio.play(crate::sound::Sound::Tick, 1.0);
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => self.fly.scroll(delta),

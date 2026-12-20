@@ -112,6 +112,16 @@ pub fn index(c: char) -> u8 {
     }
 }
 
+/// Whether pixel (`x`, `y`) of `c`'s glyph is lit (y down, 5 × 8).
+pub fn lit(c: char, x: usize, y: usize) -> bool {
+    x < 5
+        && y < 8
+        && GLYPHS[index(c) as usize]
+            .split('|')
+            .nth(y)
+            .is_some_and(|row| row.as_bytes()[x] == b'#')
+}
+
 /// Every glyph as two words: rows 0-3 then rows 4-7, five bits a row,
 /// bit `5 * row + column`.
 pub fn packed() -> [[u32; 4]; FONT_VECS] {

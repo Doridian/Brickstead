@@ -190,6 +190,12 @@ pub struct Renderer {
     /// Each hotbar slot's brick: its mesh, the middle of its bounds and
     /// their size (units), if the slot has one.
     hotbar: Vec<Option<(GpuSection, Vec3, Vec3)>>,
+    /// Menus (the inventory) drawn flat over the frame, and the bricks
+    /// shown in them like the hotbar's: a mesh with the middle and size of
+    /// its bounds, and where (see `set_icon_places`).
+    ui: crate::ui::UiPass,
+    icons: Vec<Option<(GpuSection, Vec3, Vec3)>>,
+    icon_places: Vec<(Vec2, f32, f32)>,
     /// See `set_water`.
     water: (f64, Vec<(DVec3, f32, f32)>, bool),
     /// Water's surface, drawn after the opaque scene with its depth to hand.
@@ -704,7 +710,11 @@ impl Renderer {
             target_format,
             terrain_src,
         );
+        let ui = crate::ui::UiPass::new(&device, target_format);
         Ok(Self {
+            ui,
+            icons: Vec::new(),
+            icon_places: Vec::new(),
             surface,
             device,
             queue,
@@ -879,6 +889,51 @@ impl Renderer {
                     .map(|(mesh, mid, size)| (self.gpu_section(mesh), *mid, *size))
             })
             .collect();
+    }
+
+    /// Flat rectangles to draw over the frame (a menu), in pixels.
+    pub fn set_ui(&mut self, rects: &[crate::ui::UiRect]) {
+        self.ui.set(rects);
+    }
+
+    /// Bricks to show in a menu, like the hotbar's; placed by
+    /// `set_icon_places`, one place each.
+    pub fn set_icons(&mut self, icons: &[Option<(SectionMesh, Vec3, Vec3)>]) {
+        self.icons = icons
+            .iter()
+            .map(|s| {
+                s.as_ref()
+                    .map(|(mesh, mid, size)| (self.gpu_section(mesh), *mid, *size))
+            })
+            .collect();
+    }
+
+    /// Where each icon goes: the middle of its cell in window pixels (y
+    /// down), the cell's size, and a turn (radians) about the vertical.
+    pub fn set_icon_places(&mut self, places: Vec<(Vec2, f32, f32)>) {
+        self.icon_places = places;
+    }
+
+    /// The window's size in pixels.
+    pub fn size(&self) -> Vec2 {
+        Vec2::new(self.config.width as f32, self.config.height as f32)
+    }
+
+    /// The bricks drawn over the frame, in the order of `hud_view`'s
+    /// offsets: the hotbar's, then the menu's icons.
+    fn hud_meshes(&self) -> Vec<&GpuSection> {
+        let hotbar = self
+            .hotbar
+            .iter()
+            .flatten()
+            .filter(|_| self.hud.is_some())
+            .map(|(g, _, _)| g);
+        let icons = self
+            .icons
+            .iter()
+            .zip(&self.icon_places)
+            .filter_map(|(icon, _)| Some(&icon.as_ref()?.0));
+        hotbar.chain(icons).collect()
     }
 
     pub fn set_avatar_mesh(&mut self, mesh: &SectionMesh) {
@@ -1584,8 +1639,17 @@ impl Renderer {
             pass.set_pipeline(&self.overlay);
             pass.draw(0..3, 0..1);
         }
-        if self.hotbar.iter().any(Option::is_some) {
-            // The hotbar's bricks, over everything, in their own depth.
+        self.ui.draw(
+            &self.device,
+            &self.queue,
+            &mut encoder,
+            &view,
+            Vec2::new(self.config.width as f32, self.config.height as f32),
+        );
+        let hud_meshes = self.hud_meshes();
+        if !hud_meshes.is_empty() {
+            // The hotbar's bricks (and a menu's), over everything, in their
+            // own depth.
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("hotbar"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1611,12 +1675,10 @@ impl Renderer {
             });
             pass.set_bind_group(0, &self.hud_bind, &[]);
             pass.set_bind_group(2, &self.shadow_bind, &[]);
-            let slots: Vec<(u32, &GpuSection)> = self
-                .hotbar
-                .iter()
-                .flatten()
+            let slots: Vec<(u32, &GpuSection)> = hud_meshes
+                .into_iter()
                 .enumerate()
-                .map(|(k, (g, _, _))| (hotbar_at + k as u32, g))
+                .map(|(k, g)| (hotbar_at + k as u32, g))
                 .collect();
             pass.set_pipeline(&self.terrain);
             for &(i, g) in &slots {
@@ -1686,8 +1748,25 @@ impl Renderer {
             lod_fade: [0.0; 4],
             ..*scene
         };
+        // The menu's icons follow the hotbar's bricks.
+        let icons = self
+            .icons
+            .iter()
+            .zip(&self.icon_places)
+            .filter_map(|(icon, place)| Some((icon.as_ref()?, place)))
+            .map(|((_, mid, size), &(centre, cell, turn))| {
+                let rot = glam::Quat::from_rotation_x(28f32.to_radians())
+                    * glam::Quat::from_rotation_y(-35f32.to_radians() + turn);
+                // Small pieces look small, up to a size that fills the cell.
+                let scale = 0.78 * cell / size.length().max(30.0);
+                let centre = Vec3::new(centre.x, h - centre.y, 0.0);
+                let origin = centre - rot * (*mid * scale);
+                [
+                    origin.x, origin.y, origin.z, scale, rot.x, rot.y, rot.z, rot.w,
+                ]
+            });
         let Some(hud) = self.hud else {
-            return (globals, Vec::new());
+            return (globals, icons.collect());
         };
         // Matches the overlay's slots (overlay.wgsl).
         const SLOT: f32 = 56.0;
@@ -1719,6 +1798,7 @@ impl Renderer {
                     origin.x, origin.y, origin.z, scale, rot.x, rot.y, rot.z, rot.w,
                 ]
             })
+            .chain(icons)
             .collect();
         (globals, offsets)
     }

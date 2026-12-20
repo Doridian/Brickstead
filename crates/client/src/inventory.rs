@@ -1,0 +1,498 @@
+//! The creative inventory: every shape and every colour on one screen, by
+//! category, to put in the hotbar with a click. E opens and closes it
+//! (Escape closes it too); while it's open the mouse is free to point.
+//!
+//! The layout is worked out here in screen pixels (y down) and drawn as
+//! flat rectangles (see [`crate::ui`]), with each shape's icon a small
+//! 3D brick drawn over its cell the way the hotbar draws its bricks.
+
+use glam::Vec2;
+use superbrick_common::colour::{self, COLOURS};
+use superbrick_common::shape::{Colour, ShapeId, ShapeRegistry};
+
+use crate::ui::{self, UiRect};
+
+/// What a cell holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    Shape(ShapeId),
+    Colour(u16),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rect {
+    pub min: Vec2,
+    pub size: Vec2,
+}
+
+impl Rect {
+    pub fn contains(&self, p: Vec2) -> bool {
+        p.cmpge(self.min).all() && p.cmplt(self.min + self.size).all()
+    }
+
+    pub fn centre(&self) -> Vec2 {
+        self.min + self.size / 2.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cell {
+    pub rect: Rect,
+    pub target: Target,
+}
+
+/// Categories, in the order shown.
+const CATEGORIES: [&str; 9] = [
+    "Bricks",
+    "Plates",
+    "Tiles",
+    "Slopes",
+    "Round",
+    "Nature",
+    "Treasure",
+    "Electrical",
+    "Other",
+];
+
+/// Which of [`CATEGORIES`] a shape is in, by its name; anything new and
+/// unknown lands in "Other", so every shape shows somewhere.
+fn category(name: &str) -> usize {
+    let starts = |p: &[&str]| p.iter().any(|p| name.starts_with(p));
+    if starts(&["brick_"]) {
+        0
+    } else if starts(&["plate_"]) {
+        1
+    } else if starts(&["tile_"]) {
+        2
+    } else if starts(&["slope_"]) {
+        3
+    } else if starts(&["round_", "cone_", "dome_", "dish_"]) {
+        4
+    } else if starts(&[
+        "flower",
+        "palm_leaf",
+        "plant",
+        "seaweed",
+        "coral",
+        "crystal_",
+    ]) {
+        5
+    } else if starts(&["coin", "gold_"]) {
+        6
+    } else if starts(&["lamp", "solar_", "battery_", "wire"]) {
+        7
+    } else {
+        8
+    }
+}
+
+/// A shape's or colour's name as shown: words, not identifiers.
+pub fn display_name(name: &str) -> String {
+    name.replace('_', " ")
+}
+
+// Layout, in pixels at full size.
+const PAD: f32 = 18.0;
+const TILE: f32 = 52.0;
+const GAP: f32 = 6.0;
+const PITCH: f32 = TILE + GAP;
+const COLS: usize = 16;
+/// Between categories sharing a row.
+const BLOCK_GAP: f32 = 26.0;
+/// A category's heading, above its cells.
+const HEADING: f32 = 24.0;
+const TITLE: f32 = 34.0;
+const SWATCHES_PER_ROW: usize = 20;
+const FOOTER: f32 = 34.0;
+/// Screen kept clear below the panel, for the hotbar.
+const HOTBAR_CLEARANCE: f32 = 84.0;
+const SCREEN_MARGIN: f32 = 12.0;
+
+/// Where everything goes, for one screen size.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Layout {
+    pub screen: Vec2,
+    pub panel: Rect,
+    /// Size of everything relative to full size (small screens shrink it).
+    pub scale: f32,
+    pub title: Vec2,
+    /// Category names and where they're written.
+    pub headings: Vec<(Vec2, &'static str)>,
+    pub palette_heading: Vec2,
+    /// Every shape's cell, then every colour's.
+    pub cells: Vec<Cell>,
+    /// Where the line naming what's pointed at starts.
+    pub footer: Vec2,
+}
+
+impl Layout {
+    pub fn new(reg: &ShapeRegistry, screen: Vec2) -> Self {
+        // Shapes by category, each in registry order.
+        let mut groups: Vec<Vec<ShapeId>> = vec![Vec::new(); CATEGORIES.len()];
+        for i in 0..reg.len() {
+            let id = ShapeId(i as u16);
+            if let Some(shape) = reg.get(id) {
+                groups[category(&shape.name)].push(id);
+            }
+        }
+        // Lay out at full size from the panel's corner, then fit it to the
+        // screen.
+        let width = COLS as f32 * PITCH - GAP;
+        let mut cells = Vec::new();
+        let mut headings = Vec::new();
+        let top = PAD + TITLE;
+        let (mut x, mut y, mut row_h) = (0.0f32, top, 0.0f32);
+        for (cat, ids) in groups.iter().enumerate().filter(|(_, g)| !g.is_empty()) {
+            let cols = ids.len().min(COLS);
+            let rows = ids.len().div_ceil(COLS);
+            let w = cols as f32 * PITCH - GAP;
+            if x > 0.0 && x + BLOCK_GAP + w > width {
+                y += row_h;
+                x = 0.0;
+                row_h = 0.0;
+            } else if x > 0.0 {
+                x += BLOCK_GAP;
+            }
+            headings.push((Vec2::new(PAD + x, y), CATEGORIES[cat]));
+            for (k, &id) in ids.iter().enumerate() {
+                let at = Vec2::new(
+                    PAD + x + (k % COLS) as f32 * PITCH,
+                    y + HEADING + (k / COLS) as f32 * PITCH,
+                );
+                cells.push(Cell {
+                    rect: Rect {
+                        min: at,
+                        size: Vec2::splat(TILE),
+                    },
+                    target: Target::Shape(id),
+                });
+            }
+            x += w;
+            row_h = row_h.max(HEADING + rows as f32 * PITCH + GAP);
+        }
+        y += row_h;
+        // The palette: the buildable colours, filling the width.
+        let palette_heading = Vec2::new(PAD, y);
+        y += HEADING;
+        let pitch = (width + GAP) / SWATCHES_PER_ROW as f32;
+        let buildable = (0..COLOURS.len() as u16).filter(|&c| colour::is_buildable(Colour(c)));
+        let mut rows = 0;
+        for (k, c) in buildable.enumerate() {
+            rows = k / SWATCHES_PER_ROW + 1;
+            cells.push(Cell {
+                rect: Rect {
+                    min: Vec2::new(
+                        PAD + (k % SWATCHES_PER_ROW) as f32 * pitch,
+                        y + (k / SWATCHES_PER_ROW) as f32 * pitch,
+                    ),
+                    size: Vec2::splat(pitch - GAP),
+                },
+                target: Target::Colour(c),
+            });
+        }
+        y += rows as f32 * pitch;
+        let footer = Vec2::new(PAD, y + 4.0);
+        let size = Vec2::new(width + 2.0 * PAD, y + FOOTER + PAD / 2.0);
+
+        let room = Vec2::new(
+            screen.x - 2.0 * SCREEN_MARGIN,
+            screen.y - HOTBAR_CLEARANCE - SCREEN_MARGIN,
+        );
+        let scale = (room / size).min_element().clamp(0.25, 1.0);
+        let origin = Vec2::new(
+            (screen.x - size.x * scale) / 2.0,
+            ((screen.y - HOTBAR_CLEARANCE - size.y * scale) / 2.0).max(SCREEN_MARGIN),
+        )
+        .round();
+        let place = |p: Vec2| origin + p * scale;
+        for c in &mut cells {
+            c.rect.min = place(c.rect.min);
+            c.rect.size *= scale;
+        }
+        for (p, _) in &mut headings {
+            *p = place(*p);
+        }
+        Self {
+            screen,
+            panel: Rect {
+                min: origin,
+                size: size * scale,
+            },
+            scale,
+            title: place(Vec2::new(PAD, PAD - 2.0)),
+            headings,
+            palette_heading: place(palette_heading),
+            cells,
+            footer: place(footer),
+        }
+    }
+
+    /// What's under the pointer at `p`.
+    pub fn hit(&self, p: Vec2) -> Option<Target> {
+        self.cells
+            .iter()
+            .find(|c| c.rect.contains(p))
+            .map(|c| c.target)
+    }
+
+    /// The shape cells: each shape and the middle and size of its cell, for
+    /// its icon.
+    pub fn shape_cells(&self) -> impl Iterator<Item = (ShapeId, Rect)> + '_ {
+        self.cells.iter().filter_map(|c| match c.target {
+            Target::Shape(s) => Some((s, c.rect)),
+            Target::Colour(_) => None,
+        })
+    }
+
+    /// Screen pixels per font pixel.
+    fn font_px(&self) -> f32 {
+        (2.0 * self.scale).round().max(1.0)
+    }
+
+    /// Everything but the icons, as rectangles: the panel, its headings,
+    /// cells (the hovered one lit, the selected shape and colour marked),
+    /// swatches, and the name of what's pointed at.
+    pub fn draw(
+        &self,
+        reg: &ShapeRegistry,
+        hover: Option<Target>,
+        selected: (ShapeId, u16),
+        slot: usize,
+    ) -> Vec<UiRect> {
+        const WHITE: [f32; 3] = [0.95, 0.95, 0.95];
+        const GOLD: [f32; 3] = [1.0, 0.82, 0.35];
+        const DIM: [f32; 3] = [0.65, 0.68, 0.74];
+        let mut out = Vec::new();
+        let s = self.scale;
+        let px = self.font_px();
+        let line = |rect: Rect, w: f32, rgb, a, out: &mut Vec<UiRect>| {
+            ui::outline(out, rect.min, rect.size, (w * s).max(1.0), rgb, a)
+        };
+
+        // The panel: dark and see-through, with a faint rim.
+        let p = self.panel;
+        out.push(UiRect::srgb(p.min, p.size, [0.04, 0.05, 0.07], 0.93));
+        line(p, 2.0, [1.0, 1.0, 1.0], 0.14, &mut out);
+
+        ui::text(&mut out, self.title, "Creative inventory", px, WHITE);
+        let hint = "E or Esc to close";
+        let hint_at = Vec2::new(
+            p.min.x + p.size.x - PAD * s - ui::text_width(hint, px),
+            self.title.y,
+        );
+        ui::text(&mut out, hint_at, hint, px, DIM);
+        for &(at, name) in &self.headings {
+            ui::text(&mut out, at, name, px, GOLD);
+        }
+        ui::text(&mut out, self.palette_heading, "Colours", px, GOLD);
+
+        for cell in &self.cells {
+            let r = cell.rect;
+            let hovered = hover == Some(cell.target);
+            match cell.target {
+                Target::Shape(id) => {
+                    let chosen = id == selected.0;
+                    let a = if hovered {
+                        0.22
+                    } else if chosen {
+                        0.14
+                    } else {
+                        0.06
+                    };
+                    out.push(UiRect::srgb(r.min, r.size, [1.0; 3], a));
+                    if hovered {
+                        line(r, 2.0, GOLD, 0.95, &mut out);
+                    } else if chosen {
+                        line(r, 2.0, WHITE, 0.85, &mut out);
+                    }
+                }
+                Target::Colour(c) => {
+                    let def = &COLOURS[c as usize];
+                    let rgb = def.rgb.map(|v| v as f32 / 255.0);
+                    if colour::is_clear(Colour(c)) {
+                        // See-through: over a checker, half covering it.
+                        let half = r.size / 2.0;
+                        for (i, shade) in [0.8, 0.35, 0.35, 0.8].into_iter().enumerate() {
+                            let at = r.min + half * Vec2::new((i % 2) as f32, (i / 2) as f32);
+                            out.push(UiRect::srgb(at, half, [shade; 3], 1.0));
+                        }
+                        out.push(UiRect::srgb(r.min, r.size, rgb, 0.6));
+                    } else {
+                        out.push(UiRect::srgb(r.min, r.size, rgb, 1.0));
+                    }
+                    if hovered {
+                        line(r, 3.0, GOLD, 1.0, &mut out);
+                    } else if c == selected.1 {
+                        line(r, 3.0, WHITE, 1.0, &mut out);
+                        let inner = Rect {
+                            min: r.min + 3.0 * s,
+                            size: r.size - 6.0 * s,
+                        };
+                        line(inner, 1.0, [0.0; 3], 0.8, &mut out);
+                    } else {
+                        line(r, 1.0, [0.0; 3], 0.5, &mut out);
+                    }
+                }
+            }
+        }
+
+        // What's pointed at, else what's selected.
+        let colour_name = |c: u16| display_name(COLOURS[c as usize].name);
+        let shape_name = |id| reg.get(id).map_or(String::new(), |s| display_name(&s.name));
+        let (text, rgb) = match hover {
+            Some(Target::Shape(id)) => (shape_name(id), WHITE),
+            Some(Target::Colour(c)) => (colour_name(c), WHITE),
+            None => (
+                format!(
+                    "slot {}: {} in {}",
+                    slot + 1,
+                    shape_name(selected.0),
+                    colour_name(selected.1)
+                ),
+                DIM,
+            ),
+        };
+        ui::text(&mut out, self.footer, &text, px, rgb);
+        out
+    }
+}
+
+/// Whether the inventory is open, where the pointer is over it, and its
+/// layout for the current screen.
+#[derive(Default)]
+pub struct Inventory {
+    open: bool,
+    /// The pointer, in window pixels.
+    pub cursor: Option<Vec2>,
+    layout: Option<Layout>,
+}
+
+impl Inventory {
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    pub fn set_open(&mut self, open: bool) {
+        self.open = open;
+    }
+
+    /// The layout for a `screen` pixels in size.
+    pub fn layout(&mut self, reg: &ShapeRegistry, screen: Vec2) -> &Layout {
+        if self.layout.as_ref().is_none_or(|l| l.screen != screen) {
+            self.layout = Some(Layout::new(reg, screen));
+        }
+        self.layout.as_ref().expect("just made")
+    }
+
+    /// What the pointer is over.
+    pub fn hover(&self) -> Option<Target> {
+        let layout = self.layout.as_ref()?;
+        layout.hit(self.cursor?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_shape_and_buildable_colour_appears_once() {
+        let reg = ShapeRegistry::builtin();
+        for screen in [Vec2::new(1920.0, 1080.0), Vec2::new(800.0, 600.0)] {
+            let layout = Layout::new(&reg, screen);
+            let mut shapes: Vec<u16> = layout.shape_cells().map(|(s, _)| s.0).collect();
+            shapes.sort_unstable();
+            assert_eq!(shapes, (0..reg.len() as u16).collect::<Vec<_>>());
+            let colours: Vec<u16> = layout
+                .cells
+                .iter()
+                .filter_map(|c| match c.target {
+                    Target::Colour(c) => Some(c),
+                    Target::Shape(_) => None,
+                })
+                .collect();
+            let buildable: Vec<u16> = (0..COLOURS.len() as u16)
+                .filter(|&c| colour::is_buildable(Colour(c)))
+                .collect();
+            assert_eq!(colours, buildable);
+        }
+    }
+
+    #[test]
+    fn categories_come_in_order_and_nothing_known_is_other() {
+        let reg = ShapeRegistry::builtin();
+        let layout = Layout::new(&reg, Vec2::new(1920.0, 1080.0));
+        let order: Vec<usize> = layout
+            .shape_cells()
+            .map(|(s, _)| category(&reg.get(s).unwrap().name))
+            .collect();
+        assert!(order.is_sorted(), "{order:?}");
+        let names: Vec<&str> = layout.headings.iter().map(|h| h.1).collect();
+        assert_eq!(&names[..4], ["Bricks", "Plates", "Tiles", "Slopes"]);
+        assert!(names.contains(&"Electrical") && names.contains(&"Nature"));
+        for (s, _) in layout.shape_cells() {
+            let name = &reg.get(s).unwrap().name;
+            if category(name) == 8 {
+                assert!(["seat_2x2", "fence_1x4"].contains(&name.as_str()), "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn cells_fit_the_panel_and_do_not_overlap() {
+        let reg = ShapeRegistry::builtin();
+        for screen in [
+            Vec2::new(1920.0, 1080.0),
+            Vec2::new(1280.0, 720.0),
+            Vec2::new(800.0, 600.0),
+        ] {
+            let l = Layout::new(&reg, screen);
+            assert!(l.panel.min.cmpge(Vec2::ZERO).all());
+            assert!(l.panel.min.y + l.panel.size.y <= screen.y - HOTBAR_CLEARANCE + 1.0);
+            assert!(l.panel.min.x + l.panel.size.x <= screen.x);
+            let end = l.panel.min + l.panel.size;
+            for (i, a) in l.cells.iter().enumerate() {
+                assert!(a.rect.min.cmpge(l.panel.min).all());
+                assert!((a.rect.min + a.rect.size).cmple(end).all());
+                for b in &l.cells[i + 1..] {
+                    let apart = (a.rect.min + a.rect.size).cmple(b.rect.min).any()
+                        || (b.rect.min + b.rect.size).cmple(a.rect.min).any();
+                    assert!(apart, "{a:?} overlaps {b:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn hit_finds_the_cell_under_the_pointer() {
+        let reg = ShapeRegistry::builtin();
+        let l = Layout::new(&reg, Vec2::new(1920.0, 1080.0));
+        for cell in &l.cells {
+            assert_eq!(l.hit(cell.rect.centre()), Some(cell.target));
+            assert_eq!(l.hit(cell.rect.min), Some(cell.target));
+        }
+        // The gap between the first two cells, and outside the panel.
+        let a = l.cells[0].rect;
+        assert_eq!(
+            l.hit(Vec2::new(a.min.x + a.size.x + 1.0, a.centre().y)),
+            None
+        );
+        assert_eq!(l.hit(Vec2::new(1.0, 1.0)), None);
+        let brick = reg.by_name("brick_2x4").unwrap();
+        let at = l.shape_cells().find(|c| c.0 == brick).unwrap().1.centre();
+        assert_eq!(l.hit(at), Some(Target::Shape(brick)));
+    }
+
+    #[test]
+    fn inventory_remembers_the_layout_per_screen_size() {
+        let reg = ShapeRegistry::builtin();
+        let mut inv = Inventory::default();
+        let first = inv.layout(&reg, Vec2::new(1920.0, 1080.0)).cells[0]
+            .rect
+            .centre();
+        inv.cursor = Some(first);
+        assert!(matches!(inv.hover(), Some(Target::Shape(_))));
+        let small = inv.layout(&reg, Vec2::new(800.0, 600.0)).scale;
+        assert!(small < 1.0);
+    }
+}
