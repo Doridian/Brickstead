@@ -48,19 +48,20 @@ Each section stores its bricks as a struct-of-arrays:
 | Field | Size | Notes |
 |---|---|---|
 | `kind` | u16 | Index into the section palette of (shape, colour/material) |
-| `pos` | u32 | Section-local origin, 3 × 10 bits (0..640), plus 2 flag bits (`natural`, `has_state`) |
+| `pos` | u32 | Section-local origin (bounding-box minimum corner), 3 × 10 bits (0..640) |
 | `orient` | u8 | One of 24 orientations |
+| `flags` | u8 | `natural`, `has_state` |
 | state | sparse map | Only for bricks with state (tech, containers): `slot → State` |
 
-- That is about 7 bytes per brick in memory, before indices.
+- That is 8 bytes per brick in memory, before indices.
 - A brick belongs to the section containing its origin.
-- Brick IDs are `(section, slot)` with slot reuse. Every section has a monotonically increasing `version`; network edits reference slots and versions (§7.3).
+- **Identity:** `(section, slot)` is an in-process handle only, since slots are reused and not preserved by encoding. The stable name for a brick is its **`BrickKey` = (shape, world position, orientation)**. It is unique, because two bricks matching on all three would overlap completely. Network edits and anything else that crosses a process boundary refer to bricks by key. Every section also has a monotonically increasing `version`, used to order edits (§7.3).
 
 ### 3.3 Derived per-section indices
 
 These are rebuilt on load and never saved:
 
-- **Spatial grid:** a stud-column × 4-plate bucket grid of slot lists, used for overlap tests, raycasts and neighbour lookup. Bricks reaching into this section from a neighbour are registered here too, as foreign references.
+- **Spatial grid:** a uniform grid of slot lists with 80-unit buckets, covering the section plus the 320-unit overhang its bricks can reach. It holds only the section's own bricks, so sections never reference each other. A world query visits the at most 2 × 2 × 2 sections whose bricks could reach the query box. Used for overlap tests, raycasts and neighbour lookup. A multi-bucket brick is reported only from the bucket holding its overlap's minimum corner, so results need no dedupe.
 - **Connection graph:** the edges between engaged connection points, including edges that cross section borders. A stud covered by a connection is also "hidden" for rendering (§5).
 - **Boundary masks:** for each of the 6 faces, a coverage bitmap at stud × plate resolution saying which parts of the section boundary are fully covered. Neighbours can then cull faces against a section without expanding it (§9.2).
 
@@ -119,10 +120,10 @@ The output is quads in a storage buffer (vertex pulling, no vertex buffers), plu
 | Data | Channel | Scheme |
 |---|---|---|
 | Sections (full detail) | Reliable stream, by priority | Streamed by distance and view direction within the full-detail radius. Payload is `Pristine(gen_version)` or `Full(version, compressed blob)`. |
-| Section edits | Reliable, ordered per section | Batched per tick: `{section, from_version, ops[]}`, where ops are place/remove brick or set state. If a client sees a version gap, it drops the section and requests it again. |
+| Section edits | Reliable, ordered per section | Batched per tick: `{section, from_version, ops[]}`, where ops are place/remove/set-state on bricks named by `BrickKey`. If a client sees a version gap, it drops the section and requests it again. |
 | LOD sections | Reliable stream, low priority | Keyed by `(level, pos)`. The client generates pristine LOD itself when generator versions match (§10.3). |
 | Entities (players, mobs, construct transforms) | Datagrams | Snapshot deltas against the last baseline the client acknowledged (Quake 3 style). Clients interpolate about 100 ms behind. |
-| Construct contents | Reliable | Like sections. A world brick turning into a construct is sent as `Detach{slots…, construct_id}`, and the client moves its own copy instead of downloading it again. |
+| Construct contents | Reliable | Like sections. A world brick turning into a construct is sent as `Detach{keys…, construct_id}`, and the client moves its own copy instead of downloading it again. |
 | Discrete events (chat, inventory, sounds) | Reliable | Plain messages |
 
 - **Pristine sections.** The server tracks for each section whether it is still exactly as generated, and under which `gen_version`. When the client's generator has that version, the client generates the section itself and receives only a few bytes. Otherwise, it gets the blob. With full-brick terrain this matters: solid sections are thousands of bricks.
@@ -149,19 +150,29 @@ The output is quads in a storage buffer (vertex pulling, no vertex buffers), plu
 ### 8.3 Section encoding
 
 ```
-SectionBlob := format_version u16 | gen_version u16 | flags | bricks | brick_state
-bricks      := palette[(shape, colour)] | count | Morton-sorted, delta-coded records
-record      := Δpos (Morton delta, varint) | palette idx (varint) | orient (5 bits) | flags
+SectionBlob := format u16 | gen_version u16 | flags u8 | version varint
+               | palette | count | keys | kinds | meta | state
+palette     := (shape name, colour) entries
+keys        := per brick, in Y-Z-X linear order: varint delta of the position key
+kinds       := per brick: palette index varint
+meta        := per brick: orient (5 bits) | flags (3 bits)
 ```
 
-- Worldgen terrain is laid in regular bond patterns (§10.2), so Morton-ordered deltas repeat heavily and zstd collapses them. A zstd dictionary trained on typical sections is shipped with the game.
+- **Columnar** (all keys, then all kinds, …) and in **linear Y-Z-X order**. Regular bond patterns then produce runs of identical deltas. Morton order was measured and lost by 3–50× (see `encode::tests::order_comparison`).
+- Shapes are stored by name, so blobs survive registry changes.
+- Encoding is canonical: decoding and re-encoding gives identical bytes.
+- **(later)** A zstd dictionary trained on typical sections, shipped with the game.
 - Natively this uses the `zstd` crate; in wasm it uses `ruzstd` (pure Rust; its encoder only has fast levels). Cross-decoding is tested in CI.
-- Rough sizes, to confirm with real worldgen:
-  - empty section: not stored;
-  - regular buried fill: about 1–3 KB;
-  - surface or irregular section: about 5–20 KB;
-  - player builds: about 2–3 B per brick.
-- **Escape hatch:** if terrain sections turn out too big, format v2 can add **pattern fill records** (bond pattern + material + region mask), which describe thousands of regular bricks in a few bytes. Readers expand them into normal instances, so nothing above the encoder changes.
+- **Measured** with synthetic running-bond 2×4 terrain (zstd level 3):
+
+  | Section | Bricks | Compressed |
+  |---|---|---|
+  | Solid, one colour | 27,136 | 90 B |
+  | Hilly surface, colour layers by depth | 13,400 | 1.2 KB |
+  | Hilly surface, random colour of 8 per brick (worst case) | 13,400 | 7.2 KB |
+
+  Colour entropy dominates the worst case (3 bits per brick ≈ 5 KB). Real worldgen with slopes, plates and structures will land in between; to be re-measured then. Empty sections are not stored.
+- **Escape hatch** (unlikely to be needed, given the numbers above): format v2 can add **pattern fill records** (bond pattern + material + region mask), which describe thousands of regular bricks in a few bytes. Readers expand them into normal instances, so nothing above the encoder changes.
 
 ### 8.4 Computational cost
 

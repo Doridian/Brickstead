@@ -7,3 +7,13 @@ publish.workspace = true
 
 [dependencies]
 glam = "0.34.3"
+thiserror = "2.0.21"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+zstd = "0.14.5"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+ruzstd = "0.9.1"
+
+[dev-dependencies]
+ruzstd = "0.9.1"

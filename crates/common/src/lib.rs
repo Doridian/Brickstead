@@ -1,7 +1,15 @@
 //! Code shared between client and server: world data, brick
 //! definitions, simulation and the network protocol.
+//!
+//! See `docs/tech-design.md` for the design behind these modules.
 
-pub mod brick;
+pub mod compress;
+pub mod encode;
+pub mod lattice;
+pub mod orientation;
+pub mod section;
+pub mod shape;
+pub mod world;
 
 /// Name shown in window titles and logs.
 pub const GAME_NAME: &str = "SuperBrick";

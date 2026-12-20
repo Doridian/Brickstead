@@ -1,0 +1,384 @@
+//! Section blob encoding, for saves and the network.
+//!
+//! ```text
+//! blob    := format u16 | gen_version u16 | flags u8 | version varint
+//!            | palette | count varint | keys | kinds | meta | state
+//! palette := len varint, then per entry: name_len varint, name, colour varint
+//! keys    := per brick, sorted: varint delta of the position's sort key
+//! kinds   := per brick: palette index varint
+//! meta    := per brick: orientation (5 bits) | flags << 5
+//! state   := count varint (always 0 for now)
+//! ```
+//!
+//! Columns are stored separately (all keys, then all kinds, ...) because
+//! like values next to each other compress much better. Shapes are stored
+//! by name so blobs survive shape registry changes. The result is meant
+//! to be passed through [`crate::compress`].
+
+use std::collections::HashMap;
+
+use glam::IVec3;
+use thiserror::Error;
+
+use crate::lattice::{LocalPos, SECTION_SIZE};
+use crate::orientation::Orientation;
+use crate::section::{BrickFlags, Section, SectionBrick};
+use crate::shape::{BrickKind, Colour, ShapeRegistry};
+
+pub const FORMAT_VERSION: u16 = 1;
+
+/// Section metadata stored alongside its bricks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SectionMeta {
+    /// Worldgen version that generated this section.
+    pub gen_version: u16,
+    /// Unchanged since generation.
+    pub pristine: bool,
+}
+
+const FLAG_PRISTINE: u8 = 1;
+
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum DecodeError {
+    #[error("blob ended early")]
+    Truncated,
+    #[error("unsupported format version {0}")]
+    Format(u16),
+    #[error("unknown shape {0:?}")]
+    UnknownShape(String),
+    #[error("invalid data: {0}")]
+    Invalid(&'static str),
+}
+
+/// Order bricks are written in. Linear order makes regular patterns
+/// produce identical deltas, which compresses far better than Morton order
+/// (see `order_comparison` test).
+fn sort_key(p: IVec3) -> u32 {
+    let s = SECTION_SIZE as u32;
+    (p.y as u32 * s + p.z as u32) * s + p.x as u32
+}
+
+fn from_sort_key(k: u32) -> Option<IVec3> {
+    let s = SECTION_SIZE as u32;
+    let p = IVec3::new((k % s) as i32, (k / s / s) as i32, (k / s % s) as i32);
+    (p.y < SECTION_SIZE).then_some(p)
+}
+
+pub fn encode(section: &Section, reg: &ShapeRegistry, meta: SectionMeta) -> Vec<u8> {
+    encode_with(section, reg, meta, sort_key)
+}
+
+fn encode_with(
+    section: &Section,
+    reg: &ShapeRegistry,
+    meta: SectionMeta,
+    key: impl Fn(IVec3) -> u32,
+) -> Vec<u8> {
+    let mut bricks: Vec<(u32, SectionBrick)> =
+        section.iter().map(|(_, b)| (key(b.pos.get()), b)).collect();
+    bricks.sort_unstable_by_key(|&(k, b)| (k, b.kind, b.orient));
+
+    // Compact palette in first-use order.
+    let mut palette: Vec<BrickKind> = Vec::new();
+    let mut index: HashMap<BrickKind, u64> = HashMap::new();
+    for (_, b) in &bricks {
+        index.entry(b.kind).or_insert_with(|| {
+            palette.push(b.kind);
+            palette.len() as u64 - 1
+        });
+    }
+
+    let mut out = Vec::with_capacity(16 + bricks.len() * 4);
+    out.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
+    out.extend_from_slice(&meta.gen_version.to_le_bytes());
+    out.push(if meta.pristine { FLAG_PRISTINE } else { 0 });
+    put_varint(&mut out, section.version());
+
+    put_varint(&mut out, palette.len() as u64);
+    for kind in &palette {
+        let name = &reg
+            .get(kind.shape)
+            .expect("section holds unknown shape")
+            .name;
+        put_varint(&mut out, name.len() as u64);
+        out.extend_from_slice(name.as_bytes());
+        put_varint(&mut out, kind.colour.0 as u64);
+    }
+
+    put_varint(&mut out, bricks.len() as u64);
+    let mut prev = 0u32;
+    for &(k, _) in &bricks {
+        put_varint(&mut out, (k - prev) as u64);
+        prev = k;
+    }
+    for (_, b) in &bricks {
+        put_varint(&mut out, index[&b.kind]);
+    }
+    for (_, b) in &bricks {
+        debug_assert!(b.flags.0 < 8, "flags must fit in 3 bits");
+        out.push(b.orient.index() | b.flags.0 << 5);
+    }
+    put_varint(&mut out, 0);
+    out
+}
+
+pub fn decode(data: &[u8], reg: &ShapeRegistry) -> Result<(Section, SectionMeta), DecodeError> {
+    let mut r = Reader(data);
+    let format = u16::from_le_bytes(r.bytes(2)?.try_into().unwrap());
+    if format != FORMAT_VERSION {
+        return Err(DecodeError::Format(format));
+    }
+    let gen_version = u16::from_le_bytes(r.bytes(2)?.try_into().unwrap());
+    let flags = r.bytes(1)?[0];
+    let version = r.varint()?;
+
+    let palette_len = r.len(data.len())?;
+    let mut palette = Vec::with_capacity(palette_len);
+    for _ in 0..palette_len {
+        let name_len = r.len(data.len())?;
+        let name = std::str::from_utf8(r.bytes(name_len)?)
+            .map_err(|_| DecodeError::Invalid("shape name is not UTF-8"))?;
+        let shape = reg
+            .by_name(name)
+            .ok_or_else(|| DecodeError::UnknownShape(name.to_owned()))?;
+        let colour = u16::try_from(r.varint()?).map_err(|_| DecodeError::Invalid("colour"))?;
+        palette.push(BrickKind {
+            shape,
+            colour: Colour(colour),
+        });
+    }
+
+    let count = r.len(data.len())?;
+    let mut keys = Vec::with_capacity(count);
+    let mut k = 0u64;
+    for _ in 0..count {
+        k += r.varint()?;
+        let key = u32::try_from(k).map_err(|_| DecodeError::Invalid("position"))?;
+        keys.push(from_sort_key(key).ok_or(DecodeError::Invalid("position"))?);
+    }
+    let mut kinds = Vec::with_capacity(count);
+    for _ in 0..count {
+        let i = r.varint()? as usize;
+        kinds.push(
+            *palette
+                .get(i)
+                .ok_or(DecodeError::Invalid("palette index"))?,
+        );
+    }
+    let meta_bytes = r.bytes(count)?;
+    if r.varint()? != 0 {
+        return Err(DecodeError::Invalid("brick state is not supported yet"));
+    }
+    if !r.0.is_empty() {
+        return Err(DecodeError::Invalid("trailing data"));
+    }
+
+    let mut section = Section::new();
+    for ((pos, kind), &m) in keys.into_iter().zip(kinds).zip(meta_bytes) {
+        let orient = Orientation::new(m & 0x1f).ok_or(DecodeError::Invalid("orientation"))?;
+        section.insert(
+            reg,
+            SectionBrick {
+                kind,
+                pos: LocalPos::new(pos),
+                orient,
+                flags: BrickFlags(m >> 5),
+            },
+        );
+    }
+    section.set_version(version);
+    Ok((
+        section,
+        SectionMeta {
+            gen_version,
+            pristine: flags & FLAG_PRISTINE != 0,
+        },
+    ))
+}
+
+fn put_varint(out: &mut Vec<u8>, mut v: u64) {
+    while v >= 0x80 {
+        out.push(v as u8 | 0x80);
+        v >>= 7;
+    }
+    out.push(v as u8);
+}
+
+struct Reader<'a>(&'a [u8]);
+
+impl<'a> Reader<'a> {
+    fn bytes(&mut self, n: usize) -> Result<&'a [u8], DecodeError> {
+        if self.0.len() < n {
+            return Err(DecodeError::Truncated);
+        }
+        let (head, tail) = self.0.split_at(n);
+        self.0 = tail;
+        Ok(head)
+    }
+
+    fn varint(&mut self) -> Result<u64, DecodeError> {
+        let mut v = 0u64;
+        for shift in (0..64).step_by(7) {
+            let b = self.bytes(1)?[0];
+            v |= ((b & 0x7f) as u64) << shift;
+            if b & 0x80 == 0 {
+                return Ok(v);
+            }
+        }
+        Err(DecodeError::Invalid("varint too long"))
+    }
+
+    /// A length that cannot exceed the blob size, so corrupt data cannot
+    /// trigger huge allocations.
+    fn len(&mut self, limit: usize) -> Result<usize, DecodeError> {
+        let n = self.varint()?;
+        usize::try_from(n)
+            .ok()
+            .filter(|&n| n <= limit)
+            .ok_or(DecodeError::Invalid("length"))
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use glam::I64Vec3;
+
+    use super::*;
+    use crate::compress::{compress, decompress};
+    use crate::lattice::SectionPos;
+    use crate::world::{Brick, World};
+
+    /// Fill section (0,0,0) with running-bond 2x4 bricks up to a height
+    /// field, with colour chosen by `colour(x, y, z)`.
+    pub(crate) fn terrain(
+        reg: &ShapeRegistry,
+        height: impl Fn(i32, i32) -> i32,
+        colour: impl Fn(i32, i32, i32) -> u16,
+    ) -> Section {
+        let shape = reg.by_name("brick_2x4").unwrap();
+        let mut w = World::new();
+        for course in 0..SECTION_SIZE / 12 {
+            let y = course * 12;
+            let z0 = if course % 2 == 0 { 0 } else { 20 };
+            for x in (0..SECTION_SIZE).step_by(20) {
+                for z in (z0..SECTION_SIZE).step_by(40) {
+                    if y + 12 > height(x, z) {
+                        continue;
+                    }
+                    let brick = Brick {
+                        kind: BrickKind {
+                            shape,
+                            colour: Colour(colour(x, y, z)),
+                        },
+                        pos: I64Vec3::new(x as i64, y as i64, z as i64),
+                        orient: Orientation::IDENTITY,
+                        flags: BrickFlags::NATURAL,
+                    };
+                    w.place(reg, brick).expect("pattern does not overlap");
+                }
+            }
+        }
+        w.remove_section(SectionPos::default()).unwrap_or_default()
+    }
+
+    fn hilly(x: i32, z: i32) -> i32 {
+        let (x, z) = (x as f32, z as f32);
+        (320.0 + 120.0 * (x / 97.0).sin() * (z / 131.0).cos() + 40.0 * (x / 23.0 + z / 37.0).sin())
+            as i32
+    }
+
+    fn layered(_x: i32, y: i32, _z: i32) -> u16 {
+        (y / 120) as u16
+    }
+
+    /// Pseudo-random colour out of 8 (a splitmix64 finaliser), as a worst case.
+    fn hash_colour(x: i32, y: i32, z: i32) -> u16 {
+        let mut h = (x as u64) << 40 ^ (y as u64) << 20 ^ z as u64;
+        h = (h ^ h >> 30).wrapping_mul(0xbf58476d1ce4e5b9);
+        h = (h ^ h >> 27).wrapping_mul(0x94d049bb133111eb);
+        ((h ^ h >> 31) % 8) as u16
+    }
+
+    #[test]
+    fn round_trip() {
+        let reg = ShapeRegistry::builtin();
+        let section = terrain(&reg, hilly, hash_colour);
+        let meta = SectionMeta {
+            gen_version: 7,
+            pristine: true,
+        };
+        let blob = encode(&section, &reg, meta);
+        let (decoded, decoded_meta) = decode(&decompress(&compress(&blob)).unwrap(), &reg).unwrap();
+        assert_eq!(decoded_meta, meta);
+        assert_eq!(decoded.version(), section.version());
+        let mut a: Vec<_> = section.iter().map(|(_, b)| b).collect();
+        let mut b: Vec<_> = decoded.iter().map(|(_, b)| b).collect();
+        let key = |b: &SectionBrick| (sort_key(b.pos.get()), b.kind, b.orient);
+        a.sort_by_key(key);
+        b.sort_by_key(key);
+        assert_eq!(a.len(), b.len());
+        if let Some(i) = (0..a.len()).find(|&i| a[i] != b[i]) {
+            panic!("first difference at {i}: {:?} vs {:?}", a[i], b[i]);
+        }
+        assert_eq!(encode(&decoded, &reg, meta), blob, "encoding is canonical");
+    }
+
+    #[test]
+    fn rejects_garbage() {
+        let reg = ShapeRegistry::builtin();
+        let blob = encode(
+            &terrain(&reg, |_, _| 24, layered),
+            &reg,
+            SectionMeta::default(),
+        );
+        for cut in [0, 3, 10, blob.len() - 1] {
+            assert!(decode(&blob[..cut], &reg).is_err(), "cut at {cut}");
+        }
+        let mut bad = blob.clone();
+        bad[0] = 99;
+        assert_eq!(decode(&bad, &reg).unwrap_err(), DecodeError::Format(99));
+    }
+
+    #[test]
+    fn empty_section() {
+        let reg = ShapeRegistry::builtin();
+        let blob = encode(&Section::new(), &reg, SectionMeta::default());
+        assert!(blob.len() < 10);
+        assert!(decode(&blob, &reg).unwrap().0.is_empty());
+    }
+
+    fn morton(p: IVec3) -> u32 {
+        fn spread(v: u32) -> u32 {
+            let mut x = v & 0x3ff;
+            x = (x | x << 16) & 0x030000ff;
+            x = (x | x << 8) & 0x0300f00f;
+            x = (x | x << 4) & 0x030c30c3;
+            (x | x << 2) & 0x09249249
+        }
+        spread(p.x as u32) | spread(p.y as u32) << 1 | spread(p.z as u32) << 2
+    }
+
+    /// Prints blob sizes for both orders; run with `--nocapture`.
+    #[test]
+    fn order_comparison() {
+        let reg = ShapeRegistry::builtin();
+        let meta = SectionMeta::default();
+        for (name, section) in [
+            (
+                "solid, one colour",
+                terrain(&reg, |_, _| SECTION_SIZE, |_, _, _| 0),
+            ),
+            ("hilly, layered", terrain(&reg, hilly, layered)),
+            ("hilly, noisy colour", terrain(&reg, hilly, hash_colour)),
+        ] {
+            let linear = compress(&encode_with(&section, &reg, meta, sort_key)).len();
+            let morton = compress(&encode_with(&section, &reg, meta, morton)).len();
+            println!(
+                "{name}: {} bricks, linear {linear} B, morton {morton} B, max bucket {}",
+                section.len(),
+                section.max_bucket_len()
+            );
+            assert!(linear <= morton, "{name}: linear order should win");
+        }
+    }
+}
