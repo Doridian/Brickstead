@@ -286,7 +286,9 @@ fn mouth(wg: &WorldGen, start: DVec3, (dx, dz): (f64, f64), r: f64) -> Option<Ho
             continue;
         }
         let wet = ground < SEA_LEVEL + BEACH_HEIGHT;
-        if wet || super::towns::at(wg.seed, x, z, true).is_some() {
+        let built = super::towns::at(wg.seed, x, z, true).is_some()
+            || super::roads::covers(wg.seed, (x - 200, x + 200), (z - 200, z + 200));
+        if wet || built {
             return None;
         }
         let mut h = Hollow::capsule(start, q, r);

@@ -46,9 +46,9 @@ fn golden() {
         let pos = surface_section_at(&wg, pos);
         hash ^= fnv1a(&blob(&reg, &wg, pos)).rotate_left(offset.x as u32);
     }
-    assert_eq!(GEN_VERSION, 14);
+    assert_eq!(GEN_VERSION, 15);
     assert_eq!(
-        hash, 0x9656_ea0e_77f8_a93a,
+        hash, 0x639b_8bb6_8d70_23d3,
         "worldgen output changed: {hash:#x}"
     );
 }
@@ -626,6 +626,49 @@ fn caves_have_mouths() {
         assert!(
             structures::kept_clear(&wg, cx, cz),
             "something stands over the mouth at {x},{z}"
+        );
+    }
+}
+
+/// Towns near spawn are joined by roads: the land follows a road's height
+/// along it, and its tiles are laid on the ground and hold.
+#[test]
+fn roads_join_towns() {
+    let reg = ShapeRegistry::builtin();
+    let wg = WorldGen::new(SEED, &reg);
+    let found = roads::sample(SEED, 5);
+    assert!(found.len() >= 6, "only {} roads", found.len());
+    assert!(
+        found.iter().any(|r| r.0 == roads::Class::Freeway),
+        "no freeway: {found:?}"
+    );
+    for &(class, p) in found.iter().take(6) {
+        assert_eq!(wg.surface_height(p.x, p.z), p.y, "{class:?} at {p}");
+        let (world, bottom) = build_around(&reg, &wg, p.x, p.z);
+        let mut built = Vec::new();
+        let mut tiles = 0;
+        for (pos, section) in world.sections() {
+            for (_, b) in section.iter() {
+                let q = pos.origin() + b.pos.get().as_i64vec3();
+                let near =
+                    (q.x - p.x).abs() < 400 && (q.z - p.z).abs() < 400 && q.y >= bottom + SIZE;
+                if near && !b.flags.contains(BrickFlags::NATURAL) {
+                    tiles += reg.get(b.kind.shape).unwrap().name.starts_with("tile") as usize;
+                    built.push(crate::world::Brick {
+                        kind: b.kind,
+                        pos: q,
+                        orient: b.orient,
+                        flags: b.flags,
+                    });
+                }
+            }
+        }
+        assert!(tiles > 10, "{class:?} at {p}: only {tiles} tiles");
+        let falling = crate::connect::unsupported(&reg, &world, &built);
+        assert!(
+            falling.is_empty(),
+            "{class:?} at {p}: {} loose groups",
+            falling.len()
         );
     }
 }

@@ -20,6 +20,7 @@
 pub mod biome;
 mod features;
 pub mod noise;
+pub mod roads;
 mod structures;
 pub mod towns;
 pub mod underground;
@@ -40,7 +41,7 @@ use crate::section::{BrickFlags, Section, SectionBrick};
 use crate::shape::{BrickKind, Colour, ShapeId, ShapeRegistry};
 
 /// Bump whenever output changes for any input.
-pub const GEN_VERSION: u16 = 14;
+pub const GEN_VERSION: u16 = 15;
 
 /// The water surface, in units. Columns whose terrain ends below it are
 /// filled with water bricks up to here.
@@ -278,7 +279,8 @@ impl WorldGen {
     pub fn surface_height(&self, x: i64, z: i64) -> i64 {
         let (x, z) = (x as f64, z as f64);
         let natural = biome::natural_height(self.seed, x, z);
-        towns::flatten(self.seed, x, z, natural).floor() as i64
+        let land = towns::flatten(self.seed, x, z, natural).floor() as i64;
+        roads::adjust(self.seed, x as i64, z as i64, land)
     }
 
     /// The biome at a point.
@@ -297,6 +299,9 @@ impl WorldGen {
         });
         if paved {
             return colour::LIGHT_GREY;
+        }
+        if let Some(c) = roads::paving(self.seed, x - STUD / 2, z - STUD / 2) {
+            return c;
         }
         biome::top_colour(self.seed, x, z, h)
     }
@@ -409,6 +414,12 @@ impl WorldGen {
             (origin.y, origin.y + SIZE),
             (origin.z, origin.z + SIZE),
             |p, shape, orient, colour| insert(p, shape, orient, colour, BrickFlags::default()),
+        );
+        roads::for_each(
+            self,
+            (origin.x, origin.x + SIZE),
+            (origin.z, origin.z + SIZE),
+            |(p, shape, orient, colour)| insert(p, shape, orient, colour, BrickFlags::default()),
         );
         let mut emit = |p: I64Vec3, shape: ShapeId, orient: Orientation, colour: Colour| {
             insert(p, shape, orient, colour, BrickFlags::NATURAL)

@@ -103,7 +103,7 @@ fn cached<T>(
     v
 }
 
-fn may_have_town(seed: u64, tx: i64, tz: i64) -> bool {
+pub(crate) fn may_have_town(seed: u64, tx: i64, tz: i64) -> bool {
     (tx, tz) == (0, 0) || hash2(seed ^ SALT, tx, tz) % 100 < CHANCE
 }
 
@@ -566,7 +566,7 @@ fn building(
 }
 
 /// A street lamp standing at (x, y, z).
-fn street_lamp(b: &mut Build, x: i64, y: i64, z: i64) {
+pub(crate) fn street_lamp(b: &mut Build, x: i64, y: i64, z: i64) {
     for k in 0..5 {
         b.put(
             "round_brick_1x1",

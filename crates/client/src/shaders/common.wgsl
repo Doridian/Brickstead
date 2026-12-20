@@ -165,7 +165,9 @@ fn shade(base: vec3<f32>, n: vec3<f32>, rel: vec3<f32>, light: vec3<f32>) -> vec
         sun *= sunlight(rel, n);
     }
     let sky_light = (0.4 + 0.2 * n.y) * g.sun.w * sky * sky;
-    let glow = LAMP_LIGHT * light.y * light.y + CRYSTAL_LIGHT * light.z * light.z;
+    // Lamps matter less out in the day, as they do to an eye used to it.
+    let washed = 1.0 - 0.75 * g.sun.w * sky;
+    let glow = (LAMP_LIGHT * light.y * light.y + CRYSTAL_LIGHT * light.z * light.z) * washed;
     let col = base * (sky_light + 0.85 * sun + DARK + glow);
     let fog = 1.0 - exp(-length(rel) * g.sky.w);
     return mix(col, g.sky.rgb, fog);
