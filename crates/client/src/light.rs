@@ -39,6 +39,8 @@ pub const DIM: usize = N as usize + 2;
 pub const MAX: u8 = 15;
 /// Cells around a section that can still light it.
 const MARGIN: i32 = MAX as i32 + 1;
+/// How far (units) light reaches: a change can relight this far around.
+pub const REACH: i32 = MARGIN * CELL;
 
 /// Cell columns (bit `x + 32 z`) that something opaque in a section covers.
 pub type Roof = [u64; 16];

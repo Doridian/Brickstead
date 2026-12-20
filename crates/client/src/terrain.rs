@@ -409,6 +409,28 @@ impl Terrain {
             max: brick.pos + size,
         });
         self.reroof(SectionPos::containing(brick.pos));
+        // Light from or around it reaches further than its bricks touch.
+        let reach = light::REACH as i64;
+        let s = I64Vec3::splat(SECTION_SIZE as i64);
+        let lo = (brick.pos - reach).div_euclid(s);
+        let hi = (brick.pos + size + reach).div_euclid(s);
+        for z in lo.z..=hi.z {
+            for y in lo.y..=hi.y {
+                for x in lo.x..=hi.x {
+                    self.relight(SectionPos(IVec3::new(x as i32, y as i32, z as i32)));
+                }
+            }
+        }
+    }
+
+    /// Mesh (and so light) `p` again if it has been.
+    fn relight(&mut self, p: SectionPos) {
+        if self.meshing.contains(&p) {
+            self.remesh.insert(p);
+        } else if self.meshed.remove(&p) {
+            self.unmeshed.insert(p);
+            self.dirty = true;
+        }
     }
 
     fn edit(
@@ -752,11 +774,7 @@ impl Terrain {
                 for dx in -1..=1 {
                     let p = SectionPos(pos.0 + IVec3::new(dx, 0, dz));
                     let p = SectionPos(IVec3::new(p.0.x, y, p.0.z));
-                    if self.meshing.contains(&p) {
-                        self.remesh.insert(p);
-                    } else if self.meshed.remove(&p) {
-                        self.unmeshed.insert(p);
-                    }
+                    self.relight(p);
                 }
             }
             // Sections further down are covered by this one too.
@@ -968,6 +986,62 @@ mod tests {
         // Nothing left over from the flight.
         assert!(t.known.iter().all(|&p| kept(column(p))));
         assert!(t.columns.keys().all(|&col| kept(col)));
+    }
+
+    /// An edit lights again the sections its light can reach, and where it
+    /// changes what a section roofs over, the sections below that.
+    #[test]
+    fn edits_relight_what_their_light_reaches() {
+        use superbrick_common::shape::{BrickKind, Colour};
+        let mut t = Terrain::new(1);
+        let ctx = t.ctx.clone();
+        let reg = &ctx.reg;
+        // A column of five known, meshed sections, and its neighbours.
+        for z in -1..=1 {
+            for x in -1..=1 {
+                t.columns.insert(IVec2::new(x, z), 0);
+                for y in -4..=0 {
+                    let p = SectionPos(IVec3::new(x, y, z));
+                    t.known.insert(p);
+                    t.meshed.insert(p);
+                }
+            }
+        }
+        // A plate in the top section, near its +x side, roofing a column.
+        let brick = Brick {
+            kind: BrickKind {
+                shape: reg.by_name("plate_2x2").unwrap(),
+                colour: Colour(0),
+            },
+            pos: I64Vec3::new(600, 300, 300),
+            orient: superbrick_common::orientation::Orientation::yaw(0),
+            flags: superbrick_common::section::BrickFlags::default(),
+        };
+        t.world.place(reg, brick).unwrap();
+        t.remesh_brick(&brick);
+        let again = |t: &Terrain, x, y, z| t.unmeshed.contains(&SectionPos(IVec3::new(x, y, z)));
+        assert!(again(&t, 1, 0, 0), "the neighbour its light reaches");
+        assert!(!again(&t, -1, 0, 0), "beyond its light");
+        assert!(
+            again(&t, 0, -3, 0) && again(&t, 1, -4, 0),
+            "the sections it roofs over"
+        );
+        assert!(t.roofs.contains_key(&SectionPos(IVec3::ZERO)));
+
+        // Once something higher covers the same cells, nothing below changes.
+        for y in -4..=0 {
+            for x in -1..=1 {
+                let p = SectionPos(IVec3::new(x, y, 0));
+                if t.unmeshed.remove(&p) {
+                    t.meshed.insert(p);
+                }
+            }
+        }
+        t.columns.insert(IVec2::ZERO, 1);
+        t.roofs.insert(SectionPos(IVec3::Y), [u64::MAX; 16]);
+        t.world.remove(reg, t.world.find(reg, brick.key()).unwrap());
+        t.remesh_brick(&brick);
+        assert!(!again(&t, 0, -3, 0), "already covered from above");
     }
 
     /// Edits from the server land in the client's world and the sections
