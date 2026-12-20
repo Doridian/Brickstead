@@ -46,7 +46,7 @@ fn golden() {
         let pos = surface_section_at(&wg, pos);
         hash ^= fnv1a(&blob(&reg, &wg, pos)).rotate_left(offset.x as u32);
     }
-    assert_eq!(GEN_VERSION, 12);
+    assert_eq!(GEN_VERSION, 13);
     assert_eq!(
         hash, 0x9656_ea0e_77f8_a93a,
         "worldgen output changed: {hash:#x}"
@@ -339,6 +339,7 @@ fn every_biome_has_its_features() {
         ("dome_4x4", crate::colour::RED, "a mushroom"),
         ("coral_fan", crate::colour::CORAL, "a reef"),
         ("seaweed", crate::colour::GREEN, "seaweed"),
+        ("cone_4x4", crate::colour::RED, "a lighthouse"),
     ];
     let mut found = vec![None; wanted.len()];
     let mut biomes = std::collections::HashSet::new();

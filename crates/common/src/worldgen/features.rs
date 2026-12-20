@@ -244,6 +244,15 @@ pub fn feature(wg: &WorldGen, cx: i64, cz: i64) -> Option<Vec<Piece>> {
     if ground_mid < SEA_LEVEL + super::BEACH_HEIGHT {
         return None;
     }
+    // Lighthouses on low coasts looking out over open water.
+    let coast = ground_mid < SEA_LEVEL + 4 * COURSE
+        && [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|&(dx, dz)| {
+            wg.surface_height(mid.0 + dx * 300, mid.1 + dz * 300) < SEA_LEVEL - 3 * COURSE
+        });
+    if coast && roll < 12 {
+        lighthouse(wg, &mut b, spot(8, 2), h)?;
+        return clear_of_ground(wg, s, &b.out).then_some(b.out);
+    }
     match wg.biome(mid.0, mid.1) {
         Biome::Snowy => match roll {
             0..40 => pine(wg, &mut b, spot(6, 2), h)?,
@@ -322,6 +331,40 @@ fn pine(wg: &WorldGen, b: &mut Build, (x, z): (i64, i64), h: u64) -> Option<()> 
     }
     b.put("brick_2x2", tx, y, tz, 0, colour::DARK_GREEN);
     b.put("cone_2x2", tx, y + COURSE, tz, 0, colour::SNOW);
+    Some(())
+}
+
+/// A tower in red and white bands on a stone plinth, with a lamp behind
+/// glass under a red cone.
+fn lighthouse(wg: &WorldGen, b: &mut Build, (x, z): (i64, i64), h: u64) -> Option<()> {
+    let g = flat(wg, x, z, 8, 8, COURSE)?;
+    b.fill(x, g, z, 8, 8, false, colour::DARK_GREY);
+    let (tx, tz) = (x + STUD, z + STUD);
+    let mut y = g + COURSE;
+    for c in 0..14 + (h >> 20) as i64 % 5 {
+        let band = if (c / 2) % 2 == 0 {
+            colour::WHITE
+        } else {
+            colour::RED
+        };
+        b.ring(tx, y, tz, 6, 6, 2, 0, band);
+        y += COURSE;
+    }
+    b.fill(tx, y, tz, 6, 6, true, colour::DARK_GREY);
+    y += PLATE;
+    for _ in 0..2 {
+        b.put(
+            "brick_2x2",
+            tx + 2 * STUD,
+            y,
+            tz + 2 * STUD,
+            0,
+            colour::LAMP,
+        );
+        b.ring(tx + STUD, y, tz + STUD, 4, 4, 1, 0, colour::GLASS);
+        y += COURSE;
+    }
+    b.put("cone_4x4", tx + STUD, y, tz + STUD, 0, colour::RED);
     Some(())
 }
 
