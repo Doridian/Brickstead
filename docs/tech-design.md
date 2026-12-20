@@ -285,6 +285,7 @@ The radii below are tunable.
    - ~~Studs~~ (done): instanced cylinders built in the vertex shader, shrinking out between ~35 and ~55 m. Until the connection graph exists, a stud is hidden when the face under it is covered. A radius-5 view is ~300k quads and ~330k studs; rendering is far from the bottleneck.
    - ~~Meshing off the main thread~~ (done, native): generation and meshing are self-contained jobs on a thread pool; a mesh job gets a snapshot of its 3³ neighbourhood (`World` holds sections as copy-on-write `Arc`s, so this copies pointers). The browser still runs jobs inline under a frame budget until Web Workers are wired up.
 4. Region file store with a native backend; OPFS backend after that.
+   - ~~Native region store~~ (done): `region` module with A/B headers, per-entry and header CRCs, first-fit slot allocation, in-place compaction through the normal write path, a `Storage` trait for positional I/O and an `std::fs` backend. A test crashes a batched write at every byte offset and checks that reopening yields exactly the old or the new state. Not wired to anything yet: saving starts with the server (step 5).
 5. Server and transport: in-process first, then WebTransport. Section streaming, edits, pristine sections.
 6. Residency tiers, LOD pyramid, GPU-driven renderer.
 7. Connection graph, constructs, Rapier.

@@ -1944,6 +1944,7 @@ dependencies = [
 name = "superbrick-common"
 version = "0.1.0"
 dependencies = [
+ "crc32fast",
  "glam",
  "ruzstd",
  "thiserror 2.0.21",
