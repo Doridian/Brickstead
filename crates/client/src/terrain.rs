@@ -682,6 +682,7 @@ mod tests {
         let cam = DVec3::ZERO;
         end.send(ClientMsg::Hello {
             gen_version: GEN_VERSION,
+            player: [0; 16],
         })
         .unwrap();
         end.send(ClientMsg::Position(cam)).unwrap();
@@ -748,6 +749,7 @@ mod tests {
         let mut t = Terrain::new(1);
         end.send(ClientMsg::Hello {
             gen_version: GEN_VERSION,
+            player: [0; 16],
         })
         .unwrap();
 
@@ -820,6 +822,7 @@ mod tests {
         let mut t = Terrain::new(1);
         end.send(ClientMsg::Hello {
             gen_version: GEN_VERSION,
+            player: [0; 16],
         })
         .unwrap();
         let cam = DVec3::ZERO;
@@ -897,6 +900,7 @@ mod tests {
         let mut t = Terrain::new(1);
         end.send(ClientMsg::Hello {
             gen_version: GEN_VERSION,
+            player: [0; 16],
         })
         .unwrap();
         let cam = DVec3::ZERO;

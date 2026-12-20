@@ -277,6 +277,7 @@ mod tests {
         client
             .send(ClientMsg::Hello {
                 gen_version: GEN_VERSION,
+                player: [0; 16],
             })
             .unwrap();
         client.send(ClientMsg::Position(glam::DVec3::ZERO)).unwrap();

@@ -14,10 +14,17 @@ use crate::section::BrickFlags;
 use crate::shape::{BrickKind, Colour, ShapeId, ShapeRegistry};
 use crate::world::{Brick, BrickKey};
 
+/// A player's lasting identity (unlike the per-connection ids in
+/// [`PlayerState`]).
+pub type PlayerId = [u8; 16];
+
 #[derive(Clone, Debug, PartialEq, bitcode::Encode, bitcode::Decode)]
 pub enum ClientMsg {
     Hello {
         gen_version: u16,
+        /// Who's playing: a random id the client keeps, so the server can
+        /// put a returning player back where they left.
+        player: PlayerId,
     },
     /// Where the player's view is, in world units. Drives streaming.
     Position(DVec3),
@@ -28,10 +35,7 @@ pub enum ClientMsg {
     Edit(u32, EditOp),
     /// The client lost track of a column (e.g. an edit didn't fit its
     /// copy): send it again from scratch.
-    Resend {
-        x: i32,
-        z: i32,
-    },
+    Resend { x: i32, z: i32 },
 }
 
 /// A brick on the wire. Peers are untrusted, so it is checked when turned
@@ -109,8 +113,11 @@ pub enum ServerMsg {
     Welcome {
         seed: u64,
         gen_version: u16,
-        /// Where a player starts, in lattice units.
+        /// Where a player starts, in lattice units: where they left, for
+        /// a returning player.
         spawn: DVec3,
+        /// Which way a returning player was facing.
+        yaw: Option<f32>,
         /// Time of day as a fraction (0 midnight, 0.5 noon); it advances
         /// one day per `DAY_SECONDS`.
         day: f64,
@@ -328,7 +335,10 @@ mod tests {
     #[test]
     fn messages_round_trip_on_the_wire() {
         let client = [
-            ClientMsg::Hello { gen_version: 3 },
+            ClientMsg::Hello {
+                gen_version: 3,
+                player: [7; 16],
+            },
             ClientMsg::Position(DVec3::new(1.5, -2e9, 7.25)),
             ClientMsg::Look(1.25),
             ClientMsg::Edit(
@@ -350,6 +360,7 @@ mod tests {
                 seed: u64::MAX,
                 gen_version: 1,
                 spawn: DVec3::new(0.5, -1e9, 7.0),
+                yaw: Some(1.0),
                 day: 0.75,
             },
             ServerMsg::Players(vec![PlayerState {

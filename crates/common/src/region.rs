@@ -384,6 +384,19 @@ pub trait Backend {
     /// Open a region's storage; `None` if it doesn't exist and `create` is
     /// false.
     fn open(&mut self, region: IVec3, create: bool) -> io::Result<Option<Self::Storage>>;
+
+    /// A small file of other world data (such as players) by name, if
+    /// there is one. Backends without such files have none.
+    fn read_file(&mut self, name: &str) -> io::Result<Option<Vec<u8>>> {
+        let _ = name;
+        Ok(None)
+    }
+
+    /// Replace the file `name` with `data`, atomically.
+    fn write_file(&mut self, name: &str, data: &[u8]) -> io::Result<()> {
+        let _ = (name, data);
+        Ok(())
+    }
 }
 
 /// Region of the section at `pos`.
@@ -484,6 +497,10 @@ impl<B: Backend> RegionStore<B> {
     pub fn close_all(&mut self) {
         self.regions.clear();
     }
+
+    pub fn backend_mut(&mut self) -> &mut B {
+        &mut self.backend
+    }
 }
 
 /// Region files in a directory, one file per region.
@@ -518,6 +535,23 @@ impl Backend for FsBackend {
             Err(e) if e.kind() == io::ErrorKind::NotFound && !create => Ok(None),
             Err(e) => Err(e),
         }
+    }
+
+    fn read_file(&mut self, name: &str) -> io::Result<Option<Vec<u8>>> {
+        match std::fs::read(self.dir.join(name)) {
+            Ok(data) => Ok(Some(data)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn write_file(&mut self, name: &str, data: &[u8]) -> io::Result<()> {
+        use std::io::Write;
+        let tmp = self.dir.join(format!("{name}.tmp"));
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(data)?;
+        f.sync_all()?;
+        std::fs::rename(tmp, self.dir.join(name))
     }
 }
 

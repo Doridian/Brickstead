@@ -48,8 +48,9 @@ pub struct Session {
     /// Number of the last edit sent.
     next_seq: u32,
     idle_since: Option<Instant>,
-    /// Spawn point from the server, until the app takes it.
-    spawn: Option<DVec3>,
+    /// Spawn point (and facing, for a returning player) from the server,
+    /// until the app takes it.
+    spawn: Option<(DVec3, Option<f32>)>,
     /// Time of day from the server, and when it said so.
     day: Option<(f64, Instant)>,
     /// The local server, ticked inline; `None` when joined to a remote one.
@@ -63,6 +64,7 @@ impl Session {
         let end = server.connect();
         end.send(ClientMsg::Hello {
             gen_version: GEN_VERSION,
+            player: player_id(),
         })
         .expect("server just started");
 
@@ -108,6 +110,7 @@ impl Session {
         let end = crate::webnet::connect(url.to_owned(), cert_hash);
         end.send(ClientMsg::Hello {
             gen_version: GEN_VERSION,
+            player: player_id(),
         })
         .expect("the pump holds the other end");
         Self {
@@ -141,6 +144,7 @@ impl Session {
         let (end, task) = runtime.block_on(superbrick_server::net::connect(url, hash))?;
         end.send(ClientMsg::Hello {
             gen_version: GEN_VERSION,
+            player: player_id(),
         })?;
         log::info!("connected to {url}");
         Ok(Self {
@@ -212,11 +216,12 @@ impl Session {
                     seed,
                     gen_version,
                     spawn,
+                    yaw,
                     day,
                 } => {
                     log::info!("joined: seed {seed}, generator v{gen_version}");
                     self.terrain = Some(Terrain::new(seed));
-                    self.spawn = Some(spawn);
+                    self.spawn = Some((spawn, yaw));
                     self.day = Some((day, Instant::now()));
                 }
                 ServerMsg::Players(list) => {
@@ -301,7 +306,7 @@ impl Session {
     }
 
     /// The spawn point, once, when the server has sent it.
-    pub fn take_spawn(&mut self) -> Option<DVec3> {
+    pub fn take_spawn(&mut self) -> Option<(DVec3, Option<f32>)> {
         self.spawn.take()
     }
 
@@ -349,6 +354,83 @@ fn saves(seed: u64) -> Option<Box<dyn superbrick_server::Saves>> {
     #[cfg(target_arch = "wasm32")]
     let _ = seed;
     None
+}
+
+/// This player's lasting id, made up the first time and kept: natively
+/// in `player-id` in the saves folder, in the browser in local storage.
+fn player_id() -> superbrick_common::protocol::PlayerId {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let root = std::env::var_os("SUPERBRICK_SAVES").unwrap_or_else(|| "saves".into());
+        let path = std::path::Path::new(&root).join("player-id");
+        if let Some(id) = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|s| parse_id(&s))
+        {
+            return id;
+        }
+        let id = random_id();
+        let saved = std::fs::create_dir_all(&root).and_then(|()| std::fs::write(&path, hex(&id)));
+        if let Err(err) = saved {
+            log::error!("can't save {}: {err}", path.display());
+        }
+        id
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let storage = web_sys::window().and_then(|w| w.local_storage().ok().flatten());
+        let key = "superbrick-player-id";
+        if let Some(id) = storage
+            .as_ref()
+            .and_then(|s| s.get_item(key).ok().flatten())
+            .and_then(|s| parse_id(&s))
+        {
+            return id;
+        }
+        let id = random_id();
+        if let Some(s) = storage {
+            let _ = s.set_item(key, &hex(&id));
+        }
+        id
+    }
+}
+
+fn random_id() -> [u8; 16] {
+    let mut id = [0u8; 16];
+    for chunk in id.chunks_mut(8) {
+        #[cfg(not(target_arch = "wasm32"))]
+        let r = {
+            use std::hash::{BuildHasher, Hasher};
+            let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+            h.write_u128(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_nanos()),
+            );
+            h.finish()
+        };
+        #[cfg(target_arch = "wasm32")]
+        let r = (js_sys::Math::random() * 2f64.powi(32)) as u64
+            | ((js_sys::Math::random() * 2f64.powi(32)) as u64) << 32;
+        chunk.copy_from_slice(&r.to_le_bytes());
+    }
+    id
+}
+
+fn hex(id: &[u8; 16]) -> String {
+    id.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn parse_id(s: &str) -> Option<[u8; 16]> {
+    let s = s.trim();
+    if s.len() != 32 {
+        return None;
+    }
+    let mut id = [0u8; 16];
+    for (i, b) in id.iter_mut().enumerate() {
+        *b = u8::from_str_radix(s.get(2 * i..2 * i + 2)?, 16).ok()?;
+    }
+    Some(id)
 }
 
 /// The signed turn from angle `a` to angle `b`, the short way round.

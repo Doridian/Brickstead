@@ -10,10 +10,17 @@ fn drain(end: &ClientEnd) -> Vec<ServerMsg> {
 }
 
 fn join(server: &mut Server, at: DVec3) -> ClientEnd {
+    static NEXT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    join_as(server, at, [n; 16])
+}
+
+fn join_as(server: &mut Server, at: DVec3, player: PlayerId) -> ClientEnd {
     let client = server.connect();
     client
         .send(ClientMsg::Hello {
             gen_version: GEN_VERSION,
+            player,
         })
         .unwrap();
     client.send(ClientMsg::Position(at)).unwrap();
@@ -683,4 +690,38 @@ fn building_in_water_takes_the_water_out() {
     let world_brick = server.world.find(&server.reg, brick.key());
     assert!(world_brick.is_some());
     assert!(server.world.overlapping(&server.reg, &brick).len() == 1);
+}
+
+#[test]
+fn players_come_back_where_they_left() {
+    let dir = std::env::temp_dir().join(format!("superbrick-seen-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let saves = || -> Option<Box<dyn Saves>> {
+        Some(Box::new(RegionStore::new(FsBackend::new(&dir).unwrap())))
+    };
+    let there = DVec3::new(1234.5, 300.0, -77.0);
+    {
+        let mut server = Server::new(1, saves());
+        let a = join_as(&mut server, DVec3::ZERO, [9; 16]);
+        server.tick();
+        a.send(ClientMsg::Look(2.0)).unwrap();
+        a.send(ClientMsg::Position(there)).unwrap();
+        server.tick();
+        // Dropping the server saves.
+    }
+    let mut server = Server::new(1, saves());
+    let mut welcome = |player| {
+        let c = join_as(&mut server, DVec3::ZERO, player);
+        server.tick();
+        drain(&c).into_iter().find_map(|m| match m {
+            ServerMsg::Welcome { spawn, yaw, .. } => Some((spawn, yaw)),
+            _ => None,
+        })
+    };
+    assert_eq!(welcome([9; 16]), Some((there, Some(2.0))));
+    let fresh = welcome([10; 16]).unwrap();
+    assert_eq!(fresh.1, None);
+    assert_ne!(fresh.0, there);
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
 }

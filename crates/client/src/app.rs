@@ -278,9 +278,12 @@ impl App {
             .map_or(0.0, |last| (now - last).as_secs_f32().min(MAX_DT));
         self.last_frame = Some(now);
 
-        if let Some(spawn) = self.session.take_spawn() {
+        if let Some((spawn, yaw)) = self.session.take_spawn() {
             self.camera.pos += spawn - self.spawn;
             self.spawn = spawn;
+            if let Some(yaw) = yaw {
+                self.camera.yaw = yaw;
+            }
         }
         self.fly
             .update(&mut self.camera, dt, self.session.terrain());
