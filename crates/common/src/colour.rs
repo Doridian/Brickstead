@@ -44,6 +44,8 @@ pub const CREAM: Colour = Colour(32);
 pub const ASPHALT: Colour = Colour(33);
 pub const CRYSTAL_PINK: Colour = Colour(34);
 pub const CRYSTAL_BLUE: Colour = Colour(35);
+pub const BLUE_GLASS: Colour = Colour(36);
+pub const TEAL_GLASS: Colour = Colour(37);
 
 pub const COLOURS: &[ColourDef] = &[
     ColourDef {
@@ -193,6 +195,15 @@ pub const COLOURS: &[ColourDef] = &[
         name: "crystal_blue",
         rgb: [112, 224, 255],
     },
+    // Tinted glass for windows.
+    ColourDef {
+        name: "blue_glass",
+        rgb: [120, 170, 230],
+    },
+    ColourDef {
+        name: "teal_glass",
+        rgb: [90, 190, 190],
+    },
 ];
 
 /// Whether bricks of this colour are water: walked through (swum in),
@@ -201,10 +212,10 @@ pub fn is_water(c: Colour) -> bool {
     c == WATER
 }
 
-/// Whether bricks of this colour are glass: solid, but see-through.
-/// Ice is too, so frozen seas still show what's under them.
+/// Whether bricks of this colour are glass (clear or tinted): solid, but
+/// see-through. Ice is too, so frozen seas still show what's under them.
 pub fn is_glass(c: Colour) -> bool {
-    c == GLASS || c == ICE
+    c == GLASS || c == ICE || c == BLUE_GLASS || c == TEAL_GLASS
 }
 
 /// Whether bricks of this colour glow and light what's around them:

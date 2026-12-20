@@ -67,7 +67,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
     rel += rotate(d.rot, u * (c.x * 2.0 - 1.0) + v * (c.y * 2.0 - 1.0)) * grow;
 
     var out: VsOut;
-    out.clip = g.view_proj * vec4(rel, 1.0);
+    out.clip = lod_depth(g.view_proj * vec4(rel, 1.0), blend_side(d));
     out.rel = rel;
     out.local = local;
     out.size = size;

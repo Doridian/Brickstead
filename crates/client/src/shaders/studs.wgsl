@@ -74,7 +74,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) inst: u32) -
 
     let rel = base + p;
     var out: VsOut;
-    out.clip = g.view_proj * vec4(rel, 1.0);
+    out.clip = lod_depth(g.view_proj * vec4(rel, 1.0), blend_side(d));
     out.rel = rel;
     out.side = blend_side(d);
     out.origin = d.origin.xyz;

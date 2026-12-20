@@ -90,9 +90,11 @@ fn blend_side(d: Draw) -> f32 {
 }
 
 // Whether a fragment of a draw on blend side `side` at camera-relative `rel`
-// and pixel `pix` gives way to the other side. The two sides use the same
-// threshold, so each pixel of the band shows exactly one of them, without
-// gaps or z-fighting where they overlap.
+// and pixel `pix` gives way to the other side. Each side's fragments are at
+// their own distance, so with one threshold for both, a pixel could be
+// given away by both (the sky showing through). Far terrain fades in a
+// quarter of the band early instead, so the two overlap; there it's drawn
+// a little further back (`lod_depth`), so sections win without z-fighting.
 fn blended_out(side: f32, rel: vec3<f32>, pix: vec2<f32>) -> bool {
     if side == 0.0 || g.lod_fade.z == 0.0 {
         return false;
@@ -103,7 +105,17 @@ fn blended_out(side: f32, rel: vec3<f32>, pix: vec2<f32>) -> bool {
     if side > 0.0 {
         return t > n;
     }
-    return t <= n;
+    return t + 0.25 <= n;
+}
+
+// A clip position pushed back half a percent of its distance if it's far
+// terrain (reverse depth: smaller is further), so sections it overlaps in
+// the blend win without z-fighting.
+fn lod_depth(clip: vec4<f32>, side: f32) -> vec4<f32> {
+    if side < 0.0 {
+        return vec4(clip.x, clip.y, clip.z * 0.995, clip.w);
+    }
+    return clip;
 }
 
 fn rotate(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {

@@ -45,7 +45,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
     let c = corners(q, section);
     var out: VsOut;
     out.rel = c[ORDER[vi % 6u]];
-    out.clip = g.view_proj * vec4(out.rel, 1.0);
+    out.clip = lod_depth(g.view_proj * vec4(out.rel, 1.0), blend_side(offsets[section]));
     // Corners 0, 1, 2 are never the same (only 2 and 3 may be).
     out.normal = normalize(cross(c[1] - c[0], c[2] - c[0]));
     out.colour_edges = q.colour_edges;

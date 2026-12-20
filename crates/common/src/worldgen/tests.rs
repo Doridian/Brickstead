@@ -46,7 +46,7 @@ fn golden() {
         let pos = surface_section_at(&wg, pos);
         hash ^= fnv1a(&blob(&reg, &wg, pos)).rotate_left(offset.x as u32);
     }
-    assert_eq!(GEN_VERSION, 15);
+    assert_eq!(GEN_VERSION, 16);
     assert_eq!(
         hash, 0x639b_8bb6_8d70_23d3,
         "worldgen output changed: {hash:#x}"

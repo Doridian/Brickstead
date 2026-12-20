@@ -703,8 +703,8 @@ fn city(wg: &WorldGen, b: &mut Build, t: &Town) {
                     &[
                         colour::GLASS,
                         colour::GLASS,
-                        colour::MEDIUM_BLUE,
-                        colour::TEAL,
+                        colour::BLUE_GLASS,
+                        colour::TEAL_GLASS,
                     ],
                 );
                 let trim = pick(
@@ -1079,7 +1079,7 @@ fn station(b: &mut Build, t: &Town) {
             (dx, y + c * COURSE, dz),
             (16, 16),
             colour::WHITE,
-            window.then_some(colour::MEDIUM_BLUE),
+            window.then_some(colour::BLUE_GLASS),
             c < 5,
         );
     }
@@ -1181,7 +1181,11 @@ fn resort(wg: &WorldGen, b: &mut Build, t: &Town) {
     // The hotel along the back.
     plan.paint(8, 58, 32, 14, None);
     let (hx, hz) = at(8, 58);
-    let glass = pick(h, 1, &[colour::TEAL, colour::MEDIUM_BLUE, colour::GLASS]);
+    let glass = pick(
+        h,
+        1,
+        &[colour::TEAL_GLASS, colour::BLUE_GLASS, colour::GLASS],
+    );
     building(
         b,
         (hx, y, hz),

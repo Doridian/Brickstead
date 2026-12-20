@@ -81,6 +81,8 @@ pub struct Road {
     /// The squares of the towns at its ends (x0, z0, size), which it
     /// leaves alone.
     ends: [(i64, i64, i64); 2],
+    /// Where its two legs meet.
+    corner: (i64, i64),
 }
 
 /// The land's height without roads (what towns make of the natural land).
@@ -385,7 +387,21 @@ fn plan(seed: u64, a: &Town, b: &Town, x_first: bool) -> Option<Road> {
         .map(|i| {
             let (lo, hi) = (i.saturating_sub(w), (i + w).min(raw.len() - 1));
             let avg = raw[lo..=hi].iter().sum::<i64>() / (hi - lo + 1) as i64;
-            avg.max(SEA_LEVEL + COURSE)
+            let h = avg.max(SEA_LEVEL + COURSE);
+            // Meet each town at its own ground, easing away from it.
+            let (x, z) = at(i as i64 * STEP);
+            let (d, ground) = [a, b]
+                .iter()
+                .map(|t| {
+                    let dx = (t.x0 - x).max(x - (t.x0 + t.size)).max(0);
+                    let dz = (t.z0 - z).max(z - (t.z0 + t.size)).max(0);
+                    (dx.max(dz), t.ground)
+                })
+                .min()
+                .expect("two towns");
+            let k = (d as f64 / SMOOTH as f64).min(1.0);
+            let k = k * k * (3.0 - 2.0 * k);
+            (ground as f64 + (h - ground) as f64 * k).floor() as i64
         })
         .collect();
     Some(Road {
@@ -393,6 +409,7 @@ fn plan(seed: u64, a: &Town, b: &Town, x_first: bool) -> Option<Road> {
         legs,
         heights,
         ends: [(a.x0, a.z0, a.size), (b.x0, b.z0, b.size)],
+        corner,
     })
 }
 
@@ -472,8 +489,14 @@ fn marking(road: &Road, leg: Leg, x: i64, z: i64) -> Colour {
     // Stud across the road, from its low side.
     let across = (p - (leg.at - road.half())).div_euclid(STUD);
     let dash = t.div_euclid(4 * STUD).rem_euclid(2) == 0;
-    // Not at the very ends, where the legs meet or a town begins.
-    let inner = t > leg.lo + road.half() && t < leg.hi - road.half();
+    // Not where the legs meet: the lines run on into the town it meets,
+    // making a T with the street there.
+    let c = if leg.along_x {
+        road.corner.0
+    } else {
+        road.corner.1
+    };
+    let inner = (t - c).abs() > road.half();
     match road.class {
         Class::Lane => colour::DARK_TAN,
         Class::Road if inner && dash && (across == 3 || across == 4) => colour::WHITE,

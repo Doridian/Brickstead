@@ -41,7 +41,7 @@ use crate::section::{BrickFlags, Section, SectionBrick};
 use crate::shape::{BrickKind, Colour, ShapeId, ShapeRegistry};
 
 /// Bump whenever output changes for any input.
-pub const GEN_VERSION: u16 = 15;
+pub const GEN_VERSION: u16 = 16;
 
 /// The water surface, in units. Columns whose terrain ends below it are
 /// filled with water bricks up to here.
