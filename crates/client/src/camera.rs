@@ -8,7 +8,7 @@
 use std::f32::consts::FRAC_PI_2;
 
 use glam::camera::rh::{proj::directx, view};
-use glam::{DVec3, Mat4, Vec3};
+use glam::{DVec3, Mat4, Vec3, Vec4};
 use superbrick_common::lattice::UNITS_PER_STUD;
 
 use crate::physics::{self, Aabb};
@@ -54,6 +54,26 @@ impl Camera {
         let view = view::look_to_mat4(Vec3::ZERO, self.forward(), Vec3::Y);
         let proj = directx::perspective_infinite_reverse(self.fov_y, aspect, NEAR);
         proj * view
+    }
+}
+
+/// The four side planes of a camera-relative view frustum (the far plane
+/// is at infinity; the near one is too close to be worth testing).
+pub struct Frustum([Vec4; 4]);
+
+impl Frustum {
+    pub fn new(view_proj: Mat4) -> Self {
+        let (x, y, w) = (view_proj.row(0), view_proj.row(1), view_proj.row(3));
+        Self([w + x, w - x, w + y, w - y])
+    }
+
+    /// Whether any of the camera-relative box `min..max` may be in view.
+    pub fn sees(&self, min: Vec3, max: Vec3) -> bool {
+        self.0.iter().all(|p| {
+            // The box corner furthest along the plane's normal.
+            let far = Vec3::select(p.truncate().cmpge(Vec3::ZERO), max, min);
+            p.truncate().dot(far) + p.w >= 0.0
+        })
     }
 }
 
@@ -227,5 +247,23 @@ impl FlyController {
             self.fall = 0.0;
         }
         camera.pos += moved + dy;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_frustum_sees_ahead_not_behind_or_aside() {
+        let cam = Camera::new(DVec3::ZERO);
+        let f = Frustum::new(cam.view_proj(1.0));
+        let cube = |c: Vec3| f.sees(c - 5.0, c + 5.0);
+        assert!(cube(Vec3::new(0.0, 0.0, -100.0)));
+        assert!(!cube(Vec3::new(0.0, 0.0, 100.0)));
+        assert!(!cube(Vec3::new(500.0, 0.0, -100.0)));
+        assert!(!cube(Vec3::new(0.0, -500.0, -100.0)));
+        // Around the camera, it's seen.
+        assert!(f.sees(Vec3::splat(-10.0), Vec3::splat(10.0)));
     }
 }

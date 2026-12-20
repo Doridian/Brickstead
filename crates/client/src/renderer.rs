@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use anyhow::Context;
-use glam::{DQuat, DVec3};
+use glam::{DQuat, DVec3, Vec3};
 use superbrick_common::colour::COLOURS;
 use superbrick_common::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE, SectionPos};
 use wgpu::util::DeviceExt;
@@ -10,7 +10,7 @@ use winit::dpi::PhysicalSize;
 use winit::event_loop::OwnedDisplayHandle;
 use winit::window::Window;
 
-use crate::camera::Camera;
+use crate::camera::{Camera, Frustum};
 use crate::lod::{LodKey, LodMesh};
 use crate::mesh::{SectionMesh, Stud};
 
@@ -76,7 +76,8 @@ pub struct Renderer {
     /// its sections.
     constructs: HashMap<u32, (Glide, Vec<(SectionPos, GpuSection)>)>,
     /// Far terrain: origin, scale and mesh of each node.
-    lods: HashMap<LodKey, (glam::DVec3, f32, GpuSection)>,
+    /// Far terrain: origin, cell size, mesh, and the mesh's size in units.
+    lods: HashMap<LodKey, (glam::DVec3, f32, GpuSection, DVec3)>,
     sections: HashMap<SectionPos, GpuSection>,
     /// Dev aid: save the next frame to this PNG file.
     #[cfg(not(target_arch = "wasm32"))]
@@ -416,7 +417,19 @@ impl Renderer {
 
     pub fn upload_lod(&mut self, key: LodKey, lod: &LodMesh) {
         let gpu = self.gpu_section(&lod.mesh);
-        self.lods.insert(key, (lod.origin, lod.scale, gpu));
+        // Generous: each quad's corner plus its larger side, in every axis.
+        let cells = lod.mesh.quads.iter().fold(0u32, |m, q| {
+            let corner = (q.pos & 1023)
+                .max(q.pos >> 10 & 1023)
+                .max(q.pos >> 20 & 1023);
+            m.max(corner + (q.size & 1023).max(q.size >> 10 & 1023))
+        });
+        let extent = DVec3::new(
+            key.span() as f64 * SECTION_SIZE as f64,
+            cells as f64 * lod.scale as f64,
+            key.span() as f64 * SECTION_SIZE as f64,
+        );
+        self.lods.insert(key, (lod.origin, lod.scale, gpu, extent));
     }
 
     pub fn remove_lod(&mut self, key: LodKey) {
@@ -428,7 +441,7 @@ impl Renderer {
         let quads = self
             .sections
             .values()
-            .chain(self.lods.values().map(|(_, _, g)| g))
+            .chain(self.lods.values().map(|(_, _, g, _)| g))
             .map(|s| s.quads as u64)
             .sum();
         let studs = self.sections.values().map(|s| s.studs as u64).sum();
@@ -438,8 +451,9 @@ impl Renderer {
     pub fn render(&mut self, camera: &Camera) {
         let aspect = self.config.width as f32 / self.config.height as f32;
         let sun = glam::Vec3::new(0.4, 0.8, 0.3).normalize();
+        let globals_view_proj = camera.view_proj(aspect);
         let globals = Globals {
-            view_proj: camera.view_proj(aspect).to_cols_array_2d(),
+            view_proj: globals_view_proj.to_cols_array_2d(),
             sun: [sun.x, sun.y, sun.z, 0.0],
             sky: [SKY[0], SKY[1], SKY[2], FOG_DENSITY],
             stud_fade: [STUD_FADE[0], STUD_FADE[1], 0.0, 0.0],
@@ -487,7 +501,7 @@ impl Renderer {
             .chain(avatars.iter().map(|&a| (a, 1.0, still)))
             .chain(
                 lods.iter()
-                    .map(|(origin, scale, _)| (*origin, *scale, still)),
+                    .map(|(origin, scale, _, _)| (*origin, *scale, still)),
             )
             .chain(moving.iter().map(|((origin, rot), _)| (*origin, 1.0, *rot)))
             .map(|(origin, scale, rot)| {
@@ -506,6 +520,13 @@ impl Renderer {
             let d = glam::DVec3::new(o[0] as f64, o[1] as f64, o[2] as f64);
             let nearest = (-d).clamp(glam::DVec3::ZERO, glam::DVec3::splat(size));
             (d + nearest).length() < stud_reach
+        };
+        // Bricks reach up to their largest size past their section.
+        let frustum = Frustum::new(globals_view_proj);
+        let section_seen = |o: &[f32; 8]| {
+            let min = Vec3::new(o[0], o[1], o[2]);
+            let size = (SECTION_SIZE + MAX_BRICK_EXTENT) as f32;
+            frustum.sees(min, min + Vec3::splat(size))
         };
         if offsets.len() > self.offsets_cap {
             self.offsets_cap = offsets.len().next_power_of_two();
@@ -570,11 +591,19 @@ impl Renderer {
             pass.set_pipeline(&self.terrain);
             pass.set_bind_group(0, &self.globals_bind, &[]);
             for (i, (_, section)) in draws.iter().enumerate() {
+                if !section_seen(&offsets[i]) {
+                    continue;
+                }
                 pass.set_bind_group(1, &section.bind, &[]);
                 let i = i as u32;
                 pass.draw(0..section.quads * 6, i..i + 1);
             }
-            for (i, (_, _, lod)) in lods.iter().enumerate() {
+            for (i, (_, _, lod, extent)) in lods.iter().enumerate() {
+                let o = &offsets[lods_at as usize + i];
+                let min = Vec3::new(o[0], o[1], o[2]);
+                if !frustum.sees(min, min + extent.as_vec3()) {
+                    continue;
+                }
                 pass.set_bind_group(1, &lod.bind, &[]);
                 let i = lods_at + i as u32;
                 pass.draw(0..lod.quads * 6, i..i + 1);
@@ -586,7 +615,7 @@ impl Renderer {
             }
             pass.set_pipeline(&self.studs);
             for (i, (_, section)) in draws.iter().enumerate() {
-                if section.studs == 0 || !near_studs(&offsets[i]) {
+                if section.studs == 0 || !near_studs(&offsets[i]) || !section_seen(&offsets[i]) {
                     continue;
                 }
                 pass.set_bind_group(1, &section.bind, &[]);
