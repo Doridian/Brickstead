@@ -44,7 +44,9 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
     let u = AXES[(axis + 1u) % 3u];
     let v = AXES[(axis + 2u) % 3u];
     let local = c * size;
-    var rel = offsets[section].xyz + p + u * local.x + v * local.y;
+    // Far terrain is meshed in cells; `w` scales it to units (1 for bricks).
+    let o = offsets[section];
+    var rel = o.xyz + (p + u * local.x + v * local.y) * o.w;
     // Quads meet in T-junctions (a corner in the middle of a neighbour's
     // edge), which rasterise with pixel cracks. Grow each quad by about half
     // a pixel to cover them; overlap between coplanar quads is invisible.

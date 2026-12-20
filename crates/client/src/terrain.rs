@@ -25,11 +25,14 @@ use superbrick_common::world::{Brick, World};
 use superbrick_common::worldgen::GEN_VERSION;
 
 use crate::jobs::{self, Context, Done, Job, Jobs};
+use crate::lod::{self, LodKey, LodMesh};
 use crate::mesh::SectionMesh;
 
 pub enum TerrainEvent {
     Upload(SectionPos, SectionMesh),
     Remove(SectionPos),
+    UploadLod(LodKey, LodMesh),
+    RemoveLod(LodKey),
 }
 
 /// One of our own edits, applied before the server confirmed it.
@@ -70,6 +73,14 @@ pub struct Terrain {
     unwound: Vec<Prediction>,
     /// Predictions dropped because the server's state contradicted them.
     dropped: usize,
+    /// Far terrain: the column the selection was made for, the nodes it
+    /// wants, those on screen, those being built, and those still to
+    /// build (nearest last).
+    lod_centre: Option<IVec2>,
+    lod_wanted: HashSet<LodKey>,
+    lod_shown: HashSet<LodKey>,
+    lod_meshing: HashSet<LodKey>,
+    lod_queue: Vec<LodKey>,
     /// Messages for the server.
     outbox: Vec<ClientMsg>,
     ctx: Arc<Context>,
@@ -93,6 +104,11 @@ impl Terrain {
             predictions: Vec::new(),
             unwound: Vec::new(),
             dropped: 0,
+            lod_centre: None,
+            lod_wanted: HashSet::new(),
+            lod_shown: HashSet::new(),
+            lod_meshing: HashSet::new(),
+            lod_queue: Vec::new(),
             outbox: Vec::new(),
             world: World::new(),
             columns: HashMap::new(),
@@ -114,6 +130,8 @@ impl Terrain {
             && self.loading.is_empty()
             && self.meshing.is_empty()
             && !self.dirty
+            && self.lod_queue.is_empty()
+            && self.lod_meshing.is_empty()
     }
 
     pub fn handle(&mut self, msg: ServerMsg, emit: &mut impl FnMut(TerrainEvent)) {
@@ -393,6 +411,12 @@ impl Terrain {
                         self.apply(pos, from_version, op, &mut emit);
                     }
                 }
+                Done::Lod(key, mesh) => {
+                    self.lod_meshing.remove(&key);
+                    if self.lod_wanted.contains(&key) && self.lod_shown.insert(key) {
+                        emit(TerrainEvent::UploadLod(key, mesh));
+                    }
+                }
                 Done::Meshed(pos, mesh) => {
                     if self.meshing.remove(&pos) {
                         if self.remesh.remove(&pos) {
@@ -461,6 +485,51 @@ impl Terrain {
             self.loading.insert(pos);
             self.jobs.submit(job);
         }
+
+        self.update_lod(cam, &mut emit);
+    }
+
+    /// Choose far-terrain nodes for the camera's column, build missing ones
+    /// with whatever job capacity sections left, and retire the old set
+    /// once the new one is complete (so nothing flickers out meanwhile).
+    fn update_lod(&mut self, cam: DVec3, emit: &mut impl FnMut(TerrainEvent)) {
+        let s = SectionPos::containing(cam.floor().as_i64vec3()).0;
+        let centre = IVec2::new(s.x, s.z);
+        if self.lod_centre != Some(centre) {
+            self.lod_centre = Some(centre);
+            self.lod_wanted = lod::select(cam, |col| full_detail(col, centre))
+                .into_iter()
+                .collect();
+            let mut queue: Vec<LodKey> = self
+                .lod_wanted
+                .iter()
+                .copied()
+                .filter(|k| !self.lod_shown.contains(k) && !self.lod_meshing.contains(k))
+                .collect();
+            let p = glam::DVec2::new(cam.x, cam.z) / SECTION_SIZE as f64;
+            queue.sort_by(|a, b| b.distance_to(p).total_cmp(&a.distance_to(p)));
+            self.lod_queue = queue;
+        }
+        let cap = self.jobs.capacity();
+        while self.jobs.in_flight() < cap {
+            let Some(key) = self.lod_queue.pop() else {
+                break;
+            };
+            self.lod_meshing.insert(key);
+            self.jobs.submit(Job::Lod(key));
+        }
+        let complete = self.lod_queue.is_empty()
+            && !self.lod_meshing.iter().any(|k| self.lod_wanted.contains(k));
+        if complete && self.lod_shown.len() > self.lod_wanted.len() {
+            let wanted = &self.lod_wanted;
+            self.lod_shown.retain(|k| {
+                let keep = wanted.contains(k);
+                if !keep {
+                    emit(TerrainEvent::RemoveLod(*k));
+                }
+                keep
+            });
+        }
     }
 
     /// Whether every neighbour of a known section is known: bricks reach at
@@ -470,6 +539,15 @@ impl Terrain {
             self.known.contains(&n) || self.columns.get(&column(n)).is_some_and(|&top| n.0.y > top)
         })
     }
+}
+
+/// Whether column `col` is drawn in full detail with the camera in column
+/// `centre`: the server streams columns within `STREAM_RADIUS`, and a
+/// column is meshed once its whole 3 × 3 neighbourhood has arrived.
+fn full_detail(col: IVec2, centre: IVec2) -> bool {
+    let r = superbrick_server::STREAM_RADIUS;
+    (-1..=1)
+        .all(|dz| (-1..=1).all(|dx| (col + IVec2::new(dx, dz) - centre).length_squared() <= r * r))
 }
 
 fn neighbourhood(pos: SectionPos) -> impl Iterator<Item = SectionPos> {
@@ -537,6 +615,7 @@ mod tests {
             TerrainEvent::Remove(p) => {
                 shown.borrow_mut().remove(&p);
             }
+            TerrainEvent::UploadLod(..) | TerrainEvent::RemoveLod(_) => {}
         };
         let start = Instant::now();
         let mut idle_ticks = 0;
@@ -565,6 +644,12 @@ mod tests {
         }
         assert!(expected > 50);
         assert!(t.unmeshed.iter().all(|&p| !t.ready(p)));
+        // Far terrain is complete, and covers no column shown in detail.
+        assert!(!t.lod_wanted.is_empty());
+        assert_eq!(t.lod_shown, t.lod_wanted);
+        for k in t.lod_shown.iter().filter(|k| k.level == 1) {
+            assert!(!shown_cols.contains(&IVec2::new(k.x, k.z)), "{k:?}");
+        }
 
         end.send(ClientMsg::Position(DVec3::new(1e7, 0.0, 0.0)))
             .unwrap();
@@ -594,6 +679,7 @@ mod tests {
             TerrainEvent::Remove(p) => {
                 shown.borrow_mut().remove(&p);
             }
+            TerrainEvent::UploadLod(..) | TerrainEvent::RemoveLod(_) => {}
         };
         let mut step = |t: &mut Terrain, cam: DVec3| {
             end.send(ClientMsg::Position(cam)).unwrap();

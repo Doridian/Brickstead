@@ -236,6 +236,8 @@ impl App {
             .update(self.camera.pos, TERRAIN_BUDGET, |event| match event {
                 TerrainEvent::Upload(pos, mesh) => renderer.upload_section(pos, &mesh),
                 TerrainEvent::Remove(pos) => renderer.remove_section(pos),
+                TerrainEvent::UploadLod(key, lod) => renderer.upload_lod(key, &lod),
+                TerrainEvent::RemoveLod(key) => renderer.remove_lod(key),
             });
         if update.is_err() {
             log::error!("lost connection to the server");

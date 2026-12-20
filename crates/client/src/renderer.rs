@@ -10,6 +10,7 @@ use winit::event_loop::OwnedDisplayHandle;
 use winit::window::Window;
 
 use crate::camera::Camera;
+use crate::lod::{LodKey, LodMesh};
 use crate::mesh::{SectionMesh, Stud};
 
 /// Depth is reversed (near = 1, infinity = 0) for precision at distance.
@@ -25,7 +26,7 @@ const STUD_VERTS: u32 = 12 * 9;
 const STUD_INDEX_BITS: u32 = 20;
 
 /// Fog density per unit: about 50% at the 5-section full-detail radius.
-const FOG_DENSITY: f32 = 0.00022;
+const FOG_DENSITY: f32 = 0.00003;
 
 /// Per-frame values shared by all passes. Matches `Globals` in the shaders.
 #[repr(C)]
@@ -70,6 +71,8 @@ pub struct Renderer {
     /// Other players: one mesh, drawn at each origin.
     avatar: Option<GpuSection>,
     avatars: Vec<glam::DVec3>,
+    /// Far terrain: origin, scale and mesh of each node.
+    lods: HashMap<LodKey, (glam::DVec3, f32, GpuSection)>,
     sections: HashMap<SectionPos, GpuSection>,
     /// Dev aid: save the next frame to this PNG file.
     #[cfg(not(target_arch = "wasm32"))]
@@ -292,6 +295,7 @@ impl Renderer {
             ghost: None,
             avatar: None,
             avatars: Vec::new(),
+            lods: HashMap::new(),
             sections: HashMap::new(),
             #[cfg(not(target_arch = "wasm32"))]
             capture: None,
@@ -379,9 +383,23 @@ impl Renderer {
         self.sections.remove(&pos);
     }
 
+    pub fn upload_lod(&mut self, key: LodKey, lod: &LodMesh) {
+        let gpu = self.gpu_section(&lod.mesh);
+        self.lods.insert(key, (lod.origin, lod.scale, gpu));
+    }
+
+    pub fn remove_lod(&mut self, key: LodKey) {
+        self.lods.remove(&key);
+    }
+
     /// Sections, quads and studs currently on the GPU.
     pub fn stats(&self) -> (usize, u64, u64) {
-        let quads = self.sections.values().map(|s| s.quads as u64).sum();
+        let quads = self
+            .sections
+            .values()
+            .chain(self.lods.values().map(|(_, _, g)| g))
+            .map(|s| s.quads as u64)
+            .sum();
         let studs = self.sections.values().map(|s| s.studs as u64).sum();
         (self.sections.len(), quads, studs)
     }
@@ -414,14 +432,21 @@ impl Renderer {
         } else {
             &[]
         };
+        let lods: Vec<_> = self.lods.values().collect();
+        let lods_at = avatars_at + avatars.len() as u32;
         let offsets: Vec<[f32; 4]> = draws
             .iter()
-            .map(|(pos, _)| pos.origin().as_dvec3())
-            .chain(self.ghost.as_ref().map(|(pos, _)| pos.origin().as_dvec3()))
-            .chain(avatars.iter().copied())
-            .map(|origin| {
+            .map(|(pos, _)| (pos.origin().as_dvec3(), 1.0))
+            .chain(
+                self.ghost
+                    .as_ref()
+                    .map(|(pos, _)| (pos.origin().as_dvec3(), 1.0)),
+            )
+            .chain(avatars.iter().map(|&a| (a, 1.0)))
+            .chain(lods.iter().map(|(origin, scale, _)| (*origin, *scale)))
+            .map(|(origin, scale)| {
                 let o = origin - camera.pos;
-                [o.x as f32, o.y as f32, o.z as f32, 0.0]
+                [o.x as f32, o.y as f32, o.z as f32, scale]
             })
             .collect();
         // Sections that may have studs within the fade distance: nearest
@@ -499,6 +524,11 @@ impl Renderer {
                 pass.set_bind_group(1, &section.bind, &[]);
                 let i = i as u32;
                 pass.draw(0..section.quads * 6, i..i + 1);
+            }
+            for (i, (_, _, lod)) in lods.iter().enumerate() {
+                pass.set_bind_group(1, &lod.bind, &[]);
+                let i = lods_at + i as u32;
+                pass.draw(0..lod.quads * 6, i..i + 1);
             }
             pass.set_pipeline(&self.studs);
             for (i, (_, section)) in draws.iter().enumerate() {

@@ -8,6 +8,7 @@ mod avatar;
 mod build;
 mod camera;
 mod jobs;
+mod lod;
 mod mesh;
 mod renderer;
 mod session;

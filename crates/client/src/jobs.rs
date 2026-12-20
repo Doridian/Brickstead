@@ -14,6 +14,7 @@ use superbrick_common::world::World;
 use superbrick_common::worldgen::WorldGen;
 use superbrick_common::{compress, encode};
 
+use crate::lod::{self, LodKey, LodMesh};
 use crate::mesh::{SectionMesh, mesh_section};
 
 pub enum Job {
@@ -22,11 +23,14 @@ pub enum Job {
     Decode(SectionPos, Vec<u8>),
     /// Mesh a section; the world holds it and its 26 neighbours.
     Mesh(SectionPos, World),
+    /// Build a far-terrain node.
+    Lod(LodKey),
 }
 
 pub enum Done {
     Generated(SectionPos, Box<Section>),
     Meshed(SectionPos, SectionMesh),
+    Lod(LodKey, LodMesh),
 }
 
 /// What every job needs, shared by all workers.
@@ -53,6 +57,7 @@ impl Context {
                 }
             }
             Job::Mesh(pos, world) => Done::Meshed(pos, mesh_section(&self.reg, &world, pos)),
+            Job::Lod(key) => Done::Lod(key, lod::mesh(&self.wg, key)),
         }
     }
 }

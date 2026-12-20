@@ -1,0 +1,317 @@
+//! Far terrain (§11): coarse stand-ins beyond the streamed area.
+//!
+//! A node at level *n* covers 2ⁿ⁻¹ × 2ⁿ⁻¹ section columns with a 32 × 32
+//! grid of cells 20·2ⁿ⁻¹ units wide. For now the terrain is a pure height
+//! field, so the client builds nodes itself from the generator's heights
+//! (§10.3): each cell is a box up to the plate-rounded height, meshed as
+//! merged tops and cliff sides in the ordinary quad format, in cell units.
+//! Player edits don't show in the distance yet.
+
+use glam::{DVec2, DVec3, IVec2};
+use superbrick_common::colour::{BROWN, GREEN};
+use superbrick_common::lattice::SECTION_SIZE;
+use superbrick_common::worldgen::WorldGen;
+
+use crate::mesh::{Quad, SectionMesh, pack_pos};
+
+/// Cells per node side.
+const CELLS: usize = 32;
+/// Cell width at level 1, in units (2 studs).
+const CELL: i64 = 20;
+/// The coarsest level; a node there covers 32 × 32 columns.
+pub const MAX_LEVEL: u8 = 6;
+/// A node is split while the camera is closer than this many node widths.
+const SPLIT: f64 = 3.0;
+/// Coarsest nodes are drawn out to this many node widths.
+const VIEW: f64 = 6.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct LodKey {
+    pub level: u8,
+    /// Node coordinates: columns `x * span .. (x + 1) * span`.
+    pub x: i32,
+    pub z: i32,
+}
+
+impl LodKey {
+    /// Columns per side.
+    pub fn span(self) -> i32 {
+        1 << (self.level - 1)
+    }
+
+    /// Cell width in units.
+    pub fn cell(self) -> i64 {
+        CELL << (self.level - 1)
+    }
+
+    /// Minimum corner, in units (x, z).
+    fn origin(self) -> (i64, i64) {
+        let s = self.span() as i64 * SECTION_SIZE as i64;
+        (self.x as i64 * s, self.z as i64 * s)
+    }
+
+    fn children(self) -> [LodKey; 4] {
+        let (x, z, level) = (self.x * 2, self.z * 2, self.level - 1);
+        [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(dx, dz)| LodKey {
+            level,
+            x: x + dx,
+            z: z + dz,
+        })
+    }
+
+    /// Distance in columns from `p` (in columns) to the node's footprint.
+    pub fn distance_to(self, p: DVec2) -> f64 {
+        let s = self.span() as f64;
+        let lo = DVec2::new(self.x as f64, self.z as f64) * s;
+        let nearest = p.clamp(lo, lo + s);
+        p.distance(nearest)
+    }
+}
+
+/// A meshed node: draw `mesh` scaled by `scale` with its origin at `origin`.
+pub struct LodMesh {
+    pub origin: DVec3,
+    pub scale: f32,
+    pub mesh: SectionMesh,
+}
+
+/// The nodes to draw around `cam`: finer near it, coarser further out,
+/// none over a column `full` says is drawn in full detail.
+pub fn select(cam: DVec3, full: impl Fn(IVec2) -> bool) -> Vec<LodKey> {
+    let p = DVec2::new(cam.x, cam.z) / SECTION_SIZE as f64;
+    // Full-detail columns are within this many columns of the camera.
+    let full_reach = superbrick_server::STREAM_RADIUS as f64 + 1.0;
+    let top = LodKey {
+        level: MAX_LEVEL,
+        x: 0,
+        z: 0,
+    }
+    .span() as f64;
+    let reach = (VIEW + 1.0) as i32;
+    let centre = (p / top).floor().as_ivec2();
+    let mut out = Vec::new();
+    let mut stack: Vec<LodKey> = Vec::new();
+    for z in -reach..=reach {
+        for x in -reach..=reach {
+            let key = LodKey {
+                level: MAX_LEVEL,
+                x: centre.x + x,
+                z: centre.y + z,
+            };
+            if key.distance_to(p) < VIEW * top {
+                stack.push(key);
+            }
+        }
+    }
+    while let Some(key) = stack.pop() {
+        let d = key.distance_to(p);
+        if key.level == 1 {
+            if !full(IVec2::new(key.x, key.z)) {
+                out.push(key);
+            }
+        } else if d < SPLIT * key.span() as f64 || d < full_reach {
+            stack.extend(key.children());
+        } else {
+            out.push(key);
+        }
+    }
+    out
+}
+
+/// Build a node from the generator's height field.
+pub fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
+    let cell = key.cell();
+    let (ox, oz) = key.origin();
+    // Heights in cells, with a one-cell border for the sides.
+    const B: usize = CELLS + 2;
+    let mut heights = [0i64; B * B];
+    for j in 0..B {
+        for i in 0..B {
+            let x = ox + (i as i64 - 1) * cell + cell / 2;
+            let z = oz + (j as i64 - 1) * cell + cell / 2;
+            let h = wg.surface_height(x, z);
+            heights[j * B + i] = (h + cell / 2).div_euclid(cell);
+        }
+    }
+    let base = *heights.iter().min().expect("non-empty");
+    // Inner cell (i, j) relative to the base.
+    let h = |i: i64, j: i64| -> i32 {
+        (heights[(j + 1) as usize * B + (i + 1) as usize] - base).min(1023) as i32
+    };
+
+    let mut quads = Vec::new();
+    let mut quad = |p: [i32; 3], u: i32, v: i32, face: u32, colour: u16| {
+        quads.push(Quad {
+            pos: pack_pos(p),
+            size: u as u32 | (v as u32) << 10 | face << 20,
+            colour: colour as u32,
+        });
+    };
+
+    // Tops (+Y: u is z, v is x), merged into rectangles of equal height.
+    let n = CELLS as i64;
+    let mut done = [false; CELLS * CELLS];
+    for j in 0..n {
+        for i in 0..n {
+            if done[(j * n + i) as usize] {
+                continue;
+            }
+            let top = h(i, j);
+            let same = |i: i64, j: i64| !done[(j * n + i) as usize] && h(i, j) == top;
+            let mut w = 1;
+            while i + w < n && same(i + w, j) {
+                w += 1;
+            }
+            let mut d = 1;
+            while j + d < n && (i..i + w).all(|k| same(k, j + d)) {
+                d += 1;
+            }
+            for jj in j..j + d {
+                for ii in i..i + w {
+                    done[(jj * n + ii) as usize] = true;
+                }
+            }
+            quad([i as i32, top, j as i32], d as i32, w as i32, 2, GREEN.0);
+        }
+    }
+
+    // Sides, merged along each row of cells. Inside the node a side runs
+    // down to the lower neighbour. Along the node's edge it runs down to
+    // the node's floor instead (a skirt), and a wall is added wherever the
+    // cell just outside is higher: neighbours drawn at another level, or
+    // in full detail, never quite match, and these hide the cracks.
+    for (dx, dz, face) in [(1, 0, 0u32), (-1, 0, 1), (0, 1, 4), (0, -1, 5)] {
+        let along_z = dx != 0;
+        for row in 0..n {
+            // (face, low, high) per cell along the row, for both kinds.
+            let mut out_spans = [None; CELLS];
+            let mut in_spans = [None; CELLS];
+            for k in 0..n {
+                let (i, j) = if along_z { (row, k) } else { (k, row) };
+                let (ni, nj) = (i + dx, j + dz);
+                let top = h(i, j);
+                let beyond = h(ni, nj);
+                let edge = !(0..n).contains(&ni) || !(0..n).contains(&nj);
+                if edge {
+                    out_spans[k as usize] = Some((0, top));
+                    if beyond > top {
+                        in_spans[k as usize] = Some((top, beyond));
+                    }
+                } else if beyond < top {
+                    out_spans[k as usize] = Some((beyond, top));
+                }
+            }
+            for (spans, f) in [(&out_spans, face), (&in_spans, face ^ 1)] {
+                let mut k = 0;
+                while k < CELLS {
+                    let Some((lo, hi)) = spans[k] else {
+                        k += 1;
+                        continue;
+                    };
+                    let mut len = 1;
+                    while k + len < CELLS && spans[k + len] == Some((lo, hi)) {
+                        len += 1;
+                    }
+                    let (i, j) = if along_z {
+                        (row, k as i64)
+                    } else {
+                        (k as i64, row)
+                    };
+                    let plane = if along_z {
+                        (i + dx.max(0)) as i32
+                    } else {
+                        (j + dz.max(0)) as i32
+                    };
+                    // Grass on the top cell of every side, earth below.
+                    let split = (hi - 1).max(lo);
+                    for (lo, hi, colour) in [(lo, split, BROWN.0), (split, hi, GREEN.0)] {
+                        if hi <= lo {
+                            continue;
+                        }
+                        if along_z {
+                            // X faces: u is y, v is z.
+                            quad([plane, lo, j as i32], hi - lo, len as i32, f, colour);
+                        } else {
+                            // Z faces: u is x, v is y.
+                            quad([i as i32, lo, plane], len as i32, hi - lo, f, colour);
+                        }
+                    }
+                    k += len;
+                }
+            }
+        }
+    }
+
+    LodMesh {
+        origin: DVec3::new(ox as f64, (base * cell) as f64, oz as f64),
+        scale: cell as f32,
+        mesh: SectionMesh {
+            quads,
+            studs: Vec::new(),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use superbrick_common::shape::ShapeRegistry;
+
+    use super::*;
+
+    /// Area of the node's footprint, in columns², covered by `keys`.
+    fn coverage(keys: &[LodKey]) -> HashSet<IVec2> {
+        let mut cols = HashSet::new();
+        for k in keys {
+            for z in 0..k.span() {
+                for x in 0..k.span() {
+                    assert!(
+                        cols.insert(IVec2::new(k.x * k.span() + x, k.z * k.span() + z)),
+                        "{k:?} overlaps another node"
+                    );
+                }
+            }
+        }
+        cols
+    }
+
+    #[test]
+    fn selection_tiles_without_overlap_or_full_detail() {
+        let cam = DVec3::new(1234.0, 0.0, -5678.0);
+        let c = (DVec2::new(cam.x, cam.z) / 640.0).floor().as_ivec2();
+        let full = |col: IVec2| (col - c).length_squared() <= 16;
+        let keys = select(cam, full);
+        let cols = coverage(&keys);
+        // Everything near is covered, except exactly the full-detail area.
+        for z in -40..=40 {
+            for x in -40..=40 {
+                let col = c + IVec2::new(x, z);
+                assert_eq!(cols.contains(&col), !full(col), "{col}");
+            }
+        }
+        // Coarser further out.
+        let near = keys.iter().filter(|k| k.level == 1).count();
+        assert!(near > 0 && keys.iter().any(|k| k.level == MAX_LEVEL));
+    }
+
+    #[test]
+    fn a_node_has_tops_everywhere() {
+        let wg = WorldGen::new(1, &ShapeRegistry::builtin());
+        for level in [1, 3, MAX_LEVEL] {
+            let m = mesh(&wg, LodKey { level, x: -1, z: 2 });
+            let top_area: i64 = m
+                .mesh
+                .quads
+                .iter()
+                .filter(|q| q.face() == 2)
+                .map(|q| q.area())
+                .sum();
+            assert_eq!(top_area, (CELLS * CELLS) as i64, "level {level}");
+            assert!(
+                m.mesh.quads.len() < CELLS * CELLS * 2,
+                "level {level}: poorly merged"
+            );
+        }
+    }
+}

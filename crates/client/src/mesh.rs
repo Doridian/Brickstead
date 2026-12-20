@@ -195,7 +195,7 @@ pub fn mesh_section(reg: &ShapeRegistry, world: &World, pos: SectionPos) -> Sect
     out
 }
 
-fn pack_pos(p: [i32; 3]) -> u32 {
+pub(crate) fn pack_pos(p: [i32; 3]) -> u32 {
     debug_assert!(p.iter().all(|&c| (0..1024).contains(&c)), "{p:?}");
     p[0] as u32 | (p[1] as u32) << 10 | (p[2] as u32) << 20
 }
