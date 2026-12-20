@@ -18,6 +18,7 @@ mod physics;
 mod renderer;
 mod session;
 mod sky;
+mod sound;
 mod terrain;
 #[cfg(target_arch = "wasm32")]
 mod webnet;

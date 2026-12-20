@@ -111,7 +111,14 @@ pub fn run() -> anyhow::Result<()> {
             None => Session::singleplayer(seed),
         }
     };
+    // Dev runs that take a screenshot (or ask) stay quiet.
+    #[cfg(not(target_arch = "wasm32"))]
+    let muted = std::env::var_os("SUPERBRICK_MUTE").is_some()
+        || std::env::var_os("SUPERBRICK_SCREENSHOT").is_some();
+    #[cfg(target_arch = "wasm32")]
+    let muted = false;
     let app = App {
+        audio: crate::sound::Audio::new(muted),
         proxy: Some(event_loop.create_proxy()),
         window: None,
         renderer: None,
@@ -175,6 +182,7 @@ struct App {
     history: crate::build::History,
     chat: crate::chat::Chat,
     particles: crate::particles::Particles,
+    audio: crate::sound::Audio,
     /// A mouse button held down to break or place again, and when next.
     held: Option<(MouseButton, Instant)>,
     /// Whether the debug overlay (F3) shows.
@@ -204,6 +212,7 @@ impl App {
             return;
         };
         if grab {
+            self.audio.wake();
             // Locked gives relative motion; X11 only supports Confined.
             let ok = window
                 .set_cursor_grab(CursorGrabMode::Locked)
@@ -335,9 +344,32 @@ impl App {
             }
         }
         if let Some(op) = op {
+            self.edit_sound(op);
             self.session.edit(op);
             self.history.record(op);
         }
+    }
+
+    /// The snap of a brick going on, or the pop of one coming off: lower
+    /// for bigger bricks.
+    fn edit_sound(&mut self, op: EditOp) {
+        let Some(reg) = self.session.terrain().map(|t| t.registry()) else {
+            return;
+        };
+        let (EditOp::Place(w) | EditOp::Remove(w)) = op;
+        let Some((brick, shape)) = w.brick(reg).and_then(|b| Some((b, reg.get(b.kind.shape)?)))
+        else {
+            return;
+        };
+        let b = shape.placed_bounds(brick.orient);
+        let volume = (b.max - b.min).as_vec3().element_product();
+        // From a 1x1 plate (400) up to a 4x8 brick or so.
+        let size = ((volume / 400.0).log2() / 7.0).clamp(0.0, 1.0);
+        let sound = match op {
+            EditOp::Remove(_) => crate::sound::Sound::Break { size },
+            _ => crate::sound::Sound::Place { size },
+        };
+        self.audio.play(sound, 1.0);
     }
 
     /// Send a chat line, or carry out a command that's ours to do: `/tp x y
@@ -406,6 +438,7 @@ impl App {
             self.history.undo()
         };
         if let Some(op) = op {
+            self.edit_sound(op);
             self.session.edit(op);
         }
     }
@@ -522,8 +555,16 @@ impl App {
         }
         self.update_ghost();
         self.update_hud();
+        let mut chatted = false;
         for line in self.session.take_chat() {
             self.chat.push(line);
+            chatted = true;
+        }
+        if chatted {
+            self.audio.play(crate::sound::Sound::Chat, 1.0);
+        }
+        for (sound, volume) in self.fly.take_sounds() {
+            self.audio.play(sound, volume);
         }
         let debug = self.debug.then(|| self.debug_lines());
         if let Some(renderer) = &mut self.renderer {
@@ -709,7 +750,16 @@ impl ApplicationHandler<UserEvent> for App {
                     match code {
                         KeyCode::KeyZ => self.undo(false),
                         KeyCode::KeyY => self.undo(true),
-                        _ => drop(self.builder.key(code)),
+                        KeyCode::KeyM => {
+                            self.audio.muted = !self.audio.muted;
+                            let state = if self.audio.muted { "off" } else { "on" };
+                            self.chat.push(format!("sound {state}"));
+                        }
+                        _ => {
+                            if self.builder.key(code) {
+                                self.audio.play(crate::sound::Sound::Tick, 1.0);
+                            }
+                        }
                     }
                 }
             }

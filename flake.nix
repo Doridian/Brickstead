@@ -19,11 +19,15 @@
             libXcursor
             libXi
             libXrandr
+            alsa-lib
           ];
         in {
           default = pkgs.mkShell {
             packages = with pkgs; [
               rustup
+              # cpal (sound) links ALSA.
+              pkg-config
+              alsa-lib
               wasm-bindgen-cli
               vulkan-tools
               vulkan-validation-layers

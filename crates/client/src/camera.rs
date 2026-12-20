@@ -5,6 +5,7 @@
 //! camera at the origin, and geometry is offset relative to the camera (§4 of
 //! the design doc).
 
+use crate::sound::Sound;
 use std::f32::consts::FRAC_PI_2;
 
 use glam::camera::rh::{proj::directx, view};
@@ -100,6 +101,10 @@ const WATER_GRAVITY: f64 = 250.0;
 const SINK_SPEED: f64 = 60.0;
 const SWIM_SPEED: f64 = 90.0;
 const SWIM_SLOWDOWN: f64 = 0.6;
+/// A footstep every this far walked (units); a landing this fast or
+/// faster (units per second) thumps.
+const STRIDE: f64 = 45.0;
+const LAND_SPEED: f64 = 250.0;
 
 /// Moving the camera. Flying is spectator-style: WASD moves in the look
 /// direction projected onto the horizontal plane, Space and Shift move
@@ -120,6 +125,11 @@ pub struct FlyController {
     /// Vertical speed while walking, units per second.
     fall: f64,
     on_ground: bool,
+    /// In water last step, and how far walked since the last footstep.
+    wet: bool,
+    stride: f64,
+    /// Footsteps, landings and splashes since last taken, with volumes.
+    sounds: Vec<(Sound, f32)>,
 }
 
 impl Default for FlyController {
@@ -136,6 +146,9 @@ impl Default for FlyController {
             walking: false,
             fall: 0.0,
             on_ground: false,
+            wet: false,
+            stride: 0.0,
+            sounds: Vec::new(),
         }
     }
 }
@@ -213,6 +226,11 @@ impl FlyController {
         camera.pos += (dir * speed * dt).as_dvec3();
     }
 
+    /// The sounds walking has made since last asked.
+    pub fn take_sounds(&mut self) -> Vec<(Sound, f32)> {
+        std::mem::take(&mut self.sounds)
+    }
+
     /// The player's box while walking; flying has none.
     pub fn body(&self, camera: &Camera) -> Option<Aabb> {
         self.walking.then(|| Aabb {
@@ -259,7 +277,24 @@ impl FlyController {
             self.fall -= GRAVITY * dt;
         }
         let (dy, hit) = physics::sweep(t, body, DVec3::Y * self.fall * dt);
+        let was_on_ground = self.on_ground;
         self.on_ground = hit[1] && self.fall < 0.0;
+        if self.on_ground && !was_on_ground && self.fall < -LAND_SPEED {
+            let v = (-self.fall / (2.0 * JUMP_SPEED)).min(1.0) as f32;
+            self.sounds.push((Sound::Land, v));
+        }
+        if wet && !self.wet {
+            let v = (0.4 + -self.fall.min(0.0) / 600.0).min(1.0) as f32;
+            self.sounds.push((Sound::Splash, v));
+        }
+        self.wet = wet;
+        if self.on_ground && !wet {
+            self.stride += (moved * DVec3::new(1.0, 0.0, 1.0)).length();
+            if self.stride > STRIDE {
+                self.stride = 0.0;
+                self.sounds.push((Sound::Step, 1.0));
+            }
+        }
         if hit[1] {
             self.fall = 0.0;
         }
