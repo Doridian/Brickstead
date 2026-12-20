@@ -303,4 +303,73 @@ mod tests {
         assert!(shown.borrow().is_empty());
         assert!(t.world.sections().next().is_none());
     }
+
+    /// Flying across sections while jobs are in flight never leaves stale
+    /// or duplicate meshes, and settles on exactly the right set.
+    #[test]
+    fn flying_keeps_meshes_consistent() {
+        let mut server = Server::new(1, None);
+        let end = server.connect();
+        let mut t = Terrain::new(1);
+        end.send(ClientMsg::Hello {
+            gen_version: GEN_VERSION,
+        })
+        .unwrap();
+
+        let shown = std::cell::RefCell::new(HashSet::new());
+        let mut on_event = |e| match e {
+            TerrainEvent::Upload(p, _) => assert!(shown.borrow_mut().insert(p), "duplicate {p:?}"),
+            TerrainEvent::Remove(p) => {
+                shown.borrow_mut().remove(&p);
+            }
+        };
+        let mut step = |t: &mut Terrain, cam: DVec3| {
+            end.send(ClientMsg::Position(cam)).unwrap();
+            server.tick();
+            while let Some(msg) = end.try_recv().unwrap() {
+                t.handle(msg, &mut on_event);
+            }
+            t.update(cam, Duration::from_millis(5), &mut on_event);
+        };
+
+        // Fly diagonally, a third of a section per tick, without waiting.
+        let mut cam = DVec3::ZERO;
+        for _ in 0..60 {
+            cam += DVec3::new(213.0, 0.0, 150.0);
+            step(&mut t, cam);
+        }
+        let start = Instant::now();
+        let mut idle_ticks = 0;
+        while idle_ticks < 5 {
+            step(&mut t, cam);
+            idle_ticks = if t.is_idle() { idle_ticks + 1 } else { 0 };
+            assert!(start.elapsed() < Duration::from_secs(120), "stuck");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+
+        let c = SectionPos::containing(cam.as_i64vec3()).0;
+        let centre = IVec2::new(c.x, c.z);
+        let r = superbrick_server::STREAM_RADIUS;
+        let streamed = |p: IVec2| (p - centre).length_squared() <= r * r;
+        // The server only forgets columns past a larger radius.
+        let f = superbrick_server::FORGET_RADIUS;
+        let kept = |p: IVec2| (p - centre).length_squared() <= f * f;
+        let meshable =
+            |p: IVec2| (-1..=1).all(|dz| (-1..=1).all(|dx| streamed(p + IVec2::new(dx, dz))));
+        let shown_cols: HashSet<_> = shown.borrow().iter().map(|&p| column(p)).collect();
+        for col in &shown_cols {
+            assert!(kept(*col), "stale column {col}");
+        }
+        for z in -r..=r {
+            for x in -r..=r {
+                let col = centre + IVec2::new(x, z);
+                if meshable(col) {
+                    assert!(shown_cols.contains(&col), "missing column {col}");
+                }
+            }
+        }
+        // Nothing left over from the flight.
+        assert!(t.known.iter().all(|&p| kept(column(p))));
+        assert!(t.columns.keys().all(|&col| kept(col)));
+    }
 }

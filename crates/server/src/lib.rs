@@ -20,7 +20,7 @@ pub const TICK_HZ: u32 = 30;
 /// mesh one less, since a section needs all its neighbours.
 pub const STREAM_RADIUS: i32 = 6;
 /// Columns are forgotten beyond this radius.
-const FORGET_RADIUS: i32 = STREAM_RADIUS + 1;
+pub const FORGET_RADIUS: i32 = STREAM_RADIUS + 1;
 /// Sections sent per client per tick.
 const SECTIONS_PER_TICK: usize = 1024;
 
