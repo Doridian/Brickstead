@@ -234,7 +234,7 @@ pub mod web {
 
     use super::{Context, Done, Job, inline};
     use crate::lod::{LodKey, LodMesh};
-    use crate::mesh::{Quad, SectionMesh, Stud};
+    use crate::mesh::{FreeQuad, Quad, SectionMesh, Stud};
 
     /// At most this many workers, however many cores.
     const MAX_WORKERS: usize = 6;
@@ -259,6 +259,7 @@ pub mod web {
     struct WireMesh {
         quads: Vec<u8>,
         studs: Vec<u8>,
+        free: Vec<u8>,
         lights: Vec<[f32; 3]>,
         clear_quads: u32,
         clear_studs: u32,
@@ -269,6 +270,7 @@ pub mod web {
             Self {
                 quads: bytemuck::cast_slice(&m.quads).to_vec(),
                 studs: bytemuck::cast_slice(&m.studs).to_vec(),
+                free: bytemuck::cast_slice(&m.free).to_vec(),
                 lights: m.lights.clone(),
                 clear_quads: m.clear_quads,
                 clear_studs: m.clear_studs,
@@ -279,6 +281,7 @@ pub mod web {
             SectionMesh {
                 quads: bytemuck::pod_collect_to_vec::<u8, Quad>(&self.quads),
                 studs: bytemuck::pod_collect_to_vec::<u8, Stud>(&self.studs),
+                free: bytemuck::pod_collect_to_vec::<u8, FreeQuad>(&self.free),
                 lights: self.lights.clone(),
                 clear_quads: self.clear_quads,
                 clear_studs: self.clear_studs,

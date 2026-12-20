@@ -16,13 +16,15 @@ use crate::terrain::Terrain;
 pub const REACH: f64 = 400.0;
 
 /// Shapes on the number keys.
-const HOTBAR: [&str; 6] = [
+const HOTBAR: [&str; 8] = [
     "brick_2x4",
     "brick_2x2",
     "brick_1x2",
     "brick_1x1",
     "plate_2x4",
     "plate_2x2",
+    "slope_2x2",
+    "slope_1x2",
 ];
 
 /// What the hotbar shows.
@@ -87,6 +89,8 @@ impl Builder {
             KeyCode::Digit4 => 3,
             KeyCode::Digit5 => 4,
             KeyCode::Digit6 => 5,
+            KeyCode::Digit7 => 6,
+            KeyCode::Digit8 => 7,
             KeyCode::KeyR => {
                 self.yaw = (self.yaw + 1) % 4;
                 return true;

@@ -14,6 +14,10 @@
 //! which of its edges are real brick edges, so the shader can draw seams.
 //! Merging across bricks with seam lists (§5, step 3) comes later.
 //!
+//! Shapes that aren't boxes (slopes) list their own faces, which are
+//! drawn as they are, never culled; their solid boxes still hide what's
+//! against them and carry their studs.
+//!
 //! Studs are listed separately for an instanced pass. Until the connection
 //! graph exists, a stud counts as engaged (hidden) when the face under it
 //! is covered, which falls out of the same rasterisation.
@@ -33,6 +37,8 @@ use superbrick_common::world::World;
 pub struct SectionMesh {
     pub quads: Vec<Quad>,
     pub studs: Vec<Stud>,
+    /// Faces of shapes that aren't boxes, always opaque.
+    pub free: Vec<FreeQuad>,
     /// Section-local centres of the lamp bricks, which light their
     /// surroundings.
     pub lights: Vec<[f32; 3]>,
@@ -42,7 +48,7 @@ pub struct SectionMesh {
 
 impl SectionMesh {
     pub fn is_empty(&self) -> bool {
-        self.quads.is_empty() && self.studs.is_empty()
+        self.quads.is_empty() && self.studs.is_empty() && self.free.is_empty()
     }
 }
 
@@ -75,6 +81,17 @@ pub struct Quad {
     pub colour: u32,
 }
 
+/// A face of any orientation, as read by `free.wgsl`: four section-local
+/// corners (3 × 10 bits each, counter-clockwise from outside; the last two
+/// the same for a triangle), and the colour index with edge flags above it
+/// (bit 16 + i for the edge from corner i to the next).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct FreeQuad {
+    pub corners: [u32; 4],
+    pub colour_edges: u32,
+}
+
 #[cfg(test)]
 impl Quad {
     pub fn face(&self) -> u8 {
@@ -101,12 +118,14 @@ struct Emitter {
 }
 
 /// Faces on one side of one plane: those to draw, the opposite faces
-/// that hide them, and studs standing on them as (u, v, colour).
+/// that hide them, studs standing on them as (u, v, colour), and faces
+/// that only carry studs (of shapes drawn by their own faces).
 #[derive(Default)]
 struct Side {
     emit: Vec<Emitter>,
     hide: Vec<Rect>,
     studs: Vec<(i32, i32, u16)>,
+    carry: Vec<Rect>,
 }
 
 /// Face index of a direction (the numbering used by [`Quad`]).
@@ -151,6 +170,7 @@ pub fn mesh_section(reg: &ShapeRegistry, world: &World, pos: SectionPos) -> Sect
     // Opaque faces, then see-through ones.
     let mut layers: [HashMap<(u8, i32), Side>; 2] = Default::default();
     let mut lights = Vec::new();
+    let mut free = Vec::new();
     let mut extent: Option<UnitBox> = None;
     for (_, brick) in section.iter() {
         let origin = brick.pos.get();
@@ -160,17 +180,33 @@ pub fn mesh_section(reg: &ShapeRegistry, world: &World, pos: SectionPos) -> Sect
             let b = sh.placed_bounds(brick.orient).translate(origin);
             lights.push(((b.min + b.max).as_vec3() / 2.0).to_array());
         }
-        for b in sh.placed_boxes(brick.orient) {
-            let b = b.translate(origin);
-            extent = Some(extent.map_or(b, |e| UnitBox::new(e.min.min(b.min), e.max.max(b.max))));
-            for (face, plane, rect) in faces(b) {
-                planes.entry((face, plane)).or_default().emit.push(Emitter {
-                    rect,
-                    colour: brick.kind.colour.0,
-                });
+        let b = sh.placed_bounds(brick.orient).translate(origin);
+        extent = Some(extent.map_or(b, |e| UnitBox::new(e.min.min(b.min), e.max.max(b.max))));
+        let offset = sh.placement_offset(brick.orient) + origin;
+        let drawn_as_boxes = sh.faces.is_empty();
+        for b in sh.placed_solid(brick.orient) {
+            for (face, plane, rect) in faces(b.translate(origin)) {
+                let side = planes.entry((face, plane)).or_default();
+                if drawn_as_boxes {
+                    side.emit.push(Emitter {
+                        rect,
+                        colour: brick.kind.colour.0,
+                    });
+                } else {
+                    side.carry.push(rect);
+                }
             }
         }
-        let offset = sh.placement_offset(brick.orient) + origin;
+        for f in &sh.faces {
+            let corners = f.corners.map(|c| {
+                let p = brick.orient.apply(c) + offset;
+                pack_pos(p.to_array())
+            });
+            free.push(FreeQuad {
+                corners,
+                colour_edges: brick.kind.colour.0 as u32 | (f.edges as u32) << 16,
+            });
+        }
         for c in sh
             .connectors
             .iter()
@@ -199,7 +235,7 @@ pub fn mesh_section(reg: &ShapeRegistry, world: &World, pos: SectionPos) -> Sect
         } else {
             0..
         };
-        for b in shape(brick.kind.shape).placed_boxes(brick.orient) {
+        for b in shape(brick.kind.shape).placed_solid(brick.orient) {
             for (face, plane, rect) in faces(b.translate(at)) {
                 for planes in &mut layers[hides.clone()] {
                     if let Some(side) = planes.get_mut(&(face ^ 1, plane)) {
@@ -220,6 +256,7 @@ pub fn mesh_section(reg: &ShapeRegistry, world: &World, pos: SectionPos) -> Sect
         mesh_side(face, plane, side, &mut scratch, &mut clear);
     }
     out.lights = lights;
+    out.free = free;
     out.clear_quads = clear.quads.len() as u32;
     out.clear_studs = clear.studs.len() as u32;
     out.quads.append(&mut clear.quads);
@@ -240,11 +277,19 @@ struct Scratch {
 }
 
 const EMPTY: u32 = u32::MAX;
+/// A cell of a face that carries studs but isn't drawn.
+const CARRIER: u32 = u32::MAX - 1;
 
 fn mesh_side(face: u8, plane: i32, side: &Side, s: &mut Scratch, out: &mut SectionMesh) {
     s.us.clear();
     s.vs.clear();
-    for r in side.emit.iter().map(|e| &e.rect).chain(&side.hide) {
+    for r in side
+        .emit
+        .iter()
+        .map(|e| &e.rect)
+        .chain(&side.hide)
+        .chain(&side.carry)
+    {
         s.us.extend([r.u0, r.u1]);
         s.vs.extend([r.v0, r.v1]);
     }
@@ -264,6 +309,11 @@ fn mesh_side(face: u8, plane: i32, side: &Side, s: &mut Scratch, out: &mut Secti
     for (i, e) in side.emit.iter().enumerate() {
         for iv in span(&s.vs, e.rect.v0, e.rect.v1) {
             s.cells[iv * nu..][span(&s.us, e.rect.u0, e.rect.u1)].fill(i as u32);
+        }
+    }
+    for r in &side.carry {
+        for iv in span(&s.vs, r.v0, r.v1) {
+            s.cells[iv * nu..][span(&s.us, r.u0, r.u1)].fill(CARRIER);
         }
     }
     for r in &side.hide {
@@ -301,7 +351,7 @@ fn mesh_side(face: u8, plane: i32, side: &Side, s: &mut Scratch, out: &mut Secti
     for iv in 0..nv {
         for iu in 0..nu {
             let c = s.cells[iv * nu + iu];
-            if c == EMPTY {
+            if c == EMPTY || c == CARRIER {
                 continue;
             }
             let mut w = 1;
@@ -492,5 +542,37 @@ mod tests {
         assert_eq!(faces(1), 1);
         assert!(clear.iter().all(|q| q.colour == water.0 as u32));
         assert_eq!(m.clear_studs, 8);
+    }
+
+    #[test]
+    fn slopes_draw_their_faces_and_hide_what_is_behind_them() {
+        let reg = ShapeRegistry::builtin();
+        let mut world = World::new();
+        place(&mut world, &reg, "slope_2x2", [100, 100, 100], 0);
+        let m = mesh_section(&reg, &world, SectionPos::default());
+        assert!(m.quads.is_empty());
+        assert_eq!(m.free.len(), 9);
+        // The two studs on top show.
+        assert_eq!(m.studs.len(), 2);
+        // Every corner is inside the slope's box.
+        for f in &m.free {
+            for c in f.corners {
+                let p = [c & 1023, c >> 10 & 1023, c >> 20 & 1023];
+                assert!((100..=120).contains(&p[0]) && (100..=112).contains(&p[1]));
+                assert!((100..=120).contains(&p[2]));
+            }
+        }
+        // A brick against its back (-Z) loses the face there, all of it;
+        // one against its front keeps the part above the lip.
+        place(&mut world, &reg, "brick_2x2", [100, 100, 80], 0);
+        place(&mut world, &reg, "brick_2x2", [100, 100, 120], 0);
+        let m = mesh_section(&reg, &world, SectionPos::default());
+        let a = areas(&m.quads);
+        // +Z faces: the front brick's front only (the back brick's front is
+        // hidden).
+        assert_eq!(a[4], 20 * 12);
+        // -Z faces: the back brick's back, and the front brick's back above
+        // the lip.
+        assert_eq!(a[5], 20 * 12 + 20 * 8);
     }
 }

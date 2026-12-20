@@ -1,16 +1,16 @@
 //! Brick shape definitions and the registry that names them.
 //!
 //! Shapes are defined in their own local space with the bounding box's
-//! minimum corner at the origin and studs pointing up (+Y). Render
-//! geometry and dedicated collision hulls come later; occupancy boxes
-//! double as collision for now.
+//! minimum corner at the origin and studs pointing up (+Y). Occupancy
+//! boxes double as collision. Most shapes are drawn as their boxes; shapes
+//! with slanted sides (slopes) list their faces instead.
 
 use std::collections::HashMap;
 
 use glam::IVec3;
 use thiserror::Error;
 
-use crate::lattice::{MAX_BRICK_EXTENT, UNITS_PER_PLATE, UNITS_PER_STUD, UnitBox};
+use crate::lattice::{MAX_BRICK_EXTENT, UNITS_PER_BRICK, UNITS_PER_PLATE, UNITS_PER_STUD, UnitBox};
 use crate::orientation::{Dir, Orientation};
 
 /// Index into a [`ShapeRegistry`]. Only valid for the registry that issued
@@ -45,12 +45,46 @@ pub struct Connector {
     pub kind: ConnectorKind,
 }
 
+/// A flat face of a shape that isn't drawn as a box: four corners (the
+/// last two may be the same, for a triangle), counter-clockwise seen from
+/// outside, and which edges are real brick edges (bit `i` for the edge
+/// from corner `i` to the next), for drawing seams.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShapeFace {
+    pub corners: [IVec3; 4],
+    pub edges: u8,
+}
+
+impl ShapeFace {
+    /// A face with corners in either winding, put counter-clockwise as seen
+    /// from `outward`.
+    fn facing(corners: [IVec3; 4], edges: u8, outward: IVec3) -> Self {
+        let [a, b, c, d] = corners;
+        if (b - a).cross(c - a).dot(outward) >= 0 {
+            return Self { corners, edges };
+        }
+        // Reversed: a d c b, with the edges following.
+        let bit = |i: u8| edges >> i & 1;
+        Self {
+            corners: [a, d, c, b],
+            edges: bit(3) | bit(2) << 1 | bit(1) << 2 | bit(0) << 3,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct BrickShape {
     pub name: String,
-    /// Solid boxes that make up the brick. Their union's bounding box
-    /// starts at the origin.
+    /// Boxes the brick occupies: what it collides with and what nothing
+    /// else may overlap. Their union's bounding box starts at the origin.
     pub boxes: Vec<UnitBox>,
+    /// Boxes certainly filled, which hide faces of bricks against them.
+    /// The same as `boxes` for a plain brick; less for a slope, whose
+    /// slanted part leaves gaps.
+    pub solid: Vec<UnitBox>,
+    /// Faces drawn instead of the boxes' faces, for shapes that aren't
+    /// boxes; empty to draw `solid`'s faces.
+    pub faces: Vec<ShapeFace>,
     pub connectors: Vec<Connector>,
     /// Bounding box of `boxes`.
     pub bounds: UnitBox,
@@ -65,10 +99,96 @@ impl BrickShape {
             .expect("a shape needs at least one box");
         Self {
             name: name.into(),
+            solid: boxes.clone(),
             boxes,
+            faces: Vec::new(),
             connectors,
             bounds,
         }
+    }
+
+    /// A 45-ish degree slope, `studs_x` wide and two studs deep, a brick
+    /// tall: studs on the top at the back (z < 1 stud), sloping down
+    /// towards +Z to a plate-high lip at the front.
+    pub fn slope(name: impl Into<String>, studs_x: i32) -> Self {
+        let (w, s, h, lip) = (
+            studs_x * UNITS_PER_STUD,
+            UNITS_PER_STUD,
+            UNITS_PER_BRICK,
+            UNITS_PER_PLATE,
+        );
+        let d = 2 * s;
+        let p = IVec3::new;
+        let mut connectors = Vec::new();
+        for x in 0..studs_x {
+            let cx = x * s + s / 2;
+            connectors.push(Connector {
+                pos: p(cx, h, s / 2),
+                dir: Dir::PosY,
+                kind: ConnectorKind::Stud,
+            });
+            for z in 0..2 {
+                connectors.push(Connector {
+                    pos: p(cx, 0, z * s + s / 2),
+                    dir: Dir::NegY,
+                    kind: ConnectorKind::AntiStud,
+                });
+            }
+        }
+        let all = 0b1111;
+        let mut faces = vec![
+            // Top, back, bottom, front lip and the slope itself.
+            ShapeFace::facing(
+                [p(0, h, 0), p(w, h, 0), p(w, h, s), p(0, h, s)],
+                all,
+                IVec3::Y,
+            ),
+            ShapeFace::facing(
+                [p(0, 0, 0), p(w, 0, 0), p(w, h, 0), p(0, h, 0)],
+                all,
+                IVec3::NEG_Z,
+            ),
+            ShapeFace::facing(
+                [p(0, 0, 0), p(w, 0, 0), p(w, 0, d), p(0, 0, d)],
+                all,
+                IVec3::NEG_Y,
+            ),
+            ShapeFace::facing(
+                [p(0, 0, d), p(w, 0, d), p(w, lip, d), p(0, lip, d)],
+                all,
+                IVec3::Z,
+            ),
+            ShapeFace::facing(
+                [p(0, h, s), p(w, h, s), p(w, lip, d), p(0, lip, d)],
+                all,
+                p(0, d - s, h - lip),
+            ),
+        ];
+        // The sides: a rectangle up to the lip and a trapezoid above, with
+        // no seam between them (edge 2 of the first, 0 of the second).
+        for (x, out) in [(0, IVec3::NEG_X), (w, IVec3::X)] {
+            faces.push(ShapeFace::facing(
+                [p(x, 0, 0), p(x, 0, d), p(x, lip, d), p(x, lip, 0)],
+                0b1011,
+                out,
+            ));
+            faces.push(ShapeFace::facing(
+                [p(x, lip, 0), p(x, lip, d), p(x, h, s), p(x, h, 0)],
+                0b1110,
+                out,
+            ));
+        }
+        let mut shape = Self::new(
+            name,
+            vec![UnitBox::new(IVec3::ZERO, p(w, h, d))],
+            connectors,
+        );
+        shape.solid = vec![
+            UnitBox::new(IVec3::ZERO, p(w, h, s)),
+            UnitBox::new(p(0, 0, s), p(w, lip, d)),
+        ];
+        shape.faces = faces;
+        shape
     }
 
     /// A plain rectangular brick or plate: `studs_x` × `studs_z` studs,
@@ -110,6 +230,15 @@ impl BrickShape {
     /// Bounding box of the brick placed at the origin in orientation `o`.
     pub fn placed_bounds(&self, o: Orientation) -> UnitBox {
         UnitBox::new(IVec3::ZERO, o.apply_box(self.bounds).size())
+    }
+
+    /// Solid boxes (see [`BrickShape::solid`]) of the brick placed at the
+    /// origin in orientation `o`.
+    pub fn placed_solid(&self, o: Orientation) -> impl Iterator<Item = UnitBox> + '_ {
+        let offset = self.placement_offset(o);
+        self.solid
+            .iter()
+            .map(move |&b| o.apply_box(b).translate(offset))
     }
 
     /// Occupancy boxes of the brick placed at the origin in orientation `o`.
@@ -167,6 +296,10 @@ impl ShapeRegistry {
             reg.register(BrickShape::cuboid(format!("brick_{x}x{z}"), x, 3, z))
                 .expect("builtin shapes are valid");
         }
+        for x in [1, 2, 4] {
+            reg.register(BrickShape::slope(format!("slope_{x}x2"), x))
+                .expect("builtin shapes are valid");
+        }
         reg
     }
 
@@ -210,6 +343,35 @@ impl ShapeRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slopes_face_outwards_and_stay_inside_their_box() {
+        let s = BrickShape::slope("s", 2);
+        assert_eq!(s.bounds, UnitBox::new(IVec3::ZERO, IVec3::new(20, 12, 20)));
+        assert_eq!(s.faces.len(), 9);
+        let centre = (s.bounds.min + s.bounds.max).as_vec3() / 2.0;
+        for f in &s.faces {
+            let [a, b, c, _] = f.corners.map(|v| v.as_vec3());
+            for v in f.corners {
+                assert!(v.cmpge(s.bounds.min).all() && v.cmple(s.bounds.max).all());
+            }
+            // Counter-clockwise from outside: the normal points away from
+            // the middle.
+            let n = (b - a).cross(c - a);
+            assert!(n.dot(a - centre) > 0.0, "{f:?}");
+        }
+        // Solid parts are inside the occupied box.
+        for b in &s.solid {
+            assert!(b.min.cmpge(s.bounds.min).all() && b.max.cmple(s.bounds.max).all());
+        }
+        let studs = s
+            .connectors
+            .iter()
+            .filter(|c| c.kind == ConnectorKind::Stud)
+            .count();
+        assert_eq!(studs, 2);
+        assert!(ShapeRegistry::builtin().by_name("slope_2x2").is_some());
+    }
 
     #[test]
     fn cuboid_has_studs_on_top() {

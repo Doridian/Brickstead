@@ -98,6 +98,8 @@ const MAX_LIGHTS: usize = 32;
 /// A section's geometry on the GPU.
 struct GpuSection {
     bind: wgpu::BindGroup,
+    /// Faces of shapes that aren't boxes.
+    free: u32,
     /// Section-local lamp positions.
     lights: Vec<Vec3>,
     /// Opaque quads and studs; the see-through ones follow them.
@@ -126,6 +128,11 @@ pub struct Renderer {
     overlay: wgpu::RenderPipeline,
     /// The sky, drawn first behind everything.
     sky: wgpu::RenderPipeline,
+    /// Faces of shapes that aren't boxes: drawn, as a preview, and into the
+    /// shadow map.
+    free: wgpu::RenderPipeline,
+    free_ghost: wgpu::RenderPipeline,
+    free_shadow: wgpu::RenderPipeline,
     /// Ambient occlusion, from the depth buffer once the opaque scene is
     /// drawn.
     ao: wgpu::RenderPipeline,
@@ -303,6 +310,7 @@ impl Renderer {
             entries: &[
                 storage_entry(0, wgpu::ShaderStages::VERTEX),
                 storage_entry(1, wgpu::ShaderStages::VERTEX),
+                storage_entry(2, wgpu::ShaderStages::VERTEX),
             ],
         });
         let globals_bind =
@@ -382,7 +390,35 @@ impl Renderer {
                 bind_group_layouts: &[Some(&globals_layout), Some(&section_layout)],
                 immediate_size: 0,
             });
-        let shadow = create_shadow_pipeline(&device, &shadow_pipeline_layout);
+        let free_src = concat!(
+            include_str!("shaders/common.wgsl"),
+            include_str!("shaders/free.wgsl")
+        );
+        let shadow = create_shadow_pipeline(
+            &device,
+            &shadow_pipeline_layout,
+            concat!(
+                include_str!("shaders/common.wgsl"),
+                include_str!("shaders/terrain.wgsl")
+            ),
+        );
+        let free_shadow = create_shadow_pipeline(&device, &shadow_pipeline_layout, free_src);
+        let free = create_pipeline(
+            &device,
+            &layout,
+            target_format,
+            "free",
+            free_src,
+            Pass::Scene,
+        );
+        let free_ghost = create_pipeline(
+            &device,
+            &layout,
+            target_format,
+            "ghost free",
+            free_src,
+            Pass::Ghost,
+        );
 
         let terrain = create_pipeline(
             &device,
@@ -507,6 +543,9 @@ impl Renderer {
             studs,
             overlay,
             sky,
+            free,
+            free_ghost,
+            free_shadow,
             ao,
             ao_layout,
             ao_bind,
@@ -643,6 +682,11 @@ impl Renderer {
             bytemuck::cast_slice(&mesh.studs),
             size_of::<Stud>(),
         );
+        let free = self.storage(
+            "section free faces",
+            bytemuck::cast_slice(&mesh.free),
+            size_of::<crate::mesh::FreeQuad>(),
+        );
         let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("section"),
             layout: &self.section_layout,
@@ -655,10 +699,15 @@ impl Renderer {
                     binding: 1,
                     resource: studs.as_entire_binding(),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: free.as_entire_binding(),
+                },
             ],
         });
         GpuSection {
             bind,
+            free: mesh.free.len() as u32,
             lights: mesh.lights.iter().map(|&l| Vec3::from_array(l)).collect(),
             quads: mesh.quads.len() as u32 - mesh.clear_quads,
             studs: mesh.studs.len() as u32 - mesh.clear_studs,
@@ -962,6 +1011,22 @@ impl Renderer {
                     pass.draw(0..avatar.quads * 6, i..i + 1);
                 }
             }
+            pass.set_pipeline(&self.free_shadow);
+            for (i, (_, section)) in draws.iter().enumerate() {
+                if section.free == 0 || !casts(&offsets[i], size) {
+                    continue;
+                }
+                pass.set_bind_group(1, &section.bind, &[]);
+                let i = i as u32;
+                pass.draw(0..section.free * 6, i..i + 1);
+            }
+            for (i, (_, g)) in moving.iter().enumerate() {
+                if g.free > 0 {
+                    pass.set_bind_group(1, &g.bind, &[]);
+                    let i = moving_at + i as u32;
+                    pass.draw(0..g.free * 6, i..i + 1);
+                }
+            }
         }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1023,6 +1088,22 @@ impl Renderer {
                 pass.set_bind_group(1, &g.bind, &[]);
                 let i = moving_at + i as u32;
                 pass.draw(0..g.quads * 6, i..i + 1);
+            }
+            pass.set_pipeline(&self.free);
+            for (i, (_, section)) in draws.iter().enumerate() {
+                if section.free == 0 || !section_seen(&offsets[i]) {
+                    continue;
+                }
+                pass.set_bind_group(1, &section.bind, &[]);
+                let i = i as u32;
+                pass.draw(0..section.free * 6, i..i + 1);
+            }
+            for (i, (_, g)) in moving.iter().enumerate() {
+                if g.free > 0 {
+                    pass.set_bind_group(1, &g.bind, &[]);
+                    let i = moving_at + i as u32;
+                    pass.draw(0..g.free * 6, i..i + 1);
+                }
             }
             pass.set_pipeline(&self.studs);
             for (i, (_, section)) in draws.iter().enumerate() {
@@ -1134,6 +1215,8 @@ impl Renderer {
                 pass.set_bind_group(1, &ghost.bind, &[]);
                 pass.set_pipeline(&self.ghost_terrain);
                 pass.draw(0..ghost.quads * 6, i..i + 1);
+                pass.set_pipeline(&self.free_ghost);
+                pass.draw(0..ghost.free * 6, i..i + 1);
                 pass.set_pipeline(&self.ghost_studs);
                 let first = i << STUD_INDEX_BITS;
                 pass.draw(0..STUD_VERTS, first..first + ghost.studs);
@@ -1343,16 +1426,11 @@ fn shadow_proj(cam: DVec3, sun: Vec3) -> glam::Mat4 {
 fn create_shadow_pipeline(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
+    source: &'static str,
 ) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("shadow"),
-        source: wgpu::ShaderSource::Wgsl(
-            concat!(
-                include_str!("shaders/common.wgsl"),
-                include_str!("shaders/terrain.wgsl")
-            )
-            .into(),
-        ),
+        source: wgpu::ShaderSource::Wgsl(source.into()),
     });
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("shadow"),

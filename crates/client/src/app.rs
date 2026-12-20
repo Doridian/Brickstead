@@ -429,7 +429,7 @@ impl App {
         // Dev aid: SUPERBRICK_ACTIONS="P,P,C,P,B" runs building actions one
         // at a time once terrain has settled (P place, B break, M pick, Z
         // undo, Y redo, C colour, R rotate, F walk/fly, W wait half a
-        // second, 1-6 shape, T=text say text).
+        // second, 1-8 shape, T=text say text).
         #[cfg(not(target_arch = "wasm32"))]
         if self.session.is_loaded()
             && self.wait_until.is_none_or(|t| now >= t)
@@ -456,6 +456,8 @@ impl App {
                         KeyCode::Digit4,
                         KeyCode::Digit5,
                         KeyCode::Digit6,
+                        KeyCode::Digit7,
+                        KeyCode::Digit8,
                     ];
                     let i = (d.as_bytes()[0] - b'1') as usize;
                     if let Some(&c) = code.get(i) {
