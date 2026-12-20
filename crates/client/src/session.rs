@@ -57,6 +57,8 @@ pub struct Session {
     day: Option<(f64, Instant)>,
     /// Chat lines from the server, until the app takes them.
     chat: Vec<String>,
+    /// The world's seed, once joined.
+    seed: Option<u64>,
     /// The local server, ticked inline at its own rate, with the time
     /// it's behind by; `None` when joined to a remote one.
     #[cfg(target_arch = "wasm32")]
@@ -115,6 +117,7 @@ impl Session {
             spawn: None,
             day: None,
             chat: Vec::new(),
+            seed: None,
             #[cfg(target_arch = "wasm32")]
             server: Some((server, 0.0)),
         }
@@ -141,6 +144,7 @@ impl Session {
             spawn: None,
             day: None,
             chat: Vec::new(),
+            seed: None,
             server: None,
         }
     }
@@ -169,6 +173,7 @@ impl Session {
             spawn: None,
             day: None,
             chat: Vec::new(),
+            seed: None,
             server: None,
         }
     }
@@ -207,6 +212,7 @@ impl Session {
             spawn: None,
             day: None,
             chat: Vec::new(),
+            seed: None,
         })
     }
 
@@ -278,6 +284,7 @@ impl Session {
                     day,
                 } => {
                     log::info!("joined: seed {seed}, generator v{gen_version}");
+                    self.seed = Some(seed);
                     self.terrain = Some(Terrain::new(seed));
                     self.spawn = Some((spawn, yaw));
                     self.day = Some((day, Instant::now()));
@@ -354,6 +361,11 @@ impl Session {
     /// Say `line` in the chat.
     pub fn chat(&mut self, line: String) {
         let _ = self.end().send(ClientMsg::Chat(line));
+    }
+
+    /// The world's seed, once joined.
+    pub fn seed(&self) -> Option<u64> {
+        self.seed
     }
 
     /// Chat lines that arrived since the last call.

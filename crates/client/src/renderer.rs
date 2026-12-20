@@ -63,14 +63,17 @@ struct Globals {
     /// Text lines: glyph indices, four to a word. The chat's lines, bottom
     /// first, then name tags.
     text: [[u32; 4]; TEXT_VECS],
-    /// Per text line: opacity, length, and for a name tag where its bottom
-    /// centre is on screen, in pixels.
+    /// Per text line: opacity, length, and past the chat's lines where its
+    /// top left corner is on screen, in pixels.
     text_lines: [[f32; 4]; TEXT_ROWS],
 }
 
-/// Name tags drawn at once: the nearest.
+/// Name tags drawn at once (the nearest), and debug overlay lines.
 const LABELS: usize = 8;
-const TEXT_ROWS: usize = crate::chat::LINES + LABELS;
+pub const DEBUG_LINES: usize = 6;
+const TEXT_ROWS: usize = crate::chat::LINES + LABELS + DEBUG_LINES;
+/// A text cell's size in pixels (as `CELL * FONT_PX` in overlay.wgsl).
+const CELL_PX: Vec2 = Vec2::new(12.0, 20.0);
 const TEXT_VECS: usize = TEXT_ROWS * crate::chat::LINE_CHARS / 16;
 /// Name tags fade out over this range of distances, in units.
 const LABEL_FADE: (f32, f32) = (3000.0, 4000.0);
@@ -133,6 +136,8 @@ pub struct Renderer {
     text: Text,
     /// Name tags: where they float and what they say.
     labels: Vec<(DVec3, String)>,
+    /// The debug overlay's lines, top first.
+    debug_lines: Vec<String>,
     font: [[u32; 4]; crate::font::FONT_VECS],
     ghost_terrain: wgpu::RenderPipeline,
     ghost_studs: wgpu::RenderPipeline,
@@ -508,6 +513,7 @@ impl Renderer {
             hud: None,
             text: bytemuck::Zeroable::zeroed(),
             labels: Vec::new(),
+            debug_lines: Vec::new(),
             font: crate::font::packed(),
             ghost_terrain,
             ghost_studs,
@@ -564,6 +570,11 @@ impl Renderer {
         self.labels.extend(labels);
     }
 
+    /// Lines for the debug overlay in the top left corner; none hides it.
+    pub fn set_debug_lines(&mut self, lines: Vec<String>) {
+        self.debug_lines = lines;
+    }
+
     /// The chat text with the nearest name tags in front of the camera
     /// added, placed on screen.
     fn text_with_labels(&self, camera: &Camera, view_proj: glam::Mat4) -> Text {
@@ -588,13 +599,21 @@ impl Renderer {
         for (k, (dist, px, line)) in shown.into_iter().take(LABELS).enumerate() {
             let alpha =
                 1.0 - ((dist - LABEL_FADE.0) / (LABEL_FADE.1 - LABEL_FADE.0)).clamp(0.0, 1.0);
+            // Centred over the point.
+            let len = line.chars().count().min(crate::chat::LINE_CHARS) as f32;
+            let corner = px - Vec2::new(len * CELL_PX.x / 2.0, CELL_PX.y);
             put_line(
                 &mut text,
                 crate::chat::LINES + k,
                 line,
                 alpha,
-                px.to_array(),
+                corner.to_array(),
             );
+        }
+        for (k, line) in self.debug_lines.iter().take(DEBUG_LINES).enumerate() {
+            let corner = Vec2::new(10.0, 10.0 + k as f32 * CELL_PX.y);
+            let row = crate::chat::LINES + LABELS + k;
+            put_line(&mut text, row, line, 1.0, corner.to_array());
         }
         text
     }

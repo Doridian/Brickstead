@@ -28,11 +28,11 @@ struct Globals {
     // bits a row.
     font: array<vec4<u32>, 48>,
     // Text lines: glyph indices, four to a word, 96 a line. The chat's 12,
-    // bottom first, then 8 name tags.
-    text: array<vec4<u32>, 120>,
-    // Per text line: opacity, length, and for a name tag where its bottom
-    // centre is on screen.
-    text_lines: array<vec4<f32>, 20>,
+    // bottom first, then 8 name tags and 6 debug lines.
+    text: array<vec4<u32>, 156>,
+    // Per text line: opacity, length, and past the chat's lines where its
+    // top left corner is on screen.
+    text_lines: array<vec4<f32>, 26>,
 };
 
 // How far a lamp's light reaches (units), and its colour and strength.

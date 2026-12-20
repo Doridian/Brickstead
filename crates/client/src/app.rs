@@ -137,6 +137,7 @@ pub fn run() -> anyhow::Result<()> {
         builder: Builder::new(&ShapeRegistry::builtin()),
         history: crate::build::History::default(),
         chat: crate::chat::Chat::default(),
+        debug: false,
         ghost: None,
         last_frame: None,
         grabbed: false,
@@ -167,6 +168,8 @@ struct App {
     /// Our own edits, for Z (undo) and Y (redo).
     history: crate::build::History,
     chat: crate::chat::Chat,
+    /// Whether the debug overlay (F3) shows.
+    debug: bool,
     /// The spawn point the camera was placed relative to.
     spawn: DVec3,
     clouds: crate::clouds::Clouds,
@@ -318,6 +321,43 @@ impl App {
         }
     }
 
+    /// The debug overlay: where we are, which way we face, the time of day
+    /// and how hard the renderer works.
+    fn debug_lines(&self) -> Vec<String> {
+        const UNITS_PER_METRE: f64 = 100.0;
+        let p = self.camera.pos / UNITS_PER_METRE;
+        // Yaw 0 faces -Z (north) and turns towards -X (west).
+        let turns = (self.camera.yaw as f64 / std::f64::consts::TAU).rem_euclid(1.0);
+        let heading = ["north", "west", "south", "east"][(turns * 4.0).round() as usize % 4];
+        let minutes = (self.day() * 24.0 * 60.0) as u32;
+        let (sections, quads, studs) = self.renderer.as_ref().map_or((0, 0, 0), |r| r.stats());
+        vec![
+            format!(
+                "{} - {:.0} fps",
+                superbrick_common::GAME_NAME,
+                self.title.fps
+            ),
+            format!("x {:.1}  y {:.1}  z {:.1} m", p.x, p.y, p.z),
+            format!("facing {heading} ({:.0} deg)", turns * 360.0),
+            format!(
+                "time {:02}:{:02}, {}",
+                minutes / 60,
+                minutes % 60,
+                if self.fly.walking {
+                    "walking"
+                } else {
+                    "flying"
+                }
+            ),
+            format!(
+                "{sections} sections, {:.2}M quads, {:.2}M studs",
+                quads as f64 / 1e6,
+                studs as f64 / 1e6
+            ),
+            format!("seed {}", self.session.seed().unwrap_or_default()),
+        ]
+    }
+
     /// Undo (Z) or redo (Y) our own last edit.
     fn undo(&mut self, redo: bool) {
         let op = if redo {
@@ -401,6 +441,7 @@ impl App {
                 "B" => self.click(MouseButton::Left),
                 "M" => self.click(MouseButton::Middle),
                 say if say.starts_with("T=") => self.session.chat(say[2..].to_string()),
+                "D" => self.debug = !self.debug,
                 "Z" => self.undo(false),
                 "Y" => self.undo(true),
                 "C" => drop(self.builder.key(KeyCode::KeyC)),
@@ -429,8 +470,10 @@ impl App {
         for line in self.session.take_chat() {
             self.chat.push(line);
         }
+        let debug = self.debug.then(|| self.debug_lines());
         if let Some(renderer) = &mut self.renderer {
             renderer.set_text(&self.chat.lines(now));
+            renderer.set_debug_lines(debug.unwrap_or_default());
         }
         let sky = crate::sky::at(self.day());
         let Some(renderer) = &mut self.renderer else {
@@ -478,6 +521,7 @@ impl App {
             self.title = TitleStats {
                 frames: 0,
                 since: Some(now),
+                fps,
             };
         }
         exit
@@ -489,6 +533,8 @@ impl App {
 struct TitleStats {
     frames: u32,
     since: Option<Instant>,
+    /// Frames a second, over the last whole second.
+    fps: f64,
 }
 
 impl ApplicationHandler<UserEvent> for App {
@@ -588,6 +634,10 @@ impl ApplicationHandler<UserEvent> for App {
                 {
                     self.chat.open();
                     self.fly.release_all();
+                    return;
+                }
+                if pressed && !event.repeat && code == KeyCode::F3 {
+                    self.debug = !self.debug;
                     return;
                 }
                 if code == KeyCode::Escape && event.state == ElementState::Pressed {

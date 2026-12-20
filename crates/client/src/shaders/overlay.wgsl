@@ -137,7 +137,7 @@ fn line_at(p: vec2<f32>, row: u32, origin: vec2<f32>) -> vec4<f32> {
     return band;
 }
 
-// The chat, stacked over the hotbar, and the name tags over players.
+// The chat, stacked over the hotbar, then the rows placed anywhere.
 fn text(p: vec2<f32>) -> vec4<f32> {
     let cell = CELL * FONT_PX;
     let bottom = g.screen.y - (MARGIN + SLOT + 16.0);
@@ -149,13 +149,12 @@ fn text(p: vec2<f32>) -> vec4<f32> {
             return c;
         }
     }
-    for (var row = 12u; row < 20u; row++) {
-        let info = g.text_lines[row];
-        if info.x <= 0.0 {
-            break;
+    // Name tags and debug lines, placed by the renderer.
+    for (var row = 12u; row < 26u; row++) {
+        if g.text_lines[row].x <= 0.0 {
+            continue;
         }
-        let origin = info.zw - vec2(info.y * cell.x * 0.5, cell.y);
-        let c = line_at(p, row, origin);
+        let c = line_at(p, row, g.text_lines[row].zw);
         if c.a > 0.0 {
             return c;
         }

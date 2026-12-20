@@ -116,7 +116,7 @@ pub struct FlyController {
     sprint: bool,
     /// Base speed, in studs per second.
     speed: f32,
-    walking: bool,
+    pub walking: bool,
     /// Vertical speed while walking, units per second.
     fall: f64,
     on_ground: bool,
