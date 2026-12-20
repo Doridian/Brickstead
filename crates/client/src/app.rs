@@ -81,6 +81,8 @@ pub fn run() -> anyhow::Result<()> {
         #[cfg(not(target_arch = "wasm32"))]
         screenshot: std::env::var_os("SUPERBRICK_SCREENSHOT").map(Into::into),
         #[cfg(not(target_arch = "wasm32"))]
+        wait_until: None,
+        #[cfg(not(target_arch = "wasm32"))]
         actions: std::env::var("SUPERBRICK_ACTIONS")
             .map(|a| a.split(',').map(|s| s.trim().to_uppercase()).collect())
             .unwrap_or_default(),
@@ -122,6 +124,9 @@ struct App {
     grabbed: bool,
     #[cfg(not(target_arch = "wasm32"))]
     screenshot: Option<std::path::PathBuf>,
+    /// Scripted actions pause until then.
+    #[cfg(not(target_arch = "wasm32"))]
+    wait_until: Option<Instant>,
     #[cfg(not(target_arch = "wasm32"))]
     actions: std::collections::VecDeque<String>,
 }
@@ -256,8 +261,12 @@ impl App {
                 TerrainEvent::Remove(pos) => renderer.remove_section(pos),
                 TerrainEvent::UploadLod(key, lod) => renderer.upload_lod(key, &lod),
                 TerrainEvent::RemoveLod(key) => renderer.remove_lod(key),
-                TerrainEvent::Construct(id, meshes) => renderer.add_construct(id, &meshes),
-                TerrainEvent::ConstructMove(id, dy) => renderer.move_construct(id, dy),
+                TerrainEvent::Construct(id, centre, meshes) => {
+                    renderer.add_construct(id, centre, &meshes)
+                }
+                TerrainEvent::ConstructMove(id, offset, rot) => {
+                    renderer.move_construct(id, offset, rot)
+                }
                 TerrainEvent::ConstructGone(id) => renderer.remove_construct(id),
             });
         if update.is_err() {
@@ -270,9 +279,10 @@ impl App {
         // terrain has loaded, then exits.
         // Dev aid: SUPERBRICK_ACTIONS="P,P,C,P,B" runs building actions one
         // at a time once terrain has settled (P place, B break, C colour,
-        // R rotate, F walk/fly, 1-6 shape).
+        // R rotate, F walk/fly, W wait half a second, 1-6 shape).
         #[cfg(not(target_arch = "wasm32"))]
         if self.session.is_loaded()
+            && self.wait_until.is_none_or(|t| now >= t)
             && let Some(action) = self.actions.pop_front()
         {
             self.session.settle_again();
@@ -282,6 +292,7 @@ impl App {
                 "C" => drop(self.builder.key(KeyCode::KeyC)),
                 "R" => drop(self.builder.key(KeyCode::KeyR)),
                 "F" => drop(self.fly.key(KeyCode::KeyF, ElementState::Pressed)),
+                "W" => self.wait_until = Some(now + Duration::from_millis(500)),
                 d if d.len() == 1 && d.as_bytes()[0].is_ascii_digit() => {
                     let code = [
                         KeyCode::Digit1,
@@ -305,7 +316,11 @@ impl App {
         };
         #[cfg(not(target_arch = "wasm32"))]
         let exit = match &self.screenshot {
-            Some(path) if self.session.is_loaded() && self.actions.is_empty() => {
+            Some(path)
+                if self.session.is_loaded()
+                    && self.actions.is_empty()
+                    && self.wait_until.is_none_or(|t| now >= t) =>
+            {
                 renderer.capture_next_frame(path.clone());
                 true
             }

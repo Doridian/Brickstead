@@ -141,11 +141,16 @@ pub enum ServerMsg {
     ConstructSpawn {
         id: u32,
         bricks: Vec<WireBrick>,
+        /// The point the construct turns around, in units.
+        centre: [i64; 3],
     },
-    /// How far construct `id` has fallen, in units (negative).
+    /// Construct `id` has moved: a point `p` of it as spawned is now at
+    /// `centre + offset + rot * (p - centre)`.
     ConstructMove {
         id: u32,
-        offset: f64,
+        offset: DVec3,
+        /// Quaternion, x y z w.
+        rot: [f32; 4],
     },
     /// The construct has landed: its bricks are back in the world, placed
     /// by `Edit`s sent just before.

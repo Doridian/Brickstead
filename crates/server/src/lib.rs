@@ -11,12 +11,14 @@ use std::collections::{HashMap, HashSet};
 
 use glam::{DVec3, I64Vec3, IVec2, IVec3};
 use superbrick_common::encode::{self, SectionMeta};
-use superbrick_common::lattice::UNITS_PER_PLATE;
 use superbrick_common::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE, SectionPos, WorldBox, split};
+use superbrick_common::lattice::{UNITS_PER_PLATE, UNITS_PER_STUD};
+use superbrick_common::orientation::Orientation;
 use superbrick_common::protocol::{
     self, ClientEnd, ClientMsg, EditOp, PlayerState, SectionData, ServerEnd, ServerMsg, WireBrick,
 };
 use superbrick_common::region::{Backend, RegionError, RegionStore};
+use superbrick_common::section::BrickFlags;
 use superbrick_common::section::Section;
 use superbrick_common::shape::ShapeRegistry;
 use superbrick_common::world::Brick;
@@ -27,6 +29,9 @@ use superbrick_common::{compress, connect};
 /// Server tick rate.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod net;
+mod physics;
+
+use physics::Physics;
 
 /// How high above the ground players spawn, in lattice units (5 bricks).
 pub const SPAWN_HEIGHT: i64 = 60;
@@ -78,15 +83,24 @@ struct Construct {
     id: u32,
     /// Where the bricks were when they came loose.
     bricks: Vec<Brick>,
-    /// How far it has fallen, in units (negative).
-    fall: f64,
-    /// Downward speed, units per second.
-    speed: f64,
+    /// The point its pose turns around, in units.
+    centre: I64Vec3,
+    body: rapier3d::prelude::RigidBodyHandle,
+    /// Ticks it has been still for, and ticks since it came loose.
+    still: u32,
+    age: u32,
 }
 
-/// Units per second², and the most a construct falls per second.
-const GRAVITY: f64 = 2000.0;
-const TERMINAL_SPEED: f64 = 3000.0;
+/// A construct lands after being still this many ticks, or this long
+/// after coming loose whatever it's doing.
+const STILL_TICKS: u32 = 8;
+const MAX_FALL_TICKS: u32 = 20 * TICK_HZ;
+/// How fast a cut construct starts tipping over, away from whoever cut
+/// it, in rad/s. It pivots about its base.
+const TOPPLE_SPIN: f64 = 4.0;
+/// How far above its snapped place a landing construct may be lifted to
+/// clear what it would overlap, in plates.
+const LIFT_PLATES: i64 = 12;
 
 struct Client {
     end: ServerEnd,
@@ -136,6 +150,7 @@ pub struct Server {
     /// Falling bodies of bricks, until they land.
     constructs: Vec<Construct>,
     next_construct: u32,
+    physics: Physics,
 }
 
 impl Server {
@@ -157,6 +172,7 @@ impl Server {
             next_id: 0,
             constructs: Vec::new(),
             next_construct: 0,
+            physics: Physics::new(TICK_HZ),
         }
     }
 
@@ -232,10 +248,13 @@ impl Server {
                     spawn,
                 });
                 for c in &self.constructs {
-                    let (id, offset) = (c.id, c.fall);
                     let bricks = c.bricks.iter().map(WireBrick::new).collect();
-                    self.clients[i].send(ServerMsg::ConstructSpawn { id, bricks });
-                    self.clients[i].send(ServerMsg::ConstructMove { id, offset });
+                    self.clients[i].send(ServerMsg::ConstructSpawn {
+                        id: c.id,
+                        bricks,
+                        centre: c.centre.to_array(),
+                    });
+                    self.clients[i].send(self.physics.motion(c.id, c.body, c.centre));
                 }
             }
             ClientMsg::Position(p) => {
@@ -272,7 +291,8 @@ impl Server {
                     return;
                 };
                 self.broadcast_edit(section, from_version, op, Some((i, seq)));
-                self.detach_unsupported(&freed);
+                let cutter = self.clients[i].pos;
+                self.detach_unsupported(&freed, cutter);
             }
         }
     }
@@ -355,9 +375,9 @@ impl Server {
         }
     }
 
-    /// Turn every component that can no longer reach a natural brick from
-    /// `freed` into a falling construct.
-    fn detach_unsupported(&mut self, freed: &[Brick]) {
+    /// Turn every component that can no longer reach an anchor from
+    /// `freed` into a falling construct, pushed over away from `cutter`.
+    fn detach_unsupported(&mut self, freed: &[Brick], cutter: Option<DVec3>) {
         if freed.is_empty() {
             return;
         }
@@ -387,95 +407,202 @@ impl Server {
             let id = self.next_construct;
             log::debug!("{} bricks fall as construct {id}", bricks.len());
             let wire: Vec<WireBrick> = bricks.iter().map(WireBrick::new).collect();
+            let bounds = bricks
+                .iter()
+                .map(|b| self.reach(b))
+                .reduce(|a, b| WorldBox {
+                    min: a.min.min(b.min),
+                    max: a.max.max(b.max),
+                })
+                .expect("components are not empty");
+            let centre = (bounds.min + bounds.max) / 2;
+            // Topple away from whoever cut it.
+            let away = cutter
+                .map(|p| centre.as_dvec3() - p)
+                .map(|d| DVec3::new(d.x, 0.0, d.z).normalize_or_zero())
+                .unwrap_or_default();
+            let spin = DVec3::Y.cross(away) * TOPPLE_SPIN;
+            // Turning about the base, not the centre: the centre moves.
+            let push = away * TOPPLE_SPIN * (centre.y - bounds.min.y) as f64;
+            let body = self
+                .physics
+                .add_body(&self.reg, &bricks, centre, spin, push);
             for c in &mut self.clients {
                 c.send(ServerMsg::ConstructSpawn {
                     id,
                     bricks: wire.clone(),
+                    centre: centre.to_array(),
                 });
             }
             self.constructs.push(Construct {
                 id,
                 bricks,
-                fall: 0.0,
-                speed: 0.0,
+                centre,
+                body,
+                still: 0,
+                age: 0,
             });
         }
     }
 
-    /// Move falling constructs; land those that hit something.
+    /// Simulate falling constructs for a tick; land those that are still.
     fn step_constructs(&mut self) {
-        let dt = 1.0 / TICK_HZ as f64;
-        let plate = UNITS_PER_PLATE as i64;
+        if self.constructs.is_empty() {
+            return;
+        }
+        // What they could hit this tick: the world around each.
+        let margin = I64Vec3::splat(MAX_BRICK_EXTENT as i64);
+        let regions: Vec<WorldBox> = self
+            .constructs
+            .iter()
+            .map(|c| {
+                let b = self.physics.bounds(c.body);
+                WorldBox {
+                    min: b.min - margin,
+                    max: b.max + margin,
+                }
+            })
+            .collect();
+        for &r in &regions {
+            self.load_around(r);
+        }
+        self.physics.sync_statics(&self.reg, &self.world, &regions);
+        self.physics.step();
+
         let mut i = 0;
         while i < self.constructs.len() {
             let c = &mut self.constructs[i];
-            c.speed = (c.speed + GRAVITY * dt).min(TERMINAL_SPEED);
-            let (id, from) = (c.id, c.fall);
-            let to = from - c.speed * dt;
-            // Every plate step passed this tick, top down.
-            let first = (from / plate as f64).ceil() as i64 * plate - plate;
-            let last = (to / plate as f64).ceil() as i64 * plate;
-            let mut landed = None;
-            let mut level = first;
-            while level >= last {
-                if self.construct_hits(i, level) {
-                    landed = Some(level + plate);
-                    break;
-                }
-                level -= plate;
+            c.age += 1;
+            c.still = if self.physics.still(c.body) {
+                c.still + 1
+            } else {
+                0
+            };
+            if c.still >= STILL_TICKS || c.age >= MAX_FALL_TICKS {
+                self.land(i);
+                continue;
             }
-            match landed {
-                Some(level) => self.land(i, level),
-                None => {
-                    self.constructs[i].fall = to;
-                    for c in &mut self.clients {
-                        c.send(ServerMsg::ConstructMove { id, offset: to });
-                    }
-                    i += 1;
-                }
+            let msg = self.physics.motion(c.id, c.body, c.centre);
+            for client in &mut self.clients {
+                client.send(msg.clone());
             }
+            i += 1;
         }
     }
 
-    /// Whether construct `i` moved by `dy` units overlaps the world.
-    fn construct_hits(&mut self, i: usize, dy: i64) -> bool {
-        let moved: Vec<Brick> = self.constructs[i]
+    /// Put construct `i`'s bricks back into the world where its body is,
+    /// turned to the nearest lattice orientation and moved onto the stud
+    /// grid. Bricks that end up resting on something without connecting
+    /// to it become anchors.
+    fn land(&mut self, i: usize) {
+        let c = self.constructs.remove(i);
+        let (moved, rot) = self.physics.pose(c.body);
+        self.physics.remove_body(c.body);
+        let turn = Orientation::nearest(rot);
+        let reg = &self.reg;
+        let offset = |b: &Brick| {
+            reg.get(b.kind.shape)
+                .map_or(IVec3::ZERO, |s| s.placement_offset(b.orient))
+                .as_i64vec3()
+        };
+        // Where the first brick's shape origin goes; the rest keep their
+        // places relative to it, turned exactly.
+        let first = c.bricks[0];
+        let anchor0 = first.pos + offset(&first);
+        let to0 = moved + turn.quat() * (anchor0 - c.centre).as_dvec3();
+        let orient0 = first.orient.then(turn);
+        let pos0 = to0
+            - offset(&Brick {
+                orient: orient0,
+                ..first
+            })
+            .as_dvec3();
+        let grid = DVec3::new(
+            UNITS_PER_STUD as f64,
+            UNITS_PER_PLATE as f64,
+            UNITS_PER_STUD as f64,
+        );
+        let pos0 = ((pos0 / grid).round() * grid).as_i64vec3();
+        let base = pos0
+            + offset(&Brick {
+                orient: orient0,
+                ..first
+            });
+        let landed: Vec<Brick> = c
             .bricks
             .iter()
-            .map(|b| Brick {
-                pos: b.pos + I64Vec3::new(0, dy, 0),
-                ..*b
+            .map(|b| {
+                let orient = b.orient.then(turn);
+                let rel = turn.apply((b.pos + offset(b) - anchor0).as_ivec3());
+                let moved = Brick {
+                    orient,
+                    flags: Default::default(),
+                    ..*b
+                };
+                Brick {
+                    pos: base + rel.as_i64vec3() - offset(&moved),
+                    ..moved
+                }
             })
             .collect();
-        moved.iter().any(|b| {
-            let reach = self.reach(b);
-            self.load_around(reach);
-            !matches!(self.world.find_overlap(&self.reg, b), Ok(None))
-        })
-    }
 
-    /// Put construct `i`'s bricks back into the world, moved by `dy` units.
-    fn land(&mut self, i: usize, dy: i64) {
-        let c = self.constructs.remove(i);
-        for b in &c.bricks {
+        // Lift it clear of anything it would overlap, if a little will do.
+        let lift = (0..=LIFT_PLATES)
+            .map(|k| I64Vec3::new(0, k * UNITS_PER_PLATE as i64, 0))
+            .find(|&up| {
+                landed.iter().all(|b| {
+                    let b = Brick {
+                        pos: b.pos + up,
+                        ..*b
+                    };
+                    let reach = self.reach(&b);
+                    self.load_around(reach);
+                    matches!(self.world.find_overlap(&self.reg, &b), Ok(None))
+                })
+            })
+            .unwrap_or(I64Vec3::ZERO);
+        let mut placed = Vec::new();
+        for b in &landed {
             let b = Brick {
-                pos: b.pos + I64Vec3::new(0, dy, 0),
+                pos: b.pos + lift,
                 ..*b
             };
+            let reach = self.reach(&b);
+            self.load_around(reach);
             match self.world.place(&self.reg, b) {
-                Ok(r) => {
-                    let (section, from_version) = self.touched(r.section);
-                    self.broadcast_edit(
-                        section,
-                        from_version,
-                        EditOp::Place(WireBrick::new(&b)),
-                        None,
-                    );
-                }
-                Err(err) => log::error!("construct {} brick lost on landing: {err:?}", c.id),
+                Ok(_) => placed.push(b),
+                Err(err) => log::warn!("construct {} brick lost on landing: {err:?}", c.id),
             }
         }
-        log::debug!("construct {} landed {} units down", c.id, -dy);
+        // Whatever doesn't connect to an anchor lies where it fell.
+        for group in connect::unsupported(&self.reg, &self.world, &placed) {
+            for b in group {
+                if let Some(r) = self.world.find(&self.reg, b.key()) {
+                    self.world.remove(&self.reg, r);
+                    let b = Brick {
+                        flags: b.flags | BrickFlags::RESTING,
+                        ..b
+                    };
+                    self.world.place(&self.reg, b).expect("same place");
+                }
+            }
+        }
+        for b in &placed {
+            let r = self.world.find(&self.reg, b.key()).expect("just placed");
+            let (section, from_version) = self.touched(r.section);
+            self.broadcast_edit(
+                section,
+                from_version,
+                EditOp::Place(WireBrick::new(b)),
+                None,
+            );
+        }
+        log::debug!(
+            "construct {} landed: {} of {} bricks, turned {turn:?}",
+            c.id,
+            placed.len(),
+            c.bricks.len()
+        );
         for client in &mut self.clients {
             client.send(ServerMsg::ConstructGone { id: c.id });
         }
@@ -726,10 +853,7 @@ impl Server {
 impl Drop for Server {
     fn drop(&mut self) {
         // Let anything still falling land, so it's saved.
-        for _ in 0..TICK_HZ * 60 {
-            if self.constructs.is_empty() {
-                break;
-            }
+        while !self.constructs.is_empty() {
             self.step_constructs();
         }
         self.save();

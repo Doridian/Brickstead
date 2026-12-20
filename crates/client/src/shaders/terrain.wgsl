@@ -17,6 +17,7 @@ struct VsOut {
     @location(1) local: vec2<f32>,
     @location(2) @interpolate(flat) size: vec2<f32>,
     @location(3) @interpolate(flat) face_edges_colour: vec3<u32>,
+    @location(4) @interpolate(flat) normal: vec3<f32>,
 };
 
 const CORNERS = array<vec2<f32>, 4>(vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(1.0, 1.0), vec2(0.0, 1.0));
@@ -45,13 +46,13 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
     let v = AXES[(axis + 2u) % 3u];
     let local = c * size;
     // Far terrain is meshed in cells; `w` scales it to units (1 for bricks).
-    let o = offsets[section];
-    var rel = o.xyz + (p + u * local.x + v * local.y) * o.w;
+    let d = offsets[section];
+    var rel = d.origin.xyz + rotate(d.rot, (p + u * local.x + v * local.y) * d.origin.w);
     // Quads meet in T-junctions (a corner in the middle of a neighbour's
     // edge), which rasterise with pixel cracks. Grow each quad by about half
     // a pixel to cover them; overlap between coplanar quads is invisible.
     let grow = length(rel) * 0.0006;
-    rel += (u * (c.x * 2.0 - 1.0) + v * (c.y * 2.0 - 1.0)) * grow;
+    rel += rotate(d.rot, u * (c.x * 2.0 - 1.0) + v * (c.y * 2.0 - 1.0)) * grow;
 
     var out: VsOut;
     out.clip = g.view_proj * vec4(rel, 1.0);
@@ -59,6 +60,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
     out.local = local;
     out.size = size;
     out.face_edges_colour = vec3(face, (q.size >> 23u) & 15u, q.colour);
+    out.normal = rotate(d.rot, face_normal(face));
     return out;
 }
 
@@ -72,7 +74,7 @@ fn colour(in: VsOut) -> vec3<f32> {
     let edges = in.face_edges_colour.y;
     let base = colours[in.face_edges_colour.z].rgb;
 
-    let n = face_normal(face);
+    let n = in.normal;
 
     // Distance to the nearest real brick edge; edges of a quad that only
     // come from culling are ignored.

@@ -34,10 +34,11 @@ pub enum TerrainEvent {
     Remove(SectionPos),
     UploadLod(LodKey, LodMesh),
     RemoveLod(LodKey),
-    /// A falling body of bricks, meshed per section in world coordinates.
-    Construct(u32, Vec<(SectionPos, SectionMesh)>),
-    /// How far construct `id` has fallen (units, negative).
-    ConstructMove(u32, f64),
+    /// A falling body of bricks, meshed per section in world coordinates,
+    /// and the point it turns around.
+    Construct(u32, DVec3, Vec<(SectionPos, SectionMesh)>),
+    /// Construct `id`'s offset and rotation (see `ServerMsg::ConstructMove`).
+    ConstructMove(u32, DVec3, glam::DQuat),
     ConstructGone(u32),
 }
 
@@ -168,7 +169,7 @@ impl Terrain {
                 self.replay();
                 log::info!("edit {seq} was refused");
             }
-            ServerMsg::ConstructSpawn { id, bricks } => {
+            ServerMsg::ConstructSpawn { id, bricks, centre } => {
                 let reg = &self.ctx.reg;
                 let mut world = World::new();
                 for w in bricks {
@@ -183,10 +184,12 @@ impl Terrain {
                     .into_iter()
                     .map(|pos| (pos, crate::mesh::mesh_section(reg, &world, pos)))
                     .collect();
-                emit(TerrainEvent::Construct(id, meshes));
+                let centre = glam::I64Vec3::from_array(centre).as_dvec3();
+                emit(TerrainEvent::Construct(id, centre, meshes));
             }
-            ServerMsg::ConstructMove { id, offset } => {
-                emit(TerrainEvent::ConstructMove(id, offset))
+            ServerMsg::ConstructMove { id, offset, rot } => {
+                let rot = glam::Quat::from_array(rot).normalize().as_dquat();
+                emit(TerrainEvent::ConstructMove(id, offset, rot))
             }
             ServerMsg::ConstructGone { id } => emit(TerrainEvent::ConstructGone(id)),
             ServerMsg::Welcome { .. } | ServerMsg::Players(_) => {}

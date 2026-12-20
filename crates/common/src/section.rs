@@ -26,9 +26,17 @@ impl BrickFlags {
     pub const NATURAL: BrickFlags = BrickFlags(1);
     /// Has an entry in the sparse brick state map.
     pub const HAS_STATE: BrickFlags = BrickFlags(2);
+    /// Came to rest on something after falling, without connecting to it:
+    /// debris lying on the ground, which anchors like terrain does.
+    pub const RESTING: BrickFlags = BrickFlags(4);
 
     pub fn contains(self, other: BrickFlags) -> bool {
         self.0 & other.0 == other.0
+    }
+
+    /// Whether this brick holds up whatever connects to it.
+    pub fn anchors(self) -> bool {
+        self.0 & (Self::NATURAL.0 | Self::RESTING.0) != 0
     }
 }
 

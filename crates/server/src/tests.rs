@@ -458,7 +458,10 @@ fn a_cut_tower_falls_and_lands_on_its_stump() {
     server.tick();
     assert_eq!(edits(&drain(&a)).len(), 5);
 
-    // Knock out the second brick: the three above come loose together.
+    // Knock out the second brick from straight above, so nothing pushes
+    // it over: the three above come loose together.
+    a.send(ClientMsg::Position(DVec3::new(5.0, 1000.0, 5.0)))
+        .unwrap();
     a.send(ClientMsg::Edit(0, EditOp::Remove(tower[1])))
         .unwrap();
     server.tick();
@@ -466,7 +469,7 @@ fn a_cut_tower_falls_and_lands_on_its_stump() {
     let removed: Vec<_> = edits(&msgs).into_iter().map(|(_, _, op)| op).collect();
     assert_eq!(removed.len(), 4, "the cut brick and the three above");
     let spawned = msgs.iter().find_map(|m| match m {
-        ServerMsg::ConstructSpawn { id, bricks } => Some((*id, bricks.clone())),
+        ServerMsg::ConstructSpawn { id, bricks, .. } => Some((*id, bricks.clone())),
         _ => None,
     });
     let (id, bricks) = spawned.expect("a construct");
@@ -474,7 +477,7 @@ fn a_cut_tower_falls_and_lands_on_its_stump() {
 
     // It falls one brick's height and is put back on the stump.
     let mut landed = Vec::new();
-    for _ in 0..30 {
+    for _ in 0..120 {
         server.tick();
         let msgs = drain(&a);
         landed.extend(edits(&msgs).into_iter().map(|(_, _, op)| op));
@@ -526,17 +529,72 @@ fn a_felled_tree_falls() {
         .find(|f| !feet.iter().any(|o| o.pos == f.pos - I64Vec3::new(0, 12, 0)))
         .expect("a tree near the spawn");
 
+    // Cut it above the stump, from the uphill side, so it falls downhill.
+    let foot = Brick {
+        pos: foot.pos + I64Vec3::new(0, 12, 0),
+        ..foot
+    };
+    let dirs = [I64Vec3::X, I64Vec3::NEG_X, I64Vec3::Z, I64Vec3::NEG_Z];
+    let down = *dirs
+        .iter()
+        .min_by_key(|d| {
+            let p = foot.pos + **d * 200;
+            server.wg.surface_height(p.x, p.z)
+        })
+        .unwrap();
+    let trunk_middle = foot.pos.as_dvec3() + DVec3::new(10.0, 50.0, 10.0);
+    a.send(ClientMsg::Position(trunk_middle - down.as_dvec3() * 150.0))
+        .unwrap();
     a.send(ClientMsg::Edit(0, EditOp::Remove(WireBrick::new(&foot))))
         .unwrap();
     server.tick();
     let msgs = drain(&a);
-    let bricks = msgs
+    let (id, bricks) = msgs
         .iter()
         .find_map(|m| match m {
-            ServerMsg::ConstructSpawn { bricks, .. } => Some(bricks.len()),
+            ServerMsg::ConstructSpawn { id, bricks, .. } => Some((*id, bricks.len())),
             _ => None,
         })
         .expect("the tree comes loose");
-    // At least the rest of a three-brick trunk and three canopy layers.
-    assert!(bricks >= 5, "{bricks}");
+    // At least the top of a three-brick trunk and three canopy layers.
+    assert!(bricks >= 4, "{bricks}");
+
+    // It topples over, away from the cutter, and lies where it fell.
+    let mut landed = Vec::new();
+    let mut moves = 0;
+    for _ in 0..TICK_HZ * 20 {
+        server.tick();
+        let msgs = drain(&a);
+        moves += msgs
+            .iter()
+            .filter(|m| matches!(m, ServerMsg::ConstructMove { .. }))
+            .count();
+        landed.extend(edits(&msgs).into_iter().filter_map(|(_, _, op)| match op {
+            EditOp::Place(w) => Some(w),
+            _ => None,
+        }));
+        if msgs.contains(&ServerMsg::ConstructGone { id }) {
+            break;
+        }
+    }
+    assert!(
+        server.constructs.is_empty(),
+        "still falling after {moves} moves"
+    );
+    assert!(
+        landed.len() >= bricks - 1,
+        "{} of {bricks} landed",
+        landed.len()
+    );
+    let lying = landed.iter().filter(|w| {
+        let o = superbrick_common::orientation::Orientation::new(w.orient).unwrap();
+        o.apply(IVec3::Y) != IVec3::Y
+    });
+    assert_eq!(lying.count(), landed.len(), "the whole tree lies down");
+    let beyond = landed
+        .iter()
+        .filter(|w| (w.position() - foot.pos).dot(down) > 20)
+        .count();
+    let rel: Vec<_> = landed.iter().map(|w| w.position() - foot.pos).collect();
+    assert!(beyond > landed.len() / 2, "it fell towards {down}: {rel:?}");
 }

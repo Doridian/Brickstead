@@ -34,7 +34,7 @@ Multiplayer: `cargo run -p superbrick-server -- [--port 4433] [--seed 1] [--worl
 
 Singleplayer worlds are saved to `saves/seed-<seed>` in the working directory (override the parent with `SUPERBRICK_SAVES`).
 
-Native dev aids: `SUPERBRICK_CAMERA="dx,dy,dz,yaw,pitch"` moves the start camera (units from spawn, degrees), `SUPERBRICK_ACTIONS="P,P,C,P,B"` runs building actions once terrain has loaded (P place, B break, C colour, R rotate, F walk/fly, 1–6 shape), and `SUPERBRICK_SCREENSHOT=out.png` saves a frame once everything has settled, then exits.
+Native dev aids: `SUPERBRICK_CAMERA="dx,dy,dz,yaw,pitch"` moves the start camera (units from spawn, degrees), `SUPERBRICK_ACTIONS="P,P,C,P,B"` runs building actions once terrain has loaded (P place, B break, C colour, R rotate, F walk/fly, W wait half a second, 1–6 shape), and `SUPERBRICK_SCREENSHOT=out.png` saves a frame once everything has settled, then exits.
 
 Tests run natively with `cargo test`. The worldgen determinism test also has to pass in wasm (run under Node):
 

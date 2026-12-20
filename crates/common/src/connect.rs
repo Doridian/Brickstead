@@ -12,7 +12,7 @@ use glam::I64Vec3;
 
 use crate::lattice::WorldBox;
 use crate::orientation::Dir;
-use crate::section::BrickFlags;
+
 use crate::shape::{ConnectorKind, ShapeRegistry};
 use crate::world::{Brick, BrickKey, World};
 
@@ -111,7 +111,7 @@ pub fn unsupported_with(
         let mut queue = VecDeque::from([*start]);
         let mut anchored = false;
         while let Some(b) = queue.pop_front() {
-            if b.flags.contains(BrickFlags::NATURAL) || held.contains(&b.key()) {
+            if b.flags.anchors() || held.contains(&b.key()) {
                 anchored = true;
                 break;
             }
@@ -139,6 +139,7 @@ pub fn unsupported_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::section::BrickFlags;
     use crate::shape::{BrickKind, Colour};
 
     fn brick(reg: &ShapeRegistry, name: &str, pos: [i64; 3], natural: bool) -> Brick {

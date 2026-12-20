@@ -11,6 +11,7 @@ anyhow = "1.0.105"
 log = "0.4.35"
 glam = "0.34.3"
 bitcode = { version = "0.6.9", default-features = false }
+rapier3d = "0.36.1"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 env_logger = "0.11.13"

@@ -27,7 +27,8 @@ struct VsOut {
 @vertex
 fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) inst: u32) -> VsOut {
     let s = studs[inst & 0xfffffu];
-    let base = offsets[inst >> 20u].xyz + unpack_pos(s.pos);
+    let d = offsets[inst >> 20u];
+    let base = d.origin.xyz + rotate(d.rot, unpack_pos(s.pos));
     let face = s.face_colour & 7u;
 
     // Right-handed frame (u, v, n) with n along the stud.
@@ -39,7 +40,9 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) inst: u32) -
         u = v;
         v = t;
     }
-    let n = face_normal(face);
+    u = rotate(d.rot, u);
+    v = rotate(d.rot, v);
+    let n = rotate(d.rot, face_normal(face));
 
     // Shrink studs into the surface with distance.
     let dist = length(base);

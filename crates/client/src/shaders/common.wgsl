@@ -15,8 +15,18 @@ struct Globals {
 @group(0) @binding(0) var<uniform> g: Globals;
 // Linear RGB per colour index.
 @group(0) @binding(1) var<storage, read> colours: array<vec4<f32>>;
-// Section origin minus camera position, per drawn section.
-@group(0) @binding(2) var<storage, read> offsets: array<vec4<f32>>;
+// Per draw: where its mesh's origin is relative to the camera, a scale
+// (`origin.w`: cell size for far terrain, else 1) and a rotation (a unit
+// quaternion; identity except for falling constructs).
+struct Draw {
+    origin: vec4<f32>,
+    rot: vec4<f32>,
+};
+@group(0) @binding(2) var<storage, read> offsets: array<Draw>;
+
+fn rotate(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
+    return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v);
+}
 
 const AXES = array<vec3<f32>, 3>(vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0), vec3(0.0, 0.0, 1.0));
 

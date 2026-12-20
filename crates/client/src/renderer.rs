@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use anyhow::Context;
+use glam::{DQuat, DVec3};
 use superbrick_common::colour::COLOURS;
 use superbrick_common::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE, SectionPos};
 use wgpu::util::DeviceExt;
@@ -387,18 +388,18 @@ impl Renderer {
         self.sections.remove(&pos);
     }
 
-    pub fn add_construct(&mut self, id: u32, meshes: &[(SectionPos, SectionMesh)]) {
+    pub fn add_construct(&mut self, id: u32, centre: DVec3, meshes: &[(SectionPos, SectionMesh)]) {
         let gpu = meshes
             .iter()
             .filter(|(_, m)| !m.is_empty())
             .map(|(p, m)| (*p, self.gpu_section(m)))
             .collect();
-        self.constructs.insert(id, (Glide::default(), gpu));
+        self.constructs.insert(id, (Glide::new(centre), gpu));
     }
 
-    pub fn move_construct(&mut self, id: u32, offset: f64) {
+    pub fn move_construct(&mut self, id: u32, offset: DVec3, rot: DQuat) {
         if let Some(c) = self.constructs.get_mut(&id) {
-            c.0.retarget(offset);
+            c.0.retarget(offset, rot);
         }
     }
 
@@ -464,37 +465,43 @@ impl Renderer {
         };
         let lods: Vec<_> = self.lods.values().collect();
         let lods_at = avatars_at + avatars.len() as u32;
-        let moving: Vec<(glam::DVec3, &GpuSection)> = self
+        let moving: Vec<((DVec3, DQuat), &GpuSection)> = self
             .constructs
             .values()
             .flat_map(|(glide, sections)| {
-                let dy = glide.now();
                 sections
                     .iter()
-                    .map(move |(p, g)| (p.origin().as_dvec3() + glam::DVec3::new(0.0, dy, 0.0), g))
+                    .map(move |(p, g)| (glide.place(p.origin().as_dvec3()), g))
             })
             .collect();
         let moving_at = lods_at + lods.len() as u32;
-        let offsets: Vec<[f32; 4]> = draws
+        let still = DQuat::IDENTITY;
+        let offsets: Vec<[f32; 8]> = draws
             .iter()
-            .map(|(pos, _)| (pos.origin().as_dvec3(), 1.0))
+            .map(|(pos, _)| (pos.origin().as_dvec3(), 1.0, still))
             .chain(
                 self.ghost
                     .as_ref()
-                    .map(|(pos, _)| (pos.origin().as_dvec3(), 1.0)),
+                    .map(|(pos, _)| (pos.origin().as_dvec3(), 1.0, still)),
             )
-            .chain(avatars.iter().map(|&a| (a, 1.0)))
-            .chain(lods.iter().map(|(origin, scale, _)| (*origin, *scale)))
-            .chain(moving.iter().map(|(origin, _)| (*origin, 1.0)))
-            .map(|(origin, scale)| {
+            .chain(avatars.iter().map(|&a| (a, 1.0, still)))
+            .chain(
+                lods.iter()
+                    .map(|(origin, scale, _)| (*origin, *scale, still)),
+            )
+            .chain(moving.iter().map(|((origin, rot), _)| (*origin, 1.0, *rot)))
+            .map(|(origin, scale, rot)| {
                 let o = origin - camera.pos;
-                [o.x as f32, o.y as f32, o.z as f32, scale]
+                let q = rot.as_quat();
+                [
+                    o.x as f32, o.y as f32, o.z as f32, scale, q.x, q.y, q.z, q.w,
+                ]
             })
             .collect();
         // Sections that may have studs within the fade distance: nearest
         // point of the section's box (studs may overhang by a brick).
         let stud_reach = STUD_FADE[1] as f64 + MAX_BRICK_EXTENT as f64;
-        let near_studs = |o: &[f32; 4]| {
+        let near_studs = |o: &[f32; 8]| {
             let size = SECTION_SIZE as f64;
             let d = glam::DVec3::new(o[0] as f64, o[1] as f64, o[2] as f64);
             let nearest = (-d).clamp(glam::DVec3::ZERO, glam::DVec3::splat(size));
@@ -774,7 +781,7 @@ fn create_pipeline(
 fn create_offsets(device: &wgpu::Device, cap: usize) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("section offsets"),
-        size: (cap * size_of::<[f32; 4]>()) as u64,
+        size: (cap * size_of::<[f32; 8]>()) as u64,
         usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     })
@@ -827,13 +834,15 @@ fn create_depth(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> w
         .create_view(&Default::default())
 }
 
-/// One coordinate eased between server updates: each update starts a
-/// straight glide from where it's drawn to the new value, taking one
+/// A construct's pose eased between server updates: each update starts a
+/// straight glide from where it's drawn to the new pose, taking one
 /// server tick, so motion is smooth at the cost of a tick's delay.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 struct Glide {
-    from: f64,
-    to: f64,
+    /// The point the construct turns around.
+    centre: DVec3,
+    from: (DVec3, DQuat),
+    to: (DVec3, DQuat),
     /// Seconds since the last update.
     t: f64,
 }
@@ -842,20 +851,39 @@ struct Glide {
 const SERVER_TICK: f64 = 1.0 / 30.0;
 
 impl Glide {
-    fn now(&self) -> f64 {
-        self.from + (self.to - self.from) * (self.t / SERVER_TICK).min(1.0)
+    fn new(centre: DVec3) -> Self {
+        let rest = (DVec3::ZERO, DQuat::IDENTITY);
+        Self {
+            centre,
+            from: rest,
+            to: rest,
+            t: 0.0,
+        }
     }
 
-    fn retarget(&mut self, to: f64) {
-        *self = Self {
-            from: self.now(),
-            to,
-            t: 0.0,
-        };
+    /// Offset and rotation as drawn now.
+    fn now(&self) -> (DVec3, DQuat) {
+        let k = (self.t / SERVER_TICK).min(1.0);
+        (
+            self.from.0.lerp(self.to.0, k),
+            self.from.1.slerp(self.to.1, k),
+        )
+    }
+
+    fn retarget(&mut self, offset: DVec3, rot: DQuat) {
+        self.from = self.now();
+        self.to = (offset, rot);
+        self.t = 0.0;
     }
 
     fn advance(&mut self, dt: f64) {
         self.t += dt;
+    }
+
+    /// Where a mesh whose origin was at `origin` is drawn now, and turned.
+    fn place(&self, origin: DVec3) -> (DVec3, DQuat) {
+        let (offset, rot) = self.now();
+        (self.centre + offset + rot * (origin - self.centre), rot)
     }
 }
 
@@ -865,16 +893,27 @@ mod tests {
 
     #[test]
     fn glides_reach_each_target_in_a_tick() {
-        let mut g = Glide::default();
-        g.retarget(-30.0);
-        assert_eq!(g.now(), 0.0);
+        let mut g = Glide::new(DVec3::ZERO);
+        g.retarget(DVec3::new(0.0, -30.0, 0.0), DQuat::IDENTITY);
+        assert_eq!(g.now().0.y, 0.0);
         g.advance(SERVER_TICK / 2.0);
-        assert!((g.now() + 15.0).abs() < 1e-9);
+        assert!((g.now().0.y + 15.0).abs() < 1e-9);
         g.advance(SERVER_TICK);
-        assert_eq!(g.now(), -30.0);
+        assert_eq!(g.now().0.y, -30.0);
         // A new target mid-glide starts from where it's drawn.
-        g.retarget(-90.0);
+        g.retarget(DVec3::new(0.0, -90.0, 0.0), DQuat::IDENTITY);
         g.advance(SERVER_TICK / 2.0);
-        assert!((g.now() + 60.0).abs() < 1e-9);
+        assert!((g.now().0.y + 60.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_turned_construct_turns_around_its_centre() {
+        let mut g = Glide::new(DVec3::new(10.0, 0.0, 0.0));
+        let quarter = DQuat::from_rotation_z(std::f64::consts::FRAC_PI_2);
+        g.retarget(DVec3::ZERO, quarter);
+        g.advance(1.0);
+        let (at, rot) = g.place(DVec3::new(10.0, 5.0, 0.0));
+        assert!((at - DVec3::new(5.0, 0.0, 0.0)).length() < 1e-9, "{at}");
+        assert_eq!(rot, quarter);
     }
 }

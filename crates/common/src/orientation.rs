@@ -146,6 +146,26 @@ impl Orientation {
     pub fn inverse(self) -> Orientation {
         Orientation(TABLES.inverse[self.0 as usize])
     }
+
+    /// The rotation as a quaternion.
+    pub fn quat(self) -> glam::DQuat {
+        let col = |v: IVec3| self.apply(v).as_dvec3();
+        glam::DQuat::from_mat3(&glam::DMat3::from_cols(
+            col(IVec3::X),
+            col(IVec3::Y),
+            col(IVec3::Z),
+        ))
+    }
+
+    /// The orientation closest to the rotation `q`.
+    pub fn nearest(q: glam::DQuat) -> Orientation {
+        Orientation::all()
+            .max_by(|a, b| {
+                let (da, db) = (a.quat().dot(q).abs(), b.quat().dot(q).abs());
+                da.total_cmp(&db)
+            })
+            .expect("24 orientations")
+    }
 }
 
 #[cfg(test)]
@@ -153,6 +173,22 @@ mod tests {
     use std::collections::HashSet;
 
     use super::*;
+
+    #[test]
+    fn quaternions_round_trip_and_snap() {
+        for o in Orientation::all() {
+            let q = o.quat();
+            assert_eq!(Orientation::nearest(q), o);
+            // Matches apply on a vector.
+            let v = IVec3::new(1, 2, 3);
+            let r = q * v.as_dvec3();
+            assert!((r - o.apply(v).as_dvec3()).length() < 1e-9, "{o:?}");
+            // A few degrees off still snaps back.
+            let off =
+                glam::DQuat::from_axis_angle(glam::DVec3::new(1.0, 2.0, 0.5).normalize(), 0.2);
+            assert_eq!(Orientation::nearest(off * q), o);
+        }
+    }
 
     #[test]
     fn identity_is_zero() {
