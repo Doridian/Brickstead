@@ -21,7 +21,7 @@ use std::rc::Rc;
 use glam::{DVec3, I64Vec3};
 
 use super::features::{Build, Piece};
-use super::noise::{hash2, mix};
+use super::noise::{gradient2, gradient3, hash2, mix};
 use super::structures::{CELL, Shapes};
 use super::{BEACH_HEIGHT, COURSE, PLATE, SEA_LEVEL, STUD, WorldGen};
 use crate::colour;
@@ -80,12 +80,110 @@ fn range(h: u64, k: u64, lo: i64, hi: i64) -> i64 {
     lo + (rnd(h, k) % (hi - lo) as u64) as i64
 }
 
+/// The most lobes a cavern has.
+const LOBES: usize = 4;
+
+/// A cavern: overlapping blobs round `c`, their surfaces warped by
+/// noise, roughest overhead; a floor cut level (bumpy) through the lower
+/// part; and here and there a pillar of rock from floor to ceiling.
+#[derive(Clone, Copy, Debug)]
+struct Cavern {
+    c: DVec3,
+    /// Each lobe's offset from `c` and radii; the first is the main one.
+    lobes: [(DVec3, DVec3); LOBES],
+    n: usize,
+    floor: f64,
+    seed: u64,
+    /// Whether pillars stand in it.
+    pillars: bool,
+}
+
+/// How far noise moves a cavern's surface, in the squared normalised
+/// distance: up overhead, less underfoot.
+const WARP_UP: f64 = 0.55;
+const WARP_DOWN: f64 = 0.25;
+
+impl Cavern {
+    /// The squared normalised distance to the nearest lobe, with radii
+    /// grown by `grow` units.
+    fn field(&self, p: DVec3, grow: f64) -> f64 {
+        self.lobes[..self.n]
+            .iter()
+            .map(|&(off, r)| ((p - self.c - off) / (r + grow)).length_squared())
+            .fold(f64::MAX, f64::min)
+    }
+
+    /// Whether squared normalised distance `f` at `p` is inside the
+    /// warped surface: two octaves of noise, the finer only asked for
+    /// when the coarser leaves it in doubt.
+    fn within(&self, p: DVec3, f: f64) -> bool {
+        let amp = if p.y > self.c.y { WARP_UP } else { WARP_DOWN };
+        if f < 1.0 - amp {
+            return true;
+        }
+        if f >= 1.0 + amp {
+            return false;
+        }
+        let coarse = 1.0 + gradient3(self.seed, p.x / 140.0, p.y / 90.0, p.z / 140.0) * 0.65 * amp;
+        let fine = 0.35 * amp;
+        if f < coarse - fine {
+            return true;
+        }
+        if f >= coarse + fine {
+            return false;
+        }
+        f < coarse + gradient3(self.seed ^ 1, p.x / 45.0, p.y / 35.0, p.z / 45.0) * fine
+    }
+
+    fn floor_at(&self, p: DVec3) -> f64 {
+        self.floor + 10.0 * gradient2(self.seed ^ 2, p.x / 70.0, p.z / 70.0)
+    }
+
+    fn pillar(&self, p: DVec3) -> bool {
+        self.pillars && gradient2(self.seed ^ 3, p.x / 90.0, p.z / 90.0) > 0.52
+    }
+
+    /// Whether `p` is inside, its walls grown by `grow`.
+    fn contains(&self, p: DVec3, grow: f64) -> bool {
+        let f = self.field(p, grow);
+        if f >= 1.0 + WARP_UP {
+            return false;
+        }
+        if p.y < self.floor_at(p) - grow || (grow == 0.0 && self.pillar(p)) {
+            return false;
+        }
+        self.within(p, f)
+    }
+}
+
 #[derive(Clone, Debug)]
 enum Kind {
-    Capsule { a: DVec3, b: DVec3, r: f64 },
-    Ellipsoid { c: DVec3, r: DVec3 },
+    /// A stretch of tunnel from `a` to `b`, its radius going from `ra` to
+    /// `rb` and wobbling, its floor flattened.
+    Tube {
+        a: DVec3,
+        b: DVec3,
+        ra: f64,
+        rb: f64,
+        seed: u64,
+    },
+    Cavern(Box<Cavern>),
+    /// A tall narrow crack along `a` + t `dir` (t in 0..len) in plan,
+    /// `a.y` its middle height: widest there and in its middle, closing
+    /// up and down and at its ends, and wandering sideways.
+    Fissure {
+        a: DVec3,
+        dir: DVec3,
+        len: f64,
+        half: f64,
+        height: f64,
+        seed: u64,
+    },
     Box,
 }
+
+/// How much a tunnel's radius wobbles, as a share of it.
+const TUBE_WOBBLE: f64 = 0.25;
 
 #[derive(Clone, Debug)]
 pub struct Hollow {
@@ -98,28 +196,63 @@ pub struct Hollow {
     tint: Option<Colour>,
     /// Lava fills it up to here: those cells are lava, not open.
     lava: Option<f64>,
+    /// Under the sea somewhere: open to it through the seabed, and full
+    /// of water up to sea level.
+    pub(crate) wet: bool,
 }
 
 impl Hollow {
-    fn capsule(a: DVec3, b: DVec3, r: f64) -> Self {
+    fn tube(a: DVec3, b: DVec3, ra: f64, rb: f64, seed: u64) -> Self {
+        let r = ra.max(rb) * (1.0 + TUBE_WOBBLE);
         Self {
             lo: a.min(b) - r,
             hi: a.max(b) + r,
-            kind: Kind::Capsule { a, b, r },
+            kind: Kind::Tube { a, b, ra, rb, seed },
             roofless: false,
             tint: None,
             lava: None,
+            wet: false,
         }
     }
 
-    fn ellipsoid(c: DVec3, r: DVec3, tint: Option<Colour>) -> Self {
+    fn cavern(cavern: Cavern, tint: Option<Colour>) -> Self {
+        let (mut lo, mut hi) = (DVec3::splat(f64::MAX), DVec3::splat(f64::MIN));
+        for &(off, r) in &cavern.lobes[..cavern.n] {
+            // Warped out to at most √(1 + WARP_UP) < 1.25 of its radii,
+            // and the shell round it reaches 60 further, for tints.
+            let reach = (r + 60.0) * 1.25;
+            lo = lo.min(cavern.c + off - reach);
+            hi = hi.max(cavern.c + off + reach);
+        }
         Self {
-            lo: c - r,
-            hi: c + r,
-            kind: Kind::Ellipsoid { c, r },
+            lo,
+            hi,
+            kind: Kind::Cavern(Box::new(cavern)),
             roofless: false,
             tint,
             lava: None,
+            wet: false,
+        }
+    }
+
+    fn fissure(a: DVec3, dir: DVec3, len: f64, half: f64, height: f64, seed: u64) -> Self {
+        let b = a + dir * len;
+        let side = half + 40.0;
+        Self {
+            lo: DVec3::new(a.x.min(b.x) - side, a.y - height, a.z.min(b.z) - side),
+            hi: DVec3::new(a.x.max(b.x) + side, a.y + height, a.z.max(b.z) + side),
+            kind: Kind::Fissure {
+                a,
+                dir,
+                len,
+                half,
+                height,
+                seed,
+            },
+            roofless: false,
+            tint: None,
+            lava: None,
+            wet: false,
         }
     }
 
@@ -131,6 +264,7 @@ impl Hollow {
             roofless,
             tint,
             lava: None,
+            wet: false,
         }
     }
 
@@ -138,13 +272,53 @@ impl Hollow {
         if p.cmplt(self.lo).any() || p.cmpge(self.hi).any() {
             return false;
         }
-        match self.kind {
+        match &self.kind {
             Kind::Box => true,
-            Kind::Ellipsoid { c, r } => ((p - c) / r).length_squared() < 1.0,
-            Kind::Capsule { a, b, r } => {
+            Kind::Cavern(c) => c.contains(p, 0.0),
+            &Kind::Tube { a, b, ra, rb, seed } => {
                 let ab = b - a;
                 let t = ((p - a).dot(ab) / ab.length_squared()).clamp(0.0, 1.0);
-                (a + ab * t - p).length_squared() < r * r
+                let axis = a + ab * t;
+                let r = ra + (rb - ra) * t;
+                let d2 = (axis - p).length_squared();
+                // A flatter floor: nothing much below the axis.
+                if p.y < axis.y - r * 0.62 {
+                    return false;
+                }
+                let (lo, hi) = (r * (1.0 - TUBE_WOBBLE), r * (1.0 + TUBE_WOBBLE));
+                if d2 < lo * lo {
+                    return true;
+                }
+                if d2 >= hi * hi {
+                    return false;
+                }
+                let w =
+                    r * (1.0 + TUBE_WOBBLE * gradient3(seed, p.x / 55.0, p.y / 40.0, p.z / 55.0));
+                d2 < w * w
+            }
+            &Kind::Fissure {
+                a,
+                dir,
+                len,
+                half,
+                height,
+                seed,
+            } => {
+                let (dx, dz) = (p.x - a.x, p.z - a.z);
+                let t = dx * dir.x + dz * dir.z;
+                if t <= 0.0 || t >= len {
+                    return false;
+                }
+                let v = (p.y - a.y) / height;
+                // Narrowing up and down, and to its ends.
+                let along = (4.0 * t * (len - t) / (len * len)).min(1.0);
+                let w = half * (1.0 - v * v) * along;
+                if w <= 0.0 {
+                    return false;
+                }
+                let side = dz * dir.x - dx * dir.z
+                    + 30.0 * gradient3(seed, p.x / 120.0, p.y / 110.0, p.z / 120.0);
+                side.abs() < w
             }
         }
     }
@@ -157,21 +331,21 @@ impl Hollow {
     /// Whether `p` is in the shell round a tinted cavern or room (or in
     /// its lava, or the obsidian lava cools to round its shore).
     fn tints(&self, p: DVec3) -> Option<Colour> {
-        if let (Some(l), Kind::Ellipsoid { c, r }) = (self.lava, &self.kind) {
+        if let (Some(l), Kind::Cavern(c)) = (self.lava, &self.kind) {
             if p.y < l && self.contains(p) {
                 return Some(colour::LAVA);
             }
             let shore = p.y < l + COURSE as f64 && p.y > l - 3.0 * COURSE as f64;
-            if shore && ((p - *c) / (*r + 50.0)).length_squared() < 1.0 {
+            if shore && c.contains(p, 50.0) {
                 return Some(colour::OBSIDIAN);
             }
         }
         let tint = self.tint?;
-        let Kind::Ellipsoid { c, r } = self.kind else {
+        let Kind::Cavern(c) = &self.kind else {
             let inside = p.cmpge(self.lo - 30.0).all() && p.cmplt(self.hi + 30.0).all();
             return inside.then_some(tint);
         };
-        (((p - c) / (r + 60.0)).length_squared() < 1.0).then_some(tint)
+        c.contains(p, 60.0).then_some(tint)
     }
 
     /// Whether it's a box (a mine's stairway or corridor, a vault).
@@ -181,15 +355,16 @@ impl Hollow {
 
     /// The highest point of its axis (a cave mouth's opening), in units.
     pub fn top(&self) -> (i64, i64, i64) {
-        let p = match self.kind {
-            Kind::Capsule { a, b, .. } => {
+        let p = match &self.kind {
+            &Kind::Tube { a, b, .. } => {
                 if a.y > b.y {
                     a
                 } else {
                     b
                 }
             }
-            Kind::Ellipsoid { c, .. } => c,
+            Kind::Cavern(c) => c.c,
+            &Kind::Fissure { a, .. } => a,
             Kind::Box => (self.lo + self.hi) / 2.0,
         };
         (p.x as i64, p.y as i64, p.z as i64)
@@ -198,6 +373,68 @@ impl Hollow {
     /// The surface of the lava lake in it, if it has one.
     pub fn lava(&self) -> Option<i64> {
         self.lava.map(|l| l as i64)
+    }
+
+    /// The heights it can open in the column through (x, z), at most:
+    /// none if it misses the column. (Not its tinted shell.)
+    fn column(&self, x: f64, z: f64) -> Option<(f64, f64)> {
+        if x < self.lo.x || x >= self.hi.x || z < self.lo.z || z >= self.hi.z {
+            return None;
+        }
+        match &self.kind {
+            Kind::Box => Some((self.lo.y, self.hi.y)),
+            &Kind::Tube { a, b, ra, rb, .. } => {
+                let r = ra.max(rb) * (1.0 + TUBE_WOBBLE);
+                let (dx, dz) = (b.x - a.x, b.z - a.z);
+                let flat = dx * dx + dz * dz;
+                // Where along it the column comes nearest, in plan.
+                let t = if flat > 0.0 {
+                    (((x - a.x) * dx + (z - a.z) * dz) / flat).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let (nx, nz) = (a.x + dx * t - x, a.z + dz * t - z);
+                if nx * nx + nz * nz >= r * r {
+                    return None;
+                }
+                // Within r of the column, the axis is at most this far
+                // along from there.
+                let span = if flat > 0.0 { r / flat.sqrt() } else { 1.0 };
+                let (t0, t1) = ((t - span).max(0.0), (t + span).min(1.0));
+                let (y0, y1) = (a.y + (b.y - a.y) * t0, a.y + (b.y - a.y) * t1);
+                Some((y0.min(y1) - r, y0.max(y1) + r))
+            }
+            Kind::Cavern(c) => {
+                let mut out: Option<(f64, f64)> = None;
+                for &(off, r) in &c.lobes[..c.n] {
+                    let (u, v) = ((x - c.c.x - off.x) / r.x, (z - c.c.z - off.z) / r.z);
+                    // As far as warping reaches: √(1 + WARP_UP) < 1.25.
+                    if u * u + v * v >= 1.25 * 1.25 {
+                        continue;
+                    }
+                    let h = r.y * 1.25;
+                    let y = c.c.y + off.y;
+                    out = Some(out.map_or((y - h, y + h), |(a, b)| (a.min(y - h), b.max(y + h))));
+                }
+                out.map(|(a, b)| (a.max(c.floor - 12.0), b))
+            }
+            &Kind::Fissure { a, dir, half, .. } => {
+                let side = (z - a.z) * dir.x - (x - a.x) * dir.z;
+                (side.abs() < half + 31.0).then_some((self.lo.y, self.hi.y))
+            }
+        }
+    }
+
+    /// Whether it's carved right up through ground of height `surface`:
+    /// a cave mouth, or a wet hollow under the sea, open to it.
+    fn carves_under(&self, surface: i64) -> bool {
+        self.roofless || (self.wet && surface < SEA_LEVEL)
+    }
+
+    /// A point on its axis (or its middle), for asking what's over it.
+    fn top_point(&self) -> DVec3 {
+        let (x, y, z) = self.top();
+        DVec3::new(x as f64, y as f64, z as f64)
     }
 
     /// The lowest point it can reach, in units.
@@ -230,47 +467,73 @@ fn caves(wg: &WorldGen, cx: i64, cz: i64) -> Rc<Vec<Hollow>> {
     out
 }
 
+/// A cavern at `c` with main radii `r`: one to three more lobes round
+/// it, a floor cut through at `flat` of the way down, from draws `k..`
+/// of `h`.
+fn cavern(h: u64, k: u64, c: DVec3, r: DVec3, flat: f64, pillars: bool) -> Cavern {
+    let mut lobes = [(DVec3::ZERO, r); LOBES];
+    let n = 1 + (rnd(h, k) % 3) as usize + 1;
+    for (i, lobe) in lobes.iter_mut().enumerate().take(n).skip(1) {
+        let d = k + 10 * i as u64;
+        let pct = |j: u64, lo: i64, hi: i64| range(h, d + j, lo, hi) as f64 / 100.0;
+        let off = DVec3::new(
+            r.x * pct(1, -85, 86),
+            r.y * pct(2, -20, 30),
+            r.z * pct(3, -85, 86),
+        );
+        let s = DVec3::new(pct(4, 35, 80), pct(5, 45, 90), pct(6, 35, 80));
+        *lobe = (off, r * s);
+    }
+    Cavern {
+        c,
+        lobes,
+        n,
+        floor: c.y - r.y * flat,
+        seed: rnd(h, k + 99),
+        pillars,
+    }
+}
+
+/// Whether the ground over any of `points` is under the sea.
+fn under_sea(wg: &WorldGen, points: impl IntoIterator<Item = DVec3>) -> bool {
+    points
+        .into_iter()
+        .any(|p| wg.surface_height(p.x as i64, p.z as i64) < SEA_LEVEL)
+}
+
+/// A winding tunnel from `p` heading `heading` for `steps` stretches,
+/// each a little wider or narrower than the last, from draws of `hw`.
+fn worm(
+    hw: u64,
+    mut p: DVec3,
+    mut heading: usize,
+    steps: u64,
+    out: &mut Vec<Hollow>,
+) -> Vec<DVec3> {
+    let mut r = range(hw, 5, 40, 80) as f64;
+    let mut axis = vec![p];
+    for s in 0..steps {
+        let len = range(hw, 10 + s, 90, 160) as f64;
+        heading = (heading + [15, 0, 1, 1, 15][(rnd(hw, 20 + s) % 5) as usize]) % 16;
+        let (dx, dz) = HEADINGS[heading];
+        let dy = range(hw, 30 + s, -45, 46) as f64;
+        let q = p + DVec3::new(dx * len, dy, dz * len);
+        let next = (r + range(hw, 50 + s, -18, 19) as f64).clamp(28.0, 95.0);
+        out.push(Hollow::tube(p, q, r, next, rnd(hw, 60 + s)));
+        p = q;
+        r = next;
+        axis.push(p);
+    }
+    axis
+}
+
 fn plan_caves(wg: &WorldGen, cx: i64, cz: i64) -> Vec<Hollow> {
     let h = hash2(wg.seed ^ CAVE_SALT, cx, cz);
     let (ox, oz) = (cx * CAVE, cz * CAVE);
     let mut out = Vec::new();
-    // Worms: a few winding tunnels, each within reach of its start.
-    for w in 0..(h % 3) {
-        let hw = rnd(h, 100 + w);
-        let (sx, sz) = (ox + range(hw, 1, 0, CAVE), oz + range(hw, 2, 0, CAVE));
-        let ground = wg.surface_height(sx, sz);
-        let mut p = DVec3::new(
-            sx as f64,
-            (ground - range(hw, 3, 150, 750)) as f64,
-            sz as f64,
-        );
-        let mut heading = range(hw, 4, 0, 16) as usize;
-        let r = range(hw, 5, 45, 80) as f64;
-        for s in 0..6 {
-            let len = range(hw, 10 + s, 100, 150) as f64;
-            heading = (heading + [15, 0, 1][(rnd(hw, 20 + s) % 3) as usize]) % 16;
-            let (dx, dz) = HEADINGS[heading];
-            let dy = range(hw, 30 + s, -40, 41) as f64;
-            let q = p + DVec3::new(dx * len, dy, dz * len);
-            out.push(Hollow::capsule(p, q, r));
-            p = q;
-        }
-        // A third of them open to the sky: a tunnel climbing back from the
-        // start, away from where the worm heads, to the hillside.
-        if rnd(hw, 40).is_multiple_of(3) {
-            let start = DVec3::new(
-                sx as f64,
-                (ground - range(hw, 3, 150, 750)) as f64,
-                sz as f64,
-            );
-            let (dx, dz) = HEADINGS[(range(hw, 4, 0, 16) as usize + 8) % 16];
-            if let Some(m) = mouth(wg, start, (dx, dz), r) {
-                out.push(m);
-            }
-        }
-    }
     // Now and then a cavern, deep down; a third of them (all of them in
     // magical woods) full of crystals.
+    let mut hall = None;
     if h >> 40 & 3 == 0 {
         let (x, z) = (
             ox + range(h, 50, 300, CAVE - 300),
@@ -278,9 +541,9 @@ fn plan_caves(wg: &WorldGen, cx: i64, cz: i64) -> Vec<Hollow> {
         );
         let ground = wg.surface_height(x, z);
         let r = DVec3::new(
-            range(h, 52, 200, 420) as f64,
-            range(h, 53, 100, 160) as f64,
-            range(h, 54, 200, 420) as f64,
+            range(h, 52, 160, 380) as f64,
+            range(h, 53, 90, 170) as f64,
+            range(h, 54, 160, 380) as f64,
         );
         let c = DVec3::new(
             x as f64,
@@ -294,7 +557,75 @@ fn plan_caves(wg: &WorldGen, cx: i64, cz: i64) -> Vec<Hollow> {
             colour::DARK_BLUE
         };
         let tint = (magic || h >> 44 & 3 == 0).then_some(shade);
-        out.push(Hollow::ellipsoid(c, r, tint));
+        let cav = cavern(h, 200, c, r, 0.55, h >> 42 & 1 == 0);
+        let mut hollow = Hollow::cavern(cav, tint);
+        let lobes = cav.lobes[..cav.n].iter().map(|&(o, _)| c + o);
+        hollow.wet = under_sea(wg, lobes);
+        hall = Some((c, cav.floor, hollow.wet));
+        out.push(hollow);
+    }
+    // Worms: a few winding tunnels, each within reach of its start; some
+    // fork. The first leads out of the cavern, if there is one.
+    for w in 0..(h % 3 + hall.is_some() as u64) {
+        let hw = rnd(h, 100 + w);
+        let (sx, sz) = (ox + range(hw, 1, 0, CAVE), oz + range(hw, 2, 0, CAVE));
+        let ground = wg.surface_height(sx, sz);
+        let depth = range(hw, 3, 150, 750);
+        let start = match hall {
+            Some((c, floor, _)) if w == 0 => DVec3::new(c.x, floor + 50.0, c.z),
+            _ => DVec3::new(sx as f64, (ground - depth) as f64, sz as f64),
+        };
+        let heading = range(hw, 4, 0, 16) as usize;
+        let first = out.len();
+        let axis = worm(hw, start, heading, 6, &mut out);
+        // Half of them fork partway, off to one side.
+        if rnd(hw, 41).is_multiple_of(2) {
+            let at = axis[range(hw, 42, 2, 5) as usize];
+            let turn = [4, 12][(rnd(hw, 43) % 2) as usize];
+            let more = worm(rnd(hw, 44), at, (heading + turn) % 16, 3, &mut out);
+            let _ = more;
+        }
+        let mut wet = hall.is_some_and(|h| h.2 && w == 0);
+        wet |= under_sea(wg, out[first..].iter().map(|t| t.top_point()));
+        // A third of them open to the sky: a tunnel climbing back from the
+        // start, away from where the worm heads, to the hillside.
+        if rnd(hw, 40).is_multiple_of(3) && !wet {
+            let (dx, dz) = HEADINGS[(heading + 8) % 16];
+            if let Some(m) = mouth(wg, start, (dx, dz), range(hw, 5, 40, 80) as f64) {
+                out.push(m);
+            }
+        }
+        // Half the wet ones climb to the seabed and open into the sea.
+        if wet && rnd(hw, 45).is_multiple_of(2) {
+            let (dx, dz) = HEADINGS[(heading + 8) % 16];
+            if let Some(m) = sea_mouth(wg, start, (dx, dz), range(hw, 5, 40, 80) as f64) {
+                out.push(m);
+            }
+        }
+        for t in &mut out[first..] {
+            t.wet = wet;
+        }
+        // The cavern and the tunnel out of it are one: wet or dry alike.
+        if wet && w == 0 && hall.is_some() {
+            out[0].wet = true;
+        }
+    }
+    // A third of cells have a fissure: a tall crack in the rock.
+    if h >> 36 & 3 == 1 {
+        let (x, z) = (
+            ox + range(h, 70, 100, CAVE - 100),
+            oz + range(h, 71, 100, CAVE - 100),
+        );
+        let ground = wg.surface_height(x, z);
+        let height = range(h, 72, 120, 320) as f64;
+        let mid = (ground - ROOF - 40) as f64 - height - range(h, 73, 0, 400) as f64;
+        let (dx, dz) = HEADINGS[range(h, 74, 0, 16) as usize];
+        let len = range(h, 75, 300, 750) as f64;
+        let a = DVec3::new(x as f64, mid, z as f64);
+        let dir = DVec3::new(dx, 0.0, dz);
+        let mut f = Hollow::fissure(a, dir, len, range(h, 76, 12, 26) as f64, height, rnd(h, 77));
+        f.wet = under_sea(wg, [a, a + dir * (len / 2.0), a + dir * len]);
+        out.push(f);
     }
     // Rarely, far down in the deep layers, a great cavern with a lake of
     // lava across its floor.
@@ -304,15 +635,15 @@ fn plan_caves(wg: &WorldGen, cx: i64, cz: i64) -> Vec<Hollow> {
             oz + range(h, 61, 200, CAVE - 200),
         );
         let r = DVec3::new(
-            range(h, 62, 450, 900) as f64,
+            range(h, 62, 400, 800) as f64,
             range(h, 63, 220, 340) as f64,
-            range(h, 64, 450, 900) as f64,
+            range(h, 64, 400, 800) as f64,
         );
         let c = DVec3::new(x as f64, range(h, 65, -2700, -2300) as f64, z as f64);
-        let mut cavern = Hollow::ellipsoid(c, r, None);
+        let mut cav = Hollow::cavern(cavern(h, 300, c, r, 0.85, true), None);
         let level = (c.y - r.y * 0.4) as i64;
-        cavern.lava = Some(level.div_euclid(PLATE) as f64 * PLATE as f64);
-        out.push(cavern);
+        cav.lava = Some(level.div_euclid(PLATE) as f64 * PLATE as f64);
+        out.push(cav);
     }
     out
 }
@@ -335,9 +666,33 @@ fn mouth(wg: &WorldGen, start: DVec3, (dx, dz): (f64, f64), r: f64) -> Option<Ho
         if wet || built {
             return None;
         }
-        let mut h = Hollow::capsule(start, q, r);
+        let mut h = Hollow::tube(start, q, r, r * 0.8, mix(start.x.to_bits() ^ q.z.to_bits()));
         h.roofless = true;
         return Some(h);
+    }
+    None
+}
+
+/// A way up from `start` towards heading (dx, dz) to the seabed: the
+/// first point on a slope of about 1 in 2 past the seabed, still under
+/// the sea; or none within reach.
+fn sea_mouth(wg: &WorldGen, start: DVec3, (dx, dz): (f64, f64), r: f64) -> Option<Hollow> {
+    for step in 1..=40 {
+        let run = step as f64 * 50.0;
+        let q = start + DVec3::new(dx * run, run * 0.55, dz * run);
+        let ground = wg.surface_height(q.x as i64, q.z as i64);
+        if ground >= SEA_LEVEL {
+            return None;
+        }
+        if q.y > ground as f64 + r / 3.0 {
+            return Some(Hollow::tube(
+                start,
+                q,
+                r,
+                r,
+                mix(q.x.to_bits() ^ start.z.to_bits()),
+            ));
+        }
     }
     None
 }
@@ -401,8 +756,8 @@ impl Mine {
 
     /// The middle of the cavern the mine broke into, if it did.
     pub fn cavern(&self) -> Option<DVec3> {
-        self.hollows.iter().find_map(|h| match h.kind {
-            Kind::Ellipsoid { c, .. } => Some(c),
+        self.hollows.iter().find_map(|h| match &h.kind {
+            Kind::Cavern(c) => Some(c.c),
             _ => None,
         })
     }
@@ -569,7 +924,9 @@ fn try_mine(wg: &WorldGen, mx: i64, mz: i64, h: u64) -> Option<Mine> {
         } else {
             colour::DARK_BLUE
         };
-        m.hollows.push(Hollow::ellipsoid(c, r, Some(tint)));
+        // Its floor level with the corridor's.
+        let cav = cavern(h, 400, c, r, 90.0 / r.y, rnd(h, 53).is_multiple_of(2));
+        m.hollows.push(Hollow::cavern(cav, Some(tint)));
     }
     Some(m)
 }
@@ -675,7 +1032,26 @@ impl<'a> Carver<'a> {
         let roofed = y + PLATE <= surface - ROOF;
         self.hollows
             .iter()
-            .any(|h| (roofed || h.roofless) && h.opens(p))
+            .any(|h| (roofed || h.carves_under(surface)) && h.opens(p))
+    }
+
+    /// Whether the cell is full of water: open in a wet hollow, under sea
+    /// level and under the ground.
+    fn flooded(&self, x: i64, y: i64, z: i64) -> bool {
+        let s = self.surface(x, z);
+        let ground = (s + PLATE / 2).div_euclid(PLATE) * PLATE;
+        if y + PLATE > SEA_LEVEL || y + PLATE > ground {
+            return false;
+        }
+        let p = DVec3::new(
+            (x + STUD / 2) as f64,
+            (y + PLATE / 2) as f64,
+            (z + STUD / 2) as f64,
+        );
+        let roofed = y + PLATE <= s - ROOF;
+        self.hollows
+            .iter()
+            .any(|h| h.wet && (roofed || h.carves_under(s)) && h.opens(p))
     }
 
     fn surface(&self, x: i64, z: i64) -> i64 {
@@ -699,28 +1075,41 @@ impl<'a> Carver<'a> {
     }
 
     /// Call `f` with every open cell of the region, as (x / STUD, y /
-    /// PLATE, z / STUD), given each column's surface.
+    /// PLATE, z / STUD), given each column's surface, and whether it's
+    /// full of water: under sea level in a wet hollow, and under the
+    /// ground (over it is the sea's).
     pub fn each_open(
         &self,
         x: (i64, i64),
         y: (i64, i64),
         z: (i64, i64),
         surface: impl Fn(i64, i64) -> i64,
-        mut f: impl FnMut(i64, i64, i64),
+        mut f: impl FnMut(i64, i64, i64, bool),
     ) {
         for h in &self.hollows {
             let lo =
                 |v: f64, min: i64, step: i64| ((v.floor() as i64).div_euclid(step) * step).max(min);
             let hi = |v: f64, max: i64| (v.ceil() as i64).min(max);
             let (x0, x1) = (lo(h.lo.x, x.0, STUD), hi(h.hi.x, x.1));
-            let (y0, y1) = (lo(h.lo.y, y.0, PLATE), hi(h.hi.y, y.1));
             let (z0, z1) = (lo(h.lo.z, z.0, STUD), hi(h.hi.z, z.1));
             let mut cz = z0;
             while cz < z1 {
                 let mut cx = x0;
                 while cx < x1 {
+                    let Some((ylo, yhi)) = h.column((cx + STUD / 2) as f64, (cz + STUD / 2) as f64)
+                    else {
+                        cx += STUD;
+                        continue;
+                    };
+                    let (y0, y1) = (lo(ylo.max(h.lo.y), y.0, PLATE), hi(yhi.min(h.hi.y), y.1));
+                    if y0 >= y1 {
+                        cx += STUD;
+                        continue;
+                    }
                     let s = surface(cx, cz);
                     let roofed_below = s - ROOF;
+                    let open_above = h.carves_under(s);
+                    let ground = (s + PLATE / 2).div_euclid(PLATE) * PLATE;
                     let mut cy = y0;
                     while cy < y1 {
                         let p = DVec3::new(
@@ -728,8 +1117,14 @@ impl<'a> Carver<'a> {
                             (cy + PLATE / 2) as f64,
                             (cz + STUD / 2) as f64,
                         );
-                        if (h.roofless || cy + PLATE <= roofed_below) && h.opens(p) {
-                            f(cx / STUD, cy.div_euclid(PLATE), cz.div_euclid(STUD));
+                        if (open_above || cy + PLATE <= roofed_below) && h.opens(p) {
+                            let flooded = h.wet && cy + PLATE <= SEA_LEVEL && cy + PLATE <= ground;
+                            f(
+                                cx / STUD,
+                                cy.div_euclid(PLATE),
+                                cz.div_euclid(STUD),
+                                flooded,
+                            );
                         }
                         cy += PLATE;
                     }
@@ -751,8 +1146,10 @@ impl<'a> Carver<'a> {
         (0..d).all(|j| {
             (0..w).all(|i| {
                 let (x, z) = (p.x + i * STUD, p.z + j * STUD);
-                (0..t).all(|k| self.open(x, p.y + k * PLATE, z))
-                    && (!standing || self.solid(x, p.y - PLATE, z))
+                (0..t).all(|k| {
+                    let y = p.y + k * PLATE;
+                    self.open(x, y, z) && !self.flooded(x, y, z)
+                }) && (!standing || self.solid(x, p.y - PLATE, z))
             })
         })
     }
@@ -1047,9 +1444,10 @@ fn furnish(wg: &WorldGen, m: &Mine, mx: i64, mz: i64) -> Vec<Piece> {
 
 /// Crystals in a tinted cavern, stalagmites in a plain one.
 fn cavern_pieces(carver: &Carver, s: &Shapes, h: &Hollow, seed: u64, out: &mut Vec<Piece>) {
-    let Kind::Ellipsoid { c, r } = h.kind else {
+    let Kind::Cavern(cav) = &h.kind else {
         return;
     };
+    let c = cav.c;
     let crystals = h.tint.map(|t| {
         if t == colour::PURPLE {
             colour::CRYSTAL_PINK
@@ -1058,8 +1456,8 @@ fn cavern_pieces(carver: &Carver, s: &Shapes, h: &Hollow, seed: u64, out: &mut V
         }
     });
     let snap = |v: f64| (v.floor() as i64).div_euclid(3 * STUD) * 3 * STUD;
-    let (x0, x1) = (snap(c.x - r.x), snap(c.x + r.x));
-    let (z0, z1) = (snap(c.z - r.z), snap(c.z + r.z));
+    let (x0, x1) = (snap(h.lo.x), snap(h.hi.x));
+    let (z0, z1) = (snap(h.lo.z), snap(h.hi.z));
     let mut z = z0;
     while z <= z1 {
         let mut x = x0;
@@ -1073,11 +1471,12 @@ fn cavern_pieces(carver: &Carver, s: &Shapes, h: &Hollow, seed: u64, out: &mut V
             if want {
                 // Down from the middle to the floor.
                 let mut y = (c.y as i64).div_euclid(PLATE) * PLATE;
-                let lowest = (c.y - r.y) as i64 - PLATE;
+                let lowest = h.lo.y as i64 - PLATE;
                 while y > lowest && carver.open(x, y - PLATE, z) {
                     y -= PLATE;
                 }
                 let on_lava = h.lava.is_some_and(|l| y as f64 <= l);
+
                 if y > lowest && carver.open(x, y, z) && !on_lava {
                     let mut g = Group::new(carver, s);
                     let big = k >> 20 & 3 == 0;
@@ -1149,7 +1548,7 @@ pub fn for_each(
         for cx in cx0..=cx1 {
             if caves(wg, cx, cz)
                 .iter()
-                .any(|h| matches!(h.kind, Kind::Ellipsoid { .. }) && h.overlaps(x, z))
+                .any(|h| matches!(h.kind, Kind::Cavern(_)) && h.overlaps(x, z))
             {
                 each(&cavern_furnishings(wg, cx, cz));
             }
@@ -1166,7 +1565,7 @@ fn cavern_furnishings(wg: &WorldGen, cx: i64, cz: i64) -> Rc<Vec<Piece>> {
     let mut out = Vec::new();
     for h in caves(wg, cx, cz)
         .iter()
-        .filter(|h| matches!(h.kind, Kind::Ellipsoid { .. }))
+        .filter(|h| matches!(h.kind, Kind::Cavern(_)))
     {
         let carver = Carver::new(
             wg,
@@ -1184,4 +1583,276 @@ fn cavern_furnishings(wg: &WorldGen, cx: i64, cz: i64) -> Rc<Vec<Piece>> {
         c.insert(key, out.clone());
     });
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shape::ShapeRegistry;
+
+    const SEED: u64 = 0x5eed;
+
+    /// The colour of the brick at `p` in the generated world, if any:
+    /// from its section, or the one under it (where a course straddling
+    /// the two belongs).
+    fn brick_at(reg: &ShapeRegistry, wg: &WorldGen, p: DVec3) -> Option<Colour> {
+        use crate::lattice::SectionPos;
+        let cell = p.floor().as_i64vec3();
+        let here = SectionPos::containing(cell);
+        let below = SectionPos(here.0 - glam::IVec3::Y);
+        let mut world = crate::world::World::new();
+        for pos in [here, below] {
+            let section = wg.generate(reg, pos);
+            for (_, b) in section.iter() {
+                world
+                    .place(
+                        reg,
+                        crate::world::Brick {
+                            kind: b.kind,
+                            pos: pos.origin() + b.pos.get().as_i64vec3(),
+                            orient: b.orient,
+                            flags: b.flags,
+                        },
+                    )
+                    .unwrap();
+            }
+        }
+        let mut c = None;
+        world.query(
+            reg,
+            crate::lattice::WorldBox {
+                min: cell,
+                max: cell + 1,
+            },
+            |_, b| c = Some(b.kind.colour),
+        );
+        c
+    }
+
+    /// Caves under the sea are flooded: a tunnel that climbs through the
+    /// seabed is full of water all the way, not a dry hole.
+    #[test]
+    fn sea_caves_are_flooded() {
+        let reg = ShapeRegistry::builtin();
+        let wg = WorldGen::new(SEED, &reg);
+        let r = 6000;
+        let (a, b) = hollows(&wg, (-r, r), (-r, r))
+            .into_iter()
+            .filter(|h| h.wet)
+            .find_map(|h| match h.kind {
+                Kind::Tube { a, b, .. } => {
+                    let top = if a.y > b.y { a } else { b };
+                    let ground = wg.surface_height(top.x as i64, top.z as i64);
+                    (top.y >= ground as f64).then_some((a, b))
+                }
+                _ => None,
+            })
+            .expect("a wet tunnel up to the seabed");
+        let mut checked = 0;
+        for k in 1..20 {
+            let p = a + (b - a) * (k as f64 / 20.0);
+            let ground = wg.surface_height(p.x as i64, p.z as i64);
+            if p.y < (ground - PLATE) as f64 && p.y < (SEA_LEVEL - PLATE) as f64 {
+                assert_eq!(
+                    brick_at(&reg, &wg, p),
+                    Some(colour::WATER),
+                    "dry at {p} (seabed {ground})"
+                );
+                checked += 1;
+            }
+        }
+        assert!(checked >= 5, "only {checked} points under the seabed");
+    }
+
+    /// Caverns aren't ellipsoids: their walls are rough (many columns
+    /// open where the main lobe's ellipsoid isn't, or the other way),
+    /// their floors flat and their ceilings rough.
+    #[test]
+    fn caverns_are_irregular_with_flat_floors() {
+        let reg = ShapeRegistry::builtin();
+        let wg = WorldGen::new(SEED, &reg);
+        let r = 6000;
+        let caverns: Vec<Hollow> = hollows(&wg, (-r, r), (-r, r))
+            .into_iter()
+            .filter(|h| matches!(h.kind, Kind::Cavern(_)) && h.lava.is_none())
+            .collect();
+        assert!(caverns.len() >= 5, "only {} caverns", caverns.len());
+        for h in &caverns {
+            let Kind::Cavern(c) = &h.kind else {
+                unreachable!()
+            };
+            let (main, r) = (c.c, c.lobes[0].1);
+            let (mut differ, mut cells) = (0, 0);
+            let (mut floors, mut ceilings) = (Vec::new(), Vec::new());
+            for j in -8i64..=8 {
+                for i in -8i64..=8 {
+                    let (x, z) = (
+                        main.x + r.x * i as f64 / 10.0,
+                        main.z + r.z * j as f64 / 10.0,
+                    );
+                    let (mut lo, mut hi) = (None, None);
+                    let mut y = main.y - r.y * 1.3;
+                    while y < main.y + r.y * 1.3 {
+                        let p = DVec3::new(x, y, z);
+                        let open = h.contains(p);
+                        let ellipsoid = ((p - main) / r).length_squared() < 1.0;
+                        differ += (open != ellipsoid) as usize;
+                        cells += 1;
+                        if open {
+                            lo.get_or_insert(y);
+                            hi = Some(y);
+                        }
+                        y += PLATE as f64;
+                    }
+                    // Floors and ceilings in the middle, clear of pillars.
+                    if i.abs() <= 4
+                        && j.abs() <= 4
+                        && !c.pillar(DVec3::new(x, 0.0, z))
+                        && let (Some(lo), Some(hi)) = (lo, hi)
+                    {
+                        floors.push(lo);
+                        ceilings.push(hi);
+                    }
+                }
+            }
+            let share = differ as f64 / cells as f64;
+            assert!(
+                share > 0.08,
+                "cavern at {main} is {:.0}% unlike an ellipsoid",
+                share * 100.0
+            );
+            let spread = |v: &[f64]| {
+                let m = v.iter().sum::<f64>() / v.len() as f64;
+                (v.iter().map(|y| (y - m) * (y - m)).sum::<f64>() / v.len() as f64).sqrt()
+            };
+            if floors.len() >= 20 {
+                let (f, c) = (spread(&floors), spread(&ceilings));
+                assert!(
+                    f < c,
+                    "cavern at {main}: floor spread {f:.0} not under ceiling's {c:.0}"
+                );
+            }
+        }
+    }
+
+    /// Tunnels vary in width as they go, some fork, caverns have a way
+    /// out, and there are tall narrow fissures.
+    #[test]
+    fn tunnels_vary_and_lead_out_of_caverns() {
+        let reg = ShapeRegistry::builtin();
+        let wg = WorldGen::new(SEED, &reg);
+        let r = 6000;
+        let all = hollows(&wg, (-r, r), (-r, r));
+        let tubes: Vec<(DVec3, DVec3, f64, f64)> = all
+            .iter()
+            .filter_map(|h| match h.kind {
+                Kind::Tube { a, b, ra, rb, .. } => Some((a, b, ra, rb)),
+                _ => None,
+            })
+            .collect();
+        let varying = tubes.iter().filter(|t| (t.2 - t.3).abs() >= 4.0).count();
+        assert!(
+            varying * 2 > tubes.len(),
+            "{varying} of {} tunnels vary",
+            tubes.len()
+        );
+        // A fork: two stretches starting from the same point.
+        let forks = tubes
+            .iter()
+            .filter(|t| tubes.iter().filter(|o| o.0 == t.0).count() >= 2)
+            .count();
+        assert!(forks >= 3, "only {forks} forks");
+        for h in all
+            .iter()
+            .filter(|h| matches!(h.kind, Kind::Cavern(_)) && h.lava.is_none())
+        {
+            let Kind::Cavern(c) = &h.kind else {
+                unreachable!()
+            };
+            if mine_cells(
+                (c.c.x as i64, c.c.x as i64 + 1),
+                (c.c.z as i64, c.c.z as i64 + 1),
+            )
+            .count()
+                > 0
+                && h.tint.is_some()
+                && !tubes.iter().any(|t| h.contains(t.0))
+            {
+                // A mine's cavern: the mine is its way in.
+                continue;
+            }
+            assert!(
+                tubes
+                    .iter()
+                    .any(|t| h.contains(t.0) || h.contains(t.0 + DVec3::Y * 20.0)),
+                "no tunnel out of the cavern at {}",
+                c.c
+            );
+        }
+        let fissures = all
+            .iter()
+            .filter(|h| matches!(h.kind, Kind::Fissure { half, height, .. } if half <= 26.0 && height >= 120.0))
+            .count();
+        assert!(fissures >= 3, "only {fissures} fissures");
+    }
+
+    /// Dev aid (`--ignored --nocapture`): SUPERBRICK_CAMERA specs looking
+    /// along the longest open view from inside caverns, tunnels, fissures
+    /// and sea caves near spawn.
+    #[test]
+    #[ignore]
+    fn cave_cameras() {
+        let reg = ShapeRegistry::builtin();
+        let wg = WorldGen::new(SEED, &reg);
+        let eye0 = wg.surface_height(0, 0) + 60;
+        let r = 6000;
+        let carver = Carver::new(&wg, (-r - 1500, r + 1500), (-r - 1500, r + 1500));
+        let open = |p: DVec3| {
+            let c = p.floor().as_i64vec3();
+            carver.open(
+                c.x.div_euclid(STUD) * STUD,
+                c.y.div_euclid(PLATE) * PLATE,
+                c.z.div_euclid(STUD) * STUD,
+            )
+        };
+        for h in hollows(&wg, (-4000, 4000), (-4000, 4000)) {
+            let (label, eye) = match &h.kind {
+                Kind::Cavern(c) if h.lava.is_none() => {
+                    ("cavern", DVec3::new(c.c.x, c.floor + 45.0, c.c.z))
+                }
+                Kind::Tube { a, b, .. } if !h.roofless => ("tube", (*a + *b) / 2.0),
+                Kind::Fissure { a, dir, len, .. } => ("fissure", *a + *dir * (*len / 2.0)),
+                _ => continue,
+            };
+            let label = if h.wet {
+                format!("wet {label}")
+            } else {
+                label.to_string()
+            };
+            if !open(eye) {
+                continue;
+            }
+            let (mut best, mut far) = (0, 0.0);
+            for (k, &(dx, dz)) in HEADINGS.iter().enumerate() {
+                let d = DVec3::new(dx, 0.0, dz);
+                let mut t = 0.0;
+                while t < 1500.0 && open(eye + d * t) {
+                    t += 5.0;
+                }
+                if t > far {
+                    (best, far) = (k, t);
+                }
+            }
+            let (dx, dz) = HEADINGS[best];
+            // Step back to the far side so the view takes in the whole run.
+            let yaw = (-dx).atan2(-dz).to_degrees();
+            println!(
+                "{label} view {far:.0}: SUPERBRICK_CAMERA=\"{:.0},{:.0},{:.0},{yaw:.0},-5\" ground {}",
+                eye.x,
+                eye.y - eye0 as f64,
+                eye.z,
+                wg.surface_height(eye.x as i64, eye.z as i64)
+            );
+        }
+    }
 }
