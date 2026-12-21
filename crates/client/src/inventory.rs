@@ -85,6 +85,7 @@ fn category(name: &str) -> usize {
         "battery_",
         "wire",
         "light_pipe",
+        "fiber",
         "gate_",
         "switch_",
         "daylight",

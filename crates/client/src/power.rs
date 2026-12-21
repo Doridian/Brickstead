@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use glam::I64Vec3;
+use superbrick_common::cable::{CableKind, LocalCable};
 use superbrick_common::colour;
 use superbrick_common::lattice::SectionPos;
 use superbrick_common::power::{Role, Roles};
@@ -95,7 +96,8 @@ impl Power {
             _ => {
                 let has = section
                     .iter()
-                    .any(|(_, b)| matches!(roles.of(&b), Some(Role::Lamp | Role::Fiber)));
+                    .any(|(_, b)| matches!(roles.of(&b), Some(Role::Lamp | Role::Fiber)))
+                    || section.cables().iter().any(|c| c.kind == CableKind::Fiber);
                 self.drawn.insert(pos, (seen, has));
                 has
             }
@@ -117,10 +119,29 @@ impl Power {
                 Some((slot, b, c))
             })
             .collect();
-        if recolour.is_empty() {
+        let fibres: Vec<_> = section
+            .cables()
+            .iter()
+            .filter(|c| c.kind == CableKind::Fiber)
+            .map(|c| {
+                let lit = self.pipes.contains(&(origin + c.a.as_i64vec3()));
+                let colour = if lit {
+                    colour::FIBER_ON
+                } else {
+                    colour::FIBER_OFF
+                };
+                (*c, LocalCable { colour, ..*c })
+            })
+            .filter(|(c, d)| c != d)
+            .collect();
+        if recolour.is_empty() && fibres.is_empty() {
             return section.clone();
         }
         let mut copy = (**section).clone();
+        for (old, new) in fibres {
+            copy.remove_cable(&old);
+            copy.add_cable(new);
+        }
         for (slot, b, c) in recolour {
             copy.remove(reg, slot);
             let mut kind = b.kind;

@@ -8,6 +8,7 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 
 use glam::{DVec3, I64Vec3, IVec3};
 
+use crate::cable::Cable;
 use crate::lattice::SectionPos;
 use crate::orientation::Orientation;
 use crate::section::BrickFlags;
@@ -70,10 +71,29 @@ pub struct WireBrick {
 }
 
 impl EditOp {
-    /// The brick placed or removed.
-    pub fn wire(&self) -> &WireBrick {
+    /// The brick placed or removed, if it's about a brick.
+    pub fn wire(&self) -> Option<&WireBrick> {
         match self {
-            EditOp::Place(w) | EditOp::Remove(w) => w,
+            EditOp::Place(w) | EditOp::Remove(w) => Some(w),
+            EditOp::Cable(_) | EditOp::Uncable(_) => None,
+        }
+    }
+
+    /// The section it changes.
+    pub fn section(&self) -> SectionPos {
+        match self {
+            EditOp::Place(w) | EditOp::Remove(w) => SectionPos::containing(w.position()),
+            EditOp::Cable(c) | EditOp::Uncable(c) => c.section(),
+        }
+    }
+
+    /// The edit that undoes it.
+    pub fn inverse(self) -> EditOp {
+        match self {
+            EditOp::Place(b) => EditOp::Remove(b),
+            EditOp::Remove(b) => EditOp::Place(b),
+            EditOp::Cable(c) => EditOp::Uncable(c),
+            EditOp::Uncable(c) => EditOp::Cable(c),
         }
     }
 }
@@ -95,11 +115,16 @@ impl WireBrick {
     /// The brick, if its shape and orientation exist. Bricks from the
     /// network are never natural.
     pub fn brick(&self, reg: &ShapeRegistry) -> Option<Brick> {
-        reg.get(ShapeId(self.shape))?;
+        let shape = reg.get(ShapeId(self.shape))?;
+        // A shape with colours of its own is always in its base colour.
+        let colour = shape
+            .paint
+            .as_ref()
+            .map_or(Colour(self.colour), |p| p.base());
         Some(Brick {
             kind: BrickKind {
                 shape: ShapeId(self.shape),
-                colour: Colour(self.colour),
+                colour,
             },
             pos: I64Vec3::from_array(self.pos),
             orient: Orientation::new(self.orient)?,
@@ -117,6 +142,10 @@ pub enum EditOp {
     Place(WireBrick),
     /// Remove the brick with this key; colour is ignored.
     Remove(WireBrick),
+    /// String a cable between two connectors (§5.4).
+    Cable(Cable),
+    /// Take a cable down.
+    Uncable(Cable),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, bitcode::Encode, bitcode::Decode)]

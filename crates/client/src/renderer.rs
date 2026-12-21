@@ -169,6 +169,8 @@ struct GpuSection {
     bind: wgpu::BindGroup,
     /// Faces of shapes that aren't boxes.
     free: u32,
+    /// Corners of cable triangles (§5.4).
+    cables: u32,
     /// Opaque quads and studs; the see-through ones follow them.
     quads: u32,
     studs: u32,
@@ -225,6 +227,9 @@ pub struct Renderer {
     /// shadow map.
     free: wgpu::RenderPipeline,
     free_ghost: wgpu::RenderPipeline,
+    cable: wgpu::RenderPipeline,
+    cable_ghost: wgpu::RenderPipeline,
+    cable_shadow: wgpu::RenderPipeline,
     free_shadow: wgpu::RenderPipeline,
     /// Ambient occlusion, from the depth buffer once the opaque scene is
     /// drawn.
@@ -338,8 +343,15 @@ impl Renderer {
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("device"),
                 // Storage buffers in the vertex stage rule out WebGL2.
-                required_limits: wgpu::Limits::downlevel_defaults()
-                    .using_resolution(adapter.limits()),
+                // Sections pull five storage buffers into the vertex stage,
+                // more than the downlevel four; WebGPU always has eight.
+                required_limits: wgpu::Limits {
+                    max_storage_buffers_per_shader_stage: adapter
+                        .limits()
+                        .max_storage_buffers_per_shader_stage
+                        .min(8),
+                    ..wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits())
+                },
                 ..Default::default()
             })
             .await?;
@@ -432,6 +444,7 @@ impl Renderer {
                 storage_entry(0, wgpu::ShaderStages::VERTEX),
                 storage_entry(1, wgpu::ShaderStages::VERTEX),
                 storage_entry(2, wgpu::ShaderStages::VERTEX),
+                storage_entry(5, wgpu::ShaderStages::VERTEX),
                 wgpu::BindGroupLayoutEntry {
                     binding: 3,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -569,6 +582,27 @@ impl Renderer {
             target_format,
             "ghost free",
             free_src,
+            Pass::Ghost,
+        );
+        let cable_src = concat!(
+            include_str!("shaders/common.wgsl"),
+            include_str!("shaders/cable.wgsl")
+        );
+        let cable_shadow = create_shadow_pipeline(&device, &shadow_pipeline_layout, cable_src);
+        let cable = create_pipeline(
+            &device,
+            &layout,
+            target_format,
+            "cable",
+            cable_src,
+            Pass::Scene,
+        );
+        let cable_ghost = create_pipeline(
+            &device,
+            &layout,
+            target_format,
+            "ghost cable",
+            cable_src,
             Pass::Ghost,
         );
 
@@ -761,6 +795,9 @@ impl Renderer {
             sky,
             free,
             free_ghost,
+            cable,
+            cable_ghost,
+            cable_shadow,
             free_shadow,
             empty,
             ao,
@@ -975,6 +1012,7 @@ impl Renderer {
         let quads = self.storage("section quads", bytemuck::cast_slice(&mesh.quads));
         let studs = self.storage("section studs", bytemuck::cast_slice(&mesh.studs));
         let free = self.storage("section free faces", bytemuck::cast_slice(&mesh.free));
+        let cables = self.storage("section cables", bytemuck::cast_slice(&mesh.cables));
         let light = (!mesh.light.is_empty())
             .then(|| light_texture(&self.device, &self.queue, crate::light::DIM, &mesh.light));
         // Bindings can't be empty, so empty lists share a dummy buffer.
@@ -1001,6 +1039,10 @@ impl Renderer {
                     resource: or_empty(&free, &self.empty),
                 },
                 wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: or_empty(&cables, &self.empty),
+                },
+                wgpu::BindGroupEntry {
                     binding: 3,
                     resource: wgpu::BindingResource::TextureView(
                         light.as_ref().unwrap_or(&self.daylight),
@@ -1015,6 +1057,7 @@ impl Renderer {
         GpuSection {
             bind,
             free: mesh.free.len() as u32,
+            cables: mesh.cables.len() as u32,
             quads: mesh.quads.len() as u32 - mesh.clear_quads,
             studs: mesh.studs.len() as u32 - mesh.clear_studs,
             clear_quads: mesh.clear_quads - mesh.glass_quads,
@@ -1404,6 +1447,15 @@ impl Renderer {
                 let i = i as u32;
                 pass.draw(0..section.free * 6, i..i + 1);
             }
+            pass.set_pipeline(&self.cable_shadow);
+            for (i, (_, section)) in draws.iter().enumerate() {
+                if section.cables == 0 || !casts(&offsets[i], size) {
+                    continue;
+                }
+                pass.set_bind_group(1, &section.bind, &[]);
+                let i = i as u32;
+                pass.draw(0..section.cables, i..i + 1);
+            }
             for (i, (_, g)) in moving.iter().enumerate() {
                 if g.free > 0 {
                     pass.set_bind_group(1, &g.bind, &[]);
@@ -1484,6 +1536,17 @@ impl Renderer {
                 pass.set_bind_group(1, &section.bind, &[]);
                 let i = i as u32;
                 pass.draw(0..section.free * 6, i..i + 1);
+            }
+            // Cables hang past their section's bounds, so aren't culled by
+            // them.
+            pass.set_pipeline(&self.cable);
+            for (i, (_, section)) in draws.iter().enumerate() {
+                if section.cables == 0 {
+                    continue;
+                }
+                pass.set_bind_group(1, &section.bind, &[]);
+                let i = i as u32;
+                pass.draw(0..section.cables, i..i + 1);
             }
             for (i, (_, g)) in moving.iter().enumerate() {
                 if g.free > 0 {
@@ -1666,6 +1729,8 @@ impl Renderer {
                 pass.draw(0..quads * 6, i..i + 1);
                 pass.set_pipeline(&self.free_ghost);
                 pass.draw(0..ghost.free * 6, i..i + 1);
+                pass.set_pipeline(&self.cable_ghost);
+                pass.draw(0..ghost.cables, i..i + 1);
                 pass.set_pipeline(&self.ghost_studs);
                 let first = i << STUD_INDEX_BITS;
                 pass.draw(0..STUD_VERTS, first..first + studs);

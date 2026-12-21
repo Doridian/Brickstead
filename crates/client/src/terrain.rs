@@ -48,8 +48,8 @@ pub enum TerrainEvent {
 struct Prediction {
     seq: u32,
     op: EditOp,
-    /// The brick placed or removed.
-    brick: Brick,
+    /// The brick placed or removed (none for a cable).
+    brick: Option<Brick>,
     /// The section that owns it, and its version before the edit.
     section: SectionPos,
     version: u64,
@@ -362,7 +362,7 @@ impl Terrain {
     /// (§7.3). Returns false if it can't apply to what we have, in which
     /// case the server would refuse it too.
     pub fn predict(&mut self, seq: u32, op: EditOp) -> bool {
-        let section = SectionPos::containing(op.wire().position());
+        let section = op.section();
         if !self.known.contains(&section) {
             return false;
         }
@@ -376,7 +376,7 @@ impl Terrain {
     /// Apply `op` without checking versions, remembering how to undo it.
     fn apply_prediction(&mut self, seq: u32, op: EditOp) -> Option<Prediction> {
         let reg = &self.ctx.reg;
-        let section = SectionPos::containing(op.wire().position());
+        let section = op.section();
         let version = self.world.section(section).map_or(0, |s| s.version());
         let brick = match op {
             EditOp::Place(w) => {
@@ -385,14 +385,22 @@ impl Terrain {
                     return None;
                 }
                 self.world.place(reg, brick).ok()?;
-                brick
+                Some(brick)
             }
             EditOp::Remove(w) => {
                 let r = self.world.find(reg, w.key(reg)?)?;
-                self.world.remove(reg, r)?
+                Some(self.world.remove(reg, r)?)
+            }
+            EditOp::Cable(c) => {
+                self.world.add_cable(&c)?;
+                None
+            }
+            EditOp::Uncable(c) => {
+                self.world.remove_cable(&c)?;
+                None
             }
         };
-        self.remesh_brick(&brick);
+        self.remeshed(&brick, section);
         Some(Prediction {
             seq,
             op,
@@ -406,19 +414,25 @@ impl Terrain {
     fn rewind(&mut self) {
         for p in std::mem::take(&mut self.predictions).into_iter().rev() {
             let reg = &self.ctx.reg;
-            match p.op {
-                EditOp::Place(_) => {
-                    let key = p.brick.key();
-                    if let Some(r) = self.world.find(reg, key) {
+            match (p.op, p.brick) {
+                (EditOp::Place(_), Some(brick)) => {
+                    if let Some(r) = self.world.find(reg, brick.key()) {
                         self.world.remove(reg, r);
                     }
                 }
-                EditOp::Remove(_) => {
-                    let _ = self.world.place(reg, p.brick);
+                (EditOp::Remove(_), Some(brick)) => {
+                    let _ = self.world.place(reg, brick);
                 }
+                (EditOp::Cable(c), _) => {
+                    self.world.remove_cable(&c);
+                }
+                (EditOp::Uncable(c), _) => {
+                    self.world.add_cable(&c);
+                }
+                _ => {}
             }
             self.world.set_version(p.section, p.version);
-            self.remesh_brick(&p.brick);
+            self.remeshed(&p.brick, p.section);
             self.unwound.push(p);
         }
     }
@@ -434,6 +448,14 @@ impl Terrain {
                     log::info!("edit {} no longer applies; dropped", p.seq);
                 }
             }
+        }
+    }
+
+    /// Show a change: a brick's, or else a cable's in `section`.
+    fn remeshed(&mut self, brick: &Option<Brick>, section: SectionPos) {
+        match brick {
+            Some(b) => self.remesh_brick(b),
+            None => self.relight(section),
         }
     }
 
@@ -523,13 +545,15 @@ impl Terrain {
                 EditOp::Place(w) => {
                     let brick = w.brick(reg)?;
                     self.world.place(reg, brick).ok()?;
-                    Some(brick)
+                    Some(Some(brick))
                 }
                 EditOp::Remove(w) => {
                     let key = w.key(reg)?;
                     let r = self.world.find(reg, key)?;
-                    self.world.remove(reg, r)
+                    self.world.remove(reg, r).map(Some)
                 }
+                EditOp::Cable(c) => self.world.add_cable(&c).map(|_| None),
+                EditOp::Uncable(c) => self.world.remove_cable(&c).map(|_| None),
             })
             .flatten();
         let Some(brick) = changed else {
@@ -540,7 +564,7 @@ impl Terrain {
             self.resync(column(section), emit);
             return;
         };
-        self.remesh_brick(&brick);
+        self.remeshed(&brick, section);
     }
 
     /// Mesh again every section owning bricks that touch `b`.

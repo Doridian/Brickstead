@@ -11,6 +11,8 @@ use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Window, WindowId};
 
+use superbrick_common::cable::{self, Cable, CableKind};
+use superbrick_common::orientation::Dir;
 use superbrick_common::protocol::{EditOp, WireBrick};
 use superbrick_common::world::{Brick, World};
 
@@ -222,6 +224,8 @@ pub fn run() -> anyhow::Result<()> {
         driven: (0, 0),
         debug: false,
         ghost: None,
+        ghost_cable: None,
+        cable_start: None,
         last_frame: None,
         grabbed: false,
     };
@@ -279,6 +283,11 @@ struct App {
     started: Instant,
     /// The brick the placement preview shows.
     ghost: Option<Brick>,
+    /// The cable it shows instead, while one's being strung.
+    ghost_cable: Option<Cable>,
+    /// Where a cable being strung starts (§5.4): the first connector's
+    /// exit, which way, and the kind of cable.
+    cable_start: Option<(glam::I64Vec3, Dir, CableKind)>,
     last_frame: Option<Instant>,
     /// Whether the pointer is locked for mouse look.
     grabbed: bool,
@@ -412,6 +421,30 @@ impl App {
     fn update_ghost(&mut self) {
         let eye = self.camera.pos;
         let dir = self.camera.forward().as_dvec3().normalize();
+        if let Some(spool) = self.spool() {
+            let cable = self.cable_preview(spool, eye, dir);
+            if cable == self.ghost_cable && self.ghost.is_none() {
+                return;
+            }
+            self.ghost = None;
+            self.ghost_cable = cable;
+            let Some(renderer) = &mut self.renderer else {
+                return;
+            };
+            let mesh = cable.map(|c| {
+                let mut mesh = crate::mesh::SectionMesh::default();
+                crate::cables::mesh_cable(&mut mesh.cables, &c, c.section().origin());
+                (c.section(), mesh)
+            });
+            renderer.set_ghost(mesh.as_ref().map(|(p, m)| (*p, m)));
+            return;
+        }
+        if self.ghost_cable.take().is_some() {
+            self.cable_start = None;
+            if let Some(renderer) = &mut self.renderer {
+                renderer.set_ghost(None);
+            }
+        }
         let blocked = self.aimed_construct().is_some();
         let brick = self.session.terrain().filter(|_| !blocked).and_then(|t| {
             let b = self.builder.place_brick(t, eye, dir)?;
@@ -563,6 +596,79 @@ impl App {
             .is_some_and(|(b, _, _)| is_seat(&b))
     }
 
+    /// The kind of cable the selected piece strings, if it's a spool.
+    fn spool(&self) -> Option<CableKind> {
+        let reg = self.session.terrain()?.registry();
+        match reg.get(self.builder.shape())?.name.as_str() {
+            "wire_spool" => Some(CableKind::Wire),
+            "fiber_spool" => Some(CableKind::Fiber),
+            _ => None,
+        }
+    }
+
+    /// The connector at the crosshair that takes a `kind` cable: where its
+    /// cable leaves it and which way.
+    fn aimed_connector(
+        &self,
+        kind: CableKind,
+        eye: DVec3,
+        dir: DVec3,
+    ) -> Option<(glam::I64Vec3, Dir)> {
+        let t = self.session.terrain()?;
+        let (brick, _, _) = t.raycast(eye, dir, crate::build::REACH)?;
+        let (at, d, k) = cable::exit(t.registry(), &brick)?;
+        (k == kind).then_some((at, d))
+    }
+
+    /// The cable a right click would string now: from the first connector
+    /// to the one aimed at, or else hanging to where the crosshair is.
+    fn cable_preview(&self, kind: CableKind, eye: DVec3, dir: DVec3) -> Option<Cable> {
+        let (start, sd, _) = self.cable_start.filter(|s| s.2 == kind)?;
+        let end = self.aimed_connector(kind, eye, dir).or_else(|| {
+            let t = self.session.terrain()?;
+            let (_, face, at) = t.raycast(eye, dir, crate::build::REACH)?;
+            let p = eye + dir * at;
+            Some((p.round().as_i64vec3(), face))
+        })?;
+        let c = Cable::new((start, sd), end, kind, cable_colour(kind));
+        c.valid().then_some(c)
+    }
+
+    /// Right click with a spool: start a cable at a connector, or finish
+    /// it at another.
+    fn string_cable(&mut self, kind: CableKind) {
+        let eye = self.camera.pos;
+        let dir = self.camera.forward().as_dvec3().normalize();
+        let Some(end) = self.aimed_connector(kind, eye, dir) else {
+            self.chat.push(match kind {
+                CableKind::Wire => "wires plug into wire connectors".into(),
+                CableKind::Fiber => "fibres go into fibre holders".into(),
+            });
+            return;
+        };
+        let Some((start, sd, _)) = self.cable_start.filter(|s| s.2 == kind) else {
+            self.cable_start = Some((end.0, end.1, kind));
+            return;
+        };
+        if start == end.0 {
+            self.cable_start = None;
+            return;
+        }
+        let c = Cable::new((start, sd), end, kind, cable_colour(kind));
+        if !c.valid() {
+            self.chat.push(format!(
+                "that's too far: cables reach {} studs",
+                cable::MAX_LEN / superbrick_common::lattice::UNITS_PER_STUD as i64
+            ));
+            return;
+        }
+        self.cable_start = None;
+        let op = EditOp::Cable(c);
+        self.edit_sound(op);
+        self.session.edit(op);
+        self.history.record(op);
+    }
+
     /// Break (left), place (right) or pick (middle) at the crosshair.
     fn click(&mut self, button: MouseButton) {
         // Loose things aren't built on or broken, but set down first.
@@ -582,6 +688,24 @@ impl App {
             self.camera.pos,
             self.camera.forward().as_dvec3().normalize(),
         );
+        if let (MouseButton::Right, Some(kind)) = (button, self.spool()) {
+            self.string_cable(kind);
+            return;
+        }
+        // A cable in front of what's aimed at comes down first.
+        if button == MouseButton::Left {
+            let brick_at = terrain.raycast(eye, dir, crate::build::REACH).map(|h| h.2);
+            if let Some((c, at)) =
+                crate::cables::aimed(terrain.world(), eye, dir, crate::build::REACH)
+                && brick_at.is_none_or(|b| at < b)
+            {
+                let op = EditOp::Uncable(c);
+                self.edit_sound(op);
+                self.session.edit(op);
+                self.history.record(op);
+                return;
+            }
+        }
         let op = match button {
             MouseButton::Left => self.builder.break_target(terrain, eye, dir),
             MouseButton::Right => self
@@ -618,7 +742,19 @@ impl App {
         let Some(reg) = self.session.terrain().map(|t| t.registry()) else {
             return;
         };
-        let (EditOp::Place(w) | EditOp::Remove(w)) = op;
+        let w = match op {
+            EditOp::Place(w) | EditOp::Remove(w) => w,
+            EditOp::Cable(_) => {
+                self.audio
+                    .play(crate::sound::Sound::Place { size: 0.0 }, 0.7);
+                return;
+            }
+            EditOp::Uncable(_) => {
+                self.audio
+                    .play(crate::sound::Sound::Break { size: 0.0 }, 0.7);
+                return;
+            }
+        };
         let Some((brick, shape)) = w.brick(reg).and_then(|b| Some((b, reg.get(b.kind.shape)?)))
         else {
             return;
@@ -1313,5 +1449,14 @@ fn show_page_error(text: &str) {
             "color:#eee;font:16px sans-serif;display:flex;align-items:center;justify-content:center",
         );
         body.set_text_content(Some(text));
+    }
+}
+
+/// What colour a new cable is: wires black, fibres (drawn lit or dark)
+/// grey.
+fn cable_colour(kind: CableKind) -> superbrick_common::shape::Colour {
+    match kind {
+        CableKind::Wire => superbrick_common::colour::BLACK,
+        CableKind::Fiber => superbrick_common::colour::LIGHT_GREY,
     }
 }

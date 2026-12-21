@@ -9,6 +9,7 @@ use std::collections::HashMap;
 
 use glam::IVec3;
 
+use crate::cable::LocalCable;
 use crate::lattice::{LocalPos, MAX_BRICK_EXTENT, SECTION_SIZE, UnitBox};
 use crate::orientation::Orientation;
 use crate::shape::{BrickKind, ShapeRegistry};
@@ -196,6 +197,8 @@ pub struct Section {
     len: usize,
     version: u64,
     grid: SpatialGrid,
+    /// Cables whose first end is here (§5.4).
+    cables: Vec<LocalCable>,
 }
 
 impl Section {
@@ -208,8 +211,34 @@ impl Section {
         self.len
     }
 
+    /// No bricks and no cables.
     pub fn is_empty(&self) -> bool {
-        self.len == 0
+        self.len == 0 && self.cables.is_empty()
+    }
+
+    /// The cables kept here.
+    pub fn cables(&self) -> &[LocalCable] {
+        &self.cables
+    }
+
+    /// Keep a cable here, unless it's here already or there's no room.
+    pub fn add_cable(&mut self, c: LocalCable) -> bool {
+        if self.cables.len() >= crate::cable::MAX_PER_SECTION || self.cables.contains(&c) {
+            return false;
+        }
+        self.cables.push(c);
+        self.version += 1;
+        true
+    }
+
+    /// Let go of a cable. Returns whether it was here.
+    pub fn remove_cable(&mut self, c: &LocalCable) -> bool {
+        let Some(i) = self.cables.iter().position(|x| x == c) else {
+            return false;
+        };
+        self.cables.remove(i);
+        self.version += 1;
+        true
     }
 
     /// Incremented on every change. Network edits are ordered by it.

@@ -89,6 +89,8 @@ pub struct Grid {
     free_slots: Vec<PartId>,
     /// Which part fills each cell.
     cells: HashMap<I64Vec3, PartId>,
+    /// The cables ending in each cell (§5.4).
+    links: HashMap<I64Vec3, Vec<PartId>>,
     groups: Vec<Option<Group>>,
     free_groups: Vec<GroupId>,
     /// Parts to be grouped again: new ones, and those of groups broken up.
@@ -128,6 +130,7 @@ impl Grid {
             slots: Vec::new(),
             free_slots: Vec::new(),
             cells: HashMap::new(),
+            links: HashMap::new(),
             groups: Vec::new(),
             free_groups: Vec::new(),
             loose: HashSet::new(),
@@ -193,6 +196,26 @@ impl Grid {
         })
     }
 
+    /// The parts that `part` touches, or that a cable links it to: a
+    /// little more than any network joins, never less.
+    fn touching(&self, part: &Part) -> Vec<PartId> {
+        let mut out = Vec::new();
+        if let Some(ends) = part.link {
+            for e in ends {
+                out.extend(self.cells.get(&e));
+                out.extend(self.links.get(&e).into_iter().flatten());
+            }
+            return out;
+        }
+        for c in Self::cells_of(part) {
+            out.extend(self.links.get(&c).into_iter().flatten());
+            for d in FACES {
+                out.extend(self.cells.get(&(c + d)));
+            }
+        }
+        out
+    }
+
     /// Break up group `g`: its parts are grouped again at the next update.
     fn break_up(&mut self, g: GroupId) {
         let Some(group) = self.groups[g as usize].take() else {
@@ -217,7 +240,9 @@ impl Grid {
     /// Section `pos` is now `section` (None: empty).
     pub fn set(&mut self, reg: &ShapeRegistry, pos: SectionPos, section: Option<&Section>) {
         let parts = section.map_or_else(Vec::new, |s| {
-            power::parts(reg, &self.roles, pos.origin(), s.iter().map(|(_, b)| b))
+            let mut parts = power::parts(reg, &self.roles, pos.origin(), s.iter().map(|(_, b)| b));
+            parts.extend(power::cable_parts(s.cables().iter().map(|c| c.world(pos))));
+            parts
         });
         let old = self.sections.remove(&pos).unwrap_or_default();
         let same = old.len() == parts.len()
@@ -245,6 +270,14 @@ impl Grid {
                     self.cells.remove(&c);
                 }
             }
+            for e in slot.part.link.into_iter().flatten() {
+                if let Some(l) = self.links.get_mut(&e) {
+                    l.retain(|&x| x != id);
+                    if l.is_empty() {
+                        self.links.remove(&e);
+                    }
+                }
+            }
             self.free_slots.push(id);
         }
         // The new ones join, with the groups they touch.
@@ -257,16 +290,19 @@ impl Grid {
             for c in Self::cells_of(&part) {
                 self.cells.insert(c, id);
             }
+            for e in part.link.into_iter().flatten() {
+                self.links.entry(e).or_default().push(id);
+            }
             self.slots[id as usize] = Some(Slot { part, group: None });
             self.loose.insert(id);
             ids.push(id);
         }
         for &id in &ids {
             let part = self.slots[id as usize].as_ref().expect("just put").part;
-            let near: HashSet<GroupId> = Self::cells_of(&part)
-                .flat_map(|c| FACES.map(|d| c + d))
-                .filter_map(|c| self.cells.get(&c))
-                .filter_map(|&j| self.slots[j as usize].as_ref()?.group)
+            let near: HashSet<GroupId> = self
+                .touching(&part)
+                .into_iter()
+                .filter_map(|j| self.slots[j as usize].as_ref()?.group)
                 .collect();
             for g in near {
                 self.break_up(g);
@@ -291,13 +327,9 @@ impl Grid {
             while i < members.len() {
                 let part = self.slots[members[i] as usize].as_ref().expect("live").part;
                 i += 1;
-                for c in Self::cells_of(&part) {
-                    for d in FACES {
-                        if let Some(&j) = self.cells.get(&(c + d))
-                            && seen.insert(j)
-                        {
-                            members.push(j);
-                        }
+                for j in self.touching(&part) {
+                    if seen.insert(j) {
+                        members.push(j);
                     }
                 }
             }

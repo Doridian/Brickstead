@@ -8,9 +8,10 @@
 
 use glam::IVec3;
 
+use crate::colour as c;
 use crate::lattice::{UNITS_PER_BRICK, UNITS_PER_PLATE, UNITS_PER_STUD, UnitBox};
 use crate::orientation::Dir;
-use crate::shape::{BrickShape, Connector, ConnectorKind, ShapeFace};
+use crate::shape::{BrickShape, Colour, Connector, ConnectorKind, Paint, ShapeFace};
 
 const S: i32 = UNITS_PER_STUD;
 const P: i32 = UNITS_PER_PLATE;
@@ -606,7 +607,30 @@ fn solar_panel(name: &str) -> BrickShape {
         vec![bx(0, 0, 0, w, P, w)],
         connectors(2, 2, None, true),
     );
+    let n = boxes.len();
     s.solid = boxes;
+    // Dark blue cells in a light grey frame.
+    paint(
+        s,
+        |i| if i == 0 { c::DARK_BLUE } else { c::LIGHT_GREY },
+        n,
+        c::LIGHT_GREY,
+    )
+}
+
+/// Give `s` colours of its own: `colour(i)` for each of its `n` solid
+/// boxes, and `studs` for its studs.
+fn paint(
+    mut s: BrickShape,
+    colour: impl Fn(usize) -> Colour,
+    n: usize,
+    studs: Colour,
+) -> BrickShape {
+    assert_eq!(n, s.solid.len());
+    s.paint = Some(Paint {
+        boxes: (0..n).map(colour).collect(),
+        studs,
+    });
     s
 }
 
@@ -625,8 +649,10 @@ fn battery(name: &str, studs: i32) -> BrickShape {
         vec![bx(0, 0, 0, w, B, w)],
         connectors(studs, studs, Some(B), true),
     );
+    let n = boxes.len();
     s.solid = boxes;
-    s
+    // Black, with metal terminals.
+    paint(s, |i| if i == 0 { c::BLACK } else { c::METAL }, n, c::METAL)
 }
 
 /// A light pipe `studs` long along z: a thin rod lying in a plate's
@@ -656,7 +682,7 @@ fn light_pipe_up(name: &str) -> BrickShape {
 /// A logic gate: a 2 × 2 plate with an arrow on top towards its output
 /// (+z) and marks that say what it is: one pip for NOT, a bar for AND,
 /// two pips for OR, three for XOR.
-fn gate(name: &str, pips: &[(i32, i32)]) -> BrickShape {
+fn gate(name: &str, body: Colour, pips: &[(i32, i32)]) -> BrickShape {
     let w = 2 * S;
     let mut boxes = vec![
         bx(0, 0, 0, w, P - 1, w),
@@ -673,8 +699,10 @@ fn gate(name: &str, pips: &[(i32, i32)]) -> BrickShape {
         vec![bx(0, 0, 0, w, P, w)],
         connectors(2, 2, None, true),
     );
+    let n = boxes.len();
     s.solid = boxes;
-    s
+    // A colour for each kind, marked in white.
+    paint(s, |i| if i == 0 { body } else { c::WHITE }, n, body)
 }
 
 /// A switch: a 1 × 2 plate with a lever, back (off) or forward (on).
@@ -701,7 +729,11 @@ fn switch(name: &str, on: bool) -> BrickShape {
         connectors(1, 2, None, true),
     );
     s.solid = boxes;
-    s
+    // A dark base, a black slot, a grey lever with a knob red when off
+    // and lime when on.
+    let knob = if on { c::LIME } else { c::RED };
+    let colours = [c::DARK_GREY, c::BLACK, c::LIGHT_GREY, c::LIGHT_GREY, knob];
+    paint(s, |i| colours[i], 5, c::DARK_GREY)
 }
 
 /// A daylight sensor: a 1 × 1 plate with a window on top, on while the
@@ -713,7 +745,84 @@ fn sensor(name: &str) -> BrickShape {
         connectors(1, 1, None, true),
     );
     s.solid = vec![bx(0, 0, 0, S, P, S), bx(2, P, 2, 8, P + 2, 8)];
-    s
+    // A yellow window on a dark base.
+    paint(s, |i| [c::DARK_GREY, c::YELLOW][i], 2, c::DARK_GREY)
+}
+
+/// A wire connector: a 2 × 2, two plates high, whose wire leaves from
+/// the middle of its front (-z), with metal contacts round its back studs.
+fn wire_connector(name: &str) -> BrickShape {
+    let (w, h) = (2 * S, 2 * P);
+    let mut s = BrickShape::new(
+        name,
+        vec![bx(0, 0, 0, w, h, w)],
+        connectors(2, 2, Some(h), true),
+    );
+    s.solid = vec![
+        bx(0, 0, 0, w, h, S),
+        bx(0, 0, S, w, h - 1, w),
+        bx(1, h - 1, S + 1, S - 1, h, w - 1),
+        bx(S + 1, h - 1, S + 1, w - 1, h, w - 1),
+        bx(0, h - 1, S, 1, h, w),
+        bx(S - 1, h - 1, S, S + 1, h, w),
+        bx(w - 1, h - 1, S, w, h, w),
+        bx(1, h - 1, S, S - 1, h, S + 1),
+        bx(S + 1, h - 1, S, w - 1, h, S + 1),
+        bx(1, h - 1, w - 1, S - 1, h, w),
+        bx(S + 1, h - 1, w - 1, w - 1, h, w),
+    ];
+    paint(
+        s,
+        |i| {
+            if i == 2 || i == 3 {
+                c::METAL
+            } else {
+                c::DARK_GREY
+            }
+        },
+        11,
+        c::DARK_GREY,
+    )
+}
+
+/// A fibre holder: a 1 × 1 brick with a square hole through it front to
+/// back, for a fibre's tip.
+fn fiber_holder(name: &str) -> BrickShape {
+    let mut s = BrickShape::new(
+        name,
+        vec![bx(0, 0, 0, S, B, S)],
+        connectors(1, 1, Some(B), true),
+    );
+    s.solid = vec![
+        bx(0, 0, 0, S, 4, S),
+        bx(0, 8, 0, S, B, S),
+        bx(0, 4, 0, 3, 8, S),
+        bx(7, 4, 0, S, 8, S),
+    ];
+    paint(s, |_| c::MEDIUM_BLUE, 4, c::MEDIUM_BLUE)
+}
+
+/// A spool of cable: not built, but held to string cables between
+/// connectors (§5.4).
+fn spool(name: &str, cable: Colour) -> BrickShape {
+    let mut s = BrickShape::new(
+        name,
+        vec![bx(0, 0, 0, 2 * S, B, 2 * S)],
+        connectors(2, 2, None, false),
+    );
+    s.connectors.clear();
+    s.solid = vec![
+        bx(1, 0, 1, 19, 2, 19),
+        bx(4, 2, 4, 16, 10, 16),
+        bx(2, 3, 2, 18, 9, 18),
+        bx(1, 10, 1, 19, B, 19),
+    ];
+    paint(
+        s,
+        |i| if i == 2 { cable } else { c::REDDISH_BROWN },
+        4,
+        c::REDDISH_BROWN,
+    )
 }
 
 /// Every special piece, to register after the plain bricks.
@@ -752,13 +861,17 @@ pub fn all() -> Vec<BrickShape> {
         light_pipe("light_pipe_1x4", 4),
         light_pipe("light_pipe_1x8", 8),
         light_pipe_up("light_pipe_up"),
-        gate("gate_not", &[(8, 12)]),
-        gate("gate_and", &[(4, 16)]),
-        gate("gate_or", &[(4, 8), (12, 16)]),
-        gate("gate_xor", &[(2, 6), (8, 12), (14, 18)]),
+        gate("gate_not", c::RED, &[(8, 12)]),
+        gate("gate_and", c::MEDIUM_BLUE, &[(4, 16)]),
+        gate("gate_or", c::LIME, &[(4, 8), (12, 16)]),
+        gate("gate_xor", c::ORANGE, &[(2, 6), (8, 12), (14, 18)]),
         switch("switch_off", false),
         switch("switch_on", true),
         sensor("daylight_sensor"),
+        wire_connector("wire_connector"),
+        fiber_holder("fiber_holder"),
+        spool("wire_spool", c::BLACK),
+        spool("fiber_spool", c::FIBER_ON),
     ]
 }
 

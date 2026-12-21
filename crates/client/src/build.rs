@@ -16,7 +16,7 @@ use crate::terrain::Terrain;
 pub const REACH: f64 = 400.0;
 
 /// Shapes on the number keys, in pages that Tab switches between.
-const PAGES: [[&str; 8]; 4] = [
+const PAGES: [[&str; 8]; 5] = [
     [
         "brick_2x4",
         "brick_2x2",
@@ -59,6 +59,17 @@ const PAGES: [[&str; 8]; 4] = [
         "gate_and",
         "gate_or",
         "gate_not",
+    ],
+    // Cables (§5.4): connectors, and spools to string cables between them.
+    [
+        "wire_connector",
+        "wire_spool",
+        "fiber_holder",
+        "fiber_spool",
+        "plate_1x8",
+        "light_pipe_1x8",
+        "gate_xor",
+        "switch_off",
     ],
 ];
 const SLOTS: usize = PAGES[0].len();
@@ -297,10 +308,7 @@ impl History {
 }
 
 fn opposite(op: EditOp) -> EditOp {
-    match op {
-        EditOp::Place(b) => EditOp::Remove(b),
-        EditOp::Remove(b) => EditOp::Place(b),
-    }
+    op.inverse()
 }
 
 /// Minimum corner for a brick of `size` placed against a face at `hit`:

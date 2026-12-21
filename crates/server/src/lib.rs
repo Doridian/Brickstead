@@ -10,10 +10,11 @@
 use std::collections::{HashMap, HashSet};
 
 use glam::{DVec3, I64Vec3, IVec2, IVec3};
+use superbrick_common::cable::{self, Cable};
 use superbrick_common::encode::{self, SectionMeta};
 use superbrick_common::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE, SectionPos, WorldBox, split};
 use superbrick_common::lattice::{UNITS_PER_PLATE, UNITS_PER_STUD};
-use superbrick_common::orientation::Orientation;
+use superbrick_common::orientation::{Dir, Orientation};
 use superbrick_common::protocol::{
     self, ClientEnd, ClientMsg, EditOp, PlayerId, PlayerState, SectionData, ServerEnd, ServerMsg,
     WireBrick,
@@ -778,18 +779,85 @@ impl Server {
                 let r = self.world.find(&self.reg, key)?;
                 let brick = self.world.get(r)?;
                 self.load_around(self.reach(&brick));
+                // Cables plugged into it come down first, each its own
+                // edit before the brick's.
+                self.unplug(&brick);
                 *freed = connect::connected(&self.reg, &self.world, &brick);
                 self.world.remove(&self.reg, r)?;
                 self.flow_into(&brick);
                 self.unrest_above(&brick, freed);
                 r
             }
+            EditOp::Cable(c) => {
+                if !self.can_string(&c) {
+                    return None;
+                }
+                let section = self.world.add_cable(&c)?;
+                return Some(self.touched(section));
+            }
+            EditOp::Uncable(c) => {
+                self.load(c.section());
+                let section = self.world.remove_cable(&c)?;
+                return Some(self.touched(section));
+            }
         };
-        let region = op.wire().brick(&self.reg).map(|b| self.reach(&b));
+        let region = op
+            .wire()
+            .and_then(|w| w.brick(&self.reg))
+            .map(|b| self.reach(&b));
         if let Some(region) = region {
             self.wake_near(region);
         }
         Some(self.touched(r.section))
+    }
+
+    /// Whether cable `c` may be strung: each end where a connector of its
+    /// kind lets a cable out, and it isn't strung already.
+    fn can_string(&mut self, c: &Cable) -> bool {
+        if !c.valid() {
+            return false;
+        }
+        for p in [c.a(), c.b()] {
+            self.load_around(WorldBox {
+                min: p - MAX_BRICK_EXTENT as i64,
+                max: p + MAX_BRICK_EXTENT as i64,
+            });
+        }
+        let kind = c.kind();
+        let plugged = |p: I64Vec3, d: Dir| {
+            let inside = p - d.vec().as_i64vec3();
+            let mut found = false;
+            self.world.query(
+                &self.reg,
+                WorldBox {
+                    min: inside,
+                    max: inside + 1,
+                },
+                |_, b| found |= cable::exit(&self.reg, &b) == Some((p, d, kind)),
+            );
+            found
+        };
+        plugged(c.a(), c.dir_a())
+            && plugged(c.b(), c.dir_b())
+            && !self
+                .world
+                .cables_near(c.section(), 1)
+                .iter()
+                .any(|o| o.same(c))
+    }
+
+    /// Take down the cables plugged into `brick`, gone.
+    fn unplug(&mut self, brick: &Brick) {
+        let Some((at, _, _)) = cable::exit(&self.reg, brick) else {
+            return;
+        };
+        let near = self.world.cables_near(SectionPos::containing(at), 1);
+        for c in near.into_iter().filter(|c| c.ends_at(at)) {
+            if let Some(section) = self.world.remove_cable(&c) {
+                let (section, from_version) = self.touched(section);
+                self.broadcast_edit(section, from_version, EditOp::Uncable(c), None);
+            }
+        }
     }
 
     /// Swap the switch `w` for its other state, in place: same bounds and

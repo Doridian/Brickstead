@@ -7,6 +7,7 @@ use std::sync::Arc;
 use glam::{DVec3, I64Vec3, IVec3};
 use thiserror::Error;
 
+use crate::cable::{Cable, LocalCable};
 use crate::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE, SectionPos, WorldBox, split};
 use crate::orientation::{Dir, Orientation};
 use crate::section::{BrickFlags, Section, SectionBrick, Slot};
@@ -199,6 +200,53 @@ impl World {
     pub fn remove(&mut self, reg: &ShapeRegistry, r: BrickRef) -> Option<Brick> {
         let b = Arc::make_mut(self.sections.get_mut(&r.section)?).remove(reg, r.slot)?;
         Some(to_world(r.section, b))
+    }
+
+    /// String a cable (§5.4) in the section that keeps it. Returns that
+    /// section, or None if it's there already or there's no room.
+    pub fn add_cable(&mut self, c: &Cable) -> Option<SectionPos> {
+        let section = c.section();
+        Arc::make_mut(self.sections.entry(section).or_default())
+            .add_cable(LocalCable::local(c))
+            .then_some(section)
+    }
+
+    /// Take a cable down, if it's there (strung either way round).
+    pub fn remove_cable(&mut self, c: &Cable) -> Option<SectionPos> {
+        let flipped = Cable {
+            a: c.b,
+            b: c.a,
+            da: c.db,
+            db: c.da,
+            ..*c
+        };
+        for c in [*c, flipped] {
+            let section = c.section();
+            if let Some(s) = self.sections.get_mut(&section)
+                && s.cables().contains(&LocalCable::local(&c))
+            {
+                Arc::make_mut(s).remove_cable(&LocalCable::local(&c));
+                return Some(section);
+            }
+        }
+        None
+    }
+
+    /// Every cable kept by the sections within `reach` sections of `pos`
+    /// (cables reach at most a section from where they're kept).
+    pub fn cables_near(&self, pos: SectionPos, reach: i32) -> Vec<Cable> {
+        let mut out = Vec::new();
+        for z in -reach..=reach {
+            for y in -reach..=reach {
+                for x in -reach..=reach {
+                    let p = SectionPos(pos.0 + glam::IVec3::new(x, y, z));
+                    if let Some(s) = self.sections.get(&p) {
+                        out.extend(s.cables().iter().map(|c| c.world(p)));
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// Set a section's version, as when undoing a predicted edit.

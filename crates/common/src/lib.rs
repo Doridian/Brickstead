@@ -3,6 +3,7 @@
 //!
 //! See `docs/tech-design.md` for the design behind these modules.
 
+pub mod cable;
 pub mod colour;
 pub mod compress;
 pub mod connect;

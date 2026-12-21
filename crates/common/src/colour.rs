@@ -65,6 +65,8 @@ pub const ASH: Colour = Colour(44);
 pub const FIBER_ON: Colour = Colour(45);
 /// How a light pipe without a signal is drawn. Not for building with.
 pub const FIBER_OFF: Colour = Colour(46);
+/// Bare metal: contacts and terminals.
+pub const METAL: Colour = Colour(47);
 
 pub const COLOURS: &[ColourDef] = &[
     ColourDef {
@@ -258,6 +260,10 @@ pub const COLOURS: &[ColourDef] = &[
     ColourDef {
         name: "dark fiber",
         rgb: [48, 58, 66],
+    },
+    ColourDef {
+        name: "metal",
+        rgb: [176, 182, 190],
     },
 ];
 

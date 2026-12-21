@@ -1,0 +1,196 @@
+//! Cables (§5.4) as tubes: meshed with the section that keeps them, and
+//! found under the crosshair.
+
+use glam::{DVec3, I64Vec3, Vec3};
+use superbrick_common::cable::{Cable, CableKind};
+use superbrick_common::colour;
+use superbrick_common::lattice::SectionPos;
+use superbrick_common::shape::Colour;
+use superbrick_common::world::World;
+
+/// A corner of a cable's triangles, as `cable.wgsl` reads it: section-
+/// local position, unit normal packed 3 × 10 bits (signed), colour index.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct CableVertex {
+    pub pos: [f32; 3],
+    pub normal: u32,
+    pub colour: u32,
+}
+
+/// Sides of a cable's tube.
+const SIDES: usize = 8;
+
+fn pack_normal(n: Vec3) -> u32 {
+    let q = |v: f32| ((v.clamp(-1.0, 1.0) * 511.0).round() as i32 & 1023) as u32;
+    q(n.x) | q(n.y) << 10 | q(n.z) << 20
+}
+
+fn vertex(p: Vec3, n: Vec3, colour: Colour) -> CableVertex {
+    CableVertex {
+        pos: p.to_array(),
+        normal: pack_normal(n),
+        colour: colour.0 as u32,
+    }
+}
+
+/// A tube along `pts`, `radii` thick at each, closed at the ends if `caps`.
+fn tube(out: &mut Vec<CableVertex>, pts: &[Vec3], radii: &[f32], colour: Colour, caps: bool) {
+    if pts.len() < 2 {
+        return;
+    }
+    let tangent = |i: usize| {
+        let (a, b) = (pts[i.saturating_sub(1)], pts[(i + 1).min(pts.len() - 1)]);
+        (b - a).normalize_or(Vec3::Z)
+    };
+    // Frames carried along the curve, so the tube doesn't twist.
+    let t0 = tangent(0);
+    let mut n = if t0.y.abs() < 0.9 { Vec3::Y } else { Vec3::X };
+    let mut rings: Vec<[(Vec3, Vec3); SIDES]> = Vec::with_capacity(pts.len());
+    for (i, &p) in pts.iter().enumerate() {
+        let t = tangent(i);
+        n = (n - t * n.dot(t)).normalize_or(t.any_orthonormal_vector());
+        let b = t.cross(n);
+        rings.push(std::array::from_fn(|k| {
+            let a = k as f32 / SIDES as f32 * std::f32::consts::TAU;
+            let d = n * a.cos() + b * a.sin();
+            (p + d * radii[i], d)
+        }));
+    }
+    for w in rings.windows(2) {
+        for k in 0..SIDES {
+            let k1 = (k + 1) % SIDES;
+            let (a, b, c, d) = (w[0][k], w[0][k1], w[1][k1], w[1][k]);
+            for (p, nn) in [a, b, c, a, c, d] {
+                out.push(vertex(p, nn, colour));
+            }
+        }
+    }
+    if caps {
+        for (ring, i, flip) in [
+            (&rings[0], 0, true),
+            (&rings[rings.len() - 1], pts.len() - 1, false),
+        ] {
+            let t = tangent(i) * if flip { -1.0 } else { 1.0 };
+            for k in 0..SIDES {
+                let (a, b) = (ring[k].0, ring[(k + 1) % SIDES].0);
+                let (a, b) = if flip { (b, a) } else { (a, b) };
+                for p in [pts[i], a, b] {
+                    out.push(vertex(p, t, colour));
+                }
+            }
+        }
+    }
+}
+
+/// The triangles of cable `c`, relative to `origin`.
+pub fn mesh_cable(out: &mut Vec<CableVertex>, c: &Cable, origin: I64Vec3) {
+    let kind = c.kind();
+    let r = kind.radius();
+    let mut pts = c.curve(origin, c.pieces());
+    let (a, b) = ((c.a() - origin).as_vec3(), (c.b() - origin).as_vec3());
+    let (da, db) = (c.dir_a().vec().as_vec3(), c.dir_b().vec().as_vec3());
+    match kind {
+        CableKind::Wire => {
+            tube(out, &pts, &vec![r; pts.len()], c.colour(), false);
+            // A boot where it leaves each connector, tapering into it.
+            for (p, d) in [(a, da), (b, db)] {
+                let boot: Vec<Vec3> = (0..=3).map(|i| p + d * (i as f32 * 1.5)).collect();
+                let radii = [2.4, 2.3, 1.9, r];
+                tube(out, &boot, &radii, colour::DARK_GREY, false);
+            }
+        }
+        CableKind::Fiber => {
+            // The tips go into the holders' holes.
+            pts.insert(0, a - da * 3.0);
+            pts.push(b - db * 3.0);
+            tube(out, &pts, &vec![r; pts.len()], c.colour(), true);
+            // A metal collar at each hole's mouth.
+            for (p, d) in [(a, da), (b, db)] {
+                tube(
+                    out,
+                    &[p - d * 0.5, p + d * 2.0],
+                    &[1.5, 1.5],
+                    colour::METAL,
+                    true,
+                );
+            }
+        }
+    }
+}
+
+/// The triangles of the cables section `pos` keeps.
+pub fn mesh(world: &World, pos: SectionPos) -> Vec<CableVertex> {
+    let mut out = Vec::new();
+    if let Some(s) = world.section(pos) {
+        for c in s.cables() {
+            mesh_cable(&mut out, &c.world(pos), pos.origin());
+        }
+    }
+    out
+}
+
+/// The cable under the crosshair, nearer than `max` along the ray from
+/// `eye` along unit `dir`, and how far.
+pub fn aimed(world: &World, eye: DVec3, dir: DVec3, max: f64) -> Option<(Cable, f64)> {
+    let mut best: Option<(Cable, f64)> = None;
+    let here = SectionPos::containing(eye.floor().as_i64vec3());
+    for c in world.cables_near(here, 2) {
+        let origin = c.a();
+        let o = origin.as_dvec3();
+        let pts = c.curve(origin, c.pieces());
+        let reach = c.kind().radius() as f64 + 2.0;
+        for w in pts.windows(2) {
+            let (p, q) = (w[0].as_dvec3() + o, w[1].as_dvec3() + o);
+            // Closest points between the ray and the segment.
+            let u = q - p;
+            let w0 = eye - p;
+            let (a, b, cc, d, e) = (dir.dot(dir), dir.dot(u), u.dot(u), dir.dot(w0), u.dot(w0));
+            let den = a * cc - b * b;
+            let s = if den.abs() < 1e-9 {
+                0.0
+            } else {
+                ((b * e - cc * d) / den).max(0.0)
+            };
+            let t = if cc < 1e-9 {
+                0.0
+            } else {
+                ((e + b * s) / cc).clamp(0.0, 1.0)
+            };
+            let gap = (eye + dir * s - (p + u * t)).length();
+            if gap < reach && s < max && best.is_none_or(|(_, bs)| s < bs) {
+                best = Some((c, s));
+            }
+        }
+    }
+    best
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use superbrick_common::orientation::Dir;
+
+    #[test]
+    fn cables_mesh_and_are_aimed_at() {
+        let a = I64Vec3::new(100, 50, 100);
+        let b = I64Vec3::new(300, 50, 100);
+        let c = Cable::new(
+            (a, Dir::PosX),
+            (b, Dir::NegX),
+            CableKind::Wire,
+            colour::BLACK,
+        );
+        let mut world = World::new();
+        world.add_cable(&c).unwrap();
+        let tris = mesh(&world, c.section());
+        assert!(tris.len() > 100 && tris.len().is_multiple_of(3));
+        // Looking down at its middle, where it hangs.
+        let mid = c.curve(I64Vec3::ZERO, 2)[1].as_dvec3();
+        let eye = mid + DVec3::new(0.0, 100.0, 0.0);
+        let (hit, t) = aimed(&world, eye, DVec3::NEG_Y, 400.0).unwrap();
+        assert!(hit.same(&c));
+        assert!((t - 100.0).abs() < 4.0);
+        assert!(aimed(&world, eye + DVec3::Z * 30.0, DVec3::NEG_Y, 400.0).is_none());
+    }
+}

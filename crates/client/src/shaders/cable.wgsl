@@ -1,0 +1,87 @@
+// Cables (§5.4): triangles pulled from a storage buffer (see `CableVertex`
+// in cables.rs), lit like brick faces. Lit fibres glow. Prefixed with
+// common.wgsl.
+
+struct CableVertex {
+    x: f32,
+    y: f32,
+    z: f32,
+    normal: u32,
+    colour: u32,
+};
+
+@group(1) @binding(5) var<storage, read> cable: array<CableVertex>;
+
+struct VsOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) rel: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) @interpolate(flat) colour: u32,
+    @location(3) @interpolate(flat) side: f32,
+    @location(4) @interpolate(flat) origin: vec3<f32>,
+};
+
+// A signed 10-bit field of a packed normal, -1 to 1.
+fn snorm10(v: u32) -> f32 {
+    let s = select(i32(v), i32(v) - 1024, v >= 512u);
+    return f32(s) / 511.0;
+}
+
+fn unpack_normal(n: u32) -> vec3<f32> {
+    return vec3(snorm10(n & 1023u), snorm10((n >> 10u) & 1023u), snorm10((n >> 20u) & 1023u));
+}
+
+fn place(v: CableVertex, section: u32) -> vec3<f32> {
+    let d = offsets[section];
+    return d.origin.xyz + rotate(d.rot, vec3(v.x, v.y, v.z) * d.origin.w);
+}
+
+@vertex
+fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32) -> VsOut {
+    let v = cable[vi];
+    let d = offsets[section];
+    var out: VsOut;
+    out.rel = place(v, section);
+    out.side = blend_side(d);
+    out.clip = lod_depth(g.view_proj * vec4(out.rel, 1.0), out.side);
+    out.normal = rotate(d.rot, unpack_normal(v.normal));
+    out.colour = v.colour;
+    out.origin = d.origin.xyz;
+    return out;
+}
+
+@vertex
+fn vs_shadow(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32) -> @builtin(position) vec4<f32> {
+    return g.shadow_proj * vec4(place(cable[vi], section), 1.0);
+}
+
+fn colour(in: VsOut) -> vec3<f32> {
+    let n = normalize(in.normal);
+    let base = colours[in.colour];
+    // A lit fibre glows (see terrain.wgsl), brightest along its middle.
+    if base.a > 1.5 {
+        return base.rgb * (1.1 + 0.2 * n.y);
+    }
+    // A little sheen along a round cable.
+    let view = normalize(-in.rel);
+    let sheen = pow(max(dot(reflect(-view, n), g.sun.xyz), 0.0), 24.0) * 0.25 * g.sun.w;
+    return shade(base.rgb, n, in.rel, light_at(in.rel, n, in.origin)) + vec3(sheen);
+}
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    if blended_out(in.side, in.rel, in.clip.xy) {
+        discard;
+    }
+    return vec4(colour(in), 1.0);
+}
+
+@fragment
+fn fs_ghost(in: VsOut) -> @location(0) vec4<f32> {
+    return vec4(mix(colour(in), vec3(1.0), 0.25), 0.55);
+}
+
+@fragment
+fn fs_glass(in: VsOut) -> @location(0) vec4<f32> {
+    return vec4(colour(in), GLASS_ALPHA);
+}

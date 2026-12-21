@@ -1176,6 +1176,17 @@ fn put(
     colour: superbrick_common::shape::Colour,
     p: [i64; 3],
 ) -> Brick {
+    put_with(server, name, colour, p, Default::default())
+}
+
+/// As [`put`], with these flags (natural, to hold up what's on it).
+fn put_with(
+    server: &mut Server,
+    name: &str,
+    colour: superbrick_common::shape::Colour,
+    p: [i64; 3],
+    flags: BrickFlags,
+) -> Brick {
     let b = Brick {
         kind: superbrick_common::shape::BrickKind {
             shape: server.reg.by_name(name).unwrap(),
@@ -1183,7 +1194,7 @@ fn put(
         },
         pos: I64Vec3::new(p[0], 3000 + p[1], p[2] - 300),
         orient: superbrick_common::orientation::Orientation::IDENTITY,
-        flags: Default::default(),
+        flags,
     };
     server.load_around(WorldBox {
         min: b.pos - 400,
@@ -1356,6 +1367,7 @@ fn logic_demo() {
                 .place(&server.reg, b)
                 .unwrap_or_else(|e| panic!("{name} at {p:?}: {e:?}"));
             server.touched(r.section);
+            b
         };
     use superbrick_common::colour as c;
     let flat = Orientation::IDENTITY;
@@ -1381,6 +1393,45 @@ fn logic_demo() {
     put("daylight_sensor", c::WHITE, [70, 4, 90], flat);
     put("light_pipe_1x4", c::WHITE, [80, 4, 90], east);
     put("round_brick_1x1", c::LAMP, [120, 4, 90], flat);
+    // Across a gap, a pad fed by a wire, and a fibre from a switch to a
+    // pipe and a lamp there.
+    let facing = |d: Dir| {
+        (0..4)
+            .map(Orientation::yaw)
+            .find(|o| o.apply_dir(Dir::NegZ) == d)
+            .unwrap()
+    };
+    for i in 0..2 {
+        for j in 0..3 {
+            put("plate_4x4", c::COPPER, [440 + i * 40, 0, j * 40 + 10], flat);
+        }
+    }
+    let plug_a = put("wire_connector", c::RED, [220, 4, 60], facing(Dir::PosX));
+    let plug_b = put("wire_connector", c::RED, [440, 4, 60], facing(Dir::NegX));
+    put("round_brick_1x1", c::LAMP, [490, 4, 60], flat);
+    put("switch_on", c::RED, [180, 4, 110], flat);
+    let holder_a = put("fiber_holder", c::RED, [190, 4, 110], facing(Dir::PosX));
+    let holder_b = put("fiber_holder", c::RED, [450, 4, 110], facing(Dir::NegX));
+    put("light_pipe_1x4", c::WHITE, [460, 4, 110], east);
+    put("round_brick_1x1", c::LAMP, [500, 4, 110], flat);
+    let reg = superbrick_common::shape::ShapeRegistry::builtin();
+    let exit = |b: &Brick| {
+        let (p, d, _) = superbrick_common::cable::exit(&reg, b).unwrap();
+        (p, d)
+    };
+    use superbrick_common::cable::{Cable, CableKind};
+    for cable in [
+        Cable::new(exit(&plug_a), exit(&plug_b), CableKind::Wire, c::BLACK),
+        Cable::new(
+            exit(&holder_a),
+            exit(&holder_b),
+            CableKind::Fiber,
+            c::LIGHT_GREY,
+        ),
+    ] {
+        let section = server.world.add_cable(&cable).unwrap();
+        server.touched(section);
+    }
     drop(server);
 }
 
@@ -1413,4 +1464,128 @@ fn power_reaches_past_what_is_loaded() {
     assert!(lamps.contains(&lamp));
     drop(server);
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A wire strung between two connectors carries power from a battery to a
+/// lamp on copper apart from it, and a fibre between two holders carries a
+/// switch's signal to a light pipe. Cables not plugged into connectors are
+/// refused, and taking a connector away takes its cable down.
+#[test]
+fn cables_carry_power_and_signals() {
+    use superbrick_common::cable::{self, Cable, CableKind};
+    use superbrick_common::colour as c;
+    let mut server = Server::new(1, None);
+    let a = join(&mut server, DVec3::new(150.0, 3100.0, -300.0));
+    a.send(ClientMsg::Chat("/time midnight".into())).unwrap();
+    put_with(
+        &mut server,
+        "plate_4x4",
+        c::COPPER,
+        [0, 0, 0],
+        BrickFlags::NATURAL,
+    );
+    for z in [0, 10, 20, 30] {
+        put(&mut server, "battery_1x1", c::BLACK, [0, 4, z]);
+    }
+    let plug_a = put(&mut server, "wire_connector", c::RED, [20, 4, 20]);
+    put(&mut server, "switch_on", c::RED, [10, 4, 0]);
+    let holder_a = put(&mut server, "fiber_holder", c::RED, [20, 4, 0]);
+    put_with(
+        &mut server,
+        "plate_4x4",
+        c::COPPER,
+        [300, 0, 0],
+        BrickFlags::NATURAL,
+    );
+    let lamp = put(&mut server, "round_brick_1x1", c::LAMP, [300, 4, 0])
+        .pos
+        .to_array();
+    let plug_b = put(&mut server, "wire_connector", c::RED, [320, 4, 20]);
+    let holder_b = put(&mut server, "fiber_holder", c::RED, [320, 4, 0]);
+    let pipe = put(&mut server, "light_pipe_1x2", c::WHITE, [330, 4, 0])
+        .pos
+        .to_array();
+    let reg = superbrick_common::shape::ShapeRegistry::builtin();
+    let exit = |b: &Brick| {
+        let (p, d, _) = cable::exit(&reg, b).unwrap();
+        (p, d)
+    };
+    let wire = Cable::new(exit(&plug_a), exit(&plug_b), CableKind::Wire, c::BLACK);
+    let fibre = Cable::new(
+        exit(&holder_a),
+        exit(&holder_b),
+        CableKind::Fiber,
+        c::LIGHT_GREY,
+    );
+    let (mut lamps, mut pipes) = (HashSet::new(), HashSet::new());
+    let run =
+        |server: &mut Server, lamps: &mut HashSet<[i64; 3]>, pipes: &mut HashSet<[i64; 3]>| {
+            let mut msgs = Vec::new();
+            for _ in 0..20 {
+                server.tick();
+                msgs.extend(drain(&a));
+            }
+            lit(&msgs, lamps, pipes);
+            msgs
+        };
+    run(&mut server, &mut lamps, &mut pipes);
+    assert!(!lamps.contains(&lamp) && !pipes.contains(&pipe));
+    // Not at a connector: refused.
+    let loose = Cable::new(
+        (exit(&plug_a).0 + I64Vec3::X * 10, exit(&plug_a).1),
+        exit(&plug_b),
+        CableKind::Wire,
+        c::BLACK,
+    );
+    a.send(ClientMsg::Edit(1, EditOp::Cable(loose))).unwrap();
+    // A wire between holders: refused too.
+    let crossed = Cable::new(exit(&holder_a), exit(&holder_b), CableKind::Wire, c::BLACK);
+    a.send(ClientMsg::Edit(2, EditOp::Cable(crossed))).unwrap();
+    a.send(ClientMsg::Edit(3, EditOp::Cable(wire))).unwrap();
+    a.send(ClientMsg::Edit(4, EditOp::Cable(fibre))).unwrap();
+    let msgs = run(&mut server, &mut lamps, &mut pipes);
+    assert!(msgs.contains(&ServerMsg::Rejected { seq: 1 }));
+    assert!(msgs.contains(&ServerMsg::Rejected { seq: 2 }));
+    assert!(
+        !msgs
+            .iter()
+            .any(|m| matches!(m, ServerMsg::Rejected { seq: 3 | 4 }))
+    );
+    assert!(lamps.contains(&lamp), "the wire carries power");
+    assert!(pipes.contains(&pipe), "the fibre carries the signal");
+    // Again: refused, it's there.
+    a.send(ClientMsg::Edit(5, EditOp::Cable(wire))).unwrap();
+    let msgs = run(&mut server, &mut lamps, &mut pipes);
+    assert!(msgs.contains(&ServerMsg::Rejected { seq: 5 }));
+    // Pulling the far connector takes the wire down with it.
+    a.send(ClientMsg::Edit(6, EditOp::Remove(WireBrick::new(&plug_b))))
+        .unwrap();
+    let msgs = run(&mut server, &mut lamps, &mut pipes);
+    assert!(
+        msgs.iter()
+            .any(|m| matches!(m, ServerMsg::Edit { op: EditOp::Uncable(c), .. } if c.same(&wire)))
+    );
+    // The cable's edit comes first, then the brick's, each from the
+    // version the last left.
+    let versions: Vec<_> = msgs
+        .iter()
+        .filter_map(|m| match m {
+            ServerMsg::Edit {
+                from_version, op, ..
+            } => Some((*from_version, *op)),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        matches!(versions[..], [(v, EditOp::Uncable(_)), (w, EditOp::Remove(_))] if w == v + 1)
+    );
+    assert!(!lamps.contains(&lamp));
+    assert!(pipes.contains(&pipe));
+    assert!(
+        server
+            .world
+            .cables_near(wire.section(), 1)
+            .iter()
+            .all(|c| !c.same(&wire))
+    );
 }

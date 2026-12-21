@@ -19,6 +19,7 @@ use std::collections::HashMap;
 
 use glam::I64Vec3;
 
+use crate::cable::{Cable, CableKind};
 use crate::colour;
 use crate::lattice::{UNITS_PER_PLATE, UNITS_PER_STUD};
 use crate::orientation::Dir;
@@ -116,6 +117,8 @@ impl Roles {
             ("switch_off", Role::Switch(false)),
             ("switch_on", Role::Switch(true)),
             ("daylight_sensor", Role::Sensor),
+            ("wire_connector", Role::Wire),
+            ("fiber_holder", Role::Fiber),
         ] {
             if let Some(id) = reg.by_name(name) {
                 shapes.insert(id, role);
@@ -148,6 +151,9 @@ pub struct Part {
     pub lo: I64Vec3,
     pub hi: I64Vec3,
     pub role: Role,
+    /// A cable (§5.4) fills no cells, but joins what fills these two (its
+    /// ends' connectors); its `pos` is its first end.
+    pub link: Option<[I64Vec3; 2]>,
 }
 
 /// The parts among a section's bricks; `origin` is the section's.
@@ -175,7 +181,28 @@ pub fn parts(
                 lo: lo.div_euclid(cell),
                 hi: (hi + cell - 1).div_euclid(cell),
                 role,
+                link: None,
             })
+        })
+        .collect()
+}
+
+/// The parts that are cables: wires join power networks, fibres signal
+/// networks.
+pub fn cable_parts(cables: impl Iterator<Item = Cable>) -> Vec<Part> {
+    cables
+        .map(|c| {
+            let [a, b] = c.inner_cells();
+            Part {
+                pos: c.a(),
+                lo: a,
+                hi: a,
+                role: match c.kind() {
+                    CableKind::Wire => Role::Wire,
+                    CableKind::Fiber => Role::Fiber,
+                },
+                link: Some([a, b]),
+            }
         })
         .collect()
 }
@@ -230,6 +257,18 @@ pub fn networks(parts: &[Part]) -> (Vec<usize>, Vec<Net>) {
                             parent[a] = b;
                         }
                     }
+                }
+            }
+        }
+    }
+    for (i, p) in parts.iter().enumerate() {
+        if let (Some(ends), true) = (p.link, p.role.is_power()) {
+            for e in ends {
+                if let Some(&j) = cells.get(&e)
+                    && parts[j].role.is_power()
+                {
+                    let (a, b) = (find(&mut parent, i), find(&mut parent, j));
+                    parent[a] = b;
                 }
             }
         }
@@ -375,6 +414,17 @@ pub fn circuit(parts: &[Part]) -> Circuit {
             if let Some(&j) = cells.get(&(c + d)) {
                 let (a, b) = (find(&mut parent, k), find(&mut parent, j));
                 parent[a] = b;
+            }
+        }
+    }
+    // Fibre cables join the holders at their ends.
+    for (k, &i) in fibers.iter().enumerate() {
+        if let Some(ends) = parts[i].link {
+            for e in ends {
+                if let Some(&j) = cells.get(&e) {
+                    let (a, b) = (find(&mut parent, k), find(&mut parent, j));
+                    parent[a] = b;
+                }
             }
         }
     }
@@ -598,6 +648,7 @@ mod tests {
             lo,
             hi: lo + size,
             role,
+            link: None,
         }
     }
 

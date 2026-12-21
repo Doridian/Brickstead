@@ -7,7 +7,9 @@
 //! keys    := per brick, sorted: varint delta of the position's sort key
 //! kinds   := per brick: palette index varint
 //! meta    := per brick: orientation (5 bits) | flags << 5
-//! state   := count varint (always 0 for now)
+//! state   := count varint, then per cable (§5.4): a's sort key varint,
+//!            b - a as 3 zigzag varints, kind | da << 2 | db << 5 u8,
+//!            colour varint
 //! ```
 //!
 //! Columns are stored separately (all keys, then all kinds, ...) because
@@ -20,6 +22,7 @@ use std::collections::HashMap;
 use glam::IVec3;
 use thiserror::Error;
 
+use crate::cable::{CableKind, LocalCable};
 use crate::lattice::{LocalPos, SECTION_SIZE};
 use crate::orientation::Orientation;
 use crate::section::{BrickFlags, Section, SectionBrick};
@@ -118,7 +121,16 @@ fn encode_with(
         debug_assert!(b.flags.0 < 8, "flags must fit in 3 bits");
         out.push(b.orient.index() | b.flags.0 << 5);
     }
-    put_varint(&mut out, 0);
+    put_varint(&mut out, section.cables().len() as u64);
+    for c in section.cables() {
+        put_varint(&mut out, sort_key(c.a) as u64);
+        for k in 0..3 {
+            let d = c.to_b[k] as i64;
+            put_varint(&mut out, ((d << 1) ^ (d >> 63)) as u64);
+        }
+        out.push(c.kind.index() | c.da << 2 | c.db << 5);
+        put_varint(&mut out, c.colour.0 as u64);
+    }
     out
 }
 
@@ -166,8 +178,32 @@ pub fn decode(data: &[u8], reg: &ShapeRegistry) -> Result<(Section, SectionMeta)
         );
     }
     let meta_bytes = r.bytes(count)?;
-    if r.varint()? != 0 {
-        return Err(DecodeError::Invalid("brick state is not supported yet"));
+    let cable_count = r.len(data.len())?;
+    let mut cables = Vec::with_capacity(cable_count);
+    for _ in 0..cable_count {
+        let key = u32::try_from(r.varint()?).map_err(|_| DecodeError::Invalid("cable"))?;
+        let a = from_sort_key(key).ok_or(DecodeError::Invalid("cable"))?;
+        let mut to_b = IVec3::ZERO;
+        for k in 0..3 {
+            let z = r.varint()?;
+            let d = (z >> 1) as i64 ^ -((z & 1) as i64);
+            to_b[k] = i32::try_from(d).map_err(|_| DecodeError::Invalid("cable"))?;
+        }
+        let byte = r.bytes(1)?[0];
+        let kind = CableKind::from_index(byte & 3).ok_or(DecodeError::Invalid("cable kind"))?;
+        let (da, db) = (byte >> 2 & 7, byte >> 5);
+        if da >= 6 || db >= 6 {
+            return Err(DecodeError::Invalid("cable direction"));
+        }
+        let colour = u16::try_from(r.varint()?).map_err(|_| DecodeError::Invalid("colour"))?;
+        cables.push(LocalCable {
+            a,
+            to_b,
+            da,
+            db,
+            kind,
+            colour: Colour(colour),
+        });
     }
     if !r.0.is_empty() {
         return Err(DecodeError::Invalid("trailing data"));
@@ -185,6 +221,9 @@ pub fn decode(data: &[u8], reg: &ShapeRegistry) -> Result<(Section, SectionMeta)
                 flags: BrickFlags(m >> 5),
             },
         );
+    }
+    for c in cables {
+        section.add_cable(c);
     }
     section.set_version(version);
     Ok((
@@ -299,6 +338,26 @@ pub(crate) mod tests {
         h = (h ^ h >> 30).wrapping_mul(0xbf58476d1ce4e5b9);
         h = (h ^ h >> 27).wrapping_mul(0x94d049bb133111eb);
         ((h ^ h >> 31) % 8) as u16
+    }
+
+    #[test]
+    fn cables_round_trip() {
+        use crate::cable::{CableKind, LocalCable};
+        let reg = ShapeRegistry::builtin();
+        let mut s = Section::new();
+        let c = LocalCable {
+            a: IVec3::new(15, 6, 600),
+            to_b: IVec3::new(-300, -40, 25),
+            da: 5,
+            db: 2,
+            kind: CableKind::Fiber,
+            colour: Colour(9),
+        };
+        s.add_cable(c);
+        let blob = encode(&s, &reg, SectionMeta::default());
+        let (back, _) = decode(&blob, &reg).unwrap();
+        assert_eq!(back.cables(), &[c]);
+        assert_eq!(back.version(), s.version());
     }
 
     #[test]

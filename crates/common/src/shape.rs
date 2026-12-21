@@ -95,6 +95,23 @@ pub struct BrickShape {
     pub connectors: Vec<Connector>,
     /// Bounding box of `boxes`.
     pub bounds: UnitBox,
+    /// Colours of its own, whatever it's placed in (electrical and logic
+    /// parts, so they look the part).
+    pub paint: Option<Paint>,
+}
+
+/// A shape's own colours: one for each of its `solid` boxes, and its
+/// studs'. A brick of it is always stored in the first.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Paint {
+    pub boxes: Vec<Colour>,
+    pub studs: Colour,
+}
+
+impl Paint {
+    pub fn base(&self) -> Colour {
+        self.boxes[0]
+    }
 }
 
 impl BrickShape {
@@ -111,6 +128,7 @@ impl BrickShape {
             faces: Vec::new(),
             connectors,
             bounds,
+            paint: None,
         }
     }
 

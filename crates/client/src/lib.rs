@@ -6,6 +6,7 @@
 mod app;
 mod avatar;
 mod build;
+mod cables;
 mod camera;
 mod chat;
 mod font;

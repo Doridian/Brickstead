@@ -39,6 +39,8 @@ pub struct SectionMesh {
     pub studs: Vec<Stud>,
     /// Faces of shapes that aren't boxes, always opaque.
     pub free: Vec<FreeQuad>,
+    /// Triangles of the cables kept here (§5.4), always opaque.
+    pub cables: Vec<crate::cables::CableVertex>,
     /// The section's light (see [`crate::light`]): `DIM`³ RGBA texels, or
     /// none (unlit, as in full daylight).
     pub light: Vec<u8>,
@@ -50,7 +52,10 @@ pub struct SectionMesh {
 
 impl SectionMesh {
     pub fn is_empty(&self) -> bool {
-        self.quads.is_empty() && self.studs.is_empty() && self.free.is_empty()
+        self.quads.is_empty()
+            && self.studs.is_empty()
+            && self.free.is_empty()
+            && self.cables.is_empty()
     }
 }
 
@@ -189,7 +194,9 @@ pub fn mesh_section(reg: &ShapeRegistry, world: &World, pos: SectionPos) -> Sect
     for (_, brick) in section.iter() {
         let origin = brick.pos.get();
         let sh = shape(brick.kind.shape);
-        let planes = &mut layers[layer(brick.kind.colour)];
+        let paint = sh.paint.as_ref();
+        let base = paint.map_or(brick.kind.colour, |p| p.base());
+        let planes = &mut layers[layer(base)];
         let b = sh.placed_bounds(brick.orient).translate(origin);
         extent = Some(extent.map_or(b, |e| UnitBox::new(e.min.min(b.min), e.max.max(b.max))));
         let offset = sh.placement_offset(brick.orient) + origin;
@@ -205,13 +212,14 @@ pub fn mesh_section(reg: &ShapeRegistry, world: &World, pos: SectionPos) -> Sect
             bounds.min[axis]
         };
         let hollow = !superbrick_common::colour::is_water(brick.kind.colour);
-        for b in sh.placed_solid(brick.orient) {
+        for (i, b) in sh.placed_solid(brick.orient).enumerate() {
+            let colour = paint.map_or(brick.kind.colour, |p| p.boxes[i]);
             for (face, plane, rect) in faces(b.translate(origin)) {
                 let side = planes.entry((face, plane)).or_default();
                 if drawn_as_boxes {
                     side.emit.push(Emitter {
                         rect,
-                        colour: brick.kind.colour.0,
+                        colour: colour.0,
                         under: (hollow && face == bottom && plane == bottom_plane)
                             .then(|| b.max[axis] - b.min[axis]),
                     });
@@ -227,7 +235,7 @@ pub fn mesh_section(reg: &ShapeRegistry, world: &World, pos: SectionPos) -> Sect
             });
             free.push(FreeQuad {
                 corners,
-                colour_edges: brick.kind.colour.0 as u32 | (f.edges as u32) << 16,
+                colour_edges: base.0 as u32 | (f.edges as u32) << 16,
             });
         }
         // Water is drawn as a liquid surface, without studs.
@@ -241,12 +249,16 @@ pub fn mesh_section(reg: &ShapeRegistry, world: &World, pos: SectionPos) -> Sect
             let face = face_of(brick.orient.apply_dir(c.dir));
             let a = (face / 2) as usize;
             let side = planes.entry((face, p[a])).or_default();
-            side.studs
-                .push((p[(a + 1) % 3], p[(a + 2) % 3], brick.kind.colour.0));
+            let colour = paint.map_or(brick.kind.colour, |p| p.studs);
+            side.studs.push((p[(a + 1) % 3], p[(a + 2) % 3], colour.0));
         }
     }
+    let cables = crate::cables::mesh(world, pos);
     let Some(extent) = extent else {
-        return SectionMesh::default();
+        return SectionMesh {
+            cables,
+            ..Default::default()
+        };
     };
 
     // Everything touching our bricks, own bricks included. Opaque bricks
@@ -294,6 +306,7 @@ pub fn mesh_section(reg: &ShapeRegistry, world: &World, pos: SectionPos) -> Sect
         }
     }
     out.free = free;
+    out.cables = cables;
     out.glass_quads = glass.quads.len() as u32;
     out.glass_studs = glass.studs.len() as u32;
     out.clear_quads = (clear.quads.len() + glass.quads.len()) as u32;

@@ -376,7 +376,7 @@ impl Session {
         // out first); anything else that can't apply would be refused.
         let into_water = match op {
             EditOp::Place(w) => w.brick(t.registry()).is_some_and(|b| t.can_place(&b)),
-            EditOp::Remove(_) => false,
+            _ => false,
         };
         if !t.predict(seq, op) && !into_water {
             return;
