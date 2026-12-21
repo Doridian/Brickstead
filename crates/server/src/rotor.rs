@@ -292,7 +292,7 @@ impl Server {
         }
         self.put_cables(&cables);
         for client in &mut self.clients {
-            client.send(ServerMsg::ConstructGone { id: c.id });
+            client.send(ServerMsg::ConstructGone { id: c.id, landed: None });
         }
         self.constructs_unsaved = true;
         log::debug!("construct {} set down, {quarters} quarter turns round", c.id);

@@ -250,9 +250,12 @@ pub enum ServerMsg {
         rot: [f32; 4],
     },
     /// The construct was set back into the world: its bricks are placed
-    /// by `Edit`s sent just before.
+    /// by `Edit`s sent just before. `landed`: the pose (offset and
+    /// rotation, as `ConstructMove`'s) it would be drawn at to sit where
+    /// they went, for clients to glide it there.
     ConstructGone {
         id: u32,
+        landed: Option<(DVec3, [f32; 4])>,
     },
     /// The client should drop this column's sections; the server will
     /// send them again if they come back into range.

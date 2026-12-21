@@ -694,6 +694,13 @@ impl App {
         if brick == self.ghost && tip == self.ghost_tip {
             return;
         }
+        // Turned (R or V): drawn turning from how it was.
+        let turned = match (self.ghost, brick) {
+            (Some(old), Some(new)) if old.kind.shape == new.kind.shape && old.orient != new.orient => {
+                Some((new, new.orient.quat() * old.orient.quat().inverse()))
+            }
+            _ => None,
+        };
         self.ghost = brick;
         self.ghost_tip = tip;
         let (Some(renderer), Some(terrain)) = (&mut self.renderer, self.session.terrain()) else {
@@ -706,6 +713,13 @@ impl App {
             Some((r.section, mesh_section(reg, &world, r.section)))
         });
         renderer.set_ghost(mesh.as_ref().map(|(p, m)| (*p, m)));
+        if let Some((b, turn)) = turned
+            && let Some(s) = reg.get(b.kind.shape)
+        {
+            let bounds = s.placed_bounds(b.orient);
+            let pivot = b.pos.as_dvec3() + (bounds.min + bounds.max).as_dvec3() / 2.0;
+            renderer.turn_ghost(pivot, turn);
+        }
         // Round it, what R and V would do to it.
         let gizmo = brick.and_then(|b| {
             let bounds = reg.get(b.kind.shape)?.placed_bounds(b.orient);
@@ -1495,6 +1509,9 @@ impl App {
                         }
                         TerrainEvent::ConstructMove(id, offset, rot) => {
                             renderer.move_construct(id, offset, rot)
+                        }
+                        TerrainEvent::ConstructSettle(id, offset, rot) => {
+                            renderer.settle_construct(id, offset, rot, crate::terrain::SETTLE_GLIDE)
                         }
                         TerrainEvent::ConstructGone(id) => renderer.remove_construct(id),
                     },

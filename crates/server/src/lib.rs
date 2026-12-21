@@ -2050,8 +2050,13 @@ impl Server {
             placed.len(),
             c.bricks.len()
         );
+        // Drawn as centre + offset + rot (p - centre), a point p of it as
+        // built lands at base + lift + turn (p - anchor0).
+        let rot = turn.quat();
+        let landed = (base + lift - c.centre).as_dvec3() + rot * (c.centre - anchor0).as_dvec3();
+        let landed = Some((landed, rot.as_quat().to_array()));
         for client in &mut self.clients {
-            client.send(ServerMsg::ConstructGone { id: c.id });
+            client.send(ServerMsg::ConstructGone { id: c.id, landed });
         }
         self.constructs_unsaved = true;
         // Anything still held by nothing (set down in mid-air) falls again.

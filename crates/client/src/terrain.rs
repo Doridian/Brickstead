@@ -17,6 +17,9 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
+use web_time::Instant;
+
+
 use glam::{DVec3, I64Vec3, IVec2, IVec3};
 use superbrick_common::connect;
 use superbrick_common::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE, SectionPos, WorldBox};
@@ -51,7 +54,46 @@ pub enum TerrainEvent {
     ),
     /// Construct `id`'s offset and rotation (see `ServerMsg::ConstructMove`).
     ConstructMove(u32, DVec3, glam::DQuat),
+    /// Construct `id` set down: glide it (over [`SETTLE_GLIDE`]) to the
+    /// offset and rotation where its bricks went. Its `ConstructGone`
+    /// follows once there.
+    ConstructSettle(u32, DVec3, glam::DQuat),
     ConstructGone(u32),
+}
+
+impl TerrainEvent {
+    /// The construct it's about, if it is.
+    fn construct(&self) -> Option<u32> {
+        match self {
+            TerrainEvent::Construct(id, ..)
+            | TerrainEvent::ConstructMove(id, ..)
+            | TerrainEvent::ConstructSettle(id, ..)
+            | TerrainEvent::ConstructGone(id) => Some(*id),
+            _ => None,
+        }
+    }
+}
+
+/// How long a construct set down takes to glide into place (seconds).
+pub const SETTLE_GLIDE: f64 = 0.25;
+/// Longest a change is held back for the sections it touches (seconds).
+const HOLD_MAX: f64 = 1.0;
+
+/// Bricks moving between the world and a construct (§6.2): the
+/// construct's events, held back with the meshes of the sections the move
+/// touched until all of those are meshed, then shown in one frame, so its
+/// bricks are never drawn twice or not at all.
+struct Hold {
+    /// Constructs whose events wait with it.
+    ids: HashSet<u32>,
+    /// Sections to be meshed before it's shown.
+    waiting: HashSet<SectionPos>,
+    /// Their meshes so far, and the construct's events, in order.
+    stash: Vec<TerrainEvent>,
+    after: Vec<TerrainEvent>,
+    /// Not shown before (a glide into place), and shown by then whatever.
+    until: Instant,
+    deadline: Instant,
 }
 
 /// One of our own edits, applied before the server confirmed it.
@@ -116,6 +158,8 @@ pub struct Terrain {
     power: Power,
     /// Turning parts that turn, and how fast (§5.5).
     spins: HashMap<I64Vec3, f32>,
+    /// Changes between bricks and constructs held back, oldest first.
+    holds: Vec<Hold>,
 
     ctx: Arc<Context>,
 }
@@ -181,6 +225,7 @@ impl Terrain {
             meshing: HashSet::new(),
             meshed: HashSet::new(),
             unmeshed: HashSet::new(),
+            holds: Vec::new(),
             dirty: false,
         }
     }
@@ -299,6 +344,19 @@ impl Terrain {
                         rot: glam::DQuat::IDENTITY,
                     },
                 );
+                // Shown once the sections it came out of are meshed without
+                // it.
+                let around = all.iter().fold(None, |b: Option<WorldBox>, x| {
+                    let p = WorldBox {
+                        min: x.pos,
+                        max: x.pos + 1,
+                    };
+                    Some(b.map_or(p, |b| WorldBox {
+                        min: b.min.min(p.min),
+                        max: b.max.max(p.max),
+                    }))
+                });
+                self.hold(id, around, 0.0);
                 self.mesh_construct(id, emit);
             }
             ServerMsg::ConstructLit {
@@ -320,11 +378,35 @@ impl Terrain {
                 if let Some(c) = self.constructs.get_mut(&id) {
                     (c.offset, c.rot) = (offset, rot);
                 }
-                emit(TerrainEvent::ConstructMove(id, offset, rot))
+                self.out(TerrainEvent::ConstructMove(id, offset, rot), emit)
             }
-            ServerMsg::ConstructGone { id } => {
+            ServerMsg::ConstructGone { id, landed } => {
+                // Where its bricks went: glide there, and go once their
+                // sections are meshed with them in.
+                let landed = landed.map(|(o, r)| (o, glam::Quat::from_array(r).normalize().as_dquat()));
+                let around = self.constructs.get(&id).and_then(|c| {
+                    let (offset, rot) = landed.unwrap_or((c.offset, c.rot));
+                    let mut b: Option<WorldBox> = None;
+                    for (pos, section) in c.world.sections() {
+                        for (_, brick) in section.iter() {
+                            let p = pos.origin() + brick.pos.get().as_i64vec3();
+                            let at = c.centre + offset + rot * (p.as_dvec3() - c.centre);
+                            let at = at.round().as_i64vec3();
+                            let me = WorldBox { min: at, max: at + 1 };
+                            b = Some(b.map_or(me, |b| WorldBox {
+                                min: b.min.min(me.min),
+                                max: b.max.max(me.max),
+                            }));
+                        }
+                    }
+                    b
+                });
                 self.constructs.remove(&id);
-                emit(TerrainEvent::ConstructGone(id))
+                if let Some((offset, rot)) = landed {
+                    self.out(TerrainEvent::ConstructSettle(id, offset, rot), emit);
+                }
+                self.hold(id, around, if landed.is_some() { SETTLE_GLIDE } else { 0.0 });
+                self.out(TerrainEvent::ConstructGone(id), emit);
             }
             ServerMsg::Welcome { .. }
             | ServerMsg::Players(_)
@@ -338,7 +420,7 @@ impl Terrain {
     /// Mesh construct `id` as it's drawn now (its pipes and fibres lit and
     /// its batteries as full as the server says; full, new, if it hasn't)
     /// and hand it over.
-    fn mesh_construct(&self, id: u32, emit: &mut impl FnMut(TerrainEvent)) {
+    fn mesh_construct(&mut self, id: u32, emit: &mut impl FnMut(TerrainEvent)) {
         let Some(c) = self.constructs.get(&id) else {
             return;
         };
@@ -409,7 +491,75 @@ impl Terrain {
                 t
             })
             .collect();
-        emit(TerrainEvent::Construct(id, c.centre, meshes, turners));
+        let event = TerrainEvent::Construct(id, c.centre, meshes, turners);
+        match self.holds.iter().rposition(|h| h.ids.contains(&id)) {
+            Some(i) => self.holds[i].after.push(event),
+            None => emit(event),
+        }
+    }
+
+    /// Hand on a construct's event, or hold it back with the rest of its
+    /// held ones.
+    fn out(&mut self, event: TerrainEvent, emit: &mut impl FnMut(TerrainEvent)) {
+        let held = event
+            .construct()
+            .and_then(|id| self.holds.iter().rposition(|h| h.ids.contains(&id)));
+        match held {
+            Some(i) => self.holds[i].after.push(event),
+            None => emit(event),
+        }
+    }
+
+    /// Hold construct `id`'s events back until the sections around
+    /// `around` waiting to be meshed are, and at least `glide` seconds.
+    fn hold(&mut self, id: u32, around: Option<WorldBox>, glide: f64) {
+        let reach = light::REACH as i64 + MAX_BRICK_EXTENT as i64;
+        let waiting: HashSet<SectionPos> = around
+            .map(|b| {
+                let (lo, hi) = (
+                    SectionPos::containing(b.min - reach).0,
+                    SectionPos::containing(b.max + reach).0,
+                );
+                self.unmeshed
+                    .iter()
+                    .chain(&self.meshing)
+                    .copied()
+                    .filter(|p| p.0.cmpge(lo).all() && p.0.cmple(hi).all())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let now = Instant::now();
+        let held = self.holds.iter().any(|h| h.ids.contains(&id));
+        if waiting.is_empty() && glide == 0.0 && !held {
+            return;
+        }
+        self.holds.push(Hold {
+            ids: HashSet::from([id]),
+            waiting,
+            stash: Vec::new(),
+            after: Vec::new(),
+            until: now + Duration::from_secs_f64(glide),
+            deadline: now + Duration::from_secs_f64(glide + HOLD_MAX),
+        });
+    }
+
+    /// Show what's been held long enough, in order.
+    fn release(&mut self, emit: &mut impl FnMut(TerrainEvent)) {
+        let now = Instant::now();
+        // Oldest first, and none past one still held for the same
+        // construct.
+        let mut blocked: HashSet<u32> = HashSet::new();
+        let mut keep = Vec::new();
+        for h in std::mem::take(&mut self.holds) {
+            let ready = (h.waiting.is_empty() && now >= h.until) || now >= h.deadline;
+            if ready && h.ids.is_disjoint(&blocked) {
+                h.stash.into_iter().chain(h.after).for_each(&mut *emit);
+            } else {
+                blocked.extend(h.ids.iter().copied());
+                keep.push(h);
+            }
+        }
+        self.holds = keep;
     }
 
     /// The sections the client has.
@@ -889,16 +1039,31 @@ impl Terrain {
                         for t in &mut turners {
                             t.mesh.light = mesh.light.clone();
                         }
-                        if mesh.is_empty() {
-                            emit(TerrainEvent::Remove(pos));
-                        } else {
-                            emit(TerrainEvent::Upload(pos, mesh));
+                        let events = [
+                            if mesh.is_empty() {
+                                TerrainEvent::Remove(pos)
+                            } else {
+                                TerrainEvent::Upload(pos, mesh)
+                            },
+                            TerrainEvent::Turners(pos, turners),
+                        ];
+                        // Held back with a change to bricks it shows.
+                        let again = self.remesh.contains(&pos) || self.unmeshed.contains(&pos);
+                        match self.holds.iter_mut().find(|h| h.waiting.contains(&pos)) {
+                            Some(h) => {
+                                if !again {
+                                    h.waiting.remove(&pos);
+                                }
+                                h.stash.extend(events);
+                            }
+                            None => events.into_iter().for_each(&mut emit),
                         }
-                        emit(TerrainEvent::Turners(pos, turners));
                     }
                 }
             }
         }
+
+        self.release(&mut emit);
 
         let cap = self.jobs.capacity();
         if self.dirty {
@@ -1157,6 +1322,117 @@ mod tests {
                 start.elapsed()
             );
         }
+    }
+
+    /// Each frame: when, and what it showed.
+    type Frames = Vec<(Instant, Vec<Shown>)>;
+
+    /// What a frame showed, for `bricks_are_never_drawn_twice_or_not_at_all`.
+    #[derive(Debug, PartialEq)]
+    enum Shown {
+        Section(SectionPos),
+        Construct(u32),
+        Settle(u32),
+        Gone(u32),
+    }
+
+    /// A tower cut through falls as a construct and lands on its stump:
+    /// the construct shows in the frame its section is shown without its
+    /// bricks, and on landing it glides into place, then goes in the frame
+    /// its section shows them back in. So its bricks never flicker.
+    #[test]
+    fn bricks_are_never_drawn_twice_or_not_at_all() {
+        use superbrick_common::protocol::WireBrick;
+        let mut server = Server::new(1, None);
+        let end = server.connect();
+        let mut t = Terrain::new(1);
+        let ground = t.ctx.wg.surface_height(5, 5);
+        let cam = DVec3::new(5.0, ground as f64 + 200.0, 5.0);
+        end.send(ClientMsg::Hello {
+            gen_version: GEN_VERSION,
+            player: [0; 16],
+        })
+        .unwrap();
+        end.send(ClientMsg::Position(cam)).unwrap();
+        let mut frames: Frames = Vec::new();
+        // Run until idle (and while `more`), keeping what's shown.
+        let run = |server: &mut Server, t: &mut Terrain, frames: &mut Frames, more: &dyn Fn(&Frames) -> bool| {
+            let start = Instant::now();
+            let mut idle = 0;
+            while idle < 5 || more(frames) {
+                let mut shown = Vec::new();
+                let mut on = |e: TerrainEvent| match e {
+                    TerrainEvent::Upload(p, _) | TerrainEvent::Remove(p) => shown.push(Shown::Section(p)),
+                    TerrainEvent::Construct(id, ..) => shown.push(Shown::Construct(id)),
+                    TerrainEvent::ConstructSettle(id, ..) => shown.push(Shown::Settle(id)),
+                    TerrainEvent::ConstructGone(id) => shown.push(Shown::Gone(id)),
+                    _ => {}
+                };
+                server.tick();
+                while let Some(msg) = end.try_recv().unwrap() {
+                    t.handle(msg, &mut on);
+                }
+                t.update(cam, Duration::from_millis(50), &mut on);
+                frames.push((Instant::now(), shown));
+                idle = if t.is_idle() && t.holds.is_empty() { idle + 1 } else { 0 };
+                assert!(start.elapsed() < Duration::from_secs(120), "stuck");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        run(&mut server, &mut t, &mut frames, &|_: &Frames| false);
+        let (_, _, dist) = t.raycast(cam, DVec3::NEG_Y, 1000.0).expect("ground");
+        let top = (cam.y - dist).round() as i64;
+        let reg = &t.ctx.reg;
+        let brick = |k: i64| {
+            WireBrick::new(&Brick {
+                kind: superbrick_common::shape::BrickKind {
+                    shape: reg.by_name("brick_1x1").unwrap(),
+                    colour: superbrick_common::colour::RED,
+                },
+                pos: I64Vec3::new(0, top + 12 * k, 0),
+                orient: Default::default(),
+                flags: Default::default(),
+                state: 0,
+            })
+        };
+        let tower: Vec<_> = (0..5).map(brick).collect();
+        for (i, b) in tower.iter().enumerate() {
+            end.send(ClientMsg::Edit(i as u32, EditOp::Place(*b))).unwrap();
+        }
+        run(&mut server, &mut t, &mut frames, &|_: &Frames| false);
+        // Cut from straight above: the three above fall onto the stump.
+        let from = frames.len();
+        end.send(ClientMsg::Edit(9, EditOp::Remove(tower[1]))).unwrap();
+        // Fallen onto its stump and come to rest, it's set down (G).
+        let falling = |f: &Frames| f.len() < from + 150;
+        run(&mut server, &mut t, &mut frames, &falling);
+        let id = frames[from..]
+            .iter()
+            .flat_map(|(_, s)| s)
+            .find_map(|e| match e {
+                Shown::Construct(id) => Some(*id),
+                _ => None,
+            })
+            .expect("it fell");
+        end.send(ClientMsg::Position(DVec3::new(5.0, top as f64 + 100.0, 60.0))).unwrap();
+        end.send(ClientMsg::Settle { id }).unwrap();
+        let landing = |f: &Frames| !f[from..].iter().any(|(_, s)| s.contains(&Shown::Gone(id)));
+        run(&mut server, &mut t, &mut frames, &landing);
+        let after = &frames[from..];
+        let at = |want: &dyn Fn(&Shown) -> bool| after.iter().position(|(_, s)| s.iter().any(want));
+        let section = SectionPos::containing(tower[2].pos.into());
+        let spawned = at(&|e| *e == Shown::Construct(id)).unwrap();
+        let first_mesh = at(&|e| *e == Shown::Section(section)).unwrap();
+        assert_eq!(spawned, first_mesh, "shown with its section meshed without it");
+        let settle = at(&|e| *e == Shown::Settle(id)).unwrap_or_else(|| panic!("glides into place: {:?}", after.iter().map(|f| &f.1).filter(|s| !s.is_empty()).collect::<Vec<_>>()));
+        let gone = at(&|e| *e == Shown::Gone(id)).unwrap();
+        assert!(after[gone].0 - after[settle].0 >= Duration::from_secs_f64(SETTLE_GLIDE * 0.9));
+        let landed = SectionPos::containing(tower[1].pos.into());
+        let meshed = after[settle..]
+            .iter()
+            .position(|(_, s)| s.contains(&Shown::Section(landed)))
+            .map(|i| i + settle);
+        assert_eq!(meshed, Some(gone), "gone with its section meshed with it in");
     }
 
     /// Streaming from an in-process server meshes everything inside the

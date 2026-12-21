@@ -274,6 +274,9 @@ pub struct Renderer {
     shadow_bind: wgpu::BindGroup,
     /// Placement preview, drawn translucent over everything else.
     ghost: Option<(SectionPos, GpuSection)>,
+    /// The ghost just turned (R or V): the point it turns about, the turn
+    /// it's drawn back by to begin with, and seconds since.
+    ghost_turn: Option<(DVec3, DQuat, f64)>,
     /// Other players: one mesh, drawn at each origin.
     avatar: Option<GpuSection>,
     avatars: Vec<(DVec3, DQuat)>,
@@ -849,6 +852,7 @@ impl Renderer {
             shadow,
             shadow_bind,
             ghost: None,
+            ghost_turn: None,
             avatar: None,
             avatars: Vec::new(),
             sky_gpu,
@@ -993,6 +997,25 @@ impl Renderer {
     /// Show a translucent placement preview, or none.
     pub fn set_ghost(&mut self, ghost: Option<(SectionPos, &SectionMesh)>) {
         self.ghost = ghost.map(|(pos, mesh)| (pos, self.gpu_section(mesh)));
+        if self.ghost.is_none() {
+            self.ghost_turn = None;
+        }
+    }
+
+    /// The ghost was just turned by `turn` about `pivot`: draw it turning
+    /// there from where it was.
+    pub fn turn_ghost(&mut self, pivot: DVec3, turn: DQuat) {
+        // From wherever it's drawn now, if it was still turning.
+        let now = self.ghost_rot().unwrap_or(DQuat::IDENTITY);
+        self.ghost_turn = Some((pivot, (turn.inverse() * now).normalize(), 0.0));
+    }
+
+    /// How the ghost is turned now, back from where it's going.
+    fn ghost_rot(&self) -> Option<DQuat> {
+        let (_, from, t) = self.ghost_turn?;
+        let k = (t / GHOST_TURN).min(1.0);
+        let k = k * k * (3.0 - 2.0 * k);
+        Some(from.slerp(DQuat::IDENTITY, k))
     }
 
     /// The mesh drawn for each other player.
@@ -1240,6 +1263,14 @@ impl Renderer {
         self.constructs.insert(id, (glide, gpu, parts));
     }
 
+    /// Glide construct `id` into place where it's set down, over `span`
+    /// seconds, easing in and out.
+    pub fn settle_construct(&mut self, id: u32, offset: DVec3, rot: DQuat, span: f64) {
+        if let Some(c) = self.constructs.get_mut(&id) {
+            c.0.glide(offset, rot, span, true);
+        }
+    }
+
     pub fn move_construct(&mut self, id: u32, offset: DVec3, rot: DQuat) {
         if let Some(c) = self.constructs.get_mut(&id) {
             c.0.retarget(offset, rot);
@@ -1263,6 +1294,12 @@ impl Renderer {
 
     /// Move falling constructs on toward their latest server offsets.
     pub fn advance(&mut self, dt: f32) {
+        if let Some(turn) = &mut self.ghost_turn {
+            turn.2 += dt as f64;
+            if turn.2 >= GHOST_TURN {
+                self.ghost_turn = None;
+            }
+        }
         for (glide, _, parts) in self.constructs.values_mut() {
             let before: Vec<DVec3> = parts.iter().map(|p| glide.place(p.pivot).0).collect();
             glide.advance(dt as f64);
@@ -1486,7 +1523,13 @@ impl Renderer {
         let casting = moving.len();
         let mut moving = moving;
         if let Some((pos, g)) = &self.gizmo {
-            moving.push(((pos.origin().as_dvec3(), DQuat::IDENTITY), g));
+            // Turning with the ghost it's round.
+            let origin = pos.origin().as_dvec3();
+            let at = match (self.ghost_turn, self.ghost_rot()) {
+                (Some((pivot, ..)), Some(r)) => (pivot + r * (origin - pivot), r),
+                _ => (origin, DQuat::IDENTITY),
+            };
+            moving.push((at, g));
         }
         let particles_at = lods_at + lods.len() as u32;
         let moving_at = particles_at + self.particles.is_some() as u32;
@@ -1495,9 +1538,13 @@ impl Renderer {
             .iter()
             .map(|(pos, _)| (pos.origin().as_dvec3(), 1.0, still))
             .chain(
-                self.ghost
-                    .as_ref()
-                    .map(|(pos, _)| (pos.origin().as_dvec3(), 1.0, still)),
+                self.ghost.as_ref().map(|(pos, _)| {
+                    let origin = pos.origin().as_dvec3();
+                    match (self.ghost_turn, self.ghost_rot()) {
+                        (Some((pivot, ..)), Some(r)) => (pivot + r * (origin - pivot), 1.0, r),
+                        _ => (origin, 1.0, still),
+                    }
+                }),
             )
             .chain(avatars.iter().map(|&(a, rot)| (a, 1.0, rot)))
             .chain(
@@ -2662,9 +2709,15 @@ struct Glide {
     centre: DVec3,
     from: (DVec3, DQuat),
     to: (DVec3, DQuat),
-    /// Seconds since the last update.
+    /// Seconds since the last update, and how long it glides for; eased
+    /// in and out (setting down) or straight (following the server).
     t: f64,
+    span: f64,
+    eased: bool,
 }
+
+/// Seconds the ghost takes to turn when R or V turns it.
+const GHOST_TURN: f64 = 0.12;
 
 /// Seconds between server updates.
 const SERVER_TICK: f64 = 1.0 / 30.0;
@@ -2677,12 +2730,15 @@ impl Glide {
             from: rest,
             to: rest,
             t: 0.0,
+            span: SERVER_TICK,
+            eased: false,
         }
     }
 
     /// Offset and rotation as drawn now.
     fn now(&self) -> (DVec3, DQuat) {
-        let k = (self.t / SERVER_TICK).min(1.0);
+        let k = (self.t / self.span).min(1.0);
+        let k = if self.eased { k * k * (3.0 - 2.0 * k) } else { k };
         (
             self.from.0.lerp(self.to.0, k),
             self.from.1.slerp(self.to.1, k),
@@ -2690,9 +2746,15 @@ impl Glide {
     }
 
     fn retarget(&mut self, offset: DVec3, rot: DQuat) {
+        self.glide(offset, rot, SERVER_TICK, false);
+    }
+
+    fn glide(&mut self, offset: DVec3, rot: DQuat, span: f64, eased: bool) {
         self.from = self.now();
         self.to = (offset, rot);
         self.t = 0.0;
+        self.span = span;
+        self.eased = eased;
     }
 
     fn advance(&mut self, dt: f64) {

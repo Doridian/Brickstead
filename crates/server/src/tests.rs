@@ -486,11 +486,49 @@ fn rest(server: &mut Server, a: &ClientEnd, id: u32, ticks: u32) -> (Vec<ServerM
 
 /// Settle construct `id` from `at`; returns the bricks it placed.
 fn settle(server: &mut Server, a: &ClientEnd, id: u32, at: DVec3) -> Vec<WireBrick> {
+    let (built, centre) = server
+        .constructs
+        .iter()
+        .find(|c| c.id == id)
+        .map(|c| (c.bricks.clone(), c.centre))
+        .expect("a construct");
     a.send(ClientMsg::Position(at)).unwrap();
     a.send(ClientMsg::Settle { id }).unwrap();
     server.tick();
     let msgs = drain(a);
-    assert!(msgs.contains(&ServerMsg::ConstructGone { id }), "settled");
+    let landed = msgs.iter().find_map(|m| match m {
+        ServerMsg::ConstructGone { id: i, landed } if *i == id => Some(*landed),
+        _ => None,
+    });
+    let Some(Some((offset, rot))) = landed else {
+        panic!("settled, saying where: {landed:?}");
+    };
+    // Drawn at that pose, each brick's middle is where it was placed.
+    let reg = &server.reg;
+    let middle = |b: &Brick| {
+        let bounds = reg.get(b.kind.shape).unwrap().placed_bounds(b.orient);
+        b.pos.as_dvec3() + (bounds.min + bounds.max).as_dvec3() / 2.0
+    };
+    let rot = glam::Quat::from_array(rot).as_dquat();
+    let placed: Vec<Brick> = edits(&msgs)
+        .into_iter()
+        .filter_map(|(_, _, op)| match op {
+            EditOp::Place(w) => w.brick(reg),
+            _ => None,
+        })
+        .collect();
+    // (Some may be lost landing, but each placed is one of them.)
+    let c = centre.as_dvec3();
+    for p in &placed {
+        assert!(
+            built
+                .iter()
+                .any(|b| b.kind.shape == p.kind.shape && (c + offset + rot * (middle(b) - c)).distance(middle(p)) < 0.5),
+            "{:?} placed at {}, drawn landing elsewhere",
+            p.kind,
+            middle(p)
+        );
+    }
     // Each section's edits follow on from each other, or clients would
     // have to fetch the section again.
     let mut last: HashMap<SectionPos, u64> = HashMap::new();
