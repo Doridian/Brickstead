@@ -3,14 +3,17 @@
 //! their own while it's driven. Key sensors read the pilot's keys; motors
 //! run as their inputs say, and turn its wheels and propellers.
 //!
-//! On board, a power network with a panel or battery is taken to have
-//! charge, whatever the time of day.
+//! Its power networks store and spend energy as the world's do (§5.2):
+//! its batteries start as full as they were, its panels charge them as
+//! the sun shines, and its motors draw while they run.
+
+use std::collections::HashMap;
 
 use glam::I64Vec3;
 
 use crate::cable::{Cable, CableKind};
 use crate::kinetic::{self, Turning};
-use crate::power::{self, Circuit, Part, Role, Roles};
+use crate::power::{self, Circuit, Flow, Part, Role, Roles};
 use crate::shape::ShapeRegistry;
 use crate::world::{Brick, World};
 
@@ -21,6 +24,14 @@ pub struct Machine {
     /// Whether each part reaches a panel or battery, through the relays
     /// carrying power now.
     live: Vec<bool>,
+    /// Each part's power network (as if every relay carried power), and
+    /// each network's energy.
+    of: Vec<usize>,
+    flows: Vec<Flow>,
+    /// Its batteries, by part.
+    batteries: Vec<usize>,
+    /// The time of day energy was last worked out to.
+    last: Option<f64>,
     /// The turning parts, by part index.
     turning: Vec<(usize, Turning)>,
     belts: Vec<(I64Vec3, I64Vec3)>,
@@ -30,8 +41,14 @@ pub struct Machine {
 
 impl Machine {
     /// The machinery among `bricks` (in world units) and `cables`, with
-    /// every signal off.
-    pub fn new(reg: &ShapeRegistry, bricks: &[Brick], cables: &[Cable]) -> Self {
+    /// every signal off and each battery as full as `fills` says (0 to 1,
+    /// by its brick's position; full, new, if not there).
+    pub fn new(
+        reg: &ShapeRegistry,
+        bricks: &[Brick],
+        cables: &[Cable],
+        fills: &HashMap<I64Vec3, f32>,
+    ) -> Self {
         // Worked out on the cells' grid: a vehicle that fell to where it
         // was boarded can be anywhere.
         let shift = bricks
@@ -73,8 +90,23 @@ impl Machine {
             .filter(|c| c.kind() == CableKind::Belt)
             .map(|c| (c.a(), c.b()))
             .collect();
+        let (of, nets) = power::networks(&parts, |_| true);
+        let batteries: Vec<usize> = (0..parts.len())
+            .filter(|&i| matches!(parts[i].role, Role::Battery(_)))
+            .collect();
+        let mut stored = vec![0.0; nets.len()];
+        for &i in &batteries {
+            if let Role::Battery(c) = parts[i].role {
+                stored[of[i]] += c * fills.get(&(parts[i].pos + shift)).copied().unwrap_or(1.0);
+            }
+        }
+        let flows = nets.iter().zip(stored).map(|(n, s)| Flow::new(n, s)).collect();
         let mut m = Self {
             live: Vec::new(),
+            of,
+            flows,
+            batteries,
+            last: None,
             parts,
             circuit,
             signals,
@@ -95,22 +127,57 @@ impl Machine {
             .collect();
     }
 
-    /// One gate delay on, with the pilot holding `keys` (by
-    /// [`Key::bit`](power::Key::bit)). Returns whether any signal changed.
-    pub fn step(&mut self, keys: u64) -> bool {
+    /// Whether part `i` has power now.
+    fn powered(&self, i: usize) -> bool {
+        self.live[i] && self.flows[self.of[i]].on
+    }
+
+    /// One gate delay on, at time of day `day`, with the pilot holding
+    /// `keys` (by [`Key::bit`](power::Key::bit)): energy flows since the
+    /// last, then the logic steps. Returns whether any signal, which
+    /// networks have power, or how full their batteries look changed.
+    pub fn step(&mut self, keys: u64, day: f64) -> bool {
+        let from = self.last.unwrap_or(day);
+        self.last = Some(day);
+        let demand = power::demand(&self.parts, &self.of, self.flows.len(), &self.circuit, &self.signals);
+        let mut changed = false;
+        let sun = |d: f64| power::sun(d);
+        for (f, d) in self.flows.iter_mut().zip(demand) {
+            let was = (f.on, f.gauge());
+            f.advance(from, day, d, sun);
+            changed |= (f.on, f.gauge()) != was;
+        }
         let powered: Vec<bool> = self
             .circuit
             .elements
             .iter()
-            .map(|e| self.live[e.part])
+            .map(|e| self.powered(e.part))
             .collect();
-        let next = self.circuit.step(&self.signals, &powered, true, keys);
-        if next == self.signals {
-            return false;
+        let sunny = power::sun(day) > 0.02;
+        let next = self.circuit.step(&self.signals, &powered, sunny, keys);
+        if next != self.signals {
+            self.signals = next;
+            self.relive();
+            changed = true;
         }
-        self.signals = next;
-        self.relive();
-        true
+        changed
+    }
+
+    /// How full each battery is, 0 to 1, by its brick's position: to keep
+    /// when it stops.
+    pub fn fills(&self) -> Vec<(I64Vec3, f32)> {
+        self.batteries
+            .iter()
+            .map(|&i| (self.parts[i].pos + self.shift, self.flows[self.of[i]].fill()))
+            .collect()
+    }
+
+    /// How many gauge segments each battery shows, by its brick's position.
+    pub fn levels(&self) -> Vec<(I64Vec3, u8)> {
+        self.batteries
+            .iter()
+            .map(|&i| (self.parts[i].pos + self.shift, self.flows[self.of[i]].gauge()))
+            .collect()
     }
 
     /// Its light pipes and fibres carrying a signal now: by brick
@@ -139,7 +206,7 @@ impl Machine {
     pub fn turning(&self) -> Vec<(Turning, Option<f32>, f32)> {
         let parts: Vec<Turning> = self.turning.iter().map(|t| t.1).collect();
         let drive = self.circuit.motor_drive(&self.signals);
-        let live = |k: usize| self.live[self.turning[k].0];
+        let live = |k: usize| self.powered(self.turning[k].0);
         let now = kinetic::solve_with(&parts, &self.belts, |k| {
             live(k).then(|| drive.get(&self.turning[k].0).copied().unwrap_or(1.0))
         });
@@ -170,6 +237,11 @@ mod tests {
     use crate::orientation::{Dir, Orientation};
     use crate::power::Key;
     use crate::shape::{BrickKind, Colour};
+
+    /// Every battery among `bricks` full.
+    fn full(bricks: &[Brick]) -> HashMap<I64Vec3, f32> {
+        bricks.iter().map(|b| (b.pos, 1.0)).collect()
+    }
 
     /// `name` with its lowest corner at `min`.
     fn piece(reg: &ShapeRegistry, name: &str, colour: Colour, orient: Orientation, min: [i64; 3]) -> Brick {
@@ -239,7 +311,7 @@ mod tests {
             .collect();
             let cables = [fiber(exit(&reg, &w, Dir::PosY, 0), exit(&reg, &m, Dir::NegX, 0))
                 .moved(|p| p + off, |d| d)];
-            let mut machine = Machine::new(&reg, &bricks, &cables);
+            let mut machine = Machine::new(&reg, &bricks, &cables, &full(&bricks));
             let full = machine.turning()[0].2;
             assert!(full != 0.0);
             assert_eq!(motor(&machine), Some(0.0), "wired, it waits for a signal");
@@ -249,7 +321,7 @@ mod tests {
                 (Key::W.bit() | Key::S.bit(), 0.0),
                 (0, 0.0),
             ] {
-                machine.step(keys);
+                machine.step(keys, 0.5);
                 assert_eq!(motor(&machine), Some(want), "keys {keys:b}");
             }
         }
@@ -278,7 +350,7 @@ mod tests {
             fiber(exit(&reg, &w, Dir::PosY, 0), exit(&reg, &not, Dir::NegZ, 0)),
             fiber(exit(&reg, &not, Dir::PosZ, 0), exit(&reg, &m, Dir::NegX, 0)),
         ];
-        let machine = Machine::new(&reg, &bricks, &cables);
+        let machine = Machine::new(&reg, &bricks, &cables, &full(&bricks));
         assert_eq!(machine.turning()[0].2, 0.0, "the motor isn't wired to power");
         // A wire from the connector into the motor's power port on top.
         let port = cable::exits_of(&reg, &m, CableKind::Wire).unwrap()[0];
@@ -289,12 +361,77 @@ mod tests {
             CableKind::Wire,
             colour::BLACK,
         ));
-        let mut machine = Machine::new(&reg, &bricks, &cables);
+        let mut machine = Machine::new(&reg, &bricks, &cables, &full(&bricks));
         let full = machine.turning()[0].2;
-        machine.step(0);
+        machine.step(0, 0.5);
         assert_eq!(motor(&machine), Some(full), "NOT nothing: on");
-        machine.step(Key::W.bit());
-        machine.step(Key::W.bit());
+        machine.step(Key::W.bit(), 0.5);
+        machine.step(Key::W.bit(), 0.5);
         assert_eq!(motor(&machine), Some(0.0), "NOT W: off");
+    }
+
+    /// A motor running draws its battery down, and stops when it's flat;
+    /// standing, it draws nothing. Its panel charges it by day.
+    #[test]
+    fn motors_run_their_batteries_flat() {
+        let reg = ShapeRegistry::builtin();
+        let id = Orientation::IDENTITY;
+        let grey = colour::DARK_GREY;
+        let w = piece(&reg, "key_w", grey, id, [0, 4, 60]);
+        let m = piece(&reg, "motor", grey, id, [60, 4, 0]);
+        let plug = piece(&reg, "wire_connector", grey, id, [20, 4, 0]);
+        let battery = piece(&reg, "battery_1x1", grey, id, [0, 4, 0]);
+        let bricks = [
+            piece(&reg, "plate_8x8", colour::COPPER, id, [0, 0, 0]),
+            battery,
+            w,
+            m,
+            plug,
+        ];
+        let cables = vec![
+            fiber(exit(&reg, &w, Dir::PosY, 0), exit(&reg, &m, Dir::NegX, 0)),
+            Cable::new(
+                exit(&reg, &plug, Dir::PosX, 0),
+                cable::exits_of(&reg, &m, CableKind::Wire).unwrap()[0],
+                CableKind::Wire,
+                colour::BLACK,
+            ),
+        ];
+        let half = HashMap::from([(battery.pos, 0.5)]);
+        let mut machine = Machine::new(&reg, &bricks, &cables, &half);
+        // At midnight, a gate step a game second: W held, it runs...
+        let step = 1.0 / crate::protocol::DAY_SECONDS;
+        let mut day = 0.0;
+        machine.step(Key::W.bit(), day);
+        machine.step(Key::W.bit(), day);
+        assert_ne!(motor(&machine), Some(0.0));
+        let fill = |m: &Machine| m.fills()[0].1;
+        let start = fill(&machine);
+        for _ in 0..10 {
+            day += step;
+            machine.step(Key::W.bit(), day);
+        }
+        assert!(fill(&machine) < start, "drawn down: {}", fill(&machine));
+        // ...standing (once the key's let go through), it draws only
+        // what the logic does...
+        for _ in 0..3 {
+            day += step;
+            machine.step(0, day);
+        }
+        assert_eq!(motor(&machine), Some(0.0));
+        let standing = fill(&machine);
+        for _ in 0..10 {
+            day += step;
+            machine.step(0, day);
+        }
+        assert!(standing - fill(&machine) < 0.1 * (start - standing));
+        // ...and run flat, it stops.
+        for _ in 0..2000 {
+            day += step;
+            machine.step(Key::W.bit(), day);
+        }
+        assert_eq!(fill(&machine), 0.0);
+        assert_eq!(motor(&machine), Some(0.0), "flat");
+        assert_eq!(machine.levels()[0].1, 0);
     }
 }

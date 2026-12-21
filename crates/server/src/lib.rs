@@ -151,6 +151,26 @@ struct SavedConstruct {
     /// Its turntable, if it's turning on one.
     rotor: Option<SavedRotor>,
     cables: Vec<Cable>,
+    /// How full its batteries are, 0 to 1, by brick position.
+    fills: Vec<([i64; 3], f32)>,
+}
+
+/// How constructs were saved before batteries stored energy: read still.
+#[derive(bitcode::Encode, bitcode::Decode)]
+struct SavedConstructV4 {
+    id: u32,
+    bricks: Vec<WireBrick>,
+    centre: [i64; 3],
+    at: [f64; 3],
+    rot: [f64; 4],
+    rotor: Option<SavedRotor>,
+    cables: Vec<Cable>,
+}
+
+#[derive(bitcode::Encode, bitcode::Decode)]
+struct SavedConstructsV4 {
+    shapes: Vec<String>,
+    list: Vec<SavedConstructV4>,
 }
 
 /// `constructs.bin` after its header: shapes by name, so it survives
@@ -164,6 +184,27 @@ struct SavedConstructs {
 /// A turning structure's turntable as saved: where it is, its axis's
 /// middle point and direction, how far it has turned and how fast last.
 type SavedRotor = ([i64; 3], [i64; 3], u8, f64, f32);
+
+/// `signals.bin`: the light pipes lit, and how full each battery is (0
+/// to 1), after [`SIGNALS_MAGIC`]; before batteries stored energy, a bare
+/// list of the pipes.
+#[derive(Default, bitcode::Encode, bitcode::Decode)]
+struct SavedSignals {
+    pipes: Vec<[i64; 3]>,
+    batteries: Vec<([i64; 3], f32)>,
+}
+
+const SIGNALS_MAGIC: &[u8] = b"SBS2";
+
+fn read_signals(data: &[u8]) -> Result<SavedSignals, bitcode::Error> {
+    match data.strip_prefix(SIGNALS_MAGIC) {
+        Some(rest) => bitcode::decode(rest),
+        None => Ok(SavedSignals {
+            pipes: bitcode::decode(data)?,
+            batteries: Vec::new(),
+        }),
+    }
+}
 
 /// A brick as saved before bricks had settings.
 #[derive(Clone, Copy, bitcode::Encode, bitcode::Decode)]
@@ -227,10 +268,11 @@ struct SavedConstructV1 {
     rot: [f64; 4],
 }
 
-/// The start of `constructs.bin`: since brick settings, and before (with
-/// shape names, with turning structures); before that, it was a bare list
+/// The start of `constructs.bin`: since batteries stored energy, and
+/// before (with brick settings, with shape names, with turning structures); before that, it was a bare list
 /// of [`SavedConstructV1`].
-const CONSTRUCTS_MAGIC: &[u8] = b"SBC4";
+const CONSTRUCTS_MAGIC: &[u8] = b"SBC5";
+const CONSTRUCTS_MAGIC_V4: &[u8] = b"SBC4";
 const CONSTRUCTS_MAGIC_V3: &[u8] = b"SBC3";
 const CONSTRUCTS_MAGIC_V2: &[u8] = b"SBC2";
 
@@ -247,6 +289,26 @@ fn read_constructs(data: &[u8], reg: &ShapeRegistry) -> Result<Vec<SavedConstruc
     if let Some(rest) = data.strip_prefix(CONSTRUCTS_MAGIC) {
         let saved: SavedConstructs = bitcode::decode(rest)?;
         let mut list = saved.list;
+        let shapes = saved.shapes;
+        renumber(&mut list, &|i| reg.by_name(shapes.get(i as usize)?).map(|s| s.0));
+        return Ok(list);
+    }
+    if let Some(rest) = data.strip_prefix(CONSTRUCTS_MAGIC_V4) {
+        let saved: SavedConstructsV4 = bitcode::decode(rest)?;
+        let mut list: Vec<SavedConstruct> = saved
+            .list
+            .into_iter()
+            .map(|c| SavedConstruct {
+                id: c.id,
+                bricks: c.bricks,
+                centre: c.centre,
+                at: c.at,
+                rot: c.rot,
+                rotor: c.rotor,
+                cables: c.cables,
+                fills: Vec::new(),
+            })
+            .collect();
         let shapes = saved.shapes;
         renumber(&mut list, &|i| reg.by_name(shapes.get(i as usize)?).map(|s| s.0));
         return Ok(list);
@@ -282,6 +344,7 @@ fn read_constructs(data: &[u8], reg: &ShapeRegistry) -> Result<Vec<SavedConstruc
                 rot: c.rot,
                 rotor: c.rotor,
                 cables: c.cables,
+                fills: Vec::new(),
             })
             .collect());
     }
@@ -293,6 +356,7 @@ fn read_constructs(data: &[u8], reg: &ShapeRegistry) -> Result<Vec<SavedConstruc
         rot,
         rotor,
         cables: Vec::new(),
+        fills: Vec::new(),
     };
     if let Some(rest) = data.strip_prefix(CONSTRUCTS_MAGIC_V2) {
         return Ok(bitcode::decode::<Vec<SavedConstructV2>>(rest)?
@@ -387,6 +451,47 @@ struct Construct {
     keys: u64,
     /// Its pipes and fibres lit, as players were last told.
     lit: Vec<[i64; 3]>,
+    /// How full its batteries are, 0 to 1, by brick position (as in
+    /// `bricks`), when its machine last stopped; and their gauges as
+    /// players were last told.
+    fills: HashMap<I64Vec3, f32>,
+    levels: Vec<([i64; 3], u8)>,
+}
+
+impl Construct {
+    /// How full its batteries are now, by brick position.
+    fn fills_now(&self) -> HashMap<I64Vec3, f32> {
+        match &self.machine {
+            Some(m) => m.fills().into_iter().collect(),
+            None => self.fills.clone(),
+        }
+    }
+
+    /// Its batteries' gauges now, by brick position, sorted.
+    fn levels_now(&self) -> Vec<([i64; 3], u8)> {
+        let mut out: Vec<([i64; 3], u8)> = match &self.machine {
+            Some(m) => m.levels().into_iter().map(|(p, l)| (p.to_array(), l)).collect(),
+            None => self
+                .fills
+                .iter()
+                .map(|(p, &f)| {
+                    let g = superbrick_common::power::GAUGE as f32;
+                    (p.to_array(), (f * g).round().clamp(0.0, g) as u8)
+                })
+                .collect(),
+        };
+        out.sort_unstable();
+        out
+    }
+
+    /// What to tell players of what's lit on it and its batteries.
+    fn lit_msg(&self) -> ServerMsg {
+        ServerMsg::ConstructLit {
+            id: self.id,
+            pipes: self.lit.clone(),
+            batteries: self.levels.clone(),
+        }
+    }
 }
 
 struct Driving {
@@ -513,19 +618,23 @@ impl Server {
             }
             _ => Vec::new(),
         };
-        let lit_pipes: HashSet<I64Vec3> = match saves.as_mut().map(|s| s.load_signals()) {
-            Some(Ok(Some(data))) => bitcode::decode::<Vec<[i64; 3]>>(&data)
-                .map(|v| v.into_iter().map(I64Vec3::from_array).collect())
-                .unwrap_or_else(|err| {
-                    log::error!("reading signals: {err}");
-                    HashSet::new()
-                }),
+        let signals = match saves.as_mut().map(|s| s.load_signals()) {
+            Some(Ok(Some(data))) => read_signals(&data).unwrap_or_else(|err| {
+                log::error!("reading signals: {err}");
+                SavedSignals::default()
+            }),
             Some(Err(err)) => {
                 log::error!("reading signals: {err}");
-                HashSet::new()
+                SavedSignals::default()
             }
-            _ => HashSet::new(),
+            _ => SavedSignals::default(),
         };
+        let lit_pipes: HashSet<I64Vec3> = signals.pipes.into_iter().map(I64Vec3::from_array).collect();
+        let fills: HashMap<I64Vec3, f32> = signals
+            .batteries
+            .into_iter()
+            .map(|(p, f)| (I64Vec3::from_array(p), f))
+            .collect();
         let mut physics = Physics::new(TICK_HZ);
         let constructs: Vec<Construct> = saved
             .into_iter()
@@ -560,12 +669,22 @@ impl Server {
                     machine: None,
                     keys: 0,
                     lit: Vec::new(),
+                    fills: s
+                        .fills
+                        .into_iter()
+                        .map(|(p, f)| (I64Vec3::from_array(p), f))
+                        .collect(),
+                    levels: Vec::new(),
                 })
             })
             .collect();
+        let mut constructs = constructs;
+        for c in &mut constructs {
+            c.levels = c.levels_now();
+        }
         let next_construct = constructs.iter().map(|c| c.id).max().unwrap_or(0);
         Self {
-            grid: grid::Grid::new(&reg, lit_pipes),
+            grid: grid::Grid::new(&reg, lit_pipes, fills),
             signals_unsaved: false,
             seen,
             seen_unsaved: false,
@@ -735,11 +854,8 @@ impl Server {
                         centre: c.centre.to_array(),
                         cables: c.cables.clone(),
                     });
-                    if !c.lit.is_empty() {
-                        self.clients[i].send(ServerMsg::ConstructLit {
-                            id: c.id,
-                            pipes: c.lit.clone(),
-                        });
+                    if !c.lit.is_empty() || !c.levels.is_empty() {
+                        self.clients[i].send(c.lit_msg());
                     }
                     self.clients[i].send(self.physics.motion(c.id, c.body, c.centre));
                 }
@@ -936,7 +1052,9 @@ impl Server {
         if changes.is_empty() {
             return;
         }
-        self.signals_unsaved |= !changes.pipes.0.is_empty() || !changes.pipes.1.is_empty();
+        self.signals_unsaved |= !changes.pipes.0.is_empty()
+            || !changes.pipes.1.is_empty()
+            || !changes.batteries.is_empty();
         let arr = |v: &[I64Vec3]| v.iter().map(|p| p.to_array()).collect::<Vec<_>>();
         let msg = ServerMsg::Lit {
             reset: false,
@@ -1095,7 +1213,12 @@ impl Server {
         if let Some(region) = region {
             self.wake_near(region);
         }
-        Some(self.touched(r.section))
+        let out = self.touched(r.section);
+        // A battery broken takes its charge with it.
+        if let EditOp::Remove(w) = op {
+            self.grid.take_fill(w.position());
+        }
+        Some(out)
     }
 
     /// Whether cable `c` may be strung: each end where a connector of its
@@ -1303,6 +1426,11 @@ impl Server {
                 None,
             );
         }
+        // Its batteries take their charge with them.
+        let fills: HashMap<I64Vec3, f32> = bricks
+            .iter()
+            .filter_map(|b| Some((b.pos, self.grid.take_fill(b.pos)?)))
+            .collect();
         self.next_construct += 1;
         let id = self.next_construct;
         log::debug!("{} bricks fall as construct {id}", bricks.len());
@@ -1348,8 +1476,12 @@ impl Server {
             machine: None,
             keys: 0,
             lit: Vec::new(),
+            fills,
+            levels: Vec::new(),
         });
-        self.constructs.len() - 1
+        let k = self.constructs.len() - 1;
+        self.light_up(k);
+        k
     }
 
     /// Whether client `i` already drives something, or can't drive (not
@@ -1487,7 +1619,8 @@ impl Server {
         // Its own machinery runs while it's driven: key sensors read the
         // pilot's keys, motors run as they're wired, and its wheels and
         // propellers drive it (§5.5).
-        let machine = superbrick_common::machine::Machine::new(&self.reg, &c.bricks, &c.cables);
+        let machine =
+            superbrick_common::machine::Machine::new(&self.reg, &c.bricks, &c.cables, &c.fills);
         let (wheels, propellers) = drives(&machine, centre, forward);
         let lift: f32 = propellers
             .iter()
@@ -1558,12 +1691,13 @@ impl Server {
     /// One gate delay on for the machinery of every driven construct, with
     /// its pilot's keys: what it drives changes as its motors do.
     fn run_machines(&mut self) {
+        let day = self.day();
         for k in 0..self.constructs.len() {
             let c = &mut self.constructs[k];
             let Some(m) = c.machine.as_mut() else {
                 continue;
             };
-            if m.step(c.keys) {
+            if m.step(c.keys, day) {
                 let forward = self.physics.forward(c.body).unwrap_or(DVec3::NEG_Z);
                 let (wheels, propellers) = drives(m, c.centre.as_dvec3(), forward);
                 self.physics.redrive(c.body, wheels, propellers);
@@ -1572,8 +1706,9 @@ impl Server {
         }
     }
 
-    /// Tell players which of construct `k`'s pipes and fibres are lit, if
-    /// that changed: those its machine lights, or none if it has none.
+    /// Tell players which of construct `k`'s pipes and fibres are lit
+    /// (those its machine lights, or none if it has none) and how full its
+    /// batteries look, if that changed.
     fn light_up(&mut self, k: usize) {
         let c = &mut self.constructs[k];
         let mut lit: Vec<[i64; 3]> = c
@@ -1582,14 +1717,13 @@ impl Server {
             .map(|m| m.lit().into_iter().map(|p| p.to_array()).collect())
             .unwrap_or_default();
         lit.sort_unstable();
-        if lit == c.lit {
+        let levels = c.levels_now();
+        if lit == c.lit && levels == c.levels {
             return;
         }
         c.lit = lit;
-        let msg = ServerMsg::ConstructLit {
-            id: c.id,
-            pipes: c.lit.clone(),
-        };
+        c.levels = levels;
+        let msg = c.lit_msg();
         for client in &mut self.clients {
             if client.player.is_some() && !client.gone {
                 client.send(msg.clone());
@@ -1620,6 +1754,7 @@ impl Server {
             let c = &mut self.constructs[k];
             if c.ride.as_ref().is_some_and(|r| r.client == id) {
                 c.ride = None;
+                c.fills = c.fills_now();
                 c.machine = None;
                 c.keys = 0;
                 self.physics.release(c.body);
@@ -1842,6 +1977,13 @@ impl Server {
                 })
             })
             .collect();
+        // Its batteries keep their charge where they land.
+        let fills = c.fills_now();
+        for (old, new) in c.bricks.iter().zip(&landed) {
+            if let Some(&f) = fills.get(&old.pos) {
+                self.grid.put_fill(new.pos + lift, f);
+            }
+        }
         // Each edit sent as it's made, so each follows on from the last.
         let mut placed = Vec::new();
         for b in &landed {
@@ -2004,6 +2146,7 @@ impl Server {
                             (r.hub.to_array(), r.pivot.to_array(), r.axis, r.angle, r.last)
                         }),
                         cables: c.cables.clone(),
+                        fills: c.fills_now().into_iter().map(|(p, f)| (p.to_array(), f)).collect(),
                     }
                 })
                 .collect();
@@ -2024,13 +2167,18 @@ impl Server {
         if let Some(saves) = self.saves.as_mut()
             && self.signals_unsaved
         {
-            let list: Vec<[i64; 3]> = self
-                .grid
-                .saved_pipes()
-                .iter()
-                .map(|p| p.to_array())
-                .collect();
-            match saves.save_signals(&bitcode::encode(&list)) {
+            let saved = SavedSignals {
+                pipes: self.grid.saved_pipes().iter().map(|p| p.to_array()).collect(),
+                batteries: self
+                    .grid
+                    .saved_fills()
+                    .into_iter()
+                    .map(|(p, f)| (p.to_array(), f))
+                    .collect(),
+            };
+            let mut data = SIGNALS_MAGIC.to_vec();
+            data.extend(bitcode::encode(&saved));
+            match saves.save_signals(&data) {
                 Ok(()) => self.signals_unsaved = false,
                 Err(err) => log::error!("saving signals: {err}"),
             }

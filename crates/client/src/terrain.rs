@@ -118,8 +118,10 @@ pub struct Terrain {
 /// A construct as the client knows it, for aiming at.
 struct Loose {
     world: World,
-    /// Its light pipes and fibres lit (§5.3), as the server says.
+    /// Its light pipes and fibres lit (§5.3), and how many gauge segments
+    /// its batteries show (§5.2), as the server says.
     lit: HashSet<I64Vec3>,
+    levels: HashMap<I64Vec3, u8>,
     centre: glam::DVec3,
     offset: glam::DVec3,
     rot: glam::DQuat,
@@ -273,6 +275,7 @@ impl Terrain {
                     Loose {
                         world,
                         lit: HashSet::new(),
+                        levels: HashMap::new(),
                         centre,
                         offset: glam::DVec3::ZERO,
                         rot: glam::DQuat::IDENTITY,
@@ -280,9 +283,17 @@ impl Terrain {
                 );
                 self.mesh_construct(id, emit);
             }
-            ServerMsg::ConstructLit { id, pipes } => {
+            ServerMsg::ConstructLit {
+                id,
+                pipes,
+                batteries,
+            } => {
                 if let Some(c) = self.constructs.get_mut(&id) {
                     c.lit = pipes.into_iter().map(I64Vec3::from_array).collect();
+                    c.levels = batteries
+                        .into_iter()
+                        .map(|(p, l)| (I64Vec3::from_array(p), l))
+                        .collect();
                     self.mesh_construct(id, emit);
                 }
             }
@@ -306,8 +317,9 @@ impl Terrain {
         }
     }
 
-    /// Mesh construct `id` as it's drawn now (its pipes and fibres lit as
-    /// the server says, its batteries shown full) and hand it over.
+    /// Mesh construct `id` as it's drawn now (its pipes and fibres lit and
+    /// its batteries as full as the server says; full, new, if it hasn't)
+    /// and hand it over.
     fn mesh_construct(&self, id: u32, emit: &mut impl FnMut(TerrainEvent)) {
         let Some(c) = self.constructs.get(&id) else {
             return;
@@ -323,7 +335,7 @@ impl Terrain {
                 section,
                 &|_| true,
                 &c.lit,
-                &|_| Some(superbrick_common::power::GAUGE),
+                &|p| Some(c.levels.get(&p).copied().unwrap_or(superbrick_common::power::GAUGE)),
             );
             drawn.insert_section(pos, section);
         }

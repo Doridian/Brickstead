@@ -20,7 +20,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use glam::{I64Vec3, IVec3};
 use superbrick_common::kinetic::{self, Turning};
 use superbrick_common::lattice::{SECTION_SIZE, SectionPos};
-use superbrick_common::power::{self, Circuit, Part, Role, Roles, SLOTS};
+use superbrick_common::power::{self, Circuit, Flow, Part, Role, Roles, SLOTS};
 use superbrick_common::section::Section;
 use superbrick_common::shape::{ShapeId, ShapeRegistry};
 
@@ -76,13 +76,10 @@ struct Group {
     parts: Vec<PartId>,
     circuit: Circuit,
     /// Each part's power network, as if every relay carried power, and
-    /// each network's day: what it can afford doesn't change as relays
-    /// open and close, so they can't switch off the power that works
-    /// them and flicker.
+    /// each network's energy (§5.2): its batteries are one store, so a
+    /// relay opening doesn't split it.
     of: Vec<usize>,
-    schedules: Vec<[bool; SLOTS]>,
-    /// How full each network's batteries are, slot by slot.
-    charges: Vec<[u8; SLOTS]>,
+    flows: Vec<Flow>,
     /// Each battery and its part.
     batteries: Vec<(I64Vec3, usize)>,
     /// Whether each part reaches a panel or battery through the relays
@@ -104,9 +101,14 @@ struct Group {
 }
 
 impl Group {
-    /// Whether part `i` has power in day slot `slot`.
-    fn powered(&self, i: usize, slot: usize) -> bool {
-        self.live[i] && self.schedules[self.of[i]][slot]
+    /// Whether part `i` has power now.
+    fn powered(&self, i: usize) -> bool {
+        self.live[i] && self.flows[self.of[i]].on
+    }
+
+    /// How full the batteries of part `i`'s network are, 0 to 1.
+    fn fill(&self, i: usize) -> f32 {
+        self.flows[self.of[i]].fill()
     }
 }
 
@@ -147,6 +149,13 @@ pub struct Grid {
     tables: HashMap<I64Vec3, Turning>,
     /// Batteries, and how full (in gauge segments).
     levels: HashMap<I64Vec3, u8>,
+    /// How full batteries not in a group are (0 to 1): those whose group
+    /// broke up, to be one store again with whatever they join; and those
+    /// saved, for when they're looked at.
+    fills: HashMap<I64Vec3, f32>,
+    /// The time of day energy was last worked out to.
+    last: Option<f64>,
+
 
 
     /// Pipes lit when last saved that haven't been looked at since: their
@@ -156,16 +165,15 @@ pub struct Grid {
     touched: HashSet<I64Vec3>,
     /// Groups to work out the lit lamps and pipes of.
     stale: HashSet<GroupId>,
-    /// The slot last worked out for.
-    slot: Option<usize>,
+
     /// Parts grouped again so far (to see that changes stay local).
     pub regrouped: usize,
 }
 
 impl Grid {
     /// `lit_pipes`: the pipes lit when the world was last saved, whose
-    /// signals carry on.
-    pub fn new(reg: &ShapeRegistry, lit_pipes: HashSet<I64Vec3>) -> Self {
+    /// signals carry on; `fills`: how full its batteries were.
+    pub fn new(reg: &ShapeRegistry, lit_pipes: HashSet<I64Vec3>, fills: HashMap<I64Vec3, f32>) -> Self {
         Self {
             roles: Roles::new(reg),
             suns: power::suns(),
@@ -188,11 +196,12 @@ impl Grid {
             lit_pipes: HashSet::new(),
             spinning: HashMap::new(),
             levels: HashMap::new(),
+            fills,
+            last: None,
             tables: HashMap::new(),
             remembered: lit_pipes,
             touched: HashSet::new(),
             stale: HashSet::new(),
-            slot: None,
             regrouped: 0,
         }
     }
@@ -220,6 +229,26 @@ impl Grid {
     /// how each turns ([`spinning`](Self::spinning) says how fast).
     pub fn turntables(&self) -> &HashMap<I64Vec3, Turning> {
         &self.tables
+    }
+
+    /// How full every battery is, 0 to 1: to save.
+    pub fn saved_fills(&self) -> Vec<(I64Vec3, f32)> {
+        let mut out: Vec<(I64Vec3, f32)> = self.fills.iter().map(|(&p, &f)| (p, f)).collect();
+        for g in self.groups.iter().flatten() {
+            out.extend(g.batteries.iter().map(|&(p, i)| (p, g.fill(i))));
+        }
+        out
+    }
+
+    /// Take how full the battery at `p` is (0 to 1), as it leaves: it's
+    /// carried off (in a construct). Call once its section has changed.
+    pub fn take_fill(&mut self, p: I64Vec3) -> Option<f32> {
+        self.fills.remove(&p)
+    }
+
+    /// The battery at `p` (put there since, or about to be) is `fill` full.
+    pub fn put_fill(&mut self, p: I64Vec3, fill: f32) {
+        self.fills.insert(p, fill);
     }
 
     /// The pipes to save as lit: those lit now and those remembered.
@@ -307,8 +336,10 @@ impl Grid {
         for &(p, _, _) in &group.turning {
             self.touched.insert(p);
         }
-        for &(p, _) in &group.batteries {
+        // Its batteries keep their charge, to share with what they join.
+        for &(p, i) in &group.batteries {
             self.touched.insert(p);
+            self.fills.insert(p, group.fill(i));
         }
         for id in group.parts {
             if let Some(s) = self.slots[id as usize].as_mut() {
@@ -476,21 +507,21 @@ impl Grid {
                 pipes.push((p.pos, n));
             }
         }
-        let suns = self.suns;
-        let schedules = nets
-            .iter()
-            .map(|n| power::schedule(n, |d| suns[power::slot(d)]))
-            .collect();
-        let charges = nets
-            .iter()
-            .map(|n| power::charges(n, |d| suns[power::slot(d)]))
-            .collect();
-        let batteries = all
+        let batteries: Vec<(I64Vec3, usize)> = all
             .iter()
             .enumerate()
             .filter(|(_, p)| matches!(p.role, Role::Battery(_)))
             .map(|(i, p)| (p.pos, i))
             .collect();
+        // Each network's batteries as one store, holding what they did; a
+        // battery new to it comes charged.
+        let mut stored = vec![0.0; nets.len()];
+        for &(p, i) in &batteries {
+            if let Role::Battery(c) = all[i].role {
+                stored[of[i]] += c * self.fills.remove(&p).unwrap_or(1.0);
+            }
+        }
+        let flows = nets.iter().zip(stored).map(|(n, s)| Flow::new(n, s)).collect();
         let closed = circuit.closed(&signals);
         let live = live(&all, &closed);
 
@@ -522,8 +553,7 @@ impl Grid {
             parts: members,
             circuit,
             of,
-            schedules,
-            charges,
+            flows,
             batteries,
             live,
             lamps,
@@ -534,22 +564,33 @@ impl Grid {
         }
     }
 
-    /// Move on to time of day `day`; `gate` when the logic takes a step.
-    /// Returns what went on and off.
+    /// Move on to time of day `day`; `gate` when the logic takes a step,
+    /// and energy flows. Returns what went on and off.
     pub fn update(&mut self, day: f64, gate: bool) -> Changes {
         self.regroup();
         let slot = power::slot(day);
-        if self.slot != Some(slot) {
-            self.stale.extend(
-                self.groups
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, g)| g.is_some())
-                    .map(|(i, _)| i as GroupId),
-            );
-        }
-        self.slot = Some(slot);
         if gate {
+            let suns = self.suns;
+            let sun = |d: f64| suns[power::slot(d)];
+            let from = self.last.unwrap_or(day);
+            self.last = Some(day);
+            // Energy flows since the last step, with what was on then.
+            for (i, g) in self.groups.iter_mut().enumerate() {
+                let Some(g) = g else { continue };
+                if g.flows.is_empty() {
+                    continue;
+                }
+                let demand = power::demand(&g.all, &g.of, g.flows.len(), &g.circuit, &g.signals);
+                let mut changed = false;
+                for (f, d) in g.flows.iter_mut().zip(demand) {
+                    let was = (f.on, f.gauge());
+                    f.advance(from, day, d, sun);
+                    changed |= was != (f.on, f.gauge());
+                }
+                if changed {
+                    self.stale.insert(i as GroupId);
+                }
+            }
             let sunny = self.suns[slot] > 0.02;
             for (i, g) in self.groups.iter_mut().enumerate() {
                 let Some(g) = g else { continue };
@@ -560,7 +601,7 @@ impl Grid {
                     .circuit
                     .elements
                     .iter()
-                    .map(|e| g.powered(e.part, slot))
+                    .map(|e| g.powered(e.part))
                     .collect();
                 let next = g.circuit.step(&g.signals, &powered, sunny, 0);
                 if next != g.signals {
@@ -611,7 +652,7 @@ impl Grid {
             let signals = &g.signals;
             let on = |nets: &[usize]| nets.is_empty() || nets.iter().any(|&n| signals[n]);
             for (p, n, by) in &g.lamps {
-                if g.powered(*n, slot) && on(by) {
+                if g.powered(*n) && on(by) {
                     self.lit_lamps.insert(*p);
                 }
             }
@@ -621,14 +662,14 @@ impl Grid {
                 }
             }
             for &(p, i) in &g.batteries {
-                self.levels.insert(p, g.charges[g.of[i]][slot]);
+                self.levels.insert(p, g.flows[g.of[i]].gauge());
             }
             if !g.turning.is_empty() {
                 let parts: Vec<Turning> = g.turning.iter().map(|t| t.2).collect();
                 let drive = g.circuit.motor_drive(&g.signals);
                 let speeds = kinetic::solve_with(&parts, &g.belts, |i| {
                     let part = g.turning[i].1;
-                    g.powered(part, slot)
+                    g.powered(part)
                         .then(|| drive.get(&part).copied().unwrap_or(1.0))
                 });
                 for (t, w) in g.turning.iter().zip(speeds) {
@@ -746,7 +787,7 @@ mod tests {
             colour::BLACK,
             [5000, 4, 5000],
         ));
-        let mut grid = Grid::new(&reg, HashSet::new());
+        let mut grid = Grid::new(&reg, HashSet::new(), HashMap::new());
         for &s in &touched {
             grid.set(&reg, s, world.section(s));
         }
@@ -772,7 +813,7 @@ mod tests {
         assert_eq!(changes.pipes.0, vec![I64Vec3::from_array(pipe)]);
         assert_eq!(grid.lit_lamps().len(), line);
         // The same as afresh.
-        let mut fresh = Grid::new(&reg, HashSet::new());
+        let mut fresh = Grid::new(&reg, HashSet::new(), HashMap::new());
         for &s in touched.iter().chain([&s, &s2]) {
             fresh.set(&reg, s, world.section(s));
         }
@@ -849,7 +890,7 @@ mod tests {
                 colour::WHITE,
                 [20, 0, 20],
             ));
-            let mut grid = Grid::new(&reg, HashSet::new());
+            let mut grid = Grid::new(&reg, HashSet::new(), HashMap::new());
             for &s in &touched {
                 grid.set(&reg, s, world.section(s));
             }
@@ -888,7 +929,7 @@ mod tests {
         put("light_pipe_1x2", colour::WHITE, [40, 4, 20]);
         put("plate_2x2", colour::COPPER, [60, 0, 20]);
         put("round_brick_1x1", colour::LAMP, [60, 4, 20]);
-        let mut grid = Grid::new(&reg, HashSet::new());
+        let mut grid = Grid::new(&reg, HashSet::new(), HashMap::new());
         for &s in &touched {
             grid.set(&reg, s, world.section(s));
         }
@@ -926,7 +967,7 @@ mod tests {
         put("battery_1x1", colour::BLACK, [20, 0, 0]);
         put("round_brick_1x1", colour::LAMP, [30, 0, 30]);
         put("round_brick_1x1", colour::LAMP, [20, 0, 30]);
-        let mut grid = Grid::new(&reg, HashSet::new());
+        let mut grid = Grid::new(&reg, HashSet::new(), HashMap::new());
         for &s in &touched {
             grid.set(&reg, s, world.section(s));
         }
@@ -938,6 +979,69 @@ mod tests {
         grid.update(0.22, true);
         let dawn = grid.levels()[&at];
         assert!(dawn < evening, "drained overnight: {evening} -> {dawn}");
+    }
+
+    /// A battery stores what's spare and spends it: a running motor draws
+    /// it down through the night until it's flat and stops; it keeps its
+    /// charge when its network is worked out again; a panel added charges
+    /// it in the day, and the motor runs again.
+    #[test]
+    fn batteries_store_and_spend() {
+        let reg = ShapeRegistry::builtin();
+        let mut world = World::new();
+        let put = |world: &mut World, name: &str, c: Colour, p: [i64; 3]| {
+            place(world, &reg, name, c, p);
+        };
+        let sync = |grid: &mut Grid, world: &World| {
+            let all: Vec<SectionPos> = world.sections().map(|(p, _)| p).collect();
+            for s in all {
+                grid.set(&reg, s, world.section(s));
+            }
+        };
+        put(&mut world, "plate_6x6", colour::COPPER, [0, -4, 0]);
+        put(&mut world, "wire_connector", colour::BLACK, [20, 0, 0]);
+        put(&mut world, "motor", colour::BLACK, [0, 0, 0]);
+        put(&mut world, "battery_2x2", colour::BLACK, [40, 0, 0]);
+        let mut grid = Grid::new(&reg, HashSet::new(), HashMap::new());
+        sync(&mut grid, &world);
+        let at = I64Vec3::new(40, 0, 0);
+        let motor = I64Vec3::ZERO;
+        // From midnight, a gate step at a time: it comes charged, and the
+        // motor runs on it...
+        let steps_per_day = (crate::TICK_HZ as f64 * superbrick_common::protocol::DAY_SECONDS
+            / GATE_TICKS as f64) as usize;
+        let mut day = 0.0;
+        let run = |grid: &mut Grid, days: f64, day: &mut f64| {
+            for _ in 0..(days * steps_per_day as f64) as usize {
+                *day = (*day + 1.0 / steps_per_day as f64) % 1.0;
+                grid.update(*day, true);
+            }
+        };
+        run(&mut grid, 0.01, &mut day);
+        assert_eq!(grid.levels()[&at], power::GAUGE, "new, it comes charged");
+        assert!(grid.spinning().contains_key(&motor));
+        let fill = |grid: &Grid| grid.saved_fills().iter().find(|f| f.0 == at).unwrap().1;
+        let full = fill(&grid);
+        run(&mut grid, 0.1, &mut day);
+        let drawn = fill(&grid);
+        assert!(drawn < full, "drawn down: {full} -> {drawn}");
+        // ...worked out again (something built on it), it keeps its charge...
+        put(&mut world, "plate_1x1", colour::BLACK, [50, 0, 50]);
+        sync(&mut grid, &world);
+        grid.update(day, false);
+        assert!((fill(&grid) - drawn).abs() < 1e-6, "kept: {drawn} -> {}", fill(&grid));
+        // ...and with nothing making power, it runs flat and the motor stops.
+        run(&mut grid, 2.0, &mut day);
+        assert_eq!(fill(&grid), 0.0);
+        assert_eq!(grid.levels()[&at], 0);
+        assert!(!grid.spinning().contains_key(&motor), "flat: stopped");
+        // A panel, and by the afternoon it runs, and the battery fills.
+        put(&mut world, "solar_panel_2x2", colour::BLACK, [20, 0, 20]);
+        sync(&mut grid, &world);
+        let to_noon = (0.6 - day).rem_euclid(1.0);
+        run(&mut grid, to_noon, &mut day);
+        assert!(grid.spinning().contains_key(&motor), "the sun runs it");
+        assert!(fill(&grid) > 0.0, "and charges it: {}", fill(&grid));
     }
 
     /// A panel powers a motor at noon; the motor turns an axle, a gear on
@@ -958,7 +1062,7 @@ mod tests {
         put("axle_2", colour::BLACK, [0, 0, -40]);
         put("gear_small", colour::BLACK, [0, 0, -60]);
         put("gear_large", colour::BLACK, [20, -20, -60]);
-        let mut grid = Grid::new(&reg, HashSet::new());
+        let mut grid = Grid::new(&reg, HashSet::new(), HashMap::new());
         for &s in &touched {
             grid.set(&reg, s, world.section(s));
         }
@@ -1014,7 +1118,7 @@ mod tests {
         )
         .unwrap();
         touched.insert(world.add_cable(&belt).unwrap());
-        let mut grid = Grid::new(&reg, HashSet::new());
+        let mut grid = Grid::new(&reg, HashSet::new(), HashMap::new());
         for &s in &touched {
             grid.set(&reg, s, world.section(s));
         }

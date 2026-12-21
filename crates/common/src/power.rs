@@ -33,8 +33,11 @@ pub const PANEL: f32 = 5.0;
 /// Energy a 1 × 1 battery holds, in watt-days (a lamp lit for a day). A
 /// 2 × 2 holds four times as much.
 pub const BATTERY: f32 = 1.0;
-/// Steps a simulated day is cut into.
+/// Steps the day's sunshine is cut into.
 pub const SLOTS: usize = 96;
+/// How full a network's batteries must be again, of what they hold, to
+/// give power once they ran flat (so it doesn't flicker on and off).
+pub const RESTART: f32 = 0.05;
 /// Power a gate, switch or sensor draws.
 pub const LOGIC: f32 = 0.1;
 /// The cells parts are cut into to see what touches what: half a stud
@@ -344,10 +347,8 @@ pub fn cable_parts(cables: impl Iterator<Item = Cable>) -> Vec<Part> {
 pub struct Net {
     /// Power its panels make in full sun.
     pub panels: f32,
-    /// Energy its batteries hold.
+    /// Energy its batteries can hold.
     pub capacity: f32,
-    /// Power its lamps draw.
-    pub load: f32,
 }
 
 /// Which network each part is in (indices into `parts`), and the networks.
@@ -430,21 +431,9 @@ pub fn networks(parts: &[Part], closed: impl Fn(usize) -> bool) -> (Vec<usize>, 
             });
             let net = &mut nets[n];
             match parts[i].role {
-                Role::Lamp => net.load += LAMP,
                 Role::Panel(p) => net.panels += p,
                 Role::Battery(c) => net.capacity += c,
-                Role::Gate(..) | Role::Switch(_) | Role::Sensor | Role::Key(_) => {
-                    net.load += LOGIC
-                }
-                Role::Turning(t) if t.kind == crate::kinetic::KineticKind::Motor => {
-                    net.load += crate::kinetic::MOTOR_LOAD
-                }
-                Role::Wire
-                | Role::Connector
-                | Role::Fiber
-                | Role::Relay
-                | Role::Turning(_)
-                | Role::Belt(_) => {}
+                _ => {}
             }
             n
         })
@@ -452,56 +441,121 @@ pub fn networks(parts: &[Part], closed: impl Fn(usize) -> bool) -> (Vec<usize>, 
     (of, nets)
 }
 
-/// When over a day a network can keep its lamps lit, slot by slot from
-/// midnight, given how strongly the sun shines (0 to 1) at a time of day.
-pub fn schedule(net: &Net, sun: impl Fn(f64) -> f32) -> [bool; SLOTS] {
-    simulate(net, sun).0
-}
-
 /// How many of a battery gauge's segments are lit when full.
 pub const GAUGE: u8 = 4;
 
-/// How full a network's batteries are over a day, slot by slot from
-/// midnight, in gauge segments (0 to [`GAUGE`]): as [`schedule`] has it.
-pub fn charges(net: &Net, sun: impl Fn(f64) -> f32) -> [u8; SLOTS] {
-    simulate(net, sun).1
+/// A power network's energy as time goes by (§5.2): its panels make power
+/// as the sun shines on them, what's on draws it, and its batteries, as
+/// one store, take what's spare and make up what's short. Run flat, it
+/// gives no power until there's enough again: more sun than it draws, or
+/// batteries [`RESTART`] full.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Flow {
+    pub panels: f32,
+    pub capacity: f32,
+    /// Energy its batteries hold now, in watt-days, 0 to `capacity`.
+    pub stored: f32,
+    /// Whether it gives power now.
+    pub on: bool,
 }
 
-/// The day [`schedule`] works out: whether the lamps are lit and how full
-/// the batteries are at the end of each slot.
-fn simulate(net: &Net, sun: impl Fn(f64) -> f32) -> ([bool; SLOTS], [u8; SLOTS]) {
-    let mut on = [false; SLOTS];
-    let mut full = [0; SLOTS];
-    if net.capacity <= 0.0 && net.load <= 0.0 {
-        return (on, full);
-    }
-    let gauge = |stored: f32| {
-        if net.capacity > 0.0 {
-            (stored / net.capacity * GAUGE as f32).round().clamp(0.0, GAUGE as f32) as u8
-        } else {
-            0
+impl Flow {
+    /// Network `net`, its batteries holding `stored`.
+    pub fn new(net: &Net, stored: f32) -> Self {
+        Self {
+            panels: net.panels,
+            capacity: net.capacity,
+            stored: stored.clamp(0.0, net.capacity),
+            on: net.panels > 0.0 || stored > 0.0,
         }
-    };
-    let dt = 1.0 / SLOTS as f32;
-    let mut stored = net.capacity;
-    for k in 0..2 * SLOTS {
-        let supply = net.panels * sun((k % SLOTS) as f64 / SLOTS as f64);
-        let lit = if supply >= net.load {
-            stored = (stored + (supply - net.load) * dt).min(net.capacity);
-            true
-        } else if stored >= (net.load - supply) * dt {
-            stored -= (net.load - supply) * dt;
-            true
+    }
+
+    /// How full its batteries are, 0 to 1 (0 with none).
+    pub fn fill(&self) -> f32 {
+        if self.capacity > 0.0 {
+            self.stored / self.capacity
         } else {
-            stored = (stored + supply * dt).min(net.capacity);
-            false
+            0.0
+        }
+    }
+
+    /// How full, in gauge segments (0 to [`GAUGE`]).
+    pub fn gauge(&self) -> u8 {
+        (self.fill() * GAUGE as f32).round().clamp(0.0, GAUGE as f32) as u8
+    }
+
+    /// Run on from time of day `from` to `to` (going round past midnight
+    /// if `to` is earlier), with what's on drawing `demand` while it gives
+    /// power; `sun` says how strongly the sun shines at a time of day.
+    /// Over a long time it goes slot by slot, as the sun changes.
+    pub fn advance(&mut self, from: f64, to: f64, demand: f32, sun: impl Fn(f64) -> f32) {
+        let mut left = (to - from).rem_euclid(1.0);
+        let mut t = from.rem_euclid(1.0);
+        if left == 0.0 {
+            self.run(0.0, self.panels * sun(t), demand);
+            return;
+        }
+        while left > 1e-12 {
+            let edge = ((t * SLOTS as f64).floor() + 1.0) / SLOTS as f64;
+            let dt = (edge - t).min(left);
+            self.run(dt as f32, self.panels * sun(t), demand);
+            t = (t + dt).rem_euclid(1.0);
+            left -= dt;
+        }
+    }
+
+    /// `dt` days making `supply` with `demand` on.
+    fn run(&mut self, dt: f32, supply: f32, demand: f32) {
+        if self.panels <= 0.0 && self.capacity <= 0.0 {
+            self.on = false;
+            return;
+        }
+        if supply >= demand {
+            self.on = true;
+            self.stored = (self.stored + (supply - demand) * dt).min(self.capacity);
+            return;
+        }
+        let short = (demand - supply) * dt;
+        let may = self.on || self.stored >= RESTART * self.capacity && self.stored > 0.0;
+        if may && self.stored >= short && (self.stored > 0.0 || short > 0.0) {
+            self.stored -= short;
+            self.on = true;
+        } else {
+            // Flat: what's on stops, and the panels charge what's left.
+            self.on = false;
+            self.stored = if may {
+                0.0
+            } else {
+                (self.stored + supply * dt).min(self.capacity)
+            };
+        }
+    }
+}
+
+/// What each of `nets` power networks would draw now if it had power
+/// (`of`: each part's network): every gate, switch and sensor, lamps the
+/// circuit switches on (or nothing switches), and motors running.
+pub fn demand(parts: &[Part], of: &[usize], nets: usize, circuit: &Circuit, signals: &[bool]) -> Vec<f32> {
+    let mut out = vec![0.0; nets];
+    let on = |n: &[usize]| n.is_empty() || n.iter().any(|&n| signals.get(n).copied().unwrap_or(false));
+    let switched: std::collections::HashMap<usize, &Vec<usize>> =
+        circuit.lamps.iter().map(|(i, n)| (*i, n)).collect();
+    let drive = circuit.motor_drive(signals);
+    for (i, p) in parts.iter().enumerate() {
+        let draw = match p.role {
+            Role::Gate(..) | Role::Switch(_) | Role::Sensor | Role::Key(_) => LOGIC,
+            Role::Lamp if switched.get(&i).is_none_or(|n| on(n)) => LAMP,
+            Role::Turning(t)
+                if t.kind == crate::kinetic::KineticKind::Motor
+                    && drive.get(&i).copied().unwrap_or(1.0) != 0.0 =>
+            {
+                crate::kinetic::MOTOR_LOAD
+            }
+            _ => 0.0,
         };
-        if k >= SLOTS {
-            on[k - SLOTS] = lit && net.load > 0.0;
-            full[k - SLOTS] = gauge(stored);
-        }
+        out[of[i]] += draw;
     }
-    (on, full)
+    out
 }
 
 /// The cells just outside `p`'s face towards `d`.
@@ -891,7 +945,7 @@ mod tests {
         ];
         let (of, nets) = networks(&parts, |_| true);
         assert_ne!(of[0], of[2]);
-        assert_eq!(nets[of[2]].load, 0.0);
+        assert_eq!(nets[of[0]].panels, 0.0);
     }
 
     /// A sun up from 6:00 to 18:00, strongest at noon.
@@ -928,37 +982,66 @@ mod tests {
         let (of, nets) = networks(&parts, |_| true);
         assert_eq!(of[0], of[2]);
         assert_ne!(of[0], of[3]);
-        assert_eq!(nets[of[0]].load, LAMP);
         assert_eq!(nets[of[0]].panels, PANEL);
+        let circuit = circuit(&parts);
+        assert_eq!(demand(&parts, &of, nets.len(), &circuit, &[])[of[0]], LAMP);
+    }
+
+    /// A day of a network drawing `demand`, from midnight, a gate step at
+    /// a time: whether it gave power at the end of each slot.
+    fn day(flow: &mut Flow, demand: f32) -> Vec<bool> {
+        let steps = 8000;
+        let mut on = vec![false; SLOTS];
+        for k in 0..steps {
+            let (a, b) = (k as f64 / steps as f64, (k + 1) as f64 / steps as f64);
+            flow.advance(a, b, demand, sun);
+            on[slot(a)] = flow.on;
+        }
+        on
     }
 
     #[test]
     fn a_solar_street_light_stays_lit() {
-        let light = Net {
+        let net = Net {
             panels: PANEL,
             capacity: BATTERY,
-            load: LAMP,
         };
-        assert!(schedule(&light, sun).iter().all(|&on| on));
+        // Starting flat at midnight: dark till the sun's up, then lit
+        // through the night after.
+        let mut light = Flow::new(&net, 0.0);
+        let first = day(&mut light, LAMP);
+        assert!(!first[0] && first[SLOTS / 2]);
+        assert!(light.fill() > 0.5, "charged by day: {}", light.fill());
+        assert!(day(&mut light, LAMP).iter().all(|&on| on), "and lit all the next");
         // Without the battery it's dark at night, lit at noon.
-        let no_battery = Net {
-            capacity: 0.0,
-            ..light
-        };
-        let s = schedule(&no_battery, sun);
+        let mut bare = Flow::new(&Net { capacity: 0.0, ..net }, 0.0);
+        let s = day(&mut bare, LAMP);
         assert!(!s[0] && s[SLOTS / 2]);
-        // Without the panel it's always dark.
-        let no_panel = Net {
-            panels: 0.0,
-            ..light
+        // Without the panel it's always dark, once the battery is flat.
+        let mut flat = Flow::new(&Net { panels: 0.0, ..net }, BATTERY / 2.0);
+        let s = day(&mut flat, LAMP);
+        assert!(s[0] && !s[SLOTS - 1] && flat.stored == 0.0, "{s:?}");
+        // Drawing nothing, it keeps what it has.
+        let mut idle = Flow::new(&Net { panels: 0.0, ..net }, BATTERY / 2.0);
+        day(&mut idle, 0.0);
+        assert_eq!(idle.stored, BATTERY / 2.0);
+    }
+
+    #[test]
+    fn a_long_wait_goes_by_the_sun() {
+        let net = Net {
+            panels: PANEL,
+            capacity: 100.0,
         };
-        assert!(schedule(&no_panel, sun).iter().all(|&on| !on));
-        // Too many lamps for it: dark before dawn, after dark it isn't yet.
-        let strained = Net {
-            load: 2.5 * LAMP,
-            ..light
-        };
-        let s = schedule(&strained, sun);
-        assert!(s[SLOTS * 19 / 24] && !s[SLOTS * 5 / 24], "{s:?}");
+        // Midnight to midnight in one go charges as a gate step at a time.
+        let mut once = Flow::new(&net, 0.0);
+        once.advance(0.0, 0.999999, 0.0, sun);
+        let mut steps = Flow::new(&net, 0.0);
+        day(&mut steps, 0.0);
+        assert!((once.stored - steps.stored).abs() < 0.01 * steps.stored, "{once:?} {steps:?}");
+        // A flat battery doesn't come back for a trickle at night.
+        let mut f = Flow::new(&Net { panels: 0.0, capacity: BATTERY }, 0.0);
+        f.advance(0.0, 0.01, LAMP, sun);
+        assert!(!f.on);
     }
 }

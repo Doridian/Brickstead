@@ -348,15 +348,20 @@ pub fn propellers_of(turning: &[(Turning, Option<f32>, f32)]) -> Vec<Propeller> 
 
 /// The wheels among `bricks` (a vehicle's, in world units), and how fast
 /// its motors drive them with no keys held: a motor runs if its power
-/// network has a panel or battery (on board, it's assumed to have
-/// charge).
+/// network has a panel or battery (taken here to be charged).
 pub fn wheels(reg: &ShapeRegistry, bricks: &[Brick]) -> Vec<Wheel> {
-    wheels_of(&crate::machine::Machine::new(reg, bricks, &[]).turning())
+    wheels_of(&charged(reg, bricks).turning())
 }
 
 /// The propellers among `bricks`, as [`wheels`] finds wheels.
 pub fn propellers(reg: &ShapeRegistry, bricks: &[Brick]) -> Vec<Propeller> {
-    propellers_of(&crate::machine::Machine::new(reg, bricks, &[]).turning())
+    propellers_of(&charged(reg, bricks).turning())
+}
+
+/// The machinery among `bricks` with every battery full.
+fn charged(reg: &ShapeRegistry, bricks: &[Brick]) -> crate::machine::Machine {
+    let full = bricks.iter().map(|b| (b.pos, 1.0)).collect();
+    crate::machine::Machine::new(reg, bricks, &[], &full)
 }
 
 /// A turning part's middle, and its world axis (positive).

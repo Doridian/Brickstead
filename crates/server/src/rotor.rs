@@ -267,6 +267,13 @@ impl Server {
                 })
             })
             .collect();
+        // Its batteries keep their charge where they're set down.
+        let fills = c.fills_now();
+        for (old, new) in c.bricks.iter().zip(&turned) {
+            if let Some(&f) = fills.get(&old.pos) {
+                self.grid.put_fill(new.pos, f);
+            }
+        }
         let mut placed = Vec::new();
         for b in turned {
             match self.world.place(&self.reg, b) {

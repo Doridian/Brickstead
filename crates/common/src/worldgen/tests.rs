@@ -816,13 +816,27 @@ fn built_lamps_have_power() {
             "{what}: only {} lamps",
             lamps.len()
         );
+        // Two days from flat: the second, every lamp is lit throughout.
+        let circuit = power::circuit(&parts);
+        let demand = power::demand(&parts, &of, nets.len(), &circuit, &vec![false; circuit.signals]);
+        let mut flows: Vec<power::Flow> = nets.iter().map(|n| power::Flow::new(n, 0.0)).collect();
+        let steps = 2000;
+        let mut dark = vec![false; nets.len()];
+        for k in 0..2 * steps {
+            let (a, b) = (k as f64 / steps as f64, (k + 1) as f64 / steps as f64);
+            for (n, f) in flows.iter_mut().enumerate() {
+                f.advance(a, b, demand[n], sun);
+                dark[n] |= k >= steps && !f.on;
+            }
+        }
         for i in lamps {
-            let net = &nets[of[i]];
-            let on = power::schedule(net, sun);
+            let n = of[i];
             assert!(
-                on.iter().all(|&o| o),
-                "{what}: lamp at {} dark some of the day: {net:?}",
-                parts[i].pos
+                !dark[n],
+                "{what}: lamp at {} dark some of the day: {:?}, drawing {}",
+                parts[i].pos,
+                nets[n],
+                demand[n]
             );
         }
     }

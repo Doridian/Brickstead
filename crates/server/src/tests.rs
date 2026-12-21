@@ -2276,7 +2276,7 @@ fn the_showroom_vehicles_drive() {
         drain(a)
             .into_iter()
             .filter_map(|m| match m {
-                ServerMsg::ConstructLit { id: i, pipes } if i == id => Some(pipes),
+                ServerMsg::ConstructLit { id: i, pipes, .. } if i == id => Some(pipes),
                 _ => None,
             })
             .next_back()
@@ -2852,4 +2852,45 @@ fn settled_key_sensors_keep_their_keys() {
         let r = server.world.find(&server.reg, b.key()).unwrap();
         assert_eq!(server.world.get(r).unwrap().state, w.state, "in the world");
     }
+}
+
+/// A battery's charge goes with it into a construct and back into the
+/// world where that's set down, and is saved with the construct.
+#[test]
+fn batteries_keep_their_charge_on_the_move() {
+    use superbrick_common::colour as c;
+    use superbrick_common::orientation::Orientation;
+    let mut server = Server::new(1, None);
+    let at = I64Vec3::new(0, 3000, -300);
+    let a = join(&mut server, at.as_dvec3());
+    let id = Orientation::IDENTITY;
+    let plate = put_piece(&mut server, "plate_4x4", c::COPPER, id, at, false);
+    let battery = put_piece(&mut server, "battery_2x2", c::BLACK, id, at + I64Vec3::new(0, 4, 0), false);
+    server.grid.put_fill(battery.pos, 0.25);
+    for _ in 0..5 {
+        server.tick();
+    }
+    assert_eq!(server.grid.levels().get(&battery.pos), Some(&1));
+    // Lifted out, it takes its charge.
+    let k = server.lift_out(vec![plate, battery], None);
+    let fill = server.constructs[k].fills.get(&battery.pos).copied();
+    assert!(fill.is_some_and(|f| (f - 0.25).abs() < 0.01), "{fill:?}");
+    let told = drain(&a).into_iter().find_map(|m| match m {
+        ServerMsg::ConstructLit { batteries, .. } => Some(batteries),
+        _ => None,
+    });
+    assert_eq!(told, Some(vec![(battery.pos.to_array(), 1)]), "players see it");
+    // Set down, it keeps it there.
+    server.land(k);
+    let landed = edits(&drain(&a))
+        .into_iter()
+        .find_map(|(_, _, op)| match op {
+            EditOp::Place(w) if w.shape == battery.kind.shape.0 => Some(w.position()),
+            _ => None,
+        })
+        .expect("the battery's set down");
+    for _ in 0..5 {
+        server.tick();
+    }
+    assert_eq!(server.grid.levels().get(&landed), Some(&1));
 }
