@@ -121,6 +121,17 @@ pub fn for_each(
             if kept_clear(wg, cx, cz) {
                 continue;
             }
+            // Dense woods: a grove fills the cell.
+            let grove = super::groves::grove(wg, cx, cz);
+            if !grove.pieces.is_empty() {
+                for &(p, shape, orient, colour) in &grove.pieces {
+                    let top = p.y + wg.structures.size(shape, orient).y as i64;
+                    if p.y < y1 && top > y0 {
+                        emit(p, shape, orient, colour);
+                    }
+                }
+                continue;
+            }
             tree(wg, cx, cz, (y0, y1), &mut emit);
             let feature = if plan(wg, cx, cz).is_none() && rock_plan(wg, cx, cz).is_none() {
                 super::features::feature(wg, cx, cz)
@@ -156,6 +167,12 @@ pub struct Tree {
     pub ground: i64,
     /// Trunk height in units; the canopy sits on top.
     pub trunk: i64,
+    /// Trunk width, canopy width (centred on the trunk) and canopy
+    /// height, in units, and the canopy's colour.
+    pub width: i64,
+    pub canopy: i64,
+    pub crown: i64,
+    pub leaves: Colour,
 }
 
 impl Tree {
@@ -178,6 +195,13 @@ pub fn trees_in(
         for cx in x0.div_euclid(CELL)..=(x1 - 1).div_euclid(CELL) {
             if let Some(t) = plan(wg, cx, cz) {
                 f(t);
+            }
+            if super::groves::wooded(wg.biome(cx * CELL + CELL / 2, cz * CELL + CELL / 2)) {
+                super::groves::grove(wg, cx, cz)
+                    .trees
+                    .iter()
+                    .copied()
+                    .for_each(&mut f);
             }
         }
     }
@@ -218,8 +242,8 @@ fn plan(wg: &WorldGen, cx: i64, cz: i64) -> Option<Tree> {
         .map(|(i, j)| column_top(wg, tx + i * STUD, tz + j * STUD))
         .max()
         .expect("four columns");
-    // Nothing grows under water.
-    if ground < SEA_LEVEL {
+    // Nothing grows under water, or up on bare rock.
+    if !(SEA_LEVEL..super::relief::ROCK_LINE).contains(&ground) {
         return None;
     }
     // No tree where the slope would push terrain into the canopy.
@@ -234,6 +258,10 @@ fn plan(wg: &WorldGen, cx: i64, cz: i64) -> Option<Tree> {
         z: tz,
         ground,
         trunk: trunk * COURSE,
+        width: Tree::TRUNK_WIDTH,
+        canopy: Tree::CANOPY_WIDTH,
+        crown: Tree::CANOPY_HEIGHT,
+        leaves: colour::DARK_GREEN,
     })
 }
 
@@ -249,6 +277,7 @@ fn tree(
         z: tz,
         ground,
         trunk,
+        ..
     }) = plan(wg, cx, cz)
     else {
         return;

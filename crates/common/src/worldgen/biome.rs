@@ -7,6 +7,7 @@
 //! along the coasts. The land around the world's origin is always land.
 
 use super::noise::{fbm2, gradient2, mix};
+use super::relief::{self, Relief};
 use super::{OCTAVES, SEA_LEVEL};
 use crate::colour;
 use crate::shape::Colour;
@@ -23,6 +24,13 @@ pub enum Biome {
     Tropical,
     /// Rare: giant mushrooms, glowing crystals, lavender flowers.
     Magical,
+    /// Temperate and wetter: dense woods of oaks, birches and spruces.
+    Forest,
+    /// Warm and wet: a tangle of trees hung with vines over ferns.
+    Jungle,
+    /// Warm and wettest: giants with buttress roots towering over a
+    /// lower canopy, on dark, fern-covered ground.
+    Rainforest,
 }
 
 const TEMP_SALT: u64 = 0x7e3b_0000_0000_0011;
@@ -55,19 +63,52 @@ pub fn oceanness(seed: u64, x: f64, z: f64) -> f64 {
 /// The land's height before anything is built on it, in units:
 /// volcanoes included.
 pub fn natural_height(seed: u64, x: f64, z: f64) -> f64 {
-    super::volcano::raise(seed, x, z, land_height(seed, x, z))
+    natural_relief(seed, x, z).height
 }
 
-/// The land's height without volcanoes, in units.
-pub fn land_height(seed: u64, x: f64, z: f64) -> f64 {
-    let land = fbm2(seed, x, z, OCTAVES);
-    let sea = oceanness(seed, x, z);
-    if sea <= 0.0 {
-        return land;
+/// The land before anything is built on it: its height (volcanoes and
+/// arches included), what's hollowed out of it, and whether it's rock.
+pub fn natural_relief(seed: u64, x: f64, z: f64) -> Relief {
+    let wild = relief::wild(x, z);
+    let land = land_relief(seed, x, z, wild);
+    let mut out = relief::arch(seed, x, z, land.height, wild, |x, z| {
+        land_relief(seed, x, z, wild).height
+    })
+    .unwrap_or(land);
+    let raised = super::volcano::raise(seed, x, z, out.height);
+    if raised != out.height {
+        out = Relief::plain(raised);
     }
+    out
+}
+
+/// The land's height without volcanoes or arches, in units.
+pub fn land_height(seed: u64, x: f64, z: f64) -> f64 {
+    land_relief(seed, x, z, relief::wild(x, z)).height
+}
+
+/// The land without volcanoes or arches: hills, mountain ranges and
+/// cliffs, shelving off into the oceans.
+fn land_relief(seed: u64, x: f64, z: f64, wild: f64) -> Relief {
+    let mut land = fbm2(seed, x, z, OCTAVES);
+    let sea = oceanness(seed, x, z);
+    // Ranges and cliffs fade out towards the sea.
+    let wild = wild * (1.0 - sea);
+    let mut out = if wild > 0.0 {
+        land += relief::mountains(seed, x, z) * wild;
+        relief::terrace(seed, x, z, land, wild)
+    } else {
+        Relief::plain(land)
+    };
+    if sea <= 0.0 {
+        return out;
+    }
+    let land = out.height;
     let floor = OCEAN_FLOOR + fbm2(mix(seed ^ FLOOR_SALT), x, z, FLOOR_ROLL);
     // Coasts shelve off: the land is pulled under, then down to the floor.
-    land + (floor.min(land) - land) * sea
+    out.height = land + (floor.min(land) - land) * sea;
+    out.carve = None;
+    out
 }
 
 /// Temperature and moisture at (x, z), each roughly -1..1.
@@ -82,14 +123,21 @@ pub fn biome(seed: u64, x: f64, z: f64) -> Biome {
     let (t, m) = climate(seed, x, z);
     if t < -0.28 {
         Biome::Snowy
-    } else if t > 0.3 {
-        if m < 0.0 {
-            Biome::Desert
-        } else {
-            Biome::Tropical
-        }
-    } else if m > 0.35 && gradient2(mix(seed ^ MAGIC_SALT), x / 3000.0, z / 3000.0) > 0.1 {
+    } else if t > 0.3 && m < 0.0 {
+        Biome::Desert
+    } else if t <= 0.3
+        && m > 0.35
+        && gradient2(mix(seed ^ MAGIC_SALT), x / 3000.0, z / 3000.0) > 0.1
+    {
         Biome::Magical
+    } else if t > 0.2 && m > 0.3 {
+        Biome::Rainforest
+    } else if t > 0.2 && m > 0.12 {
+        Biome::Jungle
+    } else if t > 0.3 {
+        Biome::Tropical
+    } else if m > 0.05 {
+        Biome::Forest
     } else {
         Biome::Temperate
     }
@@ -130,6 +178,7 @@ pub fn ground(biome: Biome, surface: i64, depth: i64) -> Colour {
                 match biome {
                     Biome::Snowy => colour::SNOW,
                     Biome::Magical => colour::SAND_GREEN,
+                    Biome::Rainforest => colour::DARK_GREEN,
                     _ => colour::GREEN,
                 }
             }
@@ -152,5 +201,7 @@ pub fn top_colour(seed: u64, x: i64, z: i64, h: i64) -> Colour {
             colour::WATER
         };
     }
-    ground(b, h, 0)
+    let rock = h >= relief::ROCK_LINE
+        || relief::wild(x as f64, z as f64) > 0.0 && natural_relief(seed, x as f64, z as f64).rock;
+    relief::top_colour(seed, b, x, z, h, rock).unwrap_or_else(|| ground(b, h, 0))
 }

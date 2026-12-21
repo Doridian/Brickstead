@@ -241,7 +241,7 @@ pub fn feature(wg: &WorldGen, cx: i64, cz: i64) -> Option<Vec<Piece>> {
             .all(|&(p, shape, o, _)| p.y + s.size(shape, o).y as i64 <= SEA_LEVEL - PLATE);
         return (top_ok && clear_of_ground(wg, s, &b.out)).then_some(b.out);
     }
-    if ground_mid < SEA_LEVEL + super::BEACH_HEIGHT {
+    if !(SEA_LEVEL + super::BEACH_HEIGHT..super::relief::ROCK_LINE).contains(&ground_mid) {
         return None;
     }
     // Lighthouses on low coasts looking out over open water.
@@ -311,6 +311,8 @@ pub fn feature(wg: &WorldGen, cx: i64, cz: i64) -> Option<Vec<Piece>> {
             }
             _ => return None,
         },
+        // Groves fill these (`groves`).
+        Biome::Forest | Biome::Jungle | Biome::Rainforest => return None,
     }
     clear_of_ground(wg, s, &b.out).then_some(b.out)
 }

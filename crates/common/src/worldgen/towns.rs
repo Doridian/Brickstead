@@ -128,9 +128,13 @@ fn try_town(seed: u64, tx: i64, tz: i64, h: u64) -> Option<Town> {
     let roll = rnd(h, 7) % 100;
     let spawn = (tx, tz) == (0, 0);
     let kind = match biome {
-        Biome::Temperate if spawn || roll < 45 => Kind::City,
-        Biome::Temperate if roll < 80 => Kind::Village,
-        Biome::Temperate => Kind::Castle,
+        Biome::Temperate | Biome::Forest if spawn => Kind::City,
+        Biome::Temperate | Biome::Forest if roll < 45 => Kind::City,
+        Biome::Temperate | Biome::Forest if roll < 80 => Kind::Village,
+        Biome::Temperate | Biome::Forest => Kind::Castle,
+        Biome::Rainforest if roll < 35 => Kind::Station,
+        Biome::Jungle if roll < 30 => Kind::Resort,
+        Biome::Jungle | Biome::Rainforest => Kind::Village,
         Biome::Magical => Kind::Magic,
         Biome::Desert if roll < 40 => Kind::Station,
         Biome::Snowy if roll < 40 => Kind::Station,
@@ -1411,7 +1415,7 @@ fn village(b: &mut Build, t: &Town) {
             colour::LIGHT_GREY,
         ),
         Biome::Desert => (&[colour::SANDSTONE, colour::TAN], None, colour::DARK_TAN),
-        Biome::Tropical => (
+        Biome::Tropical | Biome::Jungle | Biome::Rainforest => (
             &[colour::TAN, colour::CREAM],
             Some(&[colour::DARK_TAN, colour::GREEN]),
             colour::TAN,

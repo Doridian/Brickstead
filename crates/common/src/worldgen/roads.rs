@@ -44,6 +44,9 @@ const SUSPENDED: i64 = 2000;
 const ARCH: i64 = 16;
 /// Bridge piers, this many studs apart.
 const PIERS: i64 = 12;
+/// The deepest a road cuts into the land: no road goes through a
+/// mountain.
+const MAX_CUT: i64 = 30 * COURSE;
 
 /// Kinds of road, widest first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -447,6 +450,9 @@ fn plan(seed: u64, a: &Town, b: &Town, x_first: bool) -> Option<Road> {
             (ground as f64 + (h - ground) as f64 * k).floor() as i64
         })
         .collect();
+    if raw.iter().zip(&heights).any(|(&r, &h)| r - h > MAX_CUT) {
+        return None;
+    }
     let turn = (corner.0 - pa.0).abs() + (corner.1 - pa.1).abs();
     let bridges = bridges(&raw, &mut heights, turn, |i| {
         let (x, z) = at(i as i64 * STEP);
@@ -797,7 +803,9 @@ pub fn for_each(wg: &WorldGen, x: (i64, i64), z: (i64, i64), mut emit: impl FnMu
         });
     }
     // Piers: 2 × 2 columns from the ground up to the deck, in from its
-    // edges, every so often and at each end.
+    // edges, every so often and at each end; once where roads share a
+    // deck.
+    let mut piers = std::collections::HashSet::new();
     for r in &found {
         let road = r.as_ref().as_ref().expect("only roads");
         if road.bridges.is_empty() {
@@ -839,7 +847,9 @@ pub fn for_each(wg: &WorldGen, x: (i64, i64), z: (i64, i64), mut emit: impl FnMu
                         })
                         .max()
                         .expect("four columns");
-                    column(&mut b, "2x2", px, (ground, h - 2 * PLATE), pz, stone(style));
+                    if piers.insert((px, pz)) {
+                        column(&mut b, "2x2", px, (ground, h - 2 * PLATE), pz, stone(style));
+                    }
                 }
             }
         }

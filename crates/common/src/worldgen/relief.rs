@@ -1,0 +1,357 @@
+//! Relief (§10): what makes the land wild away from home.
+//!
+//! - **Mountain ranges.** A slow noise marks where ranges rise; inside
+//!   them, ridged noise (one less the size of a gradient noise, squared,
+//!   over four octaves) lifts sharp ridges and peaks up to about 40 m
+//!   above the land around.
+//! - **Cliffs.** In cliff country the land is cut into terraces: gently
+//!   tilted shelves between near-vertical faces, at a height step that
+//!   wanders between about 1.7 and 2.8 m. The faces follow the land's
+//!   contours, wiggled by a small noise.
+//! - **Overhangs.** Where cliffs are fully formed, some faces lean out:
+//!   the shelf above runs on past the face as a lip a few courses thick,
+//!   with the rock under it hollowed out down to the shelf below. A height
+//!   field can't hold that, so each column can carry a band to leave
+//!   open, which worldgen carves out like a cave (`Open`).
+//! - **Arches.** Now and then, on level ground, a fin of rock stands up
+//!   with a hole through it, carved the same way.
+//!
+//! None of it comes near the world's origin, so home stays gentle.
+//!
+//! Steep columns, cliff faces, lips and arches are rock, in bands of
+//! colour (grey stone, or sandstone and reds in the desert). High up the
+//! grass gives way to rock and then snow.
+
+use super::biome::Biome;
+use super::noise::{fbm2, gradient2, hash2, mix};
+use super::{COURSE, PLATE, SEA_LEVEL};
+use crate::colour;
+use crate::shape::Colour;
+
+const RANGE_SALT: u64 = 0x2a96_0000_0000_0061;
+const RIDGE_SALT: u64 = 0x21d6_0000_0000_0062;
+const CLIFF_SALT: u64 = 0xc11f_0000_0000_0063;
+const STEP_SALT: u64 = 0x57e9_0000_0000_0064;
+const WARP_SALT: u64 = 0x3a49_0000_0000_0065;
+const LIP_SALT: u64 = 0x1192_0000_0000_0066;
+const ARCH_SALT: u64 = 0xa7c4_0000_0000_0067;
+const LINE_SALT: u64 = 0x5e0a_0000_0000_0068;
+
+/// Within this far of the origin the land stays as it was; past `WILD`
+/// the relief is at full strength.
+const HOME: f64 = 6500.0;
+const WILD: f64 = 11000.0;
+
+/// Where mountain ranges are: (wavelength, amplitude).
+const RANGES: &[(f64, f64)] = &[(26000.0, 1.0), (9000.0, 0.4)];
+/// Ridge octaves.
+const RIDGES: [(f64, f64); 4] = [(5600.0, 1.0), (2600.0, 0.5), (1150.0, 0.25), (480.0, 0.12)];
+/// A range's foothills rise this much, and its peaks this much more.
+const FOOTHILLS: f64 = 300.0;
+const PEAKS: f64 = 3700.0;
+
+/// Where cliff country is.
+const CLIFFS: &[(f64, f64)] = &[(12000.0, 1.0), (4000.0, 0.4)];
+/// The fraction of a terrace step that is its face, and how much the
+/// shelf rises across the rest.
+const FACE: f64 = 0.05;
+const TILT: f64 = 0.18;
+/// The fraction of a step a lip reaches out past its face.
+const REACH: f64 = 0.11;
+/// A lip's thickness, in units.
+const LIP: f64 = (3 * COURSE) as f64;
+
+/// Arches are planned one per cell this wide at most.
+const ARCH: i64 = 2560;
+
+/// Above this the ground is bare rock; above the snow line (which
+/// wanders a little), snow. Nothing grows above the rock line.
+pub const ROCK_LINE: i64 = 1150;
+const SNOW_LINE: f64 = 1750.0;
+
+/// A column of the natural land: its height, the band of it to leave
+/// open under an overhang or through an arch, and whether it's bare rock.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Relief {
+    pub height: f64,
+    pub carve: Option<(f64, f64)>,
+    pub rock: bool,
+}
+
+impl Relief {
+    pub fn plain(height: f64) -> Self {
+        Self {
+            height,
+            carve: None,
+            rock: false,
+        }
+    }
+}
+
+fn smoothstep(e0: f64, e1: f64, x: f64) -> f64 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// How wild the land is at (x, z): 0 at home, 1 far from it.
+pub fn wild(x: f64, z: f64) -> f64 {
+    smoothstep(HOME * HOME, WILD * WILD, x * x + z * z)
+}
+
+/// How much a mountain range lifts (x, z), at full wildness.
+pub fn mountains(seed: u64, x: f64, z: f64) -> f64 {
+    let range = smoothstep(0.08, 0.42, fbm2(mix(seed ^ RANGE_SALT), x, z, RANGES));
+    if range <= 0.0 {
+        return 0.0;
+    }
+    let mut ridge = 0.0;
+    let mut total = 0.0;
+    for (i, &(wavelength, amplitude)) in RIDGES.iter().enumerate() {
+        let g = gradient2(
+            mix((seed ^ RIDGE_SALT).wrapping_add(i as u64)),
+            x / wavelength,
+            z / wavelength,
+        );
+        let v = 1.0 - g.abs();
+        ridge += v * v * amplitude;
+        total += amplitude;
+    }
+    let ridge = ridge / total;
+    range * (FOOTHILLS + PEAKS * ridge * ridge)
+}
+
+/// The land at height `h` cut into terraces where it's cliff country,
+/// with overhanging lips where cliffs are fully formed.
+pub fn terrace(seed: u64, x: f64, z: f64, h: f64, wild: f64) -> Relief {
+    let country = smoothstep(0.1, 0.3, fbm2(mix(seed ^ CLIFF_SALT), x, z, CLIFFS)) * wild;
+    if country <= 0.0 {
+        return Relief::plain(h);
+    }
+    let step = 225.0 + 140.0 * gradient2(mix(seed ^ STEP_SALT), x / 9000.0, z / 9000.0);
+    let warp = fbm2(mix(seed ^ WARP_SALT), x, z, &[(900.0, 0.35), (260.0, 0.12)]) * step;
+    let t = (h + warp) / step;
+    let n = t.floor();
+    let f = t - n;
+    let base = n * step;
+    // Shelves sit about where the land was.
+    let lift = 0.35 * step;
+    let shelf = |f: f64| base + lift + step * TILT * f / (1.0 - FACE);
+    let terraced = if f < 1.0 - FACE {
+        shelf(f)
+    } else {
+        base + lift + step * TILT + step * (1.0 - TILT) * (f - (1.0 - FACE)) / FACE
+    };
+    let mut out = Relief {
+        height: h + (terraced - h) * country,
+        carve: None,
+        rock: country > 0.5 && f >= 1.0 - FACE,
+    };
+    // A lip: the shelf above reaching out over the one below.
+    let lip = country >= 1.0
+        && (1.0 - FACE - REACH..1.0 - FACE).contains(&f)
+        && gradient2(mix(seed ^ LIP_SALT), x / 1800.0, z / 1800.0) > -0.05;
+    if lip {
+        let floor = shelf(f);
+        let top = base + step + lift;
+        if floor > (SEA_LEVEL + 2 * COURSE) as f64 && top - LIP - floor >= (3 * COURSE) as f64 {
+            out = Relief {
+                height: top,
+                carve: Some((floor, top - LIP)),
+                rock: true,
+            };
+        }
+    }
+    out
+}
+
+/// An arch's plan: its middle, whether it runs along x, its length,
+/// thickness and height, and the ground it stands on.
+struct Arch {
+    x: f64,
+    z: f64,
+    along_x: bool,
+    length: f64,
+    thick: f64,
+    high: f64,
+}
+
+fn arch_in(seed: u64, ax: i64, az: i64) -> Option<Arch> {
+    let h = hash2(seed ^ ARCH_SALT, ax, az);
+    if h % 100 >= 22 {
+        return None;
+    }
+    let r = |k: u32, lo: i64, hi: i64| lo + ((h >> k) % (hi - lo) as u64) as i64;
+    Some(Arch {
+        x: (ax * ARCH + r(8, 700, ARCH - 700)) as f64,
+        z: (az * ARCH + r(20, 700, ARCH - 700)) as f64,
+        along_x: h >> 32 & 1 == 0,
+        length: r(34, 380, 720) as f64,
+        thick: r(44, 50, 90) as f64,
+        high: r(52, 260, 420) as f64,
+    })
+}
+
+/// The arch over (x, z), if one stands there: the column it makes of the
+/// land at `h`. `land` gives the land's height elsewhere, to find level
+/// ground for it.
+pub fn arch(
+    seed: u64,
+    x: f64,
+    z: f64,
+    h: f64,
+    wild: f64,
+    land: impl Fn(f64, f64) -> f64,
+) -> Option<Relief> {
+    if wild < 1.0 {
+        return None;
+    }
+    let (ax, az) = ((x as i64).div_euclid(ARCH), (z as i64).div_euclid(ARCH));
+    let a = arch_in(seed, ax, az)?;
+    let (u, v) = if a.along_x {
+        (x - a.x, z - a.z)
+    } else {
+        (z - a.z, x - a.x)
+    };
+    let half = a.length / 2.0;
+    let from_end = half - u.abs();
+    if from_end < 0.0 {
+        return None;
+    }
+    // Rounded ends: the fin narrows over its last thickness.
+    let hw = a.thick / 2.0 * (0.4 + from_end / a.thick).min(1.0);
+    if v.abs() > hw {
+        return None;
+    }
+    // On level, dry ground only, in a land with room for it: desert and
+    // cliff country, mostly.
+    let samples = [
+        (a.x, a.z),
+        if a.along_x {
+            (a.x - half, a.z)
+        } else {
+            (a.x, a.z - half)
+        },
+        if a.along_x {
+            (a.x + half, a.z)
+        } else {
+            (a.x, a.z + half)
+        },
+        if a.along_x {
+            (a.x, a.z - a.thick)
+        } else {
+            (a.x - a.thick, a.z)
+        },
+        if a.along_x {
+            (a.x, a.z + a.thick)
+        } else {
+            (a.x + a.thick, a.z)
+        },
+    ];
+    let heights: Vec<f64> = samples.iter().map(|&(x, z)| land(x, z)).collect();
+    let lo = heights.iter().copied().fold(f64::MAX, f64::min);
+    let hi = heights.iter().copied().fold(f64::MIN, f64::max);
+    if hi - lo > 100.0 || lo < (SEA_LEVEL + 3 * COURSE) as f64 {
+        return None;
+    }
+    if super::volcano::covers(
+        seed,
+        ((a.x - half) as i64 - 200, (a.x + half) as i64 + 200),
+        ((a.z - half) as i64 - 200, (a.z + half) as i64 + 200),
+        0,
+    ) {
+        return None;
+    }
+    let g = lo;
+    // Full height a fifth of the way in from each end; a rounded top.
+    let rise = (0.6 + 0.4 * from_end / (0.2 * a.length)).min(1.0);
+    let across = v / (a.thick / 2.0);
+    let top = g + a.high * rise - 20.0 * across * across;
+    let height = h.max(top);
+    // The hole: a parabola over the middle, its apex well under the top.
+    let span = 0.32 * a.length;
+    let carve = (u.abs() < span).then(|| {
+        let k = u / span;
+        (h, g + (a.high - 80.0) * (1.0 - k * k))
+    });
+    let carve = carve.filter(|&(lo, hi)| hi - lo >= (2 * COURSE) as f64);
+    Some(Relief {
+        height,
+        carve,
+        rock: true,
+    })
+}
+
+/// The snow line at (x, z).
+fn snow_line(seed: u64, x: i64, z: i64) -> f64 {
+    SNOW_LINE + 160.0 * gradient2(mix(seed ^ LINE_SALT), x as f64 / 2200.0, z as f64 / 2200.0)
+}
+
+/// Bands of rock, tilted a little: the colour of rock at `(x, y, z)`.
+pub fn strata(biome: Biome, x: i64, y: i64, z: i64) -> Colour {
+    let band = (y + (x * 3 + z * 5).div_euclid(64)).div_euclid(2 * COURSE);
+    let pick = mix(band as u64 ^ 0x5717_a7a0) % 16;
+    if biome == Biome::Desert {
+        match pick {
+            0..6 => colour::SANDSTONE,
+            6..10 => colour::DARK_TAN,
+            10..13 => colour::TAN,
+            13..15 => colour::REDDISH_BROWN,
+            _ => colour::ORANGE,
+        }
+    } else {
+        match pick {
+            0..10 => colour::DARK_GREY,
+            10..14 => colour::LIGHT_GREY,
+            _ => colour::BROWN,
+        }
+    }
+}
+
+/// The ground a piece is part of: its column's surface, how far below
+/// it the piece's top is, whether the column is rock (a cliff, a lip, an
+/// arch, or steep), and how steep it is (the most it differs from a
+/// neighbouring column, in units).
+#[derive(Clone, Copy, Debug)]
+pub struct Ground {
+    pub surface: i64,
+    pub depth: i64,
+    pub rocky: bool,
+    pub steep: i64,
+}
+
+/// What the ground looks like up high and on rocky columns: rock in
+/// bands, or snow on top. `y` is the piece's bottom. None leaves the
+/// biome's ground.
+pub fn paint(seed: u64, biome: Biome, x: i64, y: i64, z: i64, g: Ground) -> Option<Colour> {
+    if g.depth >= super::DIRT_DEPTH || g.surface < SEA_LEVEL + super::BEACH_HEIGHT {
+        return None;
+    }
+    let high = g.surface >= ROCK_LINE;
+    if !g.rocky && !high {
+        return None;
+    }
+    // Snow lies on the tops, but slides off faces; the higher, the
+    // steeper the slopes it covers.
+    let line = snow_line(seed, x, z) + if biome == Biome::Desert { 700.0 } else { 0.0 };
+    let above = g.surface as f64 - line;
+    let holds = (3 * COURSE) as f64 + (above / 8.0).clamp(0.0, (6 * COURSE) as f64);
+    let snowy = (biome == Biome::Snowy || above >= 0.0) && (g.steep as f64) <= holds;
+    if snowy && g.depth < super::GRASS_DEPTH {
+        return Some(colour::SNOW);
+    }
+    if biome == Biome::Snowy && !g.rocky {
+        return None;
+    }
+    Some(strata(biome, x, y, z))
+}
+
+/// The top colour of a column far away, if it's rock or snow.
+pub fn top_colour(seed: u64, biome: Biome, x: i64, z: i64, h: i64, rock: bool) -> Option<Colour> {
+    let g = Ground {
+        surface: h,
+        depth: 0,
+        rocky: rock,
+        steep: 0,
+    };
+    paint(seed, biome, x, h - PLATE, z, g)
+}

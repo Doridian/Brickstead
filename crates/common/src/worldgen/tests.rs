@@ -46,10 +46,13 @@ fn golden() {
         let pos = surface_section_at(&wg, pos);
         hash ^= fnv1a(&blob(&reg, &wg, pos)).rotate_left(offset.x as u32);
     }
-    // A volcano's crater and a lava lake far down.
+    // A volcano's crater, a lava lake far down, an overhanging cliff
+    // and an arch.
     for (k, p) in [
         I64Vec3::new(-5948, 600, -26863),
         I64Vec3::new(-13211, -2600, -19559),
+        I64Vec3::new(-8350, 1700, -8350),
+        I64Vec3::new(-9100, 0, 10950),
     ]
     .into_iter()
     .enumerate()
@@ -57,9 +60,9 @@ fn golden() {
         let pos = SectionPos::containing(p);
         hash ^= fnv1a(&blob(&reg, &wg, pos)).rotate_left(11 + k as u32);
     }
-    assert_eq!(GEN_VERSION, 20);
+    assert_eq!(GEN_VERSION, 21);
     assert_eq!(
-        hash, 0x7d7a_d527_7249_3135,
+        hash, 0x2520_7a48_d64d_10ef,
         "worldgen output changed: {hash:#x}"
     );
 }
@@ -369,6 +372,12 @@ fn every_biome_has_its_features() {
         ("coral_fan", crate::colour::CORAL, "a reef"),
         ("seaweed", crate::colour::GREEN, "seaweed"),
         ("solar_panel_2x2", crate::colour::DARK_BLUE, "a lighthouse"),
+        ("round_brick_2x2", crate::colour::WHITE, "a birch"),
+        ("cone_2x2", crate::colour::DARK_GREEN, "a spruce"),
+        ("vine", crate::colour::GREEN, "a vine"),
+        ("fern", crate::colour::DARK_GREEN, "a rainforest fern"),
+        ("brick_8x8", crate::colour::DARK_GREEN, "a rainforest giant"),
+        ("slope_2x2", crate::colour::REDDISH_BROWN, "a buttress root"),
     ];
     let mut found = vec![None; wanted.len()];
     let mut biomes = std::collections::HashSet::new();
@@ -385,7 +394,10 @@ fn every_biome_has_its_features() {
             };
             let (x, z) = (cx * structures::CELL, cz * structures::CELL);
             biomes.insert(wg.biome(x, z));
-            let Some(pieces) = features::feature(&wg, cx, cz) else {
+            let grove = groves::grove(&wg, cx, cz);
+            let Some(pieces) = features::feature(&wg, cx, cz)
+                .or_else(|| (!grove.pieces.is_empty()).then(|| grove.pieces.clone()))
+            else {
                 continue;
             };
             for (i, (name, colour, _)) in wanted.iter().enumerate() {
@@ -394,12 +406,12 @@ fn every_biome_has_its_features() {
                     found[i] = Some((x + structures::CELL / 2, z + structures::CELL / 2));
                 }
             }
-            if found.iter().all(Option::is_some) && biomes.len() == 5 {
+            if found.iter().all(Option::is_some) && biomes.len() == 8 {
                 break 'search;
             }
         }
     }
-    assert_eq!(biomes.len(), 5, "only these biomes: {biomes:?}");
+    assert_eq!(biomes.len(), 8, "only these biomes: {biomes:?}");
     for (i, at) in found.iter().enumerate() {
         let (x, z) = at.unwrap_or_else(|| panic!("no {}", wanted[i].2));
         let (world, bottom) = build_around(&reg, &wg, x, z);
@@ -665,14 +677,19 @@ fn caves_have_mouths() {
 fn roads_join_towns() {
     let reg = ShapeRegistry::builtin();
     let wg = WorldGen::new(SEED, &reg);
-    let found = roads::sample(SEED, 5);
+    let found = roads::sample(SEED, 9);
     assert!(found.len() >= 6, "only {} roads", found.len());
     assert!(
         found.iter().any(|r| r.0 == roads::Class::Freeway),
         "no freeway: {found:?}"
     );
-    for &(class, p) in found.iter().take(6) {
-        assert_eq!(wg.surface_height(p.x, p.z), p.y, "{class:?} at {p}");
+    // (Off bridges, where the land is the road.)
+    let on_land: Vec<_> = found
+        .iter()
+        .filter(|(_, p)| wg.surface_height(p.x, p.z) == p.y)
+        .collect();
+    assert!(on_land.len() * 4 >= found.len() * 3, "{found:?}");
+    for &&(class, p) in on_land.iter().take(6) {
         let (world, bottom) = build_around(&reg, &wg, p.x, p.z);
         let mut built = Vec::new();
         let mut tiles = 0;
@@ -708,7 +725,7 @@ fn roads_join_towns() {
 fn bridges_stand() {
     let reg = ShapeRegistry::builtin();
     let wg = WorldGen::new(SEED, &reg);
-    let found = roads::bridge_sample(SEED, 8);
+    let found = roads::bridge_sample(SEED, 12);
     // One of each style.
     let mut picked = Vec::new();
     for style in ["Beam", "Arch", "Suspension"] {
@@ -936,4 +953,161 @@ fn volcanoes_have_lava_and_stand_alone() {
         .max_by_key(|(_, b)| b.pos.get().y)
         .map(|(_, b)| b.kind.colour);
     assert_eq!(top, Some(colour::LAVA));
+}
+
+/// Dev timing (`--ignored --nocapture`, release): generating the surface
+/// sections of a spread of columns, and the height field alone.
+#[test]
+#[ignore]
+fn generation_speed() {
+    let reg = ShapeRegistry::builtin();
+    let wg = WorldGen::new(SEED, &reg);
+    let mut cols = Vec::new();
+    // A spread, then a jungle, a rainforest and a mountain range.
+    let at = std::env::var("AREA").unwrap_or_default();
+    let centre = match at.as_str() {
+        "jungle" => Some((3, -36)),
+        "rainforest" => Some((6, -33)),
+        "mountains" => Some((19, -16)),
+        _ => None,
+    };
+    for j in 0..8 {
+        for i in 0..8 {
+            cols.push(match centre {
+                Some((x, z)) => (x + i - 4, z + j - 4),
+                None => (i * 37 - 140, j * 41 - 160),
+            });
+        }
+    }
+    let start = std::time::Instant::now();
+    let mut n = 0;
+    let mut bricks = 0;
+    for &(x, z) in &cols {
+        let (lo, hi) = wg.column_bounds(x, z);
+        for y in (hi - 4).max(lo)..=hi {
+            bricks += wg.generate(&reg, SectionPos(IVec3::new(x, y, z))).len();
+            n += 1;
+        }
+    }
+    let t = start.elapsed().as_secs_f64();
+    let start = std::time::Instant::now();
+    let mut acc = 0;
+    for k in 0..1_000_000i64 {
+        acc += wg.surface_height(k % 1000 * 10 + 20_000, k / 1000 * 10 - 30_000);
+    }
+    let h = start.elapsed().as_secs_f64();
+    println!(
+        "{n} sections, {bricks} bricks: {:.2} ms per section; surface_height {:.0} ns ({acc})",
+        t * 1000.0 / n as f64,
+        h * 1000.0
+    );
+}
+
+/// Away from home, groves make the woods far denser than the open land.
+#[test]
+fn woods_are_dense() {
+    let reg = ShapeRegistry::builtin();
+    let wg = WorldGen::new(SEED, &reg);
+    let mut count = std::collections::HashMap::<Biome, (usize, usize)>::new();
+    for j in -50..50i64 {
+        for i in -50..50i64 {
+            let (x, z) = (i * structures::CELL, j * structures::CELL);
+            let b = wg.biome(x + structures::CELL / 2, z + structures::CELL / 2);
+            let mut trees = 0;
+            trees_in(&wg, (x, x + 1), (z, z + 1), |_| trees += 1);
+            let e = count.entry(b).or_default();
+            e.0 += 1;
+            e.1 += trees;
+        }
+    }
+    let density = |b: Biome| {
+        let (cells, trees) = count[&b];
+        trees as f64 / cells as f64
+    };
+    let open = density(Biome::Temperate);
+    for b in [Biome::Forest, Biome::Jungle, Biome::Rainforest] {
+        assert!(density(b) > 5.0 * open, "{b:?}: {} vs {open}", density(b));
+    }
+}
+
+/// Mountain ranges rise far above the old hills, with snow on top.
+#[test]
+fn mountains_tower() {
+    let reg = ShapeRegistry::builtin();
+    let wg = WorldGen::new(SEED, &reg);
+    let peak = (-100..100i64)
+        .flat_map(|j| (-100..100i64).map(move |i| (i * 300, j * 300)))
+        .map(|(x, z)| (wg.surface_height(x, z), x, z))
+        .max()
+        .unwrap();
+    assert!(peak.0 > 3000, "highest {peak:?}");
+    // Home stays gentle.
+    for (x, z) in [(0, 0), (2000, -1500), (-3000, 2500)] {
+        assert!(wg.surface_height(x, z) < 900, "{x}, {z}");
+    }
+    let (x, z) = (peak.1, peak.2);
+    let top = SectionPos::containing(I64Vec3::new(x, peak.0 - 1, z));
+    let section = wg.generate(&reg, top);
+    assert!(
+        section
+            .iter()
+            .any(|(_, b)| b.kind.colour == colour::SNOW || b.kind.colour == colour::DARK_GREY),
+        "no snow or rock on the peak"
+    );
+}
+
+/// The first column found (scanning outwards) whose open band is under a
+/// thin lip (an overhang) or under a thick fin (an arch).
+fn carved(wg: &WorldGen, lip: bool) -> (i64, i64, i64, i64) {
+    for r in 0..800i64 {
+        for k in 0..(8 * r).max(1) {
+            let side = 2 * r;
+            let (i, j) = match (k / side.max(1), k % side.max(1)) {
+                _ if r == 0 => (0, 0),
+                (0, t) => (-r + t, -r),
+                (1, t) => (r, -r + t),
+                (2, t) => (r - t, r),
+                (_, t) => (-r, r - t),
+            };
+            let (x, z) = (i * 50, j * 50);
+            let c = wg.column(x + STUD / 2, z + STUD / 2);
+            if let Some((lo, hi)) = c.carve
+                && (c.height - hi < 60) == lip
+            {
+                return (x, z, lo, hi);
+            }
+        }
+    }
+    panic!("nothing carved");
+}
+
+/// Some cliffs overhang and some fins of rock are arches: the ground is
+/// open under solid rock, everything fits without overlapping, and the
+/// rock hangs together with the land.
+#[test]
+fn cliffs_overhang_and_arches_stand() {
+    let reg = ShapeRegistry::builtin();
+    let wg = WorldGen::new(SEED, &reg);
+    for lip in [true, false] {
+        let (x, z, lo, hi) = carved(&wg, lip);
+        let (world, _) = build_around(&reg, &wg, x, z);
+        let at = |y: i64| {
+            let cell = crate::lattice::WorldBox {
+                min: I64Vec3::new(x + 1, y + 1, z + 1),
+                max: I64Vec3::new(x + 2, y + 2, z + 2),
+            };
+            let mut hit = false;
+            world.query(&reg, cell, |_, _| hit = true);
+            hit
+        };
+        let what = if lip { "overhang" } else { "arch" };
+        assert!(at(lo - PLATE), "{what} at ({x}, {z}): no floor under {lo}");
+        for y in (lo..hi).step_by(PLATE as usize) {
+            assert!(
+                !at(y),
+                "{what} at ({x}, {z}): filled at {y}, open {lo}..{hi}"
+            );
+        }
+        assert!(at(hi), "{what} at ({x}, {z}): no rock over {hi}");
+    }
 }
