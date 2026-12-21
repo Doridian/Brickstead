@@ -462,6 +462,8 @@ pub struct Wheel {
     pub centre: DVec3,
     pub radius: f64,
     pub axis: DVec3,
+    /// How wide its tread is, along its axis (units).
+    pub width: f64,
     pub speed: f32,
     /// Whether a motor is joined to it (else it turns freely), and how
     /// fast it turns with every motor running forwards.
@@ -497,6 +499,7 @@ pub fn wheels_of(turning: &[(Turning, Option<f32>, f32, f32)]) -> Vec<Wheel> {
                 centre,
                 radius: r as f64,
                 axis,
+                width: (t.hi - t.lo) as f64,
                 speed: speed.unwrap_or(0.0),
                 driven: speed.is_some(),
                 full,

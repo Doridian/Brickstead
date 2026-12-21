@@ -2498,6 +2498,106 @@ fn the_showroom_vehicles_drive() {
     }
 }
 
+/// A buggy whose tyres stand on steps by their outer edges (the ground
+/// under their middles a step lower: stepped hillsides do this) still has
+/// its wheels' grip and drives, not resting on its frictionless tyres.
+#[test]
+fn a_buggy_astride_steps_still_drives() {
+    use superbrick_common::kinetic::KineticKind;
+    let mut server = Server::new(1, None);
+    let spawn = server.spawn().as_i64vec3();
+    let reg = ShapeRegistry::builtin();
+    let at = spawn + I64Vec3::new(0, 0, -300);
+    let floor = (-300..300)
+        .step_by(20)
+        .flat_map(|x| (-400..200).step_by(20).map(move |z| (x, z)))
+        .map(|(x, z)| server.wg.surface_height(at.x + x, at.z + z))
+        .max()
+        .unwrap()
+        + 300;
+    server.load_around(WorldBox {
+        min: at + I64Vec3::new(-300, floor - at.y - 100, -900),
+        max: at + I64Vec3::new(300, floor - at.y + 300, 300),
+    });
+    let mut natural = |name: &str, pos: I64Vec3| {
+        let mut b = piece(&reg, name, superbrick_common::colour::GREEN, Default::default(), pos);
+        b.flags = BrickFlags::NATURAL;
+        let r = server.world.place(&server.reg, b).unwrap_or_else(|e| panic!("{name} at {pos}: {e:?}"));
+        server.touched(r.section);
+    };
+    for x in (-180..180).step_by(60) {
+        for z in (-840..240).step_by(60) {
+            natural("plate_6x6", I64Vec3::new(at.x + x, floor, at.z + z));
+        }
+    }
+    let top = floor + 4;
+    let (_, bricks, cables, seat) = vehicles(&reg, I64Vec3::new(at.x, top + 24, at.z)).swap_remove(1);
+    // Under each wheel's outer half, from 4 past its middle, a step two
+    // plates high, all the way along.
+    let wheels: Vec<(i64, i64)> = bricks
+        .iter()
+        .filter(|b| reg.get(b.kind.shape).and_then(|s| s.kinetic).is_some_and(|k| matches!(k.kind, KineticKind::Wheel(_))))
+        .map(|b| {
+            let s = reg.get(b.kind.shape).unwrap();
+            let (lo, hi) = s
+                .placed_boxes(b.orient)
+                .map(|x| x.to_world(b.pos))
+                .fold((i64::MAX, i64::MIN), |(lo, hi), x| (lo.min(x.min.x), hi.max(x.max.x)));
+            (lo, hi)
+        })
+        .collect();
+    assert_eq!(wheels.len(), 4);
+    let middle = wheels.iter().map(|&(lo, hi)| lo + hi).sum::<i64>() / 8;
+    let mut steps: Vec<i64> = wheels
+        .iter()
+        .map(|&(lo, hi)| {
+            let mid = (lo + hi) / 2;
+            if mid > middle { mid + 4 } else { mid - 4 - 40 }
+        })
+        .collect();
+    steps.sort_unstable();
+    steps.dedup();
+    assert_eq!(steps.len(), 2, "{wheels:?}");
+    for x in steps {
+        for z in (-800..200).step_by(40) {
+            for k in 0..2 {
+                natural("plate_4x4", I64Vec3::new(x, top + 4 * k, at.z + z));
+            }
+        }
+    }
+    for b in &bricks {
+        server.world.place(&reg, *b).unwrap_or_else(|e| panic!("{b:?}: {e:?}"));
+    }
+    for c in &cables {
+        server.world.add_cable(c).expect("strung");
+    }
+    let k = server.lift_out(bricks, None);
+    let (id, body) = (server.constructs[k].id, server.constructs[k].body);
+    let here = server.physics.pose(body).0;
+    let a = join(&mut server, here);
+    for _ in 0..90 {
+        server.tick();
+    }
+    let (start, rot) = server.physics.pose(body);
+    assert!(start.y > (top + 8) as f64, "on its tyres, on the steps: {start} over {top}");
+    a.send(ClientMsg::BoardConstruct {
+        id,
+        seat: WireBrick::new(&seat),
+    })
+    .unwrap();
+    for _ in 0..30 {
+        server.tick();
+    }
+    a.send(ClientMsg::Drive(superbrick_common::power::Input::keys(superbrick_common::power::Key::W.bit())))
+        .unwrap();
+    for _ in 0..60 {
+        server.tick();
+    }
+    let (now, _) = server.physics.pose(body);
+    let gone = (now - start).dot(rot * DVec3::NEG_Z);
+    assert!(gone > 100.0, "drives on: {gone} from {start} to {now}");
+}
+
 /// Writes a world with the showroom's vehicles parked on the ground near
 /// spawn to `$SUPERBRICK_SAVES/seed-<SUPERBRICK_SEED>` (default 2): run with
 /// `--ignored`. It won't touch a world that's already there.
@@ -3196,3 +3296,4 @@ fn players_push_light_things_not_heavy_ones() {
 
     assert!(heavy.abs() < 10.0, "the buggy holds: {heavy}");
 }
+

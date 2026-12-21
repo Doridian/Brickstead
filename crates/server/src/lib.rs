@@ -391,6 +391,7 @@ fn drives(
             at: w.centre - centre,
             axis: w.axis,
             radius: w.radius,
+            width: w.width,
             speed: w.driven.then_some(w.speed),
             torque: w.torque,
         })

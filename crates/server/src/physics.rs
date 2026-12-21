@@ -141,15 +141,16 @@ pub struct Drive {
 }
 
 /// A wheel on a driven vehicle: its middle (its own frame, from its
-/// centre), axis and radius (units), and how fast it's turned (radians a
-/// second about its axis; None if no motor is joined to it, so it rolls
-/// freely), and the torque its motors turn it with at most (newton
-/// metres): it pushes along at most that over its radius.
+/// centre), axis, radius and tread width (units), and how fast it's
+/// turned (radians a second about its axis; None if no motor is joined to
+/// it, so it rolls freely), and the torque its motors turn it with at
+/// most (newton metres): it pushes along at most that over its radius.
 #[derive(Clone, Copy, Debug)]
 pub struct WheelDrive {
     pub at: DVec3,
     pub axis: DVec3,
     pub radius: f64,
+    pub width: f64,
     pub speed: Option<f32>,
     pub torque: f32,
 }
@@ -606,6 +607,12 @@ impl Physics {
         // there is higher than its bottom, so ground there counts as that
         // much further below (it touches only ground that much higher).
         const LOOKS: [f64; 7] = [0.0, -0.5, 0.5, -0.8, 0.8, -0.95, 0.95];
+        // And across its tread, to just inside each edge: a step under one
+        // edge of it holds it up as much as under its middle. (Looking
+        // only down its middle, a wheel straddling a step rests its tyre
+        // on it, its spring unsqueezed: on its frictionless tyre, it
+        // can't drive.)
+        const ACROSS: [f64; 3] = [0.0, -0.45, 0.45];
         // From a little inside, so a step it's touching still counts.
         let start = 2.0;
         // Each sprung so that at rest, carrying an even share, it's half
@@ -622,10 +629,12 @@ impl Physics {
             // From the axle: the gap at which the spring starts to push.
             let reach = r + WHEEL_TRAVEL;
             let p = pos + rot * w.at;
+            let across = rot * w.axis * w.width;
             let ground = LOOKS
                 .iter()
-                .filter_map(|&f| {
-                    let q = p + ahead * (f * r) + up * start;
+                .flat_map(|&f| ACROSS.map(|s| (f, s)))
+                .filter_map(|(f, s)| {
+                    let q = p + ahead * (f * r) + across * s + up * start;
                     let ray = Ray::new(to_r(q), rv(-up.as_vec3()));
                     let rim = r * (1.0 - (1.0 - f * f).sqrt());
                     self.world
@@ -909,12 +918,13 @@ mod tests {
         dropped_on_a_step(speed, 70)
     }
 
-    /// As `on_a_step`, the plate dropped from `height`.
+    /// As `on_a_step`, the plate dropped from `height`.The ground runs on
+    /// a long way ahead and behind, for it to drive along.
     fn dropped_on_a_step(speed: Option<f32>, height: i64) -> (Physics, RigidBodyHandle) {
         let reg = ShapeRegistry::builtin();
         let mut world = World::new();
         for i in -3..3 {
-            for j in -3..3 {
+            for j in -9..9 {
                 world.place(&reg, plate(&reg, [i * 60, 0, j * 60])).unwrap();
                 if i < 0 {
                     for k in 1..4 {
@@ -925,8 +935,8 @@ mod tests {
         }
         let mut p = Physics::new(30);
         let region = WorldBox {
-            min: I64Vec3::new(-200, -10, -200),
-            max: I64Vec3::new(200, 200, 200),
+            min: I64Vec3::new(-200, -10, -560),
+            max: I64Vec3::new(200, 200, 560),
         };
         p.sync_statics(&reg, &world, &[region]);
         let centre = I64Vec3::new(0, height + 2, 0);
@@ -936,6 +946,7 @@ mod tests {
                 at: DVec3::new(x, -2.0, z),
                 axis: DVec3::X,
                 radius: 15.0,
+                width: 8.0,
                 speed,
                 torque: 1.0,
             })
@@ -982,6 +993,7 @@ mod tests {
         assert!(weak[0] < strong[0] * 0.5, "pulls away slower: {weak:?} {strong:?}");
         // Then rolls on: 4 rad/s at 15 units, 60 a second.
         let speed = |g: &[f64]| (g[7] - g[6]) * 2.0;
+
         assert!((speed(&strong) - 60.0).abs() < 10.0, "{strong:?}");
         assert!(speed(&weak) > 20.0, "{weak:?}");
     }
