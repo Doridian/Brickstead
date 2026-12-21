@@ -16,8 +16,8 @@ use superbrick_common::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE, SectionPos, Wor
 use superbrick_common::lattice::{UNITS_PER_PLATE, UNITS_PER_STUD};
 use superbrick_common::orientation::{Dir, Orientation};
 use superbrick_common::protocol::{
-    self, ClientEnd, ClientMsg, EditOp, PlayerId, PlayerState, SectionData, ServerEnd, ServerMsg,
-    WireBrick,
+    self, ClientEnd, ClientMsg, EditOp, Kept, PlayerId, PlayerState, SectionData, ServerEnd,
+    ServerMsg, WireBrick,
 };
 use superbrick_common::region::{Backend, RegionError, RegionStore};
 use superbrick_common::section::BrickFlags;
@@ -79,10 +79,16 @@ pub trait Saves: Send {
     /// The saved logic signals (as [`Server::save`] wrote them), if any.
     fn load_signals(&mut self) -> std::io::Result<Option<Vec<u8>>>;
     fn save_signals(&mut self, data: &[u8]) -> std::io::Result<()>;
+    /// The saved world clock (as [`Server::save`] wrote it), if any.
+    fn load_clock(&mut self) -> std::io::Result<Option<Vec<u8>>>;
+    fn save_clock(&mut self, data: &[u8]) -> std::io::Result<()>;
 }
 
 /// File the lit light pipes are saved in, in a world's folder.
 const SIGNALS_FILE: &str = "signals.bin";
+
+/// File the world's clock is saved in, in a world's folder.
+const CLOCK_FILE: &str = "clock.bin";
 
 /// File the players are saved in, in a world's folder.
 const PLAYERS_FILE: &str = "players.bin";
@@ -128,6 +134,14 @@ where
     fn save_signals(&mut self, data: &[u8]) -> std::io::Result<()> {
         self.backend_mut().write_file(SIGNALS_FILE, data)
     }
+
+    fn load_clock(&mut self) -> std::io::Result<Option<Vec<u8>>> {
+        self.backend_mut().read_file(CLOCK_FILE)
+    }
+
+    fn save_clock(&mut self, data: &[u8]) -> std::io::Result<()> {
+        self.backend_mut().write_file(CLOCK_FILE, data)
+    }
 }
 
 /// Where a player was and which way they faced, kept across visits.
@@ -136,6 +150,46 @@ struct Seen {
     pos: [f64; 3],
     yaw: f32,
 }
+
+/// A player as saved: where they were, and what else they keep
+/// (`Kept`: pitch, walking, fly speed, hotbar), once their client has
+/// said.
+#[derive(Clone, Debug, PartialEq, bitcode::Encode, bitcode::Decode)]
+struct SavedPlayer {
+    id: PlayerId,
+    seen: Seen,
+    kept: Option<Kept>,
+}
+
+/// `players.bin` starts with this; before, it was a bare list of
+/// (id, `Seen`).
+const PLAYERS_MAGIC: &[u8] = b"SBP2";
+
+fn read_players(data: &[u8]) -> Result<Vec<SavedPlayer>, bitcode::Error> {
+    match data.strip_prefix(PLAYERS_MAGIC) {
+        Some(rest) => bitcode::decode(rest),
+        None => Ok(bitcode::decode::<Vec<(PlayerId, Seen)>>(data)?
+            .into_iter()
+            .map(|(id, seen)| SavedPlayer {
+                id,
+                seen,
+                kept: None,
+            })
+            .collect()),
+    }
+}
+
+/// The world's clock as saved: how long it has run (ticks, which the
+/// weather follows), `/time`'s shift of the day, and weather forced by
+/// `/weather`, with ticks left of it.
+#[derive(Clone, Copy, Debug, PartialEq, bitcode::Encode, bitcode::Decode)]
+struct SavedClock {
+    ticks: u64,
+    day_shift: f64,
+    forced: Option<(Weather, u64)>,
+}
+
+const CLOCK_MAGIC: &[u8] = b"SBT1";
 
 /// A construct as saved: its bricks where they came loose (each's shape
 /// an index into the file's [`SavedConstructs::shapes`]), the point its
@@ -597,7 +651,9 @@ pub struct Server {
     physics: Physics,
     /// Where every player that has visited was last.
     seen: HashMap<PlayerId, Seen>,
-    /// `seen` changed since it was last saved.
+    /// What else players keep (`Kept`), as their clients last said.
+    kept: HashMap<PlayerId, Kept>,
+    /// `seen` or `kept` changed since it was last saved.
     seen_unsaved: bool,
     /// Turntables that couldn't turn what's on them, and when to look
     /// again (a tick).
@@ -607,18 +663,38 @@ pub struct Server {
 impl Server {
     pub fn new(seed: u64, mut saves: Option<Box<dyn Saves>>) -> Self {
         let reg = ShapeRegistry::builtin();
-        let seen = match saves.as_mut().map(|s| s.load_players()) {
-            Some(Ok(Some(data))) => bitcode::decode::<Vec<(PlayerId, Seen)>>(&data)
-                .map(|v| v.into_iter().collect())
-                .unwrap_or_else(|err| {
+        let players: HashMap<PlayerId, (Seen, Option<Kept>)> =
+            match saves.as_mut().map(|s| s.load_players()) {
+                Some(Ok(Some(data))) => read_players(&data)
+                    .map(|v| v.into_iter().map(|p| (p.id, (p.seen, p.kept))).collect())
+                    .unwrap_or_else(|err| {
+                        log::error!("reading players: {err}");
+                        HashMap::new()
+                    }),
+                Some(Err(err)) => {
                     log::error!("reading players: {err}");
                     HashMap::new()
+                }
+                _ => HashMap::new(),
+            };
+        let seen = players.iter().map(|(&id, &(s, _))| (id, s)).collect();
+        let kept = players
+            .into_iter()
+            .filter_map(|(id, (_, k))| Some((id, k?)))
+            .collect();
+        let clock = match saves.as_mut().map(|s| s.load_clock()) {
+            Some(Ok(Some(data))) => data
+                .strip_prefix(CLOCK_MAGIC)
+                .and_then(|rest| bitcode::decode::<SavedClock>(rest).ok())
+                .or_else(|| {
+                    log::error!("reading the clock: not one");
+                    None
                 }),
             Some(Err(err)) => {
-                log::error!("reading players: {err}");
-                HashMap::new()
+                log::error!("reading the clock: {err}");
+                None
             }
-            _ => HashMap::new(),
+            _ => None,
         };
         let saved = match saves.as_mut().map(|s| s.load_constructs()) {
             Some(Ok(Some(data))) => read_constructs(&data, &reg).unwrap_or_else(|err| {
@@ -705,6 +781,7 @@ impl Server {
             grid: grid::Grid::new(&reg, lit_pipes, fills),
             signals_unsaved: false,
             seen,
+            kept,
             seen_unsaved: false,
             stuck: HashMap::new(),
             seed,
@@ -718,9 +795,11 @@ impl Server {
             loaded: HashSet::new(),
             modified: HashSet::new(),
             unsaved: HashSet::new(),
-            ticks: 0,
-            day_shift: 0.0,
-            forced: None,
+            ticks: clock.map_or(0, |c| c.ticks),
+            day_shift: clock.map_or(0.0, |c| c.day_shift),
+            forced: clock
+                .and_then(|c| c.forced)
+                .map(|(w, left)| (w, clock.map_or(0, |c| c.ticks) + left)),
             next_id: 0,
             constructs,
             constructs_unsaved: false,
@@ -840,6 +919,7 @@ impl Server {
                     gen_version: GEN_VERSION,
                     spawn,
                     yaw: seen.map(|s| s.yaw),
+                    kept: self.kept.get(&player).cloned(),
                     day,
                 });
                 let weather = self.weather();
@@ -934,6 +1014,15 @@ impl Server {
                 if c.centre != Some(centre) {
                     c.centre = Some(centre);
                     retarget(c, centre);
+                }
+            }
+            ClientMsg::Keep(kept) => {
+                if let Some(player) = self.clients[i].player
+                    && kept.sane()
+                    && self.kept.get(&player) != Some(&kept)
+                {
+                    self.kept.insert(player, kept);
+                    self.seen_unsaved = true;
                 }
             }
             ClientMsg::Look(yaw) => {
@@ -2196,8 +2285,12 @@ impl Server {
         if !self.grid.has(pos) {
             self.grid.set(&self.reg, pos, Some(&section));
         }
+        let saved = self.modified.contains(&pos);
         if !section.is_empty() {
             self.world.insert_section(pos, section);
+            if saved {
+                self.wake_loose(pos);
+            }
         }
     }
 
@@ -2234,11 +2327,35 @@ impl Server {
 
     /// Write modified sections, and where players are, to the saves.
     pub fn save(&mut self) {
+        if let Some(saves) = self.saves.as_mut() {
+            let clock = SavedClock {
+                ticks: self.ticks,
+                day_shift: self.day_shift,
+                forced: self
+                    .forced
+                    .map(|(w, until)| (w, until.saturating_sub(self.ticks))),
+            };
+            let mut data = CLOCK_MAGIC.to_vec();
+            data.extend(bitcode::encode(&clock));
+            if let Err(err) = saves.save_clock(&data) {
+                log::error!("saving the clock: {err}");
+            }
+        }
         if let Some(saves) = self.saves.as_mut()
             && self.seen_unsaved
         {
-            let list: Vec<(PlayerId, Seen)> = self.seen.iter().map(|(&k, &v)| (k, v)).collect();
-            match saves.save_players(&bitcode::encode(&list)) {
+            let list: Vec<SavedPlayer> = self
+                .seen
+                .iter()
+                .map(|(&id, &seen)| SavedPlayer {
+                    id,
+                    seen,
+                    kept: self.kept.get(&id).cloned(),
+                })
+                .collect();
+            let mut data = PLAYERS_MAGIC.to_vec();
+            data.extend(bitcode::encode(&list));
+            match saves.save_players(&data) {
                 Ok(()) => self.seen_unsaved = false,
                 Err(err) => log::error!("saving players: {err}"),
             }

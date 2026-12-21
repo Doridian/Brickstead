@@ -211,6 +211,15 @@ impl FlyController {
         camera.pitch = camera.pitch.clamp(-FRAC_PI_2 + 0.001, FRAC_PI_2 - 0.001);
     }
 
+    /// Fly speed, studs per second.
+    pub fn speed(&self) -> f32 {
+        self.speed
+    }
+
+    pub fn set_speed(&mut self, speed: f32) {
+        self.speed = speed.clamp(MIN_SPEED, MAX_SPEED);
+    }
+
     /// Whether Control is held (sprinting; with the wheel, the speed).
     pub fn sprinting(&self) -> bool {
         self.sprint

@@ -56,6 +56,9 @@ pub enum ClientMsg {
     /// Flip the switch that is this brick (`power::toggled`): it's
     /// swapped for its other state where it is.
     Toggle(WireBrick),
+    /// What the player keeps between visits besides where they are and
+    /// which way they face (`Kept`), sent when it changes.
+    Keep(Kept),
     /// Walking into construct `id`, which stops us: push it, at `at`
     /// (units), along `dir` (horizontal, unit length), wanting to go
     /// `speed` (units a second). Sent each frame while it lasts.
@@ -65,6 +68,51 @@ pub enum ClientMsg {
         dir: [f32; 3],
         speed: f32,
     },
+}
+
+/// What a player keeps between visits besides where they are and which
+/// way they face: how they look and move, and their hotbar. The server
+/// saves it with the player, and gives it back in `Welcome`. Peers are
+/// untrusted: [`Kept::sane`].
+#[derive(Clone, Debug, Default, PartialEq, bitcode::Encode, bitcode::Decode)]
+pub struct Kept {
+    /// Radians above the horizon.
+    pub pitch: f32,
+    pub walking: bool,
+    /// Fly speed, studs per second.
+    pub speed: f32,
+    pub hotbar: Hotbar,
+}
+
+/// A hotbar as kept: every page's slots (shapes by name, so they survive
+/// the registry changing, and colours), and which page and slot are in
+/// use, whether the hand is empty, and how the piece held is turned
+/// (`Orientation::index`).
+#[derive(Clone, Debug, Default, PartialEq, bitcode::Encode, bitcode::Decode)]
+pub struct Hotbar {
+    pub pages: Vec<Vec<(String, u16)>>,
+    pub page: u8,
+    pub selected: u8,
+    pub empty: bool,
+    pub orient: u8,
+}
+
+impl Kept {
+    /// Most pages, slots on a page, and characters in a shape's name.
+    const MOST: usize = 32;
+
+    /// Whether it's something a client could have sent.
+    pub fn sane(&self) -> bool {
+        let h = &self.hotbar;
+        self.pitch.is_finite()
+            && self.pitch.abs() <= 2.0
+            && self.speed.is_finite()
+            && (0.0..=1e4).contains(&self.speed)
+            && h.pages.len() <= Self::MOST
+            && h.pages
+                .iter()
+                .all(|p| p.len() <= Self::MOST && p.iter().all(|(n, _)| n.len() <= Self::MOST * 2))
+    }
 }
 
 /// A column of a section's water on the wire: its index (x + z × 64) and
@@ -246,6 +294,8 @@ pub enum ServerMsg {
         spawn: DVec3,
         /// Which way a returning player was facing.
         yaw: Option<f32>,
+        /// What a returning player keeps besides (`Kept`).
+        kept: Option<Kept>,
         /// Time of day as a fraction (0 midnight, 0.5 noon); it advances
         /// one day per `DAY_SECONDS`.
         day: f64,
@@ -566,6 +616,18 @@ mod tests {
                 gen_version: 1,
                 spawn: DVec3::new(0.5, -1e9, 7.0),
                 yaw: Some(1.0),
+                kept: Some(Kept {
+                    pitch: 0.25,
+                    walking: true,
+                    speed: 30.0,
+                    hotbar: Hotbar {
+                        pages: vec![vec![("brick_2x4".into(), 4)]],
+                        page: 1,
+                        selected: 2,
+                        empty: true,
+                        orient: 5,
+                    },
+                }),
                 day: 0.75,
             },
             ServerMsg::Players(vec![PlayerState {

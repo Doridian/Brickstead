@@ -340,6 +340,7 @@ pub fn run() -> anyhow::Result<()> {
             })
             .unwrap_or_default(),
         fly: FlyController::default(),
+        kept_sent: None,
         builder: Builder::new(&ShapeRegistry::builtin()),
         history: crate::build::History::default(),
         chat: crate::chat::Chat::default(),
@@ -467,6 +468,8 @@ struct App {
     last_frame: Option<Instant>,
     /// Whether the pointer is locked for mouse look.
     grabbed: bool,
+    /// What the server was last told the player keeps (`Kept`), and when.
+    kept_sent: Option<(superbrick_common::protocol::Kept, Instant)>,
     #[cfg(not(target_arch = "wasm32"))]
     screenshot: Option<std::path::PathBuf>,
     /// The camera was put somewhere absolute (`SUPERBRICK_CAMERA="@..."`):
@@ -544,9 +547,40 @@ impl App {
 
     /// Leave the game for the menus: the world saves as its server stops.
     fn leave_world(&mut self) {
+        self.send_kept(true);
         self.session = Session::idle();
         self.reset_world();
         self.set_grab(false);
+    }
+
+    /// Tell the server what the player keeps (`Kept`) if it changed: at
+    /// most once a second, or now when `now`.
+    fn send_kept(&mut self, now: bool) {
+        if !self.session.is_playing() {
+            return;
+        }
+        let at = Instant::now();
+        if !now
+            && self
+                .kept_sent
+                .as_ref()
+                .is_some_and(|(_, t)| at - *t < Duration::from_secs(1))
+        {
+            return;
+        }
+        let Some(t) = self.session.terrain() else {
+            return;
+        };
+        let kept = superbrick_common::protocol::Kept {
+            pitch: self.camera.pitch,
+            walking: self.fly.walking,
+            speed: self.fly.speed(),
+            hotbar: self.builder.kept(t.registry()),
+        };
+        if self.kept_sent.as_ref().is_none_or(|(k, _)| *k != kept) {
+            self.session.keep(kept.clone());
+            self.kept_sent = Some((kept, at));
+        }
     }
 
     /// Forget all of the world left: what's drawn, the preview, undo.
@@ -1577,14 +1611,30 @@ impl App {
             ));
         }
         if let Some((spawn, yaw)) = self.session.take_spawn() {
+            let kept = self.session.take_kept();
             if !self.pinned {
                 self.camera.pos += spawn - self.spawn;
                 if let Some(yaw) = yaw {
                     self.camera.yaw = yaw;
                 }
+                if let Some(k) = &kept {
+                    self.camera.pitch = k.pitch.clamp(-1.57, 1.57);
+                }
             }
             self.spawn = spawn;
+            // A returning player's hotbar and way of moving; a new one's
+            // as they start.
+            let reg = ShapeRegistry::builtin();
+            self.builder = Builder::new(&reg);
+            self.kept_sent = None;
+            if let Some(k) = kept {
+                self.fly.walking = k.walking;
+                self.fly.set_speed(k.speed);
+                self.builder.restore(&reg, &k.hotbar);
+                self.kept_sent = Some((k, now));
+            }
         }
+        self.send_kept(false);
         // Gamepads: what they hold, and with a key sensor's settings open,
         // a button pressed or a stick pushed sets it.
         if let Some(k) = self.pads.poll()

@@ -5,7 +5,7 @@ use superbrick_common::colour::COLOURS;
 use superbrick_common::connect;
 use superbrick_common::lattice::UNITS_PER_STUD;
 use superbrick_common::orientation::{Dir, Orientation};
-use superbrick_common::protocol::{EditOp, WireBrick};
+use superbrick_common::protocol::{EditOp, Hotbar, WireBrick};
 use superbrick_common::section::BrickFlags;
 use superbrick_common::shape::{BrickKind, Colour, ConnectorKind, ShapeId, ShapeRegistry};
 use superbrick_common::world::Brick;
@@ -221,6 +221,65 @@ impl Builder {
             orient: self.orient,
             slots,
         }
+    }
+
+    /// The hotbar as kept between visits.
+    pub fn kept(&self, reg: &ShapeRegistry) -> Hotbar {
+        let name = |&(id, colour): &Slot| {
+            (
+                reg.get(id).map_or_else(String::new, |s| s.name.clone()),
+                colour,
+            )
+        };
+        Hotbar {
+            pages: (0..self.pages.len())
+                .map(|p| {
+                    let page = if p == self.page {
+                        &self.hotbar
+                    } else {
+                        &self.pages[p]
+                    };
+                    page.iter().map(name).collect()
+                })
+                .collect(),
+            page: self.page as u8,
+            selected: self.selected as u8,
+            empty: self.empty,
+            orient: self.orient.index(),
+        }
+    }
+
+    /// The hotbar as kept. Slots whose shape is gone (or whose colour
+    /// isn't one to build with), and pages that weren't, are as they
+    /// start.
+    pub fn restore(&mut self, reg: &ShapeRegistry, kept: &Hotbar) {
+        let fresh = Self::new(reg);
+        self.pages = fresh
+            .pages
+            .iter()
+            .enumerate()
+            .map(|(p, page)| {
+                page.iter()
+                    .enumerate()
+                    .map(|(i, &slot)| {
+                        kept.pages
+                            .get(p)
+                            .and_then(|k| k.get(i))
+                            .and_then(|(name, colour)| {
+                                let shape = reg.by_name(name)?;
+                                superbrick_common::colour::is_buildable(Colour(*colour))
+                                    .then_some((shape, *colour))
+                            })
+                            .unwrap_or(slot)
+                    })
+                    .collect()
+            })
+            .collect();
+        self.page = (kept.page as usize).min(self.pages.len() - 1);
+        self.hotbar = self.pages[self.page].clone();
+        self.selected = (kept.selected as usize).min(self.hotbar.len() - 1);
+        self.empty = kept.empty;
+        self.orient = Orientation::new(kept.orient).unwrap_or(Orientation::IDENTITY);
     }
 
     /// The current page's slots: what the hotbar shows.
@@ -669,5 +728,29 @@ mod tests {
         h.record(EditOp::Place(brick(20)));
         assert_eq!(h.redo(), None);
         assert_eq!(h.undo(), Some(EditOp::Remove(brick(20))));
+    }
+
+    #[test]
+    fn a_hotbar_comes_back_as_kept() {
+        let reg = ShapeRegistry::builtin();
+        let mut b = Builder::new(&reg);
+        b.key(KeyCode::Tab);
+        b.key(KeyCode::Digit3);
+        b.set_shape(reg.by_name("brick_1x1").unwrap());
+        b.set_colour(superbrick_common::colour::RED.0);
+        b.key(KeyCode::KeyR);
+        let kept = b.kept(&reg);
+        let mut back = Builder::new(&reg);
+        back.restore(&reg, &kept);
+        assert_eq!(back.kept(&reg), kept);
+        assert_eq!(back.shape(), b.shape());
+        assert_eq!(back.colour(), b.colour());
+        assert_eq!(back.page, 1);
+
+        // A shape that's gone is as it starts.
+        let mut odd = kept.clone();
+        odd.pages[1][2].0 = "no_such_piece".into();
+        back.restore(&reg, &odd);
+        assert_eq!(back.shape(), Builder::new(&reg).pages[1][2].0);
     }
 }

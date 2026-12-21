@@ -108,6 +108,30 @@ impl Server {
         }
     }
 
+    /// Wake the cells of section `pos` holding loose water: it was saved
+    /// as it was, maybe still running (where water was running isn't
+    /// saved), so it runs on from there; what's settled sleeps again.
+    pub(crate) fn wake_loose(&mut self, pos: SectionPos) {
+        let o = pos.origin();
+        let (x0, z0) = (o.x.div_euclid(STUD), o.z.div_euclid(STUD));
+        let (lo, hi) = (
+            o.y * Q,
+            (o.y + superbrick_common::lattice::SECTION_SIZE as i64) * Q,
+        );
+        for z in z0..z0 + COLS as i64 {
+            for x in x0..x0 + COLS as i64 {
+                for (a, b, natural) in self.world.water_spans(x, z, lo, hi) {
+                    if natural {
+                        continue;
+                    }
+                    for y in a.div_euclid(CELL)..=(b - 1).div_euclid(CELL) {
+                        self.flow.wake((x, y, z));
+                    }
+                }
+            }
+        }
+    }
+
     /// Wake the cells in and round `b`: something there changed.
     pub(crate) fn stir(&mut self, b: WorldBox) {
         let grown = WorldBox {
@@ -133,7 +157,7 @@ impl Server {
         self.send_water();
     }
 
-    fn water_changed(&mut self, x: i64, z: i64, sections: Vec<SectionPos>) {
+    pub(crate) fn water_changed(&mut self, x: i64, z: i64, sections: Vec<SectionPos>) {
         let side = COLS as i64;
         let col = (x.rem_euclid(side) as usize, z.rem_euclid(side) as usize);
         for s in sections {

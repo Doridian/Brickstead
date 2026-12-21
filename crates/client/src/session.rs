@@ -9,7 +9,7 @@ use std::time::Duration;
 use glam::DVec3;
 use superbrick_common::lattice::SectionPos;
 use superbrick_common::protocol::{
-    ClientEnd, ClientMsg, Disconnected, EditOp, PlayerState, Ride, ServerMsg, WireBrick,
+    ClientEnd, ClientMsg, Disconnected, EditOp, Kept, PlayerState, Ride, ServerMsg, WireBrick,
 };
 use superbrick_common::worldgen::GEN_VERSION;
 use superbrick_server::Server;
@@ -53,6 +53,9 @@ pub struct Session {
     /// Spawn point (and facing, for a returning player) from the server,
     /// until the app takes it.
     spawn: Option<(DVec3, Option<f32>)>,
+    /// What a returning player keeps besides (`Kept`), from `Welcome`,
+    /// until taken.
+    kept: Option<Kept>,
     /// Time of day from the server, and when it said so.
     day: Option<(f64, Instant)>,
     /// The weather clock and forced weather from the server, and when it
@@ -110,6 +113,7 @@ impl Session {
             idle_since: None,
             started: Some(Instant::now()),
             spawn: None,
+            kept: None,
             day: None,
             weather: None,
             chat: Vec::new(),
@@ -306,12 +310,14 @@ impl Session {
                     gen_version,
                     spawn,
                     yaw,
+                    kept,
                     day,
                 } => {
                     log::info!("joined: seed {seed}, generator v{gen_version}");
                     self.seed = Some(seed);
                     self.terrain = Some(Terrain::new(seed));
                     self.spawn = Some((spawn, yaw));
+                    self.kept = kept;
                     self.day = Some((day, Instant::now()));
                 }
                 ServerMsg::Chat(line) => self.chat.push(line),
@@ -498,6 +504,16 @@ impl Session {
     }
 
     /// The spawn point, once, when the server has sent it.
+    /// What the player kept from their last visit, once (with the spawn).
+    pub fn take_kept(&mut self) -> Option<Kept> {
+        self.kept.take()
+    }
+
+    /// Tell the server what the player keeps, to save with them.
+    pub fn keep(&self, kept: Kept) {
+        self.send(ClientMsg::Keep(kept));
+    }
+
     pub fn take_spawn(&mut self) -> Option<(DVec3, Option<f32>)> {
         self.spawn.take()
     }

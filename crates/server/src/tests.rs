@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use glam::{DVec2, DVec3};
+use glam::{DVec2, DVec3, I64Vec3};
 use superbrick_common::protocol::WireBrick;
 use superbrick_common::region::FsBackend;
 use superbrick_common::world::Brick;
@@ -815,6 +815,143 @@ fn players_come_back_where_they_left() {
     let fresh = welcome([10; 16]).unwrap();
     assert_eq!(fresh.1, None);
     assert_ne!(fresh.0, there);
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn players_keep_their_hotbar_and_the_world_its_clock() {
+    let dir = std::env::temp_dir().join(format!("superbrick-kept-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let saves = || -> Option<Box<dyn Saves>> {
+        Some(Box::new(RegionStore::new(FsBackend::new(&dir).unwrap())))
+    };
+    let kept = protocol::Kept {
+        pitch: -0.5,
+        walking: true,
+        speed: 77.0,
+        hotbar: protocol::Hotbar {
+            pages: vec![vec![("brick_2x4".into(), 5)]],
+            page: 2,
+            selected: 3,
+            empty: false,
+            orient: 4,
+        },
+    };
+    let (day, weather_secs) = {
+        let mut server = Server::new(1, saves());
+        let a = join_as(&mut server, DVec3::ZERO, [9; 16]);
+        server.tick();
+        a.send(ClientMsg::Keep(kept.clone())).unwrap();
+        // Nonsense isn't kept.
+        a.send(ClientMsg::Keep(protocol::Kept {
+            pitch: f32::NAN,
+            ..kept.clone()
+        }))
+        .unwrap();
+        a.send(ClientMsg::Position(DVec3::new(5.0, 300.0, 5.0)))
+            .unwrap();
+        server.set_day(0.8);
+        server.forced = Some((Weather::Rain, server.ticks + 100));
+        for _ in 0..30 {
+            server.tick();
+        }
+        (server.day(), server.weather_secs())
+    };
+    let mut server = Server::new(1, saves());
+    assert!((server.day() - day).abs() < 1e-9, "the time of day goes on");
+    assert_eq!(server.weather_secs(), weather_secs, "and the weather");
+    assert_eq!(
+        server.forced.map(|f| (f.0, f.1 - server.ticks)),
+        Some((Weather::Rain, 70))
+    );
+    let c = join_as(&mut server, DVec3::ZERO, [9; 16]);
+    server.tick();
+    let back = drain(&c).into_iter().find_map(|m| match m {
+        ServerMsg::Welcome { kept, .. } => Some(kept),
+        _ => None,
+    });
+    assert_eq!(back, Some(Some(kept)));
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn players_saved_before_they_kept_more_still_load() {
+    let old: Vec<(PlayerId, Seen)> = vec![(
+        [3; 16],
+        Seen {
+            pos: [1.0, 2.0, 3.0],
+            yaw: 0.5,
+        },
+    )];
+    let read = read_players(&bitcode::encode(&old)).unwrap();
+    assert_eq!(
+        read,
+        vec![SavedPlayer {
+            id: [3; 16],
+            seen: old[0].1,
+            kept: None
+        }]
+    );
+}
+
+#[test]
+fn spilt_water_runs_on_after_loading() {
+    let dir = std::env::temp_dir().join(format!("superbrick-spill-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let saves = || -> Option<Box<dyn Saves>> {
+        Some(Box::new(RegionStore::new(FsBackend::new(&dir).unwrap())))
+    };
+    let mut server = Server::new(1, saves());
+    let _a = join_as(&mut server, DVec3::ZERO, [9; 16]);
+    server.tick();
+    // Loose water high in the air, saved before it has fallen.
+    let (x, z) = (3, 4);
+    let y = (server.spawn().y as i64).div_euclid(UNITS_PER_PLATE as i64) + 40;
+    let q = superbrick_common::water::CELL;
+    let pos = SectionPos::containing(I64Vec3::new(x * 20, y * 8, z * 20));
+    server.load_around(WorldBox {
+        min: pos.origin(),
+        max: pos.origin() + I64Vec3::splat(1),
+    });
+    let changed = server
+        .world
+        .set_water(x, z, y * q, (y + 1) * q, &[(y * q, (y + 1) * q, false)]);
+    server.water_changed(x, z, changed);
+    // Sent (and so saved) with the tick, but not woken: still there.
+    server.tick();
+    assert!(
+        !server
+            .world
+            .water_spans(x, z, y * q, (y + 1) * q)
+            .is_empty()
+    );
+    drop(server);
+    let mut server = Server::new(1, saves());
+    let _a = join_as(&mut server, DVec3::ZERO, [9; 16]);
+    server.tick();
+    server.load_around(WorldBox {
+        min: pos.origin(),
+        max: pos.origin() + I64Vec3::splat(1),
+    });
+    assert!(
+        !server
+            .world
+            .water_spans(x, z, y * q, (y + 1) * q)
+            .is_empty(),
+        "saved where it was"
+    );
+    for _ in 0..20 {
+        server.tick();
+    }
+    assert!(
+        server
+            .world
+            .water_spans(x, z, y * q, (y + 1) * q)
+            .is_empty(),
+        "and it falls on"
+    );
     drop(server);
     let _ = std::fs::remove_dir_all(&dir);
 }
