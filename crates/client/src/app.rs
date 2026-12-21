@@ -1241,9 +1241,12 @@ impl App {
             self.camera.pos,
             self.camera.forward().as_dvec3().normalize(),
         );
-        let seat = match self.builder.break_target(terrain, eye, dir) {
-            Some(EditOp::Remove(w)) => w,
-            _ => return,
+        // What's aimed at, whatever's in hand (the empty hand too).
+        let Some(seat) = terrain
+            .raycast(eye, dir, crate::build::REACH)
+            .map(|(b, _, _)| WireBrick::new(&b))
+        else {
+            return;
         };
         let reg = terrain.registry();
         if seat

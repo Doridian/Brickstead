@@ -2924,3 +2924,43 @@ fn built_batteries_start_empty() {
     let fill = fills.iter().find(|f| f.0 == built.pos).unwrap().1;
     assert!((fill - 0.2).abs() < 0.01, "{fill}");
 }
+
+/// Every showroom vehicle, set into the world with G, can be boarded
+/// again from its seat there.
+#[test]
+fn settled_vehicles_can_be_boarded_again() {
+    let mut server = Server::new(1, None);
+    let spawn = server.spawn();
+    let a = join(&mut server, spawn);
+    server.tick();
+    let cars = showroom(&mut server);
+    for _ in 0..200 {
+        server.tick();
+    }
+    let seat_shape = server.reg.by_name("seat_2x2").unwrap().0;
+    for (name, id, _) in cars {
+        let k = server.constructs.iter().position(|c| c.id == id).unwrap();
+        let at = server.physics.pose(server.constructs[k].body).0;
+        drain(&a);
+        let placed = settle(&mut server, &a, id, at);
+        let seat = *placed
+            .iter()
+            .find(|w| w.shape == seat_shape)
+            .unwrap_or_else(|| panic!("{name}'s seat is set down"));
+        for _ in 0..3 {
+            server.tick();
+        }
+        a.send(ClientMsg::Position(seat.position().as_dvec3() + DVec3::new(0.0, 100.0, 0.0)))
+            .unwrap();
+        a.send(ClientMsg::Board(seat)).unwrap();
+        server.tick();
+        let msgs = drain(&a);
+        assert!(
+            msgs.iter().any(|m| matches!(m, ServerMsg::Riding(Some(_)))),
+            "{name} boards again: {:?}",
+            msgs.iter().filter(|m| matches!(m, ServerMsg::Chat(_))).collect::<Vec<_>>()
+        );
+        a.send(ClientMsg::Leave).unwrap();
+        server.tick();
+    }
+}
