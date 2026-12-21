@@ -165,13 +165,20 @@ fn face_normal(face: u32) -> vec3<f32> {
 @group(2) @binding(1) var shadow_sampler: sampler_comparison;
 
 // How far along its normal a point is pushed before looking it up in the
-// shadow map (units), so surfaces don't shadow themselves.
+// shadow map (units), so surfaces don't shadow themselves: about a texel
+// facing the sun, and three where the sun only skims it (the lookups
+// spread two texels about the point, and a surface the light grazes
+// climbs a long way in depth over that: unpushed it shades itself in
+// bands, as along a tube).
 const SHADOW_NORMAL_OFFSET = 1.5;
+const SHADOW_GRAZING_OFFSET = 3.0;
 
 // How much sunlight reaches camera-relative `rel` (normal `n`): 0 in
 // shadow, 1 in the open or outside the map, faded towards its edges.
 fn sunlight(rel: vec3<f32>, n: vec3<f32>) -> f32 {
-    let p = g.shadow_proj * vec4(rel + n * SHADOW_NORMAL_OFFSET, 1.0);
+    let facing = clamp(dot(n, g.sun.xyz), 0.0, 1.0);
+    let push = SHADOW_NORMAL_OFFSET + SHADOW_GRAZING_OFFSET * (1.0 - facing);
+    let p = g.shadow_proj * vec4(rel + n * push, 1.0);
     let uv = p.xy * vec2(0.5, -0.5) + 0.5;
     let texel = 1.0 / f32(textureDimensions(shadow_map).x);
     // Nine bilinear comparisons a texel apart: a soft 4×4-texel

@@ -101,6 +101,11 @@ pub struct Terrain {
     lod_centre: Option<IVec2>,
     lod_wanted: HashSet<LodKey>,
     lod_shown: HashSet<LodKey>,
+    /// Nodes of the wanted set built but held back until all of it is,
+    /// so a node and the ones it gives way to never overlap (they'd
+    /// z-fight).
+    lod_ready: HashMap<LodKey, LodMesh>,
+
     lod_meshing: HashSet<LodKey>,
     lod_queue: Vec<LodKey>,
     /// Messages for the server.
@@ -126,6 +131,10 @@ struct Loose {
     offset: glam::DVec3,
     rot: glam::DQuat,
 }
+
+/// How far (in columns) the camera goes past its column before far
+/// terrain is chosen for the next.
+const LOD_SLACK: f64 = 0.25;
 
 fn column(pos: SectionPos) -> IVec2 {
     IVec2::new(pos.0.x, pos.0.z)
@@ -155,6 +164,8 @@ impl Terrain {
             lod_centre: None,
             lod_wanted: HashSet::new(),
             lod_shown: HashSet::new(),
+            lod_ready: HashMap::new(),
+
             lod_meshing: HashSet::new(),
             lod_queue: Vec::new(),
             outbox: Vec::new(),
@@ -793,8 +804,8 @@ impl Terrain {
 
                 Done::Lod(key, mesh) => {
                     self.lod_meshing.remove(&key);
-                    if self.lod_wanted.contains(&key) && self.lod_shown.insert(key) {
-                        emit(TerrainEvent::UploadLod(key, mesh));
+                    if self.lod_wanted.contains(&key) && !self.lod_shown.contains(&key) {
+                        self.lod_ready.insert(key, mesh);
                     }
                 }
                 Done::Meshed(pos, mesh) => {
@@ -876,11 +887,24 @@ impl Terrain {
     }
 
     /// Choose far-terrain nodes for the camera's column, build missing ones
-    /// with whatever job capacity sections left, and retire the old set
-    /// once the new one is complete (so nothing flickers out meanwhile).
+    /// with whatever job capacity sections left, and once the new set is
+    /// complete swap it in for the old all at once (so nothing flickers
+    /// out meanwhile, and old and new never overlap).
     fn update_lod(&mut self, cam: DVec3, emit: &mut impl FnMut(TerrainEvent)) {
         let s = SectionPos::containing(cam.floor().as_i64vec3()).0;
-        let centre = IVec2::new(s.x, s.z);
+        let mut centre = IVec2::new(s.x, s.z);
+        // Kept until the camera is a little way past its column, so one
+        // going back and forth over the edge doesn't swap sets each time
+        // (the full-detail area reaches well past where far terrain shows:
+        // `lod::hidden` allows a whole column).
+        if let Some(c) = self.lod_centre {
+            let p = glam::DVec2::new(cam.x, cam.z) / SECTION_SIZE as f64;
+            let lo = c.as_dvec2() - LOD_SLACK;
+            let hi = c.as_dvec2() + 1.0 + LOD_SLACK;
+            if p.cmpge(lo).all() && p.cmplt(hi).all() {
+                centre = c;
+            }
+        }
         if self.lod_centre != Some(centre) {
             self.lod_centre = Some(centre);
             self.lod_wanted = lod::select(cam, |col| lod::hidden(col, centre))
@@ -895,6 +919,8 @@ impl Terrain {
             let p = glam::DVec2::new(cam.x, cam.z) / SECTION_SIZE as f64;
             queue.sort_by(|a, b| b.distance_to(p).total_cmp(&a.distance_to(p)));
             self.lod_queue = queue;
+            let wanted = &self.lod_wanted;
+            self.lod_ready.retain(|k, _| wanted.contains(k));
         }
         let cap = self.jobs.capacity();
         while self.jobs.in_flight() < cap {
@@ -906,6 +932,12 @@ impl Terrain {
         }
         let complete = self.lod_queue.is_empty()
             && !self.lod_meshing.iter().any(|k| self.lod_wanted.contains(k));
+        if complete {
+            for (key, mesh) in self.lod_ready.drain() {
+                self.lod_shown.insert(key);
+                emit(TerrainEvent::UploadLod(key, mesh));
+            }
+        }
         if complete && self.lod_shown.len() > self.lod_wanted.len() {
             let wanted = &self.lod_wanted;
             self.lod_shown.retain(|k| {
