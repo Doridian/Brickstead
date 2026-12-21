@@ -276,6 +276,9 @@ pub struct Renderer {
     /// round each is turned, by brick position.
     turners: HashMap<SectionPos, Vec<(I64Vec3, DVec3, DVec3, GpuSection)>>,
     turned: HashMap<I64Vec3, f64>,
+    /// The rotation gizmo round the placement preview: drawn like a
+    /// construct, but casting no shadow.
+    gizmo: Option<(SectionPos, GpuSection)>,
     /// Far terrain: origin, scale and mesh of each node.
     /// Far terrain: origin, cell size, mesh, and the mesh's size in units.
     lods: HashMap<LodKey, (glam::DVec3, f32, GpuSection, DVec3)>,
@@ -837,6 +840,7 @@ impl Renderer {
             constructs: HashMap::new(),
             turners: HashMap::new(),
             turned: HashMap::new(),
+            gizmo: None,
             sections: HashMap::new(),
             #[cfg(not(target_arch = "wasm32"))]
             capture: None,
@@ -1097,6 +1101,11 @@ impl Renderer {
         self.turners.remove(&pos);
     }
 
+    /// Show the rotation gizmo, or none.
+    pub fn set_gizmo(&mut self, gizmo: Option<(SectionPos, &SectionMesh)>) {
+        self.gizmo = gizmo.map(|(pos, mesh)| (pos, self.gpu_section(mesh)));
+    }
+
     /// Section `pos`'s turning parts, drawn on their own.
     pub fn set_turners(&mut self, pos: SectionPos, turners: Vec<crate::mesh::Turner>) {
         let gpu: Vec<_> = turners
@@ -1253,7 +1262,10 @@ impl Renderer {
                     h.colour as f32,
                     h.slots.len() as f32,
                     // 4: the bricks are drawn in 3D, not as footprints.
-                    h.yaw as f32 + if self.hotbar.is_empty() { 0.0 } else { 4.0 },
+                    (0..4)
+                        .find(|&y| superbrick_common::orientation::Orientation::yaw(y) == h.orient)
+                        .unwrap_or(0) as f32
+                        + if self.hotbar.is_empty() { 0.0 } else { 4.0 },
                 ]
             }),
             inv_view_proj: globals_view_proj.inverse().to_cols_array_2d(),
@@ -1342,6 +1354,12 @@ impl Renderer {
                 })
             }))
             .collect();
+        // Those that cast shadows: all but the gizmo, last.
+        let casting = moving.len();
+        let mut moving = moving;
+        if let Some((pos, g)) = &self.gizmo {
+            moving.push(((pos.origin().as_dvec3(), DQuat::IDENTITY), g));
+        }
         let particles_at = lods_at + lods.len() as u32;
         let moving_at = particles_at + self.particles.is_some() as u32;
         let still = DQuat::IDENTITY;
@@ -1470,7 +1488,7 @@ impl Renderer {
                 let i = i as u32;
                 pass.draw(0..section.quads * 6, i..i + 1);
             }
-            for (i, (_, g)) in moving.iter().enumerate() {
+            for (i, (_, g)) in moving[..casting].iter().enumerate() {
                 pass.set_bind_group(1, &g.bind, &[]);
                 let i = moving_at + i as u32;
                 pass.draw(0..g.quads * 6, i..i + 1);
@@ -1490,7 +1508,7 @@ impl Renderer {
                 let i = i as u32;
                 pass.draw(0..section.free * 6, i..i + 1);
             }
-            for (i, (_, g)) in moving.iter().enumerate() {
+            for (i, (_, g)) in moving[..casting].iter().enumerate() {
                 if g.free > 0 {
                     pass.set_bind_group(1, &g.bind, &[]);
                     let i = moving_at + i as u32;
@@ -1955,11 +1973,16 @@ impl Renderer {
             .filter_map(|(i, s)| Some((i, s.as_ref()?)))
             .map(|(i, (_, mid, size))| {
                 let selected = i == hud.selected;
-                let turn = if selected { hud.yaw } else { 0 };
-                // Three-quarters on: turned about the vertical, then tipped
-                // towards the viewer.
+                let turn = if selected {
+                    hud.orient.quat().as_quat()
+                } else {
+                    glam::Quat::IDENTITY
+                };
+                // Three-quarters on: turned as it'll be placed, then about
+                // the vertical, then tipped towards the viewer.
                 let rot = glam::Quat::from_rotation_x(28f32.to_radians())
-                    * glam::Quat::from_rotation_y((-35.0 + 90.0 * turn as f32).to_radians());
+                    * glam::Quat::from_rotation_y((-35f32).to_radians())
+                    * turn;
                 let fit = if selected { 0.8 } else { 0.7 };
                 let scale = fit * SLOT / size.length().max(1.0);
                 let centre = Vec3::new(

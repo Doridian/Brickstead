@@ -226,6 +226,8 @@ pub fn run() -> anyhow::Result<()> {
         ghost: None,
         ghost_cable: None,
         cable_start: None,
+        ghost_tip: Dir::PosX,
+        gizmo_keys: Vec::new(),
         last_frame: None,
         grabbed: false,
     };
@@ -291,6 +293,10 @@ struct App {
     /// Where a cable being strung starts (§5.4): the first connector's
     /// exit, which way, and the kind of cable.
     cable_start: Option<(Exits, CableKind)>,
+    /// The axis V tipped about when the ghost was last shown, and where
+    /// the gizmo's keys are.
+    ghost_tip: Dir,
+    gizmo_keys: Vec<(DVec3, char)>,
     last_frame: Option<Instant>,
     /// Whether the pointer is locked for mouse look.
     grabbed: bool,
@@ -462,10 +468,12 @@ impl App {
         #[cfg(target_arch = "wasm32")]
         let showing = self.grabbed;
         let brick = brick.filter(|_| showing);
-        if brick == self.ghost {
+        let tip = self.tip_axis();
+        if brick == self.ghost && tip == self.ghost_tip {
             return;
         }
         self.ghost = brick;
+        self.ghost_tip = tip;
         let (Some(renderer), Some(terrain)) = (&mut self.renderer, self.session.terrain()) else {
             return;
         };
@@ -476,6 +484,34 @@ impl App {
             Some((r.section, mesh_section(reg, &world, r.section)))
         });
         renderer.set_ghost(mesh.as_ref().map(|(p, m)| (*p, m)));
+        // Round it, what R and V would do to it.
+        let gizmo = brick.and_then(|b| {
+            let bounds = reg.get(b.kind.shape)?.placed_bounds(b.orient);
+            let (lo, hi) = (
+                (b.pos + bounds.min.as_i64vec3()).as_dvec3(),
+                (b.pos + bounds.max.as_i64vec3()).as_dvec3(),
+            );
+            Some(crate::gizmo::gizmo(
+                lo,
+                hi,
+                &[
+                    crate::gizmo::Turn {
+                        axis: crate::build::Builder::TURN_AXIS,
+                        step: superbrick_common::orientation::Orientation::yaw(1),
+                        key: 'R',
+                        colour: superbrick_common::colour::YELLOW,
+                    },
+                    crate::gizmo::Turn {
+                        axis: tip,
+                        step: crate::build::quarter_turn(tip),
+                        key: 'V',
+                        colour: superbrick_common::colour::MEDIUM_BLUE,
+                    },
+                ],
+            ))
+        });
+        renderer.set_gizmo(gizmo.as_ref().map(|g| (g.section, &g.mesh)));
+        self.gizmo_keys = gizmo.map_or_else(Vec::new, |g| g.keys);
     }
 
     fn update_hud(&mut self) {
@@ -599,6 +635,19 @@ impl App {
         terrain
             .raycast(eye, dir, crate::build::REACH)
             .is_some_and(|(b, _, _)| is_seat(&b))
+    }
+
+    /// The horizontal axis along the view, which V tips pieces over
+    /// about (sideways, so its arc faces the viewer).
+    fn tip_axis(&self) -> Dir {
+        let f = self.camera.forward();
+        if f.x.abs() >= f.z.abs() {
+            if f.x > 0.0 { Dir::PosX } else { Dir::NegX }
+        } else if f.z > 0.0 {
+            Dir::PosZ
+        } else {
+            Dir::NegZ
+        }
     }
 
     /// The kind of cable the selected piece strings, if it's a spool.
@@ -1008,7 +1057,12 @@ impl App {
         renderer.set_labels(
             self.session
                 .players()
-                .map(|(id, eye, _)| (eye + DVec3::Y * LABEL_ABOVE_EYE, format!("player {id}"))),
+                .map(|(id, eye, _)| (eye + DVec3::Y * LABEL_ABOVE_EYE, format!("player {id}")))
+                .chain(
+                    self.gizmo_keys
+                        .iter()
+                        .map(|&(at, key)| (at, key.to_string())),
+                ),
         );
         renderer.advance(dt);
         if let Some(t) = self.session.terrain() {
@@ -1081,6 +1135,7 @@ impl App {
                 "X" => drop(self.builder.key(KeyCode::KeyX)),
                 "TAB" => drop(self.builder.key(KeyCode::Tab)),
                 "R" => drop(self.builder.key(KeyCode::KeyR)),
+                "V" => self.builder.tip(self.tip_axis()),
                 "F" => drop(self.fly.key(KeyCode::KeyF, ElementState::Pressed)),
                 "W" => self.wait_until = Some(now + Duration::from_millis(500)),
                 d if d.len() == 1 && d.as_bytes()[0].is_ascii_digit() => {
@@ -1363,6 +1418,10 @@ impl ApplicationHandler<UserEvent> for App {
                         }
                         KeyCode::KeyE => self.set_inventory(true),
                         KeyCode::KeyG => self.settle(),
+                        KeyCode::KeyV => {
+                            self.builder.tip(self.tip_axis());
+                            self.audio.play(crate::sound::Sound::Tick, 1.0);
+                        }
                         KeyCode::KeyM => {
                             self.audio.muted = !self.audio.muted;
                             let state = if self.audio.muted { "off" } else { "on" };

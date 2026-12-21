@@ -91,8 +91,8 @@ const SLOTS: usize = PAGES[0].len();
 pub struct Hud {
     pub selected: usize,
     pub colour: u16,
-    /// Quarter turns about +Y of the selected shape.
-    pub yaw: u8,
+    /// How the selected shape is turned.
+    pub orient: Orientation,
     /// Per slot: footprint in studs (x, z), whether it's a plate, and
     /// whether it's a slope (sloping down towards +Z).
     pub slots: [(u8, u8, bool, bool); SLOTS],
@@ -106,8 +106,17 @@ pub struct Builder {
     page: usize,
     selected: usize,
     colour: u16,
-    /// Quarter turns about +Y.
-    yaw: u8,
+    /// How a placed piece is turned: R turns it about the vertical, V
+    /// tips it over (§3.2).
+    orient: Orientation,
+}
+
+/// A quarter turn about `axis` (by the right-hand rule).
+pub fn quarter_turn(axis: Dir) -> Orientation {
+    Orientation::nearest(glam::DQuat::from_axis_angle(
+        axis.vec().as_dvec3(),
+        std::f64::consts::FRAC_PI_2,
+    ))
 }
 
 impl Builder {
@@ -126,7 +135,7 @@ impl Builder {
             page: 0,
             selected: 0,
             colour: superbrick_common::colour::RED.0,
-            yaw: 0,
+            orient: Orientation::IDENTITY,
         }
     }
 
@@ -154,7 +163,7 @@ impl Builder {
         Hud {
             selected: self.selected,
             colour: self.colour,
-            yaw: self.yaw,
+            orient: self.orient,
             slots,
         }
     }
@@ -176,7 +185,7 @@ impl Builder {
             KeyCode::Digit7 => 6,
             KeyCode::Digit8 => 7,
             KeyCode::KeyR => {
-                self.yaw = (self.yaw + 1) % 4;
+                self.orient = self.orient.then(Self::TURN);
                 return true;
             }
             KeyCode::Tab => {
@@ -227,9 +236,17 @@ impl Builder {
         } else {
             superbrick_common::colour::LAMP.0
         };
-        if let Some(yaw) = (0..4).find(|&y| Orientation::yaw(y) == brick.orient) {
-            self.yaw = yaw;
-        }
+        self.orient = brick.orient;
+    }
+
+    /// What R does: a quarter turn about the vertical.
+    pub const TURN_AXIS: Dir = Dir::PosY;
+    const TURN: Orientation = Orientation::yaw(1);
+
+    /// Tip the piece a quarter turn about horizontal `axis` (V, about the
+    /// axis along the view).
+    pub fn tip(&mut self, axis: Dir) {
+        self.orient = self.orient.then(quarter_turn(axis));
     }
 
     /// Put `shape` in the selected slot (from the inventory).
@@ -268,7 +285,7 @@ impl Builder {
         let (target, face, t) = terrain.raycast(eye, dir, REACH)?;
         let reg = terrain.registry();
         let shape = self.hotbar[self.selected];
-        let orient = Orientation::yaw(self.yaw);
+        let orient = self.orient;
         let size = reg.get(shape)?.placed_bounds(orient).size().as_i64vec3();
         let hit = eye + dir * t;
         let mut brick = Brick {
@@ -408,7 +425,7 @@ mod tests {
         b.pick_brick(&brick_of(&reg, "brick_1x1", Colour(5), 1));
         assert_eq!(b.selected, 3);
         assert_eq!(b.hotbar, slots, "no slot changed");
-        assert_eq!((b.colour, b.yaw), (5, 1));
+        assert_eq!((b.colour, b.orient), (5, Orientation::yaw(1)));
     }
 
     #[test]

@@ -111,7 +111,7 @@ impl Orientation {
     }
 
     /// An ordinary studs-up placement, turned `quarter_turns` × 90° around +Y.
-    pub fn yaw(quarter_turns: u8) -> Self {
+    pub const fn yaw(quarter_turns: u8) -> Self {
         Self(quarter_turns % 4)
     }
 

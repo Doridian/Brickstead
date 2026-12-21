@@ -1047,6 +1047,15 @@ fn axle(name: &str, modules: i32) -> BrickShape {
 fn motor(name: &str) -> BrickShape {
     let mut connectors = connectors(2, 4, Some(M), true);
     connectors.extend(axle_ends((M / 2, M / 2), 2 * M).into_iter().take(1));
+    // Anti-studs on its back too, so stood on end it drives a vertical
+    // axle.
+    for (x, y) in [(5, 5), (15, 5), (5, 15), (15, 15)] {
+        connectors.push(Connector {
+            pos: IVec3::new(x, y, 2 * M),
+            dir: Dir::PosZ,
+            kind: ConnectorKind::AntiStud,
+        });
+    }
     let mut s = BrickShape::new(name, vec![bx(0, 0, 0, M, M, 2 * M)], connectors);
     s.solid = vec![
         bx(0, 0, 4, M, M, 2 * M - 8),
