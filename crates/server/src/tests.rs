@@ -1752,3 +1752,321 @@ fn cables_carry_power_and_signals() {
             .all(|c| !c.same(&wire))
     );
 }
+
+/// A piece turned by `orient` whose bounds start at `min`.
+fn piece(
+    reg: &ShapeRegistry,
+    name: &str,
+    colour: superbrick_common::shape::Colour,
+    orient: superbrick_common::orientation::Orientation,
+    min: I64Vec3,
+) -> Brick {
+    let shape = reg.by_name(name).unwrap_or_else(|| panic!("{name}"));
+    let lo = reg.get(shape).unwrap().placed_bounds(orient).min;
+    Brick {
+        kind: superbrick_common::shape::BrickKind { shape, colour },
+        pos: min - lo.as_i64vec3(),
+        orient,
+        flags: Default::default(),
+    }
+}
+
+/// The turn that points a piece's front (-z) along `d`.
+fn facing(d: superbrick_common::orientation::Dir) -> superbrick_common::orientation::Orientation {
+    use superbrick_common::orientation::{Dir, Orientation};
+    (0..4)
+        .map(Orientation::yaw)
+        .find(|o| o.apply_dir(Dir::NegZ) == d)
+        .unwrap()
+}
+
+/// The vehicles of the showroom, each its bricks with `at` the bottom
+/// corner of its footprint (where its wheels or plates meet the ground),
+/// and its seat. All face -z.
+fn vehicles(reg: &ShapeRegistry, at: I64Vec3) -> Vec<(&'static str, Vec<Brick>, Brick)> {
+    use superbrick_common::colour as c;
+    use superbrick_common::orientation::{Dir, Orientation};
+    let id = Orientation::IDENTITY;
+    let v = |x: i64, y: i64, z: i64| at + I64Vec3::new(x, y, z);
+    let mut out = Vec::new();
+
+    // A hovercraft: a deck of plates, a seat, a windscreen of slopes.
+    {
+        let mut b = Vec::new();
+        b.push(piece(reg, "plate_8x8", c::MEDIUM_BLUE, id, v(0, 0, 0)));
+        b.push(piece(
+            reg,
+            "plate_4x8",
+            c::MEDIUM_BLUE,
+            facing(Dir::NegX),
+            v(0, 0, 80),
+        ));
+        let seat = piece(reg, "seat_2x2", c::BLACK, id, v(30, 4, 50));
+        b.push(seat);
+        b.push(piece(reg, "slope_2x2", c::WHITE, id, v(30, 4, 30)));
+        // Across the seam, holding the deck together.
+        b.push(piece(
+            reg,
+            "brick_2x4",
+            c::RED,
+            facing(Dir::NegX),
+            v(0, 4, 70),
+        ));
+        b.push(piece(
+            reg,
+            "brick_2x4",
+            c::RED,
+            facing(Dir::NegX),
+            v(40, 4, 70),
+        ));
+        out.push(("hovercraft", b, seat));
+    }
+
+    // A buggy: a copper chassis with a motor turning each of its four
+    // wheels, a battery, and a seat between.
+    let chassis = |b: &mut Vec<Brick>, colour| {
+        b.push(piece(reg, "plate_8x8", colour, id, v(0, 16, 0)));
+        b.push(piece(
+            reg,
+            "plate_4x8",
+            colour,
+            facing(Dir::NegX),
+            v(0, 16, 80),
+        ));
+        // Under the seam, holding them together.
+        b.push(piece(
+            reg,
+            "plate_2x8",
+            colour,
+            facing(Dir::NegX),
+            v(0, 12, 70),
+        ));
+    };
+    // Wheels on axles out of either side at axle height (30, z + 10): the
+    // part at the side `x` (its face there), looking out along `d`.
+    let side = |b: &mut Vec<Brick>, x: i64, z: i64, d: Dir| {
+        let out = if d == Dir::NegX { -1 } else { 1 };
+        let face = if out < 0 { x } else { x };
+        let (ax, wx) = if out < 0 {
+            (face - 20, face - 40)
+        } else {
+            (face, face + 20)
+        };
+        b.push(piece(reg, "axle_1", c::BLACK, facing(d), v(ax, 20, z)));
+        b.push(piece(reg, "wheel", c::BLACK, facing(d), v(wx, 0, z - 20)));
+    };
+    {
+        let mut b = Vec::new();
+        chassis(&mut b, c::COPPER);
+        for z in [0, 100] {
+            b.push(piece(
+                reg,
+                "motor",
+                c::DARK_GREY,
+                facing(Dir::NegX),
+                v(0, 20, z),
+            ));
+            b.push(piece(
+                reg,
+                "motor",
+                c::DARK_GREY,
+                facing(Dir::PosX),
+                v(40, 20, z),
+            ));
+            side(&mut b, 0, z, Dir::NegX);
+            side(&mut b, 80, z, Dir::PosX);
+        }
+        let seat = piece(reg, "seat_2x2", c::BLACK, id, v(30, 20, 50));
+        b.push(seat);
+        b.push(piece(reg, "battery_2x2", c::BLACK, id, v(30, 20, 70)));
+        b.push(piece(reg, "slope_2x2", c::YELLOW, id, v(30, 20, 30)));
+        out.push(("buggy", b, seat));
+    }
+
+    // A cart: motors on its back wheels only; its front wheels turn
+    // freely in bearings. Panels on top, so it runs on sunshine.
+    {
+        let mut b = Vec::new();
+        chassis(&mut b, c::COPPER);
+        b.push(piece(
+            reg,
+            "bearing",
+            c::LIGHT_GREY,
+            facing(Dir::NegX),
+            v(0, 20, 0),
+        ));
+        b.push(piece(
+            reg,
+            "bearing",
+            c::LIGHT_GREY,
+            facing(Dir::PosX),
+            v(60, 20, 0),
+        ));
+        side(&mut b, 0, 0, Dir::NegX);
+        side(&mut b, 80, 0, Dir::PosX);
+        b.push(piece(
+            reg,
+            "motor",
+            c::DARK_GREY,
+            facing(Dir::NegX),
+            v(0, 20, 100),
+        ));
+        b.push(piece(
+            reg,
+            "motor",
+            c::DARK_GREY,
+            facing(Dir::PosX),
+            v(40, 20, 100),
+        ));
+        side(&mut b, 0, 100, Dir::NegX);
+        side(&mut b, 80, 100, Dir::PosX);
+        let seat = piece(reg, "seat_2x2", c::BLACK, id, v(30, 20, 50));
+        b.push(seat);
+        b.push(piece(reg, "solar_panel_2x2", c::BLACK, id, v(0, 20, 60)));
+        b.push(piece(reg, "solar_panel_2x2", c::BLACK, id, v(60, 20, 60)));
+        out.push(("cart", b, seat));
+    }
+    out
+}
+
+/// Build the showroom near spawn: each vehicle dropped onto the ground as
+/// a loose construct, settled. Returns their construct ids and seats.
+fn showroom(server: &mut Server) -> Vec<(&'static str, u32, Brick)> {
+    let spawn = server.spawn().as_i64vec3();
+    let reg = ShapeRegistry::builtin();
+
+    let mut out = Vec::new();
+    for (k, x) in [-250i64, 0, 250].into_iter().enumerate() {
+        let corner = I64Vec3::new(spawn.x + x - 40, 0, spawn.z - 260);
+        let top = (-6..20)
+            .flat_map(|i| (-4..18).map(move |j| (i, j)))
+            .map(|(i, j)| {
+                server
+                    .wg
+                    .surface_height(corner.x + i * 10, corner.z + j * 10)
+            })
+            .max()
+            .unwrap();
+        server.load_around(WorldBox {
+            min: I64Vec3::new(corner.x, top, corner.z) - 300,
+            max: I64Vec3::new(corner.x, top, corner.z) + 600,
+        });
+        // Up from just over the ground until it's clear of trees and all.
+        let (name, bricks, seat) = (0..40)
+            .map(|n| {
+                vehicles(&reg, I64Vec3::new(corner.x, top + 24 + 12 * n, corner.z)).swap_remove(k)
+            })
+            .find(|(_, bricks, _)| {
+                bricks
+                    .iter()
+                    .all(|b| server.world.overlapping(&reg, b).is_empty())
+            })
+            .expect("room above");
+        for b in &bricks {
+            server
+                .world
+                .place(&reg, *b)
+                .unwrap_or_else(|e| panic!("{name}: {b:?}: {e:?}"));
+        }
+        let i = server.lift_out(bricks, None);
+        out.push((name, server.constructs[i].id, seat));
+    }
+    out
+}
+
+#[test]
+fn the_showroom_vehicles_drive() {
+    use superbrick_common::kinetic;
+    let reg = ShapeRegistry::builtin();
+    // Each whole: one connected piece, its wheels driven.
+    for (name, bricks, seat) in vehicles(&reg, I64Vec3::ZERO) {
+        let mut world = World::new();
+        for b in &bricks {
+            world
+                .place(&reg, *b)
+                .unwrap_or_else(|e| panic!("{name}: {b:?}: {e:?}"));
+        }
+        let mut seen = HashSet::from([seat.key()]);
+        let mut todo = vec![seat];
+        while let Some(b) = todo.pop() {
+            for n in connect::connected(&reg, &world, &b) {
+                if seen.insert(n.key()) {
+                    todo.push(n);
+                }
+            }
+        }
+        assert_eq!(seen.len(), bricks.len(), "{name} holds together");
+        let wheels = kinetic::wheels(&reg, &bricks);
+        let driven = wheels.iter().filter(|w| w.speed != 0.0).count();
+        let want = match name {
+            "hovercraft" => (0, 0),
+            "buggy" => (4, 4),
+            _ => (4, 2),
+        };
+        assert_eq!((wheels.len(), driven), want, "{name}: {wheels:?}");
+    }
+
+    let mut server = Server::new(1, None);
+    let spawn = server.spawn();
+    let a = join(&mut server, spawn);
+    server.tick();
+    let cars = showroom(&mut server);
+    for _ in 0..200 {
+        server.tick();
+    }
+    assert!(server.constructs.iter().all(|c| c.asleep), "all park");
+    drain(&a);
+    for (name, id, seat) in cars {
+        let k = server.constructs.iter().position(|c| c.id == id).unwrap();
+
+        let body = server.constructs[k].body;
+        let (start, _) = server.physics.pose(body);
+        a.send(ClientMsg::Position(start)).unwrap();
+        a.send(ClientMsg::BoardConstruct {
+            id,
+            seat: WireBrick::new(&seat),
+        })
+        .unwrap();
+        a.send(ClientMsg::Drive {
+            throttle: 1,
+            steer: 0,
+        })
+        .unwrap();
+        for _ in 0..60 {
+            server.tick();
+        }
+        let (ahead, _) = server.physics.pose(body);
+        let moved = DVec3::new(ahead.x - start.x, 0.0, ahead.z - start.z).length();
+        assert!(moved > 250.0, "{name} drove: {start} -> {ahead}");
+        a.send(ClientMsg::Leave).unwrap();
+        for _ in 0..60 {
+            server.tick();
+        }
+        drain(&a);
+    }
+}
+
+/// Writes a world with the showroom's vehicles parked near spawn to
+/// `$SUPERBRICK_SAVES/seed-<SUPERBRICK_SEED>` (default 2): run with
+/// `--ignored`. It won't touch a world that's already there.
+#[test]
+#[ignore]
+fn showroom_world() {
+    let root = std::path::PathBuf::from(std::env::var("SUPERBRICK_SAVES").unwrap());
+    let seed: u64 = std::env::var("SUPERBRICK_SEED")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(2);
+    let dir = root.join(format!("seed-{seed}"));
+    assert!(!dir.exists(), "{} is already there", dir.display());
+    let saves = Box::new(RegionStore::new(FsBackend::new(&dir).unwrap()));
+    let mut server = Server::new(seed, Some(saves));
+    for (name, id, _) in showroom(&mut server) {
+        eprintln!("{name} is construct {id}");
+    }
+    for _ in 0..300 {
+        server.tick();
+    }
+    assert!(server.constructs.iter().all(|c| c.asleep), "all parked");
+    server.save();
+}
