@@ -663,25 +663,23 @@ fn lamp_post(name: &str) -> BrickShape {
     s
 }
 
-/// A 2 × 2 solar panel: a tile framed round its edge, with a cross
-/// dividing it into four cells.
-fn solar_panel(name: &str) -> BrickShape {
-    let w = 2 * S;
+/// A solar panel `studs` square: a tile framed round its edge, with bars
+/// between the studs dividing it into a cell under each.
+fn solar_panel(name: &str, studs: i32) -> BrickShape {
+    let w = studs * S;
     let mut boxes = vec![bx(0, 0, 0, w, P - 1, w)];
-    for (x0, z0, x1, z1) in [
-        (0, 0, w, 1),
-        (0, w - 1, w, w),
-        (0, 1, 1, w - 1),
-        (w - 1, 1, w, w - 1),
-        (S - 1, 1, S + 1, w - 1),
-        (1, S - 1, w - 1, S + 1),
-    ] {
+    let mut bars = vec![(0, 0, w, 1), (0, w - 1, w, w), (0, 1, 1, w - 1), (w - 1, 1, w, w - 1)];
+    for k in 1..studs {
+        bars.push((k * S - 1, 1, k * S + 1, w - 1));
+        bars.push((1, k * S - 1, w - 1, k * S + 1));
+    }
+    for (x0, z0, x1, z1) in bars {
         boxes.push(bx(x0, P - 1, z0, x1, P, z1));
     }
     let mut s = BrickShape::new(
         name,
         vec![bx(0, 0, 0, w, P, w)],
-        connectors(2, 2, None, true),
+        connectors(studs, studs, None, true),
     );
     let n = boxes.len();
     s.solid = boxes;
@@ -1808,7 +1806,8 @@ pub fn all() -> Vec<BrickShape> {
         tile("tile_4x4", 4, 4),
         fence("fence_1x4"),
         lamp_post("lamp_post"),
-        solar_panel("solar_panel_2x2"),
+        solar_panel("solar_panel_2x2", 2),
+        solar_panel("solar_panel_3x3", 3),
         battery("battery_1x1", 1),
         battery("battery_2x2", 2),
         light_pipe("light_pipe_1x2", 2),

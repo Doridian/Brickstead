@@ -468,6 +468,8 @@ impl Roles {
         let mut shapes = HashMap::new();
         for (name, role) in [
             ("solar_panel_2x2", Role::Panel(PANEL)),
+            // Its cells' area to the 2 × 2's.
+            ("solar_panel_3x3", Role::Panel(PANEL * 9.0 / 4.0)),
             ("battery_1x1", Role::Battery(BATTERY)),
             ("battery_2x2", Role::Battery(4.0 * BATTERY)),
             ("light_pipe_1x2", Role::Fiber),

@@ -573,8 +573,8 @@ fn building(
 }
 
 /// A solar street light at (x, z) on y: a post, a battery, the lamp, and
-/// a solar panel over it (reaching a stud to +x and +z) that keeps it lit
-/// through the night (§5.2).
+/// a 3 × 3 solar panel centred over it that keeps it lit through the
+/// night (§5.2).
 pub(crate) fn street_lamp(b: &mut Build, x: i64, y: i64, z: i64) {
     for k in 0..4 {
         b.put(
@@ -595,10 +595,10 @@ pub(crate) fn solar_lamp(b: &mut Build, x: i64, y: i64, z: i64) {
     b.put("battery_1x1", x, y, z, 0, colour::BLACK);
     b.put("round_brick_1x1", x, y + COURSE, z, 0, colour::LAMP);
     b.put(
-        "solar_panel_2x2",
-        x,
+        "solar_panel_3x3",
+        x - STUD,
         y + 2 * COURSE,
-        z,
+        z - STUD,
         0,
         colour::DARK_BLUE,
     );
