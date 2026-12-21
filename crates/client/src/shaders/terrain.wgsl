@@ -518,7 +518,7 @@ fn water(in: VsOut, front: bool) -> vec4<f32> {
     if behind > 0.0 {
         thick = max(view_depth(behind) - z_surface, 0.0) * ray;
     }
-    let through = exp(-thick / WATER_CLEAR);
+    let through = min(exp(-thick / WATER_CLEAR), SHALLOW);
 
     // The sky reflected, more of it towards grazing angles, and the sun.
     let cos_v = clamp(dot(n, to_eye), 0.0, 1.0);

@@ -219,6 +219,9 @@ const WATER_COLOUR = 11u;
 const WATER_CLEAR = vec3(45.0, 110.0, 170.0);
 // Light scattered back out of deep water.
 const WATER_DEEP = vec3(0.015, 0.09, 0.13);
+// The most light even the shallowest water lets through, so a puddle a
+// unit deep still looks like water, not a pane of glass.
+const SHALLOW = vec3(0.72, 0.84, 0.88);
 // The surface's slope (d height / dx, d height / dz) at world `xz`, for a
 // pixel that covers `footprint` units.
 fn wave_slope(xz: vec2<f32>, t: f32, footprint: f32) -> vec2<f32> {
@@ -342,7 +345,7 @@ fn swash(lit: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, side: f32, footprint: f32
             * sunlight(rel, vec3(0.0, 1.0, 0.0));
         // Through the film to the land, along the view.
         let thick = max(depth, 0.0) / max(abs(to_eye.y), 0.15);
-        let through = exp(-thick / WATER_CLEAR);
+        let through = min(exp(-thick / WATER_CLEAR), SHALLOW);
         let body = c * through + WATER_DEEP * (g.sun.w * 1.5) * (1.0 - through);
         c = mix(c, body * (1.0 - fresnel) + sky_along(refl) * fresnel + vec3(glint), film);
     }
