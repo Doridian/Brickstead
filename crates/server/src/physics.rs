@@ -34,6 +34,11 @@ const UPRIGHT: f32 = 3.0;
 /// How much less a wheel grips sideways than along: a vehicle steered by
 /// running its sides at different speeds skids round.
 const SIDE_GRIP: f32 = 0.5;
+/// How hard a wheel can push along the ground at most, for how hard it's
+/// pressed onto it (sideways, `SIDE_GRIP` of that); and how stiffly (its
+/// natural frequency, rad/s) it's held to where it stuck until then.
+const WHEEL_FRICTION: f32 = 1.0;
+const STICK: f32 = 20.0;
 /// Drag on a hovering or flying vehicle, per second, by how fast it
 /// moves: what its propellers don't push against, it drifts on; and on
 /// its turning.
@@ -56,6 +61,11 @@ fn rv(v: Vec3) -> rapier3d::math::Vector {
     rapier3d::math::Vector::new(v.x, v.y, v.z)
 }
 
+/// Rapier's vector as ours, as is (metres, or a direction).
+fn gv(v: rapier3d::math::Vector) -> Vec3 {
+    Vec3::new(v.x, v.y, v.z)
+}
+
 fn from_r(v: rapier3d::math::Vector) -> DVec3 {
     Vec3::new(v.x, v.y, v.z).as_dvec3() * UNITS_PER_METRE
 }
@@ -76,25 +86,28 @@ struct Driver {
     drive: Drive,
     /// Which way it faces, its own frame: where it looks for steps ahead.
     forward: DVec3,
+    /// Where each wheel on the ground stuck to it (metres, world): it's
+    /// held there, as by friction, until it slips (`roll`).
+    sticks: Vec<Option<Vec3>>,
 }
 
 /// A wheel's collider's `user_data`: it grips when parked, and slides
 /// when driven (it doesn't really turn; its springs roll it, §5.5).
 const WHEEL: u128 = 1;
 
-/// How a vehicle is held up and driven (§5.5): springs hold it up off
-/// the ground unless it flies, and its wheels and propellers drive it,
-/// each pushing where it is, so one with its sides running at different
-/// speeds turns.
+/// How a vehicle is held up and driven (§5.5). On wheels, each wheel is
+/// sprung on its own and pushes where it is, only while it's on the
+/// ground: the body leans with the ground under it, and one with its sides
+/// running at different speeds turns. Without, springs at its bottom
+/// corners hold it up level, unless its propellers do; they push where
+/// they are.
 #[derive(Clone, Debug, Default)]
 pub struct Drive {
-    /// Where its springs are (its own frame, from its centre): its bottom
-    /// corners when hovering, at its wheels' axles on wheels.
+    /// Where its springs are when it hovers (its own frame, from its
+    /// centre): its bottom corners.
     pub corners: Vec<DVec3>,
     /// How far down they reach: half of it is the gap at rest.
     pub reach: f64,
-    /// The radius of the wheels it rolls on (units), or 0 if it hovers.
-    pub wheel: f64,
     pub wheels: Vec<WheelDrive>,
     pub propellers: Vec<PropDrive>,
 }
@@ -379,7 +392,11 @@ impl Physics {
     /// frame).
     pub fn drive(&mut self, h: RigidBodyHandle, drive: Drive, forward: DVec3) {
         self.grip(h, 0.0);
-        self.drivers.insert(h, Driver { drive, forward });
+        self.drivers.insert(h, Driver {
+                drive,
+                forward,
+                sticks: Vec::new(),
+            });
     }
 
     /// Which way a driven body faces, its own frame.
@@ -462,16 +479,17 @@ impl Physics {
         }
     }
 
-    /// Set the forces on a driven body for the next physics step: unless
-    /// its propellers hold it up, springs at its corners do, and keep it
-    /// level; its wheels on the ground drive it, each where it is, and grip
-    /// sideways (less than along, so it can skid round); its propellers
-    /// push it.
-    fn push(&mut self, h: RigidBodyHandle, d: &Driver) {
+    /// Set the forces on a driven body for the next physics step: its
+    /// propellers push it; on wheels it rolls (`roll`); otherwise, unless
+    /// its propellers hold it up, springs at its corners do, and it's kept
+    /// level.
+    fn push(&mut self, h: RigidBodyHandle, d: &Driver) -> Option<Vec<Option<Vec3>>> {
         self.propel(h, d);
         let flying = d.drive.flies();
+        if !flying && !d.drive.wheels.is_empty() {
+            return Some(self.roll(h, d));
+        }
         let (pos, rot) = self.pose(h);
-        let mut grounded = false;
         if !flying {
             let b = &self.world.bodies[h];
             let mass = b.mass();
@@ -484,45 +502,26 @@ impl Physics {
             let damping = 2.0 * (stiffness * n * mass).sqrt() / n;
             let filter = QueryFilter::default().exclude_rigid_body(h);
             let mut pushes: Vec<f32> = Vec::new();
-            let mut level = (rot * d.forward).with_y(0.0).normalize_or_zero();
-            if level == DVec3::ZERO {
-                level = DVec3::X;
-            }
-            let wheel = d.drive.wheel;
-            // A wheel meets a step with its round front before its axle is
-            // over it: the ground is looked at ahead and behind too, each
-            // as far below as the wheel's rim is there.
-            let looks: &[f64] = if wheel > 0.0 {
-                &[0.0, -0.5, 0.5, -0.8, 0.8, -0.95, 0.95]
-            } else {
-                &[0.0]
-            };
-            // From a little inside, so a step it's touching still counts.
+            // From a little inside, so ground it's touching still counts.
             let start = 2.0;
             for &c in corners {
                 let p = pos + rot * c;
-                let ground = looks
-                    .iter()
-                    .filter_map(|&f| {
-                        let q = p + level * (f * wheel);
-                        let ray = Ray::new(
-                            to_r(q + DVec3::Y * start),
-                            rapier3d::math::Vector::new(0.0, -1.0, 0.0),
-                        );
-                        let reach = ((d.drive.reach + start) / UNITS_PER_METRE) as f32;
-                        let rim = wheel * (1.0 - (1.0 - f * f).sqrt());
-                        self.world
-                            .cast_ray(&ray, reach, true, filter)
-                            .map(|(_, toi)| toi as f64 * UNITS_PER_METRE - start - rim)
-                    })
-                    .reduce(f64::min);
-                // A hovering body skims over water as over ground.
+                let ray = Ray::new(
+                    to_r(p + DVec3::Y * start),
+                    rapier3d::math::Vector::new(0.0, -1.0, 0.0),
+                );
+                let reach = ((d.drive.reach + start) / UNITS_PER_METRE) as f32;
+                let ground = self
+                    .world
+                    .cast_ray(&ray, reach, true, filter)
+                    .map(|(_, toi)| toi as f64 * UNITS_PER_METRE - start);
+                // It skims over water as over ground.
                 let column = ((p.x as i64).div_euclid(STUD), (p.z as i64).div_euclid(STUD));
                 let water = self
                     .water
                     .get(&column)
                     .map(|&(_, top)| p.y - top as f64)
-                    .filter(|&gap| wheel == 0.0 && gap > -start && gap < d.drive.reach);
+                    .filter(|&gap| gap > -start && gap < d.drive.reach);
                 let Some(gap) = [ground, water].into_iter().flatten().reduce(f64::min) else {
                     continue;
                 };
@@ -530,7 +529,6 @@ impl Physics {
                 let rise = b.linvel().y;
                 pushes.push((k * squeeze - damping * rise).max(0.0));
             }
-            grounded = !pushes.is_empty();
             // All at the centre of mass: pushing at the corners would
             // twist a small lopsided body about every axis, and levelling
             // is done directly below anyway.
@@ -539,39 +537,119 @@ impl Physics {
         }
         let b = &mut self.world.bodies[h];
         let mass = b.mass();
-        let wheels = &d.drive.wheels;
-        if grounded && !wheels.is_empty() {
-            let n = wheels.len() as f32;
-            let grip = mass * GRAVITY / n;
-            let body_up = (rot * DVec3::Y).as_vec3();
-            for w in wheels {
-                let at = b.translation() + to_r(rot * w.at);
-                let axis = (rot * w.axis).as_vec3();
-                // Rolling at ω about its axis, its bottom stands still on
-                // the ground when it moves along axis × up at ω r.
-            let (axis, roll) = (rv(axis), rv(axis.cross(body_up).normalize_or_zero()));
-                let v = b.velocity_at_point(at);
-                let along = w.speed.map_or(0.0, |speed| {
-                    let want = speed * (w.radius / UNITS_PER_METRE) as f32;
-                    ((want - v.dot(roll)) * DRIVE_GRIP * mass / n).clamp(-grip, grip)
-                });
-                let side = (-v.dot(axis) * DRIVE_GRIP * SIDE_GRIP * mass / n).clamp(-grip, grip);
-                b.add_force_at_point(roll * along + axis * side, at, true);
-            }
-        }
         let dt = self.world.integration_parameters.dt;
-        let mut wy = b.angvel().y;
-        if !grounded || wheels.is_empty() {
-            // Hovering or flying: it drifts and turns on, slowing.
-            let v = b.linvel();
-            let drag = rapier3d::math::Vector::new(v.x, 0.0, v.z) * -AIR_DRAG * mass;
-            b.add_force(drag, true);
-            wy *= 1.0 - (SPIN_DRAG * dt).min(1.0);
-        }
+        // Hovering or flying: it drifts and turns on, slowing.
+        let v = b.linvel();
+        let drag = rapier3d::math::Vector::new(v.x, 0.0, v.z) * -AIR_DRAG * mass;
+        b.add_force(drag, true);
+        let wy = b.angvel().y * (1.0 - (SPIN_DRAG * dt).min(1.0));
         // Stay level: turn the body's up straight towards the sky; its
         // turning about the vertical is its own.
         let tilt = (rot * DVec3::Y).as_vec3().cross(Vec3::Y) * UPRIGHT;
         b.set_angvel(rapier3d::math::Vector::new(tilt.x, wy, tilt.z), true);
+        None
+    }
+
+    /// A body on wheels: each wheel is a spring under its axle, along the
+    /// body's up, pushing there as far as the ground squeezes it (so the
+    /// body leans as the ground does); and a wheel on the ground, and only
+    /// that, grips it where it is, as hard as it's pressed down (sideways
+    /// less, so it can skid round). It sticks where it touched, sideways
+    /// and, turned by a motor, along too, where it rolls to at its speed,
+    /// held there by a stiff damped spring, until that would take more
+    /// than its grip: then it slips, and sticks again where it's got to.
+    /// A wheel no motor turns rolls freely. Nothing keeps the body upright
+    /// but its wheels. Returns where each wheel sticks now.
+    fn roll(&mut self, h: RigidBodyHandle, d: &Driver) -> Vec<Option<Vec3>> {
+        let (pos, rot) = self.pose(h);
+        let b = &self.world.bodies[h];
+        let mass = b.mass();
+        let wheels = &d.drive.wheels;
+        let n = wheels.len() as f32;
+        let up = rot * DVec3::Y;
+        let ahead = rot * d.forward;
+        let filter = QueryFilter::default().exclude_rigid_body(h);
+        // A wheel meets a step with its round front before its axle is
+        // over it: the ground is looked at ahead and behind too, each as
+        // far below as the wheel's rim is there.
+        const LOOKS: [f64; 7] = [0.0, -0.5, 0.5, -0.8, 0.8, -0.95, 0.95];
+        // From a little inside, so a step it's touching still counts.
+        let start = 2.0;
+        // Each sprung so that at rest, carrying an even share, it's half
+        // squeezed with its bottom just off the ground; damped critically
+        // for that share.
+        let k = 2.0 * mass * GRAVITY / n;
+        let mut contacts = Vec::new();
+        for (i, w) in wheels.iter().enumerate() {
+            let r = w.radius;
+            let reach = 2.0 * (r + 1.0);
+            let p = pos + rot * w.at;
+            let ground = LOOKS
+                .iter()
+                .filter_map(|&f| {
+                    let q = p + ahead * (f * r) + up * start;
+                    let ray = Ray::new(to_r(q), rv(-up.as_vec3()));
+                    let rim = r * (1.0 - (1.0 - f * f).sqrt());
+                    self.world
+                        .cast_ray(&ray, ((reach + start) / UNITS_PER_METRE) as f32, true, filter)
+                        .map(|(_, toi)| toi as f64 * UNITS_PER_METRE - start - rim)
+                })
+                .reduce(f64::min);
+            let Some(gap) = ground else {
+                continue;
+            };
+            let stiffness = k / (reach / UNITS_PER_METRE) as f32;
+            let damping = 2.0 * (stiffness * mass / n).sqrt();
+            let squeeze = ((reach - gap) / reach).clamp(0.0, 1.0) as f32;
+            let at = to_r(p);
+            let rise = b.velocity_at_point(at).dot(rv(up.as_vec3()));
+            let load = (k * squeeze - damping * rise).max(0.0);
+            if load > 0.0 {
+                contacts.push((i, w, at, load));
+            }
+        }
+        let dt = self.world.integration_parameters.dt;
+        let b = &mut self.world.bodies[h];
+        let body_up = up.as_vec3();
+        let share = mass / n;
+        let (kp, kd) = (share * STICK * STICK, share * 2.0 * STICK);
+        let mut sticks = vec![None; wheels.len()];
+        for (i, w, at, load) in contacts {
+            let axis = (rot * w.axis).as_vec3();
+            // Rolling at ω about its axis, its bottom stands still on the
+            // ground when it moves along axis × up at ω r.
+            let along = axis.cross(body_up).normalize_or_zero();
+            let here = gv(at);
+            let v = gv(b.velocity_at_point(at));
+            let want = w.speed.map(|s| s * (w.radius / UNITS_PER_METRE) as f32);
+            // Where it stuck, moved on as far as it rolls this step.
+            let mut stuck = d.sticks.get(i).copied().flatten().unwrap_or(here)
+                + along * want.unwrap_or(0.0) * dt;
+            let off = here - stuck;
+            let grip = WHEEL_FRICTION * load;
+            let mut hold = |dir: Vec3, speed: f32, limit: f32| {
+                let f = -kp * off.dot(dir) - kd * (v.dot(dir) - speed);
+                if f.abs() > limit {
+                    // Slipping: it sticks again where it's got to.
+                    stuck += dir * off.dot(dir);
+                    f.clamp(-limit, limit)
+                } else {
+                    f
+                }
+            };
+            let drive = match want {
+                Some(want) => hold(along, want, grip),
+                None => 0.0,
+            };
+            let side = hold(axis, 0.0, SIDE_GRIP * grip);
+            if want.is_none() {
+                // Rolling freely: it sticks only sideways.
+                stuck += along * off.dot(along);
+            }
+            sticks[i] = Some(stuck);
+            b.add_force_at_point(rv(body_up * load + along * drive + axis * side), at, true);
+        }
+        sticks
     }
 
     /// Push up on (and drag) each part of each awake body by how much of
@@ -645,7 +723,11 @@ impl Physics {
             let drivers: Vec<(RigidBodyHandle, Driver)> =
                 self.drivers.iter().map(|(&h, d)| (h, d.clone())).collect();
             for (h, d) in &drivers {
-                self.push(*h, d);
+                if let Some(sticks) = self.push(*h, d)
+                    && let Some(d) = self.drivers.get_mut(h)
+                {
+                    d.sticks = sticks;
+                }
             }
             self.float();
             self.world.step();
@@ -734,5 +816,100 @@ mod tests {
         let (_, rot) = p.pose(h);
         let up = rot * DVec3::Y;
         assert!(up.x > 0.2, "{up}");
+    }
+
+    fn plate(reg: &ShapeRegistry, at: [i64; 3]) -> Brick {
+        Brick {
+            kind: BrickKind {
+                shape: reg.by_name("plate_6x6").unwrap(),
+                colour: Colour(1),
+            },
+            pos: I64Vec3::from_array(at),
+            orient: Default::default(),
+            flags: Default::default(),
+            state: 0,
+        }
+    }
+
+    /// A 6 × 6 plate on four wheels at its corners (none of them turning
+    /// it: their motors stand), dropped onto ground a step higher on its
+    /// left than its right.
+    fn on_a_step(speed: Option<f32>) -> (Physics, RigidBodyHandle) {
+        let reg = ShapeRegistry::builtin();
+        let mut world = World::new();
+        for i in -3..3 {
+            for j in -3..3 {
+                world.place(&reg, plate(&reg, [i * 60, 0, j * 60])).unwrap();
+                if i < 0 {
+                    for k in 1..4 {
+                        world.place(&reg, plate(&reg, [i * 60, k * 4, j * 60])).unwrap();
+                    }
+                }
+            }
+        }
+        let mut p = Physics::new(30);
+        let region = WorldBox {
+            min: I64Vec3::new(-200, -10, -200),
+            max: I64Vec3::new(200, 200, 200),
+        };
+        p.sync_statics(&reg, &world, &[region]);
+        let centre = I64Vec3::new(0, 72, 0);
+        let h = p.add_body(&reg, &[plate(&reg, [-30, 70, -30])], centre, DVec3::ZERO, DVec3::ZERO);
+        let wheels = [(-25.0, -25.0), (25.0, -25.0), (-25.0, 25.0), (25.0, 25.0)]
+            .map(|(x, z)| WheelDrive {
+                at: DVec3::new(x, -2.0, z),
+                axis: DVec3::X,
+                radius: 15.0,
+                speed,
+            })
+            .to_vec();
+        p.drive(
+            h,
+            Drive {
+                wheels,
+                ..Default::default()
+            },
+            DVec3::NEG_Z,
+        );
+        (p, h)
+    }
+
+    /// Each wheel holds up its own corner: a car leans as the ground
+    /// under it does, and isn't stood level.
+    #[test]
+    fn a_car_leans_with_the_ground() {
+        let (mut p, h) = on_a_step(Some(0.0));
+        for _ in 0..90 {
+            p.step();
+        }
+        let (was, _) = p.pose(h);
+        for _ in 0..30 {
+            p.step();
+        }
+        let (at, rot) = p.pose(h);
+        let up = rot * DVec3::Y;
+        // 12 units higher on its left, 50 between its wheels.
+        assert!(up.x > 0.15, "leans to its lower right: {up}");
+        // Settled where it landed, astride the step, not sliding off it.
+        assert!(at.distance(was) < 1.0, "at rest: {was} -> {at}");
+        assert!(at.x.abs() < 25.0, "astride: {at}");
+    }
+
+    /// Only a wheel on the ground drives: off it, it turns in the air.
+    #[test]
+    fn wheels_drive_only_on_the_ground() {
+        let (mut p, h) = on_a_step(Some(10.0));
+        // Falling to the ground, they don't push it along...
+        for _ in 0..3 {
+            p.step();
+        }
+        let (at, _) = p.pose(h);
+        assert!(at.z.abs() < 1.0, "{at}");
+        // ...and on it, they do (rolling along axis × up, +z).
+        for _ in 0..40 {
+            p.step();
+        }
+        let (at, _) = p.pose(h);
+        assert!(at.z > 50.0, "{at}");
     }
 }

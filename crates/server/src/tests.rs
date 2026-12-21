@@ -997,10 +997,11 @@ fn a_car_rolls_on_wheels_its_motor_turns() {
     }
     let (ahead, _) = server.physics.pose(body);
     // At most as fast as its wheel turns: 1.5 turns a second on a 30
-    // unit wheel is about 280 units a second. Driven at one corner, it
-    // swings round as it goes.
+    // unit wheel is about 280 units a second. On one wheel at a corner,
+    // the rest of its plate dragging on the ground, it scrapes along much
+    // slower, swinging round.
     let moved = (ahead - start).with_y(0.0).length();
-    assert!(moved > 150.0, "rolled: {start} -> {ahead}");
+    assert!(moved > 40.0, "rolled: {start} -> {ahead}");
     assert!(
         moved < 2.0 * 283.0 + 20.0,
         "no faster than its wheel: {start} -> {ahead}"

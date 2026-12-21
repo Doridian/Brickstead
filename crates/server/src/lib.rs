@@ -1634,26 +1634,12 @@ impl Server {
             .filter(|p| p.axis.y.abs() > 0.7)
             .map(|p| p.push)
             .sum();
+        // On wheels, each wheel holds it up where it is; without, springs
+        // at its bottom corners.
         let mut drive = if wheels.is_empty() {
             physics::Drive::hover(corners)
         } else {
-            // On wheels: held up at its corners, at the height of its
-            // lowest wheels' axles, just enough that they touch the
-            // ground.
-            let radius = wheels.iter().map(|w| w.radius).fold(0.0, f64::max);
-            let bottom = wheels
-                .iter()
-                .map(|w| w.at.y - w.radius)
-                .fold(f64::MAX, f64::min);
-            physics::Drive {
-                corners: corners
-                    .iter()
-                    .map(|c| DVec3::new(c.x, bottom + radius, c.z))
-                    .collect(),
-                reach: 2.0 * (radius + 1.0),
-                wheel: radius,
-                ..Default::default()
-            }
+            physics::Drive::default()
         };
         let any_driven = wheels.iter().any(|w| w.speed.is_some()) || propellers.iter().any(|p| p.push > 0.0);
         let has_keys = machine.has_keys();
