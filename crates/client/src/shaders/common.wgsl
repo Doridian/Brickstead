@@ -297,11 +297,35 @@ fn surge_scale() -> f32 {
     return max(1.0, SURGE / max(most, 0.1));
 }
 
+// The most `surge` can be.
+fn surge_reach() -> f32 {
+    var most = 0.0;
+    for (var i = 0; i < 4; i++) {
+        most += g.swell[i].z;
+    }
+    return most * surge_scale();
+}
+
 // How far above (or below) its level the sea stands at the shore at
 // camera-relative `xz`: the swell, made more of, running up the beach and
 // back.
 fn surge(xz: vec2<f32>) -> f32 {
     return swell_height(xz) * surge_scale();
+}
+
+// How far the surface of water at camera-relative `rel` rides the sea's
+// surge (0 to 1): all of it at the sea's level; by the sea (`shore_at`),
+// water standing within the surge's reach of that level too (a spill
+// over the beach), so it moves with the sea beside it as one; nothing
+// elsewhere (a pond up a hill). A function of where it is alone, so tops
+// and the walls beside them agree.
+fn rides_surge(rel: vec3<f32>) -> f32 {
+    let above = abs(rel.y - g.shore.x);
+    if above < 0.5 {
+        return 1.0;
+    }
+    let reach = surge_reach();
+    return shore_at(rel.xz) * (1.0 - smoothstep(reach, reach + 4.0, above));
 }
 
 // Land by the sea, lit colour `lit` (before fog) at camera-relative
@@ -318,11 +342,7 @@ fn swash(lit: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, side: f32, footprint: f32
     if m <= 0.0 {
         return lit;
     }
-    var most = 0.0;
-    for (var i = 0; i < 4; i++) {
-        most += g.swell[i].z;
-    }
-    let reach = most * surge_scale();
+    let reach = surge_reach();
     let above = rel.y - g.shore.x;
     // Only round the sea's level: deeper down the sea itself covers it.
     if above > reach + 2.0 || above < -reach - 6.0 {

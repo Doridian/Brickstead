@@ -86,19 +86,20 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
         // Flat again before far terrain (flat) takes over.
         let fade = 1.0 - smoothstep(0.5 * g.lod_fade.x, g.lod_fade.x, length(rel));
         swell = share * fade;
-        // Its height is the surge's, the same at every point whatever the
-        // share there (a function of where it is alone), so tops and the
-        // walls beside them always meet, as does the swash on the land;
-        // the share still sets how rough it looks.
-        rel.y += surge(rel.xz) * fade;
+        rel.y += surge(rel.xz) * fade * rides_surge(rel);
         // Wakes and splashes, smoothed to suit the 40-unit quads; flat at
         // the shore (where the swell is too), so the water meets it.
         rel.y += min(swell * 3.0, 1.0) * waves_at(rel.xz).y;
-    } else if water && face != 3u && d.origin.w == 1.0 && abs(rel.y - g.shore.x) < 0.5 {
-        // A wall of water's corner at the sea's level moves with the
-        // surface there (at a shore, where the walls are, that's the
-        // surge), so walls and tops meet.
-        rel.y += surge(rel.xz) * (1.0 - smoothstep(0.5 * g.lod_fade.x, g.lod_fade.x, length(rel)));
+    } else if water && face != 3u && d.origin.w == 1.0 {
+        // A wall's top rides as the top beside it does; its foot stays on
+        // what it stands on (and the top no lower than that).
+        let up = abs(u.y) > 0.5;
+        let along = select(c.y, c.x, up);
+        let tall = select(size.y, size.x, up);
+        if along > 0.5 {
+            let fade = 1.0 - smoothstep(0.5 * g.lod_fade.x, g.lod_fade.x, length(rel));
+            rel.y += max(surge(rel.xz) * fade * rides_surge(rel), -tall);
+        }
     }
 
 
