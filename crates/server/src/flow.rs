@@ -432,10 +432,8 @@ impl Server {
             self.world.set_version(pos, from_version + 1);
             self.modified.insert(pos);
             self.unsaved.insert(pos);
-            let col = crate::slab(pos);
-            if let Some(top) = self.tops.get_mut(&col) {
-                *top = (*top).max(pos.0.y);
-            }
+            let col = superbrick_common::worldgen::realms::slab(pos);
+            self.note_built(pos);
             for c in self.clients.iter_mut() {
                 if c.sent.contains_key(&col) {
                     c.send(ServerMsg::Water {

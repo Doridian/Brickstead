@@ -5031,3 +5031,122 @@ fn climbing_streams_whats_near() {
     }
     assert_eq!(seen.len(), 3, "{seen:?}");
 }
+
+/// Put a red 1x1 brick at `at` as if a player had.
+fn put_at(server: &mut Server, at: I64Vec3) -> SectionPos {
+    let pos = SectionPos::containing(at);
+    server.load(pos);
+    let brick = Brick {
+        kind: superbrick_common::shape::BrickKind {
+            shape: server.reg.by_name("brick_1x1").unwrap(),
+            colour: superbrick_common::colour::RED,
+        },
+        pos: at,
+        orient: superbrick_common::orientation::Orientation::IDENTITY,
+        flags: Default::default(),
+        state: 0,
+    };
+    server.world.place(&server.reg, brick).unwrap();
+    server.touched(pos);
+    pos
+}
+
+/// Something hung high in the air, with nothing saved for a long way under
+/// it, is there again after a restart; and so is something deep down.
+#[test]
+fn builds_far_from_the_ground_stream_after_a_restart() {
+    let (dir, saves) = temp_saves("far-builds");
+    let size = SECTION_SIZE as i64;
+    let (high, low) = {
+        let mut server = Server::new(1, Some(saves()));
+        (
+            put_at(&mut server, I64Vec3::new(0, 70 * size, 0)),
+            put_at(&mut server, I64Vec3::new(0, 200 - 40 * size, 0)),
+        )
+    };
+    let mut server = Server::new(1, Some(saves()));
+    let a = join(&mut server, DVec3::new(0.0, 69.0 * size as f64, 0.0));
+    server.tick();
+    assert!(matches!(
+        sections_sent(&drain(&a)).get(&high),
+        Some(SectionData::Full(_))
+    ));
+    // Someone else, elsewhere: each has what's near them.
+    let b = join(&mut server, DVec3::new(0.0, -39.0 * size as f64, 0.0));
+    server.tick();
+    let sent = sections_sent(&drain(&b));
+    assert!(matches!(sent.get(&low), Some(SectionData::Full(_))));
+    assert!(!sent.contains_key(&high));
+    assert!(sections_sent(&drain(&a)).is_empty());
+    // And going straight to where the other is brings it, and has what
+    // was left behind forgotten.
+    a.send(ClientMsg::Position(DVec3::new(
+        0.0,
+        -39.0 * size as f64,
+        0.0,
+    )))
+    .unwrap();
+    server.tick();
+    let msgs = drain(&a);
+    assert!(sections_sent(&msgs).contains_key(&low));
+    assert!(msgs.iter().any(|m| matches!(
+        m,
+        ServerMsg::ForgetColumn {
+            x: 0,
+            z: 0,
+            layer: superbrick_common::worldgen::realms::Layer::Air
+        }
+    )));
+    drop(server);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Whoever is deep underground (in a shaft they dug before a restart, or a
+/// cave) is sent what's round them, and more as they go down.
+#[test]
+fn the_deep_streams_round_whoever_is_there() {
+    let mut server = Server::new(1, None);
+    let size = SECTION_SIZE as f64;
+    let all_round = |sent: &HashMap<SectionPos, SectionData>, y: i32| {
+        (-1..=1).all(|z| (-1..=1).all(|x| sent.contains_key(&protocol::section_in(x, y, z))))
+    };
+    // In at the fourth section down.
+    let a = join(&mut server, DVec3::new(10.0, -3.5 * size, 10.0));
+    server.tick();
+    let sent = sections_sent(&drain(&a));
+    for y in -6..=-3 {
+        assert!(all_round(&sent, y), "{y}");
+    }
+    // Down from the top.
+    let b = join(&mut server, DVec3::new(10.0, 0.5 * size, 10.0));
+    server.tick();
+    let mut sent = sections_sent(&drain(&b));
+    assert!(!all_round(&sent, -6));
+    b.send(ClientMsg::Position(DVec3::new(10.0, -3.5 * size, 10.0)))
+        .unwrap();
+    server.tick();
+    for (p, d) in sections_sent(&drain(&b)) {
+        assert!(sent.insert(p, d).is_none(), "{p:?} sent twice");
+    }
+    assert!(all_round(&sent, -6));
+}
+
+/// A saved section that can't be read isn't lost when what took its place
+/// is saved.
+#[test]
+fn unreadable_sections_are_kept() {
+    let (dir, saves) = temp_saves("unreadable");
+    let pos = protocol::section_in(0, 0, 0);
+    let bad = vec![1u8, 2, 3, 4, 5];
+    saves().save(&[(pos, bad.clone(), 1)]).unwrap();
+    for _ in 0..2 {
+        let mut server = Server::new(1, Some(saves()));
+        server.load(pos);
+        server.touched(pos);
+    }
+    assert_eq!(
+        std::fs::read(dir.join("unreadable.0.0.0.bin")).unwrap(),
+        bad
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}

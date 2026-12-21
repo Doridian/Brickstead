@@ -16,12 +16,12 @@
 
 use crate::water::Fluid;
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::rc::Rc;
 
 use glam::{DVec2, DVec3, I64Vec3};
 
 use super::features::{Build, Piece};
+use super::kept::Map;
 use super::noise::{gradient2, gradient3, hash2, mix};
 use super::structures::{CELL, Shapes};
 use super::{BEACH_HEIGHT, COURSE, PLATE, SEA_LEVEL, STUD, WorldGen};
@@ -584,15 +584,22 @@ fn flood(wg: &WorldGen, cx: i64, cz: i64, caves: &mut [Hollow]) {
             range(h, 3 * system + 2, 25, 65) as f64 / 100.0
         };
         let mut level = (low + (high - low) * share) as i64;
-        // Well under the ground round any mouth.
-        for m in own.iter().filter(|c| c.roofless) {
-            for z in (m.lo.z as i64..m.hi.z as i64).step_by(2 * STUD as usize) {
-                for x in (m.lo.x as i64..m.hi.x as i64).step_by(2 * STUD as usize) {
-                    let Some((_, top)) = m.column(x as f64, z as f64) else {
-                        continue;
-                    };
-                    let ground = wg.surface_height(x, z);
-                    if top > (ground - ROOF) as f64 {
+        // Well under the ground anywhere over it or right beside it: by a
+        // cliff, or under an overhang, that can be lower than its roof.
+        const APART: i64 = 2 * STUD;
+        let round =
+            |lo: f64, hi: f64| ((lo as i64 - APART)..=(hi as i64 + APART)).step_by(APART as usize);
+        for m in &own {
+            for z in round(m.lo.z, m.hi.z) {
+                for x in round(m.lo.x, m.hi.x) {
+                    let by = [(0, 0), (APART, 0), (-APART, 0), (0, APART), (0, -APART)];
+                    let bottom = (by.iter())
+                        .filter_map(|&(dx, dz)| m.column((x + dx) as f64, (z + dz) as f64))
+                        .map(|(bottom, _)| bottom)
+                        .fold(f64::MAX, f64::min);
+                    if bottom < level as f64 {
+                        let c = wg.column(x, z);
+                        let ground = c.carve.map_or(c.height, |(from, _)| from.min(c.height));
                         level = level.min(ground - 3 * COURSE);
                     }
                 }
@@ -650,16 +657,17 @@ fn melt(wg: &WorldGen, cx: i64, cz: i64, caves: &mut [Hollow]) {
         let mut held = super::towns::hollows(wg.seed, x, z).iter().all(clear);
         for oz in cells(z) {
             for ox in cells(x) {
-                held &= dug(wg, ox, oz)
-                    .iter()
-                    .enumerate()
-                    .filter(|&(i, _)| (ox, oz, i) != (cx, cz, k))
-                    .all(|(_, o)| clear(o));
+                held = held
+                    && dug(wg, ox, oz)
+                        .iter()
+                        .enumerate()
+                        .filter(|&(i, _)| (ox, oz, i) != (cx, cz, k))
+                        .all(|(_, o)| clear(o));
             }
         }
         for (mx, mz) in mine_cells(x, z) {
             if let Some(m) = mine(wg, mx, mz).as_ref() {
-                held &= m.hollows.iter().all(clear);
+                held = held && m.hollows.iter().all(clear);
             }
         }
         own.molten = held;
@@ -695,6 +703,8 @@ fn cavern(h: u64, k: u64, c: DVec3, r: DVec3, flat: f64, pillars: bool) -> Caver
 
 /// The system a sinkhole's caverns are.
 const SUNKEN: u64 = 16;
+/// How far from its sinkhole one can reach.
+const SUNKEN_REACH: i64 = 700;
 
 /// What's hollow round sinkhole `s`: its pit (first, as a room: the land
 /// itself is dug out there), and the flooded cavern its pool runs on
@@ -829,14 +839,14 @@ fn plan_caves(wg: &WorldGen, cx: i64, cz: i64) -> Vec<Hollow> {
         // start, away from where the worm heads, to the hillside.
         if rnd(hw, 40).is_multiple_of(3) && !wet {
             let (dx, dz) = HEADINGS[(heading + 8) % 16];
-            if let Some(m) = mouth(wg, start, (dx, dz), range(hw, 5, 40, 80) as f64) {
+            if let Some(m) = mouth(wg, (cx, cz), start, (dx, dz), range(hw, 5, 40, 80) as f64) {
                 out.push(m);
             }
         }
         // Half the wet ones climb to the seabed and open into the sea.
         if wet && rnd(hw, 45).is_multiple_of(2) {
             let (dx, dz) = HEADINGS[(heading + 8) % 16];
-            if let Some(m) = sea_mouth(wg, start, (dx, dz), range(hw, 5, 40, 80) as f64) {
+            if let Some(m) = sea_mouth(wg, (cx, cz), start, (dx, dz), range(hw, 5, 40, 80) as f64) {
                 out.push(m);
             }
         }
@@ -935,10 +945,24 @@ fn cuts_river(wg: &WorldGen, h: &Hollow) -> bool {
     })
 }
 
+/// Whether hollow `h` of cave cell `cell` keeps within `CAVE` of it: what
+/// goes further isn't found by all it reaches.
+fn found(h: &Hollow, (cx, cz): (i64, i64)) -> bool {
+    let within =
+        |lo: f64, hi: f64, c: i64| lo > ((c - 1) * CAVE) as f64 && hi < ((c + 2) * CAVE) as f64;
+    within(h.lo.x, h.hi.x, cx) && within(h.lo.z, h.hi.z, cz)
+}
+
 /// A cave mouth from `start` up towards heading (dx, dz): the first point
 /// on a slope of about 1 in 2 that's in the open, a little above the
 /// ground, and not in a town or under the sea; or none within reach.
-fn mouth(wg: &WorldGen, start: DVec3, (dx, dz): (f64, f64), r: f64) -> Option<Hollow> {
+fn mouth(
+    wg: &WorldGen,
+    cell: (i64, i64),
+    start: DVec3,
+    (dx, dz): (f64, f64),
+    r: f64,
+) -> Option<Hollow> {
     for step in 1..=24 {
         let run = step as f64 * 50.0;
         let q = start + DVec3::new(dx * run, run * 0.55, dz * run);
@@ -955,7 +979,7 @@ fn mouth(wg: &WorldGen, start: DVec3, (dx, dz): (f64, f64), r: f64) -> Option<Ho
         }
         let mut h = Hollow::tube(start, q, r, r * 0.8, mix(start.x.to_bits() ^ q.z.to_bits()));
         h.roofless = true;
-        if cuts_river(wg, &h) {
+        if !found(&h, cell) || cuts_river(wg, &h) {
             return None;
         }
         return Some(h);
@@ -966,7 +990,13 @@ fn mouth(wg: &WorldGen, start: DVec3, (dx, dz): (f64, f64), r: f64) -> Option<Ho
 /// A way up from `start` towards heading (dx, dz) to the seabed: the
 /// first point on a slope of about 1 in 2 past the seabed, still under
 /// the sea; or none within reach.
-fn sea_mouth(wg: &WorldGen, start: DVec3, (dx, dz): (f64, f64), r: f64) -> Option<Hollow> {
+fn sea_mouth(
+    wg: &WorldGen,
+    cell: (i64, i64),
+    start: DVec3,
+    (dx, dz): (f64, f64),
+    r: f64,
+) -> Option<Hollow> {
     for step in 1..=40 {
         let run = step as f64 * 50.0;
         let q = start + DVec3::new(dx * run, run * 0.55, dz * run);
@@ -975,13 +1005,8 @@ fn sea_mouth(wg: &WorldGen, start: DVec3, (dx, dz): (f64, f64), r: f64) -> Optio
             return None;
         }
         if q.y > ground as f64 + r / 3.0 {
-            return Some(Hollow::tube(
-                start,
-                q,
-                r,
-                r,
-                mix(q.x.to_bits() ^ start.z.to_bits()),
-            ));
+            let seed = mix(q.x.to_bits() ^ start.z.to_bits());
+            return Some(Hollow::tube(start, q, r, r, seed)).filter(|h| found(h, cell));
         }
     }
     None
@@ -1001,16 +1026,16 @@ pub struct Mine {
     seed: u64,
 }
 
-type Cache<T> = RefCell<HashMap<(u64, i64, i64), Rc<T>>>;
+type Cache<T> = RefCell<Map<(u64, i64, i64), Rc<T>>>;
 /// Plans kept per thread before the caches start over.
 const CACHE: usize = 512;
 
 thread_local! {
-    static MINES: Cache<Option<Mine>> = RefCell::new(HashMap::new());
-    static MINE_PIECES: Cache<Vec<Piece>> = RefCell::new(HashMap::new());
-    static CAVES: Cache<Vec<Hollow>> = RefCell::new(HashMap::new());
-    static DUG: Cache<Vec<Hollow>> = RefCell::new(HashMap::new());
-    static CAVERN_PIECES: Cache<Vec<Piece>> = RefCell::new(HashMap::new());
+    static MINES: Cache<Option<Mine>> = RefCell::new(Map::default());
+    static MINE_PIECES: Cache<Vec<Piece>> = RefCell::new(Map::default());
+    static CAVES: Cache<Vec<Hollow>> = RefCell::new(Map::default());
+    static DUG: Cache<Vec<Hollow>> = RefCell::new(Map::default());
+    static CAVERN_PIECES: Cache<Vec<Piece>> = RefCell::new(Map::default());
 }
 
 /// Whether mine cell (mx, mz) is one that might have a mine (cheap).
@@ -1143,14 +1168,14 @@ fn try_mine(wg: &WorldGen, mx: i64, mz: i64, h: u64) -> Option<Mine> {
         return None;
     }
     // Nor anywhere near a sinkhole.
-    let near = 600;
-    if !super::rivers::sinks(
-        wg.seed,
-        (ox - near, ox + MINE + near),
-        (oz - near, oz + MINE + near),
-    )
-    .is_empty()
-    {
+    let sinks = |near: i64| {
+        super::rivers::sinks(
+            wg.seed,
+            (ox - near, ox + MINE + near),
+            (oz - near, oz + MINE + near),
+        )
+    };
+    if !sinks(600).is_empty() {
         return None;
     }
     // Not into a town.
@@ -1240,6 +1265,14 @@ fn try_mine(wg: &WorldGen, mx: i64, mz: i64, h: u64) -> Option<Mine> {
         // Its floor level with the corridor's.
         let cav = cavern(h, 400, c, r, 90.0 / r.y, rnd(h, 53).is_multiple_of(2));
         m.hollows.push(Hollow::cavern(cav, Some(tint)));
+    }
+    // Nor into the flooded cavern of one further off.
+    let into = |s: &super::rivers::Sink| {
+        let theirs = sunken(wg, s);
+        (m.hollows.iter()).any(|h| theirs.iter().any(|o| h.meets(o, s.lip)))
+    };
+    if sinks(MINE_REACH + SUNKEN_REACH).iter().any(into) {
+        return None;
     }
     Some(m)
 }
@@ -2004,6 +2037,14 @@ mod tests {
                 for (dx, dy, dz) in [(1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1), (0, -1, 0)] {
                     let n = open.get(&(x + dx, y + dy, z + dz));
                     assert_ne!(n, Some(&false), "open beside water at {x}, {y}, {z}");
+                    // Nor over the land's surface there, or under an
+                    // overhang.
+                    let c = wg.column((x + dx) * STUD + STUD / 2, (z + dz) * STUD + STUD / 2);
+                    let top = c.carve.map_or(c.height, |(from, _)| from.min(c.height));
+                    assert!(
+                        n.is_some() || (y + dy) * PLATE < top,
+                        "open air by water at {x}, {y}, {z}"
+                    );
                 }
             }
         }

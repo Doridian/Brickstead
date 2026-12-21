@@ -12,7 +12,7 @@ use superbrick_common::colour::{BROWN, DARK_GREY};
 use superbrick_common::lattice::SECTION_SIZE;
 use superbrick_common::shape::Colour;
 use superbrick_common::worldgen::realms::{self, Isles, Layer};
-use superbrick_common::worldgen::{SEA_LEVEL, Tree, WorldGen, rocks_in, towns, trees_in};
+use superbrick_common::worldgen::{Tree, WorldGen, rocks_in, towns, trees_in};
 
 use crate::mesh::{Quad, SectionMesh, pack_pos};
 
@@ -171,7 +171,6 @@ pub fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
     let mut tops = [0u16; B * B];
     // Side colour below each cell's top: earth, or a building's walls.
     let mut sides = [BROWN.0; B * B];
-    let sea = (SEA_LEVEL + cell / 2).div_euclid(cell);
     for j in 0..B {
         for i in 0..B {
             let x = ox + (i as i64 - 1) * cell + cell / 2;
@@ -183,23 +182,11 @@ pub fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
                 sides[j * B + i] = side.0;
                 continue;
             }
-            let h = wg.surface_height(x, z);
-            tops[j * B + i] = wg.surface_colour(x, z, h).0;
-            // Rivers stand above the land too.
-            let level = if h < SEA_LEVEL {
-                SEA_LEVEL
-            } else {
-                wg.water_level(x, z)
-            };
-            let water = if level > SEA_LEVEL {
-                (level + cell / 2).div_euclid(cell)
-            } else {
-                sea
-            };
-            heights[j * B + i] =
-                (h + cell / 2)
-                    .div_euclid(cell)
-                    .max(if h < level { water } else { i64::MIN });
+            let far = wg.far(x, z);
+            tops[j * B + i] = far.colour.0;
+            // Under the sea, or a river's water, that's the top.
+            let top = far.water.unwrap_or(far.height);
+            heights[j * B + i] = (top + cell / 2).div_euclid(cell);
         }
     }
     if !hell {

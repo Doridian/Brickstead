@@ -35,13 +35,22 @@ fn lerp(a: f64, b: f64, t: f64) -> f64 {
     a + (b - a) * t
 }
 
+/// The whole number at or under `x`, both ways. (`f64::floor` is a call
+/// into libm where the target has no instruction for it, as x86-64 at its
+/// plainest: a good part of what noise would cost.)
+fn floor(x: f64) -> (i64, f64) {
+    let i = x as i64;
+    let i = i - (i as f64 > x) as i64;
+    (i, i as f64)
+}
+
 /// 2D gradient noise, roughly in −1..1, with a lattice period of 1.
 pub fn gradient2(seed: u64, x: f64, z: f64) -> f64 {
-    let (x0, z0) = (x.floor(), z.floor());
+    let ((ix, x0), (iz, z0)) = (floor(x), floor(z));
     let (fx, fz) = (x - x0, z - z0);
-    let (ix, iz) = (x0 as i64, z0 as i64);
-    let corner = |dx: i64, dz: i64| {
-        let (gx, gz) = GRADIENTS[(hash2(seed, ix + dx, iz + dz) & 7) as usize];
+    let g = cached_corners2(seed, ix, iz);
+    let corner = |dx: usize, dz: usize| {
+        let (gx, gz) = GRADIENTS[(g >> (3 * (dx + 2 * dz)) & 7) as usize];
         gx * (fx - dx as f64) + gz * (fz - dz as f64)
     };
     let (u, v) = (fade(fx), fade(fz));
@@ -50,6 +59,39 @@ pub fn gradient2(seed: u64, x: f64, z: f64) -> f64 {
         lerp(corner(0, 1), corner(1, 1), u),
         v,
     )
+}
+
+/// The gradients at a lattice cell's four corners, 3 bits each.
+fn corners2(seed: u64, ix: i64, iz: i64) -> u64 {
+    (0..4).fold(0, |g, k| {
+        g | (hash2(seed, ix + (k & 1), iz + (k >> 1)) & 7) << (3 * k)
+    })
+}
+
+/// Cells lately asked for, as for `gradient3`: each layer of noise has its
+/// own seed, and one point is mostly by the last.
+const CACHED2: usize = 1024;
+type Cell2 = std::cell::Cell<(u64, i64, i64, u64)>;
+std::thread_local! {
+    static CORNERS2: Box<[Cell2; CACHED2]> =
+        Box::new([const { std::cell::Cell::new((0, i64::MIN, 0, 0)) }; CACHED2]);
+}
+
+fn cached_corners2(seed: u64, ix: i64, iz: i64) -> u64 {
+    let slot = seed
+        .wrapping_add((ix as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15))
+        .wrapping_add((iz as u64).wrapping_mul(0xd6e8_feb8_6659_fd93))
+        >> 54;
+    CORNERS2.with(|c| {
+        let e = &c[slot as usize];
+        let (s, x, z, g) = e.get();
+        if (s, x, z) == (seed, ix, iz) {
+            return g;
+        }
+        let g = corners2(seed, ix, iz);
+        e.set((seed, ix, iz, g));
+        g
+    })
 }
 
 /// Sum of octaves: `(wavelength, amplitude)` pairs, each with its own seed.
@@ -120,9 +162,8 @@ fn cached_corners3(seed: u64, ix: i64, iy: i64, iz: i64) -> u32 {
 
 /// 3D gradient noise, roughly in −1..1, with a lattice period of 1.
 pub fn gradient3(seed: u64, x: f64, y: f64, z: f64) -> f64 {
-    let (x0, y0, z0) = (x.floor(), y.floor(), z.floor());
+    let ((ix, x0), (iy, y0), (iz, z0)) = (floor(x), floor(y), floor(z));
     let (fx, fy, fz) = (x - x0, y - y0, z - z0);
-    let (ix, iy, iz) = (x0 as i64, y0 as i64, z0 as i64);
     let g = cached_corners3(seed, ix, iy, iz);
     let corner = |dx: i64, dy: i64, dz: i64| {
         let k = dx | dy << 1 | dz << 2;
@@ -150,6 +191,23 @@ mod tests {
         for i in 0..10_000 {
             let v = gradient2(42, i as f64 * 0.137, i as f64 * -0.071);
             assert!((-1.0..=1.0).contains(&v), "{v}");
+        }
+    }
+
+    #[test]
+    fn floors_as_floor_does() {
+        for x in [
+            0.0,
+            -0.0,
+            0.5,
+            -0.5,
+            3.0,
+            -3.0,
+            -3.000001,
+            1e12 + 0.25,
+            -1e12 - 0.25,
+        ] {
+            assert_eq!(floor(x), (x.floor() as i64, x.floor()), "{x}");
         }
     }
 

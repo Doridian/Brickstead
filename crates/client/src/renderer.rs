@@ -180,7 +180,7 @@ fn light_texture(
 pub const MAX_RIPPLES: usize = 16;
 /// Where the clouds start: matches `CLOUD_BASE` in clouds.wgsl.
 const CLOUD_BASE: f64 = 5200.0;
-/// Matches `WAVE_PERIOD` in terrain.wgsl.
+/// Matches `WAVE_PERIOD` in common.wgsl.
 const WAVE_PERIOD: f64 = 6400.0;
 
 /// Name tags drawn at once (the nearest), and debug overlay lines.
@@ -295,6 +295,7 @@ pub struct Renderer {
     /// Ambient occlusion, from the depth buffer once the opaque scene is
     /// drawn.
     ao: wgpu::RenderPipeline,
+    times: Option<crate::gpu_times::GpuTimes>,
     dof: wgpu::RenderPipeline,
     ao_layout: wgpu::BindGroupLayout,
     ao_bind: wgpu::BindGroup,
@@ -439,6 +440,11 @@ impl Renderer {
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("device"),
+                required_features: if crate::gpu_times::GpuTimes::wanted() {
+                    adapter.features() & crate::gpu_times::GpuTimes::FEATURE
+                } else {
+                    wgpu::Features::empty()
+                },
                 // Storage buffers in the vertex stage rule out WebGL2.
                 // Sections pull five storage buffers into the vertex stage,
                 // more than the downlevel four; WebGPU always has eight.
@@ -970,7 +976,12 @@ impl Renderer {
         let scene_copy = create_scene_copy(&device, &config);
         let (water_near, near_bind) = create_water_near(&device, &near_layout, &config);
         let refract = config.usage.contains(wgpu::TextureUsages::COPY_SRC);
-        let dof = create_dof_pipeline(&device, &globals_layout, &water_layout, target_format);
+        let dof = create_dof_pipeline(
+            &device,
+            &globals_layout,
+            (&water_layout, &near_layout),
+            target_format,
+        );
         let water_bind = create_water_bind(&device, &water_layout, &depth, &scene_copy, &config);
         let [water_pipeline, far_water_pipeline] = [false, true].map(|far| {
             create_water_pipeline(
@@ -987,6 +998,7 @@ impl Renderer {
             )
         });
         let ui = crate::ui::UiPass::new(&device, target_format);
+        let times = crate::gpu_times::GpuTimes::new(&device, &queue);
         Ok(Self {
             ui,
             icons: Vec::new(),
@@ -1030,6 +1042,7 @@ impl Renderer {
             empty,
             ao,
             dof,
+            times,
             ao_layout,
             ao_bind,
             water_layout,
@@ -1966,6 +1979,7 @@ impl Renderer {
         });
 
         let mut encoder = self.device.create_command_encoder(&Default::default());
+        let mut times = self.times.take();
         {
             // The sun's shadow map: everything near enough to cast into it.
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1979,7 +1993,7 @@ impl Renderer {
                     }),
                     stencil_ops: None,
                 }),
-                timestamp_writes: None,
+                timestamp_writes: times.as_mut().and_then(|t| t.pass("shadow")),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -2068,7 +2082,7 @@ impl Renderer {
                     }),
                     stencil_ops: None,
                 }),
-                timestamp_writes: None,
+                timestamp_writes: times.as_mut().and_then(|t| t.pass("main")),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -2188,7 +2202,7 @@ impl Renderer {
                     },
                 })],
                 depth_stencil_attachment: None,
-                timestamp_writes: None,
+                timestamp_writes: times.as_mut().and_then(|t| t.pass("ao")),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -2266,7 +2280,7 @@ impl Renderer {
                     depth_ops: None,
                     stencil_ops: None,
                 }),
-                timestamp_writes: None,
+                timestamp_writes: times.as_mut().and_then(|t| t.pass("water")),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -2314,13 +2328,14 @@ impl Renderer {
                     },
                 })],
                 depth_stencil_attachment: None,
-                timestamp_writes: None,
+                timestamp_writes: times.as_mut().and_then(|t| t.pass("dof")),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
             pass.set_pipeline(&self.dof);
             pass.set_bind_group(0, &self.globals_bind, &[]);
             pass.set_bind_group(1, &self.water_bind, &[]);
+            pass.set_bind_group(3, &self.near_bind, &[]);
             pass.draw(0..3, 0..1);
         }
         if let Some((_, outline)) = &self.outline {
@@ -2336,7 +2351,7 @@ impl Renderer {
                     },
                 })],
                 depth_stencil_attachment: None,
-                timestamp_writes: None,
+                timestamp_writes: times.as_mut().and_then(|t| t.pass("glow mask")),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -2367,7 +2382,7 @@ impl Renderer {
                     }),
                     stencil_ops: None,
                 }),
-                timestamp_writes: None,
+                timestamp_writes: times.as_mut().and_then(|t| t.pass("see-through")),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -2489,7 +2504,7 @@ impl Renderer {
                     }),
                     stencil_ops: None,
                 }),
-                timestamp_writes: None,
+                timestamp_writes: times.as_mut().and_then(|t| t.pass("hotbar")),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -2511,7 +2526,7 @@ impl Renderer {
             pass.set_pipeline(&self.free);
             for &(i, g) in slots.iter().filter(|(_, g)| g.free + g.glass_free > 0) {
                 pass.set_bind_group(1, &g.bind, &[]);
-                pass.draw(0..g.free * 6, i..i + 1);
+                pass.draw(0..(g.free + g.glass_free) * 6, i..i + 1);
             }
             pass.set_pipeline(&self.studs);
             for &(i, g) in &slots {
@@ -2522,6 +2537,9 @@ impl Renderer {
                     pass.draw(0..STUD_VERTS, first..first + studs);
                 }
             }
+        }
+        if let Some(t) = &mut times {
+            t.resolve(&mut encoder);
         }
         #[cfg(not(target_arch = "wasm32"))]
         match self.capture.take() {
@@ -2537,6 +2555,10 @@ impl Renderer {
         #[cfg(target_arch = "wasm32")]
         self.queue.submit([encoder.finish()]);
         self.queue.present(frame);
+        if let Some(t) = &mut times {
+            t.update(&self.device);
+        }
+        self.times = times;
     }
 
     /// The hotbar's globals, from the scene's: a camera in screen pixels
@@ -3057,12 +3079,12 @@ fn create_ao_pipeline(
 }
 
 /// The depth-of-field pass: a fullscreen triangle that draws the scene again
-/// from its copy (`scene`: its depth and colour, the water's group), softer
-/// far off.
+/// from its copy (`scene`: its depth and colour, the water's group; and how
+/// far the water in front is, `water_near`), softer far off.
 fn create_dof_pipeline(
     device: &wgpu::Device,
     globals: &wgpu::BindGroupLayout,
-    scene: &wgpu::BindGroupLayout,
+    (scene, near): (&wgpu::BindGroupLayout, &wgpu::BindGroupLayout),
     format: wgpu::TextureFormat,
 ) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -3077,7 +3099,7 @@ fn create_dof_pipeline(
     });
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("dof"),
-        bind_group_layouts: &[Some(globals), Some(scene)],
+        bind_group_layouts: &[Some(globals), Some(scene), None, Some(near)],
         immediate_size: 0,
     });
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -3107,7 +3129,6 @@ fn create_dof_pipeline(
     })
 }
 
-/// Where the scene's colour is copied for the water to look through.
 /// `water_near`'s format: distance and what shows, blendable (for `Min`),
 /// and fine enough for a tint (a unit in a thousand).
 const NEAR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
@@ -3183,6 +3204,7 @@ fn create_water_near(
     (view, bind)
 }
 
+/// Where the scene's colour is copied for the water to look through.
 fn create_scene_copy(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> wgpu::Texture {
     device.create_texture(&wgpu::TextureDescriptor {
         label: Some("scene copy"),
@@ -3380,6 +3402,40 @@ impl Glide {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The number a shader has as `const name`.
+    fn shader_const(source: &str, name: &str) -> f64 {
+        let value = source
+            .lines()
+            .find_map(|l| l.strip_prefix(&format!("const {name} = ")))
+            .unwrap_or_else(|| panic!("no const {name}"));
+        let value = value.split(';').next().unwrap();
+        value.trim_end_matches('u').parse().expect("a number")
+    }
+
+    /// What the shaders and the rest both go by is the same in both.
+    #[test]
+    fn shaders_agree_on_constants() {
+        use superbrick_common::{colour, water::Fluid, waves};
+        let common = include_str!("shaders/common.wgsl");
+        let free = include_str!("shaders/free.wgsl");
+        let clouds = include_str!("shaders/clouds.wgsl");
+        for (source, name, ours) in [
+            (common, "WATER_COLOUR", Fluid::Water.colour().0 as f64),
+            (common, "LAVA_COLOUR", Fluid::Lava.colour().0 as f64),
+            (common, "AETHER_COLOUR", Fluid::Aether.colour().0 as f64),
+            (common, "WAVE_PERIOD", WAVE_PERIOD),
+            (common, "WAVE_SIDE", waves::SIDE as f64),
+            (common, "CURRENT_SIDE", crate::water::CURRENT_SIDE as f64),
+            (common, "LIGHT_CELL", crate::light::CELL as f64),
+            (common, "LIGHT_DIM", crate::light::DIM as f64),
+            (free, "CRYSTAL_PINK", colour::CRYSTAL_PINK.0 as f64),
+            (free, "CRYSTAL_BLUE", colour::CRYSTAL_BLUE.0 as f64),
+            (clouds, "CLOUD_BASE", CLOUD_BASE),
+        ] {
+            assert_eq!(shader_const(source, name), ours, "{name}");
+        }
+    }
 
     #[test]
     fn wheels_roll_the_way_they_go() {

@@ -9,9 +9,9 @@
 //! land: towns, roads and trees keep off it.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 
 use super::biome;
+use super::kept::Map;
 use super::noise::{fbm2, hash2, mix};
 use super::{COURSE, DIRT_DEPTH, PLATE, SEA_LEVEL};
 use crate::colour;
@@ -52,7 +52,7 @@ pub struct Volcano {
 }
 
 thread_local! {
-    static PLANS: RefCell<HashMap<(u64, i64, i64), Option<Volcano>>> = RefCell::new(HashMap::new());
+    static PLANS: RefCell<Map<(u64, i64, i64), Option<Volcano>>> = RefCell::new(Map::default());
 }
 
 fn smoothstep(e0: f64, e1: f64, x: f64) -> f64 {

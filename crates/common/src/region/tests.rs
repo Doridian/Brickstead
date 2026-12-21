@@ -290,3 +290,31 @@ fn memory_backend_keeps_sections_and_reports_changed_files() {
         Some(&b"p"[..])
     );
 }
+
+/// A column's lowest and highest saved sections are found however far
+/// apart, with nothing saved between, and by a store that's just opened.
+#[test]
+fn a_columns_saves_are_found_across_gaps() {
+    let files = SharedFiles::default();
+    let store = || {
+        RegionStore::new(MemBackend {
+            files: files.clone(),
+        })
+    };
+    let at = |x, y| SectionPos(IVec3::new(x, y, -3));
+    let data = blob(1, 100);
+    let mut a = store();
+    for p in [at(5, -70), at(5, 2), at(5, 78), at(6, 90)] {
+        a.save([(p, &data[..], 1)]).unwrap();
+    }
+    for (x, mut s) in [(3, a), (2, store())] {
+        assert_eq!(s.saved_range(5, -3, -75, 79).unwrap(), Some((-70, 78)));
+        assert_eq!(s.saved_range(5, -3, -6, 8).unwrap(), Some((2, 2)));
+        assert_eq!(s.saved_range(5, -3, 3, i32::MAX).unwrap(), Some((78, 78)));
+        assert_eq!(s.saved_range(5, -3, 79, i32::MAX).unwrap(), None);
+        assert_eq!(s.saved_range(4, -3, i32::MIN, i32::MAX).unwrap(), None);
+        // And what's saved since.
+        s.save([(at(x, 40), &data[..], 1)]).unwrap();
+        assert_eq!(s.saved_range(x, -3, -6, 79).unwrap(), Some((40, 40)));
+    }
+}

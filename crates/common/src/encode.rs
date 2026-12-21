@@ -204,7 +204,7 @@ pub fn decode(data: &[u8], reg: &ShapeRegistry) -> Result<(Section, SectionMeta)
     let mut keys = Vec::with_capacity(count);
     let mut k = 0u64;
     for _ in 0..count {
-        k += r.varint()?;
+        k = k.saturating_add(r.varint()?);
         let key = u32::try_from(k).map_err(|_| DecodeError::Invalid("position"))?;
         keys.push(from_sort_key(key).ok_or(DecodeError::Invalid("position"))?);
     }
@@ -253,9 +253,9 @@ pub fn decode(data: &[u8], reg: &ShapeRegistry) -> Result<(Section, SectionMeta)
         })
         .collect();
     if format >= 2 {
-        let mut i = 0;
+        let mut i = 0usize;
         for _ in 0..r.len(data.len())? {
-            i += r.varint()? as usize;
+            i = i.saturating_add(r.varint()? as usize);
             let v = u32::try_from(r.varint()?).map_err(|_| DecodeError::Invalid("setting"))?;
             *states.get_mut(i).ok_or(DecodeError::Invalid("setting"))? = v;
         }
@@ -266,15 +266,15 @@ pub fn decode(data: &[u8], reg: &ShapeRegistry) -> Result<(Section, SectionMeta)
         let mut k = 0usize;
         let bad = || DecodeError::Invalid("water");
         for n in 0..r.len(COLS * COLS)? {
-            k += r.varint()? as usize;
+            k = k.saturating_add(r.varint()? as usize);
             if k >= COLS * COLS || (n > 0 && k == 0) {
                 return Err(bad());
             }
             let mut spans = Vec::new();
             let mut last = 0u64;
             for _ in 0..r.len(HEIGHT as usize)? {
-                let lo = last + r.varint()?;
-                let hi = lo + r.varint()?;
+                let lo = last.saturating_add(r.varint()?);
+                let hi = lo.saturating_add(r.varint()?);
                 if hi > HEIGHT as u64 {
                     return Err(bad());
                 }
@@ -526,6 +526,55 @@ pub(crate) mod tests {
                 .count(),
             1
         );
+    }
+
+    /// Format 2 had water as bricks of its colour, and no water at the end:
+    /// they come back as natural water, and the other bricks as they were.
+    #[test]
+    fn water_bricks_come_back_as_water() {
+        use crate::water::{Fluid, Q};
+        let reg = ShapeRegistry::builtin();
+        let mut s = Section::new();
+        for (x, colour) in [(0, Fluid::Water.colour()), (40, crate::colour::RED)] {
+            let mut b = sensor(&reg, "plate_2x2", x, 0);
+            b.kind.colour = colour;
+            s.insert(&reg, b);
+        }
+        let mut blob = encode(&s, &reg, SectionMeta::default());
+        blob[..2].copy_from_slice(&2u16.to_le_bytes());
+        assert_eq!(blob.pop(), Some(0), "no water");
+        let (back, _) = decode(&blob, &reg).unwrap();
+        assert_eq!(back.len(), 1);
+        assert_eq!(back.iter().next().unwrap().1.pos.get().x, 40);
+        let wet: Vec<_> = back.water().columns().collect();
+        assert_eq!(wet.len(), 4, "a 2x2's studs");
+        for (_, _, spans) in wet {
+            let sp = spans[0];
+            assert_eq!((sp.lo, sp.hi), (0, 4 * Q as u16));
+            assert!(sp.natural && sp.fluid == Fluid::Water);
+        }
+    }
+
+    /// Format 3 had water of its own, written as now.
+    #[test]
+    fn format_3_water_is_read() {
+        use crate::water::{Fluid, Span};
+        let reg = ShapeRegistry::builtin();
+        let mut s = Section::new();
+        let span = |lo, hi, natural| Span {
+            lo,
+            hi,
+            natural,
+            fluid: Fluid::Water,
+        };
+        let mut water = crate::water::Water::default();
+        water.set(3, 5, vec![span(10, 200, true), span(300, 301, false)]);
+        s.put_water(water);
+        let mut blob = encode(&s, &reg, SectionMeta::default());
+        blob[..2].copy_from_slice(&3u16.to_le_bytes());
+        let (back, _) = decode(&blob, &reg).unwrap();
+        assert_eq!(back.water().column(3, 5), s.water().column(3, 5));
+        assert_eq!(back.water().columns().count(), 1);
     }
 
     #[test]

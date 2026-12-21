@@ -10,7 +10,7 @@
 //! their borders. The canvas is then laid in bricks: the largest that fit,
 //! turned the other way every other course.
 
-use glam::{DVec2, DVec3, I64Vec3, IVec3};
+use glam::{DVec2, DVec3, I64Vec3, IVec2, IVec3};
 
 use super::noise::{fbm2, gradient2, hash2, mix};
 use super::{COURSE, FLOOR, PIECES, PLATE, SIZE, STUD, WorldGen};
@@ -69,6 +69,14 @@ pub enum Layer {
     Air,
     /// Islands over the clouds.
     Sky,
+}
+
+/// A layer's part of a column: what's sent, and forgotten, at once.
+pub type Slab = (Layer, IVec2);
+
+/// The slab section `pos` is in.
+pub fn slab(pos: SectionPos) -> Slab {
+    (Layer::of(pos.0.y), IVec2::new(pos.0.x, pos.0.z))
 }
 
 impl Layer {
@@ -255,8 +263,34 @@ impl Canvas {
         }
     }
 
+    /// Take fluid out from where something's since been drawn over it.
+    fn drain(&mut self) {
+        for j in 0..N {
+            for i in 0..N {
+                let spans = self.water.column(i as usize, j as usize);
+                let step = PLATE * Q;
+                let filled = |k: i64| self.cells[Self::at(i, k, j)] != 0;
+                let plates = |s: &Span| s.lo as i64 / step..(s.hi as i64 + step - 1) / step;
+                if !spans.iter().any(|s| plates(s).any(filled)) {
+                    continue;
+                }
+                let left = (spans.iter())
+                    .flat_map(|s| {
+                        plates(s).filter(|&k| !filled(k)).map(|k| Span {
+                            lo: s.lo.max((k * step) as u16),
+                            hi: s.hi.min(((k + 1) * step) as u16),
+                            ..*s
+                        })
+                    })
+                    .collect();
+                self.water.set(i as usize, j as usize, left);
+            }
+        }
+    }
+
     /// Lay it in bricks.
     fn build(mut self, wg: &WorldGen, reg: &ShapeRegistry) -> Section {
+        self.drain();
         let mut out = Section::new();
         let mut lay = |x: i64, y: i64, z: i64, sx: i64, sz: i64, brick: bool, c: u16| {
             let shape = if (sx.min(sz), sx.max(sz)) == (4, 8) {
@@ -326,15 +360,27 @@ fn tile(cells: &mut [u16], turned: bool, big: bool, mut f: impl FnMut(i64, i64, 
         .then_some((4, 8))
         .into_iter()
         .chain(PIECES.iter().copied());
+    let mut left = cells.iter().filter(|&&c| c != 0).count();
     for (a, b) in sizes {
+        if left == 0 {
+            return;
+        }
         let (sx, sz) = if turned { (b, a) } else { (a, b) };
-        // Set off from the course under it.
+        // Set off from the course under it (and what that leaves at the
+        // start of the row after).
         let off = if turned { sx / 2 } else { 0 };
         let step = |s: i64| if s >= 4 { 2 } else { 1 };
         let mut z = 0;
         while z + sz <= N {
-            let mut x = off % step(sx);
-            while x + sx <= N {
+            let mut x = off;
+            let mut again = off > 0;
+            loop {
+                if x + sx > N {
+                    if !std::mem::take(&mut again) {
+                        break;
+                    }
+                    x = 0;
+                }
                 let c = cells[(z * N + x) as usize];
                 let fits = c != 0
                     && (z..z + sz).all(|j| {
@@ -346,6 +392,7 @@ fn tile(cells: &mut [u16], turned: bool, big: bool, mut f: impl FnMut(i64, i64, 
                     for j in z..z + sz {
                         cells[(j * N + x) as usize..][..sx as usize].fill(0);
                     }
+                    left -= (sx * sz) as usize;
                     f(x, z, sx, sz, c);
                     x += sx;
                 } else {
@@ -368,6 +415,8 @@ const ISLE_MAX: f64 = 1350.0;
 const RAGGED: f64 = 1.4;
 /// The furthest a feature reaches from where it stands.
 const FEATURE_REACH: i64 = 200;
+/// The furthest one reaches up from it.
+const FEATURE_TALL: i64 = 420;
 
 /// What an island is like.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -396,7 +445,7 @@ struct Island {
 /// A column of ground: from, up to, and which island's (in the list it
 /// was asked of).
 #[derive(Clone, Copy, Debug)]
-pub struct Slab {
+pub struct Sheet {
     pub bottom: i64,
     pub top: i64,
     pub of: usize,
@@ -461,15 +510,15 @@ impl Isles {
     }
 
     /// The ground over and under (x, z), lowest first.
-    pub fn at(&self, x: i64, z: i64) -> Vec<Slab> {
+    pub fn at(&self, x: i64, z: i64) -> Vec<Sheet> {
         let p = DVec2::new(x as f64, z as f64);
-        let mut out: Vec<Slab> = self
+        let mut out: Vec<Sheet> = self
             .0
             .iter()
             .enumerate()
             .filter_map(|(of, i)| {
                 let (bottom, top) = i.at(p)?;
-                Some(Slab { bottom, top, of })
+                Some(Sheet { bottom, top, of })
             })
             .collect();
         out.sort_by_key(|s| s.bottom);
@@ -887,7 +936,7 @@ pub fn sky_features(seed: u64, x: (i64, i64), z: (i64, i64), mut f: impl FnMut(F
                     colour::WHITE,
                     colour::MAGENTA,
                     colour::MEDIUM_BLUE,
-                ][(h >> 20) as usize % 4];
+                ][((h >> 20) % 4) as usize];
                 let roll = h % 100;
                 if roll == 99 && edge < 0.75 && i.r > 300.0 {
                     f(one(
@@ -903,7 +952,7 @@ pub fn sky_features(seed: u64, x: (i64, i64), z: (i64, i64), mut f: impl FnMut(F
                         0..=17 => {
                             let c = [colour::PINK, colour::PINK, colour::WHITE, colour::LIME];
                             let w = pick(h, 9, 45.0, 95.0);
-                            let c = c[(h >> 24) as usize % 4];
+                            let c = c[((h >> 24) % 4) as usize];
                             f(one(What::Tree, w * 1.5 + pick(h, 10, 60.0, 130.0), w, c));
                         }
                         18..=60 => f(one(What::Flower, 8.0, 5.0, flower)),
@@ -913,7 +962,7 @@ pub fn sky_features(seed: u64, x: (i64, i64), z: (i64, i64), mut f: impl FnMut(F
                         0..=27 => {
                             let c = [colour::ORANGE, colour::RED, colour::YELLOW, colour::CORAL];
                             let w = pick(h, 9, 45.0, 90.0);
-                            let c = c[(h >> 24) as usize % 4];
+                            let c = c[((h >> 24) % 4) as usize];
                             f(one(What::Tree, w * 1.5 + pick(h, 10, 80.0, 170.0), w, c));
                         }
                         28..=36 => f(one(What::Flower, 8.0, 5.0, colour::RED)),
@@ -923,7 +972,7 @@ pub fn sky_features(seed: u64, x: (i64, i64), z: (i64, i64), mut f: impl FnMut(F
                         0..=11 => {
                             let c = [colour::CRYSTAL_PINK, colour::CRYSTAL_BLUE];
                             let tall = pick(h, 9, 0.0, 1.0);
-                            let c = c[(h >> 24) as usize % 2];
+                            let c = c[((h >> 24) % 2) as usize];
                             f(one(
                                 What::Crystal,
                                 60.0 + 260.0 * tall * tall,
@@ -1180,11 +1229,9 @@ impl Crag {
         }
         let q = v / 60.0;
         let ragged = edge * (1.0 + 0.4 * gradient2(self.top.to_bits(), q.x, q.y));
-        let inside = if spout {
-            along < edge
-        } else {
-            v.length() < ragged.max(edge * 0.7)
-        };
+        // (Rock on both sides of the channel all the way out, to hold it.)
+        let beside = along > 0.0 && across < HALF + (2 * STUD) as f64;
+        let inside = (beside && along < edge) || (!spout && v.length() < ragged.max(edge * 0.7));
         if !inside {
             return (None, None);
         }
@@ -1232,7 +1279,8 @@ pub fn hell_features(seed: u64, x: (i64, i64), z: (i64, i64), mut f: impl FnMut(
             match kind {
                 Burnt::Crimson if roll < 24 => {
                     let w = pick(h, 9, 45.0, 130.0);
-                    let c = [colour::RED, colour::ORANGE, colour::MAGENTA][(h >> 24) as usize % 3];
+                    let c =
+                        [colour::RED, colour::ORANGE, colour::MAGENTA][((h >> 24) % 3) as usize];
                     f(one(What::Fungus, w * 1.1 + pick(h, 10, 50.0, 190.0), w, c));
                 }
                 Burnt::Ash if roll < 13 => f(one(
@@ -1349,12 +1397,15 @@ impl WorldGen {
             }
             Layer::Hell => {
                 let (ox, oz) = (x as i64 * SIZE, z as i64 * SIZE);
-                let (mut lo, mut hi) = (i64::MAX, i64::MIN);
-                for j in -1..=17 {
-                    for i in -1..=17 {
-                        let h = hell_ground(self.seed, ox + i * 40, oz + j * 40).0;
+                let (mut lo, mut hi) = (i64::MAX, LAVA_LEVEL);
+                // (What stands outside may reach in.)
+                const STEP: i64 = 40;
+                let out = FEATURE_REACH / STEP;
+                for j in -out..=SIZE / STEP + out {
+                    for i in -out..=SIZE / STEP + out {
+                        let h = hell_ground(self.seed, ox + i * STEP, oz + j * STEP).0;
                         lo = lo.min(h);
-                        hi = hi.max(h + 420);
+                        hi = hi.max(h + FEATURE_TALL);
                     }
                 }
                 for g in crags(self.seed, (ox, ox + SIZE), (oz, oz + SIZE)) {
@@ -1546,6 +1597,79 @@ mod tests {
             w
         };
         drop(world);
+    }
+
+    /// The spout of a crag has rock or lava on both sides, as far as it
+    /// runs over rock.
+    #[test]
+    fn crags_hold_their_lava() {
+        let mut n = 0;
+        for g in crags(55, (-12_000, 12_000), (-12_000, 12_000)) {
+            let out = (g.r * 1.5) as i64 / STUD;
+            let stud = |i: i64, j: i64| {
+                let c = (g.at / STUD as f64).floor() * STUD as f64 + STUD as f64 / 2.0;
+                c + DVec2::new(i as f64, j as f64) * STUD as f64
+            };
+            for (i, j) in (-out..=out).flat_map(|j| (-out..=out).map(move |i| (i, j))) {
+                let p = stud(i, j);
+                let (Some(_), Some(level)) = g.at(p) else {
+                    continue;
+                };
+                n += 1;
+                for (di, dj) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                    let (rock, lava) = g.at(stud(i + di, j + dj));
+                    assert!(
+                        lava.is_some() || rock.is_some_and(|r| r >= level),
+                        "{g:?} runs out at {p}"
+                    );
+                }
+            }
+        }
+        assert!(n > 500, "{n}");
+    }
+
+    /// Nothing's generated over what `layer_bounds` says, so all of it is
+    /// streamed; and no brick has fluid in it.
+    #[test]
+    fn realms_keep_to_their_bounds() {
+        let (reg, wg) = wg();
+        let g = crags(wg.seed, (-12_000, 12_000), (-12_000, 12_000))[0].at;
+        let i = Isles::near(wg.seed, (-20_000, 20_000), (-20_000, 20_000));
+        let i = i.0.iter().find(|i| i.lake().is_some()).unwrap().c;
+        let (mut bricks, mut wet) = (0, 0);
+        for (layer, at) in [(Layer::Hell, g), (Layer::Sky, i)] {
+            let (first, last) = match layer {
+                Layer::Hell => (HELL_FROM, HELL_TO),
+                _ => (SKY_FROM, SKY_TO),
+            };
+            let (cx, cz) = (at.x as i64 / SIZE, at.y as i64 / SIZE);
+            for (dx, dz) in (-1..=1).flat_map(|z| (-1..=1).map(move |x| (x, z))) {
+                let (x, z) = (cx as i32 + dx, cz as i32 + dz);
+                let (_, hi) = wg.layer_bounds(layer, x, z);
+                for y in first..=last {
+                    let s = wg.generate(&reg, SectionPos(IVec3::new(x, y, z)));
+                    assert!(y <= hi || s.is_empty(), "{layer:?} {x}, {y}, {z} over {hi}");
+                    bricks += s.len();
+                    for (_, b) in s.iter() {
+                        let size = reg.get(b.kind.shape).unwrap().placed_bounds(b.orient);
+                        let (lo, hi) = (b.pos.get() + size.min, b.pos.get() + size.max);
+                        for cz in lo.z / STUD as i32..hi.z / STUD as i32 {
+                            for cx in lo.x / STUD as i32..hi.x / STUD as i32 {
+                                for sp in s.water().column(cx as usize, cz as usize) {
+                                    wet += 1;
+                                    let q = Q as i32;
+                                    assert!(
+                                        sp.hi as i32 <= lo.y * q || sp.lo as i32 >= hi.y * q,
+                                        "{layer:?} {x}, {y}, {z}: fluid in {b:?}"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(bricks > 10_000 && wet > 1000, "{bricks} {wet}");
     }
 
     /// A section is laid whole: every cell drawn is under a brick, once.

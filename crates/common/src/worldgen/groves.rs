@@ -11,13 +11,13 @@
 //! whole grove is planned from the cell alone, once per thread.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::rc::Rc;
 
 use glam::{I64Vec3, IVec3};
 
 use super::biome::Biome;
 use super::features::{Build, Piece, palm};
+use super::kept::Map;
 use super::noise::{hash2, mix};
 use super::structures::{CELL, Tree, column_top, kept_clear};
 use super::{BEACH_HEIGHT, COURSE, PLATE, SEA_LEVEL, STUD, WorldGen};
@@ -44,7 +44,7 @@ pub struct Grove {
 }
 
 thread_local! {
-    static GROVES: RefCell<HashMap<(u64, i64, i64), Rc<Grove>>> = RefCell::new(HashMap::new());
+    static GROVES: RefCell<Map<(u64, i64, i64), Rc<Grove>>> = RefCell::new(Map::default());
 }
 const CACHE: usize = 2048;
 

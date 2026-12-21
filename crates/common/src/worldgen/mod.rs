@@ -20,6 +20,7 @@
 pub mod biome;
 mod features;
 mod groves;
+mod kept;
 pub mod noise;
 pub mod realms;
 pub mod relief;
@@ -33,7 +34,7 @@ pub mod volcano;
 pub use biome::Biome;
 pub use structures::{Rock, Tree, rocks_in, trees_in};
 
-use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
 
 use glam::I64Vec3;
 
@@ -47,7 +48,7 @@ use crate::shape::{BrickKind, Colour, ShapeId, ShapeRegistry};
 use crate::water::{Fluid, Span, Water};
 
 /// Bump whenever output changes for any input.
-pub const GEN_VERSION: u16 = 32;
+pub const GEN_VERSION: u16 = 33;
 
 /// The water surface, in units. Columns whose terrain ends below it are
 /// filled with water bricks up to here.
@@ -139,7 +140,7 @@ impl Pattern {
     }
 }
 
-type Blocked = std::collections::HashSet<(i64, i64, i64)>;
+type Blocked = kept::Set<(i64, i64, i64)>;
 
 /// Which plate cells of a region are hollowed out, as bits.
 struct Open {
@@ -233,8 +234,18 @@ pub struct WorldGen {
     small: [Pattern; 2],
     big: [Pattern; 2],
     /// (studs x ≤ studs z, is brick) → shape.
-    pieces: HashMap<(i64, i64, bool), ShapeId>,
+    pieces: kept::Map<(i64, i64, bool), ShapeId>,
     structures: structures::Shapes,
+}
+
+/// A column of terrain, as far as is seen of it from far away.
+#[derive(Clone, Copy, Debug)]
+pub struct Far {
+    pub height: i64,
+    /// The level of the water over it, if it's under any.
+    pub water: Option<i64>,
+    /// What its top looks like.
+    pub colour: Colour,
 }
 
 impl WorldGen {
@@ -247,7 +258,7 @@ impl WorldGen {
             reg.by_name(name)
                 .unwrap_or_else(|| panic!("worldgen needs builtin shape {name}"))
         };
-        let mut pieces = HashMap::new();
+        let mut pieces = kept::Map::default();
         for &(x, z) in PIECES {
             let (a, b) = (x.min(z), x.max(z));
             pieces.insert((a, b, true), shape(&format!("brick_{a}x{b}")));
@@ -356,25 +367,39 @@ impl WorldGen {
         biome::blended(self.seed, x as f64, z as f64)
     }
 
-    /// What the top of the column at (x, z) looks like from far away,
-    /// given its surface height `h`: water (or ice), sand, grass, snow...
-    pub fn surface_colour(&self, x: i64, z: i64, h: i64) -> Colour {
+    /// The column at (x, z) as seen from far away: water (or ice), sand,
+    /// grass, snow...
+    pub fn far(&self, x: i64, z: i64) -> Far {
+        let c = self.column(x, z);
+        let (height, water) = (c.height, c.water);
         // Paved towns; villages and castles keep the land's own colour.
         let paved = towns::at(self.seed, x, z, false).is_some_and(|t| {
             t.as_ref()
                 .as_ref()
                 .is_some_and(|t| !matches!(t.kind, towns::Kind::Village | towns::Kind::Castle))
         });
-        if paved {
-            return colour::LIGHT_GREY;
+        let colour = if paved {
+            colour::LIGHT_GREY
+        } else if let Some(c) = roads::paving(self.seed, x - STUD / 2, z - STUD / 2) {
+            c
+        } else if water > height.max(SEA_LEVEL) {
+            // (A river's bed can be under the sea near its mouth.)
+            colour::WATER
+        } else {
+            biome::top_colour(self.seed, x, z, height, c.rock)
+        };
+        Far {
+            height,
+            water: (water > height).then_some(water),
+            colour,
         }
-        if let Some(c) = roads::paving(self.seed, x - STUD / 2, z - STUD / 2) {
-            return c;
-        }
-        if h >= SEA_LEVEL && self.water_level(x, z) > h {
-            return colour::WATER;
-        }
-        biome::top_colour(self.seed, x, z, h)
+    }
+
+    /// The top of what towns and roads build in the column of the section
+    /// at `origin`, if they do: it can reach far above the ground.
+    fn built_top(&self, origin: I64Vec3) -> Option<i64> {
+        let (x, z) = ((origin.x, origin.x + SIZE), (origin.z, origin.z + SIZE));
+        towns::top_in(self, x, z).max(roads::top_in(self.seed, x, z))
     }
 
     /// Section y range `(lo, hi)` of column (x, z), in sections, that
@@ -403,11 +428,7 @@ impl WorldGen {
         .map(|h| h.bottom())
         .min()
         .unwrap_or(i64::MAX);
-        let built = towns::top_in(
-            self,
-            (origin.x, origin.x + SIZE),
-            (origin.z, origin.z + SIZE),
-        );
+        let built = self.built_top(origin);
         let top =
             (hi.max(SEA_LEVEL) + COURSE + structures::MAX_HEIGHT).max(built.unwrap_or(i64::MIN));
         (
@@ -428,13 +449,10 @@ impl WorldGen {
         if realms::Layer::of(pos.0.y) != realms::Layer::Ground {
             return out;
         }
-        let heights = Heights::new(self, origin);
+        let heights = Heights::near(self, origin);
+        let heights = heights.get().expect("worked out");
         if origin.y >= heights.max.max(SEA_LEVEL) + structures::MAX_HEIGHT {
-            let built = towns::top_in(
-                self,
-                (origin.x, origin.x + SIZE),
-                (origin.z, origin.z + SIZE),
-            );
+            let built = self.built_top(origin);
             if built.is_none_or(|top| origin.y >= top) {
                 return out;
             }
@@ -476,13 +494,10 @@ impl WorldGen {
         if origin.y + SIZE <= FLOOR {
             return out;
         }
-        let heights = Heights::new(self, origin);
+        let heights = Heights::near(self, origin);
+        let heights = heights.get().expect("worked out");
         if origin.y >= heights.max.max(SEA_LEVEL) + structures::MAX_HEIGHT {
-            let built = towns::top_in(
-                self,
-                (origin.x, origin.x + SIZE),
-                (origin.z, origin.z + SIZE),
-            );
+            let built = self.built_top(origin);
             if built.is_none_or(|top| origin.y >= top) {
                 return out;
             }
@@ -608,7 +623,7 @@ impl WorldGen {
             }
         }
         let ground = Ground {
-            heights: &heights,
+            heights,
             open: &open,
             carver: &carver,
         };
@@ -653,7 +668,7 @@ impl WorldGen {
 
         // Water: from each column's terrain top up to the sea, and caves
         // under the sea full of it; around what structures build in it.
-        let mut water = self.lay_water(origin, &heights, &blocked, (&flooded, &molten), &mut emit);
+        let mut water = self.lay_water(origin, heights, &blocked, (&flooded, &molten), &mut emit);
         for (p, shape, orient) in built_water {
             let s = reg.get(shape).expect("built-in shape");
             for b in s.placed_boxes(orient) {
@@ -844,7 +859,12 @@ impl WorldGen {
                 .expect("pieces are not empty");
             let depth = surface - top;
             let p = I64Vec3::new(x + cx * STUD, y, z + cz * STUD);
-            let biome = heights.biome_at(p.x, p.z);
+            // (Deeper, the ground is the same in all.)
+            let biome = if depth < DIRT_DEPTH {
+                heights.biome_at(p.x, p.z)
+            } else {
+                Biome::Temperate
+            };
             let (rocky, steep) = (cz..cz + sz)
                 .flat_map(|j| (cx..cx + sx).map(move |i| (i, j)))
                 .map(|(i, j)| heights.rocky_at(x + i * STUD, z + j * STUD))
@@ -958,8 +978,10 @@ struct Heights {
     z0: i64,
     width: i64,
     data: Vec<i64>,
-    /// The biome of each stud column.
-    biomes: Vec<Biome>,
+    /// The biome of each stud column, once any is asked for (what's deep
+    /// down doesn't).
+    biomes: OnceLock<Vec<Biome>>,
+    seed: u64,
     /// Each column's open band, if any, whether it's bare rock, and how
     /// steep it is (the most it differs from a neighbour, in units).
     carves: Vec<(i64, i64, i64)>,
@@ -970,12 +992,22 @@ struct Heights {
     max: i64,
 }
 
+/// The latest columns' heights: their sections are mostly made together, by
+/// different threads.
+static HEIGHTS: kept::Kept<Arc<OnceLock<Heights>>> = kept::Kept::new(32);
+
 impl Heights {
+    /// Those round the section at `origin`, kept a while.
+    fn near(wg: &WorldGen, origin: I64Vec3) -> Arc<OnceLock<Self>> {
+        let kept = HEIGHTS.get((wg.seed, origin.x, origin.z), Default::default);
+        kept.get_or_init(|| Self::new(wg, origin));
+        kept
+    }
+
     fn new(wg: &WorldGen, origin: I64Vec3) -> Self {
         let (x0, z0) = (origin.x - MAX_SLOT, origin.z - MAX_SLOT);
         let width = (SIZE + 2 * MAX_SLOT) / STUD;
         let mut data = Vec::with_capacity((width * width) as usize);
-        let mut biomes = Vec::with_capacity((width * width) as usize);
         let mut carves = Vec::new();
         let mut rocky = Vec::with_capacity((width * width) as usize);
         let mut water = Vec::with_capacity((width * width) as usize);
@@ -985,7 +1017,6 @@ impl Heights {
                 let c = wg.column(x, z);
                 data.push(c.height);
                 water.push(c.water);
-                biomes.push(wg.biome(x, z));
                 rocky.push(c.rock);
                 if let Some((lo, hi)) = c.carve {
                     carves.push((j * width + i, lo, hi));
@@ -1050,7 +1081,8 @@ impl Heights {
             z0,
             width,
             data,
-            biomes,
+            biomes: OnceLock::new(),
+            seed: wg.seed,
             carves,
             rocky,
             slope,
@@ -1075,7 +1107,15 @@ impl Heights {
     /// Biome of the stud column starting at world (x, z).
     fn biome_at(&self, x: i64, z: i64) -> Biome {
         let (i, j) = ((x - self.x0) / STUD, (z - self.z0) / STUD);
-        self.biomes[(j * self.width + i) as usize]
+        let biomes = self.biomes.get_or_init(|| {
+            let at = |k: i64| (k * STUD + STUD / 2) as f64;
+            (0..self.width * self.width)
+                .map(|k| (k % self.width, k / self.width))
+                .map(|(i, j)| (self.x0 as f64 + at(i), self.z0 as f64 + at(j)))
+                .map(|(x, z)| biome::blended(self.seed, x, z))
+                .collect()
+        });
+        biomes[(j * self.width + i) as usize]
     }
 
     /// Whether the stud column starting at world (x, z) is bare rock, and

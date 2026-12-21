@@ -19,14 +19,16 @@ const DOF_TO = 5000.0;
 const DOF_WIDEST = 2.1;
 const DOF_TAPS = 14;
 
-// How soft (0 to 1) what's at depth `d` of pixel `px` is.
+// How soft (0 to 1) what's at depth `d` of pixel `px` is, or the water in
+// front of it: that's what's looked at, not what's deep behind it.
 fn softness(px: vec2<i32>, d: f32) -> f32 {
-    if d <= 0.0 {
-        return 1.0;
+    let water = smoothstep(DOF_FROM, DOF_TO, textureLoad(water_near, px, 0).r);
+    if d <= 0.0 || water <= 0.0 {
+        return water;
     }
     let uv = (vec2<f32>(px) + 0.5) / g.screen.xy;
     let p = g.inv_view_proj * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);
-    return smoothstep(DOF_FROM, DOF_TO, length(p.xyz / p.w));
+    return min(water, smoothstep(DOF_FROM, DOF_TO, length(p.xyz / p.w)));
 }
 
 @fragment

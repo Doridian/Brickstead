@@ -26,7 +26,7 @@ use superbrick_common::shape::ShapeRegistry;
 use superbrick_common::weather::{self, Weather};
 use superbrick_common::world::Brick;
 use superbrick_common::world::World;
-use superbrick_common::worldgen::realms::Layer;
+use superbrick_common::worldgen::realms::{Layer, Slab, slab};
 use superbrick_common::worldgen::{GEN_VERSION, WorldGen};
 use superbrick_common::{compress, connect, kinetic};
 
@@ -72,8 +72,18 @@ pub trait Saves: Send {
     /// Save (position, compressed blob, section version) atomically per
     /// region.
     fn save(&mut self, sections: &[(SectionPos, Vec<u8>, u64)]) -> Result<(), RegionError>;
-    /// The highest saved section of column (x, z) above `y`.
-    fn top_above(&mut self, x: i32, z: i32, y: i32, to: i32) -> Result<Option<i32>, RegionError>;
+    /// The lowest and highest saved sections of column (x, z) from `from`
+    /// to `to`.
+    fn saved_range(
+        &mut self,
+        x: i32,
+        z: i32,
+        from: i32,
+        to: i32,
+    ) -> Result<Option<(i32, i32)>, RegionError>;
+    /// Put `data` that can't be read aside under `name`, unless something
+    /// is there already.
+    fn set_aside(&mut self, name: &str, data: &[u8]) -> std::io::Result<()>;
     /// The saved players (as [`Server::save`] wrote them), if any.
     fn load_players(&mut self) -> std::io::Result<Option<Vec<u8>>>;
     fn save_players(&mut self, data: &[u8]) -> std::io::Result<()>;
@@ -111,8 +121,21 @@ where
         RegionStore::save(self, sections.iter().map(|(p, b, v)| (*p, &b[..], *v)))
     }
 
-    fn top_above(&mut self, x: i32, z: i32, y: i32, to: i32) -> Result<Option<i32>, RegionError> {
-        RegionStore::top_above(self, x, z, y, to)
+    fn saved_range(
+        &mut self,
+        x: i32,
+        z: i32,
+        from: i32,
+        to: i32,
+    ) -> Result<Option<(i32, i32)>, RegionError> {
+        RegionStore::saved_range(self, x, z, from, to)
+    }
+
+    fn set_aside(&mut self, name: &str, data: &[u8]) -> std::io::Result<()> {
+        if self.backend_mut().read_file(name)?.is_none() {
+            self.backend_mut().write_file(name, data)?;
+        }
+        Ok(())
     }
 
     fn load_players(&mut self) -> std::io::Result<Option<Vec<u8>>> {
@@ -599,6 +622,8 @@ struct Client {
     players: Vec<PlayerState>,
     /// Column the client is in, once it has said where it is.
     centre: Option<IVec2>,
+    /// The section it's in.
+    at: Option<IVec3>,
     /// The layers it's near enough, up and down, to be sent.
     near: [bool; Layer::ALL.len()],
     /// Columns sent (completely or in part), with the lowest section sent.
@@ -617,6 +642,22 @@ impl Client {
             self.gone = true;
         }
     }
+
+    /// How far down slab `col` is needed for the client to have what's
+    /// round it, however deep it is: the section under the one it's in, and
+    /// one more to mesh that with. `i32::MAX` away from it.
+    fn down_to(&self, col: Slab) -> i32 {
+        match self.at {
+            Some(at)
+                if Layer::of(at.y) == col.0
+                    && (at.x - col.1.x).abs() <= 2
+                    && (at.z - col.1.y).abs() <= 2 =>
+            {
+                at.y - 2
+            }
+            _ => i32::MAX,
+        }
+    }
 }
 
 pub struct Server {
@@ -631,8 +672,8 @@ pub struct Server {
     clients: Vec<Client>,
     /// Column bounds cache, (lo, hi) in sections.
     columns: HashMap<Slab, (i32, i32)>,
-    /// Highest non-empty section of each column, counting edits, cached.
-    tops: HashMap<Slab, i32>,
+    /// The lowest and highest sections changed in each slab, cached.
+    built: HashMap<Slab, Option<(i32, i32)>>,
     /// The server's copy of the sections edits have needed so far.
     world: World,
     /// Sections in `world` (it only stores non-empty ones).
@@ -796,7 +837,7 @@ impl Server {
             saves,
             clients: Vec::new(),
             columns: HashMap::new(),
-            tops: HashMap::new(),
+            built: HashMap::new(),
             world: World::new(),
             loaded: HashSet::new(),
             modified: HashSet::new(),
@@ -827,6 +868,7 @@ impl Server {
             yaw: 0.0,
             players: Vec::new(),
             centre: None,
+            at: None,
             near: [false; Layer::ALL.len()],
             sent: HashMap::new(),
             pending: Vec::new(),
@@ -1028,6 +1070,10 @@ impl Server {
                     c.centre = Some(centre);
                     c.near = near;
                     retarget(c, centre, p.y);
+                }
+                if c.at != Some(s) {
+                    c.at = Some(s);
+                    self.follow_down(i);
                 }
             }
             ClientMsg::Keep(kept) => {
@@ -1501,9 +1547,7 @@ impl Server {
         let version = self.world.section(section).map_or(0, |s| s.version());
         self.modified.insert(section);
         self.unsaved.insert(section);
-        if let Some(top) = self.tops.get_mut(&slab(section)) {
-            *top = (*top).max(section.0.y);
-        }
+        self.note_built(section);
         (section, version - 1)
     }
 
@@ -2322,6 +2366,13 @@ impl Server {
             Ok((section, _)) => Some(section),
             Err(err) => {
                 log::error!("decoding saved section {:?}: {err}", pos.0);
+                // The generator's takes its place, and may be saved over
+                // it: keep what was there.
+                let name = format!("unreadable.{}.{}.{}.bin", pos.0.x, pos.0.y, pos.0.z);
+                let saves = self.saves.as_mut().expect("loaded from");
+                if let Err(err) = saves.set_aside(&name, &blob) {
+                    log::error!("keeping {name}: {err}");
+                }
                 None
             }
         }
@@ -2472,18 +2523,24 @@ impl Server {
             };
             let (layer, at) = col;
             let first = layer.span().0;
-            let (_, hi) = self.bounds(col);
             // Down to one below the lowest surface section of this column
             // and its neighbours, so every surface section a client meshes
             // has all its neighbours, also where the ground steps down.
+            // As far down as players have dug, too, and as this one is.
             let lo = (-1..=1)
                 .flat_map(|z| (-1..=1).map(move |x| IVec2::new(x, z)))
-                .map(|d| self.bounds((layer, at + d)).0)
+                .map(|d| {
+                    let col = (layer, at + d);
+                    let built = self.built(col).map_or(i32::MAX, |b| b.0);
+                    self.bounds(col).0.min(built)
+                })
                 .min()
                 .expect("nine columns")
                 .saturating_sub(1)
+                .min(self.clients[i].down_to(col))
                 .max(first);
-            let top = self.top(col, hi);
+            let built = self.built(col).map_or(i32::MIN, |b| b.1);
+            let top = self.bounds(col).1.max(built);
             self.clients[i].send(ServerMsg::Column {
                 x: at.x,
                 z: at.y,
@@ -2534,46 +2591,74 @@ impl Server {
             for dz in -1..=1 {
                 for dx in -1..=1 {
                     let at = IVec2::new(section.0.x + dx, section.0.z + dz);
-                    let col = (layer, at);
-                    let Some(&lo) = self.clients[i].sent.get(&col) else {
-                        continue;
-                    };
-                    for y in (floor..lo).rev() {
-                        let pos = protocol::section_in(at.x, y, at.y);
-                        let data = self.section_data(pos);
-                        self.clients[i].send(ServerMsg::Section { pos, data });
-                        self.grid.want(pos);
-                    }
-                    if floor < lo {
-                        self.clients[i].sent.insert(col, floor);
-                    }
+                    self.send_down(i, (layer, at), floor);
                 }
             }
         }
     }
 
-    /// The highest section of a column worth sending: the generated
-    /// surface, or higher where players have built, in this run or one
-    /// before (found in the saves' region headers).
-    fn top(&mut self, col: Slab, hi: i32) -> i32 {
-        if let Some(&top) = self.tops.get(&col) {
-            return top;
+    /// Send client `i` the rest of a slab it has part of, down to `floor`.
+    fn send_down(&mut self, i: usize, col: Slab, floor: i32) {
+        let Some(&lo) = self.clients[i].sent.get(&col) else {
+            return;
+        };
+        for y in (floor..lo).rev() {
+            let pos = protocol::section_in(col.1.x, y, col.1.y);
+            let data = self.section_data(pos);
+            self.clients[i].send(ServerMsg::Section { pos, data });
+            self.grid.want(pos);
+        }
+        if floor < lo {
+            self.clients[i].sent.insert(col, floor);
+        }
+    }
+
+    /// Client `i` has moved to another section: send what of the slabs it
+    /// has it now needs, further down.
+    fn follow_down(&mut self, i: usize) {
+        let c = &self.clients[i];
+        let more: Vec<(Slab, i32)> = (c.sent.iter())
+            .map(|(&col, &lo)| (col, lo, c.down_to(col).max(col.0.span().0)))
+            .filter(|&(_, lo, to)| to < lo)
+            .map(|(col, _, to)| (col, to))
+            .collect();
+        for (col, to) in more {
+            self.send_down(i, col, to);
+        }
+    }
+
+    /// The lowest and highest sections of a slab that players have changed,
+    /// in this run or one before (found in the saves' region headers), if
+    /// any.
+    fn built(&mut self, col: Slab) -> Option<(i32, i32)> {
+        if let Some(&range) = self.built.get(&col) {
+            return range;
         }
         let (layer, at) = col;
-        let mut top = self
-            .modified
-            .iter()
-            .filter(|&&p| slab(p) == col)
-            .map(|p| p.0.y)
-            .fold(hi, i32::max);
+        let mut range = None;
+        for p in self.modified.iter().filter(|&&p| slab(p) == col) {
+            range = wider(range, p.0.y);
+        }
         if let Some(saves) = self.saves.as_mut() {
-            match saves.top_above(at.x, at.y, top, layer.span().1) {
-                Ok(saved) => top = saved.map_or(top, |s| s.max(top)),
+            let (from, to) = layer.span();
+            match saves.saved_range(at.x, at.y, from, to) {
+                Ok(saved) => {
+                    for y in saved.into_iter().flat_map(|(lo, hi)| [lo, hi]) {
+                        range = wider(range, y);
+                    }
+                }
                 Err(err) => log::error!("finding column ({}, {}) in saves: {err}", at.x, at.y),
             }
         }
-        self.tops.insert(col, top);
-        top
+        self.built.insert(col, range);
+        range
+    }
+
+    /// `section` has been changed: its slab reaches at least there.
+    fn note_built(&mut self, section: SectionPos) {
+        if let Some(range) = self.built.get_mut(&slab(section)) {
+            *range = wider(*range, section.0.y);
+        }
     }
 
     /// Drop loaded sections no client is near, once they're safe to lose:
@@ -2647,12 +2732,9 @@ impl Drop for Server {
     }
 }
 
-/// A layer's part of a column: what's sent, and forgotten, at once.
-type Slab = (Layer, IVec2);
-
-/// The slab section `pos` is in.
-fn slab(pos: SectionPos) -> Slab {
-    (Layer::of(pos.0.y), IVec2::new(pos.0.x, pos.0.z))
+/// `range` (lowest and highest), widened to take in `y`.
+fn wider(range: Option<(i32, i32)>, y: i32) -> Option<(i32, i32)> {
+    Some(range.map_or((y, y), |(lo, hi)| (lo.min(y), hi.max(y))))
 }
 
 /// Client `c` is now at height `y` in column `centre`: have it forget

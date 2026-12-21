@@ -18,11 +18,11 @@
 use crate::cable::{Cable, CableKind};
 use crate::orientation::Dir;
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::rc::Rc;
 
 use super::biome;
 use super::features::{Build, Piece};
+use super::kept::{Map, Set};
 use super::towns::{self, Kind, TOWN, Town};
 use super::{COURSE, PLATE, SEA_LEVEL, STUD, WorldGen};
 use crate::colour;
@@ -32,6 +32,8 @@ use crate::shape::Colour;
 const BANK: i64 = 240;
 /// The road's height is the land's averaged over this far either way.
 const SMOOTH: i64 = 400;
+/// How high a suspension bridge's towers are over its deck.
+const TOWERS: i64 = 16 * COURSE;
 /// Heights along a road are kept every this many units.
 const STEP: i64 = 40;
 /// Street lamps along a freeway, this many studs apart.
@@ -209,12 +211,12 @@ impl Road {
     }
 }
 
-type Cache = RefCell<HashMap<(u64, i64, i64, bool), Rc<Option<Road>>>>;
+type Cache = RefCell<Map<(u64, i64, i64, bool), Rc<Option<Road>>>>;
 type Found = Rc<Vec<Rc<Option<Road>>>>;
 thread_local! {
-    static ROADS: Cache = RefCell::new(HashMap::new());
+    static ROADS: Cache = RefCell::new(Map::default());
     /// The roads that can reach each town cell asked about lately.
-    static NEAR: RefCell<HashMap<(u64, i64, i64), Found>> = RefCell::new(HashMap::new());
+    static NEAR: RefCell<Map<(u64, i64, i64), Found>> = RefCell::new(Map::default());
 }
 
 /// Towns are joined to towns at most this many town cells away.
@@ -618,6 +620,41 @@ fn bridges(
     )
 }
 
+/// The top (units) of the highest bridge that may reach into x0..x1,
+/// z0..z1, if there's one: they stand far over a valley.
+pub fn top_in(seed: u64, x: (i64, i64), z: (i64, i64)) -> Option<i64> {
+    // (Its towers stand a little to the sides of the road.)
+    const BESIDE: i64 = 4 * STUD;
+    let mut top = None;
+    for r in roads_in(
+        seed,
+        (x.0 - BESIDE, x.1 + BESIDE),
+        (z.0 - BESIDE, z.1 + BESIDE),
+    ) {
+        let road = r.as_ref().as_ref().expect("only roads");
+        for br in &road.bridges {
+            // From end to end, by way of the road's corner if it's between.
+            let (Some((a, ta)), Some((b, tb))) = (road.locate(br.s0), road.locate(br.s1 - 1))
+            else {
+                continue;
+            };
+            let at = |l: Leg, t: i64| if l.along_x { (t, l.at) } else { (l.at, t) };
+            let ((ax, az), (bx, bz)) = (at(a, ta), at(b, tb));
+            let out = road.half() + BESIDE;
+            let over =
+                |a: i64, b: i64, to: (i64, i64)| a.min(b) - out < to.1 && a.max(b) + out > to.0;
+            if !over(ax, bx, x) || !over(az, bz, z) {
+                continue;
+            }
+            top = top.max(Some(match br.style {
+                Style::Suspension => br.h + TOWERS + 2 * PLATE,
+                _ => br.h + 2 * COURSE,
+            }));
+        }
+    }
+    top
+}
+
 /// Every road that can reach into x0..x1, z0..z1.
 fn roads_in(seed: u64, x: (i64, i64), z: (i64, i64)) -> Vec<Rc<Option<Road>>> {
     let mut out: Vec<Rc<Option<Road>>> = Vec::new();
@@ -873,7 +910,7 @@ pub fn for_each(wg: &WorldGen, x: (i64, i64), z: (i64, i64), mut emit: impl FnMu
     // Piers: 2 × 2 columns from the ground up to the deck, in from its
     // edges, every so often and at each end; once where roads share a
     // deck.
-    let mut piers = std::collections::HashSet::new();
+    let mut piers = Set::default();
     for r in &found {
         let road = r.as_ref().as_ref().expect("only roads");
         if road.bridges.is_empty() {
@@ -1054,7 +1091,7 @@ impl Suspension {
         let (leg, ta) = road.locate(snap(br.s0 + len / 6))?;
         let (_, tb) = road.locate(snap(br.s1 - len / 6))?;
         let (ta, tb) = (snap(ta.min(tb)), snap(ta.max(tb)));
-        let top = br.h + 16 * COURSE;
+        let top = br.h + TOWERS;
         let mut out = Self {
             along_x: leg.along_x,
             low_side: leg.at - road.half(),
@@ -1198,6 +1235,41 @@ mod tests {
 
     /// No road jumps up a cliff or between bridges at different heights,
     /// and there are still plenty of roads.
+    /// All of a bridge is within what's streamed of its columns, and the
+    /// sections up there have it, however far over the land it stands.
+    #[test]
+    fn bridges_are_within_their_columns() {
+        let reg = crate::shape::ShapeRegistry::builtin();
+        let wg = WorldGen::new(55, &reg);
+        let mut n = 0;
+        for (what, p) in bridge_sample(55, 6) {
+            let col = |v: i64| v.div_euclid(super::super::SIZE);
+            for (cx, cz) in [-1, 0, 1]
+                .into_iter()
+                .flat_map(|j| [-1, 0, 1].map(|i| (col(p.x) + i, col(p.z) + j)))
+            {
+                let size = super::super::SIZE;
+                let (x, z) = ((cx * size, (cx + 1) * size), (cz * size, (cz + 1) * size));
+                let top = pieces_in(&wg, x, z).iter().map(|b| b.0.y).max();
+                let Some(top) = top else { continue };
+                n += 1;
+                let hi = wg.column_bounds(cx as i32, cz as i32).1 as i64;
+                assert!(col(top) <= hi, "{what} at {p}: {top} over {hi}");
+                // What `generate` goes by to leave a section empty.
+                let steps = |(a, b): (i64, i64)| (a..=b).step_by(40);
+                let land = steps(z)
+                    .flat_map(|z| steps(x).map(move |x| (x, z)))
+                    .map(|(x, z)| wg.surface_height(x, z))
+                    .max()
+                    .unwrap();
+                let over = (land + crate::worldgen::structures::MAX_HEIGHT)
+                    .max(top_in(55, x, z).unwrap_or(i64::MIN));
+                assert!(top < over, "{what}: {top}, {over}");
+            }
+        }
+        assert!(n > 20, "{n}");
+    }
+
     #[test]
     fn roads_climb_gently() {
         for seed in [1, 4, 55] {

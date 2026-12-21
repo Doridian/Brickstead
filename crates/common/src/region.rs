@@ -25,7 +25,7 @@
 //! This module stores opaque blobs (already encoded and compressed by
 //! the caller), so the expensive work can stay on worker threads.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::io;
 
 use glam::IVec3;
@@ -385,6 +385,9 @@ pub trait Backend {
     /// false.
     fn open(&mut self, region: IVec3, create: bool) -> io::Result<Option<Self::Storage>>;
 
+    /// Every region that has storage.
+    fn regions(&mut self) -> io::Result<Vec<IVec3>>;
+
     /// A small file of other world data (such as players) by name, if
     /// there is one. Backends without such files have none.
     fn read_file(&mut self, name: &str) -> io::Result<Option<Vec<u8>>> {
@@ -408,8 +411,10 @@ pub fn region_of(pos: SectionPos) -> IVec3 {
 pub struct RegionStore<B: Backend> {
     backend: B,
     regions: HashMap<IVec3, Region<B::Storage>>,
-    /// Regions known to have no file, so loads don't keep asking.
-    missing: std::collections::HashSet<IVec3>,
+    /// The heights of the regions there are files for, by their x and z:
+    /// so loads needn't ask for others, and a column's are found however
+    /// far apart they are. Read when first needed.
+    files: Option<HashMap<(i32, i32), BTreeSet<i32>>>,
 }
 
 impl<B: Backend> RegionStore<B> {
@@ -417,7 +422,7 @@ impl<B: Backend> RegionStore<B> {
         Self {
             backend,
             regions: HashMap::new(),
-            missing: Default::default(),
+            files: None,
         }
     }
 
@@ -429,17 +434,28 @@ impl<B: Backend> RegionStore<B> {
         create: bool,
     ) -> Result<Option<&mut Region<B::Storage>>, RegionError> {
         if !self.regions.contains_key(&key) {
-            if !create && self.missing.contains(&key) {
+            let files = self.files()?.entry((key.x, key.z)).or_default();
+            if !create && !files.contains(&key.y) {
                 return Ok(None);
             }
+            files.insert(key.y);
             let Some(storage) = self.backend.open(key, create)? else {
-                self.missing.insert(key);
                 return Ok(None);
             };
-            self.missing.remove(&key);
             self.regions.insert(key, Region::open(storage)?);
         }
         Ok(self.regions.get_mut(&key))
+    }
+
+    fn files(&mut self) -> io::Result<&mut HashMap<(i32, i32), BTreeSet<i32>>> {
+        if self.files.is_none() {
+            let mut files: HashMap<_, BTreeSet<i32>> = HashMap::new();
+            for r in self.backend.regions()? {
+                files.entry((r.x, r.z)).or_default().insert(r.y);
+            }
+            self.files = Some(files);
+        }
+        Ok(self.files.as_mut().expect("just read"))
     }
 
     /// The stored blob of a section, if it has been saved.
@@ -450,32 +466,33 @@ impl<B: Backend> RegionStore<B> {
         }
     }
 
-    /// The highest saved section of column (x, z) above `y` and no higher
-    /// than `to`, if any. Reads region headers only, going up until a
-    /// region has no file.
-    pub fn top_above(
+    /// The lowest and highest saved sections of column (x, z) from `from`
+    /// to `to`, if any. Reads region headers only.
+    pub fn saved_range(
         &mut self,
         x: i32,
         z: i32,
-        y: i32,
+        from: i32,
         to: i32,
-    ) -> Result<Option<i32>, RegionError> {
-        let mut top = None;
-        let mut key = region_of(SectionPos(IVec3::new(x, y + 1, z)));
-        while let Some(r) = self.region(key, false)? {
-            let lo = (key.y * REGION_SIZE).max(y + 1);
-            for sy in lo..(key.y + 1) * REGION_SIZE {
-                if sy > to {
-                    return Ok(top);
-                }
-                let pos = SectionPos(IVec3::new(x, sy, z));
+    ) -> Result<Option<(i32, i32)>, RegionError> {
+        let at = region_of(SectionPos(IVec3::new(x, 0, z)));
+        let (first, last) = (from.div_euclid(REGION_SIZE), to.div_euclid(REGION_SIZE));
+        let ys: Vec<i32> = (self.files()?.get(&(at.x, at.z)))
+            .map_or(Vec::new(), |f| f.range(first..=last).copied().collect());
+        let mut range: Option<(i32, i32)> = None;
+        for ry in ys {
+            let Some(r) = self.region(at.with_y(ry), false)? else {
+                continue;
+            };
+            let lo = ry * REGION_SIZE;
+            for y in lo.max(from)..=(lo + REGION_SIZE - 1).min(to) {
+                let pos = SectionPos(IVec3::new(x, y, z));
                 if r.contains(Region::<B::Storage>::index(pos)) {
-                    top = Some(sy);
+                    range = Some((range.map_or(y, |r| r.0), y));
                 }
             }
-            key.y += 1;
         }
-        Ok(top)
+        Ok(range)
     }
 
     /// Save blobs as (position, blob, section version). Each region's share
@@ -545,6 +562,14 @@ impl Backend for FsBackend {
             Err(e) if e.kind() == io::ErrorKind::NotFound && !create => Ok(None),
             Err(e) => Err(e),
         }
+    }
+
+    fn regions(&mut self) -> io::Result<Vec<IVec3>> {
+        let mut out = Vec::new();
+        for entry in std::fs::read_dir(&self.dir)? {
+            out.extend(entry?.file_name().to_str().and_then(region_named));
+        }
+        Ok(out)
     }
 
     fn read_file(&mut self, name: &str) -> io::Result<Option<Vec<u8>>> {
@@ -625,6 +650,14 @@ fn region_name(r: IVec3) -> String {
     format!("r.{}.{}.{}.sbr", r.x, r.y, r.z)
 }
 
+/// The region a file called `name` holds, if it's a region's.
+fn region_named(name: &str) -> Option<IVec3> {
+    let mut parts = name.strip_prefix("r.")?.strip_suffix(".sbr")?.split('.');
+    let mut next = || parts.next()?.parse().ok();
+    let r = IVec3::new(next()?, next()?, next()?);
+    (region_name(r) == name).then_some(r)
+}
+
 impl Backend for MemBackend {
     type Storage = MemStorage;
 
@@ -642,6 +675,11 @@ impl Backend for MemBackend {
             files: self.files.clone(),
             name,
         }))
+    }
+
+    fn regions(&mut self) -> io::Result<Vec<IVec3>> {
+        let files = self.files.lock().expect("lock poisoned");
+        Ok(files.files.keys().filter_map(|n| region_named(n)).collect())
     }
 
     fn read_file(&mut self, name: &str) -> io::Result<Option<Vec<u8>>> {

@@ -221,8 +221,9 @@ pub fn ground(biome: Biome, surface: i64, depth: i64) -> Colour {
     }
 }
 
-/// The top of a column whose surface is at `h`, as seen from far away.
-pub fn top_colour(seed: u64, x: i64, z: i64, h: i64) -> Colour {
+/// The top of a column whose surface is at `h` (bare `rock` or not), as
+/// seen from far away.
+pub fn top_colour(seed: u64, x: i64, z: i64, h: i64, rock: bool) -> Colour {
     if let Some(c) = super::volcano::top_colour(seed, x, z, h) {
         return c;
     }
@@ -234,7 +235,6 @@ pub fn top_colour(seed: u64, x: i64, z: i64, h: i64) -> Colour {
         };
     }
     let b = blended(seed, x as f64, z as f64);
-    let rock = h >= relief::ROCK_LINE
-        || relief::wild(x as f64, z as f64) > 0.0 && natural_relief(seed, x as f64, z as f64).rock;
+    let rock = rock || h >= relief::ROCK_LINE;
     relief::top_colour(seed, b, x, z, h, rock).unwrap_or_else(|| ground(b, h, 0))
 }

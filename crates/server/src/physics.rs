@@ -21,6 +21,7 @@ use superbrick_common::lattice::WorldBox;
 use superbrick_common::protocol::ServerMsg;
 use superbrick_common::shape::ShapeRegistry;
 use superbrick_common::swell::{self, Sea};
+use superbrick_common::water::Fluid;
 use superbrick_common::waves::{self, Patch, Push};
 use superbrick_common::weather::{self, Weather};
 use superbrick_common::world::{Brick, BrickKey, World};
@@ -88,11 +89,35 @@ const PLUNGE: f64 = 120.0;
 const CUSHION: f64 = 6.0;
 const STUD: i64 = superbrick_common::lattice::UNITS_PER_STUD as i64;
 
+/// A stretch of fluid in a stud column, `bottom` to `top` (units).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Pool {
+    bottom: i64,
+    top: i64,
+    fluid: Fluid,
+}
+
+/// The fluid in each stud column near a body, from the bottom up.
+type Fluids = HashMap<(i64, i64), Vec<Pool>>;
+
+/// The fluid at `p`, or else the first under it.
+fn pool_at(fluids: &Fluids, p: DVec3) -> Option<Pool> {
+    let column = ((p.x as i64).div_euclid(STUD), (p.z as i64).div_euclid(STUD));
+    let pools = fluids.get(&column)?;
+    // (Swell and waves can raise its surface past where it's taken to be.)
+    let reach = p.y - waves::MOST;
+    (pools
+        .iter()
+        .find(|q| q.top as f64 >= reach && (q.bottom as f64) <= p.y))
+    .or_else(|| pools.iter().rev().find(|q| (q.top as f64) < p.y))
+    .copied()
+}
+
 /// How far (units) the swell raises the water at (x, z) at `secs`, by
 /// how much of it the water there has (from how deep the water `columns`
 /// near it are; cells' shares kept in `cells`).
 fn surface(
-    columns: &HashMap<(i64, i64), (i64, i64)>,
+    fluids: &Fluids,
     cells: &mut HashMap<(i64, i64), f64>,
     sea: &Sea,
     secs: f64,
@@ -107,9 +132,12 @@ fn surface(
         *cells.entry((cx, cz)).or_insert_with(|| {
             swell::cell_share((0..per * per).map(|i| {
                 let column = (cx * per + i % per, cz * per + i / per);
-                columns
-                    .get(&column)
-                    .map(|&(bottom, top)| (top - bottom) as f64)
+                let near = fluids.get(&column)?.iter();
+                // The deepest of the column's waters: the sea's, where
+                // there's swell at all.
+                near.filter(|p| p.fluid == Fluid::Water)
+                    .map(|p| (p.top - p.bottom) as f64)
+                    .reduce(f64::max)
             }))
         })
     };
@@ -144,7 +172,7 @@ pub struct Physics {
     drivers: HashMap<RigidBodyHandle, Driver>,
     /// Water near the bodies: per stud column (corner / 10), the lowest
     /// and highest wet y, in units.
-    water: HashMap<(i64, i64), (i64, i64)>,
+    water: Fluids,
     /// The swell: the world's seed, the weather clock (seconds) at this
     /// tick and the weather forced, if any; and the clock at this substep.
     sea: Option<(u64, f64, Option<Weather>)>,
@@ -511,11 +539,25 @@ impl Physics {
             for z in region.min.z.div_euclid(STUD)..=(region.max.z - 1).div_euclid(STUD) {
                 for x in region.min.x.div_euclid(STUD)..=(region.max.x - 1).div_euclid(STUD) {
                     let spans = world.fluid_spans(x, z, region.min.y * q, region.max.y * q);
-                    if let (Some(first), Some(last)) = (spans.first(), spans.last()) {
-                        let (lo, hi) = (first.0.div_euclid(q), last.1.div_euclid(q));
-                        let e = self.water.entry((x, z)).or_insert((lo, hi));
-                        *e = (e.0.min(lo), e.1.max(hi));
+                    if spans.is_empty() {
+                        continue;
                     }
+                    let pools = self.water.entry((x, z)).or_default();
+                    pools.extend(spans.iter().map(|s| Pool {
+                        bottom: s.0.div_euclid(q),
+                        top: s.1.div_euclid(q),
+                        fluid: s.3,
+                    }));
+                    // As one, what touches: spans of natural and loose
+                    // fluid, and those of two regions.
+                    pools.sort_by_key(|p| p.bottom);
+                    pools.dedup_by(|b, a| {
+                        let one = b.fluid == a.fluid && b.bottom <= a.top;
+                        if one {
+                            a.top = a.top.max(b.top);
+                        }
+                        one
+                    });
                 }
             }
             world.query(reg, region, |_, b| {
@@ -686,12 +728,13 @@ impl Physics {
                     .cast_ray(&ray, reach, true, filter)
                     .map(|(_, toi)| toi as f64 * UNITS_PER_METRE - start);
                 // It skims over water as over ground.
-                let column = ((p.x as i64).div_euclid(STUD), (p.z as i64).div_euclid(STUD));
-                let water = self
-                    .water
-                    .get(&column)
-                    .map(|&(_, top)| {
-                        p.y - top as f64
+                let water = pool_at(&self.water, p)
+                    .map(|pool| {
+                        let still = p.y - pool.top as f64;
+                        if pool.fluid != Fluid::Water {
+                            return still;
+                        }
+                        still
                             - surface(&self.water, &mut cells, &sea, self.now, p.x, p.z)
                             - self.wave_height(p.x, p.z)
                     })
@@ -856,15 +899,11 @@ impl Physics {
         let Some((seed, _, _)) = self.sea else {
             return DVec2::ZERO;
         };
-        let column = (
-            (at.x as i64).div_euclid(STUD),
-            (at.z as i64).div_euclid(STUD),
-        );
-        let Some(&(_, top)) = self.water.get(&column) else {
+        let Some(pool) = pool_at(&self.water, at).filter(|p| p.fluid == Fluid::Water) else {
             return DVec2::ZERO;
         };
         match superbrick_common::worldgen::rivers::at(seed, at.x, at.z) {
-            Some(r) if r.stands_at(top) => r.dir * r.speed,
+            Some(r) if r.stands_at(pool.top) => r.dir * r.speed,
             _ => DVec2::ZERO,
         }
     }
@@ -910,23 +949,28 @@ impl Physics {
                         (mid.x as i64).div_euclid(STUD),
                         (mid.z as i64).div_euclid(STUD),
                     );
-                    let Some(&(bottom, top)) = self.water.get(&column) else {
+                    let Some(pools) = self.water.get(&column) else {
                         continue;
                     };
                     let (lo, hi) = (mid.y - half_y, mid.y + half_y);
-                    if lo > top as f64 + sea.most() + waves::MOST {
-                        continue;
+                    for pool in pools {
+                        let mut top = pool.top as f64;
+                        if lo > top + sea.most() + waves::MOST {
+                            continue;
+                        }
+                        // Only water has swell and waves.
+                        if pool.fluid == Fluid::Water {
+                            top += surface(&self.water, &mut shares, &sea, self.now, mid.x, mid.z)
+                                + self.wave_height(mid.x, mid.z);
+                        }
+                        let (wet_lo, wet_hi) = (lo.max(pool.bottom as f64), hi.min(top));
+                        if wet_hi <= wet_lo {
+                            continue;
+                        }
+                        let share = ((wet_hi - wet_lo) / (hi - lo).max(1e-6)) as f32;
+                        let at = DVec3::new(mid.x, (wet_lo + wet_hi) / 2.0, mid.z);
+                        pushes.push((at, mass * part * share));
                     }
-                    let top = top as f64
-                        + surface(&self.water, &mut shares, &sea, self.now, mid.x, mid.z)
-                        + self.wave_height(mid.x, mid.z);
-                    let (wet_lo, wet_hi) = (lo.max(bottom as f64), hi.min(top));
-                    if wet_hi <= wet_lo {
-                        continue;
-                    }
-                    let share = ((wet_hi - wet_lo) / (hi - lo).max(1e-6)) as f32;
-                    let at = DVec3::new(mid.x, (wet_lo + wet_hi) / 2.0, mid.z);
-                    pushes.push((at, mass * part * share));
                 }
             }
             if pushes.is_empty() {
@@ -1040,8 +1084,8 @@ impl Physics {
                 for (mid, half_y, part) in cells(collider) {
                     // How much of it would be under water at `p`.
                     let mut wet = |p: DVec3| {
-                        let column = ((p.x as i64).div_euclid(STUD), (p.z as i64).div_euclid(STUD));
-                        let &(bottom, top) = self.water.get(&column)?;
+                        let Pool { bottom, top, .. } =
+                            pool_at(&self.water, p).filter(|q| q.fluid == Fluid::Water)?;
                         let top = top as f64
                             + surface(&self.water, &mut shares, &sea, self.now, p.x, p.z);
                         let (lo, hi) = (p.y - half_y, p.y + half_y);
@@ -1091,12 +1135,12 @@ impl Physics {
                                 lo.y,
                                 lo.z + (hi.z - lo.z) * fz,
                             );
-                    let column = ((p.x as i64).div_euclid(STUD), (p.z as i64).div_euclid(STUD));
-                    let Some(&(_, top)) = self.water.get(&column) else {
+                    let Some(pool) = pool_at(&self.water, p).filter(|q| q.fluid == Fluid::Water)
+                    else {
                         continue;
                     };
-                    let top =
-                        top as f64 + surface(&self.water, &mut shares, &sea, self.now, p.x, p.z);
+                    let top = pool.top as f64
+                        + surface(&self.water, &mut shares, &sea, self.now, p.x, p.z);
                     let squeeze = (1.0 - (p.y - top) / d.drive.reach).clamp(0.0, 1.0);
                     let pressed = CUSHION * squeeze * area * gain;
                     let was = p - v * dt;
@@ -1207,6 +1251,24 @@ mod tests {
     use superbrick_common::shape::{BrickKind, Colour};
 
     use super::*;
+
+    /// A cave's water under the ground isn't one with a pond over it, and
+    /// only the pond's is found from in it.
+    #[test]
+    fn pools_over_one_another_are_apart() {
+        let pool = |bottom, top, fluid| Pool { bottom, top, fluid };
+        let (cave, pond) = (pool(-500, -400, Fluid::Water), pool(-20, 0, Fluid::Water));
+        let lava = pool(-900, -800, Fluid::Lava);
+        let fluids = Fluids::from([((0, 0), vec![lava, cave, pond])]);
+        let at = |y: f64| pool_at(&fluids, DVec3::new(5.0, y, 5.0));
+        assert_eq!(at(50.0), Some(pond));
+        assert_eq!(at(-10.0), Some(pond));
+        assert_eq!(at(-200.0), Some(cave));
+        assert_eq!(at(-450.0), Some(cave));
+        assert_eq!(at(-700.0), Some(lava));
+        assert_eq!(at(-1000.0), None);
+        assert_eq!(pool_at(&fluids, DVec3::new(15.0, 0.0, 5.0)), None);
+    }
 
     #[test]
     fn a_spun_body_turns_the_right_way() {

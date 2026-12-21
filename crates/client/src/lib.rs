@@ -13,6 +13,7 @@ mod font;
 mod gamepad;
 
 mod gizmo;
+mod gpu_times;
 mod inventory;
 mod jobs;
 mod keypanel;

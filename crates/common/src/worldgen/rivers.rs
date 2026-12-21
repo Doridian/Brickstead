@@ -27,14 +27,15 @@
 //! those of the rivers it meets, so any section can work out which rivers
 //! reach it; they're kept once worked out.
 
+use std::cell::RefCell;
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap};
-use std::hash::Hash;
+use std::collections::BinaryHeap;
 use std::ops::Range;
-use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 
 use glam::DVec2;
 
+use super::kept::{Kept, Key, Map};
 use super::noise::{gradient2, hash2, mix};
 use super::{COURSE, PLATE, SEA_LEVEL, STUD, biome, towns, volcano};
 
@@ -75,6 +76,8 @@ const NOTCH: f64 = (2 * STUD) as f64;
 /// (less than half of `GRID`, so rivers side by side stay apart).
 const FINE: f64 = 40.0;
 const STRAY: f64 = 150.0;
+/// How much further it may get in being rounded off, at most.
+const LOOSE: f64 = 80.0;
 /// Over how far it wanders where the land doesn't lead it.
 const MEANDER_SCALE: f64 = 260.0;
 
@@ -187,7 +190,7 @@ struct Plan {
     cell: (i64, i64),
     nodes: Vec<(i64, i64)>,
     /// Where each node is in `nodes`.
-    index: HashMap<(i64, i64), usize>,
+    index: Map<(i64, i64), usize>,
     /// The nodes' corners.
     lo: (i64, i64),
     hi: (i64, i64),
@@ -300,39 +303,6 @@ impl Ord for By {
     }
 }
 
-type Key = (u64, i64, i64);
-
-/// Things kept once worked out; all forgotten when they grow past a
-/// number.
-struct Kept<V> {
-    map: LazyLock<Mutex<HashMap<Key, V>>>,
-    most: usize,
-}
-
-impl<V: Clone> Kept<V> {
-    const fn new(most: usize) -> Self {
-        Self {
-            map: LazyLock::new(Default::default),
-            most,
-        }
-    }
-
-    fn get(&self, key: Key, make: impl FnOnce() -> V) -> V
-    where
-        Key: Hash,
-    {
-        if let Some(v) = self.map.lock().unwrap().get(&key) {
-            return v.clone();
-        }
-        let v = make();
-        let mut map = self.map.lock().unwrap();
-        if map.len() > self.most {
-            map.clear();
-        }
-        map.entry(key).or_insert(v).clone()
-    }
-}
-
 /// A river near a tile: which stretches of its course (segments) and
 /// lakes are.
 struct Near {
@@ -382,7 +352,7 @@ const AROUND: [(i64, i64); 8] = [
 /// point lower than it, if there's one near enough.
 fn escape(seed: u64, from: (i64, i64)) -> Option<Vec<(i64, i64)>> {
     let bottom = height(seed, from.0, from.1);
-    let mut came = HashMap::from([(from, from)]);
+    let mut came = Map::from_iter([(from, from)]);
     let mut next = BinaryHeap::from([Reverse((By(bottom), from))]);
     for _ in 0..ESCAPE_POINTS {
         let Reverse((By(h), at)) = next.pop()?;
@@ -566,6 +536,21 @@ impl Plan {
         )
     }
 
+    /// Whether its course may come near enough the box from `lo` to `hi` to
+    /// matter there: a quick look, as courses take long to work out.
+    fn may_reach(&self, seed: u64, lo: DVec2, hi: DVec2) -> bool {
+        let line: Vec<DVec2> = (self.own(seed).iter())
+            .map(|&(i, j)| DVec2::new(i as f64, j as f64) * GRID)
+            .collect();
+        let mid = (lo + hi) / 2.0;
+        let reach = lo.distance(hi) / 2.0 + STRAY + REACH.max(LAKE_REACH) + LOOSE;
+        // The head may be further up the slope, and the end is wherever
+        // the river it joins really runs.
+        line[0].distance(mid) < reach + FOOT + NOTCH
+            || line[line.len() - 1].distance(mid) < reach + STRAY + LOOSE
+            || from_line(&line, mid).0 < reach
+    }
+
     fn course(&self, seed: u64) -> &Course {
         self.course.get_or_init(|| Course::new(seed, self))
     }
@@ -593,7 +578,7 @@ fn route(seed: u64, line: &[DVec2]) -> Vec<DVec2> {
     let at = |(i, j): P| DVec2::new(i as f64, j as f64) * FINE;
     let on = |p: DVec2| ((p.x / FINE).round() as i64, (p.y / FINE).round() as i64);
     let (from, to) = (on(line[0]), on(*line.last().unwrap()));
-    let mut lands: HashMap<P, f64> = HashMap::new();
+    let mut lands: Map<P, f64> = Map::default();
     let mut land = |n: P| {
         *lands.entry(n).or_insert_with(|| {
             let p = at(n);
@@ -601,9 +586,9 @@ fn route(seed: u64, line: &[DVec2]) -> Vec<DVec2> {
         })
     };
     // Per point: what crossing it costs a unit (`None`: too far out).
-    let mut costs: HashMap<P, Option<f64>> = HashMap::new();
+    let mut costs: Map<P, Option<f64>> = Map::default();
     // The least it has cost to get to each, and from where.
-    let mut best: HashMap<P, (f64, P)> = HashMap::from([(from, (0.0, from))]);
+    let mut best: Map<P, (f64, P)> = Map::from_iter([(from, (0.0, from))]);
     let mut next = BinaryHeap::from([Reverse((By(0.0), from, By(land(from))))]);
     while let Some(Reverse((By(cost), n, By(low)))) = next.pop() {
         if n == to {
@@ -1128,12 +1113,7 @@ fn near_tile(seed: u64, ti: i64, tj: i64) -> Arc<Vec<Near>> {
         let region = near_region(seed, region.x as i64, region.y as i64);
         let near = |plan: &Arc<Plan>| {
             let (a, b) = plan.bounds();
-            // Of the plan too, before working out the course.
-            let far = |n: &(i64, i64)| {
-                let p = DVec2::new(n.0 as f64, n.1 as f64) * GRID;
-                p.distance(p.clamp(lo, hi)) > (b.x - plan.hi.0 as f64 * GRID) + GRID
-            };
-            if a.cmpgt(hi).any() || b.cmplt(lo).any() || plan.own(seed).iter().all(far) {
+            if a.cmpgt(hi).any() || b.cmplt(lo).any() || !plan.may_reach(seed, lo, hi) {
                 return None;
             }
             let c = plan.course(seed);
@@ -1164,10 +1144,28 @@ fn near_tile(seed: u64, ti: i64, tj: i64) -> Arc<Vec<Near>> {
     })
 }
 
-/// The sinkhole at `p`, if there's one.
-fn sink_at(seed: u64, p: DVec2) -> Option<Sink> {
-    let (ti, tj) = ((p.x / TILE).floor() as i64, (p.y / TILE).floor() as i64);
-    let near = near_tile(seed, ti, tj);
+thread_local! {
+    /// The tile last looked in: what's asked for next is mostly by it.
+    static LAST: RefCell<Option<(Key, Arc<Vec<Near>>)>> = const { RefCell::new(None) };
+}
+
+/// The rivers near the tile (x, z) is in.
+fn tile_at(seed: u64, x: f64, z: f64) -> Arc<Vec<Near>> {
+    let key = (seed, (x / TILE).floor() as i64, (z / TILE).floor() as i64);
+    LAST.with(|last| {
+        if let Some((k, near)) = &*last.borrow()
+            && *k == key
+        {
+            return near.clone();
+        }
+        let near = near_tile(key.0, key.1, key.2);
+        *last.borrow_mut() = Some((key, near.clone()));
+        near
+    })
+}
+
+/// The sinkhole at `p`, if there's one, of the rivers near.
+fn sink_at(seed: u64, near: &[Near], p: DVec2) -> Option<Sink> {
     let mut sinks = near.iter().filter_map(|n| n.plan.course(seed).sink);
     sinks.find(|s| s.holds(p))
 }
@@ -1199,13 +1197,11 @@ pub fn sinks(seed: u64, x: (i64, i64), z: (i64, i64)) -> Vec<Sink> {
     out
 }
 
-/// Every river (and lake) whose valley (x, z) is in: each river where it's
+/// Every river (and lake) of those near whose valley `p` is in: each river where it's
 /// nearest. Returns how high banks there are built up, for any stretch the
 /// point's beside: round a tight bend, the nearest may be the lower.
-fn each(seed: u64, x: f64, z: f64, mut f: impl FnMut(River)) -> Option<i64> {
+fn each(seed: u64, near: &[Near], p: DVec2, mut f: impl FnMut(River)) -> Option<i64> {
     let mut bank = None;
-    let p = DVec2::new(x, z);
-    let near = near_tile(seed, (x / TILE).floor() as i64, (z / TILE).floor() as i64);
     for n in near.iter() {
         let c = n.plan.course(seed);
         let edge = |r: &River| r.off - r.width;
@@ -1246,11 +1242,12 @@ fn before(a: &River, b: &River) -> bool {
 /// The river at (x, z), if it's in one or in its valley.
 pub fn at(seed: u64, x: f64, z: f64) -> Option<River> {
     let p = DVec2::new(x, z);
-    if let Some(s) = sink_at(seed, p) {
+    let near = tile_at(seed, x, z);
+    if let Some(s) = sink_at(seed, &near, p) {
         return Some(s.river(p));
     }
     let mut best: Option<River> = None;
-    each(seed, x, z, |r| {
+    each(seed, &near, p, |r| {
         if best.as_ref().is_none_or(|b| before(&r, b)) {
             best = Some(r);
         }
@@ -1262,13 +1259,18 @@ pub fn at(seed: u64, x: f64, z: f64) -> Option<River> {
 /// them, and the level of the river's water there if it's in one. `None`
 /// where there's no river near.
 pub fn shape(seed: u64, x: f64, z: f64, land: i64) -> Option<(i64, Option<i64>)> {
-    if let Some(s) = sink_at(seed, DVec2::new(x, z)) {
+    let p = DVec2::new(x, z);
+    let near = tile_at(seed, x, z);
+    if near.is_empty() {
+        return None;
+    }
+    if let Some(s) = sink_at(seed, &near, p) {
         return Some((s.bed(), Some(s.pool)));
     }
     let mut any = false;
     let mut water: Option<i64> = None;
     let (mut bed, mut dry, mut bank) = (land, land, i64::MIN);
-    let beside = each(seed, x, z, |r| {
+    let beside = each(seed, &near, p, |r| {
         any = true;
         if r.wet() {
             water = Some(water.map_or(r.level, |w| w.min(r.level)));
@@ -1381,6 +1383,24 @@ mod tests {
 
     /// The water keeps a little under the land it runs over, rather than
     /// in a deep cut or up on banks.
+    /// Nothing of a course is out of where it's looked for.
+    #[test]
+    fn courses_keep_to_their_plans() {
+        let seed = 1;
+        for plan in rivers(seed) {
+            let c = plan.course(seed);
+            let lakes = c.lakes.iter().map(|l| (l.centre, LAKE_REACH));
+            for (p, reach) in c.pts.iter().map(|&p| (p, REACH)).chain(lakes) {
+                for d in [DVec2::X, DVec2::Y, DVec2::NEG_X, DVec2::NEG_Y] {
+                    let q = p + d * reach;
+                    assert!(plan.may_reach(seed, q, q), "{p} of {:?}", plan.cell);
+                    let (lo, hi) = plan.bounds();
+                    assert!(q.cmpge(lo).all() && q.cmple(hi).all(), "{p}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn rivers_follow_the_land() {
         let (mut near, mut all) = (0, 0);

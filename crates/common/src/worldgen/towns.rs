@@ -9,13 +9,13 @@
 //! thread.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::rc::Rc;
 
 use glam::I64Vec3;
 
 use super::biome::{self, Biome};
 use super::features::{Build, Piece, palm, treasure};
+use super::kept::Map;
 use super::noise::{hash2, mix};
 use super::underground::Hollow;
 use super::{COURSE, PLATE, SEA_LEVEL, STUD, WorldGen};
@@ -75,13 +75,13 @@ fn pick<T: Copy>(h: u64, k: u64, list: &[T]) -> T {
     list[(rnd(h, k) % list.len() as u64) as usize]
 }
 
-type Cache<T> = RefCell<HashMap<(u64, i64, i64), Rc<T>>>;
+type Cache<T> = RefCell<Map<(u64, i64, i64), Rc<T>>>;
 const CACHE: usize = 256;
 
 thread_local! {
-    static TOWNS: Cache<Option<Town>> = RefCell::new(HashMap::new());
-    static PIECES: Cache<Vec<Piece>> = RefCell::new(HashMap::new());
-    static TOPS: Cache<i64> = RefCell::new(HashMap::new());
+    static TOWNS: Cache<Option<Town>> = RefCell::new(Map::default());
+    static PIECES: Cache<Vec<Piece>> = RefCell::new(Map::default());
+    static TOPS: Cache<i64> = RefCell::new(Map::default());
 }
 
 fn cached<T>(

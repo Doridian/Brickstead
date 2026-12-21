@@ -438,7 +438,12 @@ fn fs_water(in: VsOut, @builtin(front_facing) front: bool) -> WaterOut {
         if blended_out(in.side, in.rel, in.clip.xy) {
             discard;
         }
-        let f = select(aether(in, footprint), lava(in, footprint), kind == LAVA_COLOUR);
+        var f: vec4<f32>;
+        if kind == LAVA_COLOUR {
+            f = lava(in, footprint);
+        } else {
+            f = aether(in, footprint);
+        }
         return WaterOut(f, vec4(length(in.rel), 1.0 - f.a, 0.0, 0.0));
     }
     let c = water(in, front, footprint);
@@ -698,7 +703,11 @@ fn fs_far_water(in: VsOut) -> WaterOut {
         discard;
     }
     let w = far_water(in, footprint);
-    let seen = reflected_scene(in.rel, mirrored(normalize(-in.rel), w.normal), in.clip.xy);
+    // (Not where fog, or so little being reflected, would hide it.)
+    var seen = vec4(0.0);
+    if w.fresnel * (1.0 - haze(in.rel)) > 0.02 {
+        seen = reflected_scene(in.rel, mirrored(normalize(-in.rel), w.normal), in.clip.xy);
+    }
     let c = far_water_colour(w, mix(sky_along(w.refl), seen.rgb, seen.a), in.rel);
     return WaterOut(vec4(c, 1.0), vec4(length(in.rel), 0.0, 0.0, 0.0));
 }
@@ -844,7 +853,9 @@ fn water(in: VsOut, front: bool, footprint: f32) -> vec4<f32> {
     var reflected = sky_along(refl);
     // And the land and what stands on it, where they're on screen (not
     // where so little's reflected that it wouldn't show).
-    if g.refract.x > 0.5 && !wall && fresnel > 0.025 {
+    let lit = light_at(in.rel, vec3(0.0, 1.0, 0.0), in.origin);
+    let fog = haze(in.rel);
+    if g.refract.x > 0.5 && !wall && fresnel * lit.x * (1.0 - fog) > 0.025 {
         let seen = reflected_scene(in.rel, mirrored(to_eye, n), in.clip.xy);
         reflected = mix(reflected, seen.rgb, seen.a);
     }
@@ -857,7 +868,6 @@ fn water(in: VsOut, front: bool, footprint: f32) -> vec4<f32> {
     // Light scattered back out of the water, and foam where it meets the
     // shore.
     // In a cave, only what light reaches it.
-    let lit = light_at(in.rel, vec3(0.0, 1.0, 0.0), in.origin);
     let glow = LAMP_LIGHT * lit.y * lit.y + CRYSTAL_LIGHT * lit.z * lit.z;
     let light = (g.sun.w * 1.5 + max(sun_dir.y, 0.0) * sun_strength * sunlit) * lit.x * lit.x + DARK + dot(glow, vec3(0.33));
     let deep = WATER_DEEP * light;
@@ -866,7 +876,6 @@ fn water(in: VsOut, front: bool, footprint: f32) -> vec4<f32> {
     let foam = max((1.0 - smoothstep(0.0, 1.5, thick))
         * (0.35 + 0.25 * sin(0.4 * (in.rel.x + g.water.y) + 0.3 * (in.rel.z + g.water.z) + 2.0 * g.water.x)), churn);
     let foam_colour = vec3(0.9) * (g.sun.w + 0.3);
-    let fog = haze(in.rel);
 
     if g.refract.x > 0.5 {
         // What's behind, bent, absorbed and filled in by the water's own

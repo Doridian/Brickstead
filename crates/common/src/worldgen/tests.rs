@@ -47,8 +47,8 @@ fn golden() {
         hash ^= fnv1a(&blob(&reg, &wg, pos)).rotate_left(offset.x as u32);
     }
     // A volcano's crater, a lava lake far down, an overhanging cliff,
-    // an arch, a flooded cave under the sea, a rope bridge, an island and
-    // the depths.
+    // an arch, a flooded cave under the sea, a rope bridge, an island,
+    // the depths, and fungus down there.
     for (k, p) in [
         I64Vec3::new(-5948, 600, -26863),
         I64Vec3::new(-13211, -2600, -19559),
@@ -58,6 +58,7 @@ fn golden() {
         I64Vec3::new(-6010, 55, -4071),
         I64Vec3::new(1500, 53_260, -4400),
         I64Vec3::new(-5400, -51_260, -7900),
+        I64Vec3::new(2805, -51_300, 4685),
     ]
     .into_iter()
     .enumerate()
@@ -65,9 +66,9 @@ fn golden() {
         let pos = SectionPos::containing(p);
         hash ^= fnv1a(&blob(&reg, &wg, pos)).rotate_left(11 + k as u32);
     }
-    assert_eq!(GEN_VERSION, 32);
+    assert_eq!(GEN_VERSION, 33);
     assert_eq!(
-        hash, 0xb7e0_a2ce_8ade_2f27,
+        hash, 0xf417_7697_2752_94c6,
         "worldgen output changed: {hash:#x}"
     );
 }

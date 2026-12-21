@@ -28,7 +28,7 @@ use superbrick_common::shape::ShapeRegistry;
 use superbrick_common::water::Fluid;
 use superbrick_common::world::{Brick, World};
 use superbrick_common::worldgen::GEN_VERSION;
-use superbrick_common::worldgen::realms::Layer;
+use superbrick_common::worldgen::realms::{Layer, Slab, slab as column};
 
 use crate::jobs::{self, Context, Done, Job, Jobs};
 
@@ -193,14 +193,9 @@ struct Loose {
 /// How far (in columns) the camera goes past its column before far
 /// terrain is chosen for the next.
 const LOD_SLACK: f64 = 0.25;
-
-fn column(pos: SectionPos) -> Slab {
-    (Layer::of(pos.0.y), IVec2::new(pos.0.x, pos.0.z))
-}
-
-/// A layer's part of a column, which the server sends and has us forget at
-/// once.
-type Slab = (Layer, IVec2);
+/// How much nearer (units) than the server starts sending a layer at it's
+/// taken to be here.
+const DETAIL_MARGIN: f64 = 300.0;
 
 /// Something about each layer.
 pub type Detail = [bool; Layer::ALL.len()];
@@ -1211,40 +1206,7 @@ impl Terrain {
                         self.lod_ready.insert(key, mesh);
                     }
                 }
-                Done::Meshed(pos, mesh) => {
-                    if self.meshing.remove(&pos) {
-                        if self.remesh.remove(&pos) {
-                            self.unmeshed.insert(pos);
-                            self.dirty = true;
-                        } else {
-                            self.meshed.insert(pos);
-                        }
-                        // Even an outdated mesh beats the one shown.
-                        let mut turners = crate::mesh::turning(&self.ctx.reg, &self.world, pos);
-                        for t in &mut turners {
-                            t.mesh.light = mesh.light.clone();
-                        }
-                        let events = [
-                            if mesh.is_empty() {
-                                TerrainEvent::Remove(pos)
-                            } else {
-                                TerrainEvent::Upload(pos, mesh)
-                            },
-                            TerrainEvent::Turners(pos, turners),
-                        ];
-                        // Held back with a change to bricks it shows.
-                        let again = self.remesh.contains(&pos) || self.unmeshed.contains(&pos);
-                        match self.holds.iter_mut().find(|h| h.waiting.contains(&pos)) {
-                            Some(h) => {
-                                if !again {
-                                    h.waiting.remove(&pos);
-                                }
-                                h.stash.extend(events);
-                            }
-                            None => events.into_iter().for_each(&mut emit),
-                        }
-                    }
-                }
+                Done::Meshed(pos, mesh) => self.show(pos, mesh, &mut emit),
             }
         }
 
@@ -1262,6 +1224,14 @@ impl Terrain {
                 .collect();
             ready.sort_by_key(|p| (p.0 - cam_section).length_squared());
             for pos in ready {
+                // Nothing in it to draw: what reaches in from its
+                // neighbours is drawn with them.
+                if self.world.section(pos).is_none_or(|s| s.is_empty()) {
+                    self.unmeshed.remove(&pos);
+                    self.meshing.insert(pos);
+                    self.show(pos, Default::default(), &mut emit);
+                    continue;
+                }
                 if self.jobs.in_flight() >= cap {
                     // Check again next frame.
                     self.dirty = true;
@@ -1304,6 +1274,42 @@ impl Terrain {
         self.update_lod(cam, &mut emit);
     }
 
+    /// Section `pos` has been meshed: show it.
+    fn show(&mut self, pos: SectionPos, mesh: SectionMesh, emit: &mut impl FnMut(TerrainEvent)) {
+        if self.meshing.remove(&pos) {
+            if self.remesh.remove(&pos) {
+                self.unmeshed.insert(pos);
+                self.dirty = true;
+            } else {
+                self.meshed.insert(pos);
+            }
+            // Even an outdated mesh beats the one shown.
+            let mut turners = crate::mesh::turning(&self.ctx.reg, &self.world, pos);
+            for t in &mut turners {
+                t.mesh.light = mesh.light.clone();
+            }
+            let events = [
+                if mesh.is_empty() {
+                    TerrainEvent::Remove(pos)
+                } else {
+                    TerrainEvent::Upload(pos, mesh)
+                },
+                TerrainEvent::Turners(pos, turners),
+            ];
+            // Held back with a change to bricks it shows.
+            let again = self.remesh.contains(&pos) || self.unmeshed.contains(&pos);
+            match self.holds.iter_mut().find(|h| h.waiting.contains(&pos)) {
+                Some(h) => {
+                    if !again {
+                        h.waiting.remove(&pos);
+                    }
+                    h.stash.extend(events);
+                }
+                None => events.into_iter().for_each(emit),
+            }
+        }
+    }
+
     /// Choose far-terrain nodes for the camera's column, build missing ones
     /// with whatever job capacity sections left, and once the new set is
     /// complete swap it in for the old all at once (so nothing flickers
@@ -1325,10 +1331,24 @@ impl Terrain {
         }
         // A layer has full detail (in the middle) as long as it's surely
         // been sent, a little nearer than the server starts at.
-        let (detail, shown) = (
-            Layer::ALL.map(|l| l.distance(cam.y) < superbrick_server::STREAM_HEIGHT - 300.0),
-            Layer::ALL.map(|l| l.seen_from(cam.y)),
-        );
+        // (Either changes a bit further on the way out than on the way in,
+        // so hovering there doesn't swap sets over and over.)
+        let was = self.lod_centre.map(|(_, detail, shown)| (detail, shown));
+        let detail = Layer::ALL.map(|l| {
+            let slack = if was.is_some_and(|w| w.0[l as usize]) {
+                DETAIL_MARGIN / 2.0
+            } else {
+                0.0
+            };
+            l.distance(cam.y) < superbrick_server::STREAM_HEIGHT - DETAIL_MARGIN + slack
+        });
+        let shown = Layer::ALL.map(|l| {
+            l.seen_from(cam.y)
+                || was.is_some_and(|w| w.1[l as usize])
+                    && [-DETAIL_MARGIN, DETAIL_MARGIN]
+                        .iter()
+                        .any(|d| l.seen_from(cam.y + d))
+        });
         if self.lod_centre != Some((centre, detail, shown)) {
             self.lod_centre = Some((centre, detail, shown));
             self.detail = detail;
@@ -1384,13 +1404,12 @@ impl Terrain {
     /// So must everything above them be, which can shade it.
     fn ready(&self, pos: SectionPos) -> bool {
         let known = |n: SectionPos| {
-            // (Another layer that isn't here is too far off to matter; it
-            // has this meshed again if it comes: `arrived`.)
+            // (What isn't here of another layer may never come: it's too far
+            // off to matter, or too deep in it. If it does, it has this
+            // meshed again: `arrived`.)
             self.known.contains(&n)
-                || self
-                    .columns
-                    .get(&column(n))
-                    .map_or(Layer::of(n.0.y) != Layer::of(pos.0.y), |&top| n.0.y > top)
+                || Layer::of(n.0.y) != Layer::of(pos.0.y)
+                || self.columns.get(&column(n)).is_some_and(|&top| n.0.y > top)
         };
         neighbourhood(pos).all(known)
             && neighbourhood(pos)
@@ -1449,9 +1468,14 @@ impl Terrain {
             self.roofs.insert(pos, new);
         }
         let mut changed: Roof = std::array::from_fn(|i| old[i] ^ new[i]);
-        // Where something higher up covers it, nothing changes below.
+        // Where something higher up covers it, nothing changes below. (It
+        // shades the layer under its own as well: `roofs_over`.)
+        let layer = Layer::of(pos.0.y);
         for (p, r) in &self.roofs {
-            if column(*p) == column(pos) && p.0.y > pos.0.y {
+            if (p.0.x, p.0.z) == (pos.0.x, pos.0.z)
+                && p.0.y > pos.0.y
+                && (Layer::of(p.0.y) == layer || Some(Layer::of(p.0.y)) == layer.above())
+            {
                 for (c, w) in changed.iter_mut().zip(r) {
                     *c &= !w;
                 }
@@ -1462,7 +1486,11 @@ impl Terrain {
         let lowest = self
             .known
             .iter()
-            .filter(|p| column(**p) == column(pos))
+            .filter(|p| (p.0.x, p.0.z) == (pos.0.x, pos.0.z))
+            .filter(|p| {
+                let l = Layer::of(p.0.y);
+                l == layer || l.above() == Some(layer)
+            })
             .map(|p| p.0.y)
             .min();
         while lowest.is_some_and(|l| y >= l) && changed != [0; 16] {
@@ -1882,6 +1910,67 @@ mod tests {
         t.world.remove(reg, t.world.find(reg, brick.key()).unwrap());
         t.remesh_brick(&brick);
         assert!(!again(&t, 0, -3, 0), "already covered from above");
+    }
+
+    /// A layer's edge doesn't wait for sections of the next that were never
+    /// sent, and what's empty has nothing to be meshed for.
+    #[test]
+    fn a_layers_edge_meshes_without_the_next() {
+        let mut t = Terrain::new(1);
+        let first = Layer::Ground.span().0;
+        for z in -1..=1 {
+            for x in -1..=1 {
+                let at = IVec2::new(x, z);
+                // The ground's here, but only from its third section up.
+                t.columns.insert((Layer::Ground, at), 0);
+                t.columns.insert((Layer::Void, at), first - 1);
+                t.known.insert(SectionPos(IVec3::new(x, first + 2, z)));
+                for y in first - 3..first {
+                    t.known.insert(SectionPos(IVec3::new(x, y, z)));
+                }
+            }
+        }
+        let edge = SectionPos(IVec3::new(0, first - 1, 0));
+        assert!(t.ready(edge));
+        // But within a layer, it waits.
+        assert!(!t.ready(SectionPos(IVec3::new(0, first + 2, 0))));
+        t.unmeshed.insert(edge);
+        t.dirty = true;
+        t.update(DVec3::ZERO, Duration::from_millis(1), |_| {});
+        assert!(t.meshed.contains(&edge), "empty: meshed at once");
+    }
+
+    /// Something built at the bottom of one layer shades the top of the
+    /// next one down.
+    #[test]
+    fn roofs_shade_across_a_layers_edge() {
+        use superbrick_common::shape::{BrickKind, Colour};
+        let mut t = Terrain::new(1);
+        let ctx = t.ctx.clone();
+        let first = Layer::Air.span().0;
+        for (layer, top) in [(Layer::Ground, first - 1), (Layer::Air, first)] {
+            t.columns.insert((layer, IVec2::ZERO), top);
+        }
+        for y in first - 4..=first {
+            let p = SectionPos(IVec3::new(0, y, 0));
+            t.known.insert(p);
+            t.meshed.insert(p);
+        }
+        let brick = Brick {
+            kind: BrickKind {
+                shape: ctx.reg.by_name("plate_2x2").unwrap(),
+                colour: Colour(0),
+            },
+            pos: I64Vec3::new(300, first as i64 * SECTION_SIZE as i64 + 300, 300),
+            orient: superbrick_common::orientation::Orientation::yaw(0),
+            flags: superbrick_common::section::BrickFlags::default(),
+            state: 0,
+        };
+        t.world.place(&ctx.reg, brick).unwrap();
+        t.remesh_brick(&brick);
+        for y in first - 4..first {
+            assert!(t.unmeshed.contains(&SectionPos(IVec3::new(0, y, 0))), "{y}");
+        }
     }
 
     /// Edits from the server land in the client's world and the sections
