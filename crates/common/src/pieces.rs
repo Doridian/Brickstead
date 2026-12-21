@@ -762,13 +762,24 @@ fn gate(name: &str, body: Colour, pips: &[(i32, i32)]) -> BrickShape {
     let w = 2 * S;
     let mut boxes = vec![
         bx(0, 0, 0, w, P - 1, w),
-        // The arrow: a shaft and a head at the front.
-        bx(9, P - 1, 11, 11, P, 17),
-        bx(6, P - 1, 15, 14, P, 17),
-        bx(8, P - 1, 17, 12, P, 19),
+        // The arrow to the output, at the front: a shaft, and a head
+        // narrowing a step at a time to its point.
+        bx(9, P - 1, 7, 11, P, 11),
     ];
+    for k in 0..6 {
+        boxes.push(bx(4 + k, P - 1, 11 + k, w - 4 - k, P, 12 + k));
+    }
     for &(x0, x1) in pips {
-        boxes.push(bx(x0, P - 1, 3, x1, P, 7));
+        boxes.push(bx(x0, P - 1, 3, x1, P, 6));
+    }
+    let marks = boxes.len();
+    // Black slots along the sides it reads: its back for NOT, its left
+    // and right for the rest.
+    if name == "gate_not" {
+        boxes.push(bx(4, P - 1, 0, 16, P, 2));
+    } else {
+        boxes.push(bx(0, P - 1, 7, 2, P, 17));
+        boxes.push(bx(w - 2, P - 1, 7, w, P, 17));
     }
     let mut s = BrickShape::new(
         name,
@@ -777,8 +788,17 @@ fn gate(name: &str, body: Colour, pips: &[(i32, i32)]) -> BrickShape {
     );
     let n = boxes.len();
     s.solid = boxes;
-    // A colour for each kind, marked in white.
-    paint(s, |i| if i == 0 { body } else { c::WHITE }, n, body)
+    // A colour for each kind, marked in white, with black input slots.
+    paint(
+        s,
+        |i| match i {
+            0 => body,
+            i if i < marks => c::WHITE,
+            _ => c::BLACK,
+        },
+        n,
+        body,
+    )
 }
 
 /// A switch: a 1 × 2 plate with a lever, back (off) or forward (on).
@@ -940,7 +960,7 @@ pub fn all() -> Vec<BrickShape> {
         gate("gate_not", c::RED, &[(8, 12)]),
         gate("gate_and", c::MEDIUM_BLUE, &[(4, 16)]),
         gate("gate_or", c::LIME, &[(4, 8), (12, 16)]),
-        gate("gate_xor", c::ORANGE, &[(2, 6), (8, 12), (14, 18)]),
+gate("gate_xor", c::ORANGE, &[(3, 6), (8, 12), (14, 17)]),
         switch("switch_off", false),
         switch("switch_on", true),
         sensor("daylight_sensor"),
