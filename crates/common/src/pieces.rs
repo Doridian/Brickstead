@@ -1729,6 +1729,56 @@ fn spool(name: &str, cable: Colour) -> BrickShape {
     )
 }
 
+/// A spring or drain (the server's `flow.rs`): a 1 × 1 tile, with no
+/// studs so water lies on it, that keeps the water cell on top of it full
+/// or empties it. A spring is a blue rim round a stepped glass dome that
+/// turns blue while it runs; a drain a dark grate in a blue rim over a
+/// black hole, blue under the bars while it runs.
+fn tap(name: &str, spring: bool) -> BrickShape {
+    // Each box, its colour, and whether it shows only while running (or
+    // only at rest).
+    let mut parts: Vec<(UnitBox, Colour, Option<bool>)> = Vec::new();
+    let top = if spring { 2 } else { P };
+    let (floor, rim) = if spring { (c::DARK_BLUE, c::MEDIUM_BLUE) } else { (c::BLACK, c::DARK_BLUE) };
+    parts.push((bx(0, 0, 0, S, 1, S), floor, None));
+    for b in [
+        bx(0, 1, 0, S, top, 1),
+        bx(0, 1, S - 1, S, top, S),
+        bx(0, 1, 1, 1, top, S - 1),
+        bx(S - 1, 1, 1, S, top, S - 1),
+    ] {
+        parts.push((b, rim, None));
+    }
+    if spring {
+        for (running, colour) in [(true, c::BLUE_GLASS), (false, c::GLASS)] {
+            for k in 0..3 {
+                parts.push((bx(2 + k, 1 + k, 2 + k, 8 - k, 2 + k, 8 - k), colour, Some(running)));
+            }
+        }
+    } else {
+        for a in [3, 6] {
+            parts.push((bx(a, 2, 1, a + 1, 3, S - 1), c::DARK_GREY, None));
+            parts.push((bx(1, 3, a, S - 1, P, a + 1), c::DARK_GREY, None));
+        }
+        parts.push((bx(1, 1, 1, S - 1, 2, S - 1), c::MEDIUM_BLUE, Some(true)));
+    }
+    let mut s = BrickShape::new(
+        name,
+        vec![bx(0, 0, 0, S, P, S)],
+        connectors(1, 1, None, true),
+    );
+    let n = parts.len();
+    s.solid = parts.iter().map(|p| p.0).collect();
+    let looks = parts
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| Some((i, Look::Show(Cue::Active, p.2?))))
+        .collect();
+    let mut s = paint(s, |i| parts[i].1, n, rim);
+    s.paint.as_mut().unwrap().looks = looks;
+    s
+}
+
 /// Every special piece, to register after the plain bricks.
 pub fn all() -> Vec<BrickShape> {
     vec![
@@ -1808,6 +1858,8 @@ pub fn all() -> Vec<BrickShape> {
         servo("servo"),
         relay_optic("relay_optic"),
         relay_changeover("relay_changeover"),
+        tap("spring", true),
+        tap("drain", false),
     ]
 }
 

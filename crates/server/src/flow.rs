@@ -16,6 +16,13 @@
 //!   good, as in a sandbox game's infinite sea. So a hole dug beside the
 //!   sea floods up to the sea's level, but the sea stays put.
 //!
+//! Springs and drains (`power::Tap`) work the cell on top of them each
+//! tick they run (`Grid::taps` keeps those, so nothing else is looked
+//! at): a spring tops it up with loose water, which then runs as any
+//! does, and a drain empties it (the water's gone) and wakes the cells
+//! round it to run in. Neither touches natural water: a spring under the
+//! sea has nothing to do, and a drain can't empty it.
+//!
 //! A cell that moves water wakes the cells round it; one that doesn't
 //! sleeps. Water never climbs (no pressure), so a dry room under the sea
 //! stays dry until it's breached. Each tick's changes go out to players
@@ -25,6 +32,7 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 use glam::{I64Vec3, IVec2};
 use superbrick_common::lattice::{SectionPos, UNITS_PER_PLATE, UNITS_PER_STUD, WorldBox};
+use superbrick_common::power::Tap;
 use superbrick_common::protocol::{ServerMsg, WaterColumn};
 use superbrick_common::water::{CELL, COLS, Q};
 use superbrick_common::world::Brick;
@@ -48,6 +56,9 @@ pub struct Flow {
     queue: VecDeque<Cell>,
     waiting: HashSet<Cell>,
     changed: HashMap<SectionPos, BTreeSet<(usize, usize)>>,
+    /// Sections' water sent so far (to see when it's still).
+    #[cfg(test)]
+    pub sent: u64,
 }
 
 impl Flow {
@@ -166,6 +177,40 @@ impl Server {
         s
     }
 
+    /// Springs and drains work the cells on top of them: a spring fills
+    /// its cell where it isn't full, a drain empties its own. A full
+    /// spring costs a look at its cell. Run before [`flow`](Self::flow),
+    /// which runs and sends what they did.
+    pub(crate) fn taps(&mut self) {
+        if self.grid.taps().is_empty() {
+            return;
+        }
+        let taps: Vec<(Tap, Cell)> = self
+            .grid
+            .taps()
+            .values()
+            .map(|&(t, c)| (t, (c.x, c.y, c.z)))
+            .collect();
+        let mut solid = HashMap::new();
+        for (t, c) in taps {
+            let (a, natural) = self.held(c);
+            if natural {
+                continue;
+            }
+            match t {
+                Tap::Spring if a < CELL && !self.blocked(&mut solid, c) => {
+                    self.hold(c, CELL);
+                    self.flow.wake(c);
+                }
+                Tap::Drain if a > 0 => {
+                    self.hold(c, 0);
+                    self.stir(cell_box(c));
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Work through the cells that are waiting, then tell players what
     /// changed.
     pub(crate) fn flow(&mut self) {
@@ -272,6 +317,10 @@ impl Server {
             let Some(section) = self.world.section(pos) else {
                 continue;
             };
+            #[cfg(test)]
+            {
+                self.flow.sent += 1;
+            }
             let from_version = section.version();
             let columns: Vec<WaterColumn> = cols
                 .iter()

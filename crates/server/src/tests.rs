@@ -3448,3 +3448,323 @@ fn spilt_water_spreads_level_and_keeps_its_volume() {
     }
     assert_eq!((natural, loose), (256 * 4 * q, 0), "after {ticks} ticks");
 }
+
+/// A pool up in the sky at `at`: a floor `n` × `n` studs of natural
+/// plates, but for the studs in `holes` (from `at`, for a spring or drain
+/// set in it), walled a plate and a brick high. Returns the floor's top.
+fn walled_pool(server: &mut Server, at: I64Vec3, n: i64, holes: &[(i64, i64)]) -> i64 {
+    use superbrick_common::colour as c;
+    use superbrick_common::orientation::Orientation;
+    let id = Orientation::IDENTITY;
+    for x in 0..n {
+        for z in 0..n {
+            // A hole has a plate under it.
+            let y = if holes.contains(&(x, z)) { -4 } else { 0 };
+            put_piece(server, "plate_1x1", c::DARK_GREY, id, at + I64Vec3::new(x * 10, y, z * 10), true);
+        }
+    }
+    for k in 0..n {
+        for (x, z) in [(k, -1), (k, n), (-1, k), (n, k)] {
+            put_piece(server, "plate_1x1", c::DARK_GREY, id, at + I64Vec3::new(x * 10, 0, z * 10), true);
+            put_piece(server, "brick_1x1", c::DARK_GREY, id, at + I64Vec3::new(x * 10, 4, z * 10), true);
+        }
+    }
+    at.y + 4
+}
+
+/// How deep the water over stud column (x, z) is above `floor`, in steps
+/// (all of it, wherever it is up to 200 units over).
+fn wet(server: &Server, x: i64, z: i64, floor: i64) -> i64 {
+    let q = superbrick_common::water::Q;
+    server
+        .world
+        .water_spans(x, z, floor * q, (floor + 200) * q)
+        .iter()
+        .map(|(lo, hi, _)| hi - lo)
+        .sum()
+}
+
+/// Ticks until the water's still (at most `max`): nothing waits to run
+/// and a tick changes none. Returns how many.
+fn still_water(server: &mut Server, max: u32) -> u32 {
+    let mut ticks = 0;
+    loop {
+        let sent = server.flow.sent;
+        server.tick();
+        ticks += 1;
+        if ticks >= max || (ticks > 5 && server.flow.is_empty() && server.flow.sent == sent) {
+            return ticks;
+        }
+    }
+}
+
+#[test]
+fn a_spring_fills_a_walled_pool_a_plate_over_it_and_stops() {
+    use superbrick_common::colour as c;
+    use superbrick_common::orientation::Orientation;
+    let q = superbrick_common::water::Q;
+    let mut server = Server::new(1, None);
+    let at = I64Vec3::new(0, 3000, -400);
+    let _a = join(&mut server, at.as_dvec3());
+    let floor = walled_pool(&mut server, at, 8, &[]);
+    let (sx, sz) = (at.x / 10 + 3, at.z / 10 + 3);
+    put_piece(&mut server, "spring", c::MEDIUM_BLUE, Orientation::IDENTITY, at + I64Vec3::new(30, 4, 30), false);
+    let ticks = still_water(&mut server, 5000);
+    assert!(ticks < 5000, "settles");
+    let columns: Vec<(i64, i64)> = (0..8)
+        .flat_map(|z| (0..8).map(move |x| (at.x / 10 + x, at.z / 10 + z)))
+        .collect();
+    let volume = |server: &Server| columns.iter().map(|&(x, z)| wet(server, x, z, floor)).sum::<i64>();
+    for &(x, z) in &columns {
+        let w = wet(&server, x, z, floor);
+        if (x, z) == (sx, sz) {
+            // Over the spring, its cell: a plate.
+            assert_eq!(w, 4 * q);
+        } else {
+            // Two plates deep, give or take the slope of a step a column
+            // it settles at.
+            assert!((8 * q - 16..=8 * q).contains(&w), "{x},{z}: {w} after {ticks} ticks");
+        }
+        assert!(
+            server.world.water_spans(x, z, (floor + 8) * q, (floor + 200) * q).is_empty(),
+            "none over the spring's cell"
+        );
+    }
+    eprintln!("filled in {ticks} ticks");
+    // Full, it rests.
+    let full = volume(&server);
+    let sent = server.flow.sent;
+    for _ in 0..200 {
+        server.tick();
+        assert!(server.flow.is_empty());
+    }
+    assert_eq!(server.flow.sent, sent, "nothing changes");
+    assert_eq!(volume(&server), full);
+}
+
+/// On open ground, what a spring makes runs out to a film a step a column
+/// thinner (or more) as it goes, and stops: a long trough a stud wide has
+/// water up to 128 studs (two plates of steps) either side of the spring,
+/// and none at its ends.
+#[test]
+fn what_a_spring_makes_stops_as_a_film() {
+    use superbrick_common::colour as c;
+    use superbrick_common::orientation::Orientation;
+    let q = superbrick_common::water::Q;
+    let mut server = Server::new(1, None);
+    let at = I64Vec3::new(0, 3000, -1000);
+    let _a = join(&mut server, (at + I64Vec3::new(0, 0, 1000)).as_dvec3());
+    let id = Orientation::IDENTITY;
+    let len = 320;
+    for k in 0..len / 8 {
+        put_piece(&mut server, "plate_1x8", c::DARK_GREY, id, at + I64Vec3::new(0, 0, k * 80), true);
+        for x in [-10, 10] {
+            put_piece(&mut server, "brick_1x8", c::DARK_GREY, id, at + I64Vec3::new(x, 0, k * 80), true);
+        }
+    }
+    let floor = at.y + 4;
+    let mid = len / 2;
+    put_piece(&mut server, "spring", c::MEDIUM_BLUE, id, at + I64Vec3::new(0, 4, mid * 10), false);
+    let ticks = still_water(&mut server, 20_000);
+    let levels: Vec<i64> = (0..len).map(|k| wet(&server, at.x / 10, at.z / 10 + k, floor)).collect();
+    assert!(ticks < 20_000, "settles");
+    let reach = levels.iter().enumerate().filter(|(_, w)| **w > 0).map(|(k, _)| (k as i64 - mid).abs()).max().unwrap();
+    let volume: i64 = levels.iter().sum();
+    eprintln!("reaches {reach} studs, {} units of water, after {ticks} ticks", volume / q);
+    // Its floor's layer full beside it, and the next layer nearly.
+    assert!(levels[mid as usize - 1] > 4 * q, "full beside the spring");
+    // A step a column thinner (or more) from two plates' head.
+    assert!(reach <= 8 * q + 8, "stops: reaches {reach}");
+    assert!(levels[0] == 0 && levels[len as usize - 1] == 0, "dry at the ends");
+    let sent = server.flow.sent;
+    for _ in 0..200 {
+        server.tick();
+        assert!(server.flow.is_empty());
+    }
+    assert_eq!(server.flow.sent, sent, "nothing changes");
+    let again: i64 = (0..len).map(|k| wet(&server, at.x / 10, at.z / 10 + k, floor)).sum();
+    assert_eq!(again, volume, "stays put");
+}
+
+#[test]
+fn a_drain_empties_a_pool_to_a_film() {
+    use superbrick_common::colour as c;
+    use superbrick_common::orientation::Orientation;
+    let q = superbrick_common::water::Q;
+    let mut server = Server::new(1, None);
+    let at = I64Vec3::new(0, 3000, -400);
+    let _a = join(&mut server, at.as_dvec3());
+    let floor = walled_pool(&mut server, at, 8, &[(0, 0)]);
+    put_piece(&mut server, "drain", c::DARK_BLUE, Orientation::IDENTITY, at, false);
+    // Two plates of loose water over the floor, and over the drain set in
+    // it.
+    let columns: Vec<(i64, i64)> = (0..8)
+        .flat_map(|z| (0..8).map(move |x| (at.x / 10 + x, at.z / 10 + z)))
+        .collect();
+    for &(x, z) in &columns {
+        server.world.set_water(x, z, floor * q, (floor + 8) * q, &[(floor * q, (floor + 8) * q, false)]);
+    }
+    server.stir(WorldBox {
+        min: I64Vec3::new(at.x, floor, at.z),
+        max: I64Vec3::new(at.x + 80, floor + 8, at.z + 80),
+    });
+    let volume = |server: &Server| columns.iter().map(|&(x, z)| wet(server, x, z, floor)).sum::<i64>();
+    let poured = volume(&server);
+    let ticks = still_water(&mut server, 20_000);
+    assert!(ticks < 20_000, "settles");
+    let left = volume(&server);
+    let most = columns.iter().map(|&(x, z)| wet(&server, x, z, floor)).max().unwrap();
+    eprintln!("{left} of {poured} steps left, at most {most} a column, after {ticks} ticks");
+    // At most a step a column further from the drain.
+    assert!(left * 10 < poured, "drained: {left} of {poured}");
+    assert!(most <= q, "a film: {most}");
+}
+
+/// A spring on a pool's floor and a drain set in it at the opposite
+/// corner: the water runs from one to the other and its level stays put,
+/// never over the spring's cell.
+#[test]
+fn a_spring_and_a_drain_keep_a_pool_steady() {
+    use superbrick_common::colour as c;
+    use superbrick_common::orientation::Orientation;
+    let q = superbrick_common::water::Q;
+    let mut server = Server::new(1, None);
+    let at = I64Vec3::new(0, 3000, -400);
+    let _a = join(&mut server, at.as_dvec3());
+    let floor = walled_pool(&mut server, at, 8, &[(7, 7)]);
+    let id = Orientation::IDENTITY;
+    put_piece(&mut server, "spring", c::MEDIUM_BLUE, id, at + I64Vec3::new(0, 4, 0), false);
+    put_piece(&mut server, "drain", c::DARK_BLUE, id, at + I64Vec3::new(70, 0, 70), false);
+    let columns: Vec<(i64, i64)> = (0..8)
+        .flat_map(|z| (0..8).map(move |x| (at.x / 10 + x, at.z / 10 + z)))
+        .collect();
+    let volume = |server: &Server| columns.iter().map(|&(x, z)| wet(server, x, z, floor)).sum::<i64>();
+    let mut seen = Vec::new();
+    for t in 1..=3000 {
+        server.tick();
+        if t % 500 == 0 {
+            seen.push(volume(&server));
+        }
+    }
+    eprintln!("volume every 500 ticks: {seen:?}");
+    for &(x, z) in &columns {
+        assert!(
+            server.world.water_spans(x, z, (floor + 8) * q, (floor + 200) * q).is_empty(),
+            "none over the spring's cell"
+        );
+    }
+    let (a, b) = (seen[2], seen[5]);
+    assert!(a > 0, "the spring runs");
+    assert!((a - b).abs() * 10 <= a, "steady: {seen:?}");
+    // The drain's column has less over it than the spring's.
+    assert!(wet(&server, at.x / 10 + 7, at.z / 10 + 7, floor) < wet(&server, at.x / 10 + 1, at.z / 10, floor));
+}
+
+/// A spring with a light pipe beside it runs only while the pipe is on: a
+/// switch turns it on and off.
+#[test]
+fn a_switch_turns_a_spring_on_and_off() {
+    use superbrick_common::colour as c;
+    use superbrick_common::orientation::Orientation;
+    use superbrick_common::water::CELL;
+    let mut server = Server::new(1, None);
+    let at = I64Vec3::new(0, 3000, -400);
+    let a = join(&mut server, at.as_dvec3());
+    let id = Orientation::IDENTITY;
+    let v = |x, y, z| at + I64Vec3::new(x, y, z);
+    put_piece(&mut server, "plate_4x4", c::COPPER, id, v(0, 0, 0), true);
+    put_piece(&mut server, "battery_1x1", c::BLACK, id, v(0, 4, 0), false);
+    let switch = put_piece(&mut server, "switch_off", c::RED, id, v(10, 4, 0), false);
+    put_piece(&mut server, "light_pipe_1x4", c::WHITE, id, v(20, 4, 0), false);
+    let spring = put_piece(&mut server, "spring", c::MEDIUM_BLUE, id, v(30, 4, 10), false);
+    // A cup on top of it, so what it makes stays there.
+    for (x, z) in [(20, 10), (40, 10), (30, 0), (30, 20)] {
+        put_piece(&mut server, "plate_1x1", c::DARK_GREY, id, v(x, 8, z), false);
+    }
+    let cell = (spring.pos.x / 10, (spring.pos.y + 4) / 4, spring.pos.z / 10);
+    let held = |server: &Server| {
+        let q = superbrick_common::water::Q;
+        let base = cell.1 * 4 * q;
+        server
+            .world
+            .water_spans(cell.0, cell.2, base, base + CELL)
+            .iter()
+            .map(|(lo, hi, _)| hi - lo)
+            .sum::<i64>()
+    };
+    for _ in 0..30 {
+        server.tick();
+    }
+    assert_eq!(held(&server), 0, "off while its pipe is");
+    assert!(server.grid.taps().is_empty());
+    a.send(ClientMsg::Toggle(WireBrick::new(&switch))).unwrap();
+    for _ in 0..30 {
+        server.tick();
+    }
+    assert_eq!(held(&server), CELL, "on with its pipe");
+    assert_eq!(server.grid.taps().len(), 1);
+    // Off again, it makes no more: take its water out and it stays dry.
+    let mut on = switch;
+    on.kind.shape = server.reg.by_name("switch_on").unwrap();
+    a.send(ClientMsg::Toggle(WireBrick::new(&on))).unwrap();
+    for _ in 0..30 {
+        server.tick();
+    }
+    assert!(server.grid.taps().is_empty());
+    let q = superbrick_common::water::Q;
+    let base = cell.1 * 4 * q;
+    server.world.set_water(cell.0, cell.2, base, base + CELL, &[]);
+    for _ in 0..30 {
+        server.tick();
+    }
+    assert_eq!(held(&server), 0, "off again");
+}
+
+/// Dev aid: builds springs and drains near spawn into a save, for
+/// screenshots: `SUPERBRICK_DEMO=dir cargo test -p superbrick-server
+/// water_demo -- --ignored`, then run the client with
+/// `SUPERBRICK_SAVES=dir`. Up in the air 30 studs past spawn (towards
+/// -z): a pool a spring fills, one a spring runs down to a drain set in
+/// its floor, and a spring and drain at rest (a dark pipe beside the
+/// spring) on a deck between.
+#[test]
+#[ignore]
+fn water_demo() {
+    use superbrick_common::colour as c;
+    use superbrick_common::orientation::Orientation;
+    let root = std::path::PathBuf::from(std::env::var("SUPERBRICK_DEMO").unwrap());
+    let seed: u64 = std::env::var("SUPERBRICK_SEED")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(1);
+    let dir = root.join(format!("seed-{seed}"));
+    let saves = Box::new(RegionStore::new(FsBackend::new(&dir).unwrap()));
+    let mut server = Server::new(seed, Some(saves));
+    let spawn = server.spawn().floor().as_i64vec3();
+    let (x0, z0) = (spawn.x.div_euclid(10) * 10 - 120, spawn.z.div_euclid(10) * 10 - 300);
+    let top = (0..=26)
+        .flat_map(|i| (0..=8).map(move |j| (i, j)))
+        .map(|(i, j)| server.wg.surface_height(x0 + i * 10, z0 + j * 10))
+        .max()
+        .unwrap();
+    let y = (top.max(spawn.y) + 40).div_euclid(4) * 4;
+    eprintln!("spawn {spawn:?}, pools at {x0},{y},{z0}");
+    let at = I64Vec3::new(x0, y, z0);
+    let id = Orientation::IDENTITY;
+    walled_pool(&mut server, at, 8, &[]);
+    put_piece(&mut server, "spring", c::MEDIUM_BLUE, id, at + I64Vec3::new(30, 4, 30), false);
+    let b = at + I64Vec3::new(180, 0, 0);
+    walled_pool(&mut server, b, 8, &[(7, 7)]);
+    put_piece(&mut server, "spring", c::MEDIUM_BLUE, id, b + I64Vec3::new(0, 4, 0), false);
+    put_piece(&mut server, "drain", c::DARK_BLUE, id, b + I64Vec3::new(70, 0, 70), false);
+    // Between them, a deck with a spring held off and a drain.
+    put_piece(&mut server, "plate_6x6", c::LIGHT_GREY, id, at + I64Vec3::new(100, 0, 10), true);
+    put_piece(&mut server, "spring", c::MEDIUM_BLUE, id, at + I64Vec3::new(120, 4, 30), false);
+    put_piece(&mut server, "light_pipe_1x2", c::WHITE, id, at + I64Vec3::new(110, 4, 30), false);
+    put_piece(&mut server, "drain", c::DARK_BLUE, id, at + I64Vec3::new(130, 4, 30), false);
+    for _ in 0..1500 {
+        server.tick();
+    }
+    server.save();
+    std::fs::write(dir.join("world.txt"), format!("name=Water (seed {seed})\nseed={seed}\n")).unwrap();
+}

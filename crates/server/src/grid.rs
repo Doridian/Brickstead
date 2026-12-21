@@ -19,8 +19,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use glam::{I64Vec3, IVec3};
 use superbrick_common::kinetic::{self, Turning};
-use superbrick_common::lattice::{SECTION_SIZE, SectionPos};
-use superbrick_common::power::{self, Circuit, Flow, Part, Role, Roles, SLOTS};
+use superbrick_common::lattice::{SECTION_SIZE, SectionPos, UNITS_PER_STUD};
+use superbrick_common::power::{self, Circuit, Flow, Part, Role, Roles, SLOTS, Tap};
 use superbrick_common::section::Section;
 use superbrick_common::shape::{PartLook, ShapeId, ShapeRegistry};
 
@@ -97,6 +97,9 @@ struct Group {
     turning: Vec<(I64Vec3, usize, Turning)>,
     /// Its belts: the middles of the pulleys each joins.
     belts: Vec<(I64Vec3, I64Vec3)>,
+    /// Its springs and drains: where, what, the water cell each works
+    /// and the signal networks switching it.
+    taps: Vec<(I64Vec3, Tap, I64Vec3, Vec<usize>)>,
     signals: Vec<f32>,
     /// Its parts, and the relays among them carrying power now: when
     /// those change, which parts are live is worked out again.
@@ -159,6 +162,9 @@ pub struct Grid {
     levels: HashMap<I64Vec3, u8>,
     /// Logic parts not at rest, and how they look.
     looks: HashMap<I64Vec3, PartLook>,
+    /// Springs and drains running, by where they are: what each is and
+    /// the water cell it works.
+    taps: HashMap<I64Vec3, (Tap, I64Vec3)>,
     /// How full batteries not in a group are (0 to 1): those whose group
     /// broke up, to be one store again with whatever they join; and those
     /// saved, for when they're looked at.
@@ -207,6 +213,7 @@ impl Grid {
             spinning: HashMap::new(),
             levels: HashMap::new(),
             looks: HashMap::new(),
+            taps: HashMap::new(),
             fills,
             last: None,
             tables: HashMap::new(),
@@ -226,6 +233,13 @@ impl Grid {
     /// Logic parts not at rest, and how they look (§5.3).
     pub fn looks(&self) -> &HashMap<I64Vec3, PartLook> {
         &self.looks
+    }
+
+    /// The springs and drains running, by where they are: what each is,
+    /// and the water cell it works (stud column x, plate layer, stud
+    /// column z: the one on top of it).
+    pub fn taps(&self) -> &HashMap<I64Vec3, (Tap, I64Vec3)> {
+        &self.taps
     }
 
     pub fn lit_lamps(&self) -> &HashSet<I64Vec3> {
@@ -369,6 +383,9 @@ impl Grid {
         }
         for &(p, _, _) in &group.turning {
             self.touched.insert(p);
+        }
+        for t in &group.taps {
+            self.touched.insert(t.0);
         }
         // Its batteries keep their charge, to share with what they join.
         for &(p, i) in &group.batteries {
@@ -587,9 +604,23 @@ impl Grid {
                 _ => None,
             })
             .collect();
+        // The cell on top of each spring or drain: its parts' cells are
+        // half a stud across, the water's a stud.
+        let taps = circuit
+            .taps
+            .iter()
+            .filter_map(|(i, by)| {
+                let p = &all[*i];
+                let Role::Tap(t) = p.role else { return None };
+                let stud = UNITS_PER_STUD as i64;
+                let top = I64Vec3::new((p.lo.x * cell.x).div_euclid(stud), p.hi.y, (p.lo.z * cell.z).div_euclid(stud));
+                Some((p.pos, t, top, by.clone()))
+            })
+            .collect();
         Group {
             turning,
             belts,
+            taps,
             parts: members,
             circuit,
             of,
@@ -663,6 +694,7 @@ impl Grid {
             touched.extend(g.lamps.iter().map(|l| l.0));
             touched.extend(g.pipes.iter().map(|p| p.0));
             touched.extend(g.turning.iter().map(|t| t.0));
+            touched.extend(g.taps.iter().map(|t| t.0));
             touched.extend(g.batteries.iter().map(|b| b.0));
             touched.extend(g.circuit.elements.iter().map(|e| g.all[e.part].pos));
             touched.extend(g.circuit.relays.iter().map(|r| g.all[r.0].pos));
@@ -692,6 +724,7 @@ impl Grid {
             self.spinning.remove(p);
             self.tables.remove(p);
             self.servos.remove(p);
+            self.taps.remove(p);
         }
         for g in std::mem::take(&mut self.stale) {
             let g = self.groups[g as usize].as_ref().expect("stale groups live");
@@ -700,6 +733,11 @@ impl Grid {
             for (p, n, by) in &g.lamps {
                 if g.powered(*n) && on(by) {
                     self.lit_lamps.insert(*p);
+                }
+            }
+            for (p, t, cell, by) in &g.taps {
+                if power::tap_runs(signals, by) {
+                    self.taps.insert(*p, (*t, *cell));
                 }
             }
             for &(p, n) in &g.pipes {

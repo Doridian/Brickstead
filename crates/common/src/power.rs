@@ -355,6 +355,16 @@ pub enum Optic {
     Changeover,
 }
 
+/// A piece that makes or takes water (the server's `flow.rs`): it works
+/// the water cell on top of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Tap {
+    /// Keeps the cell full of loose water.
+    Spring,
+    /// Empties the cell (the water is gone).
+    Drain,
+}
+
 /// What a logic gate does with its inputs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Gate {
@@ -404,13 +414,16 @@ pub enum Role {
     /// A belt, from the pulley whose middle is its part's `pos` to the
     /// one whose middle is this: carries no power, only turning.
     Belt(I64Vec3),
+    /// A spring or drain: needs no power, and runs unless the light pipes
+    /// beside it are off, as a lamp lights.
+    Tap(Tap),
 }
 
 impl Role {
     /// Whether it carries and draws power.
     pub fn is_power(self) -> bool {
         match self {
-            Role::Fiber | Role::Belt(_) => false,
+            Role::Fiber | Role::Belt(_) | Role::Tap(_) => false,
             Role::Pass(p, _) => matches!(p, Pass::Amplifier(_)),
             Role::Turning(t) => t.kind.is_driver(),
             _ => true,
@@ -471,6 +484,8 @@ impl Roles {
             ("relay", Role::Relay),
             ("relay_optic", Role::Optic(Optic::Relay, Dir::PosZ)),
             ("relay_changeover", Role::Optic(Optic::Changeover, Dir::PosZ)),
+            ("spring", Role::Tap(Tap::Spring)),
+            ("drain", Role::Tap(Tap::Drain)),
             ("wire_connector", Role::Connector),
             ("fiber_holder", Role::Fiber),
             ("fiber_hub", Role::Fiber),
@@ -899,6 +914,9 @@ pub struct Circuit {
     /// Motors (their part index) and the signal networks along their
     /// bodies.
     pub motors: Vec<(usize, Vec<usize>)>,
+    /// Springs and drains (their part index) and the signal networks that
+    /// switch them.
+    pub taps: Vec<(usize, Vec<usize>)>,
 }
 
 /// Work out the circuit among `parts`.
@@ -978,6 +996,7 @@ pub fn circuit(parts: &[Part]) -> Circuit {
     let mut elements = Vec::new();
     let mut lamps = Vec::new();
     let mut relays = Vec::new();
+    let mut taps = Vec::new();
     let mut motors = Vec::new();
     for (i, p) in parts.iter().enumerate() {
         let mut alt = Vec::new();
@@ -1027,6 +1046,10 @@ pub fn circuit(parts: &[Part]) -> Circuit {
                 relays.push((i, beside(p, &Dir::ALL)));
                 continue;
             }
+            Role::Tap(_) => {
+                taps.push((i, beside(p, &Dir::ALL)));
+                continue;
+            }
             _ => continue,
         };
         elements.push(Element {
@@ -1044,6 +1067,7 @@ pub fn circuit(parts: &[Part]) -> Circuit {
         lamps,
         relays,
         motors,
+        taps,
     }
 }
 
@@ -1054,6 +1078,16 @@ impl Circuit {
         self.relays
             .iter()
             .filter(|(_, by)| level(signals, by) > 0.0)
+            .map(|&(i, _)| i)
+            .collect()
+    }
+
+    /// Which springs and drains (by part index) run given `signals`: those
+    /// nothing is wired to, and those a signal above 0 reaches.
+    pub fn running(&self, signals: &[f32]) -> HashSet<usize> {
+        self.taps
+            .iter()
+            .filter(|(_, by)| tap_runs(signals, by))
             .map(|&(i, _)| i)
             .collect()
     }
@@ -1135,8 +1169,20 @@ impl Circuit {
                 .active(l > 0.0);
             out.push((*i, look));
         }
+        // A spring or drain shows whether it runs.
+        for (i, by) in &self.taps {
+            let look = PartLook::default()
+                .with(Signal::A, level(signals, by))
+                .active(tap_runs(signals, by));
+            out.push((*i, look));
+        }
         out
     }
+}
+
+/// Whether a spring or drain switched by `by` runs, given `signals`.
+pub fn tap_runs(signals: &[f32], by: &[usize]) -> bool {
+    by.is_empty() || level(signals, by) > 0.0
 }
 
 /// What element `e` drives out of its output and (a changeover's) other

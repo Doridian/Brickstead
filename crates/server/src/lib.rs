@@ -795,6 +795,7 @@ impl Server {
             self.run_machines();
         }
         self.step_constructs();
+        self.taps();
         self.flow();
         if self.ticks.is_multiple_of(PLAYERS_INTERVAL) {
             self.send_players();

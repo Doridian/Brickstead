@@ -138,7 +138,7 @@ const SWITCH_EXITS: &[(IVec3, Dir)] = &[
     (IVec3::new(0, 2, 10), Dir::NegX),
     (IVec3::new(10, 2, 10), Dir::PosX),
 ];
-/// A daylight sensor's sides (a 1 × 1 plate).
+/// A daylight sensor's sides (a 1 × 1 plate), and a spring's or drain's.
 const SENSOR_EXITS: &[(IVec3, Dir)] = &[
     (IVec3::new(5, 2, 10), Dir::PosZ),
     (IVec3::new(5, 2, 0), Dir::NegZ),
@@ -200,7 +200,7 @@ fn exits_local(name: &str) -> Option<(&'static [(IVec3, Dir)], CableKind)> {
             Some((KEY_EXITS, CableKind::Fiber))
         }
         "switch_off" | "switch_on" => Some((SWITCH_EXITS, CableKind::Fiber)),
-        "daylight_sensor" => Some((SENSOR_EXITS, CableKind::Fiber)),
+        "daylight_sensor" | "spring" | "drain" => Some((SENSOR_EXITS, CableKind::Fiber)),
         "motor" => Some((MOTOR_EXITS, CableKind::Fiber)),
         "servo" => Some((SERVO_EXITS, CableKind::Fiber)),
         "pulley_small" => Some((PULLEY_SMALL_EXITS, CableKind::Belt)),

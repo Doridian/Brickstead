@@ -18,7 +18,7 @@ pub const REACH: f64 = 400.0;
 
 /// Shapes on the number keys, in pages that Tab switches between, each
 /// slot in its own colour to begin with.
-const PAGES: [[(&str, Colour); 8]; 8] = {
+const PAGES: [[(&str, Colour); 8]; 9] = {
     use superbrick_common::colour::*;
     [
         [
@@ -114,6 +114,18 @@ const PAGES: [[(&str, Colour); 8]; 8] = {
             ("bearing", LIGHT_GREY),
             ("servo", ORANGE),
             ("seat_2x2", BLACK),
+        ],
+        // Water: a spring and a drain, what switches them, and bricks
+        // for a pool.
+        [
+            ("spring", MEDIUM_BLUE),
+            ("drain", DARK_BLUE),
+            ("switch_off", DARK_GREY),
+            ("pipe_1x4", LIGHT_GREY),
+            ("gate_not", DARK_GREY),
+            ("brick_1x4", LIGHT_GREY),
+            ("plate_4x4", LIGHT_GREY),
+            ("tile_2x2", WHITE),
         ],
     ]
 };
