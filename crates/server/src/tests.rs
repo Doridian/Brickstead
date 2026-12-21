@@ -2810,3 +2810,46 @@ fn key_sensors_are_set_to_a_key() {
     server.tick();
     assert!(drain(&a).iter().any(|m| matches!(m, ServerMsg::Rejected { seq: 4 })));
 }
+
+/// Key sensors set to their keys keep them when what they're on is set
+/// back into the world with G.
+#[test]
+fn settled_key_sensors_keep_their_keys() {
+    use superbrick_common::power::Key;
+    let mut server = Server::new(1, None);
+    let spawn = server.spawn();
+    let a = join(&mut server, spawn);
+    server.tick();
+    showroom(&mut server);
+    for _ in 0..200 {
+        server.tick();
+    }
+    let sensor = server.reg.by_name("key_sensor").unwrap().0;
+    let keys = |bricks: &mut dyn Iterator<Item = (u16, u32)>| {
+        let mut k: Vec<u32> = bricks.filter(|b| b.0 == sensor).map(|b| b.1).collect();
+        k.sort();
+        k
+    };
+    // The helicopter: Space and Shift.
+    let c = server
+        .constructs
+        .iter()
+        .find(|c| {
+            keys(&mut c.bricks.iter().map(|b| (b.kind.shape.0, b.state)))
+                == vec![Key::SPACE.code(), Key::SHIFT.code()]
+        })
+        .expect("the helicopter");
+    let (id, at) = (c.id, server.physics.pose(c.body).0);
+    drain(&a);
+    let placed = settle(&mut server, &a, id, at);
+    assert_eq!(
+        keys(&mut placed.iter().map(|w| (w.shape, w.state))),
+        vec![Key::SPACE.code(), Key::SHIFT.code()],
+        "as told to players"
+    );
+    for w in placed.iter().filter(|w| w.shape == sensor) {
+        let b = w.brick(&server.reg).unwrap();
+        let r = server.world.find(&server.reg, b.key()).unwrap();
+        assert_eq!(server.world.get(r).unwrap().state, w.state, "in the world");
+    }
+}

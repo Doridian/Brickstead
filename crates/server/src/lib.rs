@@ -1808,7 +1808,6 @@ impl Server {
                 let moved = Brick {
                     orient,
                     flags: Default::default(),
-                    state: 0,
                     ..*b
                 };
                 Brick {

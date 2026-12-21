@@ -240,7 +240,6 @@ impl Server {
                 let moved = Brick {
                     orient: b.orient.then(turn),
                     flags: Default::default(),
-                    state: 0,
                     ..*b
                 };
                 let rel = turn.apply((b.pos + offset(b) - r.pivot).as_ivec3());
