@@ -237,7 +237,7 @@ pub fn ground(seed: u64, x: i64, z: i64, surface: i64, depth: i64) -> Option<Col
     }
     if d < v.crater && surface <= v.lava + PLATE / 2 {
         return Some(if depth < 2 * COURSE {
-            colour::LAVA
+            colour::MAGMA
         } else {
             colour::BASALT
         });
@@ -293,7 +293,7 @@ mod tests {
                 assert!(v.pool() > 60, "{v:?}");
                 let rim = land(v.x + v.crater as i64, v.z);
                 assert!(rim > mid + 60.0, "{v:?}: rim {rim}");
-                assert_eq!(ground(seed, v.x, v.z, v.lava, 0), Some(colour::LAVA));
+                assert_eq!(ground(seed, v.x, v.z, v.lava, 0), Some(colour::MAGMA));
                 // The cone stands high over its foot.
                 let foot = land(v.x + v.radius as i64 + 10, v.z);
                 assert!(mid > foot + 200.0, "{v:?}: foot {foot}");

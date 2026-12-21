@@ -40,9 +40,17 @@ fn octagon(cx: i32, cz: i32, r: i32, cut: i32) -> Vec<(i32, i32)> {
 }
 
 /// A round outline of half-width `r` (in units, for a ring around a
-/// centre).
+/// centre): sixteen corners, as near a circle as whole units get (small
+/// ones have fewer, some of them twice).
 fn round(cx: i32, cz: i32, r: i32) -> Vec<(i32, i32)> {
-    octagon(cx, cz, r, (r * 3 + 5) / 10)
+    // Cosines of 11.25 and 33.75 degrees and their sines, in thousandths.
+    let of = |k: i32| (r * k + 500) / 1000;
+    let (a, b, c, d) = (of(981), of(831), of(556), of(195));
+    let quarter = [(a, d), (b, c), (c, b), (d, a)];
+    (0..4)
+        .flat_map(|turn| quarter.map(|p| (0..turn).fold(p, |(x, z), _| (-z, x))))
+        .map(|(x, z)| (cx + x, cz + z))
+        .collect()
 }
 
 /// The faces of a solid of revolution: rings (height, outline) from the
@@ -64,6 +72,9 @@ fn loft(cx: i32, cz: i32, rings: &[(i32, Vec<(i32, i32)>)]) -> Vec<ShapeFace> {
             let (c, d) = (at(hi, *y1, i + 1), at(hi, *y1, i));
             let mid = (a + b + c + d) / 4;
             let out = mid - axis(mid.y);
+            if a == b && c == d {
+                continue;
+            }
             let corners = if a == b {
                 [a, c, d, d]
             } else if c == d {
@@ -83,6 +94,9 @@ fn loft(cx: i32, cz: i32, rings: &[(i32, Vec<(i32, i32)>)]) -> Vec<ShapeFace> {
             let (x0, z0) = ring[i];
             let (x1, z1) = ring[(i + 1) % ring.len()];
             let (a, b) = (IVec3::new(x0, y, z0), IVec3::new(x1, y, z1));
+            if a == b {
+                continue;
+            }
             faces.push(ShapeFace::facing([c, a, b, b], 0, out));
         }
     };
@@ -555,11 +569,13 @@ fn crystal(name: &str, studs: i32, h: i32) -> BrickShape {
     let c = w / 2;
     let r = c - 1;
     let body = h * 2 / 3;
+    // Cut in facets, not round.
+    let cut = |r: i32| octagon(c, c, r, (r * 2 + 2) / 5);
     let rings = vec![
-        (0, round(c, c, r * 4 / 5)),
-        (body / 3, round(c, c, r)),
-        (body, round(c, c, r * 4 / 5)),
-        (h, round(c, c, 0)),
+        (0, cut(r * 4 / 5)),
+        (body / 3, cut(r)),
+        (body, cut(r * 4 / 5)),
+        (h, cut(0)),
     ];
     special(
         name,
@@ -1898,6 +1914,7 @@ pub fn all() -> Vec<BrickShape> {
         relay_changeover("relay_changeover"),
         tap("spring", true),
         tap("drain", false),
+        spool("rope_spool", c::TAN),
     ]
 }
 

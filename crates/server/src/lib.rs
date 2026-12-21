@@ -26,6 +26,7 @@ use superbrick_common::shape::ShapeRegistry;
 use superbrick_common::weather::{self, Weather};
 use superbrick_common::world::Brick;
 use superbrick_common::world::World;
+use superbrick_common::worldgen::realms::Layer;
 use superbrick_common::worldgen::{GEN_VERSION, WorldGen};
 use superbrick_common::{compress, connect, kinetic};
 
@@ -55,6 +56,9 @@ const PLAYERS_INTERVAL: u64 = 3;
 /// Columns are streamed within this radius (sections, horizontal). Clients
 /// mesh one less, since a section needs all its neighbours.
 pub const STREAM_RADIUS: i32 = 6;
+/// How far (units) up or down from a layer (`realms::Layer`) a player is
+/// sent it.
+pub const STREAM_HEIGHT: f64 = 4.0 * SECTION_SIZE as f64;
 /// Columns are forgotten beyond this radius.
 pub const FORGET_RADIUS: i32 = STREAM_RADIUS + 1;
 /// Sections sent per client per tick.
@@ -69,7 +73,7 @@ pub trait Saves: Send {
     /// region.
     fn save(&mut self, sections: &[(SectionPos, Vec<u8>, u64)]) -> Result<(), RegionError>;
     /// The highest saved section of column (x, z) above `y`.
-    fn top_above(&mut self, x: i32, z: i32, y: i32) -> Result<Option<i32>, RegionError>;
+    fn top_above(&mut self, x: i32, z: i32, y: i32, to: i32) -> Result<Option<i32>, RegionError>;
     /// The saved players (as [`Server::save`] wrote them), if any.
     fn load_players(&mut self) -> std::io::Result<Option<Vec<u8>>>;
     fn save_players(&mut self, data: &[u8]) -> std::io::Result<()>;
@@ -107,8 +111,8 @@ where
         RegionStore::save(self, sections.iter().map(|(p, b, v)| (*p, &b[..], *v)))
     }
 
-    fn top_above(&mut self, x: i32, z: i32, y: i32) -> Result<Option<i32>, RegionError> {
-        RegionStore::top_above(self, x, z, y)
+    fn top_above(&mut self, x: i32, z: i32, y: i32, to: i32) -> Result<Option<i32>, RegionError> {
+        RegionStore::top_above(self, x, z, y, to)
     }
 
     fn load_players(&mut self) -> std::io::Result<Option<Vec<u8>>> {
@@ -342,13 +346,32 @@ fn read_constructs(
             }
         }
     };
+    // Bricks saved with their shapes' names: what's since been retired
+    // comes back as what took its place (a fluid has none on a construct).
+    let migrate = |list: &mut Vec<SavedConstruct>, shapes: &[String]| {
+        use superbrick_common::migrate::{Became, brick};
+        for b in list.iter_mut().flat_map(|c| &mut c.bricks) {
+            let name = shapes.get(b.shape as usize).map_or("", |s| s.as_str());
+            match brick(reg, name, superbrick_common::shape::Colour(b.colour)) {
+                Some(Became::Brick {
+                    shape,
+                    colour,
+                    state,
+                }) => {
+                    b.shape = shape.0;
+                    b.colour = colour.0;
+                    if b.state == 0 {
+                        b.state = state;
+                    }
+                }
+                _ => b.shape = u16::MAX,
+            }
+        }
+    };
     if let Some(rest) = data.strip_prefix(CONSTRUCTS_MAGIC) {
         let saved: SavedConstructs = bitcode::decode(rest)?;
         let mut list = saved.list;
-        let shapes = saved.shapes;
-        renumber(&mut list, &|i| {
-            reg.by_name(shapes.get(i as usize)?).map(|s| s.0)
-        });
+        migrate(&mut list, &saved.shapes);
         return Ok(list);
     }
     if let Some(rest) = data.strip_prefix(CONSTRUCTS_MAGIC_V4) {
@@ -367,38 +390,17 @@ fn read_constructs(
                 fills: Vec::new(),
             })
             .collect();
-        let shapes = saved.shapes;
-        renumber(&mut list, &|i| {
-            reg.by_name(shapes.get(i as usize)?).map(|s| s.0)
-        });
+        migrate(&mut list, &saved.shapes);
         return Ok(list);
     }
     if let Some(rest) = data.strip_prefix(CONSTRUCTS_MAGIC_V3) {
         let saved: SavedConstructsV3 = bitcode::decode(rest)?;
-        // Shapes since retired come back as what took their place.
-        let shape = |i: u16| {
-            let name = saved.shapes.get(i as usize)?;
-            reg.by_name(name)
-                .map(|s| (s, 0))
-                .or_else(|| superbrick_common::migrate::shape(reg, name))
-        };
-        return Ok(saved
+        let mut list: Vec<SavedConstruct> = saved
             .list
             .into_iter()
             .map(|c| SavedConstruct {
                 id: c.id,
-                bricks: c
-                    .bricks
-                    .into_iter()
-                    .map(|b| {
-                        let (s, state) = shape(b.shape).map_or((u16::MAX, 0), |(s, v)| (s.0, v));
-                        WireBrick {
-                            shape: s,
-                            state,
-                            ..b.now()
-                        }
-                    })
-                    .collect(),
+                bricks: c.bricks.into_iter().map(|b| b.now()).collect(),
                 centre: c.centre,
                 at: c.at,
                 rot: c.rot,
@@ -406,7 +408,9 @@ fn read_constructs(
                 cables: c.cables,
                 fills: Vec::new(),
             })
-            .collect());
+            .collect();
+        migrate(&mut list, &saved.shapes);
+        return Ok(list);
     }
     let old = |id, bricks: Vec<OldBrick>, centre, at, rot, rotor| SavedConstruct {
         id,
@@ -595,10 +599,12 @@ struct Client {
     players: Vec<PlayerState>,
     /// Column the client is in, once it has said where it is.
     centre: Option<IVec2>,
+    /// The layers it's near enough, up and down, to be sent.
+    near: [bool; Layer::ALL.len()],
     /// Columns sent (completely or in part), with the lowest section sent.
-    sent: HashMap<IVec2, i32>,
+    sent: HashMap<Slab, i32>,
     /// Columns still to send, nearest first.
-    pending: Vec<IVec2>,
+    pending: Vec<Slab>,
     /// Set when sending failed: the client is gone.
     gone: bool,
     /// The tick of the client's last chat line, against flooding.
@@ -624,9 +630,9 @@ pub struct Server {
     saves: Option<Box<dyn Saves>>,
     clients: Vec<Client>,
     /// Column bounds cache, (lo, hi) in sections.
-    columns: HashMap<IVec2, (i32, i32)>,
+    columns: HashMap<Slab, (i32, i32)>,
     /// Highest non-empty section of each column, counting edits, cached.
-    tops: HashMap<IVec2, i32>,
+    tops: HashMap<Slab, i32>,
     /// The server's copy of the sections edits have needed so far.
     world: World,
     /// Sections in `world` (it only stores non-empty ones).
@@ -821,6 +827,7 @@ impl Server {
             yaw: 0.0,
             players: Vec::new(),
             centre: None,
+            near: [false; Layer::ALL.len()],
             sent: HashMap::new(),
             pending: Vec::new(),
             gone: false,
@@ -1011,9 +1018,16 @@ impl Server {
                     self.seen_unsaved = true;
                 }
                 let c = &mut self.clients[i];
-                if c.centre != Some(centre) {
+                // Kept a little further off than they're sent from, so
+                // hovering at the edge doesn't send them over and over.
+                let near = std::array::from_fn(|k| {
+                    let slack = if c.near[k] { SECTION_SIZE as f64 } else { 0.0 };
+                    Layer::ALL[k].distance(p.y) < STREAM_HEIGHT + slack
+                });
+                if c.centre != Some(centre) || c.near != near {
                     c.centre = Some(centre);
-                    retarget(c, centre);
+                    c.near = near;
+                    retarget(c, centre, p.y);
                 }
             }
             ClientMsg::Keep(kept) => {
@@ -1059,9 +1073,9 @@ impl Server {
                 self.push(i, id, at, dir, speed);
             }
 
-            ClientMsg::Resend { x, z } => {
+            ClientMsg::Resend { x, z, layer } => {
                 let c = &mut self.clients[i];
-                let col = IVec2::new(x, z);
+                let col = (layer, IVec2::new(x, z));
                 if c.sent.remove(&col).is_some() {
                     // Next in line.
                     c.pending.push(col);
@@ -1249,7 +1263,7 @@ impl Server {
         op: EditOp,
         asker: Option<(usize, u32)>,
     ) {
-        let col = IVec2::new(section.0.x, section.0.z);
+        let col = slab(section);
         for (j, c) in self.clients.iter_mut().enumerate() {
             let seq = asker.and_then(|(i, seq)| (i == j).then_some(seq));
             if seq.is_some() || c.sent.contains_key(&col) {
@@ -1487,8 +1501,7 @@ impl Server {
         let version = self.world.section(section).map_or(0, |s| s.version());
         self.modified.insert(section);
         self.unsaved.insert(section);
-        let col = IVec2::new(section.0.x, section.0.z);
-        if let Some(top) = self.tops.get_mut(&col) {
+        if let Some(top) = self.tops.get_mut(&slab(section)) {
             *top = (*top).max(section.0.y);
         }
         (section, version - 1)
@@ -2457,30 +2470,35 @@ impl Server {
             let Some(col) = self.clients[i].pending.pop() else {
                 break;
             };
+            let (layer, at) = col;
+            let first = layer.span().0;
             let (_, hi) = self.bounds(col);
             // Down to one below the lowest surface section of this column
             // and its neighbours, so every surface section a client meshes
             // has all its neighbours, also where the ground steps down.
             let lo = (-1..=1)
                 .flat_map(|z| (-1..=1).map(move |x| IVec2::new(x, z)))
-                .map(|d| self.bounds(col + d).0)
+                .map(|d| self.bounds((layer, at + d)).0)
                 .min()
                 .expect("nine columns")
-                - 1;
+                .saturating_sub(1)
+                .max(first);
             let top = self.top(col, hi);
             self.clients[i].send(ServerMsg::Column {
-                x: col.x,
-                z: col.y,
+                x: at.x,
+                z: at.y,
                 top,
+                layer,
             });
-            for y in lo.min(top)..=top {
-                let pos = protocol::section_in(col.x, y, col.y);
+            // (None of an empty one.)
+            for y in lo.min(top.max(first))..=top {
+                let pos = protocol::section_in(at.x, y, at.y);
                 let data = self.section_data(pos);
                 self.clients[i].send(ServerMsg::Section { pos, data });
                 self.grid.want(pos);
             }
             budget = budget.saturating_sub((top - lo + 1).max(1) as usize);
-            self.clients[i].sent.insert(col, lo.min(top));
+            self.clients[i].sent.insert(col, lo.min(top.max(first)));
         }
     }
 
@@ -2510,16 +2528,18 @@ impl Server {
     /// it that can now show: digging down exposes the section underneath,
     /// which needs its own lower neighbours to be meshed.
     fn deepen(&mut self, section: SectionPos) {
-        let floor = section.0.y - 2;
+        let layer = Layer::of(section.0.y);
+        let floor = (section.0.y - 2).max(layer.span().0);
         for i in 0..self.clients.len() {
             for dz in -1..=1 {
                 for dx in -1..=1 {
-                    let col = IVec2::new(section.0.x + dx, section.0.z + dz);
+                    let at = IVec2::new(section.0.x + dx, section.0.z + dz);
+                    let col = (layer, at);
                     let Some(&lo) = self.clients[i].sent.get(&col) else {
                         continue;
                     };
                     for y in (floor..lo).rev() {
-                        let pos = protocol::section_in(col.x, y, col.y);
+                        let pos = protocol::section_in(at.x, y, at.y);
                         let data = self.section_data(pos);
                         self.clients[i].send(ServerMsg::Section { pos, data });
                         self.grid.want(pos);
@@ -2535,20 +2555,21 @@ impl Server {
     /// The highest section of a column worth sending: the generated
     /// surface, or higher where players have built, in this run or one
     /// before (found in the saves' region headers).
-    fn top(&mut self, col: IVec2, hi: i32) -> i32 {
+    fn top(&mut self, col: Slab, hi: i32) -> i32 {
         if let Some(&top) = self.tops.get(&col) {
             return top;
         }
+        let (layer, at) = col;
         let mut top = self
             .modified
             .iter()
-            .filter(|p| p.0.x == col.x && p.0.z == col.y)
+            .filter(|&&p| slab(p) == col)
             .map(|p| p.0.y)
             .fold(hi, i32::max);
         if let Some(saves) = self.saves.as_mut() {
-            match saves.top_above(col.x, col.y, top) {
+            match saves.top_above(at.x, at.y, top, layer.span().1) {
                 Ok(saved) => top = saved.map_or(top, |s| s.max(top)),
-                Err(err) => log::error!("finding column ({}, {}) in saves: {err}", col.x, col.y),
+                Err(err) => log::error!("finding column ({}, {}) in saves: {err}", at.x, at.y),
             }
         }
         self.tops.insert(col, top);
@@ -2559,7 +2580,7 @@ impl Server {
     /// unmodified (the generator makes them again) or saved.
     fn unload_far(&mut self) {
         let can_save = self.saves.is_some();
-        let near: HashSet<IVec2> = self
+        let near: HashSet<Slab> = self
             .clients
             .iter()
             .flat_map(|c| c.sent.keys().copied())
@@ -2568,7 +2589,7 @@ impl Server {
             .loaded
             .iter()
             .copied()
-            .filter(|p| !near.contains(&IVec2::new(p.0.x, p.0.z)))
+            .filter(|&p| !near.contains(&slab(p)))
             .filter(|p| !self.modified.contains(p) || (can_save && !self.unsaved.contains(p)))
             .collect();
         for pos in &far {
@@ -2581,12 +2602,12 @@ impl Server {
     }
 
     /// Surface section range of a column, cached.
-    fn bounds(&mut self, col: IVec2) -> (i32, i32) {
+    fn bounds(&mut self, col: Slab) -> (i32, i32) {
         let wg = &self.wg;
         *self
             .columns
             .entry(col)
-            .or_insert_with(|| wg.column_bounds(col.x, col.y))
+            .or_insert_with(|| wg.layer_bounds(col.0, col.1.x, col.1.y))
     }
 
     fn section_data(&mut self, pos: SectionPos) -> SectionData {
@@ -2626,26 +2647,46 @@ impl Drop for Server {
     }
 }
 
-fn retarget(c: &mut Client, centre: IVec2) {
+/// A layer's part of a column: what's sent, and forgotten, at once.
+type Slab = (Layer, IVec2);
+
+/// The slab section `pos` is in.
+fn slab(pos: SectionPos) -> Slab {
+    (Layer::of(pos.0.y), IVec2::new(pos.0.x, pos.0.z))
+}
+
+/// Client `c` is now at height `y` in column `centre`: have it forget
+/// what's too far off, and line up what it's come near.
+fn retarget(c: &mut Client, centre: IVec2, y: f64) {
     let within = |p: IVec2, r: i32| (p - centre).length_squared() <= r * r;
+    let near = c.near;
     let forget: Vec<_> = c
         .sent
         .keys()
         .copied()
-        .filter(|&col| !within(col, FORGET_RADIUS))
+        .filter(|&(layer, col)| !near[layer as usize] || !within(col, FORGET_RADIUS))
         .collect();
     for col in forget {
         c.sent.remove(&col);
-        c.send(ServerMsg::ForgetColumn { x: col.x, z: col.y });
+        c.send(ServerMsg::ForgetColumn {
+            x: col.1.x,
+            z: col.1.y,
+            layer: col.0,
+        });
     }
     let r = STREAM_RADIUS;
-    c.pending = (-r..=r)
-        .flat_map(|z| (-r..=r).map(move |x| centre + IVec2::new(x, z)))
-        .filter(|&col| within(col, r) && !c.sent.contains_key(&col))
+    c.pending = Layer::ALL
+        .into_iter()
+        .filter(|&l| near[l as usize])
+        .flat_map(|l| (-r..=r).flat_map(move |z| (-r..=r).map(move |x| (l, IVec2::new(x, z)))))
+        .map(|(l, d)| (l, centre + d))
+        .filter(|col| within(col.1, r) && !c.sent.contains_key(col))
         .collect();
     // Farthest first, so the nearest pops off the end.
-    c.pending
-        .sort_by_key(|&col| std::cmp::Reverse((col - centre).length_squared()));
+    c.pending.sort_by_key(|&(layer, col)| {
+        let up = (layer.distance(y) / SECTION_SIZE as f64) as i32;
+        std::cmp::Reverse((col - centre).length_squared() + up * up)
+    });
 }
 
 #[cfg(test)]

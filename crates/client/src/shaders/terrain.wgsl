@@ -32,7 +32,13 @@ struct VsOut {
     @location(11) swell: f32,
     // A river's top: its current (units a second, world x and z).
     @location(12) @interpolate(flat) flow: vec2<f32>,
+    // Water's top: how big the wind's waves are on it: all of them on the
+    // open sea, little on ponds, lakes and rivers and by the shore.
+    @location(13) calm: f32,
 };
+
+// How big the wind's waves are on small waters, of the open sea's.
+const SMALL_WATER = 0.3;
 
 const CORNERS = array<vec2<f32>, 4>(vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(1.0, 1.0), vec2(0.0, 1.0));
 // Counter-clockwise seen from the front for positive faces; reversed for
@@ -66,13 +72,17 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
     // edge), which rasterise with pixel cracks. Grow each quad by about half
     // a pixel to cover them; overlap between coplanar quads is invisible.
     // Not for water, which is blended: overlaps would show as lines.
-    let water = (q.colour & 0xffffu) == WATER_COLOUR;
-    let grow = select(length(rel) * 0.0006, 0.0, water);
+    let kind = q.colour & 0xffffu;
+    let water = kind == WATER_COLOUR;
+    let fluid = water || kind == LAVA_COLOUR || kind == AETHER_COLOUR;
+    let grow = select(length(rel) * 0.0006, 0.0, fluid);
     rel += rotate(d.rot, u * (c.x * 2.0 - 1.0) + v * (c.y * 2.0 - 1.0)) * grow;
     // Water's top rides the swell, by as much of it as the mesher found
     // the water here has (its corners' shares, three bits each); or on a
     // river (bit 31), runs with its current (`top_bits` in mesh.rs).
     var swell = 0.0;
+    var share = 0.0;
+    var swell_rise = 0.0;
     var flow = vec2(0.0);
     let top = q.colour >> 16u;
     if water && face == 2u && d.origin.w == 1.0 && (top & 0x8000u) != 0u {
@@ -82,14 +92,16 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
         // Corners in CORNERS' order: (0, 0), (1, 0), (1, 1), (0, 1).
         let k = u32(c.x + 2.0 * c.y);
         let corner = select(k, 5u - k, k >= 2u);
-        let share = f32((top >> (3u * corner)) & 7u) / 7.0;
+        share = f32((top >> (3u * corner)) & 7u) / 7.0;
         // Flat again before far terrain (flat) takes over.
         let fade = 1.0 - smoothstep(0.5 * g.lod_fade.x, g.lod_fade.x, length(rel));
         swell = share * fade;
+        let still = rel.y;
         rel.y += surge(rel.xz) * fade * rides_surge(rel);
         // Wakes and splashes, smoothed to suit the 40-unit quads; flat at
         // the shore (where the swell is too), so the water meets it.
-        rel.y += min(swell * 3.0, 1.0) * waves_at(rel.xz).y;
+        rel.y += min(swell * 3.0, 1.0) * waves_at(rel.xz).y * (1.0 - ice_at(rel.xz));
+        swell_rise = rel.y - still;
     } else if water && face != 3u && d.origin.w == 1.0 {
         // A wall's top rides as the top beside it does; its foot stays on
         // what it stands on (and the top no lower than that).
@@ -103,7 +115,13 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
     }
 
 
+    var calm = SMALL_WATER;
+    if water && face == 2u && abs(rel.y - swell_rise - g.shore.x) < max(d.origin.w, 0.5) {
+        calm = mix(SMALL_WATER, 1.0, select(1.0, share, d.origin.w == 1.0));
+    }
+
     var out: VsOut;
+    out.calm = calm;
     out.clip = lod_depth(g.view_proj * vec4(rel, 1.0), blend_side(d));
     out.rel = rel;
     out.local = local;
@@ -267,6 +285,14 @@ fn colour(in: VsOut) -> vec3<f32> {
     let edges = in.face_edges_colour.y;
     let base_a = colours[in.face_edges_colour.z];
     let base = base_a.rgb;
+    if in.face_edges_colour.z == LAVA_COLOUR {
+        // Far terrain's: seas of it (up close it's drawn by `fs_water`).
+        return lava(in, footprint).rgb;
+    }
+    if in.face_edges_colour.z == WATER_COLOUR && face == 2u && in.scale != 1.0 {
+        let w = far_water(in, footprint);
+        return far_water_colour(w, sky_along(w.refl), in.rel);
+    }
 
     let n = in.normal;
 
@@ -301,9 +327,10 @@ fn colour(in: VsOut) -> vec3<f32> {
             col *= flat;
         }
     }
-    // Lamps (alpha 2) glow: unlit, through the fog, with their edges.
+    // Lamps (alpha 2) glow: unlit, through all but the thickest fog, with
+    // their edges.
     if base_a.a > 1.5 {
-        return col * (1.05 + 0.15 * n.y);
+        return fogged_glow(col * (1.05 + 0.15 * n.y), in.rel);
     }
     return fogged(swash(lit_colour(col, n, in.rel, light_at(in.rel, n, in.origin)), in.rel, n, in.side, footprint), in.rel);
 }
@@ -404,19 +431,281 @@ struct WaterOut {
 
 @fragment
 fn fs_water(in: VsOut, @builtin(front_facing) front: bool) -> WaterOut {
-    let c = water(in, front);
+    // (Derivatives need uniform control flow: before any branch.)
+    let footprint = max(length(fwidth(in.rel.xz)), 1e-3);
+    let kind = in.face_edges_colour.z;
+    if kind == LAVA_COLOUR || kind == AETHER_COLOUR {
+        if blended_out(in.side, in.rel, in.clip.xy) {
+            discard;
+        }
+        let f = select(aether(in, footprint), lava(in, footprint), kind == LAVA_COLOUR);
+        return WaterOut(f, vec4(length(in.rel), 1.0 - f.a, 0.0, 0.0));
+    }
+    let c = water(in, front, footprint);
     // Water's bottom seen from above (under water held up in the air, a
     // stream pouring off a ledge) is behind its own top: drawn again it
     // only shows as a dark box.
-    if blended_out(in.side, in.rel, in.clip.xy) || (in.face_edges_colour.x == 3u && !front) {
+    // So is a wall of it seen from behind by an eye over its top (looking
+    // down a river, the drop of each step); from lower down, as from the
+    // cave behind a fall, it's seen on its own.
+    let up_u = abs(in.tu.y) > 0.5;
+    let to_top = select(in.size.y - in.local.y, in.size.x - in.local.x, up_u) * in.scale;
+    let past = in.face_edges_colour.x == 3u
+        || (in.face_edges_colour.x != 2u && in.rel.y + to_top < 0.0);
+    if blended_out(in.side, in.rel, in.clip.xy) || (past && !front) {
         discard;
     }
     return WaterOut(c, vec4(length(in.rel), water_keep, 0.0, 0.0));
 }
 
-fn water(in: VsOut, front: bool) -> vec4<f32> {
-    // Units a pixel covers here (before any branching, for fwidth).
+// The waves' slope (xy) and froth (z) on water carried along at `v` units a
+// second: faded between two copies half a cycle of `cycle` seconds apart,
+// so neither is ever carried so far that it's twisted by a bend.
+fn carried(xz: vec2<f32>, v: vec2<f32>, cycle: f32, footprint: f32) -> vec3<f32> {
+    let a = fract(g.water.x / cycle);
+    let b = fract(g.water.x / cycle + 0.5);
+    let wa = 1.0 - abs(2.0 * a - 1.0);
+    // About where it is, so a bend twists it as much either way.
+    let pa = xz - v * (a - 0.5) * cycle;
+    let pb = xz - v * (b - 0.5) * cycle + vec2(1731.0, 977.0);
+    let t = 0.12 * g.water.x;
+    let slope = mix(wave_slope(pb, t, footprint), wave_slope(pa, t, footprint), wa);
+    let blobs = mix(foam_noise(pb * 0.06), foam_noise(pa * 0.06), wa);
+    let fine = mix(foam_noise(pb * 0.2), foam_noise(pa * 0.2), wa);
+    return vec3(slope, blobs * 0.7 + fine * 0.3);
+}
+
+// Lava: a dark crust drifting on it, broken by cracks where it glows
+// through, hotter and yellower where it runs down.
+fn lava(in: VsOut, footprint: f32) -> vec4<f32> {
+    let t = g.water.x;
+    let xz = in.rel.xz + g.water.yz;
+    let y = in.rel.y + g.refract.y;
+    let top = in.face_edges_colour.x == 2u;
+    var p = xz * 0.03;
+    var falling = 0.0;
+    if !top && in.face_edges_colour.x != 3u {
+        // Down a wall: drawn out, and faster.
+        p = vec2((xz.x + xz.y) * 0.06, (y + 26.0 * t) * 0.014);
+        falling = 1.0;
+    }
+    // Turned about slowly, so the crust seems to flow.
+    let warp = vec2(
+        foam_noise(p * 0.7 + vec2(0.05 * t, 3.1)),
+        foam_noise(p * 0.7 + vec2(7.7, -0.04 * t)),
+    );
+    let q = p + warp * 1.6 + vec2(0.02, 0.013) * t * (1.0 - falling);
+    let a = foam_noise(q * 1.6);
+    let b = foam_noise(q * 3.7 + 5.0);
+    // Cracks: where the noise is near its middle. Lost to an even glow
+    // once a pixel covers them.
+    let fine = 1.0 - smoothstep(1.5, 16.0, footprint);
+    let crack = 1.0 - smoothstep(0.0, 0.11, abs(a * 0.7 + b * 0.3 - 0.5));
+    let blotch = smoothstep(0.3, 0.75, foam_noise(q * 0.8 - 2.0));
+    var heat = mix(0.55, max(crack, blotch * 0.6), fine);
+    heat = mix(heat, 0.45 + 0.55 * max(heat, a), falling);
+    // Hot along its edges, where it laps at what holds it.
+    heat = max(heat, 0.9 * (1.0 - smoothstep(0.0, 7.0, open_edge_distance(in, 15u))));
+    heat *= 0.93 + 0.07 * sin(1.7 * t + a * 9.0);
+    let crust = vec3(0.045, 0.02, 0.018);
+    let glow = mix(vec3(0.55, 0.045, 0.005), vec3(1.35, 0.42, 0.045), heat * heat);
+    var col = mix(crust, glow, smoothstep(0.2, 0.8, heat));
+    // The sheen of its crust.
+    let to_eye = normalize(-in.rel);
+    col += vec3(0.25, 0.08, 0.03) * pow(1.0 - abs(dot(to_eye, in.normal)), 4.0) * 0.3 * fine;
+    return vec4(fogged_glow(col, in.rel), 1.0);
+}
+
+// How far (units) aether that rises free takes to fade out at its top.
+const AETHER_FADE = 190.0;
+
+// Aether: light more than liquid, veils of it drifting upwards, see-
+// through; pooled under a ceiling its surface shimmers.
+fn aether(in: VsOut, footprint: f32) -> vec4<f32> {
+    let t = g.water.x;
+    let xz = in.rel.xz + g.water.yz;
+    let y = in.rel.y + g.refract.y;
+    let wall = in.face_edges_colour.x != 2u && in.face_edges_colour.x != 3u;
+    // Free, it thins out towards its top (`water_faces` in mesh.rs).
+    var left = 1.0;
+    if (in.under & 0x8000u) != 0u {
+        let top = f32(in.under & 2047u);
+        left = clamp((top - (in.rel.y - in.origin.y)) / AETHER_FADE, 0.0, 1.0);
+    }
+    let across = xz.x + xz.y;
+    var veil = 0.0;
+    if wall {
+        let up = y - 70.0 * t;
+        let sway = foam_noise(vec2(across * 0.05, up * 0.012)) * 2.0;
+        veil = foam_noise(vec2(across * 0.22 + sway, up * 0.02)) * 0.65
+            + foam_noise(vec2(across * 0.6 - sway, up * 0.05)) * 0.35;
+        // Coming apart into wisps as it goes.
+        veil = mix(smoothstep(0.35, 0.75, veil), veil, left);
+    } else {
+        let q = xz * 0.05 + vec2(foam_noise(xz * 0.03 + 0.2 * t), foam_noise(xz * 0.03 - 0.17 * t)) * 2.0;
+        veil = foam_noise(q) * 0.6 + foam_noise(q * 2.7) * 0.4;
+    }
+    let hue = select(
+        foam_noise(xz * 0.012 + vec2(0.06 * t, -0.04 * t)),
+        foam_noise(vec2(across * 0.02, y * 0.01 - 0.25 * t)),
+        wall,
+    );
+    let tone = mix(vec3(0.10, 0.60, 1.0), vec3(0.62, 0.20, 1.0), hue);
+    let to_eye = normalize(-in.rel);
+    let rim = pow(1.0 - abs(dot(to_eye, in.normal)), 2.0);
+    let edge = 1.0 - smoothstep(0.0, 4.0, open_edge_distance(in, 15u));
+    let bright = (select(0.22, 0.45, wall) + select(0.85, 1.5, wall) * veil * veil + 0.4 * rim + 0.25 * edge) * left;
+    // Bright grains carried up in it.
+    let cell = vec2(across * 0.25, (y - 95.0 * t) * 0.09);
+    let grain = step(0.965, cell_hash(floor(cell))) * (1.0 - smoothstep(0.1, 0.45, length(fract(cell) - 0.5)));
+    let sparkle = grain * left * (1.0 - smoothstep(0.5, 3.0, footprint)) * select(0.0, 1.0, wall);
+    let alpha = clamp(bright * 0.42, 0.0, 0.8);
+    let rgb = tone * bright * 0.62 + vec3(1.0, 0.95, 1.0) * sparkle;
+    let fog = haze(in.rel);
+    return vec4(mix(rgb, g.sky.rgb * alpha, fog * fog), alpha);
+}
+
+// The way to look for what's reflected towards `to_eye` by water facing
+// `n`: as if its waves were lower than they are, so the shore's reflection
+// wavers but holds together, rather than breaking into specks.
+fn mirrored(to_eye: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    return reflect(-to_eye, normalize(vec3(n.x * 0.22, n.y, n.z * 0.22)));
+}
+
+// What the reflected ray `dir` from camera-relative `rel` meets of the
+// scene drawn so far: its colour, and how much to believe it (0 where it
+// leaves the screen, meets only sky, or goes behind something). Marched in
+// longer and longer steps, then narrowed down.
+const SSR_STEPS = 28;
+fn reflected_scene(rel: vec3<f32>, dir: vec3<f32>, pix: vec2<f32>) -> vec4<f32> {
+    let dist = length(rel);
+    // Never into the water itself.
+    let d = normalize(vec3(dir.x, max(dir.y, 0.004), dir.z));
+    let start = 3.0 + dist * 0.004;
+    // Out to well past what's in view from here.
+    let grow = pow((4000.0 + dist * 6.0) / start, 1.0 / f32(SSR_STEPS));
+    let noise = fract(52.9829189 * fract(dot(pix, vec2(0.06711056, 0.00583715))));
+    var t = start * mix(1.0, grow, noise);
+    var before = 0.0;
+    for (var i = 0; i < SSR_STEPS; i++) {
+        let at = ssr_look(rel + d * t);
+        if at.x < 0.0 {
+            return vec4(0.0);
+        }
+        // How far behind what's drawn there the ray has got.
+        if at.z > 0.0 {
+            var lo = before;
+            var hi = t;
+            var uv = at.xy;
+            var behind = at.z;
+            for (var k = 0; k < 5; k++) {
+                let mid = (lo + hi) * 0.5;
+                let m = ssr_look(rel + d * mid);
+                if m.z > 0.0 {
+                    hi = mid;
+                    uv = m.xy;
+                    behind = m.z;
+                } else {
+                    lo = mid;
+                }
+            }
+            // Passing far behind something near isn't meeting it.
+            if behind < 12.0 + (hi - lo) * 2.0 + hi * 0.04 {
+                let edge = min(min(uv.x, 1.0 - uv.x) * 8.0, min(uv.y, 1.0 - uv.y) * 12.0);
+                let c = textureLoad(scene_colour, vec2<i32>(uv * g.screen.xy), 0).rgb;
+                return vec4(c, clamp(edge, 0.0, 1.0));
+            }
+        }
+        before = t;
+        t *= grow;
+    }
+    return vec4(0.0);
+}
+
+// Where on screen (0 to 1) camera-relative `p` is, and how far (units of
+// view depth) it's behind what's drawn there; x under 0 off the screen.
+fn ssr_look(p: vec3<f32>) -> vec3<f32> {
+    let c = g.view_proj * vec4(p, 1.0);
+    if c.w <= 1.0 {
+        return vec3(-1.0);
+    }
+    let uv = vec2(c.x, -c.y) / c.w * 0.5 + 0.5;
+    if any(uv <= vec2(0.0)) || any(uv >= vec2(1.0)) {
+        return vec3(-1.0);
+    }
+    let z = textureLoad(scene_depth, vec2<i32>(uv * g.screen.xy), 0);
+    if z <= 0.0 {
+        return vec3(uv, -1.0);
+    }
+    return vec3(uv, c.w - view_depth(z));
+}
+
+// Gusts: broad patches where the wind roughens the water, -1 to 1,
+// drifting. Far off, where single waves are too small to see, they're what
+// keeps it from looking flat. (Whole periods of WAVE_PERIOD, as waves.)
+fn gusts(xz: vec2<f32>) -> f32 {
+    let p = xz * (TAU / WAVE_PERIOD);
+    let t = g.water.x;
+    let bend = 1.2 * sin(dot(p, vec2(2.0, -3.0)) + 0.05 * t);
+    return 0.5 * sin(dot(p, vec2(5.0, 2.0)) + bend - 0.11 * t)
+        + 0.3 * sin(dot(p, vec2(-4.0, 9.0)) - bend - 0.16 * t)
+        + 0.2 * sin(dot(p, vec2(13.0, 11.0)) + 2.0 * bend - 0.23 * t);
+}
+
+// How rough the water looks as a whole where its waves are too fine to
+// draw (`footprint`): what it reflects comes from higher up, and less.
+fn unseen_waves(xz: vec2<f32>, footprint: f32, calm: f32) -> f32 {
+    return smoothstep(3.0, 40.0, footprint) * calm * (0.09 + 0.07 * gusts(xz));
+}
+
+// Far terrain's water: as `water` has it far off, deep and with its small
+// waves, so there's no ring where the one takes over from the other.
+struct FarWater {
+    // Its own light, what share of the light it reflects, and which way.
+    deep: vec3<f32>,
+    fresnel: f32,
+    refl: vec3<f32>,
+    glint: f32,
+    normal: vec3<f32>,
+}
+
+fn far_water(in: VsOut, footprint: f32) -> FarWater {
+    let to_eye = normalize(-in.rel);
+    let xz = in.rel.xz + g.water.yz;
+    let s = wave_slope(xz, g.water.x, footprint) * in.calm;
+    let n = normalize(vec3(-s.x, 1.0, -s.y));
+    let rough = unseen_waves(xz, footprint, in.calm);
+    let fresnel = 0.02 + 0.98 * pow(1.0 - clamp(dot(n, to_eye) + rough, 0.0, 1.0), 5.0);
+    let refl = reflect(-to_eye, n);
+    let sun_dir = normalize(g.sun.xyz + vec3(0.0, 1e-4, 0.0));
+    let sun_strength = length(g.sun.xyz);
+    let towards = max(dot(refl, sun_dir), 0.0);
+    let glint = (pow(towards, 900.0) * 10.0 + pow(towards, 60.0) * 0.2) * sun_strength;
+    let deep = WATER_DEEP * (g.sun.w * 1.5 + max(sun_dir.y, 0.0) * sun_strength + DARK);
+    return FarWater(deep, fresnel, normalize(refl + vec3(0.0, rough, 0.0)), glint, n);
+}
+
+fn far_water_colour(w: FarWater, reflected: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
+    return fogged(w.deep * (1.0 - w.fresnel) + reflected * w.fresnel + vec3(w.glint), rel);
+}
+
+// Far terrain's water again, over itself, with what it reflects of the
+// scene (which is only there to read once the rest is drawn).
+@fragment
+fn fs_far_water(in: VsOut) -> WaterOut {
     let footprint = max(length(fwidth(in.rel.xz)), 1e-3);
+    if blended_out(in.side, in.rel, in.clip.xy) {
+        discard;
+    }
+    let w = far_water(in, footprint);
+    let seen = reflected_scene(in.rel, mirrored(normalize(-in.rel), w.normal), in.clip.xy);
+    let c = far_water_colour(w, mix(sky_along(w.refl), seen.rgb, seen.a), in.rel);
+    return WaterOut(vec4(c, 1.0), vec4(length(in.rel), 0.0, 0.0, 0.0));
+}
+
+// `footprint`: units a pixel covers here (`fwidth`, taken before any
+// branch).
+fn water(in: VsOut, front: bool, footprint: f32) -> vec4<f32> {
     let base = colours[in.face_edges_colour.z].rgb;
     let to_eye = normalize(-in.rel);
     var n = in.normal;
@@ -437,20 +726,19 @@ fn water(in: VsOut, front: bool) -> vec4<f32> {
         churn = 0.9 * smoothstep(0.4, 2.0, wake.x)
             * smoothstep(0.1, 0.6, sin(0.31 * xz.x + 1.3 * sin(0.17 * xz.y)) * sin(0.23 * xz.y + 1.1 * sin(0.19 * xz.x)) * 0.5 + 0.5);
         if in.flow.x > 0.0 {
-            // The waves and foam carried along the current, faded between
-            // two copies half a cycle apart so neither stretches too far.
-            // The current is smooth from pixel to pixel, so they are.
-            let cycle = 3.0;
-            let a = fract(g.water.x / cycle);
-            let b = fract(g.water.x / cycle + 0.5);
-            let wa = 1.0 - abs(2.0 * a - 1.0);
-            let pa = xz - flow * a * cycle;
-            let pb = xz - flow * b * cycle + vec2(1731.0, 977.0);
-            s += (wave_slope(pa, g.water.x, footprint) * wa
-                + wave_slope(pb, g.water.x, footprint) * (1.0 - wa)) * (1.0 + speed / 60.0);
-            let blobs = foam_noise(pa * 0.06) * wa + foam_noise(pb * 0.06) * (1.0 - wa);
-            let fine = foam_noise(pa * 0.2) * wa + foam_noise(pb * 0.2) * (1.0 - wa);
-            let froth = blobs * 0.7 + fine * 0.3;
+            // The waves and foam carried downstream, at two set speeds
+            // blended by the current's. Not at the current's own: where
+            // that changes along the river, a pattern moved by it is
+            // squeezed and stretched, and seems to run back upstream.
+            // Their own motion, whichever way each wave goes, is slowed
+            // so it doesn't outrun the river. A stand has the still waves.
+            let runs = smoothstep(0.0, 15.0, speed);
+            let dir = flow / max(speed, 1e-3);
+            let slow = carried(xz, dir * 35.0, 2.4, footprint);
+            let fast = carried(xz, dir * 100.0, 1.2, footprint);
+            let river = mix(slow, fast, smoothstep(35.0, 100.0, speed));
+            s += mix(wave_slope(xz, g.water.x, footprint) * in.calm, river.xy * (1.0 + speed / 60.0), runs);
+            let froth = river.z * runs;
             // More of it the faster it runs, and below and above falls.
             let amount = max(smoothstep(40.0, 120.0, speed) * 0.6, cur.z * 0.9);
             churn = max(churn, smoothstep(1.0 - amount, 1.15 - 0.5 * amount, froth) * 0.9);
@@ -467,15 +755,23 @@ fn water(in: VsOut, front: bool) -> vec4<f32> {
                 s += h * cur.w * 6.0;
             }
         } else {
-            s += wave_slope(xz, g.water.x, footprint);
+            s += wave_slope(xz, g.water.x, footprint) * in.calm;
         }
         n = normalize(vec3(-s.x, 1.0, -s.y));
         // Going white towards the lip of a fall (a top's open edges are
         // where it drops away), so it meets the white water below
         // without a line.
-        let lip = 1.0 - smoothstep(0.0, 14.0, open_edge_distance(in, 15u));
+        // On a river, only as far as it really falls there: running down
+        // a slope a plate at a time, every step has such an edge.
+        var lip = 1.0 - smoothstep(0.0, 14.0, open_edge_distance(in, 15u));
+        lip *= mix(1.0, 0.25 + 0.75 * cur.z, in.flow.x);
         if lip > 0.0 {
-            let froth = foam_noise(xz * 0.2 + vec2(0.0, 1.5 * g.water.x)) * 0.5 + 0.5;
+            var froth = 0.0;
+            if speed > 1.0 {
+                froth = carried(xz, flow / speed * 60.0, 1.6, footprint).z * 0.5 + 0.5;
+            } else {
+                froth = foam_noise(xz * 0.2 + vec2(0.0, 1.5 * g.water.x)) * 0.5 + 0.5;
+            }
             churn = max(churn, lip * lip * froth);
         }
     } else if in.face_edges_colour.x != 3u {
@@ -532,13 +828,26 @@ fn water(in: VsOut, front: bool) -> vec4<f32> {
     if behind > 0.0 {
         thick = max(view_depth(behind) - z_surface, 0.0) * ray;
     }
+    // Where far terrain takes over, its water lies just behind this: that's
+    // not a shore, but the same deep water.
+    let far = length(in.rel.xz) > 0.5 * g.lod_fade.x && g.lod_fade.z > 0.0;
+    if far && thick < 6.0 + 0.012 * dist {
+        thick = 1e5;
+    }
     let through = min(exp(-thick / WATER_CLEAR), SHALLOW);
 
     // The sky reflected, more of it towards grazing angles, and the sun.
-    let cos_v = clamp(dot(n, to_eye), 0.0, 1.0);
+    let rough = select(0.0, unseen_waves(xz, footprint, in.calm), in.face_edges_colour.x == 2u);
+    let cos_v = clamp(dot(n, to_eye) + rough, 0.0, 1.0);
     let fresnel = 0.02 + 0.98 * pow(1.0 - cos_v, 5.0);
-    let refl = reflect(-to_eye, n);
-    let reflected = sky_along(refl);
+    let refl = normalize(reflect(-to_eye, n) + vec3(0.0, rough, 0.0));
+    var reflected = sky_along(refl);
+    // And the land and what stands on it, where they're on screen (not
+    // where so little's reflected that it wouldn't show).
+    if g.refract.x > 0.5 && !wall && fresnel > 0.025 {
+        let seen = reflected_scene(in.rel, mirrored(to_eye, n), in.clip.xy);
+        reflected = mix(reflected, seen.rgb, seen.a);
+    }
     let sunlit = sunlight(in.rel, vec3(0.0, 1.0, 0.0));
     let sun_dir = normalize(g.sun.xyz + vec3(0.0, 1e-4, 0.0));
     let sun_strength = length(g.sun.xyz);
@@ -557,7 +866,7 @@ fn water(in: VsOut, front: bool) -> vec4<f32> {
     let foam = max((1.0 - smoothstep(0.0, 1.5, thick))
         * (0.35 + 0.25 * sin(0.4 * (in.rel.x + g.water.y) + 0.3 * (in.rel.z + g.water.z) + 2.0 * g.water.x)), churn);
     let foam_colour = vec3(0.9) * (g.sun.w + 0.3);
-    let fog = 1.0 - exp(-dist * g.sky.w);
+    let fog = haze(in.rel);
 
     if g.refract.x > 0.5 {
         // What's behind, bent, absorbed and filled in by the water's own

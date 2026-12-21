@@ -250,6 +250,8 @@ pub mod web {
     use wasm_bindgen::prelude::*;
 
     use super::{Context, Done, Job, inline};
+    use superbrick_common::worldgen::realms::Layer;
+
     use crate::lod::{LodKey, LodMesh};
     use crate::mesh::{FreeQuad, Quad, SectionMesh, Stud};
 
@@ -261,7 +263,7 @@ pub mod web {
         Generate([i32; 3]),
         Decode([i32; 3], Vec<u8>),
         Mesh([i32; 3], Vec<([i32; 3], Vec<u8>)>, Vec<[u64; 16]>),
-        Lod(u8, i32, i32),
+        Lod(Layer, u8, i32, i32),
     }
 
     #[derive(bitcode::Encode, bitcode::Decode)]
@@ -269,7 +271,7 @@ pub mod web {
         /// A section in the save encoding, uncompressed.
         Section([i32; 3], Vec<u8>, [u64; 16]),
         Meshed([i32; 3], WireMesh),
-        Lod((u8, i32, i32), [f64; 3], f32, WireMesh),
+        Lod((Layer, u8, i32, i32), [f64; 3], f32, WireMesh),
     }
 
     #[derive(bitcode::Encode, bitcode::Decode)]
@@ -284,6 +286,7 @@ pub mod web {
         glass_quads: u32,
         glass_studs: u32,
         glass_cables: u32,
+        glass_free: u32,
     }
 
     impl WireMesh {
@@ -299,6 +302,7 @@ pub mod web {
                 glass_quads: m.glass_quads,
                 glass_studs: m.glass_studs,
                 glass_cables: m.glass_cables,
+                glass_free: m.glass_free,
             }
         }
 
@@ -316,6 +320,7 @@ pub mod web {
                 glass_quads: self.glass_quads,
                 glass_studs: self.glass_studs,
                 glass_cables: self.glass_cables,
+                glass_free: self.glass_free,
             }
         }
     }
@@ -357,10 +362,11 @@ pub mod web {
                 let roofs: [[u64; 16]; 9] = roofs.try_into().unwrap_or([[0; 16]; 9]);
                 WireDone::Meshed(p, WireMesh::new(&ctx.mesh(&world, pos, &roofs)))
             }
-            WireJob::Lod(level, x, z) => {
-                let m = crate::lod::mesh(&ctx.wg, LodKey { level, x, z });
+            WireJob::Lod(layer, level, x, z) => {
+                let key = LodKey { layer, level, x, z };
+                let m = crate::lod::mesh(&ctx.wg, key);
                 WireDone::Lod(
-                    (level, x, z),
+                    (layer, level, x, z),
                     m.origin.to_array(),
                     m.scale,
                     WireMesh::new(&m.mesh),
@@ -477,7 +483,7 @@ pub mod web {
                         .collect(),
                     roofs.to_vec(),
                 ),
-                Job::Lod(k) => WireJob::Lod(k.level, k.x, k.z),
+                Job::Lod(k) => WireJob::Lod(k.layer, k.level, k.x, k.z),
             };
             let bytes = Uint8Array::from(&bitcode::encode(&wire)[..]);
             let (i, _) = pool
@@ -522,14 +528,16 @@ pub mod web {
                     Ok(WireDone::Meshed(p, m)) => {
                         out.push(Done::Meshed(SectionPos(IVec3::from_array(p)), m.mesh()));
                     }
-                    Ok(WireDone::Lod((level, x, z), origin, scale, m)) => out.push(Done::Lod(
-                        LodKey { level, x, z },
-                        LodMesh {
-                            origin: DVec3::from_array(origin),
-                            scale,
-                            mesh: m.mesh(),
-                        },
-                    )),
+                    Ok(WireDone::Lod((layer, level, x, z), origin, scale, m)) => {
+                        out.push(Done::Lod(
+                            LodKey { layer, level, x, z },
+                            LodMesh {
+                                origin: DVec3::from_array(origin),
+                                scale,
+                                mesh: m.mesh(),
+                            },
+                        ))
+                    }
                     Err(err) => log::error!("a worker's answer: {err}"),
                 }
                 if start.elapsed() >= budget {

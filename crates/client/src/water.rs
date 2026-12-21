@@ -6,6 +6,7 @@
 //! server says boats and falling things stir it, and by our own splashes.
 
 use glam::DVec3;
+use superbrick_common::water::Fluid;
 
 use crate::physics::{self, Aabb};
 use crate::renderer::MAX_RIPPLES;
@@ -50,9 +51,9 @@ impl Ripples {
     }
 }
 
-/// Whether the point `p` is under water.
-pub fn under(terrain: &Terrain, p: DVec3) -> bool {
-    physics::wet(
+/// Which fluid the point `p` is in, if any.
+pub fn under(terrain: &Terrain, p: DVec3) -> Option<Fluid> {
+    physics::fluid(
         terrain,
         Aabb {
             min: p - DVec3::splat(0.5),
@@ -156,6 +157,40 @@ const CURRENT_BUDGET: usize = 4096;
 /// Points looked at again for the sea a frame (it changes as sections
 /// come in and as players dig and build).
 const SHORE_BUDGET: usize = 2048;
+
+/// About how far each point of the grid is from the nearest `marked` one,
+/// in points: swept over it down and back up.
+fn distances(marked: &[bool]) -> Vec<f32> {
+    const N: usize = CURRENT_SIDE;
+    const DIAGONAL: f32 = std::f32::consts::SQRT_2;
+    let mut far: Vec<f32> = marked
+        .iter()
+        .map(|&m| if m { 0.0 } else { f32::MAX })
+        .collect();
+    let steps = [
+        (-1, 0, 1.0),
+        (0, -1, 1.0),
+        (-1, -1, DIAGONAL),
+        (1, -1, DIAGONAL),
+    ];
+    for back in [false, true] {
+        for k in 0..N * N {
+            let k = if back { N * N - 1 - k } else { k };
+            for (di, dj, step) in steps {
+                let (di, dj) = if back { (-di, -dj) } else { (di, dj) };
+                let (i, j) = ((k % N) as i64 + di, (k / N) as i64 + dj);
+                if (0..N as i64).contains(&i) && (0..N as i64).contains(&j) {
+                    far[k] = far[k].min(far[j as usize * N + i as usize] + step);
+                }
+            }
+        }
+    }
+    far
+}
+
+/// How far a river drops from one of those points to the next to throw up
+/// spray, in units.
+const FALL: i64 = 24;
 
 /// The rivers' current round the camera on a grid, for the shader to
 /// interpolate: the current is smooth from point to point, where a
@@ -319,9 +354,13 @@ impl Currents {
                                 && l != i64::MIN
                                 && l != level
                             {
-                                foam = 1.0;
+                                // More the steeper it is: a river running
+                                // down a gentle slope a plate at a time
+                                // has little.
+                                let drop = (l - level).abs() as f32;
+                                foam = ((drop - 8.0) / 32.0).clamp(foam, 1.0);
                                 // Below a step: its foot is about halfway.
-                                if l > level && (di == 0 || dj == 0) {
+                                if l - level >= FALL && (di == 0 || dj == 0) {
                                     self.falls.push(DVec3::new(
                                         (self.corner.0 as f64 + i as f64 + 0.5 + 0.5 * di as f64)
                                             * CURRENT_CELL,
@@ -338,6 +377,7 @@ impl Currents {
             }
             // The shore: by the sea if it's within a point; and where the
             // sea freezes.
+            let to_ice = distances(&self.ice);
             for j in 0..N {
                 for i in 0..N {
                     let near = (-1..=1).any(|dj| {
@@ -348,20 +388,12 @@ impl Currents {
                                 && self.sea[(nj * N + ni) as usize]
                         })
                     });
-                    // Eased in over a few points, so the water's surface
-                    // bends gently (a steep bend parts quads that meet
-                    // mid-edge).
-                    let (mut icy, mut all) = (0, 0);
-                    for dj in -3..=3 {
-                        for di in -3..=3 {
-                            let (ni, nj) = (i + di, j + dj);
-                            if (0..N).contains(&ni) && (0..N).contains(&nj) {
-                                all += 1;
-                                icy += self.ice[(nj * N + ni) as usize] as i32;
-                            }
-                        }
-                    }
-                    let ice = icy as f32 / all.max(1) as f32;
+                    // Quite calm up to a point past the ice, so open water
+                    // meets it flush, then eased over a few more, so its
+                    // surface bends gently (a steep bend parts quads that
+                    // meet mid-edge).
+                    let t = ((to_ice[(j * N + i) as usize] - 1.5) / 4.5).clamp(0.0, 1.0);
+                    let ice = 1.0 - t * t * (3.0 - 2.0 * t);
                     self.texels.push([near as u8 as f32, ice, 0.0, 0.0]);
                 }
             }
@@ -411,6 +443,18 @@ mod tests {
         assert_eq!(live[0].0.x, (MAX_RIPPLES + 3) as f64, "newest first");
         assert_eq!(live[0].1, 1.0);
         assert!(r.live(LIFE + 1.0).is_empty());
+    }
+
+    /// Open water is quite calm where it meets ice, so it lies flush.
+    #[test]
+    fn distances_go_out_from_what_is_marked() {
+        const N: usize = CURRENT_SIDE;
+        let marked: Vec<bool> = (0..N * N).map(|k| k % N < 10).collect();
+        let far = distances(&marked);
+        assert_eq!(far[5 * N + 9], 0.0);
+        assert_eq!(far[5 * N + 10], 1.0);
+        assert_eq!(far[5 * N + 14], 5.0);
+        assert!(distances(&vec![false; N * N]).iter().all(|&d| d > 1e9));
     }
 
     #[test]

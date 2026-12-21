@@ -19,6 +19,8 @@ struct VsOut {
     @location(2) @interpolate(flat) colour: u32,
     @location(3) @interpolate(flat) side: f32,
     @location(4) @interpolate(flat) origin: vec3<f32>,
+    // Of rope, the strands that have gone by here; else -1.
+    @location(5) twist: f32,
 };
 
 // A signed 10-bit field of a packed normal, -1 to 1.
@@ -45,7 +47,8 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
     out.side = blend_side(d);
     out.clip = lod_depth(g.view_proj * vec4(out.rel, 1.0), out.side);
     out.normal = rotate(d.rot, unpack_normal(v.normal));
-    out.colour = v.colour;
+    out.colour = v.colour & 0xffffu;
+    out.twist = select(-1.0, f32((v.colour >> 16u) & 0x7fffu) / 32.0, (v.colour >> 31u) != 0u);
     out.origin = d.origin.xyz;
     return out;
 }
@@ -55,9 +58,17 @@ fn vs_shadow(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u
     return g.shadow_proj * vec4(place(cable[vi], section), 1.0);
 }
 
-fn colour(in: VsOut) -> vec3<f32> {
+// `wide`: how much of a strand of rope a pixel covers (`fwidth`, which has
+// to be taken before any branch).
+fn colour(in: VsOut, wide: f32) -> vec3<f32> {
     let n = normalize(in.normal);
-    let base = colours[in.colour];
+    var base = colours[in.colour];
+    // Rope: strands with dark lays between them, up close.
+    if in.twist >= 0.0 {
+        let lay = abs(fract(in.twist) - 0.5) * 2.0;
+        let deep = mix(1.05 - 0.6 * pow(lay, 3.0), 0.9, clamp(wide * 1.6, 0.0, 1.0));
+        return shade(base.rgb * deep, n, in.rel, light_at(in.rel, n, in.origin));
+    }
     // A lit fibre glows (see terrain.wgsl), brightest along its middle.
     if base.a > 1.5 {
         return base.rgb * (1.1 + 0.2 * n.y);
@@ -70,15 +81,17 @@ fn colour(in: VsOut) -> vec3<f32> {
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    let wide = fwidth(in.twist);
     if blended_out(in.side, in.rel, in.clip.xy) {
         discard;
     }
-    return vec4(colour(in), 1.0);
+    return vec4(colour(in, wide), 1.0);
 }
 
 @fragment
 fn fs_ghost(in: VsOut) -> @location(0) vec4<f32> {
-    return vec4(mix(colour(in), vec3(1.0), 0.25), 0.55);
+    let wide = fwidth(in.twist);
+    return vec4(mix(colour(in, wide), vec3(1.0), 0.25), 0.55);
 }
 
 // A fibre's clear glass: see-through, brighter and more solid towards
@@ -86,6 +99,7 @@ fn fs_ghost(in: VsOut) -> @location(0) vec4<f32> {
 // what's behind it.
 @fragment
 fn fs_glass(in: VsOut) -> @location(0) vec4<f32> {
+    let wide = fwidth(in.twist);
     if blended_out(in.side, in.rel, in.clip.xy) {
         discard;
     }
@@ -96,5 +110,5 @@ fn fs_glass(in: VsOut) -> @location(0) vec4<f32> {
     if base.a > 1.5 {
         return vec4(base.rgb * (1.15 + 0.25 * rim), (0.8 + 0.2 * rim) * seen);
     }
-    return vec4(colour(in) + vec3(0.3 * rim * rim), (0.3 + 0.55 * rim * rim) * seen);
+    return vec4(colour(in, wide) + vec3(0.3 * rim * rim), (0.3 + 0.55 * rim * rim) * seen);
 }

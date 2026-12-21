@@ -632,10 +632,10 @@ fn fairy_ring(wg: &WorldGen, b: &mut Build, (x, z): (i64, i64), h: u64) {
         let g = column_top(wg, px, pz);
         b.put("round_brick_1x1", px, g, pz, 0, colour::WHITE);
         b.put(
-            "cone_1x1",
-            px,
+            "dome_2x2",
+            px - if i > 4 { 0 } else { STUD },
             g + COURSE,
-            pz,
+            pz - if j > 4 { 0 } else { STUD },
             0,
             caps[((h >> (k * 2)) % 3) as usize],
         );

@@ -25,7 +25,7 @@
 use std::collections::HashMap;
 
 use glam::{DVec3, I64Vec3, IVec3};
-use superbrick_common::colour::{is_clear, is_glass};
+use superbrick_common::colour::{is_clear, is_crystal, is_fluid, is_glass};
 
 use superbrick_common::lattice::{SectionPos, UNITS_PER_STUD, UnitBox};
 use superbrick_common::orientation::Dir;
@@ -42,6 +42,8 @@ pub struct SectionMesh {
     pub studs: Vec<Stud>,
     /// Faces of shapes that aren't boxes, always opaque.
     pub free: Vec<FreeQuad>,
+    /// How many of the last of `free` are glass or crystal.
+    pub glass_free: u32,
     /// Triangles of the cables kept here (§5.4): the solid ones, then the
     /// last `glass_cables` of them, fibres' clear glass.
     pub cables: Vec<crate::cables::CableVertex>,
@@ -139,6 +141,9 @@ struct Emitter {
     /// This is the brick's own bottom face, and its box's height (units)
     /// above it.
     under: Option<i32>,
+    /// A fluid's: what its quad's upper bits say, besides a top's
+    /// (`water_faces`). Only faces with the same merge.
+    fluid: u16,
 }
 
 /// Faces on one side of one plane: those to draw, the opposite faces
@@ -256,7 +261,7 @@ pub fn mesh_section_with(
         } else {
             bounds.min[axis]
         };
-        let hollow = !superbrick_common::colour::is_water(brick.kind.colour);
+        let hollow = !is_fluid(brick.kind.colour);
         // A key sensor's cap shows its key: its top is drawn in strips
         // round the glyph, apart from the rest of the box.
         let label = paint.and_then(|p| p.label);
@@ -281,6 +286,7 @@ pub fn mesh_section_with(
                         rect,
                         colour: colour.0,
                         under: None,
+                        fluid: 0,
                     });
                 }
             }
@@ -301,6 +307,7 @@ pub fn mesh_section_with(
                         colour: colour.0,
                         under: (hollow && face == bottom && plane == bottom_plane)
                             .then(|| b.max[axis] - b.min[axis]),
+                        fluid: 0,
                     });
                 } else {
                     side.carry.push(rect);
@@ -322,7 +329,7 @@ pub fn mesh_section_with(
             });
         }
         // Water is drawn as a liquid surface, without studs.
-        let studded = !superbrick_common::colour::is_water(brick.kind.colour);
+        let studded = !is_fluid(brick.kind.colour);
         for c in sh
             .connectors
             .iter()
@@ -337,7 +344,7 @@ pub fn mesh_section_with(
         }
     }
     if !section.water().is_empty() {
-        water_faces(world, pos, &mut layers[1]);
+        water_faces(reg, world, pos, &mut layers[1]);
         let all = UnitBox::new(
             IVec3::ZERO,
             IVec3::splat(superbrick_common::lattice::SECTION_SIZE),
@@ -429,11 +436,10 @@ pub fn mesh_section_with(
                     };
                     // Not where something stands against it (ice on the
                     // sea: the water under it is lower, but doesn't drop).
-                    side.emit.iter().any(|e| {
-                        superbrick_common::colour::is_water(superbrick_common::shape::Colour(
-                            e.colour,
-                        )) && at(&e.rect)
-                    }) && !side.hide.iter().any(at)
+                    side.emit
+                        .iter()
+                        .any(|e| is_fluid(Colour(e.colour)) && at(&e.rect))
+                        && !side.hide.iter().any(at)
                 };
                 mesh_side(
                     face,
@@ -449,6 +455,13 @@ pub fn mesh_section_with(
             }
         }
     }
+    // Glass and crystal ones last.
+    let see_through = |q: &FreeQuad| {
+        let c = Colour(q.colour_edges as u16);
+        is_glass(c) || is_crystal(c)
+    };
+    free.sort_by_key(see_through);
+    out.glass_free = free.iter().rev().take_while(|q| see_through(q)).count() as u32;
     out.free = free;
     out.cables = cables;
     out.glass_cables = glass_cables;
@@ -467,8 +480,13 @@ pub fn mesh_section_with(
 /// emitters on `planes`: a column's top unless water goes on above it, its
 /// bottom, and its sides where the column beside it isn't wet. Levels in
 /// steps of `1 / Q` unit are drawn to the nearest unit.
-fn water_faces(world: &World, pos: SectionPos, planes: &mut HashMap<(u8, i32), Side>) {
-    use superbrick_common::water::{COLS, HEIGHT, Q};
+fn water_faces(
+    reg: &ShapeRegistry,
+    world: &World,
+    pos: SectionPos,
+    planes: &mut HashMap<(u8, i32), Side>,
+) {
+    use superbrick_common::water::{CELL, COLS, Fluid, HEIGHT, Q};
     let Some(section) = world.section(pos) else {
         return;
     };
@@ -478,21 +496,23 @@ fn water_faces(world: &World, pos: SectionPos, planes: &mut HashMap<(u8, i32), S
     let (sx, sz) = (pos.0.x as i64 * n, pos.0.z as i64 * n);
     let base = pos.origin().y * Q;
     let top = HEIGHT as i64;
-    // Wet runs of column (x, z) (section-local, may be outside the
-    // section) between `lo` and `hi`, local steps, kinds merged.
-    let runs = |x: i64, z: i64, lo: i64, hi: i64| -> Vec<(i64, i64)> {
+    // Runs of `fluid` in column (x, z) (section-local, may be outside the
+    // section) between `lo` and `hi`, local steps, natural or not.
+    let runs = |fluid: Fluid, x: i64, z: i64, lo: i64, hi: i64| -> Vec<(i64, i64)> {
         let spans: Vec<(i64, i64)> =
             if (0..n).contains(&x) && (0..n).contains(&z) && lo >= 0 && hi <= top {
                 water
                     .column(x as usize, z as usize)
                     .iter()
+                    .filter(|s| s.fluid == fluid)
                     .map(|s| (s.lo as i64, s.hi as i64))
                     .collect()
             } else {
                 world
-                    .water_spans(sx + x, sz + z, base + lo, base + hi)
+                    .fluid_spans(sx + x, sz + z, base + lo, base + hi)
                     .into_iter()
-                    .map(|(a, b, _)| (a - base, b - base))
+                    .filter(|s| s.3 == fluid)
+                    .map(|s| (s.0 - base, s.1 - base))
                     .collect()
             };
         let mut out: Vec<(i64, i64)> = Vec::new();
@@ -502,22 +522,51 @@ fn water_faces(world: &World, pos: SectionPos, planes: &mut HashMap<(u8, i32), S
                 continue;
             }
             match out.last_mut() {
-                Some(l) if l.1 >= a => l.1 = l.1.max(b),
+                // (Rising, a stream's cells are half full: one column.)
+                Some(l) if l.1 >= a || (fluid.rises() && a - l.1 < CELL) => l.1 = l.1.max(b),
                 _ => out.push((a, b)),
             }
         }
         out
     };
+    // Aether that rises free fades out towards its top: how high that is
+    // over the section's bottom (units), and a bit to say so.
+    let fade = |x: i64, z: i64, hi: i64| -> u16 {
+        let reach = superbrick_common::water::RISE * Q;
+        let top = match runs(Fluid::Aether, x, z, hi - 1, hi + reach).first() {
+            Some(&(a, b)) if a < hi => b,
+            _ => hi,
+        };
+        let y = (base + top).div_euclid(Q);
+        let (wx, wz) = ((sx + x) * stud as i64, (sz + z) * stud as i64);
+        let over = superbrick_common::lattice::WorldBox {
+            min: I64Vec3::new(wx, y, wz),
+            max: I64Vec3::new(wx + stud as i64, y + 4, wz + stud as i64),
+        };
+        let mut held = false;
+        world.query(reg, over, |_, _| held = true);
+        if held {
+            0
+        } else {
+            1 << 15 | (top.div_euclid(Q)).clamp(0, 2047) as u16
+        }
+    };
     let unit = |v: i64| ((v + Q / 2).div_euclid(Q)) as i32;
-    let colour = superbrick_common::colour::WATER.0;
-    let mut push = |face: u8, plane: i32, rect: Rect| {
+    let mut push = |face: u8, plane: i32, rect: Rect, fluid: Fluid, bits: u16| {
         planes.entry((face, plane)).or_default().emit.push(Emitter {
             rect,
-            colour,
+            colour: fluid.colour().0,
             under: None,
+            fluid: bits,
         });
     };
-    for (cx, cz, _) in water.columns() {
+    let columns = water.columns().flat_map(|(x, z, spans)| {
+        Fluid::ALL
+            .into_iter()
+            .filter(|f| spans.iter().any(|s| s.fluid == *f))
+            .map(move |f| (x, z, f))
+    });
+    for (cx, cz, fluid) in columns {
         let (x, z) = (cx as i64, cz as i64);
         let (x0, z0) = (cx as i32 * stud, cz as i32 * stud);
         let flat = Rect {
@@ -526,19 +575,27 @@ fn water_faces(world: &World, pos: SectionPos, planes: &mut HashMap<(u8, i32), S
             u1: z0 + stud,
             v1: x0 + stud,
         };
-        for (lo, hi) in runs(x, z, 0, top) {
+        for (lo, hi) in runs(fluid, x, z, 0, top) {
             let (ul, uh) = (unit(lo), unit(hi));
             if uh <= ul {
                 continue;
             }
-            if hi < top || runs(x, z, top, top + 1).is_empty() {
-                push(2, uh, flat);
+            let bits = if fluid == Fluid::Aether {
+                fade(x, z, hi)
+            } else {
+                0
+            };
+            // Whether it goes on past the section's top, or bottom.
+            let on = |lo: i64, hi: i64| !runs(fluid, x, z, lo, hi).is_empty();
+            let slack = if fluid.rises() { CELL } else { 1 };
+            if hi <= top - slack || !on(top, top + slack) {
+                push(2, uh, flat, fluid, bits);
             }
-            if lo > 0 || runs(x, z, -1, 0).is_empty() {
-                push(3, ul, flat);
+            if lo >= slack || !on(-slack, 0) {
+                push(3, ul, flat, fluid, bits);
             }
             for (face, dx, dz) in [(0u8, 1i64, 0i64), (1, -1, 0), (4, 0, 1), (5, 0, -1)] {
-                let beside = runs(x + dx, z + dz, lo, hi);
+                let beside = runs(fluid, x + dx, z + dz, lo, hi);
                 // The parts of lo..hi not wet beside.
                 let mut at = lo;
                 let mut open = Vec::new();
@@ -573,7 +630,7 @@ fn water_faces(world: &World, pos: SectionPos, planes: &mut HashMap<(u8, i32), S
                             },
                         ),
                     };
-                    push(face, plane, rect);
+                    push(face, plane, rect, fluid, bits);
                 }
             }
         }
@@ -819,7 +876,7 @@ fn top_bits(
             (origin.x + v as i64) as f64,
             (origin.z + u as i64) as f64,
         )
-        .is_some_and(|r| r.level == y && r.off < r.width + UNITS_PER_STUD as f64)
+        .is_some_and(|r| r.stands_at(y))
     });
     if river { 1 << 15 } else { 0 }
 }
@@ -894,14 +951,16 @@ fn mesh_side(
         let b = coords.binary_search(&hi).expect("edge is in the grid");
         a..b
     };
-    // Water is one liquid, not bricks: all of a side's water merges into
-    // the fewest quads (as if it were all the first water brick's face).
-    let mut water = None;
+    // A fluid is one liquid, not bricks: all of a side's merges into the
+    // fewest quads (as if it were all the first one's face).
+    let mut fluids: Vec<(u16, u16, u32)> = Vec::new();
     for (i, e) in side.emit.iter().enumerate() {
-        let id = if superbrick_common::colour::is_water(superbrick_common::shape::Colour(e.colour))
-        {
-            *water.get_or_insert(i)
+        let id = if !is_fluid(Colour(e.colour)) {
+            i
+        } else if let Some(f) = fluids.iter().find(|f| (f.0, f.1) == (e.colour, e.fluid)) {
+            f.2 as usize
         } else {
+            fluids.push((e.colour, e.fluid, i as u32));
             i
         };
         for iv in span(&s.vs, e.rect.v0, e.rect.v1) {
@@ -947,24 +1006,24 @@ fn mesh_side(
     // Water's sides that meet no more of it (bits as a quad's edges), so
     // the shader can round them off. Kept whole along a quad's edge where
     // it can be: water merges only with cells open the same way there.
-    let water_id = water.map(|w| w as u32);
+    let fluid_of = |id: u32| fluids.iter().find(|f| f.2 == id).map(|f| f.0);
     s.open.clear();
     s.open.resize(nu * nv, 0);
-    if let Some(w) = water_id {
+    if !fluids.is_empty() {
         let border = superbrick_common::lattice::SECTION_SIZE;
         // `edge`: the coordinate of the edge crossed to get there.
-        let wet = |iu: isize, iv: isize, edge: i32| -> bool {
+        let wet = |w: u16, iu: isize, iv: isize, edge: i32| -> bool {
             if iu < 0 || iv < 0 || iu >= nu as isize || iv >= nv as isize {
                 // Past what's here: open, unless it's the next section.
                 return edge <= 0 || edge >= border;
             }
-            s.cells[iv as usize * nu + iu as usize] == w
+            fluid_of(s.cells[iv as usize * nu + iu as usize]) == Some(w)
         };
         for iv in 0..nv {
             for iu in 0..nu {
-                if s.cells[iv * nu + iu] != w {
+                let Some(w) = fluid_of(s.cells[iv * nu + iu]) else {
                     continue;
-                }
+                };
                 let (u, v) = (iu as isize, iv as isize);
                 let (u0, u1, v0, v1) = (s.us[iu], s.us[iu + 1], s.vs[iv], s.vs[iv + 1]);
                 // A top rounds over only where its water drops away (at a
@@ -973,10 +1032,10 @@ fn mesh_side(
                     drops.is_none_or(|d| d(bit, edge, lo, hi))
                 };
                 let mut m = 0;
-                m |= (!wet(u - 1, v, u0) && falls(1, u0, v0, v1)) as u8;
-                m |= ((!wet(u + 1, v, u1) && falls(2, u1, v0, v1)) as u8) << 1;
-                m |= ((!wet(u, v - 1, v0) && falls(4, v0, u0, u1)) as u8) << 2;
-                m |= ((!wet(u, v + 1, v1) && falls(8, v1, u0, u1)) as u8) << 3;
+                m |= (!wet(w, u - 1, v, u0) && falls(1, u0, v0, v1)) as u8;
+                m |= ((!wet(w, u + 1, v, u1) && falls(2, u1, v0, v1)) as u8) << 1;
+                m |= ((!wet(w, u, v - 1, v0) && falls(4, v0, u0, u1)) as u8) << 2;
+                m |= ((!wet(w, u, v + 1, v1) && falls(8, v1, u0, u1)) as u8) << 3;
                 s.open[iv * nu + iu] = m;
             }
         }
@@ -989,7 +1048,7 @@ fn mesh_side(
             if c == EMPTY || c == CARRIER {
                 continue;
             }
-            let is_water = Some(c) == water_id;
+            let is_water = fluid_of(c).is_some();
             let open = |iu: usize, iv: usize| s.open[iv * nu + iu];
             let mut w = 1;
             while iu + w < nu
@@ -1040,14 +1099,10 @@ fn mesh_side(
                 None => match swell.as_mut() {
                     // Water's top: its corners' shares of the swell, in
                     // the order the shader draws them.
-                    Some(share)
-                        if superbrick_common::colour::is_water(
-                            superbrick_common::shape::Colour(e.colour),
-                        ) =>
-                    {
+                    Some(share) if superbrick_common::colour::is_water(Colour(e.colour)) => {
                         share([(u0, v0), (u1, v0), (u1, v1), (u0, v1)]) & 0xffff
                     }
-                    _ => 0,
+                    _ => e.fluid as u32,
                 },
             };
             out.quads.push(Quad {

@@ -27,6 +27,7 @@ use superbrick_common::colour;
 use superbrick_common::lattice::{SECTION_SIZE, SectionPos, UnitBox};
 use superbrick_common::section::Section;
 use superbrick_common::shape::{Colour, ShapeRegistry};
+use superbrick_common::water::Fluid;
 use superbrick_common::world::World;
 
 /// Cell size in units.
@@ -85,7 +86,7 @@ fn kind(c: Colour) -> Option<u32> {
         None // see-through
     } else if colour::is_water(c) {
         Some(WATER)
-    } else if c == colour::LAMP || c == colour::FLAME || c == colour::LAVA {
+    } else if c == colour::LAMP || c == colour::FLAME || c == colour::MAGMA {
         // Unlit lamps come recoloured (power.rs).
         Some(LAMP)
     } else if c == colour::CRYSTAL_PINK || c == colour::CRYSTAL_BLUE {
@@ -204,7 +205,11 @@ impl Grid {
                 }
                 self.raster(
                     UnitBox::new(IVec3::new(x, lo, z), IVec3::new(x + stud, hi, z + stud)),
-                    WATER,
+                    match sp.fluid {
+                        Fluid::Water => WATER,
+                        Fluid::Lava => LAMP,
+                        Fluid::Aether => CRYSTAL,
+                    },
                 );
             }
         }

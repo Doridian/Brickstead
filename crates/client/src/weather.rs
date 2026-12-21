@@ -17,6 +17,7 @@ use superbrick_common::shape::ShapeRegistry;
 use superbrick_common::weather::{self, Look, Weather};
 use superbrick_common::world::World;
 use superbrick_common::worldgen::biome::climate;
+use superbrick_common::worldgen::realms;
 
 use crate::sound::{RAIN_EVERY, Rng, Sound};
 
@@ -384,6 +385,41 @@ pub fn sky(mut sky: crate::sky::Sky, view: &View) -> (crate::sky::Sky, f32) {
     sky.colour += Vec3::new(0.55, 0.6, 0.8) * f * 0.6;
     sky.ambient += f * 0.8;
     (sky, 1.0 + 3.0 * rain)
+}
+
+impl View {
+    /// Take the weather off as height `y` goes into one of the realms:
+    /// there's none over the clouds, nor under the ground.
+    pub fn shelter(&mut self, y: f64) {
+        let (above, below) = realms::depth(y);
+        let left = 1.0 - (above + below).min(1.0);
+        self.here = self.here.map(|v| v * left);
+        // Rain falls from the clouds.
+        let under = 1.0 - smoothstep(6000.0, 8800.0, y) as f32;
+        self.here[1] *= under;
+        self.here[3] *= under;
+        self.flash *= left;
+        if left < 0.5 {
+            self.strike = None;
+        }
+    }
+}
+
+/// The haze of the sky islands' realm, and of the depths.
+const SPACE_HAZE: Vec3 = Vec3::new(0.15, 0.10, 0.30);
+const SMOKE: Vec3 = Vec3::new(0.20, 0.03, 0.01);
+
+/// The sky at height `y`, on into the realms: over the clouds it's
+/// always bright enough to see by, however late; down in the depths
+/// there's no sun, only the glow of what burns, and thick smoke.
+pub fn realm_sky(mut sky: crate::sky::Sky, fog: f32, y: f64) -> (crate::sky::Sky, f32) {
+    let (above, below) = realms::depth(y);
+    let ease = |from: f32, to: f32, k: f32| from + (to - from) * k;
+    sky.colour = sky.colour.lerp(SPACE_HAZE, above).lerp(SMOKE, below);
+    sky.ambient = ease(ease(sky.ambient, sky.ambient.max(0.7), above), 0.75, below);
+    sky.sun *= 1.0 - below;
+    let fog = ease(ease(fog, 0.6 * fog, above), 4.0, below);
+    (sky, fog + 3.5 * realms::veil(y))
 }
 
 #[cfg(test)]

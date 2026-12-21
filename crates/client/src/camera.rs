@@ -11,6 +11,7 @@ use std::f32::consts::FRAC_PI_2;
 use glam::camera::rh::{proj::directx, view};
 use glam::{DVec3, Mat4, Vec3, Vec4};
 use superbrick_common::lattice::UNITS_PER_STUD;
+use superbrick_common::water::Fluid;
 
 use crate::physics::{self, Aabb};
 use crate::terrain::Terrain;
@@ -101,6 +102,11 @@ const WATER_GRAVITY: f64 = 250.0;
 const SINK_SPEED: f64 = 60.0;
 const SWIM_SPEED: f64 = 90.0;
 const SWIM_SLOWDOWN: f64 = 0.6;
+/// Lava is thicker: all of it this much slower. Aether carries up what's
+/// in it (Shift holds against it), this fast at most.
+const LAVA_SLOWDOWN: f64 = 0.4;
+const LIFT_SPEED: f64 = 170.0;
+const LIFT: f64 = 600.0;
 /// A footstep every this far walked (units); a landing this fast or
 /// faster (units per second) thumps.
 const STRIDE: f64 = 45.0;
@@ -279,10 +285,16 @@ impl FlyController {
             return;
         }
         let body = self.body(camera).expect("walking");
-        let wet = physics::wet(t, body);
+        let fluid = physics::fluid(t, body);
+        let wet = fluid.is_some();
+        let thick = if fluid == Some(Fluid::Lava) {
+            LAVA_SLOWDOWN
+        } else {
+            1.0
+        };
         let speed = WALK_SPEED
             * if self.sprint { WALK_SPRINT } else { 1.0 }
-            * if wet { SWIM_SLOWDOWN } else { 1.0 };
+            * if wet { SWIM_SLOWDOWN * thick } else { 1.0 };
         let step = dir * speed * dt;
         let (mut moved, blocked, by) = physics::sweep_by(t, body, step);
         // Walk (or swim) up a ledge instead of into it.
@@ -310,11 +322,15 @@ impl FlyController {
         }
         let body = body.translate(moved);
 
-        if wet {
+        if fluid == Some(Fluid::Aether) {
+            let to = if self.down { -SINK_SPEED } else { LIFT_SPEED };
+            let step = (LIFT * dt).min((to - self.fall).abs());
+            self.fall += step * (to - self.fall).signum();
+        } else if wet {
             self.fall = if self.up {
-                SWIM_SPEED
+                SWIM_SPEED * thick
             } else {
-                (self.fall - WATER_GRAVITY * dt).max(-SINK_SPEED)
+                (self.fall - WATER_GRAVITY * dt).max(-SINK_SPEED * thick)
             };
         } else {
             if self.on_ground && self.up {

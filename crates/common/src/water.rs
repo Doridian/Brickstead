@@ -1,5 +1,5 @@
-//! Water, kept apart from the bricks: per section, each stud column's wet
-//! spans, in sixteenths of a unit (so a level can sit between plates, and
+//! Water and the other fluids (`Fluid`), kept apart from the bricks: per
+//! section, each stud column's wet spans, in sixteenths of a unit (so a level can sit between plates, and
 //! a pool settles all but flat). A span is
 //! natural (worldgen's seas and lakes, which never run dry: water taken
 //! from them is made good, as in a sandbox game's infinite sea) or loose
@@ -21,12 +21,73 @@ pub const HEIGHT: u16 = (SECTION_SIZE as i64 * Q) as u16;
 pub const CELL: i64 = UNITS_PER_PLATE as i64 * Q;
 const STUD: i64 = UNITS_PER_STUD as i64;
 
+/// What fills a span.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Fluid {
+    #[default]
+    Water,
+    /// Molten rock: runs slowly, glows.
+    Lava,
+    /// The sky islands' light: it runs upwards, pools under ceilings, and
+    /// rising free it's gone after `RISE`.
+    Aether,
+}
+
+/// How far (units) aether rises with nothing over it before it's gone:
+/// twenty bricks.
+pub const RISE: i64 = 20 * crate::lattice::UNITS_PER_BRICK as i64;
+
+impl Fluid {
+    pub const ALL: [Fluid; 3] = [Fluid::Water, Fluid::Lava, Fluid::Aether];
+
+    pub fn index(self) -> u8 {
+        self as u8
+    }
+
+    pub fn from_index(i: u8) -> Option<Self> {
+        Self::ALL.get(i as usize).copied()
+    }
+
+    /// The palette colour it's drawn with.
+    pub fn colour(self) -> crate::shape::Colour {
+        match self {
+            Fluid::Water => crate::colour::WATER,
+            Fluid::Lava => crate::colour::LAVA,
+            Fluid::Aether => crate::colour::AETHER,
+        }
+    }
+
+    /// Whether it runs up instead of down.
+    pub fn rises(self) -> bool {
+        self == Fluid::Aether
+    }
+}
+
 /// Wet from `lo` up to `hi` (section-local steps of `1 / Q` unit).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Span {
     pub lo: u16,
     pub hi: u16,
     pub natural: bool,
+    pub fluid: Fluid,
+}
+
+impl Span {
+    /// Its kind as a byte (saves, the wire): natural in the lowest bit,
+    /// then the fluid.
+    pub fn kind(&self) -> u8 {
+        self.natural as u8 | self.fluid.index() << 1
+    }
+
+    /// The span from `lo` to `hi` of kind `kind`, if that makes sense.
+    pub fn of_kind(lo: u16, hi: u16, kind: u8) -> Option<Self> {
+        Some(Self {
+            lo,
+            hi,
+            natural: kind & 1 != 0,
+            fluid: Fluid::from_index(kind >> 1)?,
+        })
+    }
 }
 
 /// A section's water.
@@ -45,7 +106,17 @@ pub fn normalise(mut spans: Vec<Span>) -> Vec<Span> {
     spans.retain(|s| s.hi > s.lo);
     spans.sort_by_key(|s| (s.lo, s.hi));
     let mut out: Vec<Span> = Vec::with_capacity(spans.len());
-    for s in spans {
+    for mut s in spans {
+        // Two fluids don't share a place: the lower keeps it.
+        if let Some(l) = out.last()
+            && l.fluid != s.fluid
+        {
+            s.lo = s.lo.max(l.hi);
+            if s.lo < s.hi {
+                out.push(s);
+            }
+            continue;
+        }
         match out.last_mut() {
             Some(l) if s.lo <= l.hi && (l.natural == s.natural || s.lo < l.hi) => {
                 // Touching and the same kind, or overlapping (which shouldn't
@@ -94,7 +165,12 @@ impl Water {
     /// Wet (x, z) from `lo` to `hi` too.
     pub fn add(&mut self, x: usize, z: usize, lo: u16, hi: u16, natural: bool) -> bool {
         let mut spans = self.column(x, z).to_vec();
-        spans.push(Span { lo, hi, natural });
+        spans.push(Span {
+            lo,
+            hi,
+            natural,
+            fluid: Fluid::Water,
+        });
         self.set(x, z, spans)
     }
 
@@ -153,7 +229,9 @@ pub fn steady(old: &[Span], new: &[Span]) -> Vec<Span> {
     let mut joined: Vec<Span> = Vec::with_capacity(new.len());
     for &s in new {
         match joined.last_mut() {
-            Some(last) if s.lo < last.hi + (Q / 2) as u16 => last.hi = last.hi.max(s.hi),
+            Some(last) if s.fluid == last.fluid && s.lo < last.hi + (Q / 2) as u16 => {
+                last.hi = last.hi.max(s.hi)
+            }
             _ => joined.push(s),
         }
     }
@@ -161,7 +239,10 @@ pub fn steady(old: &[Span], new: &[Span]) -> Vec<Span> {
         .iter()
         .map(|&s| {
             let mut out = s;
-            if let Some(o) = old.iter().find(|o| o.lo < s.hi && s.lo < o.hi) {
+            if let Some(o) = old
+                .iter()
+                .find(|o| o.fluid == s.fluid && o.lo < s.hi && s.lo < o.hi)
+            {
                 if s.lo.abs_diff(o.lo) <= HOLD {
                     out.lo = o.lo;
                 }
@@ -172,7 +253,10 @@ pub fn steady(old: &[Span], new: &[Span]) -> Vec<Span> {
             out
         })
         .collect();
-    let sound = held.iter().all(|s| s.lo < s.hi) && held.windows(2).all(|w| w[0].hi < w[1].lo);
+    let sound = held.iter().all(|s| s.lo < s.hi)
+        && held
+            .windows(2)
+            .all(|w| w[0].hi < w[1].lo || (w[0].fluid != w[1].fluid && w[0].hi == w[1].lo));
     if sound { held } else { joined }
 }
 
@@ -181,7 +265,28 @@ mod tests {
     use super::*;
 
     fn s(lo: u16, hi: u16, natural: bool) -> Span {
-        Span { lo, hi, natural }
+        Span {
+            lo,
+            hi,
+            natural,
+            fluid: Fluid::Water,
+        }
+    }
+
+    #[test]
+    fn fluids_stay_apart() {
+        let lava = |lo, hi| Span {
+            fluid: Fluid::Lava,
+            ..s(lo, hi, true)
+        };
+        assert_eq!(
+            normalise(vec![s(0, 20, true), lava(10, 30), lava(30, 40)]),
+            vec![s(0, 20, true), lava(20, 40)]
+        );
+        for f in [s(1, 9, false), lava(3, 4)] {
+            assert_eq!(Span::of_kind(f.lo, f.hi, f.kind()), Some(f));
+        }
+        assert_eq!(Span::of_kind(0, 1, 99), None);
     }
 
     #[test]
@@ -217,6 +322,7 @@ mod tests {
             lo,
             hi,
             natural: false,
+            fluid: Fluid::Water,
         };
         let old = vec![span(0, 148)];
         // A step or four either way, or split at a cell's edge: as it was.

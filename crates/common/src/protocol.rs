@@ -14,6 +14,7 @@ use crate::orientation::Orientation;
 use crate::section::BrickFlags;
 use crate::shape::{BrickKind, Colour, ShapeId, ShapeRegistry};
 use crate::world::{Brick, BrickKey};
+use crate::worldgen::realms::Layer;
 
 /// A player's lasting identity (unlike the per-connection ids in
 /// [`PlayerState`]).
@@ -36,7 +37,7 @@ pub enum ClientMsg {
     Edit(u32, EditOp),
     /// The client lost track of a column (e.g. an edit didn't fit its
     /// copy): send it again from scratch.
-    Resend { x: i32, z: i32 },
+    Resend { x: i32, z: i32, layer: Layer },
     /// A line of chat for everyone.
     Chat(String),
     /// Get into this seat and drive what's built around it.
@@ -116,12 +117,12 @@ impl Kept {
 }
 
 /// A column of a section's water on the wire: its index (x + z × 64) and
-/// its spans (lo, hi, natural; section-local steps of a sixteenth of a unit, `water.rs`).
+/// its spans (lo, hi, kind; section-local steps of a sixteenth of a unit, `water::Span`).
 /// Peers are untrusted: [`WaterColumn::spans`] checks them.
 #[derive(Clone, Debug, PartialEq, Eq, bitcode::Encode, bitcode::Decode)]
 pub struct WaterColumn {
     pub index: u16,
-    pub spans: Vec<(u16, u16, bool)>,
+    pub spans: Vec<(u16, u16, u8)>,
 }
 
 impl WaterColumn {
@@ -132,7 +133,7 @@ impl WaterColumn {
             spans: water
                 .column(x, z)
                 .iter()
-                .map(|s| (s.lo, s.hi, s.natural))
+                .map(|s| (s.lo, s.hi, s.kind()))
                 .collect(),
         }
     }
@@ -153,8 +154,8 @@ impl WaterColumn {
         let spans = self
             .spans
             .iter()
-            .map(|&(lo, hi, natural)| Span { lo, hi, natural })
-            .collect();
+            .map(|&(lo, hi, kind)| Span::of_kind(lo, hi, kind))
+            .collect::<Option<_>>()?;
         Some((i % COLS, i / COLS, spans))
     }
 }
@@ -304,11 +305,14 @@ pub enum ServerMsg {
     /// Sent when it changes, at most a few times a second.
     Players(Vec<PlayerState>),
     /// Sections of column (x, z) above `top` are empty and won't be sent.
-    /// Sent before any section of the column.
+    /// Sent before any section of the column. This goes for the part of
+    /// the column in `layer`: each layer comes (and is forgotten) by
+    /// itself, as the client gets near it.
     Column {
         x: i32,
         z: i32,
         top: i32,
+        layer: Layer,
     },
     Section {
         pos: SectionPos,
@@ -363,11 +367,12 @@ pub enum ServerMsg {
         id: u32,
         landed: Option<(DVec3, [f32; 4])>,
     },
-    /// The client should drop this column's sections; the server will
+    /// The client should drop this column's sections in `layer`; the server will
     /// send them again if they come back into range.
     ForgetColumn {
         x: i32,
         z: i32,
+        layer: Layer,
     },
     /// A line for the chat: something a player said, or who joined or
     /// left.
@@ -565,7 +570,11 @@ mod tests {
         let msgs = vec![
             ClientMsg::Look(0.5),
             ClientMsg::Position(DVec3::new(1.0, 2.0, 3.0)),
-            ClientMsg::Resend { x: -3, z: 9 },
+            ClientMsg::Resend {
+                x: -3,
+                z: 9,
+                layer: Layer::Air,
+            },
         ];
         let wire: Vec<u8> = msgs.iter().flat_map(frame).collect();
         for cut in 0..wire.len() {
@@ -605,7 +614,11 @@ mod tests {
                     state: 0,
                 }),
             ),
-            ClientMsg::Resend { x: 1, z: 2 },
+            ClientMsg::Resend {
+                x: 1,
+                z: 2,
+                layer: Layer::Sky,
+            },
         ];
         for m in client {
             assert_eq!(from_wire::<ClientMsg>(&to_wire(&m)).unwrap(), m);
@@ -639,6 +652,7 @@ mod tests {
                 x: -4,
                 z: i32::MAX,
                 top: -1,
+                layer: Layer::Hell,
             },
             ServerMsg::Section {
                 pos: section_in(1, -2, 3),
@@ -648,7 +662,11 @@ mod tests {
                 pos: section_in(0, 0, 0),
                 data: SectionData::Full(vec![1, 2, 3, 255]),
             },
-            ServerMsg::ForgetColumn { x: 9, z: -9 },
+            ServerMsg::ForgetColumn {
+                x: 9,
+                z: -9,
+                layer: Layer::Void,
+            },
         ];
         for m in server {
             assert_eq!(from_wire::<ServerMsg>(&to_wire(&m)).unwrap(), m);

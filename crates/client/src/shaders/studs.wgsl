@@ -88,7 +88,7 @@ fn colour(in: VsOut) -> vec3<f32> {
     let c = colours[in.colour];
     // Lamps glow (see terrain.wgsl).
     if c.a > 1.5 {
-        return c.rgb * (0.95 + 0.25 * normalize(in.normal).y);
+        return fogged_glow(c.rgb * (0.95 + 0.25 * normalize(in.normal).y), in.rel);
     }
     let n = normalize(in.normal);
     return fogged(swash(lit_colour(c.rgb, n, in.rel, light_at(in.rel, n, in.origin)), in.rel, n, in.side, footprint), in.rel);

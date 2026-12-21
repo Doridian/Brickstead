@@ -26,6 +26,12 @@
 //! round it to run in. Neither touches natural water: a spring under the
 //! sea has nothing to do, and a drain can't empty it.
 //!
+//! The other fluids (`water::Fluid`) run by the same rules. Lava moves
+//! only every `LAVA_PACE` ticks. Aether is upside down: it rises, rests
+//! against what's over it, held at its cell's top, and pools under
+//! ceilings; rising with nothing over it, it's gone after `water::RISE`.
+//! One fluid doesn't go into a cell with another in it, so they don't mix.
+//!
 //! A cell that moves water wakes the cells round it; one that doesn't
 //! sleeps. Water never climbs (no pressure), so a dry room under the sea
 //! stays dry until it's breached. Each tick's changes go out to players
@@ -33,11 +39,11 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
-use glam::{I64Vec3, IVec2};
+use glam::I64Vec3;
 use superbrick_common::lattice::{SectionPos, UNITS_PER_PLATE, UNITS_PER_STUD, WorldBox};
 use superbrick_common::power::Tap;
 use superbrick_common::protocol::{ServerMsg, WaterColumn};
-use superbrick_common::water::{CELL, COLS, Q};
+use superbrick_common::water::{CELL, COLS, Fluid, Q, RISE};
 use superbrick_common::world::Brick;
 
 use crate::Server;
@@ -49,6 +55,9 @@ const BUDGET: usize = 4096;
 /// Most cells waiting: a breach into a huge dry space floods it bit by bit.
 const MAX_WAITING: usize = 200_000;
 
+/// Lava moves once in this many ticks.
+const LAVA_PACE: u32 = 5;
+
 /// A cell: stud column x, plate layer, stud column z.
 type Cell = (i64, i64, i64);
 
@@ -58,6 +67,9 @@ type Cell = (i64, i64, i64);
 pub struct Flow {
     queue: VecDeque<Cell>,
     waiting: HashSet<Cell>,
+    /// Those of them with lava in, till it's lava's turn; and ticks so far.
+    slow: Vec<Cell>,
+    tick: u32,
     changed: HashMap<SectionPos, BTreeSet<(usize, usize)>>,
     /// Sections' water sent so far (to see when it's still).
     #[cfg(test)]
@@ -67,7 +79,7 @@ pub struct Flow {
 impl Flow {
     #[cfg(test)]
     pub fn is_empty(&self) -> bool {
-        self.queue.is_empty()
+        self.queue.is_empty() && self.slow.is_empty()
     }
 
     fn wake(&mut self, c: Cell) {
@@ -120,7 +132,7 @@ impl Server {
         );
         for z in z0..z0 + COLS as i64 {
             for x in x0..x0 + COLS as i64 {
-                for (a, b, natural) in self.world.water_spans(x, z, lo, hi) {
+                for (a, b, natural, _) in self.world.fluid_spans(x, z, lo, hi) {
                     if natural {
                         continue;
                     }
@@ -165,23 +177,30 @@ impl Server {
         }
     }
 
-    /// How much water cell `c` holds (steps), and whether it's
-    /// natural.
-    fn held(&self, c: Cell) -> (i64, bool) {
+    /// How much cell `c` holds (steps), whether it's natural, and of what.
+    fn held(&self, c: Cell) -> (i64, bool, Fluid) {
         let base = c.1 * CELL;
         self.world
-            .water_spans(c.0, c.2, base, base + CELL)
+            .fluid_spans(c.0, c.2, base, base + CELL)
             .iter()
-            .fold((0, false), |(a, n), &(lo, hi, natural)| {
-                (a + hi - lo, n || natural)
-            })
+            .fold(
+                (0, false, Fluid::Water),
+                |(a, n, _), &(lo, hi, natural, fluid)| (a + hi - lo, n || natural, fluid),
+            )
     }
 
-    /// Set cell `c` to hold `amount` of loose water, at its bottom.
-    fn hold(&mut self, c: Cell, amount: i64) {
+    /// Set cell `c` to hold `amount` of loose `fluid`, at its bottom (one
+    /// that rises, at its top).
+    fn hold(&mut self, c: Cell, amount: i64, fluid: Fluid) {
         let base = c.1 * CELL;
-        let spans = [(base, base + amount.clamp(0, CELL), false)];
-        let changed = self.world.set_water(c.0, c.2, base, base + CELL, &spans);
+        let amount = amount.clamp(0, CELL);
+        let from = if fluid.rises() {
+            base + CELL - amount
+        } else {
+            base
+        };
+        let spans = [(from, from + amount, false, fluid)];
+        let changed = self.world.set_fluid(c.0, c.2, base, base + CELL, &spans);
         self.water_changed(c.0, c.2, changed);
     }
 
@@ -207,6 +226,28 @@ impl Server {
         s
     }
 
+    /// Whether `fluid` can't go into cell `c`: it's `blocked`, or there's
+    /// another in it.
+    fn closed(&self, solid: &mut HashMap<Cell, bool>, c: Cell, fluid: Fluid) -> bool {
+        let (a, _, f) = self.held(c);
+        (a > 0 && f != fluid) || self.blocked(solid, c)
+    }
+
+    /// Whether the aether in cell `c` has risen as far as it can: the
+    /// column of it up to here is `RISE` tall.
+    fn risen(&self, c: Cell) -> bool {
+        let top = (c.1 + 1) * CELL;
+        let mut from = top;
+        let spans = self.world.fluid_spans(c.0, c.2, top - RISE * Q, top);
+        for &(lo, hi, _, fluid) in spans.iter().rev() {
+            if fluid != Fluid::Aether || from - hi >= CELL {
+                break;
+            }
+            from = lo;
+        }
+        top - from > RISE * Q - CELL
+    }
+
     /// Springs and drains work the cells on top of them: a spring fills
     /// its cell where it isn't full, a drain empties its own. A full
     /// spring costs a look at its cell. Run before [`flow`](Self::flow),
@@ -223,17 +264,17 @@ impl Server {
             .collect();
         let mut solid = HashMap::new();
         for (t, c) in taps {
-            let (a, natural) = self.held(c);
+            let (a, natural, fluid) = self.held(c);
             if natural {
                 continue;
             }
             match t {
-                Tap::Spring if a < CELL && !self.blocked(&mut solid, c) => {
-                    self.hold(c, CELL);
+                Tap::Spring if a < CELL && !self.closed(&mut solid, c, Fluid::Water) => {
+                    self.hold(c, CELL, Fluid::Water);
                     self.flow.wake(c);
                 }
                 Tap::Drain if a > 0 => {
-                    self.hold(c, 0);
+                    self.hold(c, 0, fluid);
                     self.stir(cell_box(c));
                 }
                 _ => {}
@@ -246,11 +287,21 @@ impl Server {
     pub(crate) fn flow(&mut self) {
         let mut solid = HashMap::new();
         let mut budget = BUDGET;
+        self.flow.tick = self.flow.tick.wrapping_add(1);
+        let lava = self.flow.tick.is_multiple_of(LAVA_PACE);
+        if lava {
+            let slow = std::mem::take(&mut self.flow.slow);
+            self.flow.queue.extend(slow);
+        }
         while budget > 0
             && let Some(c) = self.flow.queue.pop_front()
         {
-            self.flow.waiting.remove(&c);
             budget -= 1;
+            if !lava && matches!(self.held(c), (1.., _, Fluid::Lava)) {
+                self.flow.slow.push(c);
+                continue;
+            }
+            self.flow.waiting.remove(&c);
             if self.step_cell(&mut solid, c) {
                 let (x, y, z) = c;
                 self.flow.wake(c);
@@ -259,30 +310,41 @@ impl Server {
                 for (dx, dz) in BESIDE {
                     self.flow.wake((x + dx, y, z + dz));
                     self.flow.wake((x + dx, y + 1, z + dz));
+                    self.flow.wake((x + dx, y - 1, z + dz));
                 }
             }
         }
         self.send_water();
     }
 
-    /// Move cell `c`'s water: down, then aside. Returns whether any moved.
+    /// Move what's in cell `c`: down (aether, up), then aside. Returns
+    /// whether any moved.
     fn step_cell(&mut self, solid: &mut HashMap<Cell, bool>, c: Cell) -> bool {
-        let (mut a, natural) = self.held(c);
+        let (mut a, natural, fluid) = self.held(c);
         if a == 0 || self.blocked(solid, c) {
             return false;
         }
         let mut moved = false;
         let (x, y, z) = c;
-        let below = (x, y - 1, z);
-        let floor = if self.blocked(solid, below) {
+        // Which way it falls: "below" is above for what rises.
+        let fall = if fluid.rises() { 1 } else { -1 };
+        let below = (x, y + fall, z);
+        let floor = if self.closed(solid, below, fluid) {
             true
+        } else if fluid.rises() && self.risen(c) {
+            // As high as it goes: it's gone.
+            if natural {
+                return false;
+            }
+            self.hold(c, a / 2, fluid);
+            return true;
         } else {
-            let (b, under_natural) = self.held(below);
+            let (b, under_natural, _) = self.held(below);
             // Loose water that lands on natural water joins it (natural
             // water is a sink as well as a source: a pool joined to the
             // sea drains down to the sea's level).
             if b >= CELL && under_natural && !natural {
-                self.hold(c, 0);
+                self.hold(c, 0, fluid);
                 return true;
             }
             // Half of it a tick (all of the last step): a stream pouring
@@ -290,10 +352,10 @@ impl Server {
             // put to look at.
             let m = ((a + 1) / 2).min(CELL - b);
             if m > 0 {
-                self.hold(below, b + m);
+                self.hold(below, b + m, fluid);
                 if !natural {
                     a -= m;
-                    self.hold(c, a);
+                    self.hold(c, a, fluid);
                 }
                 moved = true;
             }
@@ -305,18 +367,18 @@ impl Server {
         // Whether loose water put in `n` would land on natural water and
         // join it (it goes straight in, rather than standing there a tick).
         let into_sea = |server: &Self, n: Cell| {
-            let (b, under) = server.held((n.0, n.1 - 1, n.2));
-            b >= CELL && under
+            let (b, under, f) = server.held((n.0, n.1 + fall, n.2));
+            b >= CELL && under && f == fluid
         };
         // Spread to the cells beside that hold less, lowest first, each a
         // share of the difference to what's left here.
         let mut lower = Vec::new();
         for (dx, dz) in BESIDE {
             let n = (x + dx, y, z + dz);
-            if self.blocked(solid, n) {
+            if self.closed(solid, n, fluid) {
                 continue;
             }
-            let (h, _) = self.held(n);
+            let (h, ..) = self.held(n);
             // Natural water doesn't spill out over natural water lower down
             // (a river's falls): it would only sink into it again.
             let sea = h == 0 && into_sea(self, n);
@@ -339,13 +401,13 @@ impl Server {
             // steady stream rather than sloshing from cell to cell.
             let t = ((here - h) / 5).max(1);
             if !sea {
-                self.hold(n, h + t);
+                self.hold(n, h + t, fluid);
             }
             left -= t;
         }
         if left != a {
             if !natural {
-                self.hold(c, left);
+                self.hold(c, left, fluid);
             }
             moved = true;
         }
@@ -370,7 +432,7 @@ impl Server {
             self.world.set_version(pos, from_version + 1);
             self.modified.insert(pos);
             self.unsaved.insert(pos);
-            let col = IVec2::new(pos.0.x, pos.0.z);
+            let col = crate::slab(pos);
             if let Some(top) = self.tops.get_mut(&col) {
                 *top = (*top).max(pos.0.y);
             }

@@ -390,7 +390,9 @@ fn towers_above_the_surface_stream_after_a_restart() {
     server.tick();
     let msgs = drain(&a);
     let top = msgs.iter().find_map(|m| match m {
-        ServerMsg::Column { x: 0, z: 0, top } => Some(*top),
+        ServerMsg::Column {
+            x: 0, z: 0, top, ..
+        } => Some(*top),
         _ => None,
     });
     assert_eq!(top, Some(high.0.y));
@@ -4827,6 +4829,7 @@ fn water_running_out_of_a_river_runs_steadily() {
                 lo: (lo - base) as u16,
                 hi: (hi - base) as u16,
                 natural,
+                fluid: Default::default(),
             })
             .collect()
     };
@@ -4869,4 +4872,162 @@ fn water_running_out_of_a_river_runs_steadily() {
         "column-ticks drawn differently once running: {:?}",
         &settled[..20]
     );
+}
+
+/// A shaft of open air over a plate, `w` studs square inside, walled in,
+/// `h` plates tall and open at the top: the lowest open cell's corner.
+fn shaft(server: &mut Server, at: I64Vec3, w: i64, h: i64) {
+    use superbrick_common::colour as c;
+    let id = superbrick_common::orientation::Orientation::IDENTITY;
+    for y in 0..h {
+        for z in -1..=w {
+            for x in -1..=w {
+                let wall = x < 0 || z < 0 || x == w || z == w;
+                if wall || y == 0 {
+                    let p = at + I64Vec3::new(x * 10, (y - 1) * 4, z * 10);
+                    put_piece(server, "plate_1x1", c::DARK_GREY, id, p, true);
+                }
+            }
+        }
+    }
+}
+
+/// Aether rises from where it wells up, stands in a steady column, and is
+/// gone twenty bricks up; under a ceiling it pools.
+#[test]
+fn aether_rises_and_fades_away() {
+    use superbrick_common::water::{CELL, Fluid, Q, RISE};
+    let mut server = Server::new(1, None);
+    let spawn = server.spawn().floor().as_i64vec3();
+    let _a = join(&mut server, spawn.as_dvec3());
+    let at = I64Vec3::new(
+        spawn.x.div_euclid(10) * 10,
+        spawn.y.div_euclid(4) * 4 + 400,
+        spawn.z.div_euclid(10) * 10,
+    );
+    shaft(&mut server, at, 1, 3);
+    let (x, z, base) = (at.x / 10, at.z / 10, at.y * Q);
+    // Everything up there is loaded.
+    server.load_around(WorldBox {
+        min: at - 50,
+        max: at + I64Vec3::new(50, 2 * RISE, 50),
+    });
+    let source = [(base, base + CELL, true, Fluid::Aether)];
+    server.world.set_fluid(x, z, base, base + CELL, &source);
+    server.stir(WorldBox {
+        min: at,
+        max: at + I64Vec3::new(10, 4, 10),
+    });
+    let spans = |server: &Server, x: i64, z: i64| {
+        server
+            .world
+            .fluid_spans(x, z, base - 100 * Q, base + 2 * RISE * Q)
+    };
+    let mut tops = Vec::new();
+    for t in 0..600 {
+        server.tick();
+        if t >= 500 {
+            tops.push(spans(&server, x, z).last().unwrap().1 - base);
+        }
+    }
+    let (lo, hi) = (*tops.iter().min().unwrap(), *tops.iter().max().unwrap());
+    assert!(hi <= RISE * Q, "gone by {}: {}", RISE, hi / Q);
+    assert!(lo >= (RISE - 8) * Q, "and gets there: {}", lo / Q);
+    let gap = spans(&server, x, z)
+        .windows(2)
+        .map(|w| w[1].0 - w[0].1)
+        .max();
+    assert!(gap < Some(CELL), "in a whole column: {gap:?}");
+    let beside: usize = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+        .iter()
+        .map(|d| spans(&server, x + d.0, z + d.1).len())
+        .sum();
+    assert_eq!(beside, 0, "straight up");
+}
+
+/// Lava runs, slower than water, and the two don't mix.
+#[test]
+fn lava_runs_slowly_and_keeps_apart_from_water() {
+    use superbrick_common::water::{Fluid, Q};
+    let run = |fluid: Fluid, other: bool| {
+        let mut server = Server::new(1, None);
+        let spawn = server.spawn().floor().as_i64vec3();
+        let _a = join(&mut server, spawn.as_dvec3());
+        let at = I64Vec3::new(
+            spawn.x.div_euclid(10) * 10,
+            spawn.y.div_euclid(4) * 4 + 400,
+            spawn.z.div_euclid(10) * 10,
+        );
+        shaft(&mut server, at, 4, 8);
+        let (x, z, b) = (at.x / 10, at.z / 10, at.y * Q);
+        let mut put = |x: i64, f: Fluid| {
+            let s = [(b, b + 16 * Q, false, f)];
+            server.world.set_fluid(x, z, b, b + 16 * Q, &s);
+        };
+        put(x, fluid);
+        if other {
+            put(x + 3, Fluid::Water);
+        }
+        server.stir(WorldBox {
+            min: at,
+            max: at + I64Vec3::new(40, 32, 40),
+        });
+        let mut ticks = 0;
+        while !server.flow.is_empty() && ticks < 4000 {
+            server.tick();
+            ticks += 1;
+        }
+        assert!(server.flow.is_empty(), "{fluid:?} settles");
+        let mut sums = [0; 3];
+        for (i, j) in (0..16).map(|k| (k % 4, k / 4)) {
+            for s in server.world.fluid_spans(x + i, z + j, b, b + 32 * Q) {
+                sums[s.3.index() as usize] += s.1 - s.0;
+            }
+        }
+        (ticks, sums)
+    };
+    let (water, _) = run(Fluid::Water, false);
+    let (lava, sums) = run(Fluid::Lava, false);
+    assert_eq!(sums, [0, 16 * Q, 0]);
+    assert!(lava > 3 * water, "{lava} ticks to {water}");
+    let (_, sums) = run(Fluid::Lava, true);
+    assert_eq!(sums, [16 * Q, 16 * Q, 0], "none of either lost");
+}
+
+/// It's one world up to the islands and down to the depths: what's near is
+/// streamed, up and down as sideways, so something built right up through
+/// the air is always there on both sides of whoever climbs it.
+#[test]
+fn climbing_streams_whats_near() {
+    use superbrick_common::worldgen::realms::Layer;
+    let mut server = Server::new(1, None);
+    let client = join(&mut server, DVec3::new(10.0, 300.0, 10.0));
+    let mut have: HashMap<Layer, i32> = HashMap::new();
+    let mut y = 300.0;
+    let mut seen = std::collections::HashSet::new();
+    while y < 54_000.0 {
+        client
+            .send(ClientMsg::Position(DVec3::new(10.0, y, 10.0)))
+            .unwrap();
+        server.tick();
+        for m in drain(&client) {
+            match m {
+                ServerMsg::Column { layer, .. } => *have.entry(layer).or_default() += 1,
+                ServerMsg::ForgetColumn { layer, .. } => *have.entry(layer).or_default() -= 1,
+                _ => {}
+            }
+        }
+        // (A few ticks' climb behind, at worst.)
+        for l in Layer::ALL {
+            let n = have.get(&l).copied().unwrap_or(0);
+            if l.distance(y) < STREAM_HEIGHT - 700.0 {
+                assert_eq!(n as usize, columns_within(STREAM_RADIUS), "{l:?} at {y}");
+                seen.insert(l);
+            } else if l.distance(y) > STREAM_HEIGHT + 700.0 {
+                assert_eq!(n, 0, "{l:?} at {y}");
+            }
+        }
+        y += 20.0;
+    }
+    assert_eq!(seen.len(), 3, "{seen:?}");
 }

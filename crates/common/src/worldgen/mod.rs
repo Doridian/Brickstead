@@ -21,6 +21,7 @@ pub mod biome;
 mod features;
 mod groves;
 pub mod noise;
+pub mod realms;
 pub mod relief;
 pub mod rivers;
 pub mod roads;
@@ -43,10 +44,10 @@ use crate::lattice::{
 use crate::orientation::Orientation;
 use crate::section::{BrickFlags, Section, SectionBrick};
 use crate::shape::{BrickKind, Colour, ShapeId, ShapeRegistry};
-use crate::water::{Span, Water};
+use crate::water::{Fluid, Span, Water};
 
 /// Bump whenever output changes for any input.
-pub const GEN_VERSION: u16 = 31;
+pub const GEN_VERSION: u16 = 32;
 
 /// The water surface, in units. Columns whose terrain ends below it are
 /// filled with water bricks up to here.
@@ -302,19 +303,17 @@ impl WorldGen {
         let land = towns::flatten(self.seed, xf, zf, natural.height).floor() as i64;
         let mut height = roads::adjust(self.seed, x, z, land);
         // Towns and roads fill and level the land: nothing hangs over them,
-        // and rivers stop at them.
+        // and rivers stop at them (but run under bridges, where the land's
+        // its own, and beside roads).
         let mut untouched = height == natural.height.floor() as i64;
         let mut water = SEA_LEVEL;
-        if untouched
-            && let Some(r) = rivers::at(self.seed, xf, zf)
+        if (untouched || !roads::covers(self.seed, (x, x + 1), (z, z + 1)))
+            && let Some((shaped, level)) = rivers::shape(self.seed, xf, zf, height)
             && !volcano::covers(self.seed, (x, x + 1), (z, z + 1), 300)
             && !towns::at(self.seed, x, z, true).is_some_and(|t| t.is_some())
         {
-            if r.wet() {
-                water = r.level;
-            }
-            let shaped = r.shape(height);
-            untouched = shaped == height;
+            water = level.unwrap_or(SEA_LEVEL);
+            untouched &= shaped == height;
             height = shaped;
         }
         let carve = natural.carve.filter(|_| untouched).and_then(|(lo, hi)| {
@@ -352,9 +351,9 @@ impl WorldGen {
         (0..w).any(|j| (0..w).any(|i| self.by_river(x + i * STUD, z + j * STUD)))
     }
 
-    /// The biome at a point.
+    /// The biome at a point, blended with its neighbours at the borders.
     pub fn biome(&self, x: i64, z: i64) -> Biome {
-        biome::biome(self.seed, x as f64, z as f64)
+        biome::blended(self.seed, x as f64, z as f64)
     }
 
     /// What the top of the column at (x, z) looks like from far away,
@@ -426,6 +425,9 @@ impl WorldGen {
     pub fn built(&self, reg: &ShapeRegistry, pos: SectionPos) -> Section {
         let origin = pos.origin();
         let mut out = Section::new();
+        if realms::Layer::of(pos.0.y) != realms::Layer::Ground {
+            return out;
+        }
         let heights = Heights::new(self, origin);
         if origin.y >= heights.max.max(SEA_LEVEL) + structures::MAX_HEIGHT {
             let built = towns::top_in(
@@ -467,6 +469,9 @@ impl WorldGen {
 
     pub fn generate(&self, reg: &ShapeRegistry, pos: SectionPos) -> Section {
         let origin = pos.origin();
+        if realms::Layer::of(pos.0.y) != realms::Layer::Ground {
+            return self.generate_realm(reg, pos);
+        }
         let mut out = Section::new();
         if origin.y + SIZE <= FLOOR {
             return out;
@@ -573,18 +578,21 @@ impl WorldGen {
             .iter()
             .any(|&(_, lo, hi)| lo < ys.1 && hi > ys.0);
         let mut open = Open::new(region.0, ys, region.1, !carver.is_empty() || carved);
-        // Those of them full of water: in caves under the sea.
+        // Those of them full of water, in flooded caves, and of lava.
         let mut flooded = Open::new(region.0, ys, region.1, !carver.is_empty());
+        let mut molten = Open::new(region.0, ys, region.1, !carver.is_empty());
         if !carver.is_empty() {
             carver.each_open(
                 region.0,
                 ys,
                 region.1,
                 |x, z| heights.at(x, z),
-                |x, y, z, wet| {
+                |x, y, z, full| {
                     open.set(x, y, z);
-                    if wet {
-                        flooded.set(x, y, z);
+                    match full {
+                        Some(Fluid::Lava) => molten.set(x, y, z),
+                        Some(_) => flooded.set(x, y, z),
+                        None => {}
                     }
                 },
             );
@@ -645,7 +653,7 @@ impl WorldGen {
 
         // Water: from each column's terrain top up to the sea, and caves
         // under the sea full of it; around what structures build in it.
-        let mut water = self.lay_water(origin, &heights, &blocked, &flooded, &mut emit);
+        let mut water = self.lay_water(origin, &heights, &blocked, (&flooded, &molten), &mut emit);
         for (p, shape, orient) in built_water {
             let s = reg.get(shape).expect("built-in shape");
             for b in s.placed_boxes(orient) {
@@ -672,6 +680,16 @@ impl WorldGen {
             }
         }
         out.put_water(water);
+        roads::ropes(
+            self.seed,
+            (origin.x, origin.x + SIZE),
+            (origin.z, origin.z + SIZE),
+            |c| {
+                if c.section() == pos {
+                    out.add_cable(crate::cable::LocalCable::local(&c));
+                }
+            },
+        );
         out
     }
 
@@ -685,7 +703,7 @@ impl WorldGen {
         origin: I64Vec3,
         heights: &Heights,
         blocked: &Blocked,
-        flooded: &Open,
+        (flooded, molten): (&Open, &Open),
         emit: &mut impl FnMut(I64Vec3, ShapeId, Orientation, Colour),
     ) -> Water {
         let n = SIZE / STUD;
@@ -703,7 +721,8 @@ impl WorldGen {
                 let top = (h + PLATE / 2).div_euclid(PLATE) * PLATE;
                 let frozen = top < SEA_LEVEL
                     && level == SEA_LEVEL
-                    && heights.biome_at(px, pz) == Biome::Snowy;
+                    && biome::biome(self.seed, (px + STUD / 2) as f64, (pz + STUD / 2) as f64)
+                        == Biome::Snowy;
                 let mut y = top.max(y_lo.div_euclid(PLATE) * PLATE);
                 while y < level.min(y_hi) {
                     if y >= y_lo && !blocked.contains(&(sx, y / PLATE, sz)) {
@@ -714,20 +733,29 @@ impl WorldGen {
                                 lo: q(y),
                                 hi: q(y + PLATE),
                                 natural: true,
+                                fluid: Fluid::Water,
                             });
                         }
                     }
                     y += PLATE;
                 }
-                if !flooded.is_empty() {
+                if !flooded.is_empty() || !molten.is_empty() {
                     let mut y = y_lo;
-                    while y < y_hi.min(SEA_LEVEL) {
+                    while y < y_hi {
                         let cell = y.div_euclid(PLATE);
-                        if flooded.get(sx, cell, sz) && !blocked.contains(&(sx, cell, sz)) {
+                        let fluid = if flooded.get(sx, cell, sz) {
+                            Some(Fluid::Water)
+                        } else {
+                            molten.get(sx, cell, sz).then_some(Fluid::Lava)
+                        };
+                        if let Some(fluid) = fluid
+                            && !blocked.contains(&(sx, cell, sz))
+                        {
                             spans.push(Span {
                                 lo: q(y),
                                 hi: q(y + PLATE),
                                 natural: true,
+                                fluid,
                             });
                         }
                         y += PLATE;
@@ -981,6 +1009,34 @@ impl Heights {
                     .unwrap_or(0);
                 rocky[k] |= slope[k] > STEEP;
             }
+        }
+        // Falls: where a river's bed ends over its next pool, that pool's
+        // first column is full up to it, the water coming down.
+        let top = |h: i64| (h + PLATE / 2).div_euclid(PLATE) * PLATE;
+        let mut falls = Vec::new();
+        for j in 0..width {
+            for i in 0..width {
+                let k = (j * width + i) as usize;
+                if water[k] <= top(data[k]) {
+                    continue;
+                }
+                let over = [(-1, 0), (1, 0), (0, -1), (0, 1)]
+                    .iter()
+                    .map(|&(di, dj)| (i + di, j + dj))
+                    .filter(|&(a, b)| (0..width).contains(&a) && (0..width).contains(&b))
+                    .map(|(a, b)| (b * width + a) as usize)
+                    .filter(|&n| water[n] > top(data[n]))
+                    .map(|n| top(data[n]))
+                    .max();
+                if let Some(over) = over
+                    && over > water[k]
+                {
+                    falls.push((k, over));
+                }
+            }
+        }
+        for (k, over) in falls {
+            water[k] = over;
         }
         let max = data
             .iter()

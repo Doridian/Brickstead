@@ -510,7 +510,7 @@ impl Physics {
         for &region in regions {
             for z in region.min.z.div_euclid(STUD)..=(region.max.z - 1).div_euclid(STUD) {
                 for x in region.min.x.div_euclid(STUD)..=(region.max.x - 1).div_euclid(STUD) {
-                    let spans = world.water_spans(x, z, region.min.y * q, region.max.y * q);
+                    let spans = world.fluid_spans(x, z, region.min.y * q, region.max.y * q);
                     if let (Some(first), Some(last)) = (spans.first(), spans.last()) {
                         let (lo, hi) = (first.0.div_euclid(q), last.1.div_euclid(q));
                         let e = self.water.entry((x, z)).or_insert((lo, hi));
@@ -864,7 +864,7 @@ impl Physics {
             return DVec2::ZERO;
         };
         match superbrick_common::worldgen::rivers::at(seed, at.x, at.z) {
-            Some(r) if r.level == top && r.off < r.width + STUD as f64 => r.dir * r.speed,
+            Some(r) if r.stands_at(top) => r.dir * r.speed,
             _ => DVec2::ZERO,
         }
     }

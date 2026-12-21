@@ -75,7 +75,15 @@ struct Globals {
     currents: vec4<f32>,
     // x: the sea's level, camera-relative.
     shore: vec4<f32>,
+    // How far the camera is into the realms over and under the world
+    // (`realms` in worldgen), 0 to 1. x: the sky islands. y: the depths.
+    realm: vec4<f32>,
 };
+
+// What the light of the sky is tinted by in the realms.
+fn realm_tint() -> vec3<f32> {
+    return mix(mix(vec3(1.0), vec3(0.92, 0.88, 1.12), g.realm.x), vec3(1.25, 0.62, 0.42), g.realm.y);
+}
 
 // Light from lamps and from glowing crystals at full strength.
 const LAMP_LIGHT = vec3(1.0, 0.72, 0.4) * 1.5;
@@ -224,6 +232,9 @@ const WAVE_PERIOD = 6400.0;
 const TAU = 6.283185307;
 // The palette's water colour (`colour::WATER`).
 const WATER_COLOUR = 11u;
+// The other fluids' (`colour::LAVA`, `colour::AETHER`).
+const LAVA_COLOUR = 75u;
+const AETHER_COLOUR = 76u;
 // How far (units) red, green and blue light get through the water before
 // most of it is gone.
 const WATER_CLEAR = vec3(45.0, 110.0, 170.0);
@@ -530,10 +541,45 @@ fn shade(base: vec3<f32>, n: vec3<f32>, rel: vec3<f32>, light: vec3<f32>) -> vec
     return fogged(lit_colour(base, n, rel, light), rel);
 }
 
+// How high (units) over the sea the mist lies: it thins by e every so far.
+const MIST_HEIGHT = 170.0;
+
+// How much mist there is between the eye and camera-relative `rel`: it
+// lies in valleys and over water, thinning with height, in drifting banks.
+fn mist(rel: vec3<f32>) -> f32 {
+    if g.shore.y <= 0.0 {
+        return 0.0;
+    }
+    // Its density integrated along the way there.
+    let eye = max(-g.shore.x, 0.0) / MIST_HEIGHT;
+    let there = max(rel.y - g.shore.x, 0.0) / MIST_HEIGHT;
+    let rise = there - eye;
+    var mean = exp(-0.5 * (eye + there));
+    if abs(rise) > 0.02 {
+        mean = (exp(-eye) - exp(-there)) / rise;
+    }
+    let p = (rel.xz + g.water.yz) * (TAU / WAVE_PERIOD);
+    let t = 0.02 * g.water.x;
+    let banks = 1.0 + 0.35 * sin(dot(p, vec2(3.0, 5.0)) + t) + 0.35 * sin(dot(p, vec2(-7.0, 4.0)) - 1.4 * t);
+    return g.shore.y * length(rel) * mean * banks;
+}
+
+// What share of what's at camera-relative `rel` is lost in fog and mist.
+fn haze(rel: vec3<f32>) -> f32 {
+    return 1.0 - exp(-length(rel) * g.sky.w - mist(rel));
+}
+
 // The distance fog over colour `col` at camera-relative `rel`.
 fn fogged(col: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
-    let fog = 1.0 - exp(-length(rel) * g.sky.w);
+    let fog = haze(rel);
     return mix(col, g.sky.rgb, fog);
+}
+
+// The same over something that glows: it shows through fog further than
+// what's lit does, but far off it's lost in it too.
+fn fogged_glow(col: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
+    let fog = haze(rel);
+    return mix(col, g.sky.rgb, fog * fog);
 }
 
 // `shade` without the fog.
@@ -543,7 +589,10 @@ fn lit_colour(base: vec3<f32>, n: vec3<f32>, rel: vec3<f32>, light: vec3<f32>) -
     if sun > 0.0 {
         sun *= sunlight(rel, n);
     }
-    let sky_light = (0.4 + 0.2 * n.y) * g.sun.w * sky * sky;
+    // In the realms light comes from all round, from under too: off the
+    // clouds, or off the lava.
+    let round = max(sky, max(0.62 * g.realm.x, 0.5 * g.realm.y));
+    let sky_light = (0.4 + 0.2 * n.y) * g.sun.w * round * round * realm_tint();
     // Lamps matter less out in the day, as they do to an eye used to it.
     let washed = 1.0 - 0.75 * g.sun.w * sky;
     let glow = (LAMP_LIGHT * light.y * light.y + CRYSTAL_LIGHT * light.z * light.z) * washed;

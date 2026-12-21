@@ -21,6 +21,9 @@ pub struct CableVertex {
 
 /// Sides of a cable's tube.
 const SIDES: usize = 8;
+/// Strands a rope's twisted of, and how many go by in a unit along it.
+const STRANDS: usize = 3;
+const TWIST: f32 = 0.42;
 
 fn pack_normal(n: Vec3) -> u32 {
     let q = |v: f32| ((v.clamp(-1.0, 1.0) * 511.0).round() as i32 & 1023) as u32;
@@ -37,6 +40,19 @@ fn vertex(p: Vec3, n: Vec3, colour: Colour) -> CableVertex {
 
 /// A tube along `pts`, `radii` thick at each, closed at the ends if `caps`.
 fn tube(out: &mut Vec<CableVertex>, pts: &[Vec3], radii: &[f32], colour: Colour, caps: bool) {
+    twisted(out, pts, radii, colour, caps, 0.0);
+}
+
+/// The same, of strands twisted `twist` times round a unit of length: each
+/// corner's turn round them goes in its colour's upper half (`cable.wgsl`).
+fn twisted(
+    out: &mut Vec<CableVertex>,
+    pts: &[Vec3],
+    radii: &[f32],
+    colour: Colour,
+    caps: bool,
+    twist: f32,
+) {
     if pts.len() < 2 {
         return;
     }
@@ -58,14 +74,34 @@ fn tube(out: &mut Vec<CableVertex>, pts: &[Vec3], radii: &[f32], colour: Colour,
             (p + d * radii[i], d)
         }));
     }
-    for w in rings.windows(2) {
+    let mut along = 0.0;
+    for (i, w) in rings.windows(2).enumerate() {
+        let next = along + pts[i].distance(pts[i + 1]);
         for k in 0..SIDES {
             let k1 = (k + 1) % SIDES;
             let (a, b, c, d) = (w[0][k], w[0][k1], w[1][k1], w[1][k]);
-            for (p, nn) in [a, b, c, a, c, d] {
-                out.push(vertex(p, nn, colour));
+            // Strands passed by here, in 32nds.
+            let turn = |s: f32, k: usize| {
+                if twist == 0.0 {
+                    return 0;
+                }
+                let t = s * twist + (STRANDS * k) as f32 / SIDES as f32;
+                ((t * 32.0).round() as u32).min(0x7fff) << 16 | 1 << 31
+            };
+            let corners = [
+                (a, turn(along, k)),
+                (b, turn(along, k + 1)),
+                (c, turn(next, k + 1)),
+                (d, turn(next, k)),
+            ];
+            for i in [0, 1, 2, 0, 2, 3] {
+                let ((p, nn), t) = corners[i];
+                let mut v = vertex(p, nn, colour);
+                v.colour |= t;
+                out.push(v);
             }
         }
+        along = next;
     }
     if caps {
         for (ring, i, flip) in [
@@ -148,6 +184,23 @@ pub fn mesh_cable(
             }
         }
         CableKind::Belt => tube(out, &pts, &vec![r; pts.len()], c.colour(), false),
+        CableKind::Rope => {
+            twisted(out, &pts, &vec![r; pts.len()], c.colour(), true, TWIST);
+            // Wound round each stud it's tied to.
+            for (p, d) in [(a, da), (b, db)] {
+                let u = d.any_orthonormal_vector();
+                let v = d.cross(u);
+                let n = 28;
+                let coil: Vec<Vec3> = (0..=n)
+                    .map(|i| {
+                        let t = i as f32 / n as f32;
+                        let (sin, cos) = (t * 2.0 * std::f32::consts::TAU).sin_cos();
+                        p + (u * cos + v * sin) * 3.7 + d * (0.6 + 1.4 * t)
+                    })
+                    .collect();
+                twisted(out, &coil, &vec![0.8; coil.len()], c.colour(), true, TWIST);
+            }
+        }
         CableKind::Fiber => {
             // The tips go into the holders' holes.
             pts.insert(0, a - da * 3.0);

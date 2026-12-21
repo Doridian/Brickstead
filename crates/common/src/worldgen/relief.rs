@@ -24,7 +24,7 @@
 
 use super::biome::Biome;
 use super::noise::{fbm2, gradient2, hash2, mix};
-use super::{COURSE, PLATE, SEA_LEVEL};
+use super::{COURSE, PLATE, SEA_LEVEL, STUD};
 use crate::colour;
 use crate::shape::Colour;
 
@@ -58,6 +58,8 @@ const FACE: f64 = 0.05;
 const TILT: f64 = 0.18;
 /// The fraction of a step a lip reaches out past its face.
 const REACH: f64 = 0.11;
+/// The furthest a lip reaches out from its face, in units.
+const OUT: i64 = 100;
 /// A lip's thickness, in units.
 const LIP: f64 = (3 * COURSE) as f64;
 
@@ -121,15 +123,28 @@ pub fn mountains(seed: u64, x: f64, z: f64) -> f64 {
 }
 
 /// The land at height `h` cut into terraces where it's cliff country,
-/// with overhanging lips where cliffs are fully formed.
-pub fn terrace(seed: u64, x: f64, z: f64, h: f64, wild: f64) -> Relief {
+/// with overhanging lips where cliffs are fully formed. `land` gives the
+/// land's height, uncut, elsewhere.
+pub fn terrace(
+    seed: u64,
+    x: f64,
+    z: f64,
+    h: f64,
+    wild: f64,
+    land: impl Fn(f64, f64) -> f64,
+) -> Relief {
     let country = smoothstep(0.1, 0.3, fbm2(mix(seed ^ CLIFF_SALT), x, z, CLIFFS)) * wild;
     if country <= 0.0 {
         return Relief::plain(h);
     }
-    let step = 225.0 + 140.0 * gradient2(mix(seed ^ STEP_SALT), x / 9000.0, z / 9000.0);
-    let warp = fbm2(mix(seed ^ WARP_SALT), x, z, &[(900.0, 0.35), (260.0, 0.12)]) * step;
-    let t = (h + warp) / step;
+    // The step at a point where the land's at `h`, and how many steps up
+    // that is.
+    let steps = |x: f64, z: f64, h: f64| {
+        let step = 225.0 + 140.0 * gradient2(mix(seed ^ STEP_SALT), x / 9000.0, z / 9000.0);
+        let warp = fbm2(mix(seed ^ WARP_SALT), x, z, &[(900.0, 0.35), (260.0, 0.12)]) * step;
+        (step, (h + warp) / step)
+    };
+    let (step, t) = steps(x, z, h);
     let n = t.floor();
     let f = t - n;
     let base = n * step;
@@ -149,7 +164,20 @@ pub fn terrace(seed: u64, x: f64, z: f64, h: f64, wild: f64) -> Relief {
     // A lip: the shelf above reaching out over the one below.
     let lip = country >= 1.0
         && (1.0 - FACE - REACH..1.0 - FACE).contains(&f)
-        && gradient2(mix(seed ^ LIP_SALT), x / 1800.0, z / 1800.0) > -0.05;
+        && gradient2(mix(seed ^ LIP_SALT), x / 1800.0, z / 1800.0) > -0.05
+        && {
+            // Only where there's a face near for it to hang from, straight
+            // uphill, and it's lip all the way there: a hilltop that comes
+            // nearly up to the next shelf has none.
+            let at = |dx: f64, dz: f64| steps(x + dx, z + dz, land(x + dx, z + dz)).1;
+            let (gx, gz) = (at(5.0, 0.0) - t, at(0.0, 5.0) - t);
+            let g = (gx * gx + gz * gz).sqrt().max(1e-12);
+            (1..=OUT / STUD)
+                .map(|k| (k * STUD) as f64)
+                .map(|d| at(gx / g * d, gz / g * d) - n)
+                .take_while(|&f| f >= 1.0 - FACE - REACH)
+                .any(|f| f >= 1.0 - FACE)
+        };
     if lip {
         let floor = shelf(f);
         let top = base + step + lift;

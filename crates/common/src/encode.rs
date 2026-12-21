@@ -16,7 +16,7 @@
 //! water   := (format 3 on) count varint, then per wet column, in order:
 //!            how many columns on from the last varint, span count
 //!            varint, then per span: lo - last hi varint, hi - lo
-//!            varint, natural u8 (steps of a sixteenth of a unit, `water.rs`)
+//!            varint, kind u8 (`Span::kind`; steps of a sixteenth of a unit)
 //! ```
 //!
 //! Before format 3 water was bricks of the water colour: they're turned
@@ -34,11 +34,12 @@ use thiserror::Error;
 
 use crate::cable::{CableKind, LocalCable};
 use crate::lattice::{LocalPos, SECTION_SIZE};
+use crate::migrate::Became;
 use crate::orientation::Orientation;
 use crate::section::{BrickFlags, Section, SectionBrick};
 use crate::shape::{BrickKind, Colour, ShapeRegistry};
 
-pub const FORMAT_VERSION: u16 = 3;
+pub const FORMAT_VERSION: u16 = 4;
 
 /// Section metadata stored alongside its bricks.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -166,7 +167,7 @@ fn encode_with(
         for s in spans {
             put_varint(&mut out, (s.lo - last) as u64);
             put_varint(&mut out, (s.hi - s.lo) as u64);
-            out.push(s.natural as u8);
+            out.push(s.kind());
             last = s.hi;
         }
     }
@@ -176,7 +177,8 @@ fn encode_with(
 pub fn decode(data: &[u8], reg: &ShapeRegistry) -> Result<(Section, SectionMeta), DecodeError> {
     let mut r = Reader(data);
     let format = u16::from_le_bytes(r.bytes(2)?.try_into().unwrap());
-    // Format 1 had no brick settings, 2 no water of its own.
+    // Format 1 had no brick settings, 2 no water of its own, 3 no other
+    // fluids.
     if !(1..=FORMAT_VERSION).contains(&format) {
         return Err(DecodeError::Format(format));
     }
@@ -190,20 +192,12 @@ pub fn decode(data: &[u8], reg: &ShapeRegistry) -> Result<(Section, SectionMeta)
         let name_len = r.len(data.len())?;
         let name = std::str::from_utf8(r.bytes(name_len)?)
             .map_err(|_| DecodeError::Invalid("shape name is not UTF-8"))?;
-        // A shape since retired comes back as what took its place.
-        let (shape, state) = match reg.by_name(name) {
-            Some(s) => (s, 0),
-            None => crate::migrate::shape(reg, name)
-                .ok_or_else(|| DecodeError::UnknownShape(name.to_owned()))?,
-        };
         let colour = u16::try_from(r.varint()?).map_err(|_| DecodeError::Invalid("colour"))?;
-        palette.push((
-            BrickKind {
-                shape,
-                colour: Colour(colour),
-            },
-            state,
-        ));
+        // What's since been retired comes back as what took its place.
+        palette.push(
+            crate::migrate::brick(reg, name, Colour(colour))
+                .ok_or_else(|| DecodeError::UnknownShape(name.to_owned()))?,
+        );
     }
 
     let count = r.len(data.len())?;
@@ -251,7 +245,13 @@ pub fn decode(data: &[u8], reg: &ShapeRegistry) -> Result<(Section, SectionMeta)
             colour: Colour(colour),
         });
     }
-    let mut states: Vec<u32> = kinds.iter().map(|k| k.1).collect();
+    let mut states: Vec<u32> = kinds
+        .iter()
+        .map(|k| match k {
+            Became::Brick { state, .. } => *state,
+            _ => 0,
+        })
+        .collect();
     if format >= 2 {
         let mut i = 0;
         for _ in 0..r.len(data.len())? {
@@ -278,12 +278,9 @@ pub fn decode(data: &[u8], reg: &ShapeRegistry) -> Result<(Section, SectionMeta)
                 if hi > HEIGHT as u64 {
                     return Err(bad());
                 }
-                let natural = r.bytes(1)?[0] != 0;
-                spans.push(Span {
-                    lo: lo as u16,
-                    hi: hi as u16,
-                    natural,
-                });
+                // (Format 3 only had water: the same bytes.)
+                let kind = r.bytes(1)?[0];
+                spans.push(Span::of_kind(lo as u16, hi as u16, kind).ok_or_else(bad)?);
                 last = hi;
             }
             water.set(k % COLS, k / COLS, spans);
@@ -294,11 +291,13 @@ pub fn decode(data: &[u8], reg: &ShapeRegistry) -> Result<(Section, SectionMeta)
     }
 
     let mut section = Section::new();
-    for (((pos, (kind, _)), &m), state) in keys.into_iter().zip(kinds).zip(meta_bytes).zip(states) {
+    for (((pos, became), &m), state) in keys.into_iter().zip(kinds).zip(meta_bytes).zip(states) {
         let orient = Orientation::new(m & 0x1f).ok_or(DecodeError::Invalid("orientation"))?;
-        if format < 3 && crate::colour::is_water(kind.colour) {
-            // Water was bricks: it's the section's water now.
-            if let Some(sh) = reg.get(kind.shape) {
+        let kind = match became {
+            Became::Brick { shape, colour, .. } => BrickKind { shape, colour },
+            Became::Gone => continue,
+            Became::Fluid { shape, fluid } => {
+                let Some(sh) = reg.get(shape) else { continue };
                 for b in sh.placed_boxes(orient) {
                     let b = b.translate(pos);
                     let q = crate::water::Q as i32;
@@ -307,14 +306,22 @@ pub fn decode(data: &[u8], reg: &ShapeRegistry) -> Result<(Section, SectionMeta)
                     for z in (b.min.z.max(0) / stud)..(b.max.z.min(SECTION_SIZE) / stud) {
                         for x in (b.min.x.max(0) / stud)..(b.max.x.min(SECTION_SIZE) / stud) {
                             if hi > lo {
-                                water.add(x as usize, z as usize, lo as u16, hi as u16, true);
+                                let (x, z) = (x as usize, z as usize);
+                                let mut spans = water.column(x, z).to_vec();
+                                spans.push(crate::water::Span {
+                                    lo: lo as u16,
+                                    hi: hi as u16,
+                                    natural: true,
+                                    fluid,
+                                });
+                                water.set(x, z, spans);
                             }
                         }
                     }
                 }
+                continue;
             }
-            continue;
-        }
+        };
         section.insert(
             reg,
             SectionBrick {

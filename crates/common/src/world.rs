@@ -12,6 +12,7 @@ use crate::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE, SectionPos, WorldBox, split
 use crate::orientation::{Dir, Orientation};
 use crate::section::{BrickFlags, Section, SectionBrick, Slot};
 use crate::shape::{BrickKind, ShapeId, ShapeRegistry};
+use crate::water::Fluid;
 
 /// A brick with a world position: the minimum corner of its bounding box.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -59,6 +60,10 @@ pub enum PlaceError {
     Overlap(BrickRef),
 }
 
+/// A stretch of a stud column full of a fluid: from, up to (world steps of
+/// `1 / water::Q` unit), whether it's natural, and which fluid.
+pub type FluidSpan = (i64, i64, bool, Fluid);
+
 /// Sections are shared copy-on-write, so cloning a world or handing a
 /// few sections to another thread copies pointers, not bricks.
 #[derive(Clone, Debug, Default)]
@@ -96,15 +101,25 @@ impl World {
         self.sections.remove(&pos)
     }
 
-    /// The water in stud column (x, z) from height `lo` up to `hi` (world
-    /// steps of a sixteenth of a unit, `water.rs`), as (lo, hi, natural) in the same,
-    /// merged across sections. Sections not here have none.
+    /// Only the water of [`fluid_spans`](Self::fluid_spans), as (lo, hi,
+    /// natural).
     pub fn water_spans(&self, x: i64, z: i64, lo: i64, hi: i64) -> Vec<(i64, i64, bool)> {
+        self.fluid_spans(x, z, lo, hi)
+            .into_iter()
+            .filter(|s| s.3 == Fluid::Water)
+            .map(|(a, b, natural, _)| (a, b, natural))
+            .collect()
+    }
+
+    /// The fluids in stud column (x, z) from height `lo` up to `hi` (world
+    /// steps of a sixteenth of a unit, `water.rs`), as (lo, hi, natural, fluid) in the same,
+    /// merged across sections. Sections not here have none.
+    pub fn fluid_spans(&self, x: i64, z: i64, lo: i64, hi: i64) -> Vec<FluidSpan> {
         let (q, size) = (crate::water::Q, SECTION_SIZE as i64);
         let side = crate::water::COLS as i64;
         let (sx, sz) = (x.div_euclid(side), z.div_euclid(side));
         let (cx, cz) = (x.rem_euclid(side) as usize, z.rem_euclid(side) as usize);
-        let mut out: Vec<(i64, i64, bool)> = Vec::new();
+        let mut out: Vec<FluidSpan> = Vec::new();
         let (first, last) = (lo.div_euclid(size * q), (hi - 1).div_euclid(size * q));
         for sy in first..=last {
             let Some(section) = self
@@ -120,8 +135,8 @@ impl World {
                     continue;
                 }
                 match out.last_mut() {
-                    Some(l) if l.1 == a && l.2 == sp.natural => l.1 = b,
-                    _ => out.push((a, b, sp.natural)),
+                    Some(l) if l.1 == a && l.2 == sp.natural && l.3 == sp.fluid => l.1 = b,
+                    _ => out.push((a, b, sp.natural, sp.fluid)),
                 }
             }
         }
@@ -130,19 +145,21 @@ impl World {
 
     /// Whether the world point `p` (units) is in water.
     pub fn wet_at(&self, p: DVec3) -> bool {
+        self.fluid_at(p) == Some(Fluid::Water)
+    }
+
+    /// The fluid at world point `p` (units), if it's in one.
+    pub fn fluid_at(&self, p: DVec3) -> Option<Fluid> {
         let (q, stud) = (
             crate::water::Q as f64,
             crate::lattice::UNITS_PER_STUD as f64,
         );
         let (x, z) = ((p.x / stud).floor() as i64, (p.z / stud).floor() as i64);
         let y = (p.y * q).floor() as i64;
-        !self.water_spans(x, z, y, y + 1).is_empty()
+        self.fluid_spans(x, z, y, y + 1).first().map(|s| s.3)
     }
 
-    /// Replace the water in stud column (x, z) from `lo` up to `hi`
-    /// (world steps of `1 / Q` unit) with `spans` (in the same; clipped to that
-    /// range). Returns the sections it changed (a section not here is
-    /// made, if it gets water).
+    /// [`set_fluid`](Self::set_fluid) with only water.
     pub fn set_water(
         &mut self,
         x: i64,
@@ -150,6 +167,25 @@ impl World {
         lo: i64,
         hi: i64,
         spans: &[(i64, i64, bool)],
+    ) -> Vec<SectionPos> {
+        let spans: Vec<FluidSpan> = spans
+            .iter()
+            .map(|&(a, b, natural)| (a, b, natural, Fluid::Water))
+            .collect();
+        self.set_fluid(x, z, lo, hi, &spans)
+    }
+
+    /// Replace the fluids in stud column (x, z) from `lo` up to `hi`
+    /// (world steps of `1 / Q` unit) with `spans` (in the same; clipped to that
+    /// range). Returns the sections it changed (a section not here is
+    /// made, if it gets water).
+    pub fn set_fluid(
+        &mut self,
+        x: i64,
+        z: i64,
+        lo: i64,
+        hi: i64,
+        spans: &[FluidSpan],
     ) -> Vec<SectionPos> {
         let (q, size) = (crate::water::Q, SECTION_SIZE as i64);
         let side = crate::water::COLS as i64;
@@ -163,20 +199,21 @@ impl World {
             let local = |v: i64| (v - base).clamp(0, size * q) as u16;
             let wets = spans
                 .iter()
-                .any(|&(l, h, _)| local(l.max(lo)) < local(h.min(hi)));
+                .any(|&(l, h, ..)| local(l.max(lo)) < local(h.min(hi)));
             if !self.sections.contains_key(&pos) && !wets {
                 continue;
             }
             let section = self.sections.entry(pos).or_default();
             let (a, b) = (local(lo), local(hi));
             let mut kept = crate::water::cut(section.water().column(cx, cz), a, b);
-            for &(l, h, natural) in spans {
+            for &(l, h, natural, fluid) in spans {
                 let (l, h) = (local(l.max(lo)), local(h.min(hi)));
                 if h > l {
                     kept.push(crate::water::Span {
                         lo: l,
                         hi: h,
                         natural,
+                        fluid,
                     });
                 }
             }

@@ -54,8 +54,9 @@ pub const FLAME: Colour = Colour(39);
 pub const LAMP_OFF: Colour = Colour(40);
 /// The dark stone of the deep layers and volcanoes.
 pub const BASALT: Colour = Colour(41);
-/// Molten rock: glows, and lights what's around it.
-pub const LAVA: Colour = Colour(42);
+/// Half-molten rock, solid: glows, and lights what's around it. (Lava
+/// itself is a fluid: [`LAVA`].)
+pub const MAGMA: Colour = Colour(42);
 /// Glassy black rock where lava cooled fast.
 pub const OBSIDIAN: Colour = Colour(43);
 /// Grey volcanic ash over a volcano's slopes.
@@ -276,7 +277,7 @@ pub const COLOURS: &[ColourDef] = &[
         rgb: [62, 58, 60],
     },
     ColourDef {
-        name: "lava",
+        name: "magma",
         rgb: [255, 96, 16],
     },
     ColourDef {
@@ -407,7 +408,20 @@ pub const COLOURS: &[ColourDef] = &[
         name: "fiber -100%",
         rgb: [255, 140, 130],
     },
+    ColourDef {
+        name: "lava",
+        rgb: [255, 96, 16],
+    },
+    ColourDef {
+        name: "aether",
+        rgb: [176, 150, 255],
+    },
 ];
+
+/// How the fluids besides water are drawn (`water::Fluid`). Not for
+/// building with.
+pub const LAVA: Colour = Colour(75);
+pub const AETHER: Colour = Colour(76);
 
 /// How many of a battery's gauge segments are lit, if its brick has been
 /// recoloured to say ([`BATTERY_0`]).
@@ -423,6 +437,11 @@ pub fn is_water(c: Colour) -> bool {
     c == WATER
 }
 
+/// Whether this is how a fluid is drawn (water or another).
+pub fn is_fluid(c: Colour) -> bool {
+    c == WATER || c == LAVA || c == AETHER
+}
+
 /// Whether bricks of this colour are glass (clear or tinted): solid, but
 /// see-through. Ice is too, so frozen seas still show what's under them.
 pub fn is_glass(c: Colour) -> bool {
@@ -432,7 +451,12 @@ pub fn is_glass(c: Colour) -> bool {
 /// Whether bricks of this colour glow and light what's around them:
 /// lamps, and the crystals that light caves.
 pub fn is_lamp(c: Colour) -> bool {
-    c == LAMP || c == FLAME || c == LAVA || c == CRYSTAL_PINK || c == CRYSTAL_BLUE
+    c == LAMP || c == FLAME || c == MAGMA || c == CRYSTAL_PINK || c == CRYSTAL_BLUE
+}
+
+/// Glows, but shows what's behind it where it isn't a plain block.
+pub fn is_crystal(c: Colour) -> bool {
+    c == CRYSTAL_PINK || c == CRYSTAL_BLUE
 }
 
 /// Whether players build with this colour (not just how something is
@@ -444,13 +468,13 @@ pub fn is_buildable(c: Colour) -> bool {
 /// Whether bricks of this colour are drawn glowing: lamps, and lit light
 /// pipes (which light nothing else).
 pub fn glows(c: Colour) -> bool {
-    is_lamp(c) || is_lit_fiber(c) || c == GAUGE_ON
+    is_lamp(c) || is_lit_fiber(c) || c == GAUGE_ON || c == LAVA || c == AETHER
 }
 
 /// Whether bricks of this colour are see-through (drawn blended, and
 /// hiding only other see-through faces).
 pub fn is_clear(c: Colour) -> bool {
-    is_water(c) || is_glass(c)
+    is_fluid(c) || is_glass(c)
 }
 
 pub fn get(c: Colour) -> Option<&'static ColourDef> {

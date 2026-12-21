@@ -47,13 +47,17 @@ fn golden() {
         hash ^= fnv1a(&blob(&reg, &wg, pos)).rotate_left(offset.x as u32);
     }
     // A volcano's crater, a lava lake far down, an overhanging cliff,
-    // an arch and a flooded cave under the sea.
+    // an arch, a flooded cave under the sea, a rope bridge, an island and
+    // the depths.
     for (k, p) in [
         I64Vec3::new(-5948, 600, -26863),
         I64Vec3::new(-13211, -2600, -19559),
         I64Vec3::new(-8350, 1700, -8350),
         I64Vec3::new(-9100, 0, 10950),
         I64Vec3::new(-5735, -708, -703),
+        I64Vec3::new(-6010, 55, -4071),
+        I64Vec3::new(1500, 53_260, -4400),
+        I64Vec3::new(-5400, -51_260, -7900),
     ]
     .into_iter()
     .enumerate()
@@ -61,9 +65,9 @@ fn golden() {
         let pos = SectionPos::containing(p);
         hash ^= fnv1a(&blob(&reg, &wg, pos)).rotate_left(11 + k as u32);
     }
-    assert_eq!(GEN_VERSION, 31);
+    assert_eq!(GEN_VERSION, 32);
     assert_eq!(
-        hash, 0x9c76_8c21_c3de_4f19,
+        hash, 0xb7e0_a2ce_8ade_2f27,
         "worldgen output changed: {hash:#x}"
     );
 }
@@ -947,24 +951,11 @@ fn deep_caverns_hold_lava_lakes() {
         (-1..=1).flat_map(|a| (-1..=1).flat_map(move |b| (-1..=1).map(move |c| (a, b, c))))
     {
         let pos = SectionPos(mid.0 + IVec3::new(dx, dy, dz));
-        let section = wg.generate(&reg, pos);
-        for (_, b) in section.iter() {
-            world
-                .place(
-                    &reg,
-                    crate::world::Brick {
-                        kind: b.kind,
-                        pos: pos.origin() + b.pos.get().as_i64vec3(),
-                        orient: b.orient,
-                        flags: b.flags,
-                        state: b.state,
-                    },
-                )
-                .unwrap();
-        }
+        world.insert_section(pos, wg.generate(&reg, pos));
     }
     let at = |y: i64| {
-        let mut c = None;
+        let mid = I64Vec3::new(x, y, z).as_dvec3() + 0.5;
+        let mut c = world.fluid_at(mid).map(|f| f.colour());
         world.query(
             &reg,
             crate::lattice::WorldBox {
@@ -1032,7 +1023,7 @@ fn volcanoes_have_lava_and_stand_alone() {
         })
         .max_by_key(|(_, b)| b.pos.get().y)
         .map(|(_, b)| b.kind.colour);
-    assert_eq!(top, Some(colour::LAVA));
+    assert_eq!(top, Some(colour::MAGMA));
 }
 
 /// Dev timing (`--ignored --nocapture`, release): generating the surface
@@ -1231,6 +1222,46 @@ fn rivers_have_no_walls_of_water() {
     );
 }
 
+/// Falls are whole: where a river's bed ends over its next pool, water
+/// comes down all the way, with no bare rock between, and no dry land
+/// beside its water is lower than it.
+#[test]
+fn falls_are_whole() {
+    let reg = ShapeRegistry::builtin();
+    let wg = WorldGen::new(4, &reg);
+    let (mut wet, mut falls) = (0, 0);
+    // Down the mountains by the showroom, and by some tight bends.
+    let around = |x: i64, z: i64, r: i64| {
+        let (i, j) = (x.div_euclid(SIZE), z.div_euclid(SIZE));
+        (j - r..=j + r).flat_map(move |j| (i - r..=i + r).map(move |i| (i, j)))
+    };
+    for (i, j) in around(8850, 43402, 8).chain(around(-3285, 8635, 2)) {
+        let h = Heights::new(&wg, I64Vec3::new(i * SIZE, 0, j * SIZE));
+        let top = |k: usize| (h.data[k] + PLATE / 2).div_euclid(PLATE) * PLATE;
+        let edge = MAX_SLOT / STUD;
+        for b in edge..h.width - edge {
+            for a in edge..h.width - edge {
+                let k = (b * h.width + a) as usize;
+                if h.water[k] <= top(k) || h.water[k] == SEA_LEVEL {
+                    continue;
+                }
+                wet += 1;
+                for (da, db) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                    let n = ((b + db) * h.width + a + da) as usize;
+                    let at = (h.x0 + (a + da) * STUD, h.z0 + (b + db) * STUD);
+                    if h.water[n] > top(n) {
+                        falls += (h.water[k] - h.water[n] >= 2 * COURSE) as usize;
+                        assert!(h.water[n] >= top(k), "a gap in the fall at {at:?}");
+                    } else {
+                        assert!(top(n) >= h.water[k] - 2 * PLATE, "open water by {at:?}");
+                    }
+                }
+            }
+        }
+    }
+    assert!(wet > 5000 && falls > 50, "{wet} wet, {falls} falls");
+}
+
 /// No tree, lone or in a grove, stands in a river.
 #[test]
 fn trees_dont_grow_in_rivers() {
@@ -1298,4 +1329,50 @@ fn castles_have_gates_where_roads_come_in() {
         castles > 0 && more > 0,
         "{castles} castles, {more} with gates beyond the front"
     );
+}
+
+/// Every rope of a suspension bridge is tied to a stud at both ends, and
+/// has nothing in its way.
+#[test]
+fn bridge_ropes_are_tied_to_studs() {
+    use crate::cable::{self, CableKind};
+    let reg = ShapeRegistry::builtin();
+    let wg = WorldGen::new(SEED, &reg);
+    let bridges = roads::bridge_sample(SEED, 12);
+    let (_, at) = bridges
+        .iter()
+        .find(|b| b.0.contains("Suspension"))
+        .expect("a suspension bridge near spawn");
+    let mid = SectionPos::containing(*at).0;
+    let mut world = crate::world::World::new();
+    for z in -2..=2 {
+        for y in -1..=1 {
+            for x in -2..=2 {
+                let p = SectionPos(mid + IVec3::new(x, y, z));
+                world.insert_section(p, wg.generate(&reg, p));
+            }
+        }
+    }
+    let ropes = world.cables_near(SectionPos(mid), 1);
+    assert!(ropes.len() > 20, "{} ropes", ropes.len());
+    for c in ropes {
+        assert_eq!(c.kind(), CableKind::Rope);
+        for (p, d) in [(c.a(), c.dir_a()), (c.b(), c.dir_b())] {
+            let mut tied = false;
+            let inside = p - d.vec().as_i64vec3();
+            let cell = crate::lattice::WorldBox {
+                min: inside,
+                max: inside + 1,
+            };
+            world.query(&reg, cell, |_, b| {
+                tied |=
+                    cable::exits_of(&reg, &b, CableKind::Rope).is_some_and(|e| e.contains(&(p, d)));
+            });
+            assert!(tied, "{c:?} isn't tied at {p}");
+        }
+        let (_, clear) = c.path(c.a(), |x, z, lo, hi| {
+            cable::column_top(&reg, &world, x, z, lo, hi)
+        });
+        assert!(clear, "{c:?} is in something's way");
+    }
 }

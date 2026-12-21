@@ -682,9 +682,10 @@ pub fn parts(
 }
 
 /// The parts that are cables: wires join power networks, fibres signal
-/// networks.
+/// networks. (Rope carries nothing.)
 pub fn cable_parts(cables: impl Iterator<Item = Cable>) -> Vec<Part> {
     cables
+        .filter(|c| c.kind() != CableKind::Rope)
         .map(|c| {
             let [a, b] = if c.kind() == CableKind::Fiber {
                 c.outer_cells()
@@ -696,7 +697,7 @@ pub fn cable_parts(cables: impl Iterator<Item = Cable>) -> Vec<Part> {
                 lo: a,
                 hi: a,
                 role: match c.kind() {
-                    CableKind::Wire => Role::Wire,
+                    CableKind::Wire | CableKind::Rope => Role::Wire,
                     CableKind::Fiber => Role::Fiber,
                     CableKind::Belt => Role::Belt(c.b()),
                 },

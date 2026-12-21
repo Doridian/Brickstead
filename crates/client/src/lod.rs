@@ -7,9 +7,11 @@
 //! merged tops and cliff sides in the ordinary quad format, in cell units.
 //! Player edits don't show in the distance yet.
 
-use glam::{DVec2, DVec3, IVec2};
+use glam::{DVec2, DVec3, IVec2, IVec3};
 use superbrick_common::colour::{BROWN, DARK_GREY};
 use superbrick_common::lattice::SECTION_SIZE;
+use superbrick_common::shape::Colour;
+use superbrick_common::worldgen::realms::{self, Isles, Layer};
 use superbrick_common::worldgen::{SEA_LEVEL, Tree, WorldGen, rocks_in, towns, trees_in};
 
 use crate::mesh::{Quad, SectionMesh, pack_pos};
@@ -45,6 +47,7 @@ pub fn hidden(col: IVec2, centre: IVec2) -> bool {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct LodKey {
+    pub layer: Layer,
     pub level: u8,
     /// Node coordinates: columns `x * span .. (x + 1) * span`.
     pub x: i32,
@@ -70,7 +73,9 @@ impl LodKey {
 
     fn children(self) -> [LodKey; 4] {
         let (x, z, level) = (self.x * 2, self.z * 2, self.level - 1);
+        let layer = self.layer;
         [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(dx, dz)| LodKey {
+            layer,
             level,
             x: x + dx,
             z: z + dz,
@@ -93,13 +98,26 @@ pub struct LodMesh {
     pub mesh: SectionMesh,
 }
 
-/// The nodes to draw around `cam`: finer near it, coarser further out,
+fn is_water_top(q: &Quad) -> bool {
+    (q.size >> 20) & 7 == 2 && q.colour == superbrick_common::colour::WATER.0 as u32
+}
+
+impl LodMesh {
+    /// How many of the last quads are water's surface.
+    pub fn water_quads(&self) -> u32 {
+        let water = self.mesh.quads.iter().rev();
+        water.take_while(|q| is_water_top(q)).count() as u32
+    }
+}
+
+/// The nodes of `layer` to draw around `cam`: finer near it, coarser further out,
 /// none over a column `full` says is drawn in full detail.
-pub fn select(cam: DVec3, full: impl Fn(IVec2) -> bool) -> Vec<LodKey> {
+pub fn select(layer: Layer, cam: DVec3, full: impl Fn(IVec2) -> bool) -> Vec<LodKey> {
     let p = DVec2::new(cam.x, cam.z) / SECTION_SIZE as f64;
     // Full-detail columns are within this many columns of the camera.
     let full_reach = superbrick_server::STREAM_RADIUS as f64 + 1.0;
     let top = LodKey {
+        layer,
         level: MAX_LEVEL,
         x: 0,
         z: 0,
@@ -112,6 +130,7 @@ pub fn select(cam: DVec3, full: impl Fn(IVec2) -> bool) -> Vec<LodKey> {
     for z in -reach..=reach {
         for x in -reach..=reach {
             let key = LodKey {
+                layer,
                 level: MAX_LEVEL,
                 x: centre.x + x,
                 z: centre.y + z,
@@ -138,6 +157,10 @@ pub fn select(cam: DVec3, full: impl Fn(IVec2) -> bool) -> Vec<LodKey> {
 
 /// Build a node from the generator's height field.
 pub fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
+    if key.layer == Layer::Sky {
+        return sky_mesh(wg, key);
+    }
+    let hell = key.layer == Layer::Hell;
     let cell = key.cell();
     let (ox, oz) = key.origin();
     // Heights in cells, with a one-cell border for the sides.
@@ -146,11 +169,20 @@ pub fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
     // Each cell's top: water (or ice) at sea level under the sea, else
     // the biome's ground.
     let mut tops = [0u16; B * B];
+    // Side colour below each cell's top: earth, or a building's walls.
+    let mut sides = [BROWN.0; B * B];
     let sea = (SEA_LEVEL + cell / 2).div_euclid(cell);
     for j in 0..B {
         for i in 0..B {
             let x = ox + (i as i64 - 1) * cell + cell / 2;
             let z = oz + (j as i64 - 1) * cell + cell / 2;
+            if hell {
+                let (h, top, side) = realms::hell_far(wg.seed(), x, z);
+                heights[j * B + i] = (h + cell / 2).div_euclid(cell);
+                tops[j * B + i] = top.0;
+                sides[j * B + i] = side.0;
+                continue;
+            }
             let h = wg.surface_height(x, z);
             tops[j * B + i] = wg.surface_colour(x, z, h).0;
             // Rivers stand above the land too.
@@ -170,9 +202,9 @@ pub fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
                     .max(if h < level { water } else { i64::MIN });
         }
     }
-    // Side colour below each cell's top: earth, or a building's walls.
-    let mut sides = [BROWN.0; B * B];
-    raise_towns(wg, key, &mut heights, &mut tops, &mut sides);
+    if !hell {
+        raise_towns(wg, key, &mut heights, &mut tops, &mut sides);
+    }
     let top_colour = |i: i64, j: i64| tops[(j + 1) as usize * B + (i + 1) as usize];
     let side_colour = |i: i64, j: i64| sides[(j + 1) as usize * B + (i + 1) as usize];
     let base = *heights.iter().min().expect("non-empty");
@@ -309,28 +341,177 @@ pub fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
             quad([x0, y0, z1], w, h, 4, colour);
             quad([x0, y0, z0], w, h, 5, colour);
         };
-        rocks_in(wg, (ox, ox + size), (oz, oz + size), |r| {
-            let (w, d) = r.footprint();
-            let (x, z) = (r.x - ox, r.z - oz);
-            let top = r.ground + if r.big { 2 * 12 } else { 12 };
-            cuboid([x, r.ground, z], [x + w, top, z + d], DARK_GREY.0);
-        });
-        trees_in(wg, (ox, ox + size), (oz, oz + size), |t: Tree| {
-            let (x, z) = (t.x - ox, t.z - oz);
-            let top = t.ground + t.trunk;
-            let w = t.width;
-            cuboid([x, t.ground, z], [x + w, top, z + w], BROWN.0);
-            let inset = (t.canopy - w) / 2;
-            cuboid(
-                [x - inset, top, z - inset],
-                [x + w + inset, top + t.crown, z + w + inset],
-                t.leaves.0,
-            );
-        });
+        let (xs, zs) = ((ox, ox + size), (oz, oz + size));
+        if hell {
+            let mut far = |lo: DVec3, hi: DVec3, c: Colour| {
+                let (lo, hi) = (lo.as_i64vec3(), hi.as_i64vec3());
+                // Each belongs to the node its corner is in.
+                if (xs.0..xs.1).contains(&lo.x) && (zs.0..zs.1).contains(&lo.z) {
+                    let o = glam::I64Vec3::new(ox, 0, oz);
+                    cuboid((lo - o).to_array(), (hi - o).to_array(), c.0);
+                }
+            };
+            realms::crags_far(wg.seed(), xs, zs, &mut far);
+            realms::hell_features(wg.seed(), xs, zs, |f| {
+                f.boxes().into_iter().for_each(|(a, b, c)| far(a, b, c));
+            });
+        }
+        if !hell {
+            rocks_in(wg, xs, zs, |r| {
+                let (w, d) = r.footprint();
+                let (x, z) = (r.x - ox, r.z - oz);
+                let top = r.ground + if r.big { 2 * 12 } else { 12 };
+                cuboid([x, r.ground, z], [x + w, top, z + d], DARK_GREY.0);
+            });
+            trees_in(wg, xs, zs, |t: Tree| {
+                let (x, z) = (t.x - ox, t.z - oz);
+                let top = t.ground + t.trunk;
+                let w = t.width;
+                cuboid([x, t.ground, z], [x + w, top, z + w], BROWN.0);
+                let inset = (t.canopy - w) / 2;
+                cuboid(
+                    [x - inset, top, z - inset],
+                    [x + w + inset, top + t.crown, z + w + inset],
+                    t.leaves.0,
+                );
+            });
+        }
     }
 
+    // Water last, for the renderer to draw it again (`water_quads`).
+    quads.sort_by_key(is_water_top);
     LodMesh {
         origin: DVec3::new(ox as f64, (base * cell) as f64, oz as f64),
+        scale: cell as f32,
+        mesh: SectionMesh {
+            quads,
+            ..Default::default()
+        },
+    }
+}
+
+/// Build a node of the sky: its islands' tops, undersides and sides, and
+/// what stands on them.
+fn sky_mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
+    let cell = key.cell();
+    let (ox, oz) = key.origin();
+    let n = CELLS as i64;
+    let size = n * cell;
+    let near = |v: i64| (v - 2 * cell, v + size + 2 * cell);
+    let isles = Isles::near(wg.seed(), near(ox), near(oz));
+    let empty = |scale| LodMesh {
+        origin: DVec3::new(ox as f64, 0.0, oz as f64),
+        scale,
+        mesh: SectionMesh::default(),
+    };
+    // The slabs of each cell, with a one-cell border, from and to in
+    // cells, and which island's they are.
+    const B: i64 = CELLS as i64 + 2;
+    let slabs: Vec<Vec<(i32, i32, usize)>> = (0..B * B)
+        .map(|k| {
+            let at = |o: i64, i: i64| o + (i - 1) * cell + cell / 2;
+            isles
+                .at(at(ox, k % B), at(oz, k / B))
+                .into_iter()
+                .map(|s| {
+                    let lo = (s.bottom + cell / 2).div_euclid(cell);
+                    let hi = (s.top + cell / 2).div_euclid(cell).max(lo + 1);
+                    (lo as i32, hi as i32, s.of)
+                })
+                .collect()
+        })
+        .collect();
+    let Some(base) = slabs.iter().flatten().map(|s| s.0).min() else {
+        return empty(cell as f32);
+    };
+    let at = |i: i64, j: i64| &slabs[((j + 1) * B + i + 1) as usize];
+    let mut quads = Vec::new();
+    let mut quad = |p: [i32; 3], u: i32, v: i32, face: u32, colour: Colour| {
+        quads.push(Quad {
+            pos: pack_pos(p),
+            size: u as u32 | (v as u32) << 10 | face << 20,
+            colour: colour.0 as u32,
+        });
+    };
+    // Tops and undersides, merged along x.
+    for j in 0..n {
+        for i in 0..n {
+            for &(lo, hi, of) in at(i, j) {
+                let (turf, rock) = isles.colours(of);
+                for (level, face, colour, top) in [(hi, 2, turf, true), (lo, 3, rock, false)] {
+                    let same = |i: i64| {
+                        at(i, j)
+                            .iter()
+                            .any(|s| s.2 == of && level == if top { s.1 } else { s.0 })
+                    };
+                    if i > 0 && same(i - 1) {
+                        continue;
+                    }
+                    let mut w = 1;
+                    while i + w < n && same(i + w) {
+                        w += 1;
+                    }
+                    quad(
+                        [i as i32, level - base, j as i32],
+                        1,
+                        w as i32,
+                        face,
+                        colour,
+                    );
+                }
+                // Sides: what of it the cell beside doesn't cover.
+                for (dx, dz, face) in [(1, 0, 0u32), (-1, 0, 1), (0, 1, 4), (0, -1, 5)] {
+                    let mut open = vec![(lo, hi)];
+                    for &(a, b, _) in at(i + dx, j + dz) {
+                        open = open
+                            .into_iter()
+                            .flat_map(|(lo, hi)| [(lo, hi.min(a)), (lo.max(b), hi)])
+                            .filter(|(lo, hi)| lo < hi)
+                            .collect();
+                    }
+                    let x = (i + dx.max(0)) as i32;
+                    let z = (j + dz.max(0)) as i32;
+                    for (a, b) in open {
+                        let split = if b == hi { (hi - 1).max(a) } else { b };
+                        for (a, b, colour) in [(a, split, rock), (split, b, turf)] {
+                            if a >= b {
+                                continue;
+                            }
+                            if dx != 0 {
+                                quad([x, a - base, z], b - a, 1, face, colour);
+                            } else {
+                                quad([x, a - base, z], 1, b - a, face, colour);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if key.level <= TREE_LEVEL {
+        realms::sky_features(wg.seed(), (ox, ox + size), (oz, oz + size), |f| {
+            if !(ox..ox + size).contains(&(f.at.x as i64))
+                || !(oz..oz + size).contains(&(f.at.z as i64))
+            {
+                return;
+            }
+            for (a, b, c) in f.boxes() {
+                let o = DVec3::new(ox as f64, base as f64 * cell as f64, oz as f64);
+                let r = |v: DVec3| ((v - o) / cell as f64).round().as_ivec3();
+                let lo = r(a).clamp(IVec3::ZERO, IVec3::splat(1000));
+                let hi = r(b).max(lo + 1).min(IVec3::splat(1023));
+                let (p, s) = (lo, hi - lo);
+                quad([p.x, hi.y, p.z], s.z, s.x, 2, c);
+                quad([p.x, p.y, p.z], s.z, s.x, 3, c);
+                quad([hi.x, p.y, p.z], s.y, s.z, 0, c);
+                quad([p.x, p.y, p.z], s.y, s.z, 1, c);
+                quad([p.x, p.y, hi.z], s.x, s.y, 4, c);
+                quad([p.x, p.y, p.z], s.x, s.y, 5, c);
+            }
+        });
+    }
+    LodMesh {
+        origin: DVec3::new(ox as f64, (base as i64 * cell) as f64, oz as f64),
         scale: cell as f32,
         mesh: SectionMesh {
             quads,
@@ -425,7 +606,7 @@ mod tests {
         let cam = DVec3::new(1234.0, 0.0, -5678.0);
         let c = (DVec2::new(cam.x, cam.z) / 640.0).floor().as_ivec2();
         let full = |col: IVec2| (col - c).length_squared() <= 16;
-        let keys = select(cam, full);
+        let keys = select(Layer::Ground, cam, full);
         let cols = coverage(&keys);
         // Everything near is covered, except exactly the full-detail area.
         for z in -40..=40 {
@@ -443,7 +624,15 @@ mod tests {
     fn a_node_has_tops_everywhere() {
         let wg = WorldGen::new(1, &ShapeRegistry::builtin());
         for level in [1, 3, MAX_LEVEL] {
-            let m = mesh(&wg, LodKey { level, x: -1, z: 2 });
+            let m = mesh(
+                &wg,
+                LodKey {
+                    layer: Layer::Ground,
+                    level,
+                    x: -1,
+                    z: 2,
+                },
+            );
             let top_area: i64 = m
                 .mesh
                 .quads
@@ -473,6 +662,7 @@ mod tests {
         let t = t.as_ref().as_ref().expect("a town by spawn");
         let span = SECTION_SIZE as i64;
         let key = LodKey {
+            layer: Layer::Ground,
             level: 1,
             x: (t.x0 + t.size / 2).div_euclid(span) as i32,
             z: (t.z0 + t.size / 2).div_euclid(span) as i32,

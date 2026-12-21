@@ -15,6 +15,8 @@
 //! Like towns, a road is planned from its two towns alone, so any section
 //! can ask which roads reach it.
 
+use crate::cable::{Cable, CableKind};
+use crate::orientation::Dir;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -47,6 +49,9 @@ const PIERS: i64 = 12;
 /// The deepest a road cuts into the land: no road goes through a
 /// mountain.
 const MAX_CUT: i64 = 30 * COURSE;
+
+/// The most a road climbs or drops in a `STEP`: as steep as stairs.
+const STEEPEST: i64 = STEP;
 
 /// Kinds of road, widest first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -487,10 +492,32 @@ fn plan(seed: u64, a: &Town, b: &Town, x_first: bool) -> Option<Road> {
         return None;
     }
     let turn = (corner.0 - pa.0).abs() + (corner.1 - pa.1).abs();
-    let bridges = bridges(&raw, &mut heights, turn, |i| {
+    // Where it crosses a river, how high its banks are.
+    let rivers: Vec<Option<i64>> = (0..raw.len())
+        .map(|i| {
+            let (x, z) = at(i as i64 * STEP);
+            if towns::at(seed, x, z, true).is_some_and(|t| t.is_some()) {
+                return None;
+            }
+            super::rivers::at(seed, x as f64, z as f64)
+                .filter(|r| r.off < r.width + STEP as f64)
+                .map(|r| r.bank)
+        })
+        .collect();
+    let bridges = bridges(&raw, &rivers, &mut heights, turn, |i| {
         let (x, z) = at(i as i64 * STEP);
         inside(a, x, z) || inside(b, x, z)
     })?;
+    // Up a cliff, or from one bridge to another far above it: no road goes
+    // there.
+    let on = |k: usize| {
+        let s = k as i64 * STEP;
+        legs.iter()
+            .any(|l| (l.s0..=l.s0 + l.hi - l.lo).contains(&s))
+    };
+    if (1..heights.len()).any(|k| on(k) && (heights[k] - heights[k - 1]).abs() > STEEPEST) {
+        return None;
+    }
     Some(Road {
         class,
         legs,
@@ -501,13 +528,15 @@ fn plan(seed: u64, a: &Town, b: &Town, x_first: bool) -> Option<Road> {
     })
 }
 
-/// Bridges along a road with the land's heights `raw` and its own
+/// Bridges along a road with the land's heights `raw`, the levels of the
+/// `rivers` it crosses and its own
 /// `heights` (every `STEP`), which are raised to each deck and ramp up to
 /// it; `turn` is how far along the road turns its corner, and `in_town`
 /// says which samples are in a town. None if the road would need too long
 /// a bridge, one over too deep water, or more bridge than road.
 fn bridges(
     raw: &[i64],
+    rivers: &[Option<i64>],
     heights: &mut [i64],
     turn: i64,
     in_town: impl Fn(usize) -> bool,
@@ -515,7 +544,10 @@ fn bridges(
     let n = raw.len();
     // Water, or ground well below the road.
     let low: Vec<bool> = (0..n)
-        .map(|i| !in_town(i) && (raw[i] < SEA_LEVEL || raw[i] < heights[i] - 5 * COURSE))
+        .map(|i| {
+            let deep = raw[i] < SEA_LEVEL || raw[i] < heights[i] - 5 * COURSE;
+            !in_town(i) && (deep || rivers[i].is_some())
+        })
         .collect();
     let mut spans = Vec::new();
     let mut i = 0;
@@ -537,7 +569,10 @@ fn bridges(
         total += len;
         // From the dry samples either side.
         let (a, b) = (i.saturating_sub(1), (j + 1).min(n - 1));
-        let h = heights[a].max(heights[b]).max(SEA_LEVEL + 3 * COURSE);
+        let river = rivers[i..=j].iter().flatten().max();
+        let h = heights[a]
+            .max(heights[b])
+            .max(river.map_or(SEA_LEVEL, |&r| r + COURSE) + 3 * COURSE);
         let h = (h + PLATE - 1).div_euclid(PLATE) * PLATE;
         spans.push((a, b, h));
         i = j + 1;
@@ -959,26 +994,15 @@ fn suspension(
     x: (i64, i64),
     z: (i64, i64),
 ) {
-    let len = br.s1 - br.s0;
-    let snap = |s: i64| s.div_euclid(2 * STUD) * 2 * STUD;
-    let (Some((leg, ta)), Some((_, tb))) = (
-        road.locate(snap(br.s0 + len / 6)),
-        road.locate(snap(br.s1 - len / 6)),
-    ) else {
+    let Some(sus) = Suspension::new(road, br) else {
         return;
     };
-    let snap_t = |t: i64| t.div_euclid(2 * STUD) * 2 * STUD;
-    let (ta, tb) = (snap_t(ta.min(tb)), snap_t(ta.max(tb)));
     let w = road.class.width();
-    let low_side = leg.at - road.half();
-    let place = |t: i64, across: i64| {
-        let p = low_side + across * STUD;
-        if leg.along_x { (t, p) } else { (p, t) }
-    };
+    let place = |t: i64, across: i64| sus.place(t, across);
     let inside = |(px, pz): (i64, i64)| (x.0..x.1).contains(&px) && (z.0..z.1).contains(&pz);
-    let top = br.h + 16 * COURSE;
+    let top = sus.top;
     let half = (w + 4) / 2;
-    for t in [ta, tb] {
+    for t in sus.towers {
         for across in [-2, w] {
             let (px, pz) = place(t, across);
             if inside((px, pz)) {
@@ -995,38 +1019,115 @@ fn suspension(
         for across in [-2, -2 + half] {
             let (px, pz) = place(t, across);
             if inside((px, pz)) {
-                let yaw = if leg.along_x { 0 } else { 1 };
+                let yaw = if sus.along_x { 0 } else { 1 };
                 b.put(&format!("plate_2x{half}"), px, top, pz, yaw, colour::RED);
             }
         }
     }
-    // Hangers every 4 studs, from the kerb up to the cable.
-    let ends = |s: i64| road.locate(s).map(|(_, t)| snap_t(t));
-    let (Some(e0), Some(e1)) = (ends(br.s0 + STEP), ends(br.s1 - STEP)) else {
-        return;
-    };
-    let (e0, e1) = (e0.min(e1), e0.max(e1));
-    let (low, high) = (br.h + 2 * COURSE, top - COURSE);
-    let mut t = e0.div_euclid(4 * STUD) * 4 * STUD + 4 * STUD;
-    while t < e1 - 2 * STUD {
-        // How far up the cable is, 0 at its lowest and 1 at a tower.
-        let up = if t <= ta {
-            (t - e0) as f64 / (ta - e0).max(1) as f64
-        } else if t >= tb {
-            (e1 - t) as f64 / (e1 - tb).max(1) as f64
-        } else {
-            ((2 * t - ta - tb) as f64 / (tb - ta) as f64).abs()
-        };
-        let y = low + (((high - low) as f64 * up * up) as i64).div_euclid(PLATE) * PLATE;
-        let tower = (t - ta).abs() < 3 * STUD || (t - tb).abs() < 3 * STUD;
+    for &(t, y) in &sus.hangers {
         for across in [0, w - 1] {
             let (px, pz) = place(t, across);
-            if inside((px, pz)) && !tower {
+            if inside((px, pz)) {
                 column(b, "1x1", px, (br.h + COURSE, y), pz, colour::DARK_GREY);
                 b.put("round_plate_1x1", px, y, pz, 0, colour::RED);
             }
         }
-        t += 4 * STUD;
+    }
+}
+
+/// Where a suspension bridge's parts stand. `t` runs along the road (x or
+/// z), and `across` counts studs from the deck's low side.
+struct Suspension {
+    along_x: bool,
+    low_side: i64,
+    towers: [i64; 2],
+    /// The towers' tops, under the beam across them.
+    top: i64,
+    /// Where each hanger is, and how high it reaches (under its cap).
+    hangers: Vec<(i64, i64)>,
+}
+
+impl Suspension {
+    fn new(road: &Road, br: &Bridge) -> Option<Self> {
+        let len = br.s1 - br.s0;
+        let snap = |s: i64| s.div_euclid(2 * STUD) * 2 * STUD;
+        let (leg, ta) = road.locate(snap(br.s0 + len / 6))?;
+        let (_, tb) = road.locate(snap(br.s1 - len / 6))?;
+        let (ta, tb) = (snap(ta.min(tb)), snap(ta.max(tb)));
+        let top = br.h + 16 * COURSE;
+        let mut out = Self {
+            along_x: leg.along_x,
+            low_side: leg.at - road.half(),
+            towers: [ta, tb],
+            top,
+            hangers: Vec::new(),
+        };
+        // Hangers every 4 studs, from the kerb up to the cable.
+        let ends = |s: i64| road.locate(s).map(|(_, t)| snap(t));
+        let (Some(e0), Some(e1)) = (ends(br.s0 + STEP), ends(br.s1 - STEP)) else {
+            return Some(out);
+        };
+        let (e0, e1) = (e0.min(e1), e0.max(e1));
+        let (low, high) = (br.h + 2 * COURSE, top - COURSE);
+        let mut t = e0.div_euclid(4 * STUD) * 4 * STUD + 4 * STUD;
+        while t < e1 - 2 * STUD {
+            // How far up the cable is, 0 at its lowest and 1 at a tower.
+            let up = if t <= ta {
+                (t - e0) as f64 / (ta - e0).max(1) as f64
+            } else if t >= tb {
+                (e1 - t) as f64 / (e1 - tb).max(1) as f64
+            } else {
+                ((2 * t - ta - tb) as f64 / (tb - ta) as f64).abs()
+            };
+            let y = low + (((high - low) as f64 * up * up) as i64).div_euclid(PLATE) * PLATE;
+            let tower = (t - ta).abs() < 3 * STUD || (t - tb).abs() < 3 * STUD;
+            if !tower {
+                out.hangers.push((t, y));
+            }
+            t += 4 * STUD;
+        }
+        Some(out)
+    }
+
+    /// The corner of the stud column at `t`, `across`.
+    fn place(&self, t: i64, across: i64) -> (i64, i64) {
+        let p = self.low_side + across * STUD;
+        if self.along_x { (t, p) } else { (p, t) }
+    }
+}
+
+/// The ropes of every suspension bridge that start in the area: along each
+/// side of the deck, from cap to cap of the hangers and over the towers.
+pub fn ropes(seed: u64, x: (i64, i64), z: (i64, i64), mut emit: impl FnMut(Cable)) {
+    for r in roads_in(seed, x, z) {
+        let road = r.as_ref().as_ref().expect("only roads");
+        for br in &road.bridges {
+            if br.style != Style::Suspension {
+                continue;
+            }
+            let Some(sus) = Suspension::new(road, br) else {
+                continue;
+            };
+            // The studs it's tied to: the caps', and the beams' at the
+            // towers.
+            let mut ties = sus.hangers.clone();
+            ties.extend(sus.towers.map(|t| (t, sus.top)));
+            ties.sort_unstable();
+            for across in [0, road.class.width() - 1] {
+                let stud = |&(t, y): &(i64, i64)| {
+                    let (px, pz) = sus.place(t, across);
+                    let at = glam::I64Vec3::new(px + STUD / 2, y + PLATE, pz + STUD / 2);
+                    (at, Dir::PosY)
+                };
+                for w in ties.windows(2) {
+                    let c = Cable::new(stud(&w[0]), stud(&w[1]), CableKind::Rope, colour::TAN);
+                    let a = c.a();
+                    if c.valid() && (x.0..x.1).contains(&a.x) && (z.0..z.1).contains(&a.z) {
+                        emit(c);
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1089,4 +1190,33 @@ pub fn bridge_sample(seed: u64, r: i64) -> Vec<(String, glam::I64Vec3)> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// No road jumps up a cliff or between bridges at different heights,
+    /// and there are still plenty of roads.
+    #[test]
+    fn roads_climb_gently() {
+        for seed in [1, 4, 55] {
+            let mut roads = 0;
+            for (tx, tz) in (-14..14).flat_map(|tz| (-14..14).map(move |tx| (tx, tz))) {
+                for city in [false, true] {
+                    let r = road(seed, tx, tz, city);
+                    let Some(r) = r.as_ref() else { continue };
+                    roads += 1;
+                    for l in &r.legs {
+                        for s in (l.s0..l.s0 + l.hi - l.lo).step_by(STEP as usize) {
+                            let climb = (r.height(s + STEP) - r.height(s)).abs();
+                            assert!(climb <= STEEPEST + PLATE, "{climb} at {s} of {l:?}");
+                        }
+                    }
+                }
+            }
+            eprintln!("seed {seed}: {roads} roads");
+            assert!(roads > 50, "{roads} roads");
+        }
+    }
 }

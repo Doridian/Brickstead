@@ -25,8 +25,10 @@ use superbrick_common::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE, SectionPos, Wor
 use superbrick_common::orientation::Dir;
 use superbrick_common::protocol::{ClientMsg, EditOp, SectionData, ServerMsg, WaterColumn};
 use superbrick_common::shape::ShapeRegistry;
+use superbrick_common::water::Fluid;
 use superbrick_common::world::{Brick, World};
 use superbrick_common::worldgen::GEN_VERSION;
+use superbrick_common::worldgen::realms::Layer;
 
 use crate::jobs::{self, Context, Done, Job, Jobs};
 
@@ -117,7 +119,7 @@ pub struct Terrain {
     jobs: Jobs,
     world: World,
     /// Top section of each column the server has announced.
-    columns: HashMap<IVec2, i32>,
+    columns: HashMap<Slab, i32>,
     /// Sections received but not yet handed to a job.
     incoming: VecDeque<(SectionPos, SectionData)>,
     /// Generate or decode jobs in flight.
@@ -146,7 +148,9 @@ pub struct Terrain {
     /// Far terrain: the column the selection was made for, the nodes it
     /// wants, those on screen, those being built, and those still to
     /// build (nearest last).
-    lod_centre: Option<IVec2>,
+    lod_centre: Option<(IVec2, Detail, Detail)>,
+    /// The layers drawn in full detail round the camera.
+    detail: Detail,
     lod_wanted: HashSet<LodKey>,
     lod_shown: HashSet<LodKey>,
     /// Nodes of the wanted set built but held back until all of it is,
@@ -190,9 +194,16 @@ struct Loose {
 /// terrain is chosen for the next.
 const LOD_SLACK: f64 = 0.25;
 
-fn column(pos: SectionPos) -> IVec2 {
-    IVec2::new(pos.0.x, pos.0.z)
+fn column(pos: SectionPos) -> Slab {
+    (Layer::of(pos.0.y), IVec2::new(pos.0.x, pos.0.z))
 }
+
+/// A layer's part of a column, which the server sends and has us forget at
+/// once.
+type Slab = (Layer, IVec2);
+
+/// Something about each layer.
+pub type Detail = [bool; Layer::ALL.len()];
 
 impl Terrain {
     pub fn new(seed: u64) -> Self {
@@ -217,6 +228,7 @@ impl Terrain {
             unwound: Vec::new(),
             dropped: 0,
             lod_centre: None,
+            detail: Default::default(),
             lod_wanted: HashSet::new(),
             lod_shown: HashSet::new(),
             lod_ready: HashMap::new(),
@@ -253,8 +265,8 @@ impl Terrain {
 
     pub fn handle(&mut self, msg: ServerMsg, emit: &mut impl FnMut(TerrainEvent)) {
         match msg {
-            ServerMsg::Column { x, z, top } => {
-                self.columns.insert(IVec2::new(x, z), top);
+            ServerMsg::Column { x, z, top, layer } => {
+                self.columns.insert((layer, IVec2::new(x, z)), top);
                 self.dirty = true;
             }
             ServerMsg::Section { pos, data } => self.incoming.push_back((pos, data)),
@@ -300,7 +312,9 @@ impl Terrain {
                     self.relight(s);
                 }
             }
-            ServerMsg::ForgetColumn { x, z } => self.forget(IVec2::new(x, z), emit),
+            ServerMsg::ForgetColumn { x, z, layer } => {
+                self.forget((layer, IVec2::new(x, z)), emit);
+            }
             ServerMsg::Edit {
                 section,
                 from_version,
@@ -722,25 +736,26 @@ impl Terrain {
         }
     }
 
-    /// The water meeting `region`, as a box per stud column's span (its
+    /// The fluids meeting `region`, as a box per stud column's span (its
     /// level rounded up to a unit).
-    pub fn water_boxes(&self, region: WorldBox, mut f: impl FnMut(WorldBox)) {
+    pub fn fluid_boxes(&self, region: WorldBox, mut f: impl FnMut(WorldBox, Fluid)) {
         let q = superbrick_common::water::Q;
         let stud = superbrick_common::lattice::UNITS_PER_STUD as i64;
         for z in region.min.z.div_euclid(stud)..=(region.max.z - 1).div_euclid(stud) {
             for x in region.min.x.div_euclid(stud)..=(region.max.x - 1).div_euclid(stud) {
-                for (lo, hi, _) in self
-                    .world
-                    .water_spans(x, z, region.min.y * q, region.max.y * q)
+                for (lo, hi, _, fluid) in
+                    self.world
+                        .fluid_spans(x, z, region.min.y * q, region.max.y * q)
                 {
-                    f(WorldBox {
+                    let b = WorldBox {
                         min: I64Vec3::new(x * stud, lo.div_euclid(q), z * stud),
                         max: I64Vec3::new(
                             (x + 1) * stud,
                             (hi + q - 1).div_euclid(q),
                             (z + 1) * stud,
                         ),
-                    });
+                    };
+                    f(b, fluid);
                 }
             }
         }
@@ -944,7 +959,8 @@ impl Terrain {
         if section.0.y > top {
             // Building upwards: everything up to here was empty.
             for y in top + 1..=section.0.y {
-                self.known.insert(SectionPos(IVec3::new(col.x, y, col.y)));
+                self.known
+                    .insert(SectionPos(IVec3::new(section.0.x, y, section.0.z)));
             }
             self.columns.insert(col, section.0.y);
         }
@@ -1049,13 +1065,13 @@ impl Terrain {
             }
             // Spread the water's new spans over whole sections: what this
             // section holds of each.
-            let world_spans: Vec<(i64, i64, bool)> = spans
+            let world_spans: Vec<superbrick_common::world::FluidSpan> = spans
                 .iter()
-                .map(|s| (base + s.lo as i64, base + s.hi as i64, s.natural))
+                .map(|s| (base + s.lo as i64, base + s.hi as i64, s.natural, s.fluid))
                 .collect();
             let (wx, wz) = (origin.x / stud + x as i64, origin.z / stud + z as i64);
             let top = base + superbrick_common::water::HEIGHT as i64;
-            self.world.set_water(wx, wz, base, top, &world_spans);
+            self.world.set_fluid(wx, wz, base, top, &world_spans);
             let at = I64Vec3::new(
                 origin.x + x as i64 * stud,
                 origin.y,
@@ -1094,12 +1110,16 @@ impl Terrain {
         self.dirty = true;
     }
 
-    fn resync(&mut self, col: IVec2, emit: &mut impl FnMut(TerrainEvent)) {
+    fn resync(&mut self, col: Slab, emit: &mut impl FnMut(TerrainEvent)) {
         self.forget(col, emit);
-        self.outbox.push(ClientMsg::Resend { x: col.x, z: col.y });
+        self.outbox.push(ClientMsg::Resend {
+            x: col.1.x,
+            z: col.1.y,
+            layer: col.0,
+        });
     }
 
-    fn forget(&mut self, col: IVec2, emit: &mut impl FnMut(TerrainEvent)) {
+    fn forget(&mut self, col: Slab, emit: &mut impl FnMut(TerrainEvent)) {
         self.columns.remove(&col);
         let here = |p: &SectionPos| column(*p) == col;
         self.incoming.retain(|(p, _)| !here(p));
@@ -1126,6 +1146,41 @@ impl Terrain {
         });
     }
 
+    /// The layers drawn in full detail round the camera, rather than all
+    /// as far terrain.
+    pub fn detail(&self) -> Detail {
+        self.detail
+    }
+
+    /// Section `pos` came. What it touches or shades in the layers beside
+    /// its own didn't wait for it, so that's meshed again.
+    fn arrived(&mut self, pos: SectionPos, roof: [u64; 16]) {
+        if self.world.section(pos).is_none() {
+            return;
+        }
+        let layer = Layer::of(pos.0.y);
+        let beside: Vec<SectionPos> = neighbourhood(pos)
+            .filter(|n| Layer::of(n.0.y) != layer)
+            .collect();
+        for n in beside {
+            self.relight(n);
+        }
+        if roof == [0; 16] {
+            return;
+        }
+        let shaded: Vec<SectionPos> = self
+            .meshed
+            .iter()
+            .chain(&self.meshing)
+            .copied()
+            .filter(|n| Layer::of(n.0.y).above() == Some(layer))
+            .filter(|n| (n.0.x - pos.0.x).abs() <= 1 && (n.0.z - pos.0.z).abs() <= 1)
+            .collect();
+        for n in shaded {
+            self.relight(n);
+        }
+    }
+
     /// Collect finished jobs and queue more, nearest the camera first.
     /// Inline job runners (the browser, for now) spend up to `budget`.
     pub fn update(&mut self, cam: DVec3, budget: Duration, mut emit: impl FnMut(TerrainEvent)) {
@@ -1144,6 +1199,7 @@ impl Terrain {
                     }
                     self.unmeshed.insert(pos);
                     self.dirty = true;
+                    self.arrived(pos, roof);
                     for (from_version, op) in self.pending_edits.remove(&pos).unwrap_or_default() {
                         self.apply(pos, from_version, op, &mut emit);
                     }
@@ -1259,7 +1315,7 @@ impl Terrain {
         // going back and forth over the edge doesn't swap sets each time
         // (the full-detail area reaches well past where far terrain shows:
         // `lod::hidden` allows a whole column).
-        if let Some(c) = self.lod_centre {
+        if let Some((c, ..)) = self.lod_centre {
             let p = glam::DVec2::new(cam.x, cam.z) / SECTION_SIZE as f64;
             let lo = c.as_dvec2() - LOD_SLACK;
             let hi = c.as_dvec2() + 1.0 + LOD_SLACK;
@@ -1267,10 +1323,21 @@ impl Terrain {
                 centre = c;
             }
         }
-        if self.lod_centre != Some(centre) {
-            self.lod_centre = Some(centre);
-            self.lod_wanted = lod::select(cam, |col| lod::hidden(col, centre))
+        // A layer has full detail (in the middle) as long as it's surely
+        // been sent, a little nearer than the server starts at.
+        let (detail, shown) = (
+            Layer::ALL.map(|l| l.distance(cam.y) < superbrick_server::STREAM_HEIGHT - 300.0),
+            Layer::ALL.map(|l| l.seen_from(cam.y)),
+        );
+        if self.lod_centre != Some((centre, detail, shown)) {
+            self.lod_centre = Some((centre, detail, shown));
+            self.detail = detail;
+            self.lod_wanted = Layer::ALL
                 .into_iter()
+                .filter(|&l| shown[l as usize])
+                .flat_map(|l| {
+                    lod::select(l, cam, |col| detail[l as usize] && lod::hidden(col, centre))
+                })
                 .collect();
             let mut queue: Vec<LodKey> = self
                 .lod_wanted
@@ -1317,7 +1384,13 @@ impl Terrain {
     /// So must everything above them be, which can shade it.
     fn ready(&self, pos: SectionPos) -> bool {
         let known = |n: SectionPos| {
-            self.known.contains(&n) || self.columns.get(&column(n)).is_some_and(|&top| n.0.y > top)
+            // (Another layer that isn't here is too far off to matter; it
+            // has this meshed again if it comes: `arrived`.)
+            self.known.contains(&n)
+                || self
+                    .columns
+                    .get(&column(n))
+                    .map_or(Layer::of(n.0.y) != Layer::of(pos.0.y), |&top| n.0.y > top)
         };
         neighbourhood(pos).all(known)
             && neighbourhood(pos)
@@ -1331,16 +1404,22 @@ impl Terrain {
     /// What's covered above `pos`'s neighbourhood, per column around it.
     fn roofs_over(&self, pos: SectionPos) -> Roofs {
         let mut out = [[0; 16]; 9];
+        let layer = Layer::of(pos.0.y);
         for dz in -1..=1 {
             for dx in -1..=1 {
                 let roof = &mut out[((dz + 1) * 3 + dx + 1) as usize];
                 let (x, z) = (pos.0.x + dx, pos.0.z + dz);
                 let top = self
                     .columns
-                    .get(&IVec2::new(x, z))
+                    .get(&(layer, IVec2::new(x, z)))
                     .copied()
                     .unwrap_or(pos.0.y);
-                for y in pos.0.y + 2..=top {
+                // And what's in the layer above, if it's here.
+                let over = layer.above().and_then(|l| {
+                    let top = *self.columns.get(&(l, IVec2::new(x, z)))?;
+                    Some(l.span().0.max(pos.0.y + 2)..=top)
+                });
+                for y in (pos.0.y + 2..=top).chain(over.into_iter().flatten()) {
                     if let Some(r) = self.roofs.get(&SectionPos(IVec3::new(x, y, z))) {
                         for (o, w) in roof.iter_mut().zip(r) {
                             *o |= w;
@@ -1635,7 +1714,7 @@ mod tests {
         // Every column whose whole neighbourhood was streamed is meshed.
         let r = superbrick_server::STREAM_RADIUS;
         let streamed = |x: i32, z: i32| x * x + z * z <= r * r;
-        let shown_cols: HashSet<_> = shown.borrow().iter().map(|&p| column(p)).collect();
+        let shown_cols: HashSet<_> = shown.borrow().iter().map(|&p| column(p).1).collect();
         let mut expected = 0;
         for z in -r..=r {
             for x in -r..=r {
@@ -1651,7 +1730,7 @@ mod tests {
         // show it, and the shown columns reach past where it fades in.
         assert!(!t.lod_wanted.is_empty());
         assert_eq!(t.lod_shown, t.lod_wanted);
-        let centre = column(SectionPos::containing(cam.floor().as_i64vec3()));
+        let centre = column(SectionPos::containing(cam.floor().as_i64vec3())).1;
         for k in t.lod_shown.iter().filter(|k| k.level == 1) {
             assert!(!lod::hidden(IVec2::new(k.x, k.z), centre), "{k:?}");
         }
@@ -1731,7 +1810,7 @@ mod tests {
         let kept = |p: IVec2| (p - centre).length_squared() <= f * f;
         let meshable =
             |p: IVec2| (-1..=1).all(|dz| (-1..=1).all(|dx| streamed(p + IVec2::new(dx, dz))));
-        let shown_cols: HashSet<_> = shown.borrow().iter().map(|&p| column(p)).collect();
+        let shown_cols: HashSet<_> = shown.borrow().iter().map(|&p| column(p).1).collect();
         for col in &shown_cols {
             assert!(kept(*col), "stale column {col}");
         }
@@ -1744,8 +1823,8 @@ mod tests {
             }
         }
         // Nothing left over from the flight.
-        assert!(t.known.iter().all(|&p| kept(column(p))));
-        assert!(t.columns.keys().all(|&col| kept(col)));
+        assert!(t.known.iter().all(|&p| kept(column(p).1)));
+        assert!(t.columns.keys().all(|&(_, col)| kept(col)));
     }
 
     /// An edit lights again the sections its light can reach, and where it
@@ -1759,7 +1838,7 @@ mod tests {
         // A column of five known, meshed sections, and its neighbours.
         for z in -1..=1 {
             for x in -1..=1 {
-                t.columns.insert(IVec2::new(x, z), 0);
+                t.columns.insert((Layer::Ground, IVec2::new(x, z)), 0);
                 for y in -4..=0 {
                     let p = SectionPos(IVec3::new(x, y, z));
                     t.known.insert(p);
@@ -1798,7 +1877,7 @@ mod tests {
                 }
             }
         }
-        t.columns.insert(IVec2::ZERO, 1);
+        t.columns.insert((Layer::Ground, IVec2::ZERO), 1);
         t.roofs.insert(SectionPos(IVec3::Y), [u64::MAX; 16]);
         t.world.remove(reg, t.world.find(reg, brick.key()).unwrap());
         t.remesh_brick(&brick);

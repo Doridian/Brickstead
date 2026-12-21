@@ -6,7 +6,7 @@
 //! where it dips, the land sinks to a deep sea floor, with shallow shelves
 //! along the coasts. The land around the world's origin is always land.
 
-use super::noise::{fbm2, gradient2, mix};
+use super::noise::{fbm2, gradient2, hash2, mix};
 use super::relief::{self, Relief};
 use super::{OCTAVES, SEA_LEVEL};
 use crate::colour;
@@ -37,6 +37,7 @@ const TEMP_SALT: u64 = 0x7e3b_0000_0000_0011;
 const WET_SALT: u64 = 0x3e7d_0000_0000_0012;
 const CONTINENT_SALT: u64 = 0xc0a7_0000_0000_0013;
 const FLOOR_SALT: u64 = 0xf1a0_0000_0000_0014;
+const BLEND_SALT: u64 = 0xb1e4_0000_0000_0016;
 const MAGIC_SALT: u64 = 0x3a61_0000_0000_0015;
 
 /// Climate octaves: big, gentle regions.
@@ -96,7 +97,9 @@ fn land_relief(seed: u64, x: f64, z: f64, wild: f64) -> Relief {
     let wild = wild * (1.0 - sea);
     let mut out = if wild > 0.0 {
         land += relief::mountains(seed, x, z) * wild;
-        relief::terrace(seed, x, z, land, wild)
+        relief::terrace(seed, x, z, land, wild, |x, z| {
+            fbm2(seed, x, z, OCTAVES) + relief::mountains(seed, x, z) * wild
+        })
     } else {
         Relief::plain(land)
     };
@@ -119,8 +122,38 @@ pub fn climate(seed: u64, x: f64, z: f64) -> (f64, f64) {
     )
 }
 
+/// The biome by the climate alone, with clean borders: for what has to be
+/// whole (ice on the water).
 pub fn biome(seed: u64, x: f64, z: f64) -> Biome {
     let (t, m) = climate(seed, x, z);
+    of_climate(seed, x, z, t, m)
+}
+
+/// How far (in climate) biomes run into each other: their borders wander
+/// by the first two, and by the last each stud there is of one or the
+/// other by chance, evenly from all of one to all of the other.
+const WANDER: [(f64, f64); 2] = [(520.0, 0.055), (140.0, 0.035)];
+const MINGLE: f64 = 0.045;
+
+/// The biome as the ground and what grows on it have it: blended at the
+/// borders.
+pub fn blended(seed: u64, x: f64, z: f64) -> Biome {
+    let (mut t, mut m) = climate(seed, x, z);
+    let s = mix(seed ^ BLEND_SALT);
+    for (k, (size, by)) in WANDER.into_iter().enumerate() {
+        let s = s.wrapping_add(2 * k as u64);
+        t += by * gradient2(mix(s), x / size, z / size);
+        m += by * gradient2(mix(s + 1), x / size, z / size);
+    }
+    // (Even chances, less often far from the middle.)
+    let h = hash2(s, x.floor() as i64, z.floor() as i64);
+    let part = |k: u32| (h >> (16 * k) & 0xffff) as f64 / 65535.0;
+    t += MINGLE * (part(0) - part(1));
+    m += MINGLE * (part(2) - part(3));
+    of_climate(seed, x, z, t, m)
+}
+
+fn of_climate(seed: u64, x: f64, z: f64, t: f64, m: f64) -> Biome {
     if t < -0.28 {
         Biome::Snowy
     } else if t > 0.3 && m < 0.0 {
@@ -193,14 +226,14 @@ pub fn top_colour(seed: u64, x: i64, z: i64, h: i64) -> Colour {
     if let Some(c) = super::volcano::top_colour(seed, x, z, h) {
         return c;
     }
-    let b = biome(seed, x as f64, z as f64);
     if h < SEA_LEVEL {
-        return if b == Biome::Snowy {
+        return if biome(seed, x as f64, z as f64) == Biome::Snowy {
             colour::ICE
         } else {
             colour::WATER
         };
     }
+    let b = blended(seed, x as f64, z as f64);
     let rock = h >= relief::ROCK_LINE
         || relief::wild(x as f64, z as f64) > 0.0 && natural_relief(seed, x as f64, z as f64).rock;
     relief::top_colour(seed, b, x, z, h, rock).unwrap_or_else(|| ground(b, h, 0))

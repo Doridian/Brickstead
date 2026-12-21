@@ -10,7 +10,7 @@ use glam::{I64Vec3, IVec3, Vec3};
 use crate::lattice::{SectionPos, WorldBox};
 use crate::orientation::Dir;
 use crate::section::SectionBrick;
-use crate::shape::{Colour, ShapeRegistry};
+use crate::shape::{Colour, ConnectorKind, ShapeRegistry};
 use crate::world::{Brick, World};
 
 /// Longest a cable may be, in units, end to end.
@@ -30,6 +30,8 @@ pub enum CableKind {
     Fiber,
     /// Carries turning from pulley to pulley (§5.5), round their rims.
     Belt,
+    /// Carries nothing: string, tied from any stud to any other.
+    Rope,
 }
 
 impl CableKind {
@@ -38,6 +40,7 @@ impl CableKind {
             CableKind::Wire => 0,
             CableKind::Fiber => 1,
             CableKind::Belt => 2,
+            CableKind::Rope => 3,
         }
     }
 
@@ -46,6 +49,7 @@ impl CableKind {
             0 => Some(CableKind::Wire),
             1 => Some(CableKind::Fiber),
             2 => Some(CableKind::Belt),
+            3 => Some(CableKind::Rope),
             _ => None,
         }
     }
@@ -56,6 +60,7 @@ impl CableKind {
             CableKind::Wire => "wire_connector",
             CableKind::Fiber => "fiber_holder",
             CableKind::Belt => "pulley",
+            CableKind::Rope => "stud",
         }
     }
 
@@ -65,6 +70,7 @@ impl CableKind {
             CableKind::Wire => 1.3,
             CableKind::Fiber => 0.8,
             CableKind::Belt => 1.5,
+            CableKind::Rope => 1.1,
         }
     }
 
@@ -75,6 +81,7 @@ impl CableKind {
             CableKind::Wire => (0.14, 3.0),
             CableKind::Fiber => (0.01, 0.3),
             CableKind::Belt => (0.0, 0.0),
+            CableKind::Rope => (0.05, 0.4),
         }
     }
 
@@ -84,7 +91,7 @@ impl CableKind {
         match self {
             CableKind::Wire => 18.0,
             CableKind::Fiber => 40.0,
-            CableKind::Belt => 0.0,
+            CableKind::Belt | CableKind::Rope => 0.0,
         }
     }
 }
@@ -210,9 +217,12 @@ fn exits_local(name: &str) -> Option<(&'static [(IVec3, Dir)], CableKind)> {
 }
 
 /// Where a cable plugged into `brick` can leave it and the way it points
-/// there, and which kind of cable it takes; None if it isn't a connector.
+/// there, and which kind of cable it takes; None if it isn't a connector
+/// (rope aside, which ties to anything with studs).
 pub fn exits(reg: &ShapeRegistry, brick: &Brick) -> Option<(Vec<(I64Vec3, Dir)>, CableKind)> {
-    placed_sets(reg, brick).into_iter().next()
+    placed_sets(reg, brick)
+        .into_iter()
+        .find(|s| s.1 != CableKind::Rope)
 }
 
 /// Each set of `brick`'s exits, placed, with the kind it takes.
@@ -221,8 +231,16 @@ fn placed_sets(reg: &ShapeRegistry, brick: &Brick) -> Vec<(Vec<(I64Vec3, Dir)>, 
         return Vec::new();
     };
     let base = brick.pos + shape.placement_offset(brick.orient).as_i64vec3();
+    let studs: Vec<(IVec3, Dir)> = shape
+        .connectors
+        .iter()
+        .filter(|c| c.kind == ConnectorKind::Stud)
+        .map(|c| (c.pos, c.dir))
+        .collect();
+    let rope = (!studs.is_empty()).then_some((&studs[..], CableKind::Rope));
     exit_sets(&shape.name)
         .into_iter()
+        .chain(rope)
         .map(|(local, kind)| {
             let out = local
                 .iter()
@@ -480,9 +498,11 @@ impl Cable {
     /// `origin`: it leaves each connector straight, then curves, and
     /// hangs between.
     pub fn curve(&self, origin: I64Vec3, n: usize) -> Vec<Vec3> {
-        let a = (self.a() - origin).as_vec3();
-        let b = (self.b() - origin).as_vec3();
         let kind = self.kind();
+        // A rope's tied round the studs, a little up them.
+        let up = if kind == CableKind::Rope { 1.2 } else { 0.0 };
+        let a = (self.a() - origin).as_vec3() + self.dir_a().vec().as_vec3() * up;
+        let b = (self.b() - origin).as_vec3() + self.dir_b().vec().as_vec3() * up;
         let len = a.distance(b);
         let reach = (len * 0.35).min(kind.stiff());
         let (c0, c1) = (

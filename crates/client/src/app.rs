@@ -1209,6 +1209,7 @@ impl App {
             "wire_spool" => Some(CableKind::Wire),
             "fiber_spool" => Some(CableKind::Fiber),
             "belt_spool" => Some(CableKind::Belt),
+            "rope_spool" => Some(CableKind::Rope),
             _ => None,
         }
     }
@@ -1217,8 +1218,16 @@ impl App {
     /// cables can leave it and which way.
     fn aimed_connector(&self, kind: CableKind, eye: DVec3, dir: DVec3) -> Option<Exits> {
         let t = self.session.terrain()?;
-        let (brick, _, _) = t.raycast(eye, dir, crate::build::REACH)?;
-        cable::exits_of(t.registry(), &brick, kind)
+        let (brick, _, at) = t.raycast(eye, dir, crate::build::REACH)?;
+        let mut exits = cable::exits_of(t.registry(), &brick, kind)?;
+        if kind == CableKind::Rope {
+            // It ties to the very stud that's aimed at.
+            let p = eye + dir * at;
+            let far = |e: &(glam::I64Vec3, Dir)| e.0.as_dvec3().distance_squared(p);
+            exits.sort_by(|a, b| far(a).total_cmp(&far(b)));
+            exits.truncate(1);
+        }
+        Some(exits)
     }
 
     /// The best cable to string between `from` and `to` (§5.4).
@@ -1230,7 +1239,12 @@ impl App {
     ) -> Result<Cable, cable::Refused> {
         let t = self.session.terrain().ok_or(cable::Refused::InTheWay)?;
         let (reg, world) = (t.registry(), t.world());
-        cable::string(from, to, kind, cable_colour(kind), |x, z, lo, hi| {
+        // Rope comes in the colour that's picked.
+        let colour = match kind {
+            CableKind::Rope => superbrick_common::shape::Colour(self.builder.colour()),
+            _ => cable_colour(kind),
+        };
+        cable::string(from, to, kind, colour, |x, z, lo, hi| {
             cable::column_top(reg, world, x, z, lo, hi)
         })
     }
@@ -1257,6 +1271,7 @@ impl App {
                 CableKind::Wire => "wires plug into wire connectors".into(),
                 CableKind::Fiber => "fibres go into fibre holders".into(),
                 CableKind::Belt => "belts go round pulleys".into(),
+                CableKind::Rope => "rope ties to studs".into(),
             });
             return;
         };
@@ -1961,7 +1976,10 @@ impl App {
             for (sound, volume) in sounds {
                 self.audio.play(sound, volume);
             }
+            let mut view = view;
+            view.shelter(self.camera.pos.y);
             let (sky, fog) = crate::weather::sky(sky, &view);
+            let (sky, fog) = crate::weather::realm_sky(sky, fog, self.camera.pos.y);
             renderer.set_weather(view, fog);
             sky
         };
@@ -1978,11 +1996,13 @@ impl App {
         let underwater = self
             .session
             .terrain()
-            .is_some_and(|terrain| crate::water::under(terrain, view.pos));
+            .and_then(|terrain| crate::water::under(terrain, view.pos));
+        let detail = self.session.terrain().map(|t| t.detail());
         let Some(renderer) = &mut self.renderer else {
             return false;
         };
         renderer.set_water(t, self.ripples.live(t), underwater);
+        renderer.set_detail(detail.unwrap_or_default());
         let pushes = self.session.take_waves();
         if let Some(terrain) = self.session.terrain() {
             self.wakes.update(terrain, view.pos, dt as f64, &pushes);
@@ -2455,5 +2475,6 @@ fn cable_colour(kind: CableKind) -> superbrick_common::shape::Colour {
         CableKind::Wire => superbrick_common::colour::BLACK,
         CableKind::Fiber => superbrick_common::colour::LIGHT_GREY,
         CableKind::Belt => superbrick_common::colour::DARK_GREY,
+        CableKind::Rope => superbrick_common::colour::TAN,
     }
 }

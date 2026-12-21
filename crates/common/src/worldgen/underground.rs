@@ -14,11 +14,12 @@
 //! stalagmites) are placed on floors found by asking the same hollows, and
 //! only where every cell they fill is open and the cells under them solid.
 
+use crate::water::Fluid;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use glam::{DVec3, I64Vec3};
+use glam::{DVec2, DVec3, I64Vec3};
 
 use super::features::{Build, Piece};
 use super::noise::{gradient2, gradient3, hash2, mix};
@@ -46,6 +47,7 @@ pub const HOME_MINE: (i64, i64) = (-1, -1);
 const MINE_CHANCE: u64 = 30;
 
 const CAVE_SALT: u64 = 0xca7e_0000_0000_0031;
+const FLOOD_SALT: u64 = 0xf100_d000_0000_0073;
 const MINE_SALT: u64 = 0x313e_0000_0000_0032;
 const ORE_SALT: u64 = 0x07e5_0000_0000_0033;
 
@@ -194,11 +196,19 @@ pub struct Hollow {
     pub(crate) roofless: bool,
     /// Walls within reach of it take this colour.
     tint: Option<Colour>,
-    /// Lava fills it up to here: those cells are lava, not open.
+    /// Lava fills it up to here.
     lava: Option<f64>,
+    /// That lava's held in all round, so it's the real thing (`melt`);
+    /// else those cells are solid magma, not open.
+    molten: bool,
     /// Under the sea somewhere: open to it through the seabed, and full
     /// of water up to sea level.
     pub(crate) wet: bool,
+    /// Under the land, how high water stands in it, if it does.
+    water: Option<i64>,
+    /// Which of its cell's caves it's part of: those run into each other,
+    /// so water stands as high in all of them.
+    system: u64,
 }
 
 impl Hollow {
@@ -211,7 +221,10 @@ impl Hollow {
             roofless: false,
             tint: None,
             lava: None,
+            molten: false,
             wet: false,
+            water: None,
+            system: 0,
         }
     }
 
@@ -231,7 +244,10 @@ impl Hollow {
             roofless: false,
             tint,
             lava: None,
+            molten: false,
             wet: false,
+            water: None,
+            system: 0,
         }
     }
 
@@ -252,7 +268,10 @@ impl Hollow {
             roofless: false,
             tint: None,
             lava: None,
+            molten: false,
             wet: false,
+            water: None,
+            system: 0,
         }
     }
 
@@ -264,7 +283,10 @@ impl Hollow {
             roofless,
             tint,
             lava: None,
+            molten: false,
             wet: false,
+            water: None,
+            system: 0,
         }
     }
 
@@ -323,17 +345,17 @@ impl Hollow {
         }
     }
 
-    /// Whether `p` is open: inside, and over any lava.
+    /// Whether `p` is open: inside, and over any magma.
     fn opens(&self, p: DVec3) -> bool {
-        self.contains(p) && self.lava.is_none_or(|l| p.y >= l)
+        self.contains(p) && (self.molten || self.lava.is_none_or(|l| p.y >= l))
     }
 
     /// Whether `p` is in the shell round a tinted cavern or room (or in
     /// its lava, or the obsidian lava cools to round its shore).
     fn tints(&self, p: DVec3) -> Option<Colour> {
         if let (Some(l), Kind::Cavern(c)) = (self.lava, &self.kind) {
-            if p.y < l && self.contains(p) {
-                return Some(colour::LAVA);
+            if p.y < l && !self.molten && self.contains(p) {
+                return Some(colour::MAGMA);
             }
             let shore = p.y < l + COURSE as f64 && p.y > l - 3.0 * COURSE as f64;
             if shore && c.contains(p, 50.0) {
@@ -431,6 +453,44 @@ impl Hollow {
         self.roofless || (self.wet && surface < SEA_LEVEL)
     }
 
+    /// How high water stands in it, if it does.
+    fn level(&self) -> Option<i64> {
+        self.wet.then_some(SEA_LEVEL).or(self.water)
+    }
+
+    /// What fills it, and how high, if anything does.
+    fn filled(&self) -> Option<(i64, Fluid)> {
+        let lava = self.lava.filter(|_| self.molten);
+        self.level()
+            .map(|l| (l, Fluid::Water))
+            .or(lava.map(|l| (l as i64, Fluid::Lava)))
+    }
+
+    /// Whether it and `o` run into each other (or nearly) under `level`.
+    fn meets(&self, o: &Hollow, level: i64) -> bool {
+        const STEP: f64 = 20.0;
+        let lo = self.lo.max(o.lo) - STEP;
+        let hi = (self.hi.min(o.hi) + STEP).min(DVec3::new(f64::MAX, level as f64, f64::MAX));
+        if lo.cmpge(hi).any() {
+            return false;
+        }
+        let near = |h: &Hollow, p: DVec3| {
+            h.contains(p)
+                || [DVec3::X, DVec3::Y, DVec3::Z]
+                    .iter()
+                    .any(|&d| h.contains(p + d * STEP) || h.contains(p - d * STEP))
+        };
+        let n = ((hi - lo) / STEP).ceil();
+        (0..n.y as i64).any(|j| {
+            (0..n.z as i64).any(|k| {
+                (0..n.x as i64).any(|i| {
+                    let p = lo + DVec3::new(i as f64, j as f64, k as f64) * STEP;
+                    near(self, p) && near(o, p)
+                })
+            })
+        })
+    }
+
     /// A point on its axis (or its middle), for asking what's over it.
     fn top_point(&self) -> DVec3 {
         let (x, y, z) = self.top();
@@ -456,7 +516,10 @@ fn caves(wg: &WorldGen, cx: i64, cz: i64) -> Rc<Vec<Hollow>> {
     if let Some(c) = CAVES.with(|c| c.borrow().get(&key).cloned()) {
         return c;
     }
-    let out = Rc::new(plan_caves(wg, cx, cz));
+    let mut out = (*dug(wg, cx, cz)).clone();
+    melt(wg, cx, cz, &mut out);
+    flood(wg, cx, cz, &mut out);
+    let out = Rc::new(out);
     CAVES.with(|c| {
         let mut c = c.borrow_mut();
         if c.len() > CACHE {
@@ -465,6 +528,142 @@ fn caves(wg: &WorldGen, cx: i64, cz: i64) -> Rc<Vec<Hollow>> {
         c.insert(key, out.clone());
     });
     out
+}
+
+/// The same before any of them are flooded.
+fn dug(wg: &WorldGen, cx: i64, cz: i64) -> Rc<Vec<Hollow>> {
+    let key = (wg.seed, cx, cz);
+    if let Some(c) = DUG.with(|c| c.borrow().get(&key).cloned()) {
+        return c;
+    }
+    let out = Rc::new(plan_caves(wg, cx, cz));
+    DUG.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.len() > CACHE {
+            c.clear();
+        }
+        c.insert(key, out.clone());
+    });
+    out
+}
+
+/// Let water stand in some of cell (cx, cz)'s caves, more of those by a
+/// river: partway up most, to the roof in some. It's laid as still water
+/// (nothing runs until something's dug), so only where it's held in: each
+/// system as high all through, under any way out into the open, and only
+/// if no other cave, mine or vault runs into it under water.
+fn flood(wg: &WorldGen, cx: i64, cz: i64, caves: &mut [Hollow]) {
+    let h = hash2(wg.seed ^ FLOOD_SALT, cx, cz);
+    let mut systems: Vec<u64> = caves.iter().map(|c| c.system).collect();
+    systems.dedup();
+    for system in systems {
+        let own: Vec<&Hollow> = caves.iter().filter(|c| c.system == system).collect();
+        let set = |c: &&Hollow| c.wet || c.lava.is_some() || c.water.is_some();
+        if system == 0 || own.iter().any(set) {
+            continue;
+        }
+        let by_river = own.iter().any(|c| {
+            let p = c.top_point();
+            let near = [(0, 0), (300, 0), (-300, 0), (0, 300), (0, -300)];
+            near.iter()
+                .any(|&(dx, dz)| wg.river(p.x as i64 + dx, p.z as i64 + dz).is_some())
+        });
+        let odds = if by_river { 75 } else { 25 };
+        if range(h, 3 * system, 0, 100) >= odds {
+            continue;
+        }
+        let low = own.iter().map(|c| c.lo.y).fold(f64::MAX, f64::min);
+        let high = own
+            .iter()
+            .filter(|c| !c.roofless)
+            .map(|c| c.hi.y)
+            .fold(f64::MIN, f64::max);
+        let share = if range(h, 3 * system + 1, 0, 5) == 0 {
+            1.0
+        } else {
+            range(h, 3 * system + 2, 25, 65) as f64 / 100.0
+        };
+        let mut level = (low + (high - low) * share) as i64;
+        // Well under the ground round any mouth.
+        for m in own.iter().filter(|c| c.roofless) {
+            for z in (m.lo.z as i64..m.hi.z as i64).step_by(2 * STUD as usize) {
+                for x in (m.lo.x as i64..m.hi.x as i64).step_by(2 * STUD as usize) {
+                    let Some((_, top)) = m.column(x as f64, z as f64) else {
+                        continue;
+                    };
+                    let ground = wg.surface_height(x, z);
+                    if top > (ground - ROOF) as f64 {
+                        level = level.min(ground - 3 * COURSE);
+                    }
+                }
+            }
+        }
+        let level = level.div_euclid(PLATE) * PLATE;
+        if (level as f64) < low + 2.0 * COURSE as f64 {
+            continue;
+        }
+        // Everything else that might run into it.
+        let span = |f: fn(DVec3) -> f64| {
+            let lo = own.iter().map(|c| f(c.lo)).fold(f64::MAX, f64::min);
+            let hi = own.iter().map(|c| f(c.hi)).fold(f64::MIN, f64::max);
+            (lo as i64 - 2 * STUD, hi as i64 + 2 * STUD)
+        };
+        let (x, z) = (span(|p| p.x), span(|p| p.z));
+        let cells = |(a, b): (i64, i64)| (a - CAVE).div_euclid(CAVE)..=(b + CAVE).div_euclid(CAVE);
+        let mut others: Vec<Hollow> = super::towns::hollows(wg.seed, x, z);
+        for oz in cells(z) {
+            for ox in cells(x) {
+                let theirs = dug(wg, ox, oz);
+                let apart = |o: &&Hollow| (ox, oz) != (cx, cz) || o.system != system;
+                others.extend(theirs.iter().filter(apart).cloned());
+            }
+        }
+        for (mx, mz) in mine_cells(x, z) {
+            if let Some(m) = mine(wg, mx, mz).as_ref() {
+                others.extend(m.hollows.iter().cloned());
+            }
+        }
+        if own.iter().any(|c| others.iter().any(|o| c.meets(o, level))) {
+            continue;
+        }
+        for c in caves.iter_mut().filter(|c| c.system == system) {
+            c.water = Some(level);
+        }
+    }
+}
+
+/// The lava lakes of cell (cx, cz)'s caverns, where nothing else runs into
+/// them under the lava for it to pour out by: those are real lava.
+fn melt(wg: &WorldGen, cx: i64, cz: i64, caves: &mut [Hollow]) {
+    for (k, own) in caves.iter_mut().enumerate() {
+        let Some(level) = own.lava else { continue };
+        let (x, z) = (
+            (own.lo.x as i64 - 2 * STUD, own.hi.x as i64 + 2 * STUD),
+            (own.lo.z as i64 - 2 * STUD, own.hi.z as i64 + 2 * STUD),
+        );
+        let cells = |(a, b): (i64, i64)| (a - CAVE).div_euclid(CAVE)..=(b + CAVE).div_euclid(CAVE);
+        let clear = |o: &Hollow| {
+            // (Water mustn't get at it from over it, either.)
+            let to = if o.wet { SEA_LEVEL } else { level as i64 };
+            !own.meets(o, to)
+        };
+        let mut held = super::towns::hollows(wg.seed, x, z).iter().all(clear);
+        for oz in cells(z) {
+            for ox in cells(x) {
+                held &= dug(wg, ox, oz)
+                    .iter()
+                    .enumerate()
+                    .filter(|&(i, _)| (ox, oz, i) != (cx, cz, k))
+                    .all(|(_, o)| clear(o));
+            }
+        }
+        for (mx, mz) in mine_cells(x, z) {
+            if let Some(m) = mine(wg, mx, mz).as_ref() {
+                held &= m.hollows.iter().all(clear);
+            }
+        }
+        own.molten = held;
+    }
 }
 
 /// A cavern at `c` with main radii `r`: one to three more lobes round
@@ -492,6 +691,44 @@ fn cavern(h: u64, k: u64, c: DVec3, r: DVec3, flat: f64, pillars: bool) -> Caver
         seed: rnd(h, k + 99),
         pillars,
     }
+}
+
+/// The system a sinkhole's caverns are.
+const SUNKEN: u64 = 16;
+
+/// What's hollow round sinkhole `s`: its pit (first, as a room: the land
+/// itself is dug out there), and the flooded cavern its pool runs on
+/// into, if the ground around holds it in.
+fn sunken(wg: &WorldGen, s: &super::rivers::Sink) -> Vec<Hollow> {
+    let h = mix(s.at.x.to_bits() ^ s.at.y.to_bits().rotate_left(17));
+    let out = s.radius * 1.2 + STUD as f64;
+    let pit = Hollow::room(
+        I64Vec3::new((s.at.x - out) as i64, s.bed(), (s.at.y - out) as i64),
+        I64Vec3::new((s.at.x + out) as i64, s.lip, (s.at.y + out) as i64),
+        false,
+        None,
+    );
+    let r = DVec3::new(
+        range(h, 1, 210, 330) as f64,
+        range(h, 2, 100, 135) as f64,
+        range(h, 3, 210, 330) as f64,
+    );
+    // Off to a side, but with all of the pit's pool in it.
+    let (dx, dz) = HEADINGS[range(h, 4, 0, 16) as usize];
+    let c = DVec3::new(s.at.x + dx * 60.0, s.pool as f64 + 25.0, s.at.y + dz * 60.0);
+    let tint = (h >> 20 & 3 == 0).then_some(colour::DARK_BLUE);
+    let mut cav = Hollow::cavern(cavern(h, 10, c, r, 0.8, h >> 22 & 1 == 0), tint);
+    cav.water = Some(s.pool);
+    cav.system = SUNKEN;
+    let held = (cav.lo.z as i64..cav.hi.z as i64).step_by(40).all(|z| {
+        (cav.lo.x as i64..cav.hi.x as i64).step_by(40).all(|x| {
+            let in_pit = DVec2::new(x as f64, z as f64).distance(s.at) < out;
+            in_pit || wg.surface_height(x, z) > s.pool + ROOF
+        })
+    });
+    let mut out = vec![pit];
+    out.extend(held.then_some(cav));
+    out
 }
 
 /// Whether the ground over any of `points` is under the sea.
@@ -561,6 +798,7 @@ fn plan_caves(wg: &WorldGen, cx: i64, cz: i64) -> Vec<Hollow> {
         let mut hollow = Hollow::cavern(cav, tint);
         let lobes = cav.lobes[..cav.n].iter().map(|&(o, _)| c + o);
         hollow.wet = under_sea(wg, lobes);
+        hollow.system = 1;
         hall = Some((c, cav.floor, hollow.wet));
         out.push(hollow);
     }
@@ -604,6 +842,8 @@ fn plan_caves(wg: &WorldGen, cx: i64, cz: i64) -> Vec<Hollow> {
         }
         for t in &mut out[first..] {
             t.wet = wet;
+            // (The first is the cavern's, if there's one.)
+            t.system = 1 + w;
         }
         // The cavern and the tunnel out of it are one: wet or dry alike.
         if wet && w == 0 && hall.is_some() {
@@ -624,6 +864,7 @@ fn plan_caves(wg: &WorldGen, cx: i64, cz: i64) -> Vec<Hollow> {
         let a = DVec3::new(x as f64, mid, z as f64);
         let dir = DVec3::new(dx, 0.0, dz);
         let mut f = Hollow::fissure(a, dir, len, range(h, 76, 12, 26) as f64, height, rnd(h, 77));
+        f.system = 8;
         f.wet = under_sea(wg, [a, a + dir * (len / 2.0), a + dir * len]);
         out.push(f);
     }
@@ -645,7 +886,53 @@ fn plan_caves(wg: &WorldGen, cx: i64, cz: i64) -> Vec<Hollow> {
         cav.lava = Some(level.div_euclid(PLATE) as f64 * PLATE as f64);
         out.push(cav);
     }
+    // Sinkholes: what would run into one isn't there.
+    let near = super::rivers::sinks(
+        wg.seed,
+        (ox - 2 * CAVE, ox + 3 * CAVE),
+        (oz - 2 * CAVE, oz + 3 * CAVE),
+    );
+    for s in near {
+        let mut hollows = sunken(wg, &s);
+        let mut gone: Vec<u64> = Vec::new();
+        for c in &out {
+            if c.system != 0 && hollows.iter().any(|h| c.meets(h, s.lip)) {
+                gone.push(c.system);
+            }
+        }
+        out.retain(|c| !gone.contains(&c.system));
+        if (s.at.x as i64).div_euclid(CAVE) == cx && (s.at.y as i64).div_euclid(CAVE) == cz {
+            out.extend(hollows.drain(1..));
+        }
+    }
     out
+}
+
+/// Whether hollow `h`, open to the sky, would cut into a river's bed or
+/// the banks that hold it in (its water's laid still: it wouldn't run in).
+fn cuts_river(wg: &WorldGen, h: &Hollow) -> bool {
+    // Its banks, and a stud beyond.
+    let edge = 3 * STUD;
+    let studs = |lo: f64, hi: f64| {
+        let from = (lo as i64 - edge).div_euclid(STUD) * STUD + STUD / 2;
+        (from..hi as i64 + edge).step_by(STUD as usize)
+    };
+    studs(h.lo.z, h.hi.z).any(|z| {
+        studs(h.lo.x, h.hi.x).any(|x| {
+            let Some(r) = wg.river(x, z) else {
+                return false;
+            };
+            // Under it, with rock between, is fine.
+            let over = || {
+                let bed = wg.surface_height(x, z).min(r.level) - ROOF;
+                [(0, 0), (edge, 0), (-edge, 0), (0, edge), (0, -edge)]
+                    .iter()
+                    .filter_map(|&(dx, dz)| h.column((x + dx) as f64, (z + dz) as f64))
+                    .any(|(_, top)| top.min(h.hi.y) > bed as f64)
+            };
+            r.wet() && over()
+        })
+    })
 }
 
 /// A cave mouth from `start` up towards heading (dx, dz): the first point
@@ -668,6 +955,9 @@ fn mouth(wg: &WorldGen, start: DVec3, (dx, dz): (f64, f64), r: f64) -> Option<Ho
         }
         let mut h = Hollow::tube(start, q, r, r * 0.8, mix(start.x.to_bits() ^ q.z.to_bits()));
         h.roofless = true;
+        if cuts_river(wg, &h) {
+            return None;
+        }
         return Some(h);
     }
     None
@@ -719,6 +1009,7 @@ thread_local! {
     static MINES: Cache<Option<Mine>> = RefCell::new(HashMap::new());
     static MINE_PIECES: Cache<Vec<Piece>> = RefCell::new(HashMap::new());
     static CAVES: Cache<Vec<Hollow>> = RefCell::new(HashMap::new());
+    static DUG: Cache<Vec<Hollow>> = RefCell::new(HashMap::new());
     static CAVERN_PIECES: Cache<Vec<Piece>> = RefCell::new(HashMap::new());
 }
 
@@ -840,6 +1131,28 @@ fn try_mine(wg: &WorldGen, mx: i64, mz: i64, h: u64) -> Option<Mine> {
         return None;
     }
     m.entrance = whole;
+    // Not into a river: the way in is open to the sky all along.
+    let way = |y: i64| I64Vec3::new(whole.0, y, whole.1);
+    let way = Hollow::room(
+        way(floor),
+        I64Vec3::new(whole.2, top + 4 * COURSE, whole.3),
+        true,
+        None,
+    );
+    if cuts_river(wg, &way) {
+        return None;
+    }
+    // Nor anywhere near a sinkhole.
+    let near = 600;
+    if !super::rivers::sinks(
+        wg.seed,
+        (ox - near, ox + MINE + near),
+        (oz - near, oz + MINE + near),
+    )
+    .is_empty()
+    {
+        return None;
+    }
     // Not into a town.
     if super::towns::covers(
         wg.seed,
@@ -1035,12 +1348,12 @@ impl<'a> Carver<'a> {
             .any(|h| (roofed || h.carves_under(surface)) && h.opens(p))
     }
 
-    /// Whether the cell is full of water: open in a wet hollow, under sea
-    /// level and under the ground.
+    /// Whether the cell is full of water or lava: open in a flooded hollow, under
+    /// its level (the sea's, in a wet one) and under the ground.
     fn flooded(&self, x: i64, y: i64, z: i64) -> bool {
         let s = self.surface(x, z);
         let ground = (s + PLATE / 2).div_euclid(PLATE) * PLATE;
-        if y + PLATE > SEA_LEVEL || y + PLATE > ground {
+        if y + PLATE > ground {
             return false;
         }
         let p = DVec3::new(
@@ -1051,7 +1364,8 @@ impl<'a> Carver<'a> {
         let roofed = y + PLATE <= s - ROOF;
         self.hollows
             .iter()
-            .any(|h| h.wet && (roofed || h.carves_under(s)) && h.opens(p))
+            .filter(|h| h.filled().is_some_and(|(l, _)| y + PLATE <= l))
+            .any(|h| (roofed || h.carves_under(s)) && h.opens(p))
     }
 
     fn surface(&self, x: i64, z: i64) -> i64 {
@@ -1075,8 +1389,8 @@ impl<'a> Carver<'a> {
     }
 
     /// Call `f` with every open cell of the region, as (x / STUD, y /
-    /// PLATE, z / STUD), given each column's surface, and whether it's
-    /// full of water: under sea level in a wet hollow, and under the
+    /// PLATE, z / STUD), given each column's surface, and what
+    /// it's full of: under its level in a flooded hollow, and under the
     /// ground (over it is the sea's).
     pub fn each_open(
         &self,
@@ -1084,7 +1398,7 @@ impl<'a> Carver<'a> {
         y: (i64, i64),
         z: (i64, i64),
         surface: impl Fn(i64, i64) -> i64,
-        mut f: impl FnMut(i64, i64, i64, bool),
+        mut f: impl FnMut(i64, i64, i64, Option<Fluid>),
     ) {
         for h in &self.hollows {
             let lo =
@@ -1118,7 +1432,10 @@ impl<'a> Carver<'a> {
                             (cz + STUD / 2) as f64,
                         );
                         if (open_above || cy + PLATE <= roofed_below) && h.opens(p) {
-                            let flooded = h.wet && cy + PLATE <= SEA_LEVEL && cy + PLATE <= ground;
+                            let flooded = h
+                                .filled()
+                                .filter(|(l, _)| cy + PLATE <= (*l).min(ground))
+                                .map(|(_, fluid)| fluid);
                             f(
                                 cx / STUD,
                                 cy.div_euclid(PLATE),
@@ -1607,6 +1924,167 @@ mod tests {
     use crate::shape::ShapeRegistry;
 
     const SEED: u64 = 0x5eed;
+
+    /// Rivers pour into sinkholes, whose pools run on into caverns; and
+    /// nothing dry is beside the water in either.
+    #[test]
+    fn sinkholes_open_into_flooded_caverns() {
+        let reg = crate::shape::ShapeRegistry::builtin();
+        let wg = WorldGen::new(55, &reg);
+        let r = 40_000;
+        let sinks = super::super::rivers::sinks(wg.seed, (-r, r), (-r, r));
+        eprintln!("{} sinkholes", sinks.len());
+        assert!(sinks.len() > 5);
+        let mut caverns = 0;
+        for s in &sinks {
+            eprintln!("{s:?}");
+            let (sx, sz) = (s.at.x as i64, s.at.y as i64);
+            assert_eq!(wg.surface_height(sx, sz), s.bed());
+            assert_eq!(wg.water_level(sx, sz), s.pool);
+            let out = 500;
+            let carver = Carver::new(&wg, (sx - out, sx + out), (sz - out, sz + out));
+            caverns += carver.hollows.iter().any(|h| h.system == SUNKEN) as usize;
+            // The pit's own water beside open, dry cells.
+            for z in (sz - 200..sz + 200).step_by(10) {
+                for x in (sx - 200..sx + 200).step_by(10) {
+                    let at = |x: i64, z: i64| {
+                        let (cx, cz) = (x.div_euclid(STUD) * STUD, z.div_euclid(STUD) * STUD);
+                        (cx, cz, wg.water_level(cx + 5, cz + 5) == s.pool)
+                    };
+                    let (cx, cz, pit) = at(x, z);
+                    if !pit {
+                        continue;
+                    }
+                    for (dx, dz) in [(10, 0), (-10, 0), (0, 10), (0, -10)] {
+                        let (nx, nz, too) = at(cx + dx, cz + dz);
+                        let mut y = s.bed().div_euclid(PLATE) * PLATE + PLATE;
+                        while !too && y + PLATE <= s.pool {
+                            assert!(
+                                !carver.open(nx, y, nz) || carver.flooded(nx, y, nz),
+                                "dry beside the pool at {nx}, {y}, {nz}"
+                            );
+                            y += PLATE;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(caverns * 3 > sinks.len(), "{caverns} caverns");
+    }
+
+    /// Some caves have water standing in them, held in all round: no open,
+    /// dry cell is beside it or under it.
+    #[test]
+    fn flooded_caves_hold_their_water() {
+        let reg = crate::shape::ShapeRegistry::builtin();
+        let wg = WorldGen::new(55, &reg);
+        let r = 7000;
+        let all = hollows(&wg, (-r, r), (-r, r));
+        let flooded: Vec<_> = all.iter().filter(|h| h.water.is_some()).collect();
+        let tubes = all.iter().filter(|h| h.system > 0).count();
+        eprintln!("{} of {tubes} stretches of cave flooded", flooded.len());
+        assert!(flooded.len() * 20 > tubes && flooded.len() * 2 < tubes);
+        let mut cells = 0;
+        for h in flooded.iter().step_by(flooded.len() / 60 + 1) {
+            let grid = |v: f64, step: i64| (v as i64).div_euclid(step) * step;
+            let x = (grid(h.lo.x, STUD) - STUD, grid(h.hi.x, STUD) + 2 * STUD);
+            let z = (grid(h.lo.z, STUD) - STUD, grid(h.hi.z, STUD) + 2 * STUD);
+            let y = (grid(h.lo.y, PLATE) - PLATE, h.water.unwrap() + PLATE);
+            let carver = Carver::new(&wg, x, z);
+            let mut open = std::collections::HashMap::new();
+            carver.each_open(
+                x,
+                y,
+                z,
+                |x, z| carver.surface(x, z),
+                |x, y, z, wet| *open.entry((x, y, z)).or_insert(false) |= wet.is_some(),
+            );
+            for (&(x, y, z), _) in open.iter().filter(|&(_, &wet)| wet) {
+                cells += 1;
+                for (dx, dy, dz) in [(1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1), (0, -1, 0)] {
+                    let n = open.get(&(x + dx, y + dy, z + dz));
+                    assert_ne!(n, Some(&false), "open beside water at {x}, {y}, {z}");
+                }
+            }
+        }
+        assert!(cells > 10_000, "{cells} cells of water");
+    }
+
+    /// The deep caverns' lakes are real lava, nearly all, and it's held in.
+    #[test]
+    fn lava_lakes_hold() {
+        let reg = crate::shape::ShapeRegistry::builtin();
+        let wg = WorldGen::new(55, &reg);
+        let r = 12_000;
+        let all = hollows(&wg, (-r, r), (-r, r));
+        let lakes: Vec<_> = all.iter().filter(|h| h.lava.is_some()).collect();
+        let molten: Vec<_> = lakes.iter().filter(|h| h.molten).collect();
+        eprintln!("{} of {} lakes are lava", molten.len(), lakes.len());
+        assert!(molten.len() * 2 > lakes.len());
+        let mut cells = 0;
+        for h in molten.iter().take(4) {
+            let grid = |v: f64, step: i64| (v as i64).div_euclid(step) * step;
+            let x = (grid(h.lo.x, STUD) - STUD, grid(h.hi.x, STUD) + 2 * STUD);
+            let z = (grid(h.lo.z, STUD) - STUD, grid(h.hi.z, STUD) + 2 * STUD);
+            let y = (grid(h.lo.y, PLATE) - PLATE, h.lava.unwrap() as i64);
+            let carver = Carver::new(&wg, x, z);
+            let mut open = std::collections::HashMap::new();
+            carver.each_open(
+                x,
+                y,
+                z,
+                |x, z| carver.surface(x, z),
+                |x, y, z, f| *open.entry((x, y, z)).or_insert(None) = f,
+            );
+            for (&(x, y, z), _) in open.iter().filter(|(_, f)| **f == Some(Fluid::Lava)) {
+                cells += 1;
+                for (dx, dy, dz) in [(1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1), (0, -1, 0)] {
+                    let n = open.get(&(x + dx, y + dy, z + dz));
+                    assert!(matches!(n, None | Some(Some(Fluid::Lava))), "{x}, {y}, {z}");
+                }
+            }
+        }
+        assert!(cells > 10_000, "{cells} cells of lava");
+        if let Some(h) = molten.first() {
+            eprintln!("one at {} {:?}", (h.lo + h.hi) / 2.0, h.lava);
+        }
+    }
+
+    /// No cave's mouth or mine's way in cuts into a river, whose water
+    /// would stand open to it.
+    #[test]
+    fn rivers_dont_stand_by_open_caves() {
+        let reg = crate::shape::ShapeRegistry::builtin();
+        let wg = WorldGen::new(55, &reg);
+        let (mut ways, mut near) = (0, 0);
+        // (Two mouths did, here.)
+        for (cx, cz) in [
+            (-8998, 78760),
+            (-4381, 82652),
+            (6000, 20000),
+            (-3000, 40000),
+        ] {
+            let r = 6000;
+            for h in hollows(&wg, (cx - r, cx + r), (cz - r, cz + r)) {
+                if !h.roofless {
+                    continue;
+                }
+                ways += 1;
+                for z in (h.lo.z as i64..h.hi.z as i64).step_by(10) {
+                    for x in (h.lo.x as i64..h.hi.x as i64).step_by(10) {
+                        let Some((_, top)) = h.column(x as f64, z as f64) else {
+                            continue;
+                        };
+                        near += wg.river(x, z).is_some() as usize;
+                        let bed = wg.surface_height(x, z);
+                        let wet = bed > SEA_LEVEL && wg.water_level(x, z) > bed;
+                        assert!(!wet || top < bed as f64, "open to a river at {x}, {z}");
+                    }
+                }
+            }
+        }
+        assert!(ways > 10 && near > 0, "{ways} ways in, {near}");
+    }
 
     /// Caves under the sea are flooded: a tunnel that climbs through the
     /// seabed is full of water all the way, not a dry hole.

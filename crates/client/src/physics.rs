@@ -3,6 +3,7 @@
 
 use glam::{DVec3, I64Vec3};
 use superbrick_common::lattice::WorldBox;
+use superbrick_common::water::Fluid;
 
 use crate::terrain::Terrain;
 
@@ -28,13 +29,22 @@ impl Aabb {
 
 /// Whether `b` is in water.
 pub fn wet(terrain: &Terrain, b: Aabb) -> bool {
+    fluid(terrain, b) == Some(Fluid::Water)
+}
+
+/// The fluid `b` is in, if it is in one.
+pub fn fluid(terrain: &Terrain, b: Aabb) -> Option<Fluid> {
     let region = WorldBox {
         min: b.min.floor().as_i64vec3(),
         max: b.max.ceil().as_i64vec3(),
     };
-    let mut wet = false;
-    terrain.water_boxes(region, |w| wet |= b.intersects(w));
-    wet
+    let mut found = None;
+    terrain.fluid_boxes(region, |w, f| {
+        if b.intersects(w) {
+            found = Some(f);
+        }
+    });
+    found
 }
 
 /// Move `b` by up to `delta`: vertically first, then along x and z, each
