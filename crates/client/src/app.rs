@@ -285,7 +285,7 @@ pub fn run() -> anyhow::Result<()> {
         hotbar_shown: None,
         inventory: dev_inventory(),
         icons_shown: None,
-        driven: (0, 0),
+        driven: (0, 0, 0),
         debug: false,
         ghost: None,
         ghost_cable: None,
@@ -349,7 +349,7 @@ struct App {
     /// meshed in, while they're shown.
     inventory: crate::inventory::Inventory,
     icons_shown: Option<u16>,
-    driven: (i8, i8),
+    driven: (i8, i8, i8),
     /// Whether the debug overlay (F3) shows.
     debug: bool,
     /// The spawn point the camera was placed relative to.
@@ -468,7 +468,7 @@ impl App {
         self.construct_ripples.clear();
         self.held = None;
         self.ride_yaw = None;
-        self.driven = (0, 0);
+        self.driven = (0, 0, 0);
         self.particles = Default::default();
         self.inventory.set_open(false);
         self.icons_shown = None;
@@ -1274,18 +1274,18 @@ impl App {
                     self.ride_yaw = Some(yaw);
                 }
                 let axes = if self.chat.is_typing() {
-                    (0, 0)
+                    (0, 0, 0)
                 } else {
                     self.fly.axes()
                 };
                 if axes != self.driven {
                     self.driven = axes;
-                    self.session.drive(axes.0, axes.1);
+                    self.session.drive(axes);
                 }
             }
             None => {
                 self.ride_yaw = None;
-                self.driven = (0, 0);
+                self.driven = (0, 0, 0);
             }
         }
         // Dev aid: SUPERBRICK_SCREENSHOT=file.png saves one frame once

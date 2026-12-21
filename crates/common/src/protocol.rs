@@ -42,8 +42,8 @@ pub enum ClientMsg {
     /// Get into this seat and drive what's built around it.
     Board(WireBrick),
     /// How the driver is steering: each -1, 0 or 1. `throttle` 1 is
-    /// forwards, `steer` 1 turns left.
-    Drive { throttle: i8, steer: i8 },
+    /// forwards, `steer` 1 turns left, `climb` 1 goes up (flying).
+    Drive { throttle: i8, steer: i8, climb: i8 },
     /// Get out of the vehicle.
     Leave,
     /// Get into this seat of construct `id` (as the construct was

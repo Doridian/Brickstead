@@ -38,7 +38,18 @@ pub enum KineticKind {
     /// Turns with its axis, and with the pulleys belts join it to: its
     /// radius where the belt runs, in units.
     Pulley(i32),
+    /// Turns with its axis, and on a vehicle pushes it along its axis
+    /// (either way: its blades' pitch follows the pilot): its radius, in
+    /// units.
+    Propeller(i32),
+    /// Turns with its axis, slowly (through a worm drive inside, at
+    /// [`TURNTABLE_RATIO`]), and carries round whatever is built on its
+    /// front: a turning structure.
+    Turntable,
 }
+
+/// How many turns of its input a turntable's front makes one turn for.
+pub const TURNTABLE_RATIO: f32 = 12.0;
 
 /// A pulley's thickness, in units: the belt runs round its middle.
 pub const PULLEY: i32 = 10;
@@ -258,10 +269,70 @@ pub struct Wheel {
     pub speed: f32,
 }
 
+/// A vehicle's propeller: where its middle is, its radius and axis, and
+/// how fast it's driven (radians per second; 0 if no motor turns it).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Propeller {
+    pub centre: DVec3,
+    pub radius: f64,
+    pub axis: DVec3,
+    pub speed: f32,
+}
+
 /// The wheels among `bricks` (a vehicle's, in world units), and how fast
 /// its motors drive them: a motor runs if its power network has a panel
 /// or battery (on board, it's assumed to have charge).
 pub fn wheels(reg: &ShapeRegistry, bricks: &[Brick]) -> Vec<Wheel> {
+    on_board(reg, bricks)
+        .into_iter()
+        .filter_map(|(t, speed)| {
+            let KineticKind::Wheel(r) = t.kind else {
+                return None;
+            };
+            let (centre, axis) = middle(&t);
+            Some(Wheel {
+                centre,
+                radius: r as f64,
+                axis,
+                speed,
+            })
+        })
+        .collect()
+}
+
+/// The propellers among `bricks`, as [`wheels`] finds wheels.
+pub fn propellers(reg: &ShapeRegistry, bricks: &[Brick]) -> Vec<Propeller> {
+    on_board(reg, bricks)
+        .into_iter()
+        .filter_map(|(t, speed)| {
+            let KineticKind::Propeller(r) = t.kind else {
+                return None;
+            };
+            let (centre, axis) = middle(&t);
+            Some(Propeller {
+                centre,
+                radius: r as f64,
+                axis,
+                speed,
+            })
+        })
+        .collect()
+}
+
+/// A turning part's middle, and its world axis (positive).
+fn middle(t: &Turning) -> (DVec3, DVec3) {
+    let a = t.axis as usize;
+    let mut centre = DVec3::ZERO;
+    centre[a] = (t.lo + t.hi) as f64 / 2.0;
+    centre[(a + 1) % 3] = t.line[0] as f64;
+    centre[(a + 2) % 3] = t.line[1] as f64;
+    let mut axis = DVec3::ZERO;
+    axis[a] = 1.0;
+    (centre, axis)
+}
+
+/// Every turning part among a vehicle's `bricks`, and how fast it turns.
+fn on_board(reg: &ShapeRegistry, bricks: &[Brick]) -> Vec<(Turning, f32)> {
     use crate::power;
     let mut world = crate::world::World::new();
     for &b in bricks {
@@ -286,28 +357,7 @@ pub fn wheels(reg: &ShapeRegistry, bricks: &[Brick]) -> Vec<Wheel> {
         let n = &nets[of[turning[k].0]];
         n.panels > 0.0 || n.capacity > 0.0
     });
-    turning
-        .iter()
-        .zip(speeds)
-        .filter_map(|(&(_, t), speed)| {
-            let KineticKind::Wheel(r) = t.kind else {
-                return None;
-            };
-            let a = t.axis as usize;
-            let mut centre = DVec3::ZERO;
-            centre[a] = (t.lo + t.hi) as f64 / 2.0;
-            centre[(a + 1) % 3] = t.line[0] as f64;
-            centre[(a + 2) % 3] = t.line[1] as f64;
-            let mut axis = DVec3::ZERO;
-            axis[a] = 1.0;
-            Some(Wheel {
-                centre,
-                radius: r as f64,
-                axis,
-                speed,
-            })
-        })
-        .collect()
+    turning.iter().map(|t| t.1).zip(speeds).collect()
 }
 
 #[cfg(test)]
@@ -466,6 +516,47 @@ mod tests {
         assert!((w[1] - m).abs() < 1e-4);
         assert!((w[2] - m / 2.0).abs() < 1e-4, "{w:?}");
         assert_eq!(w[3], 0.0, "that belt's end misses it");
+    }
+
+    /// A motor turns a propeller on its axle; a turntable on a motor
+    /// turns at the motor's speed (its front's slower turning is the
+    /// server's business).
+    #[test]
+    fn motors_turn_propellers_and_turntables() {
+        use crate::colour;
+        use crate::shape::{BrickKind, Colour};
+        let reg = ShapeRegistry::builtin();
+        let brick = |name: &str, c: Colour, pos: [i64; 3]| Brick {
+            kind: BrickKind {
+                shape: reg.by_name(name).unwrap(),
+                colour: c,
+            },
+            pos: I64Vec3::from_array(pos),
+            orient: Default::default(),
+            flags: Default::default(),
+        };
+        let craft = [
+            brick("plate_4x4", colour::COPPER, [0, -4, 0]),
+            brick("solar_panel_2x2", colour::BLACK, [20, 0, 0]),
+            brick("motor", colour::BLACK, [0, 0, 0]),
+            brick("axle_1", colour::BLACK, [0, 0, -20]),
+            brick("propeller", colour::BLACK, [-20, -20, -30]),
+        ];
+        let p = propellers(&reg, &craft);
+        assert_eq!(p.len(), 1, "{p:?}");
+        assert!(p[0].speed.abs() > 1.0, "{p:?}");
+        assert_eq!((p[0].axis, p[0].radius), (DVec3::Z, 30.0));
+        assert_eq!(p[0].centre, DVec3::new(10.0, 10.0, -25.0));
+        // A turntable on the motor's front.
+        let motor = brick("motor", colour::BLACK, [0, 0, 0]);
+        let table = brick("turntable", colour::BLACK, [0, 0, -20]);
+        let parts: Vec<Turning> = [motor, table]
+            .iter()
+            .map(|b| turning(&reg, b).unwrap())
+            .collect();
+        assert_eq!(parts[1].kind, KineticKind::Turntable);
+        let w = solve(&parts, &[], |_| true);
+        assert!(w[1] != 0.0 && w[1] == w[0], "{w:?}");
     }
 
     #[test]

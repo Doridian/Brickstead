@@ -99,6 +99,9 @@ fn category(name: &str) -> usize {
         "bearing",
         "pulley_",
         "belt",
+        "propeller",
+        "rotor",
+        "turntable",
     ]) {
         7
     } else {

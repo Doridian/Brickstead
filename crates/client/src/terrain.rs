@@ -248,19 +248,32 @@ impl Terrain {
             ServerMsg::ConstructSpawn { id, bricks, centre } => {
                 let reg = &self.ctx.reg;
                 let mut world = World::new();
-                for w in bricks {
-                    if let Some(b) = w.brick(reg) {
-                        let _ = world.place(reg, b);
-                    }
+                let all: Vec<_> = bricks.iter().filter_map(|w| w.brick(reg)).collect();
+                for &b in &all {
+                    let _ = world.place(reg, b);
                 }
                 let sections: Vec<SectionPos> = world.sections().map(|(pos, _)| pos).collect();
                 let meshes = sections
                     .iter()
                     .map(|&pos| (pos, crate::mesh::mesh_section_with(reg, &world, pos, true)))
                     .collect();
+                // Its propellers, and how fast its motors would turn them
+                // (as the server reckons a vehicle's).
+                let props = superbrick_common::kinetic::propellers(reg, &all);
                 let turners = sections
                     .iter()
                     .flat_map(|&pos| crate::mesh::turning(reg, &world, pos))
+                    .map(|mut t| {
+                        t.spin = props
+                            .iter()
+                            .find(|p| {
+                                let d = p.centre - t.pivot;
+                                d.cross(t.axis).length() < 0.5 && d.length() <= 20.0
+                            })
+                            .filter(|p| p.speed != 0.0)
+                            .map(|p| p.speed);
+                        t
+                    })
                     .collect();
                 let centre = glam::I64Vec3::from_array(centre).as_dvec3();
                 emit(TerrainEvent::Construct(id, centre, meshes, turners));

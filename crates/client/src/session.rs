@@ -409,8 +409,12 @@ impl Session {
         self.send(ClientMsg::Leave);
     }
 
-    pub fn drive(&mut self, throttle: i8, steer: i8) {
-        self.send(ClientMsg::Drive { throttle, steer });
+    pub fn drive(&mut self, (throttle, steer, climb): (i8, i8, i8)) {
+        self.send(ClientMsg::Drive {
+            throttle,
+            steer,
+            climb,
+        });
     }
 
     /// The vehicle we're driving, if any.

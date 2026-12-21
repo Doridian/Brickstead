@@ -487,6 +487,9 @@ pub struct Turner {
     pub mesh: SectionMesh,
     /// A wheel's radius: on a moving construct it rolls as it goes.
     pub wheel: Option<f64>,
+    /// A propeller's speed on a construct (rad/s, about `axis`): it turns
+    /// while the construct moves.
+    pub spin: Option<f32>,
 }
 
 /// Section `pos`'s turning parts drawn turning, each meshed alone.
@@ -517,6 +520,7 @@ pub fn turning(reg: &ShapeRegistry, world: &World, pos: SectionPos) -> Vec<Turne
                 axis,
                 mesh: mesh_section(reg, &alone, pos),
                 wheel,
+                spin: None,
             })
         })
         .collect()

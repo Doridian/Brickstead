@@ -1181,6 +1181,8 @@ impl Renderer {
                 pivot: t.pivot,
                 axis: t.axis,
                 wheel: t.wheel,
+                spin: t.spin,
+                still: f32::MAX,
                 angle: 0.0,
                 mesh: self.gpu_section(&t.mesh),
             })
@@ -1218,8 +1220,18 @@ impl Renderer {
             // A wheel turns as far as it rolls: its rim's speed where it
             // meets the ground is the speed it moves along.
             for (p, from) in parts.iter_mut().zip(before) {
+                let moved = glide.place(p.pivot).0 - from;
                 if let Some(r) = p.wheel {
-                    p.angle += roll(glide.place(p.pivot).0 - from, rot * p.axis, r);
+                    p.angle += roll(moved, rot * p.axis, r);
+                }
+                // A propeller turns while its construct is moving (or
+                // hanging in the air, never quite still), and a moment
+                // after.
+                if let Some(w) = p.spin {
+                    p.still = if moved.length() > 1e-3 { 0.0 } else { p.still + dt };
+                    if p.still < 1.0 {
+                        p.angle += (w * dt) as f64;
+                    }
                 }
             }
         }
@@ -2518,6 +2530,9 @@ struct Part {
     axis: DVec3,
     /// A wheel's radius; other parts stay as they are.
     wheel: Option<f64>,
+    /// A propeller's speed, and how long its construct has been still.
+    spin: Option<f32>,
+    still: f32,
     angle: f64,
     mesh: GpuSection,
 }

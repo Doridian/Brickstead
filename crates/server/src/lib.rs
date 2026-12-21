@@ -38,6 +38,7 @@ mod physics;
 use physics::Physics;
 
 mod flow;
+mod rotor;
 
 /// How high above the ground players spawn, in lattice units (5 bricks).
 pub const SPAWN_HEIGHT: i64 = 60;
@@ -145,6 +146,44 @@ struct SavedConstruct {
     centre: [i64; 3],
     at: [f64; 3],
     rot: [f64; 4],
+    /// Its turntable, if it's turning on one.
+    rotor: Option<SavedRotor>,
+}
+
+/// A turning structure's turntable as saved: where it is, its axis's
+/// middle point and direction, how far it has turned and how fast last.
+type SavedRotor = ([i64; 3], [i64; 3], u8, f64, f32);
+
+/// How constructs were saved before turning structures: read still.
+#[derive(bitcode::Encode, bitcode::Decode)]
+struct SavedConstructV1 {
+    id: u32,
+    bricks: Vec<WireBrick>,
+    centre: [i64; 3],
+    at: [f64; 3],
+    rot: [f64; 4],
+}
+
+/// The start of `constructs.bin` since turning structures; before, it
+/// was a bare list of [`SavedConstructV1`].
+const CONSTRUCTS_MAGIC: &[u8] = b"SBC2";
+
+/// Read the constructs saved in `data`, in either form.
+fn read_constructs(data: &[u8]) -> Result<Vec<SavedConstruct>, bitcode::Error> {
+    match data.strip_prefix(CONSTRUCTS_MAGIC) {
+        Some(rest) => bitcode::decode(rest),
+        None => Ok(bitcode::decode::<Vec<SavedConstructV1>>(data)?
+            .into_iter()
+            .map(|s| SavedConstruct {
+                id: s.id,
+                bricks: s.bricks,
+                centre: s.centre,
+                at: s.at,
+                rot: s.rot,
+                rotor: None,
+            })
+            .collect()),
+    }
 }
 
 /// Time of day when a server starts.
@@ -164,6 +203,8 @@ struct Construct {
     asleep: bool,
     /// Who's driving it, if it's a vehicle being driven.
     ride: Option<Driving>,
+    /// The turntable it turns on, if it's a turning structure (§5.5).
+    rotor: Option<rotor::Rotor>,
 }
 
 struct Driving {
@@ -256,6 +297,9 @@ pub struct Server {
     seen: HashMap<PlayerId, Seen>,
     /// `seen` changed since it was last saved.
     seen_unsaved: bool,
+    /// Turntables that couldn't turn what's on them, and when to look
+    /// again (a tick).
+    stuck: HashMap<I64Vec3, u64>,
 }
 
 impl Server {
@@ -276,7 +320,7 @@ impl Server {
         };
         let saved = match saves.as_mut().map(|s| s.load_constructs()) {
             Some(Ok(Some(data))) => {
-                bitcode::decode::<Vec<SavedConstruct>>(&data).unwrap_or_else(|err| {
+                read_constructs(&data).unwrap_or_else(|err| {
                     log::error!("reading constructs: {err}");
                     Vec::new()
                 })
@@ -312,6 +356,16 @@ impl Server {
                 let body = physics.add_body(&reg, &bricks, centre, DVec3::ZERO, DVec3::ZERO);
                 let rot = glam::DQuat::from_array(s.rot).normalize();
                 physics.place_asleep(body, DVec3::from_array(s.at), rot);
+                let rotor = s.rotor.map(|(hub, pivot, axis, angle, last)| rotor::Rotor {
+                    hub: I64Vec3::from_array(hub),
+                    pivot: I64Vec3::from_array(pivot),
+                    axis,
+                    angle,
+                    last,
+                });
+                if rotor.is_some() {
+                    physics.set_kinematic(body);
+                }
                 Some(Construct {
                     id: s.id,
                     bricks,
@@ -319,6 +373,7 @@ impl Server {
                     body,
                     asleep: true,
                     ride: None,
+                    rotor,
                 })
             })
             .collect();
@@ -328,6 +383,7 @@ impl Server {
             signals_unsaved: false,
             seen,
             seen_unsaved: false,
+            stuck: HashMap::new(),
             seed,
             wg: WorldGen::new(seed, &reg),
             reg,
@@ -420,6 +476,7 @@ impl Server {
             self.release(id);
         }
         self.clients.retain(|c| !c.gone);
+        self.turn_rotors();
         self.step_constructs();
         self.flow();
         if self.ticks.is_multiple_of(PLAYERS_INTERVAL) {
@@ -545,7 +602,11 @@ impl Server {
             ClientMsg::Board(seat) => self.board(i, seat),
             ClientMsg::BoardConstruct { id, seat } => self.board_construct(i, id, seat),
             ClientMsg::Settle { id } => self.settle(i, id),
-            ClientMsg::Drive { throttle, steer } => {
+            ClientMsg::Drive {
+                throttle,
+                steer,
+                climb,
+            } => {
                 let id = self.clients[i].id;
                 let driven = self
                     .constructs
@@ -556,6 +617,7 @@ impl Server {
                         c.body,
                         throttle.clamp(-1, 1) as f32,
                         steer.clamp(-1, 1) as f32,
+                        climb.clamp(-1, 1) as f32,
                     );
                 }
             }
@@ -1038,6 +1100,7 @@ impl Server {
             body,
             asleep: false,
             ride: None,
+            rotor: None,
         });
         self.constructs.len() - 1
     }
@@ -1118,6 +1181,7 @@ impl Server {
         };
         let is_seat = self.reg.get(seat.kind.shape).is_some_and(|s| s.is_seat());
         if c.ride.is_some()
+            || c.rotor.is_some()
             || !is_seat
             || !c.bricks.iter().any(|b| b.key() == seat.key())
             || self.distance_to(c.body, eye) > BOARD_REACH
@@ -1178,7 +1242,25 @@ impl Server {
         // the ground; driven as fast as its motors turn the wheels that
         // roll it forward. Otherwise it hovers.
         let wheels = kinetic::wheels(&self.reg, &c.bricks);
-        let drive = if wheels.is_empty() {
+        // Propellers push along their axes, as hard as they turn fast and
+        // as their discs are big: those standing up lift it, those along
+        // its facing push it along.
+        let propellers = kinetic::propellers(&self.reg, &c.bricks);
+        let push = |dir: DVec3| {
+            propellers
+                .iter()
+                .filter(|p| p.axis.dot(dir).abs() > 0.7)
+                .map(|p| physics::THRUST * p.speed.abs() * (p.radius as f32 / 30.0).powi(2))
+                .sum::<f32>()
+        };
+        let (lift, thrust) = (push(DVec3::Y), push(forward));
+        let drive = if lift > 0.0 {
+            physics::Drive {
+                lift,
+                thrust,
+                ..physics::Drive::hover(corners)
+            }
+        } else if wheels.is_empty() {
             physics::Drive::hover(corners)
         } else {
             let radius = wheels.iter().map(|w| w.radius).fold(0.0, f64::max);
@@ -1199,6 +1281,8 @@ impl Server {
                 reach: 2.0 * (radius + 1.0),
                 speed,
                 wheel: radius,
+                lift: 0.0,
+                thrust: 0.0,
             }
         };
         let speed = drive.speed;
@@ -1206,10 +1290,21 @@ impl Server {
         c.asleep = false;
         self.physics.wake(c.body);
         self.physics.drive(c.body, drive, forward);
-        if !wheels.is_empty() && speed == 0.0 {
-            self.clients[i].send(ServerMsg::Chat(
-                "nothing turns its wheels: a powered motor has to".into(),
-            ));
+        let weight = self.physics.weight(c.body);
+        let say = if lift > 0.0 && lift < weight {
+            Some(format!(
+                "its propellers lift only {:.0}% of its weight: more, bigger or faster ones",
+                100.0 * lift / weight
+            ))
+        } else if lift == 0.0 && propellers.iter().any(|p| p.axis.y.abs() > 0.7) {
+            Some("nothing turns its propellers: a powered motor has to".into())
+        } else if lift == 0.0 && !wheels.is_empty() && speed == 0.0 {
+            Some("nothing turns its wheels: a powered motor has to".into())
+        } else {
+            None
+        };
+        if let Some(text) = say {
+            self.clients[i].send(ServerMsg::Chat(text));
         }
         let ride = protocol::Ride {
             id: c.id,
@@ -1234,7 +1329,7 @@ impl Server {
             return;
         };
         let c = &self.constructs[k];
-        if c.ride.is_some() || self.distance_to(c.body, eye) > SETTLE_REACH {
+        if c.ride.is_some() || c.rotor.is_some() || self.distance_to(c.body, eye) > SETTLE_REACH {
             return;
         }
         self.land(k);
@@ -1257,12 +1352,18 @@ impl Server {
     /// Simulate the constructs for a tick. Those at rest sleep, and are
     /// left out until something wakes them.
     fn step_constructs(&mut self) {
-        // What the awake ones could hit this tick: the world around each.
+        // What they could hit this tick: the world around each. Sleeping
+        // ones too, while anything moves: taking the ground from under a
+        // sleeping body wakes it, so it would never rest.
+        if self.constructs.iter().all(|c| self.physics.asleep(c.body)) {
+            self.physics
+                .sync_statics(&self.reg, &self.world, &[]);
+            return;
+        }
         let margin = I64Vec3::splat(MAX_BRICK_EXTENT as i64);
         let regions: Vec<WorldBox> = self
             .constructs
             .iter()
-            .filter(|c| !self.physics.asleep(c.body))
             .map(|c| {
                 let b = self.physics.bounds(c.body);
                 WorldBox {
@@ -1275,9 +1376,6 @@ impl Server {
             self.load_around(r);
         }
         self.physics.sync_statics(&self.reg, &self.world, &regions);
-        if regions.is_empty() {
-            return;
-        }
         self.physics.step();
 
         for c in &mut self.constructs {
@@ -1595,10 +1693,15 @@ impl Server {
                         centre: c.centre.to_array(),
                         at: at.to_array(),
                         rot: rot.to_array(),
+                        rotor: c.rotor.map(|r| {
+                            (r.hub.to_array(), r.pivot.to_array(), r.axis, r.angle, r.last)
+                        }),
                     }
                 })
                 .collect();
-            match saves.save_constructs(&bitcode::encode(&list)) {
+            let mut data = CONSTRUCTS_MAGIC.to_vec();
+            data.extend(bitcode::encode(&list));
+            match saves.save_constructs(&data) {
                 Ok(()) => self.constructs_unsaved = false,
                 Err(err) => log::error!("saving constructs: {err}"),
             }

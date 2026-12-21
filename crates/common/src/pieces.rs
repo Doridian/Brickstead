@@ -1059,6 +1059,72 @@ fn wheel(name: &str) -> BrickShape {
     kinetic(s, crate::kinetic::KineticKind::Wheel(r), c, true)
 }
 
+/// A propeller of radius `r`, half a module thick: `blades` blades round
+/// a small hub, in the brick's own colour. On a vehicle it pushes along
+/// its axis while it turns (§5.5).
+fn propeller(name: &str, r: i32, blades: usize) -> BrickShape {
+    let t = M / 2;
+    let w = 2 * r;
+    let c = (r, r);
+    let hub = 7.0;
+    // Each blade: from the hub, out to its tip and back; narrower at the
+    // root than the tip, as a propeller's are seen end on.
+    let shape = [(-0.07, hub), (-0.035, r as f32), (0.035, r as f32), (0.07, hub)];
+    let pts = outline(c, blades * shape.len(), |i| {
+        let (off, rad) = shape[i % shape.len()];
+        let k = (i / shape.len()) as f32;
+        // The tips' half widths as fractions of a turn, about 5 units.
+        let scale = 5.0 / (std::f32::consts::TAU * r as f32 * 0.035);
+        let off = if rad > hub { off * scale.min(1.0) } else { off };
+        (k / blades as f32 + off, rad)
+    });
+    let mut faces = Vec::new();
+    let mut paints = Vec::new();
+    prism(c, &pts, t, 0, 0, &mut faces, &mut paints);
+    let s = special(
+        name,
+        vec![bx(0, 0, 0, w, w, t)],
+        vec![bx(r - 4, r - 4, 0, r + 4, r + 4, t)],
+        faces,
+        axle_ends(c, t),
+    );
+    kinetic(s, crate::kinetic::KineticKind::Propeller(r), c, true)
+}
+
+/// A turntable: a module cube with an axle socket and anti-studs at its
+/// back and studs on its front, which turns (slowly: a worm drive inside)
+/// with what drives its back, carrying round what's built on it.
+fn turntable(name: &str) -> BrickShape {
+    let mut connectors = axle_ends((M / 2, M / 2), M);
+    connectors.truncate(1);
+    for (x, y) in [(5, 5), (15, 5), (5, 15), (15, 15)] {
+        connectors.push(Connector {
+            pos: IVec3::new(x, y, 0),
+            dir: Dir::NegZ,
+            kind: ConnectorKind::AntiStud,
+        });
+        connectors.push(Connector {
+            pos: IVec3::new(x, y, M),
+            dir: Dir::PosZ,
+            kind: ConnectorKind::Stud,
+        });
+    }
+    let mut s = BrickShape::new(name, vec![bx(0, 0, 0, M, M, M)], connectors);
+    s.solid = vec![
+        // A grey base, a black ring, and a yellow top that turns.
+        bx(0, 0, 0, M, M, 12),
+        bx(1, 1, 12, M - 1, M - 1, 16),
+        bx(0, 0, 16, M, M, M),
+    ];
+    let s = paint(
+        s,
+        |i| [c::LIGHT_GREY, c::BLACK, c::YELLOW][i],
+        3,
+        c::YELLOW,
+    );
+    kinetic(s, crate::kinetic::KineticKind::Turntable, (M / 2, M / 2), false)
+}
+
 /// A cross axle `modules` long: a thin grey cross, though it fills its
 /// module square, so it's easy to aim at and build round.
 fn axle(name: &str, modules: i32) -> BrickShape {
@@ -1294,6 +1360,9 @@ pub fn all() -> Vec<BrickShape> {
         bearing("bearing"),
         pulley("pulley_small", M / 2, c::MEDIUM_BLUE),
         pulley("pulley_large", M, c::MEDIUM_BLUE),
+        propeller("propeller", 3 * M / 2, 3),
+        propeller("rotor", 3 * M, 2),
+        turntable("turntable"),
         wire_connector("wire_connector"),
         fiber_holder("fiber_holder"),
         spool("wire_spool", c::BLACK),

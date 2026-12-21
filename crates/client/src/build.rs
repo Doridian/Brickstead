@@ -18,7 +18,7 @@ pub const REACH: f64 = 400.0;
 
 /// Shapes on the number keys, in pages that Tab switches between, each
 /// slot in its own colour to begin with.
-const PAGES: [[(&str, Colour); 8]; 6] = {
+const PAGES: [[(&str, Colour); 8]; 7] = {
     use superbrick_common::colour::*;
     [
         [
@@ -87,6 +87,19 @@ const PAGES: [[(&str, Colour); 8]; 6] = {
             ("pulley_small", MEDIUM_BLUE),
             ("pulley_large", MEDIUM_BLUE),
             ("belt_spool", DARK_GREY),
+        ],
+        // Flying and turning structures (§5.5): propellers and a rotor to
+        // fly on, a turntable to turn what's built on it, and what drives
+        // them.
+        [
+            ("propeller", LIGHT_GREY),
+            ("rotor", DARK_GREY),
+            ("turntable", YELLOW),
+            ("motor", DARK_GREY),
+            ("axle_1", LIGHT_GREY),
+            ("bearing", LIGHT_GREY),
+            ("battery_2x2", DARK_GREY),
+            ("seat_2x2", BLACK),
         ],
     ]
 };

@@ -880,6 +880,7 @@ fn a_seat_drives_what_is_built_around_it_and_parks_when_left() {
     a.send(ClientMsg::Drive {
         throttle: 1,
         steer: 0,
+        climb: 0,
     })
     .unwrap();
     for _ in 0..45 {
@@ -892,6 +893,7 @@ fn a_seat_drives_what_is_built_around_it_and_parks_when_left() {
     a.send(ClientMsg::Drive {
         throttle: 0,
         steer: 1,
+        climb: 0,
     })
     .unwrap();
     for _ in 0..20 {
@@ -999,6 +1001,7 @@ fn a_car_rolls_on_wheels_its_motor_turns() {
     a.send(ClientMsg::Drive {
         throttle: 1,
         steer: 0,
+        climb: 0,
     })
     .unwrap();
     for _ in 0..60 {
@@ -1924,6 +1927,22 @@ fn vehicles(reg: &ShapeRegistry, at: I64Vec3) -> Vec<(&'static str, Vec<Brick>, 
         b.push(piece(reg, "solar_panel_2x2", c::BLACK, id, v(60, 20, 60)));
         out.push(("cart", b, seat));
     }
+
+    // A helicopter: a motor stood on end on a copper deck, with a battery,
+    // turning a rotor over the seat.
+    {
+        let up = Orientation::nearest(glam::DQuat::from_rotation_x(std::f64::consts::FRAC_PI_2));
+        let seat = piece(reg, "seat_2x2", c::RED, id, v(30, 4, 60));
+        let b = vec![
+            piece(reg, "plate_8x8", c::COPPER, id, v(0, 0, 0)),
+            piece(reg, "motor", c::DARK_GREY, up, v(30, 4, 30)),
+            piece(reg, "rotor", c::DARK_GREY, up, v(-20, 44, -20)),
+            piece(reg, "battery_2x2", c::BLACK, id, v(0, 4, 0)),
+            seat,
+            piece(reg, "slope_2x2", c::RED, id, v(30, 4, 0)),
+        ];
+        out.push(("helicopter", b, seat));
+    }
     out
 }
 
@@ -1934,7 +1953,7 @@ fn showroom(server: &mut Server) -> Vec<(&'static str, u32, Brick)> {
     let reg = ShapeRegistry::builtin();
 
     let mut out = Vec::new();
-    for (k, x) in [-250i64, 0, 250].into_iter().enumerate() {
+    for (k, x) in [-250i64, 0, 250, -750].into_iter().enumerate() {
         let corner = I64Vec3::new(spawn.x + x - 40, 0, spawn.z - 260);
         let top = (-6..20)
             .flat_map(|i| (-4..18).map(move |j| (i, j)))
@@ -1972,6 +1991,124 @@ fn showroom(server: &mut Server) -> Vec<(&'static str, u32, Brick)> {
     out
 }
 
+/// The showroom's machines, built on the ground behind spawn: a crane
+/// (a turntable on a motor stood on end, a jib on that) and a windmill (a
+/// copper tower, a motor on top driving a turntable that faces out, two
+/// sails across it), each on a natural plate with a solar panel. Returns
+/// each one's bricks, as placed.
+fn machines(server: &mut Server) -> Vec<(&'static str, Vec<Brick>)> {
+    use superbrick_common::colour as c;
+    use superbrick_common::orientation::{Dir, Orientation};
+    use std::f64::consts::FRAC_PI_2;
+    let reg = ShapeRegistry::builtin();
+    let spawn = server.spawn().as_i64vec3();
+    let up = Orientation::nearest(glam::DQuat::from_rotation_x(FRAC_PI_2));
+    let face_up = Orientation::nearest(glam::DQuat::from_rotation_x(-FRAC_PI_2));
+    let across = Orientation::nearest(
+        glam::DQuat::from_rotation_z(FRAC_PI_2) * glam::DQuat::from_rotation_x(FRAC_PI_2),
+    );
+    let id = Orientation::IDENTITY;
+    let crane = |at: I64Vec3| {
+        let v = |x, y, z| at + I64Vec3::new(x, y, z);
+        let mut b = vec![
+            piece(&reg, "plate_4x4", c::COPPER, id, v(0, 0, 0)),
+            piece(&reg, "solar_panel_2x2", c::DARK_BLUE, id, v(0, 4, 0)),
+            piece(&reg, "motor", c::DARK_GREY, up, v(20, 4, 20)),
+            piece(&reg, "turntable", c::YELLOW, face_up, v(20, 44, 20)),
+            piece(&reg, "brick_2x4", c::YELLOW, id, v(20, 64, 10)),
+            piece(&reg, "plate_2x8", c::YELLOW, id, v(20, 76, -30)),
+            piece(&reg, "brick_1x1", c::DARK_GREY, id, v(20, 64, -30)),
+        ];
+        b[0].flags = BrickFlags::NATURAL;
+        b
+    };
+    let windmill = |at: I64Vec3| {
+        let v = |x, y, z| at + I64Vec3::new(x, y, z);
+        let mut b = vec![
+            piece(&reg, "plate_4x4", c::COPPER, id, v(0, 0, 0)),
+            piece(&reg, "solar_panel_2x2", c::DARK_BLUE, id, v(0, 4, 0)),
+        ];
+        for k in 0..6 {
+            b.push(piece(&reg, "brick_2x2", c::COPPER, id, v(20, 4 + 12 * k, 0)));
+        }
+        b.extend([
+            piece(&reg, "motor", c::DARK_GREY, facing(Dir::PosZ), v(20, 76, 0)),
+            piece(&reg, "turntable", c::YELLOW, id, v(20, 76, 40)),
+            piece(&reg, "plate_2x8", c::WHITE, up, v(20, 46, 60)),
+            piece(&reg, "plate_2x8", c::WHITE, across, v(-10, 76, 64)),
+        ]);
+        b[0].flags = BrickFlags::NATURAL;
+        b
+    };
+    let mut out = Vec::new();
+    for (name, x) in [("crane", -150i64), ("windmill", 150)] {
+        let corner = I64Vec3::new(spawn.x + x, 0, spawn.z + 250);
+        let top = (0..4)
+            .flat_map(|i| (0..4).map(move |j| (i, j)))
+            .map(|(i, j)| server.wg.surface_height(corner.x + i * 10, corner.z + j * 10))
+            .max()
+            .unwrap();
+        server.load_around(WorldBox {
+            min: I64Vec3::new(corner.x, top, corner.z) - 300,
+            max: I64Vec3::new(corner.x, top, corner.z) + 600,
+        });
+        let build = |at| if name == "crane" { crane(at) } else { windmill(at) };
+        let bricks = (0..40)
+            .map(|n| build(I64Vec3::new(corner.x, top + 12 * n, corner.z)))
+            .find(|bricks| {
+                bricks
+                    .iter()
+                    .all(|b| server.world.overlapping(&reg, b).is_empty())
+            })
+            .expect("room above");
+        for b in &bricks {
+            let r = server
+                .world
+                .place(&reg, *b)
+                .unwrap_or_else(|e| panic!("{name}: {b:?}: {e:?}"));
+            server.touched(r.section);
+        }
+        out.push((name, bricks));
+    }
+    out
+}
+
+/// The showroom's crane and windmill turn in the sun.
+#[test]
+fn the_showroom_machines_turn() {
+    let mut server = Server::new(1, None);
+    let spawn = server.spawn();
+    let _a = join(&mut server, spawn);
+    let built = machines(&mut server);
+    let reg = ShapeRegistry::builtin();
+    for (name, bricks) in &built {
+        let mut world = World::new();
+        for b in bricks {
+            world.place(&reg, *b).unwrap();
+        }
+        let mut seen = HashSet::from([bricks[0].key()]);
+        let mut todo = vec![bricks[0]];
+        while let Some(b) = todo.pop() {
+            for n in connect::connected(&reg, &world, &b) {
+                if seen.insert(n.key()) {
+                    todo.push(n);
+                }
+            }
+        }
+        assert_eq!(seen.len(), bricks.len(), "{name} holds together");
+    }
+    for _ in 0..30 {
+        server.tick();
+    }
+    let turning: Vec<f64> = server
+        .constructs
+        .iter()
+        .filter_map(|c| c.rotor.map(|r| r.angle))
+        .collect();
+    assert_eq!(turning.len(), 2, "both turn: {turning:?}");
+    assert!(turning.iter().all(|a| a.abs() > 0.3), "{turning:?}");
+}
+
 #[test]
 fn the_showroom_vehicles_drive() {
     use superbrick_common::kinetic;
@@ -1984,6 +2121,7 @@ fn the_showroom_vehicles_drive() {
                 .place(&reg, *b)
                 .unwrap_or_else(|e| panic!("{name}: {b:?}: {e:?}"));
         }
+
         let mut seen = HashSet::from([seat.key()]);
         let mut todo = vec![seat];
         while let Some(b) = todo.pop() {
@@ -1997,7 +2135,7 @@ fn the_showroom_vehicles_drive() {
         let wheels = kinetic::wheels(&reg, &bricks);
         let driven = wheels.iter().filter(|w| w.speed != 0.0).count();
         let want = match name {
-            "hovercraft" => (0, 0),
+            "hovercraft" | "helicopter" => (0, 0),
             "buggy" => (4, 4),
             _ => (4, 2),
         };
@@ -2013,6 +2151,10 @@ fn the_showroom_vehicles_drive() {
         server.tick();
     }
     assert!(server.constructs.iter().all(|c| c.asleep), "all park");
+    for c in &server.constructs {
+        let (_, rot) = server.physics.pose(c.body);
+        assert!((rot * DVec3::Y).y > 0.9, "construct {} parks upright", c.id);
+    }
     drain(&a);
     for (name, id, seat) in cars {
         let k = server.constructs.iter().position(|c| c.id == id).unwrap();
@@ -2028,6 +2170,7 @@ fn the_showroom_vehicles_drive() {
         a.send(ClientMsg::Drive {
             throttle: 1,
             steer: 0,
+            climb: 0,
         })
         .unwrap();
         for _ in 0..60 {
@@ -2036,6 +2179,37 @@ fn the_showroom_vehicles_drive() {
         let (ahead, _) = server.physics.pose(body);
         let moved = DVec3::new(ahead.x - start.x, 0.0, ahead.z - start.z).length();
         assert!(moved > 250.0, "{name} drove: {start} -> {ahead}");
+        if name == "helicopter" {
+
+            // Up, and then holding its height.
+            a.send(ClientMsg::Drive {
+                throttle: 0,
+                steer: 0,
+                climb: 1,
+            })
+            .unwrap();
+            for _ in 0..60 {
+                server.tick();
+            }
+            let (high, _) = server.physics.pose(body);
+            assert!(high.y > ahead.y + 300.0, "climbed: {ahead} -> {high}");
+            a.send(ClientMsg::Drive {
+                throttle: 0,
+                steer: 0,
+                climb: 0,
+            })
+            .unwrap();
+            for _ in 0..30 {
+                server.tick();
+            }
+            let (held, rot) = server.physics.pose(body);
+            for _ in 0..60 {
+                server.tick();
+            }
+            let (still, _) = server.physics.pose(body);
+            assert!((still.y - held.y).abs() < 20.0, "hovers: {held} -> {still}");
+            assert!((rot * DVec3::Y).y > 0.95, "level");
+        }
         a.send(ClientMsg::Leave).unwrap();
         for _ in 0..60 {
             server.tick();
@@ -2062,11 +2236,23 @@ fn showroom_world() {
     for (name, id, _) in showroom(&mut server) {
         eprintln!("{name} is construct {id}");
     }
+    machines(&mut server);
     for _ in 0..300 {
         server.tick();
     }
-    assert!(server.constructs.iter().all(|c| c.asleep), "all parked");
+    assert!(
+        server
+            .constructs
+            .iter()
+            .all(|c| c.asleep || c.rotor.is_some()),
+        "all parked"
+    );
     server.save();
+    std::fs::write(
+        dir.join("world.txt"),
+        format!("name=Showroom (seed {seed})\nseed={seed}\n"),
+    )
+    .unwrap();
 }
 
 /// The hovercraft dropped on the sea floats upright and comes to rest,
@@ -2106,4 +2292,181 @@ fn a_raft_floats_upright_and_settles() {
         "floats at the surface: {at}"
     );
     assert!(ticks < TICK_HZ * 20, "comes to rest");
+}
+
+/// Place `name` with its lowest corner at `min`, straight into the world
+/// (natural, to hold up what's on it, if asked).
+fn put_piece(
+    server: &mut Server,
+    name: &str,
+    colour: superbrick_common::shape::Colour,
+    orient: superbrick_common::orientation::Orientation,
+    min: I64Vec3,
+    natural: bool,
+) -> Brick {
+    let reg = ShapeRegistry::builtin();
+    let mut b = piece(&reg, name, colour, orient, min);
+    if natural {
+        b.flags = BrickFlags::NATURAL;
+    }
+    server.load_around(WorldBox {
+        min: b.pos - 400,
+        max: b.pos + 400,
+    });
+    let r = server
+        .world
+        .place(&server.reg, b)
+        .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+    server.touched(r.section);
+    b
+}
+
+/// A turntable on a motor stood on end, powered by a solar panel, on a
+/// natural plate at `at`; on it an arm, a 2 × 4 brick along z. Returns
+/// the panel and the arm.
+fn turntable_rig(server: &mut Server, at: I64Vec3) -> (Brick, Brick) {
+    use superbrick_common::colour as c;
+    use superbrick_common::orientation::Orientation;
+    use std::f64::consts::FRAC_PI_2;
+    let up = Orientation::nearest(glam::DQuat::from_rotation_x(FRAC_PI_2));
+    let face_up = Orientation::nearest(glam::DQuat::from_rotation_x(-FRAC_PI_2));
+    let id = Orientation::IDENTITY;
+    let v = |x, y, z| at + I64Vec3::new(x, y, z);
+    put_piece(server, "plate_4x4", c::COPPER, id, v(0, 0, 0), true);
+    let panel = put_piece(server, "solar_panel_2x2", c::DARK_BLUE, id, v(0, 4, 0), false);
+    put_piece(server, "motor", c::DARK_GREY, up, v(20, 4, 20), false);
+    put_piece(server, "turntable", c::YELLOW, face_up, v(20, 44, 20), false);
+    let arm = put_piece(server, "brick_2x4", c::RED, id, v(20, 64, 10), false);
+    (panel, arm)
+}
+
+/// The construct turning on a turntable, if any.
+fn turning_construct(s: &Server) -> Option<(u32, rotor::Rotor)> {
+    s.constructs.iter().find_map(|c| c.rotor.map(|r| (c.id, r)))
+}
+
+/// A motor stood on end turns a turntable, and the arm built on it turns
+/// round with it, slowly; when the motor stops the arm carries on to the
+/// next quarter turn and is set back into the world there, turned.
+#[test]
+fn turntables_turn_what_is_built_on_them() {
+    let mut server = Server::new(1, None);
+    let at = I64Vec3::new(0, 3000, -300);
+    let _a = join(&mut server, at.as_dvec3());
+    let reg = ShapeRegistry::builtin();
+    let (panel, arm) = turntable_rig(&mut server, at);
+    for _ in 0..10 {
+        server.tick();
+    }
+    let (_, r) = turning_construct(&server).expect("the arm turns");
+    assert!(r.angle.abs() > 0.0 && r.angle.abs() < 0.5, "slowly: {}", r.angle);
+    assert_eq!(r.axis, 1);
+    assert!(
+        server.world.overlapping(&reg, &arm).is_empty(),
+        "it's out of the world while it turns"
+    );
+    // A little more, then the power goes.
+    for _ in 0..20 {
+        server.tick();
+    }
+    let rr = server.world.find(&server.reg, panel.key()).unwrap();
+    server.world.remove(&server.reg, rr);
+    server.touched(rr.section);
+    for _ in 0..TICK_HZ * 5 {
+        server.tick();
+    }
+    assert!(turning_construct(&server).is_none(), "set down");
+    // Turned a quarter: now 4 studs along x, 2 along z, round the
+    // turntable's middle (30, 30).
+    let mut found = Vec::new();
+    server.world.query(
+        &server.reg,
+        WorldBox {
+            min: at + I64Vec3::new(-100, 60, -100),
+            max: at + I64Vec3::new(200, 80, 200),
+        },
+        |_, b| {
+            if b.kind.shape == arm.kind.shape {
+                found.push(server.boxes_of(&b)[0]);
+            }
+        },
+    );
+    assert_eq!(found.len(), 1, "{found:?}");
+    let b = found[0];
+    assert_eq!(
+        (b.min - at, b.max - at),
+        (I64Vec3::new(10, 64, 20), I64Vec3::new(50, 76, 40)),
+        "turned a quarter about the turntable"
+    );
+}
+
+/// An arm that's held by something else too (here, built on down to the
+/// natural plate) can't turn: the turntable turns alone.
+#[test]
+fn turntables_cant_turn_what_is_held() {
+    use superbrick_common::colour as c;
+    use superbrick_common::orientation::Orientation;
+    let mut server = Server::new(1, None);
+    let at = I64Vec3::new(0, 3000, -300);
+    let _a = join(&mut server, at.as_dvec3());
+    turntable_rig(&mut server, at);
+    // A post from the plate's corner up under the arm's end.
+    let id = Orientation::IDENTITY;
+    for k in 0..5 {
+        put_piece(
+            &mut server,
+            "brick_1x1",
+            c::WHITE,
+            id,
+            at + I64Vec3::new(30, 4 + 12 * k, 10),
+            false,
+        );
+    }
+    for _ in 0..20 {
+        server.tick();
+    }
+    assert!(server.grid.turntables().len() == 1, "the turntable turns");
+    assert!(turning_construct(&server).is_none(), "the arm doesn't");
+}
+
+/// A structure part way round when the server saves comes back turning
+/// on its turntable after a restart; constructs saved before turning
+/// structures still load.
+#[test]
+fn turning_structures_survive_a_restart() {
+    let (dir, saves) = temp_saves("rotor");
+    let at = I64Vec3::new(0, 3000, -300);
+    let (id, angle) = {
+        let mut server = Server::new(1, Some(saves()));
+        let _a = join(&mut server, at.as_dvec3());
+        turntable_rig(&mut server, at);
+        for _ in 0..20 {
+            server.tick();
+        }
+        server.save();
+        let (id, r) = turning_construct(&server).expect("turning");
+        (id, r.angle)
+    };
+    let mut server = Server::new(1, Some(saves()));
+    let (again, r) = turning_construct(&server).expect("turning after the restart");
+    assert_eq!(again, id);
+    assert!((r.angle - angle).abs() < 1e-9);
+    let _a = join(&mut server, at.as_dvec3());
+    for _ in 0..10 {
+        server.tick();
+    }
+    let (_, r) = turning_construct(&server).expect("still turning");
+    assert!(r.angle.abs() > angle.abs(), "on round: {angle} -> {}", r.angle);
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // The old form: a bare list.
+    let old = vec![crate::SavedConstructV1 {
+        id: 7,
+        bricks: Vec::new(),
+        centre: [1, 2, 3],
+        at: [0.0; 3],
+        rot: [0.0, 0.0, 0.0, 1.0],
+    }];
+    let read = crate::read_constructs(&bitcode::encode(&old)).unwrap();
+    assert_eq!((read[0].id, read[0].centre, read[0].rotor), (7, [1, 2, 3], None));
 }

@@ -136,6 +136,8 @@ pub struct Grid {
     lit_pipes: HashSet<I64Vec3>,
     /// Turning parts and how fast (radians per second about their axis).
     spinning: HashMap<I64Vec3, f32>,
+    /// Of those, the turntables, and how each turns.
+    tables: HashMap<I64Vec3, Turning>,
 
     /// Pipes lit when last saved that haven't been looked at since: their
     /// signals are kept for when they are.
@@ -175,6 +177,7 @@ impl Grid {
             lit_lamps: HashSet::new(),
             lit_pipes: HashSet::new(),
             spinning: HashMap::new(),
+            tables: HashMap::new(),
             remembered: lit_pipes,
             touched: HashSet::new(),
             stale: HashSet::new(),
@@ -195,6 +198,12 @@ impl Grid {
     /// their world axis).
     pub fn spinning(&self) -> &HashMap<I64Vec3, f32> {
         &self.spinning
+    }
+
+    /// The turntables turning, by where they are (their brick's `pos`):
+    /// how each turns ([`spinning`](Self::spinning) says how fast).
+    pub fn turntables(&self) -> &HashMap<I64Vec3, Turning> {
+        &self.tables
     }
 
     /// The pipes to save as lit: those lit now and those remembered.
@@ -554,6 +563,7 @@ impl Grid {
             self.lit_lamps.remove(p);
             self.lit_pipes.remove(p);
             self.spinning.remove(p);
+            self.tables.remove(p);
         }
         for g in std::mem::take(&mut self.stale) {
             let g = self.groups[g as usize].as_ref().expect("stale groups live");
@@ -575,6 +585,9 @@ impl Grid {
                 for (t, w) in g.turning.iter().zip(speeds) {
                     if w != 0.0 {
                         self.spinning.insert(t.0, w);
+                        if t.2.kind == kinetic::KineticKind::Turntable {
+                            self.tables.insert(t.0, t.2);
+                        }
                     }
                 }
             }

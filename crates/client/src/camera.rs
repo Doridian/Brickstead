@@ -232,10 +232,13 @@ impl FlyController {
     }
 
     /// Which movement keys are held, as (forwards, left): each -1, 0 or 1.
-    pub fn axes(&self) -> (i8, i8) {
+    /// How the keys steer a vehicle: forwards, left, and up (Space and
+    /// Shift, flying).
+    pub fn axes(&self) -> (i8, i8, i8) {
         (
             self.forward as i8 - self.back as i8,
             self.left as i8 - self.right as i8,
+            self.up as i8 - self.down as i8,
         )
     }
 

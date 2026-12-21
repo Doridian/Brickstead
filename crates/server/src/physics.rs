@@ -65,6 +65,10 @@ struct Driver {
     forward: DVec3,
     throttle: f32,
     steer: f32,
+    climb: f32,
+    /// What its propellers can push, newtons: up, and along its facing.
+    lift: f32,
+    thrust: f32,
     /// How far below each corner its spring reaches (half squeezed at
     /// rest), units, and the top speed, m/s.
     reach: f64,
@@ -87,7 +91,23 @@ pub struct Drive {
     pub speed: f32,
     /// The radius of the wheels it rolls on (units), or 0 if it hovers.
     pub wheel: f64,
+    /// What its propellers can push up and along its facing (newtons):
+    /// with any lift it flies instead (§5.5).
+    pub lift: f32,
+    pub thrust: f32,
 }
+
+/// How hard a propeller pushes, in newtons, per radian a second, for a
+/// radius of 30 units; it goes with the square of the radius (the disc it
+/// sweeps). A motor's 1.5 turns a second on a rotor (radius 60) lifts
+/// about three times the showroom's helicopter (a seat, a battery and the
+/// motor on an 8 × 8 plate); on a propeller, a quarter as much.
+pub const THRUST: f32 = 0.06;
+
+/// How fast a flying vehicle climbs (and sinks, if its pilot asks) and
+/// flies along, at most, m/s.
+const CLIMB_SPEED: f32 = 3.0;
+const FLY_SPEED: f32 = 12.0;
 
 impl Drive {
     /// Hovering on springs at its bottom corners, at the usual speed.
@@ -97,6 +117,8 @@ impl Drive {
             reach: HOVER,
             speed: DRIVE_SPEED,
             wheel: 0.0,
+            lift: 0.0,
+            thrust: 0.0,
         }
     }
 }
@@ -135,11 +157,13 @@ impl Physics {
         let handle = self.world.insert_body(body);
         for b in bricks {
             // A wheel is round, so it rides up a step instead of stopping
-            // at it.
-            if let Some((r, (point, axis))) = reg
+            // at it; a propeller is a light disc of blades, mostly air.
+            use superbrick_common::kinetic::KineticKind;
+            if let Some(((r, density), (point, axis))) = reg
                 .get(b.kind.shape)
                 .and_then(|s| match s.kinetic?.kind {
-                    superbrick_common::kinetic::KineticKind::Wheel(r) => Some(r),
+                    KineticKind::Wheel(r) => Some((r, 1.0)),
+                    KineticKind::Propeller(r) => Some((r, 0.1)),
                     _ => None,
                 })
                 .zip(superbrick_common::kinetic::pivot(reg, b))
@@ -153,8 +177,9 @@ impl Physics {
                     ColliderBuilder::cylinder(width as f32, (r as f64 / UNITS_PER_METRE) as f32)
                         .translation(to_r(at - centre.as_dvec3()))
                         .rotation(to_r(turn * angle))
+                        .density(density)
                         .friction(1.0)
-                        .user_data(WHEEL);
+                        .user_data(if density == 1.0 { WHEEL } else { 0 });
                 self.world.insert_collider(collider, Some(handle));
                 continue;
             }
@@ -181,6 +206,32 @@ impl Physics {
         b.set_linvel(rapier3d::math::Vector::ZERO, false);
         b.set_angvel(rapier3d::math::Vector::ZERO, false);
         b.sleep();
+    }
+
+    /// Make body `h` kinematic: it goes where it's put (`move_to`),
+    /// pushing loose things aside, and isn't pushed itself.
+    pub fn set_kinematic(&mut self, h: RigidBodyHandle) {
+        let b = &mut self.world.bodies[h];
+        b.set_body_type(RigidBodyType::KinematicPositionBased, true);
+        b.set_linvel(rapier3d::math::Vector::ZERO, true);
+        b.set_angvel(rapier3d::math::Vector::ZERO, true);
+    }
+
+    /// Move kinematic body `h` to `at` (where its centre is, in units),
+    /// turned by `rot`, over the next step.
+    pub fn move_to(&mut self, h: RigidBodyHandle, at: DVec3, rot: DQuat) {
+        let q = rot.as_quat();
+        let b = &mut self.world.bodies[h];
+        b.set_next_kinematic_position(rapier3d::math::Pose::from_parts(
+            to_r(at),
+            rapier3d::math::Rotation::from_xyzw(q.x, q.y, q.z, q.w),
+        ));
+        b.wake_up(true);
+    }
+
+    /// What body `h` weighs, in newtons.
+    pub fn weight(&self, h: RigidBodyHandle) -> f32 {
+        self.world.bodies[h].mass() * GRAVITY
     }
 
     /// Whether the body is asleep: at rest, not simulated until something
@@ -306,19 +357,23 @@ impl Physics {
                 forward,
                 throttle: 0.0,
                 steer: 0.0,
+                climb: 0.0,
                 reach: drive.reach,
                 speed: drive.speed,
                 wheel: drive.wheel,
+                lift: drive.lift,
+                thrust: drive.thrust,
             },
         );
     }
 
-    /// Set a driven body's `throttle` (-1 to 1, forwards) and `steer` (-1
-    /// to 1, left).
-    pub fn steer(&mut self, h: RigidBodyHandle, throttle: f32, steer: f32) {
+    /// Set a driven body's `throttle` (-1 to 1, forwards), `steer` (-1
+    /// to 1, left) and `climb` (-1 to 1, up; flying).
+    pub fn steer(&mut self, h: RigidBodyHandle, throttle: f32, steer: f32, climb: f32) {
         if let Some(d) = self.drivers.get_mut(&h) {
             d.throttle = throttle;
             d.steer = steer;
+            d.climb = climb;
         }
     }
 
@@ -344,8 +399,42 @@ impl Physics {
         }
     }
 
+    /// Set the forces on a flying body for the next physics step: its
+    /// propellers hold its height (or climb or sink as asked) and push it
+    /// along, each as hard as it can at most; lift to spare tilts into
+    /// pushing along too, as a helicopter's does. It's held level and
+    /// turned at a set rate, as a hovering body is.
+    fn fly(&mut self, h: RigidBodyHandle, d: &Driver) {
+        let dt = self.world.integration_parameters.dt;
+        let (_, rot) = self.pose(h);
+        let b = &mut self.world.bodies[h];
+        let mass = b.mass();
+        let v = b.linvel();
+        let weight = mass * GRAVITY;
+        // Up: hold the climb asked for, as firmly as a hover's springs.
+        let want_up = d.climb * CLIMB_SPEED;
+        let up = (weight + (want_up - v.y) * 4.0 * mass).clamp(0.0, d.lift);
+        // Along: towards the speed asked for, the way it faces; sideways
+        // drift is pushed out too.
+        let mut ahead = (rot * d.forward).as_vec3();
+        ahead.y = 0.0;
+        let ahead = ahead.normalize_or_zero();
+        let want = ahead * d.throttle * FLY_SPEED;
+        let spare = (d.lift - up).max(0.0) * 0.5;
+        let along = ((want - Vec3::new(v.x, 0.0, v.z)) * DRIVE_GRIP * mass)
+            .clamp_length_max(d.thrust + spare);
+        b.add_force(rapier3d::math::Vector::new(along.x, up, along.z), true);
+        let w = b.angvel();
+        let tilt = (rot * DVec3::Y).as_vec3().cross(Vec3::Y) * UPRIGHT;
+        let wy = w.y + (d.steer * TURN_SPEED - w.y) * (30.0 * dt).min(1.0);
+        b.set_angvel(rapier3d::math::Vector::new(tilt.x, wy, tilt.z), true);
+    }
+
     /// Set the forces on a driven body for the next physics step.
     fn push(&mut self, h: RigidBodyHandle, d: &Driver) {
+        if d.lift > 0.0 {
+            return self.fly(h, d);
+        }
         let dt = self.world.integration_parameters.dt;
         let (pos, rot) = self.pose(h);
         let b = &self.world.bodies[h];
