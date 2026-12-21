@@ -2962,18 +2962,19 @@ fn a_raft_drifts_down_a_river() {
     let reg = ShapeRegistry::builtin();
     let wg = WorldGen::new(1, &reg);
     // A wide, straight-ish stretch of river above the sea.
-    let (x, z, river) = (0..400)
-        .map(|i| (900 + i * 7, 200 + (i * 13) % 300))
+    let (x, z, river) = (0..40000)
+        .map(|i| (-10000 + (i % 200) * 101, -10000 + (i / 200) * 103))
         .find_map(|(x, z)| {
             let r = wg.river(x, z)?;
             (r.wet()
                 && r.off < 5.0
-                && r.width > 40.0
+                && r.width > 30.0
+                && (40.0..70.0).contains(&r.speed)
                 && r.level > SEA_LEVEL
                 && wg.water_level(x, z) == r.level)
                 .then_some((x, z, r))
         })
-        .expect("a river near spawn");
+        .expect("a running river");
     let mut server = Server::new(1, None);
     // Watching from the bank, out of the way.
     let side = DVec2::new(-river.dir.y, river.dir.x) * 150.0;

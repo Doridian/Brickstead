@@ -418,7 +418,20 @@ mod tests {
         let mut c = Currents::default();
         let world = superbrick_common::world::World::default();
         let seed = 1;
-        let at = DVec3::new(1500.0, 0.0, -2600.0);
+        // By a running river.
+        let (x, z) = (0..100 * 100)
+            .map(|i| {
+                (
+                    (i % 100) as f64 * 200.0 - 10000.0,
+                    (i / 100) as f64 * 200.0 - 10000.0,
+                )
+            })
+            .find(|&(x, z)| {
+                superbrick_common::worldgen::rivers::at(seed, x, z)
+                    .is_some_and(|r| r.wet() && r.speed > 20.0)
+            })
+            .expect("a river");
+        let at = DVec3::new(x, 0.0, z);
         let t = std::time::Instant::now();
         while c.points.iter().any(|p| p.is_none()) || c.points.is_empty() {
             c.update(seed, &world, at);

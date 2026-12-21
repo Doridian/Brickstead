@@ -61,9 +61,9 @@ fn golden() {
         let pos = SectionPos::containing(p);
         hash ^= fnv1a(&blob(&reg, &wg, pos)).rotate_left(11 + k as u32);
     }
-    assert_eq!(GEN_VERSION, 30);
+    assert_eq!(GEN_VERSION, 31);
     assert_eq!(
-        hash, 0xb514_6833_9c38_bb00,
+        hash, 0x9c76_8c21_c3de_4f19,
         "worldgen output changed: {hash:#x}"
     );
 }
@@ -327,8 +327,8 @@ fn seas_fill_low_ground() {
 fn rivers_hold_their_water() {
     let reg = ShapeRegistry::builtin();
     let wg = WorldGen::new(SEED, &reg);
-    let (x, z, r) = (0..4000i64)
-        .map(|i| (700 + (i % 80) * 37, -2000 + (i / 80) * 53))
+    let (x, z, r) = (0..40000i64)
+        .map(|i| (-10000 + (i % 200) * 101, -10000 + (i / 200) * 103))
         .find_map(|(x, z)| {
             let r = wg.river(x, z)?;
             (r.off < 5.0
