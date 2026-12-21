@@ -86,7 +86,11 @@ struct Globals {
     precip: [f32; 4],
     fall: [f32; 4],
     roofs: [f32; 4],
+    /// The swell's waves (see `swell.rs`): wave vector (x, z), height,
+    /// and phase at the camera.
+    swell: [[f32; 4]; superbrick_common::swell::COUNT],
 }
+
 
 /// Marks in a draw's rotation (`w` of a quaternion with no xyz, which
 /// leaves it the identity): a streamed section, which fades out with
@@ -211,6 +215,8 @@ pub struct Renderer {
     icon_places: Vec<(Vec2, f32, f32)>,
     /// See `set_water`.
     water: (f64, Vec<(DVec3, f32, f32)>, bool),
+    /// The swell, as drawn (see `Globals::swell`).
+    swell: [[f32; 4]; superbrick_common::swell::COUNT],
     /// Water's surface, drawn after the opaque scene with its depth to hand.
     water_pipeline: wgpu::RenderPipeline,
     section_layout: wgpu::BindGroupLayout,
@@ -813,6 +819,7 @@ impl Renderer {
             hud_bind,
             hotbar: Vec::new(),
             water: (0.0, Vec::new(), false),
+            swell: [[0.0; 4]; superbrick_common::swell::COUNT],
             water_pipeline,
             section_layout,
             light_sampler,
@@ -1023,6 +1030,15 @@ impl Renderer {
     /// seconds, strength) and whether the camera is under water.
     pub fn set_water(&mut self, time: f64, ripples: Vec<(DVec3, f32, f32)>, underwater: bool) {
         self.water = (time, ripples, underwater);
+    }
+
+    /// The swell, its phases taken at the camera (x, z) at `secs` on the
+    /// weather clock.
+    pub fn set_swell(&mut self, sea: &superbrick_common::swell::Sea, x: f64, z: f64, secs: f64) {
+        let ph = sea.phases(x, z, secs);
+        self.swell = std::array::from_fn(|i| {
+            [sea.k[i].0 as f32, sea.k[i].1 as f32, sea.amp[i] as f32, ph[i] as f32]
+        });
     }
 
     /// The hotbar's bricks, one per slot: a mesh with the middle and size
@@ -1457,6 +1473,8 @@ impl Renderer {
             precip: [0.0; 4],
             fall: [0.0; 4],
             roofs: [0.0; 4],
+            swell: self.swell,
+
             ripples: {
                 let mut out = [[0.0; 4]; MAX_RIPPLES];
                 for (o, (at, age, strength)) in out.iter_mut().zip(&self.water.1) {

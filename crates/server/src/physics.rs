@@ -5,7 +5,9 @@
 //! colliders, refreshed every tick, except water: that's kept as where
 //! each stud column is wet, and pushes up on whatever is in it by how much
 //! of it is under water (bricks are hollow, so they float), and drags on
-//! it. Rapier works in metres; one metre is
+//! it. The open water's surface rises and falls with the swell
+//! (`swell.rs`), so what floats rides it; and what floats doesn't sleep
+//! while there's a swell. Rapier works in metres; one metre is
 //! [`UNITS_PER_METRE`] lattice units (10 studs), which keeps bricks at a
 //! size its default tolerances suit.
 
@@ -16,7 +18,10 @@ use rapier3d::prelude::*;
 use superbrick_common::lattice::WorldBox;
 use superbrick_common::protocol::ServerMsg;
 use superbrick_common::shape::ShapeRegistry;
+use superbrick_common::swell::{self, Sea};
+use superbrick_common::weather::{self, Weather};
 use superbrick_common::world::{Brick, BrickKey, World};
+
 
 pub const UNITS_PER_METRE: f64 = 100.0;
 /// Physics steps per server tick.
@@ -76,6 +81,34 @@ const FLOAT_DEPTH: f32 = 0.5;
 const WATER_DRAG: f32 = 8.0;
 const STUD: i64 = superbrick_common::lattice::UNITS_PER_STUD as i64;
 
+/// How far (units) the swell raises the water at (x, z) at `secs`, by
+/// how much of it the water there has (from how deep the water `columns`
+/// near it are; cells' shares kept in `cells`).
+fn surface(
+    columns: &HashMap<(i64, i64), (i64, i64)>,
+    cells: &mut HashMap<(i64, i64), f64>,
+    sea: &Sea,
+    secs: f64,
+    x: f64,
+    z: f64,
+) -> f64 {
+    if sea.most() <= 0.0 {
+        return 0.0;
+    }
+    let per = swell::CELL / STUD;
+    let mut cell = |cx: i64, cz: i64| {
+        *cells.entry((cx, cz)).or_insert_with(|| {
+            swell::cell_share((0..per * per).map(|i| {
+                let column = (cx * per + i % per, cz * per + i / per);
+                columns.get(&column).map(|&(bottom, top)| (top - bottom) as f64)
+            }))
+        })
+    };
+    let share = swell::share_at(|gx, gz| swell::corner(&mut cell, gx, gz), x, z);
+    share * sea.height(x, z, secs)
+}
+
+
 fn to_r(v: DVec3) -> rapier3d::math::Vector {
     let v = (v / UNITS_PER_METRE).as_vec3();
     rapier3d::math::Vector::new(v.x, v.y, v.z)
@@ -104,6 +137,12 @@ pub struct Physics {
     /// Water near the bodies: per stud column (corner / 10), the lowest
     /// and highest wet y, in units.
     water: HashMap<(i64, i64), (i64, i64)>,
+    /// The swell: the world's seed, the weather clock (seconds) at this
+    /// tick and the weather forced, if any; and the clock at this substep.
+    sea: Option<(u64, f64, Option<Weather>)>,
+    now: f64,
+    /// Bodies in the water at the last substep: they're kept awake.
+    afloat: HashSet<RigidBodyHandle>,
     /// Players pushing bodies this tick: where (units), along which way,
     /// how fast they'd go (units a second).
     shoves: Vec<(RigidBodyHandle, DVec3, DVec3, f32)>,
@@ -207,7 +246,26 @@ impl Physics {
             statics: HashMap::new(),
             drivers: HashMap::new(),
             water: HashMap::new(),
+            sea: None,
+            now: 0.0,
+            afloat: HashSet::new(),
             shoves: Vec::new(),
+        }
+    }
+
+    /// The swell for the next step: the world's `seed`, the weather clock
+    /// (`secs`) and the weather `forced`, if any.
+    pub fn set_sea(&mut self, seed: u64, secs: f64, forced: Option<Weather>) {
+        self.sea = Some((seed, secs, forced));
+    }
+
+    /// The swell where (x, z) is, with no swell if none was set.
+    fn sea_at(&self, x: f64, z: f64) -> Sea {
+        match self.sea {
+            Some((seed, _, forced)) => {
+                Sea::at(seed, x, z, weather::at(seed, x, z, self.now, forced))
+            }
+            None => Sea::new(0.0),
         }
     }
 
@@ -313,7 +371,7 @@ impl Physics {
     /// Whether the body is asleep: at rest, not simulated until something
     /// wakes it.
     pub fn asleep(&self, h: RigidBodyHandle) -> bool {
-        self.world.bodies[h].is_sleeping()
+        self.world.bodies[h].is_sleeping() && !self.afloat.contains(&h)
     }
 
     /// Wake a body: something near it changed.
@@ -524,6 +582,8 @@ impl Physics {
         }
         let (pos, rot) = self.pose(h);
         if !flying {
+            let sea = self.sea_at(pos.x, pos.z);
+            let mut cells = HashMap::new();
             let b = &self.world.bodies[h];
             let mass = b.mass();
             let corners = &d.drive.corners;
@@ -553,7 +613,9 @@ impl Physics {
                 let water = self
                     .water
                     .get(&column)
-                    .map(|&(_, top)| p.y - top as f64)
+                    .map(|&(_, top)| {
+                        p.y - top as f64 - surface(&self.water, &mut cells, &sea, self.now, p.x, p.z)
+                    })
                     .filter(|&gap| gap > -start && gap < d.drive.reach);
                 let Some(gap) = [ground, water].into_iter().flatten().reduce(f64::min) else {
                     continue;
@@ -707,19 +769,27 @@ impl Physics {
     /// Push up on (and drag) each part of each awake body by how much of
     /// it is under water.
     fn float(&mut self) {
+        self.afloat.clear();
         if self.water.is_empty() {
             return;
         }
+        let mut shares = HashMap::new();
         let density_ratio = 1.0 / FLOAT_DEPTH;
         let g = GRAVITY;
         let handles: Vec<RigidBodyHandle> = self
             .world
             .bodies
             .iter()
-            .filter(|(_, b)| b.is_dynamic() && !b.is_sleeping())
+            .filter(|(_, b)| b.is_dynamic())
             .map(|(h, _)| h)
             .collect();
         for h in handles {
+            let (centre, _) = self.pose(h);
+            let sea = self.sea_at(centre.x, centre.z);
+            let swell = sea.most() > 0.0;
+            if self.world.bodies[h].is_sleeping() && !swell {
+                continue;
+            }
             let mut pushes = Vec::new();
             for &c in self.world.bodies[h].colliders() {
                 let collider = &self.world.colliders[c];
@@ -737,7 +807,11 @@ impl Physics {
                         continue;
                     };
                     let (lo, hi) = (mid.y - half_y, mid.y + half_y);
-                    let (wet_lo, wet_hi) = (lo.max(bottom as f64), hi.min(top as f64));
+                    if lo > top as f64 + sea.most() {
+                        continue;
+                    }
+                    let top = top as f64 + surface(&self.water, &mut shares, &sea, self.now, mid.x, mid.z);
+                    let (wet_lo, wet_hi) = (lo.max(bottom as f64), hi.min(top));
                     if wet_hi <= wet_lo {
                         continue;
                     }
@@ -750,6 +824,10 @@ impl Physics {
                 continue;
             }
             let b = &mut self.world.bodies[h];
+            if swell {
+                self.afloat.insert(h);
+                b.wake_up(true);
+            }
             for (at, wet_mass) in pushes {
                 let point = to_r(at);
                 let v = b.velocity_at_point(point);
@@ -763,7 +841,9 @@ impl Physics {
     /// Advance one server tick: every substep, driven bodies drive and
     /// water holds things up.
     pub fn step(&mut self) {
-        for _ in 0..SUBSTEPS {
+        let dt = self.world.integration_parameters.dt as f64;
+        for n in 0..SUBSTEPS {
+            self.now = self.sea.map_or(0.0, |s| s.1) + n as f64 * dt;
             for (_, b) in self.world.bodies.iter_mut() {
                 if b.is_dynamic() && !b.is_sleeping() {
                     // Both: torques are kept apart from forces, and would

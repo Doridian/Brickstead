@@ -28,6 +28,8 @@ struct VsOut {
     @location(6) @interpolate(flat) scale: f32,
     @location(9) @interpolate(flat) side: f32,
     @location(10) @interpolate(flat) origin: vec3<f32>,
+    // Water's top: how much of the swell it has here (0 to 1).
+    @location(11) swell: f32,
 };
 
 const CORNERS = array<vec2<f32>, 4>(vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(1.0, 1.0), vec2(0.0, 1.0));
@@ -65,6 +67,19 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
     let water = (q.colour & 0xffffu) == WATER_COLOUR;
     let grow = select(length(rel) * 0.0006, 0.0, water);
     rel += rotate(d.rot, u * (c.x * 2.0 - 1.0) + v * (c.y * 2.0 - 1.0)) * grow;
+    // Water's top rides the swell, by as much of it as the mesher found
+    // the water here has (its corners' shares, four bits each).
+    var swell = 0.0;
+    if water && face == 2u && d.origin.w == 1.0 {
+        // Corners in CORNERS' order: (0, 0), (1, 0), (1, 1), (0, 1).
+        let k = u32(c.x + 2.0 * c.y);
+        let corner = select(k, 5u - k, k >= 2u);
+        swell = f32((q.colour >> (16u + 4u * corner)) & 15u) / 15.0;
+        // Flat again before far terrain (flat) takes over.
+        swell *= 1.0 - smoothstep(0.5 * g.lod_fade.x, g.lod_fade.x, length(rel));
+        rel.y += swell * swell_height(rel.xz);
+    }
+
 
     var out: VsOut;
     out.clip = lod_depth(g.view_proj * vec4(rel, 1.0), blend_side(d));
@@ -79,7 +94,28 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
     out.scale = d.origin.w;
     out.side = blend_side(d);
     out.origin = d.origin.xyz;
+    out.swell = swell;
     return out;
+}
+
+// How far the swell raises open water at camera-relative `xz`.
+fn swell_height(xz: vec2<f32>) -> f32 {
+    var h = 0.0;
+    for (var i = 0; i < 4; i++) {
+        let w = g.swell[i];
+        h += w.z * cos(dot(w.xy, xz) + w.w);
+    }
+    return h;
+}
+
+// Its slope there (d height / dx, d height / dz).
+fn swell_slope(xz: vec2<f32>) -> vec2<f32> {
+    var s = vec2(0.0);
+    for (var i = 0; i < 4; i++) {
+        let w = g.swell[i];
+        s -= w.z * sin(dot(w.xy, xz) + w.w) * w.xy;
+    }
+    return s;
 }
 
 // The sun's shadow map: just the depth of each quad, seen from the sun.
@@ -406,7 +442,8 @@ fn water(in: VsOut, front: bool) -> vec4<f32> {
     // Waves on top faces only; walls of water stay flat.
     if in.face_edges_colour.x == 2u {
         let xz = in.rel.xz + g.water.yz;
-        let s = wave_slope(xz, g.water.x, footprint) + ripple_slope(in.rel.xz);
+        let s = wave_slope(xz, g.water.x, footprint) + ripple_slope(in.rel.xz)
+            + in.swell * swell_slope(in.rel.xz);
         n = normalize(vec3(-s.x, 1.0, -s.y));
     }
     // Seen from underneath.

@@ -30,6 +30,7 @@ use superbrick_common::colour::{is_clear, is_glass};
 use superbrick_common::lattice::{SectionPos, UNITS_PER_STUD, UnitBox};
 use superbrick_common::orientation::Dir;
 use superbrick_common::shape::{ConnectorKind, ShapeRegistry};
+use superbrick_common::swell;
 use superbrick_common::world::World;
 
 /// A section's renderable geometry. The last `clear_quads` quads and
@@ -361,9 +362,18 @@ pub fn mesh_section_with(
     let mut clear = SectionMesh::default();
     let mut glass = SectionMesh::default();
     let mut scratch = Scratch::default();
-    for (planes, out) in layers.iter().zip([&mut out, &mut clear, &mut glass]) {
+    let mut shares = Shares::default();
+    for (n, (planes, out)) in layers.iter().zip([&mut out, &mut clear, &mut glass]).enumerate() {
         for (&(face, plane), side) in planes {
-            mesh_side(face, plane, side, &mut scratch, out);
+            if n == 1 && face == 2 {
+                let y = origin.y + plane as i64;
+                let mut share = |u: i32, v: i32| {
+                    shares.at(reg, world, y, origin.x + v as i64, origin.z + u as i64)
+                };
+                mesh_side(face, plane, side, &mut scratch, out, Some(&mut share));
+            } else {
+                mesh_side(face, plane, side, &mut scratch, out, None);
+            }
         }
     }
     out.free = free;
@@ -512,7 +522,90 @@ const EMPTY: u32 = u32::MAX;
 /// A cell of a face that carries studs but isn't drawn.
 const CARRIER: u32 = u32::MAX - 1;
 
-fn mesh_side(face: u8, plane: i32, side: &Side, s: &mut Scratch, out: &mut SectionMesh) {
+/// How much of the swell (`swell.rs`) the water's surface has, cached for
+/// one section's meshing: by grid corner (world grid index and height),
+/// and by cell.
+#[derive(Default)]
+struct Shares {
+    corners: HashMap<(i64, i64, i64), f64>,
+    cells: HashMap<(i64, i64, i64), f64>,
+}
+
+impl Shares {
+    /// The share at world (x, z) on a water surface at height `y`, in
+    /// sixteenths (0 to 15).
+    fn at(&mut self, reg: &ShapeRegistry, world: &World, y: i64, x: i64, z: i64) -> u8 {
+        let cells = &mut self.cells;
+        let corners = &mut self.corners;
+        let mut cell = |cx: i64, cz: i64| {
+            *cells
+                .entry((cx, cz, y))
+                .or_insert_with(|| cell_share(reg, world, y, cx, cz))
+        };
+        let share = swell::share_at(
+            |gx, gz| {
+                *corners
+                    .entry((gx, gz, y))
+                    .or_insert_with(|| swell::corner(&mut cell, gx, gz))
+            },
+            x as f64,
+            z as f64,
+        );
+        (share * 15.0).round() as u8
+    }
+}
+
+/// A swell cell's share (cell `(cx, cz)` of a surface at height `y`): by
+/// how deep the water under each of its stud columns is, none where one
+/// isn't water just under the surface.
+fn cell_share(reg: &ShapeRegistry, world: &World, y: i64, cx: i64, cz: i64) -> f64 {
+    const N: usize = (swell::CELL / UNITS_PER_STUD as i64) as usize;
+    let stud = UNITS_PER_STUD as i64;
+    let (x0, z0) = (cx * swell::CELL, cz * swell::CELL);
+    let full = swell::FULL_DEPTH as i64;
+    let query = superbrick_common::lattice::WorldBox {
+        min: I64Vec3::new(x0, y - full, z0),
+        max: I64Vec3::new(x0 + swell::CELL, y, z0 + swell::CELL),
+    };
+    let mut depth = [0i64; N * N];
+    let mut top = [false; N * N];
+    world.query(reg, query, |_, b| {
+        if !superbrick_common::colour::is_water(b.kind.colour) {
+            return;
+        }
+        let Some(sh) = reg.get(b.kind.shape) else {
+            return;
+        };
+        for bx in sh.placed_boxes(b.orient) {
+            let w = bx.to_world(b.pos);
+            let (lo, hi) = (w.min.y.max(y - full), w.max.y.min(y));
+            if hi <= lo {
+                continue;
+            }
+            for i in 0..N * N {
+                let (x, z) = (x0 + (i % N) as i64 * stud, z0 + (i / N) as i64 * stud);
+                if (w.min.x..w.max.x).contains(&x) && (w.min.z..w.max.z).contains(&z) {
+                    depth[i] += hi - lo;
+                    top[i] |= w.max.y >= y;
+                }
+            }
+        }
+    });
+    swell::cell_share((0..N * N).map(|i| top[i].then_some(depth[i] as f64)))
+}
+
+/// Mesh one side of one plane. `swell`, for water's top surface, gives
+/// how much of the swell the surface has at a point (section-local u and
+/// v, sixteenths): the surface is cut along the swell's grid, and each
+/// quad carries its corners' shares.
+fn mesh_side(
+    face: u8,
+    plane: i32,
+    side: &Side,
+    s: &mut Scratch,
+    out: &mut SectionMesh,
+    mut swell: Option<&mut dyn FnMut(i32, i32) -> u8>,
+) {
     s.us.clear();
     s.vs.clear();
     for r in side
@@ -525,6 +618,18 @@ fn mesh_side(face: u8, plane: i32, side: &Side, s: &mut Scratch, out: &mut Secti
         s.us.extend([r.u0, r.u1]);
         s.vs.extend([r.v0, r.v1]);
     }
+    let cell = swell::CELL as i32;
+    if swell.is_some() {
+        let grid = |c: &mut Vec<i32>| {
+            if let (Some(&lo), Some(&hi)) = (c.iter().min(), c.iter().max()) {
+                c.extend((lo.div_euclid(cell) + 1..=(hi - 1).div_euclid(cell)).map(|k| k * cell));
+            }
+        };
+        grid(&mut s.us);
+        grid(&mut s.vs);
+    }
+    let gridded = swell.is_some();
+    let on_grid = |c: i32| gridded && c.rem_euclid(cell) == 0;
     s.us.sort_unstable();
     s.us.dedup();
     s.vs.sort_unstable();
@@ -596,11 +701,14 @@ fn mesh_side(face: u8, plane: i32, side: &Side, s: &mut Scratch, out: &mut Secti
                 continue;
             }
             let mut w = 1;
-            while iu + w < nu && s.cells[iv * nu + iu + w] == c {
+            while iu + w < nu && s.cells[iv * nu + iu + w] == c && !on_grid(s.us[iu + w]) {
                 w += 1;
             }
             let mut h = 1;
-            while iv + h < nv && s.cells[(iv + h) * nu + iu..][..w].iter().all(|&x| x == c) {
+            while iv + h < nv
+                && s.cells[(iv + h) * nu + iu..][..w].iter().all(|&x| x == c)
+                && !on_grid(s.vs[iv + h])
+            {
                 h += 1;
             }
             for row in iv..iv + h {
@@ -621,7 +729,21 @@ fn mesh_side(face: u8, plane: i32, side: &Side, s: &mut Scratch, out: &mut Secti
                         | ((v0 - e.rect.v0).rem_euclid(stud) as u32) << 5
                         | ((height - 1).clamp(0, 127) as u32) << 9
                 }
-                None => 0,
+                None => match swell.as_mut() {
+                    // Water's top: its corners' shares of the swell, in
+                    // the order the shader draws them.
+                    Some(share) if superbrick_common::colour::is_water(
+                        superbrick_common::shape::Colour(e.colour),
+                    ) =>
+                    {
+                        [(u0, v0), (u1, v0), (u1, v1), (u0, v1)]
+                            .iter()
+                            .enumerate()
+                            .map(|(k, &(u, v))| (share(u, v).min(15) as u32) << (4 * k))
+                            .sum()
+                    }
+                    _ => 0,
+                },
             };
             out.quads.push(Quad {
                 pos: at(u0, v0),
@@ -886,9 +1008,10 @@ mod tests {
                 .unwrap();
         };
         let water = superbrick_common::colour::WATER;
-        put("brick_2x2", [100, 100, 100], Colour(0));
-        put("plate_2x2", [100, 112, 100], water);
-        put("plate_2x2", [120, 112, 100], water);
+        // (Inside one cell of the swell's grid, which cuts the surface.)
+        put("brick_2x2", [80, 100, 80], Colour(0));
+        put("plate_2x2", [80, 112, 80], water);
+        put("plate_2x2", [100, 112, 80], water);
         let m = mesh_section(&reg, &world, SectionPos(Default::default()));
         let (opaque, clear) = m.quads.split_at(m.quads.len() - m.clear_quads as usize);
         // The brick's top still shows, through the water.
@@ -903,6 +1026,53 @@ mod tests {
         // A liquid: no studs, and the two plates' tops are one quad.
         assert_eq!(m.clear_studs, 0);
         assert_eq!(faces(2), 1);
+    }
+
+    /// Water's top is cut along the swell's grid, and each quad's corners
+    /// carry how much of the swell the water there has: all of it where
+    /// it's deep all round, none at its edge.
+    #[test]
+    fn the_water_top_carries_the_swell() {
+        let reg = ShapeRegistry::builtin();
+        let mut world = World::new();
+        let water = superbrick_common::colour::WATER;
+        // 160 × 160, seven courses (84 units) deep.
+        for y in 0..7 {
+            for i in 0..8 {
+                for j in 0..4 {
+                    let b = Brick {
+                        kind: BrickKind {
+                            shape: reg.by_name("brick_2x4").unwrap(),
+                            colour: water,
+                        },
+                        pos: I64Vec3::new(i * 20, y * 12, j * 40),
+                        orient: Orientation::IDENTITY,
+                        flags: BrickFlags::default(),
+                        state: 0,
+                    };
+                    world.place(&reg, b).unwrap();
+                }
+            }
+        }
+        let m = mesh_section(&reg, &world, SectionPos(Default::default()));
+        let tops: Vec<&Quad> = m.quads.iter().filter(|q| q.face() == 2).collect();
+        assert_eq!(tops.len(), 16, "one per 40 × 40 cell");
+        // Each corner's share, by its (x, z).
+        let mut shares = HashMap::new();
+        for q in &tops {
+            let (x, z) = ((q.pos & 1023) as i32, (q.pos >> 20 & 1023) as i32);
+            let (du, dv) = ((q.size & 1023) as i32, (q.size >> 10 & 1023) as i32);
+            // u is z, v is x.
+            for (k, (u, v)) in [(0, 0), (du, 0), (du, dv), (0, dv)].into_iter().enumerate() {
+                let share = (q.colour >> (16 + 4 * k)) & 15;
+                let old = shares.insert((x + v, z + u), share);
+                assert!(old.is_none_or(|o| o == share), "corners agree");
+            }
+        }
+        assert_eq!(shares[&(80, 80)], 15, "deep all round");
+        assert_eq!(shares[&(40, 120)], 15);
+        assert_eq!(shares[&(0, 80)], 0, "at the edge");
+        assert_eq!(shares[&(160, 160)], 0);
     }
 
     #[test]

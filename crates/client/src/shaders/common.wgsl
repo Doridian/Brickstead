@@ -62,6 +62,9 @@ struct Globals {
     // The roof heights: first cell's corner (camera-relative x, z), units
     // across a cell, cells along a side.
     roofs: vec4<f32>,
+    // The swell's waves (swell.rs): wave vector (x, z), height (units) and
+    // phase at the camera.
+    swell: array<vec4<f32>, 4>,
 };
 
 // Light from lamps and from glowing crystals at full strength.

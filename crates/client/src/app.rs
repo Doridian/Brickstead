@@ -1787,6 +1787,14 @@ let input = if self.chat.is_typing() || self.panel_open() || !self.pointer_locke
             return false;
         };
         renderer.set_water(t, self.ripples.live(t), underwater);
+        if let (Some(seed), Some((secs, forced))) =
+            (self.session.terrain().map(|t| t.seed()), clock)
+        {
+            let (x, z) = (view.pos.x, view.pos.z);
+            let look = superbrick_common::weather::at(seed, x, z, secs, forced);
+            let sea = superbrick_common::swell::Sea::at(seed, x, z, look);
+            renderer.set_swell(&sea, x, z, secs);
+        }
         renderer.set_crosshair(self.view != View::Front);
         renderer.render(&view, sky);
 

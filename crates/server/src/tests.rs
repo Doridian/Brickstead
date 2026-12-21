@@ -2635,11 +2635,11 @@ fn showroom_world() {
     .unwrap();
 }
 
-/// The hovercraft dropped on the sea floats upright and comes to rest,
-/// without rocking over (its lift is spread over its hull, so it's
-/// righted wherever it dips).
+/// A raft dropped on the sea floats upright without rocking over (its
+/// lift is spread over its hull, so it's righted wherever it dips), and
+/// rises and falls with the swell, kept awake by it.
 #[test]
-fn a_raft_floats_upright_and_settles() {
+fn a_raft_floats_upright_and_rides_the_swell() {
     use superbrick_common::worldgen::SEA_LEVEL;
     let (x, z) = (-1900, -600);
     let mut server = Server::new(1, None);
@@ -2665,25 +2665,40 @@ fn a_raft_floats_upright_and_settles() {
     let k = server.lift_out(bricks, None);
     let (id, body) = (server.constructs[k].id, server.constructs[k].body);
     let mut least_up = 1.0f64;
-    let mut ticks = 0;
-    for _ in 0..TICK_HZ * 20 {
+    // Settling, then riding the swell: its height against the swell's
+    // where it is.
+    let mut ride = Vec::new();
+    for t in 0..TICK_HZ * 20 {
         server.tick();
-        ticks += 1;
-        let (_, rot) = server.physics.pose(body);
+        let (at, rot) = server.physics.pose(body);
         least_up = least_up.min((rot * DVec3::Y).y);
-
-        if server.constructs.iter().any(|c| c.id == id && c.asleep) {
-            break;
+        if t >= TICK_HZ * 8 {
+            let look = superbrick_common::weather::at(1, at.x, at.z, server.weather_secs(), None);
+            let sea = superbrick_common::swell::Sea::at(1, at.x, at.z, look);
+            ride.push((at.y, sea.height(at.x, at.z, server.weather_secs())));
         }
     }
     let (at, rot) = server.physics.pose(body);
     assert!(least_up > 0.8, "rocked over: up dipped to {least_up}");
-    assert!((rot * DVec3::Y).y > 0.99, "level: {:?}", rot * DVec3::Y);
+    assert!((rot * DVec3::Y).y > 0.97, "level: {:?}", rot * DVec3::Y);
     assert!(
-        (at.y - SEA_LEVEL as f64).abs() < 20.0,
+        (at.y - SEA_LEVEL as f64).abs() < 30.0,
         "floats at the surface: {at}"
     );
-    assert!(ticks < TICK_HZ * 20, "comes to rest");
+    assert!(!server.constructs.iter().any(|c| c.id == id && c.asleep), "awake on the swell");
+    // It rises and falls with the swell.
+    let n = ride.len() as f64;
+    let (my, ms) = (ride.iter().map(|r| r.0).sum::<f64>() / n, ride.iter().map(|r| r.1).sum::<f64>() / n);
+    let cov: f64 = ride.iter().map(|r| (r.0 - my) * (r.1 - ms)).sum();
+    let (vy, vs): (f64, f64) = (
+        ride.iter().map(|r| (r.0 - my).powi(2)).sum(),
+        ride.iter().map(|r| (r.1 - ms).powi(2)).sum(),
+    );
+    let corr = cov / (vy * vs).sqrt();
+    let swing = vy.sqrt() / vs.sqrt();
+    eprintln!("ride: correlation {corr:.2}, swing {swing:.2}of the swell's");
+    assert!(corr > 0.7 && swing > 0.5 && swing < 1.5, "rides the swell: {corr} {swing}");
+    drain(&a);
 }
 
 /// Place `name` with its lowest corner at `min`, straight into the world
@@ -3296,4 +3311,3 @@ fn players_push_light_things_not_heavy_ones() {
 
     assert!(heavy.abs() < 10.0, "the buggy holds: {heavy}");
 }
-

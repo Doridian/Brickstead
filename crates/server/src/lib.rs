@@ -1820,6 +1820,8 @@ impl Server {
             self.load_around(r);
         }
         self.physics.sync_statics(&self.reg, &self.world, &regions);
+        self.physics
+            .set_sea(self.seed, self.weather_secs(), self.forced.map(|f| f.0));
         self.physics.step();
 
         for c in &mut self.constructs {
