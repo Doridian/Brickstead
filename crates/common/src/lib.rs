@@ -8,6 +8,8 @@ pub mod colour;
 pub mod compress;
 pub mod connect;
 pub mod encode;
+pub mod kinetic;
+
 pub mod lattice;
 pub mod orientation;
 pub mod pieces;

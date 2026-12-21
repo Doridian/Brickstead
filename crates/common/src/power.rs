@@ -70,12 +70,18 @@ pub enum Role {
     /// Carries power while a light pipe beside it is on, and otherwise
     /// joins nothing: a power switch worked by logic.
     Relay,
+    /// A turning part (§5.5). Only motors take power.
+    Turning(crate::kinetic::Turning),
 }
 
 impl Role {
     /// Whether it carries and draws power.
     pub fn is_power(self) -> bool {
-        self != Role::Fiber
+        match self {
+            Role::Fiber => false,
+            Role::Turning(t) => t.kind == crate::kinetic::KineticKind::Motor,
+            _ => true,
+        }
     }
 
     /// Whether it's logic that needs power: a gate, switch or sensor.
@@ -174,7 +180,15 @@ pub fn parts(
     );
     bricks
         .filter_map(|b| {
-            let role = roles.of(&b)?;
+            let role = roles.of(&b).or_else(|| {
+                let brick = crate::world::Brick {
+                    kind: b.kind,
+                    pos: origin + b.pos.get().as_i64vec3(),
+                    orient: b.orient,
+                    flags: b.flags,
+                };
+                crate::kinetic::turning(reg, &brick).map(Role::Turning)
+            })?;
             let bounds = b.bounds(reg);
             let (lo, hi) = (
                 origin + bounds.min.as_i64vec3(),
@@ -296,7 +310,10 @@ pub fn networks(parts: &[Part], closed: impl Fn(usize) -> bool) -> (Vec<usize>, 
                 Role::Panel(p) => net.panels += p,
                 Role::Battery(c) => net.capacity += c,
                 Role::Gate(..) | Role::Switch(_) | Role::Sensor => net.load += LOGIC,
-                Role::Wire | Role::Fiber | Role::Relay => {}
+                Role::Turning(t) if t.kind == crate::kinetic::KineticKind::Motor => {
+                    net.load += crate::kinetic::MOTOR_LOAD
+                }
+                Role::Wire | Role::Fiber | Role::Relay | Role::Turning(_) => {}
             }
             n
         })

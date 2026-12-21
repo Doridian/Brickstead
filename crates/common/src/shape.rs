@@ -33,6 +33,8 @@ pub struct BrickKind {
 pub enum ConnectorKind {
     Stud,
     AntiStud,
+    /// Where an axle ends or passes (§5.5): two meet end to end.
+    Axle,
 }
 
 /// A point where this brick can connect to another.
@@ -98,6 +100,11 @@ pub struct BrickShape {
     /// Colours of its own, whatever it's placed in (electrical and logic
     /// parts, so they look the part).
     pub paint: Option<Paint>,
+    /// Which of `paint`'s colours each of `faces` is drawn in; empty for
+    /// all in the first.
+    pub face_paint: Vec<u8>,
+    /// How it turns, if it's a turning part (§5.5).
+    pub kinetic: Option<crate::kinetic::Kinetic>,
 }
 
 /// A shape's own colours: one for each of its `solid` boxes, and its
@@ -129,6 +136,8 @@ impl BrickShape {
             connectors,
             bounds,
             paint: None,
+            face_paint: Vec::new(),
+            kinetic: None,
         }
     }
 

@@ -984,6 +984,7 @@ impl App {
                     |event| match event {
                         TerrainEvent::Upload(pos, mesh) => renderer.upload_section(pos, &mesh),
                         TerrainEvent::Remove(pos) => renderer.remove_section(pos),
+                        TerrainEvent::Turners(pos, turners) => renderer.set_turners(pos, turners),
                         TerrainEvent::UploadLod(key, lod) => renderer.upload_lod(key, &lod),
                         TerrainEvent::RemoveLod(key) => renderer.remove_lod(key),
                         TerrainEvent::Construct(id, centre, meshes) => {
@@ -1010,6 +1011,9 @@ impl App {
                 .map(|(id, eye, _)| (eye + DVec3::Y * LABEL_ABOVE_EYE, format!("player {id}"))),
         );
         renderer.advance(dt);
+        if let Some(t) = self.session.terrain() {
+            renderer.turn(dt as f64, t.spins());
+        }
         // Riding: sit in the seat, turning with the vehicle, and send the
         // controls when they change.
         match riding {

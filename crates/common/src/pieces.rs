@@ -845,6 +845,247 @@ fn sensor(name: &str) -> BrickShape {
     paint(s, |i| [c::DARK_GREY, c::YELLOW][i], 2, c::DARK_GREY)
 }
 
+// Turning parts (§5.5), on the 20-unit module, turning about local +Z.
+
+const M: i32 = crate::kinetic::MODULE;
+
+/// Axle ends at both faces of a part `len` long whose axis is at `c`.
+fn axle_ends(c: (i32, i32), len: i32) -> Vec<Connector> {
+    [(0, Dir::NegZ), (len, Dir::PosZ)]
+        .into_iter()
+        .map(|(z, dir)| Connector {
+            pos: IVec3::new(c.0, c.1, z),
+            dir,
+            kind: ConnectorKind::Axle,
+        })
+        .collect()
+}
+
+fn kinetic(
+    mut s: BrickShape,
+    kind: crate::kinetic::KineticKind,
+    c: (i32, i32),
+    spins: bool,
+) -> BrickShape {
+    s.kinetic = Some(crate::kinetic::Kinetic {
+        kind,
+        pivot: IVec3::new(c.0, c.1, 0),
+        spins,
+    });
+    s
+}
+
+/// A prism over the star-shaped outline `pts` (around `c`, in order),
+/// from z 0 to `len`: its ends as fans from `c`, in colour `end` (an
+/// index into the paint), and its sides in `side`.
+fn prism(
+    c: (i32, i32),
+    pts: &[(i32, i32)],
+    len: i32,
+    end: u8,
+    side: u8,
+    faces: &mut Vec<ShapeFace>,
+    paints: &mut Vec<u8>,
+) {
+    let mut pts: Vec<(i32, i32)> = pts.to_vec();
+    pts.dedup();
+    if pts.first() == pts.last() {
+        pts.pop();
+    }
+    let n = pts.len();
+    let at = |p: (i32, i32), z: i32| IVec3::new(p.0, p.1, z);
+    let centre = (c.0, c.1);
+    for i in 0..n {
+        let (a, b) = (pts[i], pts[(i + 1) % n]);
+        for (z, out) in [(0, IVec3::NEG_Z), (len, IVec3::Z)] {
+            faces.push(ShapeFace::facing(
+                [at(centre, z), at(a, z), at(b, z), at(b, z)],
+                0b10,
+                out,
+            ));
+            paints.push(end);
+        }
+        let mid = IVec3::new(a.0 + b.0 - 2 * c.0, a.1 + b.1 - 2 * c.1, 0);
+        faces.push(ShapeFace::facing(
+            [at(a, 0), at(b, 0), at(b, len), at(a, len)],
+            0b0101,
+            mid,
+        ));
+        paints.push(side);
+    }
+}
+
+/// Points round `c` at `n` angles, at radius `r(angle)`.
+fn outline(c: (i32, i32), n: usize, r: impl Fn(usize) -> (f32, f32)) -> Vec<(i32, i32)> {
+    (0..n)
+        .map(|i| {
+            let (turn, radius) = r(i);
+            let a = turn * std::f32::consts::TAU;
+            (
+                c.0 + (radius * a.cos()).round() as i32,
+                c.1 + (radius * a.sin()).round() as i32,
+            )
+        })
+        .collect()
+}
+
+/// A gear of pitch radius `r` (its teeth reach it), `teeth` of them, a
+/// module thick, in one colour.
+fn gear(name: &str, r: i32, teeth: usize, colour: Colour) -> BrickShape {
+    let w = 2 * r;
+    let c = (r, r);
+    let root = r as f32 - (r as f32 * 0.25).clamp(2.5, 3.5);
+    let pts = outline(c, teeth * 4, |i| {
+        let k = (i / 4) as f32;
+        let (off, rad) = [
+            (-0.32, root),
+            (-0.14, r as f32),
+            (0.14, r as f32),
+            (0.32, root),
+        ][i % 4];
+        ((k + off) / teeth as f32, rad)
+    });
+    let mut faces = Vec::new();
+    let mut paints = Vec::new();
+    prism(c, &pts, M, 0, 0, &mut faces, &mut paints);
+    let mut s = special(
+        name,
+        vec![bx(0, 0, 0, w, w, M)],
+        vec![bx(r - 3, r - 3, 0, r + 3, r + 3, M)],
+        faces,
+        axle_ends(c, M),
+    );
+    s.face_paint = paints;
+    s.paint = Some(Paint {
+        boxes: vec![colour],
+        studs: colour,
+    });
+    kinetic(s, crate::kinetic::KineticKind::Gear(r), c, true)
+}
+
+/// A wheel three modules across: a black tyre round a grey hub with four
+/// dark spokes, so it's seen to turn.
+fn wheel(name: &str) -> BrickShape {
+    let r = 3 * M / 2;
+    let c = (r, r);
+    let n = 24;
+    let hub = 21.0;
+    let tyre = outline(c, n, |i| (i as f32 / n as f32, r as f32));
+    let rim = outline(c, n, |i| (i as f32 / n as f32, hub));
+    let mut faces = Vec::new();
+    let mut paints = Vec::new();
+    let at = |p: (i32, i32), z: i32| IVec3::new(p.0, p.1, z);
+    for i in 0..n {
+        let j = (i + 1) % n;
+        for (z, out) in [(0, IVec3::NEG_Z), (M, IVec3::Z)] {
+            // The tyre's side wall, then the hub's sector.
+            faces.push(ShapeFace::facing(
+                [at(rim[i], z), at(tyre[i], z), at(tyre[j], z), at(rim[j], z)],
+                0b0100,
+                out,
+            ));
+            paints.push(0);
+            faces.push(ShapeFace::facing(
+                [at(c, z), at(rim[i], z), at(rim[j], z), at(rim[j], z)],
+                0,
+                out,
+            ));
+            paints.push(if i % 6 < 2 { 2 } else { 1 });
+        }
+        let mid = IVec3::new(
+            tyre[i].0 + tyre[j].0 - 2 * c.0,
+            tyre[i].1 + tyre[j].1 - 2 * c.1,
+            0,
+        );
+        faces.push(ShapeFace::facing(
+            [
+                at(tyre[i], 0),
+                at(tyre[j], 0),
+                at(tyre[j], M),
+                at(tyre[i], M),
+            ],
+            0b0101,
+            mid,
+        ));
+        paints.push(0);
+    }
+    let mut s = special(
+        name,
+        vec![bx(0, 0, 0, 2 * r, 2 * r, M)],
+        vec![bx(r - 3, r - 3, 0, r + 3, r + 3, M)],
+        faces,
+        axle_ends(c, M),
+    );
+    s.face_paint = paints;
+    s.paint = Some(Paint {
+        boxes: vec![c::BLACK, c::LIGHT_GREY, c::DARK_GREY],
+        studs: c::BLACK,
+    });
+    kinetic(s, crate::kinetic::KineticKind::Shaft, c, true)
+}
+
+/// A cross axle `modules` long: a thin grey cross, though it fills its
+/// module square, so it's easy to aim at and build round.
+fn axle(name: &str, modules: i32) -> BrickShape {
+    let len = modules * M;
+    let mut s = BrickShape::new(
+        name,
+        vec![bx(0, 0, 0, M, M, len)],
+        axle_ends((M / 2, M / 2), len),
+    );
+    s.solid = vec![
+        bx(7, 9, 0, 13, 11, len),
+        bx(9, 7, 0, 11, 9, len),
+        bx(9, 11, 0, 11, 13, len),
+    ];
+    let s = paint(s, |_| c::LIGHT_GREY, 3, c::LIGHT_GREY);
+    kinetic(s, crate::kinetic::KineticKind::Shaft, (M / 2, M / 2), true)
+}
+
+/// A motor: a module square, two long, with studs on top; while it has
+/// power it turns what's on its output, at its front (-z).
+fn motor(name: &str) -> BrickShape {
+    let mut connectors = connectors(2, 4, Some(M), true);
+    connectors.extend(axle_ends((M / 2, M / 2), 2 * M).into_iter().take(1));
+    let mut s = BrickShape::new(name, vec![bx(0, 0, 0, M, M, 2 * M)], connectors);
+    s.solid = vec![
+        bx(0, 0, 4, M, M, 2 * M - 8),
+        bx(3, 3, 0, M - 3, M - 3, 4),
+        // An orange band round its back.
+        bx(0, 0, 2 * M - 8, M, M, 2 * M - 4),
+        bx(0, 0, 2 * M - 4, M, M, 2 * M),
+    ];
+    let s = paint(
+        s,
+        |i| [c::DARK_GREY, c::BLACK, c::ORANGE, c::DARK_GREY][i],
+        4,
+        c::DARK_GREY,
+    );
+    kinetic(s, crate::kinetic::KineticKind::Motor, (M / 2, M / 2), false)
+}
+
+/// A bearing: a module cube with studs, holding axles that pass through
+/// its black hub.
+fn bearing(name: &str) -> BrickShape {
+    let mut connectors = connectors(2, 2, Some(M), true);
+    connectors.extend(axle_ends((M / 2, M / 2), M));
+    let mut s = BrickShape::new(name, vec![bx(0, 0, 0, M, M, M)], connectors);
+    s.solid = vec![
+        bx(0, 0, 0, M, 7, M),
+        bx(0, 13, 0, M, M, M),
+        bx(0, 7, 0, 7, 13, M),
+        bx(13, 7, 0, M, 13, M),
+        bx(7, 7, 0, 13, 13, M),
+    ];
+    let s = paint(
+        s,
+        |i| if i == 4 { c::BLACK } else { c::LIGHT_GREY },
+        5,
+        c::LIGHT_GREY,
+    );
+    kinetic(s, crate::kinetic::KineticKind::Shaft, (M / 2, M / 2), false)
+}
+
 /// A relay: a 2 × 2 plate that carries power while a light pipe beside
 /// it is on. Copper contacts at its front and back, an orange coil in a
 /// black window between.
@@ -999,6 +1240,14 @@ pub fn all() -> Vec<BrickShape> {
         switch("switch_on", true),
         sensor("daylight_sensor"),
         relay("relay"),
+        motor("motor"),
+        axle("axle_1", 1),
+        axle("axle_2", 2),
+        axle("axle_4", 4),
+        gear("gear_small", M / 2, 8, c::TAN),
+        gear("gear_large", 3 * M / 2, 24, c::LIGHT_GREY),
+        wheel("wheel"),
+        bearing("bearing"),
         wire_connector("wire_connector"),
         fiber_holder("fiber_holder"),
         spool("wire_spool", c::BLACK),

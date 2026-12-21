@@ -92,6 +92,11 @@ fn category(name: &str) -> usize {
         "switch_",
         "daylight",
         "relay",
+        "motor",
+        "axle_",
+        "gear_",
+        "wheel",
+        "bearing",
     ]) {
         7
     } else {

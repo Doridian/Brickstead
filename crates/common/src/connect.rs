@@ -32,6 +32,7 @@ impl WorldConnector {
                 (self.kind, other.kind),
                 (ConnectorKind::Stud, ConnectorKind::AntiStud)
                     | (ConnectorKind::AntiStud, ConnectorKind::Stud)
+                    | (ConnectorKind::Axle, ConnectorKind::Axle)
             )
     }
 }

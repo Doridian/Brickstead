@@ -1130,6 +1130,7 @@ fn lit(msgs: &[ServerMsg], lamps: &mut HashSet<[i64; 3]>, pipes: &mut HashSet<[i
             lamps_off,
             pipes_on,
             pipes_off,
+            ..
         } = m
         {
             if *reset {
@@ -1420,6 +1421,14 @@ fn logic_demo() {
     let holder_b = put("fiber_holder", c::RED, [450, 4, 110], facing(Dir::NegX));
     put("light_pipe_1x4", c::WHITE, [460, 4, 110], east);
     put("round_brick_1x1", c::LAMP, [500, 4, 110], flat);
+    // A motor on the pad turning an axle, a small gear, a large gear
+    // beside it and a wheel on that (§5.5).
+    put("motor", c::BLACK, [480, 4, 20], flat);
+    put("axle_1", c::BLACK, [480, 4, 0], flat);
+    put("gear_small", c::BLACK, [480, 4, -20], flat);
+    put("gear_large", c::BLACK, [500, -16, -20], flat);
+    put("wheel", c::BLACK, [500, -16, -40], flat);
+
     let reg = superbrick_common::shape::ShapeRegistry::builtin();
     let exit = |b: &Brick| {
         let (p, d, _) = superbrick_common::cable::exit(&reg, b).unwrap();

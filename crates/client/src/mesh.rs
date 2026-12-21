@@ -23,6 +23,8 @@
 //! is covered, which falls out of the same rasterisation.
 
 use std::collections::HashMap;
+
+use glam::{DVec3, I64Vec3};
 use superbrick_common::colour::{is_clear, is_glass};
 
 use superbrick_common::lattice::{SectionPos, UNITS_PER_STUD, UnitBox};
@@ -178,6 +180,17 @@ fn faces(b: UnitBox) -> impl Iterator<Item = (u8, i32, Rect)> {
 /// only hide faces, so neighbours must be present in `world` for faces on
 /// the border to be culled.
 pub fn mesh_section(reg: &ShapeRegistry, world: &World, pos: SectionPos) -> SectionMesh {
+    mesh_section_with(reg, world, pos, false)
+}
+
+/// As [`mesh_section`], leaving out turning parts drawn turning (§5.5)
+/// if `still_only`: those are drawn on their own (see [`turning`]).
+pub fn mesh_section_with(
+    reg: &ShapeRegistry,
+    world: &World,
+    pos: SectionPos,
+    still_only: bool,
+) -> SectionMesh {
     let Some(section) = world.section(pos) else {
         return SectionMesh::default();
     };
@@ -194,6 +207,9 @@ pub fn mesh_section(reg: &ShapeRegistry, world: &World, pos: SectionPos) -> Sect
     for (_, brick) in section.iter() {
         let origin = brick.pos.get();
         let sh = shape(brick.kind.shape);
+        if still_only && sh.kinetic.is_some_and(|k| k.spins) {
+            continue;
+        }
         let paint = sh.paint.as_ref();
         let base = paint.map_or(brick.kind.colour, |p| p.base());
         let planes = &mut layers[layer(base)];
@@ -228,14 +244,18 @@ pub fn mesh_section(reg: &ShapeRegistry, world: &World, pos: SectionPos) -> Sect
                 }
             }
         }
-        for f in &sh.faces {
+        for (i, f) in sh.faces.iter().enumerate() {
             let corners = f.corners.map(|c| {
                 let p = brick.orient.apply(c) + offset;
                 pack_pos(p.to_array())
             });
+            let colour = match (paint, sh.face_paint.get(i)) {
+                (Some(p), Some(&k)) => p.boxes[k as usize],
+                _ => base,
+            };
             free.push(FreeQuad {
                 corners,
-                colour_edges: base.0 as u32 | (f.edges as u32) << 16,
+                colour_edges: colour.0 as u32 | (f.edges as u32) << 16,
             });
         }
         // Water is drawn as a liquid surface, without studs.
@@ -455,6 +475,44 @@ fn mesh_side(face: u8, plane: i32, side: &Side, s: &mut Scratch, out: &mut Secti
             });
         }
     }
+}
+
+/// A turning part of a section, drawn on its own so it can turn: its
+/// brick's position (which names it), the point and world axis it turns
+/// about, and its mesh, relative to the section's origin.
+pub struct Turner {
+    pub at: I64Vec3,
+    pub pivot: DVec3,
+    pub axis: DVec3,
+    pub mesh: SectionMesh,
+}
+
+/// Section `pos`'s turning parts drawn turning, each meshed alone.
+pub fn turning(reg: &ShapeRegistry, world: &World, pos: SectionPos) -> Vec<Turner> {
+    let Some(section) = world.section(pos) else {
+        return Vec::new();
+    };
+    let origin = pos.origin();
+    section
+        .iter()
+        .filter_map(|(_, b)| {
+            let brick = superbrick_common::world::Brick {
+                kind: b.kind,
+                pos: origin + b.pos.get().as_i64vec3(),
+                orient: b.orient,
+                flags: b.flags,
+            };
+            let (pivot, axis) = superbrick_common::kinetic::pivot(reg, &brick)?;
+            let mut alone = World::new();
+            alone.place(reg, brick).ok()?;
+            Some(Turner {
+                at: brick.pos,
+                pivot,
+                axis,
+                mesh: mesh_section(reg, &alone, pos),
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]

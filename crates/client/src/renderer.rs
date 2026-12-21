@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use anyhow::Context;
-use glam::{DQuat, DVec3, Vec2, Vec3};
+use glam::{DQuat, DVec3, I64Vec3, Vec2, Vec3};
 use superbrick_common::colour::COLOURS;
 use superbrick_common::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE, SectionPos};
 use wgpu::util::DeviceExt;
@@ -271,6 +271,11 @@ pub struct Renderer {
     /// Falling constructs: how far each is drawn as having fallen, and
     /// its sections.
     constructs: HashMap<u32, (Glide, Vec<(SectionPos, GpuSection)>)>,
+    /// Turning parts (§5.5) by section: each one's brick position, pivot,
+    /// axis and mesh (relative to the section's origin), and how far
+    /// round each is turned, by brick position.
+    turners: HashMap<SectionPos, Vec<(I64Vec3, DVec3, DVec3, GpuSection)>>,
+    turned: HashMap<I64Vec3, f64>,
     /// Far terrain: origin, scale and mesh of each node.
     /// Far terrain: origin, cell size, mesh, and the mesh's size in units.
     lods: HashMap<LodKey, (glam::DVec3, f32, GpuSection, DVec3)>,
@@ -830,6 +835,8 @@ impl Renderer {
             particles: None,
             lods: HashMap::new(),
             constructs: HashMap::new(),
+            turners: HashMap::new(),
+            turned: HashMap::new(),
             sections: HashMap::new(),
             #[cfg(not(target_arch = "wasm32"))]
             capture: None,
@@ -1087,6 +1094,34 @@ impl Renderer {
 
     pub fn remove_section(&mut self, pos: SectionPos) {
         self.sections.remove(&pos);
+        self.turners.remove(&pos);
+    }
+
+    /// Section `pos`'s turning parts, drawn on their own.
+    pub fn set_turners(&mut self, pos: SectionPos, turners: Vec<crate::mesh::Turner>) {
+        let gpu: Vec<_> = turners
+            .into_iter()
+            .filter(|t| !t.mesh.is_empty())
+            .map(|t| (t.at, t.pivot, t.axis, self.gpu_section(&t.mesh)))
+            .collect();
+        if gpu.is_empty() {
+            self.turners.remove(&pos);
+        } else {
+            self.turners.insert(pos, gpu);
+        }
+    }
+
+    /// Turn the turning parts on by `dt` seconds at `spins` (radians per
+    /// second, by brick position).
+    pub fn turn(&mut self, dt: f64, spins: &HashMap<I64Vec3, f32>) {
+        for (&p, &w) in spins {
+            let a = self.turned.entry(p).or_default();
+            *a = (*a + w as f64 * dt).rem_euclid(std::f64::consts::TAU);
+        }
+        // Those stopped stay where they stopped, while they're near.
+        if self.turned.len() > spins.len() + 4096 {
+            self.turned.retain(|p, _| spins.contains_key(p));
+        }
     }
 
     pub fn add_construct(&mut self, id: u32, centre: DVec3, meshes: &[(SectionPos, SectionMesh)]) {
@@ -1290,6 +1325,7 @@ impl Renderer {
         };
         let lods: Vec<_> = self.lods.values().collect();
         let lods_at = avatars_at + avatars.len() as u32;
+        let turned = &self.turned;
         let moving: Vec<((DVec3, DQuat), &GpuSection)> = self
             .constructs
             .values()
@@ -1298,6 +1334,13 @@ impl Renderer {
                     .iter()
                     .map(move |(p, g)| (glide.place(p.origin().as_dvec3()), g))
             })
+            .chain(self.turners.iter().flat_map(|(pos, ts)| {
+                let origin = pos.origin().as_dvec3();
+                ts.iter().map(move |(at, pivot, axis, g)| {
+                    let rot = DQuat::from_axis_angle(*axis, turned.get(at).copied().unwrap_or(0.0));
+                    ((*pivot + rot * (origin - *pivot), rot), g)
+                })
+            }))
             .collect();
         let particles_at = lods_at + lods.len() as u32;
         let moving_at = particles_at + self.particles.is_some() as u32;
@@ -1447,6 +1490,13 @@ impl Renderer {
                 let i = i as u32;
                 pass.draw(0..section.free * 6, i..i + 1);
             }
+            for (i, (_, g)) in moving.iter().enumerate() {
+                if g.free > 0 {
+                    pass.set_bind_group(1, &g.bind, &[]);
+                    let i = moving_at + i as u32;
+                    pass.draw(0..g.free * 6, i..i + 1);
+                }
+            }
             pass.set_pipeline(&self.cable_shadow);
             for (i, (_, section)) in draws.iter().enumerate() {
                 if section.cables == 0 || !casts(&offsets[i], size) {
@@ -1455,13 +1505,6 @@ impl Renderer {
                 pass.set_bind_group(1, &section.bind, &[]);
                 let i = i as u32;
                 pass.draw(0..section.cables, i..i + 1);
-            }
-            for (i, (_, g)) in moving.iter().enumerate() {
-                if g.free > 0 {
-                    pass.set_bind_group(1, &g.bind, &[]);
-                    let i = moving_at + i as u32;
-                    pass.draw(0..g.free * 6, i..i + 1);
-                }
             }
         }
         {
@@ -1537,6 +1580,13 @@ impl Renderer {
                 let i = i as u32;
                 pass.draw(0..section.free * 6, i..i + 1);
             }
+            for (i, (_, g)) in moving.iter().enumerate() {
+                if g.free > 0 {
+                    pass.set_bind_group(1, &g.bind, &[]);
+                    let i = moving_at + i as u32;
+                    pass.draw(0..g.free * 6, i..i + 1);
+                }
+            }
             // Cables hang past their section's bounds, so aren't culled by
             // them.
             pass.set_pipeline(&self.cable);
@@ -1547,13 +1597,6 @@ impl Renderer {
                 pass.set_bind_group(1, &section.bind, &[]);
                 let i = i as u32;
                 pass.draw(0..section.cables, i..i + 1);
-            }
-            for (i, (_, g)) in moving.iter().enumerate() {
-                if g.free > 0 {
-                    pass.set_bind_group(1, &g.bind, &[]);
-                    let i = moving_at + i as u32;
-                    pass.draw(0..g.free * 6, i..i + 1);
-                }
             }
             pass.set_pipeline(&self.studs);
             for (i, (_, section)) in draws.iter().enumerate() {

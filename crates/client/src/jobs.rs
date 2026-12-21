@@ -17,7 +17,7 @@ use superbrick_common::{compress, encode};
 
 use crate::light::{self, Roof, Roofs};
 use crate::lod::{self, LodKey, LodMesh};
-use crate::mesh::{SectionMesh, mesh_section};
+use crate::mesh::SectionMesh;
 
 pub enum Job {
     Generate(SectionPos),
@@ -72,7 +72,7 @@ impl Context {
 
     /// A section's mesh, lit unless there's nothing to light.
     fn mesh(&self, world: &World, pos: SectionPos, roofs: &Roofs) -> SectionMesh {
-        let mut m = mesh_section(&self.reg, world, pos);
+        let mut m = crate::mesh::mesh_section_with(&self.reg, world, pos, true);
         if !m.is_empty() {
             m.light = light::light(&self.reg, world, pos, roofs);
         }

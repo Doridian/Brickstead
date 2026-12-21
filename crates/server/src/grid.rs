@@ -18,6 +18,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use glam::{I64Vec3, IVec3};
+use superbrick_common::kinetic::{self, Turning};
 use superbrick_common::lattice::{SECTION_SIZE, SectionPos};
 use superbrick_common::power::{self, Circuit, Part, Role, Roles, SLOTS};
 use superbrick_common::section::Section;
@@ -39,11 +40,13 @@ const FACES: [I64Vec3; 6] = [
     I64Vec3::NEG_Z,
 ];
 
-/// Lamps and light pipes that went on and off.
+/// Lamps and light pipes that went on and off, and turning parts whose
+/// speed changed (to 0 when they stopped).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Changes {
     pub lamps: (Vec<I64Vec3>, Vec<I64Vec3>),
     pub pipes: (Vec<I64Vec3>, Vec<I64Vec3>),
+    pub spins: Vec<(I64Vec3, f32)>,
 }
 
 impl Changes {
@@ -52,6 +55,7 @@ impl Changes {
             && self.lamps.1.is_empty()
             && self.pipes.0.is_empty()
             && self.pipes.1.is_empty()
+            && self.spins.is_empty()
     }
 }
 
@@ -81,6 +85,8 @@ struct Group {
     lamps: Vec<(I64Vec3, usize, Vec<usize>)>,
     /// Each light pipe and its signal network.
     pipes: Vec<(I64Vec3, usize)>,
+    /// Each turning part: where, its part and how it turns (§5.5).
+    turning: Vec<(I64Vec3, usize, Turning)>,
     signals: Vec<bool>,
     /// Its parts, and the relays among them carrying power now: when
     /// those change, which parts are live is worked out again.
@@ -126,6 +132,9 @@ pub struct Grid {
     /// Lit now.
     lit_lamps: HashSet<I64Vec3>,
     lit_pipes: HashSet<I64Vec3>,
+    /// Turning parts and how fast (radians per second about their axis).
+    spinning: HashMap<I64Vec3, f32>,
+
     /// Pipes lit when last saved that haven't been looked at since: their
     /// signals are kept for when they are.
     remembered: HashSet<I64Vec3>,
@@ -163,6 +172,7 @@ impl Grid {
             queued: HashSet::new(),
             lit_lamps: HashSet::new(),
             lit_pipes: HashSet::new(),
+            spinning: HashMap::new(),
             remembered: lit_pipes,
             touched: HashSet::new(),
             stale: HashSet::new(),
@@ -177,6 +187,12 @@ impl Grid {
 
     pub fn lit_pipes(&self) -> &HashSet<I64Vec3> {
         &self.lit_pipes
+    }
+
+    /// Turning parts that turn, and how fast (radians per second about
+    /// their world axis).
+    pub fn spinning(&self) -> &HashMap<I64Vec3, f32> {
+        &self.spinning
     }
 
     /// The pipes to save as lit: those lit now and those remembered.
@@ -252,6 +268,9 @@ impl Grid {
             self.touched.insert(p);
         }
         for &(p, _) in &group.pipes {
+            self.touched.insert(p);
+        }
+        for &(p, _, _) in &group.turning {
             self.touched.insert(p);
         }
         for id in group.parts {
@@ -385,12 +404,17 @@ impl Grid {
         let circuit = power::circuit(&all);
         let mut rooted = vec![false; nets.len()];
         for (i, p) in all.iter().enumerate() {
-            rooted[of[i]] |= p.role == Role::Lamp || p.role.is_logic();
+            rooted[of[i]] |= p.role == Role::Lamp
+                || p.role.is_logic()
+                || matches!(p.role, Role::Turning(t) if t.kind == kinetic::KineticKind::Motor);
         }
         let cell = I64Vec3::new(10, 4, 10);
         let size = I64Vec3::splat(SECTION_SIZE as i64);
         for (i, p) in all.iter().enumerate() {
-            if circuit.fiber[i].is_none() && !(p.role.is_power() && rooted[of[i]]) {
+            if circuit.fiber[i].is_none()
+                && !(p.role.is_power() && rooted[of[i]])
+                && !matches!(p.role, Role::Turning(_))
+            {
                 continue;
             }
             let lo = (p.lo * cell - cell - self.reach).div_euclid(size);
@@ -430,7 +454,16 @@ impl Grid {
             .filter(|(_, p)| p.role == Role::Lamp)
             .map(|(i, p)| (p.pos, i, switched.get(&i).cloned().unwrap_or_default()))
             .collect();
+        let turning = all
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| match p.role {
+                Role::Turning(t) => Some((p.pos, i, t)),
+                _ => None,
+            })
+            .collect();
         Group {
+            turning,
             parts: members,
             circuit,
             of,
@@ -491,17 +524,26 @@ impl Grid {
             let g = self.groups[g as usize].as_ref().expect("stale groups live");
             touched.extend(g.lamps.iter().map(|l| l.0));
             touched.extend(g.pipes.iter().map(|p| p.0));
+            touched.extend(g.turning.iter().map(|t| t.0));
         }
         if touched.is_empty() {
             return Changes::default();
         }
-        let before: Vec<(I64Vec3, bool, bool)> = touched
+        let before: Vec<(I64Vec3, bool, bool, f32)> = touched
             .iter()
-            .map(|&p| (p, self.lit_lamps.contains(&p), self.lit_pipes.contains(&p)))
+            .map(|&p| {
+                (
+                    p,
+                    self.lit_lamps.contains(&p),
+                    self.lit_pipes.contains(&p),
+                    self.spinning.get(&p).copied().unwrap_or(0.0),
+                )
+            })
             .collect();
         for p in &touched {
             self.lit_lamps.remove(p);
             self.lit_pipes.remove(p);
+            self.spinning.remove(p);
         }
         for g in std::mem::take(&mut self.stale) {
             let g = self.groups[g as usize].as_ref().expect("stale groups live");
@@ -517,9 +559,22 @@ impl Grid {
                     self.lit_pipes.insert(p);
                 }
             }
+            if !g.turning.is_empty() {
+                let parts: Vec<Turning> = g.turning.iter().map(|t| t.2).collect();
+                let speeds = kinetic::solve(&parts, |i| g.powered(g.turning[i].1, slot));
+                for (t, w) in g.turning.iter().zip(speeds) {
+                    if w != 0.0 {
+                        self.spinning.insert(t.0, w);
+                    }
+                }
+            }
         }
         let mut out = Changes::default();
-        for (p, lamp, pipe) in before {
+        for (p, lamp, pipe, spin) in before {
+            let now = self.spinning.get(&p).copied().unwrap_or(0.0);
+            if now != spin {
+                out.spins.push((p, now));
+            }
             match (lamp, self.lit_lamps.contains(&p)) {
                 (false, true) => out.lamps.0.push(p),
                 (true, false) => out.lamps.1.push(p),
@@ -775,5 +830,40 @@ mod tests {
             ever |= settled.contains(&far);
         }
         assert!(ever, "the lamp past the relay is never lit");
+    }
+
+    /// A panel powers a motor at noon; the motor turns an axle, a gear on
+    /// it, and a large gear beside a third as fast the other way. At
+    /// midnight, with no battery, they stop.
+    #[test]
+    fn motors_turn_gears() {
+        let reg = ShapeRegistry::builtin();
+        let mut world = World::new();
+        let mut touched = HashSet::new();
+        let mut put = |name: &str, c: Colour, p: [i64; 3]| {
+            touched.insert(place(&mut world, &reg, name, c, p));
+        };
+        put("plate_4x4", colour::COPPER, [0, -4, 0]);
+        put("solar_panel_2x2", colour::BLACK, [20, 0, 0]);
+        put("motor", colour::BLACK, [0, 0, 0]);
+        put("axle_2", colour::BLACK, [0, 0, -40]);
+        put("gear_small", colour::BLACK, [0, 0, -60]);
+        put("gear_large", colour::BLACK, [20, -20, -60]);
+        let mut grid = Grid::new(&reg, HashSet::new());
+        for &s in &touched {
+            grid.set(&reg, s, world.section(s));
+        }
+        let c = grid.update(0.5, true);
+        let w = |p: [i64; 3]| grid.spinning().get(&I64Vec3::from_array(p)).copied();
+        let small = w([0, 0, -60]).expect("the small gear turns");
+        let large = w([20, -20, -60]).expect("the large gear turns");
+        assert!((large + small / 3.0).abs() < 1e-4);
+        assert_eq!(w([0, 0, -40]), Some(small));
+        // The motor too (though it isn't drawn turning).
+        assert_eq!(c.spins.len(), 4, "{:?}", c.spins);
+        let c = grid.update(0.0, true);
+        assert!(grid.spinning().is_empty());
+        assert_eq!(c.spins.len(), 4);
+        assert!(c.spins.iter().all(|s| s.1 == 0.0));
     }
 }

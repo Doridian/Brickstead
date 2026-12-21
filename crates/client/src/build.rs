@@ -2,11 +2,12 @@
 
 use glam::{DVec3, I64Vec3};
 use superbrick_common::colour::COLOURS;
+use superbrick_common::connect;
 use superbrick_common::lattice::UNITS_PER_STUD;
 use superbrick_common::orientation::{Dir, Orientation};
 use superbrick_common::protocol::{EditOp, WireBrick};
 use superbrick_common::section::BrickFlags;
-use superbrick_common::shape::{BrickKind, Colour, ShapeId, ShapeRegistry};
+use superbrick_common::shape::{BrickKind, Colour, ConnectorKind, ShapeId, ShapeRegistry};
 use superbrick_common::world::Brick;
 use winit::keyboard::KeyCode;
 
@@ -16,7 +17,7 @@ use crate::terrain::Terrain;
 pub const REACH: f64 = 400.0;
 
 /// Shapes on the number keys, in pages that Tab switches between.
-const PAGES: [[&str; 8]; 5] = [
+const PAGES: [[&str; 8]; 6] = [
     [
         "brick_2x4",
         "brick_2x2",
@@ -70,6 +71,17 @@ const PAGES: [[&str; 8]; 5] = [
         "light_pipe_1x8",
         "gate_xor",
         "relay",
+    ],
+    // Turning parts (§5.5): a motor, axles, gears, a wheel, a bearing.
+    [
+        "motor",
+        "axle_2",
+        "axle_4",
+        "gear_small",
+        "gear_large",
+        "wheel",
+        "bearing",
+        "axle_1",
     ],
 ];
 const SLOTS: usize = PAGES[0].len();
@@ -258,15 +270,35 @@ impl Builder {
         let shape = self.hotbar[self.selected];
         let orient = Orientation::yaw(self.yaw);
         let size = reg.get(shape)?.placed_bounds(orient).size().as_i64vec3();
-        Some(Brick {
+        let hit = eye + dir * t;
+        let mut brick = Brick {
             kind: BrickKind {
                 shape,
                 colour: Colour(self.colour),
             },
-            pos: placement(eye + dir * t, face, size, target.pos.y),
+            pos: placement(hit, face, size, target.pos.y),
             orient,
             flags: BrickFlags::default(),
-        })
+        };
+        // Onto an axle end on that face (§5.5): put its own axle end there,
+        // the nearest such end to the crosshair.
+        let theirs = connect::connectors(reg, &target)
+            .into_iter()
+            .filter(|c| c.kind == ConnectorKind::Axle && c.dir == face);
+        let mine: Vec<_> = connect::connectors(reg, &brick)
+            .into_iter()
+            .filter(|c| c.kind == ConnectorKind::Axle && c.dir.vec() == -face.vec())
+            .collect();
+        let best = theirs
+            .flat_map(|t| mine.iter().map(move |m| (t, *m)))
+            .min_by(|a, b| {
+                let d = |c: &connect::WorldConnector| c.pos.as_dvec3().distance_squared(hit);
+                d(&a.0).total_cmp(&d(&b.0))
+            });
+        if let Some((t, m)) = best {
+            brick.pos += t.pos - m.pos;
+        }
+        Some(brick)
     }
 }
 

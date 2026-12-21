@@ -250,6 +250,10 @@ pub enum ServerMsg {
         lamps_off: Vec<[i64; 3]>,
         pipes_on: Vec<[i64; 3]>,
         pipes_off: Vec<[i64; 3]>,
+        /// Turning parts (§5.5) whose speed changed, in radians per
+        /// second about their world axis; 0 for stopped. With `reset`,
+        /// all that turn.
+        spins: Vec<([i64; 3], f32)>,
     },
 }
 

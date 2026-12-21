@@ -467,6 +467,12 @@ impl Server {
                     lamps_off: Vec::new(),
                     pipes_on: all(self.grid.lit_pipes()),
                     pipes_off: Vec::new(),
+                    spins: self
+                        .grid
+                        .spinning()
+                        .iter()
+                        .map(|(p, &w)| (p.to_array(), w))
+                        .collect(),
                 };
                 self.clients[i].send(lit);
                 for c in &self.constructs {
@@ -683,6 +689,11 @@ impl Server {
             lamps_off: arr(&changes.lamps.1),
             pipes_on: arr(&changes.pipes.0),
             pipes_off: arr(&changes.pipes.1),
+            spins: changes
+                .spins
+                .iter()
+                .map(|&(p, w)| (p.to_array(), w))
+                .collect(),
         };
         for c in &mut self.clients {
             if c.player.is_some() && !c.gone {

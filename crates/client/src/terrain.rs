@@ -33,6 +33,9 @@ use crate::mesh::SectionMesh;
 
 pub enum TerrainEvent {
     Upload(SectionPos, SectionMesh),
+    /// A section's turning parts, drawn on their own (§5.5); with every
+    /// upload or removal of it.
+    Turners(SectionPos, Vec<crate::mesh::Turner>),
     Remove(SectionPos),
     UploadLod(LodKey, LodMesh),
     RemoveLod(LodKey),
@@ -99,6 +102,9 @@ pub struct Terrain {
     constructs: HashMap<u32, Loose>,
     /// Which lamps and light pipes are lit, as the server says.
     power: Power,
+    /// Turning parts that turn, and how fast (§5.5).
+    spins: HashMap<I64Vec3, f32>,
+
     ctx: Arc<Context>,
 }
 
@@ -128,6 +134,7 @@ impl Terrain {
         Self {
             jobs: Jobs::new(ctx.clone()),
             power: Power::new(&ctx.reg),
+            spins: HashMap::new(),
             ctx,
             remesh: HashSet::new(),
             pending_edits: HashMap::new(),
@@ -179,7 +186,19 @@ impl Terrain {
                 lamps_off,
                 pipes_on,
                 pipes_off,
+                spins,
             } => {
+                if reset {
+                    self.spins.clear();
+                }
+                for (p, w) in spins {
+                    let p = I64Vec3::from_array(p);
+                    if w == 0.0 {
+                        self.spins.remove(&p);
+                    } else {
+                        self.spins.insert(p, w);
+                    }
+                }
                 let toggled = self
                     .power
                     .lit(reset, (lamps_on, lamps_off), (pipes_on, pipes_off));
@@ -267,6 +286,12 @@ impl Terrain {
     }
 
     /// The sections the client has.
+    /// Turning parts that turn, and how fast (radians per second about
+    /// their world axis).
+    pub fn spins(&self) -> &HashMap<I64Vec3, f32> {
+        &self.spins
+    }
+
     pub fn world(&self) -> &World {
         &self.world
     }
@@ -675,11 +700,16 @@ impl Terrain {
                             self.meshed.insert(pos);
                         }
                         // Even an outdated mesh beats the one shown.
+                        let mut turners = crate::mesh::turning(&self.ctx.reg, &self.world, pos);
+                        for t in &mut turners {
+                            t.mesh.light = mesh.light.clone();
+                        }
                         if mesh.is_empty() {
                             emit(TerrainEvent::Remove(pos));
                         } else {
                             emit(TerrainEvent::Upload(pos, mesh));
                         }
+                        emit(TerrainEvent::Turners(pos, turners));
                     }
                 }
             }
