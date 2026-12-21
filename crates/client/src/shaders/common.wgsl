@@ -288,13 +288,13 @@ fn sky_along(dir: vec3<f32>) -> vec3<f32> {
 // highest, however calm.
 const SURGE = 7.0;
 
-// How much the swell is made more of at the shore.
+// How much the swell is made more of: at least a `SURGE` at its highest.
 fn surge_scale() -> f32 {
     var most = 0.0;
     for (var i = 0; i < 4; i++) {
         most += g.swell[i].z;
     }
-    return max(0.8, SURGE / max(most, 0.1));
+    return max(1.0, SURGE / max(most, 0.1));
 }
 
 // How far above (or below) its level the sea stands at the shore at

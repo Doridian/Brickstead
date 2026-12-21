@@ -86,9 +86,11 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
         // Flat again before far terrain (flat) takes over.
         let fade = 1.0 - smoothstep(0.5 * g.lod_fade.x, g.lod_fade.x, length(rel));
         swell = share * fade;
-        // Where it has none (at the shore) it still surges up and down
-        // the beach (`surge`, as `swash` draws on the land).
-        rel.y += (share * swell_height(rel.xz) + (1.0 - share) * surge(rel.xz)) * fade;
+        // Its height is the surge's, the same at every point whatever the
+        // share there (a function of where it is alone), so tops and the
+        // walls beside them always meet, as does the swash on the land;
+        // the share still sets how rough it looks.
+        rel.y += surge(rel.xz) * fade;
         // Wakes and splashes, smoothed to suit the 40-unit quads; flat at
         // the shore (where the swell is too), so the water meets it.
         rel.y += min(swell * 3.0, 1.0) * waves_at(rel.xz).y;
