@@ -1524,7 +1524,9 @@ impl Server {
             return;
         }
 
-        // Everything joined to the seat that isn't an anchor.
+        // Everything joined to the seat short of the world's own bricks:
+        // what rests on the ground (as a vehicle set down with G does)
+        // comes too.
         let mut bricks = vec![seat];
         let mut seen = HashSet::from([seat.key()]);
         let mut k = 0;
@@ -1534,7 +1536,7 @@ impl Server {
             let reach = self.reach(&b);
             self.load_around(reach);
             for n in connect::connected(&self.reg, &self.world, &b) {
-                if n.flags.anchors() || !seen.insert(n.key()) {
+                if n.flags.contains(BrickFlags::NATURAL) || !seen.insert(n.key()) {
                     continue;
                 }
                 bricks.push(n);

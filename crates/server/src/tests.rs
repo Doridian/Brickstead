@@ -2960,6 +2960,12 @@ fn settled_vehicles_can_be_boarded_again() {
             "{name} boards again: {:?}",
             msgs.iter().filter(|m| matches!(m, ServerMsg::Chat(_))).collect::<Vec<_>>()
         );
+        // All of it, not just the seat.
+        let lifted = msgs.iter().find_map(|m| match m {
+            ServerMsg::ConstructSpawn { bricks, .. } => Some(bricks.len()),
+            _ => None,
+        });
+        assert_eq!(lifted, Some(placed.len()), "all of {name} comes");
         a.send(ClientMsg::Leave).unwrap();
         server.tick();
     }
