@@ -116,5 +116,5 @@ fn fs_glass(in: VsOut) -> @location(0) vec4<f32> {
     if blended_out(in.side, in.rel, in.clip.xy) {
         discard;
     }
-    return vec4(c, GLASS_ALPHA);
+    return vec4(c, GLASS_ALPHA * through_water(in.rel, in.clip.xy));
 }

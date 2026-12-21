@@ -270,6 +270,12 @@ pub struct Renderer {
     /// from) to bend it through the waves.
     water_layout: wgpu::BindGroupLayout,
     water_bind: wgpu::BindGroup,
+    /// How far (units along the view ray) the nearest water surface is at
+    /// each pixel and how much it lets show, written by the water pass, so
+    /// glass behind it is seen through it (glass is drawn after water).
+    water_near: wgpu::TextureView,
+    near_layout: wgpu::BindGroupLayout,
+    near_bind: wgpu::BindGroup,
     scene_copy: wgpu::Texture,
     /// Whether frames can be copied from, for `scene_copy`.
     refract: bool,
@@ -601,6 +607,31 @@ impl Renderer {
             ],
             immediate_size: 0,
         });
+        // Glass also reads how far off the water in front of it is
+        // (`water_near`), to be seen through it.
+        let near_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("water near"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            }],
+        });
+        let glass_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("glass"),
+            bind_group_layouts: &[
+                Some(&globals_layout),
+                Some(&section_layout),
+                Some(&shadow_layout),
+                Some(&near_layout),
+            ],
+            immediate_size: 0,
+        });
         let shadow_pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("shadow"),
@@ -659,7 +690,7 @@ impl Renderer {
         );
         let cable_glass = create_pipeline(
             &device,
-            &layout,
+            &glass_layout,
             target_format,
             "glass cable",
             cable_src,
@@ -714,7 +745,7 @@ impl Renderer {
         );
         let glass_terrain = create_pipeline(
             &device,
-            &layout,
+            &glass_layout,
             target_format,
             "glass terrain",
             terrain_src,
@@ -722,7 +753,7 @@ impl Renderer {
         );
         let glass_studs = create_pipeline(
             &device,
-            &layout,
+            &glass_layout,
             target_format,
             "glass studs",
             studs_src,
@@ -812,6 +843,7 @@ impl Renderer {
             ],
         });
         let scene_copy = create_scene_copy(&device, &config);
+        let (water_near, near_bind) = create_water_near(&device, &near_layout, &config);
         let refract = config.usage.contains(wgpu::TextureUsages::COPY_SRC);
         let water_bind = create_water_bind(&device, &water_layout, &depth, &scene_copy, &config);
         let water_pipeline = create_water_pipeline(
@@ -871,6 +903,9 @@ impl Renderer {
             water_layout,
             water_bind,
             scene_copy,
+            water_near,
+            near_layout,
+            near_bind,
             refract,
             hud: None,
             overlay_shown: true,
@@ -917,6 +952,8 @@ impl Renderer {
         self.depth = create_depth(&self.device, &self.config);
         self.ao_bind = create_ao_bind(&self.device, &self.ao_layout, &self.depth);
         self.scene_copy = create_scene_copy(&self.device, &self.config);
+        (self.water_near, self.near_bind) =
+            create_water_near(&self.device, &self.near_layout, &self.config);
         self.water_bind = create_water_bind(
             &self.device,
             &self.water_layout,
@@ -1986,15 +2023,31 @@ impl Renderer {
             // depth attachment is read-only here).
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("water"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
+                color_attachments: &[
+                    Some(wgpu::RenderPassColorAttachment {
+                        view: &view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    }),
+                    Some(wgpu::RenderPassColorAttachment {
+                        view: &self.water_near,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color {
+                                r: NO_WATER as f64,
+                                g: 1.0,
+                                b: 0.0,
+                                a: 0.0,
+                            }),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    }),
+                ],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &self.depth,
                     depth_ops: None,
@@ -2046,6 +2099,7 @@ impl Renderer {
             pass.set_bind_group(2, &self.shadow_bind, &[]);
             // (Water was drawn in its own pass, before this one.)
             // Glass, after water.
+            pass.set_bind_group(3, &self.near_bind, &[]);
             pass.set_pipeline(&self.glass_terrain);
             for (i, (_, section)) in draws.iter().enumerate() {
                 if section.glass_quads == 0 || !section_seen(&offsets[i]) {
@@ -2617,11 +2671,26 @@ fn create_water_pipeline(
             module: &shader,
             entry_point: Some("fs_water"),
             compilation_options: Default::default(),
-            targets: &[Some(wgpu::ColorTargetState {
-                format,
-                blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
+            targets: &[
+                Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                }),
+                // The nearest water surface wins.
+                Some(wgpu::ColorTargetState {
+                    format: NEAR_FORMAT,
+                    blend: Some(wgpu::BlendState {
+                        color: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::One,
+                            dst_factor: wgpu::BlendFactor::One,
+                            operation: wgpu::BlendOperation::Min,
+                        },
+                        alpha: wgpu::BlendComponent::REPLACE,
+                    }),
+                    write_mask: wgpu::ColorWrites::RED | wgpu::ColorWrites::GREEN,
+                }),
+            ],
         }),
         multiview_mask: None,
         cache: None,
@@ -2686,6 +2755,45 @@ fn create_ao_pipeline(
 }
 
 /// Where the scene's colour is copied for the water to look through.
+/// `water_near`'s format: distance and what shows, blendable (for `Min`),
+/// and fine enough for a tint (a unit in a thousand).
+const NEAR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
+/// `water_near` where there's no water: the most an f16 holds.
+const NO_WATER: f32 = 65504.0;
+
+fn create_water_near(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    config: &wgpu::SurfaceConfiguration,
+) -> (wgpu::TextureView, wgpu::BindGroup) {
+    let view = device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some("water near"),
+            size: wgpu::Extent3d {
+                width: config.width,
+                height: config.height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: NEAR_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        })
+        .create_view(&Default::default());
+    let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("water near"),
+        layout,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 2,
+            resource: wgpu::BindingResource::TextureView(&view),
+        }],
+    });
+    (view, bind)
+}
+
 fn create_scene_copy(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> wgpu::Texture {
     device.create_texture(&wgpu::TextureDescriptor {
         label: Some("scene copy"),

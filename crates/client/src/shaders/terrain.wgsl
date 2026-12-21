@@ -330,7 +330,7 @@ fn fs_glass(in: VsOut) -> @location(0) vec4<f32> {
     if blended_out(in.side, in.rel, in.clip.xy) {
         discard;
     }
-    return vec4(c, GLASS_ALPHA);
+    return vec4(c, GLASS_ALPHA * through_water(in.rel, in.clip.xy));
 }
 
 // ---------------------------------------------------------------------------
@@ -345,6 +345,11 @@ fn fs_glass(in: VsOut) -> @location(0) vec4<f32> {
 
 @group(3) @binding(0) var scene_depth: texture_depth_2d;
 @group(3) @binding(1) var scene_colour: texture_2d<f32>;
+
+// How much of what's behind it the water last shaded lets show (besides
+// what the water itself takes out): less where it reflects the sky, is
+// foamy or fogged. Glass behind it is drawn by that (`water_near`).
+var<private> water_keep: f32 = 1.0;
 
 // How far (pixels at a thick enough layer) the waves bend what's behind.
 const REFRACT_PIXELS = 28.0;
@@ -391,8 +396,14 @@ fn view_depth(z: f32) -> f32 {
     return 1.0 / max(z, 1e-7);
 }
 
+struct WaterOut {
+    @location(0) colour: vec4<f32>,
+    // How far the surface is along the view ray (`water_near`).
+    @location(1) near: vec4<f32>,
+}
+
 @fragment
-fn fs_water(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+fn fs_water(in: VsOut, @builtin(front_facing) front: bool) -> WaterOut {
     let c = water(in, front);
     // Water's bottom seen from above (under water held up in the air, a
     // stream pouring off a ledge) is behind its own top: drawn again it
@@ -400,7 +411,7 @@ fn fs_water(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<
     if blended_out(in.side, in.rel, in.clip.xy) || (in.face_edges_colour.x == 3u && !front) {
         discard;
     }
-    return c;
+    return WaterOut(c, vec4(length(in.rel), water_keep, 0.0, 0.0));
 }
 
 fn water(in: VsOut, front: bool) -> vec4<f32> {
@@ -551,6 +562,7 @@ fn water(in: VsOut, front: bool) -> vec4<f32> {
     if g.refract.x > 0.5 {
         // What's behind, bent, absorbed and filled in by the water's own
         // light.
+        water_keep = (1.0 - fresnel) * (1.0 - foam * select(0.6, 0.95, wall)) * (1.0 - fog);
         let scene = textureLoad(scene_colour, spx, 0).rgb;
         var body = scene * through + deep * (1.0 - through);
         body = mix(body, foam_colour, foam * select(0.6, 0.95, wall));
@@ -565,5 +577,6 @@ fn water(in: VsOut, front: bool) -> vec4<f32> {
     let own = mix(mix(deep, base * 0.5 * light, 0.5), foam_colour, foamy);
     let rgb = own * cover * (1.0 - fresnel) + (reflected * fresnel + vec3(glint)) * lit.x;
     let alpha = 1.0 - (1.0 - cover) * (1.0 - fresnel);
+    water_keep = (1.0 - alpha) * (1.0 - fog);
     return vec4(mix(rgb, g.sky.rgb * alpha, fog), alpha);
 }

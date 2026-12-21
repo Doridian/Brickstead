@@ -406,19 +406,21 @@ pub fn mesh_section_with(
                         return false;
                     };
                     let mid2 = lo + hi;
-                    side.emit.iter().any(|e| {
-                        if !superbrick_common::colour::is_water(superbrick_common::shape::Colour(e.colour)) {
-                            return false;
-                        }
-                        let r = &e.rect;
-                        // Walls facing z run along x (u) and up (v); facing
-                        // x, up (u) and along z (v).
+                    // Walls facing z run along x (u) and up (v); facing x,
+                    // up (u) and along z (v).
+                    let at = |r: &Rect| {
                         if wall >= 4 {
                             2 * r.u0 <= mid2 && mid2 <= 2 * r.u1 && r.v0 < plane && plane <= r.v1
                         } else {
                             r.u0 < plane && plane <= r.u1 && 2 * r.v0 <= mid2 && mid2 <= 2 * r.v1
                         }
-                    })
+                    };
+                    // Not where something stands against it (ice on the
+                    // sea: the water under it is lower, but doesn't drop).
+                    side.emit.iter().any(|e| {
+                        superbrick_common::colour::is_water(superbrick_common::shape::Colour(e.colour))
+                            && at(&e.rect)
+                    }) && !side.hide.iter().any(at)
                 };
                 mesh_side(face, plane, side, &mut scratch, out, Some(&mut share), Some(&drops));
             } else {

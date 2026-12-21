@@ -173,6 +173,9 @@ pub struct Currents {
     /// Per point, whether the sea is there (its water's top at its
     /// level), as last looked; and the next point to look at.
     sea: Vec<bool>,
+    /// Points in the snow, where the sea freezes over: the sea's surge
+    /// dies down there, so open water doesn't stand over the ice beside it.
+    ice: Vec<bool>,
     sea_next: usize,
     texels: Vec<[f32; 4]>,
     changed: bool,
@@ -187,6 +190,7 @@ impl Default for Currents {
             corner: (0, 0),
             points: Vec::new(),
             sea: Vec::new(),
+            ice: Vec::new(),
             sea_next: 0,
             texels: Vec::new(),
             changed: false,
@@ -211,6 +215,7 @@ impl Currents {
                 corner: want,
                 points: vec![None; CURRENT_SIDE * CURRENT_SIDE],
                 sea: vec![false; CURRENT_SIDE * CURRENT_SIDE],
+                ice: vec![false; CURRENT_SIDE * CURRENT_SIDE],
                 ..Self::default()
             };
         }
@@ -219,17 +224,20 @@ impl Currents {
         if (want.0 - self.corner.0).abs() > N / 8 || (want.1 - self.corner.1).abs() > N / 8 {
             let mut points = vec![None; CURRENT_SIDE * CURRENT_SIDE];
             let mut sea = vec![false; CURRENT_SIDE * CURRENT_SIDE];
+            let mut ice = vec![false; CURRENT_SIDE * CURRENT_SIDE];
             for j in 0..N {
                 for i in 0..N {
                     let (oi, oj) = (i + want.0 - self.corner.0, j + want.1 - self.corner.1);
                     if (0..N).contains(&oi) && (0..N).contains(&oj) {
                         points[(j * N + i) as usize] = self.points[(oj * N + oi) as usize];
                         sea[(j * N + i) as usize] = self.sea[(oj * N + oi) as usize];
+                        ice[(j * N + i) as usize] = self.ice[(oj * N + oi) as usize];
                     }
                 }
             }
             self.points = points;
             self.sea = sea;
+            self.ice = ice;
             self.corner = want;
             self.changed = true;
         }
@@ -267,8 +275,12 @@ impl Currents {
                 let z = ((self.corner.1 + j) as f64 + 0.5) * CURRENT_CELL / stud;
                 let spans = world.water_spans(x.floor() as i64, z.floor() as i64, (SEA_LEVEL - 1) * Q, (SEA_LEVEL + 1) * Q);
                 let sea = spans.iter().any(|s| s.1 == SEA_LEVEL * Q && s.2);
-                if sea != self.sea[k] {
+                let (ux, uz) = (x * stud, z * stud);
+                let ice = superbrick_common::worldgen::biome::biome(seed, ux, uz)
+                    == superbrick_common::worldgen::Biome::Snowy;
+                if sea != self.sea[k] || ice != self.ice[k] {
                     self.sea[k] = sea;
+                    self.ice[k] = ice;
                     self.changed = true;
                 }
             }
@@ -308,7 +320,8 @@ impl Currents {
                     self.texels.push([v[0], v[1], foam, spring]);
                 }
             }
-            // The shore: by the sea if it's within a point.
+            // The shore: by the sea if it's within a point; and where the
+            // sea freezes.
             for j in 0..N {
                 for i in 0..N {
                     let near = (-1..=1).any(|dj| {
@@ -317,7 +330,21 @@ impl Currents {
                             (0..N).contains(&ni) && (0..N).contains(&nj) && self.sea[(nj * N + ni) as usize]
                         })
                     });
-                    self.texels.push([near as u8 as f32, 0.0, 0.0, 0.0]);
+                    // Eased in over a few points, so the water's surface
+                    // bends gently (a steep bend parts quads that meet
+                    // mid-edge).
+                    let (mut icy, mut all) = (0, 0);
+                    for dj in -3..=3 {
+                        for di in -3..=3 {
+                            let (ni, nj) = (i + di, j + dj);
+                            if (0..N).contains(&ni) && (0..N).contains(&nj) {
+                                all += 1;
+                                icy += self.ice[(nj * N + ni) as usize] as i32;
+                            }
+                        }
+                    }
+                    let ice = icy as f32 / all.max(1) as f32;
+                    self.texels.push([near as u8 as f32, ice, 0.0, 0.0]);
                 }
             }
         }

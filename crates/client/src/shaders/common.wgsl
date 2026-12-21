@@ -164,8 +164,17 @@ fn current_point(i: vec2<i32>) -> vec4<f32> {
 
 // How much of the sea is near camera-relative `xz` (`current_at`'s grid).
 fn shore_at(xz: vec2<f32>) -> f32 {
+    return shore_grid(xz).x;
+}
+
+// How much camera-relative `xz` is where the sea freezes over (calm).
+fn ice_at(xz: vec2<f32>) -> f32 {
+    return shore_grid(xz).y;
+}
+
+fn shore_grid(xz: vec2<f32>) -> vec2<f32> {
     if g.currents.w == 0.0 {
-        return 0.0;
+        return vec2(0.0);
     }
     let f = (xz - g.currents.xy) / g.currents.z - 0.5;
     let c = floor(f);
@@ -176,11 +185,11 @@ fn shore_at(xz: vec2<f32>) -> f32 {
     return mix(a, b, t.y);
 }
 
-fn shore_point(i: vec2<i32>) -> f32 {
+fn shore_point(i: vec2<i32>) -> vec2<f32> {
     if any(i < vec2(0)) || any(i >= vec2(CURRENT_SIDE)) {
-        return 0.0;
+        return vec2(0.0);
     }
-    return wave_cells[WAVE_SIDE * WAVE_SIDE + CURRENT_SIDE * CURRENT_SIDE + i.y * CURRENT_SIDE + i.x].x;
+    return wave_cells[WAVE_SIDE * WAVE_SIDE + CURRENT_SIDE * CURRENT_SIDE + i.y * CURRENT_SIDE + i.x].xy;
 }
 
 // How far the swell raises open water at camera-relative `xz`.
@@ -219,6 +228,25 @@ const WATER_COLOUR = 11u;
 const WATER_CLEAR = vec3(45.0, 110.0, 170.0);
 // Light scattered back out of deep water.
 const WATER_DEEP = vec3(0.015, 0.09, 0.13);
+// How far (units along the view ray) the nearest water surface is at
+// each pixel, and how much of what's behind it it lets show besides what
+// the water takes out (the water pass writes them; far, and all, where
+// there's none).
+@group(3) @binding(2) var water_near: texture_2d<f32>;
+
+// How much of glass at camera-relative `rel`, drawn at pixel `pix`, shows
+// through the water in front of it (glass is drawn after the water, so
+// the water can't tint it): all of it if none is.
+fn through_water(rel: vec3<f32>, pix: vec2<f32>) -> f32 {
+    let near = textureLoad(water_near, vec2<i32>(pix), 0).rg;
+    let thick = length(rel) - near.x;
+    if thick <= 0.0 {
+        return 1.0;
+    }
+    let t = min(exp(-thick / WATER_CLEAR), SHALLOW);
+    return (t.x + t.y + t.z) / 3.0 * near.y;
+}
+
 // The most light even the shallowest water lets through, so a puddle a
 // unit deep still looks like water, not a pane of glass.
 const SHALLOW = vec3(0.72, 0.84, 0.88);
@@ -310,7 +338,8 @@ fn surge_reach() -> f32 {
 // camera-relative `xz`: the swell, made more of, running up the beach and
 // back.
 fn surge(xz: vec2<f32>) -> f32 {
-    return swell_height(xz) * surge_scale();
+    // Not by ice: open water there lies level with it.
+    return swell_height(xz) * surge_scale() * (1.0 - ice_at(xz));
 }
 
 // How far the surface of water at camera-relative `rel` rides the sea's
