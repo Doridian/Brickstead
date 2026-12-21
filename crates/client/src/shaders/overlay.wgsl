@@ -186,7 +186,7 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         return words;
     }
     let hud = hotbar(frag.xy);
-    let cross = crosshair(frag.xy);
+    let cross = select(crosshair(frag.xy), vec4(0.0), g.screen.z > 0.5);
     let a = cross.a + hud.a * (1.0 - cross.a);
     if a < 0.002 {
         discard;

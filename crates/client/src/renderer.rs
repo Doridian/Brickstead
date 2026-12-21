@@ -251,6 +251,9 @@ pub struct Renderer {
     hud: Option<crate::build::Hud>,
     /// Whether the crosshair, hotbar and chat show (not behind a menu).
     overlay_shown: bool,
+    /// Whether the crosshair shows (with the rest of the overlay).
+    crosshair: bool,
+
     /// Chat text drawn over the hotbar (see `Globals::text`).
     text: Text,
     /// Name tags: where they float and what they say.
@@ -832,6 +835,7 @@ impl Renderer {
             refract,
             hud: None,
             overlay_shown: true,
+            crosshair: true,
             text: bytemuck::Zeroable::zeroed(),
             labels: Vec::new(),
             debug_lines: Vec::new(),
@@ -890,6 +894,12 @@ impl Renderer {
     /// What the hotbar shows.
     pub fn set_hud(&mut self, hud: crate::build::Hud) {
         self.hud = Some(hud);
+    }
+
+    /// Show or hide the crosshair alone (the view looks back at the
+    /// player, so it marks nothing).
+    pub fn set_crosshair(&mut self, shown: bool) {
+        self.crosshair = shown;
     }
 
     /// Show or hide the crosshair, hotbar and chat (hidden behind menus).
@@ -1350,7 +1360,7 @@ impl Renderer {
             screen: [
                 self.config.width as f32,
                 self.config.height as f32,
-                0.0,
+                if self.crosshair { 0.0 } else { 1.0 },
                 0.0,
             ],
             hud: self.hud.map_or([0.0; 4], |h| {

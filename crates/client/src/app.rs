@@ -33,6 +33,39 @@ const REPEAT_EVERY: Duration = Duration::from_millis(200);
 /// How high a seated driver's eye is above the seat.
 const SEATED_EYE: f64 = 30.0;
 
+/// Where the view is from (F5 goes round them): the player's eye, behind
+/// them, or in front looking back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum View {
+    First,
+    Behind,
+    Front,
+}
+
+impl View {
+    fn next(self) -> Self {
+        match self {
+            View::First => View::Behind,
+            View::Behind => View::Front,
+            View::Front => View::First,
+        }
+    }
+}
+
+
+/// How far behind (or in front of) the eye an outside view is, on foot and
+/// driving; how far over the right shoulder and up it sits (so the
+/// player's own head isn't in front of the crosshair); and how far short
+/// of anything in the way it stops.
+const VIEW_BACK: f64 = 110.0;
+const VIEW_BACK_DRIVING: f64 = 260.0;
+const VIEW_SHOULDER: f64 = 18.0;
+const VIEW_UP: f64 = 10.0;
+const VIEW_CLEAR: f64 = 6.0;
+/// Nearer the eye than this, the player's own figure isn't drawn: the view
+/// would be inside it.
+const VIEW_HIDE_FIGURE: f64 = 30.0;
+
 /// One brick of `shape` in `colour`, meshed on its own for the hotbar, with
 /// the middle and size of its bounds in the mesh's frame.
 fn hotbar_brick(
@@ -293,6 +326,8 @@ pub fn run() -> anyhow::Result<()> {
         icons_shown: None,
         driven: 0,
         debug: false,
+        view: View::First,
+
         ghost: None,
         ghost_cable: None,
         cable_start: None,
@@ -364,6 +399,8 @@ struct App {
     driven: u64,
     /// Whether the debug overlay (F3) shows.
     debug: bool,
+    view: View,
+
     /// The spawn point the camera was placed relative to.
     spawn: DVec3,
     weather: crate::weather::WeatherState,
@@ -583,10 +620,7 @@ impl App {
     /// its id and the brick aimed at (as the construct was spawned).
     fn aimed_construct(&self) -> Option<(u32, superbrick_common::world::Brick)> {
         let terrain = self.session.terrain()?;
-        let (eye, dir) = (
-            self.camera.pos,
-            self.camera.forward().as_dvec3().normalize(),
-        );
+        let (eye, dir) = self.aim();
         let world = terrain
             .raycast(eye, dir, crate::build::REACH)
             .map_or(crate::build::REACH, |h| h.2);
@@ -610,8 +644,7 @@ impl App {
 
     /// Point the placement preview at where a right click would build.
     fn update_ghost(&mut self) {
-        let eye = self.camera.pos;
-        let dir = self.camera.forward().as_dvec3().normalize();
+        let (eye, dir) = self.aim();
         if let Some(spool) = self.spool() {
             let cable = self.cable_preview(spool, eye, dir);
             if cable == self.ghost_cable && self.ghost.is_none() {
@@ -805,10 +838,7 @@ impl App {
     fn aimed_configurable(&self) -> Option<Brick> {
         let terrain = self.session.terrain()?;
         let reg = terrain.registry();
-        let (eye, dir) = (
-            self.camera.pos,
-            self.camera.forward().as_dvec3().normalize(),
-        );
+        let (eye, dir) = self.aim();
         terrain
             .raycast(eye, dir, crate::build::REACH)
             .map(|(b, _, _)| b)
@@ -857,14 +887,70 @@ impl App {
     fn aimed_switch(&self) -> Option<Brick> {
         let terrain = self.session.terrain()?;
         let reg = terrain.registry();
-        let (eye, dir) = (
-            self.camera.pos,
-            self.camera.forward().as_dvec3().normalize(),
-        );
+        let (eye, dir) = self.aim();
         terrain
             .raycast(eye, dir, crate::build::REACH)
             .map(|(b, _, _)| b)
             .filter(|b| superbrick_common::power::toggled(reg, b.kind.shape).is_some())
+    }
+
+    /// Where the view is drawn from: the eye, or out behind or in front of
+    /// it (stopping short of anything in the way).
+    fn view_camera(&self) -> Camera {
+        let eye = self.camera.pos;
+        let mut view = Camera {
+            pos: eye,
+            yaw: self.camera.yaw,
+            pitch: self.camera.pitch,
+            fov_y: self.camera.fov_y,
+        };
+        if self.view == View::First {
+            return view;
+        }
+        let back = if self.session.riding().is_some() {
+            VIEW_BACK_DRIVING
+        } else {
+            VIEW_BACK
+        };
+        let forward = self.camera.forward().as_dvec3().normalize();
+        let (s, c) = (self.camera.yaw as f64).sin_cos();
+        let right = DVec3::new(c, 0.0, -s);
+        let want = match self.view {
+            View::Behind => eye - forward * back + right * VIEW_SHOULDER + DVec3::Y * VIEW_UP,
+            _ => {
+                view.yaw += std::f32::consts::PI;
+                view.pitch = -view.pitch;
+                eye + forward * back + DVec3::Y * VIEW_UP
+            }
+        };
+        let (dir, far) = ((want - eye).normalize_or_zero(), want.distance(eye));
+        let reach = self
+            .session
+            .terrain()
+            .and_then(|t| t.raycast(eye, dir, far))
+            .map_or(far, |hit| (hit.2 - VIEW_CLEAR).max(0.0));
+        view.pos = eye + dir * reach;
+        view
+    }
+
+    /// The ray aiming starts along: from the eye, towards what's under the
+    /// crosshair (seen from behind, that's along the view's line, which
+    /// doesn't start at the eye).
+    fn aim(&self) -> (DVec3, DVec3) {
+        let eye = self.camera.pos;
+        let forward = self.camera.forward().as_dvec3().normalize();
+        if self.view != View::Behind {
+            return (eye, forward);
+        }
+        let from = self.view_camera().pos;
+        let far = crate::build::REACH + from.distance(eye);
+        let hit = self.session.terrain().and_then(|t| {
+            let world = t.raycast(from, forward, far).map(|h| h.2);
+            let loose = t.raycast_constructs(from, forward, far).map(|h| h.2);
+            [world, loose].into_iter().flatten().reduce(f64::min)
+        });
+        let target = from + forward * hit.unwrap_or(far);
+        (eye, (target - eye).try_normalize().unwrap_or(forward))
     }
 
     fn aiming_at_seat(&self) -> bool {
@@ -879,10 +965,7 @@ impl App {
         if let Some((_, brick)) = self.aimed_construct() {
             return is_seat(&brick);
         }
-        let (eye, dir) = (
-            self.camera.pos,
-            self.camera.forward().as_dvec3().normalize(),
-        );
+        let (eye, dir) = self.aim();
         terrain
             .raycast(eye, dir, crate::build::REACH)
             .is_some_and(|(b, _, _)| is_seat(&b))
@@ -953,8 +1036,7 @@ impl App {
     /// Right click with a spool: start a cable at a connector, or finish
     /// it at another.
     fn string_cable(&mut self, kind: CableKind) {
-        let eye = self.camera.pos;
-        let dir = self.camera.forward().as_dvec3().normalize();
+        let (eye, dir) = self.aim();
         let Some(end) = self.aimed_connector(kind, eye, dir) else {
             self.chat.push(match kind {
                 CableKind::Wire => "wires plug into wire connectors".into(),
@@ -1017,10 +1099,7 @@ impl App {
         let Some(terrain) = self.session.terrain() else {
             return;
         };
-        let (eye, dir) = (
-            self.camera.pos,
-            self.camera.forward().as_dvec3().normalize(),
-        );
+        let (eye, dir) = self.aim();
         if let (MouseButton::Right, Some(kind)) = (button, self.spool()) {
             self.string_cable(kind);
             return;
@@ -1237,10 +1316,7 @@ impl App {
         let Some(terrain) = self.session.terrain() else {
             return;
         };
-        let (eye, dir) = (
-            self.camera.pos,
-            self.camera.forward().as_dvec3().normalize(),
-        );
+        let (eye, dir) = self.aim();
         // What's aimed at, whatever's in hand (the empty hand too).
         let Some(seat) = terrain
             .raycast(eye, dir, crate::build::REACH)
@@ -1331,11 +1407,7 @@ impl App {
             }
             self.lost = true;
         }
-        renderer.set_avatars(
-            self.session
-                .players()
-                .map(|(_, eye, yaw)| crate::avatar::origin(eye, yaw)),
-        );
+
         renderer.set_labels(
             self.session
                 .players()
@@ -1383,12 +1455,25 @@ impl App {
                 self.driven = 0;
             }
         }
+        // Everyone else, and the player too when seen from outside.
+        let own = (self.view != View::First
+            && self.view_camera().pos.distance(self.camera.pos) > VIEW_HIDE_FIGURE)
+            .then(|| crate::avatar::origin(self.camera.pos, self.camera.yaw));
+        let Some(renderer) = &mut self.renderer else {
+            return false;
+        };
+        renderer.set_avatars(
+            self.session
+                .players()
+                .map(|(_, eye, yaw)| crate::avatar::origin(eye, yaw))
+                .chain(own),
+        );
         // Dev aid: SUPERBRICK_SCREENSHOT=file.png saves one frame once
         // terrain has loaded, then exits.
         // Dev aid: SUPERBRICK_ACTIONS="P,P,C,P,B" runs building actions one
         // at a time once terrain has settled (P place, B break, M pick, Z
         // undo, Y redo, C colour, R rotate, F walk/fly, W wait half a
-        // second, 1-8 shape, TAB next page, T=text say text).
+        // second, 1-8 shape, TAB next page, T=text say text, F5 next view).
         #[cfg(not(target_arch = "wasm32"))]
         if self.session.is_loaded()
             && self.wait_until.is_none_or(|t| now >= t)
@@ -1409,6 +1494,7 @@ impl App {
                     }
                 }
                 "D" => self.debug = !self.debug,
+                "F5" => self.view = self.view.next(),
                 "Z" => self.undo(false),
                 "Y" => self.undo(true),
                 "E" => self.ride(),
@@ -1546,12 +1632,17 @@ impl App {
         }
         let bits = self.particles.mesh();
         renderer.set_particles(bits.as_ref().map(|(o, m)| (*o, m)));
+        let view = self.view_camera();
         let underwater = self
             .session
             .terrain()
-            .is_some_and(|terrain| crate::water::under(terrain, self.camera.pos));
+            .is_some_and(|terrain| crate::water::under(terrain, view.pos));
+        let Some(renderer) = &mut self.renderer else {
+            return false;
+        };
         renderer.set_water(t, self.ripples.live(t), underwater);
-        renderer.render(&self.camera, sky);
+        renderer.set_crosshair(self.view != View::Front);
+        renderer.render(&view, sky);
 
         self.title.frames += 1;
         let since = now - *self.title.since.get_or_insert(now);
@@ -1716,6 +1807,10 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 if pressed && !event.repeat && code == KeyCode::F3 {
                     self.debug = !self.debug;
+                    return;
+                }
+                if pressed && !event.repeat && code == KeyCode::F5 {
+                    self.view = self.view.next();
                     return;
                 }
                 if self.inventory.is_open() {

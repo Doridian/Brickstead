@@ -10,7 +10,7 @@ struct Globals {
     sky: vec4<f32>,
     // x, y: distance (units) where studs start shrinking and are gone.
     stud_fade: vec4<f32>,
-    // xy: framebuffer size in pixels.
+    // xy: framebuffer size in pixels. z: 1 to leave out the crosshair.
     screen: vec4<f32>,
     // Hotbar: selected slot, colour index, slot count, selected yaw.
     hud: vec4<f32>,
