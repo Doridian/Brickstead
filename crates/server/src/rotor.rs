@@ -299,9 +299,10 @@ impl Server {
             .cables
             .iter()
             .map(|k| {
-                k.moved(|p| r.pivot + turn.apply((p - r.pivot).as_ivec3()).as_i64vec3(), |d| {
-                    turn.apply_dir(d)
-                })
+                k.moved(
+                    |p| r.pivot + turn.apply((p - r.pivot).as_ivec3()).as_i64vec3(),
+                    |d| turn.apply_dir(d),
+                )
             })
             .collect();
         // Its batteries keep their charge where they're set down.
@@ -329,10 +330,16 @@ impl Server {
         }
         self.put_cables(&cables);
         for client in &mut self.clients {
-            client.send(ServerMsg::ConstructGone { id: c.id, landed: None });
+            client.send(ServerMsg::ConstructGone {
+                id: c.id,
+                landed: None,
+            });
         }
         self.constructs_unsaved = true;
-        log::debug!("construct {} set down, {quarters} quarter turns round", c.id);
+        log::debug!(
+            "construct {} set down, {quarters} quarter turns round",
+            c.id
+        );
         // If its turntable went while it turned, it's held by nothing.
         for group in connect::unsupported(&self.reg, &self.world, &placed) {
             self.lift_out(group, None);

@@ -18,7 +18,6 @@ mod jobs;
 mod keypanel;
 mod settings;
 
-
 mod keys;
 
 mod light;
@@ -39,13 +38,13 @@ mod terrain;
 mod ui;
 mod water;
 mod weather;
-mod worlds;
 #[cfg(target_arch = "wasm32")]
 mod webnet;
 #[cfg(target_arch = "wasm32")]
 mod websave;
 #[cfg(target_arch = "wasm32")]
 mod webserver;
+mod worlds;
 
 pub use app::run;
 

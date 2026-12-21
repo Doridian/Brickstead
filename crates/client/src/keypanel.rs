@@ -117,7 +117,10 @@ impl KeyPanel {
             .into_iter()
             .map(|(k, col, row)| {
                 let (col, row) = (col as f32, row as f32);
-                (k, min + Vec2::new(PAD + col * (CELL + GAP), TOP + row * (CELL + GAP)) * s)
+                (
+                    k,
+                    min + Vec2::new(PAD + col * (CELL + GAP), TOP + row * (CELL + GAP)) * s,
+                )
             })
             .collect();
         (min, panel, s, cells, track)
@@ -129,7 +132,10 @@ impl KeyPanel {
         let (_, _, s, cells, (t_min, t_size)) = Self::layout(size);
         if crate::settings::on_slider(at, t_min, t_size, s) {
             let steps = LEVEL_STEPS as u8 + 1;
-            return Some(Hit::Level(crate::settings::step_at(steps, (at.x - t_min.x) / t_size.x)));
+            return Some(Hit::Level(crate::settings::step_at(
+                steps,
+                (at.x - t_min.x) / t_size.x,
+            )));
         }
         cells
             .into_iter()
@@ -144,7 +150,10 @@ impl KeyPanel {
     pub fn drag(&self, size: Vec2) -> Option<u8> {
         let at = self.cursor.filter(|_| self.dragging)?;
         let (_, _, _, _, (t_min, t_size)) = Self::layout(size);
-        Some(crate::settings::step_at(LEVEL_STEPS as u8 + 1, (at.x - t_min.x) / t_size.x))
+        Some(crate::settings::step_at(
+            LEVEL_STEPS as u8 + 1,
+            (at.x - t_min.x) / t_size.x,
+        ))
     }
 
     /// The panel for a screen `size`, showing the sensor set to `state`.
@@ -178,7 +187,13 @@ impl KeyPanel {
             let cell = Vec2::splat(CELL * s);
             let chosen = k == now;
             let lit = hover == Some(k);
-            let a = if lit { 0.24 } else if chosen { 0.18 } else { 0.07 };
+            let a = if lit {
+                0.24
+            } else if chosen {
+                0.18
+            } else {
+                0.07
+            };
             out.push(UiRect::srgb(at, cell, [1.0; 3], a));
             if chosen {
                 ui::outline(&mut out, at, cell, (2.0 * s).max(1.0), GOLD, 0.95);
@@ -193,7 +208,12 @@ impl KeyPanel {
                 for x in 0..glyph.width {
                     if glyph.lit(x, y) {
                         let p = o + Vec2::new(x as f32, y as f32) * big;
-                        out.push(UiRect::srgb(p, Vec2::splat(big), if chosen { GOLD } else { WHITE }, 1.0));
+                        out.push(UiRect::srgb(
+                            p,
+                            Vec2::splat(big),
+                            if chosen { GOLD } else { WHITE },
+                            1.0,
+                        ));
                     }
                 }
             }

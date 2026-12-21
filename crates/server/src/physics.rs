@@ -25,7 +25,6 @@ use superbrick_common::waves::{self, Patch, Push};
 use superbrick_common::weather::{self, Weather};
 use superbrick_common::world::{Brick, BrickKey, World};
 
-
 pub const UNITS_PER_METRE: f64 = 100.0;
 /// Physics steps per server tick.
 const SUBSTEPS: usize = 4;
@@ -108,14 +107,15 @@ fn surface(
         *cells.entry((cx, cz)).or_insert_with(|| {
             swell::cell_share((0..per * per).map(|i| {
                 let column = (cx * per + i % per, cz * per + i / per);
-                columns.get(&column).map(|&(bottom, top)| (top - bottom) as f64)
+                columns
+                    .get(&column)
+                    .map(|&(bottom, top)| (top - bottom) as f64)
             }))
         })
     };
     let share = swell::share_at(|gx, gz| swell::corner(&mut cell, gx, gz), x, z);
     share * sea.height(x, z, secs)
 }
-
 
 fn to_r(v: DVec3) -> rapier3d::math::Vector {
     let v = (v / UNITS_PER_METRE).as_vec3();
@@ -278,7 +278,8 @@ impl Physics {
     /// they are), surveying the water of `world` for them; drop those of
     /// players gone.
     pub fn follow(&mut self, world: &World, players: &[(u32, DVec3)]) {
-        self.waves.retain(|(id, _)| players.iter().any(|p| p.0 == *id));
+        self.waves
+            .retain(|(id, _)| players.iter().any(|p| p.0 == *id));
         for &(id, at) in players {
             let k = match self.waves.iter().position(|w| w.0 == id) {
                 Some(k) => k,
@@ -362,7 +363,11 @@ impl Physics {
                 let at = point + axis * (mid - point).dot(axis);
                 let width = half.as_dvec3().dot(axis.abs());
                 let (turn, angle) = DQuat::from_rotation_arc(DVec3::Y, axis).to_axis_angle();
-                let round = if density == 1.0 { r as f64 - WHEEL_GIVE } else { r as f64 };
+                let round = if density == 1.0 {
+                    r as f64 - WHEEL_GIVE
+                } else {
+                    r as f64
+                };
                 let collider =
                     ColliderBuilder::cylinder(width as f32, (round / UNITS_PER_METRE) as f32)
                         .translation(to_r(at - centre.as_dvec3()))
@@ -547,11 +552,14 @@ impl Physics {
     /// frame).
     pub fn drive(&mut self, h: RigidBodyHandle, drive: Drive, forward: DVec3) {
         self.grip(h, 0.0);
-        self.drivers.insert(h, Driver {
+        self.drivers.insert(
+            h,
+            Driver {
                 drive,
                 forward,
                 sticks: Vec::new(),
-            });
+            },
+        );
     }
 
     /// Which way a driven body faces, its own frame.
@@ -561,7 +569,12 @@ impl Physics {
 
     /// Change how a driven body's wheels and propellers are driven: its
     /// motors changed.
-    pub fn redrive(&mut self, h: RigidBodyHandle, wheels: Vec<WheelDrive>, propellers: Vec<PropDrive>) {
+    pub fn redrive(
+        &mut self,
+        h: RigidBodyHandle,
+        wheels: Vec<WheelDrive>,
+        propellers: Vec<PropDrive>,
+    ) {
         if let Some(d) = self.drivers.get_mut(&h) {
             d.drive.wheels = wheels;
             d.drive.propellers = propellers;
@@ -766,7 +779,12 @@ impl Physics {
                     let ray = Ray::new(to_r(q), rv(-up.as_vec3()));
                     let rim = r * (1.0 - (1.0 - f * f).sqrt());
                     self.world
-                        .cast_ray(&ray, ((reach + start) / UNITS_PER_METRE) as f32, true, filter)
+                        .cast_ray(
+                            &ray,
+                            ((reach + start) / UNITS_PER_METRE) as f32,
+                            true,
+                            filter,
+                        )
                         .map(|(_, toi)| toi as f64 * UNITS_PER_METRE - start + rim)
                 })
                 .reduce(f64::min);
@@ -838,7 +856,10 @@ impl Physics {
         let Some((seed, _, _)) = self.sea else {
             return DVec2::ZERO;
         };
-        let column = ((at.x as i64).div_euclid(STUD), (at.z as i64).div_euclid(STUD));
+        let column = (
+            (at.x as i64).div_euclid(STUD),
+            (at.z as i64).div_euclid(STUD),
+        );
         let Some(&(_, top)) = self.water.get(&column) else {
             return DVec2::ZERO;
         };
@@ -869,7 +890,9 @@ impl Physics {
             let (centre, _) = self.pose(h);
             let sea = self.sea_at(centre.x, centre.z);
             let current = self.current_at(centre);
-            let stirred = self.patch_at(centre.x, centre.z).is_some_and(|p| p.moving(centre.x, centre.z));
+            let stirred = self
+                .patch_at(centre.x, centre.z)
+                .is_some_and(|p| p.moving(centre.x, centre.z));
             let swell = sea.most() > 0.0 || current != DVec2::ZERO || stirred;
             if self.world.bodies[h].is_sleeping() && !swell {
                 continue;
@@ -1019,10 +1042,12 @@ impl Physics {
                     let mut wet = |p: DVec3| {
                         let column = ((p.x as i64).div_euclid(STUD), (p.z as i64).div_euclid(STUD));
                         let &(bottom, top) = self.water.get(&column)?;
-                        let top = top as f64 + surface(&self.water, &mut shares, &sea, self.now, p.x, p.z);
+                        let top = top as f64
+                            + surface(&self.water, &mut shares, &sea, self.now, p.x, p.z);
                         let (lo, hi) = (p.y - half_y, p.y + half_y);
                         let (wet_lo, wet_hi) = (lo.max(bottom as f64), hi.min(top));
-                        (wet_hi > wet_lo).then(|| volume * part as f64 * (wet_hi - wet_lo) / (hi - lo).max(1e-6))
+                        (wet_hi > wet_lo)
+                            .then(|| volume * part as f64 * (wet_hi - wet_lo) / (hi - lo).max(1e-6))
                     };
                     let mut v = from_r(b.velocity_at_point(to_r(mid))) - flow;
                     if v.y > -PLUNGE {
@@ -1059,12 +1084,19 @@ impl Physics {
             for i in 0..N {
                 for j in 0..N {
                     let (fx, fz) = ((i as f64 + 0.5) / N as f64, (j as f64 + 0.5) / N as f64);
-                    let p = pos + rot * DVec3::new(lo.x + (hi.x - lo.x) * fx, lo.y, lo.z + (hi.z - lo.z) * fz);
+                    let p = pos
+                        + rot
+                            * DVec3::new(
+                                lo.x + (hi.x - lo.x) * fx,
+                                lo.y,
+                                lo.z + (hi.z - lo.z) * fz,
+                            );
                     let column = ((p.x as i64).div_euclid(STUD), (p.z as i64).div_euclid(STUD));
                     let Some(&(_, top)) = self.water.get(&column) else {
                         continue;
                     };
-                    let top = top as f64 + surface(&self.water, &mut shares, &sea, self.now, p.x, p.z);
+                    let top =
+                        top as f64 + surface(&self.water, &mut shares, &sea, self.now, p.x, p.z);
                     let squeeze = (1.0 - (p.y - top) / d.drive.reach).clamp(0.0, 1.0);
                     let pressed = CUSHION * squeeze * area * gain;
                     let was = p - v * dt;
@@ -1231,7 +1263,9 @@ mod tests {
                 world.place(&reg, plate(&reg, [i * 60, 0, j * 60])).unwrap();
                 if i < 0 {
                     for k in 1..4 {
-                        world.place(&reg, plate(&reg, [i * 60, k * 4, j * 60])).unwrap();
+                        world
+                            .place(&reg, plate(&reg, [i * 60, k * 4, j * 60]))
+                            .unwrap();
                     }
                 }
             }
@@ -1243,7 +1277,13 @@ mod tests {
         };
         p.sync_statics(&reg, &world, &[region]);
         let centre = I64Vec3::new(0, height + 2, 0);
-        let h = p.add_body(&reg, &[plate(&reg, [-30, height, -30])], centre, DVec3::ZERO, DVec3::ZERO);
+        let h = p.add_body(
+            &reg,
+            &[plate(&reg, [-30, height, -30])],
+            centre,
+            DVec3::ZERO,
+            DVec3::ZERO,
+        );
         let wheels = [(-25.0, -25.0), (25.0, -25.0), (-25.0, 25.0), (25.0, 25.0)]
             .map(|(x, z)| WheelDrive {
                 at: DVec3::new(x, -2.0, z),
@@ -1293,7 +1333,10 @@ mod tests {
         };
         // A light plate: its grip is a few hundredths of a newton.
         let (strong, weak) = (run(1.0), run(0.0005));
-        assert!(weak[0] < strong[0] * 0.5, "pulls away slower: {weak:?} {strong:?}");
+        assert!(
+            weak[0] < strong[0] * 0.5,
+            "pulls away slower: {weak:?} {strong:?}"
+        );
         // Then rolls on: 4 rad/s at 15 units, 60 a second.
         let speed = |g: &[f64]| (g[7] - g[6]) * 2.0;
 
@@ -1323,7 +1366,10 @@ mod tests {
         for (x, ground) in [(-25.0, 16.0), (25.0, 4.0)] {
             let axle = at + rot * DVec3::new(x, -2.0, 0.0);
             let over = axle.y - ground - 15.0;
-            assert!((-0.5..4.0).contains(&over), "wheel at {x} {over} over the ground");
+            assert!(
+                (-0.5..4.0).contains(&over),
+                "wheel at {x} {over} over the ground"
+            );
         }
         // Settled where it landed, astride the step, not sliding off it.
         assert!(at.distance(was) < 1.0, "at rest: {was} -> {at}");

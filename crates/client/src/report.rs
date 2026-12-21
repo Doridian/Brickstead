@@ -52,7 +52,9 @@ fn civil(secs: u64) -> (String, String) {
 /// Write the report's text and make its folder; returns where the
 /// screenshot should go.
 pub fn write(text: &str, f: &Facts) -> std::io::Result<PathBuf> {
-    let secs = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
     let (date, time) = civil(secs);
     let mut dir = root().join(format!("{date}_{}", time.replace(':', "")));
     // Two in one second get folders of their own.
@@ -104,7 +106,10 @@ mod tests {
     #[test]
     fn dates_are_civil() {
         assert_eq!(civil(0), ("1970-01-01".into(), "00:00:00".into()));
-        assert_eq!(civil(1_798_020_765), ("2026-12-23".into(), "10:12:45".into()));
+        assert_eq!(
+            civil(1_798_020_765),
+            ("2026-12-23".into(), "10:12:45".into())
+        );
         assert_eq!(civil(951_782_400), ("2000-02-29".into(), "00:00:00".into()));
     }
 }

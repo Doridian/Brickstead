@@ -100,7 +100,6 @@ struct Globals {
     shore: [f32; 4],
 }
 
-
 /// Texels of the wave patch, at the start of `wave_cells`.
 const WAVE_TEXELS: usize = superbrick_common::waves::SIDE * superbrick_common::waves::SIDE;
 
@@ -492,7 +491,9 @@ impl Renderer {
         });
         let wave_cells = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("wave cells"),
-            size: (WAVE_TEXELS + 2 * crate::water::CURRENT_SIDE * crate::water::CURRENT_SIDE) as u64 * 16,
+            size: (WAVE_TEXELS + 2 * crate::water::CURRENT_SIDE * crate::water::CURRENT_SIDE)
+                as u64
+                * 16,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -528,16 +529,28 @@ impl Renderer {
             ..Default::default()
         });
         let daylight = light_texture(&device, &queue, 1, &[255, 0, 0, 255]);
-        let globals_bind =
-            create_globals_bind(&device, &globals_layout, &globals, &colours, &offsets, &wave_cells);
+        let globals_bind = create_globals_bind(
+            &device,
+            &globals_layout,
+            &globals,
+            &colours,
+            &offsets,
+            &wave_cells,
+        );
         let hud_globals = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("hotbar globals"),
             size: size_of::<Globals>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let hud_bind =
-            create_globals_bind(&device, &globals_layout, &hud_globals, &colours, &offsets, &wave_cells);
+        let hud_bind = create_globals_bind(
+            &device,
+            &globals_layout,
+            &hud_globals,
+            &colours,
+            &offsets,
+            &wave_cells,
+        );
         let shadow_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("shadow map"),
             entries: &[
@@ -1103,7 +1116,12 @@ impl Renderer {
     pub fn set_swell(&mut self, sea: &superbrick_common::swell::Sea, x: f64, z: f64, secs: f64) {
         let ph = sea.phases(x, z, secs);
         self.swell = std::array::from_fn(|i| {
-            [sea.k[i].0 as f32, sea.k[i].1 as f32, sea.amp[i] as f32, ph[i] as f32]
+            [
+                sea.k[i].0 as f32,
+                sea.k[i].1 as f32,
+                sea.amp[i] as f32,
+                ph[i] as f32,
+            ]
         });
     }
 
@@ -1356,7 +1374,10 @@ impl Renderer {
             Some((glide, _, before)) => {
                 let mut parts = parts;
                 for p in &mut parts {
-                    if let Some(b) = before.iter().find(|b| b.pivot == p.pivot && b.axis == p.axis) {
+                    if let Some(b) = before
+                        .iter()
+                        .find(|b| b.pivot == p.pivot && b.axis == p.axis)
+                    {
                         p.angle = b.angle;
                         p.still = b.still;
                     }
@@ -1420,7 +1441,11 @@ impl Renderer {
                 // hanging in the air, never quite still), and a moment
                 // after.
                 if let Some(w) = p.spin {
-                    p.still = if moved.length() > 1e-3 { 0.0 } else { p.still + dt };
+                    p.still = if moved.length() > 1e-3 {
+                        0.0
+                    } else {
+                        p.still + dt
+                    };
                     if p.still < 1.0 {
                         p.angle += (w * dt) as f64;
                     }
@@ -1673,15 +1698,13 @@ impl Renderer {
         let mut offsets: Vec<[f32; 8]> = draws
             .iter()
             .map(|(pos, _)| (pos.origin().as_dvec3(), 1.0, still))
-            .chain(
-                self.ghost.as_ref().map(|(pos, _)| {
-                    let origin = pos.origin().as_dvec3();
-                    match (self.ghost_turn, self.ghost_rot()) {
-                        (Some((pivot, ..)), Some(r)) => (pivot + r * (origin - pivot), 1.0, r),
-                        _ => (origin, 1.0, still),
-                    }
-                }),
-            )
+            .chain(self.ghost.as_ref().map(|(pos, _)| {
+                let origin = pos.origin().as_dvec3();
+                match (self.ghost_turn, self.ghost_rot()) {
+                    (Some((pivot, ..)), Some(r)) => (pivot + r * (origin - pivot), 1.0, r),
+                    _ => (origin, 1.0, still),
+                }
+            }))
             .chain(avatars.iter().map(|&(a, rot)| (a, 1.0, rot)))
             .chain(
                 lods.iter()
@@ -2130,7 +2153,10 @@ impl Renderer {
                 }
                 pass.set_bind_group(1, &section.bind, &[]);
                 let i = i as u32;
-                pass.draw(section.cables..section.cables + section.glass_cables, i..i + 1);
+                pass.draw(
+                    section.cables..section.cables + section.glass_cables,
+                    i..i + 1,
+                );
             }
             for (i, (_, g)) in moving.iter().enumerate() {
                 if g.glass_cables > 0 {
@@ -2898,7 +2924,9 @@ type Train = Option<(I64Vec3, f32)>;
 /// and whether a propeller; those turn on their own.
 fn followers(parts: &[(Train, bool, bool)]) -> Vec<Option<(usize, f64)>> {
     let lead = |train: I64Vec3, wheel: bool| {
-        parts.iter().position(|&(t, w, p)| t.is_some_and(|t| t.0 == train) && if wheel { w } else { p })
+        parts
+            .iter()
+            .position(|&(t, w, p)| t.is_some_and(|t| t.0 == train) && if wheel { w } else { p })
     };
     parts
         .iter()
@@ -2952,7 +2980,11 @@ impl Glide {
     /// Offset and rotation as drawn now.
     fn now(&self) -> (DVec3, DQuat) {
         let k = (self.t / self.span).min(1.0);
-        let k = if self.eased { k * k * (3.0 - 2.0 * k) } else { k };
+        let k = if self.eased {
+            k * k * (3.0 - 2.0 * k)
+        } else {
+            k
+        };
         (
             self.from.0.lerp(self.to.0, k),
             self.from.1.slerp(self.to.1, k),
@@ -3037,7 +3069,15 @@ mod tests {
         ];
         assert_eq!(
             followers(&parts),
-            vec![Some((3, -2.0)), Some((3, -2.0)), Some((3, 1.0)), None, None, Some((4, 1.0)), None]
+            vec![
+                Some((3, -2.0)),
+                Some((3, -2.0)),
+                Some((3, 1.0)),
+                None,
+                None,
+                Some((4, 1.0)),
+                None
+            ]
         );
     }
 

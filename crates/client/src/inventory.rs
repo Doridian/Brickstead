@@ -113,7 +113,6 @@ fn category(name: &str) -> usize {
         "servo",
         "spring",
         "drain",
-
         "pulley_",
         "belt",
         "propeller",

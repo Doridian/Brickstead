@@ -99,7 +99,6 @@ impl MotorSetting {
     }
 }
 
-
 /// What a turning part does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum KineticKind {
@@ -290,7 +289,7 @@ pub fn solve_with(
             if p.kind == KineticKind::Motor {
                 motored = true;
                 let Some(d) = drive(i) else { continue };
-let want = d * p.sign as f32 * TAU * p.motor.turns() / rel[&i];
+                let want = d * p.sign as f32 * TAU * p.motor.turns() / rel[&i];
                 match speed {
                     None => speed = Some(want),
                     Some(s) => jammed |= (s - want).abs() > 1e-4 * s.abs().max(1.0),
@@ -634,7 +633,10 @@ mod tests {
         two.push(part(KineticKind::Wheel(30), x, [30, 0], 60, 80));
         assert!((torques(&two, &[])[4] - MOTOR_TORQUE).abs() < 1e-5);
         // Twice as fast and twice as strong.
-motor.motor = MotorSetting { speed: 12, torque: 12 };
+        motor.motor = MotorSetting {
+            speed: 12,
+            torque: 12,
+        };
         let parts = train(motor);
         let w = solve(&parts, &[], |_| true);
         assert!((w[4] + m).abs() < 1e-4, "{}", w[4]);
@@ -851,7 +853,10 @@ motor.motor = MotorSetting { speed: 12, torque: 12 };
         let mut touching = car.to_vec();
         touching.push(brick("solar_panel_2x2", colour::BLACK, [20, 0, 0]));
         let w = wheels(&reg, &touching);
-        assert_eq!(w[0].speed, 0.0, "a motor takes power only through a connector");
+        assert_eq!(
+            w[0].speed, 0.0,
+            "a motor takes power only through a connector"
+        );
         assert_eq!(w[0].axis, DVec3::Z);
         assert_eq!(w[0].radius, 30.0);
         assert_eq!(w[0].centre, DVec3::new(10.0, 10.0, -50.0));

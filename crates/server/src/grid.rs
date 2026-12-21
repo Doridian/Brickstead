@@ -59,7 +59,6 @@ impl Changes {
         self.lamps.0.is_empty()
             && self.lamps.1.is_empty()
             && self.pipes.is_empty()
-
             && self.spins.is_empty()
             && self.batteries.is_empty()
             && self.looks.is_empty()
@@ -172,8 +171,6 @@ pub struct Grid {
     /// The time of day energy was last worked out to.
     last: Option<f64>,
 
-
-
     /// Pipes lit when last saved that haven't been looked at since: their
     /// signals are kept for when they are.
     remembered: HashMap<I64Vec3, i8>,
@@ -189,7 +186,11 @@ pub struct Grid {
 impl Grid {
     /// `lit_pipes`: the pipes lit when the world was last saved, whose
     /// signals carry on; `fills`: how full its batteries were.
-    pub fn new(reg: &ShapeRegistry, lit_pipes: HashMap<I64Vec3, i8>, fills: HashMap<I64Vec3, f32>) -> Self {
+    pub fn new(
+        reg: &ShapeRegistry,
+        lit_pipes: HashMap<I64Vec3, i8>,
+        fills: HashMap<I64Vec3, f32>,
+    ) -> Self {
         Self {
             roles: Roles::new(reg),
             suns: power::suns(),
@@ -554,7 +555,11 @@ impl Grid {
         let mut pipes = Vec::new();
         for (i, p) in all.iter().enumerate() {
             if let Some(n) = circuit.fiber[i] {
-                let was = self.lit_pipes.get(&p.pos).copied().or_else(|| self.remembered.remove(&p.pos));
+                let was = self
+                    .lit_pipes
+                    .get(&p.pos)
+                    .copied()
+                    .or_else(|| self.remembered.remove(&p.pos));
                 if let Some(l) = was
                     && signals[n] == 0.0
                 {
@@ -578,7 +583,11 @@ impl Grid {
                 stored[of[i]] += c * self.fills.remove(&p).unwrap_or(1.0);
             }
         }
-        let flows = nets.iter().zip(stored).map(|(n, s)| Flow::new(n, s)).collect();
+        let flows = nets
+            .iter()
+            .zip(stored)
+            .map(|(n, s)| Flow::new(n, s))
+            .collect();
         let closed = circuit.closed(&signals);
         let live = live(&all, &closed);
 
@@ -613,7 +622,11 @@ impl Grid {
                 let p = &all[*i];
                 let Role::Tap(t) = p.role else { return None };
                 let stud = UNITS_PER_STUD as i64;
-                let top = I64Vec3::new((p.lo.x * cell.x).div_euclid(stud), p.hi.y, (p.lo.z * cell.z).div_euclid(stud));
+                let top = I64Vec3::new(
+                    (p.lo.x * cell.x).div_euclid(stud),
+                    p.hi.y,
+                    (p.lo.z * cell.z).div_euclid(stud),
+                );
                 Some((p.pos, t, top, by.clone()))
             })
             .collect();
@@ -674,7 +687,9 @@ impl Grid {
                     .iter()
                     .map(|e| g.powered(e.part))
                     .collect();
-                let next = g.circuit.step(&g.signals, &powered, sunny, &power::Input::default());
+                let next = g
+                    .circuit
+                    .step(&g.signals, &powered, sunny, &power::Input::default());
                 if next != g.signals {
                     g.signals = next;
                     self.stale.insert(i as GroupId);
@@ -749,7 +764,10 @@ impl Grid {
             for &(p, i) in &g.batteries {
                 self.levels.insert(p, g.flows[g.of[i]].gauge());
             }
-            for (i, look) in g.circuit.looks(signals, |i| g.powered(i), sunny, &power::Input::default()) {
+            for (i, look) in
+                g.circuit
+                    .looks(signals, |i| g.powered(i), sunny, &power::Input::default())
+            {
                 if look != PartLook::default() {
                     self.looks.insert(g.all[i].pos, look);
                 }
@@ -1182,7 +1200,11 @@ mod tests {
         put(&mut world, "plate_1x1", colour::BLACK, [50, 0, 50]);
         sync(&mut grid, &world);
         grid.update(day, false);
-        assert!((fill(&grid) - drawn).abs() < 1e-6, "kept: {drawn} -> {}", fill(&grid));
+        assert!(
+            (fill(&grid) - drawn).abs() < 1e-6,
+            "kept: {drawn} -> {}",
+            fill(&grid)
+        );
         // ...and with nothing making power, it runs flat and the motor stops.
         run(&mut grid, 2.0, &mut day);
         assert_eq!(fill(&grid), 0.0);

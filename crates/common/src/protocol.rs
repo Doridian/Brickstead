@@ -81,7 +81,11 @@ impl WaterColumn {
     pub fn of(water: &crate::water::Water, x: usize, z: usize) -> Self {
         Self {
             index: (x + z * crate::water::COLS) as u16,
-            spans: water.column(x, z).iter().map(|s| (s.lo, s.hi, s.natural)).collect(),
+            spans: water
+                .column(x, z)
+                .iter()
+                .map(|s| (s.lo, s.hi, s.natural))
+                .collect(),
         }
     }
 
@@ -91,11 +95,18 @@ impl WaterColumn {
         let i = self.index as usize;
         if i >= COLS * COLS
             || self.spans.len() > HEIGHT as usize
-            || self.spans.iter().any(|&(lo, hi, _)| lo >= hi || hi > HEIGHT)
+            || self
+                .spans
+                .iter()
+                .any(|&(lo, hi, _)| lo >= hi || hi > HEIGHT)
         {
             return None;
         }
-        let spans = self.spans.iter().map(|&(lo, hi, natural)| Span { lo, hi, natural }).collect();
+        let spans = self
+            .spans
+            .iter()
+            .map(|&(lo, hi, natural)| Span { lo, hi, natural })
+            .collect();
         Some((i % COLS, i / COLS, spans))
     }
 }
@@ -209,7 +220,10 @@ pub enum EditOp {
     Uncable(Cable),
     /// Change a brick's setting (a key sensor's key) from `from` to its
     /// `state`.
-    Configure { brick: WireBrick, from: u32 },
+    Configure {
+        brick: WireBrick,
+        from: u32,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, bitcode::Encode, bitcode::Decode)]

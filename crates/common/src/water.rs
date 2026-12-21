@@ -149,10 +149,7 @@ const HOLD: u16 = (Q * 3 / 4) as u16;
 /// wouldn't show); an end within `HOLD` of where an overlapping span of
 /// ours ends stays where ours does. Water that's really rising or
 /// falling still moves, by `HOLD` at a time.
-pub fn steady(
-    old: &[Span],
-    new: &[Span],
-) -> Vec<Span> {
+pub fn steady(old: &[Span], new: &[Span]) -> Vec<Span> {
     let mut joined: Vec<Span> = Vec::with_capacity(new.len());
     for &s in new {
         match joined.last_mut() {
@@ -190,10 +187,18 @@ mod tests {
     #[test]
     fn spans_merge_and_cut() {
         assert_eq!(
-            normalise(vec![s(10, 20, true), s(0, 10, true), s(30, 40, false), s(20, 25, false)]),
+            normalise(vec![
+                s(10, 20, true),
+                s(0, 10, true),
+                s(30, 40, false),
+                s(20, 25, false)
+            ]),
             vec![s(0, 20, true), s(20, 25, false), s(30, 40, false)]
         );
-        assert_eq!(cut(&[s(0, 100, true)], 40, 60), vec![s(0, 40, true), s(60, 100, true)]);
+        assert_eq!(
+            cut(&[s(0, 100, true)], 40, 60),
+            vec![s(0, 40, true), s(60, 100, true)]
+        );
         let mut w = Water::default();
         assert!(w.add(3, 4, 0, 16, true));
         assert!(!w.add(3, 4, 0, 16, true), "no change");
@@ -208,7 +213,11 @@ mod tests {
 
     #[test]
     fn water_is_held_steady_against_small_wobbles() {
-        let span = |lo, hi| Span { lo, hi, natural: false };
+        let span = |lo, hi| Span {
+            lo,
+            hi,
+            natural: false,
+        };
         let old = vec![span(0, 148)];
         // A step or four either way, or split at a cell's edge: as it was.
         assert_eq!(steady(&old, &[span(0, 152)]), old);
@@ -217,6 +226,9 @@ mod tests {
         assert_eq!(steady(&old, &[span(0, 170)]), vec![span(0, 170)]);
         // Gone, or new somewhere else.
         assert_eq!(steady(&old, &[]), vec![]);
-        assert_eq!(steady(&old, &[span(0, 150), span(300, 310)]), vec![span(0, 148), span(300, 310)]);
+        assert_eq!(
+            steady(&old, &[span(0, 150), span(300, 310)]),
+            vec![span(0, 148), span(300, 310)]
+        );
     }
 }

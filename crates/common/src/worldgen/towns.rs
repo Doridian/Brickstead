@@ -770,9 +770,25 @@ fn city_park(b: &mut Build, x: i64, y: i64, z: i64, h: u64) {
     b.ring(fx, y, fz, 8, 8, 1, 0, colour::LIGHT_GREY);
     // Water round a pillar (water holds nothing up), the spout on that.
     for (i, j, w, d) in [(0, 0, 6, 2), (0, 4, 6, 2), (0, 2, 2, 2), (4, 2, 2, 2)] {
-        b.fill(fx + (1 + i) * STUD, y, fz + (1 + j) * STUD, w, d, false, colour::WATER);
+        b.fill(
+            fx + (1 + i) * STUD,
+            y,
+            fz + (1 + j) * STUD,
+            w,
+            d,
+            false,
+            colour::WATER,
+        );
     }
-    b.fill(fx + 3 * STUD, y, fz + 3 * STUD, 2, 2, false, colour::LIGHT_GREY);
+    b.fill(
+        fx + 3 * STUD,
+        y,
+        fz + 3 * STUD,
+        2,
+        2,
+        false,
+        colour::LIGHT_GREY,
+    );
     b.put(
         "round_brick_2x2",
         fx + 3 * STUD,
@@ -1523,7 +1539,12 @@ fn castle(b: &mut Build, t: &Town, sides: [bool; 4]) {
     let len = w - 20;
     let gate = (len - 6) / 2;
     let gated = [true, sides[1], sides[2], sides[3]];
-    let walls = [((10, 4), true, 0), ((10, w - 6), true, 1), ((4, 10), false, 0), ((w - 6, 10), false, 1)];
+    let walls = [
+        ((10, 4), true, 0),
+        ((10, w - 6), true, 1),
+        ((4, 10), false, 0),
+        ((w - 6, 10), false, 1),
+    ];
     for (&((i, j), along_x, outer), &open) in walls.iter().zip(&gated) {
         let piece = |b: &mut Build, k: i64, n: i64, yy: i64| {
             let (x, z) = if along_x { at(i + k, j) } else { at(i, j + k) };
@@ -1540,15 +1561,27 @@ fn castle(b: &mut Build, t: &Town, sides: [bool; 4]) {
             }
         }
         let top = y + 7 * COURSE;
-        let (crest, inner) = if along_x { (j + outer, j + 1 - outer) } else { (i + outer, i + 1 - outer) };
+        let (crest, inner) = if along_x {
+            (j + outer, j + 1 - outer)
+        } else {
+            (i + outer, i + 1 - outer)
+        };
         for k in (0..len).step_by(4) {
-            let (x, z) = if along_x { at(i + k, crest) } else { at(crest, j + k) };
+            let (x, z) = if along_x {
+                at(i + k, crest)
+            } else {
+                at(crest, j + k)
+            };
             b.put("brick_1x2", x, top, z, if along_x { 1 } else { 0 }, stone);
         }
         if open {
             // Torches on the wall either side of the gate.
             for dk in [gate - 1, gate + 6] {
-                let (x, z) = if along_x { at(i + dk, inner) } else { at(inner, j + dk) };
+                let (x, z) = if along_x {
+                    at(i + dk, inner)
+                } else {
+                    at(inner, j + dk)
+                };
                 b.put("round_brick_1x1", x, top, z, 0, colour::FLAME);
             }
         }

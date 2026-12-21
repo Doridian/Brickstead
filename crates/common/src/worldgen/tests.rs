@@ -311,7 +311,12 @@ fn seas_fill_low_ground() {
     });
     // Water fills the column from the lake bed up to the sea, with no gap.
     let q = crate::water::Q;
-    let spans = world.water_spans(x / STUD, z / STUD, (SEA_LEVEL - 400) * q, (SEA_LEVEL + 400) * q);
+    let spans = world.water_spans(
+        x / STUD,
+        z / STUD,
+        (SEA_LEVEL - 400) * q,
+        (SEA_LEVEL + 400) * q,
+    );
     assert_eq!(spans, vec![(bed * q, SEA_LEVEL * q, true)], "bed {bed}");
     assert!(SEA_LEVEL - bed > PLATE);
 }
@@ -326,7 +331,10 @@ fn rivers_hold_their_water() {
         .map(|i| (700 + (i % 80) * 37, -2000 + (i / 80) * 53))
         .find_map(|(x, z)| {
             let r = wg.river(x, z)?;
-            (r.off < 5.0 && r.width > 30.0 && r.level > SEA_LEVEL + COURSE && wg.water_level(x, z) == r.level)
+            (r.off < 5.0
+                && r.width > 30.0
+                && r.level > SEA_LEVEL + COURSE
+                && wg.water_level(x, z) == r.level)
                 .then_some((x, z, r))
         })
         .expect("a river");
@@ -342,7 +350,11 @@ fn rivers_hold_their_water() {
     let spans = world.water_spans(sx, sz, (r.level - 200) * q, (r.level + 200) * q);
     let bed = wg.surface_height(sx * STUD + STUD / 2, sz * STUD + STUD / 2);
     let bed = (bed + PLATE / 2).div_euclid(PLATE) * PLATE;
-    assert_eq!(spans, vec![(bed * q, r.level * q, true)], "at {x},{z}: {r:?}");
+    assert_eq!(
+        spans,
+        vec![(bed * q, r.level * q, true)],
+        "at {x},{z}: {r:?}"
+    );
     // Out across the banks, each way: dry land at or over the level.
     let across = glam::DVec2::new(-r.dir.y, r.dir.x);
     for side in [-1.0, 1.0] {
@@ -856,7 +868,13 @@ fn built_lamps_have_power() {
         );
         // Two days from flat: the second, every lamp is lit throughout.
         let circuit = power::circuit(&parts);
-        let demand = power::demand(&parts, &of, nets.len(), &circuit,&vec![0.0; circuit.signals]);
+        let demand = power::demand(
+            &parts,
+            &of,
+            nets.len(),
+            &circuit,
+            &vec![0.0; circuit.signals],
+        );
         let mut flows: Vec<power::Flow> = nets.iter().map(|n| power::Flow::new(n, 0.0)).collect();
         let steps = 2000;
         let mut dark = vec![false; nets.len()];
@@ -872,9 +890,7 @@ fn built_lamps_have_power() {
             assert!(
                 !dark[n],
                 "{what}: lamp at {} dark some of the day: {:?}, drawing {}",
-                parts[i].pos,
-                nets[n],
-                demand[n]
+                parts[i].pos, nets[n], demand[n]
             );
         }
     }
@@ -1188,7 +1204,9 @@ fn rivers_have_no_walls_of_water() {
         (w > h).then_some(w)
     };
     let (mut rivers, mut walls) = (0, Vec::new());
-    for (x0, z0, i, j) in (0..300).flat_map(|j| (0..300).flat_map(move |i| [(800, -1500, i, j), (-3500, 2000, i, j)])) {
+    for (x0, z0, i, j) in
+        (0..300).flat_map(|j| (0..300).flat_map(move |i| [(800, -1500, i, j), (-3500, 2000, i, j)]))
+    {
         {
             let (x, z) = (x0 + i * STUD, z0 + j * STUD);
             let Some(level) = wet(x, z) else { continue };
@@ -1205,7 +1223,12 @@ fn rivers_have_no_walls_of_water() {
         }
     }
     assert!(rivers > 100, "some river: {rivers}");
-    assert!(walls.is_empty(), "{} walls of {rivers}, as at {:?}", walls.len(), &walls[..walls.len().min(5)]);
+    assert!(
+        walls.is_empty(),
+        "{} walls of {rivers}, as at {:?}",
+        walls.len(),
+        &walls[..walls.len().min(5)]
+    );
 }
 
 /// No tree, lone or in a grove, stands in a river.
@@ -1221,7 +1244,12 @@ fn trees_dont_grow_in_rivers() {
         }
     });
     assert!(trees > 100, "{trees} trees");
-    assert!(wet.is_empty(), "{} trees in rivers: {:?}", wet.len(), &wet[..wet.len().min(5)]);
+    assert!(
+        wet.is_empty(),
+        "{} trees in rivers: {:?}",
+        wet.len(),
+        &wet[..wet.len().min(5)]
+    );
 }
 
 /// A castle has a gate wherever a road comes up to its walls (each at the
@@ -1241,16 +1269,33 @@ fn castles_have_gates_where_roads_come_in() {
             let sides = roads::sides_reached(seed, t);
             let (mx, mz) = (t.x0 + t.size / 2, t.z0 + t.size / 2);
             let out = 2 * STUD;
-            let points = [(mx, t.z0 - out), (mx, t.z0 + t.size + out), (t.x0 - out, mz), (t.x0 + t.size + out, mz)];
+            let points = [
+                (mx, t.z0 - out),
+                (mx, t.z0 + t.size + out),
+                (t.x0 - out, mz),
+                (t.x0 + t.size + out, mz),
+            ];
             for (k, &(x, z)) in points.iter().enumerate() {
                 let paved = (-2..=2).any(|d| {
-                    let (x, z) = if k < 2 { (x + d * STUD, z) } else { (x, z + d * STUD) };
+                    let (x, z) = if k < 2 {
+                        (x + d * STUD, z)
+                    } else {
+                        (x, z + d * STUD)
+                    };
                     roads::paving(seed, x, z).is_some()
                 });
-                assert!(!paved || sides[k], "castle at ({}, {}): a road at side {k} but no gate", t.x0, t.z0);
+                assert!(
+                    !paved || sides[k],
+                    "castle at ({}, {}): a road at side {k} but no gate",
+                    t.x0,
+                    t.z0
+                );
             }
             more += sides[1..].iter().any(|&s| s) as i32;
         }
     }
-    assert!(castles > 0 && more > 0, "{castles} castles, {more} with gates beyond the front");
+    assert!(
+        castles > 0 && more > 0,
+        "{castles} castles, {more} with gates beyond the front"
+    );
 }

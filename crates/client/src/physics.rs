@@ -94,12 +94,16 @@ pub fn sweep_by(terrain: &Terrain, b: Aabb, delta: DVec3) -> (DVec3, [bool; 3], 
             }
         });
         let mut loose = (want, None);
-        terrain.construct_boxes(region.min.as_dvec3(), region.max.as_dvec3(), |id, omin, omax| {
-            let a = allows(omin, omax);
-            if nearer(a, loose.0) {
-                loose = (a, Some(id));
-            }
-        });
+        terrain.construct_boxes(
+            region.min.as_dvec3(),
+            region.max.as_dvec3(),
+            |id, omin, omax| {
+                let a = allows(omin, omax);
+                if nearer(a, loose.0) {
+                    loose = (a, Some(id));
+                }
+            },
+        );
         // A construct stopping it across at least as soon as the world does
         // is what it walked into.
         if loose.1.is_some() && !nearer(d, loose.0) {

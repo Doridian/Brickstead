@@ -17,7 +17,6 @@ use superbrick_common::power::{Role, Roles};
 use superbrick_common::section::{Section, SectionBrick};
 use superbrick_common::shape::{Colour, ShapeRegistry};
 
-
 /// What a section was when it was last looked at: its address, version
 /// and brick count.
 type Seen = (usize, u64, usize);
@@ -82,7 +81,11 @@ impl Power {
         }
         for (p, l) in pipes {
             let p = I64Vec3::from_array(p);
-            let was = if l == 0 { self.pipes.remove(&p) } else { self.pipes.insert(p, l) };
+            let was = if l == 0 {
+                self.pipes.remove(&p)
+            } else {
+                self.pipes.insert(p, l)
+            };
             if was != Some(l) {
                 changed.push(p);
             }
@@ -126,7 +129,11 @@ impl Power {
         }
         for (p, l) in looks {
             let p = I64Vec3::from_array(p);
-            let was = if l == 0 { self.looks.remove(&p) } else { self.looks.insert(p, l) };
+            let was = if l == 0 {
+                self.looks.remove(&p)
+            } else {
+                self.looks.insert(p, l)
+            };
             if was.unwrap_or(0) != l {
                 changed.push(p);
             }
@@ -156,15 +163,12 @@ impl Power {
         let has = match self.drawn.get(&pos) {
             Some(&(s, has)) if s == seen => has,
             _ => {
-                let has = section
-                    .iter()
-                    .any(|(_, b)| {
-                        matches!(
-                            roles.of(&b),
-                            Some(Role::Lamp | Role::Fiber | Role::Battery(_))
-                        ) || looks(reg, &b)
-                    })
-                    || section.cables().iter().any(|c| c.kind == CableKind::Fiber);
+                let has = section.iter().any(|(_, b)| {
+                    matches!(
+                        roles.of(&b),
+                        Some(Role::Lamp | Role::Fiber | Role::Battery(_))
+                    ) || looks(reg, &b)
+                }) || section.cables().iter().any(|c| c.kind == CableKind::Fiber);
                 self.drawn.insert(pos, (seen, has));
                 has
             }
@@ -232,7 +236,12 @@ pub fn recolour(
         .iter()
         .filter(|c| c.kind == CableKind::Fiber)
         .map(|c| {
-            let colour = colour::fiber(pipes.get(&(origin + c.a.as_i64vec3())).copied().unwrap_or(0));
+            let colour = colour::fiber(
+                pipes
+                    .get(&(origin + c.a.as_i64vec3()))
+                    .copied()
+                    .unwrap_or(0),
+            );
             (*c, LocalCable { colour, ..*c })
         })
         .filter(|(c, d)| c != d)
@@ -315,7 +324,11 @@ mod tests {
             colours(&mut power),
             vec![colour::LAMP_OFF, colour::FIBER_OFF]
         );
-        let t = power.lit(false, (vec![[100, 12, 100]], vec![]), vec![([200, 12, 100], 100)]);
+        let t = power.lit(
+            false,
+            (vec![[100, 12, 100]], vec![]),
+            vec![([200, 12, 100], 100)],
+        );
         assert_eq!(t.lamps, vec![I64Vec3::new(100, 12, 100)]);
         assert_eq!(t.pipes, vec![I64Vec3::new(200, 12, 100)]);
         let full = colour::fiber(100);
@@ -342,7 +355,13 @@ mod tests {
     fn batteries_show_how_full_they_are() {
         let reg = ShapeRegistry::builtin();
         let mut world = World::new();
-        place(&mut world, &reg, "battery_2x2", [100, 12, 100], colour::BLACK);
+        place(
+            &mut world,
+            &reg,
+            "battery_2x2",
+            [100, 12, 100],
+            colour::BLACK,
+        );
         let pos = SectionPos::containing(I64Vec3::ZERO);
         let mut power = Power::new(&reg);
         let drawn = |power: &mut Power| {
@@ -357,13 +376,16 @@ mod tests {
         let mut copy = World::new();
         let section = power.as_drawn(pos, world.section_arc(pos).unwrap(), &reg);
         for (_, b) in section.iter() {
-            copy.place(&reg, superbrick_common::world::Brick {
-                kind: b.kind,
-                pos: b.pos.get().as_i64vec3(),
-                orient: b.orient,
-                flags: b.flags,
-                state: b.state,
-            })
+            copy.place(
+                &reg,
+                superbrick_common::world::Brick {
+                    kind: b.kind,
+                    pos: b.pos.get().as_i64vec3(),
+                    orient: b.orient,
+                    flags: b.flags,
+                    state: b.state,
+                },
+            )
             .unwrap();
         }
         let mesh = crate::mesh::mesh_section_with(&reg, &copy, pos, false);

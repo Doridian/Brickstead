@@ -61,18 +61,81 @@ pub struct Key(u8);
 /// keyboard's, then a gamepad's buttons (from 44), then its sticks and
 /// triggers (from 58), which read how far they're pushed.
 const KEY_NAMES: [&str; 72] = [
-    "", "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P", "Q", "R", "S",
-    "T", "U", "V", "W", "X", "Y", "Z", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "Space",
-    "Shift", "Ctrl", "Up", "Down", "Left", "Right",
+    "",
+    "A",
+    "B",
+    "C",
+    "D",
+    "E",
+    "F",
+    "G",
+    "H",
+    "I",
+    "J",
+    "K",
+    "L",
+    "M",
+    "N",
+    "O",
+    "P",
+    "Q",
+    "R",
+    "S",
+    "T",
+    "U",
+    "V",
+    "W",
+    "X",
+    "Y",
+    "Z",
+    "0",
+    "1",
+    "2",
+    "3",
+    "4",
+    "5",
+    "6",
+    "7",
+    "8",
+    "9",
+    "Space",
+    "Shift",
+    "Ctrl",
+    "Up",
+    "Down",
+    "Left",
+    "Right",
     // Buttons.
-    "Pad A", "Pad B", "Pad X", "Pad Y", "Pad LB", "Pad RB", "Pad Back", "Pad Start", "Pad L3",
-    "Pad R3", "Pad Up", "Pad Down", "Pad Left", "Pad Right",
+    "Pad A",
+    "Pad B",
+    "Pad X",
+    "Pad Y",
+    "Pad LB",
+    "Pad RB",
+    "Pad Back",
+    "Pad Start",
+    "Pad L3",
+    "Pad R3",
+    "Pad Up",
+    "Pad Down",
+    "Pad Left",
+    "Pad Right",
     // Sticks, each way across (-100% to +100%: left to right, down to
     // up), then each half (0 to +100%), then the triggers (0 to +100%).
-    "Left stick X", "Left stick Y", "Right stick X", "Right stick Y",
-    "Left stick right", "Left stick left", "Left stick up", "Left stick down",
-    "Right stick right", "Right stick left", "Right stick up", "Right stick down",
-    "Left trigger", "Right trigger",
+    "Left stick X",
+    "Left stick Y",
+    "Right stick X",
+    "Right stick Y",
+    "Left stick right",
+    "Left stick left",
+    "Left stick up",
+    "Left stick down",
+    "Right stick right",
+    "Right stick left",
+    "Right stick up",
+    "Right stick down",
+    "Left trigger",
+    "Right trigger",
 ];
 
 /// The first gamepad button's code.
@@ -144,7 +207,6 @@ impl Key {
     pub const LEFT_TRIGGER: Key = Key(ANALOG + 12);
     pub const RIGHT_TRIGGER: Key = Key(ANALOG + 13);
 
-
     /// The key with this code, if it's one a sensor can read: not E (5)
     /// or T (20).
     pub fn from_code(code: u32) -> Option<Key> {
@@ -154,7 +216,11 @@ impl Key {
 
     /// The `n`th letter, from A (0).
     pub fn letter(n: u8) -> Option<Key> {
-        if n < 26 { Key::from_code(n as u32 + 1) } else { None }
+        if n < 26 {
+            Key::from_code(n as u32 + 1)
+        } else {
+            None
+        }
     }
 
     /// The digit `n`.
@@ -186,7 +252,11 @@ impl Key {
     /// to 1 for a stick across, 0 to 1 for half a stick or a trigger.
     pub fn value(self, input: &Input) -> f32 {
         if self.0 < ANALOG {
-            return if input.keys & self.bit() != 0 { 1.0 } else { 0.0 };
+            return if input.keys & self.bit() != 0 {
+                1.0
+            } else {
+                0.0
+            };
         }
         let axis = |i: usize| input.axes[i] as f32 / 100.0;
         match self.0 - ANALOG {
@@ -272,7 +342,11 @@ impl Gain {
     }
 
     pub fn state(self) -> u32 {
-        let step = if self.step == GAIN_DEFAULT { 0 } else { self.step as u32 };
+        let step = if self.step == GAIN_DEFAULT {
+            0
+        } else {
+            self.step as u32
+        };
         step | (self.fixed as u32) << 8
     }
 
@@ -337,7 +411,10 @@ pub fn valid_state(reg: &ShapeRegistry, shape: ShapeId, state: u32) -> bool {
 /// amplifier (how much).
 pub fn configurable(reg: &ShapeRegistry, shape: ShapeId) -> bool {
     reg.get(shape).is_some_and(|s| {
-        matches!(s.name.as_str(), "key_sensor" | "motor" | "attenuator" | "amplifier")
+        matches!(
+            s.name.as_str(),
+            "key_sensor" | "motor" | "attenuator" | "amplifier"
+        )
     })
 }
 
@@ -485,7 +562,10 @@ impl Roles {
             ("daylight_sensor", Role::Sensor),
             ("relay", Role::Relay),
             ("relay_optic", Role::Optic(Optic::Relay, Dir::PosZ)),
-            ("relay_changeover", Role::Optic(Optic::Changeover, Dir::PosZ)),
+            (
+                "relay_changeover",
+                Role::Optic(Optic::Changeover, Dir::PosZ),
+            ),
             ("spring", Role::Tap(Tap::Spring)),
             ("drain", Role::Tap(Tap::Drain)),
             ("wire_connector", Role::Connector),
@@ -497,8 +577,14 @@ impl Roles {
             ("key_sensor", Role::Key(Key::W, 1.0)),
             ("diode", Role::Pass(Pass::Diode, Dir::PosZ)),
             ("inverter", Role::Pass(Pass::Inverter, Dir::PosZ)),
-            ("attenuator", Role::Pass(Pass::Attenuator(Gain::default()), Dir::PosZ)),
-            ("amplifier", Role::Pass(Pass::Amplifier(Gain::default()), Dir::PosZ)),
+            (
+                "attenuator",
+                Role::Pass(Pass::Attenuator(Gain::default()), Dir::PosZ),
+            ),
+            (
+                "amplifier",
+                Role::Pass(Pass::Amplifier(Gain::default()), Dir::PosZ),
+            ),
         ] {
             if let Some(id) = reg.by_name(name) {
                 shapes.insert(id, role);
@@ -757,7 +843,9 @@ impl Flow {
 
     /// How full, in gauge segments (0 to [`GAUGE`]).
     pub fn gauge(&self) -> u8 {
-        (self.fill() * GAUGE as f32).round().clamp(0.0, GAUGE as f32) as u8
+        (self.fill() * GAUGE as f32)
+            .round()
+            .clamp(0.0, GAUGE as f32) as u8
     }
 
     /// Run on from time of day `from` to `to` (going round past midnight
@@ -826,7 +914,13 @@ pub fn level(signals: &[f32], nets: &[usize]) -> f32 {
 /// (`of`: each part's network): every gate, switch, sensor and amplifier,
 /// lamps the circuit switches on (or nothing switches), and motors
 /// running (as much as they're asked to).
-pub fn demand(parts: &[Part], of: &[usize], nets: usize, circuit: &Circuit, signals: &[f32]) -> Vec<f32> {
+pub fn demand(
+    parts: &[Part],
+    of: &[usize],
+    nets: usize,
+    circuit: &Circuit,
+    signals: &[f32],
+) -> Vec<f32> {
     let mut out = vec![0.0; nets];
     let on = |n: &[usize]| n.is_empty() || level(signals, n) > 0.0;
     let switched: std::collections::HashMap<usize, &Vec<usize>> =
@@ -842,7 +936,9 @@ pub fn demand(parts: &[Part], of: &[usize], nets: usize, circuit: &Circuit, sign
             {
                 t.motor.power() * drive.get(&i).copied().unwrap_or(1.0).abs()
             }
-            Role::Turning(t) if t.kind == crate::kinetic::KineticKind::Servo => crate::kinetic::SERVO_LOAD,
+            Role::Turning(t) if t.kind == crate::kinetic::KineticKind::Servo => {
+                crate::kinetic::SERVO_LOAD
+            }
             _ => 0.0,
         };
         out[of[i]] += draw;
@@ -1011,7 +1107,10 @@ pub fn circuit(parts: &[Part]) -> Circuit {
                         beside(p, &[left_of(front)])
                     }
                 };
-                ([beside(p, &[opposite(front)]), control], beside(p, &[front]))
+                (
+                    [beside(p, &[opposite(front)]), control],
+                    beside(p, &[front]),
+                )
             }
             Role::Gate(Gate::Not, front) | Role::Pass(_, front) => (
                 [beside(p, &[opposite(front)]), Vec::new()],
@@ -1100,7 +1199,16 @@ impl Circuit {
     pub fn motor_drive(&self, signals: &[f32]) -> HashMap<usize, f32> {
         self.motors
             .iter()
-            .map(|(i, by)| (*i, if by.is_empty() { 1.0 } else { level(signals, by) }))
+            .map(|(i, by)| {
+                (
+                    *i,
+                    if by.is_empty() {
+                        1.0
+                    } else {
+                        level(signals, by)
+                    },
+                )
+            })
             .collect()
     }
 
@@ -1334,16 +1442,32 @@ mod tests {
             part(0, 0, -2, one, Role::Key(Key::D, 1.0)),
             pass(0, Pass::Inverter),
             pipe(2),
-            pass(3, Pass::Attenuator(Gain { fixed: true, step: 5 })),
+            pass(
+                3,
+                Pass::Attenuator(Gain {
+                    fixed: true,
+                    step: 5,
+                }),
+            ),
             pipe(5),
-            pass(6, Pass::Amplifier(Gain { fixed: false, step: 10 })),
+            pass(
+                6,
+                Pass::Amplifier(Gain {
+                    fixed: false,
+                    step: 10,
+                }),
+            ),
             pipe(8),
             // A key on the last pipe, which doesn't reach back.
             part(2, 0, 8, one, Role::Key(Key::A, 0.25)),
         ];
         let c = circuit(&parts);
         let net = |i: usize| c.fiber[i].unwrap();
-        let amp = c.elements.iter().position(|e| matches!(e.role, Role::Pass(Pass::Amplifier(_), _))).unwrap();
+        let amp = c
+            .elements
+            .iter()
+            .position(|e| matches!(e.role, Role::Pass(Pass::Amplifier(_), _)))
+            .unwrap();
         let settle = |keys: &[Key], amp_power: bool| {
             let mut powered = vec![true; c.elements.len()];
             powered[amp] = amp_power;
@@ -1361,7 +1485,10 @@ mod tests {
         // A fixed amount off never goes past 0.
         assert_eq!(settle(&[Key::S], true), [-0.5, 0.5, 0.25, 0.375]);
         // The last key adds to the amplifier's output, and nothing back.
-        assert_eq!(settle(&[Key::W, Key::S, Key::A], true), [0.5, -0.5, -0.25, -0.125]);
+        assert_eq!(
+            settle(&[Key::W, Key::S, Key::A], true),
+            [0.5, -0.5, -0.25, -0.125]
+        );
         // Unpowered, the amplifier drives nothing; the rest need no power.
         assert_eq!(settle(&[Key::W, Key::S], false), [0.5, -0.5, -0.25, 0.0]);
         // Lamps light above 0 only.
@@ -1391,10 +1518,17 @@ mod tests {
         assert_eq!(Key::RIGHT_TRIGGER.value(&input), 0.0);
         assert_eq!(Key::LEFT_X.bit(), 0, "no bit of its own");
         assert!(Key::all().all(|k| Key::from_code(k.code()) == Some(k)));
-        assert_eq!(Key::all().filter(|k| k.bit() != 0).map(|k| k.bit()).fold(0, |a, b| {
-            assert_eq!(a & b, 0);
-            a | b
-        }).count_ones(), 55);
+        assert_eq!(
+            Key::all()
+                .filter(|k| k.bit() != 0)
+                .map(|k| k.bit())
+                .fold(0, |a, b| {
+                    assert_eq!(a & b, 0);
+                    a | b
+                })
+                .count_ones(),
+            55
+        );
         let c = circuit(&[
             part(0, 0, 0, I64Vec3::new(1, 1, 2), Role::Fiber),
             part(1, 0, 0, I64Vec3::ONE, Role::Key(Key::LEFT_X, -1.0)),
@@ -1408,15 +1542,28 @@ mod tests {
     /// nothing.
     #[test]
     fn gains_go_as_set() {
-        let pct = Gain { fixed: false, step: 5 };
-        let fix = Gain { fixed: true, step: 5 };
+        let pct = Gain {
+            fixed: false,
+            step: 5,
+        };
+        let fix = Gain {
+            fixed: true,
+            step: 5,
+        };
         assert!((pct.down(0.8) - 0.6).abs() < 1e-6);
         assert!((fix.down(0.1)).abs() < 1e-6);
         assert!((fix.down(-0.5) + 0.25).abs() < 1e-6);
         assert!((pct.up(0.8) - 1.0).abs() < 1e-6);
         assert!((fix.up(-0.5) + 0.75).abs() < 1e-6);
         assert_eq!(fix.up(0.0), 0.0);
-        for g in [pct, fix, Gain { fixed: true, step: GAIN_STEPS }] {
+        for g in [
+            pct,
+            fix,
+            Gain {
+                fixed: true,
+                step: GAIN_STEPS,
+            },
+        ] {
             assert_eq!(Gain::from_state(g.state()), Some(g));
         }
         assert_eq!(Gain::from_state(0), Some(Gain::default()));
@@ -1500,9 +1647,18 @@ mod tests {
         let first = day(&mut light, LAMP);
         assert!(!first[0] && first[SLOTS / 2]);
         assert!(light.fill() > 0.5, "charged by day: {}", light.fill());
-        assert!(day(&mut light, LAMP).iter().all(|&on| on), "and lit all the next");
+        assert!(
+            day(&mut light, LAMP).iter().all(|&on| on),
+            "and lit all the next"
+        );
         // Without the battery it's dark at night, lit at noon.
-        let mut bare = Flow::new(&Net { capacity: 0.0, ..net }, 0.0);
+        let mut bare = Flow::new(
+            &Net {
+                capacity: 0.0,
+                ..net
+            },
+            0.0,
+        );
         let s = day(&mut bare, LAMP);
         assert!(!s[0] && s[SLOTS / 2]);
         // Without the panel it's always dark, once the battery is flat.
@@ -1526,9 +1682,18 @@ mod tests {
         once.advance(0.0, 0.999999, 0.0, sun);
         let mut steps = Flow::new(&net, 0.0);
         day(&mut steps, 0.0);
-        assert!((once.stored - steps.stored).abs() < 0.01 * steps.stored, "{once:?} {steps:?}");
+        assert!(
+            (once.stored - steps.stored).abs() < 0.01 * steps.stored,
+            "{once:?} {steps:?}"
+        );
         // A flat battery doesn't come back for a trickle at night.
-        let mut f = Flow::new(&Net { panels: 0.0, capacity: BATTERY }, 0.0);
+        let mut f = Flow::new(
+            &Net {
+                panels: 0.0,
+                capacity: BATTERY,
+            },
+            0.0,
+        );
         f.advance(0.0, 0.01, LAMP, sun);
         assert!(!f.on);
     }
@@ -1542,7 +1707,13 @@ mod tests {
         let one = I64Vec3::ONE;
         for optic in [Optic::Relay, Optic::Changeover] {
             let parts = [
-                part(0, 0, 0, I64Vec3::new(2, 1, 2), Role::Optic(optic, Dir::PosZ)),
+                part(
+                    0,
+                    0,
+                    0,
+                    I64Vec3::new(2, 1, 2),
+                    Role::Optic(optic, Dir::PosZ),
+                ),
                 // Its back, lit at -60% by a key.
                 part(0, 0, -1, I64Vec3::new(2, 1, 1), Role::Fiber),
                 part(0, 0, -2, one, Role::Key(Key::W, -0.6)),
@@ -1570,13 +1741,24 @@ mod tests {
                     .find(|l| l.0 == 0)
                     .unwrap()
                     .1;
-                ((s[net(5)] * 100.0).round(), (s[net(6)] * 100.0).round(), look)
+                (
+                    (s[net(5)] * 100.0).round(),
+                    (s[net(6)] * 100.0).round(),
+                    look,
+                )
             };
-            let rest = if optic == Optic::Changeover { -60.0 } else { 0.0 };
+            let rest = if optic == Optic::Changeover {
+                -60.0
+            } else {
+                0.0
+            };
             let (front, right, look) = settle(&[Key::W], true);
             assert_eq!((front, right), (0.0, rest), "{optic:?} at rest");
             assert!(!look.cue(Cue::Active) && look.cue(Cue::Power));
-            assert_eq!((look.level(Signal::A), look.level(Signal::Alt)), (-60, rest as i8));
+            assert_eq!(
+                (look.level(Signal::A), look.level(Signal::Alt)),
+                (-60, rest as i8)
+            );
             let (front, right, look) = settle(&[Key::W, Key::S], true);
             assert_eq!((front, right), (-60.0, 0.0), "{optic:?} thrown");
             assert!(look.cue(Cue::Active) && look.cue(Cue::On(Signal::B)));
@@ -1608,6 +1790,10 @@ mod tests {
         for _ in 0..4 {
             s = c.step(&s, &vec![true; c.elements.len()], true, &Input::default());
         }
-        assert_eq!(s[c.fiber[4].unwrap()], 0.0, "the switch lights only pipes beside it");
+        assert_eq!(
+            s[c.fiber[4].unwrap()],
+            0.0,
+            "the switch lights only pipes beside it"
+        );
     }
 }

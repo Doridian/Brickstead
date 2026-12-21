@@ -11,7 +11,9 @@ use glam::IVec3;
 use crate::colour as c;
 use crate::lattice::{UNITS_PER_BRICK, UNITS_PER_PLATE, UNITS_PER_STUD, UnitBox};
 use crate::orientation::Dir;
-use crate::shape::{BrickShape, Colour, Connector, ConnectorKind, Cue, Look, Paint, ShapeFace, Signal};
+use crate::shape::{
+    BrickShape, Colour, Connector, ConnectorKind, Cue, Look, Paint, ShapeFace, Signal,
+};
 
 const S: i32 = UNITS_PER_STUD;
 const P: i32 = UNITS_PER_PLATE;
@@ -668,7 +670,12 @@ fn lamp_post(name: &str) -> BrickShape {
 fn solar_panel(name: &str, studs: i32) -> BrickShape {
     let w = studs * S;
     let mut boxes = vec![bx(0, 0, 0, w, P - 1, w)];
-    let mut bars = vec![(0, 0, w, 1), (0, w - 1, w, w), (0, 1, 1, w - 1), (w - 1, 1, w, w - 1)];
+    let mut bars = vec![
+        (0, 0, w, 1),
+        (0, w - 1, w, w),
+        (0, 1, 1, w - 1),
+        (w - 1, 1, w, w - 1),
+    ];
     for k in 1..studs {
         bars.push((k * S - 1, 1, k * S + 1, w - 1));
         bars.push((1, k * S - 1, w - 1, k * S + 1));
@@ -737,7 +744,9 @@ fn battery(name: &str, studs: i32) -> BrickShape {
                 // The nub, above the body (the terminals are further in).
                 bx(4, 10, 0, 6, 11, 1),
             ],
-            (0..4).map(|k| bx(3, 1 + 2 * k, 0, 7, 3 + 2 * k, 1)).collect::<Vec<_>>(),
+            (0..4)
+                .map(|k| bx(3, 1 + 2 * k, 0, 7, 3 + 2 * k, 1))
+                .collect::<Vec<_>>(),
         )
     } else {
         (
@@ -750,7 +759,9 @@ fn battery(name: &str, studs: i32) -> BrickShape {
                 bx(4, 2, 0, 5, 8, 1),
                 bx(3, 3, 0, 4, 7, 1),
             ],
-            (0..4).map(|k| bx(14 - 3 * k, 2, 0, 17 - 3 * k, 8, 1)).collect::<Vec<_>>(),
+            (0..4)
+                .map(|k| bx(14 - 3 * k, 2, 0, 17 - 3 * k, 8, 1))
+                .collect::<Vec<_>>(),
         )
     };
     boxes.extend(frame);
@@ -1328,7 +1339,12 @@ fn propeller(name: &str, r: i32, blades: usize) -> BrickShape {
     let hub = 7.0;
     // Each blade: from the hub, out to its tip and back; narrower at the
     // root than the tip, as a propeller's are seen end on.
-    let shape = [(-0.07, hub), (-0.035, r as f32), (0.035, r as f32), (0.07, hub)];
+    let shape = [
+        (-0.07, hub),
+        (-0.035, r as f32),
+        (0.035, r as f32),
+        (0.07, hub),
+    ];
     let pts = outline(c, blades * shape.len(), |i| {
         let (off, rad) = shape[i % shape.len()];
         let k = (i / shape.len()) as f32;
@@ -1375,13 +1391,13 @@ fn turntable(name: &str) -> BrickShape {
         bx(1, 1, 12, M - 1, M - 1, 16),
         bx(0, 0, 16, M, M, M),
     ];
-    let s = paint(
+    let s = paint(s, |i| [c::LIGHT_GREY, c::BLACK, c::YELLOW][i], 3, c::YELLOW);
+    kinetic(
         s,
-        |i| [c::LIGHT_GREY, c::BLACK, c::YELLOW][i],
-        3,
-        c::YELLOW,
-    );
-    kinetic(s, crate::kinetic::KineticKind::Turntable, (M / 2, M / 2), false)
+        crate::kinetic::KineticKind::Turntable,
+        (M / 2, M / 2),
+        false,
+    )
 }
 
 /// A servo: a module cube with anti-studs at its back to mount it by and
@@ -1416,7 +1432,17 @@ fn servo(name: &str) -> BrickShape {
     ];
     let s = paint(
         s,
-        |i| [c::DARK_GREY, c::BLACK, c::ORANGE, c::BLACK, c::BLACK, c::BLACK, c::BLACK][i],
+        |i| {
+            [
+                c::DARK_GREY,
+                c::BLACK,
+                c::ORANGE,
+                c::BLACK,
+                c::BLACK,
+                c::BLACK,
+                c::BLACK,
+            ][i]
+        },
         7,
         c::ORANGE,
     );
@@ -1560,7 +1586,12 @@ fn relay_changeover(name: &str) -> BrickShape {
         i.block(5, 7, 7, 11, c::ORANGE);
         // The mirror, from its pivot by the coil: across the light...
         for k in 0..3 {
-            i.show([7 + 2 * k, 7 + 2 * k, 9 + 2 * k, 9 + 2 * k], c::METAL, Cue::Active, false);
+            i.show(
+                [7 + 2 * k, 7 + 2 * k, 9 + 2 * k, 9 + 2 * k],
+                c::METAL,
+                Cue::Active,
+                false,
+            );
         }
         // ...or swung along it.
         i.show([8, 7, 9, 14], c::METAL, Cue::Active, true);
@@ -1737,7 +1768,11 @@ fn tap(name: &str, spring: bool) -> BrickShape {
     // only at rest).
     let mut parts: Vec<(UnitBox, Colour, Option<bool>)> = Vec::new();
     let top = if spring { 2 } else { P };
-    let (floor, rim) = if spring { (c::DARK_BLUE, c::MEDIUM_BLUE) } else { (c::BLACK, c::DARK_BLUE) };
+    let (floor, rim) = if spring {
+        (c::DARK_BLUE, c::MEDIUM_BLUE)
+    } else {
+        (c::BLACK, c::DARK_BLUE)
+    };
     parts.push((bx(0, 0, 0, S, 1, S), floor, None));
     for b in [
         bx(0, 1, 0, S, top, 1),
@@ -1750,7 +1785,11 @@ fn tap(name: &str, spring: bool) -> BrickShape {
     if spring {
         for (running, colour) in [(true, c::BLUE_GLASS), (false, c::GLASS)] {
             for k in 0..3 {
-                parts.push((bx(2 + k, 1 + k, 2 + k, 8 - k, 2 + k, 8 - k), colour, Some(running)));
+                parts.push((
+                    bx(2 + k, 1 + k, 2 + k, 8 - k, 2 + k, 8 - k),
+                    colour,
+                    Some(running),
+                ));
             }
         }
     } else {

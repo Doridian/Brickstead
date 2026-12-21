@@ -204,11 +204,19 @@ impl PartLook {
     }
 
     pub fn powered(self, on: bool) -> Self {
-        Self(if on { self.0 | Self::POWER } else { self.0 & !Self::POWER })
+        Self(if on {
+            self.0 | Self::POWER
+        } else {
+            self.0 & !Self::POWER
+        })
     }
 
     pub fn active(self, on: bool) -> Self {
-        Self(if on { self.0 | Self::ACTIVE } else { self.0 & !Self::ACTIVE })
+        Self(if on {
+            self.0 | Self::ACTIVE
+        } else {
+            self.0 & !Self::ACTIVE
+        })
     }
 
     /// Signal `s`'s level, in percent (whole tenths).
@@ -226,7 +234,6 @@ impl PartLook {
         }
     }
 }
-
 
 impl BrickShape {
     pub fn new(name: impl Into<String>, boxes: Vec<UnitBox>, connectors: Vec<Connector>) -> Self {

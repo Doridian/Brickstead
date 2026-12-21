@@ -273,8 +273,6 @@ impl Builder {
         true
     }
 
-
-
     /// Whether the hand is empty: nothing placed or broken.
     pub fn empty(&self) -> bool {
         self.empty
@@ -518,7 +516,10 @@ mod tests {
         let brick = reg.get(reg.by_name("brick_2x4").unwrap()).unwrap();
         let id = Orientation::IDENTITY;
         assert_eq!(phase(pipe, id, Dir::PosY), I64Vec3::new(5, 0, 0));
-        assert_eq!(phase(pipe, Orientation::yaw(1), Dir::PosY), I64Vec3::new(0, 0, 5));
+        assert_eq!(
+            phase(pipe, Orientation::yaw(1), Dir::PosY),
+            I64Vec3::new(0, 0, 5)
+        );
         assert_eq!(phase(brick, id, Dir::PosY), I64Vec3::ZERO);
     }
 

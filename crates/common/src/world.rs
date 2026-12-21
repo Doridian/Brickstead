@@ -107,7 +107,9 @@ impl World {
         let mut out: Vec<(i64, i64, bool)> = Vec::new();
         let (first, last) = (lo.div_euclid(size * q), (hi - 1).div_euclid(size * q));
         for sy in first..=last {
-            let Some(section) = self.sections.get(&SectionPos(IVec3::new(sx as i32, sy as i32, sz as i32)))
+            let Some(section) = self
+                .sections
+                .get(&SectionPos(IVec3::new(sx as i32, sy as i32, sz as i32)))
             else {
                 continue;
             };
@@ -128,7 +130,10 @@ impl World {
 
     /// Whether the world point `p` (units) is in water.
     pub fn wet_at(&self, p: DVec3) -> bool {
-        let (q, stud) = (crate::water::Q as f64, crate::lattice::UNITS_PER_STUD as f64);
+        let (q, stud) = (
+            crate::water::Q as f64,
+            crate::lattice::UNITS_PER_STUD as f64,
+        );
         let (x, z) = ((p.x / stud).floor() as i64, (p.z / stud).floor() as i64);
         let y = (p.y * q).floor() as i64;
         !self.water_spans(x, z, y, y + 1).is_empty()
@@ -156,7 +161,9 @@ impl World {
             let pos = SectionPos(IVec3::new(sx as i32, sy as i32, sz as i32));
             let base = sy * size * q;
             let local = |v: i64| (v - base).clamp(0, size * q) as u16;
-            let wets = spans.iter().any(|&(l, h, _)| local(l.max(lo)) < local(h.min(hi)));
+            let wets = spans
+                .iter()
+                .any(|&(l, h, _)| local(l.max(lo)) < local(h.min(hi)));
             if !self.sections.contains_key(&pos) && !wets {
                 continue;
             }
@@ -166,7 +173,11 @@ impl World {
             for &(l, h, natural) in spans {
                 let (l, h) = (local(l.max(lo)), local(h.min(hi)));
                 if h > l {
-                    kept.push(crate::water::Span { lo: l, hi: h, natural });
+                    kept.push(crate::water::Span {
+                        lo: l,
+                        hi: h,
+                        natural,
+                    });
                 }
             }
             if crate::water::normalise(kept.clone()) != section.water().column(cx, cz)

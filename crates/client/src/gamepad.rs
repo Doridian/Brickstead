@@ -71,7 +71,10 @@ fn picked(was: &Input, now: &Input) -> Option<Key> {
             return Some(minus);
         }
     }
-    for (i, k) in [(Input::LEFT_TRIGGER, Key::LEFT_TRIGGER), (Input::RIGHT_TRIGGER, Key::RIGHT_TRIGGER)] {
+    for (i, k) in [
+        (Input::LEFT_TRIGGER, Key::LEFT_TRIGGER),
+        (Input::RIGHT_TRIGGER, Key::RIGHT_TRIGGER),
+    ] {
         if now.axes[i] >= PICK && was.axes[i] < PICK {
             return Some(k);
         }
@@ -111,7 +114,9 @@ impl Pads {
                 self.active = None;
             }
         }
-        let id = self.active.or_else(|| g.gamepads().next().map(|(id, _)| id));
+        let id = self
+            .active
+            .or_else(|| g.gamepads().next().map(|(id, _)| id));
         let now = match id.map(|id| g.gamepad(id)).filter(|p| p.is_connected()) {
             Some(pad) => {
                 let mut input = Input::default();
@@ -123,7 +128,8 @@ impl Pads {
                 for (a, i) in STICKS {
                     input.axes[i] = percent(pad.value(a));
                 }
-                let trigger = |b: Button| percent(pad.button_data(b).map_or(0.0, |d| d.value()).max(0.0));
+                let trigger =
+                    |b: Button| percent(pad.button_data(b).map_or(0.0, |d| d.value()).max(0.0));
                 input.axes[Input::LEFT_TRIGGER] = trigger(Button::LeftTrigger2);
                 input.axes[Input::RIGHT_TRIGGER] = trigger(Button::RightTrigger2);
                 input

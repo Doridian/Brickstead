@@ -52,7 +52,6 @@ impl View {
     }
 }
 
-
 /// How far behind (or in front of) the eye an outside view is, on foot and
 /// driving; how far over the right shoulder and up it sits (so the
 /// player's own head isn't in front of the crosshair); and how far short
@@ -144,7 +143,8 @@ fn dev_world() -> Option<crate::worlds::WorldInfo> {
     let seed = seed();
     let id = format!("seed-{seed}");
     #[cfg(not(target_arch = "wasm32"))]
-    let meta = std::fs::read_to_string(crate::worlds::root().join(&id).join(crate::worlds::META)).ok();
+    let meta =
+        std::fs::read_to_string(crate::worlds::root().join(&id).join(crate::worlds::META)).ok();
     #[cfg(target_arch = "wasm32")]
     let meta: Option<String> = None;
     crate::worlds::parse(&id, meta.as_deref())
@@ -229,7 +229,9 @@ pub fn run() -> anyhow::Result<()> {
     #[cfg(not(target_arch = "wasm32"))]
     let session = match std::env::var("SUPERBRICK_CONNECT") {
         Ok(url) => Session::connect(&url, std::env::var("SUPERBRICK_CERT_HASH").ok().as_deref())?,
-        Err(_) => world.as_ref().map_or_else(Session::idle, Session::singleplayer),
+        Err(_) => world
+            .as_ref()
+            .map_or_else(Session::idle, Session::singleplayer),
     };
     // In the browser, ?connect=https://host:port&hash=<hex> joins a server.
     #[cfg(target_arch = "wasm32")]
@@ -243,7 +245,9 @@ pub fn run() -> anyhow::Result<()> {
                 let hash = param("hash").and_then(|h| crate::webnet::parse_hash(&h));
                 Session::connect(&url, hash)
             }
-            None => world.as_ref().map_or_else(Session::idle, Session::singleplayer),
+            None => world
+                .as_ref()
+                .map_or_else(Session::idle, Session::singleplayer),
         }
     };
     #[allow(unused_mut)]
@@ -323,7 +327,11 @@ pub fn run() -> anyhow::Result<()> {
                 a.split(',')
                     .map(|s| match s.trim() {
                         // Chat text keeps its case.
-                        s if s.starts_with("T=") || s.starts_with("V=") || s.starts_with("K=") || s.starts_with("H=") => {
+                        s if s.starts_with("T=")
+                            || s.starts_with("V=")
+                            || s.starts_with("K=")
+                            || s.starts_with("H=") =>
+                        {
                             s.to_string()
                         }
                         s => s.to_uppercase(),
@@ -496,15 +504,13 @@ impl App {
                 #[cfg(not(target_arch = "wasm32"))]
                 match Session::connect(&url, hash.as_deref()) {
                     Ok(session) => self.start(session, None),
-                    Err(err) => self
-                        .menu
-                        .show(Screen::Message(
-                            format!("Couldn't join {address}: {err:#}"),
-                            Box::new(Screen::Join {
-                                address,
-                                hash: hash.unwrap_or_default(),
-                            }),
-                        )),
+                    Err(err) => self.menu.show(Screen::Message(
+                        format!("Couldn't join {address}: {err:#}"),
+                        Box::new(Screen::Join {
+                            address,
+                            hash: hash.unwrap_or_default(),
+                        }),
+                    )),
                 }
                 #[cfg(target_arch = "wasm32")]
                 {
@@ -739,7 +745,9 @@ impl App {
         }
         // Turned (R or V): drawn turning from how it was.
         let turned = match (self.ghost, brick) {
-            (Some(old), Some(new)) if old.kind.shape == new.kind.shape && old.orient != new.orient => {
+            (Some(old), Some(new))
+                if old.kind.shape == new.kind.shape && old.orient != new.orient =>
+            {
                 Some((new, new.orient.quat() * old.orient.quat().inverse()))
             }
             _ => None,
@@ -933,7 +941,9 @@ impl App {
         self.settings_panel = brick
             .zip(kind)
             .map(|(b, k)| crate::settings::SettingsPanel::new(b, k));
-        self.key_panel = brick.filter(|_| kind.is_none()).map(crate::keypanel::KeyPanel::new);
+        self.key_panel = brick
+            .filter(|_| kind.is_none())
+            .map(crate::keypanel::KeyPanel::new);
         self.held = None;
         self.fly.release_all();
         self.set_grab(!open);
@@ -1382,7 +1392,8 @@ impl App {
         #[cfg(target_arch = "wasm32")]
         {
             let _ = text;
-            self.chat.push("reports can only be saved in the desktop game".into());
+            self.chat
+                .push("reports can only be saved in the desktop game".into());
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -1658,7 +1669,7 @@ impl App {
                     }
                     self.ride_yaw = Some(yaw);
                 }
-let input = if self.chat.is_typing()
+                let input = if self.chat.is_typing()
                     || self.panel_open()
                     || (!self.pointer_locked() && self.dev_keys == 0)
                 {
@@ -1739,7 +1750,8 @@ let input = if self.chat.is_typing()
                 "ESC" if self.panel_open() => self.set_key_panel(None),
                 // The open settings panel's sliders, by step.
                 set if set.starts_with("M=") => {
-                    let steps: Vec<u8> = set[2..].split(';').filter_map(|v| v.parse().ok()).collect();
+                    let steps: Vec<u8> =
+                        set[2..].split(';').filter_map(|v| v.parse().ok()).collect();
                     for (k, step) in steps.into_iter().enumerate() {
                         self.set_slider(k, step);
                     }
@@ -1765,7 +1777,9 @@ let input = if self.chat.is_typing()
                 }
                 set if set.starts_with("K=") => {
                     let name = &set[2..];
-                    match superbrick_common::power::Key::all().find(|k| k.name().eq_ignore_ascii_case(name)) {
+                    match superbrick_common::power::Key::all()
+                        .find(|k| k.name().eq_ignore_ascii_case(name))
+                    {
                         Some(k) => self.set_sensor_key(k),
                         None => log::warn!("no key {name:?}"),
                     }
@@ -1859,7 +1873,8 @@ let input = if self.chat.is_typing()
         let exit = match &self.screenshot {
             Some(path)
                 if (self.session.is_loaded()
-                    || (!self.session.is_playing() && now - self.started > Duration::from_secs(1)))
+                    || (!self.session.is_playing()
+                        && now - self.started > Duration::from_secs(1)))
                     && self.actions.is_empty()
                     && self.wait_until.is_none_or(|t| now >= t) =>
             {
@@ -1887,7 +1902,8 @@ let input = if self.chat.is_typing()
         if let Some(seed) = self.session.terrain().map(|t| t.seed()) {
             let vents = crate::particles::vents_near(seed, self.camera.pos);
             self.particles.vents(self.camera.pos, &vents, dt as f64);
-            self.particles.spray(self.camera.pos, self.currents.falls(), dt as f64);
+            self.particles
+                .spray(self.camera.pos, self.currents.falls(), dt as f64);
         }
         let bits = self.particles.mesh();
         renderer.set_particles(bits.as_ref().map(|(o, m)| (*o, m)));
@@ -1903,7 +1919,8 @@ let input = if self.chat.is_typing()
         let pushes = self.session.take_waves();
         if let Some(terrain) = self.session.terrain() {
             self.wakes.update(terrain, view.pos, dt as f64, &pushes);
-            self.currents.update(terrain.seed(), terrain.world(), view.pos);
+            self.currents
+                .update(terrain.seed(), terrain.world(), view.pos);
         }
         let Some(renderer) = &mut self.renderer else {
             return false;
@@ -2049,7 +2066,9 @@ impl ApplicationHandler<UserEvent> for App {
                     // Open: arrows set it, E or Escape shuts it.
                     if pressed {
                         match code {
-                            KeyCode::KeyE | KeyCode::Escape if !event.repeat => self.set_key_panel(None),
+                            KeyCode::KeyE | KeyCode::Escape if !event.repeat => {
+                                self.set_key_panel(None)
+                            }
                             c => self.settings_key(c),
                         }
                     }
@@ -2236,8 +2255,12 @@ impl ApplicationHandler<UserEvent> for App {
                 ..
             } if self.settings_panel.is_some() => {
                 let size = self.renderer.as_ref().map(|r| r.size());
-                let Some(now) = self.panel_brick() else { return };
-                let Some(p) = &mut self.settings_panel else { return };
+                let Some(now) = self.panel_brick() else {
+                    return;
+                };
+                let Some(p) = &mut self.settings_panel else {
+                    return;
+                };
                 if state == ElementState::Released {
                     p.dragging = None;
                 } else if let Some((k, step)) = size.and_then(|size| p.hover(size, now.state)) {

@@ -98,7 +98,11 @@ fn field(seed: u64, p: DVec2) -> f64 {
             gradient2(mix(seed ^ WARP_SALT), w.x, w.y),
             gradient2(mix(seed ^ WARP_SALT ^ 1), w.x + 31.7, w.y - 12.3),
         );
-    gradient2(mix(seed ^ RIVER_SALT), warped.x / SPACING, warped.y / SPACING)
+    gradient2(
+        mix(seed ^ RIVER_SALT),
+        warped.x / SPACING,
+        warped.y / SPACING,
+    )
 }
 
 /// The land's height smoothed over the level grid, keeping the grid's
@@ -163,7 +167,8 @@ pub fn at(seed: u64, x: f64, z: f64) -> Option<River> {
         seen: Vec::with_capacity(8),
     };
     let level_of = |land: f64| {
-        (((land - (3 * COURSE) as f64 - SEA_LEVEL as f64) / STEP as f64).floor() as i64 * STEP + SEA_LEVEL)
+        (((land - (3 * COURSE) as f64 - SEA_LEVEL as f64) / STEP as f64).floor() as i64 * STEP
+            + SEA_LEVEL)
             .max(SEA_LEVEL)
     };
     // The level across the river is its middle's, so the water stands
@@ -172,7 +177,8 @@ pub fn at(seed: u64, x: f64, z: f64) -> Option<River> {
     let level = level_of(smooth.at(mid));
     // Along the zero line, downhill on the smoothed land.
     let mut dir = DVec2::new(-grad.y, grad.x) / slope;
-    let mut fall_at = |q: DVec2, d: DVec2| smooth.at(q + d * FALL_SPAN) - smooth.at(q - d * FALL_SPAN);
+    let mut fall_at =
+        |q: DVec2, d: DVec2| smooth.at(q + d * FALL_SPAN) - smooth.at(q - d * FALL_SPAN);
     let fall = fall_at(p, dir);
     if fall > 0.0 {
         dir = -dir;
@@ -202,13 +208,22 @@ pub fn at(seed: u64, x: f64, z: f64) -> Option<River> {
     let look = width + 2.0 * STUD as f64 + FALL_SPAN;
     // At a spring the land along it peaks: look there too; and close by,
     // where a step in the level crosses the river's edge.
-    let bank = [look, -look, -upstream.unwrap_or(look), 2.0 * STUD as f64, -2.0 * STUD as f64]
-        .into_iter()
-        .map(|t| level_of(smooth.at(mid + dir * t)))
-        .fold(level, i64::max);
+    let bank = [
+        look,
+        -look,
+        -upstream.unwrap_or(look),
+        2.0 * STUD as f64,
+        -2.0 * STUD as f64,
+    ]
+    .into_iter()
+    .map(|t| level_of(smooth.at(mid + dir * t)))
+    .fold(level, i64::max);
 
-    let speed = (30.0 + 1500.0 * fall.abs() / (2.0 * FALL_SPAN)).min(120.0) * smoothstep(0.0, NEAR, still);
-    let spring = upstream.map_or(0.0, |t| 1.0 - smoothstep(0.3 * width, width + 30.0, t.hypot(off)));
+    let speed =
+        (30.0 + 1500.0 * fall.abs() / (2.0 * FALL_SPAN)).min(120.0) * smoothstep(0.0, NEAR, still);
+    let spring = upstream.map_or(0.0, |t| {
+        1.0 - smoothstep(0.3 * width, width + 30.0, t.hypot(off))
+    });
     Some(River {
         level,
         off,

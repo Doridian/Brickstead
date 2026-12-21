@@ -83,9 +83,7 @@ pub async fn load(id: &str) {
 /// The world [`load`] loaded from folder `id`, copied back to OPFS as it
 /// changes from now on.
 pub fn take(id: &str) -> Option<SharedFiles> {
-    let files = LOADED
-        .with(|l| l.borrow_mut().take_if(|(s, _)| s == id))?
-        .1;
+    let files = LOADED.with(|l| l.borrow_mut().take_if(|(s, _)| s == id))?.1;
     wasm_bindgen_futures::spawn_local(flush(id.to_string(), files.clone()));
     Some(files)
 }

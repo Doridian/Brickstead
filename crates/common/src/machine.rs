@@ -103,7 +103,11 @@ impl Machine {
                 stored[of[i]] += c * fills.get(&(parts[i].pos + shift)).copied().unwrap_or(1.0);
             }
         }
-        let flows = nets.iter().zip(stored).map(|(n, s)| Flow::new(n, s)).collect();
+        let flows = nets
+            .iter()
+            .zip(stored)
+            .map(|(n, s)| Flow::new(n, s))
+            .collect();
         let mut m = Self {
             live: Vec::new(),
             of,
@@ -143,7 +147,13 @@ impl Machine {
     pub fn step(&mut self, input: &power::Input, day: f64) -> bool {
         let from = self.last.unwrap_or(day);
         self.last = Some(day);
-        let demand = power::demand(&self.parts, &self.of, self.flows.len(), &self.circuit, &self.signals);
+        let demand = power::demand(
+            &self.parts,
+            &self.of,
+            self.flows.len(),
+            &self.circuit,
+            &self.signals,
+        );
         let mut changed = false;
         let sun = |d: f64| power::sun(d);
         for (f, d) in self.flows.iter_mut().zip(demand) {
@@ -176,7 +186,12 @@ impl Machine {
     pub fn fills(&self) -> Vec<(I64Vec3, f32)> {
         self.batteries
             .iter()
-            .map(|&i| (self.parts[i].pos + self.shift, self.flows[self.of[i]].fill()))
+            .map(|&i| {
+                (
+                    self.parts[i].pos + self.shift,
+                    self.flows[self.of[i]].fill(),
+                )
+            })
             .collect()
     }
 
@@ -184,7 +199,12 @@ impl Machine {
     pub fn levels(&self) -> Vec<(I64Vec3, u8)> {
         self.batteries
             .iter()
-            .map(|&i| (self.parts[i].pos + self.shift, self.flows[self.of[i]].gauge()))
+            .map(|&i| {
+                (
+                    self.parts[i].pos + self.shift,
+                    self.flows[self.of[i]].gauge(),
+                )
+            })
             .collect()
     }
 
@@ -267,7 +287,13 @@ mod tests {
     }
 
     /// `name` with its lowest corner at `min`.
-    fn piece(reg: &ShapeRegistry, name: &str, colour: Colour, orient: Orientation, min: [i64; 3]) -> Brick {
+    fn piece(
+        reg: &ShapeRegistry,
+        name: &str,
+        colour: Colour,
+        orient: Orientation,
+        min: [i64; 3],
+    ) -> Brick {
         // "key_w" and the like: a key sensor set to that key.
         let (shape, state) = reg
             .by_name(name)
@@ -317,7 +343,10 @@ mod tests {
         let id = Orientation::IDENTITY;
         let grey = colour::DARK_GREY;
         for off in [I64Vec3::ZERO, I64Vec3::new(3, 7, -11)] {
-            let at = |b: Brick| Brick { pos: b.pos + off, ..b };
+            let at = |b: Brick| Brick {
+                pos: b.pos + off,
+                ..b
+            };
             let m = piece(&reg, "motor", grey, id, [30, 4, 20]);
             let w = piece(&reg, "key_w", grey, id, [0, 4, 20]);
             let bricks: Vec<Brick> = [
@@ -330,13 +359,21 @@ mod tests {
                     state: power::key_state(Key::S, -1.0),
                     ..piece(&reg, "key_s", grey, id, [-10, 4, 40])
                 },
-                piece(&reg, "pipe_1x2", colour::WHITE, Orientation::yaw(1), [10, 4, 45]),
+                piece(
+                    &reg,
+                    "pipe_1x2",
+                    colour::WHITE,
+                    Orientation::yaw(1),
+                    [10, 4, 45],
+                ),
             ]
             .into_iter()
             .map(at)
             .collect();
-            let cables = [fiber(exit(&reg, &w, Dir::PosY, 0), exit(&reg, &m, Dir::NegX, 0))
-                .moved(|p| p + off, |d| d)];
+            let cables = [
+                fiber(exit(&reg, &w, Dir::PosY, 0), exit(&reg, &m, Dir::NegX, 0))
+                    .moved(|p| p + off, |d| d),
+            ];
             let mut machine = Machine::new(&reg, &bricks, &cables, &full(&bricks));
             let full = machine.turning()[0].2;
             assert!(full != 0.0);
@@ -377,7 +414,11 @@ mod tests {
             fiber(exit(&reg, &not, Dir::PosZ, 0), exit(&reg, &m, Dir::NegX, 0)),
         ];
         let machine = Machine::new(&reg, &bricks, &cables, &full(&bricks));
-        assert_eq!(machine.turning()[0].2, 0.0, "the motor isn't wired to power");
+        assert_eq!(
+            machine.turning()[0].2,
+            0.0,
+            "the motor isn't wired to power"
+        );
         // A wire from the connector into the motor's power port on top.
         let port = cable::exits_of(&reg, &m, CableKind::Wire).unwrap()[0];
         assert_eq!(port.1, Dir::PosY);

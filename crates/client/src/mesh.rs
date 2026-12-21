@@ -271,7 +271,11 @@ pub fn mesh_section_with(
             let placed = sh.placement_offset(brick.orient) + origin;
             for (strip, legend) in label_strips(local, key) {
                 let b = brick.orient.apply_box(strip).translate(placed);
-                let colour = if legend { superbrick_common::colour::BLACK } else { cap };
+                let colour = if legend {
+                    superbrick_common::colour::BLACK
+                } else {
+                    cap
+                };
                 for (face, plane, rect) in faces(b).filter(|f| f.0 == up) {
                     planes.entry((face, plane)).or_default().emit.push(Emitter {
                         rect,
@@ -334,8 +338,13 @@ pub fn mesh_section_with(
     }
     if !section.water().is_empty() {
         water_faces(world, pos, &mut layers[1]);
-        let all = UnitBox::new(IVec3::ZERO, IVec3::splat(superbrick_common::lattice::SECTION_SIZE));
-        extent = Some(extent.map_or(all, |e| UnitBox::new(e.min.min(all.min), e.max.max(all.max))));
+        let all = UnitBox::new(
+            IVec3::ZERO,
+            IVec3::splat(superbrick_common::lattice::SECTION_SIZE),
+        );
+        extent = Some(extent.map_or(all, |e| {
+            UnitBox::new(e.min.min(all.min), e.max.max(all.max))
+        }));
     }
     let (cables, glass_cables) = crate::cables::mesh(reg, world, pos);
     let Some(extent) = extent else {
@@ -386,13 +395,16 @@ pub fn mesh_section_with(
     let mut glass = SectionMesh::default();
     let mut scratch = Scratch::default();
     let mut shares = Shares::default();
-    for (n, (planes, out)) in layers.iter().zip([&mut out, &mut clear, &mut glass]).enumerate() {
+    for (n, (planes, out)) in layers
+        .iter()
+        .zip([&mut out, &mut clear, &mut glass])
+        .enumerate()
+    {
         for (&(face, plane), side) in planes {
             if n == 1 && face == 2 {
                 let y = origin.y + plane as i64;
-                let mut share = |c: [(i32, i32); 4]| {
-                    top_bits(&mut shares, reg, world, origin, y, c)
-                };
+                let mut share =
+                    |c: [(i32, i32); 4]| top_bits(&mut shares, reg, world, origin, y, c);
                 // Whether the water drops away past a top's edge: a wall of
                 // it goes down from there (`Drops`).
                 let drops = |bit: u8, edge: i32, lo: i32, hi: i32| {
@@ -418,11 +430,20 @@ pub fn mesh_section_with(
                     // Not where something stands against it (ice on the
                     // sea: the water under it is lower, but doesn't drop).
                     side.emit.iter().any(|e| {
-                        superbrick_common::colour::is_water(superbrick_common::shape::Colour(e.colour))
-                            && at(&e.rect)
+                        superbrick_common::colour::is_water(superbrick_common::shape::Colour(
+                            e.colour,
+                        )) && at(&e.rect)
                     }) && !side.hide.iter().any(at)
                 };
-                mesh_side(face, plane, side, &mut scratch, out, Some(&mut share), Some(&drops));
+                mesh_side(
+                    face,
+                    plane,
+                    side,
+                    &mut scratch,
+                    out,
+                    Some(&mut share),
+                    Some(&drops),
+                );
             } else {
                 mesh_side(face, plane, side, &mut scratch, out, None, None);
             }
@@ -460,19 +481,20 @@ fn water_faces(world: &World, pos: SectionPos, planes: &mut HashMap<(u8, i32), S
     // Wet runs of column (x, z) (section-local, may be outside the
     // section) between `lo` and `hi`, local steps, kinds merged.
     let runs = |x: i64, z: i64, lo: i64, hi: i64| -> Vec<(i64, i64)> {
-        let spans: Vec<(i64, i64)> = if (0..n).contains(&x) && (0..n).contains(&z) && lo >= 0 && hi <= top {
-            water
-                .column(x as usize, z as usize)
-                .iter()
-                .map(|s| (s.lo as i64, s.hi as i64))
-                .collect()
-        } else {
-            world
-                .water_spans(sx + x, sz + z, base + lo, base + hi)
-                .into_iter()
-                .map(|(a, b, _)| (a - base, b - base))
-                .collect()
-        };
+        let spans: Vec<(i64, i64)> =
+            if (0..n).contains(&x) && (0..n).contains(&z) && lo >= 0 && hi <= top {
+                water
+                    .column(x as usize, z as usize)
+                    .iter()
+                    .map(|s| (s.lo as i64, s.hi as i64))
+                    .collect()
+            } else {
+                world
+                    .water_spans(sx + x, sz + z, base + lo, base + hi)
+                    .into_iter()
+                    .map(|(a, b, _)| (a - base, b - base))
+                    .collect()
+            };
         let mut out: Vec<(i64, i64)> = Vec::new();
         for (a, b) in spans {
             let (a, b) = (a.max(lo), b.min(hi));
@@ -534,11 +556,21 @@ fn water_faces(world: &World, pos: SectionPos, planes: &mut HashMap<(u8, i32), S
                     let (plane, rect) = match face {
                         0 | 1 => (
                             x0 + if face == 0 { stud } else { 0 },
-                            Rect { u0: ua, v0: z0, u1: ub, v1: z0 + stud },
+                            Rect {
+                                u0: ua,
+                                v0: z0,
+                                u1: ub,
+                                v1: z0 + stud,
+                            },
                         ),
                         _ => (
                             z0 + if face == 4 { stud } else { 0 },
-                            Rect { u0: x0, v0: ua, u1: x0 + stud, v1: ub },
+                            Rect {
+                                u0: x0,
+                                v0: ua,
+                                u1: x0 + stud,
+                                v1: ub,
+                            },
                         ),
                     };
                     push(face, plane, rect);
@@ -566,7 +598,10 @@ fn label_strips(cap: UnitBox, key: superbrick_common::power::Key) -> Vec<(UnitBo
         let mut x = x0;
         let run = |a: i32, b: i32, lit: bool, out: &mut Vec<_>| {
             if b > a {
-                out.push((UnitBox::new(IVec3::new(a, y - 1, z), IVec3::new(b, y, z + 1)), lit));
+                out.push((
+                    UnitBox::new(IVec3::new(a, y - 1, z), IVec3::new(b, y, z + 1)),
+                    lit,
+                ));
             }
         };
         if (0..7).contains(&row) {
@@ -609,12 +644,24 @@ pub fn key_glyph(key: superbrick_common::power::Key) -> Glyph {
     let ch = |c: char| -> [u8; 7] {
         std::array::from_fn(|y| (0..5).fold(0u8, |a, x| a << 1 | crate::font::lit(c, x, y) as u8))
     };
-    let up = rows(["..#..", ".###.", "#.#.#", "..#..", "..#..", "..#..", "..#.."]);
-    let down = rows(["..#..", "..#..", "..#..", "..#..", "#.#.#", ".###.", "..#.."]);
-    let left = rows([".....", "..#..", ".#...", "#####", ".#...", "..#..", "....."]);
-    let right = rows([".....", "..#..", "...#.", "#####", "...#.", "..#..", "....."]);
-    let across = rows([".....", ".....", ".#.#.", "#####", ".#.#.", ".....", "....."]);
-    let upright = rows(["..#..", ".###.", "..#..", "..#..", "..#..", ".###.", "..#.."]);
+    let up = rows([
+        "..#..", ".###.", "#.#.#", "..#..", "..#..", "..#..", "..#..",
+    ]);
+    let down = rows([
+        "..#..", "..#..", "..#..", "..#..", "#.#.#", ".###.", "..#..",
+    ]);
+    let left = rows([
+        ".....", "..#..", ".#...", "#####", ".#...", "..#..", ".....",
+    ]);
+    let right = rows([
+        ".....", "..#..", "...#.", "#####", "...#.", "..#..", ".....",
+    ]);
+    let across = rows([
+        ".....", ".....", ".#.#.", "#####", ".#.#.", ".....", ".....",
+    ]);
+    let upright = rows([
+        "..#..", ".###.", "..#..", "..#..", "..#..", ".###.", "..#..",
+    ]);
     let one = |g: [u8; 7]| Glyph {
         rows: g.map(u16::from),
         width: 5,
@@ -623,11 +670,19 @@ pub fn key_glyph(key: superbrick_common::power::Key) -> Glyph {
         rows: std::array::from_fn(|y| (a[y] as u16) << 6 | b[y] as u16),
         width: 11,
     };
-    let dot = rows([".....", ".....", ".###.", "#####", "#####", ".###.", "....."]);
+    let dot = rows([
+        ".....", ".....", ".###.", "#####", "#####", ".###.", ".....",
+    ]);
     match key {
-        Key::SPACE => one(rows([".....", ".....", ".....", ".....", "#...#", "#...#", "#####"])),
-        Key::SHIFT => one(rows(["..#..", ".#.#.", "#...#", ".#.#.", ".#.#.", ".#.#.", ".###."])),
-        Key::CTRL => one(rows([".....", "..#..", ".#.#.", "#...#", ".....", ".....", "....."])),
+        Key::SPACE => one(rows([
+            ".....", ".....", ".....", ".....", "#...#", "#...#", "#####",
+        ])),
+        Key::SHIFT => one(rows([
+            "..#..", ".#.#.", "#...#", ".#.#.", ".#.#.", ".#.#.", ".###.",
+        ])),
+        Key::CTRL => one(rows([
+            ".....", "..#..", ".#.#.", "#...#", ".....", ".....", ".....",
+        ])),
         Key::UP => one(up),
         Key::DOWN => one(down),
         Key::LEFT => one(left),
@@ -759,8 +814,12 @@ fn top_bits(
     // edge of a fall).
     let (u, v) = ((c[0].0 + c[2].0) / 2, (c[0].1 + c[2].1) / 2);
     let river = std::iter::once((u, v)).chain(c).any(|(u, v)| {
-        rivers::at(seed, (origin.x + v as i64) as f64, (origin.z + u as i64) as f64)
-            .is_some_and(|r| r.level == y && r.off < r.width + UNITS_PER_STUD as f64)
+        rivers::at(
+            seed,
+            (origin.x + v as i64) as f64,
+            (origin.z + u as i64) as f64,
+        )
+        .is_some_and(|r| r.level == y && r.off < r.width + UNITS_PER_STUD as f64)
     });
     if river { 1 << 15 } else { 0 }
 }
@@ -777,7 +836,12 @@ fn cell_share(_reg: &ShapeRegistry, world: &World, y: i64, cx: i64, cz: i64) -> 
         let spans = world.water_spans(x, z, (y - full) * Q, y * Q + Q);
         // Wet just under the surface (to the nearest unit), and how deep.
         let wet = spans.last().is_some_and(|s| (s.1 - y * Q).abs() <= Q / 2);
-        wet.then(|| spans.iter().map(|s| (s.1.min(y * Q) - s.0) as f64 / Q as f64).sum())
+        wet.then(|| {
+            spans
+                .iter()
+                .map(|s| (s.1.min(y * Q) - s.0) as f64 / Q as f64)
+                .sum()
+        })
     }))
 }
 
@@ -905,7 +969,9 @@ fn mesh_side(
                 let (u0, u1, v0, v1) = (s.us[iu], s.us[iu + 1], s.vs[iv], s.vs[iv + 1]);
                 // A top rounds over only where its water drops away (at a
                 // bank it would bulge the wrong way).
-                let falls = |bit: u8, edge: i32, lo: i32, hi: i32| drops.is_none_or(|d| d(bit, edge, lo, hi));
+                let falls = |bit: u8, edge: i32, lo: i32, hi: i32| {
+                    drops.is_none_or(|d| d(bit, edge, lo, hi))
+                };
                 let mut m = 0;
                 m |= (!wet(u - 1, v, u0) && falls(1, u0, v0, v1)) as u8;
                 m |= ((!wet(u + 1, v, u1) && falls(2, u1, v0, v1)) as u8) << 1;
@@ -974,9 +1040,10 @@ fn mesh_side(
                 None => match swell.as_mut() {
                     // Water's top: its corners' shares of the swell, in
                     // the order the shader draws them.
-                    Some(share) if superbrick_common::colour::is_water(
-                        superbrick_common::shape::Colour(e.colour),
-                    ) =>
+                    Some(share)
+                        if superbrick_common::colour::is_water(
+                            superbrick_common::shape::Colour(e.colour),
+                        ) =>
                     {
                         share([(u0, v0), (u1, v0), (u1, v1), (u0, v1)]) & 0xffff
                     }
@@ -1292,7 +1359,14 @@ mod tests {
         assert_eq!(shares[&(80, 80)], 7, "deep all round");
         // Its edges round off where it drops away (the open sides, at 160),
         // not where it runs on into the next section (at 0).
-        let edges = |x: u32, z: u32| tops.iter().find(|q| q.pos & 1023 == x && q.pos >> 20 & 1023 == z).unwrap().size >> 23 & 15;
+        let edges = |x: u32, z: u32| {
+            tops.iter()
+                .find(|q| q.pos & 1023 == x && q.pos >> 20 & 1023 == z)
+                .unwrap()
+                .size
+                >> 23
+                & 15
+        };
         assert_eq!(edges(0, 0), 0);
         assert_eq!(edges(120, 120), 2 | 8);
         assert_eq!(edges(0, 120), 2);
@@ -1426,38 +1500,49 @@ mod tests {
                 .unwrap()
                 .0
         };
-        let mesh = |colour: Colour, state: u32| {
-            let mut world = World::new();
-            world
-                .place(
-                    &reg,
-                    Brick {
-                        kind: BrickKind { shape, colour },
-                        pos: I64Vec3::new(100, 12, 100),
-                        orient: Orientation::yaw(0),
-                        flags: BrickFlags::default(),
-                        state,
-                    },
-                )
-                .unwrap();
-            let m = mesh_section(&reg, &world, SectionPos::containing(I64Vec3::ZERO));
-            let colours: Vec<u16> = m.quads.iter().map(|q| q.colour_index()).collect();
-            let glass = &m.quads[m.quads.len() - m.glass_quads as usize..];
-            assert!(glass.iter().all(|q| q.colour_index() == colour::GLASS.0 || q.colour_index() == colour::FIBER_OFF.0));
-            assert!(m.studs.len() >= 4, "studs on top");
-            colours
-        };
+        let mesh =
+            |colour: Colour, state: u32| {
+                let mut world = World::new();
+                world
+                    .place(
+                        &reg,
+                        Brick {
+                            kind: BrickKind { shape, colour },
+                            pos: I64Vec3::new(100, 12, 100),
+                            orient: Orientation::yaw(0),
+                            flags: BrickFlags::default(),
+                            state,
+                        },
+                    )
+                    .unwrap();
+                let m = mesh_section(&reg, &world, SectionPos::containing(I64Vec3::ZERO));
+                let colours: Vec<u16> = m.quads.iter().map(|q| q.colour_index()).collect();
+                let glass = &m.quads[m.quads.len() - m.glass_quads as usize..];
+                assert!(glass.iter().all(|q| q.colour_index() == colour::GLASS.0
+                    || q.colour_index() == colour::FIBER_OFF.0));
+                assert!(m.studs.len() >= 4, "studs on top");
+                colours
+            };
         let has = |c: &[u16], k: Colour| c.contains(&k.0);
         let rest = mesh(colour::RED, 0);
-        assert!(has(&rest, colour::RED) && !has(&rest, colour::LIME), "unpowered");
+        assert!(
+            has(&rest, colour::RED) && !has(&rest, colour::LIME),
+            "unpowered"
+        );
         assert!(!has(&rest, colour::fiber(100)));
-        assert_eq!(box_colours(reg.get(shape).unwrap(), colour::RED, 0)[shutter(true)], None);
+        assert_eq!(
+            box_colours(reg.get(shape).unwrap(), colour::RED, 0)[shutter(true)],
+            None
+        );
         assert!(box_colours(reg.get(shape).unwrap(), colour::RED, 0)[shutter(false)].is_some());
         let look = PartLook::default().with(Signal::A, 1.0).powered(true);
         let on = mesh(colour::LOOKED, look.0);
         assert!(has(&on, colour::LIME), "powered");
         assert!(has(&on, colour::fiber(100)), "its input lit");
         let drawn = box_colours(reg.get(shape).unwrap(), colour::LOOKED, look.0);
-        assert!(drawn[shutter(true)].is_some() && drawn[shutter(false)].is_none(), "shutter across");
+        assert!(
+            drawn[shutter(true)].is_some() && drawn[shutter(false)].is_none(),
+            "shutter across"
+        );
     }
 }

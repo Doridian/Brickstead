@@ -19,7 +19,6 @@ use std::time::Duration;
 
 use web_time::Instant;
 
-
 use glam::{DVec3, I64Vec3, IVec2, IVec3};
 use superbrick_common::connect;
 use superbrick_common::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE, SectionPos, WorldBox};
@@ -279,9 +278,7 @@ impl Terrain {
                         self.spins.insert(p, w);
                     }
                 }
-                let toggled = self
-                    .power
-                    .lit(reset, (lamps_on, lamps_off), pipes);
+                let toggled = self.power.lit(reset, (lamps_on, lamps_off), pipes);
                 // Lamps that went on or off light differently, and look it.
                 for lamp in toggled.lamps {
                     self.relight_near(lamp, lamp + 1);
@@ -389,8 +386,14 @@ impl Terrain {
                 looks,
             } => {
                 if let Some(c) = self.constructs.get_mut(&id) {
-                    c.lit = pipes.into_iter().map(|(p, l)| (I64Vec3::from_array(p), l)).collect();
-                    c.looks = looks.into_iter().map(|(p, l)| (I64Vec3::from_array(p), l)).collect();
+                    c.lit = pipes
+                        .into_iter()
+                        .map(|(p, l)| (I64Vec3::from_array(p), l))
+                        .collect();
+                    c.looks = looks
+                        .into_iter()
+                        .map(|(p, l)| (I64Vec3::from_array(p), l))
+                        .collect();
                     c.levels = batteries
                         .into_iter()
                         .map(|(p, l)| (I64Vec3::from_array(p), l))
@@ -408,7 +411,8 @@ impl Terrain {
             ServerMsg::ConstructGone { id, landed } => {
                 // Where its bricks went: glide there, and go once their
                 // sections are meshed with them in.
-                let landed = landed.map(|(o, r)| (o, glam::Quat::from_array(r).normalize().as_dquat()));
+                let landed =
+                    landed.map(|(o, r)| (o, glam::Quat::from_array(r).normalize().as_dquat()));
                 let around = self.constructs.get(&id).and_then(|c| {
                     let (offset, rot) = landed.unwrap_or((c.offset, c.rot));
                     let mut b: Option<WorldBox> = None;
@@ -417,7 +421,10 @@ impl Terrain {
                             let p = pos.origin() + brick.pos.get().as_i64vec3();
                             let at = c.centre + offset + rot * (p.as_dvec3() - c.centre);
                             let at = at.round().as_i64vec3();
-                            let me = WorldBox { min: at, max: at + 1 };
+                            let me = WorldBox {
+                                min: at,
+                                max: at + 1,
+                            };
                             b = Some(b.map_or(me, |b| WorldBox {
                                 min: b.min.min(me.min),
                                 max: b.max.max(me.max),
@@ -430,7 +437,11 @@ impl Terrain {
                 if let Some((offset, rot)) = landed {
                     self.out(TerrainEvent::ConstructSettle(id, offset, rot), emit);
                 }
-                self.hold(id, around, if landed.is_some() { SETTLE_GLIDE } else { 0.0 });
+                self.hold(
+                    id,
+                    around,
+                    if landed.is_some() { SETTLE_GLIDE } else { 0.0 },
+                );
                 self.out(TerrainEvent::ConstructGone(id), emit);
             }
             ServerMsg::Welcome { .. }
@@ -461,7 +472,14 @@ impl Terrain {
                 section,
                 &|_| true,
                 &c.lit,
-                &|p| Some(c.levels.get(&p).copied().unwrap_or(superbrick_common::power::GAUGE)),
+                &|p| {
+                    Some(
+                        c.levels
+                            .get(&p)
+                            .copied()
+                            .unwrap_or(superbrick_common::power::GAUGE),
+                    )
+                },
                 &|p| c.looks.get(&p).copied(),
             );
             drawn.insert_section(pos, section);
@@ -495,11 +513,12 @@ impl Terrain {
             .filter_map(|b| superbrick_common::kinetic::turning(reg, b).map(|t| (b.pos, t)))
             .collect();
         let only: Vec<_> = parts.iter().map(|p| p.1).collect();
-        let trains: HashMap<I64Vec3, (I64Vec3, f32)> = superbrick_common::kinetic::train_ratios(&only, &c.belts)
-            .into_iter()
-            .zip(&parts)
-            .map(|((root, ratio), (at, _))| (*at, (parts[root].0, ratio)))
-            .collect();
+        let trains: HashMap<I64Vec3, (I64Vec3, f32)> =
+            superbrick_common::kinetic::train_ratios(&only, &c.belts)
+                .into_iter()
+                .zip(&parts)
+                .map(|((root, ratio), (at, _))| (*at, (parts[root].0, ratio)))
+                .collect();
         let turners = sections
             .iter()
             .flat_map(|&pos| crate::mesh::turning(reg, &drawn, pos))
@@ -635,7 +654,9 @@ impl Terrain {
     /// The first brick along a ray, with the face hit and the distance.
     /// (Water isn't bricks: aiming goes through it.)
     pub fn raycast(&self, origin: DVec3, dir: DVec3, max: f64) -> Option<(Brick, Dir, f64)> {
-        let hit = self.world.raycast_by(&self.ctx.reg, origin, dir, max, |_| true)?;
+        let hit = self
+            .world
+            .raycast_by(&self.ctx.reg, origin, dir, max, |_| true)?;
         Some((self.world.get(hit.brick)?, hit.face, hit.t))
     }
 
@@ -659,7 +680,9 @@ impl Terrain {
     pub fn construct_boxes(&self, min: DVec3, max: DVec3, mut f: impl FnMut(u32, DVec3, DVec3)) {
         let reg = &self.ctx.reg;
         let around = |points: &mut dyn Iterator<Item = DVec3>| {
-            points.fold((DVec3::MAX, DVec3::MIN), |(lo, hi), p| (lo.min(p), hi.max(p)))
+            points.fold((DVec3::MAX, DVec3::MIN), |(lo, hi), p| {
+                (lo.min(p), hi.max(p))
+            })
         };
         let corners = |lo: DVec3, hi: DVec3| {
             (0..8).map(move |k| {
@@ -672,7 +695,8 @@ impl Terrain {
         };
         for (&id, c) in &self.constructs {
             let back = c.rot.inverse();
-            let (lo, hi) = around(&mut corners(min, max).map(|p| c.centre + back * (p - c.centre - c.offset)));
+            let (lo, hi) =
+                around(&mut corners(min, max).map(|p| c.centre + back * (p - c.centre - c.offset)));
             let region = WorldBox {
                 min: lo.floor().as_i64vec3() - I64Vec3::ONE,
                 max: hi.ceil().as_i64vec3() + I64Vec3::ONE,
@@ -705,10 +729,17 @@ impl Terrain {
         let stud = superbrick_common::lattice::UNITS_PER_STUD as i64;
         for z in region.min.z.div_euclid(stud)..=(region.max.z - 1).div_euclid(stud) {
             for x in region.min.x.div_euclid(stud)..=(region.max.x - 1).div_euclid(stud) {
-                for (lo, hi, _) in self.world.water_spans(x, z, region.min.y * q, region.max.y * q) {
+                for (lo, hi, _) in self
+                    .world
+                    .water_spans(x, z, region.min.y * q, region.max.y * q)
+                {
                     f(WorldBox {
                         min: I64Vec3::new(x * stud, lo.div_euclid(q), z * stud),
-                        max: I64Vec3::new((x + 1) * stud, (hi + q - 1).div_euclid(q), (z + 1) * stud),
+                        max: I64Vec3::new(
+                            (x + 1) * stud,
+                            (hi + q - 1).div_euclid(q),
+                            (z + 1) * stud,
+                        ),
                     });
                 }
             }
@@ -988,11 +1019,16 @@ impl Terrain {
     /// Set the water `columns` of `section` (from the server), one version
     /// on, and draw it. Returns whether they made sense.
     fn set_water(&mut self, section: SectionPos, columns: &[WaterColumn]) -> bool {
-        let Some(cols) = columns.iter().map(|c| c.spans()).collect::<Option<Vec<_>>>() else {
+        let Some(cols) = columns
+            .iter()
+            .map(|c| c.spans())
+            .collect::<Option<Vec<_>>>()
+        else {
             return false;
         };
         if self.world.section(section).is_none() {
-            self.world.insert_section(section, superbrick_common::section::Section::new());
+            self.world
+                .insert_section(section, superbrick_common::section::Section::new());
         }
         let origin = section.origin();
         let (mut lo, mut hi) = (I64Vec3::MAX, I64Vec3::MIN);
@@ -1002,7 +1038,11 @@ impl Terrain {
         for (x, z, spans) in cols {
             // Held steady against what we have (`water::steady`): if it's
             // the same, there's nothing to do.
-            let old = self.world.section(section).map(|s| s.water().column(x, z).to_vec()).unwrap_or_default();
+            let old = self
+                .world
+                .section(section)
+                .map(|s| s.water().column(x, z).to_vec())
+                .unwrap_or_default();
             let spans = superbrick_common::water::steady(&old, &spans);
             if spans == old {
                 continue;
@@ -1016,7 +1056,11 @@ impl Terrain {
             let (wx, wz) = (origin.x / stud + x as i64, origin.z / stud + z as i64);
             let top = base + superbrick_common::water::HEIGHT as i64;
             self.world.set_water(wx, wz, base, top, &world_spans);
-            let at = I64Vec3::new(origin.x + x as i64 * stud, origin.y, origin.z + z as i64 * stud);
+            let at = I64Vec3::new(
+                origin.x + x as i64 * stud,
+                origin.y,
+                origin.z + z as i64 * stud,
+            );
             lo = lo.min(at);
             hi = hi.max(at + I64Vec3::new(stud, SECTION_SIZE as i64, stud));
         }
@@ -1441,13 +1485,18 @@ mod tests {
         end.send(ClientMsg::Position(cam)).unwrap();
         let mut frames: Frames = Vec::new();
         // Run until idle (and while `more`), keeping what's shown.
-        let run = |server: &mut Server, t: &mut Terrain, frames: &mut Frames, more: &dyn Fn(&Frames) -> bool| {
+        let run = |server: &mut Server,
+                   t: &mut Terrain,
+                   frames: &mut Frames,
+                   more: &dyn Fn(&Frames) -> bool| {
             let start = Instant::now();
             let mut idle = 0;
             while idle < 5 || more(frames) {
                 let mut shown = Vec::new();
                 let mut on = |e: TerrainEvent| match e {
-                    TerrainEvent::Upload(p, _) | TerrainEvent::Remove(p) => shown.push(Shown::Section(p)),
+                    TerrainEvent::Upload(p, _) | TerrainEvent::Remove(p) => {
+                        shown.push(Shown::Section(p))
+                    }
                     TerrainEvent::Construct(id, ..) => shown.push(Shown::Construct(id)),
                     TerrainEvent::ConstructSettle(id, ..) => shown.push(Shown::Settle(id)),
                     TerrainEvent::ConstructGone(id) => shown.push(Shown::Gone(id)),
@@ -1459,7 +1508,11 @@ mod tests {
                 }
                 t.update(cam, Duration::from_millis(50), &mut on);
                 frames.push((Instant::now(), shown));
-                idle = if t.is_idle() && t.holds.is_empty() { idle + 1 } else { 0 };
+                idle = if t.is_idle() && t.holds.is_empty() {
+                    idle + 1
+                } else {
+                    0
+                };
                 assert!(start.elapsed() < Duration::from_secs(120), "stuck");
                 std::thread::sleep(Duration::from_millis(5));
             }
@@ -1482,12 +1535,14 @@ mod tests {
         };
         let tower: Vec<_> = (0..5).map(brick).collect();
         for (i, b) in tower.iter().enumerate() {
-            end.send(ClientMsg::Edit(i as u32, EditOp::Place(*b))).unwrap();
+            end.send(ClientMsg::Edit(i as u32, EditOp::Place(*b)))
+                .unwrap();
         }
         run(&mut server, &mut t, &mut frames, &|_: &Frames| false);
         // Cut from straight above: the three above fall onto the stump.
         let from = frames.len();
-        end.send(ClientMsg::Edit(9, EditOp::Remove(tower[1]))).unwrap();
+        end.send(ClientMsg::Edit(9, EditOp::Remove(tower[1])))
+            .unwrap();
         // Fallen onto its stump and come to rest, it's set down (G).
         let falling = |f: &Frames| f.len() < from + 150;
         run(&mut server, &mut t, &mut frames, &falling);
@@ -1499,7 +1554,12 @@ mod tests {
                 _ => None,
             })
             .expect("it fell");
-        end.send(ClientMsg::Position(DVec3::new(5.0, top as f64 + 100.0, 60.0))).unwrap();
+        end.send(ClientMsg::Position(DVec3::new(
+            5.0,
+            top as f64 + 100.0,
+            60.0,
+        )))
+        .unwrap();
         end.send(ClientMsg::Settle { id }).unwrap();
         let landing = |f: &Frames| !f[from..].iter().any(|(_, s)| s.contains(&Shown::Gone(id)));
         run(&mut server, &mut t, &mut frames, &landing);
@@ -1508,8 +1568,20 @@ mod tests {
         let section = SectionPos::containing(tower[2].pos.into());
         let spawned = at(&|e| *e == Shown::Construct(id)).unwrap();
         let first_mesh = at(&|e| *e == Shown::Section(section)).unwrap();
-        assert_eq!(spawned, first_mesh, "shown with its section meshed without it");
-        let settle = at(&|e| *e == Shown::Settle(id)).unwrap_or_else(|| panic!("glides into place: {:?}", after.iter().map(|f| &f.1).filter(|s| !s.is_empty()).collect::<Vec<_>>()));
+        assert_eq!(
+            spawned, first_mesh,
+            "shown with its section meshed without it"
+        );
+        let settle = at(&|e| *e == Shown::Settle(id)).unwrap_or_else(|| {
+            panic!(
+                "glides into place: {:?}",
+                after
+                    .iter()
+                    .map(|f| &f.1)
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+            )
+        });
         let gone = at(&|e| *e == Shown::Gone(id)).unwrap();
         assert!(after[gone].0 - after[settle].0 >= Duration::from_secs_f64(SETTLE_GLIDE * 0.9));
         let landed = SectionPos::containing(tower[1].pos.into());
@@ -1517,7 +1589,11 @@ mod tests {
             .iter()
             .position(|(_, s)| s.contains(&Shown::Section(landed)))
             .map(|i| i + settle);
-        assert_eq!(meshed, Some(gone), "gone with its section meshed with it in");
+        assert_eq!(
+            meshed,
+            Some(gone),
+            "gone with its section meshed with it in"
+        );
     }
 
     /// Streaming from an in-process server meshes everything inside the

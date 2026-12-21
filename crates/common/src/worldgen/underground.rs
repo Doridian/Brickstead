@@ -1331,9 +1331,13 @@ fn furnish(wg: &WorldGen, m: &Mine, mx: i64, mz: i64) -> Vec<Piece> {
         } else {
             (x0 + STUD, z0 + cart_at * STUD)
         };
-        if m.corridors.iter().enumerate().any(|(o, &(a0, b0, a1, b1, _, _))| {
-            o != c && a0 < cx + 4 * STUD && a1 > cx && b0 < cz + 4 * STUD && b1 > cz
-        }) {
+        if m.corridors
+            .iter()
+            .enumerate()
+            .any(|(o, &(a0, b0, a1, b1, _, _))| {
+                o != c && a0 < cx + 4 * STUD && a1 > cx && b0 < cz + 4 * STUD && b1 > cz
+            })
+        {
             cart_at = -100;
         }
         let mut t = 0;

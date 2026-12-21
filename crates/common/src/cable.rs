@@ -194,11 +194,11 @@ fn exits_local(name: &str) -> Option<(&'static [(IVec3, Dir)], CableKind)> {
         "fiber_holder" => Some((FIBER_EXITS, CableKind::Fiber)),
         "fiber_hub" => Some((HUB_EXITS, CableKind::Fiber)),
         "gate_and" | "gate_or" | "gate_xor" => Some((GATE_EXITS, CableKind::Fiber)),
-        "gate_not" | "diode" | "inverter" | "attenuator" | "amplifier" => Some((NOT_EXITS, CableKind::Fiber)),
-        "relay" | "relay_optic" | "relay_changeover" => Some((&HUB_EXITS[..4], CableKind::Fiber)),
-        "key_sensor" => {
-            Some((KEY_EXITS, CableKind::Fiber))
+        "gate_not" | "diode" | "inverter" | "attenuator" | "amplifier" => {
+            Some((NOT_EXITS, CableKind::Fiber))
         }
+        "relay" | "relay_optic" | "relay_changeover" => Some((&HUB_EXITS[..4], CableKind::Fiber)),
+        "key_sensor" => Some((KEY_EXITS, CableKind::Fiber)),
         "switch_off" | "switch_on" => Some((SWITCH_EXITS, CableKind::Fiber)),
         "daylight_sensor" | "spring" | "drain" => Some((SENSOR_EXITS, CableKind::Fiber)),
         "motor" => Some((MOTOR_EXITS, CableKind::Fiber)),
@@ -240,7 +240,11 @@ fn placed_sets(reg: &ShapeRegistry, brick: &Brick) -> Vec<(Vec<(I64Vec3, Dir)>, 
 
 /// Where a `kind` cable can be plugged into `brick`; None if nowhere (a
 /// motor takes fibres at its inputs and wires at its power ports).
-pub fn exits_of(reg: &ShapeRegistry, brick: &Brick, kind: CableKind) -> Option<Vec<(I64Vec3, Dir)>> {
+pub fn exits_of(
+    reg: &ShapeRegistry,
+    brick: &Brick,
+    kind: CableKind,
+) -> Option<Vec<(I64Vec3, Dir)>> {
     placed_sets(reg, brick)
         .into_iter()
         .find(|s| s.1 == kind)
@@ -466,7 +470,10 @@ impl Cable {
     /// The cells just outside its ends, past the faces it leaves from.
     pub fn outer_cells(&self) -> [I64Vec3; 2] {
         let outside = |p: I64Vec3, d: Dir| (p + d.vec().as_i64vec3()).div_euclid(CELL);
-        [outside(self.a(), self.dir_a()), outside(self.b(), self.dir_b())]
+        [
+            outside(self.a(), self.dir_a()),
+            outside(self.b(), self.dir_b()),
+        ]
     }
 
     /// Points along it, `n + 1` of them from `a` to `b`, relative to

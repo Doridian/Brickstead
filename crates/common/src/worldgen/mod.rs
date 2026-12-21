@@ -343,7 +343,8 @@ impl WorldGen {
 
     /// Whether (x, z) is in a river or right by it: no place for a tree.
     pub(crate) fn by_river(&self, x: i64, z: i64) -> bool {
-        self.river(x, z).is_some_and(|r| r.off < r.width + STUD as f64)
+        self.river(x, z)
+            .is_some_and(|r| r.off < r.width + STUD as f64)
     }
 
     /// Whether any of the `w` by `w` studs from corner (x, z) is `by_river`.
@@ -648,7 +649,10 @@ impl WorldGen {
         for (p, shape, orient) in built_water {
             let s = reg.get(shape).expect("built-in shape");
             for b in s.placed_boxes(orient) {
-                let (lo, hi) = (p + b.min.as_i64vec3() - origin, p + b.max.as_i64vec3() - origin);
+                let (lo, hi) = (
+                    p + b.min.as_i64vec3() - origin,
+                    p + b.max.as_i64vec3() - origin,
+                );
                 let (y0, y1) = (lo.y.clamp(0, SIZE), hi.y.clamp(0, SIZE));
                 if y1 <= y0 {
                     continue;
@@ -656,7 +660,13 @@ impl WorldGen {
                 let q = crate::water::Q;
                 for z in (lo.z.max(0) / STUD)..(hi.z.min(SIZE) / STUD) {
                     for x in (lo.x.max(0) / STUD)..(hi.x.min(SIZE) / STUD) {
-                        water.add(x as usize, z as usize, (y0 * q) as u16, (y1 * q) as u16, true);
+                        water.add(
+                            x as usize,
+                            z as usize,
+                            (y0 * q) as u16,
+                            (y1 * q) as u16,
+                            true,
+                        );
                     }
                 }
             }
@@ -691,7 +701,9 @@ impl WorldGen {
                 let h = heights.at(px, pz);
                 let level = heights.water_at(px, pz);
                 let top = (h + PLATE / 2).div_euclid(PLATE) * PLATE;
-                let frozen = top < SEA_LEVEL && level == SEA_LEVEL && heights.biome_at(px, pz) == Biome::Snowy;
+                let frozen = top < SEA_LEVEL
+                    && level == SEA_LEVEL
+                    && heights.biome_at(px, pz) == Biome::Snowy;
                 let mut y = top.max(y_lo.div_euclid(PLATE) * PLATE);
                 while y < level.min(y_hi) {
                     if y >= y_lo && !blocked.contains(&(sx, y / PLATE, sz)) {
@@ -733,7 +745,11 @@ impl WorldGen {
                 } else {
                     (self.pieces[&(sz, sx, false)], Orientation::yaw(1))
                 };
-                let p = I64Vec3::new(origin.x + cx * STUD, SEA_LEVEL - PLATE, origin.z + cz * STUD);
+                let p = I64Vec3::new(
+                    origin.x + cx * STUD,
+                    SEA_LEVEL - PLATE,
+                    origin.z + cz * STUD,
+                );
                 emit(p, shape, orient, colour::ICE);
             });
         }
@@ -1013,8 +1029,6 @@ impl Heights {
         let k = (j * self.width + i) as usize;
         (self.rocky[k], self.slope[k])
     }
-
-
 
     /// Lowest stud column in a footprint starting at (x, z).
     fn min_over(&self, x: i64, z: i64, size: (i64, i64)) -> i64 {

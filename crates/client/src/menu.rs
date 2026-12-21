@@ -16,7 +16,10 @@ use crate::worlds::{self, WorldInfo, Worlds};
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     Play(WorldInfo),
-    Join { address: String, hash: String },
+    Join {
+        address: String,
+        hash: String,
+    },
     Resume,
     /// Leave the game for the main menu.
     Leave,
@@ -27,11 +30,25 @@ pub enum Action {
 pub enum Screen {
     Main,
     Worlds,
-    Create { name: String, seed: String },
-    Rename { world: WorldInfo, name: String },
-    Copy { world: WorldInfo, name: String },
-    Delete { world: WorldInfo },
-    Join { address: String, hash: String },
+    Create {
+        name: String,
+        seed: String,
+    },
+    Rename {
+        world: WorldInfo,
+        name: String,
+    },
+    Copy {
+        world: WorldInfo,
+        name: String,
+    },
+    Delete {
+        world: WorldInfo,
+    },
+    Join {
+        address: String,
+        hash: String,
+    },
     Pause,
     /// Something went wrong: then OK goes to the screen given.
     Message(String, Box<Screen>),
@@ -204,7 +221,13 @@ impl Menu {
         let mut y = (size.y * 0.16).max(px * 4.0);
         let title = |out: &mut Vec<UiRect>, y: &mut f32, text: &str, scale: f32| {
             let w = ui::text_width(text, px * scale);
-            ui::text(out, Vec2::new((size.x - w) / 2.0, *y), text, px * scale, [1.0, 0.95, 0.75]);
+            ui::text(
+                out,
+                Vec2::new((size.x - w) / 2.0, *y),
+                text,
+                px * scale,
+                [1.0, 0.95, 0.75],
+            );
             *y += line * scale + line;
         };
         let hover = self.cursor;
@@ -274,10 +297,7 @@ impl Menu {
         match &screen {
             Screen::Main => {
                 title(&mut out, &mut y, superbrick_common::GAME_NAME, 3.0);
-                let mut buttons = vec![
-                    (Button::Singleplayer, true),
-                    (Button::Multiplayer, true),
-                ];
+                let mut buttons = vec![(Button::Singleplayer, true), (Button::Multiplayer, true)];
                 if native {
                     buttons.push((Button::Quit, true));
                 }
@@ -308,7 +328,13 @@ impl Menu {
                     } else {
                         "No worlds yet: make a new one"
                     };
-                    ui::text(&mut out, Vec2::new(left + px * 3.0, y + px * 3.0), text, px, [0.7; 3]);
+                    ui::text(
+                        &mut out,
+                        Vec2::new(left + px * 3.0, y + px * 3.0),
+                        text,
+                        px,
+                        [0.7; 3],
+                    );
                 }
                 for (k, w) in list.iter().enumerate().skip(self.scroll).take(ROWS) {
                     let rect = Rect {
@@ -318,7 +344,11 @@ impl Menu {
                     let picked = self.selected.as_ref() == Some(&w.id);
                     let over = hover.is_some_and(|c| rect.contains(c));
                     if picked || over {
-                        let fill = if picked { [0.3, 0.4, 0.65] } else { [0.18, 0.2, 0.3] };
+                        let fill = if picked {
+                            [0.3, 0.4, 0.65]
+                        } else {
+                            [0.18, 0.2, 0.3]
+                        };
                         out.push(UiRect::srgb(rect.min, rect.size, fill, 0.9));
                     }
                     let at = rect.min + Vec2::new(px * 3.0, (row_h - line) / 2.0);
@@ -372,7 +402,10 @@ impl Menu {
                     &mut button,
                 );
             }
-            Screen::Create { .. } | Screen::Rename { .. } | Screen::Copy { .. } | Screen::Join { .. } => {
+            Screen::Create { .. }
+            | Screen::Rename { .. }
+            | Screen::Copy { .. }
+            | Screen::Join { .. } => {
                 let (heading, ok) = match &screen {
                     Screen::Create { .. } => ("New world".to_string(), Button::Create),
                     Screen::Rename { world, .. } => (format!("Rename {}", world.name), Button::Ok),
@@ -399,7 +432,11 @@ impl Menu {
                         size: Vec2::new(width, row_h),
                     };
                     out.push(UiRect::srgb(rect.min, rect.size, [0.03, 0.04, 0.07], 0.95));
-                    let edge = if k == field { [0.9, 0.92, 1.0] } else { [0.35, 0.38, 0.5] };
+                    let edge = if k == field {
+                        [0.9, 0.92, 1.0]
+                    } else {
+                        [0.35, 0.38, 0.5]
+                    };
                     ui::outline(&mut out, rect.min, rect.size, px / 2.0, edge, 1.0);
                     // The end of a long value, so what's typed shows.
                     let room = ((width - px * 6.0) / (ui::CELL.x * px)) as usize;
@@ -413,7 +450,10 @@ impl Menu {
                         // Selected: typing replaces it.
                         out.push(UiRect::srgb(
                             rect.min + Vec2::new(px * 2.0, px * 2.0),
-                            Vec2::new(shown.chars().count() as f32 * ui::CELL.x * px + px * 2.0, row_h - px * 4.0),
+                            Vec2::new(
+                                shown.chars().count() as f32 * ui::CELL.x * px + px * 2.0,
+                                row_h - px * 4.0,
+                            ),
                             [0.2, 0.32, 0.6],
                             1.0,
                         ));
@@ -441,7 +481,13 @@ impl Menu {
                 title(&mut out, &mut y, &format!("Delete {}?", world.name), 2.0);
                 let warn = "It's gone for good: this can't be undone.";
                 let w = ui::text_width(warn, px);
-                ui::text(&mut out, Vec2::new((size.x - w) / 2.0, y), warn, px, [1.0, 0.7, 0.6]);
+                ui::text(
+                    &mut out,
+                    Vec2::new((size.x - w) / 2.0, y),
+                    warn,
+                    px,
+                    [1.0, 0.7, 0.6],
+                );
                 y += line * 2.0 + gap;
                 row(
                     &mut out,
@@ -454,11 +500,23 @@ impl Menu {
             Screen::Message(text, _) => {
                 for l in wrap(text, (width / (ui::CELL.x * px)) as usize) {
                     let w = ui::text_width(&l, px);
-                    ui::text(&mut out, Vec2::new((size.x - w) / 2.0, y), &l, px, [1.0, 0.85, 0.7]);
+                    ui::text(
+                        &mut out,
+                        Vec2::new((size.x - w) / 2.0, y),
+                        &l,
+                        px,
+                        [1.0, 0.85, 0.7],
+                    );
                     y += line + px;
                 }
                 y += gap * 2.0;
-                column(&mut out, &mut hits, &mut y, &[(Button::Ok, true)], &mut button);
+                column(
+                    &mut out,
+                    &mut hits,
+                    &mut y,
+                    &[(Button::Ok, true)],
+                    &mut button,
+                );
             }
         }
         self.hits = hits;
@@ -540,13 +598,17 @@ impl Menu {
                     return None;
                 };
                 let name = worlds::clean_name(&name);
-                let name = if name.is_empty() { "New world".into() } else { name };
+                let name = if name.is_empty() {
+                    "New world".into()
+                } else {
+                    name
+                };
                 match self.worlds.create(&name, parse_seed(&seed)) {
                     Ok(w) => {
                         self.selected = Some(w.id.clone());
                         return Some(Action::Play(w));
                     }
-Err(err) => self.show(Screen::Message(
+                    Err(err) => self.show(Screen::Message(
                         format!("Couldn't make the world: {err}"),
                         Box::new(Screen::Worlds),
                     )),
@@ -555,12 +617,20 @@ Err(err) => self.show(Screen::Message(
             Button::Ok => match screen {
                 Screen::Rename { world, name } => {
                     let name = worlds::clean_name(&name);
-                    let r = if name.is_empty() { Ok(()) } else { self.worlds.rename(&world, &name) };
+                    let r = if name.is_empty() {
+                        Ok(())
+                    } else {
+                        self.worlds.rename(&world, &name)
+                    };
                     self.done(r, "renaming the world");
                 }
                 Screen::Copy { world, name } => {
                     let name = worlds::clean_name(&name);
-                    let r = if name.is_empty() { Ok(()) } else { self.worlds.copy(&world, &name) };
+                    let r = if name.is_empty() {
+                        Ok(())
+                    } else {
+                        self.worlds.copy(&world, &name)
+                    };
                     self.done(r, "copying the world");
                 }
                 Screen::Message(_, then) => self.show(*then),
@@ -618,7 +688,7 @@ Err(err) => self.show(Screen::Message(
             Key::Named(NamedKey::Enter) => {
                 let main = match self.screen.as_ref()? {
                     Screen::Create { .. } => Button::Create,
-Screen::Rename { .. } | Screen::Copy { .. } | Screen::Message(..) => Button::Ok,
+                    Screen::Rename { .. } | Screen::Copy { .. } | Screen::Message(..) => Button::Ok,
                     Screen::Join { .. } => Button::Join,
                     Screen::Delete { .. } => Button::Delete,
                     Screen::Worlds => Button::Play,
@@ -644,7 +714,9 @@ Screen::Rename { .. } | Screen::Copy { .. } | Screen::Message(..) => Button::Ok,
                 }
                 return None;
             }
-            Key::Named(NamedKey::ArrowUp | NamedKey::ArrowDown) if self.screen == Some(Screen::Worlds) => {
+            Key::Named(NamedKey::ArrowUp | NamedKey::ArrowDown)
+                if self.screen == Some(Screen::Worlds) =>
+            {
                 let list = self.worlds.list().to_vec();
                 if list.is_empty() {
                     return None;
@@ -668,7 +740,11 @@ Screen::Rename { .. } | Screen::Copy { .. } | Screen::Message(..) => Button::Ok,
             }
             _ => {}
         }
-        let typed: String = text.unwrap_or("").chars().filter(|c| !c.is_control()).collect();
+        let typed: String = text
+            .unwrap_or("")
+            .chars()
+            .filter(|c| !c.is_control())
+            .collect();
         if !typed.is_empty() {
             let (field, fresh) = (self.field, std::mem::take(&mut self.fresh));
             if let Some((_, v)) = self.fields().into_iter().nth(field)
@@ -789,7 +865,10 @@ mod tests {
         p.show(Screen::Pause);
         assert_eq!(click_on(&mut p, "Main menu"), Some(Action::Leave));
         assert_eq!(click_on(&mut p, "Back to game"), Some(Action::Resume));
-        assert_eq!(p.key(&Key::Named(NamedKey::Escape), None), Some(Action::Resume));
+        assert_eq!(
+            p.key(&Key::Named(NamedKey::Escape), None),
+            Some(Action::Resume)
+        );
     }
 
     #[test]

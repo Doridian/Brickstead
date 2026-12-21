@@ -277,7 +277,10 @@ const CONSTRUCTS_MAGIC_V2: &[u8] = b"SBC2";
 
 /// Read the constructs saved in `data`, in any form, with their bricks'
 /// shapes as `reg` numbers them (bricks of shapes it hasn't are dropped).
-fn read_constructs(data: &[u8], reg: &ShapeRegistry) -> Result<Vec<SavedConstruct>, bitcode::Error> {
+fn read_constructs(
+    data: &[u8],
+    reg: &ShapeRegistry,
+) -> Result<Vec<SavedConstruct>, bitcode::Error> {
     let renumber = |list: &mut Vec<SavedConstruct>, id: &dyn Fn(u16) -> Option<u16>| {
         for c in list {
             for b in &mut c.bricks {
@@ -289,7 +292,9 @@ fn read_constructs(data: &[u8], reg: &ShapeRegistry) -> Result<Vec<SavedConstruc
         let saved: SavedConstructs = bitcode::decode(rest)?;
         let mut list = saved.list;
         let shapes = saved.shapes;
-        renumber(&mut list, &|i| reg.by_name(shapes.get(i as usize)?).map(|s| s.0));
+        renumber(&mut list, &|i| {
+            reg.by_name(shapes.get(i as usize)?).map(|s| s.0)
+        });
         return Ok(list);
     }
     if let Some(rest) = data.strip_prefix(CONSTRUCTS_MAGIC_V4) {
@@ -309,7 +314,9 @@ fn read_constructs(data: &[u8], reg: &ShapeRegistry) -> Result<Vec<SavedConstruc
             })
             .collect();
         let shapes = saved.shapes;
-        renumber(&mut list, &|i| reg.by_name(shapes.get(i as usize)?).map(|s| s.0));
+        renumber(&mut list, &|i| {
+            reg.by_name(shapes.get(i as usize)?).map(|s| s.0)
+        });
         return Ok(list);
     }
     if let Some(rest) = data.strip_prefix(CONSTRUCTS_MAGIC_V3) {
@@ -473,7 +480,11 @@ impl Construct {
     /// Its batteries' gauges now, by brick position, sorted.
     fn levels_now(&self) -> Vec<([i64; 3], u8)> {
         let mut out: Vec<([i64; 3], u8)> = match &self.machine {
-            Some(m) => m.levels().into_iter().map(|(p, l)| (p.to_array(), l)).collect(),
+            Some(m) => m
+                .levels()
+                .into_iter()
+                .map(|(p, l)| (p.to_array(), l))
+                .collect(),
             None => self
                 .fills
                 .iter()
@@ -610,12 +621,10 @@ impl Server {
             _ => HashMap::new(),
         };
         let saved = match saves.as_mut().map(|s| s.load_constructs()) {
-            Some(Ok(Some(data))) => {
-                read_constructs(&data, &reg).unwrap_or_else(|err| {
-                    log::error!("reading constructs: {err}");
-                    Vec::new()
-                })
-            }
+            Some(Ok(Some(data))) => read_constructs(&data, &reg).unwrap_or_else(|err| {
+                log::error!("reading constructs: {err}");
+                Vec::new()
+            }),
             Some(Err(err)) => {
                 log::error!("reading constructs: {err}");
                 Vec::new()
@@ -683,7 +692,7 @@ impl Server {
                         .map(|(p, f)| (I64Vec3::from_array(p), f))
                         .collect(),
                     levels: Vec::new(),
-            looks: Vec::new(),
+                    looks: Vec::new(),
                 })
             })
             .collect();
@@ -840,7 +849,12 @@ impl Server {
                     reset: true,
                     lamps_on: all(self.grid.lit_lamps()),
                     lamps_off: Vec::new(),
-                    pipes: self.grid.lit_pipes().iter().map(|(p, &l)| (p.to_array(), l)).collect(),
+                    pipes: self
+                        .grid
+                        .lit_pipes()
+                        .iter()
+                        .map(|(p, &l)| (p.to_array(), l))
+                        .collect(),
                     spins: self
                         .grid
                         .spinning()
@@ -853,7 +867,12 @@ impl Server {
                         .iter()
                         .map(|(p, &l)| (p.to_array(), l))
                         .collect(),
-                    looks: self.grid.looks().iter().map(|(p, l)| (p.to_array(), l.0)).collect(),
+                    looks: self
+                        .grid
+                        .looks()
+                        .iter()
+                        .map(|(p, l)| (p.to_array(), l.0))
+                        .collect(),
                 };
                 self.clients[i].send(lit);
                 for c in &self.constructs {
@@ -1073,7 +1092,11 @@ impl Server {
             reset: false,
             lamps_on: arr(&changes.lamps.0),
             lamps_off: arr(&changes.lamps.1),
-            pipes: changes.pipes.iter().map(|&(p, l)| (p.to_array(), l)).collect(),
+            pipes: changes
+                .pipes
+                .iter()
+                .map(|&(p, l)| (p.to_array(), l))
+                .collect(),
             spins: changes
                 .spins
                 .iter()
@@ -1084,7 +1107,11 @@ impl Server {
                 .iter()
                 .map(|&(p, l)| (p.to_array(), l))
                 .collect(),
-            looks: changes.looks.iter().map(|&(p, l)| (p.to_array(), l.0)).collect(),
+            looks: changes
+                .looks
+                .iter()
+                .map(|&(p, l)| (p.to_array(), l.0))
+                .collect(),
         };
         for c in &mut self.clients {
             if c.player.is_some() && !c.gone {
@@ -1254,7 +1281,8 @@ impl Server {
                     max: inside + 1,
                 },
                 |_, b| {
-                    found |= cable::exits_of(&self.reg, &b, kind).is_some_and(|e| e.contains(&(p, d)))
+                    found |=
+                        cable::exits_of(&self.reg, &b, kind).is_some_and(|e| e.contains(&(p, d)))
                 },
             );
             found
@@ -1308,7 +1336,8 @@ impl Server {
         };
         let bounds = self.physics.bounds(c.body);
         let near = |p: DVec3| {
-            p.cmpge(bounds.min.as_dvec3() - NEAR).all() && p.cmple(bounds.max.as_dvec3() + NEAR).all()
+            p.cmpge(bounds.min.as_dvec3() - NEAR).all()
+                && p.cmple(bounds.max.as_dvec3() + NEAR).all()
         };
         if c.ride.as_ref().is_some_and(|r| r.client == client.id)
             || c.rotor.is_some()
@@ -1675,7 +1704,8 @@ impl Server {
         } else {
             physics::Drive::default()
         };
-        let any_driven = wheels.iter().any(|w| w.speed.is_some()) || propellers.iter().any(|p| p.push > 0.0);
+        let any_driven =
+            wheels.iter().any(|w| w.speed.is_some()) || propellers.iter().any(|p| p.push > 0.0);
         let has_keys = machine.has_keys();
         drive.wheels = wheels;
         drive.propellers = propellers;
@@ -1692,7 +1722,10 @@ impl Server {
                 100.0 * lift / weight
             ))
         } else if !any_driven {
-            Some("nothing aboard drives it: a powered motor has to turn its wheels or propellers".into())
+            Some(
+                "nothing aboard drives it: a powered motor has to turn its wheels or propellers"
+                    .into(),
+            )
         } else if !has_keys {
             Some("no key sensors aboard: its motors run on their own; wire key sensors to them to steer".into())
         } else {
@@ -1741,7 +1774,12 @@ impl Server {
         let mut lit: Vec<([i64; 3], i8)> = c
             .machine
             .as_ref()
-            .map(|m| m.lit().into_iter().map(|(p, l)| (p.to_array(), l)).collect())
+            .map(|m| {
+                m.lit()
+                    .into_iter()
+                    .map(|(p, l)| (p.to_array(), l))
+                    .collect()
+            })
             .unwrap_or_default();
         lit.sort_unstable();
         let levels = c.levels_now();
@@ -1813,8 +1851,7 @@ impl Server {
         // ones too, while anything moves: taking the ground from under a
         // sleeping body wakes it, so it would never rest.
         if self.constructs.iter().all(|c| self.physics.asleep(c.body)) {
-            self.physics
-                .sync_statics(&self.reg, &self.world, &[]);
+            self.physics.sync_statics(&self.reg, &self.world, &[]);
             return;
         }
         let margin = I64Vec3::splat(MAX_BRICK_EXTENT as i64);
@@ -1844,7 +1881,8 @@ impl Server {
         self.physics.step();
         if !self.physics.pushes.is_empty() {
             // To each client whose own patch they could be in.
-            let reach = (superbrick_common::waves::SIDE as i64 * superbrick_common::waves::CELL) as f64;
+            let reach =
+                (superbrick_common::waves::SIDE as i64 * superbrick_common::waves::CELL) as f64;
             let cell = superbrick_common::waves::CELL as f64;
             for client in &mut self.clients {
                 let Some(at) = client.pos else {
@@ -1855,7 +1893,8 @@ impl Server {
                     .pushes
                     .iter()
                     .filter(|p| {
-                        (p.x as f64 * cell - at.x).abs() < reach && (p.z as f64 * cell - at.z).abs() < reach
+                        (p.x as f64 * cell - at.x).abs() < reach
+                            && (p.z as f64 * cell - at.z).abs() < reach
                     })
                     .copied()
                     .collect();
@@ -2042,9 +2081,10 @@ impl Server {
             .cables
             .iter()
             .map(|k| {
-                k.moved(|p| base + turn.apply((p - anchor0).as_ivec3()).as_i64vec3() + lift, |d| {
-                    turn.apply_dir(d)
-                })
+                k.moved(
+                    |p| base + turn.apply((p - anchor0).as_ivec3()).as_i64vec3() + lift,
+                    |d| turn.apply_dir(d),
+                )
             })
             .collect();
         // Its batteries keep their charge where they land.
@@ -2218,10 +2258,20 @@ impl Server {
                         at: at.to_array(),
                         rot: rot.to_array(),
                         rotor: c.rotor.map(|r| {
-                            (r.hub.to_array(), r.pivot.to_array(), r.axis, r.angle, r.last)
+                            (
+                                r.hub.to_array(),
+                                r.pivot.to_array(),
+                                r.axis,
+                                r.angle,
+                                r.last,
+                            )
                         }),
                         cables: c.cables.clone(),
-                        fills: c.fills_now().into_iter().map(|(p, f)| (p.to_array(), f)).collect(),
+                        fills: c
+                            .fills_now()
+                            .into_iter()
+                            .map(|(p, f)| (p.to_array(), f))
+                            .collect(),
                     }
                 })
                 .collect();
@@ -2243,7 +2293,12 @@ impl Server {
             && self.signals_unsaved
         {
             let saved = SavedSignals {
-                pipes: self.grid.saved_pipes().iter().map(|&(p, l)| (p.to_array(), l)).collect(),
+                pipes: self
+                    .grid
+                    .saved_pipes()
+                    .iter()
+                    .map(|&(p, l)| (p.to_array(), l))
+                    .collect(),
                 batteries: self
                     .grid
                     .saved_fills()

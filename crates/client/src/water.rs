@@ -273,7 +273,12 @@ impl Currents {
                 let (i, j) = ((k % CURRENT_SIDE) as i64, (k / CURRENT_SIDE) as i64);
                 let x = ((self.corner.0 + i) as f64 + 0.5) * CURRENT_CELL / stud;
                 let z = ((self.corner.1 + j) as f64 + 0.5) * CURRENT_CELL / stud;
-                let spans = world.water_spans(x.floor() as i64, z.floor() as i64, (SEA_LEVEL - 1) * Q, (SEA_LEVEL + 1) * Q);
+                let spans = world.water_spans(
+                    x.floor() as i64,
+                    z.floor() as i64,
+                    (SEA_LEVEL - 1) * Q,
+                    (SEA_LEVEL + 1) * Q,
+                );
                 let sea = spans.iter().any(|s| s.1 == SEA_LEVEL * Q && s.2);
                 let (ux, uz) = (x * stud, z * stud);
                 let ice = superbrick_common::worldgen::biome::biome(seed, ux, uz)
@@ -297,7 +302,16 @@ impl Currents {
                     // Foam where a neighbour's level is another.
                     let mut foam = 0.0;
                     if level != i64::MIN {
-                        for (di, dj) in [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, 1), (-1, 1), (1, -1)] {
+                        for (di, dj) in [
+                            (-1, 0),
+                            (1, 0),
+                            (0, -1),
+                            (0, 1),
+                            (-1, -1),
+                            (1, 1),
+                            (-1, 1),
+                            (1, -1),
+                        ] {
                             let (ni, nj) = (i + di, j + dj);
                             if (0..N).contains(&ni)
                                 && (0..N).contains(&nj)
@@ -309,9 +323,11 @@ impl Currents {
                                 // Below a step: its foot is about halfway.
                                 if l > level && (di == 0 || dj == 0) {
                                     self.falls.push(DVec3::new(
-                                        (self.corner.0 as f64 + i as f64 + 0.5 + 0.5 * di as f64) * CURRENT_CELL,
+                                        (self.corner.0 as f64 + i as f64 + 0.5 + 0.5 * di as f64)
+                                            * CURRENT_CELL,
                                         level as f64,
-                                        (self.corner.1 as f64 + j as f64 + 0.5 + 0.5 * dj as f64) * CURRENT_CELL,
+                                        (self.corner.1 as f64 + j as f64 + 0.5 + 0.5 * dj as f64)
+                                            * CURRENT_CELL,
                                     ));
                                 }
                             }
@@ -327,7 +343,9 @@ impl Currents {
                     let near = (-1..=1).any(|dj| {
                         (-1..=1).any(|di| {
                             let (ni, nj) = (i + di, j + dj);
-                            (0..N).contains(&ni) && (0..N).contains(&nj) && self.sea[(nj * N + ni) as usize]
+                            (0..N).contains(&ni)
+                                && (0..N).contains(&nj)
+                                && self.sea[(nj * N + ni) as usize]
                         })
                     });
                     // Eased in over a few points, so the water's surface
@@ -364,7 +382,10 @@ impl Currents {
         }
         let changed = std::mem::take(&mut self.changed);
         Some((
-            (self.corner.0 as f64 * CURRENT_CELL, self.corner.1 as f64 * CURRENT_CELL),
+            (
+                self.corner.0 as f64 * CURRENT_CELL,
+                self.corner.1 as f64 * CURRENT_CELL,
+            ),
             changed.then_some(&self.texels[..]),
         ))
     }

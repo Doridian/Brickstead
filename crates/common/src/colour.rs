@@ -102,8 +102,6 @@ pub fn is_lit_fiber(c: Colour) -> bool {
 /// their own).
 pub const LOOKED: Colour = Colour(0xfff0);
 
-
-
 pub const COLOURS: &[ColourDef] = &[
     ColourDef {
         name: "white",

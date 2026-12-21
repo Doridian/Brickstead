@@ -472,7 +472,10 @@ pub(crate) mod tests {
         let (back, _) = decode(&blob, &reg).unwrap();
         let mut got: Vec<(i32, u32)> = back.iter().map(|(_, b)| (b.pos.get().x, b.state)).collect();
         got.sort();
-        assert_eq!(got, vec![(0, Key::SPACE.code()), (40, 0), (80, Key::LEFT.code())]);
+        assert_eq!(
+            got,
+            vec![(0, Key::SPACE.code()), (40, 0), (80, Key::LEFT.code())]
+        );
     }
 
     /// A section saved in format 1, with a key sensor for each key: it
@@ -482,7 +485,8 @@ pub(crate) mod tests {
         use crate::power::Key;
         // The registry as it was, with key_shift.
         let mut old = ShapeRegistry::builtin();
-        old.register(crate::shape::BrickShape::cuboid("key_shift", 2, 1, 2)).unwrap();
+        old.register(crate::shape::BrickShape::cuboid("key_shift", 2, 1, 2))
+            .unwrap();
         let mut s = Section::new();
         s.insert(&old, sensor(&old, "key_shift", 0, 0));
         s.insert(&old, sensor(&old, "plate_2x2", 40, 0));
@@ -501,11 +505,20 @@ pub(crate) mod tests {
         got.sort();
         assert_eq!(
             got,
-            vec![("key_sensor".into(), Key::SHIFT.code()), ("plate_2x2".into(), 0)]
+            vec![
+                ("key_sensor".into(), Key::SHIFT.code()),
+                ("plate_2x2".into(), 0)
+            ]
         );
         // And saved again, in this format.
         let (again, _) = decode(&encode(&back, &reg, SectionMeta::default()), &reg).unwrap();
-        assert_eq!(again.iter().filter(|(_, b)| b.state == Key::SHIFT.code()).count(), 1);
+        assert_eq!(
+            again
+                .iter()
+                .filter(|(_, b)| b.state == Key::SHIFT.code())
+                .count(),
+            1
+        );
     }
 
     #[test]

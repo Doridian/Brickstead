@@ -148,7 +148,9 @@ impl Server {
         self.world
             .water_spans(c.0, c.2, base, base + CELL)
             .iter()
-            .fold((0, false), |(a, n), &(lo, hi, natural)| (a + hi - lo, n || natural))
+            .fold((0, false), |(a, n), &(lo, hi, natural)| {
+                (a + hi - lo, n || natural)
+            })
     }
 
     /// Set cell `c` to hold `amount` of loose water, at its bottom.
@@ -170,9 +172,10 @@ impl Server {
             let mut hit = false;
             self.world.query(&self.reg, cell, |_, b| {
                 hit = hit
-                    || self.boxes_of(&b).iter().any(|x| {
-                        x.min.cmplt(cell.max).all() && x.max.cmpgt(cell.min).all()
-                    });
+                    || self
+                        .boxes_of(&b)
+                        .iter()
+                        .any(|x| x.min.cmplt(cell.max).all() && x.max.cmpgt(cell.min).all());
             });
             hit
         };
@@ -356,7 +359,6 @@ impl Server {
                     });
                 }
             }
-
         }
     }
 }

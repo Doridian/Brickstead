@@ -247,7 +247,12 @@ mod tests {
         assert!(tris.len() > 100 && tris.len().is_multiple_of(3));
         assert_eq!(glass, 0, "a wire is solid");
         // A fibre's tube is glass; its collars are solid.
-        let f = Cable::new((a, Dir::PosX), (b, Dir::NegX), CableKind::Fiber, colour::FIBER_OFF);
+        let f = Cable::new(
+            (a, Dir::PosX),
+            (b, Dir::NegX),
+            CableKind::Fiber,
+            colour::FIBER_OFF,
+        );
         let mut fibre = World::new();
         fibre.add_cable(&f).unwrap();
         let (all, glass) = mesh(&reg, &fibre, f.section());

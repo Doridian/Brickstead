@@ -109,14 +109,27 @@ pub fn view(kind: Kind, state: u32) -> View {
                 lines: vec![
                     (
                         format!("Draws {watts:.2} W at full signal  (as built {MOTOR_LOAD:.0} W)"),
-                        if watts > MOTOR_LOAD * 1.01 { Tone::Warm } else { Tone::Gold },
+                        if watts > MOTOR_LOAD * 1.01 {
+                            Tone::Warm
+                        } else {
+                            Tone::Gold
+                        },
                     ),
                     (
-                        format!("A 2x2 battery lasts {:.1} days. A sunlit panel: {PANEL:.0} W", 4.0 * BATTERY / watts),
+                        format!(
+                            "A 2x2 battery lasts {:.1} days. A sunlit panel: {PANEL:.0} W",
+                            4.0 * BATTERY / watts
+                        ),
                         Tone::Dim,
                     ),
-                    ("Power goes with speed x torque; gears trade them.".into(), Tone::Dim),
-                    ("Its signal sets its speed; below 0 it turns back.".into(), Tone::Dim),
+                    (
+                        "Power goes with speed x torque; gears trade them.".into(),
+                        Tone::Dim,
+                    ),
+                    (
+                        "Its signal sets its speed; below 0 it turns back.".into(),
+                        Tone::Dim,
+                    ),
                 ],
             }
         }
@@ -151,7 +164,12 @@ pub fn view(kind: Kind, state: u32) -> View {
                 ],
                 lines: vec![
                     (
-                        format!("In +100% -> {}, +50% -> {}, -50% -> {}", how(1.0), how(0.5), how(-0.5)),
+                        format!(
+                            "In +100% -> {}, +50% -> {}, -50% -> {}",
+                            how(1.0),
+                            how(0.5),
+                            how(-0.5)
+                        ),
                         Tone::Gold,
                     ),
                     (
@@ -192,7 +210,10 @@ pub fn set(kind: Kind, state: u32, k: usize, step: u8) -> u32 {
         Kind::Attenuator | Kind::Amplifier => {
             let g = Gain::from_state(state).unwrap_or_default();
             let g = match k {
-                0 => Gain { fixed: step >= 2, ..g },
+                0 => Gain {
+                    fixed: step >= 2,
+                    ..g
+                },
                 _ => Gain {
                     step: step.clamp(1, GAIN_STEPS),
                     ..g
@@ -221,25 +242,59 @@ pub fn step_at(steps: u8, along: f32) -> u8 {
 
 /// Draw slider `spec`, its track at `at` of `size` (its label above it),
 /// at scale `s`: lit while it's hovered or chosen, outlined while chosen.
-pub fn draw_slider(out: &mut Vec<UiRect>, at: Vec2, size: Vec2, s: f32, spec: &Spec, lit: bool, focus: bool) {
+pub fn draw_slider(
+    out: &mut Vec<UiRect>,
+    at: Vec2,
+    size: Vec2,
+    s: f32,
+    spec: &Spec,
+    lit: bool,
+    focus: bool,
+) {
     let px = (2.0 * s).round().max(1.0);
     let line = (2.0 * s).max(1.0);
-    ui::text(out, at - Vec2::new(0.0, LABEL - 4.0) * s, &spec.label, px, if lit { WHITE } else { DIM });
+    ui::text(
+        out,
+        at - Vec2::new(0.0, LABEL - 4.0) * s,
+        &spec.label,
+        px,
+        if lit { WHITE } else { DIM },
+    );
     // The track, a tick at each step, filled up to the setting.
     let mid = at + Vec2::new(0.0, size.y / 2.0 - line);
-    out.push(UiRect::srgb(mid, Vec2::new(size.x, 2.0 * line), [1.0; 3], 0.18));
+    out.push(UiRect::srgb(
+        mid,
+        Vec2::new(size.x, 2.0 * line),
+        [1.0; 3],
+        0.18,
+    ));
     let n = spec.steps.max(2);
     let x = |step: u8| at.x + size.x * (step.max(1) - 1) as f32 / (n - 1) as f32;
     // Many steps: ticks at every fifth.
     let every = if n > 24 { 5 } else { 1 };
     for step in (1..=n).filter(|k| (k - 1) % every == 0) {
         let tick = Vec2::new(x(step) - line / 2.0, at.y + size.y * 0.3);
-        out.push(UiRect::srgb(tick, Vec2::new(line, size.y * 0.4), [1.0; 3], 0.25));
+        out.push(UiRect::srgb(
+            tick,
+            Vec2::new(line, size.y * 0.4),
+            [1.0; 3],
+            0.25,
+        ));
     }
-    out.push(UiRect::srgb(mid, Vec2::new(x(spec.at) - at.x, 2.0 * line), GOLD, 0.9));
+    out.push(UiRect::srgb(
+        mid,
+        Vec2::new(x(spec.at) - at.x, 2.0 * line),
+        GOLD,
+        0.9,
+    ));
     let knob = Vec2::new(10.0 * s, size.y);
     let k_at = Vec2::new(x(spec.at) - knob.x / 2.0, at.y);
-    out.push(UiRect::srgb(k_at, knob, if lit { GOLD } else { WHITE }, 1.0));
+    out.push(UiRect::srgb(
+        k_at,
+        knob,
+        if lit { GOLD } else { WHITE },
+        1.0,
+    ));
     if focus {
         ui::outline(out, k_at - line, knob + 2.0 * line, line, WHITE, 0.9);
     }
@@ -308,7 +363,8 @@ impl SettingsPanel {
         let view = view(self.kind, state);
         let (_, _, s, tracks) = Self::layout(size, &view);
         tracks.into_iter().enumerate().find_map(|(k, (min, sz))| {
-            on_slider(at, min, sz, s).then(|| (k, step_at(view.sliders[k].steps, (at.x - min.x) / sz.x)))
+            on_slider(at, min, sz, s)
+                .then(|| (k, step_at(view.sliders[k].steps, (at.x - min.x) / sz.x)))
         })
     }
 
@@ -331,11 +387,25 @@ impl SettingsPanel {
         let mut out = Vec::new();
         out.push(UiRect::srgb(min, panel, [0.04, 0.05, 0.07], 0.93));
         ui::outline(&mut out, min, panel, line, [1.0; 3], 0.14);
-        ui::text(&mut out, min + Vec2::new(PAD, 18.0) * s, view.title, px, WHITE);
+        ui::text(
+            &mut out,
+            min + Vec2::new(PAD, 18.0) * s,
+            view.title,
+            px,
+            WHITE,
+        );
         let hover = self.hover(size, state).map(|h| h.0);
         for (k, (at, sz)) in tracks.iter().enumerate() {
             let lit = self.focus == k || hover == Some(k) || self.dragging == Some(k);
-            draw_slider(&mut out, *at, *sz, s, &view.sliders[k], lit, self.focus == k);
+            draw_slider(
+                &mut out,
+                *at,
+                *sz,
+                s,
+                &view.sliders[k],
+                lit,
+                self.focus == k,
+            );
         }
         let top = min + Vec2::new(PAD, TOP + view.sliders.len() as f32 * ROW + 4.0) * s;
         for (i, (text, tone)) in view.lines.iter().enumerate() {
@@ -344,7 +414,13 @@ impl SettingsPanel {
                 Tone::Gold => GOLD,
                 Tone::Warm => WARM,
             };
-            ui::text(&mut out, top + Vec2::new(0.0, i as f32 * LINE) * s, text, px, colour);
+            ui::text(
+                &mut out,
+                top + Vec2::new(0.0, i as f32 * LINE) * s,
+                text,
+                px,
+                colour,
+            );
         }
         let hint_at = Vec2::new(min.x + PAD * s, min.y + panel.y - (FOOT - 12.0) * s);
         ui::text(&mut out, hint_at, HINT, px, DIM);
@@ -387,7 +463,10 @@ mod tests {
         assert_eq!(p.hover(size, 0), Some((1, TORQUE_STEPS)));
         p.cursor = Some(min + Vec2::new(sz.x / 2.0, sz.y / 2.0));
         let (_, mid) = p.hover(size, 0).unwrap();
-        assert!((TORQUE_STEPS / 2..=TORQUE_STEPS / 2 + 1).contains(&mid), "{mid}");
+        assert!(
+            (TORQUE_STEPS / 2..=TORQUE_STEPS / 2 + 1).contains(&mid),
+            "{mid}"
+        );
         // Dragged past the end, it stays at the end.
         p.dragging = Some(1);
         p.cursor = Some(min + Vec2::new(sz.x * 2.0, 400.0));
@@ -404,24 +483,65 @@ mod tests {
     fn sliders_set_the_state() {
         let s = set(Kind::Motor, 0, 0, 12);
         assert_eq!(view(Kind::Motor, s).sliders[0].at, 12);
-        assert_eq!(nudge(Kind::Motor, s, 0, 100), set(Kind::Motor, 0, 0, SPEED_STEPS));
+        assert_eq!(
+            nudge(Kind::Motor, s, 0, 100),
+            set(Kind::Motor, 0, 0, SPEED_STEPS)
+        );
         let g = set(Kind::Attenuator, 0, 0, 2);
         assert!(Gain::from_state(g).unwrap().fixed);
         let g = set(Kind::Attenuator, g, 1, 5);
-        assert_eq!(Gain::from_state(g), Some(Gain { fixed: true, step: 5 }));
-        assert_eq!(nudge(Kind::Attenuator, g, 0, -1), Gain { fixed: false, step: 5 }.state());
+        assert_eq!(
+            Gain::from_state(g),
+            Some(Gain {
+                fixed: true,
+                step: 5
+            })
+        );
+        assert_eq!(
+            nudge(Kind::Attenuator, g, 0, -1),
+            Gain {
+                fixed: false,
+                step: 5
+            }
+            .state()
+        );
     }
 
     /// Its text fits inside it, at every setting's longest.
     #[test]
     fn its_text_fits() {
         let room = WIDTH - 2.0 * PAD;
-        let motors = [0, MotorSetting { speed: 1, torque: 1 }.state(), MotorSetting { speed: SPEED_STEPS, torque: TORQUE_STEPS }.state()];
-        let gains = [0, Gain { fixed: true, step: 1 }.state(), Gain { fixed: false, step: GAIN_STEPS }.state()];
-        let all = motors
-            .iter()
-            .map(|&s| view(Kind::Motor, s))
-            .chain(gains.iter().flat_map(|&s| [view(Kind::Attenuator, s), view(Kind::Amplifier, s)]));
+        let motors = [
+            0,
+            MotorSetting {
+                speed: 1,
+                torque: 1,
+            }
+            .state(),
+            MotorSetting {
+                speed: SPEED_STEPS,
+                torque: TORQUE_STEPS,
+            }
+            .state(),
+        ];
+        let gains = [
+            0,
+            Gain {
+                fixed: true,
+                step: 1,
+            }
+            .state(),
+            Gain {
+                fixed: false,
+                step: GAIN_STEPS,
+            }
+            .state(),
+        ];
+        let all = motors.iter().map(|&s| view(Kind::Motor, s)).chain(
+            gains
+                .iter()
+                .flat_map(|&s| [view(Kind::Attenuator, s), view(Kind::Amplifier, s)]),
+        );
         for v in all {
             let mut lines: Vec<String> = v.lines.into_iter().map(|l| l.0).collect();
             lines.extend(v.sliders.into_iter().map(|s| s.label));

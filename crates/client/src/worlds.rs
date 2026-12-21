@@ -210,7 +210,10 @@ mod store {
 
     pub fn remember_server(address: &str, hash: &str) {
         let saved = std::fs::create_dir_all(root()).and_then(|()| {
-            std::fs::write(root().join("last-server.txt"), format!("{address}\n{hash}\n"))
+            std::fs::write(
+                root().join("last-server.txt"),
+                format!("{address}\n{hash}\n"),
+            )
         });
         if let Err(err) = saved {
             log::warn!("can't remember the server: {err}");
@@ -474,7 +477,6 @@ mod tests {
         std::fs::remove_dir_all(&tmp).unwrap();
     }
 
-
     use super::*;
 
     #[test]
@@ -501,7 +503,10 @@ mod tests {
     #[test]
     fn addresses_become_urls() {
         assert_eq!(server_url("example.org:1234"), "https://example.org:1234");
-        assert_eq!(server_url("example.org"), format!("https://example.org:{DEFAULT_PORT}"));
+        assert_eq!(
+            server_url("example.org"),
+            format!("https://example.org:{DEFAULT_PORT}")
+        );
         assert_eq!(server_url("https://x:1/"), "https://x:1");
         assert_eq!(server_url("10.0.0.2:4433"), "https://10.0.0.2:4433");
         assert_eq!(server_url("::1"), format!("https://[::1]:{DEFAULT_PORT}"));

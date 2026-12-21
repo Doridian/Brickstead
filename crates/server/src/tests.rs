@@ -521,9 +521,8 @@ fn settle(server: &mut Server, a: &ClientEnd, id: u32, at: DVec3) -> Vec<WireBri
     let c = centre.as_dvec3();
     for p in &placed {
         assert!(
-            built
-                .iter()
-                .any(|b| b.kind.shape == p.kind.shape && (c + offset + rot * (middle(b) - c)).distance(middle(p)) < 0.5),
+            built.iter().any(|b| b.kind.shape == p.kind.shape
+                && (c + offset + rot * (middle(b) - c)).distance(middle(p)) < 0.5),
             "{:?} placed at {}, drawn landing elsewhere",
             p.kind,
             middle(p)
@@ -765,14 +764,25 @@ fn building_in_water_takes_the_water_out() {
     // Its water is gone, and players are told.
     let q = superbrick_common::water::Q;
     let (cx, cz) = (x / 10, z / 10);
-    assert!(server.world.water_spans(cx, cz, bed * q, (bed + 12) * q).is_empty(), "dry where it is");
+    assert!(
+        server
+            .world
+            .water_spans(cx, cz, bed * q, (bed + 12) * q)
+            .is_empty(),
+        "dry where it is"
+    );
     assert!(
         msgs.iter().any(|m| matches!(m, ServerMsg::Water { columns, .. }
             if columns.iter().any(|c| c.index as i64 == cx.rem_euclid(64) + cz.rem_euclid(64) * 64))),
         "players see it go"
     );
     // Above it the lake stays.
-    assert!(!server.world.water_spans(cx, cz, (bed + 12) * q, SEA_LEVEL * q).is_empty());
+    assert!(
+        !server
+            .world
+            .water_spans(cx, cz, (bed + 12) * q, SEA_LEVEL * q)
+            .is_empty()
+    );
 }
 
 #[test]
@@ -935,7 +945,10 @@ fn a_seat_drives_what_is_built_around_it_and_parks_when_left() {
         server.tick();
     }
     let (ahead, _) = server.physics.pose(body);
-    assert!((ahead - hover).length() < 30.0, "stayed: {hover} -> {ahead}");
+    assert!(
+        (ahead - hover).length() < 30.0,
+        "stayed: {hover} -> {ahead}"
+    );
 
     // Getting out leaves it parked, still a body.
     drain(&a);
@@ -1184,7 +1197,10 @@ fn water_flows_back_into_holes_dug_under_it() {
         let mut v = 0;
         for cz in area.min.z / 10..area.max.z / 10 {
             for cx in area.min.x / 10..area.max.x / 10 {
-                for (lo, hi, _) in server.world.water_spans(cx, cz, area.min.y * q, area.max.y * q) {
+                for (lo, hi, _) in server
+                    .world
+                    .water_spans(cx, cz, area.min.y * q, area.max.y * q)
+                {
                     v += hi - lo;
                 }
             }
@@ -1214,7 +1230,10 @@ fn water_flows_back_into_holes_dug_under_it() {
     // it was, its own water made good.
     assert_eq!(water_volume(&server), before + hole);
     let msgs = drain(&a);
-    assert!(msgs.iter().any(|m| matches!(m, ServerMsg::Water { .. })), "clients see it fill");
+    assert!(
+        msgs.iter().any(|m| matches!(m, ServerMsg::Water { .. })),
+        "clients see it fill"
+    );
 }
 
 #[test]
@@ -1861,7 +1880,12 @@ fn facing(d: superbrick_common::orientation::Dir) -> superbrick_common::orientat
 
 /// The `k`-th of `b`'s cable exits facing `d`: for a motor facing that
 /// way, 0 is its forward input and 1 its backward.
-fn exit_of(reg: &ShapeRegistry, b: &Brick, d: superbrick_common::orientation::Dir, k: usize) -> (I64Vec3, superbrick_common::orientation::Dir) {
+fn exit_of(
+    reg: &ShapeRegistry,
+    b: &Brick,
+    d: superbrick_common::orientation::Dir,
+    k: usize,
+) -> (I64Vec3, superbrick_common::orientation::Dir) {
     cable::exits(reg, b)
         .unwrap_or_else(|| panic!("{b:?} takes no cable"))
         .0
@@ -1876,7 +1900,12 @@ fn fiber(
     a: (I64Vec3, superbrick_common::orientation::Dir),
     b: (I64Vec3, superbrick_common::orientation::Dir),
 ) -> Cable {
-    Cable::new(a, b, cable::CableKind::Fiber, superbrick_common::colour::WHITE)
+    Cable::new(
+        a,
+        b,
+        cable::CableKind::Fiber,
+        superbrick_common::colour::WHITE,
+    )
 }
 
 /// A showroom vehicle: its name, bricks, the fibres between them, and its
@@ -1968,9 +1997,21 @@ fn vehicles(reg: &ShapeRegistry, at: I64Vec3) -> Vec<Vehicle> {
     // A copper chassis on which motors at its corners turn wheels.
     let chassis = |b: &mut Vec<Brick>| {
         b.push(piece(reg, "plate_8x8", c::COPPER, id, v(0, 16, 0)));
-        b.push(piece(reg, "plate_4x8", c::COPPER, facing(Dir::NegX), v(0, 16, 80)));
+        b.push(piece(
+            reg,
+            "plate_4x8",
+            c::COPPER,
+            facing(Dir::NegX),
+            v(0, 16, 80),
+        ));
         // Under the seam, holding them together.
-        b.push(piece(reg, "plate_2x8", c::COPPER, facing(Dir::NegX), v(0, 12, 70)));
+        b.push(piece(
+            reg,
+            "plate_2x8",
+            c::COPPER,
+            facing(Dir::NegX),
+            v(0, 12, 70),
+        ));
     };
     // Wheels on axles out of either side at axle height (30, z + 10): the
     // part at the side `x` (its face there), looking out along `d`.
@@ -1991,7 +2032,13 @@ fn vehicles(reg: &ShapeRegistry, at: I64Vec3) -> Vec<Vehicle> {
     // keys at two of the left motor's inputs, then two of the right's
     // (a "-" after one: it drives at -100%). A motor adds up what all its
     // inputs carry.
-    let keys = |b: &mut Vec<Brick>, cables: &mut Vec<Cable>, z: i64, row: [&str; 4], toward: Dir, left: Brick, right: Brick| {
+    let keys = |b: &mut Vec<Brick>,
+                cables: &mut Vec<Cable>,
+                z: i64,
+                row: [&str; 4],
+                toward: Dir,
+                left: Brick,
+                right: Brick| {
         for (n, name) in row.into_iter().enumerate() {
             let k = key(name, 20 * n as i64, 20, z);
             b.push(k);
@@ -2025,12 +2072,34 @@ fn vehicles(reg: &ShapeRegistry, at: I64Vec3) -> Vec<Vehicle> {
             side(&mut b, 80, z, Dir::PosX);
         }
         let ((lf, rf), (lr, rr)) = (m[0], m[1]);
-        keys(&mut b, &mut cables, 30, ["key_w-", "key_s", "key_w", "key_s-"], Dir::NegZ, lf, rf);
-        keys(&mut b, &mut cables, 70, ["key_a", "key_d-", "key_d-", "key_a"], Dir::PosZ, lr, rr);
+        keys(
+            &mut b,
+            &mut cables,
+            30,
+            ["key_w-", "key_s", "key_w", "key_s-"],
+            Dir::NegZ,
+            lf,
+            rf,
+        );
+        keys(
+            &mut b,
+            &mut cables,
+            70,
+            ["key_a", "key_d-", "key_d-", "key_a"],
+            Dir::PosZ,
+            lr,
+            rr,
+        );
         // The front motors' inputs joined to the back ones'.
         for k in 0..2 {
-            cables.push(fiber(exit_of(reg, &lf, Dir::PosZ, k), exit_of(reg, &lr, Dir::NegZ, k)));
-            cables.push(fiber(exit_of(reg, &rf, Dir::PosZ, k), exit_of(reg, &rr, Dir::NegZ, k)));
+            cables.push(fiber(
+                exit_of(reg, &lf, Dir::PosZ, k),
+                exit_of(reg, &lr, Dir::NegZ, k),
+            ));
+            cables.push(fiber(
+                exit_of(reg, &rf, Dir::PosZ, k),
+                exit_of(reg, &rr, Dir::NegZ, k),
+            ));
         }
         let seat = piece(reg, "seat_2x2", c::BLACK, id, v(30, 40, 0));
         b.push(seat);
@@ -2061,13 +2130,31 @@ fn vehicles(reg: &ShapeRegistry, at: I64Vec3) -> Vec<Vehicle> {
         let mut b = Vec::new();
         let mut cables = Vec::new();
         chassis(&mut b);
-        b.push(piece(reg, "bearing", c::LIGHT_GREY, facing(Dir::NegX), v(0, 20, 0)));
-        b.push(piece(reg, "bearing", c::LIGHT_GREY, facing(Dir::PosX), v(60, 20, 0)));
+        b.push(piece(
+            reg,
+            "bearing",
+            c::LIGHT_GREY,
+            facing(Dir::NegX),
+            v(0, 20, 0),
+        ));
+        b.push(piece(
+            reg,
+            "bearing",
+            c::LIGHT_GREY,
+            facing(Dir::PosX),
+            v(60, 20, 0),
+        ));
         side(&mut b, 0, 0, Dir::NegX);
         side(&mut b, 80, 0, Dir::PosX);
         let (l, r) = (
             piece(reg, "motor", c::DARK_GREY, facing(Dir::NegX), v(0, 20, 100)),
-            piece(reg, "motor", c::DARK_GREY, facing(Dir::PosX), v(40, 20, 100)),
+            piece(
+                reg,
+                "motor",
+                c::DARK_GREY,
+                facing(Dir::PosX),
+                v(40, 20, 100),
+            ),
         );
         b.extend([l, r]);
         side(&mut b, 0, 100, Dir::NegX);
@@ -2076,7 +2163,15 @@ fn vehicles(reg: &ShapeRegistry, at: I64Vec3) -> Vec<Vehicle> {
         // from their backs to the motors in front of them, the far row
         // from their tops, each to the motor that sends that way (a motor
         // adds up the inputs it shares).
-        keys(&mut b, &mut cables, 60, ["key_s", "key_w-", "key_d-", "key_a"], Dir::PosZ, l, r);
+        keys(
+            &mut b,
+            &mut cables,
+            60,
+            ["key_s", "key_w-", "key_d-", "key_a"],
+            Dir::PosZ,
+            l,
+            r,
+        );
         let ins = |m: &Brick, k| exit_of(reg, m, Dir::NegZ, k);
         for (n, (name, to)) in ["key_a", "key_d-", "key_s-", "key_w"]
             .into_iter()
@@ -2090,7 +2185,13 @@ fn vehicles(reg: &ShapeRegistry, at: I64Vec3) -> Vec<Vehicle> {
         let seat = piece(reg, "seat_2x2", c::BLACK, id, v(30, 20, 20));
         b.push(seat);
         for x in [0, 60] {
-            b.push(piece(reg, "wire_connector", c::DARK_GREY, id, v(x, 40, 100)));
+            b.push(piece(
+                reg,
+                "wire_connector",
+                c::DARK_GREY,
+                id,
+                v(x, 40, 100),
+            ));
             b.push(piece(reg, "solar_panel_2x2", c::BLACK, id, v(x, 48, 100)));
             // And on the chassis, for the key sensors.
             b.push(piece(reg, "solar_panel_2x2", c::BLACK, id, v(x, 20, 20)));
@@ -2119,8 +2220,14 @@ fn vehicles(reg: &ShapeRegistry, at: I64Vec3) -> Vec<Vehicle> {
             shift,
         ];
         let cables = vec![
-            fiber(exit_of(reg, &space, Dir::PosY, 0), exit_of(reg, &motor, Dir::NegX, 0)),
-            fiber(exit_of(reg, &shift, Dir::PosY, 0), exit_of(reg, &motor, Dir::PosX, 1)),
+            fiber(
+                exit_of(reg, &space, Dir::PosY, 0),
+                exit_of(reg, &motor, Dir::NegX, 0),
+            ),
+            fiber(
+                exit_of(reg, &shift, Dir::PosY, 0),
+                exit_of(reg, &motor, Dir::PosX, 1),
+            ),
         ];
         out.push(("helicopter", b, cables, seat));
     }
@@ -2143,7 +2250,10 @@ fn showroom_on(server: &mut Server, floor: bool) -> Vec<(&'static str, u32, Bric
     if !floor {
         return place_showroom(server, None);
     }
-    let (lo, hi) = (spawn + I64Vec3::new(-1140, 0, -1320), spawn + I64Vec3::new(660, 0, -60));
+    let (lo, hi) = (
+        spawn + I64Vec3::new(-1140, 0, -1320),
+        spawn + I64Vec3::new(660, 0, -60),
+    );
     let ground = (lo.x..hi.x)
         .step_by(30)
         .flat_map(|x| (lo.z..hi.z).step_by(30).map(move |z| (x, z)))
@@ -2157,7 +2267,13 @@ fn showroom_on(server: &mut Server, floor: bool) -> Vec<(&'static str, u32, Bric
     });
     for x in (lo.x..hi.x).step_by(60) {
         for z in (lo.z..hi.z).step_by(60) {
-            let mut b = piece(&reg, "plate_6x6", superbrick_common::colour::GREEN, Default::default(), I64Vec3::new(x, floor, z));
+            let mut b = piece(
+                &reg,
+                "plate_6x6",
+                superbrick_common::colour::GREEN,
+                Default::default(),
+                I64Vec3::new(x, floor, z),
+            );
             b.flags = BrickFlags::NATURAL;
             let r = server.world.place(&server.reg, b).expect("floor");
             server.touched(r.section);
@@ -2177,7 +2293,11 @@ fn place_showroom(server: &mut Server, top: Option<i64>) -> Vec<(&'static str, u
         let top = top.unwrap_or_else(|| {
             (-6..20)
                 .flat_map(|i| (-4..18).map(move |j| (i, j)))
-                .map(|(i, j)| server.wg.surface_height(corner.x + i * 10, corner.z + j * 10))
+                .map(|(i, j)| {
+                    server
+                        .wg
+                        .surface_height(corner.x + i * 10, corner.z + j * 10)
+                })
                 .max()
                 .unwrap()
         });
@@ -2206,7 +2326,11 @@ fn place_showroom(server: &mut Server, top: Option<i64>) -> Vec<(&'static str, u
             server.world.add_cable(c).expect("strung");
         }
         let i = server.lift_out(bricks, None);
-        assert_eq!(server.constructs[i].cables.len(), cables.len(), "{name}'s fibres go with it");
+        assert_eq!(
+            server.constructs[i].cables.len(),
+            cables.len(),
+            "{name}'s fibres go with it"
+        );
         out.push((name, server.constructs[i].id, seat));
     }
     out
@@ -2218,9 +2342,9 @@ fn place_showroom(server: &mut Server, top: Option<i64>) -> Vec<(&'static str, u
 /// sails across it), each on a natural plate with a solar panel. Returns
 /// each one's bricks, as placed.
 fn machines(server: &mut Server) -> Vec<(&'static str, Vec<Brick>)> {
+    use std::f64::consts::FRAC_PI_2;
     use superbrick_common::colour as c;
     use superbrick_common::orientation::{Dir, Orientation};
-    use std::f64::consts::FRAC_PI_2;
     let reg = ShapeRegistry::builtin();
     let spawn = server.spawn().as_i64vec3();
     let up = Orientation::nearest(glam::DQuat::from_rotation_x(FRAC_PI_2));
@@ -2252,10 +2376,22 @@ fn machines(server: &mut Server) -> Vec<(&'static str, Vec<Brick>)> {
         ];
         // A copper pillar, a connector on top for the motor.
         for k in 0..5 {
-            b.push(piece(&reg, "brick_2x2", c::COPPER, id, v(20, 4 + 12 * k, 0)));
+            b.push(piece(
+                &reg,
+                "brick_2x2",
+                c::COPPER,
+                id,
+                v(20, 4 + 12 * k, 0),
+            ));
         }
         b.push(piece(&reg, "plate_2x2", c::COPPER, id, v(20, 64, 0)));
-        b.push(piece(&reg, "wire_connector", c::DARK_GREY, id, v(20, 68, 0)));
+        b.push(piece(
+            &reg,
+            "wire_connector",
+            c::DARK_GREY,
+            id,
+            v(20, 68, 0),
+        ));
         b.extend([
             piece(&reg, "motor", c::DARK_GREY, facing(Dir::PosZ), v(20, 76, 0)),
             piece(&reg, "turntable", c::YELLOW, id, v(20, 76, 40)),
@@ -2270,14 +2406,24 @@ fn machines(server: &mut Server) -> Vec<(&'static str, Vec<Brick>)> {
         let corner = I64Vec3::new(spawn.x + x, 0, spawn.z + 250);
         let top = (0..4)
             .flat_map(|i| (0..4).map(move |j| (i, j)))
-            .map(|(i, j)| server.wg.surface_height(corner.x + i * 10, corner.z + j * 10))
+            .map(|(i, j)| {
+                server
+                    .wg
+                    .surface_height(corner.x + i * 10, corner.z + j * 10)
+            })
             .max()
             .unwrap();
         server.load_around(WorldBox {
             min: I64Vec3::new(corner.x, top, corner.z) - 300,
             max: I64Vec3::new(corner.x, top, corner.z) + 600,
         });
-        let build = |at| if name == "crane" { crane(at) } else { windmill(at) };
+        let build = |at| {
+            if name == "crane" {
+                crane(at)
+            } else {
+                windmill(at)
+            }
+        };
         let bricks = (0..40)
             .map(|n| build(I64Vec3::new(corner.x, top + 12 * n, corner.z)))
             .find(|bricks| {
@@ -2391,7 +2537,9 @@ fn the_showroom_vehicles_drive() {
     }
     drain(&a);
     let keys = |keys: &[Key]| {
-        ClientMsg::Drive(superbrick_common::power::Input::keys(keys.iter().fold(0, |k, key| k | key.bit())))
+        ClientMsg::Drive(superbrick_common::power::Input::keys(
+            keys.iter().fold(0, |k, key| k | key.bit()),
+        ))
     };
     // What players were last told is lit on construct `id`.
     let lit = |a: &ClientEnd, id: u32| {
@@ -2498,7 +2646,11 @@ fn the_showroom_vehicles_drive() {
         for _ in 0..60 {
             server.tick();
         }
-        assert_eq!(lit(&a, id), Some(Vec::new()), "{name}'s fibres go dark when left");
+        assert_eq!(
+            lit(&a, id),
+            Some(Vec::new()),
+            "{name}'s fibres go dark when left"
+        );
         drain(&a);
     }
 }
@@ -2525,9 +2677,18 @@ fn a_buggy_astride_steps_still_drives() {
         max: at + I64Vec3::new(300, floor - at.y + 300, 300),
     });
     let mut natural = |name: &str, pos: I64Vec3| {
-        let mut b = piece(&reg, name, superbrick_common::colour::GREEN, Default::default(), pos);
+        let mut b = piece(
+            &reg,
+            name,
+            superbrick_common::colour::GREEN,
+            Default::default(),
+            pos,
+        );
         b.flags = BrickFlags::NATURAL;
-        let r = server.world.place(&server.reg, b).unwrap_or_else(|e| panic!("{name} at {pos}: {e:?}"));
+        let r = server
+            .world
+            .place(&server.reg, b)
+            .unwrap_or_else(|e| panic!("{name} at {pos}: {e:?}"));
         server.touched(r.section);
     };
     for x in (-180..180).step_by(60) {
@@ -2536,18 +2697,25 @@ fn a_buggy_astride_steps_still_drives() {
         }
     }
     let top = floor + 4;
-    let (_, bricks, cables, seat) = vehicles(&reg, I64Vec3::new(at.x, top + 24, at.z)).swap_remove(1);
+    let (_, bricks, cables, seat) =
+        vehicles(&reg, I64Vec3::new(at.x, top + 24, at.z)).swap_remove(1);
     // Under each wheel's outer half, from 4 past its middle, a step two
     // plates high, all the way along.
     let wheels: Vec<(i64, i64)> = bricks
         .iter()
-        .filter(|b| reg.get(b.kind.shape).and_then(|s| s.kinetic).is_some_and(|k| matches!(k.kind, KineticKind::Wheel(_))))
+        .filter(|b| {
+            reg.get(b.kind.shape)
+                .and_then(|s| s.kinetic)
+                .is_some_and(|k| matches!(k.kind, KineticKind::Wheel(_)))
+        })
         .map(|b| {
             let s = reg.get(b.kind.shape).unwrap();
             let (lo, hi) = s
                 .placed_boxes(b.orient)
                 .map(|x| x.to_world(b.pos))
-                .fold((i64::MAX, i64::MIN), |(lo, hi), x| (lo.min(x.min.x), hi.max(x.max.x)));
+                .fold((i64::MAX, i64::MIN), |(lo, hi), x| {
+                    (lo.min(x.min.x), hi.max(x.max.x))
+                });
             (lo, hi)
         })
         .collect();
@@ -2571,7 +2739,10 @@ fn a_buggy_astride_steps_still_drives() {
         }
     }
     for b in &bricks {
-        server.world.place(&reg, *b).unwrap_or_else(|e| panic!("{b:?}: {e:?}"));
+        server
+            .world
+            .place(&reg, *b)
+            .unwrap_or_else(|e| panic!("{b:?}: {e:?}"));
     }
     for c in &cables {
         server.world.add_cable(c).expect("strung");
@@ -2584,7 +2755,10 @@ fn a_buggy_astride_steps_still_drives() {
         server.tick();
     }
     let (start, rot) = server.physics.pose(body);
-    assert!(start.y > (top + 8) as f64, "on its tyres, on the steps: {start} over {top}");
+    assert!(
+        start.y > (top + 8) as f64,
+        "on its tyres, on the steps: {start} over {top}"
+    );
     a.send(ClientMsg::BoardConstruct {
         id,
         seat: WireBrick::new(&seat),
@@ -2593,8 +2767,10 @@ fn a_buggy_astride_steps_still_drives() {
     for _ in 0..30 {
         server.tick();
     }
-    a.send(ClientMsg::Drive(superbrick_common::power::Input::keys(superbrick_common::power::Key::W.bit())))
-        .unwrap();
+    a.send(ClientMsg::Drive(superbrick_common::power::Input::keys(
+        superbrick_common::power::Key::W.bit(),
+    )))
+    .unwrap();
     for _ in 0..60 {
         server.tick();
     }
@@ -2653,14 +2829,21 @@ fn a_raft_drifts_down_a_river() {
         .map(|i| (900 + i * 7, 200 + (i * 13) % 300))
         .find_map(|(x, z)| {
             let r = wg.river(x, z)?;
-            (r.wet() && r.off < 5.0 && r.width > 40.0 && r.level > SEA_LEVEL && wg.water_level(x, z) == r.level)
+            (r.wet()
+                && r.off < 5.0
+                && r.width > 40.0
+                && r.level > SEA_LEVEL
+                && wg.water_level(x, z) == r.level)
                 .then_some((x, z, r))
         })
         .expect("a river near spawn");
     let mut server = Server::new(1, None);
     // Watching from the bank, out of the way.
     let side = DVec2::new(-river.dir.y, river.dir.x) * 150.0;
-    let a = join(&mut server, DVec3::new(x as f64 + side.x, 0.0, z as f64 + side.y));
+    let a = join(
+        &mut server,
+        DVec3::new(x as f64 + side.x, 0.0, z as f64 + side.y),
+    );
     for _ in 0..5 {
         server.tick();
     }
@@ -2669,7 +2852,13 @@ fn a_raft_drifts_down_a_river() {
     use superbrick_common::orientation::Orientation;
     let deck = I64Vec3::new(x - 20, river.level + 10, z - 20);
     let k = server.lift_out(
-        vec![piece(&reg, "plate_4x4", c::MEDIUM_BLUE, Orientation::IDENTITY, deck)],
+        vec![piece(
+            &reg,
+            "plate_4x4",
+            c::MEDIUM_BLUE,
+            Orientation::IDENTITY,
+            deck,
+        )],
         None,
     );
     let body = server.constructs[k].body;
@@ -2680,7 +2869,10 @@ fn a_raft_drifts_down_a_river() {
     let (end, _) = server.physics.pose(body);
     let moved = DVec2::new(end.x - start.x, end.z - start.z);
     let along = moved.dot(river.dir);
-    eprintln!("drifted {moved:?}, {along:.0} downstream at {:.0}/s", river.speed);
+    eprintln!(
+        "drifted {moved:?}, {along:.0} downstream at {:.0}/s",
+        river.speed
+    );
     assert!(along > river.speed * 0.5, "carried downstream: {along}");
     assert!((end.y - river.level as f64).abs() < 30.0, "afloat: {end}");
     drain(&a);
@@ -2704,7 +2896,13 @@ fn a_raft_floats_upright_and_rides_the_swell() {
     let id = Orientation::IDENTITY;
     let bricks = vec![
         piece(&reg, "plate_8x8", c::MEDIUM_BLUE, id, v(0, 0, 0)),
-        piece(&reg, "plate_4x8", c::MEDIUM_BLUE, facing(Dir::NegX), v(0, 0, 80)),
+        piece(
+            &reg,
+            "plate_4x8",
+            c::MEDIUM_BLUE,
+            facing(Dir::NegX),
+            v(0, 0, 80),
+        ),
         piece(&reg, "seat_2x2", c::BLACK, id, v(30, 4, 50)),
         piece(&reg, "slope_2x2", c::WHITE, id, v(30, 4, 30)),
         piece(&reg, "brick_2x4", c::RED, facing(Dir::NegX), v(0, 4, 70)),
@@ -2733,10 +2931,16 @@ fn a_raft_floats_upright_and_rides_the_swell() {
         (at.y - SEA_LEVEL as f64).abs() < 30.0,
         "floats at the surface: {at}"
     );
-    assert!(!server.constructs.iter().any(|c| c.id == id && c.asleep), "awake on the swell");
+    assert!(
+        !server.constructs.iter().any(|c| c.id == id && c.asleep),
+        "awake on the swell"
+    );
     // It rises and falls with the swell.
     let n = ride.len() as f64;
-    let (my, ms) = (ride.iter().map(|r| r.0).sum::<f64>() / n, ride.iter().map(|r| r.1).sum::<f64>() / n);
+    let (my, ms) = (
+        ride.iter().map(|r| r.0).sum::<f64>() / n,
+        ride.iter().map(|r| r.1).sum::<f64>() / n,
+    );
     let cov: f64 = ride.iter().map(|r| (r.0 - my) * (r.1 - ms)).sum();
     let (vy, vs): (f64, f64) = (
         ride.iter().map(|r| (r.0 - my).powi(2)).sum(),
@@ -2745,7 +2949,10 @@ fn a_raft_floats_upright_and_rides_the_swell() {
     let corr = cov / (vy * vs).sqrt();
     let swing = vy.sqrt() / vs.sqrt();
     eprintln!("ride: correlation {corr:.2}, swing {swing:.2}of the swell's");
-    assert!(corr > 0.7 && swing > 0.5 && swing < 1.5, "rides the swell: {corr} {swing}");
+    assert!(
+        corr > 0.7 && swing > 0.5 && swing < 1.5,
+        "rides the swell: {corr} {swing}"
+    );
     drain(&a);
 }
 
@@ -2760,7 +2967,13 @@ fn raft(server: &mut Server, x: i64, z: i64) -> (u32, rapier3d::prelude::RigidBo
     let id = Orientation::IDENTITY;
     let bricks = vec![
         piece(&reg, "plate_8x8", c::MEDIUM_BLUE, id, v(0, 0, 0)),
-        piece(&reg, "plate_4x8", c::MEDIUM_BLUE, facing(Dir::NegX), v(0, 0, 80)),
+        piece(
+            &reg,
+            "plate_4x8",
+            c::MEDIUM_BLUE,
+            facing(Dir::NegX),
+            v(0, 0, 80),
+        ),
         piece(&reg, "seat_2x2", c::BLACK, id, v(30, 4, 50)),
         piece(&reg, "slope_2x2", c::WHITE, id, v(30, 4, 30)),
         piece(&reg, "brick_2x4", c::RED, facing(Dir::NegX), v(0, 4, 70)),
@@ -2796,7 +3009,9 @@ fn a_moving_raft_leaves_a_wake_that_rocks_another() {
         let mut n = 0;
         for t in 0..TICK_HZ * 8 {
             if moves && t < TICK_HZ * 5 {
-                server.physics.set_course(mover, DVec3::new(280.0, 0.0, 0.0));
+                server
+                    .physics
+                    .set_course(mover, DVec3::new(280.0, 0.0, 0.0));
             }
             server.tick();
             let w = server.physics.spin(still);
@@ -2815,10 +3030,18 @@ fn a_moving_raft_leaves_a_wake_that_rocks_another() {
     };
     let (calm, calm_stirs, _) = rocking(false);
     let (wake, stirs, end) = rocking(true);
-    eprintln!("rocking: {calm:.4} still, {wake:.4} in the wake; {calm_stirs} / {stirs} ticks stirred; mover ended at {end}");
+    eprintln!(
+        "rocking: {calm:.4} still, {wake:.4} in the wake; {calm_stirs} / {stirs} ticks stirred; mover ended at {end}"
+    );
     assert!(end.x > (x + 400) as f64, "it went past: {end}");
-    assert!(stirs > TICK_HZ as usize * 3, "the client heard of the stirring: {stirs}");
-    assert!(wake > calm * 1.5, "rocked by the wake: {wake} against {calm}");
+    assert!(
+        stirs > TICK_HZ as usize * 3,
+        "the client heard of the stirring: {stirs}"
+    );
+    assert!(
+        wake > calm * 1.5,
+        "rocked by the wake: {wake} against {calm}"
+    );
     // Gently.
     assert!(wake < 0.5, "{wake}");
 }
@@ -2837,9 +3060,13 @@ fn a_hovercraft_leaves_a_wake() {
         server.tick();
     }
     let reg = ShapeRegistry::builtin();
-    let (_, bricks, cables, seat) = vehicles(&reg, I64Vec3::new(x, SEA_LEVEL + 20, z)).swap_remove(0);
+    let (_, bricks, cables, seat) =
+        vehicles(&reg, I64Vec3::new(x, SEA_LEVEL + 20, z)).swap_remove(0);
     let at = I64Vec3::new(x, SEA_LEVEL, z);
-    server.load_around(WorldBox { min: at - 400, max: at + 400 });
+    server.load_around(WorldBox {
+        min: at - 400,
+        max: at + 400,
+    });
     for b in &bricks {
         server.world.place(&reg, *b).expect("room");
     }
@@ -2875,7 +3102,10 @@ fn a_hovercraft_leaves_a_wake() {
         .sum();
     let (hovering, _) = server.physics.pose(body);
     // Off it goes.
-    a.send(ClientMsg::Drive(superbrick_common::power::Input::keys(Key::W.bit()))).unwrap();
+    a.send(ClientMsg::Drive(superbrick_common::power::Input::keys(
+        Key::W.bit(),
+    )))
+    .unwrap();
     let mut pushes = 0;
     let mut deepest: f64 = 0.0;
     let mut low: f64 = 0.0;
@@ -2891,10 +3121,16 @@ fn a_hovercraft_leaves_a_wake() {
         low = low.min(at.y - hovering.y);
     }
     let (end, _) = server.physics.pose(body);
-    eprintln!("parked {parked} pushes; driving {pushes}, deepest {deepest:.2}; moved {:.0}; lowest {low:.1}", (end - start).length());
+    eprintln!(
+        "parked {parked} pushes; driving {pushes}, deepest {deepest:.2}; moved {:.0}; lowest {low:.1}",
+        (end - start).length()
+    );
     assert!((end - start).length() > 300.0, "it drove: {start} to {end}");
     assert!(parked < 20, "parked, it hardly stirs: {parked}");
-    assert!(pushes > 200 && deepest < -0.1, "a wake: {pushes} pushes, deepest {deepest}");
+    assert!(
+        pushes > 200 && deepest < -0.1,
+        "a wake: {pushes} pushes, deepest {deepest}"
+    );
     assert!(deepest > -waves_most(), "gently: {deepest}");
     assert!(low > -15.0, "rides over it: {low}");
 }
@@ -2934,18 +3170,39 @@ fn put_piece(
 /// natural plate at `at`; on it an arm, a 2 × 4 brick along z. Returns
 /// the panel and the arm.
 fn turntable_rig(server: &mut Server, at: I64Vec3) -> (Brick, Brick) {
+    use std::f64::consts::FRAC_PI_2;
     use superbrick_common::colour as c;
     use superbrick_common::orientation::Orientation;
-    use std::f64::consts::FRAC_PI_2;
     let up = Orientation::nearest(glam::DQuat::from_rotation_x(FRAC_PI_2));
     let face_up = Orientation::nearest(glam::DQuat::from_rotation_x(-FRAC_PI_2));
     let id = Orientation::IDENTITY;
     let v = |x, y, z| at + I64Vec3::new(x, y, z);
     put_piece(server, "plate_4x4", c::COPPER, id, v(0, 0, 0), true);
-    let panel = put_piece(server, "solar_panel_2x2", c::DARK_BLUE, id, v(0, 4, 0), false);
-    put_piece(server, "wire_connector", c::DARK_GREY, id, v(0, 4, 20), false);
+    let panel = put_piece(
+        server,
+        "solar_panel_2x2",
+        c::DARK_BLUE,
+        id,
+        v(0, 4, 0),
+        false,
+    );
+    put_piece(
+        server,
+        "wire_connector",
+        c::DARK_GREY,
+        id,
+        v(0, 4, 20),
+        false,
+    );
     put_piece(server, "motor", c::DARK_GREY, up, v(20, 4, 20), false);
-    put_piece(server, "turntable", c::YELLOW, face_up, v(20, 44, 20), false);
+    put_piece(
+        server,
+        "turntable",
+        c::YELLOW,
+        face_up,
+        v(20, 44, 20),
+        false,
+    );
     let arm = put_piece(server, "brick_2x4", c::RED, id, v(20, 64, 10), false);
     (panel, arm)
 }
@@ -2955,10 +3212,10 @@ fn turntable_rig(server: &mut Server, at: I64Vec3) -> (Brick, Brick) {
 /// switched off, it turns it back and sets it down where it was built.
 #[test]
 fn servos_turn_what_is_on_them_to_their_level() {
+    use std::f64::consts::FRAC_PI_2;
     use superbrick_common::colour as c;
     use superbrick_common::orientation::{Dir, Orientation};
     use superbrick_common::power::Gain;
-    use std::f64::consts::FRAC_PI_2;
     let mut server = Server::new(1, None);
     let at = I64Vec3::new(0, 3000, -300);
     let a = join(&mut server, at.as_dvec3());
@@ -2967,18 +3224,56 @@ fn servos_turn_what_is_on_them_to_their_level() {
     let id = Orientation::IDENTITY;
     let v = |x, y, z| at + I64Vec3::new(x, y, z);
     put_piece(&mut server, "plate_6x6", c::COPPER, id, v(0, 0, 0), true);
-    put_piece(&mut server, "solar_panel_2x2", c::DARK_BLUE, id, v(0, 4, 0), false);
-    put_piece(&mut server, "wire_connector", c::DARK_GREY, id, v(0, 4, 20), false);
-    let servo = put_piece(&mut server, "servo", c::ORANGE, face_up, v(20, 4, 20), false);
+    put_piece(
+        &mut server,
+        "solar_panel_2x2",
+        c::DARK_BLUE,
+        id,
+        v(0, 4, 0),
+        false,
+    );
+    put_piece(
+        &mut server,
+        "wire_connector",
+        c::DARK_GREY,
+        id,
+        v(0, 4, 20),
+        false,
+    );
+    let servo = put_piece(
+        &mut server,
+        "servo",
+        c::ORANGE,
+        face_up,
+        v(20, 4, 20),
+        false,
+    );
     let arm = put_piece(&mut server, "brick_2x4", c::RED, id, v(20, 24, 10), false);
-    let switch = put_piece(&mut server, "switch_on", c::DARK_GREY, id, v(40, 4, 40), false);
+    let switch = put_piece(
+        &mut server,
+        "switch_on",
+        c::DARK_GREY,
+        id,
+        v(40, 4, 40),
+        false,
+    );
     let mut att = piece(&reg, "attenuator", c::DARK_BLUE, id, v(40, 4, 0));
-    att.state = Gain { fixed: false, step: 15 }.state();
+    att.state = Gain {
+        fixed: false,
+        step: 15,
+    }
+    .state();
     let r = server.world.place(&server.reg, att).unwrap();
     server.touched(r.section);
     for cable in [
-        fiber(exit_of(&reg, &switch, Dir::NegZ, 0), exit_of(&reg, &att, Dir::NegZ, 0)),
-        fiber(exit_of(&reg, &att, Dir::PosZ, 0), exit_of(&reg, &servo, Dir::PosX, 0)),
+        fiber(
+            exit_of(&reg, &switch, Dir::NegZ, 0),
+            exit_of(&reg, &att, Dir::NegZ, 0),
+        ),
+        fiber(
+            exit_of(&reg, &att, Dir::PosZ, 0),
+            exit_of(&reg, &servo, Dir::PosX, 0),
+        ),
     ] {
         assert!(cable.valid(), "{cable:?}");
         let section = server.world.add_cable(&cable).unwrap();
@@ -2989,8 +3284,15 @@ fn servos_turn_what_is_on_them_to_their_level() {
     }
     let (_, r) = turning_construct(&server).expect("the arm turns");
     assert_eq!(r.axis, 1);
-    assert!((r.angle - FRAC_PI_2).abs() < 1e-6, "a quarter turn: {}", r.angle);
-    assert!(server.world.find(&reg, arm.key()).is_none(), "out of the world while held");
+    assert!(
+        (r.angle - FRAC_PI_2).abs() < 1e-6,
+        "a quarter turn: {}",
+        r.angle
+    );
+    assert!(
+        server.world.find(&reg, arm.key()).is_none(),
+        "out of the world while held"
+    );
     // Held there.
     for _ in 0..30 {
         server.tick();
@@ -3003,8 +3305,15 @@ fn servos_turn_what_is_on_them_to_their_level() {
         server.tick();
     }
     assert!(turning_construct(&server).is_none(), "set down");
-    let back = server.world.find(&reg, arm.key()).and_then(|r| server.world.get(r));
-    assert_eq!(back.map(|b| (b.pos, b.orient)), Some((arm.pos, arm.orient)), "where it was built");
+    let back = server
+        .world
+        .find(&reg, arm.key())
+        .and_then(|r| server.world.get(r));
+    assert_eq!(
+        back.map(|b| (b.pos, b.orient)),
+        Some((arm.pos, arm.orient)),
+        "where it was built"
+    );
 }
 
 /// The construct turning on a turntable, if any.
@@ -3026,7 +3335,11 @@ fn turntables_turn_what_is_built_on_them() {
         server.tick();
     }
     let (_, r) = turning_construct(&server).expect("the arm turns");
-    assert!(r.angle.abs() > 0.0 && r.angle.abs() < 0.5, "slowly: {}", r.angle);
+    assert!(
+        r.angle.abs() > 0.0 && r.angle.abs() < 0.5,
+        "slowly: {}",
+        r.angle
+    );
     assert_eq!(r.axis, 1);
     assert!(
         server.world.overlapping(&reg, &arm).is_empty(),
@@ -3123,7 +3436,11 @@ fn turning_structures_survive_a_restart() {
         server.tick();
     }
     let (_, r) = turning_construct(&server).expect("still turning");
-    assert!(r.angle.abs() > angle.abs(), "on round: {angle} -> {}", r.angle);
+    assert!(
+        r.angle.abs() > angle.abs(),
+        "on round: {angle} -> {}",
+        r.angle
+    );
     let _ = std::fs::remove_dir_all(&dir);
 
     // The old form: a bare list, with shapes numbered as they were before
@@ -3144,7 +3461,10 @@ fn turning_structures_survive_a_restart() {
         rot: [0.0, 0.0, 0.0, 1.0],
     }];
     let read = crate::read_constructs(&bitcode::encode(&old), &reg).unwrap();
-    assert_eq!((read[0].id, read[0].centre, read[0].rotor), (7, [1, 2, 3], None));
+    assert_eq!(
+        (read[0].id, read[0].centre, read[0].rotor),
+        (7, [1, 2, 3], None)
+    );
     let shapes: Vec<u16> = read[0].bricks.iter().map(|b| b.shape).collect();
     assert_eq!(shapes, vec![id("motor"), id("fiber_holder")]);
 
@@ -3216,7 +3536,6 @@ fn fibres_go_with_what_they_join() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-
 /// A panel charging a battery with nothing to run: players are told
 /// it's full, so its gauge shows all its segments.
 #[test]
@@ -3228,8 +3547,22 @@ fn players_see_how_full_batteries_are() {
     let a = join(&mut server, at.as_dvec3());
     let id = Orientation::IDENTITY;
     put_piece(&mut server, "plate_4x4", c::COPPER, id, at, true);
-    put_piece(&mut server, "solar_panel_2x2", c::DARK_BLUE, id, at + I64Vec3::new(0, 4, 0), false);
-    let battery = put_piece(&mut server, "battery_2x2", c::BLACK, id, at + I64Vec3::new(20, 4, 0), false);
+    put_piece(
+        &mut server,
+        "solar_panel_2x2",
+        c::DARK_BLUE,
+        id,
+        at + I64Vec3::new(0, 4, 0),
+        false,
+    );
+    let battery = put_piece(
+        &mut server,
+        "battery_2x2",
+        c::BLACK,
+        id,
+        at + I64Vec3::new(20, 4, 0),
+        false,
+    );
     for _ in 0..10 {
         server.tick();
     }
@@ -3260,7 +3593,14 @@ fn key_sensors_are_set_to_a_key() {
     let b = join(&mut server, at.as_dvec3());
     let id = Orientation::IDENTITY;
     put_piece(&mut server, "plate_4x4", c::COPPER, id, at, true);
-    let sensor = put_piece(&mut server, "key_sensor", c::DARK_GREY, id, at + I64Vec3::new(0, 4, 0), false);
+    let sensor = put_piece(
+        &mut server,
+        "key_sensor",
+        c::DARK_GREY,
+        id,
+        at + I64Vec3::new(0, 4, 0),
+        false,
+    );
     server.tick();
     drain(&a);
     drain(&b);
@@ -3303,13 +3643,20 @@ fn key_sensors_are_set_to_a_key() {
 
     // Only things with settings have them.
     let plate = WireBrick::new(&piece(&server.reg, "plate_4x4", c::COPPER, id, at));
-    a.send(ClientMsg::Edit(4, EditOp::Configure {
-        brick: WireBrick { state: 1, ..plate },
-        from: 0,
-    }))
+    a.send(ClientMsg::Edit(
+        4,
+        EditOp::Configure {
+            brick: WireBrick { state: 1, ..plate },
+            from: 0,
+        },
+    ))
     .unwrap();
     server.tick();
-    assert!(drain(&a).iter().any(|m| matches!(m, ServerMsg::Rejected { seq: 4 })));
+    assert!(
+        drain(&a)
+            .iter()
+            .any(|m| matches!(m, ServerMsg::Rejected { seq: 4 }))
+    );
 }
 
 /// Key sensors set to their keys keep them when what they're on is set
@@ -3337,7 +3684,10 @@ fn settled_key_sensors_keep_their_keys() {
         .iter()
         .find(|c| {
             keys(&mut c.bricks.iter().map(|b| (b.kind.shape.0, b.state)))
-                == vec![Key::SPACE.code(), superbrick_common::power::key_state(Key::SHIFT, -1.0)]
+                == vec![
+                    Key::SPACE.code(),
+                    superbrick_common::power::key_state(Key::SHIFT, -1.0),
+                ]
         })
         .expect("the helicopter");
     let (id, at) = (c.id, server.physics.pose(c.body).0);
@@ -3345,7 +3695,10 @@ fn settled_key_sensors_keep_their_keys() {
     let placed = settle(&mut server, &a, id, at);
     assert_eq!(
         keys(&mut placed.iter().map(|w| (w.shape, w.state))),
-        vec![Key::SPACE.code(), superbrick_common::power::key_state(Key::SHIFT, -1.0)],
+        vec![
+            Key::SPACE.code(),
+            superbrick_common::power::key_state(Key::SHIFT, -1.0)
+        ],
         "as told to players"
     );
     for w in placed.iter().filter(|w| w.shape == sensor) {
@@ -3366,7 +3719,14 @@ fn batteries_keep_their_charge_on_the_move() {
     let a = join(&mut server, at.as_dvec3());
     let id = Orientation::IDENTITY;
     let plate = put_piece(&mut server, "plate_4x4", c::COPPER, id, at, false);
-    let battery = put_piece(&mut server, "battery_2x2", c::BLACK, id, at + I64Vec3::new(0, 4, 0), false);
+    let battery = put_piece(
+        &mut server,
+        "battery_2x2",
+        c::BLACK,
+        id,
+        at + I64Vec3::new(0, 4, 0),
+        false,
+    );
     server.grid.put_fill(battery.pos, 0.25);
     for _ in 0..5 {
         server.tick();
@@ -3380,7 +3740,11 @@ fn batteries_keep_their_charge_on_the_move() {
         ServerMsg::ConstructLit { batteries, .. } => Some(batteries),
         _ => None,
     });
-    assert_eq!(told, Some(vec![(battery.pos.to_array(), 1)]), "players see it");
+    assert_eq!(
+        told,
+        Some(vec![(battery.pos.to_array(), 1)]),
+        "players see it"
+    );
     // Set down, it keeps it there.
     server.land(k);
     let landed = edits(&drain(&a))
@@ -3407,14 +3771,32 @@ fn built_batteries_start_empty() {
     let id = Orientation::IDENTITY;
     put_piece(&mut server, "plate_4x4", c::COPPER, id, at, true);
     // One as the world builds it, one by a player.
-    let world = put_piece(&mut server, "battery_1x1", c::BLACK, id, at + I64Vec3::new(30, 4, 30), true);
+    let world = put_piece(
+        &mut server,
+        "battery_1x1",
+        c::BLACK,
+        id,
+        at + I64Vec3::new(30, 4, 30),
+        true,
+    );
     let reg = ShapeRegistry::builtin();
-    let built = piece(&reg, "battery_2x2", c::BLACK, id, at + I64Vec3::new(0, 4, 0));
-    a.send(ClientMsg::Edit(1, EditOp::Place(WireBrick::new(&built)))).unwrap();
+    let built = piece(
+        &reg,
+        "battery_2x2",
+        c::BLACK,
+        id,
+        at + I64Vec3::new(0, 4, 0),
+    );
+    a.send(ClientMsg::Edit(1, EditOp::Place(WireBrick::new(&built))))
+        .unwrap();
     for _ in 0..5 {
         server.tick();
     }
-    assert!(edits(&drain(&a)).iter().any(|e| e.2 == EditOp::Place(WireBrick::new(&built))));
+    assert!(
+        edits(&drain(&a))
+            .iter()
+            .any(|e| e.2 == EditOp::Place(WireBrick::new(&built)))
+    );
     // One network now, as one store: the world's 1 watt-day of the 5
     // both can hold, a fifth full.
     let gauge = superbrick_common::power::GAUGE as f32;
@@ -3451,15 +3833,19 @@ fn settled_vehicles_can_be_boarded_again() {
         for _ in 0..3 {
             server.tick();
         }
-        a.send(ClientMsg::Position(seat.position().as_dvec3() + DVec3::new(0.0, 100.0, 0.0)))
-            .unwrap();
+        a.send(ClientMsg::Position(
+            seat.position().as_dvec3() + DVec3::new(0.0, 100.0, 0.0),
+        ))
+        .unwrap();
         a.send(ClientMsg::Board(seat)).unwrap();
         server.tick();
         let msgs = drain(&a);
         assert!(
             msgs.iter().any(|m| matches!(m, ServerMsg::Riding(Some(_)))),
             "{name} boards again: {:?}",
-            msgs.iter().filter(|m| matches!(m, ServerMsg::Chat(_))).collect::<Vec<_>>()
+            msgs.iter()
+                .filter(|m| matches!(m, ServerMsg::Chat(_)))
+                .collect::<Vec<_>>()
         );
         // All of it, not just the seat.
         let lifted = msgs.iter().find_map(|m| match m {
@@ -3491,7 +3877,8 @@ fn players_push_light_things_not_heavy_ones() {
         let b = server.physics.bounds(body);
         // From the +x side, at its middle's height, pushing towards -x.
         let at = DVec3::new(b.max.x as f64, (b.min.y + b.max.y) as f64 / 2.0, start.z);
-        a.send(ClientMsg::Position(at + DVec3::new(20.0, 0.0, 0.0))).unwrap();
+        a.send(ClientMsg::Position(at + DVec3::new(20.0, 0.0, 0.0)))
+            .unwrap();
         for _ in 0..60 {
             a.send(ClientMsg::Push {
                 id,
@@ -3661,13 +4048,34 @@ fn walled_pool(server: &mut Server, at: I64Vec3, n: i64, holes: &[(i64, i64)]) -
         for z in 0..n {
             // A hole has a plate under it.
             let y = if holes.contains(&(x, z)) { -4 } else { 0 };
-            put_piece(server, "plate_1x1", c::DARK_GREY, id, at + I64Vec3::new(x * 10, y, z * 10), true);
+            put_piece(
+                server,
+                "plate_1x1",
+                c::DARK_GREY,
+                id,
+                at + I64Vec3::new(x * 10, y, z * 10),
+                true,
+            );
         }
     }
     for k in 0..n {
         for (x, z) in [(k, -1), (k, n), (-1, k), (n, k)] {
-            put_piece(server, "plate_1x1", c::DARK_GREY, id, at + I64Vec3::new(x * 10, 0, z * 10), true);
-            put_piece(server, "brick_1x1", c::DARK_GREY, id, at + I64Vec3::new(x * 10, 4, z * 10), true);
+            put_piece(
+                server,
+                "plate_1x1",
+                c::DARK_GREY,
+                id,
+                at + I64Vec3::new(x * 10, 0, z * 10),
+                true,
+            );
+            put_piece(
+                server,
+                "brick_1x1",
+                c::DARK_GREY,
+                id,
+                at + I64Vec3::new(x * 10, 4, z * 10),
+                true,
+            );
         }
     }
     at.y + 4
@@ -3709,13 +4117,25 @@ fn a_spring_fills_a_walled_pool_a_plate_over_it_and_stops() {
     let _a = join(&mut server, at.as_dvec3());
     let floor = walled_pool(&mut server, at, 8, &[]);
     let (sx, sz) = (at.x / 10 + 3, at.z / 10 + 3);
-    put_piece(&mut server, "spring", c::MEDIUM_BLUE, Orientation::IDENTITY, at + I64Vec3::new(30, 4, 30), false);
+    put_piece(
+        &mut server,
+        "spring",
+        c::MEDIUM_BLUE,
+        Orientation::IDENTITY,
+        at + I64Vec3::new(30, 4, 30),
+        false,
+    );
     let ticks = still_water(&mut server, 5000);
     assert!(ticks < 5000, "settles");
     let columns: Vec<(i64, i64)> = (0..8)
         .flat_map(|z| (0..8).map(move |x| (at.x / 10 + x, at.z / 10 + z)))
         .collect();
-    let volume = |server: &Server| columns.iter().map(|&(x, z)| wet(server, x, z, floor)).sum::<i64>();
+    let volume = |server: &Server| {
+        columns
+            .iter()
+            .map(|&(x, z)| wet(server, x, z, floor))
+            .sum::<i64>()
+    };
     for &(x, z) in &columns {
         let w = wet(&server, x, z, floor);
         if (x, z) == (sx, sz) {
@@ -3724,10 +4144,16 @@ fn a_spring_fills_a_walled_pool_a_plate_over_it_and_stops() {
         } else {
             // Two plates deep, give or take the slope of a step a column
             // it settles at.
-            assert!((8 * q - 16..=8 * q).contains(&w), "{x},{z}: {w} after {ticks} ticks");
+            assert!(
+                (8 * q - 16..=8 * q).contains(&w),
+                "{x},{z}: {w} after {ticks} ticks"
+            );
         }
         assert!(
-            server.world.water_spans(x, z, (floor + 8) * q, (floor + 200) * q).is_empty(),
+            server
+                .world
+                .water_spans(x, z, (floor + 8) * q, (floor + 200) * q)
+                .is_empty(),
             "none over the spring's cell"
         );
     }
@@ -3758,32 +4184,69 @@ fn what_a_spring_makes_stops_as_a_film() {
     let id = Orientation::IDENTITY;
     let len = 320;
     for k in 0..len / 8 {
-        put_piece(&mut server, "plate_1x8", c::DARK_GREY, id, at + I64Vec3::new(0, 0, k * 80), true);
+        put_piece(
+            &mut server,
+            "plate_1x8",
+            c::DARK_GREY,
+            id,
+            at + I64Vec3::new(0, 0, k * 80),
+            true,
+        );
         for x in [-10, 10] {
-            put_piece(&mut server, "brick_1x8", c::DARK_GREY, id, at + I64Vec3::new(x, 0, k * 80), true);
+            put_piece(
+                &mut server,
+                "brick_1x8",
+                c::DARK_GREY,
+                id,
+                at + I64Vec3::new(x, 0, k * 80),
+                true,
+            );
         }
     }
     let floor = at.y + 4;
     let mid = len / 2;
-    put_piece(&mut server, "spring", c::MEDIUM_BLUE, id, at + I64Vec3::new(0, 4, mid * 10), false);
+    put_piece(
+        &mut server,
+        "spring",
+        c::MEDIUM_BLUE,
+        id,
+        at + I64Vec3::new(0, 4, mid * 10),
+        false,
+    );
     let ticks = still_water(&mut server, 20_000);
-    let levels: Vec<i64> = (0..len).map(|k| wet(&server, at.x / 10, at.z / 10 + k, floor)).collect();
+    let levels: Vec<i64> = (0..len)
+        .map(|k| wet(&server, at.x / 10, at.z / 10 + k, floor))
+        .collect();
     assert!(ticks < 20_000, "settles");
-    let reach = levels.iter().enumerate().filter(|(_, w)| **w > 0).map(|(k, _)| (k as i64 - mid).abs()).max().unwrap();
+    let reach = levels
+        .iter()
+        .enumerate()
+        .filter(|(_, w)| **w > 0)
+        .map(|(k, _)| (k as i64 - mid).abs())
+        .max()
+        .unwrap();
     let volume: i64 = levels.iter().sum();
-    eprintln!("reaches {reach} studs, {} units of water, after {ticks} ticks", volume / q);
+    eprintln!(
+        "reaches {reach} studs, {} units of water, after {ticks} ticks",
+        volume / q
+    );
     // Its floor's layer full beside it, and the next layer nearly.
     assert!(levels[mid as usize - 1] > 4 * q, "full beside the spring");
     // A step a column thinner (or more) from two plates' head.
     assert!(reach <= 8 * q + 8, "stops: reaches {reach}");
-    assert!(levels[0] == 0 && levels[len as usize - 1] == 0, "dry at the ends");
+    assert!(
+        levels[0] == 0 && levels[len as usize - 1] == 0,
+        "dry at the ends"
+    );
     let sent = server.flow.sent;
     for _ in 0..200 {
         server.tick();
         assert!(server.flow.is_empty());
     }
     assert_eq!(server.flow.sent, sent, "nothing changes");
-    let again: i64 = (0..len).map(|k| wet(&server, at.x / 10, at.z / 10 + k, floor)).sum();
+    let again: i64 = (0..len)
+        .map(|k| wet(&server, at.x / 10, at.z / 10 + k, floor))
+        .sum();
     assert_eq!(again, volume, "stays put");
 }
 
@@ -3796,25 +4259,47 @@ fn a_drain_empties_a_pool_to_a_film() {
     let at = I64Vec3::new(0, 3000, -400);
     let _a = join(&mut server, at.as_dvec3());
     let floor = walled_pool(&mut server, at, 8, &[(0, 0)]);
-    put_piece(&mut server, "drain", c::DARK_BLUE, Orientation::IDENTITY, at, false);
+    put_piece(
+        &mut server,
+        "drain",
+        c::DARK_BLUE,
+        Orientation::IDENTITY,
+        at,
+        false,
+    );
     // Two plates of loose water over the floor, and over the drain set in
     // it.
     let columns: Vec<(i64, i64)> = (0..8)
         .flat_map(|z| (0..8).map(move |x| (at.x / 10 + x, at.z / 10 + z)))
         .collect();
     for &(x, z) in &columns {
-        server.world.set_water(x, z, floor * q, (floor + 8) * q, &[(floor * q, (floor + 8) * q, false)]);
+        server.world.set_water(
+            x,
+            z,
+            floor * q,
+            (floor + 8) * q,
+            &[(floor * q, (floor + 8) * q, false)],
+        );
     }
     server.stir(WorldBox {
         min: I64Vec3::new(at.x, floor, at.z),
         max: I64Vec3::new(at.x + 80, floor + 8, at.z + 80),
     });
-    let volume = |server: &Server| columns.iter().map(|&(x, z)| wet(server, x, z, floor)).sum::<i64>();
+    let volume = |server: &Server| {
+        columns
+            .iter()
+            .map(|&(x, z)| wet(server, x, z, floor))
+            .sum::<i64>()
+    };
     let poured = volume(&server);
     let ticks = still_water(&mut server, 20_000);
     assert!(ticks < 20_000, "settles");
     let left = volume(&server);
-    let most = columns.iter().map(|&(x, z)| wet(&server, x, z, floor)).max().unwrap();
+    let most = columns
+        .iter()
+        .map(|&(x, z)| wet(&server, x, z, floor))
+        .max()
+        .unwrap();
     eprintln!("{left} of {poured} steps left, at most {most} a column, after {ticks} ticks");
     // At most a step a column further from the drain.
     assert!(left * 10 < poured, "drained: {left} of {poured}");
@@ -3834,12 +4319,31 @@ fn a_spring_and_a_drain_keep_a_pool_steady() {
     let _a = join(&mut server, at.as_dvec3());
     let floor = walled_pool(&mut server, at, 8, &[(7, 7)]);
     let id = Orientation::IDENTITY;
-    put_piece(&mut server, "spring", c::MEDIUM_BLUE, id, at + I64Vec3::new(0, 4, 0), false);
-    put_piece(&mut server, "drain", c::DARK_BLUE, id, at + I64Vec3::new(70, 0, 70), false);
+    put_piece(
+        &mut server,
+        "spring",
+        c::MEDIUM_BLUE,
+        id,
+        at + I64Vec3::new(0, 4, 0),
+        false,
+    );
+    put_piece(
+        &mut server,
+        "drain",
+        c::DARK_BLUE,
+        id,
+        at + I64Vec3::new(70, 0, 70),
+        false,
+    );
     let columns: Vec<(i64, i64)> = (0..8)
         .flat_map(|z| (0..8).map(move |x| (at.x / 10 + x, at.z / 10 + z)))
         .collect();
-    let volume = |server: &Server| columns.iter().map(|&(x, z)| wet(server, x, z, floor)).sum::<i64>();
+    let volume = |server: &Server| {
+        columns
+            .iter()
+            .map(|&(x, z)| wet(server, x, z, floor))
+            .sum::<i64>()
+    };
     let mut seen = Vec::new();
     for t in 1..=3000 {
         server.tick();
@@ -3850,7 +4354,10 @@ fn a_spring_and_a_drain_keep_a_pool_steady() {
     eprintln!("volume every 500 ticks: {seen:?}");
     for &(x, z) in &columns {
         assert!(
-            server.world.water_spans(x, z, (floor + 8) * q, (floor + 200) * q).is_empty(),
+            server
+                .world
+                .water_spans(x, z, (floor + 8) * q, (floor + 200) * q)
+                .is_empty(),
             "none over the spring's cell"
         );
     }
@@ -3858,7 +4365,10 @@ fn a_spring_and_a_drain_keep_a_pool_steady() {
     assert!(a > 0, "the spring runs");
     assert!((a - b).abs() * 10 <= a, "steady: {seen:?}");
     // The drain's column has less over it than the spring's.
-    assert!(wet(&server, at.x / 10 + 7, at.z / 10 + 7, floor) < wet(&server, at.x / 10 + 1, at.z / 10, floor));
+    assert!(
+        wet(&server, at.x / 10 + 7, at.z / 10 + 7, floor)
+            < wet(&server, at.x / 10 + 1, at.z / 10, floor)
+    );
 }
 
 /// A spring with a light pipe beside it runs only while the pipe is on: a
@@ -3876,11 +4386,32 @@ fn a_switch_turns_a_spring_on_and_off() {
     put_piece(&mut server, "plate_4x4", c::COPPER, id, v(0, 0, 0), true);
     put_piece(&mut server, "battery_1x1", c::BLACK, id, v(0, 4, 0), false);
     let switch = put_piece(&mut server, "switch_off", c::RED, id, v(10, 4, 0), false);
-    put_piece(&mut server, "light_pipe_1x4", c::WHITE, id, v(20, 4, 0), false);
-    let spring = put_piece(&mut server, "spring", c::MEDIUM_BLUE, id, v(30, 4, 10), false);
+    put_piece(
+        &mut server,
+        "light_pipe_1x4",
+        c::WHITE,
+        id,
+        v(20, 4, 0),
+        false,
+    );
+    let spring = put_piece(
+        &mut server,
+        "spring",
+        c::MEDIUM_BLUE,
+        id,
+        v(30, 4, 10),
+        false,
+    );
     // A cup on top of it, so what it makes stays there.
     for (x, z) in [(20, 10), (40, 10), (30, 0), (30, 20)] {
-        put_piece(&mut server, "plate_1x1", c::DARK_GREY, id, v(x, 8, z), false);
+        put_piece(
+            &mut server,
+            "plate_1x1",
+            c::DARK_GREY,
+            id,
+            v(x, 8, z),
+            false,
+        );
     }
     let cell = (spring.pos.x / 10, (spring.pos.y + 4) / 4, spring.pos.z / 10);
     let held = |server: &Server| {
@@ -3914,7 +4445,9 @@ fn a_switch_turns_a_spring_on_and_off() {
     assert!(server.grid.taps().is_empty());
     let q = superbrick_common::water::Q;
     let base = cell.1 * 4 * q;
-    server.world.set_water(cell.0, cell.2, base, base + CELL, &[]);
+    server
+        .world
+        .set_water(cell.0, cell.2, base, base + CELL, &[]);
     for _ in 0..30 {
         server.tick();
     }
@@ -3942,7 +4475,10 @@ fn water_demo() {
     let saves = Box::new(RegionStore::new(FsBackend::new(&dir).unwrap()));
     let mut server = Server::new(seed, Some(saves));
     let spawn = server.spawn().floor().as_i64vec3();
-    let (x0, z0) = (spawn.x.div_euclid(10) * 10 - 120, spawn.z.div_euclid(10) * 10 - 300);
+    let (x0, z0) = (
+        spawn.x.div_euclid(10) * 10 - 120,
+        spawn.z.div_euclid(10) * 10 - 300,
+    );
     let top = (0..=26)
         .flat_map(|i| (0..=8).map(move |j| (i, j)))
         .map(|(i, j)| server.wg.surface_height(x0 + i * 10, z0 + j * 10))
@@ -3953,21 +4489,74 @@ fn water_demo() {
     let at = I64Vec3::new(x0, y, z0);
     let id = Orientation::IDENTITY;
     walled_pool(&mut server, at, 8, &[]);
-    put_piece(&mut server, "spring", c::MEDIUM_BLUE, id, at + I64Vec3::new(30, 4, 30), false);
+    put_piece(
+        &mut server,
+        "spring",
+        c::MEDIUM_BLUE,
+        id,
+        at + I64Vec3::new(30, 4, 30),
+        false,
+    );
     let b = at + I64Vec3::new(180, 0, 0);
     walled_pool(&mut server, b, 8, &[(7, 7)]);
-    put_piece(&mut server, "spring", c::MEDIUM_BLUE, id, b + I64Vec3::new(0, 4, 0), false);
-    put_piece(&mut server, "drain", c::DARK_BLUE, id, b + I64Vec3::new(70, 0, 70), false);
+    put_piece(
+        &mut server,
+        "spring",
+        c::MEDIUM_BLUE,
+        id,
+        b + I64Vec3::new(0, 4, 0),
+        false,
+    );
+    put_piece(
+        &mut server,
+        "drain",
+        c::DARK_BLUE,
+        id,
+        b + I64Vec3::new(70, 0, 70),
+        false,
+    );
     // Between them, a deck with a spring held off and a drain.
-    put_piece(&mut server, "plate_6x6", c::LIGHT_GREY, id, at + I64Vec3::new(100, 0, 10), true);
-    put_piece(&mut server, "spring", c::MEDIUM_BLUE, id, at + I64Vec3::new(120, 4, 30), false);
-    put_piece(&mut server, "light_pipe_1x2", c::WHITE, id, at + I64Vec3::new(110, 4, 30), false);
-    put_piece(&mut server, "drain", c::DARK_BLUE, id, at + I64Vec3::new(130, 4, 30), false);
+    put_piece(
+        &mut server,
+        "plate_6x6",
+        c::LIGHT_GREY,
+        id,
+        at + I64Vec3::new(100, 0, 10),
+        true,
+    );
+    put_piece(
+        &mut server,
+        "spring",
+        c::MEDIUM_BLUE,
+        id,
+        at + I64Vec3::new(120, 4, 30),
+        false,
+    );
+    put_piece(
+        &mut server,
+        "light_pipe_1x2",
+        c::WHITE,
+        id,
+        at + I64Vec3::new(110, 4, 30),
+        false,
+    );
+    put_piece(
+        &mut server,
+        "drain",
+        c::DARK_BLUE,
+        id,
+        at + I64Vec3::new(130, 4, 30),
+        false,
+    );
     for _ in 0..1500 {
         server.tick();
     }
     server.save();
-    std::fs::write(dir.join("world.txt"), format!("name=Water (seed {seed})\nseed={seed}\n")).unwrap();
+    std::fs::write(
+        dir.join("world.txt"),
+        format!("name=Water (seed {seed})\nseed={seed}\n"),
+    )
+    .unwrap();
 }
 
 /// Not a test: a world for trying out wakes, in `SUPERBRICK_DEMO`/seed-1:
@@ -3983,9 +4572,13 @@ fn wake_demo() {
     let mut server = Server::new(1, Some(saves));
     let (x, z) = (3200, -1900);
     let reg = ShapeRegistry::builtin();
-    let (_, bricks, cables, seat) = vehicles(&reg, I64Vec3::new(x, SEA_LEVEL + 20, z)).swap_remove(0);
+    let (_, bricks, cables, seat) =
+        vehicles(&reg, I64Vec3::new(x, SEA_LEVEL + 20, z)).swap_remove(0);
     let at = I64Vec3::new(x, SEA_LEVEL, z);
-    server.load_around(WorldBox { min: at - 400, max: at + 400 });
+    server.load_around(WorldBox {
+        min: at - 400,
+        max: at + 400,
+    });
     for b in &bricks {
         server.world.place(&reg, *b).expect("room");
     }
@@ -3998,13 +4591,22 @@ fn wake_demo() {
     }
     let c = &server.constructs[k];
     let (pos, rot) = server.physics.pose(c.body);
-    let b = reg.get(seat.kind.shape).unwrap().placed_bounds(seat.orient).to_world(seat.pos);
+    let b = reg
+        .get(seat.kind.shape)
+        .unwrap()
+        .placed_bounds(seat.orient)
+        .to_world(seat.pos);
     let mid = (b.min + b.max).as_dvec3() / 2.0;
     let seat_at = pos + rot * (mid - c.centre.as_dvec3());
     let rel = seat_at - server.spawn();
     let f = rot * DVec3::NEG_Z;
     let yaw = (-f.x).atan2(-f.z).to_degrees();
-    eprintln!("seat at {seat_at:.1}, facing {yaw:.0}°; camera \"{:.0},{:.0},{:.0},{yaw:.0},-89\"", rel.x, rel.y + 120.0, rel.z);
+    eprintln!(
+        "seat at {seat_at:.1}, facing {yaw:.0}°; camera \"{:.0},{:.0},{:.0},{yaw:.0},-89\"",
+        rel.x,
+        rel.y + 120.0,
+        rel.z
+    );
     server.save();
     std::fs::write(dir.join("world.txt"), "name=Wakes (seed 1)\nseed=1\n").unwrap();
 }
@@ -4039,11 +4641,25 @@ fn water_running_out_of_a_river_runs_steadily() {
             };
             // Solid down to the sea's floor.
             for y in (at.y - 12..=y).step_by(4) {
-                put_piece(&mut server, "plate_1x1", c::DARK_GREY, id, at + I64Vec3::new(x * 10, y - at.y, z * 10), true);
+                put_piece(
+                    &mut server,
+                    "plate_1x1",
+                    c::DARK_GREY,
+                    id,
+                    at + I64Vec3::new(x * 10, y - at.y, z * 10),
+                    true,
+                );
             }
             if wall {
                 for k in 0..3 {
-                    put_piece(&mut server, "brick_1x1", c::DARK_GREY, id, at + I64Vec3::new(x * 10, 12 + 12 * k, z * 10), true);
+                    put_piece(
+                        &mut server,
+                        "brick_1x1",
+                        c::DARK_GREY,
+                        id,
+                        at + I64Vec3::new(x * 10, 12 + 12 * k, z * 10),
+                        true,
+                    );
                 }
             }
         }
@@ -4069,7 +4685,11 @@ fn water_running_out_of_a_river_runs_steadily() {
             .world
             .water_spans(at.x / 10 + x, at.z / 10 + z, base, (f + 40) * q)
             .iter()
-            .map(|&(lo, hi, natural)| Span { lo: (lo - base) as u16, hi: (hi - base) as u16, natural })
+            .map(|&(lo, hi, natural)| Span {
+                lo: (lo - base) as u16,
+                hi: (hi - base) as u16,
+                natural,
+            })
             .collect()
     };
     let cols: Vec<(i64, i64)> = (0..4).flat_map(|z| (0..20).map(move |x| (x, z))).collect();
@@ -4080,7 +4700,12 @@ fn water_running_out_of_a_river_runs_steadily() {
             .map(|(&(x, z), have)| {
                 *have = steady(have, &column(server, x, z));
                 have.iter()
-                    .map(|s| ((s.lo as i64 + q / 2).div_euclid(q), (s.hi as i64 + q / 2).div_euclid(q)))
+                    .map(|s| {
+                        (
+                            (s.lo as i64 + q / 2).div_euclid(q),
+                            (s.hi as i64 + q / 2).div_euclid(q),
+                        )
+                    })
                     .filter(|(lo, hi)| hi > lo)
                     .collect()
             })
@@ -4100,5 +4725,10 @@ fn water_running_out_of_a_river_runs_steadily() {
     // It reaches the sea.
     let reached = (0..4).any(|z| !settled[(z * 20 + 13) as usize].is_empty());
     assert!(reached, "runs over the beach: {:?}", &settled[..20]);
-    assert_eq!(changes, 0, "column-ticks drawn differently once running: {:?}", &settled[..20]);
+    assert_eq!(
+        changes,
+        0,
+        "column-ticks drawn differently once running: {:?}",
+        &settled[..20]
+    );
 }

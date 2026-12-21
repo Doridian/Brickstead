@@ -65,7 +65,10 @@ pub fn strength(roughness: f64) -> f64 {
 
 /// The cell (x, z) a point (units) is in.
 pub fn cell_of(x: f64, z: f64) -> (i64, i64) {
-    ((x / CELL as f64).floor() as i64, (z / CELL as f64).floor() as i64)
+    (
+        (x / CELL as f64).floor() as i64,
+        (z / CELL as f64).floor() as i64,
+    )
 }
 
 /// A disturbance: the surface of cell (x, z) raised by `dh` units (in
@@ -194,7 +197,12 @@ impl Patch {
 
     fn shift(&mut self, dx: i64, dz: i64) {
         let n = SIDE as i64;
-        let old = (self.origin, std::mem::take(&mut self.h), std::mem::take(&mut self.v), std::mem::take(&mut self.c2));
+        let old = (
+            self.origin,
+            std::mem::take(&mut self.h),
+            std::mem::take(&mut self.v),
+            std::mem::take(&mut self.c2),
+        );
         self.origin = (self.origin.0 + dx, self.origin.1 + dz);
         self.h = vec![0.0; SIDE * SIDE];
         self.v = vec![0.0; SIDE * SIDE];
@@ -324,7 +332,10 @@ impl Patch {
             return 0.0;
         }
         let c = CELL as f64;
-        let (fx, fz) = (x / c - 0.5 - self.origin.0 as f64, z / c - 0.5 - self.origin.1 as f64);
+        let (fx, fz) = (
+            x / c - 0.5 - self.origin.0 as f64,
+            z / c - 0.5 - self.origin.1 as f64,
+        );
         let (i, j) = (fx.floor(), fz.floor());
         let (tx, tz) = ((fx - i) as f32, (fz - j) as f32);
         let (i, j) = (i as i64, j as i64);
@@ -354,7 +365,10 @@ impl Patch {
                 }
                 let h = self.h[k] as f64;
                 e += (self.v[k] as f64).powi(2) + RESTORE * h * h;
-                for k2 in [(i + 1 < n).then_some(k + 1), (j + 1 < n).then_some(k + n)].into_iter().flatten() {
+                for k2 in [(i + 1 < n).then_some(k + 1), (j + 1 < n).then_some(k + n)]
+                    .into_iter()
+                    .flatten()
+                {
                     if self.c2[k2] > 0.0 {
                         e += c2 * (h - self.h[k2] as f64).powi(2);
                     }
@@ -467,7 +481,11 @@ mod tests {
             if t % 30 == 0 {
                 let e = p.energy();
                 assert!(e < last || e == 0.0, "second {}: {e} after {last}", t / 30);
-                assert!(t < 30 * 10 || e < start * 0.1, "{e} of {start} after {} s", t / 30);
+                assert!(
+                    t < 30 * 10 || e < start * 0.1,
+                    "{e} of {start} after {} s",
+                    t / 30
+                );
                 last = e;
             }
             for x in -20..20 {
@@ -528,7 +546,11 @@ mod tests {
             walled.step(DT);
             free.step(DT);
             for z in -10..10 {
-                beyond = beyond.max(walled.height(((wall_at - n / 2) * CELL + 40) as f64, z as f64 * 20.0).abs());
+                beyond = beyond.max(
+                    walled
+                        .height(((wall_at - n / 2) * CELL + 40) as f64, z as f64 * 20.0)
+                        .abs(),
+                );
             }
         }
         assert_eq!(beyond, 0.0, "nothing past the wall");

@@ -145,8 +145,16 @@ mod tests {
     fn the_swell_is_gentle_and_travels_with_the_wind() {
         let calm_sea = Sea::new(strength(Weather::Clear.look(), 1.0));
         let storm = Sea::new(strength(Weather::Storm.look(), 1.0));
-        assert!(calm_sea.most() > 3.0 && calm_sea.most() < 10.0, "{}", calm_sea.most());
-        assert!(storm.most() > 15.0 && storm.most() < 30.0, "{}", storm.most());
+        assert!(
+            calm_sea.most() > 3.0 && calm_sea.most() < 10.0,
+            "{}",
+            calm_sea.most()
+        );
+        assert!(
+            storm.most() > 15.0 && storm.most() < 30.0,
+            "{}",
+            storm.most()
+        );
         // The first wave's crest moves along the wind at sqrt(g / k).
         let (kx, kz) = storm.k[0];
         let kl = (kx * kx + kz * kz).sqrt();
@@ -157,7 +165,8 @@ mod tests {
         let mut most_step: f64 = 0.0;
         for i in 0..1000 {
             let x = i as f64 * 10.0;
-            most_step = most_step.max((storm.height(x + 10.0, 0.0, 5.0) - storm.height(x, 0.0, 5.0)).abs());
+            most_step =
+                most_step.max((storm.height(x + 10.0, 0.0, 5.0) - storm.height(x, 0.0, 5.0)).abs());
         }
         assert!(most_step < 2.0, "{most_step}");
     }
