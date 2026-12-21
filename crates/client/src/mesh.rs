@@ -485,6 +485,8 @@ pub struct Turner {
     pub pivot: DVec3,
     pub axis: DVec3,
     pub mesh: SectionMesh,
+    /// A wheel's radius: on a moving construct it rolls as it goes.
+    pub wheel: Option<f64>,
 }
 
 /// Section `pos`'s turning parts drawn turning, each meshed alone.
@@ -505,11 +507,16 @@ pub fn turning(reg: &ShapeRegistry, world: &World, pos: SectionPos) -> Vec<Turne
             let (pivot, axis) = superbrick_common::kinetic::pivot(reg, &brick)?;
             let mut alone = World::new();
             alone.place(reg, brick).ok()?;
+            let wheel = match reg.get(brick.kind.shape)?.kinetic?.kind {
+                superbrick_common::kinetic::KineticKind::Wheel(r) => Some(r as f64),
+                _ => None,
+            };
             Some(Turner {
                 at: brick.pos,
                 pivot,
                 axis,
                 mesh: mesh_section(reg, &alone, pos),
+                wheel,
             })
         })
         .collect()

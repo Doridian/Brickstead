@@ -931,6 +931,95 @@ fn a_seat_drives_what_is_built_around_it_and_parks_when_left() {
 }
 
 #[test]
+fn a_car_rolls_on_wheels_its_motor_turns() {
+    use superbrick_common::orientation::Orientation;
+    let mut server = Server::new(1, None);
+    let g = ground_top(&mut server);
+    let a = join(&mut server, DVec3::new(5.0, g as f64 + 100.0, 60.0));
+    server.tick();
+    drain(&a);
+    // A copper plate on a three-brick pillar; on it a motor turning an
+    // axle along z with a wheel on it, a panel, and a seat facing -x, so
+    // the wheel rolls it forwards.
+    let pillar: Vec<_> = (0..3).map(|k| tower_brick(&mut server, k)).collect();
+    let p = g + 36;
+
+    let reg = &server.reg;
+    let at = |name: &str, colour, orient: Orientation, min: [i64; 3]| {
+        let shape = reg.by_name(name).unwrap();
+        let lo = reg.get(shape).unwrap().placed_bounds(orient).min;
+        WireBrick::new(&Brick {
+            kind: superbrick_common::shape::BrickKind { shape, colour },
+            pos: I64Vec3::from_array(min) - lo.as_i64vec3(),
+            orient,
+            flags: Default::default(),
+        })
+    };
+    use superbrick_common::colour::{BLACK, COPPER};
+    let id = Orientation::IDENTITY;
+    let seat_orient = Orientation::yaw(1);
+    let car = [
+        at("plate_4x4", COPPER, id, [0, p, 0]),
+        at("motor", BLACK, id, [0, p + 4, 0]),
+        at("axle_2", BLACK, id, [0, p + 4, -40]),
+        at("wheel", BLACK, id, [-20, p - 16, -60]),
+        at("solar_panel_2x2", BLACK, id, [20, p + 4, 0]),
+        at("seat_2x2", BLACK, seat_orient, [20, p + 4, 20]),
+    ];
+    let seat = car[5];
+    for (k, b) in pillar.iter().chain(&car).enumerate() {
+        a.send(ClientMsg::Edit(k as u32, EditOp::Place(*b)))
+            .unwrap();
+    }
+    server.tick();
+    assert_eq!(edits(&drain(&a)).len(), 9, "all placed");
+    // Take the pillar away: the car drops and comes to rest.
+    for b in pillar.iter().rev() {
+        a.send(ClientMsg::Edit(0, EditOp::Remove(*b))).unwrap();
+    }
+    server.tick();
+
+    assert_eq!(server.constructs.len(), 1, "the car is loose");
+    let cid = server.constructs[0].id;
+    let (_, asleep) = rest(&mut server, &a, cid, 300);
+    assert!(asleep);
+    let body = server.constructs[0].body;
+    let (start, _) = server.physics.pose(body);
+    a.send(ClientMsg::Position(start)).unwrap();
+    a.send(ClientMsg::BoardConstruct { id: cid, seat }).unwrap();
+    server.tick();
+    let ride = drain(&a)
+        .iter()
+        .find_map(|m| match m {
+            ServerMsg::Riding(r) => *r,
+            _ => None,
+        })
+        .expect("riding");
+    assert_eq!(ride.forward, [-1.0, 0.0, 0.0]);
+    a.send(ClientMsg::Drive {
+        throttle: 1,
+        steer: 0,
+    })
+    .unwrap();
+    for _ in 0..60 {
+        server.tick();
+    }
+    let (ahead, _) = server.physics.pose(body);
+    // At most as fast as its wheel turns: 1.5 turns a second on a 30
+    // unit wheel is about 280 units a second.
+    let moved = start.x - ahead.x;
+    assert!(moved > 300.0, "rolled: {start} -> {ahead}");
+    assert!(
+        moved < 2.0 * 283.0 + 20.0,
+        "no faster than its wheel: {start} -> {ahead}"
+    );
+    assert!(
+        (ahead.z - start.z).abs() < 50.0,
+        "straight: {start} -> {ahead}"
+    );
+}
+
+#[test]
 fn constructs_survive_a_restart() {
     let (dir, saves) = temp_saves("constructs");
     let (id, before) = {

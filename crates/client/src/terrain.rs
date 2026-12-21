@@ -41,7 +41,14 @@ pub enum TerrainEvent {
     RemoveLod(LodKey),
     /// A falling body of bricks, meshed per section in world coordinates,
     /// and the point it turns around.
-    Construct(u32, DVec3, Vec<(SectionPos, SectionMesh)>),
+    /// A loose construct: its centre, its meshes, and its turning parts
+    /// meshed alone (so its wheels can roll).
+    Construct(
+        u32,
+        DVec3,
+        Vec<(SectionPos, SectionMesh)>,
+        Vec<crate::mesh::Turner>,
+    ),
     /// Construct `id`'s offset and rotation (see `ServerMsg::ConstructMove`).
     ConstructMove(u32, DVec3, glam::DQuat),
     ConstructGone(u32),
@@ -246,15 +253,17 @@ impl Terrain {
                         let _ = world.place(reg, b);
                     }
                 }
-                let meshes = world
-                    .sections()
-                    .map(|(pos, _)| pos)
-                    .collect::<Vec<_>>()
-                    .into_iter()
-                    .map(|pos| (pos, crate::mesh::mesh_section(reg, &world, pos)))
+                let sections: Vec<SectionPos> = world.sections().map(|(pos, _)| pos).collect();
+                let meshes = sections
+                    .iter()
+                    .map(|&pos| (pos, crate::mesh::mesh_section_with(reg, &world, pos, true)))
+                    .collect();
+                let turners = sections
+                    .iter()
+                    .flat_map(|&pos| crate::mesh::turning(reg, &world, pos))
                     .collect();
                 let centre = glam::I64Vec3::from_array(centre).as_dvec3();
-                emit(TerrainEvent::Construct(id, centre, meshes));
+                emit(TerrainEvent::Construct(id, centre, meshes, turners));
                 self.constructs.insert(
                     id,
                     Loose {

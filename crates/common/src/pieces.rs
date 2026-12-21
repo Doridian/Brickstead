@@ -1021,7 +1021,7 @@ fn wheel(name: &str) -> BrickShape {
         boxes: vec![c::BLACK, c::LIGHT_GREY, c::DARK_GREY],
         studs: c::BLACK,
     });
-    kinetic(s, crate::kinetic::KineticKind::Shaft, c, true)
+    kinetic(s, crate::kinetic::KineticKind::Wheel(r), c, true)
 }
 
 /// A cross axle `modules` long: a thin grey cross, though it fills its

@@ -65,6 +65,40 @@ struct Driver {
     forward: DVec3,
     throttle: f32,
     steer: f32,
+    /// How far below each corner its spring reaches (half squeezed at
+    /// rest), units, and the top speed, m/s.
+    reach: f64,
+    speed: f32,
+    wheel: f64,
+}
+
+/// A wheel's collider's `user_data`: it grips when parked, and slides
+/// when driven (it doesn't really turn; its springs roll it, §5.5).
+const WHEEL: u128 = 1;
+
+/// How a vehicle is held up and driven.
+pub struct Drive {
+    /// Where its springs are (its own frame, from its centre): its bottom
+    /// corners when hovering, its wheels' centres on wheels.
+    pub corners: Vec<DVec3>,
+    /// How far down they reach: half of it is the gap at rest.
+    pub reach: f64,
+    /// Top speed (m/s); 0 if nothing drives it.
+    pub speed: f32,
+    /// The radius of the wheels it rolls on (units), or 0 if it hovers.
+    pub wheel: f64,
+}
+
+impl Drive {
+    /// Hovering on springs at its bottom corners, at the usual speed.
+    pub fn hover(corners: Vec<DVec3>) -> Self {
+        Self {
+            corners,
+            reach: HOVER,
+            speed: DRIVE_SPEED,
+            wheel: 0.0,
+        }
+    }
 }
 
 impl Physics {
@@ -100,6 +134,30 @@ impl Physics {
             .ccd_enabled(true);
         let handle = self.world.insert_body(body);
         for b in bricks {
+            // A wheel is round, so it rides up a step instead of stopping
+            // at it.
+            if let Some((r, (point, axis))) = reg
+                .get(b.kind.shape)
+                .and_then(|s| match s.kinetic?.kind {
+                    superbrick_common::kinetic::KineticKind::Wheel(r) => Some(r),
+                    _ => None,
+                })
+                .zip(superbrick_common::kinetic::pivot(reg, b))
+            {
+                // Its middle: on the axis, half way across its width.
+                let (half, mid) = boxes(reg, b).next().expect("a wheel has a box");
+                let at = point + axis * (mid - point).dot(axis);
+                let width = half.as_dvec3().dot(axis.abs());
+                let (turn, angle) = DQuat::from_rotation_arc(DVec3::Y, axis).to_axis_angle();
+                let collider =
+                    ColliderBuilder::cylinder(width as f32, (r as f64 / UNITS_PER_METRE) as f32)
+                        .translation(to_r(at - centre.as_dvec3()))
+                        .rotation(to_r(turn * angle))
+                        .friction(1.0)
+                        .user_data(WHEEL);
+                self.world.insert_collider(collider, Some(handle));
+                continue;
+            }
             for (half, mid) in boxes(reg, b) {
                 let collider = ColliderBuilder::cuboid(half.x, half.y, half.z)
                     .translation(to_r(mid - centre.as_dvec3()))
@@ -239,14 +297,18 @@ impl Physics {
     /// Start driving body `h`: it hovers on springs at `corners` (its
     /// bottom corners, units from its centre in its own frame) and heads
     /// along `forward` (its own frame) as `steer` says.
-    pub fn drive(&mut self, h: RigidBodyHandle, corners: Vec<DVec3>, forward: DVec3) {
+    pub fn drive(&mut self, h: RigidBodyHandle, drive: Drive, forward: DVec3) {
+        self.grip(h, 0.0);
         self.drivers.insert(
             h,
             Driver {
-                corners,
+                corners: drive.corners,
                 forward,
                 throttle: 0.0,
                 steer: 0.0,
+                reach: drive.reach,
+                speed: drive.speed,
+                wheel: drive.wheel,
             },
         );
     }
@@ -263,7 +325,22 @@ impl Physics {
     /// Stop driving body `h`: no more springs or engine.
     pub fn release(&mut self, h: RigidBodyHandle) {
         if self.drivers.remove(&h).is_some() {
+            self.grip(h, 1.0);
             self.world.bodies[h].reset_forces(true);
+        }
+    }
+
+    /// Set the friction of body `h`'s wheels.
+    fn grip(&mut self, h: RigidBodyHandle, friction: f32) {
+        let Some(b) = self.world.bodies.get(h) else {
+            return;
+        };
+        for &c in b.colliders() {
+            if let Some(c) = self.world.colliders.get_mut(c)
+                && c.user_data == WHEEL
+            {
+                c.set_friction(friction);
+            }
         }
     }
 
@@ -277,34 +354,52 @@ impl Physics {
         // At rest every spring is half squeezed and they carry the weight;
         // damped critically.
         let k = 2.0 * mass * GRAVITY / n;
-        let stiffness = k / (HOVER / UNITS_PER_METRE) as f32;
+        let stiffness = k / (d.reach / UNITS_PER_METRE) as f32;
         let damping = 2.0 * (stiffness * n * mass).sqrt() / n;
         let filter = QueryFilter::default().exclude_rigid_body(h);
         let mut pushes: Vec<f32> = Vec::new();
+        let mut level = (rot * d.forward).with_y(0.0).normalize_or_zero();
+        if level == DVec3::ZERO {
+            level = DVec3::X;
+        }
+        // A wheel meets a step with its round front before its axle is
+        // over it: the ground is looked at ahead and behind too, each as
+        // far below as the wheel's rim is there.
+        let looks: &[f64] = if d.wheel > 0.0 {
+            &[0.0, -0.5, 0.5, -0.8, 0.8, -0.95, 0.95]
+        } else {
+            &[0.0]
+        };
+        // From a little inside, so a step it's touching still counts.
+        let start = 2.0;
         for &c in &d.corners {
             let p = pos + rot * c;
-            // From a little inside, so a step it's touching still counts.
-            let start = 2.0;
-            let ray = Ray::new(
-                to_r(p + DVec3::Y * start),
-                rapier3d::math::Vector::new(0.0, -1.0, 0.0),
-            );
-            let reach = ((HOVER + start) / UNITS_PER_METRE) as f32;
-            let ground = self
-                .world
-                .cast_ray(&ray, reach, true, filter)
-                .map(|(_, toi)| toi as f64 * UNITS_PER_METRE - start);
-            // It skims over water as over ground.
+            let ground = looks
+                .iter()
+                .filter_map(|&f| {
+                    let q = p + level * (f * d.wheel);
+                    let ray = Ray::new(
+                        to_r(q + DVec3::Y * start),
+                        rapier3d::math::Vector::new(0.0, -1.0, 0.0),
+                    );
+                    let reach = ((d.reach + start) / UNITS_PER_METRE) as f32;
+                    let rim = d.wheel * (1.0 - (1.0 - f * f).sqrt());
+                    self.world
+                        .cast_ray(&ray, reach, true, filter)
+                        .map(|(_, toi)| toi as f64 * UNITS_PER_METRE - start - rim)
+                })
+                .reduce(f64::min);
+            // A hovering body skims over water as over ground.
             let column = ((p.x as i64).div_euclid(STUD), (p.z as i64).div_euclid(STUD));
             let water = self
                 .water
                 .get(&column)
                 .map(|&(_, top)| p.y - top as f64)
-                .filter(|&gap| gap > -start && gap < HOVER);
+                .filter(|&gap| d.wheel == 0.0 && gap > -start && gap < d.reach);
             let Some(gap) = [ground, water].into_iter().flatten().reduce(f64::min) else {
                 continue;
             };
-            let squeeze = ((HOVER - gap) / HOVER).clamp(0.0, 1.0) as f32;
+            let squeeze = ((d.reach - gap) / d.reach).clamp(0.0, 1.0) as f32;
             let rise = b.linvel().y;
             pushes.push((k * squeeze - damping * rise).max(0.0));
         }
@@ -324,8 +419,8 @@ impl Physics {
         // Stay level: turn the body's up straight towards the sky.
         let tilt = up.cross(Vec3::Y) * UPRIGHT;
         let mut wy = w.y;
-        if grounded {
-            let want = ahead * d.throttle * DRIVE_SPEED;
+        if grounded && d.speed > 0.0 {
+            let want = ahead * d.throttle * d.speed;
             let push = (want - Vec3::new(v.x, 0.0, v.z)) * DRIVE_GRIP * mass;
             b.add_force(rapier3d::math::Vector::new(push.x, 0.0, push.z), true);
             // Held firmly: a lopsided body's tilt corrections leak into

@@ -27,7 +27,7 @@ use superbrick_common::weather::{self, Weather};
 use superbrick_common::world::Brick;
 use superbrick_common::world::World;
 use superbrick_common::worldgen::{GEN_VERSION, WorldGen};
-use superbrick_common::{compress, connect};
+use superbrick_common::{compress, connect, kinetic};
 
 mod grid;
 /// Server tick rate.
@@ -1173,10 +1173,44 @@ impl Server {
         let corners = [(lo.x, lo.z), (hi.x, lo.z), (lo.x, hi.z), (hi.x, hi.z)]
             .map(|(x, z)| DVec3::new(x, lo.y, z) - centre)
             .to_vec();
+        // On wheels if it has any (§5.5): held up at its corners, at the
+        // height of its lowest wheels' axles, just enough that they touch
+        // the ground; driven as fast as its motors turn the wheels that
+        // roll it forward. Otherwise it hovers.
+        let wheels = kinetic::wheels(&self.reg, &c.bricks);
+        let drive = if wheels.is_empty() {
+            physics::Drive::hover(corners)
+        } else {
+            let radius = wheels.iter().map(|w| w.radius).fold(0.0, f64::max);
+            let bottom = wheels
+                .iter()
+                .map(|w| w.centre.y - w.radius)
+                .fold(f64::MAX, f64::min);
+            let speed = wheels
+                .iter()
+                .filter(|w| w.axis.cross(DVec3::Y).dot(forward).abs() > 0.5)
+                .map(|w| (w.speed.abs() as f64 * w.radius / physics::UNITS_PER_METRE) as f32)
+                .fold(0.0, f32::max);
+            physics::Drive {
+                corners: corners
+                    .iter()
+                    .map(|c| DVec3::new(c.x, bottom + radius - centre.y, c.z))
+                    .collect(),
+                reach: 2.0 * (radius + 1.0),
+                speed,
+                wheel: radius,
+            }
+        };
+        let speed = drive.speed;
         c.ride = Some(Driving { client: id });
         c.asleep = false;
         self.physics.wake(c.body);
-        self.physics.drive(c.body, corners, forward);
+        self.physics.drive(c.body, drive, forward);
+        if !wheels.is_empty() && speed == 0.0 {
+            self.clients[i].send(ServerMsg::Chat(
+                "nothing turns its wheels: a powered motor has to".into(),
+            ));
+        }
         let ride = protocol::Ride {
             id: c.id,
             seat: (sit - centre).to_array(),

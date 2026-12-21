@@ -270,7 +270,7 @@ pub struct Renderer {
     avatars: Vec<(DVec3, DQuat)>,
     /// Falling constructs: how far each is drawn as having fallen, and
     /// its sections.
-    constructs: HashMap<u32, (Glide, Vec<(SectionPos, GpuSection)>)>,
+    constructs: HashMap<u32, Loose>,
     /// Turning parts (§5.5) by section: each one's brick position, pivot,
     /// axis and mesh (relative to the section's origin), and how far
     /// round each is turned, by brick position.
@@ -1133,13 +1133,31 @@ impl Renderer {
         }
     }
 
-    pub fn add_construct(&mut self, id: u32, centre: DVec3, meshes: &[(SectionPos, SectionMesh)]) {
+    pub fn add_construct(
+        &mut self,
+        id: u32,
+        centre: DVec3,
+        meshes: &[(SectionPos, SectionMesh)],
+        turners: &[crate::mesh::Turner],
+    ) {
         let gpu = meshes
             .iter()
             .filter(|(_, m)| !m.is_empty())
             .map(|(p, m)| (*p, self.gpu_section(m)))
             .collect();
-        self.constructs.insert(id, (Glide::new(centre), gpu));
+        let parts = turners
+            .iter()
+            .filter(|t| !t.mesh.is_empty())
+            .map(|t| Part {
+                origin: SectionPos::containing(t.at).origin().as_dvec3(),
+                pivot: t.pivot,
+                axis: t.axis,
+                wheel: t.wheel,
+                angle: 0.0,
+                mesh: self.gpu_section(&t.mesh),
+            })
+            .collect();
+        self.constructs.insert(id, (Glide::new(centre), gpu, parts));
     }
 
     pub fn move_construct(&mut self, id: u32, offset: DVec3, rot: DQuat) {
@@ -1152,21 +1170,30 @@ impl Renderer {
     pub fn construct_centres(&self) -> Vec<(u32, DVec3)> {
         self.constructs
             .iter()
-            .map(|(&id, (glide, _))| (id, glide.place(glide.centre).0))
+            .map(|(&id, (glide, ..))| (id, glide.place(glide.centre).0))
             .collect()
     }
 
     /// Where a point of construct `id` is drawn now, given relative to its
     /// centre in its own frame, and how the construct is turned.
     pub fn construct_point(&self, id: u32, local: DVec3) -> Option<(DVec3, DQuat)> {
-        let (glide, _) = self.constructs.get(&id)?;
+        let (glide, ..) = self.constructs.get(&id)?;
         Some(glide.place(glide.centre + local))
     }
 
     /// Move falling constructs on toward their latest server offsets.
     pub fn advance(&mut self, dt: f32) {
-        for (glide, _) in self.constructs.values_mut() {
+        for (glide, _, parts) in self.constructs.values_mut() {
+            let before: Vec<DVec3> = parts.iter().map(|p| glide.place(p.pivot).0).collect();
             glide.advance(dt as f64);
+            let rot = glide.now().1;
+            // A wheel turns as far as it rolls: its rim's speed where it
+            // meets the ground is the speed it moves along.
+            for (p, from) in parts.iter_mut().zip(before) {
+                if let Some(r) = p.wheel {
+                    p.angle += roll(glide.place(p.pivot).0 - from, rot * p.axis, r);
+                }
+            }
         }
     }
 
@@ -1341,10 +1368,15 @@ impl Renderer {
         let moving: Vec<((DVec3, DQuat), &GpuSection)> = self
             .constructs
             .values()
-            .flat_map(|(glide, sections)| {
+            .flat_map(|(glide, sections, parts)| {
                 sections
                     .iter()
                     .map(move |(p, g)| (glide.place(p.origin().as_dvec3()), g))
+                    .chain(parts.iter().map(move |p| {
+                        let (at, rot) = glide.place(p.pivot);
+                        let rot = rot * DQuat::from_axis_angle(p.axis, p.angle);
+                        ((at + rot * (p.origin - p.pivot), rot), &p.mesh)
+                    }))
             })
             .chain(self.turners.iter().flat_map(|(pos, ts)| {
                 let origin = pos.origin().as_dvec3();
@@ -2437,6 +2469,29 @@ fn create_depth(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> w
         .create_view(&Default::default())
 }
 
+/// How far (radians, about `axis`) a wheel of radius `r` turns as it rolls
+/// `moved` along the ground: where it meets the ground, its rim stays put.
+fn roll(moved: DVec3, axis: DVec3, r: f64) -> f64 {
+    moved.dot(axis.cross(DVec3::Y)) / r
+}
+
+/// A loose construct as drawn: its pose, its sections' meshes, and its
+/// turning parts.
+type Loose = (Glide, Vec<(SectionPos, GpuSection)>, Vec<Part>);
+
+/// A construct's turning part, drawn on its own so a wheel can roll.
+struct Part {
+    /// Its mesh's origin, and the point and axis it turns about (all in
+    /// the construct's own frame, as built).
+    origin: DVec3,
+    pivot: DVec3,
+    axis: DVec3,
+    /// A wheel's radius; other parts stay as they are.
+    wheel: Option<f64>,
+    angle: f64,
+    mesh: GpuSection,
+}
+
 /// A construct's pose eased between server updates: each update starts a
 /// straight glide from where it's drawn to the new pose, taking one
 /// server tick, so motion is smooth at the cost of a tick's delay.
@@ -2493,6 +2548,25 @@ impl Glide {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wheels_roll_the_way_they_go() {
+        // Rolling a quarter of its rim along: a quarter turn, and the
+        // point at the bottom (where it touches) stays where it was.
+        let r = 30.0;
+        let moved = DVec3::new(-r * std::f64::consts::FRAC_PI_2, 0.0, 0.0);
+        let a = roll(moved, DVec3::Z, r);
+        assert!((a - std::f64::consts::FRAC_PI_2).abs() < 1e-9);
+        // The point that'll touch next, a quarter turn back: ahead of the
+        // axle, at its height.
+        let ahead = DVec3::new(-r, 0.0, 0.0);
+        let after = moved + DQuat::from_axis_angle(DVec3::Z, a) * ahead;
+        assert!(
+            (after - DVec3::new(moved.x, -r, 0.0)).length() < 1e-9,
+            "{after}"
+        );
+        assert_eq!(roll(DVec3::new(0.0, 0.0, 5.0), DVec3::Z, r), 0.0);
+    }
 
     #[test]
     fn glides_reach_each_target_in_a_tick() {

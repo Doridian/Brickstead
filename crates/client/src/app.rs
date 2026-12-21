@@ -1036,8 +1036,8 @@ impl App {
                         TerrainEvent::Turners(pos, turners) => renderer.set_turners(pos, turners),
                         TerrainEvent::UploadLod(key, lod) => renderer.upload_lod(key, &lod),
                         TerrainEvent::RemoveLod(key) => renderer.remove_lod(key),
-                        TerrainEvent::Construct(id, centre, meshes) => {
-                            renderer.add_construct(id, centre, &meshes)
+                        TerrainEvent::Construct(id, centre, meshes, turners) => {
+                            renderer.add_construct(id, centre, &meshes, &turners)
                         }
                         TerrainEvent::ConstructMove(id, offset, rot) => {
                             renderer.move_construct(id, offset, rot)

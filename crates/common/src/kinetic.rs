@@ -34,6 +34,9 @@ pub enum KineticKind {
     /// Turns with its axis, and meshes with gears whose teeth meet it:
     /// its pitch radius, in units.
     Gear(i32),
+    /// Turns with its axis, and on a vehicle rolls it along the ground:
+    /// its radius, in units.
+    Wheel(i32),
 }
 
 /// A shape's part in rotation.
@@ -209,6 +212,69 @@ pub fn solve(parts: &[Turning], powered: impl Fn(usize) -> bool) -> Vec<f32> {
     out
 }
 
+/// A vehicle's wheel: its centre and radius, and how fast it's driven
+/// (radians per second about its axis, by the right-hand rule; 0 if no
+/// motor turns it), with its axis.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Wheel {
+    pub centre: DVec3,
+    pub radius: f64,
+    pub axis: DVec3,
+    pub speed: f32,
+}
+
+/// The wheels among `bricks` (a vehicle's, in world units), and how fast
+/// its motors drive them: a motor runs if its power network has a panel
+/// or battery (on board, it's assumed to have charge).
+pub fn wheels(reg: &ShapeRegistry, bricks: &[Brick]) -> Vec<Wheel> {
+    use crate::power;
+    let mut world = crate::world::World::new();
+    for &b in bricks {
+        let _ = world.place(reg, b);
+    }
+    let roles = power::Roles::new(reg);
+    let parts: Vec<power::Part> = world
+        .sections()
+        .flat_map(|(pos, s)| power::parts(reg, &roles, pos.origin(), s.iter().map(|(_, b)| b)))
+        .collect();
+    let (of, nets) = power::networks(&parts, |_| true);
+    let turning: Vec<(usize, Turning)> = parts
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| match p.role {
+            power::Role::Turning(t) => Some((i, t)),
+            _ => None,
+        })
+        .collect();
+    let list: Vec<Turning> = turning.iter().map(|t| t.1).collect();
+    let speeds = solve(&list, |k| {
+        let n = &nets[of[turning[k].0]];
+        n.panels > 0.0 || n.capacity > 0.0
+    });
+    turning
+        .iter()
+        .zip(speeds)
+        .filter_map(|(&(_, t), speed)| {
+            let KineticKind::Wheel(r) = t.kind else {
+                return None;
+            };
+            let a = t.axis as usize;
+            let mut centre = DVec3::ZERO;
+            centre[a] = (t.lo + t.hi) as f64 / 2.0;
+            centre[(a + 1) % 3] = t.line[0] as f64;
+            centre[(a + 2) % 3] = t.line[1] as f64;
+            let mut axis = DVec3::ZERO;
+            axis[a] = 1.0;
+            Some(Wheel {
+                centre,
+                radius: r as f64,
+                axis,
+                speed,
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -339,5 +405,37 @@ mod tests {
         assert!(pivot(&reg, &bricks[0]).is_none());
         let (p, axis) = pivot(&reg, &bricks[3]).unwrap();
         assert_eq!((p, axis), (DVec3::new(50.0, 10.0, -60.0), DVec3::Z));
+    }
+
+    #[test]
+    fn a_powered_motor_drives_its_wheel() {
+        use crate::colour;
+        use crate::shape::{BrickKind, Colour};
+        let reg = ShapeRegistry::builtin();
+        let brick = |name: &str, c: Colour, pos: [i64; 3]| Brick {
+            kind: BrickKind {
+                shape: reg.by_name(name).unwrap(),
+                colour: c,
+            },
+            pos: I64Vec3::from_array(pos),
+            orient: Default::default(),
+            flags: Default::default(),
+        };
+        let car = [
+            brick("plate_4x4", colour::COPPER, [0, -4, 0]),
+            brick("motor", colour::BLACK, [0, 0, 0]),
+            brick("axle_2", colour::BLACK, [0, 0, -40]),
+            brick("wheel", colour::BLACK, [-20, -20, -60]),
+        ];
+        let w = wheels(&reg, &car);
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert_eq!(w[0].speed, 0.0, "nothing powers the motor");
+        assert_eq!(w[0].axis, DVec3::Z);
+        assert_eq!(w[0].radius, 30.0);
+        assert_eq!(w[0].centre, DVec3::new(10.0, 10.0, -50.0));
+        let mut powered = car.to_vec();
+        powered.push(brick("solar_panel_2x2", colour::BLACK, [20, 0, 0]));
+        let w = wheels(&reg, &powered);
+        assert!(w[0].speed.abs() > 1.0, "{w:?}");
     }
 }
