@@ -3,15 +3,18 @@
 //! it (`CELL` steps of a sixteenth of a unit) at its bottom. Each tick
 //! the cells that may move are worked through, at most `BUDGET` of them:
 //!
-//! - Water falls into the cell under it, as far as that has room.
 //! - Loose water that lands on natural water joins it, so natural water
 //!   is a sink as well as a source; natural water doesn't spill over
 //!   natural water lower down (a river's falls stay put when stirred).
+//! - Water falls into the cell under it, half of what it holds a tick
+//!   (as far as that has room), so a stream pouring down holds steady.
 //! - What rests on something (a brick or a full cell) spreads to the
-//!   cells beside it that hold less: a share of the difference to each
+//!   cells beside it that hold less: a fifth of the difference to each
 //!   (at least a step where it's two or more higher), so a pool levels
-//!   out to within a step a column and a spill runs on until it's a
-//!   film.
+//!   out to within a step a column, a spill runs on until it's a film,
+//!   and water running on for ever (out of a river) settles into a
+//!   steady stream. Loose water that would spread onto natural water
+//!   lower down goes straight into it.
 //! - Natural water (seas, lakes) never runs dry: what leaves it is made
 //!   good, as in a sandbox game's infinite sea. So a hole dug beside the
 //!   sea floods up to the sea's level, but the sea stays put.
@@ -255,7 +258,10 @@ impl Server {
                 self.hold(c, 0);
                 return true;
             }
-            let m = a.min(CELL - b);
+            // Half of it a tick (all of the last step): a stream pouring
+            // down holds as much on its way as it lets go, so it stays
+            // put to look at.
+            let m = ((a + 1) / 2).min(CELL - b);
             if m > 0 {
                 self.hold(below, b + m);
                 if !natural {
@@ -269,6 +275,12 @@ impl Server {
         if !floor || a == 0 {
             return moved;
         }
+        // Whether loose water put in `n` would land on natural water and
+        // join it (it goes straight in, rather than standing there a tick).
+        let into_sea = |server: &Self, n: Cell| {
+            let (b, under) = server.held((n.0, n.1 - 1, n.2));
+            b >= CELL && under
+        };
         // Spread to the cells beside that hold less, lowest first, each a
         // share of the difference to what's left here.
         let mut lower = Vec::new();
@@ -280,26 +292,28 @@ impl Server {
             let (h, _) = self.held(n);
             // Natural water doesn't spill out over natural water lower down
             // (a river's falls): it would only sink into it again.
-            if natural && h == 0 && {
-                let (b, under) = self.held((n.0, y - 1, n.2));
-                b >= CELL && under
-            } {
+            let sea = h == 0 && into_sea(self, n);
+            if natural && sea {
                 continue;
             }
             if h + 1 < a {
-                lower.push((n, h));
+                lower.push((n, h, sea));
             }
         }
-        lower.sort_by_key(|&(_, h)| h);
+        lower.sort_by_key(|&(_, h, _)| h);
         let mut left = a;
-        let count = lower.len() as i64;
-        for (i, (n, h)) in lower.into_iter().enumerate() {
+        for (n, h, sea) in lower {
             let here = if natural { a } else { left };
             if h + 1 >= here {
                 continue;
             }
-            let t = ((here - h) / (count - i as i64 + 1)).max(1);
-            self.hold(n, h + t);
+            // A fifth of the difference (at least a step): gently, so
+            // water running on for ever (out of a river) settles into a
+            // steady stream rather than sloshing from cell to cell.
+            let t = ((here - h) / 5).max(1);
+            if !sea {
+                self.hold(n, h + t);
+            }
             left -= t;
         }
         if left != a {

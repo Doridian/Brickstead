@@ -1000,6 +1000,13 @@ impl Terrain {
         let stud = superbrick_common::lattice::UNITS_PER_STUD as i64;
         let base = section.origin().y * q as i64;
         for (x, z, spans) in cols {
+            // Held steady against what we have (`water::steady`): if it's
+            // the same, there's nothing to do.
+            let old = self.world.section(section).map(|s| s.water().column(x, z).to_vec()).unwrap_or_default();
+            let spans = superbrick_common::water::steady(&old, &spans);
+            if spans == old {
+                continue;
+            }
             // Spread the water's new spans over whole sections: what this
             // section holds of each.
             let world_spans: Vec<(i64, i64, bool)> = spans

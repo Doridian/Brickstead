@@ -4008,3 +4008,97 @@ fn wake_demo() {
     server.save();
     std::fs::write(dir.join("world.txt"), "name=Wakes (seed 1)\nseed=1\n").unwrap();
 }
+
+/// A river let out over a beach into the sea: the water runs on for ever,
+/// but steadily, so what's drawn of it (each column's water to the
+/// nearest unit) soon stops changing, and none hangs at the sea's edge.
+#[test]
+fn water_running_out_of_a_river_runs_steadily() {
+    use superbrick_common::colour as c;
+    use superbrick_common::orientation::Orientation;
+    let mut server = Server::new(1, None);
+    let at = I64Vec3::new(0, 3000, -400);
+    let _a = join(&mut server, at.as_dvec3());
+    let id = Orientation::IDENTITY;
+    let q = superbrick_common::water::Q;
+    // Along x: the river (0..4), two plates up, the beach (4..14) and the
+    // sea (14..20), 4 studs wide, walled round. The beach's floor tops out
+    // at `f`, then
+    // a plate lower from 9 on; the sea's lies two plates lower still,
+    // full of natural water up to the beach's.
+    let f = at.y + 4;
+    for x in -1..21 {
+        for z in -1..5 {
+            let wall = x == -1 || x == 20 || z == -1 || z == 4;
+            let y = match x {
+                _ if wall => at.y + 8,
+                ..4 => at.y + 8,
+                9..14 => at.y - 4,
+                14.. => at.y - 12,
+                _ => at.y,
+            };
+            // Solid down to the sea's floor.
+            for y in (at.y - 12..=y).step_by(4) {
+                put_piece(&mut server, "plate_1x1", c::DARK_GREY, id, at + I64Vec3::new(x * 10, y - at.y, z * 10), true);
+            }
+            if wall {
+                for k in 0..3 {
+                    put_piece(&mut server, "brick_1x1", c::DARK_GREY, id, at + I64Vec3::new(x * 10, 12 + 12 * k, z * 10), true);
+                }
+            }
+        }
+    }
+    server.world.flood(WorldBox {
+        min: I64Vec3::new(at.x + 140, f - 12, at.z),
+        max: I64Vec3::new(at.x + 200, f - 4, at.z + 40),
+    });
+    server.world.flood(WorldBox {
+        min: I64Vec3::new(at.x, f + 8, at.z),
+        max: I64Vec3::new(at.x + 40, f + 16, at.z + 40),
+    });
+    server.stir(WorldBox {
+        min: I64Vec3::new(at.x, f - 12, at.z),
+        max: I64Vec3::new(at.x + 200, f + 16, at.z + 40),
+    });
+    // As a client has it (`water::steady`) and draws it: each span's ends
+    // to the nearest unit.
+    use superbrick_common::water::{Span, steady};
+    let base = (f - 40) * q;
+    let column = |server: &Server, x: i64, z: i64| -> Vec<Span> {
+        server
+            .world
+            .water_spans(at.x / 10 + x, at.z / 10 + z, base, (f + 40) * q)
+            .iter()
+            .map(|&(lo, hi, natural)| Span { lo: (lo - base) as u16, hi: (hi - base) as u16, natural })
+            .collect()
+    };
+    let cols: Vec<(i64, i64)> = (0..4).flat_map(|z| (0..20).map(move |x| (x, z))).collect();
+    let mut client: Vec<Vec<Span>> = vec![Vec::new(); cols.len()];
+    let see = |server: &Server, client: &mut Vec<Vec<Span>>| -> Vec<Vec<(i64, i64)>> {
+        cols.iter()
+            .zip(client.iter_mut())
+            .map(|(&(x, z), have)| {
+                *have = steady(have, &column(server, x, z));
+                have.iter()
+                    .map(|s| ((s.lo as i64 + q / 2).div_euclid(q), (s.hi as i64 + q / 2).div_euclid(q)))
+                    .filter(|(lo, hi)| hi > lo)
+                    .collect()
+            })
+            .collect()
+    };
+    for _ in 0..600 {
+        server.tick();
+        see(&server, &mut client);
+    }
+    let settled = see(&server, &mut client);
+    let mut changes = 0;
+    for _ in 0..60 {
+        server.tick();
+        let now = see(&server, &mut client);
+        changes += settled.iter().zip(&now).filter(|(a, b)| a != b).count();
+    }
+    // It reaches the sea.
+    let reached = (0..4).any(|z| !settled[(z * 20 + 13) as usize].is_empty());
+    assert!(reached, "runs over the beach: {:?}", &settled[..20]);
+    assert_eq!(changes, 0, "column-ticks drawn differently once running: {:?}", &settled[..20]);
+}

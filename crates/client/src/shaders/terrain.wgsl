@@ -386,7 +386,10 @@ fn view_depth(z: f32) -> f32 {
 @fragment
 fn fs_water(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     let c = water(in, front);
-    if blended_out(in.side, in.rel, in.clip.xy) {
+    // Water's bottom seen from above (under water held up in the air, a
+    // stream pouring off a ledge) is behind its own top: drawn again it
+    // only shows as a dark box.
+    if blended_out(in.side, in.rel, in.clip.xy) || (in.face_edges_colour.x == 3u && !front) {
         discard;
     }
     return c;

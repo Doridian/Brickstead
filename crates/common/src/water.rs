@@ -137,6 +137,48 @@ pub fn column_of(x: i64, z: i64) -> (i64, i64) {
     (x.div_euclid(STUD), z.div_euclid(STUD))
 }
 
+/// How far (steps of `water::Q` a unit) a water surface may move before
+/// we draw it moved: three quarters of a unit.
+const HOLD: u16 = (Q * 3 / 4) as u16;
+
+/// A column's water as the server sends it (`new`), held steady against
+/// what a client has of it (`old`), so a surface that wobbles a step or two
+/// (water running on for ever settles into a small cycle, not a fixed
+/// point: `flow.rs`) isn't drawn flickering across a unit and meshed
+/// again each tick. Spans less than half a unit apart are one (the gap
+/// wouldn't show); an end within `HOLD` of where an overlapping span of
+/// ours ends stays where ours does. Water that's really rising or
+/// falling still moves, by `HOLD` at a time.
+pub fn steady(
+    old: &[Span],
+    new: &[Span],
+) -> Vec<Span> {
+    let mut joined: Vec<Span> = Vec::with_capacity(new.len());
+    for &s in new {
+        match joined.last_mut() {
+            Some(last) if s.lo < last.hi + (Q / 2) as u16 => last.hi = last.hi.max(s.hi),
+            _ => joined.push(s),
+        }
+    }
+    let held: Vec<Span> = joined
+        .iter()
+        .map(|&s| {
+            let mut out = s;
+            if let Some(o) = old.iter().find(|o| o.lo < s.hi && s.lo < o.hi) {
+                if s.lo.abs_diff(o.lo) <= HOLD {
+                    out.lo = o.lo;
+                }
+                if s.hi.abs_diff(o.hi) <= HOLD {
+                    out.hi = o.hi;
+                }
+            }
+            out
+        })
+        .collect();
+    let sound = held.iter().all(|s| s.lo < s.hi) && held.windows(2).all(|w| w[0].hi < w[1].lo);
+    if sound { held } else { joined }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -162,5 +204,19 @@ mod tests {
         assert_eq!(w.volume(), 16);
         assert!(w.remove(3, 4, 0, HEIGHT));
         assert!(w.is_empty());
+    }
+
+    #[test]
+    fn water_is_held_steady_against_small_wobbles() {
+        let span = |lo, hi| Span { lo, hi, natural: false };
+        let old = vec![span(0, 148)];
+        // A step or four either way, or split at a cell's edge: as it was.
+        assert_eq!(steady(&old, &[span(0, 152)]), old);
+        assert_eq!(steady(&old, &[span(0, 127), span(128, 145)]), old);
+        // Really risen: moved.
+        assert_eq!(steady(&old, &[span(0, 170)]), vec![span(0, 170)]);
+        // Gone, or new somewhere else.
+        assert_eq!(steady(&old, &[]), vec![]);
+        assert_eq!(steady(&old, &[span(0, 150), span(300, 310)]), vec![span(0, 148), span(300, 310)]);
     }
 }
