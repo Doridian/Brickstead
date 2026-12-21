@@ -74,6 +74,8 @@ fn category(name: &str) -> usize {
         "plant",
         "seaweed",
         "coral",
+        "fern",
+        "vine",
         "crystal_",
     ]) {
         5

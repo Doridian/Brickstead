@@ -19,7 +19,9 @@
 
 pub mod biome;
 mod features;
+mod groves;
 pub mod noise;
+pub mod relief;
 pub mod roads;
 mod structures;
 pub mod towns;
@@ -42,7 +44,7 @@ use crate::section::{BrickFlags, Section, SectionBrick};
 use crate::shape::{BrickKind, Colour, ShapeId, ShapeRegistry};
 
 /// Bump whenever output changes for any input.
-pub const GEN_VERSION: u16 = 20;
+pub const GEN_VERSION: u16 = 21;
 
 /// The water surface, in units. Columns whose terrain ends below it are
 /// filled with water bricks up to here.
@@ -286,10 +288,29 @@ impl WorldGen {
 
     /// Terrain surface height at a point, in units.
     pub fn surface_height(&self, x: i64, z: i64) -> i64 {
-        let (x, z) = (x as f64, z as f64);
-        let natural = biome::natural_height(self.seed, x, z);
-        let land = towns::flatten(self.seed, x, z, natural).floor() as i64;
-        roads::adjust(self.seed, x as i64, z as i64, land)
+        self.column(x, z).height
+    }
+
+    /// The terrain column at a point: its surface height, the plates left
+    /// open in it under an overhang or through an arch (from, to), and
+    /// whether its ground is bare rock.
+    fn column(&self, x: i64, z: i64) -> Column {
+        let (xf, zf) = (x as f64, z as f64);
+        let natural = biome::natural_relief(self.seed, xf, zf);
+        let land = towns::flatten(self.seed, xf, zf, natural.height).floor() as i64;
+        let height = roads::adjust(self.seed, x, z, land);
+        // Towns and roads fill and level the land: nothing hangs over them.
+        let untouched = height == natural.height.floor() as i64;
+        let carve = natural.carve.filter(|_| untouched).and_then(|(lo, hi)| {
+            let lo = (lo as i64 + PLATE / 2).div_euclid(PLATE) * PLATE;
+            let hi = (hi as i64).div_euclid(PLATE) * PLATE;
+            (hi - lo >= 2 * COURSE).then_some((lo, hi))
+        });
+        Column {
+            height,
+            carve,
+            rock: natural.rock && untouched,
+        }
     }
 
     /// The biome at a point.
@@ -496,7 +517,11 @@ impl WorldGen {
         );
         let carver = underground::Carver::new(self, region.0, region.1);
         let ys = (first * COURSE, (last + 1) * COURSE);
-        let mut open = Open::new(region.0, ys, region.1, !carver.is_empty());
+        let carved = heights
+            .carves
+            .iter()
+            .any(|&(_, lo, hi)| lo < ys.1 && hi > ys.0);
+        let mut open = Open::new(region.0, ys, region.1, !carver.is_empty() || carved);
         if !carver.is_empty() {
             carver.each_open(
                 region.0,
@@ -505,6 +530,16 @@ impl WorldGen {
                 |x, z| heights.at(x, z),
                 |x, y, z| open.set(x, y, z),
             );
+        }
+        // Under overhangs and through arches.
+        for &(k, lo, hi) in &heights.carves {
+            let (i, j) = (k % heights.width, k / heights.width);
+            let (cx, cz) = (heights.x0 / STUD + i, heights.z0 / STUD + j);
+            let mut y = lo.max(ys.0);
+            while y < hi.min(ys.1) {
+                open.set(cx, y.div_euclid(PLATE), cz);
+                y += PLATE;
+            }
         }
         let ground = Ground {
             heights: &heights,
@@ -711,8 +746,22 @@ impl WorldGen {
                 .expect("pieces are not empty");
             let depth = surface - top;
             let p = I64Vec3::new(x + cx * STUD, y, z + cz * STUD);
+            let biome = heights.biome_at(p.x, p.z);
+            let (rocky, steep) = (cz..cz + sz)
+                .flat_map(|j| (cx..cx + sx).map(move |i| (i, j)))
+                .map(|(i, j)| heights.rocky_at(x + i * STUD, z + j * STUD))
+                .fold((false, 0), |(r, s), (r2, s2)| (r || r2, s.max(s2)));
             let mut colour = volcano::ground(self.seed, p.x, p.z, surface, depth)
-                .unwrap_or_else(|| biome::ground(heights.biome_at(p.x, p.z), surface, depth));
+                .or_else(|| {
+                    let ground = relief::Ground {
+                        surface,
+                        depth,
+                        rocky,
+                        steep,
+                    };
+                    relief::paint(self.seed, biome, p.x, y, p.z, ground)
+                })
+                .unwrap_or_else(|| biome::ground(biome, surface, depth));
             if colour == colour::DARK_GREY {
                 colour = self.stone(p);
             }
@@ -780,6 +829,18 @@ fn cover(mask: &mut [bool], wx: i64, wz: i64, mut f: impl FnMut(i64, i64, i64, i
     }
 }
 
+/// A terrain column: see [`WorldGen::column`].
+#[derive(Clone, Copy, Debug)]
+struct Column {
+    height: i64,
+    carve: Option<(i64, i64)>,
+    rock: bool,
+}
+
+/// A column steeper than this many units to the next stud column is
+/// bare rock.
+const STEEP: i64 = 2 * COURSE;
+
 /// Surface heights per stud column around a section, including the
 /// margin that overlapping slots reach into.
 struct Heights {
@@ -790,6 +851,11 @@ struct Heights {
     data: Vec<i64>,
     /// The biome of each stud column.
     biomes: Vec<Biome>,
+    /// Each column's open band, if any, whether it's bare rock, and how
+    /// steep it is (the most it differs from a neighbour, in units).
+    carves: Vec<(i64, i64, i64)>,
+    rocky: Vec<bool>,
+    slope: Vec<i64>,
     min: i64,
     max: i64,
 }
@@ -800,11 +866,36 @@ impl Heights {
         let width = (SIZE + 2 * MAX_SLOT) / STUD;
         let mut data = Vec::with_capacity((width * width) as usize);
         let mut biomes = Vec::with_capacity((width * width) as usize);
+        let mut carves = Vec::new();
+        let mut rocky = Vec::with_capacity((width * width) as usize);
         for j in 0..width {
             for i in 0..width {
                 let (x, z) = (x0 + i * STUD + STUD / 2, z0 + j * STUD + STUD / 2);
-                data.push(wg.surface_height(x, z));
+                let c = wg.column(x, z);
+                data.push(c.height);
                 biomes.push(wg.biome(x, z));
+                rocky.push(c.rock);
+                if let Some((lo, hi)) = c.carve {
+                    carves.push((j * width + i, lo, hi));
+                }
+            }
+        }
+        // Steep columns are rock too.
+        let mut slope = vec![0; data.len()];
+        for j in 0..width {
+            for i in 0..width {
+                let k = (j * width + i) as usize;
+                let h = data[k];
+                slope[k] = [(-1, 0), (1, 0), (0, -1), (0, 1)]
+                    .iter()
+                    .filter_map(|&(di, dj)| {
+                        let (a, b) = (i + di, j + dj);
+                        ((0..width).contains(&a) && (0..width).contains(&b))
+                            .then(|| (data[(b * width + a) as usize] - h).abs())
+                    })
+                    .max()
+                    .unwrap_or(0);
+                rocky[k] |= slope[k] > STEEP;
             }
         }
         let max = data.iter().copied().max().expect("heightmap is not empty");
@@ -815,6 +906,9 @@ impl Heights {
             width,
             data,
             biomes,
+            carves,
+            rocky,
+            slope,
             min,
             max,
         }
@@ -831,6 +925,14 @@ impl Heights {
     fn biome_at(&self, x: i64, z: i64) -> Biome {
         let (i, j) = ((x - self.x0) / STUD, (z - self.z0) / STUD);
         self.biomes[(j * self.width + i) as usize]
+    }
+
+    /// Whether the stud column starting at world (x, z) is bare rock, and
+    /// how steep it is.
+    fn rocky_at(&self, x: i64, z: i64) -> (bool, i64) {
+        let (i, j) = ((x - self.x0) / STUD, (z - self.z0) / STUD);
+        let k = (j * self.width + i) as usize;
+        (self.rocky[k], self.slope[k])
     }
 
     /// Highest stud column in a footprint starting at (x, z).

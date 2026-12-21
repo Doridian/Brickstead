@@ -394,6 +394,82 @@ fn tuft(name: &str) -> BrickShape {
     )
 }
 
+/// A fern: eight fronds arching out from a little boss on a 2×2 base,
+/// their tips drooping to the corners and sides.
+fn fern(name: &str) -> BrickShape {
+    let h = B + P;
+    let c = S;
+    let p = IVec3::new;
+    let mut faces = loft(c, c, &[(0, round(c, c, 3)), (P, round(c, c, 3))]);
+    let dirs = [
+        (1, 0),
+        (1, 1),
+        (0, 1),
+        (-1, 1),
+        (-1, 0),
+        (-1, -1),
+        (0, -1),
+        (1, -1),
+    ];
+    for (k, &(dx, dz)) in dirs.iter().enumerate() {
+        // Diagonal fronds reach as far out as the straight ones.
+        let (mid, tip) = if dx != 0 && dz != 0 { (4, 6) } else { (5, 9) };
+        let top = if k % 2 == 0 { h } else { h - 3 };
+        let (px, pz) = (-dz, dx);
+        let at = |r: i32, y: i32, w: i32| p(c + dx * r + px * w, y, c + dz * r + pz * w);
+        let (bl, br) = (at(1, P, -1), at(1, P, 1));
+        let (ml, mr) = (at(mid, top, -2), at(mid, top, 2));
+        let end = at(tip, P + 2, 0);
+        both_sides(&mut faces, [bl, br, mr, ml], p(0, 1, 0));
+        both_sides(&mut faces, [ml, mr, end, end], p(0, 1, 0));
+    }
+    special(
+        name,
+        vec![bx(0, 0, 0, 2 * S, h, 2 * S)],
+        vec![bx(4, 0, 4, 16, P, 16)],
+        faces,
+        connectors(2, 2, None, true),
+    )
+}
+
+/// A vine: a leafy strand hanging four bricks down from a clip on top,
+/// which plugs into the underside of a branch or a canopy.
+fn vine(name: &str) -> BrickShape {
+    let h = 4 * B;
+    let c = S / 2;
+    let p = IVec3::new;
+    let mut faces = loft(c, c, &[(h - P, round(c, c, 3)), (h, round(c, c, 3))]);
+    let sway = [0, 2, 3, 1, -2, -3, -1, 1, 2];
+    let step = (h - P) / (sway.len() as i32 - 1);
+    for k in 0..sway.len() - 1 {
+        let (y1, y0) = (h - P - k as i32 * step, h - P - (k as i32 + 1) * step);
+        let (x1, x0) = (c + sway[k], c + sway[k + 1]);
+        let quad = [
+            p(x1, y1, c - 1),
+            p(x1, y1, c + 1),
+            p(x0, y0, c + 1),
+            p(x0, y0, c - 1),
+        ];
+        both_sides(&mut faces, quad, p(1, 0, 0));
+        // A leaf off alternate sides, pointing down and out.
+        let side = if k % 2 == 0 { 1 } else { -1 };
+        let leaf = [
+            p(x1, y1, c + side),
+            p(x0, y0 + 1, c + side),
+            p(x0 + side, y0 + 2, c + side * 4),
+            p(x0 + side, y0 + 2, c + side * 4),
+        ];
+        both_sides(&mut faces, leaf, p(1, 0, 0));
+    }
+    special(
+        name,
+        vec![bx(0, 0, 0, S, h, S)],
+        vec![bx(2, h - P, 2, 8, h, 8)],
+        faces,
+        connectors(1, 1, Some(h), false),
+    )
+}
+
 /// Seaweed: a ribbon swaying up from a 1×1 plate.
 fn seaweed(name: &str) -> BrickShape {
     let h = 4 * B;
@@ -872,6 +948,8 @@ pub fn all() -> Vec<BrickShape> {
         fiber_holder("fiber_holder"),
         spool("wire_spool", c::BLACK),
         spool("fiber_spool", c::FIBER_ON),
+        fern("fern"),
+        vine("vine"),
     ]
 }
 

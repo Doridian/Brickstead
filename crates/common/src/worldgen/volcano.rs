@@ -113,6 +113,7 @@ fn plan(seed: u64, cx: i64, cz: i64) -> Option<Volcano> {
         return None;
     };
     let radius = 1800.0 + rnd(h, 3) * 1000.0;
+
     let crater = radius * (0.17 + rnd(h, 4) * 0.06);
     let tc = 1.0 - crater / radius;
     let mut height = 1100.0 + rnd(h, 5) * 600.0;
@@ -126,6 +127,15 @@ fn plan(seed: u64, cx: i64, cz: i64) -> Option<Volcano> {
     let rim = base + height * tc * tc;
     let depth = 160.0 + rnd(h, 6) * 120.0;
     let lava = ((rim - depth * 0.6) as i64).div_euclid(PLATE) * PLATE;
+    // A volcano stands alone, well over the land round its foot: not in
+    // among mountains.
+    let around = [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)];
+    if around.iter().any(|&(dx, dz)| {
+        let r = radius + 10.0;
+        biome::land_height(seed, x as f64 + dx * r, z as f64 + dz * r) > (lava - 220) as f64
+    }) {
+        return None;
+    }
     Some(Volcano {
         x,
         z,

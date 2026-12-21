@@ -8,7 +8,7 @@
 //! Player edits don't show in the distance yet.
 
 use glam::{DVec2, DVec3, IVec2};
-use superbrick_common::colour::{BROWN, DARK_GREEN, DARK_GREY};
+use superbrick_common::colour::{BROWN, DARK_GREY};
 use superbrick_common::lattice::SECTION_SIZE;
 use superbrick_common::worldgen::{SEA_LEVEL, Tree, WorldGen, rocks_in, towns, trees_in};
 
@@ -304,16 +304,16 @@ pub fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
             let top = r.ground + if r.big { 2 * 12 } else { 12 };
             cuboid([x, r.ground, z], [x + w, top, z + d], DARK_GREY.0);
         });
-        trees_in(wg, (ox, ox + size), (oz, oz + size), |t| {
+        trees_in(wg, (ox, ox + size), (oz, oz + size), |t: Tree| {
             let (x, z) = (t.x - ox, t.z - oz);
             let top = t.ground + t.trunk;
-            let w = Tree::TRUNK_WIDTH;
+            let w = t.width;
             cuboid([x, t.ground, z], [x + w, top, z + w], BROWN.0);
-            let inset = (Tree::CANOPY_WIDTH - w) / 2;
+            let inset = (t.canopy - w) / 2;
             cuboid(
                 [x - inset, top, z - inset],
-                [x + w + inset, top + Tree::CANOPY_HEIGHT, z + w + inset],
-                DARK_GREEN.0,
+                [x + w + inset, top + t.crown, z + w + inset],
+                t.leaves.0,
             );
         });
     }
@@ -388,6 +388,7 @@ fn raise_towns(
 mod tests {
     use std::collections::HashSet;
 
+    use superbrick_common::colour::{DARK_GREEN, LIME};
     use superbrick_common::shape::ShapeRegistry;
 
     use super::*;
@@ -440,7 +441,7 @@ mod tests {
                 // Trees and rocks are drawn too up to `TREE_LEVEL`.
                 .filter(|q| {
                     level > TREE_LEVEL
-                        || ![DARK_GREEN, BROWN, DARK_GREY]
+                        || ![DARK_GREEN, LIME, BROWN, DARK_GREY]
                             .iter()
                             .any(|c| q.colour == c.0 as u32)
                 })
