@@ -42,9 +42,10 @@ use crate::lattice::{
 use crate::orientation::Orientation;
 use crate::section::{BrickFlags, Section, SectionBrick};
 use crate::shape::{BrickKind, Colour, ShapeId, ShapeRegistry};
+use crate::water::{Span, Water};
 
 /// Bump whenever output changes for any input.
-pub const GEN_VERSION: u16 = 22;
+pub const GEN_VERSION: u16 = 23;
 
 /// The water surface, in units. Columns whose terrain ends below it are
 /// filled with water bricks up to here.
@@ -440,9 +441,16 @@ impl WorldGen {
                 return out;
             }
         }
+        // Water structures build (fountains, pools): the section's water,
+        // where it's inside it.
+        let mut built_water = Vec::new();
         let mut insert =
             |p: I64Vec3, shape: ShapeId, orient: Orientation, colour: Colour, flags| {
                 let local = p - origin;
+                if colour == colour::WATER {
+                    built_water.push((p, shape, orient));
+                    return;
+                }
                 if local.cmpge(I64Vec3::ZERO).all() && local.cmplt(I64Vec3::splat(SIZE)).all() {
                     out.insert(
                         reg,
@@ -594,164 +602,101 @@ impl WorldGen {
             });
         }
 
-        // Water: from each column's terrain top up to the sea, laid in the
-        // same slots and courses as terrain; big bricks where a whole big
-        // slot is open sea, top to bottom of the course.
-        let lowest = heights.min - PLATE;
-        let (first, last) = (
-            origin.y.max(lowest).div_euclid(COURSE),
-            (origin.y + SIZE - 1).min(SEA_LEVEL - 1).div_euclid(COURSE),
-        );
-        for course in first..=last {
-            let y0 = course * COURSE;
-            let parity = course.rem_euclid(2) as usize;
-            let (big, slot) = (self.big[parity], self.small[parity]);
-            let open = |x: i64, z: i64| {
-                let floor = heights.max_over(x, z, big.size);
-                (floor + PLATE / 2).div_euclid(PLATE) * PLATE <= y0
-                    && y0 + COURSE <= SEA_LEVEL - COURSE
-                    && !(0..big.size.1 / STUD).any(|j| {
-                        (0..big.size.0 / STUD).any(|i| {
-                            (0..3).any(|k| {
-                                blocked.contains(&(x / STUD + i, y0 / PLATE + k, z / STUD + j))
-                            })
-                        })
-                    })
-            };
-            big.for_each_slot(origin, |x, z| {
-                if open(x, z) {
-                    emit(I64Vec3::new(x, y0, z), big.shape, big.orient, colour::WATER);
+        // Water: from each column's terrain top up to the sea, and caves
+        // under the sea full of it; around what structures build in it.
+        let mut water = self.lay_water(origin, &heights, &blocked, &flooded, &mut emit);
+        for (p, shape, orient) in built_water {
+            let s = reg.get(shape).expect("built-in shape");
+            for b in s.placed_boxes(orient) {
+                let (lo, hi) = (p + b.min.as_i64vec3() - origin, p + b.max.as_i64vec3() - origin);
+                let (y0, y1) = (lo.y.clamp(0, SIZE), hi.y.clamp(0, SIZE));
+                if y1 <= y0 {
+                    continue;
                 }
-            });
-            slot.for_each_slot(origin, |x, z| {
-                let (bx, bz) = big.containing(x, z);
-                if !open(bx, bz) {
-                    self.flood_slot(&heights, &blocked, x, y0, z, slot, &mut emit)
+                let q = crate::water::Q;
+                for z in (lo.z.max(0) / STUD)..(hi.z.min(SIZE) / STUD) {
+                    for x in (lo.x.max(0) / STUD)..(hi.x.min(SIZE) / STUD) {
+                        water.add(x as usize, z as usize, (y0 * q) as u16, (y1 * q) as u16, true);
+                    }
                 }
-            });
+            }
         }
-        // Caves under the sea are full of it.
-        if !flooded.is_empty() {
-            self.flood_caves(origin, &flooded, &blocked, &mut emit);
-        }
+        out.put_water(water);
         out
     }
 
-    /// Fill the flooded cave cells of the section at `origin` with water:
-    /// per course, whole courses as bricks, the rest as plates, each
-    /// merged into the largest pieces that fit.
-    fn flood_caves(
+    /// The section at `origin`'s water: in each stud column, the plate
+    /// cells from its terrain top up to the sea, and the flooded cave
+    /// cells, but not those structures fill. Where it's cold the top
+    /// plate of the sea is ice, a brick (`emit`ted, merged into the
+    /// largest plates that fit).
+    fn lay_water(
         &self,
         origin: I64Vec3,
-        flooded: &Open,
-        blocked: &Blocked,
-        emit: &mut impl FnMut(I64Vec3, ShapeId, Orientation, Colour),
-    ) {
-        let n = SIZE / STUD;
-        let (sx0, sz0) = (origin.x / STUD, origin.z / STUD);
-        let first = origin.y.div_euclid(COURSE);
-        let last = (origin.y + SIZE - 1).min(SEA_LEVEL - 1).div_euclid(COURSE);
-        for course in first..=last {
-            let y0 = course * COURSE;
-            let layers: Vec<u8> = (0..n * n)
-                .map(|k| {
-                    let (cx, cz) = (sx0 + k % n, sz0 + k / n);
-                    (0..3)
-                        .filter(|&l| {
-                            let y = y0 / PLATE + l;
-                            flooded.get(cx, y, cz) && !blocked.contains(&(cx, y, cz))
-                        })
-                        .fold(0, |bits, l| bits | 1 << l)
-                })
-                .collect();
-            if layers.iter().all(|&b| b == 0) {
-                continue;
-            }
-            let mut piece = |cx: i64, cz: i64, sx: i64, sz: i64, y: i64, brick: bool| {
-                let (shape, orient) = if sx <= sz {
-                    (self.pieces[&(sx, sz, brick)], Orientation::yaw(0))
-                } else {
-                    (self.pieces[&(sz, sx, brick)], Orientation::yaw(1))
-                };
-                let p = I64Vec3::new(origin.x + cx * STUD, y, origin.z + cz * STUD);
-                emit(p, shape, orient, colour::WATER);
-            };
-            let mut mask: Vec<bool> = layers.iter().map(|&b| b == 0b111).collect();
-            cover(&mut mask, n, n, |cx, cz, sx, sz| {
-                piece(cx, cz, sx, sz, y0, true)
-            });
-            for layer in 0..3 {
-                let mut mask: Vec<bool> = layers
-                    .iter()
-                    .map(|&b| b != 0b111 && b & 1 << layer != 0)
-                    .collect();
-                cover(&mut mask, n, n, |cx, cz, sx, sz| {
-                    piece(cx, cz, sx, sz, y0 + layer * PLATE, false)
-                });
-            }
-        }
-    }
-
-    /// Fill the water in one small slot of the course at `y0`: per stud
-    /// column, the plates between its terrain top and the sea.
-    #[allow(clippy::too_many_arguments)]
-    fn flood_slot(
-        &self,
         heights: &Heights,
         blocked: &Blocked,
-        x: i64,
-        y0: i64,
-        z: i64,
-        slot: Pattern,
+        flooded: &Open,
         emit: &mut impl FnMut(I64Vec3, ShapeId, Orientation, Colour),
-    ) {
-        let (wx, wz) = (slot.size.0 / STUD, slot.size.1 / STUD);
-        // Plate layers of this course under water, per column, as bits.
-        let layers: Vec<u8> = (0..wz)
-            .flat_map(|cz| (0..wx).map(move |cx| (cx, cz)))
-            .map(|(cx, cz)| {
-                let (px, pz) = (x + cx * STUD, z + cz * STUD);
+    ) -> Water {
+        let n = SIZE / STUD;
+        let (y_lo, y_hi) = (origin.y, origin.y + SIZE);
+        let mut water = Water::default();
+        let mut ice = vec![false; (n * n) as usize];
+        let q = |y: i64| ((y - origin.y) * crate::water::Q) as u16;
+        for cz in 0..n {
+            for cx in 0..n {
+                let (px, pz) = (origin.x + cx * STUD, origin.z + cz * STUD);
+                let (sx, sz) = (px / STUD, pz / STUD);
+                let mut spans = Vec::new();
                 let h = heights.at(px, pz);
                 let top = (h + PLATE / 2).div_euclid(PLATE) * PLATE;
-                let lo = ((top.max(y0) - y0) / PLATE).min(3);
-                let hi = ((SEA_LEVEL.min(y0 + COURSE) - y0) / PLATE).max(0);
-                (lo..hi)
-                    .filter(|k| !blocked.contains(&(px / STUD, y0 / PLATE + k, pz / STUD)))
-                    .fold(0, |bits, k| bits | 1 << k)
-            })
-            .collect();
-        if layers.iter().all(|&bits| bits == 0) {
-            return;
+                let frozen = top < SEA_LEVEL && heights.biome_at(px, pz) == Biome::Snowy;
+                let mut y = top.max(y_lo.div_euclid(PLATE) * PLATE);
+                while y < SEA_LEVEL.min(y_hi) {
+                    if y >= y_lo && !blocked.contains(&(sx, y / PLATE, sz)) {
+                        if frozen && y + PLATE == SEA_LEVEL {
+                            ice[(cx + cz * n) as usize] = true;
+                        } else {
+                            spans.push(Span {
+                                lo: q(y),
+                                hi: q(y + PLATE),
+                                natural: true,
+                            });
+                        }
+                    }
+                    y += PLATE;
+                }
+                if !flooded.is_empty() {
+                    let mut y = y_lo;
+                    while y < y_hi.min(SEA_LEVEL) {
+                        let cell = y.div_euclid(PLATE);
+                        if flooded.get(sx, cell, sz) && !blocked.contains(&(sx, cell, sz)) {
+                            spans.push(Span {
+                                lo: q(y),
+                                hi: q(y + PLATE),
+                                natural: true,
+                            });
+                        }
+                        y += PLATE;
+                    }
+                }
+                if !spans.is_empty() {
+                    water.set(cx as usize, cz as usize, spans);
+                }
+            }
         }
-        let mut piece = |cx: i64, cz: i64, sx: i64, sz: i64, y: i64, brick: bool| {
-            let (shape, orient) = if sx <= sz {
-                (self.pieces[&(sx, sz, brick)], Orientation::yaw(0))
-            } else {
-                (self.pieces[&(sz, sx, brick)], Orientation::yaw(1))
-            };
-            // Frozen over where it's cold: the top of the water is ice.
-            let top = y + if brick { COURSE } else { PLATE };
-            let (px, pz) = (x + cx * STUD, z + cz * STUD);
-            let colour = if top == SEA_LEVEL && heights.biome_at(px, pz) == Biome::Snowy {
-                colour::ICE
-            } else {
-                colour::WATER
-            };
-            emit(I64Vec3::new(px, y, pz), shape, orient, colour);
-        };
-        let mut mask: Vec<bool> = layers.iter().map(|&bits| bits == 0b111).collect();
-        cover(&mut mask, wx, wz, |cx, cz, sx, sz| {
-            piece(cx, cz, sx, sz, y0, true)
-        });
-        for layer in 0..3 {
-            let mut mask: Vec<bool> = layers
-                .iter()
-                .map(|&bits| bits != 0b111 && bits & 1 << layer != 0)
-                .collect();
-            cover(&mut mask, wx, wz, |cx, cz, sx, sz| {
-                piece(cx, cz, sx, sz, y0 + layer * PLATE, false)
+        if ice.iter().any(|&b| b) {
+            cover(&mut ice, n, n, |cx, cz, sx, sz| {
+                let (shape, orient) = if sx <= sz {
+                    (self.pieces[&(sx, sz, false)], Orientation::yaw(0))
+                } else {
+                    (self.pieces[&(sz, sx, false)], Orientation::yaw(1))
+                };
+                let p = I64Vec3::new(origin.x + cx * STUD, SEA_LEVEL - PLATE, origin.z + cz * STUD);
+                emit(p, shape, orient, colour::ICE);
             });
         }
+        water
     }
 
     /// Plain stone at `p`: grey, then basalt in the deep layers (and
@@ -924,7 +869,6 @@ struct Heights {
     carves: Vec<(i64, i64, i64)>,
     rocky: Vec<bool>,
     slope: Vec<i64>,
-    min: i64,
     max: i64,
 }
 
@@ -967,7 +911,7 @@ impl Heights {
             }
         }
         let max = data.iter().copied().max().expect("heightmap is not empty");
-        let min = data.iter().copied().min().expect("heightmap is not empty");
+
         Self {
             x0,
             z0,
@@ -977,7 +921,6 @@ impl Heights {
             carves,
             rocky,
             slope,
-            min,
             max,
         }
     }
@@ -1003,14 +946,7 @@ impl Heights {
         (self.rocky[k], self.slope[k])
     }
 
-    /// Highest stud column in a footprint starting at (x, z).
-    fn max_over(&self, x: i64, z: i64, size: (i64, i64)) -> i64 {
-        (0..size.1 / STUD)
-            .flat_map(|j| (0..size.0 / STUD).map(move |i| (i, j)))
-            .map(|(i, j)| self.at(x + i * STUD, z + j * STUD))
-            .max()
-            .expect("footprints are not empty")
-    }
+
 
     /// Lowest stud column in a footprint starting at (x, z).
     fn min_over(&self, x: i64, z: i64, size: (i64, i64)) -> i64 {

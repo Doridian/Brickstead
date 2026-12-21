@@ -767,7 +767,11 @@ fn city_park(b: &mut Build, x: i64, y: i64, z: i64, h: u64) {
     // A fountain in the middle, trees and flowers round it.
     let (fx, fz) = (x + 6 * STUD, z + 6 * STUD);
     b.ring(fx, y, fz, 8, 8, 1, 0, colour::LIGHT_GREY);
-    b.fill(fx + STUD, y, fz + STUD, 6, 6, false, colour::WATER);
+    // Water round a pillar (water holds nothing up), the spout on that.
+    for (i, j, w, d) in [(0, 0, 6, 2), (0, 4, 6, 2), (0, 2, 2, 2), (4, 2, 2, 2)] {
+        b.fill(fx + (1 + i) * STUD, y, fz + (1 + j) * STUD, w, d, false, colour::WATER);
+    }
+    b.fill(fx + 3 * STUD, y, fz + 3 * STUD, 2, 2, false, colour::LIGHT_GREY);
     b.put(
         "round_brick_2x2",
         fx + 3 * STUD,

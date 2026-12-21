@@ -1592,44 +1592,6 @@ mod tests {
 
     const SEED: u64 = 0x5eed;
 
-    /// The colour of the brick at `p` in the generated world, if any:
-    /// from its section, or the one under it (where a course straddling
-    /// the two belongs).
-    fn brick_at(reg: &ShapeRegistry, wg: &WorldGen, p: DVec3) -> Option<Colour> {
-        use crate::lattice::SectionPos;
-        let cell = p.floor().as_i64vec3();
-        let here = SectionPos::containing(cell);
-        let below = SectionPos(here.0 - glam::IVec3::Y);
-        let mut world = crate::world::World::new();
-        for pos in [here, below] {
-            let section = wg.generate(reg, pos);
-            for (_, b) in section.iter() {
-                world
-                    .place(
-                        reg,
-                        crate::world::Brick {
-                            kind: b.kind,
-                            pos: pos.origin() + b.pos.get().as_i64vec3(),
-                            orient: b.orient,
-                            flags: b.flags,
-                            state: b.state,
-                        },
-                    )
-                    .unwrap();
-            }
-        }
-        let mut c = None;
-        world.query(
-            reg,
-            crate::lattice::WorldBox {
-                min: cell,
-                max: cell + 1,
-            },
-            |_, b| c = Some(b.kind.colour),
-        );
-        c
-    }
-
     /// Caves under the sea are flooded: a tunnel that climbs through the
     /// seabed is full of water all the way, not a dry hole.
     #[test]
@@ -1654,11 +1616,10 @@ mod tests {
             let p = a + (b - a) * (k as f64 / 20.0);
             let ground = wg.surface_height(p.x as i64, p.z as i64);
             if p.y < (ground - PLATE) as f64 && p.y < (SEA_LEVEL - PLATE) as f64 {
-                assert_eq!(
-                    brick_at(&reg, &wg, p),
-                    Some(colour::WATER),
-                    "dry at {p} (seabed {ground})"
-                );
+                let pos = crate::lattice::SectionPos::containing(p.floor().as_i64vec3());
+                let mut world = crate::world::World::new();
+                world.insert_section(pos, wg.generate(&reg, pos));
+                assert!(world.wet_at(p), "dry at {p} (seabed {ground})");
                 checked += 1;
             }
         }

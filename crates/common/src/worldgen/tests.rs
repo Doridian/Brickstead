@@ -61,9 +61,9 @@ fn golden() {
         let pos = SectionPos::containing(p);
         hash ^= fnv1a(&blob(&reg, &wg, pos)).rotate_left(11 + k as u32);
     }
-    assert_eq!(GEN_VERSION, 22);
+    assert_eq!(GEN_VERSION, 23);
     assert_eq!(
-        hash, 0x3683_93b5_1c3f_e471,
+        hash, 0xfd23_44d8_65b9_a801,
         "worldgen output changed: {hash:#x}"
     );
 }
@@ -288,30 +288,32 @@ fn seas_fill_low_ground() {
             }
         }
     }
+    for dz in -1..=1 {
+        for dy in -1..=0 {
+            for dx in -1..=1 {
+                // And its water.
+                let p = SectionPos(pos.0 + IVec3::new(dx, dy, dz));
+                let mut section = world.section(p).cloned().unwrap_or_default();
+                section.put_water(wg.generate(&reg, p).water().clone());
+                world.insert_section(p, section);
+            }
+        }
+    }
     let column = crate::lattice::WorldBox {
         min: I64Vec3::new(x + 1, SEA_LEVEL - 400, z + 1),
         max: I64Vec3::new(x + 2, SEA_LEVEL + 400, z + 2),
     };
-    let mut top = None;
+    // The bed: the top of the terrain under the column.
+    let mut bed = i64::MIN;
     world.query(&reg, column, |_, b| {
         let h = reg.get(b.kind.shape).unwrap().placed_bounds(b.orient).max.y as i64;
-        if top.is_none_or(|(t, _)| b.pos.y + h > t) {
-            top = Some((b.pos.y + h, b.kind.colour));
-        }
+        bed = bed.max(b.pos.y + h);
     });
-    assert_eq!(top, Some((SEA_LEVEL, crate::colour::WATER)));
-    // Water fills the column from the lake bed up, with no gap.
-    let (mut bed, mut water) = (i64::MIN, 0);
-    world.query(&reg, column, |_, b| {
-        let h = reg.get(b.kind.shape).unwrap().placed_bounds(b.orient).max.y as i64;
-        if b.kind.colour == crate::colour::WATER {
-            water += h;
-        } else {
-            bed = bed.max(b.pos.y + h);
-        }
-    });
-    assert_eq!(bed + water, SEA_LEVEL, "bed {bed}, water {water}");
-    assert!(water > PLATE);
+    // Water fills the column from the lake bed up to the sea, with no gap.
+    let q = crate::water::Q;
+    let spans = world.water_spans(x / STUD, z / STUD, (SEA_LEVEL - 400) * q, (SEA_LEVEL + 400) * q);
+    assert_eq!(spans, vec![(bed * q, SEA_LEVEL * q, true)], "bed {bed}");
+    assert!(SEA_LEVEL - bed > PLATE);
 }
 
 /// Generate the sections around world point (x, z) from the sea floor up

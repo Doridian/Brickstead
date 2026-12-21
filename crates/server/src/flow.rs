@@ -1,38 +1,50 @@
-//! Water that flows back into holes, as in a sandbox game's infinite sea:
-//! a gap below sea level next to water (beside it or above it) fills with
-//! water after a moment, and the water then runs on into the gaps next to
-//! that, sideways and down. Gaps are checked in cells one stud across and
-//! a plate high, each filled with a 1×1 water plate. Only holes opened
-//! where water was or next to it are checked, so dry rooms built below the
-//! sea stay dry until they're breached.
+//! Water that runs (`water.rs` in common for how it's kept). Water lives
+//! in cells a stud across and a plate high, each holding up to a plate of
+//! it (`CELL` steps of a sixteenth of a unit) at its bottom. Each tick the cells that may move are
+//! worked through, at most `BUDGET` of them:
+//!
+//! - Water falls into the cell under it, as far as that has room.
+//! - What rests on something (a brick or a full cell) spreads to the
+//!   cells beside it that hold less: a share of the difference to each
+//!   (at least a step where it's two or more higher), so a pool levels
+//!   out to within a step a column and a spill runs on until it's a
+//!   film.
+//! - Natural water (seas, lakes) never runs dry: what leaves it is made
+//!   good, as in a sandbox game's infinite sea. So a hole dug beside the
+//!   sea floods up to the sea's level, but the sea stays put.
+//!
+//! A cell that moves water wakes the cells round it; one that doesn't
+//! sleeps. Water never climbs (no pressure), so a dry room under the sea
+//! stays dry until it's breached. Each tick's changes go out to players
+//! a section at a time (`ServerMsg::Water`).
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
-use glam::I64Vec3;
-use superbrick_common::colour;
-use superbrick_common::lattice::{UNITS_PER_PLATE, UNITS_PER_STUD, WorldBox};
-use superbrick_common::orientation::Orientation;
-use superbrick_common::protocol::{EditOp, WireBrick};
-use superbrick_common::section::BrickFlags;
-use superbrick_common::shape::BrickKind;
+use glam::{I64Vec3, IVec2};
+use superbrick_common::lattice::{SectionPos, UNITS_PER_PLATE, UNITS_PER_STUD, WorldBox};
+use superbrick_common::protocol::{ServerMsg, WaterColumn};
+use superbrick_common::water::{CELL, COLS, Q};
 use superbrick_common::world::Brick;
-use superbrick_common::worldgen::SEA_LEVEL;
 
 use crate::Server;
 
 const STUD: i64 = UNITS_PER_STUD as i64;
 const PLATE: i64 = UNITS_PER_PLATE as i64;
-/// Ticks before a gap next to water fills: how fast water runs.
-pub const FLOW_TICKS: u64 = 3;
-/// Most cells checked per tick.
-const FLOW_BUDGET: usize = 256;
+/// Most cells worked through a tick.
+const BUDGET: usize = 4096;
 /// Most cells waiting: a breach into a huge dry space floods it bit by bit.
-const FLOW_MAX: usize = 100_000;
+const MAX_WAITING: usize = 200_000;
 
-/// Cells waiting to be checked: when, and the cell's corner.
+/// A cell: stud column x, plate layer, stud column z.
+type Cell = (i64, i64, i64);
+
+/// Cells waiting to be worked through, and the columns changed this tick
+/// (per section, section-local), to send.
 #[derive(Default)]
 pub struct Flow {
-    queue: VecDeque<(u64, I64Vec3)>,
+    queue: VecDeque<Cell>,
+    waiting: HashSet<Cell>,
+    changed: HashMap<SectionPos, BTreeSet<(usize, usize)>>,
 }
 
 impl Flow {
@@ -40,130 +52,230 @@ impl Flow {
     pub fn is_empty(&self) -> bool {
         self.queue.is_empty()
     }
-}
 
-/// The cells (corners) a box covers, below the sea.
-fn cells(b: WorldBox) -> impl Iterator<Item = I64Vec3> {
-    let lo = I64Vec3::new(
-        b.min.x.div_euclid(STUD) * STUD,
-        b.min.y.div_euclid(PLATE) * PLATE,
-        b.min.z.div_euclid(STUD) * STUD,
-    );
-    let top = b.max.y.min(SEA_LEVEL);
-    (lo.y..top).step_by(PLATE as usize).flat_map(move |y| {
-        (lo.z..b.max.z).step_by(STUD as usize).flat_map(move |z| {
-            (lo.x..b.max.x)
-                .step_by(STUD as usize)
-                .map(move |x| I64Vec3::new(x, y, z))
-        })
-    })
-}
-
-fn cell_box(c: I64Vec3) -> WorldBox {
-    WorldBox {
-        min: c,
-        max: c + I64Vec3::new(STUD, PLATE, STUD),
+    fn wake(&mut self, c: Cell) {
+        if self.waiting.len() < MAX_WAITING && self.waiting.insert(c) {
+            self.queue.push_back(c);
+        }
     }
 }
+
+fn section_of(c: Cell) -> SectionPos {
+    SectionPos::containing(I64Vec3::new(c.0 * STUD, c.1 * PLATE, c.2 * STUD))
+}
+
+fn cell_box(c: Cell) -> WorldBox {
+    let min = I64Vec3::new(c.0 * STUD, c.1 * PLATE, c.2 * STUD);
+    WorldBox {
+        min,
+        max: min + I64Vec3::new(STUD, PLATE, STUD),
+    }
+}
+
+/// The cells a box meets.
+fn cells(b: WorldBox) -> impl Iterator<Item = Cell> {
+    let (x0, x1) = (b.min.x.div_euclid(STUD), (b.max.x - 1).div_euclid(STUD));
+    let (y0, y1) = (b.min.y.div_euclid(PLATE), (b.max.y - 1).div_euclid(PLATE));
+    let (z0, z1) = (b.min.z.div_euclid(STUD), (b.max.z - 1).div_euclid(STUD));
+    (y0..=y1).flat_map(move |y| (z0..=z1).flat_map(move |z| (x0..=x1).map(move |x| (x, y, z))))
+}
+
+const BESIDE: [(i64, i64); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
 
 impl Server {
-    /// `b` left the world (or will have by the time the cells are
-    /// checked): water may flow into where it was.
+    /// `b` left the world (or will have by the time the cells are worked
+    /// through): water may run into where it was.
     pub(crate) fn flow_into(&mut self, b: &Brick) {
-        if self.flow.queue.len() >= FLOW_MAX {
-            return;
-        }
-        let due = self.ticks + FLOW_TICKS;
         for bx in self.boxes_of(b) {
-            if bx.min.y >= SEA_LEVEL {
-                continue;
-            }
-            for c in cells(bx) {
-                self.flow.queue.push_back((due, c));
-            }
+            self.stir(bx);
         }
     }
 
-    /// Whether any water brick meets `region`.
-    fn water_in(&self, region: WorldBox) -> bool {
-        let mut wet = false;
-        self.world.query(&self.reg, region, |_, o| {
-            if wet || !colour::is_water(o.kind.colour) {
-                return;
-            }
-            wet = self
-                .boxes_of(&o)
-                .iter()
-                .any(|x| x.min.cmplt(region.max).all() && x.max.cmpgt(region.min).all());
-        });
-        wet
+    /// Wake the cells in and round `b`: something there changed.
+    pub(crate) fn stir(&mut self, b: WorldBox) {
+        let grown = WorldBox {
+            min: b.min - I64Vec3::new(STUD, PLATE, STUD),
+            max: b.max + I64Vec3::new(STUD, PLATE, STUD),
+        };
+        for c in cells(grown) {
+            self.flow.wake(c);
+        }
     }
 
-    /// Fill the cells that are due, if they're still empty and next to
-    /// water; the water then runs on from each filled cell.
-    pub(crate) fn flow(&mut self) {
-        let Some(plate) = self.reg.by_name("plate_1x1") else {
-            return;
-        };
-        let mut budget = FLOW_BUDGET;
-        while budget > 0
-            && let Some(&(due, c)) = self.flow.queue.front()
-            && due <= self.ticks
-        {
-            self.flow.queue.pop_front();
-            budget -= 1;
-            if c.y + PLATE > SEA_LEVEL {
-                continue;
+    /// Take the water out of where `b` goes: it's pushed aside (and
+    /// gone). Sent with the tick's other water.
+    pub(crate) fn dry(&mut self, b: &Brick) {
+        for bx in self.boxes_of(b) {
+            for z in bx.min.z.div_euclid(STUD)..=(bx.max.z - 1).div_euclid(STUD) {
+                for x in bx.min.x.div_euclid(STUD)..=(bx.max.x - 1).div_euclid(STUD) {
+                    let changed = self.world.set_water(x, z, bx.min.y * Q, bx.max.y * Q, &[]);
+                    self.water_changed(x, z, changed);
+                }
             }
-            let water = Brick {
-                kind: BrickKind {
-                    shape: plate,
-                    colour: colour::WATER,
-                },
-                pos: c,
-                orient: Orientation::IDENTITY,
-                flags: BrickFlags::NATURAL,
-                state: 0,
-            };
-            let near = cell_box(c);
-            self.load_around(WorldBox {
-                min: near.min - I64Vec3::new(STUD, PLATE, STUD),
-                max: near.max + I64Vec3::new(STUD, PLATE, STUD),
+        }
+        self.send_water();
+    }
+
+    fn water_changed(&mut self, x: i64, z: i64, sections: Vec<SectionPos>) {
+        let side = COLS as i64;
+        let col = (x.rem_euclid(side) as usize, z.rem_euclid(side) as usize);
+        for s in sections {
+            self.flow.changed.entry(s).or_default().insert(col);
+        }
+    }
+
+    /// How much water cell `c` holds (steps), and whether it's
+    /// natural.
+    fn held(&self, c: Cell) -> (i64, bool) {
+        let base = c.1 * CELL;
+        self.world
+            .water_spans(c.0, c.2, base, base + CELL)
+            .iter()
+            .fold((0, false), |(a, n), &(lo, hi, natural)| (a + hi - lo, n || natural))
+    }
+
+    /// Set cell `c` to hold `amount` of loose water, at its bottom.
+    fn hold(&mut self, c: Cell, amount: i64) {
+        let base = c.1 * CELL;
+        let spans = [(base, base + amount.clamp(0, CELL), false)];
+        let changed = self.world.set_water(c.0, c.2, base, base + CELL, &spans);
+        self.water_changed(c.0, c.2, changed);
+    }
+
+    /// Whether water can't go into cell `c`: a brick fills some of it, or
+    /// it's not loaded.
+    fn blocked(&self, solid: &mut HashMap<Cell, bool>, c: Cell) -> bool {
+        if let Some(&s) = solid.get(&c) {
+            return s;
+        }
+        let s = !self.loaded.contains(&section_of(c)) || {
+            let cell = cell_box(c);
+            let mut hit = false;
+            self.world.query(&self.reg, cell, |_, b| {
+                hit = hit
+                    || self.boxes_of(&b).iter().any(|x| {
+                        x.min.cmplt(cell.max).all() && x.max.cmpgt(cell.min).all()
+                    });
             });
-            if !matches!(self.world.find_overlap(&self.reg, &water), Ok(None)) {
+            hit
+        };
+        solid.insert(c, s);
+        s
+    }
+
+    /// Work through the cells that are waiting, then tell players what
+    /// changed.
+    pub(crate) fn flow(&mut self) {
+        let mut solid = HashMap::new();
+        let mut budget = BUDGET;
+        while budget > 0
+            && let Some(c) = self.flow.queue.pop_front()
+        {
+            self.flow.waiting.remove(&c);
+            budget -= 1;
+            if self.step_cell(&mut solid, c) {
+                let (x, y, z) = c;
+                self.flow.wake(c);
+                self.flow.wake((x, y + 1, z));
+                self.flow.wake((x, y - 1, z));
+                for (dx, dz) in BESIDE {
+                    self.flow.wake((x + dx, y, z + dz));
+                    self.flow.wake((x + dx, y + 1, z + dz));
+                }
+            }
+        }
+        self.send_water();
+    }
+
+    /// Move cell `c`'s water: down, then aside. Returns whether any moved.
+    fn step_cell(&mut self, solid: &mut HashMap<Cell, bool>, c: Cell) -> bool {
+        let (mut a, natural) = self.held(c);
+        if a == 0 || self.blocked(solid, c) {
+            return false;
+        }
+        let mut moved = false;
+        let (x, y, z) = c;
+        let below = (x, y - 1, z);
+        let floor = if self.blocked(solid, below) {
+            true
+        } else {
+            let (b, _) = self.held(below);
+            let m = a.min(CELL - b);
+            if m > 0 {
+                self.hold(below, b + m);
+                if !natural {
+                    a -= m;
+                    self.hold(c, a);
+                }
+                moved = true;
+            }
+            b + m >= CELL
+        };
+        if !floor || a == 0 {
+            return moved;
+        }
+        // Spread to the cells beside that hold less, lowest first, each a
+        // share of the difference to what's left here.
+        let mut lower = Vec::new();
+        for (dx, dz) in BESIDE {
+            let n = (x + dx, y, z + dz);
+            if self.blocked(solid, n) {
                 continue;
             }
-            // Water comes from beside or above, never up from below.
-            let sources = [
-                I64Vec3::new(STUD, 0, 0),
-                I64Vec3::new(-STUD, 0, 0),
-                I64Vec3::new(0, 0, STUD),
-                I64Vec3::new(0, 0, -STUD),
-                I64Vec3::new(0, PLATE, 0),
-            ];
-            let fed = sources.iter().any(|&d| self.water_in(cell_box(c + d)));
-            if !fed {
+            let (h, _) = self.held(n);
+            if h + 1 < a {
+                lower.push((n, h));
+            }
+        }
+        lower.sort_by_key(|&(_, h)| h);
+        let mut left = a;
+        let count = lower.len() as i64;
+        for (i, (n, h)) in lower.into_iter().enumerate() {
+            let here = if natural { a } else { left };
+            if h + 1 >= here {
                 continue;
             }
-            let Ok(r) = self.world.place(&self.reg, water) else {
+            let t = ((here - h) / (count - i as i64 + 1)).max(1);
+            self.hold(n, h + t);
+            left -= t;
+        }
+        if left != a {
+            if !natural {
+                self.hold(c, left);
+            }
+            moved = true;
+        }
+        moved
+    }
+
+    /// Send the water changed since the last time, a section at a time.
+    pub(crate) fn send_water(&mut self) {
+        for (pos, cols) in std::mem::take(&mut self.flow.changed) {
+            let Some(section) = self.world.section(pos) else {
                 continue;
             };
-            let (section, from_version) = self.touched(r.section);
-            self.broadcast_edit(
-                section,
-                from_version,
-                EditOp::Place(WireBrick::new(&water)),
-                None,
-            );
-            self.wake_near(near);
-            // On to the cells it can run into: sideways and down.
-            let due = self.ticks + FLOW_TICKS;
-            for d in &sources[..4] {
-                self.flow.queue.push_back((due, c + *d));
+            let from_version = section.version();
+            let columns: Vec<WaterColumn> = cols
+                .iter()
+                .map(|&(x, z)| WaterColumn::of(section.water(), x, z))
+                .collect();
+            self.world.set_version(pos, from_version + 1);
+            self.modified.insert(pos);
+            self.unsaved.insert(pos);
+            let col = IVec2::new(pos.0.x, pos.0.z);
+            if let Some(top) = self.tops.get_mut(&col) {
+                *top = (*top).max(pos.0.y);
             }
-            self.flow
-                .queue
-                .push_back((due, c - I64Vec3::new(0, PLATE, 0)));
+            for c in self.clients.iter_mut() {
+                if c.sent.contains_key(&col) {
+                    c.send(ServerMsg::Water {
+                        section: pos,
+                        from_version,
+                        columns: columns.clone(),
+                    });
+                }
+            }
+
         }
     }
 }

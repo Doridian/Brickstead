@@ -13,6 +13,7 @@ use crate::cable::LocalCable;
 use crate::lattice::{LocalPos, MAX_BRICK_EXTENT, SECTION_SIZE, UnitBox};
 use crate::orientation::Orientation;
 use crate::shape::{BrickKind, ShapeRegistry};
+use crate::water::{Span, Water};
 
 /// Index of a brick within its section. Slots are reused after removal,
 /// so a slot only identifies a brick until that brick is removed.
@@ -203,6 +204,8 @@ pub struct Section {
     cables: Vec<LocalCable>,
     /// Each slot's brick's setting (a key sensor's key), 0 for most.
     state: Vec<u32>,
+    /// Its water (`water.rs`).
+    water: Water,
 }
 
 impl Section {
@@ -215,9 +218,26 @@ impl Section {
         self.len
     }
 
-    /// No bricks and no cables.
+    /// No bricks, cables or water.
     pub fn is_empty(&self) -> bool {
-        self.len == 0 && self.cables.is_empty()
+        self.len == 0 && self.cables.is_empty() && self.water.is_empty()
+    }
+
+    /// Its water.
+    pub fn water(&self) -> &Water {
+        &self.water
+    }
+
+    /// Set the spans of water column (x, z). Returns whether that changed
+    /// anything. The version is left: water changes are sent a tick's
+    /// worth at a time, each one version (`ServerMsg::Water`).
+    pub fn set_water(&mut self, x: usize, z: usize, spans: Vec<Span>) -> bool {
+        self.water.set(x, z, spans)
+    }
+
+    /// Replace all its water (as generated or loaded).
+    pub fn put_water(&mut self, water: Water) {
+        self.water = water;
     }
 
     /// The cables kept here.

@@ -332,6 +332,11 @@ pub fn mesh_section_with(
             side.studs.push((p[(a + 1) % 3], p[(a + 2) % 3], colour.0));
         }
     }
+    if !section.water().is_empty() {
+        water_faces(world, pos, &mut layers[1]);
+        let all = UnitBox::new(IVec3::ZERO, IVec3::splat(superbrick_common::lattice::SECTION_SIZE));
+        extent = Some(extent.map_or(all, |e| UnitBox::new(e.min.min(all.min), e.max.max(all.max))));
+    }
     let (cables, glass_cables) = crate::cables::mesh(reg, world, pos);
     let Some(extent) = extent else {
         return SectionMesh {
@@ -406,6 +411,112 @@ pub fn mesh_section_with(
     out.studs.append(&mut clear.studs);
     out.studs.append(&mut glass.studs);
     out
+}
+
+/// The faces of section `pos`'s water that don't meet more water, as
+/// emitters on `planes`: a column's top unless water goes on above it, its
+/// bottom, and its sides where the column beside it isn't wet. Levels in
+/// steps of `1 / Q` unit are drawn to the nearest unit.
+fn water_faces(world: &World, pos: SectionPos, planes: &mut HashMap<(u8, i32), Side>) {
+    use superbrick_common::water::{COLS, HEIGHT, Q};
+    let Some(section) = world.section(pos) else {
+        return;
+    };
+    let water = section.water();
+    let n = COLS as i64;
+    let stud = UNITS_PER_STUD;
+    let (sx, sz) = (pos.0.x as i64 * n, pos.0.z as i64 * n);
+    let base = pos.origin().y * Q;
+    let top = HEIGHT as i64;
+    // Wet runs of column (x, z) (section-local, may be outside the
+    // section) between `lo` and `hi`, local steps, kinds merged.
+    let runs = |x: i64, z: i64, lo: i64, hi: i64| -> Vec<(i64, i64)> {
+        let spans: Vec<(i64, i64)> = if (0..n).contains(&x) && (0..n).contains(&z) && lo >= 0 && hi <= top {
+            water
+                .column(x as usize, z as usize)
+                .iter()
+                .map(|s| (s.lo as i64, s.hi as i64))
+                .collect()
+        } else {
+            world
+                .water_spans(sx + x, sz + z, base + lo, base + hi)
+                .into_iter()
+                .map(|(a, b, _)| (a - base, b - base))
+                .collect()
+        };
+        let mut out: Vec<(i64, i64)> = Vec::new();
+        for (a, b) in spans {
+            let (a, b) = (a.max(lo), b.min(hi));
+            if b <= a {
+                continue;
+            }
+            match out.last_mut() {
+                Some(l) if l.1 >= a => l.1 = l.1.max(b),
+                _ => out.push((a, b)),
+            }
+        }
+        out
+    };
+    let unit = |v: i64| ((v + Q / 2).div_euclid(Q)) as i32;
+    let colour = superbrick_common::colour::WATER.0;
+    let mut push = |face: u8, plane: i32, rect: Rect| {
+        planes.entry((face, plane)).or_default().emit.push(Emitter {
+            rect,
+            colour,
+            under: None,
+        });
+    };
+    for (cx, cz, _) in water.columns() {
+        let (x, z) = (cx as i64, cz as i64);
+        let (x0, z0) = (cx as i32 * stud, cz as i32 * stud);
+        let flat = Rect {
+            u0: z0,
+            v0: x0,
+            u1: z0 + stud,
+            v1: x0 + stud,
+        };
+        for (lo, hi) in runs(x, z, 0, top) {
+            let (ul, uh) = (unit(lo), unit(hi));
+            if uh <= ul {
+                continue;
+            }
+            if hi < top || runs(x, z, top, top + 1).is_empty() {
+                push(2, uh, flat);
+            }
+            if lo > 0 || runs(x, z, -1, 0).is_empty() {
+                push(3, ul, flat);
+            }
+            for (face, dx, dz) in [(0u8, 1i64, 0i64), (1, -1, 0), (4, 0, 1), (5, 0, -1)] {
+                let beside = runs(x + dx, z + dz, lo, hi);
+                // The parts of lo..hi not wet beside.
+                let mut at = lo;
+                let mut open = Vec::new();
+                for (a, b) in beside.into_iter().chain([(hi, hi)]) {
+                    if a > at {
+                        open.push((at, a));
+                    }
+                    at = at.max(b);
+                }
+                for (a, b) in open {
+                    let (ua, ub) = (unit(a), unit(b));
+                    if ub <= ua {
+                        continue;
+                    }
+                    let (plane, rect) = match face {
+                        0 | 1 => (
+                            x0 + if face == 0 { stud } else { 0 },
+                            Rect { u0: ua, v0: z0, u1: ub, v1: z0 + stud },
+                        ),
+                        _ => (
+                            z0 + if face == 4 { stud } else { 0 },
+                            Rect { u0: x0, v0: ua, u1: x0 + stud, v1: ub },
+                        ),
+                    };
+                    push(face, plane, rect);
+                }
+            }
+        }
+    }
 }
 
 /// The top of a key sensor's cap `cap` (in its shape's own frame) cut in
@@ -576,40 +687,17 @@ impl Shares {
 /// A swell cell's share (cell `(cx, cz)` of a surface at height `y`): by
 /// how deep the water under each of its stud columns is, none where one
 /// isn't water just under the surface.
-fn cell_share(reg: &ShapeRegistry, world: &World, y: i64, cx: i64, cz: i64) -> f64 {
-    const N: usize = (swell::CELL / UNITS_PER_STUD as i64) as usize;
-    let stud = UNITS_PER_STUD as i64;
-    let (x0, z0) = (cx * swell::CELL, cz * swell::CELL);
+fn cell_share(_reg: &ShapeRegistry, world: &World, y: i64, cx: i64, cz: i64) -> f64 {
+    use superbrick_common::water::Q;
+    let n = swell::CELL / UNITS_PER_STUD as i64;
     let full = swell::FULL_DEPTH as i64;
-    let query = superbrick_common::lattice::WorldBox {
-        min: I64Vec3::new(x0, y - full, z0),
-        max: I64Vec3::new(x0 + swell::CELL, y, z0 + swell::CELL),
-    };
-    let mut depth = [0i64; N * N];
-    let mut top = [false; N * N];
-    world.query(reg, query, |_, b| {
-        if !superbrick_common::colour::is_water(b.kind.colour) {
-            return;
-        }
-        let Some(sh) = reg.get(b.kind.shape) else {
-            return;
-        };
-        for bx in sh.placed_boxes(b.orient) {
-            let w = bx.to_world(b.pos);
-            let (lo, hi) = (w.min.y.max(y - full), w.max.y.min(y));
-            if hi <= lo {
-                continue;
-            }
-            for i in 0..N * N {
-                let (x, z) = (x0 + (i % N) as i64 * stud, z0 + (i / N) as i64 * stud);
-                if (w.min.x..w.max.x).contains(&x) && (w.min.z..w.max.z).contains(&z) {
-                    depth[i] += hi - lo;
-                    top[i] |= w.max.y >= y;
-                }
-            }
-        }
-    });
-    swell::cell_share((0..N * N).map(|i| top[i].then_some(depth[i] as f64)))
+    swell::cell_share((0..n * n).map(|i| {
+        let (x, z) = (cx * n + i % n, cz * n + i / n);
+        let spans = world.water_spans(x, z, (y - full) * Q, y * Q + Q);
+        // Wet just under the surface (to the nearest unit), and how deep.
+        let wet = spans.last().is_some_and(|s| (s.1 - y * Q).abs() <= Q / 2);
+        wet.then(|| spans.iter().map(|s| (s.1.min(y * Q) - s.0) as f64 / Q as f64).sum())
+    }))
 }
 
 /// Mesh one side of one plane. `swell`, for water's top surface, gives
@@ -869,21 +957,10 @@ mod tests {
             .placed_bounds(Orientation::yaw(0))
             .size();
         let water = |world: &mut World, pos: I64Vec3| {
-            world
-                .place(
-                    &reg,
-                    Brick {
-                        kind: BrickKind {
-                            shape: reg.by_name("plate_1x1").unwrap(),
-                            colour: superbrick_common::colour::WATER,
-                        },
-                        pos,
-                        orient: Orientation::yaw(0),
-                        flags: BrickFlags::default(),
-                        state: 0,
-                    },
-                )
-                .unwrap();
+            world.flood(superbrick_common::lattice::WorldBox {
+                min: pos,
+                max: pos + I64Vec3::new(10, 4, 10),
+            });
         };
         for y in (0..size.y as i64).step_by(4) {
             for z in (90..110 + size.z as i64).step_by(10) {
@@ -1028,8 +1105,11 @@ mod tests {
         let water = superbrick_common::colour::WATER;
         // (Inside one cell of the swell's grid, which cuts the surface.)
         put("brick_2x2", [80, 100, 80], Colour(0));
-        put("plate_2x2", [80, 112, 80], water);
-        put("plate_2x2", [100, 112, 80], water);
+        let _ = water;
+        world.flood(superbrick_common::lattice::WorldBox {
+            min: I64Vec3::new(80, 112, 80),
+            max: I64Vec3::new(120, 116, 100),
+        });
         let m = mesh_section(&reg, &world, SectionPos(Default::default()));
         let (opaque, clear) = m.quads.split_at(m.quads.len() - m.clear_quads as usize);
         // The brick's top still shows, through the water.
@@ -1055,23 +1135,11 @@ mod tests {
         let mut world = World::new();
         let water = superbrick_common::colour::WATER;
         // 160 × 160, seven courses (84 units) deep.
-        for y in 0..7 {
-            for i in 0..8 {
-                for j in 0..4 {
-                    let b = Brick {
-                        kind: BrickKind {
-                            shape: reg.by_name("brick_2x4").unwrap(),
-                            colour: water,
-                        },
-                        pos: I64Vec3::new(i * 20, y * 12, j * 40),
-                        orient: Orientation::IDENTITY,
-                        flags: BrickFlags::default(),
-                        state: 0,
-                    };
-                    world.place(&reg, b).unwrap();
-                }
-            }
-        }
+        let _ = water;
+        world.flood(superbrick_common::lattice::WorldBox {
+            min: I64Vec3::ZERO,
+            max: I64Vec3::new(160, 84, 160),
+        });
         let m = mesh_section(&reg, &world, SectionPos(Default::default()));
         let tops: Vec<&Quad> = m.quads.iter().filter(|q| q.face() == 2).collect();
         assert_eq!(tops.len(), 16, "one per 40 × 40 cell");

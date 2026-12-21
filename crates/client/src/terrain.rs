@@ -24,12 +24,19 @@ use glam::{DVec3, I64Vec3, IVec2, IVec3};
 use superbrick_common::connect;
 use superbrick_common::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE, SectionPos, WorldBox};
 use superbrick_common::orientation::Dir;
-use superbrick_common::protocol::{ClientMsg, EditOp, SectionData, ServerMsg};
+use superbrick_common::protocol::{ClientMsg, EditOp, SectionData, ServerMsg, WaterColumn};
 use superbrick_common::shape::ShapeRegistry;
 use superbrick_common::world::{Brick, World};
 use superbrick_common::worldgen::GEN_VERSION;
 
 use crate::jobs::{self, Context, Done, Job, Jobs};
+
+/// A change the server sent to a section: an edit, or water that moved.
+#[derive(Clone, Debug)]
+enum Change {
+    Op(EditOp),
+    Water(Vec<WaterColumn>),
+}
 use crate::light::{self, Roof, Roofs};
 use crate::lod::{self, LodKey, LodMesh};
 use crate::mesh::SectionMesh;
@@ -130,7 +137,7 @@ pub struct Terrain {
     /// Sections edited while a mesh job for them was running.
     remesh: HashSet<SectionPos>,
     /// Edits for sections still loading, in order.
-    pending_edits: HashMap<SectionPos, Vec<(u64, EditOp)>>,
+    pending_edits: HashMap<SectionPos, Vec<(u64, Change)>>,
     /// Our own edits, applied ahead of the server's answer, oldest first.
     predictions: Vec<Prediction>,
     /// Predictions taken off by `rewind`, newest first, for `replay`.
@@ -304,10 +311,19 @@ impl Terrain {
             } => {
                 // The server's edits apply beneath our predictions.
                 self.rewind();
-                self.edit(section, from_version, op, emit);
+                self.edit(section, from_version, Change::Op(op), emit);
                 if let Some(seq) = seq {
                     self.unwound.retain(|p| p.seq != seq);
                 }
+                self.replay();
+            }
+            ServerMsg::Water {
+                section,
+                from_version,
+                columns,
+            } => {
+                self.rewind();
+                self.edit(section, from_version, Change::Water(columns), emit);
                 self.replay();
             }
             ServerMsg::Rejected { seq } => {
@@ -615,20 +631,24 @@ impl Terrain {
     }
 
     /// The first brick along a ray, with the face hit and the distance.
+    /// (Water isn't bricks: aiming goes through it.)
     pub fn raycast(&self, origin: DVec3, dir: DVec3, max: f64) -> Option<(Brick, Dir, f64)> {
-        // Aim through water, at what's under it.
-        let hit = self
-            .world
-            .raycast_by(&self.ctx.reg, origin, dir, max, |b| {
-                !superbrick_common::colour::is_water(b.kind.colour)
-            })?;
+        let hit = self.world.raycast_by(&self.ctx.reg, origin, dir, max, |_| true)?;
         Some((self.world.get(hit.brick)?, hit.face, hit.t))
     }
 
-    /// Every occupancy box of the solid (not water) bricks whose bounds
-    /// meet `region`: what walking collides with.
-    pub fn solid_boxes(&self, region: WorldBox, f: impl FnMut(WorldBox)) {
-        self.boxes(region, false, f);
+    /// Every occupancy box of the bricks whose bounds meet `region`: what
+    /// walking collides with.
+    pub fn solid_boxes(&self, region: WorldBox, mut f: impl FnMut(WorldBox)) {
+        let reg = &self.ctx.reg;
+        self.world.query(reg, region, |_, b| {
+            let Some(shape) = reg.get(b.kind.shape) else {
+                return;
+            };
+            for bx in shape.placed_boxes(b.orient) {
+                f(bx.to_world(b.pos));
+            }
+        });
     }
 
     /// The bricks of loose constructs meeting `min..max`, each box as the
@@ -676,24 +696,21 @@ impl Terrain {
         }
     }
 
-    /// Every occupancy box of the water bricks meeting `region`.
-    pub fn water_boxes(&self, region: WorldBox, f: impl FnMut(WorldBox)) {
-        self.boxes(region, true, f);
-    }
-
-    fn boxes(&self, region: WorldBox, water: bool, mut f: impl FnMut(WorldBox)) {
-        let reg = &self.ctx.reg;
-        self.world.query(reg, region, |_, b| {
-            if superbrick_common::colour::is_water(b.kind.colour) != water {
-                return;
+    /// The water meeting `region`, as a box per stud column's span (its
+    /// level rounded up to a unit).
+    pub fn water_boxes(&self, region: WorldBox, mut f: impl FnMut(WorldBox)) {
+        let q = superbrick_common::water::Q;
+        let stud = superbrick_common::lattice::UNITS_PER_STUD as i64;
+        for z in region.min.z.div_euclid(stud)..=(region.max.z - 1).div_euclid(stud) {
+            for x in region.min.x.div_euclid(stud)..=(region.max.x - 1).div_euclid(stud) {
+                for (lo, hi, _) in self.world.water_spans(x, z, region.min.y * q, region.max.y * q) {
+                    f(WorldBox {
+                        min: I64Vec3::new(x * stud, lo.div_euclid(q), z * stud),
+                        max: I64Vec3::new((x + 1) * stud, (hi + q - 1).div_euclid(q), (z + 1) * stud),
+                    });
+                }
             }
-            let Some(shape) = reg.get(b.kind.shape) else {
-                return;
-            };
-            for bx in shape.placed_boxes(b.orient) {
-                f(bx.to_world(b.pos));
-            }
-        });
+        }
     }
 
     /// Whether we have the section at `p` (or know it's empty sky), so
@@ -711,7 +728,7 @@ impl Terrain {
     /// without overlapping anything but water and connects to something
     /// (§6).
     pub fn can_place(&self, brick: &Brick) -> bool {
-        connect::displaced(&self.ctx.reg, &self.world, brick).is_some()
+        connect::placeable(&self.ctx.reg, &self.world, brick)
     }
 
     /// Apply our own edit `seq` straight away, ahead of the server's answer
@@ -884,7 +901,7 @@ impl Terrain {
         &mut self,
         section: SectionPos,
         from_version: u64,
-        op: EditOp,
+        op: Change,
         emit: &mut impl FnMut(TerrainEvent),
     ) {
         let col = column(section);
@@ -915,11 +932,25 @@ impl Terrain {
         &mut self,
         section: SectionPos,
         from_version: u64,
-        op: EditOp,
+        change: Change,
         emit: &mut impl FnMut(TerrainEvent),
     ) {
         let reg = &self.ctx.reg;
         let version = self.world.section(section).map_or(0, |s| s.version());
+        let op = match change {
+            Change::Op(op) => op,
+            Change::Water(columns) => {
+                if version == from_version && self.set_water(section, &columns) {
+                    return;
+                }
+                log::warn!(
+                    "water in section {:?} (v{from_version}) doesn't fit our v{version}; resyncing",
+                    section.0
+                );
+                self.resync(column(section), emit);
+                return;
+            }
+        };
         let changed = (version == from_version)
             .then(|| match op {
                 EditOp::Place(w) => {
@@ -950,6 +981,42 @@ impl Terrain {
             return;
         };
         self.remeshed(&brick, section);
+    }
+
+    /// Set the water `columns` of `section` (from the server), one version
+    /// on, and draw it. Returns whether they made sense.
+    fn set_water(&mut self, section: SectionPos, columns: &[WaterColumn]) -> bool {
+        let Some(cols) = columns.iter().map(|c| c.spans()).collect::<Option<Vec<_>>>() else {
+            return false;
+        };
+        if self.world.section(section).is_none() {
+            self.world.insert_section(section, superbrick_common::section::Section::new());
+        }
+        let origin = section.origin();
+        let (mut lo, mut hi) = (I64Vec3::MAX, I64Vec3::MIN);
+        let q = superbrick_common::water::Q as i32;
+        let stud = superbrick_common::lattice::UNITS_PER_STUD as i64;
+        let base = section.origin().y * q as i64;
+        for (x, z, spans) in cols {
+            // Spread the water's new spans over whole sections: what this
+            // section holds of each.
+            let world_spans: Vec<(i64, i64, bool)> = spans
+                .iter()
+                .map(|s| (base + s.lo as i64, base + s.hi as i64, s.natural))
+                .collect();
+            let (wx, wz) = (origin.x / stud + x as i64, origin.z / stud + z as i64);
+            let top = base + superbrick_common::water::HEIGHT as i64;
+            self.world.set_water(wx, wz, base, top, &world_spans);
+            let at = I64Vec3::new(origin.x + x as i64 * stud, origin.y, origin.z + z as i64 * stud);
+            lo = lo.min(at);
+            hi = hi.max(at + I64Vec3::new(stud, SECTION_SIZE as i64, stud));
+        }
+        let version = self.world.section(section).map_or(0, |s| s.version());
+        self.world.set_version(section, version + 1);
+        if lo.x <= hi.x {
+            self.relight_near(lo, hi);
+        }
+        true
     }
 
     /// Mesh again every section owning bricks that touch `b`.
@@ -1965,13 +2032,10 @@ mod tests {
         };
         // A floor topped at y = 100 with 120 units of water on it.
         place(&mut t, [0, 88, 0], superbrick_common::colour::GREEN);
-        for k in 0..10 {
-            place(
-                &mut t,
-                [0, 100 + k * 12, 0],
-                superbrick_common::colour::WATER,
-            );
-        }
+        t.world.flood(WorldBox {
+            min: I64Vec3::new(0, 100, 0),
+            max: I64Vec3::new(80, 220, 80),
+        });
         for y in -1..=1 {
             t.known.insert(SectionPos(IVec3::new(0, y, 0)));
         }

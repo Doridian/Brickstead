@@ -182,6 +182,25 @@ impl Grid {
                 self.raster(s.translate(at), flag);
             }
         });
+        // And its water, each column's spans (to the unit).
+        let q = superbrick_common::water::Q as i32;
+        let stud = superbrick_common::lattice::UNITS_PER_STUD;
+        for (x, z, spans) in section.water().columns() {
+            let (x, z) = (x as i32 * stud + offset.x, z as i32 * stud + offset.z);
+            if x + stud <= units.min.x || x >= units.max.x || z + stud <= units.min.z || z >= units.max.z {
+                continue;
+            }
+            for sp in spans {
+                let (lo, hi) = (sp.lo as i32 / q + offset.y, (sp.hi as i32 + q - 1) / q + offset.y);
+                if hi <= units.min.y || lo >= units.max.y {
+                    continue;
+                }
+                self.raster(
+                    UnitBox::new(IVec3::new(x, lo, z), IVec3::new(x + stud, hi, z + stud)),
+                    WATER,
+                );
+            }
+        }
     }
 }
 

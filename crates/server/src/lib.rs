@@ -1157,21 +1157,13 @@ impl Server {
             EditOp::Place(w) => {
                 let brick = w.brick(&self.reg)?;
                 self.load_around(self.reach(&brick));
-                // Building in water takes out the water in the way.
-                for water in connect::displaced(&self.reg, &self.world, &brick)? {
-                    let r = self.world.find(&self.reg, water.key())?;
-                    self.world.remove(&self.reg, r)?;
-                    // What the new brick doesn't take of it refills.
-                    self.flow_into(&water);
-                    let (section, from_version) = self.touched(r.section);
-                    self.broadcast_edit(
-                        section,
-                        from_version,
-                        EditOp::Remove(WireBrick::new(&water)),
-                        None,
-                    );
+                if !connect::placeable(&self.reg, &self.world, &brick) {
+                    return None;
                 }
-                self.world.place(&self.reg, brick).ok()?
+                let r = self.world.place(&self.reg, brick).ok()?;
+                // Building in water takes out the water in the way.
+                self.dry(&brick);
+                r
             }
             EditOp::Remove(w) => {
                 let key = w.key(&self.reg)?;

@@ -81,20 +81,11 @@ pub fn connects(reg: &ShapeRegistry, world: &World, brick: &Brick) -> bool {
     !connected(reg, world, brick).is_empty()
 }
 
-/// The water bricks placing `brick` would take out of `world`, if placing
-/// it is otherwise fine: it overlaps nothing but water, and connects to
-/// something other than water (which holds nothing up). `None` if it
-/// can't be placed.
-pub fn displaced(reg: &ShapeRegistry, world: &World, brick: &Brick) -> Option<Vec<Brick>> {
-    use crate::colour::is_water;
-    let in_way = world.overlapping(reg, brick);
-    if !in_way.iter().all(|b| is_water(b.kind.colour)) {
-        return None;
-    }
-    connected(reg, world, brick)
-        .iter()
-        .any(|b| !is_water(b.kind.colour))
-        .then_some(in_way)
+/// Whether `brick` can be placed in `world`: it overlaps no brick and
+/// connects to one. (Water isn't bricks: it's taken out of the way, and
+/// holds nothing up.)
+pub fn placeable(reg: &ShapeRegistry, world: &World, brick: &Brick) -> bool {
+    world.overlapping(reg, brick).is_empty() && connects(reg, world, brick)
 }
 
 /// Bricks a support search visits before giving up and assuming the

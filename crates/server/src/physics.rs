@@ -428,28 +428,19 @@ impl Physics {
         }
         let mut wanted = HashSet::new();
         self.water.clear();
+        let q = superbrick_common::water::Q;
         for &region in regions {
-            world.query(reg, region, |_, b| {
-                if superbrick_common::colour::is_water(b.kind.colour) {
-                    for bx in reg
-                        .get(b.kind.shape)
-                        .into_iter()
-                        .flat_map(|s| s.placed_boxes(b.orient))
-                    {
-                        let w = bx.to_world(b.pos);
-                        for z in
-                            (w.min.z.div_euclid(STUD)..).take(((w.max.z - w.min.z) / STUD) as usize)
-                        {
-                            for x in (w.min.x.div_euclid(STUD)..)
-                                .take(((w.max.x - w.min.x) / STUD) as usize)
-                            {
-                                let e = self.water.entry((x, z)).or_insert((w.min.y, w.max.y));
-                                *e = (e.0.min(w.min.y), e.1.max(w.max.y));
-                            }
-                        }
+            for z in region.min.z.div_euclid(STUD)..=(region.max.z - 1).div_euclid(STUD) {
+                for x in region.min.x.div_euclid(STUD)..=(region.max.x - 1).div_euclid(STUD) {
+                    let spans = world.water_spans(x, z, region.min.y * q, region.max.y * q);
+                    if let (Some(first), Some(last)) = (spans.first(), spans.last()) {
+                        let (lo, hi) = (first.0.div_euclid(q), last.1.div_euclid(q));
+                        let e = self.water.entry((x, z)).or_insert((lo, hi));
+                        *e = (e.0.min(lo), e.1.max(hi));
                     }
-                    return;
                 }
+            }
+            world.query(reg, region, |_, b| {
                 let key = b.key();
                 wanted.insert(key);
                 if self.statics.contains_key(&key) {

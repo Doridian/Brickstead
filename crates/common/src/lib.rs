@@ -22,6 +22,8 @@ pub mod section;
 pub mod shape;
 pub mod sky;
 pub mod swell;
+pub mod water;
+
 pub mod weather;
 pub mod world;
 pub mod worldgen;

@@ -756,18 +756,19 @@ fn building_in_water_takes_the_water_out() {
     let msgs = drain(&a);
     assert!(msgs.contains(&ServerMsg::Rejected { seq: 1 }));
     let ops: Vec<EditOp> = edits(&msgs).into_iter().map(|(_, _, op)| op).collect();
-    let (last, removed) = ops.split_last().unwrap();
-    assert_eq!(*last, EditOp::Place(WireBrick::new(&brick)));
-    assert!(!removed.is_empty());
-    for op in removed {
-        let EditOp::Remove(w) = op else {
-            panic!("{op:?}")
-        };
-        assert_eq!(w.brick(&server.reg).unwrap().kind.colour, WATER);
-    }
-    let world_brick = server.world.find(&server.reg, brick.key());
-    assert!(world_brick.is_some());
-    assert!(server.world.overlapping(&server.reg, &brick).len() == 1);
+    assert_eq!(ops, vec![EditOp::Place(WireBrick::new(&brick))]);
+    assert!(server.world.find(&server.reg, brick.key()).is_some());
+    // Its water is gone, and players are told.
+    let q = superbrick_common::water::Q;
+    let (cx, cz) = (x / 10, z / 10);
+    assert!(server.world.water_spans(cx, cz, bed * q, (bed + 12) * q).is_empty(), "dry where it is");
+    assert!(
+        msgs.iter().any(|m| matches!(m, ServerMsg::Water { columns, .. }
+            if columns.iter().any(|c| c.index as i64 == cx.rem_euclid(64) + cz.rem_euclid(64) * 64))),
+        "players see it go"
+    );
+    // Above it the lake stays.
+    assert!(!server.world.water_spans(cx, cz, (bed + 12) * q, SEA_LEVEL * q).is_empty());
 }
 
 #[test]
@@ -1173,15 +1174,17 @@ fn water_flows_back_into_holes_dug_under_it() {
         }
     });
     let bed = bed.expect("a lake bed");
+    // In quarter-unit columns.
+    let q = superbrick_common::water::Q;
     let water_volume = |server: &Server| {
         let mut v = 0;
-        server.world.query(&server.reg, area, |_, b| {
-            if b.kind.colour == WATER {
-                for bx in server.boxes_of(&b) {
-                    v += (bx.max - bx.min).element_product();
+        for cz in area.min.z / 10..area.max.z / 10 {
+            for cx in area.min.x / 10..area.max.x / 10 {
+                for (lo, hi, _) in server.world.water_spans(cx, cz, area.min.y * q, area.max.y * q) {
+                    v += hi - lo;
                 }
             }
-        });
+        }
         v
     };
     let before = water_volume(&server);
@@ -1201,15 +1204,13 @@ fn water_flows_back_into_holes_dug_under_it() {
     }
     assert!(server.flow.is_empty(), "the water settles");
     let size = server.boxes_of(&bed)[0];
-    let hole = (size.max - size.min).element_product();
-    // The hole is under water now, and nothing more: no water above the sea.
+    let d = size.max - size.min;
+    let hole = d.x / 10 * d.z / 10 * d.y * q;
+    // The hole is under water now, and nothing more: the lake stays as
+    // it was, its own water made good.
     assert_eq!(water_volume(&server), before + hole);
     let msgs = drain(&a);
-    let fills = edits(&msgs)
-        .iter()
-        .filter(|(_, _, op)| matches!(op, EditOp::Place(w) if w.colour == WATER.0))
-        .count();
-    assert!(fills > 0, "clients see it fill");
+    assert!(msgs.iter().any(|m| matches!(m, ServerMsg::Water { .. })), "clients see it fill");
 }
 
 #[test]
@@ -3310,4 +3311,70 @@ fn players_push_light_things_not_heavy_ones() {
     let heavy = shove(&mut server, id("buggy"));
 
     assert!(heavy.abs() < 10.0, "the buggy holds: {heavy}");
+}
+
+/// Loose water poured on a walled floor runs out flat and settles, none
+/// of it lost or made; poured over the edge of a ledge, it falls.
+#[test]
+fn spilt_water_spreads_level_and_keeps_its_volume() {
+    use superbrick_common::colour as c;
+    use superbrick_common::orientation::Orientation;
+    let mut server = Server::new(1, None);
+    let at = I64Vec3::new(0, 3000, -400);
+    let _a = join(&mut server, at.as_dvec3());
+    let id = Orientation::IDENTITY;
+    // A floor 16 studs square, walled a plate high.
+    for i in 0..2 {
+        for j in 0..2 {
+            put_piece(&mut server, "plate_8x8", c::DARK_GREY, id, at + I64Vec3::new(i * 80, 0, j * 80), true);
+        }
+    }
+    let q = superbrick_common::water::Q;
+    let floor = at.y + 4;
+    for k in 0..16 {
+        for (x, z) in [(k, -1), (k, 16), (-1, k), (16, k)] {
+            put_piece(&mut server, "plate_1x1", c::DARK_GREY, id, at + I64Vec3::new(x * 10, 0, z * 10), true);
+            put_piece(&mut server, "brick_1x1", c::DARK_GREY, id, at + I64Vec3::new(x * 10, 4, z * 10), true);
+        }
+    }
+    // A column of water 4 × 4 studs, 12 plates high, in the middle.
+    let (cx, cz) = (at.x / 10 + 6, at.z / 10 + 6);
+    let volume = |server: &Server| -> i64 {
+        (cz - 10..cz + 14)
+            .flat_map(|z| (cx - 10..cx + 14).map(move |x| (x, z)))
+            .flat_map(|(x, z)| server.world.water_spans(x, z, (floor - 40) * q, (floor + 200) * q))
+            .map(|(lo, hi, _)| hi - lo)
+            .sum()
+    };
+    for z in cz..cz + 4 {
+        for x in cx..cx + 4 {
+            server.world.set_water(x, z, floor * q, (floor + 48) * q, &[(floor * q, (floor + 48) * q, false)]);
+        }
+    }
+    server.stir(WorldBox {
+        min: I64Vec3::new(cx * 10, floor, cz * 10),
+        max: I64Vec3::new(cx * 10 + 40, floor + 48, cz * 10 + 40),
+    });
+    let poured = volume(&server);
+    assert_eq!(poured, 16 * 48 * q);
+    let mut ticks = 0;
+    while !server.flow.is_empty() && ticks < 3000 {
+        server.tick();
+        ticks += 1;
+    }
+    assert!(server.flow.is_empty(), "settles");
+    assert_eq!(volume(&server), poured, "none lost or made");
+    // Spread over the floor: 16 × 48 units over 256 columns is 3 units
+    // deep, give or take the film where it stops.
+    let levels: Vec<i64> = (0..16)
+        .flat_map(|z| (0..16).map(move |x| (x, z)))
+        .map(|(x, z)| {
+            let s = server.world.water_spans(at.x / 10 + x, at.z / 10 + z, floor * q, (floor + 200) * q);
+            s.iter().map(|(lo, hi, _)| hi - lo).sum::<i64>()
+        })
+        .collect();
+    let (lo, hi) = (*levels.iter().min().unwrap(), *levels.iter().max().unwrap());
+    eprintln!("levels {lo}..{hi} steps after {ticks} ticks");
+    assert!(lo > 0, "reaches the walls");
+    assert!(hi - lo <= 2 * q, "level to within two units: {lo}..{hi}");
 }

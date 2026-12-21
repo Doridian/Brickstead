@@ -96,6 +96,99 @@ impl World {
         self.sections.remove(&pos)
     }
 
+    /// The water in stud column (x, z) from height `lo` up to `hi` (world
+    /// steps of a sixteenth of a unit, `water.rs`), as (lo, hi, natural) in the same,
+    /// merged across sections. Sections not here have none.
+    pub fn water_spans(&self, x: i64, z: i64, lo: i64, hi: i64) -> Vec<(i64, i64, bool)> {
+        let (q, size) = (crate::water::Q, SECTION_SIZE as i64);
+        let side = crate::water::COLS as i64;
+        let (sx, sz) = (x.div_euclid(side), z.div_euclid(side));
+        let (cx, cz) = (x.rem_euclid(side) as usize, z.rem_euclid(side) as usize);
+        let mut out: Vec<(i64, i64, bool)> = Vec::new();
+        let (first, last) = (lo.div_euclid(size * q), (hi - 1).div_euclid(size * q));
+        for sy in first..=last {
+            let Some(section) = self.sections.get(&SectionPos(IVec3::new(sx as i32, sy as i32, sz as i32)))
+            else {
+                continue;
+            };
+            let base = sy * size * q;
+            for sp in section.water().column(cx, cz) {
+                let (a, b) = ((base + sp.lo as i64).max(lo), (base + sp.hi as i64).min(hi));
+                if b <= a {
+                    continue;
+                }
+                match out.last_mut() {
+                    Some(l) if l.1 == a && l.2 == sp.natural => l.1 = b,
+                    _ => out.push((a, b, sp.natural)),
+                }
+            }
+        }
+        out
+    }
+
+    /// Whether the world point `p` (units) is in water.
+    pub fn wet_at(&self, p: DVec3) -> bool {
+        let (q, stud) = (crate::water::Q as f64, crate::lattice::UNITS_PER_STUD as f64);
+        let (x, z) = ((p.x / stud).floor() as i64, (p.z / stud).floor() as i64);
+        let y = (p.y * q).floor() as i64;
+        !self.water_spans(x, z, y, y + 1).is_empty()
+    }
+
+    /// Replace the water in stud column (x, z) from `lo` up to `hi`
+    /// (world steps of `1 / Q` unit) with `spans` (in the same; clipped to that
+    /// range). Returns the sections it changed (a section not here is
+    /// made, if it gets water).
+    pub fn set_water(
+        &mut self,
+        x: i64,
+        z: i64,
+        lo: i64,
+        hi: i64,
+        spans: &[(i64, i64, bool)],
+    ) -> Vec<SectionPos> {
+        let (q, size) = (crate::water::Q, SECTION_SIZE as i64);
+        let side = crate::water::COLS as i64;
+        let (sx, sz) = (x.div_euclid(side), z.div_euclid(side));
+        let (cx, cz) = (x.rem_euclid(side) as usize, z.rem_euclid(side) as usize);
+        let mut changed = Vec::new();
+        let (first, last) = (lo.div_euclid(size * q), (hi - 1).div_euclid(size * q));
+        for sy in first..=last {
+            let pos = SectionPos(IVec3::new(sx as i32, sy as i32, sz as i32));
+            let base = sy * size * q;
+            let local = |v: i64| (v - base).clamp(0, size * q) as u16;
+            let wets = spans.iter().any(|&(l, h, _)| local(l.max(lo)) < local(h.min(hi)));
+            if !self.sections.contains_key(&pos) && !wets {
+                continue;
+            }
+            let section = self.sections.entry(pos).or_default();
+            let (a, b) = (local(lo), local(hi));
+            let mut kept = crate::water::cut(section.water().column(cx, cz), a, b);
+            for &(l, h, natural) in spans {
+                let (l, h) = (local(l.max(lo)), local(h.min(hi)));
+                if h > l {
+                    kept.push(crate::water::Span { lo: l, hi: h, natural });
+                }
+            }
+            if crate::water::normalise(kept.clone()) != section.water().column(cx, cz)
+                && Arc::make_mut(section).set_water(cx, cz, kept)
+            {
+                changed.push(pos);
+            }
+        }
+        changed
+    }
+
+    /// Fill box `b` (units) with natural water, on top of what's there.
+    pub fn flood(&mut self, b: WorldBox) {
+        let (q, stud) = (crate::water::Q, crate::lattice::UNITS_PER_STUD as i64);
+        let (lo, hi) = (b.min.y * q, b.max.y * q);
+        for z in b.min.z.div_euclid(stud)..=(b.max.z - 1).div_euclid(stud) {
+            for x in b.min.x.div_euclid(stud)..=(b.max.x - 1).div_euclid(stud) {
+                self.set_water(x, z, lo, hi, &[(lo, hi, true)]);
+            }
+        }
+    }
+
     pub fn get(&self, r: BrickRef) -> Option<Brick> {
         let b = self.sections.get(&r.section)?.get(r.slot)?;
         Some(to_world(r.section, b))

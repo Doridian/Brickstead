@@ -13,7 +13,14 @@
 //!            | count varint, then per brick with a setting (format 2
 //!            on), in order: how many bricks on from the last varint, its
 //!            setting varint
+//! water   := (format 3 on) count varint, then per wet column, in order:
+//!            how many columns on from the last varint, span count
+//!            varint, then per span: lo - last hi varint, hi - lo
+//!            varint, natural u8 (steps of a sixteenth of a unit, `water.rs`)
 //! ```
+//!
+//! Before format 3 water was bricks of the water colour: they're turned
+//! into the section's water as it's read (the parts inside it).
 //!
 //! Columns are stored separately (all keys, then all kinds, ...) because
 //! like values next to each other compress much better. Shapes are stored
@@ -31,7 +38,7 @@ use crate::orientation::Orientation;
 use crate::section::{BrickFlags, Section, SectionBrick};
 use crate::shape::{BrickKind, Colour, ShapeRegistry};
 
-pub const FORMAT_VERSION: u16 = 2;
+pub const FORMAT_VERSION: u16 = 3;
 
 /// Section metadata stored alongside its bricks.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -147,14 +154,30 @@ fn encode_with(
         put_varint(&mut out, v as u64);
         prev = i;
     }
+    let water = section.water();
+    put_varint(&mut out, water.columns().count() as u64);
+    let mut prev = 0;
+    for (x, z, spans) in water.columns() {
+        let k = x + z * crate::water::COLS;
+        put_varint(&mut out, (k - prev) as u64);
+        prev = k;
+        put_varint(&mut out, spans.len() as u64);
+        let mut last = 0;
+        for s in spans {
+            put_varint(&mut out, (s.lo - last) as u64);
+            put_varint(&mut out, (s.hi - s.lo) as u64);
+            out.push(s.natural as u8);
+            last = s.hi;
+        }
+    }
     out
 }
 
 pub fn decode(data: &[u8], reg: &ShapeRegistry) -> Result<(Section, SectionMeta), DecodeError> {
     let mut r = Reader(data);
     let format = u16::from_le_bytes(r.bytes(2)?.try_into().unwrap());
-    // Format 1 had no brick settings.
-    if format != FORMAT_VERSION && format != 1 {
+    // Format 1 had no brick settings, 2 no water of its own.
+    if !(1..=FORMAT_VERSION).contains(&format) {
         return Err(DecodeError::Format(format));
     }
     let gen_version = u16::from_le_bytes(r.bytes(2)?.try_into().unwrap());
@@ -237,6 +260,35 @@ pub fn decode(data: &[u8], reg: &ShapeRegistry) -> Result<(Section, SectionMeta)
             *states.get_mut(i).ok_or(DecodeError::Invalid("setting"))? = v;
         }
     }
+    let mut water = crate::water::Water::default();
+    if format >= 3 {
+        use crate::water::{COLS, HEIGHT, Span};
+        let mut k = 0usize;
+        let bad = || DecodeError::Invalid("water");
+        for n in 0..r.len(COLS * COLS)? {
+            k += r.varint()? as usize;
+            if k >= COLS * COLS || (n > 0 && k == 0) {
+                return Err(bad());
+            }
+            let mut spans = Vec::new();
+            let mut last = 0u64;
+            for _ in 0..r.len(HEIGHT as usize)? {
+                let lo = last + r.varint()?;
+                let hi = lo + r.varint()?;
+                if hi > HEIGHT as u64 {
+                    return Err(bad());
+                }
+                let natural = r.bytes(1)?[0] != 0;
+                spans.push(Span {
+                    lo: lo as u16,
+                    hi: hi as u16,
+                    natural,
+                });
+                last = hi;
+            }
+            water.set(k % COLS, k / COLS, spans);
+        }
+    }
     if !r.0.is_empty() {
         return Err(DecodeError::Invalid("trailing data"));
     }
@@ -244,6 +296,25 @@ pub fn decode(data: &[u8], reg: &ShapeRegistry) -> Result<(Section, SectionMeta)
     let mut section = Section::new();
     for (((pos, (kind, _)), &m), state) in keys.into_iter().zip(kinds).zip(meta_bytes).zip(states) {
         let orient = Orientation::new(m & 0x1f).ok_or(DecodeError::Invalid("orientation"))?;
+        if format < 3 && crate::colour::is_water(kind.colour) {
+            // Water was bricks: it's the section's water now.
+            if let Some(sh) = reg.get(kind.shape) {
+                for b in sh.placed_boxes(orient) {
+                    let b = b.translate(pos);
+                    let q = crate::water::Q as i32;
+                    let (lo, hi) = (b.min.y.max(0) * q, b.max.y.min(SECTION_SIZE) * q);
+                    let stud = crate::lattice::UNITS_PER_STUD;
+                    for z in (b.min.z.max(0) / stud)..(b.max.z.min(SECTION_SIZE) / stud) {
+                        for x in (b.min.x.max(0) / stud)..(b.max.x.min(SECTION_SIZE) / stud) {
+                            if hi > lo {
+                                water.add(x as usize, z as usize, lo as u16, hi as u16, true);
+                            }
+                        }
+                    }
+                }
+            }
+            continue;
+        }
         section.insert(
             reg,
             SectionBrick {
@@ -258,6 +329,7 @@ pub fn decode(data: &[u8], reg: &ShapeRegistry) -> Result<(Section, SectionMeta)
     for c in cables {
         section.add_cable(c);
     }
+    section.put_water(water);
 
     section.set_version(version);
     Ok((
@@ -415,8 +487,9 @@ pub(crate) mod tests {
         s.insert(&old, sensor(&old, "key_shift", 0, 0));
         s.insert(&old, sensor(&old, "plate_2x2", 40, 0));
         let mut blob = encode(&s, &old, SectionMeta::default());
-        // As format 1 wrote it: no settings at the end.
+        // As format 1 wrote it: no settings (or water) at the end.
         blob[..2].copy_from_slice(&1u16.to_le_bytes());
+        assert_eq!(blob.pop(), Some(0));
         assert_eq!(blob.pop(), Some(0));
 
         let reg = ShapeRegistry::builtin();
@@ -499,7 +572,7 @@ pub(crate) mod tests {
     fn empty_section() {
         let reg = ShapeRegistry::builtin();
         let blob = encode(&Section::new(), &reg, SectionMeta::default());
-        assert!(blob.len() <= 10);
+        assert!(blob.len() <= 11);
         assert!(decode(&blob, &reg).unwrap().0.is_empty());
     }
 

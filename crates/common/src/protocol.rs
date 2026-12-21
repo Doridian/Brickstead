@@ -67,6 +67,39 @@ pub enum ClientMsg {
     },
 }
 
+/// A column of a section's water on the wire: its index (x + z × 64) and
+/// its spans (lo, hi, natural; section-local steps of a sixteenth of a unit, `water.rs`).
+/// Peers are untrusted: [`WaterColumn::spans`] checks them.
+#[derive(Clone, Debug, PartialEq, Eq, bitcode::Encode, bitcode::Decode)]
+pub struct WaterColumn {
+    pub index: u16,
+    pub spans: Vec<(u16, u16, bool)>,
+}
+
+impl WaterColumn {
+    /// Column (x, z) of `water` as sent.
+    pub fn of(water: &crate::water::Water, x: usize, z: usize) -> Self {
+        Self {
+            index: (x + z * crate::water::COLS) as u16,
+            spans: water.column(x, z).iter().map(|s| (s.lo, s.hi, s.natural)).collect(),
+        }
+    }
+
+    /// Its column (x, z) and spans, if they make sense.
+    pub fn spans(&self) -> Option<(usize, usize, Vec<crate::water::Span>)> {
+        use crate::water::{COLS, HEIGHT, Span};
+        let i = self.index as usize;
+        if i >= COLS * COLS
+            || self.spans.len() > HEIGHT as usize
+            || self.spans.iter().any(|&(lo, hi, _)| lo >= hi || hi > HEIGHT)
+        {
+            return None;
+        }
+        let spans = self.spans.iter().map(|&(lo, hi, natural)| Span { lo, hi, natural }).collect();
+        Some((i % COLS, i / COLS, spans))
+    }
+}
+
 /// Longest chat line the server passes on, in characters.
 pub const CHAT_MAX: usize = 100;
 
@@ -225,6 +258,14 @@ pub enum ServerMsg {
         from_version: u64,
         op: EditOp,
         seq: Option<u32>,
+    },
+    /// Water that moved in a section the client has: each column's spans,
+    /// replacing what it had (`WaterColumn`). Like an edit, it takes the
+    /// section from `from_version` to one higher.
+    Water {
+        section: SectionPos,
+        from_version: u64,
+        columns: Vec<WaterColumn>,
     },
     /// The client's edit `seq` was refused; it should undo its prediction.
     Rejected {
