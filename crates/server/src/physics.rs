@@ -570,8 +570,9 @@ impl Physics {
         let ahead = rot * d.forward;
         let filter = QueryFilter::default().exclude_rigid_body(h);
         // A wheel meets a step with its round front before its axle is
-        // over it: the ground is looked at ahead and behind too, each as
-        // far below as the wheel's rim is there.
+        // over it: the ground is looked at ahead and behind too. Its rim
+        // there is higher than its bottom, so ground there counts as that
+        // much further below (it touches only ground that much higher).
         const LOOKS: [f64; 7] = [0.0, -0.5, 0.5, -0.8, 0.8, -0.95, 0.95];
         // From a little inside, so a step it's touching still counts.
         let start = 2.0;
@@ -592,7 +593,7 @@ impl Physics {
                     let rim = r * (1.0 - (1.0 - f * f).sqrt());
                     self.world
                         .cast_ray(&ray, ((reach + start) / UNITS_PER_METRE) as f32, true, filter)
-                        .map(|(_, toi)| toi as f64 * UNITS_PER_METRE - start - rim)
+                        .map(|(_, toi)| toi as f64 * UNITS_PER_METRE - start + rim)
                 })
                 .reduce(f64::min);
             let Some(gap) = ground else {
@@ -890,6 +891,14 @@ mod tests {
         let up = rot * DVec3::Y;
         // 12 units higher on its left, 50 between its wheels.
         assert!(up.x > 0.15, "leans to its lower right: {up}");
+        // Its wheels touch the ground: each axle a radius (and the gap
+        // at rest, a unit) over the ground under it, give or take how
+        // far its springs are squeezed by its lean.
+        for (x, ground) in [(-25.0, 16.0), (25.0, 4.0)] {
+            let axle = at + rot * DVec3::new(x, -2.0, 0.0);
+            let over = axle.y - ground - 15.0;
+            assert!((-3.0..5.0).contains(&over), "wheel at {x} {over} over the ground");
+        }
         // Settled where it landed, astride the step, not sliding off it.
         assert!(at.distance(was) < 1.0, "at rest: {was} -> {at}");
         assert!(at.x.abs() < 25.0, "astride: {at}");

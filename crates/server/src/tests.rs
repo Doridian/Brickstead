@@ -2340,18 +2340,19 @@ fn the_showroom_vehicles_drive() {
             let on = lit(&a, id).unwrap_or_default();
             assert!(!on.is_empty(), "{name}'s fibres light up");
             // S: back the way it came (once it's stopped going forwards,
-            // which takes a hovercraft a while).
+            // which takes a hovercraft a while, and until it backs into
+            // something): over a second at some point.
             a.send(keys(&[Key::S])).unwrap();
-            for _ in 0..45 {
+            let mut track = Vec::new();
+            for _ in 0..75 {
                 server.tick();
+                track.push(server.physics.pose(body).0);
             }
-            let (from, _) = server.physics.pose(body);
-            for _ in 0..30 {
-                server.tick();
-            }
-            let (to, _) = server.physics.pose(body);
-            let back = (to - from).dot(-ahead);
-            assert!(back > 40.0, "{name} backed: {from} -> {to}");
+            let back = track
+                .windows(31)
+                .map(|w| (w[30] - w[0]).dot(-ahead))
+                .fold(f64::MIN, f64::max);
+            assert!(back > 40.0, "{name} backed: {track:?}");
             // A: round to the left (anticlockwise from above).
             a.send(keys(&[Key::A])).unwrap();
             let (_, before) = server.physics.pose(body);
