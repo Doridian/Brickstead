@@ -44,7 +44,7 @@ use crate::section::{BrickFlags, Section, SectionBrick};
 use crate::shape::{BrickKind, Colour, ShapeId, ShapeRegistry};
 
 /// Bump whenever output changes for any input.
-pub const GEN_VERSION: u16 = 21;
+pub const GEN_VERSION: u16 = 22;
 
 /// The water surface, in units. Columns whose terrain ends below it are
 /// filled with water bricks up to here.
@@ -522,13 +522,20 @@ impl WorldGen {
             .iter()
             .any(|&(_, lo, hi)| lo < ys.1 && hi > ys.0);
         let mut open = Open::new(region.0, ys, region.1, !carver.is_empty() || carved);
+        // Those of them full of water: in caves under the sea.
+        let mut flooded = Open::new(region.0, ys, region.1, !carver.is_empty());
         if !carver.is_empty() {
             carver.each_open(
                 region.0,
                 ys,
                 region.1,
                 |x, z| heights.at(x, z),
-                |x, y, z| open.set(x, y, z),
+                |x, y, z, wet| {
+                    open.set(x, y, z);
+                    if wet {
+                        flooded.set(x, y, z);
+                    }
+                },
             );
         }
         // Under overhangs and through arches.
@@ -621,7 +628,66 @@ impl WorldGen {
                 }
             });
         }
+        // Caves under the sea are full of it.
+        if !flooded.is_empty() {
+            self.flood_caves(origin, &flooded, &blocked, &mut emit);
+        }
         out
+    }
+
+    /// Fill the flooded cave cells of the section at `origin` with water:
+    /// per course, whole courses as bricks, the rest as plates, each
+    /// merged into the largest pieces that fit.
+    fn flood_caves(
+        &self,
+        origin: I64Vec3,
+        flooded: &Open,
+        blocked: &Blocked,
+        emit: &mut impl FnMut(I64Vec3, ShapeId, Orientation, Colour),
+    ) {
+        let n = SIZE / STUD;
+        let (sx0, sz0) = (origin.x / STUD, origin.z / STUD);
+        let first = origin.y.div_euclid(COURSE);
+        let last = (origin.y + SIZE - 1).min(SEA_LEVEL - 1).div_euclid(COURSE);
+        for course in first..=last {
+            let y0 = course * COURSE;
+            let layers: Vec<u8> = (0..n * n)
+                .map(|k| {
+                    let (cx, cz) = (sx0 + k % n, sz0 + k / n);
+                    (0..3)
+                        .filter(|&l| {
+                            let y = y0 / PLATE + l;
+                            flooded.get(cx, y, cz) && !blocked.contains(&(cx, y, cz))
+                        })
+                        .fold(0, |bits, l| bits | 1 << l)
+                })
+                .collect();
+            if layers.iter().all(|&b| b == 0) {
+                continue;
+            }
+            let mut piece = |cx: i64, cz: i64, sx: i64, sz: i64, y: i64, brick: bool| {
+                let (shape, orient) = if sx <= sz {
+                    (self.pieces[&(sx, sz, brick)], Orientation::yaw(0))
+                } else {
+                    (self.pieces[&(sz, sx, brick)], Orientation::yaw(1))
+                };
+                let p = I64Vec3::new(origin.x + cx * STUD, y, origin.z + cz * STUD);
+                emit(p, shape, orient, colour::WATER);
+            };
+            let mut mask: Vec<bool> = layers.iter().map(|&b| b == 0b111).collect();
+            cover(&mut mask, n, n, |cx, cz, sx, sz| {
+                piece(cx, cz, sx, sz, y0, true)
+            });
+            for layer in 0..3 {
+                let mut mask: Vec<bool> = layers
+                    .iter()
+                    .map(|&b| b != 0b111 && b & 1 << layer != 0)
+                    .collect();
+                cover(&mut mask, n, n, |cx, cz, sx, sz| {
+                    piece(cx, cz, sx, sz, y0 + layer * PLATE, false)
+                });
+            }
+        }
     }
 
     /// Fill the water in one small slot of the course at `y0`: per stud
