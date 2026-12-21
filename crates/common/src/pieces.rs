@@ -845,6 +845,40 @@ fn sensor(name: &str) -> BrickShape {
     paint(s, |i| [c::DARK_GREY, c::YELLOW][i], 2, c::DARK_GREY)
 }
 
+/// A relay: a 2 × 2 plate that carries power while a light pipe beside
+/// it is on. Copper contacts at its front and back, an orange coil in a
+/// black window between.
+fn relay(name: &str) -> BrickShape {
+    let w = 2 * S;
+    let mut s = BrickShape::new(
+        name,
+        vec![bx(0, 0, 0, w, P, w)],
+        connectors(2, 2, None, true),
+    );
+    s.solid = vec![
+        bx(0, 0, 0, w, P - 1, w),
+        bx(2, P - 1, 1, w - 2, P, 4),
+        bx(2, P - 1, w - 4, w - 2, P, w - 1),
+        // The window round the coil.
+        bx(4, P - 1, 6, 7, P, w - 6),
+        bx(w - 7, P - 1, 6, w - 4, P, w - 6),
+        bx(7, P - 1, 6, w - 7, P, 8),
+        bx(7, P - 1, w - 8, w - 7, P, w - 6),
+        bx(7, P - 1, 8, w - 7, P, w - 8),
+    ];
+    let colours = [
+        c::DARK_GREY,
+        c::COPPER,
+        c::COPPER,
+        c::BLACK,
+        c::BLACK,
+        c::BLACK,
+        c::BLACK,
+        c::ORANGE,
+    ];
+    paint(s, |i| colours[i], colours.len(), c::DARK_GREY)
+}
+
 /// A wire connector: a 2 × 2, two plates high, whose wire leaves from
 /// the middle of its front (-z), with metal contacts round its back studs.
 fn wire_connector(name: &str) -> BrickShape {
@@ -960,10 +994,11 @@ pub fn all() -> Vec<BrickShape> {
         gate("gate_not", c::RED, &[(8, 12)]),
         gate("gate_and", c::MEDIUM_BLUE, &[(4, 16)]),
         gate("gate_or", c::LIME, &[(4, 8), (12, 16)]),
-gate("gate_xor", c::ORANGE, &[(3, 6), (8, 12), (14, 17)]),
+        gate("gate_xor", c::ORANGE, &[(3, 6), (8, 12), (14, 17)]),
         switch("switch_off", false),
         switch("switch_on", true),
         sensor("daylight_sensor"),
+        relay("relay"),
         wire_connector("wire_connector"),
         fiber_holder("fiber_holder"),
         spool("wire_spool", c::BLACK),

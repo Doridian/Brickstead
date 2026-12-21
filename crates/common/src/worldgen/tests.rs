@@ -796,7 +796,7 @@ fn built_lamps_have_power() {
                 power::parts(&reg, &roles, pos.origin(), section.iter().map(|(_, b)| b))
             })
             .collect();
-        let (of, nets) = power::networks(&parts);
+        let (of, nets) = power::networks(&parts, |_| true);
         let lamps: Vec<usize> = (0..parts.len())
             .filter(|&i| parts[i].role == power::Role::Lamp)
             .collect();

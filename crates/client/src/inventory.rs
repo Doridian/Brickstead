@@ -91,6 +91,7 @@ fn category(name: &str) -> usize {
         "gate_",
         "switch_",
         "daylight",
+        "relay",
     ]) {
         7
     } else {

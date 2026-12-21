@@ -1393,6 +1393,12 @@ fn logic_demo() {
     put("daylight_sensor", c::WHITE, [70, 4, 90], flat);
     put("light_pipe_1x4", c::WHITE, [80, 4, 90], east);
     put("round_brick_1x1", c::LAMP, [120, 4, 90], flat);
+    // A lamp on a relay, closed by a switch's pipe.
+    put("relay", c::BLACK, [140, 4, 90], flat);
+    put("round_brick_1x1", c::LAMP, [150, 8, 100], flat);
+    put("light_pipe_1x2", c::WHITE, [160, 4, 90], east);
+    put("switch_on", c::RED, [180, 4, 90], flat);
+
     // Across a gap, a pad fed by a wire, and a fibre from a switch to a
     // pipe and a lamp there.
     let facing = |d: Dir| {

@@ -68,14 +68,39 @@ struct Slot {
 struct Group {
     parts: Vec<PartId>,
     circuit: Circuit,
-    /// Each logic element's power network, and each network's day.
-    element_net: Vec<usize>,
+    /// Each part's power network, as if every relay carried power, and
+    /// each network's day: what it can afford doesn't change as relays
+    /// open and close, so they can't switch off the power that works
+    /// them and flicker.
+    of: Vec<usize>,
     schedules: Vec<[bool; SLOTS]>,
-    /// Each lamp: its power network and the signal networks switching it.
+    /// Whether each part reaches a panel or battery through the relays
+    /// carrying power now: those that don't have none.
+    live: Vec<bool>,
+    /// Each lamp: its part and the signal networks switching it.
     lamps: Vec<(I64Vec3, usize, Vec<usize>)>,
     /// Each light pipe and its signal network.
     pipes: Vec<(I64Vec3, usize)>,
     signals: Vec<bool>,
+    /// Its parts, and the relays among them carrying power now: when
+    /// those change, which parts are live is worked out again.
+    all: Vec<Part>,
+    closed: HashSet<usize>,
+}
+
+impl Group {
+    /// Whether part `i` has power in day slot `slot`.
+    fn powered(&self, i: usize, slot: usize) -> bool {
+        self.live[i] && self.schedules[self.of[i]][slot]
+    }
+}
+
+/// Which of `all` reach a panel or battery with relays `closed`.
+fn live(all: &[Part], closed: &HashSet<usize>) -> Vec<bool> {
+    let (of, nets) = power::networks(all, |i| closed.contains(&i));
+    of.iter()
+        .map(|&n| nets[n].panels > 0.0 || nets[n].capacity > 0.0)
+        .collect()
 }
 
 pub struct Grid {
@@ -354,7 +379,9 @@ impl Grid {
             .iter()
             .map(|&m| self.slots[m as usize].as_ref().expect("live").part)
             .collect();
-        let (of, nets) = power::networks(&all);
+        // Grown as if every relay carried power, so what's past one is
+        // known when it does.
+        let (of, nets) = power::networks(&all, |_| true);
         let circuit = power::circuit(&all);
         let mut rooted = vec![false; nets.len()];
         for (i, p) in all.iter().enumerate() {
@@ -379,11 +406,6 @@ impl Grid {
                 }
             }
         }
-        let suns = self.suns;
-        let schedules = nets
-            .iter()
-            .map(|n| power::schedule(n, |d| suns[power::slot(d)]))
-            .collect();
         // Signals carry over to the networks their pipes are in now.
         let mut signals = vec![false; circuit.signals];
         let mut pipes = Vec::new();
@@ -393,22 +415,32 @@ impl Grid {
                 pipes.push((p.pos, n));
             }
         }
+        let suns = self.suns;
+        let schedules = nets
+            .iter()
+            .map(|n| power::schedule(n, |d| suns[power::slot(d)]))
+            .collect();
+        let closed = circuit.closed(&signals);
+        let live = live(&all, &closed);
+
         let switched: HashMap<usize, Vec<usize>> = circuit.lamps.iter().cloned().collect();
         let lamps = all
             .iter()
             .enumerate()
             .filter(|(_, p)| p.role == Role::Lamp)
-            .map(|(i, p)| (p.pos, of[i], switched.get(&i).cloned().unwrap_or_default()))
+            .map(|(i, p)| (p.pos, i, switched.get(&i).cloned().unwrap_or_default()))
             .collect();
-        let element_net = circuit.elements.iter().map(|e| of[e.part]).collect();
         Group {
             parts: members,
             circuit,
-            element_net,
+            of,
             schedules,
+            live,
             lamps,
             pipes,
             signals,
+            all,
+            closed,
         }
     }
 
@@ -435,14 +467,21 @@ impl Grid {
                     continue;
                 }
                 let powered: Vec<bool> = g
-                    .element_net
+                    .circuit
+                    .elements
                     .iter()
-                    .map(|&n| g.schedules[n][slot])
+                    .map(|e| g.powered(e.part, slot))
                     .collect();
                 let next = g.circuit.step(&g.signals, &powered, sunny);
                 if next != g.signals {
                     g.signals = next;
                     self.stale.insert(i as GroupId);
+                    // Relays follow their signals, and power follows them.
+                    let closed = g.circuit.closed(&g.signals);
+                    if closed != g.closed {
+                        g.live = live(&g.all, &closed);
+                        g.closed = closed;
+                    }
                 }
             }
         }
@@ -469,7 +508,7 @@ impl Grid {
             let signals = &g.signals;
             let on = |nets: &[usize]| nets.is_empty() || nets.iter().any(|&n| signals[n]);
             for (p, n, by) in &g.lamps {
-                if g.schedules[*n][slot] && on(by) {
+                if g.powered(*n, slot) && on(by) {
                     self.lit_lamps.insert(*p);
                 }
             }
@@ -627,5 +666,114 @@ mod tests {
         grid.set(&reg, mid, world.section(mid));
         grid.update(0.0, true);
         assert!(grid.lit_lamps().len() < line && !grid.lit_lamps().is_empty());
+    }
+
+    /// A panel feeds a lamp through a relay: the lamp is lit only while
+    /// the switch beside the relay's light pipe is on.
+    #[test]
+    fn relays_switch_power() {
+        let reg = ShapeRegistry::builtin();
+        let build = |switch: &str| {
+            let mut world = World::new();
+            let mut touched = HashSet::new();
+            // Panel side, relay, lamp side, in a row along x.
+            touched.insert(place(
+                &mut world,
+                &reg,
+                "plate_2x2",
+                colour::COPPER,
+                [0, 0, 0],
+            ));
+            touched.insert(place(
+                &mut world,
+                &reg,
+                "solar_panel_2x2",
+                colour::BLACK,
+                [0, 4, 0],
+            ));
+            touched.insert(place(&mut world, &reg, "relay", colour::BLACK, [20, 0, 0]));
+            touched.insert(place(
+                &mut world,
+                &reg,
+                "plate_2x2",
+                colour::COPPER,
+                [40, 0, 0],
+            ));
+            touched.insert(place(
+                &mut world,
+                &reg,
+                "round_brick_1x1",
+                colour::LAMP,
+                [40, 4, 0],
+            ));
+            // The switch, powered from the panel side, and its pipe along
+            // the relay.
+            touched.insert(place(&mut world, &reg, switch, colour::RED, [10, 0, 20]));
+            touched.insert(place(
+                &mut world,
+                &reg,
+                "light_pipe_1x2",
+                colour::WHITE,
+                [20, 0, 20],
+            ));
+            let mut grid = Grid::new(&reg, HashSet::new());
+            for &s in &touched {
+                grid.set(&reg, s, world.section(s));
+            }
+            for _ in 0..6 {
+                grid.update(0.5, true);
+            }
+            grid.lit_lamps().clone()
+        };
+        let lamp = I64Vec3::new(40, 4, 0);
+        assert!(
+            !build("switch_off").contains(&lamp),
+            "lit with the relay open"
+        );
+        assert!(
+            build("switch_on").contains(&lamp),
+            "dark with the relay closed"
+        );
+    }
+
+    /// A relay whose lamp draws on the network that works its switch
+    /// can't flicker: what the network affords doesn't hang on the relay.
+    #[test]
+    fn relays_dont_flicker() {
+        let reg = ShapeRegistry::builtin();
+        let mut world = World::new();
+        let mut touched = HashSet::new();
+        let mut put = |name: &str, c: Colour, p: [i64; 3]| {
+            touched.insert(place(&mut world, &reg, name, c, p));
+        };
+        put("plate_4x4", colour::COPPER, [0, 0, 0]);
+        put("solar_panel_2x2", colour::BLACK, [0, 4, 0]);
+        put("battery_1x1", colour::BLACK, [20, 4, 0]);
+        put("round_brick_1x1", colour::LAMP, [30, 4, 0]);
+        put("switch_on", colour::RED, [30, 4, 20]);
+        put("relay", colour::BLACK, [40, 0, 20]);
+        put("light_pipe_1x2", colour::WHITE, [40, 4, 20]);
+        put("plate_2x2", colour::COPPER, [60, 0, 20]);
+        put("round_brick_1x1", colour::LAMP, [60, 4, 20]);
+        let mut grid = Grid::new(&reg, HashSet::new());
+        for &s in &touched {
+            grid.set(&reg, s, world.section(s));
+        }
+        let far = I64Vec3::new(60, 4, 20);
+        let mut ever = false;
+        for k in 0..SLOTS {
+            let day = k as f64 / SLOTS as f64;
+            for _ in 0..10 {
+                grid.update(day, true);
+            }
+            let settled = grid.lit_lamps().clone();
+            for _ in 0..10 {
+                let c = grid.update(day, true);
+                assert!(c.is_empty(), "slot {k}: still changing: {c:?}");
+            }
+            assert_eq!(grid.lit_lamps(), &settled);
+            ever |= settled.contains(&far);
+        }
+        assert!(ever, "the lamp past the relay is never lit");
     }
 }

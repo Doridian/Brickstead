@@ -69,7 +69,7 @@ const PAGES: [[&str; 8]; 5] = [
         "plate_1x8",
         "light_pipe_1x8",
         "gate_xor",
-        "switch_off",
+        "relay",
     ],
 ];
 const SLOTS: usize = PAGES[0].len();

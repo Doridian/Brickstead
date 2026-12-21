@@ -15,7 +15,7 @@
 //! networks, but the two never mix. A signal network is on while anything
 //! driving it is. Lamps touching a light pipe light only while it's on.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use glam::I64Vec3;
 
@@ -67,6 +67,9 @@ pub enum Role {
     Switch(bool),
     /// On while the sun is up: drives the light pipes beside it.
     Sensor,
+    /// Carries power while a light pipe beside it is on, and otherwise
+    /// joins nothing: a power switch worked by logic.
+    Relay,
 }
 
 impl Role {
@@ -117,6 +120,7 @@ impl Roles {
             ("switch_off", Role::Switch(false)),
             ("switch_on", Role::Switch(true)),
             ("daylight_sensor", Role::Sensor),
+            ("relay", Role::Relay),
             ("wire_connector", Role::Wire),
             ("fiber_holder", Role::Fiber),
         ] {
@@ -219,7 +223,11 @@ pub struct Net {
 }
 
 /// Which network each part is in (indices into `parts`), and the networks.
-pub fn networks(parts: &[Part]) -> (Vec<usize>, Vec<Net>) {
+/// `closed(i)`: whether relay `i` carries power now; one that doesn't is
+/// a network of its own.
+pub fn networks(parts: &[Part], closed: impl Fn(usize) -> bool) -> (Vec<usize>, Vec<Net>) {
+    let carries =
+        |i: usize| parts[i].role.is_power() && (parts[i].role != Role::Relay || closed(i));
     let mut parent: Vec<usize> = (0..parts.len()).collect();
     fn find(parent: &mut [usize], mut i: usize) -> usize {
         while parent[i] != i {
@@ -230,7 +238,7 @@ pub fn networks(parts: &[Part]) -> (Vec<usize>, Vec<Net>) {
     }
     let mut cells: HashMap<I64Vec3, usize> = HashMap::new();
     for (i, p) in parts.iter().enumerate() {
-        if !p.role.is_power() {
+        if !carries(i) {
             continue;
         }
         for z in p.lo.z..p.hi.z {
@@ -242,7 +250,7 @@ pub fn networks(parts: &[Part]) -> (Vec<usize>, Vec<Net>) {
         }
     }
     for (i, p) in parts.iter().enumerate() {
-        if !p.role.is_power() {
+        if !carries(i) {
             continue;
         }
         for z in p.lo.z..p.hi.z {
@@ -262,10 +270,10 @@ pub fn networks(parts: &[Part]) -> (Vec<usize>, Vec<Net>) {
         }
     }
     for (i, p) in parts.iter().enumerate() {
-        if let (Some(ends), true) = (p.link, p.role.is_power()) {
+        if let (Some(ends), true) = (p.link, carries(i)) {
             for e in ends {
                 if let Some(&j) = cells.get(&e)
-                    && parts[j].role.is_power()
+                    && carries(j)
                 {
                     let (a, b) = (find(&mut parent, i), find(&mut parent, j));
                     parent[a] = b;
@@ -288,7 +296,7 @@ pub fn networks(parts: &[Part]) -> (Vec<usize>, Vec<Net>) {
                 Role::Panel(p) => net.panels += p,
                 Role::Battery(c) => net.capacity += c,
                 Role::Gate(..) | Role::Switch(_) | Role::Sensor => net.load += LOGIC,
-                Role::Wire | Role::Fiber => {}
+                Role::Wire | Role::Fiber | Role::Relay => {}
             }
             n
         })
@@ -382,6 +390,8 @@ pub struct Circuit {
     pub elements: Vec<Element>,
     /// Lamps (their part index) and the signal networks that switch them.
     pub lamps: Vec<(usize, Vec<usize>)>,
+    /// Relays (their part index) and the signal networks that close them.
+    pub relays: Vec<(usize, Vec<usize>)>,
 }
 
 /// Work out the circuit among `parts`.
@@ -453,6 +463,7 @@ pub fn circuit(parts: &[Part]) -> Circuit {
     let sides = [Dir::PosX, Dir::NegX, Dir::PosZ, Dir::NegZ];
     let mut elements = Vec::new();
     let mut lamps = Vec::new();
+    let mut relays = Vec::new();
     for (i, p) in parts.iter().enumerate() {
         let (inputs, outputs) = match p.role {
             Role::Gate(Gate::Not, front) => (
@@ -474,6 +485,10 @@ pub fn circuit(parts: &[Part]) -> Circuit {
                 }
                 continue;
             }
+            Role::Relay => {
+                relays.push((i, beside(p, &Dir::ALL)));
+                continue;
+            }
             _ => continue,
         };
         elements.push(Element {
@@ -488,10 +503,20 @@ pub fn circuit(parts: &[Part]) -> Circuit {
         signals,
         elements,
         lamps,
+        relays,
     }
 }
 
 impl Circuit {
+    /// Which parts are relays carrying power, given `signals`.
+    pub fn closed(&self, signals: &[bool]) -> HashSet<usize> {
+        self.relays
+            .iter()
+            .filter(|(_, by)| by.iter().any(|&n| signals.get(n).copied().unwrap_or(false)))
+            .map(|&(i, _)| i)
+            .collect()
+    }
+
     /// One gate delay on: the signals that follow from `signals`, given
     /// which elements have power (`powered`, by element) and whether it's
     /// day.
@@ -626,7 +651,7 @@ mod tests {
             part(1, 0, 0, one, Role::Fiber),
             part(2, 0, 0, one, Role::Panel(PANEL)),
         ];
-        let (of, nets) = networks(&parts);
+        let (of, nets) = networks(&parts, |_| true);
         assert_ne!(of[0], of[2]);
         assert_eq!(nets[of[2]].load, 0.0);
     }
@@ -662,7 +687,7 @@ mod tests {
             // Diagonal: doesn't touch.
             part(5, 1, 0, one, Role::Lamp),
         ];
-        let (of, nets) = networks(&parts);
+        let (of, nets) = networks(&parts, |_| true);
         assert_eq!(of[0], of[2]);
         assert_ne!(of[0], of[3]);
         assert_eq!(nets[of[0]].load, LAMP);
