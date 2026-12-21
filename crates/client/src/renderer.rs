@@ -37,7 +37,7 @@ const SHADOW_SUN_STEP: f32 = 0.005;
 const FOG_DENSITY: f32 = 0.00003;
 /// Under water: the fog's colour (at full daylight) and density per unit.
 const WATER_FOG: Vec3 = Vec3::new(0.08, 0.28, 0.42);
-const UNDERWATER_FOG: f32 = 0.004;
+const UNDERWATER_FOG: f32 = 0.0012;
 
 /// Per-frame values shared by all passes. Matches `Globals` in the shaders.
 #[repr(C)]
