@@ -246,6 +246,14 @@ impl Grid {
         self.fills.remove(&p)
     }
 
+    /// A player built `brick`: a battery starts empty (those the world
+    /// builds come charged).
+    pub fn built(&mut self, brick: &superbrick_common::world::Brick) {
+        if self.roles.is_battery(brick.kind.shape) {
+            self.fills.insert(brick.pos, 0.0);
+        }
+    }
+
     /// The battery at `p` (put there since, or about to be) is `fill` full.
     pub fn put_fill(&mut self, p: I64Vec3, fill: f32) {
         self.fills.insert(p, fill);
@@ -513,8 +521,9 @@ impl Grid {
             .filter(|(_, p)| matches!(p.role, Role::Battery(_)))
             .map(|(i, p)| (p.pos, i))
             .collect();
-        // Each network's batteries as one store, holding what they did; a
-        // battery new to it comes charged.
+        // Each network's batteries as one store, holding what they did; one
+        // it hasn't seen is the world's, and comes charged (a player's is
+        // put down empty: `built`).
         let mut stored = vec![0.0; nets.len()];
         for &(p, i) in &batteries {
             if let Role::Battery(c) = all[i].role {

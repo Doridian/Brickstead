@@ -1213,8 +1213,13 @@ impl Server {
         if let Some(region) = region {
             self.wake_near(region);
         }
+        // A battery built starts empty; one broken takes its charge with it.
+        if let EditOp::Place(w) = op
+            && let Some(b) = w.brick(&self.reg)
+        {
+            self.grid.built(&b);
+        }
         let out = self.touched(r.section);
-        // A battery broken takes its charge with it.
         if let EditOp::Remove(w) = op {
             self.grid.take_fill(w.position());
         }

@@ -245,6 +245,11 @@ impl Roles {
         Self { shapes }
     }
 
+    /// Whether bricks of `shape` are batteries.
+    pub fn is_battery(&self, shape: ShapeId) -> bool {
+        matches!(self.shapes.get(&shape), Some(Role::Battery(_)))
+    }
+
     pub fn of(&self, b: &SectionBrick) -> Option<Role> {
         if let Some(&r) = self.shapes.get(&b.kind.shape) {
             Some(match r {

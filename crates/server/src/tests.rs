@@ -2894,3 +2894,33 @@ fn batteries_keep_their_charge_on_the_move() {
     }
     assert_eq!(server.grid.levels().get(&landed), Some(&1));
 }
+
+/// A battery a player builds starts empty; the world's come charged.
+#[test]
+fn built_batteries_start_empty() {
+    use superbrick_common::colour as c;
+    use superbrick_common::orientation::Orientation;
+    let mut server = Server::new(1, None);
+    let at = I64Vec3::new(0, 3000, -300);
+    let a = join(&mut server, at.as_dvec3());
+    let id = Orientation::IDENTITY;
+    put_piece(&mut server, "plate_4x4", c::COPPER, id, at, true);
+    // One as the world builds it, one by a player.
+    let world = put_piece(&mut server, "battery_1x1", c::BLACK, id, at + I64Vec3::new(30, 4, 30), true);
+    let reg = ShapeRegistry::builtin();
+    let built = piece(&reg, "battery_2x2", c::BLACK, id, at + I64Vec3::new(0, 4, 0));
+    a.send(ClientMsg::Edit(1, EditOp::Place(WireBrick::new(&built)))).unwrap();
+    for _ in 0..5 {
+        server.tick();
+    }
+    assert!(edits(&drain(&a)).iter().any(|e| e.2 == EditOp::Place(WireBrick::new(&built))));
+    // One network now, as one store: the world's 1 watt-day of the 5
+    // both can hold, a fifth full.
+    let gauge = superbrick_common::power::GAUGE as f32;
+    let want = (gauge / 5.0).round() as u8;
+    assert_eq!(server.grid.levels().get(&built.pos), Some(&want));
+    assert_eq!(server.grid.levels().get(&world.pos), Some(&want));
+    let fills = server.grid.saved_fills();
+    let fill = fills.iter().find(|f| f.0 == built.pos).unwrap().1;
+    assert!((fill - 0.2).abs() < 0.01, "{fill}");
+}
