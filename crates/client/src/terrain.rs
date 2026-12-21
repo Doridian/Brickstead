@@ -449,6 +449,51 @@ impl Terrain {
         self.boxes(region, false, f);
     }
 
+    /// The bricks of loose constructs meeting `min..max`, each box as the
+    /// world box around it as the construct lies now (a turned brick's
+    /// box is a little bigger than it), with its construct.
+    pub fn construct_boxes(&self, min: DVec3, max: DVec3, mut f: impl FnMut(u32, DVec3, DVec3)) {
+        let reg = &self.ctx.reg;
+        let around = |points: &mut dyn Iterator<Item = DVec3>| {
+            points.fold((DVec3::MAX, DVec3::MIN), |(lo, hi), p| (lo.min(p), hi.max(p)))
+        };
+        let corners = |lo: DVec3, hi: DVec3| {
+            (0..8).map(move |k| {
+                DVec3::new(
+                    if k & 1 == 0 { lo.x } else { hi.x },
+                    if k & 2 == 0 { lo.y } else { hi.y },
+                    if k & 4 == 0 { lo.z } else { hi.z },
+                )
+            })
+        };
+        for (&id, c) in &self.constructs {
+            let back = c.rot.inverse();
+            let (lo, hi) = around(&mut corners(min, max).map(|p| c.centre + back * (p - c.centre - c.offset)));
+            let region = WorldBox {
+                min: lo.floor().as_i64vec3() - I64Vec3::ONE,
+                max: hi.ceil().as_i64vec3() + I64Vec3::ONE,
+            };
+            c.world.query(reg, region, |_, b| {
+                if superbrick_common::colour::is_water(b.kind.colour) {
+                    return;
+                }
+                let Some(shape) = reg.get(b.kind.shape) else {
+                    return;
+                };
+                for bx in shape.placed_boxes(b.orient) {
+                    let w = bx.to_world(b.pos);
+                    let (wlo, whi) = around(
+                        &mut corners(w.min.as_dvec3(), w.max.as_dvec3())
+                            .map(|p| c.centre + c.offset + c.rot * (p - c.centre)),
+                    );
+                    if wlo.cmplt(max).all() && min.cmplt(whi).all() {
+                        f(id, wlo, whi);
+                    }
+                }
+            });
+        }
+    }
+
     /// Every occupancy box of the water bricks meeting `region`.
     pub fn water_boxes(&self, region: WorldBox, f: impl FnMut(WorldBox)) {
         self.boxes(region, true, f);

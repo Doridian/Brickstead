@@ -2353,16 +2353,24 @@ fn the_showroom_vehicles_drive() {
                 .map(|w| (w[30] - w[0]).dot(-ahead))
                 .fold(f64::MIN, f64::max);
             assert!(back > 40.0, "{name} backed: {track:?}");
-            // A: round to the left (anticlockwise from above).
-            a.send(keys(&[Key::A])).unwrap();
-            let (_, before) = server.physics.pose(body);
-            for _ in 0..30 {
+            // Clear of whatever it backed into...
+            a.send(keys(&[Key::W])).unwrap();
+            for _ in 0..15 {
                 server.tick();
             }
-            let (_, after) = server.physics.pose(body);
-            let (f0, f1) = (before * DVec3::NEG_Z, after * DVec3::NEG_Z);
-            let turned = f0.cross(f1).y.atan2(f0.dot(f1));
-            assert!(turned > 0.3, "{name} turned left: {f0} -> {f1}");
+            // ...A: round to the left (anticlockwise from above).
+            a.send(keys(&[Key::A])).unwrap();
+            // Added up a tick at a time, so a whole spin counts.
+            let (_, mut was) = server.physics.pose(body);
+            let mut turned = 0.0;
+            for _ in 0..45 {
+                server.tick();
+                let (_, now) = server.physics.pose(body);
+                let (f0, f1) = (was * DVec3::NEG_Z, now * DVec3::NEG_Z);
+                turned += f0.cross(f1).y.atan2(f0.dot(f1));
+                was = now;
+            }
+            assert!(turned > 0.3, "{name} turned left: {turned}");
         }
         a.send(ClientMsg::Leave).unwrap();
         for _ in 0..60 {
@@ -2971,4 +2979,44 @@ fn settled_vehicles_can_be_boarded_again() {
         a.send(ClientMsg::Leave).unwrap();
         server.tick();
     }
+}
+
+/// A player walking into a loose construct pushes it: a light one slides
+/// along the ground; a heavy one (the buggy) holds them back.
+#[test]
+fn players_push_light_things_not_heavy_ones() {
+    let mut server = Server::new(1, None);
+    let spawn = server.spawn();
+    let a = join(&mut server, spawn);
+    server.tick();
+    let cars = showroom(&mut server);
+    for _ in 0..200 {
+        server.tick();
+    }
+    let shove = |server: &mut Server, id: u32| -> f64 {
+        let k = server.constructs.iter().position(|c| c.id == id).unwrap();
+        let body = server.constructs[k].body;
+        let (start, _) = server.physics.pose(body);
+        let b = server.physics.bounds(body);
+        // From the +x side, at its middle's height, pushing towards -x.
+        let at = DVec3::new(b.max.x as f64, (b.min.y + b.max.y) as f64 / 2.0, start.z);
+        a.send(ClientMsg::Position(at + DVec3::new(20.0, 0.0, 0.0))).unwrap();
+        for _ in 0..60 {
+            a.send(ClientMsg::Push {
+                id,
+                at: at.to_array(),
+                dir: [-1.0, 0.0, 0.0],
+                speed: 120.0,
+            })
+            .unwrap();
+            server.tick();
+        }
+        let (end, _) = server.physics.pose(body);
+        start.x - end.x
+    };
+    let id = |name: &str| cars.iter().find(|c| c.0 == name).unwrap().1;
+    let light = shove(&mut server, id("helicopter"));
+    assert!(light > 40.0, "the helicopter slides: {light}");
+    let heavy = shove(&mut server, id("buggy"));
+    assert!(heavy.abs() < 10.0, "the buggy holds: {heavy}");
 }

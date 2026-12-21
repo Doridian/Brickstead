@@ -55,6 +55,15 @@ pub enum ClientMsg {
     /// Flip the switch that is this brick (`power::toggled`): it's
     /// swapped for its other state where it is.
     Toggle(WireBrick),
+    /// Walking into construct `id`, which stops us: push it, at `at`
+    /// (units), along `dir` (horizontal, unit length), wanting to go
+    /// `speed` (units a second). Sent each frame while it lasts.
+    Push {
+        id: u32,
+        at: [f64; 3],
+        dir: [f32; 3],
+        speed: f32,
+    },
 }
 
 /// Longest chat line the server passes on, in characters.

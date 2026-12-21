@@ -130,6 +130,18 @@ pub struct FlyController {
     stride: f64,
     /// Footsteps, landings and splashes since last taken, with volumes.
     sounds: Vec<(Sound, f32)>,
+    /// The construct walked into last step, and where, which way and how
+    /// fast we'd have gone.
+    pushing: Option<Push>,
+}
+
+/// Walking into a construct that stops us (see `ClientMsg::Push`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Push {
+    pub id: u32,
+    pub at: DVec3,
+    pub dir: DVec3,
+    pub speed: f64,
 }
 
 impl Default for FlyController {
@@ -149,6 +161,7 @@ impl Default for FlyController {
             wet: false,
             stride: 0.0,
             sounds: Vec::new(),
+            pushing: None,
         }
     }
 }
@@ -231,6 +244,11 @@ impl FlyController {
         camera.pos += (dir * speed * dt).as_dvec3();
     }
 
+    /// The construct being walked into, if one is.
+    pub fn pushing(&self) -> Option<Push> {
+        self.pushing
+    }
+
     /// The sounds walking has made since last asked.
     pub fn take_sounds(&mut self) -> Vec<(Sound, f32)> {
         std::mem::take(&mut self.sounds)
@@ -245,6 +263,7 @@ impl FlyController {
     }
 
     fn walk(&mut self, camera: &mut Camera, dir: DVec3, dt: f64, t: &Terrain) {
+        self.pushing = None;
         // Stand still where the ground hasn't arrived yet.
         let feet = camera.pos - DVec3::new(0.0, EYE + 1.0, 0.0);
         if !t.has_section(feet) || !t.has_section(camera.pos) {
@@ -256,7 +275,7 @@ impl FlyController {
             * if self.sprint { WALK_SPRINT } else { 1.0 }
             * if wet { SWIM_SLOWDOWN } else { 1.0 };
         let step = dir * speed * dt;
-        let (mut moved, blocked) = physics::sweep(t, body, step);
+        let (mut moved, blocked, by) = physics::sweep_by(t, body, step);
         // Walk (or swim) up a ledge instead of into it.
         if (self.on_ground || wet) && (blocked[0] || blocked[2]) {
             let (up, _) = physics::sweep(t, body, DVec3::Y * STEP);
@@ -266,6 +285,19 @@ impl FlyController {
             if across.length_squared() > moved.length_squared() + 1e-9 {
                 moved = up + across + down;
             }
+        }
+        // Still held up by a construct: push it.
+        let short = (step - moved).with_y(0.0);
+        if let Some(id) = by
+            && short.length() > 1e-6
+            && dir != DVec3::ZERO
+        {
+            self.pushing = Some(Push {
+                id,
+                at: (body.min + body.max) / 2.0 + moved,
+                dir,
+                speed,
+            });
         }
         let body = body.translate(moved);
 

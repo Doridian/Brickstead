@@ -935,6 +935,11 @@ impl Server {
                 self.release(id);
             }
             ClientMsg::Toggle(w) => self.toggle(w),
+            ClientMsg::Push { id, at, dir, speed } => {
+                let at = DVec3::from_array(at);
+                let dir = glam::Vec3::from_array(dir).as_dvec3();
+                self.push(i, id, at, dir, speed);
+            }
 
             ClientMsg::Resend { x, z } => {
                 let c = &mut self.clients[i];
@@ -1290,6 +1295,34 @@ impl Server {
 
     /// Swap the switch `w` for its other state, in place: same bounds and
     /// studs, so nothing around it is freed or blocked.
+    /// Client `i`, walking into construct `id`, pushes it (if it's near
+    /// enough to and isn't driving it), for the next tick.
+    fn push(&mut self, i: usize, id: u32, at: DVec3, dir: DVec3, speed: f32) {
+        const NEAR: f64 = 150.0;
+        let client = &self.clients[i];
+        let Some(eye) = client.pos else {
+            return;
+        };
+        let Some(c) = self.constructs.iter_mut().find(|c| c.id == id) else {
+            return;
+        };
+        let bounds = self.physics.bounds(c.body);
+        let near = |p: DVec3| {
+            p.cmpge(bounds.min.as_dvec3() - NEAR).all() && p.cmple(bounds.max.as_dvec3() + NEAR).all()
+        };
+        if c.ride.as_ref().is_some_and(|r| r.client == client.id)
+            || c.rotor.is_some()
+            || !dir.is_finite()
+            || !speed.is_finite()
+            || eye.distance(at) > NEAR
+            || !near(at)
+        {
+            return;
+        }
+        c.asleep = false;
+        self.physics.shove_body(c.body, at, dir, speed);
+    }
+
     fn toggle(&mut self, w: WireBrick) {
         let Some(key) = w.key(&self.reg) else {
             return;

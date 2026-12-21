@@ -34,6 +34,16 @@ const UPRIGHT: f32 = 3.0;
 /// How much less a wheel grips sideways than along: a vehicle steered by
 /// running its sides at different speeds skids round.
 const SIDE_GRIP: f32 = 0.5;
+/// How hard a player can push a construct at most (newtons, as weights
+/// here go: a 2 × 4 brick weighs about 0.1): enough to shove a small
+/// hovercraft along the ground, not a buggy (each held by its friction on
+/// the ground); and how quickly they bring where they push to their
+/// walking speed, per second.
+pub const PUSH: f32 = 3.0;
+const PUSH_GRIP: f32 = 10.0;
+/// Players push no faster than this (units a second).
+pub const PUSH_SPEED: f32 = 600.0;
+
 /// How hard a wheel can push along the ground at most, for how hard it's
 /// pressed onto it (sideways, `SIDE_GRIP` of that); and how stiffly (its
 /// natural frequency, rad/s) it's held to where it stuck until then.
@@ -79,6 +89,9 @@ pub struct Physics {
     /// Water near the bodies: per stud column (corner / 10), the lowest
     /// and highest wet y, in units.
     water: HashMap<(i64, i64), (i64, i64)>,
+    /// Players pushing bodies this tick: where (units), along which way,
+    /// how fast they'd go (units a second).
+    shoves: Vec<(RigidBodyHandle, DVec3, DVec3, f32)>,
 }
 
 #[derive(Clone)]
@@ -176,6 +189,7 @@ impl Physics {
             statics: HashMap::new(),
             drivers: HashMap::new(),
             water: HashMap::new(),
+            shoves: Vec::new(),
         }
     }
 
@@ -731,7 +745,35 @@ impl Physics {
                 }
             }
             self.float();
+            self.shove();
             self.world.step();
+        }
+        self.shoves.clear();
+    }
+
+    /// A player pushes body `h` at `at` (units) along `dir` (horizontal),
+    /// walking at `speed` (units a second), for the next step.
+    pub fn shove_body(&mut self, h: RigidBodyHandle, at: DVec3, dir: DVec3, speed: f32) {
+        if self.world.bodies.get(h).is_none_or(|b| !b.is_dynamic()) {
+            return;
+        }
+        self.world.bodies[h].wake_up(true);
+        let dir = dir.with_y(0.0).normalize_or_zero();
+        self.shoves.push((h, at, dir, speed.clamp(0.0, PUSH_SPEED)));
+    }
+
+    /// Each push this tick: towards the player's walking speed where
+    /// they push, no harder than a player can; whether that moves it is up
+    /// to its weight and what holds it.
+    fn shove(&mut self) {
+        for &(h, at, dir, speed) in &self.shoves {
+            let b = &mut self.world.bodies[h];
+            let point = to_r(at);
+            let dir = dir.as_vec3();
+            let v = gv(b.velocity_at_point(point)).dot(dir);
+            let want = speed / UNITS_PER_METRE as f32;
+            let f = ((want - v) * b.mass() * PUSH_GRIP).clamp(0.0, PUSH);
+            b.add_force_at_point(rv(dir * f), point, true);
         }
     }
 }

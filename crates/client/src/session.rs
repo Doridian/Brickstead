@@ -413,6 +413,16 @@ impl Session {
         self.send(ClientMsg::Drive { keys });
     }
 
+    /// Push construct `id` (we're walking into it).
+    pub fn push(&mut self, p: crate::camera::Push) {
+        self.send(ClientMsg::Push {
+            id: p.id,
+            at: p.at.to_array(),
+            dir: p.dir.as_vec3().to_array(),
+            speed: p.speed as f32,
+        });
+    }
+
     /// The vehicle we're driving, if any.
     pub fn riding(&self) -> Option<Ride> {
         self.riding

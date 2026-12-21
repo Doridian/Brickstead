@@ -1374,6 +1374,9 @@ impl App {
         if riding.is_none() && self.session.is_playing() {
             self.fly
                 .update(&mut self.camera, dt, self.session.terrain());
+            if let Some(push) = self.fly.pushing() {
+                self.session.push(push);
+            }
         }
         let Some(renderer) = &mut self.renderer else {
             return false;
