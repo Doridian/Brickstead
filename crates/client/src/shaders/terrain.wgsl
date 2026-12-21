@@ -113,16 +113,6 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
     return out;
 }
 
-// Its slope there (d height / dx, d height / dz).
-fn swell_slope(xz: vec2<f32>) -> vec2<f32> {
-    var s = vec2(0.0);
-    for (var i = 0; i < 4; i++) {
-        let w = g.swell[i];
-        s -= w.z * sin(dot(w.xy, xz) + w.w) * w.xy;
-    }
-    return s;
-}
-
 // The sun's shadow map: just the depth of each quad, seen from the sun.
 @vertex
 fn vs_shadow(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32) -> @builtin(position) vec4<f32> {
@@ -264,6 +254,7 @@ fn underside(uv: vec2<f32>, d: f32, aa: f32, size: vec2<f32>, edges: u32) -> f32
 fn colour(in: VsOut) -> vec3<f32> {
     // Derivatives first: they need uniform control flow (no branch above).
     let aa = max(fwidth(in.local.x), fwidth(in.local.y));
+    let footprint = max(length(fwidth(in.rel.xz)), 1e-3);
     let face = in.face_edges_colour.x;
     let edges = in.face_edges_colour.y;
     let base_a = colours[in.face_edges_colour.z];
@@ -302,12 +293,11 @@ fn colour(in: VsOut) -> vec3<f32> {
             col *= flat;
         }
     }
-    col = swash(col, in.rel, in.side);
     // Lamps (alpha 2) glow: unlit, through the fog, with their edges.
     if base_a.a > 1.5 {
         return col * (1.05 + 0.15 * n.y);
     }
-    return shade(col, n, in.rel, light_at(in.rel, n, in.origin));
+    return fogged(swash(lit_colour(col, n, in.rel, light_at(in.rel, n, in.origin)), in.rel, n, in.side, footprint), in.rel);
 }
 
 @fragment
@@ -348,81 +338,21 @@ fn fs_glass(in: VsOut) -> @location(0) vec4<f32> {
 @group(3) @binding(0) var scene_depth: texture_depth_2d;
 @group(3) @binding(1) var scene_colour: texture_2d<f32>;
 
-// World distance (units) after which the wave pattern repeats; the
-// camera's position comes wrapped to it, so wave vectors are whole
-// multiples of 2π/WAVE_PERIOD.
-const WAVE_PERIOD = 6400.0;
-const TAU = 6.283185307;
-// The palette's water colour (`colour::WATER`).
-const WATER_COLOUR = 11u;
-// How far (units) red, green and blue light get through the water before
-// most of it is gone.
-const WATER_CLEAR = vec3(45.0, 110.0, 170.0);
-// Light scattered back out of deep water.
-const WATER_DEEP = vec3(0.015, 0.09, 0.13);
 // How far (pixels at a thick enough layer) the waves bend what's behind.
 const REFRACT_PIXELS = 28.0;
 
-// The surface's slope (d height / dx, d height / dz) at world `xz`, for a
-// pixel that covers `footprint` units.
-fn wave_slope(xz: vec2<f32>, t: f32, footprint: f32) -> vec2<f32> {
-    // (wave numbers in whole periods, slope amplitude).
-    var waves = array<vec3<f32>, 12>(
-        vec3(23.0, -11.0, 0.06),
-        vec3(-17.0, 29.0, 0.05),
-        vec3(47.0, 31.0, 0.045),
-        vec3(-61.0, 73.0, 0.04),
-        vec3(97.0, -83.0, 0.035),
-        vec3(-131.0, -149.0, 0.035),
-        vec3(181.0, 67.0, 0.03),
-        vec3(-211.0, 193.0, 0.03),
-        vec3(293.0, -241.0, 0.025),
-        vec3(-353.0, -317.0, 0.025),
-        vec3(463.0, 151.0, 0.02),
-        vec3(-547.0, 499.0, 0.02),
+// How far (units) water face `in` is from its nearest open edge (the
+// mesher's edge bits) among those in `which`; far if none.
+fn open_edge_distance(in: VsOut, which: u32) -> f32 {
+    let edges = in.face_edges_colour.y & which;
+    let big = 1e6;
+    let d = vec4(
+        select(big, in.local.x, (edges & 1u) != 0u),
+        select(big, in.size.x - in.local.x, (edges & 2u) != 0u),
+        select(big, in.local.y, (edges & 4u) != 0u),
+        select(big, in.size.y - in.local.y, (edges & 8u) != 0u),
     );
-    var slope = vec2(0.0);
-    for (var i = 0; i < 12; i++) {
-        let k = waves[i].xy * (TAU / WAVE_PERIOD);
-        let kl = length(k);
-        // Gone before a wave is under about three pixels long.
-        let fade = clamp((TAU / kl / footprint - 3.0) / 4.0, 0.0, 1.0);
-        // Deep-water waves: speed from their length (gravity toned down
-        // for toy-sized water).
-        let omega = sqrt(500.0 * kl);
-        // Sharper crests than a sine: a touch of the second harmonic.
-        let ph = dot(k, xz) - omega * t;
-        let shape = cos(ph) + 0.3 * cos(2.0 * ph + 1.0);
-        slope += fade * waves[i].z * (k / kl) * shape;
-    }
-    return slope;
-}
-
-// Rings spreading from where something disturbed the water.
-fn ripple_slope(rel_xz: vec2<f32>) -> vec2<f32> {
-    var slope = vec2(0.0);
-    for (var i = 0; i < 16; i++) {
-        let r = g.ripples[i];
-        if r.w <= 0.0 {
-            continue;
-        }
-        let d = rel_xz - r.xy;
-        let dist = max(length(d), 1e-3);
-        let front = 90.0 * r.z;
-        let width = 12.0 + 20.0 * r.z;
-        let band = exp(-pow((dist - front) / width, 2.0));
-        let amp = r.w * exp(-1.3 * r.z) * band / (1.0 + dist * 0.01);
-        slope += (d / dist) * amp * 0.35 * cos(TAU * (dist - front) / 22.0);
-    }
-    return slope;
-}
-
-// The sky seen along `dir`: paler and brighter at the horizon.
-fn sky_along(dir: vec3<f32>) -> vec3<f32> {
-    let up = clamp(dir.y, 0.0, 1.0);
-    let horizon = mix(g.sky.rgb, vec3(1.0), 0.3);
-    let zenith = g.sky.rgb * vec3(0.55, 0.7, 1.0);
-    return mix(horizon, zenith, sqrt(up));
+    return min(min(d.x, d.y), min(d.z, d.w));
 }
 
 // How far (units) water's edges curve round.
@@ -518,6 +448,14 @@ fn water(in: VsOut, front: bool) -> vec4<f32> {
             s += wave_slope(xz, g.water.x, footprint);
         }
         n = normalize(vec3(-s.x, 1.0, -s.y));
+        // Going white towards the lip of a fall (a top's open edges are
+        // where it drops away), so it meets the white water below
+        // without a line.
+        let lip = 1.0 - smoothstep(0.0, 14.0, open_edge_distance(in, 15u));
+        if lip > 0.0 {
+            let froth = foam_noise(xz * 0.2 + vec2(0.0, 1.5 * g.water.x)) * 0.5 + 0.5;
+            churn = max(churn, lip * lip * froth);
+        }
     } else if in.face_edges_colour.x != 3u {
         // A wall of water facing the open is falling: white water,
         // streaks of it running down.
@@ -589,8 +527,10 @@ fn water(in: VsOut, front: bool) -> vec4<f32> {
     let glow = LAMP_LIGHT * lit.y * lit.y + CRYSTAL_LIGHT * lit.z * lit.z;
     let light = (g.sun.w * 1.5 + max(sun_dir.y, 0.0) * sun_strength * sunlit) * lit.x * lit.x + DARK + dot(glow, vec3(0.33));
     let deep = WATER_DEEP * light;
-    let foam = max((1.0 - smoothstep(0.0, 5.0, thick))
-        * (0.6 + 0.4 * sin(0.4 * (in.rel.x + g.water.y) + 0.3 * (in.rel.z + g.water.z) + 2.0 * g.water.x)), churn);
+    // A thin line of it where the water meets what's in it (the sea's
+    // swash draws its own up the beach, `swash`).
+    let foam = max((1.0 - smoothstep(0.0, 1.5, thick))
+        * (0.35 + 0.25 * sin(0.4 * (in.rel.x + g.water.y) + 0.3 * (in.rel.z + g.water.z) + 2.0 * g.water.x)), churn);
     let foam_colour = vec3(0.9) * (g.sun.w + 0.3);
     let fog = 1.0 - exp(-dist * g.sky.w);
 

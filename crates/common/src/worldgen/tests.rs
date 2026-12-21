@@ -61,9 +61,9 @@ fn golden() {
         let pos = SectionPos::containing(p);
         hash ^= fnv1a(&blob(&reg, &wg, pos)).rotate_left(11 + k as u32);
     }
-    assert_eq!(GEN_VERSION, 25);
+    assert_eq!(GEN_VERSION, 26);
     assert_eq!(
-        hash, 0x4291_90ed_97e9_54ed,
+        hash, 0xb514_6833_9c38_bb00,
         "worldgen output changed: {hash:#x}"
     );
 }
@@ -1174,4 +1174,36 @@ fn cliffs_overhang_and_arches_stand() {
         }
         assert!(at(hi), "{what} at ({x}, {z}): no rock over {hi}");
     }
+}
+
+/// No river water stands open to the air beside it: each wet stud
+/// column's neighbours are land at least as high, or water too (lower
+/// at a fall).
+#[test]
+fn rivers_have_no_walls_of_water() {
+    let reg = ShapeRegistry::builtin();
+    let wg = WorldGen::new(1, &reg);
+    let wet = |x: i64, z: i64| {
+        let (h, w) = (wg.surface_height(x, z), wg.water_level(x, z));
+        (w > h).then_some(w)
+    };
+    let (mut rivers, mut walls) = (0, Vec::new());
+    for (x0, z0, i, j) in (0..300).flat_map(|j| (0..300).flat_map(move |i| [(800, -1500, i, j), (-3500, 2000, i, j)])) {
+        {
+            let (x, z) = (x0 + i * STUD, z0 + j * STUD);
+            let Some(level) = wet(x, z) else { continue };
+            if level == SEA_LEVEL {
+                continue;
+            }
+            rivers += 1;
+            for (dx, dz) in [(STUD, 0), (-STUD, 0), (0, STUD), (0, -STUD)] {
+                let (nx, nz) = (x + dx, z + dz);
+                if wet(nx, nz).is_none() && wg.surface_height(nx, nz) < level {
+                    walls.push((nx, nz));
+                }
+            }
+        }
+    }
+    assert!(rivers > 100, "some river: {rivers}");
+    assert!(walls.is_empty(), "{} walls of {rivers}, as at {:?}", walls.len(), &walls[..walls.len().min(5)]);
 }

@@ -15,7 +15,6 @@ const VERTS_PER_SEGMENT = 9u;
 // A real stud is 4.8 mm wide and 1.7 mm tall at 0.8 mm per unit.
 const RADIUS = 3.0;
 const HEIGHT = 2.1;
-const TAU = 6.283185307;
 
 struct VsOut {
     @builtin(position) clip: vec4<f32>,
@@ -84,13 +83,15 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) inst: u32) -
 }
 
 fn colour(in: VsOut) -> vec3<f32> {
+    // Derivatives first: they need uniform control flow.
+    let footprint = max(length(fwidth(in.rel.xz)), 1e-3);
     let c = colours[in.colour];
     // Lamps glow (see terrain.wgsl).
     if c.a > 1.5 {
         return c.rgb * (0.95 + 0.25 * normalize(in.normal).y);
     }
     let n = normalize(in.normal);
-    return shade(swash(c.rgb, in.rel, in.side), n, in.rel, light_at(in.rel, n, in.origin));
+    return fogged(swash(lit_colour(c.rgb, n, in.rel, light_at(in.rel, n, in.origin)), in.rel, n, in.side, footprint), in.rel);
 }
 
 @fragment

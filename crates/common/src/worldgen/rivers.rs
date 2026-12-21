@@ -51,6 +51,9 @@ pub struct River {
     /// How near the spring the river rises from, if it rises here: 1 over
     /// it, 0 a little past its water.
     pub spring: f64,
+    /// The highest the river stands near the point, up or down it: by a
+    /// fall, its banks hold the upper pool's water in, not the lower's.
+    pub bank: i64,
 }
 
 impl River {
@@ -67,7 +70,7 @@ impl River {
     /// The land at the point, given what it would be without the river.
     pub fn shape(&self, land: i64) -> i64 {
         let level = self.level;
-        let shore = level + PLATE;
+        let shore = self.bank + PLATE;
         if self.wet() {
             let depth = (0.5 * self.width).clamp(12.0, 30.0);
             let t = self.off / self.width;
@@ -79,7 +82,7 @@ impl River {
             // Eased up from the shore into the land around.
             let ease = t * t * (3.0 - 2.0 * t);
             shore + ((land - shore) as f64 * ease).round() as i64
-        } else if level > SEA_LEVEL && self.off < self.width + 2.0 * STUD as f64 {
+        } else if self.bank > SEA_LEVEL && self.off < self.width + 2.0 * STUD as f64 {
             // A bank built up to hold the water in.
             shore
         } else {
@@ -159,10 +162,14 @@ pub fn at(seed: u64, x: f64, z: f64) -> Option<River> {
         seed,
         seen: Vec::with_capacity(8),
     };
-    let land = smooth.at(p);
-    let level = ((land - (3 * COURSE) as f64 - SEA_LEVEL as f64) / STEP as f64).floor() as i64 * STEP
-        + SEA_LEVEL;
-    let level = level.max(SEA_LEVEL);
+    let level_of = |land: f64| {
+        (((land - (3 * COURSE) as f64 - SEA_LEVEL as f64) / STEP as f64).floor() as i64 * STEP + SEA_LEVEL)
+            .max(SEA_LEVEL)
+    };
+    // The level across the river is its middle's, so the water stands
+    // level from bank to bank.
+    let mid = p - grad / slope * (f / slope);
+    let level = level_of(smooth.at(mid));
     // Along the zero line, downhill on the smoothed land.
     let mut dir = DVec2::new(-grad.y, grad.x) / slope;
     let mut fall_at = |q: DVec2, d: DVec2| smooth.at(q + d * FALL_SPAN) - smooth.at(q - d * FALL_SPAN);
@@ -190,6 +197,16 @@ pub fn at(seed: u64, x: f64, z: f64) -> Option<River> {
     };
     let upstream = crest(-dir);
     let still = upstream.unwrap_or(NEAR).min(crest(dir).unwrap_or(NEAR));
+    // Pools close by up and down it (a little further than the valley is
+    // wide, so a fall's banks reach round it).
+    let look = width + 2.0 * STUD as f64 + FALL_SPAN;
+    // At a spring the land along it peaks: look there too; and close by,
+    // where a step in the level crosses the river's edge.
+    let bank = [look, -look, -upstream.unwrap_or(look), 2.0 * STUD as f64, -2.0 * STUD as f64]
+        .into_iter()
+        .map(|t| level_of(smooth.at(mid + dir * t)))
+        .fold(level, i64::max);
+
     let speed = (30.0 + 1500.0 * fall.abs() / (2.0 * FALL_SPAN)).min(120.0) * smoothstep(0.0, NEAR, still);
     let spring = upstream.map_or(0.0, |t| 1.0 - smoothstep(0.3 * width, width + 30.0, t.hypot(off)));
     Some(River {
@@ -199,6 +216,7 @@ pub fn at(seed: u64, x: f64, z: f64) -> Option<River> {
         dir,
         speed,
         spring,
+        bank,
     })
 }
 

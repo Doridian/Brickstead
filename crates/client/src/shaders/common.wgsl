@@ -193,6 +193,94 @@ fn swell_height(xz: vec2<f32>) -> f32 {
     return h;
 }
 
+// Its slope there (d height / dx, d height / dz).
+fn swell_slope(xz: vec2<f32>) -> vec2<f32> {
+    var s = vec2(0.0);
+    for (var i = 0; i < 4; i++) {
+        let w = g.swell[i];
+        s -= w.z * sin(dot(w.xy, xz) + w.w) * w.xy;
+    }
+    return s;
+}
+
+// ---------------------------------------------------------------------------
+// Water's surface, shared by the water itself and the film the sea washes
+// up its beaches with (`swash`).
+
+// World distance (units) after which the wave pattern repeats; the
+// camera's position comes wrapped to it, so wave vectors are whole
+// multiples of 2π/WAVE_PERIOD.
+const WAVE_PERIOD = 6400.0;
+const TAU = 6.283185307;
+// The palette's water colour (`colour::WATER`).
+const WATER_COLOUR = 11u;
+// How far (units) red, green and blue light get through the water before
+// most of it is gone.
+const WATER_CLEAR = vec3(45.0, 110.0, 170.0);
+// Light scattered back out of deep water.
+const WATER_DEEP = vec3(0.015, 0.09, 0.13);
+// The surface's slope (d height / dx, d height / dz) at world `xz`, for a
+// pixel that covers `footprint` units.
+fn wave_slope(xz: vec2<f32>, t: f32, footprint: f32) -> vec2<f32> {
+    // (wave numbers in whole periods, slope amplitude).
+    var waves = array<vec3<f32>, 12>(
+        vec3(23.0, -11.0, 0.06),
+        vec3(-17.0, 29.0, 0.05),
+        vec3(47.0, 31.0, 0.045),
+        vec3(-61.0, 73.0, 0.04),
+        vec3(97.0, -83.0, 0.035),
+        vec3(-131.0, -149.0, 0.035),
+        vec3(181.0, 67.0, 0.03),
+        vec3(-211.0, 193.0, 0.03),
+        vec3(293.0, -241.0, 0.025),
+        vec3(-353.0, -317.0, 0.025),
+        vec3(463.0, 151.0, 0.02),
+        vec3(-547.0, 499.0, 0.02),
+    );
+    var slope = vec2(0.0);
+    for (var i = 0; i < 12; i++) {
+        let k = waves[i].xy * (TAU / WAVE_PERIOD);
+        let kl = length(k);
+        // Gone before a wave is under about three pixels long.
+        let fade = clamp((TAU / kl / footprint - 3.0) / 4.0, 0.0, 1.0);
+        // Deep-water waves: speed from their length (gravity toned down
+        // for toy-sized water).
+        let omega = sqrt(500.0 * kl);
+        // Sharper crests than a sine: a touch of the second harmonic.
+        let ph = dot(k, xz) - omega * t;
+        let shape = cos(ph) + 0.3 * cos(2.0 * ph + 1.0);
+        slope += fade * waves[i].z * (k / kl) * shape;
+    }
+    return slope;
+}
+
+// Rings spreading from where something disturbed the water.
+fn ripple_slope(rel_xz: vec2<f32>) -> vec2<f32> {
+    var slope = vec2(0.0);
+    for (var i = 0; i < 16; i++) {
+        let r = g.ripples[i];
+        if r.w <= 0.0 {
+            continue;
+        }
+        let d = rel_xz - r.xy;
+        let dist = max(length(d), 1e-3);
+        let front = 90.0 * r.z;
+        let width = 12.0 + 20.0 * r.z;
+        let band = exp(-pow((dist - front) / width, 2.0));
+        let amp = r.w * exp(-1.3 * r.z) * band / (1.0 + dist * 0.01);
+        slope += (d / dist) * amp * 0.35 * cos(TAU * (dist - front) / 22.0);
+    }
+    return slope;
+}
+
+// The sky seen along `dir`: paler and brighter at the horizon.
+fn sky_along(dir: vec3<f32>) -> vec3<f32> {
+    let up = clamp(dir.y, 0.0, 1.0);
+    let horizon = mix(g.sky.rgb, vec3(1.0), 0.3);
+    let zenith = g.sky.rgb * vec3(0.55, 0.7, 1.0);
+    return mix(horizon, zenith, sqrt(up));
+}
+
 // At the least, how high (units) the sea surges up a beach at its
 // highest, however calm.
 const SURGE = 7.0;
@@ -213,17 +301,19 @@ fn surge(xz: vec2<f32>) -> f32 {
     return swell_height(xz) * surge_scale();
 }
 
-// Land by the sea, colour `col` at camera-relative `rel`, as the sea
-// washes over it: a film of water up to where it reaches now, foam along
-// its edge, and wet (darker) up to where it reaches at most. Streamed
-// terrain only (`side` 1), not what floats or moves.
-fn swash(col: vec3<f32>, rel: vec3<f32>, side: f32) -> vec3<f32> {
+// Land by the sea, lit colour `lit` (before fog) at camera-relative
+// `rel` facing `n`, as the sea washes over it: up to where it reaches now
+// under a film of water drawn as the water itself is (the same waves,
+// sky and sun reflected, absorbed over its depth), foam along its edge,
+// and wet (darker) up to where it reaches at most. Streamed terrain only
+// (`side` 1), not what floats or moves. `footprint`: units a pixel covers.
+fn swash(lit: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, side: f32, footprint: f32) -> vec3<f32> {
     if side < 0.5 {
-        return col;
+        return lit;
     }
     let m = shore_at(rel.xz);
     if m <= 0.0 {
-        return col;
+        return lit;
     }
     var most = 0.0;
     for (var i = 0; i < 4; i++) {
@@ -233,16 +323,33 @@ fn swash(col: vec3<f32>, rel: vec3<f32>, side: f32) -> vec3<f32> {
     let above = rel.y - g.shore.x;
     // Only round the sea's level: deeper down the sea itself covers it.
     if above > reach + 2.0 || above < -reach - 6.0 {
-        return col;
+        return lit;
     }
     let depth = surge(rel.xz) - above;
     let xz = rel.xz + g.water.yz;
-    var c = col * (1.0 - 0.3 * m * (1.0 - smoothstep(reach - 1.0, reach + 2.0, above)));
+    var c = lit * (1.0 - 0.3 * m * (1.0 - smoothstep(reach - 1.0, reach + 2.0, above)));
     let film = smoothstep(-0.3, 0.3, depth) * m * (1.0 - smoothstep(reach, reach + 6.0, -above));
-    c = mix(c, c * vec3(0.5, 0.72, 0.8) + vec3(0.02, 0.05, 0.07), film * 0.75);
-    let froth = (1.0 - smoothstep(0.0, 1.2, abs(depth - 0.5))) * m
+    if film > 0.0 {
+        let to_eye = normalize(-rel);
+        let s = ripple_slope(rel.xz) + wave_slope(xz, g.water.x, footprint);
+        let wn = normalize(vec3(-s.x, 1.0, -s.y));
+        let cos_v = clamp(dot(wn, to_eye), 0.0, 1.0);
+        let fresnel = 0.02 + 0.98 * pow(1.0 - cos_v, 5.0);
+        let refl = reflect(-to_eye, wn);
+        let sun_dir = normalize(g.sun.xyz + vec3(0.0, 1e-4, 0.0));
+        let towards = max(dot(refl, sun_dir), 0.0);
+        let glint = (pow(towards, 900.0) * 10.0 + pow(towards, 60.0) * 0.2) * length(g.sun.xyz)
+            * sunlight(rel, vec3(0.0, 1.0, 0.0));
+        // Through the film to the land, along the view.
+        let thick = max(depth, 0.0) / max(abs(to_eye.y), 0.15);
+        let through = exp(-thick / WATER_CLEAR);
+        let body = c * through + WATER_DEEP * (g.sun.w * 1.5) * (1.0 - through);
+        c = mix(c, body * (1.0 - fresnel) + sky_along(refl) * fresnel + vec3(glint), film);
+    }
+    // Foam along its edge, on what faces up.
+    let froth = (1.0 - smoothstep(0.0, 1.2, abs(depth - 0.5))) * m * smoothstep(0.5, 0.9, n.y)
         * smoothstep(0.4, 0.75, foam_noise(xz * 0.15 + vec2(0.0, 0.4 * g.water.x)) * 0.6 + foam_noise(xz * 0.6) * 0.4);
-    return mix(c, vec3(0.8), froth * 0.6);
+    return mix(c, vec3(0.9) * (g.sun.w + 0.3), froth * 0.6);
 }
 
 // Smooth value noise, 0 to 1, about one feature a unit of `p`.
@@ -367,6 +474,17 @@ fn sunlight(rel: vec3<f32>, n: vec3<f32>) -> f32 {
 // needs an open sky as well as the shadow map's say-so, which doesn't reach
 // far, so caves stay dark at any distance.
 fn shade(base: vec3<f32>, n: vec3<f32>, rel: vec3<f32>, light: vec3<f32>) -> vec3<f32> {
+    return fogged(lit_colour(base, n, rel, light), rel);
+}
+
+// The distance fog over colour `col` at camera-relative `rel`.
+fn fogged(col: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
+    let fog = 1.0 - exp(-length(rel) * g.sky.w);
+    return mix(col, g.sky.rgb, fog);
+}
+
+// `shade` without the fog.
+fn lit_colour(base: vec3<f32>, n: vec3<f32>, rel: vec3<f32>, light: vec3<f32>) -> vec3<f32> {
     let sky = light.x;
     var sun = max(dot(n, g.sun.xyz), 0.0) * smoothstep(0.6, 0.95, sky);
     if sun > 0.0 {
@@ -376,7 +494,5 @@ fn shade(base: vec3<f32>, n: vec3<f32>, rel: vec3<f32>, light: vec3<f32>) -> vec
     // Lamps matter less out in the day, as they do to an eye used to it.
     let washed = 1.0 - 0.75 * g.sun.w * sky;
     let glow = (LAMP_LIGHT * light.y * light.y + CRYSTAL_LIGHT * light.z * light.z) * washed;
-    let col = base * (sky_light + 0.85 * sun + DARK + glow);
-    let fog = 1.0 - exp(-length(rel) * g.sky.w);
-    return mix(col, g.sky.rgb, fog);
+    return base * (sky_light + 0.85 * sun + DARK + glow);
 }
