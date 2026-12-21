@@ -449,24 +449,28 @@ impl Physics {
             let mut pushes = Vec::new();
             for &c in self.world.bodies[h].colliders() {
                 let collider = &self.world.colliders[c];
-                let aabb = collider.compute_aabb();
-                let (lo, hi) = (from_r(aabb.mins), from_r(aabb.maxs));
-                let mid = (lo + hi) / 2.0;
-                let column = (
-                    (mid.x as i64).div_euclid(STUD),
-                    (mid.z as i64).div_euclid(STUD),
-                );
-                let Some(&(bottom, top)) = self.water.get(&column) else {
-                    continue;
-                };
-                let (wet_lo, wet_hi) = (lo.y.max(bottom as f64), hi.y.min(top as f64));
-                if wet_hi <= wet_lo {
-                    continue;
-                }
-                let share = ((wet_hi - wet_lo) / (hi.y - lo.y).max(1e-6)) as f32;
                 let mass = collider.mass();
-                let at = DVec3::new(mid.x, (wet_lo + wet_hi) / 2.0, mid.z);
-                pushes.push((at, mass * share));
+                // Each cell of it, about a stud across, held up by as much
+                // of it as is under water there: so a hull is pushed up
+                // where it dips and is righted. (A wheel counts as its
+                // bounding box.)
+                for (mid, half_y, part) in cells(collider) {
+                    let column = (
+                        (mid.x as i64).div_euclid(STUD),
+                        (mid.z as i64).div_euclid(STUD),
+                    );
+                    let Some(&(bottom, top)) = self.water.get(&column) else {
+                        continue;
+                    };
+                    let (lo, hi) = (mid.y - half_y, mid.y + half_y);
+                    let (wet_lo, wet_hi) = (lo.max(bottom as f64), hi.min(top as f64));
+                    if wet_hi <= wet_lo {
+                        continue;
+                    }
+                    let share = ((wet_hi - wet_lo) / (hi - lo).max(1e-6)) as f32;
+                    let at = DVec3::new(mid.x, (wet_lo + wet_hi) / 2.0, mid.z);
+                    pushes.push((at, mass * part * share));
+                }
             }
             if pushes.is_empty() {
                 continue;
@@ -488,7 +492,10 @@ impl Physics {
         for _ in 0..SUBSTEPS {
             for (_, b) in self.world.bodies.iter_mut() {
                 if b.is_dynamic() && !b.is_sleeping() {
+                    // Both: torques are kept apart from forces, and would
+                    // otherwise pile up substep after substep.
                     b.reset_forces(false);
+                    b.reset_torques(false);
                 }
             }
             let drivers: Vec<(RigidBodyHandle, Driver)> =
@@ -500,6 +507,42 @@ impl Physics {
             self.world.step();
         }
     }
+}
+
+/// The cells a collider is split into for floating: each one's middle
+/// (units, world), how far it reaches up and down from there, and its
+/// share of the collider. A box is cut into cells about a stud across
+/// (at most 6 along a side); anything else is its bounding box.
+fn cells(collider: &rapier3d::geometry::Collider) -> Vec<(DVec3, f64, f32)> {
+    let Some(cuboid) = collider.shape().as_cuboid() else {
+        let aabb = collider.compute_aabb();
+        let (lo, hi) = (from_r(aabb.mins), from_r(aabb.maxs));
+        return vec![((lo + hi) / 2.0, (hi.y - lo.y) / 2.0, 1.0)];
+    };
+    let pos = collider.position();
+    let centre = from_r(pos.translation);
+    let r = pos.rotation;
+    let rot = DQuat::from_xyzw(r.x as f64, r.y as f64, r.z as f64, r.w as f64);
+    let half = from_r(cuboid.half_extents);
+    let n = (half * 2.0 / STUD as f64)
+        .round()
+        .clamp(DVec3::ONE, DVec3::splat(6.0))
+        .as_uvec3();
+    let cell = half * 2.0 / n.as_dvec3();
+    // How far a cell reaches up and down, turned as it is.
+    let axes = [rot * DVec3::X, rot * DVec3::Y, rot * DVec3::Z];
+    let half_y = (0..3).map(|k| axes[k].y.abs() * cell[k] / 2.0).sum::<f64>();
+    let part = 1.0 / (n.x * n.y * n.z) as f32;
+    let mut out = Vec::with_capacity((n.x * n.y * n.z) as usize);
+    for i in 0..n.x {
+        for j in 0..n.y {
+            for k in 0..n.z {
+                let local = -half + cell * (DVec3::new(i as f64, j as f64, k as f64) + 0.5);
+                out.push((centre + rot * local, half_y, part));
+            }
+        }
+    }
+    out
 }
 
 /// Half extents (metres) and centre (units) of each occupancy box of `b`.

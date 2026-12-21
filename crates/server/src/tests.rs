@@ -2068,3 +2068,42 @@ fn showroom_world() {
     assert!(server.constructs.iter().all(|c| c.asleep), "all parked");
     server.save();
 }
+
+/// The hovercraft dropped on the sea floats upright and comes to rest,
+/// without rocking over (its lift is spread over its hull, so it's
+/// righted wherever it dips).
+#[test]
+fn a_raft_floats_upright_and_settles() {
+    use superbrick_common::worldgen::SEA_LEVEL;
+    let (x, z) = (-1900, -600);
+    let mut server = Server::new(1, None);
+    let a = join(&mut server, DVec3::new(x as f64, 0.0, z as f64));
+    for _ in 0..5 {
+        server.tick();
+    }
+    drain(&a);
+    let reg = ShapeRegistry::builtin();
+    let (_, bricks, _) = vehicles(&reg, I64Vec3::new(x, SEA_LEVEL + 30, z)).swap_remove(0);
+    let k = server.lift_out(bricks, None);
+    let (id, body) = (server.constructs[k].id, server.constructs[k].body);
+    let mut least_up = 1.0f64;
+    let mut ticks = 0;
+    for _ in 0..TICK_HZ * 20 {
+        server.tick();
+        ticks += 1;
+        let (_, rot) = server.physics.pose(body);
+        least_up = least_up.min((rot * DVec3::Y).y);
+
+        if server.constructs.iter().any(|c| c.id == id && c.asleep) {
+            break;
+        }
+    }
+    let (at, rot) = server.physics.pose(body);
+    assert!(least_up > 0.8, "rocked over: up dipped to {least_up}");
+    assert!((rot * DVec3::Y).y > 0.99, "level: {:?}", rot * DVec3::Y);
+    assert!(
+        (at.y - SEA_LEVEL as f64).abs() < 20.0,
+        "floats at the surface: {at}"
+    );
+    assert!(ticks < TICK_HZ * 20, "comes to rest");
+}
