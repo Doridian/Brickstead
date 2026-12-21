@@ -57,12 +57,51 @@ pub const CELL: I64Vec3 = I64Vec3::new(
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Key(u8);
 
-/// Each key's name, by code (none is 0: a sensor not set reads W).
-const KEY_NAMES: [&str; 44] = [
+/// Each key's name, by code (none is 0: a sensor not set reads W): the
+/// keyboard's, then a gamepad's buttons (from 44), then its sticks and
+/// triggers (from 58), which read how far they're pushed.
+const KEY_NAMES: [&str; 72] = [
     "", "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P", "Q", "R", "S",
     "T", "U", "V", "W", "X", "Y", "Z", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "Space",
     "Shift", "Ctrl", "Up", "Down", "Left", "Right",
+    // Buttons.
+    "Pad A", "Pad B", "Pad X", "Pad Y", "Pad LB", "Pad RB", "Pad Back", "Pad Start", "Pad L3",
+    "Pad R3", "Pad Up", "Pad Down", "Pad Left", "Pad Right",
+    // Sticks, each way across (-100% to +100%: left to right, down to
+    // up), then each half (0 to +100%), then the triggers (0 to +100%).
+    "Left stick X", "Left stick Y", "Right stick X", "Right stick Y",
+    "Left stick right", "Left stick left", "Left stick up", "Left stick down",
+    "Right stick right", "Right stick left", "Right stick up", "Right stick down",
+    "Left trigger", "Right trigger",
 ];
+
+/// The first gamepad button's code.
+const PAD: u8 = 44;
+/// The first stick or trigger's code.
+const ANALOG: u8 = 58;
+
+/// What the pilot holds (§5.3): keys and gamepad buttons (a bit each, by
+/// [`Key::bit`]), and how far a gamepad's sticks and triggers are pushed,
+/// in percent (`Input::LEFT_X` and on; up is +).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, bitcode::Encode, bitcode::Decode)]
+pub struct Input {
+    pub keys: u64,
+    pub axes: [i8; 6],
+}
+
+impl Input {
+    pub const LEFT_X: usize = 0;
+    pub const LEFT_Y: usize = 1;
+    pub const RIGHT_X: usize = 2;
+    pub const RIGHT_Y: usize = 3;
+    pub const LEFT_TRIGGER: usize = 4;
+    pub const RIGHT_TRIGGER: usize = 5;
+
+    /// Holding just `keys`.
+    pub fn keys(keys: u64) -> Self {
+        Self { keys, axes: [0; 6] }
+    }
+}
 
 impl Key {
     pub const A: Key = Key(1);
@@ -76,6 +115,35 @@ impl Key {
     pub const DOWN: Key = Key(41);
     pub const LEFT: Key = Key(42);
     pub const RIGHT: Key = Key(43);
+    pub const PAD_A: Key = Key(PAD);
+    pub const PAD_B: Key = Key(PAD + 1);
+    pub const PAD_X: Key = Key(PAD + 2);
+    pub const PAD_Y: Key = Key(PAD + 3);
+    pub const PAD_LB: Key = Key(PAD + 4);
+    pub const PAD_RB: Key = Key(PAD + 5);
+    pub const PAD_BACK: Key = Key(PAD + 6);
+    pub const PAD_START: Key = Key(PAD + 7);
+    pub const PAD_L3: Key = Key(PAD + 8);
+    pub const PAD_R3: Key = Key(PAD + 9);
+    pub const PAD_UP: Key = Key(PAD + 10);
+    pub const PAD_DOWN: Key = Key(PAD + 11);
+    pub const PAD_LEFT: Key = Key(PAD + 12);
+    pub const PAD_RIGHT: Key = Key(PAD + 13);
+    pub const LEFT_X: Key = Key(ANALOG);
+    pub const LEFT_Y: Key = Key(ANALOG + 1);
+    pub const RIGHT_X: Key = Key(ANALOG + 2);
+    pub const RIGHT_Y: Key = Key(ANALOG + 3);
+    pub const LEFT_RIGHT: Key = Key(ANALOG + 4);
+    pub const LEFT_LEFT: Key = Key(ANALOG + 5);
+    pub const LEFT_UP: Key = Key(ANALOG + 6);
+    pub const LEFT_DOWN: Key = Key(ANALOG + 7);
+    pub const RIGHT_RIGHT: Key = Key(ANALOG + 8);
+    pub const RIGHT_LEFT: Key = Key(ANALOG + 9);
+    pub const RIGHT_UP: Key = Key(ANALOG + 10);
+    pub const RIGHT_DOWN: Key = Key(ANALOG + 11);
+    pub const LEFT_TRIGGER: Key = Key(ANALOG + 12);
+    pub const RIGHT_TRIGGER: Key = Key(ANALOG + 13);
+
 
     /// The key with this code, if it's one a sensor can read: not E (5)
     /// or T (20).
@@ -104,8 +172,33 @@ impl Key {
         self.0 as u32
     }
 
+    /// Its bit in [`Input::keys`]: none for a stick or trigger.
     pub fn bit(self) -> u64 {
-        1 << self.0
+        if self.0 < ANALOG { 1 << self.0 } else { 0 }
+    }
+
+    /// Whether it's on a gamepad.
+    pub fn is_pad(self) -> bool {
+        self.0 >= PAD
+    }
+
+    /// How far it's pushed given `input`: 0 or 1 for a key or button, -1
+    /// to 1 for a stick across, 0 to 1 for half a stick or a trigger.
+    pub fn value(self, input: &Input) -> f32 {
+        if self.0 < ANALOG {
+            return if input.keys & self.bit() != 0 { 1.0 } else { 0.0 };
+        }
+        let axis = |i: usize| input.axes[i] as f32 / 100.0;
+        match self.0 - ANALOG {
+            n @ 0..4 => axis(n as usize),
+            n @ 4..12 => {
+                let n = n - 4;
+                let v = axis((n / 2) as usize);
+                (if n % 2 == 0 { v } else { -v }).max(0.0)
+            }
+            12 => axis(Input::LEFT_TRIGGER).max(0.0),
+            _ => axis(Input::RIGHT_TRIGGER).max(0.0),
+        }
     }
 
     pub fn name(self) -> &'static str {
@@ -939,10 +1032,9 @@ impl Circuit {
 
     /// One gate delay on: the signals that follow from `signals`, given
     /// which elements have power (`powered`, by element; only those that
-    /// need it look), whether it's day and which keys the pilot holds (by
-    /// [`Key::bit`]). Each network carries what drives it added up, at
+    /// need it look), whether it's day and what the pilot holds. Each network carries what drives it added up, at
     /// most ±1. A gate reads a side as on above 0, and drives 1.
-    pub fn step(&self, signals: &[f32], powered: &[bool], day: bool, keys: u64) -> Vec<f32> {
+    pub fn step(&self, signals: &[f32], powered: &[bool], day: bool, input: &Input) -> Vec<f32> {
         let mut out = vec![0.0f32; self.signals];
         let on = |nets: &[usize]| level(signals, nets) > 0.0;
         let high = |b: bool| if b { 1.0 } else { 0.0 };
@@ -954,13 +1046,7 @@ impl Circuit {
             let v = match e.role {
                 Role::Switch(s) => high(s),
                 Role::Sensor => high(day),
-                Role::Key(k, l) => {
-                    if keys & k.bit() != 0 {
-                        l
-                    } else {
-                        0.0
-                    }
-                }
+                Role::Key(k, l) => k.value(input) * l,
                 Role::Gate(Gate::Not, _) => high(!on(a)),
                 Role::Gate(Gate::And, _) => high(on(a) && on(b)),
                 Role::Gate(Gate::Or, _) => high(on(a) || on(b)),
@@ -1047,7 +1133,7 @@ mod tests {
         let settle = |powered: &[bool], day: bool| {
             let mut s = vec![0.0; c.signals];
             for _ in 0..4 {
-                s = c.step(&s, powered, day, 0);
+                s = c.step(&s, powered, day, &Input::default());
             }
             s.iter().map(|&v| v > 0.0).collect::<Vec<bool>>()
         };
@@ -1109,7 +1195,7 @@ mod tests {
             let bits = keys.iter().fold(0, |b, k| b | k.bit());
             let mut s = vec![0.0; c.signals];
             for _ in 0..6 {
-                s = c.step(&s, &powered, true, bits);
+                s = c.step(&s, &powered, true, &Input::keys(bits));
             }
             [net(0), net(5), net(7), net(9)].map(|n| (s[n] * 1000.0).round() / 1000.0)
         };
@@ -1127,6 +1213,39 @@ mod tests {
         assert_eq!(level_code(-0.375), -38);
         assert_eq!(level(&[0.75, 0.5, -2.0], &[0, 1]), 1.0);
         assert_eq!(level(&[0.75, 0.5, -2.0], &[0, 2]), -1.0);
+    }
+
+    /// Buttons read as keys; a stick across reads -1 to 1, half of one 0
+    /// to 1 its way only, a trigger 0 to 1. A key sensor drives that times
+    /// its level, so one at -100% reads a stick backwards.
+    #[test]
+    fn gamepads_read_how_far() {
+        let mut input = Input::keys(Key::PAD_A.bit() | Key::W.bit());
+        input.axes[Input::LEFT_X] = -40;
+        input.axes[Input::RIGHT_Y] = 75;
+        input.axes[Input::LEFT_TRIGGER] = 100;
+        assert_eq!(Key::PAD_A.value(&input), 1.0);
+        assert_eq!(Key::PAD_B.value(&input), 0.0);
+        assert_eq!(Key::W.value(&input), 1.0);
+        assert_eq!(Key::LEFT_X.value(&input), -0.4);
+        assert_eq!(Key::LEFT_LEFT.value(&input), 0.4);
+        assert_eq!(Key::LEFT_RIGHT.value(&input), 0.0);
+        assert_eq!(Key::RIGHT_UP.value(&input), 0.75);
+        assert_eq!(Key::RIGHT_DOWN.value(&input), 0.0);
+        assert_eq!(Key::LEFT_TRIGGER.value(&input), 1.0);
+        assert_eq!(Key::RIGHT_TRIGGER.value(&input), 0.0);
+        assert_eq!(Key::LEFT_X.bit(), 0, "no bit of its own");
+        assert!(Key::all().all(|k| Key::from_code(k.code()) == Some(k)));
+        assert_eq!(Key::all().filter(|k| k.bit() != 0).map(|k| k.bit()).fold(0, |a, b| {
+            assert_eq!(a & b, 0);
+            a | b
+        }).count_ones(), 55);
+        let c = circuit(&[
+            part(0, 0, 0, I64Vec3::new(1, 1, 2), Role::Fiber),
+            part(1, 0, 0, I64Vec3::ONE, Role::Key(Key::LEFT_X, -1.0)),
+        ]);
+        let s = c.step(&[0.0], &[true], true, &input);
+        assert!((s[0] - 0.4).abs() < 1e-6);
     }
 
     /// Gains: weaker by a share or a fixed amount, never past 0; stronger

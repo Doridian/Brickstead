@@ -64,8 +64,9 @@ mod tests {
 
     #[test]
     fn every_key_a_sensor_reads_is_on_the_keyboard() {
-        let all: Vec<_> = Key::all().collect();
+        let all: Vec<_> = Key::all().filter(|k| !k.is_pad()).collect();
         assert_eq!(all.len(), 41, "A to Z but E and T, 0 to 9, and seven more");
+        assert_eq!(Key::all().filter(|k| k.is_pad()).count(), 28, "a gamepad's");
         assert_eq!(of(KeyCode::KeyW), Some(Key::W));
         assert_eq!(of(KeyCode::KeyE), None, "E gets out");
         assert_eq!(of(KeyCode::KeyT), None, "T chats");

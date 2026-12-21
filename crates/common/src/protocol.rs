@@ -41,9 +41,10 @@ pub enum ClientMsg {
     Chat(String),
     /// Get into this seat and drive what's built around it.
     Board(WireBrick),
-    /// Which keys the driver holds, for the vehicle's key sensors (§5.3):
-    /// a bit each, by [`Key::bit`](crate::power::Key::bit).
-    Drive { keys: u64 },
+    /// What the driver holds, for the vehicle's key sensors (§5.3): keys
+    /// and gamepad buttons, and how far its sticks and triggers are
+    /// pushed.
+    Drive(crate::power::Input),
     /// Get out of the vehicle.
     Leave,
     /// Get into this seat of construct `id` (as the construct was

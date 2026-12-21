@@ -133,10 +133,9 @@ impl Machine {
     }
 
     /// One gate delay on, at time of day `day`, with the pilot holding
-    /// `keys` (by [`Key::bit`](power::Key::bit)): energy flows since the
-    /// last, then the logic steps. Returns whether any signal, which
+    /// `input`: energy flows since the last, then the logic steps. Returns whether any signal, which
     /// networks have power, or how full their batteries look changed.
-    pub fn step(&mut self, keys: u64, day: f64) -> bool {
+    pub fn step(&mut self, input: &power::Input, day: f64) -> bool {
         let from = self.last.unwrap_or(day);
         self.last = Some(day);
         let demand = power::demand(&self.parts, &self.of, self.flows.len(), &self.circuit, &self.signals);
@@ -154,7 +153,7 @@ impl Machine {
             .map(|e| self.powered(e.part))
             .collect();
         let sunny = power::sun(day) > 0.02;
-        let next = self.circuit.step(&self.signals, &powered, sunny, keys);
+        let next = self.circuit.step(&self.signals, &powered, sunny, input);
         if next != self.signals {
             self.signals = next;
             self.relive();
@@ -329,7 +328,7 @@ mod tests {
                 (Key::W.bit() | Key::S.bit(), 0.0),
                 (0, 0.0),
             ] {
-                machine.step(keys, 0.5);
+                machine.step(&power::Input::keys(keys), 0.5);
                 assert_eq!(motor(&machine), Some(want), "keys {keys:b}");
             }
         }
@@ -371,10 +370,10 @@ mod tests {
         ));
         let mut machine = Machine::new(&reg, &bricks, &cables, &full(&bricks));
         let full = machine.turning()[0].2;
-        machine.step(0, 0.5);
+        machine.step(&power::Input::default(), 0.5);
         assert_eq!(motor(&machine), Some(full), "NOT nothing: on");
-        machine.step(Key::W.bit(), 0.5);
-        machine.step(Key::W.bit(), 0.5);
+        machine.step(&power::Input::keys(Key::W.bit()), 0.5);
+        machine.step(&power::Input::keys(Key::W.bit()), 0.5);
         assert_eq!(motor(&machine), Some(0.0), "NOT W: off");
     }
 
@@ -410,33 +409,33 @@ mod tests {
         // At midnight, a gate step a game second: W held, it runs...
         let step = 1.0 / crate::protocol::DAY_SECONDS;
         let mut day = 0.0;
-        machine.step(Key::W.bit(), day);
-        machine.step(Key::W.bit(), day);
+        machine.step(&power::Input::keys(Key::W.bit()), day);
+        machine.step(&power::Input::keys(Key::W.bit()), day);
         assert_ne!(motor(&machine), Some(0.0));
         let fill = |m: &Machine| m.fills()[0].1;
         let start = fill(&machine);
         for _ in 0..10 {
             day += step;
-            machine.step(Key::W.bit(), day);
+            machine.step(&power::Input::keys(Key::W.bit()), day);
         }
         assert!(fill(&machine) < start, "drawn down: {}", fill(&machine));
         // ...standing (once the key's let go through), it draws only
         // what the logic does...
         for _ in 0..3 {
             day += step;
-            machine.step(0, day);
+            machine.step(&power::Input::default(), day);
         }
         assert_eq!(motor(&machine), Some(0.0));
         let standing = fill(&machine);
         for _ in 0..10 {
             day += step;
-            machine.step(0, day);
+            machine.step(&power::Input::default(), day);
         }
         assert!(standing - fill(&machine) < 0.1 * (start - standing));
         // ...and run flat, it stops.
         for _ in 0..2000 {
             day += step;
-            machine.step(Key::W.bit(), day);
+            machine.step(&power::Input::keys(Key::W.bit()), day);
         }
         assert_eq!(fill(&machine), 0.0);
         assert_eq!(motor(&machine), Some(0.0), "flat");

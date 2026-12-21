@@ -10,6 +10,8 @@ mod cables;
 mod camera;
 mod chat;
 mod font;
+mod gamepad;
+
 mod gizmo;
 mod inventory;
 mod jobs;

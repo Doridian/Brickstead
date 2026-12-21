@@ -324,8 +324,9 @@ pub fn run() -> anyhow::Result<()> {
         settings_panel: None,
         panel_drawn: false,
         keys_held: Default::default(),
+        pads: crate::gamepad::Pads::new(),
         icons_shown: None,
-        driven: 0,
+        driven: Default::default(),
         debug: false,
         view: View::First,
 
@@ -399,8 +400,11 @@ struct App {
     panel_drawn: bool,
     /// The keys key sensors read that are held.
     keys_held: crate::keys::Held,
+    /// Gamepads, for key sensors too.
+    pads: crate::gamepad::Pads,
     icons_shown: Option<u16>,
-    driven: u64,
+    /// What the pilot holds, as the server was last told.
+    driven: superbrick_common::power::Input,
     /// Whether the debug overlay (F3) shows.
     debug: bool,
     view: View,
@@ -521,7 +525,7 @@ impl App {
         self.construct_ripples.clear();
         self.held = None;
         self.ride_yaw = None;
-        self.driven = 0;
+        self.driven = Default::default();
         self.particles = Default::default();
         self.inventory.set_open(false);
         self.icons_shown = None;
@@ -1481,6 +1485,13 @@ impl App {
                 self.camera.yaw = yaw;
             }
         }
+        // Gamepads: what they hold, and with a key sensor's settings open,
+        // a button pressed or a stick pushed sets it.
+        if let Some(k) = self.pads.poll()
+            && self.key_panel.is_some()
+        {
+            self.set_sensor_key(k);
+        }
         let riding = self.session.riding();
         if riding.is_none() && self.session.is_playing() {
             self.fly
@@ -1539,6 +1550,7 @@ impl App {
         if let Some(t) = self.session.terrain() {
             renderer.turn(dt as f64, t.spins());
         }
+
         // Riding: sit in the seat, turning with the vehicle, and send the
         // controls when they change.
         match riding {
@@ -1557,19 +1569,23 @@ impl App {
                     }
                     self.ride_yaw = Some(yaw);
                 }
-let keys = if self.chat.is_typing() || self.panel_open() || !self.pointer_locked() {
-                    0
+let input = if self.chat.is_typing() || self.panel_open() || !self.pointer_locked() {
+                    Default::default()
                 } else {
-                    self.keys_held.bits()
+                    let pad = self.pads.input();
+                    superbrick_common::power::Input {
+                        keys: self.keys_held.bits() | pad.keys,
+                        axes: pad.axes,
+                    }
                 };
-                if keys != self.driven {
-                    self.driven = keys;
-                    self.session.drive(keys);
+                if input != self.driven {
+                    self.driven = input;
+                    self.session.drive(input);
                 }
             }
             None => {
                 self.ride_yaw = None;
-                self.driven = 0;
+                self.driven = Default::default();
             }
         }
         // Everyone else, and the player too when seen from outside.

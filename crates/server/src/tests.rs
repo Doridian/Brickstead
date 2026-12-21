@@ -922,9 +922,9 @@ fn a_seat_drives_what_is_built_around_it_and_parks_when_left() {
     );
 
     // Nothing drives it: W does nothing.
-    a.send(ClientMsg::Drive {
-        keys: superbrick_common::power::Key::W.bit(),
-    })
+    a.send(ClientMsg::Drive(superbrick_common::power::Input::keys(
+        superbrick_common::power::Key::W.bit(),
+    )))
     .unwrap();
     for _ in 0..45 {
         server.tick();
@@ -2359,8 +2359,8 @@ fn the_showroom_vehicles_drive() {
         assert!((rot * DVec3::Y).y > 0.9, "construct {} parks upright", c.id);
     }
     drain(&a);
-    let keys = |keys: &[Key]| ClientMsg::Drive {
-        keys: keys.iter().fold(0, |k, key| k | key.bit()),
+    let keys = |keys: &[Key]| {
+        ClientMsg::Drive(superbrick_common::power::Input::keys(keys.iter().fold(0, |k, key| k | key.bit())))
     };
     // What players were last told is lit on construct `id`.
     let lit = |a: &ClientEnd, id: u32| {

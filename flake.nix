@@ -20,14 +20,16 @@
             libXi
             libXrandr
             alsa-lib
+            udev
           ];
         in {
           default = pkgs.mkShell {
             packages = with pkgs; [
               rustup
-              # cpal (sound) links ALSA.
+              # cpal (sound) links ALSA, gilrs (gamepads) libudev.
               pkg-config
               alsa-lib
+              udev
               wasm-bindgen-cli
               vulkan-tools
               vulkan-validation-layers

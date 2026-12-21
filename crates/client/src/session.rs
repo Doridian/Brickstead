@@ -409,8 +409,8 @@ impl Session {
         self.send(ClientMsg::Leave);
     }
 
-    pub fn drive(&mut self, keys: u64) {
-        self.send(ClientMsg::Drive { keys });
+    pub fn drive(&mut self, input: superbrick_common::power::Input) {
+        self.send(ClientMsg::Drive(input));
     }
 
     /// Push construct `id` (we're walking into it).

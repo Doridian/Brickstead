@@ -446,9 +446,9 @@ struct Construct {
     /// The cables strung between its bricks, where they were when it came
     /// loose.
     cables: Vec<Cable>,
-    /// Its machinery, run while it's driven, and the keys its pilot holds.
+    /// Its machinery, run while it's driven, and what its pilot holds.
     machine: Option<superbrick_common::machine::Machine>,
-    keys: u64,
+    input: superbrick_common::power::Input,
     /// Its pipes and fibres lit, as players were last told.
     lit: Vec<([i64; 3], i8)>,
     /// How full its batteries are, 0 to 1, by brick position (as in
@@ -671,7 +671,7 @@ impl Server {
                     rotor,
                     cables: s.cables,
                     machine: None,
-                    keys: 0,
+                    input: Default::default(),
                     lit: Vec::new(),
                     fills: s
                         .fills
@@ -923,14 +923,14 @@ impl Server {
             ClientMsg::Board(seat) => self.board(i, seat),
             ClientMsg::BoardConstruct { id, seat } => self.board_construct(i, id, seat),
             ClientMsg::Settle { id } => self.settle(i, id),
-            ClientMsg::Drive { keys } => {
+            ClientMsg::Drive(input) => {
                 let id = self.clients[i].id;
                 let driven = self
                     .constructs
                     .iter_mut()
                     .find(|c| c.ride.as_ref().is_some_and(|r| r.client == id));
                 if let Some(c) = driven {
-                    c.keys = keys;
+                    c.input = input;
                 }
             }
             ClientMsg::Leave => {
@@ -1512,7 +1512,7 @@ impl Server {
             rotor: None,
             cables,
             machine: None,
-            keys: 0,
+            input: Default::default(),
             lit: Vec::new(),
             fills,
             levels: Vec::new(),
@@ -1680,7 +1680,7 @@ impl Server {
         drive.propellers = propellers;
         c.ride = Some(Driving { client: id });
         c.machine = Some(machine);
-        c.keys = 0;
+        c.input = Default::default();
         c.asleep = false;
         self.physics.wake(c.body);
         self.physics.drive(c.body, drive, forward);
@@ -1723,7 +1723,7 @@ impl Server {
             let Some(m) = c.machine.as_mut() else {
                 continue;
             };
-            if m.step(c.keys, day) {
+            if m.step(&c.input, day) {
                 let forward = self.physics.forward(c.body).unwrap_or(DVec3::NEG_Z);
                 let (wheels, propellers) = drives(m, c.centre.as_dvec3(), forward);
                 self.physics.redrive(c.body, wheels, propellers);
@@ -1782,7 +1782,7 @@ impl Server {
                 c.ride = None;
                 c.fills = c.fills_now();
                 c.machine = None;
-                c.keys = 0;
+                c.input = Default::default();
                 self.physics.release(c.body);
                 self.light_up(k);
             }

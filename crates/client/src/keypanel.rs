@@ -30,7 +30,9 @@ pub enum Hit {
     Level(u8),
 }
 
-const HINT: &str = "Press or click a key. E or Esc: done";
+const HINT: &str = "Press or click a key. E/Esc: done";
+/// Room kept for the hotbar under it, in pixels.
+const HOTBAR: f32 = 160.0;
 
 /// What the level slider says at `level`.
 fn level_label(level: f32) -> String {
@@ -68,22 +70,39 @@ impl KeyPanel {
 
     /// How much bigger than designed it's drawn, to stay legible on a big
     /// screen and fit on a small one.
-    /// In halves, so its text (drawn in whole pixels, two a font pixel
-    /// at 1) is drawn at its scale and fits.
+    /// Clear of the hotbar below it. Its text is drawn in whole pixels,
+    /// up to a third bigger than the rest at the smallest scale.
     fn scale(size: Vec2) -> f32 {
         let w = COLS as f32 * (CELL + GAP) - GAP + 2.0 * PAD;
-        let fit = size.x * 0.98 / w;
-        let s = (size.y / 720.0).clamp(0.75, 2.0).min(size.x * 0.95 / w);
-        let half = ((2.0 * s).round() / 2.0).max(0.5);
-        if half <= fit { half } else { ((2.0 * s).floor() / 2.0).max(0.5) }
+        let h = Self::grid().1 as f32 * (CELL + GAP) - GAP + TOP + LEVEL_ROW + FOOT + PAD;
+        (size.y / 720.0)
+            .clamp(0.75, 2.0)
+            .min(size.x * 0.95 / w)
+            .min((size.y - HOTBAR) * 0.95 / h)
     }
 
     /// The panel's rectangle, its scale, every key's cell in it, and the
     /// level slider's track (corner and size).
+    /// Each key's column and row, the keyboard's then (from a row of its
+    /// own) a gamepad's, and how many rows that takes.
+    fn grid() -> (Vec<(Key, usize, usize)>, usize) {
+        let (mut col, mut row) = (0, 0);
+        let mut out = Vec::new();
+        let mut last_pad = false;
+        for k in Key::all() {
+            if (col == COLS) || (k.is_pad() && !last_pad && col > 0) {
+                (col, row) = (0, row + 1);
+            }
+            last_pad = k.is_pad();
+            out.push((k, col, row));
+            col += 1;
+        }
+        (out, row + 1)
+    }
+
     fn layout(size: Vec2) -> Layout {
         let s = Self::scale(size);
-        let keys: Vec<Key> = Key::all().collect();
-        let rows = keys.len().div_ceil(COLS);
+        let (keys, rows) = Self::grid();
         let inner = Vec2::new(
             COLS as f32 * (CELL + GAP) - GAP,
             rows as f32 * (CELL + GAP) - GAP,
@@ -96,9 +115,8 @@ impl KeyPanel {
         );
         let cells = keys
             .into_iter()
-            .enumerate()
-            .map(|(i, k)| {
-                let (col, row) = ((i % COLS) as f32, (i / COLS) as f32);
+            .map(|(k, col, row)| {
+                let (col, row) = (col as f32, row as f32);
                 (k, min + Vec2::new(PAD + col * (CELL + GAP), TOP + row * (CELL + GAP)) * s)
             })
             .collect();
@@ -169,11 +187,11 @@ impl KeyPanel {
             }
             // The key's glyph, as on the sensor's cap.
             let glyph = crate::mesh::key_glyph(k);
-            let g = Vec2::new(5.0, 7.0) * big;
-            let o = at + (cell - g) / 2.0;
-            for (y, row) in glyph.iter().enumerate() {
-                for x in 0..5 {
-                    if row >> (4 - x) & 1 != 0 {
+            let g = Vec2::new(glyph.width as f32, 7.0) * big;
+            let o = (at + (cell - g) / 2.0).floor();
+            for y in 0..7 {
+                for x in 0..glyph.width {
+                    if glyph.lit(x, y) {
                         let p = o + Vec2::new(x as f32, y as f32) * big;
                         out.push(UiRect::srgb(p, Vec2::splat(big), if chosen { GOLD } else { WHITE }, 1.0));
                     }
@@ -195,11 +213,16 @@ mod tests {
     /// agree.
     #[test]
     fn its_text_fits_and_levels_step() {
-        let room = COLS as f32 * (CELL + GAP) - GAP;
+        // At the smallest scale, its text drawn at 1.
+        let room = (COLS as f32 * (CELL + GAP) - GAP) * 0.75;
         for l in [-1.0, -0.55, 0.0, 1.0] {
             assert!(crate::ui::text_width(&level_label(l), 2.0) <= room);
         }
         assert!(crate::ui::text_width(HINT, 2.0) <= room);
+        for k in Key::all() {
+            let title = format!("Key sensor: reads {}", k.name());
+            assert!(crate::ui::text_width(&title, 2.0) <= room, "{title}");
+        }
         for step in 1..=LEVEL_STEPS as u8 + 1 {
             let state = superbrick_common::power::key_state(Key::A, step_level(step));
             assert_eq!(level_step(state), step);

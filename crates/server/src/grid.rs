@@ -621,7 +621,7 @@ impl Grid {
                     .iter()
                     .map(|e| g.powered(e.part))
                     .collect();
-                let next = g.circuit.step(&g.signals, &powered, sunny, 0);
+                let next = g.circuit.step(&g.signals, &powered, sunny, &power::Input::default());
                 if next != g.signals {
                     g.signals = next;
                     self.stale.insert(i as GroupId);
