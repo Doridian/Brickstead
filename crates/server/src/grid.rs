@@ -87,6 +87,8 @@ struct Group {
     pipes: Vec<(I64Vec3, usize)>,
     /// Each turning part: where, its part and how it turns (§5.5).
     turning: Vec<(I64Vec3, usize, Turning)>,
+    /// Its belts: the middles of the pulleys each joins.
+    belts: Vec<(I64Vec3, I64Vec3)>,
     signals: Vec<bool>,
     /// Its parts, and the relays among them carrying power now: when
     /// those change, which parts are live is worked out again.
@@ -462,8 +464,16 @@ impl Grid {
                 _ => None,
             })
             .collect();
+        let belts = all
+            .iter()
+            .filter_map(|p| match p.role {
+                Role::Belt(b) => Some((p.pos, b)),
+                _ => None,
+            })
+            .collect();
         Group {
             turning,
+            belts,
             parts: members,
             circuit,
             of,
@@ -561,7 +571,7 @@ impl Grid {
             }
             if !g.turning.is_empty() {
                 let parts: Vec<Turning> = g.turning.iter().map(|t| t.2).collect();
-                let speeds = kinetic::solve(&parts, |i| g.powered(g.turning[i].1, slot));
+                let speeds = kinetic::solve(&parts, &g.belts, |i| g.powered(g.turning[i].1, slot));
                 for (t, w) in g.turning.iter().zip(speeds) {
                     if w != 0.0 {
                         self.spinning.insert(t.0, w);
@@ -865,5 +875,52 @@ mod tests {
         assert!(grid.spinning().is_empty());
         assert_eq!(c.spins.len(), 4);
         assert!(c.spins.iter().all(|s| s.1 == 0.0));
+    }
+
+    #[test]
+    fn belts_turn_pulleys() {
+        use superbrick_common::cable::{self, CableKind};
+        let reg = ShapeRegistry::builtin();
+        let mut world = World::new();
+        let mut touched = HashSet::new();
+        let mut put = |world: &mut World, name: &str, c: Colour, p: [i64; 3]| {
+            touched.insert(place(world, &reg, name, c, p));
+        };
+        put(&mut world, "plate_4x4", colour::COPPER, [0, -4, 0]);
+        put(&mut world, "solar_panel_2x2", colour::BLACK, [20, 0, 0]);
+        put(&mut world, "motor", colour::BLACK, [0, 0, 0]);
+        put(&mut world, "axle_1", colour::BLACK, [0, 0, -20]);
+        put(&mut world, "pulley_small", colour::BLACK, [0, 0, -30]);
+        put(&mut world, "pulley_large", colour::BLACK, [-10, 100, -30]);
+        let ends = |p: [i64; 3], name: &str| {
+            let b = Brick {
+                kind: BrickKind {
+                    shape: reg.by_name(name).unwrap(),
+                    colour: colour::BLACK,
+                },
+                pos: I64Vec3::from_array(p),
+                orient: Orientation::IDENTITY,
+                flags: Default::default(),
+            };
+            cable::exits(&reg, &b).unwrap().0
+        };
+        let belt = cable::string(
+            &ends([0, 0, -30], "pulley_small"),
+            &ends([-10, 100, -30], "pulley_large"),
+            CableKind::Belt,
+            colour::DARK_GREY,
+            |_, _, _, _| None,
+        )
+        .unwrap();
+        touched.insert(world.add_cable(&belt).unwrap());
+        let mut grid = Grid::new(&reg, HashSet::new());
+        for &s in &touched {
+            grid.set(&reg, s, world.section(s));
+        }
+        grid.update(0.5, true);
+        let w = |p: [i64; 3]| grid.spinning().get(&I64Vec3::from_array(p)).copied();
+        let small = w([0, 0, -30]).expect("the small pulley turns");
+        let large = w([-10, 100, -30]).expect("the belt turns the large one");
+        assert!((large - small / 2.0).abs() < 1e-4, "{small} {large}");
     }
 }

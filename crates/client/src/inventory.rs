@@ -97,6 +97,8 @@ fn category(name: &str) -> usize {
         "gear_",
         "wheel",
         "bearing",
+        "pulley_",
+        "belt",
     ]) {
         7
     } else {

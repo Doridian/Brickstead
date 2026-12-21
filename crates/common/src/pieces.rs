@@ -963,6 +963,41 @@ fn gear(name: &str, r: i32, teeth: usize, colour: Colour) -> BrickShape {
     kinetic(s, crate::kinetic::KineticKind::Gear(r), c, true)
 }
 
+/// A pulley of radius `r`, half a module thick: a disc with a groove
+/// round its rim for a belt (§5.5), its faces in two shades so it's seen
+/// to turn.
+fn pulley(name: &str, r: i32, colour: Colour) -> BrickShape {
+    let t = crate::kinetic::PULLEY;
+    let w = 2 * r;
+    let c = (r, r);
+    let n = 16;
+    let pts = outline(c, n, |i| (i as f32 / n as f32, r as f32));
+    let mut faces = Vec::new();
+    let mut paints = Vec::new();
+    prism(c, &pts, t, 0, 1, &mut faces, &mut paints);
+    // Every other quarter of each face darker. (The prism lays out, per
+    // side: its two end sectors, then the side.)
+    for (k, p) in paints.iter_mut().enumerate() {
+        let (side, part) = (k / 3, k % 3);
+        if part < 2 && (side * 4 / n) % 2 == 1 {
+            *p = 1;
+        }
+    }
+    let mut s = special(
+        name,
+        vec![bx(0, 0, 0, w, w, t)],
+        vec![bx(r - 3, r - 3, 0, r + 3, r + 3, t)],
+        faces,
+        axle_ends(c, t),
+    );
+    s.face_paint = paints;
+    s.paint = Some(Paint {
+        boxes: vec![colour, c::DARK_GREY],
+        studs: colour,
+    });
+    kinetic(s, crate::kinetic::KineticKind::Pulley(r), c, true)
+}
+
 /// A wheel three modules across: a black tyre round a grey hub with four
 /// dark spokes, so it's seen to turn.
 fn wheel(name: &str) -> BrickShape {
@@ -1257,10 +1292,13 @@ pub fn all() -> Vec<BrickShape> {
         gear("gear_large", 3 * M / 2, 24, c::LIGHT_GREY),
         wheel("wheel"),
         bearing("bearing"),
+        pulley("pulley_small", M / 2, c::MEDIUM_BLUE),
+        pulley("pulley_large", M, c::MEDIUM_BLUE),
         wire_connector("wire_connector"),
         fiber_holder("fiber_holder"),
         spool("wire_spool", c::BLACK),
         spool("fiber_spool", c::FIBER_ON),
+        spool("belt_spool", c::DARK_GREY),
         fern("fern"),
         vine("vine"),
     ]

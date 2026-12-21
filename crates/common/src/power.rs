@@ -72,13 +72,16 @@ pub enum Role {
     Relay,
     /// A turning part (§5.5). Only motors take power.
     Turning(crate::kinetic::Turning),
+    /// A belt, from the pulley whose middle is its part's `pos` to the
+    /// one whose middle is this: carries no power, only turning.
+    Belt(I64Vec3),
 }
 
 impl Role {
     /// Whether it carries and draws power.
     pub fn is_power(self) -> bool {
         match self {
-            Role::Fiber => false,
+            Role::Fiber | Role::Belt(_) => false,
             Role::Turning(t) => t.kind == crate::kinetic::KineticKind::Motor,
             _ => true,
         }
@@ -218,6 +221,7 @@ pub fn cable_parts(cables: impl Iterator<Item = Cable>) -> Vec<Part> {
                 role: match c.kind() {
                     CableKind::Wire => Role::Wire,
                     CableKind::Fiber => Role::Fiber,
+                    CableKind::Belt => Role::Belt(c.b()),
                 },
                 link: Some([a, b]),
             }
@@ -313,7 +317,7 @@ pub fn networks(parts: &[Part], closed: impl Fn(usize) -> bool) -> (Vec<usize>, 
                 Role::Turning(t) if t.kind == crate::kinetic::KineticKind::Motor => {
                     net.load += crate::kinetic::MOTOR_LOAD
                 }
-                Role::Wire | Role::Fiber | Role::Relay | Role::Turning(_) => {}
+                Role::Wire | Role::Fiber | Role::Relay | Role::Turning(_) | Role::Belt(_) => {}
             }
             n
         })

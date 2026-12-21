@@ -72,16 +72,17 @@ const PAGES: [[&str; 8]; 6] = [
         "gate_xor",
         "relay",
     ],
-    // Turning parts (§5.5): a motor, axles, gears, a wheel, a bearing.
+    // Turning parts (§5.5): a motor, an axle, gears, a wheel, pulleys and
+    // the belt that goes round them.
     [
         "motor",
         "axle_2",
-        "axle_4",
         "gear_small",
         "gear_large",
         "wheel",
-        "bearing",
-        "axle_1",
+        "pulley_small",
+        "pulley_large",
+        "belt_spool",
     ],
 ];
 const SLOTS: usize = PAGES[0].len();

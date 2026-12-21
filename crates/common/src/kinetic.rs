@@ -8,9 +8,7 @@
 use std::collections::HashMap;
 use std::f32::consts::TAU;
 
-#[cfg(test)]
-use glam::I64Vec3;
-use glam::{DVec3, IVec3};
+use glam::{DVec3, I64Vec3, IVec3};
 
 use crate::orientation::Dir;
 use crate::shape::ShapeRegistry;
@@ -37,7 +35,13 @@ pub enum KineticKind {
     /// Turns with its axis, and on a vehicle rolls it along the ground:
     /// its radius, in units.
     Wheel(i32),
+    /// Turns with its axis, and with the pulleys belts join it to: its
+    /// radius where the belt runs, in units.
+    Pulley(i32),
 }
+
+/// A pulley's thickness, in units: the belt runs round its middle.
+pub const PULLEY: i32 = 10;
 
 /// A shape's part in rotation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,12 +125,28 @@ pub fn pivot(reg: &ShapeRegistry, brick: &Brick) -> Option<(DVec3, DVec3)> {
     Some((p, axis))
 }
 
+/// The middle of a turning part: on its axis, half way along it.
+pub fn centre(t: &Turning) -> I64Vec3 {
+    let a = t.axis as usize;
+    let mut c = I64Vec3::ZERO;
+    c[a] = (t.lo + t.hi).div_euclid(2);
+    c[(a + 1) % 3] = t.line[0];
+    c[(a + 2) % 3] = t.line[1];
+    c
+}
+
 /// How fast each of `parts` turns, in radians per second about its world
 /// axis (positive by the right-hand rule), given which motors have power.
 /// Parts joined to no running motor stand still, and so does everything
 /// joined where the turning can't agree: two motors driving one axle
 /// opposite ways, or a loop of gears that would have to turn both ways.
-pub fn solve(parts: &[Turning], powered: impl Fn(usize) -> bool) -> Vec<f32> {
+/// `belts` join pulleys, by their middles: they turn the same way, the
+/// smaller faster.
+pub fn solve(
+    parts: &[Turning],
+    belts: &[(I64Vec3, I64Vec3)],
+    powered: impl Fn(usize) -> bool,
+) -> Vec<f32> {
     let n = parts.len();
     // Each edge: the other part, and how fast it turns per turn of this.
     let mut edges: Vec<Vec<(usize, f32)>> = vec![Vec::new(); n];
@@ -165,6 +185,21 @@ pub fn solve(parts: &[Turning], powered: impl Fn(usize) -> bool) -> Vec<f32> {
                 edges[i].push((j, -(ra as f32) / rb as f32));
                 edges[j].push((i, -(rb as f32) / ra as f32));
             }
+        }
+    }
+    let pulleys: HashMap<I64Vec3, (usize, i32)> = (0..n)
+        .filter_map(|i| match parts[i].kind {
+            KineticKind::Pulley(r) => Some((centre(&parts[i]), (i, r))),
+            _ => None,
+        })
+        .collect();
+    for (a, b) in belts {
+        if let (Some(&(i, ra)), Some(&(j, rb))) = (pulleys.get(a), pulleys.get(b))
+            && parts[i].axis == parts[j].axis
+            && i != j
+        {
+            edges[i].push((j, ra as f32 / rb as f32));
+            edges[j].push((i, rb as f32 / ra as f32));
         }
     }
     let mut out = vec![0.0; n];
@@ -247,7 +282,7 @@ pub fn wheels(reg: &ShapeRegistry, bricks: &[Brick]) -> Vec<Wheel> {
         })
         .collect();
     let list: Vec<Turning> = turning.iter().map(|t| t.1).collect();
-    let speeds = solve(&list, |k| {
+    let speeds = solve(&list, &[], |k| {
         let n = &nets[of[turning[k].0]];
         n.panels > 0.0 || n.capacity > 0.0
     });
@@ -304,7 +339,7 @@ mod tests {
             part(KineticKind::Gear(10), x, [10, 40], 40, 60),
             part(KineticKind::Gear(10), x, [30, 30], 40, 60),
         ];
-        let w = solve(&parts, |_| true);
+        let w = solve(&parts, &[], |_| true);
         let m = TAU * MOTOR_TURNS;
         assert!((w[0] - m).abs() < 1e-4);
         assert_eq!(w[1], w[0]);
@@ -313,7 +348,7 @@ mod tests {
         assert_eq!(w[4], 0.0);
         assert_eq!(w[5], 0.0);
         // Without power, nothing turns.
-        assert!(solve(&parts, |_| false).iter().all(|&w| w == 0.0));
+        assert!(solve(&parts, &[], |_| false).iter().all(|&w| w == 0.0));
     }
 
     /// Two motors driving one axle from either end turn opposite ways
@@ -324,10 +359,14 @@ mod tests {
         let shaft = part(KineticKind::Shaft, 2, [0, 0], 0, 80);
         let mut b = part(KineticKind::Motor, 2, [0, 0], 80, 80);
         b.sign = -1;
-        assert!(solve(&[a, shaft, b], |_| true).iter().all(|&w| w == 0.0));
+        assert!(
+            solve(&[a, shaft, b], &[], |_| true)
+                .iter()
+                .all(|&w| w == 0.0)
+        );
         a.sign = -1;
         b.sign = -1;
-        let w = solve(&[a, shaft, b], |_| true);
+        let w = solve(&[a, shaft, b], &[], |_| true);
         assert!(w.iter().all(|&w| w < 0.0));
     }
 
@@ -345,7 +384,7 @@ mod tests {
             g(10, [20, 20], 0),
             g(10, [0, 20], 0),
         ];
-        let w = solve(&square, |_| true);
+        let w = solve(&square, &[], |_| true);
         assert!(w.iter().all(|&w| w != 0.0));
         assert!(w[1] * w[2] < 0.0 && w[1] * w[3] > 0.0);
         // Small then large on one shaft; large then small on the next.
@@ -356,11 +395,11 @@ mod tests {
             g(30, [40, 0], 0),
             g(10, [40, 0], 20),
         ];
-        assert!(solve(&crossed, |_| true).iter().all(|&w| w == 0.0));
+        assert!(solve(&crossed, &[], |_| true).iter().all(|&w| w == 0.0));
         // Small with large, then large with small, the same way round:
         // the ratios agree, so it turns.
         let geared = [motor, g(10, [0, 0], 0), g(30, [40, 0], 0)];
-        let w = solve(&geared, |_| true);
+        let w = solve(&geared, &[], |_| true);
         assert!((w[2] + w[1] / 3.0).abs() < 1e-4);
     }
 
@@ -394,7 +433,7 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{b:?}: {e:?}"));
         }
         let parts: Vec<Turning> = bricks.iter().map(|b| turning(&reg, b).unwrap()).collect();
-        let w = solve(&parts, |_| true);
+        let w = solve(&parts, &[], |_| true);
         assert!(w.iter().all(|&w| w != 0.0), "{parts:?} {w:?}");
         assert!((w[3] + w[2] / 3.0).abs() < 1e-4);
         assert_eq!(
@@ -405,6 +444,28 @@ mod tests {
         assert!(pivot(&reg, &bricks[0]).is_none());
         let (p, axis) = pivot(&reg, &bricks[3]).unwrap();
         assert_eq!((p, axis), (DVec3::new(50.0, 10.0, -60.0), DVec3::Z));
+    }
+
+    /// A belt turns the pulley it runs to the same way, by the ratio of
+    /// their sizes; one to a pulley that isn't there does nothing.
+    #[test]
+    fn belts_turn_pulleys_the_same_way() {
+        let z = 2;
+        let parts = [
+            part(KineticKind::Motor, z, [0, 0], 0, 0),
+            part(KineticKind::Pulley(10), z, [0, 0], 0, 10),
+            part(KineticKind::Pulley(20), z, [0, 100], 0, 10),
+            part(KineticKind::Pulley(20), z, [100, 0], 0, 10),
+        ];
+        let belts = [
+            (I64Vec3::new(0, 0, 5), I64Vec3::new(0, 100, 5)),
+            (I64Vec3::new(0, 0, 5), I64Vec3::new(100, 0, 6)),
+        ];
+        let w = solve(&parts, &belts, |_| true);
+        let m = TAU * MOTOR_TURNS;
+        assert!((w[1] - m).abs() < 1e-4);
+        assert!((w[2] - m / 2.0).abs() < 1e-4, "{w:?}");
+        assert_eq!(w[3], 0.0, "that belt's end misses it");
     }
 
     #[test]

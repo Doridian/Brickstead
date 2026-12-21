@@ -4,7 +4,7 @@
 use glam::{DVec3, I64Vec3, Vec3};
 use superbrick_common::cable::{self, Cable, CableKind};
 use superbrick_common::colour;
-use superbrick_common::lattice::SectionPos;
+use superbrick_common::lattice::{SectionPos, WorldBox};
 use superbrick_common::shape::Colour;
 use superbrick_common::shape::ShapeRegistry;
 use superbrick_common::world::World;
@@ -86,10 +86,39 @@ fn tube(out: &mut Vec<CableVertex>, pts: &[Vec3], radii: &[f32], colour: Colour,
 
 /// Where cable `c` runs in `world`, relative to `origin`, draped over
 /// what's in its way, and whether it's clear (see [`Cable::path`]).
+/// A belt runs round its pulleys' rims, where both are there.
 pub fn draped(reg: &ShapeRegistry, world: &World, c: &Cable, origin: I64Vec3) -> (Vec<Vec3>, bool) {
+    if c.kind() == CableKind::Belt
+        && let (Some(ra), Some(rb)) = (rim(reg, world, c.a()), rim(reg, world, c.b()))
+    {
+        let (a, b) = ((c.a() - origin).as_vec3(), (c.b() - origin).as_vec3());
+        // Just outside the rims.
+        let r = CableKind::Belt.radius();
+        let axis = c.dir_a().vec().as_vec3().abs();
+        let mut pts = cable::belt_loop(a, ra + r, b, rb + r, axis, 16);
+        if let Some(&first) = pts.first() {
+            pts.push(first);
+            return (pts, true);
+        }
+    }
     c.path(origin, |x, z, lo, hi| {
         cable::column_top(reg, world, x, z, lo, hi)
     })
+}
+
+/// The radius of the pulley whose middle is at `p`.
+fn rim(reg: &ShapeRegistry, world: &World, p: I64Vec3) -> Option<f32> {
+    let mut found = None;
+    world.query(reg, WorldBox { min: p, max: p + 1 }, |_, b| {
+        if let Some(superbrick_common::kinetic::KineticKind::Pulley(r)) = reg
+            .get(b.kind.shape)
+            .and_then(|s| s.kinetic)
+            .map(|k| k.kind)
+        {
+            found = Some(r as f32);
+        }
+    });
+    found
 }
 
 /// The triangles of cable `c` running along `pts` (from [`draped`]),
@@ -110,6 +139,7 @@ pub fn mesh_cable(out: &mut Vec<CableVertex>, c: &Cable, origin: I64Vec3, pts: V
                 tube(out, &boot, &radii, colour::DARK_GREY, false);
             }
         }
+        CableKind::Belt => tube(out, &pts, &vec![r; pts.len()], c.colour(), false),
         CableKind::Fiber => {
             // The tips go into the holders' holes.
             pts.insert(0, a - da * 3.0);

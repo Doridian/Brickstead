@@ -1517,6 +1517,11 @@ fn logic_demo() {
     put("gear_small", c::BLACK, [480, 4, -20], flat);
     put("gear_large", c::BLACK, [500, -16, -20], flat);
     put("wheel", c::BLACK, [500, -16, -40], flat);
+    // Another with a small pulley, belted to a large one up in the air.
+    put("motor", c::BLACK, [440, 4, 20], flat);
+    put("axle_1", c::BLACK, [440, 4, 0], flat);
+    let pulley_a = put("pulley_small", c::MEDIUM_BLUE, [440, 4, -10], flat);
+    let pulley_b = put("pulley_large", c::MEDIUM_BLUE, [430, 64, -10], flat);
 
     let reg = superbrick_common::shape::ShapeRegistry::builtin();
     let exit = |b: &Brick| {
@@ -1532,7 +1537,14 @@ fn logic_demo() {
             CableKind::Fiber,
             c::LIGHT_GREY,
         ),
+        Cable::new(
+            exit(&pulley_a),
+            exit(&pulley_b),
+            CableKind::Belt,
+            c::DARK_GREY,
+        ),
     ] {
+        assert!(cable.valid());
         let section = server.world.add_cable(&cable).unwrap();
         server.touched(section);
     }

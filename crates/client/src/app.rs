@@ -656,6 +656,7 @@ impl App {
         match reg.get(self.builder.shape())?.name.as_str() {
             "wire_spool" => Some(CableKind::Wire),
             "fiber_spool" => Some(CableKind::Fiber),
+            "belt_spool" => Some(CableKind::Belt),
             _ => None,
         }
     }
@@ -705,6 +706,7 @@ impl App {
             self.chat.push(match kind {
                 CableKind::Wire => "wires plug into wire connectors".into(),
                 CableKind::Fiber => "fibres go into fibre holders".into(),
+                CableKind::Belt => "belts go round pulleys".into(),
             });
             return;
         };
@@ -719,6 +721,11 @@ impl App {
             Ok(c) => c,
             Err(why) => {
                 self.chat.push(match why {
+                    cable::Refused::TooFar if kind == CableKind::Belt => {
+                        "a belt runs between pulleys side by side, turning about the same way, \
+                         within 64 studs"
+                            .into()
+                    }
                     cable::Refused::TooFar => format!(
                         "that's too far: cables reach {} studs",
                         cable::MAX_LEN / superbrick_common::lattice::UNITS_PER_STUD as i64
@@ -1540,10 +1547,11 @@ fn show_page_error(text: &str) {
 }
 
 /// What colour a new cable is: wires black, fibres (drawn lit or dark)
-/// grey.
+/// grey, belts dark grey rubber.
 fn cable_colour(kind: CableKind) -> superbrick_common::shape::Colour {
     match kind {
         CableKind::Wire => superbrick_common::colour::BLACK,
         CableKind::Fiber => superbrick_common::colour::LIGHT_GREY,
+        CableKind::Belt => superbrick_common::colour::DARK_GREY,
     }
 }

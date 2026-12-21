@@ -32,6 +32,8 @@ pub enum CableKind {
     Wire,
     /// Carries a signal, like a light pipe; taut.
     Fiber,
+    /// Carries turning from pulley to pulley (§5.5), round their rims.
+    Belt,
 }
 
 impl CableKind {
@@ -39,6 +41,7 @@ impl CableKind {
         match self {
             CableKind::Wire => 0,
             CableKind::Fiber => 1,
+            CableKind::Belt => 2,
         }
     }
 
@@ -46,6 +49,7 @@ impl CableKind {
         match i {
             0 => Some(CableKind::Wire),
             1 => Some(CableKind::Fiber),
+            2 => Some(CableKind::Belt),
             _ => None,
         }
     }
@@ -55,6 +59,7 @@ impl CableKind {
         match self {
             CableKind::Wire => "wire_connector",
             CableKind::Fiber => "fiber_holder",
+            CableKind::Belt => "pulley",
         }
     }
 
@@ -63,6 +68,7 @@ impl CableKind {
         match self {
             CableKind::Wire => 1.3,
             CableKind::Fiber => 0.8,
+            CableKind::Belt => 1.5,
         }
     }
 
@@ -72,6 +78,7 @@ impl CableKind {
         match self {
             CableKind::Wire => (0.14, 3.0),
             CableKind::Fiber => (0.01, 0.3),
+            CableKind::Belt => (0.0, 0.0),
         }
     }
 
@@ -81,6 +88,7 @@ impl CableKind {
         match self {
             CableKind::Wire => 18.0,
             CableKind::Fiber => 40.0,
+            CableKind::Belt => 0.0,
         }
     }
 }
@@ -98,13 +106,21 @@ const FIBER_EXITS: &[(IVec3, Dir)] = &[
     (IVec3::new(5, 6, 10), Dir::PosZ),
 ];
 
+/// A pulley's middle, on its axis (which is -z, as a gear's), for each
+/// size.
+const PULLEY_SMALL_EXITS: &[(IVec3, Dir)] = &[(IVec3::new(10, 10, 5), Dir::NegZ)];
+const PULLEY_LARGE_EXITS: &[(IVec3, Dir)] = &[(IVec3::new(20, 20, 5), Dir::NegZ)];
+
 /// Where a connector's cables can leave it, as stored: the points and
 /// which way each points, and the kind of cable it takes. The first is
-/// its front.
+/// its front. A belt's end is its pulley's middle, pointing along its
+/// axis.
 fn exits_local(name: &str) -> Option<(&'static [(IVec3, Dir)], CableKind)> {
     match name {
         "wire_connector" => Some((WIRE_EXITS, CableKind::Wire)),
         "fiber_holder" => Some((FIBER_EXITS, CableKind::Fiber)),
+        "pulley_small" => Some((PULLEY_SMALL_EXITS, CableKind::Belt)),
+        "pulley_large" => Some((PULLEY_LARGE_EXITS, CableKind::Belt)),
         _ => None,
     }
 }
@@ -149,6 +165,36 @@ pub fn exits_in(
             flags: b.flags,
         },
     )
+}
+
+/// A belt's loop round pulleys of radius `ra` (round `a`) and `rb` (round
+/// `b`), both turning about `axis`: `n` points round each rim where it
+/// wraps it, joined by its two straight runs, as a closed loop.
+pub fn belt_loop(a: Vec3, ra: f32, b: Vec3, rb: f32, axis: Vec3, n: usize) -> Vec<Vec3> {
+    let d = b - a;
+    let len = d.length();
+    if len <= (ra - rb).abs() {
+        return Vec::new();
+    }
+    let u = d / len;
+    let v = axis.cross(u);
+    // The runs leave each rim where its radius is square to them: at an
+    // angle off the line between the middles that the sizes' difference
+    // sets.
+    let phi = ((ra - rb) / len).clamp(-1.0, 1.0).acos();
+    let at = |c: Vec3, r: f32, t: f32| c + (u * t.cos() + v * t.sin()) * r;
+    let mut out = Vec::new();
+    // Round `a` the far side (from phi to 2π - phi), then round `b` the
+    // near side (from -phi to phi).
+    for i in 0..=n {
+        let t = phi + (std::f32::consts::TAU - 2.0 * phi) * i as f32 / n as f32;
+        out.push(at(a, ra, t));
+    }
+    for i in 0..=n {
+        let t = -phi + 2.0 * phi * i as f32 / n as f32;
+        out.push(at(b, rb, t));
+    }
+    out
 }
 
 /// Why a cable can't be strung between two connectors.
@@ -255,13 +301,20 @@ impl Cable {
 
     /// Whether it could be strung at all: the kind and directions known,
     /// and neither too short nor too long.
+    /// A belt runs between pulleys turning about parallel axes, in the
+    /// plane across them.
     pub fn valid(&self) -> bool {
         let len = (self.b() - self.a()).as_dvec3().length();
+        let belt_lines_up = || {
+            let axis = self.dir_a().vec().abs();
+            axis == self.dir_b().vec().abs() && (self.b() - self.a()).dot(axis.as_i64vec3()) == 0
+        };
         CableKind::from_index(self.kind).is_some()
             && self.da < 6
             && self.db < 6
             && len >= MIN_LEN as f64
             && len <= MAX_LEN as f64
+            && (self.kind() != CableKind::Belt || belt_lines_up())
     }
 
     /// The same cable strung the other way round counts as the same.
@@ -338,6 +391,10 @@ impl Cable {
     ) -> (Vec<Vec3>, bool) {
         let n = self.pieces();
         let mut pts = self.curve(origin, n);
+        // A belt runs taut through the air from rim to rim.
+        if self.kind() == CableKind::Belt {
+            return (pts, true);
+        }
         let r = self.kind().radius() as f64;
         let o = origin.as_dvec3();
         let (a, b) = (pts[0], pts[n]);
