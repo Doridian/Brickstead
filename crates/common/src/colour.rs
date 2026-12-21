@@ -67,6 +67,14 @@ pub const FIBER_ON: Colour = Colour(45);
 pub const FIBER_OFF: Colour = Colour(46);
 /// Bare metal: contacts and terminals.
 pub const METAL: Colour = Colour(47);
+/// A battery gauge's segment, lit (it glows) and dark. Not for building.
+pub const GAUGE_ON: Colour = Colour(48);
+pub const GAUGE_OFF: Colour = Colour(49);
+/// How full a battery is, for drawing: how its brick is recoloured in a
+/// mesh job's snapshot, `BATTERY_0` empty to `BATTERY_0 + 4` full, its
+/// gauge lit that far. Drawn as black; not for building.
+pub const BATTERY_0: Colour = Colour(50);
+
 
 pub const COLOURS: &[ColourDef] = &[
     ColourDef {
@@ -265,7 +273,43 @@ pub const COLOURS: &[ColourDef] = &[
         name: "metal",
         rgb: [176, 182, 190],
     },
+    ColourDef {
+        name: "gauge lit",
+        rgb: [120, 230, 60],
+    },
+    ColourDef {
+        name: "gauge dark",
+        rgb: [40, 52, 44],
+    },
+    ColourDef {
+        name: "battery 0",
+        rgb: [27, 42, 52],
+    },
+    ColourDef {
+        name: "battery 1",
+        rgb: [27, 42, 52],
+    },
+    ColourDef {
+        name: "battery 2",
+        rgb: [27, 42, 52],
+    },
+    ColourDef {
+        name: "battery 3",
+        rgb: [27, 42, 52],
+    },
+    ColourDef {
+        name: "battery 4",
+        rgb: [27, 42, 52],
+    },
 ];
+
+/// How many of a battery's gauge segments are lit, if its brick has been
+/// recoloured to say ([`BATTERY_0`]).
+pub fn gauge_level(c: Colour) -> Option<u8> {
+    (BATTERY_0.0..BATTERY_0.0 + 5)
+        .contains(&c.0)
+        .then(|| (c.0 - BATTERY_0.0) as u8)
+}
 
 /// Whether bricks of this colour are water: walked through (swum in),
 /// aimed through, and pushed out by bricks placed into them.
@@ -288,13 +332,13 @@ pub fn is_lamp(c: Colour) -> bool {
 /// Whether players build with this colour (not just how something is
 /// drawn).
 pub fn is_buildable(c: Colour) -> bool {
-    c != LAMP_OFF && c != FIBER_ON && c != FIBER_OFF
+    c != LAMP_OFF && c != FIBER_ON && c != FIBER_OFF && c.0 < GAUGE_ON.0
 }
 
 /// Whether bricks of this colour are drawn glowing: lamps, and lit light
 /// pipes (which light nothing else).
 pub fn glows(c: Colour) -> bool {
-    is_lamp(c) || c == FIBER_ON
+    is_lamp(c) || c == FIBER_ON || c == GAUGE_ON
 }
 
 /// Whether bricks of this colour are see-through (drawn blended, and

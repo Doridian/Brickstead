@@ -706,6 +706,7 @@ fn paint(
     s.paint = Some(Paint {
         boxes: (0..n).map(colour).collect(),
         studs,
+        gauge: Vec::new(),
     });
     s
 }
@@ -714,12 +715,47 @@ fn paint(
 /// terminal standing on it under each stud.
 fn battery(name: &str, studs: i32) -> BrickShape {
     let w = studs * S;
-    let mut boxes = vec![bx(0, 0, 0, w, B - 2, w)];
+    // The body, its front set back a unit for the gauge on it.
+    let mut boxes = vec![bx(0, 0, 1, w, B - 2, w)];
     for x in 0..studs {
         for z in 0..studs {
             boxes.push(bx(x * S + 2, B - 2, z * S + 2, x * S + 8, B, z * S + 8));
         }
     }
+    let terminals = boxes.len();
+    // On its front, a battery drawn in white: a frame with a nub, and
+    // inside it the segments of its gauge, lit as far as it's full. On
+    // a small one it stands up (filling from the bottom), on a big one
+    // it lies (filling from the left, its nub on the right).
+    let (frame, segments) = if studs == 1 {
+        (
+            vec![
+                bx(2, 0, 0, 8, 1, 1),
+                bx(2, 1, 0, 3, 9, 1),
+                bx(7, 1, 0, 8, 9, 1),
+                bx(2, 9, 0, 8, 10, 1),
+                // The nub, above the body (the terminals are further in).
+                bx(4, 10, 0, 6, 11, 1),
+            ],
+            (0..4).map(|k| bx(3, 1 + 2 * k, 0, 7, 3 + 2 * k, 1)).collect::<Vec<_>>(),
+        )
+    } else {
+        (
+            // Seen from the front, +x is to the left: the nub at low x is
+            // on the right, and it fills from high x.
+            vec![
+                bx(4, 1, 0, 18, 2, 1),
+                bx(4, 8, 0, 18, 9, 1),
+                bx(17, 2, 0, 18, 8, 1),
+                bx(4, 2, 0, 5, 8, 1),
+                bx(3, 3, 0, 4, 7, 1),
+            ],
+            (0..4).map(|k| bx(14 - 3 * k, 2, 0, 17 - 3 * k, 8, 1)).collect::<Vec<_>>(),
+        )
+    };
+    boxes.extend(frame);
+    let gauge_at = boxes.len();
+    boxes.extend(segments);
     let mut s = BrickShape::new(
         name,
         vec![bx(0, 0, 0, w, B, w)],
@@ -727,8 +763,25 @@ fn battery(name: &str, studs: i32) -> BrickShape {
     );
     let n = boxes.len();
     s.solid = boxes;
-    // Black, with metal terminals.
-    paint(s, |i| if i == 0 { c::BLACK } else { c::METAL }, n, c::METAL)
+    // Black, with metal terminals and a white battery on its front.
+    let mut s = paint(
+        s,
+        |i| {
+            if i == 0 {
+                c::BLACK
+            } else if i < terminals {
+                c::METAL
+            } else if i < gauge_at {
+                c::WHITE
+            } else {
+                c::GAUGE_OFF
+            }
+        },
+        n,
+        c::METAL,
+    );
+    s.paint.as_mut().unwrap().gauge = (gauge_at..n).collect();
+    s
 }
 
 /// A light pipe `studs` long along z: a thin rod lying in a plate's
@@ -959,6 +1012,7 @@ fn gear(name: &str, r: i32, teeth: usize, colour: Colour) -> BrickShape {
     s.paint = Some(Paint {
         boxes: vec![colour],
         studs: colour,
+        gauge: Vec::new(),
     });
     kinetic(s, crate::kinetic::KineticKind::Gear(r), c, true)
 }
@@ -994,6 +1048,7 @@ fn pulley(name: &str, r: i32, colour: Colour) -> BrickShape {
     s.paint = Some(Paint {
         boxes: vec![colour, c::DARK_GREY],
         studs: colour,
+        gauge: Vec::new(),
     });
     kinetic(s, crate::kinetic::KineticKind::Pulley(r), c, true)
 }
@@ -1055,6 +1110,7 @@ fn wheel(name: &str) -> BrickShape {
     s.paint = Some(Paint {
         boxes: vec![c::BLACK, c::LIGHT_GREY, c::DARK_GREY],
         studs: c::BLACK,
+        gauge: Vec::new(),
     });
     kinetic(s, crate::kinetic::KineticKind::Wheel(r), c, true)
 }

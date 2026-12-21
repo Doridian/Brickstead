@@ -3,7 +3,8 @@
 //! player sees the same. Unlit lamps are drawn and lit as
 //! `colour::LAMP_OFF`, light pipes as `FIBER_ON` or `FIBER_OFF`: the
 //! snapshot a mesh job gets has them recoloured, so meshing and lighting
-//! needn't know about power at all.
+//! needn't know about power at all. Batteries are recoloured to say how
+//! full they are (`colour::BATTERY_0` on), which their gauges show.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -14,7 +15,8 @@ use superbrick_common::colour;
 use superbrick_common::lattice::SectionPos;
 use superbrick_common::power::{Role, Roles};
 use superbrick_common::section::{Section, SectionBrick};
-use superbrick_common::shape::ShapeRegistry;
+use superbrick_common::shape::{Colour, ShapeRegistry};
+
 
 /// What a section was when it was last looked at: its address, version
 /// and brick count.
@@ -31,6 +33,8 @@ pub struct Power {
     roles: Roles,
     lamps: HashSet<I64Vec3>,
     pipes: HashSet<I64Vec3>,
+    /// Batteries, and how many of their gauge's segments are lit.
+    levels: HashMap<I64Vec3, u8>,
     /// Whether each section has lamps or light pipes, as it was.
     drawn: HashMap<SectionPos, (Seen, bool)>,
 }
@@ -41,6 +45,7 @@ impl Power {
             roles: Roles::new(reg),
             lamps: HashSet::new(),
             pipes: HashSet::new(),
+            levels: HashMap::new(),
             drawn: HashMap::new(),
         }
     }
@@ -72,6 +77,23 @@ impl Power {
         }
     }
 
+    /// Take the server's word on how full batteries are. Returns those
+    /// whose gauges changed.
+    pub fn charged(&mut self, reset: bool, batteries: Vec<([i64; 3], u8)>) -> Vec<I64Vec3> {
+        let mut changed: Vec<I64Vec3> = Vec::new();
+        if reset {
+            changed.extend(self.levels.keys());
+            self.levels.clear();
+        }
+        for (p, l) in batteries {
+            let p = I64Vec3::from_array(p);
+            if self.levels.insert(p, l) != Some(l) {
+                changed.push(p);
+            }
+        }
+        changed
+    }
+
     /// Forget sections the client no longer has.
     pub fn forget(&mut self, gone: impl Fn(SectionPos) -> bool) {
         self.drawn.retain(|&p, _| !gone(p));
@@ -96,7 +118,12 @@ impl Power {
             _ => {
                 let has = section
                     .iter()
-                    .any(|(_, b)| matches!(roles.of(&b), Some(Role::Lamp | Role::Fiber)))
+                    .any(|(_, b)| {
+                        matches!(
+                            roles.of(&b),
+                            Some(Role::Lamp | Role::Fiber | Role::Battery(_))
+                        )
+                    })
                     || section.cables().iter().any(|c| c.kind == CableKind::Fiber);
                 self.drawn.insert(pos, (seen, has));
                 has
@@ -114,6 +141,10 @@ impl Power {
                     Some(Role::Fiber) if self.pipes.contains(&at) => colour::FIBER_ON,
                     Some(Role::Fiber) => colour::FIBER_OFF,
                     Some(Role::Lamp) if !self.lamps.contains(&at) => colour::LAMP_OFF,
+                    Some(Role::Battery(_)) => match self.levels.get(&at) {
+                        Some(&l) => Colour(colour::BATTERY_0.0 + l as u16),
+                        None => return None,
+                    },
                     _ => return None,
                 };
                 Some((slot, b, c))
@@ -224,5 +255,44 @@ mod tests {
         assert!(t.lamps.is_empty());
         assert_eq!(t.pipes.len(), 1);
         assert_eq!(colours(&mut power), vec![colour::LAMP, colour::FIBER_OFF]);
+    }
+
+    /// A battery is drawn as full as the server says, its section meshed
+    /// with the gauge lit that far.
+    #[test]
+    fn batteries_show_how_full_they_are() {
+        let reg = ShapeRegistry::builtin();
+        let mut world = World::new();
+        place(&mut world, &reg, "battery_2x2", [100, 12, 100], colour::BLACK);
+        let pos = SectionPos::containing(I64Vec3::ZERO);
+        let mut power = Power::new(&reg);
+        let drawn = |power: &mut Power| {
+            let s = power.as_drawn(pos, world.section_arc(pos).unwrap(), &reg);
+            s.iter().next().unwrap().1.kind.colour
+        };
+        assert_eq!(drawn(&mut power), colour::BLACK, "not yet told");
+        let changed = power.charged(true, vec![([100, 12, 100], 3)]);
+        assert_eq!(changed, vec![I64Vec3::new(100, 12, 100)]);
+        let c = drawn(&mut power);
+        assert_eq!(colour::gauge_level(c), Some(3));
+        let mut copy = World::new();
+        let section = power.as_drawn(pos, world.section_arc(pos).unwrap(), &reg);
+        for (_, b) in section.iter() {
+            copy.place(&reg, superbrick_common::world::Brick {
+                kind: b.kind,
+                pos: b.pos.get().as_i64vec3(),
+                orient: b.orient,
+                flags: b.flags,
+            })
+            .unwrap();
+        }
+        let mesh = crate::mesh::mesh_section_with(&reg, &copy, pos, false);
+        let lit = mesh
+            .quads
+            .iter()
+            .filter(|q| q.colour_index() == colour::GAUGE_ON.0)
+            .count();
+        assert!(lit > 0, "its gauge is lit");
+        assert!(power.charged(false, vec![([100, 12, 100], 3)]).is_empty());
     }
 }

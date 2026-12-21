@@ -163,6 +163,23 @@ const PULLEY_LARGE_EXITS: &[(IVec3, Dir)] = &[(IVec3::new(20, 20, 5), Dir::NegZ)
 /// which way each points, and the kind of cable it takes. The first is
 /// its front. A belt's end is its pulley's middle, pointing along its
 /// axis.
+/// A motor's power ports, for a wire straight into it: the middle of
+/// its back half, top and bottom.
+const MOTOR_POWER: &[(IVec3, Dir)] = &[
+    (IVec3::new(10, 20, 30), Dir::PosY),
+    (IVec3::new(10, 0, 30), Dir::NegY),
+];
+
+/// Every set of exits a shape has, each for a kind of cable: its main
+/// one first.
+fn exit_sets(name: &str) -> Vec<(&'static [(IVec3, Dir)], CableKind)> {
+    let mut sets: Vec<_> = exits_local(name).into_iter().collect();
+    if name == "motor" {
+        sets.push((MOTOR_POWER, CableKind::Wire));
+    }
+    sets
+}
+
 fn exits_local(name: &str) -> Option<(&'static [(IVec3, Dir)], CableKind)> {
     match name {
         "wire_connector" => Some((WIRE_EXITS, CableKind::Wire)),
@@ -186,19 +203,47 @@ fn exits_local(name: &str) -> Option<(&'static [(IVec3, Dir)], CableKind)> {
 /// Where a cable plugged into `brick` can leave it and the way it points
 /// there, and which kind of cable it takes; None if it isn't a connector.
 pub fn exits(reg: &ShapeRegistry, brick: &Brick) -> Option<(Vec<(I64Vec3, Dir)>, CableKind)> {
-    let shape = reg.get(brick.kind.shape)?;
-    let (local, kind) = exits_local(&shape.name)?;
+    placed_sets(reg, brick).into_iter().next()
+}
+
+/// Each set of `brick`'s exits, placed, with the kind it takes.
+fn placed_sets(reg: &ShapeRegistry, brick: &Brick) -> Vec<(Vec<(I64Vec3, Dir)>, CableKind)> {
+    let Some(shape) = reg.get(brick.kind.shape) else {
+        return Vec::new();
+    };
     let base = brick.pos + shape.placement_offset(brick.orient).as_i64vec3();
-    let out = local
-        .iter()
-        .map(|&(p, d)| {
-            (
-                base + brick.orient.apply(p).as_i64vec3(),
-                brick.orient.apply_dir(d),
-            )
+    exit_sets(&shape.name)
+        .into_iter()
+        .map(|(local, kind)| {
+            let out = local
+                .iter()
+                .map(|&(p, d)| {
+                    (
+                        base + brick.orient.apply(p).as_i64vec3(),
+                        brick.orient.apply_dir(d),
+                    )
+                })
+                .collect();
+            (out, kind)
         })
-        .collect();
-    Some((out, kind))
+        .collect()
+}
+
+/// Where a `kind` cable can be plugged into `brick`; None if nowhere (a
+/// motor takes fibres at its inputs and wires at its power ports).
+pub fn exits_of(reg: &ShapeRegistry, brick: &Brick, kind: CableKind) -> Option<Vec<(I64Vec3, Dir)>> {
+    placed_sets(reg, brick)
+        .into_iter()
+        .find(|s| s.1 == kind)
+        .map(|s| s.0)
+}
+
+/// Every exit of `brick`, whatever cable it takes.
+pub fn all_exits(reg: &ShapeRegistry, brick: &Brick) -> Vec<(I64Vec3, Dir)> {
+    placed_sets(reg, brick)
+        .into_iter()
+        .flat_map(|s| s.0)
+        .collect()
 }
 
 /// The front of `brick`'s [`exits`]: where its cable leaves it if it

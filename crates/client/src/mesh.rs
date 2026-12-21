@@ -229,7 +229,19 @@ pub fn mesh_section_with(
         };
         let hollow = !superbrick_common::colour::is_water(brick.kind.colour);
         for (i, b) in sh.placed_solid(brick.orient).enumerate() {
-            let colour = paint.map_or(brick.kind.colour, |p| p.boxes[i]);
+            let colour = match paint {
+                // A battery's gauge, lit as far as it's full.
+                Some(p) => match p.gauge.iter().position(|&g| g == i) {
+                    Some(k)
+                        if superbrick_common::colour::gauge_level(brick.kind.colour)
+                            .is_some_and(|l| (k as u8) < l) =>
+                    {
+                        superbrick_common::colour::GAUGE_ON
+                    }
+                    _ => p.boxes[i],
+                },
+                None => brick.kind.colour,
+            };
             for (face, plane, rect) in faces(b.translate(origin)) {
                 let side = planes.entry((face, plane)).or_default();
                 if drawn_as_boxes {

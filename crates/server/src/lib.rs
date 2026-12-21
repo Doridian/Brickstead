@@ -641,6 +641,12 @@ impl Server {
                         .iter()
                         .map(|(p, &w)| (p.to_array(), w))
                         .collect(),
+                    batteries: self
+                        .grid
+                        .levels()
+                        .iter()
+                        .map(|(p, &l)| (p.to_array(), l))
+                        .collect(),
                 };
                 self.clients[i].send(lit);
                 for c in &self.constructs {
@@ -859,6 +865,11 @@ impl Server {
                 .iter()
                 .map(|&(p, w)| (p.to_array(), w))
                 .collect(),
+            batteries: changes
+                .batteries
+                .iter()
+                .map(|&(p, l)| (p.to_array(), l))
+                .collect(),
         };
         for c in &mut self.clients {
             if c.player.is_some() && !c.gone {
@@ -1010,8 +1021,7 @@ impl Server {
                     max: inside + 1,
                 },
                 |_, b| {
-                    found |= cable::exits(&self.reg, &b)
-                        .is_some_and(|(e, k)| k == kind && e.contains(&(p, d)))
+                    found |= cable::exits_of(&self.reg, &b, kind).is_some_and(|e| e.contains(&(p, d)))
                 },
             );
             found
@@ -1032,9 +1042,10 @@ impl Server {
 
     /// Take down the cables plugged into `brick`, gone.
     fn unplug(&mut self, brick: &Brick) {
-        let Some((exits, _)) = cable::exits(&self.reg, brick) else {
+        let exits = cable::all_exits(&self.reg, brick);
+        if exits.is_empty() {
             return;
-        };
+        }
         let near = self
             .world
             .cables_near(SectionPos::containing(exits[0].0), 1);
@@ -1154,8 +1165,8 @@ impl Server {
         // else come down. Each its own edit, before the bricks'.
         let exits: HashSet<I64Vec3> = bricks
             .iter()
-            .filter_map(|b| cable::exits(&self.reg, b))
-            .flat_map(|(e, _)| e.into_iter().map(|(p, _)| p))
+            .flat_map(|b| cable::all_exits(&self.reg, b))
+            .map(|(p, _)| p)
             .collect();
         let near: HashSet<Cable> = exits
             .iter()

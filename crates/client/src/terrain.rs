@@ -194,6 +194,7 @@ impl Terrain {
                 pipes_on,
                 pipes_off,
                 spins,
+                batteries,
             } => {
                 if reset {
                     self.spins.clear();
@@ -215,9 +216,12 @@ impl Terrain {
                 }
                 // Light pipes only look different: their sections are
                 // meshed again.
+                // So do batteries whose gauges changed.
+                let charged = self.power.charged(reset, batteries);
                 let pipes: HashSet<SectionPos> = toggled
                     .pipes
                     .iter()
+                    .chain(&charged)
                     .map(|&p| SectionPos::containing(p))
                     .collect();
                 for s in pipes {

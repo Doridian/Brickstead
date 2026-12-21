@@ -113,6 +113,9 @@ pub struct BrickShape {
 pub struct Paint {
     pub boxes: Vec<Colour>,
     pub studs: Colour,
+    /// The boxes that are a battery's gauge segments, emptiest first: lit
+    /// as far as the battery is full ([`crate::colour::gauge_level`]).
+    pub gauge: Vec<usize>,
 }
 
 impl Paint {

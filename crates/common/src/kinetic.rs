@@ -548,7 +548,8 @@ mod tests {
         };
         let craft = [
             brick("plate_4x4", colour::COPPER, [0, -4, 0]),
-            brick("solar_panel_2x2", colour::BLACK, [20, 0, 0]),
+            brick("wire_connector", colour::BLACK, [20, 0, 0]),
+            brick("solar_panel_2x2", colour::BLACK, [20, 0, 20]),
             brick("motor", colour::BLACK, [0, 0, 0]),
             brick("axle_1", colour::BLACK, [0, 0, -20]),
             brick("propeller", colour::BLACK, [-20, -20, -30]),
@@ -593,11 +594,16 @@ mod tests {
         let w = wheels(&reg, &car);
         assert_eq!(w.len(), 1, "{w:?}");
         assert_eq!(w[0].speed, 0.0, "nothing powers the motor");
+        let mut touching = car.to_vec();
+        touching.push(brick("solar_panel_2x2", colour::BLACK, [20, 0, 0]));
+        let w = wheels(&reg, &touching);
+        assert_eq!(w[0].speed, 0.0, "a motor takes power only through a connector");
         assert_eq!(w[0].axis, DVec3::Z);
         assert_eq!(w[0].radius, 30.0);
         assert_eq!(w[0].centre, DVec3::new(10.0, 10.0, -50.0));
         let mut powered = car.to_vec();
-        powered.push(brick("solar_panel_2x2", colour::BLACK, [20, 0, 0]));
+        powered.push(brick("wire_connector", colour::BLACK, [20, 0, 0]));
+        powered.push(brick("solar_panel_2x2", colour::BLACK, [20, 0, 20]));
         let w = wheels(&reg, &powered);
         assert!(w[0].speed.abs() > 1.0, "{w:?}");
     }

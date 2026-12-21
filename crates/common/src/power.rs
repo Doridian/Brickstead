@@ -102,6 +102,9 @@ pub enum Gate {
 pub enum Role {
     /// Copper of any shape: carries power.
     Wire,
+    /// A wire connector: carries power like copper, and is the only part
+    /// a motor takes power from by touching it.
+    Connector,
     /// Draws power, and carries it.
     Lamp,
     /// Makes this much power in full sun.
@@ -189,7 +192,7 @@ impl Roles {
             ("switch_on", Role::Switch(true)),
             ("daylight_sensor", Role::Sensor),
             ("relay", Role::Relay),
-            ("wire_connector", Role::Wire),
+            ("wire_connector", Role::Connector),
             ("fiber_holder", Role::Fiber),
             ("fiber_hub", Role::Fiber),
             ("pipe_1x2", Role::Fiber),
@@ -324,6 +327,15 @@ pub fn networks(parts: &[Part], closed: impl Fn(usize) -> bool) -> (Vec<usize>, 
         }
         i
     }
+    // A motor takes power only from a connector it touches, or a wire
+    // plugged into it: not from copper or a battery it stands on.
+    let motor = |i: usize| {
+        matches!(parts[i].role, Role::Turning(t) if t.kind == crate::kinetic::KineticKind::Motor)
+    };
+    let touch = |i: usize, j: usize| {
+        (!motor(i) || parts[j].role == Role::Connector)
+            && (!motor(j) || parts[i].role == Role::Connector)
+    };
     let mut cells: HashMap<I64Vec3, usize> = HashMap::new();
     for (i, p) in parts.iter().enumerate() {
         if !carries(i) {
@@ -348,6 +360,7 @@ pub fn networks(parts: &[Part], closed: impl Fn(usize) -> bool) -> (Vec<usize>, 
                     for d in [I64Vec3::X, I64Vec3::Y, I64Vec3::Z] {
                         if let Some(&j) = cells.get(&(c + d))
                             && j != i
+                            && touch(i, j)
                         {
                             let (a, b) = (find(&mut parent, i), find(&mut parent, j));
                             parent[a] = b;
@@ -389,7 +402,12 @@ pub fn networks(parts: &[Part], closed: impl Fn(usize) -> bool) -> (Vec<usize>, 
                 Role::Turning(t) if t.kind == crate::kinetic::KineticKind::Motor => {
                     net.load += crate::kinetic::MOTOR_LOAD
                 }
-                Role::Wire | Role::Fiber | Role::Relay | Role::Turning(_) | Role::Belt(_) => {}
+                Role::Wire
+                | Role::Connector
+                | Role::Fiber
+                | Role::Relay
+                | Role::Turning(_)
+                | Role::Belt(_) => {}
             }
             n
         })
@@ -400,10 +418,33 @@ pub fn networks(parts: &[Part], closed: impl Fn(usize) -> bool) -> (Vec<usize>, 
 /// When over a day a network can keep its lamps lit, slot by slot from
 /// midnight, given how strongly the sun shines (0 to 1) at a time of day.
 pub fn schedule(net: &Net, sun: impl Fn(f64) -> f32) -> [bool; SLOTS] {
+    simulate(net, sun).0
+}
+
+/// How many of a battery gauge's segments are lit when full.
+pub const GAUGE: u8 = 4;
+
+/// How full a network's batteries are over a day, slot by slot from
+/// midnight, in gauge segments (0 to [`GAUGE`]): as [`schedule`] has it.
+pub fn charges(net: &Net, sun: impl Fn(f64) -> f32) -> [u8; SLOTS] {
+    simulate(net, sun).1
+}
+
+/// The day [`schedule`] works out: whether the lamps are lit and how full
+/// the batteries are at the end of each slot.
+fn simulate(net: &Net, sun: impl Fn(f64) -> f32) -> ([bool; SLOTS], [u8; SLOTS]) {
     let mut on = [false; SLOTS];
-    if net.load <= 0.0 {
-        return on;
+    let mut full = [0; SLOTS];
+    if net.capacity <= 0.0 && net.load <= 0.0 {
+        return (on, full);
     }
+    let gauge = |stored: f32| {
+        if net.capacity > 0.0 {
+            (stored / net.capacity * GAUGE as f32).round().clamp(0.0, GAUGE as f32) as u8
+        } else {
+            0
+        }
+    };
     let dt = 1.0 / SLOTS as f32;
     let mut stored = net.capacity;
     for k in 0..2 * SLOTS {
@@ -419,10 +460,11 @@ pub fn schedule(net: &Net, sun: impl Fn(f64) -> f32) -> [bool; SLOTS] {
             false
         };
         if k >= SLOTS {
-            on[k - SLOTS] = lit;
+            on[k - SLOTS] = lit && net.load > 0.0;
+            full[k - SLOTS] = gauge(stored);
         }
     }
-    on
+    (on, full)
 }
 
 /// The cells just outside `p`'s face towards `d`.

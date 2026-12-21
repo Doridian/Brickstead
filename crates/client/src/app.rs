@@ -835,8 +835,7 @@ impl App {
     fn aimed_connector(&self, kind: CableKind, eye: DVec3, dir: DVec3) -> Option<Exits> {
         let t = self.session.terrain()?;
         let (brick, _, _) = t.raycast(eye, dir, crate::build::REACH)?;
-        let (exits, k) = cable::exits(t.registry(), &brick)?;
-        (k == kind).then_some(exits)
+        cable::exits_of(t.registry(), &brick, kind)
     }
 
     /// The best cable to string between `from` and `to` (§5.4).

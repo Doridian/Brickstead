@@ -47,6 +47,8 @@ pub struct Changes {
     pub lamps: (Vec<I64Vec3>, Vec<I64Vec3>),
     pub pipes: (Vec<I64Vec3>, Vec<I64Vec3>),
     pub spins: Vec<(I64Vec3, f32)>,
+    /// Batteries whose gauge changed, and how many segments it shows.
+    pub batteries: Vec<(I64Vec3, u8)>,
 }
 
 impl Changes {
@@ -56,6 +58,7 @@ impl Changes {
             && self.pipes.0.is_empty()
             && self.pipes.1.is_empty()
             && self.spins.is_empty()
+            && self.batteries.is_empty()
     }
 }
 
@@ -78,6 +81,10 @@ struct Group {
     /// them and flicker.
     of: Vec<usize>,
     schedules: Vec<[bool; SLOTS]>,
+    /// How full each network's batteries are, slot by slot.
+    charges: Vec<[u8; SLOTS]>,
+    /// Each battery and its part.
+    batteries: Vec<(I64Vec3, usize)>,
     /// Whether each part reaches a panel or battery through the relays
     /// carrying power now: those that don't have none.
     live: Vec<bool>,
@@ -138,6 +145,9 @@ pub struct Grid {
     spinning: HashMap<I64Vec3, f32>,
     /// Of those, the turntables, and how each turns.
     tables: HashMap<I64Vec3, Turning>,
+    /// Batteries, and how full (in gauge segments).
+    levels: HashMap<I64Vec3, u8>,
+
 
     /// Pipes lit when last saved that haven't been looked at since: their
     /// signals are kept for when they are.
@@ -177,6 +187,7 @@ impl Grid {
             lit_lamps: HashSet::new(),
             lit_pipes: HashSet::new(),
             spinning: HashMap::new(),
+            levels: HashMap::new(),
             tables: HashMap::new(),
             remembered: lit_pipes,
             touched: HashSet::new(),
@@ -184,6 +195,11 @@ impl Grid {
             slot: None,
             regrouped: 0,
         }
+    }
+
+    /// Batteries, and how many of their gauge's segments are lit.
+    pub fn levels(&self) -> &HashMap<I64Vec3, u8> {
+        &self.levels
     }
 
     pub fn lit_lamps(&self) -> &HashSet<I64Vec3> {
@@ -289,6 +305,9 @@ impl Grid {
             self.touched.insert(p);
         }
         for &(p, _, _) in &group.turning {
+            self.touched.insert(p);
+        }
+        for &(p, _) in &group.batteries {
             self.touched.insert(p);
         }
         for id in group.parts {
@@ -462,6 +481,16 @@ impl Grid {
             .iter()
             .map(|n| power::schedule(n, |d| suns[power::slot(d)]))
             .collect();
+        let charges = nets
+            .iter()
+            .map(|n| power::charges(n, |d| suns[power::slot(d)]))
+            .collect();
+        let batteries = all
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| matches!(p.role, Role::Battery(_)))
+            .map(|(i, p)| (p.pos, i))
+            .collect();
         let closed = circuit.closed(&signals);
         let live = live(&all, &closed);
 
@@ -494,6 +523,8 @@ impl Grid {
             circuit,
             of,
             schedules,
+            charges,
+            batteries,
             live,
             lamps,
             pipes,
@@ -551,11 +582,12 @@ impl Grid {
             touched.extend(g.lamps.iter().map(|l| l.0));
             touched.extend(g.pipes.iter().map(|p| p.0));
             touched.extend(g.turning.iter().map(|t| t.0));
+            touched.extend(g.batteries.iter().map(|b| b.0));
         }
         if touched.is_empty() {
             return Changes::default();
         }
-        let before: Vec<(I64Vec3, bool, bool, f32)> = touched
+        let before: Vec<(I64Vec3, bool, bool, f32, Option<u8>)> = touched
             .iter()
             .map(|&p| {
                 (
@@ -563,10 +595,12 @@ impl Grid {
                     self.lit_lamps.contains(&p),
                     self.lit_pipes.contains(&p),
                     self.spinning.get(&p).copied().unwrap_or(0.0),
+                    self.levels.get(&p).copied(),
                 )
             })
             .collect();
         for p in &touched {
+            self.levels.remove(p);
             self.lit_lamps.remove(p);
             self.lit_pipes.remove(p);
             self.spinning.remove(p);
@@ -585,6 +619,9 @@ impl Grid {
                 if signals[n] {
                     self.lit_pipes.insert(p);
                 }
+            }
+            for &(p, i) in &g.batteries {
+                self.levels.insert(p, g.charges[g.of[i]][slot]);
             }
             if !g.turning.is_empty() {
                 let parts: Vec<Turning> = g.turning.iter().map(|t| t.2).collect();
@@ -606,7 +643,11 @@ impl Grid {
             }
         }
         let mut out = Changes::default();
-        for (p, lamp, pipe, spin) in before {
+        for (p, lamp, pipe, spin, level) in before {
+            let now = self.levels.get(&p).copied();
+            if now != level {
+                out.batteries.push((p, now.unwrap_or(0)));
+            }
             let now = self.spinning.get(&p).copied().unwrap_or(0.0);
             if now != spin {
                 out.spins.push((p, now));
@@ -868,6 +909,36 @@ mod tests {
         assert!(ever, "the lamp past the relay is never lit");
     }
 
+    /// A battery's gauge follows its charge over the day: charged up by
+    /// the afternoon sun, lower before dawn after a night of keeping lamps
+    /// lit; told only when it changes.
+    #[test]
+    fn batteries_say_how_full_they_are() {
+        let reg = ShapeRegistry::builtin();
+        let mut world = World::new();
+        let mut touched = HashSet::new();
+        let mut put = |name: &str, c: Colour, p: [i64; 3]| {
+            touched.insert(place(&mut world, &reg, name, c, p));
+        };
+        put("plate_4x4", colour::COPPER, [0, -4, 0]);
+        put("solar_panel_2x2", colour::BLACK, [0, 0, 0]);
+        put("battery_1x1", colour::BLACK, [20, 0, 0]);
+        put("round_brick_1x1", colour::LAMP, [30, 0, 30]);
+        put("round_brick_1x1", colour::LAMP, [20, 0, 30]);
+        let mut grid = Grid::new(&reg, HashSet::new());
+        for &s in &touched {
+            grid.set(&reg, s, world.section(s));
+        }
+        let at = I64Vec3::new(20, 0, 0);
+        let c = grid.update(0.7, true);
+        let evening = grid.levels()[&at];
+        assert_eq!(c.batteries, vec![(at, evening)]);
+        assert!(grid.update(0.7, true).batteries.is_empty(), "unchanged");
+        grid.update(0.22, true);
+        let dawn = grid.levels()[&at];
+        assert!(dawn < evening, "drained overnight: {evening} -> {dawn}");
+    }
+
     /// A panel powers a motor at noon; the motor turns an axle, a gear on
     /// it, and a large gear beside a third as fast the other way. At
     /// midnight, with no battery, they stop.
@@ -880,7 +951,8 @@ mod tests {
             touched.insert(place(&mut world, &reg, name, c, p));
         };
         put("plate_4x4", colour::COPPER, [0, -4, 0]);
-        put("solar_panel_2x2", colour::BLACK, [20, 0, 0]);
+        put("wire_connector", colour::BLACK, [20, 0, 0]);
+        put("solar_panel_2x2", colour::BLACK, [20, 0, 20]);
         put("motor", colour::BLACK, [0, 0, 0]);
         put("axle_2", colour::BLACK, [0, 0, -40]);
         put("gear_small", colour::BLACK, [0, 0, -60]);
@@ -913,7 +985,8 @@ mod tests {
             touched.insert(place(world, &reg, name, c, p));
         };
         put(&mut world, "plate_4x4", colour::COPPER, [0, -4, 0]);
-        put(&mut world, "solar_panel_2x2", colour::BLACK, [20, 0, 0]);
+        put(&mut world, "wire_connector", colour::BLACK, [20, 0, 0]);
+        put(&mut world, "solar_panel_2x2", colour::BLACK, [20, 0, 20]);
         put(&mut world, "motor", colour::BLACK, [0, 0, 0]);
         put(&mut world, "axle_1", colour::BLACK, [0, 0, -20]);
         put(&mut world, "pulley_small", colour::BLACK, [0, 0, -30]);

@@ -210,6 +210,7 @@ mod tests {
             let bricks: Vec<Brick> = [
                 piece(&reg, "plate_8x8", colour::COPPER, id, [0, 0, 0]),
                 piece(&reg, "battery_2x2", grey, id, [0, 4, 0]),
+                piece(&reg, "wire_connector", grey, id, [50, 4, 20]),
                 m,
                 w,
                 piece(&reg, "key_s", grey, id, [-10, 4, 40]),
@@ -246,17 +247,30 @@ mod tests {
         let w = piece(&reg, "key_w", grey, id, [0, 4, 60]);
         let not = piece(&reg, "gate_not", grey, id, [30, 4, 60]);
         let m = piece(&reg, "motor", grey, id, [60, 4, 0]);
+        let plug = piece(&reg, "wire_connector", grey, id, [20, 4, 0]);
         let bricks = [
             piece(&reg, "plate_8x8", colour::COPPER, id, [0, 0, 0]),
             piece(&reg, "battery_2x2", grey, id, [0, 4, 0]),
             w,
             not,
             m,
+            plug,
         ];
-        let cables = [
+        let mut cables = vec![
             fiber(exit(&reg, &w, Dir::PosY, 0), exit(&reg, &not, Dir::NegZ, 0)),
             fiber(exit(&reg, &not, Dir::PosZ, 0), exit(&reg, &m, Dir::NegX, 0)),
         ];
+        let machine = Machine::new(&reg, &bricks, &cables);
+        assert_eq!(machine.turning()[0].2, 0.0, "the motor isn't wired to power");
+        // A wire from the connector into the motor's power port on top.
+        let port = cable::exits_of(&reg, &m, CableKind::Wire).unwrap()[0];
+        assert_eq!(port.1, Dir::PosY);
+        cables.push(Cable::new(
+            exit(&reg, &plug, Dir::PosX, 0),
+            port,
+            CableKind::Wire,
+            colour::BLACK,
+        ));
         let mut machine = Machine::new(&reg, &bricks, &cables);
         let full = machine.turning()[0].2;
         machine.step(0);

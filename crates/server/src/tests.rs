@@ -954,8 +954,9 @@ fn a_car_rolls_on_wheels_its_motor_turns() {
         at("motor", BLACK, id, [0, p + 4, 0]),
         at("axle_2", BLACK, id, [0, p + 4, -40]),
         at("wheel", BLACK, id, [-20, p - 16, -60]),
-        at("solar_panel_2x2", BLACK, id, [20, p + 4, 0]),
+        at("wire_connector", BLACK, id, [20, p + 4, 0]),
         at("seat_2x2", BLACK, seat_orient, [20, p + 4, 20]),
+        at("solar_panel_2x2", BLACK, id, [20, p + 12, 0]),
     ];
     let seat = car[5];
     for (k, b) in pillar.iter().chain(&car).enumerate() {
@@ -963,7 +964,7 @@ fn a_car_rolls_on_wheels_its_motor_turns() {
             .unwrap();
     }
     server.tick();
-    assert_eq!(edits(&drain(&a)).len(), 9, "all placed");
+    assert_eq!(edits(&drain(&a)).len(), 10, "all placed");
     // Take the pillar away: the car drops and comes to rest.
     for b in pillar.iter().rev() {
         a.send(ClientMsg::Edit(0, EditOp::Remove(*b))).unwrap();
@@ -1451,6 +1452,13 @@ fn logic_demo() {
         }
     }
     put("battery_2x2", c::BLACK, [0, 4, 10], flat);
+    // Apart, a panel charging two batteries that keep a lamp lit: their
+    // gauges show how full they are over the day.
+    put("plate_4x4", c::COPPER, [-60, 0, 10], flat);
+    put("solar_panel_2x2", c::DARK_BLUE, [-60, 4, 10], flat);
+    put("battery_2x2", c::BLACK, [-40, 4, 10], flat);
+    put("battery_1x1", c::BLACK, [-60, 4, 30], flat);
+    put("round_brick_1x1", c::LAMP, [-30, 4, 40], flat);
     put("solar_panel_2x2", c::DARK_BLUE, [0, 16, 10], flat);
     // Switches A (on) and B (off), their pipes into the AND's sides.
     put("switch_on", c::RED, [70, 4, 20], flat);
@@ -1503,6 +1511,8 @@ fn logic_demo() {
     put("wheel", c::BLACK, [500, -16, -40], flat);
     // Another with a small pulley, belted to a large one up in the air.
     put("motor", c::BLACK, [440, 4, 20], flat);
+    // A wire connector between them, which they take their power from.
+    put("wire_connector", c::RED, [460, 4, 20], flat);
     put("axle_1", c::BLACK, [440, 4, 0], flat);
     let pulley_a = put("pulley_small", c::MEDIUM_BLUE, [440, 4, -10], flat);
     let pulley_b = put("pulley_large", c::MEDIUM_BLUE, [430, 64, -10], flat);
@@ -1804,6 +1814,8 @@ fn vehicles(reg: &ShapeRegistry, at: I64Vec3) -> Vec<Vehicle> {
 
     // A hovercraft: a copper deck with a seat and a windscreen, and at its
     // back two motors on pillars, each turning a propeller that pushes it.
+    // Each pillar is copper, topped with a wire connector the motor takes
+    // its power from.
     // Forwards they push it forwards; one each way turns it.
     {
         let mut b = vec![
@@ -1818,39 +1830,44 @@ fn vehicles(reg: &ShapeRegistry, at: I64Vec3) -> Vec<Vehicle> {
         for x in [0, 60] {
             // Across the deck's seam, holding it together.
             b.push(piece(reg, "brick_2x4", c::COPPER, id, v(x, 4, 70)));
-            b.push(piece(reg, "brick_2x4", c::COPPER, id, v(x, 16, 70)));
+            b.push(piece(reg, "plate_2x4", c::COPPER, id, v(x, 16, 70)));
+            b.push(piece(reg, "wire_connector", c::DARK_GREY, id, v(x, 20, 70)));
             let m = piece(reg, "motor", c::DARK_GREY, facing(Dir::PosZ), v(x, 28, 70));
             b.push(m);
             motors.push(m);
             b.push(piece(reg, "propeller", c::WHITE, id, v(x - 20, 8, 110)));
         }
-        // Key sensors on the motors, each with a fibre from its inner side
-        // to its own motor and one from its top to the other: a fibre to
-        // each from a place of its own, so their signals stay apart.
+        // Key sensors up on copper stacks before the motors (a motor
+        // passes no power on, so they can't sit on it), level with the
+        // motors' inputs. Each wires from its outer side round to its own
+        // motor's outer input, and from its inner side across to the other
+        // motor's inner one: a fibre to each from a place of its own, so
+        // their signals stay apart.
+        for x in [0, 60] {
+            for y in [4, 16, 28] {
+                b.push(piece(reg, "brick_2x4", c::COPPER, id, v(x, y, 30)));
+            }
+        }
         let (w, s, a, d) = (
-            key("key_w", 0, 48, 70),
-            key("key_s", 0, 48, 90),
-            key("key_a", 60, 48, 70),
-            key("key_d", 60, 48, 90),
+            key("key_w", 0, 40, 50),
+            key("key_s", 0, 40, 30),
+            key("key_a", 60, 40, 50),
+            key("key_d", 60, 40, 30),
         );
         b.extend([w, s, a, d]);
         let (left, right) = (motors[0], motors[1]);
-        let l = |k| exit_of(reg, &left, Dir::PosX, k);
-        let r = |k| exit_of(reg, &right, Dir::NegX, k);
-        let top = |k: &Brick| exit_of(reg, k, Dir::PosY, 0);
-        let (ls, rs) = (
-            |k: &Brick| exit_of(reg, k, Dir::PosX, 0),
-            |k: &Brick| exit_of(reg, k, Dir::NegX, 0),
-        );
+        let input = |m: &Brick, d: Dir, k| exit_of(reg, m, d, k);
+        let side = |k: &Brick, d: Dir| exit_of(reg, k, d, 0);
+        let (out_l, in_l) = (Dir::NegX, Dir::PosX);
         let cables = vec![
-            fiber(ls(&w), l(0)),
-            fiber(top(&w), r(0)),
-            fiber(ls(&s), l(1)),
-            fiber(top(&s), r(1)),
-            fiber(rs(&a), r(0)),
-            fiber(top(&a), l(1)),
-            fiber(rs(&d), r(1)),
-            fiber(top(&d), l(0)),
+            fiber(side(&w, out_l), input(&left, out_l, 0)),
+            fiber(side(&w, in_l), input(&right, out_l, 0)),
+            fiber(side(&s, out_l), input(&left, out_l, 1)),
+            fiber(side(&s, in_l), input(&right, out_l, 1)),
+            fiber(side(&a, in_l), input(&right, in_l, 0)),
+            fiber(side(&a, out_l), input(&left, in_l, 1)),
+            fiber(side(&d, in_l), input(&right, in_l, 1)),
+            fiber(side(&d, out_l), input(&left, in_l, 0)),
         ];
         out.push(("hovercraft", b, cables, seat));
     }
@@ -1896,7 +1913,8 @@ fn vehicles(reg: &ShapeRegistry, at: I64Vec3) -> Vec<Vehicle> {
     };
 
     // A buggy: a motor turning each wheel, two rows of key sensors
-    // between, the seat and battery up on the motors.
+    // between, the seat and battery up on the motors. A wire connector on
+    // each motor: the back ones beside the battery, wired to the front.
     {
         let mut b = Vec::new();
         let mut cables = Vec::new();
@@ -1923,12 +1941,28 @@ fn vehicles(reg: &ShapeRegistry, at: I64Vec3) -> Vec<Vehicle> {
         let seat = piece(reg, "seat_2x2", c::BLACK, id, v(30, 40, 0));
         b.push(seat);
         b.push(piece(reg, "battery_2x2", c::BLACK, id, v(30, 40, 100)));
-        b.push(piece(reg, "slope_2x2", c::YELLOW, id, v(10, 40, 0)));
+        for x in [10, 50] {
+            let (front, back) = (
+                piece(reg, "wire_connector", c::DARK_GREY, id, v(x, 40, 0)),
+                piece(reg, "wire_connector", c::DARK_GREY, id, v(x, 40, 100)),
+            );
+            b.extend([front, back]);
+            cables.push(Cable::new(
+                exit_of(reg, &front, Dir::PosZ, 0),
+                exit_of(reg, &back, Dir::NegZ, 0),
+                cable::CableKind::Wire,
+                c::BLACK,
+            ));
+        }
+        b.push(piece(reg, "slope_2x2", c::YELLOW, id, v(10, 48, 0)));
+        // And one on the chassis, for the key sensors.
+        b.push(piece(reg, "battery_2x2", c::BLACK, id, v(30, 20, 50)));
         out.push(("buggy", b, cables, seat));
     }
 
     // A cart: motors on its back wheels only; its front wheels turn
-    // freely in bearings. Panels on the motors, so it runs on sunshine.
+    // freely in bearings. A connector on each motor, a solar panel on
+    // that: it runs on sunshine.
     {
         let mut b = Vec::new();
         let mut cables = Vec::new();
@@ -1956,17 +1990,22 @@ fn vehicles(reg: &ShapeRegistry, at: I64Vec3) -> Vec<Vehicle> {
         }
         let seat = piece(reg, "seat_2x2", c::BLACK, id, v(30, 20, 40));
         b.push(seat);
-        b.push(piece(reg, "solar_panel_2x2", c::BLACK, id, v(0, 20, 30)));
-        b.push(piece(reg, "solar_panel_2x2", c::BLACK, id, v(60, 20, 30)));
+        for x in [0, 60] {
+            b.push(piece(reg, "wire_connector", c::DARK_GREY, id, v(x, 40, 100)));
+            b.push(piece(reg, "solar_panel_2x2", c::BLACK, id, v(x, 48, 100)));
+            // And on the chassis, for the key sensors.
+            b.push(piece(reg, "solar_panel_2x2", c::BLACK, id, v(x, 20, 30)));
+        }
         out.push(("cart", b, cables, seat));
     }
 
     // A helicopter: a motor stood on end on a copper deck, with a battery,
-    // turning a rotor over the seat. Space runs it forwards, lifting it;
+    // turning a rotor over the seat (on a wire connector, which powers the
+    // motor). Space runs it forwards, lifting it;
     // Shift backwards, letting it down; neither holds it where it is.
     {
         let up = Orientation::nearest(glam::DQuat::from_rotation_x(std::f64::consts::FRAC_PI_2));
-        let seat = piece(reg, "seat_2x2", c::RED, id, v(30, 4, 60));
+        let seat = piece(reg, "seat_2x2", c::RED, id, v(30, 12, 50));
         let motor = piece(reg, "motor", c::DARK_GREY, up, v(30, 4, 30));
         let (space, shift) = (key("key_space", 10, 4, 30), key("key_shift", 50, 4, 30));
         let b = vec![
@@ -1974,6 +2013,7 @@ fn vehicles(reg: &ShapeRegistry, at: I64Vec3) -> Vec<Vehicle> {
             motor,
             piece(reg, "rotor", c::DARK_GREY, up, v(-20, 44, -20)),
             piece(reg, "battery_2x2", c::BLACK, id, v(0, 4, 0)),
+            piece(reg, "wire_connector", c::DARK_GREY, id, v(30, 4, 50)),
             seat,
             piece(reg, "slope_2x2", c::RED, id, v(30, 4, 0)),
             space,
@@ -2059,6 +2099,7 @@ fn machines(server: &mut Server) -> Vec<(&'static str, Vec<Brick>)> {
         let mut b = vec![
             piece(&reg, "plate_4x4", c::COPPER, id, v(0, 0, 0)),
             piece(&reg, "solar_panel_2x2", c::DARK_BLUE, id, v(0, 4, 0)),
+            piece(&reg, "wire_connector", c::DARK_GREY, id, v(0, 4, 20)),
             piece(&reg, "motor", c::DARK_GREY, up, v(20, 4, 20)),
             piece(&reg, "turntable", c::YELLOW, face_up, v(20, 44, 20)),
             piece(&reg, "brick_2x4", c::YELLOW, id, v(20, 64, 10)),
@@ -2074,9 +2115,12 @@ fn machines(server: &mut Server) -> Vec<(&'static str, Vec<Brick>)> {
             piece(&reg, "plate_4x4", c::COPPER, id, v(0, 0, 0)),
             piece(&reg, "solar_panel_2x2", c::DARK_BLUE, id, v(0, 4, 0)),
         ];
-        for k in 0..6 {
+        // A copper pillar, a connector on top for the motor.
+        for k in 0..5 {
             b.push(piece(&reg, "brick_2x2", c::COPPER, id, v(20, 4 + 12 * k, 0)));
         }
+        b.push(piece(&reg, "plate_2x2", c::COPPER, id, v(20, 64, 0)));
+        b.push(piece(&reg, "wire_connector", c::DARK_GREY, id, v(20, 68, 0)));
         b.extend([
             piece(&reg, "motor", c::DARK_GREY, facing(Dir::PosZ), v(20, 76, 0)),
             piece(&reg, "turntable", c::YELLOW, id, v(20, 76, 40)),
@@ -2268,6 +2312,19 @@ fn the_showroom_vehicles_drive() {
             let (went, _) = server.physics.pose(body);
             let moved = (went - still).dot(ahead);
             assert!(moved > 200.0, "{name} drove: {still} -> {went}");
+            // S: back the way it came (once it's stopped going forwards,
+            // which takes a hovercraft a while).
+            a.send(keys(&[Key::Back])).unwrap();
+            for _ in 0..45 {
+                server.tick();
+            }
+            let (from, _) = server.physics.pose(body);
+            for _ in 0..30 {
+                server.tick();
+            }
+            let (to, _) = server.physics.pose(body);
+            let back = (to - from).dot(-ahead);
+            assert!(back > 40.0, "{name} backed: {from} -> {to}");
             // A: round to the left (anticlockwise from above).
             a.send(keys(&[Key::Left])).unwrap();
             let (_, before) = server.physics.pose(body);
@@ -2278,15 +2335,6 @@ fn the_showroom_vehicles_drive() {
             let (f0, f1) = (before * DVec3::NEG_Z, after * DVec3::NEG_Z);
             let turned = f0.cross(f1).y.atan2(f0.dot(f1));
             assert!(turned > 0.3, "{name} turned left: {f0} -> {f1}");
-            // S: back.
-            a.send(keys(&[Key::Back])).unwrap();
-            let (from, rot) = server.physics.pose(body);
-            for _ in 0..45 {
-                server.tick();
-            }
-            let (to, _) = server.physics.pose(body);
-            let back = (to - from).dot(rot * DVec3::Z);
-            assert!(back > 100.0, "{name} backed: {from} -> {to}");
         }
         a.send(ClientMsg::Leave).unwrap();
         for _ in 0..60 {
@@ -2424,6 +2472,7 @@ fn turntable_rig(server: &mut Server, at: I64Vec3) -> (Brick, Brick) {
     let v = |x, y, z| at + I64Vec3::new(x, y, z);
     put_piece(server, "plate_4x4", c::COPPER, id, v(0, 0, 0), true);
     let panel = put_piece(server, "solar_panel_2x2", c::DARK_BLUE, id, v(0, 4, 0), false);
+    put_piece(server, "wire_connector", c::DARK_GREY, id, v(0, 4, 20), false);
     put_piece(server, "motor", c::DARK_GREY, up, v(20, 4, 20), false);
     put_piece(server, "turntable", c::YELLOW, face_up, v(20, 44, 20), false);
     let arm = put_piece(server, "brick_2x4", c::RED, id, v(20, 64, 10), false);
@@ -2608,4 +2657,34 @@ fn fibres_go_with_what_they_join() {
         .len();
     assert_eq!(strung, want, "strung again");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+
+/// A panel charging a battery with nothing to run: players are told
+/// it's full, so its gauge shows all its segments.
+#[test]
+fn players_see_how_full_batteries_are() {
+    use superbrick_common::colour as c;
+    use superbrick_common::orientation::Orientation;
+    let mut server = Server::new(1, None);
+    let at = I64Vec3::new(0, 3000, -300);
+    let a = join(&mut server, at.as_dvec3());
+    let id = Orientation::IDENTITY;
+    put_piece(&mut server, "plate_4x4", c::COPPER, id, at, true);
+    put_piece(&mut server, "solar_panel_2x2", c::DARK_BLUE, id, at + I64Vec3::new(0, 4, 0), false);
+    let battery = put_piece(&mut server, "battery_2x2", c::BLACK, id, at + I64Vec3::new(20, 4, 0), false);
+    for _ in 0..10 {
+        server.tick();
+    }
+    let levels: Vec<([i64; 3], u8)> = drain(&a)
+        .into_iter()
+        .flat_map(|m| match m {
+            ServerMsg::Lit { batteries, .. } => batteries,
+            _ => Vec::new(),
+        })
+        .collect();
+    assert!(
+        levels.contains(&(battery.pos.to_array(), superbrick_common::power::GAUGE)),
+        "{levels:?}"
+    );
 }

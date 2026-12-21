@@ -256,6 +256,9 @@ pub enum ServerMsg {
         /// second about their world axis; 0 for stopped. With `reset`,
         /// all that turn.
         spins: Vec<([i64; 3], f32)>,
+        /// Batteries whose gauges changed, and how many segments each
+        /// shows (0 to `power::GAUGE`); with `reset`, all of them.
+        batteries: Vec<([i64; 3], u8)>,
     },
 }
 
