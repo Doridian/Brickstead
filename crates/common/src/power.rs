@@ -121,12 +121,18 @@ impl Key {
 /// Whether a brick of `shape` can have setting `state`: a key sensor a
 /// key's code, anything 0.
 pub fn valid_state(reg: &ShapeRegistry, shape: ShapeId, state: u32) -> bool {
-    state == 0 || (configurable(reg, shape) && Key::from_code(state).is_some())
+    state == 0
+        || match reg.get(shape).map(|s| s.name.as_str()) {
+            Some("key_sensor") => Key::from_code(state).is_some(),
+            Some("motor") => crate::kinetic::MotorSetting::from_state(state).is_some(),
+            _ => false,
+        }
 }
 
-/// Whether a brick of `shape` has settings to change: a key sensor.
+/// Whether a brick of `shape` has settings to change: a key sensor (its
+/// key) or a motor (its speed and torque).
 pub fn configurable(reg: &ShapeRegistry, shape: ShapeId) -> bool {
-    reg.get(shape).is_some_and(|s| s.name == "key_sensor")
+    reg.get(shape).is_some_and(|s| s.name == "key_sensor" || s.name == "motor")
 }
 
 /// What a logic gate does with its inputs.
@@ -554,7 +560,7 @@ pub fn demand(parts: &[Part], of: &[usize], nets: usize, circuit: &Circuit, sign
                 if t.kind == crate::kinetic::KineticKind::Motor
                     && drive.get(&i).copied().unwrap_or(1.0) != 0.0 =>
             {
-                crate::kinetic::MOTOR_LOAD
+                t.motor.power()
             }
             _ => 0.0,
         };

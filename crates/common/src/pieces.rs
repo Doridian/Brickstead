@@ -1527,6 +1527,7 @@ pub fn all() -> Vec<BrickShape> {
         pipe("pipe_1x8", 8),
         fiber_hub("fiber_hub"),
         key_sensor("key_sensor"),
+        gear("gear_medium", M, 16, c::DARK_GREY),
     ]
 }
 

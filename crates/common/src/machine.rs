@@ -202,8 +202,9 @@ impl Machine {
 
     /// Each turning part, how fast it turns now (radians per second about
     /// its world axis; None if no motor is joined to it, so it turns
-    /// freely) and how fast with every powered motor running forwards.
-    pub fn turning(&self) -> Vec<(Turning, Option<f32>, f32)> {
+    /// freely), how fast with every powered motor running forwards, and
+    /// the torque its motors give it at most (newton metres).
+    pub fn turning(&self) -> Vec<(Turning, Option<f32>, f32, f32)> {
         let parts: Vec<Turning> = self.turning.iter().map(|t| t.1).collect();
         let drive = self.circuit.motor_drive(&self.signals);
         let live = |k: usize| self.powered(self.turning[k].0);
@@ -211,6 +212,7 @@ impl Machine {
             live(k).then(|| drive.get(&self.turning[k].0).copied().unwrap_or(1.0))
         });
         let full = kinetic::solve(&parts, &self.belts, live);
+        let torque = kinetic::torques(&parts, &self.belts);
         let shift = self.shift;
         parts
             .into_iter()
@@ -224,7 +226,8 @@ impl Machine {
             })
             .zip(now)
             .zip(full)
-            .map(|((t, w), f)| (t, w, f))
+            .zip(torque)
+            .map(|(((t, w), f), q)| (t, w, f, q))
             .collect()
     }
 }

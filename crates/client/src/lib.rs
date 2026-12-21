@@ -14,6 +14,8 @@ mod gizmo;
 mod inventory;
 mod jobs;
 mod keypanel;
+mod motorpanel;
+
 mod keys;
 
 mod light;

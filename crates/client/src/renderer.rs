@@ -1218,7 +1218,8 @@ impl Renderer {
         let mut parts = parts;
         let lines: Vec<_> = parts
             .iter()
-            .map(|p| (p.pivot, p.axis, p.wheel.is_some(), p.spin.is_some()))
+            .zip(turners.iter().filter(|t| !t.mesh.is_empty()))
+            .map(|(p, t)| (t.train, p.wheel.is_some(), p.spin.is_some()))
             .collect();
         for (p, f) in parts.iter_mut().zip(followers(&lines)) {
             p.follows = f;
@@ -1283,10 +1284,10 @@ impl Renderer {
                     }
                 }
             }
-            // Axles, shafts and gears on a wheel's line turn with it.
+            // Axles, shafts and gears turn with the wheel they're geared to.
             for k in 0..parts.len() {
-                if let Some((j, sign)) = parts[k].follows {
-                    parts[k].angle = sign * parts[j].angle;
+                if let Some((j, by)) = parts[k].follows {
+                    parts[k].angle = (by * parts[j].angle).rem_euclid(std::f64::consts::TAU);
                 }
             }
         }
@@ -2620,28 +2621,34 @@ struct Part {
     /// A propeller's speed, and how long its construct has been still.
     spin: Option<f32>,
     still: f32,
-    /// The wheel on its axle line it turns with (an axle, a motor's shaft,
-    /// a gear), and -1 if their axes point opposite ways.
+    /// The wheel (or propeller) it's geared to and turns with (an axle,
+    /// a motor's shaft, a gear), and how fast per turn of that.
     follows: Option<(usize, f64)>,
     angle: f64,
     mesh: GpuSection,
 }
 
-/// Which wheel on its axle line each part turns with (`Part::follows`):
-/// for each part, its pivot, its axis, and whether it's a wheel and
-/// whether a propeller; a wheel or propeller turns on its own.
-fn followers(parts: &[(DVec3, DVec3, bool, bool)]) -> Vec<Option<(usize, f64)>> {
+/// A turning part's train and its ratio in it (`Turner::train`).
+type Train = Option<(I64Vec3, f32)>;
+
+/// Which part each part turns with (`Part::follows`), and how fast per
+/// turn of it: a wheel in its train, else a propeller. For each part, its
+/// train and ratio in it (as `Turner::train`), and whether it's a wheel
+/// and whether a propeller; those turn on their own.
+fn followers(parts: &[(Train, bool, bool)]) -> Vec<Option<(usize, f64)>> {
+    let lead = |train: I64Vec3, wheel: bool| {
+        parts.iter().position(|&(t, w, p)| t.is_some_and(|t| t.0 == train) && if wheel { w } else { p })
+    };
     parts
         .iter()
-        .map(|&(pivot, axis, wheel, propeller)| {
+        .map(|&(train, wheel, propeller)| {
+            let (root, ratio) = train?;
             if wheel || propeller {
                 return None;
             }
-            parts.iter().enumerate().find_map(|(j, &(q, a, is_wheel, _))| {
-                let along = axis.dot(a);
-                (is_wheel && along.abs() > 0.99 && (q - pivot).cross(axis).length() < 1.0)
-                    .then_some((j, along.signum()))
-            })
+            let j = lead(root, true).or_else(|| lead(root, false))?;
+            let (_, by) = parts[j].0?;
+            (by != 0.0).then(|| (j, (ratio / by) as f64))
         })
         .collect()
 }
@@ -2738,20 +2745,23 @@ mod tests {
     }
 
     #[test]
-    fn axles_turn_with_the_wheel_on_their_line() {
-        let x = DVec3::X;
+    fn gears_turn_with_the_wheel_they_drive() {
+        let (a, b) = (I64Vec3::ZERO, I64Vec3::X);
         let parts = [
-            // A wheel, an axle on its line, a gear on it pointing the
-            // other way, an axle beside it, and a propeller on its line.
-            (DVec3::new(0.0, 30.0, 0.0), x, true, false),
-            (DVec3::new(-20.0, 30.0, 0.0), x, false, false),
-            (DVec3::new(-40.0, 30.0, 0.0), -x, false, false),
-            (DVec3::new(-20.0, 30.0, 10.0), x, false, false),
-            (DVec3::new(20.0, 30.0, 0.0), x, false, true),
+            // A train with a motor, a small gear, a medium gear turning
+            // half as fast the other way, and a wheel on its axle; one
+            // with only a propeller and an axle; a gear alone.
+            (Some((a, 1.0)), false, false),
+            (Some((a, 1.0)), false, false),
+            (Some((a, -0.5)), false, false),
+            (Some((a, -0.5)), true, false),
+            (Some((b, 1.0)), false, true),
+            (Some((b, 1.0)), false, false),
+            (None, false, false),
         ];
         assert_eq!(
             followers(&parts),
-            vec![None, Some((0, 1.0)), Some((0, -1.0)), None, None]
+            vec![Some((3, -2.0)), Some((3, -2.0)), Some((3, 1.0)), None, None, Some((4, 1.0)), None]
         );
     }
 

@@ -16,10 +16,89 @@ use crate::world::Brick;
 
 /// The grid turning parts are built on, in units.
 pub const MODULE: i32 = 20;
-/// Turns per second a powered motor drives its output at.
+/// Turns per second a powered motor drives its output at, as built.
 pub const MOTOR_TURNS: f32 = 1.5;
-/// Power a motor draws, in watts.
+/// Torque a motor gives at most, as built (newton metres).
+pub const MOTOR_TORQUE: f32 = 0.6;
+/// Power a motor draws running, as built, in watts.
 pub const MOTOR_LOAD: f32 = 2.0;
+/// A motor's settings run in steps: its speed in quarter turns a second up
+/// to 4, its torque in tenths of a newton metre up to 2.
+pub const SPEED_STEP: f32 = 0.25;
+pub const SPEED_STEPS: u8 = 16;
+pub const TORQUE_STEP: f32 = 0.1;
+pub const TORQUE_STEPS: u8 = 20;
+const DEFAULT_SPEED: u8 = 6;
+const DEFAULT_TORQUE: u8 = 6;
+
+/// A motor's settings (§5.3), kept in its brick's state: how fast it
+/// turns and how hard it can push, in steps from 1. The power it draws
+/// running goes with both: twice as fast or twice as strong, twice the
+/// power. State 0 is as built.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct MotorSetting {
+    pub speed: u8,
+    pub torque: u8,
+}
+
+impl Default for MotorSetting {
+    fn default() -> Self {
+        Self {
+            speed: DEFAULT_SPEED,
+            torque: DEFAULT_TORQUE,
+        }
+    }
+}
+
+impl MotorSetting {
+    /// The settings a motor's state stands for, if it's a valid one: its
+    /// speed step in the low byte and its torque step in the next, 0 for
+    /// as built.
+    pub fn from_state(state: u32) -> Option<Self> {
+        if state >> 16 != 0 {
+            return None;
+        }
+        let pick = |v: u8, steps: u8, default: u8| match v {
+            0 => Some(default),
+            v if v <= steps => Some(v),
+            _ => None,
+        };
+        Some(Self {
+            speed: pick(state as u8, SPEED_STEPS, DEFAULT_SPEED)?,
+            torque: pick((state >> 8) as u8, TORQUE_STEPS, DEFAULT_TORQUE)?,
+        })
+    }
+
+    /// Its state: 0 as built.
+    pub fn state(self) -> u32 {
+        let code = |v: u8, default: u8| if v == default { 0 } else { v as u32 };
+        code(self.speed, DEFAULT_SPEED) | code(self.torque, DEFAULT_TORQUE) << 8
+    }
+
+    /// Turns a second it drives at.
+    pub fn turns(self) -> f32 {
+        self.speed as f32 * SPEED_STEP
+    }
+
+    /// Torque it gives at most, newton metres.
+    pub fn torque(self) -> f32 {
+        self.torque as f32 * TORQUE_STEP
+    }
+
+    /// Power it draws running, watts.
+    pub fn power(self) -> f32 {
+        MOTOR_LOAD * self.turns() / MOTOR_TURNS * self.torque() / MOTOR_TORQUE
+    }
+
+    /// Changed by `speed` and `torque` steps, within their limits.
+    pub fn stepped(self, speed: i32, torque: i32) -> Self {
+        Self {
+            speed: (self.speed as i32 + speed).clamp(1, SPEED_STEPS as i32) as u8,
+            torque: (self.torque as i32 + torque).clamp(1, TORQUE_STEPS as i32) as u8,
+        }
+    }
+}
+
 
 /// What a turning part does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -78,6 +157,8 @@ pub struct Turning {
     /// output face, so only what's on its front turns with it.
     pub lo: i64,
     pub hi: i64,
+    /// A motor's settings (as built for other parts).
+    pub motor: MotorSetting,
 }
 
 fn axis_of(d: Dir) -> (u8, i8) {
@@ -117,6 +198,11 @@ pub fn turning(reg: &ShapeRegistry, brick: &Brick) -> Option<Turning> {
         line,
         lo,
         hi,
+        motor: if k.kind == KineticKind::Motor {
+            MotorSetting::from_state(brick.state).unwrap_or_default()
+        } else {
+            MotorSetting::default()
+        },
     })
 }
 
@@ -173,6 +259,122 @@ pub fn solve_with(
     belts: &[(I64Vec3, I64Vec3)],
     drive: impl Fn(usize) -> Option<f32>,
 ) -> Vec<Option<f32>> {
+    let edges = links(parts, belts);
+    let n = parts.len();
+    let mut out = vec![None; n];
+    for (members, rel, jammed) in trains(&edges) {
+        // What the motors ask of the root: a standing one holds it still.
+        let mut speed: Option<f32> = None;
+        let mut motored = false;
+        let mut jammed = jammed;
+        for &i in &members {
+            let p = &parts[i];
+            if p.kind == KineticKind::Motor {
+                motored = true;
+                let Some(d) = drive(i) else { continue };
+let want = d * p.sign as f32 * TAU * p.motor.turns() / rel[&i];
+                match speed {
+                    None => speed = Some(want),
+                    Some(s) => jammed |= (s - want).abs() > 1e-4 * s.abs().max(1.0),
+                }
+            }
+        }
+        if motored {
+            let s = if jammed { 0.0 } else { speed.unwrap_or(0.0) };
+            for &i in &members {
+                out[i] = Some(s * rel[&i]);
+            }
+        }
+    }
+    out
+}
+
+/// How much torque reaches each of `parts` from the motors it's geared
+/// to (newton metres): theirs shared evenly between the wheels they turn,
+/// and multiplied by how much slower than a motor it turns (geared down,
+/// it turns slower and pushes harder). 0 for parts joined to no motor.
+pub fn torques(parts: &[Turning], belts: &[(I64Vec3, I64Vec3)]) -> Vec<f32> {
+    let edges = links(parts, belts);
+    let mut out = vec![0.0; parts.len()];
+    for (members, rel, _) in trains(&edges) {
+        let motors: Vec<usize> = members
+            .iter()
+            .copied()
+            .filter(|&i| parts[i].kind == KineticKind::Motor)
+            .collect();
+        if motors.is_empty() {
+            continue;
+        }
+        let wheels = members
+            .iter()
+            .filter(|&&i| matches!(parts[i].kind, KineticKind::Wheel(_)))
+            .count()
+            .max(1);
+        // Torque times turning, at the motors' end (as if each turned
+        // its train once a second), shared out.
+        let work: f32 = motors
+            .iter()
+            .map(|&m| parts[m].motor.torque() * rel[&m].abs())
+            .sum::<f32>()
+            / wheels as f32;
+        for &i in &members {
+            out[i] = work / rel[&i].abs();
+        }
+    }
+    out
+}
+
+/// The parts joined into one turning train with each part, and how fast
+/// each turns per turn of the first (by the right-hand rule about its own
+/// axis), by index.
+pub fn train_ratios(parts: &[Turning], belts: &[(I64Vec3, I64Vec3)]) -> Vec<(usize, f32)> {
+    let edges = links(parts, belts);
+    let mut out = vec![(0, 1.0); parts.len()];
+    for (members, rel, _) in trains(&edges) {
+        for &i in &members {
+            out[i] = (members[0], rel[&i]);
+        }
+    }
+    out
+}
+
+/// The parts that turn together: each train's members, how fast each
+/// turns per turn of its first, and whether they can't agree (jammed).
+fn trains(edges: &[Vec<(usize, f32)>]) -> Vec<(Vec<usize>, HashMap<usize, f32>, bool)> {
+    let n = edges.len();
+    let mut seen = vec![false; n];
+    let mut out = Vec::new();
+    for root in 0..n {
+        if seen[root] {
+            continue;
+        }
+        seen[root] = true;
+        let mut rel = HashMap::from([(root, 1.0f32)]);
+        let mut members = vec![root];
+        let mut stack = vec![root];
+        let mut jammed = false;
+        while let Some(i) = stack.pop() {
+            let r = rel[&i];
+            for &(j, k) in &edges[i] {
+                match rel.get(&j) {
+                    None => {
+                        rel.insert(j, r * k);
+                        seen[j] = true;
+                        members.push(j);
+                        stack.push(j);
+                    }
+                    Some(&rj) => jammed |= (rj - r * k).abs() > 1e-4 * rj.abs().max(1.0),
+                }
+            }
+        }
+        out.push((members, rel, jammed));
+    }
+    out
+}
+
+/// How the parts are joined: for each, the others it turns with directly
+/// and how fast each turns per turn of it.
+fn links(parts: &[Turning], belts: &[(I64Vec3, I64Vec3)]) -> Vec<Vec<(usize, f32)>> {
     let n = parts.len();
     // Each edge: the other part, and how fast it turns per turn of this.
     let mut edges: Vec<Vec<(usize, f32)>> = vec![Vec::new(); n];
@@ -228,53 +430,7 @@ pub fn solve_with(
             edges[j].push((i, rb as f32 / ra as f32));
         }
     }
-    let mut out = vec![None; n];
-    let mut rel: Vec<Option<f32>> = vec![None; n];
-    for root in 0..n {
-        if rel[root].is_some() {
-            continue;
-        }
-        // Each part's turning relative to the root's.
-        rel[root] = Some(1.0);
-        let mut members = vec![root];
-        let mut stack = vec![root];
-        let mut jammed = false;
-        while let Some(i) = stack.pop() {
-            let r = rel[i].expect("visited");
-            for &(j, k) in &edges[i] {
-                match rel[j] {
-                    None => {
-                        rel[j] = Some(r * k);
-                        members.push(j);
-                        stack.push(j);
-                    }
-                    Some(rj) => jammed |= (rj - r * k).abs() > 1e-4 * rj.abs().max(1.0),
-                }
-            }
-        }
-        // What the motors ask of the root: a standing one holds it still.
-        let mut speed: Option<f32> = None;
-        let mut motored = false;
-        for &i in &members {
-            let p = &parts[i];
-            if p.kind == KineticKind::Motor {
-                motored = true;
-                let Some(d) = drive(i) else { continue };
-                let want = d * p.sign as f32 * TAU * MOTOR_TURNS / rel[i].expect("visited");
-                match speed {
-                    None => speed = Some(want),
-                    Some(s) => jammed |= (s - want).abs() > 1e-4 * s.abs().max(1.0),
-                }
-            }
-        }
-        if motored {
-            let s = if jammed { 0.0 } else { speed.unwrap_or(0.0) };
-            for &i in &members {
-                out[i] = Some(s * rel[i].expect("visited"));
-            }
-        }
-    }
-    out
+    edges
 }
 
 /// A vehicle's wheel: its centre and radius, and how fast it's driven
@@ -290,6 +446,8 @@ pub struct Wheel {
     /// fast it turns with every motor running forwards.
     pub driven: bool,
     pub full: f32,
+    /// The torque its motors turn it with at most (newton metres).
+    pub torque: f32,
 }
 
 /// A vehicle's propeller: where its middle is, its radius and axis, and
@@ -306,10 +464,10 @@ pub struct Propeller {
 
 /// The wheels among a vehicle's turning parts, as a
 /// [`Machine`](crate::machine::Machine) turns them.
-pub fn wheels_of(turning: &[(Turning, Option<f32>, f32)]) -> Vec<Wheel> {
+pub fn wheels_of(turning: &[(Turning, Option<f32>, f32, f32)]) -> Vec<Wheel> {
     turning
         .iter()
-        .filter_map(|&(t, speed, full)| {
+        .filter_map(|&(t, speed, full, torque)| {
             let KineticKind::Wheel(r) = t.kind else {
                 return None;
             };
@@ -321,16 +479,17 @@ pub fn wheels_of(turning: &[(Turning, Option<f32>, f32)]) -> Vec<Wheel> {
                 speed: speed.unwrap_or(0.0),
                 driven: speed.is_some(),
                 full,
+                torque,
             })
         })
         .collect()
 }
 
 /// The propellers among a vehicle's turning parts, as [`wheels_of`].
-pub fn propellers_of(turning: &[(Turning, Option<f32>, f32)]) -> Vec<Propeller> {
+pub fn propellers_of(turning: &[(Turning, Option<f32>, f32, f32)]) -> Vec<Propeller> {
     turning
         .iter()
-        .filter_map(|&(t, speed, full)| {
+        .filter_map(|&(t, speed, full, _)| {
             let KineticKind::Propeller(r) = t.kind else {
                 return None;
             };
@@ -388,6 +547,7 @@ mod tests {
             line,
             lo,
             hi,
+            motor: MotorSetting::default(),
         }
     }
 
@@ -415,6 +575,68 @@ mod tests {
         assert_eq!(w[5], 0.0);
         // Without power, nothing turns.
         assert!(solve(&parts, &[], |_| false).iter().all(|&w| w == 0.0));
+    }
+
+    /// Geared down, a wheel turns slower and gets more torque; two
+    /// wheels on one motor share its torque. A faster, stronger motor
+    /// turns it faster and harder, and draws more power for both.
+    #[test]
+    fn gearing_trades_speed_for_torque() {
+        let x = 0;
+        let mut motor = part(KineticKind::Motor, x, [0, 0], 0, 0);
+        let train = |motor: Turning| {
+            [
+                motor,
+                part(KineticKind::Gear(10), x, [0, 0], 0, 10),
+                // A medium gear beside the small one: half as fast.
+                part(KineticKind::Gear(20), x, [30, 0], 0, 10),
+                part(KineticKind::Shaft, x, [30, 0], 10, 40),
+                part(KineticKind::Wheel(30), x, [30, 0], 40, 60),
+            ]
+        };
+        let parts = train(motor);
+        let w = solve(&parts, &[], |_| true);
+        let q = torques(&parts, &[]);
+        let m = TAU * MOTOR_TURNS;
+        assert!((w[4] + m / 2.0).abs() < 1e-4, "{}", w[4]);
+        assert!((q[0] - MOTOR_TORQUE).abs() < 1e-5);
+        assert!((q[4] - 2.0 * MOTOR_TORQUE).abs() < 1e-5, "{}", q[4]);
+        // Its wheel's train turns together, relative to its first part.
+        let ratios = train_ratios(&parts, &[]);
+        assert!(ratios.iter().all(|r| r.0 == 0));
+        assert!((ratios[4].1 + 0.5).abs() < 1e-5);
+        // A second wheel on the same shaft: each gets half.
+        let mut two = parts.to_vec();
+        two.push(part(KineticKind::Wheel(30), x, [30, 0], 60, 80));
+        assert!((torques(&two, &[])[4] - MOTOR_TORQUE).abs() < 1e-5);
+        // Twice as fast and twice as strong.
+motor.motor = MotorSetting { speed: 12, torque: 12 };
+        let parts = train(motor);
+        let w = solve(&parts, &[], |_| true);
+        assert!((w[4] + m).abs() < 1e-4, "{}", w[4]);
+        assert!((torques(&parts, &[])[4] - 4.0 * MOTOR_TORQUE).abs() < 1e-5);
+        assert!((motor.motor.power() - 4.0 * MOTOR_LOAD).abs() < 1e-5);
+    }
+
+    /// A motor's settings round-trip through its state, 0 as built, and
+    /// stay within their limits.
+    #[test]
+    fn motor_settings_keep_in_state() {
+        let built = MotorSetting::default();
+        assert_eq!(built.state(), 0);
+        assert_eq!(MotorSetting::from_state(0), Some(built));
+        assert_eq!(built.turns(), MOTOR_TURNS);
+        assert!((built.torque() - MOTOR_TORQUE).abs() < 1e-6);
+        assert!((built.power() - MOTOR_LOAD).abs() < 1e-6);
+        let fast = built.stepped(3, -2);
+        assert_eq!(MotorSetting::from_state(fast.state()), Some(fast));
+        assert_eq!(fast.turns(), MOTOR_TURNS + 3.0 * SPEED_STEP);
+        let top = built.stepped(100, 100);
+        assert_eq!((top.speed, top.torque), (SPEED_STEPS, TORQUE_STEPS));
+        let bottom = built.stepped(-100, -100);
+        assert_eq!((bottom.speed, bottom.torque), (1, 1));
+        assert_eq!(MotorSetting::from_state(SPEED_STEPS as u32 + 1), None);
+        assert_eq!(MotorSetting::from_state(1 << 16), None);
     }
 
     /// Two motors driving one axle from either end turn opposite ways

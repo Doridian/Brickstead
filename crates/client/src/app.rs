@@ -321,6 +321,7 @@ pub fn run() -> anyhow::Result<()> {
         hotbar_shown: None,
         inventory: dev_inventory(),
         key_panel: None,
+        motor_panel: None,
         panel_drawn: false,
         keys_held: Default::default(),
         icons_shown: None,
@@ -391,7 +392,10 @@ struct App {
     inventory: crate::inventory::Inventory,
     /// A key sensor's settings, while they're open.
     key_panel: Option<crate::keypanel::KeyPanel>,
-    /// Whether the key panel was drawn last frame (to clear it once shut).
+    /// A motor's settings, while they're open.
+    motor_panel: Option<crate::motorpanel::MotorPanel>,
+    /// Whether a settings panel was drawn last frame (to clear it once
+    /// shut).
     panel_drawn: bool,
     /// The keys key sensors read that are held.
     keys_held: crate::keys::Held,
@@ -761,6 +765,17 @@ impl App {
             self.panel_drawn = true;
             return;
         }
+        if let Some(panel) = &self.motor_panel {
+            let now = terrain
+                .world()
+                .find(reg, panel.brick.key())
+                .and_then(|r| terrain.world().get(r))
+                .map_or(panel.brick.state, |b| b.state);
+            let now = superbrick_common::kinetic::MotorSetting::from_state(now).unwrap_or_default();
+            renderer.set_ui(&panel.draw(renderer.size(), now));
+            self.panel_drawn = true;
+            return;
+        }
         if std::mem::take(&mut self.panel_drawn) && !self.inventory.is_open() {
             renderer.set_ui(&[]);
         }
@@ -834,7 +849,8 @@ impl App {
         self.audio.play(crate::sound::Sound::Tick, 1.0);
     }
 
-    /// The brick at the crosshair with settings to change (a key sensor).
+    /// The brick at the crosshair with settings to change (a key sensor or
+    /// a motor).
     fn aimed_configurable(&self) -> Option<Brick> {
         let terrain = self.session.terrain()?;
         let reg = terrain.registry();
@@ -845,10 +861,22 @@ impl App {
             .filter(|b| superbrick_common::power::configurable(reg, b.kind.shape))
     }
 
-    /// Open or shut a key sensor's settings.
+    /// Whether a settings panel is open.
+    fn panel_open(&self) -> bool {
+        self.key_panel.is_some() || self.motor_panel.is_some()
+    }
+
+    /// Open the settings of a key sensor or motor, or shut them.
     fn set_key_panel(&mut self, brick: Option<Brick>) {
         let open = brick.is_some();
-        self.key_panel = brick.map(crate::keypanel::KeyPanel::new);
+        let motor = brick.filter(|b| {
+            self.session
+                .terrain()
+                .and_then(|t| t.registry().get(b.kind.shape))
+                .is_some_and(|s| s.name == "motor")
+        });
+        self.motor_panel = motor.map(crate::motorpanel::MotorPanel::new);
+        self.key_panel = brick.filter(|_| motor.is_none()).map(crate::keypanel::KeyPanel::new);
         self.held = None;
         self.fly.release_all();
         self.set_grab(!open);
@@ -880,6 +908,75 @@ impl App {
         self.edit_sound(op);
         self.session.edit(op);
         self.history.record(op);
+    }
+
+    /// The open motor's settings now, as the world has them (None if it's
+    /// gone, which shuts its panel).
+    fn motor_now(&mut self) -> Option<(Brick, superbrick_common::kinetic::MotorSetting)> {
+        let panel = self.motor_panel.as_ref()?;
+        let terrain = self.session.terrain()?;
+        let (world, reg) = (terrain.world(), terrain.registry());
+        let Some(now) = world.find(reg, panel.brick.key()).and_then(|r| world.get(r)) else {
+            self.set_key_panel(None);
+            return None;
+        };
+        Some((now, superbrick_common::kinetic::MotorSetting::from_state(now.state).unwrap_or_default()))
+    }
+
+    /// Set the open motor to `to`.
+    fn set_motor(&mut self, to: superbrick_common::kinetic::MotorSetting) {
+        let Some((now, was)) = self.motor_now() else {
+            return;
+        };
+        if to == was {
+            return;
+        }
+        let op = EditOp::Configure {
+            brick: WireBrick {
+                state: to.state(),
+                ..WireBrick::new(&now)
+            },
+            from: now.state,
+        };
+        self.edit_sound(op);
+        self.session.edit(op);
+        self.history.record(op);
+    }
+
+    /// Move the open motor's slider `k` to `step`.
+    fn set_motor_slider(&mut self, k: crate::motorpanel::Slider, step: u8) {
+        if let Some((_, was)) = self.motor_now() {
+            self.set_motor(k.set(was, step));
+        }
+    }
+
+    /// The motor panel's keys: left and right move the chosen slider a
+    /// step, up and down choose the other.
+    fn motor_key(&mut self, code: KeyCode) {
+        use crate::motorpanel::Slider;
+        let Some(panel) = &mut self.motor_panel else {
+            return;
+        };
+        let by = match code {
+            KeyCode::ArrowLeft | KeyCode::KeyA => -1,
+            KeyCode::ArrowRight | KeyCode::KeyD => 1,
+            KeyCode::ArrowUp | KeyCode::KeyW | KeyCode::ArrowDown | KeyCode::KeyS | KeyCode::Tab => {
+                panel.focus = match panel.focus {
+                    Slider::Speed => Slider::Torque,
+                    Slider::Torque => Slider::Speed,
+                };
+                return;
+            }
+            _ => return,
+        };
+        let k = panel.focus;
+        if let Some((_, was)) = self.motor_now() {
+            let to = match k {
+                Slider::Speed => was.stepped(by, 0),
+                Slider::Torque => was.stepped(0, by),
+            };
+            self.set_motor(to);
+        }
     }
 
     /// Whether E should drive (or get out): riding, or aiming at a seat.
@@ -1443,7 +1540,7 @@ impl App {
                     }
                     self.ride_yaw = Some(yaw);
                 }
-                let keys = if self.chat.is_typing() || self.key_panel.is_some() || !self.pointer_locked() {
+let keys = if self.chat.is_typing() || self.panel_open() || !self.pointer_locked() {
                     0
                 } else {
                     self.keys_held.bits()
@@ -1508,7 +1605,16 @@ impl App {
                         self.set_key_panel(b);
                     }
                 }
-                "ESC" if self.key_panel.is_some() => self.set_key_panel(None),
+                "ESC" if self.panel_open() => self.set_key_panel(None),
+                // The open motor's settings: its speed and torque steps.
+                set if set.starts_with("M=") => {
+                    let mut it = set[2..].split(';').filter_map(|v| v.parse::<u8>().ok());
+                    if let (Some(speed), Some(torque)) = (it.next(), it.next()) {
+                        let m = superbrick_common::kinetic::MotorSetting::default();
+                        let m = crate::motorpanel::Slider::Speed.set(m, speed);
+                        self.set_motor(crate::motorpanel::Slider::Torque.set(m, torque));
+                    }
+                }
                 set if set.starts_with("K=") => {
                     let name = &set[2..];
                     match superbrick_common::power::Key::all().find(|k| k.name().eq_ignore_ascii_case(name)) {
@@ -1766,6 +1872,16 @@ impl ApplicationHandler<UserEvent> for App {
                 };
                 let pressed = event.state == ElementState::Pressed;
                 self.keys_held.key(code, pressed);
+                if self.motor_panel.is_some() {
+                    // Open: arrows set it, E or Escape shuts it.
+                    if pressed {
+                        match code {
+                            KeyCode::KeyE | KeyCode::Escape if !event.repeat => self.set_key_panel(None),
+                            c => self.motor_key(c),
+                        }
+                    }
+                    return;
+                }
                 if self.key_panel.is_some() {
                     // Open: a key sets it, E or Escape shuts it.
                     if pressed && !event.repeat {
@@ -1885,6 +2001,13 @@ impl ApplicationHandler<UserEvent> for App {
                 if let Some(p) = &mut self.key_panel {
                     p.cursor = Some(at);
                 }
+                if let Some(p) = &mut self.motor_panel {
+                    p.cursor = Some(at);
+                    let size = self.renderer.as_ref().map(|r| r.size());
+                    if let Some((k, step)) = size.and_then(|size| p.drag(size)) {
+                        self.set_motor_slider(k, step);
+                    }
+                }
             }
             WindowEvent::CursorLeft { .. } => {
                 self.inventory.cursor = None;
@@ -1927,6 +2050,22 @@ impl ApplicationHandler<UserEvent> for App {
                 state: ElementState::Pressed,
                 ..
             } if self.key_panel.is_some() => {}
+            WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Left,
+                ..
+            } if self.motor_panel.is_some() => {
+                let size = self.renderer.as_ref().map(|r| r.size());
+                let Some(p) = &mut self.motor_panel else { return };
+                if state == ElementState::Released {
+                    p.dragging = None;
+                } else if let Some((k, step)) = size.and_then(|size| p.hover(size)) {
+                    p.focus = k;
+                    p.dragging = Some(k);
+                    self.set_motor_slider(k, step);
+                }
+            }
+            WindowEvent::MouseInput { .. } if self.motor_panel.is_some() => {}
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
                 button,

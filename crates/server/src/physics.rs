@@ -143,13 +143,15 @@ pub struct Drive {
 /// A wheel on a driven vehicle: its middle (its own frame, from its
 /// centre), axis and radius (units), and how fast it's turned (radians a
 /// second about its axis; None if no motor is joined to it, so it rolls
-/// freely).
+/// freely), and the torque its motors turn it with at most (newton
+/// metres): it pushes along at most that over its radius.
 #[derive(Clone, Copy, Debug)]
 pub struct WheelDrive {
     pub at: DVec3,
     pub axis: DVec3,
     pub radius: f64,
     pub speed: Option<f32>,
+    pub torque: f32,
 }
 
 /// A propeller on a driven vehicle: its middle and axis (its own frame),
@@ -677,8 +679,9 @@ impl Physics {
                     f
                 }
             };
+            let strength = w.torque / (w.radius / UNITS_PER_METRE) as f32;
             let drive = match want {
-                Some(want) => hold(along, want, grip),
+                Some(want) => hold(along, want, grip.min(strength)),
                 None => 0.0,
             };
             let side = hold(axis, 0.0, SIDE_GRIP * grip);
@@ -934,6 +937,7 @@ mod tests {
                 axis: DVec3::X,
                 radius: 15.0,
                 speed,
+                torque: 1.0,
             })
             .to_vec();
         p.drive(
@@ -945,6 +949,41 @@ mod tests {
             DVec3::NEG_Z,
         );
         (p, h)
+    }
+
+    /// A wheel pushes no harder than its motors' torque over its radius:
+    /// with weak motors a car pulls away slower, getting up to the same
+    /// speed in the end.
+    #[test]
+    fn weak_motors_pull_away_slower() {
+        let run = |torque: f32| {
+            let (mut p, h) = on_a_step(Some(0.0));
+            for _ in 0..90 {
+                p.step();
+            }
+            let (start, _) = p.pose(h);
+            let mut drive = p.drivers[&h].drive.clone();
+            for w in &mut drive.wheels {
+                w.speed = Some(4.0);
+                w.torque = torque;
+            }
+            p.drive(h, drive, DVec3::NEG_Z);
+            let mut gone = Vec::new();
+            for _ in 0..8 {
+                for _ in 0..15 {
+                    p.step();
+                }
+                gone.push((p.pose(h).0 - start).with_y(0.0).length());
+            }
+            gone
+        };
+        // A light plate: its grip is a few hundredths of a newton.
+        let (strong, weak) = (run(1.0), run(0.0005));
+        assert!(weak[0] < strong[0] * 0.5, "pulls away slower: {weak:?} {strong:?}");
+        // Then rolls on: 4 rad/s at 15 units, 60 a second.
+        let speed = |g: &[f64]| (g[7] - g[6]) * 2.0;
+        assert!((speed(&strong) - 60.0).abs() < 10.0, "{strong:?}");
+        assert!(speed(&weak) > 20.0, "{weak:?}");
     }
 
     /// Each wheel holds up its own corner: a car leans as the ground

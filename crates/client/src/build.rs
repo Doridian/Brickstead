@@ -77,15 +77,16 @@ const PAGES: [[(&str, Colour); 8]; 7] = {
             ("gate_xor", DARK_GREY),
             ("relay", DARK_GREY),
         ],
-        // Turning parts (§5.5): a motor, an axle, gears, a wheel, pulleys
-        // and the belt that goes round them.
+        // Turning parts (§5.5): a motor, an axle, gears, a wheel, a pulley
+        // and the belt that goes round them (the small pulley's in the
+        // inventory).
         [
             ("motor", DARK_GREY),
             ("axle_2", LIGHT_GREY),
             ("gear_small", LIGHT_GREY),
+            ("gear_medium", LIGHT_GREY),
             ("gear_large", LIGHT_GREY),
             ("wheel", BLACK),
-            ("pulley_small", MEDIUM_BLUE),
             ("pulley_large", MEDIUM_BLUE),
             ("belt_spool", DARK_GREY),
         ],

@@ -393,6 +393,7 @@ fn drives(
             axis: w.axis,
             radius: w.radius,
             speed: w.driven.then_some(w.speed),
+            torque: w.torque,
         })
         .collect();
     let propellers = kinetic::propellers_of(&turning)

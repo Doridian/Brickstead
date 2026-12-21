@@ -587,6 +587,9 @@ pub struct Turner {
     /// A propeller's speed on a construct (rad/s, about `axis`): it turns
     /// while the construct moves.
     pub spin: Option<f32>,
+    /// On a construct: the turning train it's in (its first part's
+    /// brick), and how fast it turns about `axis` per turn of that.
+    pub train: Option<(I64Vec3, f32)>,
 }
 
 /// Section `pos`'s turning parts drawn turning, each meshed alone.
@@ -619,6 +622,7 @@ pub fn turning(reg: &ShapeRegistry, world: &World, pos: SectionPos) -> Vec<Turne
                 mesh: mesh_section(reg, &alone, pos),
                 wheel,
                 spin: None,
+                train: None,
             })
         })
         .collect()

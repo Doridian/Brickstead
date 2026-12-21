@@ -127,6 +127,8 @@ struct Loose {
     /// its batteries show (§5.2), as the server says.
     lit: HashSet<I64Vec3>,
     levels: HashMap<I64Vec3, u8>,
+    /// Its belts' ends: pulleys they join turn together.
+    belts: Vec<(I64Vec3, I64Vec3)>,
     centre: glam::DVec3,
     offset: glam::DVec3,
     rot: glam::DQuat,
@@ -287,6 +289,11 @@ impl Terrain {
                         world,
                         lit: HashSet::new(),
                         levels: HashMap::new(),
+                        belts: cables
+                            .iter()
+                            .filter(|c| c.kind() == superbrick_common::cable::CableKind::Belt)
+                            .map(|c| (c.a(), c.b()))
+                            .collect(),
                         centre,
                         offset: glam::DVec3::ZERO,
                         rot: glam::DQuat::IDENTITY,
@@ -371,10 +378,26 @@ impl Terrain {
             })
             .collect();
         let props = superbrick_common::kinetic::propellers(reg, &all);
+        // Which train each turning part turns in, and how fast against
+        // its first part: gears and axles turn with the wheels they're
+        // geared to.
+        let parts: Vec<(I64Vec3, superbrick_common::kinetic::Turning)> = all
+            .iter()
+            .filter_map(|b| superbrick_common::kinetic::turning(reg, b).map(|t| (b.pos, t)))
+            .collect();
+        let only: Vec<_> = parts.iter().map(|p| p.1).collect();
+        let trains: HashMap<I64Vec3, (I64Vec3, f32)> = superbrick_common::kinetic::train_ratios(&only, &c.belts)
+            .into_iter()
+            .zip(&parts)
+            .map(|((root, ratio), (at, _))| (*at, (parts[root].0, ratio)))
+            .collect();
         let turners = sections
             .iter()
             .flat_map(|&pos| crate::mesh::turning(reg, &drawn, pos))
             .map(|mut t| {
+                // Its ratio about its own (drawn) axis, not the world's.
+                let sign = (t.axis.x + t.axis.y + t.axis.z).signum() as f32;
+                t.train = trains.get(&t.at).map(|&(root, r)| (root, r * sign));
                 t.spin = props
                     .iter()
                     .find(|p| {
