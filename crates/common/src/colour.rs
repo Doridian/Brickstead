@@ -96,6 +96,12 @@ pub fn is_lit_fiber(c: Colour) -> bool {
     c == FIBER_ON || (FIBER_POS.0..FIBER_NEG.0 + 10).contains(&c.0)
 }
 
+/// A logic part as a mesh job's snapshot has it, when the server has
+/// said how it looks: that is in its state ([`crate::shape::PartLook`]).
+/// Not for building with, and never drawn (such parts have colours of
+/// their own).
+pub const LOOKED: Colour = Colour(0xfff0);
+
 
 
 pub const COLOURS: &[ColourDef] = &[

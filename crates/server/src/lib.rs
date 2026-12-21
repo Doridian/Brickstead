@@ -457,6 +457,8 @@ struct Construct {
     /// players were last told.
     fills: HashMap<I64Vec3, f32>,
     levels: Vec<([i64; 3], u8)>,
+    /// How its logic parts look, as players were last told.
+    looks: Vec<([i64; 3], u32)>,
 }
 
 impl Construct {
@@ -491,6 +493,7 @@ impl Construct {
             id: self.id,
             pipes: self.lit.clone(),
             batteries: self.levels.clone(),
+            looks: self.looks.clone(),
         }
     }
 }
@@ -680,6 +683,7 @@ impl Server {
                         .map(|(p, f)| (I64Vec3::from_array(p), f))
                         .collect(),
                     levels: Vec::new(),
+            looks: Vec::new(),
                 })
             })
             .collect();
@@ -848,6 +852,7 @@ impl Server {
                         .iter()
                         .map(|(p, &l)| (p.to_array(), l))
                         .collect(),
+                    looks: self.grid.looks().iter().map(|(p, l)| (p.to_array(), l.0)).collect(),
                 };
                 self.clients[i].send(lit);
                 for c in &self.constructs {
@@ -858,7 +863,7 @@ impl Server {
                         centre: c.centre.to_array(),
                         cables: c.cables.clone(),
                     });
-                    if !c.lit.is_empty() || !c.levels.is_empty() {
+                    if !c.lit.is_empty() || !c.levels.is_empty() || !c.looks.is_empty() {
                         self.clients[i].send(c.lit_msg());
                     }
                     self.clients[i].send(self.physics.motion(c.id, c.body, c.centre));
@@ -1078,6 +1083,7 @@ impl Server {
                 .iter()
                 .map(|&(p, l)| (p.to_array(), l))
                 .collect(),
+            looks: changes.looks.iter().map(|&(p, l)| (p.to_array(), l.0)).collect(),
         };
         for c in &mut self.clients {
             if c.player.is_some() && !c.gone {
@@ -1517,6 +1523,7 @@ impl Server {
             lit: Vec::new(),
             fills,
             levels: Vec::new(),
+            looks: Vec::new(),
         });
         let k = self.constructs.len() - 1;
         self.light_up(k);
@@ -1745,11 +1752,24 @@ impl Server {
             .unwrap_or_default();
         lit.sort_unstable();
         let levels = c.levels_now();
-        if lit == c.lit && levels == c.levels {
+        let mut looks: Vec<([i64; 3], u32)> = c
+            .machine
+            .as_ref()
+            .map(|m| {
+                m.looks()
+                    .into_iter()
+                    .filter(|(_, l)| l.0 != 0)
+                    .map(|(p, l)| (p.to_array(), l.0))
+                    .collect()
+            })
+            .unwrap_or_default();
+        looks.sort_unstable();
+        if lit == c.lit && levels == c.levels && looks == c.looks {
             return;
         }
         c.lit = lit;
         c.levels = levels;
+        c.looks = looks;
         let msg = c.lit_msg();
         for client in &mut self.clients {
             if client.player.is_some() && !client.gone {

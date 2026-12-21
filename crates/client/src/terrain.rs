@@ -171,6 +171,8 @@ struct Loose {
     /// its batteries show (§5.2), as the server says.
     lit: HashMap<I64Vec3, i8>,
     levels: HashMap<I64Vec3, u8>,
+    /// How its logic parts look (those not here: at rest).
+    looks: HashMap<I64Vec3, u32>,
     /// Its belts' ends: pulleys they join turn together.
     belts: Vec<(I64Vec3, I64Vec3)>,
     centre: glam::DVec3,
@@ -256,6 +258,7 @@ impl Terrain {
                 pipes,
                 spins,
                 batteries,
+                looks,
             } => {
                 if reset {
                     self.spins.clear();
@@ -279,10 +282,13 @@ impl Terrain {
                 // meshed again.
                 // So do batteries whose gauges changed.
                 let charged = self.power.charged(reset, batteries);
+                // And logic parts whose insides moved.
+                let looked = self.power.looked(reset, looks);
                 let pipes: HashSet<SectionPos> = toggled
                     .pipes
                     .iter()
                     .chain(&charged)
+                    .chain(&looked)
                     .map(|&p| SectionPos::containing(p))
                     .collect();
                 for s in pipes {
@@ -333,6 +339,7 @@ impl Terrain {
                         world,
                         lit: HashMap::new(),
                         levels: HashMap::new(),
+                        looks: HashMap::new(),
                         belts: cables
                             .iter()
                             .filter(|c| c.kind() == superbrick_common::cable::CableKind::Belt)
@@ -362,9 +369,11 @@ impl Terrain {
                 id,
                 pipes,
                 batteries,
+                looks,
             } => {
                 if let Some(c) = self.constructs.get_mut(&id) {
                     c.lit = pipes.into_iter().map(|(p, l)| (I64Vec3::from_array(p), l)).collect();
+                    c.looks = looks.into_iter().map(|(p, l)| (I64Vec3::from_array(p), l)).collect();
                     c.levels = batteries
                         .into_iter()
                         .map(|(p, l)| (I64Vec3::from_array(p), l))
@@ -435,6 +444,7 @@ impl Terrain {
                 &|_| true,
                 &c.lit,
                 &|p| Some(c.levels.get(&p).copied().unwrap_or(superbrick_common::power::GAUGE)),
+                &|p| c.looks.get(&p).copied(),
             );
             drawn.insert_section(pos, section);
         }

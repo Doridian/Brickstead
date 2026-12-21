@@ -287,6 +287,9 @@ pub enum ServerMsg {
         /// to 100, never 0).
         pipes: Vec<([i64; 3], i8)>,
         batteries: Vec<([i64; 3], u8)>,
+        /// How its logic parts look ([`crate::shape::PartLook`]), by
+        /// brick position (those not said: at rest).
+        looks: Vec<([i64; 3], u32)>,
     },
     /// Lamps (by brick position) that went on and off (§5.2), and light
     /// pipes whose signal level changed (§5.3; percent, -100 to 100, 0
@@ -304,6 +307,9 @@ pub enum ServerMsg {
         /// Batteries whose gauges changed, and how many segments each
         /// shows (0 to `power::GAUGE`); with `reset`, all of them.
         batteries: Vec<([i64; 3], u8)>,
+        /// Logic parts whose look ([`crate::shape::PartLook`]) changed;
+        /// with `reset`, all of them (those not said: at rest).
+        looks: Vec<([i64; 3], u32)>,
     },
 }
 

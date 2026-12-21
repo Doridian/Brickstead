@@ -11,7 +11,7 @@ use glam::IVec3;
 use crate::colour as c;
 use crate::lattice::{UNITS_PER_BRICK, UNITS_PER_PLATE, UNITS_PER_STUD, UnitBox};
 use crate::orientation::Dir;
-use crate::shape::{BrickShape, Colour, Connector, ConnectorKind, Paint, ShapeFace};
+use crate::shape::{BrickShape, Colour, Connector, ConnectorKind, Cue, Look, Paint, ShapeFace, Signal};
 
 const S: i32 = UNITS_PER_STUD;
 const P: i32 = UNITS_PER_PLATE;
@@ -708,6 +708,7 @@ fn paint(
         studs,
         gauge: Vec::new(),
         label: None,
+        looks: Vec::new(),
     });
     s
 }
@@ -809,51 +810,247 @@ fn light_pipe_up(name: &str) -> BrickShape {
     s
 }
 
-/// A logic gate: a 2 × 2 plate with an arrow on top towards its output
-/// (+z) and marks that say what it is: one pip for NOT, a bar for AND,
-/// two pips for OR, three for XOR.
-fn gate(name: &str, body: Colour, pips: &[(i32, i32)]) -> BrickShape {
+/// The insides of a logic part (§5.3) seen through its glass: boxes in a
+/// plate's height over its floor, each in a colour of its own or showing
+/// what the part is doing ([`Look`]).
+struct Inside {
+    boxes: Vec<UnitBox>,
+    colours: Vec<Colour>,
+    looks: Vec<(usize, Look)>,
+}
+
+impl Inside {
+    /// A box over the floor, from `(x0, z0)` to `(x1, z1)`, two units
+    /// high (`top` 3) or one (2).
+    fn put(&mut self, x0: i32, z0: i32, x1: i32, z1: i32, top: i32, c: Colour) -> usize {
+        self.boxes.push(bx(x0, 1, z0, x1, top, z1));
+        self.colours.push(c);
+        self.boxes.len() - 1
+    }
+
+    fn block(&mut self, x0: i32, z0: i32, x1: i32, z1: i32, c: Colour) {
+        self.put(x0, z0, x1, z1, 3, c);
+    }
+
+    /// A fibre lit at signal `s`'s level.
+    fn fibre(&mut self, x0: i32, z0: i32, x1: i32, z1: i32, s: Signal) {
+        let i = self.put(x0, z0, x1, z1, 3, c::FIBER_OFF);
+        self.looks.push((i, Look::Glow(s)));
+    }
+
+    /// A shutter or mirror, there only while `cue` is `when`.
+    /// `[x0, z0, x1, z1]` as for `put`.
+    fn show(&mut self, [x0, z0, x1, z1]: [i32; 4], c: Colour, cue: Cue, when: bool) {
+        let i = self.put(x0, z0, x1, z1, 3, c);
+        self.looks.push((i, Look::Show(cue, when)));
+    }
+
+    /// A fibre's mouth at the middle of a side: black for an input,
+    /// white for an output. `side`: 0 back (-z), 1 front, 2 left (-x), 3
+    /// right.
+    fn port(&mut self, side: u8, out: bool) {
+        let c = if out { c::WHITE } else { c::BLACK };
+        match side {
+            0 => self.block(8, 1, 12, 3, c),
+            1 => self.block(8, 17, 12, 19, c),
+            2 => self.block(1, 8, 3, 12, c),
+            _ => self.block(17, 8, 19, 12, c),
+        }
+    }
+
+    /// A light, lit while the part has power (the lamp behind a
+    /// shutter).
+    fn source(&mut self, x0: i32, z0: i32, x1: i32, z1: i32) {
+        self.show([x0, z0, x1, z1], c::LAMP, Cue::Power, true);
+        self.show([x0, z0, x1, z1], c::LAMP_OFF, Cue::Power, false);
+    }
+
+    /// The power light, at the back on the right, under the glass.
+    fn led(&mut self) {
+        let i = self.put(13, 1, 19, 2, 3, c::RED);
+        self.looks.push((i, Look::Led));
+    }
+}
+
+/// A logic part (§5.3): a 2 × 2 plate, a floor of colour `body` under a
+/// clear glass case with studs of that colour on top, so parts stack (power passes up
+/// and down them, signals don't). Inside, `inside` draws what it does:
+/// its fibres lit, its shutters and mirrors moving. Its output is at its
+/// front (+z).
+fn logic(name: &str, body: Colour, inside: impl FnOnce(&mut Inside)) -> BrickShape {
     let w = 2 * S;
-    let mut boxes = vec![
-        bx(0, 0, 0, w, P - 1, w),
-        // The arrow to the output, at the front: a shaft, and a head
-        // narrowing a step at a time to its point.
-        bx(9, P - 1, 7, 11, P, 11),
-    ];
-    for k in 0..6 {
-        boxes.push(bx(4 + k, P - 1, 11 + k, w - 4 - k, P, 12 + k));
+    let mut i = Inside {
+        boxes: vec![bx(0, 0, 0, w, 1, w), bx(0, 1, 0, w, P - 1, w)],
+        colours: vec![body, c::GLASS],
+        looks: Vec::new(),
+    };
+    // Its top: a pad under each stud in its colour, glass between, so it
+    // reads from afar and shows its insides through a cross of glass.
+    let (a, b) = (2, 8);
+    let mut top = |x0: i32, z0: i32, x1: i32, z1: i32, colour: Colour| {
+        i.boxes.push(bx(x0, P - 1, z0, x1, P, z1));
+        i.colours.push(colour);
+    };
+    for x in [a, a + S] {
+        for z in [a, a + S] {
+            top(x, z, x + b - a, z + b - a, body);
+        }
     }
-    for &(x0, x1) in pips {
-        boxes.push(bx(x0, P - 1, 3, x1, P, 6));
+    for z0 in [0, b, b + S] {
+        let z1 = [a, a + S, w][[0, b, b + S].iter().position(|&z| z == z0).unwrap()];
+        top(0, z0, w, z1, c::GLASS);
     }
-    let marks = boxes.len();
-    // Black slots along the sides it reads: its back for NOT and the
-    // one-way pieces (diode, inverter, attenuator, amplifier), its left
-    // and right for the other gates.
-    if name == "gate_not" || !name.starts_with("gate_") {
-        boxes.push(bx(4, P - 1, 0, 16, P, 2));
-    } else {
-        boxes.push(bx(0, P - 1, 7, 2, P, 17));
-        boxes.push(bx(w - 2, P - 1, 7, w, P, 17));
+    for z in [a, a + S] {
+        for (x0, x1) in [(0, a), (b, a + S), (b + S, w)] {
+            top(x0, z, x1, z + b - a, c::GLASS);
+        }
     }
+    inside(&mut i);
     let mut s = BrickShape::new(
         name,
         vec![bx(0, 0, 0, w, P, w)],
-        connectors(2, 2, None, true),
+        connectors(2, 2, Some(P), true),
     );
-    let n = boxes.len();
-    s.solid = boxes;
-    // A colour for each kind, marked in white, with black input slots.
-    paint(
-        s,
-        |i| match i {
-            0 => body,
-            i if i < marks => c::WHITE,
-            _ => c::BLACK,
-        },
-        n,
-        body,
-    )
+    let n = i.boxes.len();
+    s.solid = i.boxes;
+    let colours = i.colours;
+    let mut s = paint(s, |k| colours[k], n, body);
+    s.paint.as_mut().unwrap().looks = i.looks;
+    s
+}
+
+/// NOT: a lamp shining out of its front, and a shutter its input (its
+/// back) slides across while it's on.
+fn gate_not(name: &str) -> BrickShape {
+    logic(name, c::RED, |i| {
+        i.port(0, false);
+        i.fibre(9, 3, 11, 6, Signal::A);
+        i.block(8, 6, 12, 8, c::DARK_GREY);
+        i.source(1, 8, 4, 12);
+        i.show([5, 8, 7, 12], c::BLACK, Cue::On(Signal::A), true);
+        i.show([5, 12, 7, 16], c::BLACK, Cue::On(Signal::A), false);
+        i.fibre(7, 9, 9, 11, Signal::Out);
+        i.fibre(9, 9, 11, 17, Signal::Out);
+        i.port(1, true);
+        i.led();
+    })
+}
+
+/// AND: a lamp at its back shining out of its front through two
+/// shutters, each drawn back while its side's input is on.
+fn gate_and(name: &str) -> BrickShape {
+    logic(name, c::MEDIUM_BLUE, |i| {
+        i.source(8, 1, 12, 6);
+        // From the left, the first shutter.
+        i.port(2, false);
+        i.fibre(3, 9, 5, 11, Signal::A);
+        i.block(5, 6, 7, 11, c::DARK_GREY);
+        i.show([7, 6, 13, 8], c::BLACK, Cue::On(Signal::A), false);
+        i.show([7, 6, 8, 8], c::BLACK, Cue::On(Signal::A), true);
+        i.block(9, 8, 11, 12, c::FIBER_OFF);
+        // From the right, the second.
+        i.port(3, false);
+        i.fibre(15, 9, 17, 11, Signal::B);
+        i.block(13, 9, 15, 14, c::DARK_GREY);
+        i.show([7, 12, 13, 14], c::BLACK, Cue::On(Signal::B), false);
+        i.show([12, 12, 13, 14], c::BLACK, Cue::On(Signal::B), true);
+        i.fibre(9, 14, 11, 17, Signal::Out);
+        i.port(1, true);
+        i.led();
+    })
+}
+
+/// OR: its inputs meet in a prism that sends either on out of its front.
+fn gate_or(name: &str) -> BrickShape {
+    logic(name, c::LIME, |i| {
+        i.port(2, false);
+        i.fibre(3, 9, 7, 11, Signal::A);
+        i.port(3, false);
+        i.fibre(13, 9, 17, 11, Signal::B);
+        i.block(7, 7, 13, 13, c::LAVENDER);
+        i.block(8, 13, 12, 14, c::LAVENDER);
+        i.fibre(9, 14, 11, 17, Signal::Out);
+        i.port(1, true);
+        i.led();
+    })
+}
+
+/// XOR: a lamp at its back, and a vane its inputs turn: across the
+/// light while they're alike, along it while they differ.
+fn gate_xor(name: &str) -> BrickShape {
+    logic(name, c::ORANGE, |i| {
+        i.source(8, 1, 12, 5);
+        i.block(9, 5, 11, 8, c::FIBER_OFF);
+        i.port(2, false);
+        i.fibre(3, 9, 5, 11, Signal::A);
+        i.block(5, 8, 7, 12, c::DARK_GREY);
+        i.port(3, false);
+        i.fibre(15, 9, 17, 11, Signal::B);
+        i.block(13, 8, 15, 12, c::DARK_GREY);
+        i.show([7, 9, 13, 11], c::BLACK, Cue::Active, false);
+        i.show([11, 8, 12, 14], c::BLACK, Cue::Active, true);
+        i.fibre(9, 11, 11, 17, Signal::Out);
+        i.port(1, true);
+        i.led();
+    })
+}
+
+/// The one-way pieces (§5.3): a fibre in at the back and one out at the
+/// front, and between them what each does to the light.
+fn diode(name: &str) -> BrickShape {
+    logic(name, c::LIGHT_GREY, |i| {
+        i.port(0, false);
+        i.fibre(9, 3, 11, 7, Signal::A);
+        // ▷| : a head narrowing to the bar.
+        for k in 0..4 {
+            i.block(5 + k, 7 + k, 15 - k, 8 + k, c::DARK_GREY);
+        }
+        i.block(5, 11, 15, 12, c::BLACK);
+        i.fibre(9, 12, 11, 17, Signal::Out);
+        i.port(1, true);
+    })
+}
+
+/// An inverter: the light goes through a twist, and comes out the other
+/// way.
+fn inverter(name: &str) -> BrickShape {
+    logic(name, c::PURPLE, |i| {
+        i.port(0, false);
+        i.fibre(9, 3, 11, 7, Signal::A);
+        i.block(7, 7, 11, 9, c::MAGENTA);
+        i.block(9, 9, 13, 11, c::MAGENTA);
+        i.block(7, 11, 11, 13, c::MAGENTA);
+        i.fibre(9, 13, 11, 17, Signal::Out);
+        i.port(1, true);
+    })
+}
+
+/// An attenuator: the light goes through two grey filters.
+fn attenuator(name: &str) -> BrickShape {
+    logic(name, c::DARK_BLUE, |i| {
+        i.port(0, false);
+        i.fibre(9, 3, 11, 7, Signal::A);
+        i.block(5, 7, 15, 8, c::DARK_GREY);
+        i.block(9, 8, 11, 11, c::FIBER_OFF);
+        i.block(5, 11, 15, 12, c::DARK_GREY);
+        i.fibre(9, 12, 11, 17, Signal::Out);
+        i.port(1, true);
+    })
+}
+
+/// An amplifier: the light goes through a gold crystal wound with
+/// copper, which needs power.
+fn amplifier(name: &str) -> BrickShape {
+    logic(name, c::YELLOW, |i| {
+        i.port(0, false);
+        i.fibre(9, 3, 11, 6, Signal::A);
+        i.block(8, 6, 12, 12, c::GOLD);
+        i.put(7, 7, 13, 8, 2, c::COPPER);
+        i.put(7, 10, 13, 11, 2, c::COPPER);
+        i.fibre(9, 12, 11, 17, Signal::Out);
+        i.port(1, true);
+        i.led();
+    })
 }
 
 /// A switch: a 1 × 2 plate with a lever, back (off) or forward (on).
@@ -1016,6 +1213,7 @@ fn gear(name: &str, r: i32, teeth: usize, colour: Colour) -> BrickShape {
         studs: colour,
         gauge: Vec::new(),
         label: None,
+        looks: Vec::new(),
     });
     kinetic(s, crate::kinetic::KineticKind::Gear(r), c, true)
 }
@@ -1053,6 +1251,7 @@ fn pulley(name: &str, r: i32, colour: Colour) -> BrickShape {
         studs: colour,
         gauge: Vec::new(),
         label: None,
+        looks: Vec::new(),
     });
     kinetic(s, crate::kinetic::KineticKind::Pulley(r), c, true)
 }
@@ -1116,6 +1315,7 @@ fn wheel(name: &str) -> BrickShape {
         studs: c::BLACK,
         gauge: Vec::new(),
         label: None,
+        looks: Vec::new(),
     });
     kinetic(s, crate::kinetic::KineticKind::Wheel(r), c, true)
 }
@@ -1306,38 +1506,72 @@ fn bearing(name: &str) -> BrickShape {
     kinetic(s, crate::kinetic::KineticKind::Shaft, (M / 2, M / 2), false)
 }
 
-/// A relay: a 2 × 2 plate that carries power while a light pipe beside
-/// it is on. Copper contacts at its front and back, an orange coil in a
-/// black window between.
+/// A relay (§5.2): carries power while a light pipe beside it is on.
+/// Inside, a coil (lit by what works it) draws a copper bridge across to
+/// close it between the terminals at its sides.
 fn relay(name: &str) -> BrickShape {
-    let w = 2 * S;
-    let mut s = BrickShape::new(
-        name,
-        vec![bx(0, 0, 0, w, P, w)],
-        connectors(2, 2, None, true),
-    );
-    s.solid = vec![
-        bx(0, 0, 0, w, P - 1, w),
-        bx(2, P - 1, 1, w - 2, P, 4),
-        bx(2, P - 1, w - 4, w - 2, P, w - 1),
-        // The window round the coil.
-        bx(4, P - 1, 6, 7, P, w - 6),
-        bx(w - 7, P - 1, 6, w - 4, P, w - 6),
-        bx(7, P - 1, 6, w - 7, P, 8),
-        bx(7, P - 1, w - 8, w - 7, P, w - 6),
-        bx(7, P - 1, 8, w - 7, P, w - 8),
-    ];
-    let colours = [
-        c::DARK_GREY,
-        c::COPPER,
-        c::COPPER,
-        c::BLACK,
-        c::BLACK,
-        c::BLACK,
-        c::BLACK,
-        c::ORANGE,
-    ];
-    paint(s, |i| colours[i], colours.len(), c::DARK_GREY)
+    logic(name, c::DARK_GREY, |i| {
+        i.block(7, 2, 13, 3, c::ORANGE);
+        i.fibre(8, 3, 12, 5, Signal::A);
+        i.block(7, 5, 13, 6, c::ORANGE);
+        i.block(9, 6, 11, 9, c::DARK_GREY);
+        i.block(1, 7, 4, 13, c::COPPER);
+        i.block(16, 7, 19, 13, c::COPPER);
+        i.put(4, 9, 16, 11, 2, c::COPPER);
+        let k = i.boxes.len() - 1;
+        i.looks.push((k, Look::Show(Cue::Active, true)));
+        i.put(4, 13, 16, 15, 2, c::COPPER);
+        let k = i.boxes.len() - 1;
+        i.looks.push((k, Look::Show(Cue::Active, false)));
+    })
+}
+
+/// A light relay (§5.3): the light from its back to its front through a
+/// shutter of two blades, drawn apart while it has power and either side
+/// is on.
+fn relay_optic(name: &str) -> BrickShape {
+    logic(name, c::TEAL, |i| {
+        i.port(0, false);
+        i.fibre(9, 3, 11, 12, Signal::A);
+        for side in [2, 3] {
+            i.port(side, false);
+        }
+        i.fibre(3, 9, 6, 11, Signal::B);
+        i.fibre(14, 9, 17, 11, Signal::B);
+        i.block(6, 8, 8, 12, c::ORANGE);
+        i.block(12, 8, 14, 12, c::ORANGE);
+        i.show([5, 12, 10, 14], c::BLACK, Cue::Active, false);
+        i.show([10, 12, 15, 14], c::BLACK, Cue::Active, false);
+        i.show([2, 12, 7, 14], c::BLACK, Cue::Active, true);
+        i.show([13, 12, 18, 14], c::BLACK, Cue::Active, true);
+        i.fibre(9, 14, 11, 17, Signal::Out);
+        i.port(1, true);
+        i.led();
+    })
+}
+
+/// A changeover light relay (§5.3): the light from its back meets a
+/// mirror that turns it out of its right; while it has power and its left
+/// is on, the mirror swings aside and it goes on out of its front.
+fn relay_changeover(name: &str) -> BrickShape {
+    logic(name, c::SAND_GREEN, |i| {
+        i.port(0, false);
+        i.fibre(9, 3, 11, 8, Signal::A);
+        i.port(2, false);
+        i.fibre(3, 9, 5, 11, Signal::B);
+        i.block(5, 7, 7, 11, c::ORANGE);
+        // The mirror, from its pivot by the coil: across the light...
+        for k in 0..3 {
+            i.show([7 + 2 * k, 7 + 2 * k, 9 + 2 * k, 9 + 2 * k], c::METAL, Cue::Active, false);
+        }
+        // ...or swung along it.
+        i.show([8, 7, 9, 14], c::METAL, Cue::Active, true);
+        i.fibre(9, 13, 11, 17, Signal::Out);
+        i.port(1, true);
+        i.fibre(13, 9, 17, 11, Signal::Alt);
+        i.port(3, true);
+        i.led();
+    })
 }
 
 /// A wire connector: a 2 × 2, two plates high, whose wire leaves from
@@ -1531,10 +1765,10 @@ pub fn all() -> Vec<BrickShape> {
         light_pipe("light_pipe_1x4", 4),
         light_pipe("light_pipe_1x8", 8),
         light_pipe_up("light_pipe_up"),
-        gate("gate_not", c::RED, &[(8, 12)]),
-        gate("gate_and", c::MEDIUM_BLUE, &[(4, 16)]),
-        gate("gate_or", c::LIME, &[(4, 8), (12, 16)]),
-        gate("gate_xor", c::ORANGE, &[(3, 6), (8, 12), (14, 17)]),
+        gate_not("gate_not"),
+        gate_and("gate_and"),
+        gate_or("gate_or"),
+        gate_xor("gate_xor"),
         switch("switch_off", false),
         switch("switch_on", true),
         sensor("daylight_sensor"),
@@ -1567,11 +1801,13 @@ pub fn all() -> Vec<BrickShape> {
         fiber_hub("fiber_hub"),
         key_sensor("key_sensor"),
         gear("gear_medium", M, 16, c::DARK_GREY),
-        gate("diode", c::LIGHT_GREY, &[(9, 11)]),
-        gate("inverter", c::PURPLE, &[(4, 8), (12, 16)]),
-        gate("attenuator", c::DARK_BLUE, &[(4, 16)]),
-        gate("amplifier", c::YELLOW, &[(3, 6), (8, 12), (14, 17)]),
+        diode("diode"),
+        inverter("inverter"),
+        attenuator("attenuator"),
+        amplifier("amplifier"),
         servo("servo"),
+        relay_optic("relay_optic"),
+        relay_changeover("relay_changeover"),
     ]
 }
 

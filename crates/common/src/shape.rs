@@ -119,13 +119,114 @@ pub struct Paint {
     /// The box whose top shows the key a key sensor is set to (§5.3),
     /// in black, its top towards +z.
     pub label: Option<usize>,
+    /// Boxes inside a logic part that show what it's doing (§5.3): its
+    /// fibres lit, its shutters and mirrors moved, its power light. They
+    /// follow the part's [`PartLook`], which the server works out.
+    pub looks: Vec<(usize, Look)>,
 }
 
 impl Paint {
     pub fn base(&self) -> Colour {
         self.boxes[0]
     }
+
+    /// How box `i` is drawn for a part that looks `look`: in what colour,
+    /// or None where it isn't (a shutter that's moved away).
+    pub fn colour_of(&self, i: usize, look: PartLook) -> Option<Colour> {
+        let Some(&(_, l)) = self.looks.iter().find(|(k, _)| *k == i) else {
+            return Some(self.boxes[i]);
+        };
+        match l {
+            Look::Glow(s) => Some(crate::colour::fiber(look.level(s))),
+            Look::Show(cue, when) => (look.cue(cue) == when).then_some(self.boxes[i]),
+            Look::Led => Some(if look.cue(Cue::Power) {
+                crate::colour::LIME
+            } else {
+                crate::colour::RED
+            }),
+        }
+    }
 }
+
+/// A signal a logic part shows inside it: what comes in at its first
+/// and second inputs, and what it sends out of its output and (a
+/// changeover relay's) other output.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Signal {
+    A,
+    B,
+    Out,
+    Alt,
+}
+
+/// What moves a logic part's insides: a signal above 0, whether it has
+/// power, or whether it's switched (a relay closed or thrown, an XOR's
+/// inputs differing).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cue {
+    On(Signal),
+    Power,
+    Active,
+}
+
+/// How a box inside a logic part shows what it's doing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Look {
+    /// A fibre, lit at a signal's level as a light pipe would be.
+    Glow(Signal),
+    /// A shutter or mirror, there only while the cue is (or isn't).
+    Show(Cue, bool),
+    /// A little light, green with power and red without; it lights
+    /// nothing.
+    Led,
+}
+
+/// What a logic part is doing, as drawn (§5.3): each [`Signal`]'s level
+/// in tenths (-10 to 10), whether it has power, and whether it's
+/// switched. Packed in a `u32` to send.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct PartLook(pub u32);
+
+impl PartLook {
+    const POWER: u32 = 1 << 20;
+    const ACTIVE: u32 = 1 << 21;
+
+    fn shift(s: Signal) -> u32 {
+        5 * s as u32
+    }
+
+    /// With signal `s` at `level` (-1 to 1).
+    pub fn with(self, s: Signal, level: f32) -> Self {
+        let t = (level.clamp(-1.0, 1.0) * 10.0).round() as i32;
+        let code = if t < 0 { 16 | (-t) as u32 } else { t as u32 };
+        let sh = Self::shift(s);
+        Self(self.0 & !(31 << sh) | code << sh)
+    }
+
+    pub fn powered(self, on: bool) -> Self {
+        Self(if on { self.0 | Self::POWER } else { self.0 & !Self::POWER })
+    }
+
+    pub fn active(self, on: bool) -> Self {
+        Self(if on { self.0 | Self::ACTIVE } else { self.0 & !Self::ACTIVE })
+    }
+
+    /// Signal `s`'s level, in percent (whole tenths).
+    pub fn level(self, s: Signal) -> i8 {
+        let code = self.0 >> Self::shift(s) & 31;
+        let t = (code & 15) as i8;
+        if code & 16 != 0 { -10 * t } else { 10 * t }
+    }
+
+    pub fn cue(self, c: Cue) -> bool {
+        match c {
+            Cue::On(s) => self.level(s) > 0,
+            Cue::Power => self.0 & Self::POWER != 0,
+            Cue::Active => self.0 & Self::ACTIVE != 0,
+        }
+    }
+}
+
 
 impl BrickShape {
     pub fn new(name: impl Into<String>, boxes: Vec<UnitBox>, connectors: Vec<Connector>) -> Self {

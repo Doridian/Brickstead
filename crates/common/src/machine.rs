@@ -37,6 +37,9 @@ pub struct Machine {
     belts: Vec<(I64Vec3, I64Vec3)>,
     /// How far its bricks were moved onto the cells' grid.
     shift: I64Vec3,
+    /// What the pilot held, and whether it was day, at the last step.
+    input: power::Input,
+    day: bool,
 }
 
 impl Machine {
@@ -113,6 +116,8 @@ impl Machine {
             turning,
             belts,
             shift,
+            input: power::Input::default(),
+            day: true,
         };
         m.relive();
         m
@@ -153,6 +158,10 @@ impl Machine {
             .map(|e| self.powered(e.part))
             .collect();
         let sunny = power::sun(day) > 0.02;
+        if (sunny, *input) != (self.day, self.input) {
+            (self.day, self.input) = (sunny, *input);
+            changed = true;
+        }
         let next = self.circuit.step(&self.signals, &powered, sunny, input);
         if next != self.signals {
             self.signals = next;
@@ -190,6 +199,16 @@ impl Machine {
                 let v = power::level_code(self.signals[(*n)?]);
                 (v != 0).then_some((p.pos + self.shift, v))
             })
+            .collect()
+    }
+
+    /// How its logic parts look now (§5.3), by brick position, as the
+    /// bricks it was made from have them.
+    pub fn looks(&self) -> Vec<(I64Vec3, crate::shape::PartLook)> {
+        self.circuit
+            .looks(&self.signals, |i| self.powered(i), self.day, &self.input)
+            .into_iter()
+            .map(|(i, l)| (self.parts[i].pos + self.shift, l))
             .collect()
     }
 

@@ -24,7 +24,7 @@ use crate::colour;
 use crate::lattice::{UNITS_PER_PLATE, UNITS_PER_STUD};
 use crate::orientation::Dir;
 use crate::section::SectionBrick;
-use crate::shape::{ShapeId, ShapeRegistry};
+use crate::shape::{PartLook, ShapeId, ShapeRegistry, Signal};
 
 /// Power a lamp draws, in watts (an arbitrary unit).
 pub const LAMP: f32 = 1.0;
@@ -341,6 +341,20 @@ pub fn configurable(reg: &ShapeRegistry, shape: ShapeId) -> bool {
     })
 }
 
+/// A relay that switches light (§5.3): it reads the signal at its back
+/// and, while it has power and its control (its sides) is on, passes it
+/// out of its front as a diode would. At rest (control off, or no
+/// power), a plain relay passes nothing and a changeover passes it out
+/// of its right side instead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Optic {
+    /// Normally open: its control is either side.
+    Relay,
+    /// Normally open at its front, normally closed at its right; its
+    /// control is its left.
+    Changeover,
+}
+
 /// What a logic gate does with its inputs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Gate {
@@ -383,6 +397,8 @@ pub enum Role {
     /// Carries power while a light pipe beside it is on, and otherwise
     /// joins nothing: a power switch worked by logic.
     Relay,
+    /// A relay switching light, whose front faces this way.
+    Optic(Optic, Dir),
     /// A turning part (§5.5). Only motors take power.
     Turning(crate::kinetic::Turning),
     /// A belt, from the pulley whose middle is its part's `pos` to the
@@ -401,12 +417,17 @@ impl Role {
         }
     }
 
-    /// Whether it's logic that needs power: a gate, switch, sensor or
-    /// amplifier.
+    /// Whether it's logic that needs power: a gate, switch, sensor,
+    /// amplifier or light relay.
     pub fn is_logic(self) -> bool {
         matches!(
             self,
-            Role::Gate(..) | Role::Switch(_) | Role::Sensor | Role::Key(..) | Role::Pass(Pass::Amplifier(_), _)
+            Role::Gate(..)
+                | Role::Switch(_)
+                | Role::Sensor
+                | Role::Key(..)
+                | Role::Pass(Pass::Amplifier(_), _)
+                | Role::Optic(..)
         )
     }
 }
@@ -448,6 +469,8 @@ impl Roles {
             ("switch_on", Role::Switch(true)),
             ("daylight_sensor", Role::Sensor),
             ("relay", Role::Relay),
+            ("relay_optic", Role::Optic(Optic::Relay, Dir::PosZ)),
+            ("relay_changeover", Role::Optic(Optic::Changeover, Dir::PosZ)),
             ("wire_connector", Role::Connector),
             ("fiber_holder", Role::Fiber),
             ("fiber_hub", Role::Fiber),
@@ -477,6 +500,7 @@ impl Roles {
             Some(match r {
                 Role::Gate(g, d) => Role::Gate(g, b.orient.apply_dir(d)),
                 Role::Pass(p, d) => Role::Pass(p, b.orient.apply_dir(d)),
+                Role::Optic(o, d) => Role::Optic(o, b.orient.apply_dir(d)),
                 r => r,
             })
         } else if b.kind.colour == colour::LAMP {
@@ -855,6 +879,9 @@ pub struct Element {
     pub role: Role,
     pub inputs: [Vec<usize>; 2],
     pub outputs: Vec<usize>,
+    /// A changeover relay's other output (its right side); empty for
+    /// anything else.
+    pub alt: Vec<usize>,
 }
 
 /// The logic among some parts: signal networks of light pipes, and what
@@ -953,7 +980,18 @@ pub fn circuit(parts: &[Part]) -> Circuit {
     let mut relays = Vec::new();
     let mut motors = Vec::new();
     for (i, p) in parts.iter().enumerate() {
+        let mut alt = Vec::new();
         let (inputs, outputs) = match p.role {
+            Role::Optic(o, front) => {
+                let control = match o {
+                    Optic::Relay => beside(p, &[left_of(front), opposite(left_of(front))]),
+                    Optic::Changeover => {
+                        alt = beside(p, &[opposite(left_of(front))]);
+                        beside(p, &[left_of(front)])
+                    }
+                };
+                ([beside(p, &[opposite(front)]), control], beside(p, &[front]))
+            }
             Role::Gate(Gate::Not, front) | Role::Pass(_, front) => (
                 [beside(p, &[opposite(front)]), Vec::new()],
                 beside(p, &[front]),
@@ -996,6 +1034,7 @@ pub fn circuit(parts: &[Part]) -> Circuit {
             role: p.role,
             inputs,
             outputs,
+            alt,
         });
     }
     Circuit {
@@ -1035,30 +1074,16 @@ impl Circuit {
     /// most ±1. A gate reads a side as on above 0, and drives 1.
     pub fn step(&self, signals: &[f32], powered: &[bool], day: bool, input: &Input) -> Vec<f32> {
         let mut out = vec![0.0f32; self.signals];
-        let on = |nets: &[usize]| level(signals, nets) > 0.0;
-        let high = |b: bool| if b { 1.0 } else { 0.0 };
         for (e, &power) in self.elements.iter().zip(powered) {
-            if e.role.is_logic() && !power {
-                continue;
-            }
-            let [a, b] = &e.inputs;
-            let v = match e.role {
-                Role::Switch(s) => high(s),
-                Role::Sensor => high(day),
-                Role::Key(k, l) => k.value(input) * l,
-                Role::Gate(Gate::Not, _) => high(!on(a)),
-                Role::Gate(Gate::And, _) => high(on(a) && on(b)),
-                Role::Gate(Gate::Or, _) => high(on(a) || on(b)),
-                Role::Gate(Gate::Xor, _) => high(on(a) != on(b)),
-                Role::Pass(Pass::Diode, _) => level(signals, a),
-                Role::Pass(Pass::Inverter, _) => -level(signals, a),
-                Role::Pass(Pass::Attenuator(g), _) => g.down(level(signals, a)),
-                Role::Pass(Pass::Amplifier(g), _) => g.up(level(signals, a)),
-                _ => 0.0,
-            };
+            let (v, w) = drive(e, signals, power, day, input);
             if v != 0.0 {
                 for &o in &e.outputs {
                     out[o] += v;
+                }
+            }
+            if w != 0.0 {
+                for &o in &e.alt {
+                    out[o] += w;
                 }
             }
         }
@@ -1067,6 +1092,89 @@ impl Circuit {
         }
         out
     }
+
+    /// How each logic part (by part index) looks given `signals`, as its
+    /// insides show it (§5.3): what comes in and goes out, whether it
+    /// has power (`powered`, by part) and whether it's switched. Relays
+    /// that switch power show whether they're closed.
+    pub fn looks(
+        &self,
+        signals: &[f32],
+        powered: impl Fn(usize) -> bool,
+        day: bool,
+        input: &Input,
+    ) -> Vec<(usize, PartLook)> {
+        let on = |nets: &[usize]| level(signals, nets) > 0.0;
+        let mut out: Vec<(usize, PartLook)> = self
+            .elements
+            .iter()
+            .map(|e| {
+                let power = powered(e.part);
+                let [a, b] = &e.inputs;
+                let (v, w) = drive(e, signals, power, day, input);
+                let active = match e.role {
+                    Role::Gate(Gate::Xor, _) => on(a) != on(b),
+                    Role::Optic(..) => power && on(b),
+                    _ => false,
+                };
+                let look = PartLook::default()
+                    .with(Signal::A, level(signals, a))
+                    .with(Signal::B, level(signals, b))
+                    .with(Signal::Out, v)
+                    .with(Signal::Alt, w)
+                    .powered(power)
+                    .active(active);
+                (e.part, look)
+            })
+            .collect();
+        for (i, by) in &self.relays {
+            let l = level(signals, by);
+            let look = PartLook::default()
+                .with(Signal::A, l)
+                .powered(powered(*i))
+                .active(l > 0.0);
+            out.push((*i, look));
+        }
+        out
+    }
+}
+
+/// What element `e` drives out of its output and (a changeover's) other
+/// output, given `signals`, whether it has power, whether it's day and
+/// what the pilot holds. A gate reads a side as on above 0, and drives
+/// 1.
+fn drive(e: &Element, signals: &[f32], power: bool, day: bool, input: &Input) -> (f32, f32) {
+    let on = |nets: &[usize]| level(signals, nets) > 0.0;
+    let high = |b: bool| if b { 1.0 } else { 0.0 };
+    let [a, b] = &e.inputs;
+    // A changeover at rest passes light without power.
+    if let Role::Optic(o, _) = e.role {
+        let thrown = power && on(b);
+        let l = level(signals, a);
+        return match (thrown, o) {
+            (true, _) => (l, 0.0),
+            (false, Optic::Relay) => (0.0, 0.0),
+            (false, Optic::Changeover) => (0.0, l),
+        };
+    }
+    if e.role.is_logic() && !power {
+        return (0.0, 0.0);
+    }
+    let v = match e.role {
+        Role::Switch(s) => high(s),
+        Role::Sensor => high(day),
+        Role::Key(k, l) => k.value(input) * l,
+        Role::Gate(Gate::Not, _) => high(!on(a)),
+        Role::Gate(Gate::And, _) => high(on(a) && on(b)),
+        Role::Gate(Gate::Or, _) => high(on(a) || on(b)),
+        Role::Gate(Gate::Xor, _) => high(on(a) != on(b)),
+        Role::Pass(Pass::Diode, _) => level(signals, a),
+        Role::Pass(Pass::Inverter, _) => -level(signals, a),
+        Role::Pass(Pass::Attenuator(g), _) => g.down(level(signals, a)),
+        Role::Pass(Pass::Amplifier(g), _) => g.up(level(signals, a)),
+        _ => 0.0,
+    };
+    (v, 0.0)
 }
 
 /// How strongly the sun shines on a panel at a time of day, 0 to 1: its
@@ -1375,5 +1483,83 @@ mod tests {
         let mut f = Flow::new(&Net { panels: 0.0, capacity: BATTERY }, 0.0);
         f.advance(0.0, 0.01, LAMP, sun);
         assert!(!f.on);
+    }
+
+    /// A light relay passes the light at its back out of its front while
+    /// it has power and a side is on; a changeover, at rest (its left off,
+    /// or no power), out of its right instead. Their looks say so.
+    #[test]
+    fn light_relays_switch_light() {
+        use crate::shape::{Cue, Signal};
+        let one = I64Vec3::ONE;
+        for optic in [Optic::Relay, Optic::Changeover] {
+            let parts = [
+                part(0, 0, 0, I64Vec3::new(2, 1, 2), Role::Optic(optic, Dir::PosZ)),
+                // Its back, lit at -60% by a key.
+                part(0, 0, -1, I64Vec3::new(2, 1, 1), Role::Fiber),
+                part(0, 0, -2, one, Role::Key(Key::W, -0.6)),
+                // Its left, and a key working it.
+                part(-1, 0, 0, I64Vec3::new(1, 1, 2), Role::Fiber),
+                part(-2, 0, 0, one, Role::Key(Key::S, 1.0)),
+                // Its front and right.
+                part(0, 0, 2, I64Vec3::new(2, 1, 1), Role::Fiber),
+                part(2, 0, 0, I64Vec3::new(1, 1, 2), Role::Fiber),
+            ];
+            let c = circuit(&parts);
+            let net = |i: usize| c.fiber[i].unwrap();
+            let relay = c.elements.iter().position(|e| e.part == 0).unwrap();
+            let settle = |keys: &[Key], power: bool| {
+                let mut powered = vec![true; c.elements.len()];
+                powered[relay] = power;
+                let bits = keys.iter().fold(0, |b, k| b | k.bit());
+                let mut s = vec![0.0; c.signals];
+                for _ in 0..4 {
+                    s = c.step(&s, &powered, true, &Input::keys(bits));
+                }
+                let look = c
+                    .looks(&s, |i| i != 0 || power, true, &Input::keys(bits))
+                    .into_iter()
+                    .find(|l| l.0 == 0)
+                    .unwrap()
+                    .1;
+                ((s[net(5)] * 100.0).round(), (s[net(6)] * 100.0).round(), look)
+            };
+            let rest = if optic == Optic::Changeover { -60.0 } else { 0.0 };
+            let (front, right, look) = settle(&[Key::W], true);
+            assert_eq!((front, right), (0.0, rest), "{optic:?} at rest");
+            assert!(!look.cue(Cue::Active) && look.cue(Cue::Power));
+            assert_eq!((look.level(Signal::A), look.level(Signal::Alt)), (-60, rest as i8));
+            let (front, right, look) = settle(&[Key::W, Key::S], true);
+            assert_eq!((front, right), (-60.0, 0.0), "{optic:?} thrown");
+            assert!(look.cue(Cue::Active) && look.cue(Cue::On(Signal::B)));
+            assert_eq!(look.level(Signal::Out), -60);
+            let (front, right, look) = settle(&[Key::W, Key::S], false);
+            assert_eq!((front, right), (0.0, rest), "{optic:?} without power rests");
+            assert!(!look.cue(Cue::Active) && !look.cue(Cue::Power));
+        }
+    }
+
+    /// Stacked on their studs, logic parts share power (a gate on a gate
+    /// on a battery has it), but not signals: a light pipe lying on a
+    /// switch isn't lit by it.
+    #[test]
+    fn stacked_parts_share_power_not_signals() {
+        let plate = I64Vec3::new(4, 1, 4);
+        let parts = [
+            part(0, 0, 0, plate, Role::Battery(BATTERY)),
+            part(0, 1, 0, plate, Role::Gate(Gate::Not, Dir::PosZ)),
+            part(0, 2, 0, plate, Role::Optic(Optic::Relay, Dir::PosZ)),
+            part(0, 3, 0, I64Vec3::new(2, 1, 4), Role::Switch(true)),
+            part(0, 4, 0, I64Vec3::new(2, 1, 4), Role::Fiber),
+        ];
+        let (of, nets) = networks(&parts, |_| true);
+        assert!(of[..4].iter().all(|&n| n == of[0]), "{of:?}");
+        assert!(nets[of[0]].capacity > 0.0);
+        let c = circuit(&parts);
+        let mut s = vec![0.0; c.signals];
+        for _ in 0..4 {
+            s = c.step(&s, &vec![true; c.elements.len()], true, &Input::default());
+        }
+        assert_eq!(s[c.fiber[4].unwrap()], 0.0, "the switch lights only pipes beside it");
     }
 }

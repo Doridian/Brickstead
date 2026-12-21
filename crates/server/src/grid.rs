@@ -22,7 +22,7 @@ use superbrick_common::kinetic::{self, Turning};
 use superbrick_common::lattice::{SECTION_SIZE, SectionPos};
 use superbrick_common::power::{self, Circuit, Flow, Part, Role, Roles, SLOTS};
 use superbrick_common::section::Section;
-use superbrick_common::shape::{ShapeId, ShapeRegistry};
+use superbrick_common::shape::{PartLook, ShapeId, ShapeRegistry};
 
 /// Sections looked at per tick.
 pub const INDEX_PER_TICK: usize = 96;
@@ -50,6 +50,8 @@ pub struct Changes {
     pub spins: Vec<(I64Vec3, f32)>,
     /// Batteries whose gauge changed, and how many segments it shows.
     pub batteries: Vec<(I64Vec3, u8)>,
+    /// Logic parts whose look changed, and to what.
+    pub looks: Vec<(I64Vec3, PartLook)>,
 }
 
 impl Changes {
@@ -60,6 +62,7 @@ impl Changes {
 
             && self.spins.is_empty()
             && self.batteries.is_empty()
+            && self.looks.is_empty()
     }
 }
 
@@ -154,6 +157,8 @@ pub struct Grid {
     servos: HashMap<I64Vec3, (Turning, f64)>,
     /// Batteries, and how full (in gauge segments).
     levels: HashMap<I64Vec3, u8>,
+    /// Logic parts not at rest, and how they look.
+    looks: HashMap<I64Vec3, PartLook>,
     /// How full batteries not in a group are (0 to 1): those whose group
     /// broke up, to be one store again with whatever they join; and those
     /// saved, for when they're looked at.
@@ -201,6 +206,7 @@ impl Grid {
             lit_pipes: HashMap::new(),
             spinning: HashMap::new(),
             levels: HashMap::new(),
+            looks: HashMap::new(),
             fills,
             last: None,
             tables: HashMap::new(),
@@ -215,6 +221,11 @@ impl Grid {
     /// Batteries, and how many of their gauge's segments are lit.
     pub fn levels(&self) -> &HashMap<I64Vec3, u8> {
         &self.levels
+    }
+
+    /// Logic parts not at rest, and how they look (§5.3).
+    pub fn looks(&self) -> &HashMap<I64Vec3, PartLook> {
+        &self.looks
     }
 
     pub fn lit_lamps(&self) -> &HashSet<I64Vec3> {
@@ -653,11 +664,13 @@ impl Grid {
             touched.extend(g.pipes.iter().map(|p| p.0));
             touched.extend(g.turning.iter().map(|t| t.0));
             touched.extend(g.batteries.iter().map(|b| b.0));
+            touched.extend(g.circuit.elements.iter().map(|e| g.all[e.part].pos));
+            touched.extend(g.circuit.relays.iter().map(|r| g.all[r.0].pos));
         }
         if touched.is_empty() {
             return Changes::default();
         }
-        let before: Vec<(I64Vec3, bool, i8, f32, Option<u8>)> = touched
+        let before: Vec<(I64Vec3, bool, i8, f32, Option<u8>, PartLook)> = touched
             .iter()
             .map(|&p| {
                 (
@@ -666,10 +679,13 @@ impl Grid {
                     self.lit_pipes.get(&p).copied().unwrap_or(0),
                     self.spinning.get(&p).copied().unwrap_or(0.0),
                     self.levels.get(&p).copied(),
+                    self.looks.get(&p).copied().unwrap_or_default(),
                 )
             })
             .collect();
+        let sunny = self.suns[slot] > 0.02;
         for p in &touched {
+            self.looks.remove(p);
             self.levels.remove(p);
             self.lit_lamps.remove(p);
             self.lit_pipes.remove(p);
@@ -694,6 +710,11 @@ impl Grid {
             }
             for &(p, i) in &g.batteries {
                 self.levels.insert(p, g.flows[g.of[i]].gauge());
+            }
+            for (i, look) in g.circuit.looks(signals, |i| g.powered(i), sunny, &power::Input::default()) {
+                if look != PartLook::default() {
+                    self.looks.insert(g.all[i].pos, look);
+                }
             }
             if !g.turning.is_empty() {
                 let parts: Vec<Turning> = g.turning.iter().map(|t| t.2).collect();
@@ -729,7 +750,11 @@ impl Grid {
             }
         }
         let mut out = Changes::default();
-        for (p, lamp, pipe, spin, level) in before {
+        for (p, lamp, pipe, spin, level, look) in before {
+            let now = self.looks.get(&p).copied().unwrap_or_default();
+            if now != look {
+                out.looks.push((p, now));
+            }
             let now = self.levels.get(&p).copied();
             if now != level {
                 out.batteries.push((p, now.unwrap_or(0)));
@@ -952,6 +977,52 @@ mod tests {
             build("switch_on").contains(&lamp),
             "dark with the relay closed"
         );
+    }
+
+    /// A light relay passes the light at its back on out of its front
+    /// while a switch beside it is on, and players are told how it looks:
+    /// its shutter open, the light through it.
+    #[test]
+    fn light_relays_pass_light_and_show_it() {
+        use superbrick_common::shape::{Cue, Signal};
+        let reg = ShapeRegistry::builtin();
+        let build = |control: &str| {
+            let mut world = World::new();
+            let mut touched = HashSet::new();
+            let mut put = |name: &str, c: Colour, p: [i64; 3]| {
+                touched.insert(place(&mut world, &reg, name, c, p));
+            };
+            put("plate_6x6", colour::COPPER, [0, 0, -20]);
+            put("solar_panel_2x2", colour::BLACK, [0, 4, -20]);
+            put("relay_optic", colour::TEAL, [20, 4, 20]);
+            // Its back, lit by a switch.
+            put("light_pipe_1x2", colour::WHITE, [20, 4, 0]);
+            put("switch_on", colour::RED, [20, 4, -20]);
+            // Its left, and the switch working it.
+            put("light_pipe_1x2", colour::WHITE, [10, 4, 20]);
+            put(control, colour::RED, [0, 4, 20]);
+            // Its front.
+            put("light_pipe_1x2", colour::WHITE, [20, 4, 40]);
+            let mut grid = Grid::new(&reg, HashMap::new(), HashMap::new());
+            for &s in &touched {
+                grid.set(&reg, s, world.section(s));
+            }
+            let mut looks = Vec::new();
+            for _ in 0..8 {
+                looks.extend(grid.update(0.5, true).looks);
+            }
+            let relay = I64Vec3::new(20, 4, 20);
+            let told = looks.iter().rev().find(|l| l.0 == relay).map(|l| l.1);
+            assert_eq!(told, grid.looks().get(&relay).copied(), "players were told");
+            let front = grid.lit_pipes().get(&I64Vec3::new(20, 4, 40)).copied();
+            (front, grid.looks()[&relay])
+        };
+        let (front, look) = build("switch_off");
+        assert_eq!(front, None, "shut");
+        assert!(look.cue(Cue::Power) && !look.cue(Cue::Active) && look.level(Signal::A) == 100);
+        let (front, look) = build("switch_on");
+        assert_eq!(front, Some(100), "open");
+        assert!(look.cue(Cue::Active) && look.level(Signal::Out) == 100);
     }
 
     /// A relay whose lamp draws on the network that works its switch

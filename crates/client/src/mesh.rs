@@ -29,7 +29,7 @@ use superbrick_common::colour::{is_clear, is_glass};
 
 use superbrick_common::lattice::{SectionPos, UNITS_PER_STUD, UnitBox};
 use superbrick_common::orientation::Dir;
-use superbrick_common::shape::{ConnectorKind, ShapeRegistry};
+use superbrick_common::shape::{BrickShape, Colour, ConnectorKind, PartLook, ShapeRegistry};
 use superbrick_common::swell;
 use superbrick_common::world::World;
 
@@ -152,6 +152,33 @@ struct Side {
     carry: Vec<Rect>,
 }
 
+/// The colour each of a brick's solid boxes is drawn in, or None for one
+/// not drawn (a logic part's shutter moved away): a brick of colour
+/// `colour`, with setting `state`.
+fn box_colours(sh: &BrickShape, colour: Colour, state: u32) -> Vec<Option<Colour>> {
+    let Some(p) = &sh.paint else {
+        return vec![Some(colour); sh.solid.len()];
+    };
+    let look = if colour == superbrick_common::colour::LOOKED {
+        PartLook(state)
+    } else {
+        PartLook::default()
+    };
+    (0..sh.solid.len())
+        .map(|i| match p.gauge.iter().position(|&g| g == i) {
+            // A battery's gauge, lit as far as it's full.
+            Some(k) => Some(
+                if superbrick_common::colour::gauge_level(colour).is_some_and(|l| (k as u8) < l) {
+                    superbrick_common::colour::GAUGE_ON
+                } else {
+                    p.boxes[i]
+                },
+            ),
+            None => p.colour_of(i, look),
+        })
+        .collect()
+}
+
 /// Face index of a direction (the numbering used by [`Quad`]).
 fn face_of(d: Dir) -> u8 {
     match d {
@@ -215,7 +242,6 @@ pub fn mesh_section_with(
         }
         let paint = sh.paint.as_ref();
         let base = paint.map_or(brick.kind.colour, |p| p.base());
-        let planes = &mut layers[layer(base)];
         let b = sh.placed_bounds(brick.orient).translate(origin);
         extent = Some(extent.map_or(b, |e| UnitBox::new(e.min.min(b.min), e.max.max(b.max))));
         let offset = sh.placement_offset(brick.orient) + origin;
@@ -240,6 +266,7 @@ pub fn mesh_section_with(
             && drawn_as_boxes
         {
             let cap = paint.map_or(base, |p| p.boxes[l]);
+            let planes = &mut layers[layer(cap)];
             let key = superbrick_common::power::Key::of_state(brick.state);
             let placed = sh.placement_offset(brick.orient) + origin;
             for (strip, legend) in label_strips(local, key) {
@@ -254,20 +281,11 @@ pub fn mesh_section_with(
                 }
             }
         }
+        let colours = box_colours(sh, brick.kind.colour, brick.state);
         for (i, b) in sh.placed_solid(brick.orient).enumerate() {
-            let colour = match paint {
-                // A battery's gauge, lit as far as it's full.
-                Some(p) => match p.gauge.iter().position(|&g| g == i) {
-                    Some(k)
-                        if superbrick_common::colour::gauge_level(brick.kind.colour)
-                            .is_some_and(|l| (k as u8) < l) =>
-                    {
-                        superbrick_common::colour::GAUGE_ON
-                    }
-                    _ => p.boxes[i],
-                },
-                None => brick.kind.colour,
-            };
+            let Some(colour) = colours[i] else { continue };
+            // A glass case and what's inside it each go with their kind.
+            let planes = &mut layers[layer(if drawn_as_boxes { colour } else { base })];
             for (face, plane, rect) in faces(b.translate(origin)) {
                 if label == Some(i) && face == up {
                     continue;
@@ -309,8 +327,8 @@ pub fn mesh_section_with(
             let p = brick.orient.apply(c.pos) + offset;
             let face = face_of(brick.orient.apply_dir(c.dir));
             let a = (face / 2) as usize;
-            let side = planes.entry((face, p[a])).or_default();
             let colour = paint.map_or(brick.kind.colour, |p| p.studs);
+            let side = layers[layer(colour)].entry((face, p[a])).or_default();
             side.studs.push((p[(a + 1) % 3], p[(a + 2) % 3], colour.0));
         }
     }
@@ -329,13 +347,13 @@ pub fn mesh_section_with(
     let query = UnitBox::new(extent.min - 1, extent.max + 1).to_world(origin);
     world.query(reg, query, |_, brick| {
         let at = (brick.pos - origin).as_ivec3();
-        let hides = if is_clear(brick.kind.colour) {
-            1..
-        } else {
-            0..
-        };
         let sh = shape(brick.kind.shape);
-        for b in sh.placed_solid(brick.orient) {
+        let colours = box_colours(sh, brick.kind.colour, brick.state);
+        for (b, colour) in sh.placed_solid(brick.orient).zip(colours) {
+            // Opaque boxes hide any face against them, see-through ones
+            // only see-through faces; one not drawn, none.
+            let Some(colour) = colour else { continue };
+            let hides = if is_clear(colour) { 1.. } else { 0.. };
             for (face, plane, rect) in faces(b.translate(at)) {
                 for planes in &mut layers[hides.clone()] {
                     if let Some(side) = planes.get_mut(&(face ^ 1, plane)) {
@@ -1178,5 +1196,60 @@ mod tests {
         let glass_quads = &m.quads[m.quads.len() - 9..];
         assert!(glass_quads.iter().all(|q| q.colour_index() == glass.0));
         assert_eq!(m.glass_studs, 2);
+    }
+
+    /// A logic part's insides follow its look: with none, its shutter is
+    /// at rest, its fibres dark and its power light red; looking powered
+    /// with its input on, the shutter moves across, its input glows and
+    /// the light goes green. Its glass is drawn as glass, its floor and
+    /// studs not.
+    #[test]
+    fn logic_parts_show_what_they_do() {
+        use superbrick_common::colour;
+        use superbrick_common::shape::{Cue, Look, PartLook, Signal};
+        let reg = ShapeRegistry::builtin();
+        let shape = reg.by_name("gate_not").unwrap();
+        let paint = reg.get(shape).unwrap().paint.clone().unwrap();
+        let shutter = |when: bool| {
+            paint
+                .looks
+                .iter()
+                .find(|l| l.1 == Look::Show(Cue::On(Signal::A), when))
+                .unwrap()
+                .0
+        };
+        let mesh = |colour: Colour, state: u32| {
+            let mut world = World::new();
+            world
+                .place(
+                    &reg,
+                    Brick {
+                        kind: BrickKind { shape, colour },
+                        pos: I64Vec3::new(100, 12, 100),
+                        orient: Orientation::yaw(0),
+                        flags: BrickFlags::default(),
+                        state,
+                    },
+                )
+                .unwrap();
+            let m = mesh_section(&reg, &world, SectionPos::containing(I64Vec3::ZERO));
+            let colours: Vec<u16> = m.quads.iter().map(|q| q.colour_index()).collect();
+            let glass = &m.quads[m.quads.len() - m.glass_quads as usize..];
+            assert!(glass.iter().all(|q| q.colour_index() == colour::GLASS.0 || q.colour_index() == colour::FIBER_OFF.0));
+            assert!(m.studs.len() >= 4, "studs on top");
+            colours
+        };
+        let has = |c: &[u16], k: Colour| c.contains(&k.0);
+        let rest = mesh(colour::RED, 0);
+        assert!(has(&rest, colour::RED) && !has(&rest, colour::LIME), "unpowered");
+        assert!(!has(&rest, colour::fiber(100)));
+        assert_eq!(box_colours(reg.get(shape).unwrap(), colour::RED, 0)[shutter(true)], None);
+        assert!(box_colours(reg.get(shape).unwrap(), colour::RED, 0)[shutter(false)].is_some());
+        let look = PartLook::default().with(Signal::A, 1.0).powered(true);
+        let on = mesh(colour::LOOKED, look.0);
+        assert!(has(&on, colour::LIME), "powered");
+        assert!(has(&on, colour::fiber(100)), "its input lit");
+        let drawn = box_colours(reg.get(shape).unwrap(), colour::LOOKED, look.0);
+        assert!(drawn[shutter(true)].is_some() && drawn[shutter(false)].is_none(), "shutter across");
     }
 }
