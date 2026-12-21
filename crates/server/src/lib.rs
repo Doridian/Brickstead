@@ -190,19 +190,18 @@ type SavedRotor = ([i64; 3], [i64; 3], u8, f64, f32);
 /// list of the pipes.
 #[derive(Default, bitcode::Encode, bitcode::Decode)]
 struct SavedSignals {
-    pipes: Vec<[i64; 3]>,
+    /// Pipes carrying a signal, at what level (percent).
+    pipes: Vec<([i64; 3], i8)>,
     batteries: Vec<([i64; 3], f32)>,
 }
 
-const SIGNALS_MAGIC: &[u8] = b"SBS2";
+const SIGNALS_MAGIC: &[u8] = b"SBS3";
 
+/// Saved signals; from before signals had levels, none.
 fn read_signals(data: &[u8]) -> Result<SavedSignals, bitcode::Error> {
     match data.strip_prefix(SIGNALS_MAGIC) {
         Some(rest) => bitcode::decode(rest),
-        None => Ok(SavedSignals {
-            pipes: bitcode::decode(data)?,
-            batteries: Vec::new(),
-        }),
+        None => Ok(SavedSignals::default()),
     }
 }
 
@@ -451,7 +450,7 @@ struct Construct {
     machine: Option<superbrick_common::machine::Machine>,
     keys: u64,
     /// Its pipes and fibres lit, as players were last told.
-    lit: Vec<[i64; 3]>,
+    lit: Vec<([i64; 3], i8)>,
     /// How full its batteries are, 0 to 1, by brick position (as in
     /// `bricks`), when its machine last stopped; and their gauges as
     /// players were last told.
@@ -630,7 +629,11 @@ impl Server {
             }
             _ => SavedSignals::default(),
         };
-        let lit_pipes: HashSet<I64Vec3> = signals.pipes.into_iter().map(I64Vec3::from_array).collect();
+        let lit_pipes: HashMap<I64Vec3, i8> = signals
+            .pipes
+            .into_iter()
+            .map(|(p, l)| (I64Vec3::from_array(p), l))
+            .collect();
         let fills: HashMap<I64Vec3, f32> = signals
             .batteries
             .into_iter()
@@ -831,8 +834,7 @@ impl Server {
                     reset: true,
                     lamps_on: all(self.grid.lit_lamps()),
                     lamps_off: Vec::new(),
-                    pipes_on: all(self.grid.lit_pipes()),
-                    pipes_off: Vec::new(),
+                    pipes: self.grid.lit_pipes().iter().map(|(p, &l)| (p.to_array(), l)).collect(),
                     spins: self
                         .grid
                         .spinning()
@@ -1058,16 +1060,13 @@ impl Server {
         if changes.is_empty() {
             return;
         }
-        self.signals_unsaved |= !changes.pipes.0.is_empty()
-            || !changes.pipes.1.is_empty()
-            || !changes.batteries.is_empty();
+        self.signals_unsaved |= !changes.pipes.is_empty() || !changes.batteries.is_empty();
         let arr = |v: &[I64Vec3]| v.iter().map(|p| p.to_array()).collect::<Vec<_>>();
         let msg = ServerMsg::Lit {
             reset: false,
             lamps_on: arr(&changes.lamps.0),
             lamps_off: arr(&changes.lamps.1),
-            pipes_on: arr(&changes.pipes.0),
-            pipes_off: arr(&changes.pipes.1),
+            pipes: changes.pipes.iter().map(|&(p, l)| (p.to_array(), l)).collect(),
             spins: changes
                 .spins
                 .iter()
@@ -1738,10 +1737,10 @@ impl Server {
     /// batteries look, if that changed.
     fn light_up(&mut self, k: usize) {
         let c = &mut self.constructs[k];
-        let mut lit: Vec<[i64; 3]> = c
+        let mut lit: Vec<([i64; 3], i8)> = c
             .machine
             .as_ref()
-            .map(|m| m.lit().into_iter().map(|p| p.to_array()).collect())
+            .map(|m| m.lit().into_iter().map(|(p, l)| (p.to_array(), l)).collect())
             .unwrap_or_default();
         lit.sort_unstable();
         let levels = c.levels_now();
@@ -2200,7 +2199,7 @@ impl Server {
             && self.signals_unsaved
         {
             let saved = SavedSignals {
-                pipes: self.grid.saved_pipes().iter().map(|p| p.to_array()).collect(),
+                pipes: self.grid.saved_pipes().iter().map(|&(p, l)| (p.to_array(), l)).collect(),
                 batteries: self
                     .grid
                     .saved_fills()

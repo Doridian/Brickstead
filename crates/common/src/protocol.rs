@@ -282,18 +282,20 @@ pub enum ServerMsg {
     /// many gauge segments its batteries show (those not said: none).
     ConstructLit {
         id: u32,
-        pipes: Vec<[i64; 3]>,
+        /// Its pipes carrying a signal, and at what level (percent, -100
+        /// to 100, never 0).
+        pipes: Vec<([i64; 3], i8)>,
         batteries: Vec<([i64; 3], u8)>,
     },
-    /// Lamps and light pipes (by brick position) that went on and off
-    /// (§5.2, §5.3); with `reset`, the lit ones are all of them. Lamps
-    /// and pipes not lit are drawn dark.
+    /// Lamps (by brick position) that went on and off (§5.2), and light
+    /// pipes whose signal level changed (§5.3; percent, -100 to 100, 0
+    /// for none); with `reset`, the lit ones are all of them. Lamps and
+    /// pipes not lit are drawn dark.
     Lit {
         reset: bool,
         lamps_on: Vec<[i64; 3]>,
         lamps_off: Vec<[i64; 3]>,
-        pipes_on: Vec<[i64; 3]>,
-        pipes_off: Vec<[i64; 3]>,
+        pipes: Vec<([i64; 3], i8)>,
         /// Turning parts (§5.5) whose speed changed, in radians per
         /// second about their world axis; 0 for stopped. With `reset`,
         /// all that turn.

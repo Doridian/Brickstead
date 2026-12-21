@@ -1,7 +1,7 @@
 //! Which lamps and light pipes are lit (§5.2, §5.3), as the server says
 //! (`ServerMsg::Lit`): it runs the power networks and the logic, so every
 //! player sees the same. Unlit lamps are drawn and lit as
-//! `colour::LAMP_OFF`, light pipes as `FIBER_ON` or `FIBER_OFF`: the
+//! `colour::LAMP_OFF`, light pipes by their level (`colour::fiber`): the
 //! snapshot a mesh job gets has them recoloured, so meshing and lighting
 //! needn't know about power at all. Batteries are recoloured to say how
 //! full they are (`colour::BATTERY_0` on), which their gauges show.
@@ -32,7 +32,8 @@ pub struct Toggled {
 pub struct Power {
     roles: Roles,
     lamps: HashSet<I64Vec3>,
-    pipes: HashSet<I64Vec3>,
+    /// Pipes carrying a signal, at what level (percent).
+    pipes: HashMap<I64Vec3, i8>,
     /// Batteries, and how many of their gauge's segments are lit.
     levels: HashMap<I64Vec3, u8>,
     /// Whether each section has lamps or light pipes, as it was.
@@ -44,7 +45,7 @@ impl Power {
         Self {
             roles: Roles::new(reg),
             lamps: HashSet::new(),
-            pipes: HashSet::new(),
+            pipes: HashMap::new(),
             levels: HashMap::new(),
             drawn: HashMap::new(),
         }
@@ -55,7 +56,7 @@ impl Power {
         &mut self,
         reset: bool,
         lamps: (Vec<[i64; 3]>, Vec<[i64; 3]>),
-        pipes: (Vec<[i64; 3]>, Vec<[i64; 3]>),
+        pipes: Vec<([i64; 3], i8)>,
     ) -> Toggled {
         fn apply(
             set: &mut HashSet<I64Vec3>,
@@ -71,9 +72,23 @@ impl Power {
             *set = new;
             changed
         }
+        let mut changed: Vec<I64Vec3> = Vec::new();
+        if reset {
+            changed.extend(self.pipes.keys());
+            self.pipes.clear();
+        }
+        for (p, l) in pipes {
+            let p = I64Vec3::from_array(p);
+            let was = if l == 0 { self.pipes.remove(&p) } else { self.pipes.insert(p, l) };
+            if was != Some(l) {
+                changed.push(p);
+            }
+        }
+        changed.sort_unstable_by_key(|p| p.to_array());
+        changed.dedup();
         Toggled {
             lamps: apply(&mut self.lamps, reset, lamps),
-            pipes: apply(&mut self.pipes, reset, pipes),
+            pipes: changed,
         }
     }
 
@@ -150,15 +165,16 @@ impl Power {
 }
 
 /// Section `pos` recoloured for drawing: its lamps lit if `lamp` says so
-/// (by brick position), its pipes and fibres lit if in `pipes` (a fibre
-/// by its first end), its batteries as full as `level` says.
+/// (by brick position), its pipes and fibres lit at their level in
+/// `pipes` (a fibre by its first end), its batteries as full as `level`
+/// says.
 pub fn recolour(
     roles: &Roles,
     reg: &ShapeRegistry,
     pos: SectionPos,
     section: &Arc<Section>,
     lamp: &dyn Fn(I64Vec3) -> bool,
-    pipes: &HashSet<I64Vec3>,
+    pipes: &HashMap<I64Vec3, i8>,
     level: &dyn Fn(I64Vec3) -> Option<u8>,
 ) -> Arc<Section> {
     let origin = pos.origin();
@@ -167,8 +183,7 @@ pub fn recolour(
         .filter_map(|(slot, b)| {
             let at = origin + b.pos.get().as_i64vec3();
             let c = match roles.of(&b) {
-                Some(Role::Fiber) if pipes.contains(&at) => colour::FIBER_ON,
-                Some(Role::Fiber) => colour::FIBER_OFF,
+                Some(Role::Fiber) => colour::fiber(pipes.get(&at).copied().unwrap_or(0)),
                 Some(Role::Lamp) if !lamp(at) => colour::LAMP_OFF,
                 Some(Role::Battery(_)) => Colour(colour::BATTERY_0.0 + level(at)? as u16),
                 _ => return None,
@@ -181,12 +196,7 @@ pub fn recolour(
         .iter()
         .filter(|c| c.kind == CableKind::Fiber)
         .map(|c| {
-            let lit = pipes.contains(&(origin + c.a.as_i64vec3()));
-            let colour = if lit {
-                colour::FIBER_ON
-            } else {
-                colour::FIBER_OFF
-            };
+            let colour = colour::fiber(pipes.get(&(origin + c.a.as_i64vec3())).copied().unwrap_or(0));
             (*c, LocalCable { colour, ..*c })
         })
         .filter(|(c, d)| c != d)
@@ -269,15 +279,22 @@ mod tests {
             colours(&mut power),
             vec![colour::LAMP_OFF, colour::FIBER_OFF]
         );
-        let t = power.lit(
-            false,
-            (vec![[100, 12, 100]], vec![]),
-            (vec![[200, 12, 100]], vec![]),
-        );
+        let t = power.lit(false, (vec![[100, 12, 100]], vec![]), vec![([200, 12, 100], 100)]);
         assert_eq!(t.lamps, vec![I64Vec3::new(100, 12, 100)]);
         assert_eq!(t.pipes, vec![I64Vec3::new(200, 12, 100)]);
-        assert_eq!(colours(&mut power), vec![colour::LAMP, colour::FIBER_ON]);
-        let t = power.lit(true, (vec![[100, 12, 100]], vec![]), (vec![], vec![]));
+        let full = colour::fiber(100);
+        let mut want = vec![colour::LAMP, full];
+        want.sort_by_key(|c| c.0);
+        assert_eq!(colours(&mut power), want);
+        // Weaker, and the other way: dimmer, and red.
+        let t = power.lit(false, (vec![], vec![]), vec![([200, 12, 100], -30)]);
+        assert_eq!(t.pipes.len(), 1);
+        let red = colour::fiber(-30);
+        assert!(colour::is_lit_fiber(red) && red != full);
+        let mut want = vec![colour::LAMP, red];
+        want.sort_by_key(|c| c.0);
+        assert_eq!(colours(&mut power), want);
+        let t = power.lit(true, (vec![[100, 12, 100]], vec![]), vec![]);
         assert!(t.lamps.is_empty());
         assert_eq!(t.pipes.len(), 1);
         assert_eq!(colours(&mut power), vec![colour::LAMP, colour::FIBER_OFF]);

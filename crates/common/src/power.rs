@@ -112,27 +112,140 @@ impl Key {
         KEY_NAMES[self.0 as usize]
     }
 
-    /// What a key sensor set to `state` reads: W unless set.
+    /// What a key sensor set to `state` reads (its low byte): W unless
+    /// set.
     pub fn of_state(state: u32) -> Key {
-        Key::from_code(state).unwrap_or(Key::W)
+        Key::from_code(state & 0xff).unwrap_or(Key::W)
     }
 }
 
-/// Whether a brick of `shape` can have setting `state`: a key sensor a
-/// key's code, anything 0.
+/// Signal levels (§5.3) are set in steps of 5%, from -100% to +100%.
+pub const LEVEL_STEP: f32 = 0.05;
+/// Steps from +100% down to -100%.
+pub const LEVEL_STEPS: u32 = 40;
+
+/// The level a key sensor set to `state` drives its fibres at while its
+/// key is held: its second byte, in steps down from +100% (so 0, as
+/// built, is +100%).
+pub fn key_level(state: u32) -> f32 {
+    1.0 - ((state >> 8) & 0xff).min(LEVEL_STEPS) as f32 * LEVEL_STEP
+}
+
+/// A key sensor's state for reading `key` and driving at `level` (rounded
+/// to a step).
+pub fn key_state(key: Key, level: f32) -> u32 {
+    let steps = ((1.0 - level.clamp(-1.0, 1.0)) / LEVEL_STEP).round() as u32;
+    let code = if key == Key::W { 0 } else { key.code() };
+    code | steps.min(LEVEL_STEPS) << 8
+}
+
+/// How an attenuator or amplifier changes a signal: by a fixed amount,
+/// or by a share of it, in steps of 5% up to 100%. Kept in its brick's
+/// state: the step in its low byte (0 as built: 50%), and bit 8 for a
+/// fixed amount.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Gain {
+    pub fixed: bool,
+    pub step: u8,
+}
+
+/// Steps of a [`Gain`]'s amount.
+pub const GAIN_STEPS: u8 = 20;
+const GAIN_DEFAULT: u8 = 10;
+
+impl Default for Gain {
+    fn default() -> Self {
+        Gain {
+            fixed: false,
+            step: GAIN_DEFAULT,
+        }
+    }
+}
+
+impl Gain {
+    pub fn from_state(state: u32) -> Option<Gain> {
+        if state >> 9 != 0 {
+            return None;
+        }
+        let step = match (state & 0xff) as u8 {
+            0 => GAIN_DEFAULT,
+            s if s <= GAIN_STEPS => s,
+            _ => return None,
+        };
+        Some(Gain {
+            fixed: state & 0x100 != 0,
+            step,
+        })
+    }
+
+    pub fn state(self) -> u32 {
+        let step = if self.step == GAIN_DEFAULT { 0 } else { self.step as u32 };
+        step | (self.fixed as u32) << 8
+    }
+
+    /// How much, 0.05 to 1: a level, or a share.
+    pub fn amount(self) -> f32 {
+        self.step as f32 * LEVEL_STEP
+    }
+
+    /// `v` made weaker, towards 0 but never past it.
+    pub fn down(self, v: f32) -> f32 {
+        if self.fixed {
+            v.signum() * (v.abs() - self.amount()).max(0.0)
+        } else {
+            v * (1.0 - self.amount())
+        }
+    }
+
+    /// `v` made stronger, the way it already is (nothing stays nothing),
+    /// at most to ±1.
+    pub fn up(self, v: f32) -> f32 {
+        if v == 0.0 {
+            0.0
+        } else if self.fixed {
+            v.signum() * (v.abs() + self.amount()).min(1.0)
+        } else {
+            (v * (1.0 + self.amount())).clamp(-1.0, 1.0)
+        }
+    }
+}
+
+/// A one-way signal piece (§5.3): it reads the fibres at its back and
+/// drives those at its front with what it makes of them, never the other
+/// way. Only an amplifier needs power.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Pass {
+    /// The same.
+    Diode,
+    /// The other way: its sign turned over.
+    Inverter,
+    Attenuator(Gain),
+    Amplifier(Gain),
+}
+
+/// Whether a brick of `shape` can have setting `state` (0 for
+/// anything).
 pub fn valid_state(reg: &ShapeRegistry, shape: ShapeId, state: u32) -> bool {
     state == 0
         || match reg.get(shape).map(|s| s.name.as_str()) {
-            Some("key_sensor") => Key::from_code(state).is_some(),
+            Some("key_sensor") => {
+                state >> 16 == 0
+                    && (state & 0xff == 0 || Key::from_code(state & 0xff).is_some())
+                    && (state >> 8) & 0xff <= LEVEL_STEPS
+            }
             Some("motor") => crate::kinetic::MotorSetting::from_state(state).is_some(),
+            Some("attenuator" | "amplifier") => Gain::from_state(state).is_some(),
             _ => false,
         }
 }
 
 /// Whether a brick of `shape` has settings to change: a key sensor (its
-/// key) or a motor (its speed and torque).
+/// key and level), a motor (its speed and torque), an attenuator or an
+/// amplifier (how much).
 pub fn configurable(reg: &ShapeRegistry, shape: ShapeId) -> bool {
-    reg.get(shape).is_some_and(|s| s.name == "key_sensor" || s.name == "motor")
+    reg.get(shape).is_some_and(|s| {
+        matches!(s.name.as_str(), "key_sensor" | "motor" | "attenuator" | "amplifier")
+    })
 }
 
 /// What a logic gate does with its inputs.
@@ -158,16 +271,20 @@ pub enum Role {
     Panel(f32),
     /// Holds this much energy.
     Battery(f32),
-    /// A light pipe: carries a signal, not power.
+    /// A light pipe: carries a signal, not power. Everything driving a
+    /// network of them adds up, at most ±1.
     Fiber,
     /// A gate whose output faces this way (its inputs are its left and
     /// right sides, or its back for NOT).
     Gate(Gate, Dir),
     /// A switch, on or off: drives the light pipes beside it.
     Switch(bool),
-    /// A key sensor: drives the light pipes beside it while the pilot of
-    /// the vehicle it's on holds its key.
-    Key(Key),
+    /// A key sensor: drives the light pipes beside it at its level while
+    /// the pilot of the vehicle it's on holds its key.
+    Key(Key, f32),
+    /// A one-way signal piece whose output faces this way (its input is
+    /// its back).
+    Pass(Pass, Dir),
     /// On while the sun is up: drives the light pipes beside it.
     Sensor,
     /// Carries power while a light pipe beside it is on, and otherwise
@@ -185,16 +302,18 @@ impl Role {
     pub fn is_power(self) -> bool {
         match self {
             Role::Fiber | Role::Belt(_) => false,
+            Role::Pass(p, _) => matches!(p, Pass::Amplifier(_)),
             Role::Turning(t) => t.kind == crate::kinetic::KineticKind::Motor,
             _ => true,
         }
     }
 
-    /// Whether it's logic that needs power: a gate, switch or sensor.
+    /// Whether it's logic that needs power: a gate, switch, sensor or
+    /// amplifier.
     pub fn is_logic(self) -> bool {
         matches!(
             self,
-            Role::Gate(..) | Role::Switch(_) | Role::Sensor | Role::Key(_)
+            Role::Gate(..) | Role::Switch(_) | Role::Sensor | Role::Key(..) | Role::Pass(Pass::Amplifier(_), _)
         )
     }
 }
@@ -242,7 +361,11 @@ impl Roles {
             ("pipe_1x2", Role::Fiber),
             ("pipe_1x4", Role::Fiber),
             ("pipe_1x8", Role::Fiber),
-            ("key_sensor", Role::Key(Key::W)),
+            ("key_sensor", Role::Key(Key::W, 1.0)),
+            ("diode", Role::Pass(Pass::Diode, Dir::PosZ)),
+            ("inverter", Role::Pass(Pass::Inverter, Dir::PosZ)),
+            ("attenuator", Role::Pass(Pass::Attenuator(Gain::default()), Dir::PosZ)),
+            ("amplifier", Role::Pass(Pass::Amplifier(Gain::default()), Dir::PosZ)),
         ] {
             if let Some(id) = reg.by_name(name) {
                 shapes.insert(id, role);
@@ -260,6 +383,7 @@ impl Roles {
         if let Some(&r) = self.shapes.get(&b.kind.shape) {
             Some(match r {
                 Role::Gate(g, d) => Role::Gate(g, b.orient.apply_dir(d)),
+                Role::Pass(p, d) => Role::Pass(p, b.orient.apply_dir(d)),
                 r => r,
             })
         } else if b.kind.colour == colour::LAMP {
@@ -288,7 +412,8 @@ pub struct Part {
 }
 
 /// The parts among a section's bricks; `origin` is the section's. A key
-/// sensor reads the key it's set to.
+/// sensor reads the key it's set to, at its level; an attenuator or
+/// amplifier changes signals by what it's set to.
 pub fn parts(
     reg: &ShapeRegistry,
     roles: &Roles,
@@ -299,7 +424,15 @@ pub fn parts(
     bricks
         .filter_map(|b| {
             let role = match roles.of(&b) {
-                Some(Role::Key(_)) => Some(Role::Key(Key::of_state(b.state))),
+                Some(Role::Key(..)) => Some(Role::Key(Key::of_state(b.state), key_level(b.state))),
+                Some(Role::Pass(Pass::Attenuator(_), d)) => Some(Role::Pass(
+                    Pass::Attenuator(Gain::from_state(b.state).unwrap_or_default()),
+                    d,
+                )),
+                Some(Role::Pass(Pass::Amplifier(_), d)) => Some(Role::Pass(
+                    Pass::Amplifier(Gain::from_state(b.state).unwrap_or_default()),
+                    d,
+                )),
                 r => r,
             };
             let role = role.or_else(|| {
@@ -543,24 +676,39 @@ impl Flow {
     }
 }
 
+/// A level as sent and kept for drawing: whole percent, -100 to 100.
+pub fn level_code(v: f32) -> i8 {
+    (v.clamp(-1.0, 1.0) * 100.0).round() as i8
+}
+
+/// The level of the signal networks `nets` together: what they carry
+/// added up, at most ±1.
+pub fn level(signals: &[f32], nets: &[usize]) -> f32 {
+    nets.iter()
+        .map(|&n| signals.get(n).copied().unwrap_or(0.0))
+        .sum::<f32>()
+        .clamp(-1.0, 1.0)
+}
+
 /// What each of `nets` power networks would draw now if it had power
-/// (`of`: each part's network): every gate, switch and sensor, lamps the
-/// circuit switches on (or nothing switches), and motors running.
-pub fn demand(parts: &[Part], of: &[usize], nets: usize, circuit: &Circuit, signals: &[bool]) -> Vec<f32> {
+/// (`of`: each part's network): every gate, switch, sensor and amplifier,
+/// lamps the circuit switches on (or nothing switches), and motors
+/// running (as much as they're asked to).
+pub fn demand(parts: &[Part], of: &[usize], nets: usize, circuit: &Circuit, signals: &[f32]) -> Vec<f32> {
     let mut out = vec![0.0; nets];
-    let on = |n: &[usize]| n.is_empty() || n.iter().any(|&n| signals.get(n).copied().unwrap_or(false));
+    let on = |n: &[usize]| n.is_empty() || level(signals, n) > 0.0;
     let switched: std::collections::HashMap<usize, &Vec<usize>> =
         circuit.lamps.iter().map(|(i, n)| (*i, n)).collect();
     let drive = circuit.motor_drive(signals);
     for (i, p) in parts.iter().enumerate() {
         let draw = match p.role {
-            Role::Gate(..) | Role::Switch(_) | Role::Sensor | Role::Key(_) => LOGIC,
+            r if r.is_logic() => LOGIC,
             Role::Lamp if switched.get(&i).is_none_or(|n| on(n)) => LAMP,
             Role::Turning(t)
                 if t.kind == crate::kinetic::KineticKind::Motor
                     && drive.get(&i).copied().unwrap_or(1.0) != 0.0 =>
             {
-                t.motor.power()
+                t.motor.power() * drive.get(&i).copied().unwrap_or(1.0).abs()
             }
             _ => 0.0,
         };
@@ -629,9 +777,9 @@ pub struct Circuit {
     pub lamps: Vec<(usize, Vec<usize>)>,
     /// Relays (their part index) and the signal networks that close them.
     pub relays: Vec<(usize, Vec<usize>)>,
-    /// Motors (their part index) and the signal networks at their forward
-    /// and reverse inputs.
-    pub motors: Vec<(usize, [Vec<usize>; 2])>,
+    /// Motors (their part index) and the signal networks along their
+    /// bodies.
+    pub motors: Vec<(usize, Vec<usize>)>,
 }
 
 /// Work out the circuit among `parts`.
@@ -714,7 +862,7 @@ pub fn circuit(parts: &[Part]) -> Circuit {
     let mut motors = Vec::new();
     for (i, p) in parts.iter().enumerate() {
         let (inputs, outputs) = match p.role {
-            Role::Gate(Gate::Not, front) => (
+            Role::Gate(Gate::Not, front) | Role::Pass(_, front) => (
                 [beside(p, &[opposite(front)]), Vec::new()],
                 beside(p, &[front]),
             ),
@@ -727,29 +875,15 @@ pub fn circuit(parts: &[Part]) -> Circuit {
             ),
             Role::Switch(_) | Role::Sensor => ([Vec::new(), Vec::new()], beside(p, &sides)),
             // A key sensor's fibres can plug into its top too.
-            Role::Key(_) => (
+            Role::Key(..) => (
                 [Vec::new(), Vec::new()],
                 beside(p, &[Dir::PosX, Dir::NegX, Dir::PosZ, Dir::NegZ, Dir::PosY]),
             ),
-            // A motor reads the pipes along its body: by the half nearest
-            // its output, forwards; by the back half, backwards.
+            // A motor reads the pipes along its body.
             Role::Turning(t) if t.kind == crate::kinetic::KineticKind::Motor => {
                 let a = t.axis as usize;
-                let mut halves = [Vec::new(), Vec::new()];
-                for d in Dir::ALL.into_iter().filter(|d| d.vec()[a] == 0) {
-                    for c in face(p, d) {
-                        let Some(&k) = cells.get(&c) else { continue };
-                        let mid = (c[a] as f64 + 0.5) * CELL[a] as f64;
-                        let along = (mid - t.lo as f64) * t.sign as f64;
-
-                        halves[usize::from(along >= crate::kinetic::MODULE as f64)].push(net_of[k]);
-                    }
-                }
-                for h in &mut halves {
-                    h.sort_unstable();
-                    h.dedup();
-                }
-                motors.push((i, halves));
+                let along: Vec<Dir> = Dir::ALL.into_iter().filter(|d| d.vec()[a] == 0).collect();
+                motors.push((i, beside(p, &along)));
                 continue;
             }
             Role::Lamp => {
@@ -783,71 +917,68 @@ pub fn circuit(parts: &[Part]) -> Circuit {
 }
 
 impl Circuit {
-    /// Which parts are relays carrying power, given `signals`.
-    pub fn closed(&self, signals: &[bool]) -> HashSet<usize> {
+    /// Which parts are relays carrying power, given `signals`: those a
+    /// signal above 0 reaches.
+    pub fn closed(&self, signals: &[f32]) -> HashSet<usize> {
         self.relays
             .iter()
-            .filter(|(_, by)| by.iter().any(|&n| signals.get(n).copied().unwrap_or(false)))
+            .filter(|(_, by)| level(signals, by) > 0.0)
             .map(|&(i, _)| i)
             .collect()
     }
 
-    /// Which way each motor (by part index) is asked to turn given
-    /// `signals`: 1 forwards, -1 backwards, 0 not at all. A motor nothing
-    /// is wired to runs forwards; one with a signal at only its forward
-    /// input runs forwards, at only its reverse input backwards, and
-    /// otherwise stands.
-    pub fn motor_drive(&self, signals: &[bool]) -> HashMap<usize, f32> {
-        let on = |nets: &[usize]| {
-            nets.iter()
-                .any(|&n| signals.get(n).copied().unwrap_or(false))
-        };
+    /// How each motor (by part index) is asked to turn given `signals`:
+    /// the level along it, -1 (backwards, full speed) to 1 (forwards). A
+    /// motor nothing is wired to runs forwards.
+    pub fn motor_drive(&self, signals: &[f32]) -> HashMap<usize, f32> {
         self.motors
             .iter()
-            .map(|(i, [f, r])| {
-                let d = if f.is_empty() && r.is_empty() {
-                    1.0
-                } else {
-                    match (on(f), on(r)) {
-                        (true, false) => 1.0,
-                        (false, true) => -1.0,
-                        _ => 0.0,
-                    }
-                };
-                (*i, d)
-            })
+            .map(|(i, by)| (*i, if by.is_empty() { 1.0 } else { level(signals, by) }))
             .collect()
     }
 
     /// One gate delay on: the signals that follow from `signals`, given
-    /// which elements have power (`powered`, by element), whether it's
-    /// day and which keys the pilot holds (by [`Key::bit`]).
-    pub fn step(&self, signals: &[bool], powered: &[bool], day: bool, keys: u64) -> Vec<bool> {
-        let mut out = vec![false; self.signals];
-        let on = |nets: &[usize]| {
-            nets.iter()
-                .any(|&n| signals.get(n).copied().unwrap_or(false))
-        };
+    /// which elements have power (`powered`, by element; only those that
+    /// need it look), whether it's day and which keys the pilot holds (by
+    /// [`Key::bit`]). Each network carries what drives it added up, at
+    /// most ±1. A gate reads a side as on above 0, and drives 1.
+    pub fn step(&self, signals: &[f32], powered: &[bool], day: bool, keys: u64) -> Vec<f32> {
+        let mut out = vec![0.0f32; self.signals];
+        let on = |nets: &[usize]| level(signals, nets) > 0.0;
+        let high = |b: bool| if b { 1.0 } else { 0.0 };
         for (e, &power) in self.elements.iter().zip(powered) {
-            if !power {
+            if e.role.is_logic() && !power {
                 continue;
             }
             let [a, b] = &e.inputs;
-            let high = match e.role {
-                Role::Switch(s) => s,
-                Role::Sensor => day,
-                Role::Key(k) => keys & k.bit() != 0,
-                Role::Gate(Gate::Not, _) => !on(a),
-                Role::Gate(Gate::And, _) => on(a) && on(b),
-                Role::Gate(Gate::Or, _) => on(a) || on(b),
-                Role::Gate(Gate::Xor, _) => on(a) != on(b),
-                _ => false,
+            let v = match e.role {
+                Role::Switch(s) => high(s),
+                Role::Sensor => high(day),
+                Role::Key(k, l) => {
+                    if keys & k.bit() != 0 {
+                        l
+                    } else {
+                        0.0
+                    }
+                }
+                Role::Gate(Gate::Not, _) => high(!on(a)),
+                Role::Gate(Gate::And, _) => high(on(a) && on(b)),
+                Role::Gate(Gate::Or, _) => high(on(a) || on(b)),
+                Role::Gate(Gate::Xor, _) => high(on(a) != on(b)),
+                Role::Pass(Pass::Diode, _) => level(signals, a),
+                Role::Pass(Pass::Inverter, _) => -level(signals, a),
+                Role::Pass(Pass::Attenuator(g), _) => g.down(level(signals, a)),
+                Role::Pass(Pass::Amplifier(g), _) => g.up(level(signals, a)),
+                _ => 0.0,
             };
-            if high {
+            if v != 0.0 {
                 for &o in &e.outputs {
-                    out[o] = true;
+                    out[o] += v;
                 }
             }
+        }
+        for v in &mut out {
+            *v = v.clamp(-1.0, 1.0);
         }
         out
     }
@@ -914,11 +1045,11 @@ mod tests {
         let net = |i: usize| c.fiber[i].unwrap();
         assert_eq!(c.lamps, vec![(8, vec![net(7)])]);
         let settle = |powered: &[bool], day: bool| {
-            let mut s = vec![false; c.signals];
+            let mut s = vec![0.0; c.signals];
             for _ in 0..4 {
                 s = c.step(&s, powered, day, 0);
             }
-            s
+            s.iter().map(|&v| v > 0.0).collect::<Vec<bool>>()
         };
         let all = vec![true; c.elements.len()];
         let s = settle(&all, true);
@@ -943,6 +1074,78 @@ mod tests {
         let c = circuit(&turned);
         assert_eq!(c.elements[0].outputs, vec![c.fiber[2].unwrap()]);
         assert_eq!(c.elements[0].inputs[0], vec![c.fiber[1].unwrap()]);
+    }
+
+    /// What drives a network adds up, at most ±1; an inverter turns its
+    /// back's level round, an attenuator takes a fixed amount off, an
+    /// amplifier (given power) adds a share on, each only from its back to
+    /// its front.
+    #[test]
+    fn signals_add_up_and_pass_one_way() {
+        let one = I64Vec3::ONE;
+        let pipe = |z: i64| part(0, 0, z, I64Vec3::new(2, 1, 1), Role::Fiber);
+        let pass = |z: i64, p: Pass| part(0, 0, z, I64Vec3::new(2, 1, 2), Role::Pass(p, Dir::PosZ));
+        let parts = [
+            // Keys into the first pipe: W full on, S half back, D full on.
+            pipe(-1),
+            part(-1, 0, -1, one, Role::Key(Key::W, 1.0)),
+            part(2, 0, -1, one, Role::Key(Key::S, -0.5)),
+            part(0, 0, -2, one, Role::Key(Key::D, 1.0)),
+            pass(0, Pass::Inverter),
+            pipe(2),
+            pass(3, Pass::Attenuator(Gain { fixed: true, step: 5 })),
+            pipe(5),
+            pass(6, Pass::Amplifier(Gain { fixed: false, step: 10 })),
+            pipe(8),
+            // A key on the last pipe, which doesn't reach back.
+            part(2, 0, 8, one, Role::Key(Key::A, 0.25)),
+        ];
+        let c = circuit(&parts);
+        let net = |i: usize| c.fiber[i].unwrap();
+        let amp = c.elements.iter().position(|e| matches!(e.role, Role::Pass(Pass::Amplifier(_), _))).unwrap();
+        let settle = |keys: &[Key], amp_power: bool| {
+            let mut powered = vec![true; c.elements.len()];
+            powered[amp] = amp_power;
+            let bits = keys.iter().fold(0, |b, k| b | k.bit());
+            let mut s = vec![0.0; c.signals];
+            for _ in 0..6 {
+                s = c.step(&s, &powered, true, bits);
+            }
+            [net(0), net(5), net(7), net(9)].map(|n| (s[n] * 1000.0).round() / 1000.0)
+        };
+        // Half on: turned round, a quarter off, half as much again.
+        assert_eq!(settle(&[Key::W, Key::S], true), [0.5, -0.5, -0.25, -0.375]);
+        // Two full on add up to no more than full.
+        assert_eq!(settle(&[Key::W, Key::D], true), [1.0, -1.0, -0.75, -1.0]);
+        // A fixed amount off never goes past 0.
+        assert_eq!(settle(&[Key::S], true), [-0.5, 0.5, 0.25, 0.375]);
+        // The last key adds to the amplifier's output, and nothing back.
+        assert_eq!(settle(&[Key::W, Key::S, Key::A], true), [0.5, -0.5, -0.25, -0.125]);
+        // Unpowered, the amplifier drives nothing; the rest need no power.
+        assert_eq!(settle(&[Key::W, Key::S], false), [0.5, -0.5, -0.25, 0.0]);
+        // Lamps light above 0 only.
+        assert_eq!(level_code(-0.375), -38);
+        assert_eq!(level(&[0.75, 0.5, -2.0], &[0, 1]), 1.0);
+        assert_eq!(level(&[0.75, 0.5, -2.0], &[0, 2]), -1.0);
+    }
+
+    /// Gains: weaker by a share or a fixed amount, never past 0; stronger
+    /// by a share or a fixed amount, never past ±1, and nothing stays
+    /// nothing.
+    #[test]
+    fn gains_go_as_set() {
+        let pct = Gain { fixed: false, step: 5 };
+        let fix = Gain { fixed: true, step: 5 };
+        assert!((pct.down(0.8) - 0.6).abs() < 1e-6);
+        assert!((fix.down(0.1)).abs() < 1e-6);
+        assert!((fix.down(-0.5) + 0.25).abs() < 1e-6);
+        assert!((pct.up(0.8) - 1.0).abs() < 1e-6);
+        assert!((fix.up(-0.5) + 0.75).abs() < 1e-6);
+        assert_eq!(fix.up(0.0), 0.0);
+        for g in [pct, fix, Gain { fixed: true, step: GAIN_STEPS }] {
+            assert_eq!(Gain::from_state(g.state()), Some(g));
+        }
+        assert_eq!(Gain::from_state(0), Some(Gain::default()));
     }
 
     /// Light pipes don't carry power, and copper carries no signal.

@@ -18,7 +18,7 @@ pub const REACH: f64 = 400.0;
 
 /// Shapes on the number keys, in pages that Tab switches between, each
 /// slot in its own colour to begin with.
-const PAGES: [[(&str, Colour); 8]; 7] = {
+const PAGES: [[(&str, Colour); 8]; 8] = {
     use superbrick_common::colour::*;
     [
         [
@@ -76,6 +76,18 @@ const PAGES: [[(&str, Colour); 8]; 7] = {
             ("pipe_1x8", LIGHT_GREY),
             ("gate_xor", DARK_GREY),
             ("relay", DARK_GREY),
+        ],
+        // Signal levels (§5.3): one-way pieces that pass, turn over,
+        // weaken and strengthen signals, and what drives and reads them.
+        [
+            ("diode", LIGHT_GREY),
+            ("inverter", PURPLE),
+            ("attenuator", DARK_BLUE),
+            ("amplifier", YELLOW),
+            ("key_sensor", DARK_GREY),
+            ("switch_off", DARK_GREY),
+            ("fiber_hub", DARK_GREY),
+            ("pipe_1x4", LIGHT_GREY),
         ],
         // Turning parts (§5.5): a motor, an axle, gears, a wheel, a pulley
         // and the belt that goes round them (the small pulley's in the

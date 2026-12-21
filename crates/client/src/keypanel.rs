@@ -1,8 +1,9 @@
 //! A key sensor's settings (§5.3): opened by using one, it shows the key
-//! it reads and every key it could, to press or click.
+//! it reads and every key it could, to press or click, and a slider for
+//! the level it drives its fibres at while the key's held.
 
 use glam::Vec2;
-use superbrick_common::power::Key;
+use superbrick_common::power::{Key, LEVEL_STEP, LEVEL_STEPS, key_level};
 use superbrick_common::world::Brick;
 
 use crate::ui::{self, UiRect};
@@ -12,7 +13,39 @@ const CELL: f32 = 46.0;
 const GAP: f32 = 6.0;
 const PAD: f32 = 20.0;
 const TOP: f32 = 64.0;
+/// The level slider's row, under the keys.
+const LEVEL_ROW: f32 = 64.0;
 const FOOT: f32 = 34.0;
+
+/// The panel's corner and size, its scale, each key's cell, and the level
+/// slider's track (corner and size).
+type Layout = (Vec2, Vec2, f32, Vec<(Key, Vec2)>, (Vec2, Vec2));
+
+/// What's under the mouse.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Hit {
+    Key(Key),
+    /// A step along the level slider, from 1 (-100%) to
+    /// `LEVEL_STEPS + 1` (+100%).
+    Level(u8),
+}
+
+const HINT: &str = "Press or click a key. E or Esc: done";
+
+/// What the level slider says at `level`.
+fn level_label(level: f32) -> String {
+    format!("Drives {:+.0}% while held", level * 100.0)
+}
+
+/// The level slider's step for a sensor set to `state`.
+pub fn level_step(state: u32) -> u8 {
+    ((key_level(state) + 1.0) / LEVEL_STEP).round() as u8 + 1
+}
+
+/// The level at slider step `step`.
+pub fn step_level(step: u8) -> f32 {
+    (step.max(1) - 1) as f32 * LEVEL_STEP - 1.0
+}
 
 /// The panel, open on one key sensor.
 pub struct KeyPanel {
@@ -20,6 +53,8 @@ pub struct KeyPanel {
     pub brick: Brick,
     /// Where the mouse is, in pixels.
     pub cursor: Option<Vec2>,
+    /// Whether the level slider is being dragged.
+    pub dragging: bool,
 }
 
 impl KeyPanel {
@@ -27,18 +62,25 @@ impl KeyPanel {
         Self {
             brick,
             cursor: None,
+            dragging: false,
         }
     }
 
     /// How much bigger than designed it's drawn, to stay legible on a big
     /// screen and fit on a small one.
+    /// In halves, so its text (drawn in whole pixels, two a font pixel
+    /// at 1) is drawn at its scale and fits.
     fn scale(size: Vec2) -> f32 {
         let w = COLS as f32 * (CELL + GAP) - GAP + 2.0 * PAD;
-        (size.y / 720.0).clamp(0.75, 2.0).min(size.x * 0.95 / w)
+        let fit = size.x * 0.98 / w;
+        let s = (size.y / 720.0).clamp(0.75, 2.0).min(size.x * 0.95 / w);
+        let half = ((2.0 * s).round() / 2.0).max(0.5);
+        if half <= fit { half } else { ((2.0 * s).floor() / 2.0).max(0.5) }
     }
 
-    /// The panel's rectangle and every key's cell in it.
-    fn layout(size: Vec2) -> (Vec2, Vec2, f32, Vec<(Key, Vec2)>) {
+    /// The panel's rectangle, its scale, every key's cell in it, and the
+    /// level slider's track (corner and size).
+    fn layout(size: Vec2) -> Layout {
         let s = Self::scale(size);
         let keys: Vec<Key> = Key::all().collect();
         let rows = keys.len().div_ceil(COLS);
@@ -46,8 +88,12 @@ impl KeyPanel {
             COLS as f32 * (CELL + GAP) - GAP,
             rows as f32 * (CELL + GAP) - GAP,
         );
-        let panel = (inner + Vec2::new(2.0 * PAD, TOP + FOOT + PAD)) * s;
+        let panel = (inner + Vec2::new(2.0 * PAD, TOP + LEVEL_ROW + FOOT + PAD)) * s;
         let min = ((size - panel) / 2.0).floor();
+        let track = (
+            min + Vec2::new(PAD, TOP + inner.y + PAD + crate::settings::LABEL) * s,
+            Vec2::new(inner.x, crate::settings::TRACK) * s,
+        );
         let cells = keys
             .into_iter()
             .enumerate()
@@ -56,35 +102,59 @@ impl KeyPanel {
                 (k, min + Vec2::new(PAD + col * (CELL + GAP), TOP + row * (CELL + GAP)) * s)
             })
             .collect();
-        (min, panel, s, cells)
+        (min, panel, s, cells, track)
     }
 
-    /// The key under the mouse.
-    pub fn hover(&self, size: Vec2) -> Option<Key> {
+    /// The key, or step along the level slider, under the mouse.
+    pub fn hover(&self, size: Vec2) -> Option<Hit> {
         let at = self.cursor?;
-        let (_, _, s, cells) = Self::layout(size);
+        let (_, _, s, cells, (t_min, t_size)) = Self::layout(size);
+        if crate::settings::on_slider(at, t_min, t_size, s) {
+            let steps = LEVEL_STEPS as u8 + 1;
+            return Some(Hit::Level(crate::settings::step_at(steps, (at.x - t_min.x) / t_size.x)));
+        }
         cells
             .into_iter()
             .find(|&(_, min)| {
                 let d = at - min;
                 d.x >= 0.0 && d.y >= 0.0 && d.x < CELL * s && d.y < CELL * s
             })
-            .map(|(k, _)| k)
+            .map(|(k, _)| Hit::Key(k))
     }
 
-    /// The panel for a screen `size`, showing `now` as the key it reads.
-    pub fn draw(&self, size: Vec2, now: Key) -> Vec<UiRect> {
+    /// While dragging the level slider, the step it points at.
+    pub fn drag(&self, size: Vec2) -> Option<u8> {
+        let at = self.cursor.filter(|_| self.dragging)?;
+        let (_, _, _, _, (t_min, t_size)) = Self::layout(size);
+        Some(crate::settings::step_at(LEVEL_STEPS as u8 + 1, (at.x - t_min.x) / t_size.x))
+    }
+
+    /// The panel for a screen `size`, showing the sensor set to `state`.
+    pub fn draw(&self, size: Vec2, state: u32) -> Vec<UiRect> {
+        let now = Key::of_state(state);
         const WHITE: [f32; 3] = [0.95, 0.95, 0.95];
         const GOLD: [f32; 3] = [1.0, 0.82, 0.35];
         const DIM: [f32; 3] = [0.65, 0.68, 0.74];
-        let (min, panel, s, cells) = Self::layout(size);
+        let (min, panel, s, cells, (t_min, t_size)) = Self::layout(size);
         let px = (2.0 * s).round().max(1.0);
         let mut out = Vec::new();
         out.push(UiRect::srgb(min, panel, [0.04, 0.05, 0.07], 0.93));
         ui::outline(&mut out, min, panel, (2.0 * s).max(1.0), [1.0; 3], 0.14);
         let title = format!("Key sensor: reads {}", now.name());
         ui::text(&mut out, min + Vec2::new(PAD, 18.0) * s, &title, px, WHITE);
-        let hover = self.hover(size);
+        let hit = self.hover(size);
+        let hover = match hit {
+            Some(Hit::Key(k)) => Some(k),
+            _ => None,
+        };
+        let level = key_level(state);
+        let spec = crate::settings::Spec {
+            label: level_label(level),
+            steps: LEVEL_STEPS as u8 + 1,
+            at: level_step(state),
+        };
+        let lit = self.dragging || matches!(hit, Some(Hit::Level(_)));
+        crate::settings::draw_slider(&mut out, t_min, t_size, s, &spec, lit, false);
         let big = (3.0 * s).round().max(1.0);
         for (k, at) in cells {
             let cell = Vec2::splat(CELL * s);
@@ -110,9 +180,31 @@ impl KeyPanel {
                 }
             }
         }
-        let hint = "Press a key or click one. E or Esc: done";
+        let hint = HINT;
         let hint_at = Vec2::new(min.x + PAD * s, min.y + panel.y - (FOOT - 4.0) * s);
         ui::text(&mut out, hint_at, hint, px, DIM);
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Its text fits across its keys, and the slider's steps and levels
+    /// agree.
+    #[test]
+    fn its_text_fits_and_levels_step() {
+        let room = COLS as f32 * (CELL + GAP) - GAP;
+        for l in [-1.0, -0.55, 0.0, 1.0] {
+            assert!(crate::ui::text_width(&level_label(l), 2.0) <= room);
+        }
+        assert!(crate::ui::text_width(HINT, 2.0) <= room);
+        for step in 1..=LEVEL_STEPS as u8 + 1 {
+            let state = superbrick_common::power::key_state(Key::A, step_level(step));
+            assert_eq!(level_step(state), step);
+        }
+        assert_eq!(step_level(1), -1.0);
+        assert_eq!(step_level(LEVEL_STEPS as u8 + 1), 1.0);
     }
 }

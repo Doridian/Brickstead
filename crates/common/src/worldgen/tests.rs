@@ -818,7 +818,7 @@ fn built_lamps_have_power() {
         );
         // Two days from flat: the second, every lamp is lit throughout.
         let circuit = power::circuit(&parts);
-        let demand = power::demand(&parts, &of, nets.len(), &circuit, &vec![false; circuit.signals]);
+        let demand = power::demand(&parts, &of, nets.len(), &circuit,&vec![0.0; circuit.signals]);
         let mut flows: Vec<power::Flow> = nets.iter().map(|n| power::Flow::new(n, 0.0)).collect();
         let steps = 2000;
         let mut dark = vec![false; nets.len()];

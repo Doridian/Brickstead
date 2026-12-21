@@ -20,7 +20,7 @@ use crate::world::{Brick, World};
 pub struct Machine {
     parts: Vec<Part>,
     circuit: Circuit,
-    signals: Vec<bool>,
+    signals: Vec<f32>,
     /// Whether each part reaches a panel or battery, through the relays
     /// carrying power now.
     live: Vec<bool>,
@@ -76,7 +76,7 @@ impl Machine {
             .collect();
         parts.extend(power::cable_parts(cables.iter().copied()));
         let circuit = power::circuit(&parts);
-        let signals = vec![false; circuit.signals];
+        let signals = vec![0.0; circuit.signals];
         let turning = parts
             .iter()
             .enumerate()
@@ -180,15 +180,17 @@ impl Machine {
             .collect()
     }
 
-    /// Its light pipes and fibres carrying a signal now: by brick
-    /// position, and a fibre by its first end, as the bricks and cables
-    /// it was made from have them.
-    pub fn lit(&self) -> Vec<I64Vec3> {
+    /// Its light pipes and fibres carrying a signal now, and at what level
+    /// ([`power::level_code`]): by brick position, and a fibre by its
+    /// first end, as the bricks and cables it was made from have them.
+    pub fn lit(&self) -> Vec<(I64Vec3, i8)> {
         self.parts
             .iter()
             .zip(&self.circuit.fiber)
-            .filter(|(_, n)| n.is_some_and(|n| self.signals[n]))
-            .map(|(p, _)| p.pos + self.shift)
+            .filter_map(|(p, n)| {
+                let v = power::level_code(self.signals[(*n)?]);
+                (v != 0).then_some((p.pos + self.shift, v))
+            })
             .collect()
     }
 
@@ -197,7 +199,7 @@ impl Machine {
         self.circuit
             .elements
             .iter()
-            .any(|e| matches!(e.role, Role::Key(_)))
+            .any(|e| matches!(e.role, Role::Key(..)))
     }
 
     /// Each turning part, how fast it turns now (radians per second about
@@ -287,10 +289,10 @@ mod tests {
             .1
     }
 
-    /// W, wired by a fibre to the front half of a motor's side, runs it
-    /// forwards; S, by a light pipe lying between the studs against its
-    /// back half, backwards; both or neither, it stands. Moved anywhere
-    /// off the grid, it works the same.
+    /// W, wired by a fibre to a motor's side, runs it forwards; S, set to
+    /// -100%, by a light pipe lying between the studs against its other
+    /// side, backwards; both (adding up to nothing) or neither, it
+    /// stands. Moved anywhere off the grid, it works the same.
     #[test]
     fn keys_run_motors_through_fibres_and_pipes() {
         let reg = ShapeRegistry::builtin();
@@ -306,7 +308,10 @@ mod tests {
                 piece(&reg, "wire_connector", grey, id, [50, 4, 20]),
                 m,
                 w,
-                piece(&reg, "key_s", grey, id, [-10, 4, 40]),
+                Brick {
+                    state: power::key_state(Key::S, -1.0),
+                    ..piece(&reg, "key_s", grey, id, [-10, 4, 40])
+                },
                 piece(&reg, "pipe_1x2", colour::WHITE, Orientation::yaw(1), [10, 4, 45]),
             ]
             .into_iter()

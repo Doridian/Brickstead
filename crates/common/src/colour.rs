@@ -75,6 +75,27 @@ pub const GAUGE_OFF: Colour = Colour(49);
 /// mesh job's snapshot, `BATTERY_0` empty to `BATTERY_0 + 4` full, its
 /// gauge lit that far. Drawn as black; not for building.
 pub const BATTERY_0: Colour = Colour(50);
+/// How a light pipe carrying a signal above 0 is drawn, by its level in
+/// tenths (rounded up): `FIBER_POS` + 0 for up to 10% to + 9 for full,
+/// glowing green from dim to bright. Below 0, `FIBER_NEG` the same in
+/// red. Not for building.
+pub const FIBER_POS: Colour = Colour(55);
+pub const FIBER_NEG: Colour = Colour(65);
+
+/// How a light pipe carrying a signal at `level` (percent) is drawn.
+pub fn fiber(level: i8) -> Colour {
+    if level == 0 {
+        return FIBER_OFF;
+    }
+    let tenths = (level.unsigned_abs() as u16).div_ceil(10).clamp(1, 10) - 1;
+    Colour(if level > 0 { FIBER_POS.0 } else { FIBER_NEG.0 } + tenths)
+}
+
+/// Whether this is how a light pipe carrying a signal is drawn.
+pub fn is_lit_fiber(c: Colour) -> bool {
+    c == FIBER_ON || (FIBER_POS.0..FIBER_NEG.0 + 10).contains(&c.0)
+}
+
 
 
 pub const COLOURS: &[ColourDef] = &[
@@ -302,6 +323,86 @@ pub const COLOURS: &[ColourDef] = &[
         name: "battery 4",
         rgb: [27, 42, 52],
     },
+    ColourDef {
+        name: "fiber +10%",
+        rgb: [18, 58, 28],
+    },
+    ColourDef {
+        name: "fiber +20%",
+        rgb: [33, 80, 42],
+    },
+    ColourDef {
+        name: "fiber +30%",
+        rgb: [47, 102, 55],
+    },
+    ColourDef {
+        name: "fiber +40%",
+        rgb: [62, 124, 69],
+    },
+    ColourDef {
+        name: "fiber +50%",
+        rgb: [77, 146, 82],
+    },
+    ColourDef {
+        name: "fiber +60%",
+        rgb: [91, 167, 96],
+    },
+    ColourDef {
+        name: "fiber +70%",
+        rgb: [106, 189, 109],
+    },
+    ColourDef {
+        name: "fiber +80%",
+        rgb: [121, 211, 123],
+    },
+    ColourDef {
+        name: "fiber +90%",
+        rgb: [135, 233, 136],
+    },
+    ColourDef {
+        name: "fiber +100%",
+        rgb: [150, 255, 150],
+    },
+    ColourDef {
+        name: "fiber -10%",
+        rgb: [66, 16, 16],
+    },
+    ColourDef {
+        name: "fiber -20%",
+        rgb: [87, 30, 29],
+    },
+    ColourDef {
+        name: "fiber -30%",
+        rgb: [108, 44, 41],
+    },
+    ColourDef {
+        name: "fiber -40%",
+        rgb: [129, 57, 54],
+    },
+    ColourDef {
+        name: "fiber -50%",
+        rgb: [150, 71, 67],
+    },
+    ColourDef {
+        name: "fiber -60%",
+        rgb: [171, 85, 79],
+    },
+    ColourDef {
+        name: "fiber -70%",
+        rgb: [192, 99, 92],
+    },
+    ColourDef {
+        name: "fiber -80%",
+        rgb: [213, 112, 105],
+    },
+    ColourDef {
+        name: "fiber -90%",
+        rgb: [234, 126, 117],
+    },
+    ColourDef {
+        name: "fiber -100%",
+        rgb: [255, 140, 130],
+    },
 ];
 
 /// How many of a battery's gauge segments are lit, if its brick has been
@@ -339,7 +440,7 @@ pub fn is_buildable(c: Colour) -> bool {
 /// Whether bricks of this colour are drawn glowing: lamps, and lit light
 /// pipes (which light nothing else).
 pub fn glows(c: Colour) -> bool {
-    is_lamp(c) || c == FIBER_ON || c == GAUGE_ON
+    is_lamp(c) || is_lit_fiber(c) || c == GAUGE_ON
 }
 
 /// Whether bricks of this colour are see-through (drawn blended, and

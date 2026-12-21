@@ -45,7 +45,8 @@ const FACES: [I64Vec3; 6] = [
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Changes {
     pub lamps: (Vec<I64Vec3>, Vec<I64Vec3>),
-    pub pipes: (Vec<I64Vec3>, Vec<I64Vec3>),
+    /// Pipes whose signal level changed, and to what (percent; 0 none).
+    pub pipes: Vec<(I64Vec3, i8)>,
     pub spins: Vec<(I64Vec3, f32)>,
     /// Batteries whose gauge changed, and how many segments it shows.
     pub batteries: Vec<(I64Vec3, u8)>,
@@ -55,8 +56,8 @@ impl Changes {
     pub fn is_empty(&self) -> bool {
         self.lamps.0.is_empty()
             && self.lamps.1.is_empty()
-            && self.pipes.0.is_empty()
-            && self.pipes.1.is_empty()
+            && self.pipes.is_empty()
+
             && self.spins.is_empty()
             && self.batteries.is_empty()
     }
@@ -93,7 +94,7 @@ struct Group {
     turning: Vec<(I64Vec3, usize, Turning)>,
     /// Its belts: the middles of the pulleys each joins.
     belts: Vec<(I64Vec3, I64Vec3)>,
-    signals: Vec<bool>,
+    signals: Vec<f32>,
     /// Its parts, and the relays among them carrying power now: when
     /// those change, which parts are live is worked out again.
     all: Vec<Part>,
@@ -142,7 +143,8 @@ pub struct Grid {
     queued: HashSet<SectionPos>,
     /// Lit now.
     lit_lamps: HashSet<I64Vec3>,
-    lit_pipes: HashSet<I64Vec3>,
+    /// Pipes carrying a signal, and its level (percent).
+    lit_pipes: HashMap<I64Vec3, i8>,
     /// Turning parts and how fast (radians per second about their axis).
     spinning: HashMap<I64Vec3, f32>,
     /// Of those, the turntables, and how each turns.
@@ -160,7 +162,7 @@ pub struct Grid {
 
     /// Pipes lit when last saved that haven't been looked at since: their
     /// signals are kept for when they are.
-    remembered: HashSet<I64Vec3>,
+    remembered: HashMap<I64Vec3, i8>,
     /// Lamps and pipes whose state may have changed since the last update.
     touched: HashSet<I64Vec3>,
     /// Groups to work out the lit lamps and pipes of.
@@ -173,7 +175,7 @@ pub struct Grid {
 impl Grid {
     /// `lit_pipes`: the pipes lit when the world was last saved, whose
     /// signals carry on; `fills`: how full its batteries were.
-    pub fn new(reg: &ShapeRegistry, lit_pipes: HashSet<I64Vec3>, fills: HashMap<I64Vec3, f32>) -> Self {
+    pub fn new(reg: &ShapeRegistry, lit_pipes: HashMap<I64Vec3, i8>, fills: HashMap<I64Vec3, f32>) -> Self {
         Self {
             roles: Roles::new(reg),
             suns: power::suns(),
@@ -193,7 +195,7 @@ impl Grid {
             queue: VecDeque::new(),
             queued: HashSet::new(),
             lit_lamps: HashSet::new(),
-            lit_pipes: HashSet::new(),
+            lit_pipes: HashMap::new(),
             spinning: HashMap::new(),
             levels: HashMap::new(),
             fills,
@@ -215,7 +217,7 @@ impl Grid {
         &self.lit_lamps
     }
 
-    pub fn lit_pipes(&self) -> &HashSet<I64Vec3> {
+    pub fn lit_pipes(&self) -> &HashMap<I64Vec3, i8> {
         &self.lit_pipes
     }
 
@@ -260,8 +262,10 @@ impl Grid {
     }
 
     /// The pipes to save as lit: those lit now and those remembered.
-    pub fn saved_pipes(&self) -> Vec<I64Vec3> {
-        self.lit_pipes.union(&self.remembered).copied().collect()
+    pub fn saved_pipes(&self) -> Vec<(I64Vec3, i8)> {
+        let mut out: HashMap<I64Vec3, i8> = self.remembered.clone();
+        out.extend(&self.lit_pipes);
+        out.into_iter().collect()
     }
 
     /// Whether section `pos` has been looked at.
@@ -507,11 +511,16 @@ impl Grid {
             }
         }
         // Signals carry over to the networks their pipes are in now.
-        let mut signals = vec![false; circuit.signals];
+        let mut signals = vec![0.0f32; circuit.signals];
         let mut pipes = Vec::new();
         for (i, p) in all.iter().enumerate() {
             if let Some(n) = circuit.fiber[i] {
-                signals[n] |= self.lit_pipes.contains(&p.pos) || self.remembered.remove(&p.pos);
+                let was = self.lit_pipes.get(&p.pos).copied().or_else(|| self.remembered.remove(&p.pos));
+                if let Some(l) = was
+                    && signals[n] == 0.0
+                {
+                    signals[n] = l as f32 / 100.0;
+                }
                 pipes.push((p.pos, n));
             }
         }
@@ -637,13 +646,13 @@ impl Grid {
         if touched.is_empty() {
             return Changes::default();
         }
-        let before: Vec<(I64Vec3, bool, bool, f32, Option<u8>)> = touched
+        let before: Vec<(I64Vec3, bool, i8, f32, Option<u8>)> = touched
             .iter()
             .map(|&p| {
                 (
                     p,
                     self.lit_lamps.contains(&p),
-                    self.lit_pipes.contains(&p),
+                    self.lit_pipes.get(&p).copied().unwrap_or(0),
                     self.spinning.get(&p).copied().unwrap_or(0.0),
                     self.levels.get(&p).copied(),
                 )
@@ -659,15 +668,16 @@ impl Grid {
         for g in std::mem::take(&mut self.stale) {
             let g = self.groups[g as usize].as_ref().expect("stale groups live");
             let signals = &g.signals;
-            let on = |nets: &[usize]| nets.is_empty() || nets.iter().any(|&n| signals[n]);
+            let on = |nets: &[usize]| nets.is_empty() || power::level(signals, nets) > 0.0;
             for (p, n, by) in &g.lamps {
                 if g.powered(*n) && on(by) {
                     self.lit_lamps.insert(*p);
                 }
             }
             for &(p, n) in &g.pipes {
-                if signals[n] {
-                    self.lit_pipes.insert(p);
+                let l = power::level_code(signals[n]);
+                if l != 0 {
+                    self.lit_pipes.insert(p, l);
                 }
             }
             for &(p, i) in &g.batteries {
@@ -707,10 +717,9 @@ impl Grid {
                 (true, false) => out.lamps.1.push(p),
                 _ => {}
             }
-            match (pipe, self.lit_pipes.contains(&p)) {
-                (false, true) => out.pipes.0.push(p),
-                (true, false) => out.pipes.1.push(p),
-                _ => {}
+            let now = self.lit_pipes.get(&p).copied().unwrap_or(0);
+            if now != pipe {
+                out.pipes.push((p, now));
             }
         }
         out
@@ -796,7 +805,7 @@ mod tests {
             colour::BLACK,
             [5000, 4, 5000],
         ));
-        let mut grid = Grid::new(&reg, HashSet::new(), HashMap::new());
+        let mut grid = Grid::new(&reg, HashMap::new(), HashMap::new());
         for &s in &touched {
             grid.set(&reg, s, world.section(s));
         }
@@ -812,17 +821,17 @@ mod tests {
         let mut changes = Changes::default();
         for _ in 0..3 {
             let c = grid.update(0.0, true);
-            changes.pipes.0.extend(c.pipes.0);
+            changes.pipes.extend(c.pipes);
         }
         assert!(
             grid.regrouped - before < 10,
             "{} parts regrouped",
             grid.regrouped - before
         );
-        assert_eq!(changes.pipes.0, vec![I64Vec3::from_array(pipe)]);
+        assert_eq!(changes.pipes, vec![(I64Vec3::from_array(pipe), 100)]);
         assert_eq!(grid.lit_lamps().len(), line);
         // The same as afresh.
-        let mut fresh = Grid::new(&reg, HashSet::new(), HashMap::new());
+        let mut fresh = Grid::new(&reg, HashMap::new(), HashMap::new());
         for &s in touched.iter().chain([&s, &s2]) {
             fresh.set(&reg, s, world.section(s));
         }
@@ -899,7 +908,7 @@ mod tests {
                 colour::WHITE,
                 [20, 0, 20],
             ));
-            let mut grid = Grid::new(&reg, HashSet::new(), HashMap::new());
+            let mut grid = Grid::new(&reg, HashMap::new(), HashMap::new());
             for &s in &touched {
                 grid.set(&reg, s, world.section(s));
             }
@@ -938,7 +947,7 @@ mod tests {
         put("light_pipe_1x2", colour::WHITE, [40, 4, 20]);
         put("plate_2x2", colour::COPPER, [60, 0, 20]);
         put("round_brick_1x1", colour::LAMP, [60, 4, 20]);
-        let mut grid = Grid::new(&reg, HashSet::new(), HashMap::new());
+        let mut grid = Grid::new(&reg, HashMap::new(), HashMap::new());
         for &s in &touched {
             grid.set(&reg, s, world.section(s));
         }
@@ -976,7 +985,7 @@ mod tests {
         put("battery_1x1", colour::BLACK, [20, 0, 0]);
         put("round_brick_1x1", colour::LAMP, [30, 0, 30]);
         put("round_brick_1x1", colour::LAMP, [20, 0, 30]);
-        let mut grid = Grid::new(&reg, HashSet::new(), HashMap::new());
+        let mut grid = Grid::new(&reg, HashMap::new(), HashMap::new());
         for &s in &touched {
             grid.set(&reg, s, world.section(s));
         }
@@ -1011,7 +1020,7 @@ mod tests {
         put(&mut world, "wire_connector", colour::BLACK, [20, 0, 0]);
         put(&mut world, "motor", colour::BLACK, [0, 0, 0]);
         put(&mut world, "battery_2x2", colour::BLACK, [40, 0, 0]);
-        let mut grid = Grid::new(&reg, HashSet::new(), HashMap::new());
+        let mut grid = Grid::new(&reg, HashMap::new(), HashMap::new());
         sync(&mut grid, &world);
         let at = I64Vec3::new(40, 0, 0);
         let motor = I64Vec3::ZERO;
@@ -1071,7 +1080,7 @@ mod tests {
         put("axle_2", colour::BLACK, [0, 0, -40]);
         put("gear_small", colour::BLACK, [0, 0, -60]);
         put("gear_large", colour::BLACK, [20, -20, -60]);
-        let mut grid = Grid::new(&reg, HashSet::new(), HashMap::new());
+        let mut grid = Grid::new(&reg, HashMap::new(), HashMap::new());
         for &s in &touched {
             grid.set(&reg, s, world.section(s));
         }
@@ -1127,7 +1136,7 @@ mod tests {
         )
         .unwrap();
         touched.insert(world.add_cable(&belt).unwrap());
-        let mut grid = Grid::new(&reg, HashSet::new(), HashMap::new());
+        let mut grid = Grid::new(&reg, HashMap::new(), HashMap::new());
         for &s in &touched {
             grid.set(&reg, s, world.section(s));
         }

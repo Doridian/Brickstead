@@ -827,9 +827,10 @@ fn gate(name: &str, body: Colour, pips: &[(i32, i32)]) -> BrickShape {
         boxes.push(bx(x0, P - 1, 3, x1, P, 6));
     }
     let marks = boxes.len();
-    // Black slots along the sides it reads: its back for NOT, its left
-    // and right for the rest.
-    if name == "gate_not" {
+    // Black slots along the sides it reads: its back for NOT and the
+    // one-way pieces (diode, inverter, attenuator, amplifier), its left
+    // and right for the other gates.
+    if name == "gate_not" || !name.starts_with("gate_") {
         boxes.push(bx(4, P - 1, 0, 16, P, 2));
     } else {
         boxes.push(bx(0, P - 1, 7, 2, P, 17));
@@ -1218,9 +1219,8 @@ fn motor(name: &str) -> BrickShape {
         });
     }
     let mut s = BrickShape::new(name, vec![bx(0, 0, 0, M, M, 2 * M)], connectors);
-    // Its inputs (§5.3) are along its body, marked on its sides: lime on
-    // the half nearest its output for forwards, red on the back half for
-    // backwards.
+    // Its input (§5.3) is along its body, marked on its sides with black
+    // slots where fibres plug in, as a gate's are.
     s.solid = vec![
         bx(1, 0, 4, M - 1, M, 2 * M - 8),
         bx(3, 3, 0, M - 3, M - 3, 4),
@@ -1232,9 +1232,9 @@ fn motor(name: &str) -> BrickShape {
     for x in [0, M - 1] {
         for (z0, z1, colour) in [
             (4, 6, c::DARK_GREY),
-            (6, 18, c::LIME),
+            (6, 18, c::BLACK),
             (18, 22, c::DARK_GREY),
-            (22, 30, c::RED),
+            (22, 30, c::BLACK),
             (30, 2 * M - 8, c::DARK_GREY),
         ] {
             s.solid.push(bx(x, 0, z0, x + 1, M, z1));
@@ -1528,6 +1528,10 @@ pub fn all() -> Vec<BrickShape> {
         fiber_hub("fiber_hub"),
         key_sensor("key_sensor"),
         gear("gear_medium", M, 16, c::DARK_GREY),
+        gate("diode", c::LIGHT_GREY, &[(9, 11)]),
+        gate("inverter", c::PURPLE, &[(4, 8), (12, 16)]),
+        gate("attenuator", c::DARK_BLUE, &[(4, 16)]),
+        gate("amplifier", c::YELLOW, &[(3, 6), (8, 12), (14, 17)]),
     ]
 }
 

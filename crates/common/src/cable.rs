@@ -186,7 +186,7 @@ fn exits_local(name: &str) -> Option<(&'static [(IVec3, Dir)], CableKind)> {
         "fiber_holder" => Some((FIBER_EXITS, CableKind::Fiber)),
         "fiber_hub" => Some((HUB_EXITS, CableKind::Fiber)),
         "gate_and" | "gate_or" | "gate_xor" => Some((GATE_EXITS, CableKind::Fiber)),
-        "gate_not" => Some((NOT_EXITS, CableKind::Fiber)),
+        "gate_not" | "diode" | "inverter" | "attenuator" | "amplifier" => Some((NOT_EXITS, CableKind::Fiber)),
         "relay" => Some((&HUB_EXITS[..4], CableKind::Fiber)),
         "key_sensor" => {
             Some((KEY_EXITS, CableKind::Fiber))

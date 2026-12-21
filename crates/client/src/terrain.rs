@@ -169,7 +169,7 @@ struct Loose {
     world: World,
     /// Its light pipes and fibres lit (§5.3), and how many gauge segments
     /// its batteries show (§5.2), as the server says.
-    lit: HashSet<I64Vec3>,
+    lit: HashMap<I64Vec3, i8>,
     levels: HashMap<I64Vec3, u8>,
     /// Its belts' ends: pulleys they join turn together.
     belts: Vec<(I64Vec3, I64Vec3)>,
@@ -253,8 +253,7 @@ impl Terrain {
                 reset,
                 lamps_on,
                 lamps_off,
-                pipes_on,
-                pipes_off,
+                pipes,
                 spins,
                 batteries,
             } => {
@@ -271,7 +270,7 @@ impl Terrain {
                 }
                 let toggled = self
                     .power
-                    .lit(reset, (lamps_on, lamps_off), (pipes_on, pipes_off));
+                    .lit(reset, (lamps_on, lamps_off), pipes);
                 // Lamps that went on or off light differently, and look it.
                 for lamp in toggled.lamps {
                     self.relight_near(lamp, lamp + 1);
@@ -332,7 +331,7 @@ impl Terrain {
                     id,
                     Loose {
                         world,
-                        lit: HashSet::new(),
+                        lit: HashMap::new(),
                         levels: HashMap::new(),
                         belts: cables
                             .iter()
@@ -365,7 +364,7 @@ impl Terrain {
                 batteries,
             } => {
                 if let Some(c) = self.constructs.get_mut(&id) {
-                    c.lit = pipes.into_iter().map(I64Vec3::from_array).collect();
+                    c.lit = pipes.into_iter().map(|(p, l)| (I64Vec3::from_array(p), l)).collect();
                     c.levels = batteries
                         .into_iter()
                         .map(|(p, l)| (I64Vec3::from_array(p), l))
