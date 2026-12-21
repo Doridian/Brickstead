@@ -29,6 +29,8 @@ mod particles;
 mod physics;
 mod power;
 mod renderer;
+#[cfg(not(target_arch = "wasm32"))]
+mod report;
 mod session;
 use superbrick_common::sky;
 mod sky_gpu;

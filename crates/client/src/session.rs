@@ -67,6 +67,10 @@ pub struct Session {
     riding: Option<Ride>,
     /// The world's seed, once joined.
     seed: Option<u64>,
+    /// Which world this is, for `/report`: its name and folder, or the
+    /// server joined.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    place: String,
     /// The local server, ticked inline at its own rate, with the time
     /// it's behind by; `None` when joined to a remote one.
     #[cfg(target_arch = "wasm32")]
@@ -112,6 +116,7 @@ impl Session {
             waves: Vec::new(),
             riding: None,
             seed: None,
+            place: String::new(),
             #[cfg(target_arch = "wasm32")]
             server: None,
         }
@@ -157,11 +162,15 @@ impl Session {
             })
             .expect("failed to spawn server thread");
 
-        #[allow(unused_mut)]
         let mut s = Self::blank(Some(end));
         #[cfg(not(target_arch = "wasm32"))]
         {
             s.server_thread = Some(server_thread);
+            s.place = format!(
+                "\"{}\" (folder {})",
+                world.name,
+                crate::worlds::root().join(&world.id).display()
+            );
         }
         #[cfg(target_arch = "wasm32")]
         {
@@ -225,6 +234,7 @@ impl Session {
         log::info!("connected to {url}");
         let mut s = Self::blank(Some(end));
         s.runtime = Some((runtime, task));
+        s.place = format!("the server at {url}");
         Ok(s)
     }
 
@@ -440,6 +450,12 @@ impl Session {
     }
 
     /// The world's seed, once joined.
+    /// Which world this is: its name and folder, or the server joined.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn place(&self) -> &str {
+        &self.place
+    }
+
     pub fn seed(&self) -> Option<u64> {
         self.seed
     }

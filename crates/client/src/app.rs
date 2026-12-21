@@ -197,14 +197,29 @@ pub fn run() -> anyhow::Result<()> {
     let mut camera = Camera::new(spawn);
     // Dev aid: SUPERBRICK_CAMERA="dx,dy,dz,yaw,pitch" (units relative to
     // spawn, degrees).
+    #[allow(unused_mut)]
+    let mut pinned = false;
     #[cfg(not(target_arch = "wasm32"))]
     if let Ok(spec) = std::env::var("SUPERBRICK_CAMERA") {
+        // "@x,y,z,yaw,pitch": absolute, as `/report` writes it, and kept
+        // there whatever spawn the server sends.
+        let spec = match spec.strip_prefix('@') {
+            Some(rest) => {
+                pinned = true;
+                rest.to_owned()
+            }
+            None => spec,
+        };
         let v: Vec<f64> = spec
             .split(',')
             .map(|x| x.trim().parse())
             .collect::<Result<_, _>>()?;
         anyhow::ensure!(v.len() == 5, "SUPERBRICK_CAMERA needs 5 numbers");
-        camera.pos += DVec3::new(v[0], v[1], v[2]);
+        if pinned {
+            camera.pos = DVec3::new(v[0], v[1], v[2]);
+        } else {
+            camera.pos += DVec3::new(v[0], v[1], v[2]);
+        }
         camera.yaw = (v[3] as f32).to_radians();
         camera.pitch = (v[4] as f32).to_radians();
     }
@@ -289,6 +304,9 @@ pub fn run() -> anyhow::Result<()> {
         camera,
         #[cfg(not(target_arch = "wasm32"))]
         screenshot: std::env::var_os("SUPERBRICK_SCREENSHOT").map(Into::into),
+        #[cfg(not(target_arch = "wasm32"))]
+        report_note: None,
+        pinned,
         #[cfg(not(target_arch = "wasm32"))]
         wait_until: None,
         #[cfg(not(target_arch = "wasm32"))]
@@ -443,6 +461,12 @@ struct App {
     grabbed: bool,
     #[cfg(not(target_arch = "wasm32"))]
     screenshot: Option<std::path::PathBuf>,
+    /// The camera was put somewhere absolute (`SUPERBRICK_CAMERA="@..."`):
+    /// the spawn the server sends doesn't move it.
+    pinned: bool,
+    /// A report just saved, to say so once its screenshot is taken.
+    #[cfg(not(target_arch = "wasm32"))]
+    report_note: Option<String>,
     /// Scripted actions pause until then.
     #[cfg(not(target_arch = "wasm32"))]
     wait_until: Option<Instant>,
@@ -1327,8 +1351,13 @@ impl App {
     }
 
     /// Send a chat line, or carry out a command that's ours to do: `/tp x y
-    /// z` moves the camera there (in metres). The server does the rest.
+    /// z` moves the camera there (in metres); `/report text` saves a bug
+    /// report (`report.rs`). The server does the rest.
     fn say(&mut self, line: String) {
+        if let Some(text) = line.strip_prefix("/report") {
+            self.report(text.trim());
+            return;
+        }
         let Some(args) = line.strip_prefix("/tp") else {
             self.session.chat(line);
             return;
@@ -1344,6 +1373,49 @@ impl App {
                 self.chat.push(format!("moved to {x} {y} {z}"));
             }
             _ => self.chat.push("usage: /tp x y z (metres)".into()),
+        }
+    }
+
+    /// Save a bug report: `text`, where we are and which world, and the
+    /// next frame drawn.
+    fn report(&mut self, text: &str) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = text;
+            self.chat.push("reports can only be saved in the desktop game".into());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if text.is_empty() {
+                self.chat.push("usage: /report what's wrong".into());
+                return;
+            }
+            let facts = crate::report::Facts {
+                world: self.session.place().to_owned(),
+                seed: self.session.seed(),
+                pos: self.camera.pos,
+                yaw: self.camera.yaw,
+                pitch: self.camera.pitch,
+                day: self.day(),
+                weather: self
+                    .session
+                    .weather()
+                    .and_then(|(_, w)| w)
+                    .map_or("as the world has it".into(), |w| format!("{w:?} (set)")),
+                walking: self.fly.walking,
+            };
+            match crate::report::write(text, &facts) {
+                Ok(shot) => {
+                    let dir = shot.parent().and_then(|d| d.canonicalize().ok());
+                    let dir = dir.map(|d| d.display().to_string()).unwrap_or_default();
+                    if let Some(r) = self.renderer.as_mut() {
+                        r.capture_next_frame(shot);
+                    }
+                    log::info!("report saved to {dir}");
+                    self.report_note = Some(dir);
+                }
+                Err(err) => self.chat.push(format!("couldn't save the report: {err}")),
+            }
         }
     }
 
@@ -1494,11 +1566,13 @@ impl App {
             ));
         }
         if let Some((spawn, yaw)) = self.session.take_spawn() {
-            self.camera.pos += spawn - self.spawn;
-            self.spawn = spawn;
-            if let Some(yaw) = yaw {
-                self.camera.yaw = yaw;
+            if !self.pinned {
+                self.camera.pos += spawn - self.spawn;
+                if let Some(yaw) = yaw {
+                    self.camera.yaw = yaw;
+                }
             }
+            self.spawn = spawn;
         }
         // Gamepads: what they hold, and with a key sensor's settings open,
         // a button pressed or a stick pushed sets it.
@@ -1846,6 +1920,11 @@ let input = if self.chat.is_typing()
         }
         renderer.set_crosshair(self.view != View::Front);
         renderer.render(&view, sky);
+        // Said once the report's screenshot is taken, so it isn't in it.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(dir) = self.report_note.take() {
+            self.chat.push(format!("report saved to {dir}"));
+        }
 
         self.title.frames += 1;
         let since = now - *self.title.since.get_or_insert(now);
