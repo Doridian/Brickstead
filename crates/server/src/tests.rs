@@ -2127,8 +2127,17 @@ fn vehicles(reg: &ShapeRegistry, at: I64Vec3) -> Vec<Vehicle> {
 /// doesn't hang on where they land), each vehicle dropped onto it as a
 /// loose construct, settled. Returns their construct ids and seats.
 fn showroom(server: &mut Server) -> Vec<(&'static str, u32, Brick)> {
+    showroom_on(server, true)
+}
+
+/// The showroom, on its floor or (`floor` false) on the ground, as for a
+/// world to play in.
+fn showroom_on(server: &mut Server, floor: bool) -> Vec<(&'static str, u32, Brick)> {
     let spawn = server.spawn().as_i64vec3();
     let reg = ShapeRegistry::builtin();
+    if !floor {
+        return place_showroom(server, None);
+    }
     let (lo, hi) = (spawn + I64Vec3::new(-1140, 0, -1320), spawn + I64Vec3::new(660, 0, -60));
     let ground = (lo.x..hi.x)
         .step_by(30)
@@ -2149,11 +2158,28 @@ fn showroom(server: &mut Server) -> Vec<(&'static str, u32, Brick)> {
             server.touched(r.section);
         }
     }
-    let top = floor + 4;
+    place_showroom(server, Some(floor + 4))
+}
 
+/// Each showroom vehicle dropped onto `top`, or (None) the ground under
+/// it, as a loose construct, settled.
+fn place_showroom(server: &mut Server, top: Option<i64>) -> Vec<(&'static str, u32, Brick)> {
+    let spawn = server.spawn().as_i64vec3();
+    let reg = ShapeRegistry::builtin();
     let mut out = Vec::new();
     for (k, x) in [-250i64, 0, 250, -750].into_iter().enumerate() {
         let corner = I64Vec3::new(spawn.x + x - 40, 0, spawn.z - 260);
+        let top = top.unwrap_or_else(|| {
+            (-6..20)
+                .flat_map(|i| (-4..18).map(move |j| (i, j)))
+                .map(|(i, j)| server.wg.surface_height(corner.x + i * 10, corner.z + j * 10))
+                .max()
+                .unwrap()
+        });
+        server.load_around(WorldBox {
+            min: I64Vec3::new(corner.x, top, corner.z) - 300,
+            max: I64Vec3::new(corner.x, top, corner.z) + 600,
+        });
         // Up from just over the ground until it's clear of trees and all.
         let (name, bricks, cables, seat) = (0..40)
             .map(|n| {
@@ -2472,8 +2498,8 @@ fn the_showroom_vehicles_drive() {
     }
 }
 
-/// Writes a world with the showroom's vehicles parked near spawn to
-/// `$SUPERBRICK_SAVES/seed-<SUPERBRICK_SEED>` (default 2): run with
+/// Writes a world with the showroom's vehicles parked on the ground near
+/// spawn to `$SUPERBRICK_SAVES/seed-<SUPERBRICK_SEED>` (default 2): run with
 /// `--ignored`. It won't touch a world that's already there.
 #[test]
 #[ignore]
@@ -2487,7 +2513,7 @@ fn showroom_world() {
     assert!(!dir.exists(), "{} is already there", dir.display());
     let saves = Box::new(RegionStore::new(FsBackend::new(&dir).unwrap()));
     let mut server = Server::new(seed, Some(saves));
-    for (name, id, _) in showroom(&mut server) {
+    for (name, id, _) in showroom_on(&mut server, false) {
         eprintln!("{name} is construct {id}");
     }
     machines(&mut server);
