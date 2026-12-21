@@ -13,7 +13,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use glam::{DQuat, DVec3, I64Vec3, Quat, Vec3};
+use glam::{DQuat, DVec2, DVec3, I64Vec3, Quat, Vec3};
 use rapier3d::prelude::*;
 use superbrick_common::lattice::WorldBox;
 use superbrick_common::protocol::ServerMsg;
@@ -757,8 +757,24 @@ impl Physics {
         sticks
     }
 
+    /// The current at `at` (units a second, x and z): a river's, where the
+    /// water there stands at its level (`rivers.rs`), else none.
+    fn current_at(&self, at: DVec3) -> DVec2 {
+        let Some((seed, _, _)) = self.sea else {
+            return DVec2::ZERO;
+        };
+        let column = ((at.x as i64).div_euclid(STUD), (at.z as i64).div_euclid(STUD));
+        let Some(&(_, top)) = self.water.get(&column) else {
+            return DVec2::ZERO;
+        };
+        match superbrick_common::worldgen::rivers::at(seed, at.x, at.z) {
+            Some(r) if r.level == top && r.off < r.width + STUD as f64 => r.dir * r.speed,
+            _ => DVec2::ZERO,
+        }
+    }
+
     /// Push up on (and drag) each part of each awake body by how much of
-    /// it is under water.
+    /// it is under water, and towards the water's current.
     fn float(&mut self) {
         self.afloat.clear();
         if self.water.is_empty() {
@@ -777,7 +793,8 @@ impl Physics {
         for h in handles {
             let (centre, _) = self.pose(h);
             let sea = self.sea_at(centre.x, centre.z);
-            let swell = sea.most() > 0.0;
+            let current = self.current_at(centre);
+            let swell = sea.most() > 0.0 || current != DVec2::ZERO;
             if self.world.bodies[h].is_sleeping() && !swell {
                 continue;
             }
@@ -819,9 +836,11 @@ impl Physics {
                 self.afloat.insert(h);
                 b.wake_up(true);
             }
+            let flow = to_r(DVec3::new(current.x, 0.0, current.y));
             for (at, wet_mass) in pushes {
                 let point = to_r(at);
-                let v = b.velocity_at_point(point);
+                // Dragged towards the water's own speed.
+                let v = b.velocity_at_point(point) - flow;
                 let lift = rapier3d::math::Vector::new(0.0, wet_mass * density_ratio * g, 0.0);
                 let drag = -v * (wet_mass * density_ratio * WATER_DRAG);
                 b.add_force_at_point(lift + drag, point, false);

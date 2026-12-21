@@ -153,10 +153,13 @@ pub fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
             let z = oz + (j as i64 - 1) * cell + cell / 2;
             let h = wg.surface_height(x, z);
             tops[j * B + i] = wg.surface_colour(x, z, h).0;
+            // Rivers stand above the land too.
+            let level = if h < SEA_LEVEL { SEA_LEVEL } else { wg.water_level(x, z) };
+            let water = if level > SEA_LEVEL { (level + cell / 2).div_euclid(cell) } else { sea };
             heights[j * B + i] =
                 (h + cell / 2)
                     .div_euclid(cell)
-                    .max(if h < SEA_LEVEL { sea } else { i64::MIN });
+                    .max(if h < level { water } else { i64::MIN });
         }
     }
     // Side colour below each cell's top: earth, or a building's walls.

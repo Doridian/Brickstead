@@ -390,8 +390,8 @@ pub fn mesh_section_with(
         for (&(face, plane), side) in planes {
             if n == 1 && face == 2 {
                 let y = origin.y + plane as i64;
-                let mut share = |u: i32, v: i32| {
-                    shares.at(reg, world, y, origin.x + v as i64, origin.z + u as i64)
+                let mut share = |c: [(i32, i32); 4]| {
+                    top_bits(&mut shares, reg, world, origin, y, c)
                 };
                 mesh_side(face, plane, side, &mut scratch, out, Some(&mut share));
             } else {
@@ -684,6 +684,54 @@ impl Shares {
     }
 }
 
+/// Gives a water top quad's upper bits from its corners (`top_bits`).
+type TopBits<'a> = dyn FnMut([(i32, i32); 4]) -> u32 + 'a;
+
+/// The world's seed, for the rivers' currents (`rivers.rs`); `u64::MAX`
+/// until a world is open.
+pub static RIVER_SEED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+
+/// What a quad of water's top surface at height `y`, with corners `c`
+/// (section-local u = z, v = x, in the shader's order), carries in its
+/// colour's upper 16 bits. At sea level, how much of the swell each corner
+/// has, in eighths (3 bits each). Elsewhere, on a river, bit 15 and its
+/// current: which way (bits 0-6, in 128ths of a turn from +x towards +z)
+/// and how fast (bits 7-11, 4 units a second each).
+fn top_bits(
+    shares: &mut Shares,
+    reg: &ShapeRegistry,
+    world: &World,
+    origin: I64Vec3,
+    y: i64,
+    c: [(i32, i32); 4],
+) -> u32 {
+    use superbrick_common::worldgen::{SEA_LEVEL, rivers};
+    if y == SEA_LEVEL {
+        return c
+            .iter()
+            .enumerate()
+            .map(|(k, &(u, v))| {
+                let s = shares.at(reg, world, y, origin.x + v as i64, origin.z + u as i64);
+                ((s as u32 * 7 + 7) / 15) << (3 * k)
+            })
+            .sum();
+    }
+    let seed = RIVER_SEED.load(std::sync::atomic::Ordering::Relaxed);
+    if seed == u64::MAX {
+        return 0;
+    }
+    let (u, v) = ((c[0].0 + c[2].0) / 2, (c[0].1 + c[2].1) / 2);
+    match rivers::at(seed, (origin.x + v as i64) as f64, (origin.z + u as i64) as f64) {
+        Some(r) if r.level == y && r.off < r.width + UNITS_PER_STUD as f64 => {
+            let turn = r.dir.y.atan2(r.dir.x).rem_euclid(std::f64::consts::TAU);
+            let angle = (turn / std::f64::consts::TAU * 128.0).round() as u32 & 127;
+            let speed = ((r.speed / 4.0).round() as u32).min(31);
+            1 << 15 | angle | speed << 7
+        }
+        _ => 0,
+    }
+}
+
 /// A swell cell's share (cell `(cx, cz)` of a surface at height `y`): by
 /// how deep the water under each of its stud columns is, none where one
 /// isn't water just under the surface.
@@ -701,16 +749,15 @@ fn cell_share(_reg: &ShapeRegistry, world: &World, y: i64, cx: i64, cz: i64) -> 
 }
 
 /// Mesh one side of one plane. `swell`, for water's top surface, gives
-/// how much of the swell the surface has at a point (section-local u and
-/// v, sixteenths): the surface is cut along the swell's grid, and each
-/// quad carries its corners' shares.
+/// what a quad with corners at (section-local u, v) carries in its upper
+/// 16 bits (`top_bits`): the surface is cut along the swell's grid.
 fn mesh_side(
     face: u8,
     plane: i32,
     side: &Side,
     s: &mut Scratch,
     out: &mut SectionMesh,
-    mut swell: Option<&mut dyn FnMut(i32, i32) -> u8>,
+    mut swell: Option<&mut TopBits>,
 ) {
     s.us.clear();
     s.vs.clear();
@@ -842,11 +889,7 @@ fn mesh_side(
                         superbrick_common::shape::Colour(e.colour),
                     ) =>
                     {
-                        [(u0, v0), (u1, v0), (u1, v1), (u0, v1)]
-                            .iter()
-                            .enumerate()
-                            .map(|(k, &(u, v))| (share(u, v).min(15) as u32) << (4 * k))
-                            .sum()
+                        share([(u0, v0), (u1, v0), (u1, v1), (u0, v1)]) & 0xffff
                     }
                     _ => 0,
                 },
@@ -1134,13 +1177,15 @@ mod tests {
         let reg = ShapeRegistry::builtin();
         let mut world = World::new();
         let water = superbrick_common::colour::WATER;
-        // 160 × 160, seven courses (84 units) deep.
+        // 160 × 160, seven courses (84 units) deep, up to the sea's level.
         let _ = water;
+        let sea = superbrick_common::worldgen::SEA_LEVEL;
+        let pos = SectionPos::containing(I64Vec3::new(0, sea - 1, 0));
         world.flood(superbrick_common::lattice::WorldBox {
-            min: I64Vec3::ZERO,
-            max: I64Vec3::new(160, 84, 160),
+            min: I64Vec3::new(0, sea - 84, 0),
+            max: I64Vec3::new(160, sea, 160),
         });
-        let m = mesh_section(&reg, &world, SectionPos(Default::default()));
+        let m = mesh_section(&reg, &world, pos);
         let tops: Vec<&Quad> = m.quads.iter().filter(|q| q.face() == 2).collect();
         assert_eq!(tops.len(), 16, "one per 40 × 40 cell");
         // Each corner's share, by its (x, z).
@@ -1150,13 +1195,13 @@ mod tests {
             let (du, dv) = ((q.size & 1023) as i32, (q.size >> 10 & 1023) as i32);
             // u is z, v is x.
             for (k, (u, v)) in [(0, 0), (du, 0), (du, dv), (0, dv)].into_iter().enumerate() {
-                let share = (q.colour >> (16 + 4 * k)) & 15;
+                let share = (q.colour >> (16 + 3 * k)) & 7;
                 let old = shares.insert((x + v, z + u), share);
                 assert!(old.is_none_or(|o| o == share), "corners agree");
             }
         }
-        assert_eq!(shares[&(80, 80)], 15, "deep all round");
-        assert_eq!(shares[&(40, 120)], 15);
+        assert_eq!(shares[&(80, 80)], 7, "deep all round");
+        assert_eq!(shares[&(40, 120)], 7);
         assert_eq!(shares[&(0, 80)], 0, "at the edge");
         assert_eq!(shares[&(160, 160)], 0);
     }

@@ -1458,7 +1458,12 @@ impl Renderer {
                     underwater as u8 as f32,
                 ]
             },
-            refract: [self.refract as u8 as f32, 0.0, 0.0, 0.0],
+            refract: [
+                self.refract as u8 as f32,
+                camera.pos.y.rem_euclid(WAVE_PERIOD) as f32,
+                0.0,
+                0.0,
+            ],
             lod_fade: [
                 crate::lod::FADE.0 as f32,
                 crate::lod::FADE.1 as f32,

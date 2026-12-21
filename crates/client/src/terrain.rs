@@ -197,6 +197,7 @@ fn column(pos: SectionPos) -> IVec2 {
 
 impl Terrain {
     pub fn new(seed: u64) -> Self {
+        crate::mesh::RIVER_SEED.store(seed, std::sync::atomic::Ordering::Relaxed);
         Self::with_context(jobs::context(seed))
     }
 

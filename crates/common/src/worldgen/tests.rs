@@ -61,9 +61,9 @@ fn golden() {
         let pos = SectionPos::containing(p);
         hash ^= fnv1a(&blob(&reg, &wg, pos)).rotate_left(11 + k as u32);
     }
-    assert_eq!(GEN_VERSION, 23);
+    assert_eq!(GEN_VERSION, 24);
     assert_eq!(
-        hash, 0xfd23_44d8_65b9_a801,
+        hash, 0x4291_90ed_97e9_54ed,
         "worldgen output changed: {hash:#x}"
     );
 }
@@ -314,6 +314,42 @@ fn seas_fill_low_ground() {
     let spans = world.water_spans(x / STUD, z / STUD, (SEA_LEVEL - 400) * q, (SEA_LEVEL + 400) * q);
     assert_eq!(spans, vec![(bed * q, SEA_LEVEL * q, true)], "bed {bed}");
     assert!(SEA_LEVEL - bed > PLATE);
+}
+
+/// A river above the sea: generated, its water stands at its level from
+/// its bed up, and the land each side of it is up to the level.
+#[test]
+fn rivers_hold_their_water() {
+    let reg = ShapeRegistry::builtin();
+    let wg = WorldGen::new(SEED, &reg);
+    let (x, z, r) = (0..4000i64)
+        .map(|i| (700 + (i % 80) * 37, -2000 + (i / 80) * 53))
+        .find_map(|(x, z)| {
+            let r = wg.river(x, z)?;
+            (r.off < 5.0 && r.width > 30.0 && r.level > SEA_LEVEL + COURSE && wg.water_level(x, z) == r.level)
+                .then_some((x, z, r))
+        })
+        .expect("a river");
+    let q = crate::water::Q;
+    let pos = SectionPos::containing(I64Vec3::new(x, r.level - 1, z));
+    let mut world = World::new();
+    for dy in -1..=0 {
+        let p = SectionPos(pos.0 + IVec3::new(0, dy, 0));
+        let section = wg.generate(&reg, p);
+        world.insert_section(p, section);
+    }
+    let (sx, sz) = (x.div_euclid(STUD), z.div_euclid(STUD));
+    let spans = world.water_spans(sx, sz, (r.level - 200) * q, (r.level + 200) * q);
+    let bed = wg.surface_height(sx * STUD + STUD / 2, sz * STUD + STUD / 2);
+    let bed = (bed + PLATE / 2).div_euclid(PLATE) * PLATE;
+    assert_eq!(spans, vec![(bed * q, r.level * q, true)], "at {x},{z}: {r:?}");
+    // Out across the banks, each way: dry land at or over the level.
+    let across = glam::DVec2::new(-r.dir.y, r.dir.x);
+    for side in [-1.0, 1.0] {
+        let p = glam::DVec2::new(x as f64, z as f64) + across * side * (r.width + 8.0);
+        let h = wg.surface_height(p.x as i64, p.y as i64);
+        assert!(h >= r.level, "bank at {p:?}: {h} under {}", r.level);
+    }
 }
 
 /// Generate the sections around world point (x, z) from the sea floor up

@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use glam::DVec3;
+use glam::{DVec2, DVec3};
 use superbrick_common::protocol::WireBrick;
 use superbrick_common::region::FsBackend;
 use superbrick_common::world::Brick;
@@ -628,9 +628,13 @@ fn a_felled_tree_falls() {
         }
     });
     feet.sort_by_key(|b| b.pos.y);
+    // Not by a river, where it would fall in and float off.
     let foot = *feet
         .iter()
-        .find(|f| !feet.iter().any(|o| o.pos == f.pos - I64Vec3::new(0, 12, 0)))
+        .find(|f| {
+            !feet.iter().any(|o| o.pos == f.pos - I64Vec3::new(0, 12, 0))
+                && server.wg.river(f.pos.x, f.pos.z).is_none()
+        })
         .expect("a tree near the spawn");
 
     // Cut it above the stump, from the uphill side, so it falls downhill.
@@ -2639,6 +2643,49 @@ fn showroom_world() {
 /// A raft dropped on the sea floats upright without rocking over (its
 /// lift is spread over its hull, so it's righted wherever it dips), and
 /// rises and falls with the swell, kept awake by it.
+#[test]
+fn a_raft_drifts_down_a_river() {
+    use superbrick_common::worldgen::{SEA_LEVEL, WorldGen};
+    let reg = ShapeRegistry::builtin();
+    let wg = WorldGen::new(1, &reg);
+    // A wide, straight-ish stretch of river above the sea.
+    let (x, z, river) = (0..400)
+        .map(|i| (900 + i * 7, 200 + (i * 13) % 300))
+        .find_map(|(x, z)| {
+            let r = wg.river(x, z)?;
+            (r.wet() && r.off < 5.0 && r.width > 40.0 && r.level > SEA_LEVEL && wg.water_level(x, z) == r.level)
+                .then_some((x, z, r))
+        })
+        .expect("a river near spawn");
+    let mut server = Server::new(1, None);
+    // Watching from the bank, out of the way.
+    let side = DVec2::new(-river.dir.y, river.dir.x) * 150.0;
+    let a = join(&mut server, DVec3::new(x as f64 + side.x, 0.0, z as f64 + side.y));
+    for _ in 0..5 {
+        server.tick();
+    }
+    drain(&a);
+    use superbrick_common::colour as c;
+    use superbrick_common::orientation::Orientation;
+    let deck = I64Vec3::new(x - 20, river.level + 10, z - 20);
+    let k = server.lift_out(
+        vec![piece(&reg, "plate_4x4", c::MEDIUM_BLUE, Orientation::IDENTITY, deck)],
+        None,
+    );
+    let body = server.constructs[k].body;
+    let (start, _) = server.physics.pose(body);
+    for _ in 0..TICK_HZ * 3 {
+        server.tick();
+    }
+    let (end, _) = server.physics.pose(body);
+    let moved = DVec2::new(end.x - start.x, end.z - start.z);
+    let along = moved.dot(river.dir);
+    eprintln!("drifted {moved:?}, {along:.0} downstream at {:.0}/s", river.speed);
+    assert!(along > river.speed * 0.5, "carried downstream: {along}");
+    assert!((end.y - river.level as f64).abs() < 30.0, "afloat: {end}");
+    drain(&a);
+}
+
 #[test]
 fn a_raft_floats_upright_and_rides_the_swell() {
     use superbrick_common::worldgen::SEA_LEVEL;

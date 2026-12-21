@@ -1320,14 +1320,26 @@ fn furnish(wg: &WorldGen, m: &Mine, mx: i64, mz: i64) -> Vec<Piece> {
             t += 8;
         }
         // Rails down the middle, with now and then a cart of gold on them.
-        let cart_at = if rnd(m.seed, 70 + c as u64).is_multiple_of(3) {
+        let mut cart_at = if rnd(m.seed, 70 + c as u64).is_multiple_of(3) {
             range(m.seed, 80 + c as u64, 6, (len - 6).max(7))
         } else {
             -100
         };
+        // No cart where another corridor crosses (it'd sit on its rails).
+        let (cx, cz) = if along_x {
+            (x0 + cart_at * STUD, z0 + STUD)
+        } else {
+            (x0 + STUD, z0 + cart_at * STUD)
+        };
+        if m.corridors.iter().enumerate().any(|(o, &(a0, b0, a1, b1, _, _))| {
+            o != c && a0 < cx + 4 * STUD && a1 > cx && b0 < cz + 4 * STUD && b1 > cz
+        }) {
+            cart_at = -100;
+        }
         let mut t = 0;
         while t + 2 <= len {
-            if (cart_at..cart_at + 4).contains(&t) {
+            // Rails are two studs long: none that reach under the cart.
+            if t + 2 > cart_at && t < cart_at + 4 {
                 t += 2;
                 continue;
             }

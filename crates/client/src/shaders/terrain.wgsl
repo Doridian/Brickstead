@@ -30,6 +30,8 @@ struct VsOut {
     @location(10) @interpolate(flat) origin: vec3<f32>,
     // Water's top: how much of the swell it has here (0 to 1).
     @location(11) swell: f32,
+    // A river's top: its current (units a second, world x and z).
+    @location(12) @interpolate(flat) flow: vec2<f32>,
 };
 
 const CORNERS = array<vec2<f32>, 4>(vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(1.0, 1.0), vec2(0.0, 1.0));
@@ -68,13 +70,19 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
     let grow = select(length(rel) * 0.0006, 0.0, water);
     rel += rotate(d.rot, u * (c.x * 2.0 - 1.0) + v * (c.y * 2.0 - 1.0)) * grow;
     // Water's top rides the swell, by as much of it as the mesher found
-    // the water here has (its corners' shares, four bits each).
+    // the water here has (its corners' shares, three bits each); or on a
+    // river (bit 31), runs with its current (`top_bits` in mesh.rs).
     var swell = 0.0;
-    if water && face == 2u && d.origin.w == 1.0 {
+    var flow = vec2(0.0);
+    let top = q.colour >> 16u;
+    if water && face == 2u && d.origin.w == 1.0 && (top & 0x8000u) != 0u {
+        let turn = f32(top & 127u) / 128.0 * TAU;
+        flow = vec2(cos(turn), sin(turn)) * f32((top >> 7u) & 31u) * 4.0;
+    } else if water && face == 2u && d.origin.w == 1.0 {
         // Corners in CORNERS' order: (0, 0), (1, 0), (1, 1), (0, 1).
         let k = u32(c.x + 2.0 * c.y);
         let corner = select(k, 5u - k, k >= 2u);
-        swell = f32((q.colour >> (16u + 4u * corner)) & 15u) / 15.0;
+        swell = f32((top >> (3u * corner)) & 7u) / 7.0;
         // Flat again before far terrain (flat) takes over.
         swell *= 1.0 - smoothstep(0.5 * g.lod_fade.x, g.lod_fade.x, length(rel));
         rel.y += swell * swell_height(rel.xz);
@@ -95,6 +103,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
     out.side = blend_side(d);
     out.origin = d.origin.xyz;
     out.swell = swell;
+    out.flow = flow;
     return out;
 }
 
@@ -440,11 +449,37 @@ fn water(in: VsOut, front: bool) -> vec4<f32> {
     let to_eye = normalize(-in.rel);
     var n = in.normal;
     // Waves on top faces only; walls of water stay flat.
+    let xz = in.rel.xz + g.water.yz;
+    let speed = length(in.flow);
+    // How churned up it is: foam on fast water and down falls.
+    var churn = 0.0;
     if in.face_edges_colour.x == 2u {
-        let xz = in.rel.xz + g.water.yz;
-        let s = wave_slope(xz, g.water.x, footprint) + ripple_slope(in.rel.xz)
-            + in.swell * swell_slope(in.rel.xz);
+        var s = ripple_slope(in.rel.xz) + in.swell * swell_slope(in.rel.xz);
+        if speed > 0.0 {
+            // The waves carried along the current, faded between two
+            // copies half a cycle apart so neither stretches too far.
+            let cycle = 3.0;
+            let a = fract(g.water.x / cycle);
+            let b = fract(g.water.x / cycle + 0.5);
+            let wa = 1.0 - abs(2.0 * a - 1.0);
+            s += (wave_slope(xz - in.flow * a * cycle, g.water.x, footprint) * wa
+                + wave_slope(xz - in.flow * b * cycle + vec2(1731.0, 977.0), g.water.x, footprint)
+                    * (1.0 - wa)) * (1.0 + speed / 60.0);
+            let along = dot(xz, in.flow / speed);
+            let across = dot(xz, vec2(-in.flow.y, in.flow.x) / speed);
+            churn = smoothstep(60.0, 120.0, speed)
+                * smoothstep(0.55, 0.95, sin(0.08 * along - 0.08 * speed * g.water.x + 1.7 * sin(0.05 * across)) * 0.5 + 0.5);
+        } else {
+            s += wave_slope(xz, g.water.x, footprint);
+        }
         n = normalize(vec3(-s.x, 1.0, -s.y));
+    } else if in.face_edges_colour.x != 3u {
+        // A wall of water facing the open is falling: streaks running
+        // down it.
+        let across = xz.x + xz.y;
+        let down = in.rel.y + g.refract.y + 140.0 * g.water.x;
+        let streak = sin(0.9 * across + 3.0 * sin(0.13 * across)) * 0.5 + 0.5;
+        churn = 0.35 + 0.65 * smoothstep(0.4, 0.9, streak * (sin(0.05 * down + 2.0 * streak) * 0.5 + 0.5));
     }
     // Seen from underneath.
     if !front {
@@ -499,8 +534,8 @@ fn water(in: VsOut, front: bool) -> vec4<f32> {
     let glow = LAMP_LIGHT * lit.y * lit.y + CRYSTAL_LIGHT * lit.z * lit.z;
     let light = (g.sun.w * 1.5 + max(sun_dir.y, 0.0) * sun_strength * sunlit) * lit.x * lit.x + DARK + dot(glow, vec3(0.33));
     let deep = WATER_DEEP * light;
-    let foam = (1.0 - smoothstep(0.0, 5.0, thick))
-        * (0.6 + 0.4 * sin(0.4 * (in.rel.x + g.water.y) + 0.3 * (in.rel.z + g.water.z) + 2.0 * g.water.x));
+    let foam = max((1.0 - smoothstep(0.0, 5.0, thick))
+        * (0.6 + 0.4 * sin(0.4 * (in.rel.x + g.water.y) + 0.3 * (in.rel.z + g.water.z) + 2.0 * g.water.x)), churn);
     let foam_colour = vec3(0.9) * (g.sun.w + 0.3);
     let fog = 1.0 - exp(-dist * g.sky.w);
 

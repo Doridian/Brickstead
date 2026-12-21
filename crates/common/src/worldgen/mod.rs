@@ -22,6 +22,7 @@ mod features;
 mod groves;
 pub mod noise;
 pub mod relief;
+pub mod rivers;
 pub mod roads;
 mod structures;
 pub mod towns;
@@ -45,7 +46,7 @@ use crate::shape::{BrickKind, Colour, ShapeId, ShapeRegistry};
 use crate::water::{Span, Water};
 
 /// Bump whenever output changes for any input.
-pub const GEN_VERSION: u16 = 23;
+pub const GEN_VERSION: u16 = 24;
 
 /// The water surface, in units. Columns whose terrain ends below it are
 /// filled with water bricks up to here.
@@ -299,9 +300,23 @@ impl WorldGen {
         let (xf, zf) = (x as f64, z as f64);
         let natural = biome::natural_relief(self.seed, xf, zf);
         let land = towns::flatten(self.seed, xf, zf, natural.height).floor() as i64;
-        let height = roads::adjust(self.seed, x, z, land);
-        // Towns and roads fill and level the land: nothing hangs over them.
-        let untouched = height == natural.height.floor() as i64;
+        let mut height = roads::adjust(self.seed, x, z, land);
+        // Towns and roads fill and level the land: nothing hangs over them,
+        // and rivers stop at them.
+        let mut untouched = height == natural.height.floor() as i64;
+        let mut water = SEA_LEVEL;
+        if untouched
+            && let Some(r) = rivers::at(self.seed, xf, zf)
+            && !volcano::covers(self.seed, (x, x + 1), (z, z + 1), 300)
+            && !towns::at(self.seed, x, z, true).is_some_and(|t| t.is_some())
+        {
+            if r.wet() {
+                water = r.level;
+            }
+            let shaped = r.shape(height);
+            untouched = shaped == height;
+            height = shaped;
+        }
         let carve = natural.carve.filter(|_| untouched).and_then(|(lo, hi)| {
             let lo = (lo as i64 + PLATE / 2).div_euclid(PLATE) * PLATE;
             let hi = (hi as i64).div_euclid(PLATE) * PLATE;
@@ -311,7 +326,24 @@ impl WorldGen {
             height,
             carve,
             rock: natural.rock && untouched,
+            water,
         }
+    }
+
+    /// The level water stands at over the column at (x, z): the sea's, or
+    /// a river's (above the land, the column is under water up to it).
+    pub fn water_level(&self, x: i64, z: i64) -> i64 {
+        self.column(x, z).water
+    }
+
+    /// The river at (x, z), if it's in one or in its valley.
+    pub fn river(&self, x: i64, z: i64) -> Option<rivers::River> {
+        rivers::at(self.seed, x as f64, z as f64)
+    }
+
+    /// Whether (x, z) is in a river or right by it: no place for a tree.
+    pub(crate) fn by_river(&self, x: i64, z: i64) -> bool {
+        self.river(x, z).is_some_and(|r| r.off < r.width + STUD as f64)
     }
 
     /// The biome at a point.
@@ -333,6 +365,9 @@ impl WorldGen {
         }
         if let Some(c) = roads::paving(self.seed, x - STUD / 2, z - STUD / 2) {
             return c;
+        }
+        if h >= SEA_LEVEL && self.water_level(x, z) > h {
+            return colour::WATER;
         }
         biome::top_colour(self.seed, x, z, h)
     }
@@ -626,7 +661,7 @@ impl WorldGen {
     }
 
     /// The section at `origin`'s water: in each stud column, the plate
-    /// cells from its terrain top up to the sea, and the flooded cave
+    /// cells from its terrain top up to the sea or its river, and the flooded cave
     /// cells, but not those structures fill. Where it's cold the top
     /// plate of the sea is ice, a brick (`emit`ted, merged into the
     /// largest plates that fit).
@@ -649,10 +684,11 @@ impl WorldGen {
                 let (sx, sz) = (px / STUD, pz / STUD);
                 let mut spans = Vec::new();
                 let h = heights.at(px, pz);
+                let level = heights.water_at(px, pz);
                 let top = (h + PLATE / 2).div_euclid(PLATE) * PLATE;
-                let frozen = top < SEA_LEVEL && heights.biome_at(px, pz) == Biome::Snowy;
+                let frozen = top < SEA_LEVEL && level == SEA_LEVEL && heights.biome_at(px, pz) == Biome::Snowy;
                 let mut y = top.max(y_lo.div_euclid(PLATE) * PLATE);
-                while y < SEA_LEVEL.min(y_hi) {
+                while y < level.min(y_hi) {
                     if y >= y_lo && !blocked.contains(&(sx, y / PLATE, sz)) {
                         if frozen && y + PLATE == SEA_LEVEL {
                             ice[(cx + cz * n) as usize] = true;
@@ -775,6 +811,11 @@ impl WorldGen {
                     relief::paint(self.seed, biome, p.x, y, p.z, ground)
                 })
                 .unwrap_or_else(|| biome::ground(biome, surface, depth));
+            // River beds are gravel.
+            let river = heights.water_at(p.x, p.z);
+            if river > SEA_LEVEL && river > surface && depth < DIRT_DEPTH {
+                colour = colour::DARK_TAN;
+            }
             if colour == colour::DARK_GREY {
                 colour = self.stone(p);
             }
@@ -848,6 +889,8 @@ struct Column {
     height: i64,
     carve: Option<(i64, i64)>,
     rock: bool,
+    /// The level water stands at over it (the sea's, or a river's).
+    water: i64,
 }
 
 /// A column steeper than this many units to the next stud column is
@@ -869,6 +912,8 @@ struct Heights {
     carves: Vec<(i64, i64, i64)>,
     rocky: Vec<bool>,
     slope: Vec<i64>,
+    /// The level water stands at over each column.
+    water: Vec<i64>,
     max: i64,
 }
 
@@ -880,11 +925,13 @@ impl Heights {
         let mut biomes = Vec::with_capacity((width * width) as usize);
         let mut carves = Vec::new();
         let mut rocky = Vec::with_capacity((width * width) as usize);
+        let mut water = Vec::with_capacity((width * width) as usize);
         for j in 0..width {
             for i in 0..width {
                 let (x, z) = (x0 + i * STUD + STUD / 2, z0 + j * STUD + STUD / 2);
                 let c = wg.column(x, z);
                 data.push(c.height);
+                water.push(c.water);
                 biomes.push(wg.biome(x, z));
                 rocky.push(c.rock);
                 if let Some((lo, hi)) = c.carve {
@@ -910,7 +957,12 @@ impl Heights {
                 rocky[k] |= slope[k] > STEEP;
             }
         }
-        let max = data.iter().copied().max().expect("heightmap is not empty");
+        let max = data
+            .iter()
+            .chain(water.iter().filter(|&&w| w > SEA_LEVEL))
+            .copied()
+            .max()
+            .expect("heightmap is not empty");
 
         Self {
             x0,
@@ -921,8 +973,15 @@ impl Heights {
             carves,
             rocky,
             slope,
+            water,
             max,
         }
+    }
+
+    /// The level water stands at over the stud column at world (x, z).
+    fn water_at(&self, x: i64, z: i64) -> i64 {
+        let (i, j) = ((x - self.x0) / STUD, (z - self.z0) / STUD);
+        self.water[(j * self.width + i) as usize]
     }
 
     /// Height of the stud column starting at world (x, z).

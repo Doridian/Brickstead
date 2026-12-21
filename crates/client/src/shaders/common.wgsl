@@ -32,7 +32,8 @@ struct Globals {
     // x: seconds, for waves (wraps). yz: the camera's x and z, wrapped to
     // WAVE_PERIOD. w: 1 when the camera is under water.
     water: vec4<f32>,
-    // x: 1 when `scene_colour` holds the scene behind the water.
+    // x: 1 when `scene_colour` holds the scene behind the water. y: the
+    // camera's y, wrapped to WAVE_PERIOD.
     refract: vec4<f32>,
     // Ripples on the water: camera-relative x and z, age (seconds), and
     // strength (0 for none).
