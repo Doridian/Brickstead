@@ -243,6 +243,9 @@ pub fn run() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Where a connector's cables can leave it, and which way (§5.4).
+type Exits = Vec<(glam::I64Vec3, Dir)>;
+
 struct App {
     proxy: Option<EventLoopProxy<UserEvent>>,
     window: Option<Arc<Window>>,
@@ -287,7 +290,7 @@ struct App {
     ghost_cable: Option<Cable>,
     /// Where a cable being strung starts (§5.4): the first connector's
     /// exit, which way, and the kind of cable.
-    cable_start: Option<(glam::I64Vec3, Dir, CableKind)>,
+    cable_start: Option<(Exits, CableKind)>,
     last_frame: Option<Instant>,
     /// Whether the pointer is locked for mouse look.
     grabbed: bool,
@@ -609,32 +612,39 @@ impl App {
     }
 
     /// The connector at the crosshair that takes a `kind` cable: where its
-    /// cable leaves it and which way.
-    fn aimed_connector(
-        &self,
-        kind: CableKind,
-        eye: DVec3,
-        dir: DVec3,
-    ) -> Option<(glam::I64Vec3, Dir)> {
+    /// cables can leave it and which way.
+    fn aimed_connector(&self, kind: CableKind, eye: DVec3, dir: DVec3) -> Option<Exits> {
         let t = self.session.terrain()?;
         let (brick, _, _) = t.raycast(eye, dir, crate::build::REACH)?;
-        let (at, d, k) = cable::exit(t.registry(), &brick)?;
-        (k == kind).then_some((at, d))
+        let (exits, k) = cable::exits(t.registry(), &brick)?;
+        (k == kind).then_some(exits)
+    }
+
+    /// The best cable to string between `from` and `to` (§5.4).
+    fn best_cable(
+        &self,
+        from: &[(glam::I64Vec3, Dir)],
+        to: &[(glam::I64Vec3, Dir)],
+        kind: CableKind,
+    ) -> Result<Cable, cable::Refused> {
+        let t = self.session.terrain().ok_or(cable::Refused::InTheWay)?;
+        let (reg, world) = (t.registry(), t.world());
+        cable::string(from, to, kind, cable_colour(kind), |x, z, lo, hi| {
+            cable::column_top(reg, world, x, z, lo, hi)
+        })
     }
 
     /// The cable a right click would string now: from the first connector
     /// to the one aimed at, or else hanging to where the crosshair is.
     fn cable_preview(&self, kind: CableKind, eye: DVec3, dir: DVec3) -> Option<Cable> {
-        let (start, sd, _) = self.cable_start.filter(|s| s.2 == kind)?;
+        let (start, _) = self.cable_start.as_ref().filter(|s| s.1 == kind)?;
         let end = self.aimed_connector(kind, eye, dir).or_else(|| {
             let t = self.session.terrain()?;
             let (_, face, at) = t.raycast(eye, dir, crate::build::REACH)?;
             let p = eye + dir * at;
-            Some((p.round().as_i64vec3(), face))
+            Some(vec![(p.round().as_i64vec3(), face)])
         })?;
-        let c = Cable::new((start, sd), end, kind, cable_colour(kind));
-        let t = self.session.terrain()?;
-        (c.valid() && crate::cables::draped(t.registry(), t.world(), &c, c.a()).1).then_some(c)
+        self.best_cable(start, &end, kind).ok()
     }
 
     /// Right click with a spool: start a cable at a connector, or finish
@@ -649,32 +659,30 @@ impl App {
             });
             return;
         };
-        let Some((start, sd, _)) = self.cable_start.filter(|s| s.2 == kind) else {
-            self.cable_start = Some((end.0, end.1, kind));
+        let Some((start, _)) = self.cable_start.take().filter(|s| s.1 == kind) else {
+            self.cable_start = Some((end, kind));
             return;
         };
-        if start == end.0 {
-            self.cable_start = None;
+        if start == end {
             return;
         }
-        let c = Cable::new((start, sd), end, kind, cable_colour(kind));
-        if !c.valid() {
-            self.chat.push(format!(
-                "that's too far: cables reach {} studs",
-                cable::MAX_LEN / superbrick_common::lattice::UNITS_PER_STUD as i64
-            ));
-            return;
-        }
-        let clear = self
-            .session
-            .terrain()
-            .is_some_and(|t| crate::cables::draped(t.registry(), t.world(), &c, c.a()).1);
-        if !clear {
-            self.chat
-                .push("something's in the way: a cable can't be pulled up over it".into());
-            return;
-        }
-        self.cable_start = None;
+        let c = match self.best_cable(&start, &end, kind) {
+            Ok(c) => c,
+            Err(why) => {
+                self.chat.push(match why {
+                    cable::Refused::TooFar => format!(
+                        "that's too far: cables reach {} studs",
+                        cable::MAX_LEN / superbrick_common::lattice::UNITS_PER_STUD as i64
+                    ),
+                    cable::Refused::InTheWay => {
+                        "something's in the way: a cable can't be pulled up over it".into()
+                    }
+                });
+                // Still holding the first end: try another.
+                self.cable_start = Some((start, kind));
+                return;
+            }
+        };
         let op = EditOp::Cable(c);
         self.edit_sound(op);
         self.session.edit(op);

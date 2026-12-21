@@ -833,7 +833,10 @@ impl Server {
                     min: inside,
                     max: inside + 1,
                 },
-                |_, b| found |= cable::exit(&self.reg, &b) == Some((p, d, kind)),
+                |_, b| {
+                    found |= cable::exits(&self.reg, &b)
+                        .is_some_and(|(e, k)| k == kind && e.contains(&(p, d)))
+                },
             );
             found
         };
@@ -853,11 +856,16 @@ impl Server {
 
     /// Take down the cables plugged into `brick`, gone.
     fn unplug(&mut self, brick: &Brick) {
-        let Some((at, _, _)) = cable::exit(&self.reg, brick) else {
+        let Some((exits, _)) = cable::exits(&self.reg, brick) else {
             return;
         };
-        let near = self.world.cables_near(SectionPos::containing(at), 1);
-        for c in near.into_iter().filter(|c| c.ends_at(at)) {
+        let near = self
+            .world
+            .cables_near(SectionPos::containing(exits[0].0), 1);
+        for c in near
+            .into_iter()
+            .filter(|c| exits.iter().any(|&(at, _)| c.ends_at(at)))
+        {
             if let Some(section) = self.world.remove_cable(&c) {
                 let (section, from_version) = self.touched(section);
                 self.broadcast_edit(section, from_version, EditOp::Uncable(c), None);

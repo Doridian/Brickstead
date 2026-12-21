@@ -1464,12 +1464,19 @@ fn logic_demo() {
         b
     };
     let g_a = ground("wire_connector", 60, Dir::PosX);
-    let g_b = ground("wire_connector", 220, Dir::NegX);
-    let wire = Cable::new(exit(&g_a), exit(&g_b), CableKind::Wire, c::BLACK);
-    let (_, clear) = wire.path(wire.a(), |x, z, lo, hi| {
-        superbrick_common::cable::column_top(&server.reg, &server.world, x, z, lo, hi)
-    });
-    eprintln!("ground wire clear: {clear}");
+    // Facing away: the wire leaves by a side.
+    let g_b = ground("wire_connector", 220, Dir::PosX);
+    let ex = |b: &Brick| superbrick_common::cable::exits(&server.reg, b).unwrap().0;
+    let wire = superbrick_common::cable::string(
+        &ex(&g_a),
+        &ex(&g_b),
+        CableKind::Wire,
+        c::BLACK,
+        |x, z, lo, hi| {
+            superbrick_common::cable::column_top(&server.reg, &server.world, x, z, lo, hi)
+        },
+    )
+    .unwrap();
     let section = server.world.add_cable(&wire).unwrap();
     server.touched(section);
     drop(server);

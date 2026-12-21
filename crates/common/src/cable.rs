@@ -85,35 +85,62 @@ impl CableKind {
     }
 }
 
-/// Where a connector's cable leaves it, as stored facing -z: the point
-/// and the kind of cable.
-fn exit_local(name: &str) -> Option<(IVec3, CableKind)> {
+/// The middle of any side of a 2 × 2, two plates high; the front first.
+const WIRE_EXITS: &[(IVec3, Dir)] = &[
+    (IVec3::new(10, 4, 0), Dir::NegZ),
+    (IVec3::new(10, 4, 20), Dir::PosZ),
+    (IVec3::new(0, 4, 10), Dir::NegX),
+    (IVec3::new(20, 4, 10), Dir::PosX),
+];
+/// Either mouth of a 1 × 1 brick's hole; the front first.
+const FIBER_EXITS: &[(IVec3, Dir)] = &[
+    (IVec3::new(5, 6, 0), Dir::NegZ),
+    (IVec3::new(5, 6, 10), Dir::PosZ),
+];
+
+/// Where a connector's cables can leave it, as stored: the points and
+/// which way each points, and the kind of cable it takes. The first is
+/// its front.
+fn exits_local(name: &str) -> Option<(&'static [(IVec3, Dir)], CableKind)> {
     match name {
-        // The middle of the front of a 2 × 2, two plates high.
-        "wire_connector" => Some((IVec3::new(10, 4, 0), CableKind::Wire)),
-        // The mouth of a 1 × 1 brick's hole.
-        "fiber_holder" => Some((IVec3::new(5, 6, 0), CableKind::Fiber)),
+        "wire_connector" => Some((WIRE_EXITS, CableKind::Wire)),
+        "fiber_holder" => Some((FIBER_EXITS, CableKind::Fiber)),
         _ => None,
     }
 }
 
-/// Where a cable plugged into `brick` leaves it, the way it points, and
-/// which kind of cable it takes; None if it isn't a connector.
-pub fn exit(reg: &ShapeRegistry, brick: &Brick) -> Option<(I64Vec3, Dir, CableKind)> {
+/// Where a cable plugged into `brick` can leave it and the way it points
+/// there, and which kind of cable it takes; None if it isn't a connector.
+pub fn exits(reg: &ShapeRegistry, brick: &Brick) -> Option<(Vec<(I64Vec3, Dir)>, CableKind)> {
     let shape = reg.get(brick.kind.shape)?;
-    let (local, kind) = exit_local(&shape.name)?;
-    let at =
-        brick.pos + (shape.placement_offset(brick.orient) + brick.orient.apply(local)).as_i64vec3();
-    Some((at, brick.orient.apply_dir(Dir::NegZ), kind))
+    let (local, kind) = exits_local(&shape.name)?;
+    let base = brick.pos + shape.placement_offset(brick.orient).as_i64vec3();
+    let out = local
+        .iter()
+        .map(|&(p, d)| {
+            (
+                base + brick.orient.apply(p).as_i64vec3(),
+                brick.orient.apply_dir(d),
+            )
+        })
+        .collect();
+    Some((out, kind))
 }
 
-/// As [`exit`], for a brick in a section at `origin`.
-pub fn exit_in(
+/// The front of `brick`'s [`exits`]: where its cable leaves it if it
+/// has only the one.
+pub fn exit(reg: &ShapeRegistry, brick: &Brick) -> Option<(I64Vec3, Dir, CableKind)> {
+    let (e, kind) = exits(reg, brick)?;
+    Some((e[0].0, e[0].1, kind))
+}
+
+/// As [`exits`], for a brick in a section at `origin`.
+pub fn exits_in(
     reg: &ShapeRegistry,
     origin: I64Vec3,
     b: &SectionBrick,
-) -> Option<(I64Vec3, Dir, CableKind)> {
-    exit(
+) -> Option<(Vec<(I64Vec3, Dir)>, CableKind)> {
+    exits(
         reg,
         &Brick {
             kind: b.kind,
@@ -122,6 +149,46 @@ pub fn exit_in(
             flags: b.flags,
         },
     )
+}
+
+/// Why a cable can't be strung between two connectors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refused {
+    TooFar,
+    InTheWay,
+}
+
+/// The cable to string from one of the exits `from` to one of `to`: of
+/// the pairs in reach, the one whose ends face each other best that
+/// doesn't have to go through anything (`top` as for [`Cable::path`]).
+pub fn string(
+    from: &[(I64Vec3, Dir)],
+    to: &[(I64Vec3, Dir)],
+    kind: CableKind,
+    colour: Colour,
+    top: impl Fn(f64, f64, f64, f64) -> Option<f64>,
+) -> Result<Cable, Refused> {
+    let mut pairs: Vec<(f32, Cable)> = from
+        .iter()
+        .flat_map(|&a| to.iter().map(move |&b| Cable::new(a, b, kind, colour)))
+        .filter(|c| c.valid())
+        .map(|c| {
+            let ab = (c.b() - c.a()).as_vec3().normalize_or_zero();
+            let facing = c.dir_a().vec().as_vec3().dot(ab) - c.dir_b().vec().as_vec3().dot(ab);
+            let len = (c.b() - c.a()).as_vec3().length();
+            // Facing first; between alike, the shorter.
+            (facing * 1000.0 - len, c)
+        })
+        .collect();
+    if pairs.is_empty() {
+        return Err(Refused::TooFar);
+    }
+    pairs.sort_by(|x, y| y.0.total_cmp(&x.0));
+    pairs
+        .into_iter()
+        .map(|(_, c)| c)
+        .find(|c| c.path(c.a(), &top).1)
+        .ok_or(Refused::InTheWay)
 }
 
 fn dir_index(d: Dir) -> u8 {
@@ -502,6 +569,57 @@ mod tests {
             column_top(&reg, &walled, x, z, lo, hi)
         });
         assert!(!clear);
+    }
+
+    /// Two connectors on the ground can be wired whichever way each
+    /// faces: the cable leaves by the sides that suit; a wall between
+    /// them still stops it.
+    #[test]
+    fn connectors_wire_up_however_they_face() {
+        let reg = ShapeRegistry::builtin();
+        let mut world = World::new();
+        for x in 0..10 {
+            for z in 0..4 {
+                world
+                    .place(
+                        &reg,
+                        connector(&reg, "plate_4x4", [x * 40, 0, z * 40 - 40], 0),
+                    )
+                    .unwrap();
+            }
+        }
+        for (name, kind) in [
+            ("wire_connector", CableKind::Wire),
+            ("fiber_holder", CableKind::Fiber),
+        ] {
+            for ta in 0..4 {
+                for tb in 0..4 {
+                    let a = connector(&reg, name, [40, 4, 10], ta);
+                    let b = connector(&reg, name, [200, 4, 10], tb);
+                    let mut w = world.clone();
+                    w.place(&reg, a).unwrap();
+                    w.place(&reg, b).unwrap();
+                    let (ea, _) = exits(&reg, &a).unwrap();
+                    let (eb, _) = exits(&reg, &b).unwrap();
+                    let top = |x, z, lo, hi| column_top(&reg, &w, x, z, lo, hi);
+                    let c = string(&ea, &eb, kind, Colour(1), top);
+                    assert!(c.is_ok(), "{name} turned {ta}, {tb}: {c:?}");
+                    let mut walled = w.clone();
+                    // Wider than either could swing round.
+                    for z in -2..3 {
+                        walled
+                            .place(&reg, connector(&reg, "brick_1x4", [120, 4, z * 40 - 10], 0))
+                            .unwrap();
+                    }
+                    let top = |x, z, lo, hi| column_top(&reg, &walled, x, z, lo, hi);
+                    assert_eq!(
+                        string(&ea, &eb, kind, Colour(1), top),
+                        Err(Refused::InTheWay),
+                        "{name} turned {ta}, {tb}, walled"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
