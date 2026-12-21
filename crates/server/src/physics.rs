@@ -34,6 +34,21 @@ const UPRIGHT: f32 = 3.0;
 /// How much less a wheel grips sideways than along: a vehicle steered by
 /// running its sides at different speeds skids round.
 const SIDE_GRIP: f32 = 0.5;
+/// A wheel's suspension: how far it travels (units), its bottom half that
+/// over the ground at rest carrying an even share; how much stiffer the
+/// stop is that it meets when its bottom reaches the ground, so it
+/// bounces off rather than sinking in; and how damped each is (of
+/// critically), a little bouncy.
+const WHEEL_TRAVEL: f64 = 4.0;
+/// How much smaller than a wheel its collider is (units): its suspension
+/// meets the ground (and a step's edge) first and lifts it, which a hard
+/// round collider would stop dead at; the collider only catches what the
+/// suspension can't.
+const WHEEL_GIVE: f64 = 2.0;
+const BUMP_STOP: f32 = 12.0;
+const SPRING_DAMPING: f32 = 0.4;
+const BUMP_DAMPING: f32 = 0.3;
+
 /// How hard a player can push a construct at most (newtons, as weights
 /// here go: a 2 × 4 brick weighs about 0.1): enough to shove a small
 /// hovercraft along the ground, not a buggy (each held by its friction on
@@ -230,10 +245,11 @@ impl Physics {
                 let at = point + axis * (mid - point).dot(axis);
                 let width = half.as_dvec3().dot(axis.abs());
                 let (turn, angle) = DQuat::from_rotation_arc(DVec3::Y, axis).to_axis_angle();
+                let round = if density == 1.0 { r as f64 - WHEEL_GIVE } else { r as f64 };
                 let collider =
-                    ColliderBuilder::cylinder(width as f32, (r as f64 / UNITS_PER_METRE) as f32)
+                    ColliderBuilder::cylinder(width as f32, (round / UNITS_PER_METRE) as f32)
                         .translation(to_r(at - centre.as_dvec3()))
-                        .rotation(to_r(turn * angle))
+                        .rotation(rv((turn * angle).as_vec3()))
                         .density(density)
                         .friction(1.0)
                         .user_data(if density == 1.0 { WHEEL } else { 0 });
@@ -591,13 +607,18 @@ impl Physics {
         // From a little inside, so a step it's touching still counts.
         let start = 2.0;
         // Each sprung so that at rest, carrying an even share, it's half
-        // squeezed with its bottom just off the ground; damped critically
-        // for that share.
+        // squeezed, its bottom half its travel off the ground; past the
+        // whole of it, the bump stop.
         let k = 2.0 * mass * GRAVITY / n;
+        let stiffness = k / (WHEEL_TRAVEL / UNITS_PER_METRE) as f32;
+        let damping = SPRING_DAMPING * 2.0 * (stiffness * mass / n).sqrt();
+        let bump = stiffness * BUMP_STOP;
+        let bump_damping = BUMP_DAMPING * 2.0 * (bump * mass / n).sqrt();
         let mut contacts = Vec::new();
         for (i, w) in wheels.iter().enumerate() {
             let r = w.radius;
-            let reach = 2.0 * (r + 1.0);
+            // From the axle: the gap at which the spring starts to push.
+            let reach = r + WHEEL_TRAVEL;
             let p = pos + rot * w.at;
             let ground = LOOKS
                 .iter()
@@ -613,12 +634,16 @@ impl Physics {
             let Some(gap) = ground else {
                 continue;
             };
-            let stiffness = k / (reach / UNITS_PER_METRE) as f32;
-            let damping = 2.0 * (stiffness * mass / n).sqrt();
-            let squeeze = ((reach - gap) / reach).clamp(0.0, 1.0) as f32;
+            let squeeze = ((reach - gap) / UNITS_PER_METRE).max(0.0) as f32;
+            let into = ((r - gap) / UNITS_PER_METRE).max(0.0) as f32;
             let at = to_r(p);
             let rise = b.velocity_at_point(at).dot(rv(up.as_vec3()));
-            let load = (k * squeeze - damping * rise).max(0.0);
+            let mut load = stiffness * squeeze - damping * rise;
+            if into > 0.0 {
+                // Its bottom's in the ground: the stop.
+                load += bump * into - bump_damping * rise;
+            }
+            let load = load.max(0.0);
             if load > 0.0 {
                 contacts.push((i, w, at, load));
             }
@@ -878,6 +903,11 @@ mod tests {
     /// it: their motors stand), dropped onto ground a step higher on its
     /// left than its right.
     fn on_a_step(speed: Option<f32>) -> (Physics, RigidBodyHandle) {
+        dropped_on_a_step(speed, 70)
+    }
+
+    /// As `on_a_step`, the plate dropped from `height`.
+    fn dropped_on_a_step(speed: Option<f32>, height: i64) -> (Physics, RigidBodyHandle) {
         let reg = ShapeRegistry::builtin();
         let mut world = World::new();
         for i in -3..3 {
@@ -896,8 +926,8 @@ mod tests {
             max: I64Vec3::new(200, 200, 200),
         };
         p.sync_statics(&reg, &world, &[region]);
-        let centre = I64Vec3::new(0, 72, 0);
-        let h = p.add_body(&reg, &[plate(&reg, [-30, 70, -30])], centre, DVec3::ZERO, DVec3::ZERO);
+        let centre = I64Vec3::new(0, height + 2, 0);
+        let h = p.add_body(&reg, &[plate(&reg, [-30, height, -30])], centre, DVec3::ZERO, DVec3::ZERO);
         let wheels = [(-25.0, -25.0), (25.0, -25.0), (-25.0, 25.0), (25.0, 25.0)]
             .map(|(x, z)| WheelDrive {
                 at: DVec3::new(x, -2.0, z),
@@ -933,17 +963,70 @@ mod tests {
         let up = rot * DVec3::Y;
         // 12 units higher on its left, 50 between its wheels.
         assert!(up.x > 0.15, "leans to its lower right: {up}");
-        // Its wheels touch the ground: each axle a radius (and the gap
-        // at rest, a unit) over the ground under it, give or take how
-        // far its springs are squeezed by its lean.
+        // Its wheels touch the ground: each axle a radius (and half its
+        // travel) over the ground under it, give or take how far its
+        // springs are squeezed by its lean, and never into it.
         for (x, ground) in [(-25.0, 16.0), (25.0, 4.0)] {
             let axle = at + rot * DVec3::new(x, -2.0, 0.0);
             let over = axle.y - ground - 15.0;
-            assert!((-3.0..5.0).contains(&over), "wheel at {x} {over} over the ground");
+            assert!((-0.5..4.0).contains(&over), "wheel at {x} {over} over the ground");
         }
         // Settled where it landed, astride the step, not sliding off it.
         assert!(at.distance(was) < 1.0, "at rest: {was} -> {at}");
         assert!(at.x.abs() < 25.0, "astride: {at}");
+    }
+
+    /// A wheel's collider is round about its axle, standing as tall as the
+    /// wheel: a car rests on its wheels' rims.
+    #[test]
+    fn wheels_are_round_about_their_axles() {
+        let reg = ShapeRegistry::builtin();
+        let mut p = Physics::new(30);
+        let wheel = Brick {
+            kind: BrickKind {
+                shape: reg.by_name("wheel").unwrap(),
+                colour: Colour(1),
+            },
+            pos: I64Vec3::new(0, 1000, 0),
+            orient: Default::default(),
+            flags: Default::default(),
+            state: 0,
+        };
+        let h = p.add_body(&reg, &[wheel], wheel.pos, DVec3::ZERO, DVec3::ZERO);
+        let b = p.bounds(h);
+        let r = match reg.get(wheel.kind.shape).unwrap().kinetic.unwrap().kind {
+            superbrick_common::kinetic::KineticKind::Wheel(r) => r as i64,
+            _ => unreachable!(),
+        };
+        let (_, axis) = superbrick_common::kinetic::pivot(&reg, &wheel).unwrap();
+        // Across its axle it's its diameter (short of its give) both ways.
+        let want = 2 * (r - WHEEL_GIVE as i64);
+        for a in 0..3 {
+            if axis[a] == 0.0 {
+                let size = b.max[a] - b.min[a];
+                assert!((size - want).abs() <= 2, "{size} across axis {a}");
+            }
+        }
+    }
+
+    /// Dropped from high up, its wheels bounce on the ground instead of
+    /// sinking into it, and it bounces a little and settles.
+    #[test]
+    fn wheels_bounce_off_the_ground() {
+        let (mut p, h) = dropped_on_a_step(Some(0.0), 300);
+        let mut lowest = f64::MAX;
+        let mut heights = Vec::new();
+        for _ in 0..150 {
+            p.step();
+            let (at, rot) = p.pose(h);
+            let axle = at + rot * DVec3::new(25.0, -2.0, 25.0);
+            let over = axle.y - 4.0 - 15.0;
+            lowest = lowest.min(over);
+            heights.push(over);
+        }
+        assert!(lowest > -4.0, "a wheel sank {lowest} into the ground");
+        let last = heights[heights.len() - 1];
+        assert!((0.0..4.0).contains(&last), "settled {last} over it");
     }
 
     /// Only a wheel on the ground drives: off it, it turns in the air.
