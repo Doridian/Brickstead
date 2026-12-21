@@ -425,6 +425,29 @@ fn sky_along(dir: vec3<f32>) -> vec3<f32> {
     return mix(horizon, zenith, sqrt(up));
 }
 
+// How far (units) water's edges curve round.
+const ROUND = 5.0;
+
+// Normal `n` of water face `in`, bent outwards near its open edges.
+fn round_edges(n: vec3<f32>, in: VsOut) -> vec3<f32> {
+    let edges = in.face_edges_colour.y;
+    if edges == 0u || in.scale != 1.0 {
+        return n;
+    }
+    let r = min(ROUND, 0.5 * min(in.size.x, in.size.y));
+    // Each edge's pull: tan of how far round it is (45° at the edge).
+    var out = vec3(0.0);
+    let lean = vec4(
+        select(0.0, 1.0 - in.local.x / r, (edges & 1u) != 0u),
+        select(0.0, 1.0 - (in.size.x - in.local.x) / r, (edges & 2u) != 0u),
+        select(0.0, 1.0 - in.local.y / r, (edges & 4u) != 0u),
+        select(0.0, 1.0 - (in.size.y - in.local.y) / r, (edges & 8u) != 0u),
+    );
+    let t = tan(clamp(lean, vec4(0.0), vec4(1.0)) * 0.785398);
+    out = -in.tu * t.x + in.tu * t.y - in.tv * t.z + in.tv * t.w;
+    return normalize(n + out);
+}
+
 // View depth (units) of a reversed infinite depth value (NEAR is 1).
 fn view_depth(z: f32) -> f32 {
     return 1.0 / max(z, 1e-7);
@@ -505,6 +528,11 @@ fn water(in: VsOut, front: bool) -> vec4<f32> {
             + foam_noise(vec2(across * 0.9, down * 0.06)) * 0.4;
         churn = 0.5 + 0.5 * smoothstep(0.25, 0.75, streak);
     }
+    // Water has no corners: where a face meets no more water (an edge
+    // the mesher marked open), it curves round over `ROUND` units, half
+    // way on each face, so a top and the wall below it share their normal
+    // where they meet.
+    n = round_edges(n, in);
     if !front && wall {
         n = -n;
     }

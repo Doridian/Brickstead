@@ -393,9 +393,36 @@ pub fn mesh_section_with(
                 let mut share = |c: [(i32, i32); 4]| {
                     top_bits(&mut shares, reg, world, origin, y, c)
                 };
-                mesh_side(face, plane, side, &mut scratch, out, Some(&mut share));
+                // Whether the water drops away past a top's edge: a wall of
+                // it goes down from there (`Drops`).
+                let drops = |bit: u8, edge: i32, lo: i32, hi: i32| {
+                    let wall = match bit {
+                        1 => 5,
+                        2 => 4,
+                        4 => 1,
+                        _ => 0,
+                    };
+                    let Some(side) = planes.get(&(wall, edge)) else {
+                        return false;
+                    };
+                    let mid2 = lo + hi;
+                    side.emit.iter().any(|e| {
+                        if !superbrick_common::colour::is_water(superbrick_common::shape::Colour(e.colour)) {
+                            return false;
+                        }
+                        let r = &e.rect;
+                        // Walls facing z run along x (u) and up (v); facing
+                        // x, up (u) and along z (v).
+                        if wall >= 4 {
+                            2 * r.u0 <= mid2 && mid2 <= 2 * r.u1 && r.v0 < plane && plane <= r.v1
+                        } else {
+                            r.u0 < plane && plane <= r.u1 && 2 * r.v0 <= mid2 && mid2 <= 2 * r.v1
+                        }
+                    })
+                };
+                mesh_side(face, plane, side, &mut scratch, out, Some(&mut share), Some(&drops));
             } else {
-                mesh_side(face, plane, side, &mut scratch, out, None);
+                mesh_side(face, plane, side, &mut scratch, out, None, None);
             }
         }
     }
@@ -645,6 +672,8 @@ struct Scratch {
     us: Vec<i32>,
     vs: Vec<i32>,
     cells: Vec<u32>,
+    /// Per cell, the open sides of water's (`open_sides`).
+    open: Vec<u8>,
 }
 
 const EMPTY: u32 = u32::MAX;
@@ -686,6 +715,11 @@ impl Shares {
 
 /// Gives a water top quad's upper bits from its corners (`top_bits`).
 type TopBits<'a> = dyn FnMut([(i32, i32); 4]) -> u32 + 'a;
+
+/// Whether water drops away past an edge of its top (edge bit as a
+/// quad's: 1 at u's start, 2 its end, 4 v's start, 8 its end), at
+/// coordinate `edge` across it, between `lo` and `hi` along it.
+type Drops<'a> = dyn Fn(u8, i32, i32, i32) -> bool + 'a;
 
 /// The world's seed, for the rivers' currents (`rivers.rs`); `u64::MAX`
 /// until a world is open.
@@ -755,6 +789,7 @@ fn mesh_side(
     s: &mut Scratch,
     out: &mut SectionMesh,
     mut swell: Option<&mut TopBits>,
+    drops: Option<&Drops>,
 ) {
     s.us.clear();
     s.vs.clear();
@@ -843,6 +878,42 @@ fn mesh_side(
         }
     }
 
+    // Water's sides that meet no more of it (bits as a quad's edges), so
+    // the shader can round them off. Kept whole along a quad's edge where
+    // it can be: water merges only with cells open the same way there.
+    let water_id = water.map(|w| w as u32);
+    s.open.clear();
+    s.open.resize(nu * nv, 0);
+    if let Some(w) = water_id {
+        let border = superbrick_common::lattice::SECTION_SIZE;
+        // `edge`: the coordinate of the edge crossed to get there.
+        let wet = |iu: isize, iv: isize, edge: i32| -> bool {
+            if iu < 0 || iv < 0 || iu >= nu as isize || iv >= nv as isize {
+                // Past what's here: open, unless it's the next section.
+                return edge <= 0 || edge >= border;
+            }
+            s.cells[iv as usize * nu + iu as usize] == w
+        };
+        for iv in 0..nv {
+            for iu in 0..nu {
+                if s.cells[iv * nu + iu] != w {
+                    continue;
+                }
+                let (u, v) = (iu as isize, iv as isize);
+                let (u0, u1, v0, v1) = (s.us[iu], s.us[iu + 1], s.vs[iv], s.vs[iv + 1]);
+                // A top rounds over only where its water drops away (at a
+                // bank it would bulge the wrong way).
+                let falls = |bit: u8, edge: i32, lo: i32, hi: i32| drops.is_none_or(|d| d(bit, edge, lo, hi));
+                let mut m = 0;
+                m |= (!wet(u - 1, v, u0) && falls(1, u0, v0, v1)) as u8;
+                m |= ((!wet(u + 1, v, u1) && falls(2, u1, v0, v1)) as u8) << 1;
+                m |= ((!wet(u, v - 1, v0) && falls(4, v0, u0, u1)) as u8) << 2;
+                m |= ((!wet(u, v + 1, v1) && falls(8, v1, u0, u1)) as u8) << 3;
+                s.open[iv * nu + iu] = m;
+            }
+        }
+    }
+
     // Greedy merge of cells from the same face rectangle.
     for iv in 0..nv {
         for iu in 0..nu {
@@ -850,14 +921,23 @@ fn mesh_side(
             if c == EMPTY || c == CARRIER {
                 continue;
             }
+            let is_water = Some(c) == water_id;
+            let open = |iu: usize, iv: usize| s.open[iv * nu + iu];
             let mut w = 1;
-            while iu + w < nu && s.cells[iv * nu + iu + w] == c && !on_grid(s.us[iu + w]) {
+            while iu + w < nu
+                && s.cells[iv * nu + iu + w] == c
+                && !on_grid(s.us[iu + w])
+                && (!is_water || open(iu + w, iv) & 4 == open(iu, iv) & 4)
+            {
                 w += 1;
             }
             let mut h = 1;
             while iv + h < nv
                 && s.cells[(iv + h) * nu + iu..][..w].iter().all(|&x| x == c)
                 && !on_grid(s.vs[iv + h])
+                && (!is_water
+                    || (open(iu, iv + h) & 1 == open(iu, iv) & 1
+                        && open(iu + w - 1, iv + h) & 2 == open(iu + w - 1, iv) & 2))
             {
                 h += 1;
             }
@@ -867,10 +947,20 @@ fn mesh_side(
 
             let e = &side.emit[c as usize];
             let (u0, u1, v0, v1) = (s.us[iu], s.us[iu + w], s.vs[iv], s.vs[iv + h]);
-            let edges = (u0 == e.rect.u0) as u32
-                | ((u1 == e.rect.u1) as u32) << 1
-                | ((v0 == e.rect.v0) as u32) << 2
-                | ((v1 == e.rect.v1) as u32) << 3;
+            let edges = if is_water {
+                // Open along the whole edge.
+                let along_u = |row: usize, bit: u8| (iu..iu + w).all(|k| open(k, row) & bit != 0);
+                let along_v = |col: usize, bit: u8| (iv..iv + h).all(|k| open(col, k) & bit != 0);
+                along_v(iu, 1) as u32
+                    | (along_v(iu + w - 1, 2) as u32) << 1
+                    | (along_u(iv, 4) as u32) << 2
+                    | (along_u(iv + h - 1, 8) as u32) << 3
+            } else {
+                (u0 == e.rect.u0) as u32
+                    | ((u1 == e.rect.u1) as u32) << 1
+                    | ((v0 == e.rect.v0) as u32) << 2
+                    | ((v1 == e.rect.v1) as u32) << 3
+            };
             let stud = UNITS_PER_STUD;
             let under = match e.under {
                 // The hollow goes up to a top as thick as a wall.
@@ -1198,6 +1288,12 @@ mod tests {
             }
         }
         assert_eq!(shares[&(80, 80)], 7, "deep all round");
+        // Its edges round off where it drops away (the open sides, at 160),
+        // not where it runs on into the next section (at 0).
+        let edges = |x: u32, z: u32| tops.iter().find(|q| q.pos & 1023 == x && q.pos >> 20 & 1023 == z).unwrap().size >> 23 & 15;
+        assert_eq!(edges(0, 0), 0);
+        assert_eq!(edges(120, 120), 2 | 8);
+        assert_eq!(edges(0, 120), 2);
         assert_eq!(shares[&(40, 120)], 7);
         assert_eq!(shares[&(0, 80)], 0, "at the edge");
         assert_eq!(shares[&(160, 160)], 0);
