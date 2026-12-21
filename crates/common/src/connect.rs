@@ -172,6 +172,7 @@ mod tests {
             } else {
                 BrickFlags::default()
             },
+            state: 0,
         }
     }
 

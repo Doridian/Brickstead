@@ -13,6 +13,9 @@ mod font;
 mod gizmo;
 mod inventory;
 mod jobs;
+mod keypanel;
+mod keys;
+
 mod light;
 mod lod;
 mod menu;

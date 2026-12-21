@@ -694,6 +694,7 @@ mod tests {
                     pos: I64Vec3::from_array(p),
                     orient: Orientation::IDENTITY,
                     flags: BrickFlags::default(),
+                    state: 0,
                 },
             )
             .unwrap()
@@ -1000,6 +1001,7 @@ mod tests {
                 pos: I64Vec3::from_array(p),
                 orient: Orientation::IDENTITY,
                 flags: Default::default(),
+                state: 0,
             };
             cable::exits(&reg, &b).unwrap().0
         };

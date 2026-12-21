@@ -54,7 +54,7 @@ struct Globals {
     /// Hotbar: selected slot, colour index, slot count, selected yaw.
     hud: [f32; 4],
     /// Per hotbar slot: studs in x and z, 1 for a plate.
-    slots: [[f32; 4]; 8],
+    slots: [[f32; 4]; crate::build::CELLS],
     /// Clip space to camera-relative position, for the sky.
     inv_view_proj: [[f32; 4]; 4],
     /// Towards the sun, unscaled; w: how far the sky has turned.
@@ -1403,7 +1403,7 @@ impl Renderer {
                 out
             },
             slots: {
-                let mut slots = [[0.0; 4]; 8];
+                let mut slots = [[0.0; 4]; crate::build::CELLS];
                 if let Some(h) = &self.hud {
                     for (out, &(x, z, plate, slope)) in slots.iter_mut().zip(&h.slots) {
                         *out = [x as f32, z as f32, plate as u8 as f32, slope as u8 as f32];

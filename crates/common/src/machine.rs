@@ -97,7 +97,7 @@ impl Machine {
 
     /// One gate delay on, with the pilot holding `keys` (by
     /// [`Key::bit`](power::Key::bit)). Returns whether any signal changed.
-    pub fn step(&mut self, keys: u8) -> bool {
+    pub fn step(&mut self, keys: u64) -> bool {
         let powered: Vec<bool> = self
             .circuit
             .elements
@@ -173,13 +173,19 @@ mod tests {
 
     /// `name` with its lowest corner at `min`.
     fn piece(reg: &ShapeRegistry, name: &str, colour: Colour, orient: Orientation, min: [i64; 3]) -> Brick {
-        let shape = reg.by_name(name).unwrap();
+        // "key_w" and the like: a key sensor set to that key.
+        let (shape, state) = reg
+            .by_name(name)
+            .map(|s| (s, 0))
+            .or_else(|| crate::migrate::shape(reg, name))
+            .unwrap();
         let lo = reg.get(shape).unwrap().placed_bounds(orient).min;
         Brick {
             kind: BrickKind { shape, colour },
             pos: I64Vec3::from_array(min) - lo.as_i64vec3(),
             orient,
             flags: Default::default(),
+            state,
         }
     }
 
@@ -238,9 +244,9 @@ mod tests {
             assert!(full != 0.0);
             assert_eq!(motor(&machine), Some(0.0), "wired, it waits for a signal");
             for (keys, want) in [
-                (Key::Forward.bit(), full),
-                (Key::Back.bit(), -full),
-                (Key::Forward.bit() | Key::Back.bit(), 0.0),
+                (Key::W.bit(), full),
+                (Key::S.bit(), -full),
+                (Key::W.bit() | Key::S.bit(), 0.0),
                 (0, 0.0),
             ] {
                 machine.step(keys);
@@ -287,8 +293,8 @@ mod tests {
         let full = machine.turning()[0].2;
         machine.step(0);
         assert_eq!(motor(&machine), Some(full), "NOT nothing: on");
-        machine.step(Key::Forward.bit());
-        machine.step(Key::Forward.bit());
+        machine.step(Key::W.bit());
+        machine.step(Key::W.bit());
         assert_eq!(motor(&machine), Some(0.0), "NOT W: off");
     }
 }

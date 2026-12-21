@@ -116,6 +116,9 @@ pub struct Paint {
     /// The boxes that are a battery's gauge segments, emptiest first: lit
     /// as far as the battery is full ([`crate::colour::gauge_level`]).
     pub gauge: Vec<usize>,
+    /// The box whose top shows the key a key sensor is set to (§5.3),
+    /// in black, its top towards +z.
+    pub label: Option<usize>,
 }
 
 impl Paint {

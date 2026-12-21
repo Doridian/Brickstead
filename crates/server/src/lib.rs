@@ -165,12 +165,52 @@ struct SavedConstructs {
 /// middle point and direction, how far it has turned and how fast last.
 type SavedRotor = ([i64; 3], [i64; 3], u8, f64, f32);
 
+/// A brick as saved before bricks had settings.
+#[derive(Clone, Copy, bitcode::Encode, bitcode::Decode)]
+struct OldBrick {
+    shape: u16,
+    colour: u16,
+    pos: [i64; 3],
+    orient: u8,
+}
+
+impl OldBrick {
+    fn now(self) -> WireBrick {
+        WireBrick {
+            shape: self.shape,
+            colour: self.colour,
+            pos: self.pos,
+            orient: self.orient,
+            state: 0,
+        }
+    }
+}
+
+/// How constructs were saved before bricks had settings (shapes by
+/// name): read still.
+#[derive(bitcode::Encode, bitcode::Decode)]
+struct SavedConstructV3 {
+    id: u32,
+    bricks: Vec<OldBrick>,
+    centre: [i64; 3],
+    at: [f64; 3],
+    rot: [f64; 4],
+    rotor: Option<SavedRotor>,
+    cables: Vec<Cable>,
+}
+
+#[derive(bitcode::Encode, bitcode::Decode)]
+struct SavedConstructsV3 {
+    shapes: Vec<String>,
+    list: Vec<SavedConstructV3>,
+}
+
 /// How constructs were saved with turning structures, before cables and
 /// shape names (shapes by id): read still.
 #[derive(bitcode::Encode, bitcode::Decode)]
 struct SavedConstructV2 {
     id: u32,
-    bricks: Vec<WireBrick>,
+    bricks: Vec<OldBrick>,
     centre: [i64; 3],
     at: [f64; 3],
     rot: [f64; 4],
@@ -181,16 +221,17 @@ struct SavedConstructV2 {
 #[derive(bitcode::Encode, bitcode::Decode)]
 struct SavedConstructV1 {
     id: u32,
-    bricks: Vec<WireBrick>,
+    bricks: Vec<OldBrick>,
     centre: [i64; 3],
     at: [f64; 3],
     rot: [f64; 4],
 }
 
-/// The start of `constructs.bin`: since shape names, and before (with
-/// turning structures); before that, it was a bare list of
-/// [`SavedConstructV1`].
-const CONSTRUCTS_MAGIC: &[u8] = b"SBC3";
+/// The start of `constructs.bin`: since brick settings, and before (with
+/// shape names, with turning structures); before that, it was a bare list
+/// of [`SavedConstructV1`].
+const CONSTRUCTS_MAGIC: &[u8] = b"SBC4";
+const CONSTRUCTS_MAGIC_V3: &[u8] = b"SBC3";
 const CONSTRUCTS_MAGIC_V2: &[u8] = b"SBC2";
 
 /// Read the constructs saved in `data`, in any form, with their bricks'
@@ -210,9 +251,43 @@ fn read_constructs(data: &[u8], reg: &ShapeRegistry) -> Result<Vec<SavedConstruc
         renumber(&mut list, &|i| reg.by_name(shapes.get(i as usize)?).map(|s| s.0));
         return Ok(list);
     }
-    let old = |id, bricks, centre, at, rot, rotor| SavedConstruct {
+    if let Some(rest) = data.strip_prefix(CONSTRUCTS_MAGIC_V3) {
+        let saved: SavedConstructsV3 = bitcode::decode(rest)?;
+        // Shapes since retired come back as what took their place.
+        let shape = |i: u16| {
+            let name = saved.shapes.get(i as usize)?;
+            reg.by_name(name)
+                .map(|s| (s, 0))
+                .or_else(|| superbrick_common::migrate::shape(reg, name))
+        };
+        return Ok(saved
+            .list
+            .into_iter()
+            .map(|c| SavedConstruct {
+                id: c.id,
+                bricks: c
+                    .bricks
+                    .into_iter()
+                    .map(|b| {
+                        let (s, state) = shape(b.shape).map_or((u16::MAX, 0), |(s, v)| (s.0, v));
+                        WireBrick {
+                            shape: s,
+                            state,
+                            ..b.now()
+                        }
+                    })
+                    .collect(),
+                centre: c.centre,
+                at: c.at,
+                rot: c.rot,
+                rotor: c.rotor,
+                cables: c.cables,
+            })
+            .collect());
+    }
+    let old = |id, bricks: Vec<OldBrick>, centre, at, rot, rotor| SavedConstruct {
         id,
-        bricks,
+        bricks: bricks.into_iter().map(OldBrick::now).collect(),
         centre,
         at,
         rot,
@@ -309,7 +384,7 @@ struct Construct {
     cables: Vec<Cable>,
     /// Its machinery, run while it's driven, and the keys its pilot holds.
     machine: Option<superbrick_common::machine::Machine>,
-    keys: u8,
+    keys: u64,
     /// Its pipes and fibres lit, as players were last told.
     lit: Vec<[i64; 3]>,
 }
@@ -995,6 +1070,22 @@ impl Server {
                 self.load(c.section());
                 let section = self.world.remove_cable(&c)?;
                 return Some(self.touched(section));
+            }
+            EditOp::Configure { brick: w, from } => {
+                let brick = w.brick(&self.reg)?;
+                if brick.state != w.state
+                    || !superbrick_common::power::configurable(&self.reg, brick.kind.shape)
+                {
+                    return None;
+                }
+                self.load(split(brick.pos).0);
+                // Not if someone changed it first.
+                let r = self.world.find(&self.reg, brick.key())?;
+                if self.world.get(r)?.state != from {
+                    return None;
+                }
+                self.world.set_state(&self.reg, &brick, brick.state)?;
+                return Some(self.touched(r.section));
             }
         };
         let region = op
@@ -1717,6 +1808,7 @@ impl Server {
                 let moved = Brick {
                     orient,
                     flags: Default::default(),
+                    state: 0,
                     ..*b
                 };
                 Brick {

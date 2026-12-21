@@ -63,7 +63,7 @@ fn golden() {
     }
     assert_eq!(GEN_VERSION, 22);
     assert_eq!(
-        hash, 0xce94_f9d8_d99f_b01d,
+        hash, 0x3683_93b5_1c3f_e471,
         "worldgen output changed: {hash:#x}"
     );
 }
@@ -95,6 +95,7 @@ fn sections_tile_without_overlap() {
                         pos: pos.origin() + b.pos.get().as_i64vec3(),
                         orient: b.orient,
                         flags: b.flags,
+                        state: b.state,
                     };
                     let r = world.place(&reg, brick).expect("generated bricks overlap");
                     assert_eq!(r.section, pos);
@@ -214,6 +215,7 @@ fn structures_stand_on_the_terrain() {
                         pos: pos.origin() + b.pos.get().as_i64vec3(),
                         orient: b.orient,
                         flags: b.flags,
+                        state: b.state,
                     };
                     world.place(&reg, brick).expect("no overlaps");
                 }
@@ -229,6 +231,7 @@ fn structures_stand_on_the_terrain() {
                     pos: pos.origin() + b.pos.get().as_i64vec3(),
                     orient: b.orient,
                     flags: b.flags,
+                    state: b.state,
                 });
             }
         }
@@ -278,6 +281,7 @@ fn seas_fill_low_ground() {
                         pos: p.origin() + b.pos.get().as_i64vec3(),
                         orient: b.orient,
                         flags: b.flags,
+                        state: b.state,
                     };
                     world.place(&reg, brick).expect("no overlaps");
                 }
@@ -331,6 +335,7 @@ fn build_around(reg: &ShapeRegistry, wg: &WorldGen, x: i64, z: i64) -> (World, i
                         pos: pos.origin() + b.pos.get().as_i64vec3(),
                         orient: b.orient,
                         flags: b.flags,
+                        state: b.state,
                     };
                     if let Err(e) = world.place(reg, brick) {
                         let name = &reg.get(brick.kind.shape).unwrap().name;
@@ -429,6 +434,7 @@ fn every_biome_has_its_features() {
                         pos: p,
                         orient: b.orient,
                         flags: b.flags,
+                        state: b.state,
                     });
                 }
             }
@@ -494,6 +500,7 @@ fn the_mine_by_spawn_is_furnished() {
                         pos: p,
                         orient: b.orient,
                         flags: b.flags,
+                        state: b.state,
                     });
                 }
             }
@@ -593,6 +600,7 @@ fn every_kind_of_town_stands() {
                             pos: p,
                             orient: b.orient,
                             flags: b.flags,
+                            state: b.state,
                         });
                     }
                 }
@@ -706,6 +714,7 @@ fn roads_join_towns() {
                         pos: q,
                         orient: b.orient,
                         flags: b.flags,
+                        state: b.state,
                     });
                 }
             }
@@ -750,6 +759,7 @@ fn bridges_stand() {
                         pos: q,
                         orient: b.orient,
                         flags: b.flags,
+                        state: b.state,
                     });
                 }
             }
@@ -879,6 +889,7 @@ fn deep_caverns_hold_lava_lakes() {
                         pos: pos.origin() + b.pos.get().as_i64vec3(),
                         orient: b.orient,
                         flags: b.flags,
+                        state: b.state,
                     },
                 )
                 .unwrap();

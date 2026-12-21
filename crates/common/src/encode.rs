@@ -10,6 +10,9 @@
 //! state   := count varint, then per cable (§5.4): a's sort key varint,
 //!            b - a as 3 zigzag varints, kind | da << 2 | db << 5 u8,
 //!            colour varint
+//!            | count varint, then per brick with a setting (format 2
+//!            on), in order: how many bricks on from the last varint, its
+//!            setting varint
 //! ```
 //!
 //! Columns are stored separately (all keys, then all kinds, ...) because
@@ -28,7 +31,7 @@ use crate::orientation::Orientation;
 use crate::section::{BrickFlags, Section, SectionBrick};
 use crate::shape::{BrickKind, Colour, ShapeRegistry};
 
-pub const FORMAT_VERSION: u16 = 1;
+pub const FORMAT_VERSION: u16 = 2;
 
 /// Section metadata stored alongside its bricks.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -131,13 +134,27 @@ fn encode_with(
         out.push(c.kind.index() | c.da << 2 | c.db << 5);
         put_varint(&mut out, c.colour.0 as u64);
     }
+    let set: Vec<_> = bricks
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, b))| b.state != 0)
+        .map(|(i, (_, b))| (i, b.state))
+        .collect();
+    put_varint(&mut out, set.len() as u64);
+    let mut prev = 0;
+    for (i, v) in set {
+        put_varint(&mut out, (i - prev) as u64);
+        put_varint(&mut out, v as u64);
+        prev = i;
+    }
     out
 }
 
 pub fn decode(data: &[u8], reg: &ShapeRegistry) -> Result<(Section, SectionMeta), DecodeError> {
     let mut r = Reader(data);
     let format = u16::from_le_bytes(r.bytes(2)?.try_into().unwrap());
-    if format != FORMAT_VERSION {
+    // Format 1 had no brick settings.
+    if format != FORMAT_VERSION && format != 1 {
         return Err(DecodeError::Format(format));
     }
     let gen_version = u16::from_le_bytes(r.bytes(2)?.try_into().unwrap());
@@ -150,14 +167,20 @@ pub fn decode(data: &[u8], reg: &ShapeRegistry) -> Result<(Section, SectionMeta)
         let name_len = r.len(data.len())?;
         let name = std::str::from_utf8(r.bytes(name_len)?)
             .map_err(|_| DecodeError::Invalid("shape name is not UTF-8"))?;
-        let shape = reg
-            .by_name(name)
-            .ok_or_else(|| DecodeError::UnknownShape(name.to_owned()))?;
+        // A shape since retired comes back as what took its place.
+        let (shape, state) = match reg.by_name(name) {
+            Some(s) => (s, 0),
+            None => crate::migrate::shape(reg, name)
+                .ok_or_else(|| DecodeError::UnknownShape(name.to_owned()))?,
+        };
         let colour = u16::try_from(r.varint()?).map_err(|_| DecodeError::Invalid("colour"))?;
-        palette.push(BrickKind {
-            shape,
-            colour: Colour(colour),
-        });
+        palette.push((
+            BrickKind {
+                shape,
+                colour: Colour(colour),
+            },
+            state,
+        ));
     }
 
     let count = r.len(data.len())?;
@@ -205,12 +228,21 @@ pub fn decode(data: &[u8], reg: &ShapeRegistry) -> Result<(Section, SectionMeta)
             colour: Colour(colour),
         });
     }
+    let mut states: Vec<u32> = kinds.iter().map(|k| k.1).collect();
+    if format >= 2 {
+        let mut i = 0;
+        for _ in 0..r.len(data.len())? {
+            i += r.varint()? as usize;
+            let v = u32::try_from(r.varint()?).map_err(|_| DecodeError::Invalid("setting"))?;
+            *states.get_mut(i).ok_or(DecodeError::Invalid("setting"))? = v;
+        }
+    }
     if !r.0.is_empty() {
         return Err(DecodeError::Invalid("trailing data"));
     }
 
     let mut section = Section::new();
-    for ((pos, kind), &m) in keys.into_iter().zip(kinds).zip(meta_bytes) {
+    for (((pos, (kind, _)), &m), state) in keys.into_iter().zip(kinds).zip(meta_bytes).zip(states) {
         let orient = Orientation::new(m & 0x1f).ok_or(DecodeError::Invalid("orientation"))?;
         section.insert(
             reg,
@@ -219,12 +251,14 @@ pub fn decode(data: &[u8], reg: &ShapeRegistry) -> Result<(Section, SectionMeta)
                 pos: LocalPos::new(pos),
                 orient,
                 flags: BrickFlags(m >> 5),
+                state,
             },
         );
     }
     for c in cables {
         section.add_cable(c);
     }
+
     section.set_version(version);
     Ok((
         section,
@@ -312,6 +346,7 @@ pub(crate) mod tests {
                         pos: I64Vec3::new(x as i64, y as i64, z as i64),
                         orient: Orientation::IDENTITY,
                         flags: BrickFlags::NATURAL,
+                        state: 0,
                     };
                     w.place(reg, brick).expect("pattern does not overlap");
                 }
@@ -338,6 +373,66 @@ pub(crate) mod tests {
         h = (h ^ h >> 30).wrapping_mul(0xbf58476d1ce4e5b9);
         h = (h ^ h >> 27).wrapping_mul(0x94d049bb133111eb);
         ((h ^ h >> 31) % 8) as u16
+    }
+
+    fn sensor(reg: &ShapeRegistry, name: &str, x: i32, state: u32) -> SectionBrick {
+        SectionBrick {
+            kind: BrickKind {
+                shape: reg.by_name(name).unwrap(),
+                colour: Colour(1),
+            },
+            pos: LocalPos::new(IVec3::new(x, 0, 0)),
+            orient: Orientation::default(),
+            flags: BrickFlags::default(),
+            state,
+        }
+    }
+
+    #[test]
+    fn settings_round_trip() {
+        use crate::power::Key;
+        let reg = ShapeRegistry::builtin();
+        let mut s = Section::new();
+        s.insert(&reg, sensor(&reg, "key_sensor", 0, Key::SPACE.code()));
+        s.insert(&reg, sensor(&reg, "key_sensor", 40, 0));
+        s.insert(&reg, sensor(&reg, "key_sensor", 80, Key::LEFT.code()));
+        let blob = encode(&s, &reg, SectionMeta::default());
+        let (back, _) = decode(&blob, &reg).unwrap();
+        let mut got: Vec<(i32, u32)> = back.iter().map(|(_, b)| (b.pos.get().x, b.state)).collect();
+        got.sort();
+        assert_eq!(got, vec![(0, Key::SPACE.code()), (40, 0), (80, Key::LEFT.code())]);
+    }
+
+    /// A section saved in format 1, with a key sensor for each key: it
+    /// comes back with the one key sensor, set to that key.
+    #[test]
+    fn retired_key_sensors_come_back_set() {
+        use crate::power::Key;
+        // The registry as it was, with key_shift.
+        let mut old = ShapeRegistry::builtin();
+        old.register(crate::shape::BrickShape::cuboid("key_shift", 2, 1, 2)).unwrap();
+        let mut s = Section::new();
+        s.insert(&old, sensor(&old, "key_shift", 0, 0));
+        s.insert(&old, sensor(&old, "plate_2x2", 40, 0));
+        let mut blob = encode(&s, &old, SectionMeta::default());
+        // As format 1 wrote it: no settings at the end.
+        blob[..2].copy_from_slice(&1u16.to_le_bytes());
+        assert_eq!(blob.pop(), Some(0));
+
+        let reg = ShapeRegistry::builtin();
+        let (back, _) = decode(&blob, &reg).unwrap();
+        let mut got: Vec<(String, u32)> = back
+            .iter()
+            .map(|(_, b)| (reg.get(b.kind.shape).unwrap().name.clone(), b.state))
+            .collect();
+        got.sort();
+        assert_eq!(
+            got,
+            vec![("key_sensor".into(), Key::SHIFT.code()), ("plate_2x2".into(), 0)]
+        );
+        // And saved again, in this format.
+        let (again, _) = decode(&encode(&back, &reg, SectionMeta::default()), &reg).unwrap();
+        assert_eq!(again.iter().filter(|(_, b)| b.state == Key::SHIFT.code()).count(), 1);
     }
 
     #[test]
@@ -404,7 +499,7 @@ pub(crate) mod tests {
     fn empty_section() {
         let reg = ShapeRegistry::builtin();
         let blob = encode(&Section::new(), &reg, SectionMeta::default());
-        assert!(blob.len() < 10);
+        assert!(blob.len() <= 10);
         assert!(decode(&blob, &reg).unwrap().0.is_empty());
     }
 

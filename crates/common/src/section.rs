@@ -55,6 +55,8 @@ pub struct SectionBrick {
     pub pos: LocalPos,
     pub orient: Orientation,
     pub flags: BrickFlags,
+    /// Its setting, for a brick that has one (a key sensor's key).
+    pub state: u32,
 }
 
 impl SectionBrick {
@@ -199,6 +201,8 @@ pub struct Section {
     grid: SpatialGrid,
     /// Cables whose first end is here (§5.4).
     cables: Vec<LocalCable>,
+    /// Each slot's brick's setting (a key sensor's key), 0 for most.
+    state: Vec<u32>,
 }
 
 impl Section {
@@ -241,6 +245,17 @@ impl Section {
         true
     }
 
+    /// Change the setting of the brick in `slot`. Returns whether there's
+    /// one there.
+    pub fn set_state(&mut self, slot: Slot, v: u32) -> bool {
+        if self.get(slot).is_none() {
+            return false;
+        }
+        self.state[slot.0 as usize] = v;
+        self.version += 1;
+        true
+    }
+
     /// Incremented on every change. Network edits are ordered by it.
     pub fn version(&self) -> u64 {
         self.version
@@ -262,6 +277,7 @@ impl Section {
                 self.pos[i] = brick.pos;
                 self.orient[i] = brick.orient;
                 self.flags[i] = brick.flags;
+                self.state[i] = brick.state;
                 s
             }
             None => {
@@ -270,6 +286,7 @@ impl Section {
                 self.pos.push(brick.pos);
                 self.orient.push(brick.orient);
                 self.flags.push(brick.flags);
+                self.state.push(brick.state);
                 s
             }
         };
@@ -283,6 +300,7 @@ impl Section {
         let brick = self.get(slot)?;
         let i = slot.0 as usize;
         self.grid.remove(slot.0, brick.bounds(reg));
+
         self.palette.release(self.kind[i]);
         self.kind[i] = EMPTY;
         self.free.push(slot.0);
@@ -299,6 +317,7 @@ impl Section {
             pos: self.pos[i],
             orient: self.orient[i],
             flags: self.flags[i],
+            state: self.state[i],
         })
     }
 
@@ -349,6 +368,7 @@ mod tests {
             pos: LocalPos::new(pos),
             orient: Orientation::IDENTITY,
             flags: BrickFlags::default(),
+            state: 0,
         }
     }
 

@@ -231,23 +231,6 @@ impl FlyController {
         camera.pos += (dir * speed * dt).as_dvec3();
     }
 
-    /// Which of the keys a vehicle's key sensors read are held (§5.3),
-    /// by [`Key::bit`].
-    pub fn keys(&self) -> u8 {
-        use superbrick_common::power::Key;
-        [
-            (self.forward, Key::Forward),
-            (self.left, Key::Left),
-            (self.back, Key::Back),
-            (self.right, Key::Right),
-            (self.up, Key::Up),
-            (self.down, Key::Down),
-        ]
-        .into_iter()
-        .filter(|(held, _)| *held)
-        .fold(0, |keys, (_, k)| keys | k.bit())
-    }
-
     /// The sounds walking has made since last asked.
     pub fn take_sounds(&mut self) -> Vec<(Sound, f32)> {
         std::mem::take(&mut self.sounds)

@@ -378,6 +378,7 @@ mod tests {
                     pos: I64Vec3::from_array(pos),
                     orient: Orientation::yaw(0),
                     flags: BrickFlags::default(),
+                    state: 0,
                 },
             )
             .unwrap();

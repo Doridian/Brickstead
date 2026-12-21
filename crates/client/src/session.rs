@@ -409,7 +409,7 @@ impl Session {
         self.send(ClientMsg::Leave);
     }
 
-    pub fn drive(&mut self, keys: u8) {
+    pub fn drive(&mut self, keys: u64) {
         self.send(ClientMsg::Drive { keys });
     }
 

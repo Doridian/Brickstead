@@ -20,6 +20,8 @@ pub struct Brick {
     pub pos: I64Vec3,
     pub orient: Orientation,
     pub flags: BrickFlags,
+    /// Its setting, for a brick that has one (a key sensor's key).
+    pub state: u32,
 }
 
 /// Identifies a brick independent of storage slots: no two bricks can share
@@ -192,9 +194,19 @@ impl World {
                 pos: local,
                 orient: brick.orient,
                 flags: brick.flags,
+                state: brick.state,
             },
         );
         Ok(BrickRef { section, slot })
+    }
+
+    /// Change `brick`'s setting, if it's here. Returns the brick as it
+    /// was.
+    pub fn set_state(&mut self, reg: &ShapeRegistry, brick: &Brick, v: u32) -> Option<Brick> {
+        let r = self.find(reg, brick.key())?;
+        let was = self.get(r)?;
+        Arc::make_mut(self.sections.get_mut(&r.section)?).set_state(r.slot, v);
+        Some(was)
     }
 
     pub fn remove(&mut self, reg: &ShapeRegistry, r: BrickRef) -> Option<Brick> {
@@ -385,6 +397,7 @@ fn to_world(section: SectionPos, b: SectionBrick) -> Brick {
         pos: section.origin() + b.pos.get().as_i64vec3(),
         orient: b.orient,
         flags: b.flags,
+        state: b.state,
     }
 }
 
@@ -402,6 +415,7 @@ mod tests {
             pos,
             orient,
             flags: BrickFlags::default(),
+            state: 0,
         }
     }
 

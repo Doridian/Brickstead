@@ -723,6 +723,7 @@ mod tests {
             pos: I64Vec3::new(0, 1000, 0),
             orient: Default::default(),
             flags: Default::default(),
+            state: 0,
         };
         let centre = I64Vec3::new(10, 1006, 10);
         // Spinning about -z: +y turns towards +x.

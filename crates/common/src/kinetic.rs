@@ -481,6 +481,7 @@ mod tests {
             pos: I64Vec3::from_array(pos),
             orient: Default::default(),
             flags: Default::default(),
+            state: 0,
         };
         let bricks = [
             brick("motor", [0, 0, 0]),
@@ -545,6 +546,7 @@ mod tests {
             pos: I64Vec3::from_array(pos),
             orient: Default::default(),
             flags: Default::default(),
+            state: 0,
         };
         let craft = [
             brick("plate_4x4", colour::COPPER, [0, -4, 0]),
@@ -584,6 +586,7 @@ mod tests {
             pos: I64Vec3::from_array(pos),
             orient: Default::default(),
             flags: Default::default(),
+            state: 0,
         };
         let car = [
             brick("plate_4x4", colour::COPPER, [0, -4, 0]),

@@ -54,6 +54,7 @@ fn hotbar_brick(
                 pos,
                 orient: Default::default(),
                 flags: Default::default(),
+                state: 0,
             },
         )
         .ok()?;
@@ -269,7 +270,9 @@ pub fn run() -> anyhow::Result<()> {
                 a.split(',')
                     .map(|s| match s.trim() {
                         // Chat text keeps its case.
-                        s if s.starts_with("T=") || s.starts_with("V=") => s.to_string(),
+                        s if s.starts_with("T=") || s.starts_with("V=") || s.starts_with("K=") => {
+                            s.to_string()
+                        }
                         s => s.to_uppercase(),
                     })
                     .collect()
@@ -284,6 +287,9 @@ pub fn run() -> anyhow::Result<()> {
         ride_yaw: None,
         hotbar_shown: None,
         inventory: dev_inventory(),
+        key_panel: None,
+        panel_drawn: false,
+        keys_held: Default::default(),
         icons_shown: None,
         driven: 0,
         debug: false,
@@ -348,8 +354,14 @@ struct App {
     /// The creative inventory (E), and the colour its icons were last
     /// meshed in, while they're shown.
     inventory: crate::inventory::Inventory,
+    /// A key sensor's settings, while they're open.
+    key_panel: Option<crate::keypanel::KeyPanel>,
+    /// Whether the key panel was drawn last frame (to clear it once shut).
+    panel_drawn: bool,
+    /// The keys key sensors read that are held.
+    keys_held: crate::keys::Held,
     icons_shown: Option<u16>,
-    driven: u8,
+    driven: u64,
     /// Whether the debug overlay (F3) shows.
     debug: bool,
     /// The spawn point the camera was placed relative to.
@@ -696,12 +708,28 @@ impl App {
         // Remesh the hotbar's bricks when the page or a slot changes.
         let showing = self.builder.showing();
         if self.hotbar_shown.as_ref() != Some(&showing) {
+            // The empty hand's cell last, with nothing in it.
             let slots: Vec<_> = showing
                 .iter()
                 .map(|&(shape, colour)| hotbar_brick(reg, shape, colour))
+                .chain([None])
                 .collect();
             renderer.set_hotbar(&slots);
             self.hotbar_shown = Some(showing);
+        }
+        // A key sensor's settings, over everything else.
+        if let Some(panel) = &self.key_panel {
+            let now = terrain
+                .world()
+                .find(reg, panel.brick.key())
+                .and_then(|r| terrain.world().get(r))
+                .map_or(panel.brick.state, |b| b.state);
+            renderer.set_ui(&panel.draw(renderer.size(), superbrick_common::power::Key::of_state(now)));
+            self.panel_drawn = true;
+            return;
+        }
+        if std::mem::take(&mut self.panel_drawn) && !self.inventory.is_open() {
+            renderer.set_ui(&[]);
         }
         // The inventory: its panel, and its shapes' icons in the colour.
         let inv = &mut self.inventory;
@@ -773,6 +801,57 @@ impl App {
         self.audio.play(crate::sound::Sound::Tick, 1.0);
     }
 
+    /// The brick at the crosshair with settings to change (a key sensor).
+    fn aimed_configurable(&self) -> Option<Brick> {
+        let terrain = self.session.terrain()?;
+        let reg = terrain.registry();
+        let (eye, dir) = (
+            self.camera.pos,
+            self.camera.forward().as_dvec3().normalize(),
+        );
+        terrain
+            .raycast(eye, dir, crate::build::REACH)
+            .map(|(b, _, _)| b)
+            .filter(|b| superbrick_common::power::configurable(reg, b.kind.shape))
+    }
+
+    /// Open or shut a key sensor's settings.
+    fn set_key_panel(&mut self, brick: Option<Brick>) {
+        let open = brick.is_some();
+        self.key_panel = brick.map(crate::keypanel::KeyPanel::new);
+        self.held = None;
+        self.fly.release_all();
+        self.set_grab(!open);
+        self.audio.play(crate::sound::Sound::Tick, 1.0);
+    }
+
+    /// Set the open key sensor to read `key`.
+    fn set_sensor_key(&mut self, key: superbrick_common::power::Key) {
+        let (Some(panel), Some(terrain)) = (&self.key_panel, self.session.terrain()) else {
+            return;
+        };
+        let world = terrain.world();
+        let reg = terrain.registry();
+        let Some(now) = world.find(reg, panel.brick.key()).and_then(|r| world.get(r)) else {
+            // It's gone.
+            self.set_key_panel(None);
+            return;
+        };
+        if now.state == key.code() {
+            return;
+        }
+        let op = EditOp::Configure {
+            brick: WireBrick {
+                state: key.code(),
+                ..WireBrick::new(&now)
+            },
+            from: now.state,
+        };
+        self.edit_sound(op);
+        self.session.edit(op);
+        self.history.record(op);
+    }
+
     /// Whether E should drive (or get out): riding, or aiming at a seat.
     /// The switch at the crosshair, if that's what it is.
     fn aimed_switch(&self) -> Option<Brick> {
@@ -824,6 +903,9 @@ impl App {
 
     /// The kind of cable the selected piece strings, if it's a spool.
     fn spool(&self) -> Option<CableKind> {
+        if self.builder.empty() {
+            return None;
+        }
         let reg = self.session.terrain()?.registry();
         match reg.get(self.builder.shape())?.name.as_str() {
             "wire_spool" => Some(CableKind::Wire),
@@ -918,6 +1000,10 @@ impl App {
 
     /// Break (left), place (right) or pick (middle) at the crosshair.
     fn click(&mut self, button: MouseButton) {
+        // An empty hand only picks.
+        if self.builder.empty() && button != MouseButton::Middle {
+            return;
+        }
         // Loose things aren't built on or broken, but set down first.
         if let Some((_, brick)) = self.aimed_construct() {
             if matches!(button, MouseButton::Middle) {
@@ -1003,6 +1089,10 @@ impl App {
             EditOp::Uncable(_) => {
                 self.audio
                     .play(crate::sound::Sound::Break { size: 0.0 }, 0.7);
+                return;
+            }
+            EditOp::Configure { .. } => {
+                self.audio.play(crate::sound::Sound::Tick, 1.0);
                 return;
             }
         };
@@ -1275,10 +1365,10 @@ impl App {
                     }
                     self.ride_yaw = Some(yaw);
                 }
-                let keys = if self.chat.is_typing() {
+                let keys = if self.chat.is_typing() || self.key_panel.is_some() || !self.pointer_locked() {
                     0
                 } else {
-                    self.fly.keys()
+                    self.keys_held.bits()
                 };
                 if keys != self.driven {
                     self.driven = keys;
@@ -1319,6 +1409,21 @@ impl App {
                 "Z" => self.undo(false),
                 "Y" => self.undo(true),
                 "E" => self.ride(),
+                // Use the key sensor at the crosshair: its settings.
+                "U" => {
+                    let b = self.aimed_configurable();
+                    if b.is_some() {
+                        self.set_key_panel(b);
+                    }
+                }
+                "ESC" if self.key_panel.is_some() => self.set_key_panel(None),
+                set if set.starts_with("K=") => {
+                    let name = &set[2..];
+                    match superbrick_common::power::Key::all().find(|k| k.name().eq_ignore_ascii_case(name)) {
+                        Some(k) => self.set_sensor_key(k),
+                        None => log::warn!("no key {name:?}"),
+                    }
+                }
                 "G" => self.settle(),
                 "C" => drop(self.builder.key(KeyCode::KeyC)),
                 "X" => drop(self.builder.key(KeyCode::KeyX)),
@@ -1337,6 +1442,7 @@ impl App {
                         KeyCode::Digit6,
                         KeyCode::Digit7,
                         KeyCode::Digit8,
+                        KeyCode::Digit9,
                     ];
                     let i = (d.as_bytes()[0] - b'1') as usize;
                     if let Some(&c) = code.get(i) {
@@ -1562,6 +1668,21 @@ impl ApplicationHandler<UserEvent> for App {
                     return;
                 };
                 let pressed = event.state == ElementState::Pressed;
+                self.keys_held.key(code, pressed);
+                if self.key_panel.is_some() {
+                    // Open: a key sets it, E or Escape shuts it.
+                    if pressed && !event.repeat {
+                        match code {
+                            KeyCode::KeyE | KeyCode::Escape => self.set_key_panel(None),
+                            c => {
+                                if let Some(k) = crate::keys::of(c) {
+                                    self.set_sensor_key(k);
+                                }
+                            }
+                        }
+                    }
+                    return;
+                }
                 if self.chat.is_typing() {
                     if pressed {
                         match code {
@@ -1633,6 +1754,10 @@ impl ApplicationHandler<UserEvent> for App {
                                 self.audio.play(crate::sound::Sound::Tick, 1.0);
                             }
                         }
+                        KeyCode::KeyE if self.aimed_configurable().is_some() => {
+                            let b = self.aimed_configurable();
+                            self.set_key_panel(b);
+                        }
                         KeyCode::KeyE => self.set_inventory(true),
                         KeyCode::KeyG => self.settle(),
                         KeyCode::KeyV => {
@@ -1656,6 +1781,9 @@ impl ApplicationHandler<UserEvent> for App {
                 let at = glam::Vec2::new(position.x as f32, position.y as f32);
                 self.inventory.cursor = Some(at);
                 self.menu.cursor = Some(at);
+                if let Some(p) = &mut self.key_panel {
+                    p.cursor = Some(at);
+                }
             }
             WindowEvent::CursorLeft { .. } => {
                 self.inventory.cursor = None;
@@ -1679,6 +1807,25 @@ impl ApplicationHandler<UserEvent> for App {
                     winit::event::MouseScrollDelta::PixelDelta(p) => p.y as f32 / 50.0,
                 });
             }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+                ..
+            } if self.key_panel.is_some() => {
+                let size = self.renderer.as_ref().map(|r| r.size());
+                if let Some(k) = self
+                    .key_panel
+                    .as_ref()
+                    .zip(size)
+                    .and_then(|(p, size)| p.hover(size))
+                {
+                    self.set_sensor_key(k);
+                }
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                ..
+            } if self.key_panel.is_some() => {}
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
                 button,
@@ -1734,6 +1881,7 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::Focused(false) => {
                 self.held = None;
+                self.keys_held.clear();
                 let was = self.grabbed;
                 self.set_grab(false);
                 self.fly.release_all();

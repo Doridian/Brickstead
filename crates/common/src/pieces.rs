@@ -707,6 +707,7 @@ fn paint(
         boxes: (0..n).map(colour).collect(),
         studs,
         gauge: Vec::new(),
+        label: None,
     });
     s
 }
@@ -1013,6 +1014,7 @@ fn gear(name: &str, r: i32, teeth: usize, colour: Colour) -> BrickShape {
         boxes: vec![colour],
         studs: colour,
         gauge: Vec::new(),
+        label: None,
     });
     kinetic(s, crate::kinetic::KineticKind::Gear(r), c, true)
 }
@@ -1049,6 +1051,7 @@ fn pulley(name: &str, r: i32, colour: Colour) -> BrickShape {
         boxes: vec![colour, c::DARK_GREY],
         studs: colour,
         gauge: Vec::new(),
+        label: None,
     });
     kinetic(s, crate::kinetic::KineticKind::Pulley(r), c, true)
 }
@@ -1111,6 +1114,7 @@ fn wheel(name: &str) -> BrickShape {
         boxes: vec![c::BLACK, c::LIGHT_GREY, c::DARK_GREY],
         studs: c::BLACK,
         gauge: Vec::new(),
+        label: None,
     });
     kinetic(s, crate::kinetic::KineticKind::Wheel(r), c, true)
 }
@@ -1403,83 +1407,30 @@ fn fiber_hub(name: &str) -> BrickShape {
 }
 
 /// A key sensor (§5.3): a 2 × 2 plate with a key cap on it, on while the
-/// pilot of the vehicle it's built into holds its key: an arrow for W,
-/// A, S and D, pointing forwards, left, back or right (`turns` quarter
-/// turns left from forwards, +z); a bar on a lime cap for Space (up) and
-/// on an orange one for Shift (down).
-fn key_sensor(name: &str, turns: Option<u8>, cap: Colour) -> BrickShape {
+/// pilot of the vehicle it's built into holds the key it's set to, which
+/// its cap shows.
+fn key_sensor(name: &str) -> BrickShape {
     let w = 2 * S;
     let mut s = BrickShape::new(
         name,
         vec![bx(0, 0, 0, w, 2 * P, w)],
         connectors(2, 2, None, true),
     );
-    let top = 2 * P - 1;
-    let marks: Vec<UnitBox> = match turns {
-        Some(k) => {
-            // An arrow forwards, turned: a shaft and a stepped head.
-            let mut a = vec![bx(9, top, 5, 11, 2 * P, 10)];
-            for i in 0..5 {
-                a.push(bx(5 + i, top, 10 + i, w - 5 - i, 2 * P, 11 + i));
-            }
-            a.into_iter()
-                .map(|b| {
-                    let turn = |x: i32, z: i32| match k % 4 {
-                        0 => (x, z),
-                        1 => (w - z, x),
-                        2 => (w - x, w - z),
-                        _ => (z, w - x),
-                    };
-                    let (x0, z0) = turn(b.min.x, b.min.z);
-                    let (x1, z1) = turn(b.max.x, b.max.z);
-                    bx(x0.min(x1), top, z0.min(z1), x0.max(x1), 2 * P, z0.max(z1))
-                })
-                .collect()
-        }
-        None => vec![bx(5, top, 8, 15, 2 * P, 12)],
-    };
-    let mut boxes = vec![bx(0, 0, 0, w, P, w), bx(3, P, 3, w - 3, top, w - 3)];
-    // The cap's top, round the marks: cut into the rows between them.
-    let mut rows: Vec<i32> = vec![3, w - 3];
-    for m in &marks {
-        rows.push(m.min.z.clamp(3, w - 3));
-        rows.push(m.max.z.clamp(3, w - 3));
-    }
-    rows.sort_unstable();
-    rows.dedup();
-    for r in rows.windows(2) {
-        let (z0, z1) = (r[0], r[1]);
-        let mut cuts: Vec<(i32, i32)> = marks
-            .iter()
-            .filter(|m| m.min.z <= z0 && m.max.z >= z1)
-            .map(|m| (m.min.x, m.max.x))
-            .collect();
-        cuts.sort_unstable();
-        let mut x = 3;
-        for (a, b) in cuts {
-            if a > x {
-                boxes.push(bx(x, top, z0, a, 2 * P, z1));
-            }
-            x = x.max(b);
-        }
-        if x < w - 3 {
-            boxes.push(bx(x, top, z0, w - 3, 2 * P, z1));
-        }
-    }
-    let caps = boxes.len();
-    boxes.extend(marks);
-    let n = boxes.len();
-    s.solid = boxes;
-    paint(
+    s.solid = vec![
+        bx(0, 0, 0, w, P, w),
+        bx(3, P, 3, w - 3, 2 * P - 1, w - 3),
+        bx(3, 2 * P - 1, 3, w - 3, 2 * P, w - 3),
+    ];
+    let mut s = paint(
         s,
-        |i| match i {
-            0 => c::DARK_GREY,
-            i if i < caps => cap,
-            _ => c::BLACK,
-        },
-        n,
+        |i| if i == 0 { c::DARK_GREY } else { c::LIGHT_GREY },
+        3,
         c::DARK_GREY,
-    )
+    );
+    if let Some(p) = &mut s.paint {
+        p.label = Some(2);
+    }
+    s
 }
 
 /// A spool of cable: not built, but held to string cables between
@@ -1575,12 +1526,7 @@ pub fn all() -> Vec<BrickShape> {
         pipe("pipe_1x4", 4),
         pipe("pipe_1x8", 8),
         fiber_hub("fiber_hub"),
-        key_sensor("key_w", Some(0), c::LIGHT_GREY),
-        key_sensor("key_a", Some(1), c::LIGHT_GREY),
-        key_sensor("key_s", Some(2), c::LIGHT_GREY),
-        key_sensor("key_d", Some(3), c::LIGHT_GREY),
-        key_sensor("key_space", None, c::LIME),
-        key_sensor("key_shift", None, c::ORANGE),
+        key_sensor("key_sensor"),
     ]
 }
 

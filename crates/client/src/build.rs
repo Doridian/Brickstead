@@ -58,7 +58,7 @@ const PAGES: [[(&str, Colour); 8]; 7] = {
         [
             ("pipe_1x4", LIGHT_GREY),
             ("pipe_1x2", LIGHT_GREY),
-            ("key_w", DARK_GREY),
+            ("key_sensor", DARK_GREY),
             ("switch_off", DARK_GREY),
             ("daylight_sensor", DARK_GREY),
             ("gate_and", DARK_GREY),
@@ -105,6 +105,8 @@ const PAGES: [[(&str, Colour); 8]; 7] = {
     ]
 };
 const SLOTS: usize = PAGES[0].len();
+/// The hotbar's cells: its slots, then the empty hand (9).
+pub const CELLS: usize = SLOTS + 1;
 
 /// A hotbar slot: a shape, in a colour.
 pub type Slot = (ShapeId, u16);
@@ -112,14 +114,16 @@ pub type Slot = (ShapeId, u16);
 /// What the hotbar shows.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hud {
+    /// The selected cell: a slot, or [`SLOTS`] for the empty hand.
     pub selected: usize,
     /// The selected slot's colour.
     pub colour: u16,
     /// How the selected shape is turned.
     pub orient: Orientation,
     /// Per slot: footprint in studs (x, z), whether it's a plate, and
-    /// whether it's a slope (sloping down towards +Z).
-    pub slots: [(u8, u8, bool, bool); SLOTS],
+    /// whether it's a slope (sloping down towards +Z); the empty hand
+    /// last, with nothing.
+    pub slots: [(u8, u8, bool, bool); CELLS],
 }
 
 pub struct Builder {
@@ -129,6 +133,9 @@ pub struct Builder {
     pages: Vec<Vec<Slot>>,
     page: usize,
     selected: usize,
+    /// Holding nothing (9, or the wheel past the last slot): no ghost,
+    /// nothing placed, for driving or looking about. `selected` is kept.
+    empty: bool,
     /// How a placed piece is turned: R turns it about the vertical, V
     /// tips it over (§3.2).
     orient: Orientation,
@@ -157,12 +164,13 @@ impl Builder {
             pages,
             page: 0,
             selected: 0,
+            empty: false,
             orient: Orientation::IDENTITY,
         }
     }
 
     pub fn hud(&self, reg: &ShapeRegistry) -> Hud {
-        let mut slots = [(0, 0, false, false); SLOTS];
+        let mut slots = [(0, 0, false, false); CELLS];
         for (slot, &(id, _)) in slots.iter_mut().zip(&self.hotbar) {
             if let Some(shape) = reg.get(id) {
                 let size = shape.bounds.size();
@@ -183,7 +191,7 @@ impl Builder {
             }
         }
         Hud {
-            selected: self.selected,
+            selected: if self.empty { SLOTS } else { self.selected },
             colour: self.colour(),
             orient: self.orient,
             slots,
@@ -206,6 +214,10 @@ impl Builder {
             KeyCode::Digit6 => 5,
             KeyCode::Digit7 => 6,
             KeyCode::Digit8 => 7,
+            KeyCode::Digit9 => {
+                self.empty = true;
+                return true;
+            }
             KeyCode::KeyR => {
                 self.orient = self.orient.then(Self::TURN);
                 return true;
@@ -216,7 +228,7 @@ impl Builder {
                 self.hotbar = self.pages[self.page].clone();
                 return true;
             }
-            KeyCode::KeyC | KeyCode::KeyX => {
+            KeyCode::KeyC | KeyCode::KeyX if !self.empty => {
                 // C forwards through the palette, X back: the selected
                 // slot's colour.
                 let n = COLOURS.len() as u16;
@@ -232,7 +244,15 @@ impl Builder {
             _ => return false,
         };
         self.selected = slot.min(self.hotbar.len() - 1);
+        self.empty = false;
         true
+    }
+
+
+
+    /// Whether the hand is empty: nothing placed or broken.
+    pub fn empty(&self) -> bool {
+        self.empty
     }
 
     /// Take the shape, colour and turn of the brick under the crosshair:
@@ -264,6 +284,7 @@ impl Builder {
         if let Some(at) = at {
             self.selected = at;
         }
+        self.empty = false;
         self.hotbar[self.selected] = slot;
         self.orient = brick.orient;
     }
@@ -281,11 +302,13 @@ impl Builder {
     /// Put `shape` in the selected slot (from the inventory), keeping its
     /// colour.
     pub fn set_shape(&mut self, shape: ShapeId) {
+        self.empty = false;
         self.hotbar[self.selected].0 = shape;
     }
 
     /// Paint the selected slot `colour`.
     pub fn set_colour(&mut self, colour: u16) {
+        self.empty = false;
         self.hotbar[self.selected].1 = colour;
     }
 
@@ -299,21 +322,34 @@ impl Builder {
         self.hotbar[self.selected].0
     }
 
-    /// Move the selection `steps` slots back, wrapping (the mouse wheel:
-    /// up goes left).
+    /// Move the selection `steps` cells back, wrapping through the empty
+    /// hand after the last slot (the mouse wheel: up goes left).
     pub fn scroll(&mut self, steps: i32) {
         let n = self.hotbar.len() as i32;
-        self.selected = (self.selected as i32 - steps).rem_euclid(n) as usize;
+        let at = if self.empty { n } else { self.selected as i32 };
+        let to = (at - steps).rem_euclid(n + 1);
+        self.empty = to == n;
+        if !self.empty {
+            self.selected = to as usize;
+        }
     }
 
-    /// The edit for breaking the brick under the crosshair.
+    /// The edit for breaking the brick under the crosshair: none with
+    /// the hand empty, so nothing breaks by accident.
     pub fn break_target(&self, terrain: &Terrain, eye: DVec3, dir: DVec3) -> Option<EditOp> {
+        if self.empty {
+            return None;
+        }
         let (brick, _, _) = terrain.raycast(eye, dir, REACH)?;
         Some(EditOp::Remove(WireBrick::new(&brick)))
     }
 
     /// The brick the selection would place at the crosshair.
+    /// Nothing, with the hand empty.
     pub fn place_brick(&self, terrain: &Terrain, eye: DVec3, dir: DVec3) -> Option<Brick> {
+        if self.empty {
+            return None;
+        }
         let (target, face, t) = terrain.raycast(eye, dir, REACH)?;
         let reg = terrain.registry();
         let (shape, colour) = self.hotbar[self.selected];
@@ -331,6 +367,7 @@ impl Builder {
             pos,
             orient,
             flags: BrickFlags::default(),
+            state: 0,
         };
         // Onto an axle end on that face (§5.5): put its own axle end there,
         // the nearest such end to the crosshair.
@@ -479,6 +516,7 @@ mod tests {
             pos: I64Vec3::ZERO,
             orient: Orientation::yaw(yaw),
             flags: BrickFlags::default(),
+            state: 0,
         }
     }
 
@@ -557,8 +595,24 @@ mod tests {
     fn scrolling_wraps_round_the_hotbar() {
         let reg = ShapeRegistry::builtin();
         let mut b = Builder::new(&reg);
+        // Left of the first slot: the empty hand, then the last slot.
         b.scroll(1);
-        assert_eq!(b.selected, SLOTS - 1);
+        assert!(b.empty);
+        assert_eq!(b.hud(&reg).selected, SLOTS);
+        b.scroll(1);
+        assert_eq!((b.empty, b.selected), (false, SLOTS - 1));
+        // Past the last slot: the empty hand, then round to the first.
+        b.scroll(-1);
+        assert!(b.empty);
+        b.scroll(-1);
+        assert!(!b.empty);
+        assert_eq!(b.selected, 0);
+        b.scroll(1);
+        assert!(b.empty, "and back");
+        b.key(KeyCode::Digit3);
+        assert_eq!((b.empty, b.selected), (false, 2));
+        b.key(KeyCode::Digit9);
+        assert!(b.empty);
         b.scroll(-2);
         assert_eq!(b.selected, 1);
     }
@@ -575,6 +629,7 @@ mod tests {
                 pos: I64Vec3::new(x, 0, 0),
                 orient: Orientation::IDENTITY,
                 flags: BrickFlags::default(),
+                state: 0,
             })
         };
         let mut h = History::default();

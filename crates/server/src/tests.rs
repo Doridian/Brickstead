@@ -129,6 +129,7 @@ fn brick_at(server: &Server, y: i64) -> WireBrick {
         pos: I64Vec3::new(0, y, 0),
         orient: superbrick_common::orientation::Orientation::IDENTITY,
         flags: Default::default(),
+        state: 0,
     })
 }
 
@@ -702,6 +703,7 @@ fn building_in_water_takes_the_water_out() {
         pos: I64Vec3::new(x, bed, z),
         orient: superbrick_common::orientation::Orientation::IDENTITY,
         flags: Default::default(),
+        state: 0,
     };
     // Not on the water's surface, though: water holds nothing up.
     let afloat = Brick {
@@ -883,7 +885,7 @@ fn a_seat_drives_what_is_built_around_it_and_parks_when_left() {
 
     // Nothing drives it: W does nothing.
     a.send(ClientMsg::Drive {
-        keys: superbrick_common::power::Key::Forward.bit(),
+        keys: superbrick_common::power::Key::W.bit(),
     })
     .unwrap();
     for _ in 0..45 {
@@ -944,6 +946,7 @@ fn a_car_rolls_on_wheels_its_motor_turns() {
             pos: I64Vec3::from_array(min) - lo.as_i64vec3(),
             orient,
             flags: Default::default(),
+            state: 0,
         })
     };
     use superbrick_common::colour::{BLACK, COPPER};
@@ -1173,6 +1176,7 @@ fn bricks_dropped_in_water_float() {
         pos: I64Vec3::new(x, SEA_LEVEL + 60, z),
         orient: superbrick_common::orientation::Orientation::IDENTITY,
         flags: Default::default(),
+        state: 0,
     };
     let k = server.lift_out(vec![raft], None);
     let (id, body) = (server.constructs[k].id, server.constructs[k].body);
@@ -1270,6 +1274,7 @@ fn put_with(
         pos: I64Vec3::new(p[0], 3000 + p[1], p[2] - 300),
         orient: superbrick_common::orientation::Orientation::IDENTITY,
         flags,
+        state: 0,
     };
     server.load_around(WorldBox {
         min: b.pos - 400,
@@ -1432,6 +1437,7 @@ fn logic_demo() {
                 pos: I64Vec3::new(x0 + p[0], y + p[1], z0 + p[2]),
                 orient,
                 flags: Default::default(),
+                state: 0,
             };
             server.load_around(WorldBox {
                 min: b.pos - 400,
@@ -1554,6 +1560,7 @@ fn logic_demo() {
             pos: I64Vec3::new(gx, gy, gz),
             orient: facing(d),
             flags: Default::default(),
+            state: 0,
         };
         server.load_around(WorldBox {
             min: b.pos - 400,
@@ -1755,13 +1762,19 @@ fn piece(
     orient: superbrick_common::orientation::Orientation,
     min: I64Vec3,
 ) -> Brick {
-    let shape = reg.by_name(name).unwrap_or_else(|| panic!("{name}"));
+    // "key_w" and the like: a key sensor set to that key.
+    let (shape, state) = reg
+        .by_name(name)
+        .map(|s| (s, 0))
+        .or_else(|| superbrick_common::migrate::shape(reg, name))
+        .unwrap_or_else(|| panic!("{name}"));
     let lo = reg.get(shape).unwrap().placed_bounds(orient).min;
     Brick {
         kind: superbrick_common::shape::BrickKind { shape, colour },
         pos: min - lo.as_i64vec3(),
         orient,
         flags: Default::default(),
+        state,
     }
 }
 
@@ -2289,7 +2302,7 @@ fn the_showroom_vehicles_drive() {
         assert!(drift < most, "{name} waits: {start} -> {still}");
         if name == "helicopter" {
             // Up, then holding its height, then down.
-            a.send(keys(&[Key::Up])).unwrap();
+            a.send(keys(&[Key::SPACE])).unwrap();
             for _ in 0..60 {
                 server.tick();
             }
@@ -2306,7 +2319,7 @@ fn the_showroom_vehicles_drive() {
             let (kept, _) = server.physics.pose(body);
             assert!((kept.y - held.y).abs() < 20.0, "hovers: {held} -> {kept}");
             assert!((rot * DVec3::Y).y > 0.95, "level");
-            a.send(keys(&[Key::Down])).unwrap();
+            a.send(keys(&[Key::SHIFT])).unwrap();
             for _ in 0..30 {
                 server.tick();
             }
@@ -2315,7 +2328,7 @@ fn the_showroom_vehicles_drive() {
         } else {
             // W: along the way it faces.
             let ahead = rot * DVec3::NEG_Z;
-            a.send(keys(&[Key::Forward])).unwrap();
+            a.send(keys(&[Key::W])).unwrap();
             for _ in 0..60 {
                 server.tick();
             }
@@ -2327,7 +2340,7 @@ fn the_showroom_vehicles_drive() {
             assert!(!on.is_empty(), "{name}'s fibres light up");
             // S: back the way it came (once it's stopped going forwards,
             // which takes a hovercraft a while).
-            a.send(keys(&[Key::Back])).unwrap();
+            a.send(keys(&[Key::S])).unwrap();
             for _ in 0..45 {
                 server.tick();
             }
@@ -2339,7 +2352,7 @@ fn the_showroom_vehicles_drive() {
             let back = (to - from).dot(-ahead);
             assert!(back > 40.0, "{name} backed: {from} -> {to}");
             // A: round to the left (anticlockwise from above).
-            a.send(keys(&[Key::Left])).unwrap();
+            a.send(keys(&[Key::A])).unwrap();
             let (_, before) = server.physics.pose(body);
             for _ in 0..30 {
                 server.tick();
@@ -2616,7 +2629,7 @@ fn turning_structures_survive_a_restart() {
     // propellers came in among them.
     let reg = ShapeRegistry::builtin();
     let id = |name: &str| reg.by_name(name).unwrap().0;
-    let brick = |shape| WireBrick {
+    let brick = |shape| crate::OldBrick {
         shape,
         colour: 1,
         pos: [0, 0, 0],
@@ -2633,6 +2646,35 @@ fn turning_structures_survive_a_restart() {
     assert_eq!((read[0].id, read[0].centre, read[0].rotor), (7, [1, 2, 3], None));
     let shapes: Vec<u16> = read[0].bricks.iter().map(|b| b.shape).collect();
     assert_eq!(shapes, vec![id("motor"), id("fiber_holder")]);
+
+    // Before settings, with a key sensor for each key: it comes back as
+    // the one key sensor, set to its key.
+    let names = ["motor", "key_space", "key_w"].map(String::from).to_vec();
+    let old = crate::SavedConstructsV3 {
+        shapes: names,
+        list: vec![crate::SavedConstructV3 {
+            id: 8,
+            bricks: vec![brick(0), brick(1), brick(2)],
+            centre: [0; 3],
+            at: [0.0; 3],
+            rot: [0.0, 0.0, 0.0, 1.0],
+            rotor: None,
+            cables: Vec::new(),
+        }],
+    };
+    let mut data = b"SBC3".to_vec();
+    data.extend(bitcode::encode(&old));
+    let read = crate::read_constructs(&data, &reg).unwrap();
+    let got: Vec<(u16, u32)> = read[0].bricks.iter().map(|b| (b.shape, b.state)).collect();
+    use superbrick_common::power::Key;
+    assert_eq!(
+        got,
+        vec![
+            (id("motor"), 0),
+            (id("key_sensor"), Key::SPACE.code()),
+            (id("key_sensor"), Key::W.code())
+        ]
+    );
 }
 
 /// Fibres strung between bricks that come loose go with them, are saved
@@ -2701,4 +2743,70 @@ fn players_see_how_full_batteries_are() {
         levels.contains(&(battery.pos.to_array(), superbrick_common::power::GAUGE)),
         "{levels:?}"
     );
+}
+
+/// Using a key sensor sets the key it reads: everyone is told, it's
+/// kept, and an edit made from what it was before someone else's change
+/// is refused.
+#[test]
+fn key_sensors_are_set_to_a_key() {
+    use superbrick_common::colour as c;
+    use superbrick_common::orientation::Orientation;
+    use superbrick_common::power::Key;
+    let mut server = Server::new(1, None);
+    let at = I64Vec3::new(0, 3000, -300);
+    let a = join(&mut server, at.as_dvec3());
+    let b = join(&mut server, at.as_dvec3());
+    let id = Orientation::IDENTITY;
+    put_piece(&mut server, "plate_4x4", c::COPPER, id, at, true);
+    let sensor = put_piece(&mut server, "key_sensor", c::DARK_GREY, id, at + I64Vec3::new(0, 4, 0), false);
+    server.tick();
+    drain(&a);
+    drain(&b);
+
+    let set = |state, from| EditOp::Configure {
+        brick: WireBrick {
+            state,
+            ..WireBrick::new(&sensor)
+        },
+        from,
+    };
+    a.send(ClientMsg::Edit(1, set(Key::UP.code(), 0))).unwrap();
+    server.tick();
+    let now = |server: &Server| {
+        let r = server.world.find(&server.reg, sensor.key()).unwrap();
+        server.world.get(r).unwrap().state
+    };
+    assert_eq!(now(&server), Key::UP.code());
+    let seen = edits(&drain(&b));
+    assert!(
+        seen.iter().any(|(_, _, op)| *op == set(Key::UP.code(), 0)),
+        "{seen:?}"
+    );
+
+    // From what it was before: refused, and it stays.
+    a.send(ClientMsg::Edit(2, set(Key::D.code(), 0))).unwrap();
+    // A setting it can't have is none, so not a change of setting.
+    a.send(ClientMsg::Edit(3, set(5, Key::UP.code()))).unwrap();
+    server.tick();
+    assert_eq!(now(&server), Key::UP.code());
+    let back = drain(&a);
+    let refused: Vec<u32> = back
+        .iter()
+        .filter_map(|m| match m {
+            ServerMsg::Rejected { seq } => Some(*seq),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(refused, vec![2, 3]);
+
+    // Only things with settings have them.
+    let plate = WireBrick::new(&piece(&server.reg, "plate_4x4", c::COPPER, id, at));
+    a.send(ClientMsg::Edit(4, EditOp::Configure {
+        brick: WireBrick { state: 1, ..plate },
+        from: 0,
+    }))
+    .unwrap();
+    server.tick();
+    assert!(drain(&a).iter().any(|m| matches!(m, ServerMsg::Rejected { seq: 4 })));
 }

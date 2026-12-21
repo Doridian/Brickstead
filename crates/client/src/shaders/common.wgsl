@@ -15,7 +15,7 @@ struct Globals {
     // Hotbar: selected slot, colour index, slot count, selected yaw.
     hud: vec4<f32>,
     // Per hotbar slot: studs in x and z, 1 for a plate, 1 for a slope.
-    slots: array<vec4<f32>, 8>,
+    slots: array<vec4<f32>, 9>,
     // Clip space to camera-relative position.
     inv_view_proj: mat4x4<f32>,
     // xyz: towards the sun, unscaled. w: how far the sky has turned.

@@ -408,6 +408,7 @@ mod tests {
                         pos: glam::I64Vec3::new(x, y, z),
                         orient: Default::default(),
                         flags: Default::default(),
+                        state: 0,
                     },
                 )
                 .unwrap();

@@ -1612,6 +1612,7 @@ mod tests {
                             pos: pos.origin() + b.pos.get().as_i64vec3(),
                             orient: b.orient,
                             flags: b.flags,
+                            state: b.state,
                         },
                     )
                     .unwrap();

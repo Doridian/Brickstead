@@ -123,6 +123,7 @@ impl Server {
                 pos: c,
                 orient: Orientation::IDENTITY,
                 flags: BrickFlags::NATURAL,
+                state: 0,
             };
             let near = cell_box(c);
             self.load_around(WorldBox {

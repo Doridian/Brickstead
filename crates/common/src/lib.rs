@@ -12,6 +12,7 @@ pub mod kinetic;
 
 pub mod lattice;
 pub mod machine;
+pub mod migrate;
 pub mod orientation;
 pub mod pieces;
 pub mod power;

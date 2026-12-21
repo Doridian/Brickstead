@@ -228,6 +228,7 @@ mod tests {
                     pos: I64Vec3::from_array(pos),
                     orient: Orientation::yaw(0),
                     flags: BrickFlags::default(),
+                    state: 0,
                 },
             )
             .unwrap();
@@ -308,6 +309,7 @@ mod tests {
                 pos: b.pos.get().as_i64vec3(),
                 orient: b.orient,
                 flags: b.flags,
+                state: b.state,
             })
             .unwrap();
         }

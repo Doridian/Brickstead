@@ -24,7 +24,7 @@
 
 use std::collections::HashMap;
 
-use glam::{DVec3, I64Vec3};
+use glam::{DVec3, I64Vec3, IVec3};
 use superbrick_common::colour::{is_clear, is_glass};
 
 use superbrick_common::lattice::{SectionPos, UNITS_PER_STUD, UnitBox};
@@ -230,6 +230,29 @@ pub fn mesh_section_with(
             bounds.min[axis]
         };
         let hollow = !superbrick_common::colour::is_water(brick.kind.colour);
+        // A key sensor's cap shows its key: its top is drawn in strips
+        // round the glyph, apart from the rest of the box.
+        let label = paint.and_then(|p| p.label);
+        let up = face_of(brick.orient.apply_dir(Dir::PosY));
+        if let Some(l) = label
+            && let Some(&local) = sh.solid.get(l)
+            && drawn_as_boxes
+        {
+            let cap = paint.map_or(base, |p| p.boxes[l]);
+            let key = superbrick_common::power::Key::of_state(brick.state);
+            let placed = sh.placement_offset(brick.orient) + origin;
+            for (strip, legend) in label_strips(local, key) {
+                let b = brick.orient.apply_box(strip).translate(placed);
+                let colour = if legend { superbrick_common::colour::BLACK } else { cap };
+                for (face, plane, rect) in faces(b).filter(|f| f.0 == up) {
+                    planes.entry((face, plane)).or_default().emit.push(Emitter {
+                        rect,
+                        colour: colour.0,
+                        under: None,
+                    });
+                }
+            }
+        }
         for (i, b) in sh.placed_solid(brick.orient).enumerate() {
             let colour = match paint {
                 // A battery's gauge, lit as far as it's full.
@@ -245,6 +268,9 @@ pub fn mesh_section_with(
                 None => brick.kind.colour,
             };
             for (face, plane, rect) in faces(b.translate(origin)) {
+                if label == Some(i) && face == up {
+                    continue;
+                }
                 let side = planes.entry((face, plane)).or_default();
                 if drawn_as_boxes {
                     side.emit.push(Emitter {
@@ -352,6 +378,61 @@ pub fn mesh_section_with(
     out.studs.append(&mut clear.studs);
     out.studs.append(&mut glass.studs);
     out
+}
+
+/// The top of a key sensor's cap `cap` (in its shape's own frame) cut in
+/// one-unit strips along x, each a thin box at the cap's top and whether
+/// it's of the key's glyph: one font pixel a unit, centred, the glyph's
+/// top towards +z and its left towards +x (read facing +z).
+fn label_strips(cap: UnitBox, key: superbrick_common::power::Key) -> Vec<(UnitBox, bool)> {
+    let glyph = key_glyph(key);
+    let (x0, x1, z0, z1) = (cap.min.x, cap.max.x, cap.min.z, cap.max.z);
+    let y = cap.max.y;
+    // The glyph's top right corner (its column 0, row 0), facing +z.
+    let right = x0 + (x1 - x0 + 5) / 2;
+    let top = z0 + (z1 - z0 + 7) / 2;
+    let mut out = Vec::new();
+    for z in z0..z1 {
+        let row = top - 1 - z;
+        let mut x = x0;
+        let run = |a: i32, b: i32, lit: bool, out: &mut Vec<_>| {
+            if b > a {
+                out.push((UnitBox::new(IVec3::new(a, y - 1, z), IVec3::new(b, y, z + 1)), lit));
+            }
+        };
+        if (0..7).contains(&row) {
+            for col in (0..5).rev() {
+                let at = right - 1 - col;
+                if glyph[row as usize] >> (4 - col) & 1 != 0 {
+                    run(x, at, false, &mut out);
+                    run(at, at + 1, true, &mut out);
+                    x = at + 1;
+                }
+            }
+        }
+        run(x, x1, false, &mut out);
+    }
+    out
+}
+
+/// A key's glyph, 5 × 7, rows top down, each's leftmost pixel its top
+/// bit (of five): a letter or digit from the font, a sign for the rest.
+pub fn key_glyph(key: superbrick_common::power::Key) -> [u8; 7] {
+    use superbrick_common::power::Key;
+    let rows = |r: [&str; 7]| r.map(|s| s.bytes().fold(0u8, |a, c| a << 1 | (c == b'#') as u8));
+    match key {
+        Key::SPACE => rows([".....", ".....", ".....", ".....", "#...#", "#...#", "#####"]),
+        Key::SHIFT => rows(["..#..", ".#.#.", "#...#", ".#.#.", ".#.#.", ".#.#.", ".###."]),
+        Key::CTRL => rows([".....", "..#..", ".#.#.", "#...#", ".....", ".....", "....."]),
+        Key::UP => rows(["..#..", ".###.", "#.#.#", "..#..", "..#..", "..#..", "..#.."]),
+        Key::DOWN => rows(["..#..", "..#..", "..#..", "..#..", "#.#.#", ".###.", "..#.."]),
+        Key::LEFT => rows([".....", "..#..", ".#...", "#####", ".#...", "..#..", "....."]),
+        Key::RIGHT => rows([".....", "..#..", "...#.", "#####", "...#.", "..#..", "....."]),
+        k => {
+            let c = k.name().chars().next().unwrap_or(' ');
+            std::array::from_fn(|y| (0..5).fold(0u8, |a, x| a << 1 | crate::font::lit(c, x, y) as u8))
+        }
+    }
 }
 
 pub(crate) fn pack_pos(p: [i32; 3]) -> u32 {
@@ -522,6 +603,7 @@ pub fn turning(reg: &ShapeRegistry, world: &World, pos: SectionPos) -> Vec<Turne
                 pos: origin + b.pos.get().as_i64vec3(),
                 orient: b.orient,
                 flags: b.flags,
+                state: b.state,
             };
             let (pivot, axis) = superbrick_common::kinetic::pivot(reg, &brick)?;
             let mut alone = World::new();
@@ -564,6 +646,7 @@ mod tests {
                     pos: I64Vec3::from_array(pos),
                     orient: Orientation::yaw(yaw),
                     flags: BrickFlags::default(),
+                    state: 0,
                 },
             )
             .unwrap();
@@ -592,6 +675,7 @@ mod tests {
                         pos,
                         orient: Orientation::yaw(0),
                         flags: BrickFlags::default(),
+                        state: 0,
                     },
                 )
                 .unwrap();
@@ -731,6 +815,7 @@ mod tests {
                         pos: I64Vec3::from_array(pos),
                         orient: Orientation::IDENTITY,
                         flags: BrickFlags::default(),
+                        state: 0,
                     },
                 )
                 .unwrap();
@@ -769,6 +854,7 @@ mod tests {
                 pos: I64Vec3::new(200, 200, 200),
                 orient,
                 flags: BrickFlags::default(),
+                state: 0,
             };
             world.place(&reg, brick).unwrap();
             let m = mesh_section(&reg, &world, SectionPos::default());
@@ -839,6 +925,7 @@ mod tests {
                         pos: I64Vec3::from_array(pos),
                         orient: Orientation::IDENTITY,
                         flags: BrickFlags::default(),
+                        state: 0,
                     },
                 )
                 .unwrap();

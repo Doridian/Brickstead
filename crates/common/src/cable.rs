@@ -188,7 +188,7 @@ fn exits_local(name: &str) -> Option<(&'static [(IVec3, Dir)], CableKind)> {
         "gate_and" | "gate_or" | "gate_xor" => Some((GATE_EXITS, CableKind::Fiber)),
         "gate_not" => Some((NOT_EXITS, CableKind::Fiber)),
         "relay" => Some((&HUB_EXITS[..4], CableKind::Fiber)),
-        "key_w" | "key_a" | "key_s" | "key_d" | "key_space" | "key_shift" => {
+        "key_sensor" => {
             Some((KEY_EXITS, CableKind::Fiber))
         }
         "switch_off" | "switch_on" => Some((SWITCH_EXITS, CableKind::Fiber)),
@@ -266,6 +266,7 @@ pub fn exits_in(
             pos: origin + b.pos.get().as_i64vec3(),
             orient: b.orient,
             flags: b.flags,
+            state: b.state,
         },
     )
 }
@@ -657,6 +658,7 @@ mod tests {
             pos: I64Vec3::from_array(pos),
             orient: Orientation::yaw(turns),
             flags: BrickFlags::default(),
+            state: 0,
         }
     }
 

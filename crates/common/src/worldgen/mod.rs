@@ -405,6 +405,7 @@ impl WorldGen {
                         pos: LocalPos::new(local.as_ivec3()),
                         orient,
                         flags: BrickFlags::default(),
+                        state: 0,
                     },
                 );
             }
@@ -450,6 +451,7 @@ impl WorldGen {
                             pos: LocalPos::new(local.as_ivec3()),
                             orient,
                             flags,
+                            state: 0,
                         },
                     );
                 }

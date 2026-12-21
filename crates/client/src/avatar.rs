@@ -44,6 +44,7 @@ pub fn mesh(reg: &ShapeRegistry) -> SectionMesh {
                         Orientation::IDENTITY
                     },
                     flags: BrickFlags::default(),
+                    state: 0,
                 },
             )
             .expect("the figure's bricks don't overlap");

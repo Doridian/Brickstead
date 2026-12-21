@@ -47,46 +47,84 @@ pub const CELL: I64Vec3 = I64Vec3::new(
     UNITS_PER_STUD as i64 / 2,
 );
 
-/// A key the pilot of a vehicle can hold, which a key sensor (§5.3)
-/// reads: its bit in [`protocol::ClientMsg::Drive`](crate::protocol)'s
-/// `keys`.
+/// A key the pilot of a vehicle can hold, which a key sensor (§5.3) can
+/// be set to read: a letter, a digit, Space, Shift, Control or an arrow.
+/// Its bit in [`protocol::ClientMsg::Drive`](crate::protocol)'s `keys`
+/// is its code; E and T aren't among them (they get out and chat).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Key {
-    Forward,
-    Left,
-    Back,
-    Right,
-    Up,
-    Down,
-}
+pub struct Key(u8);
+
+/// Each key's name, by code (none is 0: a sensor not set reads W).
+const KEY_NAMES: [&str; 44] = [
+    "", "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P", "Q", "R", "S",
+    "T", "U", "V", "W", "X", "Y", "Z", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "Space",
+    "Shift", "Ctrl", "Up", "Down", "Left", "Right",
+];
 
 impl Key {
-    pub const ALL: [Key; 6] = [
-        Key::Forward,
-        Key::Left,
-        Key::Back,
-        Key::Right,
-        Key::Up,
-        Key::Down,
-    ];
+    pub const A: Key = Key(1);
+    pub const D: Key = Key(4);
+    pub const S: Key = Key(19);
+    pub const W: Key = Key(23);
+    pub const SPACE: Key = Key(37);
+    pub const SHIFT: Key = Key(38);
+    pub const CTRL: Key = Key(39);
+    pub const UP: Key = Key(40);
+    pub const DOWN: Key = Key(41);
+    pub const LEFT: Key = Key(42);
+    pub const RIGHT: Key = Key(43);
 
-    pub fn bit(self) -> u8 {
-        1 << self as u8
+    /// The key with this code, if it's one a sensor can read: not E (5)
+    /// or T (20).
+    pub fn from_code(code: u32) -> Option<Key> {
+        let k = Key(u8::try_from(code).ok()?);
+        (code >= 1 && code < KEY_NAMES.len() as u32 && code != 5 && code != 20).then_some(k)
     }
 
-    /// The key sensor's shape that reads it.
-    pub fn shape(self) -> &'static str {
-        match self {
-            Key::Forward => "key_w",
-            Key::Left => "key_a",
-            Key::Back => "key_s",
-            Key::Right => "key_d",
-            Key::Up => "key_space",
-            Key::Down => "key_shift",
-        }
+    /// The `n`th letter, from A (0).
+    pub fn letter(n: u8) -> Option<Key> {
+        if n < 26 { Key::from_code(n as u32 + 1) } else { None }
+    }
+
+    /// The digit `n`.
+    pub fn digit(n: u8) -> Option<Key> {
+        (n < 10).then(|| Key(27 + n))
+    }
+
+    /// Every key a sensor can read.
+    pub fn all() -> impl Iterator<Item = Key> {
+        (0..KEY_NAMES.len() as u32).filter_map(Key::from_code)
+    }
+
+    /// What a key sensor's setting is for it: its code.
+    pub fn code(self) -> u32 {
+        self.0 as u32
+    }
+
+    pub fn bit(self) -> u64 {
+        1 << self.0
+    }
+
+    pub fn name(self) -> &'static str {
+        KEY_NAMES[self.0 as usize]
+    }
+
+    /// What a key sensor set to `state` reads: W unless set.
+    pub fn of_state(state: u32) -> Key {
+        Key::from_code(state).unwrap_or(Key::W)
     }
 }
 
+/// Whether a brick of `shape` can have setting `state`: a key sensor a
+/// key's code, anything 0.
+pub fn valid_state(reg: &ShapeRegistry, shape: ShapeId, state: u32) -> bool {
+    state == 0 || (configurable(reg, shape) && Key::from_code(state).is_some())
+}
+
+/// Whether a brick of `shape` has settings to change: a key sensor.
+pub fn configurable(reg: &ShapeRegistry, shape: ShapeId) -> bool {
+    reg.get(shape).is_some_and(|s| s.name == "key_sensor")
+}
 
 /// What a logic gate does with its inputs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -153,12 +191,9 @@ impl Role {
 }
 
 /// The other state of a switch shape: `switch_off` for `switch_on` and
-/// back; for a key sensor, the next key's.
+/// back.
 pub fn toggled(reg: &ShapeRegistry, shape: ShapeId) -> Option<ShapeId> {
     let name = &reg.get(shape)?.name;
-    if let Some(k) = Key::ALL.iter().position(|k| k.shape() == name) {
-        return reg.by_name(Key::ALL[(k + 1) % Key::ALL.len()].shape());
-    }
     match name.as_str() {
         "switch_off" => reg.by_name("switch_on"),
         "switch_on" => reg.by_name("switch_off"),
@@ -198,14 +233,10 @@ impl Roles {
             ("pipe_1x2", Role::Fiber),
             ("pipe_1x4", Role::Fiber),
             ("pipe_1x8", Role::Fiber),
+            ("key_sensor", Role::Key(Key::W)),
         ] {
             if let Some(id) = reg.by_name(name) {
                 shapes.insert(id, role);
-            }
-        }
-        for k in Key::ALL {
-            if let Some(id) = reg.by_name(k.shape()) {
-                shapes.insert(id, Role::Key(k));
             }
         }
         Self { shapes }
@@ -242,7 +273,8 @@ pub struct Part {
     pub link: Option<[I64Vec3; 2]>,
 }
 
-/// The parts among a section's bricks; `origin` is the section's.
+/// The parts among a section's bricks; `origin` is the section's. A key
+/// sensor reads the key it's set to.
 pub fn parts(
     reg: &ShapeRegistry,
     roles: &Roles,
@@ -252,12 +284,17 @@ pub fn parts(
     let cell = CELL;
     bricks
         .filter_map(|b| {
-            let role = roles.of(&b).or_else(|| {
+            let role = match roles.of(&b) {
+                Some(Role::Key(_)) => Some(Role::Key(Key::of_state(b.state))),
+                r => r,
+            };
+            let role = role.or_else(|| {
                 let brick = crate::world::Brick {
                     kind: b.kind,
                     pos: origin + b.pos.get().as_i64vec3(),
                     orient: b.orient,
                     flags: b.flags,
+                    state: b.state,
                 };
                 crate::kinetic::turning(reg, &brick).map(Role::Turning)
             })?;
@@ -720,7 +757,7 @@ impl Circuit {
     /// One gate delay on: the signals that follow from `signals`, given
     /// which elements have power (`powered`, by element), whether it's
     /// day and which keys the pilot holds (by [`Key::bit`]).
-    pub fn step(&self, signals: &[bool], powered: &[bool], day: bool, keys: u8) -> Vec<bool> {
+    pub fn step(&self, signals: &[bool], powered: &[bool], day: bool, keys: u64) -> Vec<bool> {
         let mut out = vec![false; self.signals];
         let on = |nets: &[usize]| {
             nets.iter()

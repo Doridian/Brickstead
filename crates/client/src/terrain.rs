@@ -343,6 +343,7 @@ impl Terrain {
                     pos: pos.origin() + b.pos.get().as_i64vec3(),
                     orient: b.orient,
                     flags: b.flags,
+                    state: b.state,
                 })
             })
             .collect();
@@ -504,6 +505,11 @@ impl Terrain {
                 self.world.remove_cable(&c)?;
                 None
             }
+            EditOp::Configure { brick: w, .. } => {
+                let brick = w.brick(reg)?;
+                self.world.set_state(reg, &brick, brick.state)?;
+                Some(brick)
+            }
         };
         self.remeshed(&brick, section);
         Some(Prediction {
@@ -533,6 +539,9 @@ impl Terrain {
                 }
                 (EditOp::Uncable(c), _) => {
                     self.world.add_cable(&c);
+                }
+                (EditOp::Configure { from, .. }, Some(brick)) => {
+                    self.world.set_state(reg, &brick, from);
                 }
                 _ => {}
             }
@@ -675,6 +684,11 @@ impl Terrain {
                 }
                 EditOp::Cable(c) => self.world.add_cable(&c).map(|_| None),
                 EditOp::Uncable(c) => self.world.remove_cable(&c).map(|_| None),
+                EditOp::Configure { brick: w, .. } => {
+                    let brick = w.brick(reg)?;
+                    self.world.set_state(reg, &brick, brick.state)?;
+                    Some(Some(brick))
+                }
             })
             .flatten();
         let Some(brick) = changed else {
@@ -1213,6 +1227,7 @@ mod tests {
             pos: I64Vec3::new(600, 300, 300),
             orient: superbrick_common::orientation::Orientation::yaw(0),
             flags: superbrick_common::section::BrickFlags::default(),
+            state: 0,
         };
         t.world.place(reg, brick).unwrap();
         t.remesh_brick(&brick);
@@ -1444,6 +1459,7 @@ mod tests {
             pos: I64Vec3::from_array(pos),
             orient: superbrick_common::orientation::Orientation::IDENTITY,
             flags: Default::default(),
+            state: 0,
         })
     }
 
@@ -1465,6 +1481,7 @@ mod tests {
                 pos: I64Vec3::from_array(pos),
                 orient: Default::default(),
                 flags: superbrick_common::section::BrickFlags::NATURAL,
+                state: 0,
             };
             t.world.place(&reg, b).unwrap();
         };
@@ -1545,6 +1562,7 @@ mod tests {
                 pos: I64Vec3::from_array(pos),
                 orient: Default::default(),
                 flags: superbrick_common::section::BrickFlags::NATURAL,
+                state: 0,
             };
             t.world.place(&reg, b).unwrap();
         };

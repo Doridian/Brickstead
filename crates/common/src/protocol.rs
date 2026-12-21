@@ -43,7 +43,7 @@ pub enum ClientMsg {
     Board(WireBrick),
     /// Which keys the driver holds, for the vehicle's key sensors (§5.3):
     /// a bit each, by [`Key::bit`](crate::power::Key::bit).
-    Drive { keys: u8 },
+    Drive { keys: u64 },
     /// Get out of the vehicle.
     Leave,
     /// Get into this seat of construct `id` (as the construct was
@@ -68,6 +68,8 @@ pub struct WireBrick {
     pub colour: u16,
     pub pos: [i64; 3],
     pub orient: u8,
+    /// Its setting (a key sensor's key).
+    pub state: u32,
 }
 
 impl EditOp {
@@ -75,14 +77,16 @@ impl EditOp {
     pub fn wire(&self) -> Option<&WireBrick> {
         match self {
             EditOp::Place(w) | EditOp::Remove(w) => Some(w),
-            EditOp::Cable(_) | EditOp::Uncable(_) => None,
+            EditOp::Cable(_) | EditOp::Uncable(_) | EditOp::Configure { .. } => None,
         }
     }
 
     /// The section it changes.
     pub fn section(&self) -> SectionPos {
         match self {
-            EditOp::Place(w) | EditOp::Remove(w) => SectionPos::containing(w.position()),
+            EditOp::Place(w) | EditOp::Remove(w) | EditOp::Configure { brick: w, .. } => {
+                SectionPos::containing(w.position())
+            }
             EditOp::Cable(c) | EditOp::Uncable(c) => c.section(),
         }
     }
@@ -94,6 +98,13 @@ impl EditOp {
             EditOp::Remove(b) => EditOp::Place(b),
             EditOp::Cable(c) => EditOp::Uncable(c),
             EditOp::Uncable(c) => EditOp::Cable(c),
+            EditOp::Configure { brick, from } => EditOp::Configure {
+                brick: WireBrick {
+                    state: from,
+                    ..brick
+                },
+                from: brick.state,
+            },
         }
     }
 }
@@ -109,6 +120,7 @@ impl WireBrick {
             colour: b.kind.colour.0,
             pos: b.pos.to_array(),
             orient: b.orient.index(),
+            state: b.state,
         }
     }
 
@@ -129,6 +141,12 @@ impl WireBrick {
             pos: I64Vec3::from_array(self.pos),
             orient: Orientation::new(self.orient)?,
             flags: BrickFlags::default(),
+            // A setting it can't have is none.
+            state: if crate::power::valid_state(reg, ShapeId(self.shape), self.state) {
+                self.state
+            } else {
+                0
+            },
         })
     }
 
@@ -146,6 +164,9 @@ pub enum EditOp {
     Cable(Cable),
     /// Take a cable down.
     Uncable(Cable),
+    /// Change a brick's setting (a key sensor's key) from `from` to its
+    /// `state`.
+    Configure { brick: WireBrick, from: u32 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, bitcode::Encode, bitcode::Decode)]
@@ -446,6 +467,7 @@ mod tests {
                     colour: 0,
                     pos: [-1, 1 << 40, 5],
                     orient: 23,
+                    state: 0,
                 }),
             ),
             ClientMsg::Resend { x: 1, z: 2 },
@@ -494,6 +516,7 @@ mod tests {
             colour: 2,
             pos: [1, 2, 3],
             orient: 5,
+            state: 0,
         };
         let b = ok.brick(&reg).unwrap();
         assert_eq!(WireBrick::new(&b), ok);
