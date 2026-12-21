@@ -1210,10 +1210,19 @@ impl Renderer {
                 wheel: t.wheel,
                 spin: t.spin,
                 still: f32::MAX,
+                follows: None,
                 angle: 0.0,
                 mesh: self.gpu_section(&t.mesh),
             })
             .collect();
+        let mut parts = parts;
+        let lines: Vec<_> = parts
+            .iter()
+            .map(|p| (p.pivot, p.axis, p.wheel.is_some(), p.spin.is_some()))
+            .collect();
+        for (p, f) in parts.iter_mut().zip(followers(&lines)) {
+            p.follows = f;
+        }
         let (glide, parts) = match old {
             Some((glide, _, before)) => {
                 let mut parts = parts;
@@ -1272,6 +1281,12 @@ impl Renderer {
                     if p.still < 1.0 {
                         p.angle += (w * dt) as f64;
                     }
+                }
+            }
+            // Axles, shafts and gears on a wheel's line turn with it.
+            for k in 0..parts.len() {
+                if let Some((j, sign)) = parts[k].follows {
+                    parts[k].angle = sign * parts[j].angle;
                 }
             }
         }
@@ -2605,8 +2620,30 @@ struct Part {
     /// A propeller's speed, and how long its construct has been still.
     spin: Option<f32>,
     still: f32,
+    /// The wheel on its axle line it turns with (an axle, a motor's shaft,
+    /// a gear), and -1 if their axes point opposite ways.
+    follows: Option<(usize, f64)>,
     angle: f64,
     mesh: GpuSection,
+}
+
+/// Which wheel on its axle line each part turns with (`Part::follows`):
+/// for each part, its pivot, its axis, and whether it's a wheel and
+/// whether a propeller; a wheel or propeller turns on its own.
+fn followers(parts: &[(DVec3, DVec3, bool, bool)]) -> Vec<Option<(usize, f64)>> {
+    parts
+        .iter()
+        .map(|&(pivot, axis, wheel, propeller)| {
+            if wheel || propeller {
+                return None;
+            }
+            parts.iter().enumerate().find_map(|(j, &(q, a, is_wheel, _))| {
+                let along = axis.dot(a);
+                (is_wheel && along.abs() > 0.99 && (q - pivot).cross(axis).length() < 1.0)
+                    .then_some((j, along.signum()))
+            })
+        })
+        .collect()
 }
 
 /// A construct's pose eased between server updates: each update starts a
@@ -2698,6 +2735,24 @@ mod tests {
         g.retarget(DVec3::new(0.0, -90.0, 0.0), DQuat::IDENTITY);
         g.advance(SERVER_TICK / 2.0);
         assert!((g.now().0.y + 60.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn axles_turn_with_the_wheel_on_their_line() {
+        let x = DVec3::X;
+        let parts = [
+            // A wheel, an axle on its line, a gear on it pointing the
+            // other way, an axle beside it, and a propeller on its line.
+            (DVec3::new(0.0, 30.0, 0.0), x, true, false),
+            (DVec3::new(-20.0, 30.0, 0.0), x, false, false),
+            (DVec3::new(-40.0, 30.0, 0.0), -x, false, false),
+            (DVec3::new(-20.0, 30.0, 10.0), x, false, false),
+            (DVec3::new(20.0, 30.0, 0.0), x, false, true),
+        ];
+        assert_eq!(
+            followers(&parts),
+            vec![None, Some((0, 1.0)), Some((0, -1.0)), None, None]
+        );
     }
 
     #[test]
