@@ -396,7 +396,7 @@ impl Role {
         match self {
             Role::Fiber | Role::Belt(_) => false,
             Role::Pass(p, _) => matches!(p, Pass::Amplifier(_)),
-            Role::Turning(t) => t.kind == crate::kinetic::KineticKind::Motor,
+            Role::Turning(t) => t.kind.is_driver(),
             _ => true,
         }
     }
@@ -602,11 +602,9 @@ pub fn networks(parts: &[Part], closed: impl Fn(usize) -> bool) -> (Vec<usize>, 
         }
         i
     }
-    // A motor takes power only from a connector it touches, or a wire
-    // plugged into it: not from copper or a battery it stands on.
-    let motor = |i: usize| {
-        matches!(parts[i].role, Role::Turning(t) if t.kind == crate::kinetic::KineticKind::Motor)
-    };
+    // A motor or servo takes power only from a connector it touches, or
+    // a wire plugged into it: not from copper or a battery it stands on.
+    let motor = |i: usize| matches!(parts[i].role, Role::Turning(t) if t.kind.is_driver());
     let touch = |i: usize, j: usize| {
         (!motor(i) || parts[j].role == Role::Connector)
             && (!motor(j) || parts[i].role == Role::Connector)
@@ -803,6 +801,7 @@ pub fn demand(parts: &[Part], of: &[usize], nets: usize, circuit: &Circuit, sign
             {
                 t.motor.power() * drive.get(&i).copied().unwrap_or(1.0).abs()
             }
+            Role::Turning(t) if t.kind == crate::kinetic::KineticKind::Servo => crate::kinetic::SERVO_LOAD,
             _ => 0.0,
         };
         out[of[i]] += draw;
@@ -972,8 +971,8 @@ pub fn circuit(parts: &[Part]) -> Circuit {
                 [Vec::new(), Vec::new()],
                 beside(p, &[Dir::PosX, Dir::NegX, Dir::PosZ, Dir::NegZ, Dir::PosY]),
             ),
-            // A motor reads the pipes along its body.
-            Role::Turning(t) if t.kind == crate::kinetic::KineticKind::Motor => {
+            // A motor or servo reads the pipes along its body.
+            Role::Turning(t) if t.kind.is_driver() => {
                 let a = t.axis as usize;
                 let along: Vec<Dir> = Dir::ALL.into_iter().filter(|d| d.vec()[a] == 0).collect();
                 motors.push((i, beside(p, &along)));

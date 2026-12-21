@@ -2607,6 +2607,63 @@ fn turntable_rig(server: &mut Server, at: I64Vec3) -> (Brick, Brick) {
     (panel, arm)
 }
 
+/// A servo set by a switch through an attenuator (75% off: +25%) turns
+/// the arm built on it a quarter turn anticlockwise and holds it there;
+/// switched off, it turns it back and sets it down where it was built.
+#[test]
+fn servos_turn_what_is_on_them_to_their_level() {
+    use superbrick_common::colour as c;
+    use superbrick_common::orientation::{Dir, Orientation};
+    use superbrick_common::power::Gain;
+    use std::f64::consts::FRAC_PI_2;
+    let mut server = Server::new(1, None);
+    let at = I64Vec3::new(0, 3000, -300);
+    let a = join(&mut server, at.as_dvec3());
+    let reg = ShapeRegistry::builtin();
+    let face_up = Orientation::nearest(glam::DQuat::from_rotation_x(-FRAC_PI_2));
+    let id = Orientation::IDENTITY;
+    let v = |x, y, z| at + I64Vec3::new(x, y, z);
+    put_piece(&mut server, "plate_6x6", c::COPPER, id, v(0, 0, 0), true);
+    put_piece(&mut server, "solar_panel_2x2", c::DARK_BLUE, id, v(0, 4, 0), false);
+    put_piece(&mut server, "wire_connector", c::DARK_GREY, id, v(0, 4, 20), false);
+    let servo = put_piece(&mut server, "servo", c::ORANGE, face_up, v(20, 4, 20), false);
+    let arm = put_piece(&mut server, "brick_2x4", c::RED, id, v(20, 24, 10), false);
+    let switch = put_piece(&mut server, "switch_on", c::DARK_GREY, id, v(40, 4, 40), false);
+    let mut att = piece(&reg, "attenuator", c::DARK_BLUE, id, v(40, 4, 0));
+    att.state = Gain { fixed: false, step: 15 }.state();
+    let r = server.world.place(&server.reg, att).unwrap();
+    server.touched(r.section);
+    for cable in [
+        fiber(exit_of(&reg, &switch, Dir::NegZ, 0), exit_of(&reg, &att, Dir::NegZ, 0)),
+        fiber(exit_of(&reg, &att, Dir::PosZ, 0), exit_of(&reg, &servo, Dir::PosX, 0)),
+    ] {
+        assert!(cable.valid(), "{cable:?}");
+        let section = server.world.add_cable(&cable).unwrap();
+        server.touched(section);
+    }
+    for _ in 0..60 {
+        server.tick();
+    }
+    let (_, r) = turning_construct(&server).expect("the arm turns");
+    assert_eq!(r.axis, 1);
+    assert!((r.angle - FRAC_PI_2).abs() < 1e-6, "a quarter turn: {}", r.angle);
+    assert!(server.world.find(&reg, arm.key()).is_none(), "out of the world while held");
+    // Held there.
+    for _ in 0..30 {
+        server.tick();
+    }
+    let (_, r) = turning_construct(&server).expect("still held");
+    assert!((r.angle - FRAC_PI_2).abs() < 1e-6, "held: {}", r.angle);
+    // Off: back, and set down as built.
+    a.send(ClientMsg::Toggle(WireBrick::new(&switch))).unwrap();
+    for _ in 0..60 {
+        server.tick();
+    }
+    assert!(turning_construct(&server).is_none(), "set down");
+    let back = server.world.find(&reg, arm.key()).and_then(|r| server.world.get(r));
+    assert_eq!(back.map(|b| (b.pos, b.orient)), Some((arm.pos, arm.orient)), "where it was built");
+}
+
 /// The construct turning on a turntable, if any.
 fn turning_construct(s: &Server) -> Option<(u32, rotor::Rotor)> {
     s.constructs.iter().find_map(|c| c.rotor.map(|r| (c.id, r)))

@@ -149,6 +149,9 @@ pub struct Grid {
     spinning: HashMap<I64Vec3, f32>,
     /// Of those, the turntables, and how each turns.
     tables: HashMap<I64Vec3, Turning>,
+    /// Servos with power, how each turns and where it's set to (radians
+    /// about its world axis, by the right-hand rule).
+    servos: HashMap<I64Vec3, (Turning, f64)>,
     /// Batteries, and how full (in gauge segments).
     levels: HashMap<I64Vec3, u8>,
     /// How full batteries not in a group are (0 to 1): those whose group
@@ -201,6 +204,7 @@ impl Grid {
             fills,
             last: None,
             tables: HashMap::new(),
+            servos: HashMap::new(),
             remembered: lit_pipes,
             touched: HashSet::new(),
             stale: HashSet::new(),
@@ -231,6 +235,13 @@ impl Grid {
     /// how each turns ([`spinning`](Self::spinning) says how fast).
     pub fn turntables(&self) -> &HashMap<I64Vec3, Turning> {
         &self.tables
+    }
+
+    /// The servos with power, by where they are (their brick's `pos`): how
+    /// each turns, and the angle it's set to (radians about its world
+    /// axis, by the right-hand rule).
+    pub fn servos(&self) -> &HashMap<I64Vec3, (Turning, f64)> {
+        &self.servos
     }
 
     /// How full every battery is, 0 to 1: to save.
@@ -486,7 +497,7 @@ impl Grid {
         for (i, p) in all.iter().enumerate() {
             rooted[of[i]] |= p.role == Role::Lamp
                 || p.role.is_logic()
-                || matches!(p.role, Role::Turning(t) if t.kind == kinetic::KineticKind::Motor);
+                || matches!(p.role, Role::Turning(t) if t.kind.is_driver());
         }
         let cell = power::CELL;
         let size = I64Vec3::splat(SECTION_SIZE as i64);
@@ -664,6 +675,7 @@ impl Grid {
             self.lit_pipes.remove(p);
             self.spinning.remove(p);
             self.tables.remove(p);
+            self.servos.remove(p);
         }
         for g in std::mem::take(&mut self.stale) {
             let g = self.groups[g as usize].as_ref().expect("stale groups live");
@@ -691,6 +703,20 @@ impl Grid {
                     g.powered(part)
                         .then(|| drive.get(&part).copied().unwrap_or(1.0))
                 });
+                // A servo is set by the level along it: a whole turn
+                // anticlockwise from its front at +100%.
+                for &(p, i, t) in &g.turning {
+                    if t.kind == kinetic::KineticKind::Servo && g.powered(i) {
+                        let level = g
+                            .circuit
+                            .motors
+                            .iter()
+                            .find(|m| m.0 == i)
+                            .map_or(0.0, |(_, by)| power::level(&g.signals, by));
+                        let angle = level as f64 * std::f64::consts::TAU * t.sign as f64;
+                        self.servos.insert(p, (t, angle));
+                    }
+                }
                 for (t, w) in g.turning.iter().zip(speeds) {
                     let w = w.unwrap_or(0.0);
                     if w != 0.0 {

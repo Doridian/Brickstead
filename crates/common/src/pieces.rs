@@ -1186,6 +1186,45 @@ fn turntable(name: &str) -> BrickShape {
     kinetic(s, crate::kinetic::KineticKind::Turntable, (M / 2, M / 2), false)
 }
 
+/// A servo: a module cube with anti-studs at its back to mount it by and
+/// studs on its front, which turns to the angle its signal sets,
+/// carrying round what's built on it. Fibres plug into its sides, black
+/// slots marking them.
+fn servo(name: &str) -> BrickShape {
+    let mut connectors = Vec::new();
+    for (x, y) in [(5, 5), (15, 5), (5, 15), (15, 15)] {
+        connectors.push(Connector {
+            pos: IVec3::new(x, y, 0),
+            dir: Dir::NegZ,
+            kind: ConnectorKind::AntiStud,
+        });
+        connectors.push(Connector {
+            pos: IVec3::new(x, y, M),
+            dir: Dir::PosZ,
+            kind: ConnectorKind::Stud,
+        });
+    }
+    let mut s = BrickShape::new(name, vec![bx(0, 0, 0, M, M, M)], connectors);
+    s.solid = vec![
+        // A dark base, a black ring, and an orange top that turns.
+        bx(0, 0, 0, M, M, 12),
+        bx(1, 1, 12, M - 1, M - 1, 16),
+        bx(0, 0, 16, M, M, M),
+        // The slots on its sides.
+        bx(0, 7, 3, 1, 13, 9),
+        bx(M - 1, 7, 3, M, 13, 9),
+        bx(7, 0, 3, 13, 1, 9),
+        bx(7, M - 1, 3, 13, M, 9),
+    ];
+    let s = paint(
+        s,
+        |i| [c::DARK_GREY, c::BLACK, c::ORANGE, c::BLACK, c::BLACK, c::BLACK, c::BLACK][i],
+        7,
+        c::ORANGE,
+    );
+    kinetic(s, crate::kinetic::KineticKind::Servo, (M / 2, M / 2), false)
+}
+
 /// A cross axle `modules` long: a thin grey cross, though it fills its
 /// module square, so it's easy to aim at and build round.
 fn axle(name: &str, modules: i32) -> BrickShape {
@@ -1532,6 +1571,7 @@ pub fn all() -> Vec<BrickShape> {
         gate("inverter", c::PURPLE, &[(4, 8), (12, 16)]),
         gate("attenuator", c::DARK_BLUE, &[(4, 16)]),
         gate("amplifier", c::YELLOW, &[(3, 6), (8, 12), (14, 17)]),
+        servo("servo"),
     ]
 }
 

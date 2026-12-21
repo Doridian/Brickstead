@@ -1,13 +1,16 @@
 //! Turning structures (§5.5): what's built on a turntable's front turns
 //! round with it while it turns, as a construct the server moves, and is
 //! set back into the world, exactly, at a quarter turn once it stops.
+//! What's on a servo's front turns to the angle the servo is set to and
+//! is held there while it has power; set back to 0, it's set down where
+//! it was. A servo that loses power lets it settle as a turntable does.
 
 use std::collections::HashSet;
 use std::f64::consts::FRAC_PI_2;
 
 use glam::{DQuat, DVec3, I64Vec3, IVec3};
 use superbrick_common::connect;
-use superbrick_common::kinetic::{TURNTABLE_RATIO, Turning};
+use superbrick_common::kinetic::{KineticKind, SERVO_TURNS, TURNTABLE_RATIO, Turning};
 use superbrick_common::lattice::WorldBox;
 use superbrick_common::orientation::Orientation;
 use superbrick_common::protocol::{EditOp, ServerMsg, WireBrick};
@@ -60,12 +63,20 @@ impl Server {
     /// each turning structure on, and set down those whose turntable has
     /// stopped once they reach a quarter turn.
     pub(crate) fn turn_rotors(&mut self) {
-        let tables: Vec<(I64Vec3, Turning)> = self
+        let mut tables: Vec<(I64Vec3, Turning)> = self
             .grid
             .turntables()
             .iter()
             .map(|(&p, &t)| (p, t))
             .collect();
+        // Servos set away from where they were built.
+        tables.extend(
+            self.grid
+                .servos()
+                .iter()
+                .filter(|(_, s)| s.1.abs() > 1e-6)
+                .map(|(&p, s)| (p, s.0)),
+        );
         for (pos, t) in tables {
             let carried = self
                 .constructs
@@ -83,6 +94,32 @@ impl Server {
                 k += 1;
                 continue;
             };
+            // A servo with power: on towards where it's set, and held
+            // there; back where it was built, set down.
+            if let Some(&(_, target)) = self.grid.servos().get(&r.hub) {
+                let speed = std::f64::consts::TAU * SERVO_TURNS as f64;
+                let d = target - r.angle;
+                if d.abs() <= speed * dt {
+                    r.angle = target;
+                    if target.abs() <= 1e-6 {
+                        r.angle = 0.0;
+                        self.constructs[k].rotor = Some(r);
+                        if self.set_down(k) {
+                            continue;
+                        }
+                    }
+                } else {
+                    r.angle += (speed * dt).copysign(d);
+                    r.last = speed.copysign(d) as f32;
+                }
+                let c = &mut self.constructs[k];
+                c.rotor = Some(r);
+                let (at, rot) = r.pose(c.centre, r.angle);
+                self.physics.move_to(c.body, at, rot);
+                c.asleep = false;
+                k += 1;
+                continue;
+            }
             let w = self.grid.spinning().get(&r.hub).copied().unwrap_or(0.0) / TURNTABLE_RATIO;
             let quarter = |a: f64, up: bool| {
                 let q = a / FRAC_PI_2;
@@ -159,7 +196,7 @@ impl Server {
                     .reg
                     .get(b.kind.shape)
                     .and_then(|s| s.kinetic)
-                    .is_some_and(|k| k.kind == superbrick_common::kinetic::KineticKind::Turntable)
+                    .is_some_and(|k| matches!(k.kind, KineticKind::Turntable | KineticKind::Servo))
             {
                 hub = Some(b);
             }

@@ -154,6 +154,14 @@ const MOTOR_EXITS: &[(IVec3, Dir)] = &[
     (IVec3::new(0, 10, 26), Dir::NegX),
 ];
 
+/// A servo's inputs, one on each side.
+const SERVO_EXITS: &[(IVec3, Dir)] = &[
+    (IVec3::new(20, 10, 6), Dir::PosX),
+    (IVec3::new(0, 10, 6), Dir::NegX),
+    (IVec3::new(10, 20, 6), Dir::PosY),
+    (IVec3::new(10, 0, 6), Dir::NegY),
+];
+
 /// A pulley's middle, on its axis (which is -z, as a gear's), for each
 /// size.
 const PULLEY_SMALL_EXITS: &[(IVec3, Dir)] = &[(IVec3::new(10, 10, 5), Dir::NegZ)];
@@ -194,6 +202,7 @@ fn exits_local(name: &str) -> Option<(&'static [(IVec3, Dir)], CableKind)> {
         "switch_off" | "switch_on" => Some((SWITCH_EXITS, CableKind::Fiber)),
         "daylight_sensor" => Some((SENSOR_EXITS, CableKind::Fiber)),
         "motor" => Some((MOTOR_EXITS, CableKind::Fiber)),
+        "servo" => Some((SERVO_EXITS, CableKind::Fiber)),
         "pulley_small" => Some((PULLEY_SMALL_EXITS, CableKind::Belt)),
         "pulley_large" => Some((PULLEY_LARGE_EXITS, CableKind::Belt)),
         _ => None,

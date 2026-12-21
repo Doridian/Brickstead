@@ -112,7 +112,7 @@ const PAGES: [[(&str, Colour); 8]; 8] = {
             ("motor", DARK_GREY),
             ("axle_1", LIGHT_GREY),
             ("bearing", LIGHT_GREY),
-            ("battery_2x2", DARK_GREY),
+            ("servo", ORANGE),
             ("seat_2x2", BLACK),
         ],
     ]

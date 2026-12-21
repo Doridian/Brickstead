@@ -125,7 +125,25 @@ pub enum KineticKind {
     /// [`TURNTABLE_RATIO`]), and carries round whatever is built on its
     /// front: a turning structure.
     Turntable,
+    /// Turns its front to the angle its signal (§5.3) sets and holds it
+    /// there, while it has power: -100% a whole turn clockwise, +100% a
+    /// whole turn anticlockwise (seen from the front), carrying round
+    /// what's built on it as a turntable does. It drives nothing else and
+    /// nothing drives it.
+    Servo,
 }
+
+impl KineticKind {
+    /// Whether it draws power and reads signals: a motor or servo.
+    pub fn is_driver(self) -> bool {
+        matches!(self, KineticKind::Motor | KineticKind::Servo)
+    }
+}
+
+/// How fast a servo turns towards where it's set (turns a second).
+pub const SERVO_TURNS: f32 = 0.5;
+/// Power a servo draws while it has it, in watts.
+pub const SERVO_LOAD: f32 = 1.0;
 
 /// How many turns of its input a turntable's front makes one turn for.
 pub const TURNTABLE_RATIO: f32 = 12.0;
@@ -379,8 +397,11 @@ fn links(parts: &[Turning], belts: &[(I64Vec3, I64Vec3)]) -> Vec<Vec<(usize, f32
     // Each edge: the other part, and how fast it turns per turn of this.
     let mut edges: Vec<Vec<(usize, f32)>> = vec![Vec::new(); n];
     let mut lines: HashMap<(u8, [i64; 2]), Vec<usize>> = HashMap::new();
+    // A servo turns on its own.
     for (i, p) in parts.iter().enumerate() {
-        lines.entry((p.axis, p.line)).or_default().push(i);
+        if p.kind != KineticKind::Servo {
+            lines.entry((p.axis, p.line)).or_default().push(i);
+        }
     }
     // On one axis, touching or overlapping along it: turning together.
     for on in lines.values() {
