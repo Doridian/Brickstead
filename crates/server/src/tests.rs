@@ -2749,6 +2749,160 @@ fn a_raft_floats_upright_and_rides_the_swell() {
     drain(&a);
 }
 
+/// A raft like the one above (a deck, a seat, a windscreen) with its
+/// corner at (x, z), lifted out over the sea to fall in.
+fn raft(server: &mut Server, x: i64, z: i64) -> (u32, rapier3d::prelude::RigidBodyHandle) {
+    use superbrick_common::colour as c;
+    use superbrick_common::orientation::{Dir, Orientation};
+    use superbrick_common::worldgen::SEA_LEVEL;
+    let reg = ShapeRegistry::builtin();
+    let v = |dx: i64, dy: i64, dz: i64| I64Vec3::new(x + dx, SEA_LEVEL + 30 + dy, z + dz);
+    let id = Orientation::IDENTITY;
+    let bricks = vec![
+        piece(&reg, "plate_8x8", c::MEDIUM_BLUE, id, v(0, 0, 0)),
+        piece(&reg, "plate_4x8", c::MEDIUM_BLUE, facing(Dir::NegX), v(0, 0, 80)),
+        piece(&reg, "seat_2x2", c::BLACK, id, v(30, 4, 50)),
+        piece(&reg, "slope_2x2", c::WHITE, id, v(30, 4, 30)),
+        piece(&reg, "brick_2x4", c::RED, facing(Dir::NegX), v(0, 4, 70)),
+        piece(&reg, "brick_2x4", c::RED, facing(Dir::NegX), v(40, 4, 70)),
+    ];
+    let k = server.lift_out(bricks, None);
+    (server.constructs[k].id, server.constructs[k].body)
+}
+
+/// A raft sent along past another leaves a wake that rocks it, more than
+/// the swell alone does; and the server tells the client how it stirred
+/// the water.
+#[test]
+fn a_moving_raft_leaves_a_wake_that_rocks_another() {
+    let (x, z) = (-1900, -600);
+    // How much the still raft rocks (its tilting speed, root mean
+    // square, rad/s) while the other passes, or sits still, beside it.
+    let rocking = |moves: bool| {
+        let mut server = Server::new(1, None);
+        let a = join(&mut server, DVec3::new(x as f64, 0.0, z as f64));
+        for _ in 0..5 {
+            server.tick();
+        }
+        drain(&a);
+        let (_, still) = raft(&mut server, x, z);
+        let (_, mover) = raft(&mut server, x - 700, z + 160);
+        // Settle.
+        for _ in 0..TICK_HZ * 6 {
+            server.tick();
+        }
+        let mut stirred = 0;
+        let mut sum = 0.0;
+        let mut n = 0;
+        for t in 0..TICK_HZ * 8 {
+            if moves && t < TICK_HZ * 5 {
+                server.physics.set_course(mover, DVec3::new(280.0, 0.0, 0.0));
+            }
+            server.tick();
+            let w = server.physics.spin(still);
+            // While its wake goes by.
+            if (TICK_HZ * 2..TICK_HZ * 6).contains(&t) {
+                sum += w.x * w.x + w.z * w.z;
+                n += 1;
+            }
+            stirred += drain(&a)
+                .iter()
+                .filter(|m| matches!(m, ServerMsg::Waves(p) if !p.is_empty()))
+                .count();
+        }
+        let (at, _) = server.physics.pose(mover);
+        ((sum / n as f64).sqrt(), stirred, at)
+    };
+    let (calm, calm_stirs, _) = rocking(false);
+    let (wake, stirs, end) = rocking(true);
+    eprintln!("rocking: {calm:.4} still, {wake:.4} in the wake; {calm_stirs} / {stirs} ticks stirred; mover ended at {end}");
+    assert!(end.x > (x + 400) as f64, "it went past: {end}");
+    assert!(stirs > TICK_HZ as usize * 3, "the client heard of the stirring: {stirs}");
+    assert!(wake > calm * 1.5, "rocked by the wake: {wake} against {calm}");
+    // Gently.
+    assert!(wake < 0.5, "{wake}");
+}
+
+/// A hovercraft driven over the sea presses a wake into it, the client is
+/// told, and it rides over it as it did; parked, it stirs nothing.
+#[test]
+fn a_hovercraft_leaves_a_wake() {
+    use superbrick_common::power::Key;
+    use superbrick_common::worldgen::SEA_LEVEL;
+    // Open sea for a good way ahead (-z).
+    let (x, z) = (3000, -3000);
+    let mut server = Server::new(1, None);
+    let a = join(&mut server, DVec3::new(x as f64, 0.0, z as f64));
+    for _ in 0..5 {
+        server.tick();
+    }
+    let reg = ShapeRegistry::builtin();
+    let (_, bricks, cables, seat) = vehicles(&reg, I64Vec3::new(x, SEA_LEVEL + 20, z)).swap_remove(0);
+    let at = I64Vec3::new(x, SEA_LEVEL, z);
+    server.load_around(WorldBox { min: at - 400, max: at + 400 });
+    for b in &bricks {
+        server.world.place(&reg, *b).expect("room");
+    }
+    for c in &cables {
+        server.world.add_cable(c).expect("strung");
+    }
+    let k = server.lift_out(bricks, None);
+    let (id, body) = (server.constructs[k].id, server.constructs[k].body);
+    for _ in 0..TICK_HZ * 3 {
+        server.tick();
+    }
+    let (start, _) = server.physics.pose(body);
+    a.send(ClientMsg::Position(start)).unwrap();
+    a.send(ClientMsg::BoardConstruct {
+        id,
+        seat: WireBrick::new(&seat),
+    })
+    .unwrap();
+    // Sitting still on its cushion.
+    for _ in 0..TICK_HZ * 8 {
+        server.tick();
+    }
+    drain(&a);
+    for _ in 0..TICK_HZ {
+        server.tick();
+    }
+    let parked: usize = drain(&a)
+        .iter()
+        .map(|m| match m {
+            ServerMsg::Waves(p) => p.len(),
+            _ => 0,
+        })
+        .sum();
+    let (hovering, _) = server.physics.pose(body);
+    // Off it goes.
+    a.send(ClientMsg::Drive(superbrick_common::power::Input::keys(Key::W.bit()))).unwrap();
+    let mut pushes = 0;
+    let mut deepest: f64 = 0.0;
+    let mut low: f64 = 0.0;
+    for _ in 0..TICK_HZ * 4 {
+        server.tick();
+        for m in drain(&a) {
+            if let ServerMsg::Waves(p) = m {
+                pushes += p.len();
+                deepest = p.iter().map(|p| p.height()).fold(deepest, f64::min);
+            }
+        }
+        let (at, _) = server.physics.pose(body);
+        low = low.min(at.y - hovering.y);
+    }
+    let (end, _) = server.physics.pose(body);
+    eprintln!("parked {parked} pushes; driving {pushes}, deepest {deepest:.2}; moved {:.0}; lowest {low:.1}", (end - start).length());
+    assert!((end - start).length() > 300.0, "it drove: {start} to {end}");
+    assert!(parked < 20, "parked, it hardly stirs: {parked}");
+    assert!(pushes > 200 && deepest < -0.1, "a wake: {pushes} pushes, deepest {deepest}");
+    assert!(deepest > -waves_most(), "gently: {deepest}");
+    assert!(low > -15.0, "rides over it: {low}");
+}
+
+fn waves_most() -> f64 {
+    superbrick_common::waves::MOST
+}
+
 /// Place `name` with its lowest corner at `min`, straight into the world
 /// (natural, to hold up what's on it, if asked).
 fn put_piece(
@@ -3814,4 +3968,43 @@ fn water_demo() {
     }
     server.save();
     std::fs::write(dir.join("world.txt"), format!("name=Water (seed {seed})\nseed={seed}\n")).unwrap();
+}
+
+/// Not a test: a world for trying out wakes, in `SUPERBRICK_DEMO`/seed-1:
+/// the showroom's hovercraft parked on open sea. Prints where to put the
+/// camera (relative to spawn) to look down on its seat.
+#[test]
+#[ignore]
+fn wake_demo() {
+    use superbrick_common::worldgen::SEA_LEVEL;
+    let root = std::path::PathBuf::from(std::env::var("SUPERBRICK_DEMO").unwrap());
+    let dir = root.join("seed-1");
+    let saves = Box::new(RegionStore::new(FsBackend::new(&dir).unwrap()));
+    let mut server = Server::new(1, Some(saves));
+    let (x, z) = (3200, -1900);
+    let reg = ShapeRegistry::builtin();
+    let (_, bricks, cables, seat) = vehicles(&reg, I64Vec3::new(x, SEA_LEVEL + 20, z)).swap_remove(0);
+    let at = I64Vec3::new(x, SEA_LEVEL, z);
+    server.load_around(WorldBox { min: at - 400, max: at + 400 });
+    for b in &bricks {
+        server.world.place(&reg, *b).expect("room");
+    }
+    for c in &cables {
+        server.world.add_cable(c).expect("strung");
+    }
+    let k = server.lift_out(bricks, None);
+    for _ in 0..TICK_HZ * 10 {
+        server.tick();
+    }
+    let c = &server.constructs[k];
+    let (pos, rot) = server.physics.pose(c.body);
+    let b = reg.get(seat.kind.shape).unwrap().placed_bounds(seat.orient).to_world(seat.pos);
+    let mid = (b.min + b.max).as_dvec3() / 2.0;
+    let seat_at = pos + rot * (mid - c.centre.as_dvec3());
+    let rel = seat_at - server.spawn();
+    let f = rot * DVec3::NEG_Z;
+    let yaw = (-f.x).atan2(-f.z).to_degrees();
+    eprintln!("seat at {seat_at:.1}, facing {yaw:.0}°; camera \"{:.0},{:.0},{:.0},{yaw:.0},-89\"", rel.x, rel.y + 120.0, rel.z);
+    server.save();
+    std::fs::write(dir.join("world.txt"), "name=Wakes (seed 1)\nseed=1\n").unwrap();
 }

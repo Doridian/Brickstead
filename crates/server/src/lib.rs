@@ -1835,7 +1835,35 @@ impl Server {
         self.physics.sync_statics(&self.reg, &self.world, &regions);
         self.physics
             .set_sea(self.seed, self.weather_secs(), self.forced.map(|f| f.0));
+        let players: Vec<(u32, DVec3)> = self
+            .clients
+            .iter()
+            .filter_map(|c| c.pos.map(|p| (c.id, p)))
+            .collect();
+        self.physics.follow(&self.world, &players);
         self.physics.step();
+        if !self.physics.pushes.is_empty() {
+            // To each client whose own patch they could be in.
+            let reach = (superbrick_common::waves::SIDE as i64 * superbrick_common::waves::CELL) as f64;
+            let cell = superbrick_common::waves::CELL as f64;
+            for client in &mut self.clients {
+                let Some(at) = client.pos else {
+                    continue;
+                };
+                let near: Vec<_> = self
+                    .physics
+                    .pushes
+                    .iter()
+                    .filter(|p| {
+                        (p.x as f64 * cell - at.x).abs() < reach && (p.z as f64 * cell - at.z).abs() < reach
+                    })
+                    .copied()
+                    .collect();
+                if !near.is_empty() {
+                    client.send(ServerMsg::Waves(near));
+                }
+            }
+        }
 
         for c in &mut self.constructs {
             let asleep = self.physics.asleep(c.body);

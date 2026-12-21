@@ -86,6 +86,9 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
         // Flat again before far terrain (flat) takes over.
         swell *= 1.0 - smoothstep(0.5 * g.lod_fade.x, g.lod_fade.x, length(rel));
         rel.y += swell * swell_height(rel.xz);
+        // Wakes and splashes, smoothed to suit the 40-unit quads; flat at
+        // the shore (where the swell is too), so the water meets it.
+        rel.y += min(swell * 3.0, 1.0) * waves_at(rel.xz).y;
     }
 
 
@@ -454,7 +457,12 @@ fn water(in: VsOut, front: bool) -> vec4<f32> {
     // How churned up it is: foam on fast water and down falls.
     var churn = 0.0;
     if in.face_edges_colour.x == 2u {
-        var s = ripple_slope(in.rel.xz) + in.swell * swell_slope(in.rel.xz);
+        // Wakes and splashes: their slope made more of (they're long and
+        // low next to the small waves), and foam on their highest crests.
+        let wake = waves_at(in.rel.xz);
+        var s = ripple_slope(in.rel.xz) + in.swell * swell_slope(in.rel.xz) + wake.zw * 4.0;
+        churn = 0.9 * smoothstep(0.4, 2.0, wake.x)
+            * smoothstep(0.1, 0.6, sin(0.31 * xz.x + 1.3 * sin(0.17 * xz.y)) * sin(0.23 * xz.y + 1.1 * sin(0.19 * xz.x)) * 0.5 + 0.5);
         if speed > 0.0 {
             // The waves carried along the current, faded between two
             // copies half a cycle apart so neither stretches too far.
@@ -467,8 +475,8 @@ fn water(in: VsOut, front: bool) -> vec4<f32> {
                     * (1.0 - wa)) * (1.0 + speed / 60.0);
             let along = dot(xz, in.flow / speed);
             let across = dot(xz, vec2(-in.flow.y, in.flow.x) / speed);
-            churn = smoothstep(60.0, 120.0, speed)
-                * smoothstep(0.55, 0.95, sin(0.08 * along - 0.08 * speed * g.water.x + 1.7 * sin(0.05 * across)) * 0.5 + 0.5);
+            churn = max(churn, smoothstep(60.0, 120.0, speed)
+                * smoothstep(0.55, 0.95, sin(0.08 * along - 0.08 * speed * g.water.x + 1.7 * sin(0.05 * across)) * 0.5 + 0.5));
         } else {
             s += wave_slope(xz, g.water.x, footprint);
         }

@@ -66,6 +66,9 @@ struct Globals {
     // The swell's waves (swell.rs): wave vector (x, z), height (units) and
     // phase at the camera.
     swell: array<vec4<f32>, 4>,
+    // Wakes and splashes (waves.rs): the patch's corner (camera-relative x,
+    // z), units across a cell, and 1 if there's a patch.
+    waves: vec4<f32>,
 };
 
 // Light from lamps and from glowing crystals at full strength.
@@ -101,6 +104,32 @@ struct Draw {
     rot: vec4<f32>,
 };
 @group(0) @binding(2) var<storage, read> offsets: array<Draw>;
+// The wave patch's cells, rows along z (`Patch::texels`): height, height
+// smoothed, slope along x and z.
+@group(0) @binding(3) var<storage, read> wave_cells: array<vec4<f32>>;
+const WAVE_SIDE = 160;
+
+// The wave patch at camera-relative `xz`, interpolated between cells'
+// middles (zero off it).
+fn waves_at(xz: vec2<f32>) -> vec4<f32> {
+    if g.waves.w == 0.0 {
+        return vec4(0.0);
+    }
+    let f = (xz - g.waves.xy) / g.waves.z - 0.5;
+    let c = floor(f);
+    let t = f - c;
+    let i = vec2<i32>(c);
+    let a = mix(wave_cell(i), wave_cell(i + vec2(1, 0)), t.x);
+    let b = mix(wave_cell(i + vec2(0, 1)), wave_cell(i + vec2(1, 1)), t.x);
+    return mix(a, b, t.y);
+}
+
+fn wave_cell(i: vec2<i32>) -> vec4<f32> {
+    if any(i < vec2(0)) || any(i >= vec2(WAVE_SIDE)) {
+        return vec4(0.0);
+    }
+    return wave_cells[i.y * WAVE_SIDE + i.x];
+}
 
 // Which side of the blend into far terrain a draw is on, from the mark in
 // its rotation's w (renderer.rs): 1 a streamed section, -1 far terrain,

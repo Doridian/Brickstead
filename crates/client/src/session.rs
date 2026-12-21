@@ -60,6 +60,9 @@ pub struct Session {
     weather: Option<(f64, Option<superbrick_common::weather::Weather>, Instant)>,
     /// Chat lines from the server, until the app takes them.
     chat: Vec<String>,
+    /// Disturbances of the water from the server, until the app takes
+    /// them (`waves.rs`).
+    waves: Vec<superbrick_common::waves::Push>,
     /// The vehicle we're driving, if any.
     riding: Option<Ride>,
     /// The world's seed, once joined.
@@ -106,6 +109,7 @@ impl Session {
             day: None,
             weather: None,
             chat: Vec::new(),
+            waves: Vec::new(),
             riding: None,
             seed: None,
             #[cfg(target_arch = "wasm32")]
@@ -301,6 +305,13 @@ impl Session {
                     self.day = Some((day, Instant::now()));
                 }
                 ServerMsg::Chat(line) => self.chat.push(line),
+                ServerMsg::Waves(pushes) => {
+                    // Untaken for long (nobody's drawing): old news.
+                    if self.waves.len() > 1 << 14 {
+                        self.waves.clear();
+                    }
+                    self.waves.extend(pushes);
+                }
                 ServerMsg::Day(day) => self.day = Some((day, Instant::now())),
                 ServerMsg::Weather { secs, forced } => {
                     self.weather = Some((secs, forced, Instant::now()));
@@ -436,6 +447,11 @@ impl Session {
     /// Chat lines that arrived since the last call.
     pub fn take_chat(&mut self) -> Vec<String> {
         std::mem::take(&mut self.chat)
+    }
+
+    /// Disturbances of the water that arrived since the last call.
+    pub fn take_waves(&mut self) -> Vec<superbrick_common::waves::Push> {
+        std::mem::take(&mut self.waves)
     }
 
     /// Wait for terrain to settle again before `is_loaded` (after an edit).

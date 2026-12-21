@@ -7,7 +7,9 @@
 //! of it is under water (bricks are hollow, so they float), and drags on
 //! it. The open water's surface rises and falls with the swell
 //! (`swell.rs`), so what floats rides it; and what floats doesn't sleep
-//! while there's a swell. Rapier works in metres; one metre is
+//! while there's a swell. On top of that, round each player, wakes and
+//! splashes (`waves.rs`): bodies moving in the water stir it, and ride
+//! what they and others stirred. Rapier works in metres; one metre is
 //! [`UNITS_PER_METRE`] lattice units (10 studs), which keeps bricks at a
 //! size its default tolerances suit.
 
@@ -19,6 +21,7 @@ use superbrick_common::lattice::WorldBox;
 use superbrick_common::protocol::ServerMsg;
 use superbrick_common::shape::ShapeRegistry;
 use superbrick_common::swell::{self, Sea};
+use superbrick_common::waves::{self, Patch, Push};
 use superbrick_common::weather::{self, Weather};
 use superbrick_common::world::{Brick, BrickKey, World};
 
@@ -79,6 +82,11 @@ const SPIN_DRAG: f32 = 3.0;
 const FLOAT_DEPTH: f32 = 0.5;
 /// Drag in water, per second, on each part by how fast it moves.
 const WATER_DRAG: f32 = 8.0;
+/// Going down into the water faster than this (units a second), a body
+/// throws it up (`stir`).
+const PLUNGE: f64 = 120.0;
+/// How deep (units) a hovercraft right down on the water presses it.
+const CUSHION: f64 = 6.0;
 const STUD: i64 = superbrick_common::lattice::UNITS_PER_STUD as i64;
 
 /// How far (units) the swell raises the water at (x, z) at `secs`, by
@@ -146,6 +154,11 @@ pub struct Physics {
     /// Players pushing bodies this tick: where (units), along which way,
     /// how fast they'd go (units a second).
     shoves: Vec<(RigidBodyHandle, DVec3, DVec3, f32)>,
+    /// Wakes and splashes: a patch of waves round each player (by client
+    /// id).
+    waves: Vec<(u32, Patch)>,
+    /// The disturbances of the water this tick, for clients' patches.
+    pub pushes: Vec<Push>,
 }
 
 #[derive(Clone)]
@@ -250,6 +263,8 @@ impl Physics {
             now: 0.0,
             afloat: HashSet::new(),
             shoves: Vec::new(),
+            waves: Vec::new(),
+            pushes: Vec::new(),
         }
     }
 
@@ -257,6 +272,47 @@ impl Physics {
     /// (`secs`) and the weather `forced`, if any.
     pub fn set_sea(&mut self, seed: u64, secs: f64, forced: Option<Weather>) {
         self.sea = Some((seed, secs, forced));
+    }
+
+    /// Keep a patch of waves round each of `players` (client id and where
+    /// they are), surveying the water of `world` for them; drop those of
+    /// players gone.
+    pub fn follow(&mut self, world: &World, players: &[(u32, DVec3)]) {
+        self.waves.retain(|(id, _)| players.iter().any(|p| p.0 == *id));
+        for &(id, at) in players {
+            let k = match self.waves.iter().position(|w| w.0 == id) {
+                Some(k) => k,
+                None => {
+                    self.waves.push((id, Patch::new(at.x, at.y, at.z)));
+                    self.waves.len() - 1
+                }
+            };
+            let patch = &mut self.waves[k].1;
+            patch.follow(world, at.x, at.y, at.z);
+            if let Some((seed, _, _)) = self.sea {
+                patch.strength = waves::strength(swell::roughness(seed, at.x, at.z));
+            }
+        }
+    }
+
+    /// The patch of waves (x, z) is on: of those it's in, the one whose
+    /// middle is nearest.
+    fn patch_at(&self, x: f64, z: f64) -> Option<&Patch> {
+        let half = (waves::SIDE as i64 * waves::CELL / 2) as f64;
+        self.waves
+            .iter()
+            .map(|(_, p)| {
+                let (cx, cz) = p.corner();
+                ((x - cx - half).abs().max((z - cz - half).abs()), p)
+            })
+            .filter(|(d, _)| *d < half)
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, p)| p)
+    }
+
+    /// How far (units) wakes and splashes raise the water at (x, z).
+    fn wave_height(&self, x: f64, z: f64) -> f64 {
+        self.patch_at(x, z).map_or(0.0, |p| p.height(x, z))
     }
 
     /// The swell where (x, z) is, with no swell if none was set.
@@ -377,6 +433,23 @@ impl Physics {
     /// Wake a body: something near it changed.
     pub fn wake(&mut self, h: RigidBodyHandle) {
         self.world.bodies[h].wake_up(true);
+    }
+
+    /// Set body `h` moving at `v` (units a second) along x and z, as it
+    /// is up and down.
+    #[cfg(test)]
+    pub fn set_course(&mut self, h: RigidBodyHandle, v: DVec3) {
+        let b = &mut self.world.bodies[h];
+        let up = b.linvel().y;
+        let mut v = to_r(v);
+        v.y = up;
+        b.set_linvel(v, true);
+    }
+
+    /// Body `h`'s turning (rad/s, world axes).
+    #[cfg(test)]
+    pub fn spin(&self, h: RigidBodyHandle) -> DVec3 {
+        gv(self.world.bodies[h].angvel()).as_dvec3()
     }
 
     pub fn remove_body(&mut self, h: RigidBodyHandle) {
@@ -605,7 +678,9 @@ impl Physics {
                     .water
                     .get(&column)
                     .map(|&(_, top)| {
-                        p.y - top as f64 - surface(&self.water, &mut cells, &sea, self.now, p.x, p.z)
+                        p.y - top as f64
+                            - surface(&self.water, &mut cells, &sea, self.now, p.x, p.z)
+                            - self.wave_height(p.x, p.z)
                     })
                     .filter(|&gap| gap > -start && gap < d.drive.reach);
                 let Some(gap) = [ground, water].into_iter().flatten().reduce(f64::min) else {
@@ -794,7 +869,8 @@ impl Physics {
             let (centre, _) = self.pose(h);
             let sea = self.sea_at(centre.x, centre.z);
             let current = self.current_at(centre);
-            let swell = sea.most() > 0.0 || current != DVec2::ZERO;
+            let stirred = self.patch_at(centre.x, centre.z).is_some_and(|p| p.moving(centre.x, centre.z));
+            let swell = sea.most() > 0.0 || current != DVec2::ZERO || stirred;
             if self.world.bodies[h].is_sleeping() && !swell {
                 continue;
             }
@@ -815,10 +891,12 @@ impl Physics {
                         continue;
                     };
                     let (lo, hi) = (mid.y - half_y, mid.y + half_y);
-                    if lo > top as f64 + sea.most() {
+                    if lo > top as f64 + sea.most() + waves::MOST {
                         continue;
                     }
-                    let top = top as f64 + surface(&self.water, &mut shares, &sea, self.now, mid.x, mid.z);
+                    let top = top as f64
+                        + surface(&self.water, &mut shares, &sea, self.now, mid.x, mid.z)
+                        + self.wave_height(mid.x, mid.z);
                     let (wet_lo, wet_hi) = (lo.max(bottom as f64), hi.min(top));
                     if wet_hi <= wet_lo {
                         continue;
@@ -876,6 +954,141 @@ impl Physics {
             self.world.step();
         }
         self.shoves.clear();
+        self.stir(dt * SUBSTEPS as f64);
+    }
+
+    /// Wakes and splashes: each part of each awake body in the water
+    /// raises the water where it is now by as much of it as is under, and
+    /// lets it down where it was a tick ago by as much as was there (over
+    /// a wave cell, shared between the four cells round it); then the
+    /// waves run on `dt` seconds. So a boat moving along pushes the water
+    /// up ahead and lets it down behind, and something plunging in throws
+    /// it up. Only plunging counts, not bobbing: up and down, a part is
+    /// taken to have been where it was only if it's going down faster than
+    /// `PLUNGE` (a body riding the swell or the waves would stir them up
+    /// more and more). How deep a part is, is taken against the swell's
+    /// surface alone.
+    fn stir(&mut self, dt: f64) {
+        self.pushes.clear();
+        if self.waves.is_empty() {
+            return;
+        }
+        let mut shares = HashMap::new();
+        let mut stirs: HashMap<(i64, i64), f64> = HashMap::new();
+        let handles: Vec<RigidBodyHandle> = self
+            .world
+            .bodies
+            .iter()
+            .filter(|(_, b)| b.is_dynamic() && !b.is_sleeping())
+            .map(|(h, _)| h)
+            .collect();
+        let c = waves::CELL as f64;
+        // Into the four cells round (x, z), by how near their middles.
+        let mut spread = |x: f64, z: f64, amount: f64| {
+            let (fx, fz) = (x / c - 0.5, z / c - 0.5);
+            let (i, j) = (fx.floor(), fz.floor());
+            let (tx, tz) = (fx - i, fz - j);
+            let (i, j) = (i as i64, j as i64);
+            for (di, dj, w) in [
+                (0, 0, (1.0 - tx) * (1.0 - tz)),
+                (1, 0, tx * (1.0 - tz)),
+                (0, 1, (1.0 - tx) * tz),
+                (1, 1, tx * tz),
+            ] {
+                *stirs.entry((i + di, j + dj)).or_default() += amount * w;
+            }
+        };
+        for h in handles {
+            let (centre, _) = self.pose(h);
+            let Some(patch) = self.patch_at(centre.x, centre.z) else {
+                continue;
+            };
+            let gain = waves::GAIN * patch.strength / (c * c);
+            let sea = self.sea_at(centre.x, centre.z);
+            // Moving along with a river's current stirs nothing.
+            let flow = self.current_at(centre);
+            let flow = DVec3::new(flow.x, 0.0, flow.y);
+            let b = &self.world.bodies[h];
+            for &k in b.colliders() {
+                let collider = &self.world.colliders[k];
+                // Units³.
+                let volume = (collider.mass() / collider.density().max(1e-9)) as f64
+                    * UNITS_PER_METRE.powi(3);
+                for (mid, half_y, part) in cells(collider) {
+                    // How much of it would be under water at `p`.
+                    let mut wet = |p: DVec3| {
+                        let column = ((p.x as i64).div_euclid(STUD), (p.z as i64).div_euclid(STUD));
+                        let &(bottom, top) = self.water.get(&column)?;
+                        let top = top as f64 + surface(&self.water, &mut shares, &sea, self.now, p.x, p.z);
+                        let (lo, hi) = (p.y - half_y, p.y + half_y);
+                        let (wet_lo, wet_hi) = (lo.max(bottom as f64), hi.min(top));
+                        (wet_hi > wet_lo).then(|| volume * part as f64 * (wet_hi - wet_lo) / (hi - lo).max(1e-6))
+                    };
+                    let mut v = from_r(b.velocity_at_point(to_r(mid))) - flow;
+                    if v.y > -PLUNGE {
+                        v.y = 0.0;
+                    }
+                    let was = mid - v * dt;
+                    let (now, then) = (wet(mid), wet(was));
+                    if now.is_none() && then.is_none() {
+                        continue;
+                    }
+                    spread(mid.x, mid.z, now.unwrap_or(0.0) * gain);
+                    spread(was.x, was.z, -then.unwrap_or(0.0) * gain);
+                }
+            }
+            // A hovercraft over water presses it down under itself, as
+            // deep as `CUSHION` where it's right down on it, none at the
+            // springs' reach: over its bottom's footprint, in a grid of
+            // points, each lowering the water where it is now and letting
+            // it up where it was a tick ago.
+            let Some(d) = self.drivers.get(&h) else {
+                continue;
+            };
+            if d.drive.flies() || !d.drive.wheels.is_empty() || d.drive.corners.is_empty() {
+                continue;
+            }
+            let (pos, rot) = self.pose(h);
+            let (mut lo, mut hi) = (DVec3::splat(f64::MAX), DVec3::splat(f64::MIN));
+            for &k in &d.drive.corners {
+                (lo, hi) = (lo.min(k), hi.max(k));
+            }
+            const N: usize = 4;
+            let area = (hi.x - lo.x) * (hi.z - lo.z) / (N * N) as f64;
+            let v = from_r(b.linvel()).with_y(0.0) - flow;
+            for i in 0..N {
+                for j in 0..N {
+                    let (fx, fz) = ((i as f64 + 0.5) / N as f64, (j as f64 + 0.5) / N as f64);
+                    let p = pos + rot * DVec3::new(lo.x + (hi.x - lo.x) * fx, lo.y, lo.z + (hi.z - lo.z) * fz);
+                    let column = ((p.x as i64).div_euclid(STUD), (p.z as i64).div_euclid(STUD));
+                    let Some(&(_, top)) = self.water.get(&column) else {
+                        continue;
+                    };
+                    let top = top as f64 + surface(&self.water, &mut shares, &sea, self.now, p.x, p.z);
+                    let squeeze = (1.0 - (p.y - top) / d.drive.reach).clamp(0.0, 1.0);
+                    let pressed = CUSHION * squeeze * area * gain;
+                    let was = p - v * dt;
+                    spread(p.x, p.z, -pressed);
+                    spread(was.x, was.z, pressed);
+                }
+            }
+        }
+        let mut stirs: Vec<((i64, i64), f64)> = stirs.into_iter().collect();
+        stirs.sort_by_key(|s| s.0);
+        for ((x, z), dh) in stirs {
+            // Too little to be worth a wave (or sending).
+            if dh.abs() < 0.02 {
+                continue;
+            }
+            let push = Push::new(x, z, dh.clamp(-waves::MOST, waves::MOST));
+            for (_, p) in &mut self.waves {
+                p.push(x, z, push.height());
+            }
+            self.pushes.push(push);
+        }
+        for (_, p) in &mut self.waves {
+            p.step(dt);
+        }
     }
 
     /// A player pushes body `h` at `at` (units) along `dir` (horizontal),

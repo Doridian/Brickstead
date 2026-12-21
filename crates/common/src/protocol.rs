@@ -352,6 +352,10 @@ pub enum ServerMsg {
         /// with `reset`, all of them (those not said: at rest).
         looks: Vec<([i64; 3], u32)>,
     },
+    /// This tick's disturbances of the water near the client (boats
+    /// moving through it, things falling in), for its own wave patch
+    /// (`waves.rs`).
+    Waves(Vec<crate::waves::Push>),
 }
 
 /// Where a driver sits in their vehicle, in the construct's own frame:

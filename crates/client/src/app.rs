@@ -274,6 +274,7 @@ pub fn run() -> anyhow::Result<()> {
         wheel: 0.0,
         lost: false,
         ripples: Default::default(),
+        wakes: Default::default(),
         waded: None,
         construct_ripples: Default::default(),
         proxy: Some(event_loop.create_proxy()),
@@ -303,7 +304,7 @@ pub fn run() -> anyhow::Result<()> {
                 a.split(',')
                     .map(|s| match s.trim() {
                         // Chat text keeps its case.
-                        s if s.starts_with("T=") || s.starts_with("V=") || s.starts_with("K=") => {
+                        s if s.starts_with("T=") || s.starts_with("V=") || s.starts_with("K=") || s.starts_with("H=") => {
                             s.to_string()
                         }
                         s => s.to_uppercase(),
@@ -324,6 +325,9 @@ pub fn run() -> anyhow::Result<()> {
         settings_panel: None,
         panel_drawn: false,
         keys_held: Default::default(),
+        dev_keys: 0,
+        #[cfg(not(target_arch = "wasm32"))]
+        dev_keys_until: None,
         pads: crate::gamepad::Pads::new(),
         icons_shown: None,
         driven: Default::default(),
@@ -379,6 +383,8 @@ struct App {
     /// Rings on the water, where wading started its last one, and where
     /// each construct last made one.
     ripples: crate::water::Ripples,
+    /// Wakes and splashes round the camera.
+    wakes: crate::water::Wakes,
     waded: Option<DVec3>,
     construct_ripples: std::collections::HashMap<u32, DVec3>,
     /// A mouse button held down to break or place again, and when next.
@@ -400,6 +406,10 @@ struct App {
     panel_drawn: bool,
     /// The keys key sensors read that are held.
     keys_held: crate::keys::Held,
+    /// Dev aid: keys held for driving by `SUPERBRICK_ACTIONS` (`H=key`).
+    dev_keys: u64,
+    #[cfg(not(target_arch = "wasm32"))]
+    dev_keys_until: Option<Instant>,
     /// Gamepads, for key sensors too.
     pads: crate::gamepad::Pads,
     icons_shown: Option<u16>,
@@ -521,6 +531,7 @@ impl App {
         self.cable_start = None;
         self.gizmo_keys.clear();
         self.ripples = Default::default();
+        self.wakes.clear();
         self.waded = None;
         self.construct_ripples.clear();
         self.held = None;
@@ -1569,12 +1580,15 @@ impl App {
                     }
                     self.ride_yaw = Some(yaw);
                 }
-let input = if self.chat.is_typing() || self.panel_open() || !self.pointer_locked() {
+let input = if self.chat.is_typing()
+                    || self.panel_open()
+                    || (!self.pointer_locked() && self.dev_keys == 0)
+                {
                     Default::default()
                 } else {
                     let pad = self.pads.input();
                     superbrick_common::power::Input {
-                        keys: self.keys_held.bits() | pad.keys,
+                        keys: self.keys_held.bits() | pad.keys | self.dev_keys,
                         axes: pad.axes,
                     }
                 };
@@ -1606,7 +1620,13 @@ let input = if self.chat.is_typing() || self.panel_open() || !self.pointer_locke
         // Dev aid: SUPERBRICK_ACTIONS="P,P,C,P,B" runs building actions one
         // at a time once terrain has settled (P place, B break, M pick, Z
         // undo, Y redo, C colour, R rotate, F walk/fly, W wait half a
-        // second, 1-8 shape, TAB next page, T=text say text, F5 next view).
+        // second, 1-8 shape, TAB next page, T=text say text, F5 next view,
+        // H=key hold a key for driving, H=key;secs for that long).
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.dev_keys_until.is_some_and(|t| now >= t) {
+            self.dev_keys = 0;
+            self.dev_keys_until = None;
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if self.session.is_loaded()
             && self.wait_until.is_none_or(|t| now >= t)
@@ -1651,6 +1671,19 @@ let input = if self.chat.is_typing() || self.panel_open() || !self.pointer_locke
                     if let Ok(pct) = set[2..].parse::<f32>() {
                         self.set_sensor_level(pct / 100.0);
                     }
+                }
+                hold if hold.starts_with("H=") => {
+                    // H=key;seconds: let go after that long (and wait).
+                    let mut it = hold[2..].split(';');
+                    let name = it.next().unwrap_or_default();
+                    self.dev_keys = superbrick_common::power::Key::all()
+                        .find(|k| k.name().eq_ignore_ascii_case(name))
+                        .map_or(0, |k| k.bit());
+                    self.dev_keys_until = it
+                        .next()
+                        .and_then(|s| s.trim().parse::<f64>().ok())
+                        .map(|secs| now + Duration::from_secs_f64(secs));
+                    self.wait_until = self.dev_keys_until;
                 }
                 set if set.starts_with("K=") => {
                     let name = &set[2..];
@@ -1729,6 +1762,7 @@ let input = if self.chat.is_typing() || self.panel_open() || !self.pointer_locke
         for (sound, volume) in self.fly.take_sounds() {
             if sound == crate::sound::Sound::Splash {
                 self.ripples.add(self.camera.pos, t, volume);
+                self.wakes.splash(self.camera.pos, volume);
             }
             self.audio.play(sound, volume);
         }
@@ -1787,6 +1821,14 @@ let input = if self.chat.is_typing() || self.panel_open() || !self.pointer_locke
             return false;
         };
         renderer.set_water(t, self.ripples.live(t), underwater);
+        let pushes = self.session.take_waves();
+        if let Some(terrain) = self.session.terrain() {
+            self.wakes.update(terrain, view.pos, dt as f64, &pushes);
+        }
+        let Some(renderer) = &mut self.renderer else {
+            return false;
+        };
+        renderer.set_waves(self.wakes.take());
         if let (Some(seed), Some((secs, forced))) =
             (self.session.terrain().map(|t| t.seed()), clock)
         {

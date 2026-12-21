@@ -89,6 +89,9 @@ struct Globals {
     /// The swell's waves (see `swell.rs`): wave vector (x, z), height,
     /// and phase at the camera.
     swell: [[f32; 4]; superbrick_common::swell::COUNT],
+    /// Wakes and splashes (`waves.rs`): the patch's corner (camera-
+    /// relative x and z), units across a cell, and 1 if there's a patch.
+    waves: [f32; 4],
 }
 
 
@@ -217,6 +220,10 @@ pub struct Renderer {
     water: (f64, Vec<(DVec3, f32, f32)>, bool),
     /// The swell, as drawn (see `Globals::swell`).
     swell: [[f32; 4]; superbrick_common::swell::COUNT],
+    /// The wave patch's corner (world x and z), if there is one, and its
+    /// cells on the GPU.
+    waves: Option<(f64, f64)>,
+    wave_cells: wgpu::Buffer,
     /// Water's surface, drawn after the opaque scene with its depth to hand.
     water_pipeline: wgpu::RenderPipeline,
     section_layout: wgpu::BindGroupLayout,
@@ -462,7 +469,14 @@ impl Renderer {
                 },
                 storage_entry(1, wgpu::ShaderStages::FRAGMENT),
                 storage_entry(2, wgpu::ShaderStages::VERTEX),
+                storage_entry(3, wgpu::ShaderStages::VERTEX_FRAGMENT),
             ],
+        });
+        let wave_cells = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("wave cells"),
+            size: (superbrick_common::waves::SIDE * superbrick_common::waves::SIDE * 16) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
         });
         let section_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("section"),
@@ -497,7 +511,7 @@ impl Renderer {
         });
         let daylight = light_texture(&device, &queue, 1, &[255, 0, 0, 255]);
         let globals_bind =
-            create_globals_bind(&device, &globals_layout, &globals, &colours, &offsets);
+            create_globals_bind(&device, &globals_layout, &globals, &colours, &offsets, &wave_cells);
         let hud_globals = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("hotbar globals"),
             size: size_of::<Globals>() as u64,
@@ -505,7 +519,7 @@ impl Renderer {
             mapped_at_creation: false,
         });
         let hud_bind =
-            create_globals_bind(&device, &globals_layout, &hud_globals, &colours, &offsets);
+            create_globals_bind(&device, &globals_layout, &hud_globals, &colours, &offsets, &wave_cells);
         let shadow_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("shadow map"),
             entries: &[
@@ -820,6 +834,8 @@ impl Renderer {
             hotbar: Vec::new(),
             water: (0.0, Vec::new(), false),
             swell: [[0.0; 4]; superbrick_common::swell::COUNT],
+            waves: None,
+            wave_cells,
             water_pipeline,
             section_layout,
             light_sampler,
@@ -1039,6 +1055,16 @@ impl Renderer {
         self.swell = std::array::from_fn(|i| {
             [sea.k[i].0 as f32, sea.k[i].1 as f32, sea.amp[i] as f32, ph[i] as f32]
         });
+    }
+
+    /// Wakes and splashes: the patch's corner (world x and z) and, if
+    /// they changed, its cells (`Patch::texels`); or no patch.
+    pub fn set_waves(&mut self, waves: Option<crate::water::WaveDraw<'_>>) {
+        self.waves = waves.map(|w| w.0);
+        if let Some((_, Some(cells))) = waves {
+            self.queue
+                .write_buffer(&self.wave_cells, 0, bytemuck::cast_slice(cells));
+        }
     }
 
     /// The hotbar's bricks, one per slot: a mesh with the middle and size
@@ -1479,6 +1505,15 @@ impl Renderer {
             fall: [0.0; 4],
             roofs: [0.0; 4],
             swell: self.swell,
+            waves: match self.waves {
+                Some((x, z)) => [
+                    (x - camera.pos.x) as f32,
+                    (z - camera.pos.z) as f32,
+                    superbrick_common::waves::CELL as f32,
+                    1.0,
+                ],
+                None => [0.0; 4],
+            },
 
             ripples: {
                 let mut out = [[0.0; 4]; MAX_RIPPLES];
@@ -1621,6 +1656,7 @@ impl Renderer {
                 &self.globals,
                 &self.colours,
                 &self.offsets,
+                &self.wave_cells,
             );
             self.hud_bind = create_globals_bind(
                 &self.device,
@@ -1628,6 +1664,7 @@ impl Renderer {
                 &self.hud_globals,
                 &self.colours,
                 &self.offsets,
+                &self.wave_cells,
             );
         }
         if !offsets.is_empty() {
@@ -2457,6 +2494,7 @@ fn create_globals_bind(
     globals: &wgpu::Buffer,
     colours: &wgpu::Buffer,
     offsets: &wgpu::Buffer,
+    wave_cells: &wgpu::Buffer,
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("globals"),
@@ -2473,6 +2511,10 @@ fn create_globals_bind(
             wgpu::BindGroupEntry {
                 binding: 2,
                 resource: offsets.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wave_cells.as_entire_binding(),
             },
         ],
     })
