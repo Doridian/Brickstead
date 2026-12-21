@@ -92,6 +92,11 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
         // Wakes and splashes, smoothed to suit the 40-unit quads; flat at
         // the shore (where the swell is too), so the water meets it.
         rel.y += min(swell * 3.0, 1.0) * waves_at(rel.xz).y;
+    } else if water && face != 3u && d.origin.w == 1.0 && abs(rel.y - g.shore.x) < 0.5 {
+        // A wall of water's corner at the sea's level moves with the
+        // surface there (at a shore, where the walls are, that's the
+        // surge), so walls and tops meet.
+        rel.y += surge(rel.xz) * (1.0 - smoothstep(0.5 * g.lod_fade.x, g.lod_fade.x, length(rel)));
     }
 
 
@@ -468,6 +473,9 @@ fn water(in: VsOut, front: bool) -> vec4<f32> {
         let streak = foam_noise(vec2(across * 0.35, down * 0.025)) * 0.6
             + foam_noise(vec2(across * 0.9, down * 0.06)) * 0.4;
         churn = 0.5 + 0.5 * smoothstep(0.25, 0.75, streak);
+        // A low one is only the edge of a film or a step, not a fall.
+        let tall = select(in.size.y, in.size.x, abs(in.tu.y) > 0.5);
+        churn *= smoothstep(1.5, 6.0, tall);
     }
     // Water has no corners: where a face meets no more water (an edge
     // the mesher marked open), it curves round over `ROUND` units, half
