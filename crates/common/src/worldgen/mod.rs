@@ -46,7 +46,7 @@ use crate::shape::{BrickKind, Colour, ShapeId, ShapeRegistry};
 use crate::water::{Span, Water};
 
 /// Bump whenever output changes for any input.
-pub const GEN_VERSION: u16 = 24;
+pub const GEN_VERSION: u16 = 25;
 
 /// The water surface, in units. Columns whose terrain ends below it are
 /// filled with water bricks up to here.
@@ -811,10 +811,14 @@ impl WorldGen {
                     relief::paint(self.seed, biome, p.x, y, p.z, ground)
                 })
                 .unwrap_or_else(|| biome::ground(biome, surface, depth));
-            // River beds are gravel.
+            // River beds are gravel, and stones where a spring wells up.
             let river = heights.water_at(p.x, p.z);
             if river > SEA_LEVEL && river > surface && depth < DIRT_DEPTH {
-                colour = colour::DARK_TAN;
+                let mid = (p.x + sx * STUD / 2, p.z + sz * STUD / 2);
+                colour = match self.river(mid.0, mid.1) {
+                    Some(r) if r.spring > 0.5 => colour::LIGHT_GREY,
+                    _ => colour::DARK_TAN,
+                };
             }
             if colour == colour::DARK_GREY {
                 colour = self.stone(p);

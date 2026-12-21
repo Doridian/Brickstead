@@ -92,8 +92,15 @@ struct Globals {
     /// Wakes and splashes (`waves.rs`): the patch's corner (camera-
     /// relative x and z), units across a cell, and 1 if there's a patch.
     waves: [f32; 4],
+    /// The rivers' current grid (`water::Currents`): its first point
+    /// (camera-relative x and z), units between points, and 1 if there's
+    /// a grid.
+    currents: [f32; 4],
 }
 
+
+/// Texels of the wave patch, at the start of `wave_cells`.
+const WAVE_TEXELS: usize = superbrick_common::waves::SIDE * superbrick_common::waves::SIDE;
 
 /// Marks in a draw's rotation (`w` of a quaternion with no xyz, which
 /// leaves it the identity): a streamed section, which fades out with
@@ -223,6 +230,9 @@ pub struct Renderer {
     /// The wave patch's corner (world x and z), if there is one, and its
     /// cells on the GPU.
     waves: Option<(f64, f64)>,
+    /// The current grid's first point (world x and z), if there is one;
+    /// its texels follow the wave patch's in `wave_cells`.
+    currents: Option<(f64, f64)>,
     wave_cells: wgpu::Buffer,
     /// Water's surface, drawn after the opaque scene with its depth to hand.
     water_pipeline: wgpu::RenderPipeline,
@@ -474,7 +484,7 @@ impl Renderer {
         });
         let wave_cells = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("wave cells"),
-            size: (superbrick_common::waves::SIDE * superbrick_common::waves::SIDE * 16) as u64,
+            size: (WAVE_TEXELS + crate::water::CURRENT_SIDE * crate::water::CURRENT_SIDE) as u64 * 16,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -835,6 +845,7 @@ impl Renderer {
             water: (0.0, Vec::new(), false),
             swell: [[0.0; 4]; superbrick_common::swell::COUNT],
             waves: None,
+            currents: None,
             wave_cells,
             water_pipeline,
             section_layout,
@@ -1064,6 +1075,19 @@ impl Renderer {
         if let Some((_, Some(cells))) = waves {
             self.queue
                 .write_buffer(&self.wave_cells, 0, bytemuck::cast_slice(cells));
+        }
+    }
+
+    /// The rivers' current grid: its first point (world x and z) and, if
+    /// they changed, its texels (`water::Currents`); or none.
+    pub fn set_currents(&mut self, currents: Option<crate::water::WaveDraw<'_>>) {
+        self.currents = currents.map(|c| c.0);
+        if let Some((_, Some(texels))) = currents {
+            self.queue.write_buffer(
+                &self.wave_cells,
+                WAVE_TEXELS as u64 * 16,
+                bytemuck::cast_slice(texels),
+            );
         }
     }
 
@@ -1510,6 +1534,15 @@ impl Renderer {
                     (x - camera.pos.x) as f32,
                     (z - camera.pos.z) as f32,
                     superbrick_common::waves::CELL as f32,
+                    1.0,
+                ],
+                None => [0.0; 4],
+            },
+            currents: match self.currents {
+                Some((x, z)) => [
+                    (x - camera.pos.x) as f32,
+                    (z - camera.pos.z) as f32,
+                    crate::water::CURRENT_CELL as f32,
                     1.0,
                 ],
                 None => [0.0; 4],

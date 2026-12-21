@@ -275,6 +275,7 @@ pub fn run() -> anyhow::Result<()> {
         lost: false,
         ripples: Default::default(),
         wakes: Default::default(),
+        currents: Default::default(),
         waded: None,
         construct_ripples: Default::default(),
         proxy: Some(event_loop.create_proxy()),
@@ -385,6 +386,8 @@ struct App {
     ripples: crate::water::Ripples,
     /// Wakes and splashes round the camera.
     wakes: crate::water::Wakes,
+    /// The rivers' current round the camera.
+    currents: crate::water::Currents,
     waded: Option<DVec3>,
     construct_ripples: std::collections::HashMap<u32, DVec3>,
     /// A mouse button held down to break or place again, and when next.
@@ -532,6 +535,7 @@ impl App {
         self.gizmo_keys.clear();
         self.ripples = Default::default();
         self.wakes.clear();
+        self.currents.clear();
         self.waded = None;
         self.construct_ripples.clear();
         self.held = None;
@@ -1809,6 +1813,7 @@ let input = if self.chat.is_typing()
         if let Some(seed) = self.session.terrain().map(|t| t.seed()) {
             let vents = crate::particles::vents_near(seed, self.camera.pos);
             self.particles.vents(self.camera.pos, &vents, dt as f64);
+            self.particles.spray(self.camera.pos, self.currents.falls(), dt as f64);
         }
         let bits = self.particles.mesh();
         renderer.set_particles(bits.as_ref().map(|(o, m)| (*o, m)));
@@ -1824,11 +1829,13 @@ let input = if self.chat.is_typing()
         let pushes = self.session.take_waves();
         if let Some(terrain) = self.session.terrain() {
             self.wakes.update(terrain, view.pos, dt as f64, &pushes);
+            self.currents.update(terrain.seed(), view.pos);
         }
         let Some(renderer) = &mut self.renderer else {
             return false;
         };
         renderer.set_waves(self.wakes.take());
+        renderer.set_currents(self.currents.take());
         if let (Some(seed), Some((secs, forced))) =
             (self.session.terrain().map(|t| t.seed()), clock)
         {

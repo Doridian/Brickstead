@@ -5,7 +5,8 @@
 //!   thrown out and up, falling and shrinking away within a second;
 //! - bubbles rising from the lava of volcanoes under the sea, wobbling up
 //!   to the surface, where they pop;
-//! - smoke drifting up out of volcanoes' craters on land.
+//! - smoke drifting up out of volcanoes' craters on land;
+//! - spray jumping up white where a river's water lands below a fall.
 //!
 //! Everything is meshed around the camera, so only what's within reach of
 //! it (half the grid) is drawn.
@@ -28,6 +29,7 @@ enum Kind {
     Bit,
     Bubble,
     Smoke,
+    Spray,
 }
 
 /// A volcano's lava pool, as particles see it: its middle, its radius
@@ -57,6 +59,9 @@ const COUNT: usize = 14;
 const LIFE: f64 = 0.8;
 const SIZE: f64 = 3.0;
 const GRAVITY: f64 = 1500.0;
+/// How long spray lasts (seconds), and how near the camera falls spray.
+const SPRAY_LIFE: f64 = 0.6;
+const SPRAY_REACH: f64 = 450.0;
 
 struct Particle {
     pos: DVec3,
@@ -73,6 +78,7 @@ impl Particle {
             Kind::Bit => LIFE,
             Kind::Bubble => 30.0,
             Kind::Smoke => 7.0,
+            Kind::Spray => SPRAY_LIFE,
         }
     }
 
@@ -82,6 +88,7 @@ impl Particle {
             Kind::Bit => SIZE * (1.0 - self.age / LIFE),
             Kind::Bubble => (3.0 + self.age * 0.3).min(6.0),
             Kind::Smoke => (8.0 + self.age * 5.0) * (1.0 - (self.age / 7.0).powi(4)),
+            Kind::Spray => 3.0 * (1.0 - self.age / SPRAY_LIFE),
         }
     }
 }
@@ -118,6 +125,7 @@ impl Particles {
         for p in &mut self.list {
             match p.kind {
                 Kind::Bit => p.vel.y -= GRAVITY * dt,
+                Kind::Spray => p.vel.y -= 0.5 * GRAVITY * dt,
                 Kind::Bubble => {
                     // Rising faster as they go, wobbling side to side.
                     p.vel.y = (p.vel.y + 40.0 * dt).min(160.0);
@@ -183,6 +191,31 @@ impl Particles {
                     }
                 };
                 self.list.push(p);
+            }
+        }
+    }
+
+    /// Spray up from the feet of falls (`water::Currents::falls`) near
+    /// the camera at `cam`, for `dt` seconds.
+    pub fn spray(&mut self, cam: DVec3, falls: &[DVec3], dt: f64) {
+        self.focus = Some(cam);
+        for &f in falls {
+            if (f - cam).length() > SPRAY_REACH || self.list.len() >= MAX {
+                continue;
+            }
+            let n = 10.0 * dt;
+            let count = n.floor() as usize + (self.next() < n.fract()) as usize;
+            for _ in 0..count {
+                let at = f + DVec3::new(self.next() - 0.5, 0.0, self.next() - 0.5) * 30.0;
+                let out = DVec3::new(self.next() - 0.5, 0.0, self.next() - 0.5) * 80.0;
+                let vel = out + DVec3::Y * (90.0 + 90.0 * self.next());
+                self.list.push(Particle {
+                    pos: at,
+                    vel,
+                    age: 0.0,
+                    colour: colour::WHITE.0,
+                    kind: Kind::Spray,
+                });
             }
         }
     }

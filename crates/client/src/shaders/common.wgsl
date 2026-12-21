@@ -69,6 +69,9 @@ struct Globals {
     // Wakes and splashes (waves.rs): the patch's corner (camera-relative x,
     // z), units across a cell, and 1 if there's a patch.
     waves: vec4<f32>,
+    // The rivers' current grid (water::Currents): its first point
+    // (camera-relative x, z), units between points, and 1 if there's one.
+    currents: vec4<f32>,
 };
 
 // Light from lamps and from glowing crystals at full strength.
@@ -105,9 +108,11 @@ struct Draw {
 };
 @group(0) @binding(2) var<storage, read> offsets: array<Draw>;
 // The wave patch's cells, rows along z (`Patch::texels`): height, height
-// smoothed, slope along x and z.
+// smoothed, slope along x and z. After them, the rivers' current grid's
+// points (water::Currents): current x and z, foam by falls, spring.
 @group(0) @binding(3) var<storage, read> wave_cells: array<vec4<f32>>;
 const WAVE_SIDE = 160;
+const CURRENT_SIDE = 128;
 
 // The wave patch at camera-relative `xz`, interpolated between cells'
 // middles (zero off it).
@@ -129,6 +134,49 @@ fn wave_cell(i: vec2<i32>) -> vec4<f32> {
         return vec4(0.0);
     }
     return wave_cells[i.y * WAVE_SIDE + i.x];
+}
+
+// The rivers' current at camera-relative `xz` (see `wave_cells`),
+// interpolated between points, fading out towards the grid's edge.
+fn current_at(xz: vec2<f32>) -> vec4<f32> {
+    if g.currents.w == 0.0 {
+        return vec4(0.0);
+    }
+    let f = (xz - g.currents.xy) / g.currents.z - 0.5;
+    let c = floor(f);
+    let t = f - c;
+    let i = vec2<i32>(c);
+    let a = mix(current_point(i), current_point(i + vec2(1, 0)), t.x);
+    let b = mix(current_point(i + vec2(0, 1)), current_point(i + vec2(1, 1)), t.x);
+    let edge = min(min(f.x, f.y), min(f32(CURRENT_SIDE - 1) - f.x, f32(CURRENT_SIDE - 1) - f.y));
+    return mix(a, b, t.y) * smoothstep(0.0, 8.0, edge);
+}
+
+fn current_point(i: vec2<i32>) -> vec4<f32> {
+    if any(i < vec2(0)) || any(i >= vec2(CURRENT_SIDE)) {
+        return vec4(0.0);
+    }
+    return wave_cells[WAVE_SIDE * WAVE_SIDE + i.y * CURRENT_SIDE + i.x];
+}
+
+// Smooth value noise, 0 to 1, about one feature a unit of `p`.
+fn foam_noise(p: vec2<f32>) -> f32 {
+    let c = floor(p);
+    let t = p - c;
+    let u = t * t * (3.0 - 2.0 * t);
+    return mix(
+        mix(cell_hash(c), cell_hash(c + vec2(1.0, 0.0)), u.x),
+        mix(cell_hash(c + vec2(0.0, 1.0)), cell_hash(c + vec2(1.0, 1.0)), u.x),
+        u.y,
+    );
+}
+
+fn cell_hash(c: vec2<f32>) -> f32 {
+    let k = vec2<u32>(vec2<i32>(c));
+    var h = (k.x * 0x8da6b343u) ^ (k.y * 0xd8163841u);
+    h = (h ^ (h >> 15u)) * 0x2c1b3c6du;
+    h = h ^ (h >> 12u);
+    return f32(h & 0xffffu) / 65535.0;
 }
 
 // Which side of the blend into far terrain a draw is on, from the mark in

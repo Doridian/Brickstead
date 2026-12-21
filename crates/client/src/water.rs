@@ -147,6 +147,160 @@ impl Wakes {
     }
 }
 
+/// Points along a side of the rivers' current grid round the camera.
+pub const CURRENT_SIDE: usize = 128;
+/// Units between its points.
+pub const CURRENT_CELL: f64 = 40.0;
+/// Points worked out a frame at most, so a new grid fills in over a few.
+const CURRENT_BUDGET: usize = 4096;
+
+/// The rivers' current round the camera on a grid, for the shader to
+/// interpolate: the current is smooth from point to point, where a
+/// quad's own would change at its edges. Per point: the current (x and z,
+/// units a second), foam where the level steps down a fall close by, and
+/// how near a spring it is (`rivers::River::spring`).
+pub struct Currents {
+    seed: u64,
+    /// The grid's first point (in points from the world's origin).
+    corner: (i64, i64),
+    /// Per point: its river's level (`i64::MIN` for none, `None` not
+    /// worked out yet), current and spring.
+    points: Vec<Option<(i64, [f32; 2], f32)>>,
+    texels: Vec<[f32; 4]>,
+    changed: bool,
+    /// The feet of falls: about where water lands from a step above.
+    falls: Vec<DVec3>,
+}
+
+impl Default for Currents {
+    fn default() -> Self {
+        Self {
+            seed: u64::MAX,
+            corner: (0, 0),
+            points: Vec::new(),
+            texels: Vec::new(),
+            changed: false,
+            falls: Vec::new(),
+        }
+    }
+}
+
+impl Currents {
+    /// Keep up with the camera at `at` in a world of `seed`.
+    pub fn update(&mut self, seed: u64, at: DVec3) {
+        use superbrick_common::worldgen::rivers;
+        const N: i64 = CURRENT_SIDE as i64;
+        let want = (
+            (at.x / CURRENT_CELL).floor() as i64 - N / 2,
+            (at.z / CURRENT_CELL).floor() as i64 - N / 2,
+        );
+        if seed != self.seed {
+            *self = Self {
+                seed,
+                corner: want,
+                points: vec![None; CURRENT_SIDE * CURRENT_SIDE],
+                ..Self::default()
+            };
+        }
+        // Recentred once the camera is an eighth of the way to an edge,
+        // keeping what overlaps.
+        if (want.0 - self.corner.0).abs() > N / 8 || (want.1 - self.corner.1).abs() > N / 8 {
+            let mut points = vec![None; CURRENT_SIDE * CURRENT_SIDE];
+            for j in 0..N {
+                for i in 0..N {
+                    let (oi, oj) = (i + want.0 - self.corner.0, j + want.1 - self.corner.1);
+                    if (0..N).contains(&oi) && (0..N).contains(&oj) {
+                        points[(j * N + i) as usize] = self.points[(oj * N + oi) as usize];
+                    }
+                }
+            }
+            self.points = points;
+            self.corner = want;
+            self.changed = true;
+        }
+        let mut budget = CURRENT_BUDGET;
+        for k in 0..self.points.len() {
+            if budget == 0 {
+                break;
+            }
+            if self.points[k].is_some() {
+                continue;
+            }
+            budget -= 1;
+            let (i, j) = ((k % CURRENT_SIDE) as i64, (k / CURRENT_SIDE) as i64);
+            let x = (self.corner.0 + i) as f64 * CURRENT_CELL + 0.5 * CURRENT_CELL;
+            let z = (self.corner.1 + j) as f64 * CURRENT_CELL + 0.5 * CURRENT_CELL;
+            self.points[k] = Some(match rivers::at(seed, x, z) {
+                Some(r) if r.off < r.width + CURRENT_CELL => {
+                    let v = r.dir * r.speed;
+                    (r.level, [v.x as f32, v.y as f32], r.spring as f32)
+                }
+                _ => (i64::MIN, [0.0; 2], 0.0),
+            });
+            self.changed = true;
+        }
+        if self.changed {
+            self.texels.clear();
+            self.falls.clear();
+            for j in 0..N {
+                for i in 0..N {
+                    let Some((level, v, spring)) = self.points[(j * N + i) as usize] else {
+                        self.texels.push([0.0; 4]);
+                        continue;
+                    };
+                    // Foam where a neighbour's level is another.
+                    let mut foam = 0.0;
+                    if level != i64::MIN {
+                        for (di, dj) in [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, 1), (-1, 1), (1, -1)] {
+                            let (ni, nj) = (i + di, j + dj);
+                            if (0..N).contains(&ni)
+                                && (0..N).contains(&nj)
+                                && let Some((l, ..)) = self.points[(nj * N + ni) as usize]
+                                && l != i64::MIN
+                                && l != level
+                            {
+                                foam = 1.0;
+                                // Below a step: its foot is about halfway.
+                                if l > level && (di == 0 || dj == 0) {
+                                    self.falls.push(DVec3::new(
+                                        (self.corner.0 as f64 + i as f64 + 0.5 + 0.5 * di as f64) * CURRENT_CELL,
+                                        level as f64,
+                                        (self.corner.1 as f64 + j as f64 + 0.5 + 0.5 * dj as f64) * CURRENT_CELL,
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    self.texels.push([v[0], v[1], foam, spring]);
+                }
+            }
+        }
+    }
+
+    /// The feet of falls on the grid (`falls`).
+    pub fn falls(&self) -> &[DVec3] {
+        &self.falls
+    }
+
+    /// The grid's first point (world x and z), and its texels if they
+    /// changed since the last call; none outside a world.
+    pub fn take(&mut self) -> Option<WaveDraw<'_>> {
+        if self.seed == u64::MAX {
+            return None;
+        }
+        let changed = std::mem::take(&mut self.changed);
+        Some((
+            (self.corner.0 as f64 * CURRENT_CELL, self.corner.1 as f64 * CURRENT_CELL),
+            changed.then_some(&self.texels[..]),
+        ))
+    }
+
+    /// Forget the grid (leaving the world).
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -162,5 +316,27 @@ mod tests {
         assert_eq!(live[0].0.x, (MAX_RIPPLES + 3) as f64, "newest first");
         assert_eq!(live[0].1, 1.0);
         assert!(r.live(LIFE + 1.0).is_empty());
+    }
+
+    #[test]
+    fn currents_fill_in_and_run_with_rivers() {
+        let mut c = Currents::default();
+        let seed = 1;
+        let at = DVec3::new(1500.0, 0.0, -2600.0);
+        let t = std::time::Instant::now();
+        while c.points.iter().any(|p| p.is_none()) || c.points.is_empty() {
+            c.update(seed, at);
+        }
+        eprintln!("grid in {:?}", t.elapsed());
+        let ((x, z), texels) = c.take().unwrap();
+        let texels = texels.unwrap().to_vec();
+        assert_eq!(texels.len(), CURRENT_SIDE * CURRENT_SIDE);
+        assert!(x <= at.x && z <= at.z);
+        let running = texels.iter().filter(|t| t[0] != 0.0 || t[1] != 0.0).count();
+        assert!(running > 50, "some river: {running}");
+        assert!(c.take().unwrap().1.is_none(), "unchanged");
+        // Moved far: recentred, the rest worked out again.
+        c.update(seed, at + DVec3::new(3000.0, 0.0, 0.0));
+        assert!(c.take().unwrap().1.is_some());
     }
 }

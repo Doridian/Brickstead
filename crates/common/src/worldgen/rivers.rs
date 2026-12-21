@@ -6,7 +6,9 @@
 //! a bed under the water, a plate-high shore beside it, and eased up into
 //! the hills around; where the land is lower than the shore it's built up
 //! to it. At the sea a river's level is the sea's. There are none right
-//! round the origin, where players start.
+//! round the origin, where players start. Where the land along a river
+//! peaks, it runs away both ways from a spring welling up among stones;
+//! where it dips, the two reaches meet and stand still.
 //!
 //! All of it is a function of the point, so any section can work out its
 //! rivers alone.
@@ -46,6 +48,9 @@ pub struct River {
     /// second.
     pub dir: DVec2,
     pub speed: f64,
+    /// How near the spring the river rises from, if it rises here: 1 over
+    /// it, 0 a little past its water.
+    pub spring: f64,
 }
 
 impl River {
@@ -93,14 +98,31 @@ fn field(seed: u64, p: DVec2) -> f64 {
     gradient2(mix(seed ^ RIVER_SALT), warped.x / SPACING, warped.y / SPACING)
 }
 
-/// The land's height smoothed over the level grid.
-fn smooth_land(seed: u64, p: DVec2) -> f64 {
-    let g = p / GRID;
-    let (x0, z0) = (g.x.floor(), g.y.floor());
-    let (fx, fz) = (g.x - x0, g.y - z0);
-    let at = |i: f64, j: f64| biome::land_height(seed, (x0 + i) * GRID, (z0 + j) * GRID);
-    let (a, b, c, d) = (at(0.0, 0.0), at(1.0, 0.0), at(0.0, 1.0), at(1.0, 1.0));
-    (a * (1.0 - fx) + b * fx) * (1.0 - fz) + (c * (1.0 - fx) + d * fx) * fz
+/// The land's height smoothed over the level grid, keeping the grid's
+/// points it has looked up (a river looks at a few points close by).
+struct Smooth {
+    seed: u64,
+    seen: Vec<((i64, i64), f64)>,
+}
+
+impl Smooth {
+    fn at(&mut self, p: DVec2) -> f64 {
+        let g = p / GRID;
+        let (x0, z0) = (g.x.floor(), g.y.floor());
+        let (fx, fz) = (g.x - x0, g.y - z0);
+        let (i0, j0) = (x0 as i64, z0 as i64);
+        let mut at = |i: i64, j: i64| {
+            let k = (i0 + i, j0 + j);
+            if let Some(&(_, h)) = self.seen.iter().find(|s| s.0 == k) {
+                return h;
+            }
+            let h = biome::land_height(self.seed, k.0 as f64 * GRID, k.1 as f64 * GRID);
+            self.seen.push((k, h));
+            h
+        };
+        let (a, b, c, d) = (at(0, 0), at(1, 0), at(0, 1), at(1, 1));
+        (a * (1.0 - fx) + b * fx) * (1.0 - fz) + (c * (1.0 - fx) + d * fx) * fz
+    }
 }
 
 fn smoothstep(e0: f64, e1: f64, x: f64) -> f64 {
@@ -133,26 +155,58 @@ pub fn at(seed: u64, x: f64, z: f64) -> Option<River> {
     if width < MIN_WIDTH || off > 3.0 * width + 60.0 {
         return None;
     }
-    let land = smooth_land(seed, p);
+    let mut smooth = Smooth {
+        seed,
+        seen: Vec::with_capacity(8),
+    };
+    let land = smooth.at(p);
     let level = ((land - (3 * COURSE) as f64 - SEA_LEVEL as f64) / STEP as f64).floor() as i64 * STEP
         + SEA_LEVEL;
     let level = level.max(SEA_LEVEL);
     // Along the zero line, downhill on the smoothed land.
     let mut dir = DVec2::new(-grad.y, grad.x) / slope;
-    let e = 40.0;
-    let fall = smooth_land(seed, p + dir * e) - smooth_land(seed, p - dir * e);
+    let mut fall_at = |q: DVec2, d: DVec2| smooth.at(q + d * FALL_SPAN) - smooth.at(q - d * FALL_SPAN);
+    let fall = fall_at(p, dir);
     if fall > 0.0 {
         dir = -dir;
     }
-    let speed = (30.0 + 1500.0 * fall.abs() / (2.0 * e)).min(120.0);
+    // Where the land along it peaks (upstream) or dips (downstream) close
+    // by, the water slows to a stand. A peak is a spring.
+    let mut crest = |d: DVec2| -> Option<f64> {
+        // Going `d` from p, the first place it stops falling, if near.
+        if fall_at(p + d * NEAR, dir) <= 0.0 {
+            return None;
+        }
+        let (mut lo, mut hi) = (0.0, NEAR);
+        for _ in 0..6 {
+            let mid = 0.5 * (lo + hi);
+            if fall_at(p + d * mid, dir) > 0.0 {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        Some(0.5 * (lo + hi))
+    };
+    let upstream = crest(-dir);
+    let still = upstream.unwrap_or(NEAR).min(crest(dir).unwrap_or(NEAR));
+    let speed = (30.0 + 1500.0 * fall.abs() / (2.0 * FALL_SPAN)).min(120.0) * smoothstep(0.0, NEAR, still);
+    let spring = upstream.map_or(0.0, |t| 1.0 - smoothstep(0.3 * width, width + 30.0, t.hypot(off)));
     Some(River {
         level,
         off,
         width,
         dir,
         speed,
+        spring,
     })
 }
+
+/// How far either side of a point the land's fall along a river is
+/// measured over.
+const FALL_SPAN: f64 = 40.0;
+/// How far up or down a river a spring or a meeting slows it.
+const NEAR: f64 = 120.0;
 
 #[cfg(test)]
 mod tests {
@@ -171,6 +225,7 @@ mod tests {
                 assert_eq!(r.level.rem_euclid(PLATE), 0);
                 assert!(r.level >= SEA_LEVEL);
                 assert!((r.dir.length() - 1.0).abs() < 1e-6);
+                assert!((0.0..=120.0).contains(&r.speed) && (0.0..=1.0).contains(&r.spring));
                 if r.wet() {
                     wet += 1;
                     assert!(r.shape(r.level + 100) < r.level, "bed under the water");

@@ -694,9 +694,8 @@ pub static RIVER_SEED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU
 /// What a quad of water's top surface at height `y`, with corners `c`
 /// (section-local u = z, v = x, in the shader's order), carries in its
 /// colour's upper 16 bits. At sea level, how much of the swell each corner
-/// has, in eighths (3 bits each). Elsewhere, on a river, bit 15 and its
-/// current: which way (bits 0-6, in 128ths of a turn from +x towards +z)
-/// and how fast (bits 7-11, 4 units a second each).
+/// has, in eighths (3 bits each). Elsewhere, on a river, bit 15: the
+/// shader reads its current from `water::Currents`.
 fn top_bits(
     shares: &mut Shares,
     reg: &ShapeRegistry,
@@ -720,16 +719,14 @@ fn top_bits(
     if seed == u64::MAX {
         return 0;
     }
+    // On the river if its middle or a corner is (a quad may straddle the
+    // edge of a fall).
     let (u, v) = ((c[0].0 + c[2].0) / 2, (c[0].1 + c[2].1) / 2);
-    match rivers::at(seed, (origin.x + v as i64) as f64, (origin.z + u as i64) as f64) {
-        Some(r) if r.level == y && r.off < r.width + UNITS_PER_STUD as f64 => {
-            let turn = r.dir.y.atan2(r.dir.x).rem_euclid(std::f64::consts::TAU);
-            let angle = (turn / std::f64::consts::TAU * 128.0).round() as u32 & 127;
-            let speed = ((r.speed / 4.0).round() as u32).min(31);
-            1 << 15 | angle | speed << 7
-        }
-        _ => 0,
-    }
+    let river = std::iter::once((u, v)).chain(c).any(|(u, v)| {
+        rivers::at(seed, (origin.x + v as i64) as f64, (origin.z + u as i64) as f64)
+            .is_some_and(|r| r.level == y && r.off < r.width + UNITS_PER_STUD as f64)
+    });
+    if river { 1 << 15 } else { 0 }
 }
 
 /// A swell cell's share (cell `(cx, cz)` of a surface at height `y`): by

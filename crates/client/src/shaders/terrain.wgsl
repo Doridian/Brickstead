@@ -76,8 +76,8 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
     var flow = vec2(0.0);
     let top = q.colour >> 16u;
     if water && face == 2u && d.origin.w == 1.0 && (top & 0x8000u) != 0u {
-        let turn = f32(top & 127u) / 128.0 * TAU;
-        flow = vec2(cos(turn), sin(turn)) * f32((top >> 7u) & 31u) * 4.0;
+        // The current itself is read per pixel (`current_at`).
+        flow = vec2(1.0, 0.0);
     } else if water && face == 2u && d.origin.w == 1.0 {
         // Corners in CORNERS' order: (0, 0), (1, 0), (1, 1), (0, 1).
         let k = u32(c.x + 2.0 * c.y);
@@ -453,9 +453,13 @@ fn water(in: VsOut, front: bool) -> vec4<f32> {
     var n = in.normal;
     // Waves on top faces only; walls of water stay flat.
     let xz = in.rel.xz + g.water.yz;
-    let speed = length(in.flow);
-    // How churned up it is: foam on fast water and down falls.
+    // On a river, its current here, foam by falls and its spring.
+    let cur = current_at(in.rel.xz) * in.flow.x;
+    let flow = cur.xy;
+    let speed = length(flow);
+    // How churned up it is: foam on fast water, by falls and down them.
     var churn = 0.0;
+    var wall = false;
     if in.face_edges_colour.x == 2u {
         // Wakes and splashes: their slope made more of (they're long and
         // low next to the small waves), and foam on their highest crests.
@@ -463,34 +467,55 @@ fn water(in: VsOut, front: bool) -> vec4<f32> {
         var s = ripple_slope(in.rel.xz) + in.swell * swell_slope(in.rel.xz) + wake.zw * 4.0;
         churn = 0.9 * smoothstep(0.4, 2.0, wake.x)
             * smoothstep(0.1, 0.6, sin(0.31 * xz.x + 1.3 * sin(0.17 * xz.y)) * sin(0.23 * xz.y + 1.1 * sin(0.19 * xz.x)) * 0.5 + 0.5);
-        if speed > 0.0 {
-            // The waves carried along the current, faded between two
-            // copies half a cycle apart so neither stretches too far.
+        if in.flow.x > 0.0 {
+            // The waves and foam carried along the current, faded between
+            // two copies half a cycle apart so neither stretches too far.
+            // The current is smooth from pixel to pixel, so they are.
             let cycle = 3.0;
             let a = fract(g.water.x / cycle);
             let b = fract(g.water.x / cycle + 0.5);
             let wa = 1.0 - abs(2.0 * a - 1.0);
-            s += (wave_slope(xz - in.flow * a * cycle, g.water.x, footprint) * wa
-                + wave_slope(xz - in.flow * b * cycle + vec2(1731.0, 977.0), g.water.x, footprint)
-                    * (1.0 - wa)) * (1.0 + speed / 60.0);
-            let along = dot(xz, in.flow / speed);
-            let across = dot(xz, vec2(-in.flow.y, in.flow.x) / speed);
-            churn = max(churn, smoothstep(60.0, 120.0, speed)
-                * smoothstep(0.55, 0.95, sin(0.08 * along - 0.08 * speed * g.water.x + 1.7 * sin(0.05 * across)) * 0.5 + 0.5));
+            let pa = xz - flow * a * cycle;
+            let pb = xz - flow * b * cycle + vec2(1731.0, 977.0);
+            s += (wave_slope(pa, g.water.x, footprint) * wa
+                + wave_slope(pb, g.water.x, footprint) * (1.0 - wa)) * (1.0 + speed / 60.0);
+            let blobs = foam_noise(pa * 0.06) * wa + foam_noise(pb * 0.06) * (1.0 - wa);
+            let fine = foam_noise(pa * 0.2) * wa + foam_noise(pb * 0.2) * (1.0 - wa);
+            let froth = blobs * 0.7 + fine * 0.3;
+            // More of it the faster it runs, and below and above falls.
+            let amount = max(smoothstep(40.0, 120.0, speed) * 0.6, cur.z * 0.9);
+            churn = max(churn, smoothstep(1.0 - amount, 1.15 - 0.5 * amount, froth) * 0.9);
+            // A spring boils up: pulsing froth and the surface heaving.
+            if cur.w > 0.0 {
+                let boil = foam_noise(xz * 0.08 + vec2(0.0, 1.3 * g.water.x))
+                    * foam_noise(xz * 0.13 - vec2(0.9 * g.water.x, 0.0));
+                churn = max(churn, cur.w * smoothstep(0.15, 0.45, boil) * 0.8);
+                let e = 2.0;
+                let h = vec2(
+                    foam_noise((xz + vec2(e, 0.0)) * 0.1 + 0.7 * g.water.x) - foam_noise((xz - vec2(e, 0.0)) * 0.1 + 0.7 * g.water.x),
+                    foam_noise((xz + vec2(0.0, e)) * 0.1 + 0.7 * g.water.x) - foam_noise((xz - vec2(0.0, e)) * 0.1 + 0.7 * g.water.x),
+                ) / (2.0 * e);
+                s += h * cur.w * 6.0;
+            }
         } else {
             s += wave_slope(xz, g.water.x, footprint);
         }
         n = normalize(vec3(-s.x, 1.0, -s.y));
     } else if in.face_edges_colour.x != 3u {
-        // A wall of water facing the open is falling: streaks running
-        // down it.
+        // A wall of water facing the open is falling: white water,
+        // streaks of it running down.
+        wall = true;
         let across = xz.x + xz.y;
         let down = in.rel.y + g.refract.y + 140.0 * g.water.x;
-        let streak = sin(0.9 * across + 3.0 * sin(0.13 * across)) * 0.5 + 0.5;
-        churn = 0.35 + 0.65 * smoothstep(0.4, 0.9, streak * (sin(0.05 * down + 2.0 * streak) * 0.5 + 0.5));
+        let streak = foam_noise(vec2(across * 0.35, down * 0.025)) * 0.6
+            + foam_noise(vec2(across * 0.9, down * 0.06)) * 0.4;
+        churn = 0.5 + 0.5 * smoothstep(0.25, 0.75, streak);
     }
-    // Seen from underneath.
-    if !front {
+    if !front && wall {
+        n = -n;
+    }
+    // Seen from underneath (falling water looks the same from behind).
+    if !front && !wall {
         let lit = base * (0.3 + 0.5 * g.sun.w);
         return vec4(lit * 0.5, 0.5);
     }
@@ -552,15 +577,16 @@ fn water(in: VsOut, front: bool) -> vec4<f32> {
         // light.
         let scene = textureLoad(scene_colour, spx, 0).rgb;
         var body = scene * through + deep * (1.0 - through);
-        body = mix(body, foam_colour, foam * 0.6);
+        body = mix(body, foam_colour, foam * select(0.6, 0.95, wall));
         let rgb = body * (1.0 - fresnel) + (reflected * fresnel + vec3(glint)) * lit.x;
         return vec4(mix(rgb, g.sky.rgb, fog), 1.0);
     }
 
     // Without the scene: blend over it, premultiplied, always a little
     // blue even where it's shallow.
-    let cover = max(max(1.0 - dot(through, vec3(1.0 / 3.0)), 0.18), foam * 0.6);
-    let own = mix(mix(deep, base * 0.5 * light, 0.5), foam_colour, foam * 0.6);
+    let foamy = foam * select(0.6, 0.95, wall);
+    let cover = max(max(1.0 - dot(through, vec3(1.0 / 3.0)), 0.18), foamy);
+    let own = mix(mix(deep, base * 0.5 * light, 0.5), foam_colour, foamy);
     let rgb = own * cover * (1.0 - fresnel) + (reflected * fresnel + vec3(glint)) * lit.x;
     let alpha = 1.0 - (1.0 - cover) * (1.0 - fresnel);
     return vec4(mix(rgb, g.sky.rgb * alpha, fog), alpha);
