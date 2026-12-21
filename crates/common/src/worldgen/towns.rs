@@ -530,6 +530,7 @@ fn building(
     trim: Colour,
     floor: Option<Colour>,
 ) {
+    debug_assert!(colour::is_glass(glass), "windows of glass");
     if let Some(f) = floor {
         let mut mask = vec![true; ((w - 2) * (d - 2)) as usize];
         b.cover(
@@ -1137,7 +1138,7 @@ fn station(b: &mut Build, t: &Town) {
             (16, 10),
             range(hk, 2, 1, 3),
             colour::WHITE,
-            colour::MEDIUM_BLUE,
+            colour::BLUE_GLASS,
             trim,
             Some(colour::WHITE),
         );
