@@ -82,10 +82,13 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
         // Corners in CORNERS' order: (0, 0), (1, 0), (1, 1), (0, 1).
         let k = u32(c.x + 2.0 * c.y);
         let corner = select(k, 5u - k, k >= 2u);
-        swell = f32((top >> (3u * corner)) & 7u) / 7.0;
+        let share = f32((top >> (3u * corner)) & 7u) / 7.0;
         // Flat again before far terrain (flat) takes over.
-        swell *= 1.0 - smoothstep(0.5 * g.lod_fade.x, g.lod_fade.x, length(rel));
-        rel.y += swell * swell_height(rel.xz);
+        let fade = 1.0 - smoothstep(0.5 * g.lod_fade.x, g.lod_fade.x, length(rel));
+        swell = share * fade;
+        // Where it has none (at the shore) it still surges up and down
+        // the beach (`surge`, as `swash` draws on the land).
+        rel.y += (share * swell_height(rel.xz) + (1.0 - share) * surge(rel.xz)) * fade;
         // Wakes and splashes, smoothed to suit the 40-unit quads; flat at
         // the shore (where the swell is too), so the water meets it.
         rel.y += min(swell * 3.0, 1.0) * waves_at(rel.xz).y;
@@ -108,16 +111,6 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
     out.swell = swell;
     out.flow = flow;
     return out;
-}
-
-// How far the swell raises open water at camera-relative `xz`.
-fn swell_height(xz: vec2<f32>) -> f32 {
-    var h = 0.0;
-    for (var i = 0; i < 4; i++) {
-        let w = g.swell[i];
-        h += w.z * cos(dot(w.xy, xz) + w.w);
-    }
-    return h;
 }
 
 // Its slope there (d height / dx, d height / dz).
@@ -309,6 +302,7 @@ fn colour(in: VsOut) -> vec3<f32> {
             col *= flat;
         }
     }
+    col = swash(col, in.rel, in.side);
     // Lamps (alpha 2) glow: unlit, through the fog, with their edges.
     if base_a.a > 1.5 {
         return col * (1.05 + 0.15 * n.y);

@@ -72,6 +72,8 @@ struct Globals {
     // The rivers' current grid (water::Currents): its first point
     // (camera-relative x, z), units between points, and 1 if there's one.
     currents: vec4<f32>,
+    // x: the sea's level, camera-relative.
+    shore: vec4<f32>,
 };
 
 // Light from lamps and from glowing crystals at full strength.
@@ -109,7 +111,8 @@ struct Draw {
 @group(0) @binding(2) var<storage, read> offsets: array<Draw>;
 // The wave patch's cells, rows along z (`Patch::texels`): height, height
 // smoothed, slope along x and z. After them, the rivers' current grid's
-// points (water::Currents): current x and z, foam by falls, spring.
+// points (water::Currents): current x and z, foam by falls, spring; and
+// after those, its shore (x: 1 by the sea).
 @group(0) @binding(3) var<storage, read> wave_cells: array<vec4<f32>>;
 const WAVE_SIDE = 160;
 const CURRENT_SIDE = 128;
@@ -157,6 +160,89 @@ fn current_point(i: vec2<i32>) -> vec4<f32> {
         return vec4(0.0);
     }
     return wave_cells[WAVE_SIDE * WAVE_SIDE + i.y * CURRENT_SIDE + i.x];
+}
+
+// How much of the sea is near camera-relative `xz` (`current_at`'s grid).
+fn shore_at(xz: vec2<f32>) -> f32 {
+    if g.currents.w == 0.0 {
+        return 0.0;
+    }
+    let f = (xz - g.currents.xy) / g.currents.z - 0.5;
+    let c = floor(f);
+    let t = f - c;
+    let i = vec2<i32>(c);
+    let a = mix(shore_point(i), shore_point(i + vec2(1, 0)), t.x);
+    let b = mix(shore_point(i + vec2(0, 1)), shore_point(i + vec2(1, 1)), t.x);
+    return mix(a, b, t.y);
+}
+
+fn shore_point(i: vec2<i32>) -> f32 {
+    if any(i < vec2(0)) || any(i >= vec2(CURRENT_SIDE)) {
+        return 0.0;
+    }
+    return wave_cells[WAVE_SIDE * WAVE_SIDE + CURRENT_SIDE * CURRENT_SIDE + i.y * CURRENT_SIDE + i.x].x;
+}
+
+// How far the swell raises open water at camera-relative `xz`.
+fn swell_height(xz: vec2<f32>) -> f32 {
+    var h = 0.0;
+    for (var i = 0; i < 4; i++) {
+        let w = g.swell[i];
+        h += w.z * cos(dot(w.xy, xz) + w.w);
+    }
+    return h;
+}
+
+// At the least, how high (units) the sea surges up a beach at its
+// highest, however calm.
+const SURGE = 7.0;
+
+// How much the swell is made more of at the shore.
+fn surge_scale() -> f32 {
+    var most = 0.0;
+    for (var i = 0; i < 4; i++) {
+        most += g.swell[i].z;
+    }
+    return max(0.8, SURGE / max(most, 0.1));
+}
+
+// How far above (or below) its level the sea stands at the shore at
+// camera-relative `xz`: the swell, made more of, running up the beach and
+// back.
+fn surge(xz: vec2<f32>) -> f32 {
+    return swell_height(xz) * surge_scale();
+}
+
+// Land by the sea, colour `col` at camera-relative `rel`, as the sea
+// washes over it: a film of water up to where it reaches now, foam along
+// its edge, and wet (darker) up to where it reaches at most. Streamed
+// terrain only (`side` 1), not what floats or moves.
+fn swash(col: vec3<f32>, rel: vec3<f32>, side: f32) -> vec3<f32> {
+    if side < 0.5 {
+        return col;
+    }
+    let m = shore_at(rel.xz);
+    if m <= 0.0 {
+        return col;
+    }
+    var most = 0.0;
+    for (var i = 0; i < 4; i++) {
+        most += g.swell[i].z;
+    }
+    let reach = most * surge_scale();
+    let above = rel.y - g.shore.x;
+    // Only round the sea's level: deeper down the sea itself covers it.
+    if above > reach + 2.0 || above < -reach - 6.0 {
+        return col;
+    }
+    let depth = surge(rel.xz) - above;
+    let xz = rel.xz + g.water.yz;
+    var c = col * (1.0 - 0.3 * m * (1.0 - smoothstep(reach - 1.0, reach + 2.0, above)));
+    let film = smoothstep(-0.3, 0.3, depth) * m * (1.0 - smoothstep(reach, reach + 6.0, -above));
+    c = mix(c, c * vec3(0.5, 0.72, 0.8) + vec3(0.02, 0.05, 0.07), film * 0.75);
+    let froth = (1.0 - smoothstep(0.0, 1.2, abs(depth - 0.5))) * m
+        * smoothstep(0.4, 0.75, foam_noise(xz * 0.15 + vec2(0.0, 0.4 * g.water.x)) * 0.6 + foam_noise(xz * 0.6) * 0.4);
+    return mix(c, vec3(0.8), froth * 0.6);
 }
 
 // Smooth value noise, 0 to 1, about one feature a unit of `p`.

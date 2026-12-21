@@ -153,12 +153,16 @@ pub const CURRENT_SIDE: usize = 128;
 pub const CURRENT_CELL: f64 = 40.0;
 /// Points worked out a frame at most, so a new grid fills in over a few.
 const CURRENT_BUDGET: usize = 4096;
+/// Points looked at again for the sea a frame (it changes as sections
+/// come in and as players dig and build).
+const SHORE_BUDGET: usize = 2048;
 
 /// The rivers' current round the camera on a grid, for the shader to
 /// interpolate: the current is smooth from point to point, where a
 /// quad's own would change at its edges. Per point: the current (x and z,
 /// units a second), foam where the level steps down a fall close by, and
-/// how near a spring it is (`rivers::River::spring`).
+/// how near a spring it is (`rivers::River::spring`). And after those,
+/// per point, whether the sea is close by, for the swash up its beaches.
 pub struct Currents {
     seed: u64,
     /// The grid's first point (in points from the world's origin).
@@ -166,6 +170,10 @@ pub struct Currents {
     /// Per point: its river's level (`i64::MIN` for none, `None` not
     /// worked out yet), current and spring.
     points: Vec<Option<(i64, [f32; 2], f32)>>,
+    /// Per point, whether the sea is there (its water's top at its
+    /// level), as last looked; and the next point to look at.
+    sea: Vec<bool>,
+    sea_next: usize,
     texels: Vec<[f32; 4]>,
     changed: bool,
     /// The feet of falls: about where water lands from a step above.
@@ -178,6 +186,8 @@ impl Default for Currents {
             seed: u64::MAX,
             corner: (0, 0),
             points: Vec::new(),
+            sea: Vec::new(),
+            sea_next: 0,
             texels: Vec::new(),
             changed: false,
             falls: Vec::new(),
@@ -186,8 +196,9 @@ impl Default for Currents {
 }
 
 impl Currents {
-    /// Keep up with the camera at `at` in a world of `seed`.
-    pub fn update(&mut self, seed: u64, at: DVec3) {
+    /// Keep up with the camera at `at` in a world of `seed`, its water
+    /// as `world` has it.
+    pub fn update(&mut self, seed: u64, world: &superbrick_common::world::World, at: DVec3) {
         use superbrick_common::worldgen::rivers;
         const N: i64 = CURRENT_SIDE as i64;
         let want = (
@@ -199,6 +210,7 @@ impl Currents {
                 seed,
                 corner: want,
                 points: vec![None; CURRENT_SIDE * CURRENT_SIDE],
+                sea: vec![false; CURRENT_SIDE * CURRENT_SIDE],
                 ..Self::default()
             };
         }
@@ -206,15 +218,18 @@ impl Currents {
         // keeping what overlaps.
         if (want.0 - self.corner.0).abs() > N / 8 || (want.1 - self.corner.1).abs() > N / 8 {
             let mut points = vec![None; CURRENT_SIDE * CURRENT_SIDE];
+            let mut sea = vec![false; CURRENT_SIDE * CURRENT_SIDE];
             for j in 0..N {
                 for i in 0..N {
                     let (oi, oj) = (i + want.0 - self.corner.0, j + want.1 - self.corner.1);
                     if (0..N).contains(&oi) && (0..N).contains(&oj) {
                         points[(j * N + i) as usize] = self.points[(oj * N + oi) as usize];
+                        sea[(j * N + i) as usize] = self.sea[(oj * N + oi) as usize];
                     }
                 }
             }
             self.points = points;
+            self.sea = sea;
             self.corner = want;
             self.changed = true;
         }
@@ -238,6 +253,25 @@ impl Currents {
                 _ => (i64::MIN, [0.0; 2], 0.0),
             });
             self.changed = true;
+        }
+        // The sea, a few points at a time.
+        {
+            use superbrick_common::water::Q;
+            use superbrick_common::worldgen::SEA_LEVEL;
+            let stud = superbrick_common::lattice::UNITS_PER_STUD as f64;
+            for _ in 0..SHORE_BUDGET {
+                let k = self.sea_next;
+                self.sea_next = (k + 1) % self.sea.len();
+                let (i, j) = ((k % CURRENT_SIDE) as i64, (k / CURRENT_SIDE) as i64);
+                let x = ((self.corner.0 + i) as f64 + 0.5) * CURRENT_CELL / stud;
+                let z = ((self.corner.1 + j) as f64 + 0.5) * CURRENT_CELL / stud;
+                let spans = world.water_spans(x.floor() as i64, z.floor() as i64, (SEA_LEVEL - 1) * Q, (SEA_LEVEL + 1) * Q);
+                let sea = spans.iter().any(|s| s.1 == SEA_LEVEL * Q && s.2);
+                if sea != self.sea[k] {
+                    self.sea[k] = sea;
+                    self.changed = true;
+                }
+            }
         }
         if self.changed {
             self.texels.clear();
@@ -274,6 +308,18 @@ impl Currents {
                     self.texels.push([v[0], v[1], foam, spring]);
                 }
             }
+            // The shore: by the sea if it's within a point.
+            for j in 0..N {
+                for i in 0..N {
+                    let near = (-1..=1).any(|dj| {
+                        (-1..=1).any(|di| {
+                            let (ni, nj) = (i + di, j + dj);
+                            (0..N).contains(&ni) && (0..N).contains(&nj) && self.sea[(nj * N + ni) as usize]
+                        })
+                    });
+                    self.texels.push([near as u8 as f32, 0.0, 0.0, 0.0]);
+                }
+            }
         }
     }
 
@@ -283,7 +329,8 @@ impl Currents {
     }
 
     /// The grid's first point (world x and z), and its texels if they
-    /// changed since the last call; none outside a world.
+    /// changed since the last call (the current's, then the shore's);
+    /// none outside a world.
     pub fn take(&mut self) -> Option<WaveDraw<'_>> {
         if self.seed == u64::MAX {
             return None;
@@ -321,22 +368,23 @@ mod tests {
     #[test]
     fn currents_fill_in_and_run_with_rivers() {
         let mut c = Currents::default();
+        let world = superbrick_common::world::World::default();
         let seed = 1;
         let at = DVec3::new(1500.0, 0.0, -2600.0);
         let t = std::time::Instant::now();
         while c.points.iter().any(|p| p.is_none()) || c.points.is_empty() {
-            c.update(seed, at);
+            c.update(seed, &world, at);
         }
         eprintln!("grid in {:?}", t.elapsed());
         let ((x, z), texels) = c.take().unwrap();
         let texels = texels.unwrap().to_vec();
-        assert_eq!(texels.len(), CURRENT_SIDE * CURRENT_SIDE);
+        assert_eq!(texels.len(), 2 * CURRENT_SIDE * CURRENT_SIDE);
         assert!(x <= at.x && z <= at.z);
         let running = texels.iter().filter(|t| t[0] != 0.0 || t[1] != 0.0).count();
         assert!(running > 50, "some river: {running}");
         assert!(c.take().unwrap().1.is_none(), "unchanged");
         // Moved far: recentred, the rest worked out again.
-        c.update(seed, at + DVec3::new(3000.0, 0.0, 0.0));
+        c.update(seed, &world, at + DVec3::new(3000.0, 0.0, 0.0));
         assert!(c.take().unwrap().1.is_some());
     }
 }

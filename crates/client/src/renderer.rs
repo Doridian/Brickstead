@@ -96,6 +96,8 @@ struct Globals {
     /// (camera-relative x and z), units between points, and 1 if there's
     /// a grid.
     currents: [f32; 4],
+    /// x: the sea's level, camera-relative.
+    shore: [f32; 4],
 }
 
 
@@ -484,7 +486,7 @@ impl Renderer {
         });
         let wave_cells = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("wave cells"),
-            size: (WAVE_TEXELS + crate::water::CURRENT_SIDE * crate::water::CURRENT_SIDE) as u64 * 16,
+            size: (WAVE_TEXELS + 2 * crate::water::CURRENT_SIDE * crate::water::CURRENT_SIDE) as u64 * 16,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -1538,6 +1540,12 @@ impl Renderer {
                 ],
                 None => [0.0; 4],
             },
+            shore: [
+                (superbrick_common::worldgen::SEA_LEVEL as f64 - camera.pos.y) as f32,
+                0.0,
+                0.0,
+                0.0,
+            ],
             currents: match self.currents {
                 Some((x, z)) => [
                     (x - camera.pos.x) as f32,

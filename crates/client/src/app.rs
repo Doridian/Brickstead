@@ -1829,7 +1829,7 @@ let input = if self.chat.is_typing()
         let pushes = self.session.take_waves();
         if let Some(terrain) = self.session.terrain() {
             self.wakes.update(terrain, view.pos, dt as f64, &pushes);
-            self.currents.update(terrain.seed(), view.pos);
+            self.currents.update(terrain.seed(), terrain.world(), view.pos);
         }
         let Some(renderer) = &mut self.renderer else {
             return false;

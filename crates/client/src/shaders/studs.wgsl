@@ -90,7 +90,7 @@ fn colour(in: VsOut) -> vec3<f32> {
         return c.rgb * (0.95 + 0.25 * normalize(in.normal).y);
     }
     let n = normalize(in.normal);
-    return shade(c.rgb, n, in.rel, light_at(in.rel, n, in.origin));
+    return shade(swash(c.rgb, in.rel, in.side), n, in.rel, light_at(in.rel, n, in.origin));
 }
 
 @fragment
