@@ -76,14 +76,53 @@ pub struct Session {
 const MAX_TICKS_PER_FRAME: u32 = 4;
 
 impl Session {
-    pub fn singleplayer(seed: u64) -> Self {
+    /// No game: the menus show over an empty sky.
+    pub fn idle() -> Self {
+        Self::blank(None)
+    }
+
+    /// Whether there's a game (as opposed to [`idle`](Self::idle)).
+    pub fn is_playing(&self) -> bool {
+        self.end.is_some()
+    }
+
+    /// A session over `end`, nothing known yet.
+    fn blank(end: Option<ClientEnd>) -> Self {
+        Self {
+            end,
+            #[cfg(not(target_arch = "wasm32"))]
+            server_thread: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            runtime: None,
+            terrain: None,
+            reported: None,
+            looked: None,
+            players: HashMap::new(),
+            last_update: None,
+            next_seq: 0,
+            idle_since: None,
+            started: Some(Instant::now()),
+            spawn: None,
+            day: None,
+            weather: None,
+            chat: Vec::new(),
+            riding: None,
+            seed: None,
+            #[cfg(target_arch = "wasm32")]
+            server: None,
+        }
+    }
+
+    /// Play `world` here, its server running alongside.
+    pub fn singleplayer(world: &crate::worlds::WorldInfo) -> Self {
+        let seed = world.seed;
         // In the browser the server runs in a worker if it can.
         #[cfg(target_arch = "wasm32")]
-        match crate::webserver::start(seed) {
+        match crate::webserver::start(&world.id, seed) {
             Ok(end) => return Self::over(end),
             Err(err) => log::warn!("no server worker ({err:?}): running it inline, unsaved"),
         }
-        let mut server = Server::new(seed, saves(seed));
+        let mut server = Server::new(seed, saves(&world.id));
         // Dev aid: SUPERBRICK_DAY sets the time the world runs at too, for
         // solar power and daylight sensors (the app holds the sky there).
         #[cfg(not(target_arch = "wasm32"))]
@@ -114,29 +153,17 @@ impl Session {
             })
             .expect("failed to spawn server thread");
 
-        Self {
-            end: Some(end),
-            #[cfg(not(target_arch = "wasm32"))]
-            server_thread: Some(server_thread),
-            #[cfg(not(target_arch = "wasm32"))]
-            runtime: None,
-            terrain: None,
-            reported: None,
-            looked: None,
-            players: HashMap::new(),
-            last_update: None,
-            next_seq: 0,
-            idle_since: None,
-            started: Some(Instant::now()),
-            spawn: None,
-            day: None,
-            weather: None,
-            chat: Vec::new(),
-            riding: None,
-            seed: None,
-            #[cfg(target_arch = "wasm32")]
-            server: Some((server, 0.0)),
+        #[allow(unused_mut)]
+        let mut s = Self::blank(Some(end));
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            s.server_thread = Some(server_thread);
         }
+        #[cfg(target_arch = "wasm32")]
+        {
+            s.server = Some((server, 0.0));
+        }
+        s
     }
 
     /// A session over `end`, with the player's hello sent.
@@ -147,24 +174,7 @@ impl Session {
             player: player_id(),
         })
         .expect("the pump holds the other end");
-        Self {
-            end: Some(end),
-            terrain: None,
-            reported: None,
-            looked: None,
-            players: HashMap::new(),
-            last_update: None,
-            next_seq: 0,
-            idle_since: None,
-            started: Some(Instant::now()),
-            spawn: None,
-            day: None,
-            weather: None,
-            chat: Vec::new(),
-            riding: None,
-            seed: None,
-            server: None,
-        }
+        Self::blank(Some(end))
     }
 
     /// Join a server at `url` over WebTransport, trusting a self-signed
@@ -178,24 +188,7 @@ impl Session {
             player: player_id(),
         })
         .expect("the pump holds the other end");
-        Self {
-            end: Some(end),
-            terrain: None,
-            reported: None,
-            looked: None,
-            players: HashMap::new(),
-            last_update: None,
-            next_seq: 0,
-            idle_since: None,
-            started: Some(Instant::now()),
-            spawn: None,
-            day: None,
-            weather: None,
-            chat: Vec::new(),
-            riding: None,
-            seed: None,
-            server: None,
-        }
+        Self::blank(Some(end))
     }
 
     /// Join a server at `url` (`https://host:port`), trusting a self-signed
@@ -211,31 +204,24 @@ impl Session {
             .thread_name("net")
             .enable_all()
             .build()?;
-        let (end, task) = runtime.block_on(superbrick_server::net::connect(url, hash))?;
+        // Not forever: the menu waits on it.
+        let (end, task) = runtime
+            .block_on(async {
+                tokio::time::timeout(
+                    Duration::from_secs(10),
+                    superbrick_server::net::connect(url, hash),
+                )
+                .await
+            })
+            .map_err(|_| anyhow::anyhow!("no answer from {url}"))??;
         end.send(ClientMsg::Hello {
             gen_version: GEN_VERSION,
             player: player_id(),
         })?;
         log::info!("connected to {url}");
-        Ok(Self {
-            end: Some(end),
-            server_thread: None,
-            runtime: Some((runtime, task)),
-            terrain: None,
-            reported: None,
-            looked: None,
-            players: HashMap::new(),
-            last_update: None,
-            next_seq: 0,
-            idle_since: None,
-            started: Some(Instant::now()),
-            spawn: None,
-            day: None,
-            weather: None,
-            chat: Vec::new(),
-            riding: None,
-            seed: None,
-        })
+        let mut s = Self::blank(Some(end));
+        s.runtime = Some((runtime, task));
+        Ok(s)
     }
 
     pub fn update(
@@ -245,6 +231,9 @@ impl Session {
         budget: Duration,
         mut emit: impl FnMut(TerrainEvent),
     ) -> Result<(), Disconnected> {
+        if self.end.is_none() {
+            return Ok(());
+        }
         let now = Instant::now();
         let dt = self
             .last_update
@@ -356,8 +345,17 @@ impl Session {
         Ok(())
     }
 
+    /// Only while playing: `update` checks first.
     fn end(&self) -> &ClientEnd {
         self.end.as_ref().expect("connected until dropped")
+    }
+
+    /// Send `msg`, if there's a game. A lost connection shows up in the
+    /// next update.
+    fn send(&self, msg: ClientMsg) {
+        if let Some(end) = &self.end {
+            let _ = end.send(msg);
+        }
     }
 
     pub fn terrain(&self) -> Option<&Terrain> {
@@ -381,39 +379,38 @@ impl Session {
         if !t.predict(seq, op) && !into_water {
             return;
         }
-        // A lost connection shows up in the next update.
-        let _ = self.end().send(ClientMsg::Edit(seq, op));
+        self.send(ClientMsg::Edit(seq, op));
     }
 
     /// Say `line` in the chat.
     pub fn chat(&mut self, line: String) {
-        let _ = self.end().send(ClientMsg::Chat(line));
+        self.send(ClientMsg::Chat(line));
     }
 
     /// Ask to drive from the seat `seat`.
     pub fn board(&mut self, seat: WireBrick) {
-        let _ = self.end().send(ClientMsg::Board(seat));
+        self.send(ClientMsg::Board(seat));
     }
 
     /// Flip the switch `brick`.
     pub fn toggle(&mut self, brick: WireBrick) {
-        let _ = self.end().send(ClientMsg::Toggle(brick));
+        self.send(ClientMsg::Toggle(brick));
     }
 
     pub fn board_construct(&mut self, id: u32, seat: WireBrick) {
-        let _ = self.end().send(ClientMsg::BoardConstruct { id, seat });
+        self.send(ClientMsg::BoardConstruct { id, seat });
     }
 
     pub fn settle(&mut self, id: u32) {
-        let _ = self.end().send(ClientMsg::Settle { id });
+        self.send(ClientMsg::Settle { id });
     }
 
     pub fn leave(&mut self) {
-        let _ = self.end().send(ClientMsg::Leave);
+        self.send(ClientMsg::Leave);
     }
 
     pub fn drive(&mut self, throttle: i8, steer: i8) {
-        let _ = self.end().send(ClientMsg::Drive { throttle, steer });
+        self.send(ClientMsg::Drive { throttle, steer });
     }
 
     /// The vehicle we're driving, if any.
@@ -487,15 +484,14 @@ impl Drop for Session {
     }
 }
 
-/// Where singleplayer worlds are saved: `saves/seed-<seed>` in the working
-/// directory, or `$SUPERBRICK_SAVES/seed-<seed>`; in the browser, the
+/// Where singleplayer world `id` is saved: `saves/<id>` in the working
+/// directory, or `$SUPERBRICK_SAVES/<id>`; in the browser, the
 /// origin-private file system (see `websave`).
-pub(crate) fn saves(seed: u64) -> Option<Box<dyn superbrick_server::Saves>> {
+pub(crate) fn saves(id: &str) -> Option<Box<dyn superbrick_server::Saves>> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         use superbrick_common::region::{FsBackend, RegionStore};
-        let root = std::env::var_os("SUPERBRICK_SAVES").unwrap_or_else(|| "saves".into());
-        let dir = std::path::Path::new(&root).join(format!("seed-{seed}"));
+        let dir = crate::worlds::root().join(id);
         match FsBackend::new(&dir) {
             Ok(b) => {
                 log::info!("saving to {}", dir.display());
@@ -505,7 +501,7 @@ pub(crate) fn saves(seed: u64) -> Option<Box<dyn superbrick_server::Saves>> {
         }
     }
     #[cfg(target_arch = "wasm32")]
-    if let Some(files) = crate::websave::take(seed) {
+    if let Some(files) = crate::websave::take(id) {
         use superbrick_common::region::{MemBackend, RegionStore};
         return Some(Box::new(RegionStore::new(MemBackend { files })));
     }

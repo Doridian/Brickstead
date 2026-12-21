@@ -15,6 +15,7 @@ mod inventory;
 mod jobs;
 mod light;
 mod lod;
+mod menu;
 mod mesh;
 mod particles;
 mod physics;
@@ -28,6 +29,7 @@ mod terrain;
 mod ui;
 mod water;
 mod weather;
+mod worlds;
 #[cfg(target_arch = "wasm32")]
 mod webnet;
 #[cfg(target_arch = "wasm32")]
@@ -78,8 +80,8 @@ pub fn worker_run(job: &[u8]) -> Vec<u8> {
 /// Run the singleplayer server in this Web Worker (see `webserver`).
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen::prelude::wasm_bindgen]
-pub async fn server_main(seed_lo: u32, seed_hi: u32) {
-    webserver::serve(seed_lo as u64 | (seed_hi as u64) << 32).await;
+pub async fn server_main(seed_lo: u32, seed_hi: u32, dir: String) {
+    webserver::serve(dir, seed_lo as u64 | (seed_hi as u64) << 32).await;
 }
 
 /// Bytes from the game for the server worker.

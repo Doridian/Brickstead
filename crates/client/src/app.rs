@@ -88,7 +88,35 @@ const WADE_STEP: f64 = 30.0;
 const LABEL_ABOVE_EYE: f64 = 20.0;
 const DEFAULT_SEED: u64 = 1;
 
-/// The singleplayer world's seed.
+/// The world a dev run asks for at once (`SUPERBRICK_SEED`, or any
+/// scripted screenshot; `?seed=` in the browser), skipping the menu: the
+/// old-style folder `seed-<n>`.
+fn dev_world() -> Option<crate::worlds::WorldInfo> {
+    #[cfg(not(target_arch = "wasm32"))]
+    let asked = {
+        // A menu asked for is shown alone, but pausing is over a world.
+        let menu = std::env::var("SUPERBRICK_MENU").ok();
+        (std::env::var_os("SUPERBRICK_SEED").is_some()
+            || std::env::var_os("SUPERBRICK_SCREENSHOT").is_some())
+            && menu.as_deref().is_none_or(|m| m == "pause")
+    };
+    #[cfg(target_arch = "wasm32")]
+    let asked = web_sys::window()
+        .and_then(|w| w.location().search().ok())
+        .is_some_and(|s| s.contains("seed="));
+    if !asked {
+        return None;
+    }
+    let seed = seed();
+    let id = format!("seed-{seed}");
+    #[cfg(not(target_arch = "wasm32"))]
+    let meta = std::fs::read_to_string(crate::worlds::root().join(&id).join(crate::worlds::META)).ok();
+    #[cfg(target_arch = "wasm32")]
+    let meta: Option<String> = None;
+    crate::worlds::parse(&id, meta.as_deref())
+}
+
+/// The seed a dev run asks for.
 fn seed() -> u64 {
     #[cfg(not(target_arch = "wasm32"))]
     let chosen = std::env::var("SUPERBRICK_SEED").ok();
@@ -122,7 +150,8 @@ pub fn run() -> anyhow::Result<()> {
     let event_loop = EventLoop::<UserEvent>::with_user_event().build()?;
     // Start where singleplayer would spawn; the camera moves by however far
     // the server's spawn turns out to be from that, when it arrives.
-    let seed = seed();
+    let world = dev_world();
+    let seed = world.as_ref().map_or(DEFAULT_SEED, |w| w.seed);
     let ground_y = superbrick_common::worldgen::WorldGen::new(seed, &ShapeRegistry::builtin())
         .surface_height(0, 0);
     let spawn = DVec3::new(
@@ -147,10 +176,11 @@ pub fn run() -> anyhow::Result<()> {
     }
     // SUPERBRICK_CONNECT=https://host:port joins a server instead, with
     // SUPERBRICK_CERT_HASH for a self-signed certificate.
+    // Otherwise, a world asked for, or the main menu.
     #[cfg(not(target_arch = "wasm32"))]
     let session = match std::env::var("SUPERBRICK_CONNECT") {
         Ok(url) => Session::connect(&url, std::env::var("SUPERBRICK_CERT_HASH").ok().as_deref())?,
-        Err(_) => Session::singleplayer(seed),
+        Err(_) => world.as_ref().map_or_else(Session::idle, Session::singleplayer),
     };
     // In the browser, ?connect=https://host:port&hash=<hex> joins a server.
     #[cfg(target_arch = "wasm32")]
@@ -164,9 +194,39 @@ pub fn run() -> anyhow::Result<()> {
                 let hash = param("hash").and_then(|h| crate::webnet::parse_hash(&h));
                 Session::connect(&url, hash)
             }
-            None => Session::singleplayer(seed),
+            None => world.as_ref().map_or_else(Session::idle, Session::singleplayer),
         }
     };
+    #[allow(unused_mut)]
+    let mut menu = if session.is_playing() {
+        crate::menu::Menu::closed()
+    } else {
+        crate::menu::Menu::new()
+    };
+    // Dev aid: SUPERBRICK_MENU=main|worlds|join|pause (?menu= in the
+    // browser) opens that menu, for screenshots.
+    #[cfg(not(target_arch = "wasm32"))]
+    let asked = std::env::var("SUPERBRICK_MENU").ok();
+    #[cfg(target_arch = "wasm32")]
+    let asked = web_sys::window()
+        .and_then(|w| w.location().search().ok())
+        .and_then(|q| {
+            q.trim_start_matches('?')
+                .split('&')
+                .find_map(|kv| kv.strip_prefix("menu=").map(str::to_string))
+        });
+    if let Some(m) = asked {
+        use crate::menu::Screen;
+        menu.show(match m.as_str() {
+            "worlds" => Screen::Worlds,
+            "join" => Screen::Join {
+                address: "example.org:4433".into(),
+                hash: String::new(),
+            },
+            "pause" => Screen::Pause,
+            _ => Screen::Main,
+        });
+    }
     // Dev runs that take a screenshot (or ask) stay quiet.
     #[cfg(not(target_arch = "wasm32"))]
     let muted = std::env::var_os("SUPERBRICK_MUTE").is_some()
@@ -175,6 +235,9 @@ pub fn run() -> anyhow::Result<()> {
     let muted = false;
     let app = App {
         audio: crate::sound::Audio::new(muted),
+        menu,
+        menu_drawn: false,
+        lost: false,
         ripples: Default::default(),
         waded: None,
         construct_ripples: Default::default(),
@@ -249,6 +312,11 @@ pub fn run() -> anyhow::Result<()> {
 type Exits = Vec<(glam::I64Vec3, Dir)>;
 
 struct App {
+    /// The menu showing, if any, and whether its rectangles are up.
+    menu: crate::menu::Menu,
+    menu_drawn: bool,
+    /// The connection to the server was lost: back to the menu.
+    lost: bool,
     proxy: Option<EventLoopProxy<UserEvent>>,
     window: Option<Arc<Window>>,
     renderer: Option<Renderer>,
@@ -316,6 +384,102 @@ struct App {
 }
 
 impl App {
+    /// Do what the menu asks. Returns true to quit.
+    fn menu_action(&mut self, action: crate::menu::Action) -> bool {
+        use crate::menu::{Action, Screen};
+        self.audio.play(crate::sound::Sound::Tick, 1.0);
+        match action {
+            Action::Play(world) => {
+                log::info!("playing {} ({})", world.name, world.id);
+                self.start(Session::singleplayer(&world), Some(world.seed));
+            }
+            Action::Join { address, hash } => {
+                let url = crate::worlds::server_url(&address);
+                let hash = Some(hash).filter(|h| !h.is_empty());
+                #[cfg(not(target_arch = "wasm32"))]
+                match Session::connect(&url, hash.as_deref()) {
+                    Ok(session) => self.start(session, None),
+                    Err(err) => self
+                        .menu
+                        .show(Screen::Message(
+                            format!("Couldn't join {address}: {err:#}"),
+                            Box::new(Screen::Join {
+                                address,
+                                hash: hash.unwrap_or_default(),
+                            }),
+                        )),
+                }
+                #[cfg(target_arch = "wasm32")]
+                {
+                    let hash = hash.and_then(|h| crate::webnet::parse_hash(&h));
+                    self.start(Session::connect(&url, hash), None);
+                }
+            }
+            Action::Resume => {
+                self.menu.close();
+                self.set_grab(true);
+            }
+            Action::Leave => {
+                self.leave_world();
+                self.menu.show(Screen::Main);
+            }
+            Action::Quit => return true,
+        }
+        false
+    }
+
+    /// Play `session` (a world with `seed`, if known), leaving any other.
+    fn start(&mut self, session: Session, seed: Option<u64>) {
+        // The old one goes first, saving as it does.
+        self.session = Session::idle();
+        self.reset_world();
+        self.session = session;
+        self.weather = crate::weather::WeatherState::new(seed.unwrap_or(DEFAULT_SEED));
+        self.menu.close();
+        self.set_grab(true);
+    }
+
+    /// Leave the game for the menus: the world saves as its server stops.
+    fn leave_world(&mut self) {
+        self.session = Session::idle();
+        self.reset_world();
+        self.set_grab(false);
+    }
+
+    /// Forget all of the world left: what's drawn, the preview, undo.
+    fn reset_world(&mut self) {
+        if let Some(r) = &mut self.renderer {
+            r.clear_world();
+        }
+        // High in an empty sky, until a server says where to be.
+        let at = DVec3::new(0.0, 2000.0, 0.0);
+        self.camera = Camera::new(at);
+        self.spawn = at;
+        self.history = Default::default();
+        self.ghost = None;
+        self.ghost_cable = None;
+        self.cable_start = None;
+        self.gizmo_keys.clear();
+        self.ripples = Default::default();
+        self.waded = None;
+        self.construct_ripples.clear();
+        self.held = None;
+        self.ride_yaw = None;
+        self.driven = (0, 0);
+        self.particles = Default::default();
+        self.inventory.set_open(false);
+        self.icons_shown = None;
+        self.hotbar_shown = None;
+        self.fly.release_all();
+    }
+
+    /// Pause, if playing and nothing else has the pointer: the pause menu.
+    fn pause(&mut self) {
+        if self.session.is_playing() && !self.menu.is_open() && !self.inventory.is_open() {
+            self.menu.show(crate::menu::Screen::Pause);
+        }
+    }
+
     fn set_grab(&mut self, grab: bool) {
         let Some(window) = &self.window else {
             return;
@@ -351,6 +515,9 @@ impl App {
                 self.fly.release_all();
                 if let Some(window) = &self.window {
                     window.set_cursor_visible(true);
+                }
+                if !self.chat.is_typing() {
+                    self.pause();
                 }
             }
         }
@@ -1016,6 +1183,13 @@ impl App {
             .map_or(0.0, |last| (now - last).as_secs_f32().min(MAX_DT));
         self.last_frame = Some(now);
 
+        if std::mem::take(&mut self.lost) {
+            self.leave_world();
+            self.menu.show(crate::menu::Screen::Message(
+                "Lost the connection to the server.".into(),
+                Box::new(crate::menu::Screen::Main),
+            ));
+        }
         if let Some((spawn, yaw)) = self.session.take_spawn() {
             self.camera.pos += spawn - self.spawn;
             self.spawn = spawn;
@@ -1024,7 +1198,7 @@ impl App {
             }
         }
         let riding = self.session.riding();
-        if riding.is_none() {
+        if riding.is_none() && self.session.is_playing() {
             self.fly
                 .update(&mut self.camera, dt, self.session.terrain());
         }
@@ -1054,7 +1228,11 @@ impl App {
                 );
         if update.is_err() {
             log::error!("lost connection to the server");
-            return true;
+            #[cfg(not(target_arch = "wasm32"))]
+            if self.screenshot.is_some() {
+                return true;
+            }
+            self.lost = true;
         }
         renderer.set_avatars(
             self.session
@@ -1175,8 +1353,25 @@ impl App {
                 self.held = None;
             }
         }
-        self.update_ghost();
-        self.update_hud();
+        if self.menu.is_open() {
+            if let Some(r) = &mut self.renderer {
+                let rects = self.menu.draw(r.size(), self.session.is_playing());
+                r.set_ui(&rects);
+                r.set_overlay_shown(false);
+                self.menu_drawn = true;
+            }
+        } else {
+            if std::mem::take(&mut self.menu_drawn)
+                && let Some(r) = &mut self.renderer
+            {
+                r.set_ui(&[]);
+            }
+            if let Some(r) = &mut self.renderer {
+                r.set_overlay_shown(true);
+            }
+            self.update_ghost();
+            self.update_hud();
+        }
         let mut chatted = false;
         for line in self.session.take_chat() {
             self.chat.push(line);
@@ -1206,7 +1401,8 @@ impl App {
         #[cfg(not(target_arch = "wasm32"))]
         let exit = match &self.screenshot {
             Some(path)
-                if self.session.is_loaded()
+                if (self.session.is_loaded()
+                    || (!self.session.is_playing() && now - self.started > Duration::from_secs(1)))
                     && self.actions.is_empty()
                     && self.wait_until.is_none_or(|t| now >= t) =>
             {
@@ -1349,6 +1545,15 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {
+                if self.menu.is_open() {
+                    if event.state == ElementState::Pressed
+                        && let Some(a) = self.menu.key(&event.logical_key, event.text.as_deref())
+                        && self.menu_action(a)
+                    {
+                        event_loop.exit();
+                    }
+                    return;
+                }
                 let PhysicalKey::Code(code) = event.physical_key else {
                     return;
                 };
@@ -1408,6 +1613,7 @@ impl ApplicationHandler<UserEvent> for App {
                 if code == KeyCode::Escape && event.state == ElementState::Pressed {
                     self.set_grab(false);
                     self.fly.release_all();
+                    self.pause();
                 } else if self.pointer_locked()
                     && !self.fly.key(code, event.state)
                     && event.state == ElementState::Pressed
@@ -1443,9 +1649,32 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
-                self.inventory.cursor = Some(glam::Vec2::new(position.x as f32, position.y as f32));
+                let at = glam::Vec2::new(position.x as f32, position.y as f32);
+                self.inventory.cursor = Some(at);
+                self.menu.cursor = Some(at);
             }
-            WindowEvent::CursorLeft { .. } => self.inventory.cursor = None,
+            WindowEvent::CursorLeft { .. } => {
+                self.inventory.cursor = None;
+                self.menu.cursor = None;
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button,
+                ..
+            } if self.menu.is_open() => {
+                if button == MouseButton::Left
+                    && let Some(a) = self.menu.click()
+                    && self.menu_action(a)
+                {
+                    event_loop.exit();
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } if self.menu.is_open() => {
+                self.menu.scroll(match delta {
+                    winit::event::MouseScrollDelta::LineDelta(_, y) => y,
+                    winit::event::MouseScrollDelta::PixelDelta(p) => p.y as f32 / 50.0,
+                });
+            }
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
                 button,
@@ -1495,8 +1724,12 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::MouseWheel { delta, .. } => self.fly.scroll(delta),
             WindowEvent::Focused(false) => {
                 self.held = None;
+                let was = self.grabbed;
                 self.set_grab(false);
                 self.fly.release_all();
+                if was {
+                    self.pause();
+                }
             }
             WindowEvent::RedrawRequested => {
                 if self.frame() {

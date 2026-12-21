@@ -50,17 +50,13 @@ extern "C" {
 
 thread_local! {
     /// The loaded world, waiting for the singleplayer session.
-    static LOADED: RefCell<Option<(u64, SharedFiles)>> = const { RefCell::new(None) };
+    static LOADED: RefCell<Option<(String, SharedFiles)>> = const { RefCell::new(None) };
 }
 
-fn dir(seed: u64) -> String {
-    format!("seed-{seed}")
-}
-
-/// Load the saved world for `seed`, for [`take`]. Without OPFS the world
-/// isn't saved.
-pub async fn load(seed: u64) {
-    let list = match opfs_load(&dir(seed)).await {
+/// Load the saved world in folder `id`, for [`take`]. Without OPFS the
+/// world isn't saved.
+pub async fn load(id: &str) {
+    let list = match opfs_load(id).await {
         Ok(v) if !v.is_null() => Array::from(&v),
         Ok(_) => {
             log::warn!("no origin-private file system: the world won't be saved");
@@ -81,16 +77,16 @@ pub async fn load(seed: u64) {
     }
     log::info!("loaded {} saved files", files.files.len());
     let files = SharedFiles::new(std::sync::Mutex::new(files));
-    LOADED.with(|l| *l.borrow_mut() = Some((seed, files)));
+    LOADED.with(|l| *l.borrow_mut() = Some((id.to_string(), files)));
 }
 
-/// The world [`load`] loaded for `seed`, copied back to OPFS as it changes
-/// from now on.
-pub fn take(seed: u64) -> Option<SharedFiles> {
+/// The world [`load`] loaded from folder `id`, copied back to OPFS as it
+/// changes from now on.
+pub fn take(id: &str) -> Option<SharedFiles> {
     let files = LOADED
-        .with(|l| l.borrow_mut().take_if(|(s, _)| *s == seed))?
+        .with(|l| l.borrow_mut().take_if(|(s, _)| s == id))?
         .1;
-    wasm_bindgen_futures::spawn_local(flush(dir(seed), files.clone()));
+    wasm_bindgen_futures::spawn_local(flush(id.to_string(), files.clone()));
     Some(files)
 }
 

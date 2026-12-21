@@ -209,6 +209,7 @@ Motors turn axles, and what's on an axle turns with it (`common/src/kinetic.rs`,
 
 - Every section that has been generated is saved, as generated or as modified. Terrain doesn't change when the generator changes; new generator versions only apply to new sections, which can show seams at the border between old and new terrain. Each section records its `gen_version` and a `pristine` bit. The bit lets the server offer pristine sections cheaply over the network (§7.3) and lets a future "trim unmodified sections" tool prune them.
 - Constructs are saved in their own file by construct ID, since they move between regions. Players are saved separately.
+- Each singleplayer world is a folder of these files, plus `world.txt` holding its name and seed. The client's menu lists, copies, renames and deletes the folders (natively under `saves`, in the browser in OPFS); a dedicated server is given its folder.
 
 ### 8.2 Region files
 

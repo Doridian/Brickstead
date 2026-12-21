@@ -3,7 +3,8 @@
 // - [low, high] (the world's seed in 32-bit halves): generation and
 //   meshing jobs (crates/client/src/jobs.rs, `web`). Every later message
 //   is a job, answered with its result, both as bytes.
-// - { server: [low, high] }: the singleplayer server
+// - { server: [low, high], dir }: the singleplayer server for the world
+//   in OPFS folder `dir`
 //   (crates/client/src/webserver.rs). Later messages are protocol frames
 //   from the game; the server posts its own back.
 import init, {
@@ -26,7 +27,7 @@ function handle(data) {
   }
   if (data.server) {
     serving = true;
-    server_main(data.server[0], data.server[1]);
+    server_main(data.server[0], data.server[1], data.dir);
     return;
   }
   if (serving) {

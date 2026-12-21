@@ -17,8 +17,9 @@ use crate::webnet::sleep;
 /// How often each side flushes what it has to send, in milliseconds.
 const FLUSH_MS: i32 = 4;
 
-/// Start the server worker for the world with `seed` and connect to it.
-pub fn start(seed: u64) -> Result<ClientEnd, JsValue> {
+/// Start the server worker for the world in folder `id`, with `seed`,
+/// and connect to it.
+pub fn start(id: &str, seed: u64) -> Result<ClientEnd, JsValue> {
     let options = web_sys::WorkerOptions::new();
     options.set_type(web_sys::WorkerType::Module);
     let worker = web_sys::Worker::new_with_options("worker.js", &options)?;
@@ -28,6 +29,7 @@ pub fn start(seed: u64) -> Result<ClientEnd, JsValue> {
         &JsValue::from((seed >> 32) as u32),
     );
     js_sys::Reflect::set(&init, &"server".into(), &halves)?;
+    js_sys::Reflect::set(&init, &"dir".into(), &id.into())?;
     worker.post_message(&init)?;
 
     let (game, net) = protocol::in_process();
@@ -99,10 +101,11 @@ pub fn feed(bytes: &[u8]) {
     INBOX.with(|b| b.borrow_mut().extend_from_slice(bytes));
 }
 
-/// Run the server for `seed` in this worker, forever.
-pub async fn serve(seed: u64) {
-    crate::websave::load(seed).await;
-    let saves = crate::session::saves(seed);
+/// Run the server for the world in folder `id` with `seed` in this
+/// worker, until the game hangs up.
+pub async fn serve(id: String, seed: u64) {
+    crate::websave::load(&id).await;
+    let saves = crate::session::saves(&id);
     let mut server = Server::new(seed, saves);
     let end = server.connect();
     let scope: web_sys::DedicatedWorkerGlobalScope = js_sys::global().unchecked_into();

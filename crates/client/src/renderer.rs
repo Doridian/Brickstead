@@ -245,6 +245,8 @@ pub struct Renderer {
     /// Whether frames can be copied from, for `scene_copy`.
     refract: bool,
     hud: Option<crate::build::Hud>,
+    /// Whether the crosshair, hotbar and chat show (not behind a menu).
+    overlay_shown: bool,
     /// Chat text drawn over the hotbar (see `Globals::text`).
     text: Text,
     /// Name tags: where they float and what they say.
@@ -816,6 +818,7 @@ impl Renderer {
             scene_copy,
             refract,
             hud: None,
+            overlay_shown: true,
             text: bytemuck::Zeroable::zeroed(),
             labels: Vec::new(),
             debug_lines: Vec::new(),
@@ -874,6 +877,31 @@ impl Renderer {
     /// What the hotbar shows.
     pub fn set_hud(&mut self, hud: crate::build::Hud) {
         self.hud = Some(hud);
+    }
+
+    /// Show or hide the crosshair, hotbar and chat (hidden behind menus).
+    pub fn set_overlay_shown(&mut self, shown: bool) {
+        self.overlay_shown = shown;
+        if !shown {
+            self.hud = None;
+        }
+    }
+
+    /// Forget everything of the world being left: its terrain, things in
+    /// it and the preview, for another world (or none) to come.
+    pub fn clear_world(&mut self) {
+        self.sections.clear();
+        self.lods.clear();
+        self.turners.clear();
+        self.turned.clear();
+        self.constructs.clear();
+        self.ghost = None;
+        self.gizmo = None;
+        self.avatars.clear();
+        self.labels.clear();
+        self.particles = None;
+        self.hud = None;
+        self.debug_lines.clear();
     }
 
     /// Lines of text to show over the hotbar, bottom first, with their
@@ -1828,8 +1856,10 @@ impl Renderer {
                 let first = i << STUD_INDEX_BITS;
                 pass.draw(0..STUD_VERTS, first..first + studs);
             }
-            pass.set_pipeline(&self.overlay);
-            pass.draw(0..3, 0..1);
+            if self.overlay_shown {
+                pass.set_pipeline(&self.overlay);
+                pass.draw(0..3, 0..1);
+            }
         }
         self.ui.draw(
             &self.device,
