@@ -75,7 +75,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
     let kind = q.colour & 0xffffu;
     let water = kind == WATER_COLOUR;
     let fluid = water || kind == LAVA_COLOUR || kind == AETHER_COLOUR;
-    let grow = select(length(rel) * 0.0006, 0.0, fluid);
+    let grow = select(length(rel) * 0.0006, 0.0, fluid && kind != LAVA_COLOUR);
     rel += rotate(d.rot, u * (c.x * 2.0 - 1.0) + v * (c.y * 2.0 - 1.0)) * grow;
     // Water's top rides the swell, by as much of it as the mesher found
     // the water here has (its corners' shares, three bits each); or on a
@@ -114,6 +114,10 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
         }
     }
 
+    // The lava sea's slow swell: its top, and the walls that meet it.
+    if kind == LAVA_COLOUR && face != 3u && d.origin.w == 1.0 && abs(rel.y - g.shore.z) < 0.5 {
+        rel.y += lava_rise(rel.xz) * (1.0 - smoothstep(0.5 * g.lod_fade.x, g.lod_fade.x, length(rel)));
+    }
 
     var calm = SMALL_WATER;
     if water && face == 2u && abs(rel.y - swell_rise - g.shore.x) < max(d.origin.w, 0.5) {
@@ -287,7 +291,7 @@ fn colour(in: VsOut) -> vec3<f32> {
     let base = base_a.rgb;
     if in.face_edges_colour.z == LAVA_COLOUR {
         // Far terrain's: seas of it (up close it's drawn by `fs_water`).
-        return lava(in, footprint).rgb;
+        return lava(in, 0.0, footprint).rgb;
     }
     if in.face_edges_colour.z == WATER_COLOUR && face == 2u && in.scale != 1.0 {
         let w = far_water(in, footprint);
@@ -330,9 +334,13 @@ fn colour(in: VsOut) -> vec3<f32> {
     // Lamps (alpha 2) glow: unlit, through all but the thickest fog, with
     // their edges.
     if base_a.a > 1.5 {
-        return fogged_glow(col * (1.05 + 0.15 * n.y), in.rel);
+        if in.face_edges_colour.z == MAGMA_COLOUR && in.side != 0.0 {
+            col *= smoulder(base, in.rel) / max(base, vec3(1e-3));
+        }
+        return fogged_glow(lapped(col * (1.05 + 0.15 * n.y), in.rel, in.side, footprint), in.rel);
     }
-    return fogged(swash(lit_colour(col, n, in.rel, light_at(in.rel, n, in.origin)), in.rel, n, in.side, footprint), in.rel);
+    let lit = lapped(lit_colour(col, n, in.rel, light_at(in.rel, n, in.origin)), in.rel, in.side, footprint);
+    return fogged(swash(lit, in.rel, n, in.side, footprint), in.rel);
 }
 
 @fragment
@@ -440,7 +448,13 @@ fn fs_water(in: VsOut, @builtin(front_facing) front: bool) -> WaterOut {
         }
         var f: vec4<f32>;
         if kind == LAVA_COLOUR {
-            f = lava(in, footprint);
+            // How deep it is here along the view: thin against rock.
+            var contact = 0.0;
+            if g.refract.x > 0.5 {
+                let z = textureLoad(scene_depth, vec2<i32>(in.clip.xy), 0);
+                contact = exp(-max(view_depth(z) - view_depth(in.clip.z), 0.0) / 11.0);
+            }
+            f = lava(in, contact, footprint);
         } else {
             f = aether(in, footprint);
         }
@@ -480,45 +494,27 @@ fn carried(xz: vec2<f32>, v: vec2<f32>, cycle: f32, footprint: f32) -> vec3<f32>
     return vec3(slope, blobs * 0.7 + fine * 0.3);
 }
 
-// Lava: a dark crust drifting on it, broken by cracks where it glows
-// through, hotter and yellower where it runs down.
-fn lava(in: VsOut, footprint: f32) -> vec4<f32> {
-    let t = g.water.x;
+// Lava: a sea or pool of it (`lava_surface`), or a fall, drawn out and
+// hotter as it runs down. `contact`: 1 right against rock, to 0.
+fn lava(in: VsOut, contact: f32, footprint: f32) -> vec4<f32> {
+    if in.face_edges_colour.x == 2u {
+        return vec4(fogged_glow(lava_surface(in.rel, contact, footprint), in.rel), 1.0);
+    }
+    let t = 6.4 * g.water.x;
     let xz = in.rel.xz + g.water.yz;
     let y = in.rel.y + g.refract.y;
-    let top = in.face_edges_colour.x == 2u;
-    var p = xz * 0.03;
-    var falling = 0.0;
-    if !top && in.face_edges_colour.x != 3u {
-        // Down a wall: drawn out, and faster.
-        p = vec2((xz.x + xz.y) * 0.06, (y + 26.0 * t) * 0.014);
-        falling = 1.0;
-    }
-    // Turned about slowly, so the crust seems to flow.
-    let warp = vec2(
-        foam_noise(p * 0.7 + vec2(0.05 * t, 3.1)),
-        foam_noise(p * 0.7 + vec2(7.7, -0.04 * t)),
-    );
-    let q = p + warp * 1.6 + vec2(0.02, 0.013) * t * (1.0 - falling);
-    let a = foam_noise(q * 1.6);
-    let b = foam_noise(q * 3.7 + 5.0);
-    // Cracks: where the noise is near its middle. Lost to an even glow
-    // once a pixel covers them.
-    let fine = 1.0 - smoothstep(1.5, 16.0, footprint);
-    let crack = 1.0 - smoothstep(0.0, 0.11, abs(a * 0.7 + b * 0.3 - 0.5));
-    let blotch = smoothstep(0.3, 0.75, foam_noise(q * 0.8 - 2.0));
-    var heat = mix(0.55, max(crack, blotch * 0.6), fine);
-    heat = mix(heat, 0.45 + 0.55 * max(heat, a), falling);
-    // Hot along its edges, where it laps at what holds it.
-    heat = max(heat, 0.9 * (1.0 - smoothstep(0.0, 7.0, open_edge_distance(in, 15u))));
-    heat *= 0.93 + 0.07 * sin(1.7 * t + a * 9.0);
-    let crust = vec3(0.045, 0.02, 0.018);
-    let glow = mix(vec3(0.55, 0.045, 0.005), vec3(1.35, 0.42, 0.045), heat * heat);
-    var col = mix(crust, glow, smoothstep(0.2, 0.8, heat));
-    // The sheen of its crust.
-    let to_eye = normalize(-in.rel);
-    col += vec3(0.25, 0.08, 0.03) * pow(1.0 - abs(dot(to_eye, in.normal)), 4.0) * 0.3 * fine;
-    return vec4(fogged_glow(col, in.rel), 1.0);
+    // Ropes of it, sliding past each other.
+    let across = xz.x + xz.y;
+    let sway = 26.0 * (tiled_noise(vec2(across, y + 3.0 * t), 31.0) - 0.5);
+    let slow = tiled_noise(vec2((across + sway) * 3.0, y + 3.0 * t), 64.0);
+    let fast = tiled_noise(vec2((across - sway) * 5.0, y + 6.0 * t), 128.0);
+    let rope = slow * 0.6 + fast * 0.4;
+    // Skins of crust, torn as they're carried down.
+    let skin = smoothstep(0.52, 0.72, tiled_noise(vec2((across + sway) * 2.0, y + 4.0 * t), 90.0))
+        * (1.0 - smoothstep(6.0, 30.0, footprint));
+    let edge = 1.0 - smoothstep(0.0, 6.0, open_edge_distance(in, 15u));
+    let heat = 0.52 + 0.5 * rope + 0.12 * edge - 0.4 * skin;
+    return vec4(fogged_glow(lava_glow(heat), in.rel), 1.0);
 }
 
 // How far (units) aether that rises free takes to fade out at its top.

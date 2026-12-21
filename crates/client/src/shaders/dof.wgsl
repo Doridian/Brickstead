@@ -15,9 +15,9 @@ fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
 // Everything nearer than the first is sharp; from the second on (units)
 // it's as soft as it gets: this many pixels across at 1080 lines.
 const DOF_FROM = 900.0;
-const DOF_TO = 5000.0;
-const DOF_WIDEST = 2.1;
-const DOF_TAPS = 14;
+const DOF_TO = 4500.0;
+const DOF_WIDEST = 3.6;
+const DOF_TAPS = 22;
 
 // How soft (0 to 1) what's at depth `d` of pixel `px` is, or the water in
 // front of it: that's what's looked at, not what's deep behind it.

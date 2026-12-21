@@ -1781,7 +1781,7 @@ impl Renderer {
             shore: [
                 (superbrick_common::worldgen::SEA_LEVEL as f64 - camera.pos.y) as f32,
                 mist(sky.dir.y, camera.pos.y) * (1.0 - above - below) * rain_mist,
-                0.0,
+                (realms::LAVA_LEVEL as f64 - camera.pos.y) as f32,
                 0.0,
             ],
             realm: [above, below, 0.0, 0.0],
@@ -3424,6 +3424,8 @@ mod tests {
             (common, "WATER_COLOUR", Fluid::Water.colour().0 as f64),
             (common, "LAVA_COLOUR", Fluid::Lava.colour().0 as f64),
             (common, "AETHER_COLOUR", Fluid::Aether.colour().0 as f64),
+            (common, "MAGMA_COLOUR", colour::MAGMA.0 as f64),
+            (common, "LAVA_OPEN", crate::water::LAVA_OPEN as f64),
             (common, "WAVE_PERIOD", WAVE_PERIOD),
             (common, "WAVE_SIDE", waves::SIDE as f64),
             (common, "CURRENT_SIDE", crate::water::CURRENT_SIDE as f64),

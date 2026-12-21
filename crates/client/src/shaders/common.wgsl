@@ -73,7 +73,7 @@ struct Globals {
     // The rivers' current grid (water::Currents): its first point
     // (camera-relative x, z), units between points, and 1 if there's one.
     currents: vec4<f32>,
-    // x: the sea's level, camera-relative.
+    // x: the sea's level, camera-relative. z: the lava sea's.
     shore: vec4<f32>,
     // How far the camera is into the realms over and under the world
     // (`realms` in worldgen), 0 to 1. x: the sky islands. y: the depths.
@@ -235,6 +235,8 @@ const WATER_COLOUR = 11u;
 // The other fluids' (`colour::LAVA`, `colour::AETHER`).
 const LAVA_COLOUR = 75u;
 const AETHER_COLOUR = 76u;
+// Half-molten rock (`colour::MAGMA`).
+const MAGMA_COLOUR = 42u;
 // How far (units) red, green and blue light get through the water before
 // most of it is gone.
 const WATER_CLEAR = vec3(45.0, 110.0, 170.0);
@@ -436,6 +438,220 @@ fn cell_hash(c: vec2<f32>) -> f32 {
     return f32(h & 0xffffu) / 65535.0;
 }
 
+// ---------------------------------------------------------------------------
+// Lava, shared by the lava itself, far terrain's seas of it, and the film
+// it laps over the rocks with (`lapped`).
+
+// Noise like `foam_noise`, `n` features across every WAVE_PERIOD units of
+// `xz` and the same in each, so it doesn't jump as the camera wraps.
+fn tiled_noise(xz: vec2<f32>, n: f32) -> f32 {
+    let p = xz * (n / WAVE_PERIOD);
+    let c = floor(p);
+    let t = p - c;
+    let u = t * t * (3.0 - 2.0 * t);
+    let a = c - n * floor(c / n);
+    let b = (c + 1.0) - n * floor((c + 1.0) / n);
+    return mix(
+        mix(cell_hash(a), cell_hash(vec2(b.x, a.y)), u.x),
+        mix(cell_hash(vec2(a.x, b.y)), cell_hash(b), u.x),
+        u.y,
+    );
+}
+
+// How far (units) lava is taken to be from the rock at most.
+const LAVA_OPEN = 400.0;
+// The most `lava_rise` can be.
+const LAVA_REACH = 7.8;
+// `g.water.x` wraps after this many seconds: what moves does so a whole
+// number of times in it.
+const CLOCK = 1000.0;
+
+// At camera-relative `xz`: how much of the lava sea is near (0 to 1), and
+// how far (units) the nearest rock standing in it is.
+fn lava_shore(xz: vec2<f32>) -> vec2<f32> {
+    if g.currents.w == 0.0 || g.realm.y == 0.0 {
+        return vec2(0.0, LAVA_OPEN);
+    }
+    let f = (xz - g.currents.xy) / g.currents.z - 0.5;
+    let c = floor(f);
+    let t = f - c;
+    let i = vec2<i32>(c);
+    let a = mix(lava_shore_point(i), lava_shore_point(i + vec2(1, 0)), t.x);
+    let b = mix(lava_shore_point(i + vec2(0, 1)), lava_shore_point(i + vec2(1, 1)), t.x);
+    return mix(a, b, t.y);
+}
+
+fn lava_shore_point(i: vec2<i32>) -> vec2<f32> {
+    if any(i < vec2(0)) || any(i >= vec2(CURRENT_SIDE)) {
+        return vec2(0.0, LAVA_OPEN);
+    }
+    return wave_cells[WAVE_SIDE * WAVE_SIDE + CURRENT_SIDE * CURRENT_SIDE + i.y * CURRENT_SIDE + i.x].zw;
+}
+
+// The lava's slow swell at `xz` (wrapped world units), `off` units from the
+// rock: slope (xy) and height (z). Long and heavy out at sea; by the rock,
+// laps of it run in and pile up.
+fn lava_swell(xz: vec2<f32>, off: f32) -> vec3<f32> {
+    // (Waves in WAVE_PERIOD, times in CLOCK), and heights.
+    var waves = array<vec4<f32>, 4>(
+        vec4(6.0, -4.0, 62.0, 2.2),
+        vec4(-5.0, 10.0, 83.0, 1.5),
+        vec4(14.0, 7.0, 101.0, 1.0),
+        vec4(-19.0, -16.0, 131.0, 0.6),
+    );
+    var out = vec3(0.0);
+    for (var i = 0; i < 4; i++) {
+        let w = waves[i];
+        let k = w.xy * (TAU / WAVE_PERIOD);
+        let a = dot(k, xz) - w.z * TAU / CLOCK * g.water.x;
+        out += w.w * vec3(k * cos(a), sin(a));
+    }
+    return out + vec3(0.0, 0.0, 2.5 * lava_lap(xz, off));
+}
+
+// The laps running in to the rock, -1 to 1: gone further out.
+fn lava_lap(xz: vec2<f32>, off: f32) -> f32 {
+    // Not all along the shore at once.
+    let late = 5.0 * tiled_noise(xz, 24.0);
+    return sin(off * TAU / 190.0 + 115.0 * TAU / CLOCK * g.water.x + late) * exp(-off / 150.0);
+}
+
+// How far the lava sea stands over its level at camera-relative `xz`.
+fn lava_rise(xz: vec2<f32>) -> f32 {
+    return lava_swell(xz + g.water.yz, lava_shore(xz).y).z;
+}
+
+// What lava glows at heat `h`: nearly black, deep red, orange, and yellow
+// going white.
+fn lava_glow(h: f32) -> vec3<f32> {
+    var c = mix(vec3(0.012, 0.004, 0.003), vec3(0.30, 0.012, 0.002), smoothstep(0.05, 0.38, h));
+    c = mix(c, vec3(1.0, 0.13, 0.006), smoothstep(0.3, 0.62, h));
+    c = mix(c, vec3(1.25, 0.47, 0.03), smoothstep(0.58, 0.82, h));
+    return mix(c, vec3(1.45, 1.05, 0.38), smoothstep(0.8, 1.05, h));
+}
+
+// The crust's plates at `xz`, `n` of them across a WAVE_PERIOD: how far
+// (in plates) from the seam with the next (x), and the plate's own number
+// (y, 0 to 1). They jostle slowly.
+fn plates(xz: vec2<f32>, n: f32) -> vec2<f32> {
+    let p = xz * (n / WAVE_PERIOD);
+    let c = floor(p);
+    let f = p - c;
+    var near = 9.0;
+    var next = 9.0;
+    var id = 0.0;
+    for (var j = -1; j <= 1; j++) {
+        for (var i = -1; i <= 1; i++) {
+            let o = vec2(f32(i), f32(j));
+            let cell = c + o - n * floor((c + o) / n);
+            let h = vec2(cell_hash(cell), cell_hash(cell + 811.0));
+            let sway = 0.32 * sin(TAU * h.yx + (40.0 + floor(h * 30.0)) * TAU / CLOCK * g.water.x);
+            let d = length(o + 0.5 + (h - 0.5) * 0.35 + sway - f);
+            if d < near {
+                next = near;
+                near = d;
+                id = h.x;
+            } else if d < next {
+                next = d;
+            }
+        }
+    }
+    return vec2(next - near, id);
+}
+
+// Lava's surface at camera-relative `rel`, before fog. `contact`: 1 right
+// against rock, to 0. `footprint`: units a pixel covers.
+fn lava_surface(rel: vec3<f32>, contact: f32, footprint: f32) -> vec3<f32> {
+    let t = g.water.x;
+    let at = rel.xz + g.water.yz;
+    let off = lava_shore(rel.xz).y;
+    let swell = lava_swell(at, off);
+    let lap = lava_lap(at, off);
+
+    // Carried along slowly, and drawn into swirls.
+    let turn = vec2(tiled_noise(at + vec2(0.0, 6.4 * t), 40.0), tiled_noise(at - vec2(6.4 * t, 0.0), 43.0)) - 0.5;
+    let curl = vec2(tiled_noise(at + vec2(6.4 * t, 0.0), 130.0), tiled_noise(at + vec2(0.0, 6.4 * t), 137.0)) - 0.5;
+    let xz = at + vec2(6.4, -6.4) * t + turn * 130.0 + curl * 26.0;
+
+    // Where it's hot enough to lie open: in broad patches, where the swell
+    // lifts and stretches the crust, and where it breaks on the rock.
+    let patches = 0.65 * tiled_noise(xz - turn * 60.0, 17.0) + 0.35 * tiled_noise(xz, 47.0);
+    var hot = smoothstep(0.36, 0.68, patches + 0.022 * swell.z);
+    let shore = min(1.6 * exp(-off / 75.0), 1.0);
+    hot = clamp(hot + shore * (0.72 + 0.28 * lap), 0.0, 1.0);
+
+    let big = plates(xz, 128.0);
+    let small = plates(xz + 300.0, 260.0);
+    // Units from the nearest seam: small plates only break up where it's
+    // warm.
+    let seam = min(big.x * 50.0, small.x * 25.0 + 9.0 * (1.0 - hot));
+    let open = mix(1.2, 19.0, hot * hot);
+    // Too fine to see from afar: evened out to what it comes to there.
+    let fine = 1.0 - smoothstep(5.0, 26.0, footprint);
+    let edge = max(1.5, footprint);
+    let bare = mix(mix(0.12, 0.8, hot), 1.0 - smoothstep(open - edge, open + edge, seam), fine);
+
+    // The melt: streaks of it brighter, brightest in the middle of a seam.
+    let streak = tiled_noise(xz + curl * 40.0, 330.0) * 0.6 + tiled_noise(xz + turn * 90.0, 151.0) * 0.4;
+    let deep = clamp(1.0 - seam / max(open, 1.0), 0.0, 1.0);
+    let melt = min(0.55 + 0.12 * hot + 0.55 * (mix(0.5, streak, fine) - 0.5) + 0.12 * deep * fine + 0.012 * swell.z, 0.94);
+
+    // The crust: it glows dully by its seams, and each plate lies its own
+    // way, on the swell and wrinkled, catching the light.
+    let halo = exp(-max(seam - open, 0.0) / mix(5.0, 11.0, hot)) * fine;
+    let warm = 0.07 + 0.2 * hot + 0.34 * halo;
+    let wrinkle = vec2(
+        tiled_noise(xz + vec2(2.0, 0.0), 520.0) - tiled_noise(xz - vec2(2.0, 0.0), 520.0),
+        tiled_noise(xz + vec2(0.0, 2.0), 520.0) - tiled_noise(xz - vec2(0.0, 2.0), 520.0),
+    ) * (1.0 - smoothstep(1.5, 6.0, footprint));
+    let tilt = vec2(cos(big.y * 40.0), sin(big.y * 40.0)) * 0.16 * fine;
+    let n = normalize(vec3(-swell.xy * 7.0 - wrinkle * 0.55 + tilt, 1.0).xzy);
+    let to_eye = normalize(-rel);
+    let sheen = pow(1.0 - clamp(dot(n, to_eye), 0.0, 1.0), 4.0);
+    let key = max(dot(n, normalize(vec3(0.55, 0.6, 0.35))), 0.0);
+    let crust = vec3(0.05, 0.03, 0.026) * (0.2 + 1.2 * key * key)
+        + mix(vec3(0.5, 0.2, 0.1), g.sky.rgb, 0.5) * sheen * 0.22
+        + lava_glow(warm);
+
+    var col = mix(crust, lava_glow(melt), bare);
+    // Hot where it touches rock (hotter, not lighter: a blend with the crust
+    // would come out pale).
+    return max(col, lava_glow(contact * (0.78 + 0.1 * lap + 0.14 * streak)));
+}
+
+// How much of what's at camera-relative `rel` the lava sea covers as it laps
+// over it (0 to 1).
+fn under_lava(rel: vec3<f32>) -> f32 {
+    let above = rel.y - g.shore.z;
+    if g.realm.y == 0.0 || abs(above) > LAVA_REACH + 6.0 {
+        return 0.0;
+    }
+    return smoothstep(-0.25, 0.25, lava_rise(rel.xz) - above) * lava_shore(rel.xz).x;
+}
+
+// Rock by the lava sea, `lit` (before fog) at camera-relative `rel`, as
+// the lava laps over it: under it up to where it reaches now, and still
+// glowing from it for a little above. Streamed terrain only (`side` 1).
+fn lapped(lit: vec3<f32>, rel: vec3<f32>, side: f32, footprint: f32) -> vec3<f32> {
+    let above = rel.y - g.shore.z;
+    if side < 0.5 || g.realm.y == 0.0 || above > LAVA_REACH + 8.0 || above < -LAVA_REACH - 6.0 {
+        return lit;
+    }
+    let near = lava_shore(rel.xz).x * (1.0 - smoothstep(0.5 * g.lod_fade.x, g.lod_fade.x, length(rel)));
+    if near <= 0.0 {
+        return lit;
+    }
+    let depth = lava_rise(rel.xz) - above;
+    let film = smoothstep(-0.25, 0.25, depth) * near;
+    // Lit by it from below, and hot where it's just been.
+    let lick = exp(min(depth, 0.0) / 3.0) * near;
+    var c = lit + vec3(0.55, 0.09, 0.008) * lick;
+    if film > 0.0 {
+        c = mix(c, lava_surface(rel, 0.0, footprint), film);
+    }
+    return c;
+}
+
 // Which side of the blend into far terrain a draw is on, from the mark in
 // its rotation's w (renderer.rs): 1 a streamed section, -1 far terrain,
 // 0 neither (always drawn).
@@ -580,6 +796,15 @@ fn fogged(col: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
 fn fogged_glow(col: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
     let fog = haze(rel);
     return mix(col, g.sky.rgb, fog * fog);
+}
+
+// The glow of a half-molten rock, from its flat colour `base`: heat moves
+// slowly about in it.
+fn smoulder(base: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
+    let t = 6.4 * g.water.x;
+    let xz = rel.xz + g.water.yz + rel.y + g.refract.y;
+    let heat = 0.6 * tiled_noise(xz + vec2(t, 0.0), 71.0) + 0.4 * tiled_noise(xz - vec2(0.0, 2.0 * t), 190.0);
+    return mix(base, lava_glow(mix(0.4, 0.74, smoothstep(0.2, 0.85, heat))), 0.8);
 }
 
 // `shade` without the fog.

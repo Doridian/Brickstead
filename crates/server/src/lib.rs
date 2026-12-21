@@ -55,7 +55,7 @@ const CHAT_TICKS: u64 = 10;
 const PLAYERS_INTERVAL: u64 = 3;
 /// Columns are streamed within this radius (sections, horizontal). Clients
 /// mesh one less, since a section needs all its neighbours.
-pub const STREAM_RADIUS: i32 = 6;
+pub const STREAM_RADIUS: i32 = 7;
 /// How far (units) up or down from a layer (`realms::Layer`) a player is
 /// sent it.
 pub const STREAM_HEIGHT: f64 = 4.0 * SECTION_SIZE as f64;

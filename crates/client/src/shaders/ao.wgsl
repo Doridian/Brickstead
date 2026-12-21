@@ -50,7 +50,9 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     }
     let p = point_at(px, d);
     let dist = length(p);
-    if dist > AO_FADE.y {
+    // Nor does lava lapping over the rocks shade: it glows.
+    let lava = under_lava(p);
+    if dist > AO_FADE.y || lava >= 1.0 {
         return vec4(1.0);
     }
     var n = normalize(cross(step_to(p, px, vec2(1, 0)), step_to(p, px, vec2(0, 1))));
@@ -80,5 +82,5 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         occluded += smoothstep(0.3, 1.5, ahead) * (1.0 - smoothstep(AO_RADIUS, AO_RADIUS * 3.0, ahead));
     }
     let ao = max(1.0 - AO_STRENGTH * occluded / f32(AO_SAMPLES), 0.25);
-    return vec4(vec3(mix(ao, 1.0, smoothstep(AO_FADE.x, AO_FADE.y, dist))), 1.0);
+    return vec4(vec3(mix(ao, 1.0, max(lava, smoothstep(AO_FADE.x, AO_FADE.y, dist)))), 1.0);
 }

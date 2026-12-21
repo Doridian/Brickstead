@@ -26,16 +26,16 @@ pub const MAX_LEVEL: u8 = 6;
 /// a pixel.
 const TREE_LEVEL: u8 = 3;
 /// A node is split while the camera is closer than this many node widths.
-const SPLIT: f64 = 3.0;
+const SPLIT: f64 = 4.0;
 /// Coarsest nodes are drawn out to this many node widths.
 const VIEW: f64 = 6.0;
 /// Distances from the camera (units) over which streamed sections give way
-/// to far terrain, dithered. Within 3.6 columns everything is meshed for
-/// a camera anywhere in its column (with the server's `STREAM_RADIUS` 6
+/// to far terrain, dithered. Within 4.2 columns everything is meshed for
+/// a camera anywhere in its column (with the server's `STREAM_RADIUS` 7
 /// and the 3 × 3 neighbourhood meshing needs), and a circle fits that area
 /// best, so full detail ends in a round, soft edge instead of a staircase
 /// of columns.
-pub const FADE: (f64, f64) = (1950.0, 2270.0);
+pub const FADE: (f64, f64) = (2350.0, 2680.0);
 
 /// Whether column `col` is near enough the camera, in column `centre`,
 /// that far terrain never shows there: wholly within the start of the fade

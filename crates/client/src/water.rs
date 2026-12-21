@@ -5,8 +5,10 @@
 //! patch of simulated waves round the camera (`waves.rs`), stirred as the
 //! server says boats and falling things stir it, and by our own splashes.
 
-use glam::DVec3;
+use glam::{DVec3, IVec3};
+use superbrick_common::lattice::UNITS_PER_STUD;
 use superbrick_common::water::Fluid;
+use superbrick_common::worldgen::realms;
 
 use crate::physics::{self, Aabb};
 use crate::renderer::MAX_RIPPLES;
@@ -157,6 +159,8 @@ const CURRENT_BUDGET: usize = 4096;
 /// Points looked at again for the sea a frame (it changes as sections
 /// come in and as players dig and build).
 const SHORE_BUDGET: usize = 2048;
+/// How far (units) from the rock the lava sea counts as open.
+pub const LAVA_OPEN: f32 = 400.0;
 
 /// About how far each point of the grid is from the nearest `marked` one,
 /// in points: swept over it down and back up.
@@ -188,6 +192,29 @@ fn distances(marked: &[bool]) -> Vec<f32> {
     far
 }
 
+/// How far (units, up to [`LAVA_OPEN`]) each point is from the nearest one of
+/// `rock`, smoothed: the points are coarse next to a shore's bends.
+fn off_rock(rock: &[bool]) -> Vec<f32> {
+    const N: usize = CURRENT_SIDE;
+    let mut off: Vec<f32> = distances(rock)
+        .iter()
+        .map(|d| (d * CURRENT_CELL as f32).min(LAVA_OPEN))
+        .collect();
+    for _ in 0..2 {
+        // Along x, then along z.
+        for step in [1, N] {
+            let from = off.clone();
+            for (k, o) in off.iter_mut().enumerate() {
+                let i = if step == 1 { k % N } else { k / N };
+                let before = if i > 0 { from[k - step] } else { from[k] };
+                let after = if i + 1 < N { from[k + step] } else { from[k] };
+                *o = 0.25 * before + 0.5 * from[k] + 0.25 * after;
+            }
+        }
+    }
+    off
+}
+
 /// How far a river drops from one of those points to the next to throw up
 /// spray, in units.
 const FALL: i64 = 24;
@@ -197,7 +224,9 @@ const FALL: i64 = 24;
 /// quad's own would change at its edges. Per point: the current (x and z,
 /// units a second), foam where the level steps down a fall close by, and
 /// how near a spring it is (`rivers::River::spring`). And after those,
-/// per point, whether the sea is close by, for the swash up its beaches.
+/// per point, whether the sea is close by, for the swash up its beaches; how
+/// icy it is; and in the depths, whether the lava sea is close by and how
+/// far from the rock it is, for how it laps at it.
 pub struct Currents {
     seed: u64,
     /// The grid's first point (in points from the world's origin).
@@ -211,6 +240,12 @@ pub struct Currents {
     /// Points in the snow, where the sea freezes over: the sea's surge
     /// dies down there, so open water doesn't stand over the ice beside it.
     ice: Vec<bool>,
+    /// Points where the lava sea is, and where rock stands in it (neither
+    /// where nothing's loaded): only looked at in the depths, where the sea
+    /// isn't.
+    lava: Vec<bool>,
+    rock: Vec<bool>,
+    deep: bool,
     sea_next: usize,
     texels: Vec<[f32; 4]>,
     changed: bool,
@@ -226,6 +261,9 @@ impl Default for Currents {
             points: Vec::new(),
             sea: Vec::new(),
             ice: Vec::new(),
+            lava: Vec::new(),
+            rock: Vec::new(),
+            deep: false,
             sea_next: 0,
             texels: Vec::new(),
             changed: false,
@@ -251,6 +289,8 @@ impl Currents {
                 points: vec![None; CURRENT_SIDE * CURRENT_SIDE],
                 sea: vec![false; CURRENT_SIDE * CURRENT_SIDE],
                 ice: vec![false; CURRENT_SIDE * CURRENT_SIDE],
+                lava: vec![false; CURRENT_SIDE * CURRENT_SIDE],
+                rock: vec![false; CURRENT_SIDE * CURRENT_SIDE],
                 ..Self::default()
             };
         }
@@ -260,6 +300,8 @@ impl Currents {
             let mut points = vec![None; CURRENT_SIDE * CURRENT_SIDE];
             let mut sea = vec![false; CURRENT_SIDE * CURRENT_SIDE];
             let mut ice = vec![false; CURRENT_SIDE * CURRENT_SIDE];
+            let mut lava = vec![false; CURRENT_SIDE * CURRENT_SIDE];
+            let mut rock = vec![false; CURRENT_SIDE * CURRENT_SIDE];
             for j in 0..N {
                 for i in 0..N {
                     let (oi, oj) = (i + want.0 - self.corner.0, j + want.1 - self.corner.1);
@@ -267,12 +309,16 @@ impl Currents {
                         points[(j * N + i) as usize] = self.points[(oj * N + oi) as usize];
                         sea[(j * N + i) as usize] = self.sea[(oj * N + oi) as usize];
                         ice[(j * N + i) as usize] = self.ice[(oj * N + oi) as usize];
+                        lava[(j * N + i) as usize] = self.lava[(oj * N + oi) as usize];
+                        rock[(j * N + i) as usize] = self.rock[(oj * N + oi) as usize];
                     }
                 }
             }
             self.points = points;
             self.sea = sea;
             self.ice = ice;
+            self.lava = lava;
+            self.rock = rock;
             self.corner = want;
             self.changed = true;
         }
@@ -297,8 +343,50 @@ impl Currents {
             });
             self.changed = true;
         }
-        // The sea, a few points at a time.
-        {
+        let deep = realms::depth(at.y).1 > 0.0;
+        if deep != self.deep {
+            self.deep = deep;
+            for seen in [&mut self.sea, &mut self.ice, &mut self.lava, &mut self.rock] {
+                seen.fill(false);
+            }
+            self.changed = true;
+        }
+        // The sea, a few points at a time; or the lava's.
+        if deep {
+            use superbrick_common::lattice::{SECTION_SIZE, SectionPos};
+            use superbrick_common::water::Q;
+            let level = realms::LAVA_LEVEL;
+            let (size, stud) = (SECTION_SIZE as i64, UNITS_PER_STUD as i64);
+            for _ in 0..SHORE_BUDGET {
+                let k = self.sea_next;
+                self.sea_next = (k + 1) % self.lava.len();
+                let (i, j) = ((k % CURRENT_SIDE) as i64, (k / CURRENT_SIDE) as i64);
+                let cell = CURRENT_CELL as i64;
+                let x = (self.corner.0 + i) * cell + cell / 2;
+                let z = (self.corner.1 + j) * cell + cell / 2;
+                let section = SectionPos(IVec3::new(
+                    x.div_euclid(size) as i32,
+                    (level - 1).div_euclid(size) as i32,
+                    z.div_euclid(size) as i32,
+                ));
+                let loaded = world.section(section).is_some();
+                let lava = world
+                    .fluid_spans(
+                        x.div_euclid(stud),
+                        z.div_euclid(stud),
+                        (level - 1) * Q,
+                        level * Q,
+                    )
+                    .iter()
+                    .any(|s| s.3 == Fluid::Lava);
+                let rock = loaded && !lava;
+                if lava != self.lava[k] || rock != self.rock[k] {
+                    self.lava[k] = lava;
+                    self.rock[k] = rock;
+                    self.changed = true;
+                }
+            }
+        } else {
             use superbrick_common::water::Q;
             use superbrick_common::worldgen::SEA_LEVEL;
             let stud = superbrick_common::lattice::UNITS_PER_STUD as f64;
@@ -378,23 +466,32 @@ impl Currents {
             // The shore: by the sea if it's within a point; and where the
             // sea freezes.
             let to_ice = distances(&self.ice);
+            let off_rock = off_rock(&self.rock);
             for j in 0..N {
                 for i in 0..N {
-                    let near = (-1..=1).any(|dj| {
-                        (-1..=1).any(|di| {
-                            let (ni, nj) = (i + di, j + dj);
-                            (0..N).contains(&ni)
-                                && (0..N).contains(&nj)
-                                && self.sea[(nj * N + ni) as usize]
+                    let near = |there: &[bool]| {
+                        (-1..=1).any(|dj| {
+                            (-1..=1).any(|di| {
+                                let (ni, nj) = (i + di, j + dj);
+                                (0..N).contains(&ni)
+                                    && (0..N).contains(&nj)
+                                    && there[(nj * N + ni) as usize]
+                            })
                         })
-                    });
+                    };
+                    let (sea, lava) = (near(&self.sea), near(&self.lava));
                     // Quite calm up to a point past the ice, so open water
                     // meets it flush, then eased over a few more, so its
                     // surface bends gently (a steep bend parts quads that
                     // meet mid-edge).
                     let t = ((to_ice[(j * N + i) as usize] - 1.5) / 4.5).clamp(0.0, 1.0);
                     let ice = 1.0 - t * t * (3.0 - 2.0 * t);
-                    self.texels.push([near as u8 as f32, ice, 0.0, 0.0]);
+                    self.texels.push([
+                        sea as u8 as f32,
+                        ice,
+                        lava as u8 as f32,
+                        off_rock[(j * N + i) as usize],
+                    ]);
                 }
             }
         }
@@ -431,6 +528,23 @@ impl Currents {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lava_knows_how_far_it_is_from_rock() {
+        const N: usize = CURRENT_SIDE;
+        // Nothing but lava: open everywhere.
+        let mut rock = vec![false; N * N];
+        assert!(off_rock(&rock).iter().all(|&d| d == LAVA_OPEN));
+        // A shore along x = 20: nearest there, further the further out.
+        for (k, r) in rock.iter_mut().enumerate() {
+            *r = k % N <= 20;
+        }
+        let off = off_rock(&rock);
+        let row = &off[N * 50..N * 51];
+        assert!(row[10] == 0.0 && row[20] < CURRENT_CELL as f32 / 2.0);
+        assert!(row[20..31].windows(2).all(|w| w[0] < w[1]), "{row:?}");
+        assert_eq!(row[60], LAVA_OPEN);
+    }
 
     #[test]
     fn ripples_age_and_keep_the_newest() {
