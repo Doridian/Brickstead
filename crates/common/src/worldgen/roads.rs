@@ -312,6 +312,39 @@ fn find_road(seed: u64, tx: i64, tz: i64, city: bool) -> Option<Road> {
     plan(seed, a, b, true).or_else(|| plan(seed, a, b, false))
 }
 
+/// Which sides of town `t` roads come in at (each at the side's middle,
+/// as roads run to the town's middle): low z, high z, low x, high x.
+pub(crate) fn sides_reached(seed: u64, t: &Town) -> [bool; 4] {
+    let mut sides = [false; 4];
+    let (mx, mz) = middle(t);
+    let near = |a: i64, b: i64| (a - b).abs() <= 2 * STUD;
+    for r in roads_at(seed, mx, mz).iter() {
+        let Some(r) = r.as_ref() else { continue };
+        if !r.ends.contains(&(t.x0, t.z0, t.size)) {
+            continue;
+        }
+        for l in &r.legs {
+            // Across the side it comes in at: its own line, `at`.
+            let (lo_edge, hi_edge, across) = if l.along_x {
+                (t.x0, t.x0 + t.size, (t.z0..t.z0 + t.size).contains(&l.at))
+            } else {
+                (t.z0, t.z0 + t.size, (t.x0..t.x0 + t.size).contains(&l.at))
+            };
+            if !across {
+                continue;
+            }
+            let k = if l.along_x { 2 } else { 0 };
+            if near(l.hi + STUD, lo_edge) {
+                sides[k] = true;
+            }
+            if near(l.lo, hi_edge) {
+                sides[k + 1] = true;
+            }
+        }
+    }
+    sides
+}
+
 /// The middle of a town, on the stud grid.
 fn middle(t: &Town) -> (i64, i64) {
     let m = |v: i64| v.div_euclid(2 * STUD) * 2 * STUD;

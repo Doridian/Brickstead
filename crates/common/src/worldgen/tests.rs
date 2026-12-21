@@ -61,7 +61,7 @@ fn golden() {
         let pos = SectionPos::containing(p);
         hash ^= fnv1a(&blob(&reg, &wg, pos)).rotate_left(11 + k as u32);
     }
-    assert_eq!(GEN_VERSION, 27);
+    assert_eq!(GEN_VERSION, 28);
     assert_eq!(
         hash, 0xb514_6833_9c38_bb00,
         "worldgen output changed: {hash:#x}"
@@ -1222,4 +1222,35 @@ fn trees_dont_grow_in_rivers() {
     });
     assert!(trees > 100, "{trees} trees");
     assert!(wet.is_empty(), "{} trees in rivers: {:?}", wet.len(), &wet[..wet.len().min(5)]);
+}
+
+/// A castle has a gate wherever a road comes up to its walls (each at the
+/// middle of a side), and some do on more sides than the front.
+#[test]
+fn castles_have_gates_where_roads_come_in() {
+    let seed = 1;
+    let (mut castles, mut more) = (0, 0);
+    for tz in -12..12 {
+        for tx in -12..12 {
+            let t = towns::town(seed, tx, tz);
+            let Some(t) = t.as_ref() else { continue };
+            if t.kind != towns::Kind::Castle {
+                continue;
+            }
+            castles += 1;
+            let sides = roads::sides_reached(seed, t);
+            let (mx, mz) = (t.x0 + t.size / 2, t.z0 + t.size / 2);
+            let out = 2 * STUD;
+            let points = [(mx, t.z0 - out), (mx, t.z0 + t.size + out), (t.x0 - out, mz), (t.x0 + t.size + out, mz)];
+            for (k, &(x, z)) in points.iter().enumerate() {
+                let paved = (-2..=2).any(|d| {
+                    let (x, z) = if k < 2 { (x + d * STUD, z) } else { (x, z + d * STUD) };
+                    roads::paving(seed, x, z).is_some()
+                });
+                assert!(!paved || sides[k], "castle at ({}, {}): a road at side {k} but no gate", t.x0, t.z0);
+            }
+            more += sides[1..].iter().any(|&s| s) as i32;
+        }
+    }
+    assert!(castles > 0 && more > 0, "{castles} castles, {more} with gates beyond the front");
 }
