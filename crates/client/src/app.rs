@@ -237,6 +237,7 @@ pub fn run() -> anyhow::Result<()> {
         audio: crate::sound::Audio::new(muted),
         menu,
         menu_drawn: false,
+        wheel: 0.0,
         lost: false,
         ripples: Default::default(),
         waded: None,
@@ -315,6 +316,8 @@ struct App {
     /// The menu showing, if any, and whether its rectangles are up.
     menu: crate::menu::Menu,
     menu_drawn: bool,
+    /// Wheel turned but not yet a whole notch.
+    wheel: f32,
     /// The connection to the server was lost: back to the menu.
     lost: bool,
     proxy: Option<EventLoopProxy<UserEvent>>,
@@ -340,8 +343,8 @@ struct App {
     /// While driving: the vehicle's heading last frame (to turn the view
     /// with it) and the controls last sent.
     ride_yaw: Option<f64>,
-    /// The hotbar shapes and colour last meshed for the hotbar.
-    hotbar_shown: Option<(Vec<superbrick_common::shape::ShapeId>, u16)>,
+    /// The slots last meshed for the hotbar.
+    hotbar_shown: Option<Vec<crate::build::Slot>>,
     /// The creative inventory (E), and the colour its icons were last
     /// meshed in, while they're shown.
     inventory: crate::inventory::Inventory,
@@ -687,13 +690,12 @@ impl App {
         };
         let reg = terrain.registry();
         renderer.set_hud(self.builder.hud(reg));
-        // Remesh the hotbar's bricks when the page or colour changes.
+        // Remesh the hotbar's bricks when the page or a slot changes.
         let showing = self.builder.showing();
         if self.hotbar_shown.as_ref() != Some(&showing) {
-            let (shapes, colour) = &showing;
-            let slots: Vec<_> = shapes
+            let slots: Vec<_> = showing
                 .iter()
-                .map(|&shape| hotbar_brick(reg, shape, *colour))
+                .map(|&(shape, colour)| hotbar_brick(reg, shape, colour))
                 .collect();
             renderer.set_hotbar(&slots);
             self.hotbar_shown = Some(showing);
@@ -1708,20 +1710,26 @@ impl ApplicationHandler<UserEvent> for App {
                     self.held = None;
                 }
             }
-            WindowEvent::MouseWheel { delta, .. } if self.inventory.is_open() => {
-                // The wheel picks the slot to fill, while the inventory's
-                // open.
-                let steps = match delta {
+            WindowEvent::MouseWheel { delta, .. }
+                if self.fly.sprinting() && !self.inventory.is_open() =>
+            {
+                // Control and the wheel: how fast to fly.
+                self.fly.scroll(delta);
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                // The wheel moves along the hotbar, a notch a slot (a
+                // touchpad's pixels add up to notches).
+                self.wheel += match delta {
                     winit::event::MouseScrollDelta::LineDelta(_, y) => y,
                     winit::event::MouseScrollDelta::PixelDelta(p) => p.y as f32 / 50.0,
                 };
-                let steps = steps.round() as i32;
-                if steps != 0 {
-                    self.builder.scroll(steps);
+                let steps = self.wheel.trunc();
+                self.wheel -= steps;
+                if steps != 0.0 {
+                    self.builder.scroll(steps as i32);
                     self.audio.play(crate::sound::Sound::Tick, 1.0);
                 }
             }
-            WindowEvent::MouseWheel { delta, .. } => self.fly.scroll(delta),
             WindowEvent::Focused(false) => {
                 self.held = None;
                 let was = self.grabbed;

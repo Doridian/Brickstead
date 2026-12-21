@@ -16,81 +16,90 @@ use crate::terrain::Terrain;
 /// How far the player can reach, in units (about 14 m).
 pub const REACH: f64 = 400.0;
 
-/// Shapes on the number keys, in pages that Tab switches between.
-const PAGES: [[&str; 8]; 6] = [
+/// Shapes on the number keys, in pages that Tab switches between, each
+/// slot in its own colour to begin with.
+const PAGES: [[(&str, Colour); 8]; 6] = {
+    use superbrick_common::colour::*;
     [
-        "brick_2x4",
-        "brick_2x2",
-        "brick_1x2",
-        "brick_1x1",
-        "plate_2x4",
-        "plate_2x2",
-        "slope_2x2",
-        "slope_1x2",
-    ],
-    [
-        "brick_1x4",
-        "brick_2x6",
-        "seat_2x2",
-        "plate_1x4",
-        "plate_4x4",
-        "slope_4x2",
-        "slope_inverted_2x2",
-        "slope_inverted_1x2",
-    ],
-    // Electricity: panels and batteries, lamps (in the lamp colour) and
-    // wires (in copper) of any shape.
-    [
-        "solar_panel_2x2",
-        "battery_1x1",
-        "battery_2x2",
-        "round_brick_1x1",
-        "plate_1x2",
-        "plate_1x4",
-        "tile_1x2",
-        "lamp_post",
-    ],
-    // Logic: light pipes, switches, sensors and gates.
-    [
-        "light_pipe_1x4",
-        "light_pipe_1x2",
-        "light_pipe_up",
-        "switch_off",
-        "daylight_sensor",
-        "gate_and",
-        "gate_or",
-        "gate_not",
-    ],
-    // Cables (§5.4): connectors, and spools to string cables between them.
-    [
-        "wire_connector",
-        "wire_spool",
-        "fiber_holder",
-        "fiber_spool",
-        "plate_1x8",
-        "light_pipe_1x8",
-        "gate_xor",
-        "relay",
-    ],
-    // Turning parts (§5.5): a motor, an axle, gears, a wheel, pulleys and
-    // the belt that goes round them.
-    [
-        "motor",
-        "axle_2",
-        "gear_small",
-        "gear_large",
-        "wheel",
-        "pulley_small",
-        "pulley_large",
-        "belt_spool",
-    ],
-];
+        [
+            ("brick_2x4", RED),
+            ("brick_2x2", BLUE),
+            ("brick_1x2", YELLOW),
+            ("brick_1x1", WHITE),
+            ("plate_2x4", GREEN),
+            ("plate_2x2", TAN),
+            ("slope_2x2", DARK_RED),
+            ("slope_1x2", DARK_GREY),
+        ],
+        [
+            ("brick_1x4", LIGHT_GREY),
+            ("brick_2x6", REDDISH_BROWN),
+            ("seat_2x2", BLACK),
+            ("plate_1x4", ORANGE),
+            ("plate_4x4", DARK_GREEN),
+            ("slope_4x2", DARK_BLUE),
+            ("slope_inverted_2x2", SAND_GREEN),
+            ("slope_inverted_1x2", DARK_TAN),
+        ],
+        // Electricity: panels and batteries, a lamp (in the lamp colour)
+        // and wires (in copper) of any shape.
+        [
+            ("solar_panel_2x2", DARK_BLUE),
+            ("battery_1x1", DARK_GREY),
+            ("battery_2x2", DARK_GREY),
+            ("round_brick_1x1", LAMP),
+            ("plate_1x2", COPPER),
+            ("plate_1x4", COPPER),
+            ("tile_1x2", COPPER),
+            ("lamp_post", DARK_GREY),
+        ],
+        // Logic: light pipes, switches, sensors and gates.
+        [
+            ("light_pipe_1x4", LIGHT_GREY),
+            ("light_pipe_1x2", LIGHT_GREY),
+            ("light_pipe_up", LIGHT_GREY),
+            ("switch_off", DARK_GREY),
+            ("daylight_sensor", DARK_GREY),
+            ("gate_and", DARK_GREY),
+            ("gate_or", DARK_GREY),
+            ("gate_not", DARK_GREY),
+        ],
+        // Cables (§5.4): connectors, and spools to string cables between
+        // them.
+        [
+            ("wire_connector", DARK_GREY),
+            ("wire_spool", DARK_GREY),
+            ("fiber_holder", DARK_GREY),
+            ("fiber_spool", DARK_GREY),
+            ("plate_1x8", COPPER),
+            ("light_pipe_1x8", LIGHT_GREY),
+            ("gate_xor", DARK_GREY),
+            ("relay", DARK_GREY),
+        ],
+        // Turning parts (§5.5): a motor, an axle, gears, a wheel, pulleys
+        // and the belt that goes round them.
+        [
+            ("motor", DARK_GREY),
+            ("axle_2", LIGHT_GREY),
+            ("gear_small", LIGHT_GREY),
+            ("gear_large", LIGHT_GREY),
+            ("wheel", BLACK),
+            ("pulley_small", MEDIUM_BLUE),
+            ("pulley_large", MEDIUM_BLUE),
+            ("belt_spool", DARK_GREY),
+        ],
+    ]
+};
 const SLOTS: usize = PAGES[0].len();
+
+/// A hotbar slot: a shape, in a colour.
+pub type Slot = (ShapeId, u16);
 
 /// What the hotbar shows.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hud {
     pub selected: usize,
+    /// The selected slot's colour.
     pub colour: u16,
     /// How the selected shape is turned.
     pub orient: Orientation,
@@ -100,13 +109,12 @@ pub struct Hud {
 }
 
 pub struct Builder {
-    /// The shapes on the current page's keys.
-    hotbar: Vec<ShapeId>,
+    /// The current page's slots, on the number keys.
+    hotbar: Vec<Slot>,
     /// Every page, as last left (a pick replaces a slot's shape).
-    pages: Vec<Vec<ShapeId>>,
+    pages: Vec<Vec<Slot>>,
     page: usize,
     selected: usize,
-    colour: u16,
     /// How a placed piece is turned: R turns it about the vertical, V
     /// tips it over (§3.2).
     orient: Orientation,
@@ -122,11 +130,11 @@ pub fn quarter_turn(axis: Dir) -> Orientation {
 
 impl Builder {
     pub fn new(reg: &ShapeRegistry) -> Self {
-        let pages: Vec<Vec<ShapeId>> = PAGES
+        let pages: Vec<Vec<Slot>> = PAGES
             .iter()
             .map(|page| {
                 page.iter()
-                    .map(|n| reg.by_name(n).expect("hotbar shapes are built in"))
+                    .map(|(n, c)| (reg.by_name(n).expect("hotbar shapes are built in"), c.0))
                     .collect()
             })
             .collect();
@@ -135,14 +143,13 @@ impl Builder {
             pages,
             page: 0,
             selected: 0,
-            colour: superbrick_common::colour::RED.0,
             orient: Orientation::IDENTITY,
         }
     }
 
     pub fn hud(&self, reg: &ShapeRegistry) -> Hud {
         let mut slots = [(0, 0, false, false); SLOTS];
-        for (slot, &id) in slots.iter_mut().zip(&self.hotbar) {
+        for (slot, &(id, _)) in slots.iter_mut().zip(&self.hotbar) {
             if let Some(shape) = reg.get(id) {
                 let size = shape.bounds.size();
                 let stud = UNITS_PER_STUD;
@@ -163,15 +170,15 @@ impl Builder {
         }
         Hud {
             selected: self.selected,
-            colour: self.colour,
+            colour: self.colour(),
             orient: self.orient,
             slots,
         }
     }
 
-    /// The current page's shapes and the colour: what the hotbar shows.
-    pub fn showing(&self) -> (Vec<ShapeId>, u16) {
-        (self.hotbar.clone(), self.colour)
+    /// The current page's slots: what the hotbar shows.
+    pub fn showing(&self) -> Vec<Slot> {
+        self.hotbar.clone()
     }
 
     /// Handle a key press; returns whether it was a building key.
@@ -196,16 +203,16 @@ impl Builder {
                 return true;
             }
             KeyCode::KeyC | KeyCode::KeyX => {
-                // C forwards through the palette, X back.
+                // C forwards through the palette, X back: the selected
+                // slot's colour.
                 let n = COLOURS.len() as u16;
                 let step = if code == KeyCode::KeyC { 1 } else { n - 1 };
-                self.colour = (self.colour + step) % n;
-                if !superbrick_common::colour::is_buildable(superbrick_common::shape::Colour(
-                    self.colour,
-                )) {
-                    self.colour = (self.colour + step) % n;
+                let mut colour = (self.colour() + step) % n;
+                while !superbrick_common::colour::is_buildable(Colour(colour)) {
+                    colour = (colour + step) % n;
                 }
-                log::info!("colour: {}", COLOURS[self.colour as usize].name);
+                self.set_colour(colour);
+                log::info!("colour: {}", COLOURS[colour as usize].name);
                 return true;
             }
             _ => return false,
@@ -215,8 +222,9 @@ impl Builder {
     }
 
     /// Take the shape, colour and turn of the brick under the crosshair:
-    /// its slot if the hotbar has the shape, else in place of the selected
-    /// one. Returns whether there was a brick.
+    /// the slot that has both if there is one, else one with the shape
+    /// (recoloured), else in place of the selected one. Returns whether
+    /// there was a brick.
     pub fn pick(&mut self, terrain: &Terrain, eye: DVec3, dir: DVec3) -> bool {
         let Some((brick, _, _)) = terrain.raycast(eye, dir, REACH) else {
             return false;
@@ -227,16 +235,22 @@ impl Builder {
 
     /// Take `brick`'s shape, colour and turn, as [`Self::pick`] does.
     pub fn pick_brick(&mut self, brick: &Brick) {
-        match self.hotbar.iter().position(|&s| s == brick.kind.shape) {
-            Some(slot) => self.selected = slot,
-            None => self.hotbar[self.selected] = brick.kind.shape,
-        }
         // An unlit lamp is still a lamp to build with.
-        self.colour = if superbrick_common::colour::is_buildable(brick.kind.colour) {
+        let colour = if superbrick_common::colour::is_buildable(brick.kind.colour) {
             brick.kind.colour.0
         } else {
             superbrick_common::colour::LAMP.0
         };
+        let slot = (brick.kind.shape, colour);
+        let at = self.hotbar.iter().position(|&s| s == slot).or_else(|| {
+            self.hotbar
+                .iter()
+                .position(|&(shape, _)| shape == brick.kind.shape)
+        });
+        if let Some(at) = at {
+            self.selected = at;
+        }
+        self.hotbar[self.selected] = slot;
         self.orient = brick.orient;
     }
 
@@ -250,26 +264,29 @@ impl Builder {
         self.orient = self.orient.then(quarter_turn(axis));
     }
 
-    /// Put `shape` in the selected slot (from the inventory).
+    /// Put `shape` in the selected slot (from the inventory), keeping its
+    /// colour.
     pub fn set_shape(&mut self, shape: ShapeId) {
-        self.hotbar[self.selected] = shape;
+        self.hotbar[self.selected].0 = shape;
     }
 
+    /// Paint the selected slot `colour`.
     pub fn set_colour(&mut self, colour: u16) {
-        self.colour = colour;
+        self.hotbar[self.selected].1 = colour;
     }
 
+    /// The selected slot's colour.
     pub fn colour(&self) -> u16 {
-        self.colour
+        self.hotbar[self.selected].1
     }
 
     /// The selected slot's shape.
     pub fn shape(&self) -> ShapeId {
-        self.hotbar[self.selected]
+        self.hotbar[self.selected].0
     }
 
-    /// Move the selection `steps` slots along, wrapping (the mouse wheel
-    /// while the inventory is open).
+    /// Move the selection `steps` slots back, wrapping (the mouse wheel:
+    /// up goes left).
     pub fn scroll(&mut self, steps: i32) {
         let n = self.hotbar.len() as i32;
         self.selected = (self.selected as i32 - steps).rem_euclid(n) as usize;
@@ -285,14 +302,14 @@ impl Builder {
     pub fn place_brick(&self, terrain: &Terrain, eye: DVec3, dir: DVec3) -> Option<Brick> {
         let (target, face, t) = terrain.raycast(eye, dir, REACH)?;
         let reg = terrain.registry();
-        let shape = self.hotbar[self.selected];
+        let (shape, colour) = self.hotbar[self.selected];
         let orient = self.orient;
         let size = reg.get(shape)?.placed_bounds(orient).size().as_i64vec3();
         let hit = eye + dir * t;
         let mut brick = Brick {
             kind: BrickKind {
                 shape,
-                colour: Colour(self.colour),
+                colour: Colour(colour),
             },
             pos: placement(hit, face, size, target.pos.y),
             orient,
@@ -425,8 +442,8 @@ mod tests {
         // brick_1x1 is the fourth slot of the first page.
         b.pick_brick(&brick_of(&reg, "brick_1x1", Colour(5), 1));
         assert_eq!(b.selected, 3);
-        assert_eq!(b.hotbar, slots, "no slot changed");
-        assert_eq!((b.colour, b.orient), (5, Orientation::yaw(1)));
+        assert_eq!(b.hotbar[..3], slots[..3], "no other slot changed");
+        assert_eq!((b.colour(), b.orient), (5, Orientation::yaw(1)));
     }
 
     #[test]
@@ -443,12 +460,49 @@ mod tests {
         assert_eq!(b.selected, 2);
         assert_eq!(b.shape(), reg.by_name("flower").unwrap());
         // Picking an unlit lamp builds lit ones.
-        assert_eq!(b.colour, superbrick_common::colour::LAMP.0);
+        assert_eq!(b.colour(), superbrick_common::colour::LAMP.0);
         // The pick stays on its page.
         for _ in 0..PAGES.len() {
             b.key(KeyCode::Tab);
         }
         assert_eq!(b.shape(), reg.by_name("flower").unwrap());
+    }
+
+    #[test]
+    fn each_slot_keeps_its_own_colour() {
+        let reg = ShapeRegistry::builtin();
+        let mut b = Builder::new(&reg);
+        b.key(KeyCode::Digit2);
+        let second = b.colour();
+        b.key(KeyCode::Digit1);
+        b.set_colour(superbrick_common::colour::PURPLE.0);
+        b.key(KeyCode::KeyC);
+        let first = b.colour();
+        assert_ne!(first, superbrick_common::colour::PURPLE.0);
+        b.key(KeyCode::Digit2);
+        assert_eq!(b.colour(), second, "the second slot didn't change");
+        b.key(KeyCode::Digit1);
+        assert_eq!(b.colour(), first);
+        // Through a page and back.
+        for _ in 0..PAGES.len() {
+            b.key(KeyCode::Tab);
+        }
+        assert_eq!(b.colour(), first);
+        // Placing uses it.
+        assert_eq!(b.showing()[0].1, first);
+    }
+
+    #[test]
+    fn picking_a_shape_in_another_colour_recolours_its_slot() {
+        let reg = ShapeRegistry::builtin();
+        let mut b = Builder::new(&reg);
+        let blue = superbrick_common::colour::BLUE;
+        // brick_2x2 (slot 2) starts blue, brick_2x4 (slot 1) red.
+        b.pick_brick(&brick_of(&reg, "brick_2x2", blue, 0));
+        assert_eq!(b.selected, 1);
+        b.pick_brick(&brick_of(&reg, "brick_2x4", blue, 0));
+        assert_eq!((b.selected, b.colour()), (0, blue.0));
+        assert_eq!(b.showing()[1].1, blue.0, "slot 2 kept its colour");
     }
 
     #[test]

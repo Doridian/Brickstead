@@ -108,7 +108,7 @@ const LAND_SPEED: f64 = 250.0;
 
 /// Moving the camera. Flying is spectator-style: WASD moves in the look
 /// direction projected onto the horizontal plane, Space and Shift move
-/// straight up and down, Control sprints and the scroll wheel changes the
+/// straight up and down, Control sprints and with the scroll wheel changes the
 /// base speed. F switches to walking, with gravity and collision, where
 /// Space jumps.
 pub struct FlyController {
@@ -196,6 +196,11 @@ impl FlyController {
         camera.yaw = camera.yaw.rem_euclid(std::f32::consts::TAU);
         camera.pitch -= dy as f32 * MOUSE_SENSITIVITY;
         camera.pitch = camera.pitch.clamp(-FRAC_PI_2 + 0.001, FRAC_PI_2 - 0.001);
+    }
+
+    /// Whether Control is held (sprinting; with the wheel, the speed).
+    pub fn sprinting(&self) -> bool {
+        self.sprint
     }
 
     pub fn scroll(&mut self, delta: MouseScrollDelta) {
