@@ -1,9 +1,12 @@
 //! Water that runs (`water.rs` in common for how it's kept). Water lives
 //! in cells a stud across and a plate high, each holding up to a plate of
-//! it (`CELL` steps of a sixteenth of a unit) at its bottom. Each tick the cells that may move are
-//! worked through, at most `BUDGET` of them:
+//! it (`CELL` steps of a sixteenth of a unit) at its bottom. Each tick
+//! the cells that may move are worked through, at most `BUDGET` of them:
 //!
 //! - Water falls into the cell under it, as far as that has room.
+//! - Loose water that lands on natural water joins it, so natural water
+//!   is a sink as well as a source; natural water doesn't spill over
+//!   natural water lower down (a river's falls stay put when stirred).
 //! - What rests on something (a brick or a full cell) spreads to the
 //!   cells beside it that hold less: a share of the difference to each
 //!   (at least a step where it's two or more higher), so a pool levels
@@ -199,7 +202,14 @@ impl Server {
         let floor = if self.blocked(solid, below) {
             true
         } else {
-            let (b, _) = self.held(below);
+            let (b, under_natural) = self.held(below);
+            // Loose water that lands on natural water joins it (natural
+            // water is a sink as well as a source: a pool joined to the
+            // sea drains down to the sea's level).
+            if b >= CELL && under_natural && !natural {
+                self.hold(c, 0);
+                return true;
+            }
             let m = a.min(CELL - b);
             if m > 0 {
                 self.hold(below, b + m);
@@ -223,6 +233,14 @@ impl Server {
                 continue;
             }
             let (h, _) = self.held(n);
+            // Natural water doesn't spill out over natural water lower down
+            // (a river's falls): it would only sink into it again.
+            if natural && h == 0 && {
+                let (b, under) = self.held((n.0, y - 1, n.2));
+                b >= CELL && under
+            } {
+                continue;
+            }
             if h + 1 < a {
                 lower.push((n, h));
             }

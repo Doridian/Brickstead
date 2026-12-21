@@ -3326,15 +3326,36 @@ fn spilt_water_spreads_level_and_keeps_its_volume() {
     // A floor 16 studs square, walled a plate high.
     for i in 0..2 {
         for j in 0..2 {
-            put_piece(&mut server, "plate_8x8", c::DARK_GREY, id, at + I64Vec3::new(i * 80, 0, j * 80), true);
+            put_piece(
+                &mut server,
+                "plate_8x8",
+                c::DARK_GREY,
+                id,
+                at + I64Vec3::new(i * 80, 0, j * 80),
+                true,
+            );
         }
     }
     let q = superbrick_common::water::Q;
     let floor = at.y + 4;
     for k in 0..16 {
         for (x, z) in [(k, -1), (k, 16), (-1, k), (16, k)] {
-            put_piece(&mut server, "plate_1x1", c::DARK_GREY, id, at + I64Vec3::new(x * 10, 0, z * 10), true);
-            put_piece(&mut server, "brick_1x1", c::DARK_GREY, id, at + I64Vec3::new(x * 10, 4, z * 10), true);
+            put_piece(
+                &mut server,
+                "plate_1x1",
+                c::DARK_GREY,
+                id,
+                at + I64Vec3::new(x * 10, 0, z * 10),
+                true,
+            );
+            put_piece(
+                &mut server,
+                "brick_1x1",
+                c::DARK_GREY,
+                id,
+                at + I64Vec3::new(x * 10, 4, z * 10),
+                true,
+            );
         }
     }
     // A column of water 4 × 4 studs, 12 plates high, in the middle.
@@ -3342,13 +3363,23 @@ fn spilt_water_spreads_level_and_keeps_its_volume() {
     let volume = |server: &Server| -> i64 {
         (cz - 10..cz + 14)
             .flat_map(|z| (cx - 10..cx + 14).map(move |x| (x, z)))
-            .flat_map(|(x, z)| server.world.water_spans(x, z, (floor - 40) * q, (floor + 200) * q))
+            .flat_map(|(x, z)| {
+                server
+                    .world
+                    .water_spans(x, z, (floor - 40) * q, (floor + 200) * q)
+            })
             .map(|(lo, hi, _)| hi - lo)
             .sum()
     };
     for z in cz..cz + 4 {
         for x in cx..cx + 4 {
-            server.world.set_water(x, z, floor * q, (floor + 48) * q, &[(floor * q, (floor + 48) * q, false)]);
+            server.world.set_water(
+                x,
+                z,
+                floor * q,
+                (floor + 48) * q,
+                &[(floor * q, (floor + 48) * q, false)],
+            );
         }
     }
     server.stir(WorldBox {
@@ -3369,7 +3400,12 @@ fn spilt_water_spreads_level_and_keeps_its_volume() {
     let levels: Vec<i64> = (0..16)
         .flat_map(|z| (0..16).map(move |x| (x, z)))
         .map(|(x, z)| {
-            let s = server.world.water_spans(at.x / 10 + x, at.z / 10 + z, floor * q, (floor + 200) * q);
+            let s = server.world.water_spans(
+                at.x / 10 + x,
+                at.z / 10 + z,
+                floor * q,
+                (floor + 200) * q,
+            );
             s.iter().map(|(lo, hi, _)| hi - lo).sum::<i64>()
         })
         .collect();
@@ -3377,4 +3413,38 @@ fn spilt_water_spreads_level_and_keeps_its_volume() {
     eprintln!("levels {lo}..{hi} steps after {ticks} ticks");
     assert!(lo > 0, "reaches the walls");
     assert!(hi - lo <= 2 * q, "level to within two units: {lo}..{hi}");
+
+    // A plate of natural water under a film of loose: the loose sinks
+    // in, and the natural stays as it was.
+    for z in 0..16 {
+        for x in 0..16 {
+            let (x, z) = (at.x / 10 + x, at.z / 10 + z);
+            let (a, b, c) = (floor * q, (floor + 4) * q, (floor + 6) * q);
+            server
+                .world
+                .set_water(x, z, a, (floor + 200) * q, &[(a, b, true), (b, c, false)]);
+        }
+    }
+    server.stir(WorldBox {
+        min: I64Vec3::new(at.x, floor, at.z),
+        max: I64Vec3::new(at.x + 160, floor + 8, at.z + 160),
+    });
+    let mut ticks = 0;
+    while !server.flow.is_empty() && ticks < 3000 {
+        server.tick();
+        ticks += 1;
+    }
+    let (mut natural, mut loose) = (0, 0);
+    for z in 0..16 {
+        for x in 0..16 {
+            for (lo, hi, n) in
+                server
+                    .world
+                    .water_spans(at.x / 10 + x, at.z / 10 + z, floor * q, (floor + 200) * q)
+            {
+                *if n { &mut natural } else { &mut loose } += hi - lo;
+            }
+        }
+    }
+    assert_eq!((natural, loose), (256 * 4 * q, 0), "after {ticks} ticks");
 }
