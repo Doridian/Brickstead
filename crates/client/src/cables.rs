@@ -2,10 +2,11 @@
 //! found under the crosshair.
 
 use glam::{DVec3, I64Vec3, Vec3};
-use superbrick_common::cable::{Cable, CableKind};
+use superbrick_common::cable::{self, Cable, CableKind};
 use superbrick_common::colour;
 use superbrick_common::lattice::SectionPos;
 use superbrick_common::shape::Colour;
+use superbrick_common::shape::ShapeRegistry;
 use superbrick_common::world::World;
 
 /// A corner of a cable's triangles, as `cable.wgsl` reads it: section-
@@ -83,11 +84,20 @@ fn tube(out: &mut Vec<CableVertex>, pts: &[Vec3], radii: &[f32], colour: Colour,
     }
 }
 
-/// The triangles of cable `c`, relative to `origin`.
-pub fn mesh_cable(out: &mut Vec<CableVertex>, c: &Cable, origin: I64Vec3) {
+/// Where cable `c` runs in `world`, relative to `origin`, draped over
+/// what's in its way, and whether it's clear (see [`Cable::path`]).
+pub fn draped(reg: &ShapeRegistry, world: &World, c: &Cable, origin: I64Vec3) -> (Vec<Vec3>, bool) {
+    c.path(origin, |x, z, lo, hi| {
+        cable::column_top(reg, world, x, z, lo, hi)
+    })
+}
+
+/// The triangles of cable `c` running along `pts` (from [`draped`]),
+/// relative to `origin`.
+pub fn mesh_cable(out: &mut Vec<CableVertex>, c: &Cable, origin: I64Vec3, pts: Vec<Vec3>) {
     let kind = c.kind();
     let r = kind.radius();
-    let mut pts = c.curve(origin, c.pieces());
+    let mut pts = pts;
     let (a, b) = ((c.a() - origin).as_vec3(), (c.b() - origin).as_vec3());
     let (da, db) = (c.dir_a().vec().as_vec3(), c.dir_b().vec().as_vec3());
     match kind {
@@ -120,11 +130,13 @@ pub fn mesh_cable(out: &mut Vec<CableVertex>, c: &Cable, origin: I64Vec3) {
 }
 
 /// The triangles of the cables section `pos` keeps.
-pub fn mesh(world: &World, pos: SectionPos) -> Vec<CableVertex> {
+pub fn mesh(reg: &ShapeRegistry, world: &World, pos: SectionPos) -> Vec<CableVertex> {
     let mut out = Vec::new();
     if let Some(s) = world.section(pos) {
         for c in s.cables() {
-            mesh_cable(&mut out, &c.world(pos), pos.origin());
+            let c = c.world(pos);
+            let (pts, _) = draped(reg, world, &c, pos.origin());
+            mesh_cable(&mut out, &c, pos.origin(), pts);
         }
     }
     out
@@ -132,13 +144,19 @@ pub fn mesh(world: &World, pos: SectionPos) -> Vec<CableVertex> {
 
 /// The cable under the crosshair, nearer than `max` along the ray from
 /// `eye` along unit `dir`, and how far.
-pub fn aimed(world: &World, eye: DVec3, dir: DVec3, max: f64) -> Option<(Cable, f64)> {
+pub fn aimed(
+    reg: &ShapeRegistry,
+    world: &World,
+    eye: DVec3,
+    dir: DVec3,
+    max: f64,
+) -> Option<(Cable, f64)> {
     let mut best: Option<(Cable, f64)> = None;
     let here = SectionPos::containing(eye.floor().as_i64vec3());
     for c in world.cables_near(here, 2) {
         let origin = c.a();
         let o = origin.as_dvec3();
-        let pts = c.curve(origin, c.pieces());
+        let (pts, _) = draped(reg, world, &c, origin);
         let reach = c.kind().radius() as f64 + 2.0;
         for w in pts.windows(2) {
             let (p, q) = (w[0].as_dvec3() + o, w[1].as_dvec3() + o);
@@ -181,16 +199,17 @@ mod tests {
             CableKind::Wire,
             colour::BLACK,
         );
+        let reg = ShapeRegistry::builtin();
         let mut world = World::new();
         world.add_cable(&c).unwrap();
-        let tris = mesh(&world, c.section());
+        let tris = mesh(&reg, &world, c.section());
         assert!(tris.len() > 100 && tris.len().is_multiple_of(3));
         // Looking down at its middle, where it hangs.
         let mid = c.curve(I64Vec3::ZERO, 2)[1].as_dvec3();
         let eye = mid + DVec3::new(0.0, 100.0, 0.0);
-        let (hit, t) = aimed(&world, eye, DVec3::NEG_Y, 400.0).unwrap();
+        let (hit, t) = aimed(&reg, &world, eye, DVec3::NEG_Y, 400.0).unwrap();
         assert!(hit.same(&c));
         assert!((t - 100.0).abs() < 4.0);
-        assert!(aimed(&world, eye + DVec3::Z * 30.0, DVec3::NEG_Y, 400.0).is_none());
+        assert!(aimed(&reg, &world, eye + DVec3::Z * 30.0, DVec3::NEG_Y, 400.0).is_none());
     }
 }

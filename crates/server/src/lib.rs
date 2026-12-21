@@ -817,12 +817,12 @@ impl Server {
         if !c.valid() {
             return false;
         }
-        for p in [c.a(), c.b()] {
-            self.load_around(WorldBox {
-                min: p - MAX_BRICK_EXTENT as i64,
-                max: p + MAX_BRICK_EXTENT as i64,
-            });
-        }
+        // All it could run through, and the connectors at its ends.
+        let reach = MAX_BRICK_EXTENT as i64 + cable::MAX_LEN / 4;
+        self.load_around(WorldBox {
+            min: c.a().min(c.b()) - reach,
+            max: c.a().max(c.b()) + reach,
+        });
         let kind = c.kind();
         let plugged = |p: I64Vec3, d: Dir| {
             let inside = p - d.vec().as_i64vec3();
@@ -837,7 +837,12 @@ impl Server {
             );
             found
         };
-        plugged(c.a(), c.dir_a())
+        // It mustn't have to go through anything to get there.
+        let (_, clear) = c.path(c.a(), |x, z, lo, hi| {
+            cable::column_top(&self.reg, &self.world, x, z, lo, hi)
+        });
+        clear
+            && plugged(c.a(), c.dir_a())
             && plugged(c.b(), c.dir_b())
             && !self
                 .world

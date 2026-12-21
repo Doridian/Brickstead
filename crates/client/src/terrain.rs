@@ -472,6 +472,22 @@ impl Terrain {
         });
         self.reroof(SectionPos::containing(brick.pos));
         self.relight_near(brick.pos, brick.pos + size);
+        // Cables kept nearby drape over it, or fall where it was.
+        let here = SectionPos::containing(brick.pos);
+        let near: Vec<SectionPos> = (-1..=1)
+            .flat_map(|z| {
+                (-1..=1).flat_map(move |y| (-1..=1).map(move |x| glam::IVec3::new(x, y, z)))
+            })
+            .map(|d| SectionPos(here.0 + d))
+            .filter(|&p| {
+                self.world
+                    .section(p)
+                    .is_some_and(|s| !s.cables().is_empty())
+            })
+            .collect();
+        for p in near {
+            self.relight(p);
+        }
     }
 
     /// Relight the sections that light from or around the box `lo..hi`

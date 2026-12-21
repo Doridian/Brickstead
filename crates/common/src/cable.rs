@@ -7,11 +7,11 @@
 
 use glam::{I64Vec3, IVec3, Vec3};
 
-use crate::lattice::{SectionPos, UNITS_PER_PLATE, UNITS_PER_STUD};
+use crate::lattice::{SectionPos, UNITS_PER_PLATE, UNITS_PER_STUD, WorldBox};
 use crate::orientation::Dir;
 use crate::section::SectionBrick;
 use crate::shape::{Colour, ShapeRegistry};
-use crate::world::Brick;
+use crate::world::{Brick, World};
 
 /// Longest a cable may be, in units, end to end.
 pub const MAX_LEN: i64 = 640;
@@ -250,11 +250,111 @@ impl Cable {
             .collect()
     }
 
-    /// How many pieces to draw it in.
+    /// How many pieces to draw it in: short enough that none passes
+    /// through a plate unseen.
     pub fn pieces(&self) -> usize {
         let len = (self.b() - self.a()).as_vec3().length();
-        ((len / 6.0) as usize).clamp(8, 64)
+        ((len / 3.0) as usize).clamp(8, 160)
     }
+
+    /// Where it runs: its [`curve`](Self::curve), `pieces() + 1` points
+    /// relative to `origin`, draped over whatever is in the way, resting
+    /// on it as a cable lies on the ground. `top(x, z, lo, hi)`: the top
+    /// of the highest solid in the world column at `x`, `z` that reaches
+    /// into heights `lo..hi`. Also whether it's clear: no cable can be
+    /// pulled up above the line between its ends, so where it would have
+    /// to be, it can't be strung.
+    pub fn path(
+        &self,
+        origin: I64Vec3,
+        top: impl Fn(f64, f64, f64, f64) -> Option<f64>,
+    ) -> (Vec<Vec3>, bool) {
+        let n = self.pieces();
+        let mut pts = self.curve(origin, n);
+        let r = self.kind().radius() as f64;
+        let o = origin.as_dvec3();
+        let (a, b) = (pts[0], pts[n]);
+        let line = |i: usize| (a.y + (b.y - a.y) * (i as f32 / n as f32)) as f64 + o.y;
+        // Whatever is between it and the line its ends make holds it up:
+        // it rests on the highest, on its studs.
+        let mut ys: Vec<f64> = pts.iter().map(|p| p.y as f64 + o.y).collect();
+        let mut floor = vec![f64::MIN; n + 1];
+        for i in 1..n {
+            let at = pts[i].as_dvec3() + o;
+            if let Some(t) = top(at.x, at.z, at.y - r, line(i).max(at.y) + r) {
+                floor[i] = t + r + STUD_LIFT;
+                ys[i] = ys[i].max(floor[i]);
+            }
+        }
+        // Bent smoothly over what holds it, never down into it: near
+        // anything it rests on, each point eases towards its neighbours.
+        let near: Vec<bool> = (0..=n)
+            .map(|i| {
+                floor[i.saturating_sub(3)..=(i + 3).min(n)]
+                    .iter()
+                    .any(|&f| f > f64::MIN)
+            })
+            .collect();
+        for _ in 0..12 {
+            for i in 1..n {
+                if near[i] {
+                    let eased = 0.5 * ys[i] + 0.25 * (ys[i - 1] + ys[i + 1]);
+                    ys[i] = eased.max(floor[i]);
+                }
+            }
+        }
+        let mut clear = true;
+        for i in 1..n {
+            if ys[i] > line(i) + r + STUD_LIFT + 0.5 {
+                clear = false;
+            }
+            pts[i].y = (ys[i] - o.y) as f32;
+        }
+        (pts, clear)
+    }
+}
+
+/// How far above what a cable lies on its middle is: its radius, and
+/// the studs it rests on.
+const STUD_LIFT: f64 = 1.8;
+
+/// The top of the highest solid brick box (not water) in the world
+/// column at `x`, `z` that reaches into heights `lo..hi`.
+pub fn column_top(
+    reg: &ShapeRegistry,
+    world: &World,
+    x: f64,
+    z: f64,
+    lo: f64,
+    hi: f64,
+) -> Option<f64> {
+    let (cx, cz) = (x.floor() as i64, z.floor() as i64);
+    let mut top: Option<f64> = None;
+    world.query(
+        reg,
+        WorldBox {
+            min: I64Vec3::new(cx, lo.floor() as i64, cz),
+            max: I64Vec3::new(cx + 1, hi.ceil() as i64 + 1, cz + 1),
+        },
+        |_, b| {
+            if crate::colour::is_water(b.kind.colour) {
+                return;
+            }
+            let Some(shape) = reg.get(b.kind.shape) else {
+                return;
+            };
+            for bx in shape.placed_solid(b.orient) {
+                let (min, max) = (
+                    (b.pos + bx.min.as_i64vec3()).as_dvec3(),
+                    (b.pos + bx.max.as_i64vec3()).as_dvec3(),
+                );
+                if x >= min.x && x < max.x && z >= min.z && z < max.z && max.y > lo && min.y < hi {
+                    top = Some(top.map_or(max.y, |t| t.max(max.y)));
+                }
+            }
+        },
+    );
+    top
 }
 
 /// A cable kept by a section, as stored: its first end section-local.
@@ -340,6 +440,68 @@ mod tests {
                 assert!(cell.cmpge(bounds.min).all() && cell.cmplt(bounds.max).all());
             }
         }
+    }
+
+    /// On the ground, a wire lies on it rather than sagging into it; a
+    /// low step it drapes over; a wall taller than its ends stops it.
+    #[test]
+    fn cables_lie_on_what_is_under_them() {
+        let reg = ShapeRegistry::builtin();
+        let mut world = World::new();
+        let put = |world: &mut World, name: &str, pos: [i64; 3], turns: u8| {
+            let b = connector(&reg, name, pos, turns);
+            world.place(&reg, b).unwrap();
+            b
+        };
+        for x in 0..10 {
+            put(&mut world, "plate_4x4", [x * 40, 0, 0], 0);
+        }
+        // Facing each other along x, 30 studs apart.
+        let towards = |d: Dir| {
+            (0..4)
+                .find(|&t| Orientation::yaw(t).apply_dir(Dir::NegZ) == d)
+                .unwrap()
+        };
+        let a = put(
+            &mut world,
+            "wire_connector",
+            [20, 4, 10],
+            towards(Dir::PosX),
+        );
+        let b = put(
+            &mut world,
+            "wire_connector",
+            [340, 4, 10],
+            towards(Dir::NegX),
+        );
+        let (ea, eb) = (exit(&reg, &a).unwrap(), exit(&reg, &b).unwrap());
+        let c = Cable::new((ea.0, ea.1), (eb.0, eb.1), CableKind::Wire, Colour(1));
+        let top = |x, z, lo, hi| column_top(&reg, &world, x, z, lo, hi);
+        let (pts, clear) = c.path(I64Vec3::ZERO, top);
+        assert!(clear);
+        let r = CableKind::Wire.radius();
+        let low = pts.iter().map(|p| p.y).fold(f32::MAX, f32::min);
+        // On the plates' studs: their top is 4.
+        assert!(low >= 4.0 + r, "{low}");
+        assert!(low < 4.0 + r + 2.5, "lying on them: {low}");
+        // A low step in the way: draped over.
+        let mut stepped = world.clone();
+        stepped
+            .place(&reg, connector(&reg, "plate_1x4", [180, 4, 10], 0))
+            .unwrap();
+        let (_, clear) = c.path(I64Vec3::ZERO, |x, z, lo, hi| {
+            column_top(&reg, &stepped, x, z, lo, hi)
+        });
+        assert!(clear);
+        // A wall: no way through.
+        let mut walled = world.clone();
+        walled
+            .place(&reg, connector(&reg, "brick_1x4", [180, 4, 10], 0))
+            .unwrap();
+        let (_, clear) = c.path(I64Vec3::ZERO, |x, z, lo, hi| {
+            column_top(&reg, &walled, x, z, lo, hi)
+        });
+        assert!(!clear);
     }
 
     #[test]

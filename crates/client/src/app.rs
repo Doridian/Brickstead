@@ -431,9 +431,11 @@ impl App {
             let Some(renderer) = &mut self.renderer else {
                 return;
             };
-            let mesh = cable.map(|c| {
+            let mesh = cable.zip(self.session.terrain()).map(|(c, t)| {
                 let mut mesh = crate::mesh::SectionMesh::default();
-                crate::cables::mesh_cable(&mut mesh.cables, &c, c.section().origin());
+                let origin = c.section().origin();
+                let (pts, _) = crate::cables::draped(t.registry(), t.world(), &c, origin);
+                crate::cables::mesh_cable(&mut mesh.cables, &c, origin, pts);
                 (c.section(), mesh)
             });
             renderer.set_ghost(mesh.as_ref().map(|(p, m)| (*p, m)));
@@ -631,7 +633,8 @@ impl App {
             Some((p.round().as_i64vec3(), face))
         })?;
         let c = Cable::new((start, sd), end, kind, cable_colour(kind));
-        c.valid().then_some(c)
+        let t = self.session.terrain()?;
+        (c.valid() && crate::cables::draped(t.registry(), t.world(), &c, c.a()).1).then_some(c)
     }
 
     /// Right click with a spool: start a cable at a connector, or finish
@@ -660,6 +663,15 @@ impl App {
                 "that's too far: cables reach {} studs",
                 cable::MAX_LEN / superbrick_common::lattice::UNITS_PER_STUD as i64
             ));
+            return;
+        }
+        let clear = self
+            .session
+            .terrain()
+            .is_some_and(|t| crate::cables::draped(t.registry(), t.world(), &c, c.a()).1);
+        if !clear {
+            self.chat
+                .push("something's in the way: a cable can't be pulled up over it".into());
             return;
         }
         self.cable_start = None;
@@ -695,9 +707,13 @@ impl App {
         // A cable in front of what's aimed at comes down first.
         if button == MouseButton::Left {
             let brick_at = terrain.raycast(eye, dir, crate::build::REACH).map(|h| h.2);
-            if let Some((c, at)) =
-                crate::cables::aimed(terrain.world(), eye, dir, crate::build::REACH)
-                && brick_at.is_none_or(|b| at < b)
+            if let Some((c, at)) = crate::cables::aimed(
+                terrain.registry(),
+                terrain.world(),
+                eye,
+                dir,
+                crate::build::REACH,
+            ) && brick_at.is_none_or(|b| at < b)
             {
                 let op = EditOp::Uncable(c);
                 self.edit_sound(op);

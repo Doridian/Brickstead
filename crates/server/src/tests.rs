@@ -1432,6 +1432,46 @@ fn logic_demo() {
         let section = server.world.add_cable(&cable).unwrap();
         server.touched(section);
     }
+    // And a wire along the ground in front, which lies on it.
+    let mut ground = |name: &str, x: i64, d: Dir| {
+        let (gx, gz) = (x0 + x, z0 - 60);
+        let gy = server.wg.surface_height(gx, gz);
+        let b = Brick {
+            kind: superbrick_common::shape::BrickKind {
+                shape: server.reg.by_name(name).unwrap(),
+                colour: c::RED,
+            },
+            pos: I64Vec3::new(gx, gy, gz),
+            orient: facing(d),
+            flags: Default::default(),
+        };
+        server.load_around(WorldBox {
+            min: b.pos - 400,
+            max: b.pos + 400,
+        });
+        // Up from there to where it fits, on the ground.
+        let (b, r) = (0..40)
+            .find_map(|k| {
+                let b = Brick {
+                    pos: b.pos + I64Vec3::Y * 4 * k,
+                    ..b
+                };
+                Some((b, server.world.place(&server.reg, b).ok()?))
+            })
+            .unwrap_or_else(|| panic!("{name}: nowhere to put it"));
+        server.touched(r.section);
+        eprintln!("{name} on the ground at {:?}", b.pos);
+        b
+    };
+    let g_a = ground("wire_connector", 60, Dir::PosX);
+    let g_b = ground("wire_connector", 220, Dir::NegX);
+    let wire = Cable::new(exit(&g_a), exit(&g_b), CableKind::Wire, c::BLACK);
+    let (_, clear) = wire.path(wire.a(), |x, z, lo, hi| {
+        superbrick_common::cable::column_top(&server.reg, &server.world, x, z, lo, hi)
+    });
+    eprintln!("ground wire clear: {clear}");
+    let section = server.world.add_cable(&wire).unwrap();
+    server.touched(section);
     drop(server);
 }
 

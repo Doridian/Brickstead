@@ -253,7 +253,7 @@ pub fn mesh_section(reg: &ShapeRegistry, world: &World, pos: SectionPos) -> Sect
             side.studs.push((p[(a + 1) % 3], p[(a + 2) % 3], colour.0));
         }
     }
-    let cables = crate::cables::mesh(world, pos);
+    let cables = crate::cables::mesh(reg, world, pos);
     let Some(extent) = extent else {
         return SectionMesh {
             cables,
