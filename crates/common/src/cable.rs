@@ -7,7 +7,7 @@
 
 use glam::{I64Vec3, IVec3, Vec3};
 
-use crate::lattice::{SectionPos, UNITS_PER_PLATE, UNITS_PER_STUD, WorldBox};
+use crate::lattice::{SectionPos, WorldBox};
 use crate::orientation::Dir;
 use crate::section::SectionBrick;
 use crate::shape::{Colour, ShapeRegistry};
@@ -20,11 +20,7 @@ pub const MIN_LEN: i64 = 10;
 /// Most cables a section keeps.
 pub const MAX_PER_SECTION: usize = 256;
 /// The size of a cell, in units.
-pub const CELL: I64Vec3 = I64Vec3::new(
-    UNITS_PER_STUD as i64,
-    UNITS_PER_PLATE as i64,
-    UNITS_PER_STUD as i64,
-);
+pub const CELL: I64Vec3 = crate::power::CELL;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, bitcode::Encode, bitcode::Decode)]
 pub enum CableKind {
@@ -106,6 +102,58 @@ const FIBER_EXITS: &[(IVec3, Dir)] = &[
     (IVec3::new(5, 6, 10), Dir::PosZ),
 ];
 
+/// Logic parts (§5.3) take fibres where they'd meet a light pipe: in the
+/// middle of a 2 × 2 plate's sides, near the bottom (its front first),
+/// and a hub on top too.
+const HUB_EXITS: &[(IVec3, Dir)] = &[
+    (IVec3::new(10, 2, 20), Dir::PosZ),
+    (IVec3::new(10, 2, 0), Dir::NegZ),
+    (IVec3::new(0, 2, 10), Dir::NegX),
+    (IVec3::new(20, 2, 10), Dir::PosX),
+    (IVec3::new(10, 4, 10), Dir::PosY),
+];
+/// A key sensor's sides, as a hub's, and the top of its cap.
+const KEY_EXITS: &[(IVec3, Dir)] = &[
+    (IVec3::new(10, 2, 20), Dir::PosZ),
+    (IVec3::new(10, 2, 0), Dir::NegZ),
+    (IVec3::new(0, 2, 10), Dir::NegX),
+    (IVec3::new(20, 2, 10), Dir::PosX),
+    (IVec3::new(10, 8, 10), Dir::PosY),
+];
+/// A gate's output at its front, and its inputs at its sides.
+const GATE_EXITS: &[(IVec3, Dir)] = &[
+    (IVec3::new(10, 2, 20), Dir::PosZ),
+    (IVec3::new(0, 2, 10), Dir::NegX),
+    (IVec3::new(20, 2, 10), Dir::PosX),
+];
+/// A NOT gate's output at its front, and its input at its back.
+const NOT_EXITS: &[(IVec3, Dir)] = &[
+    (IVec3::new(10, 2, 20), Dir::PosZ),
+    (IVec3::new(10, 2, 0), Dir::NegZ),
+];
+/// A switch's ends and sides (a 1 × 2 plate).
+const SWITCH_EXITS: &[(IVec3, Dir)] = &[
+    (IVec3::new(5, 2, 20), Dir::PosZ),
+    (IVec3::new(5, 2, 0), Dir::NegZ),
+    (IVec3::new(0, 2, 10), Dir::NegX),
+    (IVec3::new(10, 2, 10), Dir::PosX),
+];
+/// A daylight sensor's sides (a 1 × 1 plate).
+const SENSOR_EXITS: &[(IVec3, Dir)] = &[
+    (IVec3::new(5, 2, 10), Dir::PosZ),
+    (IVec3::new(5, 2, 0), Dir::NegZ),
+    (IVec3::new(0, 2, 5), Dir::NegX),
+    (IVec3::new(10, 2, 5), Dir::PosX),
+];
+/// A motor's inputs: the marks along either side, forwards (the half
+/// nearest its output) first.
+const MOTOR_EXITS: &[(IVec3, Dir)] = &[
+    (IVec3::new(20, 10, 12), Dir::PosX),
+    (IVec3::new(0, 10, 12), Dir::NegX),
+    (IVec3::new(20, 10, 26), Dir::PosX),
+    (IVec3::new(0, 10, 26), Dir::NegX),
+];
+
 /// A pulley's middle, on its axis (which is -z, as a gear's), for each
 /// size.
 const PULLEY_SMALL_EXITS: &[(IVec3, Dir)] = &[(IVec3::new(10, 10, 5), Dir::NegZ)];
@@ -119,6 +167,16 @@ fn exits_local(name: &str) -> Option<(&'static [(IVec3, Dir)], CableKind)> {
     match name {
         "wire_connector" => Some((WIRE_EXITS, CableKind::Wire)),
         "fiber_holder" => Some((FIBER_EXITS, CableKind::Fiber)),
+        "fiber_hub" => Some((HUB_EXITS, CableKind::Fiber)),
+        "gate_and" | "gate_or" | "gate_xor" => Some((GATE_EXITS, CableKind::Fiber)),
+        "gate_not" => Some((NOT_EXITS, CableKind::Fiber)),
+        "relay" => Some((&HUB_EXITS[..4], CableKind::Fiber)),
+        "key_w" | "key_a" | "key_s" | "key_d" | "key_space" | "key_shift" => {
+            Some((KEY_EXITS, CableKind::Fiber))
+        }
+        "switch_off" | "switch_on" => Some((SWITCH_EXITS, CableKind::Fiber)),
+        "daylight_sensor" => Some((SENSOR_EXITS, CableKind::Fiber)),
+        "motor" => Some((MOTOR_EXITS, CableKind::Fiber)),
         "pulley_small" => Some((PULLEY_SMALL_EXITS, CableKind::Belt)),
         "pulley_large" => Some((PULLEY_LARGE_EXITS, CableKind::Belt)),
         _ => None,
@@ -339,6 +397,23 @@ impl Cable {
         ]
     }
 
+    /// The same cable with its ends moved by `at` and turned by `dir`: set
+    /// down with the bricks it's strung between.
+    pub fn moved(&self, at: impl Fn(I64Vec3) -> I64Vec3, dir: impl Fn(Dir) -> Dir) -> Cable {
+        Cable::new(
+            (at(self.a()), dir(self.dir_a())),
+            (at(self.b()), dir(self.dir_b())),
+            self.kind(),
+            Colour(self.colour),
+        )
+    }
+
+    /// The cells just outside its ends, past the faces it leaves from.
+    pub fn outer_cells(&self) -> [I64Vec3; 2] {
+        let outside = |p: I64Vec3, d: Dir| (p + d.vec().as_i64vec3()).div_euclid(CELL);
+        [outside(self.a(), self.dir_a()), outside(self.b(), self.dir_b())]
+    }
+
     /// Points along it, `n + 1` of them from `a` to `b`, relative to
     /// `origin`: it leaves each connector straight, then curves, and
     /// hangs between.
@@ -402,6 +477,7 @@ impl Cable {
         // Whatever is between it and the line its ends make holds it up:
         // it rests on the highest, on its studs.
         let mut ys: Vec<f64> = pts.iter().map(|p| p.y as f64 + o.y).collect();
+        let hangs = ys.clone();
         let mut floor = vec![f64::MIN; n + 1];
         for i in 1..n {
             let at = pts[i].as_dvec3() + o;
@@ -429,7 +505,9 @@ impl Cable {
         }
         let mut clear = true;
         for i in 1..n {
-            if ys[i] > line(i) + r + STUD_LIFT + 0.5 {
+            // Pushed up past both where it would hang and the line between
+            // its ends: something's in its way.
+            if floor[i] > line(i).max(hangs[i]) + r + STUD_LIFT + 0.5 {
                 clear = false;
             }
             pts[i].y = (ys[i] - o.y) as f32;

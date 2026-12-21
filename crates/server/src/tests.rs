@@ -862,6 +862,11 @@ fn a_seat_drives_what_is_built_around_it_and_parks_when_left() {
         .expect("riding");
     assert_eq!(ride.forward, [0.0, 0.0, -1.0]);
     assert_eq!(edits(&msgs).len(), 2, "both lifted out");
+    assert!(
+        msgs.iter()
+            .any(|m| matches!(m, ServerMsg::Chat(t) if t.starts_with("nothing aboard drives it"))),
+        "told it can't go anywhere"
+    );
     let body = server.constructs[0].body;
     let (start, _) = server.physics.pose(body);
 
@@ -876,32 +881,16 @@ fn a_seat_drives_what_is_built_around_it_and_parks_when_left() {
         "not flying off: {start} -> {hover}"
     );
 
-    // Forwards is -z.
+    // Nothing drives it: W does nothing.
     a.send(ClientMsg::Drive {
-        throttle: 1,
-        steer: 0,
-        climb: 0,
+        keys: superbrick_common::power::Key::Forward.bit(),
     })
     .unwrap();
     for _ in 0..45 {
         server.tick();
     }
     let (ahead, _) = server.physics.pose(body);
-    assert!(ahead.z < hover.z - 200.0, "drove: {hover} -> {ahead}");
-
-    // Steering left turns it anticlockwise from above.
-    a.send(ClientMsg::Drive {
-        throttle: 0,
-        steer: 1,
-        climb: 0,
-    })
-    .unwrap();
-    for _ in 0..20 {
-        server.tick();
-    }
-    let (_, rot) = server.physics.pose(body);
-    let f = rot * DVec3::NEG_Z;
-    assert!(f.x < -0.3, "turned left: {f}");
+    assert!((ahead - hover).length() < 30.0, "stayed: {hover} -> {ahead}");
 
     // Getting out leaves it parked, still a body.
     drain(&a);
@@ -998,27 +987,19 @@ fn a_car_rolls_on_wheels_its_motor_turns() {
         })
         .expect("riding");
     assert_eq!(ride.forward, [-1.0, 0.0, 0.0]);
-    a.send(ClientMsg::Drive {
-        throttle: 1,
-        steer: 0,
-        climb: 0,
-    })
-    .unwrap();
+    // Its motor isn't wired to anything, so it runs on its own.
     for _ in 0..60 {
         server.tick();
     }
     let (ahead, _) = server.physics.pose(body);
     // At most as fast as its wheel turns: 1.5 turns a second on a 30
-    // unit wheel is about 280 units a second.
-    let moved = start.x - ahead.x;
-    assert!(moved > 300.0, "rolled: {start} -> {ahead}");
+    // unit wheel is about 280 units a second. Driven at one corner, it
+    // swings round as it goes.
+    let moved = (ahead - start).with_y(0.0).length();
+    assert!(moved > 150.0, "rolled: {start} -> {ahead}");
     assert!(
         moved < 2.0 * 283.0 + 20.0,
         "no faster than its wheel: {start} -> {ahead}"
-    );
-    assert!(
-        (ahead.z - start.z).abs() < 50.0,
-        "straight: {start} -> {ahead}"
     );
 }
 
@@ -1783,67 +1764,103 @@ fn facing(d: superbrick_common::orientation::Dir) -> superbrick_common::orientat
         .unwrap()
 }
 
+/// The `k`-th of `b`'s cable exits facing `d`: for a motor facing that
+/// way, 0 is its forward input and 1 its backward.
+fn exit_of(reg: &ShapeRegistry, b: &Brick, d: superbrick_common::orientation::Dir, k: usize) -> (I64Vec3, superbrick_common::orientation::Dir) {
+    cable::exits(reg, b)
+        .unwrap_or_else(|| panic!("{b:?} takes no cable"))
+        .0
+        .into_iter()
+        .filter(|e| e.1 == d)
+        .nth(k)
+        .unwrap_or_else(|| panic!("{b:?} has no exit {k} facing {d:?}"))
+}
+
+/// A fibre between two exits.
+fn fiber(
+    a: (I64Vec3, superbrick_common::orientation::Dir),
+    b: (I64Vec3, superbrick_common::orientation::Dir),
+) -> Cable {
+    Cable::new(a, b, cable::CableKind::Fiber, superbrick_common::colour::WHITE)
+}
+
+/// A showroom vehicle: its name, bricks, the fibres between them, and its
+/// seat.
+type Vehicle = (&'static str, Vec<Brick>, Vec<Cable>, Brick);
+
 /// The vehicles of the showroom, each its bricks with `at` the bottom
 /// corner of its footprint (where its wheels or plates meet the ground),
-/// and its seat. All face -z.
-fn vehicles(reg: &ShapeRegistry, at: I64Vec3) -> Vec<(&'static str, Vec<Brick>, Brick)> {
+/// and its seat. All face -z, and are driven by key sensors (§5.3) wired
+/// to their motors: W and S forwards and back, A and D turning by running
+/// their sides against each other, and the helicopter's Space and Shift
+/// up and down.
+fn vehicles(reg: &ShapeRegistry, at: I64Vec3) -> Vec<Vehicle> {
     use superbrick_common::colour as c;
     use superbrick_common::orientation::{Dir, Orientation};
     let id = Orientation::IDENTITY;
     let v = |x: i64, y: i64, z: i64| at + I64Vec3::new(x, y, z);
+    let key = |name: &str, x: i64, y: i64, z: i64| piece(reg, name, c::DARK_GREY, id, v(x, y, z));
     let mut out = Vec::new();
 
-    // A hovercraft: a deck of plates, a seat, a windscreen of slopes.
+    // A hovercraft: a copper deck with a seat and a windscreen, and at its
+    // back two motors on pillars, each turning a propeller that pushes it.
+    // Forwards they push it forwards; one each way turns it.
     {
-        let mut b = Vec::new();
-        b.push(piece(reg, "plate_8x8", c::MEDIUM_BLUE, id, v(0, 0, 0)));
-        b.push(piece(
-            reg,
-            "plate_4x8",
-            c::MEDIUM_BLUE,
-            facing(Dir::NegX),
-            v(0, 0, 80),
-        ));
+        let mut b = vec![
+            piece(reg, "plate_8x8", c::COPPER, id, v(0, 0, 0)),
+            piece(reg, "plate_4x8", c::COPPER, facing(Dir::NegX), v(0, 0, 80)),
+        ];
         let seat = piece(reg, "seat_2x2", c::BLACK, id, v(30, 4, 50));
         b.push(seat);
         b.push(piece(reg, "slope_2x2", c::WHITE, id, v(30, 4, 30)));
-        // Across the seam, holding the deck together.
-        b.push(piece(
-            reg,
-            "brick_2x4",
-            c::RED,
-            facing(Dir::NegX),
-            v(0, 4, 70),
-        ));
-        b.push(piece(
-            reg,
-            "brick_2x4",
-            c::RED,
-            facing(Dir::NegX),
-            v(40, 4, 70),
-        ));
-        out.push(("hovercraft", b, seat));
+        b.push(piece(reg, "battery_2x2", c::BLACK, id, v(30, 4, 10)));
+        let mut motors = Vec::new();
+        for x in [0, 60] {
+            // Across the deck's seam, holding it together.
+            b.push(piece(reg, "brick_2x4", c::COPPER, id, v(x, 4, 70)));
+            b.push(piece(reg, "brick_2x4", c::COPPER, id, v(x, 16, 70)));
+            let m = piece(reg, "motor", c::DARK_GREY, facing(Dir::PosZ), v(x, 28, 70));
+            b.push(m);
+            motors.push(m);
+            b.push(piece(reg, "propeller", c::WHITE, id, v(x - 20, 8, 110)));
+        }
+        // Key sensors on the motors, each with a fibre from its inner side
+        // to its own motor and one from its top to the other: a fibre to
+        // each from a place of its own, so their signals stay apart.
+        let (w, s, a, d) = (
+            key("key_w", 0, 48, 70),
+            key("key_s", 0, 48, 90),
+            key("key_a", 60, 48, 70),
+            key("key_d", 60, 48, 90),
+        );
+        b.extend([w, s, a, d]);
+        let (left, right) = (motors[0], motors[1]);
+        let l = |k| exit_of(reg, &left, Dir::PosX, k);
+        let r = |k| exit_of(reg, &right, Dir::NegX, k);
+        let top = |k: &Brick| exit_of(reg, k, Dir::PosY, 0);
+        let (ls, rs) = (
+            |k: &Brick| exit_of(reg, k, Dir::PosX, 0),
+            |k: &Brick| exit_of(reg, k, Dir::NegX, 0),
+        );
+        let cables = vec![
+            fiber(ls(&w), l(0)),
+            fiber(top(&w), r(0)),
+            fiber(ls(&s), l(1)),
+            fiber(top(&s), r(1)),
+            fiber(rs(&a), r(0)),
+            fiber(top(&a), l(1)),
+            fiber(rs(&d), r(1)),
+            fiber(top(&d), l(0)),
+        ];
+        out.push(("hovercraft", b, cables, seat));
     }
 
-    // A buggy: a copper chassis with a motor turning each of its four
-    // wheels, a battery, and a seat between.
-    let chassis = |b: &mut Vec<Brick>, colour| {
-        b.push(piece(reg, "plate_8x8", colour, id, v(0, 16, 0)));
-        b.push(piece(
-            reg,
-            "plate_4x8",
-            colour,
-            facing(Dir::NegX),
-            v(0, 16, 80),
-        ));
+    // A copper chassis on which motors at its corners turn wheels.
+    let chassis = |b: &mut Vec<Brick>| {
+        b.push(piece(reg, "plate_8x8", c::COPPER, id, v(0, 16, 0)));
+        b.push(piece(reg, "plate_4x8", c::COPPER, facing(Dir::NegX), v(0, 16, 80)));
         // Under the seam, holding them together.
-        b.push(piece(
-            reg,
-            "plate_2x8",
-            colour,
-            facing(Dir::NegX),
-            v(0, 12, 70),
-        ));
+        b.push(piece(reg, "plate_2x8", c::COPPER, facing(Dir::NegX), v(0, 12, 70)));
     };
     // Wheels on axles out of either side at axle height (30, z + 10): the
     // part at the side `x` (its face there), looking out along `d`.
@@ -1856,92 +1873,117 @@ fn vehicles(reg: &ShapeRegistry, at: I64Vec3) -> Vec<(&'static str, Vec<Brick>, 
         b.push(piece(reg, "axle_1", c::BLACK, facing(d), v(ax, 20, z)));
         b.push(piece(reg, "wheel", c::BLACK, facing(d), v(wx, 0, z - 20)));
     };
+    // The motors on the left are the right's mirror image: running
+    // forwards, they'd roll it back. So W runs the left ones backwards
+    // and the right ones forwards; A runs both forwards, turning it left.
+    // Each pair of key sensors drives a motor input through fibres, the
+    // key sensors in a row in front of the motors they drive; `row` is
+    // the keys over the left motor's forward and backward inputs, then
+    // the right's backward and forward ones.
+    let keys = |b: &mut Vec<Brick>, cables: &mut Vec<Cable>, z: i64, row: [&str; 4], toward: Dir, left: Brick, right: Brick| {
+        for (n, name) in row.into_iter().enumerate() {
+            let k = key(name, 20 * n as i64, 20, z);
+            b.push(k);
+            let back = superbrick_common::orientation::Dir::from_vec(-toward.vec()).unwrap();
+            let input = match n {
+                0 => exit_of(reg, &left, back, 0),
+                1 => exit_of(reg, &left, back, 1),
+                2 => exit_of(reg, &right, back, 1),
+                _ => exit_of(reg, &right, back, 0),
+            };
+            cables.push(fiber(exit_of(reg, &k, toward, 0), input));
+        }
+    };
+
+    // A buggy: a motor turning each wheel, two rows of key sensors
+    // between, the seat and battery up on the motors.
     {
         let mut b = Vec::new();
-        chassis(&mut b, c::COPPER);
+        let mut cables = Vec::new();
+        chassis(&mut b);
+        let mut m = Vec::new();
         for z in [0, 100] {
-            b.push(piece(
-                reg,
-                "motor",
-                c::DARK_GREY,
-                facing(Dir::NegX),
-                v(0, 20, z),
-            ));
-            b.push(piece(
-                reg,
-                "motor",
-                c::DARK_GREY,
-                facing(Dir::PosX),
-                v(40, 20, z),
-            ));
+            let (l, r) = (
+                piece(reg, "motor", c::DARK_GREY, facing(Dir::NegX), v(0, 20, z)),
+                piece(reg, "motor", c::DARK_GREY, facing(Dir::PosX), v(40, 20, z)),
+            );
+            b.extend([l, r]);
+            m.push((l, r));
             side(&mut b, 0, z, Dir::NegX);
             side(&mut b, 80, z, Dir::PosX);
         }
-        let seat = piece(reg, "seat_2x2", c::BLACK, id, v(30, 20, 50));
+        let ((lf, rf), (lr, rr)) = (m[0], m[1]);
+        keys(&mut b, &mut cables, 30, ["key_s", "key_w", "key_d", "key_a"], Dir::NegZ, lf, rf);
+        keys(&mut b, &mut cables, 70, ["key_a", "key_d", "key_s", "key_w"], Dir::PosZ, lr, rr);
+        // The front motors' inputs joined to the back ones'.
+        for k in 0..2 {
+            cables.push(fiber(exit_of(reg, &lf, Dir::PosZ, k), exit_of(reg, &lr, Dir::NegZ, k)));
+            cables.push(fiber(exit_of(reg, &rf, Dir::PosZ, k), exit_of(reg, &rr, Dir::NegZ, k)));
+        }
+        let seat = piece(reg, "seat_2x2", c::BLACK, id, v(30, 40, 0));
         b.push(seat);
-        b.push(piece(reg, "battery_2x2", c::BLACK, id, v(30, 20, 70)));
-        b.push(piece(reg, "slope_2x2", c::YELLOW, id, v(30, 20, 30)));
-        out.push(("buggy", b, seat));
+        b.push(piece(reg, "battery_2x2", c::BLACK, id, v(30, 40, 100)));
+        b.push(piece(reg, "slope_2x2", c::YELLOW, id, v(10, 40, 0)));
+        out.push(("buggy", b, cables, seat));
     }
 
     // A cart: motors on its back wheels only; its front wheels turn
-    // freely in bearings. Panels on top, so it runs on sunshine.
+    // freely in bearings. Panels on the motors, so it runs on sunshine.
     {
         let mut b = Vec::new();
-        chassis(&mut b, c::COPPER);
-        b.push(piece(
-            reg,
-            "bearing",
-            c::LIGHT_GREY,
-            facing(Dir::NegX),
-            v(0, 20, 0),
-        ));
-        b.push(piece(
-            reg,
-            "bearing",
-            c::LIGHT_GREY,
-            facing(Dir::PosX),
-            v(60, 20, 0),
-        ));
+        let mut cables = Vec::new();
+        chassis(&mut b);
+        b.push(piece(reg, "bearing", c::LIGHT_GREY, facing(Dir::NegX), v(0, 20, 0)));
+        b.push(piece(reg, "bearing", c::LIGHT_GREY, facing(Dir::PosX), v(60, 20, 0)));
         side(&mut b, 0, 0, Dir::NegX);
         side(&mut b, 80, 0, Dir::PosX);
-        b.push(piece(
-            reg,
-            "motor",
-            c::DARK_GREY,
-            facing(Dir::NegX),
-            v(0, 20, 100),
-        ));
-        b.push(piece(
-            reg,
-            "motor",
-            c::DARK_GREY,
-            facing(Dir::PosX),
-            v(40, 20, 100),
-        ));
+        let (l, r) = (
+            piece(reg, "motor", c::DARK_GREY, facing(Dir::NegX), v(0, 20, 100)),
+            piece(reg, "motor", c::DARK_GREY, facing(Dir::PosX), v(40, 20, 100)),
+        );
+        b.extend([l, r]);
         side(&mut b, 0, 100, Dir::NegX);
         side(&mut b, 80, 100, Dir::PosX);
-        let seat = piece(reg, "seat_2x2", c::BLACK, id, v(30, 20, 50));
+        // A row of key sensors before the motors, each wired from its back
+        // to the input in front of it and from its top across to the
+        // other motor's: a fibre to each from a place of its own, so
+        // their signals stay apart.
+        keys(&mut b, &mut cables, 60, ["key_s", "key_w", "key_d", "key_a"], Dir::PosZ, l, r);
+        let row: Vec<Brick> = b[b.len() - 4..].to_vec();
+        let ins = |m: &Brick, k| exit_of(reg, m, Dir::NegZ, k);
+        for (k, to) in row.iter().zip([ins(&r, 1), ins(&r, 0), ins(&l, 1), ins(&l, 0)]) {
+            cables.push(fiber(exit_of(reg, k, Dir::PosY, 0), to));
+        }
+        let seat = piece(reg, "seat_2x2", c::BLACK, id, v(30, 20, 40));
         b.push(seat);
-        b.push(piece(reg, "solar_panel_2x2", c::BLACK, id, v(0, 20, 60)));
-        b.push(piece(reg, "solar_panel_2x2", c::BLACK, id, v(60, 20, 60)));
-        out.push(("cart", b, seat));
+        b.push(piece(reg, "solar_panel_2x2", c::BLACK, id, v(0, 20, 30)));
+        b.push(piece(reg, "solar_panel_2x2", c::BLACK, id, v(60, 20, 30)));
+        out.push(("cart", b, cables, seat));
     }
 
     // A helicopter: a motor stood on end on a copper deck, with a battery,
-    // turning a rotor over the seat.
+    // turning a rotor over the seat. Space runs it forwards, lifting it;
+    // Shift backwards, letting it down; neither holds it where it is.
     {
         let up = Orientation::nearest(glam::DQuat::from_rotation_x(std::f64::consts::FRAC_PI_2));
         let seat = piece(reg, "seat_2x2", c::RED, id, v(30, 4, 60));
+        let motor = piece(reg, "motor", c::DARK_GREY, up, v(30, 4, 30));
+        let (space, shift) = (key("key_space", 10, 4, 30), key("key_shift", 50, 4, 30));
         let b = vec![
             piece(reg, "plate_8x8", c::COPPER, id, v(0, 0, 0)),
-            piece(reg, "motor", c::DARK_GREY, up, v(30, 4, 30)),
+            motor,
             piece(reg, "rotor", c::DARK_GREY, up, v(-20, 44, -20)),
             piece(reg, "battery_2x2", c::BLACK, id, v(0, 4, 0)),
             seat,
             piece(reg, "slope_2x2", c::RED, id, v(30, 4, 0)),
+            space,
+            shift,
         ];
-        out.push(("helicopter", b, seat));
+        let cables = vec![
+            fiber(exit_of(reg, &space, Dir::PosY, 0), exit_of(reg, &motor, Dir::NegX, 0)),
+            fiber(exit_of(reg, &shift, Dir::PosY, 0), exit_of(reg, &motor, Dir::PosX, 1)),
+        ];
+        out.push(("helicopter", b, cables, seat));
     }
     out
 }
@@ -1969,11 +2011,11 @@ fn showroom(server: &mut Server) -> Vec<(&'static str, u32, Brick)> {
             max: I64Vec3::new(corner.x, top, corner.z) + 600,
         });
         // Up from just over the ground until it's clear of trees and all.
-        let (name, bricks, seat) = (0..40)
+        let (name, bricks, cables, seat) = (0..40)
             .map(|n| {
                 vehicles(&reg, I64Vec3::new(corner.x, top + 24 + 12 * n, corner.z)).swap_remove(k)
             })
-            .find(|(_, bricks, _)| {
+            .find(|(_, bricks, _, _)| {
                 bricks
                     .iter()
                     .all(|b| server.world.overlapping(&reg, b).is_empty())
@@ -1985,7 +2027,11 @@ fn showroom(server: &mut Server) -> Vec<(&'static str, u32, Brick)> {
                 .place(&reg, *b)
                 .unwrap_or_else(|e| panic!("{name}: {b:?}: {e:?}"));
         }
+        for c in &cables {
+            server.world.add_cable(c).expect("strung");
+        }
         let i = server.lift_out(bricks, None);
+        assert_eq!(server.constructs[i].cables.len(), cables.len(), "{name}'s fibres go with it");
         out.push((name, server.constructs[i].id, seat));
     }
     out
@@ -2112,16 +2158,17 @@ fn the_showroom_machines_turn() {
 #[test]
 fn the_showroom_vehicles_drive() {
     use superbrick_common::kinetic;
+    use superbrick_common::power::Key;
     let reg = ShapeRegistry::builtin();
-    // Each whole: one connected piece, its wheels driven.
-    for (name, bricks, seat) in vehicles(&reg, I64Vec3::ZERO) {
+    // Each whole: one connected piece, its fibres strung clear, its wheels
+    // driven.
+    for (name, bricks, cables, seat) in vehicles(&reg, I64Vec3::ZERO) {
         let mut world = World::new();
         for b in &bricks {
             world
                 .place(&reg, *b)
                 .unwrap_or_else(|e| panic!("{name}: {b:?}: {e:?}"));
         }
-
         let mut seen = HashSet::from([seat.key()]);
         let mut todo = vec![seat];
         while let Some(b) = todo.pop() {
@@ -2132,8 +2179,16 @@ fn the_showroom_vehicles_drive() {
             }
         }
         assert_eq!(seen.len(), bricks.len(), "{name} holds together");
+        for c in &cables {
+            assert!(c.valid(), "{name}: {c:?}");
+            let (_, clear) = c.path(I64Vec3::ZERO, |x, z, lo, hi| {
+                cable::column_top(&reg, &world, x, z, lo, hi)
+            });
+
+            assert!(clear, "{name}: {c:?} goes through something");
+        }
         let wheels = kinetic::wheels(&reg, &bricks);
-        let driven = wheels.iter().filter(|w| w.speed != 0.0).count();
+        let driven = wheels.iter().filter(|w| w.driven).count();
         let want = match name {
             "hovercraft" | "helicopter" => (0, 0),
             "buggy" => (4, 4),
@@ -2156,49 +2211,37 @@ fn the_showroom_vehicles_drive() {
         assert!((rot * DVec3::Y).y > 0.9, "construct {} parks upright", c.id);
     }
     drain(&a);
+    let keys = |keys: &[Key]| ClientMsg::Drive {
+        keys: keys.iter().fold(0, |k, key| k | key.bit()),
+    };
     for (name, id, seat) in cars {
         let k = server.constructs.iter().position(|c| c.id == id).unwrap();
-
         let body = server.constructs[k].body;
-        let (start, _) = server.physics.pose(body);
+        let (start, rot) = server.physics.pose(body);
         a.send(ClientMsg::Position(start)).unwrap();
         a.send(ClientMsg::BoardConstruct {
             id,
             seat: WireBrick::new(&seat),
         })
         .unwrap();
-        a.send(ClientMsg::Drive {
-            throttle: 1,
-            steer: 0,
-            climb: 0,
-        })
-        .unwrap();
-        for _ in 0..60 {
+        // Nothing held: it stays put (the helicopter, its weight held up
+        // by its rotor, slides a little).
+        for _ in 0..30 {
             server.tick();
         }
-        let (ahead, _) = server.physics.pose(body);
-        let moved = DVec3::new(ahead.x - start.x, 0.0, ahead.z - start.z).length();
-        assert!(moved > 250.0, "{name} drove: {start} -> {ahead}");
+        let (still, _) = server.physics.pose(body);
+        let drift = DVec3::new(still.x - start.x, 0.0, still.z - start.z).length();
+        let most = if name == "helicopter" { 100.0 } else { 40.0 };
+        assert!(drift < most, "{name} waits: {start} -> {still}");
         if name == "helicopter" {
-
-            // Up, and then holding its height.
-            a.send(ClientMsg::Drive {
-                throttle: 0,
-                steer: 0,
-                climb: 1,
-            })
-            .unwrap();
+            // Up, then holding its height, then down.
+            a.send(keys(&[Key::Up])).unwrap();
             for _ in 0..60 {
                 server.tick();
             }
             let (high, _) = server.physics.pose(body);
-            assert!(high.y > ahead.y + 300.0, "climbed: {ahead} -> {high}");
-            a.send(ClientMsg::Drive {
-                throttle: 0,
-                steer: 0,
-                climb: 0,
-            })
-            .unwrap();
+            assert!(high.y > still.y + 250.0, "climbed: {still} -> {high}");
+            a.send(keys(&[])).unwrap();
             for _ in 0..30 {
                 server.tick();
             }
@@ -2206,9 +2249,44 @@ fn the_showroom_vehicles_drive() {
             for _ in 0..60 {
                 server.tick();
             }
-            let (still, _) = server.physics.pose(body);
-            assert!((still.y - held.y).abs() < 20.0, "hovers: {held} -> {still}");
+            let (kept, _) = server.physics.pose(body);
+            assert!((kept.y - held.y).abs() < 20.0, "hovers: {held} -> {kept}");
             assert!((rot * DVec3::Y).y > 0.95, "level");
+            a.send(keys(&[Key::Down])).unwrap();
+            for _ in 0..30 {
+                server.tick();
+            }
+            let (low, _) = server.physics.pose(body);
+            assert!(low.y < kept.y - 100.0, "sank: {kept} -> {low}");
+        } else {
+            // W: along the way it faces.
+            let ahead = rot * DVec3::NEG_Z;
+            a.send(keys(&[Key::Forward])).unwrap();
+            for _ in 0..60 {
+                server.tick();
+            }
+            let (went, _) = server.physics.pose(body);
+            let moved = (went - still).dot(ahead);
+            assert!(moved > 200.0, "{name} drove: {still} -> {went}");
+            // A: round to the left (anticlockwise from above).
+            a.send(keys(&[Key::Left])).unwrap();
+            let (_, before) = server.physics.pose(body);
+            for _ in 0..30 {
+                server.tick();
+            }
+            let (_, after) = server.physics.pose(body);
+            let (f0, f1) = (before * DVec3::NEG_Z, after * DVec3::NEG_Z);
+            let turned = f0.cross(f1).y.atan2(f0.dot(f1));
+            assert!(turned > 0.3, "{name} turned left: {f0} -> {f1}");
+            // S: back.
+            a.send(keys(&[Key::Back])).unwrap();
+            let (from, rot) = server.physics.pose(body);
+            for _ in 0..45 {
+                server.tick();
+            }
+            let (to, _) = server.physics.pose(body);
+            let back = (to - from).dot(rot * DVec3::Z);
+            assert!(back > 100.0, "{name} backed: {from} -> {to}");
         }
         a.send(ClientMsg::Leave).unwrap();
         for _ in 0..60 {
@@ -2268,8 +2346,20 @@ fn a_raft_floats_upright_and_settles() {
         server.tick();
     }
     drain(&a);
+    // A raft: a deck of plates, a seat, a windscreen.
+    use superbrick_common::colour as c;
+    use superbrick_common::orientation::{Dir, Orientation};
     let reg = ShapeRegistry::builtin();
-    let (_, bricks, _) = vehicles(&reg, I64Vec3::new(x, SEA_LEVEL + 30, z)).swap_remove(0);
+    let v = |dx: i64, dy: i64, dz: i64| I64Vec3::new(x + dx, SEA_LEVEL + 30 + dy, z + dz);
+    let id = Orientation::IDENTITY;
+    let bricks = vec![
+        piece(&reg, "plate_8x8", c::MEDIUM_BLUE, id, v(0, 0, 0)),
+        piece(&reg, "plate_4x8", c::MEDIUM_BLUE, facing(Dir::NegX), v(0, 0, 80)),
+        piece(&reg, "seat_2x2", c::BLACK, id, v(30, 4, 50)),
+        piece(&reg, "slope_2x2", c::WHITE, id, v(30, 4, 30)),
+        piece(&reg, "brick_2x4", c::RED, facing(Dir::NegX), v(0, 4, 70)),
+        piece(&reg, "brick_2x4", c::RED, facing(Dir::NegX), v(40, 4, 70)),
+    ];
     let k = server.lift_out(bricks, None);
     let (id, body) = (server.constructs[k].id, server.constructs[k].body);
     let mut least_up = 1.0f64;
@@ -2459,14 +2549,63 @@ fn turning_structures_survive_a_restart() {
     assert!(r.angle.abs() > angle.abs(), "on round: {angle} -> {}", r.angle);
     let _ = std::fs::remove_dir_all(&dir);
 
-    // The old form: a bare list.
+    // The old form: a bare list, with shapes numbered as they were before
+    // propellers came in among them.
+    let reg = ShapeRegistry::builtin();
+    let id = |name: &str| reg.by_name(name).unwrap().0;
+    let brick = |shape| WireBrick {
+        shape,
+        colour: 1,
+        pos: [0, 0, 0],
+        orient: 0,
+    };
     let old = vec![crate::SavedConstructV1 {
         id: 7,
-        bricks: Vec::new(),
+        bricks: vec![brick(id("motor")), brick(id("fiber_holder") - 3)],
         centre: [1, 2, 3],
         at: [0.0; 3],
         rot: [0.0, 0.0, 0.0, 1.0],
     }];
-    let read = crate::read_constructs(&bitcode::encode(&old)).unwrap();
+    let read = crate::read_constructs(&bitcode::encode(&old), &reg).unwrap();
     assert_eq!((read[0].id, read[0].centre, read[0].rotor), (7, [1, 2, 3], None));
+    let shapes: Vec<u16> = read[0].bricks.iter().map(|b| b.shape).collect();
+    assert_eq!(shapes, vec![id("motor"), id("fiber_holder")]);
+}
+
+/// Fibres strung between bricks that come loose go with them, are saved
+/// with them, and are strung again where they're set back down.
+#[test]
+fn fibres_go_with_what_they_join() {
+    let dir = std::env::temp_dir().join(format!("superbrick-fibres-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let saves = || -> Box<dyn Saves> { Box::new(RegionStore::new(FsBackend::new(&dir).unwrap())) };
+    let mut server = Server::new(1, Some(saves()));
+    let spawn = server.spawn();
+    let _a = join(&mut server, spawn);
+    server.tick();
+    showroom(&mut server);
+    for _ in 0..200 {
+        server.tick();
+    }
+    let carried: Vec<usize> = server.constructs.iter().map(|c| c.cables.len()).collect();
+    assert!(carried.iter().all(|&n| n > 0), "{carried:?}");
+    server.save();
+    drop(server);
+
+    let mut server = Server::new(1, Some(saves()));
+    let again: Vec<usize> = server.constructs.iter().map(|c| c.cables.len()).collect();
+    assert_eq!(carried, again, "saved");
+    let _a = join(&mut server, spawn);
+    server.tick();
+    // The buggy, set down: its fibres strung in the world again.
+    let k = 1;
+    let want = server.constructs[k].cables.len();
+    let (at, _) = server.physics.pose(server.constructs[k].body);
+    server.land(k);
+    let strung = server
+        .world
+        .cables_near(SectionPos::containing(at.as_i64vec3()), 2)
+        .len();
+    assert_eq!(strung, want, "strung again");
+    let _ = std::fs::remove_dir_all(&dir);
 }

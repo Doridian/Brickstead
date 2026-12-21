@@ -245,12 +245,21 @@ impl Terrain {
                 self.replay();
                 log::info!("edit {seq} was refused");
             }
-            ServerMsg::ConstructSpawn { id, bricks, centre } => {
+            ServerMsg::ConstructSpawn {
+                id,
+                bricks,
+                centre,
+                cables,
+            } => {
                 let reg = &self.ctx.reg;
                 let mut world = World::new();
                 let all: Vec<_> = bricks.iter().filter_map(|w| w.brick(reg)).collect();
                 for &b in &all {
                     let _ = world.place(reg, b);
+                }
+                // Its cables, drawn with it.
+                for c in &cables {
+                    world.add_cable(c);
                 }
                 let sections: Vec<SectionPos> = world.sections().map(|(pos, _)| pos).collect();
                 let meshes = sections

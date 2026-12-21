@@ -231,15 +231,21 @@ impl FlyController {
         camera.pos += (dir * speed * dt).as_dvec3();
     }
 
-    /// Which movement keys are held, as (forwards, left): each -1, 0 or 1.
-    /// How the keys steer a vehicle: forwards, left, and up (Space and
-    /// Shift, flying).
-    pub fn axes(&self) -> (i8, i8, i8) {
-        (
-            self.forward as i8 - self.back as i8,
-            self.left as i8 - self.right as i8,
-            self.up as i8 - self.down as i8,
-        )
+    /// Which of the keys a vehicle's key sensors read are held (§5.3),
+    /// by [`Key::bit`].
+    pub fn keys(&self) -> u8 {
+        use superbrick_common::power::Key;
+        [
+            (self.forward, Key::Forward),
+            (self.left, Key::Left),
+            (self.back, Key::Back),
+            (self.right, Key::Right),
+            (self.up, Key::Up),
+            (self.down, Key::Down),
+        ]
+        .into_iter()
+        .filter(|(held, _)| *held)
+        .fold(0, |keys, (_, k)| keys | k.bit())
     }
 
     /// The sounds walking has made since last asked.

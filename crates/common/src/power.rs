@@ -37,6 +37,56 @@ pub const BATTERY: f32 = 1.0;
 pub const SLOTS: usize = 96;
 /// Power a gate, switch or sensor draws.
 pub const LOGIC: f32 = 0.1;
+/// The cells parts are cut into to see what touches what: half a stud
+/// across, so a light pipe running between studs (§5.3) meets the middle
+/// of a gate's side without touching the pipe beside it, and a plate
+/// high.
+pub const CELL: I64Vec3 = I64Vec3::new(
+    UNITS_PER_STUD as i64 / 2,
+    UNITS_PER_PLATE as i64,
+    UNITS_PER_STUD as i64 / 2,
+);
+
+/// A key the pilot of a vehicle can hold, which a key sensor (§5.3)
+/// reads: its bit in [`protocol::ClientMsg::Drive`](crate::protocol)'s
+/// `keys`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Key {
+    Forward,
+    Left,
+    Back,
+    Right,
+    Up,
+    Down,
+}
+
+impl Key {
+    pub const ALL: [Key; 6] = [
+        Key::Forward,
+        Key::Left,
+        Key::Back,
+        Key::Right,
+        Key::Up,
+        Key::Down,
+    ];
+
+    pub fn bit(self) -> u8 {
+        1 << self as u8
+    }
+
+    /// The key sensor's shape that reads it.
+    pub fn shape(self) -> &'static str {
+        match self {
+            Key::Forward => "key_w",
+            Key::Left => "key_a",
+            Key::Back => "key_s",
+            Key::Right => "key_d",
+            Key::Up => "key_space",
+            Key::Down => "key_shift",
+        }
+    }
+}
+
 
 /// What a logic gate does with its inputs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -65,6 +115,9 @@ pub enum Role {
     Gate(Gate, Dir),
     /// A switch, on or off: drives the light pipes beside it.
     Switch(bool),
+    /// A key sensor: drives the light pipes beside it while the pilot of
+    /// the vehicle it's on holds its key.
+    Key(Key),
     /// On while the sun is up: drives the light pipes beside it.
     Sensor,
     /// Carries power while a light pipe beside it is on, and otherwise
@@ -89,14 +142,20 @@ impl Role {
 
     /// Whether it's logic that needs power: a gate, switch or sensor.
     pub fn is_logic(self) -> bool {
-        matches!(self, Role::Gate(..) | Role::Switch(_) | Role::Sensor)
+        matches!(
+            self,
+            Role::Gate(..) | Role::Switch(_) | Role::Sensor | Role::Key(_)
+        )
     }
 }
 
 /// The other state of a switch shape: `switch_off` for `switch_on` and
-/// back.
+/// back; for a key sensor, the next key's.
 pub fn toggled(reg: &ShapeRegistry, shape: ShapeId) -> Option<ShapeId> {
     let name = &reg.get(shape)?.name;
+    if let Some(k) = Key::ALL.iter().position(|k| k.shape() == name) {
+        return reg.by_name(Key::ALL[(k + 1) % Key::ALL.len()].shape());
+    }
     match name.as_str() {
         "switch_off" => reg.by_name("switch_on"),
         "switch_on" => reg.by_name("switch_off"),
@@ -132,9 +191,18 @@ impl Roles {
             ("relay", Role::Relay),
             ("wire_connector", Role::Wire),
             ("fiber_holder", Role::Fiber),
+            ("fiber_hub", Role::Fiber),
+            ("pipe_1x2", Role::Fiber),
+            ("pipe_1x4", Role::Fiber),
+            ("pipe_1x8", Role::Fiber),
         ] {
             if let Some(id) = reg.by_name(name) {
                 shapes.insert(id, role);
+            }
+        }
+        for k in Key::ALL {
+            if let Some(id) = reg.by_name(k.shape()) {
+                shapes.insert(id, Role::Key(k));
             }
         }
         Self { shapes }
@@ -164,8 +232,10 @@ pub struct Part {
     pub lo: I64Vec3,
     pub hi: I64Vec3,
     pub role: Role,
-    /// A cable (§5.4) fills no cells, but joins what fills these two (its
-    /// ends' connectors); its `pos` is its first end.
+    /// A cable (§5.4) fills no cells, but joins what fills these two: a
+    /// wire the cells just inside its ends' connectors, a fibre those just
+    /// outside, where a light pipe would be (so a gate reads it as it
+    /// would a pipe). Its `pos` is its first end.
     pub link: Option<[I64Vec3; 2]>,
 }
 
@@ -176,11 +246,7 @@ pub fn parts(
     origin: I64Vec3,
     bricks: impl Iterator<Item = SectionBrick>,
 ) -> Vec<Part> {
-    let cell = I64Vec3::new(
-        UNITS_PER_STUD as i64,
-        UNITS_PER_PLATE as i64,
-        UNITS_PER_STUD as i64,
-    );
+    let cell = CELL;
     bricks
         .filter_map(|b| {
             let role = roles.of(&b).or_else(|| {
@@ -213,7 +279,11 @@ pub fn parts(
 pub fn cable_parts(cables: impl Iterator<Item = Cable>) -> Vec<Part> {
     cables
         .map(|c| {
-            let [a, b] = c.inner_cells();
+            let [a, b] = if c.kind() == CableKind::Fiber {
+                c.outer_cells()
+            } else {
+                c.inner_cells()
+            };
             Part {
                 pos: c.a(),
                 lo: a,
@@ -313,7 +383,9 @@ pub fn networks(parts: &[Part], closed: impl Fn(usize) -> bool) -> (Vec<usize>, 
                 Role::Lamp => net.load += LAMP,
                 Role::Panel(p) => net.panels += p,
                 Role::Battery(c) => net.capacity += c,
-                Role::Gate(..) | Role::Switch(_) | Role::Sensor => net.load += LOGIC,
+                Role::Gate(..) | Role::Switch(_) | Role::Sensor | Role::Key(_) => {
+                    net.load += LOGIC
+                }
                 Role::Turning(t) if t.kind == crate::kinetic::KineticKind::Motor => {
                     net.load += crate::kinetic::MOTOR_LOAD
                 }
@@ -413,6 +485,9 @@ pub struct Circuit {
     pub lamps: Vec<(usize, Vec<usize>)>,
     /// Relays (their part index) and the signal networks that close them.
     pub relays: Vec<(usize, Vec<usize>)>,
+    /// Motors (their part index) and the signal networks at their forward
+    /// and reverse inputs.
+    pub motors: Vec<(usize, [Vec<usize>; 2])>,
 }
 
 /// Work out the circuit among `parts`.
@@ -440,22 +515,29 @@ pub fn circuit(parts: &[Part]) -> Circuit {
         }
         i
     }
+    // A fibre cable fills the cells just outside its ends, as the end of
+    // a pipe there would: it joins what touches them, and what it's
+    // plugged into reads it there.
+    for (k, &i) in fibers.iter().enumerate() {
+        if let Some(ends) = parts[i].link {
+            for e in ends {
+                match cells.get(&e) {
+                    Some(&j) => {
+                        let (a, b) = (find(&mut parent, k), find(&mut parent, j));
+                        parent[a] = b;
+                    }
+                    None => {
+                        cells.insert(e, k);
+                    }
+                }
+            }
+        }
+    }
     for (c, &k) in &cells {
         for d in [I64Vec3::X, I64Vec3::Y, I64Vec3::Z] {
             if let Some(&j) = cells.get(&(c + d)) {
                 let (a, b) = (find(&mut parent, k), find(&mut parent, j));
                 parent[a] = b;
-            }
-        }
-    }
-    // Fibre cables join the holders at their ends.
-    for (k, &i) in fibers.iter().enumerate() {
-        if let Some(ends) = parts[i].link {
-            for e in ends {
-                if let Some(&j) = cells.get(&e) {
-                    let (a, b) = (find(&mut parent, k), find(&mut parent, j));
-                    parent[a] = b;
-                }
             }
         }
     }
@@ -485,6 +567,7 @@ pub fn circuit(parts: &[Part]) -> Circuit {
     let mut elements = Vec::new();
     let mut lamps = Vec::new();
     let mut relays = Vec::new();
+    let mut motors = Vec::new();
     for (i, p) in parts.iter().enumerate() {
         let (inputs, outputs) = match p.role {
             Role::Gate(Gate::Not, front) => (
@@ -499,6 +582,32 @@ pub fn circuit(parts: &[Part]) -> Circuit {
                 beside(p, &[front]),
             ),
             Role::Switch(_) | Role::Sensor => ([Vec::new(), Vec::new()], beside(p, &sides)),
+            // A key sensor's fibres can plug into its top too.
+            Role::Key(_) => (
+                [Vec::new(), Vec::new()],
+                beside(p, &[Dir::PosX, Dir::NegX, Dir::PosZ, Dir::NegZ, Dir::PosY]),
+            ),
+            // A motor reads the pipes along its body: by the half nearest
+            // its output, forwards; by the back half, backwards.
+            Role::Turning(t) if t.kind == crate::kinetic::KineticKind::Motor => {
+                let a = t.axis as usize;
+                let mut halves = [Vec::new(), Vec::new()];
+                for d in Dir::ALL.into_iter().filter(|d| d.vec()[a] == 0) {
+                    for c in face(p, d) {
+                        let Some(&k) = cells.get(&c) else { continue };
+                        let mid = (c[a] as f64 + 0.5) * CELL[a] as f64;
+                        let along = (mid - t.lo as f64) * t.sign as f64;
+
+                        halves[usize::from(along >= crate::kinetic::MODULE as f64)].push(net_of[k]);
+                    }
+                }
+                for h in &mut halves {
+                    h.sort_unstable();
+                    h.dedup();
+                }
+                motors.push((i, halves));
+                continue;
+            }
             Role::Lamp => {
                 let by = beside(p, &Dir::ALL);
                 if !by.is_empty() {
@@ -525,6 +634,7 @@ pub fn circuit(parts: &[Part]) -> Circuit {
         elements,
         lamps,
         relays,
+        motors,
     }
 }
 
@@ -538,10 +648,37 @@ impl Circuit {
             .collect()
     }
 
+    /// Which way each motor (by part index) is asked to turn given
+    /// `signals`: 1 forwards, -1 backwards, 0 not at all. A motor nothing
+    /// is wired to runs forwards; one with a signal at only its forward
+    /// input runs forwards, at only its reverse input backwards, and
+    /// otherwise stands.
+    pub fn motor_drive(&self, signals: &[bool]) -> HashMap<usize, f32> {
+        let on = |nets: &[usize]| {
+            nets.iter()
+                .any(|&n| signals.get(n).copied().unwrap_or(false))
+        };
+        self.motors
+            .iter()
+            .map(|(i, [f, r])| {
+                let d = if f.is_empty() && r.is_empty() {
+                    1.0
+                } else {
+                    match (on(f), on(r)) {
+                        (true, false) => 1.0,
+                        (false, true) => -1.0,
+                        _ => 0.0,
+                    }
+                };
+                (*i, d)
+            })
+            .collect()
+    }
+
     /// One gate delay on: the signals that follow from `signals`, given
-    /// which elements have power (`powered`, by element) and whether it's
-    /// day.
-    pub fn step(&self, signals: &[bool], powered: &[bool], day: bool) -> Vec<bool> {
+    /// which elements have power (`powered`, by element), whether it's
+    /// day and which keys the pilot holds (by [`Key::bit`]).
+    pub fn step(&self, signals: &[bool], powered: &[bool], day: bool, keys: u8) -> Vec<bool> {
         let mut out = vec![false; self.signals];
         let on = |nets: &[usize]| {
             nets.iter()
@@ -555,6 +692,7 @@ impl Circuit {
             let high = match e.role {
                 Role::Switch(s) => s,
                 Role::Sensor => day,
+                Role::Key(k) => keys & k.bit() != 0,
                 Role::Gate(Gate::Not, _) => !on(a),
                 Role::Gate(Gate::And, _) => on(a) && on(b),
                 Role::Gate(Gate::Or, _) => on(a) || on(b),
@@ -634,7 +772,7 @@ mod tests {
         let settle = |powered: &[bool], day: bool| {
             let mut s = vec![false; c.signals];
             for _ in 0..4 {
-                s = c.step(&s, powered, day);
+                s = c.step(&s, powered, day, 0);
             }
             s
         };

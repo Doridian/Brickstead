@@ -158,6 +158,21 @@ pub fn solve(
     belts: &[(I64Vec3, I64Vec3)],
     powered: impl Fn(usize) -> bool,
 ) -> Vec<f32> {
+    solve_with(parts, belts, |i| powered(i).then_some(1.0))
+        .into_iter()
+        .map(|w| w.unwrap_or(0.0))
+        .collect()
+}
+
+/// As [`solve`], with each motor's `drive`: 1 forwards, -1 backwards, 0
+/// standing (holding what it's joined to still), None without power (it
+/// turns along with the rest). None for the parts joined to no motor at
+/// all, which turn freely.
+pub fn solve_with(
+    parts: &[Turning],
+    belts: &[(I64Vec3, I64Vec3)],
+    drive: impl Fn(usize) -> Option<f32>,
+) -> Vec<Option<f32>> {
     let n = parts.len();
     // Each edge: the other part, and how fast it turns per turn of this.
     let mut edges: Vec<Vec<(usize, f32)>> = vec![Vec::new(); n];
@@ -213,7 +228,7 @@ pub fn solve(
             edges[j].push((i, rb as f32 / ra as f32));
         }
     }
-    let mut out = vec![0.0; n];
+    let mut out = vec![None; n];
     let mut rel: Vec<Option<f32>> = vec![None; n];
     for root in 0..n {
         if rel[root].is_some() {
@@ -237,21 +252,25 @@ pub fn solve(
                 }
             }
         }
-        // What the running motors ask of the root.
+        // What the motors ask of the root: a standing one holds it still.
         let mut speed: Option<f32> = None;
+        let mut motored = false;
         for &i in &members {
             let p = &parts[i];
-            if p.kind == KineticKind::Motor && powered(i) {
-                let want = p.sign as f32 * TAU * MOTOR_TURNS / rel[i].expect("visited");
+            if p.kind == KineticKind::Motor {
+                motored = true;
+                let Some(d) = drive(i) else { continue };
+                let want = d * p.sign as f32 * TAU * MOTOR_TURNS / rel[i].expect("visited");
                 match speed {
                     None => speed = Some(want),
                     Some(s) => jammed |= (s - want).abs() > 1e-4 * s.abs().max(1.0),
                 }
             }
         }
-        if let (Some(s), false) = (speed, jammed) {
+        if motored {
+            let s = if jammed { 0.0 } else { speed.unwrap_or(0.0) };
             for &i in &members {
-                out[i] = s * rel[i].expect("visited");
+                out[i] = Some(s * rel[i].expect("visited"));
             }
         }
     }
@@ -267,6 +286,10 @@ pub struct Wheel {
     pub radius: f64,
     pub axis: DVec3,
     pub speed: f32,
+    /// Whether a motor is joined to it (else it turns freely), and how
+    /// fast it turns with every motor running forwards.
+    pub driven: bool,
+    pub full: f32,
 }
 
 /// A vehicle's propeller: where its middle is, its radius and axis, and
@@ -277,15 +300,16 @@ pub struct Propeller {
     pub radius: f64,
     pub axis: DVec3,
     pub speed: f32,
+    /// How fast it turns with every motor running forwards.
+    pub full: f32,
 }
 
-/// The wheels among `bricks` (a vehicle's, in world units), and how fast
-/// its motors drive them: a motor runs if its power network has a panel
-/// or battery (on board, it's assumed to have charge).
-pub fn wheels(reg: &ShapeRegistry, bricks: &[Brick]) -> Vec<Wheel> {
-    on_board(reg, bricks)
-        .into_iter()
-        .filter_map(|(t, speed)| {
+/// The wheels among a vehicle's turning parts, as a
+/// [`Machine`](crate::machine::Machine) turns them.
+pub fn wheels_of(turning: &[(Turning, Option<f32>, f32)]) -> Vec<Wheel> {
+    turning
+        .iter()
+        .filter_map(|&(t, speed, full)| {
             let KineticKind::Wheel(r) = t.kind else {
                 return None;
             };
@@ -294,17 +318,19 @@ pub fn wheels(reg: &ShapeRegistry, bricks: &[Brick]) -> Vec<Wheel> {
                 centre,
                 radius: r as f64,
                 axis,
-                speed,
+                speed: speed.unwrap_or(0.0),
+                driven: speed.is_some(),
+                full,
             })
         })
         .collect()
 }
 
-/// The propellers among `bricks`, as [`wheels`] finds wheels.
-pub fn propellers(reg: &ShapeRegistry, bricks: &[Brick]) -> Vec<Propeller> {
-    on_board(reg, bricks)
-        .into_iter()
-        .filter_map(|(t, speed)| {
+/// The propellers among a vehicle's turning parts, as [`wheels_of`].
+pub fn propellers_of(turning: &[(Turning, Option<f32>, f32)]) -> Vec<Propeller> {
+    turning
+        .iter()
+        .filter_map(|&(t, speed, full)| {
             let KineticKind::Propeller(r) = t.kind else {
                 return None;
             };
@@ -313,10 +339,24 @@ pub fn propellers(reg: &ShapeRegistry, bricks: &[Brick]) -> Vec<Propeller> {
                 centre,
                 radius: r as f64,
                 axis,
-                speed,
+                speed: speed.unwrap_or(0.0),
+                full,
             })
         })
         .collect()
+}
+
+/// The wheels among `bricks` (a vehicle's, in world units), and how fast
+/// its motors drive them with no keys held: a motor runs if its power
+/// network has a panel or battery (on board, it's assumed to have
+/// charge).
+pub fn wheels(reg: &ShapeRegistry, bricks: &[Brick]) -> Vec<Wheel> {
+    wheels_of(&crate::machine::Machine::new(reg, bricks, &[]).turning())
+}
+
+/// The propellers among `bricks`, as [`wheels`] finds wheels.
+pub fn propellers(reg: &ShapeRegistry, bricks: &[Brick]) -> Vec<Propeller> {
+    propellers_of(&crate::machine::Machine::new(reg, bricks, &[]).turning())
 }
 
 /// A turning part's middle, and its world axis (positive).
@@ -329,35 +369,6 @@ fn middle(t: &Turning) -> (DVec3, DVec3) {
     let mut axis = DVec3::ZERO;
     axis[a] = 1.0;
     (centre, axis)
-}
-
-/// Every turning part among a vehicle's `bricks`, and how fast it turns.
-fn on_board(reg: &ShapeRegistry, bricks: &[Brick]) -> Vec<(Turning, f32)> {
-    use crate::power;
-    let mut world = crate::world::World::new();
-    for &b in bricks {
-        let _ = world.place(reg, b);
-    }
-    let roles = power::Roles::new(reg);
-    let parts: Vec<power::Part> = world
-        .sections()
-        .flat_map(|(pos, s)| power::parts(reg, &roles, pos.origin(), s.iter().map(|(_, b)| b)))
-        .collect();
-    let (of, nets) = power::networks(&parts, |_| true);
-    let turning: Vec<(usize, Turning)> = parts
-        .iter()
-        .enumerate()
-        .filter_map(|(i, p)| match p.role {
-            power::Role::Turning(t) => Some((i, t)),
-            _ => None,
-        })
-        .collect();
-    let list: Vec<Turning> = turning.iter().map(|t| t.1).collect();
-    let speeds = solve(&list, &[], |k| {
-        let n = &nets[of[turning[k].0]];
-        n.panels > 0.0 || n.capacity > 0.0
-    });
-    turning.iter().map(|t| t.1).zip(speeds).collect()
 }
 
 #[cfg(test)]

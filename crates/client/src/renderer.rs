@@ -1596,6 +1596,13 @@ impl Renderer {
                 let i = i as u32;
                 pass.draw(0..section.cables, i..i + 1);
             }
+            for (i, (_, g)) in moving[..casting].iter().enumerate() {
+                if g.cables > 0 {
+                    pass.set_bind_group(1, &g.bind, &[]);
+                    let i = moving_at + i as u32;
+                    pass.draw(0..g.cables, i..i + 1);
+                }
+            }
         }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1687,6 +1694,14 @@ impl Renderer {
                 pass.set_bind_group(1, &section.bind, &[]);
                 let i = i as u32;
                 pass.draw(0..section.cables, i..i + 1);
+            }
+            // And those strung on constructs, moving with them.
+            for (i, (_, g)) in moving.iter().enumerate() {
+                if g.cables > 0 {
+                    pass.set_bind_group(1, &g.bind, &[]);
+                    let i = moving_at + i as u32;
+                    pass.draw(0..g.cables, i..i + 1);
+                }
             }
             pass.set_pipeline(&self.studs);
             for (i, (_, section)) in draws.iter().enumerate() {

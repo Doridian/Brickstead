@@ -41,9 +41,9 @@ pub enum ClientMsg {
     Chat(String),
     /// Get into this seat and drive what's built around it.
     Board(WireBrick),
-    /// How the driver is steering: each -1, 0 or 1. `throttle` 1 is
-    /// forwards, `steer` 1 turns left, `climb` 1 goes up (flying).
-    Drive { throttle: i8, steer: i8, climb: i8 },
+    /// Which keys the driver holds, for the vehicle's key sensors (§5.3):
+    /// a bit each, by [`Key::bit`](crate::power::Key::bit).
+    Drive { keys: u8 },
     /// Get out of the vehicle.
     Leave,
     /// Get into this seat of construct `id` (as the construct was
@@ -208,6 +208,8 @@ pub enum ServerMsg {
         bricks: Vec<WireBrick>,
         /// The point the construct turns around, in units.
         centre: [i64; 3],
+        /// The cables strung between its bricks (§5.4).
+        cables: Vec<crate::cable::Cable>,
     },
     /// Construct `id` has moved: a point `p` of it as spawned is now at
     /// `centre + offset + rot * (p - centre)`.

@@ -11,6 +11,7 @@ pub mod encode;
 pub mod kinetic;
 
 pub mod lattice;
+pub mod machine;
 pub mod orientation;
 pub mod pieces;
 pub mod power;

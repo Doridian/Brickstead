@@ -252,10 +252,16 @@ impl Grid {
     /// little more than any network joins, never less.
     fn touching(&self, part: &Part) -> Vec<PartId> {
         let mut out = Vec::new();
+        // A fibre ends just outside what it's plugged into, a wire just
+        // inside: what's in or beside the cell it ends in.
         if let Some(ends) = part.link {
             for e in ends {
                 out.extend(self.cells.get(&e));
                 out.extend(self.links.get(&e).into_iter().flatten());
+                for d in FACES {
+                    out.extend(self.cells.get(&(e + d)));
+                    out.extend(self.links.get(&(e + d)).into_iter().flatten());
+                }
             }
             return out;
         }
@@ -263,6 +269,7 @@ impl Grid {
             out.extend(self.links.get(&c).into_iter().flatten());
             for d in FACES {
                 out.extend(self.cells.get(&(c + d)));
+                out.extend(self.links.get(&(c + d)).into_iter().flatten());
             }
         }
         out
@@ -419,7 +426,7 @@ impl Grid {
                 || p.role.is_logic()
                 || matches!(p.role, Role::Turning(t) if t.kind == kinetic::KineticKind::Motor);
         }
-        let cell = I64Vec3::new(10, 4, 10);
+        let cell = power::CELL;
         let size = I64Vec3::splat(SECTION_SIZE as i64);
         for (i, p) in all.iter().enumerate() {
             if circuit.fiber[i].is_none()
@@ -524,7 +531,7 @@ impl Grid {
                     .iter()
                     .map(|e| g.powered(e.part, slot))
                     .collect();
-                let next = g.circuit.step(&g.signals, &powered, sunny);
+                let next = g.circuit.step(&g.signals, &powered, sunny, 0);
                 if next != g.signals {
                     g.signals = next;
                     self.stale.insert(i as GroupId);
@@ -581,8 +588,14 @@ impl Grid {
             }
             if !g.turning.is_empty() {
                 let parts: Vec<Turning> = g.turning.iter().map(|t| t.2).collect();
-                let speeds = kinetic::solve(&parts, &g.belts, |i| g.powered(g.turning[i].1, slot));
+                let drive = g.circuit.motor_drive(&g.signals);
+                let speeds = kinetic::solve_with(&parts, &g.belts, |i| {
+                    let part = g.turning[i].1;
+                    g.powered(part, slot)
+                        .then(|| drive.get(&part).copied().unwrap_or(1.0))
+                });
                 for (t, w) in g.turning.iter().zip(speeds) {
+                    let w = w.unwrap_or(0.0);
                     if w != 0.0 {
                         self.spinning.insert(t.0, w);
                         if t.2.kind == kinetic::KineticKind::Turntable {

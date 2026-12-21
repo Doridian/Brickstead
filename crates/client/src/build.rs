@@ -53,11 +53,12 @@ const PAGES: [[(&str, Colour); 8]; 7] = {
             ("tile_1x2", COPPER),
             ("lamp_post", DARK_GREY),
         ],
-        // Logic: light pipes, switches, sensors and gates.
+        // Logic: light pipes (between the studs), a key sensor, switches,
+        // sensors and gates.
         [
-            ("light_pipe_1x4", LIGHT_GREY),
-            ("light_pipe_1x2", LIGHT_GREY),
-            ("light_pipe_up", LIGHT_GREY),
+            ("pipe_1x4", LIGHT_GREY),
+            ("pipe_1x2", LIGHT_GREY),
+            ("key_w", DARK_GREY),
             ("switch_off", DARK_GREY),
             ("daylight_sensor", DARK_GREY),
             ("gate_and", DARK_GREY),
@@ -69,10 +70,10 @@ const PAGES: [[(&str, Colour); 8]; 7] = {
         [
             ("wire_connector", DARK_GREY),
             ("wire_spool", DARK_GREY),
-            ("fiber_holder", DARK_GREY),
+            ("fiber_hub", DARK_GREY),
             ("fiber_spool", DARK_GREY),
             ("plate_1x8", COPPER),
-            ("light_pipe_1x8", LIGHT_GREY),
+            ("pipe_1x8", LIGHT_GREY),
             ("gate_xor", DARK_GREY),
             ("relay", DARK_GREY),
         ],
@@ -317,14 +318,17 @@ impl Builder {
         let reg = terrain.registry();
         let (shape, colour) = self.hotbar[self.selected];
         let orient = self.orient;
-        let size = reg.get(shape)?.placed_bounds(orient).size().as_i64vec3();
+        let s = reg.get(shape)?;
+        let size = s.placed_bounds(orient).size().as_i64vec3();
+        let phase = phase(s, orient, face);
         let hit = eye + dir * t;
+        let pos = placement(hit - phase.as_dvec3(), face, size, target.pos.y) + phase;
         let mut brick = Brick {
             kind: BrickKind {
                 shape,
                 colour: Colour(colour),
             },
-            pos: placement(hit, face, size, target.pos.y),
+            pos,
             orient,
             flags: BrickFlags::default(),
         };
@@ -391,6 +395,24 @@ fn opposite(op: EditOp) -> EditOp {
     op.inverse()
 }
 
+/// How far off the stud grid a brick of `shape` turned `orient` goes,
+/// placed against a face that faces `face`: studs line up with studs, so a
+/// piece whose anti-studs aren't half a stud in from its corner (a light
+/// pipe lying between the studs) goes that much over, along the face.
+fn phase(shape: &superbrick_common::shape::BrickShape, orient: Orientation, face: Dir) -> I64Vec3 {
+    let stud = UNITS_PER_STUD as i64;
+    shape
+        .connectors
+        .iter()
+        .find(|c| c.kind == ConnectorKind::AntiStud)
+        .map_or(I64Vec3::ZERO, |c| {
+            let at = (orient.apply(c.pos) + shape.placement_offset(orient)).as_i64vec3();
+            (at - stud / 2).rem_euclid(I64Vec3::splat(stud))
+        })
+        * (I64Vec3::ONE - face.vec().as_i64vec3().abs())
+        * I64Vec3::new(1, 0, 1)
+}
+
 /// Minimum corner for a brick of `size` placed against a face at `hit`:
 /// flush with the face along its normal, centred on the hit point and
 /// snapped to studs along x and z. Against a side face it shares the
@@ -423,6 +445,19 @@ mod tests {
         let size = I64Vec3::new(20, 12, 40);
         let min = placement(DVec3::new(33.2, 48.0, 71.9), Dir::PosY, size, 36);
         assert_eq!(min, I64Vec3::new(20, 48, 50));
+    }
+
+    /// A light pipe goes half a stud over, across its length: between
+    /// the studs. A brick doesn't.
+    #[test]
+    fn pipes_go_between_the_studs() {
+        let reg = ShapeRegistry::builtin();
+        let pipe = reg.get(reg.by_name("pipe_1x4").unwrap()).unwrap();
+        let brick = reg.get(reg.by_name("brick_2x4").unwrap()).unwrap();
+        let id = Orientation::IDENTITY;
+        assert_eq!(phase(pipe, id, Dir::PosY), I64Vec3::new(5, 0, 0));
+        assert_eq!(phase(pipe, Orientation::yaw(1), Dir::PosY), I64Vec3::new(0, 0, 5));
+        assert_eq!(phase(brick, id, Dir::PosY), I64Vec3::ZERO);
     }
 
     #[test]

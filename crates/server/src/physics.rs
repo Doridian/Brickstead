@@ -26,12 +26,19 @@ const GRAVITY: f32 = 11.0;
 /// A driven vehicle floats on springs at its bottom corners, each pushing
 /// up when the ground is within `HOVER` units below it.
 const HOVER: f64 = 36.0;
-/// Top speed (m/s), how quickly it gets there (per second), turning speed
-/// (rad/s), and how hard it rights itself (rad/s per radian of tilt).
-const DRIVE_SPEED: f32 = 8.0;
+/// How quickly a wheel or propeller brings what it drives to its speed
+/// (per second), and how hard a vehicle rights itself (rad/s per radian
+/// of tilt).
 const DRIVE_GRIP: f32 = 3.0;
-const TURN_SPEED: f32 = 1.6;
 const UPRIGHT: f32 = 3.0;
+/// How much less a wheel grips sideways than along: a vehicle steered by
+/// running its sides at different speeds skids round.
+const SIDE_GRIP: f32 = 0.5;
+/// Drag on a hovering or flying vehicle, per second, by how fast it
+/// moves: what its propellers don't push against, it drifts on; and on
+/// its turning.
+const AIR_DRAG: f32 = 0.6;
+const SPIN_DRAG: f32 = 3.0;
 /// How much of a brick floats under water at rest: water pushes up this
 /// much harder than a body's weight per volume.
 const FLOAT_DEPTH: f32 = 0.5;
@@ -41,6 +48,11 @@ const STUD: i64 = superbrick_common::lattice::UNITS_PER_STUD as i64;
 
 fn to_r(v: DVec3) -> rapier3d::math::Vector {
     let v = (v / UNITS_PER_METRE).as_vec3();
+    rapier3d::math::Vector::new(v.x, v.y, v.z)
+}
+
+/// A direction (not a length: unscaled) as Rapier's.
+fn rv(v: Vec3) -> rapier3d::math::Vector {
     rapier3d::math::Vector::new(v.x, v.y, v.z)
 }
 
@@ -61,40 +73,54 @@ pub struct Physics {
 
 #[derive(Clone)]
 struct Driver {
-    corners: Vec<DVec3>,
+    drive: Drive,
+    /// Which way it faces, its own frame: where it looks for steps ahead.
     forward: DVec3,
-    throttle: f32,
-    steer: f32,
-    climb: f32,
-    /// What its propellers can push, newtons: up, and along its facing.
-    lift: f32,
-    thrust: f32,
-    /// How far below each corner its spring reaches (half squeezed at
-    /// rest), units, and the top speed, m/s.
-    reach: f64,
-    speed: f32,
-    wheel: f64,
 }
 
 /// A wheel's collider's `user_data`: it grips when parked, and slides
 /// when driven (it doesn't really turn; its springs roll it, §5.5).
 const WHEEL: u128 = 1;
 
-/// How a vehicle is held up and driven.
+/// How a vehicle is held up and driven (§5.5): springs hold it up off
+/// the ground unless it flies, and its wheels and propellers drive it,
+/// each pushing where it is, so one with its sides running at different
+/// speeds turns.
+#[derive(Clone, Debug, Default)]
 pub struct Drive {
     /// Where its springs are (its own frame, from its centre): its bottom
-    /// corners when hovering, its wheels' centres on wheels.
+    /// corners when hovering, at its wheels' axles on wheels.
     pub corners: Vec<DVec3>,
     /// How far down they reach: half of it is the gap at rest.
     pub reach: f64,
-    /// Top speed (m/s); 0 if nothing drives it.
-    pub speed: f32,
     /// The radius of the wheels it rolls on (units), or 0 if it hovers.
     pub wheel: f64,
-    /// What its propellers can push up and along its facing (newtons):
-    /// with any lift it flies instead (§5.5).
-    pub lift: f32,
-    pub thrust: f32,
+    pub wheels: Vec<WheelDrive>,
+    pub propellers: Vec<PropDrive>,
+}
+
+/// A wheel on a driven vehicle: its middle (its own frame, from its
+/// centre), axis and radius (units), and how fast it's turned (radians a
+/// second about its axis; None if no motor is joined to it, so it rolls
+/// freely).
+#[derive(Clone, Copy, Debug)]
+pub struct WheelDrive {
+    pub at: DVec3,
+    pub axis: DVec3,
+    pub radius: f64,
+    pub speed: Option<f32>,
+}
+
+/// A propeller on a driven vehicle: its middle and axis (its own frame),
+/// how hard it can push (newtons) and which way it's asked to: 1 along
+/// its axis, -1 against, 0 holding still along it (its blades' pitch
+/// follows its motor; it keeps turning).
+#[derive(Clone, Copy, Debug)]
+pub struct PropDrive {
+    pub at: DVec3,
+    pub axis: DVec3,
+    pub push: f32,
+    pub dir: f32,
 }
 
 /// How hard a propeller pushes, in newtons, per radian a second, for a
@@ -104,22 +130,26 @@ pub struct Drive {
 /// motor on an 8 × 8 plate); on a propeller, a quarter as much.
 pub const THRUST: f32 = 0.06;
 
-/// How fast a flying vehicle climbs (and sinks, if its pilot asks) and
-/// flies along, at most, m/s.
+/// How fast propellers move a vehicle along their axes, m/s: standing up
+/// they climb or sink at most this fast, lying down they push it along.
 const CLIMB_SPEED: f32 = 3.0;
 const FLY_SPEED: f32 = 12.0;
 
 impl Drive {
-    /// Hovering on springs at its bottom corners, at the usual speed.
+    /// Hovering on springs at its bottom corners.
     pub fn hover(corners: Vec<DVec3>) -> Self {
         Self {
             corners,
             reach: HOVER,
-            speed: DRIVE_SPEED,
-            wheel: 0.0,
-            lift: 0.0,
-            thrust: 0.0,
+            ..Self::default()
         }
+    }
+
+    /// Whether its propellers hold it up: any standing up that push.
+    pub fn flies(&self) -> bool {
+        self.propellers
+            .iter()
+            .any(|p| p.push > 0.0 && p.axis.y.abs() > 0.7)
     }
 }
 
@@ -345,35 +375,25 @@ impl Physics {
         }
     }
 
-    /// Start driving body `h`: it hovers on springs at `corners` (its
-    /// bottom corners, units from its centre in its own frame) and heads
-    /// along `forward` (its own frame) as `steer` says.
+    /// Start driving body `h` as `drive` says, facing `forward` (its own
+    /// frame).
     pub fn drive(&mut self, h: RigidBodyHandle, drive: Drive, forward: DVec3) {
         self.grip(h, 0.0);
-        self.drivers.insert(
-            h,
-            Driver {
-                corners: drive.corners,
-                forward,
-                throttle: 0.0,
-                steer: 0.0,
-                climb: 0.0,
-                reach: drive.reach,
-                speed: drive.speed,
-                wheel: drive.wheel,
-                lift: drive.lift,
-                thrust: drive.thrust,
-            },
-        );
+        self.drivers.insert(h, Driver { drive, forward });
     }
 
-    /// Set a driven body's `throttle` (-1 to 1, forwards), `steer` (-1
-    /// to 1, left) and `climb` (-1 to 1, up; flying).
-    pub fn steer(&mut self, h: RigidBodyHandle, throttle: f32, steer: f32, climb: f32) {
+    /// Which way a driven body faces, its own frame.
+    pub fn forward(&self, h: RigidBodyHandle) -> Option<DVec3> {
+        self.drivers.get(&h).map(|d| d.forward)
+    }
+
+    /// Change how a driven body's wheels and propellers are driven: its
+    /// motors changed.
+    pub fn redrive(&mut self, h: RigidBodyHandle, wheels: Vec<WheelDrive>, propellers: Vec<PropDrive>) {
         if let Some(d) = self.drivers.get_mut(&h) {
-            d.throttle = throttle;
-            d.steer = steer;
-            d.climb = climb;
+            d.drive.wheels = wheels;
+            d.drive.propellers = propellers;
+            self.world.bodies[h].wake_up(true);
         }
     }
 
@@ -399,123 +419,158 @@ impl Physics {
         }
     }
 
-    /// Set the forces on a flying body for the next physics step: its
-    /// propellers hold its height (or climb or sink as asked) and push it
-    /// along, each as hard as it can at most; lift to spare tilts into
-    /// pushing along too, as a helicopter's does. It's held level and
-    /// turned at a set rate, as a hovering body is.
-    fn fly(&mut self, h: RigidBodyHandle, d: &Driver) {
-        let dt = self.world.integration_parameters.dt;
+    /// The propellers' pushes on a driven body for the next physics step.
+    /// Each servos its speed along its axis to what it's asked (up to
+    /// [`CLIMB_SPEED`] standing up, [`FLY_SPEED`] lying down), as hard as
+    /// it can at most; those standing up share holding up its weight.
+    fn propel(&mut self, h: RigidBodyHandle, d: &Driver) {
         let (_, rot) = self.pose(h);
         let b = &mut self.world.bodies[h];
         let mass = b.mass();
-        let v = b.linvel();
         let weight = mass * GRAVITY;
-        // Up: hold the climb asked for, as firmly as a hover's springs.
-        let want_up = d.climb * CLIMB_SPEED;
-        let up = (weight + (want_up - v.y) * 4.0 * mass).clamp(0.0, d.lift);
-        // Along: towards the speed asked for, the way it faces; sideways
-        // drift is pushed out too.
-        let mut ahead = (rot * d.forward).as_vec3();
-        ahead.y = 0.0;
-        let ahead = ahead.normalize_or_zero();
-        let want = ahead * d.throttle * FLY_SPEED;
-        let spare = (d.lift - up).max(0.0) * 0.5;
-        let along = ((want - Vec3::new(v.x, 0.0, v.z)) * DRIVE_GRIP * mass)
-            .clamp_length_max(d.thrust + spare);
-        b.add_force(rapier3d::math::Vector::new(along.x, up, along.z), true);
-        let w = b.angvel();
-        let tilt = (rot * DVec3::Y).as_vec3().cross(Vec3::Y) * UPRIGHT;
-        let wy = w.y + (d.steer * TURN_SPEED - w.y) * (30.0 * dt).min(1.0);
-        b.set_angvel(rapier3d::math::Vector::new(tilt.x, wy, tilt.z), true);
+        let props: Vec<(rapier3d::math::Vector, rapier3d::math::Vector, f32, f32)> = d
+            .drive
+            .propellers
+            .iter()
+            .filter(|p| p.push > 0.0)
+            .map(|p| {
+                let at = b.translation() + to_r(rot * p.at);
+                (at, rv((rot * p.axis).as_vec3()), p.push, p.dir)
+            })
+            .collect();
+        let lifting: f32 = props
+            .iter()
+            .filter(|p| p.1.y.abs() > 0.7)
+            .map(|p| p.2 * p.1.y.abs())
+            .sum();
+        for &(at, axis, push, dir) in &props {
+            let along: f32 = props
+                .iter()
+                .filter(|q| q.1.dot(axis).abs() > 0.7)
+                .map(|q| q.2)
+                .sum();
+            let share = mass * push / along;
+            let up = axis.y;
+            let (hold, top) = if up.abs() > 0.7 {
+                (weight * push * up.abs() / lifting / up, CLIMB_SPEED)
+            } else {
+                (0.0, FLY_SPEED)
+            };
+            let v = b.velocity_at_point(at).dot(axis);
+            let f = (hold + (dir * top - v) * DRIVE_GRIP * share).clamp(-push, push);
+            b.add_force_at_point(axis * f, at, true);
+        }
     }
 
-    /// Set the forces on a driven body for the next physics step.
+    /// Set the forces on a driven body for the next physics step: unless
+    /// its propellers hold it up, springs at its corners do, and keep it
+    /// level; its wheels on the ground drive it, each where it is, and grip
+    /// sideways (less than along, so it can skid round); its propellers
+    /// push it.
     fn push(&mut self, h: RigidBodyHandle, d: &Driver) {
-        if d.lift > 0.0 {
-            return self.fly(h, d);
+        self.propel(h, d);
+        let flying = d.drive.flies();
+        let (pos, rot) = self.pose(h);
+        let mut grounded = false;
+        if !flying {
+            let b = &self.world.bodies[h];
+            let mass = b.mass();
+            let corners = &d.drive.corners;
+            let n = corners.len().max(1) as f32;
+            // At rest every spring is half squeezed and they carry the
+            // weight; damped critically.
+            let k = 2.0 * mass * GRAVITY / n;
+            let stiffness = k / (d.drive.reach / UNITS_PER_METRE) as f32;
+            let damping = 2.0 * (stiffness * n * mass).sqrt() / n;
+            let filter = QueryFilter::default().exclude_rigid_body(h);
+            let mut pushes: Vec<f32> = Vec::new();
+            let mut level = (rot * d.forward).with_y(0.0).normalize_or_zero();
+            if level == DVec3::ZERO {
+                level = DVec3::X;
+            }
+            let wheel = d.drive.wheel;
+            // A wheel meets a step with its round front before its axle is
+            // over it: the ground is looked at ahead and behind too, each
+            // as far below as the wheel's rim is there.
+            let looks: &[f64] = if wheel > 0.0 {
+                &[0.0, -0.5, 0.5, -0.8, 0.8, -0.95, 0.95]
+            } else {
+                &[0.0]
+            };
+            // From a little inside, so a step it's touching still counts.
+            let start = 2.0;
+            for &c in corners {
+                let p = pos + rot * c;
+                let ground = looks
+                    .iter()
+                    .filter_map(|&f| {
+                        let q = p + level * (f * wheel);
+                        let ray = Ray::new(
+                            to_r(q + DVec3::Y * start),
+                            rapier3d::math::Vector::new(0.0, -1.0, 0.0),
+                        );
+                        let reach = ((d.drive.reach + start) / UNITS_PER_METRE) as f32;
+                        let rim = wheel * (1.0 - (1.0 - f * f).sqrt());
+                        self.world
+                            .cast_ray(&ray, reach, true, filter)
+                            .map(|(_, toi)| toi as f64 * UNITS_PER_METRE - start - rim)
+                    })
+                    .reduce(f64::min);
+                // A hovering body skims over water as over ground.
+                let column = ((p.x as i64).div_euclid(STUD), (p.z as i64).div_euclid(STUD));
+                let water = self
+                    .water
+                    .get(&column)
+                    .map(|&(_, top)| p.y - top as f64)
+                    .filter(|&gap| wheel == 0.0 && gap > -start && gap < d.drive.reach);
+                let Some(gap) = [ground, water].into_iter().flatten().reduce(f64::min) else {
+                    continue;
+                };
+                let squeeze = ((d.drive.reach - gap) / d.drive.reach).clamp(0.0, 1.0) as f32;
+                let rise = b.linvel().y;
+                pushes.push((k * squeeze - damping * rise).max(0.0));
+            }
+            grounded = !pushes.is_empty();
+            // All at the centre of mass: pushing at the corners would
+            // twist a small lopsided body about every axis, and levelling
+            // is done directly below anyway.
+            let up: f32 = pushes.iter().sum();
+            self.world.bodies[h].add_force(rapier3d::math::Vector::new(0.0, up, 0.0), true);
+        }
+        let b = &mut self.world.bodies[h];
+        let mass = b.mass();
+        let wheels = &d.drive.wheels;
+        if grounded && !wheels.is_empty() {
+            let n = wheels.len() as f32;
+            let grip = mass * GRAVITY / n;
+            let body_up = (rot * DVec3::Y).as_vec3();
+            for w in wheels {
+                let at = b.translation() + to_r(rot * w.at);
+                let axis = (rot * w.axis).as_vec3();
+                // Rolling at ω about its axis, its bottom stands still on
+                // the ground when it moves along axis × up at ω r.
+            let (axis, roll) = (rv(axis), rv(axis.cross(body_up).normalize_or_zero()));
+                let v = b.velocity_at_point(at);
+                let along = w.speed.map_or(0.0, |speed| {
+                    let want = speed * (w.radius / UNITS_PER_METRE) as f32;
+                    ((want - v.dot(roll)) * DRIVE_GRIP * mass / n).clamp(-grip, grip)
+                });
+                let side = (-v.dot(axis) * DRIVE_GRIP * SIDE_GRIP * mass / n).clamp(-grip, grip);
+                b.add_force_at_point(roll * along + axis * side, at, true);
+            }
         }
         let dt = self.world.integration_parameters.dt;
-        let (pos, rot) = self.pose(h);
-        let b = &self.world.bodies[h];
-        let mass = b.mass();
-        let n = d.corners.len().max(1) as f32;
-        // At rest every spring is half squeezed and they carry the weight;
-        // damped critically.
-        let k = 2.0 * mass * GRAVITY / n;
-        let stiffness = k / (d.reach / UNITS_PER_METRE) as f32;
-        let damping = 2.0 * (stiffness * n * mass).sqrt() / n;
-        let filter = QueryFilter::default().exclude_rigid_body(h);
-        let mut pushes: Vec<f32> = Vec::new();
-        let mut level = (rot * d.forward).with_y(0.0).normalize_or_zero();
-        if level == DVec3::ZERO {
-            level = DVec3::X;
+        let mut wy = b.angvel().y;
+        if !grounded || wheels.is_empty() {
+            // Hovering or flying: it drifts and turns on, slowing.
+            let v = b.linvel();
+            let drag = rapier3d::math::Vector::new(v.x, 0.0, v.z) * -AIR_DRAG * mass;
+            b.add_force(drag, true);
+            wy *= 1.0 - (SPIN_DRAG * dt).min(1.0);
         }
-        // A wheel meets a step with its round front before its axle is
-        // over it: the ground is looked at ahead and behind too, each as
-        // far below as the wheel's rim is there.
-        let looks: &[f64] = if d.wheel > 0.0 {
-            &[0.0, -0.5, 0.5, -0.8, 0.8, -0.95, 0.95]
-        } else {
-            &[0.0]
-        };
-        // From a little inside, so a step it's touching still counts.
-        let start = 2.0;
-        for &c in &d.corners {
-            let p = pos + rot * c;
-            let ground = looks
-                .iter()
-                .filter_map(|&f| {
-                    let q = p + level * (f * d.wheel);
-                    let ray = Ray::new(
-                        to_r(q + DVec3::Y * start),
-                        rapier3d::math::Vector::new(0.0, -1.0, 0.0),
-                    );
-                    let reach = ((d.reach + start) / UNITS_PER_METRE) as f32;
-                    let rim = d.wheel * (1.0 - (1.0 - f * f).sqrt());
-                    self.world
-                        .cast_ray(&ray, reach, true, filter)
-                        .map(|(_, toi)| toi as f64 * UNITS_PER_METRE - start - rim)
-                })
-                .reduce(f64::min);
-            // A hovering body skims over water as over ground.
-            let column = ((p.x as i64).div_euclid(STUD), (p.z as i64).div_euclid(STUD));
-            let water = self
-                .water
-                .get(&column)
-                .map(|&(_, top)| p.y - top as f64)
-                .filter(|&gap| d.wheel == 0.0 && gap > -start && gap < d.reach);
-            let Some(gap) = [ground, water].into_iter().flatten().reduce(f64::min) else {
-                continue;
-            };
-            let squeeze = ((d.reach - gap) / d.reach).clamp(0.0, 1.0) as f32;
-            let rise = b.linvel().y;
-            pushes.push((k * squeeze - damping * rise).max(0.0));
-        }
-        let grounded = !pushes.is_empty();
-        let b = &mut self.world.bodies[h];
-        // All at the centre of mass: pushing at the corners would twist a
-        // small lopsided body about every axis, and levelling is done
-        // directly below anyway.
-        let up: f32 = pushes.iter().sum();
-        b.add_force(rapier3d::math::Vector::new(0.0, up, 0.0), true);
-        let v = b.linvel();
-        let w = b.angvel();
-        let mut ahead = (rot * d.forward).as_vec3();
-        ahead.y = 0.0;
-        let ahead = ahead.normalize_or_zero();
-        let up = (rot * DVec3::Y).as_vec3();
-        // Stay level: turn the body's up straight towards the sky.
-        let tilt = up.cross(Vec3::Y) * UPRIGHT;
-        let mut wy = w.y;
-        if grounded && d.speed > 0.0 {
-            let want = ahead * d.throttle * d.speed;
-            let push = (want - Vec3::new(v.x, 0.0, v.z)) * DRIVE_GRIP * mass;
-            b.add_force(rapier3d::math::Vector::new(push.x, 0.0, push.z), true);
-            // Held firmly: a lopsided body's tilt corrections leak into
-            // its spin.
-            wy += (d.steer * TURN_SPEED - wy) * (30.0 * dt).min(1.0);
-        }
+        // Stay level: turn the body's up straight towards the sky; its
+        // turning about the vertical is its own.
+        let tilt = (rot * DVec3::Y).as_vec3().cross(Vec3::Y) * UPRIGHT;
         b.set_angvel(rapier3d::math::Vector::new(tilt.x, wy, tilt.z), true);
     }
 

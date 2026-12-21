@@ -54,6 +54,13 @@ const CATEGORIES: [&str; 9] = [
     "Other",
 ];
 
+/// Shapes no longer offered, kept so worlds built with them still load:
+/// light pipes on the studs (they lie between them now) and the 1 × 1
+/// fibre holder (the 2 × 2 hub took its place).
+pub fn retired(name: &str) -> bool {
+    name.starts_with("light_pipe") || name == "fiber_holder"
+}
+
 /// Which of [`CATEGORIES`] a shape is in, by its name; anything new and
 /// unknown lands in "Other", so every shape shows somewhere.
 fn category(name: &str) -> usize {
@@ -87,6 +94,8 @@ fn category(name: &str) -> usize {
         "battery_",
         "wire",
         "light_pipe",
+        "pipe_",
+        "key_",
         "fiber",
         "gate_",
         "switch_",
@@ -154,7 +163,9 @@ impl Layout {
         let mut groups: Vec<Vec<ShapeId>> = vec![Vec::new(); CATEGORIES.len()];
         for i in 0..reg.len() {
             let id = ShapeId(i as u16);
-            if let Some(shape) = reg.get(id) {
+            if let Some(shape) = reg.get(id)
+                && !retired(&shape.name)
+            {
                 groups[category(&shape.name)].push(id);
             }
         }
@@ -425,7 +436,10 @@ mod tests {
             let layout = Layout::new(&reg, screen);
             let mut shapes: Vec<u16> = layout.shape_cells().map(|(s, _)| s.0).collect();
             shapes.sort_unstable();
-            assert_eq!(shapes, (0..reg.len() as u16).collect::<Vec<_>>());
+            let offered: Vec<u16> = (0..reg.len() as u16)
+                .filter(|&i| !retired(&reg.get(ShapeId(i)).unwrap().name))
+                .collect();
+            assert_eq!(shapes, offered);
             let colours: Vec<u16> = layout
                 .cells
                 .iter()

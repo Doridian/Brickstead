@@ -1158,19 +1158,30 @@ fn motor(name: &str) -> BrickShape {
         });
     }
     let mut s = BrickShape::new(name, vec![bx(0, 0, 0, M, M, 2 * M)], connectors);
+    // Its inputs (§5.3) are along its body, marked on its sides: lime on
+    // the half nearest its output for forwards, red on the back half for
+    // backwards.
     s.solid = vec![
-        bx(0, 0, 4, M, M, 2 * M - 8),
+        bx(1, 0, 4, M - 1, M, 2 * M - 8),
         bx(3, 3, 0, M - 3, M - 3, 4),
         // An orange band round its back.
         bx(0, 0, 2 * M - 8, M, M, 2 * M - 4),
         bx(0, 0, 2 * M - 4, M, M, 2 * M),
     ];
-    let s = paint(
-        s,
-        |i| [c::DARK_GREY, c::BLACK, c::ORANGE, c::DARK_GREY][i],
-        4,
-        c::DARK_GREY,
-    );
+    let mut colours = vec![c::DARK_GREY, c::BLACK, c::ORANGE, c::DARK_GREY];
+    for x in [0, M - 1] {
+        for (z0, z1, colour) in [
+            (4, 6, c::DARK_GREY),
+            (6, 18, c::LIME),
+            (18, 22, c::DARK_GREY),
+            (22, 30, c::RED),
+            (30, 2 * M - 8, c::DARK_GREY),
+        ] {
+            s.solid.push(bx(x, 0, z0, x + 1, M, z1));
+            colours.push(colour);
+        }
+    }
+    let s = paint(s, |i| colours[i], colours.len(), c::DARK_GREY);
     kinetic(s, crate::kinetic::KineticKind::Motor, (M / 2, M / 2), false)
 }
 
@@ -1283,6 +1294,138 @@ fn fiber_holder(name: &str) -> BrickShape {
     paint(s, |_| c::MEDIUM_BLUE, 4, c::MEDIUM_BLUE)
 }
 
+/// A light pipe `studs` long along z that lies between two rows of
+/// studs, half a stud over from them: so it meets the middle of a 2 × 2
+/// gate's side. It's held by the studs along its edges.
+fn pipe(name: &str, studs: i32) -> BrickShape {
+    let l = studs * S;
+    let mut conns = Vec::new();
+    for z in 0..studs {
+        for x in [0, S] {
+            conns.push(Connector {
+                pos: IVec3::new(x, 0, z * S + S / 2),
+                dir: Dir::NegY,
+                kind: ConnectorKind::AntiStud,
+            });
+        }
+    }
+    let mut s = BrickShape::new(name, vec![bx(0, 0, 0, S, P, l)], conns);
+    s.solid = vec![bx(3, 0, 0, 7, P, l)];
+    // A clip out to each side's studs.
+    for z in 0..studs {
+        let z = z * S + S / 2;
+        s.solid.push(bx(0, 0, z - 1, 3, 1, z + 1));
+        s.solid.push(bx(7, 0, z - 1, S, 1, z + 1));
+    }
+    s
+}
+
+/// A fibre hub: a 2 × 2 plate that fibres plug into at the middle of any
+/// side, or on top, and light pipes meet; all of them carry one signal.
+fn fiber_hub(name: &str) -> BrickShape {
+    let w = 2 * S;
+    let mut s = BrickShape::new(
+        name,
+        vec![bx(0, 0, 0, w, P, w)],
+        connectors(2, 2, None, true),
+    );
+    s.solid = vec![
+        bx(0, 0, 0, w, P - 1, w),
+        // A socket on top, and a mouth at the middle of each side.
+        bx(7, P - 1, 7, 13, P, 13),
+        bx(8, P - 1, 0, 12, P, 2),
+        bx(8, P - 1, w - 2, 12, P, w),
+        bx(0, P - 1, 8, 2, P, 12),
+        bx(w - 2, P - 1, 8, w, P, 12),
+    ];
+    paint(
+        s,
+        |i| if i == 0 { c::MEDIUM_BLUE } else { c::BLACK },
+        6,
+        c::MEDIUM_BLUE,
+    )
+}
+
+/// A key sensor (§5.3): a 2 × 2 plate with a key cap on it, on while the
+/// pilot of the vehicle it's built into holds its key: an arrow for W,
+/// A, S and D, pointing forwards, left, back or right (`turns` quarter
+/// turns left from forwards, +z); a bar on a lime cap for Space (up) and
+/// on an orange one for Shift (down).
+fn key_sensor(name: &str, turns: Option<u8>, cap: Colour) -> BrickShape {
+    let w = 2 * S;
+    let mut s = BrickShape::new(
+        name,
+        vec![bx(0, 0, 0, w, 2 * P, w)],
+        connectors(2, 2, None, true),
+    );
+    let top = 2 * P - 1;
+    let marks: Vec<UnitBox> = match turns {
+        Some(k) => {
+            // An arrow forwards, turned: a shaft and a stepped head.
+            let mut a = vec![bx(9, top, 5, 11, 2 * P, 10)];
+            for i in 0..5 {
+                a.push(bx(5 + i, top, 10 + i, w - 5 - i, 2 * P, 11 + i));
+            }
+            a.into_iter()
+                .map(|b| {
+                    let turn = |x: i32, z: i32| match k % 4 {
+                        0 => (x, z),
+                        1 => (w - z, x),
+                        2 => (w - x, w - z),
+                        _ => (z, w - x),
+                    };
+                    let (x0, z0) = turn(b.min.x, b.min.z);
+                    let (x1, z1) = turn(b.max.x, b.max.z);
+                    bx(x0.min(x1), top, z0.min(z1), x0.max(x1), 2 * P, z0.max(z1))
+                })
+                .collect()
+        }
+        None => vec![bx(5, top, 8, 15, 2 * P, 12)],
+    };
+    let mut boxes = vec![bx(0, 0, 0, w, P, w), bx(3, P, 3, w - 3, top, w - 3)];
+    // The cap's top, round the marks: cut into the rows between them.
+    let mut rows: Vec<i32> = vec![3, w - 3];
+    for m in &marks {
+        rows.push(m.min.z.clamp(3, w - 3));
+        rows.push(m.max.z.clamp(3, w - 3));
+    }
+    rows.sort_unstable();
+    rows.dedup();
+    for r in rows.windows(2) {
+        let (z0, z1) = (r[0], r[1]);
+        let mut cuts: Vec<(i32, i32)> = marks
+            .iter()
+            .filter(|m| m.min.z <= z0 && m.max.z >= z1)
+            .map(|m| (m.min.x, m.max.x))
+            .collect();
+        cuts.sort_unstable();
+        let mut x = 3;
+        for (a, b) in cuts {
+            if a > x {
+                boxes.push(bx(x, top, z0, a, 2 * P, z1));
+            }
+            x = x.max(b);
+        }
+        if x < w - 3 {
+            boxes.push(bx(x, top, z0, w - 3, 2 * P, z1));
+        }
+    }
+    let caps = boxes.len();
+    boxes.extend(marks);
+    let n = boxes.len();
+    s.solid = boxes;
+    paint(
+        s,
+        |i| match i {
+            0 => c::DARK_GREY,
+            i if i < caps => cap,
+            _ => c::BLACK,
+        },
+        n,
+        c::DARK_GREY,
+    )
+}
+
 /// A spool of cable: not built, but held to string cables between
 /// connectors (§5.4).
 fn spool(name: &str, cable: Colour) -> BrickShape {
@@ -1370,6 +1513,18 @@ pub fn all() -> Vec<BrickShape> {
         spool("belt_spool", c::DARK_GREY),
         fern("fern"),
         vine("vine"),
+        // Added since: new shapes go last, so the ones before keep their
+        // ids.
+        pipe("pipe_1x2", 2),
+        pipe("pipe_1x4", 4),
+        pipe("pipe_1x8", 8),
+        fiber_hub("fiber_hub"),
+        key_sensor("key_w", Some(0), c::LIGHT_GREY),
+        key_sensor("key_a", Some(1), c::LIGHT_GREY),
+        key_sensor("key_s", Some(2), c::LIGHT_GREY),
+        key_sensor("key_d", Some(3), c::LIGHT_GREY),
+        key_sensor("key_space", None, c::LIME),
+        key_sensor("key_shift", None, c::ORANGE),
     ]
 }
 

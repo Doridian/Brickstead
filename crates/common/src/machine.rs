@@ -1,0 +1,268 @@
+//! A vehicle's own machinery (§5.3, §5.5): the power, logic and turning
+//! parts among its bricks and the fibres strung between them, run on
+//! their own while it's driven. Key sensors read the pilot's keys; motors
+//! run as their inputs say, and turn its wheels and propellers.
+//!
+//! On board, a power network with a panel or battery is taken to have
+//! charge, whatever the time of day.
+
+use glam::I64Vec3;
+
+use crate::cable::{Cable, CableKind};
+use crate::kinetic::{self, Turning};
+use crate::power::{self, Circuit, Part, Role, Roles};
+use crate::shape::ShapeRegistry;
+use crate::world::{Brick, World};
+
+pub struct Machine {
+    parts: Vec<Part>,
+    circuit: Circuit,
+    signals: Vec<bool>,
+    /// Whether each part reaches a panel or battery, through the relays
+    /// carrying power now.
+    live: Vec<bool>,
+    /// The turning parts, by part index.
+    turning: Vec<(usize, Turning)>,
+    belts: Vec<(I64Vec3, I64Vec3)>,
+    /// How far its bricks were moved onto the cells' grid.
+    shift: I64Vec3,
+}
+
+impl Machine {
+    /// The machinery among `bricks` (in world units) and `cables`, with
+    /// every signal off.
+    pub fn new(reg: &ShapeRegistry, bricks: &[Brick], cables: &[Cable]) -> Self {
+        // Worked out on the cells' grid: a vehicle that fell to where it
+        // was boarded can be anywhere.
+        let shift = bricks
+            .first()
+            .map_or(I64Vec3::ZERO, |b| b.pos.rem_euclid(power::CELL));
+        let mut world = World::new();
+        for &b in bricks {
+            let _ = world.place(
+                reg,
+                Brick {
+                    pos: b.pos - shift,
+                    ..b
+                },
+            );
+        }
+        let cables: Vec<Cable> = cables
+            .iter()
+            .map(|c| c.moved(|p| p - shift, |d| d))
+            .collect();
+        let cables = &cables[..];
+        let roles = Roles::new(reg);
+        let mut parts: Vec<Part> = world
+            .sections()
+            .flat_map(|(pos, s)| power::parts(reg, &roles, pos.origin(), s.iter().map(|(_, b)| b)))
+            .collect();
+        parts.extend(power::cable_parts(cables.iter().copied()));
+        let circuit = power::circuit(&parts);
+        let signals = vec![false; circuit.signals];
+        let turning = parts
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| match p.role {
+                Role::Turning(t) => Some((i, t)),
+                _ => None,
+            })
+            .collect();
+        let belts = cables
+            .iter()
+            .filter(|c| c.kind() == CableKind::Belt)
+            .map(|c| (c.a(), c.b()))
+            .collect();
+        let mut m = Self {
+            live: Vec::new(),
+            parts,
+            circuit,
+            signals,
+            turning,
+            belts,
+            shift,
+        };
+        m.relive();
+        m
+    }
+
+    fn relive(&mut self) {
+        let closed = self.circuit.closed(&self.signals);
+        let (of, nets) = power::networks(&self.parts, |i| closed.contains(&i));
+        self.live = of
+            .iter()
+            .map(|&n| nets[n].panels > 0.0 || nets[n].capacity > 0.0)
+            .collect();
+    }
+
+    /// One gate delay on, with the pilot holding `keys` (by
+    /// [`Key::bit`](power::Key::bit)). Returns whether any signal changed.
+    pub fn step(&mut self, keys: u8) -> bool {
+        let powered: Vec<bool> = self
+            .circuit
+            .elements
+            .iter()
+            .map(|e| self.live[e.part])
+            .collect();
+        let next = self.circuit.step(&self.signals, &powered, true, keys);
+        if next == self.signals {
+            return false;
+        }
+        self.signals = next;
+        self.relive();
+        true
+    }
+
+    /// Whether any key sensor is aboard.
+    pub fn has_keys(&self) -> bool {
+        self.circuit
+            .elements
+            .iter()
+            .any(|e| matches!(e.role, Role::Key(_)))
+    }
+
+    /// Each turning part, how fast it turns now (radians per second about
+    /// its world axis; None if no motor is joined to it, so it turns
+    /// freely) and how fast with every powered motor running forwards.
+    pub fn turning(&self) -> Vec<(Turning, Option<f32>, f32)> {
+        let parts: Vec<Turning> = self.turning.iter().map(|t| t.1).collect();
+        let drive = self.circuit.motor_drive(&self.signals);
+        let live = |k: usize| self.live[self.turning[k].0];
+        let now = kinetic::solve_with(&parts, &self.belts, |k| {
+            live(k).then(|| drive.get(&self.turning[k].0).copied().unwrap_or(1.0))
+        });
+        let full = kinetic::solve(&parts, &self.belts, live);
+        let shift = self.shift;
+        parts
+            .into_iter()
+            .map(|mut t| {
+                let a = t.axis as usize;
+                t.lo += shift[a];
+                t.hi += shift[a];
+                t.line[0] += shift[(a + 1) % 3];
+                t.line[1] += shift[(a + 2) % 3];
+                t
+            })
+            .zip(now)
+            .zip(full)
+            .map(|((t, w), f)| (t, w, f))
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cable::{self, CableKind};
+    use crate::colour;
+    use crate::orientation::{Dir, Orientation};
+    use crate::power::Key;
+    use crate::shape::{BrickKind, Colour};
+
+    /// `name` with its lowest corner at `min`.
+    fn piece(reg: &ShapeRegistry, name: &str, colour: Colour, orient: Orientation, min: [i64; 3]) -> Brick {
+        let shape = reg.by_name(name).unwrap();
+        let lo = reg.get(shape).unwrap().placed_bounds(orient).min;
+        Brick {
+            kind: BrickKind { shape, colour },
+            pos: I64Vec3::from_array(min) - lo.as_i64vec3(),
+            orient,
+            flags: Default::default(),
+        }
+    }
+
+    fn exit(reg: &ShapeRegistry, b: &Brick, d: Dir, k: usize) -> (I64Vec3, Dir) {
+        cable::exits(reg, b)
+            .unwrap()
+            .0
+            .into_iter()
+            .filter(|e| e.1 == d)
+            .nth(k)
+            .unwrap()
+    }
+
+    fn fiber(a: (I64Vec3, Dir), b: (I64Vec3, Dir)) -> Cable {
+        Cable::new(a, b, CableKind::Fiber, colour::WHITE)
+    }
+
+    /// The motor's speed, if it's the only one.
+    fn motor(m: &Machine) -> Option<f32> {
+        m.turning()
+            .into_iter()
+            .find(|t| t.0.kind == kinetic::KineticKind::Motor)
+            .unwrap()
+            .1
+    }
+
+    /// W, wired by a fibre to the front half of a motor's side, runs it
+    /// forwards; S, by a light pipe lying between the studs against its
+    /// back half, backwards; both or neither, it stands. Moved anywhere
+    /// off the grid, it works the same.
+    #[test]
+    fn keys_run_motors_through_fibres_and_pipes() {
+        let reg = ShapeRegistry::builtin();
+        let id = Orientation::IDENTITY;
+        let grey = colour::DARK_GREY;
+        for off in [I64Vec3::ZERO, I64Vec3::new(3, 7, -11)] {
+            let at = |b: Brick| Brick { pos: b.pos + off, ..b };
+            let m = piece(&reg, "motor", grey, id, [30, 4, 20]);
+            let w = piece(&reg, "key_w", grey, id, [0, 4, 20]);
+            let bricks: Vec<Brick> = [
+                piece(&reg, "plate_8x8", colour::COPPER, id, [0, 0, 0]),
+                piece(&reg, "battery_2x2", grey, id, [0, 4, 0]),
+                m,
+                w,
+                piece(&reg, "key_s", grey, id, [-10, 4, 40]),
+                piece(&reg, "pipe_1x2", colour::WHITE, Orientation::yaw(1), [10, 4, 45]),
+            ]
+            .into_iter()
+            .map(at)
+            .collect();
+            let cables = [fiber(exit(&reg, &w, Dir::PosY, 0), exit(&reg, &m, Dir::NegX, 0))
+                .moved(|p| p + off, |d| d)];
+            let mut machine = Machine::new(&reg, &bricks, &cables);
+            let full = machine.turning()[0].2;
+            assert!(full != 0.0);
+            assert_eq!(motor(&machine), Some(0.0), "wired, it waits for a signal");
+            for (keys, want) in [
+                (Key::Forward.bit(), full),
+                (Key::Back.bit(), -full),
+                (Key::Forward.bit() | Key::Back.bit(), 0.0),
+                (0, 0.0),
+            ] {
+                machine.step(keys);
+                assert_eq!(motor(&machine), Some(want), "keys {keys:b}");
+            }
+        }
+    }
+
+    /// A fibre runs from a key sensor into a NOT gate, and from the gate's
+    /// output on to a motor: the motor runs until the key is held.
+    #[test]
+    fn fibres_plug_straight_into_gates() {
+        let reg = ShapeRegistry::builtin();
+        let id = Orientation::IDENTITY;
+        let grey = colour::DARK_GREY;
+        let w = piece(&reg, "key_w", grey, id, [0, 4, 60]);
+        let not = piece(&reg, "gate_not", grey, id, [30, 4, 60]);
+        let m = piece(&reg, "motor", grey, id, [60, 4, 0]);
+        let bricks = [
+            piece(&reg, "plate_8x8", colour::COPPER, id, [0, 0, 0]),
+            piece(&reg, "battery_2x2", grey, id, [0, 4, 0]),
+            w,
+            not,
+            m,
+        ];
+        let cables = [
+            fiber(exit(&reg, &w, Dir::PosY, 0), exit(&reg, &not, Dir::NegZ, 0)),
+            fiber(exit(&reg, &not, Dir::PosZ, 0), exit(&reg, &m, Dir::NegX, 0)),
+        ];
+        let mut machine = Machine::new(&reg, &bricks, &cables);
+        let full = machine.turning()[0].2;
+        machine.step(0);
+        assert_eq!(motor(&machine), Some(full), "NOT nothing: on");
+        machine.step(Key::Forward.bit());
+        machine.step(Key::Forward.bit());
+        assert_eq!(motor(&machine), Some(0.0), "NOT W: off");
+    }
+}

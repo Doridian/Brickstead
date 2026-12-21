@@ -137,8 +137,10 @@ struct Seen {
     yaw: f32,
 }
 
-/// A construct as saved: its bricks where they came loose, the point its
-/// pose turns around, and its pose.
+/// A construct as saved: its bricks where they came loose (each's shape
+/// an index into the file's [`SavedConstructs::shapes`]), the point its
+/// pose turns around, its pose, and the cables strung between its
+/// bricks.
 #[derive(bitcode::Encode, bitcode::Decode)]
 struct SavedConstruct {
     id: u32,
@@ -148,11 +150,32 @@ struct SavedConstruct {
     rot: [f64; 4],
     /// Its turntable, if it's turning on one.
     rotor: Option<SavedRotor>,
+    cables: Vec<Cable>,
+}
+
+/// `constructs.bin` after its header: shapes by name, so it survives
+/// shapes added to the registry.
+#[derive(bitcode::Encode, bitcode::Decode)]
+struct SavedConstructs {
+    shapes: Vec<String>,
+    list: Vec<SavedConstruct>,
 }
 
 /// A turning structure's turntable as saved: where it is, its axis's
 /// middle point and direction, how far it has turned and how fast last.
 type SavedRotor = ([i64; 3], [i64; 3], u8, f64, f32);
+
+/// How constructs were saved with turning structures, before cables and
+/// shape names (shapes by id): read still.
+#[derive(bitcode::Encode, bitcode::Decode)]
+struct SavedConstructV2 {
+    id: u32,
+    bricks: Vec<WireBrick>,
+    centre: [i64; 3],
+    at: [f64; 3],
+    rot: [f64; 4],
+    rotor: Option<SavedRotor>,
+}
 
 /// How constructs were saved before turning structures: read still.
 #[derive(bitcode::Encode, bitcode::Decode)]
@@ -164,26 +187,102 @@ struct SavedConstructV1 {
     rot: [f64; 4],
 }
 
-/// The start of `constructs.bin` since turning structures; before, it
-/// was a bare list of [`SavedConstructV1`].
-const CONSTRUCTS_MAGIC: &[u8] = b"SBC2";
+/// The start of `constructs.bin`: since shape names, and before (with
+/// turning structures); before that, it was a bare list of
+/// [`SavedConstructV1`].
+const CONSTRUCTS_MAGIC: &[u8] = b"SBC3";
+const CONSTRUCTS_MAGIC_V2: &[u8] = b"SBC2";
 
-/// Read the constructs saved in `data`, in either form.
-fn read_constructs(data: &[u8]) -> Result<Vec<SavedConstruct>, bitcode::Error> {
-    match data.strip_prefix(CONSTRUCTS_MAGIC) {
-        Some(rest) => bitcode::decode(rest),
-        None => Ok(bitcode::decode::<Vec<SavedConstructV1>>(data)?
-            .into_iter()
-            .map(|s| SavedConstruct {
-                id: s.id,
-                bricks: s.bricks,
-                centre: s.centre,
-                at: s.at,
-                rot: s.rot,
-                rotor: None,
-            })
-            .collect()),
+/// Read the constructs saved in `data`, in any form, with their bricks'
+/// shapes as `reg` numbers them (bricks of shapes it hasn't are dropped).
+fn read_constructs(data: &[u8], reg: &ShapeRegistry) -> Result<Vec<SavedConstruct>, bitcode::Error> {
+    let renumber = |list: &mut Vec<SavedConstruct>, id: &dyn Fn(u16) -> Option<u16>| {
+        for c in list {
+            for b in &mut c.bricks {
+                b.shape = id(b.shape).unwrap_or(u16::MAX);
+            }
+        }
+    };
+    if let Some(rest) = data.strip_prefix(CONSTRUCTS_MAGIC) {
+        let saved: SavedConstructs = bitcode::decode(rest)?;
+        let mut list = saved.list;
+        let shapes = saved.shapes;
+        renumber(&mut list, &|i| reg.by_name(shapes.get(i as usize)?).map(|s| s.0));
+        return Ok(list);
     }
+    let old = |id, bricks, centre, at, rot, rotor| SavedConstruct {
+        id,
+        bricks,
+        centre,
+        at,
+        rot,
+        rotor,
+        cables: Vec::new(),
+    };
+    if let Some(rest) = data.strip_prefix(CONSTRUCTS_MAGIC_V2) {
+        return Ok(bitcode::decode::<Vec<SavedConstructV2>>(rest)?
+            .into_iter()
+            .map(|s| old(s.id, s.bricks, s.centre, s.at, s.rot, s.rotor))
+            .collect());
+    }
+    let mut list: Vec<SavedConstruct> = bitcode::decode::<Vec<SavedConstructV1>>(data)?
+        .into_iter()
+        .map(|s| old(s.id, s.bricks, s.centre, s.at, s.rot, None))
+        .collect();
+    // Propellers, the rotor and the turntable came in among the shapes
+    // with turning structures, before the wire connector.
+    let added = reg.by_name("propeller").map_or(u16::MAX, |s| s.0);
+    renumber(&mut list, &|i| Some(if i >= added { i + 3 } else { i }));
+    Ok(list)
+}
+
+/// How a vehicle's `machine` drives its wheels and propellers now, from
+/// its `centre`, facing `forward` (both in its own frame). A propeller
+/// turning the way its motors run forwards pushes up, if it stands up, or
+/// the way its seat faces, if it lies along that; backwards, the other
+/// way; and stopped, it holds still along its axis.
+fn drives(
+    machine: &superbrick_common::machine::Machine,
+    centre: DVec3,
+    forward: DVec3,
+) -> (Vec<physics::WheelDrive>, Vec<physics::PropDrive>) {
+    let turning = machine.turning();
+    let wheels = kinetic::wheels_of(&turning)
+        .into_iter()
+        .map(|w| physics::WheelDrive {
+            at: w.centre - centre,
+            axis: w.axis,
+            radius: w.radius,
+            speed: w.driven.then_some(w.speed),
+        })
+        .collect();
+    let propellers = kinetic::propellers_of(&turning)
+        .into_iter()
+        .map(|p| {
+            // Its blades are pitched to push up (standing up) or forwards
+            // (lying along the seat's facing) as it turns with its motors
+            // running forwards; the other way, the other way.
+            let axis = if p.axis.y.abs() > 0.7 {
+                DVec3::Y
+            } else if p.axis.dot(forward).abs() > 0.7 {
+                forward
+            } else {
+                p.axis
+            };
+            let dir = if p.full == 0.0 || p.speed == 0.0 {
+                0.0
+            } else {
+                (p.speed * p.full).signum()
+            };
+            physics::PropDrive {
+                at: p.centre - centre,
+                axis,
+                push: physics::THRUST * p.full.abs() * (p.radius as f32 / 30.0).powi(2),
+                dir,
+            }
+        })
+        .collect();
+    (wheels, propellers)
 }
 
 /// Time of day when a server starts.
@@ -205,6 +304,12 @@ struct Construct {
     ride: Option<Driving>,
     /// The turntable it turns on, if it's a turning structure (§5.5).
     rotor: Option<rotor::Rotor>,
+    /// The cables strung between its bricks, where they were when it came
+    /// loose.
+    cables: Vec<Cable>,
+    /// Its machinery, run while it's driven, and the keys its pilot holds.
+    machine: Option<superbrick_common::machine::Machine>,
+    keys: u8,
 }
 
 struct Driving {
@@ -320,7 +425,7 @@ impl Server {
         };
         let saved = match saves.as_mut().map(|s| s.load_constructs()) {
             Some(Ok(Some(data))) => {
-                read_constructs(&data).unwrap_or_else(|err| {
+                read_constructs(&data, &reg).unwrap_or_else(|err| {
                     log::error!("reading constructs: {err}");
                     Vec::new()
                 })
@@ -374,6 +479,9 @@ impl Server {
                     asleep: true,
                     ride: None,
                     rotor,
+                    cables: s.cables,
+                    machine: None,
+                    keys: 0,
                 })
             })
             .collect();
@@ -477,6 +585,9 @@ impl Server {
         }
         self.clients.retain(|c| !c.gone);
         self.turn_rotors();
+        if self.ticks.is_multiple_of(grid::GATE_TICKS) {
+            self.run_machines();
+        }
         self.step_constructs();
         self.flow();
         if self.ticks.is_multiple_of(PLAYERS_INTERVAL) {
@@ -538,6 +649,7 @@ impl Server {
                         id: c.id,
                         bricks,
                         centre: c.centre.to_array(),
+                        cables: c.cables.clone(),
                     });
                     self.clients[i].send(self.physics.motion(c.id, c.body, c.centre));
                 }
@@ -602,23 +714,14 @@ impl Server {
             ClientMsg::Board(seat) => self.board(i, seat),
             ClientMsg::BoardConstruct { id, seat } => self.board_construct(i, id, seat),
             ClientMsg::Settle { id } => self.settle(i, id),
-            ClientMsg::Drive {
-                throttle,
-                steer,
-                climb,
-            } => {
+            ClientMsg::Drive { keys } => {
                 let id = self.clients[i].id;
                 let driven = self
                     .constructs
-                    .iter()
+                    .iter_mut()
                     .find(|c| c.ride.as_ref().is_some_and(|r| r.client == id));
                 if let Some(c) = driven {
-                    self.physics.steer(
-                        c.body,
-                        throttle.clamp(-1, 1) as f32,
-                        steer.clamp(-1, 1) as f32,
-                        climb.clamp(-1, 1) as f32,
-                    );
+                    c.keys = keys;
                 }
             }
             ClientMsg::Leave => {
@@ -1047,6 +1150,34 @@ impl Server {
     /// Take `bricks` out of the world and make them a construct, pushed
     /// over away from `cutter` if given. Returns its index.
     fn lift_out(&mut self, bricks: Vec<Brick>, cutter: Option<DVec3>) -> usize {
+        // Cables strung between its bricks go with it; those to anything
+        // else come down. Each its own edit, before the bricks'.
+        let exits: HashSet<I64Vec3> = bricks
+            .iter()
+            .filter_map(|b| cable::exits(&self.reg, b))
+            .flat_map(|(e, _)| e.into_iter().map(|(p, _)| p))
+            .collect();
+        let near: HashSet<Cable> = exits
+            .iter()
+            .map(|&p| SectionPos::containing(p))
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .flat_map(|s| self.world.cables_near(s, 1))
+            .collect();
+        let mut cables = Vec::new();
+        for c in near {
+            let (a, b) = (exits.contains(&c.a()), exits.contains(&c.b()));
+            if !(a || b) {
+                continue;
+            }
+            if let Some(section) = self.world.remove_cable(&c) {
+                let (section, from_version) = self.touched(section);
+                self.broadcast_edit(section, from_version, EditOp::Uncable(c), None);
+                if a && b {
+                    cables.push(c);
+                }
+            }
+        }
         for b in &bricks {
             let Some(r) = self.world.find(&self.reg, b.key()) else {
                 continue;
@@ -1090,6 +1221,7 @@ impl Server {
                 id,
                 bricks: wire.clone(),
                 centre: centre.to_array(),
+                cables: cables.clone(),
             });
         }
         self.constructs_unsaved = true;
@@ -1101,6 +1233,9 @@ impl Server {
             asleep: false,
             ride: None,
             rotor: None,
+            cables,
+            machine: None,
+            keys: 0,
         });
         self.constructs.len() - 1
     }
@@ -1237,56 +1372,44 @@ impl Server {
         let corners = [(lo.x, lo.z), (hi.x, lo.z), (lo.x, hi.z), (hi.x, hi.z)]
             .map(|(x, z)| DVec3::new(x, lo.y, z) - centre)
             .to_vec();
-        // On wheels if it has any (§5.5): held up at its corners, at the
-        // height of its lowest wheels' axles, just enough that they touch
-        // the ground; driven as fast as its motors turn the wheels that
-        // roll it forward. Otherwise it hovers.
-        let wheels = kinetic::wheels(&self.reg, &c.bricks);
-        // Propellers push along their axes, as hard as they turn fast and
-        // as their discs are big: those standing up lift it, those along
-        // its facing push it along.
-        let propellers = kinetic::propellers(&self.reg, &c.bricks);
-        let push = |dir: DVec3| {
-            propellers
-                .iter()
-                .filter(|p| p.axis.dot(dir).abs() > 0.7)
-                .map(|p| physics::THRUST * p.speed.abs() * (p.radius as f32 / 30.0).powi(2))
-                .sum::<f32>()
-        };
-        let (lift, thrust) = (push(DVec3::Y), push(forward));
-        let drive = if lift > 0.0 {
-            physics::Drive {
-                lift,
-                thrust,
-                ..physics::Drive::hover(corners)
-            }
-        } else if wheels.is_empty() {
+        // Its own machinery runs while it's driven: key sensors read the
+        // pilot's keys, motors run as they're wired, and its wheels and
+        // propellers drive it (§5.5).
+        let machine = superbrick_common::machine::Machine::new(&self.reg, &c.bricks, &c.cables);
+        let (wheels, propellers) = drives(&machine, centre, forward);
+        let lift: f32 = propellers
+            .iter()
+            .filter(|p| p.axis.y.abs() > 0.7)
+            .map(|p| p.push)
+            .sum();
+        let mut drive = if wheels.is_empty() {
             physics::Drive::hover(corners)
         } else {
+            // On wheels: held up at its corners, at the height of its
+            // lowest wheels' axles, just enough that they touch the
+            // ground.
             let radius = wheels.iter().map(|w| w.radius).fold(0.0, f64::max);
             let bottom = wheels
                 .iter()
-                .map(|w| w.centre.y - w.radius)
+                .map(|w| w.at.y - w.radius)
                 .fold(f64::MAX, f64::min);
-            let speed = wheels
-                .iter()
-                .filter(|w| w.axis.cross(DVec3::Y).dot(forward).abs() > 0.5)
-                .map(|w| (w.speed.abs() as f64 * w.radius / physics::UNITS_PER_METRE) as f32)
-                .fold(0.0, f32::max);
             physics::Drive {
                 corners: corners
                     .iter()
-                    .map(|c| DVec3::new(c.x, bottom + radius - centre.y, c.z))
+                    .map(|c| DVec3::new(c.x, bottom + radius, c.z))
                     .collect(),
                 reach: 2.0 * (radius + 1.0),
-                speed,
                 wheel: radius,
-                lift: 0.0,
-                thrust: 0.0,
+                ..Default::default()
             }
         };
-        let speed = drive.speed;
+        let any_driven = wheels.iter().any(|w| w.speed.is_some()) || propellers.iter().any(|p| p.push > 0.0);
+        let has_keys = machine.has_keys();
+        drive.wheels = wheels;
+        drive.propellers = propellers;
         c.ride = Some(Driving { client: id });
+        c.machine = Some(machine);
+        c.keys = 0;
         c.asleep = false;
         self.physics.wake(c.body);
         self.physics.drive(c.body, drive, forward);
@@ -1296,10 +1419,10 @@ impl Server {
                 "its propellers lift only {:.0}% of its weight: more, bigger or faster ones",
                 100.0 * lift / weight
             ))
-        } else if lift == 0.0 && propellers.iter().any(|p| p.axis.y.abs() > 0.7) {
-            Some("nothing turns its propellers: a powered motor has to".into())
-        } else if lift == 0.0 && !wheels.is_empty() && speed == 0.0 {
-            Some("nothing turns its wheels: a powered motor has to".into())
+        } else if !any_driven {
+            Some("nothing aboard drives it: a powered motor has to turn its wheels or propellers".into())
+        } else if !has_keys {
+            Some("no key sensors aboard: its motors run on their own; wire key sensors to them to steer".into())
         } else {
             None
         };
@@ -1317,6 +1440,21 @@ impl Server {
             c.bricks.len()
         );
         self.clients[i].send(ServerMsg::Riding(Some(ride)));
+    }
+
+    /// One gate delay on for the machinery of every driven construct, with
+    /// its pilot's keys: what it drives changes as its motors do.
+    fn run_machines(&mut self) {
+        for c in &mut self.constructs {
+            let Some(m) = c.machine.as_mut() else {
+                continue;
+            };
+            if m.step(c.keys) {
+                let forward = self.physics.forward(c.body).unwrap_or(DVec3::NEG_Z);
+                let (wheels, propellers) = drives(m, c.centre.as_dvec3(), forward);
+                self.physics.redrive(c.body, wheels, propellers);
+            }
+        }
     }
 
     /// Client `i` asks to set construct `id` back into the world, where it
@@ -1341,6 +1479,8 @@ impl Server {
         for c in &mut self.constructs {
             if c.ride.as_ref().is_some_and(|r| r.client == id) {
                 c.ride = None;
+                c.machine = None;
+                c.keys = 0;
                 self.physics.release(c.body);
             }
         }
@@ -1550,6 +1690,16 @@ impl Server {
                 })
             })
             .unwrap_or(I64Vec3::ZERO);
+        // Its cables, moved as its bricks are.
+        let cables: Vec<Cable> = c
+            .cables
+            .iter()
+            .map(|k| {
+                k.moved(|p| base + turn.apply((p - anchor0).as_ivec3()).as_i64vec3() + lift, |d| {
+                    turn.apply_dir(d)
+                })
+            })
+            .collect();
         // Each edit sent as it's made, so each follows on from the last.
         let mut placed = Vec::new();
         for b in &landed {
@@ -1573,6 +1723,7 @@ impl Server {
                 Err(err) => log::warn!("construct {} brick lost on landing: {err:?}", c.id),
             }
         }
+        self.put_cables(&cables);
         // Whatever doesn't connect to an anchor lies where it fell: the
         // bricks it rests on the ground with anchor it.
         for group in connect::unsupported(&self.reg, &self.world, &placed) {
@@ -1599,6 +1750,20 @@ impl Server {
             .collect();
         for group in connect::unsupported(&self.reg, &self.world, &placed) {
             self.lift_out(group, None);
+        }
+    }
+
+    /// String `cables` back into the world (set down with their bricks),
+    /// those whose connectors are both there.
+    pub(crate) fn put_cables(&mut self, cables: &[Cable]) {
+        for &c in cables {
+            if !self.can_string(&c) {
+                continue;
+            }
+            if let Some(section) = self.world.add_cable(&c) {
+                let (section, from_version) = self.touched(section);
+                self.broadcast_edit(section, from_version, EditOp::Cable(c), None);
+            }
         }
     }
 
@@ -1696,11 +1861,19 @@ impl Server {
                         rotor: c.rotor.map(|r| {
                             (r.hub.to_array(), r.pivot.to_array(), r.axis, r.angle, r.last)
                         }),
+                        cables: c.cables.clone(),
                     }
                 })
                 .collect();
+            let shapes = (0..self.reg.len())
+                .map(|i| {
+                    self.reg
+                        .get(superbrick_common::shape::ShapeId(i as u16))
+                        .map_or_else(String::new, |s| s.name.clone())
+                })
+                .collect();
             let mut data = CONSTRUCTS_MAGIC.to_vec();
-            data.extend(bitcode::encode(&list));
+            data.extend(bitcode::encode(&SavedConstructs { shapes, list }));
             match saves.save_constructs(&data) {
                 Ok(()) => self.constructs_unsaved = false,
                 Err(err) => log::error!("saving constructs: {err}"),

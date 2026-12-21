@@ -258,6 +258,15 @@ impl Server {
         }
         let c = self.constructs.remove(k);
         self.physics.remove_body(c.body);
+        let cables: Vec<superbrick_common::cable::Cable> = c
+            .cables
+            .iter()
+            .map(|k| {
+                k.moved(|p| r.pivot + turn.apply((p - r.pivot).as_ivec3()).as_i64vec3(), |d| {
+                    turn.apply_dir(d)
+                })
+            })
+            .collect();
         let mut placed = Vec::new();
         for b in turned {
             match self.world.place(&self.reg, b) {
@@ -274,6 +283,7 @@ impl Server {
                 Err(err) => log::warn!("turning construct {} brick lost: {err:?}", c.id),
             }
         }
+        self.put_cables(&cables);
         for client in &mut self.clients {
             client.send(ServerMsg::ConstructGone { id: c.id });
         }
