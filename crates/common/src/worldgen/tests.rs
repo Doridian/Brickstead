@@ -61,7 +61,7 @@ fn golden() {
         let pos = SectionPos::containing(p);
         hash ^= fnv1a(&blob(&reg, &wg, pos)).rotate_left(11 + k as u32);
     }
-    assert_eq!(GEN_VERSION, 26);
+    assert_eq!(GEN_VERSION, 27);
     assert_eq!(
         hash, 0xb514_6833_9c38_bb00,
         "worldgen output changed: {hash:#x}"
@@ -1206,4 +1206,20 @@ fn rivers_have_no_walls_of_water() {
     }
     assert!(rivers > 100, "some river: {rivers}");
     assert!(walls.is_empty(), "{} walls of {rivers}, as at {:?}", walls.len(), &walls[..walls.len().min(5)]);
+}
+
+/// No tree, lone or in a grove, stands in a river.
+#[test]
+fn trees_dont_grow_in_rivers() {
+    let reg = ShapeRegistry::builtin();
+    let wg = WorldGen::new(1, &reg);
+    let (mut trees, mut wet) = (0, Vec::new());
+    structures::trees_in(&wg, (-12000, 12000), (-12000, 12000), |t| {
+        trees += 1;
+        if wg.by_river_any(t.x, t.z, t.width / STUD) {
+            wet.push((t.x, t.z));
+        }
+    });
+    assert!(trees > 100, "{trees} trees");
+    assert!(wet.is_empty(), "{} trees in rivers: {:?}", wet.len(), &wet[..wet.len().min(5)]);
 }

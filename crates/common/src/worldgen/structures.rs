@@ -242,8 +242,8 @@ fn plan(wg: &WorldGen, cx: i64, cz: i64) -> Option<Tree> {
         .map(|(i, j)| column_top(wg, tx + i * STUD, tz + j * STUD))
         .max()
         .expect("four columns");
-    // Nothing grows under water, or up on bare rock.
-    if !(SEA_LEVEL..super::relief::ROCK_LINE).contains(&ground) {
+    // Nothing grows under water, up on bare rock, or in a river.
+    if !(SEA_LEVEL..super::relief::ROCK_LINE).contains(&ground) || wg.by_river_any(tx, tz, 2) {
         return None;
     }
     // No tree where the slope would push terrain into the canopy.

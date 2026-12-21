@@ -204,7 +204,7 @@ fn tree(
     if kind == Kind::Palm {
         palm(wg, &mut b, (tx - 3 * STUD, tz - 3 * STUD), h)?;
         let g = b.out[0].0.y;
-        if !(SEA_LEVEL + BEACH_HEIGHT..=TREE_LINE).contains(&g) || wg.by_river(tx, tz) || !clear(wg, &b.out) {
+        if !(SEA_LEVEL + BEACH_HEIGHT..=TREE_LINE).contains(&g) || wg.by_river_any(tx, tz, 2) || !clear(wg, &b.out) {
             return None;
         }
         let top = b.out.iter().map(|p| p.0.y).max().unwrap_or(g);
@@ -225,7 +225,7 @@ fn tree(
         .map(|(i, j)| column_top(wg, tx + i * STUD, tz + j * STUD))
         .max()
         .expect("a trunk has columns");
-    if !(SEA_LEVEL + BEACH_HEIGHT..=TREE_LINE).contains(&ground) || wg.by_river(tx, tz) {
+    if !(SEA_LEVEL + BEACH_HEIGHT..=TREE_LINE).contains(&ground) || wg.by_river_any(tx, tz, tw) {
         return None;
     }
     let mut used = vec![(tx, tz, tw, tw)];
@@ -609,7 +609,7 @@ fn undergrowth(wg: &WorldGen, biome: Biome, h: u64, taken: &mut Taken, out: &mut
             *tops.iter().min().expect("w > 0"),
             *tops.iter().max().expect("w > 0"),
         );
-        if g - lo > PLATE || !(SEA_LEVEL + BEACH_HEIGHT..=TREE_LINE).contains(&g) || wg.by_river(x, z) {
+        if g - lo > PLATE || !(SEA_LEVEL + BEACH_HEIGHT..=TREE_LINE).contains(&g) || wg.by_river_any(x, z, w) {
             continue;
         }
         if name == "sapling" {

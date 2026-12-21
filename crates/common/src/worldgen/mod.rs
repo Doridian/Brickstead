@@ -46,7 +46,7 @@ use crate::shape::{BrickKind, Colour, ShapeId, ShapeRegistry};
 use crate::water::{Span, Water};
 
 /// Bump whenever output changes for any input.
-pub const GEN_VERSION: u16 = 26;
+pub const GEN_VERSION: u16 = 27;
 
 /// The water surface, in units. Columns whose terrain ends below it are
 /// filled with water bricks up to here.
@@ -344,6 +344,11 @@ impl WorldGen {
     /// Whether (x, z) is in a river or right by it: no place for a tree.
     pub(crate) fn by_river(&self, x: i64, z: i64) -> bool {
         self.river(x, z).is_some_and(|r| r.off < r.width + STUD as f64)
+    }
+
+    /// Whether any of the `w` by `w` studs from corner (x, z) is `by_river`.
+    pub(crate) fn by_river_any(&self, x: i64, z: i64, w: i64) -> bool {
+        (0..w).any(|j| (0..w).any(|i| self.by_river(x + i * STUD, z + j * STUD)))
     }
 
     /// The biome at a point.
