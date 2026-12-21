@@ -1845,12 +1845,10 @@ fn vehicles(reg: &ShapeRegistry, at: I64Vec3) -> Vec<(&'static str, Vec<Brick>, 
     // Wheels on axles out of either side at axle height (30, z + 10): the
     // part at the side `x` (its face there), looking out along `d`.
     let side = |b: &mut Vec<Brick>, x: i64, z: i64, d: Dir| {
-        let out = if d == Dir::NegX { -1 } else { 1 };
-        let face = if out < 0 { x } else { x };
-        let (ax, wx) = if out < 0 {
-            (face - 20, face - 40)
+        let (ax, wx) = if d == Dir::NegX {
+            (x - 20, x - 40)
         } else {
-            (face, face + 20)
+            (x, x + 20)
         };
         b.push(piece(reg, "axle_1", c::BLACK, facing(d), v(ax, 20, z)));
         b.push(piece(reg, "wheel", c::BLACK, facing(d), v(wx, 0, z - 20)));
