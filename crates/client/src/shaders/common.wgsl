@@ -11,6 +11,7 @@ struct Globals {
     // x, y: distance (units) where studs start shrinking and are gone.
     stud_fade: vec4<f32>,
     // xy: framebuffer size in pixels. z: 1 to leave out the crosshair.
+    // w: 1 when the ghost's piece doesn't fit where it is.
     screen: vec4<f32>,
     // Hotbar: selected slot, colour index, slot count, selected yaw.
     hud: vec4<f32>,
@@ -547,4 +548,13 @@ fn lit_colour(base: vec3<f32>, n: vec3<f32>, rel: vec3<f32>, light: vec3<f32>) -
     let washed = 1.0 - 0.75 * g.sun.w * sky;
     let glow = (LAMP_LIGHT * light.y * light.y + CRYSTAL_LIGHT * light.z * light.z) * washed;
     return base * (sky_light + 0.85 * sun + DARK + glow);
+}
+
+// The placement preview's outline: green where the piece fits, red where
+// it doesn't.
+fn outline_colour() -> vec3<f32> {
+    if g.screen.w > 0.5 {
+        return vec3(1.0, 0.18, 0.12);
+    }
+    return vec3(0.25, 1.0, 0.3);
 }

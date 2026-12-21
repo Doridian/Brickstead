@@ -753,6 +753,9 @@ impl App {
                 (c.section(), mesh)
             });
             renderer.set_ghost(mesh.as_ref().map(|(p, m)| (*p, m)));
+            renderer.set_outline(None);
+            renderer.set_gizmo(None);
+            self.gizmo_keys.clear();
             return;
         }
         if self.ghost_cable.take().is_some() {
@@ -761,11 +764,17 @@ impl App {
                 renderer.set_ghost(None);
             }
         }
+        // Shown where it would go even where it doesn't fit (so turning
+        // it shows what's happening), but tinted red there.
         let blocked = self.aimed_construct().is_some();
-        let brick = self.session.terrain().filter(|_| !blocked).and_then(|t| {
-            let b = self.builder.place_brick(t, eye, dir)?;
-            (t.can_place(&b) && !self.inside_player(t, &b)).then_some(b)
-        });
+        let (brick, fits) = self
+            .session
+            .terrain()
+            .and_then(|t| {
+                let b = self.builder.place_brick(t, eye, dir)?;
+                Some((b, !blocked && t.can_place(&b) && !self.inside_player(t, &b)))
+            })
+            .map_or((None, false), |(b, f)| (Some(b), f));
         // Locked pointer, or a scripted screenshot.
         #[cfg(not(target_arch = "wasm32"))]
         let showing = self.grabbed
@@ -774,6 +783,9 @@ impl App {
         let showing = self.grabbed;
         let brick = brick.filter(|_| showing);
         let tip = self.tip_axis();
+        if let Some(renderer) = &mut self.renderer {
+            renderer.set_ghost_fits(fits);
+        }
         if brick == self.ghost && tip == self.ghost_tip {
             return;
         }
@@ -805,14 +817,19 @@ impl App {
             let pivot = b.pos.as_dvec3() + (bounds.min + bounds.max).as_dvec3() / 2.0;
             renderer.turn_ghost(pivot, turn);
         }
-        // Round it, what R and V would do to it.
-        let gizmo = brick.and_then(|b| {
+        let bounds = brick.and_then(|b| {
             let bounds = reg.get(b.kind.shape)?.placed_bounds(b.orient);
-            let (lo, hi) = (
+            Some((
                 (b.pos + bounds.min.as_i64vec3()).as_dvec3(),
                 (b.pos + bounds.max.as_i64vec3()).as_dvec3(),
-            );
-            Some(crate::gizmo::gizmo(
+            ))
+        });
+        // Its outline, coloured by whether it fits.
+        let outline = bounds.map(|(lo, hi)| crate::gizmo::outline(lo, hi));
+        renderer.set_outline(outline.as_ref().map(|(p, m)| (*p, m)));
+        // Round it, what R and V would do to it.
+        let gizmo = bounds.map(|(lo, hi)| {
+            crate::gizmo::gizmo(
                 lo,
                 hi,
                 &[
@@ -829,7 +846,7 @@ impl App {
                         colour: superbrick_common::colour::MEDIUM_BLUE,
                     },
                 ],
-            ))
+            )
         });
         renderer.set_gizmo(gizmo.as_ref().map(|g| (g.section, &g.mesh)));
         self.gizmo_keys = gizmo.map_or_else(Vec::new, |g| g.keys);

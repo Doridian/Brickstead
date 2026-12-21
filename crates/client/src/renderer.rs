@@ -307,6 +307,8 @@ pub struct Renderer {
     /// The ghost just turned (R or V): the point it turns about, the turn
     /// it's drawn back by to begin with, and seconds since.
     ghost_turn: Option<(DVec3, DQuat, f64)>,
+    /// Whether the ghost's piece fits where it is.
+    ghost_fits: bool,
     /// Other players: one mesh, drawn at each origin.
     avatar: Option<GpuSection>,
     avatars: Vec<(DVec3, DQuat)>,
@@ -321,6 +323,16 @@ pub struct Renderer {
     /// The rotation gizmo round the placement preview: drawn like a
     /// construct, but casting no shadow.
     gizmo: Option<(SectionPos, GpuSection)>,
+    /// The glow round the placement preview: its box (`gizmo::outline`)
+    /// drawn into `glow_mask`, then a thin halo drawn round that, green
+    /// where it fits and red where not, seen through what's in front of
+    /// it.
+    outline: Option<(SectionPos, GpuSection)>,
+    outline_mask: wgpu::RenderPipeline,
+    glow: wgpu::RenderPipeline,
+    glow_layout: wgpu::BindGroupLayout,
+    glow_mask: wgpu::TextureView,
+    glow_bind: wgpu::BindGroup,
     /// Far terrain: origin, scale and mesh of each node.
     /// Far terrain: origin, cell size, mesh, and the mesh's size in units.
     lods: HashMap<LodKey, (glam::DVec3, f32, GpuSection, DVec3)>,
@@ -680,6 +692,63 @@ impl Renderer {
             free_src,
             Pass::Ghost,
         );
+        // The ghost's glow: its box as a mask, then a halo round it.
+        let outline_mask = {
+            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("outline mask"),
+                source: wgpu::ShaderSource::Wgsl(free_src.into()),
+            });
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("outline mask"),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_mask"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(GLOW_FORMAT.into())],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let glow_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("glow"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            }],
+        });
+        let glow = create_pipeline(
+            &device,
+            &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("glow"),
+                bind_group_layouts: &[Some(&globals_layout), Some(&glow_layout)],
+                immediate_size: 0,
+            }),
+            target_format,
+            "glow",
+            concat!(
+                include_str!("shaders/common.wgsl"),
+                include_str!("shaders/glow.wgsl")
+            ),
+            Pass::Overlay,
+        );
+        let (glow_mask, glow_bind) = create_glow_mask(&device, &glow_layout, &config);
         let cable_src = concat!(
             include_str!("shaders/common.wgsl"),
             include_str!("shaders/cable.wgsl")
@@ -937,6 +1006,7 @@ impl Renderer {
             shadow_bind,
             ghost: None,
             ghost_turn: None,
+            ghost_fits: true,
             avatar: None,
             avatars: Vec::new(),
             sky_gpu,
@@ -949,6 +1019,12 @@ impl Renderer {
             turners: HashMap::new(),
             turned: HashMap::new(),
             gizmo: None,
+            outline: None,
+            outline_mask,
+            glow,
+            glow_layout,
+            glow_mask,
+            glow_bind,
             sections: HashMap::new(),
             #[cfg(not(target_arch = "wasm32"))]
             capture: None,
@@ -967,6 +1043,8 @@ impl Renderer {
         self.scene_copy = create_scene_copy(&self.device, &self.config);
         (self.water_near, self.near_bind) =
             create_water_near(&self.device, &self.near_layout, &self.config);
+        (self.glow_mask, self.glow_bind) =
+            create_glow_mask(&self.device, &self.glow_layout, &self.config);
         self.water_bind = create_water_bind(
             &self.device,
             &self.water_layout,
@@ -1010,6 +1088,7 @@ impl Renderer {
         self.constructs.clear();
         self.ghost = None;
         self.gizmo = None;
+        self.outline = None;
         self.avatars.clear();
         self.labels.clear();
         self.particles = None;
@@ -1081,6 +1160,12 @@ impl Renderer {
     }
 
     /// Show a translucent placement preview, or none.
+    /// Whether the ghost's piece fits where it is: drawn green if so,
+    /// red if not.
+    pub fn set_ghost_fits(&mut self, fits: bool) {
+        self.ghost_fits = fits;
+    }
+
     pub fn set_ghost(&mut self, ghost: Option<(SectionPos, &SectionMesh)>) {
         self.ghost = ghost.map(|(pos, mesh)| (pos, self.gpu_section(mesh)));
         if self.ghost.is_none() {
@@ -1297,6 +1382,11 @@ impl Renderer {
     pub fn remove_section(&mut self, pos: SectionPos) {
         self.sections.remove(&pos);
         self.turners.remove(&pos);
+    }
+
+    /// Show the preview's outline, or none.
+    pub fn set_outline(&mut self, outline: Option<(SectionPos, &SectionMesh)>) {
+        self.outline = outline.map(|(pos, mesh)| (pos, self.gpu_section(mesh)));
     }
 
     /// Show the rotation gizmo, or none.
@@ -1544,7 +1634,7 @@ impl Renderer {
                 self.config.width as f32,
                 self.config.height as f32,
                 if self.crosshair { 0.0 } else { 1.0 },
-                0.0,
+                if self.ghost_fits { 0.0 } else { 1.0 },
             ],
             hud: self.hud.map_or([0.0; 4], |h| {
                 [
@@ -1716,6 +1806,14 @@ impl Renderer {
                     .map(|(origin, _)| (*origin, crate::particles::SCALE, still)),
             )
             .chain(moving.iter().map(|((origin, rot), _)| (*origin, 1.0, *rot)))
+            .chain(self.outline.as_ref().map(|(pos, _)| {
+                // Turning with the ghost it's round.
+                let origin = pos.origin().as_dvec3();
+                match (self.ghost_turn, self.ghost_rot()) {
+                    (Some((pivot, ..)), Some(r)) => (pivot + r * (origin - pivot), 1.0, r),
+                    _ => (origin, 1.0, still),
+                }
+            }))
             .map(|(origin, scale, rot)| {
                 let o = origin - camera.pos;
                 let q = rot.as_quat();
@@ -2094,6 +2192,30 @@ impl Renderer {
                 pass.draw(from..from + water * 6, i..i + 1);
             }
         }
+        if let Some((_, outline)) = &self.outline {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("glow mask"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.glow_mask,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.outline_mask);
+            pass.set_bind_group(0, &self.globals_bind, &[]);
+            pass.set_bind_group(1, &outline.bind, &[]);
+            pass.set_bind_group(2, &self.shadow_bind, &[]);
+            let i = moving_at + moving.len() as u32;
+            pass.draw(0..outline.free * 6, i..i + 1);
+        }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("see-through"),
@@ -2183,6 +2305,11 @@ impl Renderer {
                 pass.set_pipeline(&self.ghost_studs);
                 let first = i << STUD_INDEX_BITS;
                 pass.draw(0..STUD_VERTS, first..first + studs);
+            }
+            if self.outline.is_some() {
+                pass.set_pipeline(&self.glow);
+                pass.set_bind_group(1, &self.glow_bind, &[]);
+                pass.draw(0..3, 0..1);
             }
             if self.overlay_shown {
                 pass.set_pipeline(&self.overlay);
@@ -2786,6 +2913,42 @@ fn create_ao_pipeline(
 const NEAR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
 /// `water_near` where there's no water: the most an f16 holds.
 const NO_WATER: f32 = 65504.0;
+
+/// The ghost's box, as seen, for its glow: 1 where it is.
+const GLOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
+
+fn create_glow_mask(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    config: &wgpu::SurfaceConfiguration,
+) -> (wgpu::TextureView, wgpu::BindGroup) {
+    let view = device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some("glow mask"),
+            size: wgpu::Extent3d {
+                width: config.width,
+                height: config.height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: GLOW_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        })
+        .create_view(&Default::default());
+    let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("glow mask"),
+        layout,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: wgpu::BindingResource::TextureView(&view),
+        }],
+    });
+    (view, bind)
+}
 
 fn create_water_near(
     device: &wgpu::Device,

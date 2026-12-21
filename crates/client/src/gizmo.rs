@@ -1,6 +1,7 @@
 //! The rotation gizmo round the placement preview: for each key that
 //! turns the piece, an arc with an arrowhead round the axis it turns it
-//! about, the way it turns it, and a keycap with the key on it.
+//! about, the way it turns it, with the key on its last arrowhead; and
+//! the box round the preview its glow is drawn round.
 
 use glam::DVec3;
 use superbrick_common::lattice::SectionPos;
@@ -26,9 +27,8 @@ pub struct Gizmo {
     pub keys: Vec<(DVec3, char)>,
 }
 
-/// Half the arc's thickness, the keycap's half size, in units.
+/// Half the arc's thickness, in units.
 const THICK: f64 = 1.5;
-const CAP: f64 = 6.0;
 
 struct Builder {
     origin: DVec3,
@@ -59,8 +59,11 @@ impl Builder {
         });
     }
 
-    /// A box with half sizes `h` along `axes`, centred on `c`.
-    fn cube(&mut self, c: DVec3, axes: [DVec3; 3], h: [f64; 3], colour: Colour) {
+    /// A box from `lo` to `hi`, faces out.
+    fn cuboid(&mut self, lo: DVec3, hi: DVec3, colour: Colour) {
+        let c = (lo + hi) / 2.0;
+        let h = (hi - lo) / 2.0;
+        let axes = [DVec3::X, DVec3::Y, DVec3::Z];
         for k in 0..3 {
             let (a, b, n) = (
                 axes[(k + 1) % 3] * h[(k + 1) % 3],
@@ -73,6 +76,23 @@ impl Builder {
             }
         }
     }
+}
+
+/// The box round a piece whose bounds are `lo`..`hi` (world units), for
+/// its glow: drawn only as a mask, so its colour doesn't matter.
+pub fn outline(lo: DVec3, hi: DVec3) -> (SectionPos, SectionMesh) {
+    let centre = (lo + hi) / 2.0;
+    let section = SectionPos::containing((centre - 300.0).round().as_i64vec3());
+    let mut b = Builder {
+        origin: section.origin().as_dvec3(),
+        quads: Vec::new(),
+    };
+    b.cuboid(lo, hi, superbrick_common::colour::WHITE);
+    let mesh = SectionMesh {
+        free: b.quads,
+        ..Default::default()
+    };
+    (section, mesh)
 }
 
 /// The gizmo round a piece whose bounds are `lo`..`hi` (world units).
@@ -177,16 +197,9 @@ pub fn gizmo(lo: DVec3, hi: DVec3, turns: &[Turn]) -> Gizmo {
             }
             b.face(corners, -along, t.colour);
         }
-        // The keycap at its start, with the key on it.
-        let cap = at(0.0);
-        let start_along = v;
-        b.cube(
-            cap,
-            [axis, (cap - centre).normalize(), start_along],
-            [CAP, CAP, CAP],
-            superbrick_common::colour::DARK_GREY,
-        );
-        keys.push((cap, t.key));
+        // The key on the last arrowhead.
+        let along = (v * end.cos() - u * end.sin()).normalize();
+        keys.push((at(end) + along * 5.0, t.key));
     }
     let mesh = SectionMesh {
         free: b.quads,

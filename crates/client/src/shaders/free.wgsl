@@ -111,6 +111,12 @@ fn fs_ghost(in: VsOut) -> @location(0) vec4<f32> {
     return vec4(mix(colour(in), vec3(1.0), 0.25), 0.55);
 }
 
+// The placement preview's box, for its glow (glow.wgsl).
+@fragment
+fn fs_mask(in: VsOut) -> @location(0) vec4<f32> {
+    return vec4(1.0);
+}
+
 // Glass: lit and faintly tinted, mostly see-through.
 @fragment
 fn fs_glass(in: VsOut) -> @location(0) vec4<f32> {
