@@ -614,7 +614,10 @@ impl App {
                 let mut mesh = crate::mesh::SectionMesh::default();
                 let origin = c.section().origin();
                 let (pts, _) = crate::cables::draped(t.registry(), t.world(), &c, origin);
-                crate::cables::mesh_cable(&mut mesh.cables, &c, origin, pts);
+                // A ghost is see-through anyway: its glass drawn with it.
+                let mut glass = Vec::new();
+                crate::cables::mesh_cable(&mut mesh.cables, &mut glass, &c, origin, pts);
+                mesh.cables.extend(glass);
                 (c.section(), mesh)
             });
             renderer.set_ghost(mesh.as_ref().map(|(p, m)| (*p, m)));

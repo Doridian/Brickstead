@@ -113,6 +113,18 @@ impl Machine {
         true
     }
 
+    /// Its light pipes and fibres carrying a signal now: by brick
+    /// position, and a fibre by its first end, as the bricks and cables
+    /// it was made from have them.
+    pub fn lit(&self) -> Vec<I64Vec3> {
+        self.parts
+            .iter()
+            .zip(&self.circuit.fiber)
+            .filter(|(_, n)| n.is_some_and(|n| self.signals[n]))
+            .map(|(p, _)| p.pos + self.shift)
+            .collect()
+    }
+
     /// Whether any key sensor is aboard.
     pub fn has_keys(&self) -> bool {
         self.circuit

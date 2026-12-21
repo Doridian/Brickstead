@@ -2258,6 +2258,16 @@ fn the_showroom_vehicles_drive() {
     let keys = |keys: &[Key]| ClientMsg::Drive {
         keys: keys.iter().fold(0, |k, key| k | key.bit()),
     };
+    // What players were last told is lit on construct `id`.
+    let lit = |a: &ClientEnd, id: u32| {
+        drain(a)
+            .into_iter()
+            .filter_map(|m| match m {
+                ServerMsg::ConstructLit { id: i, pipes } if i == id => Some(pipes),
+                _ => None,
+            })
+            .next_back()
+    };
     for (name, id, seat) in cars {
         let k = server.constructs.iter().position(|c| c.id == id).unwrap();
         let body = server.constructs[k].body;
@@ -2312,6 +2322,9 @@ fn the_showroom_vehicles_drive() {
             let (went, _) = server.physics.pose(body);
             let moved = (went - still).dot(ahead);
             assert!(moved > 200.0, "{name} drove: {still} -> {went}");
+            // Its fibres from W glow for everyone.
+            let on = lit(&a, id).unwrap_or_default();
+            assert!(!on.is_empty(), "{name}'s fibres light up");
             // S: back the way it came (once it's stopped going forwards,
             // which takes a hovercraft a while).
             a.send(keys(&[Key::Back])).unwrap();
@@ -2340,6 +2353,7 @@ fn the_showroom_vehicles_drive() {
         for _ in 0..60 {
             server.tick();
         }
+        assert_eq!(lit(&a, id), Some(Vec::new()), "{name}'s fibres go dark when left");
         drain(&a);
     }
 }

@@ -310,6 +310,8 @@ struct Construct {
     /// Its machinery, run while it's driven, and the keys its pilot holds.
     machine: Option<superbrick_common::machine::Machine>,
     keys: u8,
+    /// Its pipes and fibres lit, as players were last told.
+    lit: Vec<[i64; 3]>,
 }
 
 struct Driving {
@@ -482,6 +484,7 @@ impl Server {
                     cables: s.cables,
                     machine: None,
                     keys: 0,
+                    lit: Vec::new(),
                 })
             })
             .collect();
@@ -657,6 +660,12 @@ impl Server {
                         centre: c.centre.to_array(),
                         cables: c.cables.clone(),
                     });
+                    if !c.lit.is_empty() {
+                        self.clients[i].send(ServerMsg::ConstructLit {
+                            id: c.id,
+                            pipes: c.lit.clone(),
+                        });
+                    }
                     self.clients[i].send(self.physics.motion(c.id, c.body, c.centre));
                 }
                 if !again {
@@ -1247,6 +1256,7 @@ impl Server {
             cables,
             machine: None,
             keys: 0,
+            lit: Vec::new(),
         });
         self.constructs.len() - 1
     }
@@ -1451,12 +1461,14 @@ impl Server {
             c.bricks.len()
         );
         self.clients[i].send(ServerMsg::Riding(Some(ride)));
+        self.light_up(k);
     }
 
     /// One gate delay on for the machinery of every driven construct, with
     /// its pilot's keys: what it drives changes as its motors do.
     fn run_machines(&mut self) {
-        for c in &mut self.constructs {
+        for k in 0..self.constructs.len() {
+            let c = &mut self.constructs[k];
             let Some(m) = c.machine.as_mut() else {
                 continue;
             };
@@ -1464,6 +1476,32 @@ impl Server {
                 let forward = self.physics.forward(c.body).unwrap_or(DVec3::NEG_Z);
                 let (wheels, propellers) = drives(m, c.centre.as_dvec3(), forward);
                 self.physics.redrive(c.body, wheels, propellers);
+                self.light_up(k);
+            }
+        }
+    }
+
+    /// Tell players which of construct `k`'s pipes and fibres are lit, if
+    /// that changed: those its machine lights, or none if it has none.
+    fn light_up(&mut self, k: usize) {
+        let c = &mut self.constructs[k];
+        let mut lit: Vec<[i64; 3]> = c
+            .machine
+            .as_ref()
+            .map(|m| m.lit().into_iter().map(|p| p.to_array()).collect())
+            .unwrap_or_default();
+        lit.sort_unstable();
+        if lit == c.lit {
+            return;
+        }
+        c.lit = lit;
+        let msg = ServerMsg::ConstructLit {
+            id: c.id,
+            pipes: c.lit.clone(),
+        };
+        for client in &mut self.clients {
+            if client.player.is_some() && !client.gone {
+                client.send(msg.clone());
             }
         }
     }
@@ -1487,12 +1525,14 @@ impl Server {
     /// Client `id` stops driving, if they were: their vehicle coasts and
     /// lands like anything else.
     fn release(&mut self, id: u32) {
-        for c in &mut self.constructs {
+        for k in 0..self.constructs.len() {
+            let c = &mut self.constructs[k];
             if c.ride.as_ref().is_some_and(|r| r.client == id) {
                 c.ride = None;
                 c.machine = None;
                 c.keys = 0;
                 self.physics.release(c.body);
+                self.light_up(k);
             }
         }
         if let Some(client) = self.clients.iter_mut().find(|c| c.id == id && !c.gone) {

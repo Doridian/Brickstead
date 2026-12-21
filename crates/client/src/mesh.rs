@@ -41,8 +41,10 @@ pub struct SectionMesh {
     pub studs: Vec<Stud>,
     /// Faces of shapes that aren't boxes, always opaque.
     pub free: Vec<FreeQuad>,
-    /// Triangles of the cables kept here (§5.4), always opaque.
+    /// Triangles of the cables kept here (§5.4): the solid ones, then the
+    /// last `glass_cables` of them, fibres' clear glass.
     pub cables: Vec<crate::cables::CableVertex>,
+    pub glass_cables: u32,
     /// The section's light (see [`crate::light`]): `DIM`³ RGBA texels, or
     /// none (unlit, as in full daylight).
     pub light: Vec<u8>,
@@ -285,10 +287,11 @@ pub fn mesh_section_with(
             side.studs.push((p[(a + 1) % 3], p[(a + 2) % 3], colour.0));
         }
     }
-    let cables = crate::cables::mesh(reg, world, pos);
+    let (cables, glass_cables) = crate::cables::mesh(reg, world, pos);
     let Some(extent) = extent else {
         return SectionMesh {
             cables,
+            glass_cables,
             ..Default::default()
         };
     };
@@ -339,6 +342,7 @@ pub fn mesh_section_with(
     }
     out.free = free;
     out.cables = cables;
+    out.glass_cables = glass_cables;
     out.glass_quads = glass.quads.len() as u32;
     out.glass_studs = glass.studs.len() as u32;
     out.clear_quads = (clear.quads.len() + glass.quads.len()) as u32;

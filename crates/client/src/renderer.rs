@@ -170,7 +170,9 @@ struct GpuSection {
     /// Faces of shapes that aren't boxes.
     free: u32,
     /// Corners of cable triangles (§5.4).
+    /// Solid cable triangles' corners, then the fibres' glass.
     cables: u32,
+    glass_cables: u32,
     /// Opaque quads and studs; the see-through ones follow them.
     quads: u32,
     studs: u32,
@@ -229,6 +231,8 @@ pub struct Renderer {
     free_ghost: wgpu::RenderPipeline,
     cable: wgpu::RenderPipeline,
     cable_ghost: wgpu::RenderPipeline,
+    /// Fibres' clear glass, in the see-through pass.
+    cable_glass: wgpu::RenderPipeline,
     cable_shadow: wgpu::RenderPipeline,
     free_shadow: wgpu::RenderPipeline,
     /// Ambient occlusion, from the depth buffer once the opaque scene is
@@ -615,6 +619,14 @@ impl Renderer {
             cable_src,
             Pass::Ghost,
         );
+        let cable_glass = create_pipeline(
+            &device,
+            &layout,
+            target_format,
+            "glass cable",
+            cable_src,
+            Pass::Glass,
+        );
 
         let terrain = create_pipeline(
             &device,
@@ -807,6 +819,7 @@ impl Renderer {
             free_ghost,
             cable,
             cable_ghost,
+            cable_glass,
             cable_shadow,
             free_shadow,
             empty,
@@ -1096,7 +1109,8 @@ impl Renderer {
         GpuSection {
             bind,
             free: mesh.free.len() as u32,
-            cables: mesh.cables.len() as u32,
+            cables: mesh.cables.len() as u32 - mesh.glass_cables,
+            glass_cables: mesh.glass_cables,
             quads: mesh.quads.len() as u32 - mesh.clear_quads,
             studs: mesh.studs.len() as u32 - mesh.clear_studs,
             clear_quads: mesh.clear_quads - mesh.glass_quads,
@@ -1173,7 +1187,10 @@ impl Renderer {
             .filter(|(_, m)| !m.is_empty())
             .map(|(p, m)| (*p, self.gpu_section(m)))
             .collect();
-        let parts = turners
+        // Meshed again (its pipes lit or dark): it carries on from where
+        // it's drawn, its turning parts from how far they've turned.
+        let old = self.constructs.remove(&id);
+        let parts: Vec<Part> = turners
             .iter()
             .filter(|t| !t.mesh.is_empty())
             .map(|t| Part {
@@ -1187,7 +1204,20 @@ impl Renderer {
                 mesh: self.gpu_section(&t.mesh),
             })
             .collect();
-        self.constructs.insert(id, (Glide::new(centre), gpu, parts));
+        let (glide, parts) = match old {
+            Some((glide, _, before)) => {
+                let mut parts = parts;
+                for p in &mut parts {
+                    if let Some(b) = before.iter().find(|b| b.pivot == p.pivot && b.axis == p.axis) {
+                        p.angle = b.angle;
+                        p.still = b.still;
+                    }
+                }
+                (glide, parts)
+            }
+            None => (Glide::new(centre), parts),
+        };
+        self.constructs.insert(id, (glide, gpu, parts));
     }
 
     pub fn move_construct(&mut self, id: u32, offset: DVec3, rot: DQuat) {
@@ -1864,6 +1894,23 @@ impl Renderer {
                 let first = ((i as u32) << STUD_INDEX_BITS) + section.studs + section.clear_studs;
                 pass.draw(0..STUD_VERTS, first..first + section.glass_studs);
             }
+            // Fibres' glass, in the world and on constructs.
+            pass.set_pipeline(&self.cable_glass);
+            for (i, (_, section)) in draws.iter().enumerate() {
+                if section.glass_cables == 0 {
+                    continue;
+                }
+                pass.set_bind_group(1, &section.bind, &[]);
+                let i = i as u32;
+                pass.draw(section.cables..section.cables + section.glass_cables, i..i + 1);
+            }
+            for (i, (_, g)) in moving.iter().enumerate() {
+                if g.glass_cables > 0 {
+                    pass.set_bind_group(1, &g.bind, &[]);
+                    let i = moving_at + i as u32;
+                    pass.draw(g.cables..g.cables + g.glass_cables, i..i + 1);
+                }
+            }
             if let Some(w) = self.weather.as_ref().filter(|_| !underwater) {
                 self.sky_gpu.draw_precip(&mut pass, w);
             }
@@ -1878,7 +1925,7 @@ impl Renderer {
                 pass.set_pipeline(&self.free_ghost);
                 pass.draw(0..ghost.free * 6, i..i + 1);
                 pass.set_pipeline(&self.cable_ghost);
-                pass.draw(0..ghost.cables, i..i + 1);
+                pass.draw(0..ghost.cables + ghost.glass_cables, i..i + 1);
                 pass.set_pipeline(&self.ghost_studs);
                 let first = i << STUD_INDEX_BITS;
                 pass.draw(0..STUD_VERTS, first..first + studs);

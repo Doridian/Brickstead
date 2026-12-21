@@ -243,6 +243,10 @@ pub enum ServerMsg {
     },
     /// You're now driving construct `id` (or nothing).
     Riding(Option<Ride>),
+    /// The light pipes and fibres on construct `id` carrying a signal
+    /// now, all of them (as in its `ConstructSpawn`: bricks by position,
+    /// fibres by their first end); none when it isn't driven.
+    ConstructLit { id: u32, pipes: Vec<[i64; 3]> },
     /// Lamps and light pipes (by brick position) that went on and off
     /// (§5.2, §5.3); with `reset`, the lit ones are all of them. Lamps
     /// and pipes not lit are drawn dark.

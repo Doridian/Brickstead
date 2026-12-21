@@ -77,6 +77,10 @@ impl Power {
         }
     }
 
+    pub fn roles(&self) -> &Roles {
+        &self.roles
+    }
+
     /// Take the server's word on how full batteries are. Returns those
     /// whose gauges changed.
     pub fn charged(&mut self, reset: bool, batteries: Vec<([i64; 3], u8)>) -> Vec<I64Vec3> {
@@ -132,55 +136,76 @@ impl Power {
         if !has {
             return section.clone();
         }
-        let origin = pos.origin();
-        let recolour: Vec<_> = section
-            .iter()
-            .filter_map(|(slot, b)| {
-                let at = origin + b.pos.get().as_i64vec3();
-                let c = match self.roles.of(&b) {
-                    Some(Role::Fiber) if self.pipes.contains(&at) => colour::FIBER_ON,
-                    Some(Role::Fiber) => colour::FIBER_OFF,
-                    Some(Role::Lamp) if !self.lamps.contains(&at) => colour::LAMP_OFF,
-                    Some(Role::Battery(_)) => match self.levels.get(&at) {
-                        Some(&l) => Colour(colour::BATTERY_0.0 + l as u16),
-                        None => return None,
-                    },
-                    _ => return None,
-                };
-                Some((slot, b, c))
-            })
-            .collect();
-        let fibres: Vec<_> = section
-            .cables()
-            .iter()
-            .filter(|c| c.kind == CableKind::Fiber)
-            .map(|c| {
-                let lit = self.pipes.contains(&(origin + c.a.as_i64vec3()));
-                let colour = if lit {
-                    colour::FIBER_ON
-                } else {
-                    colour::FIBER_OFF
-                };
-                (*c, LocalCable { colour, ..*c })
-            })
-            .filter(|(c, d)| c != d)
-            .collect();
-        if recolour.is_empty() && fibres.is_empty() {
-            return section.clone();
-        }
-        let mut copy = (**section).clone();
-        for (old, new) in fibres {
-            copy.remove_cable(&old);
-            copy.add_cable(new);
-        }
-        for (slot, b, c) in recolour {
-            copy.remove(reg, slot);
-            let mut kind = b.kind;
-            kind.colour = c;
-            copy.insert(reg, SectionBrick { kind, ..b });
-        }
-        Arc::new(copy)
+        let (lamps, levels) = (&self.lamps, &self.levels);
+        recolour(
+            &self.roles,
+            reg,
+            pos,
+            section,
+            &|p| lamps.contains(&p),
+            &self.pipes,
+            &|p| levels.get(&p).copied(),
+        )
     }
+}
+
+/// Section `pos` recoloured for drawing: its lamps lit if `lamp` says so
+/// (by brick position), its pipes and fibres lit if in `pipes` (a fibre
+/// by its first end), its batteries as full as `level` says.
+pub fn recolour(
+    roles: &Roles,
+    reg: &ShapeRegistry,
+    pos: SectionPos,
+    section: &Arc<Section>,
+    lamp: &dyn Fn(I64Vec3) -> bool,
+    pipes: &HashSet<I64Vec3>,
+    level: &dyn Fn(I64Vec3) -> Option<u8>,
+) -> Arc<Section> {
+    let origin = pos.origin();
+    let recolour: Vec<_> = section
+        .iter()
+        .filter_map(|(slot, b)| {
+            let at = origin + b.pos.get().as_i64vec3();
+            let c = match roles.of(&b) {
+                Some(Role::Fiber) if pipes.contains(&at) => colour::FIBER_ON,
+                Some(Role::Fiber) => colour::FIBER_OFF,
+                Some(Role::Lamp) if !lamp(at) => colour::LAMP_OFF,
+                Some(Role::Battery(_)) => Colour(colour::BATTERY_0.0 + level(at)? as u16),
+                _ => return None,
+            };
+            Some((slot, b, c))
+        })
+        .collect();
+    let fibres: Vec<_> = section
+        .cables()
+        .iter()
+        .filter(|c| c.kind == CableKind::Fiber)
+        .map(|c| {
+            let lit = pipes.contains(&(origin + c.a.as_i64vec3()));
+            let colour = if lit {
+                colour::FIBER_ON
+            } else {
+                colour::FIBER_OFF
+            };
+            (*c, LocalCable { colour, ..*c })
+        })
+        .filter(|(c, d)| c != d)
+        .collect();
+    if recolour.is_empty() && fibres.is_empty() {
+        return section.clone();
+    }
+    let mut copy = (**section).clone();
+    for (old, new) in fibres {
+        copy.remove_cable(&old);
+        copy.add_cable(new);
+    }
+    for (slot, b, c) in recolour {
+        copy.remove(reg, slot);
+        let mut kind = b.kind;
+        kind.colour = c;
+        copy.insert(reg, SectionBrick { kind, ..b });
+    }
+    Arc::new(copy)
 }
 
 #[cfg(test)]

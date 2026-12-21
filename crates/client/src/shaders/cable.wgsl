@@ -81,7 +81,19 @@ fn fs_ghost(in: VsOut) -> @location(0) vec4<f32> {
     return vec4(mix(colour(in), vec3(1.0), 0.25), 0.55);
 }
 
+// A fibre's clear glass: see-through, brighter and more solid towards
+// its edges where it's seen at a slant; lit, it glows and hides most of
+// what's behind it.
 @fragment
 fn fs_glass(in: VsOut) -> @location(0) vec4<f32> {
-    return vec4(colour(in), GLASS_ALPHA);
+    if blended_out(in.side, in.rel, in.clip.xy) {
+        discard;
+    }
+    let n = normalize(in.normal);
+    let rim = 1.0 - abs(dot(n, normalize(-in.rel)));
+    let base = colours[in.colour];
+    if base.a > 1.5 {
+        return vec4(base.rgb * (1.15 + 0.25 * rim), 0.8 + 0.2 * rim);
+    }
+    return vec4(colour(in) + vec3(0.3 * rim * rim), 0.3 + 0.55 * rim * rim);
 }

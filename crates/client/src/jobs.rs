@@ -283,6 +283,7 @@ pub mod web {
         clear_studs: u32,
         glass_quads: u32,
         glass_studs: u32,
+        glass_cables: u32,
     }
 
     impl WireMesh {
@@ -297,6 +298,7 @@ pub mod web {
                 clear_studs: m.clear_studs,
                 glass_quads: m.glass_quads,
                 glass_studs: m.glass_studs,
+                glass_cables: m.glass_cables,
             }
         }
 
@@ -313,6 +315,7 @@ pub mod web {
                 clear_studs: self.clear_studs,
                 glass_quads: self.glass_quads,
                 glass_studs: self.glass_studs,
+                glass_cables: self.glass_cables,
             }
         }
     }

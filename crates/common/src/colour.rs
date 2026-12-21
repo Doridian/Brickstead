@@ -63,7 +63,8 @@ pub const ASH: Colour = Colour(44);
 /// How a light pipe carrying a signal is drawn: glowing, though it lights
 /// nothing around it. Not for building with.
 pub const FIBER_ON: Colour = Colour(45);
-/// How a light pipe without a signal is drawn. Not for building with.
+/// How a light pipe without a signal is drawn: clear, like glass. Not
+/// for building with.
 pub const FIBER_OFF: Colour = Colour(46);
 /// Bare metal: contacts and terminals.
 pub const METAL: Colour = Colour(47);
@@ -267,7 +268,7 @@ pub const COLOURS: &[ColourDef] = &[
     },
     ColourDef {
         name: "dark fiber",
-        rgb: [48, 58, 66],
+        rgb: [214, 228, 236],
     },
     ColourDef {
         name: "metal",
@@ -320,7 +321,7 @@ pub fn is_water(c: Colour) -> bool {
 /// Whether bricks of this colour are glass (clear or tinted): solid, but
 /// see-through. Ice is too, so frozen seas still show what's under them.
 pub fn is_glass(c: Colour) -> bool {
-    c == GLASS || c == ICE || c == BLUE_GLASS || c == TEAL_GLASS
+    c == GLASS || c == ICE || c == BLUE_GLASS || c == TEAL_GLASS || c == FIBER_OFF
 }
 
 /// Whether bricks of this colour glow and light what's around them:

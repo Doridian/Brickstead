@@ -118,6 +118,8 @@ pub struct Terrain {
 /// A construct as the client knows it, for aiming at.
 struct Loose {
     world: World,
+    /// Its light pipes and fibres lit (§5.3), as the server says.
+    lit: HashSet<I64Vec3>,
     centre: glam::DVec3,
     offset: glam::DVec3,
     rot: glam::DQuat,
@@ -265,40 +267,24 @@ impl Terrain {
                 for c in &cables {
                     world.add_cable(c);
                 }
-                let sections: Vec<SectionPos> = world.sections().map(|(pos, _)| pos).collect();
-                let meshes = sections
-                    .iter()
-                    .map(|&pos| (pos, crate::mesh::mesh_section_with(reg, &world, pos, true)))
-                    .collect();
-                // Its propellers, and how fast its motors would turn them
-                // (as the server reckons a vehicle's).
-                let props = superbrick_common::kinetic::propellers(reg, &all);
-                let turners = sections
-                    .iter()
-                    .flat_map(|&pos| crate::mesh::turning(reg, &world, pos))
-                    .map(|mut t| {
-                        t.spin = props
-                            .iter()
-                            .find(|p| {
-                                let d = p.centre - t.pivot;
-                                d.cross(t.axis).length() < 0.5 && d.length() <= 20.0
-                            })
-                            .filter(|p| p.speed != 0.0)
-                            .map(|p| p.speed);
-                        t
-                    })
-                    .collect();
                 let centre = glam::I64Vec3::from_array(centre).as_dvec3();
-                emit(TerrainEvent::Construct(id, centre, meshes, turners));
                 self.constructs.insert(
                     id,
                     Loose {
                         world,
+                        lit: HashSet::new(),
                         centre,
                         offset: glam::DVec3::ZERO,
                         rot: glam::DQuat::IDENTITY,
                     },
                 );
+                self.mesh_construct(id, emit);
+            }
+            ServerMsg::ConstructLit { id, pipes } => {
+                if let Some(c) = self.constructs.get_mut(&id) {
+                    c.lit = pipes.into_iter().map(I64Vec3::from_array).collect();
+                    self.mesh_construct(id, emit);
+                }
             }
             ServerMsg::ConstructMove { id, offset, rot } => {
                 let rot = glam::Quat::from_array(rot).normalize().as_dquat();
@@ -318,6 +304,65 @@ impl Terrain {
             | ServerMsg::Weather { .. }
             | ServerMsg::Riding(_) => {}
         }
+    }
+
+    /// Mesh construct `id` as it's drawn now (its pipes and fibres lit as
+    /// the server says, its batteries shown full) and hand it over.
+    fn mesh_construct(&self, id: u32, emit: &mut impl FnMut(TerrainEvent)) {
+        let Some(c) = self.constructs.get(&id) else {
+            return;
+        };
+        let reg = &self.ctx.reg;
+        let mut drawn = World::new();
+        for (pos, _) in c.world.sections() {
+            let section = c.world.section_arc(pos).expect("listed");
+            let section = crate::power::recolour(
+                self.power.roles(),
+                reg,
+                pos,
+                section,
+                &|_| true,
+                &c.lit,
+                &|_| Some(superbrick_common::power::GAUGE),
+            );
+            drawn.insert_section(pos, section);
+        }
+        let sections: Vec<SectionPos> = drawn.sections().map(|(pos, _)| pos).collect();
+        let meshes = sections
+            .iter()
+            .map(|&pos| (pos, crate::mesh::mesh_section_with(reg, &drawn, pos, true)))
+            .collect();
+        // Its propellers, and how fast its motors would turn them
+        // (as the server reckons a vehicle's).
+        let all: Vec<_> = sections
+            .iter()
+            .filter_map(|&pos| c.world.section(pos).map(|s| (pos, s)))
+            .flat_map(|(pos, s)| {
+                s.iter().map(move |(_, b)| superbrick_common::world::Brick {
+                    kind: b.kind,
+                    pos: pos.origin() + b.pos.get().as_i64vec3(),
+                    orient: b.orient,
+                    flags: b.flags,
+                })
+            })
+            .collect();
+        let props = superbrick_common::kinetic::propellers(reg, &all);
+        let turners = sections
+            .iter()
+            .flat_map(|&pos| crate::mesh::turning(reg, &drawn, pos))
+            .map(|mut t| {
+                t.spin = props
+                    .iter()
+                    .find(|p| {
+                        let d = p.centre - t.pivot;
+                        d.cross(t.axis).length() < 0.5 && d.length() <= 20.0
+                    })
+                    .filter(|p| p.speed != 0.0)
+                    .map(|p| p.speed);
+                t
+            })
+            .collect();
+        emit(TerrainEvent::Construct(id, c.centre, meshes, turners));
     }
 
     /// The sections the client has.

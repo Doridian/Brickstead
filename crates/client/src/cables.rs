@@ -123,7 +123,15 @@ fn rim(reg: &ShapeRegistry, world: &World, p: I64Vec3) -> Option<f32> {
 
 /// The triangles of cable `c` running along `pts` (from [`draped`]),
 /// relative to `origin`.
-pub fn mesh_cable(out: &mut Vec<CableVertex>, c: &Cable, origin: I64Vec3, pts: Vec<Vec3>) {
+/// Cable `c`'s triangles: what's solid into `out`, a fibre's clear glass
+/// (lit or not) into `glass`.
+pub fn mesh_cable(
+    out: &mut Vec<CableVertex>,
+    glass: &mut Vec<CableVertex>,
+    c: &Cable,
+    origin: I64Vec3,
+    pts: Vec<Vec3>,
+) {
     let kind = c.kind();
     let r = kind.radius();
     let mut pts = pts;
@@ -144,7 +152,7 @@ pub fn mesh_cable(out: &mut Vec<CableVertex>, c: &Cable, origin: I64Vec3, pts: V
             // The tips go into the holders' holes.
             pts.insert(0, a - da * 3.0);
             pts.push(b - db * 3.0);
-            tube(out, &pts, &vec![r; pts.len()], c.colour(), true);
+            tube(glass, &pts, &vec![r; pts.len()], c.colour(), true);
             // A metal collar at each hole's mouth.
             for (p, d) in [(a, da), (b, db)] {
                 tube(
@@ -159,17 +167,20 @@ pub fn mesh_cable(out: &mut Vec<CableVertex>, c: &Cable, origin: I64Vec3, pts: V
     }
 }
 
-/// The triangles of the cables section `pos` keeps.
-pub fn mesh(reg: &ShapeRegistry, world: &World, pos: SectionPos) -> Vec<CableVertex> {
-    let mut out = Vec::new();
+/// The triangles of the cables section `pos` keeps: the solid ones, then
+/// the glass of its fibres, and how many of those.
+pub fn mesh(reg: &ShapeRegistry, world: &World, pos: SectionPos) -> (Vec<CableVertex>, u32) {
+    let (mut out, mut glass) = (Vec::new(), Vec::new());
     if let Some(s) = world.section(pos) {
         for c in s.cables() {
             let c = c.world(pos);
             let (pts, _) = draped(reg, world, &c, pos.origin());
-            mesh_cable(&mut out, &c, pos.origin(), pts);
+            mesh_cable(&mut out, &mut glass, &c, pos.origin(), pts);
         }
     }
-    out
+    let n = glass.len() as u32;
+    out.extend(glass);
+    (out, n)
 }
 
 /// The cable under the crosshair, nearer than `max` along the ray from
@@ -232,8 +243,15 @@ mod tests {
         let reg = ShapeRegistry::builtin();
         let mut world = World::new();
         world.add_cable(&c).unwrap();
-        let tris = mesh(&reg, &world, c.section());
+        let (tris, glass) = mesh(&reg, &world, c.section());
         assert!(tris.len() > 100 && tris.len().is_multiple_of(3));
+        assert_eq!(glass, 0, "a wire is solid");
+        // A fibre's tube is glass; its collars are solid.
+        let f = Cable::new((a, Dir::PosX), (b, Dir::NegX), CableKind::Fiber, colour::FIBER_OFF);
+        let mut fibre = World::new();
+        fibre.add_cable(&f).unwrap();
+        let (all, glass) = mesh(&reg, &fibre, f.section());
+        assert!(glass > 100 && (glass as usize) < all.len() && glass.is_multiple_of(3));
         // Looking down at its middle, where it hangs.
         let mid = c.curve(I64Vec3::ZERO, 2)[1].as_dvec3();
         let eye = mid + DVec3::new(0.0, 100.0, 0.0);
