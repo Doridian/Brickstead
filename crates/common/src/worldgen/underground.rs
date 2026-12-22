@@ -453,6 +453,17 @@ impl Hollow {
         self.roofless || (self.wet && surface < SEA_LEVEL)
     }
 
+    /// Whether it's open to the sea in structure cell (x0, z0): caves
+    /// under it have no roof kept over them.
+    fn breaks_seabed(&self, wg: &WorldGen, (x0, z0): (i64, i64)) -> bool {
+        (0..=2).any(|j| {
+            (0..=2).any(|i| {
+                let ground = wg.surface_height(x0 + i * CELL / 2, z0 + j * CELL / 2);
+                ground < SEA_LEVEL && self.hi.y as i64 > ground - ROOF
+            })
+        })
+    }
+
     /// How high water stands in it, if it does.
     fn level(&self) -> Option<i64> {
         self.wet.then_some(SEA_LEVEL).or(self.water)
@@ -467,7 +478,7 @@ impl Hollow {
     }
 
     /// Whether it and `o` run into each other (or nearly) under `level`.
-    fn meets(&self, o: &Hollow, level: i64) -> bool {
+    pub(super) fn meets(&self, o: &Hollow, level: i64) -> bool {
         const STEP: f64 = 20.0;
         let lo = self.lo.max(o.lo) - STEP;
         let hi = (self.hi.min(o.hi) + STEP).min(DVec3::new(f64::MAX, level as f64, f64::MAX));
@@ -915,6 +926,23 @@ fn plan_caves(wg: &WorldGen, cx: i64, cz: i64) -> Vec<Hollow> {
             out.extend(hollows.drain(1..));
         }
     }
+    // Nor what would run into a road's tunnel.
+    // (Asked only of the ground they're in: finding roads is slow.)
+    let round = |of: fn(&DVec3) -> f64| {
+        let lo = out.iter().map(|c| of(&c.lo)).fold(f64::MAX, f64::min);
+        let hi = out.iter().map(|c| of(&c.hi)).fold(f64::MIN, f64::max);
+        (lo.floor() as i64 - 40, hi.ceil() as i64 + 40)
+    };
+    let bored = if out.is_empty() {
+        Vec::new()
+    } else {
+        super::roads::bored(wg.seed, round(|p| p.x), round(|p| p.z))
+    };
+    if !bored.is_empty() {
+        let into = |c: &Hollow| bored.iter().any(|b| c.meets(b, i64::MAX));
+        let gone: Vec<u64> = out.iter().filter(|c| into(c)).map(|c| c.system).collect();
+        out.retain(|c| !gone.contains(&c.system));
+    }
     out
 }
 
@@ -1178,12 +1206,14 @@ fn try_mine(wg: &WorldGen, mx: i64, mz: i64, h: u64) -> Option<Mine> {
     if !sinks(600).is_empty() {
         return None;
     }
-    // Not into a town.
-    if super::towns::covers(
-        wg.seed,
+    // Not into a town, nor through a road.
+    let round = (
         (whole.0 - 200, whole.2 + 200),
         (whole.1 - 200, whole.3 + 200),
-    ) {
+    );
+    if super::towns::covers(wg.seed, round.0, round.1)
+        || super::roads::covers(wg.seed, round.0, round.1)
+    {
         return None;
     }
     for k in 0..n {
@@ -1274,6 +1304,16 @@ fn try_mine(wg: &WorldGen, mx: i64, mz: i64, h: u64) -> Option<Mine> {
     if sinks(MINE_REACH + SUNKEN_REACH).iter().any(into) {
         return None;
     }
+    // Nor into a road's tunnel.
+    let near = MINE_REACH;
+    let bored = super::roads::bored(
+        wg.seed,
+        (ox - near, ox + MINE + near),
+        (oz - near, oz + MINE + near),
+    );
+    if (m.hollows.iter()).any(|h| bored.iter().any(|b| h.meets(b, i64::MAX))) {
+        return None;
+    }
     Some(m)
 }
 
@@ -1308,7 +1348,9 @@ pub fn reserved(wg: &WorldGen, cx: i64, cz: i64) -> bool {
     for kz in az..=az + 2 {
         for kx in ax..=ax + 2 {
             let open = caves(wg, kx, kz).iter().any(|h| {
-                h.roofless && h.overlaps((x0 - 80, x0 + CELL + 80), (z0 - 80, z0 + CELL + 80))
+                (h.roofless || h.wet)
+                    && h.overlaps((x0 - 80, x0 + CELL + 80), (z0 - 80, z0 + CELL + 80))
+                    && (h.roofless || h.breaks_seabed(wg, (x0, z0)))
             });
             if open {
                 return true;
@@ -1346,6 +1388,7 @@ pub fn hollows(wg: &WorldGen, x: (i64, i64), z: (i64, i64)) -> Vec<Hollow> {
         }
     }
     out.extend(super::towns::hollows(wg.seed, x, z));
+    out.extend(super::roads::hollows(wg.seed, x, z));
     out
 }
 

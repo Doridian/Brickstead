@@ -143,7 +143,9 @@ pub fn for_each(
                 && rock.ground < y1
                 && rock.ground + Rock::MAX_HEIGHT > y0
             {
-                for (p, shape, orient, colour) in rock.bricks(&wg.structures) {
+                let mut bricks = rock.bricks(&wg.structures);
+                super::footing::settle(wg, &mut bricks);
+                for (p, shape, orient, colour) in bricks {
                     emit(p, shape, orient, colour);
                 }
             }
@@ -157,7 +159,9 @@ fn lone_feature(wg: &WorldGen, cx: i64, cz: i64) -> Option<Vec<super::features::
     if plan(wg, cx, cz).is_some() || rock_plan(wg, cx, cz).is_some() {
         return None;
     }
-    super::features::feature(wg, cx, cz)
+    let mut pieces = super::features::feature(wg, cx, cz)?;
+    super::footing::settle(wg, &mut pieces);
+    Some(pieces)
 }
 
 /// The feature that really stands in cell (cx, cz), clear of all else.
@@ -253,11 +257,7 @@ fn plan(wg: &WorldGen, cx: i64, cz: i64) -> Option<Tree> {
     let trunk = MIN_TRUNK + ((h >> 40) % TRUNK_RANGE) as i64;
 
     // Stand on the highest of the trunk's four columns.
-    let ground = (0..2)
-        .flat_map(|j| (0..2).map(move |i| (i, j)))
-        .map(|(i, j)| column_top(wg, tx + i * STUD, tz + j * STUD))
-        .max()
-        .expect("four columns");
+    let ground = super::features::flat(wg, tx, tz, 2, 2, super::footing::DROP)?;
     // Nothing grows under water, up on bare rock, or in a river.
     if !(SEA_LEVEL..super::relief::ROCK_LINE).contains(&ground) || wg.by_river_any(tx, tz, 2) {
         return None;
@@ -307,6 +307,7 @@ fn tree(
     let mut b = super::features::Build::new(shapes);
     let rooted = super::groves::rootable(wg, tx, tz);
     super::groves::trunk(&mut b, (tx, ground, tz), trunk, rooted, |_| colour::BARK);
+    super::footing::settle(wg, &mut b.out);
     for (p, shape, orient, colour) in b.out {
         emit(p, shape, orient, colour);
     }
