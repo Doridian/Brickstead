@@ -31,6 +31,7 @@ pub enum Species {
     Parrot,
     Songbird,
     Crow,
+    Gull,
     Bee,
     /// Where bees live: it hangs on a tree, and doesn't move.
     Hive,
@@ -96,7 +97,7 @@ impl Body {
 }
 
 impl Species {
-    pub const ALL: [Species; 26] = [
+    pub const ALL: [Species; 27] = [
         Self::Bear,
         Self::Wolf,
         Self::Coyote,
@@ -120,6 +121,7 @@ impl Species {
         Self::Parrot,
         Self::Songbird,
         Self::Crow,
+        Self::Gull,
         Self::Bee,
         Self::Hive,
         Self::Butterfly,
@@ -153,6 +155,7 @@ impl Species {
             Self::Parrot => &["scarlet macaw", "blue macaw", "green parrot"],
             Self::Songbird => &["robin", "blue tit", "goldfinch"],
             Self::Crow => &["crow"],
+            Self::Gull => &["seagull"],
             Self::Bee => &["bee"],
             Self::Hive => &["beehive"],
             Self::Butterfly => &["orange butterfly", "blue butterfly", "white butterfly"],
@@ -163,6 +166,7 @@ impl Species {
     pub fn called(self, variant: u8, young: bool) -> &'static str {
         match (self, young) {
             (Self::Duck, true) => "duckling",
+            (Self::Gull, true) => "young seagull",
             (Self::Bear, true) => "bear cub",
             (Self::Deer, true) => "fawn",
             (Self::Coyote, true) => "coyote pup",
@@ -237,6 +241,7 @@ impl Species {
             Self::Parrot => t(9.0, 5.0, 200.0, 280.0, 5, 12, 0, 330.0, Some(3)),
             Self::Songbird => t(6.0, 3.0, 170.0, 240.0, 5, 12, 0, 300.0, None),
             Self::Crow => t(9.0, 5.0, 185.0, 260.0, 5, 12, 1, 340.0, None),
+            Self::Gull => t(10.0, 6.0, 125.0, 235.0, 13, 24, 4000, 250.0, None),
             Self::Bee => t(2.0, 1.5, 85.0, 140.0, 0, 0, 0, 0.0, None),
             Self::Hive => t(12.0, 5.0, 0.0, 0.0, 0, 0, 0, 0.0, None),
             Self::Butterfly => t(4.0, 2.0, 48.0, 110.0, 0, 0, 0, 90.0, None),
@@ -246,6 +251,8 @@ impl Species {
     /// How large the young are drawn, next to the grown.
     pub fn size(self, young: bool) -> f64 {
         match self {
+            // (Only their feathers show they're young.)
+            Self::Gull => 1.0,
             Self::Deer if young => 0.58,
             _ if young => 0.5,
             _ => 1.0,
@@ -324,6 +331,11 @@ impl Species {
         Some(b.scaled(self.size(young)))
     }
 
+    /// Whether it swims on top of the water.
+    pub fn swims(self) -> bool {
+        matches!(self, Self::Duck | Self::Gull)
+    }
+
     /// Whether it takes food from people at all.
     pub fn eats(self) -> bool {
         !matches!(self, Self::Hive | Self::Bee | Self::Butterfly)
@@ -380,7 +392,7 @@ pub enum Act {
     /// "That's near enough": head low, or claws up.
     Warn,
     Howl,
-    /// In the air, off its feet, after a mouse.
+    /// In the air, off its feet, after a mouse; or a gull, after a fish.
     Pounce,
     /// Paws in the water, or at its fur or feathers.
     Wash,
@@ -392,7 +404,7 @@ pub enum Act {
     Climb,
     /// Dug in, out of sight.
     Hide,
-    /// Calling at somebody: a fox, sitting, or a crow.
+    /// Calling at somebody: a fox, sitting, or a crow or a gull.
     Bark,
     /// Creeping up on something, low to the ground.
     Stalk,
@@ -415,6 +427,7 @@ pub enum Act {
     /// A blow with a paw, or antlers.
     Strike,
     /// A foot thumped on the ground: "I've seen you", to a foe or a friend.
+    /// A gull treads the sand, for worms.
     Stamp,
     /// A skunk's back turned and tail up, and what comes of that.
     Spray,

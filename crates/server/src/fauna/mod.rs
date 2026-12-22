@@ -23,6 +23,7 @@ use crate::ground::Tile;
 
 mod body;
 mod doings;
+mod gulls;
 mod manners;
 mod mind;
 mod needs;
@@ -216,6 +217,8 @@ pub struct Animal {
     fright: (DVec3, u64),
     /// Its flower, perch, tree or such.
     spot: DVec3,
+    /// It sits up there, whatever's under it: a treetop, a roof, a jetty.
+    perched: bool,
     /// How many of something it has seen to.
     count: u8,
     /// The trunk it's on: its middle, how far round it, and which way up.
@@ -629,7 +632,7 @@ impl Fauna {
             | Species::Rabbit
             | Species::Songbird
             | Species::Butterfly => 2,
-            Species::Duck => 2,
+            Species::Duck | Species::Gull => 2,
             _ => 1,
         };
         let about = (self.groups.values())
@@ -660,6 +663,10 @@ impl Fauna {
                 let b = self.map.at(p + DVec3::new(x, 0.0, z));
                 b.is_some_and(|b| b.water.is_none())
             });
+            // (On the sea, and well out on lakes that large.)
+            if !b.frozen() && (sea || !shore) && self.gulls_like(p, SEA_LEVEL as f64) {
+                return Some((Gull, 0));
+            }
             if shore && !b.frozen() && !b.sandy() && vast < 0.3 && self.rng.chance(0.5) {
                 return Some((Duck, 0));
             }
@@ -680,6 +687,9 @@ impl Fauna {
             return None;
         }
         let sea = SEA_LEVEL as f64;
+        if !b.frozen() && s.ground < sea + 400.0 && self.gulls_like(p, sea) {
+            return Some((Gull, 0));
+        }
         if s.ground >= sea && s.ground < sea + 13.0 && !b.frozen() && self.rng.chance(0.6) {
             let warm = biome::warm_water(seed, p.x, p.z);
             return Some((Crab, warm as u8 & self.rng.chance(0.4) as u8));
@@ -881,6 +891,7 @@ impl Fauna {
             Parrot => (vec![variant; two(rng, 2, 4)], 0),
             Songbird => (vec![variant; two(rng, 3, 6)], 0),
             Crow => (vec![variant; two(rng, 2, 5)], 0),
+            Gull => (vec![variant; two(rng, 3, 6)], two(rng, 0, 2)),
             Bee | Hive => (vec![0; two(rng, 4, 6)], 0),
             Butterfly => (vec![variant; two(rng, 2, 4)], 0),
         };
@@ -1057,6 +1068,7 @@ impl Fauna {
             rank,
             fright: (at, 0),
             spot: at,
+            perched: false,
             count: 0,
             trunk: (at, 0.0),
             born: now.tick,
@@ -1205,7 +1217,8 @@ impl Fauna {
         let w = self.watchers.iter().find(|w| w.client == client)?.clone();
         let &i = self.slots.get(&id)?;
         let a = &mut self.animals[i];
-        let called = a.species.called(a.variant, a.young);
+        let species = a.species;
+        let called = species.called(a.variant, a.young);
         // (An arm's length more than they're offered it at: both move.)
         if a.at.distance(w.feet) > REACH + 150.0 {
             return Some(format!("the {called} is too far off"));
@@ -1241,7 +1254,12 @@ impl Fauna {
             // Nobody's pet, but the word gets round that there's food.
             let around = w.feet + (a.at - w.feet).normalize_or_zero() * 60.0;
             if let Some(g) = self.groups.get_mut(&a.group) {
-                g.treat = Some((around, now.tick + 30 * 20));
+                let long = if species == Species::Gull {
+                    gulls::BEGS
+                } else {
+                    30 * 20
+                };
+                g.treat = Some((around, now.tick + long));
                 g.alarm = None;
             }
             return Some(format!("the {called} eats out of your hand"));
@@ -1493,7 +1511,7 @@ impl Fauna {
 fn medium(species: Species) -> Medium {
     match species {
         Species::Fish => Medium::Water { deep: 14.0 },
-        s => Medium::land(&s.traits(), s == Species::Duck),
+        s => Medium::land(&s.traits(), s.swims()),
     }
 }
 
@@ -1501,7 +1519,7 @@ fn medium(species: Species) -> Medium {
 fn surface(species: Species, s: &Spot) -> f64 {
     match species {
         Species::Fish => s.ground + 0.5 * s.depth(),
-        Species::Duck => s.footing(true),
+        Species::Duck | Species::Gull => s.footing(true),
         Species::Bee | Species::Butterfly => s.ground + 20.0,
         _ => s.ground,
     }
@@ -1560,6 +1578,13 @@ impl Animal {
     }
 
     fn walk(&mut self, map: &Map, dt: f64, tick: u64) {
+        if self.perched {
+            // (The ground under it is no matter.)
+            (self.at, self.speed, self.afloat) = (self.spot, 0.0, false);
+            let off = way::wrapped(self.course - self.yaw);
+            self.yaw += off.clamp(-5.0 * dt, 5.0 * dt);
+            return;
+        }
         let m = medium(self.species);
         let look = Look::new(map, self.at.y);
         let Some(here) = look.at(self.at) else {
@@ -1674,14 +1699,14 @@ impl Animal {
             }
         }
         let here = look.at(self.at).unwrap_or(here);
-        self.afloat = here.depth() > 5.0 && (under || self.species == Species::Duck);
+        self.afloat = here.depth() > 5.0 && (under || self.species.swims());
         if under {
             let (lo, hi) = (here.ground + 6.0, here.water.unwrap_or(here.ground) - 5.0);
             let y = self.aim.map_or(self.at.y, |a| a.y).clamp(lo.min(hi), hi);
             self.at.y += (y - self.at.y).clamp(-30.0 * dt, 30.0 * dt);
             self.at.y = self.at.y.clamp(lo.min(hi), hi);
         } else {
-            let mut y = here.footing(self.species == Species::Duck);
+            let mut y = here.footing(self.species.swims());
             let mut lean = 0.0;
             if let Some(legs) = self.species.legs(self.young) {
                 // Those whose bodies don't matter now do lie along a slope.

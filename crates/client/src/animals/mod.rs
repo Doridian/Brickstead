@@ -448,6 +448,9 @@ impl Animal {
             Species::Wolf if new && self.act == Act::Howl => Some(Sound::Howl),
             Species::Coyote if new && self.act == Act::Howl => Some(Sound::Coyote),
             Species::Crow if new && self.act == Act::Bark => Some(Sound::Crow),
+            Species::Gull if new && matches!(self.act, Act::Bark | Act::Flee | Act::Warn) => {
+                Some(Sound::Gull)
+            }
             Species::Fox if new && self.act == Act::Bark => Some(Sound::Bark),
             _ if new && self.act == Act::Strike => Some(Sound::PawHit),
             Species::Bear if new && self.act == Act::Warn => Some(Sound::Growl),
@@ -469,6 +472,7 @@ impl Animal {
             Species::Duck if self.info.young => often(9.0).then_some(Sound::Duckling),
             Species::Duck => often(24.0).then_some(Sound::Quack),
             _ if self.act == Act::Sleep => None,
+            Species::Gull if self.act == Act::Fly => often(22.0).then_some(Sound::Gull),
             Species::Songbird => often(25.0).then_some(Sound::Songbird),
             Species::Parrot => often(25.0).then_some(Sound::Parrot),
             Species::Cat => often(35.0).then_some(Sound::Cat),
@@ -555,7 +559,13 @@ impl Animal {
             _ => 20.0,
         };
         self.phase = (self.phase + gone / one.max(1.0)).fract();
-        let wide = (self.speed / (0.45 * t.walk).max(8.0)).min(1.0);
+        // (It walks a good deal slower than it flies.)
+        let walk = if self.info.species == Species::Gull {
+            50.0
+        } else {
+            t.walk
+        };
+        let wide = (self.speed / (0.45 * walk).max(8.0)).min(1.0);
         self.stride += (wide - self.stride) * ease;
         let down = if self.act == Act::Climb && self.climb < -4.0 {
             1.0
@@ -957,6 +967,7 @@ impl Animal {
             Species::Parrot => 0.75,
             Species::Songbird => 0.4,
             Species::Crow => 0.3,
+            Species::Gull => 0.1,
             _ => 0.0,
         };
         let stand = Held {
@@ -965,9 +976,38 @@ impl Animal {
             turn: 0.9 * glance * (1.0 - self.stride),
             ..stand
         };
-        let float = if self.afloat { 3.2 } else { 0.0 };
+        let float = match species {
+            _ if !self.afloat => 0.0,
+            Species::Gull => 4.6,
+            _ => 3.2,
+        };
         let held = match self.act {
-            Act::Fly => Held {
+            // Down after a fish, wings half shut.
+            Act::Pounce => Held {
+                pitch: -0.85,
+                head: 0.25,
+                turn: 0.0,
+                open: 0.45,
+                front: -1.3,
+                back: -1.3,
+                ..stand
+            },
+            // Off with what I've found! Or with you.
+            Act::Warn => Held {
+                pitch: up - 0.2,
+                head: 0.15,
+                turn: 0.0,
+                open: 0.6,
+                ..stand
+            },
+            // Treading, and watching what comes up.
+            Act::Stamp => Held {
+                pitch: up - 0.2,
+                head: -0.45,
+                turn: 0.0,
+                ..stand
+            },
+            Act::Fly | Act::Flee => Held {
                 pitch: 0.08,
                 head: -0.05,
                 turn: 0.0,
@@ -1066,7 +1106,7 @@ impl Animal {
         let size = rig.size * self.size() * (grown * (2.0 - grown)).max(0.05);
         let t = self.time;
         let step = |off: f64| ((self.phase + off) * TAU).sin();
-        let flies = self.act == Act::Fly;
+        let flies = self.flies();
 
         // The whole of it: which way it faces, and its body about its hips.
         let mut root = y(self.yaw) * x(self.lean);
@@ -1116,9 +1156,13 @@ impl Animal {
                 if flies {
                     roll = (0.35 * self.turning).clamp(-0.7, 0.7);
                     lift += 0.4 * (t * self.flaps() * TAU).cos();
-                } else if self.info.species == Species::Duck {
+                } else if self.info.species.swims() {
                     // A waddle, or a paddle.
-                    let wide = if self.afloat { 0.03 } else { 0.14 };
+                    let wide = match self.info.species {
+                        _ if self.afloat => 0.03,
+                        Species::Gull => 0.05,
+                        _ => 0.14,
+                    };
                     roll = wide * self.stride * step(0.0);
                     sway = 0.5 * roll;
                     if self.afloat {
@@ -1264,9 +1308,12 @@ impl Animal {
             Gait::Bird => {
                 let off = if k == 2 { 0.0 } else { 0.5 };
                 let paddle = if self.afloat { 0.9 } else { 0.55 };
-                let hops = self.info.species != Species::Duck;
+                let hops = !self.info.species.swims();
                 let swing = if hops { 0.0 } else { step(off) };
-                if self.act == Act::Fly {
+                if self.act == Act::Stamp {
+                    let tread = (self.time * 11.0 + if k == 2 { 0.0 } else { PI }).sin();
+                    *root * x(0.4 * tread)
+                } else if self.flies() {
                     *body * x(h.back)
                 } else {
                     *root * x(paddle * self.stride * swing + h.back)
@@ -1304,6 +1351,11 @@ impl Animal {
         }
     }
 
+    /// A bird in the air. (Beasts that pounce or flee aren't.)
+    fn flies(&self) -> bool {
+        matches!(self.act, Act::Fly | Act::Flee | Act::Pounce)
+    }
+
     /// Wingbeats a second.
     fn flaps(&self) -> f64 {
         match self.info.species {
@@ -1311,6 +1363,8 @@ impl Animal {
             Species::Parrot => 3.6,
             Species::Songbird => 9.0,
             Species::Crow => 4.2,
+            Species::Gull if self.act == Act::Flee => 4.0,
+            Species::Gull => 2.6,
             Species::Bee => 17.0,
             _ => 5.2,
         }
@@ -1329,6 +1383,13 @@ impl Animal {
             // A bout of beating, then a glide.
             Species::Crow if (t * 0.35).fract() > 0.8 => 0.1,
             Species::Parrot if (t * 0.45).fract() > 0.7 => 0.12,
+            // On stiff wings most of the way, a few slow beats between.
+            Species::Gull if self.act == Act::Fly => {
+                let k = (t * 0.17).fract();
+                let beats = (8.0 * k).min(8.0 * (0.36 - k)).clamp(0.0, 1.0);
+                0.14 + 0.03 * (t * 0.9).sin() + 0.6 * beats * s
+            }
+            Species::Gull if self.act == Act::Pounce => 0.35,
             Species::Songbird if (t * 1.3).fract() > 0.72 => 0.0,
             _ => 0.12 + 0.75 * s,
         }
@@ -1574,6 +1635,7 @@ mod tests {
             (Species::SnowLeopard, Act::Stalk),
             (Species::Tiger, Act::Huddle),
             (Species::Crow, Act::Idle),
+            (Species::Gull, Act::Idle),
             (Species::Rabbit, Act::Idle),
             (Species::Rabbit, Act::Sit),
             (Species::Hedgehog, Act::Forage),

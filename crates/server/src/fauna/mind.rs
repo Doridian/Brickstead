@@ -82,10 +82,10 @@ pub(super) fn hunts(hunter: Species, prey: Species) -> f64 {
         (Wolf, Deer) => 900.0,
         (Bear, Deer) => 420.0,
         (Cougar | SnowLeopard | Cheetah | Lion | Tiger | Panther, Deer) => 700.0,
-        (Cougar | SnowLeopard | Panther, Raccoon | Squirrel | Duck) => 250.0,
+        (Cougar | SnowLeopard | Panther, Raccoon | Squirrel | Duck | Gull) => 250.0,
         (Coyote, Fox | Cat | Raccoon) => 420.0,
-        (Coyote, Songbird | Squirrel | Duck | Crow) => 220.0,
-        (Fox | Cat, Songbird | Squirrel | Duck | Crow) => 170.0,
+        (Coyote, Songbird | Squirrel | Duck | Crow | Gull) => 220.0,
+        (Fox | Cat, Songbird | Squirrel | Duck | Crow | Gull) => 170.0,
         (Wolf | Coyote | Fox | Cat, Rabbit) => 280.0,
         (s, Rabbit) if s.big_cat() => 280.0,
         // (They don't notice.)
@@ -290,7 +290,13 @@ impl Fauna {
         }
         let at = self.animals[lead].at;
         let (night, wet) = (now.late(g.species), self.wet(at));
-        (g.needs).grow(g.species, g.mood, night, wet && !g.hardy, now.tick);
+        (g.needs).grow(
+            g.species,
+            g.mood,
+            night,
+            wet && !g.hardy && g.species != Gull,
+            now.tick,
+        );
         if self.charge_on(g, now) {
             return;
         }
@@ -303,7 +309,9 @@ impl Fauna {
         }
         if g.alarm.is_some_and(|a| a.2 <= now.tick) {
             g.alarm = None;
-            g.home = at;
+            if g.species != Gull {
+                g.home = at;
+            }
             (g.goal, g.until) = (at, now.tick);
         }
         if g.treat.is_some_and(|t| t.1 <= now.tick) {
@@ -419,6 +427,7 @@ impl Fauna {
                     };
                 }
             }
+            Gull => self.plan_gulls(g, at, pressing, now),
             Squirrel => {
                 g.mood = pressing.unwrap_or(Mood::Feed);
                 g.until = secs(&mut self.rng, 10.0, 20.0);
@@ -546,6 +555,7 @@ impl Fauna {
                 self.lookout(there, (0.0, 0.8 * far))
                     .or_else(|| self.lookout(at, (150.0, 2000.0)))
             }
+            Gull => Some(self.gulls_flee(at, away)),
             Duck => {
                 let swims = |s: &super::Spot| s.depth() > 7.0;
                 let short = (near * 0.4, far * 0.5);
@@ -560,7 +570,11 @@ impl Fauna {
             }
         };
         let to = to.unwrap_or(at + away * 0.5 * near);
-        let long = self.rng.secs(4.0, 7.0);
+        let long = if g.species == Gull {
+            self.rng.secs(9.0, 15.0)
+        } else {
+            self.rng.secs(4.0, 7.0)
+        };
         g.alarm = Some((from, to, now.tick + long));
         g.goal = to;
         // They've other things to do now than nap or hunt.
@@ -764,6 +778,7 @@ impl Fauna {
             Crab => self.crab(i, g, now),
             Squirrel => self.squirrel(i, g, now),
             Parrot | Songbird | Crow => self.bird(i, g, now),
+            Gull => self.gull(i, g, now),
             Bee => self.bee(i, g, now),
             Butterfly => self.butterfly(i, g, now),
             Hive => {}
@@ -1182,6 +1197,7 @@ impl Fauna {
             // It sits where it's come down, which may be a treetop.
             a.spot = a.at;
             a.until = now.tick + self.rng.secs(0.5, 2.0);
+            a.perched = self.map.at(at).is_some_and(|s| at.y > s.ground + 8.0);
             return;
         }
         let crow = a.species == Species::Crow;
@@ -1236,6 +1252,7 @@ impl Fauna {
             let a = &mut self.animals[i];
             a.after = g.goal;
             (a.mode, a.act, a.count) = (Mode::Air, Act::Fly, 0);
+            a.perched = false;
             a.way.clear();
             a.aim = Some(to);
             a.pace = if g.alarm.is_some() { t.run } else { t.walk };
@@ -1247,9 +1264,9 @@ impl Fauna {
         let high = up(self, at);
         let a = &mut self.animals[i];
         // (Up in a tree the ground's no matter.)
+        a.perched = high;
         if high {
             halt(a);
-            a.at = a.spot;
         }
         if now.tick < a.until || a.aim.is_some() {
             return;
@@ -1751,6 +1768,8 @@ impl Fauna {
 
     /// Somebody's: by their side, or where it was told to stay.
     fn pet(&mut self, i: usize, now: Now) {
+        // (Down from wherever it sat when it was wild.)
+        self.animals[i].perched = false;
         let a = &self.animals[i];
         let (at, id, species) = (a.at, a.id, a.species);
         let t = species.traits();

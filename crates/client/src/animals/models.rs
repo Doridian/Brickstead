@@ -2156,6 +2156,98 @@ fn crow() -> Shape {
     })
 }
 
+/// White, with long grey wings black at the tips; `variant` 1 a young one,
+/// speckled brown all over.
+fn gull(variant: u8) -> Shape {
+    let young = variant == 1;
+    let (coat, back, tip) = if young {
+        (c::TAN, c::DARK_TAN, c::BROWN)
+    } else {
+        (c::WHITE, c::LIGHT_GREY, c::BLACK)
+    };
+    let mut b = Model::default();
+    b.hull(
+        0.0,
+        &[
+            (-9.0, 3.2, 3.2, 10.0, 1.3),
+            (-5.0, 4.9, 4.7, 9.2, 2.0),
+            (2.0, 4.9, 4.4, 9.0, 2.0),
+            (8.0, 3.1, 2.7, 9.8, 1.2),
+            (11.0, 1.9, 1.4, 10.4, 0.6),
+        ],
+        coat,
+    );
+    // Grey between its wings.
+    b.hull(
+        0.0,
+        &[
+            (-4.5, 3.0, 0.9, 13.2, 0.4),
+            (2.0, 3.3, 0.9, 12.9, 0.4),
+            (7.5, 2.0, 0.8, 12.0, 0.4),
+        ],
+        back,
+    );
+    b.studs(&[(-1.0, 13.9)], 0.0, 1.7, back);
+    if young {
+        for (k, z) in [-7.0f32, -4.0, -1.0, 2.0, 5.0].into_iter().enumerate() {
+            for side in [-1.0, 1.0] {
+                let y = 7.6 + 1.5 * (k % 2) as f32;
+                b.cube(v(side * 4.4, y, z), v(0.8, 0.8, 0.9), c::BROWN);
+            }
+        }
+    }
+    let mut h = Model::default();
+    h.hull(
+        0.0,
+        &[
+            (3.2, 2.6, 3.0, 0.2, 1.1),
+            (0.5, 3.6, 3.9, 2.4, 1.6),
+            (-3.0, 3.6, 3.5, 3.2, 1.6),
+            (-5.4, 2.4, 2.4, 2.8, 1.1),
+        ],
+        coat,
+    );
+    // Its beak, hooked at the end, with a red spot under it.
+    let beak = if young { c::DARK_GREY } else { c::YELLOW };
+    h.hull(
+        0.0,
+        &[
+            (-4.8, 1.3, 1.3, 2.4, 0.5),
+            (-8.6, 1.05, 1.15, 2.2, 0.4),
+            (-10.6, 0.5, 0.8, 1.4, 0.2),
+        ],
+        beak,
+    );
+    if young {
+        for side in [-1.0, 1.0] {
+            h.cube(v(side * 3.2, 1.6, -0.5), v(0.6, 0.8, 0.9), c::BROWN);
+        }
+    } else {
+        h.cube(v(0.0, 1.2, -8.8), v(0.95, 0.5, 0.7), c::RED);
+    }
+    h.eyes(v(3.3, 4.1, -3.4), 0.8);
+    let mut t = Model::default();
+    t.hull(
+        0.0,
+        &[
+            (-1.5, 1.8, 0.8, 0.0, 0.3),
+            (4.0, 2.8, 0.55, 0.0, 0.25),
+            (7.0, 2.6, 0.4, 0.0, 0.2),
+        ],
+        if young { c::BROWN } else { coat },
+    );
+    let legs = if young { c::DARK_TAN } else { c::YELLOW };
+    bird(Bird {
+        body: b,
+        head: (v(0.0, 13.0, -7.6), h),
+        tail: (v(0.0, 10.4, 10.0), t),
+        wing: (v(4.5, 12.0, -4.5), 25.0, 9.0, [back, back, tip]),
+        leg: (v(2.0, 5.4, 0.0), 0.7, legs, true),
+        size: 0.72,
+        top: 15.0,
+    })
+}
+
 /// (Twice as large as life.) Its middle's at y 0.
 fn fish(variant: u8) -> Shape {
     let (coat, belly, fin) = match variant {
@@ -2549,7 +2641,7 @@ pub fn height(part: &Model) -> f64 {
 
 /// Whether `species` has young that look like something else altogether.
 fn own_young(species: Species) -> bool {
-    species == Species::Duck
+    matches!(species, Species::Duck | Species::Gull)
 }
 
 /// How many looks `species` has.
@@ -2594,6 +2686,7 @@ pub fn shape(species: Species, look: u8) -> Shape {
         Species::Parrot => parrot(look),
         Species::Songbird => songbird(look),
         Species::Crow => crow(),
+        Species::Gull => gull(look),
         Species::Bee => bee(),
         Species::Hive => hive(),
         Species::Butterfly => butterfly(look),
