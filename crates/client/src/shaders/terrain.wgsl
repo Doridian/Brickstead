@@ -294,6 +294,16 @@ fn colour(in: VsOut) -> vec3<f32> {
         shaded = 0.0;
         return lava(in, 0.0, footprint).rgb;
     }
+    if in.face_edges_colour.z == AETHER_COLOUR {
+        // Far off, over what's likely behind it: rock, or the sky.
+        shaded = 0.0;
+        let f = aether(in, footprint);
+        let free = (in.under & 0x8000u) != 0u;
+        if free && f.a < 0.04 {
+            discard;
+        }
+        return f.rgb + (1.0 - f.a) * select(vec3(0.05, 0.05, 0.12), g.sky.rgb, free);
+    }
     if in.face_edges_colour.z == WATER_COLOUR && face == 2u && in.scale != 1.0 {
         let w = far_water(in, footprint);
         return far_water_colour(w, sky_along(w.refl), in.rel);
@@ -539,7 +549,7 @@ fn aether(in: VsOut, footprint: f32) -> vec4<f32> {
     // Free, it thins out towards its top (`water_faces` in mesh.rs).
     var left = 1.0;
     if (in.under & 0x8000u) != 0u {
-        let top = f32(in.under & 2047u);
+        let top = f32(in.under & 2047u) * in.scale;
         left = clamp((top - (in.rel.y - in.origin.y)) / AETHER_FADE, 0.0, 1.0);
     }
     let across = xz.x + xz.y;

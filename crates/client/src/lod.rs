@@ -394,9 +394,9 @@ fn sky_mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
         mesh: SectionMesh::default(),
     };
     // The slabs of each cell, with a one-cell border, from and to in
-    // cells, and which island's they are.
+    // cells, which island's they are, and whether a cave's over them.
     const B: i64 = CELLS as i64 + 2;
-    let slabs: Vec<Vec<(i32, i32, usize)>> = (0..B * B)
+    let slabs: Vec<Vec<(i32, i32, usize, bool)>> = (0..B * B)
         .map(|k| {
             let at = |o: i64, i: i64| o + (i - 1) * cell + cell / 2;
             isles
@@ -405,7 +405,7 @@ fn sky_mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
                 .map(|s| {
                     let lo = (s.bottom + cell / 2).div_euclid(cell);
                     let hi = (s.top + cell / 2).div_euclid(cell).max(lo + 1);
-                    (lo as i32, hi as i32, s.of)
+                    (lo as i32, hi as i32, s.of, s.cave)
                 })
                 .collect()
         })
@@ -419,6 +419,53 @@ fn sky_mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
     let unit = cell / part;
     let part = part as i32;
     let mut quads = Vec::new();
+    // Aether under them, and where it pours up: as far as it's level with
+    // the parts drawn in. Over the colour: how high it's gone (in parts),
+    // and a bit to say it rises free, as in `water_faces`.
+    let wet: Vec<Option<(i32, i32, bool)>> = (0..B * B)
+        .map(|k| {
+            let at = |o: i64, i: i64| o + (i - 1) * cell + cell / 2;
+            let (lo, hi, free) = isles.aether(at(ox, k % B), at(oz, k / B)).next()?;
+            let y = |v: i64| (v + unit / 2).div_euclid(unit) as i32 - base * part;
+            let lo = y(lo).max(0);
+            Some((lo, y(hi).max(lo + 1), free))
+        })
+        .collect();
+    for j in 0..n {
+        for i in 0..n {
+            let at = |i: i64, j: i64| wet[((j + 1) * B + i + 1) as usize];
+            let Some((lo, hi, free)) = at(i, j) else {
+                continue;
+            };
+            let over = if free {
+                1 << 15 | hi.min(1023) as u32
+            } else {
+                0
+            };
+            let (x, z) = (i as i32 * part, j as i32 * part);
+            let mut face = |p: [i32; 3], u: i32, v: i32, face: u32| {
+                quads.push(Quad {
+                    pos: pack_pos(p.map(|v| v.min(1023))),
+                    size: u as u32 | (v as u32) << 10 | face << 20,
+                    colour: superbrick_common::colour::AETHER.0 as u32 | over << 16,
+                });
+            };
+            face([x, lo, z], part, part, 3);
+            let h = (hi - lo).min(1023);
+            // (A river's sides are in its bed.)
+            let open = |i, j| free && at(i, j).is_none_or(|b| !b.2);
+            for (dx, f) in [(1, 0), (-1, 1)] {
+                if open(i + dx, j) {
+                    face([x + part * dx.max(0) as i32, lo, z], h, part, f);
+                }
+            }
+            for (dz, f) in [(1, 4), (-1, 5)] {
+                if open(i, j + dz) {
+                    face([x, lo, z + part * dz.max(0) as i32], part, h, f);
+                }
+            }
+        }
+    }
     let mut quad = |p: [i32; 3], u: i32, v: i32, face: u32, colour: Colour| {
         quads.push(Quad {
             pos: pack_pos(p.map(|v| v.min(1023))),
@@ -429,13 +476,14 @@ fn sky_mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
     // Tops and undersides, merged along x.
     for j in 0..n {
         for i in 0..n {
-            for &(lo, hi, of) in at(i, j) {
+            for &(lo, hi, of, cave) in at(i, j) {
                 let (turf, rock) = isles.colours(of);
+                let turf = if cave { rock } else { turf };
                 for (level, face, colour, top) in [(hi, 2, turf, true), (lo, 3, rock, false)] {
                     let same = |i: i64| {
-                        at(i, j)
-                            .iter()
-                            .any(|s| s.2 == of && level == if top { s.1 } else { s.0 })
+                        at(i, j).iter().any(|s| {
+                            (s.2, s.3) == (of, cave) && level == if top { s.1 } else { s.0 }
+                        })
                     };
                     if i > 0 && same(i - 1) {
                         continue;
@@ -455,7 +503,7 @@ fn sky_mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
                 // Sides: what of it the cell beside doesn't cover.
                 for (dx, dz, face) in [(1, 0, 0u32), (-1, 0, 1), (0, 1, 4), (0, -1, 5)] {
                     let mut open = vec![(lo, hi)];
-                    for &(a, b, _) in at(i + dx, j + dz) {
+                    for &(a, b, ..) in at(i + dx, j + dz) {
                         open = open
                             .into_iter()
                             .flat_map(|(lo, hi)| [(lo, hi.min(a)), (lo.max(b), hi)])
