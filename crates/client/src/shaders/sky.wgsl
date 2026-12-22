@@ -223,8 +223,8 @@ fn fs_main(in: SkyOut) -> @location(0) vec4<f32> {
     let disc = smoothstep(0.99885, 0.9991, s);
     let glow = pow(max(s, 0.0), 300.0) * 0.5 + pow(max(s, 0.0), 12.0) * mix(0.3 * g.sunset.w, 0.12, low);
     // (Low, it's dim enough to look at; and it sets behind the horizon.)
-    let shown = disc * mix(3.2, 12.0, low) * smoothstep(-0.004, 0.004, dir.y);
-    col += g.sunset.rgb * (shown + glow * above);
+    let shown = disc * mix(2.9, 10.8, low) * smoothstep(-0.004, 0.004, dir.y);
+    col += g.sunset.rgb * (shown + 0.9 * glow * above);
     col = with_moon(col, dir, night, above);
     // The mist, looking out through all of it (it's nearest its thickest
     // low down, and thin overhead).

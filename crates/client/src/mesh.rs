@@ -200,6 +200,8 @@ struct Side {
     hide: Vec<Rect>,
     studs: Vec<(i32, i32, u16)>,
     carry: Vec<Rect>,
+    /// How many of `emit`, its last, nothing hides.
+    over: usize,
 }
 
 /// The colour each of a brick's solid boxes is drawn in, or None for one
@@ -441,6 +443,20 @@ pub fn mesh_section_with(
         );
         extent = Some(extent.map_or(all, |e| {
             UnitBox::new(e.min.min(all.min), e.max.max(all.max))
+        }));
+    }
+    use superbrick_common::worldgen::SEA_LEVEL;
+    let wash = washed(reg, world, pos);
+    if !wash.is_empty() {
+        let plane = (SEA_LEVEL - pos.origin().y) as i32;
+        let side = layers[1].entry((2, plane)).or_default();
+        side.over = wash.len();
+        side.emit.extend(wash.into_iter().map(|rect| Emitter {
+            rect,
+            colour: superbrick_common::colour::WATER.0,
+            under: None,
+            grain: 0,
+            fluid: 0,
         }));
     }
     let (cables, glass_cables) = crate::cables::mesh(reg, world, pos);
@@ -1182,7 +1198,7 @@ pub(crate) fn cell_share(reg: &ShapeRegistry, world: &World, cx: i64, cz: i64) -
     let (x0, z0) = (cx * n, cz * n);
     // (Looked up only by a shore.)
     let mut land = None;
-    swell::cell_share((0..n * n).map(|i| {
+    let columns = (0..n * n).map(|i| {
         let (x, z) = (x0 + i % n, z0 + i / n);
         let spans = world.water_spans(x, z, (Y - full) * Q, Y * Q + Q);
         // Wet just under the surface (to the nearest unit), and how deep.
@@ -1191,8 +1207,103 @@ pub(crate) fn cell_share(reg: &ShapeRegistry, world: &World, cx: i64, cz: i64) -
             return swell::Column::Wet(deep as f64 / Q as f64);
         }
         let land = land.get_or_insert_with(|| swell::standing(reg, world, x0..x0 + n, z0..z0 + n));
-        swell::Column::Dry(land.get(&(x, z)).map_or(0.0, |&h| h as f64))
-    }))
+        land.get(&(x, z))
+            .map_or(swell::Column::Open, |&h| swell::Column::Dry(h as f64))
+    });
+    swell::cell_share(columns, || {
+        let seed = RIVER_SEED.load(std::sync::atomic::Ordering::Relaxed);
+        if seed == u64::MAX {
+            return swell::Shore::default();
+        }
+        shore_of(seed, cx, cz)
+    })
+}
+
+/// The shore round the middle of swell cell `(cx, cz)`.
+fn shore_of(seed: u64, cx: i64, cz: i64) -> swell::Shore {
+    let mid = |c: i64| (c * swell::CELL + swell::CELL / 2) as f64;
+    swell::shore(seed, mid(cx), mid(cz))
+}
+
+/// The land by the sea in section `pos` its waves can run up onto, a stud
+/// column each. The sea's surface goes on there, level with the rest and so
+/// inside the ground, and comes out over it as a wave does: the water's edge
+/// is wherever that is.
+fn washed(reg: &ShapeRegistry, world: &World, pos: SectionPos) -> Vec<Rect> {
+    use superbrick_common::lattice::{SECTION_SIZE, WorldBox};
+    use superbrick_common::worldgen::SEA_LEVEL;
+    let seed = RIVER_SEED.load(std::sync::atomic::Ordering::Relaxed);
+    let (at, side) = (pos.origin(), SECTION_SIZE as i64);
+    if seed == u64::MAX
+        || !(at.y..at.y + side).contains(&SEA_LEVEL)
+        || !swell::by_sea(seed, at.x, at.z, side)
+    {
+        return Vec::new();
+    }
+    let stud = UNITS_PER_STUD as i64;
+    let n = side / stud;
+    // What's solid in each column, as far down as the surface could go.
+    const DOWN: i64 = 200;
+    let region = WorldBox {
+        min: I64Vec3::new(at.x, SEA_LEVEL - DOWN, at.z),
+        max: I64Vec3::new(at.x + side, SEA_LEVEL + swell::BANK, at.z + side),
+    };
+    let mut columns: Vec<Vec<(i64, i64)>> = vec![Vec::new(); (n * n) as usize];
+    world.query(reg, region, |_, b| {
+        // (Not where it's ice, which the sea lies still by.)
+        let Some(shape) = reg.get(b.kind.shape).filter(|s| !s.is_soft()) else {
+            return;
+        };
+        if is_clear(b.kind.colour) {
+            return;
+        }
+        let w = shape.placed_bounds(b.orient).to_world(b.pos);
+        let studs = |lo: i64, hi: i64, o: i64| {
+            (lo - o).div_euclid(stud).max(0)..=(hi - 1 - o).div_euclid(stud).min(n - 1)
+        };
+        for z in studs(w.min.z, w.max.z, at.z) {
+            for x in studs(w.min.x, w.max.x, at.x) {
+                columns[(z * n + x) as usize].push((w.min.y, w.max.y));
+            }
+        }
+    });
+    let per = swell::CELL / stud;
+    let mut highest: HashMap<(i64, i64), f64> = HashMap::new();
+    let mut out = Vec::new();
+    for (i, bricks) in columns.iter_mut().enumerate() {
+        let (x, z) = (i as i64 % n, i as i64 / n);
+        bricks.sort_unstable();
+        // Solid from there up to its top, with nothing over that (a room
+        // behind a wall stays dry).
+        let mut top = SEA_LEVEL - DOWN;
+        if bricks.iter().any(|&(lo, hi)| {
+            let gap = lo > top;
+            top = top.max(hi);
+            gap
+        }) || top < SEA_LEVEL
+        {
+            continue;
+        }
+        let most = *highest.entry((x / per, z / per)).or_insert_with(|| {
+            let c = |v: i64, o: i64| o.div_euclid(swell::CELL) + v / per;
+            let shore = shore_of(seed, c(x, at.x), c(z, at.z));
+            if shore.deep > 0.0 {
+                swell::highest_by(shore) + 6.0
+            } else {
+                0.0
+            }
+        });
+        if ((top - SEA_LEVEL) as f64) < most {
+            let (u, v) = ((z * stud) as i32, (x * stud) as i32);
+            out.push(Rect {
+                u0: u,
+                v0: v,
+                u1: u + stud as i32,
+                v1: v + stud as i32,
+            });
+        }
+    }
+    out
 }
 
 /// Mesh one side of one plane. `swell`, for water's top surface, gives
@@ -1249,7 +1360,18 @@ fn mesh_side(
     // A fluid is one liquid, not bricks: all of a side's merges into the
     // fewest quads (as if it were all the first one's face).
     let mut fluids: Vec<(u16, u16, u32)> = Vec::new();
+    let hidden = side.emit.len() - side.over;
+    let hide = |cells: &mut [u32]| {
+        for r in &side.hide {
+            for iv in span(&s.vs, r.v0, r.v1) {
+                cells[iv * nu..][span(&s.us, r.u0, r.u1)].fill(EMPTY);
+            }
+        }
+    };
     for (i, e) in side.emit.iter().enumerate() {
+        if side.over > 0 && i == hidden {
+            hide(&mut s.cells);
+        }
         let id = if !is_fluid(Colour(e.colour)) {
             i
         } else if let Some(f) = fluids.iter().find(|f| (f.0, f.1) == (e.colour, e.fluid)) {
@@ -1267,10 +1389,8 @@ fn mesh_side(
             s.cells[iv * nu..][span(&s.us, r.u0, r.u1)].fill(CARRIER);
         }
     }
-    for r in &side.hide {
-        for iv in span(&s.vs, r.v0, r.v1) {
-            s.cells[iv * nu..][span(&s.us, r.u0, r.u1)].fill(EMPTY);
-        }
+    if side.over == 0 {
+        hide(&mut s.cells);
     }
 
     let axis = (face / 2) as usize;

@@ -340,6 +340,75 @@ pub fn share_at(mut corner: impl FnMut(i64, i64) -> f64, x: f64, z: f64) -> f64 
     a * (1.0 - fz) + b * fz
 }
 
+/// How far (units) from deep water its waves still have some of its height,
+/// and from high land they can still run up it.
+const REACH: f64 = 480.0;
+/// The land's looked at this often (units) for that.
+const LOOK: i64 = 80;
+
+/// What a place by the sea has round it, as the land naturally lies.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Shore {
+    /// How deep (units) its water is as far as waves go: that of the deep
+    /// water off it, the less the further that is. So they run up against a
+    /// steep bank much as they were, and die down over a gentle one.
+    pub deep: f64,
+    /// And how high its land, likewise.
+    pub high: f64,
+}
+
+/// The land's height at look (x, z) of world `seed`, remembered.
+fn looked(seed: u64, x: i64, z: i64) -> f64 {
+    type Seen = (u64, HashMap<(i64, i64), f32>);
+    thread_local! {
+        static SEEN: std::cell::RefCell<Seen> = Default::default();
+    }
+    SEEN.with_borrow_mut(|(of, seen)| {
+        if *of != seed || seen.len() > 50_000 {
+            *of = seed;
+            seen.clear();
+        }
+        *seen.entry((x, z)).or_insert_with(|| {
+            let (x, z) = ((x * LOOK) as f64, (z * LOOK) as f64);
+            crate::worldgen::biome::natural_height(seed, x, z) as f32
+        }) as f64
+    })
+}
+
+/// The shore round (x, z).
+pub fn shore(seed: u64, x: f64, z: f64) -> Shore {
+    let mut shore = Shore::default();
+    let looks = |v: f64| {
+        let l = LOOK as f64;
+        ((v - REACH) / l).ceil() as i64..=((v + REACH) / l).floor() as i64
+    };
+    for lz in looks(z) {
+        for lx in looks(x) {
+            let (dx, dz) = ((lx * LOOK) as f64 - x, (lz * LOOK) as f64 - z);
+            let near = 1.0 - (dx * dx + dz * dz) / (REACH * REACH);
+            if near > 0.0 {
+                let up = looked(seed, lx, lz) - SEA_LEVEL as f64;
+                shore.deep = shore.deep.max(near * (-up).min(FULL_DEPTH));
+                shore.high = shore.high.max(near * up);
+            }
+        }
+    }
+    shore
+}
+
+/// Whether the sea's waves reach any of the square `side` units wide at
+/// (x, z).
+pub fn by_sea(seed: u64, x: i64, z: i64, side: i64) -> bool {
+    let reach = REACH as i64;
+    let looks = |v: i64| (v - reach).div_euclid(LOOK)..=(v + side + reach).div_euclid(LOOK);
+    looks(z).any(|lz| looks(x).any(|lx| looked(seed, lx, lz) < SEA_LEVEL as f64))
+}
+
+/// The highest (units) the sea could stand by `shore` in any weather.
+pub fn highest_by(shore: Shore) -> f64 {
+    (DEEP_HIGH * shore.deep / FULL_DEPTH).max(SURGE)
+}
+
 /// A stud column by the sea.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Column {
@@ -347,26 +416,40 @@ pub enum Column {
     Wet(f64),
     /// Something standing this high (units) out of it.
     Dry(f64),
+    /// Nothing at all: the sea lies still by it.
+    Open,
 }
 
 /// A cell's share of the swell from its stud columns: that of the shallowest,
 /// or of the land there as high as it is on the whole (a cliff has a ledge
-/// at its foot more often than not), whichever's less.
-pub fn cell_share(columns: impl IntoIterator<Item = Column>) -> f64 {
-    let (mut least, mut land, mut dry) = (1.0f64, 0.0, 0);
+/// at its foot more often than not), whichever's less. Or by the `shore`
+/// there, if that has more of it.
+pub fn cell_share(columns: impl IntoIterator<Item = Column>, shore: impl FnOnce() -> Shore) -> f64 {
+    let (mut shallowest, mut land, mut dry) = (FULL_DEPTH, 0.0, 0);
     for c in columns {
         match c {
-            Column::Wet(depth) => least = least.min(calm(depth)),
+            Column::Wet(depth) => shallowest = shallowest.min(depth),
             Column::Dry(height) => {
                 land += height;
                 dry += 1;
             }
+            Column::Open => return 0.0,
         }
     }
-    if dry > 0 {
-        least = least.min(against(land / dry as f64));
+    if dry == 0 && shallowest >= FULL_DEPTH {
+        return 1.0;
     }
-    least
+    let shore = shore();
+    if dry == 0 {
+        return calm(shallowest.max(shore.deep));
+    }
+    // (Water let in where there was only land goes by itself alone.)
+    let deep = if shore.deep > 0.0 && (dry == 16 || shallowest < shore.deep) {
+        shore.deep
+    } else {
+        shallowest
+    };
+    calm(deep).min(against((land / dry as f64).max(shore.high)))
 }
 
 #[cfg(test)]
@@ -431,13 +514,43 @@ mod tests {
         assert!(sea.most() < HIGHEST);
     }
 
+    /// Waves reach the foot of a cliff that goes on down under water, as
+    /// steep as it is, still high; and change little from place to place.
+    #[test]
+    fn waves_reach_a_steep_bank() {
+        // (A cliff of seed 55, falling off to the north-east.)
+        let (x, z) = (-39_285.0, 42_036.0);
+        let edge = (0..60)
+            .map(|i| i as f64 * 10.0)
+            .find(|d| crate::worldgen::biome::natural_height(55, x - d, z + d) < SEA_LEVEL as f64)
+            .expect("the sea");
+        let there = shore(55, x - edge, z + edge);
+        assert!(there.deep > 200.0 && there.high > 100.0, "{there:?}");
+        for i in 0..100 {
+            let at = |i: i32| shore(55, x - 500.0 + i as f64 * 10.0, z).deep;
+            assert!((at(i) - at(i + 1)).abs() < 40.0, "{i}");
+        }
+        assert!(by_sea(55, x as i64, z as i64, 640));
+    }
+
     /// Shallow or blocked cells calm the corners round them, and points in
     /// a cell blend its corners, agreeing along shared edges.
     #[test]
     fn the_swell_calms_near_shores() {
-        assert_eq!(cell_share([Column::Wet(700.0); 16]), 1.0);
-        assert_eq!(cell_share([Column::Wet(700.0), Column::Dry(0.0)]), 0.0);
-        assert!(cell_share([Column::Wet(20.0)]) < 0.2);
+        let cell_share = |c: &[Column]| cell_share(c.iter().copied(), Shore::default);
+        assert_eq!(cell_share(&[Column::Wet(700.0); 16]), 1.0);
+        assert_eq!(cell_share(&[Column::Wet(700.0), Column::Dry(0.0)]), 0.0);
+        assert!(cell_share(&[Column::Wet(20.0)]) < 0.2);
+        // Nor where the land's been dug away, whatever it was like.
+        let cliff = || Shore {
+            deep: 600.0,
+            high: 600.0,
+        };
+        assert_eq!(super::cell_share([Column::Dry(0.0)], cliff), 1.0);
+        assert_eq!(
+            super::cell_share([Column::Dry(0.0), Column::Open], cliff),
+            0.0
+        );
         // However rough, no trough is deeper than the water.
         let sea = Sea::rough(36.0, heave(Weather::Storm.look()));
         assert!((250.0..HIGHEST).contains(&sea.most()), "{}", sea.most());

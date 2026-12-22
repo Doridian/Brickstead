@@ -110,7 +110,7 @@ fn fs_glass(in: VsOut) -> @location(0) vec4<f32> {
     let base = colours[in.colour];
     let seen = through_water(in.rel, in.clip.xy);
     if base.a > 1.5 {
-        return vec4(base.rgb * (1.15 + 0.25 * rim), (0.8 + 0.2 * rim) * seen);
+        return vec4(base.rgb * (1.15 + 0.25 * rim), 1.0) * (0.8 + 0.2 * rim) * seen;
     }
-    return vec4(colour(in, wide) + vec3(0.3 * rim * rim), (0.3 + 0.55 * rim * rim) * seen);
+    return vec4(colour(in, wide) + vec3(0.3 * rim * rim), 1.0) * (0.3 + 0.55 * rim * rim) * seen;
 }

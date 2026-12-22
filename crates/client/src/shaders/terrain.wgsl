@@ -479,11 +479,26 @@ fn fs_glass(in: VsOut) -> @location(0) vec4<f32> {
     if kind == ICE_COLOUR {
         if in.face_edges_colour.x == 2u && in.scale == 1.0 {
             let i = ice(in.rel, light_at(in.rel, in.normal, in.origin), footprint);
-            return vec4(fogged(i.rgb, in.rel), i.a * through);
+            return vec4(fogged(i.rgb, in.rel), 1.0) * i.a * through;
         }
-        return vec4(c, 0.5 * through);
+        return vec4(c, 1.0) * 0.5 * through;
     }
-    return vec4(c, GLASS_ALPHA * through);
+    let size = in.size;
+    let edges = in.face_edges_colour.y;
+    let d = edge_distance(in.local, size, edges);
+    let light = light_at(in.rel, in.normal, in.origin);
+    // Towards the edge it's nearest.
+    let e = vec4(
+        select(1e6, in.local.x, (edges & 1u) != 0u),
+        select(1e6, size.x - in.local.x, (edges & 2u) != 0u),
+        select(1e6, in.local.y, (edges & 4u) != 0u),
+        select(1e6, size.y - in.local.y, (edges & 8u) != 0u),
+    );
+    var out = in.tv * select(1.0, -1.0, e.z < e.w);
+    if min(e.x, e.y) < min(e.z, e.w) {
+        out = in.tu * select(1.0, -1.0, e.x < e.y);
+    }
+    return glass(c, in.rel, in.normal, d, out, light, in.clip.xy);
 }
 
 // Crystal, drawn by itself: over the scene, which it shows bent.
@@ -511,7 +526,6 @@ fn fs_crystal(in: VsOut) -> @location(0) vec4<f32> {
 // it more towards grazing angles, the sun glints, and foam laps at the
 // shore. Without a copy of the scene it blends over what's behind instead.
 
-@group(3) @binding(0) var scene_depth: texture_depth_2d;
 
 // How much of what's behind it the water last shaded lets show (besides
 // what the water itself takes out): less where it reflects the sky, is
@@ -558,10 +572,6 @@ fn round_edges(n: vec3<f32>, in: VsOut) -> vec3<f32> {
     return normalize(n + out);
 }
 
-// View depth (units) of a reversed infinite depth value (NEAR is 1).
-fn view_depth(z: f32) -> f32 {
-    return 1.0 / max(z, 1e-7);
-}
 
 struct WaterOut {
     @location(0) colour: vec4<f32>,
@@ -729,80 +739,8 @@ fn aether(in: VsOut, footprint: f32) -> vec4<f32> {
     return vec4(mix(rgb, g.sky.rgb * alpha, fog * fog), alpha);
 }
 
-// The way to look for what's reflected towards `to_eye` by water facing
-// `n`: as if its waves were lower than they are, so the shore's reflection
-// wavers but holds together, rather than breaking into specks.
-fn mirrored(to_eye: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
-    return reflect(-to_eye, normalize(vec3(n.x * 0.22, n.y, n.z * 0.22)));
-}
 
-// What the reflected ray `dir` from camera-relative `rel` meets of the
-// scene drawn so far: its colour, and how much to believe it (0 where it
-// leaves the screen, meets only sky, or goes behind something). Marched in
-// longer and longer steps, then narrowed down.
-const SSR_STEPS = 28;
-fn reflected_scene(rel: vec3<f32>, dir: vec3<f32>, pix: vec2<f32>) -> vec4<f32> {
-    let dist = length(rel);
-    // Never into the water itself.
-    let d = normalize(vec3(dir.x, max(dir.y, 0.004), dir.z));
-    let start = 3.0 + dist * 0.004;
-    // Out to well past what's in view from here.
-    let grow = pow((4000.0 + dist * 6.0) / start, 1.0 / f32(SSR_STEPS));
-    let noise = fract(52.9829189 * fract(dot(pix, vec2(0.06711056, 0.00583715))));
-    var t = start * mix(1.0, grow, noise);
-    var before = 0.0;
-    for (var i = 0; i < SSR_STEPS; i++) {
-        let at = ssr_look(rel + d * t);
-        if at.x < 0.0 {
-            return vec4(0.0);
-        }
-        // How far behind what's drawn there the ray has got.
-        if at.z > 0.0 {
-            var lo = before;
-            var hi = t;
-            var uv = at.xy;
-            var behind = at.z;
-            for (var k = 0; k < 5; k++) {
-                let mid = (lo + hi) * 0.5;
-                let m = ssr_look(rel + d * mid);
-                if m.z > 0.0 {
-                    hi = mid;
-                    uv = m.xy;
-                    behind = m.z;
-                } else {
-                    lo = mid;
-                }
-            }
-            // Passing far behind something near isn't meeting it.
-            if behind < 12.0 + (hi - lo) * 2.0 + hi * 0.04 {
-                let edge = min(min(uv.x, 1.0 - uv.x) * 8.0, min(uv.y, 1.0 - uv.y) * 12.0);
-                let c = textureLoad(scene_colour, vec2<i32>(uv * g.screen.xy), 0).rgb;
-                return vec4(c, clamp(edge, 0.0, 1.0));
-            }
-        }
-        before = t;
-        t *= grow;
-    }
-    return vec4(0.0);
-}
 
-// Where on screen (0 to 1) camera-relative `p` is, and how far (units of
-// view depth) it's behind what's drawn there; x under 0 off the screen.
-fn ssr_look(p: vec3<f32>) -> vec3<f32> {
-    let c = g.view_proj * vec4(p, 1.0);
-    if c.w <= 1.0 {
-        return vec3(-1.0);
-    }
-    let uv = vec2(c.x, -c.y) / c.w * 0.5 + 0.5;
-    if any(uv <= vec2(0.0)) || any(uv >= vec2(1.0)) {
-        return vec3(-1.0);
-    }
-    let z = textureLoad(scene_depth, vec2<i32>(uv * g.screen.xy), 0);
-    if z <= 0.0 {
-        return vec3(uv, -1.0);
-    }
-    return vec3(uv, c.w - view_depth(z));
-}
 
 // Gusts: broad patches where the wind roughens the water, -1 to 1,
 // drifting. Far off, where single waves are too small to see, they're what

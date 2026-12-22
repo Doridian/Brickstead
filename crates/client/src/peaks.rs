@@ -16,8 +16,9 @@ const REACH: i64 = 12;
 /// Caps are gone this far off (units), and start to go here.
 const FAR: f64 = 56_000.0;
 const FADE: f64 = 44_000.0;
-/// Only over what's at least this high: the biggest mountains.
-const HIGH: f64 = 2900.0;
+/// Only over what's at least this high: the very biggest mountains (about
+/// one peak in thirty).
+const HIGH: f64 = 4050.0;
 /// Not by a higher one this near.
 const APART: f64 = 6500.0;
 /// Cells looked at in a frame.
@@ -80,11 +81,11 @@ impl Peaks {
             .filter(|p| !(peaks.iter()).any(|q| (q.y, q.x) > (p.y, p.x) && flat(**p, *q) < APART))
             .filter_map(|p| {
                 let shape = (p.x * 0.0618034 + p.z * 0.0414214).rem_euclid(1.0);
-                // Three in four have one at any time.
+                // One in three has one at any time.
                 let turn = secs / 420.0 + shape * std::f64::consts::TAU;
-                let now = ((turn.sin() + 0.8) * 2.5).clamp(0.0, 1.0);
+                let now = ((turn.sin() - 0.4) * 2.5).clamp(0.0, 1.0);
                 let far = ((FAR - flat(*p, cam)) / (FAR - FADE)).clamp(0.0, 1.0);
-                let high = ((p.y - HIGH) / 500.0).clamp(0.0, 1.0);
+                let high = ((p.y - HIGH) / 60.0).clamp(0.0, 1.0);
                 let thick = now * far * high;
                 let wide = 1500.0 + 0.55 * p.y + 700.0 * shape;
                 let tall = 0.3 * wide;
@@ -146,7 +147,7 @@ mod tests {
     /// them, and no more of them than the shader takes.
     #[test]
     fn caps_stand_over_peaks() {
-        let cam = DVec3::new(-145_650.0, 2182.0, 78_581.0);
+        let cam = DVec3::new(150_000.0, 2182.0, 170_000.0);
         let mut peaks = Peaks::default();
         let mut caps = Vec::new();
         for _ in 0..700 {

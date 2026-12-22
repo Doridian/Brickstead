@@ -91,7 +91,7 @@ const SURF_LIFE: f64 = 1.1;
 const SPARK_LIFE: f64 = 2.4;
 const BLOB_LIFE: f64 = 1.6;
 const DRIFT_LIFE: f64 = 1.6;
-const LEAVES: usize = 420;
+const LEAVES: usize = 210;
 const BLOWN_FROM: f64 = 480.0;
 /// How far off (units, along an axis) particles are drawn (`mesh`).
 const DRAWN: f64 = 505.0;
@@ -416,6 +416,23 @@ impl Particles {
                 continue;
             }
             blown += 1;
+            // Against a wall it's thrown back a little, and slides down it.
+            // (One still in the tree it's from gets out first.)
+            let step = p.vel.with_y(0.0) * dt;
+            let far = step.length();
+            if far > 0.01 && brick(p.pos, 0).is_none() {
+                let way = step / far;
+                let looks = ((far + 4.0) / 6.0).ceil();
+                let hit = (1..=looks as i32)
+                    .any(|i| brick(p.pos + way * (far + 4.0) * i as f64 / looks, 0).is_some());
+                if hit {
+                    p.vel.x *= -0.15;
+                    p.vel.z *= -0.15;
+                    if p.kind == Kind::Drift {
+                        p.age = p.life();
+                    }
+                }
+            }
             if p.kind == Kind::Leaf && p.vel != DVec3::ZERO && p.age > 0.5 {
                 // Landed, or in the water: there a moment longer.
                 if brick(p.pos, 1).is_some() {
@@ -449,7 +466,7 @@ impl Particles {
             }
         }
         // More than evenly more of them the harder it blows.
-        let n = TRIES * 420.0 * hard.powf(1.6) * dt;
+        let n = TRIES * 210.0 * hard.powf(1.6) * dt;
         let count = n.floor() as usize + (self.next() < n.fract()) as usize;
         for _ in 0..count.min(120) {
             if blown >= LEAVES || self.list.len() >= MAX {

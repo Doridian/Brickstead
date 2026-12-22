@@ -129,7 +129,7 @@ fn pool_at(fluids: &Fluids, p: DVec3) -> Option<Pool> {
 /// has some, as it's drawn, by how deep the water `fluids` near it are
 /// (cells' shares kept in `cells`), and nothing but the sea.
 fn swell_part(
-    (fluids, banks): (&Fluids, &Banks),
+    (fluids, banks, seed): (&Fluids, &Banks, Option<u64>),
     cells: &mut HashMap<(i64, i64), f64>,
     pool: Pool,
     sea: &Sea,
@@ -142,7 +142,7 @@ fn swell_part(
     let per = swell::CELL / STUD;
     let mut cell = |cx: i64, cz: i64| {
         *cells.entry((cx, cz)).or_insert_with(|| {
-            swell::cell_share((0..per * per).map(|i| {
+            let columns = (0..per * per).map(|i| {
                 let column = (cx * per + i % per, cz * per + i / per);
                 let sea = fluids.get(&column).and_then(|pools| {
                     pools
@@ -151,9 +151,15 @@ fn swell_part(
                 });
                 match sea {
                     Some(p) => swell::Column::Wet((p.top - p.bottom) as f64),
-                    None => swell::Column::Dry(banks.get(&column).map_or(0.0, |&h| h as f64)),
+                    None => banks
+                        .get(&column)
+                        .map_or(swell::Column::Open, |&h| swell::Column::Dry(h as f64)),
                 }
-            }))
+            });
+            swell::cell_share(columns, || {
+                let mid = |c: i64| (c * swell::CELL + swell::CELL / 2) as f64;
+                seed.map_or_else(Default::default, |s| swell::shore(s, mid(cx), mid(cz)))
+            })
         })
     };
     sea.part(swell::share_at(
@@ -793,7 +799,7 @@ impl Physics {
                         }
                         still
                             - swell_part(
-                                (&self.water, &self.banks),
+                                (&self.water, &self.banks, self.sea.map(|s| s.0)),
                                 &mut shares.borrow_mut(),
                                 pool,
                                 &sea,
@@ -1023,7 +1029,7 @@ impl Physics {
                             continue;
                         }
                         let swell = swell_part(
-                            (&self.water, &self.banks),
+                            (&self.water, &self.banks, self.sea.map(|s| s.0)),
                             &mut shares,
                             *pool,
                             &sea,
@@ -1157,7 +1163,7 @@ impl Physics {
             let mut waves = flow;
             if let Some(q) = pool_at(&self.water, centre) {
                 let share = swell_part(
-                    (&self.water, &self.banks),
+                    (&self.water, &self.banks, self.sea.map(|s| s.0)),
                     &mut shares.borrow_mut(),
                     q,
                     &sea,
@@ -1180,7 +1186,7 @@ impl Physics {
                         let (bottom, top) = (pool.bottom, pool.top);
                         let top = top as f64
                             + swell_part(
-                                (&self.water, &self.banks),
+                                (&self.water, &self.banks, self.sea.map(|s| s.0)),
                                 &mut shares.borrow_mut(),
                                 pool,
                                 &sea,
@@ -1240,7 +1246,7 @@ impl Physics {
                     };
                     let top = pool.top as f64
                         + swell_part(
-                            (&self.water, &self.banks),
+                            (&self.water, &self.banks, self.sea.map(|s| s.0)),
                             &mut shares.borrow_mut(),
                             pool,
                             &sea,

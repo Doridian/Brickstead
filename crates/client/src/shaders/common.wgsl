@@ -422,6 +422,8 @@ fn water_deep() -> vec3<f32> {
 
 // The scene as it was before what's see-through (water, glass) was drawn.
 @group(3) @binding(1) var scene_colour: texture_2d<f32>;
+// And how deep.
+@group(3) @binding(0) var scene_depth: texture_depth_2d;
 
 // How much of glass at camera-relative `rel`, drawn at pixel `pix`, shows
 // through the water in front of it (glass is drawn after the water, so
@@ -598,7 +600,11 @@ fn drop_rings(xz: vec2<f32>, footprint: f32) -> vec2<f32> {
 // and stands under a puddle (y).
 fn wetness(rel: vec3<f32>, flat_n: vec3<f32>, sky: f32) -> vec2<f32> {
     // Only out in the open, and little under overhangs.
-    let out = g.wet.x * smoothstep(0.8, 0.98, sky) * smoothstep(-0.9, 0.1, flat_n.y);
+    // Walls get some of what runs down and blows against them, also where
+    // they see only part of the sky.
+    let up = smoothstep(0.1, 0.7, flat_n.y);
+    let open = mix(smoothstep(0.3, 0.75, sky), smoothstep(0.8, 0.98, sky), up);
+    let out = g.wet.x * open * mix(0.14 * smoothstep(-0.5, -0.1, flat_n.y), 1.0, up);
     if out <= 0.0 {
         return vec2(0.0);
     }
@@ -902,29 +908,113 @@ fn plates(xz: vec2<f32>, n: f32) -> vec2<f32> {
     return vec2(next - near, id);
 }
 
-// Bubbles coming up through lava at `xz` (carried with it): each swells
-// under the skin, bursts, and leaves a hole of bare melt that closes. How
-// the surface slopes (xy), how much of it's a bubble's (z) and how hot that
-// is (w).
-fn lava_bubbles(xz: vec2<f32>) -> vec4<f32> {
-    let n = 80.0;
+// The bubble in cell `c` of the lava (one in each, `LAVA_CELLS` a side): its
+// middle, how big it gets (0 for none), and its age, 0 to 1.
+const LAVA_CELLS = 80.0;
+fn lava_bubble(c: vec2<f32>) -> vec4<f32> {
+    let n = LAVA_CELLS;
     let side = WAVE_PERIOD / n;
-    let p = xz / side;
-    let c = floor(p);
     let own = c - n * floor(c / n);
     // (A whole number of them in CLOCK.)
     let late = cell_hash(own + 401.0);
     let turns = g.water.x * (170.0 + floor(late * 160.0)) / CLOCK + late;
-    let age = fract(turns);
     // Somewhere else each time, and not every time.
     let which = own + 37.0 * vec2(floor(turns), floor(turns) + 5.0);
     if cell_hash(which + 77.0) > 0.6 {
         return vec4(0.0);
     }
-    let big = mix(6.0, 17.0, cell_hash(which + 19.0) * cell_hash(which + 23.0));
+    let big = mix(4.0, 23.0, pow(cell_hash(which + 19.0), 1.3));
     let room = side - 3.4 * big;
     let mid = 1.7 * big + room * vec2(cell_hash(which), cell_hash(which + 211.0));
-    let off = xz - c * side - mid;
+    return vec4(c * side + mid, big, fract(turns));
+}
+
+// The biggest of its bubbles stand up out of it as domes before they burst.
+// Which of them the view meets on its way down to the surface at `xz`
+// (carried with it): the way it faces there, and how hot it is; or 0 for
+// none. `to_eye`: the way back up.
+const DOME = 11.0;
+fn lava_dome(xz: vec2<f32>, to_eye: vec3<f32>) -> vec4<f32> {
+    let side = WAVE_PERIOD / LAVA_CELLS;
+    // Along the view, by how high it is over the surface.
+    let k = to_eye.xz / max(to_eye.y, 0.02);
+    let way = select(vec2(-1.0), vec2(1.0), k >= vec2(0.0));
+    let each = side / max(abs(k), vec2(1e-4));
+    var c = floor(xz / side);
+    var next = ((c + max(way, vec2(0.0))) * side - xz) * way / max(abs(k), vec2(1e-4));
+    var best = vec4(0.0);
+    var most = 0.0;
+    for (var i = 0; i < 9; i++) {
+        let b = lava_bubble(c);
+        let bursts = 0.6;
+        // (Torn open from the top once it bursts, and sinking back.)
+        let torn = clamp((b.w - bursts) / 0.07, 0.0, 1.0);
+        if b.z > DOME && torn < 1.0 {
+            let grown = min(b.w / bursts, 1.0);
+            let r = b.z * sqrt(grown);
+            let tall = r * mix(0.25, 1.15, grown);
+            let cut = select(tall, tall * 0.9 * (1.0 - torn), torn > 0.0);
+            let p = xz - b.xy;
+            let qa = dot(k, k) / (r * r) + 1.0 / (tall * tall);
+            let qb = dot(p, k) / (r * r);
+            let qc = dot(p, p) / (r * r) - 1.0;
+            let root = qb * qb - qa * qc;
+            if root > 0.0 {
+                var y = (-qb + sqrt(root)) / qa;
+                var inside = false;
+                if y > cut {
+                    // In through the hole, to the far wall.
+                    y = (-qb - sqrt(root)) / qa;
+                    inside = true;
+                }
+                if y > most && y <= cut {
+                    most = y;
+                    let q = p + k * y;
+                    var n = normalize(vec3(q.x / (r * r), y / (tall * tall), q.y / (r * r)));
+                    let high = y / tall;
+                    // Skin drawn thin over the melt: dark in patches that
+                    // slide off it, and brighter as it's about to go.
+                    let round = vec2(q.x, q.y) * (1.0 + 0.6 * high) + b.xy;
+                    let skin = tiled_noise(round, 700.0) * 0.6 + tiled_noise(round + 50.0, 1500.0) * 0.4;
+                    var heat = 0.3 + 0.5 * exp(-5.0 * high) + 0.55 * (skin - 0.5) + 0.32 * smoothstep(0.7, 1.0, grown);
+                    if inside {
+                        n = -n;
+                        heat = 0.95 - 0.2 * high;
+                    } else if torn > 0.0 {
+                        heat = max(heat, 0.95 - 0.5 * (cut - y) / tall);
+                    }
+                    best = vec4(n, clamp(heat, 0.12, 0.97));
+                }
+            }
+        }
+        // On to the next cell, unless the view's over all of them by there.
+        let up = min(next.x, next.y);
+        if up > 27.0 {
+            break;
+        }
+        if next.x < next.y {
+            c.x += way.x;
+            next.x += each.x;
+        } else {
+            c.y += way.y;
+            next.y += each.y;
+        }
+    }
+    return best;
+}
+
+// Bubbles coming up through lava at `xz` (carried with it): each swells
+// under the skin, bursts, and leaves a hole of bare melt that closes. How
+// the surface slopes (xy), how much of it's a bubble's (z) and how hot that
+// is (w).
+fn lava_bubbles(xz: vec2<f32>) -> vec4<f32> {
+    let b = lava_bubble(floor(xz * LAVA_CELLS / WAVE_PERIOD));
+    let big = b.z;
+    let age = b.w;
+    if big <= 0.0 {
+        return vec4(0.0);
+    }
+    let off = xz - b.xy;
     let d = length(off);
     let bursts = 0.6;
     if age < bursts {
@@ -933,7 +1023,8 @@ fn lava_bubbles(xz: vec2<f32>) -> vec4<f32> {
         if d > r * 1.3 {
             return vec4(0.0);
         }
-        let in_it = 1.0 - smoothstep(0.92 * r, r, d);
+        // (`lava_dome` draws a big one itself.)
+        let in_it = select(1.0 - smoothstep(0.92 * r, r, d), 0.0, big > DOME);
         let slope = -off / max(r, 0.5) * 1.5 * in_it;
         let foot = exp(-pow((d - r) / max(0.16 * r, 0.6), 2.0));
         let thin = smoothstep(0.75, 1.0, age / bursts) * in_it * 0.3;
@@ -1009,6 +1100,18 @@ fn lava_surface(rel: vec3<f32>, contact: f32, footprint: f32) -> vec3<f32> {
     var col = mix(crust, lava_glow(melt), bare);
     // (A bubble's skin catches the light too.)
     col = mix(col, lava_glow(bubble.w) + vec3(0.5, 0.25, 0.12) * (sheen + 0.5 * key * key) * 0.35, bubble.z);
+    // The big ones, standing over it.
+    let dist = length(rel);
+    if rel.y < 0.0 && dist < 2600.0 {
+        let dome = lava_dome(at + vec2(6.4, -6.4) * t, to_eye);
+        if dome.w > 0.0 {
+            let shine = pow(1.0 - clamp(dot(dome.xyz, to_eye), 0.0, 1.0), 3.0);
+            let side = max(dot(dome.xyz, normalize(vec3(0.55, 0.6, 0.35))), 0.0);
+            let skin = lava_glow(dome.w) * (0.75 + 0.35 * side)
+                + vec3(0.5, 0.25, 0.12) * (0.5 * shine + 0.35 * pow(side, 6.0));
+            col = mix(col, skin, 1.0 - smoothstep(1700.0, 2600.0, dist));
+        }
+    }
     // Hot where it touches rock (hotter, not lighter: a blend with the crust
     // would come out pale).
     return max(col, lava_glow(contact * (0.78 + 0.1 * lap + 0.14 * streak)));
@@ -1247,6 +1350,133 @@ fn pixel_of(rel: vec3<f32>) -> vec2<i32> {
     let c = g.view_proj * vec4(rel, 1.0);
     let uv = clamp(vec2(c.x, -c.y) / max(c.w, 1.0) * 0.5 + 0.5, vec2(0.0), vec2(0.9999));
     return vec2<i32>(uv * g.screen.xy);
+}
+
+// View depth (units) of a reversed infinite depth value (NEAR is 1).
+fn view_depth(z: f32) -> f32 {
+    return 1.0 / max(z, 1e-7);
+}
+
+// The way to look for what's reflected towards `to_eye` by water facing
+// `n`: as if its waves were lower than they are, so the shore's reflection
+// wavers but holds together, rather than breaking into specks.
+fn mirrored(to_eye: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    let d = reflect(-to_eye, normalize(vec3(n.x * 0.22, n.y, n.z * 0.22)));
+    // Never into the water itself.
+    return normalize(vec3(d.x, max(d.y, 0.004), d.z));
+}
+
+// What the reflected ray `dir` from camera-relative `rel` meets of the
+// scene drawn so far: its colour, and how much to believe it (0 where it
+// leaves the screen, meets only sky, or goes behind something). Marched in
+// longer and longer steps, then narrowed down.
+const SSR_STEPS = 28;
+fn reflected_scene(rel: vec3<f32>, dir: vec3<f32>, pix: vec2<f32>) -> vec4<f32> {
+    let dist = length(rel);
+    let d = dir;
+    let start = 3.0 + dist * 0.004;
+    // Out to well past what's in view from here.
+    let grow = pow((4000.0 + dist * 6.0) / start, 1.0 / f32(SSR_STEPS));
+    let noise = fract(52.9829189 * fract(dot(pix, vec2(0.06711056, 0.00583715))));
+    var t = start * mix(1.0, grow, noise);
+    var before = 0.0;
+    for (var i = 0; i < SSR_STEPS; i++) {
+        let at = ssr_look(rel + d * t);
+        if at.x < 0.0 {
+            return vec4(0.0);
+        }
+        // How far behind what's drawn there the ray has got.
+        if at.z > 0.0 {
+            var lo = before;
+            var hi = t;
+            var uv = at.xy;
+            var behind = at.z;
+            for (var k = 0; k < 5; k++) {
+                let mid = (lo + hi) * 0.5;
+                let m = ssr_look(rel + d * mid);
+                if m.z > 0.0 {
+                    hi = mid;
+                    uv = m.xy;
+                    behind = m.z;
+                } else {
+                    lo = mid;
+                }
+            }
+            // Passing far behind something near isn't meeting it.
+            if behind < 12.0 + (hi - lo) * 2.0 + hi * 0.04 {
+                let edge = min(min(uv.x, 1.0 - uv.x) * 8.0, min(uv.y, 1.0 - uv.y) * 12.0);
+                let c = textureLoad(scene_colour, vec2<i32>(uv * g.screen.xy), 0).rgb;
+                return vec4(c, clamp(edge, 0.0, 1.0));
+            }
+        }
+        before = t;
+        t *= grow;
+    }
+    return vec4(0.0);
+}
+
+// Where on screen (0 to 1) camera-relative `p` is, and how far (units of
+// view depth) it's behind what's drawn there; x under 0 off the screen.
+fn ssr_look(p: vec3<f32>) -> vec3<f32> {
+    let c = g.view_proj * vec4(p, 1.0);
+    if c.w <= 1.0 {
+        return vec3(-1.0);
+    }
+    let uv = vec2(c.x, -c.y) / c.w * 0.5 + 0.5;
+    if any(uv <= vec2(0.0)) || any(uv >= vec2(1.0)) {
+        return vec3(-1.0);
+    }
+    let z = textureLoad(scene_depth, vec2<i32>(uv * g.screen.xy), 0);
+    if z <= 0.0 {
+        return vec3(uv, -1.0);
+    }
+    return vec3(uv, c.w - view_depth(z));
+}
+
+// Glass whose own colour (lit, fogged) is `c` at camera-relative `rel`, over
+// what's drawn behind it (premultiplied): it bends that, the more the closer
+// to a brick's edge (`edge`: units from it, `out` the way that lies), and
+// reflects what's round and the sky. `light`: `light_at` there.
+fn glass(c: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, edge: f32, out: vec3<f32>, light: vec4<f32>, pix: vec2<f32>) -> vec4<f32> {
+    let dist = length(rel);
+    let view = rel / max(dist, 1e-3);
+    let clear = 1.0 - haze(rel);
+    // Rounded off at the edges, and never quite flat.
+    let at = rel + vec3(g.water.y, g.refract.y, g.water.z);
+    let up = vec2(at.x + at.z, at.y);
+    let wavy = vec2(tiled_noise(up, 170.0), tiled_noise(up + 900.0, 170.0)) - 0.5;
+    let near = 1.0 - smoothstep(500.0, 1500.0, dist);
+    let nn = normalize(n + out * 0.55 * (1.0 - smoothstep(0.0, 2.2, edge)) * near
+        + (vec3(wavy.x, wavy.y, -wavy.x) * 0.035) * near);
+    let bent = refract(view, nn, 0.67);
+    let own = vec2<i32>(pix);
+    let shift = pixel_of(rel + bent * 14.0) - pixel_of(rel + view * 14.0);
+    let to = clamp(own + shift, vec2(0), vec2<i32>(g.screen.xy) - 1);
+    let straight = textureLoad(scene_colour, own, 0).rgb;
+    var behind = straight;
+    // (Not what's in front of it.)
+    let far = textureLoad(scene_depth, to, 0);
+    let here = (g.view_proj * vec4(rel, 1.0)).w;
+    if far <= 0.0 || view_depth(far) > here {
+        behind = textureLoad(scene_colour, to, 0).rgb;
+    }
+    let slant = pow(clamp(1.0 - abs(dot(view, nn)), 0.0, 1.0), 5.0);
+    let mirror = (0.06 + 0.94 * slant) * clear;
+    let refl = reflect(view, nn);
+    var seen = sky_along(refl) * light.x * light.x * (0.35 + 0.65 * smoothstep(-0.2, 0.3, refl.y));
+    if mirror > 0.02 && dist < 4000.0 {
+        let met = reflected_scene(rel + n, refl, pix);
+        seen = mix(seen, met.rgb, met.a);
+    }
+    var lit = vec3(0.0);
+    if dot(n, g.sun.xyz) > 0.0 && light.x > 0.6 {
+        lit = 5.0 * pow(max(dot(refl, normalize(g.sun_dir.xyz)), 0.0), 900.0) * g.sunset.rgb
+            * length(g.sun.xyz) * sunlight(rel, n) * clear;
+    }
+    let keep = (1.0 - GLASS_ALPHA) * (1.0 - mirror);
+    let over = c * GLASS_ALPHA * (1.0 - mirror) + seen * mirror + lit + (behind - straight) * keep * 0.9;
+    let shown = through_water(rel, pix);
+    return vec4(over * shown, (1.0 - keep) * shown);
 }
 
 // Crystal seen up close, as glass: what's behind it bent and tinted by it,
