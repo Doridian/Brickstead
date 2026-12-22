@@ -21,9 +21,13 @@ use superbrick_common::worldgen::{Biome, SEA_LEVEL, biome};
 
 use crate::ground::Tile;
 
+mod doings;
 mod mind;
+mod needs;
 mod way;
 
+use crate::TICK_HZ;
+use needs::Needs;
 use way::{Finder, Map, Medium, Spot, tile_of};
 
 /// A player's eyes above their feet (units).
@@ -87,7 +91,7 @@ impl Rng {
 
     /// So many seconds, in ticks.
     pub fn secs(&mut self, lo: f64, hi: f64) -> u64 {
-        (self.range(lo, hi) * super::TICK_HZ as f64) as u64
+        (self.range(lo, hi) * TICK_HZ as f64) as u64
     }
 
     /// Any direction, level.
@@ -103,8 +107,9 @@ pub struct Watcher {
     pub player: PlayerId,
     pub feet: DVec3,
     pub yaw: f64,
-    /// Units a second, smoothed.
+    /// Units a second, smoothed; and which way.
     pub speed: f64,
+    going: DVec3,
     /// Seconds they've been standing still.
     pub still: f64,
     /// It's raining on them.
@@ -185,6 +190,8 @@ pub struct Animal {
     /// The trunk it's on: its middle, how far round it, and which way up.
     trunk: (DVec3, f64),
     born: u64,
+    /// Where its flock was off to when it last flew after it.
+    after: DVec3,
     /// Who it's getting used to, and how many times they've fed it.
     trust: Option<(PlayerId, u8)>,
     /// When it was last fed, if it has been.
@@ -201,7 +208,15 @@ pub struct Animal {
 pub enum Mood {
     Travel,
     Feed,
+    /// At the water, to drink, wash or fish.
+    Drink,
+    /// After something smaller (`Group::hunt`).
+    Hunt,
+    Play,
     Rest,
+    Sleep,
+    /// Out of the rain.
+    Shelter,
     /// All eyes on somebody.
     Watch,
     Howl,
@@ -221,8 +236,25 @@ pub struct Group {
     since: u64,
     /// What frightened them, where they're off to, and until when.
     alarm: Option<(DVec3, DVec3, u64)>,
+    needs: Needs,
+    /// It's at home in the cold: what falls there is snow, and no bother.
+    hardy: bool,
+    /// Where the water is, when they're off to drink.
+    water: DVec3,
+    /// What they're after, and when they'd next go after something.
+    hunt: Option<Hunt>,
+    hunts_at: u64,
     /// Someone's feeding them there, until then.
     treat: Option<(DVec3, u64)>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Hunt {
+    prey: u16,
+    /// They've stopped creeping up, and run.
+    rush: bool,
+    /// They give up then.
+    until: u64,
 }
 
 /// An animal as the others see it.
@@ -234,6 +266,7 @@ struct Peek {
     at: DVec3,
     yaw: f64,
     speed: f64,
+    act: Act,
     group: u16,
     mode: Mode,
     pet: bool,
@@ -329,10 +362,11 @@ impl Fauna {
                 let far = seen.feet.distance(w.feet);
                 if far > 600.0 {
                     // Put there: that's not moving.
-                    (w.speed, w.still) = (0.0, 0.0);
+                    (w.speed, w.still, w.going) = (0.0, 0.0, DVec3::ZERO);
                 } else {
-                    let speed = far / dt.max(1e-3);
-                    w.speed += (speed - w.speed) * (dt * 5.0).min(1.0);
+                    let (dt, k) = (dt.max(1e-3), (dt * 5.0).min(1.0));
+                    w.speed += (far / dt - w.speed) * k;
+                    w.going += ((seen.feet - w.feet) / dt - w.going) * k;
                 }
                 w.still = if w.speed < 25.0 { w.still + dt } else { 0.0 };
                 (w.feet, w.yaw) = (seen.feet, seen.yaw);
@@ -352,6 +386,7 @@ impl Fauna {
             feet,
             yaw,
             speed: 0.0,
+            going: DVec3::ZERO,
             still: 0.0,
             wet: false,
             since: 0,
@@ -381,6 +416,7 @@ impl Fauna {
             at: a.at,
             yaw: a.yaw,
             speed: a.speed,
+            act: a.act,
             group: a.group,
             mode: a.mode,
             pet: a.pet.is_some(),
@@ -396,9 +432,9 @@ impl Fauna {
         for (i, a) in self.animals.iter_mut().enumerate() {
             // Those far off go three ticks' way every third.
             if !a.far {
-                a.advance(&self.map, 1.0 / super::TICK_HZ as f64, now.tick);
+                a.advance(&self.map, 1.0 / TICK_HZ as f64, now.tick);
             } else if (now.tick + i as u64).is_multiple_of(3) {
-                a.advance(&self.map, 3.0 / super::TICK_HZ as f64, now.tick);
+                a.advance(&self.map, 3.0 / TICK_HZ as f64, now.tick);
             }
         }
     }
@@ -609,6 +645,7 @@ impl Fauna {
                 (Bee, 0, 2),
                 (Cat, 0, 1),
                 (Raccoon, 0, 2),
+                (Crow, 0, 2),
             ],
             Biome::Forest => &[
                 (Bear, 1, 2),
@@ -629,6 +666,7 @@ impl Fauna {
                 (Deer, 0, 2),
                 (Fox, 0, 2),
                 (Songbird, 0, 2),
+                (Crow, 0, 3),
             ],
             Biome::Meadow => &[
                 (Butterfly, 0, 5),
@@ -637,6 +675,7 @@ impl Fauna {
                 (Deer, 0, 2),
                 (Songbird, 2, 3),
                 (Fox, 0, 1),
+                (Crow, 0, 2),
             ],
             Biome::Taiga => &[
                 (Bear, 0, 2),
@@ -660,10 +699,12 @@ impl Fauna {
                 (Butterfly, 0, 4),
                 (Cat, 1, 1),
             ],
-            Biome::Desert | Biome::Badlands => &[(Fox, 2, 3), (Cat, 2, 3)],
+            Biome::Desert | Biome::Badlands => &[(Fox, 2, 3), (Cat, 2, 3), (Coyote, 1, 3)],
             Biome::Steppe => &[
                 (Deer, 0, 4),
                 (Wolf, 0, 1),
+                (Coyote, 0, 3),
+                (Crow, 0, 2),
                 (Fox, 0, 2),
                 (Songbird, 2, 3),
                 (Butterfly, 2, 2),
@@ -673,6 +714,7 @@ impl Fauna {
                 (Raccoon, 0, 3),
                 (Squirrel, 1, 3),
                 (Songbird, 0, 4),
+                (Crow, 0, 4),
                 (Fox, 0, 1),
                 (Butterfly, 0, 1),
             ],
@@ -685,8 +727,8 @@ impl Fauna {
         };
         // Day's animals aren't out at night, but some do sleep in sight.
         let weight = |&(s, _, w): &(Species, u8, u32)| match s {
-            Butterfly | Bee | Songbird if night => 0,
-            Wolf | Raccoon if night => 3 * w,
+            Butterfly | Bee | Songbird | Crow if night => 0,
+            Wolf | Coyote | Raccoon if night => 3 * w,
             _ => w,
         };
         let all: u32 = list.iter().map(weight).sum();
@@ -710,6 +752,13 @@ impl Fauna {
             Bear if rng.chance(0.4) => (vec![variant], two(rng, 1, 2)),
             Bear | Cat => (vec![variant], 0),
             Wolf => (vec![variant; two(rng, 3, 5)], 0),
+            // By themselves, in twos, and in small packs.
+            Coyote => match rng.below(6) {
+                0 | 1 => (vec![variant], 0),
+                2 | 3 => (vec![variant; 2], 0),
+                4 => (vec![variant; 2], two(rng, 2, 3)),
+                _ => (vec![variant; two(rng, 3, 4)], 0),
+            },
             Fox => match rng.below(3) {
                 0 => (vec![variant], two(rng, 2, 3)),
                 1 => (vec![variant; 2], 0),
@@ -734,6 +783,7 @@ impl Fauna {
             Crab => (vec![variant; two(rng, 2, 4)], 0),
             Parrot => (vec![variant; two(rng, 2, 4)], 0),
             Songbird => (vec![variant; two(rng, 3, 6)], 0),
+            Crow => (vec![variant; two(rng, 2, 5)], 0),
             Bee | Hive => (vec![0; two(rng, 4, 6)], 0),
             Butterfly => (vec![variant; two(rng, 2, 4)], 0),
         };
@@ -817,6 +867,10 @@ impl Fauna {
                 break;
             }
         }
+        let asleep = species.nocturnal() != now.night();
+        let needs = Needs::new(&mut self.rng, now.tick, asleep);
+        let first = self.rng.secs(10.0, 60.0);
+        let hardy = superbrick_common::weather::snow(now.seed, home, None) > 0.5;
         self.groups.insert(
             self.next_group,
             Group {
@@ -829,6 +883,11 @@ impl Fauna {
                 think_at: 0,
                 since: now.tick,
                 alarm: None,
+                needs,
+                hardy,
+                water: home,
+                hunt: None,
+                hunts_at: now.tick + first,
                 treat: None,
             },
         );
@@ -894,6 +953,7 @@ impl Fauna {
             count: 0,
             trunk: (at, 0.0),
             born: now.tick,
+            after: DVec3::NAN,
             trust: None,
             fed: None,
             pet: None,

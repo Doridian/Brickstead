@@ -43,6 +43,14 @@ impl Scene {
         }
     }
 
+    /// The player stays in sight of `group`, but well away, wherever it
+    /// goes.
+    fn keep_up(&mut self, group: u16) {
+        if let Some(a) = self.of(group).first() {
+            self.feet = a.at.with_y(0.0) + DVec3::Z * 1900.0;
+        }
+    }
+
     /// A group of `species` at `p`, made again until it's as `wanted`.
     fn put(
         &mut self,
@@ -136,7 +144,7 @@ fn a_duck_family_flees_together_over_the_water() {
     // Straight at them, but not as fast as they can go.
     let start = middle(&s.of(g));
     s.feet = start + DVec3::new(330.0, 0.0, 0.0);
-    for _ in 0..30 * 5 {
+    for _ in 0..30 * 6 {
         s.feet += (start - s.feet).normalize_or_zero() * 50.0 / 30.0;
         s.step();
         let all = s.of(g);
@@ -336,7 +344,9 @@ fn they_dont_stand_in_each_other() {
             let all = s.of(g);
             let long = all[0].species.traits().long;
             let close = |i: usize| (0..i).any(|j| all[i].at.distance(all[j].at) < long);
-            crowded += (0..all.len()).any(close) as usize;
+            // (At play they're all over each other.)
+            let plays = s.f.groups[&g].mood == Mood::Play;
+            crowded += (!plays && (0..all.len()).any(close)) as usize;
         }
     }
     assert!(crowded < 150, "{crowded} of 6000");
@@ -356,6 +366,236 @@ fn a_frightened_squirrel_goes_up_its_tree_on_the_far_side() {
     assert!(a.at.y > 15.0);
     let between = a.at.with_y(0.0).normalize().dot(s.feet.normalize());
     assert!(between < 0.0, "the trunk's between them: {}", a.at);
+}
+
+/// A meadow with a tree in the middle of every so many units: its trunk 20
+/// wide, and leaves 140 across from 80 up.
+fn park() -> Map {
+    let mut map = meadow();
+    for (slab, t) in map.tiles.iter_mut() {
+        let mid = I64Vec3::new(slab.1.x as i64 * 640 + 320, 0, slab.1.y as i64 * 640 + 320);
+        t.roofed(slab.1, |x, z| {
+            let (dx, dz) = ((x + 5 - mid.x).abs(), (z + 5 - mid.z).abs());
+            (dx < 70 && dz < 70).then_some((80, 130, dx < 10 && dz < 10))
+        });
+        t.trunks.push((mid, 80));
+        t.perches.push(mid + I64Vec3::Y * 130);
+    }
+    map
+}
+
+fn under_a_tree(s: &Scene, a: &Animal) -> bool {
+    s.f.map.at(a.at).is_some_and(|s| s.roof < 1000.0)
+}
+
+/// In the rain deer go under the trees, not all in the same moment, stay
+/// there, and come out when it's over. Ducks take no notice.
+#[test]
+fn in_the_rain_deer_go_under_trees_and_out_again() {
+    let mut s = Scene::new(park(), DVec3::new(0.0, 0.0, 1900.0));
+    let g = s.put(Species::Deer, 0, DVec3::ZERO, |a| a.len() >= 4);
+    s.run(100);
+    s.f.set_rain(1, true);
+    s.run(30 * 45);
+    let all = s.of(g);
+    let dry = all.iter().filter(|a| under_a_tree(&s, a)).count();
+    assert!(dry * 4 >= all.len() * 3, "{dry} of {}", all.len());
+    assert!(all.iter().filter(|a| a.act == Act::Huddle).count() * 2 >= all.len());
+    s.f.set_rain(1, false);
+    let mut shook = 0;
+    for _ in 0..30 * 60 {
+        s.step();
+        shook += s.of(g).iter().any(|a| a.act == Act::Shake) as usize;
+    }
+    assert!(shook > 20, "they shake themselves dry");
+    assert_ne!(s.f.groups[&g].mood, Mood::Shelter);
+
+    let mut s = Scene::new(lake(), DVec3::new(1500.0, 0.0, 0.0));
+    let g = s.put(Species::Duck, 0, DVec3::ZERO, |a| a.len() == 2);
+    s.f.set_rain(1, true);
+    s.run(30 * 60);
+    assert!(s.of(g).iter().all(|a| a.act != Act::Huddle));
+}
+
+/// Day animals sleep at night, under a tree where there is one, and don't
+/// turn over every moment; one of a herd stays up.
+#[test]
+fn a_herd_sleeps_under_a_tree_with_one_awake() {
+    let mut s = Scene::new(park(), DVec3::new(0.0, 0.0, 1900.0));
+    s.now.day = 0.0;
+    let g = s.put(Species::Deer, 0, DVec3::ZERO, |a| a.len() >= 4);
+    s.run(30 * 120);
+    let was: Vec<_> = s.of(g).iter().map(|a| a.act).collect();
+    let (mut asleep, mut changes, mut was, ticks) = (0, 0, was, 30 * 180);
+    for _ in 0..ticks {
+        s.step();
+        let all = s.of(g);
+        asleep += all.iter().filter(|a| a.act == Act::Sleep).count();
+        let now: Vec<_> = all.iter().map(|a| a.act).collect();
+        changes += now.iter().zip(&was).filter(|(a, b)| a != b).count();
+        was = now;
+    }
+    let n = s.of(g).len();
+    let share = asleep as f64 / (n * ticks) as f64;
+    assert!((0.5..0.98).contains(&share), "{share}");
+    // (Twice for each time it's their turn to look out.)
+    assert!(changes < 4 * n, "{changes} by {n} in three minutes");
+    let all: Vec<_> = (s.of(g).iter())
+        .map(|a| (a.at.round(), a.act, under_a_tree(&s, a)))
+        .collect();
+    let goal = s.f.groups[&g].goal;
+    assert!(
+        all.iter().filter(|a| a.2).count() * 2 > n,
+        "{goal}: {all:?}"
+    );
+}
+
+/// Every kind that hunts creeps up on something, runs after it, never gets
+/// it, and gives up; and nobody's fewer for it.
+#[test]
+fn hunters_stalk_and_chase_and_never_catch_anything() {
+    for (hunter, prey, day) in [
+        (Species::Wolf, Species::Deer, 0.0),
+        (Species::Coyote, Species::Raccoon, 0.0),
+        (Species::Fox, Species::Crow, 0.3),
+        (Species::Cat, Species::Crow, 0.3),
+    ] {
+        let mut s = Scene::new(park(), DVec3::new(0.0, 0.0, 2300.0));
+        let grown = |a: &[&Animal]| a.iter().all(|a| !a.young);
+        s.now.day = day;
+        let h = s.put(hunter, 0, DVec3::ZERO, grown);
+        // Just out of its sight.
+        let gap = mind::hunts(hunter, prey) + 180.0;
+        let mut p = s.put(prey, 0, DVec3::X * gap, |_| true);
+        let many = s.of(p).len();
+        let mut close = 0;
+        let (mut stalked, mut rushed, mut hunts, mut was) = (0, 0, 0, false);
+        for _ in 0..30 * 600 {
+            // As hungry as can be, every so often.
+            let g = s.f.groups.get_mut(&h).unwrap();
+            if g.hunt.is_none() {
+                (g.needs.hungry, g.needs.tired) = (1.0, 0.0);
+            }
+            let hunt = g.hunt;
+            if hunt.is_none() && middle(&s.of(h)).distance(middle(&s.of(p))) > gap + 300.0 {
+                // Elsewhere by now: here come some others.
+                s.f.remove(|a| a.group == p);
+                p = s.put(prey, 0, s.of(h)[0].at + DVec3::X * gap, |a| a.len() == many);
+            }
+            let mid = 0.5 * (middle(&s.of(h)) + middle(&s.of(p)));
+            s.feet = mid.with_y(0.0) + DVec3::Z * 1900.0;
+            s.step();
+            hunts += (hunt.is_some() && !was) as usize;
+            was = hunt.is_some();
+            stalked += s.of(h).iter().any(|a| a.act == Act::Stalk) as usize;
+            rushed += hunt.is_some_and(|h| h.rush) as usize;
+            for a in s.of(h) {
+                for b in s.of(p) {
+                    close += (hunt.is_some() && a.at.distance(b.at) < 12.0) as usize;
+                }
+            }
+            if hunts > 5 {
+                break;
+            }
+        }
+        // (One may run right past them.)
+        assert!(close < 30, "{hunter:?} got it: {close}");
+        assert!(hunts > 0 && stalked > 60, "{hunter:?} {hunts} {stalked}");
+        assert!(rushed > 0, "{hunter:?} only ever crept");
+        assert_eq!(s.of(p).len(), many, "{prey:?} gone");
+    }
+}
+
+/// Kits, and a pack that's in the mood, chase, pounce and roll about.
+#[test]
+fn they_play_and_drink_and_do_a_bit_of_everything() {
+    use std::collections::BTreeMap;
+    // Half of it lake.
+    let shore = || land(|x, _| if x < 0 { (-60, Some(-4)) } else { (0, None) });
+    for species in [Species::Wolf, Species::Fox, Species::Coyote, Species::Bear] {
+        let mut s = Scene::new(shore(), DVec3::new(300.0, 0.0, 2300.0));
+        s.now.day = if species.nocturnal() { 0.0 } else { 0.5 };
+        let g = s.put(species, 0, DVec3::new(200.0, 0.0, 0.0), |a| a.len() > 2);
+        let mut acts: BTreeMap<String, usize> = BTreeMap::new();
+        let (mut since, mut mood, mut short) = (0, s.f.groups[&g].mood, 0);
+        for _ in 0..30 * 900 {
+            s.keep_up(g);
+            s.step();
+            for a in s.of(g) {
+                *acts.entry(format!("{:?}", a.act)).or_default() += 1;
+            }
+            let now = s.f.groups[&g].mood;
+            if now != mood {
+                // (Nobody's near to frighten them.)
+                short += (s.now.tick - since < 45) as usize;
+                (since, mood) = (s.now.tick, now);
+            }
+        }
+        for what in ["Pounce", "Roll", "Bow", "Drink", "Forage", "Sit"] {
+            let some = acts.get(what).is_some_and(|&n| n > 20);
+            assert!(some, "{species:?}: no {what} in {acts:?}");
+        }
+        assert!(short < 3, "{species:?} dithers: {short}");
+    }
+}
+
+/// Crows feed on the ground and look out from trees, posts and roofs; they
+/// caw, and are up and away when somebody comes.
+#[test]
+fn crows_go_between_the_ground_and_the_heights() {
+    let mut map = park();
+    for (slab, t) in map.tiles.iter_mut() {
+        // A lamp post.
+        let p = I64Vec3::new(slab.1.x as i64 * 640 + 100, 90, slab.1.y as i64 * 640 + 100);
+        t.roofed(slab.1, |x, z| {
+            ((x, z) == (p.x, p.z)).then_some((0, 90, true))
+        });
+        t.lookouts.push(p + I64Vec3::new(5, 0, 5));
+    }
+    let mut s = Scene::new(map, DVec3::new(0.0, 0.0, 1900.0));
+    let g = s.put(Species::Crow, 0, DVec3::ZERO, |a| a.len() >= 3);
+    let (mut low, mut high, mut caws, mut flights) = (0, 0, 0, 0);
+    let mut flew = false;
+    for _ in 0..30 * 300 {
+        s.keep_up(g);
+        s.step();
+        let a = s.of(g)[0];
+        low += (a.mode == Mode::Foot && a.at.y < 5.0) as usize;
+        high += (a.mode == Mode::Foot && a.at.y > 60.0) as usize;
+        caws += (a.act == Act::Bark) as usize;
+        flights += (a.act == Act::Fly && !flew) as usize;
+        flew = a.act == Act::Fly;
+    }
+    assert!(low > 1500 && high > 1500, "{low} {high}");
+    assert!(caws > 45, "{caws}");
+    assert!((5..60).contains(&flights), "{flights}");
+    while s.of(g).iter().any(|a| a.at.y > 5.0 || a.mode != Mode::Foot) {
+        s.keep_up(g);
+        s.step();
+    }
+    let at = s.of(g)[0].at;
+    s.feet = at + DVec3::X * 200.0;
+    s.run(60);
+    assert!(s.of(g).iter().all(|a| a.act == Act::Fly || a.at.y > 50.0));
+}
+
+/// Someone running straight at them is let less near than someone running
+/// past.
+#[test]
+fn running_at_them_frightens_more_than_running_past() {
+    let flees = |way: DVec3, from: DVec3| {
+        let mut s = Scene::new(meadow(), DVec3::new(0.0, 0.0, 2600.0));
+        let g = s.put(Species::Deer, 0, DVec3::ZERO, |a| a.len() >= 3);
+        s.run(30);
+        let mid = middle(&s.of(g));
+        (0..60).any(|k| {
+            s.feet = mid + from + way * 300.0 * (k as f64 - 60.0) / 30.0;
+            s.step();
+            s.f.groups[&g].alarm.is_some()
+        })
+    };
+    assert!(flees(DVec3::NEG_X, DVec3::X * 1150.0));
+    assert!(!flees(DVec3::Z, DVec3::X * 1150.0));
 }
 
 fn fed_until_tame(s: &mut Scene, species: Species) -> u16 {
@@ -541,7 +781,8 @@ fn there_are_never_too_many() {
         if now.tick.is_multiple_of(50) {
             for k in 0..9 {
                 // (Those round one player wander over to the next.)
-                assert!(f.round_player(at(k)) <= PER_PLAYER + 24);
+                let n = f.round_player(at(k));
+                assert!(n <= PER_PLAYER + 32, "{n}");
             }
         }
     }

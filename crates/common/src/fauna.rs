@@ -10,6 +10,7 @@ use glam::{DVec3, I64Vec3};
 pub enum Species {
     Bear,
     Wolf,
+    Coyote,
     Fox,
     Raccoon,
     Cat,
@@ -20,6 +21,7 @@ pub enum Species {
     Crab,
     Parrot,
     Songbird,
+    Crow,
     Bee,
     /// Where bees live: it hangs on a tree, and doesn't move.
     Hive,
@@ -48,9 +50,10 @@ pub struct Traits {
 }
 
 impl Species {
-    pub const ALL: [Species; 15] = [
+    pub const ALL: [Species; 17] = [
         Self::Bear,
         Self::Wolf,
+        Self::Coyote,
         Self::Fox,
         Self::Raccoon,
         Self::Cat,
@@ -61,6 +64,7 @@ impl Species {
         Self::Crab,
         Self::Parrot,
         Self::Songbird,
+        Self::Crow,
         Self::Bee,
         Self::Hive,
         Self::Butterfly,
@@ -71,6 +75,7 @@ impl Species {
         match self {
             Self::Bear => &["brown bear", "black bear", "polar bear"],
             Self::Wolf => &["grey wolf", "white wolf"],
+            Self::Coyote => &["coyote", "desert coyote"],
             Self::Fox => &["fox", "arctic fox", "desert fox"],
             Self::Raccoon => &["raccoon"],
             Self::Cat => &["wild cat", "ocelot", "sand cat"],
@@ -82,6 +87,7 @@ impl Species {
             Self::Crab => &["crab", "blue crab"],
             Self::Parrot => &["scarlet macaw", "blue macaw", "green parrot"],
             Self::Songbird => &["robin", "blue tit", "goldfinch"],
+            Self::Crow => &["crow"],
             Self::Bee => &["bee"],
             Self::Hive => &["beehive"],
             Self::Butterfly => &["orange butterfly", "blue butterfly", "white butterfly"],
@@ -94,6 +100,7 @@ impl Species {
             (Self::Duck, true) => "duckling",
             (Self::Bear, true) => "bear cub",
             (Self::Deer, true) => "fawn",
+            (Self::Coyote, true) => "coyote pup",
             (Self::Fox, true) => "fox kit",
             (Self::Raccoon, true) => "raccoon kit",
             _ => self
@@ -135,6 +142,7 @@ impl Species {
         match self {
             Self::Bear => t(34.0, 26.0, 42.0, 170.0, 13, 24, 14, 260.0, None),
             Self::Wolf => t(24.0, 18.0, 70.0, 220.0, 13, 24, 8, 700.0, None),
+            Self::Coyote => t(20.0, 15.0, 60.0, 210.0, 13, 24, 6, 620.0, None),
             Self::Fox => t(14.0, 12.0, 48.0, 190.0, 13, 24, 4, 520.0, Some(4)),
             Self::Raccoon => t(12.0, 9.0, 34.0, 120.0, 13, 24, 5, 330.0, Some(3)),
             Self::Cat => t(13.0, 10.0, 40.0, 200.0, 13, 36, 2, 420.0, Some(4)),
@@ -145,6 +153,7 @@ impl Species {
             Self::Crab => t(6.0, 5.0, 26.0, 85.0, 13, 24, 60, 230.0, None),
             Self::Parrot => t(9.0, 5.0, 200.0, 280.0, 5, 12, 0, 330.0, Some(3)),
             Self::Songbird => t(6.0, 3.0, 170.0, 240.0, 5, 12, 0, 300.0, None),
+            Self::Crow => t(9.0, 5.0, 185.0, 260.0, 5, 12, 1, 340.0, None),
             Self::Bee => t(2.0, 1.5, 85.0, 140.0, 0, 0, 0, 0.0, None),
             Self::Hive => t(12.0, 5.0, 0.0, 0.0, 0, 0, 0, 0.0, None),
             Self::Butterfly => t(4.0, 2.0, 48.0, 110.0, 0, 0, 0, 90.0, None),
@@ -158,7 +167,15 @@ impl Species {
 
     /// Where it's awake: by day, or from dusk to dawn.
     pub fn nocturnal(self) -> bool {
-        matches!(self, Self::Wolf | Self::Raccoon | Self::Fox | Self::Cat)
+        matches!(
+            self,
+            Self::Wolf | Self::Coyote | Self::Raccoon | Self::Fox | Self::Cat
+        )
+    }
+
+    /// It flies from perch to perch, and hops about on the ground.
+    pub fn perches(self) -> bool {
+        matches!(self, Self::Parrot | Self::Songbird | Self::Crow)
     }
 }
 
@@ -192,8 +209,53 @@ pub enum Act {
     Climb,
     /// Dug in, out of sight.
     Hide,
-    /// Sitting, calling at somebody.
+    /// Calling at somebody: a fox, sitting, or a crow.
     Bark,
+    /// Creeping up on something, low to the ground.
+    Stalk,
+    /// Running for its life, or so it thinks.
+    Flee,
+    /// Chest down, rump up: come and play! Or stretching, after a sleep.
+    Bow,
+    /// On its back, kicking.
+    Roll,
+    /// A paw out at something: a leaf, or a fish.
+    Swat,
+    /// Head down to the water.
+    Drink,
+    /// Hunched up in the rain.
+    Huddle,
+    /// Shaking itself dry.
+    Shake,
+}
+
+impl Act {
+    pub const ALL: [Act; 24] = [
+        Self::Idle,
+        Self::Alert,
+        Self::Forage,
+        Self::Sit,
+        Self::Sleep,
+        Self::Rear,
+        Self::Warn,
+        Self::Howl,
+        Self::Pounce,
+        Self::Wash,
+        Self::Eat,
+        Self::Dabble,
+        Self::Fly,
+        Self::Climb,
+        Self::Hide,
+        Self::Bark,
+        Self::Stalk,
+        Self::Flee,
+        Self::Bow,
+        Self::Roll,
+        Self::Swat,
+        Self::Drink,
+        Self::Huddle,
+        Self::Shake,
+    ];
 }
 
 /// Whose it is, to the one who's told.
