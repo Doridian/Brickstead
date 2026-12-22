@@ -40,6 +40,10 @@ enum Kind {
     Drift,
     /// Spray off rocks a wave has hit.
     Surf,
+    /// A spark off lava, whirled up by the heat.
+    Spark,
+    /// Lava thrown up by a bubble bursting.
+    Blob,
 }
 
 /// A volcano's lava pool, as particles see it: its middle, its radius
@@ -49,6 +53,13 @@ pub struct Vent {
     pub at: DVec3,
     pub radius: f64,
     pub underwater: bool,
+}
+
+impl Vent {
+    /// Whether `at` is over it.
+    fn over(&self, at: DVec3) -> bool {
+        (at - self.at).with_y(0.0).length() < self.radius
+    }
 }
 
 /// The vents of world `seed` near `cam`.
@@ -77,6 +88,8 @@ const SPRAY_REACH: f64 = 450.0;
 /// are at most; and how far from the camera they come loose (units).
 const LEAF_LIFE: f64 = 9.0;
 const SURF_LIFE: f64 = 1.1;
+const SPARK_LIFE: f64 = 2.4;
+const BLOB_LIFE: f64 = 1.6;
 const DRIFT_LIFE: f64 = 1.6;
 const LEAVES: usize = 420;
 const BLOWN_FROM: f64 = 480.0;
@@ -104,6 +117,8 @@ impl Particle {
             Kind::Leaf => LEAF_LIFE,
             Kind::Drift => DRIFT_LIFE,
             Kind::Surf => SURF_LIFE,
+            Kind::Spark => SPARK_LIFE,
+            Kind::Blob => BLOB_LIFE,
         }
     }
 
@@ -117,6 +132,8 @@ impl Particle {
             Kind::Leaf => 5.0 * ((LEAF_LIFE - self.age) / 0.8).min(1.0),
             Kind::Drift => 4.0 * (1.0 - self.age / DRIFT_LIFE),
             Kind::Surf => 6.0 * (1.0 - self.age / SURF_LIFE),
+            Kind::Spark => 2.0 * (1.0 - self.age / SPARK_LIFE).sqrt(),
+            Kind::Blob => 2.0 + 3.0 * (1.0 - self.age / BLOB_LIFE),
         }
     }
 
@@ -181,6 +198,13 @@ impl Particles {
                 Kind::Smoke => {
                     p.vel.y *= 1.0 - 0.1 * dt;
                 }
+                Kind::Blob => p.vel.y -= 0.5 * GRAVITY * dt,
+                Kind::Spark => {
+                    // Up on the hot air, each its own way.
+                    let own = p.vel.z * 0.05 + p.age * 3.0;
+                    let to = DVec3::new((own * 1.7).sin() * 60.0, 90.0, (own * 1.3).cos() * 60.0);
+                    p.vel += (to - p.vel) * (1.6 * dt).min(1.0);
+                }
                 // (One lying still has landed.)
                 Kind::Leaf if p.vel == DVec3::ZERO => {}
                 Kind::Leaf => {
@@ -216,7 +240,10 @@ impl Particles {
         self.focus = Some(cam);
         for v in vents {
             let near = (v.at - cam).length() < VENT_REACH;
-            if !near || self.list.len() >= MAX {
+            // (By the crater its smoke is drawn by `heat.wgsl`: bits of it
+            // are too coarse to be among.)
+            let by = !v.underwater && (v.at - cam).length() < v.radius + 500.0;
+            if !near || by || self.list.len() >= MAX {
                 continue;
             }
             let rate = if v.underwater { 40.0 } else { 6.0 };
@@ -252,6 +279,72 @@ impl Particles {
                     }
                 };
                 self.list.push(p);
+            }
+        }
+    }
+
+    /// What comes off the lava near the camera at `cam` in `terrain`, for
+    /// `dt` seconds: sparks, and here and there a bubble bursting and
+    /// throwing some of it up. (Its smoke is drawn by `heat.wgsl`.)
+    pub fn lava(&mut self, cam: DVec3, terrain: &crate::terrain::Terrain, vents: &[Vent], dt: f64) {
+        self.focus = Some(cam);
+        let n = 900.0 * dt;
+        for _ in 0..(n as usize + (self.next() < n.fract()) as usize).min(60) {
+            if self.list.len() >= MAX {
+                return;
+            }
+            let (dx, dz) = (2.0 * self.next() - 1.0, 2.0 * self.next() - 1.0);
+            let (at, what) = (cam + DVec3::new(dx, 0.0, dz) * DRAWN, self.next());
+            // (Most of it lies still.)
+            if what > 0.3 {
+                continue;
+            }
+            // (A crater's is half-molten rock.)
+            let crater = vents
+                .iter()
+                .find(|v| !v.underwater && v.over(at) && (v.at.y - cam.y).abs() < DRAWN);
+            let Some(y) = crater
+                .map(|v| v.at.y + 2.0)
+                .or_else(|| terrain.lava_top(at))
+            else {
+                continue;
+            };
+            let at = at.with_y(y);
+            let mut push =
+                |vel: DVec3, age: f64, colour: superbrick_common::shape::Colour, kind| {
+                    self.list.push(Particle {
+                        pos: at,
+                        vel,
+                        age,
+                        colour: colour.0,
+                        kind,
+                    });
+                };
+            let any = |s: f64| (s * 7919.0).fract() - 0.5;
+            if what < 0.007 {
+                // Thrown up, to come down again just as it's gone.
+                for k in 0..7 {
+                    let s = what * 1000.0 + k as f64 * 0.37;
+                    let up = 190.0 + 170.0 * (any(s) + 0.5);
+                    let vel = DVec3::new(any(s + 0.1), 0.0, any(s + 0.2)) * 110.0;
+                    let flight = (4.0 * up / GRAVITY).min(BLOB_LIFE);
+                    let (colour, kind) = if k < 5 {
+                        (colour::LAVA, Kind::Blob)
+                    } else {
+                        (colour::FLAME, Kind::Spark)
+                    };
+                    let age = if k < 5 { BLOB_LIFE - flight } else { 0.8 };
+                    push(vel + DVec3::Y * up, age, colour, kind);
+                }
+            } else if what < 0.2 {
+                let vel = DVec3::new(any(what), 0.0, any(what + 0.3)) * 120.0;
+                let up = 90.0 + 130.0 * (any(what + 0.6) + 0.5);
+                push(
+                    vel + DVec3::Y * up,
+                    0.9 * (any(what + 0.8) + 0.5),
+                    colour::FLAME,
+                    Kind::Spark,
+                );
             }
         }
     }

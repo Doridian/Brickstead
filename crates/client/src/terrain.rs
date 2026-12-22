@@ -655,6 +655,31 @@ impl Terrain {
             .then_some(SEA_LEVEL as f64 + height)
     }
 
+    /// How high the lava at `at`'s x and z stands, if it lies open within
+    /// 500 units over or under it.
+    pub fn lava_top(&self, at: glam::DVec3) -> Option<f64> {
+        use superbrick_common::water::{Fluid, Q};
+        let stud = superbrick_common::lattice::UNITS_PER_STUD as i64;
+        let p = at.floor().as_i64vec3();
+        let (x, z) = (p.x.div_euclid(stud), p.z.div_euclid(stud));
+        let spans = self
+            .world
+            .fluid_spans(x, z, (p.y - 500) * Q, (p.y + 500) * Q);
+        let top = spans
+            .iter()
+            .rev()
+            .find(|s| s.3 == Fluid::Lava)?
+            .1
+            .div_euclid(Q);
+        let over = WorldBox {
+            min: I64Vec3::new(p.x, top, p.z),
+            max: I64Vec3::new(p.x + 1, top + 12, p.z + 1),
+        };
+        let mut open = top < p.y + 499;
+        self.world.query(&self.ctx.reg, over, |_, _| open = false);
+        open.then_some(top as f64)
+    }
+
     /// How high the sea stands at (x, z), and how far that is over its
     /// level, if a wave is running up against rocks there now.
     pub fn slaps_at(&self, x: f64, z: f64) -> Option<(f64, f64)> {

@@ -58,6 +58,8 @@ pub struct SectionMesh {
     pub clear_studs: u32,
     pub glass_quads: u32,
     pub glass_studs: u32,
+    /// Whether there's lava among the water, for the hot air over it.
+    pub lava: bool,
 }
 
 impl SectionMesh {
@@ -565,6 +567,8 @@ pub fn mesh_section_with(
     out.glass_studs = glass.studs.len() as u32;
     out.clear_quads = (clear.quads.len() + glass.quads.len()) as u32;
     out.clear_studs = (clear.studs.len() + glass.studs.len()) as u32;
+    let lava = superbrick_common::colour::LAVA.0;
+    out.lava = clear.quads.iter().any(|q| q.colour as u16 == lava);
     out.quads.append(&mut clear.quads);
     out.quads.append(&mut glass.quads);
     out.studs.append(&mut clear.studs);

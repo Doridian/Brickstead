@@ -2203,8 +2203,15 @@ impl App {
         if let Some(seed) = self.session.terrain().map(|t| t.seed()) {
             let vents = crate::particles::vents_near(seed, self.camera.pos);
             self.particles.vents(self.camera.pos, &vents, dt as f64);
+            let far = |v: &&crate::particles::Vent| v.at.distance_squared(self.camera.pos);
+            let crater =
+                (vents.iter().filter(|v| !v.underwater)).min_by(|a, b| far(a).total_cmp(&far(b)));
+            renderer.set_crater(crater.map(|v| (v.at, v.radius as f32)));
             self.particles
                 .spray(self.camera.pos, self.currents.falls(), dt as f64);
+            if let Some(t) = self.session.terrain() {
+                self.particles.lava(self.camera.pos, t, &vents, dt as f64);
+            }
         }
         let bits = self.particles.mesh();
         renderer.set_particles(bits.as_ref().map(|(o, m)| (*o, m)));

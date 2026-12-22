@@ -99,6 +99,9 @@ struct Globals {
     // how hard it blows (0 to 1). w: what of
     // (`weather::Grit`): 0 snow, 1 sand, 2 embers, 3 ash.
     wet: vec4<f32>,
+    // The nearest volcano's crater, full of melt: its middle (camera-
+    // relative) and radius, 0 for none.
+    crater: vec4<f32>,
 };
 
 // What the light of the sky is tinted by in the realms.
@@ -430,7 +433,7 @@ fn through_water(rel: vec3<f32>, pix: vec2<f32>) -> f32 {
         return 1.0;
     }
     let t = min(exp(-thick / WATER_CLEAR), SHALLOW);
-    return (t.x + t.y + t.z) / 3.0 * near.y;
+    return (t.x + t.y + t.z) / 3.0 * max(near.y, 0.0);
 }
 
 // The most light even the shallowest water lets through, so a puddle a
@@ -899,6 +902,51 @@ fn plates(xz: vec2<f32>, n: f32) -> vec2<f32> {
     return vec2(next - near, id);
 }
 
+// Bubbles coming up through lava at `xz` (carried with it): each swells
+// under the skin, bursts, and leaves a hole of bare melt that closes. How
+// the surface slopes (xy), how much of it's a bubble's (z) and how hot that
+// is (w).
+fn lava_bubbles(xz: vec2<f32>) -> vec4<f32> {
+    let n = 80.0;
+    let side = WAVE_PERIOD / n;
+    let p = xz / side;
+    let c = floor(p);
+    let own = c - n * floor(c / n);
+    // (A whole number of them in CLOCK.)
+    let late = cell_hash(own + 401.0);
+    let turns = g.water.x * (170.0 + floor(late * 160.0)) / CLOCK + late;
+    let age = fract(turns);
+    // Somewhere else each time, and not every time.
+    let which = own + 37.0 * vec2(floor(turns), floor(turns) + 5.0);
+    if cell_hash(which + 77.0) > 0.6 {
+        return vec4(0.0);
+    }
+    let big = mix(6.0, 17.0, cell_hash(which + 19.0) * cell_hash(which + 23.0));
+    let room = side - 3.4 * big;
+    let mid = 1.7 * big + room * vec2(cell_hash(which), cell_hash(which + 211.0));
+    let off = xz - c * side - mid;
+    let d = length(off);
+    let bursts = 0.6;
+    if age < bursts {
+        // Swelling, the skin stretched thin and glowing round its foot.
+        let r = big * sqrt(age / bursts);
+        if d > r * 1.3 {
+            return vec4(0.0);
+        }
+        let in_it = 1.0 - smoothstep(0.92 * r, r, d);
+        let slope = -off / max(r, 0.5) * 1.5 * in_it;
+        let foot = exp(-pow((d - r) / max(0.16 * r, 0.6), 2.0));
+        let thin = smoothstep(0.75, 1.0, age / bursts) * in_it * 0.3;
+        return vec4(slope, max(in_it, foot), 0.34 + 0.5 * foot + thin);
+    }
+    // Burst: the hole runs out and skins over.
+    let gone = (age - bursts) / (1.0 - bursts);
+    let r = big * (1.0 + 0.7 * sqrt(gone));
+    let hole = (1.0 - smoothstep(0.7 * r, r, d)) * (1.0 - smoothstep(0.15, 1.0, gone));
+    let ring = exp(-pow((d - r) / 2.2, 2.0)) * (1.0 - gone);
+    return vec4(off / max(d, 0.5) * ring * 0.9, max(hole, 0.7 * ring), 0.98 - 0.3 * gone);
+}
+
 // Lava's surface at camera-relative `rel`, before fog. `contact`: 1 right
 // against rock, to 0. `footprint`: units a pixel covers.
 fn lava_surface(rel: vec3<f32>, contact: f32, footprint: f32) -> vec3<f32> {
@@ -945,7 +993,12 @@ fn lava_surface(rel: vec3<f32>, contact: f32, footprint: f32) -> vec3<f32> {
         tiled_noise(xz + vec2(0.0, 2.0), 520.0) - tiled_noise(xz - vec2(0.0, 2.0), 520.0),
     ) * (1.0 - smoothstep(1.5, 6.0, footprint));
     let tilt = vec2(cos(big.y * 40.0), sin(big.y * 40.0)) * 0.16 * fine;
-    let n = normalize(vec3(-swell.xy * 7.0 - wrinkle * 0.55 + tilt, 1.0).xzy);
+    var bubble = vec4(0.0);
+    let clear = (1.0 - smoothstep(2.0, 7.0, footprint)) * smoothstep(0.1, 0.4, hot);
+    if clear > 0.0 {
+        bubble = lava_bubbles(at + vec2(6.4, -6.4) * t) * vec4(1.0, 1.0, clear, 1.0);
+    }
+    let n = normalize(vec3(-swell.xy * 7.0 - (wrinkle * 0.55 - tilt) * (1.0 - bubble.z) - bubble.xy * clear, 1.0).xzy);
     let to_eye = normalize(-rel);
     let sheen = pow(1.0 - clamp(dot(n, to_eye), 0.0, 1.0), 4.0);
     let key = max(dot(n, normalize(vec3(0.55, 0.6, 0.35))), 0.0);
@@ -954,6 +1007,8 @@ fn lava_surface(rel: vec3<f32>, contact: f32, footprint: f32) -> vec3<f32> {
         + lava_glow(warm);
 
     var col = mix(crust, lava_glow(melt), bare);
+    // (A bubble's skin catches the light too.)
+    col = mix(col, lava_glow(bubble.w) + vec3(0.5, 0.25, 0.12) * (sheen + 0.5 * key * key) * 0.35, bubble.z);
     // Hot where it touches rock (hotter, not lighter: a blend with the crust
     // would come out pale).
     return max(col, lava_glow(contact * (0.78 + 0.1 * lap + 0.14 * streak)));

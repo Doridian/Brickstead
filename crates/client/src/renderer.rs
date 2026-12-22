@@ -130,6 +130,9 @@ struct Globals {
     /// x: how wet the ground is. y: how thick (per unit) a snowstorm is.
     /// z: how hard it blows.
     wet: [f32; 4],
+    /// The nearest volcano's crater, full of melt (its middle, camera-
+    /// relative, and radius; 0 for none).
+    crater: [f32; 4],
 }
 
 /// How many things can push plants aside at once.
@@ -267,6 +270,7 @@ struct GpuSection {
     clear_studs: u32,
     glass_quads: u32,
     glass_studs: u32,
+    lava: bool,
 }
 
 impl GpuSection {
@@ -363,6 +367,8 @@ pub struct Renderer {
     ao: wgpu::RenderPipeline,
     times: Option<crate::gpu_times::GpuTimes>,
     dof: wgpu::RenderPipeline,
+    /// The air wavering over lava (`heat.wgsl`).
+    heat: wgpu::RenderPipeline,
     ao_layout: wgpu::BindGroupLayout,
     ao_bind: wgpu::BindGroup,
     /// What it finds, before it's smoothed into the scene (`ao_blend`: the
@@ -464,6 +470,7 @@ pub struct Renderer {
     fog_scale: f32,
     /// Bits of broken bricks, likewise.
     particles: Option<(DVec3, GpuSection)>,
+    crater: Option<(DVec3, f32)>,
     sections: HashMap<SectionPos, GpuSection>,
     /// Dev aid: save the next frame to this PNG file.
     #[cfg(not(target_arch = "wasm32"))]
@@ -1137,11 +1144,30 @@ impl Renderer {
         });
         let (water_near, near_bind) =
             create_water_near(&device, &near_layout, &config, &scene_copy);
-        let dof = create_dof_pipeline(
-            &device,
-            &globals_layout,
-            (&water_layout, &near_layout),
-            target_format,
+        let over_scene = |label, blend, shader| {
+            create_over_scene_pipeline(
+                &device,
+                &globals_layout,
+                (&water_layout, &near_layout),
+                target_format,
+                (label, blend, shader),
+            )
+        };
+        let dof = over_scene(
+            "dof",
+            None,
+            concat!(
+                include_str!("shaders/common.wgsl"),
+                include_str!("shaders/dof.wgsl")
+            ),
+        );
+        let heat = over_scene(
+            "heat",
+            Some(wgpu::BlendState::ALPHA_BLENDING),
+            concat!(
+                include_str!("shaders/common.wgsl"),
+                include_str!("shaders/heat.wgsl")
+            ),
         );
         let water_bind = create_water_bind(&device, &water_layout, &depth, &scene_copy);
         let [water_pipeline, far_water_pipeline] = [false, true].map(|far| {
@@ -1205,6 +1231,7 @@ impl Renderer {
             empty,
             ao,
             dof,
+            heat,
             times,
             ao_layout,
             ao_bind,
@@ -1251,6 +1278,7 @@ impl Renderer {
             roofs_origin: DVec3::ZERO,
             fog_scale: 1.0,
             particles: None,
+            crater: None,
             lods: HashMap::new(),
             far_lights,
             constructs: HashMap::new(),
@@ -1656,6 +1684,7 @@ impl Renderer {
             clear_studs: mesh.clear_studs - mesh.glass_studs,
             glass_quads: mesh.glass_quads,
             glass_studs: mesh.glass_studs,
+            lava: mesh.lava,
         }
     }
 
@@ -1883,6 +1912,11 @@ impl Renderer {
         self.fog_scale = fog_scale;
     }
 
+    /// The nearest crater full of melt, for the hot air over it.
+    pub fn set_crater(&mut self, crater: Option<(DVec3, f32)>) {
+        self.crater = crater;
+    }
+
     /// Draw bits of broken bricks at `origin`, or none.
     pub fn set_particles(&mut self, particles: Option<(DVec3, &SectionMesh)>) {
         self.particles = particles.map(|(origin, mesh)| (origin, self.gpu_section(mesh)));
@@ -2023,6 +2057,10 @@ impl Renderer {
                 .extend(0.5 - 0.5 * sky.dir.dot(sky.moon))
                 .to_array(),
             wet: [0.0; 4],
+            crater: self.crater.map_or([0.0; 4], |(at, radius)| {
+                let p = (at - camera.pos).as_vec3();
+                [p.x, p.y, p.z, radius]
+            }),
             currents: match self.currents {
                 Some((x, z)) => [
                     (x - camera.pos.x) as f32,
@@ -2626,6 +2664,33 @@ impl Renderer {
                 multiview_mask: None,
             });
             pass.set_pipeline(&self.dof);
+            pass.set_bind_group(0, &self.globals_bind, &[]);
+            pass.set_bind_group(1, &self.water_bind, &[]);
+            pass.set_bind_group(3, &self.near_bind, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        // The air over lava.
+        let lava = below > 0.5
+            || self.crater.is_some()
+            || (draws.iter().enumerate()).any(|(i, (_, s))| s.lava && section_seen(&offsets[i]));
+        if !underwater && lava {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("heat"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: times.as_mut().and_then(|t| t.pass("heat")),
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.heat);
             pass.set_bind_group(0, &self.globals_bind, &[]);
             pass.set_bind_group(1, &self.water_bind, &[]);
             pass.set_bind_group(3, &self.near_bind, &[]);
@@ -3488,32 +3553,28 @@ fn create_ao_pipelines(
     )
 }
 
-/// The depth-of-field pass: a fullscreen triangle that draws the scene again
-/// from its copy (`scene`: its depth and colour, the water's group; and how
-/// far the water in front is, `water_near`), softer far off.
-fn create_dof_pipeline(
+/// A pass over the finished scene (depth of field, the air over lava): a
+/// fullscreen triangle that draws it again from its copy (`scene`: its depth
+/// and colour, the water's group; and how far the water in front is,
+/// `water_near`).
+fn create_over_scene_pipeline(
     device: &wgpu::Device,
     globals: &wgpu::BindGroupLayout,
     (scene, near): (&wgpu::BindGroupLayout, &wgpu::BindGroupLayout),
     format: wgpu::TextureFormat,
+    (label, blend, source): (&str, Option<wgpu::BlendState>, &str),
 ) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("dof"),
-        source: wgpu::ShaderSource::Wgsl(
-            concat!(
-                include_str!("shaders/common.wgsl"),
-                include_str!("shaders/dof.wgsl")
-            )
-            .into(),
-        ),
+        label: Some(label),
+        source: wgpu::ShaderSource::Wgsl(source.into()),
     });
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("dof"),
+        label: Some(label),
         bind_group_layouts: &[Some(globals), Some(scene), None, Some(near)],
         immediate_size: 0,
     });
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("dof"),
+        label: Some(label),
         layout: Some(&layout),
         vertex: wgpu::VertexState {
             module: &shader,
@@ -3530,7 +3591,7 @@ fn create_dof_pipeline(
             compilation_options: Default::default(),
             targets: &[Some(wgpu::ColorTargetState {
                 format,
-                blend: None,
+                blend,
                 write_mask: wgpu::ColorWrites::COLOR,
             })],
         }),

@@ -597,7 +597,8 @@ fn fs_water(in: VsOut, @builtin(front_facing) front: bool) -> WaterOut {
         } else {
             f = aether(in, footprint);
         }
-        return WaterOut(f, vec4(length(in.rel), 1.0 - f.a, 0.0, 0.0));
+        // (Under 0: it's lava, and the air over it hot. `heat.wgsl`)
+        return WaterOut(f, vec4(length(in.rel), select(1.0 - f.a, -1.0, kind == LAVA_COLOUR), 0.0, 0.0));
     }
     let c = water(in, front, footprint);
     // Water's bottom seen from above (under water held up in the air, a
