@@ -26,7 +26,19 @@ cargo run -p superbrick-client   # native client (Vulkan; override with WGPU_BAC
 cargo run -p superbrick-server   # dedicated server
 
 ./web/build.sh                   # browser build into web/pkg (release; pass `dev` for debug)
-python3 -m http.server -d web    # then open http://localhost:8000 in a WebGPU browser
+python3 web/serve.py             # then open http://localhost:8000 in a WebGPU browser
+```
+
+The browser build's threads share memory, which browsers only allow over
+HTTPS (or from localhost) and with two headers. With nginx, serving `web/`:
+
+```nginx
+location / {
+    root /path/to/web;
+    include mime.types; # .wasm has to be application/wasm
+    add_header Cross-Origin-Opener-Policy same-origin always;
+    add_header Cross-Origin-Embedder-Policy require-corp always;
+}
 ```
 
 To check the web client without a GPU or a display, `python3 web/shot.py http://localhost:8000/ /tmp/profile 20 shot.png` runs it in headless Chromium with software WebGPU, prints its console and saves a screenshot.

@@ -13,6 +13,7 @@ use superbrick_common::protocol::{
     ClientEnd, ClientMsg, Disconnected, EditOp, Kept, PlayerState, Ride, ServerMsg, WireBrick,
 };
 use superbrick_common::worldgen::GEN_VERSION;
+#[cfg(not(target_arch = "wasm32"))]
 use superbrick_server::Server;
 use web_time::Instant;
 
@@ -92,16 +93,7 @@ pub struct Session {
     /// server joined.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     place: String,
-    /// The local server, ticked inline at its own rate, with the time
-    /// it's behind by; `None` when joined to a remote one.
-    #[cfg(target_arch = "wasm32")]
-    server: Option<(Server, f64)>,
 }
-
-/// The inline server catches up at most this many ticks a frame, so a
-/// slow frame doesn't snowball.
-#[cfg(target_arch = "wasm32")]
-const MAX_TICKS_PER_FRAME: u32 = 4;
 
 impl Session {
     /// No game: the menus show over an empty sky.
@@ -248,30 +240,29 @@ impl Session {
             riding: None,
             seed: None,
             place: String::new(),
-            #[cfg(target_arch = "wasm32")]
-            server: None,
         }
     }
 
     /// Play `world` here, its server running alongside.
     pub fn singleplayer(world: &crate::worlds::WorldInfo) -> Self {
-        let seed = world.seed;
-        // In the browser the server runs in a worker if it can.
+        // In the browser the server has a worker of its own.
         #[cfg(target_arch = "wasm32")]
-        match crate::webserver::start(&world.id, seed) {
-            Ok(end) => {
-                let mut s = Self::over(end);
-                s.is_own = true;
-                return s;
-            }
-            Err(err) => log::warn!("no server worker ({err:?}): running it inline, unsaved"),
+        {
+            let mut s = Self::over(crate::webserver::start(&world.id, world.seed));
+            s.is_own = true;
+            s
         }
-        let mut server = Server::new(seed, saves(&world.id));
         #[cfg(not(target_arch = "wasm32"))]
+        Self::hosting(world)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn hosting(world: &crate::worlds::WorldInfo) -> Self {
+        let seed = world.seed;
+        let mut server = Server::new(seed, saves(&world.id));
         server.work_ahead();
         // Dev aid: SUPERBRICK_DAY sets the time the world runs at too, for
         // solar power and daylight sensors (the app holds the sky there).
-        #[cfg(not(target_arch = "wasm32"))]
         if let Some(day) = std::env::var("SUPERBRICK_DAY")
             .ok()
             .and_then(|d| d.parse().ok())
@@ -287,7 +278,6 @@ impl Session {
 
         let mut s = Self::blank(Some(end));
         s.is_own = true;
-        #[cfg(not(target_arch = "wasm32"))]
         {
             let (thread, guests) = run(server);
             s.server_thread = Some(thread);
@@ -298,10 +288,6 @@ impl Session {
                 world.name,
                 crate::worlds::root().join(&world.id).display()
             );
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            s.server = Some((server, 0.0));
         }
         s
     }
@@ -387,10 +373,9 @@ impl Session {
         &mut self,
         cam: DVec3,
         facing: (f32, f32),
-        budget: Duration,
         emit: impl FnMut(TerrainEvent),
     ) -> Result<(), Disconnected> {
-        let result = self.go_on(cam, facing, budget, emit);
+        let result = self.go_on(cam, facing, emit);
         if result.is_err() {
             // It may have said why just before.
             while let Ok(Some(msg)) = self.end().try_recv() {
@@ -411,7 +396,6 @@ impl Session {
         &mut self,
         cam: DVec3,
         (yaw, pitch): (f32, f32),
-        budget: Duration,
         mut emit: impl FnMut(TerrainEvent),
     ) -> Result<(), Disconnected> {
         if self.end.is_none() {
@@ -422,22 +406,6 @@ impl Session {
             .last_update
             .map_or(0.0, |t| (now - t).as_secs_f64().min(0.25));
         self.last_update = Some(now);
-
-        #[cfg(target_arch = "wasm32")]
-        #[cfg(target_arch = "wasm32")]
-        if let Some((server, behind)) = &mut self.server {
-            let period = 1.0 / superbrick_server::TICK_HZ as f64;
-            *behind += dt;
-            for _ in 0..MAX_TICKS_PER_FRAME {
-                if *behind < period {
-                    break;
-                }
-                server.tick();
-                *behind -= period;
-            }
-            // Past the cap, the world just runs slow.
-            *behind = behind.min(period);
-        }
 
         // Report a new section at once (it decides what's streamed), other
         // movement at most every REPORT_INTERVAL.
@@ -527,7 +495,7 @@ impl Session {
         }
 
         if let Some(t) = &mut self.terrain {
-            t.update(cam, budget, &mut emit);
+            t.update(cam, &mut emit);
             for msg in t.take_outbox() {
                 self.end
                     .as_ref()
@@ -796,27 +764,21 @@ fn run(mut server: Server) -> (std::thread::JoinHandle<()>, std::sync::mpsc::Sen
 }
 
 /// Where singleplayer world `id` is saved: `saves/<id>` in the working
-/// directory, or `$SUPERBRICK_SAVES/<id>`; in the browser, the
-/// origin-private file system (see `websave`).
-pub(crate) fn saves(id: &str) -> Option<Box<dyn superbrick_server::Saves>> {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        use superbrick_common::region::{FsBackend, RegionStore};
-        let dir = crate::worlds::root().join(id);
-        match FsBackend::new(&dir) {
-            Ok(b) => {
-                log::info!("saving to {}", dir.display());
-                return Some(Box::new(RegionStore::new(b)));
-            }
-            Err(err) => log::error!("can't save to {}: {err}", dir.display()),
+/// directory, or `$SUPERBRICK_SAVES/<id>`. (In the browser see `websave`.)
+#[cfg(not(target_arch = "wasm32"))]
+fn saves(id: &str) -> Option<Box<dyn superbrick_server::Saves>> {
+    use superbrick_common::region::{FsBackend, RegionStore};
+    let dir = crate::worlds::root().join(id);
+    match FsBackend::new(&dir) {
+        Ok(b) => {
+            log::info!("saving to {}", dir.display());
+            Some(Box::new(RegionStore::new(b)))
+        }
+        Err(err) => {
+            log::error!("can't save to {}: {err}", dir.display());
+            None
         }
     }
-    #[cfg(target_arch = "wasm32")]
-    if let Some(files) = crate::websave::take(id) {
-        use superbrick_common::region::{MemBackend, RegionStore};
-        return Some(Box::new(RegionStore::new(MemBackend { files })));
-    }
-    None
 }
 
 /// This player's lasting id in their own worlds, made up the first time and

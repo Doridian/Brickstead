@@ -35,7 +35,7 @@ pub mod volcano;
 pub use biome::Biome;
 pub use structures::{Rock, Tree, rocks_in, trees_in};
 
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use glam::I64Vec3;
 
@@ -46,6 +46,7 @@ use crate::lattice::{
 use crate::orientation::Orientation;
 use crate::section::{BrickFlags, Section, SectionBrick};
 use crate::shape::{BrickKind, Colour, ShapeId, ShapeRegistry};
+use crate::threads::OnceLock;
 use crate::water::{Fluid, Span, Water};
 
 /// Bump whenever output changes for any input.

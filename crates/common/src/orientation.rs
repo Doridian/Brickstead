@@ -4,7 +4,7 @@
 //! turns the brick `i % 4` quarter turns around that axis. Index 0 is the
 //! identity, and indices 0..4 are the four ordinary studs-up rotations.
 
-use std::sync::LazyLock;
+use crate::threads::OnceLock;
 
 use glam::IVec3;
 
@@ -74,7 +74,12 @@ struct Tables {
     inverse: [u8; 24],
 }
 
-static TABLES: LazyLock<Tables> = LazyLock::new(|| {
+fn tables() -> &'static Tables {
+    static TABLES: OnceLock<Tables> = OnceLock::new();
+    TABLES.get_or_init(work_out)
+}
+
+fn work_out() -> Tables {
     let mats: [Mat; 24] = std::array::from_fn(|i| {
         let up = UP_ORDER[i / 4].vec();
         let mut forward = if up.z == 0 { IVec3::Z } else { IVec3::Y };
@@ -97,7 +102,7 @@ static TABLES: LazyLock<Tables> = LazyLock::new(|| {
         compose,
         inverse,
     }
-});
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Orientation(u8);
@@ -124,7 +129,7 @@ impl Orientation {
     }
 
     pub fn apply(self, v: IVec3) -> IVec3 {
-        TABLES.mats[self.0 as usize].apply(v)
+        tables().mats[self.0 as usize].apply(v)
     }
 
     pub fn apply_dir(self, d: Dir) -> Dir {
@@ -140,11 +145,11 @@ impl Orientation {
 
     /// `self.then(other)` applies `self` first, then `other`.
     pub fn then(self, other: Orientation) -> Orientation {
-        Orientation(TABLES.compose[other.0 as usize][self.0 as usize])
+        Orientation(tables().compose[other.0 as usize][self.0 as usize])
     }
 
     pub fn inverse(self) -> Orientation {
-        Orientation(TABLES.inverse[self.0 as usize])
+        Orientation(tables().inverse[self.0 as usize])
     }
 
     /// The rotation as a quaternion.
@@ -199,11 +204,11 @@ mod tests {
     #[test]
     fn all_24_are_distinct_proper_rotations() {
         let mats: HashSet<_> = Orientation::all()
-            .map(|o| TABLES.mats[o.0 as usize].0)
+            .map(|o| tables().mats[o.0 as usize].0)
             .collect();
         assert_eq!(mats.len(), 24);
         for o in Orientation::all() {
-            let [x, y, z] = TABLES.mats[o.0 as usize].0;
+            let [x, y, z] = tables().mats[o.0 as usize].0;
             assert_eq!(x.cross(y), z, "{o:?} is not right-handed");
         }
     }

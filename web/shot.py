@@ -1,6 +1,6 @@
 """Drive headless Chromium (with software WebGPU) over --remote-debugging-pipe:
-open a URL, print its console (workers' too) for SECONDS, then save a screenshot. Serve web/
-first, e.g. `python3 -m http.server -d web 8000`. Reusing PROFILE keeps the
+open a URL, print its console (workers' too) for SECONDS, then save a screenshot. Run
+web/serve.py first. Reusing PROFILE keeps the
 browser's storage (saves, player id) between runs, for the same origin
 (host and port).
 Usage: web/shot.py URL PROFILE SECONDS OUT.png [JS-to-eval-at-end]"""

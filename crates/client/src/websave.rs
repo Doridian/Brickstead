@@ -1,17 +1,15 @@
 //! Singleplayer saves in the browser: the world's files live in memory
-//! (`region::MemBackend`), loaded from the origin-private file system at
-//! startup and copied back to it whenever they change. OPFS's synchronous
-//! access only exists in workers, and the server runs on the main thread,
-//! hence the copy.
+//! (`region::MemBackend`), loaded from the origin-private file system
+//! before playing and copied back to it whenever they change.
 
-use std::cell::RefCell;
+use std::time::Duration;
 
 use js_sys::{Array, Uint8Array};
 use superbrick_common::region::{MemFiles, SharedFiles};
 use wasm_bindgen::prelude::*;
 
-/// How often changed files are copied out, in milliseconds.
-const FLUSH_MS: i32 = 1000;
+/// How often changed files are copied out.
+pub const FLUSH_EVERY: Duration = Duration::from_secs(1);
 
 #[wasm_bindgen(inline_js = r#"
 async function dir(name) {
@@ -48,23 +46,17 @@ extern "C" {
     async fn opfs_write(dir: &str, file: &str, bytes: Uint8Array) -> Result<JsValue, JsValue>;
 }
 
-thread_local! {
-    /// The loaded world, waiting for the singleplayer session.
-    static LOADED: RefCell<Option<(String, SharedFiles)>> = const { RefCell::new(None) };
-}
-
-/// Load the saved world in folder `id`, for [`take`]. Without OPFS the
-/// world isn't saved.
-pub async fn load(id: &str) {
+/// The saved world in folder `id`. Without OPFS the world isn't saved.
+pub async fn load(id: &str) -> Option<SharedFiles> {
     let list = match opfs_load(id).await {
         Ok(v) if !v.is_null() => Array::from(&v),
         Ok(_) => {
             log::warn!("no origin-private file system: the world won't be saved");
-            return;
+            return None;
         }
         Err(err) => {
             log::error!("loading the saved world: {err:?}");
-            return;
+            return None;
         }
     };
     let mut files = MemFiles::default();
@@ -76,35 +68,24 @@ pub async fn load(id: &str) {
         files.files.insert(name, data.to_vec());
     }
     log::info!("loaded {} saved files", files.files.len());
-    let files = SharedFiles::new(std::sync::Mutex::new(files));
-    LOADED.with(|l| *l.borrow_mut() = Some((id.to_string(), files)));
+    Some(SharedFiles::new(std::sync::Mutex::new(files)))
 }
 
-/// The world [`load`] loaded from folder `id`, copied back to OPFS as it
-/// changes from now on.
-pub fn take(id: &str) -> Option<SharedFiles> {
-    let files = LOADED.with(|l| l.borrow_mut().take_if(|(s, _)| s == id))?.1;
-    wasm_bindgen_futures::spawn_local(flush(id.to_string(), files.clone()));
-    Some(files)
-}
-
-async fn flush(dir: String, files: SharedFiles) {
-    loop {
-        crate::webnet::sleep(FLUSH_MS).await;
-        let changed: Vec<(String, Vec<u8>)> = {
-            let mut f = files.lock().expect("lock poisoned");
-            let names = f.take_dirty();
-            names
-                .into_iter()
-                .filter_map(|n| f.files.get(&n).map(|d| (n, d.clone())))
-                .collect()
-        };
-        for (name, data) in changed {
-            if let Err(err) = opfs_write(&dir, &name, Uint8Array::from(&data[..])).await {
-                log::error!("saving {name}: {err:?}");
-                // Try again next time.
-                files.lock().expect("lock poisoned").mark_dirty(name);
-            }
+/// Copy what has changed in `files` to folder `id`.
+pub async fn flush(id: &str, files: &SharedFiles) {
+    let changed: Vec<(String, Vec<u8>)> = {
+        let mut f = files.lock().expect("lock poisoned");
+        let names = f.take_dirty();
+        names
+            .into_iter()
+            .filter_map(|n| f.files.get(&n).map(|d| (n, d.clone())))
+            .collect()
+    };
+    for (name, data) in changed {
+        if let Err(err) = opfs_write(id, &name, Uint8Array::from(&data[..])).await {
+            log::error!("saving {name}: {err:?}");
+            // Try again next time.
+            files.lock().expect("lock poisoned").mark_dirty(name);
         }
     }
 }

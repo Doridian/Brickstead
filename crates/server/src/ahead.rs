@@ -7,11 +7,12 @@
 
 use std::collections::{HashSet, VecDeque};
 use std::sync::mpsc::{Receiver, channel};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar};
 
 use superbrick_common::lattice::SectionPos;
 use superbrick_common::section::Section;
 use superbrick_common::shape::ShapeRegistry;
+use superbrick_common::threads::{self, Mutex};
 use superbrick_common::worldgen::WorldGen;
 use superbrick_common::worldgen::realms::Slab;
 
@@ -62,28 +63,24 @@ impl Ahead {
         let reg = Arc::new(ShapeRegistry::builtin());
         let wg = Arc::new(WorldGen::new(seed, &reg));
         // Some of the cores: in singleplayer the game has work for them too.
-        let n = std::thread::available_parallelism().map_or(1, |n| n.get());
-        for i in 0..(n / 4).clamp(1, 8) {
+        for i in 0..(threads::count() / 4).clamp(1, 8) {
             let (queue, finished) = (queue.clone(), finished.clone());
             let (reg, wg) = (reg.clone(), wg.clone());
-            std::thread::Builder::new()
-                .name(format!("ahead-{i}"))
-                .spawn(move || {
-                    while let Some(job) = next_job(&queue) {
-                        let done = match job {
-                            Job::Bounds(col) => {
-                                let (layer, at) = col;
-                                Done::Bounds(col, wg.layer_bounds(layer, at.x, at.y))
-                            }
-                            Job::Whole(pos) => Done::Whole(pos, wg.generate(&reg, pos)),
-                            Job::Built(pos) => Done::Built(pos, wg.built(&reg, pos)),
-                        };
-                        if finished.send((job, done)).is_err() {
-                            return;
+            threads::spawn(format!("ahead-{i}"), move || {
+                while let Some(job) = next_job(&queue) {
+                    let done = match job {
+                        Job::Bounds(col) => {
+                            let (layer, at) = col;
+                            Done::Bounds(col, wg.layer_bounds(layer, at.x, at.y))
                         }
+                        Job::Whole(pos) => Done::Whole(pos, wg.generate(&reg, pos)),
+                        Job::Built(pos) => Done::Built(pos, wg.built(&reg, pos)),
+                    };
+                    if finished.send((job, done)).is_err() {
+                        return;
                     }
-                })
-                .expect("failed to spawn a thread");
+                }
+            });
         }
         Self {
             queue,

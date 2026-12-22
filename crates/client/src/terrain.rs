@@ -1227,10 +1227,9 @@ impl Terrain {
     }
 
     /// Collect finished jobs and queue more, nearest the camera first.
-    /// Inline job runners (the browser, for now) spend up to `budget`.
-    pub fn update(&mut self, cam: DVec3, budget: Duration, mut emit: impl FnMut(TerrainEvent)) {
+    pub fn update(&mut self, cam: DVec3, mut emit: impl FnMut(TerrainEvent)) {
         self.forget_going(&mut emit);
-        for done in self.jobs.poll(budget) {
+        for done in self.jobs.poll() {
             match done {
                 Done::Generated(pos, section, roof) => {
                     if !self.loading.remove(&pos) {
@@ -1675,7 +1674,7 @@ mod tests {
                 while let Some(msg) = end.try_recv().unwrap() {
                     t.handle(msg, &mut on);
                 }
-                t.update(cam, Duration::from_millis(50), &mut on);
+                t.update(cam, &mut on);
                 frames.push((Instant::now(), shown));
                 idle = if t.is_idle() && t.holds.is_empty() {
                     idle + 1
@@ -1800,7 +1799,7 @@ mod tests {
             while let Some(msg) = end.try_recv().unwrap() {
                 t.handle(msg, &mut on_event);
             }
-            t.update(cam, Duration::from_millis(50), &mut on_event);
+            t.update(cam, &mut on_event);
             idle_ticks = if t.is_idle() { idle_ticks + 1 } else { 0 };
             assert!(start.elapsed() < STUCK, "stuck");
             std::thread::sleep(Duration::from_millis(2));
@@ -1880,7 +1879,7 @@ mod tests {
             while let Some(msg) = end.try_recv().unwrap() {
                 t.handle(msg, &mut on_event);
             }
-            t.update(cam, Duration::from_millis(5), &mut on_event);
+            t.update(cam, &mut on_event);
         };
 
         // Fly diagonally, a third of a section per tick, without waiting.
@@ -2005,7 +2004,7 @@ mod tests {
         assert!(!t.ready(SectionPos(IVec3::new(0, first + 2, 0))));
         t.unmeshed.insert(edge);
         t.dirty = true;
-        t.update(DVec3::ZERO, Duration::from_millis(1), |_| {});
+        t.update(DVec3::ZERO, |_| {});
         assert!(t.meshed.contains(&edge), "empty: meshed at once");
     }
 
@@ -2073,7 +2072,7 @@ mod tests {
                 while let Some(msg) = end.try_recv().unwrap() {
                     t.handle(msg, &mut on_event);
                 }
-                t.update(cam, Duration::from_millis(50), &mut on_event);
+                t.update(cam, &mut on_event);
                 for msg in t.take_outbox() {
                     end.send(msg).unwrap();
                 }
@@ -2142,7 +2141,7 @@ mod tests {
                 while let Some(msg) = end.try_recv().unwrap() {
                     t.handle(msg, &mut |_| {});
                 }
-                t.update(cam, Duration::from_millis(50), &mut |_| {});
+                t.update(cam, &mut |_| {});
                 for msg in t.take_outbox() {
                     end.send(msg).unwrap();
                 }

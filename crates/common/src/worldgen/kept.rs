@@ -3,7 +3,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hash, Hasher};
-use std::sync::{Mutex, OnceLock};
+
+use crate::threads::{Mutex, OnceLock};
 
 /// A quick hash for keys of a few integers. (No one can choose them to
 /// collide, so it needn't be a strong one.)

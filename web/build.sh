@@ -1,13 +1,31 @@
 #!/usr/bin/env bash
-# Build the browser client into web/pkg. Serve web/ with any static server,
-# e.g. `python3 -m http.server -d web`. Needs a WebGPU-capable browser.
+# Build the browser client into web/pkg. Serve web/ with `web/serve.py`, or
+# any server that sends the headers it does. Needs a WebGPU-capable browser.
+#
+# Its threads share memory, for which the standard library has to be built
+# anew, and only nightly Rust does that. (All else is built with stable.)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+nightly=nightly-2026-12-21
+rustup toolchain list | grep -q "^$nightly" ||
+  rustup toolchain install "$nightly" --profile minimal \
+    --component rust-src --target wasm32-unknown-unknown
+
 profile="${1:-release}"
-cargo build -p superbrick-client --lib --target wasm32-unknown-unknown --profile "$profile"
+# Shared memory of up to 4 GB, and what a thread needs to set itself up.
+flags=(-C target-feature=+atomics,+bulk-memory)
+for arg in --shared-memory --import-memory --max-memory=4294967296 \
+  --export=__wasm_init_tls --export=__tls_size --export=__tls_align \
+  --export=__tls_base --export=__heap_base; do
+  flags+=(-C "link-arg=$arg")
+done
+CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="${flags[*]}" \
+  cargo "+$nightly" build -p superbrick-client --lib \
+  --target wasm32-unknown-unknown --target-dir target/web \
+  -Z build-std=std,panic_abort --profile "$profile"
 
 dir="$profile"
 [[ "$profile" == "dev" ]] && dir="debug"
 wasm-bindgen --target web --no-typescript --out-dir web/pkg \
-  "target/wasm32-unknown-unknown/$dir/superbrick_client.wasm"
+  "target/web/wasm32-unknown-unknown/$dir/superbrick_client.wasm"

@@ -31,8 +31,9 @@ use std::cell::RefCell;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::ops::Range;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
+use crate::threads::OnceLock;
 use glam::DVec2;
 
 use super::kept::{Kept, Key, Map};

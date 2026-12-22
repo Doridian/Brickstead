@@ -691,6 +691,16 @@ mod output {
         volumes: [f32; AMBIENCES],
     }
 
+    /// Set a channel's samples. (Copied first: ours are in memory shared
+    /// between threads, which this doesn't take.)
+    fn fill(
+        buffer: &web_sys::AudioBuffer,
+        channel: i32,
+        samples: &[f32],
+    ) -> Result<(), wasm_bindgen::JsValue> {
+        buffer.copy_to_channel_with_f32_array(&js_sys::Float32Array::from(samples), channel)
+    }
+
     impl Output {
         pub fn open() -> Option<Self> {
             Some(Self::default())
@@ -721,7 +731,7 @@ mod output {
             };
             let play = || -> Result<(), wasm_bindgen::JsValue> {
                 let buffer = ctx.create_buffer(1, samples.len() as u32, ctx.sample_rate())?;
-                buffer.copy_to_channel(&samples, 0)?;
+                fill(&buffer, 0, &samples)?;
                 let source = ctx.create_buffer_source()?;
                 source.set_buffer(Some(&buffer));
                 source.connect_with_audio_node(&ctx.destination())?;
@@ -743,7 +753,7 @@ mod output {
             let start = || -> Result<web_sys::GainNode, wasm_bindgen::JsValue> {
                 let buffer = ctx.create_buffer(2, sides[0].len() as u32, rate)?;
                 for (c, side) in sides.iter().enumerate() {
-                    buffer.copy_to_channel(side, c as i32)?;
+                    fill(&buffer, c as i32, side)?;
                 }
                 let source = ctx.create_buffer_source()?;
                 source.set_buffer(Some(&buffer));

@@ -275,7 +275,7 @@ Servers announce themselves with mDNS service discovery (`_superbrick._udp`, nat
 - Header: 512 entries of `(offset, length, crc32, section_version)`, written twice (A/B) with a generation counter.
 - Data is allocated in 256-byte slots. Writes go to free space first; then the inactive header copy is updated and becomes current. A crash mid-write leaves the previous version intact, with no journal needed.
 - Free space is rebuilt from the header when the file opens. The file is compacted when more than about 40% of it is dead.
-- Storage backend is a trait: `std::fs` natively, and OPFS (Origin Private File System) with sync access handles in the browser's server worker.
+- Storage backend is a trait: `std::fs` natively, and OPFS (Origin Private File System) from the browser's server worker.
 
 ### 8.3 Section encoding
 
@@ -442,7 +442,12 @@ The radii below are tunable.
 ## 12. Threads and the browser
 
 - **Native:** the tick thread, a worker pool (meshing, compression, worldgen, I/O, index rebuilds) and the render thread.
-- **Browser:** shared-memory wasm threads need nightly Rust with a rebuilt `std`, which would be fine where they pay, and a page served with COOP/COEP headers. So far the browser build uses separate wasm instances in separate Web Workers that exchange messages. Jobs must be self-contained (section blob in, mesh or indices out). Native workers are written the same way, so one code path serves both.
+- **Browser:** the same, on Web Workers that share the wasm memory (`client/src/webthreads.rs`), so both run the same jobs on the same data. (They used to be separate instances passing sections as bytes; sharing loads a world in 3.5 s instead of 9, and re-encoding no longer holds up frames.) What it takes:
+  - Only nightly Rust builds the standard library for this, so `web/build.sh` uses a pinned one. Everything else is built with stable.
+  - The page has to be served with `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`.
+  - The page's own thread may not sleep, so locks it might take come from `common/src/threads.rs` and not `std::sync`.
+  - The standard allocator has one lock for all threads, which made this slower than before; `client/src/alloc.rs` gives each thread free blocks of its own.
+  - The server's worker keeps an event loop, for the browser to save files in; the others just sleep when there's nothing to do.
 
 ## 13. Decision log
 
