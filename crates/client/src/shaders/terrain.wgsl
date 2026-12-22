@@ -587,6 +587,12 @@ fn fs_water(in: VsOut, @builtin(front_facing) front: bool) -> WaterOut {
         if blended_out(in.side, in.rel, in.clip.xy) {
             discard;
         }
+        // The far side of aether never shows from outside: it would only
+        // where it's drawn before the near one, which changes from section
+        // to section.
+        if kind == AETHER_COLOUR && !front && g.water.w == 0.0 {
+            discard;
+        }
         var f: vec4<f32>;
         if kind == LAVA_COLOUR {
             // How deep it is here along the view: thin against rock.
