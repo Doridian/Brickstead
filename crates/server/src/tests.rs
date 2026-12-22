@@ -3215,6 +3215,75 @@ fn a_raft_floats_upright_and_rides_the_swell() {
     drain(&a);
 }
 
+/// How a ship fares out on a great ocean in `weather`: the least its mast
+/// pointed up (1 upright, 0 on its side, -1 over) and how far it went up and
+/// down (units), in a minute (or until it's over).
+fn voyage(weather: superbrick_common::weather::Weather) -> (f64, f64) {
+    use superbrick_common::colour as c;
+    use superbrick_common::orientation::Orientation;
+    use superbrick_common::worldgen::SEA_LEVEL;
+    use superbrick_common::worldgen::biome::Ocean;
+    let (x, z) = Ocean::Any.nearest(1, 0.0, 0.0).unwrap();
+    let (x, z) = ((x as i64 / 10) * 10, (z as i64 / 10) * 10);
+    let mut server = Server::new(1, None);
+    let a = join(&mut server, DVec3::new(x as f64, 0.0, z as f64));
+    server.forced = Some((weather, u64::MAX));
+    for _ in 0..5 {
+        server.tick();
+    }
+    let reg = ShapeRegistry::builtin();
+    // 2.4 m by 6.4 m: a hull two bricks deep, a cabin and a mast.
+    let v = |dx: i64, dy: i64, dz: i64| I64Vec3::new(x + dx, SEA_LEVEL + 10 + dy, z + dz);
+    let id = Orientation::IDENTITY;
+    let mut bricks = Vec::new();
+    for j in 0..8 {
+        for i in 0..3 {
+            for k in 0..2 {
+                let at = v(i * 80, k * 12, j * 80);
+                bricks.push(piece(&reg, "brick_8x8", c::BROWN, id, at));
+            }
+        }
+    }
+    bricks.push(piece(&reg, "brick_8x8", c::WHITE, id, v(80, 24, 160)));
+    for k in 0..6 {
+        bricks.push(piece(
+            &reg,
+            "brick_2x2",
+            c::BROWN,
+            id,
+            v(110, 24 + 12 * k, 320),
+        ));
+    }
+    let k = server.lift_out(bricks, None);
+    let body = server.constructs[k].body;
+    let (mut least, mut low, mut high) = (1.0f64, f64::MAX, f64::MIN);
+    for t in 0..TICK_HZ * 60 {
+        server.tick();
+        drain(&a);
+        let (at, rot) = server.physics.pose(body);
+        if least < 0.0 {
+            break;
+        }
+        if t > TICK_HZ * 5 {
+            least = least.min((rot * DVec3::Y).y);
+            (low, high) = (low.min(at.y), high.max(at.y));
+        }
+    }
+    eprintln!("{weather:?}: up {least:.2}, from {low:.0} to {high:.0}");
+    (least, high - low)
+}
+
+/// Out on a great ocean a good ship rides it out in fair weather, but a
+/// storm's waves throw it on its side.
+#[test]
+fn ocean_storms_roll_ships_over() {
+    use superbrick_common::weather::Weather;
+    let (up, swing) = voyage(Weather::Clear);
+    assert!(up > 0.9 && swing < 100.0, "{up} {swing}");
+    let (up, swing) = voyage(Weather::Storm);
+    assert!(up < 0.3 && swing > 200.0, "{up} {swing}");
+}
+
 /// A raft like the one above (a deck, a seat, a windscreen) with its
 /// corner at (x, z), lifted out over the sea to fall in.
 fn raft(server: &mut Server, x: i64, z: i64) -> (u32, rapier3d::prelude::RigidBodyHandle) {

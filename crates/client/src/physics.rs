@@ -114,7 +114,9 @@ pub fn carried(terrain: &Terrain, p: DVec3) -> DVec3 {
         return DVec3::ZERO;
     }
     let top = level + s.rise(terrain, p.x, p.z);
-    s.part(terrain, p.x, p.z) * s.sea.motion(p.x, p.z, s.secs, top - p.y)
+    let deep = top - p.y;
+    let sea = s.sea.there(p.x, p.z, s.secs);
+    s.part(terrain, p.x, p.z) * (sea.motion(deep) + sea.roller(deep))
 }
 
 /// Move `b` by up to `delta`: vertically first, then along x and z, each

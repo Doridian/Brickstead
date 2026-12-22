@@ -92,7 +92,8 @@ struct Globals {
     /// Ripples: camera-relative x and z, age in seconds, strength.
     ripples: [[f32; 4]; MAX_RIPPLES],
     /// Where full detail gives way to far terrain: distances (units) where
-    /// the dithered blend starts and ends; z is 1 when blending at all.
+    /// the dithered blend starts and ends; z is 1 when blending at all. w: how
+    /// warm the sea looks.
     lod_fade: [f32; 4],
     /// The weather (see common.wgsl and `weather::View`).
     weather: [f32; 4],
@@ -293,6 +294,9 @@ pub struct Renderer {
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
     depth: wgpu::TextureView,
+    /// A copy of it for water to hide the water behind it in: the water
+    /// reads the scene's own.
+    water_depth: wgpu::TextureView,
     globals: wgpu::Buffer,
     colours: wgpu::Buffer,
     /// Camera-relative section offsets, one per draw, rewritten every frame.
@@ -319,6 +323,8 @@ pub struct Renderer {
     detail: crate::terrain::Detail,
     /// The swell, as drawn (see `Globals::swell`).
     swell: [[f32; 4]; superbrick_common::swell::COUNT],
+    /// How warm the sea here looks, -1 to 1.
+    warmth: f32,
     /// The wave patch's corner (world x and z), if there is one, and its
     /// cells on the GPU.
     waves: Option<(f64, f64)>,
@@ -1054,6 +1060,7 @@ impl Renderer {
             usage: wgpu::BufferUsages::STORAGE,
         });
         let depth = create_depth(&device, &config);
+        let water_depth = create_depth(&device, &config);
         let ao_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ao"),
             entries: &[wgpu::BindGroupLayoutEntry {
@@ -1173,7 +1180,9 @@ impl Renderer {
             hotbar: Vec::new(),
             water: (0.0, Vec::new(), None),
             detail: Default::default(),
+            water_depth,
             swell: [[0.0; 4]; superbrick_common::swell::COUNT],
+            warmth: 0.0,
             waves: None,
             currents: None,
             wave_cells,
@@ -1268,6 +1277,7 @@ impl Renderer {
         self.config.height = size.height;
         self.surface.configure(&self.device, &self.config);
         self.depth = create_depth(&self.device, &self.config);
+        self.water_depth = create_depth(&self.device, &self.config);
         self.ao_bind = create_ao_bind(&self.device, &self.ao_layout, &self.depth);
         (self.ao_found, self.ao_found_bind) =
             create_ao_found(&self.device, &self.ao_found_layout, &self.config);
@@ -1468,7 +1478,15 @@ impl Renderer {
 
     /// The swell, its phases taken at the camera (x, z) at `secs` on the
     /// weather clock.
-    pub fn set_swell(&mut self, sea: &superbrick_common::swell::Sea, x: f64, z: f64, secs: f64) {
+    /// (`warmth`: how warm the water looks, `biome::water_warmth`.)
+    pub fn set_swell(
+        &mut self,
+        sea: &superbrick_common::swell::Sea,
+        (x, z): (f64, f64),
+        secs: f64,
+        warmth: f64,
+    ) {
+        self.warmth = warmth as f32;
         let ph = sea.phases(x, z, secs);
         self.swell = std::array::from_fn(|i| {
             [
@@ -1965,7 +1983,7 @@ impl Renderer {
                 crate::lod::FADE.0 as f32,
                 crate::lod::FADE.1 as f32,
                 1.0,
-                0.0,
+                self.warmth,
             ],
             weather: [0.0; 4],
             bolt: [0.0; 4],
@@ -2155,10 +2173,12 @@ impl Renderer {
         let near_studs = |o: &[f32; 8]| distance(o) < stud_reach;
         // Bricks reach up to their largest size past their section.
         let frustum = Frustum::new(globals_view_proj);
+        // And the sea's waves over it.
+        let waves = Vec3::Y * self.swell.iter().map(|w| w[2]).sum::<f32>();
         let section_seen = |o: &[f32; 8]| {
             let min = Vec3::new(o[0], o[1], o[2]);
             let size = (SECTION_SIZE + MAX_BRICK_EXTENT) as f32;
-            frustum.sees(min, min + Vec3::splat(size))
+            frustum.sees(min - waves, min + Vec3::splat(size) + waves)
         };
         if offsets.len() > self.offsets_cap {
             self.offsets_cap = offsets.len().next_power_of_two();
@@ -2326,7 +2346,7 @@ impl Renderer {
             for (i, (_, _, lod, extent)) in lods.iter().enumerate() {
                 let o = &offsets[lods_at as usize + i];
                 let min = Vec3::new(o[0], o[1], o[2]);
-                if !frustum.sees(min, min + extent.as_vec3()) {
+                if !frustum.sees(min - waves, min + extent.as_vec3() + waves) {
                     continue;
                 }
                 pass.set_bind_group(1, &lod.bind, &[]);
@@ -2485,13 +2505,20 @@ impl Renderer {
                     let (_, _, lod, extent) = lods[i as usize];
                     let o = &offsets[(lods_at + i) as usize];
                     let min = Vec3::new(o[0], o[1], o[2]);
-                    lod.clear_quads > 0 && frustum.sees(min, min + extent.as_vec3())
+                    lod.clear_quads > 0 && frustum.sees(min - waves, min + extent.as_vec3() + waves)
                 })
                 .collect()
         } else {
             Vec::new()
         };
         let any_water = any_water || !far_water.is_empty();
+        if any_water {
+            encoder.copy_texture_to_texture(
+                self.depth.texture().as_image_copy(),
+                self.water_depth.texture().as_image_copy(),
+                self.depth.texture().size(),
+            );
+        }
         if any_water {
             encoder.copy_texture_to_texture(
                 self.scene.as_image_copy(),
@@ -2504,8 +2531,8 @@ impl Renderer {
             );
         }
         {
-            // Water's surface, reading the opaque scene's depth (so the
-            // depth attachment is read-only here).
+            // Water's surface, reading the opaque scene's depth (so what
+            // it writes its own to is a copy).
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("water"),
                 color_attachments: &[
@@ -2534,8 +2561,15 @@ impl Renderer {
                     }),
                 ],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.depth,
-                    depth_ops: None,
+                    view: &self.water_depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: if any_water {
+                            wgpu::LoadOp::Load
+                        } else {
+                            wgpu::LoadOp::Clear(0.0)
+                        },
+                        store: wgpu::StoreOp::Discard,
+                    }),
                     stencil_ops: None,
                 }),
                 timestamp_writes: times.as_mut().and_then(|t| t.pass("water")),
@@ -3281,7 +3315,7 @@ fn create_water_pipeline(
         primitive: Default::default(),
         depth_stencil: Some(wgpu::DepthStencilState {
             format: DEPTH_FORMAT,
-            depth_write_enabled: Some(false),
+            depth_write_enabled: Some(true),
             // Far terrain's is drawn again over itself.
             depth_compare: Some(if far {
                 wgpu::CompareFunction::GreaterEqual
@@ -3642,7 +3676,10 @@ fn create_depth(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> w
             dimension: wgpu::TextureDimension::D2,
             format: DEPTH_FORMAT,
             // Read back for ambient occlusion.
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
             texture_binding_view_dimension: None,
         })

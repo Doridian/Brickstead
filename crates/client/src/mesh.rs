@@ -1506,12 +1506,12 @@ mod tests {
         let reg = ShapeRegistry::builtin();
         let mut world = World::new();
         let water = superbrick_common::colour::WATER;
-        // 160 × 160, seven courses (84 units) deep, up to the sea's level.
+        // 160 × 160, as deep as it takes, up to the sea's level.
         let _ = water;
         let sea = superbrick_common::worldgen::SEA_LEVEL;
         let pos = SectionPos::containing(I64Vec3::new(0, sea - 1, 0));
         world.flood(superbrick_common::lattice::WorldBox {
-            min: I64Vec3::new(0, sea - 84, 0),
+            min: I64Vec3::new(0, sea - 600, 0),
             max: I64Vec3::new(160, sea, 160),
         });
         let m = mesh_section(&reg, &world, pos);

@@ -106,10 +106,17 @@ fn pool_at(fluids: &Fluids, p: DVec3) -> Option<Pool> {
     let column = ((p.x as i64).div_euclid(STUD), (p.z as i64).div_euclid(STUD));
     let pools = fluids.get(&column)?;
     // (Swell and waves can raise its surface past where it's taken to be.)
-    let reach = p.y - waves::MOST - swell::HIGHEST;
+    let reach = |q: &Pool| {
+        let swell = if q.top == SEA_LEVEL {
+            swell::HIGHEST
+        } else {
+            0.0
+        };
+        p.y - waves::MOST - swell
+    };
     (pools
         .iter()
-        .find(|q| q.top as f64 >= reach && (q.bottom as f64) <= p.y))
+        .find(|q| q.top as f64 >= reach(q) && (q.bottom as f64) <= p.y))
     .or_else(|| pools.iter().rev().find(|q| (q.top as f64) < p.y))
     .copied()
 }
@@ -347,6 +354,16 @@ impl Physics {
         self.patch_at(x, z).map_or(0.0, |p| p.height(x, z))
     }
 
+    /// Whether `region` is within reach of a great ocean's waves.
+    pub fn rough_at(&self, region: WorldBox) -> bool {
+        let near = swell::HIGHEST as i64 + 200;
+        region.min.y < SEA_LEVEL + near
+            && region.max.y > SEA_LEVEL - near
+            && self.sea.is_some_and(|(seed, ..)| {
+                swell::roughness(seed, region.min.x as f64, region.min.z as f64) > 1.0
+            })
+    }
+
     /// The swell where (x, z) is, with no swell if none was set.
     fn sea_at(&self, x: f64, z: f64) -> Sea {
         match self.sea {
@@ -545,9 +562,16 @@ impl Physics {
         self.water.clear();
         let q = superbrick_common::water::Q;
         for &region in regions {
+            // On a great ocean, all the water its waves could reach from
+            // there, and how deep it is.
+            let (mut low, mut high) = (region.min.y, region.max.y);
+            if self.rough_at(region) {
+                low = low.min(SEA_LEVEL - swell::FULL_DEPTH as i64);
+                high = high.max(SEA_LEVEL + 1);
+            }
             for z in region.min.z.div_euclid(STUD)..=(region.max.z - 1).div_euclid(STUD) {
                 for x in region.min.x.div_euclid(STUD)..=(region.max.x - 1).div_euclid(STUD) {
-                    let spans = world.fluid_spans(x, z, region.min.y * q, region.max.y * q);
+                    let spans = world.fluid_spans(x, z, low * q, high * q);
                     if spans.is_empty() {
                         continue;
                     }
@@ -978,9 +1002,10 @@ impl Physics {
                             continue;
                         }
                         let swell = swell_part(&self.water, &mut shares, *pool, &sea, mid.x, mid.z);
+                        let there = (swell > 0.0).then(|| sea.there(mid.x, mid.z, self.now));
                         // Only water has swell and waves.
                         if pool.fluid == Fluid::Water {
-                            top += swell * sea.height(mid.x, mid.z, self.now)
+                            top += swell * there.map_or(0.0, |s| s.height)
                                 + self.wave_height(mid.x, mid.z);
                         }
                         let (wet_lo, wet_hi) = (lo.max(pool.bottom as f64), hi.min(top));
@@ -990,7 +1015,10 @@ impl Physics {
                         let share = ((wet_hi - wet_lo) / (hi - lo).max(1e-6)) as f32;
                         let at = DVec3::new(mid.x, (wet_lo + wet_hi) / 2.0, mid.z);
                         // The sea's own motion under its waves.
-                        let v = swell * sea.motion(at.x, at.z, self.now, top - at.y).with_y(0.0);
+                        let deep = top - at.y;
+                        let v = there.map_or(DVec3::ZERO, |s| {
+                            swell * (s.motion(deep).with_y(0.0) + s.roller(deep))
+                        });
                         pushes.push((at, mass * part * share, v));
                     }
                 }
@@ -1108,7 +1136,8 @@ impl Physics {
                     centre.x,
                     centre.z,
                 );
-                waves += share * sea.motion(centre.x, centre.z, self.now, 0.0).with_y(0.0);
+                let sea = sea.there(centre.x, centre.z, self.now);
+                waves += share * (sea.motion(0.0) + sea.roller(0.0)).with_y(0.0);
             }
             let b = &self.world.bodies[h];
             for &k in b.colliders() {

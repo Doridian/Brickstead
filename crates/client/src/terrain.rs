@@ -645,6 +645,16 @@ impl Terrain {
         &self.spins
     }
 
+    /// How high the sea stands at (x, z), if it's breaking there now.
+    pub fn breaking_at(&self, x: f64, z: f64) -> Option<f64> {
+        use superbrick_common::worldgen::{SEA_LEVEL, biome};
+        let s = self.surface.as_ref()?;
+        let height = s.sea.height(x, z, s.secs);
+        // (Out where it has all of the swell.)
+        (s.sea.breaking(height) > 0.5 && biome::natural_height(self.seed(), x, z) < -900.0)
+            .then_some(SEA_LEVEL as f64 + height)
+    }
+
     pub fn world(&self) -> &World {
         &self.world
     }

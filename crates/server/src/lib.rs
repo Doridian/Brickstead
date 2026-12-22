@@ -1354,7 +1354,7 @@ impl Server {
         let reply = match (words.next(), words.next()) {
             (Some("help"), _) => {
                 self.clients[i].send(ServerMsg::Chat(
-                    "commands: /time [noon|midnight|dawn|dusk|0-1], /weather [clear|cloudy|rain|storm|snowstorm|sandstorm|firestorm], /find [desert|meadow|...], /who, /tp x y z (metres)".into()
+                    "commands: /time [noon|midnight|dawn|dusk|0-1], /weather [clear|cloudy|rain|storm|snowstorm|sandstorm|firestorm], /find [desert|ocean|...], /who, /tp x y z (metres)".into()
                 ));
                 // (Nobody to run on one's own computer.)
                 if !op || self.clients[i].proven.is_none() {
@@ -1460,18 +1460,27 @@ impl Server {
     fn find(&self, i: usize, what: Option<&str>) -> String {
         use superbrick_common::worldgen::{Biome, biome};
         let at = self.clients[i].pos.unwrap_or_default();
-        let Some(want) = what.and_then(Biome::by_name) else {
-            let names: Vec<_> = Biome::ALL.iter().map(|b| b.name()).collect();
-            let here = biome::biome(self.seed, at.x, at.z).name();
+        use biome::Ocean;
+        let sea = Ocean::ALL.into_iter().find(|o| Some(o.name()) == what);
+        let (name, found) = if let Some(o) = sea {
+            (o.name(), o.nearest(self.seed, at.x, at.z))
+        } else if let Some(want) = what.and_then(Biome::by_name) {
+            (want.name(), biome::nearest(self.seed, at.x, at.z, want))
+        } else {
+            let names: Vec<_> = (Biome::ALL.iter().map(|b| b.name()))
+                .chain(Ocean::ALL.iter().map(|o| o.name()))
+                .collect();
+            let here = Ocean::at(self.seed, at.x, at.z)
+                .map_or_else(|| biome::biome(self.seed, at.x, at.z).name(), |o| o.name());
             return format!("this is {here}; /find [{}]", names.join("|"));
         };
-        let Some((x, z)) = biome::nearest(self.seed, at.x, at.z, want) else {
-            return format!("no {} anywhere near", want.name());
+        let Some((x, z)) = found else {
+            return format!("no {name} anywhere near");
         };
         let (dx, dz) = (x - at.x, z - at.z);
         let far = (dx * dx + dz * dz).sqrt() / 100.0;
         if far < 1.0 {
-            return format!("this is {}", want.name());
+            return format!("this is {name}");
         }
         // North is along -z.
         let turn = dx.atan2(-dz) / std::f64::consts::FRAC_PI_4;
@@ -1487,8 +1496,7 @@ impl Server {
         ];
         let way = WAYS[(turn.round() as i64).rem_euclid(8) as usize];
         format!(
-            "{}: {far:.0} m {way}, at x {:.0}, z {:.0}",
-            want.name(),
+            "{name}: {far:.0} m {way}, at x {:.0}, z {:.0}",
             x / 100.0,
             z / 100.0
         )
@@ -2342,12 +2350,18 @@ impl Server {
                 }
             })
             .collect();
+        self.physics
+            .set_sea(self.seed, self.weather_secs(), self.forced.map(|f| f.0));
         for &r in &regions {
+            let mut r = r;
+            if self.physics.rough_at(r) {
+                use superbrick_common::{swell, worldgen::SEA_LEVEL};
+                r.min.y = r.min.y.min(SEA_LEVEL - swell::FULL_DEPTH as i64);
+                r.max.y = r.max.y.max(SEA_LEVEL + 1);
+            }
             self.load_around(r);
         }
         self.physics.sync_statics(&self.reg, &self.world, &regions);
-        self.physics
-            .set_sea(self.seed, self.weather_secs(), self.forced.map(|f| f.0));
         let players: Vec<(u32, DVec3)> = self
             .clients
             .iter()

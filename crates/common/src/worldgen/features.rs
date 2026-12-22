@@ -253,6 +253,13 @@ pub fn feature(wg: &WorldGen, cx: i64, cz: i64) -> Option<Vec<Piece>> {
     let ground_mid = wg.surface_height(mid.0, mid.1);
     let mut b = Build::new(s);
     let underwater = ground_mid < SEA_FLOOR;
+    if roll >= 86
+        && ground_mid < SEA_LEVEL - 40 * COURSE
+        && biome::Ocean::at(wg.seed, mid.0 as f64, mid.1 as f64) == Some(biome::Ocean::Cold)
+    {
+        drifting(&mut b, spot(16, 2), h);
+        return Some(b.out);
+    }
     if underwater {
         if biome::warm_water(wg.seed, mid.0 as f64, mid.1 as f64)
             && ground_mid > SEA_LEVEL - 30 * COURSE
@@ -548,6 +555,44 @@ fn iceberg(wg: &WorldGen, b: &mut Build, (x, z): (i64, i64), h: u64) -> Option<(
     }
     b.put("plate_4x4", x + i * STUD, y, z + j * STUD, 0, colour::SNOW);
     Some(())
+}
+
+/// An iceberg adrift on a cold ocean, most of it under water.
+fn drifting(b: &mut Build, (x, z): (i64, i64), h: u64) {
+    let slab = |b: &mut Build, inset: i64, y: i64, colour| {
+        // (Joined across by each course lying half over the last.)
+        let n = 2 - 2 * inset / 8;
+        for j in 0..n {
+            for i in 0..n {
+                let at = |k: i64| (inset + 8 * k) * STUD;
+                b.put("brick_8x8", x + at(i), y, z + at(j), 0, colour);
+            }
+        }
+    };
+    let deep = 4 + (h >> 20) as i64 % 4;
+    for k in 0..deep {
+        // The middle one ties the four round it together.
+        slab(
+            b,
+            if k % 2 == 0 { 0 } else { 4 },
+            SEA_LEVEL - (deep - k) * COURSE,
+            colour::ICE,
+        );
+    }
+    let mut y = SEA_LEVEL;
+    let tall = 1 + (h >> 24) as i64 % 3;
+    for k in 0..tall {
+        slab(b, if (deep + k) % 2 == 0 { 0 } else { 4 }, y, colour::ICE);
+        y += COURSE;
+    }
+    slab(b, 4, y, colour::ICE);
+    y += COURSE;
+    let (i, j) = (4 + (h >> 28) as i64 % 5, 4 + (h >> 32) as i64 % 5);
+    for _ in 0..(h >> 36) % 4 {
+        b.put("brick_4x4", x + i * STUD, y, z + j * STUD, 0, colour::ICE);
+        y += COURSE;
+    }
+    b.put("plate_4x4", x + i * STUD, y, z + j * STUD, 0, colour::SNOW);
 }
 
 /// A pillar the wind has left standing, in the bands of the rock around,

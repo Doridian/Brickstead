@@ -117,6 +117,8 @@ pub struct WeatherState {
     tops: HashMap<SectionPos, (Seen, Box<[i16]>)>,
     /// The cell the heightmap was centred on and when.
     roofs_at: Option<(i64, i64)>,
+    /// As last worked out (`View::roofs`).
+    tops_now: Option<(DVec3, Vec<f32>)>,
     roofs_in: f64,
     secs: f64,
     snowed: [f64; 2],
@@ -167,6 +169,7 @@ impl WeatherState {
             rng: Rng::default(),
             tops: HashMap::new(),
             roofs_at: None,
+            tops_now: None,
             roofs_in: 0.0,
             secs: 0.0,
             snowed: [0.0; 2],
@@ -269,6 +272,9 @@ impl WeatherState {
         let wet = (wet + dt * (rain / SOAK - (1.0 - rain) / DRY)).clamp(0.0, 1.0);
         self.wet = Some(wet);
         let roofs = world.and_then(|(reg, w)| self.roofs(dt, cam, reg, w));
+        if roofs.is_some() {
+            self.tops_now.clone_from(&roofs);
+        }
         self.muffled += (self.roofed - self.muffled) * (1.0 - (-dt / 0.4).exp()) as f32;
         let flash = self.strike.map_or(0.0, |s| flash(s.age)) * left;
         // (There's no land to have them under the ground.)
@@ -296,6 +302,17 @@ impl WeatherState {
             },
             sounds,
         )
+    }
+
+    /// How high what stands at (x, z) reaches, if that's near the camera.
+    pub fn top(&self, x: f64, z: f64) -> Option<f64> {
+        let (from, tops) = self.tops_now.as_ref()?;
+        let cell = |v: f64| {
+            let c = (v / ROOF_CELL as f64).floor();
+            (0.0..ROOF_CELLS as f64).contains(&c).then_some(c as usize)
+        };
+        let top = tops[cell(z - from.z)? * ROOF_CELLS + cell(x - from.x)?];
+        (top > f32::MIN).then_some(top as f64)
     }
 
     /// How loud each ambience is now: rain by how hard it falls, softer
@@ -532,6 +549,16 @@ pub fn sky(mut sky: crate::sky::Sky, view: &View) -> (crate::sky::Sky, f32) {
     sky.colour += Vec3::new(0.55, 0.6, 0.8) * f * 0.6;
     sky.ambient += f * 0.8;
     (sky, 1.0 + 3.0 * rain)
+}
+
+/// How hard the wind blows in `view`, 0 to 1, by its clouds, rain and
+/// storms; in gusts.
+pub fn wind(view: &View) -> f32 {
+    let [cover, rain, _, storm] = view.here;
+    let blows = 0.10 + 0.16 * cover + 0.2 * rain + 0.5 * storm.max(view.blizzard);
+    let t = view.secs as f32;
+    let gust = 0.5 + 0.25 * (0.61 * t).sin() + 0.25 * (0.23 * t + 1.7 * (0.11 * t).sin()).sin();
+    (blows * (0.55 + 0.8 * gust)).clamp(0.0, 1.0)
 }
 
 /// The depths' `sky` in a storm of embers: all aglow, and flickering.

@@ -96,16 +96,16 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
         share = f32((top >> (3u * corner)) & 7u) / 7.0;
         // Flat again before far terrain (flat) takes over.
         let fade = 1.0 - smoothstep(0.5 * g.lod_fade.x, g.lod_fade.x, length(rel));
-        swell = share * fade;
+        swell = surge_part(share);
         let still = rel.y;
         let at_sea = abs(rel.y - g.shore.x) < 0.5;
-        rel.y += surge(rel.xz, share) * fade * rides_surge(rel);
+        rel.y += surge(rel.xz, share) * rides_surge(rel);
         if at_sea {
             rel.y += breakers(rel.xz).x * fade;
         }
         // Wakes and splashes, smoothed to suit the 40-unit quads; flat at
         // the shore (where the swell is too), so the water meets it.
-        rel.y += min(swell * 3.0, 1.0) * waves_at(rel.xz).y * (1.0 - ice_at(rel.xz));
+        rel.y += min(share * 3.0, 1.0) * fade * waves_at(rel.xz).y * (1.0 - ice_at(rel.xz));
         swell_rise = rel.y - still;
     } else if water && face != 3u && d.origin.w == 1.0 {
         // A wall's top rides as the top beside it does; its foot stays on
@@ -114,9 +114,18 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
         let along = select(c.y, c.x, up);
         let tall = select(size.y, size.x, up);
         if along > 0.5 {
-            let fade = 1.0 - smoothstep(0.5 * g.lod_fade.x, g.lod_fade.x, length(rel));
-            rel.y += max(surge(rel.xz, 0.0) * fade * rides_surge(rel), -tall);
+            rel.y += max(surge(rel.xz, 0.0) * rides_surge(rel), -tall);
         }
+    }
+    // The sea far off (`SEA_TOP` in lod.rs), on the same waves. (Its level,
+    // to the nearest cell in the mesh, set right.)
+    let far_sea = water && face == 2u && d.origin.w != 1.0 && (top & 0x1000u) != 0u;
+    if far_sea {
+        let k = u32(c.x + 2.0 * c.y);
+        share = f32((top >> (3u * select(k, 5u - k, k >= 2u))) & 7u) / 7.0;
+        swell = surge_part(share);
+        swell_rise = surge(rel.xz, share);
+        rel.y = g.shore.x + swell_rise;
     }
 
     // The lava sea's slow swell: its top, and the walls that meet it.
@@ -145,7 +154,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
 
     var calm = SMALL_WATER;
     if water && face == 2u && abs(rel.y - swell_rise - g.shore.x) < max(d.origin.w, 0.5) {
-        calm = mix(SMALL_WATER, 1.0, select(1.0, share, d.origin.w == 1.0));
+        calm = mix(SMALL_WATER, 1.0, select(1.0, share, d.origin.w == 1.0 || far_sea));
     }
 
     if kind == AETHER_COLOUR {
@@ -791,12 +800,14 @@ struct FarWater {
     refl: vec3<f32>,
     glint: vec3<f32>,
     normal: vec3<f32>,
+    // How foamy it is, 0 to 1.
+    foam: f32,
 }
 
 fn far_water(in: VsOut, footprint: f32) -> FarWater {
     let to_eye = normalize(-in.rel);
     let xz = in.rel.xz + g.water.yz;
-    let s = wave_slope(xz, g.water.x, footprint) * in.waters.y;
+    let s = wave_slope(xz, g.water.x, footprint) * in.waters.y + in.waters.x * swell_slope(in.rel.xz);
     let n = normalize(vec3(-s.x, 1.0, -s.y));
     let rough = unseen_waves(xz, footprint, in.waters.y);
     let fresnel = 0.02 + 0.98 * pow(1.0 - clamp(dot(n, to_eye) + rough, 0.0, 1.0), 5.0);
@@ -804,12 +815,14 @@ fn far_water(in: VsOut, footprint: f32) -> FarWater {
     let sun_dir = normalize(g.sun.xyz + vec3(0.0, 1e-4, 0.0));
     let sun_strength = length(g.sun.xyz);
     let glint = sun_on_water(refl, xz, footprint);
-    let deep = WATER_DEEP * (g.sun.w * 1.5 + max(sun_dir.y, 0.0) * sun_strength + DARK);
-    return FarWater(deep, fresnel, normalize(refl + vec3(0.0, rough, 0.0)), glint, n);
+    let deep = water_deep() * (g.sun.w * 1.5 + max(sun_dir.y, 0.0) * sun_strength + DARK);
+    let foam = 0.9 * lace(xz, whitecaps(in.rel.xz) * min(in.waters.x, 1.0), footprint);
+    return FarWater(deep, fresnel, normalize(refl + vec3(0.0, rough, 0.0)), glint, n, foam);
 }
 
 fn far_water_colour(w: FarWater, reflected: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
-    return fogged(w.deep * (1.0 - w.fresnel) + reflected * w.fresnel + w.glint, rel);
+    let sea = w.deep * (1.0 - w.fresnel) + reflected * w.fresnel + w.glint;
+    return fogged(mix(sea, vec3(0.9) * (g.sun.w + 0.3), w.foam), rel);
 }
 
 // Far terrain's water again, over itself, with what it reflects of the
@@ -891,7 +904,7 @@ fn water(in: VsOut, front: bool, footprint: f32) -> vec4<f32> {
                     let e = 10.0;
                     s += vec2(breakers(in.rel.xz + vec2(e, 0.0)).x - roll.x, breakers(in.rel.xz + vec2(0.0, e)).x - roll.x) / e;
                 }
-                let caps = whitecaps(in.rel.xz) * in.waters.x;
+                let caps = whitecaps(in.rel.xz) * min(in.waters.x, 1.0);
                 churn = max(churn, 0.95 * lace(xz, max(roll.y, caps), footprint));
             }
         }
@@ -1005,7 +1018,7 @@ fn water(in: VsOut, front: bool, footprint: f32) -> vec4<f32> {
     // In a cave, only what light reaches it.
     let glow = glow_of(lit);
     let light = (g.sun.w * 1.5 + max(sun_dir.y, 0.0) * sun_strength * sunlit) * lit.x * lit.x + DARK + dot(glow, vec3(0.33));
-    let deep = WATER_DEEP * light;
+    let deep = water_deep() * light;
     // A thin line of it where the water meets what's in it (the sea's
     // swash draws its own up the beach, `swash`).
     let foam = max((1.0 - smoothstep(0.0, 1.5, thick))

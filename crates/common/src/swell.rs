@@ -4,8 +4,9 @@
 //!
 //! A few travelling waves at deep-water speeds, all running roughly the
 //! way the weather's wind blows, as high as the weather there is rough
-//! (times a roughness of the waters, 1 everywhere for now: rougher seas
-//! can come later). They die down where the water is shallow and next to
+//! and the waters are open: out on the great oceans two longer ones run
+//! under them, metres high in a storm, whose crests break and can roll a
+//! ship over. They die down where the water is shallow and next to
 //! anything standing in it, by a factor worked out on a grid of `CELL`
 //! units: each grid corner takes the least of the four cells round it,
 //! each cell the least of its stud columns (by how deep the water is
@@ -21,15 +22,17 @@ use crate::weather::{Look, WIND};
 pub const GRAVITY: f64 = 1100.0;
 /// The calm-down grid, in units (4 studs).
 pub const CELL: i64 = 40;
-/// Water this deep (units) or more has the whole swell.
-pub const FULL_DEPTH: f64 = 80.0;
-/// Waves: angle off the wind (radians), length (units), share of the
-/// first's height.
-const WAVES: [(f64, f64, f64); 4] = [
-    (0.0, 1700.0, 1.0),
-    (0.45, 1100.0, 0.55),
-    (-0.5, 780.0, 0.4),
-    (0.9, 560.0, 0.25),
+/// Water this deep (units) or more has the whole of the highest swell.
+pub const FULL_DEPTH: f64 = 600.0;
+/// Waves: angle off the wind (radians), length (units), share of the wind
+/// waves' height, and of the great oceans' heave.
+const WAVES: [(f64, f64, f64, f64); 6] = [
+    (0.0, 1700.0, 1.0, 0.0),
+    (0.45, 1100.0, 0.55, 0.0),
+    (-0.5, 780.0, 0.4, 0.0),
+    (0.9, 560.0, 0.25, 0.0),
+    (0.1, 5200.0, 0.0, 1.0),
+    (-0.25, 3400.0, 0.0, 0.65),
 ];
 pub const COUNT: usize = WAVES.len();
 
@@ -50,26 +53,38 @@ pub fn strength(look: Look, roughness: f64) -> f64 {
     (2.5 + 2.5 * l(look.cover) + 3.0 * l(look.rain) + 3.0 * l(look.storm)) * roughness
 }
 
-/// How rough the waters at (x, z) are: 1 everywhere, for now.
-pub fn roughness(_seed: u64, _x: f64, _z: f64) -> f64 {
-    1.0
+/// How rough the waters at (x, z) are: 1, and more on the great oceans.
+pub fn roughness(seed: u64, x: f64, z: f64) -> f64 {
+    1.0 + 2.3 * crate::worldgen::biome::vastness(seed, x, z)
+}
+
+/// How high (units) the long waves of the great oceans are in weather
+/// `look`: a slow heave when it's fair, over a metre in a storm.
+fn heave(look: Look) -> f64 {
+    let l = |v: f32| v.clamp(0.0, 1.0) as f64;
+    12.0 + 8.0 * l(look.cover) + 25.0 * l(look.rain) + 95.0 * l(look.storm)
 }
 
 impl Sea {
     /// The swell with its first wave `strength` units high.
     pub fn new(strength: f64) -> Self {
+        Self::rough(strength, 0.0)
+    }
+
+    /// As that, with the longest wave `heave` units high.
+    pub fn rough(strength: f64, heave: f64) -> Self {
         let wind = WIND.1.atan2(WIND.0);
         let mut sea = Sea {
             k: [(0.0, 0.0); COUNT],
             omega: [0.0; COUNT],
             amp: [0.0; COUNT],
         };
-        for (i, &(turn, length, share)) in WAVES.iter().enumerate() {
+        for (i, &(turn, length, wind_waves, long)) in WAVES.iter().enumerate() {
             let kl = std::f64::consts::TAU / length;
             let a = wind + turn;
             sea.k[i] = (kl * a.cos(), kl * a.sin());
             sea.omega[i] = (GRAVITY * kl).sqrt();
-            sea.amp[i] = strength * share;
+            sea.amp[i] = strength * wind_waves + heave * long;
         }
         sea
     }
@@ -77,7 +92,11 @@ impl Sea {
     /// The swell at (x, z) at `secs` on the weather clock, in weather
     /// `look` (seed for the waters' roughness).
     pub fn at(seed: u64, x: f64, z: f64, look: Look) -> Self {
-        Self::new(strength(look, roughness(seed, x, z)))
+        let vast = crate::worldgen::biome::vastness(seed, x, z);
+        Self::rough(
+            strength(look, roughness(seed, x, z)),
+            if vast > 0.0 { vast * heave(look) } else { 0.0 },
+        )
     }
 
     /// Each wave's phase at (x, z) at `secs`, wrapped to a turn.
@@ -95,11 +114,21 @@ impl Sea {
     }
 
     /// How much of the swell the sea has where its `share` is that (0 at
-    /// a shore, 1 out in deep water): at the water's edge never more than
-    /// a `SURGE`, so in a storm it isn't lifted off the beach.
+    /// a shore, 1 out in deep water): never higher than the water there is
+    /// deep, and at its edge never more than a `SURGE`, so in a storm it
+    /// isn't lifted off the beach.
     pub fn part(&self, share: f64) -> f64 {
-        let edge = (SURGE / self.most().max(0.1)).min(1.0);
-        edge + (1.0 - edge) * share
+        ((SURGE + DEEP_HIGH * share.powi(3)) / self.most().max(0.1)).min(1.0)
+    }
+
+    /// How hard the sea is breaking where it stands `height` over its level
+    /// (0 to 1): only the highest crests of the great oceans' storms do.
+    pub fn breaking(&self, height: f64) -> f64 {
+        let most = self.most();
+        if most <= BREAKS.0 {
+            return 0.0;
+        }
+        smoothstep(BREAKS.0, BREAKS.1, most) * smoothstep(0.35, 0.6, height / most)
     }
 
     /// The highest the swell can raise the surface.
@@ -112,7 +141,7 @@ impl Sea {
     /// where the sea freezes over.
     pub fn felt(seed: u64, x: f64, z: f64, look: Look) -> Self {
         use crate::worldgen::biome;
-        if biome::biome(seed, x, z).frozen() {
+        if biome::icebound(seed, x, z) {
             return Self::new(0.0);
         }
         let mut sea = Self::at(seed, x, z, look);
@@ -123,19 +152,77 @@ impl Sea {
         sea
     }
 
+    /// The sea at (x, z) at `secs`: for its height there and how its water
+    /// moves.
+    pub fn there(&self, x: f64, z: f64, secs: f64) -> There<'_> {
+        let mut there = There {
+            sea: self,
+            turn: [(0.0, 0.0); COUNT],
+            height: 0.0,
+        };
+        for i in 0..COUNT {
+            if self.amp[i] > 0.0 {
+                let ph = self.k[i].0 * x + self.k[i].1 * z - self.omega[i] * secs;
+                there.turn[i] = ph.sin_cos();
+                there.height += self.amp[i] * there.turn[i].1;
+            }
+        }
+        there
+    }
+
+    /// How the water there moves (`There::motion`), `depth` units down.
+    pub fn motion(&self, x: f64, z: f64, secs: f64, depth: f64) -> DVec3 {
+        self.there(x, z, secs).motion(depth)
+    }
+}
+
+/// The sea at one place and time.
+#[derive(Clone, Copy, Debug)]
+pub struct There<'a> {
+    sea: &'a Sea,
+    /// Each wave's phase: its sine and cosine.
+    turn: [(f64, f64); COUNT],
+    /// How far (units) the open surface is raised.
+    pub height: f64,
+}
+
+impl There<'_> {
     /// How the water moves (units a second), `depth` units under its
     /// surface: round and round, along with a crest and back under a
     /// trough, less the deeper.
-    pub fn motion(&self, x: f64, z: f64, secs: f64, depth: f64) -> DVec3 {
-        let ph = self.phases(x, z, secs);
+    pub fn motion(&self, depth: f64) -> DVec3 {
         let mut v = DVec3::ZERO;
-        for (i, ph) in ph.into_iter().enumerate() {
-            let (kx, kz) = self.k[i];
+        for (i, (sin, cos)) in self.turn.into_iter().enumerate() {
+            if self.sea.amp[i] <= 0.0 {
+                continue;
+            }
+            let (kx, kz) = self.sea.k[i];
             let kl = (kx * kx + kz * kz).sqrt();
-            let fast = self.amp[i] * self.omega[i] * (-kl * depth.max(0.0)).exp();
-            v += fast * DVec3::new(ph.cos() * kx / kl, ph.sin(), ph.cos() * kz / kl);
+            let fast = self.sea.amp[i] * self.sea.omega[i] * (-kl * depth.max(0.0)).exp();
+            v += fast * DVec3::new(cos * kx / kl, sin, cos * kz / kl);
         }
         v
+    }
+
+    /// What a breaking crest adds to that: a roller, its water thrown
+    /// forward over the top and down in front, and up again behind. It's
+    /// what turns ships over.
+    pub fn roller(&self, depth: f64) -> DVec3 {
+        let breaks = self.sea.breaking(self.height);
+        if breaks <= 0.0 {
+            return DVec3::ZERO;
+        }
+        let way = DVec3::new(WIND.0, 0.0, WIND.1).normalize();
+        // How steeply the sea falls away ahead.
+        let falls: f64 = (0..COUNT)
+            .map(|i| {
+                let (kx, kz) = self.sea.k[i];
+                self.sea.amp[i] * self.turn[i].0 * (kx * way.x + kz * way.z)
+            })
+            .sum();
+        let front = (falls / 0.1).clamp(-1.0, 1.0);
+        let on = breaks * (-depth.max(0.0) / BREAKER_DEEP).exp();
+        on * (BREAKER * way - ROLL * front * DVec3::Y)
     }
 }
 
@@ -143,12 +230,30 @@ impl Sea {
 /// calm (`SURGE` in common.wgsl too).
 pub const SURGE: f64 = 7.0;
 /// The swell is never higher than this (units).
-pub const HIGHEST: f64 = 30.0;
+pub const HIGHEST: f64 = 335.0;
+/// How high it can stand in water `FULL_DEPTH` deep; less as the cube of
+/// the share where it's shallower (`DEEP_HIGH` in common.wgsl too), which is
+/// always less than how deep it is.
+const DEEP_HIGH: f64 = 350.0;
+/// Seas break from the first of these heights (units, at most), and wholly
+/// from the second (`BREAKS` in common.wgsl too).
+const BREAKS: (f64, f64) = (110.0, 260.0);
+/// How fast (units a second) a breaking crest throws its water forward, and
+/// how far down that goes.
+const BREAKER: f64 = 1000.0;
+const BREAKER_DEEP: f64 = 80.0;
+/// How fast it goes down in front, and up behind.
+const ROLL: f64 = 1200.0;
 
-/// How much of the swell water `depth` units deep has.
-pub fn calm(depth: f64) -> f64 {
-    let t = (depth / FULL_DEPTH).clamp(0.0, 1.0);
+fn smoothstep(e0: f64, e1: f64, x: f64) -> f64 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
+}
+
+/// The share of the swell (as `Sea::part` takes it) water `depth` units
+/// deep has.
+pub fn calm(depth: f64) -> f64 {
+    (depth / FULL_DEPTH).clamp(0.0, 1.0).sqrt()
 }
 
 /// A grid corner's share of the swell: the least of the four cells
@@ -236,7 +341,7 @@ mod tests {
         assert!((sea.part(0.0) * sea.most() - SURGE).abs() < 1e-9);
         assert_eq!(sea.part(1.0), 1.0);
         let crest = Sea {
-            amp: [10.0, 0.0, 0.0, 0.0],
+            amp: [10.0, 0.0, 0.0, 0.0, 0.0, 0.0],
             ..sea
         }
         .motion(0.0, 0.0, 0.0, 0.0);
@@ -248,9 +353,31 @@ mod tests {
     /// a cell blend its corners, agreeing along shared edges.
     #[test]
     fn the_swell_calms_near_shores() {
-        assert_eq!(cell_share([Some(500.0); 16]), 1.0);
-        assert_eq!(cell_share([Some(500.0), None]), 0.0);
+        assert_eq!(cell_share([Some(700.0); 16]), 1.0);
+        assert_eq!(cell_share([Some(700.0), None]), 0.0);
         assert!(cell_share([Some(20.0)]) < 0.2);
+        // However rough, no trough is deeper than the water.
+        let sea = Sea::rough(36.0, heave(Weather::Storm.look()));
+        assert!((250.0..HIGHEST).contains(&sea.most()), "{}", sea.most());
+        for d in 8..900 {
+            let d = d as f64;
+            assert!(sea.part(calm(d)) * sea.most() < d.max(SURGE + 1.0), "{d}");
+        }
+        assert_eq!(sea.part(1.0), 1.0);
+        // Its crests break; no other sea's do.
+        assert!(sea.breaking(0.7 * sea.most()) > 0.9);
+        let other = Sea::new(strength(Weather::Storm.look(), 1.0));
+        assert_eq!(other.breaking(other.most()), 0.0);
+        // Rollers go with the wind, down ahead of the crest and up behind.
+        let (mut down, mut up) = (0, 0);
+        for i in 0..4000 {
+            let (x, t) = (i as f64 * 53.0, i as f64 * 0.37);
+            let v = sea.there(x, 0.0, t).roller(0.0);
+            assert!(v.x >= 0.0 && other.there(x, 0.0, t).roller(0.0) == DVec3::ZERO);
+            down += (v.y < -100.0) as u32;
+            up += (v.y > 100.0) as u32;
+        }
+        assert!(down > 20 && up > 20, "{down} {up}");
         // Land in cell (0, 0): its corners calm, the next ring not.
         let cell = |cx: i64, cz: i64| if (cx, cz) == (0, 0) { 0.0 } else { 1.0 };
         assert_eq!(corner(cell, 1, 1), 0.0);

@@ -60,7 +60,8 @@ const STILL: f32 = 0.01;
 /// How strongly the water moves for `roughness` (`swell::roughness`):
 /// gentle at 1.
 pub fn strength(roughness: f64) -> f64 {
-    roughness
+    // (Rough waters have waves enough of their own.)
+    1.0 + 0.2 * (roughness - 1.0)
 }
 
 /// The cell (x, z) a point (units) is in.

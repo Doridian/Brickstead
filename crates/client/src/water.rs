@@ -417,7 +417,7 @@ impl Currents {
                 ));
                 let land = !sea && world.section(section).is_some();
                 let (ux, uz) = (x * stud, z * stud);
-                let ice = superbrick_common::worldgen::biome::biome(seed, ux, uz).frozen();
+                let ice = superbrick_common::worldgen::biome::icebound(seed, ux, uz);
                 if sea != self.sea[k] || ice != self.ice[k] || land != self.rock[k] {
                     self.rock[k] = land;
                     self.sea[k] = sea;

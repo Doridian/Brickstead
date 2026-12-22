@@ -112,6 +112,7 @@ impl Biome {
 
 const TEMP_SALT: u64 = 0x7e3b_0000_0000_0011;
 const WET_SALT: u64 = 0x3e7d_0000_0000_0012;
+const OCEAN_SALT: u64 = 0x0cea_0000_0000_0018;
 const CONTINENT_SALT: u64 = 0xc0a7_0000_0000_0013;
 const FLOOR_SALT: u64 = 0xf1a0_0000_0000_0014;
 const BLEND_SALT: u64 = 0xb1e4_0000_0000_0016;
@@ -125,6 +126,12 @@ const VARIETY: &[(f64, f64)] = &[(38_000.0, 1.0), (9000.0, 0.2)];
 /// Within this many units of the origin the climate turns mild.
 const MILD: f64 = 22_000.0;
 const CONTINENT: &[(f64, f64)] = &[(36000.0, 1.0), (11000.0, 0.45), (3000.0, 0.12)];
+/// Where the great oceans are: a kilometre and more across, with hardly an
+/// island in them. None near the origin.
+const OCEAN: &[(f64, f64)] = &[(170_000.0, 1.0), (50_000.0, 0.2)];
+const INLAND: f64 = 60_000.0;
+/// How much further down their floor is, in units.
+const OCEAN_DEEP: f64 = 600.0;
 /// The deep sea floor, in units, and how much it rolls.
 pub const OCEAN_FLOOR: f64 = -1100.0;
 const FLOOR_ROLL: &[(f64, f64)] = &[(3000.0, 160.0), (700.0, 50.0)];
@@ -136,9 +143,76 @@ fn smoothstep(e0: f64, e1: f64, x: f64) -> f64 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// How far out on a great ocean (x, z) is: 0 off them, 1 well out.
+pub fn vastness(seed: u64, x: f64, z: f64) -> f64 {
+    let home = (1.0 - (x * x + z * z) / (INLAND * INLAND)).max(0.0);
+    smoothstep(
+        0.1,
+        0.26,
+        fbm2(mix(seed ^ OCEAN_SALT), x, z, OCEAN) - 1.2 * home,
+    )
+}
+
+/// Whether the sea at (x, z) freezes over. The great oceans don't, however
+/// cold: ice drifts on them.
+pub fn icebound(seed: u64, x: f64, z: f64) -> bool {
+    biome(seed, x, z).frozen() && vastness(seed, x, z) < 0.3
+}
+
+/// A great ocean, by what its water's like.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ocean {
+    Any,
+    Cold,
+    Warm,
+}
+
+impl Ocean {
+    pub const ALL: [Ocean; 3] = [Ocean::Any, Ocean::Cold, Ocean::Warm];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Ocean::Any => "ocean",
+            Ocean::Cold => "cold-ocean",
+            Ocean::Warm => "warm-ocean",
+        }
+    }
+
+    /// The one (x, z) is well out on, if it is.
+    pub fn at(seed: u64, x: f64, z: f64) -> Option<Ocean> {
+        (vastness(seed, x, z) > 0.8).then(|| {
+            if biome(seed, x, z).frozen() {
+                Ocean::Cold
+            } else if warm_water(seed, x, z) {
+                Ocean::Warm
+            } else {
+                Ocean::Any
+            }
+        })
+    }
+
+    /// The nearest place to (x, z) well out on one like this.
+    pub fn nearest(self, seed: u64, x: f64, z: f64) -> Option<(f64, f64)> {
+        ring(x, z, |x, z| {
+            Ocean::at(seed, x, z).is_some_and(|o| self == Ocean::Any || o == self)
+                && oceanness(seed, x, z) > 0.99
+        })
+    }
+}
+
+/// How warm (1) or cold (-1) the water of the great ocean at (x, z) looks;
+/// 0 for other seas.
+pub fn water_warmth(seed: u64, x: f64, z: f64) -> f64 {
+    let v = vastness(seed, x, z);
+    if v <= 0.0 {
+        return 0.0;
+    }
+    (climate(seed, x, z).0 / 0.2).clamp(-1.0, 1.0) * v
+}
+
 /// How much of an ocean (x, z) is: 0 on land, 1 out at sea.
 pub fn oceanness(seed: u64, x: f64, z: f64) -> f64 {
-    let c = fbm2(mix(seed ^ CONTINENT_SALT), x, z, CONTINENT);
+    let c = fbm2(mix(seed ^ CONTINENT_SALT), x, z, CONTINENT) - 0.95 * vastness(seed, x, z);
     let home = (1.0 - (x * x + z * z) / (HOME * HOME)).max(0.0);
     smoothstep(-0.12, -0.42, c + home * 0.8)
 }
@@ -189,7 +263,8 @@ fn land_relief(seed: u64, x: f64, z: f64, wild: f64) -> Relief {
         return out;
     }
     let land = out.height;
-    let floor = OCEAN_FLOOR + fbm2(mix(seed ^ FLOOR_SALT), x, z, FLOOR_ROLL);
+    let floor = OCEAN_FLOOR - OCEAN_DEEP * vastness(seed, x, z)
+        + fbm2(mix(seed ^ FLOOR_SALT), x, z, FLOOR_ROLL);
     // Coasts shelve off: the land is pulled under, then down to the floor.
     out.height = land + (floor.min(land) - land) * sea;
     out.carve = None;
@@ -250,9 +325,22 @@ pub fn blended(seed: u64, x: f64, z: f64) -> Biome {
 /// The nearest place to (x, z) well inside `want`, on land, looking out
 /// some kilometres.
 pub fn nearest(seed: u64, x: f64, z: f64, want: Biome) -> Option<(f64, f64)> {
-    const STEP: f64 = 1500.0;
     const IN: f64 = 1000.0;
     let is = |x: f64, z: f64| biome(seed, x, z) == want;
+    ring(x, z, |x, z| {
+        is(x, z)
+            && is(x + IN, z)
+            && is(x - IN, z)
+            && is(x, z + IN)
+            && is(x, z - IN)
+            && oceanness(seed, x, z) < 0.1
+    })
+}
+
+/// The first place that `is` what's wanted, looking round (x, z) further and
+/// further out, some kilometres.
+fn ring(x: f64, z: f64, is: impl Fn(f64, f64) -> bool) -> Option<(f64, f64)> {
+    const STEP: f64 = 1500.0;
     (0..400i64).find_map(|r| {
         let far = r as f64 * STEP;
         let n = (r * 6).max(1);
@@ -261,14 +349,7 @@ pub fn nearest(seed: u64, x: f64, z: f64, want: Biome) -> Option<(f64, f64)> {
                 let a = k as f64 / n as f64 * std::f64::consts::TAU;
                 (x + far * a.cos(), z + far * a.sin())
             })
-            .find(|&(x, z)| {
-                is(x, z)
-                    && is(x + IN, z)
-                    && is(x - IN, z)
-                    && is(x, z + IN)
-                    && is(x, z - IN)
-                    && oceanness(seed, x, z) < 0.1
-            })
+            .find(|&(x, z)| is(x, z))
     })
 }
 
@@ -360,7 +441,7 @@ pub fn top_colour(seed: u64, x: i64, z: i64, h: i64, rock: bool) -> Colour {
         return c;
     }
     if h < SEA_LEVEL {
-        return if biome(seed, x as f64, z as f64).frozen() {
+        return if icebound(seed, x as f64, z as f64) {
             colour::ICE
         } else {
             colour::WATER
@@ -374,6 +455,34 @@ pub fn top_colour(seed: u64, x: i64, z: i64, h: i64, rock: bool) -> Colour {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Great oceans, cold and warm, are there to be found: big, open and
+    /// deep, and none by home.
+    #[test]
+    fn great_oceans_are_big_and_deep() {
+        for seed in [1, 7, 55] {
+            for want in Ocean::ALL {
+                let (x, z) = want
+                    .nearest(seed, 0.0, 0.0)
+                    .unwrap_or_else(|| panic!("{seed} {want:?}"));
+                assert!(x.hypot(z) > 0.5 * INLAND, "{seed}: {want:?} at {x} {z}");
+                assert!(!icebound(seed, x, z));
+                assert!(land_height(seed, x, z) < SEA_LEVEL as f64 - 1000.0);
+            }
+            // How much of the world, and how far across.
+            let (mut wet, mut runs, mut was) = (0, 0, false);
+            for i in 0..20_000 {
+                let v = vastness(seed, (i % 2000) as f64 * 1000.0, (i / 2000) as f64 * 3e5) > 0.8;
+                wet += v as u32;
+                runs += (v && !was) as u32;
+                was = v;
+            }
+            let part = wet as f64 / 20_000.0;
+            let across = wet as f64 * 1000.0 / runs.max(1) as f64;
+            assert!((0.08..0.4).contains(&part), "{seed}: {part}");
+            assert!(across > 30_000.0, "{seed}: {across}");
+        }
+    }
 
     /// Every biome is there to be found, big enough to travel through, and
     /// home is mild.

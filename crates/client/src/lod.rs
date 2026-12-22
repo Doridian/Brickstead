@@ -8,11 +8,13 @@
 //! Player edits don't show in the distance yet.
 
 use glam::{DVec2, DVec3, IVec2, IVec3};
-use superbrick_common::colour::{BARK, ROCK, SOIL};
+use superbrick_common::colour::{BARK, ROCK, SOIL, WATER};
 use superbrick_common::lattice::SECTION_SIZE;
 use superbrick_common::shape::Colour;
+use superbrick_common::swell;
+use superbrick_common::worldgen::SEA_LEVEL;
 use superbrick_common::worldgen::realms::{self, Isles, Layer, Sheet};
-use superbrick_common::worldgen::{Tree, WorldGen, rocks_in, towns, trees_in};
+use superbrick_common::worldgen::{Tree, WorldGen, biome, rocks_in, towns, trees_in};
 
 use crate::mesh::{Quad, SectionMesh, pack_pos};
 
@@ -101,8 +103,12 @@ pub struct LodMesh {
     pub lights: Vec<[f32; 4]>,
 }
 
+/// In a quad's upper bits (`terrain.wgsl`): a piece of the sea's top, its
+/// corners' shares of the swell under it.
+const SEA_TOP: u32 = 1 << 12;
+
 fn is_water_top(q: &Quad) -> bool {
-    (q.size >> 20) & 7 == 2 && q.colour == superbrick_common::colour::WATER.0 as u32
+    (q.size >> 20) & 7 == 2 && q.colour & 0xffff == superbrick_common::colour::WATER.0 as u32
 }
 
 impl LodMesh {
@@ -174,6 +180,8 @@ pub fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
     let mut tops = [0u16; B * B];
     // Side colour below each cell's top: earth, or a building's walls.
     let mut sides = [SOIL.0; B * B];
+    // Its share of the sea's swell, if it's sea.
+    let mut shares = [None::<f64>; B * B];
     for j in 0..B {
         for i in 0..B {
             let x = ox + (i as i64 - 1) * cell + cell / 2;
@@ -189,6 +197,9 @@ pub fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
             tops[j * B + i] = far.colour.0;
             // Under the sea, or a river's water, that's the top.
             let top = far.water.unwrap_or(far.height);
+            if far.water == Some(SEA_LEVEL) && far.colour == WATER {
+                shares[j * B + i] = Some(swell::calm((SEA_LEVEL - far.height) as f64));
+            }
             heights[j * B + i] = (top + cell / 2).div_euclid(cell);
         }
     }
@@ -210,6 +221,26 @@ pub fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
             size: u as u32 | (v as u32) << 10 | face << 20,
             colour: colour as u32,
         });
+    };
+    let share = |i: i64, j: i64| shares[(j + 1) as usize * B + (i + 1) as usize];
+    let sea = |i: i64, j: i64| share(i, j).is_some();
+    // A corner's, in sevenths: the least of the cells round it.
+    let corner = |i: i64, j: i64| -> u32 {
+        let least = [(i - 1, j - 1), (i, j - 1), (i - 1, j), (i, j)]
+            .into_iter()
+            .map(|(i, j)| share(i, j).unwrap_or(0.0))
+            .fold(1.0, f64::min);
+        (least * 7.0).round() as u32
+    };
+    // How many cells across the sea's pieces are at most: far off, only the
+    // great oceans have waves long enough to see.
+    let mid = (ox + 16 * cell, oz + 16 * cell);
+    let mut sea_tops = Vec::new();
+    let patch = match cell {
+        ..=80 => 80 / cell,
+        160 => 1,
+        _ if biome::vastness(wg.seed(), mid.0 as f64, mid.1 as f64) > 0.0 => 2,
+        _ => CELLS as i64,
     };
 
     // Tops (+Y: u is z, v is x), merged into rectangles of equal height.
@@ -238,7 +269,32 @@ pub fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
                     done[(jj * n + ii) as usize] = true;
                 }
             }
-            quad([i as i32, top, j as i32], d as i32, w as i32, 2, colour);
+            if !sea(i, j) {
+                quad([i as i32, top, j as i32], d as i32, w as i32, 2, colour);
+                continue;
+            }
+            // The sea in pieces small enough to follow its waves, and what
+            // share of them each corner has.
+            let mut jj = j;
+            while jj < j + d {
+                let dj = (patch - jj.rem_euclid(patch)).min(j + d - jj);
+                let mut ii = i;
+                while ii < i + w {
+                    let di = (patch - ii.rem_euclid(patch)).min(i + w - ii);
+                    let bits = [(0, 0), (0, dj), (di, dj), (di, 0)]
+                        .iter()
+                        .enumerate()
+                        .map(|(k, &(a, b))| corner(ii + a, jj + b) << (3 * k))
+                        .sum::<u32>();
+                    sea_tops.push(Quad {
+                        pos: pack_pos([ii as i32, top, jj as i32]),
+                        size: dj as u32 | (di as u32) << 10 | 2 << 20,
+                        colour: colour as u32 | (SEA_TOP | bits) << 16,
+                    });
+                    ii += di;
+                }
+                jj += dj;
+            }
         }
     }
 
@@ -261,7 +317,10 @@ pub fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
                 let edge = !(0..n).contains(&ni) || !(0..n).contains(&nj);
                 let ours = (top_colour(i, j), side_colour(i, j));
                 let theirs = (top_colour(ni, nj), side_colour(ni, nj));
-                if edge {
+                if edge && sea(i, j) && sea(ni, nj) {
+                    // (Nothing to hide between waves, but it would show
+                    // over their troughs.)
+                } else if edge {
                     out_spans[k as usize] = Some((0, top, ours));
                     if beyond > top {
                         in_spans[k as usize] = Some((top, beyond, theirs));
@@ -386,6 +445,7 @@ pub fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
         });
     }
 
+    quads.extend(sea_tops);
     // Water last, for the renderer to draw it again (`water_quads`).
     quads.sort_by_key(is_water_top);
     LodMesh {

@@ -50,7 +50,7 @@ use crate::threads::OnceLock;
 use crate::water::{Fluid, Span, Water};
 
 /// Bump whenever output changes for any input.
-pub const GEN_VERSION: u16 = 40;
+pub const GEN_VERSION: u16 = 41;
 
 /// The water surface, in units. Columns whose terrain ends below it are
 /// filled with water bricks up to here.
@@ -796,8 +796,7 @@ impl WorldGen {
                 let top = (h + PLATE / 2).div_euclid(PLATE) * PLATE;
                 let frozen = top < SEA_LEVEL
                     && level == SEA_LEVEL
-                    && biome::biome(self.seed, (px + STUD / 2) as f64, (pz + STUD / 2) as f64)
-                        .frozen();
+                    && biome::icebound(self.seed, (px + STUD / 2) as f64, (pz + STUD / 2) as f64);
                 let mut y = top.max(y_lo.div_euclid(PLATE) * PLATE);
                 while y < level.min(y_hi) {
                     if y >= y_lo && !blocked.contains(&(sx, y / PLATE, sz)) {

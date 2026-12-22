@@ -6,7 +6,11 @@
 //! - bubbles rising from the lava of volcanoes under the sea, wobbling up
 //!   to the surface, where they pop;
 //! - smoke drifting up out of volcanoes' craters on land;
-//! - spray jumping up white where a river's water lands below a fall.
+//! - spray jumping up white where a river's water lands below a fall;
+//! - what the wind carries off: leaves from the trees, a few on a fair day
+//!   and many in a storm, tumbling along until they land; in a gale bits of
+//!   grass and snow off the ground too, and spray off the great oceans'
+//!   breaking crests.
 //!
 //! Everything is meshed around the camera, so only what's within reach of
 //! it (half the grid) is drawn.
@@ -30,6 +34,10 @@ enum Kind {
     Bubble,
     Smoke,
     Spray,
+    /// A leaf (or a bit of grass) on the wind.
+    Leaf,
+    /// Snow blown off the ground, or spray off a wave.
+    Drift,
 }
 
 /// A volcano's lava pool, as particles see it: its middle, its radius
@@ -63,6 +71,17 @@ const GRAVITY: f64 = 1500.0;
 const SPRAY_LIFE: f64 = 0.6;
 const SPRAY_REACH: f64 = 450.0;
 
+/// How long leaves blow about, and snow and spray (seconds); how many there
+/// are at most; and how far from the camera they come loose (units).
+const LEAF_LIFE: f64 = 9.0;
+const DRIFT_LIFE: f64 = 1.6;
+const LEAVES: usize = 420;
+const BLOWN_FROM: f64 = 480.0;
+/// How far off (units, along an axis) particles are drawn (`mesh`).
+const DRAWN: f64 = 505.0;
+/// How many spots are tried for each leaf that's to come loose.
+const TRIES: f64 = 6.0;
+
 struct Particle {
     pos: DVec3,
     vel: DVec3,
@@ -79,6 +98,8 @@ impl Particle {
             Kind::Bubble => 30.0,
             Kind::Smoke => 7.0,
             Kind::Spray => SPRAY_LIFE,
+            Kind::Leaf => LEAF_LIFE,
+            Kind::Drift => DRIFT_LIFE,
         }
     }
 
@@ -89,7 +110,25 @@ impl Particle {
             Kind::Bubble => (3.0 + self.age * 0.3).min(6.0),
             Kind::Smoke => (8.0 + self.age * 5.0) * (1.0 - (self.age / 7.0).powi(4)),
             Kind::Spray => 3.0 * (1.0 - self.age / SPRAY_LIFE),
+            Kind::Leaf => 5.0 * ((LEAF_LIFE - self.age) / 0.8).min(1.0),
+            Kind::Drift => 4.0 * (1.0 - self.age / DRIFT_LIFE),
         }
+    }
+
+    /// Its sides now, in units: leaves are thin, and turn over and over as
+    /// they fly.
+    fn sides(&self) -> [i32; 3] {
+        let s = self.size().round() as i32;
+        let mut sides = [s; 3];
+        if self.kind == Kind::Leaf {
+            let turn = if self.vel == DVec3::ZERO {
+                1
+            } else {
+                (self.age * 5.0 + self.vel.z * 0.02).rem_euclid(3.0) as usize
+            };
+            sides[turn] = s.min(1);
+        }
+        sides
     }
 }
 
@@ -100,6 +139,8 @@ pub struct Particles {
     rng: u64,
     /// Where the camera is, which the mesh is built around.
     focus: Option<DVec3>,
+    /// The wind (units a second).
+    wind: DVec3,
 }
 
 impl Particles {
@@ -134,6 +175,21 @@ impl Particles {
                 }
                 Kind::Smoke => {
                     p.vel.y *= 1.0 - 0.1 * dt;
+                }
+                // (One lying still has landed.)
+                Kind::Leaf if p.vel == DVec3::ZERO => {}
+                Kind::Leaf => {
+                    // Each its own way, swirling.
+                    let own = p.colour as f64 + (LEAF_LIFE + p.pos.y) * 0.01;
+                    let (a, b) = (p.age * 2.6 + own, p.age * 1.7 + 2.0 * own);
+                    let swirl = DVec3::new(a.sin(), 0.7 * b.sin(), a.cos())
+                        * (30.0 + 0.22 * self.wind.length());
+                    let to = 0.6 * self.wind + swirl - DVec3::Y * 45.0;
+                    p.vel += (to - p.vel) * (2.5 * dt).min(1.0);
+                }
+                Kind::Drift => {
+                    let to = 1.2 * self.wind - DVec3::Y * 60.0;
+                    p.vel += (to - p.vel) * (3.0 * dt).min(1.0);
                 }
             }
             if p.kind != Kind::Bubble {
@@ -220,6 +276,102 @@ impl Particles {
         }
     }
 
+    /// Let the wind, blowing as `hard` as that (0 to 1), carry things off
+    /// round the camera at `cam` for `dt` seconds: from the `tops` of what
+    /// stands in `terrain`, where they land again.
+    pub fn blow(
+        &mut self,
+        cam: DVec3,
+        hard: f64,
+        tops: &crate::weather::WeatherState,
+        terrain: &crate::terrain::Terrain,
+        dt: f64,
+    ) {
+        use superbrick_common::colour::Finish;
+        use superbrick_common::weather::WIND;
+        self.focus = Some(cam);
+        let way = DVec3::new(WIND.0, 0.0, WIND.1).normalize();
+        self.wind = way * (40.0 + 800.0 * hard);
+        let brick = |at: DVec3, deep: i64| {
+            let min = at.floor().as_i64vec3();
+            let region = superbrick_common::lattice::WorldBox {
+                min: min - glam::I64Vec3::new(0, deep, 0),
+                max: min + glam::I64Vec3::ONE,
+            };
+            let mut found = None;
+            let reg = terrain.registry();
+            terrain.world().query(reg, region, |_, b| {
+                // (Not flowers and grass.)
+                if reg.get(b.kind.shape).is_some_and(|s| !s.is_soft()) {
+                    found = Some(b.kind.colour);
+                }
+            });
+            found
+        };
+        // What's blown past where it could be drawn makes room for more.
+        self.list.retain(|p| {
+            !matches!(p.kind, Kind::Leaf | Kind::Drift) || (p.pos - cam).abs().max_element() < DRAWN
+        });
+        let mut blown = 0;
+        for p in &mut self.list {
+            if !matches!(p.kind, Kind::Leaf | Kind::Drift) {
+                continue;
+            }
+            blown += 1;
+            if p.kind == Kind::Leaf && p.vel != DVec3::ZERO && p.age > 0.5 {
+                // Landed, or in the water: there a moment longer.
+                if brick(p.pos, 1).is_some() {
+                    p.vel = DVec3::ZERO;
+                    p.age = p.age.max(LEAF_LIFE - 2.5);
+                }
+            }
+        }
+        // More than evenly more of them the harder it blows.
+        let n = TRIES * 420.0 * hard.powf(1.6) * dt;
+        let count = n.floor() as usize + (self.next() < n.fract()) as usize;
+        for _ in 0..count.min(120) {
+            if blown >= LEAVES || self.list.len() >= MAX {
+                return;
+            }
+            let (dx, dz) = (2.0 * self.next() - 1.0, 2.0 * self.next() - 1.0);
+            // (More from upwind, so they come past.)
+            let at = cam + DVec3::new(dx, 0.0, dz) * BLOWN_FROM - way * 60.0;
+            let mut push = |s: &mut Self, y: f64, colour: u16, kind| {
+                let up = 30.0 + 90.0 * s.next();
+                s.list.push(Particle {
+                    pos: at.with_y(y),
+                    vel: 0.5 * s.wind + DVec3::Y * up,
+                    age: 0.0,
+                    colour,
+                    kind,
+                });
+                blown += 1;
+            };
+            // Most spots have no tree, so there are many tries for leaves,
+            // and what lies all over is picked up at only some of them.
+            let some = self.next() * TRIES < 1.0;
+            if let Some(y) = terrain.breaking_at(at.x, at.z).filter(|_| some) {
+                push(self, y + 4.0, colour::WHITE.0, Kind::Drift);
+                continue;
+            }
+            let Some(top) = tops.top(at.x, at.z).filter(|t| (t - cam.y).abs() < DRAWN) else {
+                continue;
+            };
+            let Some(c) = brick(at.with_y(top), 14) else {
+                continue;
+            };
+            let y = top + 3.0;
+            match colour::finish(c) {
+                Finish::Leaf => push(self, y, c.0, Kind::Leaf),
+                Finish::Turf if some && hard > 0.45 && self.next() < 0.35 => {
+                    push(self, y, c.0, Kind::Leaf);
+                }
+                _ if some && c == colour::SNOW && hard > 0.35 => push(self, y, c.0, Kind::Drift),
+                _ => {}
+            }
+        }
+    }
+
     /// Where to draw the particles and their mesh, if there are any.
     pub fn mesh(&self) -> Option<(DVec3, SectionMesh)> {
         let first = self.list.first()?;
@@ -234,26 +386,29 @@ impl Particles {
         };
         let mut mesh = SectionMesh::default();
         for p in &self.list {
-            let s = (p.size() / step).round() as i32;
+            let sides = p.sides();
+            let s = sides.into_iter().max().unwrap_or(0);
             let c = ((p.pos - origin) / step).round().as_ivec3();
             if s < 1 || c.min_element() < s || c.max_element() + s >= 1023 {
                 continue;
             }
             let [x, y, z] = (c - s / 2).to_array();
+            let [w, h, d] = sides;
             let colour = p.colour as u32;
-            // The six faces: (corner, face index); u and v are both `s`.
+            // The six faces: (corner, face index, its sides along u and v:
+            // the two axes after its own).
             let faces = [
-                ([x + s, y, z], 0),
-                ([x, y, z], 1),
-                ([x, y + s, z], 2),
-                ([x, y, z], 3),
-                ([x, y, z + s], 4),
-                ([x, y, z], 5),
+                ([x + w, y, z], 0, h, d),
+                ([x, y, z], 1, h, d),
+                ([x, y + h, z], 2, d, w),
+                ([x, y, z], 3, d, w),
+                ([x, y, z + d], 4, w, h),
+                ([x, y, z], 5, w, h),
             ];
-            for (corner, face) in faces {
+            for (corner, face, u, v) in faces {
                 mesh.quads.push(Quad {
                     pos: pack_pos(corner),
-                    size: s as u32 | (s as u32) << 10 | face << 20,
+                    size: u as u32 | (v as u32) << 10 | face << 20,
                     colour,
                 });
             }

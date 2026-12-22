@@ -453,7 +453,7 @@ fn dust(dir: vec3<f32>) -> vec3<f32> {
 const AURORA_TILE = 240000.0;
 const AURORA_TALL = 14000.0;
 const AURORA_FAR = 110000.0;
-const AURORA_STEPS = 28;
+const AURORA_STEPS = 40;
 
 // How wide a curtain is, in its map's values.
 const AURORA_WIDE = 0.045;
@@ -463,7 +463,9 @@ const AURORA_WIDE = 0.045;
 // they drift.
 fn aurora_across(p: vec2<f32>) -> f32 {
     let drift = layers.glide.yz;
-    let q = p + (map_at(p * 2.0 + drift).gb - 0.5) * 0.02;
+    // (Nothing in it's finer than the steps taken through it.)
+    let bend = vec2(map_at(p * 2.0 + drift).g, map_at(p * 2.0 + drift + 0.37).g) - 0.5;
+    let q = p + bend * 0.03;
     return 0.62 * map_at(q * vec2(1.0, 2.0) + drift.yx).g + 0.38 * map_at(q * vec2(3.0, 2.0) - drift * 2.0 + 0.3).g - 0.5;
 }
 
@@ -481,13 +483,14 @@ fn aurora_middle(s: f32) -> f32 {
     return -AURORA_WIDE * AURORA_WIDE * q * q * q / 6.0;
 }
 
-// Its light at `p` (in its pattern) on a curtain, `f` of the way up it.
-fn aurora_at(p: vec2<f32>, f: f32) -> vec3<f32> {
+// Its light at `p` (in its pattern) on a curtain, `f` of the way up it, its
+// rays blurred together by `blur` (0 to 1).
+fn aurora_at(p: vec2<f32>, f: f32, blur: f32) -> vec3<f32> {
     let drift = layers.glide.yz;
     let bend = map_at(p * 2.0 + drift).gb - 0.5;
     // Rays up it that run along it, and stretches where it's bright or gone,
     // with surges of light passing through.
-    let rays = map_at(p * 14.0 + bend * 0.7 + drift * 11.0).b;
+    let rays = mix(map_at(p * 14.0 + bend * 0.7 + drift * 11.0).b, 0.5, blur);
     let glow = smoothstep(0.3, 0.7, map_at(p * 2.0 - drift * 3.0 + 0.4).g);
     let surge = 0.65 + 0.6 * smoothstep(0.35, 0.8, map_at(p * 5.0 + drift.yx * 17.0).g);
     let up = exp(-f * (5.2 - 3.4 * rays)) * smoothstep(0.0, 0.1, f) * (1.0 - smoothstep(0.8, 1.0, f));
@@ -523,7 +526,7 @@ fn aurora(dir: vec3<f32>, scene: f32) -> vec3<f32> {
     let way = dir.xz / flat;
     let ends = vec2(abs(foot), abs(foot + AURORA_TALL));
     let within_it = foot * (foot + AURORA_TALL) <= 0.0;
-    let most = select(clamp(max(ends.x, ends.y) / max(min(ends.x, ends.y), 1.0), 1.2, 80.0), 80.0, within_it);
+    let most = select(clamp(max(ends.x, ends.y) / max(min(ends.x, ends.y), 1.0), 5.0, 80.0), 80.0, within_it);
     let grow = log(most) / f32(AURORA_STEPS);
     let last = t1 * flat;
     var line = floor(log(max(t0 * flat, last / most)) / grow) + 1.0;
@@ -555,7 +558,27 @@ fn aurora(dir: vec3<f32>, scene: f32) -> vec3<f32> {
             // (Not in one's eyes, and lost far off, where one stands
             // behind another down to the horizon.)
             let seen = smoothstep(0.0, 1500.0, t) * (1.0 - smoothstep(0.3 * AURORA_FAR, AURORA_FAR, t));
-            sum += aurora_at(here + dir.xz * t / AURORA_TILE, f) * seen * share * (to_t - from_t) / AURORA_TALL;
+            // Its rays are those of the nearest place along the middle of
+            // the curtain, wherever in it this step fell: they'd change
+            // with every move of the eye otherwise. Steps along it
+            // rather than through it pass many at once.
+            let e = 0.002;
+            var p = here + dir.xz * t / AURORA_TILE;
+            var across = vec2(0.0);
+            for (var n = 0; n < 2; n++) {
+                let s = aurora_across(p);
+                let rise = vec2(
+                    aurora_across(p + vec2(e, 0.0)) - aurora_across(p - vec2(e, 0.0)),
+                    aurora_across(p + vec2(0.0, e)) - aurora_across(p - vec2(0.0, e)),
+                ) / (2.0 * e);
+                let steep = max(length(rise), 1e-3);
+                across = rise / steep;
+                p += clamp(-s / steep, -0.006, 0.006) * across;
+            }
+            // (Of whole steps, though the last may be cut short.)
+            let along = abs(dot(way, vec2(-across.y, across.x))) * t * flat * grow / AURORA_TILE;
+            let blur = smoothstep(0.0008, 0.004, along);
+            sum += aurora_at(p, f, blur) * seen * share * (to_t - from_t) / AURORA_TALL;
         }
         from_t = to_t;
         from_s = to_s;

@@ -2191,7 +2191,12 @@ impl App {
             let (sky, fog) = crate::weather::sky(sky, &view);
             let (sky, fog) = crate::weather::realm_sky(sky, fog, self.camera.pos.y);
             let sky = crate::weather::firelight(sky, &view);
+            let wind = crate::weather::wind(&view) as f64;
             renderer.set_weather(view, fog);
+            if let Some(t) = self.session.terrain() {
+                self.particles
+                    .blow(self.camera.pos, wind, &self.weather, t, dt as f64);
+            }
             sky
         };
         self.particles.update(dt as f64);
@@ -2231,7 +2236,8 @@ impl App {
             let (x, z) = (view.pos.x, view.pos.z);
             let look = superbrick_common::weather::at(seed, x, z, secs, forced);
             let sea = superbrick_common::swell::Sea::at(seed, x, z, look);
-            renderer.set_swell(&sea, x, z, secs);
+            let warmth = superbrick_common::worldgen::biome::water_warmth(seed, x, z);
+            renderer.set_swell(&sea, (x, z), secs, warmth);
         }
         renderer.set_crosshair(self.view != View::Front);
         renderer.render(&view, sky);

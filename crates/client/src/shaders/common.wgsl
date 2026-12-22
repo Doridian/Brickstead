@@ -6,6 +6,9 @@ var<private> shaded: f32 = 1.0;
 // What's left of it on a lamp: enough to see its shape by.
 const GLOW_SHADED = 0.25;
 
+// How many waves the swell has (`swell::COUNT`).
+const SWELL_WAVES = 6;
+
 struct Globals {
     view_proj: mat4x4<f32>,
     // Camera-relative position to the sun's shadow map (clip space).
@@ -72,7 +75,7 @@ struct Globals {
     roofs: vec4<f32>,
     // The swell's waves (swell.rs): wave vector (x, z), height (units) and
     // phase at the camera.
-    swell: array<vec4<f32>, 4>,
+    swell: array<vec4<f32>, SWELL_WAVES>,
     // Wakes and splashes (waves.rs): the patch's corner (camera-relative x,
     // z), units across a cell, and 1 if there's a patch.
     waves: vec4<f32>,
@@ -271,13 +274,10 @@ fn breakers(xz: vec2<f32>) -> vec2<f32> {
     let turn = 0.6 + 0.4 * sin(dot(p, vec2(7.0, -6.0)) + g.water.x * TAU / 40.0);
     // One every 5 s, 230 units apart. (Whole numbers of them in CLOCK.)
     let u = fract(off / 230.0 + g.water.x / 5.0 + 0.4 * along);
-    var most = 0.0;
-    for (var i = 0; i < 4; i++) {
-        most += g.swell[i].z;
-    }
+    let most = swell_most();
     let strong = near * turn * (1.0 - ice_at(xz));
     let ridge = smoothstep(0.0, 0.24, u) * (1.0 - smoothstep(0.24, 0.8, u));
-    let high = (3.0 + 0.4 * most) * smoothstep(40.0, 130.0, off) * (1.0 - smoothstep(230.0, 390.0, off));
+    let high = (3.0 + 0.4 * min(most, 26.0)) * smoothstep(40.0, 130.0, off) * (1.0 - smoothstep(230.0, 390.0, off));
     let broken = 1.0 - smoothstep(120.0, 240.0, off);
     let foam = smoothstep(0.08, 0.2, u) * (1.0 - smoothstep(0.22, 0.95, u)) * broken
         * smoothstep(20.0, 50.0, off) * mix(0.65, 1.0, smoothstep(6.0, 20.0, most));
@@ -287,18 +287,26 @@ fn breakers(xz: vec2<f32>) -> vec2<f32> {
 // How foamy the open sea is at camera-relative `xz`: in a wind the highest
 // crests break, and leave foam behind them.
 fn whitecaps(xz: vec2<f32>) -> f32 {
-    var most = 0.0;
-    for (var i = 0; i < 4; i++) {
-        most += g.swell[i].z;
-    }
-    let wind = smoothstep(9.0, 22.0, most);
+    let most = swell_most();
+    let wind = smoothstep(0.3, 1.0, g.weather.y);
     if wind <= 0.0 {
         return 0.0;
     }
     let back = normalize(g.swell[0].xy);
-    let crest = swell_height(xz) / most;
-    let passed = swell_height(xz + back * 160.0) / most;
-    return wind * max(smoothstep(0.12, 0.6, crest), 0.6 * smoothstep(0.15, 0.7, passed)) * (1.0 - ice_at(xz));
+    let height = swell_height(xz);
+    let crest = height / most;
+    let passed = swell_height(xz + back * (160.0 + 1.6 * most)) / most;
+    var white = wind * max(smoothstep(0.12, 0.6, crest), 0.6 * smoothstep(0.15, 0.7, passed));
+    // Where a great ocean's crests break they're white all over, and streaked
+    // with foam all round.
+    let great = smoothstep(BREAKS.x, BREAKS.y, most);
+    if great > 0.0 {
+        white = max(white * (1.0 - 0.35 * great), great * max(smoothstep(0.3, 0.5, crest), 0.3));
+    }
+    // Not all along a crest at once.
+    let at = xz + g.water.yz;
+    let here = 0.6 * tiled_noise(at, 26.0) + 0.4 * tiled_noise(at, 90.0);
+    return white * smoothstep(0.3, 0.62, here + 0.12 * great) * (1.0 - ice_at(xz));
 }
 
 // Foam `much` of it (0 to 1) as lace: all of it where there's most, broken
@@ -311,26 +319,46 @@ fn lace(at: vec2<f32>, much: f32, footprint: f32) -> f32 {
     let drawn = (at + 9.0 * vec2(sin(at.y * 0.021), sin(at.x * 0.017)));
     let web = abs(foam_noise(drawn * 0.055) - 0.5) * 2.0;
     let fine = foam_noise(drawn * 0.21);
-    let n = mix(1.0 - 0.7 * web - 0.45 * fine, 0.45, smoothstep(4.0, 14.0, footprint));
-    return smoothstep(1.0 - much, 1.35 - 0.8 * much, n + 0.1 * much);
+    // (Too far off to see it's lace, it's as white as it's all together.)
+    let far = smoothstep(3.0, 11.0, footprint);
+    let n = 1.0 - 0.7 * web - 0.45 * fine;
+    let near = smoothstep(1.0 - much, 1.35 - 0.8 * much, n + 0.1 * much);
+    return mix(near, 0.6 * much * much, far);
+}
+
+// The highest the swell can raise the sea.
+fn swell_most() -> f32 {
+    var most = 0.0;
+    for (var i = 0; i < SWELL_WAVES; i++) {
+        most += g.swell[i].z;
+    }
+    return most;
+}
+
+// Wave `w` of the swell at camera-relative `xz`: how high it is there (far
+// off, where the sea's drawn in pieces too big for it, less and less) and
+// its phase.
+fn swell_wave(w: vec4<f32>, xz: vec2<f32>) -> vec2<f32> {
+    let off = length(xz) * length(w.xy) / TAU;
+    return vec2(w.z * (1.0 - smoothstep(4.0, 9.0, off)), dot(w.xy, xz) + w.w);
 }
 
 // How far the swell raises open water at camera-relative `xz`.
 fn swell_height(xz: vec2<f32>) -> f32 {
     var h = 0.0;
-    for (var i = 0; i < 4; i++) {
-        let w = g.swell[i];
-        h += w.z * cos(dot(w.xy, xz) + w.w);
+    for (var i = 0; i < SWELL_WAVES; i++) {
+        let w = swell_wave(g.swell[i], xz);
+        h += w.x * cos(w.y);
     }
     return h;
 }
 
-// Its slope there (d height / dx, d height / dz).
+// And its slope there.
 fn swell_slope(xz: vec2<f32>) -> vec2<f32> {
     var s = vec2(0.0);
-    for (var i = 0; i < 4; i++) {
-        let w = g.swell[i];
-        s -= w.z * sin(dot(w.xy, xz) + w.w) * w.xy;
+    for (var i = 0; i < SWELL_WAVES; i++) {
+        let w = swell_wave(g.swell[i], xz);
+        s -= w.x * sin(w.y) * g.swell[i].xy;
     }
     return s;
 }
@@ -357,6 +385,13 @@ const MAGMA_COLOUR = 42u;
 const WATER_CLEAR = vec3(45.0, 110.0, 170.0);
 // Light scattered back out of deep water.
 const WATER_DEEP = vec3(0.015, 0.09, 0.13);
+
+// As that's here: greener in a warm ocean, dark and grey in a cold one.
+fn water_deep() -> vec3<f32> {
+    let warm = g.lod_fade.w;
+    let other = select(vec3(0.016, 0.050, 0.072), vec3(0.008, 0.150, 0.165), warm > 0.0);
+    return mix(WATER_DEEP, other, abs(warm));
+}
 // How far (units along the view ray) the nearest water surface is at
 // each pixel, and how much of what's behind it it lets show besides what
 // the water takes out (the water pass writes them; far, and all, where
@@ -557,26 +592,24 @@ fn wetness(rel: vec3<f32>, flat_n: vec3<f32>, sky: f32) -> vec2<f32> {
 // At the least, how high (units) the sea surges up a beach at its
 // highest, however calm. (As `SURGE` in swell.rs.)
 const SURGE = 7.0;
+// (As in swell.rs.)
+const DEEP_HIGH = 350.0;
+const BREAKS = vec2(110.0, 260.0);
 
 // How much the swell is made more of: at least a `SURGE` at its highest.
 fn surge_scale() -> f32 {
-    var most = 0.0;
-    for (var i = 0; i < 4; i++) {
-        most += g.swell[i].z;
-    }
+    let most = swell_most();
     return max(1.0, SURGE / max(most, 0.1));
 }
 
 // How much of the swell the sea has where its share of it is `share` (0 at
-// a shore, 1 out in deep water): at the water's edge a `SURGE` and no more,
+// a shore, 1 out in deep water): no higher than it's deep, and at the
+// water's edge a `SURGE` and no more,
 // so a storm doesn't lift it off the beach. (As `Sea::part` in swell.rs.)
 fn surge_part(share: f32) -> f32 {
-    var most = 0.0;
-    for (var i = 0; i < 4; i++) {
-        most += g.swell[i].z;
-    }
     let scale = surge_scale();
-    return scale * mix(min(SURGE / max(most * scale, 0.1), 1.0), 1.0, share);
+    let most = max(swell_most() * scale, 0.1);
+    return scale * min((SURGE + DEEP_HIGH * share * share * share) / most, 1.0);
 }
 
 // How far above (or below) its level the sea stands at camera-relative
@@ -640,7 +673,7 @@ fn swash(lit: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, side: f32, footprint: f32
         // Through the film to the land, along the view.
         let thick = max(depth, 0.0) / max(abs(to_eye.y), 0.15);
         let through = min(exp(-thick / WATER_CLEAR), SHALLOW);
-        let body = c * through + WATER_DEEP * (g.sun.w * 1.5) * (1.0 - through);
+        let body = c * through + water_deep() * (g.sun.w * 1.5) * (1.0 - through);
         c = mix(c, body * (1.0 - fresnel) + sky_along(refl) * fresnel + glint * g.sunset.rgb, film);
     }
     // Foam along its edge, on what faces up.
