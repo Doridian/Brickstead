@@ -322,15 +322,15 @@ pub fn strata(biome: Biome, x: i64, y: i64, z: i64) -> Colour {
         match pick {
             0..6 => colour::SANDSTONE,
             6..10 => colour::DARK_TAN,
-            10..13 => colour::TAN,
+            10..13 => colour::SAND,
             13..15 => colour::REDDISH_BROWN,
             _ => colour::ORANGE,
         }
     } else {
         match pick {
-            0..10 => colour::DARK_GREY,
-            10..14 => colour::LIGHT_GREY,
-            _ => colour::BROWN,
+            0..10 => colour::ROCK,
+            10..14 => colour::ROCK_LIGHT,
+            _ => colour::SOIL,
         }
     }
 }

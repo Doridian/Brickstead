@@ -113,6 +113,9 @@ struct Prediction {
     /// The section that owns it, and its version before the edit.
     section: SectionPos,
     version: u64,
+    /// Grass taken out to make room for it, and the version each tuft's
+    /// section had before.
+    cleared: Vec<(Brick, SectionPos, u64)>,
 }
 
 pub struct Terrain {
@@ -672,12 +675,21 @@ impl Terrain {
         Some((self.world.get(hit.brick)?, hit.face, hit.t))
     }
 
+    /// [`Self::raycast`] through grass and other soft plants.
+    pub fn raycast_firm(&self, origin: DVec3, dir: DVec3, max: f64) -> Option<(Brick, Dir, f64)> {
+        let reg = &self.ctx.reg;
+        let hit = self.world.raycast_by(reg, origin, dir, max, |b| {
+            !reg.get(b.kind.shape).is_some_and(|s| s.is_soft())
+        })?;
+        Some((self.world.get(hit.brick)?, hit.face, hit.t))
+    }
+
     /// Every occupancy box of the bricks whose bounds meet `region`: what
-    /// walking collides with.
+    /// walking collides with. (Plants don't: they give way.)
     pub fn solid_boxes(&self, region: WorldBox, mut f: impl FnMut(WorldBox)) {
         let reg = &self.ctx.reg;
         self.world.query(reg, region, |_, b| {
-            let Some(shape) = reg.get(b.kind.shape) else {
+            let Some(shape) = reg.get(b.kind.shape).filter(|s| !s.is_soft()) else {
                 return;
             };
             for bx in shape.placed_boxes(b.orient) {
@@ -717,7 +729,7 @@ impl Terrain {
                 if superbrick_common::colour::is_water(b.kind.colour) {
                     return;
                 }
-                let Some(shape) = reg.get(b.kind.shape) else {
+                let Some(shape) = reg.get(b.kind.shape).filter(|s| !s.is_soft()) else {
                     return;
                 };
                 for bx in shape.placed_boxes(b.orient) {
@@ -797,11 +809,19 @@ impl Terrain {
         let reg = &self.ctx.reg;
         let section = op.section();
         let version = self.world.section(section).map_or(0, |s| s.version());
+        let mut cleared = Vec::new();
         let brick = match op {
             EditOp::Place(w) => {
                 let brick = w.brick(reg)?;
-                if !connect::connects(reg, &self.world, &brick) {
+                if !connect::placeable(reg, &self.world, &brick) {
                     return None;
+                }
+                // (All that can be in its way is grass.)
+                for b in self.world.overlapping(reg, &brick) {
+                    let r = self.world.find(reg, b.key())?;
+                    let v = self.world.section(r.section).map_or(0, |s| s.version());
+                    self.world.remove(reg, r)?;
+                    cleared.push((b, r.section, v));
                 }
                 self.world.place(reg, brick).ok()?;
                 Some(brick)
@@ -824,6 +844,9 @@ impl Terrain {
                 Some(brick)
             }
         };
+        for (b, ..) in &cleared {
+            self.remesh_brick(b);
+        }
         self.remeshed(&brick, section);
         Some(Prediction {
             seq,
@@ -831,6 +854,7 @@ impl Terrain {
             brick,
             section,
             version,
+            cleared,
         })
     }
 
@@ -859,6 +883,12 @@ impl Terrain {
                 _ => {}
             }
             self.world.set_version(p.section, p.version);
+            for (b, section, version) in p.cleared.iter().rev() {
+                // (It was there, and what took its place is gone.)
+                let _ = self.world.place(&self.ctx.reg, *b);
+                self.world.set_version(*section, *version);
+                self.remesh_brick(b);
+            }
             self.remeshed(&p.brick, p.section);
             self.unwound.push(p);
         }
@@ -2162,6 +2192,37 @@ mod tests {
         // Only theirs changed its section.
         let ours_v = t.world.section(ours_section).unwrap().version();
         assert_eq!(ours_v, ours_v0 + 1);
+
+        // Built over grass: that's gone at once too, and the server's edits
+        // (the grass's, then the brick's) come out at the same.
+        let y = ground_top(&t, 0, 20);
+        let grass = WireBrick {
+            shape: t.ctx.reg.by_name("grass_tall").unwrap().0,
+            ..one_by_one([0, y, 20])
+        };
+        let over = one_by_one([0, y, 20]);
+        end.send(ClientMsg::Edit(4, EditOp::Place(grass))).unwrap();
+        pump(&mut t, 3);
+        let find = |t: &Terrain, w: WireBrick| {
+            let b = w.brick(&t.ctx.reg).unwrap();
+            t.world
+                .find(&t.ctx.reg, b.key())
+                .and_then(|r| t.world.get(r))
+        };
+        assert!(find(&t, grass).is_some());
+        let v = version(&t);
+        assert!(t.predict(5, EditOp::Place(over)));
+        assert_eq!(find(&t, over).map(|b| WireBrick::new(&b)), Some(over));
+        t.rewind();
+        assert_eq!(find(&t, grass).map(|b| WireBrick::new(&b)), Some(grass));
+        assert_eq!(version(&t), v);
+        t.replay();
+        end.send(ClientMsg::Edit(5, EditOp::Place(over))).unwrap();
+        pump(&mut t, 3);
+        assert_eq!(find(&t, over).map(|b| WireBrick::new(&b)), Some(over));
+        assert_eq!(version(&t), v + 2);
+        assert!(t.predictions.is_empty());
+        assert_eq!(t.dropped, 1);
         drop(other);
     }
 

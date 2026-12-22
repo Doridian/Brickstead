@@ -84,8 +84,23 @@ pub fn connects(reg: &ShapeRegistry, world: &World, brick: &Brick) -> bool {
 /// Whether `brick` can be placed in `world`: it overlaps no brick and
 /// connects to one. (Water isn't bricks: it's taken out of the way, and
 /// holds nothing up.)
+///
+/// Grass and other soft plants in its way don't stop it: they're taken out
+/// too ([`gives_way`]), unless it's one itself.
 pub fn placeable(reg: &ShapeRegistry, world: &World, brick: &Brick) -> bool {
-    world.overlapping(reg, brick).is_empty() && connects(reg, world, brick)
+    let way = world.overlapping(reg, brick);
+    gives_way(reg, brick, &way) && {
+        let mut held = connected(reg, world, brick);
+        held.retain(|b| !way.contains(b));
+        !held.is_empty()
+    }
+}
+
+/// Whether `brick` can go where all of `way` is now: that's nothing, or
+/// only plants that it's built over.
+pub fn gives_way(reg: &ShapeRegistry, brick: &Brick, way: &[Brick]) -> bool {
+    let soft = |b: &Brick| reg.get(b.kind.shape).is_some_and(|s| s.is_soft());
+    way.is_empty() || !soft(brick) && way.iter().all(soft)
 }
 
 /// Bricks a support search visits before giving up and assuming the

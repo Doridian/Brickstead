@@ -28,13 +28,14 @@ struct VsOut {
     @location(6) @interpolate(flat) scale: f32,
     @location(9) @interpolate(flat) side: f32,
     @location(10) @interpolate(flat) origin: vec3<f32>,
-    // Water's top: how much of the swell it has here (0 to 1).
-    @location(11) swell: f32,
+    // Water's top: x: how much of the swell it has here (0 to 1). y: how
+    // big the wind's waves are on it: all of them on the open sea, little
+    // on ponds, lakes and rivers and by the shore.
+    @location(11) waters: vec2<f32>,
     // A river's top: its current (units a second, world x and z).
     @location(12) @interpolate(flat) flow: vec2<f32>,
-    // Water's top: how big the wind's waves are on it: all of them on the
-    // open sea, little on ponds, lakes and rivers and by the shore.
-    @location(13) calm: f32,
+    // Where in the section, for its finish.
+    @location(13) at: vec3<f32>,
 };
 
 // How big the wind's waves are on small waters, of the open sea's.
@@ -148,7 +149,6 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
     }
 
     var out: VsOut;
-    out.calm = calm;
     out.clip = lod_depth(g.view_proj * vec4(rel, 1.0), blend_side(d));
     out.rel = rel;
     out.local = local;
@@ -159,9 +159,10 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
     out.tu = rotate(d.rot, u);
     out.tv = rotate(d.rot, v);
     out.scale = d.origin.w;
+    out.at = p + u * local.x + v * local.y;
     out.side = blend_side(d);
     out.origin = d.origin.xyz;
-    out.swell = swell;
+    out.waters = vec2(swell, calm);
     out.flow = flow;
     return out;
 }
@@ -308,6 +309,7 @@ fn colour(in: VsOut) -> vec3<f32> {
     // Derivatives first: they need uniform control flow (no branch above).
     let aa = max(fwidth(in.local.x), fwidth(in.local.y));
     let footprint = max(length(fwidth(in.rel.xz)), 1e-3);
+    let px = max(aa, 1e-3);
     let face = in.face_edges_colour.x;
     let edges = in.face_edges_colour.y;
     let base_a = colours[in.face_edges_colour.z];
@@ -378,7 +380,21 @@ fn colour(in: VsOut) -> vec3<f32> {
         }
         return fogged_glow(lapped(col * (1.05 + 0.15 * n.y), in.rel, in.side, footprint), in.rel);
     }
-    let lit = lapped(lit_colour(col, n, in.rel, light_at(in.rel, n, in.origin)), in.rel, in.side, footprint);
+    // Its finish (far terrain's too coarse for any).
+    var skin = Skin(vec3(0.0), 1.0, 0.0, 1.0, 0.0, 0.0);
+    var tip = n;
+    if in.scale <= 1.0 {
+        let own = face_normal(face);
+        let grain = select((in.under >> 1u) & 3u, 0u, (in.under & 1u) != 0u);
+        skin = skin_at(finish_of(base_a.a), in.at, own, grain, px);
+        let axis = face / 2u;
+        tip = tipped(n, in.tu * skin.slope[(axis + 1u) % 3u] + in.tv * skin.slope[(axis + 2u) % 3u]);
+    }
+    // A bevelled edge catches the light; a hollow underside doesn't.
+    if (in.under & 1u) != 0u {
+        skin.gloss = 0.0;
+    }
+    let lit = lapped(lit_surface(col, tip, n, in.rel, light_at(in.rel, n, in.origin), skin), in.rel, in.side, footprint);
     return fogged(swash(lit, in.rel, n, in.side, footprint), in.rel);
 }
 
@@ -581,7 +597,7 @@ fn aether(in: VsOut, footprint: f32) -> vec4<f32> {
     var hang = 0.0;
     var lean = 0.0;
     if in.face_edges_colour.x == 3u {
-        let w = aether_swell(xz) * in.calm;
+        let w = aether_swell(xz) * in.waters.y;
         // (Steeper than they are, to be seen.)
         n = normalize(vec3(w.x, -0.32, w.y));
         hang = -w.z / 20.0;
@@ -731,9 +747,9 @@ struct FarWater {
 fn far_water(in: VsOut, footprint: f32) -> FarWater {
     let to_eye = normalize(-in.rel);
     let xz = in.rel.xz + g.water.yz;
-    let s = wave_slope(xz, g.water.x, footprint) * in.calm;
+    let s = wave_slope(xz, g.water.x, footprint) * in.waters.y;
     let n = normalize(vec3(-s.x, 1.0, -s.y));
-    let rough = unseen_waves(xz, footprint, in.calm);
+    let rough = unseen_waves(xz, footprint, in.waters.y);
     let fresnel = 0.02 + 0.98 * pow(1.0 - clamp(dot(n, to_eye) + rough, 0.0, 1.0), 5.0);
     let refl = reflect(-to_eye, n);
     let sun_dir = normalize(g.sun.xyz + vec3(0.0, 1e-4, 0.0));
@@ -785,7 +801,7 @@ fn water(in: VsOut, front: bool, footprint: f32) -> vec4<f32> {
         // Wakes and splashes: their slope made more of (they're long and
         // low next to the small waves), and foam on their highest crests.
         let wake = waves_at(in.rel.xz);
-        var s = ripple_slope(in.rel.xz) + in.swell * swell_slope(in.rel.xz) + wake.zw * 4.0;
+        var s = ripple_slope(in.rel.xz) + in.waters.x * swell_slope(in.rel.xz) + wake.zw * 4.0;
         churn = 0.9 * smoothstep(0.4, 2.0, wake.x)
             * smoothstep(0.1, 0.6, sin(0.31 * xz.x + 1.3 * sin(0.17 * xz.y)) * sin(0.23 * xz.y + 1.1 * sin(0.19 * xz.x)) * 0.5 + 0.5);
         if in.flow.x > 0.0 {
@@ -800,7 +816,7 @@ fn water(in: VsOut, front: bool, footprint: f32) -> vec4<f32> {
             let slow = carried(xz, dir * 35.0, 2.4, footprint);
             let fast = carried(xz, dir * 100.0, 1.2, footprint);
             let river = mix(slow, fast, smoothstep(35.0, 100.0, speed));
-            s += mix(wave_slope(xz, g.water.x, footprint) * in.calm, river.xy * (1.0 + speed / 60.0), runs);
+            s += mix(wave_slope(xz, g.water.x, footprint) * in.waters.y, river.xy * (1.0 + speed / 60.0), runs);
             let froth = river.z * runs;
             // More of it the faster it runs, and below and above falls.
             let amount = max(smoothstep(40.0, 120.0, speed) * 0.6, cur.z * 0.9);
@@ -818,7 +834,7 @@ fn water(in: VsOut, front: bool, footprint: f32) -> vec4<f32> {
                 s += h * cur.w * 6.0;
             }
         } else {
-            s += wave_slope(xz, g.water.x, footprint) * in.calm;
+            s += wave_slope(xz, g.water.x, footprint) * in.waters.y;
         }
         n = normalize(vec3(-s.x, 1.0, -s.y));
         // Going white towards the lip of a fall (a top's open edges are
@@ -900,7 +916,7 @@ fn water(in: VsOut, front: bool, footprint: f32) -> vec4<f32> {
     let through = min(exp(-thick / WATER_CLEAR), SHALLOW);
 
     // The sky reflected, more of it towards grazing angles, and the sun.
-    let rough = select(0.0, unseen_waves(xz, footprint, in.calm), in.face_edges_colour.x == 2u);
+    let rough = select(0.0, unseen_waves(xz, footprint, in.waters.y), in.face_edges_colour.x == 2u);
     let cos_v = clamp(dot(n, to_eye) + rough, 0.0, 1.0);
     let fresnel = 0.02 + 0.98 * pow(1.0 - cos_v, 5.0);
     let refl = normalize(reflect(-to_eye, n) + vec3(0.0, rough, 0.0));

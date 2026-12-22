@@ -334,7 +334,11 @@ fn players_see_each_other() {
     assert!(players(&drain(&a)).is_none());
 
     // Turning is seen too.
-    b.send(ClientMsg::Look(1.5)).unwrap();
+    b.send(ClientMsg::Look {
+        yaw: 1.5,
+        pitch: 0.25,
+    })
+    .unwrap();
     for _ in 0..3 {
         server.tick();
     }
@@ -616,11 +620,11 @@ fn a_felled_tree_falls() {
         max: I64Vec3::new(640, h + 400, 640),
     };
     server.load_around(area);
-    let trunk = server.reg.by_name("brick_2x2").unwrap();
+    let trunk = server.reg.by_name("trunk_2x2").unwrap();
     let mut feet = Vec::new();
     server.world.query(&server.reg, area, |_, b| {
         if b.kind.shape == trunk
-            && b.kind.colour == superbrick_common::colour::BROWN
+            && b.kind.colour == superbrick_common::colour::BARK
             && !b
                 .flags
                 .contains(superbrick_common::section::BrickFlags::NATURAL)
@@ -629,12 +633,21 @@ fn a_felled_tree_falls() {
         }
     });
     feet.sort_by_key(|b| b.pos.y);
-    // Not by a river, where it would fall in and float off.
+    // Not by water, where it would fall in and float off.
+    let dry = |f: &Brick| {
+        [I64Vec3::X, I64Vec3::NEG_X, I64Vec3::Z, I64Vec3::NEG_Z]
+            .iter()
+            .all(|d| {
+                let p = f.pos + d * 250;
+                server.wg.surface_height(p.x, p.z) > superbrick_common::worldgen::SEA_LEVEL + 40
+            })
+    };
     let foot = *feet
         .iter()
         .find(|f| {
             !feet.iter().any(|o| o.pos == f.pos - I64Vec3::new(0, 12, 0))
                 && server.wg.river(f.pos.x, f.pos.z).is_none()
+                && dry(f)
         })
         .expect("a tree near the spawn");
 
@@ -693,6 +706,43 @@ fn a_felled_tree_falls() {
         .count();
     let rel: Vec<_> = landed.iter().map(|w| w.position() - foot.pos).collect();
     assert!(beyond > landed.len() / 2, "it fell towards {down}: {rel:?}");
+}
+
+/// Grass is built over, each tuft in the way taken out by an edit of its
+/// own before the brick's; and it goes with the ground it stands on,
+/// rather than coming loose.
+#[test]
+fn grass_gives_way_to_bricks_and_goes_with_its_ground() {
+    let mut server = Server::new(1, None);
+    let a = join(&mut server, DVec3::ZERO);
+    server.tick();
+    let base = tower_brick(&mut server, 0);
+    let mut tuft = tower_brick(&mut server, 1).brick(&server.reg).unwrap();
+    tuft.kind.shape = server.reg.by_name("grass_tall").unwrap();
+    let tuft = WireBrick::new(&tuft);
+    a.send(ClientMsg::Edit(0, EditOp::Place(base))).unwrap();
+    a.send(ClientMsg::Edit(1, EditOp::Place(tuft))).unwrap();
+    server.tick();
+    drain(&a);
+    let over = tower_brick(&mut server, 1);
+    a.send(ClientMsg::Edit(2, EditOp::Place(over))).unwrap();
+    server.tick();
+    let e: Vec<EditOp> = edits(&drain(&a)).iter().map(|e| e.2).collect();
+    assert_eq!(e, [EditOp::Remove(tuft), EditOp::Place(over)]);
+    // Grass doesn't grow through a brick.
+    a.send(ClientMsg::Edit(3, EditOp::Place(tuft))).unwrap();
+    server.tick();
+    assert!(!edits(&drain(&a)).iter().any(|e| e.2 == EditOp::Place(tuft)));
+
+    a.send(ClientMsg::Edit(4, EditOp::Remove(over))).unwrap();
+    a.send(ClientMsg::Edit(5, EditOp::Place(tuft))).unwrap();
+    server.tick();
+    drain(&a);
+    a.send(ClientMsg::Edit(6, EditOp::Remove(base))).unwrap();
+    server.tick();
+    let e: Vec<EditOp> = edits(&drain(&a)).iter().map(|e| e.2).collect();
+    assert_eq!(e, [EditOp::Remove(base), EditOp::Remove(tuft)]);
+    assert!(server.constructs.is_empty());
 }
 
 #[test]
@@ -799,7 +849,11 @@ fn players_come_back_where_they_left() {
         let mut server = Server::new(1, saves());
         let a = join_as(&mut server, DVec3::ZERO, [9; 16]);
         server.tick();
-        a.send(ClientMsg::Look(2.0)).unwrap();
+        a.send(ClientMsg::Look {
+            yaw: 2.0,
+            pitch: 0.0,
+        })
+        .unwrap();
         a.send(ClientMsg::Position(there)).unwrap();
         server.tick();
         // Dropping the server saves.

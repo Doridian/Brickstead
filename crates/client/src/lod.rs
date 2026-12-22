@@ -8,7 +8,7 @@
 //! Player edits don't show in the distance yet.
 
 use glam::{DVec2, DVec3, IVec2, IVec3};
-use superbrick_common::colour::{BROWN, DARK_GREY};
+use superbrick_common::colour::{BARK, ROCK, SOIL};
 use superbrick_common::lattice::SECTION_SIZE;
 use superbrick_common::shape::Colour;
 use superbrick_common::worldgen::realms::{self, Isles, Layer};
@@ -170,7 +170,7 @@ pub fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
     // the biome's ground.
     let mut tops = [0u16; B * B];
     // Side colour below each cell's top: earth, or a building's walls.
-    let mut sides = [BROWN.0; B * B];
+    let mut sides = [SOIL.0; B * B];
     for j in 0..B {
         for i in 0..B {
             let x = ox + (i as i64 - 1) * cell + cell / 2;
@@ -350,13 +350,13 @@ pub fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
                 let (w, d) = r.footprint();
                 let (x, z) = (r.x - ox, r.z - oz);
                 let top = r.ground + if r.big { 2 * 12 } else { 12 };
-                cuboid([x, r.ground, z], [x + w, top, z + d], DARK_GREY.0);
+                cuboid([x, r.ground, z], [x + w, top, z + d], ROCK.0);
             });
             trees_in(wg, xs, zs, |t: Tree| {
                 let (x, z) = (t.x - ox, t.z - oz);
                 let top = t.ground + t.trunk;
                 let w = t.width;
-                cuboid([x, t.ground, z], [x + w, top, z + w], BROWN.0);
+                cuboid([x, t.ground, z], [x + w, top, z + w], BARK.0);
                 let inset = (t.canopy - w) / 2;
                 cuboid(
                     [x - inset, top, z - inset],
@@ -622,7 +622,7 @@ fn raise_towns(
 mod tests {
     use std::collections::HashSet;
 
-    use superbrick_common::colour::{DARK_GREEN, LIME};
+    use superbrick_common::colour::{GREEN, LEAF_DARK, LEAF_LIGHT};
     use superbrick_common::shape::ShapeRegistry;
 
     use super::*;
@@ -683,7 +683,7 @@ mod tests {
                 // Trees and rocks are drawn too up to `TREE_LEVEL`.
                 .filter(|q| {
                     level > TREE_LEVEL
-                        || ![DARK_GREEN, LIME, BROWN, DARK_GREY]
+                        || ![LEAF_DARK, LEAF_LIGHT, GREEN, BARK, ROCK]
                             .iter()
                             .any(|c| q.colour == c.0 as u32)
                 })
@@ -710,7 +710,7 @@ mod tests {
             z: (t.z0 + t.size / 2).div_euclid(span) as i32,
         };
         const B: usize = CELLS + 2;
-        let (mut heights, mut tops, mut sides) = ([i64::MIN; B * B], [0; B * B], [BROWN.0; B * B]);
+        let (mut heights, mut tops, mut sides) = ([i64::MIN; B * B], [0; B * B], [SOIL.0; B * B]);
         raise_towns(&wg, key, &mut heights, &mut tops, &mut sides);
         let ground = t.ground.div_euclid(key.cell());
         let tall = heights.iter().filter(|&&h| h > ground + 8).count();
@@ -721,7 +721,7 @@ mod tests {
         assert!(tall > 20, "only {tall} cells of buildings");
         assert!(paved > 20, "only {paved} cells of streets");
         assert!(
-            sides.iter().filter(|&&c| c != BROWN.0).count() > tall,
+            sides.iter().filter(|&&c| c != SOIL.0).count() > tall,
             "walls keep earth's colour"
         );
     }

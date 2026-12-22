@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use glam::DVec3;
@@ -16,6 +17,7 @@ use superbrick_common::orientation::Dir;
 use superbrick_common::protocol::{EditOp, WireBrick};
 use superbrick_common::world::{Brick, World};
 
+use crate::avatar::{Figure, Stance};
 use crate::build::Builder;
 use crate::camera::{Camera, FlyController};
 use crate::mesh::mesh_section;
@@ -119,6 +121,8 @@ fn dev_inventory() -> crate::inventory::Inventory {
 const WADE_STEP: f64 = 30.0;
 /// How far above a player's eye their name tag floats, in units.
 const LABEL_ABOVE_EYE: f64 = 20.0;
+/// The player's own among the figures.
+const OWN_FIGURE: u32 = u32::MAX;
 const DEFAULT_SEED: u64 = 1;
 
 /// The world a dev run asks for at once (`SUPERBRICK_SEED`, or any
@@ -357,6 +361,7 @@ pub fn run() -> anyhow::Result<()> {
         #[cfg(not(target_arch = "wasm32"))]
         dev_keys_until: None,
         pads: crate::gamepad::Pads::new(),
+        figures: HashMap::new(),
         icons_shown: None,
         driven: Default::default(),
         debug: false,
@@ -442,6 +447,8 @@ struct App {
     dev_keys_until: Option<Instant>,
     /// Gamepads, for key sensors too.
     pads: crate::gamepad::Pads,
+    /// How everyone stands, the player too (`OWN_FIGURE`).
+    figures: HashMap<u32, Figure>,
     icons_shown: Option<u16>,
     /// What the pilot holds, as the server was last told.
     driven: superbrick_common::power::Input,
@@ -707,8 +714,9 @@ impl App {
         };
         let reg = terrain.registry();
         reg.get(brick.kind.shape).is_some_and(|s| {
-            s.placed_boxes(brick.orient)
-                .any(|b| body.intersects(b.to_world(brick.pos)))
+            !s.is_soft()
+                && s.placed_boxes(brick.orient)
+                    .any(|b| body.intersects(b.to_world(brick.pos)))
         })
     }
 
@@ -1151,7 +1159,7 @@ impl App {
         let reach = self
             .session
             .terrain()
-            .and_then(|t| t.raycast(eye, dir, far))
+            .and_then(|t| t.raycast_firm(eye, dir, far))
             .map_or(far, |hit| (hit.2 - VIEW_CLEAR).max(0.0));
         view.pos = eye + dir * reach;
         view
@@ -1694,30 +1702,28 @@ impl App {
         let Some(renderer) = &mut self.renderer else {
             return false;
         };
-        let update =
-            self.session
-                .update(
-                    self.camera.pos,
-                    self.camera.yaw,
-                    TERRAIN_BUDGET,
-                    |event| match event {
-                        TerrainEvent::Upload(pos, mesh) => renderer.upload_section(pos, &mesh),
-                        TerrainEvent::Remove(pos) => renderer.remove_section(pos),
-                        TerrainEvent::Turners(pos, turners) => renderer.set_turners(pos, turners),
-                        TerrainEvent::UploadLod(key, lod) => renderer.upload_lod(key, &lod),
-                        TerrainEvent::RemoveLod(key) => renderer.remove_lod(key),
-                        TerrainEvent::Construct(id, centre, meshes, turners) => {
-                            renderer.add_construct(id, centre, &meshes, &turners)
-                        }
-                        TerrainEvent::ConstructMove(id, offset, rot) => {
-                            renderer.move_construct(id, offset, rot)
-                        }
-                        TerrainEvent::ConstructSettle(id, offset, rot) => {
-                            renderer.settle_construct(id, offset, rot, crate::terrain::SETTLE_GLIDE)
-                        }
-                        TerrainEvent::ConstructGone(id) => renderer.remove_construct(id),
-                    },
-                );
+        let update = self.session.update(
+            self.camera.pos,
+            (self.camera.yaw, self.camera.pitch),
+            TERRAIN_BUDGET,
+            |event| match event {
+                TerrainEvent::Upload(pos, mesh) => renderer.upload_section(pos, &mesh),
+                TerrainEvent::Remove(pos) => renderer.remove_section(pos),
+                TerrainEvent::Turners(pos, turners) => renderer.set_turners(pos, turners),
+                TerrainEvent::UploadLod(key, lod) => renderer.upload_lod(key, &lod),
+                TerrainEvent::RemoveLod(key) => renderer.remove_lod(key),
+                TerrainEvent::Construct(id, centre, meshes, turners) => {
+                    renderer.add_construct(id, centre, &meshes, &turners)
+                }
+                TerrainEvent::ConstructMove(id, offset, rot) => {
+                    renderer.move_construct(id, offset, rot)
+                }
+                TerrainEvent::ConstructSettle(id, offset, rot) => {
+                    renderer.settle_construct(id, offset, rot, crate::terrain::SETTLE_GLIDE)
+                }
+                TerrainEvent::ConstructGone(id) => renderer.remove_construct(id),
+            },
+        );
         if update.is_err() {
             log::error!("lost connection to the server");
             #[cfg(not(target_arch = "wasm32"))]
@@ -1730,7 +1736,7 @@ impl App {
         renderer.set_labels(
             self.session
                 .players()
-                .map(|(id, eye, _)| (eye + DVec3::Y * LABEL_ABOVE_EYE, format!("player {id}")))
+                .map(|(id, at)| (at.eye + DVec3::Y * LABEL_ABOVE_EYE, format!("player {id}")))
                 .chain(
                     self.gizmo_keys
                         .iter()
@@ -1783,18 +1789,40 @@ impl App {
             }
         }
         // Everyone else, and the player too when seen from outside.
-        let own = (self.view != View::First
-            && self.view_camera().pos.distance(self.camera.pos) > VIEW_HIDE_FIGURE)
-            .then(|| crate::avatar::origin(self.camera.pos, self.camera.yaw));
+        let outside = self.view != View::First
+            && self.view_camera().pos.distance(self.camera.pos) > VIEW_HIDE_FIGURE;
+        let own = Stance {
+            eye: self.camera.pos,
+            yaw: self.camera.yaw as f64,
+            pitch: self.camera.pitch as f64,
+            seated: riding.is_some(),
+        };
+        // The player's own is kept apart from the others' by its number,
+        // which the server doesn't give out.
+        let all: Vec<(u32, Stance)> = self.session.players().chain([(OWN_FIGURE, own)]).collect();
+        self.figures.retain(|id, _| all.iter().any(|p| p.0 == *id));
+        for &(id, at) in &all {
+            self.figures
+                .entry(id)
+                .or_insert_with(|| Figure::new(at))
+                .step(at, dt as f64);
+        }
         let Some(renderer) = &mut self.renderer else {
             return false;
         };
-        renderer.set_avatars(
-            self.session
-                .players()
-                .map(|(_, eye, yaw)| crate::avatar::origin(eye, yaw))
-                .chain(own),
+        renderer.set_figures(
+            self.figures
+                .iter()
+                .filter(|&(&id, _)| id != OWN_FIGURE || outside)
+                .flat_map(|(&id, f)| f.pose(if id == OWN_FIGURE { 0 } else { id })),
         );
+        let mut treads: Vec<_> = self.figures.values().flat_map(|f| f.treads()).collect();
+        let eye = self.camera.pos;
+        treads.sort_by(|a, b| {
+            let far = |t: &(DVec3, f32)| t.0.distance_squared(eye);
+            far(a).total_cmp(&far(b))
+        });
+        renderer.set_walkers(treads);
         // Dev aid: SUPERBRICK_SCREENSHOT=file.png saves one frame once
         // terrain has loaded, then exits.
         // Dev aid: SUPERBRICK_ACTIONS="P,P,C,P,B" runs building actions one
@@ -2138,7 +2166,7 @@ impl ApplicationHandler<UserEvent> for App {
                     renderer.resize(window.inner_size());
                     window.request_redraw();
                 }
-                renderer.set_avatar_mesh(&crate::avatar::mesh(&ShapeRegistry::builtin()));
+                renderer.set_figure_parts(&crate::avatar::parts());
                 self.renderer = Some(renderer);
             }
         }

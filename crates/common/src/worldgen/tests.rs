@@ -68,9 +68,9 @@ fn golden() {
         let pos = SectionPos::containing(p);
         hash ^= fnv1a(&blob(&reg, &wg, pos)).rotate_left(11 + k as u32);
     }
-    assert_eq!(GEN_VERSION, 37);
+    assert_eq!(GEN_VERSION, 38);
     assert_eq!(
-        hash, 0x07f8_d3ad_b848_23c5,
+        hash, 0x263e_1112_284e_094c,
         "worldgen output changed: {hash:#x}"
     );
 }
@@ -253,15 +253,25 @@ fn structures_stand_on_the_terrain() {
     assert!(inner.len() >= 6, "only {} tree bricks", inner.len());
     let grey = tree_bricks_all
         .iter()
-        .filter(|b| b.kind.colour == crate::colour::LIGHT_GREY)
+        .filter(|b| b.kind.colour == crate::colour::ROCK_LIGHT)
         .count();
     assert!(grey > 0, "no rocks");
-    let flower = reg.by_name("flower").unwrap();
-    let flowers = tree_bricks_all
-        .iter()
-        .filter(|b| b.kind.shape == flower)
-        .count();
+    let kinds = |names: &[&str]| {
+        let ids: Vec<_> = names.iter().map(|n| reg.by_name(n).unwrap()).collect();
+        tree_bricks_all
+            .iter()
+            .filter(|b| ids.contains(&b.kind.shape))
+            .count()
+    };
+    let flowers = kinds(&["flower", "flower_tall", "tulip"]);
     assert!(flowers > 0, "no flowers");
+    // Grass all over, but not a carpet of it.
+    let grass = kinds(&["grass_short", "grass_tall"]);
+    let columns = 9 * (SIZE / STUD * (SIZE / STUD)) as usize;
+    assert!(
+        (columns / 200..columns / 6).contains(&grass),
+        "{grass} tufts of grass on {columns} columns"
+    );
     let falling = crate::connect::unsupported(&reg, &world, &inner);
     assert!(falling.is_empty(), "{} unsupported groups", falling.len());
 }
@@ -435,12 +445,12 @@ fn every_biome_has_its_features() {
         ("coral_fan", crate::colour::CORAL, "a reef"),
         ("seaweed", crate::colour::GREEN, "seaweed"),
         ("solar_panel_2x2", crate::colour::DARK_BLUE, "a lighthouse"),
-        ("round_brick_2x2", crate::colour::WHITE, "a birch"),
-        ("cone_2x2", crate::colour::DARK_GREEN, "a spruce"),
+        ("round_brick_2x2", crate::colour::BIRCH, "a birch"),
+        ("cone_2x2", crate::colour::LEAF_DARK, "a spruce"),
         ("vine", crate::colour::GREEN, "a vine"),
         ("fern", crate::colour::DARK_GREEN, "a rainforest fern"),
-        ("brick_8x8", crate::colour::DARK_GREEN, "a rainforest giant"),
-        ("slope_2x2", crate::colour::REDDISH_BROWN, "a buttress root"),
+        ("brick_8x8", crate::colour::LEAF_DARK, "a rainforest giant"),
+        ("slope_2x2", crate::colour::BARK_DARK, "a buttress root"),
     ];
     let mut found = vec![None; wanted.len()];
     let mut biomes = std::collections::HashSet::new();
@@ -574,7 +584,7 @@ fn the_mine_by_spawn_is_furnished() {
     let has = |name: &str, colour| kinds.keys().any(|(n, c)| n == name && *c == colour);
     assert!(checked > 50, "only {checked} pieces underground: {kinds:?}");
     assert!(
-        has("brick_1x1", crate::colour::BROWN),
+        has("brick_1x1", crate::colour::PLANKS),
         "no timbers: {kinds:?}"
     );
     assert!(
@@ -1125,7 +1135,7 @@ fn mountains_tower() {
     assert!(
         section
             .iter()
-            .any(|(_, b)| b.kind.colour == colour::SNOW || b.kind.colour == colour::DARK_GREY),
+            .any(|(_, b)| b.kind.colour == colour::SNOW || b.kind.colour == colour::ROCK),
         "no snow or rock on the peak"
     );
 }

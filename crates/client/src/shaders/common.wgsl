@@ -85,6 +85,9 @@ struct Globals {
     // How far the camera is into the realms over and under the world
     // (`realms` in worldgen), 0 to 1. x: the sky islands. y: the depths.
     realm: vec4<f32>,
+    // Who's walking through the grass (feet, camera-relative; w: how hard
+    // they push it aside, 0 to 1), then where they just were.
+    walkers: array<vec4<f32>, 16>,
 };
 
 // What the light of the sky is tinted by in the realms.
@@ -903,11 +906,275 @@ fn gem(base: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, footprint: f32) -> vec3<f3
 }
 
 // `shade` without the fog.
-fn lit_colour(base: vec3<f32>, n: vec3<f32>, rel: vec3<f32>, light: vec3<f32>) -> vec3<f32> {
+// How a brick's surface is moulded here (`colour::Finish`, whose numbers
+// come as the palette's alpha, negative): which way it's tipped, how much
+// darker than its colour it is, how it shines.
+struct Skin {
+    // Slope of the relief, along the brick's own axes.
+    slope: vec3<f32>,
+    tone: f32,
+    // How strong the sun's glint is, how tight, and how much of the sky it
+    // shows seen face on.
+    gloss: f32,
+    tight: f32,
+    mirror: f32,
+    // 1 for metal, whose reflections have its colour.
+    metal: f32,
+};
+
+const GRAINY = 1u;
+const STONE = 2u;
+const BARK = 3u;
+const BIRCH = 4u;
+const WOOD = 5u;
+const TURF = 6u;
+const LEAF = 7u;
+const METAL = 8u;
+const POLISHED = 9u;
+
+fn finish_of(alpha: f32) -> u32 {
+    return select(0u, u32(-alpha + 0.5), alpha < -0.5);
+}
+
+fn lump(c: vec3<f32>) -> f32 {
+    let k = vec3<u32>(vec3<i32>(c));
+    var h = (k.x * 0x8da6b343u) ^ (k.y * 0xd8163841u) ^ (k.z * 0xcb1ab31fu);
+    h = (h ^ (h >> 15u)) * 0x2c1b3c6du;
+    h = h ^ (h >> 12u);
+    return f32(h & 0xffffu) / 65535.0;
+}
+
+// Smooth lumps a unit across, -1 to 1: x is how high, yzw its slope.
+fn lumps(p: vec3<f32>) -> vec4<f32> {
+    let i = floor(p);
+    let f = p - i;
+    let u = f * f * (3.0 - 2.0 * f);
+    let du = 6.0 * f * (1.0 - f);
+    let a = lump(i);
+    let b = lump(i + vec3(1.0, 0.0, 0.0));
+    let c = lump(i + vec3(0.0, 1.0, 0.0));
+    let d = lump(i + vec3(1.0, 1.0, 0.0));
+    let e = lump(i + vec3(0.0, 0.0, 1.0));
+    let h = lump(i + vec3(1.0, 0.0, 1.0));
+    let k = lump(i + vec3(0.0, 1.0, 1.0));
+    let l = lump(i + vec3(1.0, 1.0, 1.0));
+    let k1 = b - a;
+    let k2 = c - a;
+    let k3 = e - a;
+    let k4 = a - b - c + d;
+    let k5 = a - c - e + k;
+    let k6 = a - b - e + h;
+    let k7 = -a + b + c - d + e - h - k + l;
+    let v = a + k1 * u.x + k2 * u.y + k3 * u.z + k4 * u.x * u.y + k5 * u.y * u.z + k6 * u.z * u.x + k7 * u.x * u.y * u.z;
+    let s = du * vec3(
+        k1 + k4 * u.y + k6 * u.z + k7 * u.y * u.z,
+        k2 + k5 * u.z + k4 * u.x + k7 * u.z * u.x,
+        k3 + k6 * u.x + k5 * u.y + k7 * u.x * u.y,
+    );
+    return vec4(2.0 * v - 1.0, 2.0 * s);
+}
+
+// How much of relief `size` units across shows where a pixel is `px`.
+fn shows(size: f32, px: f32) -> f32 {
+    return 1.0 - smoothstep(0.25 * size, 0.7 * size, px);
+}
+
+// Leaves overlapping like shingles, `p` across and up a face: xy the slope
+// of the one on top, z how dark.
+fn leaves(p: vec2<f32>) -> vec3<f32> {
+    const WIDE = 3.0;
+    const ROW = 1.7;
+    let r = floor(p.y / ROW);
+    for (var k = 3.0; k >= 1.0; k -= 1.0) {
+        let row = r + k;
+        // Each hangs from about its row's line, down over the next few.
+        let shift = 0.5 * abs(row - 2.0 * floor(row * 0.5));
+        let i = floor(p.x / WIDE + shift);
+        let h = lump(vec3(i, row, 7.0));
+        let h2 = fract(h * 17.0);
+        let down = (row * ROW + (h2 - 0.8) * 1.3 - p.y) / (2.6 * ROW);
+        if down < 0.0 || down > 1.0 {
+            continue;
+        }
+        // Pointed, and turned a little one way or the other.
+        let lean = (h - 0.5) * 1.5 * down;
+        let across = (p.x / WIDE + shift - i - 0.5) * 2.0 + lean;
+        let half_width = 1.25 * sqrt(down + 0.15) * (1.0 - down * down) * (0.85 + 0.3 * h2);
+        if abs(across) < half_width {
+            // Folded along its middle.
+            let fold = sign(across) * 0.38;
+            return vec3(
+                fold + (h - 0.5) * 0.9,
+                -0.25 - 0.35 * down + (h2 - 0.5) * 0.7,
+                1.0 + (fract(h * 41.0) - 0.5) * 0.2 - 0.12 * down,
+            );
+        }
+    }
+    return vec3(0.0, 0.0, 0.62);
+}
+
+// The finish `kind` at `at` (section-local) on a face whose normal in the
+// same frame is `n`; `grain` is the axis its grain runs along (0 y, 1 x,
+// 2 z) and `px` a pixel's size there.
+fn skin_at(kind: u32, at: vec3<f32>, n: vec3<f32>, grain: u32, px: f32) -> Skin {
+    var s = Skin(vec3(0.0), 1.0, 0.0, 20.0, 0.0, 0.0);
+    // Grained ones are worked out as if theirs ran along y.
+    var p = at;
+    var m = n;
+    if grain == 1u {
+        p = at.yxz;
+        m = n.yxz;
+    } else if grain == 2u {
+        p = at.xzy;
+        m = n.xzy;
+    }
+    let end = smoothstep(0.7, 0.9, abs(m.y));
+    var slope = vec3(0.0);
+    switch kind {
+        case GRAINY: {
+            let a = shows(1.0, px);
+            let b = shows(5.0, px);
+            if b > 0.0 {
+                let fine = lumps(at * 1.3);
+                let wide = lumps(at * 0.27 + 40.0);
+                slope = fine.yzw * 0.28 * a + wide.yzw * 0.12 * b;
+                s.tone = 1.0 + 0.07 * fine.x * a + 0.05 * wide.x * b;
+            }
+        }
+        case STONE: {
+            let a = shows(1.6, px);
+            let b = shows(7.0, px);
+            if b > 0.0 {
+                let wide = lumps(at * 0.2);
+                // Creased where it crosses nothing: hewn facets.
+                let mid = lumps(at * 0.42 + 13.0);
+                let fine = lumps(at * 1.1 + 31.0);
+                slope = (wide.yzw * 0.5 - sign(mid.x) * mid.yzw * 0.42) * b + fine.yzw * 0.16 * a;
+                s.tone = 1.0 + (0.12 * abs(mid.x) - 0.06) * b + 0.05 * fine.x * a;
+            }
+            s.gloss = 0.05;
+            s.tight = 12.0;
+        }
+        case BARK: {
+            let b = shows(2.6, px);
+            if b > 0.0 {
+                // Long plates between furrows that wander and join.
+                let squash = vec3(0.42, 0.075, 0.42);
+                let bend = lumps(p * vec3(0.12, 0.09, 0.12) + 9.0).x * 0.9;
+                let r = lumps(p * squash + vec3(bend, 0.0, bend));
+                let fine = lumps(p * vec3(1.1, 0.22, 1.1) + 21.0);
+                let furrow = 1.0 - smoothstep(0.0, 0.32, abs(r.x));
+                let side = -sign(r.x) * furrow;
+                slope = (-r.yzw * side * 1.9 + fine.yzw * vec3(0.3, 0.1, 0.3)) * b;
+                s.tone = 1.0 + (0.04 - 0.2 * furrow + 0.06 * fine.x) * b;
+                // Sawn through: its rings, paler.
+                s.tone = mix(s.tone, 1.35, end * b);
+                slope *= 1.0 - end;
+            }
+        }
+        case BIRCH: {
+            let b = shows(1.6, px);
+            if b > 0.0 {
+                // Short dark scores round the trunk.
+                let r = lumps(p * vec3(0.24, 0.95, 0.24) + 5.0);
+                let patchy = lumps(p * vec3(0.1, 0.13, 0.1) + 17.0).x;
+                let score = smoothstep(0.38, 0.55, r.x + 0.35 * patchy) * (1.0 - end);
+                slope = r.yzw * vec3(0.1, 0.3, 0.1) * b;
+                s.tone = 1.0 - (0.72 * score - 0.04 * r.x) * b;
+            }
+            s.gloss = 0.08;
+            s.tight = 14.0;
+        }
+        case WOOD: {
+            let b = shows(1.7, px);
+            if b > 0.0 {
+                let bend = lumps(p * vec3(0.1, 0.035, 0.1)).x * 1.6;
+                let r = lumps(p * vec3(0.6, 0.03, 0.6) + vec3(bend, 0.0, bend));
+                let fine = lumps(p * vec3(1.9, 0.1, 1.9) + 11.0);
+                slope = (r.yzw * 0.2 + fine.yzw * 0.12) * vec3(1.0, 0.3, 1.0) * b;
+                s.tone = 1.0 + (0.13 * r.x + 0.08 * fine.x) * b;
+            }
+            s.gloss = 0.1;
+            s.tight = 16.0;
+        }
+        case TURF: {
+            let a = shows(0.9, px);
+            let b = shows(6.0, px);
+            if b > 0.0 {
+                let fine = lumps(at * vec3(1.7, 0.7, 1.7));
+                let wide = lumps(at * 0.23 + 3.0);
+                slope = fine.yzw * 0.4 * a + wide.yzw * 0.16 * b;
+                s.tone = 1.0 + 0.2 * fine.x * a + 0.09 * wide.x * b;
+            }
+        }
+        case LEAF: {
+            let b = shows(3.0, px);
+            if b > 0.0 {
+                // On whichever way the face is nearest to facing.
+                let f = abs(n);
+                if f.y > max(f.x, f.z) {
+                    let l = leaves(at.xz);
+                    slope = vec3(-l.x, 0.0, -l.y) * b;
+                    s.tone = mix(1.0, l.z, b);
+                } else if f.x > f.z {
+                    let l = leaves(at.zy);
+                    slope = vec3(0.0, -l.y, -l.x) * b;
+                    s.tone = mix(1.0, l.z, b);
+                } else {
+                    let l = leaves(at.xy);
+                    slope = vec3(-l.x, -l.y, 0.0) * b;
+                    s.tone = mix(1.0, l.z, b);
+                }
+            }
+            s.gloss = 0.12;
+            s.tight = 14.0;
+        }
+        case METAL: {
+            let b = shows(0.8, px);
+            if b > 0.0 {
+                // Brushed.
+                slope = lumps(at * vec3(1.6, 0.12, 1.6)).yzw * 0.03 * b;
+            }
+            s.gloss = 0.9;
+            s.tight = 38.0;
+            s.mirror = 0.55;
+            s.metal = 1.0;
+        }
+        case POLISHED: {
+            s.gloss = 0.8;
+            s.tight = 160.0;
+            s.mirror = 0.1;
+        }
+        default: {
+            // Plain plastic.
+            s.gloss = 0.3;
+            s.tight = 48.0;
+            s.mirror = 0.03;
+        }
+    }
+    if grain == 1u {
+        slope = slope.yxz;
+    } else if grain == 2u {
+        slope = slope.xzy;
+    }
+    s.slope = slope;
+    return s;
+}
+
+// Normal `n` tipped by relief sloping `slope` (as drawn).
+fn tipped(n: vec3<f32>, slope: vec3<f32>) -> vec3<f32> {
+    return normalize(n - (slope - n * dot(slope, n)));
+}
+
+// The colour `base`, of finish `s`, lit: `n` is the way it faces with its
+// relief, `flat_n` without, which is what shadows go by.
+fn lit_surface(base: vec3<f32>, n: vec3<f32>, flat_n: vec3<f32>, rel: vec3<f32>, light: vec3<f32>, s: Skin) -> vec3<f32> {
     let sky = light.x;
-    var sun = max(dot(n, g.sun.xyz), 0.0) * smoothstep(0.6, 0.95, sky);
-    if sun > 0.0 {
-        sun *= sunlight(rel, n);
+    var sun = smoothstep(0.6, 0.95, sky);
+    if sun > 0.0 && dot(flat_n, g.sun.xyz) > 0.0 {
+        sun *= sunlight(rel, flat_n);
+    } else {
+        sun = 0.0;
     }
     // In the realms light comes from all round, from under too: off the
     // clouds, or off the lava.
@@ -916,7 +1183,34 @@ fn lit_colour(base: vec3<f32>, n: vec3<f32>, rel: vec3<f32>, light: vec3<f32>) -
     // Lamps matter less out in the day, as they do to an eye used to it.
     let washed = 1.0 - 0.75 * g.sun.w * sky;
     let glow = (LAMP_LIGHT * light.y * light.y + CRYSTAL_LIGHT * light.z * light.z) * washed;
-    return base * (sky_light + 0.85 * sun + DARK + glow);
+    // (Relief faces the lamps, wherever they are, more or less.)
+    let relief = 1.0 + 0.5 * (dot(n, flat_n) - 1.0);
+    let diffuse = base * s.tone * (sky_light + 0.85 * sun * max(dot(n, g.sun.xyz), 0.0) + DARK + glow * relief);
+    // Far terrain has no shine to it: gone before it takes over.
+    let shine = 1.0 - smoothstep(0.3 * g.lod_fade.x, 0.8 * g.lod_fade.x, length(rel));
+    if s.gloss <= 0.0 || shine <= 0.0 {
+        return diffuse;
+    }
+    let view = normalize(rel);
+    let refl = reflect(view, n);
+    let glint = s.gloss * sun * pow(max(dot(refl, normalize(g.sun_dir.xyz)), 0.0), s.tight) * length(g.sun.xyz);
+    let slant = pow(clamp(1.0 - abs(dot(view, n)), 0.0, 1.0), 5.0);
+    let seen = (s.mirror + (0.35 * s.gloss) * slant) * sky * sky * g.sun.w;
+    let tint = mix(vec3(1.0), base * 1.6, s.metal);
+    let around = sky_along(refl) * (0.35 + 0.65 * smoothstep(-0.2, 0.3, refl.y));
+    // Lamplight on it, from nowhere in particular.
+    let lamps = glow * (0.06 * s.gloss + 0.5 * s.mirror * s.metal);
+    return diffuse * (1.0 - 0.45 * s.metal * sky) + tint * ((vec3(glint) + around * seen) + lamps) * shine;
+}
+
+fn lit_colour(base: vec3<f32>, n: vec3<f32>, rel: vec3<f32>, light: vec3<f32>) -> vec3<f32> {
+    return lit_surface(base, n, n, rel, light, Skin(vec3(0.0), 1.0, 0.0, 1.0, 0.0, 0.0));
+}
+
+// Which way a drawn vector points in the draw's own frame. (A turn of
+// `SECTION_MARK` or `LOD_MARK` is none.)
+fn unrotate(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
+    return rotate(vec4(-q.xyz, q.w), v);
 }
 
 // The placement preview's outline: green where the piece fits, red where

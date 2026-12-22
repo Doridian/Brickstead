@@ -416,12 +416,145 @@ pub const COLOURS: &[ColourDef] = &[
         name: "aether",
         rgb: [176, 150, 255],
     },
+    // Materials: colours moulded with a surface of their own ([`finish`]).
+    ColourDef {
+        name: "bark",
+        rgb: [98, 66, 44],
+    },
+    ColourDef {
+        name: "dark_bark",
+        rgb: [80, 46, 32],
+    },
+    ColourDef {
+        name: "birch_bark",
+        rgb: [228, 224, 212],
+    },
+    ColourDef {
+        name: "palm_bark",
+        rgb: [150, 118, 78],
+    },
+    ColourDef {
+        name: "planks",
+        rgb: [182, 132, 78],
+    },
+    ColourDef {
+        name: "dark_planks",
+        rgb: [104, 64, 38],
+    },
+    ColourDef {
+        name: "turf",
+        rgb: [35, 120, 65],
+    },
+    ColourDef {
+        name: "dark_turf",
+        rgb: [24, 70, 50],
+    },
+    ColourDef {
+        name: "pale_turf",
+        rgb: [150, 184, 160],
+    },
+    ColourDef {
+        name: "soil",
+        rgb: [88, 57, 39],
+    },
+    ColourDef {
+        name: "sand",
+        rgb: [228, 205, 158],
+    },
+    ColourDef {
+        name: "rock",
+        rgb: [108, 110, 104],
+    },
+    ColourDef {
+        name: "light_rock",
+        rgb: [160, 165, 169],
+    },
+    ColourDef {
+        name: "leaves",
+        rgb: [38, 124, 58],
+    },
+    ColourDef {
+        name: "dark_leaves",
+        rgb: [26, 76, 46],
+    },
+    ColourDef {
+        name: "light_leaves",
+        rgb: [150, 190, 52],
+    },
 ];
 
 /// How the fluids besides water are drawn (`water::Fluid`). Not for
 /// building with.
 pub const LAVA: Colour = Colour(75);
 pub const AETHER: Colour = Colour(76);
+
+/// Tree bark: ridged along the trunk.
+pub const BARK: Colour = Colour(77);
+pub const BARK_DARK: Colour = Colour(78);
+/// A birch's: pale and smooth, scored across.
+pub const BIRCH: Colour = Colour(79);
+pub const PALM_BARK: Colour = Colour(80);
+/// Sawn wood, grained along the piece.
+pub const PLANKS: Colour = Colour(81);
+pub const PLANKS_DARK: Colour = Colour(82);
+/// What the land is made of: turf, soil, sand and rock.
+pub const TURF: Colour = Colour(83);
+pub const TURF_DARK: Colour = Colour(84);
+pub const TURF_PALE: Colour = Colour(85);
+pub const SOIL: Colour = Colour(86);
+pub const SAND: Colour = Colour(87);
+pub const ROCK: Colour = Colour(88);
+pub const ROCK_LIGHT: Colour = Colour(89);
+/// Leaves, for the crowns of trees.
+pub const LEAF: Colour = Colour(90);
+pub const LEAF_DARK: Colour = Colour(91);
+pub const LEAF_LIGHT: Colour = Colour(92);
+
+/// How a colour's bricks are moulded. Most are the plain shiny plastic;
+/// materials have a surface that suits them, like the grained and ribbed
+/// bricks of a real set: still plastic, not a picture of the thing. Drawn
+/// by `finish` in `common.wgsl`, which numbers them as here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum Finish {
+    /// Smooth and shiny.
+    Gloss,
+    /// Fine-grained and dull: sand, soil, snow, ash.
+    Grainy,
+    /// Hewn: rock.
+    Stone,
+    /// Ribbed along the trunk.
+    Bark,
+    /// Smooth, scored across the trunk in darker lines.
+    Birch,
+    /// Grained along the piece.
+    Wood,
+    /// Short and dense, like felt.
+    Turf,
+    /// Lots of little overlapping leaves.
+    Leaf,
+    /// Polished metal, mirroring the sky in its own colour.
+    Metal,
+    /// Polished stone or ice: shinier than plastic.
+    Polished,
+}
+
+/// The finish of bricks of this colour.
+pub fn finish(c: Colour) -> Finish {
+    match c {
+        SAND | SOIL | SNOW | ASH | ASPHALT => Finish::Grainy,
+        ROCK | ROCK_LIGHT | BASALT | SANDSTONE => Finish::Stone,
+        BARK | BARK_DARK => Finish::Bark,
+        BIRCH => Finish::Birch,
+        // (A palm's is all fibres.)
+        PLANKS | PLANKS_DARK | PALM_BARK => Finish::Wood,
+        TURF | TURF_DARK | TURF_PALE => Finish::Turf,
+        LEAF | LEAF_DARK | LEAF_LIGHT => Finish::Leaf,
+        GOLD | COPPER | METAL => Finish::Metal,
+        OBSIDIAN | ICE => Finish::Polished,
+        _ => Finish::Gloss,
+    }
+}
 
 /// How many of a battery's gauge segments are lit, if its brick has been
 /// recoloured to say ([`BATTERY_0`]).
@@ -462,7 +595,8 @@ pub fn is_crystal(c: Colour) -> bool {
 /// Whether players build with this colour (not just how something is
 /// drawn).
 pub fn is_buildable(c: Colour) -> bool {
-    c != LAMP_OFF && c != FIBER_ON && c != FIBER_OFF && c.0 < GAUGE_ON.0
+    (c != LAMP_OFF && c != FIBER_ON && c != FIBER_OFF && c.0 < GAUGE_ON.0)
+        || (c.0 >= BARK.0 && (c.0 as usize) < COLOURS.len())
 }
 
 /// Whether bricks of this colour are drawn glowing: lamps, and lit light
@@ -479,4 +613,21 @@ pub fn is_clear(c: Colour) -> bool {
 
 pub fn get(c: Colour) -> Option<&'static ColourDef> {
     COLOURS.get(c.0 as usize)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn materials_are_where_they_say() {
+        for (c, name) in [(BARK, "bark"), (TURF, "turf"), (LEAF_LIGHT, "light_leaves")] {
+            assert_eq!(get(c).unwrap().name, name);
+            assert!(is_buildable(c));
+        }
+        assert_eq!(COLOURS.len(), LEAF_LIGHT.0 as usize + 1);
+        assert!(!is_buildable(LAVA) && !is_buildable(AETHER));
+        assert_eq!(finish(RED), Finish::Gloss);
+        assert_eq!(finish(BARK), Finish::Bark);
+    }
 }

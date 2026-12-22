@@ -219,7 +219,7 @@ fn tree(
             width: 2 * STUD,
             canopy: 8 * STUD,
             crown: COURSE,
-            leaves: colour::DARK_GREEN,
+            leaves: colour::GREEN,
         };
         return Some((tree, b.out, vec![(tx - 3 * STUD, tz - 3 * STUD, 8, 8)]));
     }
@@ -231,14 +231,26 @@ fn tree(
     if !(SEA_LEVEL + BEACH_HEIGHT..=TREE_LINE).contains(&ground) || wg.by_river_any(tx, tz, tw) {
         return None;
     }
+    // A giant's trunk is round: its corners rest on nothing.
+    if kind == Kind::Giant
+        && !(0..tw).any(|j| {
+            (0..tw).any(|i| {
+                let corner = (i == 0 || i == tw - 1) && (j == 0 || j == tw - 1);
+                !corner && column_top(wg, tx + i * STUD, tz + j * STUD) == ground
+            })
+        })
+    {
+        return None;
+    }
     let mut used = vec![(tx, tz, tw, tw)];
+    let rooted = tw == 2 && rootable(wg, tx, tz);
     let (trunk, crown, leaves) = match kind {
-        Kind::Oak => oak(&mut b, tx, ground, tz, h),
-        Kind::Spruce => spruce(&mut b, tx, ground, tz, h),
+        Kind::Oak => oak(&mut b, (tx, ground, tz), h, rooted),
+        Kind::Spruce => spruce(&mut b, (tx, ground, tz), h, rooted),
         Kind::Birch => birch(&mut b, tx, ground, tz, h),
         Kind::Jungle | Kind::Understorey => {
             let tall = if kind == Kind::Jungle { 7 } else { 10 };
-            hung(&mut b, tx, ground, tz, h, tall)
+            hung(&mut b, (tx, ground, tz), h, tall, rooted)
         }
         Kind::Giant => giant(&mut b, tx, ground, tz, h),
         Kind::Palm => unreachable!("palms are planned above"),
@@ -345,12 +357,34 @@ fn vine_spots(kind: Kind, tx: i64, tz: i64) -> Vec<(i64, i64, i64)> {
     out
 }
 
-/// An oak: a trunk of square bricks and a crown of three layers.
-fn oak(b: &mut Build, tx: i64, g: i64, tz: i64, h: u64) -> (i64, i64, Colour) {
-    let n = 3 + (rnd(h, 3) % 4) as i64;
+/// A trunk two studs thick, `n` courses up from `at`, its foot spreading
+/// into roots if `rooted`; `bark` gives each course's colour.
+pub(super) fn trunk(
+    b: &mut Build,
+    (x, y, z): (i64, i64, i64),
+    n: i64,
+    rooted: bool,
+    bark: impl Fn(i64) -> Colour,
+) {
     for k in 0..n {
-        b.put("brick_2x2", tx, g + k * COURSE, tz, 0, colour::BROWN);
+        if k == 0 && rooted {
+            b.put("trunk_base_4x4", x - STUD, y, z - STUD, 0, bark(k));
+        } else {
+            b.put("trunk_2x2", x, y + k * COURSE, z, 0, bark(k));
+        }
     }
+}
+
+/// Whether the ground's level all round a 2 × 2 trunk at (x, z), so it can
+/// have roots.
+pub(super) fn rootable(wg: &WorldGen, x: i64, z: i64) -> bool {
+    super::features::flat(wg, x - STUD, z - STUD, 4, 4, 0).is_some()
+}
+
+/// An oak: a trunk and a crown of three layers.
+fn oak(b: &mut Build, (tx, g, tz): (i64, i64, i64), h: u64, rooted: bool) -> (i64, i64, Colour) {
+    let n = 3 + (rnd(h, 3) % 4) as i64;
+    trunk(b, (tx, g, tz), n, rooted, |_| colour::BARK);
     let y = g + n * COURSE;
     b.put(
         "brick_6x6",
@@ -358,7 +392,7 @@ fn oak(b: &mut Build, tx: i64, g: i64, tz: i64, h: u64) -> (i64, i64, Colour) {
         y,
         tz - 2 * STUD,
         0,
-        colour::DARK_GREEN,
+        colour::LEAF_DARK,
     );
     b.put(
         "brick_4x4",
@@ -366,84 +400,74 @@ fn oak(b: &mut Build, tx: i64, g: i64, tz: i64, h: u64) -> (i64, i64, Colour) {
         y + COURSE,
         tz - STUD,
         0,
-        colour::GREEN,
+        colour::LEAF,
     );
-    b.put("brick_2x2", tx, y + 2 * COURSE, tz, 0, colour::DARK_GREEN);
-    (n * COURSE, 3 * COURSE, colour::DARK_GREEN)
+    b.put("brick_2x2", tx, y + 2 * COURSE, tz, 0, colour::LEAF_DARK);
+    (n * COURSE, 3 * COURSE, colour::LEAF_DARK)
 }
 
 /// A spruce: a short trunk under tiers of dark green narrowing to a cone.
-fn spruce(b: &mut Build, tx: i64, g: i64, tz: i64, h: u64) -> (i64, i64, Colour) {
+fn spruce(b: &mut Build, (tx, g, tz): (i64, i64, i64), h: u64, rooted: bool) -> (i64, i64, Colour) {
     let n = 2 + (rnd(h, 3) % 2) as i64;
-    for k in 0..n {
-        b.put(
-            "brick_2x2",
-            tx,
-            g + k * COURSE,
-            tz,
-            0,
-            colour::REDDISH_BROWN,
-        );
-    }
+    trunk(b, (tx, g, tz), n, rooted, |_| colour::BARK_DARK);
     let mut y = g + n * COURSE;
     let tiers = 2 + (rnd(h, 4) % 2) as i64;
     for t in 0..tiers {
         let c = if t % 2 == 0 {
-            colour::DARK_GREEN
+            colour::LEAF_DARK
         } else {
-            colour::GREEN
+            colour::LEAF
         };
         b.put("brick_6x6", tx - 2 * STUD, y, tz - 2 * STUD, 0, c);
         b.put("brick_4x4", tx - STUD, y + COURSE, tz - STUD, 0, c);
         y += 2 * COURSE;
     }
-    b.put("brick_2x2", tx, y, tz, 0, colour::DARK_GREEN);
-    b.put("cone_2x2", tx, y + COURSE, tz, 0, colour::DARK_GREEN);
+    b.put("brick_2x2", tx, y, tz, 0, colour::LEAF_DARK);
+    b.put("cone_2x2", tx, y + COURSE, tz, 0, colour::LEAF_DARK);
     let crown = y + 3 * COURSE - (g + n * COURSE);
-    (n * COURSE, crown, colour::DARK_GREEN)
+    (n * COURSE, crown, colour::LEAF_DARK)
 }
 
-/// A birch: a tall white trunk ringed with black, and a light crown.
+/// A birch: a tall white trunk, scored across, and a light crown.
 fn birch(b: &mut Build, tx: i64, g: i64, tz: i64, h: u64) -> (i64, i64, Colour) {
     let n = 5 + (rnd(h, 3) % 4) as i64;
     for k in 0..n {
-        let c = if k % 3 == 1 {
-            colour::BLACK
-        } else {
-            colour::WHITE
-        };
-        b.put("round_brick_2x2", tx, g + k * COURSE, tz, 0, c);
+        b.put("round_brick_2x2", tx, g + k * COURSE, tz, 0, colour::BIRCH);
     }
     let y = g + n * COURSE;
-    b.put("brick_4x4", tx - STUD, y, tz - STUD, 0, colour::LIME);
+    b.put("brick_4x4", tx - STUD, y, tz - STUD, 0, colour::LEAF_LIGHT);
     b.put(
         "brick_4x4",
         tx - STUD,
         y + COURSE,
         tz - STUD,
         0,
-        colour::GREEN,
+        colour::LEAF,
     );
-    b.put("brick_2x2", tx, y + 2 * COURSE, tz, 0, colour::LIME);
-    (n * COURSE, 3 * COURSE, colour::LIME)
+    b.put("brick_2x2", tx, y + 2 * COURSE, tz, 0, colour::LEAF_LIGHT);
+    (n * COURSE, 3 * COURSE, colour::LEAF_LIGHT)
 }
 
 /// A jungle tree: a tall round trunk, mossy in places, under a wide flat
 /// crown; vines are hung from it afterwards.
-fn hung(b: &mut Build, tx: i64, g: i64, tz: i64, h: u64, tall: i64) -> (i64, i64, Colour) {
+fn hung(
+    b: &mut Build,
+    (tx, g, tz): (i64, i64, i64),
+    h: u64,
+    tall: i64,
+    rooted: bool,
+) -> (i64, i64, Colour) {
     let n = tall + (rnd(h, 3) % 5) as i64;
-    for k in 0..n {
+    trunk(b, (tx, g, tz), n, rooted, |k| {
         // Bark, with moss here and there.
-        let moss = rnd(h, 100 + k as u64).is_multiple_of(5);
-        let c = if moss {
-            colour::DARK_GREEN
+        if rnd(h, 100 + k as u64).is_multiple_of(5) {
+            colour::TURF_DARK
         } else if tall > 7 {
-            colour::REDDISH_BROWN
+            colour::BARK_DARK
         } else {
-            colour::BROWN
-        };
-        b.put("round_brick_2x2", tx, g + k * COURSE, tz, 0, c);
-    }
+            colour::BARK
+        }
+    });
     let y = g + n * COURSE;
     b.put(
         "brick_6x6",
@@ -451,7 +475,7 @@ fn hung(b: &mut Build, tx: i64, g: i64, tz: i64, h: u64, tall: i64) -> (i64, i64
         y,
         tz - 2 * STUD,
         0,
-        colour::DARK_GREEN,
+        colour::LEAF_DARK,
     );
     // The second layer sits a stud off the middle, either way.
     let (ox, oz) = ((rnd(h, 5) % 3) as i64 - 1, (rnd(h, 6) % 3) as i64 - 1);
@@ -461,12 +485,12 @@ fn hung(b: &mut Build, tx: i64, g: i64, tz: i64, h: u64, tall: i64) -> (i64, i64
         y + COURSE,
         tz + (oz - 1) * STUD,
         0,
-        colour::GREEN,
+        colour::LEAF,
     );
     let top = if rnd(h, 7).is_multiple_of(2) {
-        colour::LIME
+        colour::LEAF_LIGHT
     } else {
-        colour::DARK_GREEN
+        colour::LEAF_DARK
     };
     b.put(
         "plate_2x2",
@@ -476,42 +500,42 @@ fn hung(b: &mut Build, tx: i64, g: i64, tz: i64, h: u64, tall: i64) -> (i64, i64
         0,
         top,
     );
-    (n * COURSE, 2 * COURSE + PLATE, colour::DARK_GREEN)
+    (n * COURSE, 2 * COURSE + PLATE, colour::LEAF_DARK)
 }
 
-/// A rainforest giant: a thick square trunk and a crown spreading in a
+/// A rainforest giant: a thick trunk and a crown spreading in a
 /// cross above an 8 × 8 base, twelve studs across.
 fn giant(b: &mut Build, tx: i64, g: i64, tz: i64, h: u64) -> (i64, i64, Colour) {
     let n = 15 + (rnd(h, 3) % 6) as i64;
     for k in 0..n {
         let c = if rnd(h, 100 + k as u64).is_multiple_of(6) {
-            colour::DARK_GREEN
+            colour::TURF_DARK
         } else {
-            colour::REDDISH_BROWN
+            colour::BARK_DARK
         };
-        b.put("brick_4x4", tx, g + k * COURSE, tz, 0, c);
+        b.put("trunk_4x4", tx, g + k * COURSE, tz, 0, c);
     }
     let y = g + n * COURSE;
     let at = |i: i64, j: i64| (tx + i * STUD, tz + j * STUD);
     let (x, z) = at(-2, -2);
-    b.put("brick_8x8", x, y, z, 0, colour::DARK_GREEN);
+    b.put("brick_8x8", x, y, z, 0, colour::LEAF_DARK);
     for (k, (i, j)) in [(0, 0), (0, -4), (0, 4), (-4, 0), (4, 0)]
         .into_iter()
         .enumerate()
     {
         let (x, z) = at(i, j);
         let c = if k % 2 == 0 {
-            colour::GREEN
+            colour::LEAF
         } else {
-            colour::DARK_GREEN
+            colour::LEAF_DARK
         };
         b.put("brick_4x4", x, y + COURSE, z, 0, c);
     }
     let (x, z) = at(-1, -1);
-    b.put("brick_6x6", x, y + 2 * COURSE, z, 0, colour::DARK_GREEN);
+    b.put("brick_6x6", x, y + 2 * COURSE, z, 0, colour::LEAF_DARK);
     let (x, z) = at(0, 0);
-    b.put("plate_4x4", x, y + 3 * COURSE, z, 0, colour::LIME);
-    (n * COURSE, 3 * COURSE + PLATE, colour::DARK_GREEN)
+    b.put("plate_4x4", x, y + 3 * COURSE, z, 0, colour::LEAF_LIGHT);
+    (n * COURSE, 3 * COURSE + PLATE, colour::LEAF_DARK)
 }
 
 /// A buttress root on side `side` (0..4: −z, +x, +z, −x) of a giant's
@@ -542,9 +566,9 @@ fn buttress(b: &mut Build, tx: i64, g: i64, tz: i64, side: u64, h: u64) -> (i64,
         (x, z)
     };
     let c = if rnd(h, 60 + side).is_multiple_of(2) {
-        colour::BROWN
+        colour::BARK
     } else {
-        colour::REDDISH_BROWN
+        colour::BARK_DARK
     };
     let (ix, iz) = spot(1);
     let (ox, oz) = spot(2);
@@ -628,27 +652,42 @@ fn undergrowth(wg: &WorldGen, biome: Biome, h: u64, taken: &mut Taken, out: &mut
         }
         let at = |dx: i64, y: i64, dz: i64| I64Vec3::new(x + dx * STUD, y, z + dz * STUD);
         let shape = |n: &str| wg.structures.get(n);
+        let leafy = if c == colour::DARK_GREEN {
+            colour::LEAF_DARK
+        } else {
+            colour::LEAF
+        };
         if name == "sapling" {
             // A young tree of the lower storey: a short trunk and a crown.
             let n = 2 + ((f >> 40) % 3) as i64;
             for k in 0..n {
                 out.push((
                     at(1, g + k * COURSE, 1),
-                    shape("round_brick_2x2"),
+                    shape("trunk_2x2"),
                     Orientation::IDENTITY,
-                    colour::BROWN,
+                    colour::BARK,
                 ));
             }
             let y = g + n * COURSE;
-            out.push((at(0, y, 0), shape("brick_4x4"), Orientation::IDENTITY, c));
+            out.push((
+                at(0, y, 0),
+                shape("brick_4x4"),
+                Orientation::IDENTITY,
+                leafy,
+            ));
             out.push((
                 at(1, y + COURSE, 1),
                 shape("plate_2x2"),
                 Orientation::IDENTITY,
-                colour::LIME,
+                colour::LEAF_LIGHT,
             ));
         } else if name == "bush" {
-            out.push((at(0, g, 0), shape("brick_2x2"), Orientation::IDENTITY, c));
+            out.push((
+                at(0, g, 0),
+                shape("brick_2x2"),
+                Orientation::IDENTITY,
+                leafy,
+            ));
             out.push((
                 at(0, g + COURSE, 0),
                 shape("plant"),

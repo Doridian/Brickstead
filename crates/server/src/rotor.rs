@@ -289,7 +289,7 @@ impl Server {
         for b in &turned {
             let reach = self.reach(b);
             self.load_around(reach);
-            if !matches!(self.world.find_overlap(&self.reg, b), Ok(None)) {
+            if self.in_the_way(b) {
                 return false;
             }
         }
@@ -314,6 +314,7 @@ impl Server {
         }
         let mut placed = Vec::new();
         for b in turned {
+            self.flatten(&b);
             match self.world.place(&self.reg, b) {
                 Ok(at) => {
                     placed.push(b);

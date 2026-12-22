@@ -15,6 +15,7 @@ use superbrick_common::worldgen::GEN_VERSION;
 use superbrick_server::Server;
 use web_time::Instant;
 
+use crate::avatar::Stance;
 use crate::terrain::{Terrain, TerrainEvent};
 
 /// How long terrain must stay idle before it counts as loaded (the server
@@ -40,10 +41,10 @@ pub struct Session {
     /// Where the server was last told the camera is, and when.
     reported: Option<(DVec3, Instant)>,
     /// The facing last reported, and when.
-    looked: Option<(f32, Instant)>,
+    looked: Option<(f32, f32, Instant)>,
     /// Other players: where the server says they are, and where they are
     /// drawn, easing towards that.
-    players: HashMap<u32, (PlayerState, (DVec3, f32))>,
+    players: HashMap<u32, (PlayerState, (DVec3, f32, f32))>,
     last_update: Option<Instant>,
     /// Number of the last edit sent.
     next_seq: u32,
@@ -245,7 +246,7 @@ impl Session {
     pub fn update(
         &mut self,
         cam: DVec3,
-        yaw: f32,
+        (yaw, pitch): (f32, f32),
         budget: Duration,
         mut emit: impl FnMut(TerrainEvent),
     ) -> Result<(), Disconnected> {
@@ -290,17 +291,21 @@ impl Session {
         }
         let turned = match self.looked {
             None => true,
-            Some((y, t)) => angle_between(y, yaw).abs() > 0.05 && now - t >= REPORT_INTERVAL,
+            Some((y, p, t)) => {
+                angle_between(y, yaw).abs().max((p - pitch).abs()) > 0.05
+                    && now - t >= REPORT_INTERVAL
+            }
         };
         if turned {
-            self.end().send(ClientMsg::Look(yaw))?;
-            self.looked = Some((yaw, now));
+            self.end().send(ClientMsg::Look { yaw, pitch })?;
+            self.looked = Some((yaw, pitch, now));
         }
 
         let ease = 1.0 - (-dt * PLAYER_EASE).exp();
         for (target, shown) in self.players.values_mut() {
             shown.0 += (target.pos - shown.0) * ease;
             shown.1 += angle_between(shown.1, target.yaw) * ease as f32;
+            shown.2 += (target.pitch - shown.2) * ease as f32;
         }
 
         while let Some(msg) = self.end().try_recv()? {
@@ -338,7 +343,7 @@ impl Session {
                     self.players = list
                         .into_iter()
                         .map(|p| {
-                            let shown = old.get(&p.id).map_or((p.pos, p.yaw), |&(_, s)| s);
+                            let shown = old.get(&p.id).map_or((p.pos, p.yaw, p.pitch), |&(_, s)| s);
                             (p.id, (p, shown))
                         })
                         .collect();
@@ -482,11 +487,17 @@ impl Session {
         self.idle_since = None;
     }
 
-    /// Other players' ids, eye positions and facings.
-    pub fn players(&self) -> impl Iterator<Item = (u32, DVec3, f32)> + '_ {
-        self.players
-            .iter()
-            .map(|(&id, &(_, (eye, yaw)))| (id, eye, yaw))
+    /// Other players' ids, and where they're drawn.
+    pub fn players(&self) -> impl Iterator<Item = (u32, Stance)> + '_ {
+        self.players.iter().map(|(&id, &(p, (eye, yaw, pitch)))| {
+            let at = Stance {
+                eye,
+                yaw: yaw as f64,
+                pitch: pitch as f64,
+                seated: p.seated,
+            };
+            (id, at)
+        })
     }
 
     /// Time of day as a fraction (0 midnight, 0.5 noon), once joined.

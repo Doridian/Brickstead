@@ -609,12 +609,12 @@ pub(crate) fn solar_lamp(b: &mut Build, x: i64, y: i64, z: i64) {
 fn park_tree(b: &mut Build, x: i64, y: i64, z: i64, leaves: Colour) {
     for k in 0..3 {
         b.put(
-            "round_brick_2x2",
+            "trunk_2x2",
             x + STUD,
             y + k * COURSE,
             z + STUD,
             0,
-            colour::BROWN,
+            colour::BARK,
         );
     }
     b.put("brick_4x4", x, y + 3 * COURSE, z, 0, leaves);
@@ -755,8 +755,8 @@ fn city(wg: &WorldGen, b: &mut Build, t: &Town) {
                 );
                 if inset > 0 {
                     // A front yard: hedges along the sides.
-                    b.fill(x, y, z, 1, 20, false, colour::DARK_GREEN);
-                    b.fill(x + 19 * STUD, y, z, 1, 20, false, colour::DARK_GREEN);
+                    b.fill(x, y, z, 1, 20, false, colour::LEAF_DARK);
+                    b.fill(x + 19 * STUD, y, z, 1, 20, false, colour::LEAF_DARK);
                 }
             }
         }
@@ -798,7 +798,7 @@ fn city_park(b: &mut Build, x: i64, y: i64, z: i64, h: u64) {
         colour::LIGHT_GREY,
     );
     for (tx, tz) in [(1, 1), (15, 1), (1, 15), (15, 15)] {
-        park_tree(b, x + tx * STUD, y, z + tz * STUD, colour::GREEN);
+        park_tree(b, x + tx * STUD, y, z + tz * STUD, colour::LEAF);
     }
     for k in 0..12 {
         let f = rnd(h, 200 + k);
@@ -1379,7 +1379,7 @@ fn cottage(
 
 /// A fenced field of crops on `w` × `d` studs (w a multiple of 4, d too).
 fn field(b: &mut Build, x: i64, y: i64, z: i64, w: i64, d: i64, crop: Colour) {
-    b.fill(x, y, z, w, d, true, colour::BROWN);
+    b.fill(x, y, z, w, d, true, colour::SOIL);
     for j in (0..d).step_by(2) {
         for i in (0..w).step_by(2) {
             b.put("plant", x + i * STUD, y + PLATE, z + j * STUD, 0, crop);
@@ -1392,7 +1392,7 @@ fn field(b: &mut Build, x: i64, y: i64, z: i64, w: i64, d: i64, crop: Colour) {
             y,
             z - STUD,
             0,
-            colour::REDDISH_BROWN,
+            colour::PLANKS_DARK,
         );
         b.put(
             "fence_1x4",
@@ -1400,7 +1400,7 @@ fn field(b: &mut Build, x: i64, y: i64, z: i64, w: i64, d: i64, crop: Colour) {
             y,
             z + d * STUD,
             0,
-            colour::REDDISH_BROWN,
+            colour::PLANKS_DARK,
         );
     }
     for j in (0..d).step_by(4) {
@@ -1410,7 +1410,7 @@ fn field(b: &mut Build, x: i64, y: i64, z: i64, w: i64, d: i64, crop: Colour) {
             y,
             z + j * STUD,
             1,
-            colour::REDDISH_BROWN,
+            colour::PLANKS_DARK,
         );
         b.put(
             "fence_1x4",
@@ -1418,7 +1418,7 @@ fn field(b: &mut Build, x: i64, y: i64, z: i64, w: i64, d: i64, crop: Colour) {
             y,
             z + j * STUD,
             1,
-            colour::REDDISH_BROWN,
+            colour::PLANKS_DARK,
         );
     }
 }
@@ -1431,7 +1431,7 @@ fn village(b: &mut Build, t: &Town) {
     let y = t.ground;
     let (walls, roof, path): (&[Colour], Option<&[Colour]>, Colour) = match t.biome {
         Biome::Snowy => (
-            &[colour::BROWN, colour::REDDISH_BROWN],
+            &[colour::PLANKS, colour::PLANKS_DARK],
             Some(&[colour::SNOW]),
             colour::LIGHT_GREY,
         ),
@@ -1497,13 +1497,13 @@ fn village(b: &mut Build, t: &Town) {
                 (hw, hd),
                 wall,
                 r,
-                colour::REDDISH_BROWN,
+                colour::PLANKS_DARK,
             );
         }
         if houses == 1 {
             let tx = if left { 2 } else { quarter - 6 };
             let tz = if near { 2 } else { quarter - 6 };
-            park_tree(b, ox + tx * STUD, y, oz + tz * STUD, colour::DARK_GREEN);
+            park_tree(b, ox + tx * STUD, y, oz + tz * STUD, colour::LEAF_DARK);
         }
     }
     plan.tile(b, t);

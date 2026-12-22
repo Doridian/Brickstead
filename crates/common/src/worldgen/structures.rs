@@ -44,7 +44,6 @@ const FLOWER_SALT: u64 = 0xf10e_0000_0000_0002;
 const FLOWER_COLOURS: [Colour; 3] = [colour::RED, colour::YELLOW, colour::WHITE];
 
 pub struct Shapes {
-    trunk: ShapeId,
     layers: [ShapeId; 3],
     boulder: ShapeId,
     stone: ShapeId,
@@ -59,7 +58,6 @@ impl Shapes {
     pub fn new(reg: &ShapeRegistry) -> Self {
         let get = |name: &str| reg.by_name(name).expect("built-in shape");
         Self {
-            trunk: get("brick_2x2"),
             layers: [get("brick_6x6"), get("brick_4x4"), get("brick_2x2")],
             boulder: get("brick_4x6"),
             stone: get("brick_2x4"),
@@ -261,7 +259,7 @@ fn plan(wg: &WorldGen, cx: i64, cz: i64) -> Option<Tree> {
         width: Tree::TRUNK_WIDTH,
         canopy: Tree::CANOPY_WIDTH,
         crown: Tree::CANOPY_HEIGHT,
-        leaves: colour::DARK_GREEN,
+        leaves: colour::LEAF_DARK,
     })
 }
 
@@ -288,20 +286,18 @@ fn tree(
     }
     let trunk = trunk / COURSE;
     let shapes = &wg.structures;
-    for k in 0..trunk {
-        emit(
-            I64Vec3::new(tx, ground + k * COURSE, tz),
-            shapes.trunk,
-            Orientation::IDENTITY,
-            colour::BROWN,
-        );
+    let mut b = super::features::Build::new(shapes);
+    let rooted = super::groves::rootable(wg, tx, tz);
+    super::groves::trunk(&mut b, (tx, ground, tz), trunk, rooted, |_| colour::BARK);
+    for (p, shape, orient, colour) in b.out {
+        emit(p, shape, orient, colour);
     }
     for (layer, (&size, &shape)) in CANOPY.iter().zip(&shapes.layers).enumerate() {
         let inset = (size - 2) / 2 * STUD;
         let colour = if layer % 2 == 0 {
-            colour::DARK_GREEN
+            colour::LEAF_DARK
         } else {
-            colour::GREEN
+            colour::LEAF
         };
         emit(
             I64Vec3::new(tx - inset, canopy_y + layer as i64 * COURSE, tz - inset),
@@ -354,13 +350,13 @@ impl Rock {
                 (1, 1 + n0)
             };
             vec![
-                (at(0, 0, 0), s.boulder, turn, colour::DARK_GREY),
-                (at(sx, COURSE, sz), s.stone, turn, colour::LIGHT_GREY),
+                (at(0, 0, 0), s.boulder, turn, colour::ROCK),
+                (at(sx, COURSE, sz), s.stone, turn, colour::ROCK_LIGHT),
                 (
                     at(sx, 2 * COURSE, sz),
                     s.pebble,
                     Orientation::IDENTITY,
-                    colour::DARK_GREY,
+                    colour::ROCK,
                 ),
             ]
         } else {
@@ -370,12 +366,12 @@ impl Rock {
                 (0, n1 * 2)
             };
             vec![
-                (at(0, 0, 0), s.stone, turn, colour::DARK_GREY),
+                (at(0, 0, 0), s.stone, turn, colour::ROCK),
                 (
                     at(px, COURSE, pz),
                     s.pebble,
                     Orientation::IDENTITY,
-                    colour::LIGHT_GREY,
+                    colour::ROCK_LIGHT,
                 ),
             ]
         }
@@ -398,8 +394,8 @@ pub fn rocks_in(
     }
 }
 
-/// The patch of flowers in cell (cx, cz), if it has one: single plates on
-/// grass, kept off the cell's tree trunk and rock.
+/// The patch of flowers in cell (cx, cz), if it has one: flowers of
+/// one kind on grass, kept off the cell's tree trunk and rock.
 fn flowers(
     wg: &WorldGen,
     cx: i64,
@@ -430,7 +426,9 @@ fn flowers(
     // What else stands in the cell, as [x0, x1) × [z0, z1) in units.
     let mut taken = Vec::new();
     if let Some(t) = plan(wg, cx, cz) {
-        taken.push((t.x, t.x + Tree::TRUNK_WIDTH, t.z, t.z + Tree::TRUNK_WIDTH));
+        // (And its roots.)
+        let far = Tree::TRUNK_WIDTH + STUD;
+        taken.push((t.x - STUD, t.x + far, t.z - STUD, t.z + far));
     }
     if let Some(r) = rock {
         let (w, d) = r.footprint();
@@ -458,10 +456,14 @@ fn flowers(
         if wg.surface_height(x + STUD / 2, z + STUD / 2) < SEA_LEVEL + BEACH_HEIGHT {
             continue;
         }
-        if ground < y1 && ground + PLATE > y0 {
+        if ground < y1 && ground + 2 * COURSE > y0 {
             emit(
                 I64Vec3::new(x, ground, z),
-                wg.structures.flower,
+                match (h >> 44) % 3 {
+                    0 => wg.structures.flower,
+                    1 => wg.structures.get("flower_tall"),
+                    _ => wg.structures.get("tulip"),
+                },
                 Orientation::IDENTITY,
                 colour,
             );

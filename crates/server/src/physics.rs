@@ -373,6 +373,7 @@ impl Physics {
             .angular_damping(0.8)
             .ccd_enabled(true);
         let handle = self.world.insert_body(body);
+        let all_soft = bricks.iter().all(|b| soft(reg, b));
         for b in bricks {
             // A wheel is round, so it rides up a step instead of stopping
             // at it; a propeller is a light disc of blades, mostly air.
@@ -404,6 +405,11 @@ impl Physics {
                         .friction(1.0)
                         .user_data(if density == 1.0 { WHEEL } else { 0 });
                 self.world.insert_collider(collider, Some(handle));
+                continue;
+            }
+            // Plants on it give way to what it meets (one on its own still
+            // needs something to land on).
+            if soft(reg, b) && !all_soft {
                 continue;
             }
             for (half, mid) in boxes(reg, b) {
@@ -561,6 +567,9 @@ impl Physics {
                 }
             }
             world.query(reg, region, |_, b| {
+                if soft(reg, &b) {
+                    return;
+                }
                 let key = b.key();
                 wanted.insert(key);
                 if self.statics.contains_key(&key) {
@@ -1228,6 +1237,11 @@ fn cells(collider: &rapier3d::geometry::Collider) -> Vec<(DVec3, f64, f32)> {
         }
     }
     out
+}
+
+/// Whether `b` is a plant that gives way.
+fn soft(reg: &ShapeRegistry, b: &Brick) -> bool {
+    reg.get(b.kind.shape).is_some_and(|s| s.is_soft())
 }
 
 /// Half extents (metres) and centre (units) of each occupancy box of `b`.

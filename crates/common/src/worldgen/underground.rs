@@ -1514,7 +1514,7 @@ pub fn ore(wg: &WorldGen, p: I64Vec3) -> Option<Colour> {
     );
     match h % 1000 {
         0..12 => Some(colour::GOLD),
-        12..30 => Some(colour::LIGHT_GREY),
+        12..30 => Some(colour::ROCK_LIGHT),
         _ => None,
     }
 }
@@ -1595,7 +1595,7 @@ fn furnish(wg: &WorldGen, m: &Mine, mx: i64, mz: i64) -> Vec<Piece> {
         (mz * MINE - CAVE, (mz + 1) * MINE + CAVE),
     );
     let mut out = Vec::new();
-    let timber = colour::BROWN;
+    let timber = colour::PLANKS;
     // A frame across a corridor at the strip (x0, z0)-(x1, z1), one stud
     // deep, on `floor`.
     let frame =
@@ -1737,35 +1737,35 @@ fn furnish(wg: &WorldGen, m: &Mine, mx: i64, mz: i64) -> Vec<Piece> {
             g.put("plate_4x4", x, floor, z, 0, colour::DARK_GREY, true);
             let y = floor + PLATE;
             if along_x {
-                g.put("brick_1x4", x, y, z, 1, colour::REDDISH_BROWN, false);
+                g.put("brick_1x4", x, y, z, 1, colour::PLANKS_DARK, false);
                 g.put(
                     "brick_1x4",
                     x,
                     y,
                     z + 3 * STUD,
                     1,
-                    colour::REDDISH_BROWN,
+                    colour::PLANKS_DARK,
                     false,
                 );
-                g.put("brick_1x2", x, y, z + STUD, 0, colour::REDDISH_BROWN, false);
+                g.put("brick_1x2", x, y, z + STUD, 0, colour::PLANKS_DARK, false);
                 g.put(
                     "brick_1x2",
                     x + 3 * STUD,
                     y,
                     z + STUD,
                     0,
-                    colour::REDDISH_BROWN,
+                    colour::PLANKS_DARK,
                     false,
                 );
             } else {
-                g.put("brick_1x4", x, y, z, 0, colour::REDDISH_BROWN, false);
+                g.put("brick_1x4", x, y, z, 0, colour::PLANKS_DARK, false);
                 g.put(
                     "brick_1x4",
                     x + 3 * STUD,
                     y,
                     z,
                     0,
-                    colour::REDDISH_BROWN,
+                    colour::PLANKS_DARK,
                     false,
                 );
                 g.put("brick_1x2", x + STUD, y, z, 1, colour::REDDISH_BROWN, false);

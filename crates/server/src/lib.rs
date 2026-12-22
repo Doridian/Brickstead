@@ -618,6 +618,7 @@ struct Client {
     /// Eye position, once the client has said.
     pos: Option<DVec3>,
     yaw: f32,
+    pitch: f32,
     /// The players list last sent.
     players: Vec<PlayerState>,
     /// Column the client is in, once it has said where it is.
@@ -866,6 +867,7 @@ impl Server {
             player: None,
             pos: None,
             yaw: 0.0,
+            pitch: 0.0,
             players: Vec::new(),
             centre: None,
             at: None,
@@ -1085,10 +1087,10 @@ impl Server {
                     self.seen_unsaved = true;
                 }
             }
-            ClientMsg::Look(yaw) => {
-                if yaw.is_finite() {
+            ClientMsg::Look { yaw, pitch } => {
+                if yaw.is_finite() && pitch.is_finite() {
                     let c = &mut self.clients[i];
-                    c.yaw = yaw;
+                    (c.yaw, c.pitch) = (yaw, pitch);
                     if let Some(seen) = c.player.and_then(|p| self.seen.get_mut(&p)) {
                         seen.yaw = yaw;
                         self.seen_unsaved = true;
@@ -1341,6 +1343,9 @@ impl Server {
                 if !connect::placeable(&self.reg, &self.world, &brick) {
                     return None;
                 }
+                // Grass in the way goes, each tuft its own edit before the
+                // brick's.
+                self.flatten(&brick);
                 let r = self.world.place(&self.reg, brick).ok()?;
                 // Building in water takes out the water in the way.
                 self.dry(&brick);
@@ -1594,8 +1599,55 @@ impl Server {
             freed,
         );
         for bricks in falling {
-            self.lift_out(bricks, cutter);
+            // Grass whose ground is gone is gone with it, rather than lying
+            // about as a hundred loose tufts.
+            if bricks.iter().all(|b| self.is_soft(b)) {
+                for b in &bricks {
+                    self.take_out(b);
+                }
+            } else {
+                self.lift_out(bricks, cutter);
+            }
         }
+    }
+
+    /// Whether `b` is a plant that gives way.
+    pub(crate) fn is_soft(&self, b: &Brick) -> bool {
+        self.reg.get(b.kind.shape).is_some_and(|s| s.is_soft())
+    }
+
+    /// Whether anything that doesn't give way is where `b` would go.
+    pub(crate) fn in_the_way(&self, b: &Brick) -> bool {
+        let way = self.world.overlapping(&self.reg, b);
+        way.iter().any(|o| !self.is_soft(o))
+    }
+
+    /// Take out the grass where `b` goes (unless it's a plant itself).
+    pub(crate) fn flatten(&mut self, b: &Brick) {
+        if self.is_soft(b) {
+            return;
+        }
+        for o in self.world.overlapping(&self.reg, b) {
+            if self.is_soft(&o) {
+                self.take_out(&o);
+            }
+        }
+    }
+
+    /// Take `b` out of the world, telling clients.
+    fn take_out(&mut self, b: &Brick) {
+        let Some(r) = self.world.find(&self.reg, b.key()) else {
+            return;
+        };
+        self.world.remove(&self.reg, r);
+        self.flow_into(b);
+        let (section, from_version) = self.touched(r.section);
+        self.broadcast_edit(
+            section,
+            from_version,
+            EditOp::Remove(WireBrick::new(b)),
+            None,
+        );
     }
 
     /// Take `bricks` out of the world and make them a construct, pushed
@@ -1630,18 +1682,7 @@ impl Server {
             }
         }
         for b in &bricks {
-            let Some(r) = self.world.find(&self.reg, b.key()) else {
-                continue;
-            };
-            self.world.remove(&self.reg, r);
-            self.flow_into(b);
-            let (section, from_version) = self.touched(r.section);
-            self.broadcast_edit(
-                section,
-                from_version,
-                EditOp::Remove(WireBrick::new(b)),
-                None,
-            );
+            self.take_out(b);
         }
         // Its batteries take their charge with them.
         let fills: HashMap<I64Vec3, f32> = bricks
@@ -2103,7 +2144,7 @@ impl Server {
                 max: I64Vec3::new(under.max.x, under.min.y, under.max.z),
             };
             self.world.query(&self.reg, slab, |_, o| {
-                if o.key() == b.key() || superbrick_common::colour::is_water(o.kind.colour) {
+                if o.key() == b.key() || self.is_soft(&o) {
                     return;
                 }
                 let hit = self
@@ -2222,7 +2263,7 @@ impl Server {
                     };
                     let reach = self.reach(&b);
                     self.load_around(reach);
-                    matches!(self.world.find_overlap(&self.reg, &b), Ok(None))
+                    !self.in_the_way(&b)
                 })
             })
             .unwrap_or(I64Vec3::ZERO);
@@ -2253,6 +2294,7 @@ impl Server {
             };
             let reach = self.reach(&b);
             self.load_around(reach);
+            self.flatten(&b);
             match self.world.place(&self.reg, b) {
                 Ok(r) => {
                     placed.push(b);
@@ -2573,6 +2615,11 @@ impl Server {
                     id: c.id,
                     pos: c.pos?,
                     yaw: c.yaw,
+                    pitch: c.pitch,
+                    seated: self
+                        .constructs
+                        .iter()
+                        .any(|k| k.ride.as_ref().is_some_and(|r| r.client == c.id)),
                 })
             })
             .collect();

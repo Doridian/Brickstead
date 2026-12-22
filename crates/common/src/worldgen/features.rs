@@ -307,7 +307,7 @@ pub fn feature(wg: &WorldGen, cx: i64, cz: i64) -> Option<Vec<Piece>> {
             0..8 => {
                 let (x, z) = spot(2, 2);
                 let g = flat(wg, x, z, 2, 2, PLATE)?;
-                b.put("brick_2x2", x, g, z, 0, colour::DARK_GREEN);
+                b.put("brick_2x2", x, g, z, 0, colour::LEAF_DARK);
                 b.put("plant", x, g + COURSE, z, 0, colour::GREEN);
                 b.put("plant", x + STUD, g + COURSE, z + STUD, 0, colour::GREEN);
             }
@@ -323,17 +323,16 @@ fn pine(wg: &WorldGen, b: &mut Build, (x, z): (i64, i64), h: u64) -> Option<()> 
     let (tx, tz) = (x + 2 * STUD, z + 2 * STUD);
     let g = flat(wg, tx, tz, 2, 2, PLATE)?;
     let trunk = 1 + (h >> 20) as i64 % 2;
-    for k in 0..trunk {
-        b.put("brick_2x2", tx, g + k * COURSE, tz, 0, colour::BROWN);
-    }
+    let rooted = super::groves::rootable(wg, tx, tz);
+    super::groves::trunk(b, (tx, g, tz), trunk, rooted, |_| colour::BARK_DARK);
     let mut y = g + trunk * COURSE;
     for (size, brick, snow) in [(6, "brick_6x6", "plate_6x6"), (4, "brick_4x4", "plate_4x4")] {
         let inset = (size - 2) / 2 * STUD;
-        b.put(brick, tx - inset, y, tz - inset, 0, colour::DARK_GREEN);
+        b.put(brick, tx - inset, y, tz - inset, 0, colour::LEAF_DARK);
         b.put(snow, tx - inset, y + COURSE, tz - inset, 0, colour::SNOW);
         y += COURSE + PLATE;
     }
-    b.put("brick_2x2", tx, y, tz, 0, colour::DARK_GREEN);
+    b.put("brick_2x2", tx, y, tz, 0, colour::LEAF_DARK);
     b.put("cone_2x2", tx, y + COURSE, tz, 0, colour::SNOW);
     Some(())
 }
@@ -513,12 +512,14 @@ pub(crate) fn palm(wg: &WorldGen, b: &mut Build, (x, z): (i64, i64), h: u64) -> 
     let g = flat(wg, tx, tz, 2, 2, PLATE)?;
     let n = 4 + (h >> 20) as i64 % 4;
     for k in 0..n {
-        let c = if k % 2 == 0 {
-            colour::DARK_TAN
-        } else {
-            colour::REDDISH_BROWN
-        };
-        b.put("round_brick_2x2", tx, g + k * COURSE, tz, 0, c);
+        b.put(
+            "palm_trunk_2x2",
+            tx,
+            g + k * COURSE,
+            tz,
+            0,
+            colour::PALM_BARK,
+        );
     }
     let top = g + n * COURSE;
     b.put("plate_2x2", tx, top, tz, 0, colour::GREEN);
@@ -572,7 +573,8 @@ fn blooms(wg: &WorldGen, b: &mut Build, (x, z): (i64, i64), h: u64) {
         let (px, pz) = (x + i * STUD, z + j * STUD);
         let g = column_top(wg, px, pz);
         if f >> 20 & 1 == 0 {
-            b.put("flower", px, g, pz, 0, colours[((f >> 24) % 5) as usize]);
+            let kind = ["flower", "flower_tall", "tulip"][(f >> 32) as usize % 3];
+            b.put(kind, px, g, pz, 0, colours[((f >> 24) % 5) as usize]);
         } else {
             b.put(
                 "plant",
@@ -733,7 +735,7 @@ fn chest(wg: &WorldGen, b: &mut Build, (x, z): (i64, i64)) -> Option<()> {
 
 /// A chest at (x, y, z), 4 × 2 studs.
 pub fn treasure(b: &mut Build, x: i64, y: i64, z: i64) {
-    b.put("brick_2x4", x, y, z, 1, colour::REDDISH_BROWN);
+    b.put("brick_2x4", x, y, z, 1, colour::PLANKS_DARK);
     b.put("plate_2x4", x, y + COURSE, z, 1, colour::GOLD);
     b.put("gold_bar", x, y + COURSE + PLATE, z, 0, colour::GOLD);
     b.put("gold_bar", x + STUD, y + COURSE + PLATE, z, 0, colour::GOLD);
@@ -775,10 +777,10 @@ fn wreck(wg: &WorldGen, b: &mut Build, (x, z): (i64, i64), h: u64) -> Option<()>
     } else {
         g
     };
-    fill(b, 0, g, 0, w, l, colour::REDDISH_BROWN);
+    fill(b, 0, g, 0, w, l, colour::PLANKS_DARK);
     for k in 1..3 {
         let y = g + k * COURSE;
-        fill(b, 0, y, 0, 1, l, colour::BROWN);
+        fill(b, 0, y, 0, 1, l, colour::PLANKS);
         // The far side is broken off halfway.
         fill(
             b,
@@ -787,11 +789,11 @@ fn wreck(wg: &WorldGen, b: &mut Build, (x, z): (i64, i64), h: u64) -> Option<()>
             0,
             1,
             if k == 1 { l } else { l / 2 },
-            colour::BROWN,
+            colour::PLANKS,
         );
-        fill(b, 1, y, 0, w - 2, 1, colour::BROWN);
+        fill(b, 1, y, 0, w - 2, 1, colour::PLANKS);
         if k == 1 {
-            fill(b, 1, y, l - 1, w - 2, 1, colour::BROWN);
+            fill(b, 1, y, l - 1, w - 2, 1, colour::PLANKS);
         }
     }
     let (mx, mz) = at(2, 6);
@@ -807,7 +809,7 @@ fn wreck(wg: &WorldGen, b: &mut Build, (x, z): (i64, i64), h: u64) -> Option<()>
     }
     let (cx, cz) = at(1, 10);
     if turned {
-        b.put("brick_2x4", cx, g + COURSE, cz, 0, colour::REDDISH_BROWN);
+        b.put("brick_2x4", cx, g + COURSE, cz, 0, colour::PLANKS_DARK);
         b.put("plate_2x4", cx, g + 2 * COURSE, cz, 0, colour::GOLD);
         b.put("coin", cx, g + 2 * COURSE + PLATE, cz, 0, colour::GOLD);
         b.put(

@@ -188,12 +188,12 @@ pub fn ground(biome: Biome, surface: i64, depth: i64) -> Colour {
     let beach = surface < SEA_LEVEL + BEACH_HEIGHT;
     let deep_sea = surface < SEA_LEVEL - 20 * COURSE;
     if depth >= DIRT_DEPTH {
-        return colour::DARK_GREY;
+        return colour::ROCK;
     }
     match biome {
         Biome::Desert => {
             if depth < 2 * GRASS_DEPTH {
-                colour::TAN
+                colour::SAND
             } else {
                 colour::SANDSTONE
             }
@@ -205,19 +205,19 @@ pub fn ground(biome: Biome, surface: i64, depth: i64) -> Colour {
                 if biome == Biome::Snowy && surface >= SEA_LEVEL {
                     colour::SNOW
                 } else {
-                    colour::TAN
+                    colour::SAND
                 }
             } else {
                 match biome {
                     Biome::Snowy => colour::SNOW,
-                    Biome::Magical => colour::SAND_GREEN,
-                    Biome::Rainforest => colour::DARK_GREEN,
-                    _ => colour::GREEN,
+                    Biome::Magical => colour::TURF_PALE,
+                    Biome::Rainforest => colour::TURF_DARK,
+                    _ => colour::TURF,
                 }
             }
         }
-        Biome::Snowy if depth < 2 * GRASS_DEPTH && !beach => colour::BROWN,
-        _ => colour::BROWN,
+        Biome::Snowy if depth < 2 * GRASS_DEPTH && !beach => colour::SOIL,
+        _ => colour::SOIL,
     }
 }
 

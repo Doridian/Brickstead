@@ -18,6 +18,7 @@
 //! whose origin lies inside it. No section depends on its neighbours.
 
 pub mod biome;
+mod cover;
 mod features;
 mod groves;
 mod kept;
@@ -40,7 +41,7 @@ use glam::I64Vec3;
 
 use crate::colour;
 use crate::lattice::{
-    LocalPos, SECTION_SIZE, SectionPos, UNITS_PER_BRICK, UNITS_PER_PLATE, UNITS_PER_STUD,
+    LocalPos, SECTION_SIZE, SectionPos, UNITS_PER_BRICK, UNITS_PER_PLATE, UNITS_PER_STUD, WorldBox,
 };
 use crate::orientation::Orientation;
 use crate::section::{BrickFlags, Section, SectionBrick};
@@ -48,7 +49,7 @@ use crate::shape::{BrickKind, Colour, ShapeId, ShapeRegistry};
 use crate::water::{Fluid, Span, Water};
 
 /// Bump whenever output changes for any input.
-pub const GEN_VERSION: u16 = 37;
+pub const GEN_VERSION: u16 = 38;
 
 /// The water surface, in units. Columns whose terrain ends below it are
 /// filled with water bricks up to here.
@@ -530,9 +531,12 @@ impl WorldGen {
         // section's sides, so look a little beyond them.
         let mut blocked = Blocked::default();
         const REACH: i64 = 16 * STUD;
+        // And the boxes of all they build, which ground cover keeps off.
+        let mut stands: Vec<WorldBox> = Vec::new();
         let mut built = |p: I64Vec3, shape: ShapeId, orient: Orientation, colour: Colour| {
+            let s = reg.get(shape).expect("built-in shape");
+            stands.extend(s.placed_boxes(orient).map(|b| b.to_world(p)));
             if p.y < SEA_LEVEL {
-                let s = reg.get(shape).expect("built-in shape");
                 for b in s.placed_boxes(orient) {
                     let (lo, hi) = (p + b.min.as_i64vec3(), p + b.max.as_i64vec3());
                     for y in lo.y.div_euclid(PLATE)..(hi.y + PLATE - 1).div_euclid(PLATE) {
@@ -549,7 +553,8 @@ impl WorldGen {
         structures::for_each(
             self,
             (origin.x - REACH, origin.x + SIZE + REACH),
-            (origin.y, origin.y + SIZE),
+            // (And what's just over it, for tall grass to keep under.)
+            (origin.y, origin.y + SIZE + cover::HEIGHT),
             (origin.z - REACH, origin.z + SIZE + REACH),
             &mut built,
         );
@@ -574,6 +579,9 @@ impl WorldGen {
             (origin.z, origin.z + SIZE),
             |p, shape, orient, colour| insert(p, shape, orient, colour, BrickFlags::default()),
         );
+
+        // Grass, once it's known where there's ground.
+        let mut tufts = Vec::new();
 
         let mut emit = |p: I64Vec3, shape: ShapeId, orient: Orientation, colour: Colour| {
             insert(p, shape, orient, colour, BrickFlags::NATURAL)
@@ -622,6 +630,14 @@ impl WorldGen {
                 y += PLATE;
             }
         }
+        cover::for_each(
+            self,
+            heights,
+            origin,
+            &stands,
+            |x, y, z| open.get(x, y, z),
+            |p, shape, colour| tufts.push((p, shape, colour)),
+        );
         let ground = Ground {
             heights,
             open: &open,
@@ -669,6 +685,15 @@ impl WorldGen {
         // Water: from each column's terrain top up to the sea, and caves
         // under the sea full of it; around what structures build in it.
         let mut water = self.lay_water(origin, heights, &blocked, (&flooded, &molten), &mut emit);
+        for (p, shape, colour) in tufts {
+            insert(
+                p,
+                shape,
+                Orientation::IDENTITY,
+                colour,
+                BrickFlags::default(),
+            );
+        }
         for (p, shape, orient) in built_water {
             let s = reg.get(shape).expect("built-in shape");
             for b in s.placed_boxes(orient) {
@@ -818,7 +843,7 @@ impl WorldGen {
         if (p.y as f64) < line {
             colour::BASALT
         } else {
-            colour::DARK_GREY
+            colour::ROCK
         }
     }
 
@@ -885,11 +910,11 @@ impl WorldGen {
             if river > SEA_LEVEL && river > surface && depth < DIRT_DEPTH {
                 let mid = (p.x + sx * STUD / 2, p.z + sz * STUD / 2);
                 colour = match self.river(mid.0, mid.1) {
-                    Some(r) if r.spring > 0.5 => colour::LIGHT_GREY,
+                    Some(r) if r.spring > 0.5 => colour::ROCK_LIGHT,
                     _ => colour::DARK_TAN,
                 };
             }
-            if colour == colour::DARK_GREY {
+            if colour == colour::ROCK {
                 colour = self.stone(p);
             }
             if depth >= GRASS_DEPTH {

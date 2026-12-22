@@ -214,11 +214,13 @@ impl Server {
             let cell = cell_box(c);
             let mut hit = false;
             self.world.query(&self.reg, cell, |_, b| {
+                // (Water runs through grass.)
                 hit = hit
-                    || self
-                        .boxes_of(&b)
-                        .iter()
-                        .any(|x| x.min.cmplt(cell.max).all() && x.max.cmpgt(cell.min).all());
+                    || !self.is_soft(&b)
+                        && self
+                            .boxes_of(&b)
+                            .iter()
+                            .any(|x| x.min.cmplt(cell.max).all() && x.max.cmpgt(cell.min).all());
             });
             hit
         };

@@ -111,7 +111,18 @@ struct Globals {
     shore: [f32; 4],
     /// How far into the sky islands' realm and the depths the camera is.
     realm: [f32; 4],
+    /// Who's walking through the grass (see `set_walkers`): feet, camera-
+    /// relative, and how hard they push it aside.
+    walkers: [[f32; 4]; MAX_WALKERS],
 }
+
+/// How many things can push plants aside at once.
+pub const MAX_WALKERS: usize = 16;
+/// Between these distances (units) plants on the ground thin out to none:
+/// `GRASS_FADE` in free.wgsl.
+const GRASS_FADE: [f32; 2] = [1400.0, 2000.0];
+/// They cast shadows only nearer than this.
+const GRASS_SHADOWS: f32 = 500.0;
 
 /// How dense (per unit, at sea level) the mist lying in the low land is,
 /// with the sun `sun` up (its height, -1 to 1), to an eye at `y`: thickest
@@ -214,7 +225,9 @@ fn put_line(text: &mut Text, row: usize, line: &str, alpha: f32, at: [f32; 2]) {
 struct GpuSection {
     bind: wgpu::BindGroup,
     /// Faces of shapes that aren't boxes, then see-through ones.
+    /// (Those before the last `grass_free` are drawn however far off.)
     free: u32,
+    grass_free: u32,
     glass_free: u32,
     /// Corners of cable triangles (§5.4).
     /// Solid cable triangles' corners, then the fibres' glass.
@@ -228,6 +241,25 @@ struct GpuSection {
     clear_studs: u32,
     glass_quads: u32,
     glass_studs: u32,
+}
+
+impl GpuSection {
+    /// All its faces of shapes that aren't boxes.
+    fn all_free(&self) -> u32 {
+        self.free + self.grass_free + self.glass_free
+    }
+
+    /// How many of those (that aren't see-through) to draw of a section
+    /// at `o` (camera-relative), if plants show as far off as `reach`.
+    fn free_within(&self, o: &[f32; 8], reach: f32) -> u32 {
+        let d = Vec3::new(o[0], o[1], o[2]);
+        let nearest = (-d).clamp(Vec3::ZERO, Vec3::splat(SECTION_SIZE as f32));
+        if (d + nearest).length() < reach {
+            self.free + self.grass_free
+        } else {
+            self.free
+        }
+    }
 }
 
 pub struct Renderer {
@@ -355,9 +387,12 @@ pub struct Renderer {
     ghost_turn: Option<(DVec3, DQuat, f64)>,
     /// Whether the ghost's piece fits where it is.
     ghost_fits: bool,
-    /// Other players: one mesh, drawn at each origin.
-    avatar: Option<GpuSection>,
-    avatars: Vec<(DVec3, DQuat)>,
+    /// Players' figures: the meshes of their parts, and which to draw
+    /// where, sorted by mesh.
+    figure_parts: Vec<GpuSection>,
+    figures: Vec<(usize, DVec3, DQuat)>,
+    /// Who's walking through the grass: feet, and how hard they push.
+    walkers: Vec<(DVec3, f32)>,
     /// Falling constructs: how far each is drawn as having fallen, and
     /// its sections.
     constructs: HashMap<u32, Loose>,
@@ -536,8 +571,14 @@ impl Renderer {
             .zip(0..)
             .map(|([r, g, b, _], i)| {
                 // Alpha 2 marks a glowing colour.
-                let glow = superbrick_common::colour::glows(superbrick_common::shape::Colour(i));
-                [r, g, b, if glow { 2.0 } else { 1.0 }]
+                // One below nothing, the finish it's moulded with.
+                let c = superbrick_common::shape::Colour(i);
+                let glow = superbrick_common::colour::glows(c);
+                let finish = match superbrick_common::colour::finish(c) {
+                    superbrick_common::colour::Finish::Gloss => 1.0,
+                    f => -(f as u8 as f32),
+                };
+                [r, g, b, if glow { 2.0 } else { finish }]
             })
             .collect();
         let colours = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -1116,8 +1157,9 @@ impl Renderer {
             ghost: None,
             ghost_turn: None,
             ghost_fits: true,
-            avatar: None,
-            avatars: Vec::new(),
+            figure_parts: Vec::new(),
+            figures: Vec::new(),
+            walkers: Vec::new(),
             sky_gpu,
             weather: None,
             roofs_origin: DVec3::ZERO,
@@ -1212,7 +1254,8 @@ impl Renderer {
         self.ghost = None;
         self.gizmo = None;
         self.outline = None;
-        self.avatars.clear();
+        self.figures.clear();
+        self.walkers.clear();
         self.labels.clear();
         self.particles = None;
         self.hud = None;
@@ -1418,14 +1461,22 @@ impl Renderer {
         hotbar.chain(icons).collect()
     }
 
-    pub fn set_avatar_mesh(&mut self, mesh: &SectionMesh) {
-        self.avatar = Some(self.gpu_section(mesh));
+    /// The meshes figures are put together from (`avatar::parts`).
+    pub fn set_figure_parts(&mut self, parts: &[SectionMesh]) {
+        self.figure_parts = parts.iter().map(|m| self.gpu_section(m)).collect();
     }
 
-    /// Where to draw the avatar mesh's section origin this frame.
-    pub fn set_avatars(&mut self, origins: impl IntoIterator<Item = (DVec3, DQuat)>) {
-        self.avatars.clear();
-        self.avatars.extend(origins);
+    /// The parts to draw this frame: which, where, and turned how.
+    pub fn set_figures(&mut self, parts: impl IntoIterator<Item = (usize, DVec3, DQuat)>) {
+        self.figures.clear();
+        self.figures.extend(parts);
+        self.figures.sort_by_key(|f| f.0);
+    }
+
+    /// Whose feet push plants aside this frame, and how hard (0 to 1). Those
+    /// past the nearest `MAX_WALKERS` don't.
+    pub fn set_walkers(&mut self, walkers: Vec<(DVec3, f32)>) {
+        self.walkers = walkers;
     }
 
     fn gpu_section(&self, mesh: &SectionMesh) -> GpuSection {
@@ -1478,6 +1529,7 @@ impl Renderer {
         GpuSection {
             bind,
             free: mesh.free.len() as u32 - mesh.glass_free,
+            grass_free: mesh.grass_free,
             glass_free: mesh.glass_free,
             cables: mesh.cables.len() as u32 - mesh.glass_cables,
             glass_cables: mesh.glass_cables,
@@ -1839,6 +1891,13 @@ impl Renderer {
                 0.0,
             ],
             realm: [above, below, 0.0, 0.0],
+            walkers: std::array::from_fn(|i| match self.walkers.get(i) {
+                Some(&(at, hard)) => {
+                    let p = (at - camera.pos).as_vec3();
+                    [p.x, p.y, p.z, hard]
+                }
+                None => [0.0; 4],
+            }),
             currents: match self.currents {
                 Some((x, z)) => [
                     (x - camera.pos.x) as f32,
@@ -1882,11 +1941,7 @@ impl Renderer {
         // After the sections come the ghost's offset, then the avatars'.
         let ghost_at = draws.len() as u32;
         let avatars_at = ghost_at + self.ghost.is_some() as u32;
-        let avatars = if self.avatar.is_some() {
-            &self.avatars[..]
-        } else {
-            &[]
-        };
+        let avatars = &self.figures[..];
         let lods: Vec<_> = self.lods.values().collect();
         let lods_at = avatars_at + avatars.len() as u32;
         let turned = &self.turned;
@@ -1936,7 +1991,11 @@ impl Renderer {
                     _ => (origin, 1.0, still),
                 }
             }))
-            .chain(avatars.iter().map(|&(a, rot)| (a, 1.0, rot)))
+            .chain(
+                avatars
+                    .iter()
+                    .map(|&(_, a, rot)| (a, crate::avatar::SCALE, rot)),
+            )
             .chain(
                 lods.iter()
                     .map(|(origin, scale, _, _)| (*origin, *scale, still)),
@@ -2069,26 +2128,27 @@ impl Renderer {
                 let i = moving_at + i as u32;
                 pass.draw(0..g.quads * 6, i..i + 1);
             }
-            if let Some(avatar) = &self.avatar {
-                pass.set_bind_group(1, &avatar.bind, &[]);
-                for i in avatars_at..avatars_at + avatars.len() as u32 {
-                    pass.draw(0..avatar.quads * 6, i..i + 1);
-                }
-            }
             pass.set_pipeline(&self.free_shadow);
             for (i, (_, section)) in draws.iter().enumerate() {
-                if section.free == 0 || !casts(&offsets[i], size) {
+                let n = section.free_within(&offsets[i], GRASS_SHADOWS);
+                if n == 0 || !casts(&offsets[i], size) {
                     continue;
                 }
                 pass.set_bind_group(1, &section.bind, &[]);
                 let i = i as u32;
-                pass.draw(0..section.free * 6, i..i + 1);
+                pass.draw(0..n * 6, i..i + 1);
+            }
+            for (i, &(part, ..)) in avatars.iter().enumerate() {
+                let part = &self.figure_parts[part];
+                pass.set_bind_group(1, &part.bind, &[]);
+                let i = avatars_at + i as u32;
+                pass.draw(0..part.free * 6, i..i + 1);
             }
             for (i, (_, g)) in moving[..casting].iter().enumerate() {
-                if g.free > 0 {
+                if g.free + g.grass_free > 0 {
                     pass.set_bind_group(1, &g.bind, &[]);
                     let i = moving_at + i as u32;
-                    pass.draw(0..g.free * 6, i..i + 1);
+                    pass.draw(0..(g.free + g.grass_free) * 6, i..i + 1);
                 }
             }
             pass.set_pipeline(&self.cable_shadow);
@@ -2174,18 +2234,25 @@ impl Renderer {
             }
             pass.set_pipeline(&self.free);
             for (i, (_, section)) in draws.iter().enumerate() {
-                if section.free == 0 || !section_seen(&offsets[i]) {
+                let n = section.free_within(&offsets[i], GRASS_FADE[1]);
+                if n == 0 || !section_seen(&offsets[i]) {
                     continue;
                 }
                 pass.set_bind_group(1, &section.bind, &[]);
                 let i = i as u32;
-                pass.draw(0..section.free * 6, i..i + 1);
+                pass.draw(0..n * 6, i..i + 1);
+            }
+            for (i, &(part, ..)) in avatars.iter().enumerate() {
+                let part = &self.figure_parts[part];
+                pass.set_bind_group(1, &part.bind, &[]);
+                let i = avatars_at + i as u32;
+                pass.draw(0..part.free * 6, i..i + 1);
             }
             for (i, (_, g)) in moving.iter().enumerate() {
-                if g.free > 0 {
+                if g.free + g.grass_free > 0 {
                     pass.set_bind_group(1, &g.bind, &[]);
                     let i = moving_at + i as u32;
-                    pass.draw(0..g.free * 6, i..i + 1);
+                    pass.draw(0..(g.free + g.grass_free) * 6, i..i + 1);
                 }
             }
             // Cables hang past their section's bounds, so aren't culled by
@@ -2224,20 +2291,6 @@ impl Renderer {
                 pass.set_bind_group(1, &g.bind, &[]);
                 let first = i << STUD_INDEX_BITS;
                 pass.draw(0..STUD_VERTS, first..first + g.studs);
-            }
-            if let Some(avatar) = &self.avatar
-                && !avatars.is_empty()
-            {
-                pass.set_bind_group(1, &avatar.bind, &[]);
-                pass.set_pipeline(&self.terrain);
-                for i in avatars_at..avatars_at + avatars.len() as u32 {
-                    pass.draw(0..avatar.quads * 6, i..i + 1);
-                }
-                pass.set_pipeline(&self.studs);
-                for i in avatars_at..avatars_at + avatars.len() as u32 {
-                    let first = i << STUD_INDEX_BITS;
-                    pass.draw(0..STUD_VERTS, first..first + avatar.studs);
-                }
             }
         }
         {
@@ -2436,7 +2489,7 @@ impl Renderer {
             pass.set_bind_group(1, &outline.bind, &[]);
             pass.set_bind_group(2, &self.shadow_bind, &[]);
             let i = moving_at + moving.len() as u32;
-            pass.draw(0..(outline.free + outline.glass_free) * 6, i..i + 1);
+            pass.draw(0..outline.all_free() * 6, i..i + 1);
         }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -2498,7 +2551,10 @@ impl Renderer {
             for (i, g) in still.chain(moved) {
                 if g.glass_free > 0 {
                     pass.set_bind_group(1, &g.bind, &[]);
-                    pass.draw(g.free * 6..(g.free + g.glass_free) * 6, i..i + 1);
+                    pass.draw(
+                        (g.all_free() - g.glass_free) * 6..g.all_free() * 6,
+                        i..i + 1,
+                    );
                 }
             }
             // Fibres' glass, in the world and on constructs.
@@ -2533,7 +2589,7 @@ impl Renderer {
                 pass.set_pipeline(&self.ghost_terrain);
                 pass.draw(0..quads * 6, i..i + 1);
                 pass.set_pipeline(&self.free_ghost);
-                pass.draw(0..(ghost.free + ghost.glass_free) * 6, i..i + 1);
+                pass.draw(0..ghost.all_free() * 6, i..i + 1);
                 pass.set_pipeline(&self.cable_ghost);
                 pass.draw(0..ghost.cables + ghost.glass_cables, i..i + 1);
                 pass.set_pipeline(&self.ghost_studs);
@@ -2632,9 +2688,9 @@ impl Renderer {
                 }
             }
             pass.set_pipeline(&self.free);
-            for &(i, g) in slots.iter().filter(|(_, g)| g.free + g.glass_free > 0) {
+            for &(i, g) in slots.iter().filter(|(_, g)| g.all_free() > 0) {
                 pass.set_bind_group(1, &g.bind, &[]);
-                pass.draw(0..(g.free + g.glass_free) * 6, i..i + 1);
+                pass.draw(0..g.all_free() * 6, i..i + 1);
             }
             pass.set_pipeline(&self.studs);
             for &(i, g) in &slots {

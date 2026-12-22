@@ -25,11 +25,11 @@
 use std::collections::HashMap;
 
 use glam::{DVec3, I64Vec3, IVec3};
-use superbrick_common::colour::{is_clear, is_crystal, is_fluid, is_glass};
+use superbrick_common::colour::{Finish, finish, is_clear, is_crystal, is_fluid, is_glass};
 
 use superbrick_common::lattice::{SectionPos, UNITS_PER_STUD, UnitBox};
-use superbrick_common::orientation::Dir;
-use superbrick_common::shape::{BrickShape, Colour, ConnectorKind, PartLook, ShapeRegistry};
+use superbrick_common::orientation::{Dir, Orientation};
+use superbrick_common::shape::{BrickShape, Colour, ConnectorKind, PartLook, ShapeRegistry, Sway};
 use superbrick_common::swell;
 use superbrick_common::world::World;
 
@@ -44,6 +44,9 @@ pub struct SectionMesh {
     pub free: Vec<FreeQuad>,
     /// How many of the last of `free` are glass or crystal.
     pub glass_free: u32,
+    /// How many of those before that are plants on the ground, only drawn
+    /// near by.
+    pub grass_free: u32,
     /// Triangles of the cables kept here (§5.4): the solid ones, then the
     /// last `glass_cables` of them, fibres' clear glass.
     pub cables: Vec<crate::cables::CableVertex>,
@@ -87,7 +90,9 @@ pub struct Stud {
 ///   face (whichever way the brick is turned): a flag (bit 16), then where
 ///   its stud grid starts, as the quad's offset from the brick's corner
 ///   modulo a stud along u and v (4 bits each), and how deep its hollow
-///   is in units (7 bits), for drawing the hollow underside.
+///   is in units (7 bits), for drawing the hollow underside. On other faces
+///   of bricks, bits 17 and 18: which axis the material's grain runs along
+///   (0 y, 1 x, 2 z).
 ///
 /// Faces are numbered +X, -X, +Y, -Y, +Z, -Z. For a face on axis `a`, u is
 /// axis `(a + 1) % 3` and v is axis `(a + 2) % 3`, so u × v points along +a.
@@ -102,7 +107,11 @@ pub struct Quad {
 /// A face of any orientation, as read by `free.wgsl`: four section-local
 /// corners (3 × 10 bits each, counter-clockwise from outside; the last two
 /// the same for a triangle), and the colour index with edge flags above it
-/// (bit 16 + i for the edge from corner i to the next).
+/// (bit 16 + i for the edge from corner i to the next), then the axis its
+/// grain runs along (bits 20 and 21, as in [`Quad`]), how far the wind and
+/// passers-by move each corner (2 bits each from bit 22, 0 for not at all),
+/// and whether it's a plant's: bit 30 for one growing on the ground, which
+/// far off isn't drawn, and bit 31 for any.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct FreeQuad {
@@ -141,6 +150,8 @@ struct Emitter {
     /// This is the brick's own bottom face, and its box's height (units)
     /// above it.
     under: Option<i32>,
+    /// Which axis its grain runs along, as in [`Quad`].
+    grain: u8,
     /// A fluid's: what its quad's upper bits say, besides a top's
     /// (`water_faces`). Only faces with the same merge.
     fluid: u16,
@@ -182,6 +193,30 @@ fn box_colours(sh: &BrickShape, colour: Colour, state: u32) -> Vec<Option<Colour
             None => p.colour_of(i, look),
         })
         .collect()
+}
+
+/// Which axis (as in [`Quad`]) the grain of a brick of colour `colour`
+/// runs along: up a trunk, and along a plank.
+fn grain_axis(sh: &BrickShape, colour: Colour, orient: Orientation) -> u8 {
+    let along = match finish(colour) {
+        Finish::Bark | Finish::Birch => Dir::PosY,
+        Finish::Wood => {
+            let size = sh.bounds.size();
+            if size.y > size.x.max(size.z) || colour == superbrick_common::colour::PALM_BARK {
+                Dir::PosY
+            } else if size.x > size.z {
+                Dir::PosX
+            } else {
+                Dir::PosZ
+            }
+        }
+        _ => return 0,
+    };
+    match orient.apply_dir(along) {
+        Dir::PosY | Dir::NegY => 0,
+        Dir::PosX | Dir::NegX => 1,
+        Dir::PosZ | Dir::NegZ => 2,
+    }
 }
 
 /// Face index of a direction (the numbering used by [`Quad`]).
@@ -286,12 +321,14 @@ pub fn mesh_section_with(
                         rect,
                         colour: colour.0,
                         under: None,
+                        grain: 0,
                         fluid: 0,
                     });
                 }
             }
         }
         let colours = box_colours(sh, brick.kind.colour, brick.state);
+        let grain = grain_axis(sh, base, brick.orient);
         for (i, b) in sh.placed_solid(brick.orient).enumerate() {
             let Some(colour) = colours[i] else { continue };
             // A glass case and what's inside it each go with their kind.
@@ -307,6 +344,7 @@ pub fn mesh_section_with(
                         colour: colour.0,
                         under: (hollow && face == bottom && plane == bottom_plane)
                             .then(|| b.max[axis] - b.min[axis]),
+                        grain,
                         fluid: 0,
                     });
                 } else {
@@ -319,13 +357,24 @@ pub fn mesh_section_with(
                 let p = brick.orient.apply(c) + offset;
                 pack_pos(p.to_array())
             });
+            let own = sh.face_own.get(i).copied().flatten();
             let colour = match (paint, sh.face_paint.get(i)) {
                 (Some(p), Some(&k)) => p.boxes[k as usize],
-                _ => base,
+                _ => own.unwrap_or(base),
             };
+            let mut plant = 0;
+            if let Some(sway) = sh.sway {
+                plant = 1 << 31 | ((sway == Sway::Up) as u32) << 30;
+                for (k, &c) in f.corners.iter().enumerate() {
+                    plant |= (sway.share(c, sh.bounds.size()) as u32) << (22 + 2 * k);
+                }
+            }
             free.push(FreeQuad {
                 corners,
-                colour_edges: colour.0 as u32 | (f.edges as u32) << 16,
+                colour_edges: colour.0 as u32
+                    | (f.edges as u32) << 16
+                    | (grain as u32) << 20
+                    | plant,
             });
         }
         // Water is drawn as a liquid surface, without studs.
@@ -460,8 +509,11 @@ pub fn mesh_section_with(
         let c = Colour(q.colour_edges as u16);
         is_glass(c) || is_crystal(c)
     };
-    free.sort_by_key(see_through);
+    let on_ground = |q: &FreeQuad| q.colour_edges >> 30 & 1 != 0;
+    free.sort_by_key(|q| (see_through(q), on_ground(q)));
     out.glass_free = free.iter().rev().take_while(|q| see_through(q)).count() as u32;
+    let firm = free.iter().take_while(|q| !see_through(q) && !on_ground(q));
+    out.grass_free = (free.len() - firm.count()) as u32 - out.glass_free;
     out.free = free;
     out.cables = cables;
     out.glass_cables = glass_cables;
@@ -580,6 +632,7 @@ fn water_faces(
             rect,
             colour: fluid.colour().0,
             under: None,
+            grain: 0,
             fluid: bits,
         });
     };
@@ -1159,7 +1212,7 @@ fn mesh_side(
                     Some(share) if superbrick_common::colour::is_water(Colour(e.colour)) => {
                         share([(u0, v0), (u1, v0), (u1, v1), (u0, v1)]) & 0xffff
                     }
-                    _ => e.fluid as u32,
+                    _ => e.fluid as u32 | (e.grain as u32) << 1,
                 },
             };
             out.quads.push(Quad {
@@ -1553,6 +1606,60 @@ mod tests {
         // -Z faces: the back brick's back, and the front brick's back above
         // the lip.
         assert_eq!(a[5], 20 * 12 + 20 * 8);
+    }
+
+    /// Grass on the ground is listed after what's always drawn, held at its
+    /// foot and loose at its tips, and hides nothing under it; a flower's
+    /// stem is green whatever colour it blooms in.
+    #[test]
+    fn grass_is_apart_and_bends_from_its_foot() {
+        let reg = ShapeRegistry::builtin();
+        let mut world = World::new();
+        place(&mut world, &reg, "brick_1x1", [100, 100, 100], 0);
+        let bare = mesh_section(&reg, &world, SectionPos(IVec3::ZERO));
+        place(&mut world, &reg, "grass_tall", [100, 112, 100], 0);
+        place(&mut world, &reg, "slope_2x2", [200, 100, 100], 0);
+        let slope = reg.get(reg.by_name("slope_2x2").unwrap()).unwrap();
+        let m = mesh_section(&reg, &world, SectionPos(IVec3::ZERO));
+        assert_eq!(m.free.len(), m.grass_free as usize + slope.faces.len());
+        assert_eq!(m.glass_free, 0);
+        assert!(m.studs.len() > bare.studs.len());
+        for q in &m.free[m.free.len() - m.grass_free as usize..] {
+            assert_eq!(q.colour_edges >> 30, 3);
+            for (k, p) in q.corners.iter().enumerate() {
+                let y = (p >> 10 & 1023) as i32 - 112;
+                let share = q.colour_edges >> (22 + 2 * k) & 3;
+                assert_eq!(share == 0, y < 6, "{y}: {share}");
+            }
+        }
+        let mut world = World::new();
+        place(&mut world, &reg, "tulip", [100, 100, 100], 0);
+        let m = mesh_section(&reg, &world, SectionPos(IVec3::ZERO));
+        let green = superbrick_common::colour::GREEN.0;
+        assert!(m.free.iter().any(|q| q.colour_edges as u16 == green));
+        assert!(m.free.iter().any(|q| q.colour_edges as u16 != green));
+    }
+
+    /// Bark is grained up the trunk, lying down too; planks along
+    /// themselves.
+    #[test]
+    fn grain_runs_along_the_piece() {
+        use superbrick_common::colour::{BARK, PLANKS, RED};
+        let reg = ShapeRegistry::builtin();
+        let at = |name: &str, c, o| {
+            let s = reg.get(reg.by_name(name).unwrap()).unwrap();
+            grain_axis(s, c, o)
+        };
+        let (up, turned) = (Orientation::IDENTITY, Orientation::yaw(1));
+        let felled = Orientation::all()
+            .find(|o| o.apply_dir(Dir::PosY) == Dir::PosX)
+            .unwrap();
+        assert_eq!(at("trunk_2x2", BARK, up), 0);
+        assert_eq!(at("trunk_2x2", BARK, felled), 1);
+        let long = at("brick_2x4", PLANKS, up);
+        assert_ne!(long, 0);
+        assert_eq!(at("brick_2x4", PLANKS, turned), 3 - long);
+        assert_eq!(at("brick_2x4", RED, turned), 0);
     }
 
     #[test]

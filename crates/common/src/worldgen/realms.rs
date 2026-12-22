@@ -719,10 +719,10 @@ impl Isle {
     /// Its turf, what's under that, and its rock.
     fn ground(self) -> (Colour, Colour, Colour) {
         match self {
-            Isle::Meadow => (colour::GREEN, colour::BROWN, colour::LIGHT_GREY),
+            Isle::Meadow => (colour::TURF, colour::SOIL, colour::ROCK_LIGHT),
             Isle::Crystal => (colour::LAVENDER, colour::PURPLE, colour::DARK_BLUE),
             Isle::Ruins => (colour::CREAM, colour::SANDSTONE, colour::TAN),
-            Isle::Autumn => (colour::DARK_TAN, colour::REDDISH_BROWN, colour::DARK_GREY),
+            Isle::Autumn => (colour::DARK_TAN, colour::REDDISH_BROWN, colour::ROCK),
         }
     }
 }
@@ -1040,10 +1040,19 @@ impl Feature {
                         "crystal_2x2"
                     }
                     colour::CRYSTAL_PINK | colour::CRYSTAL_BLUE => "crystal_1x1",
+                    // Its turf's colour: grass.
+                    colour::TURF if h >> 30 & 3 == 0 => "grass_tall",
+                    colour::TURF => "grass_short",
+                    _ if h >> 31 & 1 == 0 => "flower_tall",
                     _ => "flower",
                 };
                 let corner = at.floor().as_i64vec3() - I64Vec3::new(STUD / 2, 0, STUD / 2);
-                c.loose.push((piece, corner, self.colour));
+                let colour = if self.colour == colour::TURF {
+                    colour::GREEN
+                } else {
+                    self.colour
+                };
+                c.loose.push((piece, corner, colour));
             }
             What::Tree => {
                 // A trunk that leans as it goes up, and a crown of a few
@@ -1479,9 +1488,9 @@ impl Tree {
             )
         });
         let bark = if f.colour == colour::PINK || f.colour == colour::WHITE {
-            colour::WHITE
+            colour::BIRCH
         } else {
-            colour::REDDISH_BROWN
+            colour::BARK_DARK
         };
         Self { lean, bark, blobs }
     }
@@ -1659,7 +1668,8 @@ pub fn sky_features(seed: u64, x: (i64, i64), z: (i64, i64), mut f: impl FnMut(F
                             let c = c[((h >> 24) % 4) as usize];
                             f(one(What::Tree, w * 1.5 + pick(h, 10, 60.0, 130.0), w, c));
                         }
-                        18..=60 => f(one(What::Flower, 8.0, 5.0, flower)),
+                        18..=45 => f(one(What::Flower, 8.0, 5.0, flower)),
+                        46..=98 => f(one(What::Flower, 8.0, 5.0, colour::TURF)),
                         _ => {}
                     },
                     Isle::Autumn => match roll {

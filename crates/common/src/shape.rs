@@ -103,8 +103,38 @@ pub struct BrickShape {
     /// Which of `paint`'s colours each of `faces` is drawn in; empty for
     /// all in the first.
     pub face_paint: Vec<u8>,
+    /// Colours some of `faces` have whatever it's placed in (a flower's
+    /// green stem); empty, or None, for the brick's own.
+    pub face_own: Vec<Option<Colour>>,
     /// How it turns, if it's a turning part (§5.5).
     pub kinetic: Option<crate::kinetic::Kinetic>,
+    /// A plant that gives way ([`BrickShape::is_soft`]), and how it bends.
+    pub sway: Option<Sway>,
+}
+
+/// Which way a plant grows from where it's held: how far each part of it
+/// can bend goes by how far that is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sway {
+    /// Up from the ground.
+    Up,
+    /// Hanging down.
+    Down,
+    /// Out along +Z from a clip a stud long.
+    Out,
+}
+
+impl Sway {
+    /// How far a point `p` (in the shape's own frame, `size` big) bends in
+    /// the wind, 0 (held fast) to 3.
+    pub fn share(self, p: IVec3, size: IVec3) -> u8 {
+        let off = match self {
+            Sway::Up => p.y,
+            Sway::Down => size.y - p.y,
+            Sway::Out => p.z - UNITS_PER_STUD,
+        };
+        ((off + 2) / 8).clamp(0, 3) as u8
+    }
 }
 
 /// A shape's own colours: one for each of its `solid` boxes, and its
@@ -251,7 +281,9 @@ impl BrickShape {
             bounds,
             paint: None,
             face_paint: Vec::new(),
+            face_own: Vec::new(),
             kinetic: None,
+            sway: None,
         }
     }
 
@@ -396,6 +428,12 @@ impl BrickShape {
             ],
             connectors,
         )
+    }
+
+    /// Whether it gives way: grass, flowers and the like, which are walked
+    /// and driven through, let water by, and are built over.
+    pub fn is_soft(&self) -> bool {
+        self.sway.is_some()
     }
 
     /// Whether this is something to sit in and drive from.

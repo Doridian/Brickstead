@@ -31,7 +31,11 @@ pub enum ClientMsg {
     /// Where the player's view is, in world units. Drives streaming.
     Position(DVec3),
     /// Which way the player faces: radians about +Y, 0 along -Z.
-    Look(f32),
+    Look {
+        yaw: f32,
+        /// Up from level (radians).
+        pitch: f32,
+    },
     /// Ask to change the world. The client numbers its edits; the server
     /// answers each with an `Edit` carrying that number, or `Rejected`.
     Edit(u32, EditOp),
@@ -283,6 +287,9 @@ pub struct PlayerState {
     pub pos: DVec3,
     /// Facing, as in `ClientMsg::Look`.
     pub yaw: f32,
+    pub pitch: f32,
+    /// Driving from a seat.
+    pub seated: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, bitcode::Encode, bitcode::Decode)]
@@ -568,7 +575,10 @@ mod tests {
     #[test]
     fn frames_split_anywhere_reassemble() {
         let msgs = vec![
-            ClientMsg::Look(0.5),
+            ClientMsg::Look {
+                yaw: 0.5,
+                pitch: -0.25,
+            },
             ClientMsg::Position(DVec3::new(1.0, 2.0, 3.0)),
             ClientMsg::Resend {
                 x: -3,
@@ -603,7 +613,10 @@ mod tests {
                 player: [7; 16],
             },
             ClientMsg::Position(DVec3::new(1.5, -2e9, 7.25)),
-            ClientMsg::Look(1.25),
+            ClientMsg::Look {
+                yaw: 1.25,
+                pitch: 0.0,
+            },
             ClientMsg::Edit(
                 7,
                 EditOp::Remove(WireBrick {
@@ -647,6 +660,8 @@ mod tests {
                 id: 3,
                 pos: DVec3::new(-1.5, 2.0, 1e12),
                 yaw: -2.5,
+                pitch: 0.5,
+                seated: true,
             }]),
             ServerMsg::Column {
                 x: -4,

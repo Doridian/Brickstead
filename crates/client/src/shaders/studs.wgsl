@@ -23,6 +23,10 @@ struct VsOut {
     @location(2) @interpolate(flat) colour: u32,
     @location(3) @interpolate(flat) side: f32,
     @location(4) @interpolate(flat) origin: vec3<f32>,
+    @location(5) @interpolate(flat) rot: vec4<f32>,
+    // Where in the section, for its finish. Then the axis it stands along.
+    @location(6) at: vec3<f32>,
+    @location(7) @interpolate(flat) axis: u32,
 };
 
 @vertex
@@ -78,6 +82,9 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) inst: u32) -
     out.side = blend_side(d);
     out.origin = d.origin.xyz;
     out.normal = normal;
+    out.rot = d.rot;
+    out.at = unpack_pos(s.pos) + unrotate(d.rot, p) / w;
+    out.axis = axis;
     out.colour = s.face_colour >> 3u;
     return out;
 }
@@ -85,6 +92,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) inst: u32) -
 fn colour(in: VsOut) -> vec3<f32> {
     // Derivatives first: they need uniform control flow.
     let footprint = max(length(fwidth(in.rel.xz)), 1e-3);
+    let px = max(length(fwidth(in.at)) * 0.7, 1e-3);
     let c = colours[in.colour];
     // Lamps glow (see terrain.wgsl).
     if c.a > 1.5 {
@@ -100,7 +108,10 @@ fn colour(in: VsOut) -> vec3<f32> {
         return fogged_glow(lapped(glow * (0.95 + 0.25 * normalize(in.normal).y), in.rel, in.side, footprint), in.rel);
     }
     let n = normalize(in.normal);
-    let lit = lapped(lit_colour(c.rgb, n, in.rel, light_at(in.rel, n, in.origin)), in.rel, in.side, footprint);
+    // (Grained along itself: 0 is y, 1 x, 2 z.)
+    let grain = select(select(2u, 1u, in.axis == 0u), 0u, in.axis == 1u);
+    let skin = skin_at(finish_of(c.a), in.at, unrotate(in.rot, n), grain, px);
+    let lit = lapped(lit_surface(c.rgb, tipped(n, rotate(in.rot, skin.slope)), n, in.rel, light_at(in.rel, n, in.origin), skin), in.rel, in.side, footprint);
     return fogged(swash(lit, in.rel, n, in.side, footprint), in.rel);
 }
 

@@ -432,11 +432,16 @@ impl Builder {
         if self.empty {
             return None;
         }
-        let (target, face, t) = terrain.raycast(eye, dir, REACH)?;
         let reg = terrain.registry();
         let (shape, colour) = self.hotbar[self.selected];
         let orient = self.orient;
         let s = reg.get(shape)?;
+        // Building goes on through grass, onto what it stands on.
+        let (target, face, t) = if s.is_soft() {
+            terrain.raycast(eye, dir, REACH)?
+        } else {
+            terrain.raycast_firm(eye, dir, REACH)?
+        };
         let size = s.placed_bounds(orient).size().as_i64vec3();
         let phase = phase(s, orient, face);
         let hit = eye + dir * t;

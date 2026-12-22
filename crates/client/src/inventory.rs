@@ -83,6 +83,10 @@ fn category(name: &str) -> usize {
         "coral",
         "fern",
         "vine",
+        "grass_",
+        "tulip",
+        "trunk_",
+        "palm_trunk",
         "crystal_",
     ]) {
         5
