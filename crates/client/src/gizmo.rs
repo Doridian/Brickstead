@@ -58,41 +58,6 @@ impl Builder {
             colour_edges: colour.0 as u32 | 0b1111 << 16,
         });
     }
-
-    /// A box from `lo` to `hi`, faces out.
-    fn cuboid(&mut self, lo: DVec3, hi: DVec3, colour: Colour) {
-        let c = (lo + hi) / 2.0;
-        let h = (hi - lo) / 2.0;
-        let axes = [DVec3::X, DVec3::Y, DVec3::Z];
-        for k in 0..3 {
-            let (a, b, n) = (
-                axes[(k + 1) % 3] * h[(k + 1) % 3],
-                axes[(k + 2) % 3] * h[(k + 2) % 3],
-                axes[k] * h[k],
-            );
-            for s in [-1.0, 1.0] {
-                let m = c + n * s;
-                self.face([m - a - b, m + a - b, m + a + b, m - a + b], n * s, colour);
-            }
-        }
-    }
-}
-
-/// The box round a piece whose bounds are `lo`..`hi` (world units), for
-/// its glow: drawn only as a mask, so its colour doesn't matter.
-pub fn outline(lo: DVec3, hi: DVec3) -> (SectionPos, SectionMesh) {
-    let centre = (lo + hi) / 2.0;
-    let section = SectionPos::containing((centre - 300.0).round().as_i64vec3());
-    let mut b = Builder {
-        origin: section.origin().as_dvec3(),
-        quads: Vec::new(),
-    };
-    b.cuboid(lo, hi, superbrick_common::colour::WHITE);
-    let mesh = SectionMesh {
-        free: b.quads,
-        ..Default::default()
-    };
-    (section, mesh)
 }
 
 /// The gizmo round a piece whose bounds are `lo`..`hi` (world units).

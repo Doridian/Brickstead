@@ -324,6 +324,25 @@ impl GpuSection {
         self.free + self.grass_free + self.glass_free
     }
 
+    /// Draw all but its cables, see-through parts too, with offset `i`:
+    /// its faces, its other shapes and its studs, each with its pipeline.
+    fn draw_all(
+        &self,
+        pass: &mut wgpu::RenderPass,
+        i: u32,
+        [faces, free, studs]: [&wgpu::RenderPipeline; 3],
+    ) {
+        pass.set_pipeline(faces);
+        let quads = self.quads + self.clear_quads + self.glass_quads;
+        pass.draw(0..quads * 6, i..i + 1);
+        pass.set_pipeline(free);
+        pass.draw(0..self.all_free() * 6, i..i + 1);
+        pass.set_pipeline(studs);
+        let first = i << STUD_INDEX_BITS;
+        let all = self.studs + self.clear_studs + self.glass_studs;
+        pass.draw(0..STUD_VERTS, first..first + all);
+    }
+
     /// How many of those (that aren't see-through) to draw of a section
     /// at `o` (camera-relative), if plants show as far off as `reach`.
     fn free_within(&self, o: &[f32; 8], reach: f32) -> u32 {
@@ -499,12 +518,11 @@ pub struct Renderer {
     /// The rotation gizmo round the placement preview: drawn like a
     /// construct, but casting no shadow.
     gizmo: Option<(SectionPos, GpuSection)>,
-    /// The glow round the placement preview: its box (`gizmo::outline`)
-    /// drawn into `glow_mask`, then a thin halo drawn round that, green
+    /// The glow round the placement preview: the piece itself drawn into
+    /// `glow_mask` (its faces, its other shapes and its studs), then a thin halo drawn round that, green
     /// where it fits and red where not, seen through what's in front of
     /// it.
-    outline: Option<(SectionPos, GpuSection)>,
-    outline_mask: wgpu::RenderPipeline,
+    ghost_masks: [wgpu::RenderPipeline; 3],
     glow: wgpu::RenderPipeline,
     glow_layout: wgpu::BindGroupLayout,
     glow_mask: wgpu::TextureView,
@@ -907,34 +925,6 @@ impl Renderer {
             free_src,
             Pass::Ghost,
         );
-        // The ghost's glow: its box as a mask, then a halo round it.
-        let outline_mask = {
-            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("outline mask"),
-                source: wgpu::ShaderSource::Wgsl(free_src.into()),
-            });
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("outline mask"),
-                layout: Some(&layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_main"),
-                    compilation_options: Default::default(),
-                    buffers: &[],
-                },
-                primitive: Default::default(),
-                depth_stencil: None,
-                multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some("fs_mask"),
-                    compilation_options: Default::default(),
-                    targets: &[Some(GLOW_FORMAT.into())],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
         let glow_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("glow"),
             entries: &[wgpu::BindGroupLayoutEntry {
@@ -1056,6 +1046,33 @@ impl Renderer {
             studs_src,
             Pass::Ghost,
         );
+        let ghost_masks = [terrain_src, free_src, studs_src].map(|source| {
+            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("ghost mask"),
+                source: wgpu::ShaderSource::Wgsl(source.into()),
+            });
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("ghost mask"),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_mask"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(GLOW_FORMAT.into())],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        });
         let kinds = [
             ("glass terrain", terrain_src),
             ("glass studs", studs_src),
@@ -1346,8 +1363,7 @@ impl Renderer {
             turners: HashMap::new(),
             turned: HashMap::new(),
             gizmo: None,
-            outline: None,
-            outline_mask,
+            ghost_masks,
             glow,
             glow_layout,
             glow_mask,
@@ -1453,7 +1469,6 @@ impl Renderer {
         self.constructs.clear();
         self.ghost = None;
         self.gizmo = None;
-        self.outline = None;
         self.figures.clear();
         self.walkers.clear();
         self.labels.clear();
@@ -1781,11 +1796,6 @@ impl Renderer {
     pub fn remove_section(&mut self, pos: SectionPos) {
         self.sections.remove(&pos);
         self.turners.remove(&pos);
-    }
-
-    /// Show the preview's outline, or none.
-    pub fn set_outline(&mut self, outline: Option<(SectionPos, &SectionMesh)>) {
-        self.outline = outline.map(|(pos, mesh)| (pos, self.gpu_section(mesh)));
     }
 
     /// Show the rotation gizmo, or none.
@@ -2251,14 +2261,6 @@ impl Renderer {
                     .map(|(origin, _)| (*origin, crate::particles::SCALE, still)),
             )
             .chain(moving.iter().map(|((origin, rot), _)| (*origin, 1.0, *rot)))
-            .chain(self.outline.as_ref().map(|(pos, _)| {
-                // Turning with the ghost it's round.
-                let origin = pos.origin().as_dvec3();
-                match (self.ghost_turn, self.ghost_rot()) {
-                    (Some((pivot, ..)), Some(r)) => (pivot + r * (origin - pivot), 1.0, r),
-                    _ => (origin, 1.0, still),
-                }
-            }))
             .map(|(origin, scale, rot)| {
                 let o = origin - camera.pos;
                 let q = rot.as_quat();
@@ -2802,7 +2804,11 @@ impl Renderer {
             pass.set_bind_group(3, &self.near_bind, &[]);
             pass.draw(0..3, 0..1);
         }
-        if let Some((_, outline)) = &self.outline {
+        // (A cable's preview has no glow.)
+        let glowing = (self.ghost.as_ref())
+            .map(|(_, g)| g)
+            .filter(|g| g.cables + g.glass_cables == 0);
+        if let Some(ghost) = glowing {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("glow mask"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -2819,12 +2825,10 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&self.outline_mask);
             pass.set_bind_group(0, &self.globals_bind, &[]);
-            pass.set_bind_group(1, &outline.bind, &[]);
+            pass.set_bind_group(1, &ghost.bind, &[]);
             pass.set_bind_group(2, &self.shadow_bind, &[]);
-            let i = moving_at + moving.len() as u32;
-            pass.draw(0..outline.all_free() * 6, i..i + 1);
+            ghost.draw_all(&mut pass, ghost_at, [0, 1, 2].map(|k| &self.ghost_masks[k]));
         }
         // Glass (and crystal) of what's seen, in a pass.
         let see_through: Vec<(u32, &GpuSection)> = {
@@ -2981,20 +2985,12 @@ impl Renderer {
             if let Some((_, ghost)) = &self.ghost {
                 let i = ghost_at;
                 pass.set_bind_group(1, &ghost.bind, &[]);
-                // All of it, see-through parts too.
-                let quads = ghost.quads + ghost.clear_quads + ghost.glass_quads;
-                let studs = ghost.studs + ghost.clear_studs + ghost.glass_studs;
-                pass.set_pipeline(&self.ghost_terrain);
-                pass.draw(0..quads * 6, i..i + 1);
-                pass.set_pipeline(&self.free_ghost);
-                pass.draw(0..ghost.all_free() * 6, i..i + 1);
+                let pipelines = [&self.ghost_terrain, &self.free_ghost, &self.ghost_studs];
+                ghost.draw_all(&mut pass, i, pipelines);
                 pass.set_pipeline(&self.cable_ghost);
                 pass.draw(0..ghost.cables + ghost.glass_cables, i..i + 1);
-                pass.set_pipeline(&self.ghost_studs);
-                let first = i << STUD_INDEX_BITS;
-                pass.draw(0..STUD_VERTS, first..first + studs);
             }
-            if self.outline.is_some() {
+            if glowing.is_some() {
                 pass.set_pipeline(&self.glow);
                 pass.set_bind_group(1, &self.glow_bind, &[]);
                 pass.draw(0..3, 0..1);

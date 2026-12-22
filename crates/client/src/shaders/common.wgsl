@@ -2218,3 +2218,9 @@ fn outline_colour() -> vec3<f32> {
     }
     return vec3(0.25, 1.0, 0.3);
 }
+
+// The placement preview, as a mask for its glow (glow.wgsl).
+@fragment
+fn fs_mask() -> @location(0) vec4<f32> {
+    return vec4(1.0);
+}

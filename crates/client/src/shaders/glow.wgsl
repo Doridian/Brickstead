@@ -1,5 +1,5 @@
 // The glow round the placement preview (a halo, as round a frozen prop):
-// a thin, soft band just outside where its box is on screen
+// a thin, soft band just outside where the piece is on screen
 // (`glow_mask`, drawn without depth, so it shows through what's in
 // front), green where the piece fits and red where it doesn't
 // (`outline_colour`). A fullscreen triangle. Prefixed with common.wgsl.

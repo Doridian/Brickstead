@@ -840,7 +840,6 @@ impl App {
                 (c.section(), mesh)
             });
             renderer.set_ghost(mesh.as_ref().map(|(p, m)| (*p, m)));
-            renderer.set_outline(None);
             renderer.set_gizmo(None);
             self.gizmo_keys.clear();
             return;
@@ -911,9 +910,6 @@ impl App {
                 (b.pos + bounds.max.as_i64vec3()).as_dvec3(),
             ))
         });
-        // Its outline, coloured by whether it fits.
-        let outline = bounds.map(|(lo, hi)| crate::gizmo::outline(lo, hi));
-        renderer.set_outline(outline.as_ref().map(|(p, m)| (*p, m)));
         // Round it, what R and V would do to it.
         let gizmo = bounds.map(|(lo, hi)| {
             crate::gizmo::gizmo(
