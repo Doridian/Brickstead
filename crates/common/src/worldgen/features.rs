@@ -292,13 +292,7 @@ pub fn feature(wg: &WorldGen, cx: i64, cz: i64) -> Option<Vec<Piece>> {
         },
         Biome::Magical => match roll {
             0..30 => mushroom(wg, &mut b, spot(4, 2), h)?,
-            30..45 => spikes(
-                wg,
-                &mut b,
-                spot(4, 2),
-                h,
-                pick(&[colour::CRYSTAL_PINK, colour::CRYSTAL_BLUE], 33),
-            )?,
+            30..45 => spikes(wg, &mut b, spot(4, 2), h, pick(&colour::CRYSTALS, 33))?,
             45..55 => fairy_ring(wg, &mut b, spot(9, 2), h),
             _ => return None,
         },
@@ -522,7 +516,7 @@ pub(crate) fn palm(wg: &WorldGen, b: &mut Build, (x, z): (i64, i64), h: u64) -> 
         );
     }
     let top = g + n * COURSE;
-    b.put("plate_2x2", tx, top, tz, 0, colour::GREEN);
+    b.put("plate_2x2", tx, top, tz, 0, colour::LEAF);
     // A leaf from each stud, out from the middle: its base sits on the
     // stud, its frond reaches three studs beyond.
     let leaf = b.s.get("palm_leaf");
@@ -545,9 +539,9 @@ pub(crate) fn palm(wg: &WorldGen, b: &mut Build, (x, z): (i64, i64), h: u64) -> 
         let at = I64Vec3::new(tx + i * STUD, top + PLATE, tz + j * STUD);
         let pos = b.s.place_part(leaf, Orientation::yaw(yaw), base, at);
         let c = if k % 2 == 0 {
-            colour::GREEN
+            colour::LEAF
         } else {
-            colour::DARK_GREEN
+            colour::LEAF_DARK
         };
         b.out.push((pos, leaf, Orientation::yaw(yaw), c));
     }

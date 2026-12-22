@@ -219,7 +219,7 @@ fn tree(
             width: 2 * STUD,
             canopy: 8 * STUD,
             crown: COURSE,
-            leaves: colour::GREEN,
+            leaves: colour::LEAF,
         };
         return Some((tree, b.out, vec![(tx - 3 * STUD, tz - 3 * STUD, 8, 8)]));
     }

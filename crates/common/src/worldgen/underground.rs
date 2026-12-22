@@ -1814,12 +1814,24 @@ fn cavern_pieces(carver: &Carver, s: &Shapes, h: &Hollow, seed: u64, out: &mut V
         return;
     };
     let c = cav.c;
+    // One colour to a cavern, that goes with its walls.
     let crystals = h.tint.map(|t| {
-        if t == colour::PURPLE {
-            colour::CRYSTAL_PINK
+        let suited = if t == colour::PURPLE {
+            [
+                colour::CRYSTAL_PINK,
+                colour::CRYSTAL_AMETHYST,
+                colour::CRYSTAL_RUBY,
+                colour::CRYSTAL_AMBER,
+            ]
         } else {
-            colour::CRYSTAL_BLUE
-        }
+            [
+                colour::CRYSTAL_BLUE,
+                colour::CRYSTAL_EMERALD,
+                colour::CRYSTAL_SAPPHIRE,
+                colour::CRYSTAL_CLEAR,
+            ]
+        };
+        suited[(hash2(seed ^ 0xc7a2, c.x as i64, c.z as i64) % 4) as usize]
     });
     let snap = |v: f64| (v.floor() as i64).div_euclid(3 * STUD) * 3 * STUD;
     let (x0, x1) = (snap(h.lo.x), snap(h.hi.x));
