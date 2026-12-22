@@ -1184,10 +1184,14 @@ fn lapped(lit: vec3<f32>, rel: vec3<f32>, side: f32, footprint: f32) -> vec3<f32
 
 // Which side of the blend into far terrain a draw is on, from the mark in
 // its rotation's w (renderer.rs): 1 a streamed section, -1 far terrain,
-// 0 neither (always drawn).
+// -2 far terrain standing in for sections not here yet, 0 neither (always
+// drawn).
 fn blend_side(d: Draw) -> f32 {
     if d.rot.w > 1.5 {
         return 1.0;
+    }
+    if d.rot.w < -3.0 {
+        return -2.0;
     }
     if d.rot.w < -1.5 {
         return -1.0;
@@ -1202,7 +1206,7 @@ fn blend_side(d: Draw) -> f32 {
 // quarter of the band early instead, so the two overlap; there it's drawn
 // a little further back (`lod_depth`), so sections win without z-fighting.
 fn blended_out(side: f32, rel: vec3<f32>, pix: vec2<f32>) -> bool {
-    if side == 0.0 || g.lod_fade.z == 0.0 {
+    if side == 0.0 || side < -1.5 || g.lod_fade.z == 0.0 {
         return false;
     }
     // (Under 0 before the band: far terrain, coarser than what it stands in

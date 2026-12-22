@@ -84,6 +84,16 @@ impl TerrainEvent {
             _ => None,
         }
     }
+
+    /// The section it's about, if it is.
+    fn section(&self) -> Option<SectionPos> {
+        match self {
+            TerrainEvent::Upload(pos, _)
+            | TerrainEvent::Turners(pos, _)
+            | TerrainEvent::Remove(pos) => Some(*pos),
+            _ => None,
+        }
+    }
 }
 
 /// How long a construct set down takes to glide into place (seconds).
@@ -163,6 +173,9 @@ pub struct Terrain {
     lod_centre: Option<(IVec2, Detail, Detail)>,
     /// The layers drawn in full detail round the camera.
     detail: Detail,
+    /// Columns all of whose bricks are here and shown: far terrain stands in
+    /// for the others.
+    whole: HashSet<Slab>,
     lod_wanted: HashSet<LodKey>,
     lod_shown: HashSet<LodKey>,
     /// Nodes of the wanted set built but held back until all of it is,
@@ -241,6 +254,7 @@ impl Terrain {
             surface: None,
             lod_centre: None,
             detail: Default::default(),
+            whole: HashSet::new(),
             lod_wanted: HashSet::new(),
             lod_shown: HashSet::new(),
             lod_ready: HashMap::new(),
@@ -1279,6 +1293,7 @@ impl Terrain {
         }
         let going = std::mem::take(&mut self.going);
         self.columns.retain(|col, _| !going.contains(col));
+        self.whole.retain(|col| !going.contains(col));
         let here = |p: &SectionPos| going.contains(&column(*p));
         self.incoming.retain(|(p, _)| !here(p));
         // In-flight jobs for it are discarded when they finish.
@@ -1287,6 +1302,11 @@ impl Terrain {
         self.unmeshed.retain(|p| !here(p));
         self.remesh.retain(|p| !here(p));
         self.pending_edits.retain(|p, _| !here(p));
+        // (What's held back of it would be left standing there.)
+        for h in &mut self.holds {
+            h.waiting.retain(|p| !here(p));
+            h.stash.retain(|e| !e.section().is_some_and(|p| here(&p)));
+        }
         self.roofs.retain(|p, _| !here(p));
         self.power.forget(|p| here(&p));
         let world = &mut self.world;
@@ -1308,6 +1328,54 @@ impl Terrain {
     /// as far terrain.
     pub fn detail(&self) -> Detail {
         self.detail
+    }
+
+    /// The columns all of whose bricks are here and shown.
+    pub fn whole(&self) -> &HashSet<Slab> {
+        &self.whole
+    }
+
+    /// See which columns have become `whole` since last time. They stay it,
+    /// whatever's meshed again later.
+    fn update_whole(&mut self) {
+        let new: Vec<Slab> = (self.columns.keys())
+            .filter(|c| !self.whole.contains(c))
+            .copied()
+            .collect();
+        if new.is_empty() {
+            return;
+        }
+        // Columns with some still on the way, and with some to be meshed.
+        // (Not those that can't be: the lowest have nothing under them.)
+        let on_the_way: HashSet<Slab> = (self.incoming.iter().map(|(p, _)| p))
+            .chain(&self.loading)
+            .map(|p| column(*p))
+            .collect();
+        let shown = |p: &SectionPos| self.meshed.contains(p);
+        let unshown: HashSet<Slab> = (self.meshing.iter().filter(|p| !shown(p)))
+            .chain((self.unmeshed.iter()).filter(|p| !shown(p) && self.ready(**p)))
+            .copied()
+            .chain((self.holds.iter()).flat_map(|h| h.stash.iter().filter_map(|e| e.section())))
+            .map(column)
+            .collect();
+        for col in new {
+            let (layer, at) = col;
+            let around = (-1..=1).flat_map(|z| (-1..=1).map(move |x| IVec2::new(x, z)));
+            // (All of a column is sent at once, its top last.)
+            let here = around.map(|d| (layer, at + d)).all(|c| {
+                let top = self.columns.get(&c);
+                !on_the_way.contains(&c)
+                    && top.is_some_and(|&y| {
+                        y < layer.span().0
+                            || self
+                                .known
+                                .contains(&SectionPos(IVec3::new(c.1.x, y, c.1.y)))
+                    })
+            });
+            if here && !unshown.contains(&col) {
+                self.whole.insert(col);
+            }
+        }
     }
 
     /// Section `pos` came. What it touches or shades in the layers beside
@@ -1438,6 +1506,7 @@ impl Terrain {
             self.jobs.submit(job);
         }
 
+        self.update_whole();
         self.update_lod(cam, &mut emit);
     }
 
@@ -1485,9 +1554,7 @@ impl Terrain {
         let s = SectionPos::containing(cam.floor().as_i64vec3()).0;
         let mut centre = IVec2::new(s.x, s.z);
         // Kept until the camera is a little way past its column, so one
-        // going back and forth over the edge doesn't swap sets each time
-        // (the full-detail area reaches well past where far terrain shows:
-        // `lod::hidden` allows a whole column).
+        // going back and forth over the edge doesn't swap sets each time.
         if let Some((c, ..)) = self.lod_centre {
             let p = glam::DVec2::new(cam.x, cam.z) / SECTION_SIZE as f64;
             let lo = c.as_dvec2() - LOD_SLACK;
@@ -1522,9 +1589,7 @@ impl Terrain {
             self.lod_wanted = Layer::ALL
                 .into_iter()
                 .filter(|&l| shown[l as usize])
-                .flat_map(|l| {
-                    lod::select(l, cam, |col| detail[l as usize] && lod::hidden(col, centre))
-                })
+                .flat_map(|l| lod::select(l, cam))
                 .collect();
             let mut queue: Vec<LodKey> = self
                 .lod_wanted
@@ -1548,6 +1613,19 @@ impl Terrain {
         }
         let complete = self.lod_queue.is_empty()
             && !self.lod_meshing.iter().any(|k| self.lod_wanted.contains(k));
+        // Where nothing's shown yet (come from far off, say) they needn't
+        // wait for one another: the nearest come first.
+        if !complete && !self.lod_ready.is_empty() {
+            let shown = &mut self.lod_shown;
+            let free: Vec<LodKey> = (self.lod_ready.keys().copied())
+                .filter(|k| !shown.iter().any(|s| s.overlaps(*k)))
+                .collect();
+            for key in free {
+                let mesh = self.lod_ready.remove(&key).expect("just seen");
+                shown.insert(key);
+                emit(TerrainEvent::UploadLod(key, mesh));
+            }
+        }
         if complete {
             for (key, mesh) in self.lod_ready.drain() {
                 self.lod_shown.insert(key);
@@ -1932,14 +2010,11 @@ mod tests {
         }
         assert!(expected > 50);
         assert!(t.unmeshed.iter().all(|&p| !t.ready(p)));
-        // Far terrain is complete, stays out of the columns that never
-        // show it, and the shown columns reach past where it fades in.
+        // Far terrain is complete, and the shown columns reach past where
+        // it fades in, with nothing standing in for them any more.
         assert!(!t.lod_wanted.is_empty());
         assert_eq!(t.lod_shown, t.lod_wanted);
         let centre = column(SectionPos::containing(cam.floor().as_i64vec3())).1;
-        for k in t.lod_shown.iter().filter(|k| k.level == 1) {
-            assert!(!lod::hidden(IVec2::new(k.x, k.z), centre), "{k:?}");
-        }
         for z in -r..=r {
             for x in -r..=r {
                 let near = (IVec2::new(x, z) - centre).abs().as_dvec2() * SECTION_SIZE as f64;
@@ -1948,6 +2023,8 @@ mod tests {
                         shown_cols.contains(&IVec2::new(x, z)),
                         "column {x},{z} inside the fade"
                     );
+                    let slab = (Layer::Ground, IVec2::new(x, z));
+                    assert!(t.whole().contains(&slab), "column {x},{z} isn't whole");
                 }
             }
         }
@@ -2034,6 +2111,33 @@ mod tests {
         // Nothing left over from the flight.
         assert!(t.known.iter().all(|&p| kept(column(p).1)));
         assert!(t.columns.keys().all(|&(_, col)| kept(col)));
+    }
+
+    /// Meshes held back for a construct go with the land they're of.
+    #[test]
+    fn nothing_held_back_is_shown_of_land_left_behind() {
+        let mut t = Terrain::new(1);
+        let [left, stays] = [0, 1].map(|x| SectionPos(IVec3::new(x, 0, 0)));
+        t.unmeshed.extend([left, stays]);
+        let around = WorldBox {
+            min: left.origin(),
+            max: stays.origin() + SECTION_SIZE as i64,
+        };
+        t.hold(7, Some(around), 0.0);
+        let mut shown = Vec::new();
+        let mut emit = |e: TerrainEvent| shown.extend(e.section());
+        for p in [left, stays] {
+            t.unmeshed.remove(&p);
+            t.meshing.insert(p);
+        }
+        t.show(left, SectionMesh::default(), &mut emit);
+        t.going.insert(column(left));
+        t.forget_going(&mut emit);
+        t.show(stays, SectionMesh::default(), &mut emit);
+        t.release(&mut emit);
+        // (It may be taken away, though it was never shown.)
+        assert_eq!(shown.iter().filter(|&&p| p == left).count(), 1);
+        assert!(shown.contains(&stays));
     }
 
     /// An edit lights again the sections its light can reach, and where it

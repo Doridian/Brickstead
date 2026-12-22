@@ -168,6 +168,9 @@ const WAVE_TEXELS: usize = superbrick_common::waves::SIDE * superbrick_common::w
 /// distance, and far terrain, which fades in.
 const SECTION_MARK: f32 = 2.0;
 const LOD_MARK: f32 = -2.0;
+/// Far terrain where the sections aren't here yet: it doesn't fade out near
+/// by, but still gives way to those that are.
+const STAND_IN_MARK: f32 = -4.0;
 
 /// A cube of light texels (see [`crate::light`]), `side` to an edge.
 fn present_mode(vsync: bool) -> wgpu::PresentMode {
@@ -394,6 +397,7 @@ pub struct Renderer {
     water: (f64, Vec<(DVec3, f32, f32)>, Option<Fluid>),
     /// The layers drawn in full detail (`Terrain::detail`).
     detail: crate::terrain::Detail,
+    whole: std::collections::HashSet<realms::Slab>,
     /// The swell, as drawn (see `Globals::swell`).
     swell: [[f32; 4]; superbrick_common::swell::COUNT],
     /// How warm the sea here looks, -1 to 1.
@@ -1163,12 +1167,6 @@ impl Renderer {
         let ao_bind = create_ao_bind(&device, &ao_layout, &depth);
         let sky_gpu =
             crate::sky_gpu::SkyGpu::new(&device, &globals_layout, target_format, DEPTH_FORMAT);
-        let far_lights = crate::far_lights::FarLights::new(
-            &device,
-            &globals_layout,
-            target_format,
-            DEPTH_FORMAT,
-        );
         let ao_found_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ao found"),
             entries: &[wgpu::BindGroupLayoutEntry {
@@ -1229,6 +1227,13 @@ impl Renderer {
             target_format,
             (config.width, config.height),
             &water_near,
+        );
+        let far_lights = crate::far_lights::FarLights::new(
+            &device,
+            &globals_layout,
+            clouds.found_layout(),
+            target_format,
+            DEPTH_FORMAT,
         );
         let over_scene = |label, blend, shader| {
             create_over_scene_pipeline(
@@ -1292,6 +1297,7 @@ impl Renderer {
             hotbar: Vec::new(),
             water: (0.0, Vec::new(), None),
             detail: Default::default(),
+            whole: Default::default(),
             water_depth,
             swell: [[0.0; 4]; superbrick_common::swell::COUNT],
             warmth: 0.0,
@@ -1587,6 +1593,12 @@ impl Renderer {
     /// seconds, strength) and whether the camera is under water.
     pub fn set_water(&mut self, time: f64, ripples: Vec<(DVec3, f32, f32)>, inside: Option<Fluid>) {
         self.water = (time, ripples, inside);
+    }
+
+    /// The columns whose bricks are all here: far terrain stands in for the
+    /// others.
+    pub fn set_whole(&mut self, whole: &std::collections::HashSet<realms::Slab>) {
+        self.whole.clone_from(whole);
     }
 
     /// The layers drawn in full detail round the camera.
@@ -2254,7 +2266,21 @@ impl Renderer {
         let ghost_at = draws.len() as u32;
         let avatars_at = ghost_at + self.ghost.is_some() as u32;
         let avatars = &self.figures[..];
-        let lods: Vec<_> = self.lods.values().collect();
+        // (Full detail hides it near by, once it's here.)
+        let lod_mark = |key: &LodKey| match key.level {
+            _ if !self.detail[key.layer as usize] => None,
+            1 if !(self.whole).contains(&(key.layer, glam::IVec2::new(key.x, key.z))) => {
+                Some(STAND_IN_MARK)
+            }
+            _ => Some(LOD_MARK),
+        };
+        let (lod_keys, lods): (Vec<_>, Vec<_>) = (self.lods.iter())
+            .filter(|(k, _)| {
+                k.level > 1
+                    || lod_mark(k) != Some(LOD_MARK)
+                    || !crate::lod::hidden(glam::IVec2::new(k.x, k.z), camera.pos)
+            })
+            .unzip();
         let lods_at = avatars_at + avatars.len() as u32;
         let turned = &self.turned;
         let moving: Vec<((DVec3, DQuat), &GpuSection)> = self
@@ -2339,9 +2365,9 @@ impl Renderer {
             o[7] = SECTION_MARK;
         }
         // (A layer too far up or down has no full detail to give way to.)
-        for (o, (key, _)) in offsets[lods_at as usize..].iter_mut().zip(&self.lods) {
-            if self.detail[key.layer as usize] {
-                o[7] = LOD_MARK;
+        for (o, key) in offsets[lods_at as usize..].iter_mut().zip(&lod_keys) {
+            if let Some(mark) = lod_mark(key) {
+                o[7] = mark;
             }
         }
         // Sections that may have studs within the fade distance: nearest
@@ -3048,12 +3074,12 @@ impl Renderer {
                     pass.draw(g.cables..g.cables + g.glass_cables, i..i + 1);
                 }
             }
-            // (From over them, thick clouds hide them.)
-            let cover = self.weather.as_ref().map_or(0.0, |w| w.here[0]);
-            if !underwater && (camera.pos.y < CLOUD_BASE + 1500.0 || cover < 0.6) {
-                let keys = self.lods.keys().enumerate();
+            if !underwater {
+                self.clouds.bind_found(&mut pass);
+                let keys = lod_keys.iter().enumerate();
                 self.far_lights
-                    .draw(&mut pass, keys.map(|(i, k)| (lods_at + i as u32, k)));
+                    .draw(&mut pass, keys.map(|(i, &k)| (lods_at + i as u32, k)));
+                pass.set_bind_group(2, &self.shadow_bind, &[]);
             }
             if let Some(w) = self.weather.as_ref().filter(|_| !underwater) {
                 self.sky_gpu.draw_bolts(&mut pass, w);

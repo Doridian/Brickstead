@@ -39,12 +39,12 @@ const VIEW: f64 = 6.0;
 /// of columns.
 pub const FADE: (f64, f64) = (2350.0, 2680.0);
 
-/// Whether column `col` is near enough the camera, in column `centre`,
-/// that far terrain never shows there: wholly within the start of the fade
-/// wherever in its column the camera is.
-pub fn hidden(col: IVec2, centre: IVec2) -> bool {
-    let d = (col - centre).abs() + 1;
-    (d.as_dvec2() * SECTION_SIZE as f64).length() <= FADE.0
+/// Whether column `col` is near enough the camera, at `cam`, that far
+/// terrain doesn't show there: wholly within the start of the fade.
+pub fn hidden(col: IVec2, cam: DVec3) -> bool {
+    let from = col.as_dvec2() * SECTION_SIZE as f64 - DVec2::new(cam.x, cam.z);
+    let far = from.abs().max((from + SECTION_SIZE as f64).abs());
+    far.length() <= FADE.0
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -84,6 +84,17 @@ impl LodKey {
         })
     }
 
+    /// Whether any of the same land is in both.
+    pub fn overlaps(self, other: LodKey) -> bool {
+        let (fine, coarse) = if self.level < other.level {
+            (self, other)
+        } else {
+            (other, self)
+        };
+        let up = coarse.level - fine.level;
+        self.layer == other.layer && (fine.x >> up, fine.z >> up) == (coarse.x, coarse.z)
+    }
+
     /// Distance in columns from `p` (in columns) to the node's footprint.
     pub fn distance_to(self, p: DVec2) -> f64 {
         let s = self.span() as f64;
@@ -119,9 +130,10 @@ impl LodMesh {
     }
 }
 
-/// The nodes of `layer` to draw around `cam`: finer near it, coarser further out,
-/// none over a column `full` says is drawn in full detail.
-pub fn select(layer: Layer, cam: DVec3, full: impl Fn(IVec2) -> bool) -> Vec<LodKey> {
+/// The nodes of `layer` to draw around `cam`: finer near it, coarser further
+/// out. Also where there's full detail, to stand in for it until it's here;
+/// nodes there are a column each.
+pub fn select(layer: Layer, cam: DVec3) -> Vec<LodKey> {
     let p = DVec2::new(cam.x, cam.z) / SECTION_SIZE as f64;
     // Full-detail columns are within this many columns of the camera.
     let full_reach = superbrick_server::STREAM_RADIUS as f64 + 1.0;
@@ -155,9 +167,7 @@ pub fn select(layer: Layer, cam: DVec3, full: impl Fn(IVec2) -> bool) -> Vec<Lod
             continue;
         }
         if key.level == 1 {
-            if !full(IVec2::new(key.x, key.z)) {
-                out.push(key);
-            }
+            out.push(key);
         } else if d < SPLIT * key.span() as f64 || d < full_reach {
             stack.extend(key.children());
         } else {
@@ -959,20 +969,29 @@ mod tests {
     }
 
     #[test]
-    fn selection_tiles_without_overlap_or_full_detail() {
+    fn selection_tiles_without_overlap() {
         let cam = DVec3::new(1234.0, 0.0, -5678.0);
         let c = (DVec2::new(cam.x, cam.z) / 640.0).floor().as_ivec2();
-        let full = |col: IVec2| (col - c).length_squared() <= 16;
-        let keys = select(Layer::Ground, cam, full);
+        let keys = select(Layer::Ground, cam);
         let cols = coverage(&keys);
-        // Everything near is covered, except exactly the full-detail area.
+        // Everything near is covered.
         for z in -40..=40 {
             for x in -40..=40 {
                 let col = c + IVec2::new(x, z);
-                assert_eq!(cols.contains(&col), !full(col), "{col}");
+                assert!(cols.contains(&col), "{col}");
             }
         }
-        // Coarser further out.
+        for (i, a) in keys.iter().enumerate() {
+            assert!(!keys[..i].iter().any(|b| a.overlaps(*b)), "{a:?}");
+        }
+        // By single columns as far as there's full detail, coarser further
+        // out.
+        let reach = superbrick_server::STREAM_RADIUS as f64;
+        let p = DVec2::new(cam.x, cam.z) / 640.0;
+        assert!(
+            keys.iter()
+                .all(|k| k.level == 1 || k.distance_to(p) > reach)
+        );
         let near = keys.iter().filter(|k| k.level == 1).count();
         assert!(near > 0 && keys.iter().any(|k| k.level == MAX_LEVEL));
     }

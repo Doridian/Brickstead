@@ -9,6 +9,8 @@ struct Light {
     strength: f32,
 };
 @group(1) @binding(0) var<storage, read> lights: array<Light>;
+// The clouds before what's drawn, at half its size (clouds.rs).
+@group(2) @binding(0) var clouds_tex: texture_2d<f32>;
 
 struct LightOut {
     @builtin(position) pos: vec4<f32>,
@@ -45,8 +47,12 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) i: u32) -> L
     let lamp = mix(vec3(1.0, 0.70, 0.36), vec3(1.0, 0.84, 0.60), own);
     let fire = vec3(1.0, 0.42, 0.12) * (0.85 + 0.15 * sin(g.water.x * TAU * floor(3.0 + 4.0 * own) + 40.0 * own));
     let through = 1.0 - haze(rel);
-    // Clouds under the camera hide what's below them.
-    let clouds = 1.0 - smoothstep(5000.0, 9000.0, g.cloud_cam.y) * smoothstep(0.3, 0.9, g.weather.x);
+    // Clouds and smoke hide what's behind them. (In the depths there are
+    // none, and none are looked for.)
+    let screen = vec2<f32>(textureDimensions(clouds_tex));
+    let at = (clip.xy / clip.w * vec2(0.5, -0.5) + 0.5) * screen;
+    let there = textureLoad(clouds_tex, clamp(vec2<i32>(at), vec2(0), vec2<i32>(screen) - 1), 0).a;
+    let clouds = select(there * there, 1.0, g.realm.y >= 0.5);
     let faint = 0.22 + 0.78 / (1.0 + dist / 9000.0);
     out.colour = select(lamp, fire, light.strength < 0.0) * strength * 2.0 * faint * sqrt(through) * through * clouds * night * far;
     return out;

@@ -17,6 +17,7 @@ impl FarLights {
     pub fn new(
         device: &wgpu::Device,
         globals: &wgpu::BindGroupLayout,
+        clouds: &wgpu::BindGroupLayout,
         format: wgpu::TextureFormat,
         depth_format: wgpu::TextureFormat,
     ) -> Self {
@@ -45,7 +46,7 @@ impl FarLights {
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("far lights"),
-            bind_group_layouts: &[Some(globals), Some(&layout)],
+            bind_group_layouts: &[Some(globals), Some(&layout), Some(clouds)],
             immediate_size: 0,
         });
         // Their light is added to what's there.
@@ -125,19 +126,15 @@ impl FarLights {
         self.nodes.clear();
     }
 
-    /// Draw them (globals at 0) for the nodes `keys`, each with its place
+    /// Draw them (globals at 0, the clouds before them at 2) for the nodes `keys`, each with its place
     /// among the draws' offsets.
-    pub fn draw<'a>(
-        &self,
-        pass: &mut wgpu::RenderPass<'_>,
-        keys: impl Iterator<Item = (u32, &'a LodKey)>,
-    ) {
+    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, keys: impl Iterator<Item = (u32, LodKey)>) {
         if self.nodes.is_empty() {
             return;
         }
         pass.set_pipeline(&self.pipeline);
         for (i, key) in keys {
-            if let Some((bind, count)) = self.nodes.get(key) {
+            if let Some((bind, count)) = self.nodes.get(&key) {
                 pass.set_bind_group(1, bind, &[]);
                 pass.draw(i * 6..i * 6 + 6, 0..*count);
             }

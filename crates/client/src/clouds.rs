@@ -58,6 +58,7 @@ pub struct Clouds {
     layers: wgpu::Buffer,
     noise: wgpu::BindGroup,
     from_layout: wgpu::BindGroupLayout,
+    found_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     sized: AtSize,
     /// Whether the sun's rays show, as last uploaded.
@@ -76,6 +77,7 @@ struct AtSize {
     from_soft: wgpu::BindGroup,
     from_gaps: wgpu::BindGroup,
     to_blend: wgpu::BindGroup,
+    found: wgpu::BindGroup,
 }
 
 /// Tileable value noise at (x, y) in a lattice `period` cells across.
@@ -374,6 +376,14 @@ impl Clouds {
             ],
         });
 
+        let found_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("clouds before"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                visibility: wgpu::ShaderStages::VERTEX,
+                ..texture(0, D2)
+            }],
+        });
+
         let shader = |label, source: &'static str| {
             device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some(label),
@@ -455,8 +465,15 @@ impl Clouds {
             over_water: pipeline("fs_over_water", &blending, true, &[format], over),
             layers,
             noise,
-            sized: AtSize::new(device, &from_layout, &smooth, size, water_near),
+            sized: AtSize::new(
+                device,
+                [&from_layout, &found_layout],
+                &smooth,
+                size,
+                water_near,
+            ),
             from_layout,
+            found_layout,
             sampler: smooth,
             rays_show: false,
         }
@@ -468,7 +485,13 @@ impl Clouds {
         size: (u32, u32),
         water_near: &wgpu::TextureView,
     ) {
-        self.sized = AtSize::new(device, &self.from_layout, &self.sampler, size, water_near);
+        self.sized = AtSize::new(
+            device,
+            [&self.from_layout, &self.found_layout],
+            &self.sampler,
+            size,
+            water_near,
+        );
     }
 
     /// Take the weather for a camera at `cam`, whose view is `view_proj`
@@ -537,6 +560,16 @@ impl Clouds {
             *to = [at.x, at.y, at.z, *bright];
         }
         queue.write_buffer(&self.layers, 0, bytemuck::bytes_of(&out));
+    }
+
+    /// The layout of what `bind_found` binds.
+    pub fn found_layout(&self) -> &wgpu::BindGroupLayout {
+        &self.found_layout
+    }
+
+    /// Bind (at 2) the clouds found by `draw`, for vertices.
+    pub fn bind_found(&self, pass: &mut wgpu::RenderPass<'_>) {
+        pass.set_bind_group(2, &self.sized.found, &[]);
     }
 
     /// Lay the clouds found by `draw` over the water in `scene` too.
@@ -632,7 +665,7 @@ impl Clouds {
 impl AtSize {
     fn new(
         device: &wgpu::Device,
-        layout: &wgpu::BindGroupLayout,
+        [layout, found_layout]: [&wgpu::BindGroupLayout; 2],
         sampler: &wgpu::Sampler,
         (width, height): (u32, u32),
         water_near: &wgpu::TextureView,
@@ -688,6 +721,14 @@ impl AtSize {
             from_soft: read(&soft, &cloud),
             from_gaps: read(&gaps, &cloud),
             to_blend: read(&soft, &rays),
+            found: device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("clouds before"),
+                layout: found_layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&soft),
+                }],
+            }),
             cloud,
             far,
             soft,

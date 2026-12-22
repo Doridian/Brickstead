@@ -2261,6 +2261,17 @@ impl App {
                 renderer.capture_next_frame(path.clone());
                 true
             }
+            // Dev aid: `SUPERBRICK_SCREENSHOT_AFTER` takes it so many seconds
+            // in, loaded or not.
+            Some(path)
+                if std::env::var("SUPERBRICK_SCREENSHOT_AFTER").is_ok_and(|s| {
+                    s.parse()
+                        .is_ok_and(|s: f64| (now - self.started).as_secs_f64() > s)
+                }) =>
+            {
+                renderer.capture_next_frame(path.clone());
+                true
+            }
             _ => false,
         };
         #[cfg(target_arch = "wasm32")]
@@ -2354,6 +2365,9 @@ impl App {
         };
         renderer.set_water(t, self.ripples.live(t), underwater);
         renderer.set_detail(detail.unwrap_or_default());
+        if let Some(t) = self.session.terrain() {
+            renderer.set_whole(t.whole());
+        }
         let pushes = self.session.take_waves();
         if let Some(terrain) = self.session.terrain() {
             self.wakes.update(terrain, view.pos, dt as f64, &pushes);
