@@ -58,6 +58,43 @@ pub struct Traits {
     pub trusts_after: Option<u8>,
 }
 
+/// The room an animal takes as it's drawn (units, from its middle), so that
+/// the server can keep it out of walls. The client's models are held to it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Body {
+    /// How far its nose is ahead, and its rump and its tail behind.
+    pub nose: f64,
+    pub rump: f64,
+    pub tail: f64,
+    /// Half as wide as its trunk, and as its head (antlers and all).
+    pub half: f64,
+    pub brow: f64,
+    /// Its feet, before and behind.
+    pub legs: f64,
+    /// How high its belly is, standing.
+    pub belly: f64,
+}
+
+impl Body {
+    /// How high (units) the ground may come over its feet: under its belly,
+    /// or about a stud of it. It couldn't get up any step otherwise.
+    pub fn give(&self) -> f64 {
+        (self.belly + 5.0).max(13.0)
+    }
+
+    fn scaled(self, k: f64) -> Self {
+        Self {
+            nose: self.nose * k,
+            rump: self.rump * k,
+            tail: self.tail * k,
+            half: self.half * k,
+            brow: self.brow * k,
+            legs: self.legs * k,
+            belly: self.belly * k,
+        }
+    }
+}
+
 impl Species {
     pub const ALL: [Species; 26] = [
         Self::Bear,
@@ -204,6 +241,87 @@ impl Species {
             Self::Hive => t(12.0, 5.0, 0.0, 0.0, 0, 0, 0, 0.0, None),
             Self::Butterfly => t(4.0, 2.0, 48.0, 110.0, 0, 0, 0, 90.0, None),
         }
+    }
+
+    /// How large the young are drawn, next to the grown.
+    pub fn size(self, young: bool) -> f64 {
+        match self {
+            Self::Deer if young => 0.58,
+            _ if young => 0.5,
+            _ => 1.0,
+        }
+    }
+
+    /// How far before and behind its middle its feet are, if it goes on all
+    /// fours: it leans with a slope by those.
+    pub fn legs(self, young: bool) -> Option<f64> {
+        let grown = match self {
+            // (Theirs are shorter, but a stud's the least there is to a
+            // slope.)
+            Self::Squirrel | Self::Rabbit | Self::Hedgehog => Some(10.0),
+            _ => self.body(Act::Idle, false).map(|b| b.legs),
+        };
+        grown.map(|l| l * self.size(young))
+    }
+
+    /// The room it takes, doing `act`. None for those so small, or so much
+    /// in the air, that it doesn't matter.
+    pub fn body(self, act: Act, young: bool) -> Option<Body> {
+        let (nose, rump, tail, half, brow, belly) = match self {
+            Self::Bear => (40.0, 22.0, 26.0, 12.0, 12.0, 10.0),
+            Self::Wolf => (33.0, 17.0, 34.0, 7.0, 9.0, 10.0),
+            Self::Coyote => (28.0, 14.0, 30.0, 5.0, 7.0, 9.0),
+            Self::Fox => (23.0, 11.0, 27.0, 5.0, 7.0, 5.0),
+            Self::Raccoon => (20.0, 10.0, 24.0, 6.0, 7.0, 4.0),
+            Self::Cat => (17.0, 9.0, 21.0, 4.0, 6.0, 6.0),
+            Self::Cougar => (26.0, 16.0, 37.0, 6.0, 6.0, 10.0),
+            Self::SnowLeopard => (25.0, 15.0, 42.0, 6.0, 7.0, 7.0),
+            Self::Cheetah => (26.0, 17.0, 36.0, 5.0, 5.0, 14.0),
+            Self::Lion => (35.0, 20.0, 43.0, 8.0, 13.0, 12.0),
+            Self::Tiger => (36.0, 20.0, 44.0, 9.0, 10.0, 12.0),
+            Self::Panther => (28.0, 16.0, 37.0, 7.0, 8.0, 8.0),
+            Self::Skunk => (15.0, 9.0, 25.0, 5.0, 5.0, 3.0),
+            Self::Deer => (39.0, 18.0, 23.0, 7.0, 13.0, 20.0),
+            _ => return None,
+        };
+        let mut b = Body {
+            nose,
+            rump,
+            tail,
+            half,
+            brow,
+            legs: 0.65 * rump,
+            belly,
+        };
+        let deer = self == Self::Deer;
+        match act {
+            // Up on its hind legs there's little of it before them.
+            Act::Rear => {
+                b.nose = 0.36 * nose;
+                b.rump = 1.42 * rump;
+                b.brow += if deer { 6.0 } else { 0.0 };
+            }
+            Act::Sit | Act::Howl | Act::Bark | Act::Huddle | Act::Wash | Act::Sleep => {
+                b.rump += 3.0;
+                b.brow += if deer { 14.0 } else { 3.0 };
+            }
+            Act::Roll => {
+                b.rump += if deer { 14.0 } else { 8.0 };
+                b.half += 5.0;
+                b.brow += if deer { 9.0 } else { 3.0 };
+            }
+            Act::Shake | Act::Spray => {
+                b.half += 2.0;
+                b.brow += if deer { 13.0 } else { 5.0 };
+            }
+            // Neck out, down to the grass.
+            Act::Forage if deer => b.brow += 6.0,
+            _ => {}
+        }
+        if deer && matches!(act, Act::Forage | Act::Pounce | Act::Roll) {
+            b.nose += 8.0;
+        }
+        Some(b.scaled(self.size(young)))
     }
 
     /// Whether it takes food from people at all.
@@ -366,6 +484,9 @@ pub struct Move {
     pub at: [i16; 3],
     /// Which way it faces, in 256ths of a turn.
     pub yaw: u8,
+    /// How far its nose is up, or down, on a slope: in `LEANS`ths of a
+    /// radian.
+    pub lean: i8,
     pub act: Act,
     /// It's in the water, and goes up and down with it.
     pub afloat: bool,
@@ -373,6 +494,8 @@ pub struct Move {
 
 /// Positions are sent in this many steps a unit.
 pub const STEPS: f64 = 4.0;
+/// And leans in this many a radian.
+const LEANS: f64 = 100.0;
 /// Animals are seen within this of a player (units), which `Move` can say.
 pub const SEEN: f64 = 5000.0;
 
@@ -400,9 +523,20 @@ impl Move {
             yaw: (yaw / std::f64::consts::TAU * 256.0)
                 .round()
                 .rem_euclid(256.0) as u8,
+            lean: 0,
             act,
             afloat,
         }
+    }
+
+    /// The same, leaning (radians, nose up).
+    pub fn leaning(mut self, lean: f64) -> Self {
+        self.lean = (lean * LEANS).round() as i8;
+        self
+    }
+
+    pub fn lean(&self) -> f64 {
+        self.lean as f64 / LEANS
     }
 
     pub fn place(&self, from: I64Vec3) -> DVec3 {

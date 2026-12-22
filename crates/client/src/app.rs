@@ -2033,7 +2033,10 @@ impl App {
                 (_, 0) => 0..usize::MAX,
                 (from, to) => from..to,
             };
-            self.animals.zoo(DVec3::new(x, y, z), act as u8, kinds);
+            // (And how much it leans, as on a slope.)
+            let lean = next();
+            self.animals
+                .zoo(DVec3::new(x, y, z), act as u8, kinds, lean);
         }
         self.animals
             .step(dt as f64, self.camera.pos, self.session.terrain());
