@@ -340,7 +340,9 @@ pub fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
             };
             realms::crags_far(wg.seed(), xs, zs, &mut far);
             realms::hell_features(wg.seed(), xs, zs, |f| {
-                f.boxes().into_iter().for_each(|(a, b, c)| far(a, b, c));
+                f.boxes(key.level <= 2)
+                    .into_iter()
+                    .for_each(|(a, b, c)| far(a, b, c));
             });
         }
         if !hell {
@@ -412,10 +414,14 @@ fn sky_mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
         return empty(cell as f32);
     };
     let at = |i: i64, j: i64| &slabs[((j + 1) * B + i + 1) as usize];
+    // Drawn in parts of a cell, so what stands on them keeps its shape.
+    let part = if key.level == 1 { 2 } else { 4 };
+    let unit = cell / part;
+    let part = part as i32;
     let mut quads = Vec::new();
     let mut quad = |p: [i32; 3], u: i32, v: i32, face: u32, colour: Colour| {
         quads.push(Quad {
-            pos: pack_pos(p),
+            pos: pack_pos(p.map(|v| v.min(1023))),
             size: u as u32 | (v as u32) << 10 | face << 20,
             colour: colour.0 as u32,
         });
@@ -439,9 +445,9 @@ fn sky_mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
                         w += 1;
                     }
                     quad(
-                        [i as i32, level - base, j as i32],
-                        1,
-                        w as i32,
+                        [i as i32, level - base, j as i32].map(|v| v * part),
+                        part,
+                        w as i32 * part,
                         face,
                         colour,
                     );
@@ -464,10 +470,11 @@ fn sky_mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
                             if a >= b {
                                 continue;
                             }
+                            let at = [x, a - base, z].map(|v| v * part);
                             if dx != 0 {
-                                quad([x, a - base, z], b - a, 1, face, colour);
+                                quad(at, (b - a) * part, part, face, colour);
                             } else {
-                                quad([x, a - base, z], 1, b - a, face, colour);
+                                quad(at, part, (b - a) * part, face, colour);
                             }
                         }
                     }
@@ -482,9 +489,9 @@ fn sky_mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
             {
                 return;
             }
-            for (a, b, c) in f.boxes() {
+            for (a, b, c) in f.boxes(key.level <= 2) {
                 let o = DVec3::new(ox as f64, base as f64 * cell as f64, oz as f64);
-                let r = |v: DVec3| ((v - o) / cell as f64).round().as_ivec3();
+                let r = |v: DVec3| ((v - o) / unit as f64).round().as_ivec3();
                 let lo = r(a).clamp(IVec3::ZERO, IVec3::splat(1000));
                 let hi = r(b).max(lo + 1).min(IVec3::splat(1023));
                 let (p, s) = (lo, hi - lo);
@@ -499,7 +506,7 @@ fn sky_mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
     }
     LodMesh {
         origin: DVec3::new(ox as f64, (base as i64 * cell) as f64, oz as f64),
-        scale: cell as f32,
+        scale: unit as f32,
         mesh: SectionMesh {
             quads,
             ..Default::default()

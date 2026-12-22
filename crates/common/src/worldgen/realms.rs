@@ -193,6 +193,9 @@ struct Canvas {
     /// Colour + 1, or 0: by x, then z, then y.
     cells: Vec<u16>,
     water: Water,
+    /// Special pieces to stand in it where there's room: which, its corner
+    /// (units), and its colour.
+    loose: Vec<(&'static str, I64Vec3, Colour)>,
 }
 
 impl Canvas {
@@ -201,6 +204,7 @@ impl Canvas {
             origin,
             cells: vec![0; (N * N * H) as usize],
             water: Water::default(),
+            loose: Vec::new(),
         }
     }
 
@@ -295,10 +299,51 @@ impl Canvas {
         }
     }
 
+    /// The loose pieces that lie wholly in this section, on something, with
+    /// nothing in their way.
+    fn standing(&self, wg: &WorldGen) -> Vec<SectionBrick> {
+        let mut taken: Vec<(I64Vec3, I64Vec3)> = Vec::new();
+        let mut out = Vec::new();
+        for &(name, at, colour) in &self.loose {
+            let shape = wg.structures.get(name);
+            let unit = I64Vec3::new(STUD, PLATE, STUD);
+            let size = wg.structures.size(shape, Orientation::yaw(0)).as_i64vec3();
+            let lo = at - self.origin;
+            let hi = lo + size;
+            if lo.min_element() < 0 || hi.max_element() > SIZE {
+                continue;
+            }
+            let (a, b) = (lo / unit, (hi + unit - 1) / unit);
+            let filled = |y: i64| {
+                (a.z..b.z)
+                    .flat_map(|z| (a.x..b.x).map(move |x| (x, z)))
+                    .filter(|&(x, z)| self.cells[Self::at(x, y, z)] != 0)
+                    .count() as i64
+            };
+            let on = a.y == 0 || filled(a.y - 1) == (b.x - a.x) * (b.z - a.z);
+            let clash = |&(p, q): &(I64Vec3, I64Vec3)| lo.cmplt(q).all() && hi.cmpgt(p).all();
+            if !on || (a.y..b.y).any(|y| filled(y) > 0) || taken.iter().any(clash) {
+                continue;
+            }
+            taken.push((lo, hi));
+            out.push(SectionBrick {
+                kind: BrickKind { shape, colour },
+                pos: LocalPos::new(lo.as_ivec3()),
+                orient: Orientation::yaw(0),
+                flags: BrickFlags::NATURAL,
+                state: 0,
+            });
+        }
+        out
+    }
+
     /// Lay it in bricks.
     fn build(mut self, wg: &WorldGen, reg: &ShapeRegistry) -> Section {
         self.drain();
         let mut out = Section::new();
+        for piece in self.standing(wg) {
+            out.insert(reg, piece);
+        }
         let mut lay = |x: i64, y: i64, z: i64, sx: i64, sz: i64, brick: bool, c: u16| {
             let shape = if (sx.min(sz), sx.max(sz)) == (4, 8) {
                 wg.big[0].shape
@@ -648,8 +693,9 @@ pub enum What {
 }
 
 impl Feature {
-    /// Its rough shape from far off: boxes, and their colours.
-    pub fn boxes(&self) -> Vec<(DVec3, DVec3, Colour)> {
+    /// Its rough shape from far off: boxes, and their colours; more of them
+    /// if it's `fine`.
+    pub fn boxes(&self, fine: bool) -> Vec<(DVec3, DVec3, Colour)> {
         let b = |from: f64, to: f64, wide: f64, c: Colour| {
             let side = DVec3::new(wide, 0.0, wide);
             (
@@ -660,10 +706,53 @@ impl Feature {
         };
         let (t, w) = (self.tall, self.wide);
         match self.what {
-            What::Tree => vec![
-                b(0.0, t - w, 10.0, colour::REDDISH_BROWN),
-                b(t - 1.6 * w, t, w * 0.8, self.colour),
-            ],
+            What::Tree => {
+                let tree = Tree::new(self);
+                let mid = tree.lean / 4.0;
+                let mut out = vec![b(0.0, t - w * 0.9, 9.0, tree.bark)];
+                let mid = DVec3::new(mid.x, 0.0, mid.y);
+                out[0].0 += mid;
+                out[0].1 += mid;
+                // Each blob: a cross of two broad boxes, and two narrower
+                // and taller through its middle.
+                let parts: &[[f64; 3]] = if fine {
+                    &[
+                        [0.95, 0.38, 0.6],
+                        [0.6, 0.38, 0.95],
+                        [0.68, 0.72, 0.68],
+                        [0.38, 0.95, 0.38],
+                    ]
+                } else {
+                    &[[0.8, 0.72, 0.8]]
+                };
+                for (at, r) in tree.blobs {
+                    out.extend(parts.iter().map(|&p| {
+                        let half = DVec3::from(p) * DVec3::new(r, r / SQUAT, r);
+                        (at - half, at + half, self.colour)
+                    }));
+                }
+                out
+            }
+            What::Crystal => {
+                let cuts: &[f64] = if fine {
+                    &[0.0, 0.25, 0.5, 0.72, 0.86, 1.0]
+                } else {
+                    &[0.0, 0.5, 1.0]
+                };
+                let mut out = Vec::new();
+                for s in spikes(self) {
+                    for c in cuts.windows(2) {
+                        let (mid, r) = s.across((c[0] + c[1]) / 2.0);
+                        let r = r.max(5.0) * 0.9;
+                        out.push((
+                            self.at + DVec3::new(mid.x - r, c[0] * s.tall, mid.y - r),
+                            self.at + DVec3::new(mid.x + r, c[1] * s.tall, mid.y + r),
+                            s.colour,
+                        ));
+                    }
+                }
+                out
+            }
             What::Fungus => {
                 let f = Fungus::new(self);
                 let stems = f.stems.iter().flat_map(|s| {
@@ -683,7 +772,7 @@ impl Feature {
                 });
                 stems.chain(caps).collect()
             }
-            What::Crystal | What::Snag => vec![b(0.0, t * 0.75, w * 0.5, self.colour)],
+            What::Snag => vec![b(0.0, t * 0.75, w * 0.5, self.colour)],
             What::Pillar => vec![b(0.0, t, w, self.colour)],
             What::Flower | What::Well | What::Rib => Vec::new(),
         }
@@ -695,28 +784,21 @@ impl Feature {
         let flat = |p: DVec3| DVec2::new(p.x - at.x, p.z - at.z);
         match self.what {
             What::Flower => {
-                let (lo, hi) = (
-                    at - DVec3::new(5.0, 0.0, 5.0),
-                    at + DVec3::new(5.0, 8.0, 5.0),
-                );
-                c.draw(lo, hi, |p| {
-                    Some(if p.y < at.y + 4.0 {
-                        colour::DARK_GREEN
-                    } else {
-                        self.colour
-                    })
-                });
+                let piece = match self.colour {
+                    colour::CRYSTAL_PINK | colour::CRYSTAL_BLUE if h >> 30 & 3 == 0 => {
+                        "crystal_2x2"
+                    }
+                    colour::CRYSTAL_PINK | colour::CRYSTAL_BLUE => "crystal_1x1",
+                    _ => "flower",
+                };
+                let corner = at.floor().as_i64vec3() - I64Vec3::new(STUD / 2, 0, STUD / 2);
+                c.loose.push((piece, corner, self.colour));
             }
             What::Tree => {
                 // A trunk that leans as it goes up, and a crown of a few
                 // blobs.
-                let lean = way(h, 1) * pick(h, 2, 0.0, 0.18) * t;
+                let Tree { lean, bark, blobs } = Tree::new(self);
                 let trunk = t - w * 0.9;
-                let bark = if self.colour == colour::PINK || self.colour == colour::WHITE {
-                    colour::WHITE
-                } else {
-                    colour::REDDISH_BROWN
-                };
                 let lo = at - DVec3::new(FEATURE_REACH as f64, 8.0, FEATURE_REACH as f64);
                 let hi = at + DVec3::new(FEATURE_REACH as f64, trunk, FEATURE_REACH as f64);
                 c.draw(lo, hi, |p| {
@@ -725,53 +807,29 @@ impl Feature {
                     (flat(p) - lean * k * k).length().lt(&r).then_some(bark)
                 });
                 let crown = at + DVec3::new(lean.x, t - w * 0.75, lean.y);
-                let blobs: [(DVec3, f64); 5] = std::array::from_fn(|k| {
-                    let k = k as u64;
-                    let d = way(h, 10 + k) * w * if k == 0 { 0.0 } else { 0.55 };
-                    let y = pick(h, 20 + k, -0.25, 0.35) * w;
-                    (
-                        crown + DVec3::new(d.x, y, d.y),
-                        w * pick(h, 30 + k, 0.5, 0.72),
-                    )
-                });
                 let reach = DVec3::splat(w * 1.4);
                 c.draw(crown - reach, crown + reach, |p| {
                     let inside = blobs.iter().any(|&(b, r)| {
-                        let v = (p - b) * DVec3::new(1.0, 1.45, 1.0);
+                        let v = (p - b) * DVec3::new(1.0, SQUAT, 1.0);
                         v.length_squared() < r * r
                     });
                     inside.then_some(self.colour)
                 });
             }
             What::Crystal => {
-                // A cluster of leaning spikes.
-                for k in 0..2 + h % 4 {
-                    let h = rnd(h, 50 + k);
-                    let tall = t * if k == 0 { 1.0 } else { pick(h, 1, 0.3, 0.7) };
-                    let foot = if k == 0 {
-                        DVec2::ZERO
-                    } else {
-                        way(h, 2) * w * 0.7
-                    };
-                    let lean = way(h, 3) * pick(h, 4, 0.05, 0.35) * tall;
-                    let thick = w * pick(h, 5, 0.3, 0.5);
-                    let reach =
-                        DVec3::new(w + lean.length() + thick, 0.0, w + lean.length() + thick);
-                    let glow = self.colour;
+                for s in spikes(self) {
+                    let (a, b) = (s.foot, s.foot + s.lean);
+                    let r = DVec2::splat(s.thick * 1.6);
+                    let (lo, hi) = (a.min(b) - r, a.max(b) + r);
                     c.draw(
-                        at - reach - DVec3::Y * 12.0,
-                        at + reach + DVec3::Y * tall,
+                        at + DVec3::new(lo.x, -12.0, lo.y),
+                        at + DVec3::new(hi.x, s.tall, hi.y),
                         |p| {
-                            let u = ((p.y - at.y) / tall).clamp(0.0, 1.0);
-                            let v = (flat(p) - foot - lean * u).abs();
-                            // Six-sided, near enough, coming to a point.
-                            let r = v.x.max(v.x * 0.5 + v.y * 0.866);
-                            let taper = if u < 0.7 {
-                                1.0 - 0.3 * u
-                            } else {
-                                (1.0 - u) * 2.63
-                            };
-                            (r < thick * taper).then_some(glow)
+                            let (mid, r) = s.across(((p.y - at.y) / s.tall).clamp(0.0, 1.0));
+                            let v = flat(p) - mid;
+                            // Six-sided.
+                            let (x, y) = (v.dot(s.turn).abs(), v.perp_dot(s.turn).abs());
+                            (x.max(x * 0.5 + y * 0.866) < r).then_some(s.colour)
                         },
                     );
                 }
@@ -1144,6 +1202,140 @@ impl Fungus {
     }
 }
 
+/// How much flatter than round a tree's blobs are.
+const SQUAT: f64 = 1.45;
+
+/// An island's tree: which way its trunk has bent by the top, and the blobs
+/// (middle, radius) of its crown.
+struct Tree {
+    lean: DVec2,
+    bark: Colour,
+    blobs: [(DVec3, f64); 5],
+}
+
+impl Tree {
+    fn new(f: &Feature) -> Self {
+        let (t, w, h) = (f.tall, f.wide, f.seed);
+        let lean = way(h, 1) * pick(h, 2, 0.0, 0.18) * t;
+        let crown = f.at + DVec3::new(lean.x, t - w * 0.75, lean.y);
+        let blobs = std::array::from_fn(|k| {
+            let k = k as u64;
+            let d = way(h, 10 + k) * w * if k == 0 { 0.0 } else { 0.55 };
+            let y = pick(h, 20 + k, -0.25, 0.35) * w;
+            (
+                crown + DVec3::new(d.x, y, d.y),
+                w * pick(h, 30 + k, 0.5, 0.72),
+            )
+        });
+        let bark = if f.colour == colour::PINK || f.colour == colour::WHITE {
+            colour::WHITE
+        } else {
+            colour::REDDISH_BROWN
+        };
+        Self { lean, bark, blobs }
+    }
+}
+
+/// One crystal of a cluster: six-sided, widening a little up to its
+/// shoulder, and from there to a point that's off to one side.
+struct Spike {
+    /// From the middle of the cluster's foot.
+    foot: DVec2,
+    lean: DVec2,
+    tall: f64,
+    thick: f64,
+    /// The way one of its sides faces, and how far off its point is.
+    turn: DVec2,
+    tip: DVec2,
+    colour: Colour,
+}
+
+impl Spike {
+    /// Its middle, and how far that is from its sides, `u` of the way up.
+    fn across(&self, u: f64) -> (DVec2, f64) {
+        const SHOULDER: f64 = 0.72;
+        let mid = self.foot + self.lean * u;
+        if u < SHOULDER {
+            (mid, self.thick * (0.8 + 0.2 * u / SHOULDER))
+        } else {
+            let k = (u - SHOULDER) / (1.0 - SHOULDER);
+            (mid + self.tip * k, self.thick * (1.0 - k))
+        }
+    }
+}
+
+/// The crystals of a cluster: bursting out from one place, one great spire
+/// with little ones round it, a row like a comb, or two crossed.
+fn spikes(f: &Feature) -> Vec<Spike> {
+    let (t, w, h) = (f.tall, f.wide, f.seed);
+    let other = if f.colour == colour::CRYSTAL_PINK {
+        colour::CRYSTAL_BLUE
+    } else {
+        colour::CRYSTAL_PINK
+    };
+    // Some have a few of the other colour among them.
+    let mixed = rnd(h, 40) % 5 < 2;
+    let along = way(h, 41);
+    let form = rnd(h, 42) % 100;
+    let n = 4 + rnd(h, 43) % 4;
+    (0..n)
+        .map(|k| {
+            let s = rnd(h, 50 + k);
+            let d = way(s, 2);
+            let small = pick(s, 1, 0.25, 0.7);
+            // Where, leaning how (of its height), how tall and how thick.
+            let (foot, lean, tall, thick) = match (form, k) {
+                (0..=44, 0) => (DVec2::ZERO, d * pick(s, 4, 0.02, 0.2), 1.0, 0.45),
+                (0..=44, _) => (
+                    d * w * pick(s, 3, 0.35, 0.7),
+                    d * pick(s, 4, 0.25, 0.75),
+                    small,
+                    pick(s, 5, 0.24, 0.42),
+                ),
+                (45..=69, 0) => (DVec2::ZERO, d * 0.05, 1.25, 0.6),
+                (45..=69, _) => (
+                    d * w * pick(s, 3, 0.65, 1.0),
+                    d * pick(s, 4, 0.1, 0.5),
+                    small * 0.5,
+                    pick(s, 5, 0.2, 0.34),
+                ),
+                (70..=87, _) => {
+                    let off = k as f64 - (n - 1) as f64 / 2.0;
+                    let fall = 1.0 - 0.7 * off.abs() / n as f64 * 2.0;
+                    (
+                        along * off * w * 0.6 + d * w * 0.12,
+                        along * off * 0.12 + d * 0.06,
+                        fall * pick(s, 1, 0.75, 1.0),
+                        pick(s, 5, 0.3, 0.42),
+                    )
+                }
+                (_, 0 | 1) => {
+                    let side = along * if k == 0 { 1.0 } else { -1.0 };
+                    let up = if k == 0 { 1.0 } else { pick(s, 1, 0.7, 0.95) };
+                    (side * w * 0.3, side * pick(s, 4, 0.3, 0.5), up, 0.42)
+                }
+                _ => (
+                    d * w * pick(s, 3, 0.4, 0.9),
+                    d * pick(s, 4, 0.1, 0.4),
+                    small * 0.6,
+                    pick(s, 5, 0.2, 0.32),
+                ),
+            };
+            let (tall, thick) = ((tall * t).max(24.0), (thick * w).max(8.0));
+            let most = FEATURE_REACH as f64 - 10.0 - foot.length() - 2.0 * thick;
+            Spike {
+                foot,
+                lean: (lean * tall).clamp_length_max(most),
+                tall,
+                thick,
+                turn: way(s, 6),
+                tip: way(s, 7) * thick * 0.5,
+                colour: if mixed && k % 3 == 1 { other } else { f.colour },
+            }
+        })
+        .collect()
+}
+
 /// Everything that stands on the islands within a box (or reaches in).
 pub fn sky_features(seed: u64, x: (i64, i64), z: (i64, i64), mut f: impl FnMut(Feature)) {
     const GRID: i64 = 110;
@@ -1228,7 +1420,11 @@ pub fn sky_features(seed: u64, x: (i64, i64), z: (i64, i64), mut f: impl FnMut(F
                                 c,
                             ));
                         }
-                        12..=22 => f(one(What::Flower, 8.0, 5.0, colour::TEAL)),
+                        12..=44 => {
+                            let c = [colour::CRYSTAL_PINK, colour::CRYSTAL_BLUE];
+                            let c = c[((h >> 24) % 2) as usize];
+                            f(one(What::Flower, 8.0, 5.0, c));
+                        }
                         _ => {}
                     },
                     Isle::Ruins => match roll {
@@ -1828,6 +2024,31 @@ mod tests {
             branched += fungus.stems.iter().any(|s| s.foot.y > 0.0) as usize;
         }
         assert!(branched > 1000, "{branched} of 2000 branch");
+    }
+
+    /// Crystals keep within a feature's reach, too.
+    #[test]
+    fn crystals_keep_within_reach() {
+        for seed in 0..2000u64 {
+            let h = crate::worldgen::noise::hash2(7, seed as i64, 3);
+            let size = pick(h, 9, 0.0, 1.0);
+            let f = Feature {
+                what: What::Crystal,
+                at: DVec3::new(5.0, 0.0, 5.0),
+                tall: 60.0 + 260.0 * size * size,
+                wide: 22.0 + 34.0 * size,
+                colour: colour::CRYSTAL_BLUE,
+                seed: h,
+            };
+            for s in spikes(&f) {
+                for u in [0.0, 0.5, 0.72, 0.9, 1.0] {
+                    let (mid, r) = s.across(u);
+                    let out = mid.length() + r * 1.2;
+                    assert!(out <= FEATURE_REACH as f64, "seed {seed}: {out} out");
+                }
+                assert!(s.tall <= FEATURE_TALL as f64, "seed {seed}: {}", s.tall);
+            }
+        }
     }
 
     /// What stands on the islands is the same whatever area is asked for,

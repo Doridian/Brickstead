@@ -807,6 +807,46 @@ fn smoulder(base: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
     return mix(base, lava_glow(mix(0.4, 0.74, smoothstep(0.2, 0.85, heat))), 0.8);
 }
 
+// Colours that are crystal (colour.rs, `is_crystal`).
+const CRYSTAL_PINK = 34u;
+const CRYSTAL_BLUE = 35u;
+
+// How bright the shard of a crystal round `q` is (0..1), and what sets it
+// apart from others (0..1): it's cut up by three sets of slanting planes.
+// (Whole numbers of them in WAVE_PERIOD, so they don't jump.)
+fn shard(q: vec3<f32>) -> vec2<f32> {
+    let cut = floor(vec3(
+        dot(q, vec3(1.0, 1.0, 2.0)) / 64.0,
+        dot(q, vec3(2.0, -1.0, 1.0)) / 64.0,
+        dot(q, vec3(1.0, 1.0, -2.0)) / 80.0,
+    ));
+    let k = cut - vec3(100.0, 100.0, 80.0) * floor(cut / vec3(100.0, 100.0, 80.0));
+    let a = fract(k.x * 0.618 + k.y * 0.381 + k.z * 0.727);
+    return vec2(a, fract(a * 7.13 + k.x * 0.29));
+}
+
+// A crystal brick's own light, from its flat colour `base`: the planes
+// within it, near its face and deep down, some catching the light and
+// twinkling, and the sky on its face. `footprint`: a pixel's size there.
+fn gem(base: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, footprint: f32) -> vec3<f32> {
+    let at = rel + vec3(g.water.y, g.refract.y, g.water.z);
+    let view = normalize(rel);
+    let bent = refract(view, n, 0.62);
+    let seen = 1.0 - smoothstep(4.0, 14.0, footprint);
+    let front = shard(at + bent * 7.0);
+    let back = shard(at + bent * 36.0);
+    let near = mix(0.5, front.x, seen);
+    let deep = mix(0.5, back.x, seen);
+    // Deep down only its own colour's left.
+    var c = base * base * (0.3 + 1.0 * deep * deep) + base * 0.75 * near * near;
+    let phase = TAU * (front.y + g.water.x * (40.0 + floor(front.y * 5.0) * 8.0) / CLOCK);
+    let glint = smoothstep(0.86, 0.9, front.x) * seen * (0.55 + 0.45 * sin(phase));
+    c += (base + 0.35) * glint;
+    let slant = pow(1.0 - abs(dot(view, n)), 4.0);
+    c += (sky_along(reflect(view, n)) * 0.6 + 0.1) * slant;
+    return c * (0.35 + 0.5 * g.refract.z);
+}
+
 // `shade` without the fog.
 fn lit_colour(base: vec3<f32>, n: vec3<f32>, rel: vec3<f32>, light: vec3<f32>) -> vec3<f32> {
     let sky = light.x;

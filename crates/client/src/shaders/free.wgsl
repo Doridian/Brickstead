@@ -118,10 +118,6 @@ fn fs_mask(in: VsOut) -> @location(0) vec4<f32> {
     return vec4(1.0);
 }
 
-// Colours that are crystal (colour.rs, `is_crystal`).
-const CRYSTAL_PINK = 34u;
-const CRYSTAL_BLUE = 35u;
-
 // Glass: lit and faintly tinted, mostly see-through. Crystal: glowing
 // from inside, clearer face on than at a slant, its facets' edges catching
 // the light and the planes at its back showing broken through its front.

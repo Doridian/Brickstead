@@ -338,6 +338,8 @@ fn colour(in: VsOut) -> vec3<f32> {
         shaded = GLOW_SHADED;
         if in.face_edges_colour.z == MAGMA_COLOUR && in.side != 0.0 {
             col *= smoulder(base, in.rel) / max(base, vec3(1e-3));
+        } else if in.face_edges_colour.z == CRYSTAL_PINK || in.face_edges_colour.z == CRYSTAL_BLUE {
+            col *= gem(base, in.rel, n, footprint) / max(base, vec3(1e-3));
         } else {
             col *= g.refract.z;
         }

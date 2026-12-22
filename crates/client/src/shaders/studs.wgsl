@@ -92,6 +92,8 @@ fn colour(in: VsOut) -> vec3<f32> {
         var glow = c.rgb;
         if in.colour == MAGMA_COLOUR && in.side != 0.0 {
             glow = smoulder(glow, in.rel);
+        } else if in.colour == CRYSTAL_PINK || in.colour == CRYSTAL_BLUE {
+            glow = gem(glow, in.rel, normalize(in.normal), footprint);
         } else {
             glow *= g.refract.z;
         }

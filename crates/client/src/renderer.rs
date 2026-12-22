@@ -3596,7 +3596,6 @@ mod tests {
     fn shaders_agree_on_constants() {
         use superbrick_common::{colour, water::Fluid, waves};
         let common = include_str!("shaders/common.wgsl");
-        let free = include_str!("shaders/free.wgsl");
         let clouds = include_str!("shaders/clouds.wgsl");
         for (source, name, ours) in [
             (common, "WATER_COLOUR", Fluid::Water.colour().0 as f64),
@@ -3609,8 +3608,8 @@ mod tests {
             (common, "CURRENT_SIDE", crate::water::CURRENT_SIDE as f64),
             (common, "LIGHT_CELL", crate::light::CELL as f64),
             (common, "LIGHT_DIM", crate::light::DIM as f64),
-            (free, "CRYSTAL_PINK", colour::CRYSTAL_PINK.0 as f64),
-            (free, "CRYSTAL_BLUE", colour::CRYSTAL_BLUE.0 as f64),
+            (common, "CRYSTAL_PINK", colour::CRYSTAL_PINK.0 as f64),
+            (common, "CRYSTAL_BLUE", colour::CRYSTAL_BLUE.0 as f64),
             (clouds, "CLOUD_BASE", CLOUD_BASE),
         ] {
             assert_eq!(shader_const(source, name), ours, "{name}");
