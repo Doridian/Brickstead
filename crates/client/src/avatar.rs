@@ -19,6 +19,8 @@ pub const SCALE: f32 = 1.0 / FINE;
 const FINE: f32 = 8.0;
 /// Where a part's joint is in its mesh, in its units (all three axes).
 const MIDDLE: f32 = 512.0;
+/// The same in world units, for a part drawn at its own size.
+pub const MIDDLE_AT: f64 = (MIDDLE / FINE) as f64;
 
 /// The player's eye above the soles of its feet.
 pub const EYE: f64 = 50.0;
@@ -154,11 +156,11 @@ const LOOKS: [Look; 8] = [
 
 /// A part being modelled, about its joint, in world units.
 #[derive(Default)]
-struct Model(SectionMesh);
+pub(crate) struct Model(pub(crate) SectionMesh);
 
 impl Model {
     /// One face, its corners counter-clockwise from outside.
-    fn quad(&mut self, at: [Vec3; 4], colour: Colour) {
+    pub(crate) fn quad(&mut self, at: [Vec3; 4], colour: Colour) {
         let corners = at.map(|p| {
             let p = (p * FINE + MIDDLE).round().as_ivec3();
             debug_assert!(p.min_element() >= 0 && p.max_element() < 1024, "{p}");
@@ -184,7 +186,7 @@ impl Model {
     /// A solid through `rings` (outlines with as many points each, all
     /// going round the same way, from one end to the other), closed at both
     /// ends.
-    fn loft(&mut self, rings: &[Vec<Vec3>], colour: Colour) {
+    pub(crate) fn loft(&mut self, rings: &[Vec<Vec3>], colour: Colour) {
         let middle = |r: &[Vec3]| r.iter().sum::<Vec3>() / r.len() as f32;
         let axis = middle(&rings[rings.len() - 1]) - middle(&rings[0]);
         // Whether the outlines go round so the sides face out as they are.
@@ -221,7 +223,7 @@ impl Model {
 
     /// A box with its corners cut, through levels of (y, half width, half
     /// depth, corner, how far forward its middle is).
-    fn block(&mut self, x: f32, levels: &[(f32, f32, f32, f32, f32)], colour: Colour) {
+    pub(crate) fn block(&mut self, x: f32, levels: &[(f32, f32, f32, f32, f32)], colour: Colour) {
         let rings: Vec<_> = levels
             .iter()
             .map(|&(y, w, d, k, fore)| {
@@ -243,7 +245,7 @@ impl Model {
     }
 
     /// A tube along `path`, `r` round at each point of it.
-    fn tube(&mut self, path: &[(Vec3, f32)], colour: Colour) {
+    pub(crate) fn tube(&mut self, path: &[(Vec3, f32)], colour: Colour) {
         let rings: Vec<_> = (0..path.len())
             .map(|i| {
                 let (a, b) = (
@@ -267,7 +269,7 @@ impl Model {
 
     /// Something round about the upright through (0, z), through levels of
     /// (y, radius).
-    fn turned(&mut self, z: f32, levels: &[(f32, f32)], colour: Colour) {
+    pub(crate) fn turned(&mut self, z: f32, levels: &[(f32, f32)], colour: Colour) {
         let rings: Vec<_> = levels
             .iter()
             .map(|&(y, r)| {
@@ -793,7 +795,7 @@ impl Figure {
 
     /// Its parts (`parts`' numbers, for a player numbered `look`): where
     /// to draw each, and turned how.
-    pub fn pose(&self, look: u32) -> [(usize, DVec3, DQuat); 7] {
+    pub fn pose(&self, look: u32) -> [crate::renderer::Placed; 7] {
         let first = (look as usize % LOOKS.len()) * JOINTS.len();
         let (s, stand) = (self.sat, 1.0 - self.sat);
         let swing = (self.phase * TAU).sin() * self.stride * stand;
@@ -848,7 +850,7 @@ impl Figure {
         .map(|(i, at, rot)| {
             // Meshed about their joints, in the middle of the mesh.
             let middle = DVec3::splat((MIDDLE * SCALE) as f64);
-            (i, at - rot * middle, rot)
+            (i, at - rot * middle, 1.0, rot)
         })
     }
 
@@ -875,8 +877,8 @@ mod tests {
     }
 
     /// The joint of part `i` of a pose.
-    fn joint(p: &[(usize, DVec3, DQuat); 7], i: usize) -> DVec3 {
-        p[i].1 + p[i].2 * DVec3::splat((MIDDLE * SCALE) as f64)
+    fn joint(p: &[crate::renderer::Placed; 7], i: usize) -> DVec3 {
+        p[i].1 + p[i].3 * DVec3::splat((MIDDLE * SCALE) as f64)
     }
 
     fn corner(p: u32) -> Vec3 {
@@ -922,7 +924,7 @@ mod tests {
             let p = f.pose(3);
             let neck = joint(&p, 0);
             assert!((neck.with_y(eye.y) - eye).length() < 1e-6, "{yaw}: {neck}");
-            let ahead = p[0].2 * DVec3::NEG_Z;
+            let ahead = p[0].3 * DVec3::NEG_Z;
             let want = DVec3::new(-yaw.sin(), 0.0, -yaw.cos());
             assert!((ahead - want).length() < 1e-6, "{yaw}: {ahead}");
             assert_eq!(p[0].0, 3 * JOINTS.len());
@@ -940,7 +942,7 @@ mod tests {
             f.step(standing(eye, 0.0), dt);
             let p = f.pose(0);
             // Its legs go opposite ways.
-            let foot = |i: usize| (p[i].2 * DVec3::NEG_Y).z;
+            let foot = |i: usize| (p[i].3 * DVec3::NEG_Y).z;
             assert!(foot(5) * foot(6) < 1e-3);
             widest = widest.max(foot(5).abs());
         }
@@ -949,7 +951,7 @@ mod tests {
             f.step(standing(eye, 0.0), dt);
         }
         let p = f.pose(0);
-        assert!((p[5].2 * DVec3::NEG_Y).z.abs() < 0.05);
+        assert!((p[5].3 * DVec3::NEG_Y).z.abs() < 0.05);
         // And the grass behind it has stood up.
         assert!(f.treads()[1].1 < 0.05);
     }
@@ -970,6 +972,6 @@ mod tests {
             ..standing(DVec3::ZERO, 0.0)
         };
         let p = Figure::new(at).pose(0);
-        assert!((p[5].2 * DVec3::NEG_Y).z < -0.9);
+        assert!((p[5].3 * DVec3::NEG_Y).z < -0.9);
     }
 }
