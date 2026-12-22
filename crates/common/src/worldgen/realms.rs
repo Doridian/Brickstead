@@ -25,6 +25,14 @@ use crate::section::{BrickFlags, Section, SectionBrick};
 use crate::shape::{BrickKind, Colour, ShapeRegistry};
 use crate::water::{Fluid, Q, RISE, Span, Water};
 
+mod hell;
+
+use hell::hell;
+pub use hell::{
+    Burnt, ROOF_TOP, Rock, Slab as Bed, UNDER_LEVEL, falls_far, hell_far, hell_features,
+    hell_ground, lava_level,
+};
+
 const ISLE_SALT: u64 = 0x5ca1_0000_0000_0041;
 const SKY_SALT: u64 = 0x5ca1_0000_0000_0042;
 const DRIFT_SALT: u64 = 0x5ca1_0000_0000_0046;
@@ -35,11 +43,11 @@ const DEEP_SALT: u64 = 0x4e11_0000_0000_0044;
 /// The first section (its y) of the sky, and the last of the depths.
 const SKY_FROM: i32 = 80;
 const SKY_TO: i32 = SKY_FROM + 15;
-const HELL_TO: i32 = -76;
-const HELL_FROM: i32 = HELL_TO - 6;
+const HELL_TO: i32 = -75;
+const HELL_FROM: i32 = HELL_TO - 8;
 
 /// The level of the depths' sea of lava, and the bottom of everything.
-pub const LAVA_LEVEL: i64 = HELL_FROM as i64 * SIZE + 1120;
+pub const LAVA_LEVEL: i64 = HELL_FROM as i64 * SIZE + 1760;
 pub const ABYSS: i64 = HELL_FROM as i64 * SIZE;
 
 /// The ground's lowest and highest sections: nothing the generator makes
@@ -439,25 +447,24 @@ impl Canvas {
             let from = (y * N * N) as usize;
             // Whole courses in bricks, the rest plate by plate.
             if y + 3 <= H {
-                for (k, w) in whole.iter_mut().enumerate() {
-                    let c = self.cells[from + k];
-                    let same = c != 0
-                        && self.cells[from + layer + k] == c
-                        && self.cells[from + 2 * layer + k] == c;
-                    *w = if same { c } else { 0 };
-                    if same {
-                        for l in 0..3 {
-                            self.cells[from + l * layer + k] = 0;
-                        }
-                    }
+                let (below, rest) = self.cells[from..].split_at_mut(layer);
+                let (mid, rest) = rest.split_at_mut(layer);
+                let rows = below.iter_mut().zip(mid).zip(&mut rest[..layer]);
+                for (w, ((a, b), c)) in whole.iter_mut().zip(rows) {
+                    // (All ones where it's a whole brick's.)
+                    let same = ((*a == *b && *b == *c) as u16).wrapping_neg();
+                    *w = *a & same;
+                    *a &= !same;
+                    *b &= !same;
+                    *c &= !same;
                 }
                 let turned = (y / 3) % 2 == 1;
-                tile(&mut whole, turned, true, |x, z, sx, sz, c| {
+                tile(&whole, turned, true, |x, z, sx, sz, c| {
                     lay(x, y, z, sx, sz, true, c)
                 });
             }
             for l in y..(y + 3).min(H) {
-                let row = &mut self.cells[(l * N * N) as usize..][..layer];
+                let row = &self.cells[(l * N * N) as usize..][..layer];
                 tile(row, l % 2 == 1, false, |x, z, sx, sz, c| {
                     lay(x, l, z, sx, sz, false, c)
                 });
@@ -469,14 +476,38 @@ impl Canvas {
     }
 }
 
-/// Cover the coloured cells of a layer with pieces of one colour each,
-/// clearing them.
-fn tile(cells: &mut [u16], turned: bool, big: bool, mut f: impl FnMut(i64, i64, i64, i64, u16)) {
+/// Cover the coloured cells of a layer with pieces of one colour each.
+/// (By rows of bits, a cell each: looking at every cell for every size of
+/// piece would be most of the work of making a section.)
+fn tile(cells: &[u16], turned: bool, big: bool, mut f: impl FnMut(i64, i64, i64, i64, u16)) {
+    const _: () = assert!(N == 64, "a row is as many bits");
+    const ROWS: usize = N as usize;
+    if cells.iter().fold(0, |a, &c| a | c) == 0 {
+        return;
+    }
+    // Which cells are to be covered, which are the same as the next along
+    // the row, and which as that in the row after.
+    let (mut full, mut along, mut down) = ([0u64; ROWS], [0u64; ROWS], [0u64; ROWS]);
+    let bits = |row: &[u16], f: &dyn Fn(usize, u16) -> bool| {
+        (row.iter().enumerate()).fold(0u64, |m, (i, &c)| m | (f(i, c) as u64) << i)
+    };
+    for (z, row) in cells.chunks_exact(ROWS).enumerate() {
+        full[z] = bits(row, &|_, c| c != 0);
+        if full[z] == 0 {
+            continue;
+        }
+        along[z] = bits(&row[..ROWS - 1], &|i, c| c == row[i + 1]);
+        if let Some(next) = cells.get((z + 1) * ROWS..(z + 2) * ROWS) {
+            down[z] = bits(row, &|i, c| c == next[i]);
+        }
+    }
+    let mut left: u32 = full.iter().map(|m| m.count_ones()).sum();
+    // The bits that `n` set ones start at.
+    let runs = |m: u64, n: i64| (1..n).fold(m, |r, k| r & m >> k);
     let sizes = big
         .then_some((4, 8))
         .into_iter()
         .chain(PIECES.iter().copied());
-    let mut left = cells.iter().filter(|&&c| c != 0).count();
     for (a, b) in sizes {
         if left == 0 {
             return;
@@ -488,31 +519,43 @@ fn tile(cells: &mut [u16], turned: bool, big: bool, mut f: impl FnMut(i64, i64, 
         let step = |s: i64| if s >= 4 { 2 } else { 1 };
         let mut z = 0;
         while z + sz <= N {
-            let mut x = off;
-            let mut again = off > 0;
-            loop {
-                if x + sx > N {
-                    if !std::mem::take(&mut again) {
+            // Where one fits: all to be covered, and all the same.
+            let mut fits = u64::MAX;
+            for j in z as usize..(z + sz) as usize {
+                fits &= runs(full[j], sx);
+                if sx > 1 {
+                    fits &= runs(along[j], sx - 1);
+                }
+                if j + 1 < (z + sz) as usize {
+                    fits &= down[j];
+                }
+            }
+            for start in [off, 0] {
+                let mut x = start;
+                while fits != 0 && x + sx <= N {
+                    let every = if step(sx) == 2 {
+                        0x5555_5555_5555_5555
+                    } else {
+                        u64::MAX
+                    };
+                    let next = fits & every << x;
+                    if next == 0 {
                         break;
                     }
-                    x = 0;
-                }
-                let c = cells[(z * N + x) as usize];
-                let fits = c != 0
-                    && (z..z + sz).all(|j| {
-                        cells[(j * N + x) as usize..][..sx as usize]
-                            .iter()
-                            .all(|&v| v == c)
-                    });
-                if fits {
-                    for j in z..z + sz {
-                        cells[(j * N + x) as usize..][..sx as usize].fill(0);
+                    x = next.trailing_zeros() as i64;
+                    let taken = ((1u128 << sx) - 1) as u64;
+                    for row in &mut full[z as usize..(z + sz) as usize] {
+                        *row &= !(taken << x);
                     }
-                    left -= (sx * sz) as usize;
-                    f(x, z, sx, sz, c);
+                    // (None may start here now, nor reach in from before.)
+                    let near = (x - sx + 1).max(0);
+                    fits &= !((((1u128 << (x + sx - near)) - 1) as u64) << near);
+                    left -= (sx * sz) as u32;
+                    f(x, z, sx, sz, cells[(z * N + x) as usize]);
                     x += sx;
-                } else {
-                    x += step(sx);
+                }
+                if off == 0 {
+                    break;
                 }
             }
             z += step(sz);
@@ -2632,386 +2675,6 @@ fn plates(y: f64) -> i64 {
     (y as i64 + PLATE / 2).div_euclid(PLATE) * PLATE
 }
 
-// ---------------------------------------------------------------------------
-// The depths.
-
-/// What the land down there is like.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Burnt {
-    /// Dunes of ash, burnt trees and old bones.
-    Ash,
-    /// Columns of basalt, stepped like a giant's stairs.
-    Basalt,
-    /// Red ground under huge glowing fungi.
-    Crimson,
-    /// Needles and blades of black glass.
-    Obsidian,
-}
-
-/// The ground of the depths somewhere.
-#[derive(Clone, Copy, Debug)]
-pub struct Land {
-    pub height: i64,
-    pub kind: Burnt,
-    /// How much of its kind it is: 1 well inside, down to a half (or, of
-    /// ash, less) where it runs over into another.
-    pub much: f64,
-    /// How much of the crimson ground there is.
-    crimson: f64,
-    /// Its colour on top.
-    pub top: Colour,
-}
-
-/// The ground of the depths at (x, z).
-pub fn hell_ground(seed: u64, x: i64, z: i64) -> Land {
-    hell_land(seed, x, z, 0)
-}
-
-/// The same, as seen from so far off that it's drawn in cells `cell` big:
-/// without what's finer than those, which would only be noise.
-fn hell_land(seed: u64, x: i64, z: i64, cell: i64) -> Land {
-    let s = seed ^ HELL_SALT;
-    let (px, pz) = (x as f64, z as f64);
-    // Noise with waves this long, if they show.
-    let wave = |k: u64, long: f64| {
-        if long < 2.5 * cell as f64 {
-            return 0.0;
-        }
-        gradient2(s ^ k, px / long, pz / long)
-    };
-    // How high over the lava, about.
-    let broad = 50.0
-        + fbm2(
-            s,
-            px,
-            pz,
-            &[(5200.0, 520.0), (1700.0, 330.0), (520.0, 90.0)],
-        );
-    // Smooth along the shore, so that's one line and not a lot of specks;
-    // and there's a bank there, up out of the lava and down into it.
-    let up = broad + 18.0 * wave(10, 150.0) * smooth(30.0, 180.0, broad.abs());
-    let bank = |v: f64| 24.0 * smooth(3.0, 40.0, v);
-    let up = up + bank(up) - bank(-up);
-    let land = LAVA_LEVEL as f64 + up;
-    // Ragged where they meet, in bays, tongues and nooks.
-    let ragged = |k: u64| 0.1 * wave(k, 420.0) + 0.045 * wave(k ^ 16, 130.0);
-    let a = wave(1, 3600.0) + ragged(2);
-    let b = wave(3, 3000.0) + ragged(4);
-    // How much of each there is; it's what there's most of.
-    let basalt = smooth(0.0, 0.3, -a);
-    let crimson = smooth(0.0, 0.3, a);
-    let glass = smooth(0.0, 0.3, b) * (1.0 - basalt) * (1.0 - crimson);
-    let ash = 1.0 - basalt.max(crimson).max(glass);
-    let (kind, much) = if basalt > 0.5 {
-        (Burnt::Basalt, basalt)
-    } else if crimson > 0.5 {
-        (Burnt::Crimson, crimson)
-    } else if glass > 0.5 {
-        (Burnt::Obsidian, glass)
-    } else {
-        (Burnt::Ash, ash)
-    };
-    let mut h = land;
-    if basalt > 0.0 && cell < 80 {
-        // The column it's in: the nearest of points strewn on a grid.
-        const W: f64 = 46.0;
-        let (gx, gz) = ((px / W).floor() as i64, (pz / W).floor() as i64);
-        let mut best = (f64::MAX, 0u64);
-        for j in gz - 1..=gz + 1 {
-            for i in gx - 1..=gx + 1 {
-                let k = hash2(s ^ 5, i, j);
-                let p = DVec2::new(
-                    (i as f64 + pick(k, 1, 0.15, 0.85)) * W,
-                    (j as f64 + pick(k, 2, 0.15, 0.85)) * W,
-                );
-                let d = p.distance_squared(DVec2::new(px, pz));
-                if d < best.0 {
-                    best = (d, k);
-                }
-            }
-        }
-        // (Its steps keep to their side of the lava's level, and are lower
-        // by the shore.)
-        let step = ((up / 48.0).floor() + 0.5) * 48.0;
-        let step = step + pick(best.1, 3, -50.0, 65.0) * smooth(40.0, 220.0, up.abs());
-        h += (step - up) * basalt;
-    }
-    if glass > 0.0 {
-        let blade = 1.0 - 2.6 * gradient2(s ^ 6, px / 170.0, pz / 170.0).abs();
-        let where_ = smooth(-0.1, 0.35, gradient2(s ^ 7, px / 620.0, pz / 620.0));
-        let blade = blade.max(0.0);
-        h += blade * blade * blade * 900.0 * where_ * glass;
-    }
-    let h = h
-        .min((HELL_TO as i64 * SIZE - 700) as f64)
-        .max((ABYSS + 60) as f64) as i64;
-    // Its colour: from one kind's to the next by way of what's between,
-    // each running into the other in patches.
-    let patch = 0.2 * wave(11, 300.0) + 0.16 * wave(12, 85.0);
-    let v = 1.0 - ash + patch;
-    let ground = if v < 0.26 {
-        // (Darker in places.)
-        if wave(13, 900.0) + 1.5 * patch > 0.34 {
-            colour::CINDER
-        } else {
-            colour::ASH
-        }
-    } else if crimson > basalt.max(glass) {
-        if v < 0.6 {
-            colour::SCORCHED
-        } else {
-            colour::DARK_RED
-        }
-    } else if v < 0.52 {
-        colour::CINDER
-    } else if basalt > glass || v < 0.72 {
-        colour::BASALT
-    } else {
-        colour::OBSIDIAN
-    };
-    let over = h - LAVA_LEVEL;
-    let shore = over as f64 + 40.0 * patch;
-    let top = if over < 2 * PLATE || shore < 13.0 {
-        colour::MAGMA
-    } else if shore < 62.0 {
-        colour::LAVA_CRUST
-    } else if shore < 100.0 && ground != colour::OBSIDIAN {
-        colour::BASALT
-    } else if kind == Burnt::Basalt || cell > 20 {
-        ground
-    } else {
-        // Fields of cracks with the glow coming through, down by the lava.
-        let low = 1.0 - smooth(120.0, 420.0, over as f64);
-        let wide = 0.07 * low * smooth(0.12, 0.4, wave(9, 1100.0));
-        let crack = gradient2(s ^ 8, px / 420.0, pz / 420.0).abs();
-        // (No hairlines: they'd be specks from further off.)
-        if wide < 0.025 {
-            ground
-        } else if crack < wide {
-            colour::MAGMA
-        } else if crack < 2.2 * wide + 0.03 * patch {
-            colour::LAVA_CRUST
-        } else {
-            ground
-        }
-    };
-    Land {
-        height: h,
-        kind,
-        much,
-        crimson,
-        top,
-    }
-}
-
-/// A crag with lava pouring from its top down its side into the sea:
-/// where it stands, how thick and tall, and where the lava comes down.
-#[derive(Clone, Copy, Debug)]
-struct Crag {
-    at: DVec2,
-    r: f64,
-    top: f64,
-    fall: DVec2,
-}
-
-/// The most a crag is across.
-const CRAG: f64 = 150.0;
-
-fn crags(seed: u64, x: (i64, i64), z: (i64, i64)) -> Vec<Crag> {
-    const GRID: i64 = 1500;
-    let reach = CRAG as i64 + 60;
-    let mut out = Vec::new();
-    for gz in (z.0 - reach).div_euclid(GRID)..=(z.1 + reach).div_euclid(GRID) {
-        for gx in (x.0 - reach).div_euclid(GRID)..=(x.1 + reach).div_euclid(GRID) {
-            let h = hash2(seed ^ DEEP_SALT, gx, gz);
-            let at = DVec2::new(
-                gx as f64 * GRID as f64 + pick(h, 1, 0.0, GRID as f64),
-                gz as f64 * GRID as f64 + pick(h, 2, 0.0, GRID as f64),
-            );
-            let r = pick(h, 3, 70.0, 105.0);
-            // The side its lava comes down has to be over the sea.
-            let Some(d) = [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)]
-                .into_iter()
-                .map(|(dx, dz)| DVec2::new(dx, dz))
-                .find(|&d| {
-                    let sea = |k: f64, s: f64| {
-                        let p = at + d * k + d.perp() * s;
-                        hell_ground(seed, p.x as i64, p.y as i64).height < LAVA_LEVEL - 20
-                    };
-                    let side = [-40.0, 0.0, 40.0];
-                    side.iter().all(|&s| sea(r + 15.0, s) && sea(r + 60.0, s))
-                })
-            else {
-                continue;
-            };
-            out.push(Crag {
-                at,
-                r,
-                top: LAVA_LEVEL as f64 + pick(h, 4, 320.0, 900.0),
-                fall: d,
-            });
-        }
-    }
-    out
-}
-
-impl Crag {
-    /// How high its rock is at `p`, if it's there; and how high the lava
-    /// on it stands, if there's any.
-    fn at(&self, p: DVec2) -> (Option<f64>, Option<f64>) {
-        let v = p - self.at;
-        let (along, across) = (v.dot(self.fall), v.dot(self.fall.perp()).abs());
-        // The spout: a channel from the pool at its top to its side, and
-        // over that down to the sea.
-        const HALF: f64 = 20.0;
-        let pool = v.length() < self.r * 0.42;
-        let spout = along > 0.0 && across < HALF;
-        let edge = self.r;
-        if spout && along >= edge && along < edge + STUD as f64 {
-            return (None, Some(self.top - 8.0));
-        }
-        let q = v / 60.0;
-        let ragged = edge * (1.0 + 0.4 * gradient2(self.top.to_bits(), q.x, q.y));
-        // (Rock on both sides of the channel all the way out, to hold it.)
-        let beside = along > 0.0 && across < HALF + (2 * STUD) as f64;
-        let inside = (beside && along < edge) || (!spout && v.length() < ragged.max(edge * 0.7));
-        if !inside {
-            return (None, None);
-        }
-        if pool || spout {
-            return (Some(self.top - 20.0), Some(self.top - 8.0));
-        }
-        (
-            Some(self.top + 14.0 + 40.0 * gradient2(7, p.x / 34.0, p.y / 34.0).max(0.0)),
-            None,
-        )
-    }
-}
-
-/// Everything that stands on the ground of the depths within a box (or
-/// reaches in).
-pub fn hell_features(seed: u64, x: (i64, i64), z: (i64, i64), mut f: impl FnMut(Feature)) {
-    const GRID: i64 = 150;
-    let reach = FEATURE_REACH;
-    for gz in (z.0 - reach).div_euclid(GRID)..=(z.1 + reach).div_euclid(GRID) {
-        for gx in (x.0 - reach).div_euclid(GRID)..=(x.1 + reach).div_euclid(GRID) {
-            let h = hash2(seed ^ DEEP_SALT ^ 1, gx, gz);
-            let roll = h % 100;
-            if roll >= 30 {
-                continue;
-            }
-            let stud = |g: i64, k: u64| {
-                let v = g * GRID + (rnd(h, k) % GRID as u64) as i64;
-                v.div_euclid(STUD) * STUD + STUD / 2
-            };
-            let (px, pz) = (stud(gx, 1), stud(gz, 2));
-            let land = hell_ground(seed, px, pz);
-            let ground = land.height;
-            if ground < LAVA_LEVEL + 4 * COURSE {
-                continue;
-            }
-            let foot = (ground + PLATE / 2).div_euclid(PLATE) * PLATE;
-            let at = DVec3::new(px as f64, foot as f64, pz as f64);
-            // Fewer and smaller towards where another kind starts.
-            let inside = smooth(0.45, 0.95, land.much);
-            let size = 0.6 + 0.4 * inside;
-            let few = |percent: f64| (roll as f64) < percent * (0.25 + 0.75 * inside);
-            let one = |what, tall: f64, wide: f64, colour| Feature {
-                what,
-                at,
-                tall: tall * size,
-                wide: wide * size,
-                colour,
-                seed: h,
-            };
-            let fungus = |wide: f64| {
-                let c = match (h >> 24) % 10 {
-                    0..=2 => colour::RED,
-                    3..=5 => colour::ORANGE,
-                    6..=8 => colour::MAGENTA,
-                    _ => colour::PURPLE,
-                };
-                one(What::Fungus, wide * 1.1 + pick(h, 10, 50.0, 190.0), wide, c)
-            };
-            let rib = || {
-                let (tall, wide) = (pick(h, 9, 90.0, 150.0), pick(h, 10, 60.0, 90.0));
-                one(What::Rib, tall, wide, colour::CREAM)
-            };
-            match land.kind {
-                Burnt::Crimson if few(24.0) => f(fungus(pick(h, 9, 45.0, 130.0))),
-                // The first small ones, before it's crimson all over.
-                Burnt::Ash if land.crimson > 0.2 && roll < 7 => f(fungus(pick(h, 9, 36.0, 60.0))),
-                Burnt::Ash if few(13.0) => f(one(
-                    What::Snag,
-                    pick(h, 9, 90.0, 210.0),
-                    pick(h, 10, 40.0, 80.0),
-                    colour::BLACK,
-                )),
-                Burnt::Ash if roll == 13 => f(rib()),
-                Burnt::Basalt if roll == 0 => f(rib()),
-                _ => {}
-            }
-        }
-    }
-}
-
-fn hell(wg: &WorldGen, reg: &ShapeRegistry, origin: I64Vec3) -> Section {
-    let (x, z) = ((origin.x, origin.x + SIZE), (origin.z, origin.z + SIZE));
-    let mut c = Canvas::new(origin);
-    let crags = crags(wg.seed, x, z);
-    for sz in z.0 / STUD..z.1 / STUD {
-        for sx in x.0 / STUD..x.1 / STUD {
-            let (px, pz) = (sx * STUD + STUD / 2, sz * STUD + STUD / 2);
-            let Land {
-                height: h,
-                kind,
-                top,
-                ..
-            } = hell_ground(wg.seed, px, pz);
-            let rock = match kind {
-                Burnt::Obsidian => colour::OBSIDIAN,
-                _ => colour::BASALT,
-            };
-            let thick = if kind == Burnt::Basalt {
-                PLATE
-            } else {
-                2 * COURSE
-            };
-            c.column(sx, sz, ABYSS, h, |y| {
-                if y < ABYSS + 2 * COURSE {
-                    colour::BLACK
-                } else if h - y <= if top == colour::MAGMA { COURSE } else { thick } {
-                    top
-                } else {
-                    rock
-                }
-            });
-            c.pour(sx, sz, h, LAVA_LEVEL, Fluid::Lava);
-            let p = DVec2::new(px as f64, pz as f64);
-            for g in &crags {
-                let (ground, lava) = g.at(p);
-                if let Some(top) = ground {
-                    c.column(sx, sz, h.min(LAVA_LEVEL - 40), top as i64, |y| {
-                        if y < LAVA_LEVEL + 2 * COURSE {
-                            colour::MAGMA
-                        } else {
-                            colour::BASALT
-                        }
-                    });
-                }
-                if let Some(level) = lava {
-                    let from = ground.map_or(LAVA_LEVEL, |g| g as i64);
-                    c.pour(sx, sz, from, level as i64, Fluid::Lava);
-                }
-            }
-        }
-    }
-    hell_features(wg.seed, x, z, |f| {
-        c.stand(&f, |x, z| [hell_ground(wg.seed, x, z).height]);
-    });
-    c.build(wg, reg)
-}
-
 impl WorldGen {
     /// Section `pos` of the sky or the depths.
     pub(super) fn generate_realm(&self, reg: &ShapeRegistry, pos: SectionPos) -> Section {
@@ -3048,63 +2711,10 @@ impl WorldGen {
                     top.map_or(first - 1, |t| (t.div_euclid(SIZE) as i32).min(SKY_TO)),
                 )
             }
-            Layer::Hell => {
-                let (ox, oz) = (x as i64 * SIZE, z as i64 * SIZE);
-                let (mut lo, mut hi) = (i64::MAX, LAVA_LEVEL);
-                // (What stands outside may reach in.)
-                const STEP: i64 = 40;
-                let out = FEATURE_REACH / STEP;
-                for j in -out..=SIZE / STEP + out {
-                    for i in -out..=SIZE / STEP + out {
-                        let h = hell_ground(self.seed, ox + i * STEP, oz + j * STEP).height;
-                        lo = lo.min(h);
-                        hi = hi.max(h + FEATURE_TALL);
-                    }
-                }
-                for g in crags(self.seed, (ox, ox + SIZE), (oz, oz + SIZE)) {
-                    hi = hi.max(g.top as i64 + 80);
-                }
-                let y = |v: i64| (v.div_euclid(SIZE) as i32).clamp(HELL_FROM, HELL_TO);
-                (y(lo - 4 * COURSE), y(hi))
-            }
+            // (There's something to see all the way up: caves, land, roof
+            // and what's in it.)
+            Layer::Hell => (HELL_FROM, HELL_TO),
         }
-    }
-}
-
-/// The far terrain of the depths at (x, z), in cells `cell` big: how high,
-/// and its colours on top and down its sides.
-pub fn hell_far(seed: u64, x: i64, z: i64, cell: i64) -> (i64, Colour, Colour) {
-    let Land {
-        height: h,
-        kind,
-        top,
-        ..
-    } = hell_land(seed, x, z, cell);
-    if h < LAVA_LEVEL {
-        return (LAVA_LEVEL, colour::LAVA, colour::LAVA);
-    }
-    let rock = if kind == Burnt::Obsidian {
-        colour::OBSIDIAN
-    } else {
-        colour::BASALT
-    };
-    (h, top, rock)
-}
-
-/// The crags in a box, from far off: boxes of rock and of falling lava.
-pub fn crags_far(seed: u64, x: (i64, i64), z: (i64, i64), mut f: impl FnMut(DVec3, DVec3, Colour)) {
-    for g in crags(seed, x, z) {
-        let b = |at: DVec2, r: DVec2, top: f64| {
-            (
-                DVec3::new(at.x - r.x, LAVA_LEVEL as f64 - 20.0, at.y - r.y),
-                DVec3::new(at.x + r.x, top, at.y + r.y),
-            )
-        };
-        let (lo, hi) = b(g.at, DVec2::splat(g.r * 0.85), g.top);
-        f(lo, hi, colour::BASALT);
-        let side = (g.fall.perp().abs() * 20.0) + g.fall.abs() * 12.0;
-        let (lo, hi) = b(g.at + g.fall * g.r, side, g.top - 8.0);
-        f(lo, hi, colour::LAVA);
     }
 }
 
@@ -3128,7 +2738,7 @@ pub(super) fn sample(seed: u64, n: usize) -> Vec<I64Vec3> {
 mod tests {
     use super::*;
 
-    fn wg() -> (ShapeRegistry, WorldGen) {
+    pub(super) fn wg() -> (ShapeRegistry, WorldGen) {
         let reg = ShapeRegistry::builtin();
         let wg = WorldGen::new(55, &reg);
         (reg, wg)
@@ -3136,7 +2746,7 @@ mod tests {
 
     /// Every fluid cell a section holds is held in: nothing it'd run to
     /// is open.
-    fn held_in(reg: &ShapeRegistry, wg: &WorldGen, pos: SectionPos, fluid: Fluid) -> usize {
+    pub(super) fn held_in(reg: &ShapeRegistry, wg: &WorldGen, pos: SectionPos, fluid: Fluid) -> usize {
         let mut world = crate::world::World::new();
         for d in (0..27).map(|k| IVec3::new(k % 3 - 1, k / 3 % 3 - 1, k / 9 - 1)) {
             let p = SectionPos(pos.0 + d);
@@ -3304,7 +2914,7 @@ mod tests {
     }
 
     /// The sections round `at`, as a world.
-    fn around(reg: &ShapeRegistry, wg: &WorldGen, at: DVec3) -> crate::world::World {
+    pub(super) fn around(reg: &ShapeRegistry, wg: &WorldGen, at: DVec3) -> crate::world::World {
         let mut world = crate::world::World::new();
         let mid = SectionPos::containing(at.as_i64vec3());
         for d in (0..27).map(|k| IVec3::new(k % 3 - 1, k / 3 % 3 - 1, k / 9 - 1)) {
@@ -3495,137 +3105,12 @@ mod tests {
         assert!(n > 200, "{n}");
     }
 
-    #[test]
-    fn the_depths_burn() {
-        let (reg, wg) = wg();
-        let mut kinds = std::collections::HashSet::new();
-        let (mut sea, mut land) = (0, 0);
-        for k in 0..4000 {
-            let (x, z) = ((k % 63) * 400 - 12_000, (k / 63) * 400 - 12_000);
-            let Land {
-                height: h, kind, ..
-            } = hell_ground(wg.seed, x, z);
-            kinds.insert(format!("{kind:?}"));
-            if h < LAVA_LEVEL { sea += 1 } else { land += 1 }
-        }
-        eprintln!("{sea} of lava to {land} of land");
-        assert_eq!(kinds.len(), 4, "{kinds:?}");
-        assert!(sea * 5 > land && land * 3 > sea);
-        // A crag's fall reaches the sea, and nothing runs off to a side.
-        let crags = crags(wg.seed, (-12_000, 12_000), (-12_000, 12_000));
-        assert!(crags.len() > 5, "{} crags", crags.len());
-        let g = crags[0];
-        eprintln!("{g:?}");
-        let foot = g.at + g.fall * (g.r + 5.0);
-        let world = {
-            let foot = foot.floor().as_i64vec2();
-            let p = I64Vec3::new(foot.x, LAVA_LEVEL + 60, foot.y);
-            let pos = SectionPos::containing(p);
-            let mut w = crate::world::World::new();
-            w.insert_section(pos, wg.generate(&reg, pos));
-            assert_eq!(w.fluid_at(p.as_dvec3()), Some(Fluid::Lava));
-            w
-        };
-        drop(world);
-    }
-
-    /// The ground of the depths is in patches, not specks: hardly a stud
-    /// differs in colour from all those round it. And lava has its bank.
-    #[test]
-    fn the_depths_arent_speckled() {
-        for seed in [55, 7] {
-            let at = |x: i64, z: i64| {
-                let l = hell_ground(seed, 10 * x + 5, 10 * z + 5);
-                (l.height < LAVA_LEVEL, l.top)
-            };
-            let (mut specks, mut bare) = (0, 0);
-            const COUNT: i64 = 20_000;
-            for k in 0..COUNT {
-                let h = hash2(9, k, 0);
-                let (x, z) = ((h % 6000) as i64 - 3000, (h >> 20) as i64 % 6000 - 3000);
-                let (lava, top) = at(x, z);
-                let beside = [(1, 0), (-1, 0), (0, 1), (0, -1)].map(|(i, j)| at(x + i, z + j));
-                specks += beside.iter().all(|b| *b != (lava, top)) as i64;
-                // Right by the lava there's nothing but what it's burnt.
-                let shore = !lava && beside.iter().any(|b| b.0);
-                bare += (shore && matches!(top, colour::ASH | colour::DARK_RED)) as i64;
-            }
-            assert!(specks * 250 < COUNT, "seed {seed}: {specks} specks");
-            assert_eq!(bare, 0, "seed {seed}");
-        }
-    }
-
-    /// One kind of ground gives way to another by way of what's between:
-    /// ash and crimson ground never meet.
-    #[test]
-    fn burnt_ground_blends() {
-        let mut between = 0;
-        for z in (-20_000..20_000).step_by(410) {
-            let tops = (-2000..2000).map(|x| hell_land(55, 10 * x, z, 40).top);
-            let tops: Vec<Colour> = tops.collect();
-            for w in tops.windows(2) {
-                let pair = |a, b| w == [a, b] || w == [b, a];
-                assert!(!pair(colour::ASH, colour::DARK_RED));
-                assert!(!pair(colour::ASH, colour::OBSIDIAN));
-                between += pair(colour::ASH, colour::SCORCHED) as usize;
-            }
-        }
-        assert!(between > 20, "{between}");
-    }
-
-    /// From far off the depths are the same land: as high, and mostly of
-    /// the same colours.
-    #[test]
-    fn far_depths_match() {
-        for cell in [20, 40, 80, 160] {
-            let (mut same, mut n) = (0, 0);
-            for k in 0..3000 {
-                let h = hash2(4, k, 1);
-                let (x, z) = ((h % 40_000) as i64, (h >> 20) as i64 % 40_000);
-                let (near, far) = (hell_ground(55, x, z), hell_land(55, x, z, cell));
-                assert!((near.height - far.height).abs() < 130, "{near:?} {far:?}");
-                n += 1;
-                same += (near.top == far.top) as i32;
-            }
-            assert!(same * 10 > n * 7, "cell {cell}: {same} of {n}");
-        }
-    }
-
-    /// The spout of a crag has rock or lava on both sides, as far as it
-    /// runs over rock.
-    #[test]
-    fn crags_hold_their_lava() {
-        let mut n = 0;
-        for g in crags(55, (-12_000, 12_000), (-12_000, 12_000)) {
-            let out = (g.r * 1.5) as i64 / STUD;
-            let stud = |i: i64, j: i64| {
-                let c = (g.at / STUD as f64).floor() * STUD as f64 + STUD as f64 / 2.0;
-                c + DVec2::new(i as f64, j as f64) * STUD as f64
-            };
-            for (i, j) in (-out..=out).flat_map(|j| (-out..=out).map(move |i| (i, j))) {
-                let p = stud(i, j);
-                let (Some(_), Some(level)) = g.at(p) else {
-                    continue;
-                };
-                n += 1;
-                for (di, dj) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
-                    let (rock, lava) = g.at(stud(i + di, j + dj));
-                    assert!(
-                        lava.is_some() || rock.is_some_and(|r| r >= level),
-                        "{g:?} runs out at {p}"
-                    );
-                }
-            }
-        }
-        assert!(n > 500, "{n}");
-    }
-
     /// Nothing's generated over what `layer_bounds` says, so all of it is
     /// streamed; and no brick has fluid in it.
     #[test]
     fn realms_keep_to_their_bounds() {
         let (reg, wg) = wg();
-        let g = crags(wg.seed, (-12_000, 12_000), (-12_000, 12_000))[0].at;
+        let g = DVec2::new(500.0, 900.0);
         let i = Isles::near(wg.seed, (-20_000, 20_000), (-20_000, 20_000));
         let i = i.0.iter().find(|i| i.lake().is_some()).unwrap().c;
         let (mut bricks, mut wet) = (0, 0);
@@ -3748,8 +3233,11 @@ mod tests {
         hell_features(wg.seed, r, r, |f| {
             n += 1;
             if n % 7 == 0 {
-                let top = |x, z| hell_ground(wg.seed, x, z).height;
-                check(&f, &|x, z| footing([top(x, z)], f.at.y as i64));
+                let tops = |x, z| {
+                    let r = hell_ground(wg.seed, x, z);
+                    [r.deep, r.land, r.loft]
+                };
+                check(&f, &|x, z| footing(tops(x, z), f.at.y as i64));
             }
         });
         println!("{hang} of {feet} columns under feet are open");

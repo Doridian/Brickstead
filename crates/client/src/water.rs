@@ -250,7 +250,7 @@ pub struct Currents {
     /// where nothing's loaded.
     lava: Vec<bool>,
     rock: Vec<bool>,
-    deep: bool,
+    deep: Option<i64>,
     sea_next: usize,
     texels: Vec<[f32; 4]>,
     changed: bool,
@@ -268,7 +268,7 @@ impl Default for Currents {
             ice: Vec::new(),
             lava: Vec::new(),
             rock: Vec::new(),
-            deep: false,
+            deep: None,
             sea_next: 0,
             texels: Vec::new(),
             changed: false,
@@ -348,7 +348,7 @@ impl Currents {
             });
             self.changed = true;
         }
-        let deep = realms::depth(at.y).1 > 0.0;
+        let deep = (realms::depth(at.y).1 > 0.0).then(|| realms::lava_level(at.y));
         if deep != self.deep {
             self.deep = deep;
             for seen in [&mut self.sea, &mut self.ice, &mut self.lava, &mut self.rock] {
@@ -357,10 +357,9 @@ impl Currents {
             self.changed = true;
         }
         // The sea, a few points at a time; or the lava's.
-        if deep {
+        if let Some(level) = deep {
             use superbrick_common::lattice::{SECTION_SIZE, SectionPos};
             use superbrick_common::water::Q;
-            let level = realms::LAVA_LEVEL;
             let (size, stud) = (SECTION_SIZE as i64, UNITS_PER_STUD as i64);
             for _ in 0..SHORE_BUDGET {
                 let k = self.sea_next;
@@ -502,7 +501,7 @@ impl Currents {
                     let off = off_rock[(j * N + i) as usize];
                     // Up here how far the sea is from the land goes with the
                     // ice, in twos.
-                    let (ice, off) = if deep {
+                    let (ice, off) = if deep.is_some() {
                         (ice, off)
                     } else {
                         (ice + 2.0 * off.round(), LAVA_OPEN)
