@@ -119,9 +119,32 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
         rel.y += lava_rise(rel.xz) * (1.0 - smoothstep(0.5 * g.lod_fade.x, g.lod_fade.x, length(rel)));
     }
 
+    // Aether's surface, and the walls that end at it: as far as each corner
+    // may move (`share` in mesh.rs), sevenths.
+    var wavy = 1.0;
+    if kind == AETHER_COLOUR && d.origin.w == 1.0 && face != 2u {
+        var corner = u32(c.x + 2.0 * c.y);
+        corner = select(corner, 5u - corner, corner >= 2u);
+        if face != 3u {
+            let up = abs(u.y) > 0.5;
+            let along = select(c.y, c.x, up);
+            let across = select(c.x, c.y, up);
+            corner = u32(across + 2.0 * along);
+        }
+        // (A wall of it rising free says something else.)
+        let free = face != 3u && (top & 0x8000u) != 0u;
+        wavy = select(f32((top >> (3u * corner)) & 7u) / 7.0, 0.0, free);
+        let fade = 1.0 - smoothstep(0.5 * g.lod_fade.x, g.lod_fade.x, length(rel));
+        rel.y += aether_rise(rel.xz + g.water.yz) * wavy * fade;
+    }
+
     var calm = SMALL_WATER;
     if water && face == 2u && abs(rel.y - swell_rise - g.shore.x) < max(d.origin.w, 0.5) {
         calm = mix(SMALL_WATER, 1.0, select(1.0, share, d.origin.w == 1.0));
+    }
+
+    if kind == AETHER_COLOUR {
+        calm = wavy;
     }
 
     var out: VsOut;
@@ -548,11 +571,23 @@ fn aether(in: VsOut, footprint: f32) -> vec4<f32> {
     let wall = in.face_edges_colour.x != 2u && in.face_edges_colour.x != 3u;
     // Free, it thins out towards its top (`water_faces` in mesh.rs).
     var left = 1.0;
-    if (in.under & 0x8000u) != 0u {
+    if (in.under & 0x8000u) != 0u && in.face_edges_colour.x != 3u {
         let top = f32(in.under & 2047u) * in.scale;
         left = clamp((top - (in.rel.y - in.origin.y)) / AETHER_FADE, 0.0, 1.0);
     }
     let across = xz.x + xz.y;
+    // Its surface, in waves: how they lean, and hang.
+    var n = in.normal;
+    var hang = 0.0;
+    var lean = 0.0;
+    if in.face_edges_colour.x == 3u {
+        let w = aether_swell(xz) * in.calm;
+        // (Steeper than they are, to be seen.)
+        n = normalize(vec3(w.x, -0.32, w.y));
+        hang = -w.z / 20.0;
+        // Lit from low on one side, so each wave has a bright flank.
+        lean = dot(n, normalize(vec3(0.75, -0.45, 0.5)));
+    }
     var veil = 0.0;
     if wall {
         let up = y - 70.0 * t;
@@ -562,19 +597,23 @@ fn aether(in: VsOut, footprint: f32) -> vec4<f32> {
         // Coming apart into wisps as it goes.
         veil = mix(smoothstep(0.35, 0.75, veil), veil, left);
     } else {
-        let q = xz * 0.05 + vec2(foam_noise(xz * 0.03 + 0.2 * t), foam_noise(xz * 0.03 - 0.17 * t)) * 2.0;
+        let q = (xz + n.xz * 45.0) * 0.03 + vec2(foam_noise(xz * 0.03 + 0.2 * t), foam_noise(xz * 0.03 - 0.17 * t)) * 2.0;
         veil = foam_noise(q) * 0.6 + foam_noise(q * 2.7) * 0.4;
     }
-    let hue = select(
+    var hue = select(
         foam_noise(xz * 0.012 + vec2(0.06 * t, -0.04 * t)),
         foam_noise(vec2(across * 0.02, y * 0.01 - 0.25 * t)),
         wall,
     );
+    // Bluer where it's thin, over to violet in the crests.
+    hue = clamp(hue + 0.35 * hang, 0.0, 1.0);
     let tone = mix(vec3(0.10, 0.60, 1.0), vec3(0.62, 0.20, 1.0), hue);
     let to_eye = normalize(-in.rel);
-    let rim = pow(1.0 - abs(dot(to_eye, in.normal)), 2.0);
+    let rim = pow(1.0 - abs(dot(to_eye, n)), 2.0);
     let edge = 1.0 - smoothstep(0.0, 4.0, open_edge_distance(in, 15u));
-    let bright = (select(0.22, 0.45, wall) + select(0.85, 1.5, wall) * veil * veil + 0.4 * rim + 0.25 * edge) * left;
+    let bright = (select(0.2, 0.45, wall) + select(0.42, 1.5, wall) * veil * veil + 0.4 * rim + 0.25 * edge) * left
+        // Light gathers in the crests, and runs along their flanks.
+        + 1.3 * pow(clamp(hang, 0.0, 1.2), 2.0) + 1.5 * pow(clamp(lean, 0.0, 1.0), 4.0);
     // Bright grains carried up in it.
     let cell = vec2(across * 0.25, (y - 95.0 * t) * 0.09);
     let grain = step(0.965, cell_hash(floor(cell))) * (1.0 - smoothstep(0.1, 0.45, length(fract(cell) - 0.5)));

@@ -551,6 +551,29 @@ fn water_faces(
             1 << 15 | (top.div_euclid(Q)).clamp(0, 2047) as u16
         }
     };
+    // Aether's surface, hanging under it, moves in waves: how far each of
+    // its corners (between four columns, at height `y`) may, in sevenths.
+    // Not where it's only a film, nor where it rises free.
+    type Runs = Vec<(i64, i64, bool)>;
+    let mut seen: HashMap<(i64, i64), Runs> = HashMap::new();
+    let mut share = |x: i64, z: i64, y: i64| -> u16 {
+        const NEAR: i64 = 44 * Q;
+        const DEEP: i64 = 36 * Q;
+        let mut least = 7;
+        for (x, z) in [(x - 1, z - 1), (x, z - 1), (x - 1, z), (x, z)] {
+            let all = seen.entry((x, z)).or_insert_with(|| {
+                runs(Fluid::Aether, x, z, -2 * NEAR, top + 2 * NEAR)
+                    .into_iter()
+                    .map(|(lo, hi)| (lo, hi, fade(x, z, hi) != 0))
+                    .collect()
+            });
+            for &(lo, hi, free) in all.iter().filter(|r| (r.0 - y).abs() <= NEAR) {
+                let deep = if free { 0 } else { (hi - lo) * 7 / DEEP };
+                least = least.min(deep);
+            }
+        }
+        least.max(0) as u16
+    };
     let unit = |v: i64| ((v + Q / 2).div_euclid(Q)) as i32;
     let mut push = |face: u8, plane: i32, rect: Rect, fluid: Fluid, bits: u16| {
         planes.entry((face, plane)).or_default().emit.push(Emitter {
@@ -591,7 +614,19 @@ fn water_faces(
             if hi <= top - slack || !on(top, top + slack) {
                 push(2, uh, flat, fluid, bits);
             }
-            if lo >= slack || !on(-slack, 0) {
+            let surface = lo >= slack || !on(-slack, 0);
+            let waves = fluid == Fluid::Aether;
+            if surface {
+                // (Its corners' shares, in the order the shader draws them:
+                // u is z, v is x.)
+                let bits = if waves {
+                    share(x, z, lo)
+                        | share(x, z + 1, lo) << 3
+                        | share(x + 1, z + 1, lo) << 6
+                        | share(x + 1, z, lo) << 9
+                } else {
+                    bits
+                };
                 push(3, ul, flat, fluid, bits);
             }
             for (face, dx, dz) in [(0u8, 1i64, 0i64), (1, -1, 0), (4, 0, 1), (5, 0, -1)] {
@@ -630,6 +665,26 @@ fn water_faces(
                             },
                         ),
                     };
+                    // Where a wall of it ends at its surface, or at that of
+                    // what's beside it, it follows it: the shares of its
+                    // lower corners, then its upper ones.
+                    let mut bits = bits;
+                    if waves && bits == 0 {
+                        let ends = match face {
+                            0 => [(x + 1, z), (x + 1, z + 1)],
+                            1 => [(x, z), (x, z + 1)],
+                            4 => [(x, z + 1), (x + 1, z + 1)],
+                            _ => [(x, z), (x + 1, z)],
+                        };
+                        for (k, (cx, cz)) in ends.into_iter().enumerate() {
+                            if a == lo && surface {
+                                bits |= share(cx, cz, a) << (3 * k);
+                            }
+                            if b < hi {
+                                bits |= share(cx, cz, b) << (6 + 3 * k);
+                            }
+                        }
+                    }
                     push(face, plane, rect, fluid, bits);
                 }
             }
@@ -927,7 +982,10 @@ fn mesh_side(
         s.vs.extend([r.v0, r.v1]);
     }
     let cell = swell::CELL as i32;
-    if swell.is_some() {
+    // Aether's surface, under it, is cut along it too.
+    let aether = superbrick_common::colour::AETHER.0;
+    let gridded = swell.is_some() || (face == 3 && side.emit.iter().any(|e| e.colour == aether));
+    if gridded {
         let grid = |c: &mut Vec<i32>| {
             if let (Some(&lo), Some(&hi)) = (c.iter().min(), c.iter().max()) {
                 c.extend((lo.div_euclid(cell) + 1..=(hi - 1).div_euclid(cell)).map(|k| k * cell));
@@ -936,7 +994,6 @@ fn mesh_side(
         grid(&mut s.us);
         grid(&mut s.vs);
     }
-    let gridded = swell.is_some();
     let on_grid = |c: i32| gridded && c.rem_euclid(cell) == 0;
     s.us.sort_unstable();
     s.us.dedup();

@@ -794,7 +794,9 @@ impl Island {
             if self.great.is_some() && far < SHAFT {
                 return Some((level as i64, top + RISE, true));
             }
-            return Some((level as i64, bottom, false));
+            // (As high as a river leaving it cuts, too: what's in the way of
+            // that is rock.)
+            return Some((level as i64, bottom.max(level as i64 + 60), false));
         }
         self.great.as_ref()?;
         if far >= self.r * RAGGED {
@@ -830,7 +832,10 @@ impl Island {
         if let Some((level, off, river)) = self.river(p) {
             // Rock hangs down either side of it, holding it in where the
             // island's too thin for a cave.
-            bottom = bottom.min((level - 34.0) as i64);
+            // (Not in the lake.)
+            if self.lake().is_none_or(|(r, _)| far > r) {
+                bottom = bottom.min((level - 34.0) as i64);
+            }
             let k = off / river.cave;
             if k < 1.0 {
                 let rough = 0.8 + 0.5 * gradient2(river.seed ^ 2, p.x / 130.0, p.y / 130.0);
@@ -2259,6 +2264,25 @@ mod tests {
                 }
             }
             assert_eq!(met, [true; 2], "{river:?}");
+        }
+        // Nowhere under its lake is dry.
+        let (r, level) = i.lake().unwrap();
+        let all = Isles::near(
+            wg.seed,
+            (i.c.x as i64 - 1200, i.c.x as i64 + 1200),
+            (i.c.y as i64 - 1200, i.c.y as i64 + 1200),
+        );
+        for k in 0..4000 {
+            let p = i.c + way(9, k) * pick(k, 1, SHAFT + 1.0, r - 12.0);
+            let (x, z) = (p.x as i64, p.y as i64);
+            let over = (all.at(x, z).iter().map(|s| s.bottom))
+                .filter(|&b| b > level as i64 - 200)
+                .min();
+            let (lo, hi, _) = all.aether(x, z).next().expect("aether");
+            assert!(
+                over.is_some_and(|b| b >= lo && b <= hi),
+                "{lo}..{hi} under {over:?}"
+            );
         }
         // One with a lake under it: it holds.
         let i = (isles.0.iter())
