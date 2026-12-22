@@ -14,7 +14,7 @@ use superbrick_common::shape::Colour;
 use superbrick_common::swell;
 use superbrick_common::worldgen::SEA_LEVEL;
 use superbrick_common::worldgen::realms::{self, Isles, Layer, Sheet};
-use superbrick_common::worldgen::{Tree, WorldGen, biome, rocks_in, towns, trees_in};
+use superbrick_common::worldgen::{Tree, WorldGen, biome, city, rocks_in, towns, trees_in};
 
 use crate::mesh::{Quad, SectionMesh, pack_pos};
 
@@ -676,8 +676,8 @@ fn sky_mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
     }
 }
 
-/// Raise the cells (with a one-cell border, as in `mesh`) that towns build
-/// on: to where their pieces, stacked from the top down, cover half the
+/// Raise the cells (with a one-cell border, as in `mesh`) that towns and
+/// cities build on: to where their pieces, stacked from the top down, cover half the
 /// cell (so a lone lamp post doesn't make a spike), with that piece's
 /// colour on top and the colour deeper down on the sides.
 fn raise_towns(
@@ -692,9 +692,11 @@ fn raise_towns(
     let (ox, oz) = key.origin();
     let (x0, z0) = (ox - cell, oz - cell);
     let (x1, z1) = (x0 + B * cell, z0 + B * cell);
-    // Per cell: (top, area covered, colour) of each piece over it.
-    let mut stacks: Vec<Vec<(i64, i64, u16)>> = Vec::new();
-    towns::boxes_in(wg, (x0, x1), (z0, z1), |min, max, colour| {
+    // Per cell: (top, area covered, colour, and that of its sides if it's a
+    // whole building) of each piece over it.
+    type Piled = (i64, i64, u16, Option<u16>);
+    let mut stacks: Vec<Vec<Piled>> = Vec::new();
+    let mut stack = |min: glam::I64Vec3, max: glam::I64Vec3, colour: u16, side: Option<u16>| {
         if stacks.is_empty() {
             stacks.resize_with((B * B) as usize, Vec::new);
         }
@@ -708,22 +710,31 @@ fn raise_towns(
             for i in i0..=i1 {
                 let (cx0, cx1) = (x0 + i * cell, x0 + (i + 1) * cell);
                 let dx = max.x.min(cx1) - min.x.max(cx0);
-                stacks[(j * B + i) as usize].push((max.y, dx * dz, colour.0));
+                stacks[(j * B + i) as usize].push((max.y, dx * dz, colour, side));
             }
         }
+    };
+    towns::boxes_in(wg, (x0, x1), (z0, z1), |min, max, c| {
+        stack(min, max, c.0, None)
+    });
+    city::masses(wg.seed(), (x0, x1), (z0, z1), |m| {
+        stack(m.min, m.max, m.roof.0, Some(m.wall.0))
     });
     let area = cell * cell;
     for (k, stack) in stacks.iter_mut().enumerate() {
-        stack.sort_unstable_by_key(|&(top, _, _)| std::cmp::Reverse(top));
+        stack.sort_unstable_by_key(|&(top, ..)| std::cmp::Reverse(top));
         let mut covered = 0;
         let mut roof = None;
-        for &(top, a, colour) in stack.iter() {
+        for &(top, a, colour, side) in stack.iter() {
             covered += a;
             if roof.is_none() && 2 * covered >= area {
                 roof = Some((top, colour));
                 tops[k] = colour;
-                sides[k] = colour;
+                sides[k] = side.unwrap_or(colour);
                 heights[k] = heights[k].max((top + cell / 2).div_euclid(cell));
+                if side.is_some() {
+                    break;
+                }
             } else if roof.is_some_and(|(t, c)| covered >= 3 * area && colour != c && top < t) {
                 sides[k] = colour;
                 break;

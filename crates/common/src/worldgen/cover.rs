@@ -37,6 +37,7 @@ struct Growth {
 fn growth(b: Biome) -> Growth {
     const GREENS: &[Colour] = &[colour::GREEN, colour::GREEN, colour::DARK_GREEN];
     let (mean, vary, flowers, greens): (f64, f64, u64, &[Colour]) = match b {
+        Biome::City => (30.0, 120.0, 8, GREENS),
         Biome::Temperate => (75.0, 290.0, 5, GREENS),
         Biome::Forest => (45.0, 200.0, 2, &[colour::GREEN, colour::DARK_GREEN]),
         Biome::Jungle => (70.0, 200.0, 3, GREENS),
@@ -133,6 +134,7 @@ fn tuft(wg: &WorldGen, heights: &Heights, x: i64, z: i64) -> Option<(I64Vec3, Sh
     if !(SEA_LEVEL + BEACH_HEIGHT..super::relief::ROCK_LINE).contains(&surface)
         || heights.water_at(x, z) > surface
         || heights.rocky_at(x, z).0
+        || heights.built_at(x, z)
     {
         return None;
     }

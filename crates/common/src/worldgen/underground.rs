@@ -973,7 +973,8 @@ fn mouth(
         }
         let wet = ground < SEA_LEVEL + BEACH_HEIGHT;
         let built = super::towns::at(wg.seed, x, z, true).is_some()
-            || super::roads::covers(wg.seed, (x - 200, x + 200), (z - 200, z + 200));
+            || super::roads::covers(wg.seed, (x - 200, x + 200), (z - 200, z + 200))
+            || super::city::covers(wg.seed, (x - 200, x + 200), (z - 200, z + 200));
         if wet || built {
             return None;
         }
@@ -1005,6 +1006,12 @@ fn sea_mouth(
             return None;
         }
         if q.y > ground as f64 + r / 3.0 {
+            // Not under jetties, whose piles stand there.
+            let (x, z) = (q.x as i64, q.z as i64);
+            let (xs, zs) = ((x - 200, x + 200), (z - 200, z + 200));
+            if super::towns::covers(wg.seed, xs, zs) || super::city::covers(wg.seed, xs, zs) {
+                return None;
+            }
             let seed = mix(q.x.to_bits() ^ start.z.to_bits());
             return Some(Hollow::tube(start, q, r, r, seed)).filter(|h| found(h, cell));
         }
@@ -1178,12 +1185,12 @@ fn try_mine(wg: &WorldGen, mx: i64, mz: i64, h: u64) -> Option<Mine> {
     if !sinks(600).is_empty() {
         return None;
     }
-    // Not into a town.
-    if super::towns::covers(
-        wg.seed,
+    // Not into a town or a city.
+    let (xs, zs) = (
         (whole.0 - 200, whole.2 + 200),
         (whole.1 - 200, whole.3 + 200),
-    ) {
+    );
+    if super::towns::covers(wg.seed, xs, zs) || super::city::covers(wg.seed, xs, zs) {
         return None;
     }
     for k in 0..n {

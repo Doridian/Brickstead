@@ -8,6 +8,7 @@
 //! where it dips, the land sinks to a deep sea floor, with shallow shelves
 //! along the coasts. The land around the world's origin is always land.
 
+use super::city;
 use super::noise::{fbm2, gradient2, hash2, mix};
 use super::relief::{self, Relief};
 use super::{OCTAVES, SEA_LEVEL};
@@ -45,10 +46,12 @@ pub enum Biome {
     Steppe,
     /// Hot and dry: red sand, and pillars of banded rock.
     Badlands,
+    /// Streets and houses: see [`super::city`].
+    City,
 }
 
 impl Biome {
-    pub const ALL: [Biome; 14] = [
+    pub const ALL: [Biome; 15] = [
         Self::Temperate,
         Self::Desert,
         Self::Snowy,
@@ -63,6 +66,7 @@ impl Biome {
         Self::Meadow,
         Self::Steppe,
         Self::Badlands,
+        Self::City,
     ];
 
     pub fn name(self) -> &'static str {
@@ -81,6 +85,7 @@ impl Biome {
             Self::Meadow => "meadow",
             Self::Steppe => "steppe",
             Self::Badlands => "badlands",
+            Self::City => "city",
         }
     }
 
@@ -103,7 +108,7 @@ impl Biome {
         match self {
             Self::Arctic | Self::Taiga => Self::Snowy,
             Self::Autumn => Self::Forest,
-            Self::Meadow | Self::Steppe => Self::Temperate,
+            Self::Meadow | Self::Steppe | Self::City => Self::Temperate,
             Self::Badlands => Self::Desert,
             b => b,
         }
@@ -245,20 +250,25 @@ pub fn land_height(seed: u64, x: f64, z: f64) -> f64 {
 }
 
 /// The land without volcanoes or arches: hills, mountain ranges and
-/// cliffs, shelving off into the oceans.
+/// cliffs, shelving off into the oceans. (Ranges and cliffs fade out towards
+/// the sea.)
 fn land_relief(seed: u64, x: f64, z: f64, wild: f64) -> Relief {
-    let mut land = fbm2(seed, x, z, OCTAVES);
     let sea = oceanness(seed, x, z);
-    // Ranges and cliffs fade out towards the sea.
-    let wild = wild * (1.0 - sea);
-    let mut out = if wild > 0.0 {
-        land += relief::mountains(seed, x, z) * wild;
-        relief::terrace(seed, x, z, land, wild, |x, z| {
-            fbm2(seed, x, z, OCTAVES) + relief::mountains(seed, x, z) * wild
-        })
+    // In and round a city the land's gentler.
+    let tamed = city::tamed(city::urban(seed, x, z));
+    let mut out = if tamed < 1.0 {
+        wild_relief(seed, x, z, wild * (1.0 - sea))
     } else {
-        Relief::plain(land)
+        Relief::plain(0.0)
     };
+    if tamed > 0.0 {
+        let gentle = city::land(seed, x, z);
+        out = Relief {
+            height: out.height + (gentle - out.height) * tamed,
+            carve: None,
+            rock: out.rock && tamed < 0.5,
+        };
+    }
     if sea <= 0.0 {
         return out;
     }
@@ -269,6 +279,25 @@ fn land_relief(seed: u64, x: f64, z: f64, wild: f64) -> Relief {
     out.height = land + (floor.min(land) - land) * sea;
     out.carve = None;
     out
+}
+
+/// The land as it is far from any city or sea.
+fn wild_relief(seed: u64, x: f64, z: f64, wild: f64) -> Relief {
+    let mut land = fbm2(seed, x, z, OCTAVES);
+    if wild > 0.0 {
+        land += relief::mountains(seed, x, z) * wild;
+        relief::terrace(seed, x, z, land, wild, |x, z| {
+            fbm2(seed, x, z, OCTAVES) + relief::mountains(seed, x, z) * wild
+        })
+    } else {
+        Relief::plain(land)
+    }
+}
+
+/// The first of `climate`'s two on its own.
+pub fn temperature(seed: u64, x: f64, z: f64) -> f64 {
+    let home = (1.0 - (x * x + z * z) / (MILD * MILD)).max(0.0);
+    fbm2(mix(seed ^ TEMP_SALT), x, z, CLIMATE) * (1.0 - home * home)
 }
 
 /// Temperature and moisture at (x, z), each roughly -1..1.
@@ -289,6 +318,9 @@ fn variety(seed: u64, x: f64, z: f64) -> f64 {
 /// The biome by the climate alone, with clean borders: for what has to be
 /// whole (ice on the water).
 pub fn biome(seed: u64, x: f64, z: f64) -> Biome {
+    if city::urban(seed, x, z) > 0.0 {
+        return Biome::City;
+    }
     let (t, m) = climate(seed, x, z);
     of_climate(t, m, variety(seed, x, z))
 }
@@ -299,9 +331,20 @@ pub fn biome(seed: u64, x: f64, z: f64) -> Biome {
 const WANDER: [(f64, f64); 2] = [(1400.0, 0.012), (300.0, 0.008)];
 const MINGLE: f64 = 0.012;
 
+/// How far into a city (`city::urban`) the ground of what's round it goes.
+const CITY_MINGLE: f64 = 0.03;
+
 /// The biome as the ground and what grows on it have it: blended at the
 /// borders.
 pub fn blended(seed: u64, x: f64, z: f64) -> Biome {
+    let urban = city::urban(seed, x, z);
+    if urban > 0.0 {
+        let h = hash2(seed ^ BLEND_SALT ^ 1, x.floor() as i64, z.floor() as i64);
+        let part = |k: u32| (h >> (16 * k) & 0xffff) as f64 / 65535.0;
+        if urban > CITY_MINGLE * part(0) * part(1) {
+            return Biome::City;
+        }
+    }
     let (mut t, mut m) = climate(seed, x, z);
     let mut v = variety(seed, x, z);
     let s = mix(seed ^ BLEND_SALT);

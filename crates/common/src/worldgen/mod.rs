@@ -18,9 +18,11 @@
 //! whose origin lies inside it. No section depends on its neighbours.
 
 pub mod biome;
+pub mod city;
 mod cover;
 mod features;
 mod groves;
+mod harbour;
 mod kept;
 pub mod noise;
 pub mod realms;
@@ -50,7 +52,7 @@ use crate::threads::OnceLock;
 use crate::water::{Fluid, Span, Water};
 
 /// Bump whenever output changes for any input.
-pub const GEN_VERSION: u16 = 41;
+pub const GEN_VERSION: u16 = 42;
 
 /// The water surface, in units. Columns whose terrain ends below it are
 /// filled with water bricks up to here.
@@ -283,6 +285,7 @@ impl WorldGen {
             })
         };
         roads::lights_in(self, x, z, |at| lamp(at, 1.0));
+        city::lamps(self.seed, x, z, &mut lamp);
         features::lights_in(self, x, z, |at| lamp(at, 3.0));
     }
     pub fn seed(&self) -> u64 {
@@ -354,7 +357,10 @@ impl WorldGen {
         // its own, and beside roads).
         let mut untouched = height == natural.height.floor() as i64;
         let mut water = SEA_LEVEL;
-        if (untouched || !roads::covers(self.seed, (x, x + 1), (z, z + 1)))
+        let city = city::spot(self.seed, x, z);
+        let settled = city.filter(|s| s.height.is_some());
+        if settled.is_none()
+            && (untouched || !roads::covers(self.seed, (x, x + 1), (z, z + 1)))
             && let Some((shaped, level)) = rivers::shape(self.seed, xf, zf, height)
             && !volcano::covers(self.seed, (x, x + 1), (z, z + 1), 300)
             && !towns::at(self.seed, x, z, true).is_some_and(|t| t.is_some())
@@ -362,6 +368,15 @@ impl WorldGen {
             water = level.unwrap_or(SEA_LEVEL);
             untouched &= shaped == height;
             height = shaped;
+        }
+        if let Some(s) = city {
+            untouched = false;
+            height = s.height.unwrap_or(height);
+            water = s.water.unwrap_or(water);
+            // Cut away under a bridge that's lower than the land.
+            if let Some(deck) = s.deck {
+                height = height.min(deck - 2 * PLATE - COURSE);
+            }
         }
         let carve = natural.carve.filter(|_| untouched).and_then(|(lo, hi)| {
             let lo = (lo as i64 + PLATE / 2).div_euclid(PLATE) * PLATE;
@@ -373,6 +388,7 @@ impl WorldGen {
             carve,
             rock: natural.rock && untouched,
             water,
+            built: city.is_some_and(|s| s.built),
         }
     }
 
@@ -408,11 +424,23 @@ impl WorldGen {
     pub fn far(&self, x: i64, z: i64) -> Far {
         let c = self.column(x, z);
         let (height, water) = (c.height, c.water);
+        if c.built
+            && let Some(s) = city::spot(self.seed, x, z)
+        {
+            return Far {
+                height: s.deck.unwrap_or(height),
+                water: s.water,
+                colour: s.colour,
+            };
+        }
         // Paved towns; villages and castles keep the land's own colour.
         let paved = towns::at(self.seed, x, z, false).is_some_and(|t| {
-            t.as_ref()
-                .as_ref()
-                .is_some_and(|t| !matches!(t.kind, towns::Kind::Village | towns::Kind::Castle))
+            t.as_ref().as_ref().is_some_and(|t| {
+                !matches!(
+                    t.kind,
+                    towns::Kind::Village | towns::Kind::Castle | towns::Kind::Harbour
+                )
+            })
         });
         let colour = if paved {
             colour::LIGHT_GREY
@@ -435,7 +463,9 @@ impl WorldGen {
     /// at `origin`, if they do: it can reach far above the ground.
     fn built_top(&self, origin: I64Vec3) -> Option<i64> {
         let (x, z) = ((origin.x, origin.x + SIZE), (origin.z, origin.z + SIZE));
-        towns::top_in(self, x, z).max(roads::top_in(self.seed, x, z))
+        towns::top_in(self, x, z)
+            .max(roads::top_in(self.seed, x, z))
+            .max(city::top_in(self.seed, x, z))
     }
 
     /// Section y range `(lo, hi)` of column (x, z), in sections, that
@@ -518,6 +548,9 @@ impl WorldGen {
         roads::for_each(self, xs, zs, |(p, shape, orient, colour)| {
             insert(p, shape, orient, colour)
         });
+        city::for_each(self, xs, ys, zs, |(p, shape, orient, colour)| {
+            insert(p, shape, orient, colour)
+        });
         out
     }
 
@@ -598,6 +631,13 @@ impl WorldGen {
             self,
             (origin.x - REACH, origin.x + SIZE + REACH),
             (origin.z - REACH, origin.z + SIZE + REACH),
+            |(p, shape, orient, colour)| built(p, shape, orient, colour),
+        );
+        city::for_each(
+            self,
+            (origin.x, origin.x + SIZE),
+            (origin.y, origin.y + SIZE + cover::HEIGHT),
+            (origin.z, origin.z + SIZE),
             |(p, shape, orient, colour)| built(p, shape, orient, colour),
         );
         underground::for_each(
@@ -939,6 +979,11 @@ impl WorldGen {
                     relief::paint(self.seed, biome, p.x, y, p.z, ground)
                 })
                 .unwrap_or_else(|| biome::ground(biome, surface, depth));
+            // A city's streets and lots stand on concrete, where they're
+            // higher than what's beside them.
+            if rocky && depth < DIRT_DEPTH && biome == Biome::City {
+                colour = colour::LIGHT_GREY;
+            }
             // River beds are gravel, and stones where a spring wells up.
             let river = heights.water_at(p.x, p.z);
             if river > SEA_LEVEL && river > surface && depth < DIRT_DEPTH {
@@ -1023,6 +1068,8 @@ struct Column {
     rock: bool,
     /// The level water stands at over it (the sea's, or a river's).
     water: i64,
+    /// Whether a city's streets, houses or gardens are on it.
+    built: bool,
 }
 
 /// A column steeper than this many units to the next stud column is
@@ -1046,6 +1093,8 @@ struct Heights {
     carves: Vec<(i64, i64, i64)>,
     rocky: Vec<bool>,
     slope: Vec<i64>,
+    /// Whether a city has built on each.
+    built: Vec<bool>,
     /// The level water stands at over each column.
     water: Vec<i64>,
     max: i64,
@@ -1070,12 +1119,14 @@ impl Heights {
         let mut carves = Vec::new();
         let mut rocky = Vec::with_capacity((width * width) as usize);
         let mut water = Vec::with_capacity((width * width) as usize);
+        let mut built = Vec::with_capacity((width * width) as usize);
         for j in 0..width {
             for i in 0..width {
                 let (x, z) = (x0 + i * STUD + STUD / 2, z0 + j * STUD + STUD / 2);
                 let c = wg.column(x, z);
                 data.push(c.height);
                 water.push(c.water);
+                built.push(c.built);
                 rocky.push(c.rock);
                 if let Some((lo, hi)) = c.carve {
                     carves.push((j * width + i, lo, hi));
@@ -1145,6 +1196,7 @@ impl Heights {
             carves,
             rocky,
             slope,
+            built,
             water,
             max,
         }
@@ -1154,6 +1206,12 @@ impl Heights {
     fn water_at(&self, x: i64, z: i64) -> i64 {
         let (i, j) = ((x - self.x0) / STUD, (z - self.z0) / STUD);
         self.water[(j * self.width + i) as usize]
+    }
+
+    /// Whether a city has built on the stud column starting at world (x, z).
+    fn built_at(&self, x: i64, z: i64) -> bool {
+        let (i, j) = ((x - self.x0) / STUD, (z - self.z0) / STUD);
+        self.built[(j * self.width + i) as usize]
     }
 
     /// Height of the stud column starting at world (x, z).
@@ -1170,8 +1228,14 @@ impl Heights {
             let at = |k: i64| (k * STUD + STUD / 2) as f64;
             (0..self.width * self.width)
                 .map(|k| (k % self.width, k / self.width))
-                .map(|(i, j)| (self.x0 as f64 + at(i), self.z0 as f64 + at(j)))
-                .map(|(x, z)| biome::blended(self.seed, x, z))
+                .map(|(i, j)| {
+                    // (No snow blown in over a city's gardens.)
+                    if self.built[(j * self.width + i) as usize] {
+                        return Biome::City;
+                    }
+                    let (x, z) = (self.x0 as f64 + at(i), self.z0 as f64 + at(j));
+                    biome::blended(self.seed, x, z)
+                })
                 .collect()
         });
         biomes[(j * self.width + i) as usize]

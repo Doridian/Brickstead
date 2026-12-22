@@ -201,6 +201,7 @@ pub fn trees_in(
     (z0, z1): (i64, i64),
     mut f: impl FnMut(Tree),
 ) {
+    super::city::trees(wg, (x0, x1), (z0, z1), &mut f);
     for cz in z0.div_euclid(CELL)..=(z1 - 1).div_euclid(CELL) {
         for cx in x0.div_euclid(CELL)..=(x1 - 1).div_euclid(CELL) {
             if let Some(t) = plan(wg, cx, cz) {
@@ -224,6 +225,7 @@ pub(crate) fn kept_clear(wg: &WorldGen, cx: i64, cz: i64) -> bool {
     super::underground::reserved(wg, cx, cz)
         || super::towns::covers(wg.seed, (x0, x0 + CELL), (z0, z0 + CELL))
         || super::roads::covers(wg.seed, (x0, x0 + CELL), (z0, z0 + CELL))
+        || super::city::covers(wg.seed, (x0, x0 + CELL), (z0, z0 + CELL))
         || super::volcano::covers(wg.seed, (x0, x0 + CELL), (z0, z0 + CELL), 0)
 }
 
@@ -232,6 +234,7 @@ pub(crate) fn kept_clear(wg: &WorldGen, cx: i64, cz: i64) -> bool {
 fn temperate(wg: &WorldGen, cx: i64, cz: i64, h: u64) -> bool {
     let one_in = match wg.biome(cx * CELL + CELL / 2, cz * CELL + CELL / 2) {
         super::Biome::Temperate => 1,
+        super::Biome::City => 2,
         super::Biome::Meadow => 7,
         super::Biome::Steppe => 9,
         _ => return false,

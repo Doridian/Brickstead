@@ -97,6 +97,11 @@ fn plan(seed: u64, cx: i64, cz: i64) -> Option<Volcano> {
     if x.abs().max(z.abs()) < HOME {
         return None;
     }
+    // Nor by a city.
+    let by = CELL / 2;
+    if super::city::near(seed, (x - by, x + by), (z - by, z + by)) {
+        return None;
+    }
     let base = biome::land_height(seed, x as f64, z as f64);
     let sea = biome::oceanness(seed, x as f64, z as f64);
     let underwater = if sea > 0.95 && base < SEA_LEVEL as f64 - 500.0 {

@@ -335,7 +335,7 @@ pub fn feature(wg: &WorldGen, cx: i64, cz: i64) -> Option<Vec<Piece>> {
             45..55 => fairy_ring(wg, &mut b, spot(9, 2), h),
             _ => return None,
         },
-        Biome::Temperate => match roll {
+        Biome::Temperate | Biome::City => match roll {
             // Trees and rocks are planned in `structures`; a few bushes.
             0..8 => {
                 let (x, z) = spot(2, 2);
@@ -410,6 +410,12 @@ fn pine(wg: &WorldGen, b: &mut Build, (x, z): (i64, i64), h: u64) -> Option<()> 
 /// glass on a battery, under a copper cap with solar panels and red cones.
 fn lighthouse(wg: &WorldGen, b: &mut Build, (x, z): (i64, i64), h: u64) -> Option<()> {
     let g = flat(wg, x, z, 8, 8, COURSE)?;
+    light_tower(b, (x, g, z), h);
+    Some(())
+}
+
+/// A lighthouse on 8 × 8 studs at `g`.
+pub(super) fn light_tower(b: &mut Build, (x, g, z): (i64, i64, i64), h: u64) {
     b.fill(x, g, z, 8, 8, false, colour::DARK_GREY);
     let (tx, tz) = (x + STUD, z + STUD);
     let mut y = g + COURSE;
@@ -454,7 +460,6 @@ fn lighthouse(wg: &WorldGen, b: &mut Build, (x, z): (i64, i64), h: u64) -> Optio
             colour::RED,
         );
     }
-    Some(())
 }
 
 fn snowman(wg: &WorldGen, b: &mut Build, (x, z): (i64, i64)) -> Option<()> {
