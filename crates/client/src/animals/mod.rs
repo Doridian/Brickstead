@@ -269,6 +269,10 @@ impl Animals {
                         a.info = info;
                     }
                     if m.act != a.act {
+                        // (Into the sea, that was.)
+                        if a.info.species == Species::Gull && a.act == Act::Pounce {
+                            self.heard.push((Sound::GullDive, a.at));
+                        }
                         (a.act, a.acting) = (m.act, 0.0);
                     }
                     a.afloat = m.afloat;
@@ -448,9 +452,12 @@ impl Animal {
             Species::Wolf if new && self.act == Act::Howl => Some(Sound::Howl),
             Species::Coyote if new && self.act == Act::Howl => Some(Sound::Coyote),
             Species::Crow if new && self.act == Act::Bark => Some(Sound::Crow),
-            Species::Gull if new && matches!(self.act, Act::Bark | Act::Flee | Act::Warn) => {
-                Some(Sound::Gull)
-            }
+            Species::Gull if new => match self.act {
+                Act::Bark => Some(Sound::GullLong),
+                Act::Flee | Act::Warn => Some(Sound::GullAlarm),
+                Act::Fly => Some(Sound::GullFlap),
+                _ => None,
+            },
             Species::Fox if new && self.act == Act::Bark => Some(Sound::Bark),
             _ if new && self.act == Act::Strike => Some(Sound::PawHit),
             Species::Bear if new && self.act == Act::Warn => Some(Sound::Growl),
@@ -473,6 +480,7 @@ impl Animal {
             Species::Duck => often(24.0).then_some(Sound::Quack),
             _ if self.act == Act::Sleep => None,
             Species::Gull if self.act == Act::Fly => often(22.0).then_some(Sound::Gull),
+            Species::Gull => often(30.0).then_some(Sound::GullMutter),
             Species::Songbird => often(25.0).then_some(Sound::Songbird),
             Species::Parrot => often(25.0).then_some(Sound::Parrot),
             Species::Cat => often(35.0).then_some(Sound::Cat),

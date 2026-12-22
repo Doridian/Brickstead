@@ -121,6 +121,13 @@ pub enum Sound {
     // Flocks passing over.
     Goose,
     Gull,
+    /// One's long laughing call, its alarm, and what it says to itself.
+    GullLong,
+    GullAlarm,
+    GullMutter,
+    /// One diving into the sea, and taking off.
+    GullDive,
+    GullFlap,
     Starlings,
     // Heard from afar, never seen (see `soundscape`).
     Owl,
@@ -221,6 +228,11 @@ impl Sound {
             Sound::Bee => takes!("bee": 1 2 3 4),
             Sound::Goose => takes!("goose": 1 2 3 4 5 6),
             Sound::Gull => takes!("gull": 1 2 3 4 5 6),
+            Sound::GullLong => takes!("gull_long": 1 2 3),
+            Sound::GullAlarm => takes!("gull_alarm": 1 2 3 4),
+            Sound::GullMutter => takes!("gull_mutter": 1 2 3 4),
+            Sound::GullDive => takes!("gull_dive": 1 2 3),
+            Sound::GullFlap => takes!("gull_flap": 1 2 3),
             Sound::Starlings => takes!("starlings": 1 2 3 4),
             Sound::Owl => takes!("owl": 1 2 3 4),
             Sound::Woodpecker => takes!("woodpecker": 1 2 3 4),
@@ -267,6 +279,9 @@ impl Sound {
             Sound::BearRoar | Sound::LionRoar | Sound::TigerRoar | Sound::PawHit => (0.7, 0.06),
             Sound::Hedgehog | Sound::RabbitThump | Sound::Cheetah => (0.25, 0.08),
             Sound::Bark | Sound::Goose | Sound::Gull => (0.45, 0.06),
+            Sound::GullLong | Sound::GullAlarm => (0.4, 0.08),
+            Sound::GullMutter | Sound::GullFlap => (0.25, 0.1),
+            Sound::GullDive => (0.35, 0.1),
             Sound::Bee => (0.2, 0.08),
             Sound::Cricket => (0.12, 0.1),
             Sound::Duckling | Sound::Squirrel | Sound::Raccoon | Sound::Deer => (0.25, 0.06),
@@ -284,7 +299,9 @@ impl Sound {
             Sound::Coyote => 2000.0,
             Sound::Goose => 1600.0,
             Sound::Crow => 900.0,
-            Sound::Bark | Sound::Gull | Sound::Starlings => 1200.0,
+            Sound::Bark | Sound::Gull | Sound::GullLong | Sound::GullAlarm | Sound::Starlings => {
+                1200.0
+            }
             Sound::Bee => 120.0,
             _ => 500.0,
         }
@@ -1304,7 +1321,7 @@ mod tests {
         (sum / s.len() as f64).sqrt() as f32
     }
 
-    const SOUNDS: [Sound; 45] = [
+    const SOUNDS: [Sound; 50] = [
         Sound::Place { size: 0.0 },
         Sound::Break { size: 0.0 },
         Sound::Step(Ground::Brick),
@@ -1335,6 +1352,11 @@ mod tests {
         Sound::Bee,
         Sound::Goose,
         Sound::Gull,
+        Sound::GullLong,
+        Sound::GullAlarm,
+        Sound::GullMutter,
+        Sound::GullDive,
+        Sound::GullFlap,
         Sound::Starlings,
         Sound::Owl,
         Sound::Woodpecker,
