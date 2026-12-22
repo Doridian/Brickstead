@@ -125,17 +125,54 @@ fn hell_sky(dir: vec3<f32>) -> vec3<f32> {
     return mix(col, g.sky.rgb * 1.2, exp(-up * 6.0));
 }
 
+// How far across the moon is (radians, half of it).
+const MOON_SIZE = 0.036;
+
+// The moon over the sky `col` along `dir`: a ball lit by the sun from
+// wherever that is, so it waxes and wanes as it goes round.
+fn with_moon(col: vec3<f32>, dir: vec3<f32>, night: f32, above: f32) -> vec3<f32> {
+    let to = g.moon.xyz;
+    let m = dot(dir, to);
+    if m < 0.9 {
+        return col;
+    }
+    let across = normalize(cross(vec3(0.0, 0.0, 1.0), to));
+    let over = cross(to, across);
+    let p = vec2(dot(dir, across), dot(dir, over)) / MOON_SIZE;
+    let d = length(p);
+    let halo = vec3(0.6, 0.7, 0.9) * exp(-max(d - 1.0, 0.0) * 0.55) * 0.09 * g.moon.w * night * above;
+    let on = 1.0 - smoothstep(0.96, 1.03, d);
+    if on <= 0.0 {
+        return col + halo;
+    }
+    let n = across * p.x + over * p.y - to * sqrt(max(1.0 - d * d, 0.0));
+    let lit = smoothstep(-0.04, 0.22, dot(n, normalize(g.sun_dir.xyz)));
+    // Its seas, and the brighter splashes of craters.
+    let at = vec3(p, 3.0);
+    let seas = smoothstep(0.44, 0.62, fbm3(at * 1.7 + 5.0));
+    let spots = smoothstep(0.68, 0.82, noise3(at * 4.5));
+    let face = vec3(0.98, 0.97, 0.90) * (1.0 - 0.42 * seas + 0.15 * spots);
+    // The dark side hides the stars behind it, a little lit by the earth.
+    // By day only the lit part shows, faintly.
+    let dark = mix(col, vec3(0.012, 0.016, 0.03) * (0.6 + face), night);
+    let shown = mix(dark, mix(col, face * 1.25, max(night, 0.28)), lit);
+    return mix(col + halo, shown, on * above);
+}
+
 @fragment
 fn fs_main(in: SkyOut) -> @location(0) vec4<f32> {
     // The near plane is at depth 1 with reversed depth.
     let far = g.inv_view_proj * vec4(in.clip, 1.0, 1.0);
     let dir = normalize(far.xyz / far.w);
     let up = max(dir.y, 0.0);
-    var col = mix(g.sky.rgb, g.sky.rgb * vec3(0.55, 0.7, 0.95), sqrt(up));
+    var col = mix(g.sky.rgb, g.sky.rgb * mix(vec3(0.55, 0.7, 0.95), vec3(0.30, 0.44, 0.95), g.sunset.w), sqrt(up));
+    col = dusky(col, dir);
 
     // Nothing shows through the ground: fade the lights below the horizon.
     let above = smoothstep(-0.03, 0.02, dir.y);
-    let night = clamp((0.6 - g.sun.w) / 0.35, 0.0, 1.0);
+    // Stars come out once the last of the day's light has gone, the low ones
+    // last.
+    let night = smoothstep(-0.08 - 0.10 * (1.0 - up), -0.30, g.sun_dir.y);
     // (Both worked out where they show: `fwidth` in there is of a
     // uniform branch.)
     if g.realm.x > 0.0 {
@@ -148,20 +185,17 @@ fn fs_main(in: SkyOut) -> @location(0) vec4<f32> {
 
     let sun = normalize(g.sun_dir.xyz);
     let low = smoothstep(-0.05, 0.3, sun.y);
-    let sun_colour = mix(vec3(1.0, 0.55, 0.25), vec3(1.0, 0.96, 0.88), low);
     let s = dot(dir, sun);
     let disc = smoothstep(0.99885, 0.9991, s);
-    let glow = pow(max(s, 0.0), 300.0) * 0.5 + pow(max(s, 0.0), 12.0) * 0.12 * low;
-    col += sun_colour * (disc * 12.0 + glow) * above;
-
-    let m = dot(dir, -sun);
-    let moon = smoothstep(0.99925, 0.9995, m);
-    col = mix(col, vec3(0.75, 0.78, 0.85), moon * above * max(night, 0.15));
-    col += vec3(0.6, 0.7, 0.9) * pow(max(m, 0.0), 400.0) * 0.08 * night * above;
+    let glow = pow(max(s, 0.0), 300.0) * 0.5 + pow(max(s, 0.0), 12.0) * mix(0.3 * g.sunset.w, 0.12, low);
+    // (Low, it's dim enough to look at; and it sets behind the horizon.)
+    let shown = disc * mix(3.2, 12.0, low) * smoothstep(-0.004, 0.004, dir.y);
+    col += g.sunset.rgb * (shown + glow * above);
+    col = with_moon(col, dir, night, above);
     // The mist, looking out through all of it (it's nearest its thickest
     // low down, and thin overhead).
     if g.realm.x + g.realm.y <= 0.0 {
-        col = mix(col, g.sky.rgb, 1.0 - exp(-mist(dir * 9000.0)));
+        col = mix(col, haze_colour(dir), 1.0 - exp(-mist(dir * 9000.0) - snowed_under(9000.0)));
     }
     return vec4(col, 1.0);
 }

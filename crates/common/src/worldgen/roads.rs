@@ -964,8 +964,24 @@ pub fn for_each(wg: &WorldGen, x: (i64, i64), z: (i64, i64), mut emit: impl FnMu
             }
         }
     }
-    // Lamps along freeways, off the road, not on bridges.
-    for r in &found {
+    lamps(wg, &found, x, z, |x, y, z| {
+        towns::street_lamp(&mut b, x, y, z)
+    });
+    for p in b.out {
+        emit(p);
+    }
+}
+
+/// Where lamps stand (at the foot) along the roads `found` in an area:
+/// beside freeways, not on bridges.
+fn lamps(
+    wg: &WorldGen,
+    found: &[Rc<Option<Road>>],
+    x: (i64, i64),
+    z: (i64, i64),
+    mut emit: impl FnMut(i64, i64, i64),
+) {
+    for r in found {
         let road = r.as_ref().as_ref().expect("only roads");
         if road.class != Class::Freeway {
             continue;
@@ -983,17 +999,22 @@ pub fn for_each(wg: &WorldGen, x: (i64, i64), z: (i64, i64), mut emit: impl FnMu
                     let (lx, lz) = if l.along_x { (t, p) } else { (p, t) };
                     // Not on the road itself (where another leg passes).
                     let inside = (x.0..x.1).contains(&lx) && (z.0..z.1).contains(&lz);
-                    if inside && paving(seed, lx, lz).is_none() {
-                        let top = super::structures::column_top(wg, lx, lz);
-                        towns::street_lamp(&mut b, lx, top, lz);
+                    if inside && paving(wg.seed, lx, lz).is_none() {
+                        emit(lx, super::structures::column_top(wg, lx, lz), lz);
                     }
                 }
             }
         }
     }
-    for p in b.out {
-        emit(p);
-    }
+}
+
+/// The lamps along the roads in an area: where each one's light is.
+pub fn lights_in(wg: &WorldGen, x: (i64, i64), z: (i64, i64), mut emit: impl FnMut(glam::I64Vec3)) {
+    let found = roads_in(wg.seed, x, z);
+    lamps(wg, &found, x, z, |x, y, z| {
+        let up = towns::LAMP_UP + COURSE / 2;
+        emit(glam::I64Vec3::new(x + STUD / 2, y + up, z + STUD / 2));
+    });
 }
 
 /// What a bridge's piers, kerbs and lower deck are made of.

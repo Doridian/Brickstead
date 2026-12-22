@@ -164,6 +164,10 @@ fn fs_blend(in: Screen) -> @location(0) vec4<f32> {
         let rays = textureSampleLevel(rays_tex, smooth_sampler, in.uv, 0.0).r;
         col += sun_colour() * rays * layers.sun_at.z * air;
     }
+    // A snowstorm hides them.
+    let clear = exp(-snowed_under(scene));
+    col *= clear;
+    trans = 1.0 - (1.0 - trans) * clear;
     col += vec3(0.8, 0.85, 1.0) * 5.0 * bolt(dir, scene) * min(g.weather.w * 3.0, 1.0);
     return vec4(col, 1.0 - trans);
 }

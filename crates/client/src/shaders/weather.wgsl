@@ -2,7 +2,8 @@
 // that they fall through and wrap around, fixed in the world as the
 // camera moves. Each is hidden where the roof heights (weather.rs) say
 // something above it keeps the weather off. Rain is a thin streak along
-// its fall; snow a soft dot that sways. Prefixed with common.wgsl.
+// its fall, which splashes where it lands; snow a soft dot that sways, or in
+// a storm is driven along. Prefixed with common.wgsl.
 
 @group(1) @binding(0) var<storage, read> roofs: array<f32>;
 
@@ -60,7 +61,9 @@ fn vs_main(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Pr
         }
     }
     let dist = length(rel);
-    let fade = (1.0 - smoothstep(0.6, 1.0, dist / (PRECIP_BOX.x * 0.5))) * smoothstep(20.0, 60.0, dist);
+    // (A drop passing right by is only a blur; a flake can be seen.)
+    let close = select(smoothstep(60.0, 220.0, dist), smoothstep(20.0, 60.0, dist), snow);
+    let fade = (1.0 - smoothstep(0.6, 1.0, dist / (PRECIP_BOX.x * 0.5))) * close;
 
     let corner = array(vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(0.0, 1.0), vec2(0.0, 1.0), vec2(1.0, 0.0), vec2(1.0, 1.0))[v];
     var pos: vec3<f32>;
@@ -69,6 +72,13 @@ fn vs_main(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Pr
         let up = normalize(cross(rel, side));
         let size = FLAKE + dist * 0.002;
         pos = rel + (side * (corner.x - 0.5) + up * (corner.y - 0.5)) * size;
+        if g.wet.z > 0.0 {
+            // Drawn out along the wind.
+            let vel = normalize(vec3(900.0, -SNOW_SPEED * 2.4, 0.0));
+            let thin = normalize(cross(vel, rel));
+            let long = rel + thin * (corner.x - 0.5) * size * 0.8 + vel * (corner.y - 0.5) * size * 6.0;
+            pos = mix(pos, long, g.wet.z);
+        }
     } else {
         let vel = normalize(vec3(260.0, -RAIN_SPEED, 0.0));
         let side = normalize(cross(vel, rel));
@@ -92,4 +102,62 @@ fn fs_main(in: PrecipOut) -> @location(0) vec4<f32> {
     let across = 1.0 - abs(in.uv.x * 2.0 - 1.0);
     let along = sin(in.uv.y * 3.14159);
     return vec4(light * 1.1 + vec3(0.05), 0.32 * across * along * in.kind_fade.y);
+}
+
+// Splashes: each a few droplets thrown up from where a drop landed, one
+// after another somewhere else round the camera.
+const SPLASH_BOX = 1600.0;
+const SPLASH_LASTS = 0.32;
+
+struct SplashOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    // How old it is (0 to 1), its own number, and how strongly it shows.
+    @location(1) @interpolate(flat) age_own_fade: vec3<f32>,
+};
+
+@vertex
+fn vs_splash(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> SplashOut {
+    var out: SplashOut;
+    out.pos = vec4(0.0, 0.0, -2.0, 1.0);
+    let beat = g.water.x / SPLASH_LASTS + pcg4(i).x;
+    let turn = floor(beat);
+    let age = beat - turn;
+    let h = pcg4(i + u32(turn) * 7919u);
+    // (The rain's box is two of these across.)
+    let xz = fract(h.xy - g.precip.xz / SPLASH_BOX) * SPLASH_BOX - 0.5 * SPLASH_BOX;
+    let n = i32(g.roofs.w);
+    let c = vec2<i32>(floor((xz - g.roofs.xy) / g.roofs.z));
+    if any(c < vec2(0)) || any(c >= vec2(n)) {
+        return out;
+    }
+    let top = roofs[c.y * n + c.x];
+    let rel = vec3(xz.x, top - g.cloud_cam.y, xz.y);
+    let dist = length(rel);
+    if top < -1e6 || h.z < g.weather.z || dist > 0.5 * SPLASH_BOX {
+        return out;
+    }
+    let corner = array(vec2(-1.0, 0.0), vec2(1.0, 0.0), vec2(-1.0, 1.0), vec2(-1.0, 1.0), vec2(1.0, 0.0), vec2(1.0, 1.0))[v];
+    let side = normalize(cross(vec3(0.0, 1.0, 0.0), rel));
+    let size = (4.0 + 3.0 * h.w) * (1.0 + dist * 0.0012);
+    let pos = rel + side * corner.x * size + vec3(0.0, corner.y * size + 0.2, 0.0);
+    out.pos = g.view_proj * vec4(pos, 1.0);
+    out.uv = corner;
+    out.age_own_fade = vec3(age, h.w, 1.0 - smoothstep(0.25, 0.5, dist / SPLASH_BOX));
+    return out;
+}
+
+@fragment
+fn fs_splash(in: SplashOut) -> @location(0) vec4<f32> {
+    let age = in.age_own_fade.x;
+    var much = 0.0;
+    for (var k = 0; k < 5; k++) {
+        let r = fract(in.age_own_fade.y * vec2(17.3, 41.9) + f32(k) * vec2(0.618, 0.387));
+        // Out and up, and down again.
+        let at = vec2((f32(k) - 2.0 + r.x - 0.5) * 0.42 * age, (1.6 + 1.6 * r.y) * age * (1.0 - age));
+        let size = 0.085 * (1.0 - 0.5 * age);
+        much = max(much, 1.0 - smoothstep(0.35 * size, size, length(in.uv - at)));
+    }
+    let light = g.sky.rgb * 0.7 + vec3(0.35) * g.sun.w + vec3(0.8) * g.weather.w;
+    return vec4(light * 1.25 + vec3(0.06), 0.5 * much * (1.0 - age * age) * in.age_own_fade.z);
 }

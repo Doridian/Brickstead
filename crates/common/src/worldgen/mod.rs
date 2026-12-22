@@ -250,7 +250,41 @@ pub struct Far {
     pub colour: Colour,
 }
 
+/// A light that shows from afar at night.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Beacon {
+    pub at: glam::I64Vec3,
+    /// How strong it is, of a street lamp.
+    pub strength: f32,
+    /// A fire, not a lamp.
+    pub fire: bool,
+}
+
 impl WorldGen {
+    /// The lights above ground in an area as generated: lamps and fires in
+    /// towns, street lamps along roads, and lighthouses.
+    pub fn beacons(&self, x: (i64, i64), z: (i64, i64), mut emit: impl FnMut(Beacon)) {
+        towns::boxes_in(self, x, z, |min, max, colour| {
+            let fire = colour == crate::colour::FLAME;
+            let inside = (x.0..x.1).contains(&min.x) && (z.0..z.1).contains(&min.z);
+            if inside && (fire || colour == crate::colour::LAMP) {
+                emit(Beacon {
+                    at: (min + max) / 2,
+                    strength: 1.0,
+                    fire,
+                });
+            }
+        });
+        let mut lamp = |at, strength| {
+            emit(Beacon {
+                at,
+                strength,
+                fire: false,
+            })
+        };
+        roads::lights_in(self, x, z, |at| lamp(at, 1.0));
+        features::lights_in(self, x, z, |at| lamp(at, 3.0));
+    }
     pub fn seed(&self) -> u64 {
         self.seed
     }

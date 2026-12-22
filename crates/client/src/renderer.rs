@@ -42,6 +42,9 @@ const SHADOW_SUN_STEP: f32 = 0.005;
 
 /// Fog density per unit: about 50% at the 5-section full-detail radius.
 const FOG_DENSITY: f32 = 0.00003;
+/// And how thick the snow is in the worst of a snowstorm: ten metres off
+/// there's little left to see.
+const BLIZZARD: f32 = 1.0 / 420.0;
 /// Under water: the fog's colour (at full daylight) and density per unit.
 const WATER_FOG: Vec3 = Vec3::new(0.08, 0.28, 0.42);
 const UNDERWATER_FOG: f32 = 0.0012;
@@ -118,6 +121,14 @@ struct Globals {
     /// Who's walking through the grass (see `set_walkers`): feet, camera-
     /// relative, and how hard they push it aside.
     walkers: [[f32; 4]; MAX_WALKERS],
+    /// The sun's light's colour, and how much of the low sun's colours the
+    /// sky has.
+    sunset: [f32; 4],
+    /// Towards the moon, and how much of its face is lit.
+    moon: [f32; 4],
+    /// x: how wet the ground is. y: how thick (per unit) a snowstorm is.
+    /// z: how hard it blows.
+    wet: [f32; 4],
 }
 
 /// How many things can push plants aside at once.
@@ -436,6 +447,7 @@ pub struct Renderer {
     /// Far terrain: origin, scale and mesh of each node.
     /// Far terrain: origin, cell size, mesh, and the mesh's size in units.
     lods: HashMap<LodKey, (glam::DVec3, f32, GpuSection, DVec3)>,
+    far_lights: crate::far_lights::FarLights,
     /// Clouds, rain and snow, and the weather they show.
     clouds: crate::clouds::Clouds,
     sky_gpu: crate::sky_gpu::SkyGpu,
@@ -1066,6 +1078,12 @@ impl Renderer {
         );
         let sky_gpu =
             crate::sky_gpu::SkyGpu::new(&device, &globals_layout, target_format, DEPTH_FORMAT);
+        let far_lights = crate::far_lights::FarLights::new(
+            &device,
+            &globals_layout,
+            target_format,
+            DEPTH_FORMAT,
+        );
         let ao_found_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ao found"),
             entries: &[wgpu::BindGroupLayoutEntry {
@@ -1225,6 +1243,7 @@ impl Renderer {
             fog_scale: 1.0,
             particles: None,
             lods: HashMap::new(),
+            far_lights,
             constructs: HashMap::new(),
             turners: HashMap::new(),
             turned: HashMap::new(),
@@ -1327,6 +1346,7 @@ impl Renderer {
     pub fn clear_world(&mut self) {
         self.sections.clear();
         self.lods.clear();
+        self.far_lights.clear();
         self.turners.clear();
         self.turned.clear();
         self.constructs.clear();
@@ -1607,7 +1627,7 @@ impl Renderer {
         });
         GpuSection {
             bind,
-            free: mesh.free.len() as u32 - mesh.glass_free,
+            free: mesh.free.len() as u32 - mesh.glass_free - mesh.grass_free,
             grass_free: mesh.grass_free,
             glass_free: mesh.glass_free,
             cables: mesh.cables.len() as u32 - mesh.glass_cables,
@@ -1815,6 +1835,7 @@ impl Renderer {
     }
 
     pub fn upload_lod(&mut self, key: LodKey, lod: &LodMesh) {
+        self.far_lights.upload(&self.device, key, &lod.lights);
         let mut gpu = self.gpu_section(&lod.mesh);
         // Its water (last, see `lod.rs`) is among the opaque quads, and
         // counted by itself to be drawn again.
@@ -1851,6 +1872,7 @@ impl Renderer {
 
     pub fn remove_lod(&mut self, key: LodKey) {
         self.lods.remove(&key);
+        self.far_lights.remove(key);
     }
 
     /// Sections, quads and studs currently on the GPU.
@@ -1977,6 +1999,12 @@ impl Renderer {
                 }
                 None => [0.0; 4],
             }),
+            sunset: sky.light.extend(sky.dusk).to_array(),
+            moon: sky
+                .moon
+                .extend(0.5 - 0.5 * sky.dir.dot(sky.moon))
+                .to_array(),
+            wet: [0.0; 4],
             currents: match self.currents {
                 Some((x, z)) => [
                     (x - camera.pos.x) as f32,
@@ -2677,6 +2705,11 @@ impl Renderer {
                     pass.draw(g.cables..g.cables + g.glass_cables, i..i + 1);
                 }
             }
+            if !underwater {
+                let keys = self.lods.keys().enumerate();
+                self.far_lights
+                    .draw(&mut pass, keys.map(|(i, k)| (lods_at + i as u32, k)));
+            }
             if let Some(w) = self.weather.as_ref().filter(|_| !underwater) {
                 self.sky_gpu.draw_precip(&mut pass, w);
             }
@@ -2832,14 +2865,20 @@ impl Renderer {
     /// top, front and side.
     /// Fill in the weather's globals for a camera at `cam`.
     fn weather_globals(&self, g: &mut Globals, w: &crate::weather::View, cam: DVec3) {
-        use crate::sky_gpu::{PRECIP_BOX, RAIN_SPEED, SNOW_SPEED};
+        use crate::sky_gpu::{PRECIP_BOX, RAIN_SPEED};
         use crate::weather::{GRID, GRID_STEP, ROOF_CELL, ROOF_CELLS};
         let [cover, rain, snow, _] = w.here;
         g.weather = [cover, rain, snow, w.flash];
         g.bolt = w.strike.map_or([0.0; 4], |s| {
             [s.at.x as f32, s.at.y as f32, s.at.z as f32, 1.0 + s.seed]
         });
-        g.cloud_cam = [0.0, cam.y as f32, 0.0, 0.0];
+        // (Wraps where the flakes' swaying does.)
+        let sway = w.secs.rem_euclid(20.0 * std::f64::consts::TAU);
+        g.cloud_cam = [0.0, cam.y as f32, 0.0, sway as f32];
+        // Gusts of it, thicker and thinner.
+        let gust = 1.0 + 0.3 * (0.7 * w.secs).sin() as f32 * (0.31 * w.secs).cos() as f32;
+        let thick = w.blizzard * w.blizzard * BLIZZARD * gust;
+        g.wet = [w.wet, thick, w.blizzard, 0.0];
         let o = w.grid_origin - cam;
         g.grid = [o.x as f32, o.z as f32, GRID_STEP as f32, GRID as f32];
         g.cells = w.grid;
@@ -2848,9 +2887,9 @@ impl Renderer {
         let wind = superbrick_common::weather::WIND.0 * w.secs;
         g.fall = [
             wrap(RAIN_SPEED * w.secs, 1),
-            wrap(SNOW_SPEED * w.secs, 1),
+            wrap(w.snowed[0], 1),
             wrap(wind, 0),
-            wrap(wind * 0.6, 0),
+            wrap(w.snowed[1], 0),
         ];
         let r = self.roofs_origin - cam;
         g.roofs = [r.x as f32, r.z as f32, ROOF_CELL as f32, ROOF_CELLS as f32];

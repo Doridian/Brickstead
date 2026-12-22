@@ -573,6 +573,9 @@ fn building(
     wall_course(b, (x, top, z), (w, d), trim, None, false);
 }
 
+/// How far over its foot a street light's lamp is.
+pub(crate) const LAMP_UP: i64 = 5 * COURSE;
+
 /// A solar street light at (x, z) on y: a post, a battery, the lamp, and
 /// a 3 × 3 solar panel centred over it that keeps it lit through the
 /// night (§5.2).

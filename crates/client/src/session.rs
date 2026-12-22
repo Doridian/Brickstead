@@ -648,7 +648,7 @@ impl Session {
     /// Time of day as a fraction (0 midnight, 0.5 noon), once joined.
     pub fn day(&self) -> Option<f64> {
         self.day.map(|(day, at)| {
-            (day + at.elapsed().as_secs_f64() / superbrick_common::protocol::DAY_SECONDS).fract()
+            day + at.elapsed().as_secs_f64() / superbrick_common::protocol::DAY_SECONDS
         })
     }
 

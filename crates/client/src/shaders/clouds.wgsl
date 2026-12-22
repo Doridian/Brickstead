@@ -121,20 +121,30 @@ struct Light {
     colour: vec3<f32>,
     ahead: f32,
     sky: vec3<f32>,
+    // What it fades into far off this way.
+    haze: vec3<f32>,
 };
 
 fn light_along(dir: vec3<f32>) -> Light {
-    // The sun, or the moon opposite it by night.
+    // The sun, which reaches up here a while after it's set below, from
+    // under; or by night the moon, as much as there is of it.
     let sun_dir = normalize(g.sun_dir.xyz);
-    let by_day = sun_dir.y > 0.0;
+    let late = smoothstep(-0.16, 0.0, sun_dir.y);
     var out: Light;
-    out.to = select(-sun_dir, sun_dir, by_day);
-    out.colour = select(vec3(0.05, 0.06, 0.09), sun_colour() * length(g.sun.xyz) * 0.95, by_day);
+    if late > 0.0 {
+        out.to = sun_dir;
+        out.colour = sun_colour() * max(length(g.sun.xyz) * 0.95, 0.85 * late * min(1.2 * g.sunset.w, 1.0));
+    } else {
+        let up = smoothstep(-0.05, 0.15, g.moon.y) * smoothstep(-0.16, -0.24, sun_dir.y);
+        out.to = select(vec3(0.0, 1.0, 0.0), g.moon.xyz, g.moon.y > 0.0);
+        out.colour = vec3(0.05, 0.06, 0.09) * (0.15 + 0.95 * g.moon.w * up);
+    }
     // In space there's starlight to see their shapes by.
     out.colour += vec3(0.34, 0.33, 0.55) * g.realm.x * (1.0 - 0.6 * length(g.sun.xyz));
     let c = dot(dir, out.to);
     out.ahead = 0.72 * sends(c, -0.12) + 0.28 * min(sends(c, 0.68), 5.0);
-    out.sky = g.sky.rgb * 0.62 + vec3(0.07) * g.sun.w + vec3(0.7, 0.75, 1.0) * g.weather.w;
+    out.haze = haze_colour(dir);
+    out.sky = mix(g.sky.rgb, out.haze, 0.35) * 0.62 + vec3(0.07) * g.sun.w + vec3(0.7, 0.75, 1.0) * g.weather.w;
     return out;
 }
 
@@ -253,7 +263,7 @@ fn heaps(dir: vec3<f32>, scene: f32, jitter: f32, light: Light) -> Laid {
     if seen > 0.0 {
         let far = gone / seen;
         let faint = 1.0 - smoothstep(CLOUD_FAR * 0.7, CLOUD_FAR, far);
-        out.col = mix(out.col, g.sky.rgb * seen, lost(far)) * faint;
+        out.col = mix(out.col, light.haze * seen, lost(far)) * faint;
         // Thick cloud lets nothing through: not the sun's disc either.
         trans = max(trans - 0.012, 0.0) / 0.988;
         out.trans = mix(1.0, trans, faint);
@@ -299,7 +309,7 @@ fn puffs(dir: vec3<f32>, scene: f32, light: Light) -> Laid {
     let bright = clamp(0.75 + (there - lit) * 2.5, 0.45, 1.25);
     let col = light.colour * bright * (0.35 + 0.65 * light.ahead) * 0.8 + light.sky * 0.75;
     let a = d * 0.62;
-    return Laid(a * mix(col, g.sky.rgb, lost(m.x) * 0.8), 1.0 - a);
+    return Laid(a * mix(col, light.haze, lost(m.x) * 0.8), 1.0 - a);
 }
 
 // Cirrus: ice drawn out in long threads by the wind up there.
@@ -317,10 +327,10 @@ fn cirrus(dir: vec3<f32>, scene: f32, light: Light) -> Laid {
     let d = smoothstep(0.3, 0.85, strands) * patches * m.y;
     let col = light.colour * (0.5 + 0.5 * light.ahead) + light.sky * 0.5;
     let a = d * 0.45;
-    return Laid(a * mix(col, g.sky.rgb, lost(m.x) * 0.7), 1.0 - a);
+    return Laid(a * mix(col, light.haze, lost(m.x) * 0.7), 1.0 - a);
 }
 
-// The caps over mountain tops: each a few smooth lenses one over another,
+// The caps over mountain tops: each a smooth lens or two, one over another,
 // drooping at their edges, standing still while the wind blows through.
 fn caps(dir: vec3<f32>, scene: f32, jitter: f32, light: Light) -> Laid {
     var out = Laid(vec3(0.0), 1.0);
@@ -360,7 +370,7 @@ fn caps(dir: vec3<f32>, scene: f32, jitter: f32, light: Light) -> Laid {
             laid.trans *= 1.0 - thin;
         }
         let far = lost(0.5 * (t0 + t1));
-        laid.col = mix(laid.col, g.sky.rgb * (1.0 - laid.trans), far);
+        laid.col = mix(laid.col, light.haze * (1.0 - laid.trans), far);
         out = over(out, laid);
     }
     return out;
@@ -377,10 +387,12 @@ fn lens(q: vec3<f32>, seed: f32) -> vec2<f32> {
     let y = q.y + 0.5 * r2 + 0.12 * q.z;
     var thick = 0.0;
     var lit = 0.0;
-    for (var k = 0; k < 3; k++) {
+    // Most have the one.
+    let count = select(1, 2, fract(seed * 5.3) > 0.6);
+    for (var k = 0; k < count; k++) {
         let f = f32(k);
         // Each smaller than the one under it, and a little off it.
-        let across = 1.0 - 0.17 * f - 0.1 * fract(seed * (3.1 + f));
+        let across = 1.0 - 0.34 * f - 0.1 * fract(seed * (3.1 + f));
         let off = vec2(fract(seed * 7.7 + f * 0.37) - 0.5, 0.1 * f) * 0.2;
         let rr = dot(q.xz - off, q.xz - off) / (across * across);
         let half = 0.2 * (1.0 - rr);
@@ -433,48 +445,77 @@ fn dust(dir: vec3<f32>) -> vec3<f32> {
         + vec3(0.9, 0.55, 0.65) * pow(thick, 3.0) * 0.6;
 }
 
-// The aurora: curtains hanging in the sky, winding along where the smooth
-// map crosses its middle, each seen as light added up from its foot to
-// well over it.
-const AURORA_STEPS = 26;
-fn aurora(dir: vec3<f32>, jitter: f32) -> vec3<f32> {
-    let seen = smoothstep(0.03, 0.2, dir.y);
-    if seen <= 0.0 {
+// The aurora: curtains hanging over the sky islands, out in the world, so
+// they're there to fly between. They wind along where a smooth map crosses
+// its middle. The pattern repeats every AURORA_TILE units, so all lookups
+// are at whole multiples of it.
+// (Keep in step with clouds.rs.)
+const AURORA_TILE = 240000.0;
+const AURORA_TALL = 14000.0;
+const AURORA_FAR = 150000.0;
+const AURORA_STEPS = 30;
+
+// Its light at `p` (in its pattern), `f` of the way up it.
+fn aurora_at(p: vec2<f32>, f: f32) -> vec3<f32> {
+    let drift = layers.glide.yz;
+    let bend = map_at(p * 2.0 + drift).gb - 0.5;
+    // Two maps sliding over each other: the curtains fold and part as much
+    // as they drift.
+    let q = p + bend * 0.02;
+    let at = 0.62 * map_at(q * vec2(1.0, 2.0) + drift.yx).g + 0.38 * map_at(q * vec2(3.0, 2.0) - drift * 2.0 + 0.3).g;
+    let near = 1.0 - smoothstep(0.0, 0.045, abs(at - 0.5));
+    if near <= 0.0 {
         return vec3(0.0);
     }
-    let drift = layers.glide.yz;
+    // Rays up it that run along it, and stretches where it's bright or gone,
+    // with surges of light passing through.
+    let rays = map_at(p * 14.0 + bend * 0.7 + drift * 11.0).b;
+    let glow = smoothstep(0.3, 0.7, map_at(p * 2.0 - drift * 3.0 + 0.4).g);
+    let surge = 0.65 + 0.6 * smoothstep(0.35, 0.8, map_at(p * 5.0 + drift.yx * 17.0).g);
+    let up = exp(-f * (5.2 - 3.4 * rays)) * smoothstep(0.0, 0.1, f) * (1.0 - smoothstep(0.8, 1.0, f));
+    // Green at the foot, or gold or blue in places, through violet to
+    // pink or red.
+    let place = map_at(p * 2.0 + 0.7 + drift).g;
+    let foot = mix(mix(vec3(0.75, 0.75, 0.15), vec3(0.08, 1.0, 0.45), smoothstep(0.34, 0.44, place)),
+        vec3(0.08, 0.6, 1.0), smoothstep(0.55, 0.68, place));
+    let head = mix(vec3(1.0, 0.2, 0.35), vec3(0.6, 0.2, 1.0), smoothstep(0.35, 0.6, place));
+    let col = mix(foot, head, smoothstep(0.08, 0.55, f));
+    return col * near * near * up * (0.35 + 1.1 * rays * rays) * glow * surge;
+}
+
+// What's seen of it along `dir` before `scene`.
+fn aurora(dir: vec3<f32>, scene: f32, jitter: f32) -> vec3<f32> {
+    let foot = layers.counts.w;
+    let slope = select(dir.y, 1e-4, abs(dir.y) < 1e-4);
+    let a = foot / slope;
+    let b = (foot + AURORA_TALL) / slope;
+    let t0 = max(min(a, b), 0.0);
+    let t1 = min(max(a, b), min(scene, AURORA_FAR));
+    if t1 <= t0 {
+        return vec3(0.0);
+    }
+    // Closer looks near by, if one's in among it.
+    let len = t1 - t0;
+    let even = clamp(3.0 * t0 / len, 0.06, 1.0);
     var sum = vec3(0.0);
     for (var i = 0; i < AURORA_STEPS; i++) {
-        let f = (f32(i) + jitter) / f32(AURORA_STEPS);
-        // Its foot's at height 1; higher up there's less to see.
-        let q = dir.xz * (1.0 + 1.1 * f * f) / (dir.y + 0.12);
-        let bend = map_at(q * 0.06 + drift).gb - 0.5;
-        let at = map_at(q * vec2(0.045, 0.075) + bend * 0.16 + drift.yx).g;
-        let near = 1.0 - smoothstep(0.0, 0.055, abs(at - 0.5));
-        if near <= 0.0 {
-            continue;
-        }
-        // Rays up it, and stretches where it's bright or gone.
-        let rays = map_at(q * 0.55 + bend * 0.7 + drift * 3.0).b;
-        let glow = smoothstep(0.3, 0.7, map_at(q * 0.05 - drift + 0.4).g);
-        let up = exp(-f * (5.2 - 3.4 * rays)) * smoothstep(0.0, 0.14, f);
-        // Green at the foot, or gold or blue in places, through violet to
-        // pink or red.
-        let place = map_at(q * 0.075 + 0.7 + drift).g;
-        let foot = mix(mix(vec3(0.75, 0.75, 0.15), vec3(0.08, 1.0, 0.45), smoothstep(0.34, 0.44, place)),
-            vec3(0.08, 0.6, 1.0), smoothstep(0.55, 0.68, place));
-        let head = mix(vec3(1.0, 0.2, 0.35), vec3(0.6, 0.2, 1.0), smoothstep(0.35, 0.6, place));
-        let col = mix(foot, head, smoothstep(0.08, 0.55, f));
-        sum += col * near * near * up * (0.35 + 1.1 * rays * rays) * glow;
+        let k = (f32(i) + jitter) / f32(AURORA_STEPS);
+        let t = t0 + len * k * mix(k, 1.0, even);
+        let step = len * mix(2.0 * k, 1.0, even) / f32(AURORA_STEPS);
+        let f = (t * dir.y - foot) / AURORA_TALL;
+        let p = layers.counts.yz + dir.xz * t / AURORA_TILE;
+        // (Not in one's eyes, and lost far off.)
+        let seen = smoothstep(0.0, 1500.0, t) * (1.0 - smoothstep(0.45 * AURORA_FAR, AURORA_FAR, t));
+        sum += aurora_at(p, f) * seen * min(step / AURORA_TALL, 0.12);
     }
-    return sum * seen * (9.0 / f32(AURORA_STEPS));
+    return sum * 9.0;
 }
 
 // All that glows behind the sky islands.
-fn space_glow(dir: vec3<f32>, jitter: f32) -> vec3<f32> {
+fn space_glow(dir: vec3<f32>) -> vec3<f32> {
     let before = select(1.0, smoothstep(0.98, 1.02, length(on_planet(dir))), dot(dir, PLANET) > 0.0);
     let haze = 1.0 - exp(-abs(dir.y) * 7.0) * 0.85;
-    return (dust(dir) * before + aurora(dir, jitter)) * haze * g.realm.x;
+    return dust(dir) * before * haze * g.realm.x;
 }
 
 struct Found {
@@ -522,7 +563,11 @@ fn fs_main(in: CloudOut) -> Found {
         out = over(out, low);
     }
     if g.realm.x > 0.0 && d <= 0.0 && out.trans > 0.01 {
-        out.col += out.trans * space_glow(dir, jitter);
+        out.col += out.trans * space_glow(dir);
+    }
+    // (Over the clouds, so nearer than any of them.)
+    if g.realm.x > 0.0 {
+        out.col += aurora(dir, scene, jitter) * g.realm.x;
     }
     return Found(vec4(out.col, out.trans), scene / FAR_UNIT);
 }

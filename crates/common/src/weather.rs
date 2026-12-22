@@ -3,7 +3,7 @@
 //! Fronts of cloud a kilometre or two across pass over in minutes; the
 //! wettest parts of them rain, and the wettest of those storm. Wet
 //! climates see more of it and deserts hardly any. Where it's cold the
-//! rain falls as snow, which clients decide for themselves.
+//! rain falls as snow ([`snow`]), and a storm is a snowstorm.
 //!
 //! The server keeps the clock (`ServerMsg::Weather`) and can force one
 //! kind of weather everywhere for a while (`/weather`).
@@ -17,6 +17,8 @@ pub enum Weather {
     Cloudy,
     Rain,
     Storm,
+    /// A storm of snow, whatever the climate.
+    Snowstorm,
 }
 
 /// How the weather looks at a place: how much of the sky is cloud (0 to
@@ -69,8 +71,29 @@ pub fn at(seed: u64, x: f64, z: f64, secs: f64, forced: Option<Weather>) -> Look
     }
 }
 
+/// Below this height (units) it may rain; well above, it snows.
+const SNOW_LINE: f64 = 1600.0;
+
+/// How much of the rain falls as snow at `p`, unless the weather's
+/// `forced`: in cold climates, and high up.
+pub fn snow(seed: u64, p: glam::DVec3, forced: Option<Weather>) -> f32 {
+    if forced == Some(Weather::Snowstorm) {
+        return 1.0;
+    }
+    let (t, _) = climate(seed, p.x, p.z);
+    let cold = smoothstep(-0.12, -0.3, t);
+    let high = smoothstep(SNOW_LINE - 300.0, SNOW_LINE + 300.0, p.y);
+    cold.max(high) as f32
+}
+
 impl Weather {
-    pub const ALL: [Weather; 4] = [Self::Clear, Self::Cloudy, Self::Rain, Self::Storm];
+    pub const ALL: [Weather; 5] = [
+        Self::Clear,
+        Self::Cloudy,
+        Self::Rain,
+        Self::Storm,
+        Self::Snowstorm,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -78,6 +101,7 @@ impl Weather {
             Self::Cloudy => "cloudy",
             Self::Rain => "rain",
             Self::Storm => "storm",
+            Self::Snowstorm => "snowstorm",
         }
     }
 
@@ -91,14 +115,17 @@ impl Weather {
             Self::Clear => (0.15, 0.0, 0.0),
             Self::Cloudy => (0.7, 0.0, 0.0),
             Self::Rain => (0.92, 0.7, 0.0),
-            Self::Storm => (1.0, 1.0, 1.0),
+            Self::Storm | Self::Snowstorm => (1.0, 1.0, 1.0),
         };
         Look { cover, rain, storm }
     }
 
-    /// What the weather looks like as a kind.
-    pub fn of(look: Look) -> Self {
-        if look.storm > 0.5 {
+    /// What the weather looks like as a kind, where `snow` of the rain
+    /// falls as snow.
+    pub fn of(look: Look, snow: f32) -> Self {
+        if look.storm > 0.5 && snow > 0.5 {
+            Self::Snowstorm
+        } else if look.storm > 0.5 {
             Self::Storm
         } else if look.rain > 0.2 {
             Self::Rain
@@ -136,7 +163,9 @@ mod tests {
             for j in 0..60 {
                 let (x, z) = (i as f64 * 37_000.0, j as f64 * 41_000.0);
                 for t in [0.0, 900.0, 4000.0] {
-                    *count.entry(Weather::of(at(7, x, z, t, None))).or_insert(0) += 1;
+                    *count
+                        .entry(Weather::of(at(7, x, z, t, None), 0.0))
+                        .or_insert(0) += 1;
                     n += 1;
                 }
             }
@@ -160,7 +189,8 @@ mod tests {
         );
         for w in Weather::ALL {
             assert_eq!(Weather::by_name(w.name()), Some(w));
-            assert_eq!(Weather::of(w.look()), w);
+            let snow = snow(7, glam::DVec3::ZERO, Some(w));
+            assert_eq!(Weather::of(w.look(), snow), w);
         }
     }
 }

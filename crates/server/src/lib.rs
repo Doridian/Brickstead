@@ -1143,7 +1143,7 @@ impl Server {
                     if seen.is_some() { " again" } else { "" }
                 );
                 let again = self.clients[i].player.replace(player).is_some();
-                let (seed, day) = (self.seed, self.day());
+                let (seed, day) = (self.seed, self.days());
                 let spawn = seen.map_or_else(|| self.free_spawn(i), |s| DVec3::from_array(s.pos));
                 self.clients[i].send(ServerMsg::Welcome {
                     seed,
@@ -1354,7 +1354,7 @@ impl Server {
         let reply = match (words.next(), words.next()) {
             (Some("help"), _) => {
                 self.clients[i].send(ServerMsg::Chat(
-                    "commands: /time [noon|midnight|dawn|dusk|0-1], /weather [clear|cloudy|rain|storm], /who, /tp x y z (metres)".into()
+                    "commands: /time [noon|midnight|dawn|dusk|0-1], /weather [clear|cloudy|rain|storm|snowstorm], /who, /tp x y z (metres)".into()
                 ));
                 // (Nobody to run on one's own computer.)
                 if !op || self.clients[i].proven.is_none() {
@@ -1381,7 +1381,7 @@ impl Server {
                 match to {
                     Some(to) => {
                         self.day_shift += to - self.day();
-                        let day = self.day();
+                        let day = self.days();
                         for c in &mut self.clients {
                             if c.player.is_some() && !c.gone {
                                 c.send(ServerMsg::Day(day));
@@ -1405,7 +1405,8 @@ impl Server {
                         self.weather_secs(),
                         self.forced.map(|f| f.0),
                     );
-                    format!("the weather here is {}", Weather::of(look).name())
+                    let snow = weather::snow(self.seed, at, self.forced.map(|f| f.0));
+                    format!("the weather here is {}", Weather::of(look, snow).name())
                 }
             }
             (Some("weather"), Some(kind)) => match Weather::by_name(kind) {
@@ -1416,7 +1417,7 @@ impl Server {
                     self.chat(format!("{name} made the weather {kind} for a while"));
                     return;
                 }
-                None => "usage: /weather [clear|cloudy|rain|storm]".into(),
+                None => "usage: /weather [clear|cloudy|rain|storm|snowstorm]".into(),
             },
             (Some(other), first) => {
                 let args: Vec<&str> = first.into_iter().chain(words).collect();
@@ -1788,8 +1789,13 @@ impl Server {
 
     /// Time of day, as a fraction: a server starts in the morning.
     pub fn day(&self) -> f64 {
+        self.days().rem_euclid(1.0)
+    }
+
+    /// The same with the days gone by (the moon goes by them).
+    pub fn days(&self) -> f64 {
         let elapsed = self.ticks as f64 / TICK_HZ as f64;
-        (START_OF_DAY + self.day_shift + elapsed / protocol::DAY_SECONDS).rem_euclid(1.0)
+        START_OF_DAY + self.day_shift + elapsed / protocol::DAY_SECONDS
     }
 
     /// A brick's bounds grown by a unit, which covers its connectors.

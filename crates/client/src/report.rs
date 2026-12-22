@@ -16,7 +16,7 @@ pub struct Facts {
     pub pos: glam::DVec3,
     pub yaw: f32,
     pub pitch: f32,
-    /// Time of day, 0 to 1.
+    /// The time, in days.
     pub day: f64,
     pub weather: String,
     pub walking: bool,
@@ -92,7 +92,8 @@ pub fn write(text: &str, f: &Facts) -> std::io::Result<PathBuf> {
         mode = if f.walking { "walking" } else { "flying" },
         hh = minutes / 60,
         mm = minutes % 60,
-        day = f.day.rem_euclid(1.0),
+        // (The moon is as it was, too.)
+        day = f.day.rem_euclid(superbrick_common::sky::MONTH),
         weather = f.weather,
     );
     std::fs::write(dir.join("report.md"), body)?;

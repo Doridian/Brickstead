@@ -13,6 +13,7 @@ mod camera;
 mod chat;
 mod clipboard;
 mod clouds;
+mod far_lights;
 mod font;
 mod gamepad;
 

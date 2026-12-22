@@ -16,7 +16,7 @@ fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
 // it's as soft as it gets: this many pixels across at 1080 lines.
 const DOF_FROM = 900.0;
 const DOF_TO = 4500.0;
-const DOF_WIDEST = 3.2;
+const DOF_WIDEST = 2.9;
 const DOF_TAPS = 22;
 // How soft at least the blend into far terrain is.
 const BLEND_SOFT = 0.45;

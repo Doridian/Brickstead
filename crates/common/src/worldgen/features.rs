@@ -198,6 +198,43 @@ fn clear_of_ground(wg: &WorldGen, s: &Shapes, pieces: &[Piece]) -> bool {
     })
 }
 
+/// Whether the land at `mid`, `ground` high, is a low coast looking out over
+/// open water, where lighthouses stand.
+fn coast(wg: &WorldGen, mid: (i64, i64), ground: i64) -> bool {
+    ground < SEA_LEVEL + 4 * COURSE
+        && [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|&(dx, dz)| {
+            wg.surface_height(mid.0 + dx * 300, mid.1 + dz * 300) < SEA_LEVEL - 3 * COURSE
+        })
+}
+
+/// Of a hundred coasts, how many have a lighthouse.
+const LIGHTHOUSES: u64 = 12;
+
+/// The lighthouses in an area: where each one's light is.
+pub fn lights_in(wg: &WorldGen, x: (i64, i64), z: (i64, i64), mut emit: impl FnMut(I64Vec3)) {
+    for cz in z.0.div_euclid(CELL)..=(z.1 - 1).div_euclid(CELL) {
+        for cx in x.0.div_euclid(CELL)..=(x.1 - 1).div_euclid(CELL) {
+            if (hash2(wg.seed ^ SALT, cx, cz) >> 50) % 100 >= LIGHTHOUSES {
+                continue;
+            }
+            let mid = (cx * CELL + CELL / 2, cz * CELL + CELL / 2);
+            let ground = wg.surface_height(mid.0, mid.1);
+            if ground < SEA_LEVEL + super::BEACH_HEIGHT || !coast(wg, mid, ground) {
+                continue;
+            }
+            // (Few get this far, and only the pieces say if it fits, and
+            // how tall it is.)
+            for (p, _, _, colour) in super::structures::standing(wg, cx, cz) {
+                if colour == colour::LAMP && (x.0..x.1).contains(&p.x) && (z.0..z.1).contains(&p.z)
+                {
+                    emit(p + I64Vec3::new(STUD, COURSE, STUD));
+                    break;
+                }
+            }
+        }
+    }
+}
+
 /// The feature in structure cell (cx, cz), if one stands there.
 pub fn feature(wg: &WorldGen, cx: i64, cz: i64) -> Option<Vec<Piece>> {
     let h = hash2(wg.seed ^ SALT, cx, cz);
@@ -246,12 +283,7 @@ pub fn feature(wg: &WorldGen, cx: i64, cz: i64) -> Option<Vec<Piece>> {
     {
         return None;
     }
-    // Lighthouses on low coasts looking out over open water.
-    let coast = ground_mid < SEA_LEVEL + 4 * COURSE
-        && [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|&(dx, dz)| {
-            wg.surface_height(mid.0 + dx * 300, mid.1 + dz * 300) < SEA_LEVEL - 3 * COURSE
-        });
-    if coast && roll < 12 {
+    if roll < LIGHTHOUSES && coast(wg, mid, ground_mid) {
         lighthouse(wg, &mut b, spot(8, 2), h)?;
         return clear_of_ground(wg, s, &b.out).then_some(b.out);
     }

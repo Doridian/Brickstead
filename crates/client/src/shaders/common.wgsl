@@ -87,6 +87,14 @@ struct Globals {
     // Who's walking through the grass (feet, camera-relative; w: how hard
     // they push it aside, 0 to 1), then where they just were.
     walkers: array<vec4<f32>, 16>,
+    // rgb: the colour of the sun's light. w: how much of the low sun's
+    // colours the sky has.
+    sunset: vec4<f32>,
+    // xyz: towards the moon. w: how much of its face is lit.
+    moon: vec4<f32>,
+    // x: how wet the ground is. y: how thick (per unit) a snowstorm is, z:
+    // how hard it blows (0 to 1).
+    wet: vec4<f32>,
 };
 
 // What the light of the sky is tinted by in the realms.
@@ -304,6 +312,15 @@ fn wave_slope(xz: vec2<f32>, t: f32, footprint: f32) -> vec2<f32> {
         vec3(-547.0, 499.0, 0.02),
     );
     var slope = vec2(0.0);
+    // Pushed about, so that from high up, where only the longest are left,
+    // their crests don't cross in a grid. (Whole turns in WAVE_PERIOD.)
+    let p = xz * (TAU / WAVE_PERIOD);
+    let bent = xz + 46.0 * vec2(
+        sin(dot(p, vec2(3.0, 11.0)) + 1.7 * sin(dot(p, vec2(7.0, -4.0)))),
+        sin(dot(p, vec2(-10.0, 5.0)) + 1.9 * sin(dot(p, vec2(3.0, 8.0)) + 2.0)),
+    );
+    // And the longest are lost sooner.
+    let calm = 1.0 - 0.7 * smoothstep(4.0, 30.0, footprint);
     for (var i = 0; i < 12; i++) {
         let k = waves[i].xy * (TAU / WAVE_PERIOD);
         let kl = length(k);
@@ -313,11 +330,32 @@ fn wave_slope(xz: vec2<f32>, t: f32, footprint: f32) -> vec2<f32> {
         // for toy-sized water).
         let omega = sqrt(500.0 * kl);
         // Sharper crests than a sine: a touch of the second harmonic.
-        let ph = dot(k, xz) - omega * t;
+        let ph = dot(k, bent) - omega * t;
         let shape = cos(ph) + 0.3 * cos(2.0 * ph + 1.0);
-        slope += fade * waves[i].z * (k / kl) * shape;
+        slope += calm * fade * waves[i].z * (k / kl) * shape;
     }
     return slope;
+}
+
+// The sun in water whose waves reflect it towards the eye along `refl`, at
+// `xz` (wrapped world units) for a pixel `footprint` units across. Where
+// waves are too fine to draw one by one, it's spread as they all together
+// spread it, broken up into sparkles.
+fn sun_on_water(refl: vec3<f32>, xz: vec2<f32>, footprint: f32) -> vec3<f32> {
+    let sun_dir = normalize(g.sun.xyz + vec3(0.0, 1e-4, 0.0));
+    let towards = max(dot(refl, sun_dir), 0.0);
+    let far = smoothstep(2.5, 14.0, footprint);
+    var glint = pow(towards, 900.0) * 10.0 * (1.0 - far) + pow(towards, 60.0) * 0.2;
+    if far > 0.0 && towards > 0.8 {
+        // (Drifting, two sizes of them.)
+        let t = g.water.x * 6.4;
+        let a = tiled_noise(xz + vec2(t, 0.4 * t), 480.0);
+        let b = tiled_noise(xz - vec2(0.5 * t, t), 190.0);
+        let bits = smoothstep(0.35, 0.95, 0.5 * a + 0.5 * b) * 2.2;
+        // (Evened out again once they're finer than a pixel.)
+        glint += far * pow(towards, 140.0) * 1.5 * mix(bits, 0.75, smoothstep(12.0, 45.0, footprint));
+    }
+    return glint * length(g.sun.xyz) * g.sunset.rgb;
 }
 
 // Rings spreading from where something disturbed the water.
@@ -342,9 +380,89 @@ fn ripple_slope(rel_xz: vec2<f32>) -> vec2<f32> {
 // The sky seen along `dir`: paler and brighter at the horizon.
 fn sky_along(dir: vec3<f32>) -> vec3<f32> {
     let up = clamp(dir.y, 0.0, 1.0);
-    let horizon = mix(g.sky.rgb, vec3(1.0), 0.3);
+    let horizon = mix(g.sky.rgb, vec3(1.0), 0.3 * (1.0 - g.sunset.w));
     let zenith = g.sky.rgb * vec3(0.55, 0.7, 1.0);
-    return mix(horizon, zenith, sqrt(up));
+    return dusky(mix(horizon, zenith, sqrt(up)), dir);
+}
+
+// The sky's colour `base` along `dir` with what a low sun does to it: red
+// and gold over where it is, through rose to violet higher up; and away
+// from it the rose band over the earth's own blue shadow.
+fn dusky(base: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
+    if g.sunset.w <= 0.0 {
+        return base;
+    }
+    let up = clamp(dir.y, 0.0, 1.0);
+    // Which way round from the sun, 1 to 0: neither, looking straight up.
+    let level = max(length(dir.xz), 1e-4);
+    let round = dot(dir.xz / level, normalize(g.sun_dir.xz)) * 0.5 * smoothstep(0.0, 0.5, level) + 0.5;
+    let near = round * round * round;
+    // All of it dimmer the further down the sun is.
+    let bright = 0.16 + 0.84 * smoothstep(-0.24, 0.06, g.sun_dir.y);
+    var warm = mix(vec3(1.25, 0.42, 0.05), vec3(1.02, 0.22, 0.10), smoothstep(0.0, 0.14, up));
+    warm = mix(warm, vec3(0.50, 0.15, 0.32), smoothstep(0.10, 0.38, up));
+    let cool = mix(vec3(0.20, 0.21, 0.36), vec3(0.52, 0.29, 0.38), smoothstep(0.02, 0.13, up));
+    let off = (up - 0.1) / 0.16;
+    let band = exp(-off * off) * (1.0 - near);
+    var col = mix(base, cool * bright, 0.75 * band * g.sunset.w);
+    col = mix(col, warm * bright, exp(-up * 2.8) * (0.10 + 0.90 * near) * g.sunset.w);
+    return col;
+}
+
+// What far off things fade into, looking along `rel`.
+fn haze_colour(rel: vec3<f32>) -> vec3<f32> {
+    if g.sunset.w <= 0.0 {
+        return g.sky.rgb;
+    }
+    return dusky(g.sky.rgb, vec3(rel.x, 0.0, rel.z) / max(length(rel.xz), 1e-4));
+}
+
+// The slope raindrops landing give water at `xz` (wrapped world units):
+// rings running out from where each hit. `footprint`: units a pixel
+// covers.
+fn drop_rings(xz: vec2<f32>, footprint: f32) -> vec2<f32> {
+    let seen = 1.0 - smoothstep(0.7, 3.5, footprint);
+    if seen <= 0.0 {
+        return vec2(0.0);
+    }
+    var slope = vec2(0.0);
+    // Squares with a drop in each, over and over; three lots of them. (Whole
+    // numbers of squares in WAVE_PERIOD and of drops in CLOCK.)
+    var many = array<vec2<f32>, 3>(vec2(256.0, 1700.0), vec2(200.0, 1300.0), vec2(320.0, 2100.0));
+    for (var i = 0; i < 3; i++) {
+        let n = many[i].x;
+        let side = WAVE_PERIOD / n;
+        let p = xz / side + f32(i) * 0.37;
+        let cell = floor(p);
+        let id = cell - n * floor(cell / n) + f32(i) * 331.0;
+        let beat = g.water.x * many[i].y / CLOCK + cell_hash(id);
+        let turn = floor(beat);
+        let age = beat - turn;
+        let at = vec2(cell_hash(id + vec2(turn, 17.0)), cell_hash(id + vec2(29.0, turn)));
+        let off = (p - cell - (0.36 + 0.28 * at)) * side;
+        let d = max(length(off), 1e-3);
+        let front = age * 0.36 * side;
+        let ring = (d - front) / 1.5;
+        slope += off / d * sin(ring * 2.2) * exp(-ring * ring) * (1.0 - age) * (1.0 - age);
+    }
+    return slope * seen;
+}
+
+// How much `flat_n` at `rel` in light `sky` (0 to 1) is wet by rain (x),
+// and stands under a puddle (y).
+fn wetness(rel: vec3<f32>, flat_n: vec3<f32>, sky: f32) -> vec2<f32> {
+    // Only out in the open, and little under overhangs.
+    let out = g.wet.x * smoothstep(0.8, 0.98, sky) * smoothstep(-0.9, 0.1, flat_n.y);
+    if out <= 0.0 {
+        return vec2(0.0);
+    }
+    var pool = 0.0;
+    if flat_n.y > 0.95 {
+        let xz = rel.xz + g.water.yz;
+        let low = 0.62 * tiled_noise(xz, 71.0) + 0.38 * tiled_noise(xz, 233.0);
+        pool = smoothstep(0.0, 0.07, low - mix(0.8, 0.6, out)) * out;
+    }
+    return vec2(out, pool);
 }
 
 // At the least, how high (units) the sea surges up a beach at its
@@ -431,7 +549,7 @@ fn swash(lit: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, side: f32, footprint: f32
         let thick = max(depth, 0.0) / max(abs(to_eye.y), 0.15);
         let through = min(exp(-thick / WATER_CLEAR), SHALLOW);
         let body = c * through + WATER_DEEP * (g.sun.w * 1.5) * (1.0 - through);
-        c = mix(c, body * (1.0 - fresnel) + sky_along(refl) * fresnel + vec3(glint), film);
+        c = mix(c, body * (1.0 - fresnel) + sky_along(refl) * fresnel + glint * g.sunset.rgb, film);
     }
     // Foam along its edge, on what faces up.
     let froth = (1.0 - smoothstep(0.0, 1.2, abs(depth - 0.5))) * m * smoothstep(0.5, 0.9, n.y)
@@ -853,20 +971,26 @@ fn mist(rel: vec3<f32>) -> f32 {
 
 // What share of what's at camera-relative `rel` is lost in fog and mist.
 fn haze(rel: vec3<f32>) -> f32 {
-    return 1.0 - exp(-length(rel) * g.sky.w - mist(rel));
+    return 1.0 - exp(-length(rel) * g.sky.w - mist(rel) - snowed_under(length(rel)));
+}
+
+// How much blowing snow there is over the first `far` units. (Not in one's
+// face, or rooms would be full of it.)
+fn snowed_under(far: f32) -> f32 {
+    return max(far - 120.0, 0.0) * g.wet.y;
 }
 
 // The distance fog over colour `col` at camera-relative `rel`.
 fn fogged(col: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
     let fog = haze(rel);
-    return mix(col, g.sky.rgb, fog);
+    return mix(col, haze_colour(rel), fog);
 }
 
 // The same over something that glows: it shows through fog further than
 // what's lit does, but far off it's lost in it too.
 fn fogged_glow(col: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
     let fog = haze(rel);
-    return mix(col, g.sky.rgb, fog * fog);
+    return mix(col, haze_colour(rel), fog * fog);
 }
 
 // The glow of a half-molten rock, from its flat colour `base`: heat moves
@@ -1288,8 +1412,22 @@ fn tipped(n: vec3<f32>, slope: vec3<f32>) -> vec3<f32> {
 
 // The colour `base`, of finish `s`, lit: `n` is the way it faces with its
 // relief, `flat_n` without, which is what shadows go by.
-fn lit_surface(base: vec3<f32>, n: vec3<f32>, flat_n: vec3<f32>, rel: vec3<f32>, light: vec4<f32>, s: Skin) -> vec3<f32> {
+fn lit_surface(dry: vec3<f32>, dry_n: vec3<f32>, flat_n: vec3<f32>, rel: vec3<f32>, light: vec4<f32>, skin: Skin) -> vec3<f32> {
     let sky = light.x;
+    var base = dry;
+    var n = dry_n;
+    var s = skin;
+    // Wet it's darker, and shines; in a puddle it's level, but for the
+    // drops landing.
+    let wet = wetness(rel, flat_n, sky);
+    if wet.x > 0.0 {
+        base *= mix(vec3(1.0), 0.45 + 0.25 * dry, wet.x);
+        let rings = drop_rings(rel.xz + g.water.yz, length(rel) * 0.0016) * g.weather.y;
+        n = normalize(mix(dry_n, flat_n + vec3(-rings.x, 0.0, -rings.y) * 0.5, 0.35 * wet.x + 0.65 * wet.y));
+        s.gloss = max(s.gloss, mix(0.45, 1.0, wet.y) * wet.x);
+        s.tight = mix(s.tight, mix(70.0, 400.0, wet.y), wet.x);
+        s.mirror = max(s.mirror, (0.03 + 0.2 * wet.y) * wet.x);
+    }
     var sun = smoothstep(0.6, 0.95, sky);
     if sun > 0.0 && dot(flat_n, g.sun.xyz) > 0.0 {
         sun *= sunlight(rel, flat_n);
@@ -1299,13 +1437,14 @@ fn lit_surface(base: vec3<f32>, n: vec3<f32>, flat_n: vec3<f32>, rel: vec3<f32>,
     // In the realms light comes from all round, from under too: off the
     // clouds, or off the lava.
     let round = max(sky, max(0.62 * g.realm.x, 0.5 * g.realm.y));
-    let sky_light = (0.4 + 0.2 * n.y) * g.sun.w * round * round * realm_tint();
+    let sky_light = (0.4 + 0.2 * n.y) * g.sun.w * round * round * realm_tint()
+        * mix(vec3(1.0), vec3(1.10, 0.90, 0.98), g.sunset.w);
     // Lamps matter less out in the day, as they do to an eye used to it.
     let washed = 1.0 - 0.75 * g.sun.w * sky;
     let glow = glow_of(light) * washed;
     // (Relief faces the lamps, wherever they are, more or less.)
     let relief = 1.0 + 0.5 * (dot(n, flat_n) - 1.0);
-    let diffuse = base * s.tone * (sky_light + 0.85 * sun * max(dot(n, g.sun.xyz), 0.0) + DARK + glow * relief);
+    let diffuse = base * s.tone * (sky_light + 0.85 * sun * max(dot(n, g.sun.xyz), 0.0) * g.sunset.rgb + DARK + glow * relief);
     // Far terrain has no shine to it: gone before it takes over.
     let shine = 1.0 - smoothstep(0.3 * g.lod_fade.x, 0.8 * g.lod_fade.x, length(rel));
     if s.gloss <= 0.0 || shine <= 0.0 {
@@ -1315,12 +1454,12 @@ fn lit_surface(base: vec3<f32>, n: vec3<f32>, flat_n: vec3<f32>, rel: vec3<f32>,
     let refl = reflect(view, n);
     let glint = s.gloss * sun * pow(max(dot(refl, normalize(g.sun_dir.xyz)), 0.0), s.tight) * length(g.sun.xyz);
     let slant = pow(clamp(1.0 - abs(dot(view, n)), 0.0, 1.0), 5.0);
-    let seen = (s.mirror + (0.35 * s.gloss) * slant) * sky * sky * g.sun.w;
+    let seen = (s.mirror + (0.35 * s.gloss + 0.18 * wet.x) * slant) * sky * sky * max(g.sun.w, 0.6 * wet.x);
     let tint = mix(vec3(1.0), base * 1.6, s.metal);
     let around = sky_along(refl) * (0.35 + 0.65 * smoothstep(-0.2, 0.3, refl.y));
     // Lamplight on it, from nowhere in particular.
-    let lamps = glow * (0.06 * s.gloss + 0.5 * s.mirror * s.metal);
-    return diffuse * (1.0 - 0.45 * s.metal * sky) + tint * ((vec3(glint) + around * seen) + lamps) * shine;
+    let lamps = glow * (0.06 * s.gloss + 0.5 * s.mirror * s.metal + 0.12 * wet.x);
+    return diffuse * (1.0 - 0.45 * s.metal * sky) + tint * ((glint * g.sunset.rgb + around * seen) + lamps) * shine;
 }
 
 fn lit_colour(base: vec3<f32>, n: vec3<f32>, rel: vec3<f32>, light: vec4<f32>) -> vec3<f32> {

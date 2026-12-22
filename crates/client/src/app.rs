@@ -732,7 +732,8 @@ impl App {
     }
 
     /// Returns true when the app should exit.
-    /// Time of day to draw: the server's, or the morning until it's said.
+    /// The time to draw, in days: the server's, or the morning until it's
+    /// said.
     /// Dev aid: SUPERBRICK_DAY=0.8 fixes it (0 midnight, 0.5 noon).
     fn day(&self) -> f64 {
         #[cfg(not(target_arch = "wasm32"))]
@@ -749,7 +750,7 @@ impl App {
     }
 
     /// The weather clock and forced weather, from the server. Dev aid:
-    /// `SUPERBRICK_WEATHER` forces a kind (clear, cloudy, rain, storm).
+    /// `SUPERBRICK_WEATHER` forces a kind (as `/weather` names them).
     fn weather_clock(&self) -> Option<(f64, Option<superbrick_common::weather::Weather>)> {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(w) = std::env::var("SUPERBRICK_WEATHER")
@@ -1585,7 +1586,7 @@ impl App {
         // Yaw 0 faces -Z (north) and turns towards -X (west).
         let turns = (self.camera.yaw as f64 / std::f64::consts::TAU).rem_euclid(1.0);
         let heading = ["north", "west", "south", "east"][(turns * 4.0).round() as usize % 4];
-        let minutes = (self.day() * 24.0 * 60.0) as u32;
+        let minutes = (self.day().rem_euclid(1.0) * 24.0 * 60.0) as u32;
         let (sections, quads, studs) = self.renderer.as_ref().map_or((0, 0, 0), |r| r.stats());
         vec![
             format!(

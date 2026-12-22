@@ -16,7 +16,6 @@ use superbrick_common::section::Section;
 use superbrick_common::shape::ShapeRegistry;
 use superbrick_common::weather::{self, Look, Weather};
 use superbrick_common::world::World;
-use superbrick_common::worldgen::biome::climate;
 use superbrick_common::worldgen::realms;
 
 use crate::sound::{Ambience, Rng, Sound};
@@ -37,8 +36,9 @@ const SOUND: f64 = 34_300.0;
 const STRIKE_FAR: f64 = 120_000.0;
 /// Seconds a strike's flash lasts.
 const FLASH: f32 = 0.6;
-/// Below this height (units) it may rain; above `SNOW_LINE` it snows.
-const SNOW_LINE: f64 = 1600.0;
+/// Seconds the ground takes to get wet in heavy rain, and to dry.
+const SOAK: f64 = 14.0;
+const DRY: f64 = 90.0;
 
 /// A strike of lightning: where it hits, camera-relative, how long ago,
 /// and a number to shape its bolt.
@@ -67,8 +67,14 @@ pub struct View {
     /// Roof heights (units, world) over the camera's surroundings, and
     /// the world position of the first cell's corner, when rebuilt.
     pub roofs: Option<(DVec3, Vec<f32>)>,
-    /// Seconds, for the rain and snow to fall by.
+    /// Seconds, for the rain to fall by.
     pub secs: f64,
+    /// How far (units) the snow has fallen and been blown.
+    pub snowed: [f64; 2],
+    /// How wet the ground is, 0 to 1.
+    pub wet: f32,
+    /// How hard a snowstorm blows here, 0 to 1.
+    pub blizzard: f32,
     /// Smooth clouds over mountain tops, nearest first.
     pub caps: Vec<crate::peaks::Cap>,
 }
@@ -101,7 +107,15 @@ pub struct WeatherState {
     roofs_at: Option<(i64, i64)>,
     roofs_in: f64,
     secs: f64,
+    snowed: [f64; 2],
+    wet: Option<f64>,
     peaks: crate::peaks::Peaks,
+}
+
+/// How hard it storms with snow in the weather `here` (cover, rain, snow,
+/// storm).
+fn blizzard([_, rain, snow, storm]: [f32; 4]) -> f32 {
+    rain * storm * smoothstep(0.3, 0.8, snow as f64) as f32
 }
 
 fn smoothstep(e0: f64, e1: f64, x: f64) -> f64 {
@@ -135,6 +149,8 @@ impl WeatherState {
             roofs_at: None,
             roofs_in: 0.0,
             secs: 0.0,
+            snowed: [0.0; 2],
+            wet: None,
             peaks: Default::default(),
         }
     }
@@ -144,18 +160,9 @@ impl WeatherState {
         self.seed
     }
 
-    /// How much of the rain falls as snow at `p`: in cold climates, and
-    /// high up.
-    fn snow(&self, p: DVec3) -> f32 {
-        let (t, _) = climate(self.seed, p.x, p.z);
-        let cold = smoothstep(-0.12, -0.3, t);
-        let high = smoothstep(SNOW_LINE - 300.0, SNOW_LINE + 300.0, p.y);
-        cold.max(high) as f32
-    }
-
     fn look(&self, p: DVec3, clock: (f64, Option<Weather>)) -> [f32; 4] {
         let Look { cover, rain, storm } = weather::at(self.seed, p.x, p.z, clock.0, clock.1);
-        [cover, rain, self.snow(p), storm]
+        [cover, rain, weather::snow(self.seed, p, clock.1), storm]
     }
 
     /// Move on by `dt` seconds with the camera at `cam` and the server's
@@ -203,6 +210,15 @@ impl WeatherState {
             self.lightning(dt, cam, here, &mut sounds);
         }
         let here = shelter(here, cam.y);
+        let blizzard = blizzard(here);
+        // Snow comes down softly, or is driven along in a storm.
+        let b = blizzard as f64;
+        self.snowed[0] += dt * crate::sky_gpu::SNOW_SPEED * (1.0 + 1.4 * b);
+        self.snowed[1] += dt * weather::WIND.0 * (0.6 + 3.6 * b);
+        let rain = (here[1] * (1.0 - here[2])).clamp(0.0, 1.0) as f64;
+        let wet = self.wet.unwrap_or(rain.min(1.0 / SOAK) * SOAK);
+        let wet = (wet + dt * (rain / SOAK - (1.0 - rain) / DRY)).clamp(0.0, 1.0);
+        self.wet = Some(wet);
         let roofs = world.and_then(|(reg, w)| self.roofs(dt, cam, reg, w));
         self.muffled += (self.roofed - self.muffled) * (1.0 - (-dt / 0.4).exp()) as f32;
         let flash = self.strike.map_or(0.0, |s| flash(s.age)) * left;
@@ -222,6 +238,10 @@ impl WeatherState {
                 strike: self.strike.filter(|s| s.age < FLASH),
                 roofs,
                 secs: self.secs,
+                snowed: self.snowed,
+                // (It's the land that's wet: not what's up in the realms.)
+                wet: wet as f32 * left,
+                blizzard,
                 caps,
             },
             sounds,
@@ -242,7 +262,7 @@ impl WeatherState {
         volumes[Ambience::Patter as usize] = wet.sqrt() * (0.12 + 0.88 * out);
         volumes[Ambience::Downpour as usize] = wet * wet * (0.3 + 0.7 * out);
         volumes[Ambience::Wind as usize] =
-            (0.45 * white + 0.5 * storm + 0.12 * wet).min(0.9) * (0.35 + 0.65 * out);
+            (0.45 * white + 0.5 * storm + 0.12 * wet).min(0.95) * (0.35 + 0.65 * out);
         volumes.map(|v| if v < 0.004 { 0.0 } else { v })
     }
 
@@ -252,7 +272,9 @@ impl WeatherState {
             s.age += dt as f32;
         }
         // How stormy it is about: here, or in the grid's stormiest look.
-        let near = self.grid.iter().map(|g| g[3]).fold(here[3], f32::max);
+        // (Snowstorms have none.)
+        let bolts = |g: &[f32; 4]| g[3] * (1.0 - g[2]);
+        let near = self.grid.iter().map(bolts).fold(bolts(&here), f32::max);
         self.next_strike -= dt * near as f64;
         if self.next_strike <= 0.0 {
             self.next_strike = 4.0 + 14.0 * self.rng.next() as f64;
@@ -287,12 +309,13 @@ impl WeatherState {
         });
     }
 
-    /// How stormy the grid says it is at `p`.
+    /// How stormy (with lightning) the grid says it is at `p`.
     fn storm_at(&self, p: DVec3) -> f32 {
         let i = ((p.x - self.grid_origin.x) / GRID_STEP).round() as i64;
         let j = ((p.z - self.grid_origin.z) / GRID_STEP).round() as i64;
         if (0..GRID as i64).contains(&i) && (0..GRID as i64).contains(&j) {
-            self.grid[j as usize * GRID + i as usize][3]
+            let g = self.grid[j as usize * GRID + i as usize];
+            g[3] * (1.0 - g[2])
         } else {
             0.0
         }
@@ -413,7 +436,8 @@ fn section_tops(reg: &ShapeRegistry, section: &Section) -> Box<[i16]> {
     let mut tops = vec![-1i16; n * n].into_boxed_slice();
     let c = ROOF_CELL as i32;
     for (_, b) in section.iter() {
-        let Some(shape) = reg.get(b.kind.shape) else {
+        // (Grass and flowers keep nothing off.)
+        let Some(shape) = reg.get(b.kind.shape).filter(|s| !s.is_soft()) else {
             continue;
         };
         let size = shape.placed_bounds(b.orient).max;
@@ -442,6 +466,13 @@ pub fn sky(mut sky: crate::sky::Sky, view: &View) -> (crate::sky::Sky, f32) {
     sky.colour = sky.colour.lerp(grey * 0.85, overcast * 0.8);
     sky.sun *= 1.0 - 0.8 * overcast;
     sky.ambient *= 1.0 - 0.25 * overcast;
+    // The low sun's colours are over the clouds, and shine through gaps.
+    sky.dusk *= 1.0 - 0.9 * overcast * overcast;
+    sky.light = sky.light.lerp(Vec3::ONE, 0.7 * overcast * overcast);
+    // In a snowstorm all there is to see is snow.
+    let white = Vec3::new(0.72, 0.76, 0.82) * sky.ambient.powi(2);
+    sky.colour = sky.colour.lerp(white, 0.85 * view.blizzard);
+    sky.sun *= 1.0 - view.blizzard;
     let f = view.flash;
     sky.colour += Vec3::new(0.55, 0.6, 0.8) * f * 0.6;
     sky.ambient += f * 0.8;
@@ -472,6 +503,8 @@ pub fn realm_sky(mut sky: crate::sky::Sky, fog: f32, y: f64) -> (crate::sky::Sky
     sky.colour = sky.colour.lerp(SPACE_HAZE, above).lerp(SMOKE, below);
     sky.ambient = ease(ease(sky.ambient, sky.ambient.max(0.7), above), 0.75, below);
     sky.sun *= 1.0 - below;
+    sky.dusk *= (1.0 - above) * (1.0 - below);
+    sky.light = sky.light.lerp(Vec3::ONE, above);
     let fog = ease(ease(fog, 0.6 * fog, above), 4.0, below);
     (sky, fog + 3.5 * realms::veil(y))
 }

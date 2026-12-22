@@ -131,11 +131,7 @@ pub fn for_each(
                 continue;
             }
             tree(wg, cx, cz, (y0, y1), &mut emit);
-            let feature = if plan(wg, cx, cz).is_none() && rock_plan(wg, cx, cz).is_none() {
-                super::features::feature(wg, cx, cz)
-            } else {
-                None
-            };
+            let feature = lone_feature(wg, cx, cz);
             for &(p, shape, orient, colour) in feature.iter().flatten() {
                 let top = p.y + wg.structures.size(shape, orient).y as i64;
                 if p.y < y1 && top > y0 {
@@ -154,6 +150,22 @@ pub fn for_each(
             flowers(wg, cx, cz, rock, feature.as_deref(), (y0, y1), &mut emit);
         }
     }
+}
+
+/// The feature in cell (cx, cz), if no tree or rock has the place.
+fn lone_feature(wg: &WorldGen, cx: i64, cz: i64) -> Option<Vec<super::features::Piece>> {
+    if plan(wg, cx, cz).is_some() || rock_plan(wg, cx, cz).is_some() {
+        return None;
+    }
+    super::features::feature(wg, cx, cz)
+}
+
+/// The feature that really stands in cell (cx, cz), clear of all else.
+pub(crate) fn standing(wg: &WorldGen, cx: i64, cz: i64) -> Vec<super::features::Piece> {
+    if kept_clear(wg, cx, cz) || !super::groves::grove(wg, cx, cz).pieces.is_empty() {
+        return Vec::new();
+    }
+    lone_feature(wg, cx, cz).unwrap_or_default()
 }
 
 /// Where a tree stands, for drawing it simplified far away.

@@ -16,8 +16,8 @@ const REACH: i64 = 12;
 /// Caps are gone this far off (units), and start to go here.
 const FAR: f64 = 56_000.0;
 const FADE: f64 = 44_000.0;
-/// Only over what's at least this high.
-const HIGH: f64 = 1700.0;
+/// Only over what's at least this high: the biggest mountains.
+const HIGH: f64 = 2900.0;
 /// Not by a higher one this near.
 const APART: f64 = 6500.0;
 /// Cells looked at in a frame.

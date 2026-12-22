@@ -307,8 +307,8 @@ pub enum ServerMsg {
         yaw: Option<f32>,
         /// What a returning player keeps besides (`Kept`).
         kept: Option<Kept>,
-        /// Time of day as a fraction (0 midnight, 0.5 noon); it advances
-        /// one day per `DAY_SECONDS`.
+        /// The time in days (whole ones are midnights, 0.5 past noon); it
+        /// advances one per `DAY_SECONDS`.
         day: f64,
     },
     /// Every other player the client can see, replacing the last list.

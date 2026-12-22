@@ -38,6 +38,12 @@ struct Layers {
     sizes: [[f32; 4]; peaks::MOST],
 }
 
+/// How wide the aurora's pattern is before it repeats, as in clouds.wgsl,
+/// and the height its curtains hang down to: over all but the highest sky
+/// islands.
+const AURORA_TILE: f64 = 240_000.0;
+const AURORA_FOOT: f64 = 64_000.0;
+
 pub struct Clouds {
     march: wgpu::RenderPipeline,
     soft: wgpu::RenderPipeline,
@@ -481,15 +487,20 @@ impl Clouds {
         let mut out = Layers {
             field: [x, heap_height(most), z, 0.0],
             high: [cx, cz, px, pz],
-            // The billows rise 8 units a second; the aurora's slower yet.
-            glide: [turn(8.0 / PUFF_TILE), turn(0.00031), turn(0.00017), 0.0],
+            // The billows rise 8 units a second; the aurora goes sideways.
+            glide: [turn(8.0 / PUFF_TILE), turn(0.0011), turn(0.0007), 0.0],
             sun_at: [
                 sun_at[0],
                 sun_at[1],
                 if self.rays_show { rays } else { 0.0 },
                 0.0,
             ],
-            counts: [view.caps.len() as f32, 0.0, 0.0, 0.0],
+            counts: [
+                view.caps.len() as f32,
+                (cam.x / AURORA_TILE).rem_euclid(1.0) as f32,
+                (cam.z / AURORA_TILE).rem_euclid(1.0) as f32,
+                (AURORA_FOOT - cam.y) as f32,
+            ],
             caps: [[0.0; 4]; peaks::MOST],
             sizes: [[0.0; 4]; peaks::MOST],
         };

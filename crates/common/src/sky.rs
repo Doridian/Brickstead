@@ -7,6 +7,11 @@ use glam::Vec3;
 const NIGHT: Vec3 = Vec3::new(0.02, 0.03, 0.08);
 const DAY: Vec3 = Vec3::new(0.4, 0.6, 0.9);
 const DUSK: Vec3 = Vec3::new(0.9, 0.4, 0.15);
+/// Days from one full moon to the next: the first night's is full.
+pub const MONTH: f64 = 8.0;
+/// How much of red, green and blue sunlight the air scatters out of its
+/// way, straight down: low, it comes through many times as much.
+const SCATTERED: Vec3 = Vec3::new(0.045, 0.11, 0.26);
 /// Ambient light at night, relative to day.
 const NIGHT_LIGHT: f32 = 0.22;
 
@@ -22,6 +27,14 @@ pub struct Sky {
     pub dir: Vec3,
     /// How far the sky has turned, in radians: 0 at sunrise.
     pub angle: f32,
+    /// Sunlight's colour: white at noon, red as it comes in low.
+    pub light: Vec3,
+    /// How much of the low sun's colours there are in the sky, 0 to 1:
+    /// most just after sunset.
+    pub dusk: f32,
+    /// Towards the moon, which goes round slower than the sun and so is lit
+    /// from another side each night.
+    pub moon: Vec3,
 }
 
 fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
@@ -29,8 +42,19 @@ fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// The sky at `day`, a fraction of the day: 0 is midnight, 0.25 sunrise,
-/// 0.5 noon and 0.75 sunset.
+/// The colour of sunlight from a sun `up` (sine of its height).
+fn sunlight(up: f32) -> Vec3 {
+    let through = |up: f32| {
+        let air = 1.0 / (up.max(0.0) + 0.09);
+        (-SCATTERED * air).exp()
+    };
+    let c = through(up) / through(1.0);
+    // The eye takes it for a little whiter than it is.
+    (c / c.max_element()).lerp(Vec3::ONE, 0.05)
+}
+
+/// The sky at `day`, counted in days: whole ones are midnights, 0.25 past
+/// one sunrise, 0.5 noon and 0.75 sunset.
 pub fn at(day: f64) -> Sky {
     let angle = ((day.rem_euclid(1.0) - 0.25) * std::f64::consts::TAU) as f32;
     // Rises in the east (+x), tilted south a little so noon isn't flat.
@@ -41,7 +65,17 @@ pub fn at(day: f64) -> Sky {
     let colour = NIGHT
         .lerp(DAY, daylight)
         .lerp(DUSK, glow * daylight.max(0.3));
+    // How far round it's fallen behind the sun: half way when it's full.
+    let behind = (((day / MONTH).rem_euclid(1.0) + 0.5) * std::f64::consts::TAU) as f32;
+    let moon = Vec3::new(
+        (angle - behind).cos(),
+        (angle - behind).sin(),
+        0.35 * behind.cos(),
+    );
     Sky {
+        light: sunlight(up),
+        dusk: smoothstep(-0.34, -0.06, up) * smoothstep(0.34, 0.04, up),
+        moon: moon.normalize(),
         sun: dir * smoothstep(-0.05, 0.15, up),
         ambient: NIGHT_LIGHT + (1.0 - NIGHT_LIGHT) * daylight,
         colour,
@@ -66,7 +100,32 @@ mod tests {
         // Sunset glows: redder than blue.
         let dusk = at(0.75);
         assert!(dusk.colour.x > dusk.colour.z, "{:?}", dusk.colour);
-        // A day later it's the same.
-        assert_eq!(at(1.5), noon);
+        // A day later it's the same, but for the moon.
+        assert!((at(1.5).colour - noon.colour).length() < 1e-5);
+        assert!((at(1.5).sun - noon.sun).length() < 1e-5);
+    }
+
+    #[test]
+    fn low_sunlight_is_red() {
+        assert!(at(0.5).light.min_element() > 0.9);
+        let low = at(0.74).light;
+        assert!(low.x > 1.3 * low.y && low.y > low.z, "{low:?}");
+        assert_eq!(at(0.5).dusk, 0.0);
+        assert_eq!(at(0.0).dusk, 0.0);
+        assert!(at(0.75).dusk > 0.9 && at(0.776).dusk > 0.5);
+    }
+
+    #[test]
+    fn the_moon_wanes_and_waxes() {
+        // How much of its face is lit, each midnight.
+        let lit = |day: f64| {
+            let s = at(day);
+            0.5 - 0.5 * s.dir.dot(s.moon)
+        };
+        assert!(lit(0.0) > 0.99, "{}", lit(0.0));
+        assert!((lit(2.0) - 0.5).abs() < 0.1, "{}", lit(2.0));
+        assert!(lit(4.0) < 0.01, "{}", lit(4.0));
+        assert!((lit(6.0) - 0.5).abs() < 0.1, "{}", lit(6.0));
+        assert!(lit(8.0) > 0.99);
     }
 }

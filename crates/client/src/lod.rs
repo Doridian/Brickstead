@@ -96,6 +96,9 @@ pub struct LodMesh {
     pub origin: DVec3,
     pub scale: f32,
     pub mesh: SectionMesh,
+    /// Its lamps, for the night: where from the origin (units) and how
+    /// strong, negative for a fire (`Light` in lights.wgsl).
+    pub lights: Vec<[f32; 4]>,
 }
 
 fn is_water_top(q: &Quad) -> bool {
@@ -367,6 +370,22 @@ pub fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
         }
     }
 
+    let mut lights = Vec::new();
+    if !hell {
+        let size = key.span() as i64 * SECTION_SIZE as i64;
+        wg.beacons((ox, ox + size), (oz, oz + size), |b| {
+            // Over the land as it's drawn, which is coarser than it is.
+            let (i, j) = ((b.at.x - ox) / cell, (b.at.z - oz) / cell);
+            let ground = (h(i, j) as i64 + base) * cell;
+            lights.push([
+                (b.at.x - ox) as f32,
+                (b.at.y.max(ground + 20) - base * cell) as f32,
+                (b.at.z - oz) as f32,
+                if b.fire { -b.strength } else { b.strength },
+            ]);
+        });
+    }
+
     // Water last, for the renderer to draw it again (`water_quads`).
     quads.sort_by_key(is_water_top);
     LodMesh {
@@ -376,6 +395,7 @@ pub fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
             quads,
             ..Default::default()
         },
+        lights,
     }
 }
 
@@ -392,6 +412,7 @@ fn sky_mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
         origin: DVec3::new(ox as f64, 0.0, oz as f64),
         scale,
         mesh: SectionMesh::default(),
+        lights: Vec::new(),
     };
     // The slabs of each cell, with a one-cell border, from and to in
     // cells, which island's they are, and whether they're bare on top: a
@@ -588,6 +609,7 @@ fn sky_mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
             quads,
             ..Default::default()
         },
+        lights: Vec::new(),
     }
 }
 

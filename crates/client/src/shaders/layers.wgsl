@@ -12,7 +12,8 @@ struct Layers {
     // The sun on screen, from the top left corner; z: how strong its rays
     // are, 0 for none.
     sun_at: vec4<f32>,
-    // x: how many caps.
+    // x: how many caps. y, z: where the camera is in the aurora's pattern
+    // (wraps at 1). w: how high over it the aurora's foot is (units).
     counts: vec4<f32>,
     // The caps over mountain tops: middle (camera-relative) and thickness.
     caps: array<vec4<f32>, 16>,
@@ -43,6 +44,5 @@ fn heap_height(cover: f32) -> f32 {
 }
 
 fn sun_colour() -> vec3<f32> {
-    let low = smoothstep(-0.05, 0.3, normalize(g.sun_dir.xyz).y);
-    return mix(vec3(1.0, 0.55, 0.25), vec3(1.0, 0.96, 0.88), low);
+    return g.sunset.rgb;
 }

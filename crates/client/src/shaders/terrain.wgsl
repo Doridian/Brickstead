@@ -378,7 +378,13 @@ fn colour(in: VsOut) -> vec3<f32> {
         if in.face_edges_colour.z == MAGMA_COLOUR && in.side != 0.0 {
             col *= smoulder(base, in.rel) / max(base, vec3(1e-3));
         } else if is_crystal(base_a) {
-            col *= gem(base, in.rel, n, footprint) / max(base, vec3(1e-3));
+            var glow = gem(base, in.rel, n, footprint);
+            if in.scale > 1.0 {
+                // Far off it stands in for crystal one sees through, much of
+                // it dark: duller than it would be solid.
+                glow = 0.62 * mix(vec3(dot(glow, vec3(0.3, 0.5, 0.2))), glow, 0.72);
+            }
+            col *= glow / max(base, vec3(1e-3));
         } else {
             col *= g.refract.z;
         }
@@ -779,7 +785,7 @@ struct FarWater {
     deep: vec3<f32>,
     fresnel: f32,
     refl: vec3<f32>,
-    glint: f32,
+    glint: vec3<f32>,
     normal: vec3<f32>,
 }
 
@@ -793,14 +799,13 @@ fn far_water(in: VsOut, footprint: f32) -> FarWater {
     let refl = reflect(-to_eye, n);
     let sun_dir = normalize(g.sun.xyz + vec3(0.0, 1e-4, 0.0));
     let sun_strength = length(g.sun.xyz);
-    let towards = max(dot(refl, sun_dir), 0.0);
-    let glint = (pow(towards, 900.0) * 10.0 + pow(towards, 60.0) * 0.2) * sun_strength;
+    let glint = sun_on_water(refl, xz, footprint);
     let deep = WATER_DEEP * (g.sun.w * 1.5 + max(sun_dir.y, 0.0) * sun_strength + DARK);
     return FarWater(deep, fresnel, normalize(refl + vec3(0.0, rough, 0.0)), glint, n);
 }
 
 fn far_water_colour(w: FarWater, reflected: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
-    return fogged(w.deep * (1.0 - w.fresnel) + reflected * w.fresnel + vec3(w.glint), rel);
+    return fogged(w.deep * (1.0 - w.fresnel) + reflected * w.fresnel + w.glint, rel);
 }
 
 // Far terrain's water again, over itself, with what it reflects of the
@@ -874,6 +879,11 @@ fn water(in: VsOut, front: bool, footprint: f32) -> vec4<f32> {
             }
         } else {
             s += wave_slope(xz, g.water.x, footprint) * in.waters.y;
+        }
+        // Rain on it, if it's under the sky.
+        if g.weather.y > 0.0 {
+            let open = smoothstep(0.8, 0.98, light_at(in.rel, vec3(0.0, 1.0, 0.0), in.origin).x);
+            s += drop_rings(xz, footprint) * g.weather.y * (1.0 - g.weather.z) * open * 0.45;
         }
         n = normalize(vec3(-s.x, 1.0, -s.y));
         // Going white towards the lip of a fall (a top's open edges are
@@ -973,8 +983,7 @@ fn water(in: VsOut, front: bool, footprint: f32) -> vec4<f32> {
     let sunlit = sunlight(in.rel, vec3(0.0, 1.0, 0.0));
     let sun_dir = normalize(g.sun.xyz + vec3(0.0, 1e-4, 0.0));
     let sun_strength = length(g.sun.xyz);
-    let towards = max(dot(refl, sun_dir), 0.0);
-    let glint = (pow(towards, 900.0) * 10.0 + pow(towards, 60.0) * 0.2) * sun_strength * sunlit;
+    let glint = sun_on_water(refl, xz, footprint) * sunlit;
 
     // Light scattered back out of the water, and foam where it meets the
     // shore.
@@ -995,8 +1004,8 @@ fn water(in: VsOut, front: bool, footprint: f32) -> vec4<f32> {
         let scene = textureLoad(scene_colour, spx, 0).rgb;
         var body = scene * through + deep * (1.0 - through);
         body = mix(body, foam_colour, foam * select(0.6, 0.95, wall));
-        let rgb = body * (1.0 - fresnel) + (reflected * fresnel + vec3(glint)) * lit.x;
-        return vec4(mix(rgb, g.sky.rgb, fog), 1.0);
+        let rgb = body * (1.0 - fresnel) + (reflected * fresnel + glint) * lit.x;
+        return vec4(mix(rgb, haze_colour(in.rel), fog), 1.0);
     }
 
     // Without the scene: blend over it, premultiplied, always a little
@@ -1004,8 +1013,8 @@ fn water(in: VsOut, front: bool, footprint: f32) -> vec4<f32> {
     let foamy = foam * select(0.6, 0.95, wall);
     let cover = max(max(1.0 - dot(through, vec3(1.0 / 3.0)), 0.18), foamy);
     let own = mix(mix(deep, base * 0.5 * light, 0.5), foam_colour, foamy);
-    let rgb = own * cover * (1.0 - fresnel) + (reflected * fresnel + vec3(glint)) * lit.x;
+    let rgb = own * cover * (1.0 - fresnel) + (reflected * fresnel + glint) * lit.x;
     let alpha = 1.0 - (1.0 - cover) * (1.0 - fresnel);
     water_keep = (1.0 - alpha) * (1.0 - fog);
-    return vec4(mix(rgb, g.sky.rgb * alpha, fog), alpha);
+    return vec4(mix(rgb, haze_colour(in.rel) * alpha, fog), alpha);
 }
