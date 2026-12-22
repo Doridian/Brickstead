@@ -1126,10 +1126,15 @@ impl App {
             .filter(|b| superbrick_common::power::toggled(reg, b.kind.shape).is_some())
     }
 
+    /// Where we look from: not up and down with every stud walked over.
+    fn eye(&self) -> DVec3 {
+        self.camera.pos + DVec3::Y * self.fly.lag()
+    }
+
     /// Where the view is drawn from: the eye, or out behind or in front of
     /// it (stopping short of anything in the way).
     fn view_camera(&self) -> Camera {
-        let eye = self.camera.pos;
+        let eye = self.eye();
         let mut view = Camera {
             pos: eye,
             yaw: self.camera.yaw,
@@ -1169,7 +1174,7 @@ impl App {
     /// crosshair (seen from behind, that's along the view's line, which
     /// doesn't start at the eye).
     fn aim(&self) -> (DVec3, DVec3) {
-        let eye = self.camera.pos;
+        let eye = self.eye();
         let forward = self.camera.forward().as_dvec3().normalize();
         if self.view != View::Behind {
             return (eye, forward);
@@ -2028,6 +2033,7 @@ impl App {
             for (sound, volume) in sounds {
                 self.audio.play(sound, volume);
             }
+            self.audio.ambience(self.weather.ambience(view.here));
             let (sky, fog) = crate::weather::sky(sky, &view);
             let (sky, fog) = crate::weather::realm_sky(sky, fog, self.camera.pos.y);
             renderer.set_weather(view, fog);
@@ -2236,12 +2242,14 @@ impl ApplicationHandler<UserEvent> for App {
                     if pressed {
                         match code {
                             KeyCode::Enter | KeyCode::NumpadEnter => {
-                                if let Some(line) = self.chat.close() {
+                                if let Some(line) = self.chat.send() {
                                     self.say(line);
                                 }
                             }
                             KeyCode::Escape => drop(self.chat.close()),
                             KeyCode::Backspace => self.chat.backspace(),
+                            KeyCode::ArrowUp => self.chat.recall(true),
+                            KeyCode::ArrowDown => self.chat.recall(false),
                             _ => {
                                 if let Some(text) = &event.text {
                                     self.chat.type_text(text);

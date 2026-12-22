@@ -335,7 +335,10 @@ fn colour(in: VsOut) -> vec3<f32> {
     }
 
     let n = in.normal;
-
+    if in.face_edges_colour.z == ICE_COLOUR && face == 2u && in.scale > 1.0 {
+        // (Out in the open: it has no light of its own.)
+        return fogged(ice(in.rel, vec4(1.0, 0.0, 0.0, 0.0), footprint).rgb, in.rel);
+    }
 
     // Distance to the nearest real brick edge; edges of a quad that only
     // come from culling are ignored.
@@ -348,7 +351,8 @@ fn colour(in: VsOut) -> vec3<f32> {
     let gap = 1.0 - smoothstep(GAP - aa, GAP + aa, d);
     let bevel = 1.0 - smoothstep(0.0, BEVEL + aa, d);
 
-    var col = base * (1.0 - 0.25 * bevel) * (1.0 - 0.6 * gap);
+    let seam = seams(finish_of(base_a.a));
+    var col = base * (1.0 - 0.25 * bevel * seam) * (1.0 - 0.6 * gap * seam);
     // A brick's underside is hollow: a thin wall round the edge, tubes
     // where four studs meet (studs below clip in round them), and pins
     // along a brick one stud wide. On the brick's own bottom, whichever
@@ -373,7 +377,7 @@ fn colour(in: VsOut) -> vec3<f32> {
         shaded = GLOW_SHADED;
         if in.face_edges_colour.z == MAGMA_COLOUR && in.side != 0.0 {
             col *= smoulder(base, in.rel) / max(base, vec3(1e-3));
-        } else if in.face_edges_colour.z == CRYSTAL_PINK || in.face_edges_colour.z == CRYSTAL_BLUE {
+        } else if is_crystal(base_a) {
             col *= gem(base, in.rel, n, footprint) / max(base, vec3(1e-3));
         } else {
             col *= g.refract.z;
@@ -413,14 +417,39 @@ fn fs_ghost(in: VsOut) -> @location(0) vec4<f32> {
     return vec4(mix(colour(in), vec3(1.0), 0.25), 0.55);
 }
 
-// Glass: lit and faintly tinted, mostly see-through.
+// Glass: lit and faintly tinted, mostly see-through. Ice less so.
 @fragment
 fn fs_glass(in: VsOut) -> @location(0) vec4<f32> {
+    let footprint = max(length(fwidth(in.rel.xz)), 1e-3);
     let c = colour(in);
-    if blended_out(in.side, in.rel, in.clip.xy) {
+    let kind = in.face_edges_colour.z;
+    if is_crystal(colours[kind]) || blended_out(in.side, in.rel, in.clip.xy) {
         discard;
     }
-    return vec4(c, GLASS_ALPHA * through_water(in.rel, in.clip.xy));
+    let through = through_water(in.rel, in.clip.xy);
+    if kind == ICE_COLOUR {
+        if in.face_edges_colour.x == 2u && in.scale == 1.0 {
+            let i = ice(in.rel, light_at(in.rel, in.normal, in.origin), footprint);
+            return vec4(fogged(i.rgb, in.rel), i.a * through);
+        }
+        return vec4(c, 0.5 * through);
+    }
+    return vec4(c, GLASS_ALPHA * through);
+}
+
+// Crystal, drawn by itself: over the scene, which it shows bent.
+@fragment
+fn fs_crystal(in: VsOut) -> @location(0) vec4<f32> {
+    let aa = max(fwidth(in.local.x), fwidth(in.local.y));
+    let footprint = max(length(fwidth(in.rel.xz)), 1e-3);
+    let base = colours[in.face_edges_colour.z];
+    if !is_crystal(base) || blended_out(in.side, in.rel, in.clip.xy) {
+        discard;
+    }
+    let d = edge_distance(in.local, in.size, in.face_edges_colour.y);
+    // (Faint: these are only where one brick ends and the next begins.)
+    let ridge = 0.3 * (1.0 - smoothstep(0.0, 0.3 + aa, d));
+    return vec4(fogged_glow(crystal(base.rgb, in.rel, in.normal, ridge, max(footprint, aa), in.clip.xy), in.rel), 1.0);
 }
 
 // ---------------------------------------------------------------------------
@@ -434,7 +463,6 @@ fn fs_glass(in: VsOut) -> @location(0) vec4<f32> {
 // shore. Without a copy of the scene it blends over what's behind instead.
 
 @group(3) @binding(0) var scene_depth: texture_depth_2d;
-@group(3) @binding(1) var scene_colour: texture_2d<f32>;
 
 // How much of what's behind it the water last shaded lets show (besides
 // what the water itself takes out): less where it reflects the sky, is
@@ -510,7 +538,11 @@ fn fs_water(in: VsOut, @builtin(front_facing) front: bool) -> WaterOut {
             let near = 1.0 - smoothstep(0.5 * g.lod_fade.x, g.lod_fade.x, length(in.rel.xz));
             if g.refract.x > 0.5 && near > 0.0 {
                 let z = textureLoad(scene_depth, vec2<i32>(in.clip.xy), 0);
-                contact = near * exp(-max(view_depth(z) - view_depth(in.clip.z), 0.0) / 11.0);
+                // Straight down, so only where rock comes up through it: not
+                // all of a shallow pool's bed, as if it were seen through.
+                let ray = length(in.rel) / view_depth(in.clip.z);
+                let down = (view_depth(z) - view_depth(in.clip.z)) * ray * abs(normalize(in.rel).y);
+                contact = near * exp(-max(down, 0.0) / 0.7);
             }
             f = lava(in, contact, footprint);
         } else {
@@ -561,17 +593,20 @@ fn lava(in: VsOut, contact: f32, footprint: f32) -> vec4<f32> {
     let t = 6.4 * g.water.x;
     let xz = in.rel.xz + g.water.yz;
     let y = in.rel.y + g.refract.y;
-    // Ropes of it, sliding past each other.
+    // Ropes of it, sliding past each other: only a little longer than
+    // they're wide, however far it falls.
     let across = xz.x + xz.y;
-    let sway = 26.0 * (tiled_noise(vec2(across, y + 3.0 * t), 31.0) - 0.5);
-    let slow = tiled_noise(vec2((across + sway) * 3.0, y + 3.0 * t), 64.0);
-    let fast = tiled_noise(vec2((across - sway) * 5.0, y + 6.0 * t), 128.0);
+    let sway = 60.0 * (tiled_noise(vec2(across, y + 3.0 * t), 90.0) - 0.5);
+    let bob = 50.0 * (tiled_noise(vec2(across + 700.0, y + 4.0 * t), 110.0) - 0.5);
+    let slow = tiled_noise(vec2((across + sway) * 2.0, y + bob + 4.0 * t), 120.0);
+    let fast = tiled_noise(vec2((across - sway) * 2.0, y - bob + 6.0 * t), 260.0);
     let rope = slow * 0.6 + fast * 0.4;
-    // Skins of crust, torn as they're carried down.
-    let skin = smoothstep(0.52, 0.72, tiled_noise(vec2((across + sway) * 2.0, y + 4.0 * t), 90.0))
-        * (1.0 - smoothstep(6.0, 30.0, footprint));
+    // Flakes of crust carried down on it, torn apart as they go.
+    let fine = 1.0 - smoothstep(6.0, 30.0, footprint);
+    let flake = plates(vec2(across + 0.6 * sway, y + 0.4 * bob + 5.0 * t), 150.0);
+    let skin = smoothstep(0.10, 0.26, flake.x) * smoothstep(0.45, 0.7, flake.y + 0.5 * (slow - 0.5));
     let edge = 1.0 - smoothstep(0.0, 6.0, open_edge_distance(in, 15u));
-    let heat = 0.52 + 0.5 * rope + 0.12 * edge - 0.4 * skin;
+    let heat = 0.5 + 0.55 * rope + 0.1 * edge - 0.5 * mix(0.22, skin, fine);
     return vec4(fogged_glow(lava_glow(heat), in.rel), 1.0);
 }
 
@@ -627,14 +662,18 @@ fn aether(in: VsOut, footprint: f32) -> vec4<f32> {
     let to_eye = normalize(-in.rel);
     let rim = pow(1.0 - abs(dot(to_eye, n)), 2.0);
     let edge = 1.0 - smoothstep(0.0, 4.0, open_edge_distance(in, 15u));
-    let bright = (select(0.2, 0.45, wall) + select(0.42, 1.5, wall) * veil * veil + 0.4 * rim + 0.25 * edge) * left
+    var bright = (select(0.2, 0.45, wall) + select(0.42, 1.5, wall) * veil * veil + 0.4 * rim + 0.25 * edge) * left
         // Light gathers in the crests, and runs along their flanks.
         + 1.3 * pow(clamp(hang, 0.0, 1.2), 2.0) + 1.5 * pow(clamp(lean, 0.0, 1.0), 4.0);
+    // Looked down on, a lake of it is as deep as what it hangs from is high:
+    // a surface of light, not a window to the sky under it.
+    let over = select(0.0, 1.0, in.face_edges_colour.x == 3u && in.rel.y < 0.0);
+    bright += over * (0.55 + 0.9 * veil);
     // Bright grains carried up in it.
     let cell = vec2(across * 0.25, (y - 95.0 * t) * 0.09);
     let grain = step(0.965, cell_hash(floor(cell))) * (1.0 - smoothstep(0.1, 0.45, length(fract(cell) - 0.5)));
     let sparkle = grain * left * (1.0 - smoothstep(0.5, 3.0, footprint)) * select(0.0, 1.0, wall);
-    let alpha = clamp(bright * 0.42, 0.0, 0.8);
+    let alpha = clamp(bright * 0.42 + 0.45 * over, 0.0, mix(0.8, 0.94, over));
     let rgb = tone * bright * 0.62 + vec3(1.0, 0.95, 1.0) * sparkle;
     let fog = haze(in.rel);
     return vec4(mix(rgb, g.sky.rgb * alpha, fog * fog), alpha);
@@ -909,11 +948,13 @@ fn water(in: VsOut, front: bool, footprint: f32) -> vec4<f32> {
     }
     // Where far terrain takes over, its water lies just behind this: that's
     // not a shore, but the same deep water.
-    let far = length(in.rel.xz) > 0.5 * g.lod_fade.x && g.lod_fade.z > 0.0;
+    let far = nearly_far(in.rel) > 0.95;
     if far && thick < 6.0 + 0.012 * dist {
         thick = 1e5;
     }
-    let through = min(exp(-thick / WATER_CLEAR), SHALLOW);
+    // And short of there it's harder and harder to see into, so there's no
+    // ring where that ends.
+    let through = min(exp(-thick / WATER_CLEAR), SHALLOW) * (1.0 - nearly_far(in.rel));
 
     // The sky reflected, more of it towards grazing angles, and the sun.
     let rough = select(0.0, unseen_waves(xz, footprint, in.waters.y), in.face_edges_colour.x == 2u);
@@ -938,7 +979,7 @@ fn water(in: VsOut, front: bool, footprint: f32) -> vec4<f32> {
     // Light scattered back out of the water, and foam where it meets the
     // shore.
     // In a cave, only what light reaches it.
-    let glow = LAMP_LIGHT * lit.y * lit.y + CRYSTAL_LIGHT * lit.z * lit.z;
+    let glow = glow_of(lit);
     let light = (g.sun.w * 1.5 + max(sun_dir.y, 0.0) * sun_strength * sunlit) * lit.x * lit.x + DARK + dot(glow, vec3(0.33));
     let deep = WATER_DEEP * light;
     // A thin line of it where the water meets what's in it (the sea's

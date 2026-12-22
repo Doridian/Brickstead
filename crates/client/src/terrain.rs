@@ -2321,7 +2321,16 @@ mod tests {
         // Walks forward onto the ledge without jumping, off it again, and
         // stops at the wall, which is two bricks high.
         fly.key(KeyCode::KeyW, ElementState::Pressed);
-        run(&mut fly, &mut cam, 1.2);
+        // The view glides up after: never more than a little a frame.
+        let (mut seen, mut most) = (cam.pos.y, 0.0f64);
+        for _ in 0..72 {
+            run(&mut fly, &mut cam, 1.5 * dt as f64);
+            let now = cam.pos.y + fly.lag();
+            most = most.max((now - seen).abs());
+            seen = now;
+        }
+        assert!((0.5..3.0).contains(&most), "{most} in a frame");
+        assert!((seen - cam.pos.y).abs() < 0.5, "and gets there");
         assert!(
             (cam.pos.y - 162.0).abs() < 1e-6,
             "on the ledge: {}",

@@ -98,23 +98,31 @@ fn realm_tint() -> vec3<f32> {
 // Light from lamps and from glowing crystals at full strength.
 const LAMP_LIGHT = vec3(1.0, 0.72, 0.4) * 1.5;
 const CRYSTAL_LIGHT = vec3(0.75, 0.55, 1.0) * 1.2;
+// And from lava, which reaches twice as far: a lake of it lights the cave
+// it's in.
+const LAVA_LIGHT = vec3(1.0, 0.23, 0.03) * 8.0;
 // Faint light everywhere, so the darkest cave still shows its shapes.
 const DARK = 0.025;
 
-// A section's light (light.rs): sky, lamp and crystal light per 20-unit
-// cell, with a border of one cell. Draws without their own see daylight.
+// A section's light (light.rs): sky, lamp, crystal and lava light per
+// 20-unit cell, with a border of one cell. Draws without their own see daylight.
 @group(1) @binding(3) var light_tex: texture_3d<f32>;
 @group(1) @binding(4) var light_sampler: sampler;
 const LIGHT_CELL = 20.0;
 const LIGHT_DIM = 34.0;
 
-// Sky, lamp and crystal light (0..1) by a surface at `rel` (camera-
+// Sky, lamp, crystal and lava light (0..1) by a surface at `rel` (camera-
 // relative) facing `n`, in a draw whose origin is at `origin`: sampled half
 // a cell out from it, in the open.
-fn light_at(rel: vec3<f32>, n: vec3<f32>, origin: vec3<f32>) -> vec3<f32> {
+fn light_at(rel: vec3<f32>, n: vec3<f32>, origin: vec3<f32>) -> vec4<f32> {
     let p = rel - origin + n * (LIGHT_CELL * 0.5);
     let uvw = (p / LIGHT_CELL + 1.0) / LIGHT_DIM;
-    return textureSampleLevel(light_tex, light_sampler, uvw, 0.0).rgb;
+    return textureSampleLevel(light_tex, light_sampler, uvw, 0.0);
+}
+
+// What lamps, crystals and lava give by `light` (`light_at`).
+fn glow_of(light: vec4<f32>) -> vec3<f32> {
+    return LAMP_LIGHT * light.y * light.y + CRYSTAL_LIGHT * light.z * light.z + LAVA_LIGHT * light.w * light.w;
 }
 
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -245,6 +253,7 @@ const WATER_COLOUR = 11u;
 // The other fluids' (`colour::LAVA`, `colour::AETHER`).
 const LAVA_COLOUR = 75u;
 const AETHER_COLOUR = 76u;
+const ICE_COLOUR = 24u;
 // Half-molten rock (`colour::MAGMA`).
 const MAGMA_COLOUR = 42u;
 // How far (units) red, green and blue light get through the water before
@@ -257,6 +266,9 @@ const WATER_DEEP = vec3(0.015, 0.09, 0.13);
 // the water takes out (the water pass writes them; far, and all, where
 // there's none).
 @group(3) @binding(2) var water_near: texture_2d<f32>;
+
+// The scene as it was before what's see-through (water, glass) was drawn.
+@group(3) @binding(1) var scene_colour: texture_2d<f32>;
 
 // How much of glass at camera-relative `rel`, drawn at pixel `pix`, shows
 // through the water in front of it (glass is drawn after the water, so
@@ -811,7 +823,7 @@ fn sunlight(rel: vec3<f32>, n: vec3<f32>) -> f32 {
 // `light`: sky, lamp and crystal light there (see `light_at`). Sunlight
 // needs an open sky as well as the shadow map's say-so, which doesn't reach
 // far, so caves stay dark at any distance.
-fn shade(base: vec3<f32>, n: vec3<f32>, rel: vec3<f32>, light: vec3<f32>) -> vec3<f32> {
+fn shade(base: vec3<f32>, n: vec3<f32>, rel: vec3<f32>, light: vec4<f32>) -> vec3<f32> {
     return fogged(lit_colour(base, n, rel, light), rel);
 }
 
@@ -865,9 +877,10 @@ fn smoulder(base: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
     return mix(base, lava_glow(mix(0.4, 0.74, smoothstep(0.2, 0.85, heat))), 0.8);
 }
 
-// Colours that are crystal (colour.rs, `is_crystal`).
-const CRYSTAL_PINK = 34u;
-const CRYSTAL_BLUE = 35u;
+// Whether the palette entry `c` is crystal's (renderer.rs marks them so).
+fn is_crystal(c: vec4<f32>) -> bool {
+    return c.a > 2.5;
+}
 
 // How bright the shard of a crystal round `q` is (0..1), and what sets it
 // apart from others (0..1): it's cut up by three sets of slanting planes.
@@ -905,6 +918,103 @@ fn gem(base: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, footprint: f32) -> vec3<f3
     return c * (0.35 + 0.5 * g.refract.z);
 }
 
+// Where on the screen (pixels) camera-relative `rel` is, kept on it.
+fn pixel_of(rel: vec3<f32>) -> vec2<i32> {
+    let c = g.view_proj * vec4(rel, 1.0);
+    let uv = clamp(vec2(c.x, -c.y) / max(c.w, 1.0) * 0.5 + 0.5, vec2(0.0), vec2(0.9999));
+    return vec2<i32>(uv * g.screen.xy);
+}
+
+// Crystal seen up close, as glass: what's behind it bent and tinted by it,
+// split a little into colours; planes within it catching the light; and the
+// sky off its face. `ridge`: how much of an edge of it this is, `pix` the
+// pixel it's drawn at. Before fog.
+fn crystal(base: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ridge: f32, footprint: f32, pix: vec2<f32>) -> vec3<f32> {
+    let at = rel + vec3(g.water.y, g.refract.y, g.water.z);
+    let view = normalize(rel);
+    let seen = 1.0 - smoothstep(4.0, 14.0, footprint);
+    // Its face isn't quite flat: each shard lies its own way.
+    let front = shard(at);
+    let tilt = vec3(front.x, front.y, fract(front.x * 5.3 + front.y)) - 0.5;
+    let nn = normalize(n + tilt * 0.34 * seen);
+    let bent = refract(view, nn, 0.64);
+    // Where the view comes out again, by colour.
+    let deep = mix(16.0, 34.0, front.y);
+    let behind = vec3(
+        textureLoad(scene_colour, pixel_of(rel + bent * deep * 0.9), 0).r,
+        textureLoad(scene_colour, pixel_of(rel + bent * deep), 0).g,
+        textureLoad(scene_colour, pixel_of(rel + bent * deep * 1.1), 0).b,
+    );
+    let hue = base / max(max(base.r, max(base.g, base.b)), 1e-3);
+    // Some shards are thicker than others: deeper coloured, and darker.
+    let thick = mix(0.7, 0.4 + 1.3 * front.y, seen);
+    var c = behind * pow(max(hue, vec3(0.03)), vec3(thick)) * 1.05;
+    // The planes at its back, broken by the ones in front, glow from inside:
+    // enough to see by in the dark.
+    let back = shard(at + bent * deep);
+    let plane = mix(0.5, back.x, seen);
+    let phase = TAU * (back.y + g.water.x * (40.0 + floor(back.y * 5.0) * 8.0) / CLOCK);
+    let glint = smoothstep(0.93, 0.96, back.x) * seen * (0.5 + 0.5 * sin(phase));
+    c += base * (0.05 + 0.42 * plane * plane * plane) * (0.55 + 0.4 * g.refract.z) + (base + 0.12) * glint * 0.45;
+    // The sky off its face, and a bright streak or two as from windows.
+    let slant = 0.05 + 0.95 * pow(1.0 - abs(dot(view, nn)), 5.0);
+    let refl = reflect(view, nn);
+    c = c * (1.0 - slant) + sky_along(refl) * slant;
+    let lit = 0.12 + 0.6 * g.sun.w;
+    let pane = smoothstep(0.42, 0.46, refl.y) * (1.0 - smoothstep(0.60, 0.64, refl.y));
+    c += vec3(0.32) * pane * seen * lit * (0.3 + 0.7 * front.x);
+    let sun = normalize(g.sun_dir.xyz);
+    c += vec3(1.6) * pow(max(dot(refl, sun), 0.0), 180.0) * length(g.sun.xyz);
+    c += (base * 0.5 + 0.12) * ridge * 0.4;
+    // Water in front of it has the scene's say.
+    let here = textureLoad(scene_colour, vec2<i32>(pix), 0).rgb;
+    return mix(here, c, through_water(rel, pix));
+}
+
+// Ice, near and far the same: frosted in patches, with pale cracks through
+// it, and shining. The alpha is how much of it shows over what's under it:
+// all of it by where far terrain takes over, which shows nothing below.
+fn ice(rel: vec3<f32>, light: vec4<f32>, footprint: f32) -> vec4<f32> {
+    let xz = rel.xz + g.water.yz;
+    let wide = tiled_noise(xz, 37.0);
+    let mid = tiled_noise(xz, 110.0);
+    let frost = smoothstep(0.42, 0.72, 0.6 * wide + 0.4 * mid);
+    // Cracks: where a noise crosses its middle, wandering.
+    let warp = vec2(mid, wide) * 90.0;
+    let a = abs(tiled_noise(xz + warp, 41.0) - 0.5);
+    let b = abs(tiled_noise(xz * 2.0 - warp, 67.0) - 0.5);
+    let thin = 0.0012 + 0.0009 * footprint;
+    let cracks = max(1.0 - smoothstep(thin, 3.5 * thin, a), 0.6 * (1.0 - smoothstep(thin, 3.0 * thin, b)))
+        * 0.55 * (1.0 - smoothstep(10.0, 45.0, footprint));
+    // Wavy enough to break up what it mirrors.
+    let e = 6.0;
+    let bump = vec2(
+        tiled_noise(xz + vec2(e, 0.0), 290.0) - tiled_noise(xz - vec2(e, 0.0), 290.0),
+        tiled_noise(xz + vec2(0.0, e), 290.0) - tiled_noise(xz - vec2(0.0, e), 290.0),
+    ) * 0.10 * (1.0 - smoothstep(8.0, 40.0, footprint)) + (vec2(wide, mid) - 0.5) * 0.05;
+    let n = normalize(vec3(bump.x, 1.0, bump.y));
+    let body = mix(vec3(0.20, 0.42, 0.55), vec3(0.62, 0.76, 0.84), 0.25 + 0.75 * frost) * (0.85 + 0.3 * mid);
+    var c = lit_colour(mix(body, vec3(0.86, 0.93, 0.97), cracks), n, rel, light);
+    let view = normalize(rel);
+    let refl = reflect(view, n);
+    let shine = mix(1.0, 0.35, frost) * light.x * light.x;
+    let slant = (0.04 + 0.7 * pow(1.0 - clamp(-dot(view, n), 0.0, 1.0), 4.0)) * shine;
+    c = mix(c, sky_along(refl), slant);
+    let towards = max(dot(refl, normalize(g.sun_dir.xyz)), 0.0);
+    c += (vec3(3.0) * pow(towards, 500.0) + vec3(0.35) * pow(towards, 40.0)) * length(g.sun.xyz) * shine;
+    let near = max(0.5 + 0.35 * frost, max(cracks, slant));
+    return vec4(c, mix(near, 1.0, nearly_far(rel)));
+}
+
+// How close to where far terrain takes over `rel` is: 0 well before it, 1
+// there. What far terrain can't have fades out by it.
+fn nearly_far(rel: vec3<f32>) -> f32 {
+    if g.lod_fade.z == 0.0 {
+        return 0.0;
+    }
+    return smoothstep(0.42, 0.97, length(rel.xz) / g.lod_fade.x);
+}
+
 // `shade` without the fog.
 // How a brick's surface is moulded here (`colour::Finish`, whose numbers
 // come as the palette's alpha, negative): which way it's tipped, how much
@@ -931,6 +1041,12 @@ const TURF = 6u;
 const LEAF = 7u;
 const METAL = 8u;
 const POLISHED = 9u;
+
+// How much the seams between bricks of finish `kind` show, of plastic's:
+// leaves grow over them.
+fn seams(kind: u32) -> f32 {
+    return select(1.0, 0.16, kind == LEAF);
+}
 
 fn finish_of(alpha: f32) -> u32 {
     return select(0u, u32(-alpha + 0.5), alpha < -0.5);
@@ -1168,7 +1284,7 @@ fn tipped(n: vec3<f32>, slope: vec3<f32>) -> vec3<f32> {
 
 // The colour `base`, of finish `s`, lit: `n` is the way it faces with its
 // relief, `flat_n` without, which is what shadows go by.
-fn lit_surface(base: vec3<f32>, n: vec3<f32>, flat_n: vec3<f32>, rel: vec3<f32>, light: vec3<f32>, s: Skin) -> vec3<f32> {
+fn lit_surface(base: vec3<f32>, n: vec3<f32>, flat_n: vec3<f32>, rel: vec3<f32>, light: vec4<f32>, s: Skin) -> vec3<f32> {
     let sky = light.x;
     var sun = smoothstep(0.6, 0.95, sky);
     if sun > 0.0 && dot(flat_n, g.sun.xyz) > 0.0 {
@@ -1182,7 +1298,7 @@ fn lit_surface(base: vec3<f32>, n: vec3<f32>, flat_n: vec3<f32>, rel: vec3<f32>,
     let sky_light = (0.4 + 0.2 * n.y) * g.sun.w * round * round * realm_tint();
     // Lamps matter less out in the day, as they do to an eye used to it.
     let washed = 1.0 - 0.75 * g.sun.w * sky;
-    let glow = (LAMP_LIGHT * light.y * light.y + CRYSTAL_LIGHT * light.z * light.z) * washed;
+    let glow = glow_of(light) * washed;
     // (Relief faces the lamps, wherever they are, more or less.)
     let relief = 1.0 + 0.5 * (dot(n, flat_n) - 1.0);
     let diffuse = base * s.tone * (sky_light + 0.85 * sun * max(dot(n, g.sun.xyz), 0.0) + DARK + glow * relief);
@@ -1203,7 +1319,7 @@ fn lit_surface(base: vec3<f32>, n: vec3<f32>, flat_n: vec3<f32>, rel: vec3<f32>,
     return diffuse * (1.0 - 0.45 * s.metal * sky) + tint * ((vec3(glint) + around * seen) + lamps) * shine;
 }
 
-fn lit_colour(base: vec3<f32>, n: vec3<f32>, rel: vec3<f32>, light: vec3<f32>) -> vec3<f32> {
+fn lit_colour(base: vec3<f32>, n: vec3<f32>, rel: vec3<f32>, light: vec4<f32>) -> vec3<f32> {
     return lit_surface(base, n, n, rel, light, Skin(vec3(0.0), 1.0, 0.0, 1.0, 0.0, 0.0));
 }
 

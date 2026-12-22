@@ -9,6 +9,7 @@ struct Stud {
 
 @group(1) @binding(1) var<storage, read> studs: array<Stud>;
 
+// (Twice as many close by: renderer.rs changes this line.)
 const SEGMENTS = 12u;
 // Per segment: a side quad (6 vertices) and a top-cap triangle (3).
 const VERTS_PER_SEGMENT = 9u;
@@ -100,7 +101,7 @@ fn colour(in: VsOut) -> vec3<f32> {
         var glow = c.rgb;
         if in.colour == MAGMA_COLOUR && in.side != 0.0 {
             glow = smoulder(glow, in.rel);
-        } else if in.colour == CRYSTAL_PINK || in.colour == CRYSTAL_BLUE {
+        } else if is_crystal(c) {
             glow = gem(glow, in.rel, normalize(in.normal), footprint);
         } else {
             glow *= g.refract.z;
@@ -134,8 +135,19 @@ fn fs_ghost(in: VsOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_glass(in: VsOut) -> @location(0) vec4<f32> {
     let c = colour(in);
-    if blended_out(in.side, in.rel, in.clip.xy) {
+    if is_crystal(colours[in.colour]) || blended_out(in.side, in.rel, in.clip.xy) {
         discard;
     }
     return vec4(c, GLASS_ALPHA * through_water(in.rel, in.clip.xy));
+}
+
+// Crystal, as in terrain.wgsl.
+@fragment
+fn fs_crystal(in: VsOut) -> @location(0) vec4<f32> {
+    let footprint = max(length(fwidth(in.rel.xz)), 1e-3);
+    let base = colours[in.colour];
+    if !is_crystal(base) || blended_out(in.side, in.rel, in.clip.xy) {
+        discard;
+    }
+    return vec4(fogged_glow(crystal(base.rgb, in.rel, normalize(in.normal), 0.0, footprint, in.clip.xy), in.rel), 1.0);
 }

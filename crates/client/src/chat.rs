@@ -22,6 +22,11 @@ pub struct Chat {
     log: VecDeque<(Instant, String)>,
     /// The line being typed and when typing started, while typing.
     typing: Option<(String, Instant)>,
+    /// Lines typed before, the latest last; which of them is being typed
+    /// again (counting back from the latest), and what was there before.
+    said: Vec<String>,
+    recalled: usize,
+    draft: String,
 }
 
 impl Chat {
@@ -45,8 +50,45 @@ impl Chat {
     /// Stop typing; the line typed, if any.
     pub fn close(&mut self) -> Option<String> {
         let (line, _) = self.typing.take()?;
+        self.recalled = 0;
         let line = line.trim();
         (!line.is_empty()).then(|| line.to_string())
+    }
+
+    /// Stop typing and send the line: it's kept to be typed again.
+    pub fn send(&mut self) -> Option<String> {
+        let line = self.close()?;
+        if self.said.last() != Some(&line) {
+            self.said.push(line.clone());
+            if self.said.len() > KEEP {
+                self.said.remove(0);
+            }
+        }
+        Some(line)
+    }
+
+    /// Put the line said before this one (or, going forward again, after
+    /// it) back to be typed.
+    pub fn recall(&mut self, back: bool) {
+        let Some((line, _)) = &mut self.typing else {
+            return;
+        };
+        let to = if back {
+            (self.recalled + 1).min(self.said.len())
+        } else {
+            self.recalled.saturating_sub(1)
+        };
+        if to == self.recalled {
+            return;
+        }
+        if self.recalled == 0 {
+            self.draft = line.clone();
+        }
+        self.recalled = to;
+        *line = match to {
+            0 => std::mem::take(&mut self.draft),
+            n => self.said[self.said.len() - n].clone(),
+        };
     }
 
     /// Type `text` (control characters are left out).
@@ -133,6 +175,36 @@ mod tests {
         let word = "c".repeat(WRAP + 3);
         assert_eq!(wrap(&word), ["c".repeat(WRAP), "ccc".to_string()]);
         assert_eq!(wrap("hi"), ["hi"]);
+    }
+
+    #[test]
+    fn lines_said_come_back_with_the_arrows() {
+        let mut chat = Chat::default();
+        for line in ["one", "two", "two"] {
+            chat.open();
+            chat.type_text(line);
+            assert_eq!(chat.send().as_deref(), Some(line));
+        }
+        let typed = |c: &Chat| c.typing.as_ref().unwrap().0.clone();
+        chat.open();
+        chat.type_text("thr");
+        chat.recall(false);
+        assert_eq!(typed(&chat), "thr");
+        chat.recall(true);
+        assert_eq!(typed(&chat), "two");
+        chat.recall(true);
+        chat.recall(true);
+        assert_eq!(typed(&chat), "one");
+        chat.recall(false);
+        chat.recall(false);
+        assert_eq!(typed(&chat), "thr");
+        // Changed, it's a line of its own.
+        chat.recall(true);
+        chat.type_text("!");
+        assert_eq!(chat.send().as_deref(), Some("two!"));
+        chat.open();
+        chat.recall(true);
+        assert_eq!(typed(&chat), "two!");
     }
 
     #[test]

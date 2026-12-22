@@ -96,6 +96,12 @@ const GRAVITY: f64 = 1100.0;
 const JUMP_SPEED: f64 = 290.0;
 /// Ledges up to one brick high are stepped onto without jumping.
 const STEP: f64 = 12.0;
+/// The view takes about this long (seconds) to follow a step, and is never
+/// further off than this; off the ground for longer than `STEPPING`, it's
+/// a fall.
+const GLIDE: f64 = 0.09;
+const MAX_LAG: f64 = 16.0;
+const STEPPING: f64 = 0.15;
 /// In water: gravity is weaker, sinking is slow and Space swims up (units
 /// per second², per second, per second). Moving through it is slower.
 const WATER_GRAVITY: f64 = 250.0;
@@ -131,6 +137,11 @@ pub struct FlyController {
     /// Vertical speed while walking, units per second.
     fall: f64,
     on_ground: bool,
+    /// How far over the player's own height the view still is after a step
+    /// down (or under it, after one up), and how long since the ground was
+    /// last underfoot (seconds).
+    lag: f64,
+    aloft: f64,
     /// In water last step, and how far walked since the last footstep.
     wet: bool,
     stride: f64,
@@ -164,6 +175,8 @@ impl Default for FlyController {
             walking: false,
             fall: 0.0,
             on_ground: false,
+            lag: 0.0,
+            aloft: 0.0,
             wet: false,
             stride: 0.0,
             sounds: Vec::new(),
@@ -206,6 +219,7 @@ impl FlyController {
             walking: self.walking,
             fall: self.fall,
             on_ground: self.on_ground,
+            lag: self.lag,
             ..Self::default()
         };
     }
@@ -251,12 +265,19 @@ impl FlyController {
             self.walk(camera, flat.normalize_or_zero().as_dvec3(), dt as f64, t);
             return;
         }
+        self.lag = 0.0;
         let dir = flat + Vec3::Y * axis(self.up, self.down);
         let Some(dir) = dir.try_normalize() else {
             return;
         };
         let speed = self.speed * if self.sprint { 5.0 } else { 1.0 } * UNITS_PER_STUD as f32;
         camera.pos += (dir * speed * dt).as_dvec3();
+    }
+
+    /// How far over (or under) the player's eye the view is: it glides over
+    /// steps rather than jumping up and down them.
+    pub fn lag(&self) -> f64 {
+        self.lag
     }
 
     /// The construct being walked into, if one is.
@@ -296,6 +317,7 @@ impl FlyController {
             * if self.sprint { WALK_SPRINT } else { 1.0 }
             * if wet { SWIM_SLOWDOWN * thick } else { 1.0 };
         let step = dir * speed * dt;
+        let mut climbed = 0.0;
         let (mut moved, blocked, by) = physics::sweep_by(t, body, step);
         // Walk (or swim) up a ledge instead of into it.
         if (self.on_ground || wet) && (blocked[0] || blocked[2]) {
@@ -305,6 +327,7 @@ impl FlyController {
             let (down, _) = physics::sweep(t, raised.translate(across), -up);
             if across.length_squared() > moved.length_squared() + 1e-9 {
                 moved = up + across + down;
+                climbed = moved.y;
             }
         }
         // Still held up by a construct: push it.
@@ -335,6 +358,7 @@ impl FlyController {
         } else {
             if self.on_ground && self.up {
                 self.fall = JUMP_SPEED;
+                self.aloft = STEPPING;
             }
             self.fall -= GRAVITY * dt;
         }
@@ -361,6 +385,13 @@ impl FlyController {
             self.fall = 0.0;
         }
         camera.pos += moved + dy;
+        // Down a step or a few as well as up: a short drop off one is still
+        // walking, a jump or a fall isn't.
+        self.aloft = if self.on_ground { 0.0 } else { self.aloft + dt };
+        if self.aloft < STEPPING {
+            climbed += dy.y;
+        }
+        self.lag = (self.lag - climbed).clamp(-MAX_LAG, MAX_LAG) * (-dt / GLIDE).exp();
     }
 }
 

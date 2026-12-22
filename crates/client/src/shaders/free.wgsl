@@ -149,7 +149,8 @@ fn colour(in: VsOut) -> vec3<f32> {
     let base_a = colours[in.colour_edges & 0xffffu];
     let gap = 1.0 - smoothstep(GAP - aa, GAP + aa, d);
     let bevel = 1.0 - smoothstep(0.0, BEVEL + aa, d);
-    let col = base_a.rgb * (1.0 - 0.25 * bevel) * (1.0 - 0.6 * gap);
+    let seam = seams(finish_of(base_a.a));
+    let col = base_a.rgb * (1.0 - 0.25 * bevel * seam) * (1.0 - 0.6 * gap * seam);
     // Lamps glow (see terrain.wgsl).
     if base_a.a > 1.5 {
         shaded = GLOW_SHADED;
@@ -188,39 +189,29 @@ fn fs_mask(in: VsOut) -> @location(0) vec4<f32> {
     return vec4(1.0);
 }
 
-// Glass: lit and faintly tinted, mostly see-through. Crystal: glowing
-// from inside, clearer face on than at a slant, its facets' edges catching
-// the light and the planes at its back showing broken through its front.
+// Glass: lit and faintly tinted, mostly see-through.
 @fragment
 fn fs_glass(in: VsOut) -> @location(0) vec4<f32> {
     let c = colour(in);
+    if is_crystal(colours[in.colour_edges & 0xffffu]) || blended_out(in.side, in.rel, in.clip.xy) {
+        discard;
+    }
+    return vec4(c, GLASS_ALPHA * through_water(in.rel, in.clip.xy));
+}
+
+// Crystal, as in terrain.wgsl, its facets' edges catching the light.
+@fragment
+fn fs_crystal(in: VsOut) -> @location(0) vec4<f32> {
     let e = min(
         min(edge_distance(in.rel, in.c0, in.c1, true), edge_distance(in.rel, in.c1, in.c2, true)),
         min(edge_distance(in.rel, in.c2, in.c3, true), edge_distance(in.rel, in.c3, in.c0, true)),
     );
     let aa = fwidth(e);
-    if blended_out(in.side, in.rel, in.clip.xy) {
+    let footprint = max(length(fwidth(in.rel.xz)), 1e-3);
+    let base = colours[in.colour_edges & 0xffffu];
+    if !is_crystal(base) || blended_out(in.side, in.rel, in.clip.xy) {
         discard;
     }
-    let clear = through_water(in.rel, in.clip.xy);
-    let kind = in.colour_edges & 0xffffu;
-    if kind != CRYSTAL_PINK && kind != CRYSTAL_BLUE {
-        return vec4(c, GLASS_ALPHA * clear);
-    }
-    let base = colours[kind].rgb;
-    let view = normalize(in.rel);
-    let slant = pow(1.0 - abs(dot(view, in.normal)), 3.0);
-    // Where the view, bent going in, comes out at the back: which of the
-    // facets there it meets.
-    let bent = refract(view, in.normal, 0.62);
-    let turn = atan2(bent.z, bent.x) * 2.5 + (in.rel.y - in.origin.y) * 0.11;
-    let back = abs(fract(turn) - 0.5) * 2.0;
-    let facet = 0.55 + 0.75 * smoothstep(0.35, 0.65, back) + 0.35 * smoothstep(0.93, 1.0, back);
     let ridge = 1.0 - smoothstep(0.0, 0.35 + aa, e);
-    let sky = sky_along(reflect(view, in.normal));
-    var rgb = base * facet + base * 0.35 + (sky * 0.8 + 0.15) * slant + (base + 0.35) * ridge * 0.6;
-    let sun = normalize(g.sun.xyz + vec3(0.0, 1e-4, 0.0));
-    rgb += vec3(1.2) * pow(max(dot(reflect(view, in.normal), sun), 0.0), 60.0) * length(g.sun.xyz);
-    let alpha = clamp(0.5 + 0.2 * (facet - 0.55) + 0.4 * slant + 0.35 * ridge, 0.0, 0.96);
-    return vec4(fogged_glow(rgb, in.rel), alpha * clear);
+    return vec4(fogged_glow(crystal(base.rgb, in.rel, normalize(in.normal), ridge, footprint, in.clip.xy), in.rel), 1.0);
 }

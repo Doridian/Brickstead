@@ -9,7 +9,8 @@
 //! of three channels runs 0..=15: sky light, straight down from an open
 //! sky without fading (dimmed by water it passes), then one step less per
 //! cell sideways or around corners; and lamp and crystal light, 15 at the
-//! source and one less per cell.
+//! source and one less per cell. A fourth, lava's, starts at 31 and so
+//! reaches twice as far: there's a lot of it where there is any.
 //!
 //! A section's light is worked out with its mesh, from the same 3 × 3 × 3
 //! neighbourhood: light reaches at most 15 cells, so everything that can
@@ -38,9 +39,14 @@ pub const N: i32 = SECTION_SIZE / CELL;
 pub const DIM: usize = N as usize + 2;
 /// Brightest light level.
 pub const MAX: u8 = 15;
-/// Cells around a section that can still light it.
+/// Lava's brightest: as far as its neighbours can light a section from.
+pub const LAVA_MAX: u8 = N as u8 - 1;
+/// Cells around a section that can still light it, and with lava about.
 const MARGIN: i32 = MAX as i32 + 1;
+const LAVA_MARGIN: i32 = LAVA_MAX as i32 + 1;
 /// How far (units) light reaches: a change can relight this far around.
+/// (Lava's further, but what's left of it there is too little to see it
+/// change.)
 pub const REACH: i32 = MARGIN * CELL;
 
 /// Cell columns (bit `x + 32 z`) that something opaque in a section covers.
@@ -54,6 +60,7 @@ const SOLID: u32 = (1 << 20) - 1;
 const WATER: u32 = 1 << 20;
 const LAMP: u32 = 1 << 21;
 const CRYSTAL: u32 = 1 << 22;
+const LAVA: u32 = 1 << 23;
 
 /// Whether the solid sub-cells `m` cover the cell seen along some axis.
 fn opaque(m: u32) -> bool {
@@ -89,7 +96,7 @@ fn kind(c: Colour) -> Option<u32> {
     } else if c == colour::LAMP || c == colour::FLAME || c == colour::MAGMA {
         // Unlit lamps come recoloured (power.rs).
         Some(LAMP)
-    } else if c == colour::CRYSTAL_PINK || c == colour::CRYSTAL_BLUE {
+    } else if colour::is_crystal(c) {
         Some(CRYSTAL)
     } else {
         Some(0)
@@ -207,7 +214,7 @@ impl Grid {
                     UnitBox::new(IVec3::new(x, lo, z), IVec3::new(x + stud, hi, z + stud)),
                     match sp.fluid {
                         Fluid::Water => WATER,
-                        Fluid::Lava => LAMP,
+                        Fluid::Lava => LAVA,
                         Fluid::Aether => CRYSTAL,
                     },
                 );
@@ -232,22 +239,28 @@ pub fn roof(reg: &ShapeRegistry, section: &Section) -> Roof {
     out
 }
 
-/// A section's light, as `DIM`³ texels of RGBA: sky, lamp and crystal
-/// light (0..=255), and 255. `world` holds the section's neighbourhood.
+/// A section's light, as `DIM`³ texels of RGBA: sky, lamp, crystal and
+/// lava light (0..=255). `world` holds the section's neighbourhood.
 pub fn light(reg: &ShapeRegistry, world: &World, pos: SectionPos, roofs: &Roofs) -> Vec<u8> {
     // The section, the margin around it, and up to the top of the section
     // above (whose bricks shade it from straight above).
-    let lo = IVec3::splat(-MARGIN);
-    let size = IVec3::new(N + 2 * MARGIN, MARGIN + 2 * N, N + 2 * MARGIN);
+    let around = || {
+        let near = (-1..=1).flat_map(|z| (-1..=1).map(move |x| (x, z)));
+        near.flat_map(|(x, z)| (-1..=1).map(move |y| IVec3::new(x, y, z)))
+    };
+    let has_lava = around().any(|d| {
+        world.section(SectionPos(pos.0 + d)).is_some_and(|s| {
+            let mut columns = s.water().columns();
+            columns.any(|(_, _, spans)| spans.iter().any(|sp| sp.fluid == Fluid::Lava))
+        })
+    });
+    let margin = if has_lava { LAVA_MARGIN } else { MARGIN };
+    let lo = IVec3::splat(-margin);
+    let size = IVec3::new(N + 2 * margin, margin + 2 * N, N + 2 * margin);
     let mut grid = Grid::new(lo, size);
-    for dz in -1..=1 {
-        for dy in -1..=1 {
-            for dx in -1..=1 {
-                let d = IVec3::new(dx, dy, dz);
-                if let Some(s) = world.section(SectionPos(pos.0 + d)) {
-                    grid.add(reg, s, d * SECTION_SIZE);
-                }
-            }
+    for d in around() {
+        if let Some(s) = world.section(SectionPos(pos.0 + d)) {
+            grid.add(reg, s, d * SECTION_SIZE);
         }
     }
     let cells = &grid.cells;
@@ -284,19 +297,23 @@ pub fn light(reg: &ShapeRegistry, world: &World, pos: SectionPos, roofs: &Roofs)
     }
     flood(&mut sky, cells, &mut queue, size);
 
-    let mut glow = |flag: u32| {
+    let mut glow = |flag: u32, max: u8| {
         let mut levels = vec![0u8; len];
+        if flag == LAVA && !has_lava {
+            return levels;
+        }
         for (idx, &m) in cells.iter().enumerate() {
             if m & flag != 0 {
-                levels[idx] = MAX;
-                queue.push(MAX, idx);
+                levels[idx] = max;
+                queue.push(max, idx);
             }
         }
         flood(&mut levels, cells, &mut queue, size);
         levels
     };
-    let lamp = glow(LAMP);
-    let crystal = glow(CRYSTAL);
+    let lamp = glow(LAMP, MAX);
+    let crystal = glow(CRYSTAL, MAX);
+    let lava = glow(LAVA, LAVA_MAX);
 
     // The section and a border of one cell.
     let mut out = vec![0u8; DIM * DIM * DIM * 4];
@@ -307,7 +324,13 @@ pub fn light(reg: &ShapeRegistry, world: &World, pos: SectionPos, roofs: &Roofs)
                 let c = IVec3::new(x, y, z) - lo;
                 let idx = grid.index(c);
                 let solid = opaque(cells[idx]);
-                for (ch, levels) in [&sky, &lamp, &crystal].into_iter().enumerate() {
+                let channels = [
+                    (&sky, MAX),
+                    (&lamp, MAX),
+                    (&crystal, MAX),
+                    (&lava, LAVA_MAX),
+                ];
+                for (ch, (levels, max)) in channels.into_iter().enumerate() {
                     let mut v = levels[idx];
                     if solid {
                         let near = [
@@ -326,9 +349,8 @@ pub fn light(reg: &ShapeRegistry, world: &World, pos: SectionPos, roofs: &Roofs)
                             .unwrap_or(0)
                             .saturating_sub(1);
                     }
-                    out[texel + ch] = (v as u32 * 255 / MAX as u32) as u8;
+                    out[texel + ch] = (v as u32 * 255 / max as u32) as u8;
                 }
-                out[texel + 3] = 255;
                 texel += 4;
             }
         }
@@ -338,7 +360,7 @@ pub fn light(reg: &ShapeRegistry, world: &World, pos: SectionPos, roofs: &Roofs)
 
 /// Cells waiting to spread their light, by level.
 #[derive(Default)]
-struct Buckets([Vec<usize>; MAX as usize + 1]);
+struct Buckets([Vec<usize>; LAVA_MAX as usize + 1]);
 
 impl Buckets {
     fn push(&mut self, level: u8, idx: usize) {
@@ -351,7 +373,7 @@ impl Buckets {
 /// keeping the brightest.
 fn flood(levels: &mut [u8], cells: &[u32], queue: &mut Buckets, size: IVec3) {
     let (sx, sy, sz) = (size.x as usize, size.y as usize, size.z as usize);
-    for level in (2..=MAX).rev() {
+    for level in (2..=LAVA_MAX).rev() {
         let list = std::mem::take(&mut queue.0[level as usize]);
         for &idx in &list {
             if levels[idx] != level {
@@ -551,5 +573,35 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A pool of lava lights what's round it, twice as far as a lamp would,
+    /// and fading.
+    #[test]
+    fn lava_lights_the_cave_its_in() {
+        let reg = ShapeRegistry::builtin();
+        let mut world = World::new();
+        place(&mut world, &reg, "brick_2x4", [600, 0, 600], colour::ROCK);
+        let q = superbrick_common::water::Q;
+        for z in 0..4 {
+            for x in 0..4 {
+                let span = (40 * q, 60 * q, true, Fluid::Lava);
+                world.set_fluid(x, z, 0, 640 * q, &[span]);
+            }
+        }
+        let covered = [[u64::MAX; 16]; 9];
+        let l = light(&reg, &world, SectionPos(IVec3::ZERO), &covered);
+        let lava = |x, y, z| {
+            let i = ((x + 1) as usize + DIM * ((y + 1) as usize + DIM * (z + 1) as usize)) * 4;
+            l[i + 3]
+        };
+        assert_eq!(lava(0, 2, 0), 255);
+        assert!(
+            lava(10, 2, 0) > 150 && lava(20, 2, 0) > 60,
+            "{}",
+            lava(20, 2, 0)
+        );
+        assert!(lava(10, 2, 0) > lava(20, 2, 0));
+        assert_eq!(at(&l, 0, 2, 0), [0, 0, 0], "and only by lava's own");
     }
 }

@@ -24,7 +24,11 @@ const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// Studs shrink into the surface between these camera distances (units).
 const STUD_FADE: [f32; 2] = [1200.0, 1800.0];
 /// Vertices per stud; matches `studs.wgsl`.
-const STUD_VERTS: u32 = 12 * 9;
+const STUD_VERTS: u32 = STUD_SIDES * 9;
+/// How many sides a stud has: a few, or up close (nearer than this many
+/// units) twice as many.
+const STUD_SIDES: u32 = 12;
+const STUDS_CLOSE: f64 = 500.0;
 /// Stud indices take the low bits of `instance_index`; the draw slot the rest.
 const STUD_INDEX_BITS: u32 = 20;
 
@@ -373,6 +377,10 @@ pub struct Renderer {
     glass_terrain: wgpu::RenderPipeline,
     glass_free: wgpu::RenderPipeline,
     glass_studs: wgpu::RenderPipeline,
+    /// Crystal's quads, studs and free parts.
+    crystals: [wgpu::RenderPipeline; 3],
+    /// Studs up close.
+    studs_close: wgpu::RenderPipeline,
     /// The sun's shadow map, the depth-only pipeline drawing it and the
     /// bind group the lit passes read it through.
     shadow_view: wgpu::TextureView,
@@ -570,7 +578,7 @@ impl Renderer {
             })
             .zip(0..)
             .map(|([r, g, b, _], i)| {
-                // Alpha 2 marks a glowing colour.
+                // Alpha 2 marks a glowing colour, 3 crystal.
                 // One below nothing, the finish it's moulded with.
                 let c = superbrick_common::shape::Colour(i);
                 let glow = superbrick_common::colour::glows(c);
@@ -578,7 +586,14 @@ impl Renderer {
                     superbrick_common::colour::Finish::Gloss => 1.0,
                     f => -(f as u8 as f32),
                 };
-                [r, g, b, if glow { 2.0 } else { finish }]
+                let mark = if superbrick_common::colour::is_crystal(c) {
+                    3.0
+                } else if glow {
+                    2.0
+                } else {
+                    finish
+                };
+                [r, g, b, mark]
             })
             .collect();
         let colours = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -646,7 +661,7 @@ impl Renderer {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let daylight = light_texture(&device, &queue, 1, &[255, 0, 0, 255]);
+        let daylight = light_texture(&device, &queue, 1, &[255, 0, 0, 0]);
         let globals_bind = create_globals_bind(
             &device,
             &globals_layout,
@@ -742,8 +757,9 @@ impl Renderer {
         // (`water_near`), to be seen through it.
         let near_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("water near"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 2,
+            // The scene before it, and how far the water is.
+            entries: &[1, 2].map(|binding| wgpu::BindGroupLayoutEntry {
+                binding,
                 visibility: wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Texture {
                     sample_type: wgpu::TextureSampleType::Float { filterable: false },
@@ -751,7 +767,7 @@ impl Renderer {
                     multisampled: false,
                 },
                 count: None,
-            }],
+            }),
         });
         let glass_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("glass"),
@@ -919,6 +935,22 @@ impl Renderer {
             include_str!("shaders/common.wgsl"),
             include_str!("shaders/terrain.wgsl")
         );
+        let studs_close = {
+            let src = concat!(
+                include_str!("shaders/common.wgsl"),
+                include_str!("shaders/studs.wgsl")
+            );
+            let sides = |n: u32| format!("const SEGMENTS = {n}u;");
+            let src = src.replace(&sides(STUD_SIDES), &sides(2 * STUD_SIDES));
+            create_pipeline(
+                &device,
+                &layout,
+                target_format,
+                "studs close",
+                &src,
+                Pass::Scene,
+            )
+        };
         let studs_src = concat!(
             include_str!("shaders/common.wgsl"),
             include_str!("shaders/studs.wgsl")
@@ -955,6 +987,22 @@ impl Renderer {
             studs_src,
             Pass::Glass,
         );
+        // Crystal, among the glass: each draws only its own.
+        let crystals = [
+            ("crystal terrain", terrain_src),
+            ("crystal studs", studs_src),
+            ("crystal free", free_src),
+        ]
+        .map(|(label, src)| {
+            create_pipeline(
+                &device,
+                &glass_layout,
+                target_format,
+                label,
+                src,
+                Pass::Crystal,
+            )
+        });
         let overlay_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("overlay"),
             bind_group_layouts: &[Some(&globals_layout)],
@@ -1056,7 +1104,8 @@ impl Renderer {
                 },
             ],
         });
-        let (water_near, near_bind) = create_water_near(&device, &near_layout, &config);
+        let (water_near, near_bind) =
+            create_water_near(&device, &near_layout, &config, &scene_copy);
         let dof = create_dof_pipeline(
             &device,
             &globals_layout,
@@ -1150,6 +1199,8 @@ impl Renderer {
             glass_terrain,
             glass_free,
             glass_studs,
+            crystals,
+            studs_close,
             shadow_view,
             shadow_sun: Vec3::ZERO,
             shadow,
@@ -1197,8 +1248,12 @@ impl Renderer {
         self.scene_copy = create_scene(&self.device, &self.config);
         self.post
             .resize(&self.device, &self.scene, &self.scene_copy);
-        (self.water_near, self.near_bind) =
-            create_water_near(&self.device, &self.near_layout, &self.config);
+        (self.water_near, self.near_bind) = create_water_near(
+            &self.device,
+            &self.near_layout,
+            &self.config,
+            &self.scene_copy,
+        );
         (self.glow_mask, self.glow_bind) =
             create_glow_mask(&self.device, &self.glow_layout, &self.config);
         self.water_bind = create_water_bind(
@@ -2036,12 +2091,13 @@ impl Renderer {
         // Sections that may have studs within the fade distance: nearest
         // point of the section's box (studs may overhang by a brick).
         let stud_reach = STUD_FADE[1] as f64 + MAX_BRICK_EXTENT as f64;
-        let near_studs = |o: &[f32; 8]| {
+        let distance = |o: &[f32; 8]| {
             let size = SECTION_SIZE as f64;
             let d = glam::DVec3::new(o[0] as f64, o[1] as f64, o[2] as f64);
             let nearest = (-d).clamp(glam::DVec3::ZERO, glam::DVec3::splat(size));
-            (d + nearest).length() < stud_reach
+            (d + nearest).length()
         };
+        let near_studs = |o: &[f32; 8]| distance(o) < stud_reach;
         // Bricks reach up to their largest size past their section.
         let frustum = Frustum::new(globals_view_proj);
         let section_seen = |o: &[f32; 8]| {
@@ -2274,14 +2330,26 @@ impl Renderer {
                     pass.draw(0..g.cables, i..i + 1);
                 }
             }
-            pass.set_pipeline(&self.studs);
-            for (i, (_, section)) in draws.iter().enumerate() {
-                if section.studs == 0 || !near_studs(&offsets[i]) || !section_seen(&offsets[i]) {
-                    continue;
+            for close in [true, false] {
+                let verts = if close {
+                    pass.set_pipeline(&self.studs_close);
+                    2 * STUD_VERTS
+                } else {
+                    pass.set_pipeline(&self.studs);
+                    STUD_VERTS
+                };
+                for (i, (_, section)) in draws.iter().enumerate() {
+                    if section.studs == 0
+                        || (distance(&offsets[i]) < STUDS_CLOSE) != close
+                        || !near_studs(&offsets[i])
+                        || !section_seen(&offsets[i])
+                    {
+                        continue;
+                    }
+                    pass.set_bind_group(1, &section.bind, &[]);
+                    let first = (i as u32) << STUD_INDEX_BITS;
+                    pass.draw(0..verts, first..first + section.studs);
                 }
-                pass.set_bind_group(1, &section.bind, &[]);
-                let first = (i as u32) << STUD_INDEX_BITS;
-                pass.draw(0..STUD_VERTS, first..first + section.studs);
             }
             for (i, (_, g)) in moving.iter().enumerate() {
                 let i = moving_at + i as u32;
@@ -2434,17 +2502,18 @@ impl Renderer {
                 pass.draw(from..from + water * 6, i..i + 1);
             }
         }
+        // As it is now, for that and for crystal to bend.
+        encoder.copy_texture_to_texture(
+            self.scene.as_image_copy(),
+            self.scene_copy.as_image_copy(),
+            wgpu::Extent3d {
+                width: self.config.width,
+                height: self.config.height,
+                depth_or_array_layers: 1,
+            },
+        );
         // What's far off a little soft.
         if !underwater {
-            encoder.copy_texture_to_texture(
-                self.scene.as_image_copy(),
-                self.scene_copy.as_image_copy(),
-                wgpu::Extent3d {
-                    width: self.config.width,
-                    height: self.config.height,
-                    depth_or_array_layers: 1,
-                },
-            );
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("dof"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -2520,36 +2589,34 @@ impl Renderer {
             // (Water was drawn in its own pass, before this one.)
             // Glass, after water.
             pass.set_bind_group(3, &self.near_bind, &[]);
-            pass.set_pipeline(&self.glass_terrain);
-            for (i, (_, section)) in draws.iter().enumerate() {
-                if section.glass_quads == 0 || !section_seen(&offsets[i]) {
-                    continue;
-                }
-                pass.set_bind_group(1, &section.bind, &[]);
-                let from = (section.quads + section.clear_quads) * 6;
-                let i = i as u32;
-                pass.draw(from..from + section.glass_quads * 6, i..i + 1);
-            }
-            pass.set_pipeline(&self.glass_studs);
-            for (i, (_, section)) in draws.iter().enumerate() {
-                if section.glass_studs == 0
-                    || !near_studs(&offsets[i])
-                    || !section_seen(&offsets[i])
-                {
-                    continue;
-                }
-                pass.set_bind_group(1, &section.bind, &[]);
-                let first = ((i as u32) << STUD_INDEX_BITS) + section.studs + section.clear_studs;
-                pass.draw(0..STUD_VERTS, first..first + section.glass_studs);
-            }
-            // Crystals and what's round of glass, likewise.
-            pass.set_pipeline(&self.glass_free);
             let still = (draws.iter().enumerate())
                 .filter(|&(i, _)| section_seen(&offsets[i]))
                 .map(|(i, (_, g))| (i as u32, *g));
             let moved = (moving.iter().enumerate()).map(|(i, (_, g))| (moving_at + i as u32, *g));
-            for (i, g) in still.chain(moved) {
-                if g.glass_free > 0 {
+            let seen: Vec<(u32, &GpuSection)> = still.chain(moved).collect();
+            // Crystal first, solid as far as the rest goes; then glass.
+            let [quads, studs, free] = &self.crystals;
+            for [quads, studs, free] in [
+                [quads, studs, free],
+                [&self.glass_terrain, &self.glass_studs, &self.glass_free],
+            ] {
+                pass.set_pipeline(quads);
+                for &(i, g) in seen.iter().filter(|(_, g)| g.glass_quads > 0) {
+                    pass.set_bind_group(1, &g.bind, &[]);
+                    let from = (g.quads + g.clear_quads) * 6;
+                    pass.draw(from..from + g.glass_quads * 6, i..i + 1);
+                }
+                pass.set_pipeline(studs);
+                for &(i, g) in seen.iter().filter(|(_, g)| g.glass_studs > 0) {
+                    if near_studs(&offsets[i as usize]) {
+                        pass.set_bind_group(1, &g.bind, &[]);
+                        let first = (i << STUD_INDEX_BITS) + g.studs + g.clear_studs;
+                        pass.draw(0..STUD_VERTS, first..first + g.glass_studs);
+                    }
+                }
+                // What's round, and cut crystals.
+                pass.set_pipeline(free);
+                for &(i, g) in seen.iter().filter(|(_, g)| g.glass_free > 0) {
                     pass.set_bind_group(1, &g.bind, &[]);
                     pass.draw(
                         (g.all_free() - g.glass_free) * 6..g.all_free() * 6,
@@ -2917,6 +2984,8 @@ enum Pass {
     Ghost,
     /// Glass: like `Ghost`, with `fs_glass`.
     Glass,
+    /// Crystal: opaque, showing what's behind it itself (`fs_crystal`).
+    Crystal,
     /// Screen overlay: drawn on top, alpha-blended.
     Overlay,
 }
@@ -2926,7 +2995,7 @@ fn create_pipeline(
     layout: &wgpu::PipelineLayout,
     format: wgpu::TextureFormat,
     label: &str,
-    source: &'static str,
+    source: &str,
     pass: Pass,
 ) -> wgpu::RenderPipeline {
     let scene = pass == Pass::Scene;
@@ -2950,7 +3019,7 @@ fn create_pipeline(
         },
         depth_stencil: Some(wgpu::DepthStencilState {
             format: DEPTH_FORMAT,
-            depth_write_enabled: Some(scene),
+            depth_write_enabled: Some(scene || pass == Pass::Crystal),
             depth_compare: Some(if tested {
                 wgpu::CompareFunction::Greater
             } else {
@@ -2965,13 +3034,14 @@ fn create_pipeline(
             entry_point: Some(match pass {
                 Pass::Ghost => "fs_ghost",
                 Pass::Glass => "fs_glass",
+                Pass::Crystal => "fs_crystal",
                 Pass::Scene | Pass::Overlay => "fs_main",
             }),
             compilation_options: Default::default(),
             targets: &[Some(wgpu::ColorTargetState {
                 format,
                 blend: match pass {
-                    Pass::Scene => None,
+                    Pass::Scene | Pass::Crystal => None,
                     Pass::Ghost | Pass::Glass | Pass::Overlay => {
                         Some(wgpu::BlendState::ALPHA_BLENDING)
                     }
@@ -3409,7 +3479,9 @@ fn create_water_near(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     config: &wgpu::SurfaceConfiguration,
+    scene_copy: &wgpu::Texture,
 ) -> (wgpu::TextureView, wgpu::BindGroup) {
+    let scene = scene_copy.create_view(&Default::default());
     let view = device
         .create_texture(&wgpu::TextureDescriptor {
             label: Some("water near"),
@@ -3430,10 +3502,10 @@ fn create_water_near(
     let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("water near"),
         layout,
-        entries: &[wgpu::BindGroupEntry {
-            binding: 2,
-            resource: wgpu::BindingResource::TextureView(&view),
-        }],
+        entries: &[(1, &scene), (2, &view)].map(|(binding, view)| wgpu::BindGroupEntry {
+            binding,
+            resource: wgpu::BindingResource::TextureView(view),
+        }),
     });
     (view, bind)
 }
@@ -3664,8 +3736,12 @@ mod tests {
             (common, "CURRENT_SIDE", crate::water::CURRENT_SIDE as f64),
             (common, "LIGHT_CELL", crate::light::CELL as f64),
             (common, "LIGHT_DIM", crate::light::DIM as f64),
-            (common, "CRYSTAL_PINK", colour::CRYSTAL_PINK.0 as f64),
-            (common, "CRYSTAL_BLUE", colour::CRYSTAL_BLUE.0 as f64),
+            (common, "ICE_COLOUR", colour::ICE.0 as f64),
+            (
+                include_str!("shaders/studs.wgsl"),
+                "SEGMENTS",
+                STUD_SIDES as f64,
+            ),
             (clouds, "CLOUD_BASE", CLOUD_BASE),
         ] {
             assert_eq!(shader_const(source, name), ours, "{name}");

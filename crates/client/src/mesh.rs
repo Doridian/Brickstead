@@ -269,9 +269,15 @@ pub fn mesh_section_with(
             .expect("world holds a shape the registry does not know")
     };
 
-    // Opaque faces, then water, then glass.
+    // Opaque faces, then water, then glass and crystal.
     let mut layers: [HashMap<(u8, i32), Side>; 3] = Default::default();
-    let layer = |c| if is_glass(c) { 2 } else { is_clear(c) as usize };
+    let layer = |c| {
+        if is_glass(c) || is_crystal(c) {
+            2
+        } else {
+            is_clear(c) as usize
+        }
+    };
     let mut free = Vec::new();
     let mut extent: Option<UnitBox> = None;
     for (_, brick) in section.iter() {
@@ -423,7 +429,11 @@ pub fn mesh_section_with(
             // Opaque boxes hide any face against them, see-through ones
             // only see-through faces; one not drawn, none.
             let Some(colour) = colour else { continue };
-            let hides = if is_clear(colour) { 1.. } else { 0.. };
+            let hides = if is_clear(colour) || is_crystal(colour) {
+                1..
+            } else {
+                0..
+            };
             for (face, plane, rect) in faces(b.translate(at)) {
                 for planes in &mut layers[hides.clone()] {
                     if let Some(side) = planes.get_mut(&(face ^ 1, plane)) {

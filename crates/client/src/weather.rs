@@ -19,7 +19,7 @@ use superbrick_common::world::World;
 use superbrick_common::worldgen::biome::climate;
 use superbrick_common::worldgen::realms;
 
-use crate::sound::{RAIN_EVERY, Rng, Sound};
+use crate::sound::{Ambience, Rng, Sound};
 
 /// Looks along each side of the grid around the camera, and units
 /// between them.
@@ -87,7 +87,10 @@ pub struct WeatherState {
     next_strike: f64,
     /// Thunder on its way: seconds until it's heard, and how near.
     thunder: Vec<(f64, f32)>,
-    rain_in: f32,
+    /// How much of what's overhead is roof (0 to 1), and as it's heard,
+    /// easing over to that.
+    roofed: f32,
+    muffled: f32,
     rng: Rng,
     /// Each section's highest solid tops per roof cell column (units up
     /// from its origin; -1 for none), and what it was then.
@@ -103,6 +106,9 @@ fn smoothstep(e0: f64, e1: f64, x: f64) -> f64 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// How far round (roof cells) a roof matters to how rain is heard.
+const ROOFED: i64 = 4;
+
 /// Cells across a section.
 const SECTION_CELLS: usize = (superbrick_common::lattice::SECTION_SIZE as i64 / ROOF_CELL) as usize;
 
@@ -117,7 +123,8 @@ impl WeatherState {
             strike: None,
             next_strike: 3.0,
             thunder: Vec::new(),
-            rain_in: 0.0,
+            roofed: 0.0,
+            muffled: 0.0,
             rng: Rng::default(),
             tops: HashMap::new(),
             roofs_at: None,
@@ -185,14 +192,8 @@ impl WeatherState {
             self.lightning(dt, cam, here, &mut sounds);
         }
         let here = shelter(here, cam.y);
-        // Rain you can hear, out of doors or in.
-        let rain = here[1] * (1.0 - here[2]);
-        self.rain_in -= dt as f32;
-        if rain > 0.05 && self.rain_in <= 0.0 {
-            self.rain_in = RAIN_EVERY;
-            sounds.push((Sound::Rain, 0.25 + 0.75 * rain));
-        }
         let roofs = world.and_then(|(reg, w)| self.roofs(dt, cam, reg, w));
+        self.muffled += (self.roofed - self.muffled) * (1.0 - (-dt / 0.4).exp()) as f32;
         let drift = DVec3::new(weather::WIND.0, 0.0, weather::WIND.1) * clock.0;
         let flash = self.strike.map_or(0.0, |s| flash(s.age)) * left;
         (
@@ -208,6 +209,24 @@ impl WeatherState {
             },
             sounds,
         )
+    }
+
+    /// How loud each ambience is now: rain by how hard it falls, softer
+    /// under a roof, and the wind of storms and snow. Snow itself makes no
+    /// sound.
+    /// (`here` as in [`View`].)
+    pub fn ambience(&self, here: [f32; 4]) -> [f32; Ambience::ALL.len()] {
+        let [_, rain, snow, storm] = here;
+        // Even a little snow in it is seen as snow.
+        let wet = rain * (1.0 - smoothstep(0.1, 0.5, snow as f64) as f32);
+        let white = rain - wet;
+        let out = 1.0 - self.muffled;
+        let mut volumes = [0.0; Ambience::ALL.len()];
+        volumes[Ambience::Patter as usize] = wet.sqrt() * (0.12 + 0.88 * out);
+        volumes[Ambience::Downpour as usize] = wet * wet * (0.3 + 0.7 * out);
+        volumes[Ambience::Wind as usize] =
+            (0.45 * white + 0.5 * storm + 0.12 * wet).min(0.9) * (0.35 + 0.65 * out);
+        volumes.map(|v| if v < 0.004 { 0.0 } else { v })
     }
 
     /// Strikes in stormy weather nearby, and their thunder.
@@ -331,6 +350,16 @@ impl WeatherState {
             }
         }
         self.tops.retain(|p, _| keep.contains(p));
+        // Over the few metres round the camera.
+        let (mut over, mut all) = (0.0, 0.0);
+        for dz in -ROOFED..=ROOFED {
+            for dx in -ROOFED..=ROOFED {
+                let (x, z) = (cell.0 - x0 + dx, cell.1 - z0 + dz);
+                all += 1.0;
+                over += (out[(z * n + x) as usize] as f64 > cam.y) as i32 as f32;
+            }
+        }
+        self.roofed = over / all;
         Some((
             DVec3::new((x0 * ROOF_CELL) as f64, 0.0, (z0 * ROOF_CELL) as f64),
             out,
@@ -497,7 +526,26 @@ mod tests {
             let (view, sounds) = w.update(1.0 / 30.0, DVec3::ZERO, clear, None);
             assert_eq!(view.flash, 0.0);
             assert!(sounds.is_empty());
+            assert_eq!(w.ambience(view.here), [0.0; 3]);
         }
+    }
+
+    /// Rain patters and pours, less so under a roof; snow only has wind.
+    #[test]
+    fn rain_and_snow_are_heard_apart() {
+        let mut w = WeatherState::new(3);
+        let [patter, pour, wind] = w.ambience([1.0, 1.0, 0.0, 0.0]);
+        assert!(patter > 0.9 && pour > 0.9 && wind < 0.2);
+        let drizzle = w.ambience([1.0, 0.2, 0.0, 0.0]);
+        assert!(drizzle[0] > 5.0 * drizzle[1]);
+        for snow in [0.5, 1.0] {
+            let [patter, pour, wind] = w.ambience([1.0, 1.0, snow, 0.0]);
+            assert!(patter == 0.0 && pour == 0.0 && wind > 0.3);
+        }
+        w.muffled = 1.0;
+        let inside = w.ambience([1.0, 1.0, 0.0, 0.0]);
+        assert!(inside[0] < 0.2 && inside[1] < 0.4);
+        assert_eq!(w.ambience([0.0; 4]), [0.0; 3]);
     }
 
     /// The realms have no weather, to see or hear, whatever it does in the
@@ -516,6 +564,7 @@ mod tests {
                 assert_eq!(view.here, [0.0; 4], "at {y}");
                 assert!(view.flash == 0.0 && view.strike.is_none(), "at {y}");
                 assert!(sounds.is_empty(), "at {y}: {sounds:?}");
+                assert_eq!(w.ambience(view.here), [0.0; 3], "at {y}");
             }
         }
     }
