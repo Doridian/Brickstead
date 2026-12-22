@@ -290,16 +290,17 @@ pub fn light(reg: &ShapeRegistry, world: &World, pos: SectionPos, roofs: &Roofs)
                         level -= 1;
                     }
                     sky[idx] = level;
-                    queue.push(level, idx);
                 }
             }
         }
     }
+    queue_edges(&sky, &mut queue, size);
     flood(&mut sky, cells, &mut queue, size);
 
+    let kinds = cells.iter().fold(0, |all, m| all | m);
     let mut glow = |flag: u32, max: u8| {
         let mut levels = vec![0u8; len];
-        if flag == LAVA && !has_lava {
+        if kinds & flag == 0 {
             return levels;
         }
         for (idx, &m) in cells.iter().enumerate() {
@@ -365,6 +366,31 @@ struct Buckets([Vec<usize>; LAVA_MAX as usize + 1]);
 impl Buckets {
     fn push(&mut self, level: u8, idx: usize) {
         self.0[level as usize].push(idx);
+    }
+}
+
+/// Queue the lit cells that can brighten another: those beside something
+/// darker. Out in the open that's next to none of them.
+fn queue_edges(levels: &[u8], queue: &mut Buckets, size: IVec3) {
+    let size = size.as_usizevec3().to_array();
+    let steps = [1, size[0], size[0] * size[1]];
+    let mut idx = 0;
+    for k in 0..size[2] {
+        for j in 0..size[1] {
+            for i in 0..size[0] {
+                let level = levels[idx];
+                let at = [i, j, k];
+                let edge = level >= 2
+                    && (0..3).any(|a| {
+                        (at[a] > 0 && levels[idx - steps[a]] < level - 1)
+                            || (at[a] + 1 < size[a] && levels[idx + steps[a]] < level - 1)
+                    });
+                if edge {
+                    queue.push(level, idx);
+                }
+                idx += 1;
+            }
+        }
     }
 }
 
@@ -603,5 +629,43 @@ mod tests {
         );
         assert!(lava(10, 2, 0) > lava(20, 2, 0));
         assert_eq!(at(&l, 0, 2, 0), [0, 0, 0], "and only by lava's own");
+    }
+
+    /// Queueing only cells beside darker ones comes to the same as queueing
+    /// them all.
+    #[test]
+    fn only_the_edges_of_shade_need_spreading() {
+        let size = IVec3::new(9, 7, 8);
+        let len = (size.x * size.y * size.z) as usize;
+        let mut rng = crate::sound::Rng::default();
+        for _ in 0..200 {
+            let cells: Vec<u32> = (0..len)
+                .map(|_| match rng.next() {
+                    r if r < 0.25 => SOLID,
+                    r if r < 0.35 => WATER,
+                    _ => 0,
+                })
+                .collect();
+            let start: Vec<u8> = cells
+                .iter()
+                .map(|&m| {
+                    let lit = m != SOLID && rng.next() < 0.6;
+                    if lit {
+                        MAX - (rng.next() * 3.0) as u8
+                    } else {
+                        0
+                    }
+                })
+                .collect();
+            let (mut all, mut some) = (start.clone(), start.clone());
+            let mut queue = Buckets::default();
+            for (i, &l) in start.iter().enumerate().filter(|(_, l)| **l > 1) {
+                queue.push(l, i);
+            }
+            flood(&mut all, &cells, &mut queue, size);
+            queue_edges(&some, &mut queue, size);
+            flood(&mut some, &cells, &mut queue, size);
+            assert_eq!(all, some);
+        }
     }
 }
