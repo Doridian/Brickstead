@@ -93,7 +93,8 @@ struct Globals {
     // xyz: towards the moon. w: how much of its face is lit.
     moon: vec4<f32>,
     // x: how wet the ground is. y: how thick (per unit) a snowstorm is, z:
-    // how hard it blows (0 to 1). w: 1 if it's sand.
+    // how hard it blows (0 to 1). w: what of
+    // (`weather::Grit`): 0 snow, 1 sand, 2 embers, 3 ash.
     wet: vec4<f32>,
 };
 
@@ -223,7 +224,95 @@ fn shore_point(i: vec2<i32>) -> vec2<f32> {
     if any(i < vec2(0)) || any(i >= vec2(CURRENT_SIDE)) {
         return vec2(0.0);
     }
-    return wave_cells[WAVE_SIDE * WAVE_SIDE + CURRENT_SIDE * CURRENT_SIDE + i.y * CURRENT_SIDE + i.x].xy;
+    let p = wave_cells[WAVE_SIDE * WAVE_SIDE + CURRENT_SIDE * CURRENT_SIDE + i.y * CURRENT_SIDE + i.x].xy;
+    // (How far off the land it is goes with the ice.)
+    return vec2(p.x, p.y - 2.0 * floor(0.5 * p.y));
+}
+
+// How far (units, up to 400) the sea at camera-relative `xz` is off the
+// land; 0 off the grid.
+fn offshore(xz: vec2<f32>) -> f32 {
+    if g.currents.w == 0.0 {
+        return 0.0;
+    }
+    let f = (xz - g.currents.xy) / g.currents.z - 0.5;
+    let c = floor(f);
+    let t = f - c;
+    let i = vec2<i32>(c);
+    let a = mix(offshore_point(i), offshore_point(i + vec2(1, 0)), t.x);
+    let b = mix(offshore_point(i + vec2(0, 1)), offshore_point(i + vec2(1, 1)), t.x);
+    return mix(a, b, t.y);
+}
+
+fn offshore_point(i: vec2<i32>) -> f32 {
+    if any(i < vec2(0)) || any(i >= vec2(CURRENT_SIDE)) {
+        return 0.0;
+    }
+    return floor(0.5 * wave_cells[WAVE_SIDE * WAVE_SIDE + CURRENT_SIDE * CURRENT_SIDE + i.y * CURRENT_SIDE + i.x].y);
+}
+
+// The waves that roll in to the shore at camera-relative `xz`: how high
+// (units) they raise the sea, and how foamy they are (0 to 1). Each comes
+// up steep in front, breaks as it nears the land and runs on in as foam
+// that thins out behind it. Only seen: what floats rides the swell alone.
+fn breakers(xz: vec2<f32>) -> vec2<f32> {
+    let near = 1.0 - smoothstep(1300.0, 1800.0, length(xz));
+    if near <= 0.0 {
+        return vec2(0.0);
+    }
+    let off = offshore(xz);
+    if off <= 20.0 || off >= 395.0 {
+        return vec2(0.0);
+    }
+    // Not in one line all along the shore: some of it's earlier, and
+    // some hardly has any, by turns.
+    let p = (xz + g.water.yz) * (TAU / WAVE_PERIOD);
+    let along = sin(dot(p, vec2(5.0, 3.0))) + sin(dot(p, vec2(-4.0, 9.0)) + 1.7);
+    let turn = 0.6 + 0.4 * sin(dot(p, vec2(7.0, -6.0)) + g.water.x * TAU / 40.0);
+    // One every 5 s, 230 units apart. (Whole numbers of them in CLOCK.)
+    let u = fract(off / 230.0 + g.water.x / 5.0 + 0.4 * along);
+    var most = 0.0;
+    for (var i = 0; i < 4; i++) {
+        most += g.swell[i].z;
+    }
+    let strong = near * turn * (1.0 - ice_at(xz));
+    let ridge = smoothstep(0.0, 0.24, u) * (1.0 - smoothstep(0.24, 0.8, u));
+    let high = (3.0 + 0.4 * most) * smoothstep(40.0, 130.0, off) * (1.0 - smoothstep(230.0, 390.0, off));
+    let broken = 1.0 - smoothstep(120.0, 240.0, off);
+    let foam = smoothstep(0.08, 0.2, u) * (1.0 - smoothstep(0.22, 0.95, u)) * broken
+        * smoothstep(20.0, 50.0, off) * mix(0.65, 1.0, smoothstep(6.0, 20.0, most));
+    return vec2(high * ridge, foam) * strong;
+}
+
+// How foamy the open sea is at camera-relative `xz`: in a wind the highest
+// crests break, and leave foam behind them.
+fn whitecaps(xz: vec2<f32>) -> f32 {
+    var most = 0.0;
+    for (var i = 0; i < 4; i++) {
+        most += g.swell[i].z;
+    }
+    let wind = smoothstep(9.0, 22.0, most);
+    if wind <= 0.0 {
+        return 0.0;
+    }
+    let back = normalize(g.swell[0].xy);
+    let crest = swell_height(xz) / most;
+    let passed = swell_height(xz + back * 160.0) / most;
+    return wind * max(smoothstep(0.12, 0.6, crest), 0.6 * smoothstep(0.15, 0.7, passed)) * (1.0 - ice_at(xz));
+}
+
+// Foam `much` of it (0 to 1) as lace: all of it where there's most, broken
+// up into strings and bubbles where there's less. (`footprint`: units a
+// pixel covers.)
+fn lace(at: vec2<f32>, much: f32, footprint: f32) -> f32 {
+    if much <= 0.01 {
+        return 0.0;
+    }
+    let drawn = (at + 9.0 * vec2(sin(at.y * 0.021), sin(at.x * 0.017)));
+    let web = abs(foam_noise(drawn * 0.055) - 0.5) * 2.0;
+    let fine = foam_noise(drawn * 0.21);
+    let n = mix(1.0 - 0.7 * web - 0.45 * fine, 0.45, smoothstep(4.0, 14.0, footprint));
+    return smoothstep(1.0 - much, 1.35 - 0.8 * much, n + 0.1 * much);
 }
 
 // How far the swell raises open water at camera-relative `xz`.

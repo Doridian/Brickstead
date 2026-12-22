@@ -49,6 +49,16 @@ pub struct Strike {
     pub seed: f32,
 }
 
+/// What's drawn falling and blowing as snow is. (Numbered as in
+/// `weather.wgsl`.)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Grit {
+    Snow = 0,
+    Sand = 1,
+    Ember = 2,
+    Ash = 3,
+}
+
 /// What the renderer needs.
 #[derive(Clone, Debug)]
 pub struct View {
@@ -75,8 +85,8 @@ pub struct View {
     pub wet: f32,
     /// How hard a snowstorm blows here, 0 to 1.
     pub blizzard: f32,
-    /// And how much of that is sand.
-    pub sand: f32,
+    /// What blows in it, or falls as snow does.
+    pub grit: Grit,
     /// Smooth clouds over mountain tops, nearest first.
     pub caps: Vec<crate::peaks::Cap>,
 }
@@ -111,17 +121,15 @@ pub struct WeatherState {
     secs: f64,
     snowed: [f64; 2],
     wet: Option<f64>,
-    sand: Option<f32>,
+    /// How hard sand, and embers, blow and how much ash falls, eased.
+    grits: Option<[f32; 3]>,
     peaks: crate::peaks::Peaks,
 }
 
-/// The weather `here` with `sand` blowing in it: as a snowstorm, instead
-/// of any rain.
-fn sanded(here: [f32; 4], sand: f32) -> [f32; 4] {
-    if sand <= 0.01 {
-        return here;
-    }
-    [here[0], here[1].max(sand), 1.0, here[3].max(sand)]
+/// The weather `here` with `much` grit in it, blowing as `hard`: as snow, or
+/// a snowstorm, instead of any rain.
+fn blown(here: [f32; 4], much: f32, hard: f32) -> [f32; 4] {
+    [here[0], here[1].max(much), 1.0, here[3].max(hard)]
 }
 
 /// How hard it storms with snow (or sand) in the weather `here` (cover, rain, snow,
@@ -163,7 +171,7 @@ impl WeatherState {
             secs: 0.0,
             snowed: [0.0; 2],
             wet: None,
-            sand: None,
+            grits: None,
             peaks: Default::default(),
         }
     }
@@ -224,16 +232,37 @@ impl WeatherState {
         }
         let dry = shelter(here, cam.y);
         // Sand blows as snow does, but for its colour.
-        let to = weather::sand(self.seed, cam.x, cam.z, clock.0, clock.1);
-        let sand = self.sand.unwrap_or(to);
-        let sand = sand + (to - sand) * (1.0 - (-dt / EASE).exp()) as f32;
-        self.sand = Some(sand);
-        let sand = shelter([0.0, sand, 0.0, 0.0], cam.y)[1];
-        let here = sanded(dry, sand);
+        // So do embers and ash in the depths.
+        let sand = weather::sand(self.seed, cam.x, cam.z, clock.0, clock.1);
+        let deep = realms::depth(cam.y).1;
+        let (fire, ash) = if deep > 0.0 {
+            weather::depths(self.seed, cam.x, cam.z, clock.0, clock.1)
+        } else {
+            (0.0, 0.0)
+        };
+        let to = [sand, fire, ash];
+        let k = (1.0 - (-dt / EASE).exp()) as f32;
+        let was = self.grits.unwrap_or(to);
+        let grits: [f32; 3] = std::array::from_fn(|i| was[i] + (to[i] - was[i]) * k);
+        self.grits = Some(grits);
+        let sand = shelter([0.0, grits[0], 0.0, 0.0], cam.y)[1];
+        let fire = grits[1] * deep;
+        let ash = 0.4 * grits[2] * deep;
+        let (here, grit) = if fire > 0.02 {
+            (blown(dry, fire, fire), Grit::Ember)
+        } else if ash > 0.02 {
+            (blown(dry, ash, 0.0), Grit::Ash)
+        } else if sand > 0.01 {
+            (blown(dry, sand, sand), Grit::Sand)
+        } else {
+            (dry, Grit::Snow)
+        };
         let blizzard = blizzard(here);
         // Snow comes down softly, or is driven along in a storm.
         let b = blizzard as f64;
-        self.snowed[0] += dt * crate::sky_gpu::SNOW_SPEED * (1.0 + 1.4 * b);
+        // Embers go up instead.
+        let down = if grit == Grit::Ember { -0.9 } else { 1.0 };
+        self.snowed[0] += down * dt * crate::sky_gpu::SNOW_SPEED * (1.0 + 1.4 * b);
         self.snowed[1] += dt * weather::WIND.0 * (0.6 + 3.6 * b);
         let rain = (dry[1] * (1.0 - dry[2])).clamp(0.0, 1.0) as f64;
         let wet = self.wet.unwrap_or(rain.min(1.0 / SOAK) * SOAK);
@@ -262,7 +291,7 @@ impl WeatherState {
                 // (It's the land that's wet: not what's up in the realms.)
                 wet: wet as f32 * left,
                 blizzard,
-                sand: if sand > 0.01 { 1.0 } else { 0.0 },
+                grit,
                 caps,
             },
             sounds,
@@ -492,8 +521,10 @@ pub fn sky(mut sky: crate::sky::Sky, view: &View) -> (crate::sky::Sky, f32) {
     sky.light = sky.light.lerp(Vec3::ONE, 0.7 * overcast * overcast);
     // In a snowstorm all there is to see is snow.
     // (Or sand.)
-    let white = Vec3::new(0.72, 0.76, 0.82).lerp(Vec3::new(0.60, 0.37, 0.17), view.sand)
-        * sky.ambient.powi(2);
+    let white = match view.grit {
+        Grit::Sand => Vec3::new(0.60, 0.37, 0.17),
+        _ => Vec3::new(0.72, 0.76, 0.82),
+    } * sky.ambient.powi(2);
     sky.colour = sky.colour.lerp(white, 0.85 * view.blizzard);
     sky.sun *= 1.0 - view.blizzard;
     sky.dusk *= 1.0 - 0.8 * view.blizzard;
@@ -501,6 +532,19 @@ pub fn sky(mut sky: crate::sky::Sky, view: &View) -> (crate::sky::Sky, f32) {
     sky.colour += Vec3::new(0.55, 0.6, 0.8) * f * 0.6;
     sky.ambient += f * 0.8;
     (sky, 1.0 + 3.0 * rain)
+}
+
+/// The depths' `sky` in a storm of embers: all aglow, and flickering.
+pub fn firelight(mut sky: crate::sky::Sky, view: &View) -> crate::sky::Sky {
+    if view.grit != Grit::Ember {
+        return sky;
+    }
+    let t = view.secs as f32;
+    let flicker = 1.0 + 0.10 * (t * 2.3).sin() * (t * 3.7).cos() + 0.05 * (t * 9.1).sin();
+    let glow = Vec3::new(0.36, 0.065, 0.010) * flicker;
+    sky.colour = sky.colour.lerp(glow, 0.9 * view.blizzard);
+    sky.ambient *= 1.0 + 0.25 * view.blizzard * flicker;
+    sky
 }
 
 /// The weather `here` (cover, rain, snow, storm) as it is at height `y`: it

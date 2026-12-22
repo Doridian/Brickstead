@@ -1354,7 +1354,7 @@ impl Server {
         let reply = match (words.next(), words.next()) {
             (Some("help"), _) => {
                 self.clients[i].send(ServerMsg::Chat(
-                    "commands: /time [noon|midnight|dawn|dusk|0-1], /weather [clear|cloudy|rain|storm|snowstorm|sandstorm], /find [desert|meadow|...], /who, /tp x y z (metres)".into()
+                    "commands: /time [noon|midnight|dawn|dusk|0-1], /weather [clear|cloudy|rain|storm|snowstorm|sandstorm|firestorm], /find [desert|meadow|...], /who, /tp x y z (metres)".into()
                 ));
                 // (Nobody to run on one's own computer.)
                 if !op || self.clients[i].proven.is_none() {
@@ -1397,7 +1397,14 @@ impl Server {
             (Some("weather"), None) => {
                 let at = self.clients[i].pos.unwrap_or_default();
                 if realms::weather(at.y) < 0.5 {
-                    "there's no weather here".into()
+                    let forced = self.forced.map(|f| f.0);
+                    let secs = self.weather_secs();
+                    match weather::depths(self.seed, at.x, at.z, secs, forced) {
+                        _ if realms::depth(at.y).1 < 0.5 => "there's no weather here".into(),
+                        (fire, _) if fire > 0.4 => "the weather here is firestorm".into(),
+                        (_, ash) if ash > 0.4 => "ash is falling here".into(),
+                        _ => "it's quiet here, for down here".into(),
+                    }
                 } else {
                     let look = weather::at(
                         self.seed,
@@ -1428,7 +1435,9 @@ impl Server {
                     self.chat(format!("{name} made the weather {kind} for a while"));
                     return;
                 }
-                None => "usage: /weather [clear|cloudy|rain|storm|snowstorm|sandstorm]".into(),
+                None => {
+                    "usage: /weather [clear|cloudy|rain|storm|snowstorm|sandstorm|firestorm]".into()
+                }
             },
             (Some(other), first) => {
                 let args: Vec<&str> = first.into_iter().chain(words).collect();

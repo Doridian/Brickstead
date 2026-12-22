@@ -159,6 +159,38 @@ fn with_moon(col: vec3<f32>, dir: vec3<f32>, night: f32, above: f32) -> vec3<f32
     return mix(col + halo, shown, on * above);
 }
 
+// Shooting stars over the sky islands: one now and then, and every few
+// minutes a shower of them.
+fn falling_stars(dir: vec3<f32>) -> vec3<f32> {
+    let shower = smoothstep(0.55, 0.95, sin(g.water.x * TAU / 250.0));
+    var out = vec3(0.0);
+    for (var i = 0; i < 6; i++) {
+        // Each its own beat of 2.5 s, whole numbers of them in CLOCK.
+        let beat = g.water.x / 2.5 + f32(i) * 0.37;
+        let n = floor(beat);
+        let h = fract(sin(vec4(1.0, 2.0, 3.0, 4.0) * (n * 12.99 + f32(i) * 78.23 + 3.7)) * 43758.5453);
+        if h.w > mix(0.05, 0.85, shower) {
+            continue;
+        }
+        let age = (beat - n) * 2.5 / (0.5 + 0.5 * h.z);
+        if age > 1.0 {
+            continue;
+        }
+        // From up there somewhere, all falling about the same way.
+        let a = h.x * TAU;
+        let from_ = normalize(vec3(cos(a), 0.35 + 1.1 * h.y, sin(a)));
+        let way = normalize(cross(from_, normalize(vec3(0.3, 1.0, 0.8 * (h.z - 0.5)))));
+        let head = normalize(from_ + way * (0.5 * age));
+        let tail = normalize(from_ + way * (0.5 * age - 0.16 * min(age * 4.0, 1.0)));
+        let line = head - tail;
+        let k = clamp(dot(dir - tail, line) / max(dot(line, line), 1e-6), 0.0, 1.0);
+        let off = length(dir - tail - line * k);
+        let bright = k * k * smoothstep(0.0, 0.1, age) * (1.0 - smoothstep(0.6, 1.0, age));
+        out += mix(vec3(0.5, 0.7, 1.0), vec3(1.0, 0.95, 0.85), k) * bright * exp(-off * off / (0.0016 * 0.0016)) * 2.2;
+    }
+    return out;
+}
+
 @fragment
 fn fs_main(in: SkyOut) -> @location(0) vec4<f32> {
     // The near plane is at depth 1 with reversed depth.
@@ -176,10 +208,12 @@ fn fs_main(in: SkyOut) -> @location(0) vec4<f32> {
     // (Both worked out where they show: `fwidth` in there is of a
     // uniform branch.)
     if g.realm.x > 0.0 {
-        col = mix(col, space_sky(dir), g.realm.x);
+        col = mix(col, space_sky(dir), g.realm.x) + falling_stars(dir) * g.realm.x;
     }
     if g.realm.y > 0.0 {
-        return vec4(mix(col, hell_sky(dir), g.realm.y), 1.0);
+        // (Hidden in a storm of embers.)
+        let deep = mix(hell_sky(dir), g.sky.rgb, 1.0 - exp(-snowed_under(9000.0)));
+        return vec4(mix(col, deep, g.realm.y), 1.0);
     }
     col += vec3(0.9, 0.92, 1.0) * stars(dir) * night * above;
 

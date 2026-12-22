@@ -98,7 +98,11 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
         let fade = 1.0 - smoothstep(0.5 * g.lod_fade.x, g.lod_fade.x, length(rel));
         swell = share * fade;
         let still = rel.y;
+        let at_sea = abs(rel.y - g.shore.x) < 0.5;
         rel.y += surge(rel.xz, share) * fade * rides_surge(rel);
+        if at_sea {
+            rel.y += breakers(rel.xz).x * fade;
+        }
         // Wakes and splashes, smoothed to suit the 40-unit quads; flat at
         // the shore (where the swell is too), so the water meets it.
         rel.y += min(swell * 3.0, 1.0) * waves_at(rel.xz).y * (1.0 - ice_at(rel.xz));
@@ -879,6 +883,17 @@ fn water(in: VsOut, front: bool, footprint: f32) -> vec4<f32> {
             }
         } else {
             s += wave_slope(xz, g.water.x, footprint) * in.waters.y;
+            // Out on the sea crests break in a wind, and by the shore the
+            // waves rolling in do.
+            if in.waters.y > SMALL_WATER + 0.01 || shore_at(in.rel.xz) > 0.5 {
+                let roll = breakers(in.rel.xz);
+                if roll.x > 0.0 {
+                    let e = 10.0;
+                    s += vec2(breakers(in.rel.xz + vec2(e, 0.0)).x - roll.x, breakers(in.rel.xz + vec2(0.0, e)).x - roll.x) / e;
+                }
+                let caps = whitecaps(in.rel.xz) * in.waters.x;
+                churn = max(churn, 0.95 * lace(xz, max(roll.y, caps), footprint));
+            }
         }
         // Rain on it, if it's under the sky.
         if g.weather.y > 0.0 {

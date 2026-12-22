@@ -22,6 +22,8 @@ pub enum Weather {
     Snowstorm,
     /// Sand blowing, whatever the climate.
     Sandstorm,
+    /// A storm of embers, down in the depths; fair above.
+    Firestorm,
 }
 
 /// How the weather looks at a place: how much of the sky is cloud (0 to
@@ -110,14 +112,29 @@ pub fn snow(seed: u64, p: glam::DVec3, forced: Option<Weather>) -> f32 {
     cold.max(high) as f32
 }
 
+/// The depths' own weather at (x, z) at `secs`: how hard a storm of embers
+/// blows, and how much ash falls (0 to 1 each), unless the weather's
+/// `forced`.
+pub fn depths(seed: u64, x: f64, z: f64, secs: f64, forced: Option<Weather>) -> (f32, f32) {
+    if let Some(w) = forced {
+        return ((w == Weather::Firestorm) as u8 as f32, 0.0);
+    }
+    // (Its fronts are smaller than those above.)
+    let front = |salt| front(seed ^ salt, 3.0 * x, 3.0 * z, secs);
+    let fire = smoothstep(0.2, 0.36, front(0xf1e5));
+    let ash = smoothstep(-0.05, 0.25, front(0xa54)) * (1.0 - fire);
+    (fire as f32, ash as f32)
+}
+
 impl Weather {
-    pub const ALL: [Weather; 6] = [
+    pub const ALL: [Weather; 7] = [
         Self::Clear,
         Self::Cloudy,
         Self::Rain,
         Self::Storm,
         Self::Snowstorm,
         Self::Sandstorm,
+        Self::Firestorm,
     ];
 
     pub fn name(self) -> &'static str {
@@ -128,6 +145,7 @@ impl Weather {
             Self::Storm => "storm",
             Self::Snowstorm => "snowstorm",
             Self::Sandstorm => "sandstorm",
+            Self::Firestorm => "firestorm",
         }
     }
 
@@ -138,7 +156,7 @@ impl Weather {
     /// How it looks when forced.
     pub fn look(self) -> Look {
         let (cover, rain, storm) = match self {
-            Self::Clear => (0.15, 0.0, 0.0),
+            Self::Clear | Self::Firestorm => (0.15, 0.0, 0.0),
             Self::Cloudy => (0.7, 0.0, 0.0),
             Self::Sandstorm => (0.4, 0.0, 0.0),
             Self::Rain => (0.92, 0.7, 0.0),
@@ -212,6 +230,23 @@ mod tests {
         assert!(share(Weather::Rain) > 0.06, "{count:?}");
         assert!(share(Weather::Storm) > 0.015, "{count:?}");
         assert!(share(Weather::Sandstorm) > 0.004, "{count:?}");
+        // The depths have both of theirs, and quiet.
+        let deep: Vec<_> = (0..3600)
+            .map(|i| {
+                depths(
+                    7,
+                    (i % 60) as f64 * 9000.0,
+                    (i / 60) as f64 * 9000.0,
+                    50.0,
+                    None,
+                )
+            })
+            .collect();
+        let part = |f: &dyn Fn(&(f32, f32)) -> bool| {
+            deep.iter().filter(|d| f(d)).count() as f64 / deep.len() as f64
+        };
+        assert!((0.05..0.35).contains(&part(&|d| d.0 > 0.5)));
+        assert!((0.1..0.6).contains(&part(&|d| d.1 > 0.5)));
         // A place's weather changes, slowly: a minute later it's nearly
         // the same.
         let a = wetness(7, 1000.0, 2000.0, 100.0);
@@ -223,6 +258,11 @@ mod tests {
         );
         for w in Weather::ALL {
             assert_eq!(Weather::by_name(w.name()), Some(w));
+            let (fire, ash) = depths(7, 0.0, 0.0, 0.0, Some(w));
+            assert_eq!((fire > 0.5, ash), (w == Weather::Firestorm, 0.0));
+            if w == Weather::Firestorm {
+                continue;
+            }
             let snow = snow(7, glam::DVec3::ZERO, Some(w));
             let sand = sand(7, 0.0, 0.0, 0.0, Some(w));
             assert_eq!(Weather::of(w.look(), snow, sand), w);

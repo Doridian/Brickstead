@@ -452,21 +452,39 @@ fn dust(dir: vec3<f32>) -> vec3<f32> {
 // (Keep in step with clouds.rs.)
 const AURORA_TILE = 240000.0;
 const AURORA_TALL = 14000.0;
-const AURORA_FAR = 150000.0;
-const AURORA_STEPS = 30;
+const AURORA_FAR = 110000.0;
+const AURORA_STEPS = 28;
 
-// Its light at `p` (in its pattern), `f` of the way up it.
+// How wide a curtain is, in its map's values.
+const AURORA_WIDE = 0.045;
+
+// Where `p` (in its pattern) lies across the nearest curtain: 0 on it.
+// Two maps slide over each other, so the curtains fold and part as much as
+// they drift.
+fn aurora_across(p: vec2<f32>) -> f32 {
+    let drift = layers.glide.yz;
+    let q = p + (map_at(p * 2.0 + drift).gb - 0.5) * 0.02;
+    return 0.62 * map_at(q * vec2(1.0, 2.0) + drift.yx).g + 0.38 * map_at(q * vec2(3.0, 2.0) - drift * 2.0 + 0.3).g - 0.5;
+}
+
+// How much curtain there is from the middle of one to `s` across it.
+fn aurora_within(s: f32) -> f32 {
+    let x = clamp(s / AURORA_WIDE, -1.0, 1.0);
+    let q = x * x;
+    return AURORA_WIDE * x * (1.0 - q * (2.0 / 3.0 - q / 5.0));
+}
+
+// Where the middle of that is, times how much there is.
+fn aurora_middle(s: f32) -> f32 {
+    let x = clamp(s / AURORA_WIDE, -1.0, 1.0);
+    let q = 1.0 - x * x;
+    return -AURORA_WIDE * AURORA_WIDE * q * q * q / 6.0;
+}
+
+// Its light at `p` (in its pattern) on a curtain, `f` of the way up it.
 fn aurora_at(p: vec2<f32>, f: f32) -> vec3<f32> {
     let drift = layers.glide.yz;
     let bend = map_at(p * 2.0 + drift).gb - 0.5;
-    // Two maps sliding over each other: the curtains fold and part as much
-    // as they drift.
-    let q = p + bend * 0.02;
-    let at = 0.62 * map_at(q * vec2(1.0, 2.0) + drift.yx).g + 0.38 * map_at(q * vec2(3.0, 2.0) - drift * 2.0 + 0.3).g;
-    let near = 1.0 - smoothstep(0.0, 0.045, abs(at - 0.5));
-    if near <= 0.0 {
-        return vec3(0.0);
-    }
     // Rays up it that run along it, and stretches where it's bright or gone,
     // with surges of light passing through.
     let rays = map_at(p * 14.0 + bend * 0.7 + drift * 11.0).b;
@@ -480,11 +498,14 @@ fn aurora_at(p: vec2<f32>, f: f32) -> vec3<f32> {
         vec3(0.08, 0.6, 1.0), smoothstep(0.55, 0.68, place));
     let head = mix(vec3(1.0, 0.2, 0.35), vec3(0.6, 0.2, 1.0), smoothstep(0.35, 0.6, place));
     let col = mix(foot, head, smoothstep(0.08, 0.55, f));
-    return col * near * near * up * (0.35 + 1.1 * rays * rays) * glow * surge;
+    return col * up * (0.35 + 1.1 * rays * rays) * glow * surge;
 }
 
-// What's seen of it along `dir` before `scene`.
-fn aurora(dir: vec3<f32>, scene: f32, jitter: f32) -> vec3<f32> {
+// What's seen of it along `dir` before `scene`. The curtains are thin next
+// to the steps taken along the view, so what each step passes through is
+// worked out from where it crosses them, not from what's at its ends:
+// that would catch some and miss others, in a weave of dots and bands.
+fn aurora(dir: vec3<f32>, scene: f32) -> vec3<f32> {
     let foot = layers.counts.w;
     let slope = select(dir.y, 1e-4, abs(dir.y) < 1e-4);
     let a = foot / slope;
@@ -494,21 +515,55 @@ fn aurora(dir: vec3<f32>, scene: f32, jitter: f32) -> vec3<f32> {
     if t1 <= t0 {
         return vec3(0.0);
     }
-    // Closer looks near by, if one's in among it.
-    let len = t1 - t0;
-    let even = clamp(3.0 * t0 / len, 0.06, 1.0);
+    // Stepping between set distances over the ground, each a little further
+    // than the last by the same share, whatever the ray's slope: all those
+    // up a curtain cross it at the same places. Steps from where each ray
+    // came in would slide over what's finer than them, and show as ripples.
+    let flat = max(length(dir.xz), 1e-4);
+    let way = dir.xz / flat;
+    let ends = vec2(abs(foot), abs(foot + AURORA_TALL));
+    let within_it = foot * (foot + AURORA_TALL) <= 0.0;
+    let most = select(clamp(max(ends.x, ends.y) / max(min(ends.x, ends.y), 1.0), 1.2, 80.0), 80.0, within_it);
+    let grow = log(most) / f32(AURORA_STEPS);
+    let last = t1 * flat;
+    var line = floor(log(max(t0 * flat, last / most)) / grow) + 1.0;
+    let here = layers.counts.yz;
+    var from_t = t0;
+    var from_s = aurora_across(here + way * t0 * flat / AURORA_TILE);
     var sum = vec3(0.0);
-    for (var i = 0; i < AURORA_STEPS; i++) {
-        let k = (f32(i) + jitter) / f32(AURORA_STEPS);
-        let t = t0 + len * k * mix(k, 1.0, even);
-        let step = len * mix(2.0 * k, 1.0, even) / f32(AURORA_STEPS);
-        let f = (t * dir.y - foot) / AURORA_TALL;
-        let p = layers.counts.yz + dir.xz * t / AURORA_TILE;
-        // (Not in one's eyes, and lost far off.)
-        let seen = smoothstep(0.0, 1500.0, t) * (1.0 - smoothstep(0.45 * AURORA_FAR, AURORA_FAR, t));
-        sum += aurora_at(p, f) * seen * min(step / AURORA_TALL, 0.12);
+    for (var i = 0; i < AURORA_STEPS + 2; i++) {
+        if from_t >= t1 {
+            break;
+        }
+        let to_t = min(exp(line * grow) / flat, t1);
+        line += 1.0;
+        let to_s = aurora_across(here + way * to_t * flat / AURORA_TILE);
+        let d = to_s - from_s;
+        // Much the same all along, it's as it is at one end.
+        let edge = 1.0 - min(from_s * from_s / (AURORA_WIDE * AURORA_WIDE), 1.0);
+        let share = select((aurora_within(to_s) - aurora_within(from_s)) / d, edge * edge, abs(d) < 1e-4);
+        if share > 0.0 {
+            // At the middle of what's crossed.
+            let within = aurora_within(to_s) - aurora_within(from_s);
+            var k = 0.5;
+            if abs(d) >= 1e-4 && abs(within) > 1e-7 {
+                let mid = (aurora_middle(to_s) - aurora_middle(from_s)) / within;
+                k = clamp((mid - from_s) / d, 0.0, 1.0);
+            }
+            let t = mix(from_t, to_t, k);
+            let f = (t * dir.y - foot) / AURORA_TALL;
+            // (Not in one's eyes, and lost far off, where one stands
+            // behind another down to the horizon.)
+            let seen = smoothstep(0.0, 1500.0, t) * (1.0 - smoothstep(0.3 * AURORA_FAR, AURORA_FAR, t));
+            sum += aurora_at(here + dir.xz * t / AURORA_TILE, f) * seen * share * (to_t - from_t) / AURORA_TALL;
+        }
+        from_t = to_t;
+        from_s = to_s;
     }
-    return sum * 9.0;
+    // Looking along one it's not blinding. (Held back all together: step
+    // by step would depend on how they fall, and show.)
+    let all = sum * 9.0;
+    return all / (1.0 + 0.45 * max(all.r, max(all.g, all.b)));
 }
 
 // All that glows behind the sky islands.
@@ -567,7 +622,7 @@ fn fs_main(in: CloudOut) -> Found {
     }
     // (Over the clouds, so nearer than any of them.)
     if g.realm.x > 0.0 {
-        out.col += aurora(dir, scene, jitter) * g.realm.x;
+        out.col += aurora(dir, scene) * g.realm.x;
     }
     return Found(vec4(out.col, out.trans), scene / FAR_UNIT);
 }

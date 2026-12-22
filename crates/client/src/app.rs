@@ -2190,6 +2190,7 @@ impl App {
             self.audio.ambience(self.weather.ambience(view.here));
             let (sky, fog) = crate::weather::sky(sky, &view);
             let (sky, fog) = crate::weather::realm_sky(sky, fog, self.camera.pos.y);
+            let sky = crate::weather::firelight(sky, &view);
             renderer.set_weather(view, fog);
             sky
         };

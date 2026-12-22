@@ -2878,7 +2878,13 @@ impl Renderer {
         // Gusts of it, thicker and thinner.
         let gust = 1.0 + 0.3 * (0.7 * w.secs).sin() as f32 * (0.31 * w.secs).cos() as f32;
         let thick = w.blizzard * w.blizzard * BLIZZARD * gust;
-        g.wet = [w.wet, thick, w.blizzard, w.sand];
+        // (Embers light what they hide.)
+        let thick = if w.grit == crate::weather::Grit::Ember {
+            0.55 * thick
+        } else {
+            thick
+        };
+        g.wet = [w.wet, thick, w.blizzard, w.grit as u8 as f32];
         let o = w.grid_origin - cam;
         g.grid = [o.x as f32, o.z as f32, GRID_STEP as f32, GRID as f32];
         g.cells = w.grid;

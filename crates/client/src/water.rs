@@ -245,9 +245,9 @@ pub struct Currents {
     /// Points in the snow, where the sea freezes over: the sea's surge
     /// dies down there, so open water doesn't stand over the ice beside it.
     ice: Vec<bool>,
-    /// Points where the lava sea is, and where rock stands in it (neither
-    /// where nothing's loaded): only looked at in the depths, where the sea
-    /// isn't.
+    /// Points where the lava sea is (only looked at in the depths, where the
+    /// sea isn't), and where rock stands in it, or land in the sea; neither
+    /// where nothing's loaded.
     lava: Vec<bool>,
     rock: Vec<bool>,
     deep: bool,
@@ -392,6 +392,7 @@ impl Currents {
                 }
             }
         } else {
+            use superbrick_common::lattice::{SECTION_SIZE, SectionPos};
             use superbrick_common::water::Q;
             use superbrick_common::worldgen::SEA_LEVEL;
             let stud = superbrick_common::lattice::UNITS_PER_STUD as f64;
@@ -408,9 +409,17 @@ impl Currents {
                     (SEA_LEVEL + 1) * Q,
                 );
                 let sea = spans.iter().any(|s| s.1 == SEA_LEVEL * Q && s.2);
+                let size = SECTION_SIZE as f64 / stud;
+                let section = SectionPos(IVec3::new(
+                    (x / size).floor() as i32,
+                    (SEA_LEVEL - 1).div_euclid(SECTION_SIZE as i64) as i32,
+                    (z / size).floor() as i32,
+                ));
+                let land = !sea && world.section(section).is_some();
                 let (ux, uz) = (x * stud, z * stud);
                 let ice = superbrick_common::worldgen::biome::biome(seed, ux, uz).frozen();
-                if sea != self.sea[k] || ice != self.ice[k] {
+                if sea != self.sea[k] || ice != self.ice[k] || land != self.rock[k] {
+                    self.rock[k] = land;
                     self.sea[k] = sea;
                     self.ice[k] = ice;
                     self.changed = true;
@@ -490,12 +499,16 @@ impl Currents {
                     // meet mid-edge).
                     let t = ((to_ice[(j * N + i) as usize] - 1.5) / 4.5).clamp(0.0, 1.0);
                     let ice = 1.0 - t * t * (3.0 - 2.0 * t);
-                    self.texels.push([
-                        sea as u8 as f32,
-                        ice,
-                        lava as u8 as f32,
-                        off_rock[(j * N + i) as usize],
-                    ]);
+                    let off = off_rock[(j * N + i) as usize];
+                    // Up here how far the sea is from the land goes with the
+                    // ice, in twos.
+                    let (ice, off) = if deep {
+                        (ice, off)
+                    } else {
+                        (ice + 2.0 * off.round(), LAVA_OPEN)
+                    };
+                    self.texels
+                        .push([sea as u8 as f32, ice, lava as u8 as f32, off]);
                 }
             }
         }
