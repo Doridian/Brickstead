@@ -469,51 +469,6 @@ fn each_lamp(seed: u64, s: &Street, mut f: impl FnMut(i64, i64, i64)) {
     }
 }
 
-/// Cars parked along a street: each one's corner, height and colour.
-fn each_car(seed: u64, s: &Street, mut f: impl FnMut(i64, i64, i64, Colour)) {
-    let w = s.width();
-    if !(12..=16).contains(&w) {
-        return;
-    }
-    // (None by the crossings.)
-    for k in 2..s.len() / 8 - 2 {
-        for side in 0..2 {
-            let h = hash2(seed, s.at.x * 4 + side, s.at.z * 4 + k);
-            let t = k * 8;
-            if !chance(h, 0, 16) {
-                continue;
-            }
-            let (a, beyond) = if side == 0 {
-                (WALK, -1)
-            } else {
-                (w - WALK - 4, w)
-            };
-            let y = s.height(t);
-            let fits = (0..8).all(|i| {
-                let (x, z) = s.place(t + i, beyond);
-                s.is_live(t + i)
-                    && s.deck(t + i).is_none()
-                    && s.height(t + i) == y
-                    && !opens(seed, x, z)
-            });
-            if fits {
-                let (x, z) = s.place(t, a);
-                f(x, z, y, pick(h, 1, CARS));
-            }
-        }
-    }
-}
-
-const CARS: &[Colour] = &[
-    colour::RED,
-    colour::BLUE,
-    colour::WHITE,
-    colour::DARK_GREY,
-    colour::YELLOW,
-    colour::DARK_GREEN,
-    colour::LIGHT_GREY,
-];
-
 /// The trees of a city in an area, for drawing far away.
 pub fn trees(wg: &WorldGen, x: (i64, i64), z: (i64, i64), mut f: impl FnMut(Tree)) {
     let (xs, zs) = around(x, z, 0);
@@ -693,8 +648,8 @@ fn build(wg: &WorldGen, b: &Block) -> Vec<Piece> {
     }
 }
 
-/// The streets of a column of sections: tiles, bridges, lamps, trees down
-/// the middle and cars.
+/// The streets of a column of sections: tiles, bridges, lamps and trees down
+/// the middle.
 fn paving(wg: &WorldGen, cx: i64, cz: i64) -> Vec<Piece> {
     let seed = wg.seed;
     let (x, z) = ((cx * SIZE, (cx + 1) * SIZE), (cz * SIZE, (cz + 1) * SIZE));
@@ -707,11 +662,6 @@ fn paving(wg: &WorldGen, cx: i64, cz: i64) -> Vec<Piece> {
             each_lamp(seed, s, |x, z, y| {
                 taken.push(plan::Rect { x, z, w: 1, d: 1 });
                 towns::street_lamp(&mut b, x * STUD, y, z * STUD);
-            });
-            each_car(seed, s, |x, z, y, c| {
-                let (w, d) = if s.along_x { (8, 4) } else { (4, 8) };
-                taken.push(plan::Rect { x, z, w, d });
-                lots::car(&mut b, (x * STUD, y, z * STUD), s.along_x as u8, c);
             });
             if s.width() == 20 {
                 for t in (8..s.len() - 8).step_by(TREES as usize) {

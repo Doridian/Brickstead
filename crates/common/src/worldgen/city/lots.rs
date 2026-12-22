@@ -819,10 +819,13 @@ impl Ground<'_, '_> {
         }
     }
 
-    /// A car four studs wide and eight long, pointing along z.
-    fn car(&mut self, x: i64, z: i64, c: Colour) {
-        self.paint(x, z, 4, 8, None);
-        car(self.b, (x * STUD, self.y, z * STUD), 0, c);
+    /// A car, four studs wide and eight long, nose to the street, on tiles
+    /// but for what holds it.
+    fn car(&mut self, x: i64, z: i64, h: u64, c: Colour) {
+        let ground = self.paint[(z * self.w + x) as usize].unwrap_or(colour::ASPHALT);
+        self.paint(x + 1, z, 2, 8, None);
+        self.put("plate_2x8", x + 1, 0, z, 0, ground);
+        car(self.b, (x * STUD, self.y + PLATE, z * STUD), h, c);
     }
 
     /// Tile all that's painted.
@@ -838,16 +841,59 @@ impl Ground<'_, '_> {
     }
 }
 
-/// A car at a corner, eight studs long along z (or x, if turned).
-pub fn car(b: &mut Build, (x, y, z): (i64, i64, i64), yaw: u8, c: Colour) {
-    let mut put = |name: &str, along: i64, up: i64, colour| {
-        let (dx, dz) = if yaw == 0 { (0, along) } else { (along, 0) };
+/// A parked car at a corner, eight studs long along z, its nose at the low
+/// end: a saloon, a van or a pickup, by `h`. (A stand under it holds it.)
+fn car(b: &mut Build, (x, y, z): (i64, i64, i64), h: u64, c: Colour) {
+    let mut put = |name: &str, dx: i64, up: i64, dz: i64, yaw: u8, colour| {
         b.put(name, x + dx * STUD, y + up, z + dz * STUD, yaw, colour);
     };
-    put("plate_4x8", 0, 0, colour::BLACK);
-    put("brick_4x8", 0, PLATE, c);
-    put("brick_4x4", 2, PLATE + COURSE, colour::BLUE_GLASS);
-    put("plate_4x4", 2, PLATE + 2 * COURSE, c);
+    let (low, mid) = (PLATE, 2 * PLATE);
+    put("plate_2x6", 1, 0, 1, 0, colour::BLACK);
+    for dz in [1, 5] {
+        put("small_wheels", 0, 0, dz, 0, colour::BLACK);
+    }
+    // Between them the doors, and at the ends bumpers with lights.
+    put("plate_2x4", 0, low, 3, 1, colour::DARK_GREY);
+    put("brick_2x4", 0, mid, 3, 1, c);
+    for (dz, light) in [(0, colour::CREAM), (7, colour::DARK_RED)] {
+        put("plate_1x4", 0, low, dz, 1, colour::DARK_GREY);
+        put("plate_1x4", 0, mid, dz, 1, c);
+        put("plate_1x1", 0, mid + PLATE, dz, 0, light);
+        put("plate_1x2", 1, mid + PLATE, dz, 1, c);
+        put("plate_1x1", 3, mid + PLATE, dz, 0, light);
+        put("plate_1x4", 0, mid + 2 * PLATE, dz, 1, c);
+    }
+    // Over the wheels, the body; then the bonnet, and what's behind it.
+    let deck = mid + COURSE;
+    put("plate_4x8", 0, deck, 0, 0, c);
+    let top = deck + PLATE;
+    let roof = top + COURSE;
+    let pane = colour::BLUE_GLASS;
+    put("tile_1x2", 0, top, 0, 1, c);
+    put("tile_1x2", 2, top, 0, 1, c);
+    put("slope_4x2", 0, top, 1, 2, pane);
+    put("brick_1x4", 0, top, 3, 1, pane);
+    match rnd(h, 70) % 4 {
+        // A van.
+        0 => {
+            put("brick_4x4", 0, top, 4, 0, c);
+            put("plate_4x6", 0, roof, 2, 0, c);
+        }
+        // A pickup, its bed open.
+        1 => {
+            put("tile_2x4", 0, roof, 2, 1, c);
+            put("plate_1x4", 0, top, 4, 0, c);
+            put("plate_1x4", 3, top, 4, 0, c);
+            put("plate_1x2", 1, top, 7, 1, c);
+        }
+        _ => {
+            put("slope_4x2", 0, top, 4, 0, pane);
+            put("tile_2x4", 0, top, 6, 1, c);
+            put("tile_2x4", 0, roof, 2, 1, c);
+            put("tile_1x2", 0, roof, 4, 1, c);
+            put("tile_1x2", 2, roof, 4, 1, c);
+        }
+    }
 }
 
 /// Every piece of what's on `lot`, where it stands in the world.
@@ -926,7 +972,7 @@ pub fn build(wg: &WorldGen, lot: &Lot) -> Vec<Piece> {
                     g.paint(x - 1, z, 1, 8, Some(colour::WHITE));
                     let hc = rnd(h, 60 + (z * 16) as u64 + k as u64);
                     if chance(hc, 0, 55) {
-                        g.car(x, z, pick(hc, 1, LOUD));
+                        g.car(x, z, hc, pick(hc, 1, LOUD));
                     }
                 }
             }
@@ -1088,7 +1134,7 @@ fn garden(g: &mut Ground, own: Body, h: u64) {
     if has_drive {
         g.paint(drive, 0, 4, own.z + 8, Some(colour::DARK_GREY));
         if chance(h, 46, 65) {
-            g.car(drive, own.z - 2, pick(h, 47, LOUD));
+            g.car(drive, own.z - 2, h, pick(h, 47, LOUD));
         }
     }
     let gap =

@@ -1621,6 +1621,123 @@ fn wheel(name: &str) -> BrickShape {
     kinetic(s, crate::kinetic::KineticKind::Wheel(r), c, true)
 }
 
+/// Two small wheels at the ends of a block that a body stands on: for show,
+/// they don't turn. Four studs wide, along x.
+fn small_wheels(name: &str) -> BrickShape {
+    const WIDE: i32 = 8;
+    let (w, r) = (4 * S, S);
+    let n = 16;
+    // (y, z) round the axle.
+    let tyre = outline((r, r), n, |i| (i as f32 / n as f32, r as f32));
+    let rim = outline((r, r), n, |i| (i as f32 / n as f32, 5.5));
+    let block = bx(WIDE, P, 0, w - WIDE, 2 * r, 2 * r);
+    let mut faces = Vec::new();
+    let mut paints = Vec::new();
+    let at = |p: (i32, i32), x: i32| IVec3::new(x, p.0, p.1);
+    for (x0, x1) in [(0, WIDE), (w - WIDE, w)] {
+        for i in 0..n {
+            let j = (i + 1) % n;
+            for (x, out) in [(x0, IVec3::NEG_X), (x1, IVec3::X)] {
+                faces.push(ShapeFace::facing(
+                    [at(rim[i], x), at(tyre[i], x), at(tyre[j], x), at(rim[j], x)],
+                    0b0100,
+                    out,
+                ));
+                paints.push(0);
+                faces.push(ShapeFace::facing(
+                    [at((r, r), x), at(rim[i], x), at(rim[j], x), at(rim[j], x)],
+                    0,
+                    out,
+                ));
+                paints.push(1);
+            }
+            let mid = IVec3::new(
+                0,
+                tyre[i].0 + tyre[j].0 - 2 * r,
+                tyre[i].1 + tyre[j].1 - 2 * r,
+            );
+            faces.push(ShapeFace::facing(
+                [
+                    at(tyre[i], x0),
+                    at(tyre[j], x0),
+                    at(tyre[j], x1),
+                    at(tyre[i], x1),
+                ],
+                0b0101,
+                mid,
+            ));
+            paints.push(0);
+        }
+    }
+    let (a, b) = (block.min, block.max);
+    let p = IVec3::new;
+    for (corners, out) in [
+        (
+            [
+                p(a.x, a.y, a.z),
+                p(b.x, a.y, a.z),
+                p(b.x, b.y, a.z),
+                p(a.x, b.y, a.z),
+            ],
+            IVec3::NEG_Z,
+        ),
+        (
+            [
+                p(a.x, a.y, b.z),
+                p(b.x, a.y, b.z),
+                p(b.x, b.y, b.z),
+                p(a.x, b.y, b.z),
+            ],
+            IVec3::Z,
+        ),
+        (
+            [
+                p(a.x, a.y, a.z),
+                p(b.x, a.y, a.z),
+                p(b.x, a.y, b.z),
+                p(a.x, a.y, b.z),
+            ],
+            IVec3::NEG_Y,
+        ),
+        (
+            [
+                p(a.x, b.y, a.z),
+                p(b.x, b.y, a.z),
+                p(b.x, b.y, b.z),
+                p(a.x, b.y, b.z),
+            ],
+            IVec3::Y,
+        ),
+    ] {
+        faces.push(ShapeFace::facing(corners, 0b1111, out));
+        paints.push(2);
+    }
+    let mut ends = connectors(2, 2, Some(2 * r - P), true);
+    for c in &mut ends {
+        c.pos += IVec3::new(S, P, 0);
+    }
+    let mut s = special(
+        name,
+        vec![
+            block,
+            bx(0, 0, 0, WIDE, 2 * r, 2 * r),
+            bx(w - WIDE, 0, 0, w, 2 * r, 2 * r),
+        ],
+        vec![block],
+        faces,
+        ends,
+    );
+    s.face_paint = paints;
+    s.paint = Some(Paint {
+        boxes: vec![c::BLACK, c::LIGHT_GREY, c::DARK_GREY],
+        studs: c::DARK_GREY,
+        gauge: Vec::new(),
+        label: None,
+        looks: Vec::new(),
+    });
+    s
+}
+
 /// A propeller of radius `r`, half a module thick: `blades` blades round
 /// a small hub, in the brick's own colour. On a vehicle it pushes along
 /// its axis while it turns (§5.5).
@@ -2199,6 +2316,7 @@ pub fn all() -> Vec<BrickShape> {
         soft(grass("grass_tall", true), Sway::Up),
         soft(tall_flower("flower_tall"), Sway::Up),
         soft(tulip("tulip"), Sway::Up),
+        small_wheels("small_wheels"),
     ]
 }
 

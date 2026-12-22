@@ -469,15 +469,28 @@ fn fs_ghost(in: VsOut) -> @location(0) vec4<f32> {
 // Glass: lit and faintly tinted, mostly see-through. Ice less so.
 @fragment
 fn fs_glass(in: VsOut) -> @location(0) vec4<f32> {
+    return glass_face(in, true);
+}
+
+// That behind other glass.
+@fragment
+fn fs_glass_behind(in: VsOut) -> @location(0) vec4<f32> {
+    return glass_face(in, false);
+}
+
+fn glass_face(in: VsOut, nearest: bool) -> vec4<f32> {
     let footprint = max(length(fwidth(in.rel.xz)), 1e-3);
     let c = colour(in);
     let kind = in.face_edges_colour.z;
-    if is_crystal(colours[kind]) || blended_out(in.side, in.rel, in.clip.xy) {
+    if is_crystal(colours[kind]) || blended_out(in.side, in.rel, in.clip.xy) || nearest_glass(in.clip) != nearest {
         discard;
     }
     let through = through_water(in.rel, in.clip.xy);
     if kind == ICE_COLOUR {
-        let aside = through_ice(in.rel, in.normal, footprint, in.clip.xy) * (1.0 - haze(in.rel));
+        var aside = vec3(0.0);
+        if nearest {
+            aside = through_ice(in.rel, in.normal, footprint, in.clip.xy) * (1.0 - haze(in.rel));
+        }
         if in.face_edges_colour.x == 2u && in.scale == 1.0 {
             let i = ice(in.rel, light_at(in.rel, in.normal, in.origin), footprint);
             return vec4(fogged(i.rgb, in.rel) * i.a + aside * (1.0 - i.a), i.a) * through;
@@ -499,7 +512,7 @@ fn fs_glass(in: VsOut) -> @location(0) vec4<f32> {
     if min(e.x, e.y) < min(e.z, e.w) {
         out = in.tu * select(1.0, -1.0, e.x < e.y);
     }
-    return glass(c, in.rel, in.normal, d, out, light, in.clip.xy);
+    return glass(c, in.rel, in.normal, d, out, light, in.clip.xy, nearest);
 }
 
 // Crystal, drawn by itself: over the scene, which it shows bent.

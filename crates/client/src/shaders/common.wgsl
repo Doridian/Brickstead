@@ -463,6 +463,8 @@ fn water_deep() -> vec3<f32> {
 @group(3) @binding(1) var scene_colour: texture_2d<f32>;
 // And how deep.
 @group(3) @binding(0) var scene_depth: texture_depth_2d;
+// How deep the nearest glass is.
+@group(3) @binding(3) var glass_depth: texture_depth_2d;
 
 // How much of glass at camera-relative `rel`, drawn at pixel `pix`, shows
 // through the water in front of it (glass is drawn after the water, so
@@ -1487,11 +1489,19 @@ fn ssr_look(p: vec3<f32>) -> vec4<f32> {
     return vec4(uv, c.w - far, far);
 }
 
+// Whether what's drawn at `clip` is the nearest glass there. Glass behind
+// other glass is drawn first, not bending anything; the nearest then bends
+// all there is behind it, that glass too.
+fn nearest_glass(clip: vec4<f32>) -> bool {
+    return clip.z * 1.0005 >= textureLoad(glass_depth, vec2<i32>(clip.xy), 0);
+}
+
 // Glass whose own colour (lit, fogged) is `c` at camera-relative `rel`, over
 // what's drawn behind it (premultiplied): it bends that, the more the closer
 // to a brick's edge (`edge`: units from it, `out` the way that lies), and
-// reflects what's round and the sky. `light`: `light_at` there.
-fn glass(c: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, edge: f32, out: vec3<f32>, light: vec4<f32>, pix: vec2<f32>) -> vec4<f32> {
+// reflects what's round and the sky. `light`: `light_at` there. `bends`:
+// `nearest_glass`.
+fn glass(c: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, edge: f32, out: vec3<f32>, light: vec4<f32>, pix: vec2<f32>, bends: bool) -> vec4<f32> {
     let dist = length(rel);
     let view = rel / max(dist, 1e-3);
     let clear = 1.0 - haze(rel);
@@ -1511,7 +1521,7 @@ fn glass(c: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, edge: f32, out: vec3<f32>, 
     // (Not what's in front of it.)
     let far = textureLoad(scene_depth, to, 0);
     let here = (g.view_proj * vec4(rel, 1.0)).w;
-    if far <= 0.0 || view_depth(far) > here {
+    if bends && (far <= 0.0 || view_depth(far) > here) {
         behind = textureLoad(scene_colour, to, 0).rgb;
     }
     let slant = pow(clamp(1.0 - abs(dot(view, nn)), 0.0, 1.0), 5.0);
@@ -2072,7 +2082,8 @@ fn snow_light(rel: vec3<f32>, n: vec3<f32>, flat_n: vec3<f32>, sky: f32, sun: f3
     // lit when that's half way between the eye and the light.
     let at = rel + vec3(g.water.y, g.refract.y, g.water.z);
     let size = exp2(ceil(log2(max(dist * 0.0035, 0.35))));
-    let c = floor(at / size);
+    // (From just under the surface: faces lie on the grid's lines.)
+    let c = floor((at - 0.12 * flat_n) / size);
     let h = lump(c);
     let k = vec3(h, lump(c + 57.0), lump(c + 131.0)) - 0.5;
     let own = normalize(n + 1.5 * k);
@@ -2082,33 +2093,29 @@ fn snow_light(rel: vec3<f32>, n: vec3<f32>, flat_n: vec3<f32>, sky: f32, sun: f3
     return bounced + vec3(strength * near) * smoothstep(0.965, 0.995, dot(own, half_way));
 }
 
-// What the little faces of ore throw back: each is turned its own way, and
-// flashes when that's half way between the eye and a light.
-fn glitter(rel: vec3<f32>, n: vec3<f32>, glow: vec3<f32>, sun: f32) -> vec3<f32> {
+// What ore throws back: all its metal shines, brightest where its relief
+// (`n`) is tipped half way between the eye and a light.
+fn ore_shine(rel: vec3<f32>, n: vec3<f32>, glow: vec3<f32>, sun: f32) -> vec3<f32> {
     let dist = length(rel);
     let near = 1.0 - smoothstep(900.0, 2200.0, dist);
     if near <= 0.0 {
         return vec3(0.0);
     }
-    let at = rel + vec3(g.water.y, g.refract.y, g.water.z);
-    // (A pixel or two across, further off.)
-    let c = floor(at / exp2(ceil(log2(max(dist * 0.003, 0.7)))));
-    let k = vec3(lump(c), lump(c + 57.0), lump(c + 131.0)) - 0.5;
-    let own = normalize(n + 1.3 * k);
     let eye = -rel / max(dist, 1e-3);
     // Whoever's looking has a bit of light by them, or there'd be no telling
     // ore from rock in the dark.
-    var c_out = vec3(0.12) * smoothstep(0.95, 0.99, dot(own, eye));
+    let facing = max(dot(n, eye), 0.0);
+    var c = vec3(0.03 * facing + 0.14 * pow(facing, 24.0));
     let sure = length(round_lamps);
     if sure > 0.01 {
         let half_way = normalize(round_lamps / sure + eye);
-        c_out += 3.0 * glow * smoothstep(0.94, 0.985, dot(own, half_way));
+        c += 1.6 * glow * pow(max(dot(n, half_way), 0.0), 30.0);
     }
     if sun > 0.0 {
         let half_way = normalize(normalize(g.sun_dir.xyz) + eye);
-        c_out += 3.0 * sun * g.sunset.rgb * smoothstep(0.95, 0.99, dot(own, half_way));
+        c += 1.8 * sun * g.sunset.rgb * pow(max(dot(n, half_way), 0.0), 40.0);
     }
-    return c_out * near;
+    return c * near;
 }
 
 // How much light off bricks counts for.
@@ -2188,7 +2195,7 @@ fn lit_surface(dry: vec3<f32>, dry_n: vec3<f32>, flat_n: vec3<f32>, rel: vec3<f3
         lamps += glow * s.metal * s.gloss * sure * pow(to, 0.5 * s.tight);
     }
     if s.glitter > 0.0 {
-        lamps += glitter(rel, n, glow, sun * length(g.sun.xyz)) * s.glitter;
+        lamps += ore_shine(rel, n, glow, sun * length(g.sun.xyz)) * s.glitter;
     }
     return diffuse * (1.0 - 0.45 * s.metal * sky) + tint * ((glint * g.sunset.rgb + around * seen) + lamps) * shine;
 }

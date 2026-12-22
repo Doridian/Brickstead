@@ -134,15 +134,25 @@ fn fs_ghost(in: VsOut) -> @location(0) vec4<f32> {
 // Glass: lit and faintly tinted, mostly see-through.
 @fragment
 fn fs_glass(in: VsOut) -> @location(0) vec4<f32> {
+    return glass_face(in, true);
+}
+
+// That behind other glass.
+@fragment
+fn fs_glass_behind(in: VsOut) -> @location(0) vec4<f32> {
+    return glass_face(in, false);
+}
+
+fn glass_face(in: VsOut, nearest: bool) -> vec4<f32> {
     let c = colour(in);
-    if is_crystal(colours[in.colour]) || blended_out(in.side, in.rel, in.clip.xy) {
+    if is_crystal(colours[in.colour]) || blended_out(in.side, in.rel, in.clip.xy) || nearest_glass(in.clip) != nearest {
         discard;
     }
     if in.colour == ICE_COLOUR {
         return ice_stud(c, in.rel, normalize(in.normal), in.clip.xy);
     }
     let n = normalize(in.normal);
-    return glass(c, in.rel, n, 1e6, vec3(0.0), light_at(in.rel, n, in.origin), in.clip.xy);
+    return glass(c, in.rel, n, 1e6, vec3(0.0), light_at(in.rel, n, in.origin), in.clip.xy, nearest);
 }
 
 // Crystal, as in terrain.wgsl.
