@@ -83,6 +83,7 @@ pub enum Sound {
     Eagle,
     JungleCall,
     Coyote,
+    Cricket,
     Dog,
     ShipHorn,
     Drip,
@@ -149,6 +150,7 @@ impl Sound {
             Sound::Eagle => takes!("eagle": 1 2 3),
             Sound::JungleCall => takes!("jungle_call": 1 2 3 4 5),
             Sound::Coyote => takes!("coyote": 1 2 3),
+            Sound::Cricket => takes!("cricket": 1 2 3 4 5 6),
             Sound::Dog => takes!("dog": 1 2 3),
             Sound::ShipHorn => takes!("ship_horn": 1 2 3),
             Sound::Drip => takes!("drip": 1 2 3 4 5),
@@ -174,6 +176,7 @@ impl Sound {
             Sound::Howl | Sound::Growl => (0.5, 0.05),
             Sound::Bark | Sound::Goose | Sound::Gull => (0.45, 0.06),
             Sound::Bee => (0.2, 0.08),
+            Sound::Cricket => (0.12, 0.1),
             Sound::Duckling | Sound::Squirrel | Sound::Raccoon | Sound::Deer => (0.25, 0.06),
             _ => (0.35, 0.05),
         }
@@ -1076,7 +1079,7 @@ mod tests {
         (sum / s.len() as f64).sqrt() as f32
     }
 
-    const SOUNDS: [Sound; 40] = [
+    const SOUNDS: [Sound; 41] = [
         Sound::Place { size: 0.0 },
         Sound::Break { size: 0.0 },
         Sound::Step(Ground::Brick),
@@ -1111,6 +1114,7 @@ mod tests {
         Sound::Eagle,
         Sound::JungleCall,
         Sound::Coyote,
+        Sound::Cricket,
         Sound::Dog,
         Sound::ShipHorn,
         Sound::Drip,

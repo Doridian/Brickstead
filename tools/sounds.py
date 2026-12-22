@@ -37,7 +37,7 @@ BED = "steady seamless ambience, field recording, no music, no voices"
 ONCE = {
     "place": (0.5, 6, f"One single crisp click of a plastic toy brick snapping onto another brick, {DRY}"),
     "break": (0.8, 5, f"One plastic toy brick popped off, then a few tiny plastic pieces rattle briefly, {DRY}"),
-    "step_brick": (0.5, 6, f"One single soft footstep of a shoe on hard plastic floor, {DRY}"),
+    "step_brick": (0.5, 6, f"One single short dull tap of a shoe heel on hard plastic floor, no scuff, no swish, {DRY}"),
     "step_grass": (0.5, 6, f"One single soft footstep in grass, gentle rustle, {DRY}"),
     "step_sand": (0.5, 6, f"One single footstep in dry sand, soft crunch, {DRY}"),
     "step_snow": (0.5, 6, f"One single footstep in fresh snow, squeaky soft crunch, {DRY}"),
@@ -69,6 +69,7 @@ ONCE = {
     "eagle": (2.5, 3, f"One hawk screeching high up in the sky, {FAR}"),
     "jungle_call": (3, 5, f"One exotic jungle bird or howler monkey calling, {FAR}"),
     "coyote": (4, 3, f"Coyotes yipping and howling in the desert at night, {FAR}"),
+    "cricket": (2.5, 6, f"One single cricket chirping softly a few times, then quiet, {WILD}"),
     "dog": (2, 3, f"One dog barking a few times streets away in a quiet town, {FAR}"),
     "ship_horn": (4, 3, f"One deep ship's horn from a harbour, a single blast, {FAR}"),
     "drip": (2.5, 5, "One water drop falling into a pool in a large cave, long echo, no music"),
@@ -86,7 +87,7 @@ ROUND = {
     "wind": (24, f"Strong wind blowing, rising and falling, low howl, {BED}"),
     "breeze": (22, f"Gentle breeze through grass and leaves on a calm day, very soft, {BED}"),
     "woods": (24, f"Woodland on a spring morning, several birds singing here and there, soft leaves, {BED}"),
-    "crickets": (22, f"Quiet summer night in the countryside, soft crickets, {BED}"),
+    "crickets": (28, "Quiet night in the countryside, near silence with a soft breath of air, a few faint far crickets now and then with long pauses, field recording, no music, no voices"),
     "jungle": (24, f"Tropical rainforest by day, insects, exotic birds, humid, {BED}"),
     "jungle_night": (24, f"Tropical jungle at night, frogs and insects, {BED}"),
     "desert": (22, f"Desert, thin dry wind over sand dunes, sparse, {BED}"),
@@ -113,6 +114,8 @@ def one_hit(mono, most, crunch):
     """Where the loudest hit in `mono` starts and ends."""
     step = RATE // 250
     env = [max(map(abs, mono[i : i + step])) for i in range(0, len(mono) - step, step)]
+    # (Over 20 ms, or a deep thud's own waves look like hits.)
+    env = [max(env[i : i + 5]) for i in range(len(env))]
     if crunch:
         # The loudest stretch, of that length.
         n = min(int(most * 250), len(env))

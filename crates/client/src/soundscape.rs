@@ -48,6 +48,8 @@ struct Around {
 pub struct Soundscape {
     around: Around,
     look: f64,
+    /// Seconds, for what's alive to grow louder and softer by.
+    secs: f64,
     now: Mix,
     calls: Vec<(Sound, f32, f32)>,
     rng: Rng,
@@ -66,6 +68,21 @@ fn daylight(hour: f64) -> f32 {
 /// How near something `far` units off is, half at `half`.
 fn near(far: f64, half: f64) -> f32 {
     (1.0 / (1.0 + (far / half).powi(2))) as f32
+}
+
+impl Ambience {
+    /// What's alive isn't always as loud: how much of it there is after
+    /// `secs`. At times the crickets all but stop.
+    fn drift(self, secs: f64) -> f32 {
+        let least = match self {
+            Self::Crickets => 0.1,
+            Self::Woods | Self::Jungle | Self::JungleNight | Self::City => 0.45,
+            _ => return 1.0,
+        };
+        let t = secs * std::f64::consts::TAU;
+        let wave = 0.5 + 0.3 * (t / 47.0).sin() + 0.2 * (t / 19.0 + self as u8 as f64).sin();
+        least + (1.0 - least) * wave as f32
+    }
 }
 
 impl Around {
@@ -186,7 +203,7 @@ impl Around {
         });
         let city = self.land(|b| if b == City { 1.0 } else { 0.0 });
         set(Ambience::Woods, 0.4 * woods * day * life);
-        set(Ambience::Crickets, 0.3 * crickets * night * life);
+        set(Ambience::Crickets, 0.13 * crickets * night * life);
         set(Ambience::Jungle, 0.45 * jungle * day * life);
         set(Ambience::JungleNight, 0.45 * jungle * night * life);
         set(Ambience::Desert, 0.4 * desert * open * (1.0 - self.high));
@@ -236,6 +253,10 @@ impl Around {
                 Sound::JungleCall,
                 2.0 * on(&[Jungle, Rainforest]) * (day + night),
             ),
+            (
+                Sound::Cricket,
+                9.0 * on(&[Temperate, Forest, Meadow, Autumn, Steppe, Magical]) * night,
+            ),
             (Sound::Dog, 0.6 * on(&[City]) * (day + night)),
             (
                 Sound::Gull,
@@ -279,7 +300,11 @@ impl Soundscape {
     }
 
     fn go(&mut self, dt: f64, out: &Out) -> Mix {
-        let to = self.around.mix(out);
+        let mut to = self.around.mix(out);
+        self.secs += dt;
+        for what in Ambience::ALL {
+            to[what as usize] *= what.drift(self.secs);
+        }
         let ease = (1.0 - (-dt / FOLLOW).exp()) as f32;
         for (i, (now, to)) in self.now.iter_mut().zip(to).enumerate() {
             // (Diving, and coming up, is sudden.)
@@ -332,7 +357,7 @@ mod tests {
         assert!(loud(wood.mix(&DRY), Ambience::Woods) > 0.2);
         assert_eq!(loud(wood.mix(&DRY), Ambience::Crickets), 0.0);
         assert_eq!(loud(wood.mix(&NIGHT), Ambience::Woods), 0.0);
-        assert!(loud(wood.mix(&NIGHT), Ambience::Crickets) > 0.2);
+        assert!(loud(wood.mix(&NIGHT), Ambience::Crickets) > 0.1);
         let heard = |a: &Around, out, s| a.calls(out).iter().any(|c| c.0 == s);
         assert!(heard(&wood, &NIGHT, Sound::Owl) && !heard(&wood, &DRY, Sound::Owl));
     }
