@@ -35,6 +35,8 @@ use superbrick_common::{compress, connect, kinetic};
 pub mod access;
 mod admin;
 #[cfg(not(target_arch = "wasm32"))]
+mod ahead;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod config;
 mod grid;
 #[cfg(not(target_arch = "wasm32"))]
@@ -50,6 +52,8 @@ mod physics;
 use access::Access;
 use admin::By;
 pub use admin::Lookup;
+#[cfg(not(target_arch = "wasm32"))]
+use ahead::{Done, Job};
 use physics::Physics;
 
 mod flow;
@@ -76,6 +80,9 @@ pub const STREAM_RADIUS: i32 = 7;
 pub const STREAM_HEIGHT: f64 = 4.0 * SECTION_SIZE as f64;
 /// Columns are forgotten beyond this radius.
 pub const FORGET_RADIUS: i32 = STREAM_RADIUS + 1;
+/// Columns whose heights are found ahead of streaming them, per client.
+#[cfg(not(target_arch = "wasm32"))]
+const SURVEYED_AHEAD: usize = 48;
 /// Sections sent per client per tick.
 const SECTIONS_PER_TICK: usize = 1024;
 /// Modified sections are saved at least this often, in ticks.
@@ -742,6 +749,9 @@ pub struct Server {
     /// Finds accounts by name, on a server that takes them.
     pub lookup: Option<Lookup>,
     lookups: Vec<admin::Pending>,
+    /// Makes terrain before it's needed, if it may.
+    #[cfg(not(target_arch = "wasm32"))]
+    ahead: Option<ahead::Ahead>,
 }
 
 impl Server {
@@ -894,6 +904,80 @@ impl Server {
             max_players: usize::MAX,
             lookup: None,
             lookups: Vec::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            ahead: None,
+        }
+    }
+
+    /// Have threads make terrain before it's needed, so that ticks don't
+    /// wait for it. (Not of itself: when exactly it's there then varies.)
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn work_ahead(&mut self) {
+        self.ahead = Some(ahead::Ahead::new(self.seed));
+    }
+
+    /// Take in the terrain made since the last tick.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn take_ahead(&mut self) {
+        while let Some(done) = self.ahead.as_mut().and_then(|a| a.next()) {
+            // Changed meanwhile, a section's no longer as generated.
+            let fresh = |s: &Self, p| !s.loaded.contains(p) && !s.modified.contains(p);
+            match done {
+                Done::Bounds(col, bounds) => {
+                    self.columns.insert(col, bounds);
+                }
+                Done::Built(pos, section) => {
+                    if fresh(self, &pos) && !self.grid.has(pos) {
+                        self.grid.set(&self.reg, pos, Some(&section));
+                    }
+                }
+                Done::Whole(pos, section) => {
+                    if fresh(self, &pos) {
+                        self.loaded.insert(pos);
+                        self.take_in(pos, section);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whether how high and deep column `col` and those round it reach is
+    /// known, so that it can be streamed; if not they're being worked out.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn is_surveyed(&mut self, col: Slab) -> bool {
+        let Some(ahead) = &mut self.ahead else {
+            return true; // As it goes.
+        };
+        let (layer, at) = col;
+        let mut known = true;
+        for z in -1..=1 {
+            for x in -1..=1 {
+                let near = (layer, at + IVec2::new(x, z));
+                if !self.columns.contains_key(&near) {
+                    ahead.ask(Job::Bounds(near));
+                    known = false;
+                }
+            }
+        }
+        known
+    }
+
+    /// Have the terrain round section `at` made, for whoever's there to
+    /// build on.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn make_round(&mut self, at: IVec3) {
+        let Some(ahead) = &mut self.ahead else {
+            return;
+        };
+        for z in -1..=1 {
+            for y in -1..=1 {
+                for x in -1..=1 {
+                    let pos = SectionPos(at + IVec3::new(x, y, z));
+                    if !self.loaded.contains(&pos) && !self.modified.contains(&pos) {
+                        ahead.ask(Job::Whole(pos));
+                    }
+                }
+            }
         }
     }
 
@@ -1188,6 +1272,8 @@ impl Server {
                 if c.at != Some(s) {
                     c.at = Some(s);
                     self.follow_down(i);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    self.make_round(s);
                 }
             }
             ClientMsg::Keep(kept) => {
@@ -1356,12 +1442,25 @@ impl Server {
     /// Look at a few more sections for their electrical parts, and tell
     /// everyone what went on or off.
     fn power(&mut self) {
-        for pos in self.grid.next_wanted(grid::INDEX_PER_TICK) {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.take_ahead();
+        #[cfg(not(target_arch = "wasm32"))]
+        let most = (self.ahead.as_ref()).map_or(usize::MAX, |a| {
+            a.room().saturating_sub(ahead::KEPT_FOR_WHOLE)
+        });
+        #[cfg(target_arch = "wasm32")]
+        let most = usize::MAX;
+        for pos in self.grid.next_wanted(grid::INDEX_PER_TICK.min(most)) {
             if self.loaded.contains(&pos) {
                 self.grid.set(&self.reg, pos, self.world.section(pos));
             } else if let Some(s) = self.load_saved(pos) {
                 self.grid.set(&self.reg, pos, Some(&s));
             } else {
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(ahead) = &mut self.ahead {
+                    ahead.ask(Job::Built(pos));
+                    continue;
+                }
                 let built = self.wg.built(&self.reg, pos);
                 self.grid.set(&self.reg, pos, Some(&built));
             }
@@ -2516,6 +2615,11 @@ impl Server {
             }
             None => self.wg.generate(&self.reg, pos),
         };
+        self.take_in(pos, section);
+    }
+
+    /// Put a section just loaded into `world`.
+    fn take_in(&mut self, pos: SectionPos, section: Section) {
         if !self.grid.has(pos) {
             self.grid.set(&self.reg, pos, Some(&section));
         }
@@ -2694,7 +2798,24 @@ impl Server {
 
     fn stream(&mut self, i: usize) {
         let mut budget = SECTIONS_PER_TICK;
+        // The nearest ones' heights are found first, many at once.
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let next: Vec<Slab> = (self.clients[i].pending.iter().rev())
+                .take(SURVEYED_AHEAD)
+                .copied()
+                .collect();
+            for col in next {
+                self.is_surveyed(col);
+            }
+        }
         while budget > 0 && !self.clients[i].gone {
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(&col) = self.clients[i].pending.last()
+                && !self.is_surveyed(col)
+            {
+                break;
+            }
             let Some(col) = self.clients[i].pending.pop() else {
                 break;
             };

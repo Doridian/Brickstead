@@ -113,6 +113,7 @@ impl Session {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn backdrop(seed: u64) -> Self {
         let mut server = Server::new(seed, None);
+        server.work_ahead();
         let end = server.connect();
         end.send(ClientMsg::Hello {
             gen_version: GEN_VERSION,
@@ -266,6 +267,8 @@ impl Session {
             Err(err) => log::warn!("no server worker ({err:?}): running it inline, unsaved"),
         }
         let mut server = Server::new(seed, saves(&world.id));
+        #[cfg(not(target_arch = "wasm32"))]
+        server.work_ahead();
         // Dev aid: SUPERBRICK_DAY sets the time the world runs at too, for
         // solar power and daylight sensors (the app holds the sky there).
         #[cfg(not(target_arch = "wasm32"))]

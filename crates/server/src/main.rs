@@ -99,6 +99,51 @@ fn args() -> anyhow::Result<Args> {
     })
 }
 
+/// How long ticks take, summed up now and then.
+#[derive(Default)]
+struct Pace {
+    took: Vec<Duration>,
+}
+
+/// How often that's said, in ticks.
+const PACE_TICKS: usize = 30 * TICK_HZ as usize;
+
+struct Said {
+    /// The world runs slower than it should.
+    late: bool,
+    text: String,
+}
+
+impl Pace {
+    /// A tick took `took` of the `period` it has. Says how it's been going
+    /// every so often.
+    fn tick(&mut self, took: Duration, period: Duration) -> Option<Said> {
+        self.took.push(took);
+        if self.took.len() < PACE_TICKS {
+            return None;
+        }
+        let mut all = std::mem::take(&mut self.took);
+        // (A tick that's late puts off those after it.)
+        let lost: Duration = all.iter().map(|t| t.saturating_sub(period)).sum();
+        all.sort();
+        let ms = |t: Duration| t.as_secs_f64() * 1e3;
+        let at = |p: f64| ms(all[(all.len() as f64 * p) as usize]);
+        let share = lost.as_secs_f64() / (period.as_secs_f64() * all.len() as f64);
+        let late = share > 0.02;
+        let mut text = format!(
+            "ticks take {:.1} ms (99%: {:.1}, longest {:.1}) of {:.0}",
+            at(0.5),
+            at(0.99),
+            ms(all[all.len() - 1]),
+            ms(period)
+        );
+        if late {
+            text = format!("can't keep up, running {:.0}% slow: {text}", share * 100.0);
+        }
+        Some(Said { late, text })
+    }
+}
+
 fn main() -> anyhow::Result<()> {
     env_logger::Builder::from_env(
         env_logger::Env::default().default_filter_or("info,mdns_sd=warn,wtransport=warn"),
@@ -119,6 +164,7 @@ fn main() -> anyhow::Result<()> {
     );
     let mut server = Server::new(seed, Some(Box::new(saves)));
     server.access = access;
+    server.work_ahead();
     server.max_players = config.max_players.into();
 
     let accept = match config.accounts_at() {
@@ -217,6 +263,7 @@ fn main() -> anyhow::Result<()> {
         });
 
     let period = Duration::from_secs(1) / TICK_HZ;
+    let mut pace = Pace::default();
     while stop.try_recv().is_err() {
         let start = Instant::now();
         while let Ok(r) = requests.try_recv() {
@@ -233,7 +280,20 @@ fn main() -> anyhow::Result<()> {
         if door.status.read().expect("not poisoned").players != players {
             door.status.write().expect("not poisoned").players = players;
         }
-        std::thread::sleep(period.saturating_sub(start.elapsed()));
+        let took = start.elapsed();
+        if let Some(said) = pace.tick(took, period) {
+            log::log!(
+                if said.late {
+                    log::Level::Warn
+                } else {
+                    log::Level::Debug
+                },
+                "{} players; {}",
+                server.players(),
+                said.text
+            );
+        }
+        std::thread::sleep(period.saturating_sub(took));
     }
     log::info!("stopping");
     drop(server); // saves
@@ -241,4 +301,26 @@ fn main() -> anyhow::Result<()> {
     drop(listed);
     rt.shutdown_timeout(Duration::from_secs(1));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slow_servers_say_so() {
+        let period = Duration::from_millis(33);
+        let run = |ms: &dyn Fn(usize) -> u64| {
+            let mut pace = Pace::default();
+            (0..PACE_TICKS)
+                .filter_map(|i| pace.tick(Duration::from_millis(ms(i)), period))
+                .next_back()
+                .expect("said after a while")
+        };
+        assert!(!run(&|_| 5).late);
+        // One slow one, as when saving, is no matter.
+        assert!(!run(&|i| if i == 7 { 400 } else { 5 }).late);
+        let slow = run(&|_| 40);
+        assert!(slow.late && slow.text.contains("21% slow"), "{}", slow.text);
+    }
 }

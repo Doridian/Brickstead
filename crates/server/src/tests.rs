@@ -1013,6 +1013,38 @@ fn spilt_water_runs_on_after_loading() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Terrain made ahead comes to the same as terrain made when it's asked
+/// for: the same world and the same lamps, and what's changed meanwhile
+/// stays changed.
+#[test]
+fn terrain_made_ahead_is_the_same() {
+    let (mut plain, mut ahead) = (Server::new(5, None), Server::new(5, None));
+    ahead.work_ahead();
+    let at = plain.spawn();
+    let here = SectionPos::containing(at.floor().as_i64vec3());
+    let _clients = [join(&mut plain, at), join(&mut ahead, at)];
+    ahead.tick();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let round = |s: &Server| {
+        let near = (-1..=1).flat_map(|z| (-1..=1).map(move |x| (x, z)));
+        near.flat_map(|(x, z)| (-1..=1).map(move |y| IVec3::new(x, y, z)))
+            .map(|d| SectionPos(here.0 + d))
+            .filter(|p| s.loaded.contains(p))
+            .collect::<Vec<_>>()
+    };
+    while round(&ahead).len() < 27 {
+        assert!(std::time::Instant::now() < deadline, "never made");
+        ahead.tick();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    for p in round(&ahead) {
+        plain.load(p);
+        let bricks = |s: &Server| s.world.section(p).map(|s| s.iter().count());
+        assert_eq!(bricks(&plain), bricks(&ahead), "{p:?}");
+        assert_eq!(plain.blob(p), ahead.blob(p), "{p:?}");
+    }
+}
+
 /// Players who arrive while others are still where they did don't start
 /// inside them.
 #[test]

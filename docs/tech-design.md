@@ -254,6 +254,8 @@ Singleplayer's own client is trusted, and is an op.
 
 `server.toml` in the world folder sets the name, port, player limit, whether it's announced on the local network (`lan`) and listed publicly (`public`), the master server and whether accounts are needed. Ops, bans (of players and addresses; for IPv6 the /64) and the allowlist are in `access.json`, by id. If either can't be read the server doesn't start, rather than let everyone in. Commands come from ops in the chat or from the server's console. Changing the time and weather takes an op.
 
+Generating terrain takes milliseconds a section, and the server ticks on one thread with 33 ms for everything, so natively it has it made ahead on others (`server/src/ahead.rs`): how high columns reach before they're streamed, the sections round each player before they build there, and what's built on others, for lamps and wires. What a tick needs that isn't ready yet it still makes itself. A dedicated server warns when it can't keep up; `RUST_LOG=superbrick_server=debug` says every 30 seconds how long ticks take. The `bots` example puts a load on one.
+
 ### 7.7 Finding servers
 
 Servers announce themselves with mDNS service discovery (`_superbrick._udp`, natively). An announcement is only a hint: the server still has to prove the key in it. A singleplayer world can be opened the same way from the pause menu (`Session::open_to_lan`): its own server lets others in by a door like a dedicated one's, without accounts, until its host leaves. The game's list has the servers saved, each known by its key once joined and found by it if it moved (on the local network or in the public list), then those nearby.
@@ -440,7 +442,7 @@ The radii below are tunable.
 ## 12. Threads and the browser
 
 - **Native:** the tick thread, a worker pool (meshing, compression, worldgen, I/O, index rebuilds) and the render thread.
-- **Browser:** shared-memory wasm threads still need nightly Rust with a rebuilt `std`, plus COOP/COEP headers. To stay on stable Rust, the browser build uses separate wasm instances in separate Web Workers that exchange messages. Jobs must be self-contained (section blob in, mesh or indices out). Native workers are written the same way, so one code path serves both.
+- **Browser:** shared-memory wasm threads need nightly Rust with a rebuilt `std`, which would be fine where they pay, and a page served with COOP/COEP headers. So far the browser build uses separate wasm instances in separate Web Workers that exchange messages. Jobs must be self-contained (section blob in, mesh or indices out). Native workers are written the same way, so one code path serves both.
 
 ## 13. Decision log
 
