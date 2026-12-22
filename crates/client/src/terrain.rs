@@ -681,6 +681,19 @@ impl Terrain {
         open.then_some(top as f64)
     }
 
+    /// How high the land and what's built about (x, z) reach, as generated.
+    pub fn tops(&self, x: f64, z: f64) -> f64 {
+        let at = I64Vec3::new(x as i64, 0, z as i64);
+        let origin = SectionPos::containing(at).origin();
+        let built = self.ctx.wg.built_top(origin).map_or(f64::MIN, |y| y as f64);
+        self.ground(x, z).max(built)
+    }
+
+    /// How high the land is at (x, z), as generated, near or far.
+    pub fn ground(&self, x: f64, z: f64) -> f64 {
+        self.ctx.wg.surface_height(x as i64, z as i64) as f64
+    }
+
     /// How high the sea stands at (x, z), and how far that is over its
     /// level, if a wave is running up against rocks there now.
     pub fn slaps_at(&self, x: f64, z: f64) -> Option<(f64, f64)> {

@@ -15,6 +15,7 @@ mod chat;
 mod clipboard;
 mod clouds;
 mod far_lights;
+mod flocks;
 mod font;
 mod gamepad;
 mod gi;

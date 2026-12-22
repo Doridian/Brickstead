@@ -391,6 +391,7 @@ pub fn run() -> anyhow::Result<()> {
         pads: crate::gamepad::Pads::new(),
         figures: HashMap::new(),
         animals: Default::default(),
+        flocks: Default::default(),
         aimed_animal: None,
         icons_shown: None,
         driven: Default::default(),
@@ -492,6 +493,8 @@ struct App {
     figures: HashMap<u32, Figure>,
     /// The animals near by, and the one that's looked at, within reach.
     animals: crate::animals::Animals,
+    /// Birds passing over.
+    flocks: crate::flocks::Flocks,
     aimed_animal: Option<u16>,
     icons_shown: Option<u16>,
     /// What the pilot holds, as the server was last told.
@@ -659,6 +662,7 @@ impl App {
     /// Forget all of the world left: what's drawn, the preview, undo.
     fn reset_world(&mut self) {
         self.animals.clear();
+        self.flocks.clear();
         if let Some(r) = &mut self.renderer {
             r.clear_world();
         }
@@ -2024,7 +2028,8 @@ impl App {
                 .iter()
                 .filter(|&(&id, _)| (id != OWN_FIGURE || outside) && !within.contains(&id))
                 .flat_map(|(&id, f)| f.pose(if id == OWN_FIGURE { 0 } else { id }))
-                .chain(self.animals.placed(from)),
+                .chain(self.animals.placed(from))
+                .chain(self.flocks.placed()),
         );
         let mut treads: Vec<_> = self.figures.values().flat_map(|f| f.treads()).collect();
         let eye = self.camera.pos;
@@ -2223,7 +2228,8 @@ impl App {
         if let Some(seed) = self.session.seed().filter(|&s| s != self.weather.seed()) {
             self.weather = crate::weather::WeatherState::new(seed);
         }
-        let sky = crate::sky::at(self.day());
+        let day = self.day();
+        let sky = crate::sky::at(day);
         let clock = self.weather_clock();
         let Some(renderer) = &mut self.renderer else {
             return false;
@@ -2258,10 +2264,21 @@ impl App {
             let (sky, fog) = crate::weather::realm_sky(sky, fog, self.camera.pos.y);
             let sky = crate::weather::firelight(sky, &view);
             let wind = crate::weather::wind(&view) as f64;
+            let [_, rain, _, storm] = view.here;
+            let out = crate::flocks::Out {
+                hour: day.rem_euclid(1.0),
+                foul: rain.max(storm) as f64,
+            };
             renderer.set_weather(view, fog);
             if let Some(t) = self.session.terrain() {
                 self.particles
                     .blow(self.camera.pos, wind, &self.weather, t, dt as f64);
+                #[cfg(not(target_arch = "wasm32"))]
+                if std::env::var_os("SUPERBRICK_FLOCKS").is_some() {
+                    self.flocks
+                        .all_come(self.camera.pos, self.camera.yaw as f64, t);
+                }
+                self.flocks.step(dt as f64, self.camera.pos, &out, t);
             }
             sky
         };
@@ -2421,6 +2438,12 @@ impl ApplicationHandler<UserEvent> for App {
                 let (animals, theirs) = crate::animals::Animals::new(parts.len());
                 parts.extend(theirs);
                 self.animals = animals;
+                let seed = web_time::SystemTime::now()
+                    .duration_since(web_time::UNIX_EPOCH)
+                    .map_or(1, |t| t.as_nanos() as u64);
+                let (flocks, theirs) = crate::flocks::Flocks::new(parts.len(), seed);
+                parts.extend(theirs);
+                self.flocks = flocks;
                 renderer.set_figure_parts(&parts);
                 self.renderer = Some(renderer);
             }

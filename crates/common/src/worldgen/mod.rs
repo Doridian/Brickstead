@@ -463,7 +463,7 @@ impl WorldGen {
 
     /// The top of what towns and roads build in the column of the section
     /// at `origin`, if they do: it can reach far above the ground.
-    fn built_top(&self, origin: I64Vec3) -> Option<i64> {
+    pub fn built_top(&self, origin: I64Vec3) -> Option<i64> {
         let (x, z) = ((origin.x, origin.x + SIZE), (origin.z, origin.z + SIZE));
         towns::top_in(self, x, z)
             .max(roads::top_in(self.seed, x, z))
