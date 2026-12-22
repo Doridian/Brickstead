@@ -544,6 +544,11 @@ impl Gear {
         self.swayed
     }
 
+    /// How loud the air is that a wing goes through, 0 to 1.
+    pub fn rush(&self) -> f32 {
+        self.glide.as_ref().map_or(0.0, |g| g.rush())
+    }
+
     /// The sounds made since last asked, with their volumes.
     pub fn take_sounds(&mut self) -> Vec<(Sound, f32)> {
         std::mem::take(&mut self.sounds)

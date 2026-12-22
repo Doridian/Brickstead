@@ -66,6 +66,11 @@ pub struct Glide {
 }
 
 impl Glide {
+    /// How loud the air is going by, 0 to 1.
+    pub fn rush(&self) -> f32 {
+        (self.velocity.length() / MOST).powf(1.5).min(1.0) as f32
+    }
+
     /// Spread by someone going at `velocity` and looking along `look`.
     fn new(velocity: DVec3, look: DVec3) -> Self {
         // It starts off the way they're going already, if they are.

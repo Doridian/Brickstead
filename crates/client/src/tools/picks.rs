@@ -13,7 +13,7 @@ use superbrick_common::shape::Colour;
 
 use super::{Body, Gear, Mantle, Struck, Tool, WALKED, Wants, axes, before, ease, made_of, units};
 use crate::physics::{self, Aabb};
-use crate::sound::{Ground, Sound};
+use crate::sound::Sound;
 use crate::terrain::Terrain;
 
 /// How far off the wall the climber's front is kept, how far off it (and
@@ -488,7 +488,7 @@ impl Gear {
         if c.scraped > 26.0 {
             c.scraped = 0.0;
             self.sounds.push(if tool == Tool::Gloves {
-                (Sound::Step(Ground::Snow), 0.6)
+                (Sound::Peel, 0.6)
             } else {
                 (Sound::Scrape, 0.8)
             });
@@ -551,7 +551,7 @@ impl Gear {
         if self.held == Some(Tool::Gloves) {
             // A pat, and it sticks.
             if colour.is_some() {
-                self.sounds.push((Sound::Step(Ground::Snow), 0.9 * volume));
+                self.sounds.push((Sound::Pat, volume));
             }
             return;
         }

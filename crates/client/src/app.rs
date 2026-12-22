@@ -2445,6 +2445,9 @@ impl App {
             if mix[crate::sound::Ambience::Underwater as usize] == 0.0 {
                 self.weather.ambience(view.here, &mut mix);
             }
+            // The air going by a glider.
+            let wind = &mut mix[crate::sound::Ambience::Wind as usize];
+            *wind = wind.max(0.9 * self.fly.gear.rush());
             // (Not from in the water, which is one dull sound anyway.)
             self.audio.muffle(self.weather.shut_in());
             self.audio.ambience(mix);

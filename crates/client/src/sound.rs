@@ -54,6 +54,11 @@ pub enum Sound {
     Pick(Struck),
     Scrape,
     Glance,
+    /// A sticky glove patted on a wall, and coming off it.
+    Pat,
+    Peel,
+    /// Clothes, as one crouches or lies down or gets up.
+    Rustle,
     /// A pick through the air.
     Swing,
     /// A grappling hook thrown, and catching, and its rope pulled in.
@@ -170,7 +175,10 @@ impl Sound {
             Sound::Pick(Struck::Snow) => takes!("pick_snow": 1 2 3 4),
             Sound::Pick(Struck::Soil) => takes!("pick_soil": 1 2 3 4),
             Sound::Pick(Struck::Wood) => takes!("pick_wood": 1 2 3 4),
-            Sound::Pick(Struck::Brick) => Sound::Place { size: 0.0 }.takes(),
+            Sound::Pick(Struck::Brick) => takes!("claw_brick": 1 2 3 4),
+            Sound::Pat => takes!("glove_pat": 1 2 3 4),
+            Sound::Peel => takes!("glove_peel": 1 2 3 4),
+            Sound::Rustle => takes!("rustle": 1 2 3 4),
             Sound::Scrape => takes!("pick_scrape": 1 2 3),
             Sound::Glance => takes!("pick_glance": 1 2 3 4),
             Sound::Swing => Sound::Swim.takes(),
@@ -244,6 +252,9 @@ impl Sound {
             Sound::Splash => (0.5, 0.06),
             Sound::Pick(_) => (0.35, 0.1),
             Sound::Scrape | Sound::Glance => (0.3, 0.12),
+            Sound::Pat => (0.35, 0.1),
+            Sound::Peel => (0.25, 0.12),
+            Sound::Rustle => (0.2, 0.1),
             Sound::Swing => (0.15, 0.1),
             Sound::Throw => (0.35, 0.08),
             Sound::Catch => (0.5, 0.05),
@@ -293,6 +304,9 @@ impl Sound {
                 | Sound::Pick(_)
                 | Sound::Scrape
                 | Sound::Glance
+                | Sound::Pat
+                | Sound::Peel
+                | Sound::Rustle
                 | Sound::Swing
                 | Sound::Throw
                 | Sound::Catch

@@ -390,6 +390,7 @@ impl FlyController {
             camera.pos.y += up;
             self.bend -= up;
             self.posture = to;
+            self.sounds.push((Sound::Rustle, 1.0));
             return;
         }
     }
