@@ -625,7 +625,7 @@ struct Holds {
 }
 
 /// The box of a player whose eye is at `eye`.
-fn standing(eye: DVec3) -> Aabb {
+pub fn standing(eye: DVec3) -> Aabb {
     Aabb {
         min: eye - DVec3::new(HALF_WIDTH, EYE, HALF_WIDTH),
         max: eye + DVec3::new(HALF_WIDTH, HEIGHT - EYE, HALF_WIDTH),
