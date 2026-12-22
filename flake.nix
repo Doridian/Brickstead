@@ -38,13 +38,15 @@
             "superbrick-client"
           ];
           # cpal (sound) links ALSA, gilrs (gamepads) libudev; saves are
-          # compressed with zstd.
+          # compressed with zstd; HTTPS (to the master server) uses AWS-LC,
+          # which nixpkgs has Rust packages take from the system.
           nativeBuildInputs = with pkgs; [
             pkg-config
             makeWrapper
           ];
           buildInputs = with pkgs; [
             alsa-lib
+            aws-lc
             udev
             zstd
           ];

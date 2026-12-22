@@ -1,0 +1,168 @@
+//! Who we are to servers (§7.4): a key made the first time and never sent
+//! anywhere, which is what makes us the same player each time; the name to
+//! go by where no account is needed; and the account we're signed in to, if
+//! we are.
+
+use std::sync::{Mutex, OnceLock};
+
+use serde::{Deserialize, Serialize};
+use superbrick_common::auth::{self, Identity};
+use superbrick_common::master::{self, Account};
+
+/// Kept as `profile.json`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Kept {
+    name: String,
+    /// The master server's address, if not the one the game comes with.
+    master: Option<String>,
+    account: Option<Account>,
+}
+
+pub struct Profile {
+    pub identity: Identity,
+    kept: Kept,
+}
+
+impl Profile {
+    fn load() -> Self {
+        let mut p = Self {
+            identity: identity(),
+            kept: crate::keep::read_json("profile.json").unwrap_or_default(),
+        };
+        if !auth::valid_name(&p.kept.name) {
+            let [a, b] = auth::random();
+            p.kept.name = format!("Player{}", 1000 + u16::from_le_bytes([a, b]) % 9000);
+            p.save();
+        }
+        p
+    }
+
+    fn save(&self) {
+        crate::keep::write_json("profile.json", &self.kept);
+    }
+
+    /// The name to go by without an account.
+    pub fn name(&self) -> &str {
+        &self.kept.name
+    }
+
+    /// The master server to use, if there's one.
+    pub fn master(&self) -> Option<&str> {
+        self.kept.master.as_deref().or(master::DEFAULT_URL)
+    }
+
+    pub fn account(&self) -> Option<&Account> {
+        self.kept.account.as_ref()
+    }
+
+    /// Set the name and master server, as typed in; or why not.
+    pub fn set(&mut self, name: &str, master: &str) -> Result<(), String> {
+        let name = name.trim();
+        if !auth::valid_name(name) {
+            return Err(auth::AuthError::BadName.to_string());
+        }
+        let master = match master.trim() {
+            "" => None,
+            url => Some(master::clean_url(url)?),
+        };
+        let before = self.master().map(str::to_string);
+        self.kept.name = name.into();
+        self.kept.master = master.filter(|m| Some(m.as_str()) != master::DEFAULT_URL);
+        if self.master() != before.as_deref() {
+            // An account is one master server's.
+            self.kept.account = None;
+        }
+        self.save();
+        Ok(())
+    }
+
+    /// We're signed in to `account` at the master server `master`, or no
+    /// longer to any. (Old news if we use another by now.)
+    pub fn set_account(&mut self, master: &str, account: Option<Account>) {
+        if self.master() == Some(master) && self.kept.account != account {
+            self.kept.account = account;
+            self.save();
+        }
+    }
+
+    /// The master server's word for our account, unless it has run out.
+    pub fn certificate(&self) -> Option<Vec<u8>> {
+        let a = self.account().filter(|a| a.expires > master::now())?;
+        auth::unhex_all(&a.certificate)
+    }
+
+    /// Whether to get a new certificate: well before this one runs out.
+    pub fn is_stale(&self) -> bool {
+        let soon = master::now() + auth::CERTIFICATE_SECS / 2;
+        self.account().is_some_and(|a| a.expires < soon)
+    }
+}
+
+/// Our key: natively in `player-key` in the saves folder, which only its
+/// owner can read; in the browser in local storage.
+fn identity() -> Identity {
+    #[cfg(all(not(target_arch = "wasm32"), not(test)))]
+    {
+        let path = crate::worlds::root().join("player-key");
+        Identity::load_or_create(&path).unwrap_or_else(|err| {
+            log::error!(
+                "can't use the key in {}: {err}. Playing as someone new this time",
+                path.display()
+            );
+            Identity::generate()
+        })
+    }
+    #[cfg(any(target_arch = "wasm32", test))]
+    {
+        let kept = crate::keep::read("player-key").and_then(|s| auth::unhex(s.trim()));
+        kept.map_or_else(
+            || {
+                let new = Identity::generate();
+                crate::keep::write("player-key", &auth::hex(&new.secret()));
+                new
+            },
+            |s| Identity::from_secret(&s),
+        )
+    }
+}
+
+/// Look at or change our profile.
+pub fn with<R>(f: impl FnOnce(&mut Profile) -> R) -> R {
+    static PROFILE: OnceLock<Mutex<Profile>> = OnceLock::new();
+    let profile = PROFILE.get_or_init(|| Mutex::new(Profile::load()));
+    f(&mut profile.lock().expect("not poisoned"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accounts_are_one_master_servers() {
+        let mut p = Profile {
+            identity: Identity::generate(),
+            kept: Kept::default(),
+        };
+        assert!(p.set("no spaces", "").is_err());
+        assert!(p.set("Somebody", "http://m.example").is_err());
+        p.set("Somebody", "https://m.example/").unwrap();
+        let account = Account {
+            user: master::User {
+                id: String::new(),
+                name: "Member".into(),
+            },
+            certificate: "0a0b".into(),
+            expires: master::now() + 60,
+        };
+        p.set_account("https://other.example", Some(account.clone()));
+        assert!(p.account().is_none());
+        p.set_account("https://m.example", Some(account));
+        assert_eq!(p.certificate(), Some(vec![10, 11]));
+        assert!(p.is_stale());
+        p.set("Someone", "https://m.example").unwrap();
+        assert!(p.account().is_some());
+        p.set("Someone", "https://n.example").unwrap();
+        assert!(p.account().is_none());
+    }
+}

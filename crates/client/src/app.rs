@@ -227,12 +227,16 @@ pub fn run() -> anyhow::Result<()> {
         camera.yaw = (v[3] as f32).to_radians();
         camera.pitch = (v[4] as f32).to_radians();
     }
-    // SUPERBRICK_CONNECT=https://host:port joins a server instead, with
-    // SUPERBRICK_CERT_HASH for a self-signed certificate.
+    // SUPERBRICK_CONNECT=https://host:port joins a server instead; with
+    // SUPERBRICK_CERT_HASH only if it has that certificate.
     // Otherwise, a world asked for, or the main menu.
     #[cfg(not(target_arch = "wasm32"))]
     let session = match std::env::var("SUPERBRICK_CONNECT") {
-        Ok(url) => Session::connect(&url, std::env::var("SUPERBRICK_CERT_HASH").ok().as_deref())?,
+        Ok(url) => {
+            let cert = std::env::var("SUPERBRICK_CERT_HASH").ok();
+            let cert = cert.map(|h| superbrick_server::net::parse_hash(&h));
+            Session::connect(&url, None, cert.transpose()?)?
+        }
         Err(_) => world
             .as_ref()
             .map_or_else(Session::idle, Session::singleplayer),
@@ -246,8 +250,8 @@ pub fn run() -> anyhow::Result<()> {
         let param = |k: &str| params.as_ref().and_then(|p| p.get(k));
         match param("connect") {
             Some(url) => {
-                let hash = param("hash").and_then(|h| crate::webnet::parse_hash(&h));
-                Session::connect(&url, hash)
+                let hash = param("hash").and_then(|h| superbrick_common::auth::unhex(&h));
+                Session::connect(&url, None, hash)
             }
             None => world
                 .as_ref()
@@ -260,7 +264,7 @@ pub fn run() -> anyhow::Result<()> {
     } else {
         crate::menu::Menu::new()
     };
-    // Dev aid: SUPERBRICK_MENU=main|worlds|join|pause (?menu= in the
+    // Dev aid: SUPERBRICK_MENU=main|worlds|servers|public|join|account|pause (?menu= in the
     // browser) opens that menu, for screenshots.
     #[cfg(not(target_arch = "wasm32"))]
     let asked = std::env::var("SUPERBRICK_MENU").ok();
@@ -276,6 +280,9 @@ pub fn run() -> anyhow::Result<()> {
         use crate::menu::Screen;
         menu.show(match m.as_str() {
             "worlds" => Screen::Worlds,
+            "servers" => Screen::Servers { public: false },
+            "public" => Screen::Servers { public: true },
+            "account" => Screen::account(),
             "join" => Screen::Join {
                 address: "example.org:4433".into(),
                 hash: String::new(),
@@ -508,25 +515,18 @@ impl App {
                 log::info!("playing {} ({})", world.name, world.id);
                 self.start(Session::singleplayer(&world), Some(world.seed));
             }
-            Action::Join { address, hash } => {
+            Action::Join { address, key, cert } => {
                 let url = crate::worlds::server_url(&address);
-                let hash = Some(hash).filter(|h| !h.is_empty());
                 #[cfg(not(target_arch = "wasm32"))]
-                match Session::connect(&url, hash.as_deref()) {
+                match Session::connect(&url, key, cert) {
                     Ok(session) => self.start(session, None),
                     Err(err) => self.menu.show(Screen::Message(
                         format!("Couldn't join {address}: {err:#}"),
-                        Box::new(Screen::Join {
-                            address,
-                            hash: hash.unwrap_or_default(),
-                        }),
+                        Box::new(Screen::Servers { public: false }),
                     )),
                 }
                 #[cfg(target_arch = "wasm32")]
-                {
-                    let hash = hash.and_then(|h| crate::webnet::parse_hash(&h));
-                    self.start(Session::connect(&url, hash), None);
-                }
+                self.start(Session::connect(&url, key, cert), None);
             }
             Action::Resume => {
                 self.menu.close();
@@ -1653,9 +1653,19 @@ impl App {
         self.last_frame = Some(now);
 
         if std::mem::take(&mut self.lost) {
+            let why = self.session.take_ended();
             self.leave_world();
             self.menu.show(crate::menu::Screen::Message(
-                "Lost the connection to the server.".into(),
+                match why {
+                    Some(mut why) => {
+                        // Servers say it as part of a sentence.
+                        if let Some(first) = why.get_mut(..1) {
+                            first.make_ascii_uppercase();
+                        }
+                        why
+                    }
+                    None => "Lost the connection to the server.".into(),
+                },
                 Box::new(crate::menu::Screen::Main),
             ));
         }
@@ -1736,7 +1746,7 @@ impl App {
         renderer.set_labels(
             self.session
                 .players()
-                .map(|(id, at)| (at.eye + DVec3::Y * LABEL_ABOVE_EYE, format!("player {id}")))
+                .map(|(id, at)| (at.eye + DVec3::Y * LABEL_ABOVE_EYE, self.session.name(id)))
                 .chain(
                     self.gizmo_keys
                         .iter()
@@ -1948,6 +1958,7 @@ impl App {
         if self.menu.is_open() {
             if let Some(r) = &mut self.renderer {
                 self.menu.hdr = r.hdr().map(crate::post::label);
+                self.menu.update();
                 let rects = self.menu.draw(r.size(), self.session.is_playing());
                 r.set_ui(&rects);
                 r.set_overlay_shown(false);

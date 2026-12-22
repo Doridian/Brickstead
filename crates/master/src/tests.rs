@@ -1,0 +1,300 @@
+//! The whole of it over HTTP, with a passkey made in software.
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use superbrick_common::auth::{self, Accept, Certificate, Identity, ServerStatus};
+use superbrick_common::master::{
+    Account, Heartbeat, HeartbeatReply, Info, Link, LinkStart, Listed, Listing, Signed, User, paths,
+};
+use superbrick_server::{http, net};
+use webauthn_authenticator_rs::WebauthnAuthenticator;
+use webauthn_authenticator_rs::softpasskey::SoftPasskey;
+use webauthn_rs::prelude::Url;
+
+use crate::app::{App, Settings, router};
+use crate::db::Db;
+
+struct Site {
+    url: String,
+    identity: Identity,
+    rt: tokio::runtime::Runtime,
+}
+
+fn site() -> Site {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let listener = rt
+        .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+        .unwrap();
+    let url = format!("http://localhost:{}", listener.local_addr().unwrap().port());
+    let identity = Identity::generate();
+    let settings = Settings {
+        origin: url.clone(),
+        behind_proxy: false,
+        private_servers: true,
+    };
+    let app = App::new(settings, identity.clone(), Db::in_memory()).unwrap();
+    let service = router(app).into_make_service_with_connect_info::<SocketAddr>();
+    rt.spawn(async move { axum::serve(listener, service).await });
+    Site { url, identity, rt }
+}
+
+/// Someone at the website.
+struct Visitor<'a> {
+    site: &'a Site,
+    cookie: String,
+    passkeys: SoftPasskey,
+}
+
+impl<'a> Visitor<'a> {
+    fn new(site: &'a Site) -> Self {
+        Self {
+            site,
+            cookie: String::new(),
+            passkeys: SoftPasskey::new(true),
+        }
+    }
+
+    fn call_from<T: DeserializeOwned>(
+        &mut self,
+        origin: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<T, String> {
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .build()
+            .into();
+        let url = format!("{}{path}", self.site.url);
+        let mut response = match body {
+            Some(body) => agent
+                .post(url)
+                .header("origin", origin)
+                .header("cookie", &self.cookie)
+                .header("content-type", "application/json")
+                .send(body.to_string()),
+            None => agent.get(url).header("cookie", &self.cookie).call(),
+        }
+        .unwrap();
+        if let Some(c) = response.headers().get("set-cookie") {
+            let c = c.to_str().unwrap();
+            assert!(c.contains("HttpOnly") && c.contains("SameSite=Strict"));
+            self.cookie = c.split(';').next().unwrap().to_string();
+        }
+        let ok = response.status().is_success();
+        let text = response.body_mut().read_to_string().unwrap();
+        if ok {
+            Ok(serde_json::from_str(&text).unwrap())
+        } else {
+            Err(text)
+        }
+    }
+
+    fn post<T: DeserializeOwned>(&mut self, path: &str, body: Value) -> Result<T, String> {
+        let origin = self.site.url.clone();
+        self.call_from(&origin, path, Some(body))
+    }
+
+    fn get<T: DeserializeOwned>(&mut self, path: &str) -> Result<T, String> {
+        self.call_from("", path, None)
+    }
+
+    fn make_passkey(&mut self, path: &str, body: Value) -> Result<(), String> {
+        let started: Value = self.post(&format!("{path}/start"), body)?;
+        let options = serde_json::from_value(started["options"].clone()).unwrap();
+        let made = self
+            .passkeys
+            .do_registration(Url::parse(&self.site.url).unwrap(), options)
+            .unwrap();
+        let done = json!({"ceremony": started["ceremony"], "credential": made});
+        self.post(&format!("{path}/finish"), done)
+    }
+
+    fn register(&mut self, name: &str) -> Result<(), String> {
+        self.make_passkey("/api/register", json!({"name": name}))
+    }
+
+    /// Sign in; what was sent to finish, too.
+    fn login(&mut self, name: &str) -> (Result<(), String>, Value) {
+        let started: Value = self
+            .post("/api/login/start", json!({"name": name}))
+            .unwrap();
+        let options = serde_json::from_value(started["options"].clone()).unwrap();
+        let used = self
+            .passkeys
+            .do_authentication(Url::parse(&self.site.url).unwrap(), options)
+            .unwrap();
+        let done = json!({"ceremony": started["ceremony"], "credential": used});
+        (self.post("/api/login/finish", done.clone()), done)
+    }
+}
+
+#[test]
+fn accounts_are_made_and_entered_with_passkeys() {
+    let site = site();
+    let mut ann = Visitor::new(&site);
+    assert!(ann.get::<Value>("/api/me").is_err());
+    ann.register("Ann").unwrap();
+    let me: Value = ann.get("/api/me").unwrap();
+    assert_eq!(me["name"], "Ann");
+    assert_eq!(me["passkeys"].as_array().unwrap().len(), 1);
+
+    let mut bob = Visitor::new(&site);
+    assert!(bob.register("aNN").unwrap_err().contains("taken"));
+    assert!(bob.register("a b").is_err());
+    bob.register("Bob").unwrap();
+
+    // Out, and in again.
+    ann.post::<()>("/api/logout", json!({})).unwrap();
+    assert!(ann.get::<Value>("/api/me").is_err());
+    let (result, sent) = ann.login("ann");
+    result.unwrap();
+    assert_eq!(ann.get::<Value>("/api/me").unwrap()["name"], "Ann");
+    // What was sent works once.
+    assert!(bob.post::<()>("/api/login/finish", sent).is_err());
+    assert_eq!(bob.get::<Value>("/api/me").unwrap()["name"], "Bob");
+
+    // The last passkey stays; another can be added, and then one removed.
+    let only = me["passkeys"][0]["id"].clone();
+    assert!(
+        ann.post::<()>("/api/me/passkey/remove", json!({"id": only}))
+            .is_err()
+    );
+    ann.passkeys = SoftPasskey::new(true);
+    ann.make_passkey("/api/me/passkey", json!({})).unwrap();
+    // Not someone else's.
+    let said = bob.post::<()>("/api/me/passkey/remove", json!({"id": only}));
+    assert!(said.is_err());
+    ann.post::<()>("/api/me/passkey/remove", json!({"id": only}))
+        .unwrap();
+    ann.login("Ann").0.unwrap();
+
+    // Another website can't do anything as her.
+    let evil = ann.call_from::<()>(
+        "https://evil.example",
+        "/api/me/rename",
+        Some(json!({"name": "Oops"})),
+    );
+    assert!(evil.unwrap_err().contains("only from this site"));
+    ann.post::<()>("/api/me/rename", json!({"name": "Anna"}))
+        .unwrap();
+    let anna: Option<User> = http::user(&site.url, "anna").unwrap();
+    assert_eq!(Some(anna.unwrap().id.as_str()), me["id"].as_str());
+    assert_eq!(http::user(&site.url, "ann").unwrap(), None);
+}
+
+#[test]
+fn games_are_let_in_by_their_players() {
+    let site = site();
+    let game = Identity::generate();
+    let ask = |path: &str| Signed::new(&game, &site.url, path, &());
+    let account =
+        || http::post::<Option<Account>>(&site.url, paths::ACCOUNT, &ask(paths::ACCOUNT)).unwrap();
+    assert_eq!(account(), None);
+    let start = LinkStart {
+        device: "desk\n".into(),
+    };
+    let start = Signed::new(&game, &site.url, paths::LINK, &start);
+    let link: Link = http::post(&site.url, paths::LINK, &start).unwrap();
+    assert!(link.url.ends_with(&link.code));
+
+    let show = format!("/api/me/link/{}", link.code);
+    let mut ann = Visitor::new(&site);
+    assert!(ann.get::<Value>(&show).is_err());
+    assert!(
+        ann.post::<()>(&format!("{show}/approve"), json!({}))
+            .is_err()
+    );
+    assert_eq!(account(), None);
+    ann.register("Ann").unwrap();
+    assert_eq!(ann.get::<Value>(&show).unwrap()["device"], "desk");
+    ann.post::<()>(&format!("{show}/approve"), json!({}))
+        .unwrap();
+    assert!(
+        ann.post::<()>(&format!("{show}/approve"), json!({}))
+            .is_err(),
+        "once"
+    );
+
+    // The game has the account now, and can show servers so.
+    let a = account().unwrap();
+    assert_eq!(a.user.name, "Ann");
+    let info: Info = http::info(&site.url).unwrap();
+    assert_eq!(info.key, site.identity.public());
+    let bytes: Vec<u8> = (0..a.certificate.len() / 2)
+        .map(|i| u8::from_str_radix(&a.certificate[2 * i..2 * i + 2], 16).unwrap())
+        .collect();
+    let c = Certificate::check(&bytes, &info.key).unwrap();
+    assert_eq!(c.device, game.public());
+    assert_eq!(auth::uuid(&c.player.id), a.user.id);
+
+    // Someone else's key, with a signature that isn't its own, gets
+    // nothing.
+    let mut forged = Signed::new(&Identity::generate(), &site.url, paths::ACCOUNT, &());
+    forged.key = game.public();
+    assert!(http::post::<Option<Account>>(&site.url, paths::ACCOUNT, &forged).is_err());
+
+    http::post::<()>(&site.url, paths::UNLINK, &ask(paths::UNLINK)).unwrap();
+    assert_eq!(account(), None);
+}
+
+/// A real server is listed once it has been reached; one that only says
+/// it's there isn't.
+#[test]
+fn servers_are_listed_if_theyre_there() {
+    let site = site();
+    let door = Arc::new(net::Door::new(
+        Identity::generate(),
+        Some(Accept::Keys),
+        ServerStatus::default(),
+    ));
+    let listener = site.rt.block_on(async {
+        let addr = "127.0.0.1:0".parse().unwrap();
+        net::Listener::bind(addr, net::self_signed().unwrap(), door.clone()).unwrap()
+    });
+    let port = listener.local_addr().port();
+    let (connect, _requests) = std::sync::mpsc::channel();
+    site.rt.spawn(Arc::new(listener).run(connect));
+
+    let beat = |who: &Identity, leaving: bool| {
+        let beat = Heartbeat {
+            address: None,
+            port,
+            name: "Ours".into(),
+            description: String::new(),
+            players: 3,
+            max_players: 16,
+            accounts: false,
+            cert: door.cert(),
+            protocol: auth::PROTOCOL,
+            leaving,
+        };
+        let signed = Signed::new(who, &site.url, paths::SERVERS, &beat);
+        let reply: HeartbeatReply = http::post(&site.url, paths::SERVERS, &signed).unwrap();
+        reply.listing
+    };
+    let list = || http::get::<Vec<Listed>>(&site.url, paths::SERVERS).unwrap();
+    let settled = |who: &Identity| {
+        for _ in 0..100 {
+            match beat(who, false) {
+                Listing::Checking => std::thread::sleep(Duration::from_millis(50)),
+                other => return other,
+            }
+        }
+        panic!("never checked");
+    };
+    // Someone claiming that server as theirs.
+    let liar = Identity::generate();
+    assert!(matches!(settled(&liar), Listing::Unreachable { .. }));
+    assert!(list().is_empty());
+    assert!(matches!(settled(&door.identity), Listing::Listed { .. }));
+    let shown = list();
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].key, door.identity.public());
+    assert_eq!((shown[0].name.as_str(), shown[0].players), ("Ours", 3));
+    assert_eq!(beat(&door.identity, true), Listing::Gone);
+    assert!(list().is_empty());
+}

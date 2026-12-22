@@ -201,7 +201,7 @@ Motors turn axles, and what's on an axle turns with it (`common/src/kinetic.rs`,
 ### 7.2 Transport
 
 - **WebTransport over QUIC** (HTTP/3) only. The server uses `wtransport`; native clients use the same crate as a client; browsers use the built-in API. Modern browsers only, so there is no WebSocket fallback.
-- Self-hosted servers without a real certificate use WebTransport's `serverCertificateHashes`: a self-signed ECDSA certificate valid for at most 14 days, rotated automatically. The hash is shared in the server address or invite.
+- Self-hosted servers without a real certificate use WebTransport's `serverCertificateHashes`: a self-signed ECDSA certificate valid for at most 14 days, rotated automatically. Browsers need its hash beforehand, from the public list (§7.5), what they kept of the server, or the server's own output. Native clients don't: the server vouches for its certificate with its key (§7.4).
 - Messages are encoded with `bitcode`. Bulk world payloads are zstd-compressed (§8.3).
 
 ### 7.3 What is replicated, and how
@@ -221,6 +221,42 @@ Motors turn axles, and what's on an axle turns with it (`common/src/kinetic.rs`,
   - **Own movement:** predicted and reconciled against server snapshots.
   - **Brick place/break:** applied optimistically with a sequence number. The server confirms or rejects, and a rejection rolls back.
   - **Vehicles:** server-authoritative with input prediction on the driven construct, to be revisited after a playable prototype.
+
+### 7.4 Who's who
+
+Players, servers and the master server are each an Ed25519 key (`common/src/auth.rs`). A player's id follows from their key, or is their account's: never something the client merely says. Nothing secret is ever sent, with or without accounts, so a server that's joined learns nothing it could use to pose as the player elsewhere.
+
+Joining starts with a handshake on the connection's one stream, before any game message and before the game's thread hears of it:
+
+1. Both ends send a prelude: magic and `PROTOCOL`, the version of everything said between them.
+2. `Knock` (client): a nonce, and the hash of the TLS certificate it sees.
+3. `Hello` (server): its key, a nonce and its status (name, players, whether it needs accounts), signed with the knock. The client checks the signature, and the key against the one it knows this server by. Asking a server how it is stops here.
+4. `Proof` (client): its key and name, and its account certificate if the server needs one, signed with all of the above.
+5. `Verdict` (server): welcome, or why not.
+
+Both signatures cover both nonces, the server's key and the TLS certificate, so a proof works once, and one relayed by a server in the middle fails: its certificate isn't the real server's. (TLS itself proves the server holds the certificate; natively that's all that's asked of TLS.) Handshakes have 10 seconds, at most 128 go on at once and 8 per address, and their messages are at most 4 KiB. A server's key is trusted the first time it's met, unless it was given; after that, another key at that address is refused.
+
+- **Without accounts ("offline mode")** the id is a version 8 UUID hashed from the key, which can't be claimed without the key. A name belongs to the first who used it on that server. Anyone can make a new key, so bans don't stop a person, only that key; the allowlist does stop them.
+- **With accounts** the player shows a certificate signed by the master server: this key is this account (a version 4 UUID, so the two kinds never clash), called this, until then. Servers check it by themselves with the master server's key, which they keep, so players can join while the master server is away. It lasts a day; signing a device out takes effect when it runs out. It's shown only to servers that ask for accounts.
+
+Singleplayer's own client is trusted, and is an op.
+
+### 7.5 The master server
+
+`crates/master`: accounts and the public list, plain HTTP behind a proxy that serves it as HTTPS, SQLite for storage.
+
+- **Accounts** have a UUID and a unique name (3 to 16 letters, digits and underscores, regardless of case), which can be changed every 30 days; the old one is held for its owner for as long. They're made and entered with passkeys only (`webauthn-rs`, user verification required), on its website. An account can have several; one with none left can't be recovered.
+- **Games sign in** by asking for a code with their key. The player opens the page, checks that the code matches and says yes, and the key is theirs. The game then fetches a new certificate whenever half its day has gone.
+- **Requests** from games and servers are signed for one path of one master server at one time. The website's use a `SameSite=Strict` cookie and must come from its own origin.
+- **The public list** holds servers heard from in the last 150 seconds. Each is reached from the master server before it's shown, and has to prove the key it signed up with, so nobody lists what isn't theirs or isn't there. Private addresses aren't tried (`--private-servers` allows them, to try things out).
+
+### 7.6 Running a server
+
+`server.toml` in the world folder sets the name, port, player limit, whether it's announced on the local network (`lan`) and listed publicly (`public`), the master server and whether accounts are needed. Ops, bans (of players and addresses; for IPv6 the /64) and the allowlist are in `access.json`, by id. If either can't be read the server doesn't start, rather than let everyone in. Commands come from ops in the chat or from the server's console. Changing the time and weather takes an op.
+
+### 7.7 Finding servers
+
+Servers announce themselves with mDNS service discovery (`_superbrick._udp`, natively). An announcement is only a hint: the server still has to prove the key in it. The game's list has the servers saved, each known by its key once joined and found by it if it moved (on the local network or in the public list), then those nearby.
 
 ## 8. Saving (Minecraft style)
 
@@ -415,6 +451,7 @@ The radii below are tunable.
 | 4 | WebSocket fallback | No: modern browsers only |
 | 5 | Structural stress | Later |
 | 6 | Vehicle authority | Server-authoritative for now; revisit after a playable prototype |
+| 7 | Player identity | A key per player, signing a challenge bound to the TLS certificate; accounts are short-lived certificates from a master server, checked by game servers themselves |
 
 ## 14. Build order
 

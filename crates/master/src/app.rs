@@ -1,0 +1,804 @@
+//! The master server's requests: the website's, with a cookie and passkeys;
+//! and those of the game and dedicated servers, signed with their keys
+//! (`superbrick_common::master`).
+
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Request, State};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::{Deserialize, Serialize};
+use superbrick_common::auth::{self, CERTIFICATE_SECS, Certificate, Identity, Key, Player};
+use superbrick_common::master::{
+    self, Account, Failure, Heartbeat, HeartbeatReply, Info, Link, LinkStart, Listed, Signed,
+    one_line, paths,
+};
+use superbrick_common::protocol::PlayerId;
+use tokio::sync::Semaphore;
+use webauthn_rs::prelude::*;
+
+use crate::db::{self, Db};
+use crate::limit::{Kind, Limiter};
+use crate::servers::Servers;
+
+/// How long a passkey may take to be used, and a device to be let in.
+const CEREMONY_TIME: Duration = Duration::from_secs(5 * 60);
+const LINK_TIME: Duration = Duration::from_secs(10 * 60);
+/// Most of each going on at once.
+const PENDING: usize = 10_000;
+/// Most servers being checked at once.
+const CHECKS: usize = 32;
+
+/// The codes that go with signing a device in: letters and digits that
+/// aren't mistaken for others, and spell nothing.
+const CODE_CHARS: &[u8] = b"BCDFGHJKLMNPQRSTVWXZ23456789";
+
+pub struct Settings {
+    /// Where this is, for everyone: `https://host`.
+    pub origin: String,
+    /// Behind a proxy, which says in `X-Forwarded-For` who's asking.
+    pub behind_proxy: bool,
+    /// List servers on private networks too (for trying things out).
+    pub private_servers: bool,
+}
+
+/// A passkey about to be used.
+enum Ceremony {
+    Register {
+        id: PlayerId,
+        name: String,
+        state: PasskeyRegistration,
+    },
+    Login {
+        user: PlayerId,
+        state: PasskeyAuthentication,
+    },
+    Add {
+        user: PlayerId,
+        state: PasskeyRegistration,
+    },
+}
+
+/// Things waited for, each for a while.
+struct Waiting<T> {
+    time: Duration,
+    all: HashMap<String, (Instant, T)>,
+}
+
+impl<T> Waiting<T> {
+    fn new(time: Duration) -> Self {
+        Self {
+            time,
+            all: HashMap::new(),
+        }
+    }
+
+    fn put(&mut self, key: String, value: T) -> Result<(), Oops> {
+        let time = self.time;
+        self.all.retain(|_, (at, _)| at.elapsed() < time);
+        if self.all.len() >= PENDING {
+            return Err(Oops(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "busy: try later".into(),
+            ));
+        }
+        self.all.insert(key, (Instant::now(), value));
+        Ok(())
+    }
+
+    fn get(&self, key: &str) -> Option<&T> {
+        let (at, value) = self.all.get(key)?;
+        (at.elapsed() < self.time).then_some(value)
+    }
+
+    fn take(&mut self, key: &str) -> Option<T> {
+        let (at, value) = self.all.remove(key)?;
+        (at.elapsed() < self.time).then_some(value)
+    }
+}
+
+/// A device that wants to be signed in.
+struct Wanted {
+    key: Key,
+    label: String,
+}
+
+pub struct App {
+    settings: Settings,
+    identity: Identity,
+    webauthn: Webauthn,
+    db: Mutex<Db>,
+    ceremonies: Mutex<Waiting<Ceremony>>,
+    links: Mutex<Waiting<Wanted>>,
+    servers: Mutex<Servers>,
+    limiter: Mutex<Limiter>,
+    checks: Semaphore,
+}
+
+type Shared = State<Arc<App>>;
+
+/// Something went wrong, and what to say about it.
+#[derive(Debug)]
+pub struct Oops(StatusCode, String);
+
+type Answer<T> = Result<Json<T>, Oops>;
+
+impl IntoResponse for Oops {
+    fn into_response(self) -> Response {
+        (self.0, Json(Failure { error: self.1 })).into_response()
+    }
+}
+
+fn bad(why: impl Into<String>) -> Oops {
+    Oops(StatusCode::BAD_REQUEST, why.into())
+}
+
+impl From<db::Error> for Oops {
+    fn from(err: db::Error) -> Self {
+        match err {
+            db::Error::Refused(why) => Self(StatusCode::CONFLICT, why.into()),
+            db::Error::Broken(err) => {
+                log::error!("database: {err:#}");
+                Self(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "something broke here: try again later".into(),
+                )
+            }
+        }
+    }
+}
+
+impl From<WebauthnError> for Oops {
+    fn from(err: WebauthnError) -> Self {
+        log::info!("passkey refused: {err}");
+        bad("that passkey didn't work")
+    }
+}
+
+const NOT_SIGNED_IN: &str = "you aren't signed in";
+
+impl App {
+    pub fn new(settings: Settings, identity: Identity, db: Db) -> anyhow::Result<Arc<Self>> {
+        let origin = Url::parse(&settings.origin)?;
+        let host = origin
+            .host_str()
+            .ok_or_else(|| anyhow::anyhow!("the origin has no host"))?;
+        let webauthn = WebauthnBuilder::new(host, &origin)?
+            .rp_name(superbrick_common::GAME_NAME)
+            .build()?;
+        Ok(Arc::new(Self {
+            settings,
+            identity,
+            webauthn,
+            db: Mutex::new(db),
+            ceremonies: Mutex::new(Waiting::new(CEREMONY_TIME)),
+            links: Mutex::new(Waiting::new(LINK_TIME)),
+            servers: Mutex::default(),
+            limiter: Mutex::default(),
+            checks: Semaphore::new(CHECKS),
+        }))
+    }
+
+    fn db(&self) -> MutexGuard<'_, Db> {
+        self.db.lock().expect("not poisoned")
+    }
+
+    fn cookie_name(&self) -> &'static str {
+        // The prefix has browsers refuse one set by anyone but this very
+        // host.
+        if self.secure() {
+            "__Host-session"
+        } else {
+            "session"
+        }
+    }
+
+    fn secure(&self) -> bool {
+        self.settings.origin.starts_with("https://")
+    }
+
+    fn cookie(&self, token: &str, secs: u64) -> String {
+        let (name, secure) = (
+            self.cookie_name(),
+            if self.secure() { "; Secure" } else { "" },
+        );
+        format!("{name}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={secs}{secure}")
+    }
+
+    fn token<'a>(&self, headers: &'a HeaderMap) -> Option<&'a str> {
+        headers
+            .get_all(header::COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .flat_map(|v| v.split(';'))
+            .find_map(|c| c.trim().strip_prefix(self.cookie_name())?.strip_prefix('='))
+    }
+
+    /// Who's signed in on the website.
+    fn user(&self, headers: &HeaderMap) -> Result<db::User, Oops> {
+        self.token(headers)
+            .map(|t| self.db().session(t, master::now()))
+            .transpose()?
+            .flatten()
+            .ok_or(Oops(StatusCode::UNAUTHORIZED, NOT_SIGNED_IN.into()))
+    }
+
+    /// Sign `user` in: the answer that does.
+    fn sign_in(&self, user: &PlayerId) -> Result<Response, Oops> {
+        let token = self.db().new_session(user, master::now())?;
+        let cookie = self.cookie(&token, db::SESSION_SECS);
+        Ok(([(header::SET_COOKIE, cookie)], Json(())).into_response())
+    }
+
+    fn start(&self, ceremony: Ceremony) -> Result<String, Oops> {
+        let id = auth::hex(&auth::random::<16>());
+        let mut all = self.ceremonies.lock().expect("not poisoned");
+        all.put(id.clone(), ceremony)?;
+        Ok(id)
+    }
+
+    fn finish(&self, id: &str) -> Result<Ceremony, Oops> {
+        let mut all = self.ceremonies.lock().expect("not poisoned");
+        all.take(id).ok_or(bad("that took too long: try again"))
+    }
+
+    fn open<T: serde::de::DeserializeOwned>(&self, s: &Signed, path: &str) -> Result<T, Oops> {
+        s.open(&self.settings.origin, path).map_err(bad)
+    }
+}
+
+/// Who's asking: a proxy's word for it, if we're behind one.
+fn asker(app: &App, headers: &HeaderMap, peer: SocketAddr) -> IpAddr {
+    let said = || {
+        // The last is the proxy's own; what's before it is anyone's claim.
+        let last = headers.get_all("x-forwarded-for").iter().next_back()?;
+        last.to_str().ok()?.rsplit(',').next()?.trim().parse().ok()
+    };
+    app.settings
+        .behind_proxy
+        .then(said)
+        .flatten()
+        .unwrap_or(peer.ip())
+        .to_canonical()
+}
+
+/// The address asking, for those that need it.
+#[derive(Clone, Copy)]
+struct Asker(IpAddr);
+
+/// Requests a game in a browser makes from its own site: no cookie counts
+/// for these, so any site may.
+fn is_open(path: &str) -> bool {
+    [
+        paths::INFO,
+        paths::LINK,
+        paths::ACCOUNT,
+        paths::UNLINK,
+        paths::SERVERS,
+    ]
+    .contains(&path)
+        || path.starts_with(paths::USERS)
+}
+
+/// What goes for every request: limits, who may ask from where, and what
+/// browsers may do with the answer.
+async fn guard(
+    State(app): Shared,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    let path = request.uri().path().to_string();
+    let open = is_open(&path);
+    let from = asker(&app, request.headers(), peer);
+    let mut response = 'answer: {
+        if request.method() == Method::OPTIONS && open {
+            break 'answer StatusCode::NO_CONTENT.into_response();
+        }
+        if path.starts_with("/api/") {
+            let kind = match path.as_str() {
+                "/api/register/start" => Kind::Register,
+                "/api/login/start" | paths::LINK => Kind::SignIn,
+                _ => Kind::Other,
+            };
+            let now = Instant::now();
+            let ok = app
+                .limiter
+                .lock()
+                .expect("not poisoned")
+                .allow(from, kind, now);
+            if !ok {
+                break 'answer Oops(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "that's a lot of requests: wait a little".into(),
+                )
+                .into_response();
+            }
+            // Nobody else's website does anything as whoever's signed in
+            // here. (The cookie isn't sent along from there either.)
+            let ours = request
+                .headers()
+                .get(header::ORIGIN)
+                .is_some_and(|o| o == app.settings.origin.as_str());
+            if !open && request.method() != Method::GET && !ours {
+                break 'answer Oops(StatusCode::FORBIDDEN, "only from this site".into())
+                    .into_response();
+            }
+        }
+        request.extensions_mut().insert(Asker(from));
+        next.run(request).await
+    };
+    let headers = response.headers_mut();
+    let mut set = |name, value| {
+        headers.insert(name, HeaderValue::from_static(value));
+    };
+    if open {
+        set(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*");
+        set(header::ACCESS_CONTROL_ALLOW_HEADERS, "content-type");
+        set(header::ACCESS_CONTROL_ALLOW_METHODS, "GET, POST");
+        set(header::ACCESS_CONTROL_MAX_AGE, "3600");
+    }
+    set(
+        header::CONTENT_SECURITY_POLICY,
+        "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; \
+         base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    );
+    set(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
+    set(header::REFERRER_POLICY, "no-referrer");
+    set(header::CACHE_CONTROL, "no-store");
+    response
+}
+
+pub fn router(app: Arc<App>) -> Router {
+    let page = |kind: &'static str, text: &'static str| {
+        get(move || async move { ([(header::CONTENT_TYPE, kind)], text) })
+    };
+    Router::new()
+        .route(
+            "/",
+            page(
+                "text/html; charset=utf-8",
+                include_str!("../web/index.html"),
+            ),
+        )
+        .route(
+            "/app.js",
+            page(
+                "text/javascript; charset=utf-8",
+                include_str!("../web/app.js"),
+            ),
+        )
+        .route(
+            "/style.css",
+            page("text/css; charset=utf-8", include_str!("../web/style.css")),
+        )
+        .route("/api/register/start", post(register_start))
+        .route("/api/register/finish", post(register_finish))
+        .route("/api/login/start", post(login_start))
+        .route("/api/login/finish", post(login_finish))
+        .route("/api/logout", post(logout))
+        .route("/api/me", get(me))
+        .route("/api/me/rename", post(rename))
+        .route("/api/me/passkey/start", post(passkey_start))
+        .route("/api/me/passkey/finish", post(passkey_finish))
+        .route("/api/me/passkey/remove", post(passkey_remove))
+        .route("/api/me/device/remove", post(device_remove))
+        .route("/api/me/link/{code}", get(link_show))
+        .route("/api/me/link/{code}/approve", post(link_approve))
+        .route(paths::INFO, get(info))
+        .route(paths::LINK, post(link_start))
+        .route(paths::ACCOUNT, post(account))
+        .route(paths::UNLINK, post(unlink))
+        .route(paths::SERVERS, get(servers).post(heartbeat))
+        .route(&format!("{}{{name}}", paths::USERS), get(user))
+        .layer(DefaultBodyLimit::max(64 << 10))
+        .layer(middleware::from_fn_with_state(app.clone(), guard))
+        .with_state(app)
+}
+
+// The website.
+
+#[derive(Deserialize)]
+struct Named {
+    name: String,
+}
+
+/// A passkey is to be made or used: `options` for the browser.
+#[derive(Serialize)]
+struct Started<T> {
+    ceremony: String,
+    options: T,
+}
+
+#[derive(Deserialize)]
+struct Finished<T> {
+    ceremony: String,
+    credential: T,
+}
+
+const BAD_NAME: &str = "names are 3 to 16 letters, digits or underscores";
+
+async fn register_start(
+    State(app): Shared,
+    Json(Named { name }): Json<Named>,
+) -> Answer<Started<CreationChallengeResponse>> {
+    if !auth::valid_name(&name) {
+        return Err(bad(BAD_NAME));
+    }
+    if !app.db().name_free(&name, master::now())? {
+        return Err(db::TAKEN.into());
+    }
+    let id = auth::new_account_id();
+    let (options, state) =
+        app.webauthn
+            .start_passkey_registration(Uuid::from_bytes(id), &name, &name, None)?;
+    let ceremony = app.start(Ceremony::Register { id, name, state })?;
+    Ok(Json(Started { ceremony, options }))
+}
+
+async fn register_finish(
+    State(app): Shared,
+    Json(done): Json<Finished<RegisterPublicKeyCredential>>,
+) -> Result<Response, Oops> {
+    let Ceremony::Register { id, name, state } = app.finish(&done.ceremony)? else {
+        return Err(bad("that isn't what was started"));
+    };
+    let passkey = app
+        .webauthn
+        .finish_passkey_registration(&done.credential, &state)?;
+    app.db().register(&id, &name, &passkey, master::now())?;
+    log::info!("{name} ({}) registered", auth::uuid(&id));
+    app.sign_in(&id)
+}
+
+async fn login_start(
+    State(app): Shared,
+    Json(Named { name }): Json<Named>,
+) -> Answer<Started<RequestChallengeResponse>> {
+    let db = app.db();
+    let user = db.user_named(&name)?.ok_or_else(|| {
+        Oops(
+            StatusCode::NOT_FOUND,
+            format!("there's no account {name:?}"),
+        )
+    })?;
+    let passkeys = db.passkeys(&user.id)?;
+    drop(db);
+    let (options, state) = app.webauthn.start_passkey_authentication(&passkeys)?;
+    let ceremony = app.start(Ceremony::Login {
+        user: user.id,
+        state,
+    })?;
+    Ok(Json(Started { ceremony, options }))
+}
+
+async fn login_finish(
+    State(app): Shared,
+    Json(done): Json<Finished<PublicKeyCredential>>,
+) -> Result<Response, Oops> {
+    let Ceremony::Login { user, state } = app.finish(&done.ceremony)? else {
+        return Err(bad("that isn't what was started"));
+    };
+    let result = app
+        .webauthn
+        .finish_passkey_authentication(&done.credential, &state)?;
+    {
+        let db = app.db();
+        // As it is now: it may have been removed meanwhile.
+        let mut passkey = db
+            .passkeys(&user)?
+            .into_iter()
+            .find(|k| k.cred_id() == result.cred_id())
+            .ok_or(bad("that passkey is no longer yours"))?;
+        passkey.update_credential(&result);
+        db.passkey_used(&passkey, master::now())?;
+    }
+    app.sign_in(&user)
+}
+
+async fn logout(State(app): Shared, headers: HeaderMap) -> Result<Response, Oops> {
+    if let Some(token) = app.token(&headers) {
+        app.db().end_session(token)?;
+    }
+    Ok(([(header::SET_COOKIE, app.cookie("", 0))], Json(())).into_response())
+}
+
+#[derive(Serialize)]
+struct Me {
+    id: String,
+    name: String,
+    /// When the name can be changed again.
+    rename_from: u64,
+    passkeys: Vec<Item>,
+    devices: Vec<Item>,
+}
+
+/// A passkey or device, as listed.
+#[derive(Serialize)]
+struct Item {
+    id: String,
+    label: String,
+    created: u64,
+    used: u64,
+}
+
+async fn me(State(app): Shared, headers: HeaderMap) -> Answer<Me> {
+    let user = app.user(&headers)?;
+    let db = app.db();
+    let passkeys = db.list_passkeys(&user.id)?;
+    let devices = db.devices(&user.id)?;
+    Ok(Json(Me {
+        id: auth::uuid(&user.id),
+        name: user.name,
+        rename_from: match user.renamed {
+            0 => 0,
+            at => at + db::RENAME_SECS,
+        },
+        passkeys: passkeys
+            .into_iter()
+            .map(|k| Item {
+                id: auth::hex(&k.id),
+                label: "Passkey".into(),
+                created: k.created,
+                used: k.used,
+            })
+            .collect(),
+        devices: devices
+            .into_iter()
+            .map(|d| Item {
+                id: auth::hex(&d.key),
+                label: d.label,
+                created: d.created,
+                used: d.used,
+            })
+            .collect(),
+    }))
+}
+
+async fn rename(
+    State(app): Shared,
+    headers: HeaderMap,
+    Json(Named { name }): Json<Named>,
+) -> Answer<()> {
+    let user = app.user(&headers)?;
+    if !auth::valid_name(&name) {
+        return Err(bad(BAD_NAME));
+    }
+    app.db().rename(&user, &name, master::now())?;
+    log::info!("{} is now {name} ({})", user.name, auth::uuid(&user.id));
+    Ok(Json(()))
+}
+
+async fn passkey_start(
+    State(app): Shared,
+    headers: HeaderMap,
+) -> Answer<Started<CreationChallengeResponse>> {
+    let user = app.user(&headers)?;
+    let have = app
+        .db()
+        .passkeys(&user.id)?
+        .iter()
+        .map(|k| k.cred_id().clone())
+        .collect();
+    let (options, state) = app.webauthn.start_passkey_registration(
+        Uuid::from_bytes(user.id),
+        &user.name,
+        &user.name,
+        Some(have),
+    )?;
+    let ceremony = app.start(Ceremony::Add {
+        user: user.id,
+        state,
+    })?;
+    Ok(Json(Started { ceremony, options }))
+}
+
+async fn passkey_finish(
+    State(app): Shared,
+    headers: HeaderMap,
+    Json(done): Json<Finished<RegisterPublicKeyCredential>>,
+) -> Answer<()> {
+    let who = app.user(&headers)?;
+    match app.finish(&done.ceremony)? {
+        Ceremony::Add { user, state } if user == who.id => {
+            let passkey = app
+                .webauthn
+                .finish_passkey_registration(&done.credential, &state)?;
+            app.db().add_passkey(&user, &passkey, master::now())?;
+            Ok(Json(()))
+        }
+        _ => Err(bad("that isn't what was started")),
+    }
+}
+
+/// A passkey or device, by its id as listed.
+#[derive(Deserialize)]
+struct Which {
+    id: String,
+}
+
+async fn passkey_remove(
+    State(app): Shared,
+    headers: HeaderMap,
+    Json(Which { id }): Json<Which>,
+) -> Answer<()> {
+    let user = app.user(&headers)?;
+    let mut db = app.db();
+    let found = db
+        .list_passkeys(&user.id)?
+        .into_iter()
+        .find(|k| auth::hex(&k.id) == id)
+        .ok_or(bad("there's no such passkey"))?;
+    db.remove_passkey(&user.id, &found.id)?;
+    Ok(Json(()))
+}
+
+async fn device_remove(
+    State(app): Shared,
+    headers: HeaderMap,
+    Json(Which { id }): Json<Which>,
+) -> Answer<()> {
+    let user = app.user(&headers)?;
+    let key = auth::unhex(&id).ok_or(bad("there's no such device"))?;
+    app.db().remove_device(&key, Some(&user.id))?;
+    Ok(Json(()))
+}
+
+/// A device that wants in, as shown to who's to decide.
+#[derive(Serialize)]
+struct Shown {
+    code: String,
+    device: String,
+}
+
+const NO_LINK: &str = "that code has run out: start again in the game";
+
+async fn link_show(
+    State(app): Shared,
+    headers: HeaderMap,
+    Path(code): Path<String>,
+) -> Answer<Shown> {
+    app.user(&headers)?;
+    let links = app.links.lock().expect("not poisoned");
+    let wanted = links.get(&code).ok_or(bad(NO_LINK))?;
+    Ok(Json(Shown {
+        code,
+        device: wanted.label.clone(),
+    }))
+}
+
+async fn link_approve(
+    State(app): Shared,
+    headers: HeaderMap,
+    Path(code): Path<String>,
+) -> Answer<()> {
+    let user = app.user(&headers)?;
+    let wanted = app.links.lock().expect("not poisoned").take(&code);
+    let wanted = wanted.ok_or(bad(NO_LINK))?;
+    app.db()
+        .add_device(&user.id, &wanted.key, &wanted.label, master::now())?;
+    log::info!("{} signed in {:?}", user.name, wanted.label);
+    Ok(Json(()))
+}
+
+// The game and dedicated servers.
+
+async fn info(State(app): Shared) -> Json<Info> {
+    Json(Info {
+        key: app.identity.public(),
+    })
+}
+
+async fn link_start(State(app): Shared, Json(signed): Json<Signed>) -> Answer<Link> {
+    let start: LinkStart = app.open(&signed, paths::LINK)?;
+    let label = match one_line(&start.device, 40) {
+        l if l.is_empty() => "a device".into(),
+        l => l,
+    };
+    // Fairly drawn: bytes past the last whole round are left out.
+    let round = 256 - 256 % CODE_CHARS.len();
+    let mut chars = std::iter::repeat_with(auth::random::<1>)
+        .map(|b| b[0] as usize)
+        .filter(|&b| b < round)
+        .map(|b| CODE_CHARS[b % CODE_CHARS.len()] as char);
+    let mut four = || chars.by_ref().take(4).collect::<String>();
+    let code = format!("{}-{}", four(), four());
+    let mut links = app.links.lock().expect("not poisoned");
+    links.all.retain(|_, (_, w)| w.key != signed.key);
+    links.put(
+        code.clone(),
+        Wanted {
+            key: signed.key,
+            label,
+        },
+    )?;
+    Ok(Json(Link {
+        url: format!("{}/#link={code}", app.settings.origin),
+        code,
+        expires_in: LINK_TIME.as_secs(),
+    }))
+}
+
+async fn account(State(app): Shared, Json(signed): Json<Signed>) -> Answer<Option<Account>> {
+    let () = app.open(&signed, paths::ACCOUNT)?;
+    let now = master::now();
+    let Some(user) = app.db().device_user(&signed.key, now)? else {
+        return Ok(Json(None));
+    };
+    let certificate = Certificate {
+        player: Player {
+            id: user.id,
+            name: user.name.clone(),
+        },
+        device: signed.key,
+        expires: now + CERTIFICATE_SECS,
+    };
+    Ok(Json(Some(Account {
+        user: public(&user),
+        certificate: auth::hex(&certificate.issue(&app.identity)),
+        expires: certificate.expires,
+    })))
+}
+
+async fn unlink(State(app): Shared, Json(signed): Json<Signed>) -> Answer<()> {
+    let () = app.open(&signed, paths::UNLINK)?;
+    app.db().remove_device(&signed.key, None)?;
+    Ok(Json(()))
+}
+
+fn public(user: &db::User) -> master::User {
+    master::User {
+        id: auth::uuid(&user.id),
+        name: user.name.clone(),
+    }
+}
+
+async fn user(State(app): Shared, Path(name): Path<String>) -> Answer<Option<master::User>> {
+    Ok(Json(app.db().user_named(&name)?.as_ref().map(public)))
+}
+
+async fn servers(State(app): Shared) -> Json<Vec<Listed>> {
+    let mut servers = app.servers.lock().expect("not poisoned");
+    Json(servers.list(Instant::now()))
+}
+
+async fn heartbeat(
+    State(app): Shared,
+    axum::Extension(Asker(from)): axum::Extension<Asker>,
+    Json(signed): Json<Signed>,
+) -> Answer<HeartbeatReply> {
+    let beat: Heartbeat = app.open(&signed, paths::SERVERS)?;
+    let (listing, check) = app
+        .servers
+        .lock()
+        .expect("not poisoned")
+        .beat(signed.key, from, signed.time, beat, Instant::now())
+        .map_err(bad)?;
+    if let Some(check) = check {
+        let app = app.clone();
+        tokio::spawn(async move {
+            let Ok(_turn) = app.checks.acquire().await else {
+                return;
+            };
+            let result = check.run(app.settings.private_servers).await;
+            match &result {
+                Ok(()) => log::info!("reached {}", check.address()),
+                Err(why) => log::info!("couldn't reach {}: {why}", check.address()),
+            }
+            app.servers
+                .lock()
+                .expect("not poisoned")
+                .checked(&check, result);
+        });
+    }
+    Ok(Json(HeartbeatReply {
+        listing,
+        key: app.identity.public(),
+    }))
+}

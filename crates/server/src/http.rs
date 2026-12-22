@@ -1,0 +1,81 @@
+//! Talking to the master server (§7.5), blocking: for threads of their
+//! own.
+
+use std::sync::OnceLock;
+use std::time::Duration;
+
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use superbrick_common::master::{Failure, Info, User, paths};
+use ureq::Agent;
+use ureq::tls::{RootCerts, TlsConfig};
+
+fn agent() -> &'static Agent {
+    static AGENT: OnceLock<Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        // The system's certificate authorities, so one's own work too.
+        let tls = TlsConfig::builder()
+            .root_certs(RootCerts::PlatformVerifier)
+            .build();
+        Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(15)))
+            .http_status_as_error(false)
+            // Its word is taken for who players are: only from itself.
+            .max_redirects(0)
+            .tls_config(tls)
+            .build()
+            .into()
+    })
+}
+
+/// Largest answer read, in bytes.
+const MAX_ANSWER: u64 = 4 << 20;
+
+fn answer<T: DeserializeOwned>(
+    result: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
+) -> Result<Result<T, String>, String> {
+    let mut response = result.map_err(|e| format!("can't reach the master server: {e}"))?;
+    let status = response.status();
+    let text = response
+        .body_mut()
+        .with_config()
+        .limit(MAX_ANSWER)
+        .read_to_string()
+        .map_err(|e| format!("can't reach the master server: {e}"))?;
+    if status.is_success() {
+        return serde_json::from_str(&text)
+            .map(Ok)
+            .map_err(|e| format!("the master server makes no sense: {e}"));
+    }
+    match serde_json::from_str::<Failure>(&text) {
+        Ok(f) => Ok(Err(f.error)),
+        Err(_) => Err(format!("the master server said {status}")),
+    }
+}
+
+pub fn get<T: DeserializeOwned>(master: &str, path: &str) -> Result<T, String> {
+    answer(agent().get(format!("{master}{path}")).call())?
+}
+
+pub fn post<T: DeserializeOwned>(
+    master: &str,
+    path: &str,
+    body: &impl Serialize,
+) -> Result<T, String> {
+    let body = serde_json::to_string(body).expect("plain data");
+    answer(
+        agent()
+            .post(format!("{master}{path}"))
+            .header("content-type", "application/json")
+            .send(body),
+    )?
+}
+
+pub fn info(master: &str) -> Result<Info, String> {
+    get(master, paths::INFO)
+}
+
+/// Whose account `name` is, if anyone's.
+pub fn user(master: &str, name: &str) -> Result<Option<User>, String> {
+    get(master, &format!("{}{name}", paths::USERS))
+}

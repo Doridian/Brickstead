@@ -1,0 +1,188 @@
+// The master server's website: making an account, signing in to it, and
+// letting games in. Everything shown comes in as text, never as HTML.
+
+const $ = (id) => document.getElementById(id);
+
+async function call(path, body) {
+  const response = await fetch(path, body === undefined ? {} : {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const answer = await response.json().catch(() => ({ error: `error ${response.status}` }));
+  if (!response.ok) {
+    const error = new Error(answer.error);
+    error.status = response.status;
+    throw error;
+  }
+  return answer;
+}
+
+function say(text, kind = "good") {
+  $("message").textContent = text;
+  $("message").className = kind;
+  $("message").hidden = !text;
+}
+
+/// Do `work`, saying what goes wrong; no second click meanwhile.
+async function attempt(work) {
+  const buttons = [...document.querySelectorAll("button")];
+  buttons.forEach((b) => { b.disabled = true; });
+  say("");
+  try {
+    await work();
+  } catch (e) {
+    const cancelled = e.name === "NotAllowedError";
+    const have = e.name === "InvalidStateError";
+    say(cancelled ? "That was cancelled, or took too long."
+      : have ? "That device has a passkey for this account already."
+      : e.message, "bad");
+  } finally {
+    buttons.forEach((b) => { b.disabled = false; });
+  }
+}
+
+function needPasskeys() {
+  if (!window.PublicKeyCredential?.parseCreationOptionsFromJSON) {
+    throw new Error("This browser can't use passkeys: try a newer one.");
+  }
+}
+
+async function makePasskey(where, body) {
+  needPasskeys();
+  const { ceremony, options } = await call(`${where}/start`, body);
+  const publicKey = PublicKeyCredential.parseCreationOptionsFromJSON(options.publicKey);
+  const made = await navigator.credentials.create({ publicKey });
+  await call(`${where}/finish`, { ceremony, credential: made.toJSON() });
+}
+
+async function usePasskey(name) {
+  needPasskeys();
+  const { ceremony, options } = await call("/api/login/start", { name });
+  const publicKey = PublicKeyCredential.parseRequestOptionsFromJSON(options.publicKey);
+  const used = await navigator.credentials.get({ publicKey });
+  await call("/api/login/finish", { ceremony, credential: used.toJSON() });
+}
+
+/// The code of a game that wants in, from the address it opened.
+const linkCode = () => new URLSearchParams(location.hash.slice(1)).get("link");
+
+function forgetLink() {
+  history.replaceState(null, "", location.pathname);
+}
+
+const day = (secs) => new Date(secs * 1000).toLocaleDateString();
+
+function list(where, items, remove) {
+  where.replaceChildren(...items.map((item) => {
+    const li = document.createElement("li");
+    const what = document.createElement("span");
+    what.textContent = `${item.label}, added ${day(item.created)}, last used ${day(item.used)}`;
+    li.append(what);
+    if (remove) {
+      const button = document.createElement("button");
+      button.textContent = remove.label;
+      button.className = "second";
+      button.addEventListener("click", () => attempt(() => remove.act(item)));
+      li.append(button);
+    }
+    return li;
+  }));
+}
+
+async function show() {
+  let me = null;
+  try {
+    me = await call("/api/me");
+  } catch (e) {
+    if (e.status !== 401) throw e;
+  }
+  const code = linkCode();
+  let link = null;
+  if (me && code) {
+    try {
+      link = await call(`/api/me/link/${encodeURIComponent(code)}`);
+    } catch (e) {
+      forgetLink();
+      say(e.message, "bad");
+    }
+  }
+  $("enter").hidden = !!me;
+  $("link").hidden = !link;
+  $("account").hidden = !me || !!link;
+  $("enter-why").textContent = code ? "Sign in to let the game in." : "";
+  if (link) {
+    $("link-device").textContent = link.device;
+    $("link-name").textContent = me.name;
+    $("link-code").textContent = link.code;
+  }
+  if (me) {
+    $("account-name").textContent = me.name;
+    $("account-id").textContent = me.id;
+    list($("devices"), me.devices, {
+      label: "Sign out",
+      act: async (item) => {
+        await call("/api/me/device/remove", { id: item.id });
+        await show();
+      },
+    });
+    $("no-devices").hidden = me.devices.length > 0;
+    list($("passkeys"), me.passkeys, me.passkeys.length > 1 && {
+      label: "Remove",
+      act: async (item) => {
+        if (!confirm("Remove this passkey? You'll have to sign in again with another.")) return;
+        await call("/api/me/passkey/remove", { id: item.id });
+        await show();
+      },
+    });
+    const wait = me.rename_from * 1000 > Date.now();
+    $("rename-when").textContent = wait
+      ? `It can be changed again from ${day(me.rename_from)}.`
+      : "It can be changed once in 30 days. The old one stays yours for as long.";
+  }
+}
+
+$("enter-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const name = $("enter-name").value;
+  const register = e.submitter?.value === "register";
+  attempt(async () => {
+    await (register ? makePasskey("/api/register", { name }) : usePasskey(name));
+    await show();
+  });
+});
+
+$("link-yes").addEventListener("click", () => attempt(async () => {
+  await call(`/api/me/link/${encodeURIComponent(linkCode())}/approve`, {});
+  forgetLink();
+  await show();
+  say("Done: go back to the game.");
+}));
+
+$("link-no").addEventListener("click", () => attempt(async () => {
+  forgetLink();
+  await show();
+}));
+
+$("add-passkey").addEventListener("click", () => attempt(async () => {
+  await makePasskey("/api/me/passkey", {});
+  await show();
+  say("Passkey added.");
+}));
+
+$("rename-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  attempt(async () => {
+    await call("/api/me/rename", { name: $("rename-name").value });
+    $("rename-name").value = "";
+    await show();
+  });
+});
+
+$("logout").addEventListener("click", () => attempt(async () => {
+  await call("/api/logout", {});
+  await show();
+}));
+
+window.addEventListener("hashchange", () => attempt(show));
+attempt(show);

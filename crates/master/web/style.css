@@ -1,0 +1,98 @@
+:root {
+  color-scheme: light dark;
+  --back: light-dark(#eef0f4, #10131c);
+  --card: light-dark(#ffffff, #1a1f2d);
+  --text: light-dark(#1b2030, #e8ebf4);
+  --dim: light-dark(#5a6278, #9aa3ba);
+  --line: light-dark(#cdd3e0, #333b52);
+  --main: light-dark(#2f55b5, #8fb0ff);
+  --on-main: light-dark(#ffffff, #10131c);
+  --bad: light-dark(#a32020, #ff9d8f);
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--back);
+  color: var(--text);
+  font: 1rem/1.5 system-ui, sans-serif;
+}
+
+main {
+  max-width: 34rem;
+  margin: 0 auto;
+  padding: 2rem 1rem;
+}
+
+h1 { margin: 0 0 1rem; font-size: 1.5rem; }
+h2 { margin: 0 0 .5rem; font-size: 1.25rem; }
+h3 { margin: 1.75rem 0 .5rem; font-size: 1rem; }
+
+section {
+  padding: 1.5rem;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: .5rem;
+}
+
+[hidden] { display: none !important; }
+
+label { display: block; margin-bottom: .25rem; }
+
+input {
+  width: 100%;
+  margin-bottom: .75rem;
+  padding: .6rem .75rem;
+  border: 1px solid var(--line);
+  border-radius: .35rem;
+  background: var(--back);
+  color: inherit;
+  font: inherit;
+}
+
+button {
+  padding: .6rem 1rem;
+  border: 1px solid var(--main);
+  border-radius: .35rem;
+  background: var(--main);
+  color: var(--on-main);
+  font: inherit;
+  cursor: pointer;
+}
+
+button.second { background: transparent; color: var(--main); }
+button:disabled { opacity: .5; cursor: default; }
+:focus-visible { outline: 2px solid var(--main); outline-offset: 2px; }
+
+.buttons { display: flex; flex-wrap: wrap; gap: .75rem; }
+
+.note { color: var(--dim); font-size: .9rem; }
+.warning { color: var(--bad); }
+code { overflow-wrap: anywhere; }
+
+ul { margin: 0 0 .75rem; padding: 0; list-style: none; }
+
+li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: .5rem 0;
+  border-bottom: 1px solid var(--line);
+}
+
+li span { min-width: 0; overflow-wrap: anywhere; }
+li button { flex: none; padding: .3rem .75rem; }
+
+#link-code {
+  margin: 1rem 0;
+  font: 700 2rem/1.2 ui-monospace, monospace;
+  letter-spacing: .08em;
+}
+
+#message { padding: .75rem 1rem; border: 1px solid currentcolor; border-radius: .35rem; }
+#message.good { color: var(--main); }
+#message.bad { color: var(--bad); }
+
+#logout { margin-top: 1.75rem; }

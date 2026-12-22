@@ -3,6 +3,7 @@
 //!
 //! See `docs/tech-design.md` for the design behind these modules.
 
+pub mod auth;
 pub mod cable;
 pub mod colour;
 pub mod compress;
@@ -12,6 +13,7 @@ pub mod kinetic;
 
 pub mod lattice;
 pub mod machine;
+pub mod master;
 pub mod migrate;
 pub mod orientation;
 pub mod pieces;

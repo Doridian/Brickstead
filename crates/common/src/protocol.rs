@@ -17,15 +17,18 @@ use crate::world::{Brick, BrickKey};
 use crate::worldgen::realms::Layer;
 
 /// A player's lasting identity (unlike the per-connection ids in
-/// [`PlayerState`]).
+/// [`PlayerState`]): over the network, a UUID, an account's or following
+/// from the player's key (`auth.rs`).
 pub type PlayerId = [u8; 16];
 
 #[derive(Clone, Debug, PartialEq, bitcode::Encode, bitcode::Decode)]
 pub enum ClientMsg {
     Hello {
         gen_version: u16,
-        /// Who's playing: a random id the client keeps, so the server can
-        /// put a returning player back where they left.
+        /// Who's playing, in singleplayer: a random id the client keeps, so
+        /// the server can put a returning player back where they left.
+        /// Over the network it's ignored: there players prove who they are
+        /// before this (`auth.rs`).
         player: PlayerId,
     },
     /// Where the player's view is, in world units. Drives streaming.
@@ -384,6 +387,11 @@ pub enum ServerMsg {
     /// A line for the chat: something a player said, or who joined or
     /// left.
     Chat(String),
+    /// What players are called, by their ids in `Players`: everyone's on
+    /// joining, then newcomers'.
+    Names(Vec<(u32, String)>),
+    /// The server is hanging up, and why.
+    Kicked(String),
     /// The time of day was changed: it is now this (as in `Welcome`).
     Day(f64),
     /// The weather clock (seconds, see `weather::at`) and the weather
@@ -487,6 +495,22 @@ pub fn frame<M: bitcode::Encode>(msg: &M) -> Vec<u8> {
     out.extend((body.len() as u32).to_le_bytes());
     out.extend(body);
     out
+}
+
+/// The message at the start of `buf`, of at most `max` bytes, removed from
+/// it; none while it's still arriving.
+pub fn take_frame<M: bitcode::DecodeOwned>(
+    buf: &mut Vec<u8>,
+    max: usize,
+) -> Option<Result<M, String>> {
+    let (len, rest) = buf.split_first_chunk::<4>()?;
+    let len = u32::from_le_bytes(*len) as usize;
+    if len > max {
+        return Some(Err(format!("frame of {len} bytes")));
+    }
+    let msg = from_wire(rest.get(..len)?).map_err(|e| e.to_string());
+    buf.drain(..4 + len);
+    Some(msg)
 }
 
 /// Every complete message at the start of `buf`, removed from it; what's

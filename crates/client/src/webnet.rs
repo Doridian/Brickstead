@@ -1,12 +1,14 @@
 //! Joining a server from the browser over WebTransport: the same
 //! length-prefixed `bitcode` frames on one bidirectional stream as the
 //! native client (`superbrick_server::net`), pumped between the browser's
-//! streams and an in-process endpoint.
+//! streams and an in-process endpoint, once both ends have said who they
+//! are (`auth.rs`).
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use js_sys::{Function, Reflect, Uint8Array};
+use superbrick_common::auth::{self, CertHash, Hello, Key, Knock, ServerStatus, Verdict};
 use superbrick_common::protocol::{self, ClientEnd, ClientMsg, ServerMsg};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
@@ -66,98 +68,224 @@ pub async fn sleep(ms: i32) {
     wt_sleep(ms).await;
 }
 
-/// Start joining `url`, trusting a self-signed certificate with SHA-256
-/// `hash` if given. Returns at once; the endpoint hangs up if the
-/// connection fails or ends.
-pub fn connect(url: String, hash: Option<[u8; 32]>) -> ClientEnd {
+/// How long the server has to say who it is, in milliseconds.
+const HANDSHAKE_MS: i32 = 10_000;
+
+/// Start joining `url`: the server with the key `key` and the TLS
+/// certificate with SHA-256 `cert`, if those are known. Returns at once; if
+/// it fails the endpoint says why (`ServerMsg::Kicked`) and hangs up.
+pub fn connect(url: String, key: Option<Key>, cert: Option<CertHash>) -> ClientEnd {
     let (game, net) = protocol::in_process();
+    let (tx, rx) = net.into_parts();
     wasm_bindgen_futures::spawn_local(async move {
-        if let Err(err) = pump(&url, hash, net).await {
-            log::error!("connection to {url} failed: {err:?}");
+        let why = tx.clone();
+        if let Err(err) = pump(&url, key, cert, tx, rx).await {
+            log::error!("connection to {url} failed: {err}");
+            let _ = why.send(ServerMsg::Kicked(format!("Couldn't join: {err}")));
         }
     });
     game
 }
 
+/// The address and certificate to use: browsers need the certificate's
+/// hash beforehand, and it changes, so the public list's word for it goes
+/// before what we knew.
+async fn look_up(
+    url: &str,
+    key: Option<Key>,
+    cert: Option<CertHash>,
+) -> Result<(String, CertHash), String> {
+    let master = crate::profile::with(|p| p.master().map(str::to_string));
+    if let (Some(master), Some(key)) = (master, key)
+        && let Ok(list) = crate::online::fetch_public(&master).await
+        && let Some((address, Some(cert))) = crate::online::whereabouts(&key, &[], &list)
+    {
+        return Ok((crate::worlds::server_url(&address), cert));
+    }
+    let cert = cert.ok_or(
+        "browsers need to know a server's certificate hash, which it says when it starts, \
+         unless it's a public one",
+    )?;
+    Ok((url.to_string(), cert))
+}
+
+/// What a browser's error says.
+fn said(err: JsValue) -> String {
+    err.dyn_ref::<js_sys::Error>()
+        .map_or_else(|| format!("{err:?}"), |e| e.message().into())
+}
+
+/// What has arrived and wasn't used yet.
+type Arrived = Rc<RefCell<Vec<u8>>>;
+
+/// Wait until `take` finds what it wants in `arrived`.
+async fn wait_for<T>(
+    arrived: &Arrived,
+    closed: &RefCell<bool>,
+    mut take: impl FnMut(&mut Vec<u8>) -> Option<Result<T, String>>,
+) -> Result<T, String> {
+    for _ in 0..HANDSHAKE_MS / FLUSH_MS {
+        if let Some(found) = take(&mut arrived.borrow_mut()) {
+            return found;
+        }
+        if *closed.borrow() {
+            return Err("the server hung up".into());
+        }
+        wt_sleep(FLUSH_MS).await;
+    }
+    Err("the server took too long".into())
+}
+
 async fn pump(
     url: &str,
-    hash: Option<[u8; 32]>,
-    net: protocol::Endpoint<ServerMsg, ClientMsg>,
-) -> Result<(), JsValue> {
-    let (tx, rx) = net.into_parts();
-    // Dropping the sender tells the game the connection is gone.
-    let tx = Rc::new(RefCell::new(Some(tx)));
-    let buffer = Rc::new(RefCell::new(Vec::<u8>::new()));
+    key: Option<Key>,
+    cert: Option<CertHash>,
+    tx: std::sync::mpsc::Sender<ServerMsg>,
+    rx: std::sync::mpsc::Receiver<ClientMsg>,
+) -> Result<(), String> {
+    if crate::profile::with(|p| p.is_stale())
+        && let Err(err) = crate::online::fetch_account_now().await
+    {
+        log::warn!("couldn't refresh the account: {err}");
+    }
+    let (url, cert) = look_up(url, key, cert).await?;
 
-    let on_data = {
-        let (tx, buffer) = (tx.clone(), buffer.clone());
-        Closure::<dyn FnMut(Uint8Array)>::new(move |chunk: Uint8Array| {
-            let mut buf = buffer.borrow_mut();
-            buf.extend(chunk.to_vec());
-            let mut tx = tx.borrow_mut();
-            for msg in protocol::take_frames::<ServerMsg>(&mut buf) {
+    // Dropping the sender tells the game the connection is gone. It's
+    // handed over once we've joined; until then messages wait.
+    let game = Rc::new(RefCell::new(None::<std::sync::mpsc::Sender<ServerMsg>>));
+    let closed = Rc::new(RefCell::new(false));
+    let arrived = Arrived::default();
+    let deliver = {
+        let (game, arrived, closed) = (game.clone(), arrived.clone(), closed.clone());
+        move || {
+            let game = game.borrow();
+            let Some(tx) = &*game else { return };
+            for msg in protocol::take_frames::<ServerMsg>(&mut arrived.borrow_mut()) {
                 let sent = match msg {
-                    Ok(m) => tx.as_ref().is_some_and(|t| t.send(m).is_ok()),
+                    Ok(m) => tx.send(m).is_ok(),
                     Err(e) => {
                         log::error!("bad message from server: {e}");
                         false
                     }
                 };
                 if !sent {
-                    *tx = None;
+                    *closed.borrow_mut() = true;
                     return;
                 }
             }
+        }
+    };
+    let on_data = {
+        let (arrived, deliver) = (arrived.clone(), deliver.clone());
+        Closure::<dyn FnMut(Uint8Array)>::new(move |chunk: Uint8Array| {
+            arrived.borrow_mut().extend(chunk.to_vec());
+            deliver();
         })
     };
     let on_close = {
-        let tx = tx.clone();
+        let closed = closed.clone();
         Closure::<dyn FnMut()>::new(move || {
             log::info!("connection closed");
-            tx.borrow_mut().take();
+            *closed.borrow_mut() = true;
         })
     };
 
     let wt = wt_connect(
-        url,
-        hash.map(|h| Uint8Array::from(&h[..])),
+        &url,
+        Some(Uint8Array::from(&cert[..])),
         on_data.as_ref().unchecked_ref(),
         on_close.as_ref().unchecked_ref(),
     )
-    .await?;
+    .await
+    .map_err(said)?;
     log::info!("connected to {url}");
-    let send: Function = Reflect::get(&wt, &"send".into())?.dyn_into()?;
-    let close: Function = Reflect::get(&wt, &"close".into())?.dyn_into()?;
+    let function = |name: &str| -> Result<Function, String> {
+        let f = Reflect::get(&wt, &name.into()).map_err(said)?;
+        f.dyn_into().map_err(said)
+    };
+    let (send, close) = (function("send")?, function("close")?);
+    let write = |bytes: &[u8]| {
+        send.call1(&JsValue::NULL, &Uint8Array::from(bytes))
+            .map(drop)
+            .map_err(said)
+    };
 
-    // Flush what the game sends until either side hangs up.
-    'run: while tx.borrow().is_some() {
-        loop {
-            match rx.try_recv() {
-                Ok(msg) => {
-                    let frame = protocol::frame(&msg);
-                    send.call1(&JsValue::NULL, &Uint8Array::from(&frame[..]))?;
+    let joined = join(key, cert, &write, &arrived, &closed).await;
+    let result = match joined {
+        Ok((server, status)) => {
+            let address = url.trim_start_matches("https://");
+            crate::servers::remember(crate::servers::Saved::new(
+                &superbrick_common::master::one_line(&status.name, 48),
+                address,
+                Some(server),
+                Some(cert),
+            ));
+            *game.borrow_mut() = Some(tx);
+            deliver();
+            // Flush what the game sends until either side hangs up.
+            'run: while !*closed.borrow() {
+                loop {
+                    match rx.try_recv() {
+                        Ok(msg) => {
+                            if write(&protocol::frame(&msg)).is_err() {
+                                break 'run;
+                            }
+                        }
+                        Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => break 'run,
+                    }
                 }
-                Err(std::sync::mpsc::TryRecvError::Empty) => break,
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => break 'run,
+                wt_sleep(FLUSH_MS).await;
             }
+            Ok(())
         }
-        wt_sleep(FLUSH_MS).await;
-    }
-    close.call0(&JsValue::NULL)?;
+        Err(err) => Err(err),
+    };
+    let _ = close.call0(&JsValue::NULL);
     // The closures must outlive the connection; it's over now.
+    game.borrow_mut().take();
     drop((on_data, on_close));
-    Ok(())
+    result
 }
 
-/// Parse a certificate hash: 64 hex digits, separators ignored.
-pub fn parse_hash(s: &str) -> Option<[u8; 32]> {
-    let s: String = s.chars().filter(|c| c.is_ascii_hexdigit()).collect();
-    if s.len() != 64 {
-        return None;
+/// Hear who the server is and say who we are.
+async fn join(
+    key: Option<Key>,
+    cert: CertHash,
+    write: &impl Fn(&[u8]) -> Result<(), String>,
+    arrived: &Arrived,
+    closed: &RefCell<bool>,
+) -> Result<(Key, ServerStatus), String> {
+    // The browser made sure the server has this certificate.
+    let knock = Knock::new(cert);
+    let mut first = auth::prelude().to_vec();
+    first.extend(protocol::frame(&knock));
+    write(&first)?;
+    wait_for(arrived, closed, |buf| {
+        let theirs = *buf.first_chunk::<{ auth::PRELUDE }>()?;
+        buf.drain(..auth::PRELUDE);
+        Some(auth::check_prelude(&theirs).map_err(|e| e.to_string()))
+    })
+    .await?;
+    let hello: Hello = wait_for(arrived, closed, |buf| {
+        protocol::take_frame(buf, auth::MAX_HANDSHAKE)
+    })
+    .await?;
+    let status = knock
+        .check(&hello, key.as_ref())
+        .map_err(|e| e.to_string())?;
+    let proof = crate::profile::with(|p| {
+        let account = status.account_to_show(p.master(), p.certificate())?;
+        Ok::<_, auth::AuthError>(knock.prove(&hello, &p.identity, p.name(), account))
+    })
+    .map_err(|e| e.to_string())?;
+    write(&protocol::frame(&proof))?;
+    let verdict: Verdict = wait_for(arrived, closed, |buf| {
+        protocol::take_frame(buf, auth::MAX_HANDSHAKE)
+    })
+    .await?;
+    match verdict {
+        Verdict::Welcome => Ok((hello.server, status)),
+        Verdict::Refused(why) => Err(why),
     }
-    let mut out = [0; 32];
-    for (i, b) in out.iter_mut().enumerate() {
-        *b = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).ok()?;
-    }
-    Some(out)
 }

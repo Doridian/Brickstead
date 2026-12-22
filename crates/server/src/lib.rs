@@ -8,8 +8,10 @@
 //! has the section, and saves modified sections to region files.
 
 use std::collections::{HashMap, HashSet};
+use std::net::IpAddr;
 
 use glam::{DVec3, I64Vec3, IVec2, IVec3};
+use superbrick_common::auth::Player;
 use superbrick_common::cable::{self, Cable};
 use superbrick_common::encode::{self, SectionMeta};
 use superbrick_common::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE, SectionPos, WorldBox, split};
@@ -30,12 +32,24 @@ use superbrick_common::worldgen::realms::{self, Layer, Slab, slab};
 use superbrick_common::worldgen::{GEN_VERSION, WorldGen};
 use superbrick_common::{compress, connect, kinetic};
 
+pub mod access;
+mod admin;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod config;
 mod grid;
-/// Server tick rate.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod http;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod lan;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod listing;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod net;
 mod physics;
 
+use access::Access;
+use admin::By;
+pub use admin::Lookup;
 use physics::Physics;
 
 mod flow;
@@ -44,6 +58,7 @@ mod rotor;
 /// How high above the ground players spawn, in lattice units (5 bricks).
 pub const SPAWN_HEIGHT: i64 = 60;
 
+/// Server tick rate.
 pub const TICK_HZ: u32 = 30;
 /// How long `/weather` forces the weather, in seconds.
 const FORCED_SECS: u64 = 300;
@@ -613,6 +628,12 @@ const LIFT_PLATES: i64 = 12;
 struct Client {
     end: ServerEnd,
     id: u32,
+    /// Who they've proved to be, over the network. None is the player
+    /// whose own computer this is, who needn't.
+    proven: Option<Player>,
+    ip: Option<IpAddr>,
+    /// What to call them.
+    name: String,
     /// Lasting identity, once the client has said hello.
     player: Option<PlayerId>,
     /// Eye position, once the client has said.
@@ -633,6 +654,8 @@ struct Client {
     pending: Vec<Slab>,
     /// Set when sending failed: the client is gone.
     gone: bool,
+    /// We hung up on them: nothing they still say counts.
+    kicked: bool,
     /// The tick of the client's last chat line, against flooding.
     chatted: Option<u64>,
 }
@@ -642,6 +665,13 @@ impl Client {
         if self.end.send(msg).is_err() {
             self.gone = true;
         }
+    }
+
+    /// Hang up on them, saying why.
+    fn kick(&mut self, why: &str) {
+        self.send(ServerMsg::Kicked(why.into()));
+        self.gone = true;
+        self.kicked = true;
     }
 
     /// How far down slab `col` is needed for the client to have what's
@@ -706,6 +736,12 @@ pub struct Server {
     /// Turntables that couldn't turn what's on them, and when to look
     /// again (a tick).
     stuck: HashMap<I64Vec3, u64>,
+    /// Who may join, and who's an op.
+    pub access: Access,
+    pub max_players: usize,
+    /// Finds accounts by name, on a server that takes them.
+    pub lookup: Option<Lookup>,
+    lookups: Vec<admin::Pending>,
 }
 
 impl Server {
@@ -854,16 +890,32 @@ impl Server {
             flow: Default::default(),
             next_construct,
             physics,
+            access: Access::default(),
+            max_players: usize::MAX,
+            lookup: None,
+            lookups: Vec::new(),
         }
     }
 
-    /// Connect an in-process client.
+    /// Connect an in-process client: trusted to say who it is, and an op.
+    /// Those from elsewhere [`join`](Self::join).
     pub fn connect(&mut self) -> ClientEnd {
         let (client, server) = protocol::in_process();
+        self.add_client(server, None);
+        client
+    }
+
+    fn add_client(&mut self, end: ServerEnd, who: Option<(Player, IpAddr)>) {
         self.next_id += 1;
+        let (proven, ip) = who.unzip();
         self.clients.push(Client {
-            end: server,
+            end,
             id: self.next_id,
+            name: proven
+                .as_ref()
+                .map_or_else(|| format!("player {}", self.next_id), |p| p.name.clone()),
+            proven,
+            ip,
             player: None,
             pos: None,
             yaw: 0.0,
@@ -875,9 +927,9 @@ impl Server {
             sent: HashMap::new(),
             pending: Vec::new(),
             gone: false,
+            kicked: false,
             chatted: None,
         });
-        client
     }
 
     /// Where players start: above the ground at the origin.
@@ -900,16 +952,16 @@ impl Server {
         // Messages first, so streaming below already sees this tick's edits
         // and no client gets both new data and the edit that made it.
         for i in 0..self.clients.len() {
-            loop {
+            while !self.clients[i].kicked {
                 match self.clients[i].end.try_recv() {
                     Ok(Some(msg)) => self.handle(i, msg),
                     Ok(None) => break,
                     Err(protocol::Disconnected) => {
                         self.clients[i].gone = true;
-                        log::info!("player {} left", self.clients[i].id);
+                        let name = self.clients[i].name.clone();
+                        log::info!("{name} left");
                         if self.clients[i].player.is_some() {
-                            let id = self.clients[i].id;
-                            self.chat(format!("player {id} left"));
+                            self.chat(format!("{name} left"));
                         }
                         break;
                     }
@@ -929,6 +981,7 @@ impl Server {
             self.release(id);
         }
         self.clients.retain(|c| !c.gone);
+        self.finish_lookups();
         self.turn_rotors();
         if self.ticks.is_multiple_of(grid::GATE_TICKS) {
             self.run_machines();
@@ -946,6 +999,15 @@ impl Server {
     }
 
     fn handle(&mut self, i: usize, msg: ClientMsg) {
+        let c = &self.clients[i];
+        match &msg {
+            // Over the network, once: it's answered with all there is.
+            ClientMsg::Hello { .. } if c.proven.is_some() && c.player.is_some() => return,
+            ClientMsg::Hello { .. } => {}
+            // Nothing before hello from strangers.
+            _ if c.proven.is_some() && c.player.is_none() => return,
+            _ => {}
+        }
         match msg {
             ClientMsg::Hello {
                 gen_version,
@@ -956,10 +1018,14 @@ impl Server {
                     // client; sending full sections instead comes later.
                     log::warn!("client has generator v{gen_version}, server v{GEN_VERSION}");
                 }
+                let player = match &self.clients[i].proven {
+                    Some(p) => p.id,
+                    None => player,
+                };
                 let seen = self.seen.get(&player).copied();
                 log::info!(
-                    "player {} joined{}",
-                    self.clients[i].id,
+                    "{} joined{}",
+                    self.clients[i].name,
                     if seen.is_some() { " again" } else { "" }
                 );
                 let again = self.clients[i].player.replace(player).is_some();
@@ -1019,9 +1085,21 @@ impl Server {
                     }
                     self.clients[i].send(self.physics.motion(c.id, c.body, c.centre));
                 }
+                let names = self
+                    .clients
+                    .iter()
+                    .filter(|c| c.player.is_some() && !c.gone)
+                    .map(|c| (c.id, c.name.clone()))
+                    .collect();
+                self.clients[i].send(ServerMsg::Names(names));
                 if !again {
-                    let id = self.clients[i].id;
-                    self.chat(format!("player {id} joined"));
+                    let (id, name) = (self.clients[i].id, self.clients[i].name.clone());
+                    for c in &mut self.clients {
+                        if c.player.is_some() && !c.gone && c.id != id {
+                            c.send(ServerMsg::Names(vec![(id, name.clone())]));
+                        }
+                    }
+                    self.chat(format!("{name} joined"));
                 }
             }
             ClientMsg::Chat(text) => {
@@ -1040,7 +1118,7 @@ impl Server {
                 if let Some(command) = text.strip_prefix('/') {
                     self.command(i, command);
                 } else if !text.is_empty() {
-                    let line = format!("player {}: {text}", c.id);
+                    let line = format!("{}: {text}", c.name);
                     log::info!("{line}");
                     self.chat(line);
                 }
@@ -1155,20 +1233,23 @@ impl Server {
     /// `asker` (client index and edit number) in any case.
     /// Carry out a chat command from client `i`.
     fn command(&mut self, i: usize, command: &str) {
-        let id = self.clients[i].id;
+        let name = self.clients[i].name.clone();
+        let op = self.may_run(i);
         let mut words = command.split_whitespace();
         let reply = match (words.next(), words.next()) {
             (Some("help"), _) => {
-                "commands: /time [noon|midnight|dawn|dusk|0-1], /weather [clear|cloudy|rain|storm], /who, /tp x y z (metres)".into()
+                self.clients[i].send(ServerMsg::Chat(
+                    "commands: /time [noon|midnight|dawn|dusk|0-1], /weather [clear|cloudy|rain|storm], /who, /tp x y z (metres)".into()
+                ));
+                // (Nobody to run on one's own computer.)
+                if !op || self.clients[i].proven.is_none() {
+                    return;
+                }
+                self.admin_help().into()
             }
-            (Some("who"), _) => {
-                let ids: Vec<String> = self
-                    .clients
-                    .iter()
-                    .filter(|c| c.player.is_some() && !c.gone)
-                    .map(|c| format!("player {}", c.id))
-                    .collect();
-                format!("here: {}", ids.join(", "))
+            (Some("who"), _) => self.who(),
+            (Some("time" | "weather"), Some(_)) if !op => {
+                "only ops can change that: ask one, or whoever runs the server".into()
             }
             (Some("time"), None) => {
                 let minutes = (self.day() * 24.0 * 60.0) as u32;
@@ -1191,7 +1272,7 @@ impl Server {
                                 c.send(ServerMsg::Day(day));
                             }
                         }
-                        self.chat(format!("player {id} set the time to {when}"));
+                        self.chat(format!("{name} set the time to {when}"));
                         return;
                     }
                     None => "usage: /time [noon|midnight|dawn|dusk|0-1]".into(),
@@ -1202,7 +1283,13 @@ impl Server {
                 if realms::weather(at.y) < 0.5 {
                     "there's no weather here".into()
                 } else {
-                    let look = weather::at(self.seed, at.x, at.z, self.weather_secs(), self.forced.map(|f| f.0));
+                    let look = weather::at(
+                        self.seed,
+                        at.x,
+                        at.z,
+                        self.weather_secs(),
+                        self.forced.map(|f| f.0),
+                    );
                     format!("the weather here is {}", Weather::of(look).name())
                 }
             }
@@ -1211,12 +1298,22 @@ impl Server {
                     // Everywhere, for a while; then as it comes again.
                     self.forced = Some((w, self.ticks + FORCED_SECS * TICK_HZ as u64));
                     self.send_weather();
-                    self.chat(format!("player {id} made the weather {kind} for a while"));
+                    self.chat(format!("{name} made the weather {kind} for a while"));
                     return;
                 }
                 None => "usage: /weather [clear|cloudy|rain|storm]".into(),
             },
-            (Some(other), _) => format!("unknown command /{other}; try /help"),
+            (Some(other), first) => {
+                let args: Vec<&str> = first.into_iter().chain(words).collect();
+                let by = By::Client(self.clients[i].id, name);
+                let unknown = format!("unknown command /{other}; try /help");
+                // Those not ops needn't know which there are.
+                if op {
+                    self.admin(&by, other, &args).unwrap_or(unknown)
+                } else {
+                    unknown
+                }
+            }
             (None, _) => "try /help".into(),
         };
         self.clients[i].send(ServerMsg::Chat(reply));

@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SuperBrick accounts</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <main>
+    <h1>SuperBrick</h1>
+    <p id="message" role="status" hidden></p>
+
+    <section id="enter" hidden>
+      <h2>Your account</h2>
+      <p id="enter-why"></p>
+      <form id="enter-form">
+        <label for="enter-name">Name</label>
+        <input id="enter-name" name="name" autocomplete="username webauthn" autocapitalize="off"
+          spellcheck="false" minlength="3" maxlength="16" pattern="[A-Za-z0-9_]+" required
+          title="3 to 16 letters, digits or underscores">
+        <div class="buttons">
+          <button type="submit" value="login">Sign in</button>
+          <button type="submit" value="register" class="second">Create account</button>
+        </div>
+      </form>
+      <p class="note">There's no password: your device, or a security key, makes a passkey and
+        keeps it. Add a second one once you're in, as an account whose passkeys are all lost
+        can't be recovered.</p>
+    </section>
+
+    <section id="link" hidden>
+      <h2>Sign a game in?</h2>
+      <p>A game on <strong id="link-device"></strong> asks to play as
+        <strong id="link-name"></strong>. It should be showing this code:</p>
+      <p id="link-code"></p>
+      <p class="warning">Say yes only if you started this yourself, in your own game, and it
+        shows the same code. If someone sent you here, they'd get to play as you.</p>
+      <div class="buttons">
+        <button id="link-yes">Yes, it's mine</button>
+        <button id="link-no" class="second">No</button>
+      </div>
+    </section>
+
+    <section id="account" hidden>
+      <h2 id="account-name"></h2>
+      <p class="note">Player id <code id="account-id"></code></p>
+
+      <h3>Games signed in</h3>
+      <ul id="devices"></ul>
+      <p class="note" id="no-devices">None yet: in the game, go to Multiplayer, Account, and
+        choose Sign in.</p>
+      <p class="note">One signed out here can still join servers for up to a day.</p>
+
+      <h3>Passkeys</h3>
+      <ul id="passkeys"></ul>
+      <button id="add-passkey" class="second">Add a passkey</button>
+
+      <h3>Name</h3>
+      <form id="rename-form">
+        <label for="rename-name">New name</label>
+        <input id="rename-name" autocomplete="off" autocapitalize="off" spellcheck="false"
+          minlength="3" maxlength="16" pattern="[A-Za-z0-9_]+" required
+          title="3 to 16 letters, digits or underscores">
+        <button type="submit" class="second">Change</button>
+      </form>
+      <p class="note" id="rename-when"></p>
+
+      <button id="logout" class="second">Sign out of this website</button>
+    </section>
+  </main>
+</body>
+</html>

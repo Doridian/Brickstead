@@ -1,29 +1,55 @@
 //! WebTransport (§7.2): the server listens with `wtransport`, and native
-//! clients connect with it. A connection carries one bidirectional stream
-//! of length-prefixed `bitcode` messages; datagrams come with entities.
+//! clients connect with it. A connection carries one bidirectional stream.
+//! On it, first both ends say who they are (`auth.rs`, §7.4), at the
+//! [`Door`]; then length-prefixed `bitcode` messages follow. Datagrams come
+//! with entities.
 //!
-//! Game code only ever sees in-process [`Endpoint`]s: [`pump`] copies
-//! messages between one and a stream pair until either side hangs up.
+//! Game code only ever sees in-process [`Endpoint`]s, of players who have
+//! proved who they are: [`pump`] copies messages between one and a stream
+//! pair until either side hangs up.
 
-use std::net::SocketAddr;
-use std::sync::mpsc;
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::{Arc, Mutex, RwLock, mpsc};
 use std::time::Duration;
 
 use anyhow::{Context, bail};
+use superbrick_common::auth::{
+    self, Accept, CertHash, Hello, Key, Knock, Player, Proof, ServerStatus, Verdict,
+};
 use superbrick_common::protocol::{self, ClientEnd, Endpoint};
-use tokio::sync::oneshot;
+use tokio::sync::{Semaphore, oneshot};
 use wtransport::endpoint::IncomingSession;
 use wtransport::tls::Sha256Digest;
-use wtransport::{ClientConfig, Identity, RecvStream, SendStream, ServerConfig};
+use wtransport::{ClientConfig, Connection, Identity, RecvStream, SendStream, ServerConfig};
 
-/// Asks the thread that owns the [`crate::Server`] for a new client.
-pub type ConnectRequest = oneshot::Sender<ClientEnd>;
+/// Asks the thread that owns the [`crate::Server`] to let a player in.
+pub struct ConnectRequest {
+    pub player: Player,
+    pub ip: IpAddr,
+    /// Their endpoint, or why not.
+    pub reply: oneshot::Sender<Result<ClientEnd, String>>,
+}
+
+/// How long the two ends have to say who they are.
+const HANDSHAKE_TIME: Duration = Duration::from_secs(10);
+/// How many may be at that at once, in all and from one address: they're
+/// anyone at all.
+const HANDSHAKES: usize = 128;
+const HANDSHAKES_EACH: usize = 8;
+
+/// Largest message taken from a player, in bytes.
+const MAX_FROM_PLAYER: usize = 1 << 16;
 
 /// Copy messages between `end` and a stream pair: what arrives on `recv`
 /// is sent into `end`, what `end` receives is written to `send`. Returns
-/// once either side is done.
-pub async fn pump<In, Out>(end: Endpoint<In, Out>, mut send: SendStream, mut recv: RecvStream)
-where
+/// once either side is done. Messages over `max` bytes aren't taken.
+async fn pump<In, Out>(
+    end: Endpoint<In, Out>,
+    mut send: SendStream,
+    mut recv: RecvStream,
+    max: usize,
+) where
     In: bitcode::DecodeOwned + Send + 'static,
     Out: bitcode::Encode + Send + 'static,
 {
@@ -52,7 +78,7 @@ where
     };
     let reader = async move {
         loop {
-            let msg: In = match read_frame(&mut recv).await {
+            let msg: In = match read_frame(&mut recv, max).await {
                 Ok(Some(body)) => match protocol::from_wire(&body) {
                     Ok(msg) => msg,
                     Err(err) => {
@@ -78,8 +104,22 @@ where
     }
 }
 
+/// Send one handshake message.
+async fn say<M: bitcode::Encode>(send: &mut SendStream, msg: &M) -> anyhow::Result<()> {
+    send.write_all(&protocol::frame(msg)).await?;
+    Ok(())
+}
+
+/// The next handshake message, or `None` if the other end is done.
+async fn hear<M: bitcode::DecodeOwned>(recv: &mut RecvStream) -> anyhow::Result<Option<M>> {
+    let Some(body) = read_frame(recv, auth::MAX_HANDSHAKE).await? else {
+        return Ok(None);
+    };
+    Ok(Some(protocol::from_wire(&body)?))
+}
+
 /// One length-prefixed frame, or `None` at a clean end of stream.
-async fn read_frame(recv: &mut RecvStream) -> anyhow::Result<Option<Vec<u8>>> {
+async fn read_frame(recv: &mut RecvStream, max: usize) -> anyhow::Result<Option<Vec<u8>>> {
     let mut len = [0; 4];
     let mut got = 0;
     while got < 4 {
@@ -90,7 +130,7 @@ async fn read_frame(recv: &mut RecvStream) -> anyhow::Result<Option<Vec<u8>>> {
         }
     }
     let len = u32::from_le_bytes(len) as usize;
-    if len > protocol::MAX_FRAME {
+    if len > max {
         bail!("frame of {len} bytes is too large");
     }
     let mut body = vec![0; len];
@@ -105,31 +145,95 @@ pub fn self_signed() -> anyhow::Result<Identity> {
     Ok(Identity::self_signed(["localhost", "127.0.0.1", "::1"])?)
 }
 
-/// The SHA-256 of `identity`'s certificate, as lowercase hex.
-pub fn cert_hash(identity: &Identity) -> String {
-    let cert = &identity.certificate_chain().as_slice()[0];
-    hex(cert.hash().as_ref())
+/// The SHA-256 of `identity`'s certificate.
+pub fn cert_hash(identity: &Identity) -> CertHash {
+    *identity.certificate_chain().as_slice()[0].hash().as_ref()
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-pub fn parse_hash(s: &str) -> anyhow::Result<Sha256Digest> {
+/// A certificate hash as people write it, colons and all.
+pub fn parse_hash(s: &str) -> anyhow::Result<CertHash> {
     let s: String = s.chars().filter(|c| c.is_ascii_hexdigit()).collect();
     if s.len() != 64 {
         bail!("a certificate hash is 64 hex digits");
     }
-    let mut out = [0; 32];
-    for (i, b) in out.iter_mut().enumerate() {
-        *b = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16)?;
+    auth::unhex(&s).context("a certificate hash is 64 hex digits")
+}
+
+/// What a server shows at its door, and whom it lets through.
+pub struct Door {
+    pub identity: auth::Identity,
+    /// Whom it lets prove themselves: nobody until it's known whose word to
+    /// take for accounts.
+    pub accept: RwLock<Option<Accept>>,
+    pub status: RwLock<ServerStatus>,
+    /// The hashes of the certificates in use: the last, and the one before
+    /// for connections made as it was replaced.
+    certs: Mutex<Vec<CertHash>>,
+    /// Handshakes going on.
+    busy: Semaphore,
+    from: Mutex<HashMap<IpAddr, usize>>,
+}
+
+impl Door {
+    pub fn new(identity: auth::Identity, accept: Option<Accept>, status: ServerStatus) -> Self {
+        Self {
+            identity,
+            accept: RwLock::new(accept),
+            status: RwLock::new(status),
+            certs: Mutex::default(),
+            busy: Semaphore::new(HANDSHAKES),
+            from: Mutex::default(),
+        }
     }
-    Ok(out.into())
+
+    /// The hash of the TLS certificate in use.
+    pub fn cert(&self) -> CertHash {
+        let certs = self.certs.lock().expect("not poisoned");
+        *certs.last().expect("a listener's door has one")
+    }
+
+    fn add_cert(&self, hash: CertHash) {
+        let mut certs = self.certs.lock().expect("not poisoned");
+        certs.push(hash);
+        let old = certs.len().saturating_sub(2);
+        certs.drain(..old);
+    }
+}
+
+/// One handshake of those an address may have at once.
+struct Turn<'a> {
+    door: &'a Door,
+    ip: IpAddr,
+}
+
+impl<'a> Turn<'a> {
+    fn take(door: &'a Door, ip: IpAddr) -> Option<Self> {
+        let mut from = door.from.lock().expect("not poisoned");
+        let n = from.entry(ip).or_default();
+        if *n >= HANDSHAKES_EACH {
+            return None;
+        }
+        *n += 1;
+        Some(Self { door, ip })
+    }
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        let mut from = self.door.from.lock().expect("not poisoned");
+        if let Some(n) = from.get_mut(&self.ip) {
+            *n -= 1;
+            if *n == 0 {
+                from.remove(&self.ip);
+            }
+        }
+    }
 }
 
 /// A listening server endpoint.
 pub struct Listener {
     endpoint: wtransport::Endpoint<wtransport::endpoint::endpoint_side::Server>,
+    door: Arc<Door>,
 }
 
 impl Listener {
@@ -141,15 +245,19 @@ impl Listener {
             .build()
     }
 
-    pub fn bind(addr: SocketAddr, identity: Identity) -> anyhow::Result<Self> {
+    /// Listen at `addr` with the TLS certificate `identity`.
+    pub fn bind(addr: SocketAddr, identity: Identity, door: Arc<Door>) -> anyhow::Result<Self> {
+        door.add_cert(cert_hash(&identity));
         let endpoint =
             wtransport::Endpoint::server(Self::config(addr, identity)).context("binding")?;
-        Ok(Self { endpoint })
+        Ok(Self { endpoint, door })
     }
 
     /// Present `identity` to new connections from now on; open ones are
     /// unaffected.
     pub fn rotate(&self, identity: Identity) -> anyhow::Result<()> {
+        // Known before it's used, so nobody's turned away over it.
+        self.door.add_cert(cert_hash(&identity));
         let config = Self::config(self.local_addr(), identity);
         self.endpoint
             .reload_config(config, false)
@@ -160,13 +268,22 @@ impl Listener {
         self.endpoint.local_addr().expect("bound")
     }
 
-    /// Accept clients forever, asking `connect` for each one's endpoint.
-    pub async fn run(self: std::sync::Arc<Self>, connect: mpsc::Sender<ConnectRequest>) {
+    /// Accept clients forever, asking `connect` for each one's endpoint
+    /// once they've proved who they are.
+    pub async fn run(self: Arc<Self>, connect: mpsc::Sender<ConnectRequest>) {
         loop {
             let incoming = self.endpoint.accept().await;
-            let connect = connect.clone();
+            // With many at the door, first make sure each is where it says
+            // it is, which costs next to nothing.
+            if self.door.busy.available_permits() < HANDSHAKES / 2
+                && !incoming.remote_address_validated()
+            {
+                incoming.retry();
+                continue;
+            }
+            let (connect, door) = (connect.clone(), self.door.clone());
             tokio::spawn(async move {
-                if let Err(err) = serve(incoming, connect).await {
+                if let Err(err) = serve(incoming, connect, &door).await {
                     log::info!("client failed: {err:#}");
                 }
             });
@@ -177,155 +294,552 @@ impl Listener {
 async fn serve(
     incoming: IncomingSession,
     connect: mpsc::Sender<ConnectRequest>,
+    door: &Door,
 ) -> anyhow::Result<()> {
-    let request = incoming.await?;
-    let who = request.remote_address();
-    let connection = request.accept().await?;
-    let (send, recv) = connection.accept_bi().await?;
-    let (reply, end) = oneshot::channel();
-    connect.send(reply).context("server stopped")?;
-    let end = end.await.context("server stopped")?;
-    log::info!("{who} connected");
-    pump(end, send, recv).await;
-    log::info!("{who} disconnected");
+    let ip = incoming.remote_address().ip().to_canonical();
+    let (Ok(permit), Some(turn)) = (door.busy.try_acquire(), Turn::take(door, ip)) else {
+        incoming.refuse();
+        bail!("{ip} turned away: too many at the door");
+    };
+    let met = tokio::time::timeout(HANDSHAKE_TIME, meet(incoming, connect, door, ip))
+        .await
+        .with_context(|| format!("{ip} took too long to say who they are"))??;
+    drop((permit, turn));
+    let Some((connection, end, send, recv)) = met else {
+        return Ok(());
+    };
+    pump(end, send, recv, MAX_FROM_PLAYER).await;
+    drop(connection);
+    log::info!("{ip} disconnected");
     Ok(())
 }
 
-/// Connect to a server at `url` (`https://host:port`). With `hash`, its
-/// certificate must have that SHA-256 (§7.2); without, it must chain to a
-/// trusted root. The connection runs as a task on the current Tokio
-/// runtime: drop the endpoint to hang up, then await the handle so the
-/// server hears about it before the runtime goes away.
-pub async fn connect(
-    url: &str,
-    hash: Option<Sha256Digest>,
-) -> anyhow::Result<(ClientEnd, tokio::task::JoinHandle<()>)> {
+type Met = (Connection, ClientEnd, SendStream, RecvStream);
+
+/// Say who we are and hear who they are: a player let in, or none if they
+/// only asked, or were refused.
+async fn meet(
+    incoming: IncomingSession,
+    connect: mpsc::Sender<ConnectRequest>,
+    door: &Door,
+    ip: IpAddr,
+) -> anyhow::Result<Option<Met>> {
+    let connection = incoming.await?.accept().await?;
+    let (mut send, mut recv) = connection.accept_bi().await?;
+    // Ours goes out whatever theirs is, so that they can tell too.
+    send.write_all(&auth::prelude()).await?;
+    let mut theirs = [0; auth::PRELUDE];
+    recv.read_exact(&mut theirs).await?;
+    if let Err(err) = auth::check_prelude(&theirs) {
+        let _ = send.finish().await;
+        bail!("{ip}: {err}");
+    }
+    let Some(knock) = hear::<Knock>(&mut recv).await? else {
+        return Ok(None);
+    };
+    // Someone in between has a certificate of their own.
+    let ours = door
+        .certs
+        .lock()
+        .expect("not poisoned")
+        .contains(&knock.cert);
+    if !ours {
+        bail!("{ip} sees a certificate that isn't ours");
+    }
+    let status = door.status.read().expect("not poisoned").clone();
+    let hello = knock.answer(&door.identity, &status);
+    say(&mut send, &hello).await?;
+    let Some(proof) = hear::<Proof>(&mut recv).await? else {
+        return Ok(None); // They only wanted to know.
+    };
+    let accept = door.accept.read().expect("not poisoned").clone();
+    let admitted = match accept {
+        Some(accept) => knock
+            .admit(&hello, &proof, &accept, superbrick_common::master::now())
+            .map_err(|err| err.to_string()),
+        None => Err("the server can't confirm accounts yet: try again in a minute".into()),
+    };
+    let let_in = match admitted {
+        Ok(player) => {
+            let (reply, end) = oneshot::channel();
+            connect
+                .send(ConnectRequest { player, ip, reply })
+                .ok()
+                .context("server stopped")?;
+            end.await.context("server stopped")?
+        }
+        Err(why) => {
+            log::info!("{ip} was refused: {why}");
+            Err(why)
+        }
+    };
+    match let_in {
+        Ok(end) => {
+            say(&mut send, &Verdict::Welcome).await?;
+            Ok(Some((connection, end, send, recv)))
+        }
+        Err(why) => {
+            say(&mut send, &Verdict::Refused(why)).await?;
+            let _ = send.finish().await; // Once they have it.
+            Ok(None)
+        }
+    }
+}
+
+/// A server to connect to.
+#[derive(Clone, Debug)]
+pub struct Target {
+    /// `https://host:port`.
+    pub url: String,
+    /// The key it must have, if known.
+    pub key: Option<Key>,
+    /// The hash its TLS certificate must have, if known. Not needed: the
+    /// server vouches for its certificate with its key.
+    pub cert: Option<CertHash>,
+}
+
+/// Who's connecting.
+#[derive(Clone)]
+pub struct Login {
+    pub identity: auth::Identity,
+    pub name: String,
+    /// The master server they use, and its certificate for their account.
+    pub master: Option<String>,
+    pub account: Option<Vec<u8>>,
+}
+
+/// A connection to a server that has proved who it is.
+struct Reached {
+    endpoint: wtransport::Endpoint<wtransport::endpoint::endpoint_side::Client>,
+    connection: Connection,
+    send: SendStream,
+    recv: RecvStream,
+    knock: Knock,
+    hello: Hello,
+    status: ServerStatus,
+}
+
+async fn reach(target: &Target) -> anyhow::Result<Reached> {
     let config = ClientConfig::builder().with_bind_default();
-    let config = match hash {
-        Some(h) => config.with_server_certificate_hashes([h]),
-        None => config.with_native_certs(),
+    // Without a hash any certificate will do for now: TLS makes sure the
+    // server holds it, and below the server's key has to vouch for it.
+    let config = match target.cert {
+        Some(h) => config.with_server_certificate_hashes([Sha256Digest::from(h)]),
+        None => config.with_no_cert_validation(),
     }
     .keep_alive_interval(Some(Duration::from_secs(3)))
     .build();
     let endpoint = wtransport::Endpoint::client(config)?;
+    let url = &target.url;
     let connection = endpoint
         .connect(url)
         .await
         .with_context(|| format!("connecting to {url}"))?;
+    let chain = connection
+        .peer_identity()
+        .context("the server has no certificate")?;
+    let cert = chain
+        .as_slice()
+        .first()
+        .context("the server has no certificate")?;
     // A new stream only reaches the server once something is written on
-    // it; the client always speaks first, with Hello.
-    let (send, recv) = connection.open_bi().await?.await?;
-    let (game, net) = protocol::in_process();
+    // it; the client always speaks first.
+    let (mut send, mut recv) = connection.open_bi().await?.await?;
+    let knock = Knock::new(*cert.hash().as_ref());
+    let mut first = auth::prelude().to_vec();
+    first.extend(protocol::frame(&knock));
+    send.write_all(&first).await?;
+    let mut theirs = [0; auth::PRELUDE];
+    recv.read_exact(&mut theirs)
+        .await
+        .map_err(|_| auth::AuthError::NotOurs)?;
+    auth::check_prelude(&theirs)?;
+    let hello: Hello = hear(&mut recv).await?.context("the server hung up")?;
+    let status = knock.check(&hello, target.key.as_ref())?;
+    Ok(Reached {
+        endpoint,
+        connection,
+        send,
+        recv,
+        knock,
+        hello,
+        status,
+    })
+}
+
+/// Ask the server at `target` how it's doing: its key, what it says, and
+/// how long it took to.
+pub async fn probe(target: &Target) -> anyhow::Result<(Key, ServerStatus, Duration)> {
+    let mut r = reach(target).await?;
+    let rtt = r.connection.rtt();
+    // Done, properly: it's waiting to hear who we are.
+    let _ = tokio::time::timeout(Duration::from_millis(500), r.send.finish()).await;
+    r.connection.close(0u32.into(), b"thanks");
+    let _ = tokio::time::timeout(Duration::from_millis(500), r.endpoint.wait_idle()).await;
+    Ok((r.hello.server, r.status, rtt))
+}
+
+/// A game joined.
+pub struct Joined {
+    pub end: ClientEnd,
+    /// Runs the connection: drop `end` to hang up, then await this so the
+    /// server hears about it before the runtime goes away.
+    pub task: tokio::task::JoinHandle<()>,
+    /// The server's key.
+    pub server: Key,
+    pub status: ServerStatus,
+}
+
+/// Join the server at `target` as `login`. The connection runs as a task
+/// on the current Tokio runtime.
+pub async fn connect(target: &Target, login: &Login) -> anyhow::Result<Joined> {
+    let Reached {
+        endpoint,
+        connection,
+        mut send,
+        mut recv,
+        knock,
+        hello,
+        status,
+    } = reach(target).await?;
+    let account = status.account_to_show(login.master.as_deref(), login.account.clone())?;
+    let proof = knock.prove(&hello, &login.identity, &login.name, account);
+    say(&mut send, &proof).await?;
+    match hear::<Verdict>(&mut recv).await? {
+        Some(Verdict::Welcome) => {}
+        Some(Verdict::Refused(why)) => bail!("{why}"),
+        None => bail!("the server hung up"),
+    }
+    let (end, net) = protocol::in_process();
     let task = tokio::spawn(async move {
-        pump(net, send, recv).await;
+        pump(net, send, recv, protocol::MAX_FRAME).await;
         connection.close(0u32.into(), b"bye");
         let _ = tokio::time::timeout(Duration::from_millis(500), endpoint.wait_idle()).await;
     });
-    Ok((game, task))
+    Ok(Joined {
+        end,
+        task,
+        server: hello.server,
+        status,
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use superbrick_common::protocol::{ClientMsg, ServerMsg};
+    use superbrick_common::protocol::{ClientMsg, EditOp, ServerMsg, WireBrick};
     use superbrick_common::worldgen::GEN_VERSION;
+
+    use std::time::Instant;
 
     use super::*;
     use crate::Server;
 
-    /// After a rotation, new clients need the new hash.
+    /// A server listening on localhost, ticked by the test.
+    struct Hosted {
+        rt: tokio::runtime::Runtime,
+        door: Arc<Door>,
+        listener: Arc<Listener>,
+        requests: mpsc::Receiver<ConnectRequest>,
+        server: Server,
+    }
+
+    fn host(accept: Option<Accept>) -> Hosted {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let status = ServerStatus {
+            name: "Test".into(),
+            ..Default::default()
+        };
+        let door = Arc::new(Door::new(auth::Identity::generate(), accept, status));
+        let listener = rt
+            .block_on(async {
+                Listener::bind(
+                    "127.0.0.1:0".parse().unwrap(),
+                    self_signed().unwrap(),
+                    door.clone(),
+                )
+            })
+            .map(Arc::new)
+            .unwrap();
+        let (connect, requests) = mpsc::channel();
+        rt.spawn(listener.clone().run(connect));
+        Hosted {
+            rt,
+            door,
+            listener,
+            requests,
+            server: Server::new(7, None),
+        }
+    }
+
+    fn login(name: &str) -> Login {
+        Login {
+            identity: auth::Identity::generate(),
+            name: name.into(),
+            master: None,
+            account: None,
+        }
+    }
+
+    impl Hosted {
+        fn target(&self) -> Target {
+            Target {
+                url: format!("https://127.0.0.1:{}", self.listener.local_addr().port()),
+                key: Some(self.door.identity.public()),
+                cert: None,
+            }
+        }
+
+        fn serve_requests(&mut self) {
+            while let Ok(r) = self.requests.try_recv() {
+                let _ = r.reply.send(self.server.join(r.player, r.ip));
+            }
+            self.server.tick();
+        }
+
+        /// Join, with the server kept going meanwhile.
+        fn join(&mut self, target: Target, login: &Login) -> anyhow::Result<Joined> {
+            let login = login.clone();
+            let task = self.rt.spawn(async move { connect(&target, &login).await });
+            while !task.is_finished() {
+                self.serve_requests();
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            self.rt.block_on(task).unwrap()
+        }
+
+        /// Tick until `done` with a message `end` receives.
+        fn until(&mut self, end: &ClientEnd, mut done: impl FnMut(ServerMsg) -> bool) -> bool {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline {
+                self.serve_requests();
+                std::thread::sleep(Duration::from_millis(5));
+                loop {
+                    match end.try_recv() {
+                        Ok(Some(msg)) if done(msg.clone()) => return true,
+                        Ok(Some(_)) => {}
+                        Ok(None) => break,
+                        Err(_) => return false,
+                    }
+                }
+            }
+            false
+        }
+    }
+
+    fn hello() -> ClientMsg {
+        ClientMsg::Hello {
+            gen_version: GEN_VERSION,
+            player: [0; 16],
+        }
+    }
+
+    /// After a rotation, new clients see the new certificate; those who
+    /// know the server by its key needn't care.
     #[test]
     fn rotated_certificates_need_the_new_hash() {
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let (old, new) = (self_signed().unwrap(), self_signed().unwrap());
-        let (old_hash, new_hash) = (cert_hash(&old), cert_hash(&new));
-        assert_ne!(old_hash, new_hash);
-        let listener = rt
-            .block_on(async { Listener::bind("127.0.0.1:0".parse().unwrap(), old) })
-            .map(std::sync::Arc::new)
-            .unwrap();
-        let url = format!("https://127.0.0.1:{}", listener.local_addr().port());
-        let (connect_tx, _requests) = mpsc::channel::<ConnectRequest>();
-        rt.spawn(listener.clone().run(connect_tx));
-        let try_hash = |hash: &str| {
-            let hash = parse_hash(hash).unwrap();
-            rt.block_on(async {
-                tokio::time::timeout(Duration::from_secs(5), connect(&url, Some(hash))).await
+        let h = host(Some(Accept::Keys));
+        let old = h.door.cert();
+        let try_cert = |cert: Option<CertHash>| {
+            let target = Target { cert, ..h.target() };
+            h.rt.block_on(async {
+                tokio::time::timeout(Duration::from_secs(5), probe(&target)).await
             })
             .is_ok_and(|r| r.is_ok())
         };
-        assert!(try_hash(&old_hash));
-        listener.rotate(new).unwrap();
-        assert!(!try_hash(&old_hash));
-        assert!(try_hash(&new_hash));
+        assert!(try_cert(Some(old)) && try_cert(None));
+        h.listener.rotate(self_signed().unwrap()).unwrap();
+        assert_ne!(h.door.cert(), old);
+        assert!(!try_cert(Some(old)));
+        assert!(try_cert(Some(h.door.cert())) && try_cert(None));
     }
 
     /// A real server over WebTransport on localhost, with a client that
-    /// trusts it by certificate hash.
+    /// knows it by its key.
     #[test]
     fn streams_over_webtransport() {
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let identity = self_signed().unwrap();
-        let hash = parse_hash(&cert_hash(&identity)).unwrap();
-        let listener = rt
-            .block_on(async { Listener::bind("127.0.0.1:0".parse().unwrap(), identity) })
-            .unwrap();
-        let url = format!("https://127.0.0.1:{}", listener.local_addr().port());
-        let (connect, requests) = mpsc::channel::<ConnectRequest>();
-        rt.spawn(std::sync::Arc::new(listener).run(connect));
-
-        let (client, task) = rt.block_on(super::connect(&url, Some(hash))).unwrap();
-        client
-            .send(ClientMsg::Hello {
-                gen_version: GEN_VERSION,
-                player: [0; 16],
-            })
-            .unwrap();
-        client.send(ClientMsg::Position(glam::DVec3::ZERO)).unwrap();
-
-        let mut server = Server::new(7, None);
-        let request = requests
-            .recv_timeout(Duration::from_secs(10))
-            .expect("client reached the listener");
-        assert!(request.send(server.connect()).is_ok());
-
-        let mut welcome = false;
-        let mut sections = 0;
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        while sections < 50 && std::time::Instant::now() < deadline {
-            server.tick();
-            std::thread::sleep(Duration::from_millis(5));
-            while let Ok(Some(msg)) = client.try_recv() {
-                match msg {
-                    ServerMsg::Welcome { seed, .. } => {
-                        assert_eq!(seed, 7);
-                        welcome = true;
-                    }
-                    ServerMsg::Section { .. } => sections += 1,
-                    _ => {}
+        let mut h = host(Some(Accept::Keys));
+        let Joined { end, task, .. } = h.join(h.target(), &login("Somebody")).unwrap();
+        end.send(hello()).unwrap();
+        end.send(ClientMsg::Position(glam::DVec3::ZERO)).unwrap();
+        let (mut welcome, mut sections) = (false, 0);
+        assert!(h.until(&end, |msg| {
+            match msg {
+                ServerMsg::Welcome { seed, .. } => {
+                    assert_eq!(seed, 7);
+                    welcome = true;
                 }
+                ServerMsg::Section { .. } => sections += 1,
+                _ => {}
             }
-        }
+            sections >= 50
+        }));
         assert!(welcome);
-        assert!(sections >= 50, "only {sections} sections arrived");
 
         // Hanging up reaches the server at once.
-        drop(client);
-        rt.block_on(task).unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(2);
-        while server.has_clients() && std::time::Instant::now() < deadline {
-            server.tick();
+        drop(end);
+        h.rt.block_on(task).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while h.server.has_clients() && Instant::now() < deadline {
+            h.server.tick();
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert!(!server.has_clients());
+        assert!(!h.server.has_clients());
+    }
+
+    #[test]
+    fn servers_say_how_they_are_and_prove_it() {
+        let h = host(None);
+        let (key, status, _) = h.rt.block_on(probe(&h.target())).unwrap();
+        assert_eq!(
+            (key, status.name.as_str()),
+            (h.door.identity.public(), "Test")
+        );
+        let imposter = Target {
+            key: Some([1; 32]),
+            ..h.target()
+        };
+        let err = h.rt.block_on(probe(&imposter)).unwrap_err();
+        assert_eq!(
+            err.downcast_ref(),
+            Some(&auth::AuthError::WrongServer),
+            "{err:#}"
+        );
+    }
+
+    /// Two players with a key each: nobody becomes someone else, whatever
+    /// they say, and names are shown.
+    #[test]
+    fn players_are_who_their_keys_say() {
+        let mut h = host(Some(Accept::Keys));
+        let (ann, eve) = (login("Ann"), login("Eve"));
+        let ann_id = auth::offline_id(&ann.identity.public());
+        let a = h.join(h.target(), &ann).unwrap();
+        a.end.send(hello()).unwrap();
+        // Eve can't have Ann's name, nor get Ann's id by asking.
+        let as_ann = Login {
+            name: "ann".into(),
+            ..eve.clone()
+        };
+        let err = h.join(h.target(), &as_ann).err().unwrap().to_string();
+        assert!(err.contains("another name"), "{err}");
+        let e = h.join(h.target(), &eve).unwrap();
+        // Nothing counts before hello.
+        let spot = WireBrick {
+            shape: 0,
+            colour: 0,
+            pos: [0, 9000, 0],
+            orient: 0,
+            state: 0,
+        };
+        e.end.send(ClientMsg::Edit(1, EditOp::Place(spot))).unwrap();
+        e.end
+            .send(ClientMsg::Hello {
+                gen_version: GEN_VERSION,
+                player: ann_id,
+            })
+            .unwrap();
+        let mut answered = false;
+        assert!(h.until(
+            &a.end,
+            |m| matches!(m, ServerMsg::Names(n) if n[0].1 == "Eve")
+        ));
+        h.until(&e.end, |m| {
+            answered |= matches!(m, ServerMsg::Edit { .. } | ServerMsg::Rejected { .. });
+            matches!(m, ServerMsg::Chat(l) if l == "Eve joined")
+        });
+        assert!(!answered);
+        e.end.send(ClientMsg::Chat("hi".into())).unwrap();
+        assert!(h.until(
+            &a.end,
+            |m| matches!(m, ServerMsg::Chat(l) if l == "Eve: hi")
+        ));
+
+        // Eve's no op, so can't ban Ann; the console can ban Eve, who's
+        // told, and stays out.
+        std::thread::sleep(Duration::from_millis(20));
+        for _ in 0..12 {
+            h.server.tick();
+        }
+        e.end.send(ClientMsg::Chat("/ban Ann".into())).unwrap();
+        assert!(h.until(
+            &e.end,
+            |m| matches!(m, ServerMsg::Chat(l) if l.contains("unknown"))
+        ));
+        let said = h.server.console("ban Eve being rude");
+        assert!(said.contains("banned Eve"), "{said}");
+        assert!(h.until(
+            &e.end,
+            |m| matches!(m, ServerMsg::Kicked(why) if why.contains("being rude"))
+        ));
+        let err = h.join(h.target(), &eve).err().unwrap().to_string();
+        assert!(err.contains("banned"), "{err}");
+
+        // Ann again from elsewhere takes over from the first.
+        let again = h.join(h.target(), &ann).unwrap();
+        assert!(h.until(&a.end, |m| matches!(m, ServerMsg::Kicked(_))));
+        h.server.console("op ann");
+        again.end.send(hello()).unwrap();
+        again.end.send(ClientMsg::Chat("/bans".into())).unwrap();
+        assert!(h.until(
+            &again.end,
+            |m| matches!(m, ServerMsg::Chat(l) if l.contains("Eve"))
+        ));
+    }
+
+    #[test]
+    fn servers_with_accounts_want_one() {
+        let master = auth::Identity::generate();
+        let mut h = host(Some(Accept::Accounts(master.public())));
+        h.door.status.write().unwrap().accounts = Some("https://m.example".into());
+        let mut member = login("Whatever");
+        let err = h.join(h.target(), &member).err().unwrap().to_string();
+        assert!(err.contains("needs an account"), "{err}");
+        let id = auth::new_account_id();
+        let c = auth::Certificate {
+            player: Player {
+                id,
+                name: "Member".into(),
+            },
+            device: member.identity.public(),
+            expires: superbrick_common::master::now() + 60,
+        };
+        member.account = Some(c.issue(&master));
+        let joined = h.join(h.target(), &member).unwrap();
+        joined.end.send(hello()).unwrap();
+        assert!(h.until(
+            &joined.end,
+            |m| matches!(m, ServerMsg::Chat(l) if l == "Member joined")
+        ));
+        // Stolen from the server, it's no use with another key.
+        let thief = Login {
+            account: member.account.clone(),
+            ..login("Member")
+        };
+        assert!(h.join(h.target(), &thief).is_err());
+        // With the master server's key not known, nobody gets in.
+        *h.door.accept.write().unwrap() = None;
+        assert!(h.join(h.target(), &member).is_err());
+    }
+
+    /// Too many from one address wait outside; when they're done, others
+    /// get in.
+    #[test]
+    fn idlers_at_the_door_dont_block_it_for_good() {
+        let h = host(Some(Accept::Keys));
+        let turns: Vec<_> = (0..HANDSHAKES_EACH)
+            .map(|_| Turn::take(&h.door, "127.0.0.1".parse().unwrap()).unwrap())
+            .collect();
+        let ask = || h.rt.block_on(probe(&h.target()));
+        assert!(ask().is_err());
+        drop(turns);
+        assert!(ask().is_ok());
+        assert!(h.door.from.lock().unwrap().len() <= 1);
     }
 
     #[test]
     fn hashes_round_trip() {
-        let identity = self_signed().unwrap();
-        let hex = cert_hash(&identity);
-        assert_eq!(hex.len(), 64);
-        let parsed = parse_hash(&hex).unwrap();
-        assert_eq!(super::hex(parsed.as_ref()), hex);
+        let hash = cert_hash(&self_signed().unwrap());
+        assert_eq!(parse_hash(&auth::hex(&hash)).unwrap(), hash);
         assert!(parse_hash("abc").is_err());
     }
 }

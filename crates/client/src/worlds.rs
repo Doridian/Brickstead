@@ -199,7 +199,8 @@ mod store {
         Ok(())
     }
 
-    /// The server joined last (address, certificate hash), if any.
+    /// The server joined last (address, certificate hash), as kept before
+    /// there was a list of them (`servers.rs`).
     pub fn last_server() -> Option<(String, String)> {
         let text = std::fs::read_to_string(root().join("last-server.txt")).ok()?;
         let mut lines = text.lines();
@@ -219,18 +220,6 @@ mod store {
             .and_then(|()| std::fs::write(root().join("hdr.txt"), format!("{peak}\n")));
         if let Err(err) = saved {
             log::warn!("can't remember the HDR setting: {err}");
-        }
-    }
-
-    pub fn remember_server(address: &str, hash: &str) {
-        let saved = std::fs::create_dir_all(root()).and_then(|()| {
-            std::fs::write(
-                root().join("last-server.txt"),
-                format!("{address}\n{hash}\n"),
-            )
-        });
-        if let Err(err) = saved {
-            log::warn!("can't remember the server: {err}");
         }
     }
 }
@@ -424,7 +413,8 @@ export async function worlds_delete(id) {
         web_sys::window()?.local_storage().ok()?
     }
 
-    /// The server joined last (address, certificate hash), if any.
+    /// The server joined last (address, certificate hash), as kept before
+    /// there was a list of them (`servers.rs`).
     pub fn last_server() -> Option<(String, String)> {
         let s = storage()?;
         let address = s.get_item("superbrick-server").ok()??;
@@ -444,13 +434,6 @@ export async function worlds_delete(id) {
     pub fn remember_hdr(peak: f32) {
         if let Some(s) = storage() {
             let _ = s.set_item("superbrick-hdr", &peak.to_string());
-        }
-    }
-
-    pub fn remember_server(address: &str, hash: &str) {
-        if let Some(s) = storage() {
-            let _ = s.set_item("superbrick-server", address);
-            let _ = s.set_item("superbrick-server-hash", hash);
         }
     }
 }

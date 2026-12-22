@@ -1,0 +1,435 @@
+//! What the master server keeps, in SQLite: accounts, their passkeys, who's
+//! signed in on the website, and the devices (keys) signed in to play.
+
+use std::path::Path;
+
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use sha2::{Digest, Sha256};
+use superbrick_common::auth::{self, Key};
+use superbrick_common::protocol::PlayerId;
+use webauthn_rs::prelude::Passkey;
+
+/// How long a sign-in on the website lasts, in seconds.
+pub const SESSION_SECS: u64 = 30 * 24 * 60 * 60;
+/// How long until a name can be changed again, and for how long after the
+/// old one stays its owner's, so nobody poses as them.
+pub const RENAME_SECS: u64 = 30 * 24 * 60 * 60;
+/// Most devices and passkeys an account has.
+pub const MAX_DEVICES: usize = 50;
+pub const MAX_PASSKEYS: usize = 20;
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS users (
+    id BLOB PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    created INTEGER NOT NULL,
+    renamed INTEGER NOT NULL DEFAULT 0
+) STRICT;
+CREATE TABLE IF NOT EXISTS held_names (
+    name TEXT PRIMARY KEY COLLATE NOCASE,
+    user BLOB NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    until INTEGER NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS passkeys (
+    id BLOB PRIMARY KEY,
+    user BLOB NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    data TEXT NOT NULL,
+    created INTEGER NOT NULL,
+    used INTEGER NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS sessions (
+    token BLOB PRIMARY KEY,
+    user BLOB NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    expires INTEGER NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS devices (
+    key BLOB PRIMARY KEY,
+    user BLOB NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    label TEXT NOT NULL,
+    created INTEGER NOT NULL,
+    used INTEGER NOT NULL
+) STRICT;
+";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct User {
+    pub id: PlayerId,
+    pub name: String,
+    /// When the name was last changed (0 for never).
+    pub renamed: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Device {
+    pub key: Key,
+    pub label: String,
+    pub created: u64,
+    pub used: u64,
+}
+
+pub struct StoredPasskey {
+    pub id: Vec<u8>,
+    pub created: u64,
+    pub used: u64,
+}
+
+/// Why something couldn't be done: told to whoever asked, or our own
+/// trouble.
+#[derive(Debug)]
+pub enum Error {
+    Refused(&'static str),
+    Broken(anyhow::Error),
+}
+
+impl<E: Into<anyhow::Error>> From<E> for Error {
+    fn from(e: E) -> Self {
+        Self::Broken(e.into())
+    }
+}
+
+type Result<T> = std::result::Result<T, Error>;
+
+pub struct Db(Connection);
+
+fn user_of(row: &rusqlite::Row) -> rusqlite::Result<User> {
+    Ok(User {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        renamed: row.get(2)?,
+    })
+}
+
+/// Whether `user` (or someone new) can have `name`.
+fn name_free(tx: &Transaction, name: &str, user: &PlayerId, now: u64) -> Result<bool> {
+    let taken: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM users WHERE name = ?1 AND id != ?2)
+             OR EXISTS (SELECT 1 FROM held_names WHERE name = ?1 AND user != ?2 AND until > ?3)",
+        params![name, user, now],
+        |r| r.get(0),
+    )?;
+    Ok(!taken)
+}
+
+fn add_passkey(tx: &Transaction, user: &PlayerId, passkey: &Passkey, now: u64) -> Result<()> {
+    tx.execute(
+        "INSERT INTO passkeys (id, user, data, created, used) VALUES (?1, ?2, ?3, ?4, ?4)",
+        params![
+            passkey.cred_id().as_ref() as &[u8],
+            user,
+            serde_json::to_string(passkey)?,
+            now
+        ],
+    )?;
+    Ok(())
+}
+
+/// Tokens are kept hashed: reading the database signs nobody in.
+fn hashed(token: &str) -> Vec<u8> {
+    Sha256::digest(token.as_bytes()).to_vec()
+}
+
+pub const TAKEN: Error = Error::Refused("that name is taken");
+
+impl Db {
+    pub fn open(path: &Path) -> anyhow::Result<Self> {
+        Self::set_up(Connection::open(path)?)
+    }
+
+    #[cfg(test)]
+    pub fn in_memory() -> Self {
+        Self::set_up(Connection::open_in_memory().unwrap()).unwrap()
+    }
+
+    fn set_up(db: Connection) -> anyhow::Result<Self> {
+        db.pragma_update(None, "journal_mode", "WAL")?;
+        db.pragma_update(None, "foreign_keys", true)?;
+        db.execute_batch(SCHEMA)?;
+        Ok(Self(db))
+    }
+
+    pub fn user_named(&self, name: &str) -> Result<Option<User>> {
+        let mut q = self
+            .0
+            .prepare_cached("SELECT id, name, renamed FROM users WHERE name = ?1")?;
+        Ok(q.query_row([name], user_of).optional()?)
+    }
+
+    /// Whether someone new could take `name`.
+    pub fn name_free(&mut self, name: &str, now: u64) -> Result<bool> {
+        let tx = self.0.transaction()?;
+        name_free(&tx, name, &[0; 16], now)
+    }
+
+    /// A new account called `name`, with its first passkey.
+    pub fn register(&mut self, id: &PlayerId, name: &str, key: &Passkey, now: u64) -> Result<()> {
+        let tx = self.0.transaction()?;
+        if !name_free(&tx, name, id, now)? {
+            return Err(TAKEN);
+        }
+        tx.execute("DELETE FROM held_names WHERE name = ?1", [name])?;
+        tx.execute(
+            "INSERT INTO users (id, name, created) VALUES (?1, ?2, ?3)",
+            params![id, name, now],
+        )?;
+        add_passkey(&tx, id, key, now)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn rename(&mut self, user: &User, name: &str, now: u64) -> Result<()> {
+        let tx = self.0.transaction()?;
+        // Its letters' case can be changed any time.
+        if !user.name.eq_ignore_ascii_case(name) {
+            if user.renamed != 0 && now < user.renamed + RENAME_SECS {
+                return Err(Error::Refused("a name can be changed once in 30 days"));
+            }
+            if !name_free(&tx, name, &user.id, now)? {
+                return Err(TAKEN);
+            }
+            tx.execute("DELETE FROM held_names WHERE name = ?1", [name])?;
+            tx.execute(
+                "INSERT OR REPLACE INTO held_names (name, user, until) VALUES (?1, ?2, ?3)",
+                params![user.name, user.id, now + RENAME_SECS],
+            )?;
+            tx.execute(
+                "UPDATE users SET renamed = ?2 WHERE id = ?1",
+                params![user.id, now],
+            )?;
+        }
+        tx.execute(
+            "UPDATE users SET name = ?2 WHERE id = ?1",
+            params![user.id, name],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn passkeys(&self, user: &PlayerId) -> Result<Vec<Passkey>> {
+        let mut q = self
+            .0
+            .prepare_cached("SELECT data FROM passkeys WHERE user = ?1")?;
+        let rows = q.query_map([user], |r| r.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(serde_json::from_str(&row?)?);
+        }
+        Ok(out)
+    }
+
+    pub fn list_passkeys(&self, user: &PlayerId) -> Result<Vec<StoredPasskey>> {
+        let mut q = self.0.prepare_cached(
+            "SELECT id, created, used FROM passkeys WHERE user = ?1 ORDER BY created",
+        )?;
+        let rows = q.query_map([user], |r| {
+            Ok(StoredPasskey {
+                id: r.get(0)?,
+                created: r.get(1)?,
+                used: r.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn add_passkey(&mut self, user: &PlayerId, key: &Passkey, now: u64) -> Result<()> {
+        let tx = self.0.transaction()?;
+        let n: usize = tx.query_row(
+            "SELECT count(*) FROM passkeys WHERE user = ?1",
+            [user],
+            |r| r.get(0),
+        )?;
+        if n >= MAX_PASSKEYS {
+            return Err(Error::Refused("that's enough passkeys"));
+        }
+        add_passkey(&tx, user, key, now)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Keep what changed about a passkey as it was used.
+    pub fn passkey_used(&self, key: &Passkey, now: u64) -> Result<()> {
+        self.0.execute(
+            "UPDATE passkeys SET data = ?2, used = ?3 WHERE id = ?1",
+            params![
+                key.cred_id().as_ref() as &[u8],
+                serde_json::to_string(key)?,
+                now
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Remove a passkey, but never the last: there'd be no way back in.
+    pub fn remove_passkey(&mut self, user: &PlayerId, id: &[u8]) -> Result<()> {
+        let tx = self.0.transaction()?;
+        let n: usize = tx.query_row(
+            "SELECT count(*) FROM passkeys WHERE user = ?1",
+            [user],
+            |r| r.get(0),
+        )?;
+        if n <= 1 {
+            return Err(Error::Refused("the last passkey can't be removed"));
+        }
+        tx.execute(
+            "DELETE FROM passkeys WHERE user = ?1 AND id = ?2",
+            params![user, id],
+        )?;
+        // Whoever signed in with it is signed out.
+        tx.execute("DELETE FROM sessions WHERE user = ?1", [user])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Sign `user` in on the website; the token to know them by.
+    pub fn new_session(&self, user: &PlayerId, now: u64) -> Result<String> {
+        self.0
+            .execute("DELETE FROM sessions WHERE expires <= ?1", [now])?;
+        let token = auth::hex(&auth::random::<32>());
+        self.0.execute(
+            "INSERT INTO sessions (token, user, expires) VALUES (?1, ?2, ?3)",
+            params![hashed(&token), user, now + SESSION_SECS],
+        )?;
+        Ok(token)
+    }
+
+    pub fn session(&self, token: &str, now: u64) -> Result<Option<User>> {
+        let mut q = self.0.prepare_cached(
+            "SELECT u.id, u.name, u.renamed FROM sessions s JOIN users u ON u.id = s.user
+             WHERE s.token = ?1 AND s.expires > ?2",
+        )?;
+        Ok(q.query_row(params![hashed(token), now], user_of)
+            .optional()?)
+    }
+
+    pub fn end_session(&self, token: &str) -> Result<()> {
+        self.0
+            .execute("DELETE FROM sessions WHERE token = ?1", [hashed(token)])?;
+        Ok(())
+    }
+
+    /// Sign the device with `key` in to `user`'s account (and out of any
+    /// other).
+    pub fn add_device(&mut self, user: &PlayerId, key: &Key, label: &str, now: u64) -> Result<()> {
+        let tx = self.0.transaction()?;
+        tx.execute("DELETE FROM devices WHERE key = ?1", [key])?;
+        let n: usize = tx.query_row(
+            "SELECT count(*) FROM devices WHERE user = ?1",
+            [user],
+            |r| r.get(0),
+        )?;
+        if n >= MAX_DEVICES {
+            return Err(Error::Refused("too many devices: sign one out first"));
+        }
+        tx.execute(
+            "INSERT INTO devices (key, user, label, created, used) VALUES (?1, ?2, ?3, ?4, ?4)",
+            params![key, user, label, now],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn devices(&self, user: &PlayerId) -> Result<Vec<Device>> {
+        let mut q = self.0.prepare_cached(
+            "SELECT key, label, created, used FROM devices WHERE user = ?1 ORDER BY used DESC",
+        )?;
+        let rows = q.query_map([user], |r| {
+            Ok(Device {
+                key: r.get(0)?,
+                label: r.get(1)?,
+                created: r.get(2)?,
+                used: r.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Whose device `key` is, noting that it's in use.
+    pub fn device_user(&self, key: &Key, now: u64) -> Result<Option<User>> {
+        self.0.execute(
+            "UPDATE devices SET used = ?2 WHERE key = ?1",
+            params![key, now],
+        )?;
+        let mut q = self.0.prepare_cached(
+            "SELECT u.id, u.name, u.renamed FROM devices d JOIN users u ON u.id = d.user
+             WHERE d.key = ?1",
+        )?;
+        Ok(q.query_row([key], user_of).optional()?)
+    }
+
+    pub fn remove_device(&self, key: &Key, user: Option<&PlayerId>) -> Result<()> {
+        self.0.execute(
+            "DELETE FROM devices WHERE key = ?1 AND (?2 IS NULL OR user = ?2)",
+            params![key, user],
+        )?;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub fn add_user(&self, name: &str) -> User {
+        let id = auth::new_account_id();
+        self.0
+            .execute(
+                "INSERT INTO users (id, name, created) VALUES (?1, ?2, 0)",
+                params![id, name],
+            )
+            .unwrap();
+        self.user_named(name).unwrap().unwrap()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_are_one_persons_and_held_after_a_change() {
+        let mut db = Db::in_memory();
+        let ann = db.add_user("Ann");
+        let bob = db.add_user("Bob");
+        assert_eq!(db.user_named("aNN").unwrap(), Some(ann.clone()));
+        assert!(!db.name_free("ANN", 0).unwrap());
+        assert!(matches!(
+            db.rename(&bob, "ann", 100),
+            Err(Error::Refused(_))
+        ));
+        db.rename(&ann, "Anna", 100).unwrap();
+        // Hers for a while yet, then anyone's.
+        assert!(!db.name_free("Ann", 200).unwrap());
+        assert!(db.name_free("Ann", 101 + RENAME_SECS).unwrap());
+        let anna = db.user_named("Anna").unwrap().unwrap();
+        assert_eq!(anna.id, ann.id);
+        assert!(matches!(
+            db.rename(&anna, "Annie", 200),
+            Err(Error::Refused(_))
+        ));
+        db.rename(&anna, "ANNA", 200).unwrap();
+        db.rename(&db_user(&db, "anna"), "Ann", 100 + RENAME_SECS)
+            .unwrap();
+        assert!(!db.name_free("Ann", u64::MAX >> 1).unwrap());
+    }
+
+    fn db_user(db: &Db, name: &str) -> User {
+        db.user_named(name).unwrap().unwrap()
+    }
+
+    #[test]
+    fn sessions_end_and_devices_are_one_accounts() {
+        let mut db = Db::in_memory();
+        let (ann, bob) = (db.add_user("Ann"), db.add_user("Bob"));
+        let token = db.new_session(&ann.id, 0).unwrap();
+        assert_eq!(db.session(&token, 1).unwrap(), Some(ann.clone()));
+        assert_eq!(db.session(&token, SESSION_SECS).unwrap(), None);
+        assert_eq!(db.session("junk", 1).unwrap(), None);
+        db.end_session(&token).unwrap();
+        assert_eq!(db.session(&token, 1).unwrap(), None);
+
+        let key = [5; 32];
+        db.add_device(&ann.id, &key, "desk", 1).unwrap();
+        db.add_device(&bob.id, &key, "desk", 2).unwrap();
+        assert_eq!(db.device_user(&key, 3).unwrap(), Some(bob.clone()));
+        assert!(db.devices(&ann.id).unwrap().is_empty());
+        db.remove_device(&key, Some(&ann.id)).unwrap();
+        assert!(db.device_user(&key, 3).unwrap().is_some(), "not hers");
+        db.remove_device(&key, Some(&bob.id)).unwrap();
+        assert!(db.device_user(&key, 3).unwrap().is_none());
+    }
+}

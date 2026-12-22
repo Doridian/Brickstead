@@ -1,0 +1,165 @@
+//! A dedicated server's settings (§7.6): `server.toml` in the world folder,
+//! written with everything explained the first time. Arguments override it.
+
+use std::path::Path;
+
+use anyhow::{Context, ensure};
+use serde::Deserialize;
+use superbrick_common::master::{self, one_line};
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    pub name: String,
+    pub description: String,
+    pub port: u16,
+    pub max_players: u16,
+    /// Announced on the local network.
+    pub lan: bool,
+    /// Listed by the master server.
+    pub public: bool,
+    /// `host:port` others reach it at, if not simply where it is.
+    pub address: Option<String>,
+    pub master: Option<String>,
+    /// Only players with an account at the master server get in; unless
+    /// said, so if there is one.
+    pub accounts: Option<bool>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            name: format!("A {} server", superbrick_common::GAME_NAME),
+            description: String::new(),
+            port: 4433,
+            max_players: 16,
+            lan: true,
+            public: false,
+            address: None,
+            master: master::DEFAULT_URL.map(str::to_string),
+            accounts: None,
+        }
+    }
+}
+
+const TEMPLATE: &str = r#"# Settings of the server for this world; restart it after changing them.
+
+name = "A SuperBrick server"
+description = ""
+port = 4433
+max_players = 16
+
+# Announce the server on the local network, where the game finds it by
+# itself.
+lan = true
+
+# List the server for everyone on the master server. It has to be reachable
+# from outside: forward the port (UDP) if it's behind a router.
+public = false
+
+# Where others reach it, if that isn't simply where it is.
+# address = "bricks.example.org:4433"
+
+# The master server, which keeps accounts and the public list.
+# master = "https://master.example.org"
+
+# Whether players need an account there: if so, everyone's name is theirs
+# alone, and bans stick. If not, players are known by a key their game
+# makes, which nobody else can use either; but anyone can make another one,
+# so to keep people out use the allowlist (/allowlist on). Without this
+# line: only if a master server is set.
+# accounts = false
+"#;
+
+/// Longest name and description shown.
+pub const NAME_MAX: usize = 48;
+pub const DESCRIPTION_MAX: usize = 120;
+
+impl Config {
+    /// The settings in world folder `dir`.
+    pub fn load(dir: &Path) -> anyhow::Result<Self> {
+        let path = dir.join("server.toml");
+        match std::fs::read_to_string(&path) {
+            Ok(text) => toml::from_str(&text).with_context(|| format!("in {}", path.display())),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                std::fs::write(&path, TEMPLATE)
+                    .with_context(|| format!("writing {}", path.display()))?;
+                Ok(Self::default())
+            }
+            Err(err) => Err(err).with_context(|| format!("reading {}", path.display())),
+        }
+    }
+
+    /// Check that the settings go together, and tidy them.
+    pub fn checked(mut self) -> anyhow::Result<Self> {
+        self.name = one_line(&self.name, NAME_MAX);
+        self.description = one_line(&self.description, DESCRIPTION_MAX);
+        ensure!(!self.name.is_empty(), "the server needs a name");
+        if let Some(url) = &self.master {
+            self.master = Some(master::clean_url(url).map_err(anyhow::Error::msg)?);
+        }
+        ensure!(
+            self.master.is_some() || !self.public,
+            "a public server needs a master server to be listed by"
+        );
+        ensure!(
+            self.master.is_some() || self.accounts != Some(true),
+            "accounts need a master server"
+        );
+        Ok(self)
+    }
+
+    /// The master server whose accounts players need, if they do.
+    pub fn accounts_at(&self) -> Option<&str> {
+        self.master
+            .as_deref()
+            .filter(|_| self.accounts.unwrap_or(true))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_file_written_says_the_defaults() {
+        let written: Config = toml::from_str(TEMPLATE).unwrap();
+        assert_eq!(written, Config::default());
+        assert!(toml::from_str::<Config>("pubic = true").is_err());
+    }
+
+    #[test]
+    fn settings_that_cant_work_are_refused() {
+        let base = Config {
+            master: None,
+            ..Default::default()
+        };
+        assert_eq!(base.clone().checked().unwrap().accounts_at(), None);
+        let public = Config {
+            public: true,
+            ..base.clone()
+        };
+        assert!(public.checked().is_err());
+        let accounts = Config {
+            accounts: Some(true),
+            ..base.clone()
+        };
+        assert!(accounts.checked().is_err());
+        let with = Config {
+            master: Some("https://M.example/".into()),
+            ..base.clone()
+        };
+        let with = with.checked().unwrap();
+        assert_eq!(with.accounts_at(), Some("https://m.example"));
+        let offline = Config {
+            accounts: Some(false),
+            ..with
+        };
+        assert_eq!(offline.accounts_at(), None);
+        let plain = Config {
+            master: Some("http://m.example".into()),
+            ..base
+        };
+        assert!(plain.checked().is_err());
+    }
+}

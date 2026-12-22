@@ -1,14 +1,19 @@
 //! The menus (§8): the main menu the game starts in, singleplayer's
-//! worlds (play, create, copy, rename, delete), joining a server, and the
-//! pause menu over a game. Laid out in screen pixels and drawn as flat
+//! worlds (play, create, copy, rename, delete), the servers there are to
+//! join (§7.7), our name and account, and the pause menu over a game. Laid out in screen pixels and drawn as flat
 //! rectangles and pixel-font text (see [`crate::ui`]); the mouse points
 //! and clicks, the keyboard types into fields (Tab moves between them,
 //! Enter does the main thing, Escape goes back).
 
 use glam::Vec2;
+use superbrick_common::auth::{self, CertHash, Key as ServerKey};
+use superbrick_common::master::Listed;
 use winit::keyboard::{Key, NamedKey};
 
 use crate::inventory::Rect;
+use crate::online::{self, Health, Online, SignIn};
+use crate::profile;
+use crate::servers::{self, Saved};
 use crate::ui::{self, UiRect};
 use crate::worlds::{self, WorldInfo, Worlds};
 
@@ -18,7 +23,10 @@ pub enum Action {
     Play(WorldInfo),
     Join {
         address: String,
-        hash: String,
+        /// The key the server must have, if we know.
+        key: Option<ServerKey>,
+        /// Its TLS certificate, which the browser needs to know.
+        cert: Option<CertHash>,
     },
     Resume,
     /// Leave the game for the main menu.
@@ -47,13 +55,108 @@ pub enum Screen {
     Delete {
         world: WorldInfo,
     },
+    /// The servers we know and those nearby, or the public ones.
+    Servers {
+        public: bool,
+    },
+    /// Add a server by its address. `hash` is its key, or in the browser
+    /// its certificate's hash.
     Join {
         address: String,
         hash: String,
     },
+    /// Our name, and the account we're signed in to.
+    Account {
+        name: String,
+        master: String,
+    },
+    /// Signing in: waiting for a yes on the master server's website.
+    SignIn,
     Pause,
     /// Something went wrong: then OK goes to the screen given.
     Message(String, Box<Screen>),
+}
+
+impl Screen {
+    pub fn account() -> Self {
+        profile::with(|p| Screen::Account {
+            name: p.name().into(),
+            master: p.master().unwrap_or_default().into(),
+        })
+    }
+}
+
+/// A server in the list.
+#[derive(Clone, Debug, PartialEq)]
+struct Row {
+    name: String,
+    address: String,
+    key: Option<ServerKey>,
+    cert: Option<CertHash>,
+    /// Which of the saved ones it is, if any.
+    saved: Option<usize>,
+    /// On the local network.
+    near: bool,
+    /// How it is, if asked.
+    health: Option<Health>,
+    /// What the public list says, for one from there.
+    listed: Option<Listed>,
+}
+
+impl Row {
+    /// What tells it from the others: its key, wherever it is, or else its
+    /// address.
+    fn id(&self) -> (String, Option<ServerKey>) {
+        match self.key {
+            Some(key) => (String::new(), Some(key)),
+            None => (self.address.clone(), None),
+        }
+    }
+
+    /// What's at the right of its row.
+    fn state(&self) -> String {
+        let full = |n: u16, max: u16| format!("{n}/{max}");
+        match (&self.listed, &self.health) {
+            (Some(l), _) if l.protocol != auth::PROTOCOL => "other version".into(),
+            (Some(l), _) => full(l.players, l.max_players),
+            (
+                None,
+                Some(Health::Up {
+                    players,
+                    max_players,
+                    millis,
+                    ..
+                }),
+            ) => format!("{} {millis}ms", full(*players, *max_players)),
+            (None, Some(Health::Down(_))) => "offline".into(),
+            (None, Some(Health::Asking)) => "...".into(),
+            (None, None) => String::new(),
+        }
+    }
+
+    /// What's said about it when it's picked.
+    fn about(&self) -> String {
+        let place = if self.near {
+            format!("{} on the local network.", self.address)
+        } else {
+            format!("{}.", self.address)
+        };
+        let (description, accounts) = match (&self.listed, &self.health) {
+            (Some(l), _) => (l.description.as_str(), l.accounts),
+            (
+                None,
+                Some(Health::Up {
+                    description,
+                    accounts,
+                    ..
+                }),
+            ) => (description.as_str(), *accounts),
+            (None, Some(Health::Down(why))) => return format!("{place} Offline: {why}"),
+            _ => ("", false),
+        };
+        let accounts = if accounts { " Needs an account." } else { "" };
+        format!("{place}{accounts} {description}")
+    }
 }
 
 /// Draws a button (enabled or not) in a rectangle and notes where it is.
@@ -84,6 +187,15 @@ enum Button {
     Resume,
     MainMenu,
     Hdr,
+    Add,
+    Save,
+    Remove,
+    Public,
+    Mine,
+    Account,
+    SignIn,
+    SignOut,
+    OpenPage,
 }
 
 impl Button {
@@ -103,14 +215,36 @@ impl Button {
             Button::Join => "Join",
             Button::Resume => "Back to game",
             Button::MainMenu => "Main menu",
+            Button::Add => "Add server",
+            Button::Save => "Save",
+            Button::Remove => "Remove",
+            Button::Public => "Public servers",
+            Button::Mine => "My servers",
+            Button::Account => "Account",
+            Button::SignIn => "Sign in",
+            Button::SignOut => "Sign out",
+            Button::OpenPage => "Open the page",
             // (`Menu::hdr` says how it's set.)
             Button::Hdr => "HDR",
         }
     }
 }
 
-/// Rows of worlds shown at once.
+/// Rows of worlds shown at once, and of servers, which have more said
+/// under them.
 const ROWS: usize = 8;
+const SERVER_ROWS: usize = 6;
+/// Lines about the server picked.
+const ABOUT: usize = 4;
+
+/// What the second field of adding a server is: natively a server vouches
+/// for its certificate with its key, but the browser has to know that
+/// beforehand.
+const HASH_LABEL: &str = if cfg!(target_arch = "wasm32") {
+    "Certificate hash"
+} else {
+    "Server key (if you were given it)"
+};
 
 pub struct Menu {
     /// The screen showing, or none while playing.
@@ -129,6 +263,14 @@ pub struct Menu {
     pub cursor: Option<Vec2>,
     /// What the HDR button says, where there's HDR to be had.
     pub hdr: Option<&'static str>,
+    online: Online,
+    /// The servers saved, as of when the list was shown.
+    saved: Vec<Saved>,
+    /// The servers listed, as last drawn, and the one picked.
+    rows: Vec<Row>,
+    picked: Option<(String, Option<ServerKey>)>,
+    /// Whether the page to sign in at was opened.
+    opened: bool,
     /// What can be clicked, as last laid out.
     hits: Vec<(Rect, Hit)>,
 }
@@ -151,6 +293,11 @@ impl Menu {
             fresh: true,
             cursor: None,
             hdr: None,
+            online: Online::default(),
+            saved: Vec::new(),
+            rows: Vec::new(),
+            picked: None,
+            opened: false,
             hits: Vec::new(),
         }
     }
@@ -175,6 +322,11 @@ impl Menu {
     pub fn show(&mut self, screen: Screen) {
         if screen == Screen::Worlds {
             self.worlds.refresh();
+            self.scroll = 0;
+        }
+        if matches!(screen, Screen::Servers { .. }) {
+            self.saved = servers::list();
+            self.scroll = 0;
         }
         self.field = 0;
         self.fresh = true;
@@ -183,6 +335,119 @@ impl Menu {
 
     pub fn close(&mut self) {
         self.screen = None;
+        self.online.stop_looking();
+        self.online.stop_signing_in();
+    }
+
+    /// See to what goes on behind the menu; called each frame it shows.
+    pub fn update(&mut self) {
+        self.online.refresh_account();
+        match self.screen {
+            Some(Screen::Servers { public }) => {
+                self.online.look_near();
+                self.online.refresh_public();
+                self.rows = if public {
+                    self.public_rows()
+                } else {
+                    self.own_rows()
+                };
+            }
+            Some(Screen::SignIn) => match self.online.signing_in() {
+                SignIn::Waiting(link) if !self.opened => {
+                    self.opened = true;
+                    // (Browsers only let a click open a page.)
+                    if cfg!(not(target_arch = "wasm32")) {
+                        online::open_url(&link.url);
+                    }
+                }
+                SignIn::Done => {
+                    self.online.stop_signing_in();
+                    self.show(Screen::account());
+                }
+                SignIn::Failed(why) => {
+                    self.online.stop_signing_in();
+                    self.show(Screen::Message(
+                        format!("Couldn't sign in: {why}"),
+                        Box::new(Screen::account()),
+                    ));
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+
+    fn public_rows(&self) -> Vec<Row> {
+        let Some(Ok(list)) = self.online.public() else {
+            return Vec::new();
+        };
+        list.into_iter()
+            .map(|l| Row {
+                name: l.name.clone(),
+                address: l.address.clone(),
+                key: Some(l.key),
+                cert: Some(l.cert),
+                saved: self.saved.iter().position(|s| s.key() == Some(l.key)),
+                near: false,
+                health: None,
+                listed: Some(l),
+            })
+            .collect()
+    }
+
+    /// The servers saved, wherever they are now, then those nearby that
+    /// aren't.
+    fn own_rows(&mut self) -> Vec<Row> {
+        let near = self.online.near();
+        let public = match self.online.public() {
+            Some(Ok(list)) => list,
+            _ => Vec::new(),
+        };
+        let mut rows = Vec::new();
+        for (i, s) in self.saved.iter().enumerate() {
+            let now = s
+                .key()
+                .and_then(|k| online::whereabouts(&k, &near, &public));
+            let (address, cert) = now.unwrap_or_else(|| (s.address.clone(), s.cert()));
+            rows.push(Row {
+                name: s.name.clone(),
+                near: near.iter().any(|n| Some(n.key) == s.key()),
+                health: self.online.health(&address, s.key()),
+                address,
+                key: s.key(),
+                cert,
+                saved: Some(i),
+                listed: None,
+            });
+        }
+        for n in near {
+            if !self.saved.iter().any(|s| s.key() == Some(n.key)) {
+                rows.push(Row {
+                    name: n.name,
+                    health: self.online.health(&n.address, Some(n.key)),
+                    address: n.address,
+                    key: Some(n.key),
+                    cert: None,
+                    saved: None,
+                    near: true,
+                    listed: None,
+                });
+            }
+        }
+        rows
+    }
+
+    fn picked(&self) -> Option<&Row> {
+        let id = self.picked.as_ref()?;
+        self.rows.iter().find(|r| &r.id() == id)
+    }
+
+    /// Rows a list shows at once, and how many there are in all.
+    fn listing(&self) -> (usize, usize) {
+        match self.screen {
+            Some(Screen::Servers { .. }) => (SERVER_ROWS, self.rows.len()),
+            _ => (ROWS, self.worlds.list().len()),
+        }
     }
 
     fn selected(&self) -> Option<WorldInfo> {
@@ -199,9 +464,12 @@ impl Menu {
             Some(Screen::Rename { name, .. }) | Some(Screen::Copy { name, .. }) => {
                 vec![("New name", name)]
             }
-            Some(Screen::Join { address, hash }) => vec![
-                ("Server address (host:port)", address),
-                ("Certificate hash (if self-signed)", hash),
+            Some(Screen::Join { address, hash }) => {
+                vec![("Server address (host:port)", address), (HASH_LABEL, hash)]
+            }
+            Some(Screen::Account { name, master }) => vec![
+                ("Name, where no account is needed", name),
+                ("Master server (for accounts)", master),
             ],
             _ => Vec::new(),
         }
@@ -303,6 +571,12 @@ impl Menu {
         };
         let native = cfg!(not(target_arch = "wasm32"));
         let mut hits = Vec::new();
+        let table = Table {
+            left,
+            width,
+            px,
+            hover,
+        };
         match &screen {
             Screen::Main => {
                 title(&mut out, &mut y, superbrick_common::GAME_NAME, 3.0);
@@ -330,72 +604,19 @@ impl Menu {
                 title(&mut out, &mut y, "Singleplayer", 2.0);
                 let list = self.worlds.list().to_vec();
                 self.scroll = self.scroll.min(list.len().saturating_sub(ROWS));
-                let rows_top = y;
-                out.push(UiRect::srgb(
-                    Vec2::new(left, y),
-                    Vec2::new(width, ROWS as f32 * row_h),
-                    [0.05, 0.06, 0.1],
-                    0.8,
-                ));
-                if list.is_empty() {
-                    let text = if self.worlds.busy() {
-                        "..."
-                    } else {
-                        "No worlds yet: make a new one"
-                    };
-                    ui::text(
-                        &mut out,
-                        Vec2::new(left + px * 3.0, y + px * 3.0),
-                        text,
-                        px,
-                        [0.7; 3],
-                    );
-                }
-                for (k, w) in list.iter().enumerate().skip(self.scroll).take(ROWS) {
-                    let rect = Rect {
-                        min: Vec2::new(left, rows_top + (k - self.scroll) as f32 * row_h),
-                        size: Vec2::new(width, row_h),
-                    };
-                    let picked = self.selected.as_ref() == Some(&w.id);
-                    let over = hover.is_some_and(|c| rect.contains(c));
-                    if picked || over {
-                        let fill = if picked {
-                            [0.3, 0.4, 0.65]
-                        } else {
-                            [0.18, 0.2, 0.3]
-                        };
-                        out.push(UiRect::srgb(rect.min, rect.size, fill, 0.9));
-                    }
-                    let at = rect.min + Vec2::new(px * 3.0, (row_h - line) / 2.0);
-                    ui::text(&mut out, at, &w.name, px, [1.0; 3]);
-                    let seed = format!("seed {}", w.seed);
-                    let sw = ui::text_width(&seed, px);
-                    ui::text(
-                        &mut out,
-                        Vec2::new(rect.min.x + width - sw - px * 3.0, at.y),
-                        &seed,
-                        px,
-                        [0.6; 3],
-                    );
-                    hits.push((rect, Hit::Row(k)));
-                }
-                if list.len() > ROWS {
-                    let more = format!(
-                        "{}-{} of {} (scroll for more)",
-                        self.scroll + 1,
-                        (self.scroll + ROWS).min(list.len()),
-                        list.len()
-                    );
-                    let w = ui::text_width(&more, px);
-                    ui::text(
-                        &mut out,
-                        Vec2::new((size.x - w) / 2.0, rows_top + ROWS as f32 * row_h + px),
-                        &more,
-                        px,
-                        [0.6; 3],
-                    );
-                }
-                y = rows_top + ROWS as f32 * row_h + line + gap * 2.0;
+                let empty = if self.worlds.busy() {
+                    "..."
+                } else {
+                    "No worlds yet: make a new one"
+                };
+                let rows: Vec<_> = list
+                    .iter()
+                    .map(|w| {
+                        let picked = self.selected.as_ref() == Some(&w.id);
+                        (w.name.clone(), format!("seed {}", w.seed), picked)
+                    })
+                    .collect();
+                table.draw(&mut out, &mut hits, &mut y, ROWS, self.scroll, &rows, empty);
                 let some = self.selected().is_some();
                 row(
                     &mut out,
@@ -417,15 +638,121 @@ impl Menu {
                     &mut button,
                 );
             }
+            Screen::Servers { public } => {
+                y = size.y * 0.04;
+                let heading = if *public {
+                    "Public servers"
+                } else {
+                    "Multiplayer"
+                };
+                title(&mut out, &mut y, heading, 2.0);
+                let count = self.rows.len();
+                self.scroll = self.scroll.min(count.saturating_sub(SERVER_ROWS));
+                let has_master = profile::with(|p| p.master().is_some());
+                let empty = match (public, self.online.public()) {
+                    (false, _) => "None yet: add one, or start one nearby",
+                    (true, _) if !has_master => "No master server is set: see Account",
+                    (true, None) => "...",
+                    (true, Some(Err(_))) => "The master server can't be reached",
+                    (true, Some(Ok(_))) => "Nobody has a public server up",
+                };
+                let rows: Vec<_> = self
+                    .rows
+                    .iter()
+                    .map(|r| {
+                        let picked = self.picked.as_ref() == Some(&r.id());
+                        let near = if r.near { "LAN " } else { "" };
+                        (r.name.clone(), format!("{near}{}", r.state()), picked)
+                    })
+                    .collect();
+                table.draw(
+                    &mut out,
+                    &mut hits,
+                    &mut y,
+                    SERVER_ROWS,
+                    self.scroll,
+                    &rows,
+                    empty,
+                );
+                let picked = self.picked().cloned();
+                let about = picked.as_ref().map(Row::about).unwrap_or_default();
+                let lines = wrap(&about, (width / (ui::CELL.x * px)) as usize);
+                for (k, l) in lines.iter().take(ABOUT).enumerate() {
+                    let at = Vec2::new(left, y + k as f32 * line);
+                    ui::text(&mut out, at, l, px, [0.8; 3]);
+                }
+                y += ABOUT as f32 * line + gap;
+                let saved = picked.as_ref().is_some_and(|r| r.saved.is_some());
+                let other = if *public {
+                    Button::Mine
+                } else {
+                    Button::Public
+                };
+                row(
+                    &mut out,
+                    &mut hits,
+                    &mut y,
+                    &[(Button::Join, picked.is_some()), (other, true)],
+                    &mut button,
+                );
+                let keep = if picked.is_none() || saved {
+                    (Button::Remove, saved)
+                } else {
+                    (Button::Save, true)
+                };
+                row(
+                    &mut out,
+                    &mut hits,
+                    &mut y,
+                    &[(Button::Add, true), keep],
+                    &mut button,
+                );
+                row(
+                    &mut out,
+                    &mut hits,
+                    &mut y,
+                    &[(Button::Account, true), (Button::Back, true)],
+                    &mut button,
+                );
+            }
+            Screen::SignIn => {
+                title(&mut out, &mut y, "Sign in", 2.0);
+                let say = |out: &mut Vec<UiRect>, y: &mut f32, text: &str| {
+                    for l in wrap(text, (width / (ui::CELL.x * px)) as usize) {
+                        ui::text(out, Vec2::new(left, *y), &l, px, [0.85; 3]);
+                        *y += line + px;
+                    }
+                    *y += gap;
+                };
+                let mut buttons = Vec::new();
+                match self.online.signing_in() {
+                    SignIn::Waiting(link) => {
+                        say(
+                            &mut out,
+                            &mut y,
+                            "Sign in on the page in your browser, check that it shows this \
+                             code, and say yes:",
+                        );
+                        title(&mut out, &mut y, &link.code, 3.0);
+                        say(&mut out, &mut y, &format!("The page is {}", link.url));
+                        buttons.push((Button::OpenPage, true));
+                    }
+                    _ => say(&mut out, &mut y, "Asking the master server..."),
+                }
+                buttons.push((Button::Back, true));
+                row(&mut out, &mut hits, &mut y, &buttons, &mut button);
+            }
             Screen::Create { .. }
             | Screen::Rename { .. }
             | Screen::Copy { .. }
+            | Screen::Account { .. }
             | Screen::Join { .. } => {
                 let (heading, ok) = match &screen {
                     Screen::Create { .. } => ("New world".to_string(), Button::Create),
                     Screen::Rename { world, .. } => (format!("Rename {}", world.name), Button::Ok),
                     Screen::Copy { world, .. } => (format!("Copy {}", world.name), Button::Ok),
-                    _ => ("Multiplayer".to_string(), Button::Join),
+                    Screen::Account { .. } => ("Account".to_string(), Button::Save),
+                    _ => ("Add a server".to_string(), Button::Join),
                 };
                 title(&mut out, &mut y, &heading, 2.0);
                 let field = self.field;
@@ -484,13 +811,35 @@ impl Menu {
                     y += row_h + gap * 2.0;
                 }
                 y += gap;
-                row(
-                    &mut out,
-                    &mut hits,
-                    &mut y,
-                    &[(ok, true), (Button::Back, true)],
-                    &mut button,
-                );
+                let mut buttons = vec![(ok, true)];
+                match &screen {
+                    Screen::Join { .. } => buttons.push((Button::Save, true)),
+                    Screen::Account { .. } => {
+                        let (who, signed_in) = profile::with(|p| match p.account() {
+                            Some(a) => (format!("Signed in as {}", a.user.name), true),
+                            None => (
+                                format!(
+                                    "Not signed in. Without an account your id is {}",
+                                    auth::uuid(&auth::offline_id(&p.identity.public()))
+                                ),
+                                false,
+                            ),
+                        });
+                        for l in wrap(&who, (width / (ui::CELL.x * px)) as usize) {
+                            ui::text(&mut out, Vec2::new(left, y), &l, px, [1.0, 0.95, 0.75]);
+                            y += line + px;
+                        }
+                        y += gap;
+                        buttons.push(if signed_in {
+                            (Button::SignOut, true)
+                        } else {
+                            (Button::SignIn, true)
+                        });
+                    }
+                    _ => {}
+                }
+                buttons.push((Button::Back, true));
+                row(&mut out, &mut hits, &mut y, &buttons, &mut button);
             }
             Screen::Delete { world } => {
                 title(&mut out, &mut y, &format!("Delete {}?", world.name), 2.0);
@@ -552,6 +901,15 @@ impl Menu {
         let c = self.cursor?;
         let hit = self.hits.iter().find(|(r, _)| r.contains(c)).map(|h| h.1)?;
         match hit {
+            Hit::Row(k) if matches!(self.screen, Some(Screen::Servers { .. })) => {
+                let id = self.rows.get(k)?.id();
+                // As for worlds, a second click joins it.
+                if self.picked.as_ref() == Some(&id) {
+                    return self.press(Button::Join);
+                }
+                self.picked = Some(id);
+                None
+            }
             Hit::Row(k) => {
                 let w = self.worlds.list().get(k).cloned()?;
                 // A second click on the picked world plays it.
@@ -574,10 +932,61 @@ impl Menu {
         let screen = self.screen.clone()?;
         match b {
             Button::Singleplayer => self.show(Screen::Worlds),
-            Button::Multiplayer => {
-                let (address, hash) = worlds::last_server().unwrap_or_default();
-                self.show(Screen::Join { address, hash });
+            Button::Multiplayer | Button::Mine => self.show(Screen::Servers { public: false }),
+            Button::Public => self.show(Screen::Servers { public: true }),
+            Button::Add => self.show(Screen::Join {
+                address: String::new(),
+                hash: String::new(),
+            }),
+            Button::Account => self.show(Screen::account()),
+            Button::SignIn => {
+                // With what's typed in, which says where.
+                self.keep_profile()?;
+                if profile::with(|p| p.master().is_none()) {
+                    self.show(Screen::Message(
+                        "Accounts are kept by a master server: type its address first.".into(),
+                        Box::new(Screen::account()),
+                    ));
+                    return None;
+                }
+                self.opened = false;
+                self.online.sign_in();
+                self.show(Screen::SignIn);
             }
+            Button::SignOut => {
+                self.online.sign_out();
+                self.show(Screen::account());
+            }
+            Button::OpenPage => {
+                if let SignIn::Waiting(link) = self.online.signing_in() {
+                    online::open_url(&link.url);
+                }
+            }
+            Button::Remove => {
+                let i = self.picked()?.saved?;
+                self.saved.remove(i);
+                servers::save(&self.saved);
+                self.picked = None;
+            }
+            Button::Save => match screen {
+                Screen::Account { .. } => {
+                    self.keep_profile()?;
+                    self.show(Screen::Servers { public: false });
+                }
+                Screen::Join { .. } => {
+                    let (address, key, cert) = self.typed_server()?;
+                    let mut all = servers::list();
+                    all.push(Saved::new(&address, &address, key, cert));
+                    servers::save(&all);
+                    self.show(Screen::Servers { public: false });
+                }
+                _ => {
+                    let r = self.picked()?.clone();
+                    self.saved
+                        .push(Saved::new(&r.name, &r.address, r.key, r.cert));
+                    servers::save(&self.saved);
+                }
+            },
             Button::Quit => return Some(Action::Quit),
             Button::Resume => return Some(Action::Resume),
             Button::MainMenu => return Some(Action::Leave),
@@ -653,18 +1062,67 @@ impl Menu {
                 _ => {}
             },
             Button::Join => {
-                let Screen::Join { address, hash } = screen else {
-                    return None;
+                let (address, key, cert) = match screen {
+                    Screen::Join { .. } => self.typed_server()?,
+                    _ => {
+                        let r = self.picked()?;
+                        (r.address.clone(), r.key, r.cert)
+                    }
                 };
-                let (address, hash) = (address.trim().to_string(), hash.trim().to_string());
-                if address.is_empty() {
-                    return None;
-                }
-                worlds::remember_server(&address, &hash);
-                return Some(Action::Join { address, hash });
+                return Some(Action::Join { address, key, cert });
             }
         }
         None
+    }
+
+    /// The server typed in: its address, and key or certificate. None,
+    /// saying so, if that can't be.
+    fn typed_server(&mut self) -> Option<(String, Option<ServerKey>, Option<CertHash>)> {
+        let Some(Screen::Join { address, hash }) = self.screen.clone() else {
+            return None;
+        };
+        let address = address.trim().to_string();
+        if address.is_empty() {
+            return None;
+        }
+        // (Certificate hashes are also written with colons.)
+        let digits = hash.replace([':', ' '], "");
+        let hash = auth::unhex(&digits);
+        if hash.is_none() && !digits.is_empty() {
+            let back = self.screen.clone()?;
+            self.show(Screen::Message(
+                "That should be 64 digits and letters from a to f.".into(),
+                Box::new(back),
+            ));
+            return None;
+        }
+        Some(if cfg!(target_arch = "wasm32") {
+            (address, None, hash)
+        } else {
+            (address, hash, None)
+        })
+    }
+
+    /// Keep the name and master server typed in. None, saying why, if they
+    /// can't be.
+    fn keep_profile(&mut self) -> Option<()> {
+        let Some(Screen::Account { name, master }) = &self.screen else {
+            return None;
+        };
+        match profile::with(|p| p.set(name, master)) {
+            Ok(()) => {
+                self.online.forget_public();
+                Some(())
+            }
+            Err(why) => {
+                let back = self.screen.clone()?;
+                self.show(Screen::Message(
+                    format!("That won't do: {why}."),
+                    Box::new(back),
+                ));
+                None
+            }
+        }
     }
 
     /// A change to the saves made: back to the list, or on failure say
@@ -688,7 +1146,18 @@ impl Menu {
             Screen::Main => {}
             Screen::Pause => return Some(Action::Resume),
             Screen::Message(_, then) => self.show(*then.clone()),
-            Screen::Worlds | Screen::Join { .. } => self.show(Screen::Main),
+            Screen::Worlds => self.show(Screen::Main),
+            Screen::Servers { .. } => {
+                self.online.stop_looking();
+                self.show(Screen::Main);
+            }
+            Screen::Join { .. } | Screen::Account { .. } => {
+                self.show(Screen::Servers { public: false })
+            }
+            Screen::SignIn => {
+                self.online.stop_signing_in();
+                self.show(Screen::account());
+            }
             Screen::Create { .. }
             | Screen::Rename { .. }
             | Screen::Copy { .. }
@@ -705,7 +1174,9 @@ impl Menu {
                 let main = match self.screen.as_ref()? {
                     Screen::Create { .. } => Button::Create,
                     Screen::Rename { .. } | Screen::Copy { .. } | Screen::Message(..) => Button::Ok,
-                    Screen::Join { .. } => Button::Join,
+                    Screen::Join { .. } | Screen::Servers { .. } => Button::Join,
+                    Screen::Account { .. } => Button::Save,
+                    Screen::SignIn => Button::OpenPage,
                     Screen::Delete { .. } => Button::Delete,
                     Screen::Worlds => Button::Play,
                     Screen::Pause => Button::Resume,
@@ -731,26 +1202,35 @@ impl Menu {
                 return None;
             }
             Key::Named(NamedKey::ArrowUp | NamedKey::ArrowDown)
-                if self.screen == Some(Screen::Worlds) =>
+                if matches!(self.screen, Some(Screen::Worlds | Screen::Servers { .. })) =>
             {
-                let list = self.worlds.list().to_vec();
-                if list.is_empty() {
+                let (shown, count) = self.listing();
+                if count == 0 {
                     return None;
                 }
-                let at = self
-                    .selected
-                    .as_ref()
-                    .and_then(|id| list.iter().position(|w| &w.id == id));
+                let worlds = self.screen == Some(Screen::Worlds);
+                let list = self.worlds.list().to_vec();
+                let at = if worlds {
+                    let id = self.selected.as_ref();
+                    id.and_then(|id| list.iter().position(|w| &w.id == id))
+                } else {
+                    let id = self.picked.as_ref();
+                    id.and_then(|id| self.rows.iter().position(|r| &r.id() == id))
+                };
                 let next = match (key, at) {
                     (_, None) => 0,
                     (Key::Named(NamedKey::ArrowUp), Some(k)) => k.saturating_sub(1),
-                    (_, Some(k)) => (k + 1).min(list.len() - 1),
+                    (_, Some(k)) => (k + 1).min(count - 1),
                 };
-                self.selected = Some(list[next].id.clone());
+                if worlds {
+                    self.selected = Some(list[next].id.clone());
+                } else {
+                    self.picked = Some(self.rows[next].id());
+                }
                 if next < self.scroll {
                     self.scroll = next;
-                } else if next >= self.scroll + ROWS {
-                    self.scroll = next + 1 - ROWS;
+                } else if next >= self.scroll + shown {
+                    self.scroll = next + 1 - shown;
                 }
                 return None;
             }
@@ -773,6 +1253,87 @@ impl Menu {
             }
         }
         None
+    }
+}
+
+/// Where a list of rows is drawn.
+struct Table {
+    left: f32,
+    width: f32,
+    px: f32,
+    hover: Option<Vec2>,
+}
+
+impl Table {
+    /// Draw `rows` (what each says at its left and right, and whether it's
+    /// picked) from the `scroll`th on, `shown` at once, or `empty` if there
+    /// are none; `y` moves on below.
+    #[allow(clippy::too_many_arguments)]
+    fn draw(
+        &self,
+        out: &mut Vec<UiRect>,
+        hits: &mut Vec<(Rect, Hit)>,
+        y: &mut f32,
+        shown: usize,
+        scroll: usize,
+        rows: &[(String, String, bool)],
+        empty: &str,
+    ) {
+        let &Self {
+            left,
+            width,
+            px,
+            hover,
+        } = self;
+        let line = ui::CELL.y * px;
+        let row_h = line * 2.0;
+        let top = *y;
+        let height = shown as f32 * row_h;
+        out.push(UiRect::srgb(
+            Vec2::new(left, top),
+            Vec2::new(width, height),
+            [0.05, 0.06, 0.1],
+            0.8,
+        ));
+        if rows.is_empty() {
+            let at = Vec2::new(left + px * 3.0, top + px * 3.0);
+            ui::text(out, at, empty, px, [0.7; 3]);
+        }
+        for (k, (name, right, picked)) in rows.iter().enumerate().skip(scroll).take(shown) {
+            let rect = Rect {
+                min: Vec2::new(left, top + (k - scroll) as f32 * row_h),
+                size: Vec2::new(width, row_h),
+            };
+            if *picked || hover.is_some_and(|c| rect.contains(c)) {
+                let fill = if *picked {
+                    [0.3, 0.4, 0.65]
+                } else {
+                    [0.18, 0.2, 0.3]
+                };
+                out.push(UiRect::srgb(rect.min, rect.size, fill, 0.9));
+            }
+            let at = rect.min + Vec2::new(px * 3.0, (row_h - line) / 2.0);
+            let room = (width - px * 6.0) / (ui::CELL.x * px);
+            let room = (room as usize).saturating_sub(right.chars().count() + 1);
+            let name: String = name.chars().take(room).collect();
+            ui::text(out, at, &name, px, [1.0; 3]);
+            let w = ui::text_width(right, px);
+            let at = Vec2::new(left + width - w - px * 3.0, at.y);
+            ui::text(out, at, right, px, [0.6; 3]);
+            hits.push((rect, Hit::Row(k)));
+        }
+        if rows.len() > shown {
+            let more = format!(
+                "{}-{} of {} (scroll for more)",
+                scroll + 1,
+                (scroll + shown).min(rows.len()),
+                rows.len()
+            );
+            let w = ui::text_width(&more, px);
+            let at = Vec2::new(left + (width - w) / 2.0, top + height + px);
+            ui::text(out, at, &more, px, [0.6; 3]);
+        }
+        *y = top + height + line + px * 6.0;
     }
 }
 
@@ -799,16 +1360,25 @@ pub fn parse_seed(text: &str) -> u64 {
     }) % 1_000_000_000
 }
 
-/// `text` in lines of at most `width` characters, broken between words.
+/// `text` in lines of at most `width` characters, broken between words,
+/// and within those longer than a line.
 fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
+    let mut last = 0;
     for word in text.split_whitespace() {
-        match lines.last_mut() {
-            Some(l) if l.len() + 1 + word.len() <= width => {
-                l.push(' ');
-                l.push_str(word);
+        let word: Vec<char> = word.chars().collect();
+        for (k, part) in word.chunks(width.max(1)).enumerate() {
+            match lines.last_mut() {
+                Some(l) if k == 0 && last + 1 + part.len() <= width => {
+                    l.push(' ');
+                    l.extend(part);
+                    last += 1 + part.len();
+                }
+                _ => {
+                    lines.push(part.iter().collect());
+                    last = part.len();
+                }
             }
-            _ => lines.push(word.to_string()),
         }
     }
     lines
@@ -848,7 +1418,10 @@ mod tests {
         assert_eq!(click_on(&mut m, "HDR"), Some(Action::Hdr));
         assert!(hdr(&m));
         assert_eq!(click_on(&mut m, "Multiplayer"), None);
-        assert!(matches!(m.screen(), Some(Screen::Join { .. })));
+        assert_eq!(m.screen(), Some(&Screen::Servers { public: false }));
+        assert_eq!(click_on(&mut m, "Public servers"), None);
+        assert_eq!(click_on(&mut m, "My servers"), None);
+        assert_eq!(click_on(&mut m, "Add server"), None);
         // Typing goes in the address, replacing the last one; Tab moves
         // to the hash.
         m.key(&Key::Character("x".into()), Some("example.org"));
@@ -862,6 +1435,51 @@ mod tests {
                 hash: "a".into()
             })
         );
+        // That's no key: it says so, and what was typed is still there.
+        assert_eq!(click_on(&mut m, "Join"), None);
+        assert!(matches!(m.screen(), Some(Screen::Message(..))));
+        assert_eq!(click_on(&mut m, "OK"), None);
+        m.key(&Key::Named(NamedKey::Tab), None);
+        m.key(&Key::Character("a".into()), Some(&"0a".repeat(32)));
+        assert_eq!(
+            click_on(&mut m, "Join"),
+            Some(Action::Join {
+                address: "example.org".into(),
+                key: Some([10; 32]),
+                cert: None
+            })
+        );
+        // Saved, picked from the list and joined with a second click.
+        assert_eq!(click_on(&mut m, "Save"), None);
+        assert_eq!(m.screen(), Some(&Screen::Servers { public: false }));
+        m.rows = vec![Row {
+            name: "Example".into(),
+            address: "example.org".into(),
+            key: Some([10; 32]),
+            cert: None,
+            saved: Some(m.saved.len() - 1),
+            near: false,
+            health: None,
+            listed: None,
+        }];
+        m.draw(size, false);
+        let (row, _) = *m.hits.iter().find(|(_, h)| *h == Hit::Row(0)).unwrap();
+        m.cursor = Some(row.centre());
+        assert_eq!(m.click(), None);
+        assert!(matches!(m.click(), Some(Action::Join { key: Some(_), .. })));
+        let before = m.saved.len();
+        assert_eq!(click_on(&mut m, "Remove"), None);
+        assert_eq!(servers::list().len(), before - 1);
+
+        // A name nobody could have isn't kept.
+        assert_eq!(click_on(&mut m, "Account"), None);
+        m.key(&Key::Character("x".into()), Some("no good"));
+        assert_eq!(click_on(&mut m, "Save"), None);
+        assert!(matches!(m.screen(), Some(Screen::Message(..))));
+        m.key(&Key::Named(NamedKey::Escape), None);
+        m.key(&Key::Character("x".into()), Some("Better"));
+        assert_eq!(click_on(&mut m, "Save"), None);
+        assert_eq!(profile::with(|p| p.name().to_string()), "Better");
         m.key(&Key::Named(NamedKey::Escape), None);
         assert_eq!(m.screen(), Some(&Screen::Main));
 
@@ -897,5 +1515,6 @@ mod tests {
     #[test]
     fn long_messages_wrap() {
         assert_eq!(wrap("a bb ccc dddd", 6), ["a bb", "ccc", "dddd"]);
+        assert_eq!(wrap("a bbbbbbbb c", 6), ["a", "bbbbbb", "bb c"]);
     }
 }

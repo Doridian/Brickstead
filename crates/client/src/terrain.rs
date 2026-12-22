@@ -461,6 +461,8 @@ impl Terrain {
             }
             ServerMsg::Welcome { .. }
             | ServerMsg::Players(_)
+            | ServerMsg::Names(_)
+            | ServerMsg::Kicked(_)
             | ServerMsg::Chat(_)
             | ServerMsg::Day(_)
             | ServerMsg::Weather { .. }

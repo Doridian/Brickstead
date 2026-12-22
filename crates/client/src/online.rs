@@ -1,0 +1,541 @@
+//! What the menus ask of others while they show (§7.7): the servers on the
+//! local network and the public ones, how the ones we know are doing, and
+//! signing in to an account. All of it goes on behind the menu, which looks
+//! at what has arrived each time it's drawn.
+
+use std::sync::{Arc, Mutex};
+
+use serde::de::DeserializeOwned;
+use superbrick_common::auth::{CertHash, Key};
+use superbrick_common::master::{Account, Link, LinkStart, Listed, Signed, paths};
+use web_time::{Duration, Instant};
+
+use crate::profile;
+
+/// How often the public list is asked for again, servers how they are, and
+/// the master server whether we've been let in.
+const LIST_EVERY: Duration = Duration::from_secs(30);
+#[cfg(not(target_arch = "wasm32"))]
+const PROBE_EVERY: Duration = Duration::from_secs(10);
+const LINK_EVERY: Duration = Duration::from_secs(3);
+
+/// Something asked for: when last, and the last answer.
+struct Asked<T> {
+    at: Option<Instant>,
+    answer: Option<Result<T, String>>,
+}
+
+impl<T> Default for Asked<T> {
+    fn default() -> Self {
+        Self {
+            at: None,
+            answer: None,
+        }
+    }
+}
+
+impl<T> Asked<T> {
+    /// Whether to ask again now, `every` so often; if so it's taken as
+    /// done.
+    fn due(&mut self, every: Duration) -> bool {
+        let due = self.at.is_none_or(|t| t.elapsed() >= every);
+        if due {
+            self.at = Some(Instant::now());
+        }
+        due
+    }
+}
+
+type Shared<T> = Arc<Mutex<T>>;
+
+/// How signing in is going.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum SignIn {
+    #[default]
+    Idle,
+    Starting,
+    /// Waiting for a yes on the website.
+    Waiting(Link),
+    Done,
+    Failed(String),
+}
+
+/// How a server is doing, as last heard.
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub enum Health {
+    Asking,
+    Up {
+        name: String,
+        description: String,
+        players: u16,
+        max_players: u16,
+        accounts: bool,
+        /// Round trip.
+        millis: u32,
+    },
+    Down(String),
+}
+
+/// A server found on the local network.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Near {
+    pub key: Key,
+    pub name: String,
+    pub address: String,
+}
+
+#[derive(Default)]
+pub struct Online {
+    public: Shared<Asked<Vec<Listed>>>,
+    sign_in: Shared<SignIn>,
+    /// When we last asked whether we're let in.
+    asked: Option<Instant>,
+    #[cfg(not(target_arch = "wasm32"))]
+    lan: Option<superbrick_server::lan::Browser>,
+    #[cfg(not(target_arch = "wasm32"))]
+    lan_failed: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    probes: Probes,
+}
+
+impl Online {
+    /// Look for servers on the local network, while the list shows.
+    pub fn look_near(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.lan.is_none() && !self.lan_failed {
+            match superbrick_server::lan::Browser::new() {
+                Ok(b) => self.lan = Some(b),
+                Err(err) => {
+                    log::warn!("can't look for servers on the local network: {err:#}");
+                    self.lan_failed = true;
+                }
+            }
+        }
+    }
+
+    /// The list no longer shows: stop looking.
+    pub fn stop_looking(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.lan = None;
+            self.lan_failed = false;
+        }
+    }
+
+    pub fn near(&self) -> Vec<Near> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(b) = &self.lan {
+            let found = b.found().into_iter();
+            return found
+                .map(|f| Near {
+                    key: f.key,
+                    name: f.name,
+                    address: f.address.to_string(),
+                })
+                .collect();
+        }
+        Vec::new()
+    }
+
+    /// Ask for the public servers, every now and then.
+    pub fn refresh_public(&mut self) {
+        let Some(master) = profile::with(|p| p.master().map(str::to_string)) else {
+            return;
+        };
+        if !self.public.lock().expect("not poisoned").due(LIST_EVERY) {
+            return;
+        }
+        let shared = self.public.clone();
+        get(master, paths::SERVERS, move |answer| {
+            shared.lock().expect("not poisoned").answer = Some(answer);
+        });
+    }
+
+    /// Ask for the public servers anew: from another master server, say.
+    pub fn forget_public(&mut self) {
+        self.public = Default::default();
+    }
+
+    /// The public servers, once there's an answer.
+    pub fn public(&self) -> Option<Result<Vec<Listed>, String>> {
+        self.public.lock().expect("not poisoned").answer.clone()
+    }
+
+    /// How the server at `address` (with the key `key`, if known) is
+    /// doing, asking it every so often. The browser can't ask.
+    pub fn health(&mut self, address: &str, key: Option<Key>) -> Option<Health> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.probes.health(address, key)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (address, key);
+            None
+        }
+    }
+
+    /// Ask the master server to sign this game in.
+    pub fn sign_in(&mut self) {
+        let Some(master) = profile::with(|p| p.master().map(str::to_string)) else {
+            return;
+        };
+        *self.sign_in.lock().expect("not poisoned") = SignIn::Starting;
+        self.asked = None;
+        let start = LinkStart {
+            device: device_name(),
+        };
+        let shared = self.sign_in.clone();
+        post(
+            master.clone(),
+            paths::LINK,
+            &start,
+            move |answer: Result<Link, String>| {
+                let mut now = shared.lock().expect("not poisoned");
+                if *now != SignIn::Starting {
+                    return; // Given up on.
+                }
+                *now = match answer {
+                    // Only its own pages are opened, whatever it says.
+                    Ok(link) if !link.url.starts_with(&format!("{master}/")) => {
+                        SignIn::Failed("the master server makes no sense".into())
+                    }
+                    Ok(link) => SignIn::Waiting(link),
+                    Err(err) => SignIn::Failed(err),
+                };
+            },
+        );
+    }
+
+    /// How signing in goes, asking whether it's done.
+    pub fn signing_in(&mut self) -> SignIn {
+        let now = self.sign_in.lock().expect("not poisoned").clone();
+        if matches!(now, SignIn::Waiting(_)) && self.asked.is_none_or(|t| t.elapsed() >= LINK_EVERY)
+        {
+            self.asked = Some(Instant::now());
+            let shared = self.sign_in.clone();
+            fetch_account(move |answer| {
+                let mut now = shared.lock().expect("not poisoned");
+                if matches!((&*now, answer), (SignIn::Waiting(_), Ok(true))) {
+                    *now = SignIn::Done;
+                }
+            });
+        }
+        now
+    }
+
+    pub fn stop_signing_in(&mut self) {
+        // What's on its way arrives at the old one.
+        self.sign_in = Default::default();
+    }
+
+    /// Sign this game out, here and at the master server.
+    pub fn sign_out(&mut self) {
+        let Some(master) = profile::with(|p| {
+            let master = p.master().map(str::to_string)?;
+            p.set_account(&master, None);
+            Some(master)
+        }) else {
+            return;
+        };
+        post(master, paths::UNLINK, &(), |answer: Result<(), _>| {
+            if let Err(err) = answer {
+                log::warn!("couldn't sign out at the master server: {err}");
+            }
+        });
+    }
+
+    /// Get our account's certificate anew if it's getting old.
+    pub fn refresh_account(&mut self) {
+        if profile::with(|p| p.is_stale()) && self.asked.is_none_or(|t| t.elapsed() >= LIST_EVERY) {
+            self.asked = Some(Instant::now());
+            fetch_account(|answer| {
+                if let Err(err) = answer {
+                    log::warn!("couldn't refresh the account: {err}");
+                }
+            });
+        }
+    }
+}
+
+/// What to call this computer on the website.
+fn device_name() -> String {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let file = std::fs::read_to_string("/etc/hostname").ok();
+        let name = std::env::var("COMPUTERNAME").ok().or(file);
+        name.map(|n| n.trim().to_string())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| std::env::consts::OS.into())
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        "a web browser".into()
+    }
+}
+
+/// A new certificate for our account, kept in the profile: whether we're
+/// signed in to one.
+#[cfg(not(target_arch = "wasm32"))]
+fn fetch_account(done: impl FnOnce(Result<bool, String>) + Send + 'static) {
+    std::thread::spawn(move || done(fetch_account_now()));
+}
+
+#[cfg(target_arch = "wasm32")]
+fn fetch_account(done: impl FnOnce(Result<bool, String>) + 'static) {
+    wasm_bindgen_futures::spawn_local(async move { done(fetch_account_now().await) });
+}
+
+fn account_request() -> Option<(String, Signed)> {
+    profile::with(|p| {
+        let master = p.master()?.to_string();
+        let signed = Signed::new(&p.identity, &master, paths::ACCOUNT, &());
+        Some((master, signed))
+    })
+}
+
+fn took_account(master: &str, account: Option<Account>) -> bool {
+    let there = account.is_some();
+    profile::with(|p| p.set_account(master, account));
+    there
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn fetch_account_now() -> Result<bool, String> {
+    let (master, signed) = account_request().ok_or("no master server is set")?;
+    let account = superbrick_server::http::post(&master, paths::ACCOUNT, &signed)?;
+    Ok(took_account(&master, account))
+}
+
+#[cfg(target_arch = "wasm32")]
+pub async fn fetch_account_now() -> Result<bool, String> {
+    let (master, signed) = account_request().ok_or("no master server is set")?;
+    let account = web::post(&master, paths::ACCOUNT, &signed).await?;
+    Ok(took_account(&master, account))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn get<T: DeserializeOwned + 'static>(
+    master: String,
+    path: &'static str,
+    done: impl FnOnce(Result<T, String>) + Send + 'static,
+) {
+    std::thread::spawn(move || done(superbrick_server::http::get(&master, path)));
+}
+
+/// Post `body`, signed.
+#[cfg(not(target_arch = "wasm32"))]
+fn post<T: DeserializeOwned + 'static>(
+    master: String,
+    path: &'static str,
+    body: &impl serde::Serialize,
+    done: impl FnOnce(Result<T, String>) + Send + 'static,
+) {
+    let signed = profile::with(|p| Signed::new(&p.identity, &master, path, body));
+    std::thread::spawn(move || done(superbrick_server::http::post(&master, path, &signed)));
+}
+
+#[cfg(target_arch = "wasm32")]
+fn get<T: DeserializeOwned + 'static>(
+    master: String,
+    path: &'static str,
+    done: impl FnOnce(Result<T, String>) + 'static,
+) {
+    wasm_bindgen_futures::spawn_local(async move { done(web::get(&master, path).await) });
+}
+
+#[cfg(target_arch = "wasm32")]
+fn post<T: DeserializeOwned + 'static>(
+    master: String,
+    path: &'static str,
+    body: &impl serde::Serialize,
+    done: impl FnOnce(Result<T, String>) + 'static,
+) {
+    let signed = profile::with(|p| Signed::new(&p.identity, &master, path, body));
+    wasm_bindgen_futures::spawn_local(async move { done(web::post(&master, path, &signed).await) });
+}
+
+/// The public servers, now: the browser finds certificates there.
+#[cfg(target_arch = "wasm32")]
+pub async fn fetch_public(master: &str) -> Result<Vec<Listed>, String> {
+    web::get(master, paths::SERVERS).await
+}
+
+#[cfg(target_arch = "wasm32")]
+mod web {
+    use serde::Serialize;
+    use serde::de::DeserializeOwned;
+    use superbrick_common::master::Failure;
+    use wasm_bindgen::prelude::*;
+
+    #[wasm_bindgen(inline_js = r#"
+export async function http_ask(url, body) {
+  const options = body === undefined ? {} : {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body,
+  };
+  const response = await fetch(url, {
+    ...options,
+    credentials: "omit",
+    redirect: "error",
+    signal: AbortSignal.timeout(15000),
+  });
+  return [response.ok, await response.text()];
+}
+"#)]
+    extern "C" {
+        #[wasm_bindgen(catch)]
+        async fn http_ask(url: &str, body: Option<String>) -> Result<JsValue, JsValue>;
+    }
+
+    async fn ask<T: DeserializeOwned>(url: String, body: Option<String>) -> Result<T, String> {
+        let answer = http_ask(&url, body)
+            .await
+            .map_err(|_| "can't reach the master server".to_string())?;
+        let answer = js_sys::Array::from(&answer);
+        let text = answer.get(1).as_string().unwrap_or_default();
+        if answer.get(0).is_truthy() {
+            return serde_json::from_str(&text)
+                .map_err(|e| format!("the master server makes no sense: {e}"));
+        }
+        Err(serde_json::from_str::<Failure>(&text)
+            .map_or_else(|_| "the master server is in trouble".into(), |f| f.error))
+    }
+
+    pub async fn get<T: DeserializeOwned>(master: &str, path: &str) -> Result<T, String> {
+        ask(format!("{master}{path}"), None).await
+    }
+
+    pub async fn post<T: DeserializeOwned>(
+        master: &str,
+        path: &str,
+        body: &impl Serialize,
+    ) -> Result<T, String> {
+        let body = serde_json::to_string(body).expect("plain data");
+        ask(format!("{master}{path}"), Some(body)).await
+    }
+}
+
+/// Open `url` (an http one, from the master server) in the browser.
+pub fn open_url(url: &str) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use std::process::{Command, Stdio};
+        let mut command = if cfg!(target_os = "macos") {
+            Command::new("open")
+        } else if cfg!(target_os = "windows") {
+            let mut c = Command::new("rundll32");
+            c.arg("url.dll,FileProtocolHandler");
+            c
+        } else {
+            Command::new("xdg-open")
+        };
+        let started = command
+            .arg(url)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        match started {
+            // Waited for, so it doesn't linger.
+            Ok(mut child) => {
+                std::thread::spawn(move || child.wait());
+            }
+            Err(err) => log::warn!("can't open {url}: {err}"),
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    if let Some(w) = web_sys::window()
+        && let Err(err) = w.open_with_url_and_target_and_features(url, "_blank", "noopener")
+    {
+        log::warn!("can't open {url}: {err:?}");
+    }
+}
+
+/// Asking servers how they are.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct Probes {
+    /// Started the first time.
+    runtime: Option<tokio::runtime::Runtime>,
+    all: std::collections::HashMap<(String, Option<Key>), Shared<Asked<Health>>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Probes {
+    fn health(&mut self, address: &str, key: Option<Key>) -> Option<Health> {
+        if self.runtime.is_none() {
+            self.runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .thread_name("probes")
+                .enable_all()
+                .build()
+                .ok();
+        }
+        let shared = self
+            .all
+            .entry((address.to_string(), key))
+            .or_default()
+            .clone();
+        let mut asked = shared.lock().expect("not poisoned");
+        if asked.due(PROBE_EVERY) {
+            let target = superbrick_server::net::Target {
+                url: crate::worlds::server_url(address),
+                key,
+                cert: None,
+            };
+            let shared = shared.clone();
+            self.runtime.as_ref()?.spawn(async move {
+                let limit = Duration::from_secs(5);
+                let answer = tokio::time::timeout(limit, superbrick_server::net::probe(&target));
+                let health = match answer.await {
+                    Ok(Ok((_, s, rtt))) => Health::Up {
+                        name: s.name,
+                        description: s.description,
+                        players: s.players,
+                        max_players: s.max_players,
+                        accounts: s.accounts.is_some(),
+                        millis: rtt.as_millis() as u32,
+                    },
+                    // That it isn't who it was matters; how it can't be
+                    // reached doesn't.
+                    Ok(Err(err)) => Health::Down(
+                        err.downcast_ref::<superbrick_common::auth::AuthError>()
+                            .map_or("not answering".into(), |e| e.to_string()),
+                    ),
+                    Err(_) => Health::Down("not answering".into()),
+                };
+                shared.lock().expect("not poisoned").answer = Some(Ok(health));
+            });
+        }
+        match &asked.answer {
+            Some(Ok(h)) => Some(h.clone()),
+            _ => Some(Health::Asking),
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for Probes {
+    fn drop(&mut self) {
+        if let Some(rt) = self.runtime.take() {
+            rt.shutdown_background();
+        }
+    }
+}
+
+/// Where to find a server we know by `key` now, if someone says: on the
+/// local network, or by the public list. It still has to prove its key.
+pub fn whereabouts(
+    key: &Key,
+    near: &[Near],
+    public: &[Listed],
+) -> Option<(String, Option<CertHash>)> {
+    if let Some(n) = near.iter().find(|n| n.key == *key) {
+        return Some((n.address.clone(), None));
+    }
+    let l = public.iter().find(|l| l.key == *key)?;
+    Some((l.address.clone(), Some(l.cert)))
+}

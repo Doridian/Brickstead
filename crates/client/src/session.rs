@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use glam::DVec3;
+use superbrick_common::auth::{CertHash, Key};
 use superbrick_common::lattice::SectionPos;
 use superbrick_common::protocol::{
     ClientEnd, ClientMsg, Disconnected, EditOp, Kept, PlayerState, Ride, ServerMsg, WireBrick,
@@ -45,6 +46,10 @@ pub struct Session {
     /// Other players: where the server says they are, and where they are
     /// drawn, easing towards that.
     players: HashMap<u32, (PlayerState, (DVec3, f32, f32))>,
+    /// What players are called.
+    names: HashMap<u32, String>,
+    /// Why the server hung up on us, if it said.
+    ended: Option<String>,
     last_update: Option<Instant>,
     /// Number of the last edit sent.
     next_seq: u32,
@@ -109,6 +114,8 @@ impl Session {
             reported: None,
             looked: None,
             players: HashMap::new(),
+            names: HashMap::new(),
+            ended: None,
             last_update: None,
             next_seq: 0,
             idle_since: None,
@@ -195,55 +202,97 @@ impl Session {
         Self::blank(Some(end))
     }
 
-    /// Join a server at `url` over WebTransport, trusting a self-signed
-    /// certificate with SHA-256 `cert_hash` if given. Returns at once; the
-    /// session ends with an error if the connection fails.
+    /// Join the server at `url` (`https://host:port`) over WebTransport:
+    /// the one with the key `key`, or else whichever we met there before,
+    /// if any. `cert` is its TLS certificate's SHA-256, if known. Returns at
+    /// once; the session ends, saying why, if the connection fails.
     #[cfg(target_arch = "wasm32")]
-    pub fn connect(url: &str, cert_hash: Option<[u8; 32]>) -> Self {
-        let end = crate::webnet::connect(url.to_owned(), cert_hash);
+    pub fn connect(url: &str, key: Option<Key>, cert: Option<CertHash>) -> Self {
+        let known = crate::servers::known(url);
+        let end = crate::webnet::connect(url.to_owned(), key.or(known.0), cert.or(known.1));
         end.send(ClientMsg::Hello {
             gen_version: GEN_VERSION,
-            player: player_id(),
+            player: Default::default(),
         })
         .expect("the pump holds the other end");
         Self::blank(Some(end))
     }
 
-    /// Join a server at `url` (`https://host:port`), trusting a self-signed
-    /// certificate with SHA-256 `cert_hash` (hex) if given. Blocks until
-    /// connected.
+    /// Join the server at `url` (`https://host:port`): the one with the key
+    /// `key`, or else whichever we met there before, if any. With `cert`,
+    /// its TLS certificate must have that SHA-256. Blocks until joined.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn connect(url: &str, cert_hash: Option<&str>) -> anyhow::Result<Self> {
-        let hash = cert_hash
-            .map(superbrick_server::net::parse_hash)
-            .transpose()?;
+    pub fn connect(url: &str, key: Option<Key>, cert: Option<CertHash>) -> anyhow::Result<Self> {
+        use superbrick_server::net;
+        let target = net::Target {
+            url: url.to_owned(),
+            key: key.or(crate::servers::known(url).0),
+            cert,
+        };
+        if crate::profile::with(|p| p.is_stale())
+            && let Err(err) = crate::online::fetch_account_now()
+        {
+            log::warn!("couldn't refresh the account: {err}");
+        }
+        let login = crate::profile::with(|p| net::Login {
+            identity: p.identity.clone(),
+            name: p.name().into(),
+            master: p.master().map(Into::into),
+            account: p.certificate(),
+        });
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .thread_name("net")
             .enable_all()
             .build()?;
         // Not forever: the menu waits on it.
-        let (end, task) = runtime
+        let joined = runtime
             .block_on(async {
-                tokio::time::timeout(
-                    Duration::from_secs(10),
-                    superbrick_server::net::connect(url, hash),
-                )
-                .await
+                tokio::time::timeout(Duration::from_secs(10), net::connect(&target, &login)).await
             })
             .map_err(|_| anyhow::anyhow!("no answer from {url}"))??;
-        end.send(ClientMsg::Hello {
+        crate::servers::remember(crate::servers::Saved::new(
+            &superbrick_common::master::one_line(&joined.status.name, 48),
+            url.trim_start_matches("https://"),
+            Some(joined.server),
+            None,
+        ));
+        joined.end.send(ClientMsg::Hello {
             gen_version: GEN_VERSION,
-            player: player_id(),
+            player: Default::default(),
         })?;
-        log::info!("connected to {url}");
-        let mut s = Self::blank(Some(end));
-        s.runtime = Some((runtime, task));
+        log::info!("joined {url}");
+        let mut s = Self::blank(Some(joined.end));
+        s.runtime = Some((runtime, joined.task));
         s.place = format!("the server at {url}");
         Ok(s)
     }
 
     pub fn update(
+        &mut self,
+        cam: DVec3,
+        facing: (f32, f32),
+        budget: Duration,
+        emit: impl FnMut(TerrainEvent),
+    ) -> Result<(), Disconnected> {
+        let result = self.go_on(cam, facing, budget, emit);
+        if result.is_err() {
+            // It may have said why just before.
+            while let Ok(Some(msg)) = self.end().try_recv() {
+                if let ServerMsg::Kicked(why) = msg {
+                    self.ended = Some(why);
+                }
+            }
+        }
+        result
+    }
+
+    /// Why the server hung up, if it said.
+    pub fn take_ended(&mut self) -> Option<String> {
+        self.ended.take()
+    }
+
+    fn go_on(
         &mut self,
         cam: DVec3,
         (yaw, pitch): (f32, f32),
@@ -326,6 +375,11 @@ impl Session {
                     self.day = Some((day, Instant::now()));
                 }
                 ServerMsg::Chat(line) => self.chat.push(line),
+                ServerMsg::Names(names) => self.names.extend(names),
+                ServerMsg::Kicked(why) => {
+                    self.ended = Some(why);
+                    return Err(Disconnected);
+                }
                 ServerMsg::Waves(pushes) => {
                     // Untaken for long (nobody's drawing): old news.
                     if self.waves.len() > 1 << 14 {
@@ -500,6 +554,12 @@ impl Session {
         })
     }
 
+    /// What player `id` is called.
+    pub fn name(&self, id: u32) -> String {
+        let name = self.names.get(&id).cloned();
+        name.unwrap_or_else(|| format!("player {id}"))
+    }
+
     /// Time of day as a fraction (0 midnight, 0.5 noon), once joined.
     pub fn day(&self) -> Option<f64> {
         self.day.map(|(day, at)| {
@@ -577,7 +637,8 @@ pub(crate) fn saves(id: &str) -> Option<Box<dyn superbrick_server::Saves>> {
     None
 }
 
-/// This player's lasting id, made up the first time and kept: natively
+/// This player's lasting id in their own worlds, made up the first time and
+/// kept (servers know players by their keys, `profile.rs`): natively
 /// in `player-id` in the saves folder, in the browser in local storage.
 fn player_id() -> superbrick_common::protocol::PlayerId {
     #[cfg(not(target_arch = "wasm32"))]
