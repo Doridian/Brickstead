@@ -618,6 +618,11 @@ impl Session {
         self.send(ClientMsg::Settle { id });
     }
 
+    /// Let go of a rope construct `id`'s tied up with.
+    pub fn untie(&mut self, id: u32, rope: superbrick_common::cable::Cable) {
+        self.send(ClientMsg::Untie { id, rope });
+    }
+
     pub fn leave(&mut self) {
         self.send(ClientMsg::Leave);
     }

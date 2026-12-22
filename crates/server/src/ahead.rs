@@ -3,19 +3,21 @@
 //! everything. How high and deep columns reach, before they're streamed;
 //! the sections round players, as they come near, so that building there
 //! needn't wait; what's built on others, for its lamps and wires
-//! (`grid.rs`), and what's over its solar panels; and the lie of the land for animals (`ground.rs`).
+//! (`grid.rs`), and what's over its solar panels; the boats tied up there
+//! (`berths.rs`); and the lie of the land for animals (`ground.rs`).
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Condvar};
 
+use glam::IVec2;
 use superbrick_common::lattice::SectionPos;
 use superbrick_common::section::Section;
 use superbrick_common::shape::ShapeRegistry;
 use superbrick_common::sunlight::Point;
 use superbrick_common::threads::{self, Mutex};
-use superbrick_common::worldgen::WorldGen;
 use superbrick_common::worldgen::realms::Slab;
+use superbrick_common::worldgen::{Berth, WorldGen};
 
 use crate::ground::{self, Changed, Tile};
 
@@ -28,6 +30,8 @@ pub enum Job {
     Whole(SectionPos),
     /// Only what's built on it.
     Built(SectionPos),
+    /// The boats tied up in a column of sections (x, z).
+    Berths(IVec2),
     /// The lie of the land over a column.
     Ground(Slab),
     /// What's over some solar panels.
@@ -53,6 +57,7 @@ pub enum Done {
     Bounds(Slab, (i32, i32)),
     Whole(SectionPos, Section),
     Built(SectionPos, Section),
+    Berths(IVec2, Vec<Berth>),
     Ground(Slab, Tile),
     Sun(Panels, Vec<Point>),
 }
@@ -104,6 +109,10 @@ impl Ahead {
                         }
                         Job::Whole(pos) => Done::Whole(pos, wg.generate(&reg, pos)),
                         Job::Built(pos) => Done::Built(pos, wg.built(&reg, pos)),
+                        Job::Berths(col) => {
+                            let (x, z) = crate::berths::area(col);
+                            Done::Berths(col, wg.berths(&reg, x, z))
+                        }
                         Job::Ground(slab) => {
                             Done::Ground(slab, ground::tile(&wg, &reg, &store, slab, changed))
                         }
@@ -141,7 +150,9 @@ impl Ahead {
                 Job::Bounds(_) => queue.urgent.push_back(job),
                 // The latest first: that's where they are now.
                 Job::Whole(_) => queue.rest.push_front(job),
-                Job::Built(_) | Job::Ground(_) | Job::Sun(_) => queue.rest.push_back(job),
+                Job::Built(_) | Job::Berths(_) | Job::Ground(_) | Job::Sun(_) => {
+                    queue.rest.push_back(job)
+                }
             }
             wake.notify_one();
         }

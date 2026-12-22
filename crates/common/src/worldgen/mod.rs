@@ -24,7 +24,8 @@ mod features;
 mod footing;
 mod groves;
 mod harbour;
-mod kept;
+pub use harbour::Berth;
+pub mod kept;
 pub mod noise;
 pub mod realms;
 pub mod relief;
@@ -56,6 +57,10 @@ use crate::water::{Fluid, Span, Water};
 
 /// Bump whenever output changes for any input.
 pub const GEN_VERSION: u16 = 49;
+/// The first generator with harbours' small boats afloat, as constructs
+/// (`WorldGen::berths`): sections saved by one before have theirs built in,
+/// so none are put out there.
+pub const BOATS_SINCE: u16 = 49;
 
 /// The water surface, in units. Columns whose terrain ends below it are
 /// filled with water bricks up to here.
@@ -622,6 +627,18 @@ impl WorldGen {
             };
             sunlight::shade(reg, pos, &section, points);
         }
+    }
+
+    /// The boats tied up at jetties whose corners are in an area (units):
+    /// they're constructs, not in the sections generated.
+    pub fn berths(&self, reg: &ShapeRegistry, x: (i64, i64), z: (i64, i64)) -> Vec<harbour::Berth> {
+        let mut out = towns::berths(self, reg, x, z);
+        out.extend(city::berths(self, reg, x, z));
+        out.retain(|b| {
+            let at = (b.at.0 * STUD, b.at.1 * STUD);
+            (x.0..x.1).contains(&at.0) && (z.0..z.1).contains(&at.1)
+        });
+        out
     }
 
     pub fn generate(&self, reg: &ShapeRegistry, pos: SectionPos) -> Section {

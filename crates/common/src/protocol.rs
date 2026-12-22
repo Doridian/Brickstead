@@ -60,6 +60,9 @@ pub enum ClientMsg {
     BoardConstruct { id: u32, seat: WireBrick },
     /// Set construct `id` back into the world where it lies.
     Settle { id: u32 },
+    /// Untie one of the ropes that tie construct `id` to the world
+    /// (`ServerMsg::Moored`).
+    Untie { id: u32, rope: Cable },
 
     /// Flip the switch that is this brick (`power::toggled`): it's
     /// swapped for its other state where it is.
@@ -363,6 +366,13 @@ pub enum ServerMsg {
         centre: [i64; 3],
         /// The cables strung between its bricks (§5.4).
         cables: Vec<crate::cable::Cable>,
+    },
+    /// The ropes tying construct `id` to the world now, all of them: a boat
+    /// at its jetty. Sent after it's spawned, if there are any, and when
+    /// they change.
+    Moored {
+        id: u32,
+        ropes: Vec<crate::cable::Mooring>,
     },
     /// Construct `id` has moved: a point `p` of it as spawned is now at
     /// `centre + offset + rot * (p - centre)`.

@@ -428,6 +428,25 @@ pub fn masses(seed: u64, x: (i64, i64), z: (i64, i64), mut f: impl FnMut(Mass)) 
     }
 }
 
+/// The boats tied up at a city's docks in an area (units).
+pub fn berths(
+    wg: &WorldGen,
+    reg: &crate::shape::ShapeRegistry,
+    x: (i64, i64),
+    z: (i64, i64),
+) -> Vec<harbour::Berth> {
+    let (xs, zs) = around(x, z, 0);
+    let mut out = Vec::new();
+    for d in districts_in(wg.seed, xs, zs) {
+        for b in d.blocks.iter().filter(|b| b.at.meets(xs, zs)) {
+            if let Some(docks) = docks(wg.seed, b) {
+                out.extend(docks.berths(wg, reg));
+            }
+        }
+    }
+    out
+}
+
 /// The lights of a city in an area, and how strong.
 pub fn lamps(seed: u64, x: (i64, i64), z: (i64, i64), mut f: impl FnMut(I64Vec3, f32)) {
     let (xs, zs) = around(x, z, 0);

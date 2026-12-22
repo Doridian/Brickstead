@@ -12,7 +12,7 @@ use std::net::IpAddr;
 
 use glam::{DVec3, I64Vec3, IVec2, IVec3};
 use superbrick_common::auth::Player;
-use superbrick_common::cable::{self, Cable};
+use superbrick_common::cable::{self, Cable, Mooring};
 use superbrick_common::encode::{self, SectionMeta};
 use superbrick_common::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE, SectionPos, WorldBox, split};
 use superbrick_common::lattice::{UNITS_PER_PLATE, UNITS_PER_STUD};
@@ -29,12 +29,13 @@ use superbrick_common::weather::{self, Weather};
 use superbrick_common::world::Brick;
 use superbrick_common::world::World;
 use superbrick_common::worldgen::realms::{self, Layer, Slab, slab};
-use superbrick_common::worldgen::{GEN_VERSION, WorldGen};
+use superbrick_common::worldgen::{BOATS_SINCE, GEN_VERSION, SEA_LEVEL, WorldGen};
 use superbrick_common::{compress, connect, kinetic};
 
 pub mod access;
 mod admin;
 mod ahead;
+mod berths;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod config;
 pub mod fauna;
@@ -270,6 +271,28 @@ struct SavedConstruct {
     cables: Vec<Cable>,
     /// How full its batteries are, 0 to 1, by brick position.
     fills: Vec<([i64; 3], f32)>,
+    /// The ropes tying it to the world.
+    ropes: Vec<Mooring>,
+}
+
+/// How constructs were saved before ropes tied them to the world: read
+/// still.
+#[derive(bitcode::Encode, bitcode::Decode)]
+struct SavedConstructV5 {
+    id: u32,
+    bricks: Vec<WireBrick>,
+    centre: [i64; 3],
+    at: [f64; 3],
+    rot: [f64; 4],
+    rotor: Option<SavedRotor>,
+    cables: Vec<Cable>,
+    fills: Vec<([i64; 3], f32)>,
+}
+
+#[derive(bitcode::Encode, bitcode::Decode)]
+struct SavedConstructsV5 {
+    shapes: Vec<String>,
+    list: Vec<SavedConstructV5>,
 }
 
 /// How constructs were saved before batteries stored energy: read still.
@@ -296,6 +319,8 @@ struct SavedConstructsV4 {
 struct SavedConstructs {
     shapes: Vec<String>,
     list: Vec<SavedConstruct>,
+    /// Which boats at jetties players have taken (`berths.rs`).
+    taken: Vec<(i64, i64)>,
 }
 
 /// A turning structure's turntable as saved: where it is, its axis's
@@ -384,20 +409,22 @@ struct SavedConstructV1 {
     rot: [f64; 4],
 }
 
-/// The start of `constructs.bin`: since batteries stored energy, and
-/// before (with brick settings, with shape names, with turning structures); before that, it was a bare list
-/// of [`SavedConstructV1`].
-const CONSTRUCTS_MAGIC: &[u8] = b"SBC5";
+/// The start of `constructs.bin`: since ropes tied them to the world, and
+/// before (with stored energy, with brick settings, with shape names, with
+/// turning structures); before that, it was a bare list of
+/// [`SavedConstructV1`].
+const CONSTRUCTS_MAGIC: &[u8] = b"SBC6";
+const CONSTRUCTS_MAGIC_V5: &[u8] = b"SBC5";
 const CONSTRUCTS_MAGIC_V4: &[u8] = b"SBC4";
 const CONSTRUCTS_MAGIC_V3: &[u8] = b"SBC3";
 const CONSTRUCTS_MAGIC_V2: &[u8] = b"SBC2";
 
+/// Constructs saved, and the berths whose boats were taken.
+type Constructs = (Vec<SavedConstruct>, Vec<(i64, i64)>);
+
 /// Read the constructs saved in `data`, in any form, with their bricks'
 /// shapes as `reg` numbers them (bricks of shapes it hasn't are dropped).
-fn read_constructs(
-    data: &[u8],
-    reg: &ShapeRegistry,
-) -> Result<Vec<SavedConstruct>, bitcode::Error> {
+fn read_constructs(data: &[u8], reg: &ShapeRegistry) -> Result<Constructs, bitcode::Error> {
     let renumber = |list: &mut Vec<SavedConstruct>, id: &dyn Fn(u16) -> Option<u16>| {
         for c in list {
             for b in &mut c.bricks {
@@ -431,7 +458,27 @@ fn read_constructs(
         let saved: SavedConstructs = bitcode::decode(rest)?;
         let mut list = saved.list;
         migrate(&mut list, &saved.shapes);
-        return Ok(list);
+        return Ok((list, saved.taken));
+    }
+    if let Some(rest) = data.strip_prefix(CONSTRUCTS_MAGIC_V5) {
+        let saved: SavedConstructsV5 = bitcode::decode(rest)?;
+        let mut list: Vec<SavedConstruct> = saved
+            .list
+            .into_iter()
+            .map(|c| SavedConstruct {
+                id: c.id,
+                bricks: c.bricks,
+                centre: c.centre,
+                at: c.at,
+                rot: c.rot,
+                rotor: c.rotor,
+                cables: c.cables,
+                fills: c.fills,
+                ropes: Vec::new(),
+            })
+            .collect();
+        migrate(&mut list, &saved.shapes);
+        return Ok((list, Vec::new()));
     }
     if let Some(rest) = data.strip_prefix(CONSTRUCTS_MAGIC_V4) {
         let saved: SavedConstructsV4 = bitcode::decode(rest)?;
@@ -447,10 +494,11 @@ fn read_constructs(
                 rotor: c.rotor,
                 cables: c.cables,
                 fills: Vec::new(),
+                ropes: Vec::new(),
             })
             .collect();
         migrate(&mut list, &saved.shapes);
-        return Ok(list);
+        return Ok((list, Vec::new()));
     }
     if let Some(rest) = data.strip_prefix(CONSTRUCTS_MAGIC_V3) {
         let saved: SavedConstructsV3 = bitcode::decode(rest)?;
@@ -466,10 +514,11 @@ fn read_constructs(
                 rotor: c.rotor,
                 cables: c.cables,
                 fills: Vec::new(),
+                ropes: Vec::new(),
             })
             .collect();
         migrate(&mut list, &saved.shapes);
-        return Ok(list);
+        return Ok((list, Vec::new()));
     }
     let old = |id, bricks: Vec<OldBrick>, centre, at, rot, rotor| SavedConstruct {
         id,
@@ -480,12 +529,14 @@ fn read_constructs(
         rotor,
         cables: Vec::new(),
         fills: Vec::new(),
+        ropes: Vec::new(),
     };
     if let Some(rest) = data.strip_prefix(CONSTRUCTS_MAGIC_V2) {
-        return Ok(bitcode::decode::<Vec<SavedConstructV2>>(rest)?
+        let list = bitcode::decode::<Vec<SavedConstructV2>>(rest)?
             .into_iter()
             .map(|s| old(s.id, s.bricks, s.centre, s.at, s.rot, s.rotor))
-            .collect());
+            .collect();
+        return Ok((list, Vec::new()));
     }
     let mut list: Vec<SavedConstruct> = bitcode::decode::<Vec<SavedConstructV1>>(data)?
         .into_iter()
@@ -495,7 +546,7 @@ fn read_constructs(
     // with turning structures, before the wire connector.
     let added = reg.by_name("propeller").map_or(u16::MAX, |s| s.0);
     renumber(&mut list, &|i| Some(if i >= added { i + 3 } else { i }));
-    Ok(list)
+    Ok((list, Vec::new()))
 }
 
 /// How a vehicle's `machine` drives its wheels and propellers now, from
@@ -571,6 +622,11 @@ struct Construct {
     /// The cables strung between its bricks, where they were when it came
     /// loose.
     cables: Vec<Cable>,
+    /// The ropes tying it to the world.
+    ropes: Vec<Mooring>,
+    /// The berth it lies at, if it's a boat nobody has taken
+    /// (`berths.rs`): put away when nobody's near, and not saved.
+    berth: Option<(i64, i64)>,
     /// Its machinery, run while it's driven, and what its pilot holds.
     machine: Option<superbrick_common::machine::Machine>,
     input: superbrick_common::power::Input,
@@ -615,6 +671,14 @@ impl Construct {
         out
     }
 
+    /// What to tell players of the ropes tying it to the world.
+    fn moored_msg(&self) -> ServerMsg {
+        ServerMsg::Moored {
+            id: self.id,
+            ropes: self.ropes.clone(),
+        }
+    }
+
     /// What to tell players of what's lit on it and its batteries.
     fn lit_msg(&self) -> ServerMsg {
         ServerMsg::ConstructLit {
@@ -639,6 +703,9 @@ const MAX_VEHICLE_BRICKS: usize = 2048;
 /// How far from a construct a player may set it back into the world
 /// (units, from its bounds).
 const SETTLE_REACH: f64 = 800.0;
+/// Constructs further than this from every player (units, horizontally)
+/// are held still: as far as anyone's sent the world.
+const WATCHED: f64 = (FORGET_RADIUS * SECTION_SIZE) as f64;
 /// How fast a cut construct starts tipping over, away from whoever cut
 /// it, in rad/s. It pivots about its base.
 const TOPPLE_SPIN: f64 = 4.0;
@@ -769,6 +836,12 @@ pub struct Server {
     pub fauna: fauna::Fauna,
     /// How often each slab has changed, for the animals' map of it.
     changes: HashMap<Slab, u32>,
+    /// The boats at jetties.
+    berths: berths::Berths,
+    /// What of the world the physics has.
+    mirrored: Mirrored,
+    /// Sections saved by generators from before those were constructs.
+    before_boats: HashSet<SectionPos>,
 }
 
 impl Server {
@@ -815,16 +888,16 @@ impl Server {
             Some(Ok(pets)) => pets,
             None => None,
         };
-        let saved = match saves.as_mut().map(|s| s.load_constructs()) {
+        let (saved, taken) = match saves.as_mut().map(|s| s.load_constructs()) {
             Some(Ok(Some(data))) => read_constructs(&data, &reg).unwrap_or_else(|err| {
                 log::error!("reading constructs: {err}");
-                Vec::new()
+                Constructs::default()
             }),
             Some(Err(err)) => {
                 log::error!("reading constructs: {err}");
-                Vec::new()
+                Constructs::default()
             }
-            _ => Vec::new(),
+            _ => Constructs::default(),
         };
         let signals = match saves.as_mut().map(|s| s.load_signals()) {
             Some(Ok(Some(data))) => read_signals(&data).unwrap_or_else(|err| {
@@ -868,6 +941,14 @@ impl Server {
                 });
                 if rotor.is_some() {
                     physics.set_kinematic(body);
+                } else {
+                    let b = physics.bounds(body);
+                    if b.min.y < SEA_LEVEL && b.max.y > SEA_LEVEL {
+                        physics.hold_saved(body);
+                    }
+                }
+                if !s.ropes.is_empty() {
+                    physics.tie(body, berths::ties(&s.ropes, centre));
                 }
                 Some(Construct {
                     id: s.id,
@@ -878,6 +959,8 @@ impl Server {
                     ride: None,
                     rotor,
                     cables: s.cables,
+                    ropes: s.ropes,
+                    berth: None,
                     machine: None,
                     input: Default::default(),
                     lit: Vec::new(),
@@ -932,6 +1015,9 @@ impl Server {
             ahead: None,
             fauna: fauna::Fauna::new(seed, pets),
             changes: HashMap::new(),
+            berths: berths::Berths::new(taken),
+            before_boats: HashSet::new(),
+            mirrored: Mirrored::default(),
         }
     }
 
@@ -962,6 +1048,7 @@ impl Server {
                         self.take_in(pos, section);
                     }
                 }
+                Done::Berths(col, list) => self.berths.learn(col, list),
                 Done::Ground(col, tile) => self.fauna.learn(col, tile),
                 Done::Sun(of, points) => self.seen(of, &points),
             }
@@ -991,16 +1078,15 @@ impl Server {
     /// Have the terrain round section `at` made, for whoever's there to
     /// build on.
     fn make_round(&mut self, at: IVec3) {
-        let Some(ahead) = &mut self.ahead else {
+        if self.ahead.is_none() {
             return;
-        };
+        }
         for z in -1..=1 {
             for y in -1..=1 {
                 for x in -1..=1 {
-                    let pos = SectionPos(at + IVec3::new(x, y, z));
-                    if !self.loaded.contains(&pos) && !self.modified.contains(&pos) {
-                        ahead.ask(Job::Whole(pos));
-                    }
+                    // (Loaded now if it's saved: made anew it would lack
+                    // what players have built there.)
+                    self.is_ready(SectionPos(at + IVec3::new(x, y, z)));
                 }
             }
         }
@@ -1130,6 +1216,9 @@ impl Server {
         }
         self.clients.retain(|c| !c.gone);
         self.finish_lookups();
+        if self.ticks.is_multiple_of(berths::INTERVAL) {
+            self.tend_berths();
+        }
         self.turn_rotors();
         if self.ticks.is_multiple_of(grid::GATE_TICKS) {
             self.run_machines();
@@ -1229,6 +1318,9 @@ impl Server {
                         centre: c.centre.to_array(),
                         cables: c.cables.clone(),
                     });
+                    if !c.ropes.is_empty() {
+                        self.clients[i].send(c.moored_msg());
+                    }
                     if !c.lit.is_empty() || !c.levels.is_empty() || !c.looks.is_empty() {
                         self.clients[i].send(c.lit_msg());
                     }
@@ -1334,6 +1426,7 @@ impl Server {
             ClientMsg::Board(seat) => self.board(i, seat),
             ClientMsg::BoardConstruct { id, seat } => self.board_construct(i, id, seat),
             ClientMsg::Settle { id } => self.settle(i, id),
+            ClientMsg::Untie { id, rope } => self.untie(i, id, rope),
             ClientMsg::Drive(input) => {
                 let id = self.clients[i].id;
                 let driven = self
@@ -1805,6 +1898,7 @@ impl Server {
         if exits.is_empty() {
             return;
         }
+        self.untie_from(|p| exits.iter().any(|e| e.0 == p));
         let near = self
             .world
             .cables_near(SectionPos::containing(exits[0].0), 1);
@@ -2013,6 +2107,7 @@ impl Server {
             .into_iter()
             .flat_map(|s| self.world.cables_near(s, 1))
             .collect();
+        self.untie_from(|p| exits.contains(&p));
         let mut cables = Vec::new();
         for c in near {
             let (a, b) = (exits.contains(&c.a()), exits.contains(&c.b()));
@@ -2035,9 +2130,22 @@ impl Server {
             .iter()
             .filter_map(|b| Some((b.pos, self.grid.take_fill(b.pos)?)))
             .collect();
+        log::debug!("{} bricks fall", bricks.len());
+        self.add_construct(bricks, cables, fills, cutter)
+    }
+
+    /// Make a construct of `bricks`, with the `cables` between them and
+    /// their batteries as full as `fills` says, pushed over away from
+    /// `cutter` if given. Returns its index.
+    fn add_construct(
+        &mut self,
+        bricks: Vec<Brick>,
+        cables: Vec<Cable>,
+        fills: HashMap<I64Vec3, f32>,
+        cutter: Option<DVec3>,
+    ) -> usize {
         self.next_construct += 1;
         let id = self.next_construct;
-        log::debug!("{} bricks fall as construct {id}", bricks.len());
         let wire: Vec<WireBrick> = bricks.iter().map(WireBrick::new).collect();
         let bounds = bricks
             .iter()
@@ -2077,6 +2185,8 @@ impl Server {
             ride: None,
             rotor: None,
             cables,
+            ropes: Vec::new(),
+            berth: None,
             machine: None,
             input: Default::default(),
             lit: Vec::new(),
@@ -2175,6 +2285,7 @@ impl Server {
         {
             return;
         }
+        self.take_berth(k);
         self.drive(i, k, seat);
     }
 
@@ -2384,37 +2495,32 @@ impl Server {
     /// Simulate the constructs for a tick. Those at rest sleep, and are
     /// left out until something wakes them.
     fn step_constructs(&mut self) {
+        // Nobody near to see it, a construct waits: one afloat would never
+        // rest otherwise.
+        for c in &self.constructs {
+            let (at, _) = self.physics.pose(c.body);
+            let near = |p: DVec3| (p - at).with_y(0.0).length() < WATCHED;
+            // (Someone who hasn't said where they are may be.)
+            let watched = (self.clients.iter()).any(|c| c.pos.is_none_or(near));
+            if watched || c.ride.is_some() || c.rotor.is_some() {
+                self.physics.let_go(c.body);
+            } else {
+                self.physics.hold(c.body);
+            }
+        }
         // What they could hit this tick: the world around each. Sleeping
         // ones too, while anything moves: taking the ground from under a
         // sleeping body wakes it, so it would never rest.
         if self.constructs.iter().all(|c| self.physics.asleep(c.body)) {
             self.physics.sync_statics(&self.reg, &self.world, &[]);
+            self.mirrored = Mirrored::default();
             return;
         }
-        let margin = I64Vec3::splat(MAX_BRICK_EXTENT as i64);
-        let regions: Vec<WorldBox> = self
-            .constructs
-            .iter()
-            .map(|c| {
-                let b = self.physics.bounds(c.body);
-                WorldBox {
-                    min: b.min - margin,
-                    max: b.max + margin,
-                }
-            })
-            .collect();
         self.physics
             .set_sea(self.seed, self.weather_secs(), self.forced.map(|f| f.0));
-        for &r in &regions {
-            let mut r = r;
-            if self.physics.rough_at(r) {
-                use superbrick_common::{swell, worldgen::SEA_LEVEL};
-                r.min.y = r.min.y.min(SEA_LEVEL - swell::FULL_DEPTH as i64);
-                r.max.y = r.max.y.max(SEA_LEVEL + 1);
-            }
-            self.load_around(r);
+        if !self.is_mirrored() {
+            self.mirror();
         }
-        self.physics.sync_statics(&self.reg, &self.world, &regions);
         let players: Vec<(u32, DVec3)> = self
             .clients
             .iter()
@@ -2454,12 +2560,51 @@ impl Server {
             }
             // Once more as it falls asleep, so clients see where it rests.
             c.asleep = asleep;
-            self.constructs_unsaved = true;
+            self.constructs_unsaved |= c.berth.is_none();
             let msg = self.physics.motion(c.id, c.body, c.centre);
             for client in &mut self.clients {
                 client.send(msg.clone());
             }
         }
+    }
+
+    /// Whether the physics still has all of the world that constructs could
+    /// meet this tick, as it is now.
+    fn is_mirrored(&self) -> bool {
+        let same =
+            |(p, v): &(SectionPos, Option<u64>)| self.world.section(*p).map(|s| s.version()) == *v;
+        let held = |c: &&Construct| self.physics.is_held(c.body);
+        self.mirrored.sections.iter().all(same)
+            && self.constructs.iter().filter(|c| !held(c)).all(|c| {
+                let b = self.physics.bounds(c.body);
+                // As far as it gets, and the water round it that says how
+                // high the waves are there.
+                let far = self.physics.speed(c.body) * 2.0 / TICK_HZ as f64;
+                let reach = I64Vec3::splat(2 * superbrick_common::swell::CELL + 10 + far as i64);
+                (self.mirrored.round.get(&c.body)).is_some_and(|r| {
+                    r.min.cmple(b.min - reach).all() && r.max.cmpge(b.max + reach).all()
+                })
+            })
+    }
+
+    /// Show the physics the world round each construct: enough of it that
+    /// this needn't be done every tick.
+    fn mirror(&mut self) {
+        self.mirrored.round = (self.constructs.iter())
+            .filter(|c| !self.physics.is_held(c.body))
+            .map(|c| (c.body, round_about(self.physics.bounds(c.body))))
+            .collect();
+        let regions = merged(self.mirrored.round.values().copied().collect());
+        let mut sections = HashSet::new();
+        for &r in &regions {
+            let r = self.felt_round(r);
+            self.load_around(r);
+            sections.extend(sections_round(r));
+        }
+        self.mirrored.sections = (sections.into_iter())
+            .map(|p| (p, self.world.section(p).map(|s| s.version())))
+            .collect();
+        self.physics.sync_statics(&self.reg, &self.world, &regions);
     }
 
     /// Wake every construct near `region`: the world it rests on changed.
@@ -2553,6 +2698,8 @@ impl Server {
     /// grid. Bricks that end up resting on something without connecting
     /// to it become anchors.
     fn land(&mut self, i: usize) {
+        // (Held fast there, it needs none of the ropes it was tied up with.)
+        self.take_berth(i);
         let c = self.constructs.remove(i);
         let (moved, rot) = self.physics.pose(c.body);
         self.physics.remove_body(c.body);
@@ -2620,15 +2767,11 @@ impl Server {
             })
             .unwrap_or(I64Vec3::ZERO);
         // Its cables, moved as its bricks are.
+        let to = |p: I64Vec3| base + turn.apply((p - anchor0).as_ivec3()).as_i64vec3() + lift;
         let cables: Vec<Cable> = c
             .cables
             .iter()
-            .map(|k| {
-                k.moved(
-                    |p| base + turn.apply((p - anchor0).as_ivec3()).as_i64vec3() + lift,
-                    |d| turn.apply_dir(d),
-                )
-            })
+            .map(|k| k.moved(to, |d| turn.apply_dir(d)))
             .collect();
         // Its batteries keep their charge where they land.
         let fills = c.fills_now();
@@ -2712,17 +2855,20 @@ impl Server {
 
     /// Load every section whose bricks could overlap `b`.
     pub(crate) fn load_around(&mut self, b: WorldBox) {
-        let s = SECTION_SIZE as i64;
-        let reach = (SECTION_SIZE + MAX_BRICK_EXTENT) as i64;
-        let lo = (b.min - reach).div_euclid(I64Vec3::splat(s)) + 1;
-        let hi = (b.max - 1).div_euclid(I64Vec3::splat(s));
-        for z in lo.z..=hi.z {
-            for y in lo.y..=hi.y {
-                for x in lo.x..=hi.x {
-                    self.load(SectionPos(IVec3::new(x as i32, y as i32, z as i32)));
-                }
-            }
+        for pos in sections_round(b) {
+            self.load(pos);
         }
+    }
+
+    /// `region` round a construct, and on a great ocean all the water under
+    /// it its waves reach.
+    fn felt_round(&self, mut region: WorldBox) -> WorldBox {
+        if self.physics.rough_at(region) {
+            let deep = superbrick_common::swell::FULL_DEPTH as i64;
+            region.min.y = region.min.y.min(SEA_LEVEL - deep);
+            region.max.y = region.max.y.max(SEA_LEVEL + 1);
+        }
+        region
     }
 
     /// Bring a section into `world`: from the saves, else the generator.
@@ -2766,7 +2912,12 @@ impl Server {
             .map_err(|e| e.to_string())
             .and_then(|raw| encode::decode(&raw, &self.reg).map_err(|e| e.to_string()));
         match decoded {
-            Ok((section, _)) => Some(section),
+            Ok((section, meta)) => {
+                if meta.gen_version < BOATS_SINCE {
+                    self.before_boats.insert(pos);
+                }
+                Some(section)
+            }
             Err(err) => {
                 log::error!("decoding saved section {:?}: {err}", pos.0);
                 // The generator's takes its place, and may be saved over
@@ -2841,6 +2992,7 @@ impl Server {
             let list: Vec<SavedConstruct> = self
                 .constructs
                 .iter()
+                .filter(|c| c.berth.is_none())
                 .map(|c| {
                     let (at, rot) = self.physics.pose(c.body);
                     SavedConstruct {
@@ -2864,6 +3016,7 @@ impl Server {
                             .into_iter()
                             .map(|(p, f)| (p.to_array(), f))
                             .collect(),
+                        ropes: c.ropes.clone(),
                     }
                 })
                 .collect();
@@ -2875,7 +3028,11 @@ impl Server {
                 })
                 .collect();
             let mut data = CONSTRUCTS_MAGIC.to_vec();
-            data.extend(bitcode::encode(&SavedConstructs { shapes, list }));
+            data.extend(bitcode::encode(&SavedConstructs {
+                shapes,
+                list,
+                taken: self.berths.taken(),
+            }));
             match saves.save_constructs(&data) {
                 Ok(()) => self.constructs_unsaved = false,
                 Err(err) => log::error!("saving constructs: {err}"),
@@ -3184,11 +3341,13 @@ impl Server {
             .iter()
             .flat_map(|c| c.sent.keys().copied())
             .collect();
+        // (Nor what's round constructs, or it would be made again at once.)
+        let round: HashSet<SectionPos> = self.mirrored.sections.iter().map(|s| s.0).collect();
         let far: Vec<SectionPos> = self
             .loaded
             .iter()
             .copied()
-            .filter(|&p| !near.contains(&slab(p)))
+            .filter(|p| !near.contains(&slab(*p)) && !round.contains(p))
             .filter(|p| !self.modified.contains(p) || (can_save && !self.unsaved.contains(p)))
             .collect();
         for pos in &far {
@@ -3244,6 +3403,54 @@ impl Drop for Server {
         self.constructs_unsaved = true;
         self.save();
     }
+}
+
+/// The part of the world the physics has a copy of: round each construct
+/// that isn't held, and the versions its sections were then.
+#[derive(Default)]
+struct Mirrored {
+    round: HashMap<rapier3d::prelude::RigidBodyHandle, WorldBox>,
+    sections: Vec<(SectionPos, Option<u64>)>,
+}
+
+/// `boxes`, with those that mostly overlap made one.
+fn merged(boxes: Vec<WorldBox>) -> Vec<WorldBox> {
+    let volume = |b: &WorldBox| (b.max - b.min).as_dvec3().element_product();
+    let mut out: Vec<WorldBox> = Vec::new();
+    for mut b in boxes {
+        while let Some((k, both)) = out.iter().enumerate().find_map(|(k, o)| {
+            let both = WorldBox {
+                min: b.min.min(o.min),
+                max: b.max.max(o.max),
+            };
+            (volume(&both) <= volume(&b) + volume(o)).then_some((k, both))
+        }) {
+            out.swap_remove(k);
+            b = both;
+        }
+        out.push(b);
+    }
+    out
+}
+
+/// What's round a construct with bounds `b` that it could meet for a while.
+fn round_about(b: WorldBox) -> WorldBox {
+    let margin = I64Vec3::new(200, MAX_BRICK_EXTENT as i64, 200);
+    WorldBox {
+        min: b.min - margin,
+        max: b.max + margin,
+    }
+}
+
+/// Every section whose bricks could overlap `b`.
+fn sections_round(b: WorldBox) -> impl Iterator<Item = SectionPos> {
+    let s = SECTION_SIZE as i64;
+    let reach = (SECTION_SIZE + MAX_BRICK_EXTENT) as i64;
+    let lo = ((b.min - reach).div_euclid(I64Vec3::splat(s)) + 1).as_ivec3();
+    let hi = (b.max - 1).div_euclid(I64Vec3::splat(s)).as_ivec3();
+    (lo.z..=hi.z).flat_map(move |z| {
+        (lo.y..=hi.y).flat_map(move |y| (lo.x..=hi.x).map(move |x| SectionPos(IVec3::new(x, y, z))))
+    })
 }
 
 /// `range` (lowest and highest), widened to take in `y`.

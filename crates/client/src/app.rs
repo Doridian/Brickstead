@@ -805,6 +805,21 @@ impl App {
         Some((id, brick))
     }
 
+    /// The rope under the crosshair that a construct's tied up with, if
+    /// nothing's nearer: the construct's id and the rope.
+    fn aimed_mooring(&self) -> Option<(u32, superbrick_common::cable::Cable)> {
+        let terrain = self.session.terrain()?;
+        let (eye, dir) = self.aim();
+        let near = terrain
+            .raycast(eye, dir, crate::build::REACH)
+            .map_or(crate::build::REACH, |h| h.2);
+        let near = terrain
+            .raycast_constructs(eye, dir, near)
+            .map_or(near, |h| h.2);
+        let (id, rope, _) = terrain.raycast_moorings(eye, dir, near)?;
+        Some((id, rope))
+    }
+
     /// Set the construct under the crosshair back into the world.
     fn settle(&mut self) {
         match self.aimed_construct() {
@@ -1429,6 +1444,14 @@ impl App {
         if self.builder.empty() && button != MouseButton::Middle {
             return;
         }
+        // A rope something's tied up with comes off it, if it's in front.
+        if button == MouseButton::Left
+            && let Some((id, rope)) = self.aimed_mooring()
+        {
+            self.edit_sound(EditOp::Uncable(rope));
+            self.session.untie(id, rope);
+            return;
+        }
         // Loose things aren't built on or broken, but set down first.
         if let Some((_, brick)) = self.aimed_construct() {
             if matches!(button, MouseButton::Middle) {
@@ -1888,6 +1911,7 @@ impl App {
                     renderer.settle_construct(id, offset, rot, crate::terrain::SETTLE_GLIDE)
                 }
                 TerrainEvent::ConstructGone(id) => renderer.remove_construct(id),
+                TerrainEvent::Moored(id, ropes) => renderer.moor_construct(id, ropes),
             },
         );
         if update.is_err() {

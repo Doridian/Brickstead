@@ -2,7 +2,7 @@
 //! found under the crosshair.
 
 use glam::{DVec3, I64Vec3, Vec3};
-use superbrick_common::cable::{self, Cable, CableKind};
+use superbrick_common::cable::{self, Cable, CableKind, Mooring};
 use superbrick_common::colour;
 use superbrick_common::lattice::{SectionPos, WorldBox};
 use superbrick_common::shape::Colour;
@@ -188,17 +188,7 @@ pub fn mesh_cable(
             twisted(out, &pts, &vec![r; pts.len()], c.colour(), true, TWIST);
             // Wound round each stud it's tied to.
             for (p, d) in [(a, da), (b, db)] {
-                let u = d.any_orthonormal_vector();
-                let v = d.cross(u);
-                let n = 28;
-                let coil: Vec<Vec3> = (0..=n)
-                    .map(|i| {
-                        let t = i as f32 / n as f32;
-                        let (sin, cos) = (t * 2.0 * std::f32::consts::TAU).sin_cos();
-                        p + (u * cos + v * sin) * 3.7 + d * (0.6 + 1.4 * t)
-                    })
-                    .collect();
-                twisted(out, &coil, &vec![0.8; coil.len()], c.colour(), true, TWIST);
+                coil(out, p, d, c.colour());
             }
         }
         CableKind::Fiber => {
@@ -218,6 +208,44 @@ pub fn mesh_cable(
             }
         }
     }
+}
+
+/// Rope wound round the stud at `p` that sticks up along `d`.
+fn coil(out: &mut Vec<CableVertex>, p: Vec3, d: Vec3, colour: Colour) {
+    let u = d.any_orthonormal_vector();
+    let v = d.cross(u);
+    let n = 28;
+    let pts: Vec<Vec3> = (0..=n)
+        .map(|i| {
+            let t = i as f32 / n as f32;
+            let (sin, cos) = (t * 2.0 * std::f32::consts::TAU).sin_cos();
+            p + (u * cos + v * sin) * 3.7 + d * (0.6 + 1.4 * t)
+        })
+        .collect();
+    twisted(out, &pts, &vec![0.8; pts.len()], colour, true, TWIST);
+}
+
+/// What a mooring rope is wound round a stud that's upright at the origin
+/// as: the same for all of them, so it's only made once.
+pub fn mooring_coil() -> Vec<CableVertex> {
+    let mut out = Vec::new();
+    coil(&mut out, Vec3::ZERO, Vec3::Y, colour::TAN);
+    out
+}
+
+/// The triangles of `rope` itself, hanging from `a` to `b` (where its ends
+/// are now).
+pub fn mesh_mooring(out: &mut Vec<CableVertex>, rope: &Mooring, a: Vec3, b: Vec3) {
+    let pts = rope.hangs(a, b);
+    let r = CableKind::Rope.radius();
+    twisted(
+        out,
+        &pts,
+        &vec![r; pts.len()],
+        rope.rope.colour(),
+        true,
+        TWIST,
+    );
 }
 
 /// The triangles of the cables section `pos` keeps: the solid ones, then
@@ -252,27 +280,38 @@ pub fn aimed(
         let o = origin.as_dvec3();
         let (pts, _) = draped(reg, world, &c, origin);
         let reach = c.kind().radius() as f64 + 2.0;
-        for w in pts.windows(2) {
-            let (p, q) = (w[0].as_dvec3() + o, w[1].as_dvec3() + o);
-            // Closest points between the ray and the segment.
-            let u = q - p;
-            let w0 = eye - p;
-            let (a, b, cc, d, e) = (dir.dot(dir), dir.dot(u), u.dot(u), dir.dot(w0), u.dot(w0));
-            let den = a * cc - b * b;
-            let s = if den.abs() < 1e-9 {
-                0.0
-            } else {
-                ((b * e - cc * d) / den).max(0.0)
-            };
-            let t = if cc < 1e-9 {
-                0.0
-            } else {
-                ((e + b * s) / cc).clamp(0.0, 1.0)
-            };
-            let gap = (eye + dir * s - (p + u * t)).length();
-            if gap < reach && s < max && best.is_none_or(|(_, bs)| s < bs) {
-                best = Some((c, s));
-            }
+        let max = best.map_or(max, |b| b.1);
+        if let Some(s) = along(&pts, eye - o, dir, reach, max) {
+            best = Some((c, s));
+        }
+    }
+    best
+}
+
+/// How far along the ray from `eye` along unit `dir` it first comes within
+/// `reach` of the line through `pts`, if that's nearer than `max`.
+pub fn along(pts: &[Vec3], eye: DVec3, dir: DVec3, reach: f64, max: f64) -> Option<f64> {
+    let mut best = None;
+    for w in pts.windows(2) {
+        let (p, q) = (w[0].as_dvec3(), w[1].as_dvec3());
+        // Closest points between the ray and the segment.
+        let u = q - p;
+        let w0 = eye - p;
+        let (a, b, cc, d, e) = (dir.dot(dir), dir.dot(u), u.dot(u), dir.dot(w0), u.dot(w0));
+        let den = a * cc - b * b;
+        let s = if den.abs() < 1e-9 {
+            0.0
+        } else {
+            ((b * e - cc * d) / den).max(0.0)
+        };
+        let t = if cc < 1e-9 {
+            0.0
+        } else {
+            ((e + b * s) / cc).clamp(0.0, 1.0)
+        };
+        let gap = (eye + dir * s - (p + u * t)).length();
+        if gap < reach && s < best.unwrap_or(max) {
+            best = Some(s);
         }
     }
     best

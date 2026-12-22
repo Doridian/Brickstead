@@ -434,6 +434,27 @@ pub fn for_each(
     }
 }
 
+/// The boats tied up at the harbours that reach into an area (units).
+pub fn berths(
+    wg: &WorldGen,
+    reg: &crate::shape::ShapeRegistry,
+    x: (i64, i64),
+    z: (i64, i64),
+) -> Vec<harbour::Berth> {
+    let mut out = Vec::new();
+    for tz in z.0.div_euclid(TOWN)..=(z.1 - 1).div_euclid(TOWN) {
+        for tx in x.0.div_euclid(TOWN)..=(x.1 - 1).div_euclid(TOWN) {
+            let town = town(wg.seed, tx, tz);
+            if let Some(t) = town.as_ref()
+                && let Some((_, docks)) = t.docks.as_ref().filter(|_| t.meets(x, z))
+            {
+                out.extend(docks.berths(wg, reg));
+            }
+        }
+    }
+    out
+}
+
 /// The top (units) of the highest town piece over x0..x1, z0..z1, if any
 /// town is there: what's built reaches far above the ground.
 pub fn top_in(wg: &WorldGen, x: (i64, i64), z: (i64, i64)) -> Option<i64> {
