@@ -125,7 +125,7 @@ fn laid_over(in: Screen) -> vec4<f32> {
     }
     // None see as far (a twig against the sky): if it's near, unclouded.
     let known = max(smoothstep(0.0, 0.01, weight), smoothstep(2000.0, 8000.0, scene));
-    let cloud = mix(vec4(0.0, 0.0, 0.0, 1.0), sum / max(weight, 1e-6), known);
+    let cloud = mix(vec4(0.0, 0.0, 0.0, 1.0), sum / max(weight, 1e-20), known);
     var col = cloud.rgb;
     var trans = cloud.a;
 

@@ -524,7 +524,7 @@ impl Clouds {
             field: [x, heap_height(most), z, 0.0],
             high: [cx, cz, px, pz],
             // The billows rise 8 units a second; the aurora goes sideways.
-            glide: [turn(8.0 / PUFF_TILE), turn(0.0011), turn(0.0007), 0.0],
+            glide: [turn(8.0 / PUFF_TILE), turn(0.0011), turn(0.0007), view.murk],
             sun_at: [
                 sun_at[0],
                 sun_at[1],
