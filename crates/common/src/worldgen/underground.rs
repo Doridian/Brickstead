@@ -628,7 +628,7 @@ fn flood(wg: &WorldGen, cx: i64, cz: i64, caves: &mut [Hollow]) {
         };
         let (x, z) = (span(|p| p.x), span(|p| p.z));
         let cells = |(a, b): (i64, i64)| (a - CAVE).div_euclid(CAVE)..=(b + CAVE).div_euclid(CAVE);
-        let mut others: Vec<Hollow> = super::towns::hollows(wg.seed, x, z);
+        let mut others: Vec<Hollow> = super::city::hollows(wg.seed, x, z);
         for oz in cells(z) {
             for ox in cells(x) {
                 let theirs = dug(wg, ox, oz);
@@ -665,7 +665,7 @@ fn melt(wg: &WorldGen, cx: i64, cz: i64, caves: &mut [Hollow]) {
             let to = if o.wet { SEA_LEVEL } else { level as i64 };
             !own.meets(o, to)
         };
-        let mut held = super::towns::hollows(wg.seed, x, z).iter().all(clear);
+        let mut held = super::city::hollows(wg.seed, x, z).iter().all(clear);
         for oz in cells(z) {
             for ox in cells(x) {
                 held = held
@@ -1395,7 +1395,7 @@ pub fn hollows(wg: &WorldGen, x: (i64, i64), z: (i64, i64)) -> Vec<Hollow> {
             out.extend(m.hollows.iter().filter(|h| h.overlaps(x, z)).cloned());
         }
     }
-    out.extend(super::towns::hollows(wg.seed, x, z));
+    out.extend(super::city::hollows(wg.seed, x, z));
     out.extend(super::roads::hollows(wg.seed, x, z));
     out
 }

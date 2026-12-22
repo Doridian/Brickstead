@@ -58,6 +58,7 @@ use physics::Physics;
 
 mod flow;
 mod rotor;
+mod sun;
 
 /// How high above the ground players spawn, in lattice units (5 bricks).
 pub const SPAWN_HEIGHT: i64 = 60;
@@ -962,6 +963,7 @@ impl Server {
                     }
                 }
                 Done::Ground(col, tile) => self.fauna.learn(col, tile),
+                Done::Sun(of, points) => self.seen(of, &points),
             }
         }
     }
@@ -1572,6 +1574,7 @@ impl Server {
                 self.grid.set(&self.reg, pos, Some(&built));
             }
         }
+        self.sunshine();
         let changes = self
             .grid
             .update(self.day(), self.ticks.is_multiple_of(grid::GATE_TICKS));
@@ -1894,6 +1897,7 @@ impl Server {
         self.modified.insert(section);
         self.unsaved.insert(section);
         self.note_built(section);
+        self.grid.changed_over(section);
         (section, version - 1)
     }
 

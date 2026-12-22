@@ -1,6 +1,6 @@
-//! Settlements (§10): small modern towns (with a bank whose stairs go down
-//! to a vault of gold), magical towns, science stations, holiday resorts,
-//! villages, castles and harbours. (Cities are a biome: see `city`.)
+//! Settlements (§10): magical towns, science stations, holiday resorts,
+//! villages, castles and harbours. (Cities are a biome: see `city`, which
+//! builds some of its things with what's here.)
 //!
 //! At most one per town cell, picked by the cell's hash and the biome at
 //! its middle, on a square of land flattened to one height that eases
@@ -39,8 +39,6 @@ pub(super) const TILES: &[(i64, i64)] = &[(4, 4), (2, 4), (4, 2), (2, 2), (1, 2)
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
-    /// Modern streets.
-    Town,
     /// Not a town: where a road runs on into a city's streets (`roads`).
     City,
     Magic,
@@ -60,15 +58,9 @@ pub struct Town {
     pub z0: i64,
     pub size: i64,
     pub ground: i64,
-    /// A modern town's blocks per side.
-    blocks: i64,
     /// The biome at its middle, for its style.
     biome: Biome,
     seed: u64,
-    /// Hollows dug for it (the bank's stairs and vault).
-    hollows: Vec<Hollow>,
-    /// The bank's corner, for its vault.
-    bank: Option<(i64, i64)>,
     /// A harbour's docks, out in the sea off the square.
     docks: Option<(Frame, Arc<Docks>)>,
 }
@@ -147,9 +139,8 @@ fn try_town(seed: u64, tx: i64, tz: i64, h: u64) -> Option<Town> {
         return Some(t);
     }
     let kind = match biome {
-        Biome::Temperate | Biome::Forest if spawn => Kind::Town,
-        Biome::Temperate | Biome::Forest if roll < 45 => Kind::Town,
-        Biome::Temperate | Biome::Forest if roll < 80 => Kind::Village,
+        // (Always by spawn.)
+        Biome::Temperate | Biome::Forest if spawn || roll < 80 => Kind::Village,
         Biome::Temperate | Biome::Forest => Kind::Castle,
         Biome::Rainforest if roll < 35 => Kind::Station,
         Biome::Jungle if roll < 30 => Kind::Resort,
@@ -163,75 +154,45 @@ fn try_town(seed: u64, tx: i64, tz: i64, h: u64) -> Option<Town> {
         Biome::Tropical => Kind::Village,
         _ => unreachable!("built as another biome's"),
     };
-    // Modern towns come in 3 × 3 to 6 × 6 blocks, smaller where the land
-    // isn't flat enough for the size picked; only the one by spawn's bigger
-    // than 4 × 4.
-    let most = match kind {
-        Kind::Town if spawn => [3, 4, 4, 5, 5, 6][(rnd(h, 8) % 6) as usize],
-        Kind::Town => [3, 4, 4, 3, 3, 4][(rnd(h, 8) % 6) as usize],
-        _ => 3,
+    let studs = match kind {
+        Kind::Magic => 88,
+        Kind::Station => 64,
+        Kind::Resort | Kind::Castle => 80,
+        Kind::Village => 72,
+        Kind::City | Kind::Harbour => unreachable!("planned elsewhere"),
     };
-    let (blocks, x0, z0, size, ground) = (3..=most).rev().find_map(|blocks| {
-        let studs = match kind {
-            Kind::Town => 8 + 32 * blocks,
-            Kind::Magic => 88,
-            Kind::Station => 64,
-            Kind::Resort => 80,
-            Kind::Village => 72,
-            Kind::Castle => 80,
-            Kind::City | Kind::Harbour => unreachable!("planned elsewhere"),
-        };
-        let size = studs * STUD;
-        let margin = FALL + 100;
-        let snap = |v: i64| v.div_euclid(8 * STUD) * 8 * STUD;
-        let x0 = snap(ox + range(h, 1, margin, TOWN - margin - size));
-        let z0 = snap(oz + range(h, 2, margin, TOWN - margin - size));
-        if super::volcano::covers(seed, (x0, x0 + size), (z0, z0 + size), FALL + 200) {
-            return None;
+    let size = studs * STUD;
+    let margin = FALL + 100;
+    let snap = |v: i64| v.div_euclid(8 * STUD) * 8 * STUD;
+    let x0 = snap(ox + range(h, 1, margin, TOWN - margin - size));
+    let z0 = snap(oz + range(h, 2, margin, TOWN - margin - size));
+    if super::volcano::covers(seed, (x0, x0 + size), (z0, z0 + size), FALL + 200) {
+        return None;
+    }
+    let (mut lo, mut hi, mut sum, mut n) = (f64::MAX, f64::MIN, 0.0, 0.0);
+    for x in (x0..=x0 + size).step_by(80) {
+        for z in (z0..=z0 + size).step_by(80) {
+            let v = biome::natural_height(seed, x as f64, z as f64);
+            lo = lo.min(v);
+            hi = hi.max(v);
+            sum += v;
+            n += 1.0;
         }
-        let (mut lo, mut hi, mut sum, mut n) = (f64::MAX, f64::MIN, 0.0, 0.0);
-        let mut x = x0;
-        while x <= x0 + size {
-            let mut z = z0;
-            while z <= z0 + size {
-                let v = biome::natural_height(seed, x as f64, z as f64);
-                lo = lo.min(v);
-                hi = hi.max(v);
-                sum += v;
-                n += 1.0;
-                z += 80;
-            }
-            x += 80;
-        }
-        if lo < (SEA_LEVEL + COURSE) as f64 || hi - lo > 360.0 {
-            return None;
-        }
-        let ground = ((sum / n) / COURSE as f64).round() as i64 * COURSE;
-        Some((blocks, x0, z0, size, ground.max(SEA_LEVEL + 2 * COURSE)))
-    })?;
-    let mut t = Town {
+    }
+    if lo < (SEA_LEVEL + COURSE) as f64 || hi - lo > 360.0 {
+        return None;
+    }
+    let ground = ((sum / n) / COURSE as f64).round() as i64 * COURSE;
+    Some(Town {
         kind,
         x0,
         z0,
         size,
-        ground,
-        blocks,
+        ground: ground.max(SEA_LEVEL + 2 * COURSE),
         biome,
         seed: h,
-        hollows: Vec::new(),
-        bank: None,
         docks: None,
-    };
-    if kind == Kind::Town {
-        // The bank takes a block; under it, stairs and a vault.
-        let block = (rnd(h, 3) % (blocks * blocks) as u64) as i64;
-        let (bx, bz) = block_corner(&t, block % blocks, block / blocks);
-        t.bank = Some((bx, bz));
-        let (stairs, vault) = bank_digs(bx, bz, ground);
-        t.hollows.extend(stairs);
-        t.hollows.push(vault);
-    }
-    Some(t)
+    })
 }
 
 impl Town {
@@ -243,11 +204,8 @@ impl Town {
             z0: z,
             size: 0,
             ground,
-            blocks: 0,
             biome: Biome::City,
             seed: 0,
-            hollows: Vec::new(),
-            bank: None,
             docks: None,
         }
     }
@@ -371,11 +329,8 @@ fn by_sea(seed: u64, (ox, oz): (i64, i64), biome: Biome, h: u64) -> Option<Town>
             z0,
             size: SIZE,
             ground,
-            blocks: 0,
             biome,
             seed: hk,
-            hollows: Vec::new(),
-            bank: None,
             docks: Some((frame, Arc::new(docks))),
         })
     })
@@ -442,20 +397,6 @@ pub fn covers(seed: u64, (x0, x1): (i64, i64), (z0, z1): (i64, i64)) -> bool {
         }
     }
     false
-}
-
-/// The hollows towns dug that reach into x0..x1, z0..z1.
-pub fn hollows(seed: u64, x: (i64, i64), z: (i64, i64)) -> Vec<Hollow> {
-    let mut out = Vec::new();
-    for tz in z.0.div_euclid(TOWN)..=(z.1 - 1).div_euclid(TOWN) {
-        for tx in x.0.div_euclid(TOWN)..=(x.1 - 1).div_euclid(TOWN) {
-            if let Some(t) = town(seed, tx, tz).as_ref() {
-                out.extend(t.hollows.iter().filter(|h| h.overlaps(x, z)).cloned());
-            }
-        }
-    }
-    out.extend(super::city::hollows(seed, x, z));
-    out
 }
 
 /// Every town piece overlapping the region.
@@ -554,7 +495,6 @@ pub fn boxes_in(
 fn build(wg: &WorldGen, t: &Town) -> Vec<Piece> {
     let mut b = Build::new(&wg.structures);
     match t.kind {
-        Kind::Town => modern(wg, &mut b, t),
         Kind::City => {}
         Kind::Magic => magic(&mut b, t),
         Kind::Station => station(&mut b, t),
@@ -810,14 +750,6 @@ pub(super) fn park_tree(b: &mut Build, x: i64, y: i64, z: i64, leaves: Colour) {
     b.put("brick_2x2", x + STUD, y + 4 * COURSE, z + STUD, 0, leaves);
 }
 
-/// A town block's corner (inside its sidewalk), for block (i, j).
-fn block_corner(t: &Town, i: i64, j: i64) -> (i64, i64) {
-    (
-        t.x0 + (8 + 32 * i + 2) * STUD,
-        t.z0 + (8 + 32 * j + 2) * STUD,
-    )
-}
-
 /// The bank's stairs (one course down every two studs, along x, inside
 /// its walls) and the vault under it, for a bank at (x, z) on `ground`.
 pub(super) fn bank_digs(x: i64, z: i64, ground: i64) -> (Vec<Hollow>, Hollow) {
@@ -839,118 +771,6 @@ pub(super) fn bank_digs(x: i64, z: i64, ground: i64) -> (Vec<Hollow>, Hollow) {
         Some(colour::LIGHT_GREY),
     );
     (stairs, vault)
-}
-
-fn modern(wg: &WorldGen, b: &mut Build, t: &Town) {
-    let h = t.seed;
-    let w = t.size / STUD;
-    let y = t.ground;
-    let n = t.blocks;
-    let mut plan = Plan::new(w);
-    // Roads every 32 studs, 8 wide, with dashes down the middle.
-    for k in 0..=n {
-        let r = 32 * k;
-        plan.paint(r, 0, 8, w, Some(colour::ASPHALT));
-        plan.paint(0, r, w, 8, Some(colour::ASPHALT));
-    }
-    for k in 0..=n {
-        let r = 32 * k;
-        let mut s = 0;
-        while s < w {
-            let crossing = (s % 32) < 8;
-            if !crossing && s % 8 < 4 {
-                plan.paint(r + 3, s, 2, 4, Some(colour::WHITE));
-                plan.paint(s, r + 3, 4, 2, Some(colour::WHITE));
-            }
-            s += 4;
-        }
-    }
-    // A park in every nine blocks or so.
-    let parks: Vec<i64> = (0..(n * n + 4) / 9)
-        .map(|k| (rnd(h, 4 + k as u64) % (n * n) as u64) as i64)
-        .collect();
-    for j in 0..n {
-        for i in 0..n {
-            let (bx, bz) = (8 + 32 * i, 8 + 32 * j);
-            // Sidewalk round the block, lamps at its corners.
-            plan.paint(bx, bz, 24, 24, Some(colour::LIGHT_GREY));
-            plan.paint(bx + 2, bz + 2, 20, 20, None);
-            for (cx, cz) in [(0, 0), (23, 0), (0, 23), (23, 23)] {
-                plan.paint(bx + cx, bz + cz, 1, 1, None);
-                street_lamp(b, t.x0 + (bx + cx) * STUD, y, t.z0 + (bz + cz) * STUD);
-            }
-            let (x, z) = (t.x0 + (bx + 2) * STUD, t.z0 + (bz + 2) * STUD);
-            let k = j * n + i;
-            let hk = rnd(h, 100 + k as u64);
-            if Some((x, z)) == t.bank {
-                bank(wg, b, y, x, z);
-                for k in 0..4 {
-                    let px = bx + 2 + 1 + 5 * k - (k == 3) as i64;
-                    plan.paint(px, bz + 1, 1, 1, None);
-                }
-            } else if parks.contains(&k) {
-                city_park(b, x, y, z, hk);
-            } else {
-                // Taller towards the middle of town, towers downtown in
-                // the biggest.
-                let c = (n - 1) as f64 / 2.0;
-                let inward = |v: i64| (c - (v as f64 - c).abs()).round() as i64;
-                let middle = inward(i) + inward(j);
-                let storeys = (range(hk, 1, 1, 4) + middle * range(hk, 2, 1, 4)).min(10);
-                let wall = pick(
-                    hk,
-                    3,
-                    &[
-                        colour::WHITE,
-                        colour::LIGHT_GREY,
-                        colour::TAN,
-                        colour::MEDIUM_BLUE,
-                        colour::DARK_GREY,
-                        colour::CREAM,
-                        colour::RED,
-                        colour::SAND_GREEN,
-                    ],
-                );
-                let glass = pick(
-                    hk,
-                    4,
-                    &[
-                        colour::GLASS,
-                        colour::GLASS,
-                        colour::BLUE_GLASS,
-                        colour::TEAL_GLASS,
-                    ],
-                );
-                let trim = pick(
-                    hk,
-                    5,
-                    &[
-                        colour::WHITE,
-                        colour::DARK_GREY,
-                        colour::BLACK,
-                        colour::DARK_BLUE,
-                    ],
-                );
-                let (inset, bw) = if hk >> 30 & 1 == 0 { (0, 20) } else { (2, 16) };
-                building(
-                    b,
-                    (x + inset * STUD, y, z + inset * STUD),
-                    (bw, bw),
-                    storeys,
-                    wall,
-                    glass,
-                    trim,
-                    Some(colour::LIGHT_GREY),
-                );
-                if inset > 0 {
-                    // A front yard: hedges along the sides.
-                    b.fill(x, y, z, 1, 20, false, colour::LEAF_DARK);
-                    b.fill(x + 19 * STUD, y, z, 1, 20, false, colour::LEAF_DARK);
-                }
-            }
-        }
-    }
-    plan.tile(b, t);
 }
 
 /// A fountain on 8 × 8 studs.
@@ -985,34 +805,6 @@ pub(super) fn fountain(b: &mut Build, fx: i64, y: i64, fz: i64) {
         0,
         colour::LIGHT_GREY,
     );
-}
-
-fn city_park(b: &mut Build, x: i64, y: i64, z: i64, h: u64) {
-    // A fountain in the middle, trees and flowers round it.
-    let (fx, fz) = (x + 6 * STUD, z + 6 * STUD);
-    fountain(b, fx, y, fz);
-    for (tx, tz) in [(1, 1), (15, 1), (1, 15), (15, 15)] {
-        park_tree(b, x + tx * STUD, y, z + tz * STUD, colour::LEAF);
-    }
-    for k in 0..12 {
-        let f = rnd(h, 200 + k);
-        let (i, j) = ((f % 20) as i64, ((f >> 8) % 20) as i64);
-        let busy = |a: i64, b: i64| (5..15).contains(&a) && (5..15).contains(&b);
-        let tree = |a: i64, b: i64| {
-            [(1, 1), (15, 1), (1, 15), (15, 15)]
-                .iter()
-                .any(|&(p, q)| (p..p + 4).contains(&a) && (q..q + 4).contains(&b))
-        };
-        if busy(i, j) || tree(i, j) {
-            continue;
-        }
-        let c = pick(
-            f,
-            1,
-            &[colour::RED, colour::YELLOW, colour::WHITE, colour::PINK],
-        );
-        b.put("flower", x + i * STUD, y, z + j * STUD, 0, c);
-    }
 }
 
 /// A bank on ground at `y`, with what's in its vault (`bank_digs`).

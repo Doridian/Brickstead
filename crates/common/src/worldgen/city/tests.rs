@@ -169,6 +169,29 @@ fn every_part_of_a_city_stands() {
     }
 }
 
+/// A bank's stairs go down to a vault with gold in it, which all fits and
+/// hangs together.
+#[test]
+fn banks_have_gold_in_their_vaults() {
+    let reg = ShapeRegistry::builtin();
+    let wg = WorldGen::new(SEED, &reg);
+    let around = around_big();
+    let mut lots = around.iter().flat_map(|d| &d.blocks).flat_map(|b| &b.lots);
+    let at = lots.find_map(|l| l.vault()).expect("a bank");
+    let (x, z) = (at.x + 10 * STUD, at.z + 10 * STUD);
+    hangs_together(&reg, &wg, "a bank", x, z);
+    let (world, _) = build_around(&reg, &wg, x, z);
+    let vault = crate::lattice::WorldBox {
+        min: I64Vec3::new(at.x, at.y - 10 * COURSE, at.z),
+        max: I64Vec3::new(at.x + 20 * STUD, at.y, at.z + 20 * STUD),
+    };
+    let mut gold = 0;
+    world.query(&reg, vault, |_, b| {
+        gold += (b.kind.colour == crate::colour::GOLD) as usize;
+    });
+    assert!(gold > 10, "only {gold} gold under the bank");
+}
+
 /// What far terrain is raised to is what's built near by: no building pops
 /// up or down when it comes into full detail.
 #[test]

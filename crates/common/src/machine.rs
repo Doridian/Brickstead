@@ -15,6 +15,7 @@ use crate::cable::{Cable, CableKind};
 use crate::kinetic::{self, Turning};
 use crate::power::{self, Circuit, Flow, Part, Role, Roles};
 use crate::shape::ShapeRegistry;
+use crate::sunlight::{self, Point};
 use crate::world::{Brick, World};
 
 pub struct Machine {
@@ -37,6 +38,9 @@ pub struct Machine {
     belts: Vec<(I64Vec3, I64Vec3)>,
     /// How far its bricks were moved onto the cells' grid.
     shift: I64Vec3,
+    /// Its solar panels: each one's part, what it makes in full sun, and
+    /// its studs, those under something of the vehicle's own shaded.
+    panels: Vec<(usize, f32, Vec<Point>)>,
     /// What the pilot held, and whether it was day, at the last step.
     input: power::Input,
     day: bool,
@@ -78,6 +82,23 @@ impl Machine {
             .flat_map(|(pos, s)| power::parts(reg, &roles, pos.origin(), s.iter().map(|(_, b)| b)))
             .collect();
         parts.extend(power::cable_parts(cables.iter().copied()));
+        let panels: Vec<(usize, f32, Vec<Point>)> = parts
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| {
+                let Role::Panel(most) = p.role else {
+                    return None;
+                };
+                let mut points: Vec<Point> = sunlight::points(p).collect();
+                for (pos, s) in world.sections() {
+                    sunlight::shade(reg, pos, s, &mut points);
+                }
+                Some((i, most, points))
+            })
+            .collect();
+        for (i, most, points) in &panels {
+            parts[*i].role = Role::Panel(most * sunlight::open_share(points));
+        }
         let circuit = power::circuit(&parts);
         let signals = vec![0.0; circuit.signals];
         let turning = parts
@@ -120,11 +141,49 @@ impl Machine {
             turning,
             belts,
             shift,
+            panels,
             input: power::Input::default(),
             day: true,
         };
         m.relive();
         m
+    }
+
+    /// The studs of its panels with nothing of its own over them, where
+    /// they were in the bricks it was made from.
+    pub fn skywards(&self) -> Vec<Point> {
+        let studs = self.panels.iter().flat_map(|p| &p.2);
+        studs
+            .filter(|p| !p.shaded)
+            .map(|p| Point {
+                at: p.at + self.shift,
+                shaded: false,
+            })
+            .collect()
+    }
+
+    /// Which of those (in the same order) something in the world is over
+    /// now: its panels make as much as they see of the sky.
+    pub fn shade(&mut self, studs: &[Point]) {
+        let mut studs = studs.iter();
+        let mut changed = false;
+        for (i, most, points) in &self.panels {
+            let own = points.iter().filter(|p| !p.shaded);
+            let open = own
+                .filter(|_| studs.next().is_some_and(|s| !s.shaded))
+                .count();
+            let role = Role::Panel(most * open as f32 / points.len().max(1) as f32);
+            changed |= self.parts[*i].role != role;
+            self.parts[*i].role = role;
+        }
+        if !changed {
+            return;
+        }
+        let (_, nets) = power::networks(&self.parts, |_| true);
+        for (f, n) in self.flows.iter_mut().zip(&nets) {
+            f.panels = n.panels;
+        }
+        self.relive();
     }
 
     fn relive(&mut self) {
@@ -280,6 +339,40 @@ mod tests {
     use crate::orientation::{Dir, Orientation};
     use crate::power::Key;
     use crate::shape::{BrickKind, Colour};
+
+    /// A vehicle's panel makes power while it sees the sky: not under
+    /// something of its own, nor once it's driven under something.
+    #[test]
+    fn panels_aboard_need_the_sky() {
+        let reg = ShapeRegistry::builtin();
+        let id = Orientation::IDENTITY;
+        let mut bricks = vec![
+            piece(&reg, "plate_4x4", colour::COPPER, id, [0, 0, 0]),
+            piece(&reg, "solar_panel_2x2", colour::DARK_BLUE, id, [0, 4, 0]),
+            piece(&reg, "battery_1x1", colour::BLACK, id, [20, 4, 20]),
+        ];
+        let fill = |m: &mut Machine| {
+            m.last = Some(0.4);
+            let was = m.fills()[0].1;
+            m.step(&power::Input::default(), 0.45);
+            m.fills()[0].1 - was
+        };
+        let empty = HashMap::from([(bricks[2].pos, 0.0)]);
+        let mut m = Machine::new(&reg, &bricks, &[], &empty);
+        assert!(fill(&mut m) > 0.0, "in the open");
+        let mut studs = m.skywards();
+        assert_eq!(studs.len(), 4);
+        studs.iter_mut().for_each(|s| s.shaded = true);
+        m.shade(&studs);
+        assert_eq!(fill(&mut m), 0.0, "in a garage");
+        studs.iter_mut().for_each(|s| s.shaded = false);
+        m.shade(&studs);
+        assert!(fill(&mut m) > 0.0, "out again");
+        bricks.push(piece(&reg, "brick_2x2", colour::RED, id, [0, 40, 0]));
+        let mut m = Machine::new(&reg, &bricks, &[], &empty);
+        assert!(m.skywards().is_empty());
+        assert_eq!(fill(&mut m), 0.0, "under its own roof");
+    }
 
     /// Every battery among `bricks` full.
     fn full(bricks: &[Brick]) -> HashMap<I64Vec3, f32> {

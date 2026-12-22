@@ -1,0 +1,129 @@
+//! What solar panels see of the sky (§5.2). A panel's sky is looked at
+//! when its section is, and again when something over it changes; for the
+//! panels of a vehicle being driven, every so often as it goes.
+//!
+//! What players have changed, and what's loaded, is looked at here and
+//! now. The rest is as generated, however far up: that's done on the
+//! threads that make terrain ahead (`ahead.rs`), if there are any.
+
+use std::collections::HashSet;
+
+use glam::{DVec3, IVec2};
+use superbrick_common::lattice::{SECTION_SIZE, SectionPos};
+use superbrick_common::sunlight::{self, Point};
+use superbrick_common::worldgen::realms::Layer;
+
+use crate::Server;
+use crate::ahead::{Panels, Skywards};
+
+/// Sections whose panels are looked at per tick.
+const PER_TICK: usize = 16;
+/// Ticks between looks at what's over a vehicle being driven.
+const VEHICLE_TICKS: u64 = 30;
+
+impl Server {
+    pub(crate) fn sunshine(&mut self) {
+        for _ in 0..PER_TICK {
+            let Some((pos, points)) = self.grid.next_unseen() else {
+                break;
+            };
+            if !self.look_up(Panels::Section(pos), points) {
+                // Being looked at already, or no room: later.
+                self.grid.look_up(pos);
+                break;
+            }
+        }
+        if !self.ticks.is_multiple_of(VEHICLE_TICKS) {
+            return;
+        }
+        for k in 0..self.constructs.len() {
+            let c = &self.constructs[k];
+            let Some(mut points) = c.machine.as_ref().map(|m| m.skywards()) else {
+                continue;
+            };
+            if points.is_empty() {
+                continue;
+            }
+            // Where they are now: on their side or upside down, they see
+            // nothing.
+            let (moved, turned) = self.physics.pose(c.body);
+            let centre = c.centre.as_dvec3();
+            let up = (turned * DVec3::Y).y > 0.2;
+            for p in &mut points {
+                let at = moved + turned * (p.at.as_dvec3() - centre);
+                p.at = at.ceil().as_i64vec3();
+                p.shaded = !up;
+            }
+            let id = c.id;
+            self.look_up(Panels::Construct(id), points);
+        }
+    }
+
+    /// Find what's over `of`'s panels: at once (`seen`), or as soon as a
+    /// thread has. False if it can't be done now.
+    fn look_up(&mut self, of: Panels, mut points: Vec<Point>) -> bool {
+        if (self.ahead.as_ref()).is_some_and(|a| !a.has_room_for_sun(of)) {
+            return false;
+        }
+        let skip = self.look_past_changes(&mut points);
+        if points.iter().all(|p| p.shaded) {
+            self.seen(of, &points);
+        } else if let Some(ahead) = &mut self.ahead {
+            ahead.ask_sun(of, Skywards { points, skip });
+        } else {
+            self.wg.shade(&self.reg, &mut points, &skip);
+            self.seen(of, &points);
+        }
+        true
+    }
+
+    /// Mark those of `points` that something changed, or loaded, is over.
+    /// Returns the sections looked at.
+    fn look_past_changes(&mut self, points: &mut [Point]) -> HashSet<SectionPos> {
+        let mut skip = HashSet::new();
+        let Some(lowest) = points.iter().map(|p| p.at.y).min() else {
+            return skip;
+        };
+        // As high as anyone's built over them, into the layer above too.
+        let layer = Layer::of(lowest.div_euclid(SECTION_SIZE as i64) as i32);
+        let from = sunlight::sections_over(points, i32::MAX).next();
+        let Some(from) = from.map(|p| p.0.y) else {
+            return skip;
+        };
+        let columns: HashSet<IVec2> = sunlight::sections_over(points, from)
+            .map(|p| IVec2::new(p.0.x, p.0.z))
+            .collect();
+        let mut top = i32::MIN;
+        for l in [Some(layer), layer.above()].into_iter().flatten() {
+            for &at in &columns {
+                top = top.max(self.built((l, at)).map_or(i32::MIN, |b| b.1));
+            }
+        }
+        for pos in sunlight::sections_over(points, top) {
+            if self.loaded.contains(&pos) {
+                if let Some(s) = self.world.section(pos) {
+                    sunlight::shade(&self.reg, pos, s, points);
+                }
+            } else if let Some(s) = self.load_saved(pos) {
+                sunlight::shade(&self.reg, pos, &s, points);
+            } else {
+                continue;
+            }
+            skip.insert(pos);
+        }
+        skip
+    }
+
+    /// `points` are `of`'s panels, and what's over them.
+    pub(crate) fn seen(&mut self, of: Panels, points: &[Point]) {
+        match of {
+            Panels::Section(pos) => self.grid.seen(pos, points),
+            Panels::Construct(id) => {
+                let c = self.constructs.iter_mut().find(|c| c.id == id);
+                if let Some(m) = c.and_then(|c| c.machine.as_mut()) {
+                    m.shade(points);
+                }
+            }
+        }
+    }
+}
