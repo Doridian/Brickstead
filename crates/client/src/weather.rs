@@ -73,6 +73,8 @@ pub struct View {
     pub gust: f32,
     /// How wet the ground is, 0 to 1.
     pub wet: f32,
+    /// How murky it is, 0 to 1: fog, and cloud hanging low.
+    pub murk: f32,
     /// How hard a snowstorm blows here, 0 to 1.
     pub blizzard: f32,
     /// What blows in it, or falls as snow does.
@@ -150,6 +152,22 @@ fn wander(t: f64, which: u64) -> f64 {
     let f = f * f * (3.0 - 2.0 * f);
     at(i) + (at(i + 1.0) - at(i)) * f
 }
+
+/// How murky it is at `clock`, 0 to 1: at times when it rains, and for a
+/// while after, when the land's still `wet`. Storms blow it away.
+fn murk(clock: f64, [_, rain, _, storm]: [f32; 4], wet: f32) -> f32 {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(v) = *FORCED_MURK {
+        return v;
+    }
+    let spell = smoothstep(0.42, 0.72, wander(clock / 240.0, 7)) as f32;
+    spell * rain.max(0.6 * wet) * (1.0 - 0.75 * storm)
+}
+
+/// Dev aid: SUPERBRICK_MURK=0..1 sets how murky it is.
+#[cfg(not(target_arch = "wasm32"))]
+static FORCED_MURK: std::sync::LazyLock<Option<f32>> =
+    std::sync::LazyLock::new(|| std::env::var("SUPERBRICK_MURK").ok()?.parse().ok());
 
 /// How hard a gust is on after `secs`, 0 to 1: mostly it's lighter, and now
 /// and then it's hard.
@@ -359,6 +377,7 @@ impl WeatherState {
                 gust: self.gust,
                 // (It's the land that's wet: not what's up in the realms.)
                 wet: wet as f32 * left,
+                murk: murk(clock.0, here, wet as f32) * left,
                 blizzard,
                 grit,
                 caps,
@@ -608,7 +627,7 @@ pub fn sky(mut sky: crate::sky::Sky, view: &View) -> (crate::sky::Sky, f32) {
     let f = view.lightning.light;
     sky.colour += Vec3::new(0.55, 0.6, 0.8) * f * 0.6;
     sky.ambient += f * 0.8;
-    (sky, 1.0 + 3.0 * rain)
+    (sky, 1.0 + 3.0 * rain + 9.0 * view.murk)
 }
 
 /// How hard the wind blows in `view`, 0 to 1, by its clouds, rain and

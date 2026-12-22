@@ -541,7 +541,9 @@ fn curtains(dir: vec3<f32>, scene: f32, jitter: f32, light: Light) -> Laid {
         haze += look_at((dir * t).xz).y * smoothstep(1500.0, 5000.0, t);
     }
     let a = 1.0 - exp(-haze / 6.0 * (below - start) * RAIN_HAZE);
-    return Laid(a * light.sky * 0.8, 1.0 - a);
+    // (In a fog all but the nearest is lost.)
+    let fog = (1.0 - exp(-0.25 * below * g.sky.w)) * smoothstep(0.0, 0.4, layers.glide.w);
+    return Laid(a * mix(light.sky * 0.8, light.haze, fog), 1.0 - a);
 }
 
 // Clouds among the sky islands: banks of them here and there, some higher
@@ -608,6 +610,68 @@ fn drifts(dir: vec3<f32>, scene: f32, jitter: f32, light: Light) -> Laid {
         let far = gone / seen;
         let shown = (1.0 - smoothstep(0.6 * DRIFTS_FAR, DRIFTS_FAR, far)) * g.realm.x;
         out.col = mix(out.col, light.haze * seen, lost(far)) * shown;
+        out.trans = 1.0 - seen * shown;
+    }
+    return out;
+}
+
+// Rags of cloud hanging low under the rain clouds when it's murky, about the
+// hills' tops and trailing down among them.
+const RAGS_AT = 2300.0;
+const RAGS_TALL = 850.0;
+const RAGS_FAR = 26000.0;
+
+fn rags(dir: vec3<f32>, scene: f32, jitter: f32, light: Light) -> Laid {
+    var out = Laid(vec3(0.0), 1.0);
+    let murk = layers.glide.w;
+    let cam_y = g.cloud_cam.y;
+    let slope = select(dir.y, 1e-4, abs(dir.y) < 1e-4);
+    let a = (RAGS_AT - 1.6 * RAGS_TALL - cam_y) / slope;
+    let b = (RAGS_AT + RAGS_TALL - cam_y) / slope;
+    var t = max(min(a, b), 0.0);
+    let t1 = min(max(a, b), min(scene, RAGS_FAR));
+    if t1 <= t {
+        return out;
+    }
+    t += jitter * (70.0 + t * 0.035);
+    var gone = 0.0;
+    for (var i = 0; i < 48; i++) {
+        if t >= t1 {
+            break;
+        }
+        let step = 70.0 + t * 0.035;
+        let rel = dir * t;
+        let p = vec3(layers.field.x + rel.x, cam_y + rel.y, layers.field.z + rel.z);
+        // (Whole numbers of tiles to the field, or they'd jump as it wraps.)
+        let map = map_at(p.xz * 4.0 / MAP_TILE);
+        let there = smoothstep(0.62 - 0.34 * murk, 0.95 - 0.34 * murk, 0.5 * map.g + 0.5 * map.r + 0.12);
+        let h = (p.y - RAGS_AT - (map.b - 0.5) * 700.0) / RAGS_TALL;
+        // Trailing further down than up.
+        let within = there * 1.35 - abs(h) * select(1.0, 0.7, h < 0.0);
+        if within > 0.0 {
+            let q = p / PUFF_TILE + vec3(0.0, -layers.glide.x, 0.0);
+            let billow = puff_at(q * 2.0).r * 0.55 + puff_at(q * 5.0).g * 0.45;
+            let d = clamp((within - (1.0 - billow) * 1.3) * 1.8, 0.0, 1.0)
+                * mix(0.15, 1.0, smoothstep(80.0, 1200.0, t));
+            if d > 0.003 {
+                let cut = 1.0 - exp(-d * step * 0.0028);
+                let col = light.sky * (0.52 + 0.16 * h + 0.3 * (billow - 0.5)) + light.colour * 0.12;
+                out.col += out.trans * cut * col;
+                gone += out.trans * cut * t;
+                out.trans *= 1.0 - cut;
+                if out.trans < 0.02 {
+                    break;
+                }
+            }
+        }
+        t += step;
+    }
+    let seen = 1.0 - out.trans;
+    if seen > 0.0 {
+        let shown = (1.0 - smoothstep(0.5 * RAGS_FAR, RAGS_FAR, gone / seen)) * smoothstep(0.0, 0.35, murk);
+        // (The fog's between them and the eye, as before all else.)
+        let fog = 1.0 - exp(-gone / seen * g.sky.w);
+        out.col = mix(out.col, haze_colour(dir) * seen, fog) * shown;
         out.trans = 1.0 - seen * shown;
     }
     return out;
@@ -805,6 +869,12 @@ fn fs_main(in: CloudOut) -> Found {
     let up = dir.y > 0.0;
     // Nearest first: the caps are under the heaps, the sheets over them.
     var out = curtains(dir, scene, jitter, light);
+    if layers.glide.w > 0.0 {
+        let low = rags(dir, scene, jitter, light);
+        if g.cloud_cam.y < CLOUD_BASE {
+            out = over(low, out);
+        }
+    }
     if g.realm.x > 0.0 {
         out = over(out, drifts(dir, scene, jitter, light));
     }

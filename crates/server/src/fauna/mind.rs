@@ -163,7 +163,10 @@ impl Fauna {
         suits: impl Fn(&super::Spot) -> bool,
     ) -> Option<DVec3> {
         let m = medium(species);
-        (0..9).find_map(|k| {
+        let body = species.body(Act::Idle, false);
+        // (The first there is, if there's none with room to turn round.)
+        let mut tight = None;
+        let found = (0..9).find_map(|k| {
             let d = match dir {
                 // Wider off it each time.
                 Some(d) => {
@@ -176,8 +179,18 @@ impl Fauna {
             let s = self.map.at(p).filter(|s| m.holds(s) && suits(s))?;
             // (Not up on somebody's house, nor down a hole.)
             let steep = (s.ground - from.y).abs() > 40.0 + 0.6 * far.1;
-            (!steep || species == Species::Duck).then(|| p.with_y(super::surface(species, &s)))
-        })
+            if steep && species != Species::Duck {
+                return None;
+            }
+            let p = p.with_y(super::surface(species, &s));
+            let look = super::Look::new(&self.map, p.y);
+            if (body.as_ref()).is_none_or(|b| super::body::roomy(&look, b, p)) {
+                return Some(p);
+            }
+            tight = tight.or(Some(p));
+            None
+        });
+        found.or(tight)
     }
 
     /// A place on top of a tree about `far` from `from`.
@@ -681,16 +694,21 @@ impl Fauna {
             }
             // Got nowhere for a while: look for a way, or give it up.
             let a = &mut self.animals[i];
+            if a.stuck > 90 {
+                // (The way it had is no good, either.)
+                a.way.clear();
+            }
             if a.stuck > 36
                 && let Some(aim) = a.aim
                 && a.mode == Mode::Foot
                 && a.way.is_empty()
             {
                 let (id, at, m) = (a.id, a.at, medium(a.species));
+                let wide = a.body().map_or(0.0, |b| super::body::width(&b));
                 a.stuck = 0;
                 if (a.pet.is_none() && a.rank > 0) || at.distance(aim) > 1600.0 {
                     a.aim = None;
-                } else if !self.finder.ask(id, m, at, aim) {
+                } else if !self.finder.ask(id, m, wide, at, aim) {
                     self.animals[i].stuck = 20;
                 }
             }

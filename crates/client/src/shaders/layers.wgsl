@@ -8,6 +8,7 @@ struct Layers {
     // The camera (x, z) in the cirrus' field, then in the puffs'.
     high: vec4<f32>,
     // How far (wrapping at 1) the billows have risen, and the aurora moved.
+    // w: how murky it is (0 to 1).
     glide: vec4<f32>,
     // The sun on screen, from the top left corner; z: how strong its rays
     // are, 0 for none. w: how far smoke has risen (wraps at 1).
