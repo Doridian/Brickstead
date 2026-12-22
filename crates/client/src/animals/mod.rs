@@ -438,13 +438,18 @@ impl Animal {
             Species::Coyote if new && self.act == Act::Howl => Some(Sound::Coyote),
             Species::Crow if new && self.act == Act::Bark => Some(Sound::Crow),
             Species::Fox if new && self.act == Act::Bark => Some(Sound::Bark),
-            Species::Bear if new && self.act == Act::Warn => Some(Sound::Growl),
+            Species::Bear | Species::Lion | Species::Tiger if new && self.act == Act::Warn => {
+                Some(Sound::Growl)
+            }
+            Species::Lion if new && self.act == Act::Howl => Some(Sound::Growl),
             Species::Duck if self.info.young => often(9.0).then_some(Sound::Duckling),
             Species::Duck => often(24.0).then_some(Sound::Quack),
             _ if self.act == Act::Sleep => None,
             Species::Songbird => often(25.0).then_some(Sound::Songbird),
             Species::Parrot => often(25.0).then_some(Sound::Parrot),
             Species::Cat => often(35.0).then_some(Sound::Cat),
+            // (Mostly they're quiet.)
+            s if s.big_cat() => often(90.0).then_some(Sound::Growl),
             Species::Deer => often(50.0).then_some(Sound::Deer),
             Species::Raccoon => often(35.0).then_some(Sound::Raccoon),
             Species::Squirrel => often(30.0).then_some(Sound::Squirrel),
@@ -574,6 +579,7 @@ impl Animal {
         let reach = match species {
             Species::Deer => -1.95,
             Species::Bear => -0.75,
+            s if s.big_cat() => -0.9,
             Species::Wolf | Species::Coyote => -0.95,
             Species::Squirrel => -0.4,
             _ => -0.8,
@@ -584,6 +590,8 @@ impl Animal {
             Species::Squirrel | Species::Bear => 0.0,
             Species::Deer => -0.5,
             Species::Wolf | Species::Coyote => -0.95,
+            // Hanging, the end curled up.
+            s if s.big_cat() => -0.75,
             _ => -0.6,
         };
         let stand = Held {
@@ -609,6 +617,8 @@ impl Animal {
                     // A deer's white flag goes up: danger! Others tuck
                     // theirs in.
                     (Act::Flee, Species::Deer) => 1.1,
+                    // (A cheetah steers with its.)
+                    (_, Species::Cheetah) => -0.1 + 0.25 * slow(0.6),
                     (Act::Flee, _) => at_ease - 0.35,
                     _ => at_ease * (1.0 - 0.8 * self.gallop),
                 },
@@ -1061,7 +1071,10 @@ impl Animal {
                         _ => {
                             let wag = match self.act {
                                 Act::Eat | Act::Bow => 0.4 * (t * 9.0).sin(),
-                                Act::Stalk if self.info.species == Species::Cat => {
+                                Act::Stalk
+                                    if self.info.species == Species::Cat
+                                        || self.info.species.big_cat() =>
+                                {
                                     0.4 * (t * 4.0).sin()
                                 }
                                 Act::Sleep => 0.0,
@@ -1304,6 +1317,11 @@ mod tests {
             (Species::Fox, Act::Huddle),
             (Species::Deer, Act::Huddle),
             (Species::Bear, Act::Drink),
+            (Species::Lion, Act::Idle),
+            (Species::Lion, Act::Sleep),
+            (Species::Cheetah, Act::Sit),
+            (Species::SnowLeopard, Act::Stalk),
+            (Species::Tiger, Act::Huddle),
             (Species::Crow, Act::Idle),
         ] {
             all.clear();

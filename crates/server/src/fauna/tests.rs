@@ -459,6 +459,9 @@ fn hunters_stalk_and_chase_and_never_catch_anything() {
         (Species::Coyote, Species::Raccoon, 0.0),
         (Species::Fox, Species::Crow, 0.3),
         (Species::Cat, Species::Crow, 0.3),
+        (Species::Cheetah, Species::Deer, 0.5),
+        (Species::Lion, Species::Deer, 0.0),
+        (Species::Panther, Species::Raccoon, 0.0),
     ] {
         let mut s = Scene::new(park(), DVec3::new(0.0, 0.0, 2300.0));
         let grown = |a: &[&Animal]| a.iter().all(|a| !a.young);
@@ -506,13 +509,87 @@ fn hunters_stalk_and_chase_and_never_catch_anything() {
     }
 }
 
+/// A pride lies about most of the day, and is up at night; the other big
+/// cats are by themselves, or with their young.
+#[test]
+fn lions_laze_by_day_in_prides_and_other_big_cats_live_alone() {
+    let awake = |day: f64| {
+        let mut s = Scene::new(park(), DVec3::new(0.0, 0.0, 1900.0));
+        s.now.day = day;
+        let g = s.put(Species::Lion, 0, DVec3::ZERO, |a| a.len() >= 3);
+        let grown = |v: u8| {
+            s.of(g)
+                .iter()
+                .filter(|a| !a.young && a.variant == v)
+                .count()
+        };
+        assert!(
+            grown(1) > grown(0) && grown(0) == 1,
+            "lionesses, and a lion"
+        );
+        let ticks = 30 * 1200;
+        let lies = (0..ticks).filter(|_| {
+            s.keep_up(g);
+            s.step();
+            s.f.groups[&g].mood.lies()
+        });
+        1.0 - lies.count() as f64 / ticks as f64
+    };
+    let (day, night) = (awake(0.5), awake(0.0));
+    assert!(
+        day < 0.45 && night > 0.6 && night > 1.6 * day,
+        "{day} {night}"
+    );
+    for species in Species::ALL.into_iter().filter(|s| s.big_cat()) {
+        if species == Species::Lion {
+            continue;
+        }
+        let mut s = Scene::new(meadow(), DVec3::new(0.0, 0.0, 1900.0));
+        for _ in 0..12 {
+            let g = s.put(species, 0, DVec3::ZERO, |_| true);
+            assert_eq!(s.of(g).iter().filter(|a| !a.young).count(), 1);
+            s.f.remove(|_| true);
+        }
+    }
+}
+
+/// A cheetah's faster than anything, but not for long, and sits a good
+/// while afterwards.
+#[test]
+fn a_cheetah_sprints_faster_than_anyone_and_soon_tires() {
+    let mut s = Scene::new(meadow(), DVec3::new(0.0, 0.0, 1900.0));
+    let h = s.put(Species::Cheetah, 0, DVec3::ZERO, |a| a.len() == 1);
+    s.put(Species::Deer, 0, DVec3::X * 900.0, |a| a.len() > 3);
+    let (mut most, mut ran, mut sat) = (0.0f64, 0, 0);
+    for _ in 0..30 * 120 {
+        let g = s.f.groups.get_mut(&h).unwrap();
+        if g.hunt.is_none() && ran == 0 {
+            (g.needs.hungry, g.needs.tired, g.hunts_at) = (1.0, 0.0, 0);
+        }
+        let rush = g.hunt.is_some_and(|h| h.rush);
+        s.step();
+        most = most.max(s.of(h)[0].speed);
+        ran += rush as usize;
+        sat += (ran > 0 && s.of(h)[0].act == Act::Sit) as usize;
+    }
+    assert!(most > Species::Deer.traits().run, "{most}");
+    assert!((10..30 * 5).contains(&ran), "{ran}");
+    assert!(sat > 30 * 6, "{sat}");
+}
+
 /// Kits, and a pack that's in the mood, chase, pounce and roll about.
 #[test]
 fn they_play_and_drink_and_do_a_bit_of_everything() {
     use std::collections::BTreeMap;
     // Half of it lake.
     let shore = || land(|x, _| if x < 0 { (-60, Some(-4)) } else { (0, None) });
-    for species in [Species::Wolf, Species::Fox, Species::Coyote, Species::Bear] {
+    for species in [
+        Species::Wolf,
+        Species::Fox,
+        Species::Coyote,
+        Species::Bear,
+        Species::Lion,
+    ] {
         let mut s = Scene::new(shore(), DVec3::new(300.0, 0.0, 2300.0));
         s.now.day = if species.nocturnal() { 0.0 } else { 0.5 };
         let g = s.put(species, 0, DVec3::new(200.0, 0.0, 0.0), |a| a.len() > 2);

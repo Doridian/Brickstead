@@ -33,6 +33,9 @@ fn pace(species: Species) -> Pace {
         // (To wash what they've found.)
         Raccoon => (50.0, 75.0, 110.0, 80.0),
         Cat => (70.0, 240.0, 80.0, 70.0),
+        // Not often, but then they mean it.
+        Lion => (150.0, 260.0, 180.0, 140.0),
+        Cougar | SnowLeopard | Cheetah | Tiger | Panther => (100.0, 200.0, 160.0, 60.0),
         _ => (60.0, 240.0, 95.0, 70.0),
     };
     Pace {
@@ -93,7 +96,9 @@ impl Needs {
             go(&mut self.tired, true, 8.0 + 60.0 * own, 1.0);
         } else {
             // Naps by day, and up and about between them.
-            let (up, down) = (50.0 + 70.0 * own, 70.0 + 80.0 * own);
+            // (Lions hardly bother with the second.)
+            let lazy = if species == Species::Lion { 2.5 } else { 1.0 };
+            let (up, down) = (50.0 + 70.0 * own, lazy * (70.0 + 80.0 * own));
             go(&mut self.tired, mood != Mood::Sleep, up, down);
         }
         go(&mut self.soaked, wet, 4.0 + 12.0 * own, 8.0 + 20.0 * own);

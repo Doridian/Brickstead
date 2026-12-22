@@ -13,8 +13,21 @@ use super::mind::{act, face, go, halt, hunts};
 use super::way::{ahead, towards};
 use super::{Fauna, Group, Hunt, Mode, Mood, Now, Peek, Spot, medium};
 
-/// As near (units) as anyone gets to what they're after.
-const MISSES: f64 = 32.0;
+/// As near (units) as `hunter` gets to `prey`.
+fn misses(hunter: Species, prey: Species) -> f64 {
+    (hunter.traits().long + prey.traits().long).max(32.0)
+}
+
+/// How long (seconds) `hunter` can run flat out, and how long it sits
+/// after that.
+fn sprint(hunter: Species) -> ((f64, f64), (f64, f64)) {
+    match hunter {
+        // The fastest there is, and soon out of breath.
+        Species::Cheetah => ((2.5, 3.5), (14.0, 22.0)),
+        s if s.big_cat() => ((3.0, 5.0), (7.0, 12.0)),
+        _ => ((4.0, 7.0), (5.0, 9.0)),
+    }
+}
 
 /// Whether there's something over one's head there.
 fn covered(s: &Spot) -> bool {
@@ -27,6 +40,7 @@ fn notices(hunter: Species) -> f64 {
         Species::Wolf => 2200.0,
         Species::Coyote => 1100.0,
         Species::Fox | Species::Cat => 800.0,
+        s if s.big_cat() => 1500.0,
         _ => 0.0,
     }
 }
@@ -35,7 +49,7 @@ fn notices(hunter: Species) -> f64 {
 /// those that never quite do.
 fn playful(species: Species, any_young: bool) -> bool {
     use Species::*;
-    any_young || matches!(species, Wolf | Coyote | Fox | Raccoon | Cat)
+    any_young || matches!(species, Wolf | Coyote | Fox | Raccoon | Cat | Lion)
 }
 
 impl Fauna {
@@ -51,7 +65,8 @@ impl Fauna {
     ) {
         use Species::*;
         g.hunt = None;
-        let howls = matches!(g.species, Wolf | Coyote);
+        // (Lions roar.)
+        let howls = matches!(g.species, Wolf | Coyote | Lion);
         if howls
             && now.night()
             && pressing.is_none()
@@ -101,7 +116,8 @@ impl Fauna {
             }
             Mood::Travel => {
                 let far = match g.species {
-                    Wolf => (500.0, 1200.0),
+                    Wolf | Tiger | Cheetah => (500.0, 1200.0),
+                    Cougar | SnowLeopard | Panther => (400.0, 1000.0),
                     Coyote => (350.0, 1000.0),
                     Bear => (200.0, 700.0),
                     Deer => (180.0, 520.0),
@@ -169,18 +185,24 @@ impl Fauna {
                 // Seen, or near enough.
                 if !h.rush && (d < 0.55 * fear || p.act == Act::Flee) && d < 1.5 * fear {
                     h.rush = true;
-                    h.until = now.tick + self.rng.secs(4.0, 7.0);
+                    let long = sprint(g.species).0;
+                    h.until = now.tick + self.rng.secs(long.0, long.1);
                 }
                 let flies = p.species == Species::Butterfly;
                 let away = p.mode != Mode::Foot && !flies;
                 let wet = self.map.at(p.at).is_none_or(|s| s.depth() > 5.0);
-                away || wet || d > 1.3 * notices(g.species) || (h.rush && d < MISSES)
+                away || wet
+                    || d > 1.3 * notices(g.species)
+                    || (h.rush
+                        && (self.peeks.iter().filter(|o| o.group == p.group))
+                            .any(|o| o.at.distance(at) < misses(g.species, p.species)))
             }
             _ => true,
         };
         if over || now.tick >= h.until {
             // They sit down to get their breath back, and leave it at that.
-            g.turn_to(Mood::Rest, at, now.tick + self.rng.secs(5.0, 9.0));
+            let long = sprint(g.species).1;
+            g.turn_to(Mood::Rest, at, now.tick + self.rng.secs(long.0, long.1));
             g.hunt = None;
             g.needs.hungry *= 0.3;
             g.hunts_at = now.tick + self.rng.secs(60.0, 150.0);
@@ -346,10 +368,17 @@ impl Fauna {
     /// pack spreads out.
     pub(super) fn hunt(&mut self, i: usize, g: &Group, now: Now) {
         let prey = g.hunt.and_then(|h| Some((h, *self.slots.get(&h.prey)?)));
-        let Some((h, p)) = prey.and_then(|(h, k)| Some((h, *self.peeks.get(k)?))) else {
+        let Some((h, mut p)) = prey.and_then(|(h, k)| Some((h, *self.peeks.get(k)?))) else {
             return;
         };
         let a = &self.animals[i];
+        if h.rush {
+            // After whichever of them's nearest by now, not over it.
+            let family = self.peeks.iter().filter(|o| o.group == p.group);
+            let off = |o: &&Peek| o.at.distance_squared(a.at);
+            let near = family.min_by(|x, y| off(x).total_cmp(&off(y)));
+            p = near.copied().unwrap_or(p);
+        }
         let (at, rank, id) = (a.at, a.rank as f64, a.id as u64);
         let t = a.species.traits();
         if a.young {
@@ -359,30 +388,31 @@ impl Fauna {
         let d = (p.at - at).with_y(0.0);
         let far = d.length();
         let small = p.species.traits().tall < 20.0;
+        let miss = misses(a.species, p.species);
         let a = &mut self.animals[i];
         if h.rush {
-            if far < 60.0 && small {
+            if small && far < 60.0 && far > miss {
                 // A jump, and it's gone.
                 face(a, p.at);
-                a.aim = Some(at + d.normalize_or_zero() * (far - 0.7 * MISSES).max(4.0));
+                a.aim = Some(at + d.normalize_or_zero() * (far - 0.7 * miss).max(4.0));
                 a.pace = t.run;
                 act(a, Act::Pounce, now, 17);
                 return;
             }
             a.act = Act::Idle;
-            if far < MISSES {
+            if far < miss {
                 // It's run right at them: out of its way.
                 go(a, at - d.normalize_or_zero() * 60.0, 0.6 * t.run);
                 return;
             }
-            if far < 1.5 * MISSES {
+            if far < 1.5 * miss {
                 face(a, p.at);
                 return;
             }
             // Never quite up to it, however slow it is.
             let side = d.normalize_or_zero().cross(DVec3::Y) * a.side * 22.0 * rank;
-            let to = p.at + side - d.normalize_or_zero() * MISSES;
-            let pace = p.speed + 1.5 * (far - 2.0 * MISSES);
+            let to = p.at + side - d.normalize_or_zero() * miss;
+            let pace = p.speed + 1.5 * (far - 2.0 * miss);
             go(a, to, pace.clamp(0.5 * t.walk, 0.97 * t.run));
             return;
         }

@@ -56,6 +56,8 @@ const FIRST: f64 = 800.0;
 const FILLING: u64 = 20 * 30;
 /// Groups further than this from every player are gone.
 const GONE: f64 = 4700.0;
+/// Ground from here up (units) is mountains.
+const HIGH: f64 = 1100.0;
 /// Faster than this (units a second) a player's only passing by.
 const PASSING: f64 = 900.0;
 /// A changed tile is made again after this long at the earliest (ticks).
@@ -658,6 +660,7 @@ impl Fauna {
                 (Songbird, 1, 3),
                 (Bee, 0, 1),
                 (Cat, 0, 1),
+                (Cougar, 0, 1),
             ],
             Biome::Autumn => &[
                 (Bear, 0, 2),
@@ -683,13 +686,23 @@ impl Fauna {
                 (Deer, 2, 3),
                 (Squirrel, 0, 3),
                 (Fox, 1, 1),
+                (Cougar, 0, 1),
             ],
-            Biome::Snowy => &[(Wolf, 1, 3), (Deer, 2, 3), (Fox, 1, 2), (Bear, 2, 1)],
+            Biome::Snowy => &[
+                (Wolf, 1, 3),
+                (Deer, 2, 3),
+                (Fox, 1, 2),
+                (Bear, 2, 1),
+                (SnowLeopard, 0, 1),
+            ],
             Biome::Arctic => &[(Bear, 2, 3), (Fox, 1, 3), (Wolf, 1, 1)],
             Biome::Jungle | Biome::Rainforest => &[
                 (Parrot, 0, 3),
                 (Parrot, 1, 2),
                 (Parrot, 2, 3),
+                (Tiger, 0, 1),
+                (Panther, 0, 1),
+                (Panther, 2, 1),
                 (Cat, 1, 2),
                 (Butterfly, 1, 4),
             ],
@@ -698,12 +711,16 @@ impl Fauna {
                 (Parrot, 1, 2),
                 (Butterfly, 0, 4),
                 (Cat, 1, 1),
+                (Panther, 1, 1),
             ],
-            Biome::Desert | Biome::Badlands => &[(Fox, 2, 3), (Cat, 2, 3), (Coyote, 1, 3)],
+            Biome::Desert => &[(Fox, 2, 3), (Cat, 2, 3), (Coyote, 1, 3)],
+            Biome::Badlands => &[(Fox, 2, 6), (Cat, 2, 6), (Coyote, 1, 6), (Cougar, 0, 1)],
             Biome::Steppe => &[
                 (Deer, 0, 4),
                 (Wolf, 0, 1),
                 (Coyote, 0, 3),
+                (Lion, 0, 1),
+                (Cheetah, 0, 1),
                 (Crow, 0, 2),
                 (Fox, 0, 2),
                 (Songbird, 2, 3),
@@ -725,6 +742,11 @@ impl Fauna {
                 (Fox, 0, 1),
             ],
         };
+        // Up in the mountains there are the cats that climb.
+        if s.ground > HIGH && self.rng.chance(0.12) {
+            let cold = superbrick_common::weather::snow(seed, p, None) > 0.5;
+            return Some(if cold { (SnowLeopard, 0) } else { (Cougar, 0) });
+        }
         // Day's animals aren't out at night, but some do sleep in sight.
         let weight = |&(s, _, w): &(Species, u8, u32)| match s {
             Butterfly | Bee | Songbird | Crow if night => 0,
@@ -752,6 +774,14 @@ impl Fauna {
             Bear if rng.chance(0.4) => (vec![variant], two(rng, 1, 2)),
             Bear | Cat => (vec![variant], 0),
             Wolf => (vec![variant; two(rng, 3, 5)], 0),
+            // A pride: lionesses, their cubs, and a lion.
+            Lion if variant == 0 => (vec![1, 1, 0], two(rng, 0, 2)),
+            Lion => (vec![1, 1, 1, 0], 0),
+            // The others by themselves, or with their young.
+            Cougar | SnowLeopard | Cheetah | Tiger if rng.chance(0.25) => {
+                (vec![variant], two(rng, 1, 2))
+            }
+            Cougar | SnowLeopard | Cheetah | Tiger | Panther => (vec![variant], 0),
             // By themselves, in twos, and in small packs.
             Coyote => match rng.below(6) {
                 0 | 1 => (vec![variant], 0),
@@ -836,6 +866,7 @@ impl Fauna {
         let child = match species {
             Deer => variant & !1,
             Duck => 0,
+            Lion => 1,
             _ => variant,
         };
         for (k, v) in (old.iter().map(|&v| (v, false)))

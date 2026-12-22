@@ -76,6 +76,8 @@ pub(super) fn hunts(hunter: Species, prey: Species) -> f64 {
     match (hunter, prey) {
         (Wolf, Deer) => 900.0,
         (Bear, Deer) => 420.0,
+        (Cougar | SnowLeopard | Cheetah | Lion | Tiger | Panther, Deer) => 700.0,
+        (Cougar | SnowLeopard | Panther, Raccoon | Squirrel | Duck) => 250.0,
         (Coyote, Fox | Cat | Raccoon) => 420.0,
         (Coyote, Songbird | Squirrel | Duck | Crow) => 220.0,
         (Fox | Cat, Songbird | Squirrel | Duck | Crow) => 170.0,
@@ -107,7 +109,7 @@ fn gap(s: Species, young: bool) -> f64 {
         (Species::Duck, true) => 9.0,
         (Species::Duck, false) => 17.0,
         (Species::Raccoon, _) => 17.0,
-        (Species::Bear, _) => 38.0,
+        (Species::Bear | Species::Lion, _) => 38.0,
         (Species::Wolf, _) => 38.0,
         (Species::Coyote, false) => 34.0,
         _ => 26.0,
@@ -453,7 +455,8 @@ impl Fauna {
         }
         let Some((from, d)) = threat else {
             // Big ones stop and look at who's there.
-            let looks = matches!(g.species, Wolf | Coyote | Bear | Deer | Fox | Raccoon);
+            let looks = matches!(g.species, Wolf | Coyote | Bear | Deer | Fox | Raccoon)
+                || g.species.big_cat();
             if watched.is_some() && looks {
                 if g.mood.calm() && now.tick >= g.since {
                     let long = self.rng.secs(3.0, 5.0);
@@ -474,7 +477,8 @@ impl Fauna {
         let away = (at - from).with_y(0.0).normalize_or(DVec3::X);
         let (near, far) = match g.species {
             Deer | Wolf | Coyote => (900.0, 1500.0),
-            Bear | Fox | Cat | Raccoon => (500.0, 900.0),
+            Bear | Fox | Cat | Raccoon | Lion => (500.0, 900.0),
+            Cougar | SnowLeopard | Cheetah | Tiger | Panther => (700.0, 1200.0),
             Parrot => (600.0, 1500.0),
             Songbird | Crow => (200.0, 900.0),
             Duck => (260.0, 460.0),
@@ -704,7 +708,7 @@ impl Fauna {
             Bee => self.bee(i, g, now),
             Butterfly => self.butterfly(i, g, now),
             Hive => {}
-            Bear | Wolf | Coyote | Fox | Raccoon | Cat | Deer => self.beast(i, g, now),
+            _ => self.beast(i, g, now),
         }
     }
 
@@ -1350,6 +1354,8 @@ impl Fauna {
             // Big ones go, but don't run unless they must.
             let pace = match species {
                 Bear if near > 160.0 => 1.7 * t.walk,
+                // (Lions don't run from anyone.)
+                Lion | Tiger if near > 220.0 => 1.7 * t.walk,
                 Wolf | Coyote if near > 380.0 => 1.7 * t.walk,
                 _ => t.run * if young { 0.92 } else { 1.0 },
             };
@@ -1426,7 +1432,7 @@ impl Fauna {
                         Act::Warn
                     };
                 }
-                Wolf | Coyote if rank < 2 && d < 1.25 * t.shy => {
+                Wolf | Coyote | Lion | Tiger if rank < 2 && !young && d < 1.25 * t.shy => {
                     face(a, from);
                     a.act = Act::Warn;
                 }
@@ -1622,6 +1628,10 @@ impl Fauna {
         halt(a);
         let what = match species {
             Cat => [Act::Sit, Act::Wash, Act::Alert, Act::Forage][self.rng.below(4)],
+            // (They don't graze.)
+            s if s.big_cat() => {
+                [Act::Sit, Act::Wash, Act::Alert, Act::Alert, Act::Forage][self.rng.below(5)]
+            }
             Raccoon => [Act::Forage, Act::Forage, Act::Sit][self.rng.below(3)],
             _ => Act::Forage,
         };

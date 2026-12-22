@@ -14,6 +14,12 @@ pub enum Species {
     Fox,
     Raccoon,
     Cat,
+    Cougar,
+    SnowLeopard,
+    Cheetah,
+    Lion,
+    Tiger,
+    Panther,
     Squirrel,
     Deer,
     Duck,
@@ -50,13 +56,19 @@ pub struct Traits {
 }
 
 impl Species {
-    pub const ALL: [Species; 17] = [
+    pub const ALL: [Species; 23] = [
         Self::Bear,
         Self::Wolf,
         Self::Coyote,
         Self::Fox,
         Self::Raccoon,
         Self::Cat,
+        Self::Cougar,
+        Self::SnowLeopard,
+        Self::Cheetah,
+        Self::Lion,
+        Self::Tiger,
+        Self::Panther,
         Self::Squirrel,
         Self::Deer,
         Self::Duck,
@@ -79,6 +91,13 @@ impl Species {
             Self::Fox => &["fox", "arctic fox", "desert fox"],
             Self::Raccoon => &["raccoon"],
             Self::Cat => &["wild cat", "ocelot", "sand cat"],
+            Self::Cougar => &["cougar"],
+            Self::SnowLeopard => &["snow leopard"],
+            Self::Cheetah => &["cheetah"],
+            // The males have manes.
+            Self::Lion => &["lion", "lioness"],
+            Self::Tiger => &["tiger"],
+            Self::Panther => &["black panther", "leopard", "jaguar"],
             Self::Squirrel => &["red squirrel", "grey squirrel"],
             // Of each kind, a hind and a stag.
             Self::Deer => &["deer", "stag", "reindeer", "reindeer bull"],
@@ -103,6 +122,11 @@ impl Species {
             (Self::Coyote, true) => "coyote pup",
             (Self::Fox, true) => "fox kit",
             (Self::Raccoon, true) => "raccoon kit",
+            (Self::Cougar, true) => "cougar cub",
+            (Self::SnowLeopard, true) => "snow leopard cub",
+            (Self::Cheetah, true) => "cheetah cub",
+            (Self::Lion, true) => "lion cub",
+            (Self::Tiger, true) => "tiger cub",
             _ => self
                 .variants()
                 .get(variant as usize)
@@ -146,6 +170,13 @@ impl Species {
             Self::Fox => t(14.0, 12.0, 48.0, 190.0, 13, 24, 4, 520.0, Some(4)),
             Self::Raccoon => t(12.0, 9.0, 34.0, 120.0, 13, 24, 5, 330.0, Some(3)),
             Self::Cat => t(13.0, 10.0, 40.0, 200.0, 13, 36, 2, 420.0, Some(4)),
+            // (Those that don't live here in life do keep off people, too.)
+            Self::Cougar => t(28.0, 21.0, 50.0, 235.0, 13, 40, 4, 620.0, None),
+            Self::SnowLeopard => t(25.0, 20.0, 46.0, 225.0, 13, 48, 4, 700.0, None),
+            Self::Cheetah => t(30.0, 21.0, 55.0, 420.0, 13, 24, 4, 640.0, None),
+            Self::Lion => t(35.0, 27.0, 44.0, 235.0, 13, 24, 6, 420.0, None),
+            Self::Tiger => t(34.0, 28.0, 46.0, 230.0, 13, 30, 40, 460.0, None),
+            Self::Panther => t(27.0, 21.0, 46.0, 230.0, 13, 36, 6, 600.0, None),
             Self::Squirrel => t(8.0, 5.0, 65.0, 160.0, 13, 24, 1, 330.0, None),
             Self::Deer => t(36.0, 18.0, 40.0, 260.0, 13, 24, 6, 850.0, None),
             Self::Duck => t(9.0, 6.0, 26.0, 85.0, 13, 24, 4000, 300.0, None),
@@ -169,7 +200,29 @@ impl Species {
     pub fn nocturnal(self) -> bool {
         matches!(
             self,
-            Self::Wolf | Self::Coyote | Self::Raccoon | Self::Fox | Self::Cat
+            Self::Wolf
+                | Self::Coyote
+                | Self::Raccoon
+                | Self::Fox
+                | Self::Cat
+                | Self::Cougar
+                | Self::SnowLeopard
+                | Self::Lion
+                | Self::Tiger
+                | Self::Panther
+        )
+    }
+
+    /// The big cats: rare, and nobody's pets.
+    pub fn big_cat(self) -> bool {
+        matches!(
+            self,
+            Self::Cougar
+                | Self::SnowLeopard
+                | Self::Cheetah
+                | Self::Lion
+                | Self::Tiger
+                | Self::Panther
         )
     }
 
