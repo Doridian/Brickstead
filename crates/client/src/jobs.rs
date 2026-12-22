@@ -118,6 +118,7 @@ mod native {
                     thread::Builder::new()
                         .name(format!("worker-{i}"))
                         .spawn(move || {
+                            give_way();
                             loop {
                                 // Hold the lock only while taking a job.
                                 let job = jobs.lock().expect("job queue poisoned").recv();
@@ -163,6 +164,20 @@ mod native {
             let done: Vec<_> = self.done.try_iter().collect();
             self.in_flight -= done.len();
             done
+        }
+    }
+
+    /// Have this thread run only when those that make the frame don't need
+    /// the processor: there's one of these for nearly every core.
+    fn give_way() {
+        #[cfg(target_os = "linux")]
+        {
+            // SAFETY: plain system calls on this thread; 0 is itself. (On
+            // Linux niceness is each thread's own.)
+            let failed = unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 10) } != 0;
+            if failed {
+                log::debug!("workers run as eagerly as the rest");
+            }
         }
     }
 

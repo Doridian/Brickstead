@@ -123,6 +123,8 @@ pub struct Terrain {
     world: World,
     /// Top section of each column the server has announced.
     columns: HashMap<Slab, i32>,
+    /// Columns the server has let go of, to be forgotten.
+    going: HashSet<Slab>,
     /// Sections received but not yet handed to a job.
     incoming: VecDeque<(SectionPos, SectionData)>,
     /// Generate or decode jobs in flight.
@@ -239,6 +241,7 @@ impl Terrain {
             constructs: HashMap::new(),
             world: World::new(),
             columns: HashMap::new(),
+            going: HashSet::new(),
             incoming: VecDeque::new(),
             loading: HashSet::new(),
             known: HashSet::new(),
@@ -265,6 +268,13 @@ impl Terrain {
     }
 
     pub fn handle(&mut self, msg: ServerMsg, emit: &mut impl FnMut(TerrainEvent)) {
+        // Columns are forgotten many at a time, moving about: together,
+        // before anything else is heard.
+        if let ServerMsg::ForgetColumn { x, z, layer } = msg {
+            self.going.insert((layer, IVec2::new(x, z)));
+            return;
+        }
+        self.forget_going(emit);
         match msg {
             ServerMsg::Column { x, z, top, layer } => {
                 self.columns.insert((layer, IVec2::new(x, z)), top);
@@ -312,9 +322,6 @@ impl Terrain {
                 for s in pipes {
                     self.relight(s);
                 }
-            }
-            ServerMsg::ForgetColumn { x, z, layer } => {
-                self.forget((layer, IVec2::new(x, z)), emit);
             }
             ServerMsg::Edit {
                 section,
@@ -459,7 +466,9 @@ impl Terrain {
                 );
                 self.out(TerrainEvent::ConstructGone(id), emit);
             }
-            ServerMsg::Welcome { .. }
+            // (Seen to above.)
+            ServerMsg::ForgetColumn { .. }
+            | ServerMsg::Welcome { .. }
             | ServerMsg::Players(_)
             | ServerMsg::Names(_)
             | ServerMsg::Kicked(_)
@@ -1141,7 +1150,8 @@ impl Terrain {
     }
 
     fn resync(&mut self, col: Slab, emit: &mut impl FnMut(TerrainEvent)) {
-        self.forget(col, emit);
+        self.going.insert(col);
+        self.forget_going(emit);
         self.outbox.push(ClientMsg::Resend {
             x: col.1.x,
             z: col.1.y,
@@ -1149,9 +1159,14 @@ impl Terrain {
         });
     }
 
-    fn forget(&mut self, col: Slab, emit: &mut impl FnMut(TerrainEvent)) {
-        self.columns.remove(&col);
-        let here = |p: &SectionPos| column(*p) == col;
+    /// Forget the columns that are `going`.
+    fn forget_going(&mut self, emit: &mut impl FnMut(TerrainEvent)) {
+        if self.going.is_empty() {
+            return;
+        }
+        let going = std::mem::take(&mut self.going);
+        self.columns.retain(|col, _| !going.contains(col));
+        let here = |p: &SectionPos| going.contains(&column(*p));
         self.incoming.retain(|(p, _)| !here(p));
         // In-flight jobs for it are discarded when they finish.
         self.loading.retain(|p| !here(p));
@@ -1214,6 +1229,7 @@ impl Terrain {
     /// Collect finished jobs and queue more, nearest the camera first.
     /// Inline job runners (the browser, for now) spend up to `budget`.
     pub fn update(&mut self, cam: DVec3, budget: Duration, mut emit: impl FnMut(TerrainEvent)) {
+        self.forget_going(&mut emit);
         for done in self.jobs.poll(budget) {
             match done {
                 Done::Generated(pos, section, roof) => {

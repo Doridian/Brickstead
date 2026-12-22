@@ -4719,6 +4719,7 @@ dependencies = [
  "gilrs",
  "glam 0.34.4",
  "js-sys",
+ "libc",
  "log",
  "png",
  "pollster",

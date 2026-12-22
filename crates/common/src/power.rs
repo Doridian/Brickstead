@@ -593,6 +593,14 @@ impl Roles {
         Self { shapes }
     }
 
+    /// Whether bricks of `shape` show how they are: lit, or how full.
+    pub fn is_shown(&self, shape: ShapeId) -> bool {
+        matches!(
+            self.shapes.get(&shape),
+            Some(Role::Lamp | Role::Fiber | Role::Battery(_))
+        )
+    }
+
     /// Whether bricks of `shape` are batteries.
     pub fn is_battery(&self, shape: ShapeId) -> bool {
         matches!(self.shapes.get(&shape), Some(Role::Battery(_)))

@@ -15,11 +15,14 @@ use superbrick_common::colour;
 use superbrick_common::lattice::SectionPos;
 use superbrick_common::power::{Role, Roles};
 use superbrick_common::section::{Section, SectionBrick};
-use superbrick_common::shape::{Colour, ShapeRegistry};
+use superbrick_common::shape::{Colour, ShapeId, ShapeRegistry};
 
 /// What a section was when it was last looked at: its address, version
 /// and brick count.
 type Seen = (usize, u64, usize);
+
+/// A section as drawn, and as of how many `changes`.
+type Drawn = (u64, Arc<Section>);
 
 /// Lamps and light pipes that went on or off.
 #[derive(Debug, Default, PartialEq)]
@@ -37,14 +40,30 @@ pub struct Power {
     levels: HashMap<I64Vec3, u8>,
     /// Logic parts not at rest, and how they look (`PartLook`).
     looks: HashMap<I64Vec3, u32>,
-    /// Whether each section has lamps or light pipes, as it was.
-    drawn: HashMap<SectionPos, (Seen, bool)>,
+    /// By shape: whether it's drawn as the server says it is.
+    told: Vec<bool>,
+    /// Each section as last drawn: what it was then, and if it has lamps,
+    /// light pipes and the like, when that was (`changes`) and how they
+    /// looked. It's asked for again for each of its neighbours.
+    drawn: HashMap<SectionPos, (Seen, Option<Drawn>)>,
+    /// How many times the server's word has changed anything.
+    changes: u64,
 }
 
 impl Power {
     pub fn new(reg: &ShapeRegistry) -> Self {
+        let roles = Roles::new(reg);
+        let told = (0..reg.len() as u16)
+            .map(ShapeId)
+            .map(|id| {
+                let looks = reg.get(id).and_then(|s| s.paint.as_ref());
+                roles.is_shown(id) || looks.is_some_and(|p| !p.looks.is_empty())
+            })
+            .collect();
         Self {
-            roles: Roles::new(reg),
+            told,
+            changes: 0,
+            roles,
             lamps: HashSet::new(),
             pipes: HashMap::new(),
             levels: HashMap::new(),
@@ -92,6 +111,7 @@ impl Power {
         }
         changed.sort_unstable_by_key(|p| p.to_array());
         changed.dedup();
+        self.changes += 1;
         Toggled {
             lamps: apply(&mut self.lamps, reset, lamps),
             pipes: changed,
@@ -116,6 +136,7 @@ impl Power {
                 changed.push(p);
             }
         }
+        self.changes += 1;
         changed
     }
 
@@ -138,6 +159,7 @@ impl Power {
                 changed.push(p);
             }
         }
+        self.changes += 1;
         changed
     }
 
@@ -159,25 +181,24 @@ impl Power {
             section.version(),
             section.len(),
         );
-        let roles = &self.roles;
-        let has = match self.drawn.get(&pos) {
-            Some(&(s, has)) if s == seen => has,
-            _ => {
+        let known = self.drawn.get(&pos).filter(|(s, _)| *s == seen);
+        match known {
+            Some((_, None)) => return section.clone(),
+            Some((_, Some((then, drawn)))) if *then == self.changes => return drawn.clone(),
+            Some(_) => {}
+            None => {
                 let has = section.iter().any(|(_, b)| {
-                    matches!(
-                        roles.of(&b),
-                        Some(Role::Lamp | Role::Fiber | Role::Battery(_))
-                    ) || looks(reg, &b)
+                    let told = self.told.get(b.kind.shape.0 as usize);
+                    b.kind.colour == colour::LAMP || told.is_some_and(|&t| t)
                 }) || section.cables().iter().any(|c| c.kind == CableKind::Fiber);
-                self.drawn.insert(pos, (seen, has));
-                has
+                if !has {
+                    self.drawn.insert(pos, (seen, None));
+                    return section.clone();
+                }
             }
-        };
-        if !has {
-            return section.clone();
         }
         let (lamps, levels, looks) = (&self.lamps, &self.levels, &self.looks);
-        recolour(
+        let drawn = recolour(
             &self.roles,
             reg,
             pos,
@@ -186,7 +207,10 @@ impl Power {
             &self.pipes,
             &|p| levels.get(&p).copied(),
             &|p| looks.get(&p).copied(),
-        )
+        );
+        self.drawn
+            .insert(pos, (seen, Some((self.changes, drawn.clone()))));
+        drawn
     }
 }
 

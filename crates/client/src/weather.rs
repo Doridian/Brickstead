@@ -109,6 +109,8 @@ fn smoothstep(e0: f64, e1: f64, x: f64) -> f64 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// Longest a frame spends finding the roofs of sections.
+const ROOFS_BUDGET: std::time::Duration = std::time::Duration::from_millis(1);
 /// How far round (roof cells) a roof matters to how rain is heard.
 const ROOFED: i64 = 4;
 
@@ -327,6 +329,7 @@ impl WeatherState {
         let (sx0, sx1) = ((x0).div_euclid(sc), (x0 + n - 1).div_euclid(sc));
         let (sz0, sz1) = ((z0).div_euclid(sc), (z0 + n - 1).div_euclid(sc));
         let mut keep = std::collections::HashSet::new();
+        let start = web_time::Instant::now();
         for (pos, section) in world.sections() {
             let p = pos.0;
             if !(sx0..=sx1).contains(&(p.x as i64)) || !(sz0..=sz1).contains(&(p.z as i64)) {
@@ -340,6 +343,12 @@ impl WeatherState {
             );
             let tops = match self.tops.get(&pos) {
                 Some((s, t)) if *s == seen => t,
+                // Many are new after moving fast: the rest next frame.
+                _ if start.elapsed() > ROOFS_BUDGET => {
+                    self.roofs_in = 0.0;
+                    self.roofs_at = None;
+                    return None;
+                }
                 _ => {
                     let t = section_tops(reg, section);
                     &self.tops.entry(pos).insert_entry((seen, t)).into_mut().1
