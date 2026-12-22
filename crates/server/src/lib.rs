@@ -18,7 +18,7 @@ use superbrick_common::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE, SectionPos, Wor
 use superbrick_common::lattice::{UNITS_PER_PLATE, UNITS_PER_STUD};
 use superbrick_common::orientation::{Dir, Orientation};
 use superbrick_common::protocol::{
-    self, ClientEnd, ClientMsg, EditOp, Holding, Kept, PlayerId, PlayerState, SectionData,
+    self, ClientEnd, ClientMsg, EditOp, Holding, Kept, PlayerId, PlayerState, Posture, SectionData,
     ServerEnd, ServerMsg, WireBrick,
 };
 use superbrick_common::region::{Backend, RegionError, RegionStore};
@@ -730,6 +730,8 @@ struct Client {
     pitch: f32,
     /// The tool in their hand.
     holding: Holding,
+    /// Standing, crouched or lying down.
+    posture: Posture,
     /// The players list last sent.
     players: Vec<PlayerState>,
     /// Column the client is in, once it has said where it is.
@@ -1123,6 +1125,7 @@ impl Server {
             yaw: 0.0,
             pitch: 0.0,
             holding: Holding::Nothing,
+            posture: Posture::default(),
             players: Vec::new(),
             centre: None,
             at: None,
@@ -1380,6 +1383,10 @@ impl Server {
                 c.pos = Some(p);
                 if let Some(player) = c.player {
                     let yaw = c.yaw;
+                    // (Where their eye is standing there, as they'll do
+                    // when they come back.)
+                    let up = Posture::Standing.eye() - c.posture.eye();
+                    let p = p + DVec3::Y * up;
                     self.seen.insert(
                         player,
                         Seen {
@@ -1432,6 +1439,7 @@ impl Server {
                     c.holding = holding;
                 }
             }
+            ClientMsg::Pose(posture) => self.clients[i].posture = posture,
             ClientMsg::Board(seat) => self.board(i, seat),
             ClientMsg::BoardConstruct { id, seat } => self.board_construct(i, id, seat),
             ClientMsg::Settle { id } => self.settle(i, id),
@@ -3170,11 +3178,12 @@ impl Server {
             let dt = PLAYERS_INTERVAL as f64 / TICK_HZ as f64;
             for c in &self.clients {
                 if let (Some(pos), Some(player)) = (c.pos, c.player) {
-                    let feet = pos - DVec3::Y * fauna::EYE;
+                    let feet = pos - DVec3::Y * c.posture.eye();
                     let mut w = fauna::Fauna::watcher(c.id, player, feet, c.yaw as f64);
                     let rides = |k: &Construct| k.ride.as_ref().is_some_and(|r| r.client == c.id);
                     w.afoot = self.kept.get(&player).is_none_or(|k| k.walking)
                         && !self.constructs.iter().any(rides);
+                    w.posture = c.posture;
                     self.fauna.see(w, dt, self.ticks);
                 }
             }
@@ -3252,6 +3261,7 @@ impl Server {
                     yaw: c.yaw,
                     pitch: c.pitch,
                     holding: c.holding,
+                    posture: c.posture,
                     seated: self
                         .constructs
                         .iter()

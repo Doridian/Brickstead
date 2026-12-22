@@ -10,8 +10,8 @@ use glam::DVec3;
 use superbrick_common::auth::{CertHash, Key};
 use superbrick_common::lattice::SectionPos;
 use superbrick_common::protocol::{
-    ClientEnd, ClientMsg, Disconnected, EditOp, Holding, Kept, PlayerState, Ride, ServerMsg,
-    WireBrick,
+    ClientEnd, ClientMsg, Disconnected, EditOp, Holding, Kept, PlayerState, Posture, Ride,
+    ServerMsg, WireBrick,
 };
 use superbrick_common::worldgen::GEN_VERSION;
 #[cfg(not(target_arch = "wasm32"))]
@@ -68,6 +68,8 @@ pub struct Session {
     looked: Option<(f32, f32, Instant)>,
     /// The tool last said to be in hand, and when.
     held: Option<(Holding, Instant)>,
+    /// How we said we hold ourselves.
+    posed: Posture,
     /// Other players: where the server says they are, and where they are
     /// drawn, easing towards that.
     players: HashMap<u32, (PlayerState, (DVec3, f32, f32))>,
@@ -241,6 +243,7 @@ impl Session {
             reported: None,
             looked: None,
             held: None,
+            posed: Posture::Standing,
             players: HashMap::new(),
             names: HashMap::new(),
             ended: None,
@@ -392,10 +395,10 @@ impl Session {
         &mut self,
         cam: DVec3,
         facing: (f32, f32),
-        holding: Holding,
+        (holding, posture): (Holding, Posture),
         emit: impl FnMut(TerrainEvent),
     ) -> Result<(), Disconnected> {
-        let result = self.go_on(cam, facing, holding, emit);
+        let result = self.go_on(cam, facing, (holding, posture), emit);
         if result.is_err() {
             // It may have said why just before.
             while let Ok(Some(msg)) = self.end().try_recv() {
@@ -416,7 +419,7 @@ impl Session {
         &mut self,
         cam: DVec3,
         (yaw, pitch): (f32, f32),
-        holding: Holding,
+        (holding, posture): (Holding, Posture),
         mut emit: impl FnMut(TerrainEvent),
     ) -> Result<(), Disconnected> {
         if self.end.is_none() {
@@ -431,7 +434,14 @@ impl Session {
         // Report a new section at once (it decides what's streamed), other
         // movement at most every REPORT_INTERVAL.
         let section = |p: DVec3| SectionPos::containing(p.floor().as_i64vec3());
+        let posed = self.posed != posture;
+        if posed {
+            // (Before where the eye is, which goes with it.)
+            self.end().send(ClientMsg::Pose(posture))?;
+            self.posed = posture;
+        }
         let report = match self.reported {
+            _ if posed => true,
             None => true,
             Some((p, t)) => {
                 section(p) != section(cam)
@@ -719,6 +729,7 @@ impl Session {
                 pitch: pitch as f64,
                 seated: p.seated,
                 holding: p.holding,
+                posture: p.posture,
             };
             (id, at)
         })

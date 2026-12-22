@@ -7,7 +7,7 @@ use glam::{DQuat, DVec3, Vec3};
 use superbrick_common::colour as c;
 
 use super::hook::hand;
-use super::{Gear, Tool, ease, smooth};
+use super::{Gear, Tool, compass, ease, smooth, turned_aside};
 use crate::avatar::{ARMS, MIDDLE_AT, Model, PALM};
 use crate::camera::Camera;
 use crate::mesh::SectionMesh;
@@ -18,16 +18,37 @@ const PICK: usize = 0;
 const HOOK: usize = 1;
 const ROPE: usize = 2;
 const WING: usize = 3;
+const CLAW: usize = 4;
+const GLOVE: usize = 5;
+/// The compass has several.
+const COMPASS: usize = 6;
 
-/// A pick's tip, from where it's held.
+/// A pick's tip, from where it's held; and what touches the wall of a claw
+/// and a glove, from the palm.
 const TIP: DVec3 = DVec3::new(0.0, 12.6, -8.6);
+const CLAW_TIP: DVec3 = DVec3::new(0.0, 5.4, -7.6);
+const GLOVE_TIP: DVec3 = DVec3::new(0.0, 3.0, -2.6);
+
+/// What climbs with `tool`: its part, and its tip.
+fn climber(tool: Tool) -> (usize, DVec3) {
+    match tool {
+        Tool::Claws => (CLAW, CLAW_TIP),
+        Tool::Gloves => (GLOVE, GLOVE_TIP),
+        _ => (PICK, TIP),
+    }
+}
 /// How long a piece of rope is.
 const PIECE: f64 = 14.0;
 
 /// The tools' parts, their handles in the middle: a pick pointing along
-/// -Z, a hook and a piece of rope along -Z, a wing flying along -Z.
+/// -Z, a hook and a piece of rope along -Z, a wing flying along -Z, a claw and a glove
+/// with their fingers up and what holds towards -Z.
 pub fn parts() -> Vec<SectionMesh> {
-    [pick(), hook(), rope(), wing()].map(|m| m.0).into()
+    [pick(), hook(), rope(), wing(), claw(), glove()]
+        .into_iter()
+        .chain(compass::parts())
+        .map(|m| m.0)
+        .collect()
 }
 
 fn pick() -> Model {
@@ -133,8 +154,92 @@ fn wing() -> Model {
     m
 }
 
+/// A climbing claw, over a hand: a cuff, a plate over its back, and three
+/// bent steel fingers.
+fn claw() -> Model {
+    let mut m = Model::default();
+    let v = Vec3::new;
+    m.block(
+        0.0,
+        &[(-5.6, 2.6, 2.6, 0.9, 0.0), (-2.6, 2.7, 2.7, 0.9, 0.0)],
+        c::BLACK,
+    );
+    m.block(
+        0.0,
+        &[(-4.7, 2.9, 2.9, 1.0, 0.0), (-3.7, 2.9, 2.9, 1.0, 0.0)],
+        c::YELLOW,
+    );
+    m.block(
+        0.0,
+        &[
+            (-2.6, 2.8, 1.1, 0.5, -1.6),
+            (2.6, 3.3, 1.1, 0.5, -1.4),
+            (3.6, 3.1, 0.8, 0.4, -1.0),
+        ],
+        c::DARK_GREY,
+    );
+    for x in [-2.2f32, 0.0, 2.2] {
+        let w = x * 1.25;
+        m.tube(
+            &[
+                (v(x, 1.6, 1.2), 0.85),
+                (v(w, 5.4, 0.6), 0.8),
+                (v(w, 7.6, -1.8), 0.7),
+                (v(w, 7.6, -4.6), 0.55),
+                (v(w, 5.4, -7.6), 0.15),
+            ],
+            c::METAL,
+        );
+    }
+    m
+}
+
+/// A gecko glove: fingers spread, each with a round pad, pale underneath.
+fn glove() -> Model {
+    let mut m = Model::default();
+    let v = Vec3::new;
+    m.block(
+        0.0,
+        &[(-6.0, 2.7, 2.6, 0.9, 0.0), (-2.8, 2.5, 2.4, 0.9, 0.0)],
+        c::DARK_GREEN,
+    );
+    m.block(
+        0.0,
+        &[
+            (-2.8, 2.4, 1.5, 0.7, 0.6),
+            (-0.5, 3.3, 1.4, 0.8, 0.9),
+            (3.2, 3.2, 1.2, 0.7, 1.1),
+        ],
+        c::LIME,
+    );
+    m.block(
+        0.0,
+        &[(-1.6, 2.3, 0.3, 0.1, 2.3), (2.4, 2.4, 0.3, 0.1, 2.3)],
+        c::CREAM,
+    );
+    for (from, to) in [
+        (v(-2.4, 2.8, -1.1), v(-4.6, 6.6, -1.4)),
+        (v(-0.8, 3.0, -1.1), v(-1.6, 8.0, -1.4)),
+        (v(0.8, 3.0, -1.1), v(1.6, 8.0, -1.4)),
+        (v(2.4, 2.8, -1.1), v(4.6, 6.6, -1.4)),
+        (v(0.0, -1.0, -1.0), v(5.6, 0.6, -1.4)),
+    ] {
+        m.tube(&[(from, 0.9), (to, 0.75)], c::LIME);
+        // The pad: a short thick disc facing the wall.
+        m.tube(
+            &[(to + v(0.0, 0.0, 0.7), 1.5), (to - v(0.0, 0.0, 0.6), 1.6)],
+            c::LIME,
+        );
+        m.tube(
+            &[(to - v(0.0, 0.0, 0.6), 1.35), (to - v(0.0, 0.0, 1.1), 1.25)],
+            c::CREAM,
+        );
+    }
+    m
+}
+
 /// A part drawn with its middle at `at`.
-fn placed(part: usize, at: DVec3, turned: DQuat, scale: f64) -> Placed {
+pub(super) fn placed(part: usize, at: DVec3, turned: DQuat, scale: f64) -> Placed {
     let middle = turned * DVec3::splat(MIDDLE_AT * scale);
     (part, at - middle, scale as f32, turned)
 }
@@ -181,12 +286,12 @@ fn strung(first: usize, a: DVec3, b: DVec3, length: f64) -> Vec<Placed> {
 }
 
 /// What another player holds, their hands at `hands` (right, left) and
-/// facing `yaw`: the meshes' numbers start at `first`.
+/// facing `yaw`, banked so far to the left under a glider: the meshes' numbers start at `first`.
 pub fn in_hands(
     first: usize,
     holding: superbrick_common::protocol::Holding,
     hands: [(DVec3, DQuat); 2],
-    yaw: f64,
+    (yaw, bank): (f64, f64),
     climbing: f64,
 ) -> Vec<Placed> {
     use superbrick_common::protocol::Holding;
@@ -195,12 +300,17 @@ pub fn in_hands(
     let carried = |turned: DQuat| turned * DQuat::from_rotation_x(-1.3);
     match holding {
         Holding::Nothing => Vec::new(),
-        Holding::Picks(_) => hands
+        Holding::Picks(_) | Holding::Claws(_) | Holding::Gloves(_) => hands
             .iter()
             .map(|&(at, turned)| {
                 let up = ahead * DQuat::from_rotation_x(-0.15);
                 let turned = carried(turned).slerp(up, climbing);
-                placed(first + PICK, at, turned, 1.0)
+                let part = match holding {
+                    Holding::Claws(_) => CLAW,
+                    Holding::Gloves(_) => GLOVE,
+                    _ => PICK,
+                };
+                placed(first + part, at, turned, 1.0)
             })
             .collect(),
         Holding::Hook(None) => {
@@ -213,11 +323,19 @@ pub fn in_hands(
             out.push(placed(first + HOOK, at, facing(at - from), 1.0));
             out
         }
+        Holding::Compass => {
+            // Flat on their hand, tipped up to them.
+            let turned = ahead * DQuat::from_rotation_x(-0.9);
+            let at = hands[0].0 + ahead * DVec3::new(0.0, 3.0, -1.0);
+            let height = compass::metres(at.y - 26.0).round() as i32;
+            compass::shown(first + COMPASS, at, turned, -yaw, height)
+        }
         // Folded, it's in their pack.
         Holding::Glider(false) => Vec::new(),
         Holding::Glider(true) => {
             let at = (hands[0].0 + hands[1].0) / 2.0;
-            vec![placed(first + WING, at, ahead, 1.0)]
+            let turned = ahead * DQuat::from_rotation_z(bank);
+            vec![placed(first + WING, at, turned, 1.0)]
         }
     }
 }
@@ -231,14 +349,20 @@ pub struct Hands {
     /// Where each was when it did: its tool's handle and how that's
     /// turned, in the world.
     from: [Option<(DVec3, DQuat)>; 2],
-    now: [Option<(DVec3, DQuat)>; 2],
+    pub(super) now: [Option<(DVec3, DQuat)>; 2],
     /// How far the wing is spread, and the picks are in a wall, 0 to 1.
     spread: f64,
     planted: f64,
+    /// How far the upper body's turned from the wall, looking to the side:
+    /// to the left, or less than nothing to the right.
+    aside: f64,
+    dial: compass::Dial,
     /// Seconds, for breathing.
     time: f64,
 }
 
+/// How far round an arm goes with the view, off the wall (radians).
+const ASIDE: f64 = 1.4;
 /// How long a strike takes (seconds).
 const STRIKE: f64 = 0.2;
 /// The player's own hands are drawn this much nearer, and as much
@@ -267,9 +391,22 @@ impl Gear {
         ease(&mut h.spread, self.glide.is_some() as u8 as f64, 9.0, dt);
 
         let eye = view.pos;
-        let look =
-            DQuat::from_rotation_y(view.yaw as f64) * DQuat::from_rotation_x(view.pitch as f64);
+        let look = DQuat::from_rotation_y(view.yaw as f64)
+            * DQuat::from_rotation_x(view.pitch as f64)
+            * DQuat::from_rotation_z(view.roll as f64);
         let breath = 0.25 * (h.time * 1.7).sin();
+        // Looking to the side from a wall, that arm goes along; both are
+        // wanted to climb with.
+        let wall = self.climb.as_ref().map(|c| {
+            let yaw = (-c.into.x).atan2(-c.into.z);
+            let off = view.yaw as f64 - yaw;
+            (c.still(), yaw, (off + PI).rem_euclid(2.0 * PI) - PI)
+        });
+        let aside = match wall {
+            Some((true, _, off)) => turned_aside(off, h.aside),
+            _ => 0.0,
+        };
+        ease(&mut h.aside, aside, 7.0, dt);
         let swing = |since: Option<f64>| {
             let t = (since.unwrap_or(1.0) / STRIKE).min(1.0);
             // Drawn back, then quickly in.
@@ -284,7 +421,7 @@ impl Gear {
             }
             let (t, back) = swing(h.since[k]);
             let rest = match tool {
-                Tool::Picks => {
+                Tool::Picks | Tool::Claws | Tool::Gloves => {
                     // (At the air, a strike is a chop.)
                     let chop = back * (1.0 - h.planted);
                     let at =
@@ -298,6 +435,10 @@ impl Gear {
                     let out = back * if k == 0 { 6.0 } else { 0.0 };
                     (at - DVec3::Z * out, facing(DVec3::new(0.0, -0.5, -1.0)))
                 }
+                Tool::Compass => {
+                    let at = DVec3::new(side * 7.2, -10.0 + breath, -17.0);
+                    (at, DQuat::IDENTITY)
+                }
                 Tool::Glider => {
                     let at = DVec3::new(side * 6.5, -9.5 + breath, -17.0);
                     (at, DQuat::IDENTITY)
@@ -305,20 +446,33 @@ impl Gear {
             };
             let rest = (eye + look * rest.0, look * rest.1);
             *hold = rest;
-            if let (Tool::Picks, Some(c)) = (tool, &self.climb) {
+            if let (true, Some(c)) = (tool.climbs(), &self.climb) {
                 // Its tip where it's dug in, the handle leaning out from
                 // the wall.
                 let yaw = (-c.into.x).atan2(-c.into.z);
                 let turned = DQuat::from_rotation_y(yaw)
                     * DQuat::from_rotation_z(side * 0.1)
                     * DQuat::from_rotation_x(-0.12);
-                let dug = (c.tips[k] - turned * TIP, turned);
+                let dug = (c.tips[k] - turned * climber(tool).1, turned);
                 let from = h.from[k].unwrap_or(rest);
                 let s = smooth(t.powf(1.6));
                 let at = from.0.lerp(dug.0, s) + (DVec3::Y * 3.0 - c.into * 5.0) * back;
                 let turned = from.1.slerp(dug.1, s) * DQuat::from_rotation_x(0.75 * back);
                 *hold = (at, turned);
-            } else if tool == Tool::Picks && h.planted > 0.01 {
+                let out = (-side * h.aside).max(0.0);
+                if out > 0.0 {
+                    // Before their chest, as far as that turns.
+                    let off = wall.map_or(0.0, |w| w.2.abs().min(ASIDE));
+                    let chest = DQuat::from_rotation_y(yaw - side * off)
+                        * DQuat::from_rotation_x((view.pitch as f64 * 0.7).clamp(-0.7, 0.7));
+                    let free = eye + chest * DVec3::new(side * 8.0, -10.0 + breath, -19.0);
+                    let tilt = DQuat::from_rotation_z(-side * 0.25) * DQuat::from_rotation_x(-0.3);
+                    *hold = (
+                        at.lerp(free, 0.9 * out),
+                        turned.slerp(chest * tilt, 0.9 * out),
+                    );
+                }
+            } else if tool.climbs() && h.planted > 0.01 {
                 // Let go of the wall: back to rest.
                 let from = h.now[k].unwrap_or(rest);
                 let s = 1.0 - h.planted;
@@ -334,9 +488,9 @@ impl Gear {
         };
         let mut world = Vec::new();
         match tool {
-            Tool::Picks => {
+            Tool::Picks | Tool::Claws | Tool::Gloves => {
                 for (at, turned) in hold {
-                    near(placed(first + PICK, at, turned, 1.0));
+                    near(placed(first + climber(tool).0, at, turned, 1.0));
                 }
             }
             Tool::Hook => {
@@ -357,18 +511,32 @@ impl Gear {
                     }
                 }
             }
+            Tool::Compass => {
+                let feet = eye.y - crate::camera::EYE;
+                h.dial.step(view.yaw as f64, feet, dt);
+                let at = eye + look * DVec3::new(7.2, -1.1 + breath, -17.0);
+                let turned = look * DQuat::from_rotation_x(-0.35);
+                let (card, height) = (h.dial.card(), h.dial.height());
+                for p in compass::shown(first + COMPASS, at, turned, card, height) {
+                    near(p);
+                }
+            }
             Tool::Glider => {
                 if h.spread > 0.02 {
                     let mid = (hold[0].0 + hold[1].0) / 2.0;
                     let folded = 0.3 + 0.7 * h.spread;
-                    near(placed(first + WING, mid, look, folded));
+                    // (Partly as it's turned, which isn't quite where they
+                    // look.)
+                    let turned =
+                        (self.glide.as_ref()).map_or(look, |g| look.slerp(g.turned(), 0.6));
+                    near(placed(first + WING, mid, turned, folded));
                 }
             }
         }
         let show_arms = match tool {
             Tool::Glider => h.spread > 0.02,
-            Tool::Hook if self.hook.is_none() => {
-                // Only the hand that throws.
+            Tool::Compass | Tool::Hook if self.hook.is_none() => {
+                // Only the hand that throws (or holds it).
                 let (part, at) = arm(0, eye, look, hold[0].0);
                 near(placed(part, at.0, at.1, 1.0));
                 false

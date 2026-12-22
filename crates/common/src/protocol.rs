@@ -86,6 +86,50 @@ pub enum ClientMsg {
     /// it changes. (Moving with it is the client's own affair, like
     /// walking.)
     Hold(Holding),
+    /// The player crouches, lies down or stands up again: sent before the
+    /// `Position` that goes with it, as their eye's at another height.
+    Pose(Posture),
+}
+
+/// How a player holds themselves on foot. (Their box is as wide whichever
+/// it is.)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, bitcode::Encode, bitcode::Decode)]
+pub enum Posture {
+    #[default]
+    Standing,
+    Crouched,
+    Prone,
+}
+
+impl Posture {
+    /// How high (units) the eye is over the feet.
+    pub fn eye(self) -> f64 {
+        match self {
+            Posture::Standing => 50.0,
+            Posture::Crouched => 31.0,
+            Posture::Prone => 14.0,
+        }
+    }
+
+    /// How tall it is: crouched they fit under three bricks, and lying
+    /// down through a gap of two.
+    pub fn height(self) -> f64 {
+        match self {
+            Posture::Standing => 56.0,
+            Posture::Crouched => 36.0,
+            Posture::Prone => 19.0,
+        }
+    }
+
+    /// How near animals let them come, as a share of how near when they
+    /// stand.
+    pub fn noticed(self) -> f64 {
+        match self {
+            Posture::Standing => 1.0,
+            Posture::Crouched => 0.6,
+            Posture::Prone => 0.4,
+        }
+    }
 }
 
 /// The tool a player has in hand, as others see it.
@@ -95,6 +139,11 @@ pub enum Holding {
     Nothing,
     /// Ice picks, and where they're dug into a wall, if they are.
     Picks(Option<DVec3>),
+    /// The same with climbing claws, and with gecko gloves.
+    Claws(Option<DVec3>),
+    Gloves(Option<DVec3>),
+    /// A compass, held up to look at.
+    Compass,
     /// A grappling hook, and what it has caught on.
     Hook(Option<DVec3>),
     /// A glider, and whether it's spread.
@@ -102,6 +151,14 @@ pub enum Holding {
 }
 
 impl Holding {
+    /// Where someone climbs with it, if they do.
+    pub fn climbs(&self) -> Option<DVec3> {
+        match *self {
+            Holding::Picks(at) | Holding::Claws(at) | Holding::Gloves(at) => at,
+            _ => None,
+        }
+    }
+
     /// Furthest a hook holds from whoever threw it (units, about 30 m).
     pub const ROPE: f64 = 860.0;
 
@@ -110,9 +167,10 @@ impl Holding {
     /// where it is was said a moment before.)
     pub fn sane(&self, eye: DVec3) -> bool {
         match self {
-            Holding::Picks(Some(at)) | Holding::Hook(Some(at)) => {
-                at.is_finite() && at.distance(eye) < 2.0 * Self::ROPE
-            }
+            Holding::Picks(Some(at))
+            | Holding::Claws(Some(at))
+            | Holding::Gloves(Some(at))
+            | Holding::Hook(Some(at)) => at.is_finite() && at.distance(eye) < 2.0 * Self::ROPE,
             _ => true,
         }
     }
@@ -334,6 +392,7 @@ pub struct PlayerState {
     /// Driving from a seat.
     pub seated: bool,
     pub holding: Holding,
+    pub posture: Posture,
 }
 
 #[derive(Clone, Debug, PartialEq, bitcode::Encode, bitcode::Decode)]
@@ -720,6 +779,9 @@ mod tests {
             },
             ClientMsg::Hold(Holding::Picks(None)),
             ClientMsg::Hold(Holding::Glider(true)),
+            ClientMsg::Hold(Holding::Gloves(Some(DVec3::X))),
+            ClientMsg::Pose(Posture::Prone),
+            ClientMsg::Hold(Holding::Compass),
         ];
         for m in client {
             assert_eq!(from_wire::<ClientMsg>(&to_wire(&m)).unwrap(), m);
@@ -751,6 +813,7 @@ mod tests {
                 pitch: 0.5,
                 seated: true,
                 holding: Holding::Hook(Some(DVec3::new(1.0, 2.0, -3.0))),
+                posture: Posture::Crouched,
             }]),
             ServerMsg::Column {
                 x: -4,

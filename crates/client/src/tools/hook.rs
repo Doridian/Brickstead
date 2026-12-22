@@ -8,7 +8,7 @@
 use glam::DVec3;
 use superbrick_common::protocol::Holding;
 
-use super::{Body, Gear, Mantle, Wants, axes, before, ease};
+use super::{Body, Gear, Mantle, Tool, Wants, axes, before, ease};
 use crate::physics::{self, Aabb};
 use crate::sound::Sound;
 use crate::terrain::Terrain;
@@ -238,7 +238,8 @@ impl Gear {
                 let near = before(&body.at, into, 0.0, 20.0, 0.0, 0.0, 0.0);
                 let gap = gap_before(t, &body.at, into, 20.0);
                 if super::solid(t, &near)
-                    && let Some((rise, over)) = super::over_the_top(t, &body.at, into, gap, 56.0)
+                    && let Some((rise, over)) =
+                        super::over_the_top(t, &body.at, into, gap, 56.0, Tool::Hook)
                     && body.at.min.y + rise > at.y - NEARLY
                 {
                     self.mantle = Some(Mantle::new(body, rise, over, v.y));

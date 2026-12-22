@@ -2,8 +2,7 @@ use std::f32::consts::{FRAC_PI_2, PI};
 
 use glam::I64Vec3;
 use superbrick_common::power::{Input, Key};
-use superbrick_common::protocol::ServerMsg;
-use superbrick_common::protocol::WireBrick;
+use superbrick_common::protocol::{Posture, ServerMsg, WireBrick};
 
 use super::*;
 use crate::camera::{Camera, FlyController};
@@ -54,7 +53,7 @@ impl Someone {
     }
 
     fn feet(&self) -> f64 {
-        self.camera.pos.y - crate::camera::EYE - FLOOR as f64
+        self.camera.pos.y - self.fly.posture().eye() - FLOOR as f64
     }
 
     fn climbing(&self) -> bool {
@@ -253,6 +252,115 @@ fn picks_slip_slowly_on_glass_and_metal() {
 }
 
 #[test]
+fn each_climbing_tool_holds_in_more_than_the_last() {
+    let walls = [
+        (colour::ICE, [true, true, true]),
+        (colour::BARK, [true, true, true]),
+        (colour::RED, [false, true, true]),
+        (colour::WHITE, [false, true, true]),
+        (colour::GLASS, [false, false, true]),
+        (colour::METAL, [false, false, true]),
+        (colour::LAMP, [false, false, true]),
+    ];
+    for (c, holds) in walls {
+        for (tool, holds) in [Tool::Picks, Tool::Claws, Tool::Gloves]
+            .into_iter()
+            .zip(holds)
+        {
+            // From the floor.
+            let mut s = Someone::new(wall(c, 14), 3.0, 14.0, tool);
+            s.fly.gear.button(false, true);
+            s.keys(&[Key::W]);
+            let mut up = 0.0f64;
+            for _ in 0..50 {
+                up = up.max(s.go(0.1).feet());
+            }
+            assert_eq!(up > 160.0, holds, "{tool:?} on {c:?}: {up}");
+            // Where it doesn't, it's said why, and what would do.
+            let why = s.fly.gear.take_word();
+            assert_eq!(why.is_none(), holds, "{tool:?} on {c:?}: {why:?}");
+            if let Some(why) = why {
+                let better = if c == colour::RED || c == colour::WHITE {
+                    "climbing claws do"
+                } else {
+                    "gecko gloves do"
+                };
+                assert!(why.ends_with(better), "{why}");
+                // But not over and over.
+                s.fly.gear.button(false, false);
+                s.go(0.1);
+                s.fly.gear.button(false, true);
+                s.go(0.1);
+                assert_eq!(s.fly.gear.take_word(), None);
+            }
+        }
+    }
+}
+
+/// The building in seed 55 whose windows a player couldn't get past with
+/// ice picks: brick, with a band of glass round it.
+#[test]
+fn a_real_building_can_be_climbed_with_gloves() {
+    let start = DVec3::new(-21985.0, -14.0, 237796.0);
+    let climb = |tool: Tool| {
+        let mut t = Terrain::new(55);
+        t.lay_land(start.as_i64vec3(), 2);
+        let mut s = Someone::new(t, 0.0, 0.0, tool);
+        s.camera.pos = start;
+        s.camera.yaw = 201.8f32.to_radians();
+        s.go(0.5);
+        let from = s.at().y;
+        s.fly.gear.button(false, true);
+        s.keys(&[Key::W]).go(12.0);
+        (s.at().y - from, s.fly.gear.take_word())
+    };
+    let (up, why) = climb(Tool::Picks);
+    assert!(up < 60.0 && why.is_some(), "{up}");
+    let (up, why) = climb(Tool::Gloves);
+    assert!(up > 200.0 && why.is_none(), "{up}: {why:?}");
+}
+
+#[test]
+fn an_arm_goes_with_the_view_and_the_other_holds() {
+    let mut s = Someone::new(wall(colour::ROCK, 20), 3.0, 14.0, Tool::Picks);
+    s.fly.gear.button(false, true);
+    s.keys(&[Key::W]).go(1.0);
+    s.keys(&[]).go(1.5);
+    let hands = |s: &mut Someone, yaw: f32| {
+        s.camera.yaw = yaw.rem_euclid(2.0 * PI);
+        for _ in 0..90 {
+            s.go(FRAME as f64);
+            s.fly.gear.first_person(&s.camera, 0, FRAME as f64);
+        }
+        s.fly.gear.hands.now.map(|h| h.expect("held").0)
+    };
+    let [right, left] = hands(&mut s, 0.0);
+    // Right and left, the nearly dug in one staying where it is.
+    let [r, l] = hands(&mut s, 1.3);
+    assert!(r.distance(right) < 1.0, "{r} {right}");
+    assert!(l.distance(left) > 8.0 && l.x < left.x - 5.0, "{l} {left}");
+    // Further round it doesn't change arms, nor go any further.
+    let [r, far] = hands(&mut s, 3.0);
+    assert!(
+        r.distance(right) < 1.0 && far.distance(l) < 8.0,
+        "{far} {l}"
+    );
+    let [r, far] = hands(&mut s, 3.4);
+    assert!(
+        r.distance(right) < 1.0 && far.distance(l) < 8.0,
+        "{far} {l}"
+    );
+    // The other way, by way of the wall.
+    hands(&mut s, 0.0);
+    let [r, l] = hands(&mut s, -1.3);
+    assert!(l.distance(left) < 1.0 && r.x > right.x + 5.0, "{r} {l}");
+    // To climb it takes both.
+    s.keys(&[Key::W]);
+    let [r, _] = hands(&mut s, -1.3);
+    assert!(r.x < right.x + 5.0, "{r} {right}");
+}
+
+#[test]
 fn a_leap_goes_off_away_from_the_wall() {
     let mut s = Someone::new(wall(colour::ROCK, 30), 3.0, 14.0, Tool::Picks);
     s.fly.gear.button(false, true);
@@ -346,6 +454,8 @@ struct Roamed {
     /// Where they hung or stood for two seconds without getting any
     /// further, if they did.
     stuck: Option<DVec3>,
+    /// What they were told about it.
+    told: Option<String>,
 }
 
 /// On ahead from `start` for `secs`, or to the end of the land there is.
@@ -386,6 +496,7 @@ fn roam(t: Terrain, start: DVec3, yaw: f32, secs: f64) -> (Terrain, Roamed) {
         }
         if still >= 8 {
             r.stuck = Some(s.at());
+            r.told = s.fly.gear.take_word();
             break;
         }
     }
@@ -433,19 +544,27 @@ fn climbers_get_on_over_all_kinds_of_land() {
         let mut t = Terrain::new(seed);
         let wg = WorldGen::new(seed, t.registry());
         t.lay_land(I64Vec3::new(x, wg.surface_height(x, z), z), 2);
-        let mut up = 0.0;
+        let (mut up, mut stopped) = (0.0, 0);
         for k in 0..36i64 {
             let (x, z) = (x + (k / 4 % 3 - 1) * 390 + 3, z + (k / 12 - 1) * 410 + 4);
             let start = I64Vec3::new(x, wg.surface_height(x, z) + 60, z).as_dvec3();
-            if solid(&t, &crate::camera::standing(start)) {
+            if solid(&t, &crate::camera::crouching(start, Posture::Standing)) {
                 continue;
             }
             let r;
             (t, r) = roam(t, start, k as f32 * FRAC_PI_2 + 0.2, 15.0);
-            assert!(r.stuck.is_none(), "{name}, {k}: {r:?}");
+            // (The badlands' pillars have bands of plain orange and red
+            // bricks, not told apart from a building's: there they're told
+            // what would do.)
+            assert!(
+                r.stuck.is_none() || r.told.is_some() && name == "badlands",
+                "{name}, {k}: {r:?}"
+            );
+            stopped += r.stuck.is_some() as u32;
             up += r.up;
         }
         assert!(up > 300.0, "{name}: only {up} climbed");
+        assert!(stopped <= 2, "{name}: {stopped} stopped");
     }
 }
 
@@ -458,7 +577,7 @@ fn a_tree_is_climbed_round_its_crown() {
         let all = (-r..=r).flat_map(|x| (-r..=r).map(move |z| (x, y, z)));
         pile(&mut t, colour::GREEN, all);
     }
-    let r = up_from_the_floor(t, DVec3::new(10.0, 0.0, 40.0), 8.0);
+    let r = up_from_the_floor(t, DVec3::new(10.0, 0.0, 40.0), 8.0, Tool::Picks);
     assert!((r - 180.0).abs() < 1.0, "{r}");
 }
 
@@ -467,12 +586,12 @@ fn a_house_is_climbed_round_its_eaves() {
     let mut t = wall(colour::RED, 10);
     let roof = (-4..4).flat_map(|x| (-3..2).map(move |z| (x, 10, z)));
     pile(&mut t, colour::DARK_RED, roof);
-    let r = up_from_the_floor(t, DVec3::new(3.0, 0.0, 14.0), 6.0);
+    let r = up_from_the_floor(t, DVec3::new(3.0, 0.0, 14.0), 6.0, Tool::Claws);
     assert!((r - 132.0).abs() < 1.0, "{r}");
 }
 
 #[test]
-fn picks_hold_by_a_window_frame() {
+fn claws_hold_by_a_window_frame() {
     // A pane two studs wide, three bricks high, brick all round.
     let mut t = floor();
     for y in 0..14 {
@@ -482,7 +601,7 @@ fn picks_hold_by_a_window_frame() {
             pile(&mut t, c, [(x, y, -1), (x, y, -2)]);
         }
     }
-    let r = up_from_the_floor(t, DVec3::new(10.0, 0.0, 14.0), 6.0);
+    let r = up_from_the_floor(t, DVec3::new(10.0, 0.0, 14.0), 6.0, Tool::Claws);
     assert!((r - 168.0).abs() < 1.0, "{r}");
 }
 
@@ -503,14 +622,14 @@ fn picks_climb_ice_out_of_a_gully() {
             pile(&mut t, colour::ICE, [(0, y, 2)]);
         }
     }
-    let r = up_from_the_floor(t, DVec3::new(10.0, 0.0, 14.0), 9.0);
+    let r = up_from_the_floor(t, DVec3::new(10.0, 0.0, 14.0), 9.0, Tool::Picks);
     assert!(r > 239.0, "{r}");
 }
 
 /// How high the feet get in `secs`, always up (looking north) from
 /// `at`.
-fn up_from_the_floor(t: Terrain, at: DVec3, secs: f64) -> f64 {
-    let mut s = Someone::new(t, at.x, at.z, Tool::Picks);
+fn up_from_the_floor(t: Terrain, at: DVec3, secs: f64, tool: Tool) -> f64 {
+    let mut s = Someone::new(t, at.x, at.z, tool);
     s.fly.gear.button(false, true);
     s.keys(&[Key::W]);
     let mut most: f64 = 0.0;
@@ -715,6 +834,245 @@ fn a_glider_goes_far_and_gains_nothing() {
         }
     }
     assert!(top < start, "{} over {start}", top - start);
+}
+
+/// High over the floor under a spread glider, and going well.
+fn gliding() -> Someone {
+    let mut t = floor();
+    for k in 0..200 {
+        t.know(I64Vec3::new(k % 10 - 5, k / 100 + 2, k / 10 % 10 - 5) * 640);
+    }
+    let mut s = Someone::new(t, 0.0, 150.0, Tool::Glider);
+    s.camera.pos.y += 900.0;
+    s.go(0.1);
+    s.fly.gear.button(false, true);
+    s.go(3.0);
+    s.fly.gear.button(false, false);
+    s
+}
+
+/// `a` to `b`, as an angle from -π to π.
+fn between(a: f64, b: f64) -> f64 {
+    (b - a + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI
+}
+
+#[test]
+fn a_glider_never_turns_on_the_spot() {
+    let way = |s: &Someone| {
+        let v = s.fly.gear.gliding().expect("spread");
+        (-v.x).atan2(-v.z)
+    };
+    // However fast the mouse goes (pixels a frame).
+    for mouse in [5.0, 50.0, 1000.0, 1e6] {
+        let mut s = gliding();
+        let (mut was, mut view, mut turned) = (way(&s), s.camera.yaw as f64, 0.0);
+        let mut at = s.at();
+        let mut gone = 0.0;
+        for _ in 0..75 {
+            s.fly.mouse_motion(&mut s.camera, -mouse, 0.0);
+            s.go(FRAME as f64);
+            let now = way(&s);
+            let round = between(was, now) / FRAME as f64;
+            assert!(round.abs() < 1.7, "{mouse}: {round} a second");
+            turned += round * FRAME as f64;
+            was = now;
+            // The view keeps close to it, whatever.
+            let nose = s.fly.gear.glide.as_ref().unwrap().yaw;
+            let ahead = between(nose, s.camera.yaw as f64);
+            assert!(ahead.abs() < 0.67, "{mouse}: {ahead} ahead");
+            view = s.camera.yaw as f64;
+            gone += (s.at() - at).with_y(0.0).length();
+            at = s.at();
+        }
+        assert!(view.is_finite());
+        if mouse >= 50.0 {
+            // Round it does come, along a bend with some room in it.
+            assert!(turned > 0.8, "{mouse}: only {turned}");
+            assert!(gone / turned > 90.0, "{mouse}: {}", gone / turned);
+        }
+    }
+}
+
+#[test]
+fn turning_costs_a_glider_speed_and_tips_the_view() {
+    let speed = |s: &Someone| s.fly.gear.gliding().unwrap().with_y(0.0).length();
+    let mut on = gliding();
+    let mut round = gliding();
+    for _ in 0..120 {
+        on.go(FRAME as f64);
+        round.fly.mouse_motion(&mut round.camera, -200.0, 0.0);
+        round.go(FRAME as f64);
+    }
+    assert!(speed(&round) < speed(&on) - 25.0);
+    // Over to the left, the way it turns, and level again after.
+    assert!((0.1..0.35).contains(&round.fly.gear.roll()));
+    assert_eq!(on.fly.gear.roll(), 0.0);
+    round.keys(&[Key::SPACE]).go(1.5);
+    assert_eq!(round.fly.gear.roll(), 0.0);
+    // And then the mouse is as light as ever.
+    let was = round.camera.yaw;
+    round.fly.mouse_motion(&mut round.camera, -100.0, 0.0);
+    assert!((round.camera.yaw - was - 0.25).abs() < 1e-4);
+}
+
+/// Someone on foot with nothing in hand.
+fn walker(t: Terrain, x: f64, z: f64) -> Someone {
+    let mut s = Someone::new(t, x, z, Tool::Glider);
+    s.fly.gear.hold(None);
+    s
+}
+
+/// A way through to the north, so many units high, under a wall.
+fn gap(high: i64) -> Terrain {
+    let mut t = floor();
+    for y in 0..6 {
+        for x in -4..4 {
+            let at = I64Vec3::new(x * 20, FLOOR + high + y * 12, -40);
+            t.put("brick_2x2", colour::ROCK, at);
+            t.put("brick_2x2", colour::ROCK, at + I64Vec3::Z * 20);
+        }
+    }
+    t
+}
+
+#[test]
+fn one_gets_through_a_gap_as_low_as_one_goes() {
+    use Posture::{Crouched, Prone, Standing};
+    let least = [(56, Standing), (36, Crouched), (24, Prone), (12, Prone)];
+    for (high, needs) in least {
+        for how in [Standing, Crouched, Prone] {
+            let mut s = walker(gap(high), 3.0, 14.0);
+            let held = if how == Crouched {
+                vec![Key::SHIFT]
+            } else {
+                Vec::new()
+            };
+            if how == Prone {
+                s.fly.lie();
+            }
+            s.keys(&held).go(0.5);
+            assert_eq!(s.fly.posture(), how);
+            assert!(s.feet().abs() < 0.01, "{}", s.feet());
+            let on: Vec<Key> = held.into_iter().chain([Key::W]).collect();
+            s.keys(&on).go(4.0);
+            let through = how.height() <= needs.height() && high > 12;
+            assert_eq!(
+                s.at().z < -45.0,
+                through,
+                "{how:?} under {high}: {}",
+                s.at()
+            );
+        }
+    }
+}
+
+#[test]
+fn getting_up_waits_for_room() {
+    for (high, stays) in [(24, Posture::Prone), (36, Posture::Crouched)] {
+        let mut s = walker(gap(high), 3.0, 14.0);
+        s.fly.lie();
+        s.keys(&[Key::W]).go(0.8);
+        assert!((-36.0..-4.0).contains(&s.at().z), "{}", s.at());
+        // Up, but there's something overhead: as far as it lets them.
+        s.fly.lie();
+        s.keys(&[]).go(0.5);
+        assert_eq!(s.fly.posture(), stays);
+        s.keys(&[Key::W]);
+        for _ in 0..40 {
+            if s.fly.posture() != Posture::Standing {
+                s.go(0.1);
+            }
+        }
+        s.go(0.2);
+        assert_eq!(s.fly.posture(), Posture::Standing);
+        assert!(s.at().z < -45.0 && s.feet().abs() < 0.01);
+    }
+}
+
+#[test]
+fn going_down_and_up_is_smooth() {
+    let mut s = walker(floor(), 3.0, 14.0);
+    let eye = |s: &Someone| s.at().y + s.fly.lag();
+    let mut was = eye(&s);
+    let from = was;
+    let step = |s: &mut Someone, was: &mut f64| {
+        for _ in 0..60 {
+            s.go(FRAME as f64);
+            let now = eye(s);
+            assert!((now - *was).abs() < 6.0, "{was} to {now}");
+            *was = now;
+        }
+    };
+    s.fly.lie();
+    step(&mut s, &mut was);
+    assert!((from - was - 36.0).abs() < 0.1, "{}", from - was);
+    // Space gets up, and isn't a jump till it's pressed again.
+    s.keys(&[Key::SPACE]);
+    step(&mut s, &mut was);
+    assert_eq!(s.fly.posture(), Posture::Standing);
+    assert!((from - was).abs() < 0.1, "{}", from - was);
+    s.keys(&[]).go(0.1);
+    s.keys(&[Key::SPACE]).go(0.1);
+    assert!(s.feet() > 10.0);
+}
+
+#[test]
+fn crouched_nobody_goes_over_an_edge() {
+    // The floor ends at x = 160 and z = -160.
+    for (low, falls) in [(false, true), (true, false)] {
+        let mut s = walker(floor(), 100.0, -100.0);
+        s.camera.yaw = -0.6;
+        s.keys(if low {
+            &[Key::W, Key::SHIFT]
+        } else {
+            &[Key::W]
+        });
+        s.go(6.0);
+        assert_eq!(s.feet() < -1.0, falls, "{}", s.at());
+        if low {
+            // Right up to it, in the corner.
+            assert!(s.at().x > 160.0 && s.at().z < -160.0, "{}", s.at());
+        }
+    }
+    // A step down isn't an edge.
+    let mut t = floor();
+    pile(&mut t, colour::ROCK, (-2..2).map(|x| (x, 0, -1)));
+    let mut s = walker(t, 3.0, 14.0);
+    s.keys(&[Key::W, Key::SHIFT]).go(2.0);
+    assert!(s.at().z < -40.0 && s.feet().abs() < 0.01, "{}", s.at());
+}
+
+#[test]
+fn a_gamepads_b_crouches_and_held_lies_down() {
+    let mut s = walker(floor(), 3.0, 14.0);
+    let mut press = |secs: f64| {
+        s.keys(&[Key::PAD_B]).go(secs);
+        s.keys(&[]).go(0.2);
+        s.fly.posture()
+    };
+    assert_eq!(press(0.1), Posture::Crouched);
+    assert_eq!(press(0.1), Posture::Standing);
+    assert_eq!(press(0.6), Posture::Prone);
+    assert_eq!(press(0.1), Posture::Standing);
+}
+
+#[test]
+fn using_a_tool_gets_one_up() {
+    let mut s = Someone::new(wall(colour::ROCK, 14), 3.0, 14.0, Tool::Picks);
+    s.fly.lie();
+    s.go(0.5);
+    assert_eq!(s.fly.posture(), Posture::Prone);
+    s.fly.gear.button(false, true);
+    s.keys(&[Key::W]).go(1.0);
+    assert!(s.climbing() && s.fly.posture() == Posture::Standing);
+    // Not where there's no room: nothing's thrown from under there.
+    let mut s = Someone::new(gap(24), 3.0, 14.0, Tool::Hook);
+    s.fly.lie();
+    s.keys(&[Key::W]).go(0.8);
+    s.keys(&[]);
+    s.fly.gear.button(false, true);
+    s.go(0.5);
+    assert!(s.fly.gear.hook.is_none() && s.fly.posture() == Posture::Prone);
 }
 
 #[test]

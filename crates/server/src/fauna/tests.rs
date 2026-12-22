@@ -1858,3 +1858,20 @@ fn where_gulls_live() {
         println!("{name}: {}", out.join("; "));
     }
 }
+
+/// They let someone crouched nearer than someone walking up to them, and
+/// someone crawling nearer still; crouching doesn't hide a run.
+#[test]
+fn the_lower_one_goes_the_nearer_they_let_one() {
+    use superbrick_common::protocol::Posture;
+    let near = |posture, speed| {
+        let mut w = Fauna::watcher(1, ME, DVec3::ZERO, 0.0);
+        (w.posture, w.speed) = (posture, speed);
+        mind::manner(&w, DVec3::X * 200.0)
+    };
+    let walking = near(Posture::Standing, 140.0);
+    let crouched = near(Posture::Crouched, 63.0);
+    let crawling = near(Posture::Prone, 35.0);
+    assert!(crawling < crouched && crouched < 0.5 * walking);
+    assert!(near(Posture::Crouched, 300.0) > crouched);
+}

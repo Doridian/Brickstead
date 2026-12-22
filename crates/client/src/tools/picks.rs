@@ -1,4 +1,6 @@
-//! Ice picks: hanging on a wall by them, and climbing it hand over hand.
+//! Ice picks, climbing claws and gecko gloves: hanging on a wall by them,
+//! and climbing it hand over hand. They differ in what they hold in
+//! ([`Tool::bites`]).
 //!
 //! The climber keeps a little off the wall, by what's nearest in front of
 //! them from their feet to just over their head: so they come out round a
@@ -9,7 +11,7 @@ use glam::DVec3;
 use superbrick_common::lattice::WorldBox;
 use superbrick_common::shape::Colour;
 
-use super::{Body, Gear, Mantle, Struck, WALKED, Wants, axes, before, ease, struck, units};
+use super::{Body, Gear, Mantle, Struck, Tool, WALKED, Wants, axes, before, ease, made_of, units};
 use crate::physics::{self, Aabb};
 use crate::sound::Sound;
 use crate::terrain::Terrain;
@@ -40,6 +42,8 @@ const UP: f64 = 66.0;
 const DOWN: f64 = 80.0;
 const ACROSS: f64 = 60.0;
 const HURRY: f64 = 1.4;
+/// Gloves have to be peeled off again each time: of that speed.
+const PEELING: f64 = 0.8;
 /// Where the picks only slip: how fast one slides down, and how much of
 /// the usual speed sideways there is.
 const SLIP: f64 = 24.0;
@@ -61,6 +65,7 @@ const LEAP_UP: f64 = 250.0;
 const REST: f64 = 0.4;
 
 pub struct Climb {
+    tool: Tool,
     /// Into the wall: level, along an axis.
     pub into: DVec3,
     velocity: DVec3,
@@ -89,6 +94,7 @@ struct Wall {
     gap: f64,
     /// Its colour where the hands are.
     colour: Colour,
+    made: Option<Struck>,
 }
 
 /// How far off the front of `body`, along `into`, `b` starts and ends.
@@ -106,7 +112,7 @@ fn span(body: &Aabb, into: DVec3, b: WorldBox) -> (f64, f64) {
 fn wall(t: &Terrain, body: &Aabb, into: DVec3, zone: &Aabb) -> Option<Wall> {
     let hands = (body.min + body.max) / 2.0;
     let hands = hands.with_y(body.min.y + crate::camera::EYE) + into * 12.0;
-    let mut found: Option<(f64, f64, Colour)> = None;
+    let mut found: Option<(f64, f64, (Colour, Option<Struck>))> = None;
     t.solid_bricks(units(zone), |brick, b| {
         if !zone.intersects(b) {
             return;
@@ -119,14 +125,14 @@ fn wall(t: &Terrain, body: &Aabb, into: DVec3, zone: &Aabb) -> Option<Wall> {
             return;
         }
         let off = hands.distance_squared(hands.clamp(min, max));
-        let (g, f, c) = found.unwrap_or((f64::MAX, f64::MAX, brick.kind.colour));
+        let (g, f, c) = found.unwrap_or((f64::MAX, f64::MAX, (brick.kind.colour, made_of(brick))));
         found = Some(if off < f {
-            (g.min(gap), off, brick.kind.colour)
+            (g.min(gap), off, (brick.kind.colour, made_of(brick)))
         } else {
             (g.min(gap), f, c)
         });
     });
-    found.map(|(gap, _, colour)| Wall { gap, colour })
+    found.map(|(gap, _, (colour, made))| Wall { gap, colour, made })
 }
 
 /// Whether picks reach something from `body`, along `into` or just past
@@ -169,9 +175,27 @@ pub fn reach(t: &Terrain, body: &Body, look: DVec3) -> Option<DVec3> {
     })
 }
 
+/// The colour of what's before `body` along `into`, if `tool` doesn't hold
+/// in it: nor in anything else either hand gets to, like a pane's frame.
+pub fn slippery(t: &Terrain, body: &Aabb, into: DVec3, tool: Tool) -> Option<Colour> {
+    let zone = before(body, into, -LIP, HOLD, 0.0, 0.0, 0.0);
+    let facing = wall(t, body, into, &zone)?;
+    (!good(t, body, into, facing.made, tool)).then_some(facing.colour)
+}
+
+/// Whether `tool` holds from `body`, facing something made of `what`.
+fn good(t: &Terrain, body: &Aabb, into: DVec3, what: Option<Struck>, tool: Tool) -> bool {
+    tool.bites(what) || {
+        let mut by = before(body, into, -LIP, HOLD, SPREAD - 4.0, 0.0, OVER);
+        by.min.y += LOW;
+        super::grips(t, &by, tool)
+    }
+}
+
 impl Climb {
-    fn new(t: &Terrain, body: &Body, into: DVec3) -> Self {
+    fn new(t: &Terrain, body: &Body, into: DVec3, tool: Tool) -> Self {
         let mut c = Self {
+            tool,
             into,
             velocity: DVec3::ZERO,
             inward: 0.0,
@@ -196,6 +220,11 @@ impl Climb {
         self.into.cross(DVec3::Y)
     }
 
+    /// Whether they hang there, going nowhere.
+    pub fn still(&self) -> bool {
+        self.slide == 0.0 && self.velocity.length_squared() < 100.0
+    }
+
     /// Where they've got hold, for others to see.
     pub fn hold(&self) -> DVec3 {
         (self.tips[0] + self.tips[1]) / 2.0
@@ -218,7 +247,7 @@ impl Climb {
                     && face.vec().as_dvec3().dot(self.into) < -0.5
                 {
                     let tip = from + self.into * (far + 0.6);
-                    if struck(brick.kind.colour).is_some() {
+                    if self.tool.bites(made_of(&brick)) {
                         return tip;
                     }
                     slippery.get_or_insert(tip);
@@ -244,6 +273,7 @@ impl Gear {
         t: &Terrain,
         body: &mut Body,
         wants: &Wants,
+        tool: Tool,
         dt: f64,
     ) -> bool {
         let gripping = self.right || self.left || self.latched;
@@ -261,7 +291,18 @@ impl Gear {
                 }
                 return false;
             };
-            let c = Climb::new(t, body, into);
+            if body.on_ground
+                && let Some(c) = slippery(t, &body.at, into, tool)
+            {
+                // It only glances off. They stay standing.
+                if pressed {
+                    (0..2).for_each(|k| self.hands.strike(k));
+                    self.sounds.push((Sound::Glance, 0.8));
+                    self.explain(tool, c);
+                }
+                return false;
+            }
+            let c = Climb::new(t, body, into, tool);
             for k in 0..2 {
                 self.hands.strike(k);
                 self.bite(t, c.tips[k], c.into, 1.0);
@@ -336,18 +377,18 @@ impl Gear {
             && c.slide == 0.0
             && let Some(w) = facing
             && let Some((rise, over)) =
-                super::over_the_top(t, &body.at, c.into, w.gap.min(HOLD), 44.0)
+                super::over_the_top(t, &body.at, c.into, w.gap.min(HOLD), 44.0, tool)
         {
             self.mantle = Some(Mantle::new(body, rise, over, c.velocity.y));
             return true;
         }
 
         // (By a pane's frame, too, if either hand gets to it.)
-        let good = facing.is_none_or(|w| struck(w.colour).is_some()) || {
-            let mut by = before(&body.at, c.into, -LIP, HOLD, SPREAD - 4.0, 0.0, OVER);
-            by.min.y += LOW;
-            super::grips(t, &by)
-        };
+        let bad = facing.filter(|w| !good(t, &body.at, c.into, w.made, tool));
+        let good = bad.is_none();
+        if let Some(w) = bad {
+            self.explain(tool, w.colour);
+        }
         if c.slide > 0.0 {
             // Catching a fall: the picks scrape down till they hold.
             (side, up) = (0.0, 0.0);
@@ -366,6 +407,9 @@ impl Gear {
         let mut want = want / side.hypot(up).max(1.0);
         if wants.sprint {
             want *= HURRY;
+        }
+        if tool == Tool::Gloves {
+            want *= PEELING;
         }
         if !good {
             want = want.with_y(want.y.min(0.0)) * SLIPPING - DVec3::Y * SLIP;
@@ -448,8 +492,12 @@ impl Gear {
         c.scraped += c.slide * dt + if good { 0.0 } else { SLIP * dt };
         if c.scraped > 26.0 {
             c.scraped = 0.0;
-            self.sounds.push((Sound::Scrape, 0.8));
-            if let Some(w) = facing.filter(|_| c.slide > 0.0) {
+            self.sounds.push(if tool == Tool::Gloves {
+                (Sound::Peel, 0.6)
+            } else {
+                (Sound::Scrape, 0.8)
+            });
+            if let Some(w) = facing.filter(|_| c.slide > 0.0 && tool != Tool::Gloves) {
                 self.chips.push((c.hold(), w.colour));
             }
         }
@@ -480,7 +528,7 @@ impl Gear {
         }
 
         // Down on the ground again: standing on it.
-        if up < 0.0 && stopped[1] && gone.y > along.y * dt * 0.5 {
+        if (up < 0.0 || !good) && stopped[1] && gone.y > along.y * dt * 0.5 {
             body.fall = 0.0;
             body.on_ground = true;
             self.rest = REST;
@@ -504,15 +552,23 @@ impl Gear {
     fn bite(&mut self, t: &Terrain, tip: DVec3, into: DVec3, volume: f32) {
         let colour = t
             .raycast_firm(tip - into * 4.0, into, 10.0)
-            .map(|(b, ..)| b.kind.colour);
-        let what = colour.map(struck);
+            .map(|(b, ..)| (b.kind.colour, made_of(&b)));
+        if self.held == Some(Tool::Gloves) {
+            // A pat, and it sticks.
+            if colour.is_some() {
+                self.sounds.push((Sound::Pat, volume));
+            }
+            return;
+        }
+        let tool = self.held.unwrap_or(Tool::Picks);
+        let what = colour.map(|(_, what)| what.filter(|_| tool.bites(what)));
         let sound = match what {
             Some(Some(what)) => Sound::Pick(what),
             Some(None) => Sound::Glance,
             None => return,
         };
         self.sounds.push((sound, volume));
-        if let (Some(Some(what)), Some(colour)) = (what, colour)
+        if let (Some(Some(what)), Some((colour, _))) = (what, colour)
             && what != Struck::Brick
         {
             self.chips.push((tip - into, colour));

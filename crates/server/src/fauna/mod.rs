@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use glam::{DVec3, IVec2};
 use superbrick_common::fauna::{Act, Body, Bond, Info, Move, REACH, SEEN, Species};
-use superbrick_common::protocol::{PlayerId, ServerMsg};
+use superbrick_common::protocol::{PlayerId, Posture, ServerMsg};
 use superbrick_common::worldgen::realms::{Layer, Slab};
 use superbrick_common::worldgen::{Biome, SEA_LEVEL, biome};
 
@@ -114,6 +114,8 @@ pub struct Watcher {
     pub player: PlayerId,
     pub feet: DVec3,
     pub yaw: f64,
+    /// Standing, crouched or lying down.
+    pub posture: Posture,
     /// Units a second, smoothed; and which way.
     pub speed: f64,
     going: DVec3,
@@ -416,7 +418,7 @@ impl Fauna {
                 }
                 w.still = if w.speed < 25.0 { w.still + dt } else { 0.0 };
                 (w.feet, w.yaw) = (seen.feet, seen.yaw);
-                (w.player, w.afoot) = (seen.player, seen.afoot);
+                (w.player, w.afoot, w.posture) = (seen.player, seen.afoot, seen.posture);
             }
             None => self.watchers.push(Watcher {
                 since: tick,
@@ -431,6 +433,7 @@ impl Fauna {
             player,
             feet,
             yaw,
+            posture: Posture::Standing,
             speed: 0.0,
             going: DVec3::ZERO,
             still: 0.0,

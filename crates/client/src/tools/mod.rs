@@ -7,6 +7,7 @@
 //! ([`Gear::carry`]), through the same sweeps against bricks that walking
 //! uses, so nothing it does can take them through a wall.
 
+mod compass;
 mod glider;
 mod hook;
 mod picks;
@@ -16,7 +17,9 @@ use glam::DVec3;
 use superbrick_common::colour::{self, Finish};
 use superbrick_common::lattice::WorldBox;
 use superbrick_common::protocol::Holding;
+use superbrick_common::section::BrickFlags;
 use superbrick_common::shape::Colour;
+use superbrick_common::world::Brick;
 
 use crate::physics::{self, Aabb};
 use crate::sound::Sound;
@@ -24,20 +27,36 @@ use crate::terrain::Terrain;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
+    /// To climb with, each of them more than the one before: what nature
+    /// has, bricks too, and anything at all.
     Picks,
+    Claws,
+    Gloves,
     Hook,
     Glider,
+    /// Which way they face, and how high up they are.
+    Compass,
 }
 
 impl Tool {
-    pub const ALL: [Self; 3] = [Self::Picks, Self::Hook, Self::Glider];
+    pub const ALL: [Self; 6] = [
+        Self::Picks,
+        Self::Claws,
+        Self::Gloves,
+        Self::Hook,
+        Self::Glider,
+        Self::Compass,
+    ];
 
     /// Its piece.
     pub fn name(self) -> &'static str {
         match self {
             Tool::Picks => "ice_picks",
+            Tool::Claws => "climbing_claws",
+            Tool::Gloves => "gecko_gloves",
             Tool::Hook => "grappling_hook",
             Tool::Glider => "glider",
+            Tool::Compass => "compass",
         }
     }
 
@@ -51,17 +70,62 @@ impl Tool {
         match self {
             Tool::Picks => {
                 "ice picks: face a wall and hold a mouse button to dig in. W A S D climb, \
-                 Space jumps off, letting go falls. They slip on glass and metal"
+                 Space jumps off, letting go falls. For ice, snow, rock, soil and wood: \
+                 buildings take climbing claws"
+            }
+            Tool::Claws => {
+                "climbing claws: hold a mouse button at a wall to hang on, W A S D climb, \
+                 Space jumps off. They hold in bricks too, but slip on glass and metal"
+            }
+            Tool::Gloves => {
+                "gecko gloves: hold a mouse button at a wall to hang on, W A S D climb, \
+                 Space jumps off. They stick to anything, if a little slower"
             }
             Tool::Hook => {
                 "grappling hook: right click throws it. Once it's caught, hold right to be \
                  pulled in, left to let out rope, W A S D to swing; Space lets go"
             }
             Tool::Glider => {
-                "glider: right click in the air spreads it (jump off something high). Look \
-                 down to go faster, up to climb and slow; right click or Space folds it"
+                "glider: right click in the air spreads it (jump off something high). It \
+                 turns after where you look, in a bank that costs speed; look down to go \
+                 faster, up to climb and slow; right click or Space folds it"
+            }
+            Tool::Compass => {
+                "compass: the letter at the red mark on top is the way you face (N, E, S \
+                 or W). The number is how high you are over the sea, in metres"
             }
         }
+    }
+
+    /// Whether it's for climbing walls.
+    pub fn climbs(self) -> bool {
+        matches!(self, Tool::Picks | Tool::Claws | Tool::Gloves)
+    }
+
+    /// Whether it holds in `what` (see [`made_of`]).
+    fn bites(self, what: Option<Struck>) -> bool {
+        match self {
+            Tool::Gloves => true,
+            Tool::Picks => what.is_some_and(|s| s != Struck::Brick),
+            _ => what.is_some(),
+        }
+    }
+
+    /// Why it doesn't hold in what's of colour `c`, and what would.
+    fn refusal(self, c: Colour) -> String {
+        let what = match () {
+            _ if struck(c) == Some(Struck::Brick) => "plain bricks",
+            _ if colour::is_glass(c) => "glass",
+            _ if colour::finish(c) == Finish::Metal => "metal",
+            _ => "anything this smooth",
+        };
+        let better = if struck(c).is_some() {
+            Tool::Claws
+        } else {
+            Tool::Gloves
+        };
+        let name = |t: Tool| t.name().replace('_', " ");
+        format!("{} don't hold in {what}: {} do", name(self), name(better))
     }
 }
 
@@ -128,6 +192,19 @@ pub fn struck(c: Colour) -> Option<Struck> {
         Finish::Grainy if c == colour::ASPHALT => Some(Struck::Rock),
         Finish::Grainy | Finish::Turf => Some(Struck::Soil),
         Finish::Bark | Finish::Birch | Finish::Wood | Finish::Leaf => Some(Struck::Wood),
+        // (Cactuses and many a tree's crown; and what's brown is wood, as
+        // it is underfoot.)
+        Finish::Gloss | Finish::Plaster
+            if [
+                colour::GREEN,
+                colour::DARK_GREEN,
+                colour::BROWN,
+                colour::REDDISH_BROWN,
+            ]
+            .contains(&c) =>
+        {
+            Some(Struck::Wood)
+        }
         _ if c == colour::ICE => Some(Struck::Ice),
         _ if c == colour::OBSIDIAN
             || c == colour::LAMP_OFF
@@ -137,6 +214,15 @@ pub fn struck(c: Colour) -> Option<Struck> {
             None
         }
         _ => Some(Struck::Brick),
+    }
+}
+
+/// The same for `brick`: the ground is rock whatever its colour, as the
+/// badlands' bands are.
+fn made_of(brick: &Brick) -> Option<Struck> {
+    match struck(brick.kind.colour) {
+        Some(Struck::Brick) if brick.flags.contains(BrickFlags::NATURAL) => Some(Struck::Rock),
+        what => what,
     }
 }
 
@@ -156,6 +242,16 @@ struct Mantle {
 fn smooth(t: f64) -> f64 {
     let t = t.clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
+}
+
+/// How far (0 to 1, to the left; -1 to the right) someone on a wall turns
+/// their upper body, that arm coming off the wall, when they look `off`
+/// (radians, to the left) from it. `was` is how far they had: they don't
+/// change arms looking straight out behind.
+pub(crate) fn turned_aside(off: f64, was: f64) -> f64 {
+    let behind = off.abs() > 2.4 && off * was < 0.0 && was.abs() > 0.3;
+    let off = if behind { -off } else { off };
+    smooth((off.abs() - 0.3) / 0.8) * off.signum()
 }
 
 /// `x` going to `to`, `rate` times nearer (by e) each second.
@@ -199,6 +295,13 @@ pub struct Gear {
     /// room for.
     sway: DVec3,
     swayed: DVec3,
+    /// How far the view tips over with the glider (radians, to the left).
+    roll: f64,
+    /// What to tell the player about the wall they're at, what that was
+    /// the last time, and till it's worth saying again (seconds).
+    word: Option<String>,
+    said: String,
+    quiet: f64,
     sounds: Vec<(Sound, f32)>,
     /// Chips struck off: where, and of what colour.
     chips: Vec<(DVec3, Colour)>,
@@ -269,13 +372,50 @@ impl Gear {
     /// about with.
     pub fn grounds(&self, t: &Terrain, body: &Body, wants: &Wants) -> bool {
         match self.held {
-            Some(Tool::Picks) => {
-                (self.right || self.left) && picks::reach(t, body, wants.level()).is_some()
+            Some(tool) if tool.climbs() => {
+                (self.right || self.left)
+                    && picks::reach(t, body, wants.level())
+                        .is_some_and(|into| picks::slippery(t, &body.at, into, tool).is_none())
             }
             Some(Tool::Hook) => self.hook.as_ref().is_some_and(|h| h.caught().is_some()),
             Some(Tool::Glider) => self.pressed[0],
-            None => false,
+            _ => false,
         }
+    }
+
+    /// Whether it's in use, or about to be: nobody crouches with it then.
+    pub fn busy(&self) -> bool {
+        (self.right || self.left) && self.held.is_some_and(|t| t != Tool::Compass)
+            || self.climb.is_some()
+            || self.mantle.is_some()
+            || self.hook.is_some()
+            || self.glide.is_some()
+    }
+
+    /// There's no room to use it.
+    pub fn wait(&mut self) {
+        self.pressed = [false; 2];
+    }
+
+    /// Tell the player why `tool` doesn't hold in `c`: once in a while.
+    fn explain(&mut self, tool: Tool, c: Colour) {
+        let why = tool.refusal(c);
+        if self.quiet > 0.0 && why == self.said {
+            return;
+        }
+        self.quiet = 20.0;
+        self.said.clone_from(&why);
+        self.word = Some(why);
+    }
+
+    /// What there is to tell the player, if anything.
+    pub fn take_word(&mut self) -> Option<String> {
+        self.word.take()
+    }
+
+    /// How far the view tips over to the left (radians).
+    pub fn roll(&self) -> f32 {
+        self.roll as f32
     }
 
     /// The hook flies on while its player flies about; nothing else goes
@@ -313,6 +453,7 @@ impl Gear {
         dt: f64,
     ) -> bool {
         self.rest = (self.rest - dt).max(0.0);
+        self.quiet = (self.quiet - dt).max(0.0);
         if self.held.is_none() && self.mantle.is_none() {
             return false;
         }
@@ -358,10 +499,12 @@ impl Gear {
             return true;
         }
         match self.held {
-            Some(Tool::Picks) => self.climb_step(t, body, wants, dt),
+            Some(tool @ (Tool::Picks | Tool::Claws | Tool::Gloves)) => {
+                self.climb_step(t, body, wants, tool, dt)
+            }
             Some(Tool::Hook) => self.swing_step(t, body, wants, went, dt),
             Some(Tool::Glider) => self.glide_step(t, body, wants, went, dt),
-            None => false,
+            Some(Tool::Compass) | None => false,
         }
     }
 
@@ -376,11 +519,29 @@ impl Gear {
         }
     }
 
-    /// How far the view turns in `dt`, following the wall round a corner.
-    pub fn take_turn(&mut self, dt: f64) -> f64 {
+    /// How far the view, looking along `yaw` and `pitch`, turns by itself in
+    /// `dt` (to the left, and up): following the wall round a corner, and
+    /// back before the glider's nose.
+    pub fn take_turn(&mut self, yaw: f32, pitch: f32, dt: f64) -> (f64, f64) {
+        let bank = self.glide.as_ref().map_or(0.0, |g| g.bank);
+        ease(&mut self.roll, bank * glider::ROLL, 5.0, dt);
+        if self.glide.is_none() && self.roll.abs() < 1e-3 {
+            self.roll = 0.0;
+        }
         let part = self.turn * (1.0 - (-dt * 7.0).exp());
         self.turn -= part;
-        part
+        let (left, up) = (self.glide.as_ref()).map_or((0.0, 0.0), |g| g.draws(yaw, pitch, dt));
+        (part + left, up)
+    }
+
+    /// How far the view does turn, asked to go `left` and `up` (radians)
+    /// from `yaw` and `pitch`: under a glider it's heavy, and gets only so
+    /// far ahead of the nose.
+    pub fn dampened(&self, yaw: f32, pitch: f32, left: f32, up: f32) -> (f32, f32) {
+        match &self.glide {
+            Some(g) => g.dampened(yaw, pitch, left, up),
+            None => (left, up),
+        }
     }
 
     /// Sway the view from the eye, now at `eye`, as far as there's room.
@@ -402,6 +563,11 @@ impl Gear {
         self.swayed
     }
 
+    /// How loud the air is that a wing goes through, 0 to 1.
+    pub fn rush(&self) -> f32 {
+        self.glide.as_ref().map_or(0.0, |g| g.rush())
+    }
+
     /// The sounds made since last asked, with their volumes.
     pub fn take_sounds(&mut self) -> Vec<(Sound, f32)> {
         std::mem::take(&mut self.sounds)
@@ -417,8 +583,11 @@ impl Gear {
         match self.held {
             None => Holding::Nothing,
             Some(Tool::Picks) => Holding::Picks(self.climb.as_ref().map(|c| c.hold())),
+            Some(Tool::Claws) => Holding::Claws(self.climb.as_ref().map(|c| c.hold())),
+            Some(Tool::Gloves) => Holding::Gloves(self.climb.as_ref().map(|c| c.hold())),
             Some(Tool::Hook) => Holding::Hook(self.hook.as_ref().and_then(|h| h.caught())),
             Some(Tool::Glider) => Holding::Glider(self.glide.is_some()),
+            Some(Tool::Compass) => Holding::Compass,
         }
     }
 }
@@ -497,11 +666,11 @@ fn solid(t: &Terrain, b: &Aabb) -> bool {
     any
 }
 
-/// Whether there's anything in `b` that picks dig into.
-fn grips(t: &Terrain, b: &Aabb) -> bool {
+/// Whether there's anything in `b` that `tool` digs into.
+fn grips(t: &Terrain, b: &Aabb, tool: Tool) -> bool {
     let mut any = false;
     t.solid_bricks(units(b), |brick, o| {
-        any |= b.intersects(o) && struck(brick.kind.colour).is_some();
+        any |= b.intersects(o) && tool.bites(made_of(brick));
     });
     any
 }
@@ -509,13 +678,14 @@ fn grips(t: &Terrain, b: &Aabb) -> bool {
 /// The way over the top of what's before `body` (`gap` away, along
 /// `into`), if its edge is at most `most` over the feet, there's somewhere
 /// to stand past it, and it doesn't just go on up from there (so that
-/// picks can climb it): how far up, and over.
+/// `tool` can climb it): how far up, and over.
 fn over_the_top(
     t: &Terrain,
     body: &Aabb,
     into: DVec3,
     gap: f64,
     most: f64,
+    tool: Tool,
 ) -> Option<(f64, DVec3)> {
     let over = into * (gap.max(0.0) + 10.0);
     let mut rise = 0.0;
@@ -539,10 +709,10 @@ fn over_the_top(
             return None;
         }
         let stood = there.translate(down);
-        // (Only what picks can still reach from where they are.)
+        // (Only what it can still reach from where they are.)
         let mut next = before(&stood, into, 0.0, 8.0, -1.0, 0.0, 0.0);
         next.min.y += WALKED;
-        if grips(t, &next) {
+        if grips(t, &next, tool) {
             return None;
         }
         // Clear of the edge by a little.
