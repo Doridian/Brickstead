@@ -17,6 +17,7 @@ mod clouds;
 mod far_lights;
 mod font;
 mod gamepad;
+mod gi;
 
 mod gizmo;
 mod gpu_times;

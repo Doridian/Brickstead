@@ -185,10 +185,12 @@ fn light_texture(
     side: usize,
     texels: &[u8],
 ) -> wgpu::TextureView {
+    // One cube of them, or more along z (`crate::gi`).
+    let deep = texels.len() / (4 * side * side);
     let size = wgpu::Extent3d {
         width: side as u32,
         height: side as u32,
-        depth_or_array_layers: side as u32,
+        depth_or_array_layers: deep as u32,
     };
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("light"),
@@ -273,6 +275,9 @@ struct GpuSection {
     glass_quads: u32,
     glass_studs: u32,
     lava: bool,
+    /// Bytes its light takes, for the line a screenshot logs.
+    #[cfg(not(target_arch = "wasm32"))]
+    light: usize,
 }
 
 impl GpuSection {
@@ -706,8 +711,14 @@ impl Renderer {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let daylight = light_texture(&device, &queue, 1, &[255, 0, 0, 0]);
-        let gloom = light_texture(&device, &queue, 1, &[0; 4]);
+        // As big as a section's, whose size the shaders go by.
+        let dim = crate::light::DIM;
+        let texels = crate::gi::daylight().map(|t| t.repeat(dim * dim * dim));
+        let daylight = light_texture(&device, &queue, dim, &texels.concat());
+        // (Nothing of the sky, nor of what comes off bricks in its light.)
+        let none = [[0; 4], [0, 0, 0, 128], [128, 128, 128, 0]];
+        let texels = none.map(|t: [u8; 4]| t.repeat(dim * dim * dim));
+        let gloom = light_texture(&device, &queue, dim, &texels.concat());
         let globals_bind = create_globals_bind(
             &device,
             &globals_layout,
@@ -1713,6 +1724,8 @@ impl Renderer {
             glass_quads: mesh.glass_quads,
             glass_studs: mesh.glass_studs,
             lava: mesh.lava,
+            #[cfg(not(target_arch = "wasm32"))]
+            light: mesh.light.len(),
         }
     }
 
@@ -2131,7 +2144,14 @@ impl Renderer {
             .write_buffer(&self.hud_globals, 0, bytemuck::bytes_of(&hud_globals));
 
         // Offsets are computed in f64 so they're exact before the cast.
-        let draws: Vec<_> = self.sections.iter().collect();
+        // Nearest first: what's behind them (all the caves over and under the
+        // depths, say) needn't be shaded only to be drawn over.
+        let mut draws: Vec<_> = self.sections.iter().collect();
+        let far = |p: &SectionPos| {
+            let mid = p.origin().as_dvec3() + SECTION_SIZE as f64 / 2.0;
+            mid.distance_squared(camera.pos)
+        };
+        draws.sort_by_cached_key(|(p, _)| far(p) as i64);
         // After the sections come the ghost's offset, then the avatars'.
         let ghost_at = draws.len() as u32;
         let avatars_at = ghost_at + self.ghost.is_some() as u32;
@@ -2411,7 +2431,14 @@ impl Renderer {
                 let i = i as u32;
                 pass.draw(0..section.quads * 6, i..i + 1);
             }
-            for (i, (_, _, lod, extent)) in lods.iter().enumerate() {
+            let mut near_first: Vec<usize> = (0..lods.len()).collect();
+            near_first.sort_by_cached_key(|&i| {
+                let (origin, _, _, extent) = lods[i];
+                let off = (*origin + *extent / 2.0 - camera.pos) * DVec3::new(1.0, 0.0, 1.0);
+                off.length() as i64
+            });
+            for i in near_first {
+                let (_, _, lod, extent) = lods[i];
                 let o = &offsets[lods_at as usize + i];
                 let min = Vec3::new(o[0], o[1], o[2]);
                 if !frustum.sees(min - waves, min + extent.as_vec3() + waves) {
@@ -3134,6 +3161,12 @@ impl Renderer {
         mut encoder: wgpu::CommandEncoder,
         path: &std::path::Path,
     ) -> anyhow::Result<()> {
+        let light: usize = self.sections.values().map(|s| s.light).sum();
+        log::info!(
+            "light of {} sections: {:.0} MB",
+            self.sections.len(),
+            light as f64 / 1e6
+        );
         let texture = self
             .post
             .picture(&self.device, &mut encoder, self.scene_copy.size());

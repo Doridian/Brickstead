@@ -1564,8 +1564,8 @@ pub fn ore(wg: &WorldGen, p: I64Vec3) -> Option<Colour> {
         p.z,
     );
     match h % 1000 {
-        0..12 => Some(colour::GOLD),
-        12..30 => Some(colour::ROCK_LIGHT),
+        0..12 => Some(colour::GOLD_ORE),
+        12..30 => Some(colour::IRON_ORE),
         _ => None,
     }
 }

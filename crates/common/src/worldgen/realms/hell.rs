@@ -752,7 +752,8 @@ fn rock_at(seed: u64, x: i64, z: i64, cell: i64, near: &Near) -> Rock {
         let step = step + pick(best.1, 3, -50.0, 65.0) * smooth(40.0, 220.0, up.abs());
         land += (step - up) * basalt;
         // And they hang from the roof as they stand on the ground.
-        let hang = (roof / 90.0).floor() * 90.0 - pick(best.1, 4, 0.0, 1.0).powi(3) * 210.0;
+        let long = pick(best.1, 4, 0.0, 1.0);
+        let hang = (roof / 90.0).floor() * 90.0 - long * long * long * 210.0;
         roof += (hang - roof) * basalt;
         site = if basalt > 0.5 { site } else { p };
     }
@@ -763,7 +764,7 @@ fn rock_at(seed: u64, x: i64, z: i64, cell: i64, near: &Near) -> Rock {
             v.max(0.0) * v.max(0.0)
         };
         let where_ = smooth(-0.1, 0.35, gradient2(s ^ 7, p.x / 620.0, p.y / 620.0));
-        land += blade(6) * 330.0 * where_ * glass * smooth(20.0, 160.0, up);
+        land += blade(6) * 230.0 * where_ * glass * smooth(20.0, 160.0, up);
         roof -= blade(26) * 420.0 * where_ * glass;
     }
     if crimson > 0.0 {
@@ -1292,7 +1293,10 @@ mod tests {
                 }
             }
             assert!(open * 50 < COUNT, "seed {seed}: {open} of {COUNT} open");
-            assert!(caves * 6 > COUNT, "seed {seed}: {caves} in the roof's caves");
+            assert!(
+                caves * 6 > COUNT,
+                "seed {seed}: {caves} in the roof's caves"
+            );
             assert!(low < 700 && high > 2500, "seed {seed}: {low} to {high}");
         }
     }
@@ -1327,7 +1331,10 @@ mod tests {
                 assert!(!r.sea() || r.land - r.lid > 60 || r.lid == r.deep, "{r:?}");
             }
             assert!(open * 2 > COUNT, "seed {seed}: {open} of {COUNT}");
-            assert!(wet * 4 > open * 3 && wet < open, "seed {seed}: {wet} of {open}");
+            assert!(
+                wet * 4 > open * 3 && wet < open,
+                "seed {seed}: {wet} of {open}"
+            );
         }
     }
 
@@ -1363,7 +1370,7 @@ mod tests {
         for f in &near.falls {
             into[f.high as usize + (f.high && f.low) as usize] += 1;
             for k in 0..60 {
-                let p = f.at + way(k, 3) * pick(k, 4, 0.0, 2.0 * f.wide);
+                let p = (f.at + way(k, 3) * pick(k, 4, 0.0, 2.0 * f.wide)).trunc();
                 let r = rock_at(wg.seed, p.x as i64, p.y as i64, 0, &near);
                 let Some((lo, hi)) = r.fall else {
                     assert!(k > 0 || f.off(p) >= 1.0, "nothing falls: {f:?} {r:?}");
@@ -1401,26 +1408,28 @@ mod tests {
         let rifts: Vec<Rift> = (0..36)
             .filter_map(|k| Rift::planned(wg.seed, k % 6, k / 6))
             .collect();
-        let mut n = 0;
-        for rift in rifts.iter().take(3) {
-            let p = rift.points[2];
-            let p = I64Vec3::new(p.x as i64, UNDER_LEVEL - 10, p.y as i64);
-            n += held_in(&reg, &wg, SectionPos::containing(p), Fluid::Lava);
-        }
-        assert!(n > 1000, "{n}");
-        let near = Near::new(wg.seed, (0, 1), (0, 1));
-        let shores = strewn(3000).filter(|&(x, z)| {
-            rock_at(wg.seed, x, z, 0, &near).sea() && !hell_ground(wg.seed, x + 300, z).sea()
-        });
-        n = 0;
-        for (x, z) in shores.take(4) {
-            let falls = Near::new(wg.seed, (x - 1300, x + 1300), (z - 1300, z + 1300)).falls;
-            if falls.is_empty() {
-                let p = I64Vec3::new(x, LAVA_LEVEL - 10, z);
-                n += held_in(&reg, &wg, SectionPos::containing(p), Fluid::Lava);
-            }
-        }
-        assert!(n > 1000, "{n}");
+        // (What's falling runs down, not out.)
+        let still = |p: &I64Vec3| {
+            let o = SectionPos::containing(*p).origin();
+            let near = |v: i64| (v, v + SIZE);
+            Near::new(wg.seed, near(o.x), near(o.z)).falls.is_empty()
+        };
+        let check = |from: &mut dyn Iterator<Item = I64Vec3>| {
+            let n: usize = (from.filter(still).take(5))
+                .map(|p| held_in(&reg, &wg, SectionPos::containing(p), Fluid::Lava))
+                .sum();
+            assert!(n > 1000, "{n}");
+        };
+        check(&mut rifts.iter().map(|r| {
+            let p = r.points[2];
+            I64Vec3::new(p.x as i64, UNDER_LEVEL - 10, p.y as i64)
+        }));
+        let sea = |x, z| hell_ground(wg.seed, x, z).sea();
+        check(
+            &mut strewn(3000)
+                .filter(|&(x, z)| sea(x, z) && !sea(x + 300, z))
+                .map(|(x, z)| I64Vec3::new(x, LAVA_LEVEL - 10, z)),
+        );
     }
 
     /// All its rock holds together: no piece of it hangs in the air by

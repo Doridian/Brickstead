@@ -31,6 +31,8 @@ use superbrick_common::shape::{Colour, ShapeRegistry};
 use superbrick_common::water::Fluid;
 use superbrick_common::world::World;
 
+use crate::gi::{self, Paint};
+
 /// Cell size in units.
 pub const CELL: i32 = 20;
 /// Cells per section side.
@@ -61,6 +63,8 @@ const WATER: u32 = 1 << 20;
 const LAMP: u32 = 1 << 21;
 const CRYSTAL: u32 = 1 << 22;
 const LAVA: u32 = 1 << 23;
+/// Something see-through: nothing to light, but it's lit itself.
+const GLASS: u32 = 1 << 24;
 
 /// Whether the solid sub-cells `m` cover the cell seen along some axis.
 fn opaque(m: u32) -> bool {
@@ -88,18 +92,18 @@ fn sealed(m: u32, dir: usize) -> bool {
 }
 
 /// What a brick of colour `c` is to light: a flag, or solid (0).
-fn kind(c: Colour) -> Option<u32> {
+fn kind(c: Colour) -> u32 {
     if colour::is_glass(c) {
-        None // see-through
+        GLASS
     } else if colour::is_water(c) {
-        Some(WATER)
+        WATER
     } else if c == colour::LAMP || c == colour::FLAME || c == colour::MAGMA {
         // Unlit lamps come recoloured (power.rs).
-        Some(LAMP)
+        LAMP
     } else if colour::is_crystal(c) {
-        Some(CRYSTAL)
+        CRYSTAL
     } else {
-        Some(0)
+        0
     }
 }
 
@@ -108,6 +112,8 @@ struct Grid {
     lo: IVec3,
     size: IVec3,
     cells: Vec<u32>,
+    /// The colours of the solid sub-cells, if anything's to bounce off them.
+    paint: Vec<Paint>,
     // Scratch per axis: (cell offset, sub-cell bits).
     axes: [Vec<(i32, u32)>; 3],
 }
@@ -118,6 +124,7 @@ impl Grid {
             lo,
             size,
             cells: vec![0; (size.x * size.y * size.z) as usize],
+            paint: Vec::new(),
             axes: Default::default(),
         }
     }
@@ -132,8 +139,8 @@ impl Grid {
     }
 
     /// Mark what `b` (section-local units) fills: its sub-cells as solid,
-    /// or with `flag`, every cell it reaches into.
-    fn raster(&mut self, b: UnitBox, flag: u32) {
+    /// of colour `c`, or with `flag`, every cell it reaches into.
+    fn raster(&mut self, b: UnitBox, flag: u32, c: Colour) {
         // Sub-cells per cell and their size, per axis.
         const PER: [i32; 3] = [2, 5, 2];
         const SUB: [i32; 3] = [10, 4, 10];
@@ -167,6 +174,13 @@ impl Grid {
                     }
                     let i = self.index(IVec3::new(x, y, z));
                     self.cells[i] |= if flag == 0 { m } else { flag };
+                    if flag == 0 && !self.paint.is_empty() {
+                        let mut left = m;
+                        while left != 0 {
+                            self.paint[i][left.trailing_zeros() as usize] = c.0 as u8;
+                            left &= left - 1;
+                        }
+                    }
                 }
             }
         }
@@ -179,15 +193,13 @@ impl Grid {
         let units = self.units();
         let query = UnitBox::new(units.min - offset, units.max - offset);
         section.query(reg, query, |_, b| {
-            let Some(flag) = kind(b.kind.colour) else {
-                return;
-            };
+            let flag = kind(b.kind.colour);
             let Some(shape) = reg.get(b.kind.shape) else {
                 return;
             };
             let at = b.pos.get() + offset;
             for s in shape.placed_solid(b.orient) {
-                self.raster(s.translate(at), flag);
+                self.raster(s.translate(at), flag, b.kind.colour);
             }
         });
         // And its water, each column's spans (to the unit).
@@ -217,6 +229,7 @@ impl Grid {
                         Fluid::Lava => LAVA,
                         Fluid::Aether => CRYSTAL,
                     },
+                    sp.fluid.colour(),
                 );
             }
         }
@@ -240,7 +253,8 @@ pub fn roof(reg: &ShapeRegistry, section: &Section) -> Roof {
 }
 
 /// A section's light, as `DIM`³ texels of RGBA: sky, lamp, crystal and
-/// lava light (0..=255). `world` holds the section's neighbourhood.
+/// lava light (0..=255), then what's bounced off bricks (`gi.rs`). `world`
+/// holds the section's neighbourhood.
 pub fn light(reg: &ShapeRegistry, world: &World, pos: SectionPos, roofs: &Roofs) -> Vec<u8> {
     // The section, the margin around it, and up to the top of the section
     // above (whose bricks shade it from straight above).
@@ -258,6 +272,7 @@ pub fn light(reg: &ShapeRegistry, world: &World, pos: SectionPos, roofs: &Roofs)
     let lo = IVec3::splat(-margin);
     let size = IVec3::new(N + 2 * margin, margin + 2 * N, N + 2 * margin);
     let mut grid = Grid::new(lo, size);
+    grid.paint = vec![Paint::default(); grid.cells.len()];
     for d in around() {
         if let Some(s) = world.section(SectionPos(pos.0 + d)) {
             grid.add(reg, s, d * SECTION_SIZE);
@@ -356,6 +371,18 @@ pub fn light(reg: &ShapeRegistry, world: &World, pos: SectionPos, roofs: &Roofs)
             }
         }
     }
+    let opaque: Vec<bool> = cells.iter().map(|&m| opaque(m)).collect();
+    let lit = gi::Lit {
+        lo,
+        size,
+        opaque: &opaque,
+        filled: &|i| cells[i] != 0,
+        solid: &|i| cells[i] & SOLID,
+        paint: &grid.paint,
+        sky: &sky,
+        glow: [&lamp, &crystal, &lava],
+    };
+    gi::look_round(&lit, &mut out);
     out
 }
 
@@ -472,20 +499,17 @@ mod tests {
     /// A closed box of 4 × 4 bricks (80 units, 4 cells) per side, hollow
     /// inside, with its corner at `o`, built from plates and 1-stud walls.
     fn hollow_box(world: &mut World, reg: &ShapeRegistry, o: [i64; 3], size: i64) {
-        let grey = colour::LIGHT_GREY;
+        coloured_box(world, reg, o, size, colour::LIGHT_GREY);
+    }
+
+    fn coloured_box(world: &mut World, reg: &ShapeRegistry, o: [i64; 3], size: i64, c: Colour) {
         for y in (0..size).step_by(4) {
             for a in (0..size).step_by(10) {
                 for b in (0..size).step_by(10) {
                     let edge = |v: i64| v == 0 || v == size - 10;
                     let wall = y == 0 || y == size - 4 || edge(a) || edge(b);
                     if wall {
-                        place(
-                            world,
-                            reg,
-                            "plate_1x1",
-                            [o[0] + a, o[1] + y, o[2] + b],
-                            grey,
-                        );
+                        place(world, reg, "plate_1x1", [o[0] + a, o[1] + y, o[2] + b], c);
                     }
                 }
             }
@@ -599,6 +623,56 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A section's light where it meets the next one's is the same as
+    /// theirs, bounced light too (near enough: neither sees all that lights
+    /// the other's far side), so there's no seam.
+    #[test]
+    fn sections_agree_where_they_meet() {
+        let reg = ShapeRegistry::builtin();
+        let mut world = World::new();
+        // A room across the border between two sections, with a lamp in it.
+        hollow_box(&mut world, &reg, [560, 200, 200], 160);
+        place(&mut world, &reg, "brick_1x1", [600, 204, 300], colour::LAMP);
+        let of = |x| {
+            let pos = SectionPos(IVec3::new(x, 0, 0));
+            light(&reg, &world, pos, &[[0; 16]; 9])
+        };
+        let (a, b) = (of(0), of(1));
+        assert_eq!(a.len(), DIM * DIM * DIM * 4 * 5);
+        for row in 0..DIM * DIM * 5 {
+            // Our last cell and border are its border and first cell.
+            for (ours, theirs) in [(DIM - 2, 0), (DIM - 1, 1)] {
+                let (i, j) = ((row * DIM + ours) * 4, (row * DIM + theirs) * 4);
+                for ch in 0..4 {
+                    let off = a[i + ch].abs_diff(b[j + ch]);
+                    assert!(off <= 6, "row {row} channel {ch}: {off}");
+                }
+            }
+        }
+    }
+
+    /// In a red room lit by a lamp, the light off the walls is red. Without
+    /// one there's only daylight kept, and in the dark nothing.
+    #[test]
+    fn light_takes_the_colour_of_the_walls() {
+        let reg = ShapeRegistry::builtin();
+        let of = |lamp: bool, covered: bool| {
+            let mut world = World::new();
+            coloured_box(&mut world, &reg, [200, 200, 200], 240, colour::RED);
+            if lamp {
+                place(&mut world, &reg, "brick_1x1", [300, 204, 300], colour::LAMP);
+            }
+            let roofs = [[if covered { u64::MAX } else { 0 }; 16]; 9];
+            light(&reg, &world, SectionPos::default(), &roofs)
+        };
+        const SLAB: usize = DIM * DIM * DIM * 4;
+        let l = of(true, false);
+        let [r, g, b] = at(&l[3 * SLAB..], 15, 14, 11);
+        assert!(r > 20 && r > 2 * g && r > 2 * b, "{r} {g} {b}");
+        assert_eq!(at(&l[SLAB..], 15, 14, 11), [0; 3], "and no daylight");
+        assert_eq!(of(false, false).len(), 3 * SLAB);
     }
 
     /// A pool of lava lights what's round it, twice as far as a lamp would,

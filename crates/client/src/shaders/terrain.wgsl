@@ -434,7 +434,7 @@ fn colour(in: VsOut) -> vec3<f32> {
         return fogged_glow(lapped(col * (1.05 + 0.15 * n.y), in.rel, in.side, footprint), in.rel);
     }
     // Its finish (far terrain's too coarse for any).
-    var skin = Skin(vec3(0.0), 1.0, 0.0, 1.0, 0.0, 0.0, 0.0);
+    var skin = Skin(vec3(0.0), 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0);
     var tip = n;
     if in.scale <= 1.0 {
         let own = face_normal(face);

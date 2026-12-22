@@ -2746,7 +2746,12 @@ mod tests {
 
     /// Every fluid cell a section holds is held in: nothing it'd run to
     /// is open.
-    pub(super) fn held_in(reg: &ShapeRegistry, wg: &WorldGen, pos: SectionPos, fluid: Fluid) -> usize {
+    pub(super) fn held_in(
+        reg: &ShapeRegistry,
+        wg: &WorldGen,
+        pos: SectionPos,
+        fluid: Fluid,
+    ) -> usize {
         let mut world = crate::world::World::new();
         for d in (0..27).map(|k| IVec3::new(k % 3 - 1, k / 3 % 3 - 1, k / 9 - 1)) {
             let p = SectionPos(pos.0 + d);

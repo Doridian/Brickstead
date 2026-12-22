@@ -600,7 +600,7 @@ fn shelter(here: [f32; 4], y: f64) -> [f32; 4] {
 const SPACE_HAZE: Vec3 = Vec3::new(0.15, 0.10, 0.30);
 const SMOKE: Vec3 = Vec3::new(0.20, 0.03, 0.01);
 /// How bright it is under the depths' roof.
-const UNDER_ROOF: f32 = 1.5;
+const UNDER_ROOF: f32 = 1.9;
 
 /// The sky at height `y`, on into the realms: over the clouds it's
 /// always bright enough to see by, however late; down in the depths

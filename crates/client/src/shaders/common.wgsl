@@ -131,7 +131,46 @@ const LIGHT_DIM = 34.0;
 fn light_at(rel: vec3<f32>, n: vec3<f32>, origin: vec3<f32>) -> vec4<f32> {
     let p = rel - origin + n * (LIGHT_CELL * 0.5);
     let uvw = (p / LIGHT_CELL + 1.0) / LIGHT_DIM;
-    return textureSampleLevel(light_tex, light_sampler, uvw, 0.0);
+    // (Not over the edge into the next cube of cells.)
+    let q = vec3(uvw.xy, clamp(uvw.z, 0.5 / LIGHT_DIM, 1.0 - 0.5 / LIGHT_DIM));
+    let slabs = f32(textureDimensions(light_tex).z) / LIGHT_DIM;
+    round_day = vec4(0.0);
+    round_sky = vec4(0.0);
+    round_glow = vec3(0.0);
+    round_lamps = vec3(0.0);
+    if slabs > 2.0 {
+        let day = light_slab(q, 1.0, slabs);
+        round_day = vec4(day.rgb * day.rgb, day.a * 2.0 - 1.0);
+        let sky = light_slab(q, 2.0, slabs);
+        round_sky = vec4(sky.xyz * 2.0 - 1.0, sky.a * sky.a);
+    }
+    if slabs > 4.0 {
+        let glow = light_slab(q, 3.0, slabs).rgb;
+        round_glow = glow * glow * GLOW_MOST;
+        round_lamps = light_slab(q, 4.0, slabs).xyz * 2.0 - 1.0;
+    }
+    return light_slab(q, 0.0, slabs);
+}
+
+fn light_slab(uvw: vec3<f32>, slab: f32, slabs: f32) -> vec4<f32> {
+    return textureSampleLevel(light_tex, light_sampler, vec3(uvw.xy, (uvw.z + slab) / slabs), 0.0);
+}
+
+// What light there is round a surface, from its section's light (gi.rs), as
+// `light_at` last found it. Off bricks, in daylight (w: how much of it from
+// above, -1 to 1) and from lamps; the sky (which way, and how much of all
+// round); and which way lamps are. As in the open until then.
+var<private> round_day: vec4<f32> = vec4(0.065, 0.085, 0.055, -0.5);
+var<private> round_glow: vec3<f32> = vec3(0.0);
+var<private> round_sky: vec4<f32> = vec4(0.0, 0.5, 0.0, 0.5);
+var<private> round_lamps: vec3<f32> = vec3(0.0);
+// The brightest of `round_glow` there can be (gi.rs).
+const GLOW_MOST = 8.0;
+
+// How bright the day is, for what bricks send back of it: the sky's part of
+// it and the sun's.
+fn day_round() -> vec3<f32> {
+    return 0.4 * g.sun.w * realm_tint() + 0.65 * length(g.sun.xyz) * g.sunset.rgb;
 }
 
 // What lamps, crystals and lava give by `light` (`light_at`).
@@ -1701,6 +1740,8 @@ struct Skin {
     metal: f32,
     // 1 for snow, which passes light on through itself, and glitters.
     snow: f32,
+    // 1 for ore, with little faces all ways that catch any light.
+    glitter: f32,
 };
 
 const GRAINY = 1u;
@@ -1714,6 +1755,7 @@ const METAL = 8u;
 const POLISHED = 9u;
 const SNOWY = 10u;
 const PLASTER = 11u;
+const ORE = 12u;
 
 // How much the seams between bricks of finish `kind` show, of plastic's:
 // leaves grow over them.
@@ -1806,7 +1848,7 @@ fn leaves(p: vec2<f32>) -> vec3<f32> {
 // same frame is `n`; `grain` is the axis its grain runs along (0 y, 1 x,
 // 2 z) and `px` a pixel's size there.
 fn skin_at(kind: u32, at: vec3<f32>, n: vec3<f32>, grain: u32, px: f32) -> Skin {
-    var s = Skin(vec3(0.0), 1.0, 0.0, 20.0, 0.0, 0.0, 0.0);
+    var s = Skin(vec3(0.0), 1.0, 0.0, 20.0, 0.0, 0.0, 0.0, 0.0);
     // Grained ones are worked out as if theirs ran along y.
     var p = at;
     var m = n;
@@ -1945,6 +1987,27 @@ fn skin_at(kind: u32, at: vec3<f32>, n: vec3<f32>, grain: u32, px: f32) -> Skin 
             }
             s.snow = 1.0;
         }
+        case ORE: {
+            // Lumps of metal standing out of dark stone. From afar they're
+            // all there is to see: it's to be found by them.
+            let b = shows(5.0, px);
+            var metal = 0.8;
+            s.tone = 0.9;
+            if b > 0.0 {
+                let wide = lumps(at * 0.24 + 60.0);
+                let fine = lumps(at * 0.8 + 17.0);
+                let high = wide.x + 0.35 * fine.x;
+                let m = smoothstep(-0.14, 0.02, high);
+                metal = mix(metal, m, b);
+                s.tone = mix(0.9, mix(0.13, 1.1 + 0.15 * fine.x, m), b);
+                slope = (wide.yzw * 0.4 + fine.yzw * 0.2) * b;
+            }
+            s.gloss = 0.9 * metal;
+            s.tight = 34.0;
+            s.mirror = 0.5 * metal;
+            s.metal = metal;
+            s.glitter = metal;
+        }
         case PLASTER: {
             let a = shows(1.0, px);
             let b = shows(5.0, px);
@@ -1993,8 +2056,6 @@ fn tipped(n: vec3<f32>, slope: vec3<f32>) -> vec3<f32> {
     return normalize(n - (slope - n * dot(slope, n)));
 }
 
-// The colour `base`, of finish `s`, lit: `n` is the way it faces with its
-// relief, `flat_n` without, which is what shadows go by.
 // What snow has over other ground: light from the sky and off the snow round
 // it, bluer in its shade, and crystals that catch the sun or the moon.
 fn snow_light(rel: vec3<f32>, n: vec3<f32>, flat_n: vec3<f32>, sky: f32, sun: f32, round: f32) -> vec3<f32> {
@@ -2021,6 +2082,40 @@ fn snow_light(rel: vec3<f32>, n: vec3<f32>, flat_n: vec3<f32>, sky: f32, sun: f3
     return bounced + vec3(strength * near) * smoothstep(0.965, 0.995, dot(own, half_way));
 }
 
+// What the little faces of ore throw back: each is turned its own way, and
+// flashes when that's half way between the eye and a light.
+fn glitter(rel: vec3<f32>, n: vec3<f32>, glow: vec3<f32>, sun: f32) -> vec3<f32> {
+    let dist = length(rel);
+    let near = 1.0 - smoothstep(900.0, 2200.0, dist);
+    if near <= 0.0 {
+        return vec3(0.0);
+    }
+    let at = rel + vec3(g.water.y, g.refract.y, g.water.z);
+    // (A pixel or two across, further off.)
+    let c = floor(at / exp2(ceil(log2(max(dist * 0.003, 0.7)))));
+    let k = vec3(lump(c), lump(c + 57.0), lump(c + 131.0)) - 0.5;
+    let own = normalize(n + 1.3 * k);
+    let eye = -rel / max(dist, 1e-3);
+    // Whoever's looking has a bit of light by them, or there'd be no telling
+    // ore from rock in the dark.
+    var c_out = vec3(0.12) * smoothstep(0.95, 0.99, dot(own, eye));
+    let sure = length(round_lamps);
+    if sure > 0.01 {
+        let half_way = normalize(round_lamps / sure + eye);
+        c_out += 3.0 * glow * smoothstep(0.94, 0.985, dot(own, half_way));
+    }
+    if sun > 0.0 {
+        let half_way = normalize(normalize(g.sun_dir.xyz) + eye);
+        c_out += 3.0 * sun * g.sunset.rgb * smoothstep(0.95, 0.99, dot(own, half_way));
+    }
+    return c_out * near;
+}
+
+// How much light off bricks counts for.
+const BOUNCE = 1.8;
+
+// The colour `base`, of finish `s`, lit: `n` is the way it faces with its
+// relief, `flat_n` without, which is what shadows go by.
 fn lit_surface(dry: vec3<f32>, dry_n: vec3<f32>, flat_n: vec3<f32>, rel: vec3<f32>, light: vec4<f32>, skin: Skin) -> vec3<f32> {
     let sky = light.x;
     var base = dry;
@@ -2046,14 +2141,30 @@ fn lit_surface(dry: vec3<f32>, dry_n: vec3<f32>, flat_n: vec3<f32>, rel: vec3<f3
     // In the realms light comes from all round, from under too: off the
     // clouds, or off the lava.
     let round = max(sky, max(0.62 * g.realm.x, 0.5 * g.realm.y));
-    let sky_light = (0.4 + 0.2 * n.y) * g.sun.w * round * round * realm_tint()
+    // What's seen of the sky from here, the way this faces; at least what
+    // the realms have all round.
+    let least = (0.4 + 0.2 * n.y) * (round * round - sky * sky);
+    let sky_much = max(0.6 * round_sky.w * max(1.0 + 2.0 * dot(round_sky.xyz, n), 0.0), least);
+    // Turned to the lamps or from them. (Lit from all round, there's little
+    // of that.)
+    var facing = 1.0;
+    let sure = length(round_lamps);
+    if sure > 0.01 {
+        // (Relief shows by half of it: all would make dents of every bump.)
+        let to = dot(round_lamps / sure, normalize(n + flat_n));
+        facing = mix(1.0, 0.3 + 1.05 * smoothstep(-0.7, 1.0, to), smoothstep(0.0, 0.6, sure));
+    }
+    let sky_light = sky_much * g.sun.w * realm_tint()
         * mix(vec3(1.0), vec3(1.10, 0.90, 0.98), g.sunset.w);
     // Lamps matter less out in the day, as they do to an eye used to it.
     let washed = 1.0 - 0.75 * g.sun.w * sky;
-    let glow = glow_of(light) * washed;
+    let glow = glow_of(light) * washed * facing;
+    // (Snow has most of this in `snow_light`, near and far.)
+    let bounced = BOUNCE * (1.0 - 0.8 * s.snow) * (round_glow * washed
+        + round_day.rgb * day_round() * max(1.0 + 2.0 * round_day.w * n.y, 0.0));
     // (Relief faces the lamps, wherever they are, more or less.)
     let relief = 1.0 + 0.5 * (dot(n, flat_n) - 1.0);
-    var diffuse = base * s.tone * (sky_light + 0.85 * sun * max(dot(n, g.sun.xyz), 0.0) * g.sunset.rgb + DARK + glow * relief);
+    var diffuse = base * s.tone * (sky_light + 0.85 * sun * max(dot(n, g.sun.xyz), 0.0) * g.sunset.rgb + DARK + glow * relief + bounced);
     if s.snow > 0.0 {
         diffuse += base * s.tone * snow_light(rel, n, flat_n, sky, sun, round) * s.snow;
     }
@@ -2070,12 +2181,20 @@ fn lit_surface(dry: vec3<f32>, dry_n: vec3<f32>, flat_n: vec3<f32>, rel: vec3<f3
     let tint = mix(vec3(1.0), base * 1.6, s.metal);
     let around = sky_along(refl) * (0.35 + 0.65 * smoothstep(-0.2, 0.3, refl.y));
     // Lamplight on it, from nowhere in particular.
-    let lamps = glow * (0.06 * s.gloss + 0.5 * s.mirror * s.metal + 0.12 * wet.x);
+    var lamps = glow * (0.06 * s.gloss + 0.5 * s.mirror * s.metal + 0.12 * wet.x);
+    if sure > 0.01 {
+        // And their glint, on metal.
+        let to = max(dot(refl, round_lamps / sure), 0.0);
+        lamps += glow * s.metal * s.gloss * sure * pow(to, 0.5 * s.tight);
+    }
+    if s.glitter > 0.0 {
+        lamps += glitter(rel, n, glow, sun * length(g.sun.xyz)) * s.glitter;
+    }
     return diffuse * (1.0 - 0.45 * s.metal * sky) + tint * ((glint * g.sunset.rgb + around * seen) + lamps) * shine;
 }
 
 fn lit_colour(base: vec3<f32>, n: vec3<f32>, rel: vec3<f32>, light: vec4<f32>) -> vec3<f32> {
-    return lit_surface(base, n, n, rel, light, Skin(vec3(0.0), 1.0, 0.0, 1.0, 0.0, 0.0, 0.0));
+    return lit_surface(base, n, n, rel, light, Skin(vec3(0.0), 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0));
 }
 
 // Which way a drawn vector points in the draw's own frame. (A turn of
