@@ -497,10 +497,19 @@ fn solid(t: &Terrain, b: &Aabb) -> bool {
     any
 }
 
+/// Whether there's anything in `b` that picks dig into.
+fn grips(t: &Terrain, b: &Aabb) -> bool {
+    let mut any = false;
+    t.solid_bricks(units(b), |brick, o| {
+        any |= b.intersects(o) && struck(brick.kind.colour).is_some();
+    });
+    any
+}
+
 /// The way over the top of what's before `body` (`gap` away, along
 /// `into`), if its edge is at most `most` over the feet, there's somewhere
-/// to stand past it, and it doesn't just go on up from there: how far up,
-/// and over.
+/// to stand past it, and it doesn't just go on up from there (so that
+/// picks can climb it): how far up, and over.
 fn over_the_top(
     t: &Terrain,
     body: &Aabb,
@@ -522,20 +531,22 @@ fn over_the_top(
             continue;
         }
         let there = up.translate(across);
-        let (down, hit) = physics::sweep(t, there, DVec3::Y * -(rise + 1.0));
-        if !hit[1] || rise + down.y < 0.01 {
-            // Nothing to stand on: only air over there.
+        let (down, hit) = physics::sweep(t, there, DVec3::Y * -(rise + WALKED));
+        if !hit[1] {
+            // Nothing to stand on: only air over there. (What's level with
+            // the feet, or a step down, will do: they may have climbed up
+            // just past it.)
             return None;
         }
         let stood = there.translate(down);
         // (Only what picks can still reach from where they are.)
         let mut next = before(&stood, into, 0.0, 8.0, -1.0, 0.0, 0.0);
         next.min.y += WALKED;
-        if solid(t, &next) {
+        if grips(t, &next) {
             return None;
         }
         // Clear of the edge by a little.
-        return Some(((rise + down.y + 0.5).min(rise), over));
+        return Some(((rise + down.y).max(0.0) + 0.5, over));
     }
     None
 }

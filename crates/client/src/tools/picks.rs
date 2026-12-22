@@ -6,6 +6,7 @@
 //! steps are ridden over smoothly, not felt one by one.
 
 use glam::DVec3;
+use superbrick_common::lattice::WorldBox;
 use superbrick_common::shape::Colour;
 
 use super::{Body, Gear, Mantle, Struck, WALKED, Wants, axes, before, ease, struck, units};
@@ -19,10 +20,18 @@ use crate::terrain::Terrain;
 const GAP: f64 = 9.0;
 const HOLD: f64 = 28.0;
 const CORNER: f64 = 13.0;
-const LIP: f64 = 24.0;
+const LIP: f64 = 64.0;
+/// Half the climber's own depth.
+const HALF: f64 = 4.0;
 /// How near a wall must be to dig into it, from the ground and in the air.
 const REACH: f64 = 15.0;
 const REACH_AIR: f64 = 22.0;
+/// How far to each side the hands get to dig in, and how far over the
+/// feet at the lowest.
+const SPREAD: f64 = 11.0;
+const LOW: f64 = 30.0;
+/// And how far over the head at the highest.
+const OVER: f64 = 14.0;
 /// How far above the head a lip is seen coming, and how far below the feet
 /// and out to the side a ledge.
 const AHEAD: f64 = 15.0;
@@ -82,9 +91,19 @@ struct Wall {
     colour: Colour,
 }
 
+/// How far off the front of `body`, along `into`, `b` starts and ends.
+fn span(body: &Aabb, into: DVec3, b: WorldBox) -> (f64, f64) {
+    let (ahead, back) = (into.max(DVec3::ZERO), into.min(DVec3::ZERO));
+    let front = body.max.dot(ahead) + body.min.dot(back);
+    let (min, max) = (b.min.as_dvec3(), b.max.as_dvec3());
+    (
+        min.dot(ahead) + max.dot(back) - front,
+        max.dot(ahead) + min.dot(back) - front,
+    )
+}
+
 /// The wall in `zone`, which is before `body` along `into`.
 fn wall(t: &Terrain, body: &Aabb, into: DVec3, zone: &Aabb) -> Option<Wall> {
-    let front = body.max.dot(into.max(DVec3::ZERO)) + body.min.dot(into.min(DVec3::ZERO));
     let hands = (body.min + body.max) / 2.0;
     let hands = hands.with_y(body.min.y + crate::camera::EYE) + into * 12.0;
     let mut found: Option<(f64, f64, Colour)> = None;
@@ -93,16 +112,16 @@ fn wall(t: &Terrain, body: &Aabb, into: DVec3, zone: &Aabb) -> Option<Wall> {
             return;
         }
         let (min, max) = (b.min.as_dvec3(), b.max.as_dvec3());
-        let near = min.dot(into.max(DVec3::ZERO)) + max.dot(into.min(DVec3::ZERO));
-        let gap = near - front;
-        if gap < -LIP {
-            // A roof or a floor, going on behind.
+        let (gap, end) = span(body, into, b);
+        if gap < -LIP || end <= -2.0 * HALF {
+            // A roof or a floor, going on behind; or it's all behind them,
+            // and in nobody's way.
             return;
         }
-        let far = hands.distance_squared(hands.clamp(min, max));
+        let off = hands.distance_squared(hands.clamp(min, max));
         let (g, f, c) = found.unwrap_or((f64::MAX, f64::MAX, brick.kind.colour));
-        found = Some(if far < f {
-            (g.min(gap), far, brick.kind.colour)
+        found = Some(if off < f {
+            (g.min(gap), off, brick.kind.colour)
         } else {
             (g.min(gap), f, c)
         });
@@ -114,7 +133,13 @@ fn wall(t: &Terrain, body: &Aabb, into: DVec3, zone: &Aabb) -> Option<Wall> {
 /// the wall's end or top.
 fn holds(t: &Terrain, body: &Aabb, into: DVec3) -> bool {
     let zone = before(body, into, -LIP, HOLD, CORNER, 0.0, 12.0);
-    wall(t, body, into, &zone).is_some()
+    let mut any = false;
+    t.solid_bricks(units(&zone), |_, b| {
+        // (Not by what's all behind them, nor a roof.)
+        let (near, far) = span(body, into, b);
+        any |= zone.intersects(b) && near >= -LIP && far > 0.0;
+    });
+    any
 }
 
 /// Whether `body` can get by what's in its way along `ahead` (up or down)
@@ -133,9 +158,14 @@ fn passable(t: &Terrain, body: &Aabb, out: DVec3, ahead: DVec3) -> bool {
 pub fn reach(t: &Terrain, body: &Body, look: DVec3) -> Option<DVec3> {
     let far = if body.on_ground { REACH } else { REACH_AIR };
     axes(look).into_iter().find(|into| {
-        let mut zone = before(&body.at, *into, 0.0, far, 0.0, 0.0, 6.0);
+        let mut zone = before(&body.at, *into, 0.0, far, 2.0, 0.0, 6.0);
         zone.min.y += WALKED;
-        look.dot(*into) > 0.35 && super::solid(t, &zone)
+        // (In front of them, not the end of what's over their head.)
+        let mut ahead = false;
+        t.solid_bricks(units(&zone), |_, b| {
+            ahead |= zone.intersects(b) && span(&body.at, *into, b).0 > -1.0;
+        });
+        look.dot(*into) > 0.35 && ahead
     })
 }
 
@@ -174,21 +204,35 @@ impl Climb {
     /// Where hand `k` (right, left) digs its pick in next.
     fn dig(&self, t: &Terrain, body: &Aabb, k: usize) -> DVec3 {
         let mid = (body.min + body.max) / 2.0;
-        let side = if k == 0 { 7.0 } else { -7.0 };
         let along = self.velocity - self.into * self.velocity.dot(self.into);
-        let from = mid.with_y(body.min.y + crate::camera::EYE)
-            + self.right() * side
-            + along.clamp_length_max(100.0) * 0.28;
-        // Level with the eyes, or as near to it as there's anything.
+        let from =
+            mid.with_y(body.min.y + crate::camera::EYE) + along.clamp_length_max(100.0) * 0.28;
+        let sign = if k == 0 { 1.0 } else { -1.0 };
+        // Level with the eyes, or as near to it as there's anything; past
+        // glass and the like if there's something better.
+        let mut slippery = None;
         for y in [5.0, -2.0, 12.0, -10.0, -18.0, -26.0, -36.0] {
-            let from = from + DVec3::Y * y;
-            if let Some((_, face, far)) = t.raycast_firm(from, self.into, HOLD + 8.0)
-                && face.vec().as_dvec3().dot(self.into) < -0.5
-            {
-                return from + self.into * (far + 0.6);
+            for side in [7.0, SPREAD, 3.0] {
+                let from = from + self.right() * side * sign + DVec3::Y * y;
+                if let Some((brick, face, far)) = t.raycast_firm(from, self.into, HOLD + 8.0)
+                    && face.vec().as_dvec3().dot(self.into) < -0.5
+                {
+                    let tip = from + self.into * (far + 0.6);
+                    if struck(brick.kind.colour).is_some() {
+                        return tip;
+                    }
+                    slippery.get_or_insert(tip);
+                }
             }
         }
-        from + self.into * (GAP + 4.0)
+        // Under a lip there may only be that to dig into, overhead.
+        let over = from + self.right() * 7.0 * sign + self.into * 3.0;
+        slippery
+            .or_else(|| {
+                let (.., far) = t.raycast_firm(over, DVec3::Y, 24.0)?;
+                Some(over + DVec3::Y * (far + 0.6))
+            })
+            .unwrap_or(from + self.right() * 7.0 * sign + self.into * (GAP + 4.0))
     }
 }
 
@@ -298,7 +342,12 @@ impl Gear {
             return true;
         }
 
-        let good = facing.is_none_or(|w| struck(w.colour).is_some());
+        // (By a pane's frame, too, if either hand gets to it.)
+        let good = facing.is_none_or(|w| struck(w.colour).is_some()) || {
+            let mut by = before(&body.at, c.into, -LIP, HOLD, SPREAD - 4.0, 0.0, OVER);
+            by.min.y += LOW;
+            super::grips(t, &by)
+        };
         if c.slide > 0.0 {
             // Catching a fall: the picks scrape down till they hold.
             (side, up) = (0.0, 0.0);

@@ -336,6 +336,62 @@ fn a_flier_who_digs_in_is_on_foot() {
     assert!(!s.fly.walking);
 }
 
+/// How it went for someone who only ever goes on ahead, digging in where
+/// they can.
+#[derive(Default, Debug)]
+struct Roamed {
+    climbs: u32,
+    /// How far they climbed up, all told.
+    up: f64,
+    /// Where they hung or stood for two seconds without getting any
+    /// further, if they did.
+    stuck: Option<DVec3>,
+}
+
+/// On ahead from `start` for `secs`, or to the end of the land there is.
+fn roam(t: Terrain, start: DVec3, yaw: f32, secs: f64) -> (Terrain, Roamed) {
+    let mut fly = FlyController::default();
+    fly.walking = true;
+    fly.gear.hold(Some(Tool::Picks));
+    let mut s = Someone {
+        t,
+        fly,
+        camera: Camera::new(start),
+        keys: 0,
+        fastest: 0.0,
+        jolt: 0.0,
+        last: DVec3::ZERO,
+    };
+    s.camera.yaw = yaw;
+    s.go(1.0);
+    s.fly.gear.button(false, true);
+    s.keys(&[Key::W]);
+    let mut r = Roamed::default();
+    let (mut from, mut still, mut on, mut y) = (s.at(), 0, false, s.at().y);
+    for _ in 0..(secs * 4.0) as u32 {
+        s.go(0.25);
+        if !s.t.has_section(s.at()) || !s.t.has_section(s.at() - DVec3::Y * 51.0) {
+            break;
+        }
+        let climbs = s.climbing() || s.fly.gear.mantle.is_some();
+        r.climbs += (climbs && !on) as u32;
+        if climbs {
+            r.up += (s.at().y - y).max(0.0);
+        }
+        (on, y) = (climbs, s.at().y);
+        if s.at().distance(from) > 6.0 {
+            (from, still) = (s.at(), 0);
+        } else {
+            still += 1;
+        }
+        if still >= 8 {
+            r.stuck = Some(s.at());
+            break;
+        }
+    }
+    (s.t, r)
+}
+
 /// The snowy cliffs of seed 55 that a player hung about at, wishing for
 /// ice picks.
 #[test]
@@ -343,42 +399,128 @@ fn a_real_cliff_can_be_climbed() {
     let start = DVec3::new(44680.0, 2246.0, 317215.0);
     let mut t = Terrain::new(55);
     t.lay_land(start.as_i64vec3(), 3);
-    // Down to where one stands, then along each way to where it's too
-    // steep to walk, and up from there.
-    let mut climbed = 0;
+    // Every way: also out over the drop, where they fall first and then
+    // climb what's down there. (So what counts is what they climb, not
+    // how much higher than here they get.)
     for k in 0..8 {
-        let mut fly = FlyController::default();
-        fly.walking = true;
-        fly.gear.hold(Some(Tool::Picks));
-        let mut s = Someone {
-            t,
-            fly,
-            camera: Camera::new(start),
-            keys: 0,
-            fastest: 0.0,
-            jolt: 0.0,
-            last: DVec3::ZERO,
-        };
-        s.camera.yaw = k as f32 * PI / 4.0;
-        s.go(1.5);
-        s.fly.gear.button(false, true);
-        s.keys(&[Key::W]);
-        let (mut low, mut high, mut hung) = (s.at().y, s.at().y, 0);
-        for _ in 0..240 {
-            s.go(0.1);
-            hung += s.climbing() as u32;
-            if s.climbing() {
-                high = high.max(s.at().y);
-            } else if hung == 0 {
-                low = s.at().y;
-                high = low;
-            }
-        }
-        climbed += (high - low > 60.0) as u32;
-        assert!(s.fastest < 40.0);
-        t = s.t;
+        let r;
+        (t, r) = roam(t, start, k as f32 * PI / 4.0, 24.0);
+        assert!(r.stuck.is_none() && r.up > 250.0, "way {k}: {r:?}");
     }
-    assert!(climbed >= 5, "{climbed}");
+}
+
+/// Nobody gets stuck for good on real land: a volcano's gullies and
+/// layers, bare ice, banded rock, snowy woods.
+#[test]
+fn climbers_get_on_over_all_kinds_of_land() {
+    use superbrick_common::worldgen::biome::{self, Biome};
+    use superbrick_common::worldgen::{WorldGen, volcano};
+    let seed = 55;
+    let v = (0..9i64)
+        .flat_map(|r| (-r..=r).flat_map(move |a| [(a, -r), (a, r), (-r, a), (r, a)]))
+        .filter_map(|(x, z)| volcano::of_cell(seed, x, z))
+        .find(|v| !v.underwater)
+        .expect("a volcano");
+    let mut places = vec![
+        ("crater", v.x + v.radius() / 3, v.z),
+        ("volcano", v.x, v.z + v.radius() * 6 / 10),
+    ];
+    for b in [Biome::Arctic, Biome::Badlands, Biome::Taiga] {
+        let (x, z) = biome::nearest(seed, 0.0, 0.0, b).expect("some of each");
+        places.push((b.name(), x as i64, z as i64));
+    }
+    for (name, x, z) in places {
+        let mut t = Terrain::new(seed);
+        let wg = WorldGen::new(seed, t.registry());
+        t.lay_land(I64Vec3::new(x, wg.surface_height(x, z), z), 2);
+        let mut up = 0.0;
+        for k in 0..36i64 {
+            let (x, z) = (x + (k / 4 % 3 - 1) * 390 + 3, z + (k / 12 - 1) * 410 + 4);
+            let start = I64Vec3::new(x, wg.surface_height(x, z) + 60, z).as_dvec3();
+            if solid(&t, &crate::camera::standing(start)) {
+                continue;
+            }
+            let r;
+            (t, r) = roam(t, start, k as f32 * FRAC_PI_2 + 0.2, 15.0);
+            assert!(r.stuck.is_none(), "{name}, {k}: {r:?}");
+            up += r.up;
+        }
+        assert!(up > 300.0, "{name}: only {up} climbed");
+    }
+}
+
+#[test]
+fn a_tree_is_climbed_round_its_crown() {
+    let mut t = floor();
+    pile(&mut t, colour::BARK, (0..12).map(|y| (0, y, 0)));
+    // Two studs further out all round than the trunk, then narrower.
+    for (y, r) in [(12, 2), (13, 2), (14, 1)] {
+        let all = (-r..=r).flat_map(|x| (-r..=r).map(move |z| (x, y, z)));
+        pile(&mut t, colour::GREEN, all);
+    }
+    let r = up_from_the_floor(t, DVec3::new(10.0, 0.0, 40.0), 8.0);
+    assert!((r - 180.0).abs() < 1.0, "{r}");
+}
+
+#[test]
+fn a_house_is_climbed_round_its_eaves() {
+    let mut t = wall(colour::RED, 10);
+    let roof = (-4..4).flat_map(|x| (-3..2).map(move |z| (x, 10, z)));
+    pile(&mut t, colour::DARK_RED, roof);
+    let r = up_from_the_floor(t, DVec3::new(3.0, 0.0, 14.0), 6.0);
+    assert!((r - 132.0).abs() < 1.0, "{r}");
+}
+
+#[test]
+fn picks_hold_by_a_window_frame() {
+    // A pane two studs wide, three bricks high, brick all round.
+    let mut t = floor();
+    for y in 0..14 {
+        for x in -4..4 {
+            let pane = x == 0 && (4..7).contains(&y);
+            let c = if pane { colour::GLASS } else { colour::RED };
+            pile(&mut t, c, [(x, y, -1), (x, y, -2)]);
+        }
+    }
+    let r = up_from_the_floor(t, DVec3::new(10.0, 0.0, 14.0), 6.0);
+    assert!((r - 168.0).abs() < 1.0, "{r}");
+}
+
+#[test]
+fn picks_climb_ice_out_of_a_gully() {
+    // A slot in the ice three studs wide with its back stepping in and
+    // out, and ice behind the climber as well.
+    let mut t = floor();
+    for y in 0..20 {
+        let back = [0, 10, 20, 10][y as usize / 2 % 4];
+        for z in [-1, -2, -3] {
+            let at = I64Vec3::new(0, FLOOR + y * 12, z * 20 - back);
+            t.put("brick_2x2", colour::ICE, at);
+        }
+        let sides = (-3..3).flat_map(|z| [(-2, y, z), (2, y, z)]);
+        pile(&mut t, colour::ICE, sides);
+        if y < 8 {
+            pile(&mut t, colour::ICE, [(0, y, 2)]);
+        }
+    }
+    let r = up_from_the_floor(t, DVec3::new(10.0, 0.0, 14.0), 9.0);
+    assert!(r > 239.0, "{r}");
+}
+
+/// How high the feet get in `secs`, always up (looking north) from
+/// `at`.
+fn up_from_the_floor(t: Terrain, at: DVec3, secs: f64) -> f64 {
+    let mut s = Someone::new(t, at.x, at.z, Tool::Picks);
+    s.fly.gear.button(false, true);
+    s.keys(&[Key::W]);
+    let mut most: f64 = 0.0;
+    for _ in 0..(secs * 10.0) as u32 {
+        s.go(0.1);
+        if s.fly.gear.climb.is_none() && s.fly.gear.mantle.is_none() {
+            most = most.max(s.feet());
+        }
+    }
+    most
 }
 
 #[test]
