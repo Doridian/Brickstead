@@ -93,7 +93,7 @@ fn colour(in: VsOut) -> vec3<f32> {
     // Lamps glow (see terrain.wgsl).
     if base_a.a > 1.5 {
         shaded = GLOW_SHADED;
-        return fogged_glow(col * (1.05 + 0.15 * in.normal.y), in.rel);
+        return fogged_glow(col * (1.05 + 0.15 * in.normal.y) * g.refract.z, in.rel);
     }
     return shade(col, in.normal, in.rel, light_at(in.rel, in.normal, in.origin));
 }

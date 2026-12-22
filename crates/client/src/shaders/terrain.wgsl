@@ -338,6 +338,8 @@ fn colour(in: VsOut) -> vec3<f32> {
         shaded = GLOW_SHADED;
         if in.face_edges_colour.z == MAGMA_COLOUR && in.side != 0.0 {
             col *= smoulder(base, in.rel) / max(base, vec3(1e-3));
+        } else {
+            col *= g.refract.z;
         }
         return fogged_glow(lapped(col * (1.05 + 0.15 * n.y), in.rel, in.side, footprint), in.rel);
     }

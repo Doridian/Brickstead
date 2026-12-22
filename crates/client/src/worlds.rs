@@ -208,6 +208,20 @@ mod store {
         (!address.is_empty()).then_some((address, hash))
     }
 
+    /// How bright HDR is to go, as last set in the menu.
+    pub fn hdr() -> Option<f32> {
+        let text = std::fs::read_to_string(root().join("hdr.txt")).ok()?;
+        text.trim().parse().ok()
+    }
+
+    pub fn remember_hdr(peak: f32) {
+        let saved = std::fs::create_dir_all(root())
+            .and_then(|()| std::fs::write(root().join("hdr.txt"), format!("{peak}\n")));
+        if let Err(err) = saved {
+            log::warn!("can't remember the HDR setting: {err}");
+        }
+    }
+
     pub fn remember_server(address: &str, hash: &str) {
         let saved = std::fs::create_dir_all(root()).and_then(|()| {
             std::fs::write(
@@ -420,6 +434,17 @@ export async function worlds_delete(id) {
             .flatten()
             .unwrap_or_default();
         (!address.is_empty()).then_some((address, hash))
+    }
+
+    /// How bright HDR is to go, as last set in the menu.
+    pub fn hdr() -> Option<f32> {
+        storage()?.get_item("superbrick-hdr").ok()??.parse().ok()
+    }
+
+    pub fn remember_hdr(peak: f32) {
+        if let Some(s) = storage() {
+            let _ = s.set_item("superbrick-hdr", &peak.to_string());
+        }
     }
 
     pub fn remember_server(address: &str, hash: &str) {

@@ -27,6 +27,7 @@ mod menu;
 mod mesh;
 mod particles;
 mod physics;
+mod post;
 mod power;
 mod renderer;
 #[cfg(not(target_arch = "wasm32"))]

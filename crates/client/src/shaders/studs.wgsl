@@ -92,6 +92,8 @@ fn colour(in: VsOut) -> vec3<f32> {
         var glow = c.rgb;
         if in.colour == MAGMA_COLOUR && in.side != 0.0 {
             glow = smoulder(glow, in.rel);
+        } else {
+            glow *= g.refract.z;
         }
         return fogged_glow(lapped(glow * (0.95 + 0.25 * normalize(in.normal).y), in.rel, in.side, footprint), in.rel);
     }

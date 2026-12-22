@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 /// Passes a frame can have.
-const MOST: u32 = 16;
+const MOST: u32 = 32;
 const BYTES: u64 = MOST as u64 * 2 * 8;
 
 pub struct GpuTimes {
@@ -103,12 +103,13 @@ impl GpuTimes {
         {
             if let Ok(data) = self.read.slice(..).get_mapped_range() {
                 let at = |i: usize| u64::from_le_bytes(data[i * 8..][..8].try_into().unwrap());
-                for (k, name) in names.into_iter().enumerate() {
+                for (k, &name) in names.iter().enumerate() {
                     let ms = at(2 * k + 1).saturating_sub(at(2 * k)) as f64 * self.tick / 1e6;
                     match self.sums.iter_mut().find(|s| s.0 == name) {
                         Some(s) => {
                             s.1 += ms;
-                            s.2 += 1;
+                            // (Several passes of a frame may share a name.)
+                            s.2 += !names[..k].contains(&name) as u32;
                         }
                         None => self.sums.push((name, ms, 1)),
                     }

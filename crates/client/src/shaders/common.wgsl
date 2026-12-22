@@ -40,7 +40,8 @@ struct Globals {
     // WAVE_PERIOD. w: 1 when the camera is under water.
     water: vec4<f32>,
     // x: 1 when `scene_colour` holds the scene behind the water. y: the
-    // camera's y, wrapped to WAVE_PERIOD.
+    // camera's y, wrapped to WAVE_PERIOD. z: how many times as bright as
+    // their colour things that glow are drawn.
     refract: vec4<f32>,
     // Ripples on the water: camera-relative x and z, age (seconds), and
     // strength (0 for none).
@@ -533,7 +534,9 @@ fn lava_glow(h: f32) -> vec3<f32> {
     var c = mix(vec3(0.012, 0.004, 0.003), vec3(0.30, 0.012, 0.002), smoothstep(0.05, 0.38, h));
     c = mix(c, vec3(1.0, 0.13, 0.006), smoothstep(0.3, 0.62, h));
     c = mix(c, vec3(1.25, 0.47, 0.03), smoothstep(0.58, 0.82, h));
-    return mix(c, vec3(1.45, 1.05, 0.38), smoothstep(0.8, 1.05, h));
+    c = mix(c, vec3(1.45, 0.9, 0.16), smoothstep(0.8, 1.05, h));
+    // Far brighter than what's lit, the hotter it is (post.wgsl).
+    return c * mix(1.0, 1.6 * g.refract.z, smoothstep(0.45, 0.95, h));
 }
 
 // The crust's plates at `xz`, `n` of them across a WAVE_PERIOD: how far

@@ -530,6 +530,15 @@ impl App {
                 self.menu.show(Screen::Main);
             }
             Action::Quit => return true,
+            Action::Hdr => {
+                if let Some(r) = &mut self.renderer
+                    && let Some(peak) = r.hdr()
+                {
+                    let peak = crate::post::next(peak);
+                    r.set_hdr(peak);
+                    crate::worlds::remember_hdr(peak);
+                }
+            }
         }
         false
     }
@@ -1818,6 +1827,9 @@ impl App {
                     }
                 }
                 "D" => self.debug = !self.debug,
+                "HDR" => {
+                    self.menu_action(crate::menu::Action::Hdr);
+                }
                 "F5" => self.view = self.view.next(),
                 "Z" => self.undo(false),
                 "Y" => self.undo(true),
@@ -1907,6 +1919,7 @@ impl App {
         }
         if self.menu.is_open() {
             if let Some(r) = &mut self.renderer {
+                self.menu.hdr = r.hdr().map(crate::post::label);
                 let rects = self.menu.draw(r.size(), self.session.is_playing());
                 r.set_ui(&rects);
                 r.set_overlay_shown(false);
@@ -2089,8 +2102,15 @@ impl ApplicationHandler<UserEvent> for App {
         self.window = Some(window.clone());
 
         let display = event_loop.owned_display_handle();
+        #[cfg(not(target_arch = "wasm32"))]
+        let hdr = std::env::var("SUPERBRICK_HDR")
+            .ok()
+            .and_then(|v| v.parse().ok());
+        #[cfg(target_arch = "wasm32")]
+        let hdr = None;
+        let hdr = hdr.or_else(crate::worlds::hdr);
         let init = async move {
-            let renderer = match Renderer::new(window, display).await {
+            let renderer = match Renderer::new(window, display, hdr).await {
                 Ok(r) => r,
                 #[cfg(target_arch = "wasm32")]
                 Err(err) => {

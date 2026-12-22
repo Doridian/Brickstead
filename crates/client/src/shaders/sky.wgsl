@@ -169,7 +169,7 @@ fn fs_main(in: SkyOut) -> @location(0) vec4<f32> {
     let s = dot(dir, sun);
     let disc = smoothstep(0.99885, 0.9991, s);
     let glow = pow(max(s, 0.0), 300.0) * 0.5 + pow(max(s, 0.0), 12.0) * 0.12 * low;
-    col += sun_colour * (disc * 6.0 + glow) * above;
+    col += sun_colour * (disc * 12.0 + glow) * above;
 
     let m = dot(dir, -sun);
     let moon = smoothstep(0.99925, 0.9995, m);

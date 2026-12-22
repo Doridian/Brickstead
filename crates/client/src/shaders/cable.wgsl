@@ -72,7 +72,7 @@ fn colour(in: VsOut, wide: f32) -> vec3<f32> {
     // A lit fibre glows (see terrain.wgsl), brightest along its middle.
     if base.a > 1.5 {
         shaded = GLOW_SHADED;
-        return base.rgb * (1.1 + 0.2 * n.y);
+        return base.rgb * (1.1 + 0.2 * n.y) * g.refract.z;
     }
     // A little sheen along a round cable.
     let view = normalize(-in.rel);

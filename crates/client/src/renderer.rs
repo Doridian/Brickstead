@@ -13,6 +13,7 @@ use winit::window::Window;
 use crate::camera::{Camera, Frustum};
 use crate::lod::{LodKey, LodMesh};
 use crate::mesh::SectionMesh;
+use crate::post::{Post, SCENE};
 use superbrick_common::water::Fluid;
 use superbrick_common::worldgen::realms;
 
@@ -41,6 +42,8 @@ const FOG_DENSITY: f32 = 0.00003;
 const WATER_FOG: Vec3 = Vec3::new(0.08, 0.28, 0.42);
 const UNDERWATER_FOG: f32 = 0.0012;
 /// Inside the other fluids.
+/// How many times as bright as their colour lamps and the like are drawn.
+const GLOW: f32 = 2.2;
 const LAVA_FOG: Vec3 = Vec3::new(0.95, 0.24, 0.03);
 const IN_LAVA_FOG: f32 = 0.03;
 const AETHER_FOG: Vec3 = Vec3::new(0.42, 0.34, 0.78);
@@ -316,9 +319,10 @@ pub struct Renderer {
     water_near: wgpu::TextureView,
     near_layout: wgpu::BindGroupLayout,
     near_bind: wgpu::BindGroup,
+    /// In the end, the scene as it's shown (`post`), menus and all.
     scene_copy: wgpu::Texture,
-    /// Whether frames can be copied from, for `scene_copy`.
-    refract: bool,
+    scene: wgpu::Texture,
+    post: Post,
     hud: Option<crate::build::Hud>,
     /// Whether the crosshair, hotbar and chat show (not behind a menu).
     overlay_shown: bool,
@@ -426,7 +430,11 @@ fn storage_entry(binding: u32, visibility: wgpu::ShaderStages) -> wgpu::BindGrou
 }
 
 impl Renderer {
-    pub async fn new(window: Arc<Window>, display: OwnedDisplayHandle) -> anyhow::Result<Self> {
+    pub async fn new(
+        window: Arc<Window>,
+        display: OwnedDisplayHandle,
+        hdr: Option<f32>,
+    ) -> anyhow::Result<Self> {
         let mut desc = wgpu::InstanceDescriptor::new_with_display_handle(Box::new(display));
         desc.backends = backends();
         let instance = wgpu::Instance::new(desc);
@@ -468,9 +476,9 @@ impl Renderer {
         let mut config = surface
             .get_default_config(&adapter, size.width.max(1), size.height.max(1))
             .context("surface not supported by adapter")?;
-        // Render through an sRGB format so lighting math happens in linear
-        // space: the surface's own if it has one, else an sRGB view of it
-        // (WebGPU canvases only come in plain formats).
+        // Out through an sRGB format, unless it's to be HDR (post.rs): the
+        // surface's own if it has one, else an sRGB view of it (WebGPU
+        // canvases only come in plain formats).
         let caps = surface.get_capabilities(&adapter);
         if let Some(format) = caps
             .formats
@@ -479,14 +487,24 @@ impl Renderer {
             .find(|f| f.remove_srgb_suffix() != *f)
         {
             config.format = format;
-        } else {
-            config.view_formats = vec![config.format.add_srgb_suffix()];
+        } else if config.format == SCENE {
+            // (Half floats have no such view.)
+            let eight = caps.formats.iter().find(|&&f| f != SCENE);
+            config.format = *eight.context("no surface format to draw in")?;
         }
-        let target_format = config.format.add_srgb_suffix();
-        log::info!("surface {:?}, drawing as {target_format:?}", config.format);
-        if caps.usages.contains(wgpu::TextureUsages::COPY_SRC) {
-            config.usage |= wgpu::TextureUsages::COPY_SRC;
-        }
+        let target_format = SCENE;
+        let scene = create_scene(&device, &config);
+        let scene_copy = create_scene(&device, &config);
+        let info = surface.display_hdr_info(&adapter);
+        let post = Post::new(
+            &device,
+            &mut config,
+            &caps,
+            &info,
+            (&scene, &scene_copy),
+            hdr,
+        );
+        log::info!("surface {:?} {:?}", config.format, config.color_space);
         // Wait for the display (which with variable refresh follows the
         // frame rate up to its maximum) rather than drawing thousands of
         // frames nobody sees; SUPERBRICK_VSYNC=0 draws flat out.
@@ -997,16 +1015,14 @@ impl Renderer {
                 },
             ],
         });
-        let scene_copy = create_scene_copy(&device, &config);
         let (water_near, near_bind) = create_water_near(&device, &near_layout, &config);
-        let refract = config.usage.contains(wgpu::TextureUsages::COPY_SRC);
         let dof = create_dof_pipeline(
             &device,
             &globals_layout,
             (&water_layout, &near_layout),
             target_format,
         );
-        let water_bind = create_water_bind(&device, &water_layout, &depth, &scene_copy, &config);
+        let water_bind = create_water_bind(&device, &water_layout, &depth, &scene_copy);
         let [water_pipeline, far_water_pipeline] = [false, true].map(|far| {
             create_water_pipeline(
                 &device,
@@ -1076,10 +1092,11 @@ impl Renderer {
             water_layout,
             water_bind,
             scene_copy,
+            scene,
+            post,
             water_near,
             near_layout,
             near_bind,
-            refract,
             hud: None,
             overlay_shown: true,
             crosshair: true,
@@ -1134,7 +1151,10 @@ impl Renderer {
         self.ao_bind = create_ao_bind(&self.device, &self.ao_layout, &self.depth);
         (self.ao_found, self.ao_found_bind) =
             create_ao_found(&self.device, &self.ao_found_layout, &self.config);
-        self.scene_copy = create_scene_copy(&self.device, &self.config);
+        self.scene = create_scene(&self.device, &self.config);
+        self.scene_copy = create_scene(&self.device, &self.config);
+        self.post
+            .resize(&self.device, &self.scene, &self.scene_copy);
         (self.water_near, self.near_bind) =
             create_water_near(&self.device, &self.near_layout, &self.config);
         (self.glow_mask, self.glow_bind) =
@@ -1144,7 +1164,6 @@ impl Renderer {
             &self.water_layout,
             &self.depth,
             &self.scene_copy,
-            &self.config,
         );
     }
 
@@ -1165,6 +1184,16 @@ impl Renderer {
     }
 
     /// Show or hide the crosshair, hotbar and chat (hidden behind menus).
+    /// How bright HDR goes, in times white (1: off); none without HDR.
+    pub fn hdr(&self) -> Option<f32> {
+        self.post.peak()
+    }
+
+    pub fn set_hdr(&mut self, peak: f32) {
+        self.post.set_peak(&self.device, &mut self.config, peak);
+        self.surface.configure(&self.device, &self.config);
+    }
+
     pub fn set_overlay_shown(&mut self, shown: bool) {
         self.overlay_shown = shown;
         if !shown {
@@ -1778,12 +1807,7 @@ impl Renderer {
                     underwater as u8 as f32,
                 ]
             },
-            refract: [
-                self.refract as u8 as f32,
-                camera.pos.y.rem_euclid(WAVE_PERIOD) as f32,
-                0.0,
-                0.0,
-            ],
+            refract: [1.0, camera.pos.y.rem_euclid(WAVE_PERIOD) as f32, GLOW, 0.0],
             lod_fade: [
                 crate::lod::FADE.0 as f32,
                 crate::lod::FADE.1 as f32,
@@ -2003,10 +2027,7 @@ impl Renderer {
                 return;
             }
         };
-        let view = frame.texture.create_view(&wgpu::TextureViewDescriptor {
-            format: Some(self.config.format.add_srgb_suffix()),
-            ..Default::default()
-        });
+        let view = self.scene.create_view(&Default::default());
 
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let mut times = self.times.take();
@@ -2276,7 +2297,7 @@ impl Renderer {
             .any(|(i, (_, s))| s.clear_quads > 0 && section_seen(&offsets[i]));
         // Far terrain's with reflections: not from over the clouds, which
         // are drawn by now.
-        let far_water: Vec<u32> = if self.refract && !underwater && camera.pos.y < CLOUD_BASE {
+        let far_water: Vec<u32> = if !underwater && camera.pos.y < CLOUD_BASE {
             (0..lods.len() as u32)
                 .filter(|&i| {
                     let (_, _, lod, extent) = lods[i as usize];
@@ -2289,9 +2310,9 @@ impl Renderer {
             Vec::new()
         };
         let any_water = any_water || !far_water.is_empty();
-        if self.refract && any_water {
+        if any_water {
             encoder.copy_texture_to_texture(
-                frame.texture.as_image_copy(),
+                self.scene.as_image_copy(),
                 self.scene_copy.as_image_copy(),
                 wgpu::Extent3d {
                     width: self.config.width,
@@ -2360,10 +2381,10 @@ impl Renderer {
                 pass.draw(from..from + water * 6, i..i + 1);
             }
         }
-        // What's far off a little soft (where the scene can be read back).
-        if self.refract && !underwater {
+        // What's far off a little soft.
+        if !underwater {
             encoder.copy_texture_to_texture(
-                frame.texture.as_image_copy(),
+                self.scene.as_image_copy(),
                 self.scene_copy.as_image_copy(),
                 wgpu::Extent3d {
                     width: self.config.width,
@@ -2524,10 +2545,42 @@ impl Renderer {
                 pass.set_bind_group(1, &self.glow_bind, &[]);
                 pass.draw(0..3, 0..1);
             }
-            if self.overlay_shown {
-                pass.set_pipeline(&self.overlay);
-                pass.draw(0..3, 0..1);
-            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let saving = self.capture.is_some();
+        #[cfg(target_arch = "wasm32")]
+        let saving = false;
+        let view = self.scene_copy.create_view(&Default::default());
+        self.post
+            .tone(&self.queue, &mut encoder, &view, saving, times.as_mut());
+        // The overlay and menus over that, no brighter than white.
+        if self.overlay_shown {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("overlay"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0.0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: times.as_mut().and_then(|t| t.pass("overlay")),
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_bind_group(0, &self.globals_bind, &[]);
+            pass.set_pipeline(&self.overlay);
+            pass.draw(0..3, 0..1);
         }
         self.ui.draw(
             &self.device,
@@ -2593,13 +2646,14 @@ impl Renderer {
                 }
             }
         }
+        self.post.present(&mut encoder, &frame.texture);
         if let Some(t) = &mut times {
             t.resolve(&mut encoder);
         }
         #[cfg(not(target_arch = "wasm32"))]
         match self.capture.take() {
             Some(path) => {
-                if let Err(err) = self.save_frame(encoder, &frame.texture, &path) {
+                if let Err(err) = self.save_frame(encoder, &path) {
                     log::error!("saving {}: {err:?}", path.display());
                 }
             }
@@ -2675,6 +2729,8 @@ impl Renderer {
             sky: [0.0; 4],
             stud_fade: [1e6, 2e6, 0.0, 0.0],
             lod_fade: [0.0; 4],
+            // Lamps no brighter than white, among the menus.
+            refract: [scene.refract[0], scene.refract[1], 1.0, 0.0],
             ..*scene
         };
         // The menu's icons follow the hotbar's bricks.
@@ -2742,19 +2798,11 @@ impl Renderer {
     fn save_frame(
         &self,
         mut encoder: wgpu::CommandEncoder,
-        texture: &wgpu::Texture,
         path: &std::path::Path,
     ) -> anyhow::Result<()> {
-        use wgpu::TextureFormat as F;
-        let bgra = match texture.format() {
-            F::Bgra8Unorm | F::Bgra8UnormSrgb => true,
-            F::Rgba8Unorm | F::Rgba8UnormSrgb => false,
-            other => anyhow::bail!("can't save surface format {other:?}"),
-        };
-        anyhow::ensure!(
-            texture.usage().contains(wgpu::TextureUsages::COPY_SRC),
-            "surface can't be copied from"
-        );
+        let texture = self
+            .post
+            .picture(&self.device, &mut encoder, self.scene_copy.size());
         let (w, h) = (texture.width(), texture.height());
         let row = (w * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -2787,8 +2835,8 @@ impl Renderer {
                 .as_chunks::<4>()
                 .0
             {
-                let &[a, b, c, _] = px;
-                pixels.extend(if bgra { [c, b, a, 255] } else { [a, b, c, 255] });
+                let &[r, g, b, _] = px;
+                pixels.extend([r, g, b, 255]);
             }
         }
         let mut enc =
@@ -3334,10 +3382,11 @@ fn create_water_near(
     (view, bind)
 }
 
-/// Where the scene's colour is copied for the water to look through.
-fn create_scene_copy(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> wgpu::Texture {
+/// What the scene is drawn in, or copied to (for the water to look through,
+/// and what's far off to be blurred from).
+fn create_scene(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> wgpu::Texture {
     device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("scene copy"),
+        label: Some("scene"),
         size: wgpu::Extent3d {
             width: config.width,
             height: config.height,
@@ -3346,9 +3395,12 @@ fn create_scene_copy(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration)
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: config.format,
-        usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
-        view_formats: &[config.format.add_srgb_suffix()],
+        format: SCENE,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::COPY_DST
+            | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
         texture_binding_view_dimension: None,
     })
 }
@@ -3358,12 +3410,8 @@ fn create_water_bind(
     layout: &wgpu::BindGroupLayout,
     depth: &wgpu::TextureView,
     scene: &wgpu::Texture,
-    config: &wgpu::SurfaceConfiguration,
 ) -> wgpu::BindGroup {
-    let scene = scene.create_view(&wgpu::TextureViewDescriptor {
-        format: Some(config.format.add_srgb_suffix()),
-        ..Default::default()
-    });
+    let scene = scene.create_view(&Default::default());
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("water"),
         layout,

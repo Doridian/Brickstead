@@ -24,6 +24,8 @@ pub enum Action {
     /// Leave the game for the main menu.
     Leave,
     Quit,
+    /// Go on to the next HDR setting.
+    Hdr,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -81,6 +83,7 @@ enum Button {
     Join,
     Resume,
     MainMenu,
+    Hdr,
 }
 
 impl Button {
@@ -100,6 +103,8 @@ impl Button {
             Button::Join => "Join",
             Button::Resume => "Back to game",
             Button::MainMenu => "Main menu",
+            // (`Menu::hdr` says how it's set.)
+            Button::Hdr => "HDR",
         }
     }
 }
@@ -122,6 +127,8 @@ pub struct Menu {
     fresh: bool,
     /// Where the mouse is, in pixels.
     pub cursor: Option<Vec2>,
+    /// What the HDR button says, where there's HDR to be had.
+    pub hdr: Option<&'static str>,
     /// What can be clicked, as last laid out.
     hits: Vec<(Rect, Hit)>,
 }
@@ -143,6 +150,7 @@ impl Menu {
             field: 0,
             fresh: true,
             cursor: None,
+            hdr: None,
             hits: Vec::new(),
         }
     }
@@ -231,6 +239,7 @@ impl Menu {
             *y += line * scale + line;
         };
         let hover = self.cursor;
+        let hdr = self.hdr;
         let mut button = |out: &mut Vec<UiRect>,
                           hits: &mut Vec<(Rect, Hit)>,
                           rect: Rect,
@@ -244,7 +253,7 @@ impl Menu {
             };
             out.push(UiRect::srgb(rect.min, rect.size, fill, 0.92));
             ui::outline(out, rect.min, rect.size, px / 2.0, edge, 1.0);
-            let label = b.label();
+            let label = hdr.filter(|_| b == Button::Hdr).unwrap_or(b.label());
             let w = ui::text_width(label, px);
             let colour = if enabled { [1.0; 3] } else { [0.55; 3] };
             ui::text(
@@ -298,6 +307,9 @@ impl Menu {
             Screen::Main => {
                 title(&mut out, &mut y, superbrick_common::GAME_NAME, 3.0);
                 let mut buttons = vec![(Button::Singleplayer, true), (Button::Multiplayer, true)];
+                if hdr.is_some() {
+                    buttons.push((Button::Hdr, true));
+                }
                 if native {
                     buttons.push((Button::Quit, true));
                 }
@@ -306,6 +318,9 @@ impl Menu {
             Screen::Pause => {
                 title(&mut out, &mut y, "Paused", 2.0);
                 let mut buttons = vec![(Button::Resume, true), (Button::MainMenu, true)];
+                if hdr.is_some() {
+                    buttons.push((Button::Hdr, true));
+                }
                 if native {
                     buttons.push((Button::Quit, true));
                 }
@@ -566,6 +581,7 @@ impl Menu {
             Button::Quit => return Some(Action::Quit),
             Button::Resume => return Some(Action::Resume),
             Button::MainMenu => return Some(Action::Leave),
+            Button::Hdr => return Some(Action::Hdr),
             Button::Play => return self.selected().map(Action::Play),
             Button::New => self.show(Screen::Create {
                 name: "New world".into(),
@@ -824,6 +840,13 @@ mod tests {
             m.cursor = Some(rect.centre());
             m.click()
         };
+        // HDR's button is there only where there's HDR.
+        m.draw(size, false);
+        let hdr = |m: &Menu| m.hits.iter().any(|h| h.1 == Hit::Button(Button::Hdr));
+        assert!(!hdr(&m));
+        m.hdr = Some("HDR: off");
+        assert_eq!(click_on(&mut m, "HDR"), Some(Action::Hdr));
+        assert!(hdr(&m));
         assert_eq!(click_on(&mut m, "Multiplayer"), None);
         assert!(matches!(m.screen(), Some(Screen::Join { .. })));
         // Typing goes in the address, replacing the last one; Tab moves
