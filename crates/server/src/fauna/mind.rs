@@ -2,7 +2,8 @@
 //!
 //! First come the groups (`groups_think`), each once a second or less: where
 //! to go next, whether to feed or rest, and what to do about somebody
-//! coming too near. Then the animals (`think`), a few of them a tick: each
+//! coming too near; what they feel like comes from their needs
+//! (`needs.rs`). Then the animals (`think`), a few of them a tick: each
 //! does its part in that, the way its kind does. A thought sets what an
 //! animal does (`Act`), where it's going and how fast; between thoughts it
 //! just gets on with it (`Animal::advance`).
@@ -19,17 +20,46 @@ const BROOD_AFTER: u64 = 90 * 30;
 const GROWN_AFTER: u64 = 12 * 60 * 30;
 
 impl Mood {
+    /// They've time to look at who's there.
     fn calm(self) -> bool {
-        self != Mood::Watch
+        !matches!(self, Mood::Watch | Mood::Hunt) && !self.lies()
+    }
+
+    /// They're lying low, whatever for, or up in their trees.
+    pub(super) fn lies(self) -> bool {
+        matches!(self, Mood::Rest | Mood::Sleep | Mood::Shelter)
+    }
+}
+
+/// Whatever it is, it's done where it is, though others be near.
+trait Holds {
+    fn holds(self) -> bool;
+}
+
+impl Holds for Act {
+    fn holds(self) -> bool {
+        use Act::*;
+        matches!(
+            self,
+            Hide | Pounce | Eat | Sleep | Huddle | Bow | Roll | Swat | Shake | Stalk
+        )
+    }
+}
+
+impl Group {
+    pub(super) fn turn_to(&mut self, mood: Mood, goal: DVec3, until: u64) {
+        (self.mood, self.goal, self.until) = (mood, goal, until);
     }
 }
 
 /// How near (as a share of how near they'd be let walking) a player may
-/// come, by how they go about it: someone rushing up is further than they
-/// look, someone standing still hardly there.
-fn manner(w: &Watcher) -> f64 {
+/// come to one at `at`, by how they go about it: someone rushing up is
+/// nearer than they look, someone standing still hardly there.
+fn manner(w: &Watcher, at: DVec3) -> f64 {
+    let towards = w.going.dot((at - w.feet).normalize_or_zero());
     match () {
-        _ if w.speed > 220.0 => 1.35,
+        _ if w.speed > 220.0 && towards > 0.6 * w.speed => 1.6,
+        _ if w.speed > 220.0 => 1.2,
         _ if w.still > 4.0 => 0.25,
         _ if w.still > 1.0 => 0.5,
         _ if w.speed < 70.0 => 0.65,
@@ -40,15 +70,29 @@ fn manner(w: &Watcher) -> f64 {
 /// How far off a fox by itself barks at someone.
 const BARKS: f64 = 2200.0;
 
-/// Who hunts whom (nobody's ever caught).
-fn hunts(hunter: Species, prey: Species) -> f64 {
+/// Who hunts whom (nobody's ever caught), and how near `prey` lets one.
+pub(super) fn hunts(hunter: Species, prey: Species) -> f64 {
     use Species::*;
     match (hunter, prey) {
         (Wolf, Deer) => 900.0,
         (Bear, Deer) => 420.0,
-        (Fox | Cat, Songbird | Squirrel | Duck) => 150.0,
+        (Coyote, Fox | Cat | Raccoon) => 420.0,
+        (Coyote, Songbird | Squirrel | Duck | Crow) => 220.0,
+        (Fox | Cat, Songbird | Squirrel | Duck | Crow) => 170.0,
+        // (They don't notice.)
+        (Cat, Butterfly) => 40.0,
         (Bear, Fish) => 90.0,
         _ => 0.0,
+    }
+}
+
+/// How much of that's left when the hunter's doing `act`: one creeping up
+/// isn't noticed so soon, and one asleep is no danger.
+fn noticed(act: Act) -> f64 {
+    match act {
+        Act::Stalk => 0.4,
+        Act::Sleep | Act::Sit | Act::Huddle => 0.35,
+        _ => 1.0,
     }
 }
 
@@ -65,12 +109,13 @@ fn gap(s: Species, young: bool) -> f64 {
         (Species::Raccoon, _) => 17.0,
         (Species::Bear, _) => 38.0,
         (Species::Wolf, _) => 38.0,
+        (Species::Coyote, false) => 34.0,
         _ => 26.0,
     }
 }
 
 /// Set off for `to`, at `pace`.
-fn go(a: &mut Animal, to: DVec3, pace: f64) {
+pub(super) fn go(a: &mut Animal, to: DVec3, pace: f64) {
     if a.aim.is_none_or(|was| was.distance_squared(to) > 400.0) {
         a.way.clear();
     }
@@ -78,19 +123,19 @@ fn go(a: &mut Animal, to: DVec3, pace: f64) {
     a.pace = pace;
 }
 
-fn halt(a: &mut Animal) {
+pub(super) fn halt(a: &mut Animal) {
     a.aim = None;
     a.way.clear();
 }
 
 /// Stop, and turn to `to`.
-fn face(a: &mut Animal, to: DVec3) {
+pub(super) fn face(a: &mut Animal, to: DVec3) {
     halt(a);
     a.course = towards(to - a.at);
 }
 
 /// Do `act` for `ticks`.
-fn act(a: &mut Animal, what: Act, now: Now, ticks: u64) {
+pub(super) fn act(a: &mut Animal, what: Act, now: Now, ticks: u64) {
     a.act = what;
     a.until = now.tick + ticks;
 }
@@ -98,7 +143,7 @@ fn act(a: &mut Animal, what: Act, now: Now, ticks: u64) {
 impl Fauna {
     /// Somewhere about `far` units from `from`, roughly along `dir` if
     /// that's given, where `species` can be.
-    fn somewhere(
+    pub(super) fn somewhere(
         &mut self,
         species: Species,
         from: DVec3,
@@ -133,6 +178,24 @@ impl Fauna {
         (!all.is_empty()).then(|| all[self.rng.below(all.len())])
     }
 
+    /// As `perch`, or on a post or the edge of a roof: crows aren't choosy.
+    fn lookout(&mut self, from: DVec3, far: (f64, f64)) -> Option<DVec3> {
+        let near = |p: &DVec3| {
+            (far.0..far.1).contains(&(*p - from).with_y(0.0).length())
+                && (p.y - from.y).abs() < 700.0
+        };
+        let all: Vec<DVec3> = (self.map.near(from, 2))
+            .flat_map(|t| t.lookouts.iter().map(|p| p.as_dvec3()))
+            .filter(near)
+            .collect();
+        if all.is_empty() || self.rng.chance(0.4) {
+            return self
+                .perch(from, far)
+                .or_else(|| all.get(self.rng.below(all.len())).copied());
+        }
+        Some(all[self.rng.below(all.len())])
+    }
+
     fn flower(&mut self, from: DVec3, far: f64) -> Option<DVec3> {
         let all: Vec<DVec3> = (self.map.near(from, 1))
             .flat_map(|t| t.flowers.iter().map(|p| p.as_dvec3()))
@@ -151,7 +214,7 @@ impl Fauna {
     }
 
     /// Dry land by the water near `p`, facing it: where, and the water.
-    fn bank(&mut self, p: DVec3, far: f64) -> Option<(DVec3, DVec3)> {
+    pub(super) fn bank(&mut self, p: DVec3, far: f64) -> Option<(DVec3, DVec3)> {
         for _ in 0..10 {
             let d = self.rng.way();
             // Out from here, to where it changes.
@@ -204,6 +267,8 @@ impl Fauna {
             return; // Each for itself.
         }
         let at = self.animals[lead].at;
+        let (night, wet) = (now.night(), self.wet(at));
+        (g.needs).grow(g.species, g.mood, night, wet && !g.hardy, now.tick);
         self.beware(g, at, now);
         if g.alarm.is_some_and(|a| a.2 <= now.tick) {
             g.alarm = None;
@@ -213,10 +278,22 @@ impl Fauna {
         if g.treat.is_some_and(|t| t.1 <= now.tick) {
             g.treat = None;
         }
-        if g.alarm.is_some() || now.tick < g.until {
+        if g.alarm.is_some() {
             return;
         }
-        let (night, wet) = (now.night(), self.wet(at));
+        self.chase(g, at, now);
+        // Rain and sleep don't wait till they're done, and they're done
+        // when it's over.
+        let pressing = g.needs.pressing(g.mood);
+        let turns = pressing.is_some_and(|m| m != g.mood);
+        let over = matches!(g.mood, Mood::Sleep | Mood::Shelter) && pressing.is_none();
+        let minds = match g.species {
+            Duck | Fish | Crab | Butterfly => false,
+            _ => turns || over,
+        };
+        if now.tick < g.until && !minds {
+            return;
+        }
         let asleep = if g.species.nocturnal() {
             // Some are up and about in the day, too.
             !night && self.rng.chance(0.55)
@@ -270,20 +347,32 @@ impl Fauna {
                 }
                 g.until = secs(&mut self.rng, 6.0, 12.0);
             }
-            Parrot | Songbird => {
+            Parrot | Songbird | Crow => {
                 let big = g.species == Parrot;
-                if night || wet {
-                    if g.mood != Mood::Rest
-                        && let Some(p) = self.perch(at, (0.0, 1500.0))
-                    {
-                        (g.goal, g.mood) = (p, Mood::Rest);
-                    }
+                if let Some(mood) = pressing {
+                    // Up a tree for the night; under one, from the rain.
+                    let to = if g.mood == mood {
+                        None
+                    } else if mood == Mood::Shelter {
+                        self.cover(g.species, at, 1200.0)
+                    } else {
+                        self.perch(at, (0.0, 1500.0))
+                    };
+                    g.goal = to.unwrap_or(g.goal);
+                    g.mood = mood;
                     g.until = secs(&mut self.rng, 15.0, 30.0);
+                } else if g.species == Crow && g.mood == Mood::Feed {
+                    // Up, to see what else there is.
+                    if let Some(p) = self.lookout(at, (60.0, 1100.0)) {
+                        g.goal = p;
+                    }
+                    g.mood = Mood::Travel;
+                    g.until = secs(&mut self.rng, 12.0, 28.0);
                 } else if !big && g.mood != Mood::Feed {
                     // Down from the trees to look for seeds.
                     let open = |s: &super::Spot| s.top - s.ground < 5.0;
                     let down = self.map.at(at).map_or(at, |s| at.with_y(s.ground));
-                    if let Some(p) = self.somewhere(Songbird, down, None, (100.0, 700.0), open) {
+                    if let Some(p) = self.somewhere(g.species, down, None, (100.0, 700.0), open) {
                         (g.goal, g.mood) = (p, Mood::Feed);
                     }
                     g.until = secs(&mut self.rng, 18.0, 35.0);
@@ -299,63 +388,15 @@ impl Fauna {
                     };
                 }
             }
-            Butterfly | Squirrel | Crab => {
+            Squirrel => {
+                g.mood = pressing.unwrap_or(Mood::Feed);
+                g.until = secs(&mut self.rng, 10.0, 20.0);
+            }
+            Butterfly | Crab => {
                 g.mood = if asleep { Mood::Rest } else { Mood::Feed };
                 g.until = secs(&mut self.rng, 10.0, 20.0);
             }
-            _ => {
-                if g.species == Wolf && night && self.rng.chance(0.3) && g.mood != Mood::Howl {
-                    (g.mood, g.goal) = (Mood::Howl, at);
-                    g.until = secs(&mut self.rng, 7.0, 10.0);
-                    return;
-                }
-                if asleep {
-                    if g.mood != Mood::Rest {
-                        g.goal = at;
-                    }
-                    g.mood = Mood::Rest;
-                    g.until = secs(&mut self.rng, 25.0, 60.0);
-                    return;
-                }
-                if g.species == Raccoon
-                    && self.rng.chance(0.4)
-                    && let Some((dry, _)) = self.bank(at, 700.0)
-                {
-                    // To the water, to wash what they've found.
-                    (g.goal, g.mood) = (dry, Mood::Travel);
-                    g.until = secs(&mut self.rng, 16.0, 24.0);
-                    return;
-                }
-                let (travel, far, stay) = match g.species {
-                    Wolf => (0.65, (500.0, 1200.0), (14.0, 30.0)),
-                    Bear => (0.45, (200.0, 700.0), (12.0, 26.0)),
-                    Deer => (0.35, (180.0, 520.0), (18.0, 36.0)),
-                    Cat => (0.5, (150.0, 600.0), (10.0, 22.0)),
-                    _ => (0.5, (150.0, 600.0), (10.0, 24.0)),
-                };
-                let from = if at.distance(g.home) > 1700.0 {
-                    g.home
-                } else {
-                    at
-                };
-                if g.mood != Mood::Travel && self.rng.chance(travel) {
-                    let open = |s: &super::Spot| s.water.is_none();
-                    if let Some(p) = self.somewhere(g.species, from, None, far, open) {
-                        (g.goal, g.mood) = (p, Mood::Travel);
-                        let pace = g.species.traits().walk;
-                        let long = 1.5 * p.distance(at) / pace;
-                        g.until = secs(&mut self.rng, long, long + 3.0);
-                        return;
-                    }
-                }
-                g.goal = at;
-                g.mood = if g.species != Deer && self.rng.chance(0.25) {
-                    Mood::Rest
-                } else {
-                    Mood::Feed
-                };
-                g.until = secs(&mut self.rng, stay.0, stay.1);
-            }
+            _ => self.plan_beast(g, lead, at, pressing, now),
         }
     }
 
@@ -367,7 +408,10 @@ impl Fauna {
             return;
         }
         let t = g.species.traits();
+        // (Asleep they're slower to notice.)
+        let dozing = g.mood == Mood::Sleep;
         let shy = t.shy
+            * if dozing { 0.6 } else { 1.0 }
             * if g.members.len() > 1 && g.species == Bear {
                 1.35
             } else {
@@ -389,7 +433,7 @@ impl Fauna {
                 };
                 let eaten = if a.fed_within(now, 240) { 0.3 } else { 1.0 };
                 let d = a.at.distance(w.feet);
-                if d < shy * manner(w) * known * eaten {
+                if d < shy * manner(w, a.at) * known * eaten {
                     if threat.is_none_or(|t| d < t.1) {
                         threat = Some((w.feet, d));
                     }
@@ -398,7 +442,7 @@ impl Fauna {
                 }
             }
             for p in &self.peeks {
-                let far = hunts(p.species, g.species);
+                let far = hunts(p.species, g.species) * noticed(p.act);
                 if far > 0.0 && !p.pet && p.at.distance_squared(a.at) < far * far {
                     let d = p.at.distance(a.at);
                     if threat.is_none_or(|t| d < t.1) {
@@ -409,10 +453,11 @@ impl Fauna {
         }
         let Some((from, d)) = threat else {
             // Big ones stop and look at who's there.
-            let looks = matches!(g.species, Wolf | Bear | Deer | Fox | Raccoon);
+            let looks = matches!(g.species, Wolf | Coyote | Bear | Deer | Fox | Raccoon);
             if watched.is_some() && looks {
                 if g.mood.calm() && now.tick >= g.since {
-                    (g.mood, g.until) = (Mood::Watch, now.tick + self.rng.secs(3.0, 5.0));
+                    let long = self.rng.secs(3.0, 5.0);
+                    g.turn_to(Mood::Watch, at, now.tick + long);
                     // Then they've seen them, for a while.
                     g.since = now.tick + self.rng.secs(14.0, 22.0);
                     if lone {
@@ -428,10 +473,10 @@ impl Fauna {
         };
         let away = (at - from).with_y(0.0).normalize_or(DVec3::X);
         let (near, far) = match g.species {
-            Deer | Wolf => (900.0, 1500.0),
+            Deer | Wolf | Coyote => (900.0, 1500.0),
             Bear | Fox | Cat | Raccoon => (500.0, 900.0),
             Parrot => (600.0, 1500.0),
-            Songbird => (200.0, 900.0),
+            Songbird | Crow => (200.0, 900.0),
             Duck => (260.0, 460.0),
             Crab => (60.0, 160.0),
             Butterfly => (60.0, 140.0),
@@ -442,6 +487,11 @@ impl Fauna {
                 let there = at + away * 0.5 * (near + far);
                 self.perch(there, (0.0, 0.8 * far))
                     .or_else(|| self.perch(at, (150.0, 2000.0)))
+            }
+            Crow => {
+                let there = at + away * 0.5 * (near + far);
+                self.lookout(there, (0.0, 0.8 * far))
+                    .or_else(|| self.lookout(at, (150.0, 2000.0)))
             }
             Duck => {
                 let swims = |s: &super::Spot| s.depth() > 7.0;
@@ -461,6 +511,9 @@ impl Fauna {
         let long = self.rng.secs(4.0, 7.0);
         g.alarm = Some((from, to, now.tick + long));
         g.goal = to;
+        // They've other things to do now than nap or hunt.
+        (g.mood, g.hunt) = (Mood::Travel, None);
+        g.needs.tired *= 0.5;
         // Now, not when they next get round to it.
         for m in &g.members {
             if let Some(&i) = self.slots.get(m) {
@@ -600,7 +653,7 @@ impl Fauna {
     /// Not standing in each other: the later in rank steps aside.
     fn make_room(&mut self, i: usize, g: &Group) {
         let a = &self.animals[i];
-        if a.mode != Mode::Foot || matches!(a.act, Act::Hide | Act::Pounce | Act::Eat) {
+        if a.mode != Mode::Foot || a.act.holds() {
             return;
         }
         let wide = |s: Species, young: bool| s.traits().long * if young { 0.45 } else { 0.9 };
@@ -647,16 +700,16 @@ impl Fauna {
             Fish => self.fish(i, g, now),
             Crab => self.crab(i, g, now),
             Squirrel => self.squirrel(i, g, now),
-            Parrot | Songbird => self.bird(i, g, now),
+            Parrot | Songbird | Crow => self.bird(i, g, now),
             Bee => self.bee(i, g, now),
             Butterfly => self.butterfly(i, g, now),
             Hive => {}
-            Bear | Wolf | Fox | Raccoon | Cat | Deer => self.beast(i, g, now),
+            Bear | Wolf | Coyote | Fox | Raccoon | Cat | Deer => self.beast(i, g, now),
         }
     }
 
     /// Follow the one before in line, as fast as it takes.
-    fn trail(&mut self, i: usize, g: &Group) -> Option<f64> {
+    pub(super) fn trail(&mut self, i: usize, g: &Group) -> Option<f64> {
         let lead = self.before(g, self.animals[i].rank)?;
         let a = &mut self.animals[i];
         let t = a.species.traits();
@@ -841,7 +894,12 @@ impl Fauna {
     fn crab(&mut self, i: usize, g: &Group, now: Now) {
         let t = Species::Crab.traits();
         let nearest = (self.watchers.iter())
-            .map(|w| (w.feet, w.feet.distance(self.animals[i].at) / manner(w)))
+            .map(|w| {
+                (w.feet, {
+                    let at = self.animals[i].at;
+                    w.feet.distance(at) / manner(w, at)
+                })
+            })
             .min_by(|a, b| a.1.total_cmp(&b.1));
         let a = &mut self.animals[i];
         if a.act == Act::Hide {
@@ -929,10 +987,19 @@ impl Fauna {
                 a.aim = Some(DVec3::new(hidden.unwrap_or(a.trunk.1), up, 0.0));
                 (a.pace, a.act) = (0.8 * t.run, Act::Climb);
                 a.until = now.tick + self.rng.secs(2.0, 6.0);
-            } else if g.mood == Mood::Rest {
-                let up = foot + (bare - 9.0).clamp(14.0, 90.0);
-                a.aim = Some(DVec3::new(a.trunk.1, up, 0.0));
-                (a.pace, a.act) = (t.walk, Act::Climb);
+            } else if g.mood.lies() {
+                // Under the leaves; to sleep, in among them, in its nest.
+                let nests = g.mood == Mood::Sleep;
+                let under = foot + (bare - 9.0).clamp(14.0, 90.0);
+                let up = if nests { under + 22.0 } else { under };
+                if a.aim.is_none() && a.at.y > up - 2.0 && nests {
+                    a.act = Act::Hide;
+                } else {
+                    a.aim = Some(DVec3::new(a.trunk.1, up, 0.0));
+                    (a.pace, a.act) = (t.walk, Act::Climb);
+                }
+                // Not all out again at once.
+                a.until = now.tick + self.rng.secs(0.0, 5.0);
             } else if now.tick >= a.until {
                 if a.at.y <= foot + 2.0 {
                     // Down.
@@ -972,7 +1039,7 @@ impl Fauna {
             }
             false
         };
-        let resting = g.mood == Mood::Rest;
+        let resting = g.mood.lies();
         if scared || resting || (self.animals[i].count >= 5 && g.treat.is_none()) {
             let Some((foot, _)) = self.trunk(at) else {
                 let a = &mut self.animals[i];
@@ -1054,8 +1121,20 @@ impl Fauna {
             a.until = now.tick + self.rng.secs(0.5, 2.0);
             return;
         }
-        let up = |f: &Self, p: DVec3| f.map.at(p).is_some_and(|s| p.y > s.ground + 20.0);
-        let away = (g.goal - at).with_y(0.0).length() > 130.0 || (g.goal.y - at.y).abs() > 30.0;
+        let crow = a.species == Species::Crow;
+        let up = |f: &Self, p: DVec3| {
+            let over = |p: DVec3| f.map.at(p).is_some_and(|s| p.y > s.ground + 20.0);
+            // (A post or a wall is ground of its own, with a drop beside it.)
+            let round = [DVec3::X, DVec3::NEG_X, DVec3::Z, DVec3::NEG_Z];
+            over(p) || (crow && round.iter().any(|d| over(p.with_y(p.y - 10.0) + 25.0 * d)))
+        };
+        let off = (g.goal - at).with_y(0.0).length();
+        // (Whoever's come after the others sits where there was room.)
+        let away = if a.after.distance_squared(g.goal) < 1.0 {
+            off > 450.0
+        } else {
+            off > 130.0 || (g.goal.y - at.y).abs() > 30.0
+        };
         if away && g.treat.is_none() {
             // Off after the others, each in its own moment.
             let wait = if g.alarm.is_some() { 6 } else { 45 };
@@ -1071,7 +1150,7 @@ impl Fauna {
                 return;
             }
             let high = up(self, g.goal);
-            let mut to = g.goal;
+            let mut to = None;
             for _ in 0..8 {
                 let p = g.goal + self.rng.way() * self.rng.range(8.0, 90.0);
                 if let Some(s) = self.map.at(p) {
@@ -1080,12 +1159,19 @@ impl Fauna {
                         o.species == self.animals[i].species && o.at.distance(p.with_y(y)) < 11.0
                     });
                     if (y - g.goal.y).abs() < 28.0 && s.depth() <= 0.0 && room {
-                        to = p.with_y(y);
+                        to = Some(p.with_y(y));
                         break;
                     }
                 }
             }
+            // One's a crowd on a lamp post: there's another near by.
+            let taken = |p: DVec3| self.peeks.iter().any(|o| o.at.distance(p) < 11.0);
+            if to.is_none() && self.animals[i].species == Species::Crow && taken(g.goal) {
+                to = self.lookout(g.goal, (15.0, 420.0));
+            }
+            let to = to.unwrap_or(g.goal);
             let a = &mut self.animals[i];
+            a.after = g.goal;
             (a.mode, a.act, a.count) = (Mode::Air, Act::Fly, 0);
             a.way.clear();
             a.aim = Some(to);
@@ -1105,22 +1191,34 @@ impl Fauna {
         if now.tick < a.until || a.aim.is_some() {
             return;
         }
-        if now.night() || (g.mood == Mood::Rest && self.rng.chance(0.7)) {
+        if now.night() || g.mood == Mood::Sleep {
             act(a, Act::Sleep, now, self.rng.secs(5.0, 12.0));
+        } else if g.mood == Mood::Shelter {
+            let what = [Act::Huddle, Act::Huddle, Act::Shake][self.rng.below(3)];
+            let long = if what == Act::Shake {
+                (0.8, 1.2)
+            } else {
+                (4.0, 10.0)
+            };
+            act(a, what, now, self.rng.secs(long.0, long.1));
+        } else if crow && self.rng.chance(if high { 0.25 } else { 0.06 }) {
+            // Three caws.
+            act(a, Act::Bark, now, 45);
         } else if high {
             let what = [Act::Idle, Act::Wash, Act::Alert, Act::Sit][self.rng.below(4)];
             a.course += self.rng.range(-0.8, 0.8);
             act(a, what, now, self.rng.secs(1.0, 4.0));
         } else if self.rng.chance(0.55) {
             // A hop or two.
-            let hop = self.rng.way() * self.rng.range(8.0, 26.0);
+            let far = if crow { (15.0, 55.0) } else { (8.0, 26.0) };
+            let hop = self.rng.way() * self.rng.range(far.0, far.1);
             let to = if at.distance(g.goal) > 80.0 {
                 at + (g.goal - at).normalize() * 20.0
             } else {
                 at + hop
             };
             a.act = Act::Idle;
-            go(a, to, 26.0);
+            go(a, to, if crow { 36.0 } else { 26.0 });
         } else {
             act(a, Act::Forage, now, self.rng.secs(0.6, 1.8));
         }
@@ -1252,11 +1350,15 @@ impl Fauna {
             // Big ones go, but don't run unless they must.
             let pace = match species {
                 Bear if near > 160.0 => 1.7 * t.walk,
-                Wolf if near > 380.0 => 1.7 * t.walk,
+                Wolf | Coyote if near > 380.0 => 1.7 * t.walk,
                 _ => t.run * if young { 0.92 } else { 1.0 },
             };
             if to.distance(at) > 30.0 && near < 1900.0 {
-                a.act = Act::Idle;
+                a.act = if pace > 2.0 * t.walk {
+                    Act::Flee
+                } else {
+                    Act::Idle
+                };
                 go(a, to, pace);
             } else {
                 face(a, from);
@@ -1273,6 +1375,29 @@ impl Fauna {
                 face(a, to);
                 a.act = Act::Forage;
             }
+            return;
+        }
+        if matches!(self.animals[i].act, Act::Sleep | Act::Huddle) && !g.mood.lies() {
+            // Up one after another, with a stretch, or shaken dry.
+            if self.rng.chance(0.2) {
+                let long = self.rng.secs(1.0, 1.6);
+                let a = &mut self.animals[i];
+                let what = if a.act == Act::Sleep {
+                    Act::Bow
+                } else {
+                    Act::Shake
+                };
+                act(a, what, now, long);
+            }
+            return;
+        }
+        // What's begun is done.
+        let a = &self.animals[i];
+        let short = matches!(
+            a.act,
+            Act::Bow | Act::Shake | Act::Roll | Act::Swat | Act::Pounce
+        );
+        if short && now.tick < a.until {
             return;
         }
         let nearest = (self.watchers.iter())
@@ -1301,7 +1426,7 @@ impl Fauna {
                         Act::Warn
                     };
                 }
-                Wolf if rank < 2 && d < 1.25 * t.shy => {
+                Wolf | Coyote if rank < 2 && d < 1.25 * t.shy => {
                     face(a, from);
                     a.act = Act::Warn;
                 }
@@ -1325,6 +1450,7 @@ impl Fauna {
             && t.trusts_after.is_some()
             && !young
             && rank == 0
+            && !g.mood.lies()
             && still > 6.0
             && (d < 1300.0 || self.animals[i].count >= 200)
             && now.tick > self.animals[i].fright.1 + 150
@@ -1387,44 +1513,17 @@ impl Fauna {
                     Act::Sit
                 };
             }
-            Mood::Rest => {
-                // Down close to each other.
-                let own = g.goal + ahead(id as f64 * 2.4) * (t.long * 1.1 + 5.0 * rank as f64);
-                let own = if rank == 0 { g.goal } else { own };
-                let a = &mut self.animals[i];
-                if (own - at).with_y(0.0).length() > 14.0 + 0.3 * t.long && a.stuck < 20 {
-                    a.act = Act::Idle;
-                    go(a, own, 0.8 * t.walk);
-                } else if now.tick >= a.until {
-                    halt(a);
-                    let deep = species.nocturnal() != now.night();
-                    let what = match species {
-                        _ if deep => Act::Sleep,
-                        Cat => [Act::Sit, Act::Wash, Act::Sleep][self.rng.below(3)],
-                        _ => [Act::Sit, Act::Sleep, Act::Sit][self.rng.below(3)],
-                    };
-                    act(a, what, now, self.rng.secs(6.0, 15.0));
-                }
-            }
-            Mood::Feed | Mood::Watch => self.feed(i, g, now),
+            Mood::Rest | Mood::Sleep | Mood::Shelter => self.lie_down(i, g, now),
+            Mood::Drink => self.drink(i, g, now),
+            Mood::Hunt => self.hunt(i, g, now),
+            // (A hind, or a bear, has better things to do.)
+            Mood::Play if young || !matches!(species, Deer | Bear) => self.play(i, g, now),
+            Mood::Play | Mood::Feed | Mood::Watch => self.feed(i, g, now),
         }
     }
 
     /// What each does when they've got to where they were going.
     fn arrived(&mut self, i: usize, now: Now) {
-        let at = self.animals[i].at;
-        if self.animals[i].species == Species::Raccoon {
-            let by = (0..8).find_map(|k| {
-                let p = at + ahead(k as f64 * 0.785) * 22.0;
-                self.map.at(p).filter(|s| s.water.is_some()).map(|_| p)
-            });
-            if let Some(water) = by {
-                let a = &mut self.animals[i];
-                face(a, water);
-                a.act = Act::Wash;
-                return;
-            }
-        }
         let a = &mut self.animals[i];
         if now.tick >= a.until {
             let what = if self.rng.chance(0.5) {
@@ -1440,64 +1539,17 @@ impl Fauna {
     fn feed(&mut self, i: usize, g: &Group, now: Now) {
         use Species::*;
         let a = &self.animals[i];
-        let (at, rank, species, young, id) = (a.at, a.rank, a.species, a.young, a.id);
+        let (at, rank, species, young) = (a.at, a.rank, a.species, a.young);
         let t = species.traits();
-        // Cubs and kits play: one after another, over and over.
-        if young && species != Deer {
+        // Cubs and kits play whenever they can, and are hungry in between.
+        if young && species != Deer && (now.tick / 500 + a.group as u64).is_multiple_of(2) {
             let first = self.peeks.iter().find(|p| p.group == a.group && !p.young);
-            let far = first.map_or(0.0, |p| p.at.distance(at));
-            if far > 150.0 {
+            if first.is_some_and(|p| p.at.distance(at) > 150.0) {
                 self.trail(i, g);
-                return;
-            }
-            if now.tick < self.animals[i].until {
-                return;
-            }
-            let other = (g.members.iter())
-                .filter_map(|m| self.peeks.get(*self.slots.get(m)?).copied())
-                .filter(|p| p.young && p.id != id)
-                .min_by_key(|p| p.at.distance(at) as i64);
-            let a = &mut self.animals[i];
-            match other {
-                Some(o) if o.at.distance(at) > 24.0 => {
-                    a.act = Act::Idle;
-                    go(a, o.at, 0.5 * t.run);
-                }
-                Some(o) if self.rng.chance(0.4) => {
-                    face(a, o.at);
-                    act(a, Act::Pounce, now, 20);
-                }
-                _ => {
-                    let from = first.map_or(at, |p| p.at);
-                    a.act = Act::Idle;
-                    let to = from + self.rng.way() * self.rng.range(30.0, 100.0);
-                    go(a, to, 0.6 * t.run);
-                    a.until = now.tick + 25;
-                }
+            } else {
+                self.play(i, g, now);
             }
             return;
-        }
-        // A cat's idea of food: slowly up to it, then a jump.
-        if species == Cat && now.tick >= a.until {
-            let prey = (self.peeks.iter())
-                .filter(|p| matches!(p.species, Songbird | Butterfly | Squirrel))
-                .filter(|p| p.at.distance(at) < 420.0 && (p.at.y - at.y).abs() < 30.0)
-                .min_by_key(|p| p.at.distance(at) as i64)
-                .copied();
-            if let Some(p) = prey {
-                let a = &mut self.animals[i];
-                if p.at.distance(at) < 60.0 {
-                    a.fright = (at, 0);
-                    face(a, p.at);
-                    a.aim = Some(at + (p.at - at).with_y(0.0).normalize_or_zero() * 45.0);
-                    a.pace = t.run;
-                    act(a, Act::Pounce, now, 18);
-                } else {
-                    a.act = Act::Warn; // Low to the ground.
-                    go(a, p.at, 0.5 * t.walk);
-                }
-                return;
-            }
         }
         let a = &self.animals[i];
         if a.act == Act::Pounce && now.tick >= a.until {

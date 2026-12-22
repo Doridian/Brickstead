@@ -455,6 +455,120 @@ fn wolf(variant: u8) -> Shape {
     )
 }
 
+/// Leaner than a wolf, all legs, ears and tail; 1 is the desert's, paler.
+fn coyote(variant: u8) -> Shape {
+    let (coat, back, legs) = match variant {
+        1 => (c::TAN, c::DARK_TAN, c::TAN),
+        _ => (c::DARK_TAN, c::DARK_GREY, c::TAN),
+    };
+    let (pale, rust) = (c::CREAM, c::REDDISH_BROWN);
+    let mut b = Model::default();
+    b.hull(
+        0.0,
+        &[
+            (-13.0, 3.8, 4.4, 17.2, 1.6),
+            (-9.5, 5.2, 6.2, 16.4, 2.0),
+            (-3.0, 4.9, 5.5, 16.6, 2.0),
+            (4.0, 3.9, 4.2, 17.4, 1.7),
+            (10.0, 4.5, 4.8, 17.0, 1.8),
+            (13.0, 3.0, 3.4, 17.0, 1.4),
+        ],
+        coat,
+    );
+    // The dark along its back, from its mane to its tail.
+    b.hull(
+        0.0,
+        &[
+            (-11.5, 3.9, 1.4, 21.8, 0.8),
+            (-3.0, 3.9, 1.3, 21.5, 0.8),
+            (4.0, 3.0, 1.2, 21.0, 0.7),
+            (12.5, 2.7, 1.2, 20.6, 0.7),
+        ],
+        back,
+    );
+    b.hull(
+        0.0,
+        &[
+            (-14.0, 2.7, 3.7, 15.4, 1.0),
+            (-11.0, 3.8, 4.4, 13.5, 1.2),
+            (-5.0, 3.5, 2.0, 11.7, 0.9),
+        ],
+        pale,
+    );
+    b.studs(&[(-7.5, 22.9), (-0.5, 22.7), (6.5, 22.0)], 0.0, 1.9, back);
+    let mut h = Model::default();
+    h.hull(
+        0.0,
+        &[
+            (4.0, 4.0, 4.4, -2.2, 1.6),
+            (0.0, 4.8, 4.8, 0.0, 1.8),
+            (-4.5, 4.7, 4.2, 1.1, 1.6),
+            (-7.5, 3.8, 3.3, 1.0, 1.4),
+        ],
+        coat,
+    );
+    // Pale cheeks and chin, and a long rusty muzzle.
+    h.hull(
+        0.0,
+        &[(-3.5, 5.1, 2.0, -1.5, 0.8), (-7.9, 3.7, 2.0, -1.5, 0.8)],
+        pale,
+    );
+    h.hull(
+        0.0,
+        &[(-7.0, 2.2, 1.2, -1.7, 0.5), (-14.4, 1.4, 0.9, -1.6, 0.4)],
+        pale,
+    );
+    h.hull(
+        0.0,
+        &[
+            (-6.0, 2.4, 1.6, 0.8, 0.7),
+            (-11.0, 1.6, 1.2, 0.0, 0.5),
+            (-14.6, 1.25, 0.9, -0.4, 0.4),
+        ],
+        rust,
+    );
+    h.cube(v(0.0, -0.1, -14.8), v(1.05, 0.85, 0.65), c::BLACK);
+    h.eyes(v(2.8, 2.0, -7.5), 0.78);
+    h.ears(v(3.2, 4.8, -1.6), 2.1, 7.0, rust, pale);
+    // A brush of a tail, black at the tip.
+    let mut t = Model::default();
+    t.hull(
+        0.0,
+        &[
+            (-1.0, 1.3, 1.3, 0.0, 0.6),
+            (3.0, 2.3, 2.3, 0.0, 1.0),
+            (9.0, 3.1, 3.1, 0.0, 1.3),
+            (13.0, 2.8, 2.8, 0.0, 1.2),
+        ],
+        coat,
+    );
+    t.hull(
+        0.0,
+        &[(13.0, 2.75, 2.75, 0.0, 1.2), (17.5, 0.9, 0.9, 0.0, 0.4)],
+        c::BLACK,
+    );
+    let l = Legs {
+        x: 3.1,
+        front: -9.0,
+        back: 9.5,
+        y: 13.5,
+        w: 1.65,
+        d: 1.95,
+        coat,
+        socks: legs,
+        sock: 0.45,
+        paw: 1.45,
+    };
+    beast(
+        l,
+        b,
+        (v(0.0, 21.2, -12.5), h),
+        (v(0.0, 18.8, 12.5), t),
+        1.0,
+        35.0,
+    )
+}
+
 fn fox(variant: u8) -> Shape {
     let (coat, socks, pale) = match variant {
         1 => (c::WHITE, c::WHITE, c::WHITE),
@@ -1297,6 +1411,81 @@ fn songbird(variant: u8) -> Shape {
     })
 }
 
+/// Black all over, with a big bill, and blue on its wings. (Modelled as
+/// the songbirds are, only sleeker.)
+fn crow() -> Shape {
+    // (Two blacks, or it's too flat to see its shape by.)
+    let (coat, sheen) = (c::BLACK, c::OBSIDIAN);
+    let mut b = Model::default();
+    b.hull(
+        0.0,
+        &[
+            (-8.0, 3.0, 3.2, 9.8, 1.3),
+            (-4.5, 4.7, 4.8, 9.0, 2.0),
+            (2.5, 4.7, 4.4, 8.6, 2.0),
+            (8.0, 2.9, 2.7, 8.8, 1.2),
+            (10.5, 1.9, 1.4, 9.2, 0.6),
+        ],
+        coat,
+    );
+    // Shaggy at the throat.
+    b.hull(
+        0.0,
+        &[
+            (-8.6, 2.3, 2.6, 9.0, 0.9),
+            (-5.0, 3.5, 2.4, 6.4, 0.9),
+            (0.0, 3.0, 1.6, 5.2, 0.7),
+        ],
+        sheen,
+    );
+    b.studs(&[(-1.5, 13.6)], 0.0, 1.7, sheen);
+    let mut h = Model::default();
+    h.hull(
+        0.0,
+        &[
+            (3.0, 2.6, 2.8, 0.4, 1.1),
+            (0.5, 3.9, 3.9, 2.0, 1.6),
+            (-3.0, 3.9, 3.7, 2.4, 1.6),
+            (-5.2, 2.8, 2.7, 2.0, 1.2),
+        ],
+        coat,
+    );
+    // Its bill: thick, and bent down at the end.
+    h.hull(
+        0.0,
+        &[
+            (-4.6, 1.7, 1.8, 1.7, 0.6),
+            (-8.0, 1.25, 1.4, 1.5, 0.5),
+            (-10.6, 0.5, 0.6, 0.7, 0.2),
+        ],
+        c::DARK_GREY,
+    );
+    // (Black on black: its eyes want a rim.)
+    for side in [-1.0, 1.0] {
+        h.cube(v(side * 3.45, 3.1, -3.2), v(0.6, 1.15, 1.15), c::LIGHT_GREY);
+    }
+    h.eyes(v(3.75, 3.1, -3.3), 0.85);
+    let mut t = Model::default();
+    t.hull(
+        0.0,
+        &[
+            (-1.5, 1.8, 0.8, 0.0, 0.3),
+            (5.0, 2.7, 0.55, 0.0, 0.25),
+            (9.0, 2.3, 0.4, 0.0, 0.2),
+        ],
+        sheen,
+    );
+    bird(Bird {
+        body: b,
+        head: (v(0.0, 12.4, -7.0), h),
+        tail: (v(0.0, 9.4, 9.5), t),
+        wing: (v(4.3, 11.2, -4.0), 18.0, 9.5, [coat, c::DARK_BLUE, sheen]),
+        leg: (v(1.9, 4.8, 0.0), 0.75, c::DARK_GREY, false),
+        size: 0.62,
+        top: 12.0,
+    })
+}
+
 /// (Twice as large as life.) Its middle's at y 0.
 fn fish(variant: u8) -> Shape {
     let (coat, belly, fin) = match variant {
@@ -1681,6 +1870,13 @@ fn hive() -> Shape {
     }
 }
 
+/// How high (units) `part` reaches, over its joint.
+pub fn height(part: &Model) -> f64 {
+    let corners = part.0.free.iter().flat_map(|q| q.corners);
+    let top = corners.map(|c| c >> 10 & 1023).max().unwrap_or(0);
+    top as f64 * crate::avatar::SCALE as f64 - crate::avatar::MIDDLE_AT
+}
+
 /// Whether `species` has young that look like something else altogether.
 fn own_young(species: Species) -> bool {
     species == Species::Duck
@@ -1703,6 +1899,7 @@ pub fn shape(species: Species, look: u8) -> Shape {
     match species {
         Species::Bear => bear(look),
         Species::Wolf => wolf(look),
+        Species::Coyote => coyote(look),
         Species::Fox => fox(look),
         Species::Raccoon => raccoon(),
         Species::Cat => cat(look),
@@ -1713,6 +1910,7 @@ pub fn shape(species: Species, look: u8) -> Shape {
         Species::Crab => crab(look),
         Species::Parrot => parrot(look),
         Species::Songbird => songbird(look),
+        Species::Crow => crow(),
         Species::Bee => bee(),
         Species::Hive => hive(),
         Species::Butterfly => butterfly(look),

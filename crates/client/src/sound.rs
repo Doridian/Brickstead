@@ -76,6 +76,9 @@ pub enum Sound {
     Cat,
     Squirrel,
     Bee,
+    /// Seen near by, and heard from afar, too (`soundscape`).
+    Crow,
+    Coyote,
     // Flocks passing over.
     Goose,
     Gull,
@@ -83,11 +86,9 @@ pub enum Sound {
     // Heard from afar, never seen (see `soundscape`).
     Owl,
     Woodpecker,
-    Crow,
     Frog,
     Eagle,
     JungleCall,
-    Coyote,
     Cricket,
     Dog,
     ShipHorn,
@@ -197,7 +198,9 @@ impl Sound {
     fn reach(self) -> f64 {
         match self {
             Sound::Howl => 2500.0,
+            Sound::Coyote => 2000.0,
             Sound::Goose => 1600.0,
+            Sound::Crow => 900.0,
             Sound::Bark | Sound::Gull | Sound::Starlings => 1200.0,
             Sound::Bee => 120.0,
             _ => 500.0,

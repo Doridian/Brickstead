@@ -59,6 +59,9 @@ pub struct Tile {
     pub trunks: Vec<(I64Vec3, i64)>,
     /// Places on top of trees' leaves.
     pub perches: Vec<I64Vec3>,
+    /// Other places to look out from: the tops of posts, and the edges of
+    /// roofs.
+    pub lookouts: Vec<I64Vec3>,
 }
 
 impl Tile {
@@ -88,6 +91,25 @@ impl Tile {
             flowers: Vec::new(),
             trunks: Vec::new(),
             perches: Vec::new(),
+            lookouts: Vec::new(),
+        }
+    }
+
+    /// For tests: something over the ground at `at` (units), from one
+    /// height to another, or all the way down.
+    #[cfg(test)]
+    pub fn roofed(&mut self, corner: IVec2, at: impl Fn(i64, i64) -> Option<(i16, i16, bool)>) {
+        let o = I64Vec3::new(corner.x as i64, 0, corner.y as i64) * SIDE;
+        for (i, c) in self.cells.iter_mut().enumerate() {
+            let (x, z) = (i as i64 % SIDE, i as i64 / SIDE);
+            if let Some((from, to, solid)) = at((o.x + x) * STUD, (o.z + z) * STUD) {
+                c.top = to;
+                if solid {
+                    c.ground = to;
+                } else {
+                    c.roof = from;
+                }
+            }
         }
     }
 }
@@ -332,6 +354,7 @@ fn put_together(slab: Slab, parts: &[Arc<Stuff>]) -> Tile {
     // Trunks as they come: each stud of bark that starts at the ground.
     let mut bark: Vec<(usize, i32, i32)> = Vec::new();
     let mut perches = Vec::new();
+    let mut high = Vec::new();
     let mut rest = &standing[..];
     for (i, cell) in cells.iter_mut().enumerate() {
         let (mine, more) = rest.split_at(rest.partition_point(|s| s.0 as usize == i));
@@ -367,6 +390,26 @@ fn put_together(slab: Slab, parts: &[Arc<Stuff>]) -> Tile {
         bark.extend(trunk.filter(|t| t.1 - t.0 >= 24).map(|(f, h)| (i, f, h)));
         if leafy && top - foot > 30 {
             perches.push(world(i, top));
+        } else if top - foot > 30 {
+            high.push((i, top));
+        }
+    }
+    // Those with nothing beside them are posts, those with something on
+    // some sides only edges.
+    let (mut posts, mut edges) = (Vec::new(), Vec::new());
+    for (i, y) in high {
+        let (x, z) = (i as i64 % SIDE, i as i64 / SIDE);
+        let beside = [(-2, 0), (2, 0), (0, -2), (0, 2)];
+        let drop = beside.map(|(dx, dz)| {
+            let (x, z) = (x + dx, z + dz);
+            let inside = (0..SIDE).contains(&x) && (0..SIDE).contains(&z);
+            inside.then(|| cells[(x + z * SIDE) as usize].top < rel(y) - 20)
+        });
+        match drop.iter().filter(|d| **d == Some(true)).count() {
+            4 => posts.push(world(i, y)),
+            // (Past the tile's end one can't say.)
+            1.. if !drop.contains(&None) => edges.push(world(i, y)),
+            _ => {}
         }
     }
     for part in parts.iter().take(1) {
@@ -432,6 +475,7 @@ fn put_together(slab: Slab, parts: &[Arc<Stuff>]) -> Tile {
         flowers: thin(parts[0].flowers.clone()),
         trunks,
         perches: thin(perches),
+        lookouts: [thin(posts), thin(edges)].concat(),
     }
 }
 

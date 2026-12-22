@@ -647,6 +647,49 @@ impl Terrain {
         });
     }
 
+    /// Changes waiting for the same section `pos` are shown together: its
+    /// mesh has them all in it. (And those between them of the same
+    /// constructs, whose events keep their order.)
+    fn join_holds(&mut self, pos: SectionPos) {
+        let waits = |h: &Hold| h.waiting.contains(&pos);
+        let Some(first) = self.holds.iter().position(waits) else {
+            return;
+        };
+        let last = self.holds.iter().rposition(waits).expect("the first");
+        let mut ids: HashSet<u32> = (self.holds.iter().filter(|h| waits(h)))
+            .flat_map(|h| h.ids.iter().copied())
+            .collect();
+        // (One taken in may have others with it.)
+        loop {
+            let before = ids.len();
+            for h in &self.holds[first..=last] {
+                if !h.ids.is_disjoint(&ids) {
+                    ids.extend(h.ids.iter().copied());
+                }
+            }
+            if ids.len() == before {
+                break;
+            }
+        }
+        for i in (first + 1..=last).rev() {
+            if self.holds[i].ids.is_disjoint(&ids) {
+                continue;
+            }
+            // (The next one down that's joined has it added to its end.)
+            let to = (first..i)
+                .rfind(|&k| !self.holds[k].ids.is_disjoint(&ids))
+                .expect("the first");
+            let h = self.holds.remove(i);
+            let into = &mut self.holds[to];
+            into.ids.extend(h.ids);
+            into.waiting.extend(h.waiting);
+            into.stash.extend(h.stash);
+            into.after.extend(h.after);
+            into.until = into.until.max(h.until);
+            into.deadline = into.deadline.max(h.deadline);
+        }
+    }
+
     /// Show what's been held long enough, in order.
     fn release(&mut self, emit: &mut impl FnMut(TerrainEvent)) {
         let now = Instant::now();
@@ -1534,6 +1577,7 @@ impl Terrain {
             ];
             // Held back with a change to bricks it shows.
             let again = self.remesh.contains(&pos) || self.unmeshed.contains(&pos);
+            self.join_holds(pos);
             match self.holds.iter_mut().find(|h| h.waiting.contains(&pos)) {
                 Some(h) => {
                     if !again {
@@ -2111,6 +2155,36 @@ mod tests {
         // Nothing left over from the flight.
         assert!(t.known.iter().all(|&p| kept(column(p).1)));
         assert!(t.columns.keys().all(|&(_, col)| kept(col)));
+    }
+
+    /// Two constructs come at once wait for the same meshes, and neither
+    /// longer than it takes to make them.
+    #[test]
+    fn changes_waiting_for_one_section_are_shown_together() {
+        let mut t = Terrain::new(1);
+        let pos = SectionPos(IVec3::ZERO);
+        t.meshing.insert(pos);
+        let around = WorldBox {
+            min: pos.origin(),
+            max: pos.origin() + 10,
+        };
+        let mut shown = Vec::new();
+        let mut emit = |e: TerrainEvent| {
+            shown.push(match e {
+                TerrainEvent::ConstructGone(id) => id,
+                TerrainEvent::Upload(..) | TerrainEvent::Remove(_) => 0,
+                _ => return,
+            })
+        };
+        for id in [7, 8, 9] {
+            t.hold(id, Some(around), 0.0);
+            t.out(TerrainEvent::ConstructGone(id), &mut emit);
+        }
+        t.release(&mut emit);
+        t.show(pos, SectionMesh::default(), &mut emit);
+        t.release(&mut emit);
+        assert!(t.holds.is_empty());
+        assert_eq!(shown, [0, 7, 8, 9]);
     }
 
     /// Meshes held back for a construct go with the land they're of.

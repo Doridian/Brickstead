@@ -2019,13 +2019,18 @@ impl App {
         if self.animals.is_empty()
             && let Ok(zoo) = std::env::var("SUPERBRICK_ZOO")
         {
-            // Dev aid: every animal there is, before the first camera.
+            // Dev aid: every animal there is, before the first camera; or
+            // only some, if it says from which kind to which.
             let mut n = zoo
                 .split(',')
                 .map(|v| v.trim().parse::<f64>().unwrap_or(0.0));
             let mut next = || n.next().unwrap_or(0.0);
             let (act, x, y, z) = (next(), next(), next(), next());
-            self.animals.zoo(DVec3::new(x, y, z), act as u8);
+            let kinds = match (next() as usize, next() as usize) {
+                (_, 0) => 0..usize::MAX,
+                (from, to) => from..to,
+            };
+            self.animals.zoo(DVec3::new(x, y, z), act as u8, kinds);
         }
         self.animals
             .step(dt as f64, self.camera.pos, self.session.terrain());
