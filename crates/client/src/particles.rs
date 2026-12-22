@@ -187,6 +187,24 @@ impl Particles {
         }
     }
 
+    /// What a skunk has for whoever's behind it: a cloud from `at` along
+    /// `dir`, that hangs about a little.
+    pub fn puff(&mut self, at: DVec3, dir: DVec3) {
+        for _ in 0..40 {
+            let mut some = || 2.0 * self.next() - 1.0;
+            let off = DVec3::new(some(), some(), some());
+            let vel = dir * (120.0 + 420.0 * self.next()) + off * 110.0 + DVec3::Y * 90.0;
+            let age = self.next() * 0.4 * DRIFT_LIFE;
+            self.list.push(Particle {
+                pos: at + 3.0 * off,
+                vel,
+                age,
+                colour: superbrick_common::colour::LIME.0,
+                kind: Kind::Drift,
+            });
+        }
+    }
+
     pub fn update(&mut self, dt: f64) {
         for p in &mut self.list {
             match p.kind {

@@ -22,11 +22,13 @@ use superbrick_common::worldgen::{Biome, SEA_LEVEL, biome};
 use crate::ground::Tile;
 
 mod doings;
+mod manners;
 mod mind;
 mod needs;
 mod way;
 
 use crate::TICK_HZ;
+use manners::Charge;
 use needs::Needs;
 use way::{Finder, Map, Medium, Spot, tile_of};
 
@@ -56,6 +58,8 @@ const FIRST: f64 = 800.0;
 const FILLING: u64 = 20 * 30;
 /// Groups further than this from every player are gone.
 const GONE: f64 = 4700.0;
+/// Ground from here up (units) is mountains.
+const HIGH: f64 = 1100.0;
 /// Faster than this (units a second) a player's only passing by.
 const PASSING: f64 = 900.0;
 /// A changed tile is made again after this long at the earliest (ticks).
@@ -114,6 +118,10 @@ pub struct Watcher {
     pub still: f64,
     /// It's raining on them.
     pub wet: bool,
+    /// On their own feet, neither flying nor riding.
+    pub afoot: bool,
+    /// When an animal last hit them (a tick).
+    hit_at: u64,
     /// When they came (a tick).
     since: u64,
 }
@@ -130,6 +138,16 @@ pub struct Now {
 impl Now {
     pub fn night(&self) -> bool {
         !(0.24..0.79).contains(&self.day)
+    }
+
+    /// Whether it's night as far as `species` minds: rabbits are about at
+    /// dusk and dawn, and keep still at noon as well.
+    fn late(&self, species: Species) -> bool {
+        if species == Species::Rabbit {
+            let d = self.day;
+            return !((0.17..0.42).contains(&d) || (0.62..0.87).contains(&d));
+        }
+        self.night()
     }
 }
 
@@ -194,6 +212,8 @@ pub struct Animal {
     after: DVec3,
     /// Who it's getting used to, and how many times they've fed it.
     trust: Option<(PlayerId, u8)>,
+    /// A skunk's: when it can spray again.
+    spent: u64,
     /// When it was last fed, if it has been.
     fed: Option<u64>,
     pub pet: Option<Pet>,
@@ -220,6 +240,8 @@ pub enum Mood {
     /// All eyes on somebody.
     Watch,
     Howl,
+    /// One of them's going at somebody (`Group::charge`).
+    Charge,
 }
 
 /// Animals that keep together: a family, pack, herd, shoal, flock or
@@ -244,6 +266,11 @@ pub struct Group {
     /// What they're after, and when they'd next go after something.
     hunt: Option<Hunt>,
     hunts_at: u64,
+    /// Whom one of them's going at; not again until `calm_until`.
+    charge: Option<Charge>,
+    calm_until: u64,
+    /// A polar bear's had a good look by then (0: nobody's there).
+    stared: u64,
     /// Someone's feeding them there, until then.
     treat: Option<(DVec3, u64)>,
 }
@@ -318,6 +345,8 @@ pub struct Fauna {
     told: HashMap<u32, Told>,
     rng: Rng,
     peeks: Vec<Peek>,
+    /// Blows not told of yet: whose client, and how they're pushed.
+    shoves: Vec<(u32, DVec3)>,
 }
 
 impl Fauna {
@@ -351,6 +380,7 @@ impl Fauna {
             told: HashMap::new(),
             rng: Rng::new(seed ^ 0xfa_0a),
             peeks: Vec::new(),
+            shoves: Vec::new(),
         }
     }
 
@@ -370,7 +400,7 @@ impl Fauna {
                 }
                 w.still = if w.speed < 25.0 { w.still + dt } else { 0.0 };
                 (w.feet, w.yaw) = (seen.feet, seen.yaw);
-                w.player = seen.player;
+                (w.player, w.afoot) = (seen.player, seen.afoot);
             }
             None => self.watchers.push(Watcher {
                 since: tick,
@@ -389,6 +419,8 @@ impl Fauna {
             going: DVec3::ZERO,
             still: 0.0,
             wet: false,
+            afoot: true,
+            hit_at: 0,
             since: 0,
         }
     }
@@ -579,7 +611,11 @@ impl Fauna {
         };
         // One lot of a kind about, or two of small fry.
         let lots = match species {
-            Species::Fish | Species::Squirrel | Species::Songbird | Species::Butterfly => 2,
+            Species::Fish
+            | Species::Squirrel
+            | Species::Rabbit
+            | Species::Songbird
+            | Species::Butterfly => 2,
             Species::Duck => 2,
             _ => 1,
         };
@@ -646,6 +682,9 @@ impl Fauna {
                 (Cat, 0, 1),
                 (Raccoon, 0, 2),
                 (Crow, 0, 2),
+                (Rabbit, 0, 3),
+                (Hedgehog, 0, 2),
+                (Skunk, 0, 1),
             ],
             Biome::Forest => &[
                 (Bear, 1, 2),
@@ -658,6 +697,10 @@ impl Fauna {
                 (Songbird, 1, 3),
                 (Bee, 0, 1),
                 (Cat, 0, 1),
+                (Cougar, 0, 1),
+                (Rabbit, 0, 1),
+                (Hedgehog, 0, 1),
+                (Skunk, 0, 2),
             ],
             Biome::Autumn => &[
                 (Bear, 0, 2),
@@ -667,6 +710,9 @@ impl Fauna {
                 (Fox, 0, 2),
                 (Songbird, 0, 2),
                 (Crow, 0, 3),
+                (Rabbit, 0, 2),
+                (Hedgehog, 0, 3),
+                (Skunk, 0, 1),
             ],
             Biome::Meadow => &[
                 (Butterfly, 0, 5),
@@ -676,6 +722,8 @@ impl Fauna {
                 (Songbird, 2, 3),
                 (Fox, 0, 1),
                 (Crow, 0, 2),
+                (Rabbit, 0, 4),
+                (Hedgehog, 0, 1),
             ],
             Biome::Taiga => &[
                 (Bear, 0, 2),
@@ -683,13 +731,24 @@ impl Fauna {
                 (Deer, 2, 3),
                 (Squirrel, 0, 3),
                 (Fox, 1, 1),
+                (Cougar, 0, 1),
             ],
-            Biome::Snowy => &[(Wolf, 1, 3), (Deer, 2, 3), (Fox, 1, 2), (Bear, 2, 1)],
-            Biome::Arctic => &[(Bear, 2, 3), (Fox, 1, 3), (Wolf, 1, 1)],
+            Biome::Snowy => &[
+                (Wolf, 1, 3),
+                (Deer, 2, 3),
+                (Fox, 1, 2),
+                (Bear, 2, 1),
+                (Rabbit, 1, 2),
+                (SnowLeopard, 0, 1),
+            ],
+            Biome::Arctic => &[(Bear, 2, 3), (Fox, 1, 3), (Wolf, 1, 1), (Rabbit, 1, 1)],
             Biome::Jungle | Biome::Rainforest => &[
                 (Parrot, 0, 3),
                 (Parrot, 1, 2),
                 (Parrot, 2, 3),
+                (Tiger, 0, 1),
+                (Panther, 0, 1),
+                (Panther, 2, 1),
                 (Cat, 1, 2),
                 (Butterfly, 1, 4),
             ],
@@ -698,14 +757,20 @@ impl Fauna {
                 (Parrot, 1, 2),
                 (Butterfly, 0, 4),
                 (Cat, 1, 1),
+                (Panther, 1, 1),
             ],
-            Biome::Desert | Biome::Badlands => &[(Fox, 2, 3), (Cat, 2, 3), (Coyote, 1, 3)],
+            Biome::Desert => &[(Fox, 2, 3), (Cat, 2, 3), (Coyote, 1, 3), (Rabbit, 2, 2)],
+            Biome::Badlands => &[(Fox, 2, 6), (Cat, 2, 6), (Coyote, 1, 6), (Cougar, 0, 1)],
             Biome::Steppe => &[
                 (Deer, 0, 4),
                 (Wolf, 0, 1),
                 (Coyote, 0, 3),
+                (Lion, 0, 1),
+                (Cheetah, 0, 1),
                 (Crow, 0, 2),
                 (Fox, 0, 2),
+                (Rabbit, 0, 2),
+                (Skunk, 0, 1),
                 (Songbird, 2, 3),
                 (Butterfly, 2, 2),
             ],
@@ -716,6 +781,8 @@ impl Fauna {
                 (Songbird, 0, 4),
                 (Crow, 0, 4),
                 (Fox, 0, 1),
+                (Hedgehog, 0, 2),
+                (Skunk, 0, 1),
                 (Butterfly, 0, 1),
             ],
             Biome::Magical => &[
@@ -725,10 +792,15 @@ impl Fauna {
                 (Fox, 0, 1),
             ],
         };
+        // Up in the mountains there are the cats that climb.
+        if s.ground > HIGH && self.rng.chance(0.12) {
+            let cold = superbrick_common::weather::snow(seed, p, None) > 0.5;
+            return Some(if cold { (SnowLeopard, 0) } else { (Cougar, 0) });
+        }
         // Day's animals aren't out at night, but some do sleep in sight.
         let weight = |&(s, _, w): &(Species, u8, u32)| match s {
             Butterfly | Bee | Songbird | Crow if night => 0,
-            Wolf | Coyote | Raccoon if night => 3 * w,
+            Wolf | Coyote | Raccoon | Hedgehog | Skunk if night => 3 * w,
             _ => w,
         };
         let all: u32 = list.iter().map(weight).sum();
@@ -752,6 +824,14 @@ impl Fauna {
             Bear if rng.chance(0.4) => (vec![variant], two(rng, 1, 2)),
             Bear | Cat => (vec![variant], 0),
             Wolf => (vec![variant; two(rng, 3, 5)], 0),
+            // A pride: lionesses, their cubs, and a lion.
+            Lion if variant == 0 => (vec![1, 1, 0], two(rng, 0, 2)),
+            Lion => (vec![1, 1, 1, 0], 0),
+            // The others by themselves, or with their young.
+            Cougar | SnowLeopard | Cheetah | Tiger if rng.chance(0.25) => {
+                (vec![variant], two(rng, 1, 2))
+            }
+            Cougar | SnowLeopard | Cheetah | Tiger | Panther => (vec![variant], 0),
             // By themselves, in twos, and in small packs.
             Coyote => match rng.below(6) {
                 0 | 1 => (vec![variant], 0),
@@ -767,6 +847,10 @@ impl Fauna {
             Raccoon if rng.chance(0.6) => (vec![variant], two(rng, 2, 4)),
             Raccoon => (vec![variant; 2], 0),
             Squirrel => (vec![variant; two(rng, 1, 3)], 0),
+            Rabbit => (vec![variant; two(rng, 3, 5)], two(rng, 0, 2)),
+            Hedgehog => (vec![variant], 0),
+            Skunk if rng.chance(0.4) => (vec![variant], two(rng, 2, 4)),
+            Skunk => (vec![variant], 0),
             Deer => {
                 // One stag, last; variants come in pairs.
                 let mut v = vec![variant & !1; two(rng, 2, 4)];
@@ -836,6 +920,7 @@ impl Fauna {
         let child = match species {
             Deer => variant & !1,
             Duck => 0,
+            Lion => 1,
             _ => variant,
         };
         for (k, v) in (old.iter().map(|&v| (v, false)))
@@ -867,7 +952,7 @@ impl Fauna {
                 break;
             }
         }
-        let asleep = species.nocturnal() != now.night();
+        let asleep = species.nocturnal() != now.late(species);
         let needs = Needs::new(&mut self.rng, now.tick, asleep);
         let first = self.rng.secs(10.0, 60.0);
         let hardy = superbrick_common::weather::snow(now.seed, home, None) > 0.5;
@@ -888,6 +973,9 @@ impl Fauna {
                 water: home,
                 hunt: None,
                 hunts_at: now.tick + first,
+                charge: None,
+                calm_until: 0,
+                stared: 0,
                 treat: None,
             },
         );
@@ -955,6 +1043,7 @@ impl Fauna {
             born: now.tick,
             after: DVec3::NAN,
             trust: None,
+            spent: 0,
             fed: None,
             pet: None,
             rev: 0,

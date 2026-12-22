@@ -3162,7 +3162,10 @@ impl Server {
             for c in &self.clients {
                 if let (Some(pos), Some(player)) = (c.pos, c.player) {
                     let feet = pos - DVec3::Y * fauna::EYE;
-                    let w = fauna::Fauna::watcher(c.id, player, feet, c.yaw as f64);
+                    let mut w = fauna::Fauna::watcher(c.id, player, feet, c.yaw as f64);
+                    let rides = |k: &Construct| k.ride.as_ref().is_some_and(|r| r.client == c.id);
+                    w.afoot = self.kept.get(&player).is_none_or(|k| k.walking)
+                        && !self.constructs.iter().any(rides);
                     self.fauna.see(w, dt, self.ticks);
                 }
             }
@@ -3183,6 +3186,11 @@ impl Server {
         }
         let now = self.fauna_now();
         self.fauna.tick(now);
+        for (client, push) in self.fauna.take_shoves() {
+            if let Some(c) = self.clients.iter_mut().find(|c| c.id == client) {
+                c.send(ServerMsg::Shove(push.as_vec3().to_array()));
+            }
+        }
         if tell {
             for c in &mut self.clients {
                 if let (Some(pos), Some(player)) = (c.pos, c.player)

@@ -27,6 +27,10 @@ use models::{Gait, Role, Shape};
 const GROW: f64 = 0.5;
 /// How long (seconds) one that leaps after something is off the ground.
 const LEAP: f64 = 0.55;
+/// And one that strikes, about it; and how long a skunk takes to turn its
+/// tail on somebody.
+const BLOW: f64 = 0.6;
+const TAIL_UP: f64 = 0.45;
 /// Seconds from one of a crow's caws to the next.
 const CAW_EVERY: f64 = 0.45;
 
@@ -38,7 +42,10 @@ trait Gaited {
 impl Gaited for Act {
     fn has_its_own_gait(self) -> bool {
         use Act::*;
-        matches!(self, Pounce | Warn | Climb | Stalk | Roll | Bow | Shake)
+        matches!(
+            self,
+            Pounce | Warn | Climb | Stalk | Roll | Bow | Shake | Strike | Stamp | Spray | Curl
+        )
     }
 }
 
@@ -141,6 +148,8 @@ pub struct Animals {
     chorus: f64,
     /// Sounds they've made, and where.
     heard: Vec<(Sound, DVec3)>,
+    /// What skunks have let off: from where, and which way.
+    puffs: Vec<(DVec3, DVec3)>,
     rng: u64,
 }
 
@@ -333,7 +342,12 @@ impl Animals {
             if near && (a.acting == 0.0 || k == who) {
                 heard.extend(a.sound(odds).map(|s| (s, a.at)));
             }
+            let was = a.acting;
             a.acting += dt;
+            if a.act == Act::Spray && was < TAIL_UP && a.acting >= TAIL_UP && near {
+                let back = DVec3::new(a.yaw.sin(), 0.0, a.yaw.cos());
+                self.puffs.push((a.at + back * 9.0 + DVec3::Y * 9.0, back));
+            }
         }
         self.chorus -= dt;
         for h in heard {
@@ -351,16 +365,21 @@ impl Animals {
         std::mem::take(&mut self.heard)
     }
 
+    pub fn take_puffs(&mut self) -> Vec<(DVec3, DVec3)> {
+        std::mem::take(&mut self.puffs)
+    }
+
     /// Their parts, to be drawn: those that aren't too small to see from
     /// `eye`.
     pub fn placed(&self, eye: DVec3) -> impl Iterator<Item = Placed> {
         self.all.values().flat_map(move |a| {
             let rig = &self.rigs[a.rig];
             let seen = a.at.distance_squared(eye) < (500.0 * (rig.top + 4.0)).powi(2);
-            // (In the hive, or a squirrel in its nest.)
+            // (In the hive, a squirrel in its nest, a rabbit down its hole.)
             let hidden = a.act == Act::Hide
                 && match a.info.species {
                     Species::Bee => a.acting > 0.4,
+                    Species::Rabbit => a.acting > 0.35,
                     s => s == Species::Squirrel,
                 };
             if seen && !hidden {
@@ -438,13 +457,24 @@ impl Animal {
             Species::Coyote if new && self.act == Act::Howl => Some(Sound::Coyote),
             Species::Crow if new && self.act == Act::Bark => Some(Sound::Crow),
             Species::Fox if new && self.act == Act::Bark => Some(Sound::Bark),
-            Species::Bear if new && self.act == Act::Warn => Some(Sound::Growl),
+            Species::Bear | Species::Lion | Species::Tiger if new && self.act == Act::Warn => {
+                Some(Sound::Growl)
+            }
+            Species::Lion if new && self.act == Act::Howl => Some(Sound::Growl),
+            Species::Deer if new && matches!(self.act, Act::Charge | Act::Strike) => {
+                Some(Sound::Deer)
+            }
+            _ if new && matches!(self.act, Act::Charge | Act::Strike) => Some(Sound::Growl),
+            // (A chitter will do for its feet.)
+            Species::Skunk if new && self.act == Act::Stamp => Some(Sound::Raccoon),
             Species::Duck if self.info.young => often(9.0).then_some(Sound::Duckling),
             Species::Duck => often(24.0).then_some(Sound::Quack),
             _ if self.act == Act::Sleep => None,
             Species::Songbird => often(25.0).then_some(Sound::Songbird),
             Species::Parrot => often(25.0).then_some(Sound::Parrot),
             Species::Cat => often(35.0).then_some(Sound::Cat),
+            // (Mostly they're quiet.)
+            s if s.big_cat() => often(90.0).then_some(Sound::Growl),
             Species::Deer => often(50.0).then_some(Sound::Deer),
             Species::Raccoon => often(35.0).then_some(Sound::Raccoon),
             Species::Squirrel => often(30.0).then_some(Sound::Squirrel),
@@ -497,7 +527,7 @@ impl Animal {
         self.at = at + DVec3::Y * self.lift;
         let to = self.hold(rig);
         let quick = match self.act {
-            Act::Pounce | Act::Fly | Act::Roll => 14.0,
+            Act::Pounce | Act::Fly | Act::Roll | Act::Strike | Act::Stamp => 14.0,
             _ => 6.5,
         };
         self.held.ease(to, ease(quick));
@@ -506,7 +536,11 @@ impl Animal {
     /// `gone` units on: how far through its stride it is.
     fn pace(&mut self, rig: &Rig, gone: f64, ease: f64) {
         let t = self.info.species.traits();
-        let fast = ((self.speed - 1.7 * t.walk) / (0.5 * t.run)).clamp(0.0, 1.0);
+        let mut fast = ((self.speed - 1.7 * t.walk) / (0.5 * t.run)).clamp(0.0, 1.0);
+        if self.info.species == Species::Rabbit {
+            // It hops, however slowly.
+            fast = 1.0;
+        }
         self.gallop += (fast - self.gallop) * ease;
         let leg = rig.leg * rig.size * self.size();
         // Two steps, longer the faster it goes.
@@ -574,16 +608,21 @@ impl Animal {
         let reach = match species {
             Species::Deer => -1.95,
             Species::Bear => -0.75,
+            s if s.big_cat() => -0.9,
             Species::Wolf | Species::Coyote => -0.95,
-            Species::Squirrel => -0.4,
+            Species::Squirrel | Species::Hedgehog => -0.4,
+            Species::Rabbit => -0.55,
             _ => -0.8,
         };
         // Tails: down at ease on most, up on a cat.
         let at_ease = match species {
             Species::Cat => 0.35,
-            Species::Squirrel | Species::Bear => 0.0,
+            Species::Squirrel | Species::Bear | Species::Rabbit | Species::Hedgehog => 0.0,
+            Species::Skunk => 0.35,
             Species::Deer => -0.5,
             Species::Wolf | Species::Coyote => -0.95,
+            // Hanging, the end curled up.
+            s if s.big_cat() => -0.75,
             _ => -0.6,
         };
         let stand = Held {
@@ -601,7 +640,10 @@ impl Animal {
         if self.stride > 0.5 && !self.act.has_its_own_gait() {
             return Held {
                 head: match species {
+                    // Antlers first.
+                    Species::Deer if self.act == Act::Charge => -0.95,
                     Species::Deer => -0.35 * self.gallop - 0.1,
+                    _ if self.act == Act::Charge => -0.3,
                     _ => -0.1,
                 },
                 turn: 0.0,
@@ -609,13 +651,77 @@ impl Animal {
                     // A deer's white flag goes up: danger! Others tuck
                     // theirs in.
                     (Act::Flee, Species::Deer) => 1.1,
+                    // (A cheetah steers with its.)
+                    (_, Species::Cheetah) => -0.1 + 0.25 * slow(0.6),
                     (Act::Flee, _) => at_ease - 0.35,
                     _ => at_ease * (1.0 - 0.8 * self.gallop),
                 },
                 ..stand
             };
         }
+        let ball = Held {
+            // Down on its belly, its head tucked right in: only spines to be
+            // seen.
+            hips: 0.12,
+            front: 1.45,
+            back: 1.45,
+            head: -3.0,
+            sink: -0.15 * rig.leg,
+            turn: 0.0,
+            tail: 0.0,
+            ..stand
+        };
         match self.act {
+            Act::Curl => ball,
+            Act::Sleep if species == Species::Hedgehog => ball,
+            Act::Strike => {
+                // Up, and down on them with a paw; or a toss of the head.
+                let p = (self.acting / BLOW).clamp(0.0, 1.0);
+                let k = (p * PI).sin();
+                if species == Species::Deer {
+                    Held {
+                        head: -1.2 + 1.5 * p,
+                        turn: 0.3 * k,
+                        ..stand
+                    }
+                } else {
+                    Held {
+                        pitch: 0.75 * k,
+                        front: 1.5 * k - 0.4 * p,
+                        head: -0.3 - 0.3 * k,
+                        turn: 0.0,
+                        tail: at_ease + 0.5,
+                        ..stand
+                    }
+                }
+            }
+            Act::Charge => Held {
+                head: -0.3,
+                turn: 0.0,
+                tail: at_ease + 0.5,
+                ..stand
+            },
+            Act::Stamp => {
+                let up = slow(0.33).max(0.0);
+                let hind = species == Species::Rabbit;
+                Held {
+                    front: if hind { 0.0 } else { 0.55 * up },
+                    back: if hind { 0.6 * up } else { 0.0 },
+                    head: 0.12,
+                    turn: 0.0,
+                    tail: at_ease + 0.7,
+                    ..stand
+                }
+            }
+            Act::Spray => Held {
+                // Tail straight up, looking round at them.
+                pitch: -0.12,
+                front: 0.7,
+                head: 0.1,
+                turn: 0.9,
+                tail: 1.45,
+                ..stand
+            },
             Act::Idle => Held {
                 head: 0.04 * slow(3.0),
                 ..stand
@@ -653,6 +759,15 @@ impl Animal {
                 hips: 0.34,
                 front: 1.25,
                 back: 1.2,
+                turn: 0.5 * glance,
+                ..stand
+            },
+            Act::Sit if species == Species::Rabbit => Held {
+                // A loaf of it, on all fours.
+                hips: 0.75,
+                front: 0.7,
+                back: 0.7,
+                sink: -0.3 * rig.leg,
                 turn: 0.5 * glance,
                 ..stand
             },
@@ -966,6 +1081,12 @@ impl Animal {
                 lift += self.stride * rig.leg * (0.03 * step(0.0).abs() + 0.16 * g * step(0.1));
                 pitch += 0.16 * g * step(0.35);
                 roll += 0.025 * self.stride * (1.0 - g) * step(0.0);
+                if self.info.species == Species::Rabbit {
+                    lift += 0.9 * rig.leg * self.stride * step(0.0).abs();
+                    if self.act == Act::Hide {
+                        lift -= 5.0 * rig.leg * (self.acting / 0.35).min(1.0);
+                    }
+                }
                 if self.act == Act::Pounce {
                     let p = (self.acting / LEAP).clamp(0.0, 1.0);
                     lift += 4.0 * p * (1.0 - p) * 1.6 * rig.leg;
@@ -1061,10 +1182,13 @@ impl Animal {
                         _ => {
                             let wag = match self.act {
                                 Act::Eat | Act::Bow => 0.4 * (t * 9.0).sin(),
-                                Act::Stalk if self.info.species == Species::Cat => {
+                                Act::Stalk
+                                    if self.info.species == Species::Cat
+                                        || self.info.species.big_cat() =>
+                                {
                                     0.4 * (t * 4.0).sin()
                                 }
-                                Act::Sleep => 0.0,
+                                Act::Sleep | Act::Spray => 0.0,
                                 _ => 0.14 * (t * 1.7).sin() + 0.1 * self.stride * step(0.0),
                             };
                             // (Level, whatever its body does, but for
@@ -1304,7 +1428,18 @@ mod tests {
             (Species::Fox, Act::Huddle),
             (Species::Deer, Act::Huddle),
             (Species::Bear, Act::Drink),
+            (Species::Lion, Act::Idle),
+            (Species::Lion, Act::Sleep),
+            (Species::Cheetah, Act::Sit),
+            (Species::SnowLeopard, Act::Stalk),
+            (Species::Tiger, Act::Huddle),
             (Species::Crow, Act::Idle),
+            (Species::Rabbit, Act::Idle),
+            (Species::Rabbit, Act::Sit),
+            (Species::Hedgehog, Act::Forage),
+            (Species::Hedgehog, Act::Curl),
+            (Species::Skunk, Act::Spray),
+            (Species::Bear, Act::Strike),
         ] {
             all.clear();
             told(&mut all, &info(species, 0, false), DVec3::ZERO, act, true);
@@ -1352,6 +1487,24 @@ mod tests {
         assert_eq!(heard[0].0, Sound::Coyote);
         one(9, Species::Crow, Act::Idle, true);
         assert_eq!(one(9, Species::Crow, Act::Bark, false)[0].0, Sound::Crow);
+    }
+
+    /// One cloud for each time a skunk turns its back, and out behind it.
+    #[test]
+    fn a_skunk_sprays_once_and_backwards() {
+        let (mut all, _) = Animals::new(0);
+        let skunk = info(Species::Skunk, 0, false);
+        told(&mut all, &skunk, DVec3::ZERO, Act::Idle, true);
+        all.step(0.1, DVec3::ZERO, None);
+        told(&mut all, &skunk, DVec3::ZERO, Act::Spray, false);
+        let mut puffs = Vec::new();
+        for _ in 0..90 {
+            all.step(1.0 / 60.0, DVec3::ZERO, None);
+            puffs.extend(all.take_puffs());
+        }
+        assert_eq!(puffs.len(), 1);
+        // (It faces -z.)
+        assert!(puffs[0].1.z > 0.9 && puffs[0].0.z > 0.0, "{puffs:?}");
     }
 
     #[test]

@@ -871,6 +871,406 @@ fn cat(variant: u8) -> Shape {
     )
 }
 
+/// What's on a big cat's coat.
+#[derive(Clone, Copy, PartialEq)]
+enum Marks {
+    None,
+    Stripes,
+    /// Small, and all over.
+    Spots,
+    /// Rings with this colour in the middle.
+    Rosettes(Colour),
+}
+
+/// A big cat's build and coat: all are one model, the size of a leopard.
+struct Cat {
+    coat: Colour,
+    pale: Colour,
+    marks: Marks,
+    dark: Colour,
+    /// How stout its body and legs are, how long its legs, how large its
+    /// head, all of a leopard's.
+    stout: f32,
+    legs: f32,
+    head: f32,
+    /// How long and how thick its tail is, and the end of it.
+    tail: (f32, f32),
+    tip: Colour,
+    mane: Option<(Colour, Colour)>,
+    /// Black from its eyes down to its mouth.
+    tears: bool,
+    /// How large it's drawn.
+    size: f64,
+}
+
+const LEOPARD: Cat = Cat {
+    coat: c::TAN,
+    pale: c::CREAM,
+    marks: Marks::Rosettes(c::GOLD),
+    dark: c::BLACK,
+    stout: 1.0,
+    legs: 1.0,
+    head: 1.0,
+    tail: (22.0, 1.5),
+    tip: c::BLACK,
+    mane: None,
+    tears: false,
+    size: 1.0,
+};
+/// Stockier than a leopard, with larger rosettes.
+const JAGUAR: Cat = Cat {
+    coat: c::GOLD,
+    marks: Marks::Rosettes(c::ORANGE),
+    stout: 1.18,
+    legs: 0.9,
+    head: 1.12,
+    tail: (17.0, 1.6),
+    ..LEOPARD
+};
+/// One of those, black, and its rosettes only just there.
+const PANTHER: Cat = Cat {
+    coat: c::BLACK,
+    pale: c::BLACK,
+    marks: Marks::Rosettes(c::BLACK),
+    dark: c::OBSIDIAN,
+    ..LEOPARD
+};
+const COUGAR: Cat = Cat {
+    coat: c::TAN,
+    pale: c::CREAM,
+    marks: Marks::None,
+    dark: c::BROWN,
+    head: 0.92,
+    tail: (22.0, 1.7),
+    tip: c::BROWN,
+    ..LEOPARD
+};
+/// Short in the leg, and a tail as long as the rest of it.
+const SNOW_LEOPARD: Cat = Cat {
+    coat: c::LIGHT_GREY,
+    pale: c::WHITE,
+    marks: Marks::Rosettes(c::LIGHT_GREY),
+    dark: c::DARK_GREY,
+    stout: 1.05,
+    legs: 0.84,
+    tail: (29.0, 2.7),
+    tip: c::DARK_GREY,
+    size: 0.95,
+    ..LEOPARD
+};
+const CHEETAH: Cat = Cat {
+    coat: c::GOLD,
+    marks: Marks::Spots,
+    stout: 0.78,
+    legs: 1.3,
+    head: 0.78,
+    tail: (21.0, 1.4),
+    tears: true,
+    ..LEOPARD
+};
+const LIONESS: Cat = Cat {
+    coat: c::TAN,
+    pale: c::CREAM,
+    marks: Marks::None,
+    dark: c::BROWN,
+    stout: 1.05,
+    legs: 1.05,
+    head: 1.08,
+    tail: (19.0, 1.2),
+    tip: c::BROWN,
+    size: 1.2,
+    ..LEOPARD
+};
+const LION: Cat = Cat {
+    stout: 1.12,
+    mane: Some((c::REDDISH_BROWN, c::BROWN)),
+    size: 1.25,
+    ..LIONESS
+};
+const TIGER: Cat = Cat {
+    coat: c::ORANGE,
+    pale: c::WHITE,
+    marks: Marks::Stripes,
+    stout: 1.14,
+    head: 1.14,
+    tail: (20.0, 1.8),
+    size: 1.25,
+    ..LEOPARD
+};
+
+fn big_cat(cat: &Cat) -> Shape {
+    let (coat, pale, dark) = (cat.coat, cat.pale, cat.dark);
+    let leg = 13.0 * cat.legs;
+    let w = cat.stout;
+    // Its body: deep in the chest, slim behind it, on legs `leg` long.
+    let mid = leg + 3.0;
+    let ring = |z: f32, x: f32, h: f32, y: f32| (z, x * w, h * w, mid + y, 0.42 * x * w);
+    let mut b = Model::default();
+    b.hull(
+        0.0,
+        &[
+            ring(-16.0, 4.0, 4.4, 1.2),
+            ring(-12.0, 5.7, 6.1, 0.7),
+            ring(-4.0, 5.4, 5.5, 0.6),
+            ring(5.0, 4.9, 4.9, 1.2),
+            ring(11.0, 5.6, 5.6, 1.0),
+            ring(15.5, 3.7, 4.0, 1.0),
+        ],
+        coat,
+    );
+    b.hull(
+        0.0,
+        &[
+            ring(-16.6, 2.8, 3.2, 0.4),
+            ring(-12.0, 4.0, 2.2, -4.1),
+            ring(-3.0, 3.8, 1.6, -3.6),
+            ring(8.0, 3.2, 1.6, -2.8),
+        ],
+        pale,
+    );
+    // How far out its side is, and how high its back, at `z`.
+    let side = |z: f32| {
+        let (a, b) = if z < -4.0 { (5.7, 5.4) } else { (5.4, 4.9) };
+        let t = if z < -4.0 {
+            (z + 12.0) / 8.0
+        } else {
+            (z + 4.0) / 9.0
+        };
+        let end = if z > 5.0 {
+            4.9 + 0.7 * ((z - 5.0) / 6.0).min(1.0)
+        } else {
+            a + (b - a) * t.clamp(0.0, 1.0)
+        };
+        end * w
+    };
+    let back = |z: f32| mid + if z < 0.0 { 0.7 } else { 1.1 } + 1.02 * side(z);
+    match cat.marks {
+        Marks::None => {}
+        Marks::Stripes => {
+            // Over its back and down its sides, thinner lower down.
+            for (k, z) in [-12.0f32, -8.0, -4.0, 0.0, 4.0, 8.0, 12.0]
+                .into_iter()
+                .enumerate()
+            {
+                let (x, y) = (side(z), back(z));
+                b.cube(v(0.0, y - 0.1, z), v(0.55 * x, 0.45, 0.85), dark);
+                for s in [-1.0, 1.0] {
+                    let low = if k % 2 == 0 { 3.4 } else { 2.3 } * w;
+                    b.hull(
+                        s * x,
+                        &[
+                            (z - 0.8, 0.35, low, mid + 2.4 * w - 0.5 * low + 0.6, 0.15),
+                            (z + 0.8, 0.35, low, mid + 2.4 * w - 0.5 * low + 0.6, 0.15),
+                        ],
+                        dark,
+                    );
+                }
+            }
+        }
+        Marks::Spots | Marks::Rosettes(_) => {
+            // In rows, each half a step on from the one over it.
+            let (step, r) = match cat.marks {
+                Marks::Spots => (3.0, 0.62),
+                _ => (4.6, 1.25),
+            };
+            // (Flat on it, each as wide as its body is there: as blocks
+            // they'd be more than all the rest of it.)
+            let mut spot = |s: f32, y: f32, z: f32, r: f32, out: f32, colour: Colour| {
+                let p = |y: f32, z: f32| v(s * (side(z) + out), y, z);
+                let mut q = [
+                    p(y - r, z + r),
+                    p(y - r, z - r),
+                    p(y + r, z - r),
+                    p(y + r, z + r),
+                ];
+                if s < 0.0 {
+                    q.reverse();
+                }
+                b.quad(q, colour);
+            };
+            for k in 0..(25.5 / step) as usize {
+                let z = -12.0 + step * k as f32;
+                for (row, up) in [2.4f32, -0.4, -2.8].into_iter().enumerate() {
+                    let z = z + if row % 2 == 1 { 0.5 * step } else { 0.0 };
+                    for s in [-1.0, 1.0] {
+                        let y = mid + 0.8 + up * w;
+                        spot(s, y, z, r, 0.2, dark);
+                        if let Marks::Rosettes(inside) = cat.marks {
+                            spot(s, y, z, 0.5 * r, 0.32, inside);
+                        }
+                    }
+                }
+            }
+            for k in 0..(25.5 / step) as usize {
+                for s in [-1.0, 1.0] {
+                    let z = -12.0 + step * (k as f32 + 0.2 + 0.2 * s);
+                    b.cube(
+                        v(s * 0.36 * side(z), back(z) - 0.15, z),
+                        v(0.8 * r, 0.4, 0.8 * r),
+                        dark,
+                    );
+                }
+            }
+        }
+    }
+    b.studs(
+        &[
+            (-8.0, back(-8.0) + 0.6),
+            (0.0, back(0.0) + 0.6),
+            (8.0, back(8.0) + 0.6),
+        ],
+        0.0,
+        1.9,
+        coat,
+    );
+
+    // Its head: round, with a short broad muzzle.
+    let q = cat.head;
+    let ring = |z: f32, x: f32, h: f32, y: f32| (z * q, x * q, h * q, y * q, 0.4 * x * q);
+    let mut h = Model::default();
+    h.hull(
+        0.0,
+        &[
+            ring(5.0, 4.2, 4.6, -2.0),
+            ring(0.0, 5.4, 5.2, 0.2),
+            ring(-5.0, 5.3, 4.8, 0.9),
+            ring(-8.0, 4.2, 3.8, 0.6),
+        ],
+        coat,
+    );
+    h.hull(
+        0.0,
+        &[
+            ring(-6.5, 3.4, 2.3, -1.7),
+            ring(-11.0, 2.7, 1.9, -1.6),
+            ring(-11.8, 2.0, 1.3, -1.6),
+        ],
+        pale,
+    );
+    h.hull(
+        0.0,
+        &[ring(-7.0, 1.7, 1.3, 0.9), ring(-11.4, 1.2, 0.8, 0.1)],
+        coat,
+    );
+    let nose = if pale == c::BLACK {
+        c::DARK_GREY
+    } else {
+        c::PINK
+    };
+    h.cube(v(0.0, -0.3, -11.8) * q, v(1.2, 0.75, 0.5) * q, nose);
+    for s in [-1.0, 1.0] {
+        let eye = v(s * 2.7, 1.9, -7.9) * q;
+        h.cube(eye, v(1.05, 0.95, 0.5) * q, c::YELLOW);
+        h.cube(eye - v(0.0, 0.0, 0.45) * q, v(0.45, 0.7, 0.3) * q, c::BLACK);
+        if cat.tears {
+            h.cube(v(s * 2.0, -0.4, -8.5) * q, v(0.35, 1.9, 0.9) * q, c::BLACK);
+        }
+        match cat.marks {
+            Marks::Stripes => {
+                for (y, z) in [(3.2f32, -2.0f32), (0.4, -3.0)] {
+                    h.cube(v(s * 5.25, y, z) * q, v(0.35, 0.6, 2.0) * q, dark);
+                }
+                h.cube(v(s * 1.5, 5.3, -4.5) * q, v(0.45, 0.45, 2.0) * q, dark);
+            }
+            Marks::Spots | Marks::Rosettes(_) => {
+                for (x, z) in [(1.2f32, -6.0f32), (2.4, -3.6)] {
+                    h.cube(v(s * x, 5.2, z) * q, v(0.5, 0.5, 0.5) * q, dark);
+                }
+            }
+            Marks::None => {}
+        }
+    }
+    if let Some((mane, deep)) = cat.mane {
+        // A great ruff round its face, darker behind and below.
+        let ring = |z: f32, r: f32, y: f32| (z, r, r, y, 0.42 * r);
+        h.hull(
+            0.0,
+            &[
+                ring(-3.4, 6.9, 0.3),
+                ring(-1.2, 8.8, 0.0),
+                ring(2.0, 9.0, -0.6),
+            ],
+            mane,
+        );
+        h.hull(
+            0.0,
+            &[
+                ring(1.8, 9.2, -1.3),
+                ring(6.0, 8.2, -2.4),
+                ring(9.5, 5.6, -3.0),
+            ],
+            deep,
+        );
+        h.hull(
+            0.0,
+            &[(-4.0, 3.4, 3.2, -6.6, 1.2), (3.0, 4.4, 4.2, -8.4, 1.6)],
+            deep,
+        );
+        h.round_ears(v(5.0, 7.0, -3.0), 1.9, coat, pale);
+    } else {
+        h.round_ears(v(3.9, 5.3, -2.0) * q, 2.0 * q, coat, pale);
+    }
+
+    // Its tail curls up at the end.
+    let (long, thick) = cat.tail;
+    let at = |t: f32| {
+        v(
+            0.0,
+            7.5 * (t - 0.45).max(0.0).powi(2) * 0.3 * long / 6.0,
+            long * t,
+        )
+    };
+    let mut t = Model::default();
+    t.tube(
+        &[
+            (at(-0.05), 0.9 * thick),
+            (at(0.3), thick),
+            (at(0.6), 1.05 * thick),
+            (at(0.85), thick),
+        ],
+        coat,
+    );
+    let tuft = if cat.size > 1.1 && cat.marks == Marks::None {
+        2.0
+    } else {
+        1.02
+    };
+    t.tube(
+        &[(at(0.84), tuft * thick), (at(1.0), 0.6 * tuft * thick)],
+        cat.tip,
+    );
+    if cat.marks != Marks::None {
+        for k in 1..5 {
+            let p = 0.17 * k as f32;
+            t.tube(&[(at(p), 1.12 * thick), (at(p + 0.05), 1.12 * thick)], dark);
+        }
+    }
+    let l = Legs {
+        x: 3.4 * w,
+        front: -10.5,
+        back: 10.5,
+        y: leg,
+        w: 1.95 * w.max(0.85),
+        d: 2.3 * w.max(0.85),
+        coat,
+        socks: if cat.marks == Marks::Stripes {
+            coat
+        } else {
+            pale
+        },
+        sock: 0.55,
+        paw: 1.4,
+    };
+    beast(
+        l,
+        b,
+        (v(0.0, mid + 5.4 * w.max(0.9), -14.5), h),
+        (v(0.0, mid + 2.6, 14.5), t),
+        cat.size,
+        (mid + 5.4 + 9.0 * q) as f64 * cat.size,
+    )
+}
+
 /// (Twice as large as life.)
 fn squirrel(variant: u8) -> Shape {
     let (coat, tail_, pale) = match variant {
@@ -948,6 +1348,276 @@ fn squirrel(variant: u8) -> Shape {
         (v(0.0, 7.6, 7.0), t),
         0.55,
         12.0,
+    )
+}
+
+fn rabbit(variant: u8) -> Shape {
+    let (coat, pale) = match variant {
+        1 => (c::WHITE, c::WHITE),
+        2 => (c::SANDSTONE, c::CREAM),
+        _ => (c::DARK_TAN, c::CREAM),
+    };
+    // Small in front, and all haunches behind.
+    let mut b = Model::default();
+    b.hull(
+        0.0,
+        &[
+            (-6.5, 2.8, 3.0, 6.6, 1.2),
+            (-3.0, 4.2, 4.2, 6.9, 1.7),
+            (4.0, 5.6, 5.6, 7.7, 2.3),
+            (8.0, 4.0, 4.4, 7.0, 1.8),
+        ],
+        coat,
+    );
+    b.hull(
+        0.0,
+        &[
+            (-6.9, 2.2, 2.3, 5.9, 0.8),
+            (-2.0, 3.0, 2.0, 4.1, 0.7),
+            (4.0, 3.4, 1.4, 2.9, 0.6),
+        ],
+        pale,
+    );
+    let mut h = Model::default();
+    h.hull(
+        0.0,
+        &[
+            (2.0, 2.6, 2.8, -0.6, 1.1),
+            (-1.0, 3.8, 3.8, 0.5, 1.5),
+            (-5.0, 3.6, 3.4, 0.3, 1.4),
+            (-7.6, 2.3, 2.2, -0.5, 1.0),
+        ],
+        coat,
+    );
+    h.hull(
+        0.0,
+        &[(-5.0, 2.8, 1.3, -2.0, 0.6), (-8.2, 1.6, 1.2, -1.5, 0.6)],
+        pale,
+    );
+    h.cube(v(0.0, -0.4, -8.0), v(0.7, 0.55, 0.5), c::PINK);
+    h.eyes(v(3.1, 1.2, -4.8), 1.1);
+    let tips = if variant == 1 { c::DARK_GREY } else { c::PINK };
+    h.ears(v(1.8, 3.4, 0.2), 1.35, 9.5, coat, tips);
+    // A powder puff.
+    let mut t = Model::default();
+    t.hull(
+        0.0,
+        &[
+            (-0.5, 1.7, 1.7, 0.6, 0.8),
+            (1.4, 2.5, 2.5, 1.0, 1.1),
+            (3.2, 1.6, 1.6, 1.0, 0.8),
+        ],
+        c::WHITE,
+    );
+    let l = Legs {
+        x: 2.9,
+        front: -4.0,
+        back: 5.0,
+        y: 4.4,
+        w: 1.3,
+        d: 1.8,
+        coat,
+        socks: pale,
+        sock: 0.5,
+        paw: 2.0,
+    };
+    beast(
+        l,
+        b,
+        (v(0.0, 10.4, -5.8), h),
+        (v(0.0, 8.0, 7.6), t),
+        0.7,
+        18.0,
+    )
+}
+
+fn hedgehog() -> Shape {
+    let (spines, tips, face) = (c::BROWN, c::DARK_TAN, c::TAN);
+    let rings = [
+        (-6.0f32, 3.8f32, 3.4f32, 6.4f32),
+        (-2.5, 5.8, 5.2, 7.2),
+        (3.0, 6.2, 5.6, 7.4),
+        (8.0, 3.6, 3.4, 6.2),
+    ];
+    let mut b = Model::default();
+    b.hull(
+        0.0,
+        &rings.map(|(z, w, h, y)| (z, w, h, y, 0.42 * w)),
+        spines,
+    );
+    b.hull(
+        0.0,
+        &[
+            (-4.6, 3.0, 1.6, 3.6, 0.7),
+            (0.0, 4.6, 1.8, 3.4, 0.8),
+            (7.0, 3.0, 1.6, 4.0, 0.7),
+        ],
+        face,
+    );
+    // All over but for its belly, each pointing out and back.
+    for (row, (z, w, h, y)) in rings.into_iter().enumerate() {
+        let next = rings.get(row + 1).copied().unwrap_or((9.0, 2.0, 2.0, 6.0));
+        for half in 0..2 {
+            let mix = |a: f32, b: f32| if half == 0 { a } else { 0.5 * (a + b) };
+            let (z, w, h, y) = (
+                mix(z, next.0),
+                mix(w, next.1),
+                mix(h, next.2),
+                mix(y, next.3),
+            );
+            for k in 0..6 {
+                let turn = -1.65 + 3.3 * (k as f32 + 0.5 * half as f32) / 5.5;
+                let out = v(turn.sin(), turn.cos(), 0.0);
+                let on = v(0.0, y, z) + out * v(w, h, 0.0) * 0.86;
+                let to = on + (out + v(0.0, 0.0, 0.75)) * 2.5;
+                b.cone(on, to, 0.75, if k % 2 == half { tips } else { spines });
+            }
+        }
+    }
+    let mut h = Model::default();
+    h.hull(
+        0.0,
+        &[
+            (2.0, 2.8, 2.6, 0.0, 1.1),
+            (-1.5, 3.2, 2.9, 0.0, 1.2),
+            (-4.5, 1.8, 1.6, -0.8, 0.7),
+            (-6.8, 0.9, 0.9, -0.7, 0.4),
+        ],
+        face,
+    );
+    // (The back of it's spines, too: that's what shows of it rolled up.)
+    h.hull(
+        0.0,
+        &[(0.6, 3.5, 3.2, 0.1, 1.3), (2.6, 2.9, 2.7, 0.1, 1.1)],
+        spines,
+    );
+    h.cube(v(0.0, -0.5, -7.2), v(0.9, 0.8, 0.7), c::BLACK);
+    h.eyes(v(2.0, 0.7, -3.4), 0.8);
+    h.round_ears(v(2.6, 2.6, -0.6), 1.1, face, c::PINK);
+    let mut t = Model::default();
+    t.cube(v(0.0, 0.0, 0.6), v(0.6, 0.6, 0.9), face);
+    let l = Legs {
+        x: 2.7,
+        front: -3.4,
+        back: 4.0,
+        y: 3.2,
+        w: 1.1,
+        d: 1.2,
+        coat: face,
+        socks: face,
+        sock: 0.5,
+        paw: 1.6,
+    };
+    beast(
+        l,
+        b,
+        (v(0.0, 5.6, -6.2), h),
+        (v(0.0, 5.0, 8.0), t),
+        0.62,
+        14.0,
+    )
+}
+
+fn skunk() -> Shape {
+    let (coat, pale) = (c::BLACK, c::WHITE);
+    let mut b = Model::default();
+    b.hull(
+        0.0,
+        &[
+            (-8.0, 3.2, 3.4, 8.2, 1.3),
+            (-5.0, 4.4, 4.4, 8.2, 1.7),
+            (2.0, 5.4, 5.2, 8.7, 2.1),
+            (7.0, 5.0, 5.0, 8.6, 2.0),
+            (9.6, 3.2, 3.4, 8.4, 1.4),
+        ],
+        coat,
+    );
+    // From the back of its neck, in two, to its tail.
+    for s in [-1.0, 1.0] {
+        b.hull(
+            s * 2.5,
+            &[
+                (-7.6, 1.0, 1.0, 11.0, 0.4),
+                (-4.0, 1.3, 1.2, 12.1, 0.5),
+                (2.0, 1.5, 1.3, 13.2, 0.5),
+                (7.0, 1.4, 1.2, 12.8, 0.5),
+                (9.7, 1.0, 1.0, 11.2, 0.4),
+            ],
+            pale,
+        );
+    }
+    b.studs(&[(-2.0, 13.4), (4.0, 14.1)], 0.0, 1.4, coat);
+    let mut h = Model::default();
+    h.hull(
+        0.0,
+        &[
+            (2.5, 3.0, 3.2, -0.6, 1.2),
+            (-1.0, 4.0, 3.7, 0.4, 1.5),
+            (-4.5, 3.4, 3.0, 0.0, 1.3),
+            (-8.6, 1.5, 1.4, -0.9, 0.6),
+        ],
+        coat,
+    );
+    // The stripe down its nose.
+    h.hull(
+        0.0,
+        &[
+            (1.5, 1.9, 0.6, 3.6, 0.25),
+            (-1.5, 1.5, 0.6, 3.9, 0.25),
+            (-4.8, 0.8, 0.6, 2.8, 0.25),
+            (-7.6, 0.5, 0.5, 1.0, 0.2),
+        ],
+        pale,
+    );
+    h.cube(v(0.0, -0.8, -8.9), v(0.85, 0.7, 0.5), c::PINK);
+    for s in [-1.0, 1.0] {
+        h.cube(v(s * 2.5, 0.9, -5.4), v(0.75, 0.75, 0.5), pale);
+    }
+    h.eyes(v(2.5, 0.9, -5.8), 0.6);
+    h.round_ears(v(3.0, 3.6, -0.4), 1.3, coat, c::DARK_GREY);
+    // A plume, as big as the rest of it.
+    let mut t = Model::default();
+    let ring = |z: f32, r: f32, y: f32| (z, r, 0.8 * r, y, 0.4 * r);
+    t.hull(
+        0.0,
+        &[
+            ring(0.0, 1.6, 0.0),
+            ring(4.0, 3.2, 0.3),
+            ring(10.0, 4.4, 0.5),
+            ring(15.0, 3.4, 0.3),
+        ],
+        coat,
+    );
+    t.hull(0.0, &[ring(14.6, 3.3, 0.3), ring(18.5, 1.4, 0.0)], pale);
+    t.hull(
+        0.0,
+        &[
+            (1.0, 1.2, 0.8, 1.6, 0.3),
+            (5.0, 1.8, 0.9, 2.7, 0.3),
+            (10.0, 2.4, 0.9, 3.7, 0.3),
+            (15.0, 2.2, 0.9, 2.6, 0.3),
+        ],
+        pale,
+    );
+    let l = Legs {
+        x: 3.0,
+        front: -4.6,
+        back: 5.4,
+        y: 5.2,
+        w: 1.5,
+        d: 1.7,
+        coat,
+        socks: coat,
+        sock: 0.4,
+        paw: 1.6,
+    };
+    beast(
+        l,
+        b,
+        (v(0.0, 9.8, -7.4), h),
+        (v(0.0, 9.6, 8.8), t),
+        0.9,
+        19.0,
     )
 }
 
@@ -1892,6 +2562,10 @@ pub fn look(species: Species, variant: u8, young: bool) -> usize {
     if young && own_young(species) {
         return species.variants().len();
     }
+    // (Cubs have no manes.)
+    if young && species == Species::Lion {
+        return 1;
+    }
     (variant as usize).min(species.variants().len() - 1)
 }
 
@@ -1903,7 +2577,16 @@ pub fn shape(species: Species, look: u8) -> Shape {
         Species::Fox => fox(look),
         Species::Raccoon => raccoon(),
         Species::Cat => cat(look),
+        Species::Cougar => big_cat(&COUGAR),
+        Species::SnowLeopard => big_cat(&SNOW_LEOPARD),
+        Species::Cheetah => big_cat(&CHEETAH),
+        Species::Lion => big_cat(&[LION, LIONESS][look as usize]),
+        Species::Tiger => big_cat(&TIGER),
+        Species::Panther => big_cat(&[PANTHER, LEOPARD, JAGUAR][look as usize]),
         Species::Squirrel => squirrel(look),
+        Species::Rabbit => rabbit(look),
+        Species::Hedgehog => hedgehog(),
+        Species::Skunk => skunk(),
         Species::Deer => deer(look),
         Species::Duck => duck(look),
         Species::Fish => fish(look),

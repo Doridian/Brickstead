@@ -96,6 +96,8 @@ pub struct Session {
     waves: Vec<superbrick_common::waves::Push>,
     /// What the server's said of the animals, till it's taken.
     animals: Vec<AnimalNews>,
+    /// How an animal's just shoved us, till it's taken.
+    shove: Option<DVec3>,
     /// The vehicle we're driving, if any.
     riding: Option<Ride>,
     /// The world's seed, once joined.
@@ -249,6 +251,7 @@ impl Session {
             chat: Vec::new(),
             waves: Vec::new(),
             animals: Vec::new(),
+            shove: None,
             riding: None,
             seed: None,
             place: String::new(),
@@ -489,6 +492,7 @@ impl Session {
                     self.weather = Some((secs, forced, Instant::now()));
                 }
                 ServerMsg::Riding(ride) => self.riding = ride,
+                ServerMsg::Shove(v) => self.shove = Some(glam::Vec3::from_array(v).as_dvec3()),
                 ServerMsg::Animals {
                     from,
                     here,
@@ -556,6 +560,11 @@ impl Session {
 
     pub fn terrain(&self) -> Option<&Terrain> {
         self.terrain.as_ref()
+    }
+
+    /// How an animal's shoved us since last asked, if one has.
+    pub fn take_shove(&mut self) -> Option<DVec3> {
+        self.shove.take()
     }
 
     /// What the server's said of the animals since last asked.
