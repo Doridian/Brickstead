@@ -7,7 +7,7 @@ use glam::{DQuat, DVec3, Vec3};
 use superbrick_common::colour as c;
 
 use super::hook::hand;
-use super::{Gear, Tool, ease, smooth};
+use super::{Gear, Tool, ease, smooth, turned_aside};
 use crate::avatar::{ARMS, MIDDLE_AT, Model, PALM};
 use crate::camera::Camera;
 use crate::mesh::SectionMesh;
@@ -338,14 +338,19 @@ pub struct Hands {
     /// Where each was when it did: its tool's handle and how that's
     /// turned, in the world.
     from: [Option<(DVec3, DQuat)>; 2],
-    now: [Option<(DVec3, DQuat)>; 2],
+    pub(super) now: [Option<(DVec3, DQuat)>; 2],
     /// How far the wing is spread, and the picks are in a wall, 0 to 1.
     spread: f64,
     planted: f64,
+    /// How far the upper body's turned from the wall, looking to the side:
+    /// to the left, or less than nothing to the right.
+    aside: f64,
     /// Seconds, for breathing.
     time: f64,
 }
 
+/// How far round an arm goes with the view, off the wall (radians).
+const ASIDE: f64 = 1.4;
 /// How long a strike takes (seconds).
 const STRIKE: f64 = 0.2;
 /// The player's own hands are drawn this much nearer, and as much
@@ -378,6 +383,18 @@ impl Gear {
             * DQuat::from_rotation_x(view.pitch as f64)
             * DQuat::from_rotation_z(view.roll as f64);
         let breath = 0.25 * (h.time * 1.7).sin();
+        // Looking to the side from a wall, that arm goes along; both are
+        // wanted to climb with.
+        let wall = self.climb.as_ref().map(|c| {
+            let yaw = (-c.into.x).atan2(-c.into.z);
+            let off = view.yaw as f64 - yaw;
+            (c.still(), yaw, (off + PI).rem_euclid(2.0 * PI) - PI)
+        });
+        let aside = match wall {
+            Some((true, _, off)) => turned_aside(off, h.aside),
+            _ => 0.0,
+        };
+        ease(&mut h.aside, aside, 7.0, dt);
         let swing = |since: Option<f64>| {
             let t = (since.unwrap_or(1.0) / STRIKE).min(1.0);
             // Drawn back, then quickly in.
@@ -426,6 +443,19 @@ impl Gear {
                 let at = from.0.lerp(dug.0, s) + (DVec3::Y * 3.0 - c.into * 5.0) * back;
                 let turned = from.1.slerp(dug.1, s) * DQuat::from_rotation_x(0.75 * back);
                 *hold = (at, turned);
+                let out = (-side * h.aside).max(0.0);
+                if out > 0.0 {
+                    // Before their chest, as far as that turns.
+                    let off = wall.map_or(0.0, |w| w.2.abs().min(ASIDE));
+                    let chest = DQuat::from_rotation_y(yaw - side * off)
+                        * DQuat::from_rotation_x((view.pitch as f64 * 0.7).clamp(-0.7, 0.7));
+                    let free = eye + chest * DVec3::new(side * 8.0, -10.0 + breath, -19.0);
+                    let tilt = DQuat::from_rotation_z(-side * 0.25) * DQuat::from_rotation_x(-0.3);
+                    *hold = (
+                        at.lerp(free, 0.9 * out),
+                        turned.slerp(chest * tilt, 0.9 * out),
+                    );
+                }
             } else if tool.climbs() && h.planted > 0.01 {
                 // Let go of the wall: back to rest.
                 let from = h.now[k].unwrap_or(rest);

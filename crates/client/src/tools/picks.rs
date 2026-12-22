@@ -220,6 +220,11 @@ impl Climb {
         self.into.cross(DVec3::Y)
     }
 
+    /// Whether they hang there, going nowhere.
+    pub fn still(&self) -> bool {
+        self.slide == 0.0 && self.velocity.length_squared() < 100.0
+    }
+
     /// Where they've got hold, for others to see.
     pub fn hold(&self) -> DVec3 {
         (self.tips[0] + self.tips[1]) / 2.0

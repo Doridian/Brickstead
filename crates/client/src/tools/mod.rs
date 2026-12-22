@@ -235,6 +235,16 @@ fn smooth(t: f64) -> f64 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// How far (0 to 1, to the left; -1 to the right) someone on a wall turns
+/// their upper body, that arm coming off the wall, when they look `off`
+/// (radians, to the left) from it. `was` is how far they had: they don't
+/// change arms looking straight out behind.
+pub(crate) fn turned_aside(off: f64, was: f64) -> f64 {
+    let behind = off.abs() > 2.4 && off * was < 0.0 && was.abs() > 0.3;
+    let off = if behind { -off } else { off };
+    smooth((off.abs() - 0.3) / 0.8) * off.signum()
+}
+
 /// `x` going to `to`, `rate` times nearer (by e) each second.
 fn ease<T>(x: &mut T, to: T, rate: f64, dt: f64)
 where
