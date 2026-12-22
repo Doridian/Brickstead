@@ -553,6 +553,14 @@ pub const COLOURS: &[ColourDef] = &[
         name: "red_sand",
         rgb: [188, 100, 58],
     },
+    ColourDef {
+        name: "gold_ore",
+        rgb: [246, 178, 48],
+    },
+    ColourDef {
+        name: "iron_ore",
+        rgb: [226, 190, 170],
+    },
 ];
 
 /// How the fluids besides water are drawn (`water::Fluid`). Not for
@@ -618,6 +626,9 @@ pub const LAVA_CRUST: Colour = Colour(108);
 /// Grass gone yellow, on the steppe; and the badlands' sand.
 pub const TURF_DRY: Colour = Colour(109);
 pub const RED_SAND: Colour = Colour(110);
+/// Metal in the rock.
+pub const GOLD_ORE: Colour = Colour(111);
+pub const IRON_ORE: Colour = Colour(112);
 
 /// How a colour's bricks are moulded. Most are the plain shiny plastic;
 /// materials have a surface that suits them, like the grained and ribbed
@@ -650,6 +661,8 @@ pub enum Finish {
     Snow,
     /// Rendered and weathered: walls.
     Plaster,
+    /// Nuggets of metal in dark stone, that glitter.
+    Ore,
 }
 
 /// The finish of bricks of this colour.
@@ -667,6 +680,7 @@ pub fn finish(c: Colour) -> Finish {
         GOLD | COPPER | METAL => Finish::Metal,
         OBSIDIAN | ICE => Finish::Polished,
         SNOW => Finish::Snow,
+        GOLD_ORE | IRON_ORE => Finish::Ore,
         WHITE | LIGHT_GREY | DARK_GREY | TAN | DARK_TAN | CREAM | SAND_GREEN => Finish::Plaster,
         _ => Finish::Gloss,
     }
@@ -746,11 +760,13 @@ mod tests {
             (LAVA_CRUST, "lava_crust"),
             (TURF_DRY, "dry_turf"),
             (RED_SAND, "red_sand"),
+            (GOLD_ORE, "gold_ore"),
+            (IRON_ORE, "iron_ore"),
         ] {
             assert_eq!(get(c).unwrap().name, name);
             assert!(is_buildable(c));
         }
-        assert_eq!(COLOURS.len(), RED_SAND.0 as usize + 1);
+        assert_eq!(COLOURS.len(), IRON_ORE.0 as usize + 1);
         assert!(!is_buildable(LAVA) && !is_buildable(AETHER));
         assert_eq!(finish(RED), Finish::Gloss);
         assert_eq!(finish(BARK), Finish::Bark);

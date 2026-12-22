@@ -185,10 +185,12 @@ fn light_texture(
     side: usize,
     texels: &[u8],
 ) -> wgpu::TextureView {
+    // One cube of them, or more along z (`crate::gi`).
+    let deep = texels.len() / (4 * side * side);
     let size = wgpu::Extent3d {
         width: side as u32,
         height: side as u32,
-        depth_or_array_layers: side as u32,
+        depth_or_array_layers: deep as u32,
     };
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("light"),
@@ -271,6 +273,9 @@ struct GpuSection {
     glass_quads: u32,
     glass_studs: u32,
     lava: bool,
+    /// Bytes its light takes, for the line a screenshot logs.
+    #[cfg(not(target_arch = "wasm32"))]
+    light: usize,
 }
 
 impl GpuSection {
@@ -694,7 +699,10 @@ impl Renderer {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let daylight = light_texture(&device, &queue, 1, &[255, 0, 0, 0]);
+        // As big as a section's, whose size the shaders go by.
+        let dim = crate::light::DIM;
+        let texels = crate::gi::daylight().map(|t| t.repeat(dim * dim * dim));
+        let daylight = light_texture(&device, &queue, dim, &texels.concat());
         let globals_bind = create_globals_bind(
             &device,
             &globals_layout,
@@ -1693,6 +1701,8 @@ impl Renderer {
             glass_quads: mesh.glass_quads,
             glass_studs: mesh.glass_studs,
             lava: mesh.lava,
+            #[cfg(not(target_arch = "wasm32"))]
+            light: mesh.light.len(),
         }
     }
 
@@ -3114,6 +3124,12 @@ impl Renderer {
         mut encoder: wgpu::CommandEncoder,
         path: &std::path::Path,
     ) -> anyhow::Result<()> {
+        let light: usize = self.sections.values().map(|s| s.light).sum();
+        log::info!(
+            "light of {} sections: {:.0} MB",
+            self.sections.len(),
+            light as f64 / 1e6
+        );
         let texture = self
             .post
             .picture(&self.device, &mut encoder, self.scene_copy.size());
