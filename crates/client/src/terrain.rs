@@ -880,6 +880,28 @@ impl Terrain {
         });
     }
 
+    /// Construct `id` is drawn at `offset`, turned by `rot`: on its way to
+    /// where the server last had it, and that's where it's to be walked into
+    /// and aimed at.
+    pub fn drawn_at(&mut self, id: u32, offset: DVec3, rot: glam::DQuat) {
+        if let Some(c) = self.constructs.get_mut(&id) {
+            (c.offset, c.rot) = (offset, rot);
+        }
+    }
+
+    /// Where a point of construct `id` is now, given as it was built, and
+    /// how the construct's turned.
+    pub fn on_construct(&self, id: u32, p: DVec3) -> Option<(DVec3, glam::DQuat)> {
+        let c = self.constructs.get(&id)?;
+        Some((c.centre + c.offset + c.rot * (p - c.centre), c.rot))
+    }
+
+    /// What point of construct `id`, as it was built, is at `at` now.
+    pub fn of_construct(&self, id: u32, at: DVec3) -> Option<DVec3> {
+        let c = self.constructs.get(&id)?;
+        Some(c.centre + c.rot.inverse() * (at - c.centre - c.offset))
+    }
+
     /// The bricks of loose constructs meeting `min..max`, each box as the
     /// world box around it as the construct lies now (a turned brick's
     /// box is a little bigger than it), with its construct.

@@ -132,10 +132,75 @@ pub fn sweep(terrain: &Terrain, b: Aabb, delta: DVec3) -> (DVec3, [bool; 3]) {
 /// As [`sweep`], and which construct stopped it across (along x or z), if
 /// one did.
 pub fn sweep_by(terrain: &Terrain, b: Aabb, delta: DVec3) -> (DVec3, [bool; 3], Option<u32>) {
+    let (moved, blocked, by) = sweep_past(terrain, b, delta, true);
+    (moved, blocked, by[2].or(by[0]))
+}
+
+/// As [`sweep`] down (or up), and which construct it came down on.
+pub fn drop_onto(terrain: &Terrain, b: Aabb, dy: f64) -> (DVec3, [bool; 3], Option<u32>) {
+    let (moved, blocked, by) = sweep_past(terrain, b, DVec3::Y * dy, true);
+    (moved, blocked, by[1])
+}
+
+/// How far `b` goes by `delta` if only the world's own bricks are in its
+/// way: when it's a construct that moves it.
+pub fn carry(terrain: &Terrain, b: Aabb, delta: DVec3) -> DVec3 {
+    sweep_past(terrain, b, delta, false).0
+}
+
+/// How far `b` has to go to be out of the constructs that have moved into
+/// it: up onto what's come up under its feet by `step` or less, or else
+/// the shortest way. As far as the world lets it.
+pub fn pushed_out(terrain: &Terrain, b: Aabb, step: f64) -> DVec3 {
+    // (Resting on or against something isn't being in it.)
+    const EPS: f64 = 1e-3;
+    let mut out = DVec3::ZERO;
+    for _ in 0..4 {
+        let b = b.translate(out);
+        // The way out of the one it's deepest in.
+        let mut worst: Option<DVec3> = None;
+        terrain.construct_boxes(b.min + EPS, b.max - EPS, |_, lo, hi| {
+            let up = hi.y - b.min.y;
+            let ways = [
+                DVec3::Y * up,
+                DVec3::X * (hi.x - b.min.x),
+                DVec3::X * (lo.x - b.max.x),
+                DVec3::Z * (hi.z - b.min.z),
+                DVec3::Z * (lo.z - b.max.z),
+                DVec3::Y * (lo.y - b.max.y),
+            ];
+            let way = if up <= step {
+                ways[0]
+            } else {
+                let far = |v: &&DVec3| v.length_squared();
+                *(ways.iter())
+                    .min_by(|a, b| far(a).total_cmp(&far(b)))
+                    .expect("six ways")
+            };
+            if worst.is_none_or(|w| way.length_squared() > w.length_squared()) {
+                worst = Some(way);
+            }
+        });
+        let Some(way) = worst else {
+            break;
+        };
+        out += carry(terrain, b, way);
+    }
+    out
+}
+
+/// The same, with or without `constructs` in its way; and which of them
+/// stopped it on each axis.
+fn sweep_past(
+    terrain: &Terrain,
+    b: Aabb,
+    delta: DVec3,
+    constructs: bool,
+) -> (DVec3, [bool; 3], [Option<u32>; 3]) {
     let mut b = b;
     let mut moved = DVec3::ZERO;
     let mut blocked = [false; 3];
-    let mut by = None;
+    let mut by = [None; 3];
     for axis in [1, 0, 2] {
         let want = delta[axis];
         if want == 0.0 {
@@ -176,23 +241,20 @@ pub fn sweep_by(terrain: &Terrain, b: Aabb, delta: DVec3) -> (DVec3, [bool; 3], 
             }
         });
         let mut loose = (want, None);
-        terrain.construct_boxes(
-            region.min.as_dvec3(),
-            region.max.as_dvec3(),
-            |id, omin, omax| {
+        if constructs {
+            let (min, max) = (region.min.as_dvec3(), region.max.as_dvec3());
+            terrain.construct_boxes(min, max, |id, omin, omax| {
                 let a = allows(omin, omax);
                 if nearer(a, loose.0) {
                     loose = (a, Some(id));
                 }
-            },
-        );
+            });
+        }
         // A construct stopping it across at least as soon as the world does
         // is what it walked into.
         if loose.1.is_some() && !nearer(d, loose.0) {
             d = loose.0;
-            if axis != 1 {
-                by = loose.1;
-            }
+            by[axis] = loose.1;
         }
         if d != want {
             blocked[axis] = true;

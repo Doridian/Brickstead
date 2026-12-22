@@ -234,10 +234,16 @@ pub fn mooring_coil() -> Vec<CableVertex> {
 }
 
 /// The triangles of `rope` itself, hanging from `a` to `b` (where its ends
-/// are now).
-pub fn mesh_mooring(out: &mut Vec<CableVertex>, rope: &Mooring, a: Vec3, b: Vec3) {
-    let pts = rope.hangs(a, b);
+/// are now), round the `posts` that are in its way.
+pub fn mesh_mooring(
+    out: &mut Vec<CableVertex>,
+    rope: &Mooring,
+    a: Vec3,
+    b: Vec3,
+    posts: &[(Vec3, Vec3)],
+) {
     let r = CableKind::Rope.radius();
+    let pts = round_posts(rope.hangs(a, b), posts, r);
     twisted(
         out,
         &pts,
@@ -246,6 +252,47 @@ pub fn mesh_mooring(out: &mut Vec<CableVertex>, rope: &Mooring, a: Vec3, b: Vec3
         true,
         TWIST,
     );
+}
+
+/// The line `pts`, bent round any of `posts` (boxes) it would go through,
+/// `r` clear of them. (Its ends stay where they are.)
+fn round_posts(pts: Vec<Vec3>, posts: &[(Vec3, Vec3)], r: f32) -> Vec<Vec3> {
+    let way_out = |p: Vec3| {
+        posts.iter().find_map(|&(lo, hi)| {
+            let (lo, hi) = (lo - r, hi + r);
+            if !(p.cmpgt(lo).all() && p.cmplt(hi).all()) {
+                return None;
+            }
+            // Over it or to a side, whichever's nearest: never down.
+            [
+                Vec3::Y * (hi.y - p.y),
+                Vec3::X * (hi.x - p.x),
+                Vec3::X * (lo.x - p.x),
+                Vec3::Z * (hi.z - p.z),
+                Vec3::Z * (lo.z - p.z),
+            ]
+            .into_iter()
+            .min_by(|a, b| a.length_squared().total_cmp(&b.length_squared()))
+        })
+    };
+    // Finer, or it'd cut their corners.
+    let mut fine = vec![pts[0]];
+    for w in pts.windows(2) {
+        fine.extend((1..=3).map(|k| w[0].lerp(w[1], k as f32 / 3.0)));
+    }
+    let n = fine.len();
+    if !fine[1..n - 1].iter().any(|&p| way_out(p).is_some()) {
+        return pts;
+    }
+    // How far each point's moved: eased along it, then out of the posts.
+    let mut off = vec![Vec3::ZERO; n];
+    for _ in 0..24 {
+        for i in 1..n - 1 {
+            let eased = 0.5 * off[i] + 0.25 * (off[i - 1] + off[i + 1]);
+            off[i] = eased + way_out(fine[i] + eased).unwrap_or_default();
+        }
+    }
+    fine.iter().zip(&off).map(|(&p, &d)| p + d).collect()
 }
 
 /// The triangles of the cables section `pos` keeps: the solid ones, then
@@ -321,6 +368,27 @@ pub fn along(pts: &[Vec3], eye: DVec3, dir: DVec3, reach: f64, max: f64) -> Opti
 mod tests {
     use super::*;
     use superbrick_common::orientation::Dir;
+
+    /// A mooring rope with a post in its way goes round it, in one gentle
+    /// bend, and its ends stay tied.
+    #[test]
+    fn mooring_ropes_go_round_posts() {
+        let line: Vec<Vec3> = (0..=12).map(|i| Vec3::X * (i as f32 * 8.0)).collect();
+        let post = (Vec3::new(40.0, -50.0, -14.0), Vec3::new(60.0, 20.0, 6.0));
+        let bent = round_posts(line.clone(), &[post], 1.0);
+        assert_eq!((bent[0], bent[bent.len() - 1]), (line[0], line[12]));
+        for p in &bent {
+            let inside = p.x > 40.0 && p.x < 60.0 && p.z > -14.0 && p.z < 6.0;
+            assert!(!inside, "{p}");
+        }
+        assert!(
+            bent.windows(2).all(|w| w[0].distance(w[1]) < 8.0),
+            "{bent:?}"
+        );
+        // One that's clear of it is left alone.
+        let clear = (post.0 + Vec3::Z * 40.0, post.1 + Vec3::Z * 40.0);
+        assert_eq!(round_posts(line.clone(), &[clear], 1.0), line);
+    }
 
     #[test]
     fn cables_mesh_and_are_aimed_at() {

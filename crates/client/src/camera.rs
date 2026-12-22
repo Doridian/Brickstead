@@ -159,6 +159,9 @@ pub struct FlyController {
     /// The construct walked into last step, and where, which way and how
     /// fast we'd have gone.
     pushing: Option<Push>,
+    /// The construct under our feet, the point of it (as it was built) they
+    /// stand on, and how it was turned: we go along with it.
+    aboard: Option<(u32, DVec3, glam::DQuat)>,
 }
 
 /// Walking into a construct that stops us (see `ClientMsg::Push`).
@@ -193,6 +196,7 @@ impl Default for FlyController {
             stride: 0.0,
             sounds: Vec::new(),
             pushing: None,
+            aboard: None,
         }
     }
 }
@@ -339,8 +343,35 @@ impl FlyController {
         })
     }
 
+    /// Go where the construct we stand on has gone since, and out of the way
+    /// of any that has come into us.
+    fn go_along(&mut self, camera: &mut Camera, t: &Terrain) {
+        /// Further than this at once (units) isn't going along.
+        const LOST: f64 = 80.0;
+        let feet = camera.pos - DVec3::Y * EYE;
+        if let Some((id, point, was)) = self.aboard
+            && let Some((now, rot)) = t.on_construct(id, point)
+            && now.distance(feet) < LOST
+        {
+            let body = self.body(camera).expect("walking");
+            camera.pos += physics::carry(t, body, now - feet);
+            // Turning with it, too.
+            let ahead = (rot * was.inverse()) * DVec3::X;
+            camera.yaw += (-ahead.z).atan2(ahead.x) as f32;
+        }
+        let body = self.body(camera).expect("walking");
+        let out = physics::pushed_out(t, body, STEP);
+        if out != DVec3::ZERO {
+            camera.pos += out;
+            if out.y > 0.0 {
+                self.fall = self.fall.max(0.0);
+            }
+        }
+    }
+
     fn walk(&mut self, camera: &mut Camera, dir: DVec3, dt: f64, t: &Terrain) {
         self.pushing = None;
+        self.go_along(camera, t);
         // Stand still where the ground hasn't arrived yet.
         let feet = camera.pos - DVec3::new(0.0, EYE + 1.0, 0.0);
         if !t.has_section(feet) || !t.has_section(camera.pos) {
@@ -413,7 +444,7 @@ impl FlyController {
             }
             self.fall -= GRAVITY * dt;
         }
-        let (dy, hit) = physics::sweep(t, body, DVec3::Y * (self.fall + waves.y) * dt);
+        let (dy, hit, onto) = physics::drop_onto(t, body, (self.fall + waves.y) * dt);
         let was_on_ground = self.on_ground;
         self.on_ground = hit[1] && self.fall + waves.y < 0.0;
         if self.on_ground && !was_on_ground && self.fall < -LAND_SPEED {
@@ -443,6 +474,10 @@ impl FlyController {
             self.fall = 0.0;
         }
         camera.pos += moved + dy;
+        self.aboard = onto.filter(|_| self.on_ground).and_then(|id| {
+            let point = t.of_construct(id, camera.pos - DVec3::Y * EYE)?;
+            Some((id, point, t.on_construct(id, point)?.1))
+        });
         // Down a step or a few as well as up: a short drop off one is still
         // walking, a jump or a fall isn't.
         self.aloft = if self.on_ground { 0.0 } else { self.aloft + dt };
@@ -539,6 +574,65 @@ mod tests {
             assert!(moved.x < 2.1, "{moved}");
             let over = step_up(&t, body, step, moved);
             assert_eq!(over.is_some_and(|v| v.x > 5.9), goes, "{over:?}");
+        }
+    }
+
+    /// Standing on a deck that heaves, slides and turns, one goes along with
+    /// it; and one that comes up from under the feet lifts them, however
+    /// far it jumps.
+    #[test]
+    fn nobody_falls_through_a_heaving_deck() {
+        let mut t = Terrain::new(1);
+        let brick = WireBrick::new(&Brick {
+            kind: BrickKind {
+                shape: t.registry().by_name("plate_4x4").unwrap(),
+                colour: colour::RED,
+            },
+            pos: I64Vec3::new(0, 1000, 0),
+            orient: Orientation::IDENTITY,
+            flags: Default::default(),
+            state: 0,
+        });
+        t.handle(
+            ServerMsg::ConstructSpawn {
+                id: 3,
+                bricks: vec![brick],
+                centre: [20, 1002, 20],
+                cables: Vec::new(),
+            },
+            &mut |_| {},
+        );
+        let deck = 1004.0;
+        let mut camera = Camera::new(DVec3::new(26.0, deck + EYE, 20.0));
+        let mut fly = FlyController {
+            walking: true,
+            on_ground: true,
+            ..Default::default()
+        };
+        let point = camera.pos - DVec3::Y * EYE;
+        fly.aboard = Some((3, point, glam::DQuat::IDENTITY));
+        let turned = glam::DQuat::from_rotation_y(0.5);
+        t.drawn_at(3, DVec3::new(9.0, -6.0, 4.0), turned);
+        fly.go_along(&mut camera, &t);
+        let to = DVec3::new(20.0, 1002.0, 20.0)
+            + DVec3::new(9.0, -6.0, 4.0)
+            + turned * DVec3::new(6.0, 2.0, 0.0);
+        assert!(
+            (camera.pos - DVec3::Y * EYE).distance(to) < 1e-6,
+            "{}",
+            camera.pos
+        );
+        assert!((camera.yaw - 0.5).abs() < 1e-4, "{}", camera.yaw);
+        // Not standing on it, and it comes up past them.
+        fly.aboard = None;
+        for up in [0.0, 5.0, 11.0, 3.0, 12.0] {
+            t.drawn_at(3, DVec3::new(9.0, up, 4.0), turned);
+            fly.go_along(&mut camera, &t);
+            assert!(
+                camera.pos.y - EYE >= deck + up - 1e-6,
+                "{up}: {}",
+                camera.pos
+            );
         }
     }
 

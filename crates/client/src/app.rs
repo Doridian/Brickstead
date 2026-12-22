@@ -393,6 +393,7 @@ pub fn run() -> anyhow::Result<()> {
         animals: Default::default(),
         flocks: Default::default(),
         soundscape: Default::default(),
+        posts_in: 0.0,
         aimed_animal: None,
         icons_shown: None,
         driven: Default::default(),
@@ -498,6 +499,8 @@ struct App {
     flocks: crate::flocks::Flocks,
     /// What's heard of the land about.
     soundscape: crate::soundscape::Soundscape,
+    /// Seconds until mooring ropes' surroundings are looked at again.
+    posts_in: f32,
     aimed_animal: Option<u16>,
     icons_shown: Option<u16>,
     /// What the pilot holds, as the server was last told.
@@ -1942,6 +1945,21 @@ impl App {
                 ),
         );
         renderer.advance(dt);
+        self.session.constructs_drawn(renderer.constructs_drawn());
+        // Now and then: what stands in mooring ropes' way hardly changes.
+        self.posts_in -= dt;
+        if self.posts_in < 0.0
+            && let Some(t) = self.session.terrain()
+        {
+            self.posts_in = 0.7;
+            let ropes = renderer.ropes_near(self.camera.pos);
+            let posts = ropes.into_iter().map(|(rope, space)| {
+                let mut all = Vec::new();
+                t.solid_boxes(space, |b| all.push(b));
+                (rope, all)
+            });
+            renderer.set_posts(posts.collect());
+        }
         if let Some(t) = self.session.terrain() {
             renderer.turn(dt as f64, t.spins());
         }

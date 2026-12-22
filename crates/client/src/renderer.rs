@@ -5,6 +5,7 @@ use anyhow::Context;
 use glam::{DQuat, DVec3, I64Vec3, Vec2, Vec3};
 use superbrick_common::cable::Mooring;
 use superbrick_common::colour::COLOURS;
+use superbrick_common::lattice::WorldBox;
 use superbrick_common::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE, SectionPos};
 use wgpu::util::DeviceExt;
 use winit::dpi::PhysicalSize;
@@ -519,6 +520,8 @@ pub struct Renderer {
     /// frame (relative to a point by the camera), and what's wound round
     /// the studs at their ends.
     moorings: HashMap<u32, Vec<Mooring>>,
+    /// What's in the way of each, by where it's tied up (`set_posts`).
+    posts: HashMap<RopeKey, Vec<WorldBox>>,
     hanging: Option<(DVec3, GpuSection)>,
     coil: Option<GpuSection>,
     /// Turning parts (§5.5) by section: each one's brick position, pivot,
@@ -1375,6 +1378,7 @@ impl Renderer {
             far_lights,
             constructs: HashMap::new(),
             moorings: HashMap::new(),
+            posts: HashMap::new(),
             hanging: None,
             coil: None,
             turners: HashMap::new(),
@@ -1485,6 +1489,7 @@ impl Renderer {
         self.turned.clear();
         self.constructs.clear();
         self.moorings.clear();
+        self.posts.clear();
         self.ghost = None;
         self.gizmo = None;
         self.figures.clear();
@@ -1926,6 +1931,15 @@ impl Renderer {
         }
     }
 
+    /// Every construct's id, and how far from where it was built and how
+    /// turned it's drawn now.
+    pub fn constructs_drawn(&self) -> impl Iterator<Item = (u32, DVec3, DQuat)> {
+        self.constructs.iter().map(|(&id, (glide, ..))| {
+            let (at, rot) = glide.place(glide.centre);
+            (id, at - glide.centre, rot)
+        })
+    }
+
     /// Every construct's id and where its centre is drawn now.
     pub fn construct_centres(&self) -> Vec<(u32, DVec3)> {
         self.constructs
@@ -2012,13 +2026,43 @@ impl Renderer {
             .filter(move |(_, a, _)| a.distance(eye) < ROPES_SEEN)
     }
 
+    /// Where each mooring rope near `eye` is tied up, and the space it's in
+    /// (with room to swing).
+    pub fn ropes_near(&self, eye: DVec3) -> Vec<(RopeKey, WorldBox)> {
+        const SWING: f64 = 12.0;
+        self.moored_near(eye)
+            .map(|(m, a, (b, _))| {
+                let space = WorldBox {
+                    min: (a.min(b) - SWING).floor().as_i64vec3(),
+                    max: (a.max(b) + SWING).ceil().as_i64vec3(),
+                };
+                ((m.rope.a(), m.rope.b()), space)
+            })
+            .collect()
+    }
+
+    /// The bricks that are in the way of the mooring ropes about.
+    pub fn set_posts(&mut self, posts: HashMap<RopeKey, Vec<WorldBox>>) {
+        self.posts = posts;
+    }
+
     /// Mesh the mooring ropes near `eye` as they hang now.
     fn hang_ropes(&mut self, eye: DVec3) {
         let origin = eye.floor();
         let mut mesh = SectionMesh::default();
         for (m, a, (b, _)) in self.moored_near(eye) {
             let (a, b) = ((a - origin).as_vec3(), (b - origin).as_vec3());
-            crate::cables::mesh_mooring(&mut mesh.cables, m, a, b);
+            let posts: Vec<_> = (self
+                .posts
+                .get(&(m.rope.a(), m.rope.b()))
+                .into_iter()
+                .flatten())
+            .map(|p| {
+                let near = |v: glam::I64Vec3| (v.as_dvec3() - origin).as_vec3();
+                (near(p.min), near(p.max))
+            })
+            .collect();
+            crate::cables::mesh_mooring(&mut mesh.cables, m, a, b, &posts);
         }
         self.hanging = (!mesh.cables.is_empty()).then(|| (origin, self.gpu_section(&mesh)));
         if self.hanging.is_some() && self.coil.is_none() {
@@ -4100,6 +4144,9 @@ struct Glide {
     span: f64,
     eased: bool,
 }
+
+/// What a mooring rope's known by: its ends, as they were tied.
+pub type RopeKey = (glam::I64Vec3, glam::I64Vec3);
 
 /// How near (units) mooring ropes are drawn: they're too thin to see
 /// further off.

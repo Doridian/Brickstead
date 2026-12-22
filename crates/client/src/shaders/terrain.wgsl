@@ -139,6 +139,9 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
         if along > 0.5 {
             rel.y += max(surge(rel.xz, 0.0) * rides_surge(rel), -tall);
         }
+        // A hair further in than the bricks it's flush with, or the two
+        // would flicker.
+        rel -= AXES[axis] * select(0.2, -0.2, negative);
     }
     // The sea far off (`SEA_TOP` in lod.rs), on the same waves. (Its level,
     // to the nearest cell in the mesh, set right.)

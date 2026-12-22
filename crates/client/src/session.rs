@@ -584,6 +584,15 @@ impl Session {
         }
     }
 
+    /// Where constructs are drawn now, for walking on them.
+    pub fn constructs_drawn(&mut self, all: impl Iterator<Item = (u32, DVec3, glam::DQuat)>) {
+        if let Some(t) = &mut self.terrain {
+            for (id, offset, rot) in all {
+                t.drawn_at(id, offset, rot);
+            }
+        }
+    }
+
     /// Change the world: shown at once, then confirmed or undone by the
     /// server. Edits that can't apply to what we have aren't sent.
     pub fn edit(&mut self, op: EditOp) {
