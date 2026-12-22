@@ -481,6 +481,70 @@ pub const COLOURS: &[ColourDef] = &[
         name: "light_leaves",
         rgb: [150, 190, 52],
     },
+    ColourDef {
+        name: "crystal_amethyst",
+        rgb: [176, 112, 255],
+    },
+    ColourDef {
+        name: "crystal_emerald",
+        rgb: [84, 232, 146],
+    },
+    ColourDef {
+        name: "crystal_amber",
+        rgb: [255, 186, 76],
+    },
+    ColourDef {
+        name: "crystal_ruby",
+        rgb: [255, 88, 104],
+    },
+    ColourDef {
+        name: "crystal_clear",
+        rgb: [234, 242, 255],
+    },
+    ColourDef {
+        name: "crystal_sapphire",
+        rgb: [92, 136, 255],
+    },
+    ColourDef {
+        name: "blossom_leaves",
+        rgb: [232, 164, 196],
+    },
+    ColourDef {
+        name: "white_leaves",
+        rgb: [238, 238, 232],
+    },
+    ColourDef {
+        name: "orange_leaves",
+        rgb: [236, 124, 34],
+    },
+    ColourDef {
+        name: "red_leaves",
+        rgb: [196, 40, 22],
+    },
+    ColourDef {
+        name: "yellow_leaves",
+        rgb: [238, 198, 54],
+    },
+    ColourDef {
+        name: "coral_leaves",
+        rgb: [250, 112, 88],
+    },
+    ColourDef {
+        name: "pale_leaves",
+        rgb: [150, 184, 160],
+    },
+    ColourDef {
+        name: "cinder",
+        rgb: [88, 82, 80],
+    },
+    ColourDef {
+        name: "scorched",
+        rgb: [112, 62, 52],
+    },
+    ColourDef {
+        name: "lava_crust",
+        rgb: [58, 36, 32],
+    },
 ];
 
 /// How the fluids besides water are drawn (`water::Fluid`). Not for
@@ -509,6 +573,40 @@ pub const ROCK_LIGHT: Colour = Colour(89);
 pub const LEAF: Colour = Colour(90);
 pub const LEAF_DARK: Colour = Colour(91);
 pub const LEAF_LIGHT: Colour = Colour(92);
+
+/// More crystals: as [`CRYSTAL_PINK`] and [`CRYSTAL_BLUE`] in all but hue.
+pub const CRYSTAL_AMETHYST: Colour = Colour(93);
+pub const CRYSTAL_EMERALD: Colour = Colour(94);
+pub const CRYSTAL_AMBER: Colour = Colour(95);
+pub const CRYSTAL_RUBY: Colour = Colour(96);
+pub const CRYSTAL_CLEAR: Colour = Colour(97);
+pub const CRYSTAL_SAPPHIRE: Colour = Colour(98);
+/// Every colour crystals come in.
+pub const CRYSTALS: [Colour; 8] = [
+    CRYSTAL_PINK,
+    CRYSTAL_BLUE,
+    CRYSTAL_AMETHYST,
+    CRYSTAL_EMERALD,
+    CRYSTAL_AMBER,
+    CRYSTAL_RUBY,
+    CRYSTAL_CLEAR,
+    CRYSTAL_SAPPHIRE,
+];
+
+/// Crowns in blossom, and in the colours of autumn.
+pub const LEAF_PINK: Colour = Colour(99);
+pub const LEAF_WHITE: Colour = Colour(100);
+pub const LEAF_ORANGE: Colour = Colour(101);
+pub const LEAF_RED: Colour = Colour(102);
+pub const LEAF_YELLOW: Colour = Colour(103);
+pub const LEAF_CORAL: Colour = Colour(104);
+pub const LEAF_PALE: Colour = Colour(105);
+
+/// Between ash and basalt, and between ash and the crimson ground.
+pub const CINDER: Colour = Colour(106);
+pub const SCORCHED: Colour = Colour(107);
+/// The dark crust lava leaves on its banks.
+pub const LAVA_CRUST: Colour = Colour(108);
 
 /// How a colour's bricks are moulded. Most are the plain shiny plastic;
 /// materials have a surface that suits them, like the grained and ribbed
@@ -542,14 +640,15 @@ pub enum Finish {
 /// The finish of bricks of this colour.
 pub fn finish(c: Colour) -> Finish {
     match c {
-        SAND | SOIL | SNOW | ASH | ASPHALT => Finish::Grainy,
-        ROCK | ROCK_LIGHT | BASALT | SANDSTONE => Finish::Stone,
+        SAND | SOIL | SNOW | ASH | ASPHALT | CINDER | SCORCHED => Finish::Grainy,
+        ROCK | ROCK_LIGHT | BASALT | SANDSTONE | LAVA_CRUST => Finish::Stone,
         BARK | BARK_DARK => Finish::Bark,
         BIRCH => Finish::Birch,
         // (A palm's is all fibres.)
         PLANKS | PLANKS_DARK | PALM_BARK => Finish::Wood,
         TURF | TURF_DARK | TURF_PALE => Finish::Turf,
-        LEAF | LEAF_DARK | LEAF_LIGHT => Finish::Leaf,
+        LEAF | LEAF_DARK | LEAF_LIGHT | LEAF_PINK | LEAF_WHITE | LEAF_ORANGE | LEAF_RED
+        | LEAF_YELLOW | LEAF_CORAL | LEAF_PALE => Finish::Leaf,
         GOLD | COPPER | METAL => Finish::Metal,
         OBSIDIAN | ICE => Finish::Polished,
         _ => Finish::Gloss,
@@ -584,12 +683,12 @@ pub fn is_glass(c: Colour) -> bool {
 /// Whether bricks of this colour glow and light what's around them:
 /// lamps, and the crystals that light caves.
 pub fn is_lamp(c: Colour) -> bool {
-    c == LAMP || c == FLAME || c == MAGMA || c == CRYSTAL_PINK || c == CRYSTAL_BLUE
+    c == LAMP || c == FLAME || c == MAGMA || is_crystal(c)
 }
 
 /// Glows, but shows what's behind it where it isn't a plain block.
 pub fn is_crystal(c: Colour) -> bool {
-    c == CRYSTAL_PINK || c == CRYSTAL_BLUE
+    CRYSTALS.contains(&c)
 }
 
 /// Whether players build with this colour (not just how something is
@@ -621,13 +720,25 @@ mod tests {
 
     #[test]
     fn materials_are_where_they_say() {
-        for (c, name) in [(BARK, "bark"), (TURF, "turf"), (LEAF_LIGHT, "light_leaves")] {
+        for (c, name) in [
+            (BARK, "bark"),
+            (TURF, "turf"),
+            (LEAF_LIGHT, "light_leaves"),
+            (CRYSTAL_SAPPHIRE, "crystal_sapphire"),
+            (LEAF_PALE, "pale_leaves"),
+            (LAVA_CRUST, "lava_crust"),
+        ] {
             assert_eq!(get(c).unwrap().name, name);
             assert!(is_buildable(c));
         }
-        assert_eq!(COLOURS.len(), LEAF_LIGHT.0 as usize + 1);
+        assert_eq!(COLOURS.len(), LAVA_CRUST.0 as usize + 1);
         assert!(!is_buildable(LAVA) && !is_buildable(AETHER));
         assert_eq!(finish(RED), Finish::Gloss);
         assert_eq!(finish(BARK), Finish::Bark);
+        assert_eq!(finish(LEAF_PINK), Finish::Leaf);
+        for c in CRYSTALS {
+            assert!(get(c).unwrap().name.starts_with("crystal_"));
+            assert!(is_crystal(c) && is_lamp(c) && glows(c) && !is_clear(c));
+        }
     }
 }

@@ -10,26 +10,31 @@
 //! their borders. The canvas is then laid in bricks: the largest that fit,
 //! turned the other way every other course.
 
-use glam::{DVec2, DVec3, I64Vec3, IVec2, IVec3};
+use std::sync::Arc;
 
+use glam::{DVec2, DVec3, I64Vec3, IVec2, IVec3, Vec3Swizzles};
+
+use super::kept::Kept;
 use super::noise::{fbm2, gradient2, hash2, mix};
 use super::{COURSE, FLOOR, PIECES, PLATE, SIZE, STUD, WorldGen};
+use crate::cable::{Cable, CableKind, LocalCable};
 use crate::colour;
 use crate::lattice::{LocalPos, SectionPos};
-use crate::orientation::Orientation;
+use crate::orientation::{Dir, Orientation};
 use crate::section::{BrickFlags, Section, SectionBrick};
 use crate::shape::{BrickKind, Colour, ShapeRegistry};
 use crate::water::{Fluid, Q, RISE, Span, Water};
 
 const ISLE_SALT: u64 = 0x5ca1_0000_0000_0041;
 const SKY_SALT: u64 = 0x5ca1_0000_0000_0042;
+const DRIFT_SALT: u64 = 0x5ca1_0000_0000_0046;
 const GREAT_SALT: u64 = 0x5ca1_0000_0000_0045;
 const HELL_SALT: u64 = 0x4e11_0000_0000_0043;
 const DEEP_SALT: u64 = 0x4e11_0000_0000_0044;
 
 /// The first section (its y) of the sky, and the last of the depths.
 const SKY_FROM: i32 = 80;
-const SKY_TO: i32 = SKY_FROM + 8;
+const SKY_TO: i32 = SKY_FROM + 15;
 const HELL_TO: i32 = -76;
 const HELL_FROM: i32 = HELL_TO - 6;
 
@@ -227,6 +232,22 @@ impl Canvas {
         };
         for k in plate(lo)..plate(hi) {
             self.cells[Self::at(i, k, j)] = colour(self.origin.y + k * PLATE).0 + 1;
+        }
+    }
+
+    /// Empty the column of cells at world stud (x, z) between two heights.
+    fn clear(&mut self, x: i64, z: i64, lo: i64, hi: i64) {
+        let (i, j) = (x - self.origin.x / STUD, z - self.origin.z / STUD);
+        if !(0..N).contains(&i) || !(0..N).contains(&j) {
+            return;
+        }
+        let plate = |y: i64| {
+            (y - self.origin.y + PLATE / 2)
+                .div_euclid(PLATE)
+                .clamp(0, H)
+        };
+        for k in plate(lo)..plate(hi) {
+            self.cells[Self::at(i, k, j)] = 0;
         }
     }
 
@@ -464,9 +485,17 @@ fn tile(cells: &mut [u16], turned: bool, big: bool, mut f: impl FnMut(i64, i64, 
 const ISLES: f64 = 3400.0;
 /// How big they get.
 const ISLE_MAX: f64 = 1350.0;
+/// Others drift over and under those, at most one in each cell this big.
+const DRIFTERS: f64 = 4600.0;
 /// At most one great island in each cell this big, and how big they get.
 const GREATS: f64 = 15_000.0;
 const GREAT_MAX: f64 = 4600.0;
+/// The furthest a small island's middle is from the middle of its big one.
+const APART: f64 = 2400.0;
+/// How high the sky's islands go, and the most one's top rises over its
+/// edge, in radii.
+const SKY_TALL: f64 = ((SKY_TO - SKY_FROM + 1) as i64 * SIZE) as f64;
+const RISES: f64 = 0.62;
 /// How far out from its middle one's edge may be, in radii.
 const RAGGED: f64 = 1.4;
 /// The furthest a feature reaches from where it stands.
@@ -496,7 +525,25 @@ struct Island {
     depth: f64,
     kind: Isle,
     seed: u64,
+    /// The colour most of its crystals are.
+    gem: Colour,
+    /// Where two would run into each other, the one of the higher rank
+    /// isn't there.
+    rank: u8,
     great: Option<Great>,
+}
+
+/// How an island's top is shaped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Relief {
+    /// Hills.
+    Rolling,
+    /// Sharp ridges and peaks.
+    Peaks,
+    /// Steps with steep risers, that ease into slopes here and there.
+    Terraces,
+    /// Meadows on top of cliffs, one over another.
+    Cliffs,
 }
 
 /// What a great island has: an upside-down lake at the top of a hollow
@@ -535,8 +582,105 @@ pub struct Sheet {
     pub cave: bool,
 }
 
+/// Ground that goes up or down more than this much a stud is bare.
+const CLIFF: i64 = 16;
+
+impl Sheet {
+    /// Whether it's the face of a cliff, going by the ground `beside` it,
+    /// `apart` units off.
+    pub fn steep<'a>(&self, beside: impl IntoIterator<Item = &'a Sheet>, apart: i64) -> bool {
+        let mut beside = beside.into_iter().filter(|o| o.of == self.of && !o.cave);
+        beside.any(|o| (o.top - self.top).abs() * STUD > CLIFF * apart)
+    }
+}
+
 /// The islands that reach into a box.
 pub struct Isles(Vec<Island>);
+
+/// The grids islands are strewn on, strongest first.
+#[derive(Clone, Copy)]
+enum Grid {
+    Great,
+    Main,
+    Drift,
+}
+
+type Few = Arc<Vec<Island>>;
+/// Each cell's islands before and after those that run into others are
+/// taken out.
+static DRAWN: [Kept<Few>; 3] = [const { Kept::new(20_000) }; 3];
+static LEFT: [Kept<Few>; 3] = [const { Kept::new(20_000) }; 3];
+
+impl Grid {
+    const ALL: [Grid; 3] = [Grid::Great, Grid::Main, Grid::Drift];
+
+    /// How big its cells are, the most one of its islands' middles is out of
+    /// its cell, and the biggest it has.
+    fn size(self) -> (f64, f64, f64) {
+        match self {
+            Grid::Great => (GREATS, 0.0, GREAT_MAX),
+            Grid::Main => (ISLES, APART, ISLE_MAX),
+            Grid::Drift => (DRIFTERS, APART, ISLE_MAX),
+        }
+    }
+
+    /// The islands drawn for a cell.
+    fn drawn(self, seed: u64, x: i64, z: i64) -> Few {
+        DRAWN[self as usize].get((seed, x, z), || {
+            Arc::new(match self {
+                Grid::Great => Isles::great(seed, x, z).into_iter().collect(),
+                Grid::Main => Isles::cell(seed, x, z),
+                Grid::Drift => Isles::drift(seed, x, z),
+            })
+        })
+    }
+
+    /// Those of them that are there: that keep clear of all stronger ones.
+    /// (Of all drawn, whether they're there or not: so it doesn't go on
+    /// from cell to cell.)
+    fn left(self, seed: u64, x: i64, z: i64) -> Few {
+        LEFT[self as usize].get((seed, x, z), || {
+            let mut out = self.drawn(seed, x, z).as_ref().clone();
+            out.retain(|i| {
+                let mut clear = true;
+                for grid in Grid::ALL {
+                    let (size, out_of, biggest) = grid.size();
+                    let reach = out_of + CLEAR * (i.r + biggest);
+                    cells(i.c, i.c, reach, size, |x, z| {
+                        clear = clear && !grid.drawn(seed, x, z).iter().any(|j| j.ousts(i));
+                    });
+                }
+                clear
+            });
+            Arc::new(out)
+        })
+    }
+
+    /// Everything that's there with its middle within `reach` (and its own
+    /// size, in radii, times `sizes`) of a box.
+    fn all(seed: u64, (lo, hi): (DVec2, DVec2), reach: f64, sizes: f64) -> Vec<Island> {
+        let mut out = Vec::new();
+        for grid in Grid::ALL {
+            let (size, out_of, biggest) = grid.size();
+            cells(lo, hi, out_of + reach + sizes * biggest, size, |x, z| {
+                let few = grid.left(seed, x, z);
+                out.extend(
+                    few.iter()
+                        .filter(|i| i.c.distance(i.c.clamp(lo, hi)) < i.r * sizes + reach),
+                );
+            });
+        }
+        out
+    }
+}
+
+/// How far apart (in the sum of their radii) islands have to be if neither's
+/// over the other.
+const CLEAR: f64 = 1.12;
+/// And how much air there is between two if one is.
+const HEADROOM: f64 = 260.0;
+
+const KINDS: [Isle; 4] = [Isle::Meadow, Isle::Crystal, Isle::Ruins, Isle::Autumn];
 
 impl Isles {
     pub fn near(seed: u64, x: (i64, i64), z: (i64, i64)) -> Self {
@@ -544,24 +688,7 @@ impl Isles {
             DVec2::new(x.0 as f64, z.0 as f64),
             DVec2::new(x.1 as f64, z.1 as f64),
         );
-        // The great ones first: the rest keep clear of them.
-        let reach = ISLE_MAX * RAGGED * 2.2;
-        let mut out = Vec::new();
-        cells(
-            lo - reach,
-            hi + reach,
-            GREAT_MAX * RAGGED,
-            GREATS,
-            |x, z| {
-                out.extend(Self::great(seed, x, z));
-            },
-        );
-        let greats = out.clone();
-        cells(lo, hi, reach, ISLES, |x, z| {
-            Self::cell(seed, x, z, &greats, &mut out);
-        });
-        out.retain(|i| i.c.distance(i.c.clamp(lo, hi)) < i.r * RAGGED);
-        Self(out)
+        Self(Grid::all(seed, (lo, hi), 0.0, RAGGED))
     }
 
     /// The great island of a cell, if there's one.
@@ -575,7 +702,7 @@ impl Isles {
         let c = (DVec2::new(cx as f64, cz as f64)
             + DVec2::new(pick(h, 2, 0.35, 0.65), pick(h, 3, 0.35, 0.65)))
             * GREATS;
-        let y = (SKY_FROM as i64 * SIZE) as f64 + pick(h, 5, 3300.0, 3600.0);
+        let y = (SKY_FROM as i64 * SIZE) as f64 + pick(h, 5, 3300.0, 6900.0);
         let depth = pick(h, 6, 1900.0, 2300.0);
         let first = way(h, 8);
         let rivers = std::array::from_fn(|k| {
@@ -591,14 +718,15 @@ impl Isles {
                 seed: s,
             }
         });
-        let kinds = [Isle::Meadow, Isle::Crystal, Isle::Ruins, Isle::Autumn];
         Some(Island {
             c,
             y,
             r,
             depth,
-            kind: kinds[(rnd(h, 4) % 4) as usize],
+            kind: KINDS[(rnd(h, 4) % 4) as usize],
             seed: rnd(h, 7),
+            gem: gem(seed, c, h),
+            rank: 0,
             great: Some(Great {
                 lake: y - depth * 0.36,
                 mouth: y - 72.0,
@@ -607,48 +735,59 @@ impl Isles {
         })
     }
 
-    fn cell(seed: u64, cx: i64, cz: i64, greats: &[Island], out: &mut Vec<Island>) {
-        let clear =
-            |c: DVec2, r: f64| (greats.iter()).all(|g| g.c.distance(c) > 1.2 * g.r + 1.1 * r);
+    /// An island `up` (0 to 1) the way from as low as it can be to as high.
+    fn one(seed: u64, h: u64, c: DVec2, (r, depth): (f64, f64), up: f64, rank: u8) -> Island {
+        let lowest = 1.4 * depth + 0.1 * r + 160.0;
+        let highest = SKY_TALL - RISES * r - 700.0;
+        Island {
+            c,
+            y: (SKY_FROM as i64 * SIZE) as f64 + lowest + (highest - lowest) * up.clamp(0.0, 1.0),
+            r,
+            depth,
+            kind: KINDS[(rnd(h, 4) % 4) as usize],
+            seed: rnd(h, 7),
+            gem: gem(seed, c, h),
+            rank,
+            great: None,
+        }
+    }
+
+    fn cell(seed: u64, cx: i64, cz: i64) -> Vec<Island> {
         let h = hash2(seed ^ ISLE_SALT, cx, cz);
         if h.is_multiple_of(5) {
-            return;
+            return Vec::new();
         }
         let r = pick(h, 1, 480.0, ISLE_MAX);
         let c = (DVec2::new(cx as f64, cz as f64)
             + DVec2::new(pick(h, 2, 0.25, 0.75), pick(h, 3, 0.25, 0.75)))
             * ISLES;
-        let kind =
-            [Isle::Meadow, Isle::Crystal, Isle::Ruins, Isle::Autumn][(rnd(h, 4) % 4) as usize];
-        let main = Island {
-            c,
-            y: (SKY_FROM as i64 * SIZE) as f64 + pick(h, 5, 1260.0, 3160.0),
-            r,
-            depth: r * pick(h, 6, 0.6, 0.95),
-            kind,
-            seed: rnd(h, 7),
-            great: None,
-        };
-        if !clear(main.c, main.r) {
-            return;
+        // Whole parts of the sky lie higher or lower, and in each every
+        // island does by itself.
+        let up = 0.45
+            + 0.7 * gradient2(seed ^ SKY_SALT, c.x / 9000.0, c.y / 9000.0)
+            + pick(h, 5, -0.3, 0.3);
+        let main = Self::one(seed, h, c, (r, r * pick(h, 6, 0.55, 1.25)), up, 1);
+        let mut out = vec![main];
+        main.company(rnd(h, 8), &mut out);
+        out
+    }
+
+    /// The islands of a cell that drift over and under the others, at any
+    /// height.
+    fn drift(seed: u64, cx: i64, cz: i64) -> Vec<Island> {
+        let h = mix(hash2(seed ^ DRIFT_SALT, cx, cz).wrapping_add(cx as u64));
+        if h % 10 > 6 {
+            return Vec::new();
         }
-        out.push(main);
-        for k in 0..rnd(h, 8) % 5 {
-            let h = rnd(h, 20 + k);
-            let r = pick(h, 1, 90.0, 300.0);
-            let small = Island {
-                c: c + way(h, 2) * (main.r * 1.15 + r + pick(h, 3, 40.0, 420.0)),
-                y: main.y + pick(h, 4, -420.0, 480.0),
-                r,
-                depth: r * pick(h, 5, 0.8, 1.5),
-                kind,
-                seed: rnd(h, 6),
-                great: None,
-            };
-            if clear(small.c, small.r) {
-                out.push(small);
-            }
-        }
+        let r = pick(h, 1, 240.0, 900.0);
+        let c = (DVec2::new(cx as f64, cz as f64)
+            + DVec2::new(pick(h, 2, 0.1, 0.9), pick(h, 3, 0.1, 0.9)))
+            * DRIFTERS;
+        let deep = r * pick(h, 6, 0.6, 1.5);
+        let main = Self::one(seed, h, c, (r, deep), pick(h, 5, 0.0, 1.0), 2);
+        let mut out = vec![main];
+        main.company(rnd(h, 8), &mut out);
+        out
     }
 
     /// The ground over and under (x, z), lowest first.
@@ -727,14 +866,175 @@ impl Isle {
     }
 }
 
+/// The colour of crystal an island at `c` has: mostly what others round
+/// there do.
+fn gem(seed: u64, c: DVec2, h: u64) -> Colour {
+    let at = (c / 8000.0).floor();
+    let here = hash2(seed ^ DRIFT_SALT ^ 1, at.x as i64, at.y as i64);
+    let own = rnd(h, 90);
+    let from = if own % 100 < 55 { here } else { own };
+    colour::CRYSTALS[(rnd(from, 91) % colour::CRYSTALS.len() as u64) as usize]
+}
+
+/// The colour that goes with a crystal's, for the few others among them.
+fn companion(c: Colour) -> Colour {
+    match c {
+        colour::CRYSTAL_PINK => colour::CRYSTAL_AMETHYST,
+        colour::CRYSTAL_AMETHYST => colour::CRYSTAL_PINK,
+        colour::CRYSTAL_BLUE => colour::CRYSTAL_CLEAR,
+        colour::CRYSTAL_EMERALD => colour::CRYSTAL_BLUE,
+        colour::CRYSTAL_AMBER => colour::CRYSTAL_RUBY,
+        colour::CRYSTAL_RUBY => colour::CRYSTAL_AMBER,
+        colour::CRYSTAL_CLEAR => colour::CRYSTAL_SAPPHIRE,
+        _ => colour::CRYSTAL_CLEAR,
+    }
+}
+
 impl Island {
     /// The heights it keeps to, with what stands on it.
     fn span(&self) -> (i64, i64) {
-        if self.great.is_some() {
-            return ((SKY_FROM as i64) * SIZE, self.y as i64 + 1150);
+        let r = self.r.min(ISLE_MAX);
+        let low = self.y - 1.7 * self.depth - 0.25 * r;
+        (low as i64, (self.y + RISES * r) as i64 + 460)
+    }
+
+    /// Whether `other` can't be there because of this one.
+    fn ousts(&self, other: &Island) -> bool {
+        if (self.rank, self.seed) >= (other.rank, other.seed) {
+            return false;
         }
-        let low = self.y - 1.7 * self.depth - 0.25 * self.r;
-        (low as i64, (self.y + 0.4 * self.r) as i64 + 420)
+        let near = CLEAR * (self.r + other.r);
+        // About where its rock is, and the trees on it.
+        let rock = |i: &Island| {
+            let r = i.r.min(ISLE_MAX);
+            (i.y - 1.35 * i.depth - 0.1 * r, i.y + 0.4 * r)
+        };
+        let ((a, b), (c, d)) = (rock(self), rock(other));
+        self.c.distance_squared(other.c) < near * near && a < d + HEADROOM && c < b + HEADROOM
+    }
+
+    /// The small islands round it, and over some a stack of them, winding
+    /// up.
+    fn company(&self, h: u64, out: &mut Vec<Island>) {
+        let small = |h: u64, c: DVec2, y: f64, r: f64| {
+            let depth = r * pick(h, 5, 0.8, 1.7);
+            let base = (SKY_FROM as i64 * SIZE) as f64;
+            Island {
+                c,
+                y: y.clamp(
+                    base + 1.4 * depth + 0.1 * r + 160.0,
+                    base + SKY_TALL - RISES * r - 700.0,
+                ),
+                r,
+                depth,
+                seed: rnd(h, 6),
+                rank: self.rank + 2,
+                ..*self
+            }
+        };
+        for k in 0..rnd(h, 1) % 6 {
+            let h = rnd(h, 20 + k);
+            let r = pick(h, 1, 90.0, 320.0);
+            let out_by = self.r * 1.15 + r + pick(h, 3, 40.0, 420.0);
+            let y = self.y + pick(h, 4, -750.0, 850.0);
+            out.push(small(h, self.c + way(h, 2) * out_by, y, r));
+        }
+        if rnd(h, 2) % 10 < 4 {
+            let mut d = way(h, 3);
+            let mut y = self.y + 0.4 * self.r;
+            let turn = DVec2::new(0.62, 0.784_601_809_837);
+            for k in 0..2 + rnd(h, 4) % 3 {
+                let h = rnd(h, 40 + k);
+                let r = self.r * pick(h, 1, 0.24, 0.42);
+                y += r * 1.6 + pick(h, 2, 330.0, 620.0);
+                out.push(small(h, self.c + d * self.r * pick(h, 3, 0.35, 0.95), y, r));
+                y += 0.4 * r;
+                d = d.rotate(turn);
+            }
+        }
+    }
+
+    /// The colour of its crystal by draw `h`: mostly its own, with some that
+    /// goes with it; and a few islands have three.
+    fn crystal(&self, h: u64) -> Colour {
+        let k = rnd(h, 24) % 100;
+        let second = companion(self.gem);
+        if rnd(self.seed, 12).is_multiple_of(7) {
+            let third = colour::CRYSTALS[(rnd(self.seed, 13) % 8) as usize];
+            return [self.gem, second, third][(k % 3) as usize];
+        }
+        if k < 86 { self.gem } else { second }
+    }
+
+    fn relief(&self) -> Relief {
+        use Relief::*;
+        let k = (rnd(self.seed, 11) % 10) as usize;
+        match self.kind {
+            Isle::Meadow => [
+                Rolling, Rolling, Rolling, Cliffs, Cliffs, Cliffs, Terraces, Terraces, Terraces,
+                Peaks,
+            ][k],
+            Isle::Crystal => [
+                Peaks, Peaks, Peaks, Peaks, Rolling, Rolling, Cliffs, Cliffs, Terraces, Terraces,
+            ][k],
+            Isle::Ruins => Terraces,
+            Isle::Autumn => [
+                Peaks, Peaks, Peaks, Rolling, Rolling, Cliffs, Cliffs, Cliffs, Terraces, Terraces,
+            ][k],
+        }
+    }
+
+    /// How high its ground is at `p` over its edge, `body` (0 to 1) in from
+    /// that.
+    fn rise(&self, p: DVec2, body: f64) -> f64 {
+        // (Hills on a great one are no steeper, only more.)
+        let r = self.r.min(ISLE_MAX);
+        let hills = match self.kind {
+            Isle::Meadow => [(520.0, 0.13), (170.0, 0.035)],
+            Isle::Crystal => [(380.0, 0.16), (120.0, 0.05)],
+            Isle::Ruins => [(700.0, 0.08), (200.0, 0.01)],
+            Isle::Autumn => [(430.0, 0.17), (150.0, 0.04)],
+        }
+        .map(|(wave, share)| (wave, share * r));
+        let mut rise = (fbm2(self.seed ^ 2, p.x, p.y, &hills) + 0.09 * r) * body;
+        if self.great.is_some() {
+            rise += 230.0 * gradient2(self.seed ^ 5, p.x / 1900.0, p.y / 1900.0) * body;
+        }
+        let broad = |k: u64, wave: f64| {
+            let wave = wave * r;
+            gradient2(self.seed ^ k, p.x / wave, p.y / wave)
+        };
+        rise = match self.relief() {
+            Relief::Rolling => rise * 1.5,
+            Relief::Peaks => {
+                let ridge = (1.0 - 2.6 * broad(6, 0.75).abs()).max(0.0);
+                let here = smooth(-0.25, 0.3, broad(7, 1.1)) * smooth(0.15, 0.85, body);
+                rise + ridge * ridge * here * 0.6 * r
+            }
+            Relief::Terraces => {
+                let up = (0.45 + 1.1 * broad(6, 0.95)).max(0.0) * smooth(0.0, 0.7, body);
+                let step = if self.kind == Isle::Ruins { 4 } else { 6 };
+                let step = (step * COURSE) as f64;
+                let u = (rise + up * 0.4 * r).max(0.0) / step;
+                // How much of each step is flat: all but its riser, or
+                // less where there's a way up.
+                let flat = 0.62 + 0.6 * gradient2(self.seed ^ 7, p.x / 210.0, p.y / 210.0);
+                (u.floor() + smooth(flat.clamp(0.1, 0.9), 1.0, u.fract())) * step
+            }
+            Relief::Cliffs => {
+                let k = broad(6, 0.95) + 0.05 * gradient2(self.seed ^ 7, p.x / 90.0, p.y / 90.0);
+                let inland = smooth(0.05, 0.3, body);
+                rise + (0.27 * smooth(-0.06, 0.0, k) + 0.2 * smooth(0.24, 0.3, k)) * r * inland
+            }
+        };
+        // Eased off at the top.
+        let most = RISES * r;
+        let rise = if rise > 0.7 * most {
+            0.7 * most + (rise - 0.7 * most) * 0.4
+        } else {
+            rise
+        };
+        rise.clamp(0.0, most)
     }
 
     /// How far out `p` is: 0 in the middle, 1 at the edge.
@@ -869,25 +1169,8 @@ impl Island {
             return None;
         }
         let body = 1.0 - d * d;
-        // (Hills on a great one are no steeper, only more.)
         let r = self.r.min(ISLE_MAX);
-        let hills = match self.kind {
-            Isle::Meadow => [(520.0, 0.11), (170.0, 0.035)],
-            Isle::Crystal => [(380.0, 0.16), (120.0, 0.05)],
-            Isle::Ruins => [(700.0, 0.05), (200.0, 0.01)],
-            Isle::Autumn => [(430.0, 0.17), (150.0, 0.04)],
-        }
-        .map(|(wave, share)| (wave, share * r));
-        let mut rise = (fbm2(self.seed ^ 2, p.x, p.y, &hills) + 0.09 * r) * body;
-        if self.great.is_some() {
-            rise += 230.0 * gradient2(self.seed ^ 5, p.x / 1900.0, p.y / 1900.0) * body;
-        }
-        if self.kind == Isle::Ruins {
-            // In steps, as if it had been built up.
-            let step = 4.0 * COURSE as f64;
-            rise = (rise / step).floor() * step + (rise.rem_euclid(step) - step * 0.8).max(0.0);
-        }
-        let top = self.y + rise.max(0.0);
+        let top = self.y + self.rise(p, body);
         let wave = if self.great.is_some() { 640.0 } else { 210.0 };
         let rough = 0.85 + 0.45 * gradient2(self.seed ^ 3, p.x / wave, p.y / wave);
         let spikes = 1.0 - 3.0 * gradient2(self.seed ^ 4, p.x / 62.0, p.y / 62.0).abs();
@@ -941,6 +1224,10 @@ pub enum What {
     Fungus,
     Snag,
     Rib,
+    /// An arch of rock (or crystal), worn through.
+    Arch,
+    /// A needle of rock.
+    Needle,
 }
 
 impl Feature {
@@ -1025,8 +1312,51 @@ impl Feature {
             }
             What::Snag => vec![b(0.0, t * 0.75, w * 0.5, self.colour)],
             What::Pillar => vec![b(0.0, t, w, self.colour)],
+            What::Needle => {
+                let lean = self.lean();
+                [0.0, 0.25, 0.5, 0.75, 1.0]
+                    .windows(2)
+                    .map(|k| {
+                        let mid = lean * (k[0] + k[1]) / 2.0;
+                        let mut b = b(
+                            k[0] * t,
+                            k[1] * t,
+                            needle((k[0] + k[1]) / 2.0) * w,
+                            self.colour,
+                        );
+                        b.0 += DVec3::new(mid.x, 0.0, mid.y);
+                        b.1 += DVec3::new(mid.x, 0.0, mid.y);
+                        b
+                    })
+                    .collect()
+            }
+            What::Arch => {
+                // Its two legs, and stones from one up over to the other.
+                let along = way(self.seed, 1);
+                const RING: [(f64, f64); 7] = [
+                    (-0.9, 0.0),
+                    (-0.85, 0.35),
+                    (-0.6, 0.65),
+                    (0.0, 0.86),
+                    (0.6, 0.65),
+                    (0.85, 0.35),
+                    (0.9, 0.0),
+                ];
+                RING.iter()
+                    .map(|&(a, y)| {
+                        let mid = self.at + DVec3::new(along.x * a * w, y * t, along.y * a * w);
+                        let r = DVec3::new(0.2 * w + 6.0, 0.2 * t, 0.2 * w + 6.0);
+                        (mid - r, mid + r, self.colour)
+                    })
+                    .collect()
+            }
             What::Flower | What::Well | What::Rib => Vec::new(),
         }
+    }
+
+    /// How far off its foot a needle's tip is.
+    fn lean(&self) -> DVec2 {
+        way(self.seed, 1) * pick(self.seed, 2, 0.0, 0.22) * self.tall
     }
 
     fn draw(&self, c: &mut Canvas) {
@@ -1036,10 +1366,8 @@ impl Feature {
         match self.what {
             What::Flower => {
                 let piece = match self.colour {
-                    colour::CRYSTAL_PINK | colour::CRYSTAL_BLUE if h >> 30 & 3 == 0 => {
-                        "crystal_2x2"
-                    }
-                    colour::CRYSTAL_PINK | colour::CRYSTAL_BLUE => "crystal_1x1",
+                    c if colour::is_crystal(c) && h >> 30 & 3 == 0 => "crystal_2x2",
+                    c if colour::is_crystal(c) => "crystal_1x1",
                     // Its turf's colour: grass.
                     colour::TURF if h >> 30 & 3 == 0 => "grass_tall",
                     colour::TURF => "grass_short",
@@ -1175,6 +1503,41 @@ impl Feature {
                     limb(c, from, from + DVec3::new(d.x, d.length() * 0.8, d.y), 8.0);
                 }
             }
+            What::Needle => {
+                let lean = self.lean();
+                let reach = side * 1.4 + DVec3::new(lean.x.abs(), 0.0, lean.y.abs());
+                c.draw(
+                    at - reach - DVec3::Y * 40.0,
+                    at + reach + DVec3::Y * t,
+                    |p| {
+                        let k = ((p.y - at.y) / t).max(0.0);
+                        let rough =
+                            1.0 + 0.45 * gradient2(h, (p.x + p.y) / 42.0, (p.z - p.y) / 42.0);
+                        ((flat(p) - lean * k).length() < needle(k) * w * rough)
+                            .then_some(self.colour)
+                    },
+                );
+            }
+            What::Arch => {
+                let along = way(h, 1);
+                let thick = pick(h, 3, 0.2, 0.32);
+                let reach = side * 1.15;
+                c.draw(
+                    at - reach - DVec3::Y * 60.0,
+                    at + reach + DVec3::Y * t,
+                    |p| {
+                        let v = flat(p);
+                        let (a, b) = (v.dot(along) / w, v.perp_dot(along) / w);
+                        let y = ((p.y - at.y) / t).max(0.0);
+                        let worn = 0.09 * gradient2(h, (p.x + p.y) / 48.0, (p.z - p.y) / 48.0);
+                        let ring = (a * a + y * y).sqrt() + worn;
+                        // Thinnest at the top, and spreading at its feet.
+                        let hole = 0.62 + 0.14 * y;
+                        (ring < 0.98 && ring > hole && b.abs() + worn < thick * (1.0 - 0.45 * y))
+                            .then_some(self.colour)
+                    },
+                );
+            }
             What::Rib => {
                 // Ribs of something huge, in pairs along its spine.
                 let along = way(h, 1);
@@ -1204,6 +1567,11 @@ impl Feature {
             }
         }
     }
+}
+
+/// How thick a needle of rock is `k` of the way up, of its foot.
+fn needle(k: f64) -> f64 {
+    (1.0 - k) * (1.0 - 0.45 * k) * (1.0 - 0.3 * smooth(0.0, 0.25, k)) + 0.1
 }
 
 /// How a fungus's caps are shaped.
@@ -1487,7 +1855,7 @@ impl Tree {
                 w * pick(h, 30 + k, 0.5, 0.72),
             )
         });
-        let bark = if f.colour == colour::PINK || f.colour == colour::WHITE {
+        let bark = if f.colour == colour::LEAF_PINK || f.colour == colour::LEAF_WHITE {
             colour::BIRCH
         } else {
             colour::BARK_DARK
@@ -1528,13 +1896,9 @@ impl Spike {
 /// with little ones round it, a row like a comb, or two crossed.
 fn spikes(f: &Feature) -> Vec<Spike> {
     let (t, w, h) = (f.tall, f.wide, f.seed);
-    let other = if f.colour == colour::CRYSTAL_PINK {
-        colour::CRYSTAL_BLUE
-    } else {
-        colour::CRYSTAL_PINK
-    };
-    // Some have a few of the other colour among them.
-    let mixed = rnd(h, 40) % 5 < 2;
+    let other = companion(f.colour);
+    // Some have a few of another colour among them.
+    let mixed = rnd(h, 40).is_multiple_of(6);
     let along = way(h, 41);
     let form = rnd(h, 42) % 100;
     let n = 4 + rnd(h, 43) % 4;
@@ -1604,6 +1968,17 @@ pub fn sky_features(seed: u64, x: (i64, i64), z: (i64, i64), mut f: impl FnMut(F
     if isles.0.is_empty() {
         return;
     }
+    // (Nothing stands in the way onto a bridge.)
+    let bridges = bridges(
+        seed,
+        (x.0 - 2 * reach, x.1 + 2 * reach),
+        (z.0 - 2 * reach, z.1 + 2 * reach),
+    );
+    let mut f = |feature: Feature| {
+        if !bridges.iter().any(|b| b.blocked_by(&feature)) {
+            f(feature);
+        }
+    };
     for gz in (z.0 - reach).div_euclid(GRID)..=(z.1 + reach).div_euclid(GRID) {
         for gx in (x.0 - reach).div_euclid(GRID)..=(x.1 + reach).div_euclid(GRID) {
             let h = hash2(seed ^ SKY_SALT, gx, gz);
@@ -1641,10 +2016,29 @@ pub fn sky_features(seed: u64, x: (i64, i64), z: (i64, i64), mut f: impl FnMut(F
                 if s.cave {
                     // Only small ones, on the floors of caves.
                     if roll < 30 {
-                        let c = [colour::CRYSTAL_PINK, colour::CRYSTAL_BLUE];
-                        let c = c[((h >> 24) % 2) as usize];
-                        f(one(What::Flower, 8.0, 5.0, c));
+                        f(one(What::Flower, 8.0, 5.0, i.crystal(h)));
                     }
+                    continue;
+                }
+                // Arches and needles of its rock, or of crystal.
+                if (97..=98).contains(&roll) && edge < 0.8 && i.r > 280.0 {
+                    let c = if i.kind == Isle::Crystal && h >> 24 & 1 == 0 {
+                        i.crystal(h)
+                    } else {
+                        i.kind.ground().2
+                    };
+                    let size = pick(h, 9, 0.0, 1.0);
+                    f(if roll == 97 {
+                        let w = 70.0 + 85.0 * size;
+                        one(What::Arch, w * pick(h, 10, 0.9, 1.6), w, c)
+                    } else {
+                        one(
+                            What::Needle,
+                            110.0 + 260.0 * size * size,
+                            24.0 + 40.0 * size,
+                            c,
+                        )
+                    });
                     continue;
                 }
                 if roll == 99 && edge < 0.75 && i.r > 300.0 {
@@ -1663,7 +2057,12 @@ pub fn sky_features(seed: u64, x: (i64, i64), z: (i64, i64), mut f: impl FnMut(F
                 match i.kind {
                     Isle::Meadow => match roll {
                         0..=17 => {
-                            let c = [colour::PINK, colour::PINK, colour::WHITE, colour::LIME];
+                            let c = [
+                                colour::LEAF_PINK,
+                                colour::LEAF_PINK,
+                                colour::LEAF_WHITE,
+                                colour::LEAF_LIGHT,
+                            ];
                             let w = pick(h, 9, 45.0, 95.0);
                             let c = c[((h >> 24) % 4) as usize];
                             f(one(What::Tree, w * 1.5 + pick(h, 10, 60.0, 130.0), w, c));
@@ -1674,7 +2073,12 @@ pub fn sky_features(seed: u64, x: (i64, i64), z: (i64, i64), mut f: impl FnMut(F
                     },
                     Isle::Autumn => match roll {
                         0..=27 => {
-                            let c = [colour::ORANGE, colour::RED, colour::YELLOW, colour::CORAL];
+                            let c = [
+                                colour::LEAF_ORANGE,
+                                colour::LEAF_RED,
+                                colour::LEAF_YELLOW,
+                                colour::LEAF_CORAL,
+                            ];
                             let w = pick(h, 9, 45.0, 90.0);
                             let c = c[((h >> 24) % 4) as usize];
                             f(one(What::Tree, w * 1.5 + pick(h, 10, 80.0, 170.0), w, c));
@@ -1684,9 +2088,8 @@ pub fn sky_features(seed: u64, x: (i64, i64), z: (i64, i64), mut f: impl FnMut(F
                     },
                     Isle::Crystal => match roll {
                         0..=11 => {
-                            let c = [colour::CRYSTAL_PINK, colour::CRYSTAL_BLUE];
+                            let c = i.crystal(h);
                             let tall = pick(h, 9, 0.0, 1.0);
-                            let c = c[((h >> 24) % 2) as usize];
                             f(one(
                                 What::Crystal,
                                 60.0 + 260.0 * tall * tall,
@@ -1695,9 +2098,7 @@ pub fn sky_features(seed: u64, x: (i64, i64), z: (i64, i64), mut f: impl FnMut(F
                             ));
                         }
                         12..=44 => {
-                            let c = [colour::CRYSTAL_PINK, colour::CRYSTAL_BLUE];
-                            let c = c[((h >> 24) % 2) as usize];
-                            f(one(What::Flower, 8.0, 5.0, c));
+                            f(one(What::Flower, 8.0, 5.0, i.crystal(h)));
                         }
                         _ => {}
                     },
@@ -1710,7 +2111,7 @@ pub fn sky_features(seed: u64, x: (i64, i64), z: (i64, i64), mut f: impl FnMut(F
                         )),
                         12..=15 => {
                             let w = pick(h, 9, 40.0, 60.0);
-                            f(one(What::Tree, w * 1.4 + 70.0, w, colour::SAND_GREEN));
+                            f(one(What::Tree, w * 1.4 + 70.0, w, colour::LEAF_PALE));
                         }
                         16..=24 => f(one(What::Flower, 8.0, 5.0, colour::WHITE)),
                         _ => {}
@@ -1723,31 +2124,46 @@ pub fn sky_features(seed: u64, x: (i64, i64), z: (i64, i64), mut f: impl FnMut(F
 
 fn sky(wg: &WorldGen, reg: &ShapeRegistry, origin: I64Vec3) -> Section {
     let (x, z) = ((origin.x, origin.x + SIZE), (origin.z, origin.z + SIZE));
+    let bridges = bridges(wg.seed, x, z);
     let isles = {
         // Those things may lean over from, too.
         let r = FEATURE_REACH;
-        let near = Isles::near(wg.seed, (x.0 - r, x.1 + r), (z.0 - r, z.1 + r));
-        let here = |i: &Island| i.span().0 < origin.y + SIZE && i.span().1 > origin.y;
-        if !near.0.iter().any(here) {
+        let mut near = Isles::near(wg.seed, (x.0 - r, x.1 + r), (z.0 - r, z.1 + r));
+        let here = |(lo, hi): (i64, i64)| lo < origin.y + SIZE && hi > origin.y;
+        near.0.retain(|i| here(i.span()));
+        if near.0.is_empty() && !bridges.iter().any(|b| here(b.heights())) {
             return Section::new();
         }
         near
     };
     let mut c = Canvas::new(origin);
+    // Every column's ground, with those just outside.
+    let (x0, z0) = (x.0 / STUD - 1, z.0 / STUD - 1);
+    const W: i64 = N + 2;
+    let ground: Vec<Vec<Sheet>> = (0..W * W)
+        .map(|k| {
+            let (sx, sz) = (x0 + k % W, z0 + k / W);
+            isles.at(sx * STUD + STUD / 2, sz * STUD + STUD / 2)
+        })
+        .collect();
     for sz in z.0 / STUD..z.1 / STUD {
         for sx in x.0 / STUD..x.1 / STUD {
-            let (px, pz) = (sx * STUD + STUD / 2, sz * STUD + STUD / 2);
-            for s in isles.at(px, pz) {
+            let k = (sz - z0) * W + sx - x0;
+            for s in &ground[k as usize] {
                 let i = &isles.0[s.of];
                 let (turf, soil, rock) = i.kind.ground();
+                // Nothing grows on the face of a cliff.
+                let steep = [k - 1, k + 1, k - W, k + W]
+                    .iter()
+                    .any(|&k| s.steep(&ground[k as usize], STUD));
                 let layer = 3 * COURSE + (hash2(i.seed, sx / 3, sz / 3) % 3) as i64 * COURSE;
                 c.column(sx, sz, s.bottom, s.top, |y| {
                     let under = s.top - y;
                     if s.cave {
                         rock
-                    } else if under <= PLATE + PLATE / 2 {
+                    } else if !steep && under <= PLATE + PLATE / 2 {
                         turf
-                    } else if under <= layer {
+                    } else if !steep && under <= layer {
                         soil
                     } else if (y.div_euclid(COURSE * 7) + (sx + sz).div_euclid(23)) % 5 == 0 {
                         // Seams of something else, now and then.
@@ -1767,8 +2183,397 @@ fn sky(wg: &WorldGen, reg: &ShapeRegistry, origin: I64Vec3) -> Section {
             }
         }
     }
-    sky_features(wg.seed, x, z, |f| f.draw(&mut c));
-    c.build(wg, reg)
+    if !isles.0.is_empty() {
+        sky_features(wg.seed, x, z, |f| {
+            // (Nothing's taller, or goes further down.)
+            let y = f.at.y as i64;
+            if y - 100 < origin.y + SIZE && y + FEATURE_TALL + 60 > origin.y {
+                f.draw(&mut c)
+            }
+        });
+    }
+    for b in &bridges {
+        b.draw(&mut c);
+    }
+    let mut out = c.build(wg, reg);
+    let pos = SectionPos::containing(origin);
+    for b in &bridges {
+        b.ropes(|c| {
+            if c.section() == pos {
+                out.add_cable(LocalCable::local(&c));
+            }
+        });
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Bridges between islands.
+
+/// The longest gap one spans, and the longest stone does.
+const SPAN: f64 = 1700.0;
+const ARCHED: f64 = 800.0;
+/// Half how wide a rope bridge's deck is, and how far apart its posts are.
+const DECK: f64 = 25.0;
+const POSTS: f64 = 60.0;
+
+/// A way from one island to another.
+#[derive(Clone, Copy, Debug)]
+pub struct Bridge {
+    /// Its ends: on the ground, a little in from the islands' edges.
+    a: DVec3,
+    b: DVec3,
+    kind: Way,
+    /// What's on top of it, and what it's made of.
+    top: [Colour; 2],
+    rock: [Colour; 2],
+    seed: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Way {
+    /// Planks hung from ropes.
+    Rope,
+    /// An arch of rock or crystal that grew there.
+    Arch,
+}
+
+type Bridges = Arc<Vec<Bridge>>;
+/// The bridges of each cell's islands, before and after those that run into
+/// others are taken out.
+static PLANNED: [Kept<Bridges>; 3] = [const { Kept::new(20_000) }; 3];
+static BRIDGES: [Kept<Bridges>; 3] = [const { Kept::new(20_000) }; 3];
+
+/// Every bridge that reaches into an area.
+pub fn bridges(seed: u64, x: (i64, i64), z: (i64, i64)) -> Vec<Bridge> {
+    let lo = DVec2::new(x.0 as f64, z.0 as f64);
+    let hi = DVec2::new(x.1 as f64, z.1 as f64);
+    bridges_by((lo, hi), |grid, x, z| {
+        BRIDGES[grid as usize].get((seed, x, z), || {
+            let mut out = planned(seed, grid, x, z).as_ref().clone();
+            out.retain(|b| {
+                let (lo, hi) = (b.a.xz().min(b.b.xz()), b.a.xz().max(b.b.xz()));
+                let near = bridges_by((lo, hi), |grid, x, z| planned(seed, grid, x, z));
+                !near.iter().any(|o| o.seed < b.seed && o.meets(b))
+            });
+            Arc::new(out)
+        })
+    })
+}
+
+/// The bridges from a cell's islands to others, whatever other bridges
+/// there are.
+fn planned(seed: u64, grid: Grid, x: i64, z: i64) -> Bridges {
+    PLANNED[grid as usize].get((seed, x, z), || {
+        let from = grid.left(seed, x, z);
+        Arc::new(from.iter().flat_map(|i| i.bridges(seed)).collect())
+    })
+}
+
+/// Those that reach into a box, of what `of` says each cell has.
+fn bridges_by((lo, hi): (DVec2, DVec2), of: impl Fn(Grid, i64, i64) -> Bridges) -> Vec<Bridge> {
+    let mut out = Vec::new();
+    for grid in Grid::ALL {
+        let (size, out_of, biggest) = grid.size();
+        cells(lo, hi, out_of + RAGGED * biggest + SPAN, size, |x, z| {
+            out.extend(of(grid, x, z).iter().filter(|b| {
+                let (a, b) = (b.a.xz(), b.b.xz());
+                let r = 2.0 * DECK + 20.0;
+                (a.min(b) - r).cmplt(hi).all() && (a.max(b) + r).cmpgt(lo).all()
+            }));
+        });
+    }
+    out
+}
+
+impl Island {
+    /// Those it might have a bridge to, nearest first (by about how wide
+    /// the gap is).
+    fn neighbours(&self, seed: u64) -> Vec<(f64, Island)> {
+        let mut out: Vec<(f64, Island)> = Grid::all(seed, (self.c, self.c), self.r + SPAN, 1.0)
+            .into_iter()
+            .filter(|j| j.seed != self.seed)
+            .map(|j| (self.c.distance(j.c) - self.r - j.r, j))
+            .filter(|(gap, j)| *gap > 0.0 && (j.y - self.y).abs() < 0.5 * (gap + 300.0))
+            .collect();
+        out.sort_by(|a, b| {
+            (a.0, a.1.seed)
+                .partial_cmp(&(b.0, b.1.seed))
+                .expect("numbers")
+        });
+        out
+    }
+
+    /// The bridges to neighbours that aren't theirs to find: each of the
+    /// two is among the other's nearest.
+    fn bridges(&self, seed: u64) -> Vec<Bridge> {
+        let most = |i: &Island| if i.great.is_some() { 8 } else { 3 };
+        let (mine, me) = (self.neighbours(seed), self);
+        mine.iter()
+            .take(most(me))
+            .filter(|(_, j)| me.seed < j.seed)
+            .filter(|(_, j)| {
+                let theirs = j.neighbours(seed);
+                theirs.iter().take(most(j)).any(|(_, i)| i.seed == me.seed)
+            })
+            .filter_map(|(_, j)| Bridge::between(seed, me, j))
+            .collect()
+    }
+
+    /// Where a bridge off towards `to` would start: some way in from its
+    /// edge, on open ground.
+    fn landing(&self, to: DVec2) -> Option<DVec3> {
+        const STEP: f64 = 10.0;
+        let d = (to - self.c).normalize();
+        let mut t = self.r * RAGGED;
+        while t > 0.0 && self.out(self.c + d * t) >= 1.0 {
+            t -= STEP;
+        }
+        let p = self.c + d * (t - 35.0);
+        let mut top = None;
+        self.sheets(p, |_, y, _| top = Some(y));
+        let wet = [0.0, 60.0]
+            .iter()
+            .any(|&k| self.aether(p + d * k).is_some());
+        if wet || t < 60.0 {
+            return None;
+        }
+        let y = (top? + PLATE / 2).div_euclid(PLATE) * PLATE;
+        Some(DVec3::new(p.x, y as f64, p.y))
+    }
+}
+
+impl Bridge {
+    fn between(seed: u64, i: &Island, j: &Island) -> Option<Self> {
+        let h = mix(i.seed ^ j.seed.rotate_left(17));
+        let (a, b) = (i.landing(j.c)?, j.landing(i.c)?);
+        let gap = a.xz().distance(b.xz());
+        if !(130.0..SPAN).contains(&gap) || (a.y - b.y).abs() > 0.4 * gap {
+            return None;
+        }
+        let kind = if gap < ARCHED && h % 100 < 60 {
+            Way::Arch
+        } else {
+            Way::Rope
+        };
+        let rock = |i: &Island| match i.kind {
+            Isle::Crystal => i.gem,
+            k => k.ground().2,
+        };
+        let out = Self {
+            a,
+            b,
+            kind,
+            top: [i, j].map(|i| {
+                if i.kind == Isle::Crystal {
+                    i.gem
+                } else {
+                    i.kind.ground().0
+                }
+            }),
+            rock: [i, j].map(rock),
+            seed: h,
+        };
+        // Nothing in its way, over it or under.
+        let (lo, hi) = (a.xz().min(b.xz()), a.xz().max(b.xz()));
+        let near = Grid::all(seed, (lo, hi), DECK, RAGGED);
+        let n = (gap / 30.0).ceil();
+        let clear = (0..=n as i64).all(|k| {
+            let u = k as f64 / n;
+            let (p, y) = (a.xz().lerp(b.xz(), u), out.deck(u));
+            let side = (b - a).xz().normalize().perp() * DECK;
+            near.iter().all(|i| {
+                [-side, side].iter().all(|&s| {
+                    // (Near its ends it's on the ground.)
+                    let off = 12.0 + 26.0 * smooth(90.0, 0.0, u.min(1.0 - u) * gap);
+                    i.body(p + s)
+                        .is_none_or(|(lo, hi)| (hi as f64) < y + off || lo as f64 > y + 110.0)
+                })
+            })
+        });
+        clear.then_some(out)
+    }
+
+    /// How high its deck is `u` of the way along.
+    fn deck(&self, u: f64) -> f64 {
+        let gap = self.a.xz().distance(self.b.xz());
+        let bow = match self.kind {
+            Way::Rope => -0.075,
+            Way::Arch => 0.07,
+        };
+        self.a.y + (self.b.y - self.a.y) * u + 4.0 * bow * gap * u * (1.0 - u)
+    }
+
+    /// Whether the two run into each other somewhere.
+    fn meets(&self, other: &Bridge) -> bool {
+        let points = |b: &Bridge| -> Vec<DVec3> {
+            let n = (b.a.xz().distance(b.b.xz()) / 40.0).ceil();
+            (0..=n as i64)
+                .map(|k| {
+                    let u = k as f64 / n;
+                    b.a.lerp(b.b, u).with_y(b.deck(u))
+                })
+                .collect()
+        };
+        let theirs = points(other);
+        points(self).iter().any(|p| {
+            theirs
+                .iter()
+                .any(|q| p.xz().distance_squared(q.xz()) < 90.0 * 90.0 && (p.y - q.y).abs() < 100.0)
+        })
+    }
+
+    /// The lowest and highest it goes.
+    fn heights(&self) -> (i64, i64) {
+        let gap = self.a.xz().distance(self.b.xz());
+        let (lo, hi) = (self.a.y.min(self.b.y), self.a.y.max(self.b.y));
+        ((lo - 0.1 * gap) as i64 - 180, (hi + 0.1 * gap) as i64 + 100)
+    }
+
+    /// Whether something stands in the way onto it, or over it.
+    fn blocked_by(&self, f: &Feature) -> bool {
+        let ab = (self.b - self.a).xz();
+        let v = f.at.xz() - self.a.xz();
+        let len = ab.length();
+        // (The way onto it is kept clear, too.)
+        let k = (v.dot(ab) / len).clamp(-70.0, len + 70.0);
+        let off = v.distance(ab / len * k);
+        let y = self.deck((k / len).clamp(0.0, 1.0));
+        off < f.wide * 1.3 + 45.0 && f.at.y < y + 90.0 && f.at.y + f.tall > y - 30.0
+    }
+
+    /// Its posts, down either side: the middle of the stud each is on, and
+    /// its foot and top.
+    fn posts(&self) -> [Vec<(I64Vec3, i64)>; 2] {
+        let ab = (self.b - self.a).xz();
+        let len = ab.length();
+        let d = ab / len;
+        let n = (len / POSTS).round().max(1.0);
+        [-1.0, 1.0].map(|side| {
+            (0..=n as i64)
+                .map(|k| {
+                    let u = k as f64 / n;
+                    let p = self.a.xz() + ab * u + d.perp() * side * (DECK + 6.0);
+                    let stud = |v: f64| (v as i64).div_euclid(STUD) * STUD + STUD / 2;
+                    let y = plates(self.deck(u));
+                    // Those at its ends are taller.
+                    let tall = if k == 0 || k == n as i64 { 4 } else { 2 };
+                    let foot = I64Vec3::new(stud(p.x), y - 3 * PLATE, stud(p.y));
+                    (foot, y + tall * COURSE)
+                })
+                .collect()
+        })
+    }
+
+    /// The ropes along its sides, from post to post.
+    fn ropes(&self, mut f: impl FnMut(Cable)) {
+        if self.kind != Way::Rope {
+            return;
+        }
+        for side in self.posts() {
+            for w in side.windows(2) {
+                let end = |(p, top): (I64Vec3, i64)| (p.with_y(top), Dir::PosY);
+                let c = Cable::new(end(w[0]), end(w[1]), CableKind::Rope, colour::TAN);
+                if c.valid() {
+                    f(c);
+                }
+            }
+        }
+    }
+
+    fn draw(&self, c: &mut Canvas) {
+        let ab = (self.b - self.a).xz();
+        let len = ab.length();
+        let d = ab / len;
+        let reach = DVec2::splat(2.0 * DECK + 20.0);
+        let (lo, hi) = (
+            self.a.xz().min(self.b.xz()) - reach,
+            self.a.xz().max(self.b.xz()) + reach,
+        );
+        let o = c.origin;
+        let from = |v: f64, o: i64| (v as i64).max(o).div_euclid(STUD);
+        let to = |v: f64, o: i64| (v as i64).min(o + SIZE - 1).div_euclid(STUD);
+        for sz in from(lo.y, o.z)..=to(hi.y, o.z) {
+            for sx in from(lo.x, o.x)..=to(hi.x, o.x) {
+                let mid = I64Vec3::new(sx * STUD + STUD / 2, 0, sz * STUD + STUD / 2);
+                let v = mid.as_dvec3().xz() - self.a.xz();
+                let (along, off) = (v.dot(d), v.perp_dot(d).abs());
+                if !(0.0..=len).contains(&along) {
+                    continue;
+                }
+                let u = along / len;
+                let y = plates(self.deck(u));
+                match self.kind {
+                    Way::Rope if off < DECK => {
+                        c.clear(sx, sz, y, y + 5 * COURSE);
+                        let plank = (along / 20.0) as u64;
+                        let wood = match rnd(self.seed, 100 + plank) % 4 {
+                            0 => colour::PLANKS_DARK,
+                            _ => colour::PLANKS,
+                        };
+                        c.column(sx, sz, y - 2 * PLATE, y, |_| wood);
+                    }
+                    Way::Arch => {
+                        // Widest and thickest where it grows out of the rock.
+                        let k = (2.0 * u - 1.0).abs();
+                        let p = mid.as_dvec3();
+                        let rough = gradient2(self.seed, p.x / 55.0, p.z / 55.0);
+                        if off > (24.0 + 18.0 * k * k) * (1.0 + 0.3 * rough) {
+                            continue;
+                        }
+                        c.clear(sx, sz, y, y + 5 * COURSE);
+                        let thick =
+                            24.0 + 80.0 * k * k * k * (len / ARCHED + 0.2) * (1.0 + 0.7 * rough);
+                        // One's rock runs over into the other's.
+                        let of = (u + 0.25 * rough > 0.5) as usize;
+                        c.column(sx, sz, y - thick as i64, y, |at| {
+                            if y - at <= PLATE + PLATE / 2 {
+                                self.top[of]
+                            } else {
+                                self.rock[of]
+                            }
+                        });
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if self.kind == Way::Rope {
+            for (foot, top) in self.posts().into_iter().flatten() {
+                let (x, z) = (foot.x.div_euclid(STUD), foot.z.div_euclid(STUD));
+                c.clear(x, z, top, top + 2 * COURSE);
+                c.column(x, z, foot.y, top, |_| colour::BARK_DARK);
+            }
+        }
+    }
+
+    /// Its rough shape from far off: boxes along it, and their colours.
+    pub fn boxes(&self) -> impl Iterator<Item = (DVec3, DVec3, Colour)> {
+        let ab = (self.b - self.a).xz();
+        let n = (ab.length() / 45.0).ceil() as i64;
+        let half = ab.abs() / n as f64 / 2.0 + ab.normalize().perp().abs() * 20.0;
+        (0..n).map(move |k| {
+            let u = (k as f64 + 0.5) / n as f64;
+            let (p, y) = (self.a.xz() + ab * u, self.deck(u));
+            let (deep, c) = match self.kind {
+                Way::Rope => (8.0, colour::PLANKS),
+                Way::Arch => (
+                    26.0 + 70.0 * (2.0 * u - 1.0).abs().powi(3),
+                    self.rock[(u > 0.5) as usize],
+                ),
+            };
+            (
+                DVec3::new(p.x - half.x, y - deep, p.y - half.y),
+                DVec3::new(p.x + half.x, y, p.y + half.y),
+                c,
+            )
+        })
+    }
+}
+
+/// A height to the nearest plate.
+fn plates(y: f64) -> i64 {
+    (y as i64 + PLATE / 2).div_euclid(PLATE) * PLATE
 }
 
 // ---------------------------------------------------------------------------
@@ -1787,42 +2592,71 @@ pub enum Burnt {
     Obsidian,
 }
 
-/// The ground of the depths at (x, z): how high, what it's like, and its
-/// colour on top.
-pub fn hell_ground(seed: u64, x: i64, z: i64) -> (i64, Burnt, Colour) {
+/// The ground of the depths somewhere.
+#[derive(Clone, Copy, Debug)]
+pub struct Land {
+    pub height: i64,
+    pub kind: Burnt,
+    /// How much of its kind it is: 1 well inside, down to a half (or, of
+    /// ash, less) where it runs over into another.
+    pub much: f64,
+    /// How much of the crimson ground there is.
+    crimson: f64,
+    /// Its colour on top.
+    pub top: Colour,
+}
+
+/// The ground of the depths at (x, z).
+pub fn hell_ground(seed: u64, x: i64, z: i64) -> Land {
+    hell_land(seed, x, z, 0)
+}
+
+/// The same, as seen from so far off that it's drawn in cells `cell` big:
+/// without what's finer than those, which would only be noise.
+fn hell_land(seed: u64, x: i64, z: i64, cell: i64) -> Land {
     let s = seed ^ HELL_SALT;
     let (px, pz) = (x as f64, z as f64);
-    let base = fbm2(
-        s,
-        px,
-        pz,
-        &[
-            (5200.0, 520.0),
-            (1700.0, 330.0),
-            (520.0, 90.0),
-            (150.0, 18.0),
-        ],
-    );
-    let land = LAVA_LEVEL as f64 + 50.0 + base;
-    let a = gradient2(s ^ 1, px / 3600.0, pz / 3600.0)
-        + 0.12 * gradient2(s ^ 2, px / 420.0, pz / 420.0);
-    let b = gradient2(s ^ 3, px / 3000.0, pz / 3000.0)
-        + 0.12 * gradient2(s ^ 4, px / 420.0, pz / 420.0);
+    // Noise with waves this long, if they show.
+    let wave = |k: u64, long: f64| {
+        if long < 2.5 * cell as f64 {
+            return 0.0;
+        }
+        gradient2(s ^ k, px / long, pz / long)
+    };
+    // How high over the lava, about.
+    let broad = 50.0
+        + fbm2(
+            s,
+            px,
+            pz,
+            &[(5200.0, 520.0), (1700.0, 330.0), (520.0, 90.0)],
+        );
+    // Smooth along the shore, so that's one line and not a lot of specks;
+    // and there's a bank there, up out of the lava and down into it.
+    let up = broad + 18.0 * wave(10, 150.0) * smooth(30.0, 180.0, broad.abs());
+    let bank = |v: f64| 24.0 * smooth(3.0, 40.0, v);
+    let up = up + bank(up) - bank(-up);
+    let land = LAVA_LEVEL as f64 + up;
+    // Ragged where they meet, in bays, tongues and nooks.
+    let ragged = |k: u64| 0.1 * wave(k, 420.0) + 0.045 * wave(k ^ 16, 130.0);
+    let a = wave(1, 3600.0) + ragged(2);
+    let b = wave(3, 3000.0) + ragged(4);
     // How much of each there is; it's what there's most of.
-    let basalt = smooth(0.08, 0.2, -a);
-    let crimson = smooth(0.08, 0.2, a);
-    let glass = smooth(0.1, 0.22, b) * (1.0 - basalt) * (1.0 - crimson);
-    let kind = if basalt > 0.5 {
-        Burnt::Basalt
+    let basalt = smooth(0.0, 0.3, -a);
+    let crimson = smooth(0.0, 0.3, a);
+    let glass = smooth(0.0, 0.3, b) * (1.0 - basalt) * (1.0 - crimson);
+    let ash = 1.0 - basalt.max(crimson).max(glass);
+    let (kind, much) = if basalt > 0.5 {
+        (Burnt::Basalt, basalt)
     } else if crimson > 0.5 {
-        Burnt::Crimson
+        (Burnt::Crimson, crimson)
     } else if glass > 0.5 {
-        Burnt::Obsidian
+        (Burnt::Obsidian, glass)
     } else {
-        Burnt::Ash
+        (Burnt::Ash, ash)
     };
     let mut h = land;
-    if basalt > 0.0 {
+    if basalt > 0.0 && cell < 80 {
         // The column it's in: the nearest of points strewn on a grid.
         const W: f64 = 46.0;
         let (gx, gz) = ((px / W).floor() as i64, (pz / W).floor() as i64);
@@ -1840,8 +2674,11 @@ pub fn hell_ground(seed: u64, x: i64, z: i64) -> (i64, Burnt, Colour) {
                 }
             }
         }
-        let step = (land / 48.0).round() * 48.0 + pick(best.1, 3, -40.0, 70.0);
-        h += (step - land) * basalt;
+        // (Its steps keep to their side of the lava's level, and are lower
+        // by the shore.)
+        let step = ((up / 48.0).floor() + 0.5) * 48.0;
+        let step = step + pick(best.1, 3, -50.0, 65.0) * smooth(40.0, 220.0, up.abs());
+        h += (step - up) * basalt;
     }
     if glass > 0.0 {
         let blade = 1.0 - 2.6 * gradient2(s ^ 6, px / 170.0, pz / 170.0).abs();
@@ -1852,26 +2689,63 @@ pub fn hell_ground(seed: u64, x: i64, z: i64) -> (i64, Burnt, Colour) {
     let h = h
         .min((HELL_TO as i64 * SIZE - 700) as f64)
         .max((ABYSS + 60) as f64) as i64;
-    // Cracks with the glow coming through, more of them down by the lava.
-    let low = 1.0 - smooth(20.0, 420.0, (h - LAVA_LEVEL) as f64);
-    let crack = gradient2(s ^ 8, px / 130.0, pz / 130.0).abs();
-    let top = if h < LAVA_LEVEL + 2 * PLATE
-        || crack
-            < if basalt > 0.5 {
-                0.0
-            } else {
-                0.005 + 0.02 * low
-            } {
-        colour::MAGMA
+    // Its colour: from one kind's to the next by way of what's between,
+    // each running into the other in patches.
+    let patch = 0.2 * wave(11, 300.0) + 0.16 * wave(12, 85.0);
+    let v = 1.0 - ash + patch;
+    let ground = if v < 0.26 {
+        // (Darker in places.)
+        if wave(13, 900.0) + 1.5 * patch > 0.34 {
+            colour::CINDER
+        } else {
+            colour::ASH
+        }
+    } else if crimson > basalt.max(glass) {
+        if v < 0.6 {
+            colour::SCORCHED
+        } else {
+            colour::DARK_RED
+        }
+    } else if v < 0.52 {
+        colour::CINDER
+    } else if basalt > glass || v < 0.72 {
+        colour::BASALT
     } else {
-        match kind {
-            Burnt::Ash => colour::ASH,
-            Burnt::Basalt => colour::BASALT,
-            Burnt::Crimson => colour::DARK_RED,
-            Burnt::Obsidian => colour::OBSIDIAN,
+        colour::OBSIDIAN
+    };
+    let over = h - LAVA_LEVEL;
+    let shore = over as f64 + 40.0 * patch;
+    let top = if over < 2 * PLATE || shore < 13.0 {
+        colour::MAGMA
+    } else if shore < 62.0 {
+        colour::LAVA_CRUST
+    } else if shore < 100.0 && ground != colour::OBSIDIAN {
+        colour::BASALT
+    } else if kind == Burnt::Basalt || cell > 20 {
+        ground
+    } else {
+        // Fields of cracks with the glow coming through, down by the lava.
+        let low = 1.0 - smooth(120.0, 420.0, over as f64);
+        let wide = 0.07 * low * smooth(0.12, 0.4, wave(9, 1100.0));
+        let crack = gradient2(s ^ 8, px / 420.0, pz / 420.0).abs();
+        // (No hairlines: they'd be specks from further off.)
+        if wide < 0.025 {
+            ground
+        } else if crack < wide {
+            colour::MAGMA
+        } else if crack < 2.2 * wide + 0.03 * patch {
+            colour::LAVA_CRUST
+        } else {
+            ground
         }
     };
-    (h, kind, top)
+    Land {
+        height: h,
+        kind,
+        much,
+        crimson,
+        top,
+    }
 }
 
 /// A crag with lava pouring from its top down its side into the sea:
@@ -1906,7 +2780,7 @@ fn crags(seed: u64, x: (i64, i64), z: (i64, i64)) -> Vec<Crag> {
                 .find(|&d| {
                     let sea = |k: f64, s: f64| {
                         let p = at + d * k + d.perp() * s;
-                        hell_ground(seed, p.x as i64, p.y as i64).0 < LAVA_LEVEL - 20
+                        hell_ground(seed, p.x as i64, p.y as i64).height < LAVA_LEVEL - 20
                     };
                     let side = [-40.0, 0.0, 40.0];
                     side.iter().all(|&s| sea(r + 15.0, s) && sea(r + 60.0, s))
@@ -1975,56 +2849,50 @@ pub fn hell_features(seed: u64, x: (i64, i64), z: (i64, i64), mut f: impl FnMut(
                 v.div_euclid(STUD) * STUD + STUD / 2
             };
             let (px, pz) = (stud(gx, 1), stud(gz, 2));
-            let (ground, kind, _) = hell_ground(seed, px, pz);
-            if ground < LAVA_LEVEL + 2 * COURSE {
+            let land = hell_ground(seed, px, pz);
+            let ground = land.height;
+            if ground < LAVA_LEVEL + 4 * COURSE {
                 continue;
             }
             let foot = (ground + PLATE / 2).div_euclid(PLATE) * PLATE;
             let at = DVec3::new(px as f64, foot as f64, pz as f64);
-            let one = |what, tall, wide, colour| Feature {
+            // Fewer and smaller towards where another kind starts.
+            let inside = smooth(0.45, 0.95, land.much);
+            let size = 0.6 + 0.4 * inside;
+            let few = |percent: f64| (roll as f64) < percent * (0.25 + 0.75 * inside);
+            let one = |what, tall: f64, wide: f64, colour| Feature {
                 what,
                 at,
-                tall,
-                wide,
+                tall: tall * size,
+                wide: wide * size,
                 colour,
                 seed: h,
             };
-            match kind {
-                Burnt::Crimson if roll < 24 => {
-                    let w = pick(h, 9, 45.0, 130.0);
-                    let c = [colour::RED, colour::ORANGE, colour::MAGENTA, colour::PURPLE][match (h
-                        >> 24)
-                        % 10
-                    {
-                        0..=2 => 0,
-                        3..=5 => 1,
-                        6..=8 => 2,
-                        _ => 3,
-                    }];
-                    f(one(What::Fungus, w * 1.1 + pick(h, 10, 50.0, 190.0), w, c));
-                }
-                Burnt::Ash if roll < 13 => f(one(
+            let fungus = |wide: f64| {
+                let c = match (h >> 24) % 10 {
+                    0..=2 => colour::RED,
+                    3..=5 => colour::ORANGE,
+                    6..=8 => colour::MAGENTA,
+                    _ => colour::PURPLE,
+                };
+                one(What::Fungus, wide * 1.1 + pick(h, 10, 50.0, 190.0), wide, c)
+            };
+            let rib = || {
+                let (tall, wide) = (pick(h, 9, 90.0, 150.0), pick(h, 10, 60.0, 90.0));
+                one(What::Rib, tall, wide, colour::CREAM)
+            };
+            match land.kind {
+                Burnt::Crimson if few(24.0) => f(fungus(pick(h, 9, 45.0, 130.0))),
+                // The first small ones, before it's crimson all over.
+                Burnt::Ash if land.crimson > 0.2 && roll < 7 => f(fungus(pick(h, 9, 36.0, 60.0))),
+                Burnt::Ash if few(13.0) => f(one(
                     What::Snag,
                     pick(h, 9, 90.0, 210.0),
                     pick(h, 10, 40.0, 80.0),
                     colour::BLACK,
                 )),
-                Burnt::Ash if roll == 13 => {
-                    f(one(
-                        What::Rib,
-                        pick(h, 9, 90.0, 150.0),
-                        pick(h, 10, 60.0, 90.0),
-                        colour::CREAM,
-                    ));
-                }
-                Burnt::Basalt if roll == 0 => {
-                    f(one(
-                        What::Rib,
-                        pick(h, 9, 90.0, 150.0),
-                        pick(h, 10, 60.0, 90.0),
-                        colour::CREAM,
-                    ));
-                }
+                Burnt::Ash if roll == 13 => f(rib()),
+                Burnt::Basalt if roll == 0 => f(rib()),
                 _ => {}
             }
         }
@@ -2038,7 +2906,12 @@ fn hell(wg: &WorldGen, reg: &ShapeRegistry, origin: I64Vec3) -> Section {
     for sz in z.0 / STUD..z.1 / STUD {
         for sx in x.0 / STUD..x.1 / STUD {
             let (px, pz) = (sx * STUD + STUD / 2, sz * STUD + STUD / 2);
-            let (h, kind, top) = hell_ground(wg.seed, px, pz);
+            let Land {
+                height: h,
+                kind,
+                top,
+                ..
+            } = hell_ground(wg.seed, px, pz);
             let rock = match kind {
                 Burnt::Obsidian => colour::OBSIDIAN,
                 _ => colour::BASALT,
@@ -2108,6 +2981,8 @@ impl WorldGen {
                     (oz - reach, oz + SIZE + reach),
                 );
                 let top = isles.0.iter().map(|i| i.span().1).max();
+                let spans = bridges(self.seed, (ox, ox + SIZE), (oz, oz + SIZE));
+                let top = top.max(spans.iter().map(|b| b.heights().1).max());
                 // (From the layer's start: things may be built under the
                 // islands. What's empty there is quick to make.)
                 (
@@ -2123,7 +2998,7 @@ impl WorldGen {
                 let out = FEATURE_REACH / STEP;
                 for j in -out..=SIZE / STEP + out {
                     for i in -out..=SIZE / STEP + out {
-                        let h = hell_ground(self.seed, ox + i * STEP, oz + j * STEP).0;
+                        let h = hell_ground(self.seed, ox + i * STEP, oz + j * STEP).height;
                         lo = lo.min(h);
                         hi = hi.max(h + FEATURE_TALL);
                     }
@@ -2138,10 +3013,15 @@ impl WorldGen {
     }
 }
 
-/// The far terrain of the depths at (x, z): how high, and its colours on
-/// top and down its sides.
-pub fn hell_far(seed: u64, x: i64, z: i64) -> (i64, Colour, Colour) {
-    let (h, kind, top) = hell_ground(seed, x, z);
+/// The far terrain of the depths at (x, z), in cells `cell` big: how high,
+/// and its colours on top and down its sides.
+pub fn hell_far(seed: u64, x: i64, z: i64, cell: i64) -> (i64, Colour, Colour) {
+    let Land {
+        height: h,
+        kind,
+        top,
+        ..
+    } = hell_land(seed, x, z, cell);
     if h < LAVA_LEVEL {
         return (LAVA_LEVEL, colour::LAVA, colour::LAVA);
     }
@@ -2304,6 +3184,167 @@ mod tests {
         assert!(n > 500, "{n} cells of aether");
     }
 
+    /// Islands lie at all heights, some right over others, but none run into
+    /// each other.
+    #[test]
+    fn islands_spread_up_and_down() {
+        for seed in [55, 7] {
+            let isles = Isles::near(seed, (-20_000, 20_000), (-20_000, 20_000)).0;
+            let from = (SKY_FROM as i64 * SIZE) as f64;
+            let mut at = [0; 5];
+            for i in &isles {
+                at[(((i.y - from) / SKY_TALL * 5.0) as usize).min(4)] += 1;
+            }
+            let few = isles.len() / 20;
+            assert!(at.iter().all(|&n| n > few), "seed {seed}: {at:?}");
+            let mut over = 0;
+            for (k, i) in isles.iter().enumerate() {
+                for j in &isles[..k] {
+                    assert!(!i.ousts(j) && !j.ousts(i), "{i:?} runs into {j:?}");
+                    over += (i.c.distance(j.c) < 0.7 * (i.r + j.r)) as usize;
+                }
+            }
+            assert!(over > 60, "seed {seed}: only {over} over others");
+        }
+    }
+
+    /// Bigger islands aren't flat: their tops differ in height, and how.
+    #[test]
+    fn islands_have_relief() {
+        let isles = Isles::near(55, (-20_000, 20_000), (-20_000, 20_000)).0;
+        let mut forms = std::collections::HashSet::new();
+        let (mut tall, mut n) = (0, 0);
+        for i in isles.iter().filter(|i| i.r > 700.0) {
+            forms.insert(format!("{:?}", i.relief()));
+            let tops = (0..400).filter_map(|k| {
+                let p = i.c + way(3, k) * pick(3, k + 5000, 0.0, 0.8 * i.r);
+                i.body(p).map(|b| b.1)
+            });
+            let tops: Vec<i64> = tops.collect();
+            let up = tops.iter().max().unwrap() - tops.iter().min().unwrap();
+            n += 1;
+            tall += (up as f64 > 0.2 * i.r.min(ISLE_MAX)) as usize;
+        }
+        assert_eq!(forms.len(), 4, "{forms:?}");
+        assert!(tall * 4 > n * 3, "{tall} of {n}");
+    }
+
+    /// The sections round `at`, as a world.
+    fn around(reg: &ShapeRegistry, wg: &WorldGen, at: DVec3) -> crate::world::World {
+        let mut world = crate::world::World::new();
+        let mid = SectionPos::containing(at.as_i64vec3());
+        for d in (0..27).map(|k| IVec3::new(k % 3 - 1, k / 3 % 3 - 1, k / 9 - 1)) {
+            let p = SectionPos(mid.0 + d);
+            world.insert_section(p, wg.generate(reg, p));
+        }
+        world
+    }
+
+    /// There are bridges of both kinds. Each ends on the ground of an island
+    /// at both ends, with nothing in its way, and can be walked all along.
+    #[test]
+    fn bridges_join_islands() {
+        let (reg, wg) = wg();
+        let (x, z) = ((-15_000, 15_000), (-15_000, 15_000));
+        let all = bridges(wg.seed, x, z);
+        for kind in [Way::Rope, Way::Arch] {
+            let n = all.iter().filter(|b| b.kind == kind).count();
+            assert!(n > 10, "{n} of {kind:?}");
+        }
+        for b in &all {
+            for end in [b.a, b.b] {
+                let isles = Isles::near(
+                    wg.seed,
+                    (end.x as i64, end.x as i64 + 1),
+                    (end.z as i64, end.z as i64 + 1),
+                );
+                let ground = isles.at(end.x as i64, end.z as i64);
+                assert!(
+                    ground.iter().any(|s| (s.top - end.y as i64).abs() <= PLATE),
+                    "{b:?} ends in the air"
+                );
+            }
+            let len = b.a.xz().distance(b.b.xz());
+            let n = (len / 10.0) as i64;
+            for k in 0..n {
+                let y = |k: i64| b.deck(k as f64 / n as f64);
+                assert!((y(k + 1) - y(k)).abs() < COURSE as f64, "too steep: {b:?}");
+            }
+        }
+        // As built: a deck to stand on all the way, and air over it.
+        for kind in [Way::Rope, Way::Arch] {
+            let b = (all.iter())
+                .filter(|b| b.kind == kind)
+                .min_by_key(|b| b.a.distance(b.b) as i64)
+                .unwrap();
+            for k in 0..=8 {
+                let u = 0.02 + 0.96 * k as f64 / 8.0;
+                let at = b.a.lerp(b.b, u).with_y(b.deck(u));
+                let world = around(&reg, &wg, at);
+                let filled = |lo: i64, hi: i64| {
+                    let y = plates(at.y);
+                    let min = I64Vec3::new(at.x as i64, y + lo, at.z as i64);
+                    let mut hit = false;
+                    let max = min + I64Vec3::new(1, hi - lo, 1);
+                    world.query(&reg, crate::lattice::WorldBox { min, max }, |_, _| {
+                        hit = true
+                    });
+                    hit
+                };
+                assert!(filled(-PLATE - 2, 0), "a gap at {at} in {b:?}");
+                assert!(!filled(PLATE + 2, 4 * COURSE), "in the way at {at}: {b:?}");
+            }
+        }
+    }
+
+    /// A rope bridge's ropes are tied to the studs of its posts.
+    #[test]
+    fn island_bridges_are_tied() {
+        use crate::cable;
+        let (reg, wg) = wg();
+        let all = bridges(wg.seed, (-15_000, 15_000), (-15_000, 15_000));
+        let b = all.iter().find(|b| b.kind == Way::Rope).unwrap();
+        let mid = b.a.lerp(b.b, 0.5).with_y(b.deck(0.5));
+        let world = around(&reg, &wg, mid);
+        let ropes = world.cables_near(SectionPos::containing(mid.as_i64vec3()), 0);
+        assert!(ropes.len() > 4, "{} ropes", ropes.len());
+        for c in ropes {
+            for (p, d) in [(c.a(), c.dir_a()), (c.b(), c.dir_b())] {
+                let min = p - d.vec().as_i64vec3();
+                let mut tied = false;
+                let cell = crate::lattice::WorldBox { min, max: min + 1 };
+                world.query(&reg, cell, |_, b| {
+                    tied |= cable::exits_of(&reg, &b, CableKind::Rope)
+                        .is_some_and(|e| e.contains(&(p, d)));
+                });
+                assert!(tied, "{c:?} isn't tied at {p}");
+            }
+        }
+    }
+
+    /// Crystals come in every colour, but mostly one to an island.
+    #[test]
+    fn crystals_vary_from_island_to_island() {
+        let isles = Isles::near(55, (-30_000, 30_000), (-30_000, 30_000)).0;
+        let mut seen: std::collections::HashMap<Colour, usize> = Default::default();
+        let mut plain = 0;
+        let crystal: Vec<_> = isles.iter().filter(|i| i.kind == Isle::Crystal).collect();
+        for i in &crystal {
+            *seen.entry(i.gem).or_default() += 1;
+            let own = (0..200).filter(|&h| i.crystal(mix(h)) == i.gem).count();
+            plain += (own > 150) as usize;
+            for h in 0..50 {
+                assert!(colour::is_crystal(i.crystal(mix(h))));
+            }
+        }
+        assert_eq!(seen.len(), colour::CRYSTALS.len(), "{seen:?}");
+        assert!(
+            seen.values().all(|&n| 2 * n < crystal.len()),
+            "mostly one: {seen:?}"
+        );
+        assert!(plain * 4 > crystal.len() * 3 && plain < crystal.len());
+    }
+
     /// Fungi of every size keep within a feature's reach (sections further
     /// off don't look for them), and branch.
     #[test]
@@ -2387,7 +3428,9 @@ mod tests {
         let (mut sea, mut land) = (0, 0);
         for k in 0..4000 {
             let (x, z) = ((k % 63) * 400 - 12_000, (k / 63) * 400 - 12_000);
-            let (h, kind, _) = hell_ground(wg.seed, x, z);
+            let Land {
+                height: h, kind, ..
+            } = hell_ground(wg.seed, x, z);
             kinds.insert(format!("{kind:?}"));
             if h < LAVA_LEVEL { sea += 1 } else { land += 1 }
         }
@@ -2401,7 +3444,8 @@ mod tests {
         eprintln!("{g:?}");
         let foot = g.at + g.fall * (g.r + 5.0);
         let world = {
-            let p = I64Vec3::new(foot.x as i64, LAVA_LEVEL + 60, foot.y as i64);
+            let foot = foot.floor().as_i64vec2();
+            let p = I64Vec3::new(foot.x, LAVA_LEVEL + 60, foot.y);
             let pos = SectionPos::containing(p);
             let mut w = crate::world::World::new();
             w.insert_section(pos, wg.generate(&reg, pos));
@@ -2409,6 +3453,68 @@ mod tests {
             w
         };
         drop(world);
+    }
+
+    /// The ground of the depths is in patches, not specks: hardly a stud
+    /// differs in colour from all those round it. And lava has its bank.
+    #[test]
+    fn the_depths_arent_speckled() {
+        for seed in [55, 7] {
+            let at = |x: i64, z: i64| {
+                let l = hell_ground(seed, 10 * x + 5, 10 * z + 5);
+                (l.height < LAVA_LEVEL, l.top)
+            };
+            let (mut specks, mut bare) = (0, 0);
+            const COUNT: i64 = 20_000;
+            for k in 0..COUNT {
+                let h = hash2(9, k, 0);
+                let (x, z) = ((h % 6000) as i64 - 3000, (h >> 20) as i64 % 6000 - 3000);
+                let (lava, top) = at(x, z);
+                let beside = [(1, 0), (-1, 0), (0, 1), (0, -1)].map(|(i, j)| at(x + i, z + j));
+                specks += beside.iter().all(|b| *b != (lava, top)) as i64;
+                // Right by the lava there's nothing but what it's burnt.
+                let shore = !lava && beside.iter().any(|b| b.0);
+                bare += (shore && matches!(top, colour::ASH | colour::DARK_RED)) as i64;
+            }
+            assert!(specks * 250 < COUNT, "seed {seed}: {specks} specks");
+            assert_eq!(bare, 0, "seed {seed}");
+        }
+    }
+
+    /// One kind of ground gives way to another by way of what's between:
+    /// ash and crimson ground never meet.
+    #[test]
+    fn burnt_ground_blends() {
+        let mut between = 0;
+        for z in (-20_000..20_000).step_by(410) {
+            let tops = (-2000..2000).map(|x| hell_land(55, 10 * x, z, 40).top);
+            let tops: Vec<Colour> = tops.collect();
+            for w in tops.windows(2) {
+                let pair = |a, b| w == [a, b] || w == [b, a];
+                assert!(!pair(colour::ASH, colour::DARK_RED));
+                assert!(!pair(colour::ASH, colour::OBSIDIAN));
+                between += pair(colour::ASH, colour::SCORCHED) as usize;
+            }
+        }
+        assert!(between > 20, "{between}");
+    }
+
+    /// From far off the depths are the same land: as high, and mostly of
+    /// the same colours.
+    #[test]
+    fn far_depths_match() {
+        for cell in [20, 40, 80, 160] {
+            let (mut same, mut n) = (0, 0);
+            for k in 0..3000 {
+                let h = hash2(4, k, 1);
+                let (x, z) = ((h % 40_000) as i64, (h >> 20) as i64 % 40_000);
+                let (near, far) = (hell_ground(55, x, z), hell_land(55, x, z, cell));
+                assert!((near.height - far.height).abs() < 130, "{near:?} {far:?}");
+                n += 1;
+                same += (near.top == far.top) as i32;
+            }
+            assert!(same * 10 > n * 7, "cell {cell}: {same} of {n}");
+        }
     }
 
     /// The spout of a crag has rock or lava on both sides, as far as it

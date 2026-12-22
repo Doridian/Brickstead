@@ -10,6 +10,7 @@ use superbrick_common::encode::{SectionMeta, encode};
 use superbrick_common::lattice::{SECTION_SIZE, SectionPos};
 use superbrick_common::shape::ShapeRegistry;
 use superbrick_common::worldgen::WorldGen;
+use superbrick_common::worldgen::realms::Layer;
 
 #[derive(Default)]
 struct Stats {
@@ -95,4 +96,39 @@ fn main() {
     );
     surface.print("surface");
     buried.print("buried");
+    // The sky and the depths: every section that's streamed.
+    for (layer, name) in [(Layer::Sky, "sky"), (Layer::Hell, "depths")] {
+        let (mut full, mut empty, mut empty_time) = (Stats::default(), 0, Duration::ZERO);
+        let t = Instant::now();
+        let columns =
+            (-3 * radius..3 * radius).flat_map(|z| (-3 * radius..3 * radius).map(move |x| (x, z)));
+        let mut bounds_time = Duration::ZERO;
+        for (x, z) in columns {
+            let t = Instant::now();
+            let (lo, hi) = wg.layer_bounds(layer, x, z);
+            bounds_time += t.elapsed();
+            for y in lo..=hi {
+                let t = Instant::now();
+                let section = wg.generate(&reg, SectionPos(IVec3::new(x, y, z)));
+                let took = t.elapsed();
+                if section.is_empty() {
+                    empty += 1;
+                    empty_time += took;
+                    continue;
+                }
+                full.sections += 1;
+                full.bricks += section.len();
+                full.max_bricks = full.max_bricks.max(section.len());
+                full.gen_time += took;
+            }
+        }
+        let n = (6 * radius * 6 * radius) as f64;
+        full.print(name);
+        println!(
+            "          {empty} empty ones in {:.1} ms, bounds {:.3} ms a column, {:.2} ms a column in all",
+            empty_time.as_secs_f64() * 1e3,
+            bounds_time.as_secs_f64() * 1e3 / n,
+            t.elapsed().as_secs_f64() * 1e3 / n,
+        );
+    }
 }

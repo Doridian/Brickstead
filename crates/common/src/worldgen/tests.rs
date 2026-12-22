@@ -47,9 +47,10 @@ fn golden() {
         hash ^= fnv1a(&blob(&reg, &wg, pos)).rotate_left(offset.x as u32);
     }
     // A volcano's crater, a lava lake far down, an overhanging cliff,
-    // an arch, a flooded cave under the sea, a rope bridge, an island,
-    // the depths, fungus down there, and where a great island's river
-    // pours off its edge.
+    // an arch, a flooded cave under the sea, a rope bridge, crystals on an
+    // island, the depths, fungus down there, where a great island's river
+    // pours off its edge, and two bridges between islands: hung, and an
+    // arch.
     for (k, p) in [
         I64Vec3::new(-5948, 600, -26863),
         I64Vec3::new(-13211, -2600, -19559),
@@ -57,10 +58,12 @@ fn golden() {
         I64Vec3::new(-9100, 0, 10950),
         I64Vec3::new(-5735, -708, -703),
         I64Vec3::new(-6010, 55, -4071),
-        I64Vec3::new(1500, 53_260, -4400),
+        I64Vec3::new(-5435, 54_580, -3055),
         I64Vec3::new(-5400, -51_260, -7900),
-        I64Vec3::new(2805, -51_300, 4685),
-        I64Vec3::new(5389, 54_342, -11064),
+        I64Vec3::new(-6095, -51_224, -5405),
+        I64Vec3::new(11_200, 55_184, -13_640),
+        I64Vec3::new(641, 55_052, -3215),
+        I64Vec3::new(-4848, 53_309, 7),
     ]
     .into_iter()
     .enumerate()
@@ -68,9 +71,9 @@ fn golden() {
         let pos = SectionPos::containing(p);
         hash ^= fnv1a(&blob(&reg, &wg, pos)).rotate_left(11 + k as u32);
     }
-    assert_eq!(GEN_VERSION, 38);
+    assert_eq!(GEN_VERSION, 39);
     assert_eq!(
-        hash, 0x263e_1112_284e_094c,
+        hash, 0x2aa4_49cd_5935_cd09,
         "worldgen output changed: {hash:#x}"
     );
 }
@@ -440,7 +443,7 @@ fn every_biome_has_its_features() {
         ("cone_2x2", crate::colour::SNOW, "a pine"),
         ("round_brick_2x2", crate::colour::SNOW, "a snowman"),
         ("round_brick_2x2", crate::colour::GREEN, "a cactus"),
-        ("palm_leaf", crate::colour::GREEN, "a palm"),
+        ("palm_leaf", crate::colour::LEAF, "a palm"),
         ("dome_4x4", crate::colour::RED, "a mushroom"),
         ("coral_fan", crate::colour::CORAL, "a reef"),
         ("seaweed", crate::colour::GREEN, "seaweed"),
@@ -596,8 +599,7 @@ fn the_mine_by_spawn_is_furnished() {
         "no rails: {kinds:?}"
     );
     assert!(
-        has("crystal_1x1", crate::colour::CRYSTAL_PINK)
-            || has("crystal_1x1", crate::colour::CRYSTAL_BLUE),
+        (crate::colour::CRYSTALS.iter()).any(|&c| has("crystal_1x1", c)),
         "no crystals: {kinds:?}"
     );
     // The way in is open to the sky: at the entrance there's no ground

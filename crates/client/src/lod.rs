@@ -11,7 +11,7 @@ use glam::{DVec2, DVec3, IVec2, IVec3};
 use superbrick_common::colour::{BARK, ROCK, SOIL};
 use superbrick_common::lattice::SECTION_SIZE;
 use superbrick_common::shape::Colour;
-use superbrick_common::worldgen::realms::{self, Isles, Layer};
+use superbrick_common::worldgen::realms::{self, Isles, Layer, Sheet};
 use superbrick_common::worldgen::{Tree, WorldGen, rocks_in, towns, trees_in};
 
 use crate::mesh::{Quad, SectionMesh, pack_pos};
@@ -176,7 +176,7 @@ pub fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
             let x = ox + (i as i64 - 1) * cell + cell / 2;
             let z = oz + (j as i64 - 1) * cell + cell / 2;
             if hell {
-                let (h, top, side) = realms::hell_far(wg.seed(), x, z);
+                let (h, top, side) = realms::hell_far(wg.seed(), x, z, cell);
                 heights[j * B + i] = (h + cell / 2).div_euclid(cell);
                 tops[j * B + i] = top.0;
                 sides[j * B + i] = side.0;
@@ -394,23 +394,46 @@ fn sky_mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
         mesh: SectionMesh::default(),
     };
     // The slabs of each cell, with a one-cell border, from and to in
-    // cells, which island's they are, and whether a cave's over them.
+    // cells, which island's they are, and whether they're bare on top: a
+    // cave's over them, or it's the face of a cliff.
     const B: i64 = CELLS as i64 + 2;
-    let slabs: Vec<Vec<(i32, i32, usize, bool)>> = (0..B * B)
+    let ground: Vec<Vec<Sheet>> = (0..B * B)
         .map(|k| {
             let at = |o: i64, i: i64| o + (i - 1) * cell + cell / 2;
-            isles
-                .at(at(ox, k % B), at(oz, k / B))
-                .into_iter()
+            isles.at(at(ox, k % B), at(oz, k / B))
+        })
+        .collect();
+    let slabs: Vec<Vec<(i32, i32, usize, bool)>> = (0..B * B)
+        .map(|k| {
+            let sheets = ground[k as usize].iter();
+            sheets
                 .map(|s| {
                     let lo = (s.bottom + cell / 2).div_euclid(cell);
                     let hi = (s.top + cell / 2).div_euclid(cell).max(lo + 1);
-                    (lo as i32, hi as i32, s.of, s.cave)
+                    let steep = [k - 1, k + 1, k - B, k + B].iter().any(|&k| {
+                        let beside = ground.get(k as usize).into_iter().flatten();
+                        s.steep(beside, cell)
+                    });
+                    (lo as i32, hi as i32, s.of, s.cave || steep)
                 })
                 .collect()
         })
         .collect();
-    let Some(base) = slabs.iter().flatten().map(|s| s.0).min() else {
+    // Bridges, each box in the node its middle's in.
+    let mut spans = Vec::new();
+    if key.level <= TREE_LEVEL {
+        for bridge in realms::bridges(wg.seed(), (ox, ox + size), (oz, oz + size)) {
+            spans.extend(bridge.boxes().filter(|(a, b, _)| {
+                let mid = (*a + *b) / 2.0;
+                (ox..ox + size).contains(&(mid.x as i64))
+                    && (oz..oz + size).contains(&(mid.z as i64))
+            }));
+        }
+    }
+    let lowest = spans
+        .iter()
+        .map(|(a, ..)| (a.y as i64).div_euclid(cell) as i32);
+    let Some(base) = slabs.iter().flatten().map(|s| s.0).chain(lowest).min() else {
         return empty(cell as f32);
     };
     let at = |i: i64, j: i64| &slabs[((j + 1) * B + i + 1) as usize];
@@ -476,13 +499,13 @@ fn sky_mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
     // Tops and undersides, merged along x.
     for j in 0..n {
         for i in 0..n {
-            for &(lo, hi, of, cave) in at(i, j) {
+            for &(lo, hi, of, bare) in at(i, j) {
                 let (turf, rock) = isles.colours(of);
-                let turf = if cave { rock } else { turf };
+                let turf = if bare { rock } else { turf };
                 for (level, face, colour, top) in [(hi, 2, turf, true), (lo, 3, rock, false)] {
                     let same = |i: i64| {
                         at(i, j).iter().any(|s| {
-                            (s.2, s.3) == (of, cave) && level == if top { s.1 } else { s.0 }
+                            (s.2, s.3) == (of, bare) && level == if top { s.1 } else { s.0 }
                         })
                     };
                     if i > 0 && same(i - 1) {
@@ -531,6 +554,22 @@ fn sky_mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
         }
     }
     if key.level <= TREE_LEVEL {
+        let mut cuboid = |a: DVec3, b: DVec3, c: Colour| {
+            let o = DVec3::new(ox as f64, base as f64 * cell as f64, oz as f64);
+            let r = |v: DVec3| ((v - o) / unit as f64).round().as_ivec3();
+            let lo = r(a).clamp(IVec3::ZERO, IVec3::splat(1000));
+            let hi = r(b).max(lo + 1).min(IVec3::splat(1023));
+            let (p, s) = (lo, hi - lo);
+            quad([p.x, hi.y, p.z], s.z, s.x, 2, c);
+            quad([p.x, p.y, p.z], s.z, s.x, 3, c);
+            quad([hi.x, p.y, p.z], s.y, s.z, 0, c);
+            quad([p.x, p.y, p.z], s.y, s.z, 1, c);
+            quad([p.x, p.y, hi.z], s.x, s.y, 4, c);
+            quad([p.x, p.y, p.z], s.x, s.y, 5, c);
+        };
+        for (a, b, c) in spans {
+            cuboid(a, b, c);
+        }
         realms::sky_features(wg.seed(), (ox, ox + size), (oz, oz + size), |f| {
             if !(ox..ox + size).contains(&(f.at.x as i64))
                 || !(oz..oz + size).contains(&(f.at.z as i64))
@@ -538,17 +577,7 @@ fn sky_mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
                 return;
             }
             for (a, b, c) in f.boxes(key.level <= 2) {
-                let o = DVec3::new(ox as f64, base as f64 * cell as f64, oz as f64);
-                let r = |v: DVec3| ((v - o) / unit as f64).round().as_ivec3();
-                let lo = r(a).clamp(IVec3::ZERO, IVec3::splat(1000));
-                let hi = r(b).max(lo + 1).min(IVec3::splat(1023));
-                let (p, s) = (lo, hi - lo);
-                quad([p.x, hi.y, p.z], s.z, s.x, 2, c);
-                quad([p.x, p.y, p.z], s.z, s.x, 3, c);
-                quad([hi.x, p.y, p.z], s.y, s.z, 0, c);
-                quad([p.x, p.y, p.z], s.y, s.z, 1, c);
-                quad([p.x, p.y, hi.z], s.x, s.y, 4, c);
-                quad([p.x, p.y, p.z], s.x, s.y, 5, c);
+                cuboid(a, b, c);
             }
         });
     }
@@ -622,7 +651,7 @@ fn raise_towns(
 mod tests {
     use std::collections::HashSet;
 
-    use superbrick_common::colour::{GREEN, LEAF_DARK, LEAF_LIGHT};
+    use superbrick_common::colour::{LEAF, LEAF_DARK, LEAF_LIGHT};
     use superbrick_common::shape::ShapeRegistry;
 
     use super::*;
@@ -683,7 +712,7 @@ mod tests {
                 // Trees and rocks are drawn too up to `TREE_LEVEL`.
                 .filter(|q| {
                     level > TREE_LEVEL
-                        || ![LEAF_DARK, LEAF_LIGHT, GREEN, BARK, ROCK]
+                        || ![LEAF_DARK, LEAF_LIGHT, LEAF, BARK, ROCK]
                             .iter()
                             .any(|c| q.colour == c.0 as u32)
                 })
