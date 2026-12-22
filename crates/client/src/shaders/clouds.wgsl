@@ -133,7 +133,7 @@ fn light_along(dir: vec3<f32>) -> Light {
     // In space there's starlight to see their shapes by.
     out.colour += vec3(0.34, 0.33, 0.55) * g.realm.x * (1.0 - 0.6 * length(g.sun.xyz));
     let c = dot(dir, out.to);
-    out.ahead = 0.72 * sends(c, -0.12) + 0.28 * min(sends(c, 0.68), 9.0);
+    out.ahead = 0.72 * sends(c, -0.12) + 0.28 * min(sends(c, 0.68), 5.0);
     out.sky = g.sky.rgb * 0.62 + vec3(0.07) * g.sun.w + vec3(0.7, 0.75, 1.0) * g.weather.w;
     return out;
 }
@@ -218,7 +218,9 @@ fn heaps(dir: vec3<f32>, scene: f32, jitter: f32, light: Light) -> Laid {
             continue;
         }
         let step = fine * (1.0 + 0.02 * f32(i));
-        let d = density(p, inside.x, trans > 0.3);
+        // Thin round the eye: flying through one there are wisps going by,
+        // and things near enough to steer by, not a grey wall.
+        let d = density(p, inside.x, trans > 0.3) * mix(0.1, 1.0, smoothstep(150.0, 4000.0, t));
         if d > 0.003 {
             let h = (p.y - CLOUD_BASE) / 5000.0;
             let shade = shade_at(p, light.to, look);
@@ -229,7 +231,13 @@ fn heaps(dir: vec3<f32>, scene: f32, jitter: f32, light: Light) -> Laid {
             let open = exp(-max(inside.y, 0.0) * 0.55);
             let sky = light.sky * (0.34 + 0.6 * open + 0.26 * smoothstep(0.05, 0.6, h));
             // Rain clouds are dark underneath.
-            let dark = mix(1.0, 0.3, look.y * (1.0 - smoothstep(0.0, 0.9, h)));
+            let under = look.y * (1.0 - smoothstep(0.0, 0.9, h));
+            // Cloud's never as even as its edge would have it: rolls on a
+            // storm's underside, and something to see from within.
+            let q = p / PUFF_TILE;
+            let rolls = puff_at(vec3(q.x * 0.6 + q.z * 0.2, q.y * 0.5, q.z * 0.6 - q.x * 0.2)).r;
+            let uneven = clamp(0.5 + (rolls - 0.5) * 1.9, 0.0, 1.0);
+            let dark = mix(1.0, 0.26, under) * mix(1.0, 0.45 + 1.1 * uneven, 0.35 + 0.65 * under);
             // (Storm clouds hold more water.)
             let a = 1.0 - exp(-d * CLOUD_SIGMA * (1.0 + look.y) * step);
             out.col += trans * a * (light.colour * sun + sky) * dark;
