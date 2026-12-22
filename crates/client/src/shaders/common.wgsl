@@ -55,8 +55,7 @@ struct Globals {
     // The latest strike: where it hit (camera-relative); w: its bolt's
     // seed, 0 when none shows.
     bolt: vec4<f32>,
-    // The camera in the clouds' field: x and z drifted with the wind, y
-    // its height (world units). w: seconds (wrapping).
+    // y: the camera's height (world units), for the clouds.
     cloud_cam: vec4<f32>,
     // The weather grid: first point (camera-relative x, z), units between
     // points, points along a side.

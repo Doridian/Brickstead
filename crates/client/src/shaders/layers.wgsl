@@ -1,0 +1,48 @@
+// What the clouds' passes share besides the globals (`Layers` in
+// sky_gpu.rs).
+
+struct Layers {
+    // xz: the camera in the heaps' field, drifted with the wind (wraps).
+    // y: how high over their base the tallest reach.
+    field: vec4<f32>,
+    // The camera (x, z) in the cirrus' field, then in the puffs'.
+    high: vec4<f32>,
+    // How far (wrapping at 1) the billows have risen, and the aurora moved.
+    glide: vec4<f32>,
+    // The sun on screen, from the top left corner; z: how strong its rays
+    // are, 0 for none.
+    sun_at: vec4<f32>,
+    // x: how many caps.
+    counts: vec4<f32>,
+    // The caps over mountain tops: middle (camera-relative) and thickness.
+    caps: array<vec4<f32>, 16>,
+    // Their half widths across the wind, half heights, and a number to
+    // shape them.
+    sizes: array<vec4<f32>, 16>,
+};
+@group(2) @binding(3) var<uniform> layers: Layers;
+
+// Distances are kept in these, so they fit in half floats; the sky's is
+// `SKY_FAR`.
+const FAR_UNIT = 32.0;
+const SKY_FAR = 1.9e6;
+
+// How far what's at depth `d` is along the ray through `clip` (nothing is
+// at depth 0).
+fn scene_far(clip: vec2<f32>, d: f32) -> f32 {
+    if d <= 0.0 {
+        return SKY_FAR;
+    }
+    let p = g.inv_view_proj * vec4(clip, d, 1.0);
+    return min(length(p.xyz / p.w), 0.5 * SKY_FAR);
+}
+
+// How high over their base heaps reach where the sky's this covered.
+fn heap_height(cover: f32) -> f32 {
+    return mix(5000.0, 15000.0, smoothstep(0.1, 1.0, cover));
+}
+
+fn sun_colour() -> vec3<f32> {
+    let low = smoothstep(-0.05, 0.3, normalize(g.sun_dir.xyz).y);
+    return mix(vec3(1.0, 0.55, 0.25), vec3(1.0, 0.96, 0.88), low);
+}
