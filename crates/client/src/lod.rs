@@ -1015,8 +1015,13 @@ mod tests {
     #[test]
     fn towns_stand_in_the_distance() {
         let wg = WorldGen::new(1, &ShapeRegistry::builtin());
-        let t = towns::town(1, 0, 0);
-        let t = t.as_ref().as_ref().expect("a town by spawn");
+        // (A station: its whole square's paved.)
+        let near = (-20..=20).flat_map(|z| (-20..=20).map(move |x| (x, z)));
+        let t = near
+            .map(|(x, z)| towns::town(1, x, z))
+            .find(|t| (t.as_ref().as_ref()).is_some_and(|t| t.kind == towns::Kind::Station))
+            .expect("a station");
+        let t = t.as_ref().as_ref().expect("a station");
         let span = SECTION_SIZE as i64;
         let key = LodKey {
             layer: Layer::Ground,

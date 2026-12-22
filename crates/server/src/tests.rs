@@ -1570,13 +1570,14 @@ fn lit(msgs: &[ServerMsg], lamps: &mut HashSet<[i64; 3]>, pipes: &mut HashSet<[i
     }
 }
 
-/// The server lights the spawn city's solar street lights at night and
+/// The server lights a city's solar street lights at night and
 /// tells the players; at noon they're off (the sun's up, but the lamps
 /// are lit then too: they have power all day).
 #[test]
 fn the_server_lights_street_lights() {
-    let mut server = Server::new(0x5eed, None);
-    let a = join(&mut server, DVec3::new(1160.0, 100.0, 1160.0));
+    let mut server = Server::new(1, None);
+    let (x, z) = (-30_000, -52_000);
+    let a = join(&mut server, DVec3::new(x as f64, 100.0, z as f64));
     a.send(ClientMsg::Chat("/time midnight".into())).unwrap();
     let (mut lamps, mut pipes) = (HashSet::new(), HashSet::new());
     for _ in 0..200 {
@@ -1585,7 +1586,7 @@ fn the_server_lights_street_lights() {
     }
     let city = lamps
         .iter()
-        .filter(|p| (640..1700).contains(&p[0]) && (640..1700).contains(&p[2]))
+        .filter(|p| (p[0] - x).abs() < 1000 && (p[2] - z).abs() < 1000)
         .count();
     assert!(city >= 30, "only {city} city lamps lit");
 }

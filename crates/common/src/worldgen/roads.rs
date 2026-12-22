@@ -9,8 +9,8 @@
 //! through hills and crosses low ground and inlets on a causeway; the land
 //! eases back to its own height either side. Roads are part of the
 //! surface (`surface_height`), so far terrain, trees and caves see them,
-//! and paved with tiles on top: asphalt with lane markings between cities
-//! and towns, a dirt lane between villages.
+//! and paved with tiles on top: asphalt with lane markings into cities and
+//! between paved towns, a dirt lane between villages.
 //!
 //! Like towns, a road is planned from its two towns alone, so any section
 //! can ask which roads reach it.
@@ -61,9 +61,10 @@ const STEEPEST: i64 = STEP;
 /// Kinds of road, widest first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Class {
-    /// Between two cities: six lanes' worth, with lamps.
+    /// From a city to the next, or to a harbour or paved town by it: six
+    /// lanes' worth, with lamps.
     Freeway,
-    /// Between paved towns.
+    /// Between paved towns, and from a city to a village or the like.
     Road,
     /// To a village, a castle or a magical town: a dirt lane.
     Lane,
@@ -247,7 +248,7 @@ impl Road {
     }
 }
 
-/// A town's cell, and whether it's the road to the nearest city ahead.
+/// A town's cell, and whether it's the freeway from there.
 type Key = (u64, i64, i64, bool);
 type Cache = RefCell<Map<Key, Rc<Option<Road>>>>;
 type Drafts = RefCell<Map<Key, Rc<Draft>>>;
@@ -264,7 +265,7 @@ thread_local! {
 const REACH: i64 = 3;
 
 /// Where roads that can reach town cell (tx, tz) start: (cell, whether
-/// it's the one between cities).
+/// it's the freeway from there).
 fn sources(seed: u64, tx: i64, tz: i64) -> impl Iterator<Item = (i64, i64, bool)> {
     // A road runs from its first town to one up to `REACH` cells further
     // on in x, and as far either way in z, staying in the cells between.
@@ -310,7 +311,7 @@ fn roads_at(seed: u64, x: i64, z: i64) -> Found {
 
 /// The road from the town in cell (tx, tz) to the nearest town ahead of
 /// it (further on in x, or in the same column further on in z), or with
-/// `city` from a city to the nearest city ahead; if it's worth building
+/// `city` to the nearest ahead that a freeway joins it to; if it's worth building
 /// and doesn't run through another town.
 fn road(seed: u64, tx: i64, tz: i64, city: bool) -> Rc<Option<Road>> {
     let key = (seed, tx, tz, city);
@@ -331,6 +332,14 @@ fn road(seed: u64, tx: i64, tz: i64, city: bool) -> Rc<Option<Road>> {
         c.insert(key, r.clone());
     });
     r
+}
+
+/// Whether a freeway joins these: cities to each other, and to the
+/// harbours and paved towns round them (most cities are too far from the
+/// next for a road of their own there).
+fn by_freeway(a: Kind, b: Kind) -> bool {
+    let busy = |k| matches!(k, Kind::City | Kind::Harbour | Kind::Station | Kind::Resort);
+    (a == Kind::City && busy(b)) || (b == Kind::City && busy(a))
 }
 
 /// The town in cell (tx, tz), or where roads come into the city there.
@@ -417,10 +426,6 @@ fn crossed(seed: u64, road: &Road) -> bool {
 fn find_road(seed: u64, tx: i64, tz: i64, city: bool) -> Option<Draft> {
     let a = end(seed, tx, tz);
     let (a, ways_a) = a.as_ref().as_ref()?;
-    let modern = |k: Kind| matches!(k, Kind::Town | Kind::City);
-    if city && !modern(a.kind) {
-        return None;
-    }
     let pa = middle(a);
     let mut best: Option<(i64, End)> = None;
     for dx in 0..=REACH {
@@ -430,7 +435,7 @@ fn find_road(seed: u64, tx: i64, tz: i64, city: bool) -> Option<Draft> {
             }
             let b = end(seed, tx + dx, tz + dz);
             let Some((t, _)) = b.as_ref() else { continue };
-            if city && !modern(t.kind) {
+            if city && !by_freeway(a.kind, t.kind) {
                 continue;
             }
             let pb = middle(t);
@@ -445,8 +450,8 @@ fn find_road(seed: u64, tx: i64, tz: i64, city: bool) -> Option<Draft> {
     }
     let (_, b) = best?;
     let (b, ways_b) = b.as_ref().as_ref().expect("a town");
-    // Between cities, the freeway does.
-    if !city && modern(a.kind) && modern(b.kind) {
+    // Where a freeway goes, that does.
+    if !city && by_freeway(a.kind, b.kind) {
         return None;
     }
     let way = |bored: bool| {
@@ -535,9 +540,10 @@ fn blocked(seed: u64, a: &Town, b: &Town, (x0, x1, z0, z1): (i64, i64, i64, i64)
 /// A road from `a` to `b`, along x first (or z first), with tunnels
 /// through hills if `bored`.
 fn plan(seed: u64, a: &Town, b: &Town, x_first: bool, bored: bool) -> Option<Road> {
-    let paved = |k: Kind| matches!(k, Kind::Town | Kind::City | Kind::Station | Kind::Resort);
+    let paved = |k: Kind| matches!(k, Kind::Station | Kind::Resort);
     let class = match (a.kind, b.kind) {
-        (Kind::Town | Kind::City, Kind::Town | Kind::City) => Class::Freeway,
+        (p, q) if by_freeway(p, q) => Class::Freeway,
+        (Kind::City, _) | (_, Kind::City) => Class::Road,
         (p, q) if paved(p) && paved(q) => Class::Road,
         _ => Class::Lane,
     };
@@ -1564,7 +1570,8 @@ pub fn pieces_in(wg: &WorldGen, x: (i64, i64), z: (i64, i64)) -> Vec<Piece> {
     out
 }
 
-/// The roads near spawn, as (class, a point on each), for tests.
+/// The roads near spawn, as (class, a point on each where it's on the
+/// ground, not on a bridge or in a tunnel), for tests.
 #[cfg(test)]
 pub fn sample(seed: u64, r: i64) -> Vec<(Class, glam::I64Vec3)> {
     let mut out = Vec::new();
@@ -1572,10 +1579,15 @@ pub fn sample(seed: u64, r: i64) -> Vec<(Class, glam::I64Vec3)> {
         for tx in -r..=r {
             for city in [false, true] {
                 if let Some(road) = road(seed, tx, tz, city).as_ref() {
+                    // (The first such from the middle of its first leg.)
                     let l = road.legs[0];
-                    let t = (l.lo + l.hi) / 2;
+                    let mid = (l.lo + l.hi) / 2;
+                    let on = (0..(l.hi - l.lo) / 2 / STEP)
+                        .flat_map(|k| [mid + k * STEP, mid - k * STEP])
+                        .map(|t| (t, l.s0 + (t - l.from).abs()))
+                        .find(|&(_, s)| road.bridge(s).is_none() && road.tunnel(s).is_none());
+                    let Some((t, s)) = on else { continue };
                     let (x, z) = if l.along_x { (t, l.at) } else { (l.at, t) };
-                    let s = l.s0 + (t - l.from).abs();
                     out.push((road.class, glam::I64Vec3::new(x, road.height(s), z)));
                 }
             }

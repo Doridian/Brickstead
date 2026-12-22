@@ -204,7 +204,7 @@ mod tests {
             }
             // (A bank's floor lies over its vault.)
             let vault = |v: i64| (v - 10 * STUD, v + 10 * STUD);
-            if !towns::hollows(wg.seed, vault(p.x), vault(p.z)).is_empty() {
+            if !city::hollows(wg.seed, vault(p.x), vault(p.z)).is_empty() {
                 continue;
             }
             let foot = boxes.iter().map(|b| b.min.y).min().unwrap();

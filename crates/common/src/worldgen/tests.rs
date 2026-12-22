@@ -50,7 +50,7 @@ fn golden() {
     // an arch, a flooded cave under the sea, a rope bridge, crystals on an
     // island, the depths, fungus down there, where a great island's river
     // pours off its edge, two bridges between islands: hung, and an
-    // arch, and a city.
+    // arch, a city, the village by spawn, and a tunnel's front.
     for (k, p) in [
         I64Vec3::new(-5948, 600, -26863),
         I64Vec3::new(-13211, -2600, -19559),
@@ -65,6 +65,8 @@ fn golden() {
         I64Vec3::new(641, 55_052, -3215),
         I64Vec3::new(-4848, 53_309, 7),
         I64Vec3::new(5400, -60, 32_400),
+        I64Vec3::new(2700, 110, 1500),
+        I64Vec3::new(-20_500, 200, 2700),
     ]
     .into_iter()
     .enumerate()
@@ -74,7 +76,7 @@ fn golden() {
     }
     assert_eq!(GEN_VERSION, 49);
     assert_eq!(
-        hash, 0x3a2a_1f12_c940_0a72,
+        hash, 0xb641_4ac2_e144_f94f,
         "worldgen output changed: {hash:#x}"
     );
 }
@@ -627,8 +629,8 @@ fn the_mine_by_spawn_is_furnished() {
 }
 
 /// Every kind of town turns up, fits its flattened ground without
-/// overlapping anything, and hangs together on natural ground; the city
-/// by spawn has a bank with gold in its vault.
+/// overlapping anything, and hangs together on natural ground; by spawn
+/// there's a village.
 #[test]
 fn every_kind_of_town_stands() {
     let reg = ShapeRegistry::builtin();
@@ -645,19 +647,19 @@ fn every_kind_of_town_stands() {
                 {
                     found.push((t.kind, tx, tz));
                 }
-                if found.len() == 7 {
+                if found.len() == 6 {
                     break 'search;
                 }
             }
         }
     }
-    assert_eq!(found.len(), 7, "only {found:?}");
+    assert_eq!(found.len(), 6, "only {found:?}");
     let spawn_town = towns::town(SEED, 0, 0);
-    assert!(spawn_town.is_some(), "no town by spawn");
+    let spawn_town = spawn_town.as_ref().as_ref().expect("a town by spawn");
+    assert_eq!(spawn_town.kind, towns::Kind::Village);
     for (kind, tx, tz) in found {
         let t = towns::town(SEED, tx, tz);
         let t = t.as_ref().as_ref().unwrap();
-        let mut gold = 0;
         for (i, j) in [(1, 1), (3, 1), (1, 3), (3, 3)] {
             let (x, z) = (t.x0 + i * t.size / 4, t.z0 + j * t.size / 4);
             let (world, bottom) = build_around(&reg, &wg, x, z);
@@ -668,9 +670,6 @@ fn every_kind_of_town_stands() {
                     let near =
                         (p.x - x).abs() < 500 && (p.z - z).abs() < 500 && p.y >= bottom + SIZE;
                     if near && !b.flags.contains(BrickFlags::NATURAL) {
-                        if b.kind.colour == crate::colour::GOLD && p.y < t.ground {
-                            gold += 1;
-                        }
                         built.push(crate::world::Brick {
                             kind: b.kind,
                             pos: p,
@@ -697,9 +696,6 @@ fn every_kind_of_town_stands() {
                     .map(|b| (reg.get(b.kind.shape).unwrap().name.clone(), b.pos))
                     .collect::<Vec<_>>())
             );
-        }
-        if kind == towns::Kind::Town && (tx, tz) == (0, 0) {
-            assert!(gold > 10, "only {gold} gold under the city");
         }
     }
 }
@@ -768,12 +764,16 @@ fn roads_join_towns() {
         found.iter().any(|r| r.0 == roads::Class::Freeway),
         "no freeway: {found:?}"
     );
-    // (Off bridges, where the land is the road.)
+    // (But for a few where another crosses, or it's by a bridge's end.)
     let on_land: Vec<_> = found
         .iter()
         .filter(|(_, p)| wg.surface_height(p.x, p.z) == p.y)
         .collect();
-    assert!(on_land.len() * 4 >= found.len() * 3, "{found:?}");
+    assert!(
+        on_land.len() * 10 >= found.len() * 9,
+        "{} of {found:?}",
+        on_land.len()
+    );
     for &&(class, p) in on_land.iter().take(6) {
         let (world, bottom) = build_around(&reg, &wg, p.x, p.z);
         let mut built = Vec::new();
@@ -855,13 +855,15 @@ fn bridges_stand() {
     }
 }
 
-/// Every lamp built in the spawn city and on a lighthouse has the solar
+/// In a big city on seed 1 (as in the city's own tests).
+const IN_CITY: (i64, i64) = (-30_000, -52_000);
+
+/// Every lamp built in a city and on a lighthouse has the solar
 /// panels and batteries to stay lit all day and night (§5.2).
 #[test]
 fn built_lamps_have_power() {
     use crate::power;
     let reg = ShapeRegistry::builtin();
-    let wg = WorldGen::new(SEED, &reg);
     let roles = power::Roles::new(&reg);
     // A sun up from 6:00 to 18:00, strongest at noon.
     let sun = |day: f64| {
@@ -872,10 +874,11 @@ fn built_lamps_have_power() {
             0.0
         }
     };
-    for (what, x, z, at_least) in [
-        ("the city", 1160, 1160, 30),
-        ("the lighthouse", 480, 3360, 2),
+    for (what, seed, (x, z), at_least) in [
+        ("the city", 1, IN_CITY, 30),
+        ("the lighthouse", SEED, (480, 3360), 2),
     ] {
+        let wg = WorldGen::new(seed, &reg);
         let (world, _) = build_around(&reg, &wg, x, z);
         let parts: Vec<power::Part> = world
             .sections()
@@ -884,8 +887,14 @@ fn built_lamps_have_power() {
             })
             .collect();
         let (of, nets) = power::networks(&parts, |_| true);
+        // (Not those by its edge, whose panels may be over that.)
+        let edge = |p: i64, at: i64| {
+            let from = (at.div_euclid(SIZE) - 1) * SIZE;
+            (from + 2 * STUD..from + 3 * SIZE - 2 * STUD).contains(&p)
+        };
         let lamps: Vec<usize> = (0..parts.len())
             .filter(|&i| parts[i].role == power::Role::Lamp)
+            .filter(|&i| edge(parts[i].pos.x, x) && edge(parts[i].pos.z, z))
             .collect();
         assert!(
             lamps.len() >= at_least,
@@ -988,8 +997,7 @@ fn panelled() -> Vec<Panelled> {
         .expect("a freeway")
         .1;
     vec![
-        // (As in the city's own tests.)
-        ("a city", 1, (-30_000, -52_000), 3, 200),
+        ("a city", 1, IN_CITY, 3, 200),
         ("a station", SEED, town(towns::Kind::Station), 1, 96),
         ("a harbour", SEED, town(towns::Kind::Harbour), 1, 18),
         ("a freeway", SEED, (freeway.x, freeway.z), 2, 36),
@@ -998,15 +1006,15 @@ fn panelled() -> Vec<Panelled> {
 }
 
 /// What `built` gives has the same electrical parts as the whole
-/// section, around the spawn city and a lighthouse.
+/// section, in a city and around a lighthouse.
 #[test]
 fn built_has_the_parts_of_generate() {
     use crate::power;
     let reg = ShapeRegistry::builtin();
-    let wg = WorldGen::new(SEED, &reg);
     let roles = power::Roles::new(&reg);
     let mut found = 0;
-    for (x, z) in [(1160, 1160), (480, 3360)] {
+    for (seed, (x, z)) in [(1, IN_CITY), (SEED, (480, 3360))] {
+        let wg = WorldGen::new(seed, &reg);
         let c = SectionPos::containing(I64Vec3::new(x, 0, z)).0;
         for dz in -1..=1 {
             for dx in -1..=1 {
