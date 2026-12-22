@@ -1256,7 +1256,8 @@ fn balcony(i: i64, len: i64) -> bool {
 
 /// A row of plates that stick out `out` studs from the front of a wall
 /// (whose outside is at `z`) in place of a course of it: two studs wide
-/// each, of these colours in turn.
+/// each, of these colours in turn. They're on top of the course's three
+/// plates if `high`, else at the bottom.
 fn ledge(
     b: &mut Build,
     (x, y, z): (i64, i64, i64),
@@ -1264,12 +1265,22 @@ fn ledge(
     out: i64,
     c: [Colour; 2],
     wall: Colour,
+    high: bool,
 ) {
+    let own = if high { 2 * PLATE } else { 0 };
     for k in 0..n / 2 {
         let c = c[(k % 2) as usize];
-        b.fill(x + 2 * k * STUD, y, z - out * STUD, 2, out + 1, true, c);
+        b.fill(
+            x + 2 * k * STUD,
+            y + own,
+            z - out * STUD,
+            2,
+            out + 1,
+            true,
+            c,
+        );
     }
-    for up in [PLATE, 2 * PLATE] {
+    for up in [0, PLATE, 2 * PLATE].into_iter().filter(|&up| up != own) {
         b.fill(x, y + up, z, n, 1, true, wall);
     }
 }
@@ -1297,6 +1308,14 @@ fn raise(b: &mut Build, ground: i64, body: &Body) {
             TILES,
             floor,
         );
+        let gate = match body.make {
+            Make::Hall(_) if body.gable.is_none() => 6,
+            Make::Storeys(_) if body.door == Door::None => 0,
+            _ => 2,
+        };
+        if gate > 0 {
+            towns::sill(b, (x, y, z), w, gate, floor);
+        }
     }
     match body.make {
         Make::Cottage => {
@@ -1377,7 +1396,16 @@ fn raise(b: &mut Build, ground: i64, body: &Body) {
     storey(b, y, &wall(true), over(0));
     if let Door::Shop(c) = body.door {
         let at = (x + STUD, y + 5 * COURSE, z);
-        ledge(b, at, (w - 2) / 2 * 2, 2, [c, colour::WHITE], look.wall);
+        // (High, for people to walk under.)
+        ledge(
+            b,
+            at,
+            (w - 2) / 2 * 2,
+            2,
+            [c, colour::WHITE],
+            look.wall,
+            true,
+        );
     }
     // The storeys over it are all alike but for the last one's roof.
     if n > 1 {
@@ -1387,7 +1415,7 @@ fn raise(b: &mut Build, ground: i64, body: &Body) {
         if wall.balconies {
             for i in (0..w).filter(|&i| balcony(i, w) && (i - 2) % 8 == 0) {
                 let at = (x + i * STUD, y + STOREY, z);
-                ledge(b, at, 4, 2, [look.trim; 2], look.wall);
+                ledge(b, at, 4, 2, [look.trim; 2], look.wall, false);
                 let (fx, fy) = (x + i * STUD, y + STOREY + PLATE);
                 b.put("fence_1x4", fx, fy, z - 2 * STUD, 0, look.trim);
             }

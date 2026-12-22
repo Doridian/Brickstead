@@ -618,6 +618,14 @@ pub(super) fn deck(b: &mut Build, x: i64, y: i64, z: i64, w: i64, d: i64, c: Col
     b.fill(x + ox, y, z + oz, w - sx, d - sz, true, c);
 }
 
+/// The floor in a doorway `gate` studs wide, in the middle of a front `w`
+/// long whose corner is at `x`, `z`.
+pub(super) fn sill(b: &mut Build, (x, y, z): (i64, i64, i64), w: i64, gate: i64, c: Colour) {
+    let x = x + (w - gate) / 2 * STUD;
+    let mut mask = vec![true; gate as usize];
+    b.cover(x, y, z, gate, 1, &mut mask, "tile", TILES, c);
+}
+
 /// One course of a one-stud wall round `w` × `d` studs: windows (`glass`)
 /// two studs wide every four, away from the corners, if asked; a doorway
 /// two studs wide in the middle of the front (low z) if asked.
@@ -721,6 +729,7 @@ fn building(
             TILES,
             f,
         );
+        sill(b, (x, y, z), w, 2, f);
     }
     for s in 0..storeys {
         let fy = y + s * STOREY;
@@ -1557,6 +1566,7 @@ fn cottage(
         TILES,
         floor,
     );
+    sill(b, (x, y, z), w, 2, floor);
     for c in 0..5 {
         let window = (c == 2 || c == 3).then_some(colour::GLASS);
         wall_course(b, (x, y + c * COURSE, z), (w, d), wall, window, true);
@@ -1768,6 +1778,7 @@ fn harbour(wg: &WorldGen, b: &mut Build, t: &Town) {
                 TILES,
                 floor,
             );
+            sill(b, (x, y, z), w, 2, floor);
             for c in 0..6 {
                 let window = (c == 2 || c == 3).then_some(colour::GLASS);
                 // (No doorway over the door.)

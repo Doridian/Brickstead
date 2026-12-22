@@ -335,15 +335,12 @@ impl FlyController {
         let mut climbed = 0.0;
         let (mut moved, blocked, by) = physics::sweep_by(t, body, step);
         // Walk (or swim) up a ledge instead of into it.
-        if (self.on_ground || wet) && (blocked[0] || blocked[2]) {
-            let (up, _) = physics::sweep(t, body, DVec3::Y * STEP);
-            let raised = body.translate(up);
-            let (across, _) = physics::sweep(t, raised, step);
-            let (down, _) = physics::sweep(t, raised.translate(across), -up);
-            if across.length_squared() > moved.length_squared() + 1e-9 {
-                moved = up + across + down;
-                climbed = moved.y;
-            }
+        if (self.on_ground || wet)
+            && (blocked[0] || blocked[2])
+            && let Some(over) = step_up(t, body, step, moved)
+        {
+            moved = over;
+            climbed = moved.y;
         }
         // Still held up by a construct: push it.
         let short = (step - moved).with_y(0.0);
@@ -411,9 +408,72 @@ impl FlyController {
     }
 }
 
+/// How `body` goes by `step` if it steps up onto what's in its way, where
+/// that gets it further than `moved`. (A plate at a time: under a low
+/// lintel there's no room to go up higher than it takes.)
+fn step_up(t: &Terrain, body: Aabb, step: DVec3, moved: DVec3) -> Option<DVec3> {
+    let far = |v: DVec3| v.with_y(0.0).length_squared();
+    let mut best = None;
+    for rise in [STEP / 3.0, STEP * 2.0 / 3.0, STEP] {
+        let (up, _) = physics::sweep(t, body, DVec3::Y * rise);
+        let raised = body.translate(up);
+        let (across, _) = physics::sweep(t, raised, step);
+        let (down, _) = physics::sweep(t, raised.translate(across), -up);
+        if far(across) > far(best.unwrap_or(moved)) + 1e-9 {
+            best = Some(up + across + down);
+        }
+    }
+    best
+}
+
 #[cfg(test)]
 mod tests {
+    use glam::I64Vec3;
+    use superbrick_common::colour;
+    use superbrick_common::orientation::Orientation;
+    use superbrick_common::protocol::{ServerMsg, WireBrick};
+    use superbrick_common::shape::BrickKind;
+    use superbrick_common::world::Brick;
+
     use super::*;
+
+    /// A plate to step onto with a lintel over it just high enough to stand
+    /// under, as at a shop's door: there's no going up a whole step there.
+    #[test]
+    fn a_low_doorway_can_be_stepped_up_into() {
+        let mut t = Terrain::new(1);
+        let brick = |shape: &str, y: i64| {
+            WireBrick::new(&Brick {
+                kind: BrickKind {
+                    shape: t.registry().by_name(shape).unwrap(),
+                    colour: colour::RED,
+                },
+                pos: I64Vec3::new(0, 1000 + y, 0),
+                orient: Orientation::IDENTITY,
+                flags: Default::default(),
+                state: 0,
+            })
+        };
+        let spawn = |rise: i64| ServerMsg::ConstructSpawn {
+            id: 1,
+            bricks: vec![brick("plate_2x2", rise - 4), brick("brick_2x2", rise + 56)],
+            centre: [10, 1000, 10],
+            cables: Vec::new(),
+        };
+        let body = Aabb {
+            min: DVec3::new(-10.0, 1000.0, 6.0),
+            max: DVec3::new(-2.0, 1000.0 + HEIGHT, 14.0),
+        };
+        let messages = [4, 8, 12, 16].map(spawn);
+        for (message, goes) in messages.into_iter().zip([true, true, true, false]) {
+            t.handle(message, &mut |_| {});
+            let step = DVec3::X * 6.0;
+            let (moved, _) = physics::sweep(&t, body, step);
+            assert!(moved.x < 2.1, "{moved}");
+            let over = step_up(&t, body, step, moved);
+            assert_eq!(over.is_some_and(|v| v.x > 5.9), goes, "{over:?}");
+        }
+    }
 
     #[test]
     fn the_frustum_sees_ahead_not_behind_or_aside() {
