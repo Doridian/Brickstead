@@ -21,6 +21,7 @@ pub mod biome;
 pub mod city;
 mod cover;
 mod features;
+mod footing;
 mod groves;
 mod harbour;
 mod kept;
@@ -31,6 +32,7 @@ pub mod rivers;
 pub mod roads;
 mod structures;
 pub mod towns;
+mod tunnels;
 pub mod underground;
 pub mod volcano;
 
@@ -52,7 +54,7 @@ use crate::threads::OnceLock;
 use crate::water::{Fluid, Span, Water};
 
 /// Bump whenever output changes for any input.
-pub const GEN_VERSION: u16 = 43;
+pub const GEN_VERSION: u16 = 44;
 
 /// The water surface, in units. Columns whose terrain ends below it are
 /// filled with water bricks up to here.

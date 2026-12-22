@@ -28,7 +28,7 @@ use crate::shape::Colour;
 /// Towns are planned on cells this wide.
 pub const TOWN: i64 = 3840;
 /// How far round a town the land eases back to its own height.
-const FALL: i64 = 320;
+pub(super) const FALL: i64 = 320;
 /// Out of 100 cells, how many have a town.
 const CHANCE: u64 = 30;
 const SALT: u64 = 0x7a1e_0000_0000_0041;

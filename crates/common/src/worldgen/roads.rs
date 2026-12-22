@@ -22,14 +22,17 @@ use std::rc::Rc;
 
 use super::biome;
 use super::features::{Build, Piece};
+use super::footing;
 use super::kept::Map;
 use super::towns::{self, Kind, TOWN, Town};
+use super::tunnels::{self, Tunnel};
+use super::underground::Hollow;
 use super::{COURSE, PLATE, SEA_LEVEL, STUD, WorldGen};
 use crate::colour;
 use crate::shape::Colour;
 
 /// How far beyond its edge a road eases back into the land, in units.
-const BANK: i64 = 240;
+pub(super) const BANK: i64 = 240;
 /// The road's height is the land's averaged over this far either way.
 const SMOOTH: i64 = 400;
 /// How high a suspension bridge's towers are over its deck.
@@ -48,8 +51,8 @@ const SUSPENDED: i64 = 2000;
 const ARCH: i64 = 16;
 /// Bridge piers, this many studs apart.
 const PIERS: i64 = 12;
-/// The deepest a road cuts into the land: no road goes through a
-/// mountain.
+/// The deepest a road cuts into the land: through more there's a tunnel
+/// (`tunnels`), or no road.
 const MAX_CUT: i64 = 30 * COURSE;
 
 /// The most a road climbs or drops in a `STEP`: as steep as stairs.
@@ -68,7 +71,7 @@ pub enum Class {
 
 impl Class {
     /// Width in studs.
-    fn width(self) -> i64 {
+    pub(super) fn width(self) -> i64 {
         match self {
             Class::Freeway => 12,
             Class::Road => 8,
@@ -105,6 +108,8 @@ pub struct Road {
     corner: (i64, i64),
     /// Where the road is a deck over water or a valley.
     bridges: Vec<Bridge>,
+    /// Where it goes through a hill.
+    tunnels: Vec<Tunnel>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,6 +135,19 @@ fn land(seed: u64, x: i64, z: i64) -> i64 {
     towns::flatten(seed, x, z, biome::natural_height(seed, x, z)).floor() as i64
 }
 
+/// The height up to which the land at (x, z) is ground right through: under
+/// an overhang or arch, and a river's bed.
+fn solid(seed: u64, x: i64, z: i64) -> i64 {
+    let (xf, zf) = (x as f64, z as f64);
+    let natural = biome::natural_relief(seed, xf, zf);
+    let mut h = natural.height;
+    if let Some((from, _)) = natural.carve {
+        h = h.min(from);
+    }
+    let h = h.floor() as i64;
+    super::rivers::shape(seed, xf, zf, h).map_or(h, |(bed, _)| bed.min(h))
+}
+
 /// A point's place by a road: how far from its paved edge (negative
 /// inside), and how far along it.
 struct Near {
@@ -146,6 +164,12 @@ impl Road {
     /// The bridge the road is on `s` units along it, if any.
     fn bridge(&self, s: i64) -> Option<Bridge> {
         self.bridges.iter().find(|b| s > b.s0 && s < b.s1).copied()
+    }
+
+    /// The tunnel the road is in `s` units along it, if any: the ground
+    /// over that is the land's own.
+    fn tunnel(&self, s: i64) -> Option<&Tunnel> {
+        self.tunnels.iter().find(|t| t.contains(s))
     }
 
     /// The leg the road is on `s` units along it, and how far along that
@@ -190,6 +214,18 @@ impl Road {
             .min_by_key(|n| n.out)
     }
 
+    /// Whether it comes too near tunnel `t` of another road.
+    fn meets(&self, t: &Tunnel) -> bool {
+        let ends = self.legs.iter().map(|l| (l.s0, l.s0 + l.hi - l.lo));
+        ends.flat_map(|(s0, s1)| (s0..=s1).step_by(STEP as usize))
+            .any(|s| {
+                self.locate(s).is_some_and(|(l, at)| {
+                    let p = if l.along_x { (at, l.at) } else { (l.at, at) };
+                    t.clashes(p, self.half(), self.height(s))
+                })
+            })
+    }
+
     /// Bounds of the road with its banks: (x0, x1, z0, z1).
     fn bounds(&self) -> (i64, i64, i64, i64) {
         let r = self.half() + BANK;
@@ -211,17 +247,32 @@ impl Road {
     }
 }
 
-type Cache = RefCell<Map<(u64, i64, i64, bool), Rc<Option<Road>>>>;
+/// A town's cell, and whether it's the road to the nearest city ahead.
+type Key = (u64, i64, i64, bool);
+type Cache = RefCell<Map<Key, Rc<Option<Road>>>>;
+type Drafts = RefCell<Map<Key, Rc<Draft>>>;
 type Found = Rc<Vec<Rc<Option<Road>>>>;
 thread_local! {
     static ROADS: Cache = RefCell::new(Map::default());
     static ENDS: RefCell<Map<(u64, i64, i64), End>> = RefCell::new(Map::default());
+    static DRAFTS: Drafts = RefCell::new(Map::default());
     /// The roads that can reach each town cell asked about lately.
     static NEAR: RefCell<Map<(u64, i64, i64), Found>> = RefCell::new(Map::default());
 }
 
 /// Towns are joined to towns at most this many town cells away.
 const REACH: i64 = 3;
+
+/// Where roads that can reach town cell (tx, tz) start: (cell, whether
+/// it's the one between cities).
+fn sources(seed: u64, tx: i64, tz: i64) -> impl Iterator<Item = (i64, i64, bool)> {
+    // A road runs from its first town to one up to `REACH` cells further
+    // on in x, and as far either way in z, staying in the cells between.
+    (tz - REACH..=tz + REACH)
+        .flat_map(move |sz| (tx - REACH..=tx).map(move |sx| (sx, sz)))
+        .filter(move |&(sx, sz)| towns::may_have_town(seed, sx, sz))
+        .flat_map(|(sx, sz)| [false, true].map(|city| (sx, sz, city)))
+}
 
 /// Every road that can reach town cell (tx, tz).
 fn roads_of_cell(seed: u64, tx: i64, tz: i64) -> Found {
@@ -231,21 +282,12 @@ fn roads_of_cell(seed: u64, tx: i64, tz: i64) -> Found {
     }
     let (x0, z0) = (tx * TOWN, tz * TOWN);
     let mut found = Vec::new();
-    // A road runs from its first town to one up to `REACH` cells further
-    // on in x, and as far either way in z, staying in the cells between.
-    for sz in tz - REACH..=tz + REACH {
-        for sx in tx - REACH..=tx {
-            if !towns::may_have_town(seed, sx, sz) {
-                continue;
-            }
-            for city in [false, true] {
-                let r = road(seed, sx, sz, city);
-                if let Some(road) = r.as_ref() {
-                    let (bx0, bx1, bz0, bz1) = road.bounds();
-                    if bx0 < x0 + TOWN && bx1 > x0 && bz0 < z0 + TOWN && bz1 > z0 {
-                        found.push(r.clone());
-                    }
-                }
+    for (sx, sz, city) in sources(seed, tx, tz) {
+        let r = road(seed, sx, sz, city);
+        if let Some(road) = r.as_ref() {
+            let (bx0, bx1, bz0, bz1) = road.bounds();
+            if bx0 < x0 + TOWN && bx1 > x0 && bz0 < z0 + TOWN && bz1 > z0 {
+                found.push(r.clone());
             }
         }
     }
@@ -275,7 +317,12 @@ fn road(seed: u64, tx: i64, tz: i64, city: bool) -> Rc<Option<Road>> {
     if let Some(r) = ROADS.with(|c| c.borrow().get(&key).cloned()) {
         return r;
     }
-    let r = Rc::new(find_road(seed, tx, tz, city));
+    let draft = draft(seed, tx, tz, city);
+    let bored = draft.road.as_ref().as_ref();
+    let r = match &draft.plain {
+        Some(plain) if bored.is_some_and(|r| crossed(seed, r)) => plain.clone(),
+        _ => draft.road.clone(),
+    };
     ROADS.with(|c| {
         let mut c = c.borrow_mut();
         if c.len() > 256 {
@@ -320,7 +367,54 @@ fn one_city(seed: u64, a: (i64, i64), b: (i64, i64)) -> bool {
     })
 }
 
-fn find_road(seed: u64, tx: i64, tz: i64, city: bool) -> Option<Road> {
+/// A road as planned from its towns alone, and if it has tunnels, what it
+/// is without, should another road be in their way.
+#[derive(Default)]
+struct Draft {
+    road: Rc<Option<Road>>,
+    plain: Option<Rc<Option<Road>>>,
+}
+
+fn draft(seed: u64, tx: i64, tz: i64, city: bool) -> Rc<Draft> {
+    let key = (seed, tx, tz, city);
+    if let Some(d) = DRAFTS.with(|c| c.borrow().get(&key).cloned()) {
+        return d;
+    }
+    let d = Rc::new(find_road(seed, tx, tz, city).unwrap_or_default());
+    DRAFTS.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.len() > 1024 {
+            c.clear();
+        }
+        c.insert(key, d.clone());
+    });
+    d
+}
+
+/// Whether any other road, as it may turn out, is in the way of `road`'s
+/// tunnels.
+fn crossed(seed: u64, road: &Road) -> bool {
+    let cells = |(a, b): (i64, i64)| a.div_euclid(TOWN)..=(b - 1).div_euclid(TOWN);
+    road.tunnels.iter().any(|t| {
+        let (x, z) = t.ground(BANK + Class::Freeway.width() * STUD / 2);
+        cells(z).any(|tz| {
+            cells(x).any(|tx| {
+                sources(seed, tx, tz).any(|(sx, sz, city)| {
+                    let other = draft(seed, sx, sz, city);
+                    let ways = [Some(&other.road), other.plain.as_ref()];
+                    ways.into_iter()
+                        .flatten()
+                        .filter_map(|r| r.as_ref().as_ref())
+                        // (Not itself: no two roads join the same towns.)
+                        .filter(|r| r.ends != road.ends)
+                        .any(|r| r.meets(t))
+                })
+            })
+        })
+    })
+}
+
+fn find_road(seed: u64, tx: i64, tz: i64, city: bool) -> Option<Draft> {
     let a = end(seed, tx, tz);
     let (a, ways_a) = a.as_ref().as_ref()?;
     let modern = |k: Kind| matches!(k, Kind::Town | Kind::City);
@@ -355,11 +449,21 @@ fn find_road(seed: u64, tx: i64, tz: i64, city: bool) -> Option<Road> {
     if !city && modern(a.kind) && modern(b.kind) {
         return None;
     }
-    // (Into a city only the way its boulevard there goes.)
-    let x_first = (ways_a[0] && ways_b[1]).then(|| plan(seed, a, b, true));
-    x_first
-        .flatten()
-        .or_else(|| (ways_a[1] && ways_b[0]).then(|| plan(seed, a, b, false))?)
+    let way = |bored: bool| {
+        let plan = |x_first| plan(seed, a, b, x_first, bored);
+        // (Into a city only the way its boulevard there goes.)
+        let x_first = (ways_a[0] && ways_b[1]).then(|| plan(true)).flatten();
+        x_first.or_else(|| (ways_a[1] && ways_b[0]).then(|| plan(false)).flatten())
+    };
+    let road = way(true);
+    let plain = road
+        .as_ref()
+        .is_some_and(|r| !r.tunnels.is_empty())
+        .then(|| Rc::new(way(false)));
+    Some(Draft {
+        road: Rc::new(road),
+        plain,
+    })
 }
 
 /// Which sides of town `t` roads come in at (each at the side's middle,
@@ -428,8 +532,9 @@ fn blocked(seed: u64, a: &Town, b: &Town, (x0, x1, z0, z1): (i64, i64, i64, i64)
     false
 }
 
-/// A road from `a` to `b`, along x first (or z first).
-fn plan(seed: u64, a: &Town, b: &Town, x_first: bool) -> Option<Road> {
+/// A road from `a` to `b`, along x first (or z first), with tunnels
+/// through hills if `bored`.
+fn plan(seed: u64, a: &Town, b: &Town, x_first: bool, bored: bool) -> Option<Road> {
     let paved = |k: Kind| matches!(k, Kind::Town | Kind::City | Kind::Station | Kind::Resort);
     let class = match (a.kind, b.kind) {
         (Kind::Town | Kind::City, Kind::Town | Kind::City) => Class::Freeway,
@@ -573,10 +678,11 @@ fn plan(seed: u64, a: &Town, b: &Town, x_first: bool) -> Option<Road> {
             (ground as f64 + (h - ground) as f64 * k).floor() as i64
         })
         .collect();
-    if raw.iter().zip(&heights).any(|(&r, &h)| r - h > MAX_CUT) {
-        return None;
-    }
     let turn = (corner.0 - pa.0).abs() + (corner.1 - pa.1).abs();
+    let in_town = |k: usize| {
+        let (x, z) = at(k as i64 * STEP);
+        inside(a, x, z) || inside(b, x, z)
+    };
     // Where it crosses a river, how high its banks are.
     let rivers: Vec<Option<i64>> = (0..raw.len())
         .map(|i| {
@@ -590,11 +696,78 @@ fn plan(seed: u64, a: &Town, b: &Town, x_first: bool) -> Option<Road> {
                 .map(|r| r.bank)
         })
         .collect();
-    let bridges = bridges(&raw, &rivers, &mut heights, turn, |i| {
-        let (x, z) = at(i as i64 * STEP);
-        let away = (open.0..open.1).contains(&(i as i64 * STEP));
-        !away || inside(a, x, z) || inside(b, x, z)
-    })?;
+    let mut bores = Vec::new();
+    // Where tunnels can be: clear of the towns and their edges, and of the
+    // corner.
+    let mut free: Vec<bool> = (0..raw.len())
+        .map(|k| {
+            let s = k as i64 * STEP;
+            let (x, z) = at(s);
+            let apart = |t: &Town| {
+                let dx = (t.x0 - x).max(x - (t.x0 + t.size));
+                let dz = (t.z0 - z).max(z - (t.z0 + t.size));
+                dx.max(dz) > towns::FALL.max(SMOOTH) + STEP
+            };
+            let round = class.width() * STUD / 2 + BANK + 2 * STEP;
+            let out = round + STEP;
+            // (Nor by a city, whose streets lie as they do.)
+            bored
+                && (s - turn).abs() > round
+                && apart(a)
+                && apart(b)
+                && !super::city::covers(seed, (x - out, x + out), (z - out, z + out))
+        })
+        .collect();
+    let deep = |k: usize, h: i64| {
+        let s = k as i64 * STEP;
+        // (A sinkhole's cavern reaches this far.)
+        const FAR: i64 = 800;
+        let (x, z) = at(s);
+        if k.is_multiple_of(4)
+            && !super::rivers::sinks(seed, (x - FAR, x + FAR), (z - FAR, z + FAR)).is_empty()
+        {
+            return false;
+        }
+        let out = class.width() * STUD / 2 + 4 * STUD;
+        [s, s + STEP / 2].into_iter().all(|s| {
+            let (x, z) = at(s);
+            let along_x = (s < turn) == x_first;
+            [-out, -out / 2, 0, out / 2, out].into_iter().all(|p| {
+                let (x, z) = if along_x { (x, z + p) } else { (x + p, z) };
+                // (On a hillside a corner of it may show.)
+                let shows = if p.abs() == out { 2 * COURSE } else { 0 };
+                solid(seed, x, z) >= h - shows
+            })
+        })
+    };
+    let own = heights.clone();
+    let bridges = loop {
+        heights.clone_from(&own);
+        if free.contains(&true) {
+            bores = tunnels::bore(&raw, &mut heights, STEP, class, &free, deep);
+        }
+        let inside_hill = |k: usize| bores.iter().any(|b: &tunnels::Bore| b.covers(k));
+        if (0..raw.len()).any(|k| raw[k] - heights[k] > MAX_CUT && !inside_hill(k)) {
+            return None;
+        }
+        let level = heights.clone();
+        // (A river over a tunnel runs on as it is.)
+        let crossed: Vec<Option<i64>> = (0..raw.len())
+            .map(|k| rivers[k].filter(|_| !inside_hill(k)))
+            .collect();
+        let bridges = bridges(&raw, &crossed, &mut heights, turn, in_town)?;
+        // No tunnel where a bridge's way up would be.
+        let mut spoilt = false;
+        for k in 0..raw.len() {
+            if inside_hill(k) && heights[k] != level[k] {
+                free[k] = false;
+                spoilt = true;
+            }
+        }
+        if !spoilt {
+            break bridges;
+        }
+    };
     // Up a cliff, or from one bridge to another far above it: no road goes
     // there.
     let on = |k: usize| {
@@ -607,14 +780,30 @@ fn plan(seed: u64, a: &Town, b: &Town, x_first: bool) -> Option<Road> {
     {
         return None;
     }
-    Some(Road {
+    let mut road = Road {
         class,
         legs,
         heights,
         ends: [(a.x0, a.z0, a.size), (b.x0, b.z0, b.size)],
         corner,
         bridges,
-    })
+        tunnels: Vec::new(),
+    };
+    for b in &bores {
+        let ends = [b.first, b.last].map(|k| road.locate(k as i64 * STEP));
+        let [Some((l, t0)), Some((_, t1))] = ends else {
+            continue;
+        };
+        let tunnel = Tunnel::new(
+            class,
+            (l.along_x, l.at),
+            (t0.min(t1), t0.max(t1)),
+            |t| l.s0 + (t - l.from).abs(),
+            |s| road.height(s),
+        );
+        road.tunnels.extend(tunnel);
+    }
+    Some(road)
 }
 
 /// Bridges along a road with the land's heights `raw`, the levels of the
@@ -769,6 +958,7 @@ pub fn adjust(seed: u64, x: i64, z: i64, land: i64) -> i64 {
     for r in roads_at(seed, x, z).iter() {
         let road = r.as_ref().as_ref().expect("only roads");
         if let Some(n) = road.near(x, z)
+            && road.tunnel(n.s).is_none()
             && best.is_none_or(|(out, _)| n.out < out)
         {
             // Under a bridge the land stays, cut away a course below the
@@ -796,15 +986,41 @@ pub fn covers(seed: u64, x: (i64, i64), z: (i64, i64)) -> bool {
     roads_in(seed, x, z).iter().any(|r| {
         let road = r.as_ref().as_ref().expect("only roads");
         let room = road.half() + 4 * STUD;
-        road.legs.iter().any(|l| {
+        let on = road.legs.iter().any(|l| {
             let (x0, x1, z0, z1) = if l.along_x {
                 (l.lo, l.hi, l.at, l.at)
             } else {
                 (l.at, l.at, l.lo, l.hi)
             };
-            x0 - room < x.1 && x1 + room > x.0 && z0 - room < z.1 && z1 + room > z.0
-        })
+            let hits = x0 - room < x.1 && x1 + room > x.0 && z0 - room < z.1 && z1 + room > z.0;
+            let across = if l.along_x { x } else { z };
+            hits && !(road.tunnels.iter())
+                .any(|t| (t.along_x, t.at) == (l.along_x, l.at) && t.buries(across))
+        });
+        on || road.tunnels.iter().any(|t| t.bars(x, z))
     })
+}
+
+/// The hollows of the tunnels that reach into an area.
+pub(super) fn hollows(seed: u64, x: (i64, i64), z: (i64, i64)) -> Vec<Hollow> {
+    let mut out = Vec::new();
+    for r in roads_in(seed, x, z) {
+        for t in &r.as_ref().as_ref().expect("only roads").tunnels {
+            t.hollows(x, z, |h| out.push(h));
+        }
+    }
+    out
+}
+
+/// Boxes round the tunnels in an area, which caves keep out of.
+pub(super) fn bored(seed: u64, x: (i64, i64), z: (i64, i64)) -> Vec<Hollow> {
+    let mut out = Vec::new();
+    for r in roads_in(seed, x, z) {
+        for t in &r.as_ref().as_ref().expect("only roads").tunnels {
+            out.extend(t.shells().filter(|h| h.overlaps(x, z)));
+        }
+    }
+    out
 }
 
 /// What paves stud column (x, z) (its corner), if a road does: the colour
@@ -814,7 +1030,7 @@ pub fn paving(seed: u64, x: i64, z: i64) -> Option<Colour> {
     roads_at(seed, cx, cz).iter().find_map(|r| {
         let road = r.as_ref().as_ref().expect("only roads");
         let n = road.near(cx, cz)?;
-        (n.out < 0).then(|| marking(road, n.leg, cx, cz))
+        (n.out < 0 && road.tunnel(n.s).is_none()).then(|| marking(road, n.leg, cx, cz))
     })
 }
 
@@ -873,7 +1089,7 @@ impl Cell {
 }
 
 /// What the first of `found` roads over stud column (x, z) (its corner)
-/// makes of it.
+/// makes of it. (Tunnels lay their own.)
 fn cell(wg: &WorldGen, found: &[Rc<Option<Road>>], x: i64, z: i64) -> Option<Cell> {
     let (mx, mz) = (x + STUD / 2, z + STUD / 2);
     // (In a city, its streets are what's laid.)
@@ -882,7 +1098,9 @@ fn cell(wg: &WorldGen, found: &[Rc<Option<Road>>], x: i64, z: i64) -> Option<Cel
     }
     found.iter().find_map(|r| {
         let road = r.as_ref().as_ref().expect("only roads");
-        let n = road.near(mx, mz).filter(|n| n.out < 0)?;
+        let n = road
+            .near(mx, mz)
+            .filter(|n| n.out < 0 && road.tunnel(n.s).is_none())?;
         let colour = marking(road, n.leg, mx, mz);
         Some(match road.bridge(n.s) {
             Some(b) => {
@@ -1080,10 +1298,19 @@ pub fn for_each(wg: &WorldGen, x: (i64, i64), z: (i64, i64), mut emit: impl FnMu
             .max()
             .expect("four columns");
         column(&mut b, "2x2", px, (ground, h - 2 * PLATE), pz, stone(style));
+        footing::fill(wg, &mut b, (px, pz), (2, 2), ground, stone(style));
     }
     lamps(wg, &found, x, z, |x, y, z| {
         towns::street_lamp(&mut b, x, y, z)
     });
+    for r in &found {
+        let road = r.as_ref().as_ref().expect("only roads");
+        for t in &road.tunnels {
+            if let Some((leg, _)) = road.locate(t.s0) {
+                t.build(wg, &mut b, x, z, |x, z| marking(road, leg, x, z));
+            }
+        }
+    }
     for p in b.out {
         emit(p);
     }
@@ -1108,7 +1335,10 @@ fn lamps(
             let last = (l.hi - road.half()).div_euclid(LAMPS * STUD);
             for k in first..=last {
                 let t = k * LAMPS * STUD;
-                if road.bridge(l.s0 + (t - l.from).abs()).is_some() {
+                let s = l.s0 + (t - l.from).abs();
+                // (Nor in a tunnel's way, or its front's.)
+                let front = |t: &Tunnel| s > t.s0 - 6 * STUD && s < t.s1 + 6 * STUD;
+                if road.bridge(s).is_some() || road.tunnels.iter().any(front) {
                     continue;
                 }
                 for side in [-1, 1] {
@@ -1134,6 +1364,16 @@ pub fn lights_in(wg: &WorldGen, x: (i64, i64), z: (i64, i64), mut emit: impl FnM
         let up = towns::LAMP_UP + COURSE / 2;
         emit(glam::I64Vec3::new(x + STUD / 2, y + up, z + STUD / 2));
     });
+    // Those on tunnels' fronts, but none inside.
+    for r in &found {
+        for t in &r.as_ref().as_ref().expect("only roads").tunnels {
+            t.lights(|p| {
+                if (x.0..x.1).contains(&p.x) && (z.0..z.1).contains(&p.z) {
+                    emit(p);
+                }
+            });
+        }
+    }
 }
 
 /// What a bridge's piers, kerbs and lower deck are made of.
@@ -1190,6 +1430,7 @@ fn suspension(
                     .max()
                     .expect("four columns");
                 column(b, "2x2", px, (ground, top), pz, colour::RED);
+                footing::fill(wg, b, (px, pz), (2, 2), ground, colour::RED);
             }
         }
         // The beam across, in two halves, each on its tower.
@@ -1310,7 +1551,7 @@ pub fn ropes(seed: u64, x: (i64, i64), z: (i64, i64), mut emit: impl FnMut(Cable
 
 /// Kerb bricks along a deck's edge.
 const KERB: &[(i64, i64)] = &[(1, 4), (4, 1), (1, 2), (2, 1), (1, 1)];
-const TILES: &[(i64, i64)] = &[(4, 4), (2, 4), (4, 2), (2, 2), (1, 2), (2, 1), (1, 1)];
+pub(super) const TILES: &[(i64, i64)] = &[(4, 4), (2, 4), (4, 2), (2, 2), (1, 2), (2, 1), (1, 1)];
 
 /// The pieces of every road with a stud column in the area, for tests.
 #[cfg(test)]
@@ -1390,9 +1631,77 @@ pub fn bridge_sample(seed: u64, r: i64) -> Vec<(String, glam::I64Vec3)> {
     out
 }
 
+/// The road's height at stud column (x, z), if a bridge's deck is there,
+/// for tests.
+#[cfg(test)]
+pub(super) fn deck(wg: &WorldGen, x: i64, z: i64) -> Option<i64> {
+    match cell(wg, &roads_at(wg.seed, x, z), x, z) {
+        Some(Cell::Deck { h, .. }) => Some(h),
+        _ => None,
+    }
+}
+
+/// The tunnels near spawn, for tests.
+#[cfg(test)]
+pub(super) fn tunnel_sample(seed: u64, r: i64) -> Vec<Tunnel> {
+    let mut out = Vec::new();
+    for (tx, tz) in (-r..=r).flat_map(|tz| (-r..=r).map(move |tx| (tx, tz))) {
+        for city in [false, true] {
+            if let Some(road) = road(seed, tx, tz, city).as_ref() {
+                out.extend(road.tunnels.iter().cloned());
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Dev aid (`--ignored --nocapture`): how many roads and tunnels there
+    /// are, and cameras by each.
+    #[test]
+    #[ignore]
+    fn tunnel_cameras() {
+        let seed = std::env::var("SEED").map_or(54, |s| s.parse().unwrap());
+        let r = 14;
+        let (mut roads, mut plain, mut bored, mut kept, mut cut) = (0, 0, 0, 0, 0);
+        for (tx, tz) in (-r..=r).flat_map(|tz| (-r..=r).map(move |tx| (tx, tz))) {
+            for city in [false, true] {
+                let d = draft(seed, tx, tz, city);
+                let has = d.road.as_ref().as_ref().map_or(0, |r| r.tunnels.len());
+                bored += has;
+                let it = road(seed, tx, tz, city);
+                let old = d.plain.as_ref().unwrap_or(&d.road);
+                plain += old.is_some() as usize;
+                let Some(road) = it.as_ref() else { continue };
+                roads += 1;
+                kept += road.tunnels.len();
+                cut += (has > 0 && road.tunnels.is_empty()) as usize;
+                for t in &road.tunnels {
+                    let mid = (t.t0 + t.t1) / 2;
+                    let (x, z) = if t.along_x { (mid, t.at) } else { (t.at, mid) };
+                    let over = solid(seed, x, z) - t.floors[t.floors.len() / 2];
+                    let s = |d: i64, up: i64, yaw: i64| {
+                        let (x, z) = if t.along_x { (d, t.at) } else { (t.at, d) };
+                        format!("@{x},{},{z},{yaw},-8", t.floors[0] + up)
+                    };
+                    let yaw = if t.along_x { 270 } else { 180 };
+                    println!(
+                        "{:?} {} long, {over} deep, {} to {}: {} {}",
+                        road.class,
+                        t.t1 - t.t0,
+                        t.floors[0],
+                        t.floors.last().unwrap(),
+                        s(t.t0 - 350, 90, yaw),
+                        s(t.t0 + 200, 60, yaw),
+                    );
+                }
+            }
+        }
+        println!("{roads} roads ({plain} without), {kept} tunnels of {bored}, {cut} roads crossed");
+    }
 
     /// No road jumps up a cliff or between bridges at different heights,
     /// and there are still plenty of roads.

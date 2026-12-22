@@ -466,14 +466,17 @@ impl Docks {
         let under = self.y - 2 * PLATE;
         // A pile two studs across from the sea bed up to `top`.
         let pile = |b: &mut Build, x: i64, z: i64, top: i64, c: Colour| {
-            let bed = (0..4)
+            // (Turned to the world later, with the rest.)
+            let beds: Vec<i64> = (0..4)
                 .map(|k| {
                     let (x, z) = self.at.place(x + k % 2, z + k / 2);
                     column_top(wg, x * STUD, z * STUD)
                 })
-                .max()
-                .expect("four");
-            roads::column(b, "2x2", x * STUD, (bed, top), z * STUD, c);
+                .collect();
+            let bed = beds.iter().copied().max().expect("four");
+            let at = (x * STUD, z * STUD);
+            roads::column(b, "2x2", at.0, (bed, top), at.1, c);
+            super::footing::fill_on(b, &beds, at, (2, 2), bed, c);
         };
         let freight = self.trade == Trade::Freight;
         let wood = if freight {

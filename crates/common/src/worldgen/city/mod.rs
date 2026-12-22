@@ -24,6 +24,7 @@ use self::plan::{
     range, rnd,
 };
 use super::features::{Build, Piece};
+use super::footing;
 use super::harbour::{self, Docks, Frame, Trade};
 use super::kept::Kept;
 use super::noise::{gradient2, hash2};
@@ -554,7 +555,12 @@ fn each_tree(wg: &WorldGen, b: &Block, mut f: impl FnMut(Tree)) {
                 continue;
             }
             let top = |i: i64, j: i64| column_top(wg, (tx + i) * STUD, (tz + j) * STUD);
-            let ground = (0..4).map(|k| top(k % 2, k / 2)).max().expect("four");
+            let tops = || (0..4).map(|k| top(k % 2, k / 2));
+            let ground = tops().max().expect("four");
+            // Not on the brink of a drop.
+            if tops().any(|t| t < ground - footing::DROP) {
+                continue;
+            }
             f(Tree {
                 x: tx * STUD,
                 z: tz * STUD,
@@ -569,7 +575,8 @@ fn each_tree(wg: &WorldGen, b: &Block, mut f: impl FnMut(Tree)) {
     }
 }
 
-fn plant(b: &mut Build, t: &Tree) {
+fn plant(wg: &WorldGen, b: &mut Build, t: &Tree) {
+    footing::fill(wg, b, (t.x, t.z), (2, 2), t.ground, colour::BARK);
     let wide = t.canopy / STUD;
     for k in 0..t.trunk / COURSE {
         b.put(
@@ -653,7 +660,7 @@ fn build(wg: &WorldGen, b: &Block) -> Vec<Piece> {
             let mut out = Build::new(&wg.structures);
             let mut crowns: Vec<(i64, i64)> = Vec::new();
             each_tree(wg, b, |t| {
-                plant(&mut out, &t);
+                plant(wg, &mut out, &t);
                 crowns.push((studs(t.x), studs(t.z)));
             });
             // Beds of flowers in a park.
@@ -713,6 +720,8 @@ fn paving(wg: &WorldGen, cx: i64, cz: i64) -> Vec<Piece> {
                         continue;
                     }
                     let (x, z) = s.place(t, MEDIAN.0);
+                    let trunk = ((x + 1) * STUD, (z + 1) * STUD);
+                    footing::fill(wg, &mut b, trunk, (2, 2), level, colour::BARK);
                     towns::park_tree(&mut b, x * STUD, level, z * STUD, colour::LEAF);
                 }
             }
@@ -766,6 +775,7 @@ fn piers(wg: &WorldGen, b: &mut Build, s: &Street) {
                     .max()
                     .expect("four");
                 roads::column(b, "2x2", x, (ground, h - 2 * PLATE), z, colour::LIGHT_GREY);
+                footing::fill(wg, b, (x, z), (2, 2), ground, colour::LIGHT_GREY);
             }
         }
     }
