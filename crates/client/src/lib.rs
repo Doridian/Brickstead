@@ -50,6 +50,7 @@ mod profile;
 mod servers;
 mod sky_gpu;
 mod sound;
+mod soundscape;
 mod terrain;
 mod ui;
 mod water;

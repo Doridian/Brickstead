@@ -15,6 +15,7 @@ use superbrick_common::worldgen::SEA_LEVEL;
 use crate::avatar::{MIDDLE_AT, Model};
 use crate::mesh::SectionMesh;
 use crate::renderer::Placed;
+use crate::sound::Sound;
 use crate::terrain::Terrain;
 
 /// How far off (units) they come into sight, and where they're forgotten.
@@ -168,6 +169,8 @@ struct Flock {
     age: f64,
     look: f64,
     floor: f64,
+    /// And until they're heard again.
+    call: f64,
 }
 
 #[derive(Default)]
@@ -177,6 +180,8 @@ pub struct Flocks {
     all: Vec<Flock>,
     /// Seconds until another comes.
     next: f64,
+    /// Calls, and where from, since last taken.
+    heard: Vec<(Sound, DVec3)>,
     rng: u64,
 }
 
@@ -238,11 +243,28 @@ impl Flocks {
                 self.come(kind, eye, from, FROM, ground);
             }
         }
-        for f in &mut self.all {
+        for k in 0..self.all.len() {
+            let (chance, who) = (self.chance(), self.chance());
+            let f = &mut self.all[k];
             f.step(dt, ground);
+            f.call -= dt;
+            if f.call < 0.0 {
+                let (sound, every) = match f.kind {
+                    Kind::Starling => (Sound::Starlings, 5.0),
+                    Kind::Gull => (Sound::Gull, 5.0),
+                    Kind::Goose => (Sound::Goose, 2.5),
+                };
+                f.call = every * (0.5 + chance);
+                let bird = &f.birds[(who * f.birds.len() as f64) as usize];
+                self.heard.push((sound, bird.at));
+            }
         }
         self.all
             .retain(|f| (f.lead - eye).with_y(0.0).length() < GONE);
+    }
+
+    pub fn take_heard(&mut self) -> Vec<(Sound, DVec3)> {
+        std::mem::take(&mut self.heard)
     }
 
     /// Dev aid: flocks of all kinds ahead, again and again
@@ -302,6 +324,7 @@ impl Flocks {
             age: 0.0,
             look: 0.0,
             floor,
+            call: 1.0,
         });
     }
 

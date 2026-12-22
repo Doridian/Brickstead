@@ -1,0 +1,225 @@
+#!/usr/bin/env python3
+"""Makes the game's sounds (crates/client/sounds/*.ogg) with ElevenLabs.
+
+    python3 tools/sounds.py [name...]          # what's missing (of those)
+    python3 tools/sounds.py --again name_2     # another take of one
+    python3 tools/sounds.py --encode           # only trim and encode anew
+
+The key is read from $ELEVENLABS_KEY_FILE, or saves/.11labskey; it needs
+only the right to make sound effects. Takes are kept as they come in
+target/sounds, so that encoding anew costs nothing. Needs ffmpeg with
+libvorbis (or $FFMPEG). About 11 credits a second of sound.
+"""
+
+import array
+import concurrent.futures
+import json
+import math
+import os
+import pathlib
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+RAW = ROOT / "target/sounds"
+OUT = ROOT / "crates/client/sounds"
+RATE = 48000
+SPARE = 2048
+
+DRY = "close-up, dry, no reverb, no music"
+WILD = "outdoors, natural field recording, no music, no voices"
+FAR = "heard from far away, natural outdoor echo, no music, no voices"
+BED = "steady seamless ambience, field recording, no music, no voices"
+
+# name: (seconds, takes, what it is). Played once.
+ONCE = {
+    "place": (0.5, 6, f"One single crisp click of a plastic toy brick snapping onto another brick, {DRY}"),
+    "break": (0.8, 5, f"One plastic toy brick popped off, then a few tiny plastic pieces rattle briefly, {DRY}"),
+    "step_brick": (0.5, 6, f"One single soft footstep of a shoe on hard plastic floor, {DRY}"),
+    "step_grass": (0.5, 6, f"One single soft footstep in grass, gentle rustle, {DRY}"),
+    "step_sand": (0.5, 6, f"One single footstep in dry sand, soft crunch, {DRY}"),
+    "step_snow": (0.5, 6, f"One single footstep in fresh snow, squeaky soft crunch, {DRY}"),
+    "step_wood": (0.5, 5, f"One single footstep on a wooden plank, hollow, {DRY}"),
+    "swim": (1.0, 5, f"One gentle swimming stroke through water, soft slosh, {DRY}"),
+    "land": (0.6, 4, f"One heavy landing thud of a person jumping down onto hard floor, {DRY}"),
+    "splash": (1.5, 4, f"One person falling into water, a single splash, {DRY}"),
+    "thunder_near": (7, 4, "One very close lightning strike, sharp crack then deep rolling thunder fading out, no rain"),
+    "thunder_far": (9, 4, "One distant low thunder rumble rolling over hills and fading away, no rain"),
+    "howl": (5, 4, f"One lone wolf howling, long, rising and falling, {FAR}"),
+    "growl": (2.5, 4, f"One bear growling low and menacing, {WILD}"),
+    "yap": (0.6, 5, f"One single short hoarse yap of a red fox, {WILD}"),
+    "quack": (1.2, 5, f"One duck quacking two or three times, {WILD}"),
+    "duckling": (1.2, 4, f"A small duckling peeping softly, {WILD}"),
+    "songbird": (2.2, 10, f"One small songbird singing a short sweet phrase, clear, {WILD}"),
+    "parrot": (1.6, 5, f"One parrot squawking, {WILD}"),
+    "deer": (1.4, 4, f"One deer snorting softly, breathy, {WILD}"),
+    "raccoon": (1.5, 4, f"One raccoon chittering and chirring quietly, {WILD}"),
+    "cat": (1.2, 5, f"One house cat meowing once, friendly, {WILD}"),
+    "squirrel": (1.5, 4, f"One squirrel chattering with quick clicking barks, {WILD}"),
+    "bee": (2.0, 4, "One bee buzzing past close by, soft, no music"),
+    "goose": (1.6, 6, f"Wild geese honking in flight overhead, a few calls, {WILD}"),
+    "gull": (2.0, 6, f"One seagull crying a few times, {WILD}"),
+    "starlings": (4, 4, f"A flock of starlings chattering and rushing wings passing overhead, {WILD}"),
+    "owl": (3, 4, f"One owl hooting at night, {FAR}"),
+    "woodpecker": (2, 4, f"One woodpecker drumming on a tree, a single short burst, {FAR}"),
+    "crow": (2, 4, f"One crow cawing two or three times, {FAR}"),
+    "frog": (1.5, 5, f"One frog croaking at night by a pond, {WILD}"),
+    "eagle": (2.5, 3, f"One hawk screeching high up in the sky, {FAR}"),
+    "jungle_call": (3, 5, f"One exotic jungle bird or howler monkey calling, {FAR}"),
+    "coyote": (4, 3, f"Coyotes yipping and howling in the desert at night, {FAR}"),
+    "dog": (2, 3, f"One dog barking a few times streets away in a quiet town, {FAR}"),
+    "ship_horn": (4, 3, f"One deep ship's horn from a harbour, a single blast, {FAR}"),
+    "drip": (2.5, 5, "One water drop falling into a pool in a large cave, long echo, no music"),
+    "rockfall": (3, 4, "A few small stones tumbling down in a dark cave, echoing, no music"),
+    "ice": (3, 4, "One deep crack and groan of lake ice, eerie, echoing, no music"),
+    "groan": (6, 5, "One deep ominous groan of rock and distant roar in a vast fiery cavern, no music"),
+    "chime": (4, 5, "One soft magical shimmering glass chime, airy and gentle, fading out, no melody"),
+}
+
+# Goes round and round, in stereo.
+ROUND = {
+    "patter": (20, f"Light rain, single drops pattering on plastic and in puddles close by, {BED}"),
+    "downpour": (20, f"Heavy rain pouring down all around, dense rush, {BED}"),
+    "roof": (20, f"Rain drumming on a roof heard from inside a room, muffled, {BED}"),
+    "wind": (24, f"Strong wind blowing, rising and falling, low howl, {BED}"),
+    "breeze": (22, f"Gentle breeze through grass and leaves on a calm day, very soft, {BED}"),
+    "woods": (24, f"Woodland on a spring morning, several birds singing here and there, soft leaves, {BED}"),
+    "crickets": (22, f"Quiet summer night in the countryside, soft crickets, {BED}"),
+    "jungle": (24, f"Tropical rainforest by day, insects, exotic birds, humid, {BED}"),
+    "jungle_night": (24, f"Tropical jungle at night, frogs and insects, {BED}"),
+    "desert": (22, f"Desert, thin dry wind over sand dunes, sparse, {BED}"),
+    "sea": (26, f"Calm ocean waves breaking on a sandy beach, slow, {BED}"),
+    "stream": (20, f"Small stream babbling over stones, {BED}"),
+    "waterfall": (18, f"Waterfall roaring close by, {BED}"),
+    "city": (24, "Quiet city street ambience, low distant hum and faint traffic far away, steady seamless, no music, no speech"),
+    "cave": (24, "Deep cave ambience, low hollow air, faint distant drips, steady seamless, no music"),
+    "depths": (26, "Vast hellish cavern ambience, deep rumble, distant fire and hot wind, steady seamless, no music"),
+    "lava": (20, "Lava lake bubbling and hissing slowly, thick gloops, steady seamless, no music"),
+    "heights": (26, "High above the clouds, thin airy wind with a faint ethereal shimmer, peaceful, steady seamless, no melody"),
+    "underwater": (22, "Underwater ambience, muffled low rumble and a few soft bubbles, steady seamless, no music"),
+}
+
+
+# Asked for one hit there's often more than one: only the loudest is kept, up
+# to the next, and at most this long (seconds). Crunches are many small ones
+# anyway.
+HIT = {"place": 0.25, "step_brick": 0.25, "step_wood": 0.25, "land": 0.5, "yap": 0.4}
+CRUNCH = {"step_grass": 0.32, "step_sand": 0.32, "step_snow": 0.32}
+
+
+def one_hit(mono, most, crunch):
+    """Where the loudest hit in `mono` starts and ends."""
+    step = RATE // 250
+    env = [max(map(abs, mono[i : i + step])) for i in range(0, len(mono) - step, step)]
+    if crunch:
+        # The loudest stretch, of that length.
+        n = min(int(most * 250), len(env))
+        first = max(range(len(env) - n + 1), key=lambda i: sum(env[i : i + n]))
+        return first * step, (first + n) * step
+    top = max(range(len(env)), key=env.__getitem__)
+    first = top
+    while first > 0 and top - first < 10 and env[first - 1] > 0.08 * env[top]:
+        first -= 1
+    last, least = top + 1, env[top]
+    while last < len(env) and last - first < most * 250:
+        least = min(least, env[last])
+        if env[last] < 0.02 * env[top] or env[last] > max(3 * least, 0.15 * env[top]):
+            break
+        last += 1
+    return first * step, last * step
+
+
+def generate(name, seconds, text, loop):
+    key = pathlib.Path(os.environ.get("ELEVENLABS_KEY_FILE", ROOT / "saves/.11labskey"))
+    body = {
+        "text": text,
+        "duration_seconds": seconds,
+        "prompt_influence": 0.5,
+        "loop": loop,
+        "model_id": "eleven_text_to_sound_v2",
+    }
+    ask = urllib.request.Request(
+        f"https://api.elevenlabs.io/v1/sound-generation?output_format=pcm_{RATE}",
+        data=json.dumps(body).encode(),
+        headers={"xi-api-key": key.read_text().strip(), "content-type": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(ask, timeout=180) as answer:
+            cost = int(answer.headers.get("character-cost", 0))
+            (RAW / f"{name}.pcm").write_bytes(answer.read())
+            return cost
+    except urllib.error.HTTPError as e:
+        raise SystemExit(f"{name}: {e.code} {e.read()[:300]}")
+
+
+def encode(name, loop):
+    both = array.array("h", (RAW / f"{name}.pcm").read_bytes())
+    if loop:
+        # The end runs over into the start, so that there's no click.
+        over = RATE // 4
+        n = (len(both) - 2 * over) // 6 * 6
+        for i in range(2 * over):
+            k = (i // 2) / over * math.pi / 2
+            mixed = both[i] * math.sin(k) + both[n + i] * math.cos(k)
+            both[i] = max(-32768, min(32767, int(mixed)))
+        both = both[:n]
+        # All as loud as each other: the game says how loud each is.
+        rms = math.sqrt(sum(v * v for v in both) / len(both)) or 1
+        peak = max(map(abs, both)) or 1
+        gain = min(0.1 * 32768 / rms, 0.95 * 32768 / peak)
+        filters, channels, rate, quality = f"volume={gain}", 2, 32000, 0
+        # Vorbis is rough at a file's ends, so there's a bit more of the round
+        # at each, which the game cuts off (`SPARE` in sound.rs).
+        spare = 2 * SPARE * RATE // rate
+        samples = both[-spare:] + both + both[:spare]
+    else:
+        mono = [(l + r) / 2 for l, r in zip(both[::2], both[1::2])]
+        kind = name.rpartition("_")[0]
+        if most := HIT.get(kind) or CRUNCH.get(kind):
+            first, last = one_hit(mono, most, kind in CRUNCH)
+            mono = mono[first:last]
+        peak = max(map(abs, mono)) or 1
+        # From just before it starts to where it's faded away.
+        loud = [i for i, v in enumerate(mono) if abs(v) > 0.03 * peak]
+        first = max(loud[0] - RATE // 500, 0)
+        last = min(loud[-1] + RATE // 20, len(mono))
+        gain = 0.9 * 32767 / peak
+        samples = array.array("h", (int(v * gain) for v in mono[first:last]))
+        fade = min(0.05, len(samples) / RATE / 3)
+        filters = f"afade=t=out:st={len(samples) / RATE - fade}:d={fade}"
+        channels, rate, quality = 1, 44100, 3
+    subprocess.run(
+        [os.environ.get("FFMPEG", "ffmpeg"), "-v", "error", "-y", "-f", "s16le"]
+        + ["-ar", str(RATE), "-ac", str(channels), "-i", "-", "-af", filters]
+        + ["-ar", str(rate), "-c:a", "libvorbis", "-q:a", str(quality)]
+        + ["-map_metadata", "-1", "-fflags", "+bitexact", str(OUT / f"{name}.ogg")],
+        input=samples.tobytes(),
+        check=True,
+    )
+
+
+def main():
+    args = sys.argv[1:]
+    again, only = "--again" in args, "--encode" in args
+    names = [a for a in args if not a.startswith("--")]
+    todo = [(f"{n}_{k + 1}", s, t, False) for n, (s, c, t) in ONCE.items() for k in range(c)]
+    todo += [(n, s, t, True) for n, (s, t) in ROUND.items()]
+    todo = [t for t in todo if not names or t[0] in names or t[0].rpartition("_")[0] in names]
+    RAW.mkdir(parents=True, exist_ok=True)
+    OUT.mkdir(parents=True, exist_ok=True)
+
+    def one(t):
+        name, seconds, text, loop = t
+        cost = 0
+        if not only and ((again and names) or not (RAW / f"{name}.pcm").exists()):
+            cost = generate(name, seconds, text, loop)
+        encode(name, loop)
+        return cost
+
+    with concurrent.futures.ThreadPoolExecutor(3) as pool:
+        print(sum(pool.map(one, todo)), "credits for", len(todo), "sounds")
+
+
+main()

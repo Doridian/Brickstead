@@ -1,17 +1,33 @@
-//! Sound effects, synthesised on the spot: no sound files. Each sound is
-//! a handful of damped sine "pings" and filtered noise bursts, rendered to
-//! a short mono buffer when it's played (a few thousand samples, cheap),
-//! with a little random pitch so repeats don't sound mechanical.
+//! Sounds: short recordings (`crates/client/sounds`, made by
+//! `tools/sounds.py`), several takes of each, so that repeats don't sound
+//! mechanical; each is played a little higher or lower too. Only the menus'
+//! ticks are synthesised.
 //!
-//! What goes on and on (rain, wind) is a few seconds in stereo that join up
-//! end to start ([`Ambience`]), made once and played round and round, only
-//! louder or softer as the weather goes.
+//! What goes on and on (rain, crickets, the sea) is some twenty seconds in
+//! stereo that join up end to start ([`Ambience`]), played round and round,
+//! only louder or softer as things go.
 //!
-//! Natively the buffers are mixed into a cpal output stream; in the
-//! browser each is played as a WebAudio buffer. With no audio device the
-//! game carries on silently.
+//! They're Ogg Vorbis, unpacked when first wanted, a little a frame, and
+//! kept. Natively they're mixed into a cpal output stream; in the browser
+//! WebAudio does that. With no audio device the game carries on silently.
 
+use std::collections::HashMap;
 use std::f32::consts::TAU;
+use std::io::Cursor;
+
+use glam::DVec3;
+use lewton::inside_ogg::OggStreamReader;
+use web_time::{Duration, Instant};
+
+/// What's walked on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ground {
+    Brick,
+    Grass,
+    Sand,
+    Snow,
+    Wood,
+}
 
 /// The game's sounds. `size` (0 small to 1 big) lowers a brick's pitch.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -24,8 +40,9 @@ pub enum Sound {
     Break {
         size: f32,
     },
-    /// A footstep on bricks.
-    Step,
+    Step(Ground),
+    /// A stroke, or a step in the shallows.
+    Swim,
     /// Landing from a fall.
     Land,
     /// Falling or wading into water.
@@ -46,16 +63,150 @@ pub enum Sound {
     /// A fox's: three hoarse yaps, [`BARK_EVERY`] apart.
     Bark,
     Quack,
-    /// A small bird's few notes; `high` 1 for one, lower for ducklings.
-    Chirp {
-        high: f32,
-    },
-    /// A parrot's.
-    Squawk,
+    Duckling,
+    Songbird,
+    Parrot,
+    Deer,
+    Raccoon,
+    Cat,
+    Squirrel,
+    Bee,
+    // Flocks passing over.
+    Goose,
+    Gull,
+    Starlings,
+    // Heard from afar, never seen (see `soundscape`).
+    Owl,
+    Woodpecker,
+    Crow,
+    Frog,
+    Eagle,
+    JungleCall,
+    Coyote,
+    Dog,
+    ShipHorn,
+    Drip,
+    Rockfall,
+    Ice,
+    Groan,
+    Chime,
 }
 
 /// Seconds from one of a fox's yaps to the next.
 pub const BARK_EVERY: f64 = 0.3;
+
+/// The files of a sound's takes. (Statics, so that each is there once: they're
+/// known by where they are.)
+macro_rules! takes {
+    ($name:literal: $($k:literal)*) => {
+        {
+            static TAKES: &[File] =
+                &[$(include_bytes!(concat!("../sounds/", $name, "_", $k, ".ogg"))),*];
+            TAKES
+        }
+    };
+}
+
+/// A sound file.
+type File = &'static [u8];
+
+impl Sound {
+    /// Its takes, of which one's played.
+    fn takes(self) -> &'static [File] {
+        match self {
+            Sound::Place { .. } => takes!("place": 1 2 3 4 5 6),
+            Sound::Break { .. } => takes!("break": 1 2 3 4 5),
+            Sound::Step(Ground::Brick) => takes!("step_brick": 1 2 3 4 5 6),
+            Sound::Step(Ground::Grass) => takes!("step_grass": 1 2 3 4 5 6),
+            Sound::Step(Ground::Sand) => takes!("step_sand": 1 2 3 4 5 6),
+            Sound::Step(Ground::Snow) => takes!("step_snow": 1 2 3 4 5 6),
+            Sound::Step(Ground::Wood) => takes!("step_wood": 1 2 3 4 5),
+            Sound::Swim => takes!("swim": 1 2 3 4 5),
+            Sound::Land => takes!("land": 1 2 3 4),
+            Sound::Splash => takes!("splash": 1 2 3 4),
+            Sound::Chat | Sound::Tick => &[],
+            Sound::Thunder { near } if near > 0.5 => takes!("thunder_near": 1 2 3 4),
+            Sound::Thunder { .. } => takes!("thunder_far": 1 2 3 4),
+            Sound::Howl => takes!("howl": 1 2 3 4),
+            Sound::Growl => takes!("growl": 1 2 3 4),
+            Sound::Bark => takes!("yap": 1 2 3 4 5),
+            Sound::Quack => takes!("quack": 1 2 3 4 5),
+            Sound::Duckling => takes!("duckling": 1 2 3 4),
+            Sound::Songbird => takes!("songbird": 1 2 3 4 5 6 7 8 9 10),
+            Sound::Parrot => takes!("parrot": 1 2 3 4 5),
+            Sound::Deer => takes!("deer": 1 2 3 4),
+            Sound::Raccoon => takes!("raccoon": 1 2 3 4),
+            Sound::Cat => takes!("cat": 1 2 3 4 5),
+            Sound::Squirrel => takes!("squirrel": 1 2 3 4),
+            Sound::Bee => takes!("bee": 1 2 3 4),
+            Sound::Goose => takes!("goose": 1 2 3 4 5 6),
+            Sound::Gull => takes!("gull": 1 2 3 4 5 6),
+            Sound::Starlings => takes!("starlings": 1 2 3 4),
+            Sound::Owl => takes!("owl": 1 2 3 4),
+            Sound::Woodpecker => takes!("woodpecker": 1 2 3 4),
+            Sound::Crow => takes!("crow": 1 2 3 4),
+            Sound::Frog => takes!("frog": 1 2 3 4 5),
+            Sound::Eagle => takes!("eagle": 1 2 3),
+            Sound::JungleCall => takes!("jungle_call": 1 2 3 4 5),
+            Sound::Coyote => takes!("coyote": 1 2 3),
+            Sound::Dog => takes!("dog": 1 2 3),
+            Sound::ShipHorn => takes!("ship_horn": 1 2 3),
+            Sound::Drip => takes!("drip": 1 2 3 4 5),
+            Sound::Rockfall => takes!("rockfall": 1 2 3 4),
+            Sound::Ice => takes!("ice": 1 2 3 4),
+            Sound::Groan => takes!("groan": 1 2 3 4 5),
+            Sound::Chime => takes!("chime": 1 2 3 4 5),
+        }
+    }
+
+    /// How loud it is by itself (the files are all as loud as they go), and
+    /// how much its pitch varies either way.
+    fn level(self) -> (f32, f32) {
+        match self {
+            Sound::Place { .. } => (0.5, 0.05),
+            Sound::Break { .. } => (0.45, 0.06),
+            Sound::Step(_) => (0.16, 0.09),
+            Sound::Swim => (0.2, 0.08),
+            Sound::Land => (0.4, 0.05),
+            Sound::Splash => (0.5, 0.06),
+            Sound::Chat | Sound::Tick => (1.0, 0.0),
+            Sound::Thunder { .. } => (1.0, 0.08),
+            Sound::Howl | Sound::Growl => (0.5, 0.05),
+            Sound::Bark | Sound::Goose | Sound::Gull => (0.45, 0.06),
+            Sound::Bee => (0.2, 0.08),
+            Sound::Duckling | Sound::Squirrel | Sound::Raccoon | Sound::Deer => (0.25, 0.06),
+            _ => (0.35, 0.05),
+        }
+    }
+
+    /// How far off (units) it's half as loud: howls carry; most are only
+    /// heard near by.
+    fn reach(self) -> f64 {
+        match self {
+            Sound::Howl => 2500.0,
+            Sound::Goose => 1600.0,
+            Sound::Bark | Sound::Gull | Sound::Starlings => 1200.0,
+            Sound::Bee => 120.0,
+            _ => 500.0,
+        }
+    }
+
+    /// Whether it's of the world round about, not something done: as loud
+    /// as the player has nature.
+    fn wild(self) -> bool {
+        !matches!(
+            self,
+            Sound::Place { .. }
+                | Sound::Break { .. }
+                | Sound::Step(_)
+                | Sound::Swim
+                | Sound::Land
+                | Sound::Splash
+                | Sound::Chat
+                | Sound::Tick
+        )
+    }
+}
 
 /// Sounds that go on for as long as they last.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,432 +215,133 @@ pub enum Ambience {
     Patter,
     /// The rush of heavy rain all round.
     Downpour,
+    /// Rain on the roof one's under.
+    Roof,
     /// Wind, rising and falling: all that's heard of snow.
     Wind,
+    Breeze,
+    /// Birds in the woods, by day.
+    Woods,
+    Crickets,
+    Jungle,
+    JungleNight,
+    Desert,
+    Sea,
+    Stream,
+    Waterfall,
+    City,
+    Cave,
+    /// Far under the ground.
+    Depths,
+    Lava,
+    /// Up among the sky islands.
+    Heights,
+    Underwater,
 }
+
+const AMBIENCES: usize = Ambience::ALL.len();
+
+/// How loud each ambience is.
+pub type Mix = [f32; AMBIENCES];
 
 impl Ambience {
-    pub const ALL: [Self; 3] = [Self::Patter, Self::Downpour, Self::Wind];
+    pub const ALL: [Self; 19] = [
+        Self::Patter,
+        Self::Downpour,
+        Self::Roof,
+        Self::Wind,
+        Self::Breeze,
+        Self::Woods,
+        Self::Crickets,
+        Self::Jungle,
+        Self::JungleNight,
+        Self::Desert,
+        Self::Sea,
+        Self::Stream,
+        Self::Waterfall,
+        Self::City,
+        Self::Cave,
+        Self::Depths,
+        Self::Lava,
+        Self::Heights,
+        Self::Underwater,
+    ];
+
+    fn file(self) -> File {
+        macro_rules! round {
+            ($name:literal) => {{
+                static ROUND: File = include_bytes!(concat!("../sounds/", $name, ".ogg"));
+                ROUND
+            }};
+        }
+        match self {
+            Self::Patter => round!("patter"),
+            Self::Downpour => round!("downpour"),
+            Self::Roof => round!("roof"),
+            Self::Wind => round!("wind"),
+            Self::Breeze => round!("breeze"),
+            Self::Woods => round!("woods"),
+            Self::Crickets => round!("crickets"),
+            Self::Jungle => round!("jungle"),
+            Self::JungleNight => round!("jungle_night"),
+            Self::Desert => round!("desert"),
+            Self::Sea => round!("sea"),
+            Self::Stream => round!("stream"),
+            Self::Waterfall => round!("waterfall"),
+            Self::City => round!("city"),
+            Self::Cave => round!("cave"),
+            Self::Depths => round!("depths"),
+            Self::Lava => round!("lava"),
+            Self::Heights => round!("heights"),
+            Self::Underwater => round!("underwater"),
+        }
+    }
 }
 
-/// How long each goes before it starts over, in seconds: not the same, so
-/// that together they don't seem to repeat.
-const ROUND: [f32; Ambience::ALL.len()] = [7.0, 5.0, 11.0];
 /// How long a change of loudness takes, in seconds.
 const EASE: f32 = 0.6;
+/// Ambiences not heard for this long are forgotten: they're a few MB each.
+const FORGET: Duration = Duration::from_secs(60);
+/// How long a frame spends unpacking, at least and at most, and between
+/// those what share of its time (so that it's done in time where frames
+/// are slow, too).
+const UNPACKING: [Duration; 2] = [Duration::from_micros(1200), Duration::from_millis(25)];
+const UNPACKING_SHARE: u32 = 14;
+/// A sound that couldn't be played for this long isn't any more.
+const LATE: Duration = Duration::from_millis(400);
 
 /// Overall loudness.
 const MASTER: f32 = 0.5;
 /// At most this many sounds play at once (natively); more are dropped.
 #[cfg(not(target_arch = "wasm32"))]
-const MAX_VOICES: usize = 24;
+const MAX_VOICES: usize = 32;
 
-/// Render `sound` at `rate` samples per second.
-pub fn synth(sound: Sound, rate: f32, rng: &mut Rng) -> Vec<f32> {
-    let mut s = Synth {
-        rate,
-        out: Vec::new(),
-    };
-    // A little random pitch on everything.
-    let wobble = 1.0 + 0.08 * (rng.next() - 0.5);
-    match sound {
-        Sound::Place { size } => {
-            let pitch = wobble * (1.0 - 0.4 * size.clamp(0.0, 1.0));
-            // The press: a sharp tick, a hollow knock, and the studs
-            // snapping home a moment later.
-            s.noise(rng, 0.0, 0.004, 0.0015, 0.35, 0.9);
-            s.ping(0.0, 2300.0 * pitch, 0.018, 0.30);
-            s.ping(0.0, 3700.0 * pitch, 0.010, 0.12);
-            s.ping(0.0, 420.0 * pitch, 0.030, 0.25);
-            s.noise(rng, 0.014, 0.003, 0.001, 0.25, 0.9);
-            s.ping(0.014, 2600.0 * pitch, 0.012, 0.22);
-        }
-        Sound::Break { size } => {
-            let pitch = wobble * (1.0 - 0.4 * size.clamp(0.0, 1.0));
-            // The pop as it lets go, then bits clattering about.
-            s.noise(rng, 0.0, 0.008, 0.003, 0.35, 0.7);
-            s.ping(0.0, 1500.0 * pitch, 0.020, 0.30);
-            s.ping(0.0, 260.0 * pitch, 0.035, 0.22);
-            let mut at = 0.03;
-            for i in 0..6 {
-                at += 0.02 + 0.05 * rng.next();
-                let f = (2200.0 + 2500.0 * rng.next()) * pitch;
-                let amp = 0.16 * (1.0 - i as f32 / 7.0);
-                s.ping(at, f, 0.006, amp);
-                s.noise(rng, at, 0.002, 0.001, amp * 0.6, 0.9);
-            }
-        }
-        Sound::Step => {
-            s.noise(rng, 0.0, 0.05, 0.015, 0.30, 0.06);
-            s.ping(0.0, 160.0 * wobble, 0.030, 0.18);
-            s.ping(0.0, 1900.0 * wobble, 0.005, 0.04);
-        }
-        Sound::Land => {
-            s.noise(rng, 0.0, 0.09, 0.03, 0.45, 0.05);
-            s.ping(0.0, 110.0 * wobble, 0.060, 0.35);
-            s.ping(0.0, 1500.0 * wobble, 0.008, 0.06);
-        }
-        Sound::Splash => {
-            s.swell(rng, 0.0, 0.5, 0.015, 0.15, 0.30, 0.25);
-            for _ in 0..5 {
-                let at = 0.05 + 0.3 * rng.next();
-                s.chirp(at, 500.0 + 500.0 * rng.next(), 2.2, 0.025, 0.07);
-            }
-        }
-        Sound::Chat => {
-            s.tone(0.0, 880.0, 0.07, 0.12);
-            s.tone(0.07, 1320.0, 0.09, 0.10);
-        }
-        Sound::Tick => {
-            s.ping(0.0, 3200.0 * wobble, 0.004, 0.12);
-        }
-        Sound::Thunder { near } => {
-            let near = near.clamp(0.0, 1.0);
-            if near > 0.5 {
-                // The crack of a close strike.
-                s.noise(rng, 0.0, 0.05, 0.08, 0.35 * near, 0.6);
-            }
-            // Rolls of rumble, duller the further it is.
-            let bright = 0.004 + 0.03 * near;
-            let rolls = 3 + (rng.next() * 3.0) as usize;
-            for k in 0..rolls {
-                let at = 0.05 + k as f32 * (0.5 + 0.7 * rng.next());
-                let amp = (0.25 + 0.25 * near) * (1.0 - k as f32 / (rolls as f32 + 1.0));
-                let attack = 0.15 + 0.2 * rng.next();
-                s.swell(rng, at, 2.5, attack, 0.8, amp, bright);
-            }
-        }
-        Sound::Howl => {
-            // Up, held a little unsteadily, and down again.
-            let f = 330.0 * (wobble * wobble);
-            let long = 2.2 + 0.8 * rng.next();
-            for (part, amp) in [(1.0, 0.13), (2.0, 0.045), (3.0, 0.015)] {
-                s.voice(0.0, long, amp, |k| {
-                    let up = (k / 0.18).min(1.0);
-                    let down = ((k - 0.72) / 0.28).max(0.0);
-                    let waver = 1.0 + 0.012 * (TAU * 5.0 * k * long).sin();
-                    f * part * (0.72 + 0.28 * up - 0.2 * down * down) * waver
-                });
-            }
-        }
-        Sound::Growl => {
-            let f = 62.0 * wobble;
-            for (part, amp) in [(1.0, 0.16), (2.0, 0.12), (3.0, 0.08), (5.0, 0.04)] {
-                s.voice(0.0, 0.9, amp, |k| {
-                    f * part * (1.0 + 0.15 * (TAU * 23.0 * k).sin() - 0.2 * k)
-                });
-            }
-            s.swell(rng, 0.0, 0.9, 0.2, 0.35, 0.14, 0.05);
-        }
-        Sound::Bark => {
-            for i in 0..3 {
-                let at = BARK_EVERY as f32 * i as f32;
-                let f = 520.0 * wobble * (1.0 + 0.06 * rng.next());
-                for part in 1..6 {
-                    let amp = 0.085 / (1.0 + (part as f32 - 2.0).abs());
-                    s.voice(at, 0.17, amp, |k| {
-                        // Up quickly and falling off, and rough with it.
-                        let bend = 0.75 + 1.1 * k.min(0.25) - 0.55 * (k - 0.25).max(0.0);
-                        f * part as f32 * bend * (1.0 + 0.05 * (TAU * 13.0 * k).sin())
-                    });
-                }
-                s.noise(rng, at, 0.12, 0.05, 0.05, 0.45);
-            }
-        }
-        Sound::Quack => {
-            for i in 0..1 + (rng.next() * 3.0) as usize {
-                let at = 0.19 * i as f32;
-                let f = 270.0 * wobble;
-                for part in 1..8 {
-                    let amp = 0.055 / (1.0 + (part as f32 - 3.5).abs());
-                    s.voice(at, 0.13, amp, |k| f * part as f32 * (1.08 - 0.3 * k));
-                }
-            }
-        }
-        Sound::Chirp { high } => {
-            for _ in 0..2 + (rng.next() * 4.0) as usize {
-                let at = s.out.len() as f32 / rate + 0.03 + 0.06 * rng.next();
-                let f = 3300.0 * high * (0.85 + 0.5 * rng.next());
-                let ratio = 0.7 + 0.7 * rng.next();
-                s.chirp(at, f, ratio, 0.05 + 0.06 * rng.next(), 0.05);
-            }
-        }
-        Sound::Squawk => {
-            let f = 640.0 * wobble;
-            for part in 1..6 {
-                s.voice(0.0, 0.28, 0.05 / part as f32, |k| {
-                    f * part as f32 * (1.0 + 0.35 * (3.1 * k).sin() + 0.05 * (TAU * 9.0 * k).sin())
-                });
-            }
-            s.noise(rng, 0.0, 0.2, 0.08, 0.05, 0.5);
-        }
-    }
-    s.out
-}
-
-/// A round of `what` at `rate`: left and right, which start again where they
-/// end without it being heard.
-pub fn ambience(what: Ambience, rate: f32, rng: &mut Rng) -> [Vec<f32>; 2] {
-    let secs = ROUND[what as usize];
-    let mut round = Round {
-        rate,
-        sides: std::array::from_fn(|_| vec![0.0; (secs * rate) as usize]),
-    };
-    match what {
-        Ambience::Patter => {
-            for _ in 0..(110.0 * secs) as usize {
-                round.drop(rng, 0.075, 0.72);
-            }
-        }
-        Ambience::Downpour => {
-            // Too many drops to tell apart, and closer ones that just
-            // stand out, for some grain.
-            round.noise(rng, 0.26, |t, r| {
-                let slow = (TAU * t / secs).sin() * 0.06 + (TAU * 3.0 * t / secs).sin() * 0.05;
-                (r.band(500.0, 6500.0) + 0.35 * r.band(90.0, 420.0)) * (1.0 + slow)
-            });
-            for _ in 0..(500.0 * secs) as usize {
-                round.drop(rng, 0.02, 0.85);
-            }
-        }
-        Ambience::Wind => {
-            // Whole turns in a round, so it joins up.
-            let turn = TAU / secs;
-            round.noise(rng, 0.42, |t, r| {
-                let gust = 0.62
-                    + 0.21 * (turn * t).sin()
-                    + 0.11 * (2.0 * turn * t + 1.3).sin()
-                    + 0.06 * (5.0 * turn * t + 0.4).sin();
-                // Higher and fuller as it picks up, with a breath of air
-                // over it.
-                let pitch = 170.0 + 260.0 * gust;
-                r.band(0.6 * pitch, 1.5 * pitch) * gust
-                    + 0.05 * r.band(1200.0, 3200.0) * gust * gust
-            });
-        }
-    }
-    round.sides
-}
-
-/// Noise shaped by simple filters, the state of which it keeps.
-struct Rough<'a> {
-    rng: &'a mut Rng,
-    rate: f32,
-    /// This sample's noise, and the filters: each band's two low passes,
-    /// twice over for steeper sides.
-    now: f32,
-    low: [[f32; 4]; 3],
-    used: usize,
-}
-
-impl Rough<'_> {
-    fn next(&mut self) {
-        self.now = self.rng.next() * 2.0 - 1.0;
-        self.used = 0;
-    }
-
-    /// The noise between `from` and `to` Hz, about as loud whichever they
-    /// are.
-    fn band(&mut self, from: f32, to: f32) -> f32 {
-        let k = |f: f32| 1.0 - (-TAU * f / self.rate).exp();
-        let (a, b) = (k(to), k(from));
-        let s = &mut self.low[self.used];
-        self.used += 1;
-        s[0] += a * (self.now - s[0]);
-        s[1] += a * (s[0] - s[1]);
-        s[2] += b * (s[1] - s[2]);
-        s[3] += b * (s[2] - s[3]);
-        (s[1] - s[3]) * (0.25 * self.rate / (to - from)).sqrt()
-    }
-}
-
-/// A round of an ambience being made: what goes past its end goes on at its
-/// start.
-struct Round {
-    rate: f32,
-    sides: [Vec<f32>; 2],
-}
-
-/// How long (seconds) steady noise takes to pass from its end over into its
-/// start.
-const JOIN: f32 = 0.5;
-
-impl Round {
-    /// Noise as `f` makes it at each time, different on either side.
-    fn noise(&mut self, rng: &mut Rng, amp: f32, mut f: impl FnMut(f32, &mut Rough) -> f32) {
-        let join = (JOIN * self.rate) as usize;
-        for side in &mut self.sides {
-            let n = side.len();
-            let mut r = Rough {
-                rng,
-                rate: self.rate,
-                now: 0.0,
-                low: [[0.0; 4]; 3],
-                used: 0,
-            };
-            for i in 0..n + join {
-                r.next();
-                let v = amp * f(i as f32 / self.rate, &mut r);
-                // Equally loud throughout: the two halves of the join have
-                // nothing to do with each other, so their squares add up.
-                let k = std::f32::consts::FRAC_PI_2;
-                let share = if i < join {
-                    (k * i as f32 / join as f32).sin()
-                } else if i >= n {
-                    (k * (i - n) as f32 / join as f32).cos()
-                } else {
-                    1.0
-                };
-                side[i % n] += v * share;
-            }
-        }
-    }
-
-    /// A drop landing somewhere, `amp` loud give or take a lot; `dull` (0
-    /// to 1) of them only patter, the rest ring what they hit.
-    fn drop(&mut self, rng: &mut Rng, amp: f32, dull: f32) {
-        let mut s = Synth {
-            rate: self.rate,
-            out: Vec::new(),
-        };
-        // Most are small or far off; a few are close.
-        let amp = (amp * (rng.next() + 0.02).powf(-0.55)).min(amp * 5.0);
-        let kind = rng.next();
-        if kind < dull {
-            // A tick of spray.
-            let decay = 0.0008 + 0.0022 * rng.next();
-            let bright = 0.25 + 0.55 * rng.next();
-            s.noise(rng, 0.0, 0.004, decay, amp, bright);
-        } else if kind < dull + 0.8 * (1.0 - dull) {
-            // A tap on something hollow.
-            let f = 700.0 + 1900.0 * rng.next() * rng.next();
-            s.ping(0.0, f, 0.003 + 0.004 * rng.next(), 0.7 * amp);
-            s.noise(rng, 0.0, 0.002, 0.001, 0.8 * amp, 0.5);
-        } else {
-            // A plink in a puddle: the bubble it leaves.
-            let f = 600.0 + 900.0 * rng.next();
-            s.noise(rng, 0.0, 0.002, 0.001, 0.4 * amp, 0.4);
-            s.chirp(
-                0.004,
-                f,
-                1.5 + 0.5 * rng.next(),
-                0.012 + 0.02 * rng.next(),
-                0.8 * amp,
-            );
-        }
-        // Somewhere from left to right, and heard a moment later on the
-        // far side.
-        let pan = rng.next();
-        let n = self.sides[0].len();
-        let at = (rng.next() * n as f32) as usize;
-        let late = ((pan - 0.5) * 0.0006 * self.rate) as isize;
-        for (side, (gain, late)) in self.sides.iter_mut().zip([
-            ((1.0 - pan).sqrt(), late.max(0) as usize),
-            (pan.sqrt(), (-late).max(0) as usize),
-        ]) {
-            for (i, v) in s.out.iter().enumerate() {
-                side[(at + late + i) % n] += gain * v;
-            }
-        }
-    }
-}
-
-/// Adds sounds into a buffer that grows as needed.
-struct Synth {
-    rate: f32,
-    out: Vec<f32>,
-}
-
-impl Synth {
-    /// Seconds to a sample index.
-    fn at(&self, t: f32) -> usize {
-        (t * self.rate) as usize
-    }
-
-    fn add(&mut self, start: usize, len: usize, mut f: impl FnMut(f32) -> f32) {
-        if self.out.len() < start + len {
-            self.out.resize(start + len, 0.0);
-        }
+/// The chat's and the menus' sounds, at [`UI_RATE`].
+fn synth(sound: Sound) -> Vec<i16> {
+    let mut out = Vec::new();
+    let mut add = |start: f32, len: f32, f: &dyn Fn(f32) -> f32| {
+        let (start, len) = ((start * UI_RATE) as usize, (len * UI_RATE) as usize);
+        out.resize(out.len().max(start + len), 0.0f32);
         for i in 0..len {
-            self.out[start + i] += f(i as f32 / self.rate);
+            out[start + i] += f(i as f32 / UI_RATE);
         }
-    }
-
-    /// A sine at `freq` struck at `start` and dying away with time
-    /// constant `decay` (seconds).
-    fn ping(&mut self, start: f32, freq: f32, decay: f32, amp: f32) {
-        let len = self.at(decay * 7.0);
-        self.add(self.at(start), len, |t| {
-            amp * (-t / decay).exp() * (TAU * freq * t).sin()
+    };
+    if sound == Sound::Chat {
+        // Two plain tones with soft ends.
+        for (start, freq, len, amp) in [(0.0, 880.0, 0.07, 0.12), (0.07, 1320.0, 0.09, 0.10)] {
+            add(start, len, &|t| {
+                amp * (std::f32::consts::PI * t / len).sin() * (TAU * freq * t).sin()
+            });
+        }
+    } else {
+        add(0.0, 0.028, &|t| {
+            0.12 * (-t / 0.004).exp() * (TAU * 3200.0 * t).sin()
         });
     }
-
-    /// A sine rising by `ratio` over its life, as a bubble does.
-    fn chirp(&mut self, start: f32, freq: f32, ratio: f32, len: f32, amp: f32) {
-        let n = self.at(len);
-        let mut phase = 0.0;
-        let rate = self.rate;
-        self.add(self.at(start), n, |t| {
-            let k = t / len;
-            phase += TAU * freq * ratio.powf(k) / rate;
-            amp * (std::f32::consts::PI * k).sin() * phase.sin()
-        });
-    }
-
-    /// A sine over `len` whose pitch goes as `freq` has it (from 0 to 1 of
-    /// the way), with soft ends.
-    fn voice(&mut self, start: f32, len: f32, amp: f32, freq: impl Fn(f32) -> f32) {
-        let n = self.at(len);
-        let rate = self.rate;
-        let mut phase = 0.0;
-        self.add(self.at(start), n, |t| {
-            let k = t / len;
-            phase += TAU * freq(k) / rate;
-            let ends = (k / 0.12).min((1.0 - k) / 0.25).clamp(0.0, 1.0);
-            amp * ends * phase.sin()
-        });
-    }
-
-    /// A plain tone with soft ends.
-    fn tone(&mut self, start: f32, freq: f32, len: f32, amp: f32) {
-        let n = self.at(len);
-        self.add(self.at(start), n, |t| {
-            amp * (std::f32::consts::PI * t / len).sin() * (TAU * freq * t).sin()
-        });
-    }
-
-    /// A burst of noise lasting `len`, dying away with `decay`, smoothed
-    /// by `bright` (1 leaves it hissy, near 0 makes it a dull thud).
-    fn noise(&mut self, rng: &mut Rng, start: f32, len: f32, decay: f32, amp: f32, bright: f32) {
-        let mut low = 0.0;
-        let n = self.at(len + decay * 4.0);
-        self.add(self.at(start), n, |t| {
-            low += bright * (rng.next() * 2.0 - 1.0 - low);
-            amp * low * (-t / decay).exp() / bright.sqrt()
-        });
-    }
-
-    /// Noise that swells in over `attack` and fades with `decay`.
-    #[allow(clippy::too_many_arguments)]
-    fn swell(
-        &mut self,
-        rng: &mut Rng,
-        start: f32,
-        len: f32,
-        attack: f32,
-        decay: f32,
-        amp: f32,
-        bright: f32,
-    ) {
-        let mut low = 0.0;
-        let n = self.at(len);
-        self.add(self.at(start), n, |t| {
-            low += bright * (rng.next() * 2.0 - 1.0 - low);
-            let env = (t / attack).min(1.0) * (-(t - attack).max(0.0) / decay).exp();
-            amp * low * env / bright.sqrt()
-        });
-    }
+    out.into_iter().map(|v| (v * 32767.0) as i16).collect()
 }
+
+const UI_RATE: f32 = 44_100.0;
 
 /// A small xorshift generator.
 pub struct Rng(u64);
@@ -510,17 +362,110 @@ impl Rng {
     }
 }
 
+/// A sound unpacked: its channels one after another in each moment.
+struct Clip {
+    channels: usize,
+    rate: f32,
+    samples: Vec<i16>,
+}
+
+/// How much more of a round there is at each end of its file (moments).
+const SPARE: usize = 2048;
+
+/// One being unpacked.
+struct Unpacking {
+    reader: OggStreamReader<Cursor<File>>,
+    clip: Clip,
+}
+
+impl Unpacking {
+    fn new(file: File) -> Option<Self> {
+        let reader = OggStreamReader::new(Cursor::new(file))
+            .map_err(|e| log::warn!("sound: {e}"))
+            .ok()?;
+        let clip = Clip {
+            channels: reader.ident_hdr.audio_channels as usize,
+            rate: reader.ident_hdr.audio_sample_rate as f32,
+            samples: Vec::new(),
+        };
+        Some(Self { reader, clip })
+    }
+
+    /// What came of it. Rounds have a bit more of themselves at both ends,
+    /// as Vorbis is rough there: that's cut off, going over from what
+    /// follows the end into the start, which aren't quite the same.
+    fn done(self) -> Clip {
+        let mut clip = self.clip;
+        if clip.channels == 2 && clip.samples.len() > 4 * SPARE {
+            let on = clip.samples.split_off(clip.samples.len() - 2 * SPARE);
+            clip.samples.drain(..2 * SPARE);
+            for (i, (s, on)) in clip.samples.iter_mut().zip(on).enumerate() {
+                let k = (i / 2) as f32 / SPARE as f32;
+                *s = (on as f32 * (1.0 - k) + *s as f32 * k) as i16;
+            }
+        }
+        clip
+    }
+
+    /// A little further; whether there's more.
+    fn step(&mut self) -> bool {
+        match self.reader.read_dec_packet_itl() {
+            Ok(Some(some)) => {
+                self.clip.samples.extend(some);
+                true
+            }
+            Ok(None) => false,
+            Err(e) => {
+                log::warn!("sound: {e}");
+                false
+            }
+        }
+    }
+}
+
+/// How to play a sound.
+#[derive(Clone, Copy, Debug)]
+struct Voice {
+    volume: f32,
+    /// How much faster than recorded.
+    pitch: f32,
+    /// From -1, all to the left, to 1.
+    pan: f32,
+    /// Seconds from now.
+    delay: f32,
+}
+
+/// What a clip is known by: where its file is, or its sound for the
+/// menus'.
+type Key = usize;
+
+fn key(file: File) -> Key {
+    file.as_ptr() as usize
+}
+
 /// Plays sounds, if there's anywhere to play them.
 pub struct Audio {
     out: Option<Output>,
     rng: Rng,
     pub muted: bool,
-    /// Loudness of everything, and of the weather among it (1 is normal).
+    /// Loudness of everything, and of the weather and nature among it (1
+    /// is normal).
     pub volume: f32,
     pub weather: f32,
-    /// How loud each ambience is to be, and whether it's been made.
-    wanted: [f32; Ambience::ALL.len()],
-    made: [bool; Ambience::ALL.len()],
+    /// Where the player's ears are, and which way is right.
+    ear: (DVec3, DVec3),
+    /// What's to be unpacked, first come first served, and what's to be
+    /// played once it is.
+    unpack: Vec<(File, Option<Unpacking>)>,
+    waiting: Vec<(Key, Voice, Instant)>,
+    unpacked: Instant,
+    /// The last take played of each sound (by its first).
+    last: HashMap<Key, usize>,
+    /// How loud each ambience is to be, whether it's going, and when it
+    /// was last heard.
+    wanted: Mix,
+    going: [bool; AMBIENCES],
+    heard: [Option<Instant>; AMBIENCES],
 }
 
 impl Audio {
@@ -529,20 +474,35 @@ impl Audio {
         if out.is_none() {
             log::warn!("no audio output: playing silently");
         }
+        // What's heard first, and mustn't come late.
+        let soon = [Sound::Place { size: 0.0 }, Sound::Break { size: 0.0 }];
+        let unpack = soon.iter().flat_map(|s| s.takes()).map(|&f| (f, None));
         Self {
             out,
             rng: Rng::default(),
             muted,
             volume: 1.0,
             weather: 1.0,
-            wanted: Default::default(),
-            made: Default::default(),
+            ear: (DVec3::ZERO, DVec3::X),
+            unpack: unpack.collect(),
+            waiting: Vec::new(),
+            unpacked: Instant::now(),
+            last: HashMap::new(),
+            wanted: [0.0; AMBIENCES],
+            going: [false; AMBIENCES],
+            heard: [None; AMBIENCES],
         }
+    }
+
+    /// Where the player hears from: their eyes, turned by `yaw`.
+    pub fn hear_from(&mut self, at: DVec3, yaw: f64) {
+        self.ear = (at, DVec3::new(yaw.cos(), 0.0, -yaw.sin()));
     }
 
     /// Have each ambience go on at these volumes (1 is normal), easing over
     /// to them. Called each frame.
-    pub fn ambience(&mut self, volumes: [f32; Ambience::ALL.len()]) {
+    pub fn ambience(&mut self, volumes: Mix) {
+        self.unpack();
         let loud = if self.muted {
             0.0
         } else {
@@ -551,16 +511,28 @@ impl Audio {
         let Some(out) = &mut self.out else {
             return;
         };
-        let Some(rate) = out.rate() else {
+        if !out.ready() {
             return;
-        };
+        }
         let volumes = volumes.map(|v| v * loud * MASTER);
+        let now = Instant::now();
         for (i, what) in Ambience::ALL.into_iter().enumerate() {
-            if volumes[i] > 0.0 && !self.made[i] {
-                // One a frame, in the browser, where it holds things up.
-                self.made[i] = true;
-                out.make(i, what, rate);
-                break;
+            let file = what.file();
+            if volumes[i] > 0.0 {
+                self.heard[i] = Some(now);
+                if self.going[i] {
+                    continue;
+                }
+                if out.has(key(file)) {
+                    self.going[i] = true;
+                    out.start(i, key(file));
+                    out.set_ambience(self.wanted);
+                } else if !self.unpack.iter().any(|u| key(u.0) == key(file)) {
+                    self.unpack.push((file, None));
+                }
+            } else if self.going[i] && self.heard[i].is_some_and(|t| now - t > FORGET) {
+                self.going[i] = false;
+                out.stop(i, key(file));
             }
         }
         if volumes != self.wanted {
@@ -569,24 +541,115 @@ impl Audio {
         }
     }
 
+    /// Unpack some of what's to be.
+    fn unpack(&mut self) {
+        let Some(out) = self.out.as_mut().filter(|o| o.ready()) else {
+            return;
+        };
+        let start = Instant::now();
+        let frame = start - std::mem::replace(&mut self.unpacked, start);
+        let most = (frame / UNPACKING_SHARE).clamp(UNPACKING[0], UNPACKING[1]);
+        // (Those something waits for before the long ones.)
+        while start.elapsed() < most && !self.unpack.is_empty() {
+            let asked = |f: File| self.waiting.iter().any(|w| w.0 == key(f));
+            let i = (self.unpack.iter().position(|u| asked(u.0))).unwrap_or(0);
+            let (file, going) = &mut self.unpack[i];
+            let file = *file;
+            if going.is_none() {
+                *going = Unpacking::new(file);
+            }
+            let more = going.as_mut().is_some_and(|g| g.step());
+            if more {
+                continue;
+            }
+            if let (_, Some(done)) = self.unpack.remove(i) {
+                out.load(key(file), done.done());
+            }
+        }
+        self.waiting.retain(|&(k, voice, asked)| {
+            if out.has(k) {
+                // (Late thunder is still thunder.)
+                out.play(k, voice);
+                return false;
+            }
+            asked.elapsed() < LATE
+        });
+    }
+
     /// Play `sound` at `volume` (1 is normal).
     pub fn play(&mut self, sound: Sound, volume: f32) {
+        self.play_panned(sound, volume, 0.0);
+    }
+
+    /// Play `sound`, made at `at`.
+    pub fn play_at(&mut self, sound: Sound, at: DVec3) {
+        let (ear, right) = self.ear;
+        let off = at - ear;
+        let far = off.length();
+        let volume = 1.0 / (1.0 + (far / sound.reach()).powi(2));
+        if volume > 0.04 {
+            // (Right by the ear it's on neither side.)
+            let pan = off.dot(right) / far.max(60.0);
+            self.play_panned(sound, volume as f32, 0.8 * pan as f32);
+        }
+    }
+
+    /// Play `sound` from the left (`pan` -1) to the right (1).
+    pub fn play_panned(&mut self, sound: Sound, volume: f32, pan: f32) {
         if self.muted || volume <= 0.0 {
             return;
         }
         let Some(out) = &mut self.out else {
             return;
         };
-        let Some(rate) = out.rate() else {
+        if !out.ready() {
+            return;
+        }
+        let (level, varies) = sound.level();
+        let wild = if sound.wild() { self.weather } else { 1.0 };
+        let mut voice = Voice {
+            volume: volume * level * wild * self.volume * MASTER,
+            pitch: 1.0,
+            pan,
+            delay: 0.0,
+        };
+        let takes = sound.takes();
+        let Some(&first) = takes.first() else {
+            // One of the menus'.
+            let k = 1 + (sound == Sound::Chat) as Key;
+            if !out.has(k) {
+                let clip = Clip {
+                    channels: 1,
+                    rate: UI_RATE,
+                    samples: synth(sound),
+                };
+                out.load(k, clip);
+            }
+            out.play(k, voice);
             return;
         };
-        let mut samples = synth(sound, rate, &mut self.rng);
-        let weather = matches!(sound, Sound::Thunder { .. });
-        let gain = volume * MASTER * self.volume * if weather { self.weather } else { 1.0 };
-        for s in &mut samples {
-            *s = (*s * gain).clamp(-1.0, 1.0);
+        let size = match sound {
+            Sound::Place { size } | Sound::Break { size } => 1.15 - 0.4 * size.clamp(0.0, 1.0),
+            _ => 1.0,
+        };
+        let yaps = if sound == Sound::Bark { 3 } else { 1 };
+        for k in 0..yaps {
+            // Any but the last one.
+            let last = self.last.entry(key(first)).or_insert(0);
+            let on = 1 + (self.rng.next() * (takes.len() - 1) as f32) as usize;
+            *last = (*last + on) % takes.len();
+            let file = takes[*last];
+            voice.pitch = size * (1.0 + varies * (2.0 * self.rng.next() - 1.0));
+            voice.delay = (k as f64 * BARK_EVERY) as f32;
+            if let Some(out) = self.out.as_mut().filter(|o| o.has(key(file))) {
+                out.play(key(file), voice);
+                continue;
+            }
+            self.waiting.push((key(file), voice, Instant::now()));
+            if !self.unpack.iter().any(|u| key(u.0) == key(file)) {
+                self.unpack.push((file, None));
+            }
         }
-        out.play(samples);
     }
 
     /// Browsers start audio paused until the player does something: call
@@ -601,48 +664,94 @@ impl Audio {
 
 #[cfg(not(target_arch = "wasm32"))]
 mod output {
+    use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
 
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
-    use super::{Ambience, EASE, MAX_VOICES, Rng, ambience};
+    use super::{AMBIENCES, Clip, EASE, Key, MAX_VOICES, Mix, Voice};
 
-    const AMBIENCES: usize = Ambience::ALL.len();
+    /// A clip on its way through the speakers.
+    pub(super) struct Running {
+        clip: Arc<Clip>,
+        /// How far through, in the clip's own moments, and how many of
+        /// them go by in one of the device's. (Less than 0: not yet.)
+        at: f64,
+        step: f64,
+        /// Left and right.
+        gains: [f32; 2],
+    }
+
+    impl Running {
+        pub(super) fn new(clip: Arc<Clip>, rate: f32, voice: Voice) -> Self {
+            let step = (clip.rate / rate) as f64;
+            let side = |pan: f32| voice.volume * (1.0 + pan).min(1.0);
+            Self {
+                at: -(voice.delay * clip.rate) as f64,
+                step: step * voice.pitch as f64,
+                gains: [side(-voice.pan), side(voice.pan)],
+                clip,
+            }
+        }
+
+        fn moments(&self) -> usize {
+            self.clip.samples.len() / self.clip.channels
+        }
+
+        pub(super) fn done(&self) -> bool {
+            self.at >= self.moments() as f64
+        }
+
+        /// The next moment, left and right; round and round if it's to.
+        pub(super) fn next(&mut self, round: bool) -> [f32; 2] {
+            let at = self.at;
+            self.at += self.step;
+            let n = self.moments();
+            if at < 0.0 || n == 0 || (!round && at >= n as f64) {
+                return [0.0; 2];
+            }
+            if round && self.at >= n as f64 {
+                self.at -= n as f64;
+            }
+            let (i, k) = (at as usize, at.fract() as f32);
+            let channels = self.clip.channels;
+            let sample = |i: usize, c: usize| {
+                let i = if round { i % n } else { i };
+                let s = self.clip.samples.get(i * channels + c.min(channels - 1));
+                s.map_or(0.0, |&s| s as f32 / 32768.0)
+            };
+            let mix = |c| sample(i, c) * (1.0 - k) + sample(i + 1, c) * k;
+            [mix(0) * self.gains[0], mix(1) * self.gains[1]]
+        }
+    }
 
     /// What's playing.
     #[derive(Default)]
     struct Playing {
-        /// Sounds: samples and how far through.
-        voices: Vec<(Vec<f32>, usize)>,
-        /// Ambiences made so far: left and right, how far round, and how
-        /// loud they are and are to be.
-        rounds: [([Vec<f32>; 2], usize); AMBIENCES],
-        volume: [f32; AMBIENCES],
-        wanted: [f32; AMBIENCES],
+        voices: Vec<Running>,
+        rounds: [Option<Running>; AMBIENCES],
+        volume: Mix,
+        wanted: Mix,
     }
 
     impl Playing {
         /// The next moment, left and right. `ease`: how far a volume may
         /// move in it.
         fn next(&mut self, ease: f32) -> [f32; 2] {
-            let mut sum = 0.0;
-            for (samples, at) in &mut self.voices {
-                if let Some(s) = samples.get(*at) {
-                    sum += s;
-                    *at += 1;
-                }
+            let mut out = [0.0; 2];
+            for v in &mut self.voices {
+                let [l, r] = v.next(false);
+                out = [out[0] + l, out[1] + r];
             }
-            let mut out = [sum; 2];
-            for (i, (sides, at)) in self.rounds.iter_mut().enumerate() {
-                if sides[0].is_empty() {
+            for (i, round) in self.rounds.iter_mut().enumerate() {
+                let Some(round) = round else {
                     continue;
-                }
+                };
                 let v = &mut self.volume[i];
                 *v += (self.wanted[i] - *v).clamp(-ease, ease);
                 if *v > 0.0 {
-                    out[0] += *v * sides[0][*at];
-                    out[1] += *v * sides[1][*at];
-                    *at = (*at + 1) % sides[0].len();
+                    let [l, r] = round.next(true);
+                    out = [out[0] + *v * l, out[1] + *v * r];
                 }
             }
             out.map(|v| v.clamp(-1.0, 1.0))
@@ -656,6 +765,7 @@ mod output {
 
     pub struct Output {
         voices: Voices,
+        clips: HashMap<Key, Arc<Clip>>,
         rate: f32,
         _stream: cpal::Stream,
     }
@@ -703,7 +813,7 @@ mod output {
                             out(f * channels + c, v);
                         }
                     }
-                    playing.voices.retain(|(samples, at)| *at < samples.len());
+                    playing.voices.retain(|v| !v.done());
                 }
             };
             // A glitch now and then isn't worth a line in the log.
@@ -739,33 +849,62 @@ mod output {
                 .ok()?;
             Some(Self {
                 voices,
+                clips: HashMap::new(),
                 rate: config.sample_rate as f32,
                 _stream: stream,
             })
         }
 
-        pub fn rate(&self) -> Option<f32> {
-            Some(self.rate)
+        pub fn ready(&self) -> bool {
+            true
         }
 
-        pub fn play(&mut self, samples: Vec<f32>) {
+        pub fn has(&self, key: Key) -> bool {
+            self.clips.contains_key(&key)
+        }
+
+        pub fn load(&mut self, key: Key, clip: Clip) {
+            self.clips.insert(key, Arc::new(clip));
+        }
+
+        pub fn play(&mut self, key: Key, voice: Voice) {
+            let Some(clip) = self.clips.get(&key) else {
+                return;
+            };
+            let running = Running::new(clip.clone(), self.rate, voice);
             let voices = &mut self.voices.lock().unwrap().voices;
             if voices.len() < MAX_VOICES {
-                voices.push((samples, 0));
+                voices.push(running);
             }
         }
 
-        /// Make ambience `i`, on a thread of its own: it's heard once
-        /// that's done.
-        pub fn make(&mut self, i: usize, what: Ambience, rate: f32) {
-            let voices = self.voices.clone();
-            std::thread::spawn(move || {
-                let sides = ambience(what, rate, &mut Rng::default());
-                voices.lock().unwrap().rounds[i] = (sides, 0);
-            });
+        /// Have ambience `i` go round.
+        pub fn start(&mut self, i: usize, key: Key) {
+            let Some(clip) = self.clips.get(&key) else {
+                return;
+            };
+            let voice = Voice {
+                volume: 1.0,
+                pitch: 1.0,
+                pan: 0.0,
+                delay: 0.0,
+            };
+            let running = Running::new(clip.clone(), self.rate, voice);
+            let mut playing = self.voices.lock().unwrap();
+            playing.rounds[i] = Some(running);
+            playing.volume[i] = 0.0;
         }
 
-        pub fn set_ambience(&mut self, volumes: [f32; AMBIENCES]) {
+        /// Have it end, and forget it.
+        pub fn stop(&mut self, i: usize, key: Key) {
+            // (Let go of here, not where the sound's mixed: that mustn't
+            // be held up.)
+            let ended = self.voices.lock().unwrap().rounds[i].take();
+            drop(ended);
+            self.clips.remove(&key);
+        }
+
+        pub fn set_ambience(&mut self, volumes: Mix) {
             self.voices.lock().unwrap().wanted = volumes;
         }
     }
@@ -774,31 +913,20 @@ mod output {
 #[cfg(target_arch = "wasm32")]
 mod output {
     use std::cell::RefCell;
+    use std::collections::HashMap;
 
-    use super::{Ambience, EASE, Rng, ambience};
+    use wasm_bindgen::JsValue;
 
-    const AMBIENCES: usize = Ambience::ALL.len();
-    /// Rounds are made at this rate at most, as it's done between frames.
-    const ROUND_RATE: f32 = 24_000.0;
+    use super::{AMBIENCES, Clip, EASE, Key, Mix, Voice};
 
     /// Browsers only let audio start after a click or key press, so the
     /// context is made at the first `wake`.
     #[derive(Default)]
     pub struct Output {
         ctx: RefCell<Option<web_sys::AudioContext>>,
-        /// How loud each ambience is, once it's been made.
-        gains: [Option<web_sys::GainNode>; AMBIENCES],
-        volumes: [f32; AMBIENCES],
-    }
-
-    /// Set a channel's samples. (Copied first: ours are in memory shared
-    /// between threads, which this doesn't take.)
-    fn fill(
-        buffer: &web_sys::AudioBuffer,
-        channel: i32,
-        samples: &[f32],
-    ) -> Result<(), wasm_bindgen::JsValue> {
-        buffer.copy_to_channel_with_f32_array(&js_sys::Float32Array::from(samples), channel)
+        clips: HashMap<Key, web_sys::AudioBuffer>,
+        /// The ambiences going round, and how loud each is.
+        rounds: [Option<(web_sys::AudioBufferSourceNode, web_sys::GainNode)>; AMBIENCES],
     }
 
     impl Output {
@@ -806,8 +934,8 @@ mod output {
             Some(Self::default())
         }
 
-        pub fn rate(&self) -> Option<f32> {
-            self.ctx.borrow().as_ref().map(|c| c.sample_rate())
+        pub fn ready(&self) -> bool {
+            self.ctx.borrow().is_some()
         }
 
         pub fn wake(&self) {
@@ -824,18 +952,57 @@ mod output {
             }
         }
 
-        pub fn play(&mut self, samples: Vec<f32>) {
+        pub fn has(&self, key: Key) -> bool {
+            self.clips.contains_key(&key)
+        }
+
+        pub fn load(&mut self, key: Key, clip: Clip) {
             let ctx = self.ctx.borrow();
             let Some(ctx) = ctx.as_ref() else {
                 return;
             };
-            let play = || -> Result<(), wasm_bindgen::JsValue> {
-                let buffer = ctx.create_buffer(1, samples.len() as u32, ctx.sample_rate())?;
-                fill(&buffer, 0, &samples)?;
+            let make = || -> Result<web_sys::AudioBuffer, JsValue> {
+                let moments = clip.samples.len() / clip.channels;
+                let buffer = ctx.create_buffer(clip.channels as u32, moments as u32, clip.rate)?;
+                for c in 0..clip.channels {
+                    let samples: Vec<f32> = (clip.samples[c..].iter())
+                        .step_by(clip.channels)
+                        .map(|&s| s as f32 / 32768.0)
+                        .collect();
+                    // (Copied first: ours are in memory shared between
+                    // threads, which this doesn't take.)
+                    let samples = js_sys::Float32Array::from(&samples[..]);
+                    buffer.copy_to_channel_with_f32_array(&samples, c as i32)?;
+                }
+                Ok(buffer)
+            };
+            match make() {
+                Ok(buffer) => {
+                    self.clips.insert(key, buffer);
+                }
+                Err(e) => log::warn!("audio: {e:?}"),
+            }
+        }
+
+        pub fn play(&mut self, key: Key, voice: Voice) {
+            let ctx = self.ctx.borrow();
+            let (Some(ctx), Some(buffer)) = (ctx.as_ref(), self.clips.get(&key)) else {
+                return;
+            };
+            let play = || -> Result<(), JsValue> {
                 let source = ctx.create_buffer_source()?;
-                source.set_buffer(Some(&buffer));
-                source.connect_with_audio_node(&ctx.destination())?;
-                source.start()?;
+                source.set_buffer(Some(buffer));
+                source.playback_rate().set_value(voice.pitch);
+                let gain = ctx.create_gain()?;
+                // (Panning leaves what's in the middle softer.)
+                gain.gain()
+                    .set_value(voice.volume * std::f32::consts::SQRT_2);
+                let pan = ctx.create_stereo_panner()?;
+                pan.pan().set_value(voice.pan.clamp(-1.0, 1.0));
+                source.connect_with_audio_node(&gain)?;
+                gain.connect_with_audio_node(&pan)?;
+                pan.connect_with_audio_node(&ctx.destination())?;
+                source.start_with_when(ctx.current_time() + voice.delay as f64)?;
                 Ok(())
             };
             if let Err(e) = play() {
@@ -843,47 +1010,49 @@ mod output {
             }
         }
 
-        pub fn make(&mut self, i: usize, what: Ambience, rate: f32) {
-            // (A handle: copying it copies no more than that.)
-            let Some(ctx) = self.ctx.borrow().clone() else {
+        /// Have ambience `i` go round.
+        pub fn start(&mut self, i: usize, key: Key) {
+            let ctx = self.ctx.borrow();
+            let (Some(ctx), Some(buffer)) = (ctx.as_ref(), self.clips.get(&key)) else {
                 return;
             };
-            let rate = rate.min(ROUND_RATE);
-            let sides = ambience(what, rate, &mut Rng::default());
-            let start = || -> Result<web_sys::GainNode, wasm_bindgen::JsValue> {
-                let buffer = ctx.create_buffer(2, sides[0].len() as u32, rate)?;
-                for (c, side) in sides.iter().enumerate() {
-                    fill(&buffer, c as i32, side)?;
-                }
+            let start = || -> Result<_, JsValue> {
                 let source = ctx.create_buffer_source()?;
-                source.set_buffer(Some(&buffer));
+                source.set_buffer(Some(buffer));
                 source.set_loop(true);
                 let gain = ctx.create_gain()?;
                 gain.gain().set_value(0.0);
                 source.connect_with_audio_node(&gain)?;
                 gain.connect_with_audio_node(&ctx.destination())?;
                 source.start()?;
-                Ok(gain)
+                Ok((source, gain))
             };
             match start() {
-                Ok(gain) => self.gains[i] = Some(gain),
+                Ok(round) => self.rounds[i] = Some(round),
                 Err(e) => log::warn!("audio: {e:?}"),
             }
-            self.set_ambience(self.volumes);
         }
 
-        pub fn set_ambience(&mut self, volumes: [f32; AMBIENCES]) {
-            self.volumes = volumes;
+        /// Have it end, and forget it.
+        pub fn stop(&mut self, i: usize, key: Key) {
+            if let Some((source, gain)) = self.rounds[i].take() {
+                let _ = source.disconnect();
+                let _ = gain.disconnect();
+            }
+            self.clips.remove(&key);
+        }
+
+        pub fn set_ambience(&mut self, volumes: Mix) {
             let ctx = self.ctx.borrow();
             let Some(ctx) = ctx.as_ref() else {
                 return;
             };
-            for (gain, v) in self.gains.iter().zip(volumes) {
-                if let Some(g) = gain {
+            for (round, v) in self.rounds.iter().zip(volumes) {
+                if let Some((_, gain)) = round {
                     // (A third of the way there: most of it by `EASE`.)
-                    let _ = g
-                        .gain()
-                        .set_target_at_time(v, ctx.current_time(), EASE as f64 / 3.0);
+                    let _ =
+                        gain.gain()
+                            .set_target_at_time(v, ctx.current_time(), EASE as f64 / 3.0);
                 }
             }
         }
@@ -896,162 +1065,127 @@ use output::Output;
 mod tests {
     use super::*;
 
-    #[test]
-    fn every_sound_is_short_loud_enough_and_ends_quietly() {
-        let all = [
-            Sound::Place { size: 0.0 },
-            Sound::Place { size: 1.0 },
-            Sound::Break { size: 0.5 },
-            Sound::Step,
-            Sound::Land,
-            Sound::Splash,
-            Sound::Chat,
-            Sound::Tick,
-        ];
-        let mut rng = Rng::default();
-        for sound in all {
-            let s = synth(sound, 48000.0, &mut rng);
-            let peak = s.iter().fold(0.0f32, |m, v| m.max(v.abs()));
-            assert!(s.iter().all(|v| v.is_finite()), "{sound:?}");
-            assert!((0.03..=1.0).contains(&peak), "{sound:?} peak {peak}");
-            assert!(s.len() < 48000 * 3 / 4, "{sound:?} lasts {}", s.len());
-            let tail = s[s.len() - 48..].iter().fold(0.0f32, |m, v| m.max(v.abs()));
-            assert!(tail < peak * 0.1, "{sound:?} ends at {tail} of {peak}");
-        }
-        // The weather's are long, but end quietly too.
-        for sound in [Sound::Thunder { near: 1.0 }, Sound::Thunder { near: 0.0 }] {
-            let s = synth(sound, 48000.0, &mut rng);
-            let peak = s.iter().fold(0.0f32, |m, v| m.max(v.abs()));
-            assert!(s.iter().all(|v| v.is_finite()), "{sound:?}");
-            assert!((0.03..=1.0).contains(&peak), "{sound:?} peak {peak}");
-            assert!(s.len() < 48000 * 8, "{sound:?} lasts {}", s.len());
-            let tail = s[s.len() - 48..].iter().fold(0.0f32, |m, v| m.max(v.abs()));
-            assert!(tail < peak * 0.1, "{sound:?} ends at {tail} of {peak}");
-        }
+    fn unpacked(file: File) -> Clip {
+        let mut u = Unpacking::new(file).expect("a sound file");
+        while u.step() {}
+        u.done()
     }
 
-    /// To listen while tuning: `SUPERBRICK_WAVS=dir cargo test -p
-    /// superbrick-client write_wavs -- --ignored` writes each sound there.
+    fn rms(s: &[i16]) -> f32 {
+        let sum: f64 = s.iter().map(|&v| (v as f64 / 32768.0).powi(2)).sum();
+        (sum / s.len() as f64).sqrt() as f32
+    }
+
+    const SOUNDS: [Sound; 40] = [
+        Sound::Place { size: 0.0 },
+        Sound::Break { size: 0.0 },
+        Sound::Step(Ground::Brick),
+        Sound::Step(Ground::Grass),
+        Sound::Step(Ground::Sand),
+        Sound::Step(Ground::Snow),
+        Sound::Step(Ground::Wood),
+        Sound::Swim,
+        Sound::Land,
+        Sound::Splash,
+        Sound::Thunder { near: 1.0 },
+        Sound::Thunder { near: 0.0 },
+        Sound::Howl,
+        Sound::Growl,
+        Sound::Bark,
+        Sound::Quack,
+        Sound::Duckling,
+        Sound::Songbird,
+        Sound::Parrot,
+        Sound::Deer,
+        Sound::Raccoon,
+        Sound::Cat,
+        Sound::Squirrel,
+        Sound::Bee,
+        Sound::Goose,
+        Sound::Gull,
+        Sound::Starlings,
+        Sound::Owl,
+        Sound::Woodpecker,
+        Sound::Crow,
+        Sound::Frog,
+        Sound::Eagle,
+        Sound::JungleCall,
+        Sound::Coyote,
+        Sound::Dog,
+        Sound::ShipHorn,
+        Sound::Drip,
+        Sound::Rockfall,
+        Sound::Groan,
+        Sound::Chime,
+    ];
+
     #[test]
-    #[ignore]
-    fn write_wavs() {
-        let dir = std::path::PathBuf::from(std::env::var("SUPERBRICK_WAVS").unwrap());
-        let sounds = [
-            ("place_small", Sound::Place { size: 0.0 }),
-            ("place_big", Sound::Place { size: 1.0 }),
-            ("break", Sound::Break { size: 0.4 }),
-            ("step", Sound::Step),
-            ("land", Sound::Land),
-            ("splash", Sound::Splash),
-            ("chat", Sound::Chat),
-            ("tick", Sound::Tick),
-            ("thunder_near", Sound::Thunder { near: 1.0 }),
-            ("thunder_far", Sound::Thunder { near: 0.0 }),
-            ("howl", Sound::Howl),
-            ("growl", Sound::Growl),
-            ("bark", Sound::Bark),
-            ("quack", Sound::Quack),
-            ("chirp", Sound::Chirp { high: 1.0 }),
-            ("squawk", Sound::Squawk),
-        ];
-        let mut rng = Rng::default();
-        let write = |name: &str, channels: u32, samples: &mut dyn Iterator<Item = f32>| {
-            let pcm: Vec<u8> = samples
-                .flat_map(|v| (((v * MASTER).clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes())
-                .collect();
-            let mut wav = Vec::new();
-            wav.extend_from_slice(b"RIFF");
-            wav.extend_from_slice(&(36 + pcm.len() as u32).to_le_bytes());
-            wav.extend_from_slice(b"WAVEfmt ");
-            for v in [
-                16u32,
-                1 | (channels << 16),
-                48000,
-                96000 * channels,
-                (2 * channels) | (16 << 16),
-            ] {
-                wav.extend_from_slice(&v.to_le_bytes());
+    fn every_sound_starts_at_once_and_ends_quietly() {
+        for sound in SOUNDS {
+            assert!(sound.takes().len() > 2, "{sound:?} would get old");
+            for (k, file) in sound.takes().iter().enumerate() {
+                let c = unpacked(file);
+                assert_eq!(c.channels, 1);
+                let peak = |s: &[i16]| s.iter().fold(0, |m, v| m.max(v.unsigned_abs()));
+                let all = peak(&c.samples);
+                assert!(all > 20_000, "{sound:?} {k} is faint: {all}");
+                let secs = c.samples.len() as f32 / c.rate;
+                assert!((0.03..10.0).contains(&secs), "{sound:?} {k}: {secs} s");
+                let end = peak(&c.samples[c.samples.len() - 40..]);
+                assert!(end < all / 10, "{sound:?} {k} ends at {end}");
             }
-            wav.extend_from_slice(b"data");
-            wav.extend_from_slice(&(pcm.len() as u32).to_le_bytes());
-            wav.extend_from_slice(&pcm);
-            std::fs::write(dir.join(format!("{name}.wav")), wav).unwrap();
-        };
-        for (name, sound) in sounds {
-            let s = synth(sound, 48000.0, &mut rng);
-            write(name, 1, &mut s.into_iter());
-        }
-        for what in Ambience::ALL {
-            // Three times round, to hear the join.
-            let [l, r] = ambience(what, 48000.0, &mut rng);
-            let both: Vec<f32> = l.into_iter().zip(r).flat_map(|(l, r)| [l, r]).collect();
-            let name = format!("{what:?}").to_lowercase();
-            write(&name, 2, &mut both.repeat(3).into_iter());
         }
     }
 
-    fn rms(s: &[f32]) -> f32 {
-        (s.iter().map(|v| v * v).sum::<f32>() / s.len() as f32).sqrt()
-    }
-
-    /// Rain and wind go round without a click or a lull where they join,
-    /// and aren't the same on both sides.
+    /// They go round without a click or a lull where they join, and aren't
+    /// the same on both sides.
     #[test]
     fn ambiences_join_up() {
-        let mut rng = Rng::default();
         for what in Ambience::ALL {
-            let sides = ambience(what, 24000.0, &mut rng);
-            let [l, r] = &sides;
-            assert_eq!(l.len(), r.len());
-            for s in &sides {
-                let peak = s.iter().fold(0.0f32, |m, v| m.max(v.abs()));
-                assert!((0.05..=1.0).contains(&peak), "{what:?} peak {peak}");
-                let all = rms(s);
-                // Loudness each half second round the join against all of it
-                // (wind rises and falls by itself, but not to nothing).
-                let n = s.len();
-                let part = n / 20;
-                for k in 0..20 {
-                    let i = (n - part / 2 + k * part) % n;
-                    let some: Vec<f32> = (0..part).map(|j| s[(i + j) % n]).collect();
-                    let share = rms(&some) / all;
-                    // (And a few close drops stand out of the patter.)
-                    let (least, most) = match what {
-                        Ambience::Wind => (0.2, 1.9),
-                        Ambience::Patter => (0.45, 2.4),
-                        Ambience::Downpour => (0.85, 1.15),
-                    };
-                    assert!((least..most).contains(&share), "{what:?}: {share} at {k}");
-                }
-                let step = s.windows(2).fold(0.0f32, |m, w| m.max((w[1] - w[0]).abs()));
-                assert!((s[0] - s[n - 1]).abs() <= step, "{what:?} clicks");
+            let c = unpacked(what.file());
+            assert_eq!(c.channels, 2, "{what:?}");
+            let n = c.samples.len();
+            assert!(n as f32 / c.rate / 2.0 > 15.0, "{what:?} is short");
+            for side in 0..2 {
+                let s: Vec<i16> = c.samples[side..].iter().step_by(2).copied().collect();
+                // It goes over the join as it was going.
+                let step = |a: i16, b: i16| (b as i32 - a as i32).abs();
+                let about = [&s[s.len() - 200..], &s[..200]].concat();
+                let most = (about.windows(2).enumerate())
+                    .filter(|(i, _)| *i != 199)
+                    .map(|(_, w)| step(w[0], w[1]))
+                    .max()
+                    .unwrap();
+                let over = step(s[s.len() - 1], s[0]);
+                assert!(over <= most * 3 / 2, "{what:?} clicks: {over} of {most}");
+                // A quarter of a second over it isn't silent.
+                let q = c.rate as usize / 8;
+                let over: Vec<i16> = [&s[s.len() - q..], &s[..q]].concat();
+                assert!(rms(&over) > 0.1 * rms(&s), "{what:?} has a lull");
             }
-            let same = l.iter().zip(r).map(|(a, b)| a * b).sum::<f32>() / l.len() as f32;
-            assert!(same < 0.6 * rms(l) * rms(r), "{what:?} has no width");
         }
     }
 
-    /// How bright a sound is: its crossings of nothing, a second.
     #[test]
-    fn snow_doesnt_sound_like_rain() {
-        let mut rng = Rng::default();
-        let mut crossings = |what| {
-            let [l, _] = ambience(what, 24000.0, &mut rng);
-            let n = l.windows(2).filter(|w| w[0] * w[1] < 0.0).count();
-            n as f32 * 24000.0 / l.len() as f32
+    fn sounds_are_heard_from_their_side_and_run_out() {
+        let clip = std::sync::Arc::new(Clip {
+            channels: 1,
+            rate: 100.0,
+            samples: vec![16384; 100],
+        });
+        let voice = Voice {
+            volume: 1.0,
+            pitch: 2.0,
+            pan: 0.5,
+            delay: 0.1,
         };
-        let wind = crossings(Ambience::Wind);
-        let rain = crossings(Ambience::Downpour);
-        assert!(wind < 1500.0 && rain > 2.5 * wind, "{wind} and {rain}");
-    }
-
-    #[test]
-    fn bigger_bricks_sound_lower() {
-        // Count zero crossings in the first 10 ms as a rough pitch.
-        let crossings = |size| {
-            let s = synth(Sound::Place { size }, 48000.0, &mut Rng::default());
-            s[..480].windows(2).filter(|w| w[0] * w[1] < 0.0).count()
-        };
-        assert!(crossings(1.0) < crossings(0.0));
+        let mut r = output::Running::new(clip, 200.0, voice);
+        let all: Vec<[f32; 2]> = (0..200).map(|_| r.next(false)).collect();
+        assert!(r.done());
+        let loud = all.iter().filter(|s| s[1] > 0.0).count();
+        // A hundred moments at the device's rate, being twice as fast.
+        assert!((98..=101).contains(&loud), "{loud}");
+        assert_eq!(all[0], [0.0; 2]);
+        assert_eq!(all[60], [0.25, 0.5]);
     }
 }

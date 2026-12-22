@@ -689,6 +689,11 @@ impl Terrain {
         self.ground(x, z).max(built)
     }
 
+    /// The world as it's generated.
+    pub fn generated(&self) -> &superbrick_common::worldgen::WorldGen {
+        &self.ctx.wg
+    }
+
     /// How high the land is at (x, z), as generated, near or far.
     pub fn ground(&self, x: f64, z: f64) -> f64 {
         self.ctx.wg.surface_height(x as i64, z as i64) as f64

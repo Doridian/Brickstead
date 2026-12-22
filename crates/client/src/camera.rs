@@ -5,7 +5,7 @@
 //! camera at the origin, and geometry is offset relative to the camera (§4 of
 //! the design doc).
 
-use crate::sound::Sound;
+use crate::sound::{Ground, Sound};
 use std::f32::consts::FRAC_PI_2;
 
 use glam::camera::rh::{proj::directx, view};
@@ -116,6 +116,8 @@ const LIFT: f64 = 600.0;
 /// A footstep every this far walked (units); a landing this fast or
 /// faster (units per second) thumps.
 const STRIDE: f64 = 45.0;
+/// And from one stroke to the next, swimming.
+const STROKE: f64 = 130.0;
 const LAND_SPEED: f64 = 250.0;
 
 /// Moving the camera. Flying is spectator-style: WASD moves in the look
@@ -387,11 +389,17 @@ impl FlyController {
             self.sounds.push((Sound::Splash, v));
         }
         self.wet = wet;
-        if self.on_ground && !wet {
+        if self.on_ground || wet {
             self.stride += (moved * DVec3::new(1.0, 0.0, 1.0)).length();
-            if self.stride > STRIDE {
+            if self.stride > if wet { STROKE } else { STRIDE } {
                 self.stride = 0.0;
-                self.sounds.push((Sound::Step, 1.0));
+                let sound = if wet {
+                    Sound::Swim
+                } else {
+                    let feet = DVec3::new(camera.pos.x, body.min.y + 1.0, camera.pos.z);
+                    Sound::Step(ground_at(t, feet))
+                };
+                self.sounds.push((sound, 1.0));
             }
         }
         if hit[1] {
@@ -424,6 +432,28 @@ fn step_up(t: &Terrain, body: Aabb, step: DVec3, moved: DVec3) -> Option<DVec3> 
         }
     }
     best
+}
+
+/// What's under feet at `feet`, by what it's made of.
+fn ground_at(terrain: &Terrain, feet: DVec3) -> Ground {
+    use superbrick_common::colour as c;
+    let under = terrain.raycast_firm(feet, DVec3::NEG_Y, 12.0);
+    match under.map(|(b, ..)| b.kind.colour) {
+        Some(c::TURF | c::TURF_DARK | c::TURF_PALE | c::TURF_DRY | c::SOIL) => Ground::Grass,
+        Some(c::SAND | c::RED_SAND | c::ASH) => Ground::Sand,
+        Some(c::SNOW) => Ground::Snow,
+        Some(
+            c::PLANKS
+            | c::PLANKS_DARK
+            | c::BARK
+            | c::BARK_DARK
+            | c::BIRCH
+            | c::PALM_BARK
+            | c::BROWN
+            | c::REDDISH_BROWN,
+        ) => Ground::Wood,
+        _ => Ground::Brick,
+    }
 }
 
 #[cfg(test)]

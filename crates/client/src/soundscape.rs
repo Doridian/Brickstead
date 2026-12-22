@@ -1,0 +1,394 @@
+//! What's heard of the land about: birds in the woods by day and crickets
+//! by night, the sea, streams, falls, caves and the realms over and under
+//! the world ([`Ambience`]), and now and then a call from afar: an owl, a
+//! woodpecker, a drop falling somewhere in the dark. (Weather's own sounds
+//! are in `weather`.)
+
+use glam::DVec3;
+use superbrick_common::water::Fluid;
+use superbrick_common::worldgen::biome::Biome;
+use superbrick_common::worldgen::{SEA_LEVEL, realms};
+
+use crate::sound::{Ambience, Mix, Rng, Sound};
+use crate::terrain::Terrain;
+
+/// Seconds between looks round, and how long the sounds take to follow.
+const LOOK: f64 = 0.5;
+const FOLLOW: f64 = 1.5;
+
+/// The time and the weather.
+pub struct Out {
+    /// Time of day, 0 to 1 from midnight.
+    pub hour: f64,
+    pub rain: f32,
+    /// How much of what's overhead is roof, 0 to 1.
+    pub roofed: f32,
+}
+
+/// What there is about the player, 0 to 1 each.
+#[derive(Clone, Debug, Default)]
+struct Around {
+    /// The biomes, and how much of the land each is.
+    land: Vec<(Biome, f32)>,
+    /// How near they are.
+    sea: f32,
+    stream: f32,
+    falls: f32,
+    lava: f32,
+    /// How far into the ground, off the ground, and into the sky and the
+    /// depths.
+    deep: f32,
+    high: f32,
+    sky: f32,
+    hell: f32,
+    under: bool,
+}
+
+#[derive(Default)]
+pub struct Soundscape {
+    around: Around,
+    look: f64,
+    now: Mix,
+    calls: Vec<(Sound, f32, f32)>,
+    rng: Rng,
+}
+
+fn smooth(from: f64, to: f64, x: f64) -> f32 {
+    let t = ((x - from) / (to - from)).clamp(0.0, 1.0);
+    (t * t * (3.0 - 2.0 * t)) as f32
+}
+
+/// How much of a day it is at `hour`: 0 by night, 1 by day.
+fn daylight(hour: f64) -> f32 {
+    smooth(0.21, 0.29, hour) * (1.0 - smooth(0.73, 0.81, hour))
+}
+
+/// How near something `far` units off is, half at `half`.
+fn near(far: f64, half: f64) -> f32 {
+    (1.0 / (1.0 + (far / half).powi(2))) as f32
+}
+
+impl Around {
+    fn look(at: DVec3, falls: &[DVec3], terrain: &Terrain) -> Self {
+        let wg = terrain.generated();
+        let mut a = Self {
+            under: crate::water::under(terrain, at) == Some(Fluid::Water),
+            ..Self::default()
+        };
+        (a.sky, a.hell) = realms::depth(at.y);
+        let lava = |x: f64, z: f64| {
+            let at = at + DVec3::new(x, 0.0, z);
+            Some((at.with_y(terrain.lava_top(at)?) - at).length() + x.hypot(z))
+        };
+        let spots = [
+            (0.0, 0.0),
+            (250.0, 0.0),
+            (-250.0, 0.0),
+            (0.0, 250.0),
+            (0.0, -250.0),
+        ];
+        let lava = spots.iter().filter_map(|&(x, z)| lava(x, z));
+        a.lava = lava.min_by(f64::total_cmp).map_or(0.0, |d| near(d, 250.0));
+        if a.sky.max(a.hell) >= 1.0 {
+            return a;
+        }
+        let ground = terrain.ground(at.x, at.z).max(SEA_LEVEL as f64);
+        a.deep = smooth(30.0, 200.0, ground - at.y);
+        a.high = smooth(300.0, 5000.0, at.y - ground);
+        for (x, z) in spots {
+            let b = wg.biome((at.x + 3.0 * x) as i64, (at.z + 3.0 * z) as i64);
+            match a.land.iter_mut().find(|l| l.0 == b) {
+                Some(l) => l.1 += 0.2,
+                None => a.land.push((b, 0.2)),
+            }
+        }
+        // Water, here and in rings further and further out.
+        for (k, far) in [0.0, 120.0, 300.0, 700.0, 1400.0, 2400.0]
+            .into_iter()
+            .enumerate()
+        {
+            for i in 0..8 {
+                let angle = (i as f64 + 0.5 * k as f64) * std::f64::consts::TAU / 8.0;
+                let (x, z) = (at.x + far * angle.cos(), at.z + far * angle.sin());
+                let (bx, bz) = (x as i64, z as i64);
+                if wg.biome(bx, bz).frozen() {
+                    continue;
+                }
+                let off = |level: f64| far.hypot(at.y - level);
+                if let Some(r) = wg.river(bx, bz).filter(|r| r.off < r.width) {
+                    // (Slow water's silent.)
+                    let runs = smooth(5.0, 60.0, r.speed);
+                    a.stream = a.stream.max(runs * near(off(r.level as f64), 220.0));
+                } else if terrain.ground(x, z) < SEA_LEVEL as f64 - 20.0 {
+                    a.sea = a.sea.max(near(off(SEA_LEVEL as f64), 900.0));
+                }
+                if far == 0.0 {
+                    break;
+                }
+            }
+        }
+        // (It's the shore that's heard, not the open sea.)
+        if terrain.ground(at.x, at.z) < SEA_LEVEL as f64 - 600.0 {
+            a.sea *= 0.6;
+        }
+        a.falls = (falls.iter())
+            .map(|f| near(f.distance(at), 260.0))
+            .fold(0.0, f32::max);
+        a
+    }
+
+    /// How much of the land is as `share` has it, by biome.
+    fn land(&self, share: impl Fn(Biome) -> f32) -> f32 {
+        self.land.iter().map(|&(b, k)| k * share(b)).sum()
+    }
+
+    /// How loud each sound is to be.
+    fn mix(&self, out: &Out) -> Mix {
+        let mut mix = [0.0; Ambience::ALL.len()];
+        let mut set = |what: Ambience, v: f32| mix[what as usize] = v;
+        if self.under {
+            set(Ambience::Underwater, 0.8);
+            return mix;
+        }
+        let world = 1.0 - (self.sky + self.hell).min(1.0);
+        let indoors = 1.0 - 0.65 * out.roofed;
+        // What's heard only in the open, near the ground, and in the dry.
+        let open = world * (1.0 - self.deep) * indoors;
+        let life = open * (1.0 - self.high) * (1.0 - 0.8 * out.rain);
+        let day = daylight(out.hour);
+        let night = 1.0 - day;
+        use Biome::*;
+        let woods = self.land(|b| match b {
+            Forest => 1.0,
+            Temperate | Magical => 0.7,
+            Autumn | Meadow => 0.5,
+            Taiga | City => 0.25,
+            _ => 0.0,
+        });
+        let crickets = self.land(|b| match b {
+            Temperate | Forest | Meadow | Autumn | Steppe | Magical => 1.0,
+            Desert | Badlands | City => 0.4,
+            _ => 0.0,
+        });
+        let jungle = self.land(|b| match b {
+            Jungle | Rainforest => 1.0,
+            Tropical => 0.4,
+            _ => 0.0,
+        });
+        let desert = self.land(|b| match b {
+            Desert | Badlands => 1.0,
+            _ => 0.0,
+        });
+        let bare = self.land(|b| match b {
+            Arctic => 1.0,
+            Snowy | Taiga => 0.6,
+            _ => 0.0,
+        });
+        let city = self.land(|b| if b == City { 1.0 } else { 0.0 });
+        set(Ambience::Woods, 0.4 * woods * day * life);
+        set(Ambience::Crickets, 0.3 * crickets * night * life);
+        set(Ambience::Jungle, 0.45 * jungle * day * life);
+        set(Ambience::JungleNight, 0.45 * jungle * night * life);
+        set(Ambience::Desert, 0.4 * desert * open * (1.0 - self.high));
+        set(Ambience::City, 0.4 * city * (0.4 + 0.6 * day) * life);
+        set(
+            Ambience::Breeze,
+            0.25 * (1.0 - desert - bare).max(0.0) * open,
+        );
+        set(Ambience::Wind, (0.2 * bare + 0.35 * self.high) * open);
+        set(Ambience::Sea, 0.8 * self.sea * open);
+        // (These are loud enough to be heard in caves too.)
+        set(Ambience::Stream, 0.6 * self.stream * world * indoors);
+        set(Ambience::Waterfall, 0.9 * self.falls);
+        set(Ambience::Lava, 0.7 * self.lava);
+        set(Ambience::Cave, 0.6 * self.deep * world);
+        set(Ambience::Depths, 0.8 * self.hell);
+        set(Ambience::Heights, 0.6 * self.sky);
+        mix
+    }
+
+    /// What may call from afar, and how often in a minute.
+    fn calls(&self, out: &Out) -> Vec<(Sound, f32)> {
+        if self.under {
+            return Vec::new();
+        }
+        let world = 1.0 - (self.sky + self.hell).min(1.0);
+        let life = world * (1.0 - self.deep) * (1.0 - self.high) * (1.0 - 0.8 * out.rain);
+        let day = life * daylight(out.hour);
+        let night = life - day;
+        let on = |all: &[Biome]| self.land(|b| all.contains(&b) as u8 as f32);
+        use Biome::*;
+        let trees = on(&[Forest, Temperate, Autumn, Taiga, Magical]);
+        let calls = [
+            (Sound::Woodpecker, 0.8 * trees * day),
+            (
+                Sound::Crow,
+                0.6 * (trees + on(&[Steppe, Meadow, City])) * day,
+            ),
+            (Sound::Songbird, 1.5 * (trees + on(&[Meadow])) * day),
+            (Sound::Owl, 1.5 * trees * night),
+            (
+                Sound::Eagle,
+                0.6 * on(&[Steppe, Badlands, Desert, Snowy]) * day,
+            ),
+            (Sound::Coyote, 0.5 * on(&[Desert, Badlands, Steppe]) * night),
+            (
+                Sound::JungleCall,
+                2.0 * on(&[Jungle, Rainforest]) * (day + night),
+            ),
+            (Sound::Dog, 0.6 * on(&[City]) * (day + night)),
+            (
+                Sound::Gull,
+                2.0 * smooth(0.3, 0.8, self.sea as f64) * day * (1.0 - on(&[Arctic])),
+            ),
+            (
+                Sound::ShipHorn,
+                0.4 * smooth(0.2, 0.6, self.sea as f64) * on(&[City]) * life,
+            ),
+            (
+                Sound::Frog,
+                4.0 * smooth(0.2, 0.7, self.stream as f64) * night,
+            ),
+            (Sound::Ice, 0.4 * on(&[Arctic]) * life),
+            (Sound::Chime, 1.5 * on(&[Magical]) * life + 0.6 * self.sky),
+            (Sound::Drip, 7.0 * self.deep * world),
+            (Sound::Rockfall, 0.7 * self.deep * world),
+            (Sound::Groan, 1.5 * self.hell),
+        ];
+        calls.into_iter().filter(|c| c.1 > 0.0).collect()
+    }
+}
+
+impl Soundscape {
+    /// `dt` seconds on, heard at `at`, with the feet of `falls` near by:
+    /// how loud each ambience is now.
+    pub fn update(
+        &mut self,
+        dt: f64,
+        at: DVec3,
+        out: &Out,
+        falls: &[DVec3],
+        terrain: &Terrain,
+    ) -> Mix {
+        self.look -= dt;
+        if self.look < 0.0 {
+            self.look = LOOK;
+            self.around = Around::look(at, falls, terrain);
+        }
+        self.go(dt, out)
+    }
+
+    fn go(&mut self, dt: f64, out: &Out) -> Mix {
+        let to = self.around.mix(out);
+        let ease = (1.0 - (-dt / FOLLOW).exp()) as f32;
+        for (i, (now, to)) in self.now.iter_mut().zip(to).enumerate() {
+            // (Diving, and coming up, is sudden.)
+            let under = self.around.under || i == Ambience::Underwater as usize;
+            *now += (to - *now) * if under { 1.0 } else { ease };
+            if to == 0.0 && *now < 0.004 {
+                *now = 0.0;
+            }
+        }
+        for (sound, often) in self.around.calls(out) {
+            if self.rng.next() < often / 60.0 * dt as f32 {
+                let volume = 0.25 + 0.6 * self.rng.next();
+                let pan = 1.6 * self.rng.next() - 0.8;
+                let volume = volume * (1.0 - 0.6 * out.roofed * (1.0 - self.around.deep));
+                self.calls.push((sound, volume, pan));
+            }
+        }
+        self.now
+    }
+
+    /// Calls from afar since last taken: how loud, and from the left (-1)
+    /// to the right (1).
+    pub fn take_calls(&mut self) -> Vec<(Sound, f32, f32)> {
+        std::mem::take(&mut self.calls)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DRY: Out = Out {
+        hour: 0.5,
+        rain: 0.0,
+        roofed: 0.0,
+    };
+    const NIGHT: Out = Out { hour: 0.0, ..DRY };
+
+    fn on(land: Biome) -> Around {
+        Around {
+            land: vec![(land, 1.0)],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn birds_sing_by_day_and_crickets_by_night() {
+        let wood = on(Biome::Forest);
+        let loud = |mix: Mix, what: Ambience| mix[what as usize];
+        assert!(loud(wood.mix(&DRY), Ambience::Woods) > 0.2);
+        assert_eq!(loud(wood.mix(&DRY), Ambience::Crickets), 0.0);
+        assert_eq!(loud(wood.mix(&NIGHT), Ambience::Woods), 0.0);
+        assert!(loud(wood.mix(&NIGHT), Ambience::Crickets) > 0.2);
+        let heard = |a: &Around, out, s| a.calls(out).iter().any(|c| c.0 == s);
+        assert!(heard(&wood, &NIGHT, Sound::Owl) && !heard(&wood, &DRY, Sound::Owl));
+    }
+
+    #[test]
+    fn deep_down_only_the_cave_is_heard() {
+        let cave = Around {
+            deep: 1.0,
+            ..on(Biome::Jungle)
+        };
+        for (what, v) in Ambience::ALL.into_iter().zip(cave.mix(&DRY)) {
+            assert_eq!(v > 0.0, what == Ambience::Cave, "{what:?} at {v}");
+        }
+        let calls = cave.calls(&DRY);
+        assert!((calls.iter()).all(|c| matches!(c.0, Sound::Drip | Sound::Rockfall)));
+    }
+
+    #[test]
+    fn under_water_nothing_else_is_heard() {
+        let sea = Around {
+            under: true,
+            sea: 1.0,
+            falls: 1.0,
+            ..on(Biome::Tropical)
+        };
+        assert_eq!(sea.mix(&DRY).iter().filter(|&&v| v > 0.0).count(), 1);
+        assert!(sea.calls(&DRY).is_empty());
+    }
+
+    #[test]
+    fn calls_come_now_and_then() {
+        let mut s = Soundscape {
+            around: on(Biome::Forest),
+            ..Default::default()
+        };
+        for _ in 0..60 * 60 * 10 {
+            s.go(1.0 / 60.0, &DRY);
+        }
+        let n = s.take_calls().len();
+        assert!((10..60).contains(&n), "{n} in ten minutes");
+    }
+
+    /// Looking round in a real world finds what's there.
+    #[test]
+    fn the_land_about_is_found() {
+        let t = Terrain::new(55);
+        let up = |x: f64, z: f64, by: f64| {
+            let y = t.ground(x, z).max(SEA_LEVEL as f64);
+            Around::look(DVec3::new(x, y + by, z), &[], &t)
+        };
+        // By the small harbour of a report.
+        assert!(up(-117_526.0, 279_672.0, 60.0).sea > 0.4);
+        let all: f32 = up(0.0, 0.0, 60.0).land.iter().map(|l| l.1).sum();
+        assert!((all - 1.0).abs() < 1e-3);
+        assert_eq!(up(0.0, 0.0, 60.0).deep, 0.0);
+        assert_eq!(up(0.0, 0.0, -400.0).deep, 1.0);
+        assert!(up(0.0, 0.0, 9000.0).high > 0.9);
+    }
+}

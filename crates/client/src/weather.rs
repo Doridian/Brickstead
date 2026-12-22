@@ -18,7 +18,7 @@ use superbrick_common::weather::{self, Look, Weather};
 use superbrick_common::world::World;
 use superbrick_common::worldgen::realms;
 
-use crate::sound::{Ambience, Rng, Sound};
+use crate::sound::{Ambience, Mix, Rng, Sound};
 
 /// Looks along each side of the grid around the camera, and units
 /// between them.
@@ -321,22 +321,26 @@ impl WeatherState {
         (top > f32::MIN).then_some(top as f64)
     }
 
-    /// How loud each ambience is now: rain by how hard it falls, softer
-    /// under a roof, and the wind of storms and snow. Snow itself makes no
-    /// sound.
+    /// How loud each of the weather's sounds is now, into `mix`: rain by
+    /// how hard it falls, drumming on the roof under one, and the wind of
+    /// storms and snow. Snow itself makes no sound.
     /// (`here` as in [`View`].)
-    pub fn ambience(&self, here: [f32; 4]) -> [f32; Ambience::ALL.len()] {
+    pub fn ambience(&self, here: [f32; 4], mix: &mut Mix) {
         let [_, rain, snow, storm] = here;
         // Even a little snow in it is seen as snow.
         let wet = rain * (1.0 - smoothstep(0.1, 0.5, snow as f64) as f32);
         let white = rain - wet;
         let out = 1.0 - self.muffled;
-        let mut volumes = [0.0; Ambience::ALL.len()];
-        volumes[Ambience::Patter as usize] = wet.sqrt() * (0.12 + 0.88 * out);
-        volumes[Ambience::Downpour as usize] = wet * wet * (0.3 + 0.7 * out);
-        volumes[Ambience::Wind as usize] =
-            (0.45 * white + 0.5 * storm + 0.12 * wet).min(0.95) * (0.35 + 0.65 * out);
-        volumes.map(|v| if v < 0.004 { 0.0 } else { v })
+        mix[Ambience::Patter as usize] += wet.sqrt() * (0.05 + 0.65 * out);
+        mix[Ambience::Downpour as usize] += wet * wet * (0.15 + 0.85 * out);
+        mix[Ambience::Roof as usize] += wet * 0.9 * self.muffled;
+        mix[Ambience::Wind as usize] +=
+            (0.6 * white + 0.7 * storm + 0.12 * wet).min(1.0) * (0.35 + 0.65 * out);
+    }
+
+    /// How much of what's overhead is roof, 0 to 1.
+    pub fn under_roof(&self) -> f32 {
+        self.muffled
     }
 
     /// Strikes in stormy weather nearby, and their thunder.
@@ -694,26 +698,36 @@ mod tests {
             let (view, sounds) = w.update(1.0 / 30.0, DVec3::ZERO, clear, None);
             assert_eq!(view.flash, 0.0);
             assert!(sounds.is_empty());
-            assert_eq!(w.ambience(view.here), [0.0; 3]);
+            assert_eq!(heard(&w, view.here), [0.0; 4]);
         }
     }
 
-    /// Rain patters and pours, less so under a roof; snow only has wind.
+    /// How loud the patter, the downpour, the drumming on the roof and the
+    /// wind are.
+    fn heard(w: &WeatherState, here: [f32; 4]) -> [f32; 4] {
+        let mut mix = [0.0; Ambience::ALL.len()];
+        w.ambience(here, &mut mix);
+        use Ambience::*;
+        [Patter, Downpour, Roof, Wind].map(|a| mix[a as usize])
+    }
+
+    /// Rain patters and pours, and drums on a roof instead; snow only has
+    /// wind.
     #[test]
     fn rain_and_snow_are_heard_apart() {
         let mut w = WeatherState::new(3);
-        let [patter, pour, wind] = w.ambience([1.0, 1.0, 0.0, 0.0]);
-        assert!(patter > 0.9 && pour > 0.9 && wind < 0.2);
-        let drizzle = w.ambience([1.0, 0.2, 0.0, 0.0]);
-        assert!(drizzle[0] > 5.0 * drizzle[1]);
+        let [patter, pour, roof, wind] = heard(&w, [1.0, 1.0, 0.0, 0.0]);
+        assert!(patter > 0.6 && pour > 0.9 && roof == 0.0 && wind < 0.2);
+        let [patter, pour, ..] = heard(&w, [1.0, 0.2, 0.0, 0.0]);
+        assert!(patter > 5.0 * pour);
         for snow in [0.5, 1.0] {
-            let [patter, pour, wind] = w.ambience([1.0, 1.0, snow, 0.0]);
+            let [patter, pour, _, wind] = heard(&w, [1.0, 1.0, snow, 0.0]);
             assert!(patter == 0.0 && pour == 0.0 && wind > 0.3);
         }
         w.muffled = 1.0;
-        let inside = w.ambience([1.0, 1.0, 0.0, 0.0]);
-        assert!(inside[0] < 0.2 && inside[1] < 0.4);
-        assert_eq!(w.ambience([0.0; 4]), [0.0; 3]);
+        let [patter, pour, roof, _] = heard(&w, [1.0, 1.0, 0.0, 0.0]);
+        assert!(patter < 0.2 && pour < 0.4 && roof > 0.8);
+        assert_eq!(heard(&w, [0.0; 4]), [0.0; 4]);
     }
 
     /// The realms have no weather, to see or hear, whatever it does in the
@@ -732,7 +746,7 @@ mod tests {
                 assert_eq!(view.here, [0.0; 4], "at {y}");
                 assert!(view.flash == 0.0 && view.strike.is_none(), "at {y}");
                 assert!(sounds.is_empty(), "at {y}: {sounds:?}");
-                assert_eq!(w.ambience(view.here), [0.0; 3], "at {y}");
+                assert_eq!(heard(&w, view.here), [0.0; 4], "at {y}");
             }
         }
     }

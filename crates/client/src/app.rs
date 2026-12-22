@@ -392,6 +392,7 @@ pub fn run() -> anyhow::Result<()> {
         figures: HashMap::new(),
         animals: Default::default(),
         flocks: Default::default(),
+        soundscape: Default::default(),
         aimed_animal: None,
         icons_shown: None,
         driven: Default::default(),
@@ -495,6 +496,8 @@ struct App {
     animals: crate::animals::Animals,
     /// Birds passing over.
     flocks: crate::flocks::Flocks,
+    /// What's heard of the land about.
+    soundscape: crate::soundscape::Soundscape,
     aimed_animal: Option<u16>,
     icons_shown: Option<u16>,
     /// What the pilot holds, as the server was last told.
@@ -2002,18 +2005,10 @@ impl App {
         }
         self.animals
             .step(dt as f64, self.camera.pos, self.session.terrain());
-        for (sound, at) in self.animals.take_heard() {
-            // Howls carry; the rest is only heard near by.
-            let far = at.distance(self.camera.pos);
-            let reach = match sound {
-                crate::sound::Sound::Howl => 2500.0,
-                crate::sound::Sound::Bark => 1200.0,
-                _ => 500.0,
-            };
-            let volume = 1.0 / (1.0 + (far / reach).powi(2));
-            if volume > 0.04 {
-                self.audio.play(sound, volume as f32);
-            }
+        self.audio
+            .hear_from(self.camera.pos, self.camera.yaw as f64);
+        for (sound, at) in (self.animals.take_heard().into_iter()).chain(self.flocks.take_heard()) {
+            self.audio.play_at(sound, at);
         }
         self.aimed_animal = self.look_at_animal();
         let Some(renderer) = &mut self.renderer else {
@@ -2255,7 +2250,26 @@ impl App {
             for (sound, volume) in sounds {
                 self.audio.play(sound, volume);
             }
-            self.audio.ambience(self.weather.ambience(view.here));
+            let mut mix = [0.0; crate::sound::Ambience::ALL.len()];
+            if let Some(t) = terrain {
+                let out = crate::soundscape::Out {
+                    hour: day.rem_euclid(1.0),
+                    rain: view.here[1],
+                    roofed: self.weather.under_roof(),
+                };
+                let falls = self.currents.falls();
+                mix = self
+                    .soundscape
+                    .update(dt as f64, self.camera.pos, &out, falls, t);
+                for (sound, volume, pan) in self.soundscape.take_calls() {
+                    self.audio.play_panned(sound, volume, pan);
+                }
+            }
+            // (Under water there's no weather.)
+            if mix[crate::sound::Ambience::Underwater as usize] == 0.0 {
+                self.weather.ambience(view.here, &mut mix);
+            }
+            self.audio.ambience(mix);
             let (sky, fog) = crate::weather::sky(sky, &view);
             let (sky, fog) = crate::weather::realm_sky(sky, fog, self.camera.pos.y);
             let sky = crate::weather::firelight(sky, &view);

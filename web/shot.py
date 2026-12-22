@@ -14,7 +14,8 @@ def fds():
     os.dup2(r_in, 3); os.dup2(w_out, 4)
 flags = ["--headless=new", "--no-sandbox", "--enable-unsafe-webgpu", "--enable-unsafe-swiftshader",
          "--use-angle=swiftshader", "--use-gl=angle", "--enable-features=Vulkan",
-         "--use-webgpu-adapter=swiftshader", "--remote-debugging-pipe", "--window-size=800,600",
+         "--use-webgpu-adapter=swiftshader", "--remote-debugging-pipe", "--mute-audio",
+         "--autoplay-policy=no-user-gesture-required", "--window-size=800,600",
          f"--user-data-dir={profile}", "about:blank"]
 p = subprocess.Popen(["chromium", *flags], preexec_fn=fds, pass_fds=(3, 4),
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -67,7 +68,8 @@ call("Page.enable", session=sid)
 call("Page.navigate", {"url": url}, session=sid)
 pump(secs)
 if js:
-    res = call("Runtime.evaluate", {"expression": js, "awaitPromise": True, "returnByValue": True}, session=sid)
+    res = call("Runtime.evaluate", {"expression": js, "awaitPromise": True,
+                                    "returnByValue": True, "userGesture": True}, session=sid)
     print("EVAL", json.dumps(res.get("result", {}).get("value")))
 shot = call("Page.captureScreenshot", {"format": "png"}, session=sid, timeout=60)
 if "data" in shot:

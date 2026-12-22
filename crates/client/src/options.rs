@@ -86,7 +86,7 @@ impl Item {
     pub fn label(self) -> &'static str {
         match self {
             Item::Volume => "Volume",
-            Item::Weather => "Weather volume",
+            Item::Weather => "Nature volume",
             Item::Mouse => "Mouse speed",
             Item::InvertY => "Invert mouse up/down",
             Item::Fov => "Field of view",
