@@ -491,7 +491,7 @@ fn tile(cells: &[u16], turned: bool, big: bool, mut f: impl FnMut(i64, i64, i64,
     let bits = |row: &[u16], f: &dyn Fn(usize, u16) -> bool| {
         (row.iter().enumerate()).fold(0u64, |m, (i, &c)| m | (f(i, c) as u64) << i)
     };
-    for (z, row) in cells.chunks_exact(ROWS).enumerate() {
+    for (z, row) in cells.as_chunks::<ROWS>().0.iter().enumerate() {
         full[z] = bits(row, &|_, c| c != 0);
         if full[z] == 0 {
             continue;

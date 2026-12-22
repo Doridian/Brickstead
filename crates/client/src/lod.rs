@@ -390,52 +390,50 @@ pub fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
             quad([x0, y0, z0], w, h, 5, colour);
         };
         let (xs, zs) = ((ox, ox + size), (oz, oz + size));
-        {
-            rocks_in(wg, xs, zs, |r| {
-                let (w, d) = r.footprint();
-                let (x, z) = (r.x - ox, r.z - oz);
-                let top = r.ground + if r.big { 2 * 12 } else { 12 };
-                cuboid([x, r.ground, z], [x + w, top, z + d], ROCK.0);
-            });
-            trees_in(wg, xs, zs, |t: Tree| {
-                let (x, z) = (t.x - ox, t.z - oz);
-                let top = t.ground + t.trunk;
-                let w = t.width;
-                cuboid([x, t.ground, z], [x + w, top, z + w], BARK.0);
-                let inset = (t.canopy - w) / 2;
-                cuboid(
-                    [x - inset, top, z - inset],
-                    [x + w + inset, top + t.crown, z + w + inset],
-                    t.leaves.0,
-                );
-            });
-        }
+        rocks_in(wg, xs, zs, |r| {
+            let (w, d) = r.footprint();
+            let (x, z) = (r.x - ox, r.z - oz);
+            let top = r.ground + if r.big { 2 * 12 } else { 12 };
+            cuboid([x, r.ground, z], [x + w, top, z + d], ROCK.0);
+        });
+        trees_in(wg, xs, zs, |t: Tree| {
+            let (x, z) = (t.x - ox, t.z - oz);
+            let top = t.ground + t.trunk;
+            let w = t.width;
+            cuboid([x, t.ground, z], [x + w, top, z + w], BARK.0);
+            let inset = (t.canopy - w) / 2;
+            cuboid(
+                [x - inset, top, z - inset],
+                [x + w + inset, top + t.crown, z + w + inset],
+                t.leaves.0,
+            );
+        });
     }
 
     let mut lights = Vec::new();
-    {
-        let size = key.span() as i64 * SECTION_SIZE as i64;
-        wg.beacons((ox, ox + size), (oz, oz + size), |b| {
-            // Over the land as it's drawn, which is coarser than it is.
-            let (i, j) = ((b.at.x - ox) / cell, (b.at.z - oz) / cell);
-            let ground = (h(i, j) as i64 + base) * cell;
-            lights.push([
-                (b.at.x - ox) as f32,
-                (b.at.y.max(ground + 20) - base * cell) as f32,
-                (b.at.z - oz) as f32,
-                if b.fire { -b.strength } else { b.strength },
-            ]);
-        });
-    }
+    let size = key.span() as i64 * SECTION_SIZE as i64;
+    wg.beacons((ox, ox + size), (oz, oz + size), |b| {
+        // Over the land as it's drawn, which is coarser than it is.
+        let (i, j) = ((b.at.x - ox) / cell, (b.at.z - oz) / cell);
+        let ground = (h(i, j) as i64 + base) * cell;
+        lights.push([
+            (b.at.x - ox) as f32,
+            (b.at.y.max(ground + 20) - base * cell) as f32,
+            (b.at.z - oz) as f32,
+            if b.fire { -b.strength } else { b.strength },
+        ]);
+    });
 
     quads.extend(sea_tops);
     // Water last, for the renderer to draw it again (`water_quads`).
     quads.sort_by_key(is_water_top);
+    let faces = Some(crate::mesh::by_face(&mut quads));
     LodMesh {
         origin: DVec3::new(ox as f64, (base * cell) as f64, oz as f64),
         scale: cell as f32,
         mesh: SectionMesh {
             quads,
+            faces,
             ..Default::default()
         },
         lights,
@@ -645,11 +643,13 @@ fn sky_mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
             }
         });
     }
+    let faces = Some(crate::mesh::by_face(&mut quads));
     LodMesh {
         origin: DVec3::new(ox as f64, (base as i64 * cell) as f64, oz as f64),
         scale: unit as f32,
         mesh: SectionMesh {
             quads,
+            faces,
             ..Default::default()
         },
         lights: Vec::new(),
@@ -673,7 +673,7 @@ fn hell_mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
     let unit = cell / part;
     let base = realms::ABYSS;
     // Rock's only as fine as that needs, for fewer pieces.
-    let coarse = (cell / 4).max(unit);
+    let coarse = (cell / 2).max(unit);
     let level = |y: i64, exact: bool| {
         let q = if exact { unit } else { coarse };
         ((y - base + q / 2).div_euclid(q) * q / unit) as i32
@@ -853,11 +853,13 @@ fn hell_mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
             }
         });
     }
+    let faces = Some(crate::mesh::by_face(&mut quads));
     LodMesh {
         origin: DVec3::new(ox as f64, base as f64, oz as f64),
         scale: unit as f32,
         mesh: SectionMesh {
             quads,
+            faces,
             ..Default::default()
         },
         lights: Vec::new(),

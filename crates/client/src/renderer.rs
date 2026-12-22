@@ -12,7 +12,7 @@ use winit::window::Window;
 
 use crate::camera::{Camera, Frustum};
 use crate::lod::{LodKey, LodMesh};
-use crate::mesh::SectionMesh;
+use crate::mesh::{FACE_ORDER, Faces, SectionMesh};
 use crate::post::{Post, SCENE};
 use superbrick_common::water::Fluid;
 use superbrick_common::worldgen::realms;
@@ -269,6 +269,8 @@ struct GpuSection {
     /// Opaque quads and studs; the see-through ones follow them.
     quads: u32,
     studs: u32,
+    /// Which of the opaque quads face each way, if that's known.
+    faces: Option<Faces>,
     /// Water quads and studs, then glass ones.
     clear_quads: u32,
     clear_studs: u32,
@@ -285,6 +287,34 @@ impl GpuSection {
     fn bind_from(&self, y: f64) -> &wgpu::BindGroup {
         let roofed = self.roofed.as_ref().filter(|_| y < realms::ROOF_TOP);
         roofed.unwrap_or(&self.bind)
+    }
+
+    /// Those of its opaque quads that may face the camera, if it's all
+    /// between `min` and `max` from it: in runs.
+    fn facing(&self, min: Vec3, max: Vec3) -> impl Iterator<Item = std::ops::Range<u32>> {
+        let faces = self.faces.unwrap_or([0, 0, 0, 0, 0, 0, self.quads]);
+        // (Lava's walls swell.)
+        const SLACK: f32 = 100.0;
+        let seen = |i: usize| {
+            let face = FACE_ORDER[i] as usize;
+            let axis = face / 2;
+            self.faces.is_none()
+                || match face % 2 {
+                    0 => min[axis] < SLACK,
+                    _ => max[axis] > -SLACK,
+                }
+        };
+        let mut runs = [(); 6].map(|_| 0..0);
+        let mut n = 0;
+        for i in (0..6).filter(|&i| seen(i) && faces[i] < faces[i + 1]) {
+            if n > 0 && runs[n - 1].end == faces[i] {
+                runs[n - 1].end = faces[i + 1];
+            } else {
+                runs[n] = faces[i]..faces[i + 1];
+                n += 1;
+            }
+        }
+        runs.into_iter().take(n)
     }
 }
 
@@ -1719,6 +1749,7 @@ impl Renderer {
             glass_cables: mesh.glass_cables,
             quads: mesh.quads.len() as u32 - mesh.clear_quads,
             studs: mesh.studs.len() as u32 - mesh.clear_studs,
+            faces: mesh.faces,
             clear_quads: mesh.clear_quads - mesh.glass_quads,
             clear_studs: mesh.clear_studs - mesh.glass_studs,
             glass_quads: mesh.glass_quads,
@@ -2327,13 +2358,15 @@ impl Renderer {
             pass.set_pipeline(&self.shadow);
             pass.set_bind_group(0, &self.globals_bind, &[]);
             let shadow_frustum = Frustum::new(shadow_proj);
+            // (In the depths there's no sun.)
+            let sunlit = sun != Vec3::ZERO;
             let casts = |o: &[f32; 8], size: f32| {
                 let min = Vec3::new(o[0], o[1], o[2]);
                 shadow_frustum.sees(min, min + Vec3::splat(size))
             };
             let size = (SECTION_SIZE + MAX_BRICK_EXTENT) as f32;
             for (i, (_, section)) in draws.iter().enumerate() {
-                if section.quads == 0 || !casts(&offsets[i], size) {
+                if section.quads == 0 || !sunlit || !casts(&offsets[i], size) {
                     continue;
                 }
                 pass.set_bind_group(1, &section.bind, &[]);
@@ -2348,7 +2381,7 @@ impl Renderer {
             pass.set_pipeline(&self.free_shadow);
             for (i, (_, section)) in draws.iter().enumerate() {
                 let n = section.free_within(&offsets[i], GRASS_SHADOWS);
-                if n == 0 || !casts(&offsets[i], size) {
+                if n == 0 || !sunlit || !casts(&offsets[i], size) {
                     continue;
                 }
                 pass.set_bind_group(1, &section.bind, &[]);
@@ -2428,8 +2461,12 @@ impl Renderer {
                     continue;
                 }
                 pass.set_bind_group(1, &section.bind, &[]);
+                let min = Vec3::from_slice(&offsets[i][..3]);
+                let size = (SECTION_SIZE + MAX_BRICK_EXTENT) as f32;
                 let i = i as u32;
-                pass.draw(0..section.quads * 6, i..i + 1);
+                for run in section.facing(min, min + size) {
+                    pass.draw(run.start * 6..run.end * 6, i..i + 1);
+                }
             }
             let mut near_first: Vec<usize> = (0..lods.len()).collect();
             near_first.sort_by_cached_key(|&i| {
@@ -2446,7 +2483,9 @@ impl Renderer {
                 }
                 pass.set_bind_group(1, lod.bind_from(camera.pos.y), &[]);
                 let i = lods_at + i as u32;
-                pass.draw(0..lod.quads * 6, i..i + 1);
+                for run in lod.facing(min, min + extent.as_vec3()) {
+                    pass.draw(run.start * 6..run.end * 6, i..i + 1);
+                }
             }
 
             if let Some((_, bits)) = &self.particles {
