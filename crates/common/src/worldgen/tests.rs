@@ -49,8 +49,8 @@ fn golden() {
     // A volcano's crater, a lava lake far down, an overhanging cliff,
     // an arch, a flooded cave under the sea, a rope bridge, crystals on an
     // island, the depths, fungus down there, where a great island's river
-    // pours off its edge, and two bridges between islands: hung, and an
-    // arch.
+    // pours off its edge, two bridges between islands: hung, and an
+    // arch, and a city.
     for (k, p) in [
         I64Vec3::new(-5948, 600, -26863),
         I64Vec3::new(-13211, -2600, -19559),
@@ -64,6 +64,7 @@ fn golden() {
         I64Vec3::new(11_200, 55_184, -13_640),
         I64Vec3::new(641, 55_052, -3215),
         I64Vec3::new(-4848, 53_309, 7),
+        I64Vec3::new(5400, -60, 32_400),
     ]
     .into_iter()
     .enumerate()
@@ -71,9 +72,9 @@ fn golden() {
         let pos = SectionPos::containing(p);
         hash ^= fnv1a(&blob(&reg, &wg, pos)).rotate_left(11 + k as u32);
     }
-    assert_eq!(GEN_VERSION, 42);
+    assert_eq!(GEN_VERSION, 43);
     assert_eq!(
-        hash, 0x3ddb_d8e9_0ab4_4a3b,
+        hash, 0x0b2c_1a04_4cf8_eb45,
         "worldgen output changed: {hash:#x}"
     );
 }
@@ -387,7 +388,7 @@ fn rivers_hold_their_water() {
 /// Generate the sections around world point (x, z) from the sea floor up
 /// to past the structures, place them all (failing on any overlap) and
 /// return the world and the bottom of what was generated.
-fn build_around(reg: &ShapeRegistry, wg: &WorldGen, x: i64, z: i64) -> (World, i64) {
+pub(super) fn build_around(reg: &ShapeRegistry, wg: &WorldGen, x: i64, z: i64) -> (World, i64) {
     let mut world = World::new();
     let mut bottom = i64::MAX;
     let centre = SectionPos::containing(I64Vec3::new(x, 0, z));
@@ -644,13 +645,13 @@ fn every_kind_of_town_stands() {
                 {
                     found.push((t.kind, tx, tz));
                 }
-                if found.len() == 6 {
+                if found.len() == 7 {
                     break 'search;
                 }
             }
         }
     }
-    assert_eq!(found.len(), 6, "only {found:?}");
+    assert_eq!(found.len(), 7, "only {found:?}");
     let spawn_town = towns::town(SEED, 0, 0);
     assert!(spawn_town.is_some(), "no town by spawn");
     for (kind, tx, tz) in found {
@@ -697,7 +698,7 @@ fn every_kind_of_town_stands() {
                     .collect::<Vec<_>>())
             );
         }
-        if kind == towns::Kind::City && (tx, tz) == (0, 0) {
+        if kind == towns::Kind::Town && (tx, tz) == (0, 0) {
             assert!(gold > 10, "only {gold} gold under the city");
         }
     }

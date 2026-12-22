@@ -395,6 +395,11 @@ fn plan(seed: u64, ci: i64, cj: i64) -> Option<Plan> {
     if wet < -0.35 + 0.5 * ((h >> 48) & 0xff) as f64 / 256.0 - 0.25 {
         return None;
     }
+    // None rise in cities, though they run through.
+    let at = DVec2::new(start.0 as f64, start.1 as f64) * GRID;
+    if super::city::urban(seed, at.x, at.y) > -0.02 {
+        return None;
+    }
     let h0 = height(seed, start.0, start.1);
     if !(SEA_LEVEL as f64 + SPRING_HEIGHT..WALL / 2.0).contains(&h0) {
         return None;

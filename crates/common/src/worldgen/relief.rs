@@ -110,9 +110,14 @@ pub fn wild(x: f64, z: f64) -> f64 {
     smoothstep(HOME * HOME, WILD * WILD, x * x + z * z)
 }
 
+/// How near a mountain range (x, z) is: over 0.08 they start to rise.
+pub fn range(seed: u64, x: f64, z: f64) -> f64 {
+    fbm2(mix(seed ^ RANGE_SALT), x, z, RANGES)
+}
+
 /// How much a mountain range lifts (x, z), at full wildness.
 pub fn mountains(seed: u64, x: f64, z: f64) -> f64 {
-    let range = smoothstep(0.08, 0.42, fbm2(mix(seed ^ RANGE_SALT), x, z, RANGES));
+    let range = smoothstep(0.08, 0.42, range(seed, x, z));
     if range <= 0.0 {
         return 0.0;
     }
@@ -345,6 +350,10 @@ pub fn arch(
     let lo = heights.iter().copied().fold(f64::MAX, f64::min);
     let hi = heights.iter().copied().fold(f64::MIN, f64::max);
     if hi - lo > 100.0 || lo < (SEA_LEVEL + 3 * COURSE) as f64 {
+        return None;
+    }
+    let by_city = |x: f64, z: f64| super::city::tamed(super::city::urban(seed, x, z)) > 0.0;
+    if by_city(a.x, a.z) || by_city(a.x + half, a.z + half) || by_city(a.x - half, a.z - half) {
         return None;
     }
     if super::volcano::covers(

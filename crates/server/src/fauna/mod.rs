@@ -668,6 +668,14 @@ impl Fauna {
                 (Songbird, 2, 3),
                 (Butterfly, 2, 2),
             ],
+            Biome::City => &[
+                (Cat, 0, 5),
+                (Raccoon, 0, 3),
+                (Squirrel, 1, 3),
+                (Songbird, 0, 4),
+                (Fox, 0, 1),
+                (Butterfly, 0, 1),
+            ],
             Biome::Magical => &[
                 (Butterfly, 1, 6),
                 (Deer, 0, 2),
