@@ -32,6 +32,9 @@ pub const EYE: f64 = 50.0;
 /// Most animals in the world, and round one player.
 pub const TOTAL: usize = 240;
 pub const PER_PLAYER: usize = 64;
+/// They stop coming by themselves at this many round a player: ducklings
+/// and such want room, too.
+const ENOUGH: usize = 48;
 
 /// The map reaches this many columns round each player, and is let go of
 /// past this many.
@@ -480,6 +483,16 @@ impl Fauna {
         self.animals.iter().filter(|a| a.pet.is_none()).count()
     }
 
+    /// How many wild ones there are round whichever player's nearest `p`.
+    fn round_player(&self, p: DVec3) -> usize {
+        let far = |w: &&Watcher| w.feet.distance_squared(p) as i64;
+        let Some(w) = self.watchers.iter().min_by_key(far) else {
+            return 0;
+        };
+        let near = |a: &&Animal| a.pet.is_none() && a.at.distance_squared(w.feet) < GONE * GONE;
+        self.animals.iter().filter(near).count()
+    }
+
     /// Whether `more` may come to be near `p`.
     fn room(&self, p: DVec3, more: usize) -> bool {
         let wild = self.wild_count() + more;
@@ -489,8 +502,7 @@ impl Fauna {
         } else {
             PER_PLAYER
         };
-        let near = |a: &&Animal| a.at.distance_squared(p) < GONE * GONE;
-        wild <= TOTAL && self.animals.iter().filter(near).count() + more <= most
+        wild <= TOTAL && self.round_player(p) + more <= most
     }
 
     /// Have some animals come to be somewhere round a player, if there's
@@ -500,7 +512,10 @@ impl Fauna {
         let w = self.watchers[i].clone();
         let filling = now.tick < w.since + FILLING;
         let every = if filling { 2 } else { 16 };
-        if !now.tick.is_multiple_of(every) || w.speed > PASSING {
+        if !now.tick.is_multiple_of(every)
+            || w.speed > PASSING
+            || self.round_player(w.feet) >= ENOUGH
+        {
             return;
         }
         let (from, to) = if filling { (FIRST, APPEAR.1) } else { APPEAR };

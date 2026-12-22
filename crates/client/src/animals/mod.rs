@@ -1157,4 +1157,27 @@ mod tests {
         assert_eq!(all.aimed(eye, DVec3::X, 480.0), None);
         assert_eq!(all.labels(Some(1), eye)[0].1, "wild cat (E: feed)");
     }
+
+    /// What a frame's share of them costs: `cargo test --release
+    /// -p superbrick-client --lib -- --ignored --nocapture what_animals`
+    #[test]
+    #[ignore = "a measurement"]
+    fn what_animals_cost_a_frame() {
+        let (mut all, _) = Animals::new(0);
+        for k in 0..64u16 {
+            let kinds = Species::ALL.len();
+            let mut i = info(Species::ALL[k as usize % kinds], 0, false);
+            i.id = k;
+            let at = DVec3::new(20.0 * k as f64, 0.0, 0.0);
+            told(&mut all, &i, at, Act::Idle, true);
+        }
+        let start = std::time::Instant::now();
+        let mut parts = 0;
+        for _ in 0..10_000 {
+            all.step(1.0 / 200.0, DVec3::ZERO, None);
+            parts += all.placed(DVec3::ZERO).count();
+        }
+        let each = start.elapsed().as_secs_f64() / 10.0;
+        println!("64 animals, {} parts: {each:.4} ms a frame", parts / 10_000);
+    }
 }

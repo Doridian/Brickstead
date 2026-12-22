@@ -565,6 +565,7 @@ impl Fauna {
                 self.pet(i, now);
             } else if let Some(g) = self.groups.remove(&a.group) {
                 self.think_one(i, &g, now);
+                self.make_room(i, &g);
                 let id = self.animals[i].group;
                 self.groups.insert(id, g);
             }
@@ -582,6 +583,38 @@ impl Fauna {
                 } else if !self.finder.ask(id, m, at, aim) {
                     self.animals[i].stuck = 20;
                 }
+            }
+        }
+    }
+
+    /// Not standing in each other: the later in rank steps aside.
+    fn make_room(&mut self, i: usize, g: &Group) {
+        let a = &self.animals[i];
+        if a.mode != Mode::Foot || matches!(a.act, Act::Hide | Act::Pounce | Act::Eat) {
+            return;
+        }
+        let wide = |s: Species, young: bool| s.traits().long * if young { 0.45 } else { 0.9 };
+        let own = wide(a.species, a.young);
+        let close = (g.members.iter().take(a.rank as usize))
+            .filter_map(|m| self.peeks.get(*self.slots.get(m)?))
+            .find(|p| {
+                let room = own + wide(p.species, p.young);
+                p.mode == Mode::Foot && (p.at - a.at).length_squared() < room * room
+            })
+            .copied();
+        if let Some(p) = close {
+            let apart = a.at - p.at;
+            // (Right on it, any way will do: each its own.)
+            let way = if apart.length() < 1.0 {
+                ahead(a.id as f64 * 2.4)
+            } else {
+                apart.with_y(0.0).normalize_or(DVec3::X)
+            };
+            let a = &mut self.animals[i];
+            let pace = a.pace.max(0.5 * a.species.traits().walk);
+            go(a, a.at + way * (own + 10.0), pace);
+            if a.act != Act::Fly {
+                a.act = Act::Idle;
             }
         }
     }

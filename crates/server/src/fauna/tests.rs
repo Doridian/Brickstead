@@ -293,6 +293,26 @@ fn bees_go_from_flower_to_flower_and_home_at_night() {
 }
 
 #[test]
+fn they_dont_stand_in_each_other() {
+    let mut s = Scene::new(meadow(), DVec3::new(0.0, 0.0, 1800.0));
+    let pair = |a: &[&Animal]| a.len() == 2 && !a[1].young;
+    let foxes = s.put(Species::Fox, 0, DVec3::ZERO, pair);
+    let wolves = s.put(Species::Wolf, 0, DVec3::X * 900.0, |a| a.len() >= 4);
+    s.run(150);
+    let mut crowded = 0;
+    for _ in 0..3000 {
+        s.step();
+        for g in [foxes, wolves] {
+            let all = s.of(g);
+            let long = all[0].species.traits().long;
+            let close = |i: usize| (0..i).any(|j| all[i].at.distance(all[j].at) < long);
+            crowded += (0..all.len()).any(close) as usize;
+        }
+    }
+    assert!(crowded < 150, "{crowded} of 6000");
+}
+
+#[test]
 fn a_frightened_squirrel_goes_up_its_tree_on_the_far_side() {
     let mut s = Scene::new(orchard(), DVec3::new(1500.0, 0.0, 0.0));
     let g = s.put(Species::Squirrel, 0, DVec3::new(80.0, 0.0, 30.0), |a| {
@@ -488,6 +508,12 @@ fn there_are_never_too_many() {
         f.tick(now);
         most = most.max(f.animals.len());
         assert!(f.animals.len() <= TOTAL);
+        if now.tick.is_multiple_of(50) {
+            for k in 0..9 {
+                // (Those round one player wander over to the next.)
+                assert!(f.round_player(at(k)) <= PER_PLAYER + 24);
+            }
+        }
     }
     assert!(most > 60, "{most}");
     // Not even if someone wants them all.
@@ -505,6 +531,70 @@ fn there_are_never_too_many() {
     f.keep_clients(|_| false);
     f.tick(now);
     assert!(f.animals.is_empty() && f.groups.is_empty());
+}
+
+/// The whole way, as players do it: feeding over the wire, and the world
+/// closed and opened again.
+#[test]
+fn a_tamed_cat_is_there_when_the_world_is_opened_again() {
+    use superbrick_common::protocol::{ClientEnd, ClientMsg};
+    use superbrick_common::region::{FsBackend, RegionStore};
+    use superbrick_common::worldgen::GEN_VERSION;
+
+    let dir = std::env::temp_dir().join(format!("superbrick-pets-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let eye = DVec3::new(0.0, EYE, 0.0);
+    let open = |dir: &std::path::Path| {
+        let saves = Box::new(RegionStore::new(FsBackend::new(dir).unwrap()));
+        let mut server = crate::Server::new(5, Some(saves));
+        (server.fauna.on, server.fauna.wild, server.fauna.map) = (true, false, meadow());
+        let end = server.connect();
+        let gen_version = GEN_VERSION;
+        end.send(ClientMsg::Hello {
+            gen_version,
+            player: ME,
+        })
+        .unwrap();
+        end.send(ClientMsg::Position(eye)).unwrap();
+        (server, end)
+    };
+    let yours = |end: &ClientEnd| {
+        std::iter::from_fn(|| end.try_recv().ok().flatten())
+            .filter_map(|m| match m {
+                ServerMsg::Animals { here, .. } => Some(here),
+                _ => None,
+            })
+            .flatten()
+            .filter(|i| i.bond == Bond::Yours)
+            .last()
+    };
+    let (mut server, end) = open(&dir);
+    for _ in 0..6 {
+        server.tick();
+    }
+    let now = server.fauna_now();
+    let p = DVec3::new(0.0, 0.0, -200.0);
+    server.fauna.settle(now, Species::Cat, 1, p).unwrap();
+    let animal = server.fauna.animals[0].id;
+    for _ in 0..Species::Cat.traits().trusts_after.unwrap() {
+        end.send(ClientMsg::Greet { animal }).unwrap();
+        for _ in 0..100 {
+            server.tick();
+        }
+    }
+    assert_eq!(yours(&end).unwrap().id, animal);
+    end.send(ClientMsg::Chat("/pet name Tiger".into())).unwrap();
+    server.tick();
+    drop((server, end));
+    let (mut server, end) = open(&dir);
+    for _ in 0..30 {
+        server.tick();
+    }
+    let cat = yours(&end).expect("it's back");
+    assert_eq!((cat.species, cat.variant), (Species::Cat, 1));
+    assert_eq!(cat.name.as_deref(), Some("Tiger"));
+    drop((server, end));
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// What a tick costs with animals about, on real land, and which come
@@ -571,6 +661,19 @@ fn what_animals_cost() {
             drain(&ends);
             std::thread::sleep(Duration::from_millis(3));
         }
+        // As many as there may be.
+        let now = server.fauna_now();
+        for k in 0..if on { 20_000 } else { 0 } {
+            let (_, x, z) = &spots[k % spots.len()];
+            let mut rng = Rng::new(k as u64);
+            let p = DVec3::new(*x, 0.0, *z) + rng.way() * rng.range(500.0, 3000.0);
+            let species = Species::ALL[k / spots.len() % Species::ALL.len()];
+            if let Some(s) = server.fauna.map.at(p)
+                && medium(species).holds(&s)
+            {
+                (server.fauna).settle(now, species, 0, p.with_y(s.ground));
+            }
+        }
         let mut took: Vec<Duration> = (0..30 * 60)
             .map(|_| {
                 let t = Instant::now();
@@ -579,6 +682,14 @@ fn what_animals_cost() {
             })
             .collect();
         let sent = drain(&ends);
+        // Their own share of it.
+        let t = Instant::now();
+        for _ in 0..3000 {
+            server.ticks += 1;
+            server.animals();
+        }
+        let own = t.elapsed().as_secs_f64() / 3.0;
+        println!("animals {on}: {own:.4} ms a tick by themselves");
         let all: Duration = took.iter().sum();
         took.sort();
         println!(
