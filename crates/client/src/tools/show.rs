@@ -7,7 +7,7 @@ use glam::{DQuat, DVec3, Vec3};
 use superbrick_common::colour as c;
 
 use super::hook::hand;
-use super::{Gear, Tool, ease, smooth, turned_aside};
+use super::{Gear, Tool, compass, ease, smooth, turned_aside};
 use crate::avatar::{ARMS, MIDDLE_AT, Model, PALM};
 use crate::camera::Camera;
 use crate::mesh::SectionMesh;
@@ -20,6 +20,8 @@ const ROPE: usize = 2;
 const WING: usize = 3;
 const CLAW: usize = 4;
 const GLOVE: usize = 5;
+/// The compass has several.
+const COMPASS: usize = 6;
 
 /// A pick's tip, from where it's held; and what touches the wall of a claw
 /// and a glove, from the palm.
@@ -43,8 +45,10 @@ const PIECE: f64 = 14.0;
 /// with their fingers up and what holds towards -Z.
 pub fn parts() -> Vec<SectionMesh> {
     [pick(), hook(), rope(), wing(), claw(), glove()]
+        .into_iter()
+        .chain(compass::parts())
         .map(|m| m.0)
-        .into()
+        .collect()
 }
 
 fn pick() -> Model {
@@ -235,7 +239,7 @@ fn glove() -> Model {
 }
 
 /// A part drawn with its middle at `at`.
-fn placed(part: usize, at: DVec3, turned: DQuat, scale: f64) -> Placed {
+pub(super) fn placed(part: usize, at: DVec3, turned: DQuat, scale: f64) -> Placed {
     let middle = turned * DVec3::splat(MIDDLE_AT * scale);
     (part, at - middle, scale as f32, turned)
 }
@@ -319,6 +323,13 @@ pub fn in_hands(
             out.push(placed(first + HOOK, at, facing(at - from), 1.0));
             out
         }
+        Holding::Compass => {
+            // Flat on their hand, tipped up to them.
+            let turned = ahead * DQuat::from_rotation_x(-0.9);
+            let at = hands[0].0 + ahead * DVec3::new(0.0, 3.0, -1.0);
+            let height = compass::metres(at.y - 26.0).round() as i32;
+            compass::shown(first + COMPASS, at, turned, -yaw, height)
+        }
         // Folded, it's in their pack.
         Holding::Glider(false) => Vec::new(),
         Holding::Glider(true) => {
@@ -345,6 +356,7 @@ pub struct Hands {
     /// How far the upper body's turned from the wall, looking to the side:
     /// to the left, or less than nothing to the right.
     aside: f64,
+    dial: compass::Dial,
     /// Seconds, for breathing.
     time: f64,
 }
@@ -423,6 +435,10 @@ impl Gear {
                     let out = back * if k == 0 { 6.0 } else { 0.0 };
                     (at - DVec3::Z * out, facing(DVec3::new(0.0, -0.5, -1.0)))
                 }
+                Tool::Compass => {
+                    let at = DVec3::new(side * 7.2, -10.0 + breath, -17.0);
+                    (at, DQuat::IDENTITY)
+                }
                 Tool::Glider => {
                     let at = DVec3::new(side * 6.5, -9.5 + breath, -17.0);
                     (at, DQuat::IDENTITY)
@@ -495,6 +511,16 @@ impl Gear {
                     }
                 }
             }
+            Tool::Compass => {
+                let feet = eye.y - crate::camera::EYE;
+                h.dial.step(view.yaw as f64, feet, dt);
+                let at = eye + look * DVec3::new(7.2, -1.1 + breath, -17.0);
+                let turned = look * DQuat::from_rotation_x(-0.35);
+                let (card, height) = (h.dial.card(), h.dial.height());
+                for p in compass::shown(first + COMPASS, at, turned, card, height) {
+                    near(p);
+                }
+            }
             Tool::Glider => {
                 if h.spread > 0.02 {
                     let mid = (hold[0].0 + hold[1].0) / 2.0;
@@ -509,8 +535,8 @@ impl Gear {
         }
         let show_arms = match tool {
             Tool::Glider => h.spread > 0.02,
-            Tool::Hook if self.hook.is_none() => {
-                // Only the hand that throws.
+            Tool::Compass | Tool::Hook if self.hook.is_none() => {
+                // Only the hand that throws (or holds it).
                 let (part, at) = arm(0, eye, look, hold[0].0);
                 near(placed(part, at.0, at.1, 1.0));
                 false

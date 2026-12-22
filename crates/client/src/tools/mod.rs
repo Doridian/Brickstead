@@ -7,6 +7,7 @@
 //! ([`Gear::carry`]), through the same sweeps against bricks that walking
 //! uses, so nothing it does can take them through a wall.
 
+mod compass;
 mod glider;
 mod hook;
 mod picks;
@@ -33,15 +34,18 @@ pub enum Tool {
     Gloves,
     Hook,
     Glider,
+    /// Which way they face, and how high up they are.
+    Compass,
 }
 
 impl Tool {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Picks,
         Self::Claws,
         Self::Gloves,
         Self::Hook,
         Self::Glider,
+        Self::Compass,
     ];
 
     /// Its piece.
@@ -52,6 +56,7 @@ impl Tool {
             Tool::Gloves => "gecko_gloves",
             Tool::Hook => "grappling_hook",
             Tool::Glider => "glider",
+            Tool::Compass => "compass",
         }
     }
 
@@ -84,6 +89,10 @@ impl Tool {
                 "glider: right click in the air spreads it (jump off something high). It \
                  turns after where you look, in a bank that costs speed; look down to go \
                  faster, up to climb and slow; right click or Space folds it"
+            }
+            Tool::Compass => {
+                "compass: the letter at the red mark on top is the way you face (N, E, S \
+                 or W). The number is how high you are over the sea, in metres"
             }
         }
     }
@@ -376,7 +385,7 @@ impl Gear {
 
     /// Whether it's in use, or about to be: nobody crouches with it then.
     pub fn busy(&self) -> bool {
-        self.held.is_some_and(|_| self.right || self.left)
+        (self.right || self.left) && self.held.is_some_and(|t| t != Tool::Compass)
             || self.climb.is_some()
             || self.mantle.is_some()
             || self.hook.is_some()
@@ -495,7 +504,7 @@ impl Gear {
             }
             Some(Tool::Hook) => self.swing_step(t, body, wants, went, dt),
             Some(Tool::Glider) => self.glide_step(t, body, wants, went, dt),
-            None => false,
+            Some(Tool::Compass) | None => false,
         }
     }
 
@@ -578,6 +587,7 @@ impl Gear {
             Some(Tool::Gloves) => Holding::Gloves(self.climb.as_ref().map(|c| c.hold())),
             Some(Tool::Hook) => Holding::Hook(self.hook.as_ref().and_then(|h| h.caught())),
             Some(Tool::Glider) => Holding::Glider(self.glide.is_some()),
+            Some(Tool::Compass) => Holding::Compass,
         }
     }
 }
