@@ -26,6 +26,7 @@ use superbrick_common::waves::{self, Patch, Push};
 use superbrick_common::weather::{self, Weather};
 use superbrick_common::world::{Brick, BrickKey, World};
 use superbrick_common::worldgen::SEA_LEVEL;
+use superbrick_common::worldgen::kept::Map;
 
 pub const UNITS_PER_METRE: f64 = 100.0;
 /// Physics steps per server tick.
@@ -99,11 +100,11 @@ struct Pool {
 }
 
 /// The fluid in each stud column near a body, from the bottom up.
-type Fluids = HashMap<(i64, i64), Vec<Pool>>;
+type Fluids = Map<(i64, i64), Vec<Pool>>;
 
 /// Per stud column by the sea, how high (units) what's there stands out of
 /// it (`swell::standing`).
-type Banks = HashMap<(i64, i64), i64>;
+type Banks = Map<(i64, i64), i64>;
 
 /// The fluid at `p`, or else the first under it.
 fn pool_at(fluids: &Fluids, p: DVec3) -> Option<Pool> {
@@ -125,12 +126,20 @@ fn pool_at(fluids: &Fluids, p: DVec3) -> Option<Pool> {
     .copied()
 }
 
+/// Shares of the swell worked out: of cells, and of the corners between
+/// them.
+#[derive(Default)]
+struct Shares {
+    cells: Map<(i64, i64), f64>,
+    corners: Map<(i64, i64), f64>,
+}
+
 /// How much of the swell the water of `pool` has at (x, z): all the sea
 /// has some, as it's drawn, by how deep the water `fluids` near it are
-/// (cells' shares kept in `cells`), and nothing but the sea.
+/// (as kept in `shares`), and nothing but the sea.
 fn swell_part(
     (fluids, banks, seed): (&Fluids, &Banks, Option<u64>),
-    cells: &mut HashMap<(i64, i64), f64>,
+    shares: &mut Shares,
     pool: Pool,
     sea: &Sea,
     x: f64,
@@ -140,6 +149,7 @@ fn swell_part(
         return 0.0;
     }
     let per = swell::CELL / STUD;
+    let Shares { cells, corners } = shares;
     let mut cell = |cx: i64, cz: i64| {
         *cells.entry((cx, cz)).or_insert_with(|| {
             let columns = (0..per * per).map(|i| {
@@ -163,7 +173,7 @@ fn swell_part(
         })
     };
     sea.part(swell::share_at(
-        |gx, gz| swell::corner(&mut cell, gx, gz),
+        |gx, gz| *(corners.entry((gx, gz))).or_insert_with(|| swell::corner(&mut cell, gx, gz)),
         x,
         z,
     ))
@@ -199,12 +209,19 @@ pub struct Physics {
     water: Fluids,
     /// And what stands out of the sea there.
     banks: Banks,
+    /// Shares of the swell worked out from those, for as long as they're
+    /// the same.
+    shares: std::cell::RefCell<Shares>,
     /// The swell: the world's seed, the weather clock (seconds) at this
     /// tick and the weather forced, if any; and the clock at this substep.
     sea: Option<(u64, f64, Option<Weather>)>,
     now: f64,
     /// Bodies in the water at the last substep: they're kept awake.
     afloat: HashSet<RigidBodyHandle>,
+    /// Bodies held still while nobody's near to see them (`hold`).
+    held: HashSet<RigidBodyHandle>,
+    /// The ropes tying bodies to the world.
+    ties: HashMap<RigidBodyHandle, Vec<Tie>>,
     /// Players pushing bodies this tick: where (units), along which way,
     /// how fast they'd go (units a second).
     shoves: Vec<(RigidBodyHandle, DVec3, DVec3, f32)>,
@@ -214,6 +231,21 @@ pub struct Physics {
     /// The disturbances of the water this tick, for clients' patches.
     pub pushes: Vec<Push>,
 }
+
+/// A rope from a point in the world to one on a body (its own frame, from
+/// its centre), and how long it is (all units).
+#[derive(Clone, Copy, Debug)]
+pub struct Tie {
+    pub to: DVec3,
+    pub at: DVec3,
+    pub length: f64,
+}
+
+/// How stiff a taut rope is (its natural frequency with what it holds,
+/// rad/s) and how damped (of critically): it gives a little, so a boat is
+/// brought up softly.
+const ROPE_STIFF: f32 = 14.0;
+const ROPE_DAMPING: f32 = 0.7;
 
 #[derive(Clone)]
 struct Driver {
@@ -312,11 +344,14 @@ impl Physics {
             world,
             statics: HashMap::new(),
             drivers: HashMap::new(),
-            water: HashMap::new(),
-            banks: Banks::new(),
+            water: Fluids::default(),
+            banks: Banks::default(),
+            shares: Default::default(),
             sea: None,
             now: 0.0,
             afloat: HashSet::new(),
+            held: HashSet::new(),
+            ties: HashMap::new(),
             shoves: Vec::new(),
             waves: Vec::new(),
             pushes: Vec::new(),
@@ -500,6 +535,73 @@ impl Physics {
         self.world.bodies[h].mass() * GRAVITY
     }
 
+    /// Hold body `h` still, whatever it's doing, till it's let go: for
+    /// when nobody's near.
+    pub fn hold(&mut self, h: RigidBodyHandle) {
+        if self.held.contains(&h) || self.asleep(h) {
+            return;
+        }
+        self.held.insert(h);
+        self.afloat.remove(&h);
+        self.world.bodies[h].sleep();
+    }
+
+    /// The same for one from a save, which may have been afloat: it's
+    /// looked at when someone comes near.
+    pub fn hold_saved(&mut self, h: RigidBodyHandle) {
+        self.held.insert(h);
+    }
+
+    /// Let a held body go on.
+    pub fn let_go(&mut self, h: RigidBodyHandle) {
+        if self.held.remove(&h) {
+            self.world.bodies[h].wake_up(true);
+        }
+    }
+
+    pub fn is_held(&self, h: RigidBodyHandle) -> bool {
+        self.held.contains(&h)
+    }
+
+    /// Tie body `h` to the world by `ties` and no others.
+    pub fn tie(&mut self, h: RigidBodyHandle, ties: Vec<Tie>) {
+        if ties.is_empty() {
+            self.ties.remove(&h);
+        } else {
+            self.ties.insert(h, ties);
+        }
+        if !self.held.contains(&h) {
+            self.world.bodies[h].wake_up(true);
+        }
+    }
+
+    /// The pull of each taut rope on what it holds: along it, and only
+    /// ever inwards.
+    fn pull(&mut self) {
+        for (&h, ties) in &self.ties {
+            let b = &mut self.world.bodies[h];
+            if b.is_sleeping() {
+                continue;
+            }
+            let q = *b.rotation();
+            let rot = Quat::from_xyzw(q.x, q.y, q.z, q.w).as_dquat();
+            for t in ties {
+                let at = from_r(b.translation()) + rot * t.at;
+                let line = t.to - at;
+                let over = line.length() - t.length;
+                if over <= 0.0 {
+                    continue;
+                }
+                let way = line.normalize().as_vec3();
+                let out = -gv(b.velocity_at_point(to_r(at))).dot(way);
+                let pull = ROPE_STIFF * ROPE_STIFF * (over / UNITS_PER_METRE) as f32
+                    + 2.0 * ROPE_DAMPING * ROPE_STIFF * out;
+                let pull = pull.max(0.0) * b.mass();
+                b.add_force_at_point(rv(way * pull), to_r(at), false);
+            }
+        }
+    }
+
     /// Whether the body is asleep: at rest, not simulated until something
     /// wakes it.
     pub fn asleep(&self, h: RigidBodyHandle) -> bool {
@@ -530,6 +632,8 @@ impl Physics {
 
     pub fn remove_body(&mut self, h: RigidBodyHandle) {
         self.drivers.remove(&h);
+        self.held.remove(&h);
+        self.ties.remove(&h);
         self.world.remove_body_with_colliders(h, true);
     }
 
@@ -578,6 +682,7 @@ impl Physics {
         let mut wanted = HashSet::new();
         self.water.clear();
         self.banks.clear();
+        self.shares.take();
         let q = superbrick_common::water::Q;
         for &region in regions {
             // On a great ocean, all the water its waves could reach from
@@ -665,6 +770,11 @@ impl Physics {
                 sticks: Vec::new(),
             },
         );
+    }
+
+    /// How fast body `h` moves (units a second).
+    pub fn speed(&self, h: RigidBodyHandle) -> f64 {
+        from_r(self.world.bodies[h].linvel()).length()
     }
 
     /// Which way a driven body faces, its own frame.
@@ -775,7 +885,6 @@ impl Physics {
             let stiffness = k / (d.drive.reach / UNITS_PER_METRE) as f32;
             let damping = 2.0 * (stiffness * n * mass).sqrt() / n;
             let filter = QueryFilter::default().exclude_rigid_body(h);
-            let shares = std::cell::RefCell::new(HashMap::new());
             let mut pushes: Vec<f32> = Vec::new();
             // From a little inside, so ground it's touching still counts.
             let start = 2.0;
@@ -800,7 +909,7 @@ impl Physics {
                         still
                             - swell_part(
                                 (&self.water, &self.banks, self.sea.map(|s| s.0)),
-                                &mut shares.borrow_mut(),
+                                &mut self.shares.borrow_mut(),
                                 pool,
                                 &sea,
                                 p.x,
@@ -985,14 +1094,13 @@ impl Physics {
         if self.water.is_empty() {
             return;
         }
-        let mut shares = HashMap::new();
         let density_ratio = 1.0 / FLOAT_DEPTH;
         let g = GRAVITY;
         let handles: Vec<RigidBodyHandle> = self
             .world
             .bodies
             .iter()
-            .filter(|(_, b)| b.is_dynamic())
+            .filter(|(h, b)| b.is_dynamic() && !self.held.contains(h))
             .map(|(h, _)| h)
             .collect();
         for h in handles {
@@ -1030,7 +1138,7 @@ impl Physics {
                         }
                         let swell = swell_part(
                             (&self.water, &self.banks, self.sea.map(|s| s.0)),
-                            &mut shares,
+                            &mut self.shares.borrow_mut(),
                             *pool,
                             &sea,
                             mid.x,
@@ -1081,6 +1189,10 @@ impl Physics {
     /// water holds things up.
     pub fn step(&mut self) {
         let dt = self.world.integration_parameters.dt as f64;
+        for &h in &self.held {
+            // (The world going from round it wakes it.)
+            self.world.bodies[h].sleep();
+        }
         for n in 0..SUBSTEPS {
             self.now = self.sea.map_or(0.0, |s| s.1) + n as f64 * dt;
             for (_, b) in self.world.bodies.iter_mut() {
@@ -1101,6 +1213,7 @@ impl Physics {
                 }
             }
             self.float();
+            self.pull();
             self.shove();
             self.world.step();
         }
@@ -1124,8 +1237,7 @@ impl Physics {
         if self.waves.is_empty() {
             return;
         }
-        let shares = std::cell::RefCell::new(HashMap::new());
-        let mut stirs: HashMap<(i64, i64), f64> = HashMap::new();
+        let mut stirs: Map<(i64, i64), f64> = Map::default();
         let handles: Vec<RigidBodyHandle> = self
             .world
             .bodies
@@ -1164,7 +1276,7 @@ impl Physics {
             if let Some(q) = pool_at(&self.water, centre) {
                 let share = swell_part(
                     (&self.water, &self.banks, self.sea.map(|s| s.0)),
-                    &mut shares.borrow_mut(),
+                    &mut self.shares.borrow_mut(),
                     q,
                     &sea,
                     centre.x,
@@ -1187,7 +1299,7 @@ impl Physics {
                         let top = top as f64
                             + swell_part(
                                 (&self.water, &self.banks, self.sea.map(|s| s.0)),
-                                &mut shares.borrow_mut(),
+                                &mut self.shares.borrow_mut(),
                                 pool,
                                 &sea,
                                 p.x,
@@ -1247,7 +1359,7 @@ impl Physics {
                     let top = pool.top as f64
                         + swell_part(
                             (&self.water, &self.banks, self.sea.map(|s| s.0)),
-                            &mut shares.borrow_mut(),
+                            &mut self.shares.borrow_mut(),
                             pool,
                             &sea,
                             p.x,
@@ -1376,7 +1488,7 @@ mod tests {
         let pool = |bottom, top, fluid| Pool { bottom, top, fluid };
         let (cave, pond) = (pool(-500, -400, Fluid::Water), pool(-20, 0, Fluid::Water));
         let lava = pool(-900, -800, Fluid::Lava);
-        let fluids = Fluids::from([((0, 0), vec![lava, cave, pond])]);
+        let fluids = Fluids::from_iter([((0, 0), vec![lava, cave, pond])]);
         let at = |y: f64| pool_at(&fluids, DVec3::new(5.0, y, 5.0));
         assert_eq!(at(50.0), Some(pond));
         assert_eq!(at(-10.0), Some(pond));

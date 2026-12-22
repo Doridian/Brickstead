@@ -598,6 +598,43 @@ impl Cable {
     }
 }
 
+/// A rope tying a construct to the world: a boat to its jetty. `a` is a
+/// stud in the world, `b` one of the construct's, where it was as built;
+/// they're never further apart than `length` (units), but for how a rope
+/// gives.
+#[derive(Clone, Copy, Debug, PartialEq, bitcode::Encode, bitcode::Decode)]
+pub struct Mooring {
+    pub rope: Cable,
+    pub length: f32,
+}
+
+/// How far (units) round the stud it's tied to a mooring rope runs before
+/// it drops: clear of the bollard and the edge that's on.
+const OVER_EDGE: f32 = 6.5;
+
+impl Mooring {
+    /// Points along it from `a` to `b` (where its ends are now), hanging as
+    /// slack as it is.
+    pub fn hangs(&self, a: Vec3, b: Vec3) -> Vec<Vec3> {
+        const N: usize = 12;
+        // Round the studs, a little up them.
+        let (a, b) = (a + Vec3::Y * 1.2, b + Vec3::Y * 1.2);
+        let out = (b - a).with_y(0.0).normalize_or_zero() * OVER_EDGE;
+        let from = a + out;
+        let chord = from.distance(b);
+        // A shallow parabola as long as what's left of it: how far its
+        // middle hangs follows from that.
+        let slack = (self.length - OVER_EDGE - chord).max(0.0);
+        let sag = (0.375 * chord * slack).sqrt() + 0.4;
+        std::iter::once(a)
+            .chain((0..=N).map(|i| {
+                let t = i as f32 / N as f32;
+                from.lerp(b, t) - Vec3::Y * (4.0 * sag * t * (1.0 - t))
+            }))
+            .collect()
+    }
+}
+
 /// How far above what a cable lies on its middle is: its radius, and
 /// the studs it rests on.
 const STUD_LIFT: f64 = 1.8;

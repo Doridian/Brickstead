@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use glam::{DQuat, DVec3, I64Vec3, Vec2, Vec3};
+use superbrick_common::cable::Mooring;
 use superbrick_common::colour::COLOURS;
 use superbrick_common::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE, SectionPos};
 use wgpu::util::DeviceExt;
@@ -491,6 +492,12 @@ pub struct Renderer {
     /// Falling constructs: how far each is drawn as having fallen, and
     /// its sections.
     constructs: HashMap<u32, Loose>,
+    /// The ropes they're tied up with, those near by as they hang this
+    /// frame (relative to a point by the camera), and what's wound round
+    /// the studs at their ends.
+    moorings: HashMap<u32, Vec<Mooring>>,
+    hanging: Option<(DVec3, GpuSection)>,
+    coil: Option<GpuSection>,
     /// Turning parts (§5.5) by section: each one's brick position, pivot,
     /// axis and mesh (relative to the section's origin), and how far
     /// round each is turned, by brick position.
@@ -1343,6 +1350,9 @@ impl Renderer {
             lods: HashMap::new(),
             far_lights,
             constructs: HashMap::new(),
+            moorings: HashMap::new(),
+            hanging: None,
+            coil: None,
             turners: HashMap::new(),
             turned: HashMap::new(),
             gizmo: None,
@@ -1451,6 +1461,7 @@ impl Renderer {
         self.turners.clear();
         self.turned.clear();
         self.constructs.clear();
+        self.moorings.clear();
         self.ghost = None;
         self.gizmo = None;
         self.outline = None;
@@ -1951,6 +1962,49 @@ impl Renderer {
 
     pub fn remove_construct(&mut self, id: u32) {
         self.constructs.remove(&id);
+        self.moorings.remove(&id);
+    }
+
+    /// Construct `id`'s tied up with `ropes`, and no others.
+    pub fn moor_construct(&mut self, id: u32, ropes: Vec<Mooring>) {
+        if ropes.is_empty() {
+            self.moorings.remove(&id);
+        } else {
+            self.moorings.insert(id, ropes);
+        }
+    }
+
+    /// The mooring ropes near `eye`, and where their two ends are drawn now
+    /// (and how the construct's end is turned).
+    fn moored_near(&self, eye: DVec3) -> impl Iterator<Item = (&Mooring, DVec3, (DVec3, DQuat))> {
+        self.moorings
+            .iter()
+            .filter_map(|(id, ropes)| Some((&self.constructs.get(id)?.0, ropes)))
+            .flat_map(|(glide, ropes)| {
+                ropes.iter().map(|m| {
+                    let b = glide.place(m.rope.b().as_dvec3());
+                    (m, m.rope.a().as_dvec3(), b)
+                })
+            })
+            .filter(move |(_, a, _)| a.distance(eye) < ROPES_SEEN)
+    }
+
+    /// Mesh the mooring ropes near `eye` as they hang now.
+    fn hang_ropes(&mut self, eye: DVec3) {
+        let origin = eye.floor();
+        let mut mesh = SectionMesh::default();
+        for (m, a, (b, _)) in self.moored_near(eye) {
+            let (a, b) = ((a - origin).as_vec3(), (b - origin).as_vec3());
+            crate::cables::mesh_mooring(&mut mesh.cables, m, a, b);
+        }
+        self.hanging = (!mesh.cables.is_empty()).then(|| (origin, self.gpu_section(&mesh)));
+        if self.hanging.is_some() && self.coil.is_none() {
+            let coil = SectionMesh {
+                cables: crate::cables::mooring_coil(),
+                ..Default::default()
+            };
+            self.coil = Some(self.gpu_section(&coil));
+        }
     }
 
     pub fn upload_lod(&mut self, key: LodKey, lod: &LodMesh) {
@@ -2012,6 +2066,7 @@ impl Renderer {
     }
 
     pub fn render(&mut self, camera: &Camera, sky: crate::sky::Sky) {
+        self.hang_ropes(camera.pos);
         let aspect = self.config.width as f32 / self.config.height as f32;
         let (sun, mut colour) = (sky.sun, sky.colour);
         let inside = self.water.2;
@@ -2211,9 +2266,16 @@ impl Renderer {
                 })
             }))
             .collect();
+        let mut moving = moving;
+        if let (Some((origin, g)), Some(coil)) = (&self.hanging, &self.coil) {
+            moving.push(((*origin, DQuat::IDENTITY), g));
+            for (_, a, b) in self.moored_near(camera.pos) {
+                moving.push(((a, DQuat::IDENTITY), coil));
+                moving.push((b, coil));
+            }
+        }
         // Those that cast shadows: all but the gizmo, last.
         let casting = moving.len();
-        let mut moving = moving;
         if let Some((pos, g)) = &self.gizmo {
             // Turning with the ghost it's round.
             let origin = pos.origin().as_dvec3();
@@ -3999,6 +4061,10 @@ struct Glide {
     span: f64,
     eased: bool,
 }
+
+/// How near (units) mooring ropes are drawn: they're too thin to see
+/// further off.
+const ROPES_SEEN: f64 = 3000.0;
 
 /// Seconds the ghost takes to turn when R or V turns it.
 const GHOST_TURN: f64 = 0.12;

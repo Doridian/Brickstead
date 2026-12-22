@@ -19,7 +19,8 @@ use std::time::Duration;
 
 use web_time::Instant;
 
-use glam::{DVec3, I64Vec3, IVec2, IVec3};
+use glam::{DVec3, I64Vec3, IVec2, IVec3, Vec3};
+use superbrick_common::cable::{Cable, Mooring};
 use superbrick_common::connect;
 use superbrick_common::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE, SectionPos, WorldBox};
 use superbrick_common::orientation::Dir;
@@ -67,6 +68,8 @@ pub enum TerrainEvent {
     /// follows once there.
     ConstructSettle(u32, DVec3, glam::DQuat),
     ConstructGone(u32),
+    /// The ropes construct `id`'s tied up with, all of them.
+    Moored(u32, Vec<Mooring>),
 }
 
 impl TerrainEvent {
@@ -76,7 +79,8 @@ impl TerrainEvent {
             TerrainEvent::Construct(id, ..)
             | TerrainEvent::ConstructMove(id, ..)
             | TerrainEvent::ConstructSettle(id, ..)
-            | TerrainEvent::ConstructGone(id) => Some(*id),
+            | TerrainEvent::ConstructGone(id)
+            | TerrainEvent::Moored(id, _) => Some(*id),
             _ => None,
         }
     }
@@ -195,6 +199,8 @@ struct Loose {
     looks: HashMap<I64Vec3, u32>,
     /// Its belts' ends: pulleys they join turn together.
     belts: Vec<(I64Vec3, I64Vec3)>,
+    /// What it's tied up with.
+    ropes: Vec<Mooring>,
     centre: glam::DVec3,
     offset: glam::DVec3,
     rot: glam::DQuat,
@@ -385,6 +391,7 @@ impl Terrain {
                             .filter(|c| c.kind() == superbrick_common::cable::CableKind::Belt)
                             .map(|c| (c.a(), c.b()))
                             .collect(),
+                        ropes: Vec::new(),
                         centre,
                         offset: glam::DVec3::ZERO,
                         rot: glam::DQuat::IDENTITY,
@@ -425,6 +432,12 @@ impl Terrain {
                         .map(|(p, l)| (I64Vec3::from_array(p), l))
                         .collect();
                     self.mesh_construct(id, emit);
+                }
+            }
+            ServerMsg::Moored { id, ropes } => {
+                if let Some(c) = self.constructs.get_mut(&id) {
+                    c.ropes = ropes.clone();
+                    self.out(TerrainEvent::Moored(id, ropes), emit);
                 }
             }
             ServerMsg::ConstructMove { id, offset, rot } => {
@@ -748,6 +761,25 @@ impl Terrain {
                 && let Some(brick) = c.world.get(hit.brick)
             {
                 best = Some((id, brick, hit.t));
+            }
+        }
+        best
+    }
+
+    /// The nearest rope a construct's tied up with along a ray, within
+    /// `max`: the construct's id, the rope and the distance.
+    pub fn raycast_moorings(&self, eye: DVec3, dir: DVec3, max: f64) -> Option<(u32, Cable, f64)> {
+        let mut best: Option<(u32, Cable, f64)> = None;
+        for (&id, c) in &self.constructs {
+            for m in &c.ropes {
+                let a = m.rope.a().as_dvec3();
+                let b = c.centre + c.offset + c.rot * (m.rope.b().as_dvec3() - c.centre);
+                let pts = m.hangs(Vec3::ZERO, (b - a).as_vec3());
+                let reach = m.rope.kind().radius() as f64 + 2.0;
+                let max = best.map_or(max, |b| b.2);
+                if let Some(t) = crate::cables::along(&pts, eye - a, dir, reach, max) {
+                    best = Some((id, m.rope, t));
+                }
             }
         }
         best
