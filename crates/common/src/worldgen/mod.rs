@@ -56,7 +56,7 @@ use crate::threads::OnceLock;
 use crate::water::{Fluid, Span, Water};
 
 /// Bump whenever output changes for any input.
-pub const GEN_VERSION: u16 = 51;
+pub const GEN_VERSION: u16 = 52;
 /// The first generator with harbours' small boats afloat, as constructs
 /// (`WorldGen::berths`): sections saved by one before have theirs built in,
 /// so none are put out there.
@@ -923,7 +923,7 @@ impl WorldGen {
                 let top = (h + PLATE / 2).div_euclid(PLATE) * PLATE;
                 let frozen = top < SEA_LEVEL
                     && level == SEA_LEVEL
-                    && biome::icebound(self.seed, (px + STUD / 2) as f64, (pz + STUD / 2) as f64);
+                    && biome::iced(self.seed, (px + STUD / 2) as f64, (pz + STUD / 2) as f64);
                 let mut y = top.max(y_lo.div_euclid(PLATE) * PLATE);
                 while y < level.min(y_hi) {
                     if y >= y_lo && !blocked.contains(&(sx, y / PLATE, sz)) {

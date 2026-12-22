@@ -1315,7 +1315,15 @@ fn mist(rel: vec3<f32>) -> f32 {
     }
     let p = (rel.xz + g.water.yz) * (TAU / WAVE_PERIOD);
     let t = 0.02 * g.water.x;
-    let banks = 1.0 + 0.35 * sin(dot(p, vec2(3.0, 5.0)) + t) + 0.35 * sin(dot(p, vec2(-7.0, 4.0)) - 1.4 * t);
+    // (Bent about, or from above their crests would cross in a grid. Whole
+    // turns in WAVE_PERIOD.)
+    let q = p + 0.13 * vec2(
+        sin(dot(p, vec2(2.0, 5.0)) + 0.6 * t + 1.6 * sin(dot(p, vec2(-4.0, 1.0)))),
+        sin(dot(p, vec2(-5.0, 3.0)) - 0.5 * t + 1.8 * sin(dot(p, vec2(1.0, 4.0)) + 2.0)),
+    );
+    let banks = 1.0 + 0.3 * sin(dot(q, vec2(3.0, 5.0)) + t)
+        + 0.24 * sin(dot(q, vec2(-7.0, 4.0)) - 1.4 * t)
+        + 0.16 * sin(dot(q, vec2(9.0, 13.0)) + 1.7 * t + 2.0 * sin(dot(q, vec2(-6.0, 5.0))));
     return g.shore.y * length(rel) * mean * banks;
 }
 

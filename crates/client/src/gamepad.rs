@@ -4,7 +4,7 @@
 //! is the one read. On foot it walks and works tools
 //! (`FlyController::set_pad`).
 
-use gilrs::{Axis, Button, GamepadId, Gilrs};
+use gilrs::{Axis, Button, GamepadId, Gilrs, MappingSource};
 use superbrick_common::power::{Input, Key};
 
 /// How far from the middle a stick (or trigger) must go before it reads
@@ -31,6 +31,9 @@ const BUTTONS: [(Button, Key); 14] = [
     (Button::DPadLeft, Key::PAD_LEFT),
     (Button::DPadRight, Key::PAD_RIGHT),
 ];
+
+/// What every gamepad has, and flight sticks don't.
+const REGULAR: [Button; 3] = [Button::South, Button::East, Button::Start];
 
 /// The sticks' axes, by their place in [`Input::axes`].
 const STICKS: [(Axis, usize); 4] = [
@@ -90,6 +93,8 @@ pub struct Pads {
     active: Option<GamepadId>,
     /// What it holds, as of the last poll.
     now: Input,
+    /// Whether it's laid out as gamepads are.
+    regular: bool,
 }
 
 impl Pads {
@@ -101,6 +106,7 @@ impl Pads {
             gilrs,
             active: None,
             now: Input::default(),
+            regular: false,
         }
     }
 
@@ -118,6 +124,11 @@ impl Pads {
         let id = self
             .active
             .or_else(|| g.gamepads().next().map(|(id, _)| id));
+        self.regular = id.is_some_and(|id| {
+            let pad = g.gamepad(id);
+            pad.mapping_source() == MappingSource::SdlMappings
+                || REGULAR.iter().all(|&b| pad.button_code(b).is_some())
+        });
         let now = match id.map(|id| g.gamepad(id)).filter(|p| p.is_connected()) {
             Some(pad) => {
                 let mut input = Input::default();
@@ -144,6 +155,17 @@ impl Pads {
     /// What the gamepad holds now.
     pub fn input(&self) -> Input {
         self.now
+    }
+
+    /// The same for going about on foot: nothing from a flight stick or a
+    /// wheel, whose throttle or pedals, left wherever they are, would keep
+    /// turning the view.
+    pub fn on_foot(&self) -> Input {
+        if self.regular {
+            self.now
+        } else {
+            Input::default()
+        }
     }
 }
 

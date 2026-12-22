@@ -1488,7 +1488,7 @@ impl App {
         let pad = if busy {
             Input::default()
         } else {
-            self.pads.input()
+            self.pads.on_foot()
         };
         let was = std::mem::replace(&mut self.pad_keys, pad.keys);
         for (key, by) in [(Key::PAD_LB, 1), (Key::PAD_RB, -1)] {
