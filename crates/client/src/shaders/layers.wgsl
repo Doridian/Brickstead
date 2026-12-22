@@ -40,6 +40,16 @@ const SKY_FAR = 1.9e6;
 // at depth 0).
 fn scene_far(clip: vec2<f32>, d: f32) -> f32 {
     if d <= 0.0 {
+        // Where the sea's bed gives way to far terrain there's nothing under
+        // its water. The sea's still there: no clouds past it.
+        let far = g.inv_view_proj * vec4(clip, 1.0, 1.0);
+        let dir = normalize(far.xyz / far.w);
+        if g.shore.x < 0.0 && dir.y < 0.0 && g.realm.x == 0.0 && g.lod_fade.z > 0.0 {
+            let to_sea = g.shore.x / dir.y;
+            if to_sea * length(dir.xz) < 1.1 * g.lod_fade.y {
+                return to_sea;
+            }
+        }
         return SKY_FAR;
     }
     let p = g.inv_view_proj * vec4(clip, d, 1.0);

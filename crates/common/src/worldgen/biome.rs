@@ -123,6 +123,7 @@ const FLOOR_SALT: u64 = 0xf1a0_0000_0000_0014;
 const BLEND_SALT: u64 = 0xb1e4_0000_0000_0016;
 
 const VARIETY_SALT: u64 = 0x7a21_0000_0000_0017;
+const FLOE_SALT: u64 = 0x7a21_0000_0000_0f10;
 
 /// Climate octaves: big, gentle regions, their borders winding a little.
 const CLIMATE: &[(f64, f64)] = &[(56_000.0, 1.0), (15_000.0, 0.22), (4000.0, 0.05)];
@@ -158,10 +159,67 @@ pub fn vastness(seed: u64, x: f64, z: f64) -> f64 {
     )
 }
 
-/// Whether the sea at (x, z) freezes over. The great oceans don't, however
-/// cold: ice drifts on them.
+/// Whether (x, z) is where the sea freezes over (not all of it does, near
+/// the edge: see `iced`). The great oceans don't, however cold: ice drifts
+/// on them.
 pub fn icebound(seed: u64, x: f64, z: f64) -> bool {
     biome(seed, x, z).frozen() && vastness(seed, x, z) < 0.3
+}
+
+/// How far onto the ice (x, z), which is `icebound`, is: 0 at its edge, 1
+/// where it's one whole sheet.
+fn frost(seed: u64, x: f64, z: f64) -> f64 {
+    let cold = (FREEZING - temperature(seed, x, z)) / 0.05;
+    let sheltered = (0.3 - vastness(seed, x, z)) / 0.12;
+    let wild = -city::urban(seed, x, z) / 0.05;
+    cold.min(sheltered).min(wild).clamp(0.0, 1.0)
+}
+
+/// Whether there's ice on the sea at (x, z). Towards the edge of where it
+/// freezes the sheet cracks, then breaks up into floes, smaller and further
+/// apart the further out they are.
+pub fn iced(seed: u64, x: f64, z: f64) -> bool {
+    if !icebound(seed, x, z) {
+        return false;
+    }
+    let frost = frost(seed, x, z);
+    if frost >= 1.0 {
+        return true;
+    }
+    // Big floes, and in what's open between them, small ones.
+    let (part, off) = floe(mix(seed ^ FLOE_SALT), x, z, 620.0);
+    let (bit, bit_off) = floe(mix(seed ^ FLOE_SALT ^ 1), x, z, 170.0);
+    (frost > 0.25 + 0.55 * part && off > 45.0 * (1.0 - frost))
+        || (frost > 0.03 + 0.95 * bit && bit_off > 8.0 + 14.0 * (1.0 - frost))
+}
+
+/// The floe (x, z) is in, where they're some `size` across: a number of its
+/// own (0 to 1), and how far off its nearest side is.
+fn floe(seed: u64, x: f64, z: f64, size: f64) -> (f64, f64) {
+    let (cx, cz) = ((x / size).floor() as i64, (z / size).floor() as i64);
+    let mut middles = [(0.0, 0.0, 0.0); 25];
+    for (k, m) in middles.iter_mut().enumerate() {
+        let (i, j) = (cx + k as i64 % 5 - 2, cz + k as i64 / 5 - 2);
+        let h = hash2(seed, i, j);
+        let part = |k: u32| (h >> (16 * k) & 0xffff) as f64 / 65535.0;
+        *m = (
+            (i as f64 + part(0)) * size - x,
+            (j as f64 + part(1)) * size - z,
+            part(2),
+        );
+    }
+    let far = |m: &(f64, f64, f64)| m.0 * m.0 + m.1 * m.1;
+    let own = *(middles.iter())
+        .min_by(|a, b| far(a).total_cmp(&far(b)))
+        .expect("there are some");
+    let side = |m: &(f64, f64, f64)| {
+        let (dx, dz) = (m.0 - own.0, m.1 - own.1);
+        (far(m) - far(&own)) / (2.0 * (dx * dx + dz * dz).sqrt())
+    };
+    let off = (middles.iter().filter(|m| **m != own))
+        .map(side)
+        .fold(f64::MAX, f64::min);
+    (own.2, off)
 }
 
 /// A great ocean, by what its water's like.
@@ -396,11 +454,14 @@ fn ring(x: f64, z: f64, is: impl Fn(f64, f64) -> bool) -> Option<(f64, f64)> {
     })
 }
 
+/// Colder than this snow lies, and the sea freezes over.
+const FREEZING: f64 = -0.2;
+
 /// The biome of temperature `t`, moisture `m` and variety `v`.
 fn of_climate(t: f64, m: f64, v: f64) -> Biome {
     if t < -0.38 {
         Biome::Arctic
-    } else if t < -0.2 {
+    } else if t < FREEZING {
         if m > 0.04 { Biome::Taiga } else { Biome::Snowy }
     } else if t > 0.2 && m > 0.24 {
         Biome::Rainforest
@@ -484,7 +545,7 @@ pub fn top_colour(seed: u64, x: i64, z: i64, h: i64, rock: bool) -> Colour {
         return c;
     }
     if h < SEA_LEVEL {
-        return if icebound(seed, x as f64, z as f64) {
+        return if iced(seed, x as f64, z as f64) {
             colour::ICE
         } else {
             colour::WATER
@@ -501,6 +562,30 @@ mod tests {
 
     /// Great oceans, cold and warm, are there to be found: big, open and
     /// deep, and none by home.
+    #[test]
+    fn ice_breaks_up_towards_its_edge() {
+        // How much ice there is, by how far onto it.
+        let mut seen = [(0, 0); 4];
+        for i in 0..400 {
+            for j in 0..400 {
+                let (x, z) = (i as f64 * 1010.0 - 200_000.0, j as f64 * 1010.0 - 200_000.0);
+                if !icebound(55, x, z) {
+                    assert!(!iced(55, x, z));
+                    continue;
+                }
+                let frost = frost(55, x, z);
+                let part = &mut seen[(frost * 3.0) as usize];
+                part.0 += iced(55, x, z) as u32;
+                part.1 += 1;
+            }
+        }
+        let share = seen.map(|(ice, all)| ice as f64 / all as f64);
+        assert_eq!(share[3], 1.0, "{share:?}");
+        assert!(share[0] > 0.02 && share[0] < 0.35, "{share:?}");
+        assert!(share[1] > share[0] + 0.1, "{share:?}");
+        assert!(share[2] > share[1] + 0.1, "{share:?}");
+    }
+
     #[test]
     fn great_oceans_are_big_and_deep() {
         for seed in [1, 7, 55] {
