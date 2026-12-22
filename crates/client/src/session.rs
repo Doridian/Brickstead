@@ -32,6 +32,8 @@ const PLAYER_EASE: f64 = 12.0;
 pub struct Session {
     /// `None` only while dropping.
     end: Option<ClientEnd>,
+    /// Singleplayer: nobody else is in it.
+    is_own: bool,
     /// Only there to be looked at.
     is_backdrop: bool,
     /// The local server's thread, joined on drop so it can save.
@@ -129,6 +131,7 @@ impl Session {
     fn blank(end: Option<ClientEnd>) -> Self {
         Self {
             end,
+            is_own: false,
             is_backdrop: false,
             #[cfg(not(target_arch = "wasm32"))]
             server_thread: None,
@@ -164,7 +167,11 @@ impl Session {
         // In the browser the server runs in a worker if it can.
         #[cfg(target_arch = "wasm32")]
         match crate::webserver::start(&world.id, seed) {
-            Ok(end) => return Self::over(end),
+            Ok(end) => {
+                let mut s = Self::over(end);
+                s.is_own = true;
+                return s;
+            }
             Err(err) => log::warn!("no server worker ({err:?}): running it inline, unsaved"),
         }
         let mut server = Server::new(seed, saves(&world.id));
@@ -185,6 +192,7 @@ impl Session {
         .expect("server just started");
 
         let mut s = Self::blank(Some(end));
+        s.is_own = true;
         #[cfg(not(target_arch = "wasm32"))]
         {
             s.server_thread = Some(run(server));
@@ -384,6 +392,8 @@ impl Session {
                     self.kept = kept;
                     self.day = Some((day, Instant::now()));
                 }
+                // (In one's own world there's nobody to tell.)
+                ServerMsg::Chat(line) if self.is_own && line.ends_with(" joined") => {}
                 ServerMsg::Chat(line) => self.chat.push(line),
                 ServerMsg::Names(names) => self.names.extend(names),
                 ServerMsg::Kicked(why) => {

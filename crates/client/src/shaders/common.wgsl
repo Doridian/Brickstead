@@ -977,7 +977,10 @@ fn ice(rel: vec3<f32>, light: vec4<f32>, footprint: f32) -> vec4<f32> {
     let xz = rel.xz + g.water.yz;
     let wide = tiled_noise(xz, 37.0);
     let mid = tiled_noise(xz, 110.0);
-    let frost = smoothstep(0.42, 0.72, 0.6 * wide + 0.4 * mid);
+    // Up close it's grainy: rime, in finer and finer specks.
+    let close = 1.0 - smoothstep(0.3, 2.5, footprint);
+    let rime = (0.6 * tiled_noise(xz, 1310.0) + 0.4 * tiled_noise(xz, 4270.0) - 0.5) * close;
+    let frost = smoothstep(0.42, 0.72, 0.6 * wide + 0.4 * mid + 0.45 * rime);
     // Cracks: where a noise crosses its middle, wandering.
     let warp = vec2(mid, wide) * 90.0;
     let a = abs(tiled_noise(xz + warp, 41.0) - 0.5);
@@ -992,7 +995,7 @@ fn ice(rel: vec3<f32>, light: vec4<f32>, footprint: f32) -> vec4<f32> {
         tiled_noise(xz + vec2(0.0, e), 290.0) - tiled_noise(xz - vec2(0.0, e), 290.0),
     ) * 0.10 * (1.0 - smoothstep(8.0, 40.0, footprint)) + (vec2(wide, mid) - 0.5) * 0.05;
     let n = normalize(vec3(bump.x, 1.0, bump.y));
-    let body = mix(vec3(0.20, 0.42, 0.55), vec3(0.62, 0.76, 0.84), 0.25 + 0.75 * frost) * (0.85 + 0.3 * mid);
+    let body = mix(vec3(0.20, 0.42, 0.55), vec3(0.62, 0.76, 0.84), 0.25 + 0.75 * frost) * (0.85 + 0.3 * mid + 0.35 * rime);
     var c = lit_colour(mix(body, vec3(0.86, 0.93, 0.97), cracks), n, rel, light);
     let view = normalize(rel);
     let refl = reflect(view, n);
