@@ -42,7 +42,7 @@ const PAGES: [[(&str, Colour); 8]; 9] = {
             ("slope_inverted_1x2", DARK_TAN),
         ],
         // Electricity: panels and batteries, a lamp (in the lamp colour)
-        // and wires (in copper) of any shape.
+        // and bricks of any shape in copper, which carry power.
         [
             ("solar_panel_2x2", DARK_BLUE),
             ("battery_1x1", DARK_GREY),
@@ -50,7 +50,7 @@ const PAGES: [[(&str, Colour); 8]; 9] = {
             ("round_brick_1x1", LAMP),
             ("plate_1x2", COPPER),
             ("plate_1x4", COPPER),
-            ("tile_1x2", COPPER),
+            ("brick_1x4", COPPER),
             ("lamp_post", DARK_GREY),
         ],
         // Logic: light pipes (between the studs), a key sensor, switches,

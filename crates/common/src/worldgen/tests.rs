@@ -72,7 +72,7 @@ fn golden() {
         let pos = SectionPos::containing(p);
         hash ^= fnv1a(&blob(&reg, &wg, pos)).rotate_left(11 + k as u32);
     }
-    assert_eq!(GEN_VERSION, 48);
+    assert_eq!(GEN_VERSION, 49);
     assert_eq!(
         hash, 0x3a2a_1f12_c940_0a72,
         "worldgen output changed: {hash:#x}"
@@ -920,6 +920,81 @@ fn built_lamps_have_power() {
             );
         }
     }
+}
+
+/// Every solar panel the generator puts anywhere sees the whole sky: on
+/// street lamps in a city and along the roads, on a science station and a
+/// lighthouse.
+#[test]
+fn built_panels_see_the_sky() {
+    use crate::power;
+    use crate::sunlight;
+    let reg = ShapeRegistry::builtin();
+    let roles = power::Roles::new(&reg);
+    let (mut found, mut looks) = (0, 0);
+    let mut spent = std::time::Duration::ZERO;
+    for (what, seed, at, reach, at_least) in panelled() {
+        let wg = WorldGen::new(seed, &reg);
+        let c = SectionPos::containing(I64Vec3::new(at.0, 0, at.1)).0;
+        let mut here = 0;
+        for (dx, dz) in (-reach..=reach).flat_map(|z| (-reach..=reach).map(move |x| (x, z))) {
+            let (lo, hi) = wg.column_bounds(c.x + dx, c.z + dz);
+            for y in lo..=hi {
+                let pos = SectionPos(IVec3::new(c.x + dx, y, c.z + dz));
+                let built = wg.built(&reg, pos);
+                let parts = power::parts(&reg, &roles, pos.origin(), built.iter().map(|b| b.1));
+                let panels = parts
+                    .iter()
+                    .filter(|p| matches!(p.role, power::Role::Panel(_)));
+                let mut points: Vec<_> = panels.flat_map(sunlight::points).collect();
+                if points.is_empty() {
+                    continue;
+                }
+                let t = std::time::Instant::now();
+                wg.shade(&reg, &mut points, &Default::default());
+                spent += t.elapsed();
+                looks += 1;
+                here += points.len();
+                let dark = points.iter().find(|p| p.shaded);
+                assert!(dark.is_none(), "{what}: in the shade at {dark:?}");
+            }
+        }
+        assert!(here >= at_least, "{what}: only {here} studs of panels");
+        found += here;
+    }
+    eprintln!(
+        "{found} studs in {looks} sections, {:?} each",
+        spent / looks
+    );
+}
+
+type Panelled = (&'static str, u64, (i64, i64), i32, usize);
+
+/// Places with solar panels: what, the seed, where, how many sections
+/// round that to look at, and how many studs of panels are there at least.
+fn panelled() -> Vec<Panelled> {
+    let town = |kind: towns::Kind| {
+        (0..40i64)
+            .flat_map(|r| (-r..=r).flat_map(move |z| (-r..=r).map(move |x| (x, z))))
+            .find_map(|(x, z)| {
+                let t = towns::town(SEED, x, z);
+                let t = t.as_ref().as_ref()?;
+                (t.kind == kind).then_some((t.x0 + t.size / 2, t.z0 + t.size / 2))
+            })
+            .unwrap_or_else(|| panic!("no {kind:?}"))
+    };
+    let freeway = (roads::sample(SEED, 20).into_iter())
+        .find(|r| r.0 == roads::Class::Freeway)
+        .expect("a freeway")
+        .1;
+    vec![
+        // (As in the city's own tests.)
+        ("a city", 1, (-30_000, -52_000), 3, 200),
+        ("a station", SEED, town(towns::Kind::Station), 1, 96),
+        ("a harbour", SEED, town(towns::Kind::Harbour), 1, 18),
+        ("a freeway", SEED, (freeway.x, freeway.z), 2, 36),
+        ("a lighthouse", SEED, (480, 3360), 1, 8),
+    ]
 }
 
 /// What `built` gives has the same electrical parts as the whole

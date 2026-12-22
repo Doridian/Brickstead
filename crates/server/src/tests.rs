@@ -4136,6 +4136,153 @@ fn built_batteries_start_empty() {
     assert!((fill - 0.2).abs() < 0.01, "{fill}");
 }
 
+/// A solar panel makes power only while it sees the sky: not under the
+/// ground or with something solid built over it, however far up, but
+/// under glass, and again once what's over it goes.
+#[test]
+fn panels_need_the_sky() {
+    use superbrick_common::colour as c;
+    use superbrick_common::orientation::Orientation;
+    let id = Orientation::IDENTITY;
+    let reg = ShapeRegistry::builtin();
+    let wg = WorldGen::new(1, &reg);
+    let top = wg.surface_height(200, -300).div_euclid(4) * 4;
+    // As generated (deep in the ground, cleared round it, no one's looked
+    // at), in the open, and with threads working ahead.
+    for (y, threads) in [(top - 600, false), (top + 900, false), (top - 600, true)] {
+        let mut server = Server::new(1, None);
+        if threads {
+            server.work_ahead();
+        }
+        server.set_day(0.5);
+        let at = I64Vec3::new(200, y, -300);
+        let hole = WorldBox {
+            min: at,
+            max: at + I64Vec3::new(40, 40, 40),
+        };
+        server.load_around(hole);
+        let mut dug = Vec::new();
+        server.world.query(&reg, hole, |r, _| dug.push(r));
+        for r in dug {
+            server.world.remove(&reg, r);
+        }
+        put_piece(&mut server, "plate_4x4", c::COPPER, id, at, true);
+        let v = |x, y, z| at + I64Vec3::new(x, y, z);
+        let panel = "solar_panel_2x2";
+        put_piece(&mut server, panel, c::DARK_BLUE, id, v(0, 4, 0), false);
+        let lamp = "round_brick_1x1";
+        let lamp = put_piece(&mut server, lamp, c::LAMP, id, v(20, 4, 20), false);
+        let lit = |server: &mut Server| {
+            for _ in 0..if threads { 400 } else { 5 } {
+                server.tick();
+                if threads {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+            }
+            server.grid.lit_lamps().contains(&lamp.pos)
+        };
+        if y < top {
+            assert!(!lit(&mut server), "under the ground, threads: {threads}");
+            continue;
+        }
+        assert!(lit(&mut server), "in the open");
+        let over = |server: &mut Server, colour, up| {
+            put_piece(server, "plate_4x4", colour, id, v(0, up, 0), true)
+        };
+        over(&mut server, c::GLASS, 100);
+        assert!(lit(&mut server), "under glass");
+        // (In a section of its own, a long way up.)
+        let roof = over(&mut server, c::RED, 2000);
+        assert!(!lit(&mut server), "roofed over");
+        let r = server.world.find(&reg, roof.key()).unwrap();
+        server.world.remove(&reg, r);
+        server.touched(r.section);
+        assert!(lit(&mut server), "the roof's gone");
+    }
+}
+
+/// A vehicle's panels are looked over as it's driven: under a roof they
+/// charge nothing.
+#[test]
+fn a_vehicles_panels_need_the_sky() {
+    use superbrick_common::colour as c;
+    use superbrick_common::machine::Machine;
+    use superbrick_common::orientation::Orientation;
+    let id = Orientation::IDENTITY;
+    let charge = |roof: bool| {
+        let mut server = Server::new(1, None);
+        server.set_day(0.45);
+        let at = I64Vec3::new(0, 3000, -300);
+        // A floor for it to stand on.
+        put_piece(&mut server, "plate_8x8", c::RED, id, at, true);
+        let v = |x, y, z| at + I64Vec3::new(x, y, z);
+        let mut put = |name, colour, p| put_piece(&mut server, name, colour, id, p, false);
+        let plate = put("plate_4x4", c::COPPER, v(20, 4, 20));
+        let panel = put("solar_panel_2x2", c::DARK_BLUE, v(20, 8, 20));
+        let battery = put("battery_1x1", c::BLACK, v(40, 8, 40));
+        if roof {
+            put_piece(&mut server, "plate_8x8", c::RED, id, v(0, 600, 0), true);
+        }
+        let k = server.lift_out(vec![plate, panel, battery], None);
+        let k_id = server.constructs[k].id;
+        let con = &mut server.constructs[k];
+        let empty = HashMap::from([(battery.pos, 0.0)]);
+        con.machine = Some(Machine::new(&server.reg, &con.bricks, &[], &empty));
+        // (The first moments, before it's been looked over, don't count.)
+        for _ in 0..40 {
+            server.tick();
+        }
+        let fill = |server: &Server| {
+            let con = server.constructs.iter().find(|c| c.id == k_id).unwrap();
+            con.machine.as_ref().unwrap().fills()[0].1
+        };
+        let was = fill(&server);
+        for _ in 0..60 {
+            server.tick();
+        }
+        fill(&server) - was
+    };
+    assert!(charge(false) > 0.0, "in the open");
+    assert_eq!(charge(true), 0.0, "under a roof");
+}
+
+/// Somebody in the middle of a long tunnel, far from its ends, has its
+/// lamps on all night, though the panels and batteries they're fed from
+/// are in sections that aren't loaded.
+#[test]
+fn a_long_tunnel_stays_lit_from_inside() {
+    let mut server = Server::new(55, None);
+    let (x, z) = (TUNNEL.0, TUNNEL.1 + TUNNEL.2 / 2);
+    let a = join(&mut server, DVec3::new(x as f64, TUNNEL.3, z as f64));
+    server.set_day(0.75);
+    let (mut lamps, mut pipes) = (HashSet::new(), HashSet::new());
+    for _ in 0..60 {
+        server.tick();
+        lit(&drain(&a), &mut lamps, &mut pipes);
+    }
+    let inside =
+        |p: &[i64; 3]| (p[0] - x).abs() < 40 && (TUNNEL.1..TUNNEL.1 + TUNNEL.2).contains(&p[2]);
+    let on = lamps.iter().filter(|p| inside(p)).count() as i64;
+    assert!(on >= TUNNEL.2 / 160 - 1, "only {on} lit");
+    let far = SectionPos::containing(I64Vec3::new(x, TUNNEL.3 as i64, TUNNEL.1));
+    assert!(!server.loaded.contains(&far), "its end is loaded");
+    for k in 0..96 {
+        server.set_day(0.75 + k as f64 / 96.0);
+        for _ in 0..4 {
+            server.tick();
+        }
+        for m in drain(&a) {
+            if let ServerMsg::Lit { lamps_off, .. } = m {
+                assert!(!lamps_off.iter().any(inside), "off at {k}");
+            }
+        }
+    }
+}
+
+/// A long tunnel along z in seed 55: its middle's x, where it starts and
+/// how long it is, and a height in it.
+const TUNNEL: (i64, i64, i64, f64) = (17560, 14400, 6240, 350.0);
+
 /// Every showroom vehicle, set into the world with G, can be boarded
 /// again from its seat there.
 #[test]

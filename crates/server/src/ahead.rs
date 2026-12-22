@@ -3,7 +3,7 @@
 //! everything. How high and deep columns reach, before they're streamed;
 //! the sections round players, as they come near, so that building there
 //! needn't wait; what's built on others, for its lamps and wires
-//! (`grid.rs`); and the lie of the land for animals (`ground.rs`).
+//! (`grid.rs`), and what's over its solar panels; and the lie of the land for animals (`ground.rs`).
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::mpsc::{Receiver, channel};
@@ -12,6 +12,7 @@ use std::sync::{Arc, Condvar};
 use superbrick_common::lattice::SectionPos;
 use superbrick_common::section::Section;
 use superbrick_common::shape::ShapeRegistry;
+use superbrick_common::sunlight::Point;
 use superbrick_common::threads::{self, Mutex};
 use superbrick_common::worldgen::WorldGen;
 use superbrick_common::worldgen::realms::Slab;
@@ -29,6 +30,23 @@ pub enum Job {
     Built(SectionPos),
     /// The lie of the land over a column.
     Ground(Slab),
+    /// What's over some solar panels.
+    Sun(Panels),
+}
+
+/// Whose panels: a section's in the world, or a construct's (its id).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Panels {
+    Section(SectionPos),
+    Construct(u32),
+}
+
+/// Their studs, and the sections over them that aren't as generated (what's
+/// in those has been looked at).
+#[derive(Default)]
+pub struct Skywards {
+    pub points: Vec<Point>,
+    pub skip: HashSet<SectionPos>,
 }
 
 pub enum Done {
@@ -36,6 +54,7 @@ pub enum Done {
     Whole(SectionPos, Section),
     Built(SectionPos, Section),
     Ground(Slab, Tile),
+    Sun(Panels, Vec<Point>),
 }
 
 /// Most sections being made at once: what's asked for by someone who has
@@ -52,6 +71,8 @@ struct Queue {
     rest: VecDeque<Job>,
     /// What's changed by the columns to look at (`Job::Ground`).
     changed: HashMap<Slab, Changed>,
+    /// The panels to look up from (`Job::Sun`).
+    skywards: HashMap<Panels, Skywards>,
     stopped: bool,
 }
 
@@ -75,7 +96,7 @@ impl Ahead {
             let (queue, finished) = (queue.clone(), finished.clone());
             let (reg, wg, store) = (reg.clone(), wg.clone(), store.clone());
             threads::spawn(format!("ahead-{i}"), move || {
-                while let Some((job, changed)) = next_job(&queue) {
+                while let Some((job, changed, mut up)) = next_job(&queue) {
                     let done = match job {
                         Job::Bounds(col) => {
                             let (layer, at) = col;
@@ -85,6 +106,10 @@ impl Ahead {
                         Job::Built(pos) => Done::Built(pos, wg.built(&reg, pos)),
                         Job::Ground(slab) => {
                             Done::Ground(slab, ground::tile(&wg, &reg, &store, slab, changed))
+                        }
+                        Job::Sun(of) => {
+                            wg.shade(&reg, &mut up.points, &up.skip);
+                            Done::Sun(of, up.points)
                         }
                     };
                     if finished.send((job, done)).is_err() {
@@ -116,7 +141,7 @@ impl Ahead {
                 Job::Bounds(_) => queue.urgent.push_back(job),
                 // The latest first: that's where they are now.
                 Job::Whole(_) => queue.rest.push_front(job),
-                Job::Built(_) | Job::Ground(_) => queue.rest.push_back(job),
+                Job::Built(_) | Job::Ground(_) | Job::Sun(_) => queue.rest.push_back(job),
             }
             wake.notify_one();
         }
@@ -144,6 +169,20 @@ impl Ahead {
         true
     }
 
+    /// Whether what's over `of` can be looked at now: not if it's being
+    /// done already (something may have changed since), or there's no room.
+    pub fn has_room_for_sun(&self, of: Panels) -> bool {
+        self.room() > KEPT_FOR_WHOLE && !self.asked.contains(&Job::Sun(of))
+    }
+
+    /// Have what the generator puts over `of`'s panels looked at.
+    pub fn ask_sun(&mut self, of: Panels, up: Skywards) {
+        let mut queue = self.queue.0.lock().expect("not poisoned");
+        queue.skywards.insert(of, up);
+        drop(queue);
+        self.ask(Job::Sun(of));
+    }
+
     /// Something that's done.
     pub fn next(&mut self) -> Option<Done> {
         let (job, done) = self.done.try_recv().ok()?;
@@ -152,9 +191,9 @@ impl Ahead {
     }
 }
 
-/// The next job (and what's changed where, if it's a `Ground`), once there
-/// is one; none when it's over.
-fn next_job(queue: &Shared) -> Option<(Job, Changed)> {
+/// The next job (and what's changed where, if it's a `Ground`, or the
+/// panels, if it's a `Sun`), once there is one; none when it's over.
+fn next_job(queue: &Shared) -> Option<(Job, Changed, Skywards)> {
     let (queue, wake) = &**queue;
     let mut queue = queue.lock().expect("not poisoned");
     loop {
@@ -167,7 +206,11 @@ fn next_job(queue: &Shared) -> Option<(Job, Changed)> {
                 Job::Ground(slab) => queue.changed.remove(&slab),
                 _ => None,
             };
-            return Some((job, changed.unwrap_or_default()));
+            let up = match job {
+                Job::Sun(of) => queue.skywards.remove(&of),
+                _ => None,
+            };
+            return Some((job, changed.unwrap_or_default(), up.unwrap_or_default()));
         }
         queue = wake.wait(queue).expect("not poisoned");
     }

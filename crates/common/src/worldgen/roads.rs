@@ -1337,7 +1337,10 @@ fn lamps(
                 let t = k * LAMPS * STUD;
                 let s = l.s0 + (t - l.from).abs();
                 // (Nor in a tunnel's way, or its front's.)
-                let front = |t: &Tunnel| s > t.s0 - 6 * STUD && s < t.s1 + 6 * STUD;
+                let front = |t: &Tunnel| {
+                    let room = t.porch() + 4 * STUD;
+                    s > t.s0 - room && s < t.s1 + room
+                };
                 if road.bridge(s).is_some() || road.tunnels.iter().any(front) {
                     continue;
                 }

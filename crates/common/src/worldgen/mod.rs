@@ -50,11 +50,12 @@ use crate::lattice::{
 use crate::orientation::Orientation;
 use crate::section::{BrickFlags, Section, SectionBrick};
 use crate::shape::{BrickKind, Colour, ShapeId, ShapeRegistry};
+use crate::sunlight::{self, Point};
 use crate::threads::OnceLock;
 use crate::water::{Fluid, Span, Water};
 
 /// Bump whenever output changes for any input.
-pub const GEN_VERSION: u16 = 48;
+pub const GEN_VERSION: u16 = 49;
 
 /// The water surface, in units. Columns whose terrain ends below it are
 /// filled with water bricks up to here.
@@ -554,6 +555,73 @@ impl WorldGen {
             insert(p, shape, orient, colour)
         });
         out
+    }
+
+    /// Mark those of `points` (all in one layer) that have something solid
+    /// of the generator's over them, leaving out the sections in `skip`.
+    /// Cheap for what stands in the open: only under the ground (or in the
+    /// realms) are whole sections made to look at.
+    pub fn shade(
+        &self,
+        reg: &ShapeRegistry,
+        points: &mut [Point],
+        skip: &std::collections::HashSet<SectionPos>,
+    ) {
+        let Some(lowest) = points.iter().map(|p| p.at.y).min() else {
+            return;
+        };
+        let layer = realms::Layer::of(lowest.div_euclid(SIZE) as i32);
+        let top = match layer {
+            // No sun gets down there.
+            realms::Layer::Hell | realms::Layer::Void => {
+                points.iter_mut().for_each(|p| p.shaded = true);
+                return;
+            }
+            realms::Layer::Ground => layer.span().1,
+            // (Nothing's generated there.)
+            realms::Layer::Air => return,
+            realms::Layer::Sky => {
+                let at = |p: &Point| (p.at.x.div_euclid(SIZE), p.at.z.div_euclid(SIZE));
+                let mut columns: Vec<_> = points.iter().map(at).collect();
+                columns.sort_unstable();
+                columns.dedup();
+                (columns.iter())
+                    .map(|&(x, z)| self.layer_bounds(layer, x as i32, z as i32).1)
+                    .max()
+                    .expect("some points")
+            }
+        };
+        let land: Vec<i64> = (points.iter())
+            .map(|p| match layer {
+                realms::Layer::Ground => self.surface_height(p.at.x, p.at.z),
+                _ => i64::MAX,
+            })
+            .collect();
+        for pos in sunlight::sections_over(points, top) {
+            if points.iter().all(|p| p.shaded) {
+                return;
+            }
+            if skip.contains(&pos) {
+                continue;
+            }
+            // Whether any of the ground here may be over one: caves and
+            // pits are hollowed out of it, so its height alone won't say.
+            let origin = pos.origin();
+            let ground = points.iter().zip(&land).any(|(p, &land)| {
+                let by = |v: i64, from: i64| (from..from + SIZE + MAX_SLOT).contains(&v);
+                !p.shaded
+                    && by(p.at.x, origin.x)
+                    && by(p.at.z, origin.z)
+                    && p.at.y < origin.y + SIZE + COURSE
+                    && land > p.at.y.max(origin.y)
+            });
+            let section = if ground {
+                self.generate(reg, pos)
+            } else {
+                self.built(reg, pos)
+            };
+            sunlight::shade(reg, pos, &section, points);
+        }
     }
 
     pub fn generate(&self, reg: &ShapeRegistry, pos: SectionPos) -> Section {

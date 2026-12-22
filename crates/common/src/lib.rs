@@ -24,6 +24,7 @@ pub mod region;
 pub mod section;
 pub mod shape;
 pub mod sky;
+pub mod sunlight;
 pub mod swell;
 pub mod threads;
 pub mod water;

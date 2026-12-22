@@ -23,6 +23,7 @@ use superbrick_common::lattice::{SECTION_SIZE, SectionPos, UNITS_PER_STUD};
 use superbrick_common::power::{self, Circuit, Flow, Part, Role, Roles, SLOTS, Tap};
 use superbrick_common::section::Section;
 use superbrick_common::shape::{PartLook, ShapeId, ShapeRegistry};
+use superbrick_common::sunlight::{self, Point};
 
 /// Sections looked at per tick.
 pub const INDEX_PER_TICK: usize = 96;
@@ -146,6 +147,14 @@ pub struct Grid {
     /// Sections to look at, and that set.
     queue: VecDeque<SectionPos>,
     queued: HashSet<SectionPos>,
+    /// The sections with solar panels, by column (x, z), and of those the
+    /// ones whose panels' sky is to be looked at (again), and that set.
+    panels: HashMap<(i32, i32), Vec<i32>>,
+    unseen: VecDeque<SectionPos>,
+    unseen_set: HashSet<SectionPos>,
+    /// How much of the sky panels see, of those that don't see it all
+    /// (0 to 1).
+    suns_on: HashMap<I64Vec3, f32>,
     /// Lit now.
     lit_lamps: HashSet<I64Vec3>,
     /// Pipes carrying a signal, and its level (percent).
@@ -209,6 +218,10 @@ impl Grid {
             loose: HashSet::new(),
             queue: VecDeque::new(),
             queued: HashSet::new(),
+            panels: HashMap::new(),
+            unseen: VecDeque::new(),
+            unseen_set: HashSet::new(),
+            suns_on: HashMap::new(),
             lit_lamps: HashSet::new(),
             lit_pipes: HashMap::new(),
             spinning: HashMap::new(),
@@ -335,6 +348,83 @@ impl Grid {
         out
     }
 
+    /// The panels in section `pos`.
+    fn panels_in(&self, pos: SectionPos) -> impl Iterator<Item = &Slot> {
+        (self.sections.get(&pos).into_iter().flatten())
+            .filter_map(|&id| self.slots[id as usize].as_ref())
+            .filter(|s| matches!(s.part.role, Role::Panel(_)))
+    }
+
+    /// Have the sky over `pos`'s panels looked at, when there's time.
+    pub fn look_up(&mut self, pos: SectionPos) {
+        if self.unseen_set.insert(pos) {
+            self.unseen.push_back(pos);
+        }
+    }
+
+    /// Something in section `pos` has changed: what's over the panels under
+    /// it may have too.
+    pub fn changed_over(&mut self, pos: SectionPos) {
+        let mut under = Vec::new();
+        // (A section's bricks, and its panels, may reach into the next.)
+        for z in pos.0.z - 1..=pos.0.z + 1 {
+            for x in pos.0.x - 1..=pos.0.x + 1 {
+                let ys = self.panels.get(&(x, z)).into_iter().flatten();
+                under.extend(
+                    ys.filter(|&&y| y <= pos.0.y + 1)
+                        .map(|&y| SectionPos(IVec3::new(x, y, z))),
+                );
+            }
+        }
+        for p in under {
+            self.look_up(p);
+        }
+    }
+
+    /// The next section whose panels' sky is to be looked at, and every
+    /// stud of them.
+    pub fn next_unseen(&mut self) -> Option<(SectionPos, Vec<Point>)> {
+        while let Some(pos) = self.unseen.pop_front() {
+            self.unseen_set.remove(&pos);
+            let points: Vec<Point> = (self.panels_in(pos))
+                .flat_map(|s| sunlight::points(&s.part))
+                .collect();
+            if !points.is_empty() {
+                return Some((pos, points));
+            }
+        }
+        None
+    }
+
+    /// What's been found to be over section `pos`'s panels (`next_unseen`).
+    pub fn seen(&mut self, pos: SectionPos, points: &[Point]) {
+        let mut rest = points;
+        let mut changed = Vec::new();
+        for s in self.panels_in(pos) {
+            let n = sunlight::points(&s.part).count();
+            // (Panels changed since: they're waiting to be looked at.)
+            let own = rest
+                .get(..n)
+                .filter(|own| (sunlight::points(&s.part).zip(*own)).all(|(a, b)| a.at == b.at));
+            let Some(own) = own else { break };
+            rest = &rest[n..];
+            let open = sunlight::open_share(own);
+            if self.suns_on.get(&s.part.pos).copied().unwrap_or(1.0) != open {
+                changed.push((s.part.pos, open, s.group));
+            }
+        }
+        for (p, open, group) in changed {
+            if open < 1.0 {
+                self.suns_on.insert(p, open);
+            } else {
+                self.suns_on.remove(&p);
+            }
+            if let Some(g) = group {
+                self.break_up(g);
+            }
+        }
+    }
+
     fn cells_of(p: &Part) -> impl Iterator<Item = I64Vec3> {
         let (lo, hi) = (p.lo, p.hi);
         (lo.z..hi.z).flat_map(move |z| {
@@ -418,6 +508,24 @@ impl Grid {
         if same {
             self.sections.insert(pos, old);
             return;
+        }
+        // Panels: their sky's looked at (again), and those gone forgotten.
+        let is_panel = |p: &&Part| matches!(p.role, Role::Panel(_));
+        for s in old
+            .iter()
+            .filter_map(|&id| self.slots[id as usize].as_ref())
+        {
+            if !parts.iter().any(|p| p.pos == s.part.pos && is_panel(&p)) {
+                self.suns_on.remove(&s.part.pos);
+            }
+        }
+        let column = self.panels.entry((pos.0.x, pos.0.z)).or_default();
+        column.retain(|&y| y != pos.0.y);
+        if parts.iter().any(|p| is_panel(&p)) {
+            column.push(pos.0.y);
+            self.look_up(pos);
+        } else if column.is_empty() {
+            self.panels.remove(&(pos.0.x, pos.0.z));
         }
         // The old parts go, and their groups are worked out again.
         for id in old {
@@ -517,6 +625,14 @@ impl Grid {
         let all: Vec<Part> = members
             .iter()
             .map(|&m| self.slots[m as usize].as_ref().expect("live").part)
+            // A panel makes as much as it sees of the sky.
+            .map(|p| match p.role {
+                Role::Panel(most) => Part {
+                    role: Role::Panel(most * self.suns_on.get(&p.pos).copied().unwrap_or(1.0)),
+                    ..p
+                },
+                _ => p,
+            })
             .collect();
         // Grown as if every relay carried power, so what's past one is
         // known when it does.

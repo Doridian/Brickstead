@@ -7,8 +7,12 @@
 //! road there. The way through is a hollow like a mine's
 //! (`underground::hollows`), in rings four studs long that each keep one
 //! height, lined with walls, a ceiling and a kerb either side, with a
-//! built front at each end. Its lamps are street lamps' parts: a battery
-//! in the ceiling over each, with its panel on that.
+//! built front at each end.
+//!
+//! No sun gets into a hill, so its lamps are fed from outside (§5.2): a
+//! line of copper bricks runs along its ceiling over them from one front
+//! to the other, and each front has enough for half of them, batteries in
+//! its brow and solar panels on a roof over the road.
 //!
 //! Caves and mines that would run into one aren't there, nor are tunnels
 //! that would run into a river, a sinkhole or another road.
@@ -51,6 +55,10 @@ const BROW: i64 = 3;
 const CUT: f64 = 800.0;
 /// Lamps hang this many rings apart.
 const LAMPS: i64 = 4;
+/// How many lamps a solar panel (3 × 3) keeps going, day and night, and a
+/// battery (2 × 2) through the night, with some to spare.
+const PER_PANEL: f64 = 2.0;
+const PER_BATTERY: f64 = 5.0;
 
 /// How high a tunnel is inside, from the road to the ceiling.
 fn clearance(class: Class) -> i64 {
@@ -287,9 +295,43 @@ impl Tunnel {
         if self.along_x { (t, p) } else { (p, t) }
     }
 
+    /// How many studs across it its lamps' middles start.
+    fn rows(&self) -> &'static [i64] {
+        match self.class {
+            Class::Freeway => &[2, 8],
+            Class::Road => &[3],
+            Class::Lane => &[1],
+        }
+    }
+
+    /// Whether lamps hang in the ring at `t`.
+    fn lit(t: i64) -> bool {
+        t.div_euclid(RING).rem_euclid(LAMPS) == 0
+    }
+
+    /// How many lamps each front has to feed: half of them.
+    fn load(&self) -> f64 {
+        let rings = (self.t0..self.t1).step_by(RING as usize);
+        let lit = rings.filter(|&t| Self::lit(t)).count();
+        (lit * self.rows().len()) as f64 / 2.0
+    }
+
+    /// Solar panels side by side on a front's roof, and one behind the
+    /// other.
+    fn panels(&self) -> (i64, i64) {
+        let across = (self.class.width() + 4) / 3;
+        let n = (self.load() / PER_PANEL).ceil() as i64;
+        (across, (n + across - 1).div_euclid(across).max(1))
+    }
+
+    /// How far a front and its roof reach out from the way in.
+    pub(super) fn porch(&self) -> i64 {
+        (3 * self.panels().1).max(DEEP) * STUD
+    }
+
     /// All the ground it and its fronts take, and `more` round it.
     pub(super) fn ground(&self, more: i64) -> ((i64, i64), (i64, i64)) {
-        let end = DEEP * STUD + more;
+        let end = self.porch() + more;
         self.area(
             (self.t0 - end, self.t1 + end),
             self.half() + (2 + WING) * STUD + more,
@@ -300,7 +342,7 @@ impl Tunnel {
     /// its fronts, but not over its middle.
     pub(super) fn bars(&self, x: (i64, i64), z: (i64, i64)) -> bool {
         let out = self.half() + (2 + WING) * STUD;
-        let deep = DEEP * STUD;
+        let deep = self.porch();
         [
             (self.t0 - deep, self.t0 + STUD),
             (self.t1 - STUD, self.t1 + deep),
@@ -398,8 +440,12 @@ impl Tunnel {
         for t in self.rings((reach.0 - RING, reach.1)) {
             self.ring(b, t, &mark);
         }
-        for (t, out) in [(self.t0 - DEEP * STUD, -1), (self.t1, 1)] {
-            if t < reach.1 && t + DEEP * STUD > reach.0 {
+        let porch = self.porch();
+        for (t, from, out) in [
+            (self.t0 - DEEP * STUD, self.t0 - porch, -1),
+            (self.t1, self.t1, 1),
+        ] {
+            if from < reach.1 && from + porch > reach.0 {
                 self.front(wg, b, t, out);
             }
         }
@@ -441,48 +487,34 @@ impl Tunnel {
                 lay.lean((t + k * STUD, side), y, inward, wall);
             }
         }
-        // The ceiling, in two layers that hold each other, and in some
-        // rings lamps under it: their batteries in it, panels on those.
+        // The ceiling, in two layers that hold each other, with the copper
+        // line in the lower one (from ring to ring its bricks touch, as
+        // the floor never steps a whole course), and in some rings lamps
+        // on that.
         let y = floor + high;
-        let lamps: &[i64] = if t.div_euclid(RING).rem_euclid(LAMPS) != 0 {
-            &[]
-        } else if self.class == Class::Freeway {
-            &[2, 8]
-        } else {
-            &[w / 2 - 1]
-        };
-        lay.slab("brick", (t, -2), y, (long, w + 4), wall, |i, j| {
-            !lamps.iter().any(|&a| (i, j - 2) == (1, a))
+        let rows = self.rows();
+        lay.slab("brick", (t, -2), y, (long, w + 4), wall, |_, j| {
+            !rows.contains(&(j - 2))
         });
         let mut a = -2;
         while a < w + 2 {
             let wide = if a == -2 { 2 } else { 4.min(w + 2 - a) };
-            lay.slab("plate", (t, a), y + COURSE, (long, wide), trim, |i, j| {
-                !lamps
-                    .iter()
-                    .any(|&l| i < 3 && (l - 1..l + 2).contains(&(a + j)))
-            });
+            lay.slab("plate", (t, a), y + COURSE, (long, wide), trim, |_, _| true);
             a += wide;
         }
-        for &a in lamps {
-            lay.slab(
-                "plate",
-                (t, a),
-                y - PLATE,
-                (long, 2),
-                colour::LAMP,
-                |_, _| true,
-            );
-            let (x, z) = self.place(t + STUD, a);
-            lay.b.put("battery_1x1", x, y, z, 0, colour::BLACK);
-            let (x, z) = self.place(t, a - 1);
-            let panel = "solar_panel_3x3";
-            lay.b.put(panel, x, y + COURSE, z, 0, colour::DARK_BLUE);
+        for &a in rows {
+            lay.slab("brick", (t, a), y, (long, 1), colour::COPPER, |_, _| true);
+            if Self::lit(t) {
+                let under = y - PLATE;
+                lay.slab("plate", (t, a), under, (long, 2), colour::LAMP, |_, _| true);
+            }
         }
     }
 
     /// The front at `t`: a wall across the cutting with the way through in
-    /// it, wings stepping down either side, and a lamp on each.
+    /// it, wings stepping down either side, and a lamp on each. A copper
+    /// beam over the way joins the lines along the ceiling to batteries on
+    /// it, and those to the solar panels on the roof.
     fn front(&self, wg: &WorldGen, b: &mut Build, t: i64, out: i64) {
         let w = self.class.width();
         let (wall, trim) = self.colours();
@@ -501,6 +533,23 @@ impl Tunnel {
                 })
             })
             .collect();
+        // What's on the beam, by pairs of studs from the wall's low side:
+        // batteries from the middle out, the second course's middle kept
+        // for copper up to the roof.
+        let pairs = (w + 4) / 2;
+        let middle = pairs / 2;
+        let mut order: Vec<i64> = (0..pairs).collect();
+        order.sort_by_key(|&k| (k - middle).abs());
+        let n = (self.load() / PER_BATTERY).ceil().max(1.0) as usize;
+        let second = order.iter().skip(1).map(|&k| (1, k));
+        let batteries: Vec<(i64, i64)> = (order.iter().map(|&k| (0, k)))
+            .chain(second)
+            .take(n)
+            .collect();
+        let on_beam = |a: i64, y: i64| {
+            let at = ((y - arch).div_euclid(COURSE) - 1, (a + 2).div_euclid(2));
+            batteries.contains(&at) || at == (1, middle)
+        };
         let deepest = ground.iter().flatten().min().copied().unwrap_or(floor);
         let mut y = floor - (floor - deepest + COURSE - 1).div_euclid(COURSE) * COURSE;
         let mut course = 0;
@@ -511,10 +560,10 @@ impl Tunnel {
                 let way = (-1..w + 1).contains(&a) && y < arch;
                 let lean = (a == -2 || a == w + 1) && y == arch - COURSE;
                 let wing = a < -2 || a >= w + 2;
-                !way && !lean && !(wing && y >= low)
+                !way && !lean && !(wing && y >= low) && !on_beam(a, y)
             };
             let c = if y >= arch && y < arch + COURSE {
-                trim
+                colour::COPPER
             } else {
                 wall
             };
@@ -540,8 +589,51 @@ impl Tunnel {
         }
         lay.lean((t, -2), arch - COURSE, 1, wall);
         lay.lean((t, w + 1), arch - COURSE, -1, wall);
+        // The batteries, their gauges out over the road.
+        let facing = if self.along_x {
+            IVec3::new(out as i32, 0, 0)
+        } else {
+            IVec3::new(0, 0, out as i32)
+        };
+        let yaw = (0..4)
+            .find(|&y| Orientation::yaw(y).apply(IVec3::NEG_Z) == facing)
+            .expect("a yaw faces each way");
+        for (course, k) in batteries {
+            let (x, z) = self.place(t, 2 * k - 2);
+            let y = arch + (1 + course) * COURSE;
+            lay.b.put("battery_2x2", x, y, z, yaw, colour::BLACK);
+        }
+        let up = 2 * middle - 2;
+        let y = arch + 2 * COURSE;
+        lay.slab("brick", (t, up), y, (DEEP, 2), colour::COPPER, |_, _| true);
+        // The roof: plates out over the road, copper where that comes up,
+        // under solar panels edge to edge.
+        let (across, behind) = self.panels();
+        let porch = self.porch();
+        let from = if out < 0 { t + DEEP * STUD - porch } else { t };
+        let size = (porch / STUD, w + 4);
+        let copper = |i: i64, j: i64| {
+            let at = from + i * STUD;
+            (t..t + DEEP * STUD).contains(&at) && (up..up + 2).contains(&(j - 2))
+        };
+        lay.slab("plate", (from, -2), top, size, trim, |i, j| !copper(i, j));
+        lay.slab("plate", (from, -2), top, size, colour::COPPER, copper);
+        let side = (w + 4 - 3 * across) / 2 - 2;
+        for k in 0..across * behind {
+            let (x, z) = self.place(from + 3 * (k / across) * STUD, side + 3 * (k % across));
+            let panel = "solar_panel_3x3";
+            lay.b.put(panel, x, top + PLATE, z, 0, colour::DARK_BLUE);
+        }
+        // Posts under its far corners.
+        if porch > 2 * DEEP * STUD {
+            let far = if out < 0 { from } else { from + porch - STUD };
+            for a in [-2, w + 1] {
+                let (x, z) = self.place(far, a);
+                let foot = column_top(wg, x, z);
+                super::roads::column(lay.b, "1x1", x, (foot, top), z, wall);
+            }
+        }
         // Copings.
-        lay.slab("plate", (t, -2), top, (DEEP, w + 4), trim, |_, _| true);
         for a in [a0, w + 2] {
             lay.slab("plate", (t, a), low, (DEEP, WING), trim, |_, _| true);
         }
@@ -704,17 +796,15 @@ mod tests {
 
     /// The way through is open from one end to the other as wide as the
     /// road and as high as it's meant to be, dry, and closed in all round;
-    /// all of it hangs together, and its lamps have their own power.
+    /// and all of it hangs together.
     #[test]
     fn tunnels_are_open_from_end_to_end() {
         let reg = ShapeRegistry::builtin();
-        let roles = power::Roles::new(&reg);
         let (mut freeways, mut lamps) = (0, 0);
         for seed in [54, 1, 55] {
             let wg = WorldGen::new(seed, &reg);
             for t in some(seed) {
                 let (world, built) = dig(&reg, &wg, &t);
-                let (xs, zs) = t.ground(0);
                 let w = t.class.width();
                 freeways += (t.class == Class::Freeway) as usize;
                 let filled = |at: i64, a: i64, y: i64| {
@@ -751,40 +841,90 @@ mod tests {
                 }
                 let loose = crate::connect::unsupported(&reg, &world, &built);
                 assert!(loose.is_empty(), "{} loose groups of {t:?}", loose.len());
-                // Each lamp has a battery and a panel to itself.
-                let parts: Vec<power::Part> = world
-                    .sections()
-                    .flat_map(|(pos, s)| {
-                        power::parts(&reg, &roles, pos.origin(), s.iter().map(|(_, b)| b))
-                    })
-                    .collect();
-                let (of, _) = power::networks(&parts, |_| true);
-                for i in 0..parts.len() {
-                    // (Others' panels may be out of what was generated.)
-                    let p = parts[i].pos;
-                    let own = (xs.0..xs.1).contains(&p.x) && (zs.0..zs.1).contains(&p.z);
-                    if parts[i].role == power::Role::Lamp && own {
-                        lamps += 1;
-                        let with = |f: fn(&power::Role) -> bool| {
-                            (0..parts.len())
-                                .filter(|&j| of[j] == of[i] && f(&parts[j].role))
-                                .count()
-                        };
-                        let lit = with(|r| *r == power::Role::Lamp);
-                        let batteries = with(|r| matches!(r, power::Role::Battery(_)));
-                        let panels = with(|r| matches!(r, power::Role::Panel(_)));
-                        assert!(
-                            batteries >= lit && panels >= lit,
-                            "{lit} lamps, {batteries} batteries, {panels} panels at {p}, {seed}"
-                        );
-                    }
-                }
+                // (What keeps its lamps lit is tested below.)
+                let lit = |b: &&Brick| b.kind.colour == colour::LAMP;
+                lamps += built.iter().filter(lit).count();
             }
         }
         assert!(
             freeways > 0 && lamps > 40,
             "{freeways} freeways, {lamps} lamps"
         );
+    }
+
+    /// Every lamp in a tunnel is on one line with the batteries and panels
+    /// on its fronts, which see the sky, and they keep them all lit day and
+    /// night, in the longest too, with some charge left in the morning.
+    #[test]
+    fn tunnels_stay_lit_from_their_fronts() {
+        let reg = ShapeRegistry::builtin();
+        let roles = power::Roles::new(&reg);
+        let (mut longest, mut most) = (0, 0);
+        for seed in [54, 55] {
+            let wg = WorldGen::new(seed, &reg);
+            for t in roads::tunnel_sample(seed, 14) {
+                longest = longest.max(t.t1 - t.t0);
+                let (xs, zs) = t.ground(0);
+                let mut world = World::new();
+                for (pos, shape, orient, colour) in roads::pieces_in(&wg, xs, zs) {
+                    let brick = Brick {
+                        kind: BrickKind { shape, colour },
+                        pos,
+                        orient,
+                        flags: BrickFlags::default(),
+                        state: 0,
+                    };
+                    let laid = world.place(&reg, brick);
+                    assert!(laid.is_ok(), "{seed}: {brick:?} is in the way of {t:?}");
+                }
+                let parts: Vec<power::Part> = (world.sections())
+                    .flat_map(|(pos, s)| {
+                        power::parts(&reg, &roles, pos.origin(), s.iter().map(|(_, b)| b))
+                    })
+                    .collect();
+                // (Not the lamps along the road it's on.)
+                let inside = |p: &power::Part| {
+                    let at = if t.along_x { p.pos.x } else { p.pos.z };
+                    p.role == power::Role::Lamp && (t.t0..t.t1).contains(&at)
+                };
+                let (of, nets) = power::networks(&parts, |_| true);
+                let lamps: Vec<usize> = (0..parts.len()).filter(|&i| inside(&parts[i])).collect();
+                most = most.max(lamps.len());
+                let net = of[lamps[0]];
+                assert!(lamps.iter().all(|&i| of[i] == net), "{seed}: cut: {t:?}");
+                // As the server sees them.
+                let mut points: Vec<Point> = (parts.iter().zip(&of))
+                    .filter(|(p, n)| **n == net && matches!(p.role, power::Role::Panel(_)))
+                    .flat_map(|(p, _)| sunlight::points(p))
+                    .collect();
+                let (a, b): (Vec<Point>, Vec<Point>) = points.drain(..).partition(|p| {
+                    let at = if t.along_x { p.at.x } else { p.at.z };
+                    at < (t.t0 + t.t1) / 2
+                });
+                assert_eq!(a.len(), b.len(), "as many at each end");
+                for mut end in [a, b] {
+                    wg.shade(&reg, &mut end, &Default::default());
+                    let open = sunlight::open_share(&end);
+                    assert_eq!(open, 1.0, "{seed}: panels in the shade at {t:?}");
+                }
+                let drawn = (0..parts.len())
+                    .filter(|&i| of[i] == net && parts[i].role == power::Role::Lamp)
+                    .count() as f32;
+                let mut flow = power::Flow::new(&nets[net], nets[net].capacity / 2.0);
+                let mut least = f32::MAX;
+                for k in 0..3 * power::SLOTS {
+                    let at = |k: usize| k as f64 / power::SLOTS as f64;
+                    flow.advance(at(k), at(k + 1), drawn, power::sun);
+                    if k > power::SLOTS {
+                        assert!(flow.on, "{seed}: dark at {} in {t:?}", at(k));
+                        least = least.min(flow.fill());
+                    }
+                }
+                assert!(least > 0.05, "{seed}: down to {least} in {t:?}");
+            }
+        }
+        eprintln!("the longest {longest}, the most lamps {most}");
+        assert!(longest > 2000, "{longest}");
     }
 
     /// The hill over a tunnel is as it was, no cave or mine runs into one,
