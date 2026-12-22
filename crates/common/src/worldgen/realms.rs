@@ -148,6 +148,13 @@ pub fn depth(y: f64) -> (f32, f32) {
     )
 }
 
+/// How much of the world's weather there is at height `y`, 1 to 0: none in
+/// the realms over and under it, which have none of their own.
+pub fn weather(y: f64) -> f32 {
+    let (above, below) = depth(y);
+    1.0 - (above + below).min(1.0)
+}
+
 /// How thick the veil of haze is between the world and the sky islands at
 /// height `y`, 0 to 1: the ground's gone in it before the islands are out.
 pub fn veil(y: f64) -> f32 {

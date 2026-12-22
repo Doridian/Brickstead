@@ -176,7 +176,15 @@ impl WeatherState {
                 }
             }
         }
-        self.lightning(dt, cam, here, &mut sounds);
+        // None of it in the realms, to see or to hear.
+        let left = realms::weather(cam.y);
+        if left < 0.5 {
+            self.strike = None;
+            self.thunder.clear();
+        } else {
+            self.lightning(dt, cam, here, &mut sounds);
+        }
+        let here = shelter(here, cam.y);
         // Rain you can hear, out of doors or in.
         let rain = here[1] * (1.0 - here[2]);
         self.rain_in -= dt as f32;
@@ -186,7 +194,7 @@ impl WeatherState {
         }
         let roofs = world.and_then(|(reg, w)| self.roofs(dt, cam, reg, w));
         let drift = DVec3::new(weather::WIND.0, 0.0, weather::WIND.1) * clock.0;
-        let flash = self.strike.map_or(0.0, |s| flash(s.age));
+        let flash = self.strike.map_or(0.0, |s| flash(s.age)) * left;
         (
             View {
                 here,
@@ -387,22 +395,15 @@ pub fn sky(mut sky: crate::sky::Sky, view: &View) -> (crate::sky::Sky, f32) {
     (sky, 1.0 + 3.0 * rain)
 }
 
-impl View {
-    /// Take the weather off as height `y` goes into one of the realms:
-    /// there's none over the clouds, nor under the ground.
-    pub fn shelter(&mut self, y: f64) {
-        let (above, below) = realms::depth(y);
-        let left = 1.0 - (above + below).min(1.0);
-        self.here = self.here.map(|v| v * left);
-        // Rain falls from the clouds.
-        let under = 1.0 - smoothstep(6000.0, 8800.0, y) as f32;
-        self.here[1] *= under;
-        self.here[3] *= under;
-        self.flash *= left;
-        if left < 0.5 {
-            self.strike = None;
-        }
-    }
+/// The weather `here` (cover, rain, snow, storm) as it is at height `y`: it
+/// goes as that goes into one of the realms.
+fn shelter(here: [f32; 4], y: f64) -> [f32; 4] {
+    let mut here = here.map(|v| v * realms::weather(y));
+    // Rain falls from the clouds.
+    let under = 1.0 - smoothstep(6000.0, 8800.0, y) as f32;
+    here[1] *= under;
+    here[3] *= under;
+    here
 }
 
 /// The haze of the sky islands' realm, and of the depths.
@@ -496,6 +497,26 @@ mod tests {
             let (view, sounds) = w.update(1.0 / 30.0, DVec3::ZERO, clear, None);
             assert_eq!(view.flash, 0.0);
             assert!(sounds.is_empty());
+        }
+    }
+
+    /// The realms have no weather, to see or hear, whatever it does in the
+    /// world between them.
+    #[test]
+    fn realms_have_no_weather() {
+        let storm = Some((0.0, Some(Weather::Storm)));
+        for y in [realms::LAVA_LEVEL as f64 + 100.0, 53_000.0] {
+            let mut w = WeatherState::new(3);
+            // Thunder and rain on their way as we leave the world.
+            for _ in 0..(20 * 30) {
+                w.update(1.0 / 30.0, DVec3::ZERO, storm, None);
+            }
+            for _ in 0..(60 * 30) {
+                let (view, sounds) = w.update(1.0 / 30.0, DVec3::Y * y, storm, None);
+                assert_eq!(view.here, [0.0; 4], "at {y}");
+                assert!(view.flash == 0.0 && view.strike.is_none(), "at {y}");
+                assert!(sounds.is_empty(), "at {y}: {sounds:?}");
+            }
         }
     }
 }

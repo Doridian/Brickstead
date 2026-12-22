@@ -71,6 +71,7 @@ fn colour(in: VsOut, wide: f32) -> vec3<f32> {
     }
     // A lit fibre glows (see terrain.wgsl), brightest along its middle.
     if base.a > 1.5 {
+        shaded = GLOW_SHADED;
         return base.rgb * (1.1 + 0.2 * n.y);
     }
     // A little sheen along a round cable.
@@ -85,7 +86,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     if blended_out(in.side, in.rel, in.clip.xy) {
         discard;
     }
-    return vec4(colour(in, wide), 1.0);
+    let c = colour(in, wide);
+    return vec4(c, shaded);
 }
 
 @fragment

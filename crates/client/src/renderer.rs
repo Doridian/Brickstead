@@ -299,6 +299,12 @@ pub struct Renderer {
     dof: wgpu::RenderPipeline,
     ao_layout: wgpu::BindGroupLayout,
     ao_bind: wgpu::BindGroup,
+    /// What it finds, before it's smoothed into the scene (`ao_blend`: the
+    /// two drawings that takes).
+    ao_found: wgpu::TextureView,
+    ao_found_layout: wgpu::BindGroupLayout,
+    ao_found_bind: wgpu::BindGroup,
+    ao_blend: [wgpu::RenderPipeline; 2],
     /// What the water pass reads: the opaque depth, and a copy of the
     /// scene's colour behind the water (when the surface can be copied
     /// from) to bend it through the waves.
@@ -947,7 +953,25 @@ impl Renderer {
             DEPTH_FORMAT,
             include_str!("shaders/common.wgsl"),
         );
-        let ao = create_ao_pipeline(&device, &globals_layout, &ao_layout, target_format);
+        let ao_found_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("ao found"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            }],
+        });
+        let (ao_found, ao_found_bind) = create_ao_found(&device, &ao_found_layout, &config);
+        let (ao, ao_blend) = create_ao_pipelines(
+            &device,
+            [&globals_layout, &ao_layout, &ao_found_layout],
+            target_format,
+        );
         let water_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("water"),
             entries: &[
@@ -1045,6 +1069,10 @@ impl Renderer {
             times,
             ao_layout,
             ao_bind,
+            ao_found,
+            ao_found_layout,
+            ao_found_bind,
+            ao_blend,
             water_layout,
             water_bind,
             scene_copy,
@@ -1104,6 +1132,8 @@ impl Renderer {
         self.surface.configure(&self.device, &self.config);
         self.depth = create_depth(&self.device, &self.config);
         self.ao_bind = create_ao_bind(&self.device, &self.ao_layout, &self.depth);
+        (self.ao_found, self.ao_found_bind) =
+            create_ao_found(&self.device, &self.ao_found_layout, &self.config);
         self.scene_copy = create_scene_copy(&self.device, &self.config);
         (self.water_near, self.near_bind) =
             create_water_near(&self.device, &self.near_layout, &self.config);
@@ -2193,11 +2223,11 @@ impl Renderer {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("ao"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
+                    view: &self.ao_found,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
+                        load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -2210,6 +2240,31 @@ impl Renderer {
             pass.set_bind_group(0, &self.globals_bind, &[]);
             pass.set_bind_group(1, &self.ao_bind, &[]);
             pass.draw(0..3, 0..1);
+        }
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("ao blend"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: times.as_mut().and_then(|t| t.pass("ao blend")),
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_bind_group(0, &self.globals_bind, &[]);
+            pass.set_bind_group(1, &self.ao_bind, &[]);
+            pass.set_bind_group(2, &self.ao_found_bind, &[]);
+            for pipeline in &self.ao_blend {
+                pass.set_pipeline(pipeline);
+                pass.draw(0..3, 0..1);
+            }
             if self.weather.is_some() && !underwater && below < 0.5 {
                 self.sky_gpu.draw_clouds(&mut pass);
             }
@@ -3021,14 +3076,53 @@ fn create_water_pipeline(
     })
 }
 
-/// The ambient occlusion pass: a fullscreen triangle whose output
-/// multiplies what's drawn.
-fn create_ao_pipeline(
+/// What `ao.wgsl` finds is kept in this.
+const AO_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
+
+/// Where the ambient occlusion pass draws to, and its group to read it by.
+fn create_ao_found(
     device: &wgpu::Device,
-    globals: &wgpu::BindGroupLayout,
-    ao: &wgpu::BindGroupLayout,
+    layout: &wgpu::BindGroupLayout,
+    config: &wgpu::SurfaceConfiguration,
+) -> (wgpu::TextureView, wgpu::BindGroup) {
+    let view = device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some("ao found"),
+            size: wgpu::Extent3d {
+                width: config.width,
+                height: config.height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: AO_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        })
+        .create_view(&Default::default());
+    let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("ao found"),
+        layout,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: wgpu::BindingResource::TextureView(&view),
+        }],
+    });
+    (view, bind)
+}
+
+/// Ambient occlusion, fullscreen triangles all: finding it, then darkening
+/// the scene by it in two drawings. The opaque scene's alpha says how much
+/// of it each pixel takes (none where it glows): the first makes that how
+/// much the pixel darkens, the second darkens it and leaves its alpha 1.
+fn create_ao_pipelines(
+    device: &wgpu::Device,
+    [globals, depth, found]: [&wgpu::BindGroupLayout; 3],
     format: wgpu::TextureFormat,
-) -> wgpu::RenderPipeline {
+) -> (wgpu::RenderPipeline, [wgpu::RenderPipeline; 2]) {
+    use wgpu::BlendFactor as By;
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("ao"),
         source: wgpu::ShaderSource::Wgsl(
@@ -3039,43 +3133,79 @@ fn create_ao_pipeline(
             .into(),
         ),
     });
-    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("ao"),
-        bind_group_layouts: &[Some(globals), Some(ao)],
-        immediate_size: 0,
-    });
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("ao"),
-        layout: Some(&layout),
-        vertex: wgpu::VertexState {
-            module: &shader,
-            entry_point: Some("vs_main"),
-            compilation_options: Default::default(),
-            buffers: &[],
-        },
-        primitive: Default::default(),
-        depth_stencil: None,
-        multisample: Default::default(),
-        fragment: Some(wgpu::FragmentState {
-            module: &shader,
-            entry_point: Some("fs_main"),
-            compilation_options: Default::default(),
-            targets: &[Some(wgpu::ColorTargetState {
+    let pipeline =
+        |entry: &str, groups: &[Option<&wgpu::BindGroupLayout>], target: wgpu::ColorTargetState| {
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("ao"),
+                bind_group_layouts: groups,
+                immediate_size: 0,
+            });
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("ao"),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    targets: &[Some(target)],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+    let blend = |entry: &str, color: (By, By), alpha: (By, By), write_mask| {
+        let part = |(src_factor, dst_factor)| wgpu::BlendComponent {
+            src_factor,
+            dst_factor,
+            operation: wgpu::BlendOperation::Add,
+        };
+        pipeline(
+            entry,
+            &[Some(globals), Some(depth), Some(found)],
+            wgpu::ColorTargetState {
                 format,
                 blend: Some(wgpu::BlendState {
-                    color: wgpu::BlendComponent {
-                        src_factor: wgpu::BlendFactor::Zero,
-                        dst_factor: wgpu::BlendFactor::Src,
-                        operation: wgpu::BlendOperation::Add,
-                    },
-                    alpha: wgpu::BlendComponent::OVER,
+                    color: part(color),
+                    alpha: part(alpha),
                 }),
-                write_mask: wgpu::ColorWrites::COLOR,
-            })],
-        }),
-        multiview_mask: None,
-        cache: None,
-    })
+                write_mask,
+            },
+        )
+    };
+    (
+        pipeline(
+            "fs_main",
+            &[Some(globals), Some(depth)],
+            wgpu::ColorTargetState {
+                format: AO_FORMAT,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            },
+        ),
+        [
+            blend(
+                "fs_blend",
+                (By::Zero, By::One),
+                (By::DstAlpha, By::Zero),
+                wgpu::ColorWrites::ALPHA,
+            ),
+            blend(
+                "fs_darken",
+                (By::Zero, By::OneMinusDstAlpha),
+                (By::One, By::Zero),
+                wgpu::ColorWrites::ALL,
+            ),
+        ],
+    )
 }
 
 /// The depth-of-field pass: a fullscreen triangle that draws the scene again

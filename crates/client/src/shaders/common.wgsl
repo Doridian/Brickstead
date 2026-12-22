@@ -1,5 +1,11 @@
 // Shared prelude, prepended to each pass's shader source.
 
+// How much ambient occlusion (ao.wgsl) darkens the fragment last coloured:
+// all it finds, or less where it glows. The opaque scene's alpha.
+var<private> shaded: f32 = 1.0;
+// What's left of it on a lamp: enough to see its shape by.
+const GLOW_SHADED = 0.25;
+
 struct Globals {
     view_proj: mat4x4<f32>,
     // Camera-relative position to the sun's shadow map (clip space).
@@ -619,16 +625,6 @@ fn lava_surface(rel: vec3<f32>, contact: f32, footprint: f32) -> vec3<f32> {
     return max(col, lava_glow(contact * (0.78 + 0.1 * lap + 0.14 * streak)));
 }
 
-// How much of what's at camera-relative `rel` the lava sea covers as it laps
-// over it (0 to 1).
-fn under_lava(rel: vec3<f32>) -> f32 {
-    let above = rel.y - g.shore.z;
-    if g.realm.y == 0.0 || abs(above) > LAVA_REACH + 6.0 {
-        return 0.0;
-    }
-    return smoothstep(-0.25, 0.25, lava_rise(rel.xz) - above) * lava_shore(rel.xz).x;
-}
-
 // Rock by the lava sea, `lit` (before fog) at camera-relative `rel`, as
 // the lava laps over it: under it up to where it reaches now, and still
 // glowing from it for a little above. Streamed terrain only (`side` 1).
@@ -648,6 +644,7 @@ fn lapped(lit: vec3<f32>, rel: vec3<f32>, side: f32, footprint: f32) -> vec3<f32
     var c = lit + vec3(0.55, 0.09, 0.008) * lick;
     if film > 0.0 {
         c = mix(c, lava_surface(rel, 0.0, footprint), film);
+        shaded *= 1.0 - film;
     }
     return c;
 }

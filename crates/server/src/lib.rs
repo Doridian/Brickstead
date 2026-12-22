@@ -26,7 +26,7 @@ use superbrick_common::shape::ShapeRegistry;
 use superbrick_common::weather::{self, Weather};
 use superbrick_common::world::Brick;
 use superbrick_common::world::World;
-use superbrick_common::worldgen::realms::{Layer, Slab, slab};
+use superbrick_common::worldgen::realms::{self, Layer, Slab, slab};
 use superbrick_common::worldgen::{GEN_VERSION, WorldGen};
 use superbrick_common::{compress, connect, kinetic};
 
@@ -1197,8 +1197,12 @@ impl Server {
             }
             (Some("weather"), None) => {
                 let at = self.clients[i].pos.unwrap_or_default();
-                let look = weather::at(self.seed, at.x, at.z, self.weather_secs(), self.forced.map(|f| f.0));
-                format!("the weather here is {}", Weather::of(look).name())
+                if realms::weather(at.y) < 0.5 {
+                    "there's no weather here".into()
+                } else {
+                    let look = weather::at(self.seed, at.x, at.z, self.weather_secs(), self.forced.map(|f| f.0));
+                    format!("the weather here is {}", Weather::of(look).name())
+                }
             }
             (Some("weather"), Some(kind)) => match Weather::by_name(kind) {
                 Some(w) => {

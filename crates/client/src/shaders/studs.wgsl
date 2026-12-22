@@ -88,6 +88,7 @@ fn colour(in: VsOut) -> vec3<f32> {
     let c = colours[in.colour];
     // Lamps glow (see terrain.wgsl).
     if c.a > 1.5 {
+        shaded = GLOW_SHADED;
         var glow = c.rgb;
         if in.colour == MAGMA_COLOUR && in.side != 0.0 {
             glow = smoulder(glow, in.rel);
@@ -105,7 +106,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     if blended_out(in.side, in.rel, in.clip.xy) {
         discard;
     }
-    return vec4(c, 1.0);
+    return vec4(c, shaded);
 }
 
 // Placement preview, as in terrain.wgsl.

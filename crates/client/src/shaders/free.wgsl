@@ -92,6 +92,7 @@ fn colour(in: VsOut) -> vec3<f32> {
     let col = base_a.rgb * (1.0 - 0.25 * bevel) * (1.0 - 0.6 * gap);
     // Lamps glow (see terrain.wgsl).
     if base_a.a > 1.5 {
+        shaded = GLOW_SHADED;
         return fogged_glow(col * (1.05 + 0.15 * in.normal.y), in.rel);
     }
     return shade(col, in.normal, in.rel, light_at(in.rel, in.normal, in.origin));
@@ -103,7 +104,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     if blended_out(in.side, in.rel, in.clip.xy) {
         discard;
     }
-    return vec4(c, 1.0);
+    return vec4(c, shaded);
 }
 
 @fragment

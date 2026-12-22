@@ -1976,8 +1976,6 @@ impl App {
             for (sound, volume) in sounds {
                 self.audio.play(sound, volume);
             }
-            let mut view = view;
-            view.shelter(self.camera.pos.y);
             let (sky, fog) = crate::weather::sky(sky, &view);
             let (sky, fog) = crate::weather::realm_sky(sky, fog, self.camera.pos.y);
             renderer.set_weather(view, fog);

@@ -291,6 +291,7 @@ fn colour(in: VsOut) -> vec3<f32> {
     let base = base_a.rgb;
     if in.face_edges_colour.z == LAVA_COLOUR {
         // Far terrain's: seas of it (up close it's drawn by `fs_water`).
+        shaded = 0.0;
         return lava(in, 0.0, footprint).rgb;
     }
     if in.face_edges_colour.z == WATER_COLOUR && face == 2u && in.scale != 1.0 {
@@ -334,6 +335,7 @@ fn colour(in: VsOut) -> vec3<f32> {
     // Lamps (alpha 2) glow: unlit, through all but the thickest fog, with
     // their edges.
     if base_a.a > 1.5 {
+        shaded = GLOW_SHADED;
         if in.face_edges_colour.z == MAGMA_COLOUR && in.side != 0.0 {
             col *= smoulder(base, in.rel) / max(base, vec3(1e-3));
         }
@@ -349,7 +351,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     if blended_out(in.side, in.rel, in.clip.xy) {
         discard;
     }
-    return vec4(c, 1.0);
+    return vec4(c, shaded);
 }
 
 // Placement preview: brightened and translucent.
@@ -450,9 +452,12 @@ fn fs_water(in: VsOut, @builtin(front_facing) front: bool) -> WaterOut {
         if kind == LAVA_COLOUR {
             // How deep it is here along the view: thin against rock.
             var contact = 0.0;
-            if g.refract.x > 0.5 {
+            // Gone where far terrain begins to show through the blend: its
+            // lava is right behind this, but isn't rock.
+            let near = 1.0 - smoothstep(0.5 * g.lod_fade.x, g.lod_fade.x, length(in.rel.xz));
+            if g.refract.x > 0.5 && near > 0.0 {
                 let z = textureLoad(scene_depth, vec2<i32>(in.clip.xy), 0);
-                contact = exp(-max(view_depth(z) - view_depth(in.clip.z), 0.0) / 11.0);
+                contact = near * exp(-max(view_depth(z) - view_depth(in.clip.z), 0.0) / 11.0);
             }
             f = lava(in, contact, footprint);
         } else {
