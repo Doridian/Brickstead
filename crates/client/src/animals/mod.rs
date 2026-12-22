@@ -457,16 +457,23 @@ impl Animal {
             Species::Coyote if new && self.act == Act::Howl => Some(Sound::Coyote),
             Species::Crow if new && self.act == Act::Bark => Some(Sound::Crow),
             Species::Fox if new && self.act == Act::Bark => Some(Sound::Bark),
-            Species::Bear | Species::Lion | Species::Tiger if new && self.act == Act::Warn => {
-                Some(Sound::Growl)
+            _ if new && self.act == Act::Strike => Some(Sound::PawHit),
+            Species::Bear if new && self.act == Act::Warn => Some(Sound::Growl),
+            Species::Bear if new && self.act == Act::Charge => Some(Sound::BearRoar),
+            Species::Lion if new && matches!(self.act, Act::Howl | Act::Charge) => {
+                Some(Sound::LionRoar)
             }
-            Species::Lion if new && self.act == Act::Howl => Some(Sound::Growl),
-            Species::Deer if new && matches!(self.act, Act::Charge | Act::Strike) => {
-                Some(Sound::Deer)
+            Species::Tiger if new && matches!(self.act, Act::Warn | Act::Charge) => {
+                Some(Sound::TigerRoar)
             }
-            _ if new && matches!(self.act, Act::Charge | Act::Strike) => Some(Sound::Growl),
-            // (A chitter will do for its feet.)
-            Species::Skunk if new && self.act == Act::Stamp => Some(Sound::Raccoon),
+            Species::Lion if new && self.act == Act::Warn => Some(Sound::BigCat),
+            Species::Deer if new && matches!(self.act, Act::Warn | Act::Charge) => {
+                Some(Sound::Stag)
+            }
+            _ if new && self.act == Act::Charge => Some(Sound::Growl),
+            Species::Skunk if new && self.act == Act::Stamp => Some(Sound::SkunkStamp),
+            Species::Skunk if new && self.act == Act::Spray => Some(Sound::SkunkSpray),
+            Species::Rabbit if new && self.act == Act::Stamp => Some(Sound::RabbitThump),
             Species::Duck if self.info.young => often(9.0).then_some(Sound::Duckling),
             Species::Duck => often(24.0).then_some(Sound::Quack),
             _ if self.act == Act::Sleep => None,
@@ -474,7 +481,11 @@ impl Animal {
             Species::Parrot => often(25.0).then_some(Sound::Parrot),
             Species::Cat => often(35.0).then_some(Sound::Cat),
             // (Mostly they're quiet.)
-            s if s.big_cat() => often(90.0).then_some(Sound::Growl),
+            Species::Cougar => often(90.0).then_some(Sound::Cougar),
+            Species::Cheetah => often(45.0).then_some(Sound::Cheetah),
+            Species::SnowLeopard => often(80.0).then_some(Sound::SnowLeopard),
+            s if s.big_cat() => often(90.0).then_some(Sound::BigCat),
+            Species::Hedgehog => often(18.0).then_some(Sound::Hedgehog),
             Species::Deer => often(50.0).then_some(Sound::Deer),
             Species::Raccoon => often(35.0).then_some(Sound::Raccoon),
             Species::Squirrel => often(30.0).then_some(Sound::Squirrel),

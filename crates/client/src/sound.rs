@@ -65,6 +65,24 @@ pub enum Sound {
     Howl,
     /// A bear's, low: that's near enough.
     Growl,
+    /// One charging.
+    BearRoar,
+    LionRoar,
+    TigerRoar,
+    /// A panther's, or any big cat's that has none of its own: low, and like
+    /// sawing.
+    BigCat,
+    Cougar,
+    Cheetah,
+    SnowLeopard,
+    /// A big animal's blow.
+    PawHit,
+    /// An angry one's.
+    Stag,
+    Hedgehog,
+    SkunkStamp,
+    SkunkSpray,
+    RabbitThump,
     /// A fox's: three hoarse yaps, [`BARK_EVERY`] apart.
     Bark,
     Quack,
@@ -140,6 +158,19 @@ impl Sound {
             Sound::Quake => takes!("quake": 1 2 3),
             Sound::Howl => takes!("howl": 1 2 3 4),
             Sound::Growl => takes!("growl": 1 2 3 4),
+            Sound::BearRoar => takes!("bear_roar": 1 2 3 4),
+            Sound::LionRoar => takes!("lion_roar": 1 2 3),
+            Sound::TigerRoar => takes!("tiger_roar": 1 2 3),
+            Sound::BigCat => takes!("big_cat": 1 2 3 4),
+            Sound::Cougar => takes!("cougar": 1 2 3),
+            Sound::Cheetah => takes!("cheetah": 1 2 3 4),
+            Sound::SnowLeopard => takes!("snow_leopard": 1 2 3),
+            Sound::PawHit => takes!("paw_hit": 1 2 3 4),
+            Sound::Stag => takes!("stag": 1 2 3),
+            Sound::Hedgehog => takes!("hedgehog": 1 2 3 4),
+            Sound::SkunkStamp => takes!("skunk_stamp": 1 2 3),
+            Sound::SkunkSpray => takes!("skunk_spray": 1 2 3),
+            Sound::RabbitThump => takes!("rabbit_thump": 1 2 3),
             Sound::Bark => takes!("yap": 1 2 3 4 5),
             Sound::Quack => takes!("quack": 1 2 3 4 5),
             Sound::Duckling => takes!("duckling": 1 2 3 4),
@@ -184,7 +215,9 @@ impl Sound {
             Sound::Chat | Sound::Tick => (1.0, 0.0),
             Sound::Thunder { .. } | Sound::Eruption | Sound::Quake => (1.0, 0.08),
             Sound::SkyThunder => (0.8, 0.1),
-            Sound::Howl | Sound::Growl => (0.5, 0.05),
+            Sound::Howl | Sound::Growl | Sound::BigCat => (0.5, 0.05),
+            Sound::BearRoar | Sound::LionRoar | Sound::TigerRoar | Sound::PawHit => (0.7, 0.06),
+            Sound::Hedgehog | Sound::RabbitThump | Sound::Cheetah => (0.25, 0.08),
             Sound::Bark | Sound::Goose | Sound::Gull => (0.45, 0.06),
             Sound::Bee => (0.2, 0.08),
             Sound::Cricket => (0.12, 0.1),
@@ -197,7 +230,9 @@ impl Sound {
     /// heard near by.
     fn reach(self) -> f64 {
         match self {
-            Sound::Howl => 2500.0,
+            Sound::Howl | Sound::LionRoar => 2500.0,
+            Sound::Cougar | Sound::TigerRoar => 1500.0,
+            Sound::Hedgehog => 150.0,
             Sound::Coyote => 2000.0,
             Sound::Goose => 1600.0,
             Sound::Crow => 900.0,
