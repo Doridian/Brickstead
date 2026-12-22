@@ -76,6 +76,9 @@ pub enum ClientMsg {
         dir: [f32; 3],
         speed: f32,
     },
+    /// Hold out food to an animal, or, if it's the player's, tell it to
+    /// stay or come along.
+    Greet { animal: u16 },
 }
 
 /// What a player keeps between visits besides where they are and which
@@ -440,6 +443,15 @@ pub enum ServerMsg {
     /// moving through it, things falling in), for its own wave patch
     /// (`waves.rs`).
     Waves(Vec<crate::waves::Push>),
+    /// The animals (§15) near the client: those come into sight or
+    /// changed, those gone, and where those that moved are now, from
+    /// `from`.
+    Animals {
+        from: [i64; 3],
+        here: Vec<crate::fauna::Info>,
+        gone: Vec<u16>,
+        moves: Vec<crate::fauna::Move>,
+    },
 }
 
 /// Where a driver sits in their vehicle, in the construct's own frame:

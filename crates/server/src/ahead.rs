@@ -2,10 +2,10 @@
 //! section takes several milliseconds to generate, and a tick has 33 for
 //! everything. How high and deep columns reach, before they're streamed;
 //! the sections round players, as they come near, so that building there
-//! needn't wait; and what's built on others, for its lamps and wires
-//! (`grid.rs`).
+//! needn't wait; what's built on others, for its lamps and wires
+//! (`grid.rs`); and the lie of the land for animals (`ground.rs`).
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Condvar};
 
@@ -16,6 +16,8 @@ use superbrick_common::threads::{self, Mutex};
 use superbrick_common::worldgen::WorldGen;
 use superbrick_common::worldgen::realms::Slab;
 
+use crate::ground::{self, Changed, Tile};
+
 /// What to work out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Job {
@@ -25,12 +27,15 @@ pub enum Job {
     Whole(SectionPos),
     /// Only what's built on it.
     Built(SectionPos),
+    /// The lie of the land over a column.
+    Ground(Slab),
 }
 
 pub enum Done {
     Bounds(Slab, (i32, i32)),
     Whole(SectionPos, Section),
     Built(SectionPos, Section),
+    Ground(Slab, Tile),
 }
 
 /// Most sections being made at once: what's asked for by someone who has
@@ -45,6 +50,8 @@ pub const KEPT_FOR_WHOLE: usize = 128;
 struct Queue {
     urgent: VecDeque<Job>,
     rest: VecDeque<Job>,
+    /// What's changed by the columns to look at (`Job::Ground`).
+    changed: HashMap<Slab, Changed>,
     stopped: bool,
 }
 
@@ -62,12 +69,13 @@ impl Ahead {
         let (finished, done) = channel();
         let reg = Arc::new(ShapeRegistry::builtin());
         let wg = Arc::new(WorldGen::new(seed, &reg));
+        let store = Arc::new(ground::Store::default());
         // Some of the cores: in singleplayer the game has work for them too.
         for i in 0..(threads::count() / 4).clamp(1, 8) {
             let (queue, finished) = (queue.clone(), finished.clone());
-            let (reg, wg) = (reg.clone(), wg.clone());
+            let (reg, wg, store) = (reg.clone(), wg.clone(), store.clone());
             threads::spawn(format!("ahead-{i}"), move || {
-                while let Some(job) = next_job(&queue) {
+                while let Some((job, changed)) = next_job(&queue) {
                     let done = match job {
                         Job::Bounds(col) => {
                             let (layer, at) = col;
@@ -75,6 +83,9 @@ impl Ahead {
                         }
                         Job::Whole(pos) => Done::Whole(pos, wg.generate(&reg, pos)),
                         Job::Built(pos) => Done::Built(pos, wg.built(&reg, pos)),
+                        Job::Ground(slab) => {
+                            Done::Ground(slab, ground::tile(&wg, &reg, &store, slab, changed))
+                        }
                     };
                     if finished.send((job, done)).is_err() {
                         return;
@@ -105,10 +116,32 @@ impl Ahead {
                 Job::Bounds(_) => queue.urgent.push_back(job),
                 // The latest first: that's where they are now.
                 Job::Whole(_) => queue.rest.push_front(job),
-                Job::Built(_) => queue.rest.push_back(job),
+                Job::Built(_) | Job::Ground(_) => queue.rest.push_back(job),
             }
             wake.notify_one();
         }
+    }
+
+    /// Whether there's room for a bit more of the animals' map. (Only a
+    /// few are asked for at once: most is still kept for sections.)
+    pub fn has_room_for_ground(&self) -> bool {
+        self.room() > KEPT_FOR_WHOLE / 2
+    }
+
+    /// Have the lie of the land over `slab` worked out, given what's
+    /// `changed` there. False if it's being done already (it may not have
+    /// all that's changed) or there's no room.
+    pub fn ask_ground(&mut self, slab: Slab, changed: impl FnOnce() -> Changed) -> bool {
+        let job = Job::Ground(slab);
+        if self.asked.contains(&job) || self.room() == 0 {
+            return false;
+        }
+        let changed = changed();
+        let mut queue = self.queue.0.lock().expect("not poisoned");
+        queue.changed.insert(slab, changed);
+        drop(queue);
+        self.ask(job);
+        true
     }
 
     /// Something that's done.
@@ -119,8 +152,9 @@ impl Ahead {
     }
 }
 
-/// The next job, once there is one; none when it's over.
-fn next_job(queue: &Shared) -> Option<Job> {
+/// The next job (and what's changed where, if it's a `Ground`), once there
+/// is one; none when it's over.
+fn next_job(queue: &Shared) -> Option<(Job, Changed)> {
     let (queue, wake) = &**queue;
     let mut queue = queue.lock().expect("not poisoned");
     loop {
@@ -129,7 +163,11 @@ fn next_job(queue: &Shared) -> Option<Job> {
         }
         let job = queue.urgent.pop_front();
         if let Some(job) = job.or_else(|| queue.rest.pop_front()) {
-            return Some(job);
+            let changed = match job {
+                Job::Ground(slab) => queue.changed.remove(&slab),
+                _ => None,
+            };
+            return Some((job, changed.unwrap_or_default()));
         }
         queue = wake.wait(queue).expect("not poisoned");
     }

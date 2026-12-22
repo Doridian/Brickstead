@@ -480,6 +480,7 @@ impl Terrain {
             | ServerMsg::Day(_)
             | ServerMsg::Weather { .. }
             | ServerMsg::Waves(_)
+            | ServerMsg::Animals { .. }
             | ServerMsg::Riding(_) => {}
         }
     }
