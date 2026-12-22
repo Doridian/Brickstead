@@ -187,6 +187,21 @@ impl Particles {
         }
     }
 
+    /// A few bits of `colour` struck off at `at`.
+    pub fn chip(&mut self, at: DVec3, colour: u16) {
+        for _ in 0..4 {
+            let out = DVec3::new(self.next() - 0.5, self.next(), self.next() - 0.5);
+            let age = (0.4 + self.next() * 0.3) * LIFE;
+            self.list.push(Particle {
+                pos: at,
+                vel: out * 110.0,
+                age,
+                colour,
+                kind: Kind::Bit,
+            });
+        }
+    }
+
     pub fn update(&mut self, dt: f64) {
         for p in &mut self.list {
             match p.kind {

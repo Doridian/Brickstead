@@ -42,7 +42,7 @@ pub struct Cell {
 }
 
 /// Categories, in the order shown.
-const CATEGORIES: [&str; 9] = [
+const CATEGORIES: [&str; 10] = [
     "Bricks",
     "Plates",
     "Tiles",
@@ -51,6 +51,7 @@ const CATEGORIES: [&str; 9] = [
     "Nature",
     "Treasure",
     "Electrical",
+    "Tools",
     "Other",
 ];
 
@@ -126,8 +127,10 @@ fn category(name: &str) -> usize {
         "turntable",
     ]) {
         7
-    } else {
+    } else if crate::tools::Tool::of(name).is_some() {
         8
+    } else {
+        9
     }
 }
 
@@ -482,7 +485,7 @@ mod tests {
         assert!(names.contains(&"Electrical") && names.contains(&"Nature"));
         for (s, _) in layout.shape_cells() {
             let name = &reg.get(s).unwrap().name;
-            if category(name) == 8 {
+            if category(name) == 9 {
                 assert!(["seat_2x2", "fence_1x4"].contains(&name.as_str()), "{name}");
             }
         }

@@ -24,6 +24,7 @@ use crate::mesh::mesh_section;
 use crate::renderer::Renderer;
 use crate::session::Session;
 use crate::terrain::{Terrain, TerrainEvent};
+use crate::tools::Tool;
 
 /// Clicks do nothing in a world just entered till it has loaded, or for
 /// this long: a double click on it in the list enters with the first, and
@@ -354,7 +355,8 @@ pub fn run() -> anyhow::Result<()> {
                         s if s.starts_with("T=")
                             || s.starts_with("V=")
                             || s.starts_with("K=")
-                            || s.starts_with("H=") =>
+                            || s.starts_with("H=")
+                            || s.starts_with("TOOL=") =>
                         {
                             s.to_string()
                         }
@@ -389,10 +391,13 @@ pub fn run() -> anyhow::Result<()> {
         #[cfg(not(target_arch = "wasm32"))]
         dev_keys_until: None,
         pads: crate::gamepad::Pads::new(),
+        pad_keys: 0,
         figures: HashMap::new(),
         animals: Default::default(),
         flocks: Default::default(),
         soundscape: Default::default(),
+        tool_parts: 0,
+        tools_known: Vec::new(),
         aimed_animal: None,
         icons_shown: None,
         driven: Default::default(),
@@ -490,6 +495,8 @@ struct App {
     dev_keys_until: Option<Instant>,
     /// Gamepads, for key sensors too.
     pads: crate::gamepad::Pads,
+    /// Which of its buttons were down last frame, on foot.
+    pad_keys: u64,
     /// How everyone stands, the player too (`OWN_FIGURE`).
     figures: HashMap<u32, Figure>,
     /// The animals near by, and the one that's looked at, within reach.
@@ -498,6 +505,10 @@ struct App {
     flocks: crate::flocks::Flocks,
     /// What's heard of the land about.
     soundscape: crate::soundscape::Soundscape,
+    /// Where the tools' meshes start among the figures' parts, and the
+    /// tools whose use has been told.
+    tool_parts: usize,
+    tools_known: Vec<Tool>,
     aimed_animal: Option<u16>,
     icons_shown: Option<u16>,
     /// What the pilot holds, as the server was last told.
@@ -691,6 +702,7 @@ impl App {
         self.icons_shown = None;
         self.hotbar_shown = None;
         self.fly.release_all();
+        self.fly.gear = Default::default();
     }
 
     /// Pause, if playing and nothing else has the pointer: the pause menu.
@@ -1248,6 +1260,7 @@ impl App {
             fov_y: self.camera.fov_y,
         };
         if self.view == View::First {
+            view.pos += self.fly.gear.swayed();
             return view;
         }
         let back = if self.session.riding().is_some() {
@@ -1438,10 +1451,63 @@ impl App {
         self.history.record(op);
     }
 
+    /// The tool in the player's hand, as the hotbar has it: and what to do
+    /// with it, the first time.
+    fn take_tool(&mut self, riding: bool) {
+        let tool = (self.session.terrain()).and_then(|t| self.builder.tool(t.registry()));
+        let Some(tool) = tool.filter(|_| !riding) else {
+            self.fly.gear.hold(None);
+            return;
+        };
+        if self.fly.gear.hold(Some(tool)) && !self.tools_known.contains(&tool) {
+            self.tools_known.push(tool);
+            self.chat.push(tool.hint().into());
+        }
+    }
+
+    /// A mouse button pressed or let go with a tool in hand.
+    fn tool_button(&mut self, button: MouseButton, down: bool) {
+        match button {
+            MouseButton::Right => self.fly.gear.button(false, down),
+            MouseButton::Left => self.fly.gear.button(true, down),
+            _ => {}
+        }
+    }
+
+    /// What the gamepad holds, for getting about on foot: nothing while
+    /// something else is open. Its shoulder buttons go along the hotbar.
+    fn pad_on_foot(&mut self) -> superbrick_common::power::Input {
+        use superbrick_common::power::{Input, Key};
+        let busy = self.menu.is_open()
+            || self.chat.is_typing()
+            || self.panel_open()
+            || self.inventory.is_open();
+        let pad = if busy {
+            Input::default()
+        } else {
+            self.pads.input()
+        };
+        let was = std::mem::replace(&mut self.pad_keys, pad.keys);
+        for (key, by) in [(Key::PAD_LB, 1), (Key::PAD_RB, -1)] {
+            if pad.keys & !was & key.bit() != 0 {
+                self.builder.scroll(by);
+                self.audio.play(crate::sound::Sound::Tick, 1.0);
+            }
+        }
+        Input {
+            keys: pad.keys | self.dev_keys,
+            ..pad
+        }
+    }
+
     /// Break (left), place (right) or pick (middle) at the crosshair.
     fn click(&mut self, button: MouseButton) {
         // An empty hand only picks.
         if self.builder.empty() && button != MouseButton::Middle {
+            return;
+        }
+        // Nor does a tool build or break.
+        if self.fly.gear.held().is_some() && button != MouseButton::Middle {
             return;
         }
         // A rope something's tied up with comes off it, if it's in front.
@@ -1882,7 +1948,10 @@ impl App {
             });
         }
         let riding = self.session.riding();
+        self.take_tool(riding.is_some());
         if riding.is_none() && self.session.is_playing() {
+            let pad = self.pad_on_foot();
+            self.fly.set_pad(pad);
             self.fly
                 .update(&mut self.camera, dt, self.session.terrain());
             if let Some(push) = self.fly.pushing() {
@@ -1895,6 +1964,7 @@ impl App {
         let update = self.session.update(
             self.camera.pos,
             (self.camera.yaw, self.camera.pitch),
+            self.fly.gear.holding(),
             |event| match event {
                 TerrainEvent::Upload(pos, mesh) => renderer.upload_section(pos, &mesh),
                 TerrainEvent::Remove(pos) => renderer.remove_section(pos),
@@ -1991,6 +2061,7 @@ impl App {
             yaw: self.camera.yaw as f64,
             pitch: self.camera.pitch as f64,
             seated: riding.is_some(),
+            holding: self.fly.gear.holding(),
         };
         // The player's own is kept apart from the others' by its number,
         // which the server doesn't give out.
@@ -2040,6 +2111,13 @@ impl App {
             self.audio.play_at(sound, at);
         }
         self.aimed_animal = self.look_at_animal();
+        // The player's own hands, if there's a tool in them.
+        let mut own_hands = Vec::new();
+        if self.view == View::First && riding.is_none() && self.session.is_playing() {
+            let view = self.view_camera();
+            own_hands = (self.fly.gear).first_person(&view, self.tool_parts, dt as f64);
+        }
+        let tool_parts = self.tool_parts;
         let Some(renderer) = &mut self.renderer else {
             return false;
         };
@@ -2047,7 +2125,11 @@ impl App {
             self.figures
                 .iter()
                 .filter(|&(&id, _)| (id != OWN_FIGURE || outside) && !within.contains(&id))
-                .flat_map(|(&id, f)| f.pose(if id == OWN_FIGURE { 0 } else { id }))
+                .flat_map(|(&id, f)| {
+                    let look = if id == OWN_FIGURE { 0 } else { id };
+                    f.pose(look).into_iter().chain(f.tool(tool_parts))
+                })
+                .chain(own_hands)
                 .chain(self.animals.placed(from))
                 .chain(self.flocks.placed()),
         );
@@ -2064,7 +2146,9 @@ impl App {
         // at a time once terrain has settled (P place, B break, M pick, Z
         // undo, Y redo, C colour, R rotate, F walk/fly, W wait half a
         // second, 1-8 shape, TAB next page, T=text say text, F5 next view,
-        // H=key hold a key for driving, H=key;secs for that long).
+        // H=key hold a key for driving, or W A S D, Space or Ctrl on foot,
+        // H=key;secs for that long; TOOL=name take a tool in hand, USE and
+        // USE2 press its first and second button, or let go again).
         #[cfg(not(target_arch = "wasm32"))]
         if self.dev_keys_until.is_some_and(|t| now >= t) {
             self.dev_keys = 0;
@@ -2089,6 +2173,16 @@ impl App {
                         self.camera.pitch = pitch.to_radians();
                     }
                 }
+                take if take.starts_with("TOOL=") => {
+                    let shape = (self.session.terrain())
+                        .and_then(|t| t.registry().by_name(&take["TOOL=".len()..]));
+                    match shape {
+                        Some(shape) => self.builder.set_shape(shape),
+                        None => log::warn!("no such tool"),
+                    }
+                }
+                "USE" => self.fly.gear.toggle_button(false),
+                "USE2" => self.fly.gear.toggle_button(true),
                 "D" => self.debug = !self.debug,
                 "HDR" => {
                     self.menu_action(crate::menu::Action::Hdr);
@@ -2237,6 +2331,9 @@ impl App {
                 self.wakes.splash(self.camera.pos, volume);
             }
             self.audio.play(sound, volume);
+        }
+        for (at, colour) in self.fly.gear.take_chips() {
+            self.particles.chip(at, colour.0);
         }
         self.make_ripples(t);
         let debug = self.debug.then(|| self.debug_lines());
@@ -2508,6 +2605,8 @@ impl ApplicationHandler<UserEvent> for App {
                 let (flocks, theirs) = crate::flocks::Flocks::new(parts.len(), seed);
                 parts.extend(theirs);
                 self.flocks = flocks;
+                self.tool_parts = parts.len();
+                parts.extend(crate::tools::show::parts());
                 renderer.set_figure_parts(&parts);
                 self.renderer = Some(renderer);
             }
@@ -2654,6 +2753,10 @@ impl ApplicationHandler<UserEvent> for App {
                     && !event.repeat
                 {
                     match code {
+                        KeyCode::Tab if self.mods.shift => {
+                            self.builder.page_back();
+                            self.audio.play(crate::sound::Sound::Tick, 1.0);
+                        }
                         KeyCode::KeyZ => self.undo(false),
                         KeyCode::KeyY => self.undo(true),
                         KeyCode::KeyE if self.aiming_at_seat() => self.ride(),
@@ -2813,6 +2916,10 @@ impl ApplicationHandler<UserEvent> for App {
                     return;
                 }
                 self.entered = None;
+                if self.fly.gear.held().is_some() && button != MouseButton::Middle {
+                    self.tool_button(button, true);
+                    return;
+                }
                 self.click(button);
                 if matches!(button, MouseButton::Left | MouseButton::Right) {
                     self.held = Some((button, Instant::now() + REPEAT_DELAY));
@@ -2823,6 +2930,7 @@ impl ApplicationHandler<UserEvent> for App {
                 button,
                 ..
             } => {
+                self.tool_button(button, false);
                 if self.held.is_some_and(|(b, _)| b == button) {
                     self.held = None;
                 }

@@ -12,13 +12,14 @@ use superbrick_common::world::Brick;
 use winit::keyboard::KeyCode;
 
 use crate::terrain::Terrain;
+use crate::tools::Tool;
 
 /// How far the player can reach, in units (about 14 m).
 pub const REACH: f64 = 400.0;
 
 /// Shapes on the number keys, in pages that Tab switches between, each
 /// slot in its own colour to begin with.
-const PAGES: [[(&str, Colour); 8]; 9] = {
+const PAGES: [[(&str, Colour); 8]; 10] = {
     use superbrick_common::colour::*;
     [
         [
@@ -126,6 +127,18 @@ const PAGES: [[(&str, Colour); 8]; 9] = {
             ("brick_1x4", LIGHT_GREY),
             ("plate_4x4", LIGHT_GREY),
             ("tile_2x2", WHITE),
+        ],
+        // Tools to get about with (`tools`), and a few things to leave on
+        // the way.
+        [
+            ("ice_picks", DARK_GREY),
+            ("grappling_hook", DARK_GREY),
+            ("glider", DARK_GREY),
+            ("rope_spool", TAN),
+            ("lamp_post", DARK_GREY),
+            ("fence_1x4", REDDISH_BROWN),
+            ("plate_2x4", PLANKS),
+            ("brick_1x2", ROCK),
         ],
     ]
 };
@@ -337,6 +350,19 @@ impl Builder {
         self.empty
     }
 
+    /// The tool in hand, if that's what the slot holds.
+    pub fn tool(&self, reg: &ShapeRegistry) -> Option<Tool> {
+        let shape = reg.get(self.shape()).filter(|_| !self.empty)?;
+        Tool::of(&shape.name)
+    }
+
+    /// Back to the page before (Shift and Tab).
+    pub fn page_back(&mut self) {
+        for _ in 1..self.pages.len() {
+            self.key(KeyCode::Tab);
+        }
+    }
+
     /// Take the shape, colour and turn of the brick under the crosshair:
     /// the slot that has both if there is one, else one with the shape
     /// (recoloured), else in place of the selected one. Returns whether
@@ -419,7 +445,7 @@ impl Builder {
     /// The edit for breaking the brick under the crosshair: none with
     /// the hand empty, so nothing breaks by accident.
     pub fn break_target(&self, terrain: &Terrain, eye: DVec3, dir: DVec3) -> Option<EditOp> {
-        if self.empty {
+        if self.empty || self.tool(terrain.registry()).is_some() {
             return None;
         }
         let (brick, _, _) = terrain.raycast(eye, dir, REACH)?;
@@ -427,9 +453,9 @@ impl Builder {
     }
 
     /// The brick the selection would place at the crosshair.
-    /// Nothing, with the hand empty.
+    /// Nothing, with the hand empty or a tool in it.
     pub fn place_brick(&self, terrain: &Terrain, eye: DVec3, dir: DVec3) -> Option<Brick> {
-        if self.empty {
+        if self.empty || self.tool(terrain.registry()).is_some() {
             return None;
         }
         let reg = terrain.registry();
@@ -751,6 +777,18 @@ mod tests {
         assert_eq!(back.shape(), b.shape());
         assert_eq!(back.colour(), b.colour());
         assert_eq!(back.page, 1);
+
+        // One kept before there were tools: those are on the page that's
+        // come since, and the rest as it was.
+        let mut old = kept.clone();
+        old.pages.truncate(PAGES.len() - 1);
+        back.restore(&reg, &old);
+        assert_eq!(back.kept(&reg), kept);
+        assert_eq!(back.tool(&reg), None);
+        back.page_back();
+        back.page_back();
+        back.key(KeyCode::Digit1);
+        assert_eq!(back.tool(&reg), Some(Tool::Picks));
 
         // A shape that's gone is as it starts.
         let mut odd = kept.clone();

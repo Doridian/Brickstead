@@ -1,0 +1,554 @@
+//! Tools: things held to get about with. Each is a piece of its own in the
+//! registry, like the cable spools, so it sits in the hotbar and the
+//! inventory with the bricks and is kept with them; it's never built.
+//!
+//! [`Gear`] is the tool in hand and whatever it's doing. While it has hold
+//! of something it moves the player instead of their legs
+//! ([`Gear::carry`]), through the same sweeps against bricks that walking
+//! uses, so nothing it does can take them through a wall.
+
+mod glider;
+mod hook;
+mod picks;
+pub mod show;
+
+use glam::DVec3;
+use superbrick_common::colour::{self, Finish};
+use superbrick_common::lattice::WorldBox;
+use superbrick_common::protocol::Holding;
+use superbrick_common::shape::Colour;
+
+use crate::physics::{self, Aabb};
+use crate::sound::Sound;
+use crate::terrain::Terrain;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tool {
+    Picks,
+    Hook,
+    Glider,
+}
+
+impl Tool {
+    pub const ALL: [Self; 3] = [Self::Picks, Self::Hook, Self::Glider];
+
+    /// Its piece.
+    pub fn name(self) -> &'static str {
+        match self {
+            Tool::Picks => "ice_picks",
+            Tool::Hook => "grappling_hook",
+            Tool::Glider => "glider",
+        }
+    }
+
+    /// The tool that piece `name` is, if it's one.
+    pub fn of(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|t| t.name() == name)
+    }
+
+    /// What to do with it, for who hasn't held one before.
+    pub fn hint(self) -> &'static str {
+        match self {
+            Tool::Picks => {
+                "ice picks: face a wall and hold a mouse button to dig in. W A S D climb, \
+                 Space jumps off, letting go falls. They slip on glass and metal"
+            }
+            Tool::Hook => {
+                "grappling hook: right click throws it. Once it's caught, hold right to be \
+                 pulled in, left to let out rope, W A S D to swing; Space lets go"
+            }
+            Tool::Glider => {
+                "glider: right click in the air spreads it (jump off something high). Look \
+                 down to go faster, up to climb and slow; right click or Space folds it"
+            }
+        }
+    }
+}
+
+/// What the player's box is doing, for a tool to move.
+#[derive(Clone, Copy, Debug)]
+pub struct Body {
+    pub at: Aabb,
+    /// How fast it goes up (units a second).
+    pub fall: f64,
+    pub on_ground: bool,
+}
+
+impl Body {
+    pub fn eye(&self) -> DVec3 {
+        let mid = (self.at.min + self.at.max) / 2.0;
+        mid.with_y(self.at.min.y + crate::camera::EYE)
+    }
+}
+
+/// What the player wants this frame.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Wants {
+    /// Forward and to the right, -1 to 1.
+    pub ahead: f64,
+    pub side: f64,
+    /// Space, pressed just now.
+    pub jump: bool,
+    pub sprint: bool,
+    /// Which way they look.
+    pub look: DVec3,
+}
+
+impl Wants {
+    /// Which way they look, level.
+    fn level(&self) -> DVec3 {
+        self.look.with_y(0.0).normalize_or(DVec3::NEG_Z)
+    }
+
+    /// Which way over the ground they want to go, at most 1 long.
+    fn way(&self) -> DVec3 {
+        let f = self.level();
+        (f * self.ahead + f.cross(DVec3::Y) * self.side).clamp_length_max(1.0)
+    }
+}
+
+/// What a pick strikes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Struck {
+    Ice,
+    Rock,
+    Snow,
+    Soil,
+    Wood,
+    /// Plain bricks.
+    Brick,
+}
+
+/// What picks dig into where it's this colour; none where they only slip.
+pub fn struck(c: Colour) -> Option<Struck> {
+    match colour::finish(c) {
+        Finish::Metal => None,
+        Finish::Snow => Some(Struck::Snow),
+        Finish::Stone | Finish::Ore => Some(Struck::Rock),
+        Finish::Grainy if c == colour::ASPHALT => Some(Struck::Rock),
+        Finish::Grainy | Finish::Turf => Some(Struck::Soil),
+        Finish::Bark | Finish::Birch | Finish::Wood | Finish::Leaf => Some(Struck::Wood),
+        _ if c == colour::ICE => Some(Struck::Ice),
+        _ if c == colour::OBSIDIAN
+            || c == colour::LAMP_OFF
+            || colour::is_glass(c)
+            || colour::glows(c) =>
+        {
+            None
+        }
+        _ => Some(Struck::Brick),
+    }
+}
+
+/// Being pulled up over an edge: up, then in over it.
+#[derive(Clone, Copy, Debug)]
+struct Mantle {
+    from: DVec3,
+    rise: f64,
+    over: DVec3,
+    done: f64,
+    secs: f64,
+    /// How fast they were going up already.
+    speed: f64,
+}
+
+/// `t` (0 to 1) going gently off and gently in.
+fn smooth(t: f64) -> f64 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// `x` going to `to`, `rate` times nearer (by e) each second.
+fn ease<T>(x: &mut T, to: T, rate: f64, dt: f64)
+where
+    T: Copy + std::ops::Sub<Output = T> + std::ops::Mul<f64, Output = T> + std::ops::AddAssign,
+{
+    *x += (to - *x) * (1.0 - (-dt * rate).exp());
+}
+
+/// Moving with tools is worked out in steps no longer than this (seconds),
+/// so that it goes the same whatever the frame rate.
+const STEP: f64 = 1.0 / 120.0;
+/// Sideways speed let go of with fades this fast (a second): on the
+/// ground, and in the air.
+const GRIP: f64 = 9.0;
+const AIR: f64 = 0.25;
+
+#[derive(Default)]
+pub struct Gear {
+    held: Option<Tool>,
+    /// The mouse's buttons (or a gamepad's triggers), and which were
+    /// pressed since last looked.
+    right: bool,
+    left: bool,
+    pressed: [bool; 2],
+    /// Hanging on though the button's no longer held: a menu or the chat
+    /// was opened, and that's no reason to fall.
+    latched: bool,
+    /// Sideways speed kept after letting go (units a second).
+    pub momentum: DVec3,
+    climb: Option<picks::Climb>,
+    mantle: Option<Mantle>,
+    hook: Option<hook::Hook>,
+    glide: Option<glider::Glide>,
+    /// Till the picks may dig in again (seconds).
+    rest: f64,
+    /// How far the view is still to turn, going round a corner.
+    turn: f64,
+    /// Where the view sways to, off the eye, and how much of that there's
+    /// room for.
+    sway: DVec3,
+    swayed: DVec3,
+    sounds: Vec<(Sound, f32)>,
+    /// Chips struck off: where, and of what colour.
+    chips: Vec<(DVec3, Colour)>,
+    hands: show::Hands,
+}
+
+impl Gear {
+    /// `tool` is in hand now. Returns whether it wasn't before.
+    pub fn hold(&mut self, tool: Option<Tool>) -> bool {
+        if tool == self.held {
+            return false;
+        }
+        self.let_go();
+        (self.right, self.left, self.pressed) = (false, false, [false; 2]);
+        self.held = tool;
+        self.hands = Default::default();
+        tool.is_some()
+    }
+
+    pub fn held(&self) -> Option<Tool> {
+        self.held
+    }
+
+    /// A button for the tool goes down or up: the first or the second
+    /// (the right and left of a mouse).
+    pub fn button(&mut self, second: bool, down: bool) {
+        let b = if second {
+            &mut self.left
+        } else {
+            &mut self.right
+        };
+        if down && !*b {
+            self.pressed[second as usize] = true;
+        }
+        if *b != down {
+            self.latched = false;
+        }
+        *b = down;
+    }
+
+    /// Dev aid: press a button that's up, or let go of it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn toggle_button(&mut self, second: bool) {
+        let down = if second { self.left } else { self.right };
+        self.button(second, !down);
+    }
+
+    /// The buttons can't be heard any more (a menu's open, say). What's
+    /// hung on to is kept hold of.
+    pub fn unhand(&mut self) {
+        self.latched |= self.climb.is_some();
+        (self.right, self.left, self.pressed) = (false, false, [false; 2]);
+    }
+
+    /// Let go of everything.
+    pub fn let_go(&mut self) {
+        self.climb = None;
+        self.mantle = None;
+        self.hook = None;
+        self.glide = None;
+        self.latched = false;
+        self.momentum = DVec3::ZERO;
+        self.turn = 0.0;
+        (self.sway, self.swayed) = (DVec3::ZERO, DVec3::ZERO);
+    }
+
+    /// Whether it wants its player on foot: a tool in use can't be flown
+    /// about with.
+    pub fn grounds(&self, t: &Terrain, body: &Body, wants: &Wants) -> bool {
+        match self.held {
+            Some(Tool::Picks) => {
+                (self.right || self.left) && picks::reach(t, body, wants.level()).is_some()
+            }
+            Some(Tool::Hook) => self.hook.as_ref().is_some_and(|h| h.caught().is_some()),
+            Some(Tool::Glider) => self.pressed[0],
+            None => false,
+        }
+    }
+
+    /// The hook flies on while its player flies about; nothing else goes
+    /// on.
+    pub fn aloft(&mut self, t: &Terrain, eye: DVec3, wants: &Wants, dt: f64) {
+        self.throw(t, eye, wants, dt);
+        self.pressed = [false; 2];
+    }
+
+    fn throw(&mut self, t: &Terrain, eye: DVec3, wants: &Wants, dt: f64) {
+        if self.held != Some(Tool::Hook) {
+            return;
+        }
+        if self.hook.is_none() && self.pressed[0] {
+            self.hook = Some(hook::Hook::thrown(eye, wants.look));
+            self.sounds.push((Sound::Throw, 1.0));
+            self.hands.strike(0);
+        }
+        if let Some(h) = &mut self.hook {
+            h.fly(t, eye, dt, &mut self.sounds);
+            if h.is_back() {
+                self.hook = None;
+            }
+        }
+    }
+
+    /// Move `body` for `dt`, if the tool has it; otherwise returns false,
+    /// and it walks. `went` is how it walked last (units a second).
+    pub fn carry(
+        &mut self,
+        t: &Terrain,
+        body: &mut Body,
+        wants: &Wants,
+        went: DVec3,
+        dt: f64,
+    ) -> bool {
+        self.rest = (self.rest - dt).max(0.0);
+        if self.held.is_none() && self.mantle.is_none() {
+            return false;
+        }
+        self.throw(t, body.eye(), wants, dt);
+        let steps = (dt / STEP).ceil().max(1.0);
+        let mut wants = *wants;
+        let mut had = false;
+        for _ in 0..steps as usize {
+            let has = self.carry_step(t, body, &wants, went, dt / steps);
+            // (Pressed once is once.)
+            wants.jump &= !has;
+            self.pressed = [false; 2];
+            if had && !has {
+                // Let go part way through: the rest of the frame's too
+                // short to miss.
+                return true;
+            }
+            had = has;
+            if !has {
+                break;
+            }
+        }
+        had
+    }
+
+    fn carry_step(
+        &mut self,
+        t: &Terrain,
+        body: &mut Body,
+        wants: &Wants,
+        went: DVec3,
+        dt: f64,
+    ) -> bool {
+        if let Some(m) = &mut self.mantle {
+            let going = m.step(t, body, dt);
+            ease(&mut self.sway, DVec3::Y * -1.2, 8.0, dt);
+            if !going {
+                self.mantle = None;
+                // (Settling onto what's underfoot, not falling.)
+                body.fall = 0.0;
+                body.on_ground = true;
+            }
+            return true;
+        }
+        match self.held {
+            Some(Tool::Picks) => self.climb_step(t, body, wants, dt),
+            Some(Tool::Hook) => self.swing_step(t, body, wants, went, dt),
+            Some(Tool::Glider) => self.glide_step(t, body, wants, went, dt),
+            None => false,
+        }
+    }
+
+    /// The sideways speed kept fades: `ground` underfoot, or in the air.
+    pub fn fade(&mut self, ground: bool, dt: f64) {
+        self.momentum *= (-dt * if ground { GRIP } else { AIR }).exp();
+        if self.momentum.length_squared() < 25.0 {
+            self.momentum = DVec3::ZERO;
+        }
+        if self.climb.is_none() && self.mantle.is_none() {
+            ease(&mut self.sway, DVec3::ZERO, 10.0, dt);
+        }
+    }
+
+    /// How far the view turns in `dt`, following the wall round a corner.
+    pub fn take_turn(&mut self, dt: f64) -> f64 {
+        let part = self.turn * (1.0 - (-dt * 7.0).exp());
+        self.turn -= part;
+        part
+    }
+
+    /// Sway the view from the eye, now at `eye`, as far as there's room.
+    pub fn sway_from(&mut self, t: &Terrain, eye: DVec3) {
+        self.swayed = if self.sway.length_squared() < 1e-4 {
+            DVec3::ZERO
+        } else {
+            let head = Aabb {
+                min: eye - 3.0,
+                max: eye + 3.0,
+            };
+            physics::sweep(t, head, self.sway).0
+        };
+    }
+
+    /// How far off the eye the view is: towards the hand that reaches, and
+    /// back from the wall, to see what one's doing.
+    pub fn swayed(&self) -> DVec3 {
+        self.swayed
+    }
+
+    /// The sounds made since last asked, with their volumes.
+    pub fn take_sounds(&mut self) -> Vec<(Sound, f32)> {
+        std::mem::take(&mut self.sounds)
+    }
+
+    /// The chips struck off since last asked.
+    pub fn take_chips(&mut self) -> Vec<(DVec3, Colour)> {
+        std::mem::take(&mut self.chips)
+    }
+
+    /// What others see in the player's hand.
+    pub fn holding(&self) -> Holding {
+        match self.held {
+            None => Holding::Nothing,
+            Some(Tool::Picks) => Holding::Picks(self.climb.as_ref().map(|c| c.hold())),
+            Some(Tool::Hook) => Holding::Hook(self.hook.as_ref().and_then(|h| h.caught())),
+            Some(Tool::Glider) => Holding::Glider(self.glide.is_some()),
+        }
+    }
+}
+
+impl Mantle {
+    /// Up by `rise` and then by `over`.
+    fn new(body: &Body, rise: f64, over: DVec3, speed: f64) -> Self {
+        Self {
+            from: body.at.min,
+            rise,
+            over,
+            done: 0.0,
+            secs: 0.3 + rise / 110.0,
+            // (No faster than what stops it short of the top.)
+            speed: speed.clamp(0.0, rise * 3.0),
+        }
+    }
+
+    /// Further; whether there's more to go.
+    fn step(&mut self, t: &Terrain, body: &mut Body, dt: f64) -> bool {
+        self.done += dt / self.secs;
+        // Up from the speed they had, to a stop at the top.
+        let u = (self.done / 0.6).min(1.0);
+        let on = self.speed * 0.6 * self.secs * u * (1.0 - u) * (1.0 - u);
+        let up = self.rise * smooth(u) + on;
+        let over = smooth((self.done - 0.5) / 0.5);
+        let to = self.from + DVec3::Y * up + self.over * over;
+        let (moved, _) = physics::sweep(t, body.at, to - body.at.min);
+        body.at = body.at.translate(moved);
+        (body.fall, body.on_ground) = (0.0, false);
+        // Something's got in the way: enough of that.
+        let short = (to - body.at.min).length();
+        self.done < 1.0 && short < 12.0
+    }
+}
+
+/// How far a step up is walked, not climbed.
+const WALKED: f64 = 13.0;
+
+/// The part of the world in front of `body` along `into` (level and along
+/// an axis), from `near` to `far` off its front, `aside` wider than it to
+/// both sides, and from `below` under its feet to `above` over its head.
+fn before(
+    body: &Aabb,
+    into: DVec3,
+    near: f64,
+    far: f64,
+    aside: f64,
+    below: f64,
+    above: f64,
+) -> Aabb {
+    let side = into.cross(DVec3::Y).abs();
+    let mid = (body.min + body.max) / 2.0;
+    let half = (body.max - body.min) / 2.0;
+    let front = mid + into * half.dot(into.abs());
+    let (a, b) = (front + into * near, front + into * far);
+    let flat = side * (half.dot(side) + aside);
+    Aabb {
+        min: (a.min(b) - flat).with_y(body.min.y - below),
+        max: (a.max(b) + flat).with_y(body.max.y + above),
+    }
+}
+
+/// The whole units `b` touches.
+fn units(b: &Aabb) -> WorldBox {
+    WorldBox {
+        min: b.min.floor().as_i64vec3(),
+        max: b.max.ceil().as_i64vec3(),
+    }
+}
+
+/// Whether there's anything solid in `b`.
+fn solid(t: &Terrain, b: &Aabb) -> bool {
+    let mut any = false;
+    t.solid_boxes(units(b), |o| any |= b.intersects(o));
+    any
+}
+
+/// The way over the top of what's before `body` (`gap` away, along
+/// `into`), if its edge is at most `most` over the feet, there's somewhere
+/// to stand past it, and it doesn't just go on up from there: how far up,
+/// and over.
+fn over_the_top(
+    t: &Terrain,
+    body: &Aabb,
+    into: DVec3,
+    gap: f64,
+    most: f64,
+) -> Option<(f64, DVec3)> {
+    let over = into * (gap.max(0.0) + 10.0);
+    let mut rise = 0.0;
+    while rise < most {
+        rise += 4.0;
+        let (up, _) = physics::sweep(t, *body, DVec3::Y * rise);
+        if up.y < rise - 1e-6 {
+            return None;
+        }
+        let up = body.translate(up);
+        let (across, _) = physics::sweep(t, up, over);
+        if across.distance(over) > 1e-6 {
+            continue;
+        }
+        let there = up.translate(across);
+        let (down, hit) = physics::sweep(t, there, DVec3::Y * -(rise + 1.0));
+        if !hit[1] || rise + down.y < 0.01 {
+            // Nothing to stand on: only air over there.
+            return None;
+        }
+        let stood = there.translate(down);
+        // (Only what picks can still reach from where they are.)
+        let mut next = before(&stood, into, 0.0, 8.0, -1.0, 0.0, 0.0);
+        next.min.y += WALKED;
+        if solid(t, &next) {
+            return None;
+        }
+        // Clear of the edge by a little.
+        return Some(((rise + down.y + 0.5).min(rise), over));
+    }
+    None
+}
+
+/// The two axes nearest to `dir` (level), nearest first.
+fn axes(dir: DVec3) -> [DVec3; 2] {
+    let (x, z) = (DVec3::X * dir.x.signum(), DVec3::Z * dir.z.signum());
+    if dir.x.abs() > dir.z.abs() {
+        [x, z]
+    } else {
+        [z, x]
+    }
+}
+
+#[cfg(test)]
+mod tests;
