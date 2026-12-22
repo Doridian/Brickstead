@@ -206,7 +206,7 @@ pub fn trees_in(
             if let Some(t) = plan(wg, cx, cz) {
                 f(t);
             }
-            if super::groves::wooded(wg.biome(cx * CELL + CELL / 2, cz * CELL + CELL / 2)) {
+            if super::groves::wooded(wg, cx, cz).is_some() {
                 super::groves::grove(wg, cx, cz)
                     .trees
                     .iter()

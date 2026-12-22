@@ -89,6 +89,8 @@ pub struct View {
     pub grit: Grit,
     /// Smooth clouds over mountain tops, nearest first.
     pub caps: Vec<crate::peaks::Cap>,
+    /// Volcanoes' smoke.
+    pub plumes: Vec<crate::peaks::Plume>,
 }
 
 /// What a section was when its roof heights were found: address,
@@ -278,10 +280,13 @@ impl WeatherState {
         self.muffled += (self.roofed - self.muffled) * (1.0 - (-dt / 0.4).exp()) as f32;
         let flash = self.strike.map_or(0.0, |s| flash(s.age)) * left;
         // (There's no land to have them under the ground.)
-        let caps = if realms::depth(cam.y).1 > 0.0 {
-            Vec::new()
+        let (caps, plumes) = if realms::depth(cam.y).1 > 0.0 {
+            (Vec::new(), Vec::new())
         } else {
-            self.peaks.caps(self.seed, cam, clock.0)
+            (
+                self.peaks.caps(self.seed, cam, clock.0),
+                crate::peaks::plumes(self.seed, cam),
+            )
         };
         (
             View {
@@ -299,6 +304,7 @@ impl WeatherState {
                 blizzard,
                 grit,
                 caps,
+                plumes,
             },
             sounds,
         )

@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use glam::DVec3;
-use superbrick_common::worldgen::biome::natural_height;
+use superbrick_common::worldgen::{biome::natural_height, volcano};
 
 /// Peaks are looked for one in each cell this wide (units).
 const CELL: f64 = 4800.0;
@@ -18,7 +18,7 @@ const FAR: f64 = 56_000.0;
 const FADE: f64 = 44_000.0;
 /// Only over what's at least this high: the very biggest mountains (about
 /// one peak in thirty).
-const HIGH: f64 = 4050.0;
+const HIGH: f64 = 3850.0;
 /// Not by a higher one this near.
 const APART: f64 = 6500.0;
 /// Cells looked at in a frame.
@@ -35,6 +35,41 @@ pub struct Cap {
     pub tall: f64,
     pub thick: f64,
     pub shape: f64,
+}
+
+/// Most volcanoes seen to smoke at once (as in `layers.wgsl`).
+pub const PLUMES: usize = 6;
+
+/// A volcano's smoke: the middle of its foot (world units), how wide it is
+/// there, and how thick (0 to 1).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Plume {
+    pub at: DVec3,
+    pub wide: f64,
+    pub thick: f64,
+}
+
+/// The smoke over the volcanoes round `cam`, nearest first.
+pub fn plumes(seed: u64, cam: DVec3) -> Vec<Plume> {
+    let (x, z, r) = (cam.x as i64, cam.z as i64, FAR as i64);
+    let mut out: Vec<(f64, Plume)> = volcano::near(seed, (x - r, x + r), (z - r, z + r), 0)
+        .filter(|v| !v.underwater)
+        .map(|v| {
+            let at = DVec3::new(v.x as f64, v.lava as f64, v.z as f64);
+            let far = (at.x - cam.x).hypot(at.z - cam.z);
+            // Some smoke more than others.
+            let much = 0.55 + 0.4 * (at.x * 0.0618034 + at.z * 0.0414214).rem_euclid(1.0);
+            let plume = Plume {
+                at,
+                wide: v.pool() as f64,
+                thick: much * ((FAR - far) / (FAR - FADE)).clamp(0.0, 1.0),
+            };
+            (far, plume)
+        })
+        .filter(|(_, p)| p.thick > 0.0)
+        .collect();
+    out.sort_by(|a, b| a.0.total_cmp(&b.0));
+    out.into_iter().take(PLUMES).map(|(_, p)| p).collect()
 }
 
 /// The peaks found so far, by cell; none where the land has none.
@@ -147,11 +182,17 @@ mod tests {
     /// them, and no more of them than the shader takes.
     #[test]
     fn caps_stand_over_peaks() {
-        let cam = DVec3::new(150_000.0, 2182.0, 170_000.0);
+        let cam = DVec3::new(-111_600.0, 2182.0, -82_500.0);
         let mut peaks = Peaks::default();
         let mut caps = Vec::new();
         for _ in 0..700 {
             caps = peaks.caps(55, cam, 100.0);
+        }
+        // (They come and go.)
+        for k in 0..20 {
+            if caps.is_empty() {
+                caps = peaks.caps(55, cam, 130.0 * k as f64);
+            }
         }
         assert!(!caps.is_empty() && caps.len() <= MOST, "{}", caps.len());
         for c in &caps {

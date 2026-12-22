@@ -376,6 +376,99 @@ fn caps(dir: vec3<f32>, scene: f32, jitter: f32, light: Light) -> Laid {
     return out;
 }
 
+// How tall volcanoes' smoke stands.
+const PLUME_TALL = 9500.0;
+
+// Where the middle of a plume is, `h` over its foot: carried off by the
+// wind, the more the higher.
+fn plume_middle(h: f32) -> vec2<f32> {
+    let u = h / PLUME_TALL;
+    return vec2(WIND_ACROSS.y, -WIND_ACROSS.x) * PLUME_TALL * (0.12 * u + 0.62 * u * u);
+}
+
+// Smoke standing over volcanoes: billows rolling up out of the crater,
+// widening and leaning with the wind, and thinning out at the top.
+fn plumes(dir: vec3<f32>, scene: f32, jitter: f32, light: Light) -> Laid {
+    var out = Laid(vec3(0.0), 1.0);
+    for (var i = 0; i < 6; i++) {
+        let foot = layers.plumes[i];
+        // (Its width goes in with how thick it is: 1 a unit, and under 1.)
+        let wide = floor(foot.w);
+        let thick = foot.w - wide;
+        if thick <= 0.0 {
+            continue;
+        }
+        // A ball round all of it, and then the heights it's between.
+        let top = plume_middle(PLUME_TALL);
+        let mid = foot.xyz + 0.5 * vec3(top.x, PLUME_TALL, top.y);
+        let reach = 0.5 * length(vec3(top.x, PLUME_TALL, top.y)) + 2200.0;
+        let b = dot(mid, dir);
+        let disc = b * b - dot(mid, mid) + reach * reach;
+        if disc <= 0.0 {
+            continue;
+        }
+        var t0 = max(b - sqrt(disc), 0.0);
+        var t1 = min(b + sqrt(disc), scene);
+        if abs(dir.y) > 1e-4 {
+            let ta = foot.y / dir.y;
+            let tb = (foot.y + PLUME_TALL) / dir.y;
+            t0 = max(t0, min(ta, tb));
+            t1 = min(t1, max(ta, tb));
+        }
+        if t1 <= t0 {
+            continue;
+        }
+        let step = (t1 - t0) / 40.0;
+        let night = 1.0 - smoothstep(0.0, 0.5, length(g.sun.xyz));
+        var laid = Laid(vec3(0.0), 1.0);
+        var gone = 0.0;
+        for (var k = 0; k < 40; k++) {
+            let t = t0 + (f32(k) + jitter) * step;
+            let q = dir * t - foot.xyz;
+            let u = q.y / PLUME_TALL;
+            if u <= 0.0 || u >= 1.0 {
+                continue;
+            }
+            let off = q.xz - plume_middle(q.y);
+            let wd = wide * 0.75 + PLUME_TALL * (0.05 * sqrt(u) + 0.15 * u);
+            let rr = length(off) / wd;
+            if rr >= 1.35 {
+                continue;
+            }
+            // Rolling up with it: big billows, and smaller on them.
+            let up = vec3(0.0, layers.sun_at.w, 0.0);
+            let s = q / PUFF_TILE;
+            let big = puff_at(s * vec3(1.5, 1.1, 1.5) - up * 1.0).r;
+            let small = puff_at(s * vec3(4.3, 3.6, 4.3) - up * 3.0).r;
+            let ragged = (big - 0.5) * 1.5 + (small - 0.5) * 0.7;
+            let d = smoothstep(0.0, 0.45, 1.0 - rr + ragged - 0.45 * u) * thick
+                * (1.0 - smoothstep(0.35, 1.0, u)) * smoothstep(0.0, 0.02, u);
+            if d <= 0.003 {
+                continue;
+            }
+            let a = 1.0 - exp(-d * step * 0.0045);
+            // Lit on the side of the light, and by the lava at its foot.
+            let side = dot(vec3(off.x, 0.35 * wd, off.y) / wd, light.to);
+            let sun = light.colour * (0.3 + 0.7 * min(light.ahead, 1.5)) * clamp(0.42 + 0.5 * side + 0.5 * (small - 0.5), 0.08, 1.0);
+            let own = mix(vec3(0.36, 0.33, 0.32), vec3(0.72, 0.71, 0.72), smoothstep(0.0, 0.6, u));
+            let embers = vec3(1.0, 0.28, 0.05) * exp(-q.y / 420.0) * (0.35 + 0.65 * night) * (0.5 + big);
+            laid.col += laid.trans * a * (own * (sun + light.sky * 0.75) + embers);
+            gone += laid.trans * a * t;
+            laid.trans *= 1.0 - a;
+            if laid.trans < 0.02 {
+                break;
+            }
+        }
+        let seen = 1.0 - laid.trans;
+        if seen > 0.0 {
+            laid.col = mix(laid.col, light.haze * seen, lost(gone / seen));
+        }
+        // Nearest first.
+        out = over(out, laid);
+    }
+    return out;
+}
+
 // Across the wind (x, z): `weather::WIND` turned a quarter, a unit long.
 const WIND_ACROSS = vec2(-0.327, 0.945);
 
@@ -624,7 +717,7 @@ fn fs_main(in: CloudOut) -> Found {
     let up = dir.y > 0.0;
     // Nearest first: the caps are under the heaps, the sheets over them.
     var out = curtains(dir, scene, jitter, light);
-    let low = caps(dir, scene, jitter, light);
+    let low = over(plumes(dir, scene, jitter, light), caps(dir, scene, jitter, light));
     if g.cloud_cam.y < CLOUD_BASE {
         out = over(out, low);
     }

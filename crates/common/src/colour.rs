@@ -628,7 +628,7 @@ pub const RED_SAND: Colour = Colour(110);
 pub enum Finish {
     /// Smooth and shiny.
     Gloss,
-    /// Fine-grained and dull: sand, soil, snow, ash.
+    /// Fine-grained and dull: sand, soil, ash.
     Grainy,
     /// Hewn: rock.
     Stone,
@@ -646,12 +646,16 @@ pub enum Finish {
     Metal,
     /// Polished stone or ice: shinier than plastic.
     Polished,
+    /// Bright, soft and glittering.
+    Snow,
+    /// Rendered and weathered: walls.
+    Plaster,
 }
 
 /// The finish of bricks of this colour.
 pub fn finish(c: Colour) -> Finish {
     match c {
-        SAND | RED_SAND | SOIL | SNOW | ASH | ASPHALT | CINDER | SCORCHED => Finish::Grainy,
+        SAND | RED_SAND | SOIL | ASH | ASPHALT | CINDER | SCORCHED => Finish::Grainy,
         ROCK | ROCK_LIGHT | BASALT | SANDSTONE | LAVA_CRUST => Finish::Stone,
         BARK | BARK_DARK => Finish::Bark,
         BIRCH => Finish::Birch,
@@ -662,6 +666,8 @@ pub fn finish(c: Colour) -> Finish {
         | LEAF_YELLOW | LEAF_CORAL | LEAF_PALE => Finish::Leaf,
         GOLD | COPPER | METAL => Finish::Metal,
         OBSIDIAN | ICE => Finish::Polished,
+        SNOW => Finish::Snow,
+        WHITE | LIGHT_GREY | DARK_GREY | TAN | DARK_TAN | CREAM | SAND_GREEN => Finish::Plaster,
         _ => Finish::Gloss,
     }
 }

@@ -18,7 +18,7 @@ use glam::{I64Vec3, IVec3};
 use super::biome::Biome;
 use super::features::{Build, Piece, palm};
 use super::kept::Map;
-use super::noise::{hash2, mix};
+use super::noise::{fbm2, hash2, mix};
 use super::structures::{CELL, Tree, column_top, kept_clear};
 use super::{BEACH_HEIGHT, COURSE, PLATE, SEA_LEVEL, STUD, WorldGen};
 use crate::colour;
@@ -28,8 +28,9 @@ use crate::shape::Colour;
 const SALT: u64 = 0x9e0f_0000_0000_0051;
 /// A plot's side, in studs: a cell holds 2 × 2.
 const PLOT: i64 = 16;
-/// Nothing grows on ground higher than this, in units.
-const TREE_LINE: i64 = super::relief::ROCK_LINE;
+const PINES_SALT: u64 = 0x9e0f_0000_0000_0052;
+/// Where the snow has pine woods: (wavelength, amplitude).
+const PINES: &[(f64, f64)] = &[(7000.0, 1.0), (2100.0, 0.5)];
 /// Vines end at least this far above the ground under them.
 const VINE_GAP: i64 = 2 * COURSE;
 /// A vine's length.
@@ -52,12 +53,29 @@ fn rnd(h: u64, k: u64) -> u64 {
     mix(h ^ k.wrapping_mul(0x9e37_79b9_7f4a_7c15))
 }
 
-/// Whether `biome` grows groves.
-pub fn wooded(biome: Biome) -> bool {
-    matches!(
-        biome,
-        Biome::Forest | Biome::Jungle | Biome::Rainforest | Biome::Taiga | Biome::Autumn
-    )
+/// The biome whose grove grows in structure cell (cx, cz), if one does.
+pub fn wooded(wg: &WorldGen, cx: i64, cz: i64) -> Option<Biome> {
+    let (x, z) = (cx * CELL + CELL / 2, cz * CELL + CELL / 2);
+    let biome = wg.biome(x, z);
+    let grows = match biome {
+        Biome::Forest | Biome::Jungle | Biome::Rainforest | Biome::Taiga | Biome::Autumn => true,
+        // Pine woods here and there in the snow.
+        Biome::Snowy => {
+            let at = fbm2(mix(wg.seed ^ PINES_SALT), x as f64, z as f64, PINES);
+            at > 0.06
+        }
+        _ => false,
+    };
+    grows.then_some(biome)
+}
+
+/// Nothing grows on ground higher than this, in units: conifers the
+/// highest.
+fn tree_line(biome: Biome) -> i64 {
+    match biome {
+        Biome::Snowy | Biome::Taiga => 1750,
+        _ => super::relief::ROCK_LINE,
+    }
 }
 
 /// The grove in structure cell (cx, cz): empty outside the wooded biomes.
@@ -116,10 +134,9 @@ impl Taken {
 fn plan(wg: &WorldGen, cx: i64, cz: i64) -> Grove {
     let mut grove = Grove::default();
     let (x0, z0) = (cx * CELL, cz * CELL);
-    let biome = wg.biome(x0 + CELL / 2, z0 + CELL / 2);
-    if !wooded(biome) || kept_clear(wg, cx, cz) {
+    let Some(biome) = wooded(wg, cx, cz).filter(|_| !kept_clear(wg, cx, cz)) else {
         return grove;
-    }
+    };
     let h = hash2(wg.seed ^ SALT, cx, cz);
     let mut taken = Taken {
         x0,
@@ -150,6 +167,10 @@ fn plan(wg: &WorldGen, cx: i64, cz: i64) -> Grove {
                 0..80 => Kind::Spruce,
                 _ => continue,
             },
+            Biome::Snowy => match hp % 100 {
+                0..55 => Kind::Spruce,
+                _ => continue,
+            },
             Biome::Jungle => match hp % 100 {
                 0..80 => Kind::Jungle,
                 80..92 => Kind::Palm,
@@ -161,7 +182,7 @@ fn plan(wg: &WorldGen, cx: i64, cz: i64) -> Grove {
                 _ => continue,
             },
         };
-        if let Some((mut tree, mut pieces, used)) = tree(wg, kind, plot, hp) {
+        if let Some((mut tree, mut pieces, used)) = tree(wg, biome, kind, plot, hp) {
             for p in &mut pieces {
                 p.3 = dressed(biome, hp, p.3);
             }
@@ -201,7 +222,7 @@ fn dressed(biome: Biome, h: u64, c: Colour) -> Colour {
             ];
             TURNED[(rnd(h, 900) % 4) as usize][k]
         }
-        (Biome::Taiga, Some(1)) => colour::SNOW,
+        (Biome::Taiga | Biome::Snowy, Some(1)) => colour::SNOW,
         _ => c,
     }
 }
@@ -235,6 +256,7 @@ type Used = Vec<(i64, i64, i64, i64)>;
 /// A tree of `kind` somewhere in the plot at `(px, pz)`, if it fits.
 fn tree(
     wg: &WorldGen,
+    biome: Biome,
     kind: Kind,
     (px, pz): (i64, i64),
     h: u64,
@@ -249,7 +271,7 @@ fn tree(
     if kind == Kind::Palm {
         palm(wg, &mut b, (tx - 3 * STUD, tz - 3 * STUD), h)?;
         let g = b.out[0].0.y;
-        if !(SEA_LEVEL + BEACH_HEIGHT..=TREE_LINE).contains(&g)
+        if !(SEA_LEVEL + BEACH_HEIGHT..=tree_line(biome)).contains(&g)
             || wg.by_river_any(tx, tz, 2)
             || !clear(wg, &b.out)
         {
@@ -273,7 +295,9 @@ fn tree(
         .map(|(i, j)| column_top(wg, tx + i * STUD, tz + j * STUD))
         .max()
         .expect("a trunk has columns");
-    if !(SEA_LEVEL + BEACH_HEIGHT..=TREE_LINE).contains(&ground) || wg.by_river_any(tx, tz, tw) {
+    if !(SEA_LEVEL + BEACH_HEIGHT..=tree_line(biome)).contains(&ground)
+        || wg.by_river_any(tx, tz, tw)
+    {
         return None;
     }
     // A giant's trunk is round: its corners rest on nothing.
@@ -650,7 +674,7 @@ fn undergrowth(wg: &WorldGen, biome: Biome, h: u64, taken: &mut Taken, out: &mut
                 ("bush", 2, colour::DARK_RED),
             ],
         ),
-        Biome::Taiga => (
+        Biome::Taiga | Biome::Snowy => (
             5,
             &[
                 ("fern", 2, colour::DARK_GREEN),
@@ -702,7 +726,7 @@ fn undergrowth(wg: &WorldGen, biome: Biome, h: u64, taken: &mut Taken, out: &mut
             *tops.iter().max().expect("w > 0"),
         );
         if g - lo > PLATE
-            || !(SEA_LEVEL + BEACH_HEIGHT..=TREE_LINE).contains(&g)
+            || !(SEA_LEVEL + BEACH_HEIGHT..=tree_line(biome)).contains(&g)
             || wg.by_river_any(x, z, w)
         {
             continue;

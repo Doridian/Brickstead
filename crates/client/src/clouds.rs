@@ -36,6 +36,7 @@ struct Layers {
     counts: [f32; 4],
     caps: [[f32; 4]; peaks::MOST],
     sizes: [[f32; 4]; peaks::MOST],
+    plumes: [[f32; 4]; peaks::PLUMES],
 }
 
 /// How wide the aurora's pattern is before it repeats, as in clouds.wgsl,
@@ -493,7 +494,8 @@ impl Clouds {
                 sun_at[0],
                 sun_at[1],
                 if self.rays_show { rays } else { 0.0 },
-                0.0,
+                // Smoke rolls up 110 units a second.
+                turn(110.0 / PUFF_TILE),
             ],
             counts: [
                 view.caps.len() as f32,
@@ -503,6 +505,7 @@ impl Clouds {
             ],
             caps: [[0.0; 4]; peaks::MOST],
             sizes: [[0.0; 4]; peaks::MOST],
+            plumes: [[0.0; 4]; peaks::PLUMES],
         };
         // Overcast swallows them, and rain.
         let clear = (1.0 - smoothstep(0.75, 0.92, view.here[0])) * (1.0 - view.here[1]);
@@ -510,6 +513,12 @@ impl Clouds {
             let at = (cap.at - cam).as_vec3();
             out.caps[i] = [at.x, at.y, at.z, cap.thick as f32 * clear];
             out.sizes[i] = [cap.wide as f32, cap.tall as f32, cap.shape as f32, 0.0];
+        }
+        for (to, plume) in out.plumes.iter_mut().zip(&view.plumes) {
+            let at = (plume.at - cam).as_vec3();
+            // (How thick goes in the fraction: `plumes` in clouds.wgsl.)
+            let w = plume.wide.floor() as f32 + plume.thick.clamp(0.0, 0.99) as f32;
+            *to = [at.x, at.y, at.z, w];
         }
         queue.write_buffer(&self.layers, 0, bytemuck::bytes_of(&out));
     }

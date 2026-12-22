@@ -434,7 +434,7 @@ fn colour(in: VsOut) -> vec3<f32> {
         return fogged_glow(lapped(col * (1.05 + 0.15 * n.y), in.rel, in.side, footprint), in.rel);
     }
     // Its finish (far terrain's too coarse for any).
-    var skin = Skin(vec3(0.0), 1.0, 0.0, 1.0, 0.0, 0.0);
+    var skin = Skin(vec3(0.0), 1.0, 0.0, 1.0, 0.0, 0.0, 0.0);
     var tip = n;
     if in.scale <= 1.0 {
         let own = face_normal(face);
@@ -477,11 +477,12 @@ fn fs_glass(in: VsOut) -> @location(0) vec4<f32> {
     }
     let through = through_water(in.rel, in.clip.xy);
     if kind == ICE_COLOUR {
+        let aside = through_ice(in.rel, in.normal, footprint, in.clip.xy) * (1.0 - haze(in.rel));
         if in.face_edges_colour.x == 2u && in.scale == 1.0 {
             let i = ice(in.rel, light_at(in.rel, in.normal, in.origin), footprint);
-            return vec4(fogged(i.rgb, in.rel), 1.0) * i.a * through;
+            return vec4(fogged(i.rgb, in.rel) * i.a + aside * (1.0 - i.a), i.a) * through;
         }
-        return vec4(c, 1.0) * 0.5 * through;
+        return vec4(c * 0.5 + aside * 0.5, 0.5) * through;
     }
     let size = in.size;
     let edges = in.face_edges_colour.y;
@@ -510,10 +511,8 @@ fn fs_crystal(in: VsOut) -> @location(0) vec4<f32> {
     if !is_crystal(base) || blended_out(in.side, in.rel, in.clip.xy) {
         discard;
     }
-    let d = edge_distance(in.local, in.size, in.face_edges_colour.y);
-    // (Faint: these are only where one brick ends and the next begins.)
-    let ridge = 0.3 * (1.0 - smoothstep(0.0, 0.3 + aa, d));
-    return vec4(fogged_glow(crystal(base.rgb, in.rel, in.normal, ridge, max(footprint, aa), in.clip.xy), in.rel), 1.0);
+    // (No lines where one brick ends and the next begins: it's one crystal.)
+    return vec4(fogged_glow(crystal(base.rgb, in.rel, in.normal, 0.0, max(footprint, aa), in.clip.xy), in.rel), 1.0);
 }
 
 // ---------------------------------------------------------------------------
@@ -606,6 +605,20 @@ fn fs_water(in: VsOut, @builtin(front_facing) front: bool) -> WaterOut {
             f = lava(in, contact, footprint);
         } else {
             f = aether(in, footprint);
+            // Hanging overhead, what it hangs from shows bent through it.
+            if in.face_edges_colour.x == 3u && g.refract.x > 0.5 {
+                let xz = in.rel.xz + g.water.yz;
+                let e = 4.0;
+                let w = aether_swell(xz).xy * 1.6 * in.waters.y + vec2(
+                    tiled_noise(xz + vec2(e, 0.0), 260.0) - tiled_noise(xz - vec2(e, 0.0), 260.0),
+                    tiled_noise(xz + vec2(0.0, e), 260.0) - tiled_noise(xz - vec2(0.0, e), 260.0),
+                ) * 0.5 * (1.0 - smoothstep(4.0, 25.0, footprint));
+                let n = normalize(vec3(w.x, -1.0, w.y));
+                let z = textureLoad(scene_depth, vec2<i32>(in.clip.xy), 0);
+                let ray = length(in.rel) / view_depth(in.clip.z);
+                let deep = clamp((view_depth(z) - view_depth(in.clip.z)) * ray, 0.0, 160.0);
+                f = vec4(f.rgb + bent_scene(in.rel, n, deep, in.clip.xy) * (1.0 - f.a) * (1.0 - haze(in.rel)), f.a);
+            }
         }
         // (Under 0: it's lava, and the air over it hot. `heat.wgsl`)
         return WaterOut(f, vec4(length(in.rel), select(1.0 - f.a, -1.0, kind == LAVA_COLOUR), 0.0, 0.0));

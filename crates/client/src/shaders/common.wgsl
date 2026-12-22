@@ -1474,7 +1474,7 @@ fn glass(c: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, edge: f32, out: vec3<f32>, 
             * length(g.sun.xyz) * sunlight(rel, n) * clear;
     }
     let keep = (1.0 - GLASS_ALPHA) * (1.0 - mirror);
-    let over = c * GLASS_ALPHA * (1.0 - mirror) + seen * mirror + lit + (behind - straight) * keep * 0.9;
+    let over = c * GLASS_ALPHA * (1.0 - mirror) + seen * mirror + lit + (behind - straight) * keep * 0.9 * scene_beyond(rel, pix).y;
     let shown = through_water(rel, pix);
     return vec4(over * shown, (1.0 - keep) * shown);
 }
@@ -1490,8 +1490,18 @@ fn crystal(base: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ridge: f32, footprint:
     // Its face isn't quite flat: each shard lies its own way.
     let front = shard(at);
     let tilt = vec3(front.x, front.y, fract(front.x * 5.3 + front.y)) - 0.5;
-    let nn = normalize(n + tilt * 0.34 * seen);
+    // Grown in fine steps along it, with milky veins and specks inside.
+    let up = vec2(at.x + at.z, at.y);
+    let fine = 1.0 - smoothstep(0.4, 2.0, footprint);
+    let steps = tiled_noise(vec2(9.0 * up.x, up.y), 420.0) - 0.5;
+    let rough = tiled_noise(up, 900.0) - 0.5;
+    let nn = normalize(n + tilt * 0.34 * seen + vec3(steps, 0.4 * rough, -steps) * 0.16 * fine);
     let bent = refract(view, nn, 0.64);
+    let inside = up + vec2(bent.x + bent.z, bent.y) * 9.0;
+    let warp = vec2(tiled_noise(inside, 130.0), tiled_noise(inside + 700.0, 130.0)) * 40.0;
+    let vein = (1.0 - smoothstep(0.0, 0.05, abs(tiled_noise(inside + warp, 210.0) - 0.5))) * smoothstep(0.35, 0.75, tiled_noise(inside, 95.0));
+    let milk = smoothstep(0.55, 0.95, tiled_noise(inside - warp, 160.0));
+    let specks = smoothstep(0.93, 0.99, tiled_noise(inside, 2600.0)) * fine;
     // Where the view comes out again, by colour.
     let deep = mix(16.0, 34.0, front.y);
     let behind = vec3(
@@ -1510,6 +1520,9 @@ fn crystal(base: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ridge: f32, footprint:
     let phase = TAU * (back.y + g.water.x * (40.0 + floor(back.y * 5.0) * 8.0) / CLOCK);
     let glint = smoothstep(0.93, 0.96, back.x) * seen * (0.5 + 0.5 * sin(phase));
     c += base * (0.05 + 0.42 * plane * plane * plane) * (0.55 + 0.4 * g.refract.z) + (base + 0.12) * glint * 0.45;
+    let clouded = clamp(0.42 * vein + 0.34 * milk, 0.0, 1.0) * seen;
+    c = mix(c, (base * 0.75 + 0.18) * (0.25 + 0.75 * g.refract.z), clouded * 0.55) + (base + 0.3) * specks * 0.4;
+    c *= 1.0 + 0.22 * steps * fine;
     // The sky off its face, and a bright streak or two as from windows.
     let slant = 0.05 + 0.95 * pow(1.0 - abs(dot(view, nn)), 5.0);
     let refl = reflect(view, nn);
@@ -1528,6 +1541,86 @@ fn crystal(base: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ridge: f32, footprint:
 // Ice, near and far the same: frosted in patches, with pale cracks through
 // it, and shining. The alpha is how much of it shows over what's under it:
 // all of it by where far terrain takes over, which shows nothing below.
+// The plate of ice (x, z) is in: two numbers of its own, and how near it is
+// to the line where it meets the next, 0 to 1.
+fn plates_of_ice(xz: vec2<f32>) -> vec3<f32> {
+    let n = 420.0;
+    let p = xz * (n / WAVE_PERIOD);
+    let c = floor(p);
+    var near = 9.0;
+    var next = 9.0;
+    var own = vec2(0.0);
+    for (var j = -1; j <= 1; j++) {
+        for (var i = -1; i <= 1; i++) {
+            let o = c + vec2(f32(i), f32(j));
+            let cell = o - n * floor(o / n);
+            let h = vec2(cell_hash(cell + 7.0), cell_hash(cell + 91.0));
+            let d = length(o + h - p);
+            if d < near {
+                next = near;
+                near = d;
+                own = h;
+            } else if d < next {
+                next = d;
+            }
+        }
+    }
+    return vec3(own, 1.0 - smoothstep(0.0, 0.09, next - near));
+}
+
+// How far what's under ice is thrown aside at `rel`, as light to add where
+// it's seen through: each of the plates it froze in leans its own way, and
+// all of it is wavy.
+fn through_ice(rel: vec3<f32>, n: vec3<f32>, footprint: f32, pix: vec2<f32>) -> vec3<f32> {
+    let at = rel + vec3(g.water.y, g.refract.y, g.water.z);
+    let xz = select(at.xz, vec2(at.x + at.z, at.y), abs(n.y) < 0.5);
+    let lean = plates_of_ice(xz).xy - 0.5;
+    let e = 3.0;
+    let wave = vec2(
+        tiled_noise(xz + vec2(e, 0.0), 420.0) - tiled_noise(xz - vec2(e, 0.0), 420.0),
+        tiled_noise(xz + vec2(0.0, e), 420.0) - tiled_noise(xz - vec2(0.0, e), 420.0),
+    );
+    let k = (lean * 0.34 + wave * 0.75) * (1.0 - smoothstep(3.0, 14.0, footprint));
+    let tipped = normalize(n + select(vec3(k.x, 0.0, k.y), vec3(k.x, k.y, -k.x), abs(n.y) < 0.5));
+    let far = scene_beyond(rel, pix);
+    return bent_scene(rel, tipped, min(far.x, 45.0), pix) * far.y;
+}
+
+// How far behind `rel` the scene is, and how much of it the water in front
+// of that lets through (the scene's as it is without any).
+fn scene_beyond(rel: vec3<f32>, pix: vec2<f32>) -> vec2<f32> {
+    let dist = length(rel);
+    let z = textureLoad(scene_depth, vec2<i32>(pix), 0);
+    let end = min(view_depth(z) * dist / (g.view_proj * vec4(rel, 1.0)).w, 1e5);
+    return vec2(max(end - dist, 0.0), through_water(rel / max(dist, 1e-3) * end, pix));
+}
+
+// What's behind a see-through face, bent by it, over what's there straight
+// on (which is what's been drawn). It's `deep` behind.
+fn bent_scene(rel: vec3<f32>, n: vec3<f32>, deep: f32, pix: vec2<f32>) -> vec3<f32> {
+    let view = normalize(rel);
+    let bent = refract(view, n, 0.75);
+    let own = vec2<i32>(pix);
+    let shift = pixel_of(rel + bent * deep) - pixel_of(rel + view * deep);
+    let to = clamp(own + shift, vec2(0), vec2<i32>(g.screen.xy) - 1);
+    // (Not what's in front of it.)
+    let far = textureLoad(scene_depth, to, 0);
+    if far > 0.0 && view_depth(far) <= (g.view_proj * vec4(rel, 1.0)).w {
+        return vec3(0.0);
+    }
+    return textureLoad(scene_colour, to, 0).rgb - textureLoad(scene_colour, own, 0).rgb;
+}
+
+// A stud of ice, lit as `c`: it stands on more ice, which has already hidden
+// or bent most of what's under it.
+fn ice_stud(c: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, pix: vec2<f32>) -> vec4<f32> {
+    let view = normalize(rel);
+    let slant = pow(clamp(1.0 - abs(dot(view, n)), 0.0, 1.0), 4.0);
+    let a = 0.24 + 0.4 * slant;
+    let shown = through_water(rel, pix);
+    return vec4(mix(c, sky_along(reflect(view, n)), 0.6 * slant) * a, a) * shown;
+}
+
 fn ice(rel: vec3<f32>, light: vec4<f32>, footprint: f32) -> vec4<f32> {
     let xz = rel.xz + g.water.yz;
     let wide = tiled_noise(xz, 37.0);
@@ -1559,7 +1652,11 @@ fn ice(rel: vec3<f32>, light: vec4<f32>, footprint: f32) -> vec4<f32> {
     c = mix(c, sky_along(refl), slant);
     let towards = max(dot(refl, normalize(g.sun_dir.xyz)), 0.0);
     c += (vec3(3.0) * pow(towards, 500.0) + vec3(0.35) * pow(towards, 40.0)) * length(g.sun.xyz) * shine;
-    let near = max(0.5 + 0.35 * frost, max(cracks, slant));
+    // The plates it froze in, each turned its own way, throw the light about.
+    let plate = plates_of_ice(xz);
+    let clean = (1.0 - 0.7 * frost) * (1.0 - smoothstep(3.0, 14.0, footprint));
+    c *= 1.0 + (0.34 * (plate.x - 0.5) + 0.3 * plate.z) * clean;
+    let near = max(0.42 + 0.43 * frost, max(cracks, slant));
     return vec4(c, mix(near, 1.0, nearly_far(rel)));
 }
 
@@ -1587,6 +1684,8 @@ struct Skin {
     mirror: f32,
     // 1 for metal, whose reflections have its colour.
     metal: f32,
+    // 1 for snow, which passes light on through itself, and glitters.
+    snow: f32,
 };
 
 const GRAINY = 1u;
@@ -1598,6 +1697,8 @@ const TURF = 6u;
 const LEAF = 7u;
 const METAL = 8u;
 const POLISHED = 9u;
+const SNOWY = 10u;
+const PLASTER = 11u;
 
 // How much the seams between bricks of finish `kind` show, of plastic's:
 // leaves grow over them.
@@ -1690,7 +1791,7 @@ fn leaves(p: vec2<f32>) -> vec3<f32> {
 // same frame is `n`; `grain` is the axis its grain runs along (0 y, 1 x,
 // 2 z) and `px` a pixel's size there.
 fn skin_at(kind: u32, at: vec3<f32>, n: vec3<f32>, grain: u32, px: f32) -> Skin {
-    var s = Skin(vec3(0.0), 1.0, 0.0, 20.0, 0.0, 0.0);
+    var s = Skin(vec3(0.0), 1.0, 0.0, 20.0, 0.0, 0.0, 0.0);
     // Grained ones are worked out as if theirs ran along y.
     var p = at;
     var m = n;
@@ -1818,9 +1919,47 @@ fn skin_at(kind: u32, at: vec3<f32>, n: vec3<f32>, grain: u32, px: f32) -> Skin 
             s.tight = 160.0;
             s.mirror = 0.1;
         }
+        case SNOWY: {
+            let a = shows(1.2, px);
+            let b = shows(6.0, px);
+            if b > 0.0 {
+                let fine = lumps(at * 1.1);
+                let wide = lumps(at * 0.2 + 40.0);
+                slope = fine.yzw * 0.12 * a + wide.yzw * 0.13 * b;
+                s.tone = 1.0 + 0.025 * fine.x * a + 0.02 * wide.x * b;
+            }
+            s.snow = 1.0;
+        }
+        case PLASTER: {
+            let a = shows(1.0, px);
+            let b = shows(5.0, px);
+            let c = shows(26.0, px);
+            if c > 0.0 {
+                // Trowelled, sandy up close, and streaked where rain has run
+                // down it.
+                let fine = lumps(at * 1.5);
+                let wide = lumps(at * vec3(0.33, 0.26, 0.33) + 11.0);
+                let run = lumps(at * vec3(0.16, 0.018, 0.16) + 5.0);
+                let blot = lumps(at * 0.05 + 23.0);
+                slope = fine.yzw * 0.13 * a + wide.yzw * 0.10 * b;
+                s.tone = 1.0 + 0.05 * fine.x * a + 0.045 * wide.x * b
+                    + (0.05 * blot.x - 0.1 * smoothstep(0.1, 0.75, run.x) * (1.0 - end)) * c;
+            }
+            s.gloss = 0.1;
+            s.tight = 18.0;
+        }
         default: {
-            // Plain plastic.
+            // Plain plastic, never moulded quite flat, scuffed here and there.
+            let a = shows(1.0, px);
+            let b = shows(9.0, px);
             s.gloss = 0.3;
+            if b > 0.0 {
+                let fine = lumps(at * 1.8);
+                let wide = lumps(at * 0.13 + 7.0);
+                slope = fine.yzw * 0.035 * a + wide.yzw * 0.045 * b;
+                s.tone = 1.0 + 0.02 * fine.x * a + 0.035 * wide.x * b;
+                s.gloss = 0.3 - 0.1 * smoothstep(0.0, 0.7, wide.x) * b;
+            }
             s.tight = 48.0;
             s.mirror = 0.03;
         }
@@ -1841,6 +1980,32 @@ fn tipped(n: vec3<f32>, slope: vec3<f32>) -> vec3<f32> {
 
 // The colour `base`, of finish `s`, lit: `n` is the way it faces with its
 // relief, `flat_n` without, which is what shadows go by.
+// What snow has over other ground: light from the sky and off the snow round
+// it, bluer in its shade, and crystals that catch the sun or the moon.
+fn snow_light(rel: vec3<f32>, n: vec3<f32>, flat_n: vec3<f32>, sky: f32, sun: f32, round: f32) -> vec3<f32> {
+    let up = clamp(g.sun.y, 0.0, 1.0) * length(g.sun.xyz);
+    // The less a face sees of the sky, the more it does of the ground.
+    let side = 0.5 - 0.5 * flat_n.y;
+    let bounced = (0.10 + 0.34 * side) * round * round * (g.sun.w * vec3(0.82, 0.93, 1.12) + 0.45 * up * g.sunset.rgb * sky);
+    let dist = length(rel);
+    let near = 1.0 - smoothstep(250.0, 700.0, dist);
+    if near <= 0.0 || sky < 0.5 {
+        return bounced;
+    }
+    // Specks the size of a pixel or so, each facing some way of its own:
+    // lit when that's half way between the eye and the light.
+    let at = rel + vec3(g.water.y, g.refract.y, g.water.z);
+    let size = exp2(ceil(log2(max(dist * 0.0035, 0.35))));
+    let c = floor(at / size);
+    let h = lump(c);
+    let k = vec3(h, lump(c + 57.0), lump(c + 131.0)) - 0.5;
+    let own = normalize(n + 1.5 * k);
+    let lit = select(g.moon.xyz * 0.3, normalize(g.sun_dir.xyz), g.sun_dir.y > 0.0);
+    let half_way = normalize(normalize(lit) - rel / max(dist, 1e-3));
+    let strength = select(0.35 * g.moon.w, 2.6 * sun * length(g.sun.xyz), g.sun_dir.y > 0.0);
+    return bounced + vec3(strength * near) * smoothstep(0.965, 0.995, dot(own, half_way));
+}
+
 fn lit_surface(dry: vec3<f32>, dry_n: vec3<f32>, flat_n: vec3<f32>, rel: vec3<f32>, light: vec4<f32>, skin: Skin) -> vec3<f32> {
     let sky = light.x;
     var base = dry;
@@ -1873,7 +2038,10 @@ fn lit_surface(dry: vec3<f32>, dry_n: vec3<f32>, flat_n: vec3<f32>, rel: vec3<f3
     let glow = glow_of(light) * washed;
     // (Relief faces the lamps, wherever they are, more or less.)
     let relief = 1.0 + 0.5 * (dot(n, flat_n) - 1.0);
-    let diffuse = base * s.tone * (sky_light + 0.85 * sun * max(dot(n, g.sun.xyz), 0.0) * g.sunset.rgb + DARK + glow * relief);
+    var diffuse = base * s.tone * (sky_light + 0.85 * sun * max(dot(n, g.sun.xyz), 0.0) * g.sunset.rgb + DARK + glow * relief);
+    if s.snow > 0.0 {
+        diffuse += base * s.tone * snow_light(rel, n, flat_n, sky, sun, round) * s.snow;
+    }
     // Far terrain has no shine to it: gone before it takes over.
     let shine = 1.0 - smoothstep(0.3 * g.lod_fade.x, 0.8 * g.lod_fade.x, length(rel));
     if s.gloss <= 0.0 || shine <= 0.0 {
@@ -1892,7 +2060,7 @@ fn lit_surface(dry: vec3<f32>, dry_n: vec3<f32>, flat_n: vec3<f32>, rel: vec3<f3
 }
 
 fn lit_colour(base: vec3<f32>, n: vec3<f32>, rel: vec3<f32>, light: vec4<f32>) -> vec3<f32> {
-    return lit_surface(base, n, n, rel, light, Skin(vec3(0.0), 1.0, 0.0, 1.0, 0.0, 0.0));
+    return lit_surface(base, n, n, rel, light, Skin(vec3(0.0), 1.0, 0.0, 1.0, 0.0, 0.0, 0.0));
 }
 
 // Which way a drawn vector points in the draw's own frame. (A turn of

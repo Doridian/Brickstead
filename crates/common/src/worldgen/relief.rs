@@ -3,7 +3,8 @@
 //! - **Mountain ranges.** A slow noise marks where ranges rise; inside
 //!   them, ridged noise (one less the size of a gradient noise, squared,
 //!   over four octaves) lifts sharp ridges and peaks up to about 40 m
-//!   above the land around.
+//!   above the land around. The ridges wander, the finer ones are lower on
+//!   steep slopes, and water has cut gullies down those (`gullies`).
 //! - **Cliffs.** In cliff country the land is cut into terraces: gently
 //!   tilted shelves between near-vertical faces, at a height step that
 //!   wanders between about 1.7 and 2.8 m. The faces follow the land's
@@ -23,7 +24,7 @@
 //! grass gives way to rock and then snow.
 
 use super::biome::Biome;
-use super::noise::{fbm2, gradient2, hash2, mix};
+use super::noise::{fbm2, gradient2, gradient2_slope, hash2, mix};
 use super::{COURSE, PLATE, SEA_LEVEL, STUD};
 use crate::colour;
 use crate::shape::Colour;
@@ -36,6 +37,9 @@ const WARP_SALT: u64 = 0x3a49_0000_0000_0065;
 const LIP_SALT: u64 = 0x1192_0000_0000_0066;
 const ARCH_SALT: u64 = 0xa7c4_0000_0000_0067;
 const LINE_SALT: u64 = 0x5e0a_0000_0000_0068;
+const BEND_SALT: u64 = 0xbe4d_0000_0000_0069;
+const GULLY_SALT: u64 = 0x6011_0000_0000_006a;
+const FLOOR_SALT: u64 = 0xf100_0000_0000_006b;
 
 /// Within this far of the origin the land stays as it was; past `WILD`
 /// the relief is at full strength.
@@ -48,7 +52,13 @@ const RANGES: &[(f64, f64)] = &[(26000.0, 1.0), (9000.0, 0.4)];
 const RIDGES: [(f64, f64); 4] = [(5600.0, 1.0), (2600.0, 0.5), (1150.0, 0.25), (480.0, 0.12)];
 /// A range's foothills rise this much, and its peaks this much more.
 const FOOTHILLS: f64 = 300.0;
-const PEAKS: f64 = 3700.0;
+const PEAKS: f64 = 4150.0;
+
+/// Ridges are drawn aside by up to this much (units), over this far.
+const BEND: f64 = 520.0;
+const BEND_OVER: f64 = 2300.0;
+/// Gullies: how far apart, and how deep on the steepest slopes.
+const GULLIES: [(f64, f64); 2] = [(620.0, 190.0), (230.0, 62.0)];
 
 /// Where cliff country is.
 const CLIFFS: &[(f64, f64)] = &[(12000.0, 1.0), (4000.0, 0.4)];
@@ -106,20 +116,76 @@ pub fn mountains(seed: u64, x: f64, z: f64) -> f64 {
     if range <= 0.0 {
         return 0.0;
     }
+    let bend = |k: u64| {
+        let s = mix((seed ^ BEND_SALT).wrapping_add(k));
+        BEND * gradient2(s, x / BEND_OVER, z / BEND_OVER)
+    };
+    let (bx, bz) = (x + bend(0), z + bend(1));
     let mut ridge = 0.0;
     let mut total = 0.0;
+    // Which way it rises (how much in a unit, as it stands at its highest).
+    let mut rise = (0.0, 0.0);
     for (i, &(wavelength, amplitude)) in RIDGES.iter().enumerate() {
-        let g = gradient2(
+        let (g, gx, gz) = gradient2_slope(
             mix((seed ^ RIDGE_SALT).wrapping_add(i as u64)),
-            x / wavelength,
-            z / wavelength,
+            bx / wavelength,
+            bz / wavelength,
         );
         let v = 1.0 - g.abs();
-        ridge += v * v * amplitude;
+        // What's steep has been worn smooth.
+        let worn = 1.0 / (1.0 + 0.5 * (rise.0 * rise.0 + rise.1 * rise.1));
+        let amplitude_here = if i < 2 { amplitude } else { amplitude * worn };
+        ridge += v * v * amplitude_here;
         total += amplitude;
+        let k = -2.0 * v * g.signum() * amplitude_here / wavelength * PEAKS;
+        rise = (rise.0 + gx * k, rise.1 + gz * k);
     }
     let ridge = ridge / total;
-    range * (FOOTHILLS + PEAKS * ridge * ridge)
+    let slope = (rise.0 * rise.0 + rise.1 * rise.1).sqrt();
+    // (The height goes with the ridge squared.)
+    let steep = smoothstep(0.25, 1.1, slope * 2.0 * ridge / total);
+    let cut = if steep > 0.0 {
+        steep * gullies(seed, x, z, (-rise.1 / slope, rise.0 / slope))
+    } else {
+        0.0
+    };
+    range * (FOOTHILLS + PEAKS * ridge * ridge - cut)
+}
+
+/// How deep the gullies running down the slope at (x, z) are there, where
+/// it's level along `along`. Each spot has furrows of its own, all straight
+/// down as the slope lies here, and a place is a blend of those round it: so
+/// they run on into each other, join and part as the slope turns.
+fn gullies(seed: u64, x: f64, z: f64, along: (f64, f64)) -> f64 {
+    let mut deep = 0.0;
+    for (i, &(apart, depth)) in GULLIES.iter().enumerate() {
+        let seed = mix((seed ^ GULLY_SALT).wrapping_add(i as u64));
+        let side = apart * 1.15;
+        let (cx, cz) = ((x / side).floor() as i64, (z / side).floor() as i64);
+        let (mut sum, mut weight) = (0.0, 0.0);
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                let h = hash2(seed, cx + dx, cz + dz);
+                let part = |k: u32| (h >> k & 0xffff) as f64 / 65536.0;
+                let ox = x - ((cx + dx) as f64 + part(0)) * side;
+                let oz = z - ((cz + dz) as f64 + part(16)) * side;
+                let near = 1.0 - (ox * ox + oz * oz) / (side * side);
+                if near <= 0.0 {
+                    continue;
+                }
+                let near = near * near;
+                // 0 along a crest between two, 1 down in one.
+                let turn = (ox * along.0 + oz * along.1) / apart + part(32);
+                let furrow = 1.0 - (2.0 * (turn - turn.floor()) - 1.0).abs();
+                sum += near * furrow * furrow * (3.0 - 2.0 * furrow);
+                weight += near;
+            }
+        }
+        if weight > 0.0 {
+            deep += depth * sum / weight.max(0.05);
+        }
+    }
+    deep
 }
 
 /// The land at height `h` cut into terraces where it's cliff country,
@@ -378,6 +444,23 @@ pub fn paint(seed: u64, biome: Biome, x: i64, y: i64, z: i64, g: Ground) -> Opti
     }
     if biome.frozen() && !g.rocky {
         return None;
+    }
+    // On level ground the bands would lie open as rings and swirls: it's
+    // strewn with one stone and another instead.
+    if (0..COURSE).contains(&g.steep) && g.depth < super::GRASS_DEPTH {
+        let blot = fbm2(
+            mix(seed ^ FLOOR_SALT),
+            x as f64,
+            z as f64,
+            &[(420.0, 1.0), (110.0, 0.6)],
+        );
+        return Some(if biome.sandy() {
+            strata(biome, 0, if blot > 0.15 { 0 } else { 2 * COURSE }, 0)
+        } else if blot > 0.3 {
+            colour::ROCK_LIGHT
+        } else {
+            colour::ROCK
+        });
     }
     Some(strata(biome, x, y, z))
 }

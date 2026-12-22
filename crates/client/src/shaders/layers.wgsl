@@ -10,7 +10,7 @@ struct Layers {
     // How far (wrapping at 1) the billows have risen, and the aurora moved.
     glide: vec4<f32>,
     // The sun on screen, from the top left corner; z: how strong its rays
-    // are, 0 for none.
+    // are, 0 for none. w: how far smoke has risen (wraps at 1).
     sun_at: vec4<f32>,
     // x: how many caps. y, z: where the camera is in the aurora's pattern
     // (wraps at 1). w: how high over it the aurora's foot is (units).
@@ -20,6 +20,9 @@ struct Layers {
     // Their half widths across the wind, half heights, and a number to
     // shape them.
     sizes: array<vec4<f32>, 16>,
+    // Volcanoes' smoke: the middle of its foot (camera-relative) and how
+    // thick; how wide it is there. Foot thickness 0 for none.
+    plumes: array<vec4<f32>, 6>,
 };
 @group(2) @binding(3) var<uniform> layers: Layers;
 

@@ -61,6 +61,27 @@ pub fn gradient2(seed: u64, x: f64, z: f64) -> f64 {
     )
 }
 
+/// That, and how it rises along x and z.
+pub fn gradient2_slope(seed: u64, x: f64, z: f64) -> (f64, f64, f64) {
+    let ((ix, x0), (iz, z0)) = (floor(x), floor(z));
+    let (fx, fz) = (x - x0, z - z0);
+    let g = cached_corners2(seed, ix, iz);
+    let corner = |dx: usize, dz: usize| {
+        let (gx, gz) = GRADIENTS[(g >> (3 * (dx + 2 * dz)) & 7) as usize];
+        (gx * (fx - dx as f64) + gz * (fz - dz as f64), gx, gz)
+    };
+    let (a, b, c, d) = (corner(0, 0), corner(1, 0), corner(0, 1), corner(1, 1));
+    let (u, v) = (fade(fx), fade(fz));
+    let fade_slope = |t: f64| 30.0 * t * t * (t * (t - 2.0) + 1.0);
+    let both =
+        |f: fn(&(f64, f64, f64)) -> f64| lerp(lerp(f(&a), f(&b), u), lerp(f(&c), f(&d), u), v);
+    (
+        both(|k| k.0),
+        both(|k| k.1) + fade_slope(fx) * lerp(b.0 - a.0, d.0 - c.0, v),
+        both(|k| k.2) + fade_slope(fz) * (lerp(c.0, d.0, u) - lerp(a.0, b.0, u)),
+    )
+}
+
 /// The gradients at a lattice cell's four corners, 3 bits each.
 fn corners2(seed: u64, ix: i64, iz: i64) -> u64 {
     (0..4).fold(0, |g, k| {
