@@ -664,10 +664,25 @@ impl Feature {
                 b(0.0, t - w, 10.0, colour::REDDISH_BROWN),
                 b(t - 1.6 * w, t, w * 0.8, self.colour),
             ],
-            What::Fungus => vec![
-                b(0.0, t - w * 0.4, 12.0, colour::CREAM),
-                b(t - w * 0.5, t, w * 0.85, self.colour),
-            ],
+            What::Fungus => {
+                let f = Fungus::new(self);
+                let stems = f.stems.iter().flat_map(|s| {
+                    // Two boxes a stem: up to its middle, and on.
+                    let (a, m, b) = (s.at(0.0), s.at(0.5), s.at(1.0));
+                    let r = DVec3::new(s.thick.0, 0.0, s.thick.0);
+                    [(a, m), (m, b)]
+                        .map(|(a, b)| (a.min(b) - r * 0.8, a.max(b) + r * 0.8, colour::CREAM))
+                });
+                let caps = f.caps.iter().map(|c| {
+                    let r = c.wide * 0.85;
+                    (
+                        c.at + DVec3::new(-r, c.kind.rise() * c.wide * 0.1 - 8.0, -r),
+                        c.at + DVec3::new(r, c.kind.rise() * c.wide * 0.8, r),
+                        c.colour,
+                    )
+                });
+                stems.chain(caps).collect()
+            }
             What::Crystal | What::Snag => vec![b(0.0, t * 0.75, w * 0.5, self.colour)],
             What::Pillar => vec![b(0.0, t, w, self.colour)],
             What::Flower | What::Well | What::Rib => Vec::new(),
@@ -819,39 +834,9 @@ impl Feature {
                 }
             }
             What::Fungus => {
-                let lean = way(h, 1) * pick(h, 2, 0.0, 0.12) * t;
-                let head = at + DVec3::new(lean.x, t, lean.y);
-                let reach = DVec3::new(30.0 + lean.x.abs(), 0.0, 30.0 + lean.y.abs());
-                c.draw(
-                    at - reach - DVec3::Y * 8.0,
-                    at + reach + DVec3::Y * (t - 8.0),
-                    |p| {
-                        let k = ((p.y - at.y) / t).clamp(0.0, 1.0);
-                        let r = 9.0 + w * 0.09 + 8.0 * (1.0 - 4.0 * k).max(0.0);
-                        (flat(p) - lean * k * k)
-                            .length()
-                            .lt(&r)
-                            .then_some(colour::CREAM)
-                    },
-                );
-                let reach = DVec3::new(w, w, w);
-                c.draw(head - reach, head + reach, |p| {
-                    // A dome, hollow under, with glowing spots.
-                    let v = p - head;
-                    let d = DVec2::new(v.x, v.z).length() / w;
-                    let over = 1.0 - d * d;
-                    if over <= 0.0 {
-                        return None;
-                    }
-                    let (hi, lo) = (over * w * 0.42, over * w * 0.42 - 10.0 - w * 0.12);
-                    let lo = lo - if d > 0.8 { w * 0.1 } else { 0.0 };
-                    let spot = gradient2(h, p.x / 26.0, p.z / 26.0) > 0.36;
-                    (v.y - 8.0 < hi && v.y - 8.0 > lo - w * 0.1).then_some(if spot && v.y > lo {
-                        colour::FLAME
-                    } else {
-                        self.colour
-                    })
-                });
+                let f = Fungus::new(self);
+                f.stems.iter().for_each(|s| s.draw(c));
+                f.caps.iter().for_each(|cap| cap.draw(c, h));
             }
             What::Snag => {
                 // A burnt tree: a trunk and a few bare limbs.
@@ -900,6 +885,262 @@ impl Feature {
                 }
             }
         }
+    }
+}
+
+/// How a fungus's caps are shaped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CapKind {
+    Dome,
+    /// Wide and flat.
+    Parasol,
+    /// Tall and pointed.
+    Bell,
+    /// Turned up, its rim the highest.
+    Funnel,
+}
+
+impl CapKind {
+    /// How high it goes over the top of its stem, in its radius.
+    fn rise(self) -> f64 {
+        match self {
+            CapKind::Dome => 0.42,
+            CapKind::Parasol => 0.18,
+            CapKind::Bell => 0.8,
+            CapKind::Funnel => 0.4,
+        }
+    }
+}
+
+struct Cap {
+    kind: CapKind,
+    /// The top of its stem.
+    at: DVec3,
+    wide: f64,
+    colour: Colour,
+}
+
+impl Cap {
+    /// Hollow under, with glowing spots by `seed`.
+    fn draw(&self, c: &mut Canvas, seed: u64) {
+        let w = self.wide;
+        let rise = self.kind.rise() * w;
+        let reach = DVec3::new(w, 0.0, w);
+        let (lo, hi) = (
+            self.at - reach - DVec3::Y * (w * 0.4 + 12.0),
+            self.at + reach + DVec3::Y * (rise + 24.0),
+        );
+        c.draw(lo, hi, |p| {
+            let v = p - self.at;
+            let d = DVec2::new(v.x, v.z).length() / w;
+            let over = 1.0 - d * d;
+            if over <= 0.0 {
+                return None;
+            }
+            // From where to where it's cap here, and how much of that is
+            // its underside (never spotted).
+            let (lo, hi, under) = match self.kind {
+                CapKind::Dome => {
+                    let lip = if d > 0.8 { w * 0.1 } else { 0.0 };
+                    let lo = over * rise - 2.0 - w * 0.12 - lip;
+                    (lo - w * 0.1, over * rise + 8.0, w * 0.1)
+                }
+                CapKind::Parasol => {
+                    let lo = over * rise - 2.0 - w * 0.06;
+                    (lo - 4.0, over * rise + 8.0, 4.0)
+                }
+                CapKind::Bell => {
+                    let top = (1.0 - d) * (1.0 + 0.6 * d) * rise + 8.0;
+                    (top - 14.0 - w * 0.3, top, w * 0.12)
+                }
+                CapKind::Funnel => {
+                    let top = d * d * rise + 8.0;
+                    (top - 10.0 - w * 0.1, top, 4.0)
+                }
+            };
+            let spot = gradient2(seed, p.x / 26.0, p.z / 26.0) > 0.36;
+            (v.y > lo && v.y < hi).then_some(if spot && v.y > lo + under {
+                colour::FLAME
+            } else {
+                self.colour
+            })
+        });
+    }
+}
+
+/// A stem: a curve from its foot to its tip by way of a point it bends
+/// towards, and how thick it is at either end.
+struct Stem {
+    foot: DVec3,
+    bend: DVec3,
+    tip: DVec3,
+    thick: (f64, f64),
+}
+
+impl Stem {
+    fn at(&self, k: f64) -> DVec3 {
+        self.foot
+            .lerp(self.bend, k)
+            .lerp(self.bend.lerp(self.tip, k), k)
+    }
+
+    fn draw(&self, c: &mut Canvas) {
+        const PARTS: usize = 6;
+        let k = |i: usize| i as f64 / PARTS as f64;
+        let thick = |k: f64| self.thick.0 + (self.thick.1 - self.thick.0) * k;
+        for i in 0..PARTS {
+            let (a, b) = (self.at(k(i)), self.at(k(i + 1)));
+            let (ra, rb) = (thick(k(i)), thick(k(i + 1)));
+            let grow = DVec3::splat(ra.max(rb));
+            let ab = b - a;
+            c.draw(a.min(b) - grow, a.max(b) + grow, |p| {
+                let k = ((p - a).dot(ab) / ab.length_squared()).clamp(0.0, 1.0);
+                ((a + ab * k - p).length() < ra + (rb - ra) * k).then_some(colour::CREAM)
+            });
+        }
+    }
+}
+
+/// A giant fungus: a stem, others growing out of it on a slant (and now
+/// and then more out of those), little ones round its foot, and a cap on
+/// each.
+struct Fungus {
+    stems: Vec<Stem>,
+    caps: Vec<Cap>,
+}
+
+impl Fungus {
+    fn new(f: &Feature) -> Self {
+        let (at, t, w, h) = (f.at, f.tall, f.wide, f.seed);
+        let kind = match rnd(h, 60) % 10 {
+            0..=4 => CapKind::Dome,
+            5..=6 => CapKind::Parasol,
+            7..=8 => CapKind::Bell,
+            _ => CapKind::Funnel,
+        };
+        // (No taller, cap and all, than a feature may be.)
+        let t = t.min(FEATURE_TALL as f64 - 30.0 - kind.rise() * w);
+        let lean = way(h, 1) * pick(h, 2, 0.0, 0.22) * t;
+        let r = 9.0 + w * 0.09;
+        let main = Stem {
+            foot: at - DVec3::Y * 8.0,
+            bend: at + DVec3::Y * t * 0.5,
+            tip: at + DVec3::new(lean.x, t, lean.y),
+            thick: (r + 4.0, r),
+        };
+        let mut out = Self {
+            caps: vec![Cap {
+                kind,
+                at: main.tip,
+                wide: w,
+                colour: f.colour,
+            }],
+            stems: vec![main],
+        };
+        // Where a flared foot meets the ground.
+        out.stems.push(Stem {
+            foot: at - DVec3::Y * 8.0,
+            bend: at + DVec3::Y * 6.0,
+            tip: at + DVec3::Y * t * 0.2,
+            thick: (r + 10.0, r),
+        });
+        // Under the rim of the cap over them.
+        let under = at.y + t
+            - if kind == CapKind::Funnel {
+                0.0
+            } else {
+                w * 0.3
+            };
+        let branches = [0, 1, 1, 2, 2, 3, 4][(rnd(h, 61) % 7) as usize];
+        for k in 0..branches {
+            let h = rnd(h, 70 + k);
+            let from = out.stems[0].at(pick(h, 1, 0.12, 0.6));
+            if let Some((tip, wide)) = out.branch(h, at, from, r * 0.75, w, under) {
+                // Another out of its side.
+                if rnd(h, 2) % 5 < 2 {
+                    let from = out.stems.last().unwrap().at(pick(h, 3, 0.35, 0.65));
+                    out.branch(rnd(h, 4), at, from, r * 0.6, wide, tip.y - wide * 0.3);
+                }
+            }
+        }
+        // Little ones round its foot.
+        for k in 0..rnd(h, 62) % 4 {
+            let h = rnd(h, 80 + k);
+            let d = way(h, 1) * (r + pick(h, 2, 22.0, 60.0));
+            let foot = at + DVec3::new(d.x, -24.0, d.y);
+            let tall = pick(h, 3, 20.0, 56.0);
+            let tip = at + DVec3::new(d.x * 1.15, tall, d.y * 1.15);
+            out.stems.push(Stem {
+                foot,
+                bend: foot.lerp(tip, 0.5),
+                tip,
+                thick: (8.0, 7.5),
+            });
+            out.caps.push(Cap {
+                kind,
+                at: tip,
+                wide: pick(h, 4, 16.0, 28.0),
+                colour: f.colour,
+            });
+        }
+        out
+    }
+
+    /// Grow a stem out of another at `from`, on a slant and then up, with
+    /// a cap a share of `wide` across, its top no higher than `under`, on a
+    /// fungus standing at `at`. Its tip and cap's size; none if there's no
+    /// room for it.
+    fn branch(
+        &mut self,
+        h: u64,
+        at: DVec3,
+        from: DVec3,
+        thick: f64,
+        wide: f64,
+        under: f64,
+    ) -> Option<(DVec3, f64)> {
+        let main = &self.caps[0];
+        let kind = main.kind;
+        let w = (wide * pick(h, 10, 0.3, 0.62)).max(20.0);
+        let highest = under - kind.rise() * w - 16.0;
+        let rise = pick(h, 11, 0.7, 1.5) * (w + 30.0);
+        let y = (from.y + rise).min(highest);
+        if y < from.y + 24.0 {
+            return None;
+        }
+        // Out past the stem it's on, no further than a feature reaches.
+        let d = way(h, 12);
+        let away = w * 0.8 + thick + pick(h, 13, 6.0, 60.0);
+        let most = FEATURE_REACH as f64 - 4.0 - w;
+        let tip = DVec2::new(from.x - at.x, from.z - at.z) + d * away;
+        if tip.length() > most {
+            return None;
+        }
+        let tip = DVec3::new(at.x + tip.x, y, at.z + tip.y);
+        let up = tip.y - from.y;
+        // Now and then of another colour.
+        let colour = match rnd(h, 14) % 6 {
+            0 => colour::PURPLE,
+            1 => colour::ORANGE,
+            _ => main.colour,
+        };
+        self.stems.push(Stem {
+            foot: from,
+            bend: DVec3::new(
+                from.x + (tip.x - from.x) * 0.85,
+                from.y + up * 0.4,
+                from.z + (tip.z - from.z) * 0.85,
+            ),
+            tip,
+            thick: (thick.max(8.0), (thick * 0.8).max(7.5)),
+        });
+        self.caps.push(Cap {
+            kind,
+            at: tip,
+            wide: w,
+            colour,
+        });
+        Some((tip, w))
     }
 }
 
@@ -1286,8 +1527,15 @@ pub fn hell_features(seed: u64, x: (i64, i64), z: (i64, i64), mut f: impl FnMut(
             match kind {
                 Burnt::Crimson if roll < 24 => {
                     let w = pick(h, 9, 45.0, 130.0);
-                    let c =
-                        [colour::RED, colour::ORANGE, colour::MAGENTA][((h >> 24) % 3) as usize];
+                    let c = [colour::RED, colour::ORANGE, colour::MAGENTA, colour::PURPLE][match (h
+                        >> 24)
+                        % 10
+                    {
+                        0..=2 => 0,
+                        3..=5 => 1,
+                        6..=8 => 2,
+                        _ => 3,
+                    }];
                     f(one(What::Fungus, w * 1.1 + pick(h, 10, 50.0, 190.0), w, c));
                 }
                 Burnt::Ash if roll < 13 => f(one(
@@ -1551,6 +1799,35 @@ mod tests {
         let p = I64Vec3::new(i.c.x as i64, level as i64 + 8, i.c.y as i64);
         let n = held_in(&reg, &wg, SectionPos::containing(p), Fluid::Aether);
         assert!(n > 500, "{n} cells of aether");
+    }
+
+    /// Fungi of every size keep within a feature's reach (sections further
+    /// off don't look for them), and branch.
+    #[test]
+    fn fungi_keep_within_reach() {
+        let mut branched = 0;
+        for seed in 0..2000u64 {
+            let h = crate::worldgen::noise::hash2(7, seed as i64, 3);
+            let wide = pick(h, 9, 45.0, 130.0);
+            let f = Feature {
+                what: What::Fungus,
+                at: DVec3::new(5.0, 0.0, 5.0),
+                tall: wide * 1.1 + pick(h, 10, 50.0, 190.0),
+                wide,
+                colour: colour::RED,
+                seed: h,
+            };
+            let fungus = Fungus::new(&f);
+            for c in &fungus.caps {
+                let v = c.at - f.at;
+                let out = DVec2::new(v.x, v.z).length() + c.wide;
+                assert!(out <= FEATURE_REACH as f64, "seed {seed}: {out} out");
+                let top = v.y + c.kind.rise() * c.wide + 8.0;
+                assert!(top <= FEATURE_TALL as f64, "seed {seed}: {top} up");
+            }
+            branched += fungus.stems.iter().any(|s| s.foot.y > 0.0) as usize;
+        }
+        assert!(branched > 1000, "{branched} of 2000 branch");
     }
 
     /// What stands on the islands is the same whatever area is asked for,
