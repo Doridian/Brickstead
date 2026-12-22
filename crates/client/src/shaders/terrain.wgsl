@@ -587,6 +587,12 @@ fn fs_water(in: VsOut, @builtin(front_facing) front: bool) -> WaterOut {
         if blended_out(in.side, in.rel, in.clip.xy) {
             discard;
         }
+        // The far side of aether never shows from outside: it would only
+        // where it's drawn before the near one, which changes from section
+        // to section.
+        if kind == AETHER_COLOUR && !front && g.water.w == 0.0 {
+            discard;
+        }
         var f: vec4<f32>;
         if kind == LAVA_COLOUR {
             // How deep it is here along the view: thin against rock.
@@ -605,6 +611,15 @@ fn fs_water(in: VsOut, @builtin(front_facing) front: bool) -> WaterOut {
             f = lava(in, contact, footprint);
         } else {
             f = aether(in, footprint);
+            let steep = smoothstep(0.25, 0.75, -normalize(in.rel).y);
+            if front && in.face_edges_colour.x != 3u && (in.under & 0x8000u) != 0u && steep > 0.0 {
+                // Down into where it rises free: as far as there's some.
+                // (By its walls too: its top is uneven, and the steps in it
+                // would show.)
+                let z = textureLoad(scene_depth, vec2<i32>(in.clip.xy), 0);
+                let ray = length(in.rel) / view_depth(in.clip.z);
+                f += aether_down(in, max(view_depth(z) - view_depth(in.clip.z), 0.0) * ray) * steep * (1.0 - f.a);
+            }
             // Hanging overhead, what it hangs from shows bent through it.
             if in.face_edges_colour.x == 3u && g.refract.x > 0.5 {
                 let xz = in.rel.xz + g.water.yz;
@@ -754,6 +769,43 @@ fn aether(in: VsOut, footprint: f32) -> vec4<f32> {
 
 
 
+
+// Aether rising free, looked down into from over its top, `far` units of
+// view from what's behind it: thin at first, brighter the deeper the view
+// goes before it's out at a side.
+fn aether_down(in: VsOut, far: f32) -> vec4<f32> {
+    // How far across it goes on, about: no telling here where it ends.
+    const ACROSS = 60.0;
+    const STEPS = 8;
+    let t = g.water.x;
+    let dir = normalize(in.rel);
+    let long = min(min(far, ACROSS / max(length(dir.xz), 1e-3)), 1600.0);
+    let start = in.rel + vec3(g.water.y, g.refract.y, g.water.z);
+    // How far under its top the view comes in.
+    let sunk = max(f32(in.under & 2047u) * in.scale - (in.rel.y - in.origin.y), 0.0);
+    var through = 1.0;
+    var rgb = vec3(0.0);
+    var from_ = 0.0;
+    for (var i = 1; i <= STEPS; i++) {
+        // (Finer near the top, where it's nearest.)
+        let to = long * pow(f32(i) / f32(STEPS), 2.0);
+        let mid = 0.5 * (from_ + to);
+        let p = start + dir * mid;
+        let up = (p.y - 70.0 * t) * 0.012;
+        let veil = foam_noise(p.xz * 0.06 + vec2(up, -0.7 * up)) * 0.65
+            + foam_noise(p.xz * 0.17 + vec2(-up, 1.3 * up)) * 0.35;
+        let thick = clamp((sunk - dir.y * mid) / AETHER_FADE, 0.0, 1.0) * (0.35 + 1.3 * veil * veil);
+        let lost = exp(-thick * (to - from_) / 260.0);
+        let hue = foam_noise(p.xz * 0.02 + vec2(0.5 * up, 0.06 * t));
+        let tone = mix(vec3(0.10, 0.60, 1.0), vec3(0.62, 0.20, 1.0), hue);
+        rgb += through * (1.0 - lost) * tone * (0.7 + 0.9 * veil);
+        through *= lost;
+        from_ = to;
+    }
+    let alpha = min(1.0 - through, 0.9);
+    let fog = haze(in.rel);
+    return vec4(mix(rgb, g.sky.rgb * alpha, fog * fog), alpha);
+}
 
 // Gusts: broad patches where the wind roughens the water, -1 to 1,
 // drifting. Far off, where single waves are too small to see, they're what
