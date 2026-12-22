@@ -54,7 +54,7 @@ use crate::threads::OnceLock;
 use crate::water::{Fluid, Span, Water};
 
 /// Bump whenever output changes for any input.
-pub const GEN_VERSION: u16 = 46;
+pub const GEN_VERSION: u16 = 45;
 
 /// The water surface, in units. Columns whose terrain ends below it are
 /// filled with water bricks up to here.
