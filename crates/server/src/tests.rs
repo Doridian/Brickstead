@@ -345,6 +345,25 @@ fn players_see_each_other() {
     }
     assert_eq!(players(&drain(&a)).unwrap()[0].yaw, 1.5);
 
+    // And what's in their hand, unless it reaches further than it could.
+    let near = Holding::Hook(Some(DVec3::new(300.0, 200.0, 0.0)));
+    let said_and_seen = [
+        (near, near),
+        (Holding::Hook(Some(DVec3::splat(1e6))), near),
+        (Holding::Picks(Some(DVec3::NAN)), near),
+        (Holding::Glider(true), Holding::Glider(true)),
+    ];
+    for (k, (said, seen)) in said_and_seen.into_iter().enumerate() {
+        b.send(ClientMsg::Hold(said)).unwrap();
+        // (Told again of everyone when anything about them changes.)
+        b.send(ClientMsg::Position(DVec3::new(101.0 + k as f64, 0.0, 0.0)))
+            .unwrap();
+        for _ in 0..3 {
+            server.tick();
+        }
+        assert_eq!(players(&drain(&a)).unwrap()[0].holding, seen);
+    }
+
     // A leaving player disappears from the list.
     drop(b);
     for _ in 0..3 {

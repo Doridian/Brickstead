@@ -82,6 +82,40 @@ pub enum ClientMsg {
     /// Hold out food to an animal, or, if it's the player's, tell it to
     /// stay or come along.
     Greet { animal: u16 },
+    /// The tool the player has in hand now, for others to see: sent when
+    /// it changes. (Moving with it is the client's own affair, like
+    /// walking.)
+    Hold(Holding),
+}
+
+/// The tool a player has in hand, as others see it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, bitcode::Encode, bitcode::Decode)]
+pub enum Holding {
+    #[default]
+    Nothing,
+    /// Ice picks, and where they're dug into a wall, if they are.
+    Picks(Option<DVec3>),
+    /// A grappling hook, and what it has caught on.
+    Hook(Option<DVec3>),
+    /// A glider, and whether it's spread.
+    Glider(bool),
+}
+
+impl Holding {
+    /// Furthest a hook holds from whoever threw it (units, about 30 m).
+    pub const ROPE: f64 = 860.0;
+
+    /// Whether it's something a client whose eye is at `eye` could have
+    /// sent: what it has hold of is within reach. (With some to spare, as
+    /// where it is was said a moment before.)
+    pub fn sane(&self, eye: DVec3) -> bool {
+        match self {
+            Holding::Picks(Some(at)) | Holding::Hook(Some(at)) => {
+                at.is_finite() && at.distance(eye) < 2.0 * Self::ROPE
+            }
+            _ => true,
+        }
+    }
 }
 
 /// What a player keeps between visits besides where they are and which
@@ -299,6 +333,7 @@ pub struct PlayerState {
     pub pitch: f32,
     /// Driving from a seat.
     pub seated: bool,
+    pub holding: Holding,
 }
 
 #[derive(Clone, Debug, PartialEq, bitcode::Encode, bitcode::Decode)]
@@ -678,6 +713,8 @@ mod tests {
                 z: 2,
                 layer: Layer::Sky,
             },
+            ClientMsg::Hold(Holding::Picks(None)),
+            ClientMsg::Hold(Holding::Glider(true)),
         ];
         for m in client {
             assert_eq!(from_wire::<ClientMsg>(&to_wire(&m)).unwrap(), m);
@@ -708,6 +745,7 @@ mod tests {
                 yaw: -2.5,
                 pitch: 0.5,
                 seated: true,
+                holding: Holding::Hook(Some(DVec3::new(1.0, 2.0, -3.0))),
             }]),
             ServerMsg::Column {
                 x: -4,
