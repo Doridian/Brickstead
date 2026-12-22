@@ -202,6 +202,10 @@ struct Canvas {
     /// Special pieces to stand in it where there's room: which, its corner
     /// (units), and its colour.
     loose: Vec<(&'static str, I64Vec3, Colour)>,
+    /// The height of the foot of what's being drawn, and its columns (in
+    /// studs) and their colours there.
+    foot: Option<f64>,
+    feet: Vec<(i64, i64, Colour)>,
 }
 
 impl Canvas {
@@ -211,6 +215,8 @@ impl Canvas {
             cells: vec![0; (N * N * H) as usize],
             water: Water::default(),
             loose: Vec::new(),
+            foot: None,
+            feet: Vec::new(),
         }
     }
 
@@ -284,6 +290,21 @@ impl Canvas {
         let size = I64Vec3::new(N, H, N);
         let a = ((lo - o) / cell).floor().as_i64vec3().max(I64Vec3::ZERO);
         let b = ((hi - o) / cell).ceil().as_i64vec3().min(size);
+        if let Some(y) = self
+            .foot
+            .map(|y| y + 2.0)
+            .filter(|y| (lo.y..hi.y).contains(y))
+        {
+            for z in a.z..b.z {
+                for x in a.x..b.x {
+                    let p = o + (I64Vec3::new(x, 0, z).as_dvec3() + 0.5) * cell;
+                    if let Some(c) = f(p.with_y(y)) {
+                        let (i, j) = (self.origin.x / STUD, self.origin.z / STUD);
+                        self.feet.push((x + i, z + j, c));
+                    }
+                }
+            }
+        }
         for y in a.y..b.y {
             for z in a.z..b.z {
                 for x in a.x..b.x {
@@ -292,6 +313,20 @@ impl Canvas {
                         self.cells[Self::at(x, y, z)] = c.0 + 1;
                     }
                 }
+            }
+        }
+    }
+
+    /// Draw a feature, and under its foot down to the ground where that
+    /// falls away: `tops(x, z)` are its heights at a point.
+    fn stand<T: IntoIterator<Item = i64>>(&mut self, f: &Feature, tops: impl Fn(i64, i64) -> T) {
+        self.foot = Some(f.at.y);
+        f.draw(self);
+        self.foot = None;
+        let y = f.at.y as i64;
+        for (x, z, c) in std::mem::take(&mut self.feet) {
+            if let Some(from) = footing(tops(x * STUD + STUD / 2, z * STUD + STUD / 2), y) {
+                self.column(x, z, from, y, |_| c);
             }
         }
     }
@@ -342,7 +377,14 @@ impl Canvas {
                     .filter(|&(x, z)| self.cells[Self::at(x, y, z)] != 0)
                     .count() as i64
             };
-            let on = a.y == 0 || filled(a.y - 1) == (b.x - a.x) * (b.z - a.z);
+            // (At the section's bottom what's under it can't be seen, but a
+            // stud's own column is ground.)
+            let studs = (b.x - a.x) * (b.z - a.z);
+            let on = if a.y == 0 {
+                studs == 1
+            } else {
+                filled(a.y - 1) == studs
+            };
             let clash = |&(p, q): &(I64Vec3, I64Vec3)| lo.cmplt(q).all() && hi.cmpgt(p).all();
             if !on || (a.y..b.y).any(|y| filled(y) > 0) || taken.iter().any(clash) {
                 continue;
@@ -1201,6 +1243,18 @@ impl Island {
     }
 }
 
+/// How far down a feature's foot reaches for ground that falls away.
+const DROP: i64 = 80;
+
+/// Of the ground's `tops` at a column, the one a foot at `y` goes down to
+/// (or is in already), if there's any near enough: to the plate.
+fn footing(tops: impl IntoIterator<Item = i64>, y: i64) -> Option<i64> {
+    tops.into_iter()
+        .map(|t| (t + PLATE / 2).div_euclid(PLATE) * PLATE)
+        .filter(|t| (y - DROP..y + DROP).contains(t))
+        .max()
+}
+
 /// Something standing in one of the realms.
 #[derive(Clone, Copy, Debug)]
 pub struct Feature {
@@ -1482,6 +1536,8 @@ impl Feature {
             What::Fungus => {
                 let f = Fungus::new(self);
                 f.stems.iter().for_each(|s| s.draw(c));
+                // (No cap stands on the ground.)
+                c.foot = None;
                 f.caps.iter().for_each(|cap| cap.draw(c, h));
             }
             What::Snag => {
@@ -2188,7 +2244,7 @@ fn sky(wg: &WorldGen, reg: &ShapeRegistry, origin: I64Vec3) -> Section {
             // (Nothing's taller, or goes further down.)
             let y = f.at.y as i64;
             if y - 100 < origin.y + SIZE && y + FEATURE_TALL + 60 > origin.y {
-                f.draw(&mut c)
+                c.stand(&f, |x, z| isles.at(x, z).into_iter().map(|s| s.top));
             }
         });
     }
@@ -2950,7 +3006,9 @@ fn hell(wg: &WorldGen, reg: &ShapeRegistry, origin: I64Vec3) -> Section {
             }
         }
     }
-    hell_features(wg.seed, x, z, |f| f.draw(&mut c));
+    hell_features(wg.seed, x, z, |f| {
+        c.stand(&f, |x, z| [hell_ground(wg.seed, x, z).height]);
+    });
     c.build(wg, reg)
 }
 
@@ -3048,6 +3106,22 @@ pub fn crags_far(seed: u64, x: (i64, i64), z: (i64, i64), mut f: impl FnMut(DVec
         let (lo, hi) = b(g.at + g.fall * g.r, side, g.top - 8.0);
         f(lo, hi, colour::LAVA);
     }
+}
+
+/// Where loose crystals stand on islands near the middle, `n` at most,
+/// for tests.
+#[cfg(test)]
+pub(super) fn sample(seed: u64, n: usize) -> Vec<I64Vec3> {
+    let mut out = Vec::new();
+    for k in 0..n as i64 {
+        let at = (k * 3000, k * 3000 + SIZE);
+        sky_features(seed, at, at, |f| {
+            if f.what == What::Flower && colour::is_crystal(f.colour) && out.len() <= k as usize {
+                out.push(f.at.as_i64vec3());
+            }
+        });
+    }
+    out
 }
 
 #[cfg(test)]
@@ -3619,5 +3693,67 @@ mod tests {
             .sum();
         assert_eq!(volume, cells * STUD * STUD * PLATE);
         assert!(s.iter().count() < 9000, "{} bricks", s.iter().count());
+    }
+
+    /// What stands on an island or in the depths goes down to the ground
+    /// all round its foot, on a slope too.
+    #[test]
+    fn features_reach_their_ground() {
+        let (reg, wg) = wg();
+        let (mut feet, mut hang) = (0, 0);
+        let mut check = |f: &Feature, ground: &dyn Fn(i64, i64) -> Option<i64>| {
+            if !matches!(
+                f.what,
+                What::Tree | What::Crystal | What::Pillar | What::Snag
+            ) {
+                return;
+            }
+            let at = f.at.as_i64vec3();
+            let world = around(&reg, &wg, f.at);
+            let filled = |x: i64, y: i64, z: i64| {
+                let cell = crate::lattice::WorldBox {
+                    min: I64Vec3::new(x, y + 1, z),
+                    max: I64Vec3::new(x + 1, y + 2, z + 1),
+                };
+                let mut hit = false;
+                world.query(&reg, cell, |_, _| hit = true);
+                hit
+            };
+            for i in -3..=3 {
+                for j in -3..=3 {
+                    let (x, z) = (at.x + i * STUD, at.z + j * STUD);
+                    let Some(g) = ground(x, z).filter(|&g| g < at.y) else {
+                        continue;
+                    };
+                    if !filled(x, at.y, z) {
+                        continue;
+                    }
+                    feet += 1;
+                    hang += (g..at.y).step_by(PLATE as usize).any(|y| !filled(x, y, z)) as usize;
+                }
+            }
+        };
+        let r = (-4000, 4000);
+        let isles = Isles::near(wg.seed, r, r);
+        let mut n = 0;
+        sky_features(wg.seed, r, r, |f| {
+            n += 1;
+            if n % 7 == 0 {
+                check(&f, &|x, z| {
+                    footing(isles.at(x, z).iter().map(|s| s.top), f.at.y as i64)
+                });
+            }
+        });
+        n = 0;
+        hell_features(wg.seed, r, r, |f| {
+            n += 1;
+            if n % 7 == 0 {
+                let top = |x, z| hell_ground(wg.seed, x, z).height;
+                check(&f, &|x, z| footing([top(x, z)], f.at.y as i64));
+            }
+        });
+        println!("{hang} of {feet} columns under feet are open");
+        assert!(feet > 100, "{feet} columns");
+        assert_eq!(hang, 0, "of {feet}");
     }
 }

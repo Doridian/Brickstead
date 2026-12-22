@@ -16,7 +16,8 @@ use std::rc::Rc;
 use glam::{I64Vec3, IVec3};
 
 use super::biome::Biome;
-use super::features::{Build, Piece, palm};
+use super::features::{Build, Piece, flat, palm};
+use super::footing;
 use super::kept::Map;
 use super::noise::{hash2, mix};
 use super::structures::{CELL, Tree, column_top, kept_clear};
@@ -174,6 +175,7 @@ fn plan(wg: &WorldGen, cx: i64, cz: i64) -> Grove {
         }
     }
     undergrowth(wg, biome, h, &mut taken, &mut grove.pieces);
+    footing::settle(wg, &mut grove.pieces);
     grove
 }
 
@@ -268,11 +270,7 @@ fn tree(
         };
         return Some((tree, b.out, vec![(tx - 3 * STUD, tz - 3 * STUD, 8, 8)]));
     }
-    let ground = (0..tw)
-        .flat_map(|j| (0..tw).map(move |i| (i, j)))
-        .map(|(i, j)| column_top(wg, tx + i * STUD, tz + j * STUD))
-        .max()
-        .expect("a trunk has columns");
+    let ground = flat(wg, tx, tz, tw, tw, footing::DROP)?;
     if !(SEA_LEVEL + BEACH_HEIGHT..=TREE_LINE).contains(&ground) || wg.by_river_any(tx, tz, tw) {
         return None;
     }
@@ -308,8 +306,7 @@ fn tree(
         for side in 0..4 {
             let mut r = Build::new(&wg.structures);
             let (x, z, w, d) = buttress(&mut r, tx, ground, tz, side, h);
-            let level = (0..d)
-                .all(|j| (0..w).all(|i| column_top(wg, x + i * STUD, z + j * STUD) <= ground))
+            let level = flat(wg, x, z, w, d, footing::DROP) == Some(ground)
                 // Both halves of it standing on something.
                 && [(0, 0), (w - 2, d - 2)].iter().all(|&(a, b)| {
                     (0..4).any(|k| {

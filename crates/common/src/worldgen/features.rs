@@ -26,7 +26,7 @@ const SALT: u64 = 0xfea7_0000_0000_0021;
 const SEA_FLOOR: i64 = SEA_LEVEL - 4 * COURSE;
 
 /// Footprints tried when filling a rectangle with bricks, largest first.
-const FILL: &[(i64, i64)] = &[
+pub(super) const FILL: &[(i64, i64)] = &[
     (8, 8),
     (6, 6),
     (4, 8),

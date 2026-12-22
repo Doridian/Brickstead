@@ -71,9 +71,9 @@ fn golden() {
         let pos = SectionPos::containing(p);
         hash ^= fnv1a(&blob(&reg, &wg, pos)).rotate_left(11 + k as u32);
     }
-    assert_eq!(GEN_VERSION, 41);
+    assert_eq!(GEN_VERSION, 42);
     assert_eq!(
-        hash, 0x6920_44fa_b54f_90b0,
+        hash, 0x7f89_9a8f_2946_043e,
         "worldgen output changed: {hash:#x}"
     );
 }
@@ -1052,6 +1052,8 @@ fn volcanoes_have_lava_and_stand_alone() {
 #[test]
 #[ignore]
 fn generation_speed() {
+    // A freeway's, with this seed.
+    const TUNNEL: (i32, i32) = (2, 78);
     let reg = ShapeRegistry::builtin();
     let wg = WorldGen::new(SEED, &reg);
     let mut cols = Vec::new();
@@ -1061,6 +1063,7 @@ fn generation_speed() {
         "jungle" => Some((3, -36)),
         "rainforest" => Some((6, -33)),
         "mountains" => Some((19, -16)),
+        "tunnel" => Some(TUNNEL),
         _ => None,
     };
     for j in 0..8 {
