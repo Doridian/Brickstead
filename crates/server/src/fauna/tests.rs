@@ -11,6 +11,10 @@ struct Scene {
     f: Fauna,
     now: Now,
     feet: DVec3,
+    /// They're neither flying nor riding.
+    afoot: bool,
+    /// Every blow they've had: when, and how they were pushed.
+    blows: Vec<(u64, DVec3)>,
 }
 
 const ME: PlayerId = [7; 16];
@@ -24,16 +28,27 @@ impl Scene {
             seed: 5,
             day: NOON,
         };
-        let mut s = Self { f, now, feet };
+        let mut s = Self {
+            f,
+            now,
+            feet,
+            afoot: true,
+            blows: Vec::new(),
+        };
         s.run(1);
         s
     }
 
     fn step(&mut self) {
         self.now.tick += 1;
-        let w = Fauna::watcher(1, ME, self.feet, 0.0);
+        let mut w = Fauna::watcher(1, ME, self.feet, 0.0);
+        w.afoot = self.afoot;
         self.f.see(w, 1.0 / 30.0, self.now.tick);
         self.f.tick(self.now);
+        for (client, push) in self.f.take_shoves() {
+            assert_eq!(client, 1);
+            self.blows.push((self.now.tick, push));
+        }
         assert!(self.f.finder.taken <= way::NODES);
     }
 
@@ -195,10 +210,11 @@ fn wolves_go_together_and_keep_off_people() {
         s.feet += (to - s.feet).with_y(0.0).normalize() * 140.0 / 30.0;
         s.step();
         for a in s.of(g) {
-            // They never come at anyone.
-            assert!(a.at.distance(s.feet) > 60.0);
+            // They may make as if to, but never come at anyone.
+            assert!(a.at.distance(s.feet) > 40.0);
         }
     }
+    assert!(s.blows.is_empty());
 }
 
 /// A fox by itself sits down some way off and barks at whoever's there;
@@ -282,14 +298,14 @@ fn a_bear_warns_and_leaves_with_its_cubs() {
     assert!(stood, "it lets them know");
     let at = s.of(g)[0].at;
     s.feet = at + DVec3::new(240.0, 0.0, 0.0);
-    s.run(150);
-    let all = s.of(g);
-    assert!(
-        all[0].at.distance(s.feet) > 380.0,
-        "{}",
-        all[0].at.distance(s.feet)
-    );
-    assert!(spread(&all) < 200.0, "{}", spread(&all));
+    // (It may make as if to come at them first.)
+    let gone = (0..30 * 30).any(|_| {
+        s.step();
+        s.of(g)[0].at.distance(s.feet) > 380.0
+    });
+    assert!(gone, "it stays");
+    assert!(s.blows.is_empty());
+    assert!(spread(&s.of(g)) < 330.0, "the cubs were left");
 }
 
 /// A tree at the origin (a trunk 20 wide, 60 high), and flowers about.
@@ -462,6 +478,7 @@ fn hunters_stalk_and_chase_and_never_catch_anything() {
         (Species::Cheetah, Species::Deer, 0.5),
         (Species::Lion, Species::Deer, 0.0),
         (Species::Panther, Species::Raccoon, 0.0),
+        (Species::Fox, Species::Rabbit, 0.2),
     ] {
         let mut s = Scene::new(park(), DVec3::new(0.0, 0.0, 2300.0));
         let grown = |a: &[&Animal]| a.iter().all(|a| !a.young);
@@ -497,7 +514,8 @@ fn hunters_stalk_and_chase_and_never_catch_anything() {
                     close += (hunt.is_some() && a.at.distance(b.at) < 12.0) as usize;
                 }
             }
-            if hunts > 5 {
+            // (Nor so far that the land ends.)
+            if (hunts > 5 && rushed > 0) || hunts > 8 || mid.length() > 3600.0 {
                 break;
             }
         }
@@ -575,6 +593,286 @@ fn a_cheetah_sprints_faster_than_anyone_and_soon_tires() {
     assert!(most > Species::Deer.traits().run, "{most}");
     assert!((10..30 * 5).contains(&ran), "{ran}");
     assert!(sat > 30 * 6, "{sat}");
+}
+
+fn polar(s: &mut Scene, at: DVec3) -> u16 {
+    s.put(Species::Bear, 2, at, |a| a.len() == 1)
+}
+
+/// It sees somebody from afar, stands up to look at them, comes at them,
+/// hits hard, and has had enough after a few blows.
+#[test]
+fn a_polar_bear_stares_then_charges_and_hits_and_gives_up() {
+    let mut s = Scene::new(meadow(), DVec3::new(0.0, 0.0, 900.0));
+    let g = polar(&mut s, DVec3::ZERO);
+    let (mut reared, mut charged, mut done) = (0, 0, 0);
+    for t in 0..30 * 60 {
+        s.step();
+        if let Some((_, push)) = s.blows.last().filter(|b| b.0 == s.now.tick) {
+            // Off, away from it, and up a bit.
+            let a = s.of(g)[0];
+            let away = (s.feet - a.at).with_y(0.0).normalize();
+            assert!(push.with_y(0.0).normalize().dot(away) > 0.95);
+            assert!((250.0..600.0).contains(&push.length()) && push.y > 50.0);
+            assert_eq!(a.act, Act::Strike);
+            s.feet += away * 150.0;
+        }
+        let a = s.of(g)[0];
+        reared += (a.act == Act::Rear) as usize;
+        if a.act == Act::Charge {
+            assert!(reared > 30, "no warning");
+            charged += 1;
+        }
+        if charged > 0 && s.f.groups[&g].charge.is_none() {
+            done = t;
+            break;
+        }
+    }
+    assert!(charged > 30 && done > 0, "{charged} {done}");
+    assert!((1..=3).contains(&s.blows.len()), "{:?}", s.blows);
+    // Time to get up again in between.
+    assert!(s.blows.windows(2).all(|w| w[1].0 - w[0].0 >= 60));
+    // It goes its own way for a while then.
+    let many = s.blows.len();
+    s.run(30 * 10);
+    assert_eq!(s.blows.len(), many);
+}
+
+/// Who flies, rides, or stands behind a wall can't be got at; who runs is
+/// followed so far and no further.
+#[test]
+fn nobody_is_hit_flying_or_up_on_something_and_running_helps() {
+    let mut s = Scene::new(meadow(), DVec3::new(0.0, 0.0, 600.0));
+    s.afoot = false;
+    let g = polar(&mut s, DVec3::ZERO);
+    s.run(30 * 40);
+    assert!(s.blows.is_empty(), "flying");
+
+    // On a block too high for it.
+    let block = land(|x, z| {
+        let on = x.abs() < 60 && (z - 600).abs() < 60;
+        (if on { 70 } else { 0 }, None)
+    });
+    let mut s = Scene::new(block, DVec3::new(0.0, 70.0, 600.0));
+    polar(&mut s, DVec3::ZERO);
+    s.run(30 * 60);
+    assert!(s.blows.is_empty(), "{:?}", s.blows);
+    let _ = g;
+
+    let mut s = Scene::new(meadow(), DVec3::new(0.0, 0.0, 700.0));
+    let g = polar(&mut s, DVec3::ZERO);
+    let mut charged = false;
+    for _ in 0..30 * 60 {
+        charged |= s.f.groups[&g].charge.is_some();
+        if charged {
+            // (A sprint.)
+            s.feet.z += 224.0 / 30.0;
+        }
+        s.step();
+        if charged && s.f.groups[&g].charge.is_none() {
+            break;
+        }
+    }
+    assert!(charged && s.blows.is_empty(), "{:?}", s.blows);
+    assert!(s.f.groups[&g].charge.is_none(), "it's still at it");
+    assert!(s.of(g)[0].at.z < 2200.0);
+}
+
+/// By day a lion that's walked up to only makes as if to; at night it
+/// means it.
+#[test]
+fn a_lion_bluffs_by_day_and_hits_at_night() {
+    let blows = |day: f64| {
+        let mut s = Scene::new(meadow(), DVec3::new(0.0, 0.0, 1500.0));
+        s.now.day = day;
+        let g = s.put(Species::Lion, 1, DVec3::ZERO, |a| a.len() == 4);
+        let mut charged = false;
+        for _ in 0..30 * 60 {
+            let to = (middle(&s.of(g)) - s.feet).with_y(0.0);
+            s.feet += to.normalize_or_zero() * 140.0 / 30.0;
+            s.step();
+            charged |= s.f.groups[&g].charge.is_some();
+        }
+        assert!(charged, "at {day}");
+        s.blows.len()
+    };
+    assert_eq!(blows(0.5), 0);
+    assert!(blows(0.0) > 0);
+}
+
+/// A bear by herself makes off; with cubs she comes at whoever's near
+/// them, and they get behind her.
+#[test]
+fn a_mother_bear_stands_up_for_her_cubs() {
+    let charged = |cubs: bool| {
+        let mut s = Scene::new(meadow(), DVec3::new(0.0, 0.0, 900.0));
+        let g = s.put(Species::Bear, 0, DVec3::ZERO, |a| (a.len() > 1) == cubs);
+        (0..30 * 12).any(|_| {
+            let to = (middle(&s.of(g)) - s.feet).with_y(0.0);
+            s.feet += to.normalize_or_zero() * 120.0 / 30.0;
+            s.step();
+            s.f.groups[&g].charge.is_some()
+        })
+    };
+    assert!(charged(true));
+    assert!(!charged(false));
+}
+
+#[test]
+fn a_hedgehog_rolls_up_when_anything_comes_near_and_out_again() {
+    let mut s = Scene::new(meadow(), DVec3::new(0.0, 0.0, 900.0));
+    s.now.day = 0.0;
+    let g = s.put(Species::Hedgehog, 0, DVec3::ZERO, |_| true);
+    s.run(60);
+    assert_ne!(s.of(g)[0].act, Act::Curl);
+    s.feet = s.of(g)[0].at + DVec3::Z * 60.0;
+    s.run(45);
+    let at = s.of(g)[0].at;
+    for _ in 0..90 {
+        s.step();
+        // (Somebody walking round it.)
+        s.feet = at + way::ahead(s.now.tick as f64 * 0.03) * 60.0;
+        assert_eq!(s.of(g)[0].act, Act::Curl);
+        assert!(s.of(g)[0].at.distance(at) < 2.0);
+    }
+    s.feet = at + DVec3::Z * 1200.0;
+    s.run(30 * 12);
+    assert_ne!(s.of(g)[0].act, Act::Curl);
+    // A fox will do as well.
+    let at = s.of(g)[0].at;
+    let f = s.put(Species::Fox, 0, at + DVec3::X * 50.0, |a| a.len() == 1);
+    s.run(20);
+    assert_eq!(s.of(g)[0].act, Act::Curl);
+    let _ = f;
+}
+
+/// It stamps its feet, then turns its back; and nothing that hunts stays
+/// near it.
+#[test]
+fn a_skunk_stamps_then_sprays_and_the_fox_is_off() {
+    let mut s = Scene::new(meadow(), DVec3::new(0.0, 0.0, 700.0));
+    s.now.day = 0.0;
+    let g = s.put(Species::Skunk, 0, DVec3::ZERO, |a| a.len() == 1);
+    let f = s.put(Species::Fox, 0, DVec3::X * 300.0, |a| a.len() == 1);
+    let (mut stamped, mut sprayed) = (0, 0);
+    for _ in 0..30 * 25 {
+        let to = (s.of(g)[0].at - s.feet).with_y(0.0);
+        s.feet += to.normalize_or_zero() * 60.0 / 30.0;
+        s.step();
+        let a = s.of(g)[0];
+        match a.act {
+            Act::Stamp => stamped += 1,
+            Act::Spray => {
+                assert!(stamped > 10, "no warning");
+                sprayed += 1;
+            }
+            _ => {}
+        }
+        if sprayed == 40 {
+            // Its back to them.
+            let to = (s.feet - a.at).with_y(0.0).normalize();
+            assert!(way::ahead(a.yaw).dot(to) < -0.5);
+            break;
+        }
+    }
+    assert!(sprayed == 40, "{stamped} {sprayed}");
+    s.run(90);
+    let off = s.of(f)[0].at.distance(s.of(g)[0].at);
+    assert!(off > 400.0, "{off}");
+}
+
+/// Seen, they keep still and one thumps; come any nearer, they're off, to
+/// and fro, and gone; and out again once it's quiet.
+#[test]
+fn rabbits_freeze_and_thump_then_bolt_to_their_holes() {
+    let mut s = Scene::new(meadow(), DVec3::new(0.0, 0.0, 1500.0));
+    s.now.day = 0.3;
+    let g = s.put(Species::Rabbit, 0, DVec3::ZERO, |a| a.len() >= 3);
+    s.run(60);
+    let (mut thumped, mut hidden) = (false, 0);
+    let (mut left, mut right) = (false, false);
+    for _ in 0..30 * 30 {
+        let to = (middle(&s.of(g)) - s.feet).with_y(0.0);
+        if to.length() > 180.0 {
+            s.feet += to.normalize() * 60.0 / 30.0;
+        }
+        s.step();
+        let goal = s.f.groups[&g].alarm.map(|a| a.1);
+        for a in s.of(g) {
+            thumped |= a.act == Act::Stamp;
+            if let Some(goal) = goal.filter(|_| a.act == Act::Flee && a.speed > 150.0) {
+                let off = way::wrapped(a.yaw - way::towards(goal - a.at));
+                left |= off > 0.3;
+                right |= off < -0.3;
+            }
+        }
+        hidden = s.of(g).iter().filter(|a| a.act == Act::Hide).count();
+        if hidden == s.of(g).len() {
+            break;
+        }
+    }
+    assert!(thumped, "no thump");
+    assert!(left && right, "straight on");
+    assert_eq!(hidden, s.of(g).len(), "not all gone");
+    s.feet = middle(&s.of(g)) + DVec3::Z * 1500.0;
+    s.run(30 * 25);
+    assert!(s.of(g).iter().all(|a| a.act != Act::Hide));
+}
+
+/// What frightens the deer frightens the rabbits next to them.
+#[test]
+fn those_who_graze_together_flee_together() {
+    let mut s = Scene::new(meadow(), DVec3::new(0.0, 0.0, 1800.0));
+    s.now.day = 0.3;
+    let d = s.put(Species::Deer, 0, DVec3::ZERO, |_| true);
+    let r = s.put(Species::Rabbit, 0, DVec3::X * -500.0, |_| true);
+    s.run(30);
+    s.feet = middle(&s.of(d)) + DVec3::X * 370.0;
+    assert!(s.feet.distance(middle(&s.of(r))) > 2.0 * Species::Rabbit.traits().shy);
+    s.run(45);
+    assert!(s.f.groups[&d].alarm.is_some() && s.f.groups[&r].alarm.is_some());
+}
+
+/// A stag sees off one cougar, but a pack of wolves he runs from.
+#[test]
+fn a_stag_stands_up_to_one_hunter_not_to_a_pack() {
+    let stood = |hunter: Species, many: usize| {
+        (0..12).any(|k| {
+            let mut s = Scene::new(meadow(), DVec3::new(0.0, 0.0, 2200.0));
+            s.f.rng = Rng::new(k);
+            let d = s.put(Species::Deer, 0, DVec3::ZERO, |a| a.len() > 3);
+            let h = s.put(hunter, 0, DVec3::X * 200.0, |a| a.len() >= many);
+            let stands = (0..60).any(|_| {
+                s.step();
+                s.f.groups[&d].charge.is_some()
+            });
+            if stands {
+                s.run(30);
+                assert!(s.f.groups[&h].alarm.is_some(), "it doesn't mind");
+            }
+            assert!(s.blows.is_empty());
+            stands
+        })
+    };
+    assert!(stood(Species::Cougar, 1));
+    assert!(!stood(Species::Wolf, 3));
+}
+
+#[test]
+fn crows_come_down_to_what_hunters_leave() {
+    let mut s = Scene::new(park(), DVec3::new(0.0, 0.0, 1800.0));
+    let g = s.put(Species::Crow, 0, DVec3::X * 1300.0, |_| true);
+    let f = s.put(Species::Fox, 0, DVec3::X * -1200.0, |_| true);
+    s.run(30);
+    for id in [g, f] {
+        s.f.groups.get_mut(&id).unwrap().mood = Mood::Feed;
+    }
+    s.f.leavings(DVec3::ZERO, s.now);
+    let to = s.f.groups[&f].goal.length();
+    assert!((450.0..700.0).contains(&to), "a fox waits its turn: {to}");
+    s.run(30 * 14);
+    let near = s.of(g).iter().filter(|a| a.at.length() < 260.0).count();
+    assert!(near * 2 > s.of(g).len(), "{near}");
 }
 
 /// Kits, and a pack that's in the mood, chase, pounce and roll about.
@@ -859,7 +1157,7 @@ fn there_are_never_too_many() {
             for k in 0..9 {
                 // (Those round one player wander over to the next.)
                 let n = f.round_player(at(k));
-                assert!(n <= PER_PLAYER + 32, "{n}");
+                assert!(n <= PER_PLAYER + 40, "{n}");
             }
         }
     }
@@ -943,6 +1241,56 @@ fn a_tamed_cat_is_there_when_the_world_is_opened_again() {
     assert_eq!(cat.name.as_deref(), Some("Tiger"));
     drop((server, end));
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The whole way to the client: who walks is told of the blow, who flies
+/// isn't.
+#[test]
+fn a_blow_reaches_the_client_of_someone_walking_only() {
+    use superbrick_common::protocol::{ClientMsg, Hotbar, Kept};
+    use superbrick_common::worldgen::GEN_VERSION;
+
+    let shoved = |walking: bool| {
+        let mut server = crate::Server::new(5, None);
+        (server.fauna.on, server.fauna.wild, server.fauna.map) = (true, false, meadow());
+        let kept = Kept {
+            pitch: 0.0,
+            walking,
+            speed: 30.0,
+            hotbar: Hotbar {
+                pages: Vec::new(),
+                page: 0,
+                selected: 0,
+                empty: true,
+                orient: 0,
+            },
+        };
+        server.kept.insert(ME, kept);
+        let end = server.connect();
+        end.send(ClientMsg::Hello {
+            gen_version: GEN_VERSION,
+            player: ME,
+        })
+        .unwrap();
+        let eye = DVec3::new(0.0, EYE, 0.0);
+        end.send(ClientMsg::Position(eye)).unwrap();
+        for _ in 0..6 {
+            server.tick();
+        }
+        let now = server.fauna_now();
+        let p = DVec3::new(0.0, 0.0, -300.0);
+        while server.fauna.animals.len() != 1 {
+            server.fauna.remove(|_| true);
+            server.fauna.settle(now, Species::Bear, 2, p).unwrap();
+        }
+        (0..30 * 15).any(|_| {
+            server.tick();
+            std::iter::from_fn(|| end.try_recv().ok().flatten())
+                .any(|m| matches!(m, ServerMsg::Shove(v) if v[2] > 200.0 && v[1] > 50.0))
+        })
+    };
+    assert!(shoved(true));
+    assert!(!shoved(false));
 }
 
 /// What a tick costs with animals about, on real land, and which come

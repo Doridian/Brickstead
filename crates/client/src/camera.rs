@@ -119,6 +119,8 @@ const STRIDE: f64 = 45.0;
 /// And from one stroke to the next, swimming.
 const STROKE: f64 = 130.0;
 const LAND_SPEED: f64 = 250.0;
+/// Nothing sends us off faster than this (units per second).
+const MOST_SHOVE: f64 = 700.0;
 
 /// Moving the camera. Flying is spectator-style: WASD moves in the look
 /// direction projected onto the horizontal plane, Space and Shift move
@@ -141,6 +143,8 @@ pub struct FlyController {
     pub walking: bool,
     /// Vertical speed while walking, units per second.
     fall: f64,
+    /// How fast, and where to, something's sent us off (`shove`).
+    thrown: DVec3,
     on_ground: bool,
     /// How far over the player's own height the view still is after a step
     /// down (or under it, after one up), and how long since the ground was
@@ -181,6 +185,7 @@ impl Default for FlyController {
             speed: 30.0,
             walking: false,
             fall: 0.0,
+            thrown: DVec3::ZERO,
             on_ground: false,
             lag: 0.0,
             aloft: 0.0,
@@ -227,6 +232,7 @@ impl FlyController {
             speed: self.speed,
             walking: self.walking,
             fall: self.fall,
+            thrown: self.thrown,
             on_ground: self.on_ground,
             lag: self.lag,
             ..Self::default()
@@ -285,6 +291,30 @@ impl FlyController {
         camera.pos += (dir * speed * dt).as_dvec3();
     }
 
+    /// Something's hit us, and sends us off at `push` (units per second):
+    /// not when we're flying, which nothing on the ground gets at.
+    pub fn shove(&mut self, push: DVec3) {
+        if !self.walking || !push.is_finite() {
+            return;
+        }
+        let push = push.clamp_length_max(MOST_SHOVE);
+        self.thrown = push.with_y(0.0);
+        self.fall = self.fall.max(push.y);
+        self.on_ground = false;
+    }
+
+    /// How far (level) that takes us in `dt` seconds. It wears off, sooner
+    /// with our feet on the ground, or in the water.
+    fn thrown(&mut self, dt: f64, wet: bool) -> DVec3 {
+        let far = self.thrown * dt;
+        let drag = if self.on_ground || wet { 7.0 } else { 1.2 };
+        self.thrown *= (-drag * dt).exp();
+        if self.thrown.length() < 5.0 {
+            self.thrown = DVec3::ZERO;
+        }
+        far
+    }
+
     /// How far over (or under) the player's eye the view is: it glides over
     /// steps rather than jumping up and down them.
     pub fn lag(&self) -> f64 {
@@ -333,9 +363,16 @@ impl FlyController {
         } else {
             DVec3::ZERO
         };
-        let step = (dir * speed + waves.with_y(0.0)) * dt;
+        let step = (dir * speed + waves.with_y(0.0)) * dt + self.thrown(dt, wet);
         let mut climbed = 0.0;
         let (mut moved, blocked, by) = physics::sweep_by(t, body, step);
+        // (Against a wall, that's the end of being thrown.)
+        if blocked[0] {
+            self.thrown.x = 0.0;
+        }
+        if blocked[2] {
+            self.thrown.z = 0.0;
+        }
         // Walk (or swim) up a ledge instead of into it.
         if (self.on_ground || wet)
             && (blocked[0] || blocked[2])
@@ -503,6 +540,31 @@ mod tests {
             let over = step_up(&t, body, step, moved);
             assert_eq!(over.is_some_and(|v| v.x > 5.9), goes, "{over:?}");
         }
+    }
+
+    /// A blow sends someone walking off a few steps and no further, and
+    /// someone flying nowhere.
+    #[test]
+    fn a_shove_wears_off_and_doesnt_reach_those_who_fly() {
+        let push = DVec3::new(400.0, 200.0, 0.0);
+        let mut fly = FlyController::default();
+        fly.shove(push);
+        assert_eq!((fly.thrown, fly.fall), (DVec3::ZERO, 0.0));
+        fly.walking = true;
+        fly.shove(push);
+        assert_eq!(fly.fall, 200.0);
+        let mut far = 0.0;
+        for k in 0..240 {
+            // (Down again after a third of a second.)
+            fly.on_ground = k > 20;
+            far += fly.thrown(1.0 / 60.0, false).x;
+        }
+        assert!((100.0..260.0).contains(&far), "{far}");
+        assert_eq!(fly.thrown, DVec3::ZERO);
+        fly.shove(DVec3::X * 1e9);
+        assert!(fly.thrown.length() <= MOST_SHOVE);
+        fly.shove(DVec3::NAN);
+        assert!(fly.thrown.is_finite());
     }
 
     #[test]

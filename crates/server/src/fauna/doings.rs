@@ -49,7 +49,7 @@ fn notices(hunter: Species) -> f64 {
 /// those that never quite do.
 fn playful(species: Species, any_young: bool) -> bool {
     use Species::*;
-    any_young || matches!(species, Wolf | Coyote | Fox | Raccoon | Cat | Lion)
+    any_young || matches!(species, Wolf | Coyote | Fox | Raccoon | Cat | Lion | Rabbit)
 }
 
 impl Fauna {
@@ -121,6 +121,7 @@ impl Fauna {
                     Coyote => (350.0, 1000.0),
                     Bear => (200.0, 700.0),
                     Deer => (180.0, 520.0),
+                    Rabbit | Hedgehog => (80.0, 260.0),
                     _ => (150.0, 600.0),
                 };
                 let from = if at.distance(g.home) > 1700.0 {
@@ -163,6 +164,7 @@ impl Fauna {
         (self.peeks.iter())
             .filter(|p| hunts(hunter, p.species) > 0.0 && !p.pet)
             .filter(|p| p.mode == Mode::Foot || p.species == Species::Butterfly)
+            .filter(|p| p.act != Act::Hide)
             .filter(|p| p.at.distance_squared(at) < far * far && (p.at.y - at.y).abs() < 150.0)
             // (Those on the water are safe there, or up on something.)
             .filter(|p| {
@@ -191,7 +193,10 @@ impl Fauna {
                 let flies = p.species == Species::Butterfly;
                 let away = p.mode != Mode::Foot && !flies;
                 let wet = self.map.at(p.at).is_none_or(|s| s.depth() > 5.0);
+                // (Down its hole.)
+                let hidden = p.act == Act::Hide;
                 away || wet
+                    || hidden
                     || d > 1.3 * notices(g.species)
                     || (h.rush
                         && (self.peeks.iter().filter(|o| o.group == p.group))
@@ -200,12 +205,16 @@ impl Fauna {
             _ => true,
         };
         if over || now.tick >= h.until {
+            let ran = h.rush;
             // They sit down to get their breath back, and leave it at that.
             let long = sprint(g.species).1;
             g.turn_to(Mood::Rest, at, now.tick + self.rng.secs(long.0, long.1));
             g.hunt = None;
             g.needs.hungry *= 0.3;
             g.hunts_at = now.tick + self.rng.secs(60.0, 150.0);
+            if ran && (g.species == Species::Wolf || g.species.big_cat()) {
+                self.leavings(at, now);
+            }
         }
     }
 
@@ -426,7 +435,7 @@ impl Fauna {
         let from = ahead(towards(-d) + round);
         let to = p.at + from * 0.8 * far;
         // In no hurry about it while it's far off.
-        go(a, to, t.walk * if far > 250.0 { 1.0 } else { 0.6 });
+        go(a, to, t.walk * if far > 250.0 { 1.0 } else { 0.75 });
     }
 
     /// A game: two and two, one after the other, over and over; by itself,

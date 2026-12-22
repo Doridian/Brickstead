@@ -1859,6 +1859,9 @@ impl App {
             });
         }
         let riding = self.session.riding();
+        if let Some(push) = self.session.take_shove().filter(|_| riding.is_none()) {
+            self.fly.shove(push);
+        }
         if riding.is_none() && self.session.is_playing() {
             self.fly
                 .update(&mut self.camera, dt, self.session.terrain());
@@ -2014,6 +2017,9 @@ impl App {
             .hear_from(self.camera.pos, self.camera.yaw as f64);
         for (sound, at) in (self.animals.take_heard().into_iter()).chain(self.flocks.take_heard()) {
             self.audio.play_at(sound, at);
+        }
+        for (at, dir) in self.animals.take_puffs() {
+            self.particles.puff(at, dir);
         }
         self.aimed_animal = self.look_at_animal();
         let Some(renderer) = &mut self.renderer else {

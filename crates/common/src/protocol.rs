@@ -452,6 +452,11 @@ pub enum ServerMsg {
         gone: Vec<u16>,
         moves: Vec<crate::fauna::Move>,
     },
+    /// An animal has given the player a shove: how fast that sends them off
+    /// (units per second). Where they are is their client's business, so
+    /// it's for that to have them go no further than bricks let them, and
+    /// not at all if they're flying or riding.
+    Shove([f32; 3]),
 }
 
 /// Where a driver sits in their vehicle, in the construct's own frame:

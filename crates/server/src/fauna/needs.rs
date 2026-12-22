@@ -36,6 +36,8 @@ fn pace(species: Species) -> Pace {
         // Not often, but then they mean it.
         Lion => (150.0, 260.0, 180.0, 140.0),
         Cougar | SnowLeopard | Cheetah | Tiger | Panther => (100.0, 200.0, 160.0, 60.0),
+        Rabbit => (30.0, 400.0, 120.0, 130.0),
+        Hedgehog | Skunk => (40.0, 220.0, 150.0, 60.0),
         _ => (60.0, 240.0, 95.0, 70.0),
     };
     Pace {
