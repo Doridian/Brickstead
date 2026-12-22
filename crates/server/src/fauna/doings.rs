@@ -221,7 +221,9 @@ impl Fauna {
     /// Somewhere dry and out of the way near `at`: under a tree, for
     /// choice, or a roof.
     pub(super) fn cover(&mut self, species: Species, at: DVec3, far: f64) -> Option<DVec3> {
-        let long = species.traits().long;
+        // As far from the trunk as lets it turn round.
+        let nose = species.body(Act::Idle, false).map_or(0.0, |b| b.nose);
+        let off = (22.0 + species.traits().long).max(14.0 + nose);
         let near = |p: DVec3| p.distance_squared(at);
         let mut trunks: Vec<DVec3> = (self.map.near(at, 1))
             .flat_map(|t| t.trunks.iter().map(|t| t.0.as_dvec3()))
@@ -229,7 +231,7 @@ impl Fauna {
             .collect();
         trunks.sort_unstable_by(|a, b| near(*a).total_cmp(&near(*b)));
         trunks.truncate(6);
-        let by = |foot: DVec3| (0..4).map(move |k| foot + ahead(k as f64 * 1.571) * (22.0 + long));
+        let by = |foot: DVec3| (0..4).map(move |k| foot + ahead(k as f64 * 1.571) * off);
         let mut all: Vec<DVec3> = trunks.into_iter().flat_map(by).collect();
         for _ in 0..16 {
             all.push(at + self.rng.way() * far * self.rng.unit());
@@ -259,17 +261,30 @@ impl Fauna {
             .map(|p| p.at)
             .collect();
         let round = if a.young { 1.5 } else { 2.0 } * long;
-        let spots = [round, 1.7 * round].into_iter().flat_map(|r| {
-            (0..6).map(move |k| g.goal + ahead((a.rank as u32 + k) as f64 * 1.047) * r)
-        });
+        let spots = |rings: &'static [f64]| {
+            rings.iter().flat_map(move |r| {
+                (0..12).map(move |k| {
+                    g.goal + ahead((2 * a.rank as u32 + k) as f64 * 0.524) * r * round
+                })
+            })
+        };
+        // (Further off if that's still under the same tree.)
+        const BY: &[f64] = &[1.0, 1.35, 1.7];
+        const UNDER: &[f64] = &[1.0, 1.35, 1.7, 2.2, 2.8];
+        // (With room to turn round, if there's such a place.)
+        let look = super::Look::new(&self.map, g.goal.y);
+        let body = a.body();
+        let room = |p: &DVec3| (body.as_ref()).is_none_or(|b| super::body::roomy(&look, b, *p));
         let good = |p: &DVec3, dry: bool| {
             let fits = |s: Spot| m.holds(&s) && s.depth() <= 0.0 && (!dry || covered(&s));
             self.map.at(*p).is_some_and(fits)
                 && !others.iter().any(|o| o.distance(*p) < 0.7 * round)
         };
         let dry = self.map.at(g.goal).is_some_and(|s| covered(&s));
-        (spots.clone().find(|p| dry && good(p, true)))
-            .or_else(|| spots.clone().find(|p| good(p, false)))
+        (spots(UNDER).find(|p| dry && good(p, true) && room(p)))
+            .or_else(|| spots(UNDER).find(|p| dry && good(p, true)))
+            .or_else(|| spots(BY).find(|p| good(p, false) && room(p)))
+            .or_else(|| spots(BY).find(|p| good(p, false)))
             .unwrap_or(a.at)
     }
 
@@ -278,7 +293,13 @@ impl Fauna {
     pub(super) fn lie_down(&mut self, i: usize, g: &Group, now: Now) {
         let a = &self.animals[i];
         let (rank, long, at) = (a.rank as usize, a.species.traits().long, a.at);
-        let down = matches!(a.act, Act::Sit | Act::Sleep | Act::Huddle | Act::Wash);
+        let mut down = matches!(a.act, Act::Sit | Act::Sleep | Act::Huddle | Act::Wash);
+        // Sat down short of the tree, by whoever was in the way: up again,
+        // if there's still room under it.
+        let dry = |p: DVec3| self.map.at(p).is_some_and(|s| covered(&s));
+        if down && g.mood == Mood::Shelter && now.tick >= a.until && !dry(at) {
+            down = !dry(self.bed(i, g));
+        }
         // Once it's down it stays there.
         if !(down && at.distance(g.goal) < 5.0 * long + 40.0) && a.stuck < 20 {
             // (Where that is, is thought about on setting off, and now and

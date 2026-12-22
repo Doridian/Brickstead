@@ -106,9 +106,10 @@ struct Animal {
     info: Info,
     rig: usize,
     /// Where it's been told to be, where it was shown then, and how long
-    /// it takes from there and has been at it (seconds).
-    to: (DVec3, f64),
-    from: (DVec3, f64),
+    /// it takes from there and has been at it (seconds): its place, which
+    /// way it faces, and how far its nose is up.
+    to: (DVec3, f64, f64),
+    from: (DVec3, f64, f64),
     takes: f64,
     since: f64,
     act: Act,
@@ -118,6 +119,7 @@ struct Animal {
     /// As shown.
     at: DVec3,
     yaw: f64,
+    lean: f64,
     speed: f64,
     climb: f64,
     turning: f64,
@@ -204,7 +206,7 @@ impl Animals {
     /// Dev aid: one of every look of the `kinds` (of `Species::ALL`), in rows
     /// from `at` on, all at `act` (SUPERBRICK_ZOO=act, from 0).
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn zoo(&mut self, at: DVec3, act: u8, kinds: std::ops::Range<usize>) {
+    pub fn zoo(&mut self, at: DVec3, act: u8, kinds: std::ops::Range<usize>, lean: f64) {
         let from = at.floor().as_i64vec3();
         let (mut here, mut moves) = (Vec::new(), Vec::new());
         let mut p = DVec3::ZERO;
@@ -233,14 +235,8 @@ impl Animals {
                     );
                 let to = at + p + DVec3::Y * if fly { 16.0 } else { 0.0 };
                 p.x += wide;
-                moves.push(Move::new(
-                    id,
-                    to,
-                    from,
-                    2.6,
-                    Act::ALL[act as usize % Act::ALL.len()],
-                    false,
-                ));
+                let act = Act::ALL[act as usize % Act::ALL.len()];
+                moves.push(Move::new(id, to, from, 2.6, act, false).leaning(lean));
             }
         }
         self.told(from.to_array(), here, Vec::new(), moves);
@@ -280,8 +276,8 @@ impl Animals {
                     // and a bit for that to be late.
                     let far = at.distance(from.as_dvec3());
                     a.takes = 0.1 * told_every(far) as f64 * 1.2;
-                    a.from = (a.at - DVec3::Y * a.lift, a.yaw);
-                    a.to = (at, a.yaw + wrapped(yaw - a.yaw));
+                    a.from = (a.at - DVec3::Y * a.lift, a.yaw, a.lean);
+                    a.to = (at, a.yaw + wrapped(yaw - a.yaw), m.lean());
                     a.since = 0.0;
                     if at.distance(a.from.0) > 400.0 {
                         a.from = a.to;
@@ -296,8 +292,8 @@ impl Animals {
                         Animal {
                             info,
                             rig,
-                            to: (at, yaw),
-                            from: (at, yaw),
+                            to: (at, yaw, m.lean()),
+                            from: (at, yaw, m.lean()),
                             takes: 0.1,
                             since: 0.0,
                             act: m.act,
@@ -305,6 +301,7 @@ impl Animals {
                             afloat: m.afloat,
                             at,
                             yaw,
+                            lean: m.lean(),
                             speed: 0.0,
                             climb: 0.0,
                             turning: 0.0,
@@ -439,12 +436,7 @@ impl Animals {
 
 impl Animal {
     fn size(&self) -> f64 {
-        match (self.info.young, self.info.species) {
-            (false, _) => 1.0,
-            (true, Species::Duck) => 0.5,
-            (true, Species::Deer) => 0.58,
-            (true, _) => 0.5,
-        }
+        self.info.species.size(self.info.young)
     }
 
     /// What's heard of it: when it starts something, or now and then
@@ -517,6 +509,7 @@ impl Animal {
             self.pace(rig, gone, ease(8.0));
         }
         self.yaw = yaw;
+        self.lean = self.from.2 + (self.to.2 - self.from.2) * k;
         // The swell under it: how much of it there is there changes only
         // slowly, and is dear to look up.
         self.lift = 0.0;
@@ -1076,7 +1069,10 @@ impl Animal {
         let flies = self.act == Act::Fly;
 
         // The whole of it: which way it faces, and its body about its hips.
-        let mut root = y(self.yaw);
+        let mut root = y(self.yaw) * x(self.lean);
+        // On a slope its legs stay nearly upright, unless it's lying down.
+        // Its feet would be off the ground so: it's that much lower.
+        let upright = 0.75 * self.lean * ((h.hips - 0.4) / 0.5).clamp(0.0, 1.0);
         let mut lift = -h.sink;
         let (mut pitch, mut roll, mut sway) = (h.pitch, 0.0, 0.0);
         let hips = match rig.gait {
@@ -1087,6 +1083,7 @@ impl Animal {
         match rig.gait {
             Gait::Beast => {
                 lift += rig.leg * (h.hips - 1.0);
+                lift -= rig.leg * (1.0 - upright.cos());
                 let g = self.gallop * self.stride;
                 // Up and down with its steps; rocking at a gallop.
                 lift += self.stride * rig.leg * (0.03 * step(0.0).abs() + 0.16 * g * step(0.1));
@@ -1178,9 +1175,14 @@ impl Animal {
                         } else {
                             DQuat::IDENTITY
                         };
-                        body * y(h.turn) * x(h.head + nod) * shake
+                        // Nearer level than its back is, on a slope: more
+                        // so going down, when the ground's out of its way,
+                        // and not when it's down to the ground.
+                        let level = if self.lean > 0.0 { 0.4 } else { 0.7 };
+                        let level = level * (1.0 + 2.0 * h.head).clamp(0.0, 1.0) * self.lean;
+                        body * y(h.turn) * x(h.head + nod - level) * shake
                     }
-                    Role::Leg(k) => self.leg(rig, k, h, &root, &body, pitch, &step),
+                    Role::Leg(k) => self.leg(rig, k, h, &root, &body, upright, &step),
                     Role::Tail => match rig.gait {
                         Gait::Fish => {
                             let beat = (t * (1.2 + 0.035 * self.speed) * TAU + 1.2).cos();
@@ -1246,7 +1248,7 @@ impl Animal {
         h: &Held,
         root: &DQuat,
         body: &DQuat,
-        pitch: f64,
+        upright: f64,
         step: &dyn Fn(f64) -> f64,
     ) -> DQuat {
         let x = DQuat::from_rotation_x;
@@ -1293,12 +1295,11 @@ impl Animal {
                 if self.act == Act::Swat && k == 0 {
                     // Out, and back.
                     let out = (self.time * 5.5).sin().max(-0.3);
-                    return *root * x(0.75 + 0.75 * out);
+                    return *root * x(0.75 + 0.75 * out - upright);
                 }
                 // From straight down, however its body's tilted; sideways
-                // it goes with that.
-                let _ = pitch;
-                *root * x(own + swing)
+                // it goes with that. On a slope they're nearer upright.
+                *root * x(own + swing - upright)
             }
         }
     }
@@ -1417,6 +1418,134 @@ mod tests {
         let a = &all.all[&1];
         assert!(a.at.distance(start + DVec3::X * 360.0) < 0.3);
         assert!(a.speed < 5.0);
+    }
+
+    /// Told that it leans, up a slope, it's the head that goes up.
+    #[test]
+    fn going_uphill_their_heads_are_higher() {
+        let (mut all, _) = Animals::new(0);
+        let high = |all: &mut Animals, lean: f64| {
+            all.clear();
+            let m = Move::new(1, DVec3::ZERO, glam::I64Vec3::ZERO, 1.0, Act::Idle, false);
+            let here = vec![info(Species::Bear, 0, false)];
+            all.told([0; 3], here, Vec::new(), vec![m.leaning(lean)]);
+            all.step(1.0 / 30.0, DVec3::ZERO, None);
+            let rig = &all.rigs[all.all[&1].rig];
+            let head = rig.parts.iter().position(|p| p.0 == Role::Head).unwrap();
+            let placed = all.placed(DVec3::ZERO).nth(head).unwrap();
+            placed.1.y
+        };
+        let (up, level, down) = (
+            high(&mut all, 0.4),
+            high(&mut all, 0.0),
+            high(&mut all, -0.4),
+        );
+        assert!(
+            up > level + 2.0 && down < level - 2.0,
+            "{up} {level} {down}"
+        );
+    }
+
+    /// On a slope, up or down, all four feet are on it still.
+    #[test]
+    fn their_feet_are_on_the_slope() {
+        let (mut all, meshes) = Animals::new(0);
+        let kinds = Species::ALL.into_iter().filter(|s| s.legs(false).is_some());
+        for (species, lean) in kinds.flat_map(|s| [-0.7, -0.35, 0.35, 0.7].map(|l| (s, l))) {
+            all.clear();
+            let m = Move::new(1, DVec3::ZERO, glam::I64Vec3::ZERO, 0.0, Act::Idle, false);
+            let here = vec![info(species, 0, false)];
+            all.told([0; 3], here, Vec::new(), vec![m.leaning(lean)]);
+            for _ in 0..60 {
+                all.step(1.0 / 30.0, DVec3::ZERO, None);
+            }
+            let rig = &all.rigs[all.all[&1].rig];
+            for (part, at, size, rot) in all.placed(DVec3::ZERO) {
+                let role = rig.parts[part - rig.first].0;
+                if !matches!(role, Role::Leg(_)) {
+                    continue;
+                }
+                let corners = meshes[part].free.iter().flat_map(|q| q.corners);
+                let over = corners.map(|c| {
+                    let c = [c, c >> 10, c >> 20].map(|c| (c & 1023) as f64);
+                    let p = at + rot * DVec3::from_array(c) * (size * crate::avatar::SCALE) as f64;
+                    // (It faces -Z, up the slope or down it.)
+                    p.y + p.z * m.leaning(lean).lean().tan()
+                });
+                let low = over.fold(f64::MAX, f64::min);
+                // (The edge of a flat paw is in a steep slope a little.)
+                let least = if lean.abs() > 0.5 { -7.0 } else { -4.0 };
+                assert!(
+                    (least..2.5).contains(&low),
+                    "{species:?}, {lean}: {role:?} {low}"
+                );
+            }
+        }
+    }
+
+    /// The room the server keeps for them (`Species::body`) is what they
+    /// take as they're drawn, whatever they're doing.
+    #[test]
+    fn they_are_no_larger_than_the_server_thinks() {
+        use Act::*;
+        let (mut all, meshes) = Animals::new(0);
+        // (Not in the air, nor up a tree.)
+        let acts = [
+            Idle, Alert, Forage, Sit, Sleep, Rear, Warn, Howl, Wash, Eat, Bark, Stalk, Flee, Roll,
+            Swat, Drink, Huddle, Shake, Charge, Strike, Stamp,
+        ];
+        for species in Species::ALL {
+            for act in acts {
+                let Some(body) = species.body(act, false) else {
+                    continue;
+                };
+                if species == Species::Deer && matches!(act, Howl | Bark) {
+                    // (They never do.)
+                    continue;
+                }
+                // How far ahead, behind and to either side, and how low.
+                let (mut nose, mut rump, mut tail, mut wide) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+                let mut low = f64::MAX;
+                for v in 0..species.variants().len() as u8 {
+                    all.clear();
+                    told(&mut all, &info(species, v, false), DVec3::ZERO, act, true);
+                    for k in 0..150 {
+                        all.step(1.0 / 30.0, DVec3::ZERO, None);
+                        if k < 45 || k % 3 > 0 {
+                            continue;
+                        }
+                        let rig = &all.rigs[all.all[&1].rig];
+                        for (part, at, size, rot) in all.placed(DVec3::ZERO) {
+                            let role = rig.parts[part - rig.first].0;
+                            for c in meshes[part].free.iter().flat_map(|q| q.corners) {
+                                let c = [c, c >> 10, c >> 20].map(|c| (c & 1023) as f64);
+                                let size = (size * crate::avatar::SCALE) as f64;
+                                let p = at + rot * DVec3::from_array(c) * size;
+                                if role == Role::Tail {
+                                    tail = tail.max(p.z);
+                                    continue;
+                                }
+                                (nose, rump) = (nose.max(-p.z), rump.max(p.z));
+                                wide = wide.max(p.x.abs());
+                                if role == Role::Body {
+                                    low = low.min(p.y);
+                                }
+                            }
+                        }
+                    }
+                }
+                let took = format!("{species:?} {act:?}: {nose:.1} {rump:.1} {tail:.1} {wide:.1}");
+                assert!(nose < body.nose + 3.5, "{took}, {body:?}");
+                assert!(rump < body.rump + 4.5, "{took}, {body:?}");
+                assert!(tail < body.tail.max(body.rump) + 4.5, "{took}, {body:?}");
+                assert!(wide < body.half.max(body.brow) + 3.5, "{took}, {body:?}");
+                if act == Idle {
+                    // Nor much smaller, or they'd keep off things for nothing.
+                    assert!(nose > body.nose - 8.0 && rump > body.rump - 4.0, "{took}");
+                    assert!((low - body.belly).abs() < 2.0, "{took}, {low:.1} up");
+                }
+            }
+        }
     }
 
     /// Standing, their feet are on the ground, and sitting they stay there.
