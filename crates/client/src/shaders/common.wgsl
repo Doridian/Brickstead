@@ -309,6 +309,25 @@ fn whitecaps(xz: vec2<f32>) -> f32 {
     return white * smoothstep(0.3, 0.62, here + 0.12 * great) * (1.0 - ice_at(xz));
 }
 
+// How foamy the sea is at camera-relative `xz` for the land being near,
+// where it has `part` of the swell: waves too high for the water they've
+// come into break, all along their crests, and what runs up against
+// rocks is white.
+fn surf(xz: vec2<f32>, part: f32) -> f32 {
+    let most = swell_most();
+    let high = smoothstep(12.0, 30.0, most) * (1.0 - ice_at(xz));
+    if high <= 0.0 {
+        return 0.0;
+    }
+    let crest = swell_height(xz) / most;
+    let shoal = (1.0 - smoothstep(0.45, 0.95, part)) * smoothstep(0.1, 0.45, crest);
+    var slap = 0.0;
+    if shore_at(xz) > 0.0 {
+        slap = (1.0 - smoothstep(30.0, 130.0, offshore(xz))) * smoothstep(-0.25, 0.3, crest);
+    }
+    return high * max(0.85 * shoal, 0.9 * slap);
+}
+
 // Foam `much` of it (0 to 1) as lace: all of it where there's most, broken
 // up into strings and bubbles where there's less. (`footprint`: units a
 // pixel covers.)
@@ -603,13 +622,13 @@ fn surge_scale() -> f32 {
 }
 
 // How much of the swell the sea has where its share of it is `share` (0 at
-// a shore, 1 out in deep water): no higher than it's deep, and at the
-// water's edge a `SURGE` and no more,
-// so a storm doesn't lift it off the beach. (As `Sea::part` in swell.rs.)
+// a beach, 1 out in deep water or under a high cliff): no higher than it's
+// deep, nor (but for a `SURGE`) than the land beside it, so a storm doesn't
+// lift it off the beach. (As `Sea::part` in swell.rs.)
 fn surge_part(share: f32) -> f32 {
     let scale = surge_scale();
     let most = max(swell_most() * scale, 0.1);
-    return scale * min((SURGE + DEEP_HIGH * share * share * share) / most, 1.0);
+    return scale * min(max(SURGE, DEEP_HIGH * share * share) / most, 1.0);
 }
 
 // How far above (or below) its level the sea stands at camera-relative

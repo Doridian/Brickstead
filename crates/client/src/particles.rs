@@ -38,6 +38,8 @@ enum Kind {
     Leaf,
     /// Snow blown off the ground, or spray off a wave.
     Drift,
+    /// Spray off rocks a wave has hit.
+    Surf,
 }
 
 /// A volcano's lava pool, as particles see it: its middle, its radius
@@ -74,6 +76,7 @@ const SPRAY_REACH: f64 = 450.0;
 /// How long leaves blow about, and snow and spray (seconds); how many there
 /// are at most; and how far from the camera they come loose (units).
 const LEAF_LIFE: f64 = 9.0;
+const SURF_LIFE: f64 = 1.1;
 const DRIFT_LIFE: f64 = 1.6;
 const LEAVES: usize = 420;
 const BLOWN_FROM: f64 = 480.0;
@@ -100,6 +103,7 @@ impl Particle {
             Kind::Spray => SPRAY_LIFE,
             Kind::Leaf => LEAF_LIFE,
             Kind::Drift => DRIFT_LIFE,
+            Kind::Surf => SURF_LIFE,
         }
     }
 
@@ -112,6 +116,7 @@ impl Particle {
             Kind::Spray => 3.0 * (1.0 - self.age / SPRAY_LIFE),
             Kind::Leaf => 5.0 * ((LEAF_LIFE - self.age) / 0.8).min(1.0),
             Kind::Drift => 4.0 * (1.0 - self.age / DRIFT_LIFE),
+            Kind::Surf => 6.0 * (1.0 - self.age / SURF_LIFE),
         }
     }
 
@@ -166,7 +171,7 @@ impl Particles {
         for p in &mut self.list {
             match p.kind {
                 Kind::Bit => p.vel.y -= GRAVITY * dt,
-                Kind::Spray => p.vel.y -= 0.5 * GRAVITY * dt,
+                Kind::Spray | Kind::Surf => p.vel.y -= 0.5 * GRAVITY * dt,
                 Kind::Bubble => {
                     // Rising faster as they go, wobbling side to side.
                     p.vel.y = (p.vel.y + 40.0 * dt).min(160.0);
@@ -324,6 +329,30 @@ impl Particles {
                     p.vel = DVec3::ZERO;
                     p.age = p.age.max(LEAF_LIFE - 2.5);
                 }
+            }
+        }
+        // Waves against the rocks, thrown up the higher the higher they are.
+        let n = 3500.0 * dt;
+        for _ in 0..(n as usize + (self.next() < n.fract()) as usize).min(120) {
+            let (dx, dz) = (2.0 * self.next() - 1.0, 2.0 * self.next() - 1.0);
+            let at = cam + DVec3::new(dx, 0.0, dz) * DRAWN;
+            let Some((y, rise)) = terrain.slaps_at(at.x, at.z) else {
+                continue;
+            };
+            for _ in 0..12 {
+                if self.list.len() >= MAX {
+                    break;
+                }
+                let out = DVec3::new(self.next() - 0.5, 0.0, self.next() - 0.5);
+                let up = (1.0 + self.next()) * (GRAVITY * (10.0 + 0.6 * rise.min(120.0))).sqrt();
+                let age = 0.3 * self.next() * SURF_LIFE;
+                self.list.push(Particle {
+                    pos: at.with_y(y) + out * 40.0,
+                    vel: out * 160.0 + 0.1 * self.wind + DVec3::Y * up,
+                    age,
+                    colour: colour::WHITE.0,
+                    kind: Kind::Surf,
+                });
             }
         }
         // More than evenly more of them the harder it blows.

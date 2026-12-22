@@ -655,6 +655,29 @@ impl Terrain {
             .then_some(SEA_LEVEL as f64 + height)
     }
 
+    /// How high the sea stands at (x, z), and how far that is over its
+    /// level, if a wave is running up against rocks there now.
+    pub fn slaps_at(&self, x: f64, z: f64) -> Option<(f64, f64)> {
+        use superbrick_common::worldgen::{SEA_LEVEL, biome};
+        let s = self.surface.as_ref()?;
+        let (now, soon) = (s.sea.height(x, z, s.secs), s.sea.height(x, z, s.secs + 0.1));
+        if now < 10.0 || soon < now {
+            return None;
+        }
+        let ground = |x: f64, z: f64| biome::natural_height(self.seed(), x, z);
+        let level = SEA_LEVEL as f64;
+        let beside = [(40.0, 0.0), (-40.0, 0.0), (0.0, 40.0), (0.0, -40.0)];
+        if ground(x, z) > level - 12.0
+            || !beside
+                .into_iter()
+                .any(|(dx, dz)| ground(x + dx, z + dz) > level + 24.0)
+        {
+            return None;
+        }
+        let rise = s.part(self, x, z) * now;
+        (rise > 8.0).then_some((level + rise, rise))
+    }
+
     pub fn world(&self) -> &World {
         &self.world
     }

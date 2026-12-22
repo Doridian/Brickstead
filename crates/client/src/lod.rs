@@ -182,6 +182,8 @@ pub fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
     let mut sides = [SOIL.0; B * B];
     // Its share of the sea's swell, if it's sea.
     let mut shares = [None::<f64>; B * B];
+    // As much of it as the land leaves the sea beside it, elsewhere.
+    let mut land = [0.0f64; B * B];
     for j in 0..B {
         for i in 0..B {
             let x = ox + (i as i64 - 1) * cell + cell / 2;
@@ -200,6 +202,7 @@ pub fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
             if far.water == Some(SEA_LEVEL) && far.colour == WATER {
                 shares[j * B + i] = Some(swell::calm((SEA_LEVEL - far.height) as f64));
             }
+            land[j * B + i] = swell::against((top - SEA_LEVEL).min(swell::BANK) as f64);
             heights[j * B + i] = (top + cell / 2).div_euclid(cell);
         }
     }
@@ -228,9 +231,9 @@ pub fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
     let corner = |i: i64, j: i64| -> u32 {
         let least = [(i - 1, j - 1), (i, j - 1), (i - 1, j), (i, j)]
             .into_iter()
-            .map(|(i, j)| share(i, j).unwrap_or(0.0))
+            .map(|(i, j)| share(i, j).unwrap_or(land[(j + 1) as usize * B + (i + 1) as usize]))
             .fold(1.0, f64::min);
-        (least * 7.0).round() as u32
+        (least * 7.0) as u32
     };
     // How many cells across the sea's pieces are at most: far off, only the
     // great oceans have waves long enough to see.

@@ -119,6 +119,38 @@ pub struct FreeQuad {
     pub colour_edges: u32,
 }
 
+/// How far down (units) from one of the columns at a corner to another
+/// water still runs as a smooth sheet. Past that it falls free.
+const SLOPE: i64 = 160;
+/// How far (units) over a column's water that beside it may end and still run
+/// on into it, over the edge of its bed.
+const LEAP: i64 = 60;
+/// How far it goes down there for it to be white.
+const FALLS: i64 = 16;
+/// How far up and down (units) the water meeting at a corner is looked at.
+const SLOPE_SEEN: i64 = 3 * SLOPE;
+const SECTION_TOP: i32 = superbrick_common::lattice::SECTION_SIZE;
+
+impl Quad {
+    /// A stud of water's top with its corner at `p`, each of its corners
+    /// (in the shader's order) as far over `p` as `corners` has it: eight bits
+    /// each, in the bits other quads have their sides and `top_bits` in.
+    /// Bit 27 of `size` says so, and those over it which of them are where
+    /// it falls.
+    fn slope(p: [i32; 3], corners: [(i32, bool); 4], river: bool) -> Self {
+        let r = corners.map(|(r, _)| (r + 128).clamp(0, 255) as u32);
+        let falls: u32 = (0..4).map(|k| (corners[k].1 as u32) << k).sum();
+        Quad {
+            pos: pack_pos(p),
+            size: r[0] | r[1] << 8 | (r[2] & 15) << 16 | 2 << 20 | 1 << 27 | falls << 28,
+            colour: superbrick_common::colour::WATER.0 as u32
+                | (r[2] >> 4) << 16
+                | r[3] << 20
+                | (river as u32) << 31,
+        }
+    }
+}
+
 #[cfg(test)]
 impl Quad {
     pub fn face(&self) -> u8 {
@@ -398,8 +430,9 @@ pub fn mesh_section_with(
             side.studs.push((p[(a + 1) % 3], p[(a + 2) % 3], colour.0));
         }
     }
+    let mut slopes = Vec::new();
     if !section.water().is_empty() {
-        water_faces(reg, world, pos, &mut layers[1]);
+        slopes = water_faces(reg, world, pos, &mut layers[1]);
         let all = UnitBox::new(
             IVec3::ZERO,
             IVec3::splat(superbrick_common::lattice::SECTION_SIZE),
@@ -469,7 +502,8 @@ pub fn mesh_section_with(
         for (&(face, plane), side) in planes {
             if n == 1 && face == 2 {
                 let y = origin.y + plane as i64;
-                let mut share = |c: [(i32, i32); 4]| top_bits(&mut shares, world, origin, y, c);
+                let mut share =
+                    |c: [(i32, i32); 4]| top_bits(&mut shares, reg, world, origin, y, c);
                 // Whether the water drops away past a top's edge: a wall of
                 // it goes down from there (`Drops`).
                 let drops = |bit: u8, edge: i32, lo: i32, hi: i32| {
@@ -513,6 +547,7 @@ pub fn mesh_section_with(
             }
         }
     }
+    clear.quads.append(&mut slopes);
     // Glass and crystal ones last.
     let see_through = |q: &FreeQuad| {
         let c = Colour(q.colour_edges as u16);
@@ -541,15 +576,22 @@ pub fn mesh_section_with(
 /// emitters on `planes`: a column's top unless water goes on above it, its
 /// bottom, and its sides where the column beside it isn't wet. Levels in
 /// steps of `1 / Q` unit are drawn to the nearest unit.
+///
+/// Where water steps down from column to column (a fall, a stream down a
+/// slope) it's drawn as one smooth sheet: the columns meeting at a corner
+/// share its height, and there's no wall between them. Such tops are given
+/// back as quads of their own (`slope`).
 fn water_faces(
     reg: &ShapeRegistry,
     world: &World,
     pos: SectionPos,
     planes: &mut HashMap<(u8, i32), Side>,
-) {
+) -> Vec<Quad> {
     use superbrick_common::water::{CELL, COLS, Fluid, HEIGHT, Q};
+    use superbrick_common::worldgen::SEA_LEVEL;
+    let mut slopes = Vec::new();
     let Some(section) = world.section(pos) else {
-        return;
+        return slopes;
     };
     let water = section.water();
     let n = COLS as i64;
@@ -636,6 +678,88 @@ fn water_faces(
         least.max(0) as u16
     };
     let unit = |v: i64| ((v + Q / 2).div_euclid(Q)) as i32;
+    // Whether a brick lies on the water's top at `y` in column (x, z).
+    let covered = |x: i64, z: i64, y: i64| {
+        let (wx, wz) = ((sx + x) * stud as i64, (sz + z) * stud as i64);
+        let y = pos.origin().y + y;
+        let over = superbrick_common::lattice::WorldBox {
+            min: I64Vec3::new(wx, y, wz),
+            max: I64Vec3::new(wx + stud as i64, y + 1, wz + stud as i64),
+        };
+        let mut found = false;
+        world.query(reg, over, |_, b| {
+            found |= reg.get(b.kind.shape).is_some_and(|s| !s.is_soft());
+        });
+        found
+    };
+    // The height (section units) of the corner between four columns that
+    // the water with its top at `y` in one of them shares with what it
+    // meets in the others; `None` if they don't go together: each column
+    // keeps its own there. And whether it falls there.
+    let sea = SEA_LEVEL - pos.origin().y;
+    let mut near: HashMap<(i64, i64, i64), Vec<(i64, i64)>> = HashMap::new();
+    let mut corner = |gx: i64, gz: i64, y: i64| -> Option<(i64, bool)> {
+        let mut all: Vec<(usize, i64, i64)> = Vec::new();
+        for (k, (x, z)) in [(gx - 1, gz - 1), (gx, gz - 1), (gx - 1, gz), (gx, gz)]
+            .into_iter()
+            .enumerate()
+        {
+            let there = near.entry((x, z, y)).or_insert_with(|| {
+                runs(
+                    Fluid::Water,
+                    x,
+                    z,
+                    (y - SLOPE_SEEN) * Q,
+                    (y + SLOPE_SEEN) * Q,
+                )
+                .into_iter()
+                .map(|(a, b)| (unit(a) as i64, unit(b) as i64))
+                .collect()
+            });
+            all.extend(there.iter().map(|&(a, b)| (k, a, b)));
+        }
+        // What touches the one at `y`, and what touches that.
+        let mut one: Vec<(usize, i64, i64)> = Vec::new();
+        let start = all.iter().position(|r| r.2 == y)?;
+        one.push(all.swap_remove(start));
+        let mut i = 0;
+        while i < one.len() {
+            let r = one[i];
+            let mut j = 0;
+            while j < all.len() {
+                if all[j].1 <= r.2 + LEAP && all[j].2 + LEAP >= r.1 && all[j].0 != r.0 {
+                    one.push(all.swap_remove(j));
+                } else {
+                    j += 1;
+                }
+            }
+            i += 1;
+        }
+        let (lo, hi) = (
+            one.iter().map(|r| r.2).min()?,
+            one.iter().map(|r| r.2).max()?,
+        );
+        let twice = (0..4).any(|k| one.iter().filter(|r| r.0 == k).count() > 1);
+        // (One going on past what's looked at would look different from the
+        // columns beside it, and they all have to agree.)
+        let on = |r: &(usize, i64, i64)| r.1 <= y - SLOPE_SEEN || r.2 >= y + SLOPE_SEEN;
+        if hi - lo > SLOPE || twice || one.iter().any(on) {
+            return None;
+        }
+        // The sea stays as it is, and what runs into it comes down to it.
+        if one.iter().any(|r| r.2 == sea) {
+            return Some((sea, hi - lo > FALLS));
+        }
+        let n = one.len() as i64;
+        let at = |k: usize| [(gx - 1, gz - 1), (gx, gz - 1), (gx - 1, gz), (gx, gz)][k];
+        if hi > lo && one.iter().any(|r| covered(at(r.0).0, at(r.0).1, r.2)) {
+            return None;
+        }
+        // (Clear of what it runs over.)
+        let bed = one.iter().map(|r| r.1).max()?;
+        let mean = (one.iter().map(|r| r.2).sum::<i64>() + n / 2).div_euclid(n);
+        Some((mean.max((bed + 3).min(hi)), hi - lo > FALLS))
+    };
     let mut push = |face: u8, plane: i32, rect: Rect, fluid: Fluid, bits: u16| {
         planes.entry((face, plane)).or_default().emit.push(Emitter {
             rect,
@@ -673,7 +797,31 @@ fn water_faces(
             // Whether it goes on past the section's top, or bottom.
             let on = |lo: i64, hi: i64| !runs(fluid, x, z, lo, hi).is_empty();
             let slack = if fluid.rises() { CELL } else { 1 };
-            if hi <= top - slack || !on(top, top + slack) {
+            let open_top = hi <= top - slack || !on(top, top + slack);
+            // Its top's corners, where it's not flat (in `Quad::slope`'s
+            // order: u is z, v is x).
+            let mut slope = None;
+            if open_top && fluid == Fluid::Water && uh as i64 != sea {
+                let own = uh as i64;
+                let c = [(x, z), (x, z + 1), (x + 1, z + 1), (x + 1, z)]
+                    .map(|(gx, gz)| corner(gx, gz, own));
+                if c.iter().any(|h| h.is_some_and(|h| h.0 != own)) {
+                    slope = Some(c);
+                }
+            }
+            if let Some(c) = slope {
+                let at = pos.origin() + I64Vec3::new(x0 as i64, uh as i64, z0 as i64);
+                let (wx, wz) = (at.x as f64 + 5.0, at.z as f64 + 5.0);
+                let seed = RIVER_SEED.load(std::sync::atomic::Ordering::Relaxed);
+                let river = seed != u64::MAX
+                    && superbrick_common::worldgen::rivers::at(seed, wx, wz)
+                        .is_some_and(|r| r.stands_at(at.y));
+                slopes.push(Quad::slope(
+                    [x0, uh, z0],
+                    c.map(|h| h.map_or((0, true), |(h, falls)| ((h - uh as i64) as i32, falls))),
+                    river,
+                ));
+            } else if open_top {
                 push(2, uh, flat, fluid, bits);
             }
             let surface = lo >= slack || !on(-slack, 0);
@@ -703,7 +851,26 @@ fn water_faces(
                     at = at.max(b);
                 }
                 for (a, b) in open {
-                    let (ua, ub) = (unit(a), unit(b));
+                    let (ua, mut ub) = (unit(a), unit(b));
+                    if b == hi
+                        && let Some(c) = slope
+                    {
+                        // (Its corners along this side.)
+                        let ends = match face {
+                            0 => [c[3], c[2]],
+                            1 => [c[0], c[1]],
+                            4 => [c[1], c[2]],
+                            _ => [c[0], c[3]],
+                        };
+                        if let [Some((c0, _)), Some((c1, _))] = ends {
+                            // One sheet with the water beside it.
+                            let (from, to) = (lo - LEAP * Q, hi + LEAP * Q);
+                            if a > lo || !runs(fluid, x + dx, z + dz, from, to).is_empty() {
+                                continue;
+                            }
+                            ub = (c0.max(c1) as i32).min(SECTION_TOP);
+                        }
+                    }
                     if ub <= ua {
                         continue;
                     }
@@ -752,6 +919,7 @@ fn water_faces(
             }
         }
     }
+    slopes
 }
 
 /// The top of a key sensor's cap `cap` (in its shape's own frame) cut in
@@ -916,25 +1084,25 @@ const CARRIER: u32 = u32::MAX - 1;
 /// and by cell.
 #[derive(Default)]
 struct Shares {
-    corners: HashMap<(i64, i64, i64), f64>,
-    cells: HashMap<(i64, i64, i64), f64>,
+    corners: HashMap<(i64, i64), f64>,
+    cells: HashMap<(i64, i64), f64>,
 }
 
 impl Shares {
-    /// The share at world (x, z) on a water surface at height `y`, in
+    /// The share at world (x, z) of the sea, in
     /// sixteenths (0 to 15).
-    fn at(&mut self, world: &World, y: i64, x: i64, z: i64) -> u8 {
+    fn at(&mut self, reg: &ShapeRegistry, world: &World, x: i64, z: i64) -> u8 {
         let cells = &mut self.cells;
         let corners = &mut self.corners;
         let mut cell = |cx: i64, cz: i64| {
             *cells
-                .entry((cx, cz, y))
-                .or_insert_with(|| cell_share(world, y, cx, cz))
+                .entry((cx, cz))
+                .or_insert_with(|| cell_share(reg, world, cx, cz))
         };
         let share = swell::share_at(
             |gx, gz| {
                 *corners
-                    .entry((gx, gz, y))
+                    .entry((gx, gz))
                     .or_insert_with(|| swell::corner(&mut cell, gx, gz))
             },
             x as f64,
@@ -963,6 +1131,7 @@ pub static RIVER_SEED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU
 /// shader reads its current from `water::Currents`.
 fn top_bits(
     shares: &mut Shares,
+    reg: &ShapeRegistry,
     world: &World,
     origin: I64Vec3,
     y: i64,
@@ -974,8 +1143,9 @@ fn top_bits(
             .iter()
             .enumerate()
             .map(|(k, &(u, v))| {
-                let s = shares.at(world, y, origin.x + v as i64, origin.z + u as i64);
-                ((s as u32 * 7 + 7) / 15) << (3 * k)
+                let s = shares.at(reg, world, origin.x + v as i64, origin.z + u as i64);
+                // (Rounded down: never over the land beside it.)
+                (s as u32 * 7 / 15) << (3 * k)
             })
             .sum();
     }
@@ -997,24 +1167,27 @@ fn top_bits(
     if river { 1 << 15 } else { 0 }
 }
 
-/// A swell cell's share (cell `(cx, cz)` of a surface at height `y`): by
-/// how deep the water under each of its stud columns is, none where one
-/// isn't water just under the surface.
-pub(crate) fn cell_share(world: &World, y: i64, cx: i64, cz: i64) -> f64 {
+/// A swell cell's share (cell `(cx, cz)` of the sea): by how deep the water
+/// under each of its stud columns is, or how high what isn't water stands
+/// out of it.
+pub(crate) fn cell_share(reg: &ShapeRegistry, world: &World, cx: i64, cz: i64) -> f64 {
     use superbrick_common::water::Q;
+    use superbrick_common::worldgen::SEA_LEVEL as Y;
     let n = swell::CELL / UNITS_PER_STUD as i64;
     let full = swell::FULL_DEPTH as i64;
+    let (x0, z0) = (cx * n, cz * n);
+    // (Looked up only by a shore.)
+    let mut land = None;
     swell::cell_share((0..n * n).map(|i| {
-        let (x, z) = (cx * n + i % n, cz * n + i / n);
-        let spans = world.water_spans(x, z, (y - full) * Q, y * Q + Q);
+        let (x, z) = (x0 + i % n, z0 + i / n);
+        let spans = world.water_spans(x, z, (Y - full) * Q, Y * Q + Q);
         // Wet just under the surface (to the nearest unit), and how deep.
-        let wet = spans.last().is_some_and(|s| (s.1 - y * Q).abs() <= Q / 2);
-        wet.then(|| {
-            spans
-                .iter()
-                .map(|s| (s.1.min(y * Q) - s.0) as f64 / Q as f64)
-                .sum()
-        })
+        if spans.last().is_some_and(|s| (s.1 - Y * Q).abs() <= Q / 2) {
+            let deep = spans.iter().map(|s| s.1.min(Y * Q) - s.0).sum::<i64>();
+            return swell::Column::Wet(deep as f64 / Q as f64);
+        }
+        let land = land.get_or_insert_with(|| swell::standing(reg, world, x0..x0 + n, z0..z0 + n));
+        swell::Column::Dry(land.get(&(x, z)).map_or(0.0, |&h| h as f64))
     }))
 }
 
@@ -1496,6 +1669,53 @@ mod tests {
         // A liquid: no studs, and the two plates' tops are one quad.
         assert_eq!(m.clear_studs, 0);
         assert_eq!(faces(2), 1);
+    }
+
+    /// Water stepping down is one sheet: the studs' corners meet, with no
+    /// walls between them, over small gaps too; but not down a long drop.
+    #[test]
+    fn water_running_down_is_smooth() {
+        let reg = ShapeRegistry::builtin();
+        let steps = |drop: i64, deep: i64| {
+            let mut world = World::new();
+            for k in 0..6 {
+                let top = 1500 - k * drop;
+                world.flood(superbrick_common::lattice::WorldBox {
+                    min: I64Vec3::new(100 + 10 * k, top - deep, 100),
+                    max: I64Vec3::new(110 + 10 * k, top, 140),
+                });
+            }
+            let pos = SectionPos::containing(I64Vec3::new(100, 1400, 100));
+            mesh_section(&reg, &world, pos).quads
+        };
+        for (drop, deep) in [(30, 40), (30, 20)] {
+            let quads = steps(drop, deep);
+            let sheet: Vec<&Quad> = quads.iter().filter(|q| q.size >> 27 & 1 == 1).collect();
+            assert_eq!(sheet.len(), 6 * 4, "every stud");
+            let mut heights = HashMap::new();
+            for q in &sheet {
+                let at = |s: u32| (q.pos >> s & 1023) as i32;
+                let top = q.colour >> 16;
+                let rise = [
+                    q.size & 255,
+                    q.size >> 8 & 255,
+                    q.size >> 16 & 15 | (top & 15) << 4,
+                    top >> 4 & 255,
+                ];
+                for (r, (u, v)) in rise.into_iter().zip([(0, 0), (10, 0), (10, 10), (0, 10)]) {
+                    let y = at(10) + r as i32 - 128;
+                    let old = heights.insert((at(0) + v, at(20) + u), y);
+                    assert!(old.is_none_or(|o| o == y), "corners meet");
+                }
+            }
+            // Down all the way, and nothing standing between the steps.
+            for k in 0..6 {
+                assert!(heights[&(100 + 10 * k, 120)] >= heights[&(110 + 10 * k, 120)]);
+            }
+            let mut faces = quads.iter().filter(|q| q.pos & 1023 < 160).map(Quad::face);
+            assert!(!faces.any(|f| f == 0));
+        }
+        assert!(steps(200, 220).iter().all(|q| q.size >> 27 & 1 == 0));
     }
 
     /// Water's top is cut along the swell's grid, and each quad's corners

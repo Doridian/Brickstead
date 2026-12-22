@@ -30,8 +30,9 @@ struct VsOut {
     @location(10) @interpolate(flat) origin: vec3<f32>,
     // Water's top: x: how much of the swell it has here (0 to 1). y: how
     // big the wind's waves are on it: all of them on the open sea, little
-    // on ponds, lakes and rivers and by the shore.
-    @location(11) waters: vec2<f32>,
+    // on ponds, lakes and rivers and by the shore. zw: how it slopes where
+    // it's running down (d height / dx and dz).
+    @location(11) waters: vec4<f32>,
     // A river's top: its current (units a second, world x and z).
     @location(12) @interpolate(flat) flow: vec2<f32>,
     // Where in the section, for its finish.
@@ -62,7 +63,12 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
     }
 
     let p = unpack_pos(q.pos);
-    let size = vec2(f32(q.size & 1023u), f32((q.size >> 10u) & 1023u));
+    var size = vec2(f32(q.size & 1023u), f32((q.size >> 10u) & 1023u));
+    // A stud of water running down (`Quad::slope` in mesh.rs).
+    let runs = (q.size & 0x8000000u) != 0u;
+    if runs {
+        size = vec2(10.0);
+    }
     let u = AXES[(axis + 1u) % 3u];
     let v = AXES[(axis + 2u) % 3u];
     let local = c * size;
@@ -86,7 +92,24 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
     var swell_rise = 0.0;
     var flow = vec2(0.0);
     let top = q.colour >> 16u;
-    if water && face == 2u && d.origin.w == 1.0 && (top & 0x8000u) != 0u {
+    var slope = vec2(0.0);
+    if runs {
+        // Its corners' heights, in CORNERS' order.
+        let r = vec4(
+            f32(q.size & 255u),
+            f32((q.size >> 8u) & 255u),
+            f32(((q.size >> 16u) & 15u) | ((top & 15u) << 4u)),
+            f32((top >> 4u) & 255u),
+        ) - 128.0;
+        rel.y += mix(mix(r.x, r.y, c.x), mix(r.w, r.z, c.x), c.y);
+        // (u is z, v is x.)
+        slope = vec2(mix(r.w - r.x, r.z - r.y, c.x), mix(r.y - r.x, r.z - r.w, c.y)) / 10.0;
+        // Where it comes down to the sea it moves with it.
+        if abs(rel.y - g.shore.x) < 0.5 {
+            rel.y += surge(rel.xz, 0.0);
+        }
+        flow = vec2(f32(top >> 15u), 0.0);
+    } else if water && face == 2u && d.origin.w == 1.0 && (top & 0x8000u) != 0u {
         // The current itself is read per pixel (`current_at`).
         flow = vec2(1.0, 0.0);
     } else if water && face == 2u && d.origin.w == 1.0 {
@@ -119,7 +142,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
     }
     // The sea far off (`SEA_TOP` in lod.rs), on the same waves. (Its level,
     // to the nearest cell in the mesh, set right.)
-    let far_sea = water && face == 2u && d.origin.w != 1.0 && (top & 0x1000u) != 0u;
+    let far_sea = !runs && water && face == 2u && d.origin.w != 1.0 && (top & 0x1000u) != 0u;
     if far_sea {
         let k = u32(c.x + 2.0 * c.y);
         share = f32((top >> (3u * select(k, 5u - k, k >= 2u))) & 7u) / 7.0;
@@ -173,9 +196,16 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
     out.tv = rotate(d.rot, v);
     out.scale = d.origin.w;
     out.at = p + u * local.x + v * local.y;
+    if runs {
+        // (Water has no finish; this is whether it falls here.)
+        let k = u32(c.x + 2.0 * c.y);
+        out.at.x = f32((q.size >> (28u + select(k, 5u - k, k >= 2u))) & 1u);
+    } else if water {
+        out.at.x = 0.0;
+    }
     out.side = blend_side(d);
     out.origin = d.origin.xyz;
-    out.waters = vec2(swell, calm);
+    out.waters = vec4(swell, calm, slope);
     out.flow = flow;
     return out;
 }
@@ -816,7 +846,11 @@ fn far_water(in: VsOut, footprint: f32) -> FarWater {
     let sun_strength = length(g.sun.xyz);
     let glint = sun_on_water(refl, xz, footprint);
     let deep = water_deep() * (g.sun.w * 1.5 + max(sun_dir.y, 0.0) * sun_strength + DARK);
-    let foam = 0.9 * lace(xz, whitecaps(in.rel.xz) * min(in.waters.x, 1.0), footprint);
+    var white = whitecaps(in.rel.xz) * min(in.waters.x, 1.0);
+    if in.waters.x > 0.0 {
+        white = max(white, surf(in.rel.xz, in.waters.x));
+    }
+    let foam = 0.9 * lace(xz, white, footprint);
     return FarWater(deep, fresnel, normalize(refl + vec3(0.0, rough, 0.0)), glint, n, foam);
 }
 
@@ -843,6 +877,13 @@ fn fs_far_water(in: VsOut) -> WaterOut {
     return WaterOut(vec4(c, 1.0), vec4(length(in.rel), 0.0, 0.0, 0.0));
 }
 
+// White water falling: streaks of it, `across` it and `down` (moving).
+fn falling(across: f32, down: f32) -> f32 {
+    let streak = foam_noise(vec2(across * 0.35, down * 0.025)) * 0.6
+        + foam_noise(vec2(across * 0.9, down * 0.06)) * 0.4;
+    return 0.5 + 0.5 * smoothstep(0.25, 0.75, streak);
+}
+
 // `footprint`: units a pixel covers here (`fwidth`, taken before any
 // branch).
 fn water(in: VsOut, front: bool, footprint: f32) -> vec4<f32> {
@@ -858,6 +899,8 @@ fn water(in: VsOut, front: bool, footprint: f32) -> vec4<f32> {
     // How churned up it is: foam on fast water, by falls and down them.
     var churn = 0.0;
     var wall = false;
+    // How far it's falling rather than lying there, 0 to 1.
+    var fall = 0.0;
     if in.face_edges_colour.x == 2u {
         // Wakes and splashes: their slope made more of (they're long and
         // low next to the small waves), and foam on their highest crests.
@@ -904,7 +947,7 @@ fn water(in: VsOut, front: bool, footprint: f32) -> vec4<f32> {
                     let e = 10.0;
                     s += vec2(breakers(in.rel.xz + vec2(e, 0.0)).x - roll.x, breakers(in.rel.xz + vec2(0.0, e)).x - roll.x) / e;
                 }
-                let caps = whitecaps(in.rel.xz) * min(in.waters.x, 1.0);
+                let caps = max(whitecaps(in.rel.xz) * min(in.waters.x, 1.0), surf(in.rel.xz, in.waters.x));
                 churn = max(churn, 0.95 * lace(xz, max(roll.y, caps), footprint));
             }
         }
@@ -912,6 +955,15 @@ fn water(in: VsOut, front: bool, footprint: f32) -> vec4<f32> {
         if g.weather.y > 0.0 {
             let open = smoothstep(0.8, 0.98, light_at(in.rel, vec3(0.0, 1.0, 0.0), in.origin).x);
             s += drop_rings(xz, footprint) * g.weather.y * (1.0 - g.weather.z) * open * 0.45;
+        }
+        // Running down steeply it falls: white, streaked as a wall of it is.
+        let steep = length(in.waters.zw);
+        if steep > 0.05 || in.at.x > 0.0 {
+            let down = in.rel.y + g.refract.y + 140.0 * g.water.x;
+            fall = smoothstep(0.0, 0.8, in.at.x);
+            churn = max(churn, fall * falling(xz.x + xz.y, down));
+            // (Too broken up to shine: the studs it's made of would show.)
+            s = s * (1.0 - 0.7 * fall) + in.waters.zw * min(1.0, 0.6 / max(steep, 0.1)) * (1.0 - 0.7 * fall);
         }
         n = normalize(vec3(-s.x, 1.0, -s.y));
         // Going white towards the lip of a fall (a top's open edges are
@@ -936,9 +988,8 @@ fn water(in: VsOut, front: bool, footprint: f32) -> vec4<f32> {
         wall = true;
         let across = xz.x + xz.y;
         let down = in.rel.y + g.refract.y + 140.0 * g.water.x;
-        let streak = foam_noise(vec2(across * 0.35, down * 0.025)) * 0.6
-            + foam_noise(vec2(across * 0.9, down * 0.06)) * 0.4;
-        churn = 0.5 + 0.5 * smoothstep(0.25, 0.75, streak);
+        churn = falling(across, down);
+        fall = 1.0;
         // A low one is only the edge of a film or a step, not a fall.
         let tall = select(in.size.y, in.size.x, abs(in.tu.y) > 0.5);
         churn *= smoothstep(1.5, 6.0, tall);
@@ -997,7 +1048,7 @@ fn water(in: VsOut, front: bool, footprint: f32) -> vec4<f32> {
     // The sky reflected, more of it towards grazing angles, and the sun.
     let rough = select(0.0, unseen_waves(xz, footprint, in.waters.y), in.face_edges_colour.x == 2u);
     let cos_v = clamp(dot(n, to_eye) + rough, 0.0, 1.0);
-    let fresnel = 0.02 + 0.98 * pow(1.0 - cos_v, 5.0);
+    let fresnel = (0.02 + 0.98 * pow(1.0 - cos_v, 5.0)) * (1.0 - select(0.85 * fall, 0.0, wall));
     let refl = normalize(reflect(-to_eye, n) + vec3(0.0, rough, 0.0));
     var reflected = sky_along(refl);
     // And the land and what stands on it, where they're on screen (not
@@ -1028,17 +1079,17 @@ fn water(in: VsOut, front: bool, footprint: f32) -> vec4<f32> {
     if g.refract.x > 0.5 {
         // What's behind, bent, absorbed and filled in by the water's own
         // light.
-        water_keep = (1.0 - fresnel) * (1.0 - foam * select(0.6, 0.95, wall)) * (1.0 - fog);
+        water_keep = (1.0 - fresnel) * (1.0 - foam * mix(0.6, 0.95, fall)) * (1.0 - fog);
         let scene = textureLoad(scene_colour, spx, 0).rgb;
         var body = scene * through + deep * (1.0 - through);
-        body = mix(body, foam_colour, foam * select(0.6, 0.95, wall));
+        body = mix(body, foam_colour, foam * mix(0.6, 0.95, fall));
         let rgb = body * (1.0 - fresnel) + (reflected * fresnel + glint) * lit.x;
         return vec4(mix(rgb, haze_colour(in.rel), fog), 1.0);
     }
 
     // Without the scene: blend over it, premultiplied, always a little
     // blue even where it's shallow.
-    let foamy = foam * select(0.6, 0.95, wall);
+    let foamy = foam * mix(0.6, 0.95, fall);
     let cover = max(max(1.0 - dot(through, vec3(1.0 / 3.0)), 0.18), foamy);
     let own = mix(mix(deep, base * 0.5 * light, 0.5), foam_colour, foamy);
     let rgb = own * cover * (1.0 - fresnel) + (reflected * fresnel + glint) * lit.x;

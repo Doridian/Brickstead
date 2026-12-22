@@ -14,9 +14,15 @@
 //! interpolated from its cell's corners. So wherever the surface is cut
 //! into quads along that grid, the quads agree where they meet.
 
-use glam::DVec3;
+use std::collections::HashMap;
 
+use glam::{DVec3, I64Vec3};
+
+use crate::lattice::{UNITS_PER_STUD, WorldBox};
+use crate::shape::ShapeRegistry;
 use crate::weather::{Look, WIND};
+use crate::world::World;
+use crate::worldgen::SEA_LEVEL;
 
 /// Units per second² (the player's 11 m/s²).
 pub const GRAVITY: f64 = 1100.0;
@@ -114,11 +120,11 @@ impl Sea {
     }
 
     /// How much of the swell the sea has where its `share` is that (0 at
-    /// a shore, 1 out in deep water): never higher than the water there is
-    /// deep, and at its edge never more than a `SURGE`, so in a storm it
-    /// isn't lifted off the beach.
+    /// a beach, 1 out in deep water or under a high cliff): never higher than
+    /// the water there is deep, nor (but for a `SURGE`) than the land
+    /// beside it, so in a storm it isn't lifted off the beach.
     pub fn part(&self, share: f64) -> f64 {
-        ((SURGE + DEEP_HIGH * share.powi(3)) / self.most().max(0.1)).min(1.0)
+        (SURGE.max(DEEP_HIGH * share * share) / self.most().max(0.1)).min(1.0)
     }
 
     /// How hard the sea is breaking where it stands `height` over its level
@@ -231,9 +237,8 @@ impl There<'_> {
 pub const SURGE: f64 = 7.0;
 /// The swell is never higher than this (units).
 pub const HIGHEST: f64 = 335.0;
-/// How high it can stand in water `FULL_DEPTH` deep; less as the cube of
-/// the share where it's shallower (`DEEP_HIGH` in common.wgsl too), which is
-/// always less than how deep it is.
+/// How high it can stand in water `FULL_DEPTH` deep; where it's shallower,
+/// as much less as that is (`DEEP_HIGH` in common.wgsl too).
 const DEEP_HIGH: f64 = 350.0;
 /// Seas break from the first of these heights (units, at most), and wholly
 /// from the second (`BREAKS` in common.wgsl too).
@@ -254,6 +259,64 @@ fn smoothstep(e0: f64, e1: f64, x: f64) -> f64 {
 /// deep has.
 pub fn calm(depth: f64) -> f64 {
     (depth / FULL_DEPTH).clamp(0.0, 1.0).sqrt()
+}
+
+/// The share of the swell the sea has against land (or anything) standing
+/// `height` units out of it: waves run right up a cliff, but no higher than
+/// its top.
+pub fn against(height: f64) -> f64 {
+    (height / DEEP_HIGH).clamp(0.0, 1.0).sqrt()
+}
+
+/// How far up (units) `standing` looks: to the top of the sea level's
+/// sections, so it's the same whatever's loaded over them.
+pub const BANK: i64 = 160;
+
+/// What stands out of the sea in stud columns `x` and `z`: how high (units,
+/// up to `BANK`) each is solid without a gap.
+pub fn standing(
+    reg: &ShapeRegistry,
+    world: &World,
+    x: std::ops::Range<i64>,
+    z: std::ops::Range<i64>,
+) -> HashMap<(i64, i64), i64> {
+    let stud = UNITS_PER_STUD as i64;
+    let region = WorldBox {
+        min: I64Vec3::new(x.start * stud, SEA_LEVEL - 1, z.start * stud),
+        max: I64Vec3::new(x.end * stud, SEA_LEVEL + BANK, z.end * stud),
+    };
+    let mut columns: HashMap<(i64, i64), Vec<(i64, i64)>> = HashMap::new();
+    world.query(reg, region, |_, b| {
+        let Some(shape) = reg.get(b.kind.shape).filter(|s| !s.is_soft()) else {
+            return;
+        };
+        let b = shape.placed_bounds(b.orient).to_world(b.pos);
+        for cz in
+            b.min.z.div_euclid(stud).max(z.start)..=(b.max.z - 1).div_euclid(stud).min(z.end - 1)
+        {
+            for cx in b.min.x.div_euclid(stud).max(x.start)
+                ..=(b.max.x - 1).div_euclid(stud).min(x.end - 1)
+            {
+                columns
+                    .entry((cx, cz))
+                    .or_default()
+                    .push((b.min.y, b.max.y));
+            }
+        }
+    });
+    columns
+        .into_iter()
+        .map(|(at, mut bricks)| {
+            bricks.sort_unstable();
+            let mut top = SEA_LEVEL;
+            for (lo, hi) in bricks {
+                if lo <= top {
+                    top = top.max(hi);
+                }
+            }
+            (at, (top - SEA_LEVEL).min(BANK))
+        })
+        .collect()
 }
 
 /// A grid corner's share of the swell: the least of the four cells
@@ -277,14 +340,33 @@ pub fn share_at(mut corner: impl FnMut(i64, i64) -> f64, x: f64, z: f64) -> f64 
     a * (1.0 - fz) + b * fz
 }
 
-/// A cell's share of the swell from how deep (units, under the surface)
-/// each of its stud columns is wet, `None` where one isn't water at the
-/// surface: the least of them.
-pub fn cell_share(depths: impl IntoIterator<Item = Option<f64>>) -> f64 {
-    depths
-        .into_iter()
-        .map(|d| d.map_or(0.0, calm))
-        .fold(1.0, f64::min)
+/// A stud column by the sea.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Column {
+    /// Sea this deep (units).
+    Wet(f64),
+    /// Something standing this high (units) out of it.
+    Dry(f64),
+}
+
+/// A cell's share of the swell from its stud columns: that of the shallowest,
+/// or of the land there as high as it is on the whole (a cliff has a ledge
+/// at its foot more often than not), whichever's less.
+pub fn cell_share(columns: impl IntoIterator<Item = Column>) -> f64 {
+    let (mut least, mut land, mut dry) = (1.0f64, 0.0, 0);
+    for c in columns {
+        match c {
+            Column::Wet(depth) => least = least.min(calm(depth)),
+            Column::Dry(height) => {
+                land += height;
+                dry += 1;
+            }
+        }
+    }
+    if dry > 0 {
+        least = least.min(against(land / dry as f64));
+    }
+    least
 }
 
 #[cfg(test)]
@@ -353,9 +435,9 @@ mod tests {
     /// a cell blend its corners, agreeing along shared edges.
     #[test]
     fn the_swell_calms_near_shores() {
-        assert_eq!(cell_share([Some(700.0); 16]), 1.0);
-        assert_eq!(cell_share([Some(700.0), None]), 0.0);
-        assert!(cell_share([Some(20.0)]) < 0.2);
+        assert_eq!(cell_share([Column::Wet(700.0); 16]), 1.0);
+        assert_eq!(cell_share([Column::Wet(700.0), Column::Dry(0.0)]), 0.0);
+        assert!(cell_share([Column::Wet(20.0)]) < 0.2);
         // However rough, no trough is deeper than the water.
         let sea = Sea::rough(36.0, heave(Weather::Storm.look()));
         assert!((250.0..HIGHEST).contains(&sea.most()), "{}", sea.most());
@@ -364,6 +446,11 @@ mod tests {
             assert!(sea.part(calm(d)) * sea.most() < d.max(SURGE + 1.0), "{d}");
         }
         assert_eq!(sea.part(1.0), 1.0);
+        // Up a cliff it runs, but not over the top of it.
+        for h in 8..BANK {
+            let high = sea.part(against(h as f64)) * sea.most();
+            assert!((high - h as f64).abs() < 1e-6, "{h} {high}");
+        }
         // Its crests break; no other sea's do.
         assert!(sea.breaking(0.7 * sea.most()) > 0.9);
         let other = Sea::new(strength(Weather::Storm.look(), 1.0));

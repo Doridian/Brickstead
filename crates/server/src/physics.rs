@@ -101,6 +101,10 @@ struct Pool {
 /// The fluid in each stud column near a body, from the bottom up.
 type Fluids = HashMap<(i64, i64), Vec<Pool>>;
 
+/// Per stud column by the sea, how high (units) what's there stands out of
+/// it (`swell::standing`).
+type Banks = HashMap<(i64, i64), i64>;
+
 /// The fluid at `p`, or else the first under it.
 fn pool_at(fluids: &Fluids, p: DVec3) -> Option<Pool> {
     let column = ((p.x as i64).div_euclid(STUD), (p.z as i64).div_euclid(STUD));
@@ -125,7 +129,7 @@ fn pool_at(fluids: &Fluids, p: DVec3) -> Option<Pool> {
 /// has some, as it's drawn, by how deep the water `fluids` near it are
 /// (cells' shares kept in `cells`), and nothing but the sea.
 fn swell_part(
-    fluids: &Fluids,
+    (fluids, banks): (&Fluids, &Banks),
     cells: &mut HashMap<(i64, i64), f64>,
     pool: Pool,
     sea: &Sea,
@@ -140,11 +144,15 @@ fn swell_part(
         *cells.entry((cx, cz)).or_insert_with(|| {
             swell::cell_share((0..per * per).map(|i| {
                 let column = (cx * per + i % per, cz * per + i / per);
-                fluids
-                    .get(&column)?
-                    .iter()
-                    .find(|p| p.fluid == Fluid::Water && p.top == SEA_LEVEL)
-                    .map(|p| (p.top - p.bottom) as f64)
+                let sea = fluids.get(&column).and_then(|pools| {
+                    pools
+                        .iter()
+                        .find(|p| p.fluid == Fluid::Water && p.top == SEA_LEVEL)
+                });
+                match sea {
+                    Some(p) => swell::Column::Wet((p.top - p.bottom) as f64),
+                    None => swell::Column::Dry(banks.get(&column).map_or(0.0, |&h| h as f64)),
+                }
             }))
         })
     };
@@ -183,6 +191,8 @@ pub struct Physics {
     /// Water near the bodies: per stud column (corner / 10), the lowest
     /// and highest wet y, in units.
     water: Fluids,
+    /// And what stands out of the sea there.
+    banks: Banks,
     /// The swell: the world's seed, the weather clock (seconds) at this
     /// tick and the weather forced, if any; and the clock at this substep.
     sea: Option<(u64, f64, Option<Weather>)>,
@@ -297,6 +307,7 @@ impl Physics {
             statics: HashMap::new(),
             drivers: HashMap::new(),
             water: HashMap::new(),
+            banks: Banks::new(),
             sea: None,
             now: 0.0,
             afloat: HashSet::new(),
@@ -560,6 +571,7 @@ impl Physics {
         }
         let mut wanted = HashSet::new();
         self.water.clear();
+        self.banks.clear();
         let q = superbrick_common::water::Q;
         for &region in regions {
             // On a great ocean, all the water its waves could reach from
@@ -592,6 +604,15 @@ impl Physics {
                         one
                     });
                 }
+            }
+            if region.min.y <= SEA_LEVEL + swell::BANK && region.max.y >= SEA_LEVEL - swell::BANK {
+                let studs = |lo: i64, hi: i64| lo.div_euclid(STUD)..(hi - 1).div_euclid(STUD) + 1;
+                self.banks.extend(swell::standing(
+                    reg,
+                    world,
+                    studs(region.min.x, region.max.x),
+                    studs(region.min.z, region.max.z),
+                ));
             }
             world.query(reg, region, |_, b| {
                 if soft(reg, &b) {
@@ -772,7 +793,7 @@ impl Physics {
                         }
                         still
                             - swell_part(
-                                &self.water,
+                                (&self.water, &self.banks),
                                 &mut shares.borrow_mut(),
                                 pool,
                                 &sea,
@@ -1001,7 +1022,14 @@ impl Physics {
                         if lo > top + sea.most() + waves::MOST {
                             continue;
                         }
-                        let swell = swell_part(&self.water, &mut shares, *pool, &sea, mid.x, mid.z);
+                        let swell = swell_part(
+                            (&self.water, &self.banks),
+                            &mut shares,
+                            *pool,
+                            &sea,
+                            mid.x,
+                            mid.z,
+                        );
                         let there = (swell > 0.0).then(|| sea.there(mid.x, mid.z, self.now));
                         // Only water has swell and waves.
                         if pool.fluid == Fluid::Water {
@@ -1129,7 +1157,7 @@ impl Physics {
             let mut waves = flow;
             if let Some(q) = pool_at(&self.water, centre) {
                 let share = swell_part(
-                    &self.water,
+                    (&self.water, &self.banks),
                     &mut shares.borrow_mut(),
                     q,
                     &sea,
@@ -1152,7 +1180,7 @@ impl Physics {
                         let (bottom, top) = (pool.bottom, pool.top);
                         let top = top as f64
                             + swell_part(
-                                &self.water,
+                                (&self.water, &self.banks),
                                 &mut shares.borrow_mut(),
                                 pool,
                                 &sea,
@@ -1211,8 +1239,14 @@ impl Physics {
                         continue;
                     };
                     let top = pool.top as f64
-                        + swell_part(&self.water, &mut shares.borrow_mut(), pool, &sea, p.x, p.z)
-                            * sea.height(p.x, p.z, self.now);
+                        + swell_part(
+                            (&self.water, &self.banks),
+                            &mut shares.borrow_mut(),
+                            pool,
+                            &sea,
+                            p.x,
+                            p.z,
+                        ) * sea.height(p.x, p.z, self.now);
                     let squeeze = (1.0 - (p.y - top) / d.drive.reach).clamp(0.0, 1.0);
                     let pressed = CUSHION * squeeze * area * gain;
                     let was = p - v * dt;

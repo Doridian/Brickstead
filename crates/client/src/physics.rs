@@ -46,8 +46,8 @@ pub struct Surface {
 
 impl Surface {
     /// How much of the swell the sea has at (x, z) in `terrain`.
-    fn part(&self, terrain: &Terrain, x: f64, z: f64) -> f64 {
-        let cell = |cx, cz| crate::mesh::cell_share(terrain.world(), SEA_LEVEL, cx, cz);
+    pub(crate) fn part(&self, terrain: &Terrain, x: f64, z: f64) -> f64 {
+        let cell = |cx, cz| crate::mesh::cell_share(terrain.registry(), terrain.world(), cx, cz);
         let corner = |gx, gz| swell::corner(cell, gx, gz);
         self.sea.part(swell::share_at(corner, x, z))
     }
