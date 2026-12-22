@@ -10,6 +10,7 @@ mod cables;
 mod camera;
 mod chat;
 mod clipboard;
+mod clouds;
 mod font;
 mod gamepad;
 
@@ -30,6 +31,7 @@ mod mesh;
 mod online;
 mod options;
 mod particles;
+mod peaks;
 mod physics;
 mod post;
 mod power;

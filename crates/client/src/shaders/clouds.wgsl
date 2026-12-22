@@ -1,27 +1,38 @@
-// Clouds, after the opaque scene: each pixel marches its ray through the
-// cloud layer up to whatever the depth buffer says is in the way, adding
-// up cloud lit by the sun through the cloud above it and by the sky. How
-// cloudy it is comes from the weather grid (weather.rs), so fronts and
-// storms have edges you can see coming. Under rainy parts of the grid
-// rain hangs in the air as grey curtains, and lightning's bolt is drawn
-// here too. Blended premultiplied over the scene. Prefixed with
-// common.wgsl.
+// Clouds, at half the scene's size, after the opaque scene: each pixel
+// marches its ray through the heaped clouds up to whatever the depth buffer
+// says is in the way, adding up cloud lit by the sun through the cloud
+// before it and by the sky. How cloudy it is comes from the weather grid
+// (weather.rs), so fronts and storms have edges you can see coming, and
+// under its rainy parts rain hangs in the air as grey curtains. Over the
+// heaps lie two thin sheets, each drifting its own way: rows of small puffs,
+// and cirrus. Smooth caps stand over mountain tops (peaks.rs). From the sky
+// islands the galaxy's dust and the aurora are drawn here too, being soft.
+// clouds_blend.wgsl lays it over the scene. Prefixed with common.wgsl,
+// space.wgsl and layers.wgsl.
 
 @group(1) @binding(0) var depth_tex: texture_depth_2d;
-@group(2) @binding(0) var noise_tex: texture_2d<f32>;
+// Seen from above, tiled (sky_gpu.rs): r the heaps' clusters, g what's
+// larger and smoother, b what's finer, a domes.
+@group(2) @binding(0) var map_tex: texture_2d<f32>;
 @group(2) @binding(1) var noise_sampler: sampler;
+// Tiled in 3D: r billows, g finer billows, b smooth noise.
+@group(2) @binding(2) var puff_tex: texture_3d<f32>;
 
-// The layer's base and top, world units.
+// Where the heaps' flat undersides are, world units.
 const CLOUD_BASE = 5200.0;
-const CLOUD_TOP = 8800.0;
-// How far clouds are drawn, and how many steps the march takes.
-const CLOUD_FAR = 100000.0;
-const CLOUD_STEPS = 40;
+// Units before the clusters' map and the billows repeat.
+const MAP_TILE = 128000.0;
+const PUFF_TILE = 8000.0;
+// How far clouds are drawn, and the most steps a march takes.
+const CLOUD_FAR = 110000.0;
+const CLOUD_STEPS = 72;
 // Extinction per unit at density 1.
-const CLOUD_SIGMA = 0.004;
-// Steps towards the light, and their length.
-const LIGHT_STEPS = 3;
-const LIGHT_STEP = 400.0;
+const CLOUD_SIGMA = 0.0045;
+// Units over which a heap thickens inwards from its edge.
+const CLOUD_SKIN = 1500.0;
+// The sheets' heights.
+const PUFFS_AT = 21500.0;
+const CIRRUS_AT = 28000.0;
 // How far rain curtains reach, and their haze per unit in full rain.
 const RAIN_FAR = 60000.0;
 const RAIN_HAZE = 0.000035;
@@ -50,161 +61,460 @@ fn look_at(rel: vec2<f32>) -> vec4<f32> {
     return mix(a, b, f.y);
 }
 
-fn tex(uv: vec2<f32>) -> vec4<f32> {
-    return textureSampleLevel(noise_tex, noise_sampler, uv, 0.0);
+fn map_at(uv: vec2<f32>) -> vec4<f32> {
+    return textureSampleLevel(map_tex, noise_sampler, uv, 0.0);
 }
 
-// Cloud density at `p` (the clouds' field: drifted x and z, world y),
-// where the weather looks like `look`.
-fn density(p: vec3<f32>, look: vec4<f32>) -> f32 {
-    let h = (p.y - CLOUD_BASE) / (CLOUD_TOP - CLOUD_BASE);
-    if h <= 0.0 || h >= 1.0 {
-        return 0.0;
-    }
-    let cover = look.x;
-    let shape = tex(p.xz / 60000.0).r * 0.62 + tex(p.xz / 17000.0 + vec2(0.37, 0.71)).g * 0.38;
-    let thr = mix(0.8, 0.18, cover);
-    let base = clamp((shape - thr) / (1.0 - thr) * 2.2, 0.0, 1.0);
-    // Heaped up where thick: tall in storms, flat in fair weather.
-    let tall = mix(0.3, 1.0, smoothstep(0.55, 1.0, cover));
-    var d = clamp(base - h / tall, 0.0, 1.0) * smoothstep(0.0, 0.06, h);
-    if d <= 0.0 {
-        return 0.0;
-    }
-    // Worn at the edges by finer noise, which moves with height so they
-    // billow.
-    let detail = tex(p.xz / 3200.0 + vec2(h * 0.41, h * 0.27)).b;
-    d = d - (1.0 - detail) * 0.45 * (1.0 - d);
-    return max(d, 0.0) * mix(1.0, 3.0, look.y);
+fn puff_at(uvw: vec3<f32>) -> vec4<f32> {
+    return textureSampleLevel(puff_tex, noise_sampler, uvw, 0.0);
 }
 
-// Smooth 1D noise in -1..1.
-fn noise1(x: f32) -> f32 {
-    let i = floor(x);
-    let f = x - i;
-    let h = fract(sin(vec2(i, i + 1.0) * 127.1) * 43758.5453) * 2.0 - 1.0;
-    return mix(h.x, h.y, f * f * (3.0 - 2.0 * f));
+// How far inside a heap `p` is (in the clusters' field; y world units),
+// before the billows are carved out of it: 0 or less for outside, about 1
+// a `CLOUD_SKIN` in. x: that; y: how far under the heap's top, in skins.
+fn heap(p: vec3<f32>, look: vec4<f32>) -> vec2<f32> {
+    // (Swaying a little with height, or their sides are walls.)
+    let sway = vec2(sin(p.y * 0.0011), cos(p.y * 0.0008 + 1.0)) * 520.0;
+    let map = map_at((p.xz + sway) / MAP_TILE);
+    // Broken cloud leaves gaps till it's nearly overcast.
+    let c2 = look.x * look.x;
+    let m = clamp((map.r * 0.72 + map.a * 0.28 - (0.63 - 0.03 * look.x - 0.42 * c2 * c2)) * 3.6, 0.0, 1.0);
+    // Taller the further into a cluster and with the weather, in domes of
+    // which some tower over the rest.
+    let tower = map.a * (0.55 + 0.6 * smoothstep(0.3, 0.7, map.g));
+    let top = heap_height(look.x) * (1.0 - (1.0 - m) * (1.0 - m)) * (0.12 + 0.88 * tower);
+    let under = (top - (p.y - CLOUD_BASE)) / CLOUD_SKIN;
+    return vec2(min(under, m * 9.0), under);
 }
 
-// How bright lightning's bolt is along `dir`, up to `scene` away.
-fn bolt(dir: vec3<f32>, scene: f32) -> f32 {
-    if g.bolt.w == 0.0 {
+// The density there, given what `heap` says. `fine`: with the finest
+// billows.
+fn density(p: vec3<f32>, inside: f32, fine: bool) -> f32 {
+    let h = p.y - CLOUD_BASE;
+    if inside <= 0.0 || h <= 0.0 {
         return 0.0;
     }
-    let b = g.bolt.xyz;
-    let dxz = dir.xz;
-    let l2 = dot(dxz, dxz);
-    if l2 < 1e-6 {
-        return 0.0;
+    let q = p / PUFF_TILE + vec3(0.0, -layers.glide.x, 0.0);
+    // (Turned, so the big ones' repeats and the small ones' don't meet.)
+    let big = puff_at(vec3(q.x * 0.8 + q.z * 0.6, q.y, q.z * 0.8 - q.x * 0.6) * 0.375).r;
+    var billow = big * 0.4 + puff_at(q).r * 0.6;
+    if fine {
+        billow = billow * 0.75 + puff_at(q * 3.0).g * 0.25;
     }
-    // Where the ray passes the bolt's line, and at what height.
-    let t = dot(b.xz, dxz) / l2;
-    if t <= 0.0 || t > scene {
-        return 0.0;
-    }
-    let y = dir.y * t;
-    let top = CLOUD_BASE - g.cloud_cam.y;
-    let h = (y - b.y) / (top - b.y);
-    if h < 0.0 || h > 1.0 {
-        return 0.0;
-    }
-    let s = g.bolt.w;
-    let reach = (top - b.y) * 0.3;
-    let jag = noise1(h * 7.0 + s) * 0.6 + noise1(h * 29.0 + s * 1.7) * 0.25 + noise1(h * 97.0 + s * 2.3) * 0.08;
-    let side = normalize(vec2(-dxz.y, dxz.x));
-    let e = abs(dot(dxz * t - b.xz, side) - jag * reach);
-    let width = 20.0 + t * 0.0012;
-    return exp(-e * e / (width * width)) * 4.0 + exp(-e / (width * 25.0)) * 0.2;
+    // Little's carved from the flat underside.
+    let carve = 2.1 * smoothstep(-2600.0, 1600.0, h);
+    let d = clamp((inside - (1.0 - billow) * carve) * 2.2, 0.0, 1.0);
+    // Hanging a little lower here than there.
+    return d * smoothstep(0.0, 400.0, h - (1.0 - billow) * 1500.0);
 }
 
-@fragment
-fn fs_main(in: CloudOut) -> @location(0) vec4<f32> {
-    let px = vec2<i32>(in.pos.xy);
-    let d = textureLoad(depth_tex, px, 0);
-    let far = g.inv_view_proj * vec4(in.clip, 1.0, 1.0);
-    let dir = normalize(far.xyz / far.w);
-    // How far the scene is along the ray (nothing is at depth 0).
-    var scene = 1e9;
-    if d > 0.0 {
-        let p = g.inv_view_proj * vec4(in.clip, d, 1.0);
-        scene = length(p.xyz / p.w);
-    }
-    let cam_y = g.cloud_cam.y;
-    let jitter = fract(sin(dot(in.pos.xy, vec2(12.9898, 78.233))) * 43758.5453);
+// How much light a cloud sends on at cosine `c` to where it was going, 1
+// for the same every way (Henyey and Greenstein's).
+fn sends(c: f32, k: f32) -> f32 {
+    return (1.0 - k * k) / pow(1.0 + k * k - 2.0 * k * c, 1.5);
+}
 
-    var col = vec3(0.0);
-    var trans = 1.0;
+// What lights the clouds along a ray: which way the light is, how bright,
+// how much of it comes this way straight, and the sky's.
+struct Light {
+    to: vec3<f32>,
+    colour: vec3<f32>,
+    ahead: f32,
+    sky: vec3<f32>,
+};
 
-    // The light: the sun, or the moon opposite it by night.
+fn light_along(dir: vec3<f32>) -> Light {
+    // The sun, or the moon opposite it by night.
     let sun_dir = normalize(g.sun_dir.xyz);
     let by_day = sun_dir.y > 0.0;
-    let to_light = select(-sun_dir, sun_dir, by_day);
-    let low = smoothstep(-0.05, 0.3, sun_dir.y);
-    let sun_colour = mix(vec3(1.0, 0.55, 0.25), vec3(1.0, 0.96, 0.88), low);
-    let light = select(vec3(0.05, 0.06, 0.09), sun_colour * length(g.sun.xyz) * 1.1, by_day);
-    let ambient = g.sky.rgb * 0.75 + vec3(0.06) * g.sun.w + vec3(0.7, 0.75, 1.0) * g.weather.w;
-    let forward = pow(max(dot(dir, to_light), 0.0), 6.0);
+    var out: Light;
+    out.to = select(-sun_dir, sun_dir, by_day);
+    out.colour = select(vec3(0.05, 0.06, 0.09), sun_colour() * length(g.sun.xyz) * 0.95, by_day);
+    // In space there's starlight to see their shapes by.
+    out.colour += vec3(0.34, 0.33, 0.55) * g.realm.x * (1.0 - 0.6 * length(g.sun.xyz));
+    let c = dot(dir, out.to);
+    out.ahead = 0.72 * sends(c, -0.12) + 0.28 * min(sends(c, 0.68), 9.0);
+    out.sky = g.sky.rgb * 0.62 + vec3(0.07) * g.sun.w + vec3(0.7, 0.75, 1.0) * g.weather.w;
+    return out;
+}
 
-    // Rain curtains, in front of the clouds: a few samples of the grid's
-    // rain along the ray below the cloud base.
-    var below = min(scene, RAIN_FAR);
-    if dir.y > 0.0 {
-        below = min(below, (CLOUD_BASE - cam_y) / dir.y);
-    }
-    if below > 0.0 {
-        var haze = 0.0;
-        for (var i = 0; i < 6; i++) {
-            let t = (f32(i) + jitter) / 6.0 * below;
-            haze += look_at((dir * t).xz).y * smoothstep(1500.0, 5000.0, t);
-        }
-        let a = 1.0 - exp(-haze / 6.0 * below * RAIN_HAZE);
-        col += a * ambient * 0.8;
-        trans *= 1.0 - a;
-    }
+// Cloud laid over what's further: its light (premultiplied) and what it
+// lets through.
+struct Laid {
+    col: vec3<f32>,
+    trans: f32,
+};
 
-    // The cloud layer along the ray, up to the scene.
+fn over(near: Laid, far: Laid) -> Laid {
+    return Laid(near.col + near.trans * far.col, near.trans * far.trans);
+}
+
+// How much of a cloud `t` away is lost in the haze.
+fn lost(t: f32) -> f32 {
+    // (Rain thickens it, but it's under the clouds.)
+    return 1.0 - exp(-t * g.sky.w * mix(0.7, 0.28, g.weather.y));
+}
+
+// Cloud between `p` and the light, in optical depths: five looks, each
+// further than the last.
+fn shade_at(p: vec3<f32>, to: vec3<f32>, look: vec4<f32>) -> f32 {
+    var sum = 0.0;
+    var at = 0.0;
+    var len = 260.0;
+    for (var k = 0; k < 5; k++) {
+        let q = p + to * (at + 0.5 * len);
+        sum += density(q, heap(q, look).x, false) * len;
+        at += len;
+        len *= 1.9;
+    }
+    return sum * CLOUD_SIGMA;
+}
+
+// The heaps along the ray, up to `scene`.
+fn heaps(dir: vec3<f32>, scene: f32, jitter: f32, light: Light) -> Laid {
+    var out = Laid(vec3(0.0), 1.0);
+    let cam_y = g.cloud_cam.y;
+    let top = CLOUD_BASE + layers.field.y;
     var t0 = 0.0;
-    var t1 = 0.0;
+    var t1 = CLOUD_FAR;
     if abs(dir.y) > 1e-4 {
         let ta = (CLOUD_BASE - cam_y) / dir.y;
-        let tb = (CLOUD_TOP - cam_y) / dir.y;
+        let tb = (top - cam_y) / dir.y;
         t0 = max(min(ta, tb), 0.0);
-        t1 = max(ta, tb);
-    } else if cam_y > CLOUD_BASE && cam_y < CLOUD_TOP {
-        t1 = CLOUD_FAR;
+        t1 = min(max(ta, tb), CLOUD_FAR);
+    } else if cam_y < CLOUD_BASE || cam_y > top {
+        return out;
     }
-    t1 = min(min(t1, CLOUD_FAR), scene);
-    if t1 > t0 {
-        let step = (t1 - t0) / f32(CLOUD_STEPS);
-        for (var i = 0; i < CLOUD_STEPS; i++) {
-            let t = t0 + (f32(i) + jitter) * step;
-            let rel = dir * t;
-            let p = vec3(g.cloud_cam.x + rel.x, cam_y + rel.y, g.cloud_cam.z + rel.z);
-            let look = look_at(rel.xz);
-            let dens = density(p, look);
-            if dens <= 0.002 {
-                continue;
-            }
-            // Cloud between here and the light.
-            var shade = 0.0;
-            for (var k = 1; k <= LIGHT_STEPS; k++) {
-                shade += density(p + to_light * (f32(k) * LIGHT_STEP), look);
-            }
-            let through = exp(-shade * CLOUD_SIGMA * LIGHT_STEP * 1.3);
-            let h = (p.y - CLOUD_BASE) / (CLOUD_TOP - CLOUD_BASE);
+    t1 = min(t1, scene);
+    if t1 <= t0 {
+        return out;
+    }
+    // Small steps in cloud, and long ones through the open to where the
+    // next may be; longer far off, where there's less to see.
+    let fine = 170.0 + t0 * 0.009;
+    var t = t0 + jitter * fine;
+    var trans = 1.0;
+    var gone = 0.0;
+    var seen = 0.0;
+    // How far the last step went through the open.
+    var leapt = 0.0;
+    for (var i = 0; i < CLOUD_STEPS; i++) {
+        if t >= t1 {
+            break;
+        }
+        let rel = dir * t;
+        let p = vec3(layers.field.x + rel.x, cam_y + rel.y, layers.field.z + rel.z);
+        let look = look_at(rel.xz);
+        let inside = heap(p, look);
+        if inside.x <= 0.0 {
+            leapt = fine * 1.6 + max(-inside.y * CLOUD_SKIN * 0.45, 0.0);
+            t += leapt;
+            continue;
+        }
+        // Come upon from the open: go back to nearer its edge.
+        if leapt > 0.0 {
+            t -= leapt * 0.6;
+            leapt = 0.0;
+            continue;
+        }
+        let step = fine * (1.0 + 0.02 * f32(i));
+        let d = density(p, inside.x, trans > 0.3);
+        if d > 0.003 {
+            let h = (p.y - CLOUD_BASE) / 5000.0;
+            let shade = shade_at(p, light.to, look);
+            // What comes straight, and what's been about in the cloud a
+            // while and has forgotten where it came from.
+            let sun = exp(-shade) * light.ahead + 0.34 * exp(-shade * 0.2);
+            // The sky's light comes from over it, a little from the ground.
+            let open = exp(-max(inside.y, 0.0) * 0.55);
+            let sky = light.sky * (0.34 + 0.6 * open + 0.26 * smoothstep(0.05, 0.6, h));
             // Rain clouds are dark underneath.
-            let dark = mix(1.0, 0.45, look.y * (1.0 - h));
-            let lit = (light * through * (0.55 + 1.2 * forward) + ambient * (0.55 + 0.45 * h)) * dark;
-            let a = 1.0 - exp(-dens * CLOUD_SIGMA * step);
-            let fog = 1.0 - exp(-t * g.sky.w * 0.7);
-            col += trans * a * mix(lit, g.sky.rgb, fog);
+            let dark = mix(1.0, 0.3, look.y * (1.0 - smoothstep(0.0, 0.9, h)));
+            // (Storm clouds hold more water.)
+            let a = 1.0 - exp(-d * CLOUD_SIGMA * (1.0 + look.y) * step);
+            out.col += trans * a * (light.colour * sun + sky) * dark;
+            gone += trans * a * t;
+            seen += trans * a;
             trans *= 1.0 - a;
-            if trans < 0.02 {
+            if trans < 0.012 {
                 break;
             }
         }
+        t += step;
     }
+    if seen > 0.0 {
+        let far = gone / seen;
+        let faint = 1.0 - smoothstep(CLOUD_FAR * 0.7, CLOUD_FAR, far);
+        out.col = mix(out.col, g.sky.rgb * seen, lost(far)) * faint;
+        // Thick cloud lets nothing through: not the sun's disc either.
+        trans = max(trans - 0.012, 0.0) / 0.988;
+        out.trans = mix(1.0, trans, faint);
+    }
+    return out;
+}
 
-    col += vec3(0.8, 0.85, 1.0) * 5.0 * bolt(dir, scene) * min(g.weather.w * 3.0, 1.0);
-    return vec4(col, 1.0 - trans);
+// Where the ray meets a sheet at height `y`: how far off (0 if it
+// doesn't), and how well it's seen (not from nearly within it, nor far
+// off).
+fn meets(dir: vec3<f32>, y: f32, scene: f32) -> vec2<f32> {
+    let t = (y - g.cloud_cam.y) / select(dir.y, 1e-5, abs(dir.y) < 1e-5);
+    if t <= 0.0 || t >= scene {
+        return vec2(0.0);
+    }
+    // (From the sky islands the heaps under them are what's to see.)
+    let faint = 1.0 - 0.65 * g.realm.x;
+    return vec2(t, faint * (1.0 - smoothstep(90000.0, 190000.0, t)) * smoothstep(0.015, 0.09, abs(dir.y)));
+}
+
+// Rows of small puffs, in patches.
+fn puffs(dir: vec3<f32>, scene: f32, light: Light) -> Laid {
+    let m = meets(dir, PUFFS_AT, scene);
+    if m.y <= 0.0 {
+        return Laid(vec3(0.0), 1.0);
+    }
+    let rel = dir.xz * m.x;
+    let p = (layers.high.zw + rel) / MAP_TILE;
+    let cover = look_at(rel).x;
+    let patches = smoothstep(0.58, 0.85, map_at(p * 0.5 + 0.31).g + 0.12 * cover);
+    if patches <= 0.0 {
+        return Laid(vec3(0.0), 1.0);
+    }
+    // Rows bent by what's larger, of round puffs.
+    let warp = map_at(p * 2.0).gb - 0.5;
+    let q = p * 14.0 + warp * 1.2;
+    let rows = 0.25 * sin((q.x * 0.8 + q.y * 0.6) * TAU * 3.0);
+    let there = puff_at(vec3(q, 0.3)).r + rows;
+    // Thinner towards the light: that side's lit.
+    let lit = puff_at(vec3(q + light.to.xz * 0.03, 0.3)).r + rows;
+    let edge = 0.95 - 0.5 * patches;
+    let d = smoothstep(edge, edge + 0.35, there) * patches * m.y;
+    let bright = clamp(0.75 + (there - lit) * 2.5, 0.45, 1.25);
+    let col = light.colour * bright * (0.35 + 0.65 * light.ahead) * 0.8 + light.sky * 0.75;
+    let a = d * 0.62;
+    return Laid(a * mix(col, g.sky.rgb, lost(m.x) * 0.8), 1.0 - a);
+}
+
+// Cirrus: ice drawn out in long threads by the wind up there.
+fn cirrus(dir: vec3<f32>, scene: f32, light: Light) -> Laid {
+    let m = meets(dir, CIRRUS_AT, scene);
+    if m.y <= 0.0 {
+        return Laid(vec3(0.0), 1.0);
+    }
+    let p = (layers.high.xy + dir.xz * m.x) / MAP_TILE;
+    let warp = map_at(p).gb - 0.5;
+    // Along the threads, and across them.
+    let q = vec2(p.x * 0.83 + p.y * 0.56, p.y * 0.83 - p.x * 0.56) + (warp.x + warp.y * 0.15) * vec2(0.03, 0.07);
+    let strands = map_at(q * vec2(0.7, 5.0)).b * 0.6 + map_at(q * vec2(2.0, 14.0) + 0.17).b * 0.4;
+    let patches = smoothstep(0.45, 0.85, map_at(p * vec2(0.5, 1.0) + 0.6).g);
+    let d = smoothstep(0.3, 0.85, strands) * patches * m.y;
+    let col = light.colour * (0.5 + 0.5 * light.ahead) + light.sky * 0.5;
+    let a = d * 0.45;
+    return Laid(a * mix(col, g.sky.rgb, lost(m.x) * 0.7), 1.0 - a);
+}
+
+// The caps over mountain tops: each a few smooth lenses one over another,
+// drooping at their edges, standing still while the wind blows through.
+fn caps(dir: vec3<f32>, scene: f32, jitter: f32, light: Light) -> Laid {
+    var out = Laid(vec3(0.0), 1.0);
+    for (var i = 0; i < i32(layers.counts.x); i++) {
+        let at = layers.caps[i];
+        let size = layers.sizes[i];
+        // Stretched to a unit ball round the lot, longer across the wind.
+        let turn = vec2(WIND_ACROSS.x * dir.x + WIND_ACROSS.y * dir.z, WIND_ACROSS.x * dir.z - WIND_ACROSS.y * dir.x);
+        let to = vec2(WIND_ACROSS.x * at.x + WIND_ACROSS.y * at.z, WIND_ACROSS.x * at.z - WIND_ACROSS.y * at.x);
+        let reach = vec3(size.x, size.y, size.x * 0.62);
+        let d = vec3(turn.x, dir.y, turn.y) / reach;
+        let o = -vec3(to.x, at.y, to.y) / reach;
+        let a = dot(d, d);
+        let b = dot(o, d);
+        let disc = b * b - a * (dot(o, o) - 1.0);
+        if disc <= 0.0 {
+            continue;
+        }
+        let root = sqrt(disc);
+        let t0 = max((-b - root) / a, 0.0);
+        let t1 = min((-b + root) / a, scene);
+        if t1 <= t0 {
+            continue;
+        }
+        let step = (t1 - t0) / 12.0;
+        var laid = Laid(vec3(0.0), 1.0);
+        for (var k = 0; k < 12; k++) {
+            let q = o + d * (t0 + (f32(k) + jitter) * step);
+            let c = lens(q, size.z);
+            if c.x <= 0.0 {
+                continue;
+            }
+            let thin = 1.0 - exp(-c.x * at.w * step * 0.0032);
+            let sun = light.colour * (0.35 + 0.65 * min(light.ahead, 1.5)) * mix(0.42, 1.05, c.y);
+            let lit = sun + light.sky * mix(0.6, 1.0, c.y);
+            laid.col += laid.trans * thin * lit;
+            laid.trans *= 1.0 - thin;
+        }
+        let far = lost(0.5 * (t0 + t1));
+        laid.col = mix(laid.col, g.sky.rgb * (1.0 - laid.trans), far);
+        out = over(out, laid);
+    }
+    return out;
+}
+
+// Across the wind (x, z): `weather::WIND` turned a quarter, a unit long.
+const WIND_ACROSS = vec2(-0.327, 0.945);
+
+// The lenses at `q` in a cap's unit ball: how thick, and how lit from over
+// it.
+fn lens(q: vec3<f32>, seed: f32) -> vec2<f32> {
+    let r2 = dot(q.xz, q.xz);
+    // Lower at their edges, and higher where the wind comes in.
+    let y = q.y + 0.5 * r2 + 0.12 * q.z;
+    var thick = 0.0;
+    var lit = 0.0;
+    for (var k = 0; k < 3; k++) {
+        let f = f32(k);
+        // Each smaller than the one under it, and a little off it.
+        let across = 1.0 - 0.17 * f - 0.1 * fract(seed * (3.1 + f));
+        let off = vec2(fract(seed * 7.7 + f * 0.37) - 0.5, 0.1 * f) * 0.2;
+        let rr = dot(q.xz - off, q.xz - off) / (across * across);
+        let half = 0.2 * (1.0 - rr);
+        if half <= 0.0 {
+            continue;
+        }
+        let v = (y - (-0.22 + 0.36 * f)) / half;
+        let here = 1.0 - smoothstep(0.45, 1.0, abs(v));
+        if here > thick {
+            thick = here;
+            lit = 0.5 + 0.5 * clamp(v, -1.0, 1.0);
+        }
+    }
+    return vec2(thick * smoothstep(1.0, 0.7, r2), lit);
+}
+
+// Rain curtains under the clouds: a few looks at the grid's rain along the
+// ray below their base.
+fn curtains(dir: vec3<f32>, scene: f32, jitter: f32, light: Light) -> Laid {
+    var below = min(scene, RAIN_FAR);
+    var start = 0.0;
+    let up = CLOUD_BASE - g.cloud_cam.y;
+    if up > 0.0 && dir.y > 0.0 {
+        below = min(below, up / dir.y);
+    } else if up <= 0.0 {
+        start = select(RAIN_FAR, up / min(dir.y, -1e-5), dir.y < 0.0);
+    }
+    if below <= start {
+        return Laid(vec3(0.0), 1.0);
+    }
+    var haze = 0.0;
+    for (var i = 0; i < 6; i++) {
+        let t = mix(start, below, (f32(i) + jitter) / 6.0);
+        haze += look_at((dir * t).xz).y * smoothstep(1500.0, 5000.0, t);
+    }
+    let a = 1.0 - exp(-haze / 6.0 * (below - start) * RAIN_HAZE);
+    return Laid(a * light.sky * 0.8, 1.0 - a);
+}
+
+// The galaxy's dust, thickest in a band across the sky.
+fn dust(dir: vec3<f32>) -> vec3<f32> {
+    // (Four of the smooth noise's largest features to a tile.)
+    let w = dir * 0.575;
+    let warp = vec3(puff_at(w).b, puff_at(w + 0.27).b, puff_at(w + 0.61).b);
+    let much = puff_at(dir * 0.75 + warp * 0.55).b;
+    let fine = puff_at(dir * 1.5 - warp * 0.375 + 0.13).b;
+    let thick = smoothstep(0.38, 0.85, much) * (0.25 + 0.75 * galaxy_band(dir));
+    let hue = smoothstep(0.35, 0.7, fine);
+    return mix(vec3(0.42, 0.12, 0.55), vec3(0.06, 0.34, 0.55), hue) * thick * 0.75
+        + vec3(0.9, 0.55, 0.65) * pow(thick, 3.0) * 0.6;
+}
+
+// The aurora: curtains hanging in the sky, winding along where the smooth
+// map crosses its middle, each seen as light added up from its foot to
+// well over it.
+const AURORA_STEPS = 26;
+fn aurora(dir: vec3<f32>, jitter: f32) -> vec3<f32> {
+    let seen = smoothstep(0.03, 0.2, dir.y);
+    if seen <= 0.0 {
+        return vec3(0.0);
+    }
+    let drift = layers.glide.yz;
+    var sum = vec3(0.0);
+    for (var i = 0; i < AURORA_STEPS; i++) {
+        let f = (f32(i) + jitter) / f32(AURORA_STEPS);
+        // Its foot's at height 1; higher up there's less to see.
+        let q = dir.xz * (1.0 + 1.1 * f * f) / (dir.y + 0.12);
+        let bend = map_at(q * 0.06 + drift).gb - 0.5;
+        let at = map_at(q * vec2(0.045, 0.075) + bend * 0.16 + drift.yx).g;
+        let near = 1.0 - smoothstep(0.0, 0.055, abs(at - 0.5));
+        if near <= 0.0 {
+            continue;
+        }
+        // Rays up it, and stretches where it's bright or gone.
+        let rays = map_at(q * 0.55 + bend * 0.7 + drift * 3.0).b;
+        let glow = smoothstep(0.3, 0.7, map_at(q * 0.05 - drift + 0.4).g);
+        let up = exp(-f * (5.2 - 3.4 * rays)) * smoothstep(0.0, 0.14, f);
+        // Green at the foot, or gold or blue in places, through violet to
+        // pink or red.
+        let place = map_at(q * 0.075 + 0.7 + drift).g;
+        let foot = mix(mix(vec3(0.75, 0.75, 0.15), vec3(0.08, 1.0, 0.45), smoothstep(0.34, 0.44, place)),
+            vec3(0.08, 0.6, 1.0), smoothstep(0.55, 0.68, place));
+        let head = mix(vec3(1.0, 0.2, 0.35), vec3(0.6, 0.2, 1.0), smoothstep(0.35, 0.6, place));
+        let col = mix(foot, head, smoothstep(0.08, 0.55, f));
+        sum += col * near * near * up * (0.35 + 1.1 * rays * rays) * glow;
+    }
+    return sum * seen * (9.0 / f32(AURORA_STEPS));
+}
+
+// All that glows behind the sky islands.
+fn space_glow(dir: vec3<f32>, jitter: f32) -> vec3<f32> {
+    let before = select(1.0, smoothstep(0.98, 1.02, length(on_planet(dir))), dot(dir, PLANET) > 0.0);
+    let haze = 1.0 - exp(-abs(dir.y) * 7.0) * 0.85;
+    return (dust(dir) * before + aurora(dir, jitter)) * haze * g.realm.x;
+}
+
+struct Found {
+    // Light added, and what's let through.
+    @location(0) cloud: vec4<f32>,
+    // How far the scene is there (`FAR_UNIT`s).
+    @location(1) far: f32,
+};
+
+@fragment
+fn fs_main(in: CloudOut) -> Found {
+    // The furthest of the pixels this one is for: where any see sky, it's
+    // the sky's cloud that's missed.
+    let px = vec2<i32>(in.pos.xy) * 2;
+    let last = vec2<i32>(textureDimensions(depth_tex)) - 1;
+    let d = min(min(textureLoad(depth_tex, min(px, last), 0), textureLoad(depth_tex, min(px + vec2(1, 0), last), 0)),
+        min(textureLoad(depth_tex, min(px + vec2(0, 1), last), 0), textureLoad(depth_tex, min(px + 1, last), 0)));
+    let far = g.inv_view_proj * vec4(in.clip, 1.0, 1.0);
+    let dir = normalize(far.xyz / far.w);
+    let scene = scene_far(in.clip, d);
+    // Sixteen ways to start over every 4 x 4 pixels, which the blend evens
+    // out exactly, leaving no pattern.
+    let c = vec2<u32>(in.pos.xy) & vec2(3u);
+    let x = c.x ^ c.y;
+    let jitter = (f32(((x & 1u) << 3u) | ((c.y & 1u) << 2u) | (x & 2u) | ((c.y & 2u) >> 1u)) + 0.5) / 16.0;
+
+    let light = light_along(dir);
+    let up = dir.y > 0.0;
+    // Nearest first: the caps are under the heaps, the sheets over them.
+    var out = curtains(dir, scene, jitter, light);
+    let low = caps(dir, scene, jitter, light);
+    if g.cloud_cam.y < CLOUD_BASE {
+        out = over(out, low);
+    }
+    if !up {
+        out = over(out, over(cirrus(dir, scene, light), puffs(dir, scene, light)));
+    }
+    if out.trans > 0.01 {
+        out = over(out, heaps(dir, scene, jitter, light));
+    }
+    if up && out.trans > 0.01 {
+        out = over(out, over(puffs(dir, scene, light), cirrus(dir, scene, light)));
+    }
+    if g.cloud_cam.y >= CLOUD_BASE {
+        out = over(out, low);
+    }
+    if g.realm.x > 0.0 && d <= 0.0 && out.trans > 0.01 {
+        out.col += out.trans * space_glow(dir, jitter);
+    }
+    return Found(vec4(out.col, out.trans), scene / FAR_UNIT);
 }

@@ -2,7 +2,7 @@
 // each pixel by the direction it looks in. Darker towards the zenith and
 // the fog colour at the horizon (so far terrain fades into it), with the
 // sun, the moon opposite it, and stars that turn with them and come out
-// at night. Prefixed with common.wgsl.
+// at night. Prefixed with common.wgsl and space.wgsl.
 
 struct SkyOut {
     @builtin(position) pos: vec4<f32>,
@@ -65,34 +65,23 @@ fn fbm3(p: vec3<f32>) -> f32 {
     return noise3(p) * 0.5 + noise3(p * 2.1 + 3.7) * 0.28 + noise3(p * 4.3 + 9.1) * 0.14 + noise3(p * 8.9 + 1.3) * 0.08;
 }
 
-// The ringed planet over the sky islands: which way, and how big (the
-// sine of its radius).
-const PLANET = vec3(-0.62, 0.42, -0.66);
-const PLANET_SIZE = 0.17;
-
-// The sky over the sky islands: space, with the dust and stars of a
-// galaxy, a ringed planet, and a violet glow at the horizon.
+// The sky over the sky islands: space, with stars and a ringed planet, and
+// a violet glow at the horizon. The galaxy's dust and the aurora are drawn
+// with the clouds, at half the size (`space_glow` in clouds.wgsl).
 fn space_sky(dir: vec3<f32>) -> vec3<f32> {
     let up = clamp(dir.y, -1.0, 1.0);
     var col = mix(vec3(0.035, 0.02, 0.10), vec3(0.008, 0.008, 0.035), smoothstep(-0.1, 0.8, up));
-    // Clouds of dust, thickest in a band across the sky.
-    let band = exp(-pow(dot(dir, normalize(vec3(0.5, 0.62, -0.6))) * 2.6, 2.0));
-    let warp = vec3(fbm3(dir * 2.3), fbm3(dir * 2.3 + 11.0), fbm3(dir * 2.3 + 23.0));
-    let dust = fbm3(dir * 3.0 + warp * 2.2);
-    let fine = fbm3(dir * 6.0 - warp * 1.5 + 5.0);
-    let thick = smoothstep(0.38, 0.85, dust) * (0.25 + 0.75 * band);
-    let hue = smoothstep(0.35, 0.7, fine);
-    col += mix(vec3(0.42, 0.12, 0.55), vec3(0.06, 0.34, 0.55), hue) * thick * 0.75;
-    col += vec3(0.9, 0.55, 0.65) * pow(thick, 3.0) * 0.6;
-    // Stars: many, of a few colours, and more in the band.
-    let s = stars(dir) * 1.5 + stars(dir.zxy) * (0.3 + band);
-    col += mix(vec3(0.8, 0.87, 1.0), vec3(1.0, 0.85, 0.7), hue) * s;
+    // Stars: many, of a few colours, and more in the galaxy's band.
+    let band = galaxy_band(dir);
+    let near = stars(dir) * 1.5;
+    let more = stars(dir.zxy) * (0.3 + band);
+    col += vec3(0.8, 0.87, 1.0) * near + vec3(1.0, 0.85, 0.7) * more;
     // The planet, lit by the sun from its side, and its ring.
     let to = normalize(PLANET);
     let across = normalize(cross(vec3(0.25, 1.0, 0.1), to));
     let over = cross(to, across);
     let ahead = dot(dir, to);
-    let p = vec2(dot(dir, across), dot(dir, over)) / PLANET_SIZE;
+    let p = on_planet(dir);
     let d = length(p);
     let aa = fwidth(d) + 1e-4;
     if ahead > 0.5 {
@@ -116,12 +105,6 @@ fn space_sky(dir: vec3<f32>) -> vec3<f32> {
         col += vec3(0.35, 0.22, 0.5) * halo * 0.35;
         col = mix(col, vec3(0.85, 0.72, 0.62), ring * select(1.0, 1.0 - globe, behind));
     }
-    // Slow curtains of light.
-    let q = dir.xz / (abs(dir.y) + 0.3);
-    let bend = noise3(vec3(q * 1.3, 0.03 * g.water.x)) * 2.4;
-    let fold = noise3(vec3(q.x * 0.7 + bend, q.y * 0.5 - bend * 0.4, 0.05 * g.water.x + 7.0));
-    let curtain = smoothstep(0.5, 0.85, fold) * (0.55 + 0.45 * noise3(vec3(q * 9.0 + bend * 3.0, 0.2 * g.water.x)));
-    col += mix(vec3(0.1, 0.7, 0.55), vec3(0.5, 0.25, 0.9), up) * curtain * smoothstep(0.08, 0.35, up) * (1.0 - smoothstep(0.5, 0.95, up)) * 0.22;
     // Down to the haze the far islands fade into.
     return mix(col, g.sky.rgb, exp(-abs(up) * 7.0) * 0.85);
 }

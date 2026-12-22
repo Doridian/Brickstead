@@ -437,6 +437,7 @@ pub struct Renderer {
     /// Far terrain: origin, cell size, mesh, and the mesh's size in units.
     lods: HashMap<LodKey, (glam::DVec3, f32, GpuSection, DVec3)>,
     /// Clouds, rain and snow, and the weather they show.
+    clouds: crate::clouds::Clouds,
     sky_gpu: crate::sky_gpu::SkyGpu,
     weather: Option<crate::weather::View>,
     /// The roof heights' first corner, as last uploaded.
@@ -1029,6 +1030,7 @@ impl Renderer {
             "sky",
             concat!(
                 include_str!("shaders/common.wgsl"),
+                include_str!("shaders/space.wgsl"),
                 include_str!("shaders/sky.wgsl")
             ),
             Pass::Overlay,
@@ -1054,15 +1056,16 @@ impl Renderer {
             }],
         });
         let ao_bind = create_ao_bind(&device, &ao_layout, &depth);
-        let sky_gpu = crate::sky_gpu::SkyGpu::new(
+        let clouds = crate::clouds::Clouds::new(
             &device,
             &queue,
             &globals_layout,
             &ao_layout,
             target_format,
-            DEPTH_FORMAT,
-            include_str!("shaders/common.wgsl"),
+            (config.width, config.height),
         );
+        let sky_gpu =
+            crate::sky_gpu::SkyGpu::new(&device, &globals_layout, target_format, DEPTH_FORMAT);
         let ao_found_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ao found"),
             entries: &[wgpu::BindGroupLayoutEntry {
@@ -1215,6 +1218,7 @@ impl Renderer {
             figure_parts: Vec::new(),
             figures: Vec::new(),
             walkers: Vec::new(),
+            clouds,
             sky_gpu,
             weather: None,
             roofs_origin: DVec3::ZERO,
@@ -1250,6 +1254,8 @@ impl Renderer {
             create_ao_found(&self.device, &self.ao_found_layout, &self.config);
         self.scene = create_scene(&self.device, &self.config);
         self.scene_copy = create_scene(&self.device, &self.config);
+        let size = (self.config.width, self.config.height);
+        self.clouds.resize(&self.device, size);
         self.post
             .resize(&self.device, &self.scene, &self.scene_copy);
         (self.water_near, self.near_bind) = create_water_near(
@@ -2002,6 +2008,9 @@ impl Renderer {
         let mut globals = globals;
         if let Some(w) = &self.weather {
             self.weather_globals(&mut globals, w, camera.pos);
+            let suns = (sun, sky.dir);
+            self.clouds
+                .upload(&self.queue, w, camera.pos, globals_view_proj, suns);
         }
         self.queue
             .write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
@@ -2425,9 +2434,15 @@ impl Renderer {
                 pass.set_pipeline(pipeline);
                 pass.draw(0..3, 0..1);
             }
-            if self.weather.is_some() && !underwater && below < 0.5 {
-                self.sky_gpu.draw_clouds(&mut pass);
-            }
+        }
+        if self.weather.is_some() && !underwater && below < 0.5 {
+            self.clouds.draw(
+                &mut encoder,
+                &view,
+                &self.globals_bind,
+                &self.ao_bind,
+                times.as_mut(),
+            );
         }
         // The scene so far, for the water to bend and tint.
         let any_water = draws
@@ -2824,13 +2839,7 @@ impl Renderer {
         g.bolt = w.strike.map_or([0.0; 4], |s| {
             [s.at.x as f32, s.at.y as f32, s.at.z as f32, 1.0 + s.seed]
         });
-        let field = cam + w.drift;
-        g.cloud_cam = [
-            field.x as f32,
-            cam.y as f32,
-            field.z as f32,
-            w.secs.rem_euclid(1000.0) as f32,
-        ];
+        g.cloud_cam = [0.0, cam.y as f32, 0.0, 0.0];
         let o = w.grid_origin - cam;
         g.grid = [o.x as f32, o.z as f32, GRID_STEP as f32, GRID as f32];
         g.cells = w.grid;

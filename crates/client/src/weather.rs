@@ -59,8 +59,8 @@ pub struct View {
     /// world position of the grid's first point.
     pub grid: [[f32; 4]; GRID * GRID],
     pub grid_origin: DVec3,
-    /// How far the clouds have drifted with the wind, in units.
-    pub drift: DVec3,
+    /// Seconds on the weather's clock, for the clouds to drift by.
+    pub clock: f64,
     /// How bright the latest strike's flash is now, 0 to 1.
     pub flash: f32,
     pub strike: Option<Strike>,
@@ -69,6 +69,8 @@ pub struct View {
     pub roofs: Option<(DVec3, Vec<f32>)>,
     /// Seconds, for the rain and snow to fall by.
     pub secs: f64,
+    /// Smooth clouds over mountain tops, nearest first.
+    pub caps: Vec<crate::peaks::Cap>,
 }
 
 /// What a section was when its roof heights were found: address,
@@ -99,6 +101,7 @@ pub struct WeatherState {
     roofs_at: Option<(i64, i64)>,
     roofs_in: f64,
     secs: f64,
+    peaks: crate::peaks::Peaks,
 }
 
 fn smoothstep(e0: f64, e1: f64, x: f64) -> f64 {
@@ -130,6 +133,7 @@ impl WeatherState {
             roofs_at: None,
             roofs_in: 0.0,
             secs: 0.0,
+            peaks: Default::default(),
         }
     }
 
@@ -194,18 +198,24 @@ impl WeatherState {
         let here = shelter(here, cam.y);
         let roofs = world.and_then(|(reg, w)| self.roofs(dt, cam, reg, w));
         self.muffled += (self.roofed - self.muffled) * (1.0 - (-dt / 0.4).exp()) as f32;
-        let drift = DVec3::new(weather::WIND.0, 0.0, weather::WIND.1) * clock.0;
         let flash = self.strike.map_or(0.0, |s| flash(s.age)) * left;
+        // (There's no land to have them under the ground.)
+        let caps = if realms::depth(cam.y).1 > 0.0 {
+            Vec::new()
+        } else {
+            self.peaks.caps(self.seed, cam, clock.0)
+        };
         (
             View {
                 here,
                 grid: self.grid,
                 grid_origin: self.grid_origin,
-                drift,
+                clock: clock.0,
                 flash,
                 strike: self.strike.filter(|s| s.age < FLASH),
                 roofs,
                 secs: self.secs,
+                caps,
             },
             sounds,
         )
