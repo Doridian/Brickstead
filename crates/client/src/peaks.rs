@@ -104,7 +104,7 @@ pub fn fury(x: i64, z: i64, secs: f64) -> f32 {
 /// How often the ground may shake (seconds), and how far off it's felt half
 /// as hard.
 const QUAKES: f64 = 75.0;
-const FELT: f64 = 6000.0;
+const FELT: f64 = 1700.0;
 
 /// How hard the ground shakes at `cam`, 0 to 1, by the volcanoes near by.
 pub fn quake(plumes: &[Plume], cam: DVec3, secs: f64) -> f32 {
@@ -128,7 +128,7 @@ pub fn quake(plumes: &[Plume], cam: DVec3, secs: f64) -> f32 {
         much * (swell * near) as f32
     };
     let most = plumes.iter().map(one).fold(0.0, f32::max);
-    if most < 0.02 { 0.0 } else { most }
+    if most < 0.05 { 0.0 } else { most }
 }
 
 /// The smoke over the volcanoes round `cam` at `secs` on the weather's
@@ -145,9 +145,9 @@ pub fn plumes(seed: u64, cam: DVec3, secs: f64) -> Vec<Plume> {
             let much = 0.38 + 0.6 * f.powf(0.7);
             let plume = Plume {
                 at,
-                wide: v.pool() as f64 * (0.7 + 0.9 * f * f),
+                wide: v.pool() as f64 * (0.7 + 2.0 * f * f * f),
                 fury,
-                tall: 5000.0 + 9500.0 * f,
+                tall: 5000.0 + 7000.0 * f + 13_000.0 * f.powi(4),
                 thick: much * ((FAR - far) / (FAR - FADE)).clamp(0.0, 1.0),
             };
             (far, plume)
@@ -286,7 +286,7 @@ mod tests {
     #[test]
     fn the_ground_shakes_only_by_angry_volcanoes() {
         let plume = |fury| Plume {
-            at: DVec3::new(3000.0, 2000.0, 0.0),
+            at: DVec3::new(600.0, 700.0, 0.0),
             wide: 400.0,
             thick: 0.8,
             fury,
@@ -299,7 +299,8 @@ mod tests {
         };
         assert!(most(1.0, DVec3::ZERO) > 0.6);
         assert_eq!(most(0.2, DVec3::ZERO), 0.0);
-        assert_eq!(most(1.0, DVec3::new(60_000.0, 0.0, 0.0)), 0.0);
+        // (Not even from right by its foot.)
+        assert_eq!(most(1.0, DVec3::new(5000.0, 0.0, 0.0)), 0.0);
     }
 
     /// Caps stand over the land's tops, nowhere lower than the land round

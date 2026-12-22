@@ -6,7 +6,7 @@
 
 use glam::DVec3;
 use superbrick_common::water::Fluid;
-use superbrick_common::worldgen::biome::Biome;
+use superbrick_common::worldgen::biome::{self, Biome};
 use superbrick_common::worldgen::{SEA_LEVEL, realms};
 
 use crate::sound::{Ambience, Mix, Rng, Sound};
@@ -113,7 +113,16 @@ impl Around {
         a.deep = smooth(30.0, 200.0, ground - at.y);
         a.high = smooth(300.0, 5000.0, at.y - ground);
         for (x, z) in spots {
-            let b = wg.biome((at.x + 3.0 * x) as i64, (at.z + 3.0 * z) as i64);
+            let (x, z) = (at.x + 3.0 * x, at.z + 3.0 * z);
+            // Nothing lives on open water, whatever the shore's like; and
+            // ice is ice.
+            let b = if terrain.ground(x, z) >= SEA_LEVEL as f64 {
+                wg.biome(x as i64, z as i64)
+            } else if biome::icebound(terrain.seed(), x, z) {
+                Biome::Arctic
+            } else {
+                continue;
+            };
             match a.land.iter_mut().find(|l| l.0 == b) {
                 Some(l) => l.1 += 0.2,
                 None => a.land.push((b, 0.2)),
@@ -128,7 +137,7 @@ impl Around {
                 let angle = (i as f64 + 0.5 * k as f64) * std::f64::consts::TAU / 8.0;
                 let (x, z) = (at.x + far * angle.cos(), at.z + far * angle.sin());
                 let (bx, bz) = (x as i64, z as i64);
-                if wg.biome(bx, bz).frozen() {
+                if biome::icebound(terrain.seed(), x, z) {
                     continue;
                 }
                 let off = |level: f64| far.hypot(at.y - level);
@@ -143,6 +152,11 @@ impl Around {
                     break;
                 }
             }
+        }
+        // (Out on the ice there are no waves, and they don't reach far
+        // under its edge.)
+        if ground == SEA_LEVEL as f64 && biome::icebound(terrain.seed(), at.x, at.z) {
+            a.sea = 0.5 * a.sea * a.sea;
         }
         // (It's the shore that's heard, not the open sea.)
         if terrain.ground(at.x, at.z) < SEA_LEVEL as f64 - 600.0 {
@@ -385,6 +399,25 @@ mod tests {
         };
         assert_eq!(sea.mix(&DRY).iter().filter(|&&v| v > 0.0).count(), 1);
         assert!(sea.calls(&DRY).is_empty());
+    }
+
+    /// Out on the ice of a cold lake it's wind and creaking ice: no birds
+    /// of the woods on its shores, and hardly a wave.
+    #[test]
+    fn frozen_lakes_are_quiet() {
+        let terrain = Terrain::new(55);
+        let a = Around::look(DVec3::new(12_903.0, 10.0, 306_128.0), &[], &terrain);
+        let mix = a.mix(&DRY);
+        assert_eq!(mix[Ambience::Woods as usize], 0.0, "{a:?}");
+        assert!(mix[Ambience::Sea as usize] < 0.05, "{a:?}");
+        assert!(mix[Ambience::Wind as usize] > 0.1, "{a:?}");
+        let calls = a.calls(&DRY);
+        assert!(
+            !calls
+                .iter()
+                .any(|c| matches!(c.0, Sound::Songbird | Sound::Woodpecker))
+        );
+        assert!(calls.iter().any(|c| c.0 == Sound::Ice));
     }
 
     #[test]

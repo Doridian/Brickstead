@@ -12,7 +12,7 @@ use std::cell::RefCell;
 
 use super::biome;
 use super::kept::Map;
-use super::noise::{fbm2, hash2, mix};
+use super::noise::{fbm2, gradient2, hash2, mix};
 use super::{COURSE, DIRT_DEPTH, PLATE, SEA_LEVEL};
 use crate::colour;
 use crate::shape::Colour;
@@ -166,19 +166,67 @@ fn reaching(seed: u64, x: f64, z: f64) -> Option<(Volcano, f64)> {
     (d2 < v.radius * v.radius).then(|| (v, d2.sqrt()))
 }
 
+/// What time has done to a cone at some place.
+struct Worn {
+    /// How far into a gully it is, 0 to 1 at its bottom.
+    gully: f64,
+    /// How far into an old flow of lava, 0 to 1 in its middle.
+    flow: f64,
+    /// How much higher or lower the rim is this way (units).
+    crest: f64,
+}
+
+/// How deep the rain has cut the gullies down a cone (units).
+const GULLY: f64 = 130.0;
+/// How thick old flows of lava lie on it (units).
+const FLOW: f64 = 20.0;
+
 impl Volcano {
+    /// What's become of the cone at (x, z), `d` from its middle. Gullies
+    /// and flows run down it, winding a little, so what they're shaped by
+    /// goes round it, and hardly changes going down.
+    fn worn(&self, seed: u64, x: f64, z: f64, d: f64) -> Worn {
+        let s = mix(seed ^ SALT ^ hash2(3, self.x, self.z));
+        let turn = (z - self.z as f64).atan2(x - self.x as f64)
+            + 0.13 * fbm2(mix(s), x, z, &[(700.0, 1.0), (240.0, 0.4)]);
+        let (sin, cos) = turn.sin_cos();
+        let round = |k: u64, often: f64| gradient2(mix(s ^ k), cos * often, sin * often);
+        // A gully wherever that's about nought: big ones all the way down,
+        // and small ones that start lower.
+        let cut = |n: f64, narrow: f64| (1.0 - narrow * n.abs()).max(0.0);
+        let t = d / self.radius;
+        let from = self.crater;
+        let big = cut(round(1, 2.6), 3.2) * smoothstep(from, 2.0 * from, d);
+        let small = cut(round(2, 7.0), 2.6) * smoothstep(1.6 * from, 3.4 * from, d);
+        let gully = big.max(0.45 * small) * (1.0 - smoothstep(0.72, 0.98, t));
+        // Flows go as far down as each got.
+        let long = 0.42 + 0.45 * round(3, 1.7);
+        let flow = smoothstep(0.12, 0.3, round(4, 2.1))
+            * smoothstep(0.9 * from, 1.15 * from, d)
+            * (1.0 - smoothstep(long, long + 0.06, t));
+        let crest = (75.0 * round(5, 1.2) + 45.0 * round(6, 3.7)).clamp(-45.0, 70.0);
+        Worn { gully, flow, crest }
+    }
+
     /// The cone's own height at `d` from its middle.
     fn cone(&self, seed: u64, x: f64, z: f64, d: f64) -> f64 {
         let t = d / self.radius;
+        let worn = self.worn(seed, x, z, d);
         let outer = self.base + self.height * (1.0 - t) * (1.0 - t);
         if d >= self.crater {
             let rough = fbm2(mix(seed ^ SALT), x, z, ROUGH);
-            return outer + rough * (1.0 - t) * smoothstep(self.crater, self.crater * 1.5, d);
+            let slope = smoothstep(self.crater, self.crater * 1.5, d);
+            return outer
+                + rough * (1.0 - t) * slope
+                + worn.crest * (1.0 - slope)
+                + FLOW * worn.flow
+                - GULLY * worn.gully * worn.gully.sqrt() * (1.0 - 0.7 * worn.flow);
         }
         let tc = 1.0 - self.crater / self.radius;
         let rim = self.base + self.height * tc * tc;
         let k = d / self.crater;
-        (rim - self.depth * (1.0 - k * k)).max(self.lava as f64)
+        let crest = worn.crest * k.powi(6);
+        (rim + crest - self.depth * (1.0 - k * k)).max(self.lava as f64)
     }
 
     /// Whether the cone is over x0..x1, z0..z1 (or within `pad` of it).
@@ -230,13 +278,34 @@ pub fn near(seed: u64, x: (i64, i64), z: (i64, i64), pad: i64) -> impl Iterator<
         .filter(move |v| v.over(x, z, pad as f64))
 }
 
+/// The layers a cone was built up in, one eruption on another, at `y`:
+/// basalt with cinders, scorched red and grey rock between.
+fn layers(seed: u64, x: f64, y: i64, z: f64) -> Colour {
+    let sway = 26.0 * fbm2(mix(seed ^ SALT ^ 5), x, z, &[(500.0, 1.0), (130.0, 0.3)]);
+    let up = y as f64 + sway;
+    let k = (up / 30.0).floor() as i64;
+    match hash2(seed ^ SALT ^ 6, k, 0) % 9 {
+        0 | 1 => colour::CINDER,
+        2 => colour::SCORCHED,
+        3 => colour::ROCK,
+        4 => colour::DARK_GREY,
+        _ => colour::BASALT,
+    }
+}
+
 /// What the ground of a column on a cone is made of, `depth` under its
-/// surface at `surface`: lava in the crater's pool, ash (bare basalt
-/// under the sea) with streaks of obsidian on the slopes, basalt below.
+/// surface at `surface`: lava in the crater's pool; round the rim black
+/// and burnt red; ash and cinders on the slopes, with the layers under
+/// them laid bare in the gullies, and old flows of lava down them (all
+/// bare rock under the sea).
 pub fn ground(seed: u64, x: i64, z: i64, surface: i64, depth: i64) -> Option<Colour> {
-    let (v, d) = reaching(seed, x as f64, z as f64)?;
+    let (fx, fz) = (x as f64, z as f64);
+    let (v, d) = reaching(seed, fx, fz)?;
     let t = d / v.radius;
-    let edge = 0.72 + 0.12 * fbm2(mix(seed ^ SALT ^ 1), x as f64, z as f64, &[(400.0, 1.0)]);
+    let noise = |k: u64, size: f64| gradient2(mix(seed ^ SALT ^ k), fx / size, fz / size);
+    // (The land comes in among the ash at its foot bit by bit.)
+    let bit = (hash2(seed ^ SALT ^ 7, x, z) >> 40) as f64 / (1u64 << 24) as f64;
+    let edge = 0.74 + 0.14 * noise(1, 400.0) + 0.1 * (bit - 0.5);
     if t > edge {
         return None;
     }
@@ -247,27 +316,57 @@ pub fn ground(seed: u64, x: i64, z: i64, surface: i64, depth: i64) -> Option<Col
             colour::BASALT
         });
     }
-    if depth >= COURSE {
-        return Some(colour::BASALT);
+    let worn = v.worn(seed, fx, fz, d);
+    let patch = noise(2, 160.0);
+    if worn.flow > 0.35 && depth < 2 * COURSE {
+        // Crust, glassy in places; not quite cold yet high up.
+        let crack = noise(8, 34.0).abs();
+        let hot = 1.0 - smoothstep(1.1, 1.9, d / v.crater);
+        return Some(match () {
+            _ if !v.underwater && crack < 0.05 * hot && worn.flow > 0.8 => colour::MAGMA,
+            _ if patch > 0.25 => colour::OBSIDIAN,
+            _ if patch < -0.2 || worn.flow < 0.7 => colour::BASALT,
+            _ => colour::LAVA_CRUST,
+        });
     }
-    let streak = fbm2(mix(seed ^ SALT ^ 2), x as f64, z as f64, &[(160.0, 1.0)]);
-    if v.underwater || d < v.crater * 1.25 {
-        Some(if streak > 0.35 {
+    if depth >= COURSE {
+        return Some(layers(seed, fx, surface - depth, fz));
+    }
+    if v.underwater {
+        return Some(if patch > 0.35 {
             colour::OBSIDIAN
         } else {
-            colour::BASALT
-        })
-    } else if streak > 0.42 {
-        Some(colour::OBSIDIAN)
-    } else {
-        Some(colour::ASH)
+            layers(seed, fx, surface, fz)
+        });
     }
+    let fine = noise(3, 45.0) + 0.5 * (bit - 0.5);
+    if d < v.crater * (1.3 + 0.3 * patch) {
+        return Some(match () {
+            _ if fine > 0.42 => colour::DARK_RED,
+            _ if fine > 0.2 => colour::SCORCHED,
+            _ if patch > 0.3 => colour::OBSIDIAN,
+            _ if fine < -0.3 => colour::CINDER,
+            _ => colour::BASALT,
+        });
+    }
+    if worn.gully > 0.3 + 0.2 * fine {
+        return Some(layers(seed, fx, surface, fz));
+    }
+    // Redder higher up, paler lower down.
+    let red = noise(4, 520.0) + 0.45 - 1.1 * t + 0.35 * fine;
+    Some(match () {
+        _ if red > 0.42 => colour::SCORCHED,
+        _ if patch + 0.4 * fine > 0.28 => colour::CINDER,
+        _ if patch + 0.5 * fine < -0.48 => colour::ROCK_LIGHT,
+        _ if patch + 0.5 * fine < -0.36 => colour::ROCK,
+        _ => colour::ASH,
+    })
 }
 
-/// The stone deep inside a cone at `p`: basalt down to under its foot.
+/// The stone deep inside a cone at `p`: its layers, down to under its foot.
 pub fn stone(seed: u64, x: i64, y: i64, z: i64) -> Option<Colour> {
     let (v, _) = reaching(seed, x as f64, z as f64)?;
-    (y as f64 > v.base - DIRT_DEPTH as f64).then_some(colour::BASALT)
+    (y as f64 > v.base - DIRT_DEPTH as f64).then(|| layers(seed, x as f64, y, z as f64))
 }
 
 /// The top of a column on a cone, as seen from far away.
@@ -311,6 +410,38 @@ mod tests {
             }
         }
         assert!(found.0 > 0 && found.1 > 0, "{found:?}");
+    }
+
+    /// Rain has cut into them, and they're made of more than ash.
+    #[test]
+    fn cones_are_worn_and_of_many_rocks() {
+        let seed = 55;
+        let mut seen = 0;
+        for v in near(seed, (-100_000, 100_000), (-100_000, 100_000), 0) {
+            if v.underwater {
+                continue;
+            }
+            seen += 1;
+            // Going round it half way down, the land goes up and down.
+            let r = 0.45 * v.radius;
+            let round: Vec<(i64, i64)> = (0..360)
+                .map(|i| (i as f64).to_radians().sin_cos())
+                .map(|(s, c)| (v.x + (r * c) as i64, v.z + (r * s) as i64))
+                .collect();
+            let high: Vec<f64> = (round.iter())
+                .map(|&(x, z)| biome::natural_height(seed, x as f64, z as f64))
+                .collect();
+            let (lo, hi) =
+                (high.iter()).fold((f64::MAX, f64::MIN), |(l, h), &y| (l.min(y), h.max(y)));
+            assert!(hi - lo > 80.0, "{v:?}: only {}", hi - lo);
+            let mut colours: Vec<_> = (round.iter().zip(&high))
+                .filter_map(|(&(x, z), &y)| ground(seed, x, z, y as i64, 0))
+                .collect();
+            colours.sort_unstable_by_key(|c| c.0);
+            colours.dedup();
+            assert!(colours.len() >= 5, "{v:?}: {colours:?}");
+        }
+        assert!(seen > 5, "{seen}");
     }
 
     /// Where the volcanoes nearest the origin are, for looking at.

@@ -158,7 +158,7 @@ impl Storm {
         if let Some(p) = angry.min_by(|a, b| near(a).total_cmp(&near(b))) {
             self.next_smoke -= dt * ((p.fury - 0.6) / 0.4) as f64;
             if self.next_smoke <= 0.0 {
-                self.next_smoke = 0.5 + 4.5 * self.chance().powi(2);
+                self.next_smoke = 3.0 + 21.0 * self.chance().powi(2);
                 self.in_smoke(p, cam);
             }
         }
@@ -205,7 +205,7 @@ impl Storm {
     fn in_smoke(&mut self, plume: &Plume, cam: DVec3) {
         let place = |u: f64, off: DVec3| {
             let h = u * plume.tall;
-            let out = 0.75 * plume.wide + plume.tall * (0.04 * u.sqrt() + 0.10 * u);
+            let out = 0.75 * plume.wide + plume.tall * (0.08 * u.sqrt() + 0.10 * u);
             plume.at + plume.middle(h) + DVec3::Y * h + off.with_y(0.0) * 0.55 * out
         };
         let u = 0.04 + 0.3 * self.chance();
@@ -239,7 +239,7 @@ impl Storm {
             ),
             Kind::Across => (Sound::SkyThunder, 0.15 + 0.5 * near * near),
             Kind::Within => (Sound::Thunder { near: 0.0 }, 0.1 + 0.35 * near * near),
-            Kind::Smoke => (Sound::SkyThunder, 0.3 * near.powi(4)),
+            Kind::Smoke => (Sound::Thunder { near }, 0.9 * near.powi(6)),
         };
         // (Not one on top of another without end.)
         if self.thunder.len() < 12 {
@@ -370,7 +370,7 @@ mod tests {
     fn angry_smoke_has_lightning_on_a_clear_day() {
         let mut storm = Storm::default();
         let mut any = 0;
-        for _ in 0..60 * 30 {
+        for _ in 0..60 * 120 {
             storm.step(
                 1.0 / 60.0,
                 DVec3::ZERO,

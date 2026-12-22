@@ -415,7 +415,7 @@ fn plumes(dir: vec3<f32>, scene: f32, jitter: f32, light: Light) -> Laid {
         // A ball round all of it, and then the heights it's between.
         let top = plume_middle(tall, tall);
         let mid = foot.xyz + 0.5 * vec3(top.x, tall, top.y);
-        let reach = 0.5 * length(vec3(top.x, tall, top.y)) + 2200.0;
+        let reach = 0.5 * length(vec3(top.x, tall, top.y)) + 1500.0 + 0.13 * tall;
         let b = dot(mid, dir);
         let disc = b * b - dot(mid, mid) + reach * reach;
         if disc <= 0.0 {
@@ -444,7 +444,7 @@ fn plumes(dir: vec3<f32>, scene: f32, jitter: f32, light: Light) -> Laid {
                 continue;
             }
             let off = q.xz - plume_middle(q.y, tall);
-            let wd = wide * 0.75 + tall * (0.05 * sqrt(u) + 0.15 * u);
+            let wd = wide * 0.75 + tall * ((0.05 + 0.05 * fury * fury) * sqrt(u) + 0.15 * u);
             let rr = length(off) / wd;
             if rr >= 1.35 {
                 continue;
@@ -460,16 +460,17 @@ fn plumes(dir: vec3<f32>, scene: f32, jitter: f32, light: Light) -> Laid {
             if d <= 0.003 {
                 continue;
             }
-            let a = 1.0 - exp(-d * step * 0.0045);
+            // (Ash is much thicker than steam.)
+            let a = 1.0 - exp(-d * step * (0.0045 + 0.012 * fury * fury * fury));
             // Lit on the side of the light, and by the lava at its foot.
             let side = dot(vec3(off.x, 0.35 * wd, off.y) / wd, light.to);
             let sun = light.colour * (0.3 + 0.7 * min(light.ahead, 1.5)) * clamp(0.42 + 0.5 * side + 0.5 * (small - 0.5), 0.08, 1.0);
-            let ash = mix(vec3(0.36, 0.33, 0.32), vec3(0.13, 0.12, 0.12), smoothstep(0.4, 0.9, fury));
-            let grey = mix(vec3(0.72, 0.71, 0.72), vec3(0.34, 0.32, 0.32), smoothstep(0.4, 0.9, fury));
+            let ash = mix(vec3(0.36, 0.33, 0.32), vec3(0.055, 0.05, 0.05), smoothstep(0.4, 0.9, fury));
+            let grey = mix(vec3(0.72, 0.71, 0.72), vec3(0.15, 0.14, 0.14), smoothstep(0.4, 0.9, fury));
             let steam = vec3(0.86, 0.87, 0.9);
             let smoke = mix(ash, grey, smoothstep(0.0, 0.6, u));
             let own = mix(steam, smoke, smoothstep(0.15, 0.45, fury));
-            let embers = vec3(1.0, 0.28, 0.05) * exp(-q.y / (260.0 + 900.0 * fury * fury * night)) * (0.16 + 0.84 * night) * (0.2 + 1.6 * big * big) * (0.4 + 1.5 * fury);
+            let embers = vec3(1.0, 0.28, 0.05) * exp(-q.y / (200.0 + 420.0 * fury * fury * night)) * (0.16 + 0.84 * night) * (0.1 + 1.5 * big * big * big) * (0.4 + 1.1 * fury);
             laid.col += laid.trans * a * (own * (sun + light.sky * 0.75) + embers + lit_up(dir * t) * (0.15 + 0.5 * big));
             gone += laid.trans * a * t;
             laid.trans *= 1.0 - a;
