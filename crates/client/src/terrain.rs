@@ -119,6 +119,9 @@ struct Prediction {
 }
 
 pub struct Terrain {
+    /// How the sea's surface moves now (`Session::set_surface`); still if
+    /// it's not known.
+    pub surface: Option<crate::physics::Surface>,
     jobs: Jobs,
     world: World,
     /// Top section of each column the server has announced.
@@ -229,6 +232,7 @@ impl Terrain {
             predictions: Vec::new(),
             unwound: Vec::new(),
             dropped: 0,
+            surface: None,
             lod_centre: None,
             detail: Default::default(),
             lod_wanted: HashSet::new(),
@@ -2367,6 +2371,53 @@ mod tests {
         run(&mut fly, &mut cam, 1.0);
         assert!(cam.pos.z > 330.0, "{}", cam.pos.z);
         assert!((cam.pos.y - 174.0).abs() < 1e-6, "on the wall: {}", cam.pos);
+    }
+
+    /// The sea wets what its waves reach as they stand, and carries it.
+    #[test]
+    fn the_sea_is_as_high_as_its_waves() {
+        use superbrick_common::swell::{Sea, strength};
+        use superbrick_common::worldgen::SEA_LEVEL;
+
+        use crate::physics::{Surface, carried};
+        use crate::water::under;
+
+        let mut t = Terrain::new(1);
+        t.world.flood(WorldBox {
+            min: I64Vec3::new(0, SEA_LEVEL - 100, 0),
+            max: I64Vec3::new(80, SEA_LEVEL, 80),
+        });
+        let level = SEA_LEVEL as f64;
+        let over = DVec3::new(40.0, level + 6.0, 40.0);
+        let below = DVec3::new(40.0, level - 6.0, 40.0);
+        assert_eq!(under(&t, over), None);
+        assert_eq!(under(&t, below), Some(Fluid::Water));
+        let sea = Sea::new(strength(
+            superbrick_common::weather::Weather::Storm.look(),
+            1.0,
+        ));
+        let (mut crests, mut troughs) = (0, 0);
+        for k in 0..400 {
+            let secs = k as f64 * 0.1;
+            t.surface = Some(Surface {
+                sea,
+                secs,
+                wake: 0.0,
+            });
+            let h = sea.height(40.0, 40.0, secs);
+            if h > 8.0 {
+                crests += 1;
+                assert_eq!(under(&t, over), Some(Fluid::Water), "{h}");
+                assert!(carried(&t, over).length() > 5.0);
+            } else if h < -8.0 {
+                troughs += 1;
+                assert_eq!(under(&t, below), None, "{h}");
+            }
+        }
+        assert!(crests > 20 && troughs > 20, "{crests} {troughs}");
+        // Far down it's calm, and beside the sea nothing's carried.
+        assert_eq!(under(&t, below - DVec3::Y * 60.0), Some(Fluid::Water));
+        assert_eq!(carried(&t, over + DVec3::X * 200.0), DVec3::ZERO);
     }
 
     #[test]

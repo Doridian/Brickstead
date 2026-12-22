@@ -25,6 +25,7 @@ use superbrick_common::water::Fluid;
 use superbrick_common::waves::{self, Patch, Push};
 use superbrick_common::weather::{self, Weather};
 use superbrick_common::world::{Brick, BrickKey, World};
+use superbrick_common::worldgen::SEA_LEVEL;
 
 pub const UNITS_PER_METRE: f64 = 100.0;
 /// Physics steps per server tick.
@@ -105,7 +106,7 @@ fn pool_at(fluids: &Fluids, p: DVec3) -> Option<Pool> {
     let column = ((p.x as i64).div_euclid(STUD), (p.z as i64).div_euclid(STUD));
     let pools = fluids.get(&column)?;
     // (Swell and waves can raise its surface past where it's taken to be.)
-    let reach = p.y - waves::MOST;
+    let reach = p.y - waves::MOST - swell::HIGHEST;
     (pools
         .iter()
         .find(|q| q.top as f64 >= reach && (q.bottom as f64) <= p.y))
@@ -113,36 +114,14 @@ fn pool_at(fluids: &Fluids, p: DVec3) -> Option<Pool> {
     .copied()
 }
 
-/// How far (units) the swell raises the water at (x, z) at `secs`, by
-/// how much of it the water there has (from how deep the water `columns`
-/// near it are; cells' shares kept in `cells`).
-fn surface(
-    fluids: &Fluids,
-    cells: &mut HashMap<(i64, i64), f64>,
-    sea: &Sea,
-    secs: f64,
-    x: f64,
-    z: f64,
-) -> f64 {
-    if sea.most() <= 0.0 {
-        return 0.0;
+/// How far (units) the swell raises the water of `pool` at (x, z) at
+/// `secs`: all the sea, as it's drawn, and nothing but the sea.
+fn surface(pool: Pool, sea: &Sea, secs: f64, x: f64, z: f64) -> f64 {
+    if pool.fluid == Fluid::Water && pool.top == SEA_LEVEL {
+        sea.height(x, z, secs)
+    } else {
+        0.0
     }
-    let per = swell::CELL / STUD;
-    let mut cell = |cx: i64, cz: i64| {
-        *cells.entry((cx, cz)).or_insert_with(|| {
-            swell::cell_share((0..per * per).map(|i| {
-                let column = (cx * per + i % per, cz * per + i / per);
-                let near = fluids.get(&column)?.iter();
-                // The deepest of the column's waters: the sea's, where
-                // there's swell at all.
-                near.filter(|p| p.fluid == Fluid::Water)
-                    .map(|p| (p.top - p.bottom) as f64)
-                    .reduce(f64::max)
-            }))
-        })
-    };
-    let share = swell::share_at(|gx, gz| swell::corner(&mut cell, gx, gz), x, z);
-    share * sea.height(x, z, secs)
 }
 
 fn to_r(v: DVec3) -> rapier3d::math::Vector {
@@ -348,7 +327,7 @@ impl Physics {
     fn sea_at(&self, x: f64, z: f64) -> Sea {
         match self.sea {
             Some((seed, _, forced)) => {
-                Sea::at(seed, x, z, weather::at(seed, x, z, self.now, forced))
+                Sea::felt(seed, x, z, weather::at(seed, x, z, self.now, forced))
             }
             None => Sea::new(0.0),
         }
@@ -711,7 +690,6 @@ impl Physics {
         let (pos, rot) = self.pose(h);
         if !flying {
             let sea = self.sea_at(pos.x, pos.z);
-            let mut cells = HashMap::new();
             let b = &self.world.bodies[h];
             let mass = b.mass();
             let corners = &d.drive.corners;
@@ -743,9 +721,7 @@ impl Physics {
                         if pool.fluid != Fluid::Water {
                             return still;
                         }
-                        still
-                            - surface(&self.water, &mut cells, &sea, self.now, p.x, p.z)
-                            - self.wave_height(p.x, p.z)
+                        still - surface(pool, &sea, self.now, p.x, p.z) - self.wave_height(p.x, p.z)
                     })
                     .filter(|&gap| gap > -start && gap < d.drive.reach);
                 let Some(gap) = [ground, water].into_iter().flatten().reduce(f64::min) else {
@@ -924,7 +900,6 @@ impl Physics {
         if self.water.is_empty() {
             return;
         }
-        let mut shares = HashMap::new();
         let density_ratio = 1.0 / FLOAT_DEPTH;
         let g = GRAVITY;
         let handles: Vec<RigidBodyHandle> = self
@@ -969,7 +944,7 @@ impl Physics {
                         }
                         // Only water has swell and waves.
                         if pool.fluid == Fluid::Water {
-                            top += surface(&self.water, &mut shares, &sea, self.now, mid.x, mid.z)
+                            top += surface(*pool, &sea, self.now, mid.x, mid.z)
                                 + self.wave_height(mid.x, mid.z);
                         }
                         let (wet_lo, wet_hi) = (lo.max(pool.bottom as f64), hi.min(top));
@@ -978,7 +953,13 @@ impl Physics {
                         }
                         let share = ((wet_hi - wet_lo) / (hi - lo).max(1e-6)) as f32;
                         let at = DVec3::new(mid.x, (wet_lo + wet_hi) / 2.0, mid.z);
-                        pushes.push((at, mass * part * share));
+                        // The sea's own motion under its waves.
+                        let v = if pool.fluid == Fluid::Water && pool.top == SEA_LEVEL {
+                            sea.motion(at.x, at.z, self.now, top - at.y).with_y(0.0)
+                        } else {
+                            DVec3::ZERO
+                        };
+                        pushes.push((at, mass * part * share, v));
                     }
                 }
             }
@@ -991,10 +972,10 @@ impl Physics {
                 b.wake_up(true);
             }
             let flow = to_r(DVec3::new(current.x, 0.0, current.y));
-            for (at, wet_mass) in pushes {
+            for (at, wet_mass, waves) in pushes {
                 let point = to_r(at);
                 // Dragged towards the water's own speed.
-                let v = b.velocity_at_point(point) - flow;
+                let v = b.velocity_at_point(point) - flow - to_r(waves);
                 let lift = rapier3d::math::Vector::new(0.0, wet_mass * density_ratio * g, 0.0);
                 let drag = -v * (wet_mass * density_ratio * WATER_DRAG);
                 b.add_force_at_point(lift + drag, point, false);
@@ -1049,7 +1030,6 @@ impl Physics {
         if self.waves.is_empty() {
             return;
         }
-        let mut shares = HashMap::new();
         let mut stirs: HashMap<(i64, i64), f64> = HashMap::new();
         let handles: Vec<RigidBodyHandle> = self
             .world
@@ -1084,6 +1064,13 @@ impl Physics {
             // Moving along with a river's current stirs nothing.
             let flow = self.current_at(centre);
             let flow = DVec3::new(flow.x, 0.0, flow.y);
+            // Nor does what's in the sea, with its waves.
+            let mut waves = flow;
+            if pool_at(&self.water, centre)
+                .is_some_and(|q| q.fluid == Fluid::Water && q.top == SEA_LEVEL)
+            {
+                waves += sea.motion(centre.x, centre.z, self.now, 0.0).with_y(0.0);
+            }
             let b = &self.world.bodies[h];
             for &k in b.colliders() {
                 let collider = &self.world.colliders[k];
@@ -1092,17 +1079,16 @@ impl Physics {
                     * UNITS_PER_METRE.powi(3);
                 for (mid, half_y, part) in cells(collider) {
                     // How much of it would be under water at `p`.
-                    let mut wet = |p: DVec3| {
-                        let Pool { bottom, top, .. } =
-                            pool_at(&self.water, p).filter(|q| q.fluid == Fluid::Water)?;
-                        let top = top as f64
-                            + surface(&self.water, &mut shares, &sea, self.now, p.x, p.z);
+                    let wet = |p: DVec3| {
+                        let pool = pool_at(&self.water, p).filter(|q| q.fluid == Fluid::Water)?;
+                        let (bottom, top) = (pool.bottom, pool.top);
+                        let top = top as f64 + surface(pool, &sea, self.now, p.x, p.z);
                         let (lo, hi) = (p.y - half_y, p.y + half_y);
                         let (wet_lo, wet_hi) = (lo.max(bottom as f64), hi.min(top));
                         (wet_hi > wet_lo)
                             .then(|| volume * part as f64 * (wet_hi - wet_lo) / (hi - lo).max(1e-6))
                     };
-                    let mut v = from_r(b.velocity_at_point(to_r(mid))) - flow;
+                    let mut v = from_r(b.velocity_at_point(to_r(mid))) - waves;
                     if v.y > -PLUNGE {
                         v.y = 0.0;
                     }
@@ -1148,8 +1134,7 @@ impl Physics {
                     else {
                         continue;
                     };
-                    let top = pool.top as f64
-                        + surface(&self.water, &mut shares, &sea, self.now, p.x, p.z);
+                    let top = pool.top as f64 + surface(pool, &sea, self.now, p.x, p.z);
                     let squeeze = (1.0 - (p.y - top) / d.drive.reach).clamp(0.0, 1.0);
                     let pressed = CUSHION * squeeze * area * gain;
                     let was = p - v * dt;

@@ -13,6 +13,8 @@
 //! interpolated from its cell's corners. So wherever the surface is cut
 //! into quads along that grid, the quads agree where they meet.
 
+use glam::DVec3;
+
 use crate::weather::{Look, WIND};
 
 /// Units per second² (the player's 11 m/s²).
@@ -96,7 +98,44 @@ impl Sea {
     pub fn most(&self) -> f64 {
         self.amp.iter().sum()
     }
+
+    /// The swell as the sea at (x, z) really has it, as it's drawn
+    /// (`surge` in common.wgsl): made more of when it's calm, and none
+    /// where the sea freezes over.
+    pub fn felt(seed: u64, x: f64, z: f64, look: Look) -> Self {
+        use crate::worldgen::biome;
+        if biome::biome(seed, x, z) == biome::Biome::Snowy {
+            return Self::new(0.0);
+        }
+        let mut sea = Self::at(seed, x, z, look);
+        let more = (SURGE / sea.most().max(0.1)).max(1.0);
+        for a in &mut sea.amp {
+            *a *= more;
+        }
+        sea
+    }
+
+    /// How the water moves (units a second), `depth` units under its
+    /// surface: round and round, along with a crest and back under a
+    /// trough, less the deeper.
+    pub fn motion(&self, x: f64, z: f64, secs: f64, depth: f64) -> DVec3 {
+        let ph = self.phases(x, z, secs);
+        let mut v = DVec3::ZERO;
+        for (i, ph) in ph.into_iter().enumerate() {
+            let (kx, kz) = self.k[i];
+            let kl = (kx * kx + kz * kz).sqrt();
+            let fast = self.amp[i] * self.omega[i] * (-kl * depth.max(0.0)).exp();
+            v += fast * DVec3::new(ph.cos() * kx / kl, ph.sin(), ph.cos() * kz / kl);
+        }
+        v
+    }
 }
+
+/// At the least, how high (units) the sea surges at its highest, however
+/// calm (`SURGE` in common.wgsl too).
+pub const SURGE: f64 = 7.0;
+/// The swell is never higher than this (units).
+pub const HIGHEST: f64 = 30.0;
 
 /// How much of the swell water `depth` units deep has.
 pub fn calm(depth: f64) -> f64 {
@@ -172,6 +211,27 @@ mod tests {
     }
 
     use crate::weather::Weather;
+
+    /// The water moves as its surface does: up as fast as it rises, and
+    /// forward on a crest.
+    #[test]
+    fn the_water_moves_with_its_waves() {
+        let sea = Sea::new(strength(Weather::Storm.look(), 1.0));
+        for i in 0..200 {
+            let (x, z, t) = (i as f64 * 37.0, i as f64 * -13.0, i as f64 * 0.21);
+            let rising = (sea.height(x, z, t + 1e-4) - sea.height(x, z, t - 1e-4)) / 2e-4;
+            let v = sea.motion(x, z, t, 0.0);
+            assert!((v.y - rising).abs() < 1e-3, "{} {rising}", v.y);
+            assert!(sea.motion(x, z, t, 500.0).length() < 0.5 * v.length().max(1.0) + 6.0);
+        }
+        let crest = Sea {
+            amp: [10.0, 0.0, 0.0, 0.0],
+            ..sea
+        }
+        .motion(0.0, 0.0, 0.0, 0.0);
+        assert!(crest.x * WIND.0 + crest.z * WIND.1 > 0.0, "{crest}");
+        assert!(sea.most() < HIGHEST);
+    }
 
     /// Shallow or blocked cells calm the corners round them, and points in
     /// a cell blend its corners, agreeing along shared edges.

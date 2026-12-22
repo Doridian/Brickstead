@@ -144,6 +144,11 @@ impl Wakes {
         Some((p.corner(), changed.then_some(&self.texels[..])))
     }
 
+    /// How far (units) wakes and splashes raise the water at (x, z).
+    pub fn height(&self, x: f64, z: f64) -> f64 {
+        self.patch.as_ref().map_or(0.0, |p| p.height(x, z))
+    }
+
     /// Forget the patch (leaving the world).
     pub fn clear(&mut self) {
         *self = Self::default();

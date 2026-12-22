@@ -1814,6 +1814,19 @@ impl App {
         {
             self.set_sensor_key(k);
         }
+        // The sea as it stands now, for walking and for the view.
+        if let (Some(seed), Some((secs, forced))) = (
+            self.session.terrain().map(|t| t.seed()),
+            self.weather_clock(),
+        ) {
+            let (x, z) = (self.camera.pos.x, self.camera.pos.z);
+            let look = superbrick_common::weather::at(seed, x, z, secs, forced);
+            self.session.set_surface(crate::physics::Surface {
+                sea: superbrick_common::swell::Sea::felt(seed, x, z, look),
+                secs,
+                wake: self.wakes.height(x, z),
+            });
+        }
         let riding = self.session.riding();
         if riding.is_none() && self.session.is_playing() {
             self.fly

@@ -325,7 +325,13 @@ impl FlyController {
         let speed = WALK_SPEED
             * if self.sprint { WALK_SPRINT } else { 1.0 }
             * if wet { SWIM_SLOWDOWN * thick } else { 1.0 };
-        let step = dir * speed * dt;
+        // Afloat, the sea's waves carry us along; standing, we hold.
+        let waves = if fluid == Some(Fluid::Water) && !self.on_ground {
+            physics::carried(t, camera.pos)
+        } else {
+            DVec3::ZERO
+        };
+        let step = (dir * speed + waves.with_y(0.0)) * dt;
         let mut climbed = 0.0;
         let (mut moved, blocked, by) = physics::sweep_by(t, body, step);
         // Walk (or swim) up a ledge instead of into it.
@@ -371,14 +377,15 @@ impl FlyController {
             }
             self.fall -= GRAVITY * dt;
         }
-        let (dy, hit) = physics::sweep(t, body, DVec3::Y * self.fall * dt);
+        let (dy, hit) = physics::sweep(t, body, DVec3::Y * (self.fall + waves.y) * dt);
         let was_on_ground = self.on_ground;
-        self.on_ground = hit[1] && self.fall < 0.0;
+        self.on_ground = hit[1] && self.fall + waves.y < 0.0;
         if self.on_ground && !was_on_ground && self.fall < -LAND_SPEED {
             let v = (-self.fall / (2.0 * JUMP_SPEED)).min(1.0) as f32;
             self.sounds.push((Sound::Land, v));
         }
-        if wet && !self.wet {
+        // (Not for every wave that laps at someone standing on the beach.)
+        if wet && !self.wet && (!was_on_ground || dir != DVec3::ZERO) {
             let v = (0.4 + -self.fall.min(0.0) / 600.0).min(1.0) as f32;
             self.sounds.push((Sound::Splash, v));
         }

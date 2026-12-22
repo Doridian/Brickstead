@@ -533,6 +533,13 @@ impl Session {
         self.terrain.as_ref()
     }
 
+    /// How the sea's surface moves now, for who's in it.
+    pub fn set_surface(&mut self, surface: crate::physics::Surface) {
+        if let Some(t) = &mut self.terrain {
+            t.surface = Some(surface);
+        }
+    }
+
     /// Change the world: shown at once, then confirmed or undone by the
     /// server. Edits that can't apply to what we have aren't sent.
     pub fn edit(&mut self, op: EditOp) {

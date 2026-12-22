@@ -3,7 +3,9 @@
 
 use glam::{DVec3, I64Vec3};
 use superbrick_common::lattice::WorldBox;
+use superbrick_common::swell::Sea;
 use superbrick_common::water::Fluid;
+use superbrick_common::worldgen::SEA_LEVEL;
 
 use crate::terrain::Terrain;
 
@@ -32,19 +34,80 @@ pub fn wet(terrain: &Terrain, b: Aabb) -> bool {
     fluid(terrain, b) == Some(Fluid::Water)
 }
 
-/// The fluid `b` is in, if it is in one.
+/// The sea's surface as it moves now, near the camera: its swell, and how
+/// far wakes and splashes raise it there.
+#[derive(Clone, Copy, Debug)]
+pub struct Surface {
+    pub sea: Sea,
+    /// On the weather clock.
+    pub secs: f64,
+    pub wake: f64,
+}
+
+impl Surface {
+    /// How far (units) the sea stands over its level at (x, z).
+    pub fn rise(&self, x: f64, z: f64) -> f64 {
+        self.sea.height(x, z, self.secs) + self.wake
+    }
+
+    /// The most it can stand over or under it.
+    fn most(&self) -> f64 {
+        self.sea.most() + self.wake.abs()
+    }
+}
+
+/// The fluid `b` is in, if it is in one: in the sea, as high as its waves
+/// stand there now.
 pub fn fluid(terrain: &Terrain, b: Aabb) -> Option<Fluid> {
+    let mid = (b.min + b.max) / 2.0;
+    let level = SEA_LEVEL as f64;
+    // (Only near its surface do they matter.)
+    let sea = terrain
+        .surface
+        .filter(|s| b.min.y < level + s.most() && b.max.y > level - s.most());
+    let most = sea.map_or(0.0, |s| s.most() + 1.0);
+    let rise = sea.map_or(0.0, |s| s.rise(mid.x, mid.z));
     let region = WorldBox {
-        min: b.min.floor().as_i64vec3(),
-        max: b.max.ceil().as_i64vec3(),
+        min: (b.min - DVec3::Y * most).floor().as_i64vec3(),
+        max: (b.max + DVec3::Y * most).ceil().as_i64vec3(),
     };
     let mut found = None;
     terrain.fluid_boxes(region, |w, f| {
-        if b.intersects(w) {
+        let mut top = w.max.y as f64;
+        if f == Fluid::Water && w.max.y == SEA_LEVEL {
+            top += rise;
+        }
+        let over = |a: usize| b.min[a] < w.max[a] as f64 && b.max[a] > w.min[a] as f64;
+        if over(0) && over(2) && b.min.y < top && b.max.y > w.min.y as f64 {
             found = Some(f);
         }
     });
     found
+}
+
+/// How the sea moves what floats at `p` in it (units a second); nothing in
+/// other water.
+pub fn carried(terrain: &Terrain, p: DVec3) -> DVec3 {
+    let Some(s) = terrain.surface else {
+        return DVec3::ZERO;
+    };
+    let level = SEA_LEVEL as f64;
+    let stud = superbrick_common::lattice::UNITS_PER_STUD as f64;
+    // The sea's there if it's wet just under its level.
+    let at = DVec3::new(p.x, level - 1.0, p.z);
+    let region = WorldBox {
+        min: at.floor().as_i64vec3(),
+        max: at.floor().as_i64vec3() + I64Vec3::new(1, 2, 1),
+    };
+    let mut open = false;
+    terrain.fluid_boxes(region, |w, f| {
+        open |= f == Fluid::Water && w.max.y == SEA_LEVEL
+    });
+    if !open || p.y > level + s.most() + stud {
+        return DVec3::ZERO;
+    }
+    let top = level + s.rise(p.x, p.z);
+    s.sea.motion(p.x, p.z, s.secs, top - p.y)
 }
 
 /// Move `b` by up to `delta`: vertically first, then along x and z, each

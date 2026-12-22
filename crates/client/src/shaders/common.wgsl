@@ -466,7 +466,7 @@ fn wetness(rel: vec3<f32>, flat_n: vec3<f32>, sky: f32) -> vec2<f32> {
 }
 
 // At the least, how high (units) the sea surges up a beach at its
-// highest, however calm.
+// highest, however calm. (As `SURGE` in swell.rs.)
 const SURGE = 7.0;
 
 // How much the swell is made more of: at least a `SURGE` at its highest.
