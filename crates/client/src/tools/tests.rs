@@ -321,6 +321,46 @@ fn a_real_building_can_be_climbed_with_gloves() {
 }
 
 #[test]
+fn an_arm_goes_with_the_view_and_the_other_holds() {
+    let mut s = Someone::new(wall(colour::ROCK, 20), 3.0, 14.0, Tool::Picks);
+    s.fly.gear.button(false, true);
+    s.keys(&[Key::W]).go(1.0);
+    s.keys(&[]).go(1.5);
+    let hands = |s: &mut Someone, yaw: f32| {
+        s.camera.yaw = yaw.rem_euclid(2.0 * PI);
+        for _ in 0..90 {
+            s.go(FRAME as f64);
+            s.fly.gear.first_person(&s.camera, 0, FRAME as f64);
+        }
+        s.fly.gear.hands.now.map(|h| h.expect("held").0)
+    };
+    let [right, left] = hands(&mut s, 0.0);
+    // Right and left, the nearly dug in one staying where it is.
+    let [r, l] = hands(&mut s, 1.3);
+    assert!(r.distance(right) < 1.0, "{r} {right}");
+    assert!(l.distance(left) > 8.0 && l.x < left.x - 5.0, "{l} {left}");
+    // Further round it doesn't change arms, nor go any further.
+    let [r, far] = hands(&mut s, 3.0);
+    assert!(
+        r.distance(right) < 1.0 && far.distance(l) < 8.0,
+        "{far} {l}"
+    );
+    let [r, far] = hands(&mut s, 3.4);
+    assert!(
+        r.distance(right) < 1.0 && far.distance(l) < 8.0,
+        "{far} {l}"
+    );
+    // The other way, by way of the wall.
+    hands(&mut s, 0.0);
+    let [r, l] = hands(&mut s, -1.3);
+    assert!(l.distance(left) < 1.0 && r.x > right.x + 5.0, "{r} {l}");
+    // To climb it takes both.
+    s.keys(&[Key::W]);
+    let [r, _] = hands(&mut s, -1.3);
+    assert!(r.x < right.x + 5.0, "{r} {right}");
+}
+
+#[test]
 fn a_leap_goes_off_away_from_the_wall() {
     let mut s = Someone::new(wall(colour::ROCK, 30), 3.0, 14.0, Tool::Picks);
     s.fly.gear.button(false, true);

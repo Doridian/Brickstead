@@ -721,6 +721,9 @@ pub struct Figure {
     crouched: f64,
     prone: f64,
     over: f64,
+    /// How far its chest is turned from a wall it hangs on, that arm out:
+    /// to the left, or less than nothing to the right.
+    aside: f64,
     /// Seconds, for breathing.
     time: f64,
     /// Where it was a moment ago, for the grass behind it.
@@ -749,6 +752,7 @@ impl Figure {
             crouched: (at.posture == Posture::Crouched) as u8 as f64,
             prone: (at.posture == Posture::Prone) as u8 as f64,
             over: at.posture.eye(),
+            aside: 0.0,
             time: 0.0,
             wake: at.eye,
         }
@@ -806,6 +810,12 @@ impl Figure {
         towards(&mut self.gliding, gliding as u8 as f64, 8.0);
         let bank = (turned / dt * 0.6).clamp(-0.8, 0.8) * self.gliding;
         towards(&mut self.bank, bank, 3.0);
+        let aside = if wall.is_some() && self.velocity.length() < 15.0 {
+            crate::tools::turned_aside(wrapped(at.yaw - self.body), self.aside)
+        } else {
+            0.0
+        };
+        towards(&mut self.aside, aside, 7.0);
         if let Some(wall) = wall {
             // To the wall, wherever it looks, and hand over hand as far as
             // it goes.
@@ -869,7 +879,10 @@ impl Figure {
             waist.y - 8.0 * low - 14.0 * flat,
             (JOINTS[0].2.y - waist.y) * lean.sin(),
         );
+        // (Looking to the side from a wall, its chest goes round too.)
+        let chest = DQuat::from_rotation_y(0.7 * self.aside * self.climbing * stand);
         let place = |p: DVec3| {
+            let p = if p.y > waist.y { chest * p } else { p };
             let bent = if p.y > waist.y {
                 hip + x(-lean) * (p - waist)
             } else {
@@ -887,12 +900,16 @@ impl Figure {
                     // as its neck goes.
                     let pitch = self.at.pitch.clamp(-1.0, 1.0) * 0.85;
                     at = place(joint + DVec3::Y * 0.12 * breath * stand);
-                    let look = DQuat::from_rotation_y(self.at.yaw) * x(pitch);
+                    // (No further round than that from a wall.)
+                    let off = wrapped(self.at.yaw - self.body);
+                    let most = PI + (1.7 - PI) * self.climbing;
+                    let look =
+                        DQuat::from_rotation_y(self.body + off.clamp(-most, most)) * x(pitch);
                     return (first + i, at, look);
                 }
                 Part::Torso => {
                     let twist = -0.12 * swing;
-                    DQuat::from_rotation_y(twist) * x(-0.05 * self.stride * stand - lean)
+                    chest * DQuat::from_rotation_y(twist) * x(-0.05 * self.stride * stand - lean)
                 }
                 Part::Hips => DQuat::from_rotation_y(0.1 * swing) * x(-0.6 * lean),
                 Part::Arm => {
@@ -908,7 +925,9 @@ impl Figure {
                     let free = free.slerp(z(side * 0.25) * x(crawl), flat);
                     // Up the wall by turns, or up to the glider's bar.
                     let reach = 2.45 + 0.4 * side * (self.phase * TAU).sin();
-                    let free = free.slerp(x(reach), self.climbing * stand);
+                    let out = (-side * self.aside).max(0.0);
+                    let up = x(reach).slerp(chest * z(side * 0.9) * x(1.25), 0.9 * out);
+                    let free = free.slerp(up, self.climbing * stand);
                     let free = free.slerp(z(side * -0.1) * x(1.9), self.gliding * stand);
                     if let Holding::Hook(Some(to)) = self.at.holding
                         && side > 0.0
@@ -1132,6 +1151,30 @@ mod tests {
                 assert!(high < posture.height() + 6.0, "{posture:?}: up to {high}");
             }
             assert!((f.treads()[0].0.y).abs() < 0.1);
+        }
+    }
+
+    #[test]
+    fn it_turns_from_the_wall_with_the_arm_on_that_side() {
+        for (yaw, k) in [(1.3, 1), (-1.3, 0)] {
+            let at = Stance {
+                holding: Holding::Claws(Some(DVec3::new(0.0, 2.0, -14.0))),
+                ..standing(DVec3::ZERO, yaw)
+            };
+            let mut f = Figure::new(standing(DVec3::ZERO, 0.0));
+            for _ in 0..90 {
+                f.step(at, 1.0 / 60.0);
+            }
+            let held = f.tool(100);
+            let held: Vec<_> = held
+                .iter()
+                .map(|p| p.1 + p.3 * DVec3::splat(MIDDLE_AT))
+                .collect();
+            // That one's out to its side; the other's still up the wall.
+            let side = if k == 0 { 1.0 } else { -1.0 };
+            assert!(held[k].x * side > 15.0, "{yaw}: {held:?}");
+            assert!(held[1 - k].y > held[k].y + 3.0, "{yaw}: {held:?}");
+            assert!(held[1 - k].z < -1.0, "{yaw}: {held:?}");
         }
     }
 
