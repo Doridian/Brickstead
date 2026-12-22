@@ -25,10 +25,11 @@ use crate::renderer::Renderer;
 use crate::session::Session;
 use crate::terrain::{Terrain, TerrainEvent};
 
-/// Clicks do nothing in a world just entered for this long: a double click
-/// on it in the list enters with the first, and shouldn't break a brick
-/// with the second.
-const ENTER_DELAY: Duration = Duration::from_millis(800);
+/// Clicks do nothing in a world just entered till it has loaded, or for
+/// this long: a double click on it in the list enters with the first, and
+/// shouldn't break a brick with the second (which may come late, as loading
+/// keeps the browser busy).
+const ENTER_DELAY: Duration = Duration::from_secs(5);
 /// World seed until there is a server to ask.
 /// The singleplayer world, unless `SUPERBRICK_SEED` (natively) or
 /// `?seed=` (in the browser) picks another.
@@ -376,7 +377,7 @@ pub fn run() -> anyhow::Result<()> {
         mods: Default::default(),
         particles: Default::default(),
         held: None,
-        entered: Instant::now(),
+        entered: None,
         ride_yaw: None,
         hotbar_shown: None,
         inventory: dev_inventory(),
@@ -460,8 +461,8 @@ struct App {
     construct_ripples: std::collections::HashMap<u32, DVec3>,
     /// A mouse button held down to break or place again, and when next.
     held: Option<(MouseButton, Instant)>,
-    /// When the world being played was entered.
-    entered: Instant,
+    /// When the world being played was entered, till it takes clicks.
+    entered: Option<Instant>,
     /// While driving: the vehicle's heading last frame (to turn the view
     /// with it) and the controls last sent.
     ride_yaw: Option<f64>,
@@ -601,7 +602,7 @@ impl App {
 
     /// Play `session` (a world with `seed`, if known), leaving any other.
     fn start(&mut self, session: Session, seed: Option<u64>) {
-        self.entered = Instant::now();
+        self.entered = Some(Instant::now());
         // The old one goes first, saving as it does.
         self.session = Session::idle();
         self.reset_world();
@@ -2621,9 +2622,11 @@ impl ApplicationHandler<UserEvent> for App {
                 button,
                 ..
             } if self.pointer_locked() => {
-                if self.entered.elapsed() < ENTER_DELAY {
+                let early = |t: Instant| t.elapsed() < ENTER_DELAY && !self.session.is_loaded();
+                if self.entered.is_some_and(early) {
                     return;
                 }
+                self.entered = None;
                 self.click(button);
                 if matches!(button, MouseButton::Left | MouseButton::Right) {
                     self.held = Some((button, Instant::now() + REPEAT_DELAY));
