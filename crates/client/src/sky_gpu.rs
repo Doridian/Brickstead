@@ -1,6 +1,7 @@
 //! The rain and snow the weather draws, falling in a box around the camera
-//! and stopped by the roofs. (Its clouds are in `clouds.rs`.)
+//! and stopped by the roofs, and lightning's bolts (`storm.rs`). (Its clouds are in `clouds.rs`.)
 
+use crate::storm::PIECES;
 use crate::weather::{ROOF_CELLS, View};
 
 /// Most drops or flakes at once, in the heaviest rain, and how many more in
@@ -20,6 +21,9 @@ pub struct SkyGpu {
     splash: wgpu::RenderPipeline,
     roofs: wgpu::Buffer,
     roofs_bind: wgpu::BindGroup,
+    bolts: wgpu::RenderPipeline,
+    pieces: wgpu::Buffer,
+    pieces_bind: wgpu::BindGroup,
 }
 
 impl SkyGpu {
@@ -29,12 +33,16 @@ impl SkyGpu {
         format: wgpu::TextureFormat,
         depth_format: wgpu::TextureFormat,
     ) -> Self {
-        let roofs = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("roofs"),
-            size: (ROOF_CELLS * ROOF_CELLS * 4) as u64,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let storage = |label, size: usize| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: size as u64,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
+        let roofs = storage("roofs", ROOF_CELLS * ROOF_CELLS * 4);
+        let pieces = storage("bolts", PIECES * size_of::<[f32; 8]>());
         let roofs_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("roofs"),
             entries: &[wgpu::BindGroupLayoutEntry {
@@ -48,14 +56,18 @@ impl SkyGpu {
                 count: None,
             }],
         });
-        let roofs_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("roofs"),
-            layout: &roofs_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: roofs.as_entire_binding(),
-            }],
-        });
+        let bind = |label, buffer: &wgpu::Buffer| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(label),
+                layout: &roofs_layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: buffer.as_entire_binding(),
+                }],
+            })
+        };
+        let roofs_bind = bind("roofs", &roofs);
+        let pieces_bind = bind("bolts", &pieces);
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("rain and snow"),
@@ -67,17 +79,27 @@ impl SkyGpu {
                 .into(),
             ),
         });
+        let bolt_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("lightning"),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(
+                    include_str!("shaders/common.wgsl"),
+                    include_str!("shaders/bolts.wgsl")
+                )
+                .into(),
+            ),
+        });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("rain and snow"),
             bind_group_layouts: &[Some(globals), Some(&roofs_layout)],
             immediate_size: 0,
         });
-        let pipeline = |label, vs, fs| {
+        let pipeline = |label, shader: &wgpu::ShaderModule, vs, fs, blend| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&layout),
                 vertex: wgpu::VertexState {
-                    module: &shader,
+                    module: shader,
                     entry_point: Some(vs),
                     compilation_options: Default::default(),
                     buffers: &[],
@@ -92,12 +114,12 @@ impl SkyGpu {
                 }),
                 multisample: Default::default(),
                 fragment: Some(wgpu::FragmentState {
-                    module: &shader,
+                    module: shader,
                     entry_point: Some(fs),
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState {
                         format,
-                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        blend: Some(blend),
                         write_mask: wgpu::ColorWrites::COLOR,
                     })],
                 }),
@@ -105,13 +127,28 @@ impl SkyGpu {
                 cache: None,
             })
         };
-        let precip = pipeline("rain and snow", "vs_main", "fs_main");
-        let splash = pipeline("splashes", "vs_splash", "fs_splash");
+        let over = wgpu::BlendState::ALPHA_BLENDING;
+        let precip = pipeline("rain and snow", &shader, "vs_main", "fs_main", over);
+        let splash = pipeline("splashes", &shader, "vs_splash", "fs_splash", over);
+        // The brightest shows (bolts.wgsl).
+        let most = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Max,
+        };
+        let most = wgpu::BlendState {
+            color: most,
+            alpha: most,
+        };
+        let bolts = pipeline("lightning", &bolt_shader, "vs_main", "fs_main", most);
         Self {
             precip,
             splash,
             roofs,
             roofs_bind,
+            bolts,
+            pieces,
+            pieces_bind,
         }
     }
 
@@ -119,6 +156,20 @@ impl SkyGpu {
     pub fn upload(&self, queue: &wgpu::Queue, view: &View) {
         if let Some((_, roofs)) = &view.roofs {
             queue.write_buffer(&self.roofs, 0, bytemuck::cast_slice(roofs));
+        }
+        let pieces = &view.lightning.pieces;
+        if !pieces.is_empty() {
+            queue.write_buffer(&self.pieces, 0, bytemuck::cast_slice(pieces));
+        }
+    }
+
+    /// Draw lightning's bolts (globals at 0).
+    pub fn draw_bolts(&self, pass: &mut wgpu::RenderPass<'_>, view: &View) {
+        let count = view.lightning.pieces.len() as u32;
+        if count > 0 {
+            pass.set_pipeline(&self.bolts);
+            pass.set_bind_group(1, &self.pieces_bind, &[]);
+            pass.draw(0..6, 0..count);
         }
     }
 

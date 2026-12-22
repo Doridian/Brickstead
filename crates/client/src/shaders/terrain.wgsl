@@ -903,6 +903,49 @@ fn falling(across: f32, down: f32) -> f32 {
 
 // `footprint`: units a pixel covers here (`fwidth`, taken before any
 // branch).
+// The surface seen from under water, its waves' normal `n` (up): the sky
+// and what stands by the shore squeezed into a bright round window
+// overhead, and round that the depths mirrored.
+fn from_under(in: VsOut, n: vec3<f32>, to_eye: vec3<f32>) -> vec3<f32> {
+    // (There's nothing to be seen of the waves far off but their mean.)
+    let dist = length(in.rel);
+    let down = -normalize(mix(n, vec3(0.0, 1.0, 0.0), smoothstep(600.0, 3000.0, dist)));
+    let view = -to_eye;
+    let cos_v = clamp(dot(to_eye, down), 0.0, 1.0);
+    // Water's own colour lies that way, darker the steeper it's mirrored.
+    let mirror = reflect(view, down);
+    var under = g.sky.rgb * mix(1.0, 0.45, clamp(-mirror.y, 0.0, 1.0));
+    if g.refract.x > 0.5 {
+        let seen = reflected_scene(in.rel, mirror);
+        under = mix(under, seen.rgb, 0.85 * seen.a);
+    }
+    // Out through it, if it isn't too slanting.
+    let out = refract(view, down, 1.33);
+    var share = 0.0;
+    var over = vec3(0.0);
+    if dot(out, out) > 0.0 {
+        let c = clamp(dot(out, -down), 0.0, 1.0);
+        share = 1.0 - (0.02 + 0.98 * pow(1.0 - c, 5.0));
+        let up = clamp(out.y, 0.0, 1.0);
+        over = dusky(g.over.rgb * mix(vec3(1.25), vec3(0.8, 0.9, 1.1), sqrt(up)), out);
+        // The sun, dancing.
+        let lit = max(dot(out, normalize(g.sun.xyz + vec3(0.0, 1e-4, 0.0))), 0.0);
+        over += vec3(1.0, 0.95, 0.85) * length(g.sun.xyz) * (6.0 * pow(lit, 900.0) + 0.5 * pow(lit, 30.0));
+        // What stands over the water there.
+        if g.refract.x > 0.5 {
+            let to = clamp(pixel_of(in.rel + out * 400.0), vec2(0), vec2<i32>(g.screen.xy) - 1);
+            let z = textureLoad(scene_depth, to, 0);
+            if z > 0.0 && view_depth(z) > view_depth(in.clip.z) {
+                over = mix(over, textureLoad(scene_colour, to, 0).rgb, 0.8);
+            }
+        }
+        over *= vec3(0.72, 0.92, 0.96);
+    }
+    water_keep = 0.0;
+    let col = mix(under, over, share);
+    return fogged(col, in.rel);
+}
+
 fn water(in: VsOut, front: bool, footprint: f32) -> vec4<f32> {
     let base = colours[in.face_edges_colour.z].rgb;
     let to_eye = normalize(-in.rel);
@@ -1021,6 +1064,9 @@ fn water(in: VsOut, front: bool, footprint: f32) -> vec4<f32> {
     }
     // Seen from underneath (falling water looks the same from behind).
     if !front && !wall {
+        if g.water.w > 0.5 {
+            return vec4(from_under(in, n, to_eye), 1.0);
+        }
         let lit = base * (0.3 + 0.5 * g.sun.w);
         return vec4(lit * 0.5, 0.5);
     }

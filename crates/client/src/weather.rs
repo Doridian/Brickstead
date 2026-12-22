@@ -18,7 +18,9 @@ use superbrick_common::weather::{self, Look, Weather};
 use superbrick_common::world::World;
 use superbrick_common::worldgen::realms;
 
-use crate::sound::{Ambience, Mix, Rng, Sound};
+use crate::peaks::Plume;
+use crate::sound::{Ambience, Mix, Sound};
+use crate::storm::{Heard, Seen as Lightning, Storm};
 
 /// Looks along each side of the grid around the camera, and units
 /// between them.
@@ -30,24 +32,9 @@ pub const ROOF_CELL: i64 = 20;
 /// Seconds the local weather takes to come most of the way to the
 /// field's.
 const EASE: f64 = 6.0;
-/// Speed of sound, in units per second.
-const SOUND: f64 = 34_300.0;
-/// Furthest a strike is, in units.
-const STRIKE_FAR: f64 = 120_000.0;
-/// Seconds a strike's flash lasts.
-const FLASH: f32 = 0.6;
 /// Seconds the ground takes to get wet in heavy rain, and to dry.
 const SOAK: f64 = 14.0;
 const DRY: f64 = 90.0;
-
-/// A strike of lightning: where it hits, camera-relative, how long ago,
-/// and a number to shape its bolt.
-#[derive(Clone, Copy, Debug)]
-pub struct Strike {
-    pub at: DVec3,
-    pub age: f32,
-    pub seed: f32,
-}
 
 /// What's drawn falling and blowing as snow is. (Numbered as in
 /// `weather.wgsl`.)
@@ -71,9 +58,7 @@ pub struct View {
     pub grid_origin: DVec3,
     /// Seconds on the weather's clock, for the clouds to drift by.
     pub clock: f64,
-    /// How bright the latest strike's flash is now, 0 to 1.
-    pub flash: f32,
-    pub strike: Option<Strike>,
+    pub lightning: Lightning,
     /// Roof heights (units, world) over the camera's surroundings, and
     /// the world position of the first cell's corner, when rebuilt.
     pub roofs: Option<(DVec3, Vec<f32>)>,
@@ -90,7 +75,9 @@ pub struct View {
     /// Smooth clouds over mountain tops, nearest first.
     pub caps: Vec<crate::peaks::Cap>,
     /// Volcanoes' smoke.
-    pub plumes: Vec<crate::peaks::Plume>,
+    pub plumes: Vec<Plume>,
+    /// How hard the ground shakes, 0 to 1.
+    pub quake: f32,
 }
 
 /// What a section was when its roof heights were found: address,
@@ -104,16 +91,15 @@ pub struct WeatherState {
     grid_origin: DVec3,
     /// Seconds until the grid is worked out again.
     grid_in: f64,
-    strike: Option<Strike>,
-    /// Seconds until the next strike, once stormy.
-    next_strike: f64,
-    /// Thunder on its way: seconds until it's heard, and how near.
-    thunder: Vec<(f64, f32)>,
+    storm: Storm,
+    /// How hard the ground shook last, and seconds until a volcano is
+    /// heard again.
+    shook: f32,
+    boom: f64,
     /// How much of what's overhead is roof (0 to 1), and as it's heard,
     /// easing over to that.
     roofed: f32,
     muffled: f32,
-    rng: Rng,
     /// Each section's highest solid tops per roof cell column (units up
     /// from its origin; -1 for none), and what it was then.
     tops: HashMap<SectionPos, (Seen, Box<[i16]>)>,
@@ -163,12 +149,11 @@ impl WeatherState {
             grid: [[0.0; 4]; GRID * GRID],
             grid_origin: DVec3::ZERO,
             grid_in: 0.0,
-            strike: None,
-            next_strike: 3.0,
-            thunder: Vec::new(),
+            storm: Storm::default(),
+            shook: 0.0,
+            boom: 4.0,
             roofed: 0.0,
             muffled: 0.0,
-            rng: Rng::default(),
             tops: HashMap::new(),
             roofs_at: None,
             tops_now: None,
@@ -200,7 +185,7 @@ impl WeatherState {
         cam: DVec3,
         clock: Option<(f64, Option<Weather>)>,
         world: Option<(&ShapeRegistry, &World)>,
-    ) -> (View, Vec<(Sound, f32)>) {
+    ) -> (View, Vec<Heard>) {
         let mut sounds = Vec::new();
         self.secs += dt;
         let clock = clock.unwrap_or((0.0, Some(Weather::Clear)));
@@ -229,12 +214,27 @@ impl WeatherState {
         }
         // None of it in the realms, to see or to hear.
         let left = realms::weather(cam.y);
-        if left < 0.5 {
-            self.strike = None;
-            self.thunder.clear();
+        // (There's no land to have them under the ground.)
+        let (caps, plumes) = if realms::depth(cam.y).1 > 0.0 {
+            (Vec::new(), Vec::new())
         } else {
-            self.lightning(dt, cam, here, &mut sounds);
+            (
+                self.peaks.caps(self.seed, cam, clock.0),
+                crate::peaks::plumes(self.seed, cam, clock.0),
+            )
+        };
+        if left < 0.5 {
+            self.storm.clear();
+        } else {
+            sounds = self.lightning(dt, cam, here, &plumes);
+            self.volcano_sounds(dt, cam, &plumes, &mut sounds);
         }
+        let quake = crate::peaks::quake(&plumes, cam, clock.0);
+        if quake > 0.0 && self.shook == 0.0 {
+            // (It's under one's feet, not to one side.)
+            sounds.push((Sound::Quake, 0.4 + 0.6 * quake, cam));
+        }
+        self.shook = quake;
         let dry = shelter(here, cam.y);
         // Sand blows as snow does, but for its colour.
         // So do embers and ash in the depths.
@@ -278,24 +278,15 @@ impl WeatherState {
             self.tops_now.clone_from(&roofs);
         }
         self.muffled += (self.roofed - self.muffled) * (1.0 - (-dt / 0.4).exp()) as f32;
-        let flash = self.strike.map_or(0.0, |s| flash(s.age)) * left;
-        // (There's no land to have them under the ground.)
-        let (caps, plumes) = if realms::depth(cam.y).1 > 0.0 {
-            (Vec::new(), Vec::new())
-        } else {
-            (
-                self.peaks.caps(self.seed, cam, clock.0),
-                crate::peaks::plumes(self.seed, cam),
-            )
-        };
+        let mut lightning = self.storm.seen(cam);
+        lightning.light *= left;
         (
             View {
                 here,
                 grid: self.grid,
                 grid_origin: self.grid_origin,
                 clock: clock.0,
-                flash,
-                strike: self.strike.filter(|s| s.age < FLASH),
+                lightning,
                 roofs,
                 secs: self.secs,
                 snowed: self.snowed,
@@ -305,6 +296,7 @@ impl WeatherState {
                 grit,
                 caps,
                 plumes,
+                quake,
             },
             sounds,
         )
@@ -343,47 +335,38 @@ impl WeatherState {
         self.muffled
     }
 
-    /// Strikes in stormy weather nearby, and their thunder.
-    fn lightning(&mut self, dt: f64, cam: DVec3, here: [f32; 4], sounds: &mut Vec<(Sound, f32)>) {
-        if let Some(s) = &mut self.strike {
-            s.age += dt as f32;
-        }
+    /// Lightning in stormy weather nearby and in volcanoes' smoke, and the
+    /// thunder heard.
+    fn lightning(&mut self, dt: f64, cam: DVec3, here: [f32; 4], smoke: &[Plume]) -> Vec<Heard> {
         // How stormy it is about: here, or in the grid's stormiest look.
         // (Snowstorms have none.)
         let bolts = |g: &[f32; 4]| g[3] * (1.0 - g[2]);
-        let near = self.grid.iter().map(bolts).fold(bolts(&here), f32::max);
-        self.next_strike -= dt * near as f64;
-        if self.next_strike <= 0.0 {
-            self.next_strike = 4.0 + 14.0 * self.rng.next() as f64;
-            // Somewhere stormy: try a few places and take the first.
-            for _ in 0..8 {
-                let a = self.rng.next() as f64 * std::f64::consts::TAU;
-                let r = (0.08 + 0.92 * self.rng.next() as f64) * STRIKE_FAR;
-                let p = DVec3::new(cam.x + r * a.cos(), 0.0, cam.z + r * a.sin());
-                if self.storm_at(p) > 0.5 * self.rng.next() + 0.25 {
-                    let ground =
-                        superbrick_common::worldgen::biome::natural_height(self.seed, p.x, p.z)
-                            .max(superbrick_common::worldgen::SEA_LEVEL as f64);
-                    self.strike = Some(Strike {
-                        at: DVec3::new(p.x, ground, p.z) - cam,
-                        age: 0.0,
-                        seed: self.rng.next() * 1000.0,
-                    });
-                    let near = (1.0 - r / STRIKE_FAR) as f32;
-                    self.thunder.push((r / SOUND, near * near));
-                    break;
-                }
+        let most = self.grid.iter().map(bolts).fold(bolts(&here), f32::max);
+        let mut storm = std::mem::take(&mut self.storm);
+        let ground = |x, z| {
+            superbrick_common::worldgen::biome::natural_height(self.seed, x, z)
+                .max(superbrick_common::worldgen::SEA_LEVEL as f64)
+        };
+        let heard = storm.step(dt, cam, most, |p| self.storm_at(p), ground, smoke);
+        self.storm = storm;
+        heard
+    }
+
+    /// The nearest raging volcano booms now and then.
+    fn volcano_sounds(&mut self, dt: f64, cam: DVec3, plumes: &[Plume], to: &mut Vec<Heard>) {
+        let Some(p) = plumes.iter().find(|p| p.fury > 0.7) else {
+            return;
+        };
+        self.boom -= dt;
+        if self.boom < 0.0 {
+            // (No more even than its smoke.)
+            let any = (self.secs * 7.31).rem_euclid(1.0);
+            self.boom = 14.0 + 30.0 * any;
+            let loud = 0.9 / (1.0 + (p.at.distance(cam) / 12_000.0).powi(2));
+            if loud > 0.05 {
+                to.push((Sound::Eruption, loud as f32, p.at));
             }
         }
-        for t in &mut self.thunder {
-            t.0 -= dt;
-        }
-        self.thunder.retain(|&(t, near)| {
-            if t <= 0.0 {
-                sounds.push((Sound::Thunder { near }, 0.3 + 0.7 * near));
-            }
-            t > 0.0
-        });
     }
 
     /// How stormy (with lightning) the grid says it is at `p`.
@@ -496,21 +479,6 @@ impl WeatherState {
     }
 }
 
-/// A flash's brightness at `age` seconds: a bright flicker or two, then
-/// gone.
-fn flash(age: f32) -> f32 {
-    if !(0.0..FLASH).contains(&age) {
-        return 0.0;
-    }
-    let first = (-age / 0.06).exp();
-    let second = if age > 0.18 {
-        0.7 * (-(age - 0.18) / 0.1).exp()
-    } else {
-        0.0
-    };
-    first.max(second)
-}
-
 /// The highest top of anything in each roof cell column of `section`,
 /// in units up from its origin, or -1.
 fn section_tops(reg: &ShapeRegistry, section: &Section) -> Box<[i16]> {
@@ -560,7 +528,7 @@ pub fn sky(mut sky: crate::sky::Sky, view: &View) -> (crate::sky::Sky, f32) {
     sky.colour = sky.colour.lerp(white, 0.85 * view.blizzard);
     sky.sun *= 1.0 - view.blizzard;
     sky.dusk *= 1.0 - 0.8 * view.blizzard;
-    let f = view.flash;
+    let f = view.lightning.light;
     sky.colour += Vec3::new(0.55, 0.6, 0.8) * f * 0.6;
     sky.ambient += f * 0.8;
     (sky, 1.0 + 3.0 * rain)
@@ -682,10 +650,10 @@ mod tests {
         let (mut flashes, mut thunder) = (0, 0);
         for _ in 0..(60 * 30) {
             let (view, sounds) = w.update(1.0 / 30.0, DVec3::ZERO, storm, None);
-            flashes += (view.flash > 0.9) as u32;
+            flashes += (!view.lightning.flashes.is_empty()) as u32;
             thunder += sounds
                 .iter()
-                .filter(|(s, _)| matches!(s, Sound::Thunder { .. }))
+                .filter(|(s, ..)| matches!(s, Sound::Thunder { .. } | Sound::SkyThunder))
                 .count();
             assert_eq!(view.here[3], 1.0);
         }
@@ -696,8 +664,12 @@ mod tests {
         let clear = Some((0.0, Some(Weather::Clear)));
         for _ in 0..(60 * 30) {
             let (view, sounds) = w.update(1.0 / 30.0, DVec3::ZERO, clear, None);
-            assert_eq!(view.flash, 0.0);
-            assert!(sounds.is_empty());
+            assert_eq!(view.lightning.light, 0.0);
+            assert!(
+                !sounds
+                    .iter()
+                    .any(|(s, ..)| matches!(s, Sound::Thunder { .. }))
+            );
             assert_eq!(heard(&w, view.here), [0.0; 4]);
         }
     }
@@ -744,7 +716,10 @@ mod tests {
             for _ in 0..(60 * 30) {
                 let (view, sounds) = w.update(1.0 / 30.0, DVec3::Y * y, storm, None);
                 assert_eq!(view.here, [0.0; 4], "at {y}");
-                assert!(view.flash == 0.0 && view.strike.is_none(), "at {y}");
+                assert!(
+                    view.lightning.light == 0.0 && view.lightning.flashes.is_empty(),
+                    "at {y}"
+                );
                 assert!(sounds.is_empty(), "at {y}: {sounds:?}");
                 assert_eq!(heard(&w, view.here), [0.0; 4], "at {y}");
             }

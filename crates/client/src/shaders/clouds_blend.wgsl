@@ -1,7 +1,7 @@
 // The clouds over the scene, after clouds.wgsl has found them at half its
 // size: smoothed (`fs_soft`), the sun's rays drawn out from the gaps
 // (`fs_gaps`, `fs_rays`), and all of it laid over the scene (`fs_blend`),
-// along with lightning's bolt. Prefixed with common.wgsl and layers.wgsl.
+// and once more over water (`fs_over_water`). Prefixed with common.wgsl and layers.wgsl.
 
 @group(1) @binding(0) var depth_tex: texture_depth_2d;
 @group(3) @binding(0) var cloud_tex: texture_2d<f32>;
@@ -86,48 +86,25 @@ fn fs_rays(in: Screen) -> @location(0) vec4<f32> {
     return vec4(sum / f32(RAY_TAPS));
 }
 
-// Smooth 1D noise in -1..1.
-fn noise1(x: f32) -> f32 {
-    let i = floor(x);
-    let f = x - i;
-    let h = fract(sin(vec2(i, i + 1.0) * 127.1) * 43758.5453) * 2.0 - 1.0;
-    return mix(h.x, h.y, f * f * (3.0 - 2.0 * f));
-}
-
-// How bright lightning's bolt is along `dir`, up to `scene` away.
-fn bolt(dir: vec3<f32>, scene: f32) -> f32 {
-    if g.bolt.w == 0.0 {
-        return 0.0;
-    }
-    let b = g.bolt.xyz;
-    let dxz = dir.xz;
-    let l2 = dot(dxz, dxz);
-    if l2 < 1e-6 {
-        return 0.0;
-    }
-    // Where the ray passes the bolt's line, and at what height.
-    let t = dot(b.xz, dxz) / l2;
-    if t <= 0.0 || t > scene {
-        return 0.0;
-    }
-    let y = dir.y * t;
-    // (A little way up into the cloud: `CLOUD_BASE`.)
-    let top = 5300.0 - g.cloud_cam.y;
-    let h = (y - b.y) / (top - b.y);
-    if h < 0.0 || h > 1.0 {
-        return 0.0;
-    }
-    let s = g.bolt.w;
-    let reach = (top - b.y) * 0.3;
-    let jag = noise1(h * 7.0 + s) * 0.6 + noise1(h * 29.0 + s * 1.7) * 0.25 + noise1(h * 97.0 + s * 2.3) * 0.08;
-    let side = normalize(vec2(-dxz.y, dxz.x));
-    let e = abs(dot(dxz * t - b.xz, side) - jag * reach);
-    let width = 20.0 + t * 0.0012;
-    return exp(-e * e / (width * width)) * 4.0 + exp(-e / (width * 25.0)) * 0.2;
-}
-
 @fragment
 fn fs_blend(in: Screen) -> @location(0) vec4<f32> {
+    return laid_over(in);
+}
+
+// Water's drawn after the clouds, to have them behind it and mirrored in
+// it: so what's before it is laid over it again.
+@fragment
+fn fs_over_water(in: Screen) -> @location(0) vec4<f32> {
+    // (There's nothing much between its surface and its bed.)
+    // (Where there's none, all shows; the furthest is as far as `r` goes.)
+    let near = textureLoad(water_near, vec2<i32>(in.at.xy), 0);
+    if near.r > 65000.0 && near.g > 0.999 {
+        discard;
+    }
+    return laid_over(in);
+}
+
+fn laid_over(in: Screen) -> vec4<f32> {
     let clip = vec2(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0);
     let scene = scene_far(clip, textureLoad(depth_tex, vec2<i32>(in.at.xy), 0));
     // Between the four half-size pixels round this one, those that see as
@@ -168,6 +145,5 @@ fn fs_blend(in: Screen) -> @location(0) vec4<f32> {
     let clear = exp(-snowed_under(scene));
     col *= clear;
     trans = 1.0 - (1.0 - trans) * clear;
-    col += vec3(0.8, 0.85, 1.0) * 5.0 * bolt(dir, scene) * min(g.weather.w * 3.0, 1.0);
     return vec4(col, 1.0 - trans);
 }

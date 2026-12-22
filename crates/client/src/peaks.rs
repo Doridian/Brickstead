@@ -41,27 +41,113 @@ pub struct Cap {
 pub const PLUMES: usize = 6;
 
 /// A volcano's smoke: the middle of its foot (world units), how wide it is
-/// there, and how thick (0 to 1).
+/// there, how thick (0 to 1), how angry the volcano is now (`fury`), and
+/// how tall it stands.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Plume {
     pub at: DVec3,
     pub wide: f64,
     pub thick: f64,
+    pub fury: f32,
+    pub tall: f64,
 }
 
-/// The smoke over the volcanoes round `cam`, nearest first.
-pub fn plumes(seed: u64, cam: DVec3) -> Vec<Plume> {
+impl Plume {
+    /// How far the wind has carried its middle `h` up (`plume_middle` in
+    /// `clouds.wgsl`).
+    pub fn middle(&self, h: f64) -> DVec3 {
+        let u = h / self.tall;
+        DVec3::new(0.945, 0.0, 0.327) * self.tall * (0.12 * u + 0.62 * u * u)
+    }
+}
+
+/// How long (seconds on the weather's clock) a volcano is in one mood, and
+/// takes to go over to the next.
+const MOOD: f64 = 1500.0;
+const CHANGE: f64 = 90.0;
+
+/// A number from 0 to 1 of the volcano at (x, z) and of `k`.
+fn lot(x: i64, z: i64, k: i64) -> f64 {
+    let mut h = (x as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+        ^ (z as u64).wrapping_mul(0xc2b2_ae3d_27d4_eb4f)
+        ^ (k as u64).wrapping_mul(0x1656_67b1_9e37_79f9);
+    h = (h ^ h >> 32).wrapping_mul(0xd6e8_feb8_6659_fd93);
+    h = (h ^ h >> 32).wrapping_mul(0xd6e8_feb8_6659_fd93);
+    (h >> 40) as f64 / (1u64 << 24) as f64
+}
+
+/// How angry the volcano at (x, z) is at `secs` on the weather's clock, the
+/// same for all players: mostly it only steams (up to 0.3), at times it
+/// smokes (0.4 to 0.65), and now and then it rages (0.85 on).
+/// Dev aid: `SUPERBRICK_FURY` sets it for all of them.
+pub fn fury(x: i64, z: i64, secs: f64) -> f32 {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(f) = std::env::var("SUPERBRICK_FURY")
+        .ok()
+        .and_then(|f| f.parse().ok())
+    {
+        return f;
+    }
+    let mood = |k: i64| match lot(x, z, k) {
+        u if u < 0.6 => 0.3 * u / 0.6,
+        u if u < 0.9 => 0.4 + 0.25 * (u - 0.6) / 0.3,
+        u => 0.85 + 0.15 * (u - 0.9) / 0.1,
+    };
+    // (Not all at the same time.)
+    let t = secs / MOOD + lot(x, z, i64::MAX);
+    let k = t.floor();
+    let into = ((t - k) * MOOD / CHANGE).min(1.0);
+    let into = into * into * (3.0 - 2.0 * into);
+    (mood(k as i64 - 1) * (1.0 - into) + mood(k as i64) * into) as f32
+}
+
+/// How often the ground may shake (seconds), and how far off it's felt half
+/// as hard.
+const QUAKES: f64 = 75.0;
+const FELT: f64 = 6000.0;
+
+/// How hard the ground shakes at `cam`, 0 to 1, by the volcanoes near by.
+pub fn quake(plumes: &[Plume], cam: DVec3, secs: f64) -> f32 {
+    let one = |p: &Plume| {
+        // (Only those that smoke.)
+        let much = ((p.fury - 0.35) / 0.6).clamp(0.0, 1.0);
+        let (x, z) = (p.at.x as i64, p.at.z as i64);
+        let t = secs / QUAKES + lot(x, z, i64::MIN);
+        let turn = t.floor();
+        let [odds, long] = [1, 2].map(|k| lot(x, z, 7 * turn as i64 + k));
+        if much <= 0.0 || odds > 0.25 + 0.5 * much as f64 {
+            return 0.0;
+        }
+        let k = (t - turn) * QUAKES / (6.0 + 5.0 * long);
+        let swell = if k < 1.0 {
+            (std::f64::consts::PI * k).sin()
+        } else {
+            0.0
+        };
+        let near = 1.0 / (1.0 + (p.at.distance(cam) / FELT).powi(4));
+        much * (swell * near) as f32
+    };
+    let most = plumes.iter().map(one).fold(0.0, f32::max);
+    if most < 0.02 { 0.0 } else { most }
+}
+
+/// The smoke over the volcanoes round `cam` at `secs` on the weather's
+/// clock, nearest first.
+pub fn plumes(seed: u64, cam: DVec3, secs: f64) -> Vec<Plume> {
     let (x, z, r) = (cam.x as i64, cam.z as i64, FAR as i64);
     let mut out: Vec<(f64, Plume)> = volcano::near(seed, (x - r, x + r), (z - r, z + r), 0)
         .filter(|v| !v.underwater)
         .map(|v| {
             let at = DVec3::new(v.x as f64, v.lava as f64, v.z as f64);
             let far = (at.x - cam.x).hypot(at.z - cam.z);
-            // Some smoke more than others.
-            let much = 0.55 + 0.4 * (at.x * 0.0618034 + at.z * 0.0414214).rem_euclid(1.0);
+            let fury = fury(v.x, v.z, secs);
+            let f = fury as f64;
+            let much = 0.38 + 0.6 * f.powf(0.7);
             let plume = Plume {
                 at,
-                wide: v.pool() as f64,
+                wide: v.pool() as f64 * (0.7 + 0.9 * f * f),
+                fury,
+                tall: 5000.0 + 9500.0 * f,
                 thick: much * ((FAR - far) / (FAR - FADE)).clamp(0.0, 1.0),
             };
             (far, plume)
@@ -177,6 +263,44 @@ fn peak(seed: u64, c: (i64, i64)) -> Option<DVec3> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn volcanoes_mostly_steam_and_seldom_rage() {
+        let mut lots = [0; 3];
+        for k in 0..4000 {
+            let f = fury(k * 7919, k * 104_729, 400.0 + k as f64 * MOOD);
+            assert!((0.0..=1.0).contains(&f));
+            lots[(f > 0.35) as usize + (f > 0.75) as usize] += 1;
+        }
+        let [mild, some, raging] = lots.map(|n| n as f64 / 4000.0);
+        assert!((0.5..0.7).contains(&mild), "{mild}");
+        assert!((0.2..0.4).contains(&some), "{some}");
+        assert!((0.05..0.15).contains(&raging), "{raging}");
+        // Moods don't jump.
+        for t in 0..20_000 {
+            let f = |t: i32| fury(5000, -3000, t as f64);
+            assert!((f(t + 1) - f(t)).abs() < 0.03);
+        }
+    }
+
+    #[test]
+    fn the_ground_shakes_only_by_angry_volcanoes() {
+        let plume = |fury| Plume {
+            at: DVec3::new(3000.0, 2000.0, 0.0),
+            wide: 400.0,
+            thick: 0.8,
+            fury,
+            tall: 9000.0,
+        };
+        let most = |fury: f32, cam: DVec3| {
+            (0..6000)
+                .map(|t| quake(&[plume(fury)], cam, 0.25 * t as f64))
+                .fold(0.0, f32::max)
+        };
+        assert!(most(1.0, DVec3::ZERO) > 0.6);
+        assert_eq!(most(0.2, DVec3::ZERO), 0.0);
+        assert_eq!(most(1.0, DVec3::new(60_000.0, 0.0, 0.0)), 0.0);
+    }
 
     /// Caps stand over the land's tops, nowhere lower than the land round
     /// them, and no more of them than the shader takes.

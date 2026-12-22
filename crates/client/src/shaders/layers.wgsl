@@ -21,8 +21,13 @@ struct Layers {
     // shape them.
     sizes: array<vec4<f32>, 16>,
     // Volcanoes' smoke: the middle of its foot (camera-relative) and how
-    // thick; how wide it is there. Foot thickness 0 for none.
+    // wide it is there.
     plumes: array<vec4<f32>, 6>,
+    // How thick it is (0 for none), how tall it stands, and how angry the
+    // volcano is (0 to 1).
+    moods: array<vec4<f32>, 6>,
+    // Lightning in the clouds: where (camera-relative) and how bright.
+    flashes: array<vec4<f32>, 4>,
 };
 @group(2) @binding(3) var<uniform> layers: Layers;
 

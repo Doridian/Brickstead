@@ -9,6 +9,7 @@ use superbrick_common::worldgen::realms;
 
 use crate::gpu_times::GpuTimes;
 use crate::peaks;
+use crate::storm;
 use crate::weather::View;
 
 /// Sizes of the clouds' noises: seen from above, and in 3D.
@@ -37,6 +38,8 @@ struct Layers {
     caps: [[f32; 4]; peaks::MOST],
     sizes: [[f32; 4]; peaks::MOST],
     plumes: [[f32; 4]; peaks::PLUMES],
+    moods: [[f32; 4]; peaks::PLUMES],
+    flashes: [[f32; 4]; storm::FLASHES],
 }
 
 /// How wide the aurora's pattern is before it repeats, as in clouds.wgsl,
@@ -51,6 +54,7 @@ pub struct Clouds {
     gaps: wgpu::RenderPipeline,
     rays: wgpu::RenderPipeline,
     blend: wgpu::RenderPipeline,
+    over_water: wgpu::RenderPipeline,
     layers: wgpu::Buffer,
     noise: wgpu::BindGroup,
     from_layout: wgpu::BindGroupLayout,
@@ -259,7 +263,8 @@ fn sampler_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
 
 impl Clouds {
     /// Reading the globals by `globals` and the scene's depth by `depth`,
-    /// drawing to a scene in `format`, `size` pixels.
+    /// drawing to a scene in `format`, `size` pixels. `water_near` is how
+    /// far off water is (common.wgsl).
     pub fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -267,6 +272,7 @@ impl Clouds {
         depth: &wgpu::BindGroupLayout,
         format: wgpu::TextureFormat,
         size: (u32, u32),
+        water_near: &wgpu::TextureView,
     ) -> Self {
         use wgpu::TextureViewDimension::{D2, D3};
         use wgpu::util::DeviceExt;
@@ -357,12 +363,12 @@ impl Clouds {
                 },
             ],
         });
-        // (2 is `water_near`'s in common.wgsl.)
         let from_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("clouds found"),
             entries: &[
                 texture(0, D2),
                 texture(1, D2),
+                texture(2, D2),
                 texture(3, D2),
                 sampler_entry(4),
             ],
@@ -446,17 +452,23 @@ impl Clouds {
             gaps: pipeline("fs_gaps", &blending, true, &[FAR], None),
             rays: pipeline("fs_rays", &blending, true, &[FAR], None),
             blend: pipeline("fs_blend", &blending, true, &[format], over),
+            over_water: pipeline("fs_over_water", &blending, true, &[format], over),
             layers,
             noise,
-            sized: AtSize::new(device, &from_layout, &smooth, size),
+            sized: AtSize::new(device, &from_layout, &smooth, size, water_near),
             from_layout,
             sampler: smooth,
             rays_show: false,
         }
     }
 
-    pub fn resize(&mut self, device: &wgpu::Device, size: (u32, u32)) {
-        self.sized = AtSize::new(device, &self.from_layout, &self.sampler, size);
+    pub fn resize(
+        &mut self,
+        device: &wgpu::Device,
+        size: (u32, u32),
+        water_near: &wgpu::TextureView,
+    ) {
+        self.sized = AtSize::new(device, &self.from_layout, &self.sampler, size, water_near);
     }
 
     /// Take the weather for a camera at `cam`, whose view is `view_proj`
@@ -506,6 +518,8 @@ impl Clouds {
             caps: [[0.0; 4]; peaks::MOST],
             sizes: [[0.0; 4]; peaks::MOST],
             plumes: [[0.0; 4]; peaks::PLUMES],
+            moods: [[0.0; 4]; peaks::PLUMES],
+            flashes: [[0.0; 4]; storm::FLASHES],
         };
         // Overcast swallows them, and rain.
         let clear = (1.0 - smoothstep(0.75, 0.92, view.here[0])) * (1.0 - view.here[1]);
@@ -514,13 +528,48 @@ impl Clouds {
             out.caps[i] = [at.x, at.y, at.z, cap.thick as f32 * clear];
             out.sizes[i] = [cap.wide as f32, cap.tall as f32, cap.shape as f32, 0.0];
         }
-        for (to, plume) in out.plumes.iter_mut().zip(&view.plumes) {
+        for (i, plume) in view.plumes.iter().enumerate().take(peaks::PLUMES) {
             let at = (plume.at - cam).as_vec3();
-            // (How thick goes in the fraction: `plumes` in clouds.wgsl.)
-            let w = plume.wide.floor() as f32 + plume.thick.clamp(0.0, 0.99) as f32;
-            *to = [at.x, at.y, at.z, w];
+            out.plumes[i] = [at.x, at.y, at.z, plume.wide as f32];
+            out.moods[i] = [plume.thick as f32, plume.tall as f32, plume.fury, 0.0];
+        }
+        for (to, (at, bright)) in out.flashes.iter_mut().zip(&view.lightning.flashes) {
+            *to = [at.x, at.y, at.z, *bright];
         }
         queue.write_buffer(&self.layers, 0, bytemuck::bytes_of(&out));
+    }
+
+    /// Lay the clouds found by `draw` over the water in `scene` too.
+    pub fn draw_over_water(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        scene: &wgpu::TextureView,
+        globals: &wgpu::BindGroup,
+        depth: &wgpu::BindGroup,
+        times: Option<&mut GpuTimes>,
+    ) {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("clouds over water"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: scene,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: times.and_then(|t| t.pass("clouds over water")),
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&self.over_water);
+        pass.set_bind_group(0, globals, &[]);
+        pass.set_bind_group(1, depth, &[]);
+        pass.set_bind_group(2, &self.noise, &[]);
+        pass.set_bind_group(3, &self.sized.to_blend, &[]);
+        pass.draw(0..3, 0..1);
     }
 
     /// Draw the clouds over `scene`, with the globals and the scene's depth
@@ -586,6 +635,7 @@ impl AtSize {
         layout: &wgpu::BindGroupLayout,
         sampler: &wgpu::Sampler,
         (width, height): (u32, u32),
+        water_near: &wgpu::TextureView,
     ) -> Self {
         let target = |label, format, part: u32| {
             device
@@ -613,7 +663,7 @@ impl AtSize {
         let gaps = target("gaps in clouds", FAR, 4);
         let rays = target("sun rays", FAR, 4);
         let read = |what: &wgpu::TextureView, rays: &wgpu::TextureView| {
-            let views = [(0, what), (1, &far), (3, rays)];
+            let views = [(0, what), (1, &far), (2, water_near), (3, rays)];
             let mut entries: Vec<_> = views
                 .into_iter()
                 .map(|(binding, view)| wgpu::BindGroupEntry {

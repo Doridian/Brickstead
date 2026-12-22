@@ -53,6 +53,8 @@ pub struct Vent {
     pub at: DVec3,
     pub radius: f64,
     pub underwater: bool,
+    /// How angry it is now (`peaks::fury`).
+    pub fury: f64,
 }
 
 impl Vent {
@@ -62,8 +64,8 @@ impl Vent {
     }
 }
 
-/// The vents of world `seed` near `cam`.
-pub fn vents_near(seed: u64, cam: DVec3) -> Vec<Vent> {
+/// The vents of world `seed` near `cam`, at `secs` on the weather's clock.
+pub fn vents_near(seed: u64, cam: DVec3, secs: f64) -> Vec<Vent> {
     let (x, z) = (cam.x as i64, cam.z as i64);
     let r = VENT_REACH as i64;
     volcano::near(seed, (x - r, x + r), (z - r, z + r), 0)
@@ -71,6 +73,7 @@ pub fn vents_near(seed: u64, cam: DVec3) -> Vec<Vent> {
             at: DVec3::new(v.x as f64, v.lava as f64, v.z as f64),
             radius: v.pool() as f64,
             underwater: v.underwater,
+            fury: crate::peaks::fury(v.x, v.z, secs) as f64,
         })
         .collect()
 }
@@ -234,11 +237,35 @@ impl Particles {
             .retain(|p| p.age < p.life() && !(p.kind == Kind::Bubble && p.pos.y >= surface));
     }
 
+    /// Lava flung out of an angry volcano, in bursts.
+    fn thrown(&mut self, cam: DVec3, v: &Vent, dt: f64) {
+        let near = (v.at - cam).length() < 2.0 * VENT_REACH;
+        if v.underwater || v.fury < 0.7 || !near || self.next() > 1.1 * dt {
+            return;
+        }
+        for _ in 0..(8.0 + 22.0 * self.next()) as usize {
+            if self.list.len() >= MAX {
+                return;
+            }
+            let (a, out) = (self.next() * std::f64::consts::TAU, self.next());
+            let aside = DVec3::new(a.cos(), 0.0, a.sin());
+            let up = 380.0 + 420.0 * self.next();
+            self.list.push(Particle {
+                pos: v.at + aside * out * 0.4 * v.radius + DVec3::Y * 4.0,
+                vel: aside * 170.0 * out + DVec3::Y * up,
+                age: 0.0,
+                colour: colour::LAVA.0,
+                kind: Kind::Blob,
+            });
+        }
+    }
+
     /// Puff bubbles and smoke out of the vents near the camera at `cam`,
     /// for `dt` seconds.
     pub fn vents(&mut self, cam: DVec3, vents: &[Vent], dt: f64) {
         self.focus = Some(cam);
         for v in vents {
+            self.thrown(cam, v, dt);
             let near = (v.at - cam).length() < VENT_REACH;
             // (By the crater its smoke is drawn by `heat.wgsl`: bits of it
             // are too coarse to be among.)
@@ -246,7 +273,11 @@ impl Particles {
             if !near || by || self.list.len() >= MAX {
                 continue;
             }
-            let rate = if v.underwater { 40.0 } else { 6.0 };
+            let rate = if v.underwater {
+                40.0
+            } else {
+                3.0 + 9.0 * v.fury
+            };
             let n = rate * dt;
             let count = n.floor() as usize + (self.next() < n.fract()) as usize;
             for _ in 0..count {
@@ -595,6 +626,7 @@ mod tests {
             at: DVec3::new(0.0, floor, 0.0),
             radius: 50.0,
             underwater: true,
+            fury: 0.5,
         };
         let cam = DVec3::new(100.0, floor + 100.0, 0.0);
         for _ in 0..30 {

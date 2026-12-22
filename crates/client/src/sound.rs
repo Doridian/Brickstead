@@ -56,6 +56,11 @@ pub enum Sound {
     Thunder {
         near: f32,
     },
+    /// Lightning's from cloud to cloud, crackling across the sky.
+    SkyThunder,
+    /// A volcano's, and the ground shaking by it.
+    Eruption,
+    Quake,
     /// A wolf's, far over the hills.
     Howl,
     /// A bear's, low: that's near enough.
@@ -126,8 +131,12 @@ impl Sound {
             Sound::Land => takes!("land": 1 2 3 4),
             Sound::Splash => takes!("splash": 1 2 3 4),
             Sound::Chat | Sound::Tick => &[],
-            Sound::Thunder { near } if near > 0.5 => takes!("thunder_near": 1 2 3 4),
+            Sound::Thunder { near } if near > 0.85 => takes!("thunder_near": 1 2 3 4),
+            Sound::Thunder { near } if near > 0.3 => takes!("thunder_mid": 1 2 3 4),
             Sound::Thunder { .. } => takes!("thunder_far": 1 2 3 4),
+            Sound::SkyThunder => takes!("thunder_sky": 1 2 3 4),
+            Sound::Eruption => takes!("eruption": 1 2 3 4),
+            Sound::Quake => takes!("quake": 1 2 3),
             Sound::Howl => takes!("howl": 1 2 3 4),
             Sound::Growl => takes!("growl": 1 2 3 4),
             Sound::Bark => takes!("yap": 1 2 3 4 5),
@@ -172,7 +181,8 @@ impl Sound {
             Sound::Land => (0.4, 0.05),
             Sound::Splash => (0.5, 0.06),
             Sound::Chat | Sound::Tick => (1.0, 0.0),
-            Sound::Thunder { .. } => (1.0, 0.08),
+            Sound::Thunder { .. } | Sound::Eruption | Sound::Quake => (1.0, 0.08),
+            Sound::SkyThunder => (0.8, 0.1),
             Sound::Howl | Sound::Growl => (0.5, 0.05),
             Sound::Bark | Sound::Goose | Sound::Gull => (0.45, 0.06),
             Sound::Bee => (0.2, 0.08),
@@ -584,16 +594,25 @@ impl Audio {
         self.play_panned(sound, volume, 0.0);
     }
 
-    /// Play `sound`, made at `at`.
-    pub fn play_at(&mut self, sound: Sound, at: DVec3) {
+    /// Which side `at` is on, from -1 to 1.
+    fn side(&self, at: DVec3) -> f32 {
         let (ear, right) = self.ear;
         let off = at - ear;
-        let far = off.length();
+        // (Right by the ear it's on neither.)
+        0.8 * (off.dot(right) / off.length().max(60.0)) as f32
+    }
+
+    /// Play `sound` at `volume`, however far off, from the side `at` is on.
+    pub fn play_towards(&mut self, sound: Sound, volume: f32, at: DVec3) {
+        self.play_panned(sound, volume, self.side(at));
+    }
+
+    /// Play `sound`, made at `at`.
+    pub fn play_at(&mut self, sound: Sound, at: DVec3) {
+        let far = at.distance(self.ear.0);
         let volume = 1.0 / (1.0 + (far / sound.reach()).powi(2));
         if volume > 0.04 {
-            // (Right by the ear it's on neither side.)
-            let pan = off.dot(right) / far.max(60.0);
-            self.play_panned(sound, volume as f32, 0.8 * pan as f32);
+            self.play_towards(sound, volume as f32, at);
         }
     }
 
@@ -1079,7 +1098,7 @@ mod tests {
         (sum / s.len() as f64).sqrt() as f32
     }
 
-    const SOUNDS: [Sound; 41] = [
+    const SOUNDS: [Sound; 45] = [
         Sound::Place { size: 0.0 },
         Sound::Break { size: 0.0 },
         Sound::Step(Ground::Brick),
@@ -1091,7 +1110,11 @@ mod tests {
         Sound::Land,
         Sound::Splash,
         Sound::Thunder { near: 1.0 },
+        Sound::Thunder { near: 0.5 },
         Sound::Thunder { near: 0.0 },
+        Sound::SkyThunder,
+        Sound::Eruption,
+        Sound::Quake,
         Sound::Howl,
         Sound::Growl,
         Sound::Bark,

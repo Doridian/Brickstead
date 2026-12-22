@@ -2241,14 +2241,15 @@ impl App {
         };
         #[cfg(target_arch = "wasm32")]
         let exit = false;
+        let quake;
         let sky = {
             let terrain = self.session.terrain();
             let world = terrain.map(|t| (t.registry(), t.world()));
             let (view, sounds) = self
                 .weather
                 .update(dt as f64, self.camera.pos, clock, world);
-            for (sound, volume) in sounds {
-                self.audio.play(sound, volume);
+            for (sound, volume, at) in sounds {
+                self.audio.play_towards(sound, volume, at);
             }
             let mut mix = [0.0; crate::sound::Ambience::ALL.len()];
             if let Some(t) = terrain {
@@ -2270,6 +2271,7 @@ impl App {
                 self.weather.ambience(view.here, &mut mix);
             }
             self.audio.ambience(mix);
+            quake = view.quake as f64;
             let (sky, fog) = crate::weather::sky(sky, &view);
             let (sky, fog) = crate::weather::realm_sky(sky, fog, self.camera.pos.y);
             let sky = crate::weather::firelight(sky, &view);
@@ -2294,7 +2296,8 @@ impl App {
         };
         self.particles.update(dt as f64);
         if let Some(seed) = self.session.terrain().map(|t| t.seed()) {
-            let vents = crate::particles::vents_near(seed, self.camera.pos);
+            let secs = clock.map_or(0.0, |c| c.0);
+            let vents = crate::particles::vents_near(seed, self.camera.pos, secs);
             self.particles.vents(self.camera.pos, &vents, dt as f64);
             let far = |v: &&crate::particles::Vent| v.at.distance_squared(self.camera.pos);
             let crater =
@@ -2308,7 +2311,15 @@ impl App {
         }
         let bits = self.particles.mesh();
         renderer.set_particles(bits.as_ref().map(|(o, m)| (*o, m)));
-        let view = self.view_camera();
+        let mut view = self.view_camera();
+        // The ground shaking (only what's seen: aiming stays steady).
+        if quake > 0.0 {
+            let shake = |a: f64, b: f64| 0.6 * (a * t).sin() + 0.4 * (b * t).sin();
+            view.pos +=
+                DVec3::new(shake(41.0, 67.0), shake(53.0, 79.0), shake(47.0, 71.0)) * (2.5 * quake);
+            view.pitch += (0.005 * quake * shake(37.0, 61.0)) as f32;
+            view.yaw += (0.004 * quake * shake(33.0, 57.0)) as f32;
+        }
         let underwater = self
             .session
             .terrain()

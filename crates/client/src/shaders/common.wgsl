@@ -55,9 +55,8 @@ struct Globals {
     // The weather here (weather.rs): cloud cover, rain, share of it
     // falling as snow, and lightning's flash.
     weather: vec4<f32>,
-    // The latest strike: where it hit (camera-relative); w: its bolt's
-    // seed, 0 when none shows.
-    bolt: vec4<f32>,
+    // The sky's colour over the water, seen from under it.
+    over: vec4<f32>,
     // y: the camera's height (world units), for the clouds.
     cloud_cam: vec4<f32>,
     // The weather grid: first point (camera-relative x, z), units between
@@ -600,7 +599,8 @@ fn dusky(base: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
 
 // What far off things fade into, looking along `rel`.
 fn haze_colour(rel: vec3<f32>) -> vec3<f32> {
-    if g.sunset.w <= 0.0 {
+    // (Under water it's the water, whatever the sky's like.)
+    if g.sunset.w <= 0.0 || g.water.w > 0.5 {
         return g.sky.rgb;
     }
     return dusky(g.sky.rgb, vec3(rel.x, 0.0, rel.z) / max(length(rel.xz), 1e-4));

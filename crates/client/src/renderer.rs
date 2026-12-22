@@ -97,7 +97,7 @@ struct Globals {
     lod_fade: [f32; 4],
     /// The weather (see common.wgsl and `weather::View`).
     weather: [f32; 4],
-    bolt: [f32; 4],
+    over: [f32; 4],
     cloud_cam: [f32; 4],
     grid: [f32; 4],
     cells: [[f32; 4]; crate::weather::GRID * crate::weather::GRID],
@@ -1154,14 +1154,6 @@ impl Renderer {
             }],
         });
         let ao_bind = create_ao_bind(&device, &ao_layout, &depth);
-        let clouds = crate::clouds::Clouds::new(
-            &device,
-            &queue,
-            &globals_layout,
-            &ao_layout,
-            target_format,
-            (config.width, config.height),
-        );
         let sky_gpu =
             crate::sky_gpu::SkyGpu::new(&device, &globals_layout, target_format, DEPTH_FORMAT);
         let far_lights = crate::far_lights::FarLights::new(
@@ -1221,6 +1213,15 @@ impl Renderer {
             &config,
             &scene_copy,
             [&water_depth, &glass_depth],
+        );
+        let clouds = crate::clouds::Clouds::new(
+            &device,
+            &queue,
+            &globals_layout,
+            &ao_layout,
+            target_format,
+            (config.width, config.height),
+            &water_near,
         );
         let over_scene = |label, blend, shader| {
             create_over_scene_pipeline(
@@ -1390,7 +1391,6 @@ impl Renderer {
         self.scene = create_scene(&self.device, &self.config);
         self.scene_copy = create_scene(&self.device, &self.config);
         let size = (self.config.width, self.config.height);
-        self.clouds.resize(&self.device, size);
         self.post
             .resize(&self.device, &self.scene, &self.scene_copy);
         (self.water_near, self.near_bind) = create_water_near(
@@ -1400,6 +1400,7 @@ impl Renderer {
             &self.scene_copy,
             [&self.water_depth, &self.glass_depth],
         );
+        self.clouds.resize(&self.device, size, &self.water_near);
         (self.glow_mask, self.glow_bind) =
             create_glow_mask(&self.device, &self.glow_layout, &self.config);
         self.water_bind = create_water_bind(
@@ -2024,6 +2025,7 @@ impl Renderer {
     pub fn render(&mut self, camera: &Camera, sky: crate::sky::Sky) {
         let aspect = self.config.width as f32 / self.config.height as f32;
         let (sun, mut colour) = (sky.sun, sky.colour);
+        let above_water = sky.colour;
         let inside = self.water.2;
         let underwater = inside.is_some();
         let (above, below) = realms::depth(camera.pos.y);
@@ -2102,7 +2104,7 @@ impl Renderer {
                 self.warmth,
             ],
             weather: [0.0; 4],
-            bolt: [0.0; 4],
+            over: above_water.extend(0.0).to_array(),
             cloud_cam: [0.0; 4],
             grid: [0.0; 4],
             cells: [[0.0; 4]; crate::weather::GRID * crate::weather::GRID],
@@ -2621,7 +2623,8 @@ impl Renderer {
                 pass.draw(0..3, 0..1);
             }
         }
-        if self.weather.is_some() && !underwater && below < 0.5 {
+        let clouds = self.weather.is_some() && !underwater && below < 0.5;
+        if clouds {
             self.clouds.draw(
                 &mut encoder,
                 &view,
@@ -2742,6 +2745,15 @@ impl Renderer {
                 let (from, i) = (section.quads * 6, i as u32);
                 pass.draw(from..from + water * 6, i..i + 1);
             }
+        }
+        if clouds && any_water {
+            self.clouds.draw_over_water(
+                &mut encoder,
+                &view,
+                &self.globals_bind,
+                &self.ao_bind,
+                times.as_mut(),
+            );
         }
         // As it is now, for that and for crystal to bend.
         encoder.copy_texture_to_texture(
@@ -2974,12 +2986,15 @@ impl Renderer {
                     pass.draw(g.cables..g.cables + g.glass_cables, i..i + 1);
                 }
             }
-            if !underwater {
+            // (From over them, thick clouds hide them.)
+            let cover = self.weather.as_ref().map_or(0.0, |w| w.here[0]);
+            if !underwater && (camera.pos.y < CLOUD_BASE + 1500.0 || cover < 0.6) {
                 let keys = self.lods.keys().enumerate();
                 self.far_lights
                     .draw(&mut pass, keys.map(|(i, k)| (lods_at + i as u32, k)));
             }
             if let Some(w) = self.weather.as_ref().filter(|_| !underwater) {
+                self.sky_gpu.draw_bolts(&mut pass, w);
                 self.sky_gpu.draw_precip(&mut pass, w);
             }
             if let Some((_, ghost)) = &self.ghost {
@@ -3129,10 +3144,7 @@ impl Renderer {
         use crate::sky_gpu::{PRECIP_BOX, RAIN_SPEED};
         use crate::weather::{GRID, GRID_STEP, ROOF_CELL, ROOF_CELLS};
         let [cover, rain, snow, _] = w.here;
-        g.weather = [cover, rain, snow, w.flash];
-        g.bolt = w.strike.map_or([0.0; 4], |s| {
-            [s.at.x as f32, s.at.y as f32, s.at.z as f32, 1.0 + s.seed]
-        });
+        g.weather = [cover, rain, snow, w.lightning.light];
         // (Wraps where the flakes' swaying does.)
         let sway = w.secs.rem_euclid(20.0 * std::f64::consts::TAU);
         g.cloud_cam = [0.0, cam.y as f32, 0.0, sway as f32];

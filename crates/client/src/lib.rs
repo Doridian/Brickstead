@@ -51,6 +51,7 @@ mod servers;
 mod sky_gpu;
 mod sound;
 mod soundscape;
+mod storm;
 mod terrain;
 mod ui;
 mod water;

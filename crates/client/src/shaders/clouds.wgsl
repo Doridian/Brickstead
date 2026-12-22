@@ -144,8 +144,21 @@ fn light_along(dir: vec3<f32>) -> Light {
     let c = dot(dir, out.to);
     out.ahead = 0.72 * sends(c, -0.12) + 0.28 * min(sends(c, 0.68), 5.0);
     out.haze = haze_colour(dir);
-    out.sky = mix(g.sky.rgb, out.haze, 0.35) * 0.62 + vec3(0.07) * g.sun.w + vec3(0.7, 0.75, 1.0) * g.weather.w;
+    out.sky = mix(g.sky.rgb, out.haze, 0.35) * 0.62 + vec3(0.07) * g.sun.w + vec3(0.7, 0.75, 1.0) * 0.3 * g.weather.w;
     return out;
+}
+
+// How lightning near by lights cloud at camera-relative `rel`.
+fn lit_up(rel: vec3<f32>) -> vec3<f32> {
+    var sum = 0.0;
+    for (var i = 0; i < 4; i++) {
+        let f = layers.flashes[i];
+        if f.w > 0.01 {
+            let d = length(rel - f.xyz);
+            sum += f.w * (3.4 * exp(-d / 1300.0) + 0.95 * exp(-d / 5000.0));
+        }
+    }
+    return vec3(0.72, 0.78, 1.0) * sum;
 }
 
 // Cloud laid over what's further: its light (premultiplied) and what it
@@ -250,7 +263,9 @@ fn heaps(dir: vec3<f32>, scene: f32, jitter: f32, light: Light) -> Laid {
             let dark = mix(1.0, 0.26, under) * mix(1.0, 0.45 + 1.1 * uneven, 0.35 + 0.65 * under);
             // (Storm clouds hold more water.)
             let a = 1.0 - exp(-d * CLOUD_SIGMA * (1.0 + look.y) * step);
-            out.col += trans * a * (light.colour * sun + sky) * dark;
+            // (Lightning shows how uneven it is too.)
+            let flash = lit_up(rel) * (0.35 + 0.9 * uneven);
+            out.col += trans * a * ((light.colour * sun + sky) * dark + flash);
             gone += trans * a * t;
             seen += trans * a;
             trans *= 1.0 - a;
@@ -376,32 +391,31 @@ fn caps(dir: vec3<f32>, scene: f32, jitter: f32, light: Light) -> Laid {
     return out;
 }
 
-// How tall volcanoes' smoke stands.
-const PLUME_TALL = 9500.0;
-
-// Where the middle of a plume is, `h` over its foot: carried off by the
-// wind, the more the higher.
-fn plume_middle(h: f32) -> vec2<f32> {
-    let u = h / PLUME_TALL;
-    return vec2(WIND_ACROSS.y, -WIND_ACROSS.x) * PLUME_TALL * (0.12 * u + 0.62 * u * u);
+// Where the middle of a plume `tall` high is, `h` over its foot: carried
+// off by the wind, the more the higher (`Plume::middle` in peaks.rs).
+fn plume_middle(h: f32, tall: f32) -> vec2<f32> {
+    let u = h / tall;
+    return vec2(WIND_ACROSS.y, -WIND_ACROSS.x) * tall * (0.12 * u + 0.62 * u * u);
 }
 
 // Smoke standing over volcanoes: billows rolling up out of the crater,
-// widening and leaning with the wind, and thinning out at the top.
+// widening and leaning with the wind, and thinning out at the top. White
+// steam off a calm one, and black ash out of an angry one.
 fn plumes(dir: vec3<f32>, scene: f32, jitter: f32, light: Light) -> Laid {
     var out = Laid(vec3(0.0), 1.0);
     for (var i = 0; i < 6; i++) {
         let foot = layers.plumes[i];
-        // (Its width goes in with how thick it is: 1 a unit, and under 1.)
-        let wide = floor(foot.w);
-        let thick = foot.w - wide;
+        let wide = foot.w;
+        let thick = layers.moods[i].x;
+        let tall = layers.moods[i].y;
+        let fury = layers.moods[i].z;
         if thick <= 0.0 {
             continue;
         }
         // A ball round all of it, and then the heights it's between.
-        let top = plume_middle(PLUME_TALL);
-        let mid = foot.xyz + 0.5 * vec3(top.x, PLUME_TALL, top.y);
-        let reach = 0.5 * length(vec3(top.x, PLUME_TALL, top.y)) + 2200.0;
+        let top = plume_middle(tall, tall);
+        let mid = foot.xyz + 0.5 * vec3(top.x, tall, top.y);
+        let reach = 0.5 * length(vec3(top.x, tall, top.y)) + 2200.0;
         let b = dot(mid, dir);
         let disc = b * b - dot(mid, mid) + reach * reach;
         if disc <= 0.0 {
@@ -411,7 +425,7 @@ fn plumes(dir: vec3<f32>, scene: f32, jitter: f32, light: Light) -> Laid {
         var t1 = min(b + sqrt(disc), scene);
         if abs(dir.y) > 1e-4 {
             let ta = foot.y / dir.y;
-            let tb = (foot.y + PLUME_TALL) / dir.y;
+            let tb = (foot.y + tall) / dir.y;
             t0 = max(t0, min(ta, tb));
             t1 = min(t1, max(ta, tb));
         }
@@ -425,12 +439,12 @@ fn plumes(dir: vec3<f32>, scene: f32, jitter: f32, light: Light) -> Laid {
         for (var k = 0; k < 40; k++) {
             let t = t0 + (f32(k) + jitter) * step;
             let q = dir * t - foot.xyz;
-            let u = q.y / PLUME_TALL;
+            let u = q.y / tall;
             if u <= 0.0 || u >= 1.0 {
                 continue;
             }
-            let off = q.xz - plume_middle(q.y);
-            let wd = wide * 0.75 + PLUME_TALL * (0.05 * sqrt(u) + 0.15 * u);
+            let off = q.xz - plume_middle(q.y, tall);
+            let wd = wide * 0.75 + tall * (0.05 * sqrt(u) + 0.15 * u);
             let rr = length(off) / wd;
             if rr >= 1.35 {
                 continue;
@@ -450,9 +464,13 @@ fn plumes(dir: vec3<f32>, scene: f32, jitter: f32, light: Light) -> Laid {
             // Lit on the side of the light, and by the lava at its foot.
             let side = dot(vec3(off.x, 0.35 * wd, off.y) / wd, light.to);
             let sun = light.colour * (0.3 + 0.7 * min(light.ahead, 1.5)) * clamp(0.42 + 0.5 * side + 0.5 * (small - 0.5), 0.08, 1.0);
-            let own = mix(vec3(0.36, 0.33, 0.32), vec3(0.72, 0.71, 0.72), smoothstep(0.0, 0.6, u));
-            let embers = vec3(1.0, 0.28, 0.05) * exp(-q.y / 420.0) * (0.35 + 0.65 * night) * (0.5 + big);
-            laid.col += laid.trans * a * (own * (sun + light.sky * 0.75) + embers);
+            let ash = mix(vec3(0.36, 0.33, 0.32), vec3(0.13, 0.12, 0.12), smoothstep(0.4, 0.9, fury));
+            let grey = mix(vec3(0.72, 0.71, 0.72), vec3(0.34, 0.32, 0.32), smoothstep(0.4, 0.9, fury));
+            let steam = vec3(0.86, 0.87, 0.9);
+            let smoke = mix(ash, grey, smoothstep(0.0, 0.6, u));
+            let own = mix(steam, smoke, smoothstep(0.15, 0.45, fury));
+            let embers = vec3(1.0, 0.28, 0.05) * exp(-q.y / (260.0 + 900.0 * fury * fury * night)) * (0.16 + 0.84 * night) * (0.2 + 1.6 * big * big) * (0.4 + 1.5 * fury);
+            laid.col += laid.trans * a * (own * (sun + light.sky * 0.75) + embers + lit_up(dir * t) * (0.15 + 0.5 * big));
             gone += laid.trans * a * t;
             laid.trans *= 1.0 - a;
             if laid.trans < 0.02 {
@@ -523,6 +541,75 @@ fn curtains(dir: vec3<f32>, scene: f32, jitter: f32, light: Light) -> Laid {
     }
     let a = 1.0 - exp(-haze / 6.0 * (below - start) * RAIN_HAZE);
     return Laid(a * light.sky * 0.8, 1.0 - a);
+}
+
+// Clouds among the sky islands: banks of them here and there, some higher
+// than others, with nothing between.
+const DRIFTS_AT = 55000.0;
+const DRIFTS_SPREAD = 2600.0;
+const DRIFTS_TALL = 1500.0;
+const DRIFTS_FAR = 60000.0;
+
+fn drifts(dir: vec3<f32>, scene: f32, jitter: f32, light: Light) -> Laid {
+    var out = Laid(vec3(0.0), 1.0);
+    let cam_y = g.cloud_cam.y;
+    let half = DRIFTS_SPREAD + DRIFTS_TALL;
+    let slope = select(dir.y, 1e-4, abs(dir.y) < 1e-4);
+    let a = (DRIFTS_AT - half - cam_y) / slope;
+    let b = (DRIFTS_AT + half - cam_y) / slope;
+    var t = max(min(a, b), 0.0);
+    let t1 = min(max(a, b), min(scene, DRIFTS_FAR));
+    if t1 <= t {
+        return out;
+    }
+    t += jitter * (130.0 + t * 0.03);
+    var gone = 0.0;
+    for (var i = 0; i < 56; i++) {
+        if t >= t1 {
+            break;
+        }
+        let step = 130.0 + t * 0.03;
+        let rel = dir * t;
+        let p = vec3(layers.field.x + rel.x, cam_y + rel.y, layers.field.z + rel.z);
+        let map = map_at(p.xz / MAP_TILE);
+        // (Their heights change slowly from one to the next.)
+        let mid = DRIFTS_AT + (map.g - 0.5) * 2.0 * DRIFTS_SPREAD;
+        let there = smoothstep(0.52, 0.8, map.r * 0.65 + map.a * 0.35);
+        // Flatter under than over.
+        let h = (p.y - mid) / (DRIFTS_TALL * (0.25 + 0.75 * there));
+        let within = there * 1.5 - abs(h) * select(1.0, 1.9, h < 0.0);
+        if there <= 0.0 || within <= 0.0 {
+            t += step * 1.6;
+            continue;
+        }
+        let q = p / PUFF_TILE + vec3(0.0, -layers.glide.x, 0.0);
+        let billow = puff_at(q * 1.25).r * 0.65 + puff_at(q * 4.0).g * 0.35;
+        // Thin round the eye, as the heaps are.
+        let d = clamp((within - (1.0 - billow) * 1.25) * 2.0, 0.0, 1.0)
+            * mix(0.1, 1.0, smoothstep(100.0, 2500.0, t));
+        if d > 0.003 {
+            // Thinner towards the light: that side's lit.
+            let to = puff_at((q + light.to * 0.05) * 1.25).r;
+            let lit = clamp(0.62 + 0.4 * h + (billow - to) * 1.1, 0.15, 1.15);
+            let cut = 1.0 - exp(-d * step * 0.0024);
+            let col = light.colour * lit * (0.45 + 0.55 * min(light.ahead, 1.6)) + light.sky * (0.5 + 0.2 * h);
+            out.col += out.trans * cut * col;
+            gone += out.trans * cut * t;
+            out.trans *= 1.0 - cut;
+            if out.trans < 0.02 {
+                break;
+            }
+        }
+        t += step;
+    }
+    let seen = 1.0 - out.trans;
+    if seen > 0.0 {
+        let far = gone / seen;
+        let shown = (1.0 - smoothstep(0.6 * DRIFTS_FAR, DRIFTS_FAR, far)) * g.realm.x;
+        out.col = mix(out.col, light.haze * seen, lost(far)) * shown;
+        out.trans = 1.0 - seen * shown;
+    }
+    return out;
 }
 
 // The galaxy's dust, thickest in a band across the sky.
@@ -717,6 +804,9 @@ fn fs_main(in: CloudOut) -> Found {
     let up = dir.y > 0.0;
     // Nearest first: the caps are under the heaps, the sheets over them.
     var out = curtains(dir, scene, jitter, light);
+    if g.realm.x > 0.0 {
+        out = over(out, drifts(dir, scene, jitter, light));
+    }
     let low = over(plumes(dir, scene, jitter, light), caps(dir, scene, jitter, light));
     if g.cloud_cam.y < CLOUD_BASE {
         out = over(out, low);
@@ -736,9 +826,10 @@ fn fs_main(in: CloudOut) -> Found {
     if g.realm.x > 0.0 && d <= 0.0 && out.trans > 0.01 {
         out.col += out.trans * space_glow(dir);
     }
-    // (Over the clouds, so nearer than any of them.)
+    // (Over the islands' clouds; the heaps far under let nothing of it
+    // through, but it's nearer than them.)
     if g.realm.x > 0.0 {
-        out.col += aurora(dir, scene) * g.realm.x;
+        out.col += out.trans * aurora(dir, scene) * g.realm.x;
     }
     return Found(vec4(out.col, out.trans), scene / FAR_UNIT);
 }
