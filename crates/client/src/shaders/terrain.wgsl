@@ -98,7 +98,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
         let fade = 1.0 - smoothstep(0.5 * g.lod_fade.x, g.lod_fade.x, length(rel));
         swell = share * fade;
         let still = rel.y;
-        rel.y += surge(rel.xz) * fade * rides_surge(rel);
+        rel.y += surge(rel.xz, share) * fade * rides_surge(rel);
         // Wakes and splashes, smoothed to suit the 40-unit quads; flat at
         // the shore (where the swell is too), so the water meets it.
         rel.y += min(swell * 3.0, 1.0) * waves_at(rel.xz).y * (1.0 - ice_at(rel.xz));
@@ -111,7 +111,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
         let tall = select(size.y, size.x, up);
         if along > 0.5 {
             let fade = 1.0 - smoothstep(0.5 * g.lod_fade.x, g.lod_fade.x, length(rel));
-            rel.y += max(surge(rel.xz) * fade * rides_surge(rel), -tall);
+            rel.y += max(surge(rel.xz, 0.0) * fade * rides_surge(rel), -tall);
         }
     }
 

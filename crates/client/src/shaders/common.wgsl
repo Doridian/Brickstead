@@ -93,7 +93,7 @@ struct Globals {
     // xyz: towards the moon. w: how much of its face is lit.
     moon: vec4<f32>,
     // x: how wet the ground is. y: how thick (per unit) a snowstorm is, z:
-    // how hard it blows (0 to 1).
+    // how hard it blows (0 to 1). w: 1 if it's sand.
     wet: vec4<f32>,
 };
 
@@ -478,21 +478,24 @@ fn surge_scale() -> f32 {
     return max(1.0, SURGE / max(most, 0.1));
 }
 
-// The most `surge` can be.
-fn surge_reach() -> f32 {
+// How much of the swell the sea has where its share of it is `share` (0 at
+// a shore, 1 out in deep water): at the water's edge a `SURGE` and no more,
+// so a storm doesn't lift it off the beach. (As `Sea::part` in swell.rs.)
+fn surge_part(share: f32) -> f32 {
     var most = 0.0;
     for (var i = 0; i < 4; i++) {
         most += g.swell[i].z;
     }
-    return most * surge_scale();
+    let scale = surge_scale();
+    return scale * mix(min(SURGE / max(most * scale, 0.1), 1.0), 1.0, share);
 }
 
-// How far above (or below) its level the sea stands at the shore at
-// camera-relative `xz`: the swell, made more of, running up the beach and
-// back.
-fn surge(xz: vec2<f32>) -> f32 {
+// How far above (or below) its level the sea stands at camera-relative
+// `xz`, where it has `share` of the swell: at the shore (0) running up the
+// beach and back.
+fn surge(xz: vec2<f32>, share: f32) -> f32 {
     // Not by ice: open water there lies level with it.
-    return swell_height(xz) * surge_scale() * (1.0 - ice_at(xz));
+    return swell_height(xz) * surge_part(share) * (1.0 - ice_at(xz));
 }
 
 // How far the surface of water at camera-relative `rel` rides the sea's
@@ -506,7 +509,7 @@ fn rides_surge(rel: vec3<f32>) -> f32 {
     if above < 0.5 {
         return 1.0;
     }
-    let reach = surge_reach();
+    let reach = SURGE;
     return shore_at(rel.xz) * (1.0 - smoothstep(reach, reach + 4.0, above));
 }
 
@@ -524,13 +527,13 @@ fn swash(lit: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, side: f32, footprint: f32
     if m <= 0.0 {
         return lit;
     }
-    let reach = surge_reach();
+    let reach = SURGE;
     let above = rel.y - g.shore.x;
     // Only round the sea's level: deeper down the sea itself covers it.
     if above > reach + 2.0 || above < -reach - 6.0 {
         return lit;
     }
-    let depth = surge(rel.xz) - above;
+    let depth = surge(rel.xz, 0.0) - above;
     let xz = rel.xz + g.water.yz;
     var c = lit * (1.0 - 0.3 * m * (1.0 - smoothstep(reach - 1.0, reach + 2.0, above)));
     let film = smoothstep(-0.3, 0.3, depth) * m * (1.0 - smoothstep(reach, reach + 6.0, -above));

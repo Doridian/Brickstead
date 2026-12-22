@@ -409,8 +409,7 @@ impl Currents {
                 );
                 let sea = spans.iter().any(|s| s.1 == SEA_LEVEL * Q && s.2);
                 let (ux, uz) = (x * stud, z * stud);
-                let ice = superbrick_common::worldgen::biome::biome(seed, ux, uz)
-                    == superbrick_common::worldgen::Biome::Snowy;
+                let ice = superbrick_common::worldgen::biome::biome(seed, ux, uz).frozen();
                 if sea != self.sea[k] || ice != self.ice[k] {
                     self.sea[k] = sea;
                     self.ice[k] = ice;

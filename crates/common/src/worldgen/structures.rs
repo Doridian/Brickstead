@@ -227,16 +227,22 @@ pub(crate) fn kept_clear(wg: &WorldGen, cx: i64, cz: i64) -> bool {
         || super::volcano::covers(wg.seed, (x0, x0 + CELL), (z0, z0 + CELL), 0)
 }
 
-/// Whether cell (cx, cz) is in the green woods, where trees and rocks are.
-fn temperate(wg: &WorldGen, cx: i64, cz: i64) -> bool {
-    wg.biome(cx * CELL + CELL / 2, cz * CELL + CELL / 2) == super::Biome::Temperate
-        && !kept_clear(wg, cx, cz)
+/// Whether cell (cx, cz) is in the green hills, where trees and rocks
+/// are, or one in a few of open country's (by its hash `h`).
+fn temperate(wg: &WorldGen, cx: i64, cz: i64, h: u64) -> bool {
+    let one_in = match wg.biome(cx * CELL + CELL / 2, cz * CELL + CELL / 2) {
+        super::Biome::Temperate => 1,
+        super::Biome::Meadow => 7,
+        super::Biome::Steppe => 9,
+        _ => return false,
+    };
+    (h >> 56).is_multiple_of(one_in) && !kept_clear(wg, cx, cz)
 }
 
 /// The tree in cell (cx, cz), if one grows there.
 fn plan(wg: &WorldGen, cx: i64, cz: i64) -> Option<Tree> {
     let h = hash2(wg.seed ^ SALT, cx, cz);
-    if h % 100 >= CHANCE || !temperate(wg, cx, cz) {
+    if h % 100 >= CHANCE || !temperate(wg, cx, cz, h) {
         return None;
     }
     // Trunk corner, in studs from the cell corner, so the widest canopy
@@ -420,11 +426,14 @@ fn flowers(
     // Flowers grow in green woods; elsewhere biomes have their own.
     let mid = (cx * CELL + CELL / 2, cz * CELL + CELL / 2);
     let biome = wg.biome(mid.0, mid.1);
-    if !matches!(biome, super::Biome::Temperate | super::Biome::Magical) {
+    if !matches!(
+        biome,
+        super::Biome::Temperate | super::Biome::Meadow | super::Biome::Magical
+    ) {
         return;
     }
     let h = hash2(wg.seed ^ FLOWER_SALT, cx, cz);
-    if h % 100 >= FLOWER_CHANCE {
+    if h % 100 >= FLOWER_CHANCE && biome != super::Biome::Meadow {
         return;
     }
     let colour = if biome == super::Biome::Magical {
@@ -486,7 +495,7 @@ fn flowers(
 /// The rock in cell (cx, cz), if there is one: cells without a tree.
 fn rock_plan(wg: &WorldGen, cx: i64, cz: i64) -> Option<Rock> {
     let h = hash2(wg.seed ^ SALT, cx, cz);
-    if !(CHANCE..CHANCE + ROCK_CHANCE).contains(&(h % 100)) || !temperate(wg, cx, cz) {
+    if !(CHANCE..CHANCE + ROCK_CHANCE).contains(&(h % 100)) || !temperate(wg, cx, cz, h) {
         return None;
     }
     let big = (h >> 8).is_multiple_of(3);

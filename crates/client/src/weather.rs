@@ -75,6 +75,8 @@ pub struct View {
     pub wet: f32,
     /// How hard a snowstorm blows here, 0 to 1.
     pub blizzard: f32,
+    /// And how much of that is sand.
+    pub sand: f32,
     /// Smooth clouds over mountain tops, nearest first.
     pub caps: Vec<crate::peaks::Cap>,
 }
@@ -109,10 +111,20 @@ pub struct WeatherState {
     secs: f64,
     snowed: [f64; 2],
     wet: Option<f64>,
+    sand: Option<f32>,
     peaks: crate::peaks::Peaks,
 }
 
-/// How hard it storms with snow in the weather `here` (cover, rain, snow,
+/// The weather `here` with `sand` blowing in it: as a snowstorm, instead
+/// of any rain.
+fn sanded(here: [f32; 4], sand: f32) -> [f32; 4] {
+    if sand <= 0.01 {
+        return here;
+    }
+    [here[0], here[1].max(sand), 1.0, here[3].max(sand)]
+}
+
+/// How hard it storms with snow (or sand) in the weather `here` (cover, rain, snow,
 /// storm).
 fn blizzard([_, rain, snow, storm]: [f32; 4]) -> f32 {
     rain * storm * smoothstep(0.3, 0.8, snow as f64) as f32
@@ -151,6 +163,7 @@ impl WeatherState {
             secs: 0.0,
             snowed: [0.0; 2],
             wet: None,
+            sand: None,
             peaks: Default::default(),
         }
     }
@@ -209,13 +222,20 @@ impl WeatherState {
         } else {
             self.lightning(dt, cam, here, &mut sounds);
         }
-        let here = shelter(here, cam.y);
+        let dry = shelter(here, cam.y);
+        // Sand blows as snow does, but for its colour.
+        let to = weather::sand(self.seed, cam.x, cam.z, clock.0, clock.1);
+        let sand = self.sand.unwrap_or(to);
+        let sand = sand + (to - sand) * (1.0 - (-dt / EASE).exp()) as f32;
+        self.sand = Some(sand);
+        let sand = shelter([0.0, sand, 0.0, 0.0], cam.y)[1];
+        let here = sanded(dry, sand);
         let blizzard = blizzard(here);
         // Snow comes down softly, or is driven along in a storm.
         let b = blizzard as f64;
         self.snowed[0] += dt * crate::sky_gpu::SNOW_SPEED * (1.0 + 1.4 * b);
         self.snowed[1] += dt * weather::WIND.0 * (0.6 + 3.6 * b);
-        let rain = (here[1] * (1.0 - here[2])).clamp(0.0, 1.0) as f64;
+        let rain = (dry[1] * (1.0 - dry[2])).clamp(0.0, 1.0) as f64;
         let wet = self.wet.unwrap_or(rain.min(1.0 / SOAK) * SOAK);
         let wet = (wet + dt * (rain / SOAK - (1.0 - rain) / DRY)).clamp(0.0, 1.0);
         self.wet = Some(wet);
@@ -242,6 +262,7 @@ impl WeatherState {
                 // (It's the land that's wet: not what's up in the realms.)
                 wet: wet as f32 * left,
                 blizzard,
+                sand: if sand > 0.01 { 1.0 } else { 0.0 },
                 caps,
             },
             sounds,
@@ -470,9 +491,12 @@ pub fn sky(mut sky: crate::sky::Sky, view: &View) -> (crate::sky::Sky, f32) {
     sky.dusk *= 1.0 - 0.9 * overcast * overcast;
     sky.light = sky.light.lerp(Vec3::ONE, 0.7 * overcast * overcast);
     // In a snowstorm all there is to see is snow.
-    let white = Vec3::new(0.72, 0.76, 0.82) * sky.ambient.powi(2);
+    // (Or sand.)
+    let white = Vec3::new(0.72, 0.76, 0.82).lerp(Vec3::new(0.60, 0.37, 0.17), view.sand)
+        * sky.ambient.powi(2);
     sky.colour = sky.colour.lerp(white, 0.85 * view.blizzard);
     sky.sun *= 1.0 - view.blizzard;
+    sky.dusk *= 1.0 - 0.8 * view.blizzard;
     let f = view.flash;
     sky.colour += Vec3::new(0.55, 0.6, 0.8) * f * 0.6;
     sky.ambient += f * 0.8;

@@ -2384,8 +2384,8 @@ mod tests {
 
         let mut t = Terrain::new(1);
         t.world.flood(WorldBox {
-            min: I64Vec3::new(0, SEA_LEVEL - 100, 0),
-            max: I64Vec3::new(80, SEA_LEVEL, 80),
+            min: I64Vec3::new(-160, SEA_LEVEL - 100, -160),
+            max: I64Vec3::new(240, SEA_LEVEL, 240),
         });
         let level = SEA_LEVEL as f64;
         let over = DVec3::new(40.0, level + 6.0, 40.0);
@@ -2417,7 +2417,17 @@ mod tests {
         assert!(crests > 20 && troughs > 20, "{crests} {troughs}");
         // Far down it's calm, and beside the sea nothing's carried.
         assert_eq!(under(&t, below - DVec3::Y * 60.0), Some(Fluid::Water));
-        assert_eq!(carried(&t, over + DVec3::X * 200.0), DVec3::ZERO);
+        assert_eq!(carried(&t, over + DVec3::X * 300.0), DVec3::ZERO);
+        // By the shore there's less of it, and it wets no higher.
+        let edge = DVec3::new(239.0, level + 9.0, 40.0);
+        for k in 0..400 {
+            t.surface = Some(Surface {
+                sea,
+                secs: k as f64 * 0.1,
+                wake: 0.0,
+            });
+            assert_eq!(under(&t, edge), None);
+        }
     }
 
     #[test]

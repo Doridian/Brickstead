@@ -1354,7 +1354,7 @@ impl Server {
         let reply = match (words.next(), words.next()) {
             (Some("help"), _) => {
                 self.clients[i].send(ServerMsg::Chat(
-                    "commands: /time [noon|midnight|dawn|dusk|0-1], /weather [clear|cloudy|rain|storm|snowstorm], /who, /tp x y z (metres)".into()
+                    "commands: /time [noon|midnight|dawn|dusk|0-1], /weather [clear|cloudy|rain|storm|snowstorm|sandstorm], /find [desert|meadow|...], /who, /tp x y z (metres)".into()
                 ));
                 // (Nobody to run on one's own computer.)
                 if !op || self.clients[i].proven.is_none() {
@@ -1363,6 +1363,7 @@ impl Server {
                 self.admin_help().into()
             }
             (Some("who"), _) => self.who(),
+            (Some("find"), what) => self.find(i, what),
             (Some("time" | "weather"), Some(_)) if !op => {
                 "only ops can change that: ask one, or whoever runs the server".into()
             }
@@ -1406,7 +1407,17 @@ impl Server {
                         self.forced.map(|f| f.0),
                     );
                     let snow = weather::snow(self.seed, at, self.forced.map(|f| f.0));
-                    format!("the weather here is {}", Weather::of(look, snow).name())
+                    let sand = weather::sand(
+                        self.seed,
+                        at.x,
+                        at.z,
+                        self.weather_secs(),
+                        self.forced.map(|f| f.0),
+                    );
+                    format!(
+                        "the weather here is {}",
+                        Weather::of(look, snow, sand).name()
+                    )
                 }
             }
             (Some("weather"), Some(kind)) => match Weather::by_name(kind) {
@@ -1417,7 +1428,7 @@ impl Server {
                     self.chat(format!("{name} made the weather {kind} for a while"));
                     return;
                 }
-                None => "usage: /weather [clear|cloudy|rain|storm|snowstorm]".into(),
+                None => "usage: /weather [clear|cloudy|rain|storm|snowstorm|sandstorm]".into(),
             },
             (Some(other), first) => {
                 let args: Vec<&str> = first.into_iter().chain(words).collect();
@@ -1433,6 +1444,45 @@ impl Server {
             (None, _) => "try /help".into(),
         };
         self.clients[i].send(ServerMsg::Chat(reply));
+    }
+
+    /// Where the nearest land of the kind called `what` is from client
+    /// `i`; or what there is to ask for.
+    fn find(&self, i: usize, what: Option<&str>) -> String {
+        use superbrick_common::worldgen::{Biome, biome};
+        let at = self.clients[i].pos.unwrap_or_default();
+        let Some(want) = what.and_then(Biome::by_name) else {
+            let names: Vec<_> = Biome::ALL.iter().map(|b| b.name()).collect();
+            let here = biome::biome(self.seed, at.x, at.z).name();
+            return format!("this is {here}; /find [{}]", names.join("|"));
+        };
+        let Some((x, z)) = biome::nearest(self.seed, at.x, at.z, want) else {
+            return format!("no {} anywhere near", want.name());
+        };
+        let (dx, dz) = (x - at.x, z - at.z);
+        let far = (dx * dx + dz * dz).sqrt() / 100.0;
+        if far < 1.0 {
+            return format!("this is {}", want.name());
+        }
+        // North is along -z.
+        let turn = dx.atan2(-dz) / std::f64::consts::FRAC_PI_4;
+        const WAYS: [&str; 8] = [
+            "north",
+            "north-east",
+            "east",
+            "south-east",
+            "south",
+            "south-west",
+            "west",
+            "north-west",
+        ];
+        let way = WAYS[(turn.round() as i64).rem_euclid(8) as usize];
+        format!(
+            "{}: {far:.0} m {way}, at x {:.0}, z {:.0}",
+            want.name(),
+            x / 100.0,
+            z / 100.0
+        )
     }
 
     /// Look at a few more sections for their electrical parts, and tell

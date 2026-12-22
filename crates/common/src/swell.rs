@@ -94,6 +94,14 @@ impl Sea {
         (0..COUNT).map(|i| self.amp[i] * ph[i].cos()).sum()
     }
 
+    /// How much of the swell the sea has where its `share` is that (0 at
+    /// a shore, 1 out in deep water): at the water's edge never more than
+    /// a `SURGE`, so in a storm it isn't lifted off the beach.
+    pub fn part(&self, share: f64) -> f64 {
+        let edge = (SURGE / self.most().max(0.1)).min(1.0);
+        edge + (1.0 - edge) * share
+    }
+
     /// The highest the swell can raise the surface.
     pub fn most(&self) -> f64 {
         self.amp.iter().sum()
@@ -104,7 +112,7 @@ impl Sea {
     /// where the sea freezes over.
     pub fn felt(seed: u64, x: f64, z: f64, look: Look) -> Self {
         use crate::worldgen::biome;
-        if biome::biome(seed, x, z) == biome::Biome::Snowy {
+        if biome::biome(seed, x, z).frozen() {
             return Self::new(0.0);
         }
         let mut sea = Self::at(seed, x, z, look);
@@ -224,6 +232,9 @@ mod tests {
             assert!((v.y - rising).abs() < 1e-3, "{} {rising}", v.y);
             assert!(sea.motion(x, z, t, 500.0).length() < 0.5 * v.length().max(1.0) + 6.0);
         }
+        // In a storm the water's edge moves no more than on a calm day.
+        assert!((sea.part(0.0) * sea.most() - SURGE).abs() < 1e-9);
+        assert_eq!(sea.part(1.0), 1.0);
         let crest = Sea {
             amp: [10.0, 0.0, 0.0, 0.0],
             ..sea

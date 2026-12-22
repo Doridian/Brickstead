@@ -44,7 +44,27 @@ fn growth(b: Biome) -> Growth {
         Biome::Tropical => (60.0, 260.0, 4, GREENS),
         Biome::Magical => (45.0, 220.0, 8, &[colour::SAND_GREEN, colour::TEAL]),
         Biome::Snowy => (5.0, 25.0, 0, &[colour::DARK_TAN]),
-        Biome::Desert => (3.0, 16.0, 0, &[colour::DARK_TAN, colour::TAN]),
+        Biome::Desert | Biome::Badlands => (3.0, 16.0, 0, &[colour::DARK_TAN, colour::TAN]),
+        Biome::Arctic => (0.0, 0.0, 0, &[colour::DARK_TAN]),
+        Biome::Taiga => (12.0, 60.0, 0, &[colour::DARK_GREEN, colour::DARK_TAN]),
+        Biome::Autumn => (
+            60.0,
+            200.0,
+            2,
+            &[colour::DARK_TAN, colour::ORANGE, colour::GREEN],
+        ),
+        Biome::Meadow => (125.0, 200.0, 38, GREENS),
+        Biome::Steppe => (
+            170.0,
+            200.0,
+            1,
+            &[
+                colour::DARK_TAN,
+                colour::TAN,
+                colour::YELLOW,
+                colour::DARK_TAN,
+            ],
+        ),
     };
     Growth {
         mean,
@@ -116,7 +136,8 @@ fn tuft(wg: &WorldGen, heights: &Heights, x: i64, z: i64) -> Option<(I64Vec3, Sh
     {
         return None;
     }
-    let g = growth(heights.biome_at(x, z));
+    let biome = heights.biome_at(x, z);
+    let g = growth(biome);
     let drift = fbm2(
         wg.seed ^ SALT,
         x as f64,
@@ -149,7 +170,8 @@ fn tuft(wg: &WorldGen, heights: &Heights, x: i64, z: i64) -> Option<(I64Vec3, Sh
         c = PETALS[((bed + (r >> 9 & 1)) % 7) as usize];
     } else {
         // Tall in the thick of a drift.
-        let tall = drift > 0.22 && r >> 8 & 3 != 0 || r >> 8 & 15 == 0;
+        let steppe = biome == Biome::Steppe;
+        let tall = (steppe || drift > 0.22) && r >> 8 & 3 != 0 || r >> 8 & 15 == 0;
         shape = if tall { "grass_tall" } else { "grass_short" };
         c = g.greens[((r >> 12) % g.greens.len() as u64) as usize];
     }

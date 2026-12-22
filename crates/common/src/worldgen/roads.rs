@@ -22,7 +22,7 @@ use std::rc::Rc;
 
 use super::biome;
 use super::features::{Build, Piece};
-use super::kept::{Map, Set};
+use super::kept::Map;
 use super::towns::{self, Kind, TOWN, Town};
 use super::{COURSE, PLATE, SEA_LEVEL, STUD, WorldGen};
 use crate::colour;
@@ -517,7 +517,9 @@ fn plan(seed: u64, a: &Town, b: &Town, x_first: bool) -> Option<Road> {
         legs.iter()
             .any(|l| (l.s0..=l.s0 + l.hi - l.lo).contains(&s))
     };
-    if (1..heights.len()).any(|k| on(k) && (heights[k] - heights[k - 1]).abs() > STEEPEST) {
+    if (1..heights.len())
+        .any(|k| (on(k) || on(k - 1)) && (heights[k] - heights[k - 1]).abs() > STEEPEST)
+    {
         return None;
     }
     Some(Road {
@@ -804,7 +806,12 @@ fn cell(wg: &WorldGen, found: &[Rc<Option<Road>>], x: i64, z: i64) -> Option<Cel
 pub fn for_each(wg: &WorldGen, x: (i64, i64), z: (i64, i64), mut emit: impl FnMut(Piece)) {
     let seed = wg.seed;
     // Pieces up to 4 studs from their corner, which may be outside.
-    let found = roads_in(seed, (x.0, x.1 + 4 * STUD), (z.0, z.1 + 4 * STUD));
+    // (And piers a stud before it matter to those in it.)
+    let found = roads_in(
+        seed,
+        (x.0 - STUD, x.1 + 4 * STUD),
+        (z.0 - STUD, z.1 + 4 * STUD),
+    );
     if found.is_empty() {
         return;
     }
@@ -908,9 +915,10 @@ pub fn for_each(wg: &WorldGen, x: (i64, i64), z: (i64, i64), mut emit: impl FnMu
         });
     }
     // Piers: 2 × 2 columns from the ground up to the deck, in from its
-    // edges, every so often and at each end; once where roads share a
-    // deck.
-    let mut piers = Set::default();
+    // edges, every so often and at each end. Where roads share a deck or
+    // a road turns, some would run into each other: of those the one with
+    // the lowest corner stands.
+    let mut piers = std::collections::BTreeMap::new();
     for r in &found {
         let road = r.as_ref().as_ref().expect("only roads");
         if road.bridges.is_empty() {
@@ -924,7 +932,7 @@ pub fn for_each(wg: &WorldGen, x: (i64, i64), z: (i64, i64), mut emit: impl FnMu
                 let t0 = l.lo.div_euclid(2 * STUD) * 2 * STUD;
                 for t in (t0..=l.hi).step_by(2 * STUD as usize) {
                     let (px, pz) = if l.along_x { (t, p) } else { (p, t) };
-                    if !(x.0..x.1).contains(&px) || !(z.0..z.1).contains(&pz) {
+                    if !(x.0 - STUD..=x.1).contains(&px) || !(z.0 - STUD..=z.1).contains(&pz) {
                         continue;
                     }
                     let deck = |t: i64| {
@@ -942,19 +950,7 @@ pub fn for_each(wg: &WorldGen, x: (i64, i64), z: (i64, i64), mut emit: impl FnMu
                     if !end && t.div_euclid(2 * STUD).rem_euclid(every / 2) != 0 {
                         continue;
                     }
-                    let ground = (0..4)
-                        .map(|k| {
-                            super::structures::column_top(
-                                wg,
-                                px + (k % 2) * STUD,
-                                pz + (k / 2) * STUD,
-                            )
-                        })
-                        .max()
-                        .expect("four columns");
-                    if piers.insert((px, pz)) {
-                        column(&mut b, "2x2", px, (ground, h - 2 * PLATE), pz, stone(style));
-                    }
+                    piers.entry((px, pz)).or_insert((h, style));
                 }
             }
         }
@@ -963,6 +959,20 @@ pub fn for_each(wg: &WorldGen, x: (i64, i64), z: (i64, i64), mut emit: impl FnMu
                 suspension(wg, &mut b, road, br, x, z);
             }
         }
+    }
+    for (&(px, pz), &(h, style)) in &piers {
+        let inside = (x.0..x.1).contains(&px) && (z.0..z.1).contains(&pz);
+        let met = [(-1, -1), (-1, 0), (-1, 1), (0, -1)]
+            .iter()
+            .any(|(i, j)| piers.contains_key(&(px + i * STUD, pz + j * STUD)));
+        if !inside || met {
+            continue;
+        }
+        let ground = (0..4)
+            .map(|k| super::structures::column_top(wg, px + (k % 2) * STUD, pz + (k / 2) * STUD))
+            .max()
+            .expect("four columns");
+        column(&mut b, "2x2", px, (ground, h - 2 * PLATE), pz, stone(style));
     }
     lamps(wg, &found, x, z, |x, y, z| {
         towns::street_lamp(&mut b, x, y, z)

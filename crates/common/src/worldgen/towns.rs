@@ -124,7 +124,7 @@ fn plan(seed: u64, tx: i64, tz: i64) -> Option<Town> {
 fn try_town(seed: u64, tx: i64, tz: i64, h: u64) -> Option<Town> {
     let (ox, oz) = (tx * TOWN, tz * TOWN);
     let mid = (ox + TOWN / 2, oz + TOWN / 2);
-    let biome = biome::biome(seed, mid.0 as f64, mid.1 as f64);
+    let biome = biome::biome(seed, mid.0 as f64, mid.1 as f64).builds_as();
     let roll = rnd(h, 7) % 100;
     let spawn = (tx, tz) == (0, 0);
     let kind = match biome {
@@ -142,6 +142,7 @@ fn try_town(seed: u64, tx: i64, tz: i64, h: u64) -> Option<Town> {
         Biome::Desert | Biome::Snowy => Kind::Village,
         Biome::Tropical if roll < 70 => Kind::Resort,
         Biome::Tropical => Kind::Village,
+        _ => unreachable!("built as another biome's"),
     };
     // Cities come in 3 × 3 to 6 × 6 blocks, smaller where the land isn't
     // flat enough for the size picked.

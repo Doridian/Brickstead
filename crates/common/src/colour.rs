@@ -545,6 +545,14 @@ pub const COLOURS: &[ColourDef] = &[
         name: "lava_crust",
         rgb: [58, 36, 32],
     },
+    ColourDef {
+        name: "dry_turf",
+        rgb: [176, 150, 78],
+    },
+    ColourDef {
+        name: "red_sand",
+        rgb: [188, 100, 58],
+    },
 ];
 
 /// How the fluids besides water are drawn (`water::Fluid`). Not for
@@ -607,6 +615,9 @@ pub const CINDER: Colour = Colour(106);
 pub const SCORCHED: Colour = Colour(107);
 /// The dark crust lava leaves on its banks.
 pub const LAVA_CRUST: Colour = Colour(108);
+/// Grass gone yellow, on the steppe; and the badlands' sand.
+pub const TURF_DRY: Colour = Colour(109);
+pub const RED_SAND: Colour = Colour(110);
 
 /// How a colour's bricks are moulded. Most are the plain shiny plastic;
 /// materials have a surface that suits them, like the grained and ribbed
@@ -640,13 +651,13 @@ pub enum Finish {
 /// The finish of bricks of this colour.
 pub fn finish(c: Colour) -> Finish {
     match c {
-        SAND | SOIL | SNOW | ASH | ASPHALT | CINDER | SCORCHED => Finish::Grainy,
+        SAND | RED_SAND | SOIL | SNOW | ASH | ASPHALT | CINDER | SCORCHED => Finish::Grainy,
         ROCK | ROCK_LIGHT | BASALT | SANDSTONE | LAVA_CRUST => Finish::Stone,
         BARK | BARK_DARK => Finish::Bark,
         BIRCH => Finish::Birch,
         // (A palm's is all fibres.)
         PLANKS | PLANKS_DARK | PALM_BARK => Finish::Wood,
-        TURF | TURF_DARK | TURF_PALE => Finish::Turf,
+        TURF | TURF_DARK | TURF_PALE | TURF_DRY => Finish::Turf,
         LEAF | LEAF_DARK | LEAF_LIGHT | LEAF_PINK | LEAF_WHITE | LEAF_ORANGE | LEAF_RED
         | LEAF_YELLOW | LEAF_CORAL | LEAF_PALE => Finish::Leaf,
         GOLD | COPPER | METAL => Finish::Metal,
@@ -727,11 +738,13 @@ mod tests {
             (CRYSTAL_SAPPHIRE, "crystal_sapphire"),
             (LEAF_PALE, "pale_leaves"),
             (LAVA_CRUST, "lava_crust"),
+            (TURF_DRY, "dry_turf"),
+            (RED_SAND, "red_sand"),
         ] {
             assert_eq!(get(c).unwrap().name, name);
             assert!(is_buildable(c));
         }
-        assert_eq!(COLOURS.len(), LAVA_CRUST.0 as usize + 1);
+        assert_eq!(COLOURS.len(), RED_SAND.0 as usize + 1);
         assert!(!is_buildable(LAVA) && !is_buildable(AETHER));
         assert_eq!(finish(RED), Finish::Gloss);
         assert_eq!(finish(BARK), Finish::Bark);

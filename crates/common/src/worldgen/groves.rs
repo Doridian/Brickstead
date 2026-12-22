@@ -54,7 +54,10 @@ fn rnd(h: u64, k: u64) -> u64 {
 
 /// Whether `biome` grows groves.
 pub fn wooded(biome: Biome) -> bool {
-    matches!(biome, Biome::Forest | Biome::Jungle | Biome::Rainforest)
+    matches!(
+        biome,
+        Biome::Forest | Biome::Jungle | Biome::Rainforest | Biome::Taiga | Biome::Autumn
+    )
 }
 
 /// The grove in structure cell (cx, cz): empty outside the wooded biomes.
@@ -138,6 +141,15 @@ fn plan(wg: &WorldGen, cx: i64, cz: i64) -> Grove {
                 70..88 => Kind::Birch,
                 _ => continue,
             },
+            Biome::Autumn => match hp % 100 {
+                0..55 => Kind::Oak,
+                55..88 => Kind::Birch,
+                _ => continue,
+            },
+            Biome::Taiga => match hp % 100 {
+                0..80 => Kind::Spruce,
+                _ => continue,
+            },
             Biome::Jungle => match hp % 100 {
                 0..80 => Kind::Jungle,
                 80..92 => Kind::Palm,
@@ -149,7 +161,11 @@ fn plan(wg: &WorldGen, cx: i64, cz: i64) -> Grove {
                 _ => continue,
             },
         };
-        if let Some((tree, pieces, used)) = tree(wg, kind, plot, hp) {
+        if let Some((mut tree, mut pieces, used)) = tree(wg, kind, plot, hp) {
+            for p in &mut pieces {
+                p.3 = dressed(biome, hp, p.3);
+            }
+            tree.leaves = dressed(biome, hp, tree.leaves);
             grove.trees.push(tree);
             for (x, z, w, d) in used {
                 taken.take(x, z, w, d);
@@ -159,6 +175,35 @@ fn plan(wg: &WorldGen, cx: i64, cz: i64) -> Grove {
     }
     undergrowth(wg, biome, h, &mut taken, &mut grove.pieces);
     grove
+}
+
+/// What `c`, a colour of a tree with hash `h`, is in `biome`: leaves turn
+/// in autumn, each tree its own way, and in the taiga snow lies on them.
+fn dressed(biome: Biome, h: u64, c: Colour) -> Colour {
+    let leaf = [colour::LEAF_DARK, colour::LEAF, colour::LEAF_LIGHT]
+        .iter()
+        .position(|&l| l == c);
+    match (biome, leaf) {
+        (Biome::Autumn, Some(k)) => {
+            const TURNED: [[Colour; 3]; 4] = [
+                [colour::LEAF_RED, colour::LEAF_ORANGE, colour::LEAF_ORANGE],
+                [
+                    colour::LEAF_ORANGE,
+                    colour::LEAF_YELLOW,
+                    colour::LEAF_YELLOW,
+                ],
+                [
+                    colour::LEAF_YELLOW,
+                    colour::LEAF_ORANGE,
+                    colour::LEAF_YELLOW,
+                ],
+                [colour::LEAF_RED, colour::LEAF_RED, colour::LEAF_CORAL],
+            ];
+            TURNED[(rnd(h, 900) % 4) as usize][k]
+        }
+        (Biome::Taiga, Some(1)) => colour::SNOW,
+        _ => c,
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -265,9 +310,13 @@ fn tree(
             let (x, z, w, d) = buttress(&mut r, tx, ground, tz, side, h);
             let level = (0..d)
                 .all(|j| (0..w).all(|i| column_top(wg, x + i * STUD, z + j * STUD) <= ground))
-                && (0..d)
-                    .flat_map(|j| (0..w).map(move |i| (i, j)))
-                    .any(|(i, j)| column_top(wg, x + i * STUD, z + j * STUD) == ground);
+                // Both halves of it standing on something.
+                && [(0, 0), (w - 2, d - 2)].iter().all(|&(a, b)| {
+                    (0..4).any(|k| {
+                        let (i, j) = (a + k % 2, b + k / 2);
+                        column_top(wg, x + i * STUD, z + j * STUD) == ground
+                    })
+                });
             if level && clear(wg, &r.out) {
                 b.out.extend(r.out);
                 used.push((x, z, w, d));
@@ -590,6 +639,22 @@ fn undergrowth(wg: &WorldGen, biome: Biome, h: u64, taken: &mut Taken, out: &mut
                 ("plant", 1, colour::GREEN),
                 ("flower", 1, colour::WHITE),
                 ("bush", 2, colour::DARK_GREEN),
+            ],
+        ),
+        Biome::Autumn => (
+            10,
+            &[
+                ("fern", 2, colour::ORANGE),
+                ("plant", 1, colour::DARK_TAN),
+                ("flower", 1, colour::RED),
+                ("bush", 2, colour::DARK_RED),
+            ],
+        ),
+        Biome::Taiga => (
+            5,
+            &[
+                ("fern", 2, colour::DARK_GREEN),
+                ("plant", 1, colour::DARK_TAN),
             ],
         ),
         Biome::Jungle => (

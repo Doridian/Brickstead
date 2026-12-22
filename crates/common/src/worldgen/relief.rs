@@ -318,7 +318,16 @@ fn snow_line(seed: u64, x: i64, z: i64) -> f64 {
 pub fn strata(biome: Biome, x: i64, y: i64, z: i64) -> Colour {
     let band = (y + (x * 3 + z * 5).div_euclid(64)).div_euclid(2 * COURSE);
     let pick = mix(band as u64 ^ 0x5717_a7a0) % 16;
-    if biome == Biome::Desert {
+    if biome == Biome::Badlands {
+        match pick {
+            0..6 => colour::RED_SAND,
+            6..9 => colour::REDDISH_BROWN,
+            9..12 => colour::ORANGE,
+            12..14 => colour::SANDSTONE,
+            14 => colour::CREAM,
+            _ => colour::DARK_RED,
+        }
+    } else if biome == Biome::Desert {
         match pick {
             0..6 => colour::SANDSTONE,
             6..10 => colour::DARK_TAN,
@@ -360,14 +369,14 @@ pub fn paint(seed: u64, biome: Biome, x: i64, y: i64, z: i64, g: Ground) -> Opti
     }
     // Snow lies on the tops, but slides off faces; the higher, the
     // steeper the slopes it covers.
-    let line = snow_line(seed, x, z) + if biome == Biome::Desert { 700.0 } else { 0.0 };
+    let line = snow_line(seed, x, z) + if biome.sandy() { 700.0 } else { 0.0 };
     let above = g.surface as f64 - line;
     let holds = (3 * COURSE) as f64 + (above / 8.0).clamp(0.0, (6 * COURSE) as f64);
-    let snowy = (biome == Biome::Snowy || above >= 0.0) && (g.steep as f64) <= holds;
+    let snowy = (biome.frozen() || above >= 0.0) && (g.steep as f64) <= holds;
     if snowy && g.depth < super::GRASS_DEPTH {
         return Some(colour::SNOW);
     }
-    if biome == Biome::Snowy && !g.rocky {
+    if biome.frozen() && !g.rocky {
         return None;
     }
     Some(strata(biome, x, y, z))

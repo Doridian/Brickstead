@@ -2,7 +2,8 @@
 //! and changes as it goes, the same for every player at the same time.
 //! Fronts of cloud a kilometre or two across pass over in minutes; the
 //! wettest parts of them rain, and the wettest of those storm. Wet
-//! climates see more of it and deserts hardly any. Where it's cold the
+//! climates see more of it and deserts hardly any: what would storm there
+//! raises the sand instead ([`sand`]). Where it's cold the
 //! rain falls as snow ([`snow`]), and a storm is a snowstorm.
 //!
 //! The server keeps the clock (`ServerMsg::Weather`) and can force one
@@ -19,6 +20,8 @@ pub enum Weather {
     Storm,
     /// A storm of snow, whatever the climate.
     Snowstorm,
+    /// Sand blowing, whatever the climate.
+    Sandstorm,
 }
 
 /// How the weather looks at a place: how much of the sky is cloud (0 to
@@ -44,18 +47,39 @@ fn smoothstep(e0: f64, e1: f64, x: f64) -> f64 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// How wet the weather is at (x, z) at `secs` on the weather clock,
-/// roughly -1 to 1.
-pub fn wetness(seed: u64, x: f64, z: f64, secs: f64) -> f64 {
+/// The fronts passing (x, z) at `secs`, whatever the climate.
+fn front(seed: u64, x: f64, z: f64, secs: f64) -> f64 {
     let (x, z) = (x - WIND.0 * secs, z - WIND.1 * secs);
     let a = secs / EVOLVE;
     let k = a.floor();
     let f = smoothstep(0.0, 1.0, a - k);
     let field = |n: f64| fbm2(mix(seed ^ SALT ^ (n as i64 as u64)), x, z, FRONT);
-    let w = field(k) * (1.0 - f) + field(k + 1.0) * f;
-    let (t, m) = climate(seed, x + WIND.0 * secs, z + WIND.1 * secs);
-    let dry = if t > 0.3 && m < 0.0 { 0.45 } else { 0.0 };
-    w + 0.3 * m - dry
+    field(k) * (1.0 - f) + field(k + 1.0) * f
+}
+
+/// How far into the hot dry lands a climate is, 0 to 1.
+fn parched((t, m): (f64, f64)) -> f64 {
+    smoothstep(0.12, 0.19, t) * smoothstep(0.02, -0.05, m)
+}
+
+/// How wet the weather is at (x, z) at `secs` on the weather clock,
+/// roughly -1 to 1.
+pub fn wetness(seed: u64, x: f64, z: f64, secs: f64) -> f64 {
+    let c = climate(seed, x, z);
+    front(seed, x, z, secs) + 0.3 * c.1 - 0.45 * parched(c)
+}
+
+/// How hard sand blows at (x, z) at `secs` (0 to 1), unless the weather's
+/// `forced`.
+pub fn sand(seed: u64, x: f64, z: f64, secs: f64, forced: Option<Weather>) -> f32 {
+    if let Some(w) = forced {
+        return (w == Weather::Sandstorm) as u8 as f32;
+    }
+    let dry = parched(climate(seed, x, z));
+    if dry <= 0.0 {
+        return 0.0;
+    }
+    (dry * smoothstep(0.28, 0.4, front(seed, x, z, secs))) as f32
 }
 
 /// The weather at (x, z) at `secs`, unless it's `forced`.
@@ -87,12 +111,13 @@ pub fn snow(seed: u64, p: glam::DVec3, forced: Option<Weather>) -> f32 {
 }
 
 impl Weather {
-    pub const ALL: [Weather; 5] = [
+    pub const ALL: [Weather; 6] = [
         Self::Clear,
         Self::Cloudy,
         Self::Rain,
         Self::Storm,
         Self::Snowstorm,
+        Self::Sandstorm,
     ];
 
     pub fn name(self) -> &'static str {
@@ -102,6 +127,7 @@ impl Weather {
             Self::Rain => "rain",
             Self::Storm => "storm",
             Self::Snowstorm => "snowstorm",
+            Self::Sandstorm => "sandstorm",
         }
     }
 
@@ -114,6 +140,7 @@ impl Weather {
         let (cover, rain, storm) = match self {
             Self::Clear => (0.15, 0.0, 0.0),
             Self::Cloudy => (0.7, 0.0, 0.0),
+            Self::Sandstorm => (0.4, 0.0, 0.0),
             Self::Rain => (0.92, 0.7, 0.0),
             Self::Storm | Self::Snowstorm => (1.0, 1.0, 1.0),
         };
@@ -121,9 +148,11 @@ impl Weather {
     }
 
     /// What the weather looks like as a kind, where `snow` of the rain
-    /// falls as snow.
-    pub fn of(look: Look, snow: f32) -> Self {
-        if look.storm > 0.5 && snow > 0.5 {
+    /// falls as snow and `sand` is how hard sand blows.
+    pub fn of(look: Look, snow: f32, sand: f32) -> Self {
+        if sand > 0.4 {
+            Self::Sandstorm
+        } else if look.storm > 0.5 && snow > 0.5 {
             Self::Snowstorm
         } else if look.storm > 0.5 {
             Self::Storm
@@ -164,7 +193,11 @@ mod tests {
                 let (x, z) = (i as f64 * 37_000.0, j as f64 * 41_000.0);
                 for t in [0.0, 900.0, 4000.0] {
                     *count
-                        .entry(Weather::of(at(7, x, z, t, None), 0.0))
+                        .entry(Weather::of(
+                            at(7, x, z, t, None),
+                            0.0,
+                            sand(7, x, z, t, None),
+                        ))
                         .or_insert(0) += 1;
                     n += 1;
                 }
@@ -178,6 +211,7 @@ mod tests {
         assert!(share(Weather::Clear) > 0.2, "{count:?}");
         assert!(share(Weather::Rain) > 0.06, "{count:?}");
         assert!(share(Weather::Storm) > 0.015, "{count:?}");
+        assert!(share(Weather::Sandstorm) > 0.004, "{count:?}");
         // A place's weather changes, slowly: a minute later it's nearly
         // the same.
         let a = wetness(7, 1000.0, 2000.0, 100.0);
@@ -190,7 +224,8 @@ mod tests {
         for w in Weather::ALL {
             assert_eq!(Weather::by_name(w.name()), Some(w));
             let snow = snow(7, glam::DVec3::ZERO, Some(w));
-            assert_eq!(Weather::of(w.look(), snow), w);
+            let sand = sand(7, 0.0, 0.0, 0.0, Some(w));
+            assert_eq!(Weather::of(w.look(), snow, sand), w);
         }
     }
 }

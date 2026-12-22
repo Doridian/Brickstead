@@ -70,7 +70,7 @@ fn vs_main(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Pr
     if snow {
         let side = normalize(cross(vec3(0.0, 1.0, 0.0), rel));
         let up = normalize(cross(rel, side));
-        let size = FLAKE + dist * 0.002;
+        let size = (FLAKE + dist * 0.002) * mix(1.0, 0.55, g.wet.w);
         pos = rel + (side * (corner.x - 0.5) + up * (corner.y - 0.5)) * size;
         if g.wet.z > 0.0 {
             // Drawn out along the wind.
@@ -97,7 +97,9 @@ fn fs_main(in: PrecipOut) -> @location(0) vec4<f32> {
     if in.kind_fade.x > 0.5 {
         let d = length(in.uv * 2.0 - 1.0);
         let a = (1.0 - smoothstep(0.4, 1.0, d)) * 0.9 * in.kind_fade.y;
-        return vec4(light * 1.3 + vec3(0.05), a);
+        // Sand's finer and darker.
+        let c = mix(vec3(1.0), vec3(0.80, 0.55, 0.32), g.wet.w);
+        return vec4((light * 1.3 + vec3(0.05)) * c, a * mix(1.0, 0.7, g.wet.w));
     }
     let across = 1.0 - abs(in.uv.x * 2.0 - 1.0);
     let along = sin(in.uv.y * 3.14159);

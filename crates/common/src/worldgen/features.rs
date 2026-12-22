@@ -339,8 +339,44 @@ pub fn feature(wg: &WorldGen, cx: i64, cz: i64) -> Option<Vec<Piece>> {
             }
             _ => return None,
         },
+        Biome::Arctic => match roll {
+            0..22 => spikes(wg, &mut b, spot(4, 2), h, colour::ICE)?,
+            22..30 => iceberg(wg, &mut b, spot(8, 2), h)?,
+            30..34 => igloo(wg, &mut b, spot(14, 2))?,
+            34..36 => snowman(wg, &mut b, spot(2, 2))?,
+            _ => return None,
+        },
+        Biome::Badlands => match roll {
+            0..26 => pillar(wg, &mut b, spot(6, 2), h)?,
+            26..38 => {
+                let (x, z) = spot(1, 2);
+                b.put("plant", x, column_top(wg, x, z), z, 0, colour::DARK_TAN);
+            }
+            38..46 => cactus(wg, &mut b, spot(2, 2), h)?,
+            _ => return None,
+        },
+        Biome::Steppe => match roll {
+            // Boulders, and dry bushes.
+            0..6 => {
+                let (x, z) = spot(4, 2);
+                let g = flat(wg, x, z, 4, 4, PLATE)?;
+                b.put("brick_4x4", x, g, z, 0, colour::ROCK);
+                b.put("brick_2x2", x + STUD, g + COURSE, z, 0, colour::ROCK_LIGHT);
+            }
+            6..26 => {
+                let (x, z) = spot(2, 2);
+                let g = flat(wg, x, z, 2, 2, PLATE)?;
+                b.put("brick_2x2", x, g, z, 0, colour::DARK_TAN);
+                b.put("plant", x + STUD, g + COURSE, z, 0, colour::DARK_TAN);
+            }
+            _ => return None,
+        },
+        // Flowers are most of it (`structures`, `cover`).
+        Biome::Meadow => return None,
         // Groves fill these (`groves`).
-        Biome::Forest | Biome::Jungle | Biome::Rainforest => return None,
+        Biome::Forest | Biome::Jungle | Biome::Rainforest | Biome::Taiga | Biome::Autumn => {
+            return None;
+        }
     }
     clear_of_ground(wg, s, &b.out).then_some(b.out)
 }
@@ -494,6 +530,50 @@ fn spikes(wg: &WorldGen, b: &mut Build, (x, z): (i64, i64), h: u64, colour: Colo
             );
         }
     }
+    Some(())
+}
+
+/// A block of ice left lying, as tall as a house, stepped and lopsided.
+fn iceberg(wg: &WorldGen, b: &mut Build, (x, z): (i64, i64), h: u64) -> Option<()> {
+    let g = flat(wg, x, z, 8, 8, 2 * PLATE)?;
+    let n = 2 + (h >> 20) as i64 % 3;
+    for k in 0..n {
+        b.put("brick_8x8", x, g + k * COURSE, z, 0, colour::ICE);
+    }
+    let (i, j) = ((h >> 24) as i64 % 5, (h >> 28) as i64 % 5);
+    let mut y = g + n * COURSE;
+    for _ in 0..1 + (h >> 32) as i64 % 3 {
+        b.put("brick_4x4", x + i * STUD, y, z + j * STUD, 0, colour::ICE);
+        y += COURSE;
+    }
+    b.put("plate_4x4", x + i * STUD, y, z + j * STUD, 0, colour::SNOW);
+    Some(())
+}
+
+/// A pillar the wind has left standing, in the bands of the rock around,
+/// with a harder cap wider than its neck.
+fn pillar(wg: &WorldGen, b: &mut Build, (x, z): (i64, i64), h: u64) -> Option<()> {
+    let g = flat(wg, x, z, 6, 6, 2 * PLATE)?;
+    let band = |y: i64| super::relief::strata(Biome::Badlands, x, y, z);
+    b.put("brick_6x6", x, g, z, 0, band(g));
+    let mut y = g + COURSE;
+    for _ in 0..4 + (h >> 20) as i64 % 9 {
+        b.put("brick_4x4", x + STUD, y, z + STUD, 0, band(y));
+        y += COURSE;
+    }
+    if h >> 30 & 1 == 0 {
+        b.put("brick_2x2", x + 2 * STUD, y, z + 2 * STUD, 0, band(y));
+        y += COURSE;
+    }
+    b.put("brick_6x6", x, y, z, 0, colour::REDDISH_BROWN);
+    b.put(
+        "plate_4x4",
+        x + STUD,
+        y + COURSE,
+        z + STUD,
+        0,
+        colour::RED_SAND,
+    );
     Some(())
 }
 

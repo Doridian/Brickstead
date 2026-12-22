@@ -469,8 +469,7 @@ pub fn mesh_section_with(
         for (&(face, plane), side) in planes {
             if n == 1 && face == 2 {
                 let y = origin.y + plane as i64;
-                let mut share =
-                    |c: [(i32, i32); 4]| top_bits(&mut shares, reg, world, origin, y, c);
+                let mut share = |c: [(i32, i32); 4]| top_bits(&mut shares, world, origin, y, c);
                 // Whether the water drops away past a top's edge: a wall of
                 // it goes down from there (`Drops`).
                 let drops = |bit: u8, edge: i32, lo: i32, hi: i32| {
@@ -924,13 +923,13 @@ struct Shares {
 impl Shares {
     /// The share at world (x, z) on a water surface at height `y`, in
     /// sixteenths (0 to 15).
-    fn at(&mut self, reg: &ShapeRegistry, world: &World, y: i64, x: i64, z: i64) -> u8 {
+    fn at(&mut self, world: &World, y: i64, x: i64, z: i64) -> u8 {
         let cells = &mut self.cells;
         let corners = &mut self.corners;
         let mut cell = |cx: i64, cz: i64| {
             *cells
                 .entry((cx, cz, y))
-                .or_insert_with(|| cell_share(reg, world, y, cx, cz))
+                .or_insert_with(|| cell_share(world, y, cx, cz))
         };
         let share = swell::share_at(
             |gx, gz| {
@@ -964,7 +963,6 @@ pub static RIVER_SEED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU
 /// shader reads its current from `water::Currents`.
 fn top_bits(
     shares: &mut Shares,
-    reg: &ShapeRegistry,
     world: &World,
     origin: I64Vec3,
     y: i64,
@@ -976,7 +974,7 @@ fn top_bits(
             .iter()
             .enumerate()
             .map(|(k, &(u, v))| {
-                let s = shares.at(reg, world, y, origin.x + v as i64, origin.z + u as i64);
+                let s = shares.at(world, y, origin.x + v as i64, origin.z + u as i64);
                 ((s as u32 * 7 + 7) / 15) << (3 * k)
             })
             .sum();
@@ -1002,7 +1000,7 @@ fn top_bits(
 /// A swell cell's share (cell `(cx, cz)` of a surface at height `y`): by
 /// how deep the water under each of its stud columns is, none where one
 /// isn't water just under the surface.
-fn cell_share(_reg: &ShapeRegistry, world: &World, y: i64, cx: i64, cz: i64) -> f64 {
+pub(crate) fn cell_share(world: &World, y: i64, cx: i64, cz: i64) -> f64 {
     use superbrick_common::water::Q;
     let n = swell::CELL / UNITS_PER_STUD as i64;
     let full = swell::FULL_DEPTH as i64;

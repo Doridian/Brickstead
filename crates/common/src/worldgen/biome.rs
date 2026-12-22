@@ -1,8 +1,10 @@
 //! Biomes and the shape of the land (§10): continents and oceans, and per
 //! place a climate that picks what the ground is made of and what grows.
 //!
-//! Climate is two smooth noises, temperature and moisture, over a few
-//! kilometres. Oceans come from a third, even slower, "continent" noise:
+//! Climate is two smooth noises, temperature and moisture, over half a
+//! kilometre and more, so a desert or a forest is somewhere to travel
+//! through; a third, variety, picks between biomes the same climate suits.
+//! Round the origin it's always mild. Oceans come from a third, even slower, "continent" noise:
 //! where it dips, the land sinks to a deep sea floor, with shallow shelves
 //! along the coasts. The land around the world's origin is always land.
 
@@ -31,6 +33,81 @@ pub enum Biome {
     /// Warm and wettest: giants with buttress roots towering over a
     /// lower canopy, on dark, fern-covered ground.
     Rainforest,
+    /// Coldest: bare snow and ice, spikes of it, igloos.
+    Arctic,
+    /// Cold and wetter: woods of snowy spruces.
+    Taiga,
+    /// Woods as [`Self::Forest`]'s, in red, orange and yellow.
+    Autumn,
+    /// Temperate: hardly a tree, but flowers everywhere.
+    Meadow,
+    /// Dry: tall yellow grass to the horizon.
+    Steppe,
+    /// Hot and dry: red sand, and pillars of banded rock.
+    Badlands,
+}
+
+impl Biome {
+    pub const ALL: [Biome; 14] = [
+        Self::Temperate,
+        Self::Desert,
+        Self::Snowy,
+        Self::Tropical,
+        Self::Magical,
+        Self::Forest,
+        Self::Jungle,
+        Self::Rainforest,
+        Self::Arctic,
+        Self::Taiga,
+        Self::Autumn,
+        Self::Meadow,
+        Self::Steppe,
+        Self::Badlands,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Temperate => "hills",
+            Self::Desert => "desert",
+            Self::Snowy => "snow",
+            Self::Tropical => "tropics",
+            Self::Magical => "magic",
+            Self::Forest => "forest",
+            Self::Jungle => "jungle",
+            Self::Rainforest => "rainforest",
+            Self::Arctic => "arctic",
+            Self::Taiga => "taiga",
+            Self::Autumn => "autumn",
+            Self::Meadow => "meadow",
+            Self::Steppe => "steppe",
+            Self::Badlands => "badlands",
+        }
+    }
+
+    pub fn by_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|b| b.name() == name)
+    }
+
+    /// Whether snow lies there and the sea freezes over.
+    pub fn frozen(self) -> bool {
+        matches!(self, Self::Snowy | Self::Arctic | Self::Taiga)
+    }
+
+    /// Whether it's all sand.
+    pub fn sandy(self) -> bool {
+        matches!(self, Self::Desert | Self::Badlands)
+    }
+
+    /// The older biome whose way of building its towns have.
+    pub fn builds_as(self) -> Self {
+        match self {
+            Self::Arctic | Self::Taiga => Self::Snowy,
+            Self::Autumn => Self::Forest,
+            Self::Meadow | Self::Steppe => Self::Temperate,
+            Self::Badlands => Self::Desert,
+            b => b,
+        }
+    }
 }
 
 const TEMP_SALT: u64 = 0x7e3b_0000_0000_0011;
@@ -38,10 +115,15 @@ const WET_SALT: u64 = 0x3e7d_0000_0000_0012;
 const CONTINENT_SALT: u64 = 0xc0a7_0000_0000_0013;
 const FLOOR_SALT: u64 = 0xf1a0_0000_0000_0014;
 const BLEND_SALT: u64 = 0xb1e4_0000_0000_0016;
-const MAGIC_SALT: u64 = 0x3a61_0000_0000_0015;
 
-/// Climate octaves: big, gentle regions.
-const CLIMATE: &[(f64, f64)] = &[(8000.0, 1.0), (2500.0, 0.35)];
+const VARIETY_SALT: u64 = 0x7a21_0000_0000_0017;
+
+/// Climate octaves: big, gentle regions, their borders winding a little.
+const CLIMATE: &[(f64, f64)] = &[(56_000.0, 1.0), (15_000.0, 0.22), (4000.0, 0.05)];
+/// Variety's.
+const VARIETY: &[(f64, f64)] = &[(38_000.0, 1.0), (9000.0, 0.2)];
+/// Within this many units of the origin the climate turns mild.
+const MILD: f64 = 22_000.0;
 const CONTINENT: &[(f64, f64)] = &[(36000.0, 1.0), (11000.0, 0.45), (3000.0, 0.12)];
 /// The deep sea floor, in units, and how much it rolls.
 pub const OCEAN_FLOOR: f64 = -1100.0;
@@ -116,61 +198,110 @@ fn land_relief(seed: u64, x: f64, z: f64, wild: f64) -> Relief {
 
 /// Temperature and moisture at (x, z), each roughly -1..1.
 pub fn climate(seed: u64, x: f64, z: f64) -> (f64, f64) {
+    let home = (1.0 - (x * x + z * z) / (MILD * MILD)).max(0.0);
+    let far = 1.0 - home * home;
     (
-        fbm2(mix(seed ^ TEMP_SALT), x, z, CLIMATE),
-        fbm2(mix(seed ^ WET_SALT), x, z, CLIMATE),
+        fbm2(mix(seed ^ TEMP_SALT), x, z, CLIMATE) * far,
+        fbm2(mix(seed ^ WET_SALT), x, z, CLIMATE) * far,
     )
+}
+
+/// What picks between biomes of the same climate, roughly -1..1.
+fn variety(seed: u64, x: f64, z: f64) -> f64 {
+    fbm2(mix(seed ^ VARIETY_SALT), x, z, VARIETY)
 }
 
 /// The biome by the climate alone, with clean borders: for what has to be
 /// whole (ice on the water).
 pub fn biome(seed: u64, x: f64, z: f64) -> Biome {
     let (t, m) = climate(seed, x, z);
-    of_climate(seed, x, z, t, m)
+    of_climate(t, m, variety(seed, x, z))
 }
 
 /// How far (in climate) biomes run into each other: their borders wander
 /// by the first two, and by the last each stud there is of one or the
 /// other by chance, evenly from all of one to all of the other.
-const WANDER: [(f64, f64); 2] = [(520.0, 0.055), (140.0, 0.035)];
-const MINGLE: f64 = 0.045;
+const WANDER: [(f64, f64); 2] = [(1400.0, 0.012), (300.0, 0.008)];
+const MINGLE: f64 = 0.012;
 
 /// The biome as the ground and what grows on it have it: blended at the
 /// borders.
 pub fn blended(seed: u64, x: f64, z: f64) -> Biome {
     let (mut t, mut m) = climate(seed, x, z);
+    let mut v = variety(seed, x, z);
     let s = mix(seed ^ BLEND_SALT);
     for (k, (size, by)) in WANDER.into_iter().enumerate() {
         let s = s.wrapping_add(2 * k as u64);
         t += by * gradient2(mix(s), x / size, z / size);
-        m += by * gradient2(mix(s + 1), x / size, z / size);
+        let w = by * gradient2(mix(s + 1), x / size, z / size);
+        m += w;
+        v += w;
     }
     // (Even chances, less often far from the middle.)
     let h = hash2(s, x.floor() as i64, z.floor() as i64);
     let part = |k: u32| (h >> (16 * k) & 0xffff) as f64 / 65535.0;
     t += MINGLE * (part(0) - part(1));
-    m += MINGLE * (part(2) - part(3));
-    of_climate(seed, x, z, t, m)
+    let by = MINGLE * (part(2) - part(3));
+    m += by;
+    v += by;
+    of_climate(t, m, v)
 }
 
-fn of_climate(seed: u64, x: f64, z: f64, t: f64, m: f64) -> Biome {
-    if t < -0.28 {
-        Biome::Snowy
-    } else if t > 0.3 && m < 0.0 {
-        Biome::Desert
-    } else if t <= 0.3
-        && m > 0.35
-        && gradient2(mix(seed ^ MAGIC_SALT), x / 3000.0, z / 3000.0) > 0.1
-    {
-        Biome::Magical
-    } else if t > 0.2 && m > 0.3 {
+/// The nearest place to (x, z) well inside `want`, on land, looking out
+/// some kilometres.
+pub fn nearest(seed: u64, x: f64, z: f64, want: Biome) -> Option<(f64, f64)> {
+    const STEP: f64 = 1500.0;
+    const IN: f64 = 1000.0;
+    let is = |x: f64, z: f64| biome(seed, x, z) == want;
+    (0..400i64).find_map(|r| {
+        let far = r as f64 * STEP;
+        let n = (r * 6).max(1);
+        (0..n)
+            .map(|k| {
+                let a = k as f64 / n as f64 * std::f64::consts::TAU;
+                (x + far * a.cos(), z + far * a.sin())
+            })
+            .find(|&(x, z)| {
+                is(x, z)
+                    && is(x + IN, z)
+                    && is(x - IN, z)
+                    && is(x, z + IN)
+                    && is(x, z - IN)
+                    && oceanness(seed, x, z) < 0.1
+            })
+    })
+}
+
+/// The biome of temperature `t`, moisture `m` and variety `v`.
+fn of_climate(t: f64, m: f64, v: f64) -> Biome {
+    if t < -0.38 {
+        Biome::Arctic
+    } else if t < -0.2 {
+        if m > 0.04 { Biome::Taiga } else { Biome::Snowy }
+    } else if t > 0.2 && m > 0.24 {
         Biome::Rainforest
-    } else if t > 0.2 && m > 0.12 {
+    } else if t > 0.2 && m > 0.1 {
         Biome::Jungle
-    } else if t > 0.3 {
+    } else if t > 0.15 && m < -0.02 {
+        if v > 0.16 {
+            Biome::Badlands
+        } else {
+            Biome::Desert
+        }
+    } else if t > 0.2 {
         Biome::Tropical
-    } else if m > 0.05 {
-        Biome::Forest
+    } else if m > 0.16 && v > 0.24 {
+        Biome::Magical
+    } else if m > 0.06 {
+        if v < -0.1 && t < 0.12 {
+            Biome::Autumn
+        } else {
+            Biome::Forest
+        }
+    } else if m < -0.16 || (t > 0.08 && m < -0.02) {
+        Biome::Steppe
+    } else if v > 0.06 {
+        Biome::Meadow
     } else {
         Biome::Temperate
     }
@@ -198,25 +329,26 @@ pub fn ground(biome: Biome, surface: i64, depth: i64) -> Colour {
                 colour::SANDSTONE
             }
         }
+        Biome::Badlands if depth < 2 * GRASS_DEPTH => colour::RED_SAND,
         _ if depth < GRASS_DEPTH => {
             if deep_sea {
                 colour::SAND_GREEN
             } else if beach {
-                if biome == Biome::Snowy && surface >= SEA_LEVEL {
+                if biome.frozen() && surface >= SEA_LEVEL {
                     colour::SNOW
                 } else {
                     colour::SAND
                 }
             } else {
                 match biome {
-                    Biome::Snowy => colour::SNOW,
+                    b if b.frozen() => colour::SNOW,
                     Biome::Magical => colour::TURF_PALE,
                     Biome::Rainforest => colour::TURF_DARK,
+                    Biome::Steppe => colour::TURF_DRY,
                     _ => colour::TURF,
                 }
             }
         }
-        Biome::Snowy if depth < 2 * GRASS_DEPTH && !beach => colour::SOIL,
         _ => colour::SOIL,
     }
 }
@@ -228,7 +360,7 @@ pub fn top_colour(seed: u64, x: i64, z: i64, h: i64, rock: bool) -> Colour {
         return c;
     }
     if h < SEA_LEVEL {
-        return if biome(seed, x as f64, z as f64) == Biome::Snowy {
+        return if biome(seed, x as f64, z as f64).frozen() {
             colour::ICE
         } else {
             colour::WATER
@@ -237,4 +369,32 @@ pub fn top_colour(seed: u64, x: i64, z: i64, h: i64, rock: bool) -> Colour {
     let b = blended(seed, x as f64, z as f64);
     let rock = rock || h >= relief::ROCK_LINE;
     relief::top_colour(seed, b, x, z, h, rock).unwrap_or_else(|| ground(b, h, 0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every biome is there to be found, big enough to travel through, and
+    /// home is mild.
+    #[test]
+    fn biomes_are_big_and_all_there() {
+        for seed in [1, 7, 55] {
+            assert!(!biome(seed, 0.0, 0.0).frozen() && !biome(seed, 0.0, 0.0).sandy());
+            for b in Biome::ALL {
+                assert_eq!(Biome::by_name(b.name()), Some(b));
+                let (x, z) = nearest(seed, 0.0, 0.0, b).unwrap_or_else(|| panic!("{seed} {b:?}"));
+                assert_eq!(biome(seed, x, z), b);
+            }
+            // Going straight on, how often the biome changes.
+            let (mut changes, mut last) = (0, None);
+            for i in 0..4000 {
+                let now = biome(seed, i as f64 * 500.0, 70_000.0);
+                changes += (last.is_some() && last != Some(now)) as u32;
+                last = Some(now);
+            }
+            let mean = 2_000_000.0 / changes.max(1) as f64;
+            assert!(mean > 7000.0, "{seed}: a new one every {mean}");
+        }
+    }
 }

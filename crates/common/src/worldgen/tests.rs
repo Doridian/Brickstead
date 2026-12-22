@@ -71,9 +71,9 @@ fn golden() {
         let pos = SectionPos::containing(p);
         hash ^= fnv1a(&blob(&reg, &wg, pos)).rotate_left(11 + k as u32);
     }
-    assert_eq!(GEN_VERSION, 39);
+    assert_eq!(GEN_VERSION, 40);
     assert_eq!(
-        hash, 0x2aa4_49cd_5935_cd09,
+        hash, 0x6920_44fa_b54f_90b0,
         "worldgen output changed: {hash:#x}"
     );
 }
@@ -468,6 +468,8 @@ fn every_biome_has_its_features() {
                 (2, t) => (r - t, r),
                 (_, t) => (-r, r - t),
             };
+            // (Far apart: biomes are big.)
+            let (cx, cz) = (cx * 5, cz * 5);
             let (x, z) = (cx * structures::CELL, cz * structures::CELL);
             biomes.insert(wg.biome(x, z));
             let grove = groves::grove(&wg, cx, cz);
@@ -482,12 +484,16 @@ fn every_biome_has_its_features() {
                     found[i] = Some((x + structures::CELL / 2, z + structures::CELL / 2));
                 }
             }
-            if found.iter().all(Option::is_some) && biomes.len() == 8 {
+            if found.iter().all(Option::is_some) && biomes.len() == Biome::ALL.len() {
                 break 'search;
             }
         }
     }
-    assert_eq!(biomes.len(), 8, "only these biomes: {biomes:?}");
+    assert_eq!(
+        biomes.len(),
+        Biome::ALL.len(),
+        "only these biomes: {biomes:?}"
+    );
     for (i, at) in found.iter().enumerate() {
         let (x, z) = at.unwrap_or_else(|| panic!("no {}", wanted[i].2));
         let (world, bottom) = build_around(&reg, &wg, x, z);
@@ -1097,7 +1103,8 @@ fn woods_are_dense() {
     let mut count = std::collections::HashMap::<Biome, (usize, usize)>::new();
     for j in -50..50i64 {
         for i in -50..50i64 {
-            let (x, z) = (i * structures::CELL, j * structures::CELL);
+            // (Far apart: biomes are big.)
+            let (x, z) = (i * 13 * structures::CELL, j * 13 * structures::CELL);
             let b = wg.biome(x + structures::CELL / 2, z + structures::CELL / 2);
             let mut trees = 0;
             trees_in(&wg, (x, x + 1), (z, z + 1), |_| trees += 1);
@@ -1111,7 +1118,13 @@ fn woods_are_dense() {
         trees as f64 / cells as f64
     };
     let open = density(Biome::Temperate);
-    for b in [Biome::Forest, Biome::Jungle, Biome::Rainforest] {
+    for b in [
+        Biome::Forest,
+        Biome::Jungle,
+        Biome::Rainforest,
+        Biome::Taiga,
+        Biome::Autumn,
+    ] {
         assert!(density(b) > 5.0 * open, "{b:?}: {} vs {open}", density(b));
     }
 }

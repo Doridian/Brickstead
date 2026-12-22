@@ -3,7 +3,7 @@
 
 use glam::{DVec3, I64Vec3};
 use superbrick_common::lattice::WorldBox;
-use superbrick_common::swell::Sea;
+use superbrick_common::swell::{self, Sea};
 use superbrick_common::water::Fluid;
 use superbrick_common::worldgen::SEA_LEVEL;
 
@@ -45,9 +45,16 @@ pub struct Surface {
 }
 
 impl Surface {
+    /// How much of the swell the sea has at (x, z) in `terrain`.
+    fn part(&self, terrain: &Terrain, x: f64, z: f64) -> f64 {
+        let cell = |cx, cz| crate::mesh::cell_share(terrain.world(), SEA_LEVEL, cx, cz);
+        let corner = |gx, gz| swell::corner(cell, gx, gz);
+        self.sea.part(swell::share_at(corner, x, z))
+    }
+
     /// How far (units) the sea stands over its level at (x, z).
-    pub fn rise(&self, x: f64, z: f64) -> f64 {
-        self.sea.height(x, z, self.secs) + self.wake
+    fn rise(&self, terrain: &Terrain, x: f64, z: f64) -> f64 {
+        self.part(terrain, x, z) * self.sea.height(x, z, self.secs) + self.wake
     }
 
     /// The most it can stand over or under it.
@@ -66,7 +73,7 @@ pub fn fluid(terrain: &Terrain, b: Aabb) -> Option<Fluid> {
         .surface
         .filter(|s| b.min.y < level + s.most() && b.max.y > level - s.most());
     let most = sea.map_or(0.0, |s| s.most() + 1.0);
-    let rise = sea.map_or(0.0, |s| s.rise(mid.x, mid.z));
+    let rise = sea.map_or(0.0, |s| s.rise(terrain, mid.x, mid.z));
     let region = WorldBox {
         min: (b.min - DVec3::Y * most).floor().as_i64vec3(),
         max: (b.max + DVec3::Y * most).ceil().as_i64vec3(),
@@ -106,8 +113,8 @@ pub fn carried(terrain: &Terrain, p: DVec3) -> DVec3 {
     if !open || p.y > level + s.most() + stud {
         return DVec3::ZERO;
     }
-    let top = level + s.rise(p.x, p.z);
-    s.sea.motion(p.x, p.z, s.secs, top - p.y)
+    let top = level + s.rise(terrain, p.x, p.z);
+    s.part(terrain, p.x, p.z) * s.sea.motion(p.x, p.z, s.secs, top - p.y)
 }
 
 /// Move `b` by up to `delta`: vertically first, then along x and z, each
