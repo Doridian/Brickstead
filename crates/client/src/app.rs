@@ -1261,9 +1261,11 @@ impl App {
             yaw: self.camera.yaw,
             pitch: self.camera.pitch,
             fov_y: self.camera.fov_y,
+            roll: 0.0,
         };
         if self.view == View::First {
             view.pos += self.fly.gear.swayed();
+            view.roll = self.fly.gear.roll();
             return view;
         }
         let back = if self.session.riding().is_some() {
@@ -1465,6 +1467,9 @@ impl App {
         if self.fly.gear.hold(Some(tool)) && !self.tools_known.contains(&tool) {
             self.tools_known.push(tool);
             self.chat.push(tool.hint().into());
+        }
+        if let Some(why) = self.fly.gear.take_word() {
+            self.chat.push(why);
         }
     }
 
@@ -1955,6 +1960,9 @@ impl App {
             self.fly.shove(push);
         }
         self.take_tool(riding.is_some());
+        if riding.is_some() {
+            self.fly.stand();
+        }
         if riding.is_none() && self.session.is_playing() {
             let pad = self.pad_on_foot();
             self.fly.set_pad(pad);
@@ -1970,7 +1978,7 @@ impl App {
         let update = self.session.update(
             self.camera.pos,
             (self.camera.yaw, self.camera.pitch),
-            self.fly.gear.holding(),
+            (self.fly.gear.holding(), self.fly.posture()),
             |event| match event {
                 TerrainEvent::Upload(pos, mesh) => renderer.upload_section(pos, &mesh),
                 TerrainEvent::Remove(pos) => renderer.remove_section(pos),
@@ -2078,11 +2086,13 @@ impl App {
         let outside = self.view != View::First
             && self.view_camera().pos.distance(self.camera.pos) > VIEW_HIDE_FIGURE;
         let own = Stance {
-            eye: self.camera.pos,
+            // (Going down as smoothly as the view does.)
+            eye: self.camera.pos + DVec3::Y * self.fly.bend(),
             yaw: self.camera.yaw as f64,
             pitch: self.camera.pitch as f64,
             seated: riding.is_some(),
             holding: self.fly.gear.holding(),
+            posture: self.fly.posture(),
         };
         // The player's own is kept apart from the others' by its number,
         // which the server doesn't give out.
@@ -2205,6 +2215,7 @@ impl App {
                         None => log::warn!("no such tool"),
                     }
                 }
+                "LIE" => self.fly.lie(),
                 "USE" => self.fly.gear.toggle_button(false),
                 "USE2" => self.fly.gear.toggle_button(true),
                 "D" => self.debug = !self.debug,

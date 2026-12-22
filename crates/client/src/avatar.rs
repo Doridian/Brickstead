@@ -10,7 +10,7 @@ use std::f64::consts::{PI, TAU};
 
 use glam::{DQuat, DVec3, Vec3};
 use superbrick_common::colour as c;
-use superbrick_common::protocol::Holding;
+use superbrick_common::protocol::{Holding, Posture};
 use superbrick_common::shape::Colour;
 
 use crate::mesh::{FreeQuad, SectionMesh};
@@ -22,9 +22,6 @@ const FINE: f32 = 8.0;
 const MIDDLE: f32 = 512.0;
 /// The same in world units, for a part drawn at its own size.
 pub const MIDDLE_AT: f64 = (MIDDLE / FINE) as f64;
-
-/// The player's eye above the soles of its feet.
-pub const EYE: f64 = 50.0;
 
 /// The parts of a figure, each turning about its joint.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -688,6 +685,7 @@ pub struct Stance {
     pub seated: bool,
     /// The tool in its hand.
     pub holding: Holding,
+    pub posture: Posture,
 }
 
 /// How far (units) it goes in two steps.
@@ -717,6 +715,12 @@ pub struct Figure {
     /// How far it's on a wall by its picks, and hanging from a glider.
     climbing: f64,
     gliding: f64,
+    /// How far it's tipped over to the left there, turning.
+    bank: f64,
+    /// How far it's crouched, and lying down, and its eye over its feet.
+    crouched: f64,
+    prone: f64,
+    over: f64,
     /// Seconds, for breathing.
     time: f64,
     /// Where it was a moment ago, for the grass behind it.
@@ -741,6 +745,10 @@ impl Figure {
             sat: at.seated as u8 as f64,
             climbing: 0.0,
             gliding: 0.0,
+            bank: 0.0,
+            crouched: (at.posture == Posture::Crouched) as u8 as f64,
+            prone: (at.posture == Posture::Prone) as u8 as f64,
+            over: at.posture.eye(),
             time: 0.0,
             wake: at.eye,
         }
@@ -749,6 +757,7 @@ impl Figure {
     /// It's now `at`, `dt` seconds on.
     pub fn step(&mut self, at: Stance, dt: f64) {
         let moved = at.eye - self.at.eye;
+        let turned = wrapped(at.yaw - self.at.yaw);
         self.at = at;
         self.time = (self.time + dt) % 1000.0;
         if dt <= 0.0 {
@@ -762,8 +771,8 @@ impl Figure {
             self.velocity += (moved / dt - self.velocity) * ease;
         }
         let wall = match at.holding {
-            Holding::Picks(Some(p)) if !at.seated => Some((p - at.eye).with_y(0.0)),
-            _ => None,
+            _ if at.seated => None,
+            holding => holding.climbs().map(|p| (p - at.eye).with_y(0.0)),
         };
         let v = if at.seated || wall.is_some() {
             DVec3::ZERO
@@ -773,6 +782,14 @@ impl Figure {
         let towards =
             |x: &mut f64, to: f64, rate: f64| *x += (to - *x) * (1.0 - (-dt * rate).exp());
         let pace = v.with_y(0.0).length();
+        let is = |p: Posture| (at.posture == p && !at.seated) as u8 as f64;
+        towards(
+            &mut self.crouched,
+            is(Posture::Crouched),
+            crate::camera::BEND,
+        );
+        towards(&mut self.prone, is(Posture::Prone), crate::camera::BEND);
+        towards(&mut self.over, at.posture.eye(), crate::camera::BEND);
         towards(
             &mut self.swoop,
             ((v.length() - FLYING) / 500.0).clamp(0.0, 1.0),
@@ -787,6 +804,8 @@ impl Figure {
         towards(&mut self.climbing, wall.is_some() as u8 as f64, 12.0);
         let gliding = at.holding == Holding::Glider(true) && !at.seated;
         towards(&mut self.gliding, gliding as u8 as f64, 8.0);
+        let bank = (turned / dt * 0.6).clamp(-0.8, 0.8) * self.gliding;
+        towards(&mut self.bank, bank, 3.0);
         if let Some(wall) = wall {
             // To the wall, wherever it looks, and hand over hand as far as
             // it goes.
@@ -835,12 +854,29 @@ impl Figure {
         // each step, and sat on a seat rather than in it.
         let rise = 3.0 * s + (self.phase * 2.0 * TAU).cos() * 0.7 * self.stride * stand;
         let sprint = ((self.stride - 1.0) * 0.5).max(0.0);
-        let root = DQuat::from_rotation_y(self.body)
-            * DQuat::from_rotation_x(-(1.15 * fly + sprint) * stand);
-        let place = |p: DVec3| self.at.eye + root * (p - DVec3::Y * (EYE - rise));
-
         let x = DQuat::from_rotation_x;
         let z = DQuat::from_rotation_z;
+        let (low, flat) = (self.crouched * stand, self.prone * stand);
+        let root = DQuat::from_rotation_y(self.body)
+            * z(self.bank * stand)
+            * x(-(1.15 * fly + sprint) * stand);
+        // Crouched, it's down in a lunge, and bent forward from the hips;
+        // lying down, it's bent all the way. Its head stays where it is.
+        let lean = 0.85 * low + 1.45 * flat;
+        let waist = JOINTS[2].2;
+        let hip = DVec3::new(
+            0.0,
+            waist.y - 8.0 * low - 14.0 * flat,
+            (JOINTS[0].2.y - waist.y) * lean.sin(),
+        );
+        let place = |p: DVec3| {
+            let bent = if p.y > waist.y {
+                hip + x(-lean) * (p - waist)
+            } else {
+                hip + (p - waist)
+            };
+            self.at.eye + root * (bent - DVec3::Y * (self.over - rise))
+        };
         std::array::from_fn(|i| {
             let (part, side, joint) = JOINTS[i];
             let side = side as f64;
@@ -856,9 +892,9 @@ impl Figure {
                 }
                 Part::Torso => {
                     let twist = -0.12 * swing;
-                    DQuat::from_rotation_y(twist) * x(-0.05 * self.stride * stand)
+                    DQuat::from_rotation_y(twist) * x(-0.05 * self.stride * stand - lean)
                 }
-                Part::Hips => DQuat::from_rotation_y(0.1 * swing),
+                Part::Hips => DQuat::from_rotation_y(0.1 * swing) * x(-0.6 * lean),
                 Part::Arm => {
                     // Against its legs; out to its sides in the air, and to
                     // the wheel in a seat.
@@ -866,6 +902,10 @@ impl Figure {
                     let out = 0.05 + 0.02 * breath + 0.75 * air * (1.0 - fly) + 0.1 * fly;
                     let inward = 0.16 * s;
                     let free = z(side * (out * stand - inward)) * x(ahead);
+                    // Crawling, one before the other.
+                    let crawl = 1.75 - 0.5 * swing.clamp(-1.0, 1.0) * side;
+                    let free = free.slerp(x(0.35 - swing * side * 0.4), low);
+                    let free = free.slerp(z(side * 0.25) * x(crawl), flat);
                     // Up the wall by turns, or up to the glider's bar.
                     let reach = 2.45 + 0.4 * side * (self.phase * TAU).sin();
                     let free = free.slerp(x(reach), self.climbing * stand);
@@ -886,6 +926,11 @@ impl Figure {
                     // One bent more than the other off the ground.
                     let hang = air * (1.0 - fly) * if side > 0.0 { 0.5 } else { -0.25 };
                     let free = z(side * (0.02 + 0.12 * s)) * x(ahead + hang - 0.12 * fly);
+                    // One foot before it, one behind; or both behind.
+                    let lunge = if side > 0.0 { 1.15 } else { -1.35 } + 0.1 * swing * side;
+                    let free = free.slerp(z(side * 0.1) * x(lunge), low);
+                    let kick = 0.16 + 0.35 * (swing * side).max(0.0);
+                    let free = free.slerp(z(side * kick) * x(-1.5), flat);
                     // Feet against the wall, by turns too; trailing behind
                     // under a glider.
                     let step = 0.55 - 0.35 * side * (self.phase * TAU).sin();
@@ -915,13 +960,19 @@ impl Figure {
             let palm = DVec3::splat(MIDDLE_AT) + PALM * DVec3::new(side, 1.0, 1.0);
             (at + turned * palm, turned)
         });
-        crate::tools::show::in_hands(first, self.at.holding, hands, self.body, self.climbing)
+        crate::tools::show::in_hands(
+            first,
+            self.at.holding,
+            hands,
+            (self.body, self.bank),
+            self.climbing,
+        )
     }
 
     /// Where it pushes grass aside, and how hard: at its feet, and where
     /// it's just been, the grass not yet standing up again.
     pub fn treads(&self) -> [(DVec3, f32); 2] {
-        let feet = |eye: DVec3| eye - DVec3::Y * EYE;
+        let feet = |eye: DVec3| eye - DVec3::Y * self.over;
         let left = (self.wake.distance(self.at.eye) / 12.0).min(1.0) as f32;
         [(feet(self.at.eye), 1.0), (feet(self.wake), 0.75 * left)]
     }
@@ -938,6 +989,7 @@ mod tests {
             pitch: 0.0,
             seated: false,
             holding: Holding::Nothing,
+            posture: Posture::Standing,
         }
     }
 
@@ -1048,6 +1100,38 @@ mod tests {
             let at = p.1 + p.3 * DVec3::splat(MIDDLE_AT);
             // (Nearly straight up at the top of its reach.)
             assert!(at.y > 89.0 - 12.0 && at.z < -1.0, "{at}");
+        }
+    }
+
+    /// Its feet and hands stay on the ground, more or less, and nothing of
+    /// it is higher than its player's box.
+    #[test]
+    fn crouched_or_crawling_its_all_down_there() {
+        let all = parts();
+        for posture in [Posture::Crouched, Posture::Prone] {
+            let mut f = Figure::new(standing(DVec3::Y * 50.0, 0.4));
+            let mut at = Stance {
+                posture,
+                ..standing(DVec3::Y * posture.eye(), 0.4)
+            };
+            for k in 0..120 {
+                at.eye.z -= 0.8;
+                f.step(at, 1.0 / 60.0);
+                if k < 60 {
+                    continue;
+                }
+                let (mut low, mut high) = (f64::MAX, f64::MIN);
+                for (part, p, scale, rot) in f.pose(0) {
+                    for c in all[part].free.iter().flat_map(|q| q.corners) {
+                        let c = (corner(c) + MIDDLE * SCALE).as_dvec3() * scale as f64;
+                        let y = (p + rot * c).y;
+                        (low, high) = (low.min(y), high.max(y));
+                    }
+                }
+                assert!((-5.0..4.0).contains(&low), "{posture:?}: down to {low}");
+                assert!(high < posture.height() + 6.0, "{posture:?}: up to {high}");
+            }
+            assert!((f.treads()[0].0.y).abs() < 0.1);
         }
     }
 

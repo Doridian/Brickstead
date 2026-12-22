@@ -194,10 +194,11 @@ Motors turn axles, and what's on an axle turns with it (`common/src/kinetic.rs`,
 
 ### 6.1 Tools
 
-- **Tools are shapes** (`ice_picks`, `grappling_hook`, `glider`), as cable spools are: they sit in the hotbar and the inventory by name, so older saved hotbars still load, but have no connectors and are never built.
+- **Tools are shapes** (`ice_picks`, `climbing_claws`, `gecko_gloves`, `grappling_hook`, `glider`), as cable spools are: they sit in the hotbar and the inventory by name, so older saved hotbars still load, but have no connectors and are never built.
 - **Moving with them** is the client's, as walking is (`client/src/tools`). `Gear` is asked each frame before walking, and moves the player's box instead if the tool has hold of something. It always goes through the same sweep against bricks as walking, in steps of at most 1/120 s, so no tool pulls anyone into a wall.
-- **Ice picks** hold any still brick before the player within reach, and look for one afresh each step, so steps, lips and corners need no special surfaces. Glass and metal slip. **The hook's** rope is a straight line that only keeps its length: it doesn't bend round corners. Neither holds on to constructs.
-- **Others see it** through `ClientMsg::Hold` and `PlayerState.holding` (protocol 6): which tool, and where it's dug in or caught. The server passes it on if it's near the player, and doesn't check movement, as for walking.
+- **Climbing gear** (ice picks, claws, gloves: one code, different in what colours each `bites`) holds any still brick before the player within reach, and look for one afresh each step, so steps, lips and corners need no special surfaces. What it doesn't bite it slides down. **The glider** has a heading, pitch and bank of its own that follow the view at limited rates, and the view is held near them (`Gear::dampened`). **The hook's** rope is a straight line that only keeps its length: it doesn't bend round corners. Neither holds on to constructs.
+- **Others see it** through `ClientMsg::Hold` and `PlayerState.holding`: which tool, and where it's dug in or caught. The server passes it on if it's near the player, and doesn't check movement, as for walking.
+- **Crouching and crawling** (`Posture`, protocol 8): the feet stay put and the eye moves, so `ClientMsg::Pose` goes just before the `Position` with the new eye. Heights are in `common`, as the server needs the feet for animals, which let someone low come nearer (`Posture::noticed`). Saved positions are always a standing eye's. Using a tool takes standing up.
 
 ## 7. Multiplayer
 

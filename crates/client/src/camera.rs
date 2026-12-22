@@ -9,7 +9,7 @@ use crate::sound::{Ground, Sound};
 use std::f32::consts::FRAC_PI_2;
 
 use glam::camera::rh::{proj::directx, view};
-use glam::{DVec3, Mat4, Vec3, Vec4};
+use glam::{DVec3, Mat4, Quat, Vec3, Vec4};
 use superbrick_common::lattice::UNITS_PER_STUD;
 use superbrick_common::water::Fluid;
 
@@ -17,6 +17,7 @@ use crate::physics::{self, Aabb};
 use crate::terrain::Terrain;
 use crate::tools::{Body, Gear, Wants};
 use superbrick_common::power::{Input, Key};
+use superbrick_common::protocol::Posture;
 use winit::event::{ElementState, MouseScrollDelta};
 use winit::keyboard::KeyCode;
 
@@ -33,6 +34,8 @@ pub struct Camera {
     pub pitch: f32,
     /// Vertical field of view, in radians.
     pub fov_y: f32,
+    /// How far it's tipped over to the left, in radians.
+    pub roll: f32,
 }
 
 impl Camera {
@@ -42,6 +45,7 @@ impl Camera {
             yaw: 0.0,
             pitch: 0.0,
             fov_y: 70f32.to_radians(),
+            roll: 0.0,
         }
     }
 
@@ -55,7 +59,9 @@ impl Camera {
     /// View-projection for a camera at the origin (camera-relative rendering),
     /// with reversed depth: near maps to 1, infinity to 0.
     pub fn view_proj(&self, aspect: f32) -> Mat4 {
-        let view = view::look_to_mat4(Vec3::ZERO, self.forward(), Vec3::Y);
+        let forward = self.forward();
+        let up = Quat::from_axis_angle(-forward.normalize(), self.roll) * Vec3::Y;
+        let view = view::look_to_mat4(Vec3::ZERO, forward, up);
         let proj = directx::perspective_infinite_reverse(self.fov_y, aspect, NEAR);
         proj * view
     }
@@ -89,13 +95,20 @@ const MOUSE_SENSITIVITY: f32 = 0.0025;
 
 /// Walking: the player's box, relative to the eye, in units.
 const HALF_WIDTH: f64 = 4.0;
+/// Its eye over its feet, standing.
 pub const EYE: f64 = 50.0;
-const HEIGHT: f64 = 56.0;
 /// Units per second (sprinting multiplies), units/s², jump speed.
 const WALK_SPEED: f64 = 140.0;
 const WALK_SPRINT: f64 = 1.6;
 pub const GRAVITY: f64 = 1100.0;
 const JUMP_SPEED: f64 = 290.0;
+/// Crouched and crawling, of that; and how loud a step is, and how long.
+const CROUCHED: (f64, f32, f64) = (0.45, 0.35, 0.7);
+const CRAWLING: (f64, f32, f64) = (0.25, 0.25, 0.6);
+/// How soon the view follows down or up (times a second).
+pub const BEND: f64 = 9.0;
+/// A gamepad's B crouches; held for this long (seconds) it lies down.
+const LIE: f32 = 0.35;
 /// Ledges up to one brick high are stepped onto without jumping.
 const STEP: f64 = 12.0;
 /// The view takes about this long (seconds) to follow a step, and is never
@@ -131,7 +144,7 @@ const STICK_TURN: f32 = 2.8;
 /// direction projected onto the horizontal plane, Space and Shift move
 /// straight up and down, Control sprints and with the scroll wheel changes the
 /// base speed. F switches to walking, with gravity and collision, where
-/// Space jumps.
+/// Space jumps, Shift crouches while it's held and B lies down.
 pub struct FlyController {
     forward: bool,
     back: bool,
@@ -175,6 +188,17 @@ pub struct FlyController {
     /// second).
     was_up: bool,
     went: DVec3,
+    /// How they hold themselves, and how they'd like to without Shift (B or
+    /// a gamepad change that, and it stays so).
+    posture: Posture,
+    low: Posture,
+    /// Space got them up, and is still down: that's no jump.
+    risen: bool,
+    /// How far over the eye the view still is, going down (or under it,
+    /// getting up).
+    bend: f64,
+    /// How long the gamepad's B has been held (seconds).
+    pad_b: f32,
 }
 
 /// Walking into a construct that stops us (see `ClientMsg::Push`).
@@ -214,6 +238,11 @@ impl Default for FlyController {
             pad: Input::default(),
             was_up: false,
             went: DVec3::ZERO,
+            posture: Posture::Standing,
+            low: Posture::Standing,
+            risen: false,
+            bend: 0.0,
+            pad_b: 0.0,
         }
     }
 }
@@ -228,12 +257,25 @@ impl FlyController {
             KeyCode::KeyA => &mut self.left,
             KeyCode::KeyD => &mut self.right,
             KeyCode::Space => &mut self.up,
-            KeyCode::ShiftLeft | KeyCode::ShiftRight => &mut self.down,
+            KeyCode::ShiftLeft | KeyCode::ShiftRight => {
+                if pressed && self.low == Posture::Prone {
+                    // Up from lying down, as far as that.
+                    self.low = Posture::Standing;
+                }
+                &mut self.down
+            }
+            KeyCode::KeyB if self.walking => {
+                if pressed {
+                    self.lie();
+                }
+                return true;
+            }
             KeyCode::ControlLeft | KeyCode::ControlRight => &mut self.sprint,
             KeyCode::KeyF => {
                 if pressed {
                     self.walking = !self.walking;
                     self.fall = 0.0;
+                    self.stand();
                     self.gear.let_go();
                     log::info!("{}", if self.walking { "walking" } else { "flying" });
                 }
@@ -260,6 +302,9 @@ impl FlyController {
             thrown: self.thrown,
             on_ground: self.on_ground,
             lag: self.lag,
+            posture: self.posture,
+            low: self.low,
+            bend: self.bend,
             ..Self::default()
         };
     }
@@ -267,10 +312,100 @@ impl FlyController {
     pub fn mouse_motion(&self, camera: &mut Camera, dx: f64, dy: f64) {
         let turn = MOUSE_SENSITIVITY * self.mouse;
         let dy = if self.invert_y { -dy } else { dy };
-        camera.yaw -= dx as f32 * turn;
-        camera.yaw = camera.yaw.rem_euclid(std::f32::consts::TAU);
-        camera.pitch -= dy as f32 * turn;
-        camera.pitch = camera.pitch.clamp(-FRAC_PI_2 + 0.001, FRAC_PI_2 - 0.001);
+        self.look(camera, -dx as f32 * turn, -dy as f32 * turn);
+    }
+
+    /// Turn the view, to the left and up: as far as a glider lets it.
+    fn look(&self, camera: &mut Camera, left: f32, up: f32) {
+        let (left, up) = self.gear.dampened(camera.yaw, camera.pitch, left, up);
+        camera.yaw = (camera.yaw + left).rem_euclid(std::f32::consts::TAU);
+        camera.pitch = (camera.pitch + up).clamp(-FRAC_PI_2 + 0.001, FRAC_PI_2 - 0.001);
+    }
+
+    /// Lie down, or get up again.
+    pub fn lie(&mut self) {
+        self.low = match self.low {
+            Posture::Prone => Posture::Standing,
+            _ => Posture::Prone,
+        };
+    }
+
+    /// Up on their feet at once, as when they fly or sit.
+    pub fn stand(&mut self) {
+        (self.low, self.posture, self.bend) = (Posture::Standing, Posture::Standing, 0.0);
+    }
+
+    /// How far the view still is from where their posture has it.
+    pub fn bend(&self) -> f64 {
+        self.bend
+    }
+
+    /// Whether they stand, crouch or lie.
+    pub fn posture(&self) -> Posture {
+        self.posture
+    }
+
+    /// What the gamepad's B does on foot: a press crouches or gets up, and
+    /// held it lies down.
+    fn pad_down(&mut self, dt: f32) {
+        let was = self.pad_b;
+        if self.holds(&[Key::PAD_B]) {
+            self.pad_b += dt;
+            if was < LIE && self.pad_b >= LIE {
+                self.low = Posture::Prone;
+            }
+        } else if was > 0.0 {
+            self.pad_b = 0.0;
+            if was < LIE {
+                self.low = match self.low {
+                    Posture::Standing => Posture::Crouched,
+                    _ => Posture::Standing,
+                };
+            }
+        }
+    }
+
+    /// Down or up to how they'd like to be, or as near to it as there's
+    /// room for: their feet stay where they are.
+    fn pose(&mut self, camera: &mut Camera, t: &Terrain) {
+        if self.gear.busy() {
+            // It takes standing up to do anything with a tool.
+            self.low = Posture::Standing;
+        }
+        let crouches = self.down || self.holds(&[Key::SHIFT]);
+        let want = match self.low {
+            Posture::Standing if crouches && !self.gear.busy() => Posture::Crouched,
+            low => low,
+        };
+        let body = crouching(camera.pos, self.posture);
+        for to in [Posture::Standing, Posture::Crouched, Posture::Prone] {
+            if to.height() > want.height() {
+                continue;
+            }
+            let grow = to.height() - self.posture.height();
+            if grow > 0.0 && physics::sweep(t, body, DVec3::Y * grow).0.y < grow - 1e-6 {
+                continue;
+            }
+            let up = to.eye() - self.posture.eye();
+            camera.pos.y += up;
+            self.bend -= up;
+            self.posture = to;
+            return;
+        }
+    }
+
+    /// The view after that, `dt` on: never up into what's overhead.
+    fn unbend(&mut self, camera: &Camera, dt: f64, t: &Terrain) {
+        self.bend *= (-dt * BEND).exp();
+        if self.bend.abs() < 0.01 {
+            self.bend = 0.0;
+        } else if self.bend > 0.0 {
+            let head = Aabb {
+                min: camera.pos - 3.0,
+                max: camera.pos + 3.0,
+            };
+            self.bend = physics::sweep(t, head, DVec3::Y * self.bend).0.y;
+        }
     }
 
     /// Fly speed, studs per second.
@@ -322,11 +457,12 @@ impl FlyController {
         let stick = |i: usize| self.pad.axes[i] as f32 / 100.0;
         // (Finely near the middle.)
         let turn = |v: f32| v * v.abs() * STICK_TURN * self.mouse * dt;
-        camera.yaw -= turn(stick(Input::RIGHT_X));
+        let left = -turn(stick(Input::RIGHT_X));
         let up = turn(stick(Input::RIGHT_Y)) * if self.invert_y { -1.0 } else { 1.0 };
-        camera.pitch = (camera.pitch + up).clamp(-FRAC_PI_2 + 0.001, FRAC_PI_2 - 0.001);
-        camera.yaw =
-            (camera.yaw + self.gear.take_turn(dt as f64) as f32).rem_euclid(std::f32::consts::TAU);
+        self.look(camera, left, up);
+        let (left, up) = self.gear.take_turn(camera.yaw, camera.pitch, dt as f64);
+        camera.yaw = (camera.yaw + left as f32).rem_euclid(std::f32::consts::TAU);
+        camera.pitch += up as f32;
         let fore = axis(
             self.forward || self.holds(&[Key::W]),
             self.back || self.holds(&[Key::S]),
@@ -335,8 +471,20 @@ impl FlyController {
             self.right || self.holds(&[Key::D]),
             self.left || self.holds(&[Key::A]),
         ) + stick(Input::LEFT_X);
-        let up = self.up || self.holds(&[Key::SPACE, Key::PAD_A]);
-        let down = self.down || self.holds(&[Key::PAD_B]);
+        let mut up = self.up || self.holds(&[Key::SPACE, Key::PAD_A]);
+        let down = self.down || self.holds(&[Key::SHIFT, Key::PAD_B]);
+        if self.walking {
+            self.pad_down(dt);
+            if up && self.low == Posture::Prone {
+                // Space gets them up, and the next one jumps.
+                self.low = Posture::Standing;
+                self.risen = true;
+            }
+        }
+        self.risen &= up;
+        up &= !self.risen && self.posture != Posture::Prone;
+        let fresh = up && !self.was_up;
+        self.was_up = up;
         let sprint = self.sprint || self.holds(&[Key::CTRL, Key::PAD_L3]);
         let (sy, cy) = camera.yaw.sin_cos();
         let ahead = Vec3::new(-sy, 0.0, -cy);
@@ -350,12 +498,11 @@ impl FlyController {
             wants: Wants {
                 ahead: fore.clamp(-1.0, 1.0) as f64,
                 side: side.clamp(-1.0, 1.0) as f64,
-                jump: up && !self.was_up,
+                jump: fresh,
                 sprint,
                 look: camera.forward().as_dvec3().normalize(),
             },
         };
-        self.was_up = up;
         if let (false, Some(t)) = (self.walking, terrain) {
             // Digging in, the hook catching and spreading the wing are
             // done on foot (or off it): no more flying then.
@@ -370,7 +517,9 @@ impl FlyController {
             }
         }
         if let (true, Some(t)) = (self.walking, terrain) {
+            self.pose(camera, t);
             self.walk(camera, &held, dt as f64, t);
+            self.unbend(camera, dt as f64, t);
             self.gear.sway_from(t, camera.pos);
             return;
         }
@@ -410,9 +559,9 @@ impl FlyController {
     }
 
     /// How far over (or under) the player's eye the view is: it glides over
-    /// steps rather than jumping up and down them.
+    /// steps rather than jumping up and down them, and down as they crouch.
     pub fn lag(&self) -> f64 {
-        self.lag
+        self.lag + self.bend
     }
 
     /// The construct being walked into, if one is.
@@ -429,7 +578,7 @@ impl FlyController {
 
     /// The player's box while walking; flying has none.
     pub fn body(&self, camera: &Camera) -> Option<Aabb> {
-        self.walking.then(|| standing(camera.pos))
+        self.walking.then(|| crouching(camera.pos, self.posture))
     }
 
     /// Go where the construct we stand on has gone since, and out of the way
@@ -437,7 +586,7 @@ impl FlyController {
     fn go_along(&mut self, camera: &mut Camera, t: &Terrain) {
         /// Further than this at once (units) isn't going along.
         const LOST: f64 = 80.0;
-        let feet = camera.pos - DVec3::Y * EYE;
+        let feet = camera.pos - DVec3::Y * self.posture.eye();
         if let Some((id, point, was)) = self.aboard
             && let Some((now, rot)) = t.on_construct(id, point)
             && now.distance(feet) < LOST
@@ -461,7 +610,7 @@ impl FlyController {
     /// The player as a tool moves them.
     fn tool_body(&self, camera: &Camera) -> Body {
         Body {
-            at: standing(camera.pos),
+            at: crouching(camera.pos, self.posture),
             fall: self.fall,
             on_ground: self.on_ground,
         }
@@ -472,7 +621,7 @@ impl FlyController {
         self.pushing = None;
         self.go_along(camera, t);
         // Stand still where the ground hasn't arrived yet.
-        let feet = camera.pos - DVec3::new(0.0, EYE + 1.0, 0.0);
+        let feet = camera.pos - DVec3::Y * (self.posture.eye() + 1.0);
         if !t.has_section(feet) || !t.has_section(camera.pos) {
             return;
         }
@@ -480,7 +629,13 @@ impl FlyController {
         let mut carried = self.tool_body(camera);
         let from = carried.at.min;
         let went = self.went;
-        let by_tool = self.gear.carry(t, &mut carried, &held.wants, went, dt);
+        // (Not while there's no room to stand up and use it.)
+        let by_tool = if self.posture == Posture::Standing {
+            self.gear.carry(t, &mut carried, &held.wants, went, dt)
+        } else {
+            self.gear.wait();
+            false
+        };
         (self.fall, self.on_ground) = (carried.fall, carried.on_ground);
         camera.pos += carried.at.min - from;
         if by_tool {
@@ -499,9 +654,13 @@ impl FlyController {
         } else {
             1.0
         };
-        let speed = WALK_SPEED
-            * if held.sprint { WALK_SPRINT } else { 1.0 }
-            * if wet { SWIM_SLOWDOWN * thick } else { 1.0 };
+        let (slower, softer, shorter) = match self.posture {
+            Posture::Standing if held.sprint => (WALK_SPRINT, 1.0, 1.0),
+            Posture::Standing => (1.0, 1.0, 1.0),
+            Posture::Crouched => CROUCHED,
+            Posture::Prone => CRAWLING,
+        };
+        let speed = WALK_SPEED * slower * if wet { SWIM_SLOWDOWN * thick } else { 1.0 };
         // Afloat, the sea's waves carry us along; standing, we hold.
         let waves = if fluid == Some(Fluid::Water) && !self.on_ground {
             physics::carried(t, camera.pos)
@@ -514,7 +673,18 @@ impl FlyController {
         let kept = self.gear.momentum;
         let legs = 1.0 - 0.7 * (kept.length() / WALK_SPEED).min(1.0);
         self.went = dir * speed * legs + kept;
-        let step = (self.went + waves.with_y(0.0)) * dt + self.thrown(dt, wet);
+        let mut step = (self.went + waves.with_y(0.0)) * dt;
+        if self.posture != Posture::Standing
+            && self.on_ground
+            && !wet
+            && !held.up
+            && self.thrown == DVec3::ZERO
+        {
+            step = kept_on(t, &body, step);
+            // (All the sideways speed they have, they give up there.)
+            self.gear.momentum = DVec3::ZERO;
+        }
+        step += self.thrown(dt, wet);
         let mut climbed = 0.0;
         let (mut moved, blocked, by) = physics::sweep_by(t, body, step);
         // (Against a wall, that's the end of being thrown.)
@@ -585,7 +755,7 @@ impl FlyController {
         self.wet = wet;
         if self.on_ground || wet {
             self.stride += (moved * DVec3::new(1.0, 0.0, 1.0)).length();
-            if self.stride > if wet { STROKE } else { STRIDE } {
+            if self.stride > if wet { STROKE } else { STRIDE * shorter } {
                 self.stride = 0.0;
                 let sound = if wet {
                     Sound::Swim
@@ -593,7 +763,7 @@ impl FlyController {
                     let feet = DVec3::new(camera.pos.x, body.min.y + 1.0, camera.pos.z);
                     Sound::Step(ground_at(t, feet))
                 };
-                self.sounds.push((sound, 1.0));
+                self.sounds.push((sound, if wet { 1.0 } else { softer }));
             }
         }
         if hit[1] {
@@ -601,7 +771,7 @@ impl FlyController {
         }
         camera.pos += moved + dy;
         self.aboard = onto.filter(|_| self.on_ground).and_then(|id| {
-            let point = t.of_construct(id, camera.pos - DVec3::Y * EYE)?;
+            let point = t.of_construct(id, camera.pos - DVec3::Y * self.posture.eye())?;
             Some((id, point, t.on_construct(id, point)?.1))
         });
         // Down a step or a few as well as up: a short drop off one is still
@@ -624,12 +794,40 @@ struct Holds {
     wants: Wants,
 }
 
-/// The box of a player whose eye is at `eye`.
-pub fn standing(eye: DVec3) -> Aabb {
+/// The box of a player whose eye is at `eye`, held so.
+pub fn crouching(eye: DVec3, posture: Posture) -> Aabb {
+    let (over, height) = (posture.eye(), posture.height());
     Aabb {
-        min: eye - DVec3::new(HALF_WIDTH, EYE, HALF_WIDTH),
-        max: eye + DVec3::new(HALF_WIDTH, HEIGHT - EYE, HALF_WIDTH),
+        min: eye - DVec3::new(HALF_WIDTH, over, HALF_WIDTH),
+        max: eye + DVec3::new(HALF_WIDTH, height - over, HALF_WIDTH),
     }
+}
+
+/// As much of `step` as doesn't take `body` off an edge: it stays over
+/// something no further down than a step. Along the edge it still goes.
+fn kept_on(t: &Terrain, body: &Aabb, step: DVec3) -> DVec3 {
+    let held = |step: DVec3| {
+        let (moved, _) = physics::sweep(t, *body, step);
+        // (Up onto a ledge isn't off an edge.)
+        let there = body.translate(moved);
+        physics::sweep(t, there, DVec3::Y * -(STEP + 1.0)).1[1]
+    };
+    if held(step) {
+        return step;
+    }
+    let mut kept = DVec3::ZERO;
+    for axis in [DVec3::X, DVec3::Z] {
+        let whole = axis * step.dot(axis);
+        let mut part = 1.0;
+        for _ in 0..5 {
+            if held(kept + whole * part) {
+                kept += whole * part;
+                break;
+            }
+            part *= 0.5;
+        }
+    }
+    kept
 }
 
 /// How `body` goes by `step` if it steps up onto what's in its way, where
@@ -708,7 +906,7 @@ mod tests {
         };
         let body = Aabb {
             min: DVec3::new(-10.0, 1000.0, 6.0),
-            max: DVec3::new(-2.0, 1000.0 + HEIGHT, 14.0),
+            max: DVec3::new(-2.0, 1000.0 + Posture::Standing.height(), 14.0),
         };
         let messages = [4, 8, 12, 16].map(spawn);
         for (message, goes) in messages.into_iter().zip([true, true, true, false]) {

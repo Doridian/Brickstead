@@ -2189,6 +2189,39 @@ fn ice_picks() -> BrickShape {
     tool("ice_picks", (2 * S, 2 * B, 2 * S), parts)
 }
 
+/// Climbing claws: a pair of cuffs with bent steel fingers on them.
+fn climbing_claws() -> BrickShape {
+    let mut parts = Vec::new();
+    for x in [0, 11] {
+        parts.push((bx(x + 1, 0, 6, x + 8, 7, 14), c::BLACK));
+        parts.push((bx(x, 3, 5, x + 9, 5, 15), c::YELLOW));
+        parts.push((bx(x, 7, 5, x + 9, 13, 14), c::DARK_GREY));
+        for f in [0, 4, 7] {
+            parts.push((bx(x + f, 13, 8, x + f + 2, 21, 11), c::LIGHT_GREY));
+            parts.push((bx(x + f, 19, 3, x + f + 2, 22, 8), c::LIGHT_GREY));
+            parts.push((bx(x + f, 15, 1, x + f + 2, 19, 3), c::LIGHT_GREY));
+        }
+    }
+    tool("climbing_claws", (2 * S, 2 * B, 2 * S), parts)
+}
+
+/// Gecko gloves: a pair of green ones, fingers spread, their pads pale.
+fn gecko_gloves() -> BrickShape {
+    let mut parts = Vec::new();
+    for (x, thumb) in [(1, 0), (11, 18)] {
+        parts.push((bx(x + 1, 0, 8, x + 7, 5, 13), c::DARK_GREEN));
+        parts.push((bx(x, 5, 7, x + 8, 14, 13), c::LIME));
+        parts.push((bx(x + 1, 6, 6, x + 7, 13, 7), c::WHITE));
+        parts.push((bx(thumb, 8, 8, thumb + 2, 12, 12), c::LIME));
+        for f in [0, 3, 6] {
+            parts.push((bx(x + f, 14, 8, x + f + 2, 20, 11), c::LIME));
+            parts.push((bx(x + f, 20, 7, x + f + 2, 23, 12), c::LIME));
+            parts.push((bx(x + f, 20, 6, x + f + 2, 23, 7), c::WHITE));
+        }
+    }
+    tool("gecko_gloves", (2 * S, 2 * B, 2 * S), parts)
+}
+
 /// A grappling hook standing on its coil of rope.
 fn grappling_hook() -> BrickShape {
     let mut parts = vec![
@@ -2384,6 +2417,8 @@ pub fn all() -> Vec<BrickShape> {
         ice_picks(),
         grappling_hook(),
         glider(),
+        climbing_claws(),
+        gecko_gloves(),
     ]
 }
 

@@ -132,12 +132,12 @@ const PAGES: [[(&str, Colour); 8]; 10] = {
         // the way.
         [
             ("ice_picks", DARK_GREY),
+            ("climbing_claws", DARK_GREY),
+            ("gecko_gloves", DARK_GREY),
             ("grappling_hook", DARK_GREY),
             ("glider", DARK_GREY),
             ("rope_spool", TAN),
             ("lamp_post", DARK_GREY),
-            ("fence_1x4", REDDISH_BROWN),
-            ("plate_2x4", PLANKS),
             ("brick_1x2", ROCK),
         ],
     ]

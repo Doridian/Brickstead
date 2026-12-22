@@ -364,6 +364,19 @@ fn players_see_each_other() {
         assert_eq!(players(&drain(&a)).unwrap()[0].holding, seen);
     }
 
+    // And that they're crawling. Whoever leaves lying down comes back
+    // standing where they lay, not with their feet in the ground.
+    b.send(ClientMsg::Pose(Posture::Prone)).unwrap();
+    b.send(ClientMsg::Position(DVec3::new(110.0, 14.0, 0.0)))
+        .unwrap();
+    for _ in 0..3 {
+        server.tick();
+    }
+    let seen = players(&drain(&a)).unwrap()[0];
+    assert_eq!((seen.posture, seen.pos.y), (Posture::Prone, 14.0));
+    let kept = |p: &Seen| p.pos == [110.0, 50.0, 0.0];
+    assert!(server.seen.values().any(kept));
+
     // A leaving player disappears from the list.
     drop(b);
     for _ in 0..3 {

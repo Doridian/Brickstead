@@ -55,17 +55,19 @@ impl Group {
 
 /// How near (as a share of how near they'd be let walking) a player may
 /// come to one at `at`, by how they go about it: someone rushing up is
-/// nearer than they look, someone standing still hardly there.
-fn manner(w: &Watcher, at: DVec3) -> f64 {
+/// nearer than they look, someone standing still hardly there. Crouched or
+/// crawling they're not seen so soon.
+pub(super) fn manner(w: &Watcher, at: DVec3) -> f64 {
     let towards = w.going.dot((at - w.feet).normalize_or_zero());
-    match () {
+    let way = match () {
         _ if w.speed > 220.0 && towards > 0.6 * w.speed => 1.6,
         _ if w.speed > 220.0 => 1.2,
         _ if w.still > 4.0 => 0.25,
         _ if w.still > 1.0 => 0.5,
         _ if w.speed < 70.0 => 0.65,
         _ => 1.0,
-    }
+    };
+    way * w.posture.noticed()
 }
 
 /// How far off a fox by itself barks at someone.
@@ -457,7 +459,7 @@ impl Fauna {
                     if threat.is_none_or(|t| d < t.1) {
                         threat = Some((w.feet, d, Foe::Player(w.client)));
                     }
-                } else if d < if lone { BARKS } else { 1.7 * shy } * known {
+                } else if d < if lone { BARKS } else { 1.7 * shy } * known * w.posture.noticed() {
                     watched = Some(watched.map_or(d, |v: f64| v.min(d)));
                 }
             }
