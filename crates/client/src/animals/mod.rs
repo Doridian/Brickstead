@@ -16,7 +16,7 @@ use superbrick_common::worldgen::SEA_LEVEL;
 use crate::mesh::SectionMesh;
 use crate::physics::Surface;
 use crate::renderer::Placed;
-use crate::sound::Sound;
+use crate::sound::{BARK_EVERY, Sound};
 use crate::terrain::Terrain;
 
 mod models;
@@ -171,7 +171,7 @@ impl Animals {
     /// (SUPERBRICK_ZOO=act, from 0).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn zoo(&mut self, at: DVec3, act: u8) {
-        const ACTS: [Act; 15] = [
+        const ACTS: [Act; 16] = [
             Act::Idle,
             Act::Alert,
             Act::Forage,
@@ -187,6 +187,7 @@ impl Animals {
             Act::Fly,
             Act::Climb,
             Act::Hide,
+            Act::Bark,
         ];
         let from = at.floor().as_i64vec3();
         let (mut here, mut moves) = (Vec::new(), Vec::new());
@@ -413,6 +414,7 @@ impl Animal {
         let often = |every: f64| odds < 1.0 / every;
         match self.info.species {
             Species::Wolf if new && self.act == Act::Howl => Some(Sound::Howl),
+            Species::Fox if new && self.act == Act::Bark => Some(Sound::Bark),
             Species::Bear if new && self.act == Act::Warn => Some(Sound::Growl),
             Species::Duck if self.info.young => often(9.0).then_some(Sound::Chirp { high: 0.6 }),
             Species::Duck => often(24.0).then_some(Sound::Quack),
@@ -678,6 +680,20 @@ impl Animal {
                 turn: 0.12 * slow(1.1),
                 ..stand
             },
+            Act::Bark => {
+                // Its head thrown up at each of three yaps (`Sound::Bark`).
+                let k = (self.acting / BARK_EVERY).fract();
+                let yap = if self.acting < 3.0 * BARK_EVERY {
+                    (1.0 - k / 0.7).max(0.0)
+                } else {
+                    0.0
+                };
+                Held {
+                    head: -0.3 + 0.42 * yap,
+                    turn: 0.0,
+                    ..sit(0.3)
+                }
+            }
             Act::Howl => Held {
                 head: 0.62 + 0.05 * slow(1.7),
                 turn: 0.0,
@@ -1116,6 +1132,7 @@ mod tests {
             (Species::Bear, Act::Idle),
             (Species::Wolf, Act::Howl),
             (Species::Fox, Act::Sit),
+            (Species::Fox, Act::Bark),
             (Species::Deer, Act::Forage),
             (Species::Duck, Act::Idle),
         ] {

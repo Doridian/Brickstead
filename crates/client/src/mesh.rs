@@ -476,6 +476,10 @@ pub fn mesh_section_with(
         let at = (brick.pos - origin).as_ivec3();
         let sh = shape(brick.kind.shape);
         let colours = box_colours(sh, brick.kind.colour, brick.state);
+        // Where it doesn't cover what it's against, that still shows.
+        let gaps = (Dir::ALL.iter())
+            .filter(|&&d| sh.gaps >> d as u8 & 1 != 0)
+            .fold(0u8, |g, &d| g | 1 << face_of(brick.orient.apply_dir(d)));
         for (b, colour) in sh.placed_solid(brick.orient).zip(colours) {
             // Opaque boxes hide any face against them, see-through ones
             // only see-through faces; one not drawn, none.
@@ -486,6 +490,9 @@ pub fn mesh_section_with(
                 0..
             };
             for (face, plane, rect) in faces(b.translate(at)) {
+                if gaps >> face & 1 != 0 {
+                    continue;
+                }
                 for planes in &mut layers[hides.clone()] {
                     if let Some(side) = planes.get_mut(&(face ^ 1, plane)) {
                         side.hide.push(rect);

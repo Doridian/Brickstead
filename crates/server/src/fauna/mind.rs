@@ -37,6 +37,9 @@ fn manner(w: &Watcher) -> f64 {
     }
 }
 
+/// How far off a fox by itself barks at someone.
+const BARKS: f64 = 2200.0;
+
 /// Who hunts whom (nobody's ever caught).
 fn hunts(hunter: Species, prey: Species) -> f64 {
     use Species::*;
@@ -370,6 +373,8 @@ impl Fauna {
             } else {
                 1.0
             };
+        // One by itself isn't so quick to look away.
+        let lone = g.species == Fox && g.members.len() == 1;
         let (mut threat, mut watched): (Option<(DVec3, f64)>, Option<f64>) = (None, None);
         for m in &g.members {
             let Some(&i) = self.slots.get(m) else {
@@ -388,7 +393,7 @@ impl Fauna {
                     if threat.is_none_or(|t| d < t.1) {
                         threat = Some((w.feet, d));
                     }
-                } else if d < 1.7 * shy * known {
+                } else if d < if lone { BARKS } else { 1.7 * shy } * known {
                     watched = Some(watched.map_or(d, |v: f64| v.min(d)));
                 }
             }
@@ -410,6 +415,11 @@ impl Fauna {
                     (g.mood, g.until) = (Mood::Watch, now.tick + self.rng.secs(3.0, 5.0));
                     // Then they've seen them, for a while.
                     g.since = now.tick + self.rng.secs(14.0, 22.0);
+                    if lone {
+                        // (Time for a few barks, and longer without.)
+                        g.until = now.tick + self.rng.secs(6.0, 10.0);
+                        g.since = now.tick + self.rng.secs(28.0, 50.0);
+                    }
                 }
             } else if g.mood == Mood::Watch {
                 (g.mood, g.until) = (Mood::Feed, now.tick);
@@ -1294,6 +1304,14 @@ impl Fauna {
                 Wolf if rank < 2 && d < 1.25 * t.shy => {
                     face(a, from);
                     a.act = Act::Warn;
+                }
+                Fox if g.members.len() == 1 && d > t.shy => {
+                    face(a, from);
+                    // Down, and a bark every couple of seconds.
+                    a.act = match g.until.saturating_sub(now.tick) % 66 {
+                        20..42 => Act::Bark,
+                        _ => Act::Sit,
+                    };
                 }
                 _ => {
                     face(a, from);

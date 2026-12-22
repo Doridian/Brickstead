@@ -2252,4 +2252,21 @@ mod tests {
             }
         }
     }
+
+    /// A piece only hides what it covers: a fern's little boss not the
+    /// ground its fronds hang over, a round brick what's right under it.
+    #[test]
+    fn pieces_know_where_they_leave_gaps() {
+        let reg = crate::shape::ShapeRegistry::builtin();
+        let gaps = |name: &str| {
+            let s = reg.get(reg.by_name(name).unwrap()).unwrap();
+            Dir::ALL.map(|d| s.gaps >> d as u8 & 1 != 0)
+        };
+        let below = Dir::NegY as usize;
+        assert!(gaps("fern")[below]);
+        assert!(gaps("cone_4x4")[below]);
+        assert!(!gaps("round_brick_2x2")[below]);
+        assert!(!gaps("trunk_2x2")[below]);
+        assert_eq!(gaps("brick_2x4"), [false; 6]);
+    }
 }

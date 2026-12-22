@@ -43,6 +43,8 @@ pub enum Sound {
     Howl,
     /// A bear's, low: that's near enough.
     Growl,
+    /// A fox's: three hoarse yaps, [`BARK_EVERY`] apart.
+    Bark,
     Quack,
     /// A small bird's few notes; `high` 1 for one, lower for ducklings.
     Chirp {
@@ -51,6 +53,9 @@ pub enum Sound {
     /// A parrot's.
     Squawk,
 }
+
+/// Seconds from one of a fox's yaps to the next.
+pub const BARK_EVERY: f64 = 0.3;
 
 /// Sounds that go on for as long as they last.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -175,6 +180,21 @@ pub fn synth(sound: Sound, rate: f32, rng: &mut Rng) -> Vec<f32> {
                 });
             }
             s.swell(rng, 0.0, 0.9, 0.2, 0.35, 0.14, 0.05);
+        }
+        Sound::Bark => {
+            for i in 0..3 {
+                let at = BARK_EVERY as f32 * i as f32;
+                let f = 520.0 * wobble * (1.0 + 0.06 * rng.next());
+                for part in 1..6 {
+                    let amp = 0.085 / (1.0 + (part as f32 - 2.0).abs());
+                    s.voice(at, 0.17, amp, |k| {
+                        // Up quickly and falling off, and rough with it.
+                        let bend = 0.75 + 1.1 * k.min(0.25) - 0.55 * (k - 0.25).max(0.0);
+                        f * part as f32 * bend * (1.0 + 0.05 * (TAU * 13.0 * k).sin())
+                    });
+                }
+                s.noise(rng, at, 0.12, 0.05, 0.05, 0.45);
+            }
         }
         Sound::Quack => {
             for i in 0..1 + (rng.next() * 3.0) as usize {
@@ -929,6 +949,7 @@ mod tests {
             ("thunder_far", Sound::Thunder { near: 0.0 }),
             ("howl", Sound::Howl),
             ("growl", Sound::Growl),
+            ("bark", Sound::Bark),
             ("quack", Sound::Quack),
             ("chirp", Sound::Chirp { high: 1.0 }),
             ("squawk", Sound::Squawk),

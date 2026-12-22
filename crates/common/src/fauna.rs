@@ -192,6 +192,8 @@ pub enum Act {
     Climb,
     /// Dug in, out of sight.
     Hide,
+    /// Sitting, calling at somebody.
+    Bark,
 }
 
 /// Whose it is, to the one who's told.

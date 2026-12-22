@@ -110,6 +110,10 @@ pub struct BrickShape {
     pub kinetic: Option<crate::kinetic::Kinetic>,
     /// A plant that gives way ([`BrickShape::is_soft`]), and how it bends.
     pub sway: Option<Sway>,
+    /// The sides (a bit for each [`Dir`]) where `solid` reaches the outside
+    /// but isn't all drawn over: it hides nothing there, or there'd be a
+    /// hole to see through. Worked out as the shape is registered.
+    pub gaps: u8,
 }
 
 /// Which way a plant grows from where it's held: how far each part of it
@@ -284,7 +288,41 @@ impl BrickShape {
             face_own: Vec::new(),
             kinetic: None,
             sway: None,
+            gaps: 0,
         }
+    }
+
+    fn find_gaps(&self) -> u8 {
+        if self.faces.is_empty() {
+            return 0;
+        }
+        let mut gaps = 0;
+        for d in Dir::ALL {
+            let axis = d as usize / 2;
+            let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+            let up = (d as usize).is_multiple_of(2);
+            let side = |b: &UnitBox| if up { b.max[axis] } else { b.min[axis] };
+            let end = side(&self.bounds);
+            // Whether one of its faces is drawn over (x, y), in halves.
+            let drawn = |x: i32, y: i32| {
+                let mut there =
+                    (self.faces.iter()).filter(|f| f.corners.iter().all(|c| c[axis] == end));
+                there.any(|f| {
+                    let turns = [0, 1, 2, 3].map(|k| {
+                        let (a, b) = (f.corners[k], f.corners[(k + 1) % 4]);
+                        (b[u] - a[u]) * (y - 2 * a[v]) - (b[v] - a[v]) * (x - 2 * a[u])
+                    });
+                    turns.iter().any(|&t| t != 0)
+                        && (turns.iter().all(|&t| t >= 0) || turns.iter().all(|&t| t <= 0))
+                })
+            };
+            let open = (self.solid.iter()).filter(|b| side(b) == end).any(|b| {
+                (b.min[u]..b.max[u])
+                    .any(|x| (b.min[v]..b.max[v]).any(|y| !drawn(2 * x + 1, 2 * y + 1)))
+            });
+            gaps |= (open as u8) << d as u8;
+        }
+        gaps
     }
 
     /// A 45-ish degree slope, `studs_x` wide and two studs deep, a brick
@@ -621,7 +659,7 @@ impl ShapeRegistry {
         reg
     }
 
-    pub fn register(&mut self, shape: BrickShape) -> Result<ShapeId, ShapeError> {
+    pub fn register(&mut self, mut shape: BrickShape) -> Result<ShapeId, ShapeError> {
         if self.by_name.contains_key(&shape.name) {
             return Err(ShapeError::Duplicate(shape.name));
         }
@@ -636,6 +674,7 @@ impl ShapeRegistry {
             });
         }
         let id = ShapeId(u16::try_from(self.shapes.len()).map_err(|_| ShapeError::Full)?);
+        shape.gaps = shape.find_gaps();
         self.by_name.insert(shape.name.clone(), id);
         self.shapes.push(shape);
         Ok(id)

@@ -193,6 +193,36 @@ fn wolves_go_together_and_keep_off_people() {
     }
 }
 
+/// A fox by itself sits down some way off and barks at whoever's there;
+/// two together don't, and nor does one that's come too near.
+#[test]
+fn a_lone_fox_sits_and_barks_from_afar() {
+    let barks = |alone: bool, far: f64| {
+        let mut s = Scene::new(meadow(), DVec3::new(far, 0.0, 0.0));
+        s.now.day = 0.0;
+        let g = s.put(Species::Fox, 0, DVec3::ZERO, |a| (a.len() == 1) == alone);
+        let mut started = 0;
+        let mut was = Act::Idle;
+        for _ in 0..30 * 90 {
+            s.step();
+            let fox = s.of(g)[0];
+            // Kept as far off as it was, wherever it goes.
+            let (at, act) = (fox.at, fox.act);
+            started += (act == Act::Bark && was != Act::Bark) as usize;
+            if act == Act::Bark {
+                assert!(fox.at.distance(s.feet) > 500.0);
+            }
+            was = act;
+            s.feet = at + DVec3::X * far;
+        }
+        started
+    };
+    let alone = barks(true, 1400.0);
+    assert!((4..40).contains(&alone), "{alone} barks");
+    assert_eq!(barks(false, 1400.0), 0);
+    assert_eq!(barks(true, 300.0), 0);
+}
+
 #[test]
 fn deer_run_as_one_from_wolves_and_people() {
     let mut s = Scene::new(meadow(), DVec3::new(2500.0, 0.0, 0.0));

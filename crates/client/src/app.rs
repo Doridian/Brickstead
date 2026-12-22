@@ -2005,10 +2005,10 @@ impl App {
         for (sound, at) in self.animals.take_heard() {
             // Howls carry; the rest is only heard near by.
             let far = at.distance(self.camera.pos);
-            let reach = if sound == crate::sound::Sound::Howl {
-                2500.0
-            } else {
-                500.0
+            let reach = match sound {
+                crate::sound::Sound::Howl => 2500.0,
+                crate::sound::Sound::Bark => 1200.0,
+                _ => 500.0,
             };
             let volume = 1.0 / (1.0 + (far / reach).powi(2));
             if volume > 0.04 {
