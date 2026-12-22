@@ -1,0 +1,587 @@
+use std::f32::consts::{FRAC_PI_2, PI};
+
+use glam::I64Vec3;
+use superbrick_common::power::{Input, Key};
+use superbrick_common::protocol::ServerMsg;
+use superbrick_common::protocol::WireBrick;
+
+use super::*;
+use crate::camera::{Camera, FlyController};
+
+/// The floor's top.
+const FLOOR: i64 = 1200;
+const FRAME: f32 = 1.0 / 60.0;
+
+/// Someone on foot with a tool in hand.
+struct Someone {
+    t: Terrain,
+    fly: FlyController,
+    camera: Camera,
+    keys: u64,
+    /// The longest way gone in a frame, and the most that changed from one
+    /// frame to the next.
+    fastest: f64,
+    jolt: f64,
+    last: DVec3,
+}
+
+impl Someone {
+    /// Standing on the floor at (x, z), looking north (-Z), with `tool`.
+    fn new(t: Terrain, x: f64, z: f64, tool: Tool) -> Self {
+        let mut fly = FlyController::default();
+        fly.walking = true;
+        fly.gear.hold(Some(tool));
+        let mut s = Self {
+            t,
+            fly,
+            camera: Camera::new(DVec3::new(x, FLOOR as f64 + 50.0, z)),
+            keys: 0,
+            fastest: 0.0,
+            jolt: 0.0,
+            last: DVec3::ZERO,
+        };
+        s.go(0.2);
+        s
+    }
+
+    fn keys(&mut self, keys: &[Key]) -> &mut Self {
+        self.keys = keys.iter().map(|k| k.bit()).sum();
+        self
+    }
+
+    fn at(&self) -> DVec3 {
+        self.camera.pos
+    }
+
+    fn feet(&self) -> f64 {
+        self.camera.pos.y - crate::camera::EYE - FLOOR as f64
+    }
+
+    fn climbing(&self) -> bool {
+        self.fly.gear.climb.is_some()
+    }
+
+    /// On for `secs`, never into a brick.
+    fn go(&mut self, secs: f64) -> &mut Self {
+        self.go_at(secs, FRAME)
+    }
+
+    fn go_at(&mut self, secs: f64, frame: f32) -> &mut Self {
+        for _ in 0..(secs / frame as f64).round() as usize {
+            self.fly.set_pad(Input::keys(self.keys));
+            let was = self.camera.pos;
+            self.fly.update(&mut self.camera, frame, Some(&self.t));
+            let went = self.camera.pos - was;
+            self.fastest = self.fastest.max(went.length());
+            self.jolt = self.jolt.max((went - self.last).length());
+            self.last = went;
+            let body = self.fly.body(&self.camera).expect("on foot");
+            let inside = Aabb {
+                min: body.min + 1e-4,
+                max: body.max - 1e-4,
+            };
+            assert!(!solid(&self.t, &inside), "in a brick at {}", self.at());
+            // Nor the view, however it sways.
+            let view = self.camera.pos + self.fly.gear.swayed();
+            let seen = Aabb {
+                min: view - 1.5,
+                max: view + 1.5,
+            };
+            assert!(!solid(&self.t, &seen), "looking from in a brick at {view}");
+        }
+        self
+    }
+
+    /// Take a new measure of how smoothly it goes.
+    fn measure(&mut self) -> &mut Self {
+        (self.fastest, self.jolt) = (0.0, 0.0);
+        self
+    }
+}
+
+/// A floor of 2 × 2 bricks, 16 by 24 of them round the middle.
+fn floor() -> Terrain {
+    let mut t = Terrain::new(1);
+    for x in -8..8 {
+        for z in -8..16 {
+            let at = I64Vec3::new(x * 20, FLOOR - 12, z * 20);
+            t.put("brick_2x2", colour::ROCK, at);
+        }
+    }
+    t
+}
+
+/// 2 × 2 bricks at these places over the floor: x and z in twos of studs,
+/// y in bricks.
+fn pile(t: &mut Terrain, c: Colour, at: impl IntoIterator<Item = (i64, i64, i64)>) {
+    for (x, y, z) in at {
+        let at = I64Vec3::new(x * 20, FLOOR + y * 12, z * 20);
+        t.put("brick_2x2", c, at);
+    }
+}
+
+/// A wall to the north, its face at z = 0, 160 units wide and `high`
+/// bricks tall.
+fn wall(c: Colour, high: i64) -> Terrain {
+    let mut t = floor();
+    let all = (0..high).flat_map(|y| (-4..4).flat_map(move |x| [(x, y, -1), (x, y, -2)]));
+    pile(&mut t, c, all);
+    t
+}
+
+#[test]
+fn picks_climb_a_wall_and_over_its_top() {
+    for frame in [1.0 / 30.0, FRAME, 1.0 / 144.0] {
+        let mut s = Someone::new(wall(colour::SNOW, 14), 3.0, 14.0, Tool::Picks);
+        s.fly.gear.button(false, true);
+        s.go_at(0.5, frame);
+        assert!(s.climbing());
+        s.keys(&[Key::W]).go_at(1.0, frame);
+        let up = s.feet();
+        assert!((40.0..110.0).contains(&up), "{up} up in a second");
+        while s.climbing() || s.fly.gear.mantle.is_some() {
+            s.go_at(0.1, frame);
+        }
+        s.keys(&[]).go_at(0.5, frame);
+        // On top, further in, and on foot.
+        assert!((s.feet() - 168.0).abs() < 0.01, "{}", s.feet());
+        assert!(s.at().z < -4.0 && !s.climbing(), "{}", s.at());
+    }
+}
+
+#[test]
+fn hanging_is_still_and_letting_go_falls() {
+    let mut s = Someone::new(wall(colour::ICE, 20), 3.0, 14.0, Tool::Picks);
+    s.fly.gear.button(false, true);
+    s.keys(&[Key::W]).go(1.5);
+    s.keys(&[]).go(1.0);
+    let at = s.at();
+    s.go(5.0);
+    assert!(s.at().distance(at) < 0.05, "{at} {}", s.at());
+    // A menu opening doesn't make them fall, till the button's used again.
+    s.fly.release_all();
+    s.go(1.0);
+    assert!(s.at().distance(at) < 0.05);
+    s.fly.gear.button(false, true);
+    s.go(0.2);
+    assert!(s.climbing());
+    s.fly.gear.button(false, false);
+    s.go(1.0);
+    assert!(s.feet().abs() < 0.01, "{}", s.feet());
+}
+
+#[test]
+fn climbing_is_smooth_over_steps_and_lips() {
+    // Stepped a stud back every two bricks, then out again over that.
+    let mut t = floor();
+    for y in 0..24 {
+        let back = [0, 0, 10, 10, 20, 20, 10, 10, 0, 0, -10, -10, 0, 0][y as usize % 14];
+        for x in -4..4 {
+            for z in [-1, -2, -3] {
+                let at = I64Vec3::new(x * 20, FLOOR + y * 12, z * 20 - back);
+                t.put("brick_2x2", colour::ROCK, at);
+            }
+        }
+    }
+    let mut s = Someone::new(t, 3.0, 14.0, Tool::Picks);
+    s.fly.gear.button(false, true);
+    s.keys(&[]).go(0.5);
+    s.keys(&[Key::W]).measure();
+    while s.climbing() && s.feet() < 220.0 {
+        s.go(0.1);
+    }
+    let up = s.at();
+    assert!(s.feet() > 219.0, "{}", s.feet());
+    assert!(s.fastest < 3.5, "{} in a frame", s.fastest);
+    assert!(s.jolt < 1.6, "{} from one frame to the next", s.jolt);
+    // And down it all again, to stand at the bottom.
+    let mut s2 = Someone::new(wall(colour::ROCK, 3), 100.0, 14.0, Tool::Picks);
+    s2.t = s.t;
+    s2.camera.pos = up;
+    s = s2;
+    s.fly.gear.button(false, true);
+    s.go(0.5);
+    s.keys(&[Key::S]);
+    while s.climbing() {
+        s.go(0.1);
+    }
+    s.keys(&[]).go(0.2);
+    assert!(s.feet().abs() < 0.01, "{}", s.feet());
+}
+
+#[test]
+fn a_deep_roof_stops_the_climb() {
+    let mut t = wall(colour::ROCK, 10);
+    let roof = (-4..4).flat_map(|x| (-2..4).map(move |z| (x, 10, z)));
+    pile(&mut t, colour::ROCK, roof);
+    let mut s = Someone::new(t, 3.0, 14.0, Tool::Picks);
+    s.fly.gear.button(false, true);
+    s.keys(&[Key::W]).go(5.0);
+    assert!(s.climbing());
+    assert!((s.feet() + 56.0 - 120.0).abs() < 0.1, "{}", s.feet());
+}
+
+#[test]
+fn a_fall_is_caught_and_slid_to_a_stop() {
+    let mut s = Someone::new(wall(colour::SNOW, 60), 3.0, 14.0, Tool::Picks);
+    s.camera.pos.y += 640.0;
+    s.go(0.5);
+    let from = s.feet();
+    s.fly.gear.button(false, true);
+    s.go(FRAME as f64);
+    assert!(s.climbing());
+    s.go(2.0);
+    let slid = from - s.feet();
+    assert!((40.0..320.0).contains(&slid), "slid {slid}");
+    let at = s.at();
+    s.go(1.0);
+    assert!(s.at().distance(at) < 0.05);
+}
+
+#[test]
+fn picks_slip_slowly_on_glass_and_metal() {
+    for c in [colour::GLASS, colour::METAL, colour::LAMP] {
+        let mut s = Someone::new(wall(c, 30), 3.0, 14.0, Tool::Picks);
+        s.camera.pos.y += 200.0;
+        s.fly.gear.button(false, true);
+        s.go(0.5);
+        let from = s.feet();
+        s.keys(&[Key::W]).go(2.0);
+        let slid = from - s.feet();
+        assert!((20.0..70.0).contains(&slid), "{c:?}: slid {slid}");
+    }
+}
+
+#[test]
+fn a_leap_goes_off_away_from_the_wall() {
+    let mut s = Someone::new(wall(colour::ROCK, 30), 3.0, 14.0, Tool::Picks);
+    s.fly.gear.button(false, true);
+    s.keys(&[Key::W]).go(2.0);
+    let at = s.at();
+    s.keys(&[Key::SPACE]).go(0.2);
+    s.fly.gear.button(false, false);
+    s.keys(&[]).go(0.1);
+    assert!(
+        s.at().z > at.z + 30.0 && s.at().y > at.y + 10.0,
+        "{}",
+        s.at()
+    );
+    s.go(2.0);
+    assert!(s.feet().abs() < 0.01);
+}
+
+#[test]
+fn climbing_sideways_goes_round_corners() {
+    // Round the outside of a tower to the right, facing it all the way.
+    let mut t = floor();
+    let tower = (0..12).flat_map(|y| (-2..2).flat_map(move |x| (-4..0).map(move |z| (x, y, z))));
+    pile(&mut t, colour::ROCK, tower);
+    let mut s = Someone::new(t, 0.0, 14.0, Tool::Picks);
+    s.fly.gear.button(false, true);
+    s.keys(&[Key::W]).go(0.8);
+    s.keys(&[Key::D]).go(1.6);
+    let c = s.fly.gear.climb.as_ref().expect("still on it");
+    assert_eq!(c.into, DVec3::NEG_X, "{}", s.at());
+    assert!(s.at().z < -10.0 && s.at().x > 40.0, "{}", s.at());
+    let turned = s.camera.yaw - FRAC_PI_2;
+    assert!(turned.abs() < 0.05, "{turned}");
+    // And back again.
+    s.keys(&[Key::A]).go(1.6);
+    let c = s.fly.gear.climb.as_ref().expect("still on it");
+    assert_eq!(c.into, DVec3::NEG_Z, "{}", s.at());
+
+    // Into the corner of two walls, and along the other.
+    let mut t = wall(colour::ROCK, 12);
+    let other = (0..12).flat_map(|y| (0..6).map(move |z| (3, y, z)));
+    pile(&mut t, colour::ROCK, other);
+    let mut s = Someone::new(t, 20.0, 14.0, Tool::Picks);
+    s.fly.gear.button(false, true);
+    s.keys(&[Key::W]).go(0.8);
+    s.keys(&[Key::D]).go(2.0);
+    let c = s.fly.gear.climb.as_ref().expect("still on it");
+    assert_eq!(c.into, DVec3::X, "{}", s.at());
+    assert!(s.at().z > 25.0, "{}", s.at());
+}
+
+#[test]
+fn a_wall_taken_away_drops_its_climber() {
+    let mut s = Someone::new(wall(colour::ROCK, 12), 3.0, 14.0, Tool::Picks);
+    s.fly.gear.button(false, true);
+    s.keys(&[Key::W]).go(0.8);
+    for y in 0..12 {
+        for x in -4..4 {
+            s.t.take(I64Vec3::new(x * 20, FLOOR + y * 12, -20));
+            s.t.take(I64Vec3::new(x * 20, FLOOR + y * 12, -40));
+        }
+    }
+    s.keys(&[]).go(1.0);
+    assert!(!s.climbing() && s.feet().abs() < 0.01);
+}
+
+#[test]
+fn a_flier_who_digs_in_is_on_foot() {
+    let mut s = Someone::new(wall(colour::ROCK, 20), 3.0, 14.0, Tool::Picks);
+    s.fly.walking = false;
+    s.camera.pos.y += 80.0;
+    s.fly.gear.button(false, true);
+    s.fly.update(&mut s.camera, FRAME, Some(&s.t));
+    assert!(s.fly.walking && s.climbing());
+    // Not where there's nothing to dig into.
+    s.fly.gear.button(false, false);
+    s.fly.walking = false;
+    s.fly.gear.let_go();
+    s.camera.yaw = PI;
+    s.fly.gear.button(false, true);
+    s.fly.update(&mut s.camera, FRAME, Some(&s.t));
+    assert!(!s.fly.walking);
+}
+
+/// The snowy cliffs of seed 55 that a player hung about at, wishing for
+/// ice picks.
+#[test]
+fn a_real_cliff_can_be_climbed() {
+    let start = DVec3::new(44680.0, 2246.0, 317215.0);
+    let mut t = Terrain::new(55);
+    t.lay_land(start.as_i64vec3(), 3);
+    // Down to where one stands, then along each way to where it's too
+    // steep to walk, and up from there.
+    let mut climbed = 0;
+    for k in 0..8 {
+        let mut fly = FlyController::default();
+        fly.walking = true;
+        fly.gear.hold(Some(Tool::Picks));
+        let mut s = Someone {
+            t,
+            fly,
+            camera: Camera::new(start),
+            keys: 0,
+            fastest: 0.0,
+            jolt: 0.0,
+            last: DVec3::ZERO,
+        };
+        s.camera.yaw = k as f32 * PI / 4.0;
+        s.go(1.5);
+        s.fly.gear.button(false, true);
+        s.keys(&[Key::W]);
+        let (mut low, mut high, mut hung) = (s.at().y, s.at().y, 0);
+        for _ in 0..240 {
+            s.go(0.1);
+            hung += s.climbing() as u32;
+            if s.climbing() {
+                high = high.max(s.at().y);
+            } else if hung == 0 {
+                low = s.at().y;
+                high = low;
+            }
+        }
+        climbed += (high - low > 60.0) as u32;
+        assert!(s.fastest < 40.0);
+        t = s.t;
+    }
+    assert!(climbed >= 5, "{climbed}");
+}
+
+#[test]
+fn a_rope_keeps_its_length_and_swings() {
+    // A beam high over the floor.
+    let mut t = floor();
+    pile(&mut t, colour::PLANKS, (-3..3).map(|x| (x, 30, 0)));
+    let mut s = Someone::new(t, 3.0, 100.0, Tool::Hook);
+    let up = DVec3::new(10.0, FLOOR as f64 + 360.0, 10.0) - s.at();
+    s.camera.pitch = (up.y / up.with_y(0.0).length()).atan() as f32;
+    s.fly.gear.button(false, true);
+    s.go(FRAME as f64);
+    s.fly.gear.button(false, false);
+    s.go(0.6);
+    let hook = |s: &Someone| {
+        let h = s.fly.gear.hook.as_ref().expect("thrown");
+        (h.caught().expect("caught"), h.shown(DVec3::ZERO).2)
+    };
+    let (at, _) = hook(&s);
+    // On the ground it pays out.
+    s.keys(&[Key::S]).go(0.3);
+    s.keys(&[]);
+    assert!((hook::hand(s.at()).distance(at) - hook(&s).1).abs() < 3.0);
+    // Pulled off it, it's as long as it is, and swings to and fro.
+    s.fly.gear.button(false, true);
+    s.go(0.6);
+    s.fly.gear.button(false, false);
+    let length = hook(&s).1;
+    let (mut near, mut far) = (f64::MAX, f64::MIN);
+    let mut top = f64::MIN;
+    for k in 0..360 {
+        s.go(FRAME as f64);
+        let d = hook::hand(s.at()).distance(at);
+        assert!(d < length + 0.5, "{d} of {length}");
+        assert!((hook(&s).1 - length).abs() < 1e-9);
+        (near, far) = (near.min(s.at().z), far.max(s.at().z));
+        if k > 60 {
+            top = top.max(s.at().y);
+        }
+    }
+    assert!(near < at.z - 20.0 && far > at.z + 20.0, "{near} {far}");
+    assert!(top < at.y, "it doesn't gain by swinging");
+    // Let go on the way, it flies on.
+    while s.last.z.abs() < 1.0 {
+        s.go(FRAME as f64);
+    }
+    let way = s.last.z.signum();
+    let from = s.at().z;
+    s.keys(&[Key::SPACE]).go(0.3);
+    assert!((s.at().z - from) * way > 10.0);
+}
+
+#[test]
+fn a_hook_pulls_up_a_wall_not_through_it() {
+    let mut s = Someone::new(wall(colour::ROCK, 26), 3.0, 80.0, Tool::Hook);
+    // Near the top of the face, and hold on.
+    s.camera.pitch = (250.0f32 / 80.0).atan();
+    s.fly.gear.button(false, true);
+    s.go(0.5);
+    assert!(
+        s.fly
+            .gear
+            .hook
+            .as_ref()
+            .is_some_and(|h| h.caught().is_some())
+    );
+    s.go(3.0);
+    s.fly.gear.button(false, false);
+    s.go(1.0);
+    // Up over the edge.
+    assert!((s.feet() - 312.0).abs() < 0.1, "{} {}", s.feet(), s.at());
+}
+
+#[test]
+fn a_hook_pulls_past_low_ledges_not_onto_them() {
+    // Knee-high steps at the foot of the face, and it's caught well above.
+    let mut t = wall(colour::ROCK, 26);
+    pile(
+        &mut t,
+        colour::SNOW,
+        (-4..4).flat_map(|x| [(x, 0, 0), (x, 1, 0)]),
+    );
+    let mut s = Someone::new(t, 3.0, 30.0, Tool::Hook);
+    s.camera.pitch = 1.3;
+    s.fly.gear.button(false, true);
+    s.go(0.4);
+    assert!(
+        s.fly
+            .gear
+            .hook
+            .as_ref()
+            .is_some_and(|h| h.caught().is_some())
+    );
+    s.go(1.0);
+    assert!(s.fly.gear.mantle.is_none());
+    assert!(
+        s.fly
+            .gear
+            .hook
+            .as_ref()
+            .is_some_and(|h| h.caught().is_some())
+    );
+    assert!(s.feet() > 60.0, "{}", s.feet());
+}
+
+#[test]
+fn a_hook_with_nothing_to_catch_comes_back() {
+    let mut s = Someone::new(floor(), 3.0, 14.0, Tool::Hook);
+    s.camera.pitch = 1.2;
+    s.fly.gear.button(false, true);
+    s.go(0.2);
+    assert!(s.fly.gear.hook.is_some());
+    s.fly.gear.button(false, false);
+    s.go(1.5);
+    assert!(s.fly.gear.hook.is_none());
+    assert!(s.feet().abs() < 0.01);
+}
+
+#[test]
+fn a_hook_does_not_hold_loose_things() {
+    let mut t = floor();
+    let brick = superbrick_common::world::Brick {
+        kind: superbrick_common::shape::BrickKind {
+            shape: t.registry().by_name("brick_2x2").unwrap(),
+            colour: colour::RED,
+        },
+        pos: I64Vec3::new(-10, FLOOR + 44, -60),
+        orient: Default::default(),
+        flags: Default::default(),
+        state: 0,
+    };
+    let spawn = ServerMsg::ConstructSpawn {
+        id: 7,
+        bricks: vec![WireBrick::new(&brick)],
+        centre: [0, FLOOR + 50, -50],
+        cables: Vec::new(),
+    };
+    t.handle(spawn, &mut |_| {});
+    let mut s = Someone::new(t, 0.0, 14.0, Tool::Hook);
+    s.fly.gear.button(false, true);
+    s.go(0.1);
+    assert!(
+        s.fly
+            .gear
+            .hook
+            .as_ref()
+            .is_none_or(|h| h.caught().is_none())
+    );
+    s.fly.gear.button(false, false);
+    s.go(0.5);
+    assert!(s.fly.gear.hook.is_none());
+}
+
+#[test]
+fn a_glider_goes_far_and_gains_nothing() {
+    let mut t = floor();
+    t.know(I64Vec3::new(0, FLOOR + 600, 0));
+    let mut s = Someone::new(t, 0.0, 150.0, Tool::Glider);
+    s.camera.pos.y += 500.0;
+    s.go(0.3);
+    let from = s.at();
+    s.fly.gear.button(false, true);
+    s.go(1.0);
+    let v = s.fly.gear.gliding().expect("spread");
+    assert!(v.z < -120.0 && v.y > -140.0 && v.y < 0.0, "{v}");
+    assert!(from.z - s.at().z > 60.0);
+    // Down and up again and again gets one no higher.
+    let mut g = Gear::default();
+    g.hold(Some(Tool::Glider));
+    g.button(false, true);
+    let empty = Terrain::new(1);
+    let mut body = Body {
+        at: s.fly.body(&s.camera).unwrap(),
+        fall: 0.0,
+        on_ground: false,
+    };
+    let start = body.at.min.y;
+    let mut top = f64::MIN;
+    for k in 0..60 * 40 {
+        let pitch: f64 = if k / 90 % 2 == 0 { -0.7 } else { 0.6 };
+        let wants = Wants {
+            look: DVec3::new(0.0, pitch.sin(), -pitch.cos()),
+            ..Wants::default()
+        };
+        body.at.min.y += 1e5;
+        body.at.max.y += 1e5;
+        g.carry(&empty, &mut body, &wants, DVec3::ZERO, FRAME as f64);
+        body.at.min.y -= 1e5;
+        body.at.max.y -= 1e5;
+        if k > 180 {
+            top = top.max(body.at.min.y);
+        }
+    }
+    assert!(top < start, "{} over {start}", top - start);
+}
+
+#[test]
+fn every_tool_is_a_piece_and_says_how_it_works() {
+    let reg = superbrick_common::shape::ShapeRegistry::builtin();
+    for tool in Tool::ALL {
+        assert!(reg.by_name(tool.name()).is_some());
+        assert_eq!(Tool::of(tool.name()), Some(tool));
+        assert!(!tool.hint().is_empty());
+    }
+    assert_eq!(Tool::of("brick_2x4"), None);
+}

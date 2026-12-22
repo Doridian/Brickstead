@@ -18,8 +18,8 @@ use superbrick_common::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE, SectionPos, Wor
 use superbrick_common::lattice::{UNITS_PER_PLATE, UNITS_PER_STUD};
 use superbrick_common::orientation::{Dir, Orientation};
 use superbrick_common::protocol::{
-    self, ClientEnd, ClientMsg, EditOp, Kept, PlayerId, PlayerState, SectionData, ServerEnd,
-    ServerMsg, WireBrick,
+    self, ClientEnd, ClientMsg, EditOp, Holding, Kept, PlayerId, PlayerState, SectionData,
+    ServerEnd, ServerMsg, WireBrick,
 };
 use superbrick_common::region::{Backend, RegionError, RegionStore};
 use superbrick_common::section::BrickFlags;
@@ -728,6 +728,8 @@ struct Client {
     pos: Option<DVec3>,
     yaw: f32,
     pitch: f32,
+    /// The tool in their hand.
+    holding: Holding,
     /// The players list last sent.
     players: Vec<PlayerState>,
     /// Column the client is in, once it has said where it is.
@@ -1120,6 +1122,7 @@ impl Server {
             pos: None,
             yaw: 0.0,
             pitch: 0.0,
+            holding: Holding::Nothing,
             players: Vec::new(),
             centre: None,
             at: None,
@@ -1421,6 +1424,12 @@ impl Server {
                         seen.yaw = yaw;
                         self.seen_unsaved = true;
                     }
+                }
+            }
+            ClientMsg::Hold(holding) => {
+                let c = &mut self.clients[i];
+                if c.pos.is_some_and(|eye| holding.sane(eye)) {
+                    c.holding = holding;
                 }
             }
             ClientMsg::Board(seat) => self.board(i, seat),
@@ -3242,6 +3251,7 @@ impl Server {
                     pos: c.pos?,
                     yaw: c.yaw,
                     pitch: c.pitch,
+                    holding: c.holding,
                     seated: self
                         .constructs
                         .iter()

@@ -10,7 +10,8 @@ use glam::DVec3;
 use superbrick_common::auth::{CertHash, Key};
 use superbrick_common::lattice::SectionPos;
 use superbrick_common::protocol::{
-    ClientEnd, ClientMsg, Disconnected, EditOp, Kept, PlayerState, Ride, ServerMsg, WireBrick,
+    ClientEnd, ClientMsg, Disconnected, EditOp, Holding, Kept, PlayerState, Ride, ServerMsg,
+    WireBrick,
 };
 use superbrick_common::worldgen::GEN_VERSION;
 #[cfg(not(target_arch = "wasm32"))]
@@ -65,6 +66,8 @@ pub struct Session {
     reported: Option<(DVec3, Instant)>,
     /// The facing last reported, and when.
     looked: Option<(f32, f32, Instant)>,
+    /// The tool last said to be in hand, and when.
+    held: Option<(Holding, Instant)>,
     /// Other players: where the server says they are, and where they are
     /// drawn, easing towards that.
     players: HashMap<u32, (PlayerState, (DVec3, f32, f32))>,
@@ -237,6 +240,7 @@ impl Session {
             terrain: None,
             reported: None,
             looked: None,
+            held: None,
             players: HashMap::new(),
             names: HashMap::new(),
             ended: None,
@@ -388,9 +392,10 @@ impl Session {
         &mut self,
         cam: DVec3,
         facing: (f32, f32),
+        holding: Holding,
         emit: impl FnMut(TerrainEvent),
     ) -> Result<(), Disconnected> {
-        let result = self.go_on(cam, facing, emit);
+        let result = self.go_on(cam, facing, holding, emit);
         if result.is_err() {
             // It may have said why just before.
             while let Ok(Some(msg)) = self.end().try_recv() {
@@ -411,6 +416,7 @@ impl Session {
         &mut self,
         cam: DVec3,
         (yaw, pitch): (f32, f32),
+        holding: Holding,
         mut emit: impl FnMut(TerrainEvent),
     ) -> Result<(), Disconnected> {
         if self.end.is_none() {
@@ -446,6 +452,19 @@ impl Session {
         if turned {
             self.end().send(ClientMsg::Look { yaw, pitch })?;
             self.looked = Some((yaw, pitch, now));
+        }
+
+        let held = match self.held {
+            None => holding != Holding::Nothing,
+            Some((h, t)) => {
+                h != holding
+                    && (std::mem::discriminant(&h) != std::mem::discriminant(&holding)
+                        || now - t >= REPORT_INTERVAL)
+            }
+        };
+        if held {
+            self.end().send(ClientMsg::Hold(holding))?;
+            self.held = Some((holding, now));
         }
 
         let ease = 1.0 - (-dt * PLAYER_EASE).exp();
@@ -699,6 +718,7 @@ impl Session {
                 yaw: yaw as f64,
                 pitch: pitch as f64,
                 seated: p.seated,
+                holding: p.holding,
             };
             (id, at)
         })

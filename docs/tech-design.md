@@ -192,6 +192,13 @@ Motors turn axles, and what's on an axle turns with it (`common/src/kinetic.rs`,
 - Physics uses Rapier (pure Rust, works in wasm). Construct colliders are greedy-merged boxes from brick collision boxes. World collision is built lazily, only for sections near dynamic bodies.
 - **(later)** Structural stress. The connection graph can carry load data when this is added. Until then, a natural brick left floating (dug around) stays put, as in Minecraft.
 
+### 6.1 Tools
+
+- **Tools are shapes** (`ice_picks`, `grappling_hook`, `glider`), as cable spools are: they sit in the hotbar and the inventory by name, so older saved hotbars still load, but have no connectors and are never built.
+- **Moving with them** is the client's, as walking is (`client/src/tools`). `Gear` is asked each frame before walking, and moves the player's box instead if the tool has hold of something. It always goes through the same sweep against bricks as walking, in steps of at most 1/120 s, so no tool pulls anyone into a wall.
+- **Ice picks** hold any still brick before the player within reach, and look for one afresh each step, so steps, lips and corners need no special surfaces. Glass and metal slip. **The hook's** rope is a straight line that only keeps its length: it doesn't bend round corners. Neither holds on to constructs.
+- **Others see it** through `ClientMsg::Hold` and `PlayerState.holding` (protocol 6): which tool, and where it's dug in or caught. The server passes it on if it's near the player, and doesn't check movement, as for walking.
+
 ## 7. Multiplayer
 
 ### 7.1 Topology

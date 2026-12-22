@@ -19,6 +19,8 @@ use glam::DVec3;
 use lewton::inside_ogg::OggStreamReader;
 use web_time::{Duration, Instant};
 
+use crate::tools::Struck;
+
 /// What's walked on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ground {
@@ -47,6 +49,20 @@ pub enum Sound {
     Land,
     /// Falling or wading into water.
     Splash,
+    /// An ice pick biting into a wall, scraping down it, and glancing off
+    /// one it can't bite.
+    Pick(Struck),
+    Scrape,
+    Glance,
+    /// A pick through the air.
+    Swing,
+    /// A grappling hook thrown, and catching, and its rope pulled in.
+    Throw,
+    Catch,
+    Reel,
+    /// A glider spreading, and folding.
+    Wing,
+    Fold,
     /// A chat line arriving.
     Chat,
     /// Picking a shape, colour or turn.
@@ -149,6 +165,20 @@ impl Sound {
             Sound::Swim => takes!("swim": 1 2 3 4 5),
             Sound::Land => takes!("land": 1 2 3 4),
             Sound::Splash => takes!("splash": 1 2 3 4),
+            Sound::Pick(Struck::Ice) => takes!("pick_ice": 1 2 3 4 5),
+            Sound::Pick(Struck::Rock) => takes!("pick_rock": 1 2 3 4 5),
+            Sound::Pick(Struck::Snow) => takes!("pick_snow": 1 2 3 4),
+            Sound::Pick(Struck::Soil) => takes!("pick_soil": 1 2 3 4),
+            Sound::Pick(Struck::Wood) => takes!("pick_wood": 1 2 3 4),
+            Sound::Pick(Struck::Brick) => Sound::Place { size: 0.0 }.takes(),
+            Sound::Scrape => takes!("pick_scrape": 1 2 3),
+            Sound::Glance => takes!("pick_glance": 1 2 3 4),
+            Sound::Swing => Sound::Swim.takes(),
+            Sound::Throw => takes!("hook_throw": 1 2 3),
+            Sound::Catch => takes!("hook_catch": 1 2 3 4),
+            Sound::Reel => takes!("rope_creak": 1 2 3 4),
+            Sound::Wing => takes!("wing_open": 1 2 3),
+            Sound::Fold => takes!("wing_fold": 1 2 3),
             Sound::Chat | Sound::Tick => &[],
             Sound::Thunder { near } if near > 0.85 => takes!("thunder_near": 1 2 3 4),
             Sound::Thunder { near } if near > 0.3 => takes!("thunder_mid": 1 2 3 4),
@@ -212,6 +242,13 @@ impl Sound {
             Sound::Swim => (0.2, 0.08),
             Sound::Land => (0.4, 0.05),
             Sound::Splash => (0.5, 0.06),
+            Sound::Pick(_) => (0.35, 0.1),
+            Sound::Scrape | Sound::Glance => (0.3, 0.12),
+            Sound::Swing => (0.15, 0.1),
+            Sound::Throw => (0.35, 0.08),
+            Sound::Catch => (0.5, 0.05),
+            Sound::Reel => (0.2, 0.12),
+            Sound::Wing | Sound::Fold => (0.45, 0.06),
             Sound::Chat | Sound::Tick => (1.0, 0.0),
             Sound::Thunder { .. } | Sound::Eruption | Sound::Quake => (1.0, 0.08),
             Sound::SkyThunder => (0.8, 0.1),
@@ -253,6 +290,15 @@ impl Sound {
                 | Sound::Swim
                 | Sound::Land
                 | Sound::Splash
+                | Sound::Pick(_)
+                | Sound::Scrape
+                | Sound::Glance
+                | Sound::Swing
+                | Sound::Throw
+                | Sound::Catch
+                | Sound::Reel
+                | Sound::Wing
+                | Sound::Fold
                 | Sound::Chat
                 | Sound::Tick
         )

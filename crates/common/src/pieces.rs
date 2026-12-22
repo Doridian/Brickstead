@@ -2167,6 +2167,70 @@ fn spool(name: &str, cable: Colour) -> BrickShape {
     )
 }
 
+/// Something held to get about with (the client's `tools`): like a spool
+/// it's never built, so it connects to nothing.
+fn tool(name: &str, size: (i32, i32, i32), parts: Vec<(UnitBox, Colour)>) -> BrickShape {
+    let mut s = BrickShape::new(name, vec![bx(0, 0, 0, size.0, size.1, size.2)], Vec::new());
+    s.solid = parts.iter().map(|p| p.0).collect();
+    let n = parts.len();
+    paint(s, |i| parts[i].1, n, c::DARK_GREY)
+}
+
+/// A pair of ice picks, side by side.
+fn ice_picks() -> BrickShape {
+    let mut parts = Vec::new();
+    for (x, z) in [(3, 0), (13, 4)] {
+        parts.push((bx(x, 0, z + 9, x + 3, 9, z + 12), c::BLACK));
+        parts.push((bx(x, 9, z + 9, x + 3, 21, z + 12), c::ORANGE));
+        parts.push((bx(x, 21, z + 5, x + 3, 24, z + 15), c::LIGHT_GREY));
+        parts.push((bx(x, 19, z + 2, x + 3, 23, z + 5), c::LIGHT_GREY));
+        parts.push((bx(x + 1, 16, z, x + 2, 20, z + 2), c::LIGHT_GREY));
+    }
+    tool("ice_picks", (2 * S, 2 * B, 2 * S), parts)
+}
+
+/// A grappling hook standing on its coil of rope.
+fn grappling_hook() -> BrickShape {
+    let mut parts = vec![
+        (bx(3, 0, 1, 17, 5, 19), c::TAN),
+        (bx(1, 1, 3, 3, 4, 17), c::TAN),
+        (bx(17, 1, 3, 19, 4, 17), c::TAN),
+        (bx(9, 5, 9, 11, 24, 11), c::DARK_GREY),
+    ];
+    for b in [
+        bx(3, 7, 9, 9, 9, 11),
+        bx(3, 9, 9, 5, 15, 11),
+        bx(11, 7, 9, 17, 9, 11),
+        bx(15, 9, 9, 17, 15, 11),
+        bx(9, 7, 3, 11, 9, 9),
+        bx(9, 9, 3, 11, 15, 5),
+        bx(9, 7, 11, 11, 9, 17),
+        bx(9, 9, 15, 11, 15, 17),
+    ] {
+        parts.push((b, c::LIGHT_GREY));
+    }
+    tool("grappling_hook", (2 * S, 2 * B, 2 * S), parts)
+}
+
+/// A glider: a striped wing over the bar it's held by.
+fn glider() -> BrickShape {
+    let mut parts: Vec<_> = (0..5)
+        .map(|k| {
+            let sail = if k % 2 == 0 { c::ORANGE } else { c::WHITE };
+            let half = 4 + 4 * k;
+            (bx(20 - half, 10, 4 * k, 20 + half, B, 4 * k + 4), sail)
+        })
+        .collect();
+    for b in [
+        bx(12, 0, 9, 28, 2, 11),
+        bx(12, 2, 9, 14, 10, 11),
+        bx(26, 2, 9, 28, 10, 11),
+    ] {
+        parts.push((b, c::DARK_GREY));
+    }
+    tool("glider", (4 * S, B, 2 * S), parts)
+}
+
 /// A spring or drain (the server's `flow.rs`): a 1 × 1 tile, with no
 /// studs so water lies on it, that keeps the water cell on top of it full
 /// or empties it. A spring is a blue rim round a stepped glass dome that
@@ -2317,6 +2381,9 @@ pub fn all() -> Vec<BrickShape> {
         soft(tall_flower("flower_tall"), Sway::Up),
         soft(tulip("tulip"), Sway::Up),
         small_wheels("small_wheels"),
+        ice_picks(),
+        grappling_hook(),
+        glider(),
     ]
 }
 

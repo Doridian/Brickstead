@@ -1,7 +1,8 @@
 //! Gamepads (§5.3), read through gilrs natively and in the browser, for
 //! the key sensors of the vehicle being driven: buttons hold like keys,
 //! sticks and triggers say how far they're pushed. The gamepad last used
-//! is the one read.
+//! is the one read. On foot it walks and works tools
+//! (`FlyController::set_pad`).
 
 use gilrs::{Axis, Button, GamepadId, Gilrs};
 use superbrick_common::power::{Input, Key};

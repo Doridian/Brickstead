@@ -1,0 +1,472 @@
+//! Ice picks: hanging on a wall by them, and climbing it hand over hand.
+//!
+//! The climber keeps a little off the wall, by what's nearest in front of
+//! them from their feet to just over their head: so they come out round a
+//! lip before their head is under it, and go in again above. The bricks'
+//! steps are ridden over smoothly, not felt one by one.
+
+use glam::DVec3;
+use superbrick_common::shape::Colour;
+
+use super::{Body, Gear, Mantle, Struck, WALKED, Wants, axes, before, ease, struck, units};
+use crate::physics::{self, Aabb};
+use crate::sound::Sound;
+use crate::terrain::Terrain;
+
+/// How far off the wall the climber's front is kept, how far off it (and
+/// out to the side, going round a corner) picks still hold, and how far
+/// a lip may stick out over the climber to be got round (units).
+const GAP: f64 = 9.0;
+const HOLD: f64 = 28.0;
+const CORNER: f64 = 13.0;
+const LIP: f64 = 24.0;
+/// How near a wall must be to dig into it, from the ground and in the air.
+const REACH: f64 = 15.0;
+const REACH_AIR: f64 = 22.0;
+/// How far above the head a lip is seen coming, and how far below the feet
+/// and out to the side a ledge.
+const AHEAD: f64 = 15.0;
+/// Climbing up, down and sideways (units a second); Control's faster.
+const UP: f64 = 66.0;
+const DOWN: f64 = 80.0;
+const ACROSS: f64 = 60.0;
+const HURRY: f64 = 1.4;
+/// Where the picks only slip: how fast one slides down, and how much of
+/// the usual speed sideways there is.
+const SLIP: f64 = 24.0;
+const SLIPPING: f64 = 0.4;
+/// Seconds from one hand's reach to the other's.
+const REACHES: f64 = 0.34;
+/// Of a fall that's caught: how hard it's slowed, at least, and in how
+/// many units it's to be over, at most.
+const BRAKE: f64 = 900.0;
+const BRAKED_IN: f64 = 300.0;
+/// Slower than this it's not a fall to be caught.
+const FALLING: f64 = 60.0;
+/// How far back from the wall the view is, to see the picks.
+const BACK: f64 = 11.0;
+/// Jumping off: away from the wall, and up.
+const LEAP: f64 = 190.0;
+const LEAP_UP: f64 = 250.0;
+/// The picks don't dig in again for this long after (seconds).
+const REST: f64 = 0.4;
+
+pub struct Climb {
+    /// Into the wall: level, along an axis.
+    pub into: DVec3,
+    velocity: DVec3,
+    /// How fast they go nearer the wall.
+    inward: f64,
+    /// How long they've hung still (seconds).
+    idle: f64,
+    /// How far they've come since a hand last struck.
+    gone: f64,
+    /// How far through this reach they are (0 to 1), and with which hand.
+    phase: f64,
+    pub hand: usize,
+    /// Still falling, this fast, the picks scraping down the wall; and how
+    /// far since they last sounded.
+    slide: f64,
+    scraped: f64,
+    /// Where each pick's tip is in the wall.
+    pub tips: [DVec3; 2],
+}
+
+/// What's before the climber.
+#[derive(Clone, Copy)]
+struct Wall {
+    /// How far off it is, at its nearest: less than nothing for a lip that
+    /// sticks out over them.
+    gap: f64,
+    /// Its colour where the hands are.
+    colour: Colour,
+}
+
+/// The wall in `zone`, which is before `body` along `into`.
+fn wall(t: &Terrain, body: &Aabb, into: DVec3, zone: &Aabb) -> Option<Wall> {
+    let front = body.max.dot(into.max(DVec3::ZERO)) + body.min.dot(into.min(DVec3::ZERO));
+    let hands = (body.min + body.max) / 2.0;
+    let hands = hands.with_y(body.min.y + crate::camera::EYE) + into * 12.0;
+    let mut found: Option<(f64, f64, Colour)> = None;
+    t.solid_bricks(units(zone), |brick, b| {
+        if !zone.intersects(b) {
+            return;
+        }
+        let (min, max) = (b.min.as_dvec3(), b.max.as_dvec3());
+        let near = min.dot(into.max(DVec3::ZERO)) + max.dot(into.min(DVec3::ZERO));
+        let gap = near - front;
+        if gap < -LIP {
+            // A roof or a floor, going on behind.
+            return;
+        }
+        let far = hands.distance_squared(hands.clamp(min, max));
+        let (g, f, c) = found.unwrap_or((f64::MAX, f64::MAX, brick.kind.colour));
+        found = Some(if far < f {
+            (g.min(gap), far, brick.kind.colour)
+        } else {
+            (g.min(gap), f, c)
+        });
+    });
+    found.map(|(gap, _, colour)| Wall { gap, colour })
+}
+
+/// Whether picks reach something from `body`, along `into` or just past
+/// the wall's end or top.
+fn holds(t: &Terrain, body: &Aabb, into: DVec3) -> bool {
+    let zone = before(body, into, -LIP, HOLD, CORNER, 0.0, 12.0);
+    wall(t, body, into, &zone).is_some()
+}
+
+/// Whether `body` can get by what's in its way along `ahead` (up or down)
+/// by going out a little first.
+fn passable(t: &Terrain, body: &Aabb, out: DVec3, ahead: DVec3) -> bool {
+    (0..=(LIP / 4.0) as i32).any(|k| {
+        let aside = out * k as f64 * 4.0;
+        let (moved, _) = physics::sweep(t, *body, aside);
+        let (on, _) = physics::sweep(t, body.translate(moved), ahead);
+        moved.distance(aside) < 1e-6 && on.distance(ahead) < 1e-6
+    })
+}
+
+/// The wall that picks would dig into, looking along `look` (level): into
+/// it, if there's one that can't just be walked up.
+pub fn reach(t: &Terrain, body: &Body, look: DVec3) -> Option<DVec3> {
+    let far = if body.on_ground { REACH } else { REACH_AIR };
+    axes(look).into_iter().find(|into| {
+        let mut zone = before(&body.at, *into, 0.0, far, 0.0, 0.0, 6.0);
+        zone.min.y += WALKED;
+        look.dot(*into) > 0.35 && super::solid(t, &zone)
+    })
+}
+
+impl Climb {
+    fn new(t: &Terrain, body: &Body, into: DVec3) -> Self {
+        let mut c = Self {
+            into,
+            velocity: DVec3::ZERO,
+            inward: 0.0,
+            gone: 0.0,
+            idle: 0.0,
+            phase: 0.0,
+            hand: 0,
+            slide: if body.fall < -FALLING {
+                -body.fall
+            } else {
+                0.0
+            },
+            scraped: 0.0,
+            tips: [DVec3::ZERO; 2],
+        };
+        c.tips = [0, 1].map(|k| c.dig(t, &body.at, k));
+        c
+    }
+
+    /// To the climber's right along the wall.
+    pub fn right(&self) -> DVec3 {
+        self.into.cross(DVec3::Y)
+    }
+
+    /// Where they've got hold, for others to see.
+    pub fn hold(&self) -> DVec3 {
+        (self.tips[0] + self.tips[1]) / 2.0
+    }
+
+    /// Where hand `k` (right, left) digs its pick in next.
+    fn dig(&self, t: &Terrain, body: &Aabb, k: usize) -> DVec3 {
+        let mid = (body.min + body.max) / 2.0;
+        let side = if k == 0 { 7.0 } else { -7.0 };
+        let along = self.velocity - self.into * self.velocity.dot(self.into);
+        let from = mid.with_y(body.min.y + crate::camera::EYE)
+            + self.right() * side
+            + along.clamp_length_max(100.0) * 0.28;
+        // Level with the eyes, or as near to it as there's anything.
+        for y in [5.0, -2.0, 12.0, -10.0, -18.0, -26.0, -36.0] {
+            let from = from + DVec3::Y * y;
+            if let Some((_, face, far)) = t.raycast_firm(from, self.into, HOLD + 8.0)
+                && face.vec().as_dvec3().dot(self.into) < -0.5
+            {
+                return from + self.into * (far + 0.6);
+            }
+        }
+        from + self.into * (GAP + 4.0)
+    }
+}
+
+impl Gear {
+    /// One step with the picks: hanging or climbing, or digging in if the
+    /// button's held and there's a wall.
+    pub(super) fn climb_step(
+        &mut self,
+        t: &Terrain,
+        body: &mut Body,
+        wants: &Wants,
+        dt: f64,
+    ) -> bool {
+        let gripping = self.right || self.left || self.latched;
+        if self.climb.is_none() {
+            let pressed = self.pressed != [false; 2];
+            let into = (gripping && self.rest == 0.0)
+                .then(|| reach(t, body, wants.level()))
+                .flatten();
+            let Some(into) = into else {
+                if pressed {
+                    // At the air.
+                    self.hands.strike(0);
+                    self.hands.strike(1);
+                    self.sounds.push((Sound::Swing, 0.5));
+                }
+                return false;
+            };
+            let c = Climb::new(t, body, into);
+            for k in 0..2 {
+                self.hands.strike(k);
+                self.bite(t, c.tips[k], c.into, 1.0);
+            }
+            self.climb = Some(c);
+            self.momentum = DVec3::ZERO;
+            body.fall = 0.0;
+        }
+        let Some(mut c) = self.climb.take() else {
+            return false;
+        };
+        if !gripping {
+            // (What was still a fall goes on.)
+            body.fall = -c.slide;
+            body.on_ground = false;
+            return false;
+        }
+        if wants.jump {
+            let out = wants.level();
+            let out = if out.dot(c.into) < -0.2 { out } else { -c.into };
+            self.momentum = out * LEAP;
+            self.rest = REST;
+            body.fall = LEAP_UP;
+            body.on_ground = false;
+            return false;
+        }
+
+        // Left and right as they see it, also looking out from the wall.
+        let turned = wants.look.dot(c.into) < -0.3;
+        let mut side = if turned { -wants.side } else { wants.side };
+        let mut up = wants.ahead;
+        let right = c.right();
+        let margin = |on: bool| if on { AHEAD } else { 0.0 };
+        let mut zone = before(
+            &body.at,
+            c.into,
+            -LIP,
+            HOLD,
+            0.0,
+            margin(up < 0.0 || c.slide > 0.0),
+            margin(up > 0.0),
+        );
+        let reach = right * side * AHEAD;
+        zone.min += reach.min(DVec3::ZERO);
+        zone.max += reach.max(DVec3::ZERO);
+        let mut facing = wall(t, &body.at, c.into, &zone);
+        // What sticks out over them (or under) too far to be got round is
+        // a roof (or the ground), and nothing to come out for.
+        let ahead = DVec3::Y * AHEAD * up.signum();
+        if up != 0.0
+            && facing.is_some_and(|w| w.gap < 0.0)
+            && !passable(t, &body.at, -c.into, ahead)
+        {
+            zone.min.y = zone.min.y.max(body.at.min.y);
+            zone.max.y = zone.max.y.min(body.at.max.y);
+            facing = wall(t, &body.at, c.into, &zone);
+        }
+
+        // Up past the end of what they hang by there's nothing: they go
+        // back before it as they climb.
+        if up > 0.0 && side == 0.0 && facing.is_none() {
+            let there = |k: &f64| {
+                let aside = body.at.translate(right * *k * CORNER);
+                let zone = before(&aside, c.into, -LIP, HOLD, 0.0, 0.0, 12.0);
+                wall(t, &aside, c.into, &zone).is_some()
+            };
+            side = [1.0, -1.0].into_iter().find(there).unwrap_or(0.0) * 0.8;
+        }
+
+        // Over the top, if that's where they've got to.
+        if up > 0.0
+            && c.slide == 0.0
+            && let Some(w) = facing
+            && let Some((rise, over)) =
+                super::over_the_top(t, &body.at, c.into, w.gap.min(HOLD), 44.0)
+        {
+            self.mantle = Some(Mantle::new(body, rise, over, c.velocity.y));
+            return true;
+        }
+
+        let good = facing.is_none_or(|w| struck(w.colour).is_some());
+        if c.slide > 0.0 {
+            // Catching a fall: the picks scrape down till they hold.
+            (side, up) = (0.0, 0.0);
+            let brake = BRAKE.max(c.slide * c.slide / (2.0 * BRAKED_IN));
+            let brake = if good { brake } else { brake * 0.35 };
+            c.slide = (c.slide - brake * dt).max(0.0);
+            if c.slide < SLIP {
+                c.slide = 0.0;
+                c.tips = [0, 1].map(|k| c.dig(t, &body.at, k));
+                (0..2).for_each(|k| self.hands.strike(k));
+                self.bite(t, c.tips[0], c.into, 0.8);
+            }
+        }
+        let want = right * side * ACROSS + DVec3::Y * up * if up > 0.0 { UP } else { DOWN };
+        // Diagonally isn't faster.
+        let mut want = want / side.hypot(up).max(1.0);
+        if wants.sprint {
+            want *= HURRY;
+        }
+        if !good {
+            want = want.with_y(want.y.min(0.0)) * SLIPPING - DVec3::Y * SLIP;
+        }
+        // Hand over hand: a pull, then a moment while the other reaches.
+        let moving = side != 0.0 || up != 0.0;
+        let rate = if wants.sprint { HURRY } else { 1.0 } / REACHES;
+        if moving || c.phase > 0.0 {
+            c.phase += dt * rate;
+        }
+        let pull = (std::f64::consts::PI * c.phase.min(1.0)).sin().powi(2);
+        if c.phase >= 1.0 {
+            c.phase = if moving { c.phase - 1.0 } else { 0.0 };
+            // (Not where there's no getting any further.)
+            if moving && c.gone > 5.0 {
+                c.gone = 0.0;
+                c.hand = 1 - c.hand;
+                c.tips[c.hand] = c.dig(t, &body.at, c.hand);
+                self.hands.strike(c.hand);
+                self.bite(t, c.tips[c.hand], c.into, 0.7);
+            }
+        }
+        // Resting, they get both picks up level again, one after the other.
+        c.idle = if moving || c.slide > 0.0 {
+            0.0
+        } else {
+            c.idle + dt
+        };
+        if c.idle > REACHES && good {
+            c.idle = 0.0;
+            let low = |c: &Climb, k: usize| c.dig(t, &body.at, k).distance(c.tips[k]) > 8.0;
+            if let Some(k) = [1 - c.hand, c.hand].into_iter().find(|&k| low(&c, k)) {
+                c.hand = k;
+                c.tips[k] = c.dig(t, &body.at, k);
+                self.hands.strike(k);
+                self.bite(t, c.tips[k], c.into, 0.5);
+            }
+        }
+        want *= 0.45 + 1.1 * pull;
+        ease(&mut c.velocity, want, 18.0, dt);
+        if !moving && good && c.velocity.length_squared() < 0.25 {
+            c.velocity = DVec3::ZERO;
+        }
+        // Off the wall by the usual gap, going gently in and quicker out.
+        let near = facing.map_or(0.0, |w| w.gap - GAP);
+        let inward = (near * 8.0).clamp(-130.0, 90.0);
+        ease(&mut c.inward, inward, 36.0, dt);
+        if near.abs() < 0.02 && c.inward.abs() < 0.2 {
+            c.inward = 0.0;
+        }
+        let fall = DVec3::Y * -c.slide;
+        let along = c.velocity + fall;
+
+        // Only where the picks still hold: past the wall's end or its top
+        // there's no going on.
+        let parts = [along, along.with_y(0.0), DVec3::Y * along.y, DVec3::ZERO];
+        let mut stopped = [false; 3];
+        let mut gone = DVec3::ZERO;
+        let mut held = false;
+        for go in parts {
+            let step = (go + c.into * c.inward) * dt;
+            let (moved, blocked) = physics::sweep(t, body.at, step);
+            if holds(t, &body.at.translate(moved), c.into) {
+                (gone, stopped, held) = (moved, blocked, true);
+                break;
+            }
+            if c.slide > 0.0 {
+                // Slid off the bottom of it.
+                break;
+            }
+        }
+        if !held && (c.slide > 0.0 || !holds(t, &body.at, c.into)) {
+            // Nothing there any more (it's been taken away, perhaps).
+            body.fall = -c.slide;
+            body.on_ground = false;
+            return false;
+        }
+        body.at = body.at.translate(gone);
+        c.gone += gone.length();
+        c.scraped += c.slide * dt + if good { 0.0 } else { SLIP * dt };
+        if c.scraped > 26.0 {
+            c.scraped = 0.0;
+            self.sounds.push((Sound::Scrape, 0.8));
+            if let Some(w) = facing.filter(|_| c.slide > 0.0) {
+                self.chips.push((c.hold(), w.colour));
+            }
+        }
+        if c.slide > 0.0 || !good {
+            // Scraping down with them.
+            for tip in &mut c.tips {
+                tip.y += gone.y;
+            }
+        }
+
+        // Round a corner: into the one that's in the way, or out round the
+        // end of the wall. Where right and left go on the same way.
+        let across = right * side;
+        if side != 0.0 && c.slide == 0.0 && gone.dot(across) < side.abs() * ACROSS * dt * 0.02 {
+            let axis = if right.x != 0.0 { 0 } else { 2 };
+            let way = right * side.signum();
+            let next = if stopped[axis] { way } else { -way };
+            let zone = before(&body.at, next, -LIP, HOLD, CORNER, 0.0, 0.0);
+            if c.velocity.dot(way) > ACROSS * 0.2 && wall(t, &body.at, next, &zone).is_some() {
+                if wants.look.dot(c.into) > 0.5 {
+                    // To the right is less yaw.
+                    self.turn = c.into.cross(next).y * std::f64::consts::FRAC_PI_2;
+                }
+                c.velocity = c.into * if stopped[axis] { 0.0 } else { ACROSS * 0.3 };
+                c.into = next;
+                (c.phase, c.inward) = (0.0, 0.0);
+            }
+        }
+
+        // Down on the ground again: standing on it.
+        if up < 0.0 && stopped[1] && gone.y > along.y * dt * 0.5 {
+            body.fall = 0.0;
+            body.on_ground = true;
+            self.rest = REST;
+            return false;
+        }
+
+        // The view leans to the hand that reaches.
+        let lean = if moving {
+            let k = if c.hand == 0 { 1.0 } else { -1.0 };
+            right * k * 1.2 * pull - DVec3::Y * 0.8 * (1.0 - pull)
+        } else {
+            DVec3::ZERO
+        };
+        ease(&mut self.sway, lean - c.into * BACK, 9.0, dt);
+        (body.fall, body.on_ground) = (0.0, false);
+        self.climb = Some(c);
+        true
+    }
+
+    /// A pick strikes the wall at `tip`: its sound, and what flies off.
+    fn bite(&mut self, t: &Terrain, tip: DVec3, into: DVec3, volume: f32) {
+        let colour = t
+            .raycast_firm(tip - into * 4.0, into, 10.0)
+            .map(|(b, ..)| b.kind.colour);
+        let what = colour.map(struck);
+        let sound = match what {
+            Some(Some(what)) => Sound::Pick(what),
+            Some(None) => Sound::Glance,
+            None => return,
+        };
+        self.sounds.push((sound, volume));
+        if let (Some(Some(what)), Some(colour)) = (what, colour)
+            && what != Struck::Brick
+        {
+            self.chips.push((tip - into, colour));
+        }
+    }
+}

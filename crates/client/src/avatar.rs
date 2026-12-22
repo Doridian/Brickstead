@@ -10,6 +10,7 @@ use std::f64::consts::{PI, TAU};
 
 use glam::{DQuat, DVec3, Vec3};
 use superbrick_common::colour as c;
+use superbrick_common::protocol::Holding;
 use superbrick_common::shape::Colour;
 
 use crate::mesh::{FreeQuad, SectionMesh};
@@ -46,6 +47,11 @@ const JOINTS: [(Part, f32, DVec3); 7] = [
     (Part::Leg, 1.0, DVec3::new(4.1, 19.5, 0.0)),
     (Part::Leg, -1.0, DVec3::new(-4.1, 19.5, 0.0)),
 ];
+
+/// Its arms among them, right then left, and where the right one's palm is
+/// from its joint.
+pub const ARMS: [usize; 2] = [3, 4];
+pub const PALM: DVec3 = DVec3::new(2.3, -15.3, -4.3);
 
 /// What one wears.
 struct Look {
@@ -680,6 +686,8 @@ pub struct Stance {
     pub pitch: f64,
     /// Driving from a seat.
     pub seated: bool,
+    /// The tool in its hand.
+    pub holding: Holding,
 }
 
 /// How far (units) it goes in two steps.
@@ -706,6 +714,9 @@ pub struct Figure {
     swoop: f64,
     airborne: f64,
     sat: f64,
+    /// How far it's on a wall by its picks, and hanging from a glider.
+    climbing: f64,
+    gliding: f64,
     /// Seconds, for breathing.
     time: f64,
     /// Where it was a moment ago, for the grass behind it.
@@ -728,6 +739,8 @@ impl Figure {
             swoop: 0.0,
             airborne: 0.0,
             sat: at.seated as u8 as f64,
+            climbing: 0.0,
+            gliding: 0.0,
             time: 0.0,
             wake: at.eye,
         }
@@ -748,7 +761,11 @@ impl Figure {
             let ease = 1.0 - (-dt * 12.0).exp();
             self.velocity += (moved / dt - self.velocity) * ease;
         }
-        let v = if at.seated {
+        let wall = match at.holding {
+            Holding::Picks(Some(p)) if !at.seated => Some((p - at.eye).with_y(0.0)),
+            _ => None,
+        };
+        let v = if at.seated || wall.is_some() {
             DVec3::ZERO
         } else {
             self.velocity
@@ -767,6 +784,18 @@ impl Figure {
             10.0,
         );
         towards(&mut self.sat, at.seated as u8 as f64, 12.0);
+        towards(&mut self.climbing, wall.is_some() as u8 as f64, 12.0);
+        let gliding = at.holding == Holding::Glider(true) && !at.seated;
+        towards(&mut self.gliding, gliding as u8 as f64, 8.0);
+        if let Some(wall) = wall {
+            // To the wall, wherever it looks, and hand over hand as far as
+            // it goes.
+            let to = (-wall.x).atan2(-wall.z);
+            self.body += wrapped(to - self.body) * (1.0 - (-dt * 10.0).exp());
+            self.phase = (self.phase + self.velocity.length() * dt / STRIDE).fract();
+            self.wake = at.eye;
+            return;
+        }
 
         // Forwards, or back.
         let ahead = DVec3::new(-at.yaw.sin(), 0.0, -at.yaw.cos());
@@ -836,13 +865,32 @@ impl Figure {
                     let ahead = -swing * side * 0.75 + 0.95 * s - 0.35 * fly;
                     let out = 0.05 + 0.02 * breath + 0.75 * air * (1.0 - fly) + 0.1 * fly;
                     let inward = 0.16 * s;
-                    z(side * (out * stand - inward)) * x(ahead)
+                    let free = z(side * (out * stand - inward)) * x(ahead);
+                    // Up the wall by turns, or up to the glider's bar.
+                    let reach = 2.45 + 0.4 * side * (self.phase * TAU).sin();
+                    let free = free.slerp(x(reach), self.climbing * stand);
+                    let free = free.slerp(z(side * -0.1) * x(1.9), self.gliding * stand);
+                    if let Holding::Hook(Some(to)) = self.at.holding
+                        && side > 0.0
+                        && self.sat < 0.5
+                    {
+                        // Along its rope.
+                        let along = (to - at).normalize_or(DVec3::Y);
+                        let turned = DQuat::from_rotation_arc(DVec3::NEG_Y, along);
+                        return (first + i, at, turned * DQuat::from_rotation_y(self.body));
+                    }
+                    free
                 }
                 Part::Leg => {
                     let ahead = swing * side * 0.72 + 1.45 * s;
                     // One bent more than the other off the ground.
                     let hang = air * (1.0 - fly) * if side > 0.0 { 0.5 } else { -0.25 };
-                    z(side * (0.02 + 0.12 * s)) * x(ahead + hang - 0.12 * fly)
+                    let free = z(side * (0.02 + 0.12 * s)) * x(ahead + hang - 0.12 * fly);
+                    // Feet against the wall, by turns too; trailing behind
+                    // under a glider.
+                    let step = 0.55 - 0.35 * side * (self.phase * TAU).sin();
+                    let free = free.slerp(z(side * 0.12) * x(step), self.climbing * stand);
+                    free.slerp(x(-0.45 + 0.1 * side * breath), self.gliding * stand)
                 }
             };
             (first + i, at, root * turn)
@@ -852,6 +900,22 @@ impl Figure {
             let middle = DVec3::splat((MIDDLE * SCALE) as f64);
             (i, at - rot * middle, 1.0, rot)
         })
+    }
+
+    /// The tool in its hands, as part of it: the tools' meshes start at
+    /// `first`.
+    pub fn tool(&self, first: usize) -> Vec<crate::renderer::Placed> {
+        if self.at.holding == Holding::Nothing || self.at.seated {
+            return Vec::new();
+        }
+        let pose = self.pose(0);
+        let hands = [0, 1].map(|k| {
+            let (_, at, _, turned) = pose[ARMS[k]];
+            let side = if k == 0 { 1.0 } else { -1.0 };
+            let palm = DVec3::splat(MIDDLE_AT) + PALM * DVec3::new(side, 1.0, 1.0);
+            (at + turned * palm, turned)
+        });
+        crate::tools::show::in_hands(first, self.at.holding, hands, self.body, self.climbing)
     }
 
     /// Where it pushes grass aside, and how hard: at its feet, and where
@@ -873,6 +937,7 @@ mod tests {
             yaw,
             pitch: 0.0,
             seated: false,
+            holding: Holding::Nothing,
         }
     }
 
@@ -963,6 +1028,27 @@ mod tests {
         assert_eq!(f.body, 0.0);
         f.step(standing(DVec3::ZERO, 2.0), 0.016);
         assert!((f.body - (2.0 - NECK)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn its_hands_are_up_the_wall_it_climbs() {
+        // Looking along the wall, which is to the north.
+        let on = |y: f64| Stance {
+            holding: Holding::Picks(Some(DVec3::new(0.0, y + 2.0, -14.0))),
+            ..standing(DVec3::Y * y, 1.2)
+        };
+        let mut f = Figure::new(standing(DVec3::ZERO, 1.2));
+        for k in 0..90 {
+            f.step(on(k as f64), 1.0 / 60.0);
+        }
+        assert!(f.body.abs() < 0.05, "{}", f.body);
+        let held = f.tool(100);
+        assert_eq!(held.len(), 2);
+        for p in held {
+            let at = p.1 + p.3 * DVec3::splat(MIDDLE_AT);
+            // (Nearly straight up at the top of its reach.)
+            assert!(at.y > 89.0 - 12.0 && at.z < -1.0, "{at}");
+        }
     }
 
     #[test]

@@ -869,13 +869,18 @@ impl Terrain {
     /// Every occupancy box of the bricks whose bounds meet `region`: what
     /// walking collides with. (Plants don't: they give way.)
     pub fn solid_boxes(&self, region: WorldBox, mut f: impl FnMut(WorldBox)) {
+        self.solid_bricks(region, |_, b| f(b));
+    }
+
+    /// As [`Self::solid_boxes`], each with its brick.
+    pub fn solid_bricks(&self, region: WorldBox, mut f: impl FnMut(&Brick, WorldBox)) {
         let reg = &self.ctx.reg;
         self.world.query(reg, region, |_, b| {
             let Some(shape) = reg.get(b.kind.shape).filter(|s| !s.is_soft()) else {
                 return;
             };
             for bx in shape.placed_boxes(b.orient) {
-                f(bx.to_world(b.pos));
+                f(&b, bx.to_world(b.pos));
             }
         });
     }
@@ -984,6 +989,65 @@ impl Terrain {
                 .columns
                 .get(&column(pos))
                 .is_some_and(|&top| pos.0.y > top)
+    }
+
+    /// Put a brick of `shape` at `pos`, as if the server had sent it.
+    #[cfg(test)]
+    pub fn put(&mut self, shape: &str, colour: superbrick_common::shape::Colour, pos: I64Vec3) {
+        let ctx = self.ctx.clone();
+        let brick = Brick {
+            kind: superbrick_common::shape::BrickKind {
+                shape: ctx.reg.by_name(shape).expect("a shape there is"),
+                colour,
+            },
+            pos,
+            orient: Default::default(),
+            flags: Default::default(),
+            state: 0,
+        };
+        self.world.place(&ctx.reg, brick).expect("room for it");
+        self.know(pos);
+    }
+
+    /// Take the brick at `pos` away again.
+    #[cfg(test)]
+    pub fn take(&mut self, pos: I64Vec3) {
+        let ctx = self.ctx.clone();
+        let near = WorldBox {
+            min: pos,
+            max: pos + 1,
+        };
+        let mut found = Vec::new();
+        self.world.query(&ctx.reg, near, |r, _| found.push(r));
+        for r in found {
+            self.world.remove(&ctx.reg, r);
+        }
+    }
+
+    /// Everything round `pos` has arrived.
+    #[cfg(test)]
+    pub fn know(&mut self, pos: I64Vec3) {
+        let at = SectionPos::containing(pos).0;
+        for d in 0..27 {
+            let d = glam::IVec3::new(d % 3 - 1, d / 3 % 3 - 1, d / 9 - 1);
+            self.known.insert(SectionPos(at + d));
+        }
+    }
+
+    /// The land as it's generated, `round` sections round `pos`.
+    #[cfg(test)]
+    pub fn lay_land(&mut self, pos: I64Vec3, round: i32) {
+        let ctx = self.ctx.clone();
+        let at = SectionPos::containing(pos).0;
+        for x in -round..=round {
+            for y in -round..=round {
+                for z in -round..=round {
+                    let p = SectionPos(at + glam::IVec3::new(x, y, z));
+                    self.world.insert_section(p, ctx.wg.generate(&ctx.reg, p));
+                    self.known.insert(p);
+                }
+            }
+        }
     }
 
     /// Whether the server would take `brick` as far as we can tell: it fits

@@ -15,6 +15,8 @@ use superbrick_common::water::Fluid;
 
 use crate::physics::{self, Aabb};
 use crate::terrain::Terrain;
+use crate::tools::{Body, Gear, Wants};
+use superbrick_common::power::{Input, Key};
 use winit::event::{ElementState, MouseScrollDelta};
 use winit::keyboard::KeyCode;
 
@@ -87,12 +89,12 @@ const MOUSE_SENSITIVITY: f32 = 0.0025;
 
 /// Walking: the player's box, relative to the eye, in units.
 const HALF_WIDTH: f64 = 4.0;
-const EYE: f64 = 50.0;
+pub const EYE: f64 = 50.0;
 const HEIGHT: f64 = 56.0;
 /// Units per second (sprinting multiplies), units/s², jump speed.
 const WALK_SPEED: f64 = 140.0;
 const WALK_SPRINT: f64 = 1.6;
-const GRAVITY: f64 = 1100.0;
+pub const GRAVITY: f64 = 1100.0;
 const JUMP_SPEED: f64 = 290.0;
 /// Ledges up to one brick high are stepped onto without jumping.
 const STEP: f64 = 12.0;
@@ -121,6 +123,9 @@ const STROKE: f64 = 130.0;
 const LAND_SPEED: f64 = 250.0;
 /// Nothing sends us off faster than this (units per second).
 const MOST_SHOVE: f64 = 700.0;
+/// How fast a gamepad's stick pushed all the way turns the view (radians a
+/// second).
+const STICK_TURN: f32 = 2.8;
 
 /// Moving the camera. Flying is spectator-style: WASD moves in the look
 /// direction projected onto the horizontal plane, Space and Shift move
@@ -162,6 +167,14 @@ pub struct FlyController {
     /// The construct under our feet, the point of it (as it was built) they
     /// stand on, and how it was turned: we go along with it.
     aboard: Option<(u32, DVec3, glam::DQuat)>,
+    /// The tool in hand, and what it's doing.
+    pub gear: Gear,
+    /// What a gamepad (or a scripted run) holds: see [`Self::set_pad`].
+    pad: Input,
+    /// Whether Space was down last step, and how it walked then (units a
+    /// second).
+    was_up: bool,
+    went: DVec3,
 }
 
 /// Walking into a construct that stops us (see `ClientMsg::Push`).
@@ -197,6 +210,10 @@ impl Default for FlyController {
             sounds: Vec::new(),
             pushing: None,
             aboard: None,
+            gear: Gear::default(),
+            pad: Input::default(),
+            was_up: false,
+            went: DVec3::ZERO,
         }
     }
 }
@@ -217,6 +234,7 @@ impl FlyController {
                 if pressed {
                     self.walking = !self.walking;
                     self.fall = 0.0;
+                    self.gear.let_go();
                     log::info!("{}", if self.walking { "walking" } else { "flying" });
                 }
                 return true;
@@ -230,7 +248,10 @@ impl FlyController {
     /// Releases every key, e.g. when the window loses focus and key-up
     /// events would otherwise be missed.
     pub fn release_all(&mut self) {
+        let mut gear = std::mem::take(&mut self.gear);
+        gear.unhand();
         *self = Self {
+            gear,
             mouse: self.mouse,
             invert_y: self.invert_y,
             speed: self.speed,
@@ -274,24 +295,91 @@ impl FlyController {
         self.speed = (self.speed * 1.2f32.powf(steps)).clamp(MIN_SPEED, MAX_SPEED);
     }
 
+    /// What a gamepad holds, for getting about on foot (or flying): the
+    /// left stick (or the keys it's told are held) moves, the right one
+    /// looks, A jumps, B goes down, the left stick pressed in hurries, and
+    /// the triggers are the mouse's buttons for the tool in hand.
+    pub fn set_pad(&mut self, pad: Input) {
+        let trigger = |i: &Input, k: usize| i.axes[k] > 30;
+        for (second, k) in [(false, Input::RIGHT_TRIGGER), (true, Input::LEFT_TRIGGER)] {
+            // (Only when it changes: the mouse may be holding it.)
+            if trigger(&pad, k) != trigger(&self.pad, k) {
+                self.gear.button(second, trigger(&pad, k));
+            }
+        }
+        self.pad = pad;
+    }
+
+    /// Whether the gamepad (or script) holds any of `keys`.
+    fn holds(&self, keys: &[Key]) -> bool {
+        keys.iter().any(|k| self.pad.keys & k.bit() != 0)
+    }
+
     /// Move the camera. Walking needs the terrain to collide with; without
     /// it (still joining) the camera flies.
     pub fn update(&mut self, camera: &mut Camera, dt: f32, terrain: Option<&Terrain>) {
         let axis = |pos: bool, neg: bool| pos as i32 as f32 - neg as i32 as f32;
+        let stick = |i: usize| self.pad.axes[i] as f32 / 100.0;
+        // (Finely near the middle.)
+        let turn = |v: f32| v * v.abs() * STICK_TURN * self.mouse * dt;
+        camera.yaw -= turn(stick(Input::RIGHT_X));
+        let up = turn(stick(Input::RIGHT_Y)) * if self.invert_y { -1.0 } else { 1.0 };
+        camera.pitch = (camera.pitch + up).clamp(-FRAC_PI_2 + 0.001, FRAC_PI_2 - 0.001);
+        camera.yaw =
+            (camera.yaw + self.gear.take_turn(dt as f64) as f32).rem_euclid(std::f32::consts::TAU);
+        let fore = axis(
+            self.forward || self.holds(&[Key::W]),
+            self.back || self.holds(&[Key::S]),
+        ) + stick(Input::LEFT_Y);
+        let side = axis(
+            self.right || self.holds(&[Key::D]),
+            self.left || self.holds(&[Key::A]),
+        ) + stick(Input::LEFT_X);
+        let up = self.up || self.holds(&[Key::SPACE, Key::PAD_A]);
+        let down = self.down || self.holds(&[Key::PAD_B]);
+        let sprint = self.sprint || self.holds(&[Key::CTRL, Key::PAD_L3]);
         let (sy, cy) = camera.yaw.sin_cos();
         let ahead = Vec3::new(-sy, 0.0, -cy);
         let right = Vec3::new(cy, 0.0, -sy);
-        let flat = ahead * axis(self.forward, self.back) + right * axis(self.right, self.left);
+        let flat = ahead * fore + right * side;
+        let held = Holds {
+            dir: flat.clamp_length_max(1.0).as_dvec3(),
+            up,
+            down,
+            sprint,
+            wants: Wants {
+                ahead: fore.clamp(-1.0, 1.0) as f64,
+                side: side.clamp(-1.0, 1.0) as f64,
+                jump: up && !self.was_up,
+                sprint,
+                look: camera.forward().as_dvec3().normalize(),
+            },
+        };
+        self.was_up = up;
+        if let (false, Some(t)) = (self.walking, terrain) {
+            // Digging in, the hook catching and spreading the wing are
+            // done on foot (or off it): no more flying then.
+            let body = self.tool_body(camera);
+            if self.gear.grounds(t, &body, &held.wants) {
+                self.walking = true;
+                self.fall = 0.0;
+                self.on_ground = false;
+                self.went = DVec3::ZERO;
+            } else {
+                self.gear.aloft(t, camera.pos, &held.wants, dt as f64);
+            }
+        }
         if let (true, Some(t)) = (self.walking, terrain) {
-            self.walk(camera, flat.normalize_or_zero().as_dvec3(), dt as f64, t);
+            self.walk(camera, &held, dt as f64, t);
+            self.gear.sway_from(t, camera.pos);
             return;
         }
         self.lag = 0.0;
-        let dir = flat + Vec3::Y * axis(self.up, self.down);
+        let dir = flat + Vec3::Y * axis(up, down);
         let Some(dir) = dir.try_normalize() else {
             return;
         };
-        let speed = self.speed * if self.sprint { 5.0 } else { 1.0 } * UNITS_PER_STUD as f32;
+        let speed = self.speed * if sprint { 5.0 } else { 1.0 } * UNITS_PER_STUD as f32;
         camera.pos += (dir * speed * dt).as_dvec3();
     }
 
@@ -302,6 +390,8 @@ impl FlyController {
             return;
         }
         let push = push.clamp_length_max(MOST_SHOVE);
+        // (It knocks us off a wall or a rope, too.)
+        self.gear.let_go();
         self.thrown = push.with_y(0.0);
         self.fall = self.fall.max(push.y);
         self.on_ground = false;
@@ -332,15 +422,14 @@ impl FlyController {
 
     /// The sounds walking has made since last asked.
     pub fn take_sounds(&mut self) -> Vec<(Sound, f32)> {
-        std::mem::take(&mut self.sounds)
+        let mut all = std::mem::take(&mut self.sounds);
+        all.extend(self.gear.take_sounds());
+        all
     }
 
     /// The player's box while walking; flying has none.
     pub fn body(&self, camera: &Camera) -> Option<Aabb> {
-        self.walking.then(|| Aabb {
-            min: camera.pos - DVec3::new(HALF_WIDTH, EYE, HALF_WIDTH),
-            max: camera.pos + DVec3::new(HALF_WIDTH, HEIGHT - EYE, HALF_WIDTH),
-        })
+        self.walking.then(|| standing(camera.pos))
     }
 
     /// Go where the construct we stand on has gone since, and out of the way
@@ -369,12 +458,37 @@ impl FlyController {
         }
     }
 
-    fn walk(&mut self, camera: &mut Camera, dir: DVec3, dt: f64, t: &Terrain) {
+    /// The player as a tool moves them.
+    fn tool_body(&self, camera: &Camera) -> Body {
+        Body {
+            at: standing(camera.pos),
+            fall: self.fall,
+            on_ground: self.on_ground,
+        }
+    }
+
+    fn walk(&mut self, camera: &mut Camera, held: &Holds, dt: f64, t: &Terrain) {
+        let dir = held.dir;
         self.pushing = None;
         self.go_along(camera, t);
         // Stand still where the ground hasn't arrived yet.
         let feet = camera.pos - DVec3::new(0.0, EYE + 1.0, 0.0);
         if !t.has_section(feet) || !t.has_section(camera.pos) {
+            return;
+        }
+        // A tool that has hold of something moves us instead.
+        let mut carried = self.tool_body(camera);
+        let from = carried.at.min;
+        let went = self.went;
+        let by_tool = self.gear.carry(t, &mut carried, &held.wants, went, dt);
+        (self.fall, self.on_ground) = (carried.fall, carried.on_ground);
+        camera.pos += carried.at.min - from;
+        if by_tool {
+            self.wet = physics::wet(t, carried.at);
+            self.aloft = if self.on_ground { 0.0 } else { STEPPING };
+            self.lag *= (-dt / GLIDE).exp();
+            self.went = DVec3::ZERO;
+            (self.aboard, self.thrown) = (None, DVec3::ZERO);
             return;
         }
         let body = self.body(camera).expect("walking");
@@ -386,7 +500,7 @@ impl FlyController {
             1.0
         };
         let speed = WALK_SPEED
-            * if self.sprint { WALK_SPRINT } else { 1.0 }
+            * if held.sprint { WALK_SPRINT } else { 1.0 }
             * if wet { SWIM_SLOWDOWN * thick } else { 1.0 };
         // Afloat, the sea's waves carry us along; standing, we hold.
         let waves = if fluid == Some(Fluid::Water) && !self.on_ground {
@@ -394,7 +508,13 @@ impl FlyController {
         } else {
             DVec3::ZERO
         };
-        let step = (dir * speed + waves.with_y(0.0)) * dt + self.thrown(dt, wet);
+        // What's left of a swing or a leap carries on, and leaves less for
+        // the legs to do.
+        self.gear.fade(self.on_ground || wet, dt);
+        let kept = self.gear.momentum;
+        let legs = 1.0 - 0.7 * (kept.length() / WALK_SPEED).min(1.0);
+        self.went = dir * speed * legs + kept;
+        let step = (self.went + waves.with_y(0.0)) * dt + self.thrown(dt, wet);
         let mut climbed = 0.0;
         let (mut moved, blocked, by) = physics::sweep_by(t, body, step);
         // (Against a wall, that's the end of being thrown.)
@@ -411,6 +531,12 @@ impl FlyController {
         {
             moved = over;
             climbed = moved.y;
+        } else {
+            for a in [0, 2] {
+                if blocked[a] {
+                    self.gear.momentum[a] = 0.0;
+                }
+            }
         }
         // Still held up by a construct: push it.
         let short = (step - moved).with_y(0.0);
@@ -428,17 +554,17 @@ impl FlyController {
         let body = body.translate(moved);
 
         if fluid == Some(Fluid::Aether) {
-            let to = if self.down { -SINK_SPEED } else { LIFT_SPEED };
+            let to = if held.down { -SINK_SPEED } else { LIFT_SPEED };
             let step = (LIFT * dt).min((to - self.fall).abs());
             self.fall += step * (to - self.fall).signum();
         } else if wet {
-            self.fall = if self.up {
+            self.fall = if held.up {
                 SWIM_SPEED * thick
             } else {
                 (self.fall - WATER_GRAVITY * dt).max(-SINK_SPEED * thick)
             };
         } else {
-            if self.on_ground && self.up {
+            if self.on_ground && held.up {
                 self.fall = JUMP_SPEED;
                 self.aloft = STEPPING;
             }
@@ -485,6 +611,24 @@ impl FlyController {
             climbed += dy.y;
         }
         self.lag = (self.lag - climbed).clamp(-MAX_LAG, MAX_LAG) * (-dt / GLIDE).exp();
+    }
+}
+
+/// What's held down for walking or flying, by the keys or a gamepad.
+struct Holds {
+    /// Which way over the ground, at most 1 long.
+    dir: DVec3,
+    up: bool,
+    down: bool,
+    sprint: bool,
+    wants: Wants,
+}
+
+/// The box of a player whose eye is at `eye`.
+fn standing(eye: DVec3) -> Aabb {
+    Aabb {
+        min: eye - DVec3::new(HALF_WIDTH, EYE, HALF_WIDTH),
+        max: eye + DVec3::new(HALF_WIDTH, HEIGHT - EYE, HALF_WIDTH),
     }
 }
 
