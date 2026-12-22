@@ -30,6 +30,15 @@ const REPORT_INTERVAL: Duration = Duration::from_millis(100);
 /// How quickly drawn players catch up with reported positions, per second.
 const PLAYER_EASE: f64 = 12.0;
 
+/// Of the animals, from the server: from where moves are, those come or
+/// changed, those gone, and moves (`ServerMsg::Animals`).
+pub type AnimalNews = (
+    [i64; 3],
+    Vec<superbrick_common::fauna::Info>,
+    Vec<u16>,
+    Vec<superbrick_common::fauna::Move>,
+);
+
 pub struct Session {
     /// `None` only while dropping.
     end: Option<ClientEnd>,
@@ -85,6 +94,8 @@ pub struct Session {
     /// Disturbances of the water from the server, until the app takes
     /// them (`waves.rs`).
     waves: Vec<superbrick_common::waves::Push>,
+    /// What the server's said of the animals, till it's taken.
+    animals: Vec<AnimalNews>,
     /// The vehicle we're driving, if any.
     riding: Option<Ride>,
     /// The world's seed, once joined.
@@ -237,6 +248,7 @@ impl Session {
             weather: None,
             chat: Vec::new(),
             waves: Vec::new(),
+            animals: Vec::new(),
             riding: None,
             seed: None,
             place: String::new(),
@@ -477,6 +489,19 @@ impl Session {
                     self.weather = Some((secs, forced, Instant::now()));
                 }
                 ServerMsg::Riding(ride) => self.riding = ride,
+                ServerMsg::Animals {
+                    from,
+                    here,
+                    gone,
+                    moves,
+                } => {
+                    // (Nobody's drawing: as with waves. What's missed then
+                    // is moves of animals not known, which is no harm.)
+                    if self.animals.len() > 1 << 12 {
+                        self.animals.clear();
+                    }
+                    self.animals.push((from, here, gone, moves));
+                }
                 ServerMsg::Players(list) => {
                     let old = std::mem::take(&mut self.players);
                     self.players = list
@@ -531,6 +556,16 @@ impl Session {
 
     pub fn terrain(&self) -> Option<&Terrain> {
         self.terrain.as_ref()
+    }
+
+    /// What the server's said of the animals since last asked.
+    pub fn take_animals(&mut self) -> Vec<AnimalNews> {
+        std::mem::take(&mut self.animals)
+    }
+
+    /// Hold out food to an animal, or have a word with it if it's ours.
+    pub fn greet(&self, animal: u16) {
+        self.send(ClientMsg::Greet { animal });
     }
 
     /// How the sea's surface moves now, for who's in it.

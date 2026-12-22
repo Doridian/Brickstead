@@ -1,0 +1,449 @@
+//! Getting about: the map animals go by, feeling their way round what's in
+//! front of them, and, when that isn't enough, looking for a way.
+//!
+//! Feeling the way (`steer`) looks a stride or two ahead in up to nine
+//! directions, which is a few dozen looks at the map. Looking for a way
+//! (`Finder`) is one search at a time for all of them, `NODES` steps of it
+//! a tick, whatever's asked for: that's the most it can cost.
+
+use std::collections::{BinaryHeap, HashMap};
+
+use glam::{DVec3, I64Vec3, IVec2, IVec3};
+use superbrick_common::fauna::Traits;
+use superbrick_common::lattice::{SECTION_SIZE, SectionPos};
+use superbrick_common::worldgen::realms::{Slab, slab};
+
+use crate::ground::{NONE, Tile};
+
+const STUD: f64 = 10.0;
+
+/// One stud of the land, in world units.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spot {
+    pub ground: f64,
+    /// What's over it (far off, if nothing).
+    pub roof: f64,
+    /// The top of whatever's highest there.
+    pub top: f64,
+    /// The water's surface, if there's water.
+    pub water: Option<f64>,
+}
+
+impl Spot {
+    pub fn depth(&self) -> f64 {
+        self.water.map_or(0.0, |w| w - self.ground)
+    }
+
+    /// How high one is there, on the ground, or on the water if it `swims`.
+    pub fn footing(&self, swims: bool) -> f64 {
+        match self.water {
+            Some(w) if swims && self.depth() > 5.0 => w,
+            _ => self.ground,
+        }
+    }
+}
+
+/// The land near players, a tile per column.
+#[derive(Default)]
+pub struct Map {
+    pub tiles: HashMap<Slab, Tile>,
+}
+
+/// The part of the map (x, y, z) is on.
+pub fn tile_of(p: DVec3) -> Slab {
+    slab(SectionPos::containing(p.floor().as_i64vec3()))
+}
+
+impl Map {
+    pub fn at(&self, p: DVec3) -> Option<Spot> {
+        let tile = self.tiles.get(&tile_of(p))?;
+        let stud = |v: f64| (v / STUD).floor() as i64;
+        let side = SECTION_SIZE as i64 / STUD as i64;
+        let c = tile.cell(
+            stud(p.x).rem_euclid(side) as usize,
+            stud(p.z).rem_euclid(side) as usize,
+        );
+        let y = |v: i16| (tile.base + v as i64) as f64;
+        (c.ground != NONE).then(|| Spot {
+            ground: y(c.ground),
+            roof: if c.roof == NONE { f64::MAX } else { y(c.roof) },
+            top: y(c.top),
+            water: (c.water != NONE).then(|| y(c.water)),
+        })
+    }
+
+    /// The tiles round `p`.
+    pub fn near(&self, p: DVec3, reach: i32) -> impl Iterator<Item = &Tile> {
+        let (layer, at) = tile_of(p);
+        let r = -reach..=reach;
+        let all = r.clone().flat_map(move |z| r.clone().map(move |x| (x, z)));
+        all.filter_map(move |(x, z)| self.tiles.get(&(layer, at + IVec2::new(x, z))))
+    }
+}
+
+/// What it takes for an animal to be somewhere.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Medium {
+    /// On its feet: steps no higher or lower than it can, water no deeper.
+    /// One that swims takes the water as it does the ground.
+    Land {
+        up: f64,
+        down: f64,
+        wade: f64,
+        tall: f64,
+        swims: bool,
+    },
+    /// On or in water at least this deep.
+    Water { deep: f64 },
+}
+
+impl Medium {
+    pub fn land(t: &Traits, swims: bool) -> Self {
+        Self::Land {
+            up: t.up as f64,
+            down: t.down as f64,
+            wade: t.wade as f64,
+            tall: t.tall,
+            swims,
+        }
+    }
+
+    pub fn holds(&self, s: &Spot) -> bool {
+        match *self {
+            Self::Land {
+                wade, tall, swims, ..
+            } => s.depth() <= wade && s.roof - s.footing(swims) >= tall,
+            Self::Water { deep } => s.depth() >= deep,
+        }
+    }
+
+    /// Whether it can go from `a` straight on to `b`, a stud or two on.
+    pub fn goes(&self, a: &Spot, b: &Spot) -> bool {
+        self.holds(b)
+            && match *self {
+                Self::Land {
+                    up, down, swims, ..
+                } => {
+                    let step = b.footing(swims) - a.footing(swims);
+                    step <= up && step >= -down
+                }
+                // Not over the edge of a fall.
+                Self::Water { .. } => (b.water.unwrap_or(0.0) - a.water.unwrap_or(0.0)).abs() < 5.0,
+            }
+    }
+}
+
+/// The way `yaw` faces (as players: 0 along -Z).
+pub fn ahead(yaw: f64) -> DVec3 {
+    DVec3::new(-yaw.sin(), 0.0, -yaw.cos())
+}
+
+/// The yaw facing along `d`.
+pub fn towards(d: DVec3) -> f64 {
+    (-d.x).atan2(-d.z)
+}
+
+/// `a` from -π to π.
+pub fn wrapped(a: f64) -> f64 {
+    use std::f64::consts::{PI, TAU};
+    (a + PI).rem_euclid(TAU) - PI
+}
+
+/// How far it gets from `from` going `yaw`, of `far` units.
+fn clear(map: &Map, m: &Medium, from: DVec3, yaw: f64, far: f64) -> f64 {
+    let Some(mut was) = map.at(from) else {
+        return 0.0;
+    };
+    let way = ahead(yaw);
+    let mut gone = 0.0;
+    while gone < far {
+        // (The very next step too, or it'd be round a corner it's still
+        // before.)
+        let next = if gone == 0.0 { 3.0 } else { gone + STUD * 0.8 };
+        match map.at(from + way * next) {
+            Some(s) if m.goes(&was, &s) => was = s,
+            _ => return gone,
+        }
+        gone = next;
+    }
+    far
+}
+
+/// Ways to try, off the one wanted. The side it went last comes first, and
+/// all the way: else it'd go to and fro before a wall.
+const FEEL: [f64; 11] = [
+    0.0, 0.45, -0.45, 0.95, 1.45, 1.9, -0.95, -1.45, -1.9, 2.5, -2.5,
+];
+
+/// The way nearest `yaw` that's clear for `far` units, or else the one it
+/// gets furthest along; and which side it turned to. None: it's stuck.
+pub fn steer(
+    map: &Map,
+    m: &Medium,
+    from: DVec3,
+    yaw: f64,
+    far: f64,
+    side: f64,
+) -> Option<(f64, f64)> {
+    let mut best = (STUD * 0.7, None);
+    for turn in FEEL {
+        let turn = if side < 0.0 { -turn } else { turn };
+        let y = yaw + turn;
+        let c = clear(map, m, from, y, far);
+        let s = if turn == 0.0 { side } else { turn.signum() };
+        if c >= far {
+            return Some((y, s));
+        }
+        if c > best.0 {
+            best = (c, Some((y, s)));
+        }
+    }
+    best.1
+}
+
+/// Steps a search takes, all animals' together, each tick; the most one may
+/// take in all; and the most waiting.
+pub const NODES: usize = 160;
+const MOST_NODES: usize = 1600;
+const WAITING: usize = 6;
+/// A search's grid (units).
+const GRID: i64 = 20;
+
+struct Search {
+    who: u16,
+    medium: Medium,
+    to: IVec3,
+    from: IVec3,
+    /// Best guess of the whole way's length first; then the way so far.
+    open: BinaryHeap<(std::cmp::Reverse<u32>, u32, [i32; 2])>,
+    /// Where each was come to from, and how far it is.
+    seen: HashMap<[i32; 2], ([i32; 2], u32)>,
+    /// The nearest it's come.
+    near: (u32, [i32; 2]),
+    y: f64,
+    steps: usize,
+}
+
+/// Looks for ways, a bit each tick.
+#[derive(Default)]
+pub struct Finder {
+    now: Option<Search>,
+    next: std::collections::VecDeque<Search>,
+    /// Steps taken in the last tick.
+    pub taken: usize,
+}
+
+fn middle(c: [i32; 2], y: f64) -> DVec3 {
+    let at = |v: i32| (v as i64 * GRID + GRID / 2) as f64;
+    DVec3::new(at(c[0]), y, at(c[1]))
+}
+
+impl Finder {
+    /// Look for a way for `who` from `from` to `to`, if there's time.
+    pub fn ask(&mut self, who: u16, medium: Medium, from: DVec3, to: DVec3) -> bool {
+        let has = |s: &Search| s.who == who;
+        if self.next.len() >= WAITING
+            || self.now.as_ref().is_some_and(has)
+            || self.next.iter().any(has)
+        {
+            return false;
+        }
+        let grid = |p: DVec3| {
+            let g = p.floor().as_i64vec3().div_euclid(I64Vec3::splat(GRID));
+            IVec3::new(g.x as i32, 0, g.z as i32)
+        };
+        let (a, b) = (grid(from), grid(to));
+        let start = [a.x, a.z];
+        let far = guess(start, b);
+        self.next.push_back(Search {
+            who,
+            medium,
+            from: a,
+            to: b,
+            open: [(std::cmp::Reverse(far), 0, start)].into(),
+            seen: [(start, (start, 0))].into(),
+            near: (far, start),
+            y: from.y,
+            steps: 0,
+        });
+        true
+    }
+
+    /// Go on looking. The way found (or as near as it gets), if one's done.
+    pub fn step(&mut self, map: &Map) -> Option<(u16, Vec<DVec3>)> {
+        self.taken = 0;
+        if self.now.is_none() {
+            self.now = self.next.pop_front();
+        }
+        let s = self.now.as_mut()?;
+        let mut done = false;
+        while self.taken < NODES {
+            let Some((_, far, at)) = s.open.pop() else {
+                done = true;
+                break;
+            };
+            if s.seen.get(&at).is_some_and(|v| v.1 < far) {
+                continue;
+            }
+            self.taken += 1;
+            s.steps += 1;
+            if at == [s.to.x, s.to.z] || s.steps >= MOST_NODES {
+                done = true;
+                break;
+            }
+            let Some(here) = map.at(middle(at, s.y)) else {
+                continue;
+            };
+            for (dx, dz) in [
+                (1, 0),
+                (-1, 0),
+                (0, 1),
+                (0, -1),
+                (1, 1),
+                (1, -1),
+                (-1, 1),
+                (-1, -1),
+            ] {
+                let to = [at[0] + dx, at[1] + dz];
+                // Half way too: a wall a stud thick is one.
+                let half = (middle(at, s.y) + middle(to, s.y)) / 2.0;
+                let ok = map.at(half).is_some_and(|h| {
+                    s.medium.goes(&here, &h)
+                        && map
+                            .at(middle(to, s.y))
+                            .is_some_and(|t| s.medium.goes(&h, &t))
+                });
+                if !ok {
+                    continue;
+                }
+                let far = far + if dx != 0 && dz != 0 { 14 } else { 10 };
+                if s.seen.get(&to).is_none_or(|v| far < v.1) {
+                    s.seen.insert(to, (at, far));
+                    let left = guess(to, s.to);
+                    s.near = s.near.min((left, to));
+                    s.open.push((std::cmp::Reverse(far + left), far, to));
+                }
+            }
+        }
+        if !done {
+            return None;
+        }
+        let s = self.now.take()?;
+        let mut way = Vec::new();
+        let mut at = s.near.1;
+        while at != [s.from.x, s.from.z] {
+            way.push(middle(at, s.y));
+            at = s.seen[&at].0;
+        }
+        way.reverse();
+        Some((s.who, way))
+    }
+}
+
+/// At least how far it still is, in tenths of a grid step.
+fn guess(a: [i32; 2], b: IVec3) -> u32 {
+    let (dx, dz) = ((a[0] - b.x).unsigned_abs(), (a[1] - b.z).unsigned_abs());
+    10 * dx.max(dz) + 4 * dx.min(dz)
+}
+
+#[cfg(test)]
+pub mod tests {
+    use superbrick_common::worldgen::realms::Layer;
+
+    use super::*;
+
+    /// Land made to measure, 13 × 13 columns of it: the ground and water at
+    /// each (x, z).
+    pub fn land(at: impl Fn(i64, i64) -> (i64, Option<i64>)) -> Map {
+        let mut map = Map::default();
+        for z in -6..=6 {
+            for x in -6..=6 {
+                let c = IVec2::new(x, z);
+                map.tiles.insert((Layer::Ground, c), Tile::made(c, &at));
+            }
+        }
+        map
+    }
+
+    const FOOT: Medium = Medium::Land {
+        up: 13.0,
+        down: 24.0,
+        wade: 4.0,
+        tall: 14.0,
+        swims: false,
+    };
+
+    #[test]
+    fn they_feel_their_way_round_a_wall_but_not_through() {
+        let wall = |x: i64, z: i64| ((-100..-80).contains(&z) && x.abs() < 60) as i64 * 60;
+        let map = land(|x, z| (wall(x, z), None));
+        let mut at = DVec3::new(5.0, 0.0, 0.0);
+        let goal = DVec3::new(0.0, 0.0, -300.0);
+        let mut side = 1.0;
+        for _ in 0..400 {
+            if let Some((yaw, s)) = steer(&map, &FOOT, at, towards(goal - at), 30.0, side) {
+                side = s;
+                // (As in `Animal::walk`, a step only if it can be taken.)
+                let to = at + ahead(yaw) * 3.0;
+                if map.at(to).unwrap().ground == 0.0 {
+                    at = to;
+                }
+            }
+            if at.distance(goal) < 20.0 {
+                return;
+            }
+        }
+        panic!("got to {at}");
+    }
+
+    /// Out of a dead end by looking for a way, no more of it a tick than
+    /// allowed.
+    #[test]
+    fn a_way_is_found_within_the_budget() {
+        // A pen with its only opening behind.
+        let pen = |x: i64, z: i64| {
+            let on = x.abs().max(z.abs());
+            ((200..220).contains(&on) && !(z > 0 && x.abs() < 40)) as i64 * 60
+        };
+        let map = land(|x, z| (pen(x, z), None));
+        let mut find = Finder::default();
+        let goal = DVec3::new(0.0, 0.0, -400.0);
+        // Everyone asks at once.
+        let asked = (0..20)
+            .filter(|&i| find.ask(i, FOOT, DVec3::ZERO, goal))
+            .count();
+        assert_eq!(asked, WAITING);
+        assert!(!find.ask(1, FOOT, DVec3::ZERO, goal), "asked already");
+        let (mut found, mut ticks) = (0, 0);
+        while found < asked {
+            let done = find.step(&map);
+            assert!(find.taken <= NODES);
+            ticks += 1;
+            assert!(ticks < 200);
+            if let Some((_, way)) = done {
+                found += 1;
+                assert!(way.last().unwrap().distance(goal) < 30.0);
+                assert!(way.iter().all(|&p| map.at(p).unwrap().ground == 0.0));
+            }
+        }
+        assert!(ticks > asked, "each over several ticks");
+    }
+
+    #[test]
+    fn swimmers_stay_in_the_water() {
+        let map = land(|x, z| {
+            if x * x + z * z < 200 * 200 {
+                (-40, Some(0))
+            } else {
+                (4, None)
+            }
+        });
+        let m = Medium::Water { deep: 8.0 };
+        let mut at = DVec3::ZERO;
+        for i in 0..300 {
+            let (yaw, _) = steer(&map, &m, at, i as f64 * 0.1, 20.0, 1.0).unwrap();
+            at += ahead(yaw) * 4.0;
+            assert!(map.at(at).unwrap().water.is_some());
+        }
+    }
+}

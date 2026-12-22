@@ -17,9 +17,13 @@ use std::f32::consts::TAU;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Sound {
     /// A brick snapping into place.
-    Place { size: f32 },
+    Place {
+        size: f32,
+    },
     /// A brick coming off, with its bits rattling down.
-    Break { size: f32 },
+    Break {
+        size: f32,
+    },
     /// A footstep on bricks.
     Step,
     /// Landing from a fall.
@@ -32,7 +36,20 @@ pub enum Sound {
     Tick,
     /// Thunder, `near` 1 close by (a crack, then rolling) to 0 far away
     /// (a low rumble).
-    Thunder { near: f32 },
+    Thunder {
+        near: f32,
+    },
+    /// A wolf's, far over the hills.
+    Howl,
+    /// A bear's, low: that's near enough.
+    Growl,
+    Quack,
+    /// A small bird's few notes; `high` 1 for one, lower for ducklings.
+    Chirp {
+        high: f32,
+    },
+    /// A parrot's.
+    Squawk,
 }
 
 /// Sounds that go on for as long as they last.
@@ -136,6 +153,55 @@ pub fn synth(sound: Sound, rate: f32, rng: &mut Rng) -> Vec<f32> {
                 let attack = 0.15 + 0.2 * rng.next();
                 s.swell(rng, at, 2.5, attack, 0.8, amp, bright);
             }
+        }
+        Sound::Howl => {
+            // Up, held a little unsteadily, and down again.
+            let f = 330.0 * (wobble * wobble);
+            let long = 2.2 + 0.8 * rng.next();
+            for (part, amp) in [(1.0, 0.13), (2.0, 0.045), (3.0, 0.015)] {
+                s.voice(0.0, long, amp, |k| {
+                    let up = (k / 0.18).min(1.0);
+                    let down = ((k - 0.72) / 0.28).max(0.0);
+                    let waver = 1.0 + 0.012 * (TAU * 5.0 * k * long).sin();
+                    f * part * (0.72 + 0.28 * up - 0.2 * down * down) * waver
+                });
+            }
+        }
+        Sound::Growl => {
+            let f = 62.0 * wobble;
+            for (part, amp) in [(1.0, 0.16), (2.0, 0.12), (3.0, 0.08), (5.0, 0.04)] {
+                s.voice(0.0, 0.9, amp, |k| {
+                    f * part * (1.0 + 0.15 * (TAU * 23.0 * k).sin() - 0.2 * k)
+                });
+            }
+            s.swell(rng, 0.0, 0.9, 0.2, 0.35, 0.14, 0.05);
+        }
+        Sound::Quack => {
+            for i in 0..1 + (rng.next() * 3.0) as usize {
+                let at = 0.19 * i as f32;
+                let f = 270.0 * wobble;
+                for part in 1..8 {
+                    let amp = 0.055 / (1.0 + (part as f32 - 3.5).abs());
+                    s.voice(at, 0.13, amp, |k| f * part as f32 * (1.08 - 0.3 * k));
+                }
+            }
+        }
+        Sound::Chirp { high } => {
+            for _ in 0..2 + (rng.next() * 4.0) as usize {
+                let at = s.out.len() as f32 / rate + 0.03 + 0.06 * rng.next();
+                let f = 3300.0 * high * (0.85 + 0.5 * rng.next());
+                let ratio = 0.7 + 0.7 * rng.next();
+                s.chirp(at, f, ratio, 0.05 + 0.06 * rng.next(), 0.05);
+            }
+        }
+        Sound::Squawk => {
+            let f = 640.0 * wobble;
+            for part in 1..6 {
+                s.voice(0.0, 0.28, 0.05 / part as f32, |k| {
+                    f * part as f32 * (1.0 + 0.35 * (3.1 * k).sin() + 0.05 * (TAU * 9.0 * k).sin())
+                });
+            }
+            s.noise(rng, 0.0, 0.2, 0.08, 0.05, 0.5);
         }
     }
     s.out
@@ -347,6 +413,20 @@ impl Synth {
             let k = t / len;
             phase += TAU * freq * ratio.powf(k) / rate;
             amp * (std::f32::consts::PI * k).sin() * phase.sin()
+        });
+    }
+
+    /// A sine over `len` whose pitch goes as `freq` has it (from 0 to 1 of
+    /// the way), with soft ends.
+    fn voice(&mut self, start: f32, len: f32, amp: f32, freq: impl Fn(f32) -> f32) {
+        let n = self.at(len);
+        let rate = self.rate;
+        let mut phase = 0.0;
+        self.add(self.at(start), n, |t| {
+            let k = t / len;
+            phase += TAU * freq(k) / rate;
+            let ends = (k / 0.12).min((1.0 - k) / 0.25).clamp(0.0, 1.0);
+            amp * ends * phase.sin()
         });
     }
 
@@ -847,6 +927,11 @@ mod tests {
             ("tick", Sound::Tick),
             ("thunder_near", Sound::Thunder { near: 1.0 }),
             ("thunder_far", Sound::Thunder { near: 0.0 }),
+            ("howl", Sound::Howl),
+            ("growl", Sound::Growl),
+            ("quack", Sound::Quack),
+            ("chirp", Sound::Chirp { high: 1.0 }),
+            ("squawk", Sound::Squawk),
         ];
         let mut rng = Rng::default();
         let write = |name: &str, channels: u32, samples: &mut dyn Iterator<Item = f32>| {

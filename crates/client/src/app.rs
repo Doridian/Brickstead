@@ -390,6 +390,8 @@ pub fn run() -> anyhow::Result<()> {
         dev_keys_until: None,
         pads: crate::gamepad::Pads::new(),
         figures: HashMap::new(),
+        animals: Default::default(),
+        aimed_animal: None,
         icons_shown: None,
         driven: Default::default(),
         debug: false,
@@ -488,6 +490,9 @@ struct App {
     pads: crate::gamepad::Pads,
     /// How everyone stands, the player too (`OWN_FIGURE`).
     figures: HashMap<u32, Figure>,
+    /// The animals near by, and the one that's looked at, within reach.
+    animals: crate::animals::Animals,
+    aimed_animal: Option<u16>,
     icons_shown: Option<u16>,
     /// What the pilot holds, as the server was last told.
     driven: superbrick_common::power::Input,
@@ -653,6 +658,7 @@ impl App {
 
     /// Forget all of the world left: what's drawn, the preview, undo.
     fn reset_world(&mut self) {
+        self.animals.clear();
         if let Some(r) = &mut self.renderer {
             r.clear_world();
         }
@@ -1184,6 +1190,28 @@ impl App {
             .raycast(eye, dir, crate::build::REACH)
             .map(|(b, _, _)| b)
             .filter(|b| superbrick_common::power::toggled(reg, b.kind.shape).is_some())
+    }
+
+    /// The animal under the crosshair, if it's near enough and nothing's in
+    /// the way.
+    fn look_at_animal(&self) -> Option<u16> {
+        if self.animals.is_empty() || !self.session.is_playing() {
+            return None;
+        }
+        let terrain = self.session.terrain()?;
+        let (eye, dir) = self.aim();
+        let far = superbrick_common::fauna::REACH;
+        let within = terrain.raycast(eye, dir, far).map_or(far, |h| h.2);
+        self.animals.aimed(eye, dir, within)
+    }
+
+    /// Feed the animal under the crosshair, or tell it to stay or come if
+    /// it's ours.
+    fn greet(&mut self) {
+        if let Some(id) = self.aimed_animal {
+            self.session.greet(id);
+            self.audio.play(crate::sound::Sound::Tick, 1.0);
+        }
     }
 
     /// Where we look from: not up and down with every stud walked over.
@@ -1869,9 +1897,14 @@ impl App {
         }
 
         renderer.set_labels(
-            self.session
-                .players()
-                .map(|(id, at)| (at.eye + DVec3::Y * LABEL_ABOVE_EYE, self.session.name(id)))
+            self.animals
+                .labels(self.aimed_animal, self.camera.pos)
+                .into_iter()
+                .chain(
+                    self.session.players().map(|(id, at)| {
+                        (at.eye + DVec3::Y * LABEL_ABOVE_EYE, self.session.name(id))
+                    }),
+                )
                 .chain(
                     self.gizmo_keys
                         .iter()
@@ -1952,6 +1985,37 @@ impl App {
             })
             .map(|p| p.0)
             .collect();
+        for (from, here, gone, moves) in self.session.take_animals() {
+            self.animals.told(from, here, gone, moves);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.animals.is_empty()
+            && let Ok(zoo) = std::env::var("SUPERBRICK_ZOO")
+        {
+            // Dev aid: every animal there is, before the first camera.
+            let mut n = zoo
+                .split(',')
+                .map(|v| v.trim().parse::<f64>().unwrap_or(0.0));
+            let mut next = || n.next().unwrap_or(0.0);
+            let (act, x, y, z) = (next(), next(), next(), next());
+            self.animals.zoo(DVec3::new(x, y, z), act as u8);
+        }
+        self.animals
+            .step(dt as f64, self.camera.pos, self.session.terrain());
+        for (sound, at) in self.animals.take_heard() {
+            // Howls carry; the rest is only heard near by.
+            let far = at.distance(self.camera.pos);
+            let reach = if sound == crate::sound::Sound::Howl {
+                2500.0
+            } else {
+                500.0
+            };
+            let volume = 1.0 / (1.0 + (far / reach).powi(2));
+            if volume > 0.04 {
+                self.audio.play(sound, volume as f32);
+            }
+        }
+        self.aimed_animal = self.look_at_animal();
         let Some(renderer) = &mut self.renderer else {
             return false;
         };
@@ -1959,7 +2023,8 @@ impl App {
             self.figures
                 .iter()
                 .filter(|&(&id, _)| (id != OWN_FIGURE || outside) && !within.contains(&id))
-                .flat_map(|(&id, f)| f.pose(if id == OWN_FIGURE { 0 } else { id })),
+                .flat_map(|(&id, f)| f.pose(if id == OWN_FIGURE { 0 } else { id }))
+                .chain(self.animals.placed(from)),
         );
         let mut treads: Vec<_> = self.figures.values().flat_map(|f| f.treads()).collect();
         let eye = self.camera.pos;
@@ -2006,6 +2071,7 @@ impl App {
                 "F5" => self.view = self.view.next(),
                 "Z" => self.undo(false),
                 "Y" => self.undo(true),
+                "E" if self.aimed_animal.is_some() => self.greet(),
                 "E" => self.ride(),
                 // Use the key sensor at the crosshair: its settings.
                 "U" => {
@@ -2351,7 +2417,11 @@ impl ApplicationHandler<UserEvent> for App {
                     renderer.resize(window.inner_size());
                     window.request_redraw();
                 }
-                renderer.set_figure_parts(&crate::avatar::parts());
+                let mut parts = crate::avatar::parts();
+                let (animals, theirs) = crate::animals::Animals::new(parts.len());
+                parts.extend(theirs);
+                self.animals = animals;
+                renderer.set_figure_parts(&parts);
                 self.renderer = Some(renderer);
             }
         }
@@ -2510,6 +2580,7 @@ impl ApplicationHandler<UserEvent> for App {
                             let b = self.aimed_configurable();
                             self.set_key_panel(b);
                         }
+                        KeyCode::KeyE if self.aimed_animal.is_some() => self.greet(),
                         KeyCode::KeyE => self.set_inventory(true),
                         KeyCode::KeyG => self.settle(),
                         KeyCode::KeyV => {

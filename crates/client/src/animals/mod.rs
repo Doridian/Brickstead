@@ -1,0 +1,1183 @@
+//! How animals look (§15): what they're made of (`models.rs`), and how they
+//! hold themselves and move, from the little the server says: where each
+//! is, which way it faces and what it's doing.
+//!
+//! Every kind is a few parts on joints. What it's doing gives how it should
+//! hold itself (`Held`), which it eases into; walking, flapping and
+//! breathing go on top of that, by how far it's gone and the time.
+
+use std::collections::HashMap;
+use std::f64::consts::{FRAC_PI_2, PI, TAU};
+
+use glam::{DQuat, DVec3};
+use superbrick_common::fauna::{Act, Bond, Info, Move, REACH, Species, told_every};
+use superbrick_common::worldgen::SEA_LEVEL;
+
+use crate::mesh::SectionMesh;
+use crate::physics::Surface;
+use crate::renderer::Placed;
+use crate::sound::Sound;
+use crate::terrain::Terrain;
+
+mod models;
+
+use models::{Gait, Role, Shape};
+
+/// Seconds an animal takes to be there when it comes into sight.
+const GROW: f64 = 0.5;
+/// How long (seconds) one that leaps after something is off the ground.
+const LEAP: f64 = 0.55;
+
+/// How an animal holds itself: angles in radians, up and forward positive.
+#[derive(Clone, Copy, Debug, Default)]
+struct Held {
+    /// How high its hips are, of standing.
+    hips: f64,
+    /// Its body, head and tail.
+    pitch: f64,
+    head: f64,
+    turn: f64,
+    tail: f64,
+    /// Its front and back legs, from straight down.
+    front: f64,
+    back: f64,
+    /// Its wings spread, or claws up, 0 to 1.
+    open: f64,
+    /// How far (units) it's sunk into the ground or the water.
+    sink: f64,
+}
+
+impl Held {
+    fn ease(&mut self, to: Held, k: f64) {
+        for (v, to) in [
+            (&mut self.hips, to.hips),
+            (&mut self.pitch, to.pitch),
+            (&mut self.head, to.head),
+            (&mut self.turn, to.turn),
+            (&mut self.tail, to.tail),
+            (&mut self.front, to.front),
+            (&mut self.back, to.back),
+            (&mut self.open, to.open),
+            (&mut self.sink, to.sink),
+        ] {
+            *v += (to - *v) * k;
+        }
+    }
+}
+
+/// One look as it's drawn: where its parts are among the figures' meshes.
+struct Rig {
+    gait: Gait,
+    first: usize,
+    parts: Vec<(Role, DVec3)>,
+    size: f64,
+    hips: (f64, f64),
+    leg: f64,
+    top: f64,
+}
+
+struct Animal {
+    info: Info,
+    rig: usize,
+    /// Where it's been told to be, where it was shown then, and how long
+    /// it takes from there and has been at it (seconds).
+    to: (DVec3, f64),
+    from: (DVec3, f64),
+    takes: f64,
+    since: f64,
+    act: Act,
+    /// How long it's been at that.
+    acting: f64,
+    afloat: bool,
+    /// As shown.
+    at: DVec3,
+    yaw: f64,
+    speed: f64,
+    climb: f64,
+    turning: f64,
+    held: Held,
+    /// How far through its stride it is (turns), how wide that is, and how
+    /// much of a gallop.
+    phase: f64,
+    stride: f64,
+    gallop: f64,
+    /// It goes head down.
+    down: f64,
+    age: f64,
+    time: f64,
+    /// How much of the sea's swell there is where it is, and when that was
+    /// looked up; how high that has it now.
+    share: (f64, f64),
+    lift: f64,
+}
+
+#[derive(Default)]
+pub struct Animals {
+    rigs: Vec<Rig>,
+    /// Which rig each species' first look has.
+    first: HashMap<Species, usize>,
+    all: HashMap<u16, Animal>,
+    /// Sounds they've made, and where.
+    heard: Vec<(Sound, DVec3)>,
+    rng: u64,
+}
+
+fn wrapped(a: f64) -> f64 {
+    (a + PI).rem_euclid(TAU) - PI
+}
+
+impl Animals {
+    /// Their parts, to be drawn as figures' parts from `first` on.
+    pub fn new(first: usize) -> (Self, Vec<SectionMesh>) {
+        let mut all = Self {
+            rng: 0x9e37_79b9_7f4a_7c15,
+            ..Self::default()
+        };
+        let mut meshes = Vec::new();
+        for species in Species::ALL {
+            all.first.insert(species, all.rigs.len());
+            for look in 0..models::looks(species) {
+                let Shape {
+                    gait,
+                    parts,
+                    size,
+                    hips,
+                    leg,
+                    top,
+                } = models::shape(species, look as u8);
+                all.rigs.push(Rig {
+                    gait,
+                    first: first + meshes.len(),
+                    parts: parts.iter().map(|p| (p.0, p.1)).collect(),
+                    size,
+                    hips,
+                    leg,
+                    top,
+                });
+                meshes.extend(parts.into_iter().map(|p| p.2.0));
+            }
+        }
+        (all, meshes)
+    }
+
+    fn chance(&mut self) -> f64 {
+        self.rng ^= self.rng << 13;
+        self.rng ^= self.rng >> 7;
+        self.rng ^= self.rng << 17;
+        (self.rng >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    /// Dev aid: one of every look, in rows from `at` on, all at `act`
+    /// (SUPERBRICK_ZOO=act, from 0).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn zoo(&mut self, at: DVec3, act: u8) {
+        const ACTS: [Act; 15] = [
+            Act::Idle,
+            Act::Alert,
+            Act::Forage,
+            Act::Sit,
+            Act::Sleep,
+            Act::Rear,
+            Act::Warn,
+            Act::Howl,
+            Act::Pounce,
+            Act::Wash,
+            Act::Eat,
+            Act::Dabble,
+            Act::Fly,
+            Act::Climb,
+            Act::Hide,
+        ];
+        let from = at.floor().as_i64vec3();
+        let (mut here, mut moves) = (Vec::new(), Vec::new());
+        let mut p = DVec3::ZERO;
+        for species in Species::ALL {
+            let young = !matches!(species.called(0, true), n if n == species.called(0, false));
+            for v in 0..species.variants().len() + young as usize {
+                let young = v == species.variants().len();
+                let id = 60_000 + here.len() as u16;
+                here.push(Info {
+                    id,
+                    species,
+                    variant: if young { 0 } else { v as u8 },
+                    young,
+                    bond: Bond::Wild,
+                    name: None,
+                });
+                let wide = species.traits().long * 1.6 + 9.0;
+                if p.x + wide > 330.0 {
+                    p = DVec3::new(0.0, 0.0, p.z + 62.0);
+                }
+                p.x += wide;
+                let fly = act == 12
+                    || !matches!(
+                        self.rigs[self.first[&species]].gait,
+                        Gait::Beast | Gait::Bird | Gait::Crab
+                    );
+                let to = at + p + DVec3::Y * if fly { 16.0 } else { 0.0 };
+                p.x += wide;
+                moves.push(Move::new(
+                    id,
+                    to,
+                    from,
+                    2.6,
+                    ACTS[act as usize % ACTS.len()],
+                    false,
+                ));
+            }
+        }
+        self.told(from.to_array(), here, Vec::new(), moves);
+    }
+
+    pub fn clear(&mut self) {
+        self.all.clear();
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.all.is_empty()
+    }
+
+    /// What the server says of them.
+    pub fn told(&mut self, from: [i64; 3], here: Vec<Info>, gone: Vec<u16>, moves: Vec<Move>) {
+        for id in gone {
+            self.all.remove(&id);
+        }
+        let from = glam::I64Vec3::from_array(from);
+        let mut new: HashMap<u16, Info> = here.into_iter().map(|i| (i.id, i)).collect();
+        for m in moves {
+            let (at, yaw) = (m.place(from), m.facing());
+            let info = new.remove(&m.id);
+            let rig =
+                |i: &Info| self.first[&i.species] + models::look(i.species, i.variant, i.young);
+            match self.all.get_mut(&m.id) {
+                Some(a) => {
+                    if let Some(info) = info {
+                        a.rig = rig(&info);
+                        a.info = info;
+                    }
+                    if m.act != a.act {
+                        (a.act, a.acting) = (m.act, 0.0);
+                    }
+                    a.afloat = m.afloat;
+                    // It takes as long as it'll be until the next word,
+                    // and a bit for that to be late.
+                    let far = at.distance(from.as_dvec3());
+                    a.takes = 0.1 * told_every(far) as f64 * 1.2;
+                    a.from = (a.at - DVec3::Y * a.lift, a.yaw);
+                    a.to = (at, a.yaw + wrapped(yaw - a.yaw));
+                    a.since = 0.0;
+                    if at.distance(a.from.0) > 400.0 {
+                        a.from = a.to;
+                    }
+                }
+                None => {
+                    let Some(info) = info else { continue };
+                    let rig = rig(&info);
+                    let seed = m.id as f64 * 0.618;
+                    self.all.insert(
+                        m.id,
+                        Animal {
+                            info,
+                            rig,
+                            to: (at, yaw),
+                            from: (at, yaw),
+                            takes: 0.1,
+                            since: 0.0,
+                            act: m.act,
+                            acting: 10.0,
+                            afloat: m.afloat,
+                            at,
+                            yaw,
+                            speed: 0.0,
+                            climb: 0.0,
+                            turning: 0.0,
+                            held: Held {
+                                hips: 1.0,
+                                ..Held::default()
+                            },
+                            phase: seed.fract(),
+                            stride: 0.0,
+                            gallop: 0.0,
+                            down: 0.0,
+                            age: 0.0,
+                            time: 10.0 * seed.fract(),
+                            share: (0.0, -1.0),
+                            lift: 0.0,
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    /// `dt` seconds on. Those in the sea ride its swell.
+    pub fn step(&mut self, dt: f64, eye: DVec3, terrain: Option<&Terrain>) {
+        let sea: Option<(&Terrain, &Surface)> =
+            terrain.and_then(|t| Some((t, t.surface.as_ref()?)));
+        // (Sounds: one animal a frame has a chance to.)
+        let who = (self.chance() * self.all.len() as f64) as usize;
+        let odds = self.chance() / dt.max(1e-3) / self.all.len().max(1) as f64;
+        let mut heard = Vec::new();
+        for (k, a) in self.all.values_mut().enumerate() {
+            let rig = &self.rigs[a.rig];
+            a.step(dt, rig, eye, sea);
+            let near = a.at.distance(eye) < 3500.0;
+            if near && (a.acting == 0.0 || k == who) {
+                heard.extend(a.sound(odds).map(|s| (s, a.at)));
+            }
+            a.acting += dt;
+        }
+        self.heard.append(&mut heard);
+    }
+
+    pub fn take_heard(&mut self) -> Vec<(Sound, DVec3)> {
+        std::mem::take(&mut self.heard)
+    }
+
+    /// Their parts, to be drawn: those that aren't too small to see from
+    /// `eye`.
+    pub fn placed(&self, eye: DVec3) -> impl Iterator<Item = Placed> {
+        self.all.values().flat_map(move |a| {
+            let rig = &self.rigs[a.rig];
+            let seen = a.at.distance_squared(eye) < (500.0 * (rig.top + 4.0)).powi(2);
+            let hidden = a.info.species == Species::Bee && a.act == Act::Hide && a.acting > 0.4;
+            if seen && !hidden {
+                a.pose(rig)
+            } else {
+                Vec::new()
+            }
+        })
+    }
+
+    /// The nearest one looked at from `eye` along `dir`, within reach.
+    pub fn aimed(&self, eye: DVec3, dir: DVec3, within: f64) -> Option<u16> {
+        self.all
+            .values()
+            .filter(|a| a.info.species.eats() || a.info.bond == Bond::Yours)
+            .filter_map(|a| {
+                let t = a.info.species.traits();
+                let small = if a.info.young { 0.6 } else { 1.0 };
+                let mid = a.at + DVec3::Y * 0.5 * t.tall * small;
+                // (Small ones are given a little room.)
+                let r = 0.6 * t.tall.max(t.long) * small + 5.0;
+                let d = mid - eye;
+                let along = d.dot(dir);
+                let off = (d - dir * along).length();
+                let near = d.length() < REACH.min(within + r) && along > 0.0;
+                (near && off < r).then_some((a.info.id, along))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|a| a.0)
+    }
+
+    /// Tags: over the one aimed at, what it is and what E does; and pets'
+    /// names, near by.
+    pub fn labels(&self, aimed: Option<u16>, eye: DVec3) -> Vec<(DVec3, String)> {
+        let mut out = Vec::new();
+        for a in self.all.values() {
+            let i = &a.info;
+            let called = i
+                .name
+                .as_deref()
+                .unwrap_or(i.species.called(i.variant, i.young));
+            let over = a.at + DVec3::Y * (self.rigs[a.rig].top * a.size() + 12.0);
+            if aimed == Some(i.id) {
+                let hint = match i.bond {
+                    Bond::Yours => " (E: stay or come)",
+                    Bond::Theirs => "",
+                    Bond::Wild => " (E: feed)",
+                };
+                out.push((over, format!("{called}{hint}")));
+            } else if i.name.is_some() && a.at.distance(eye) < 1500.0 {
+                out.push((over, called.to_string()));
+            }
+        }
+        out
+    }
+}
+
+impl Animal {
+    fn size(&self) -> f64 {
+        match (self.info.young, self.info.species) {
+            (false, _) => 1.0,
+            (true, Species::Duck) => 0.5,
+            (true, Species::Deer) => 0.58,
+            (true, _) => 0.5,
+        }
+    }
+
+    /// What's heard of it: when it starts something, or now and then
+    /// (`odds`, smaller the likelier).
+    fn sound(&self, odds: f64) -> Option<Sound> {
+        let new = self.acting == 0.0;
+        let often = |every: f64| odds < 1.0 / every;
+        match self.info.species {
+            Species::Wolf if new && self.act == Act::Howl => Some(Sound::Howl),
+            Species::Bear if new && self.act == Act::Warn => Some(Sound::Growl),
+            Species::Duck if self.info.young => often(9.0).then_some(Sound::Chirp { high: 0.6 }),
+            Species::Duck => often(24.0).then_some(Sound::Quack),
+            _ if self.act == Act::Sleep => None,
+            Species::Songbird => often(9.0).then_some(Sound::Chirp { high: 1.0 }),
+            Species::Parrot => often(25.0).then_some(Sound::Squawk),
+            _ => None,
+        }
+    }
+
+    fn step(&mut self, dt: f64, rig: &Rig, eye: DVec3, sea: Option<(&Terrain, &Surface)>) {
+        self.time += dt;
+        self.age += dt;
+        self.since += dt;
+        let k = (self.since / self.takes).min(1.0);
+        let was = self.at - DVec3::Y * self.lift;
+        let at = self.from.0.lerp(self.to.0, k);
+        let yaw = self.from.1 + (self.to.1 - self.from.1) * k;
+        let ease = |rate: f64| 1.0 - (-dt * rate).exp();
+        if dt > 0.0 {
+            let moved = at - was;
+            let flat = moved.with_y(0.0).length();
+            self.speed += (flat / dt - self.speed) * ease(9.0);
+            self.climb += (moved.y / dt - self.climb) * ease(6.0);
+            self.turning += (wrapped(yaw - self.yaw) / dt - self.turning) * ease(5.0);
+            let gone = if self.act == Act::Climb {
+                moved.length()
+            } else {
+                flat
+            };
+            self.pace(rig, gone, ease(8.0));
+        }
+        self.yaw = yaw;
+        // The swell under it: how much of it there is there changes only
+        // slowly, and is dear to look up.
+        self.lift = 0.0;
+        let level = SEA_LEVEL as f64;
+        if self.afloat
+            && (level - 200.0..level + 3.0).contains(&at.y)
+            && at.distance_squared(eye) < 3500.0 * 3500.0
+            && let Some((terrain, surface)) = sea
+        {
+            if self.time > self.share.1 {
+                let share = surface.part(terrain, at.x, at.z);
+                // Not all in one frame, next time.
+                self.share = (share, self.time + 0.5 + 0.05 * (self.info.id % 8) as f64);
+            }
+            self.lift = self.share.0 * surface.sea.height(at.x, at.z, surface.secs);
+        } else {
+            self.share.1 = 0.0;
+        }
+        self.at = at + DVec3::Y * self.lift;
+        let to = self.hold(rig);
+        let quick = match self.act {
+            Act::Pounce | Act::Fly => 14.0,
+            _ => 6.5,
+        };
+        self.held.ease(to, ease(quick));
+    }
+
+    /// `gone` units on: how far through its stride it is.
+    fn pace(&mut self, rig: &Rig, gone: f64, ease: f64) {
+        let t = self.info.species.traits();
+        let fast = ((self.speed - 1.7 * t.walk) / (0.5 * t.run)).clamp(0.0, 1.0);
+        self.gallop += (fast - self.gallop) * ease;
+        let leg = rig.leg * rig.size * self.size();
+        // Two steps, longer the faster it goes.
+        let one = match rig.gait {
+            Gait::Beast => leg * (2.3 + 3.2 * self.gallop) + 0.05 * self.speed,
+            Gait::Bird => 2.6 * leg + 2.0,
+            Gait::Crab => 7.0,
+            _ => 20.0,
+        };
+        self.phase = (self.phase + gone / one.max(1.0)).fract();
+        let wide = (self.speed / (0.45 * t.walk).max(8.0)).min(1.0);
+        self.stride += (wide - self.stride) * ease;
+        let down = if self.act == Act::Climb && self.climb < -4.0 {
+            1.0
+        } else if self.climb > 4.0 || self.act != Act::Climb {
+            0.0
+        } else {
+            self.down.round()
+        };
+        self.down += (down - self.down) * ease;
+    }
+
+    /// How it should hold itself, doing what it does.
+    fn hold(&self, rig: &Rig) -> Held {
+        let t = self.time;
+        let slow = |every: f64| (t * TAU / every).sin();
+        // Looking about: a glance now one way, now the other.
+        let glance = (0.9 * (t * 0.7).sin() + 0.5 * (t * 1.9).sin()).clamp(-0.8, 0.8);
+        let glance = if glance.abs() < 0.45 { 0.0 } else { glance };
+        let stand = Held {
+            hips: 1.0,
+            turn: 0.35 * glance * (1.0 - self.stride),
+            ..Held::default()
+        };
+        match rig.gait {
+            Gait::Beast => self.hold_beast(rig, stand, glance, &slow),
+            Gait::Bird => self.hold_bird(rig, stand, glance, &slow),
+            Gait::Crab => Held {
+                open: match self.act {
+                    Act::Warn => 1.0,
+                    Act::Forage | Act::Eat => 0.35 + 0.3 * slow(0.7),
+                    _ => 0.15,
+                },
+                sink: if self.act == Act::Hide { 9.0 } else { 0.0 },
+                ..stand
+            },
+            _ => stand,
+        }
+    }
+
+    fn hold_beast(&self, rig: &Rig, stand: Held, glance: f64, slow: &dyn Fn(f64) -> f64) -> Held {
+        let species = self.info.species;
+        let between = (rig.hips.1 - rig.hips.0).max(1.0);
+        // Its hips down to `low` of standing, and its front feet still on
+        // the ground.
+        let sit = |low: f64| Held {
+            hips: low,
+            pitch: ((1.0 - low) * rig.leg / between).clamp(-1.0, 1.0).asin(),
+            back: low.clamp(0.0, 1.0).acos(),
+            // (Its legs lie on the ground, not half in it.)
+            sink: -0.12 * rig.leg,
+            ..stand
+        };
+        // How far down its head has to go to be at the ground.
+        let reach = match species {
+            Species::Deer => -1.95,
+            Species::Bear => -0.75,
+            Species::Wolf => -0.95,
+            Species::Squirrel => -0.4,
+            _ => -0.8,
+        };
+        // Tails: down at ease on most, up on a cat.
+        let at_ease = match species {
+            Species::Cat => 0.35,
+            Species::Squirrel | Species::Bear => 0.0,
+            Species::Deer => -0.5,
+            Species::Wolf => -0.95,
+            _ => -0.6,
+        };
+        let stand = Held {
+            tail: at_ease,
+            ..stand
+        };
+        let sit = |low: f64| Held {
+            tail: match species {
+                Species::Squirrel => 0.45,
+                _ => 0.1 - 0.2 * low,
+            },
+            ..sit(low)
+        };
+        // Running: stretched out, tail behind.
+        if self.stride > 0.5 && !matches!(self.act, Act::Pounce | Act::Warn | Act::Climb) {
+            return Held {
+                head: match species {
+                    Species::Deer => -0.35 * self.gallop - 0.1,
+                    _ => -0.1,
+                },
+                turn: 0.0,
+                tail: at_ease * (1.0 - 0.8 * self.gallop),
+                ..stand
+            };
+        }
+        match self.act {
+            Act::Idle => Held {
+                head: 0.04 * slow(3.0),
+                ..stand
+            },
+            Act::Alert => Held {
+                head: 0.18,
+                turn: 0.5 * glance,
+                tail: at_ease + 0.25,
+                ..stand
+            },
+            Act::Forage => Held {
+                // Down, nibbling, and now and then along the ground.
+                head: reach + 0.07 * slow(0.55),
+                turn: 0.25 * slow(4.7),
+                pitch: if species == Species::Deer { -0.06 } else { 0.0 },
+                ..stand
+            },
+            Act::Eat => Held {
+                head: 0.35 * reach + 0.1 * slow(0.4),
+                turn: 0.0,
+                tail: at_ease + 0.3 + 0.12 * slow(0.6),
+                ..stand
+            },
+            Act::Sit if species == Species::Squirrel => Held {
+                // Upright, with something between its paws.
+                pitch: 0.95,
+                front: 1.35 + 0.1 * slow(0.3),
+                head: -0.75 + 0.06 * slow(0.3),
+                back: 1.2,
+                hips: 0.5,
+                tail: 0.75,
+                ..stand
+            },
+            Act::Sit if species == Species::Deer => Held {
+                hips: 0.34,
+                front: 1.25,
+                back: 1.2,
+                turn: 0.5 * glance,
+                ..stand
+            },
+            Act::Sit => Held {
+                head: -0.35,
+                turn: 0.6 * glance,
+                ..sit(0.3)
+            },
+            Act::Wash => match species {
+                Species::Raccoon => Held {
+                    // Its paws in the water.
+                    head: -0.55,
+                    front: 0.35 + 0.3 * slow(0.5),
+                    pitch: -0.12,
+                    ..stand
+                },
+                // Licking a side.
+                _ => Held {
+                    head: -0.75 + 0.18 * slow(0.6),
+                    turn: 0.95,
+                    ..sit(0.3)
+                },
+            },
+            Act::Sleep => Held {
+                hips: if species == Species::Deer { 0.32 } else { 0.4 },
+                front: 1.3,
+                back: 1.25,
+                head: 0.55 * reach.max(-1.1) + 0.03 * slow(4.0),
+                turn: 0.75,
+                tail: at_ease * 0.5,
+                ..stand
+            },
+            Act::Rear => Held {
+                pitch: 1.18 + 0.03 * slow(2.5),
+                front: 0.55,
+                head: -0.95,
+                turn: 0.5 * glance,
+                back: 0.12,
+                ..stand
+            },
+            Act::Warn if species == Species::Cat => Held {
+                // Stalking: flat to the ground, eyes ahead.
+                hips: 0.62,
+                front: 0.5,
+                back: 0.6,
+                head: 0.05,
+                tail: -0.4 + 0.2 * slow(0.8),
+                turn: 0.0,
+                ..stand
+            },
+            Act::Warn => Held {
+                head: if species == Species::Bear {
+                    -0.25
+                } else {
+                    -0.4
+                } + 0.07 * slow(0.5),
+                pitch: -0.07,
+                tail: at_ease + 0.7,
+                turn: 0.12 * slow(1.1),
+                ..stand
+            },
+            Act::Howl => Held {
+                head: 0.62 + 0.05 * slow(1.7),
+                turn: 0.0,
+                ..sit(0.3)
+            },
+            Act::Pounce => {
+                let p = (self.acting / LEAP).clamp(0.0, 1.0);
+                Held {
+                    pitch: 0.75 * (1.0 - 2.0 * p),
+                    head: -0.5 * p,
+                    front: 0.9,
+                    back: -0.9 + 1.4 * p,
+                    tail: 0.3,
+                    ..stand
+                }
+            }
+            Act::Climb => Held {
+                front: 0.35,
+                back: -0.35,
+                hips: 0.75,
+                tail: 0.0,
+                turn: 0.0,
+                ..stand
+            },
+            _ => stand,
+        }
+    }
+
+    fn hold_bird(&self, rig: &Rig, stand: Held, glance: f64, slow: &dyn Fn(f64) -> f64) -> Held {
+        let _ = rig;
+        let species = self.info.species;
+        // How upright it sits.
+        let up = match species {
+            Species::Parrot => 0.75,
+            Species::Songbird => 0.4,
+            _ => 0.0,
+        };
+        let stand = Held {
+            pitch: up,
+            head: -up,
+            turn: 0.9 * glance * (1.0 - self.stride),
+            ..stand
+        };
+        let float = if self.afloat { 3.2 } else { 0.0 };
+        let held = match self.act {
+            Act::Fly => Held {
+                pitch: 0.08,
+                head: -0.05,
+                turn: 0.0,
+                open: 1.0,
+                front: -1.3,
+                back: -1.3,
+                ..stand
+            },
+            Act::Forage | Act::Eat => {
+                // A few pecks, then up for a look.
+                let peck = (self.time * 1.1).fract();
+                let k = if peck < 0.65 {
+                    0.75 + 0.25 * slow(0.28)
+                } else {
+                    0.0
+                };
+                Held {
+                    pitch: up - (0.55 + up) * k,
+                    head: -up - 0.6 * k,
+                    turn: 0.0,
+                    ..stand
+                }
+            }
+            // Up on end, only the tail showing.
+            Act::Dabble => Held {
+                pitch: -1.35 + 0.08 * slow(0.9),
+                head: -0.3,
+                turn: 0.0,
+                sink: 1.5,
+                ..stand
+            },
+            Act::Wash => Held {
+                head: -up - 0.45 + 0.15 * slow(0.5),
+                turn: 2.0,
+                open: 0.12 + 0.08 * slow(0.5),
+                ..stand
+            },
+            Act::Sleep => Held {
+                // Beak in its feathers.
+                turn: 2.5,
+                head: -up - 0.35,
+                sink: if self.afloat { 0.0 } else { 0.6 * rig.leg },
+                ..stand
+            },
+            Act::Sit => Held {
+                sink: if self.afloat { 0.0 } else { 0.75 * rig.leg },
+                ..stand
+            },
+            Act::Alert => Held {
+                pitch: up + 0.12,
+                ..stand
+            },
+            _ => stand,
+        };
+        Held {
+            sink: held.sink + float,
+            ..held
+        }
+    }
+
+    /// Where its parts are now.
+    fn pose(&self, rig: &Rig) -> Vec<Placed> {
+        let x = DQuat::from_rotation_x;
+        let y = DQuat::from_rotation_y;
+        let z = DQuat::from_rotation_z;
+        let h = &self.held;
+        let grown = (self.age / GROW).min(1.0);
+        let size = rig.size * self.size() * (grown * (2.0 - grown)).max(0.05);
+        let t = self.time;
+        let step = |off: f64| ((self.phase + off) * TAU).sin();
+        let flies = self.act == Act::Fly;
+
+        // The whole of it: which way it faces, and its body about its hips.
+        let mut root = y(self.yaw);
+        let mut lift = -h.sink;
+        let (mut pitch, mut roll, mut sway) = (h.pitch, 0.0, 0.0);
+        let hips = match rig.gait {
+            Gait::Beast => DVec3::new(0.0, rig.leg, rig.hips.1),
+            Gait::Bird => DVec3::new(0.0, rig.leg + 3.0, 0.0),
+            _ => DVec3::ZERO,
+        };
+        match rig.gait {
+            Gait::Beast => {
+                lift += rig.leg * (h.hips - 1.0);
+                let g = self.gallop * self.stride;
+                // Up and down with its steps; rocking at a gallop.
+                lift += self.stride * rig.leg * (0.03 * step(0.0).abs() + 0.16 * g * step(0.1));
+                pitch += 0.16 * g * step(0.35);
+                roll += 0.025 * self.stride * (1.0 - g) * step(0.0);
+                if self.act == Act::Pounce {
+                    let p = (self.acting / LEAP).clamp(0.0, 1.0);
+                    lift += 4.0 * p * (1.0 - p) * 1.6 * rig.leg;
+                }
+                if self.act == Act::Climb {
+                    root = root * z(PI * self.down) * x(FRAC_PI_2);
+                }
+                // Breathing, asleep above all.
+                lift += 0.012 * rig.leg * (t * 1.6).sin();
+            }
+            Gait::Bird => {
+                if flies {
+                    roll = (0.35 * self.turning).clamp(-0.7, 0.7);
+                    lift += 0.4 * (t * self.flaps() * TAU).cos();
+                } else if self.info.species == Species::Duck {
+                    // A waddle, or a paddle.
+                    let wide = if self.afloat { 0.03 } else { 0.14 };
+                    roll = wide * self.stride * step(0.0);
+                    sway = 0.5 * roll;
+                    if self.afloat {
+                        pitch += 0.02 * (t * 1.3).sin();
+                    }
+                } else {
+                    // Hops.
+                    lift += 1.6 * self.stride * step(0.0).abs() * rig.leg * 0.5;
+                }
+            }
+            Gait::Fish => {
+                pitch = (self.climb / (self.speed + 20.0)).clamp(-0.6, 0.6);
+                let beat = (t * (1.2 + 0.035 * self.speed) * TAU).sin();
+                sway = 0.12 * beat;
+                roll = (-0.12 * self.turning).clamp(-0.4, 0.4);
+            }
+            Gait::Crab => {
+                lift += 0.4 * self.stride * (step(0.0) * 2.0).sin().abs();
+                roll = 0.03 * self.stride * step(0.0);
+                pitch = 0.18 * (h.open - 0.3).max(0.0);
+            }
+            Gait::Bug => {
+                pitch = -0.1;
+                if self.act == Act::Fly {
+                    lift += 1.4 / size * (t * 5.0).sin();
+                    roll = (0.2 * self.turning).clamp(-0.5, 0.5);
+                }
+            }
+            Gait::Still => {}
+        }
+        let body = root * y(sway) * x(pitch) * z(roll);
+        let place = |p: DVec3| {
+            let turned = body * (p - hips);
+            self.at + (root * (hips + DVec3::Y * lift) + turned) * size
+        };
+
+        rig.parts
+            .iter()
+            .enumerate()
+            .map(|(i, &(role, joint))| {
+                let mut at = place(joint);
+                let mut scale = size;
+                let turn = match role {
+                    Role::Body => body,
+                    Role::Head => {
+                        if self.info.young && rig.gait == Gait::Beast {
+                            // Big heads, being little.
+                            scale *= 1.32;
+                        }
+                        // It nods with its steps.
+                        let nod = 0.05 * self.stride * step(0.25);
+                        body * y(h.turn) * x(h.head + nod)
+                    }
+                    Role::Leg(k) => self.leg(rig, k, h, &root, &body, pitch, &step),
+                    Role::Tail => match rig.gait {
+                        Gait::Fish => {
+                            let beat = (t * (1.2 + 0.035 * self.speed) * TAU + 1.2).cos();
+                            body * y(0.45 * beat)
+                        }
+                        Gait::Bird => {
+                            let fan = if flies { 0.0 } else { 0.25 * h.pitch };
+                            body * y(0.1 * step(0.0) * self.stride) * x(fan)
+                        }
+                        _ => {
+                            let wag = match self.act {
+                                Act::Eat => 0.4 * (t * 9.0).sin(),
+                                Act::Warn if self.info.species == Species::Cat => {
+                                    0.4 * (t * 4.0).sin()
+                                }
+                                Act::Sleep => 0.0,
+                                _ => 0.14 * (t * 1.7).sin() + 0.1 * self.stride * step(0.0),
+                            };
+                            // (Level, whatever its body does, but for
+                            // squirrels', which stand up from it.)
+                            let level = if self.info.species == Species::Squirrel {
+                                0.0
+                            } else {
+                                pitch
+                            };
+                            body * y(wag) * x(-h.tail - level)
+                        }
+                    },
+                    Role::Wing(right) => {
+                        let side = if right { 1.0 } else { -1.0 };
+                        let beat = self.beat();
+                        if rig.gait == Gait::Bug {
+                            body * z(side * beat)
+                        } else {
+                            // Folded, it lies back along its side.
+                            let spread = z(side * beat * h.open);
+                            let folded = folded(side);
+                            body * folded.slerp(spread, h.open.clamp(0.0, 1.0))
+                        }
+                    }
+                    Role::Claw(right) => {
+                        let side = if right { 1.0 } else { -1.0 };
+                        let snap = 0.12 * h.open * (t * 7.0 + side).sin();
+                        body * x(0.95 * h.open + snap) * y(side * 0.35 * h.open)
+                    }
+                };
+                // Meshed about their joints, in the middle of the mesh.
+                at -= turn * DVec3::splat(crate::avatar::MIDDLE_AT) * scale;
+                (rig.first + i, at, scale as f32, turn)
+            })
+            .collect()
+    }
+
+    /// How its leg `k` is turned.
+    #[allow(clippy::too_many_arguments)]
+    fn leg(
+        &self,
+        rig: &Rig,
+        k: u8,
+        h: &Held,
+        root: &DQuat,
+        body: &DQuat,
+        pitch: f64,
+        step: &dyn Fn(f64) -> f64,
+    ) -> DQuat {
+        let x = DQuat::from_rotation_x;
+        let front = k < 2;
+        match rig.gait {
+            Gait::Crab => {
+                let off = if k == 0 || k == 3 { 0.0 } else { 0.5 };
+                let side = if k.is_multiple_of(2) { 1.0 } else { -1.0 };
+                let reach = 0.32 * self.stride * step(off);
+                let up = 0.22 * self.stride * step(off + 0.25).max(0.0);
+                *body * DQuat::from_rotation_z(side * (up + 0.35 * reach))
+            }
+            Gait::Bird => {
+                let off = if k == 2 { 0.0 } else { 0.5 };
+                let paddle = if self.afloat { 0.9 } else { 0.55 };
+                let hops = self.info.species != Species::Duck;
+                let swing = if hops { 0.0 } else { step(off) };
+                if self.act == Act::Fly {
+                    *body * x(h.back)
+                } else {
+                    *root * x(paddle * self.stride * swing + h.back)
+                }
+            }
+            _ => {
+                // Corner to corner at a walk; front and back at a gallop.
+                let walk = step(if k == 0 || k == 3 { 0.0 } else { 0.5 });
+                let run = step(match k {
+                    0 => 0.0,
+                    1 => 0.09,
+                    2 => 0.5,
+                    _ => 0.58,
+                });
+                let g = self.gallop;
+                let wide = (0.42 + 0.33 * g) * self.stride;
+                let swing = wide * (walk * (1.0 - g) + run * g);
+                let own = if front { h.front } else { h.back };
+                if self.act == Act::Climb {
+                    return *body * x(own + 1.2 * swing);
+                }
+                // From straight down, however its body's tilted; sideways
+                // it goes with that.
+                let _ = pitch;
+                *root * x(own + swing)
+            }
+        }
+    }
+
+    /// Wingbeats a second.
+    fn flaps(&self) -> f64 {
+        match self.info.species {
+            Species::Duck => 6.5,
+            Species::Parrot => 3.6,
+            Species::Songbird => 9.0,
+            Species::Bee => 17.0,
+            _ => 5.2,
+        }
+    }
+
+    /// How far up its wings are now.
+    fn beat(&self) -> f64 {
+        let t = self.time;
+        let s = (t * self.flaps() * TAU).sin();
+        match self.info.species {
+            Species::Bee if self.act == Act::Fly => 0.35 + 0.75 * s,
+            Species::Bee => -0.1,
+            // Together over its back, and slowly open and shut, at rest.
+            Species::Butterfly if self.act != Act::Fly => 0.9 + 0.55 * (t * 1.4).sin(),
+            Species::Butterfly => 0.35 + 0.95 * s,
+            // A bout of beating, then a glide.
+            Species::Parrot if (t * 0.45).fract() > 0.7 => 0.12,
+            Species::Songbird if (t * 1.3).fract() > 0.72 => 0.0,
+            _ => 0.12 + 0.75 * s,
+        }
+    }
+}
+
+/// How a folded wing lies: along the body, its flat to the side, front edge
+/// up.
+fn folded(side: f64) -> DQuat {
+    // What points out goes back, what points ahead goes up.
+    let m = glam::DMat3::from_cols(DVec3::Z * side, DVec3::NEG_X * side, DVec3::NEG_Y);
+    let q = DQuat::from_mat3(&m);
+    // Its tip a little up and in.
+    DQuat::from_rotation_y(side * 0.12) * q
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn told(all: &mut Animals, info: &Info, at: DVec3, act: Act, new: bool) {
+        let from = at.floor().as_i64vec3();
+        let here = if new { vec![info.clone()] } else { Vec::new() };
+        let m = Move::new(info.id, at, from, 0.0, act, false);
+        all.told(from.to_array(), here, Vec::new(), vec![m]);
+    }
+
+    fn info(species: Species, variant: u8, young: bool) -> Info {
+        Info {
+            id: 1,
+            species,
+            variant,
+            young,
+            bond: Bond::Wild,
+            name: None,
+        }
+    }
+
+    /// Every look has its parts (which fit their meshes: building one that
+    /// doesn't panics), none empty nor too much to draw many of.
+    #[test]
+    fn every_kind_has_its_parts() {
+        let (all, meshes) = Animals::new(10);
+        assert!(meshes.iter().all(|m| !m.free.is_empty()));
+        assert!(all.rigs.iter().all(|r| r.first >= 10));
+        for rig in &all.rigs {
+            let own = &meshes[rig.first - 10..][..rig.parts.len()];
+            let quads: usize = own.iter().map(|m| m.free.len()).sum();
+            assert!(quads < 1500, "{quads}");
+        }
+        for s in Species::ALL {
+            for v in 0..=s.variants().len() as u8 {
+                for young in [false, true] {
+                    assert!(models::look(s, v, young) < models::looks(s));
+                }
+            }
+        }
+    }
+
+    /// Between one word from the server and the next they glide, and end up
+    /// where they were said to be.
+    #[test]
+    fn they_glide_to_where_theyre_said_to_be() {
+        let (mut all, _) = Animals::new(0);
+        let fox = info(Species::Fox, 0, false);
+        let start = DVec3::new(1e6, 40.0, -300.0);
+        told(&mut all, &fox, start, Act::Idle, true);
+        let mut was = start;
+        for n in 1..=30 {
+            told(
+                &mut all,
+                &fox,
+                start + DVec3::X * 12.0 * n as f64,
+                Act::Idle,
+                false,
+            );
+            for _ in 0..6 {
+                all.step(1.0 / 60.0, start, None);
+                let at = all.all[&1].at;
+                assert!(at.x >= was.x && at.x - was.x < 4.0, "{}", at.x - was.x);
+                was = at;
+            }
+        }
+        for _ in 0..30 {
+            all.step(1.0 / 60.0, start, None);
+        }
+        let a = &all.all[&1];
+        assert!(a.at.distance(start + DVec3::X * 360.0) < 0.3);
+        assert!(a.speed < 5.0);
+    }
+
+    /// Standing, their feet are on the ground, and sitting they stay there.
+    #[test]
+    fn feet_stay_on_the_ground() {
+        let (mut all, meshes) = Animals::new(0);
+        for (species, act) in [
+            (Species::Bear, Act::Idle),
+            (Species::Wolf, Act::Howl),
+            (Species::Fox, Act::Sit),
+            (Species::Deer, Act::Forage),
+            (Species::Duck, Act::Idle),
+        ] {
+            all.clear();
+            told(&mut all, &info(species, 0, false), DVec3::ZERO, act, true);
+            for _ in 0..200 {
+                all.step(1.0 / 60.0, DVec3::ZERO, None);
+            }
+            let lowest = (all.placed(DVec3::ZERO))
+                .flat_map(|(part, at, size, rot)| {
+                    let corners = meshes[part].free.iter().flat_map(|q| q.corners);
+                    corners
+                        .map(move |c| {
+                            let p = DVec3::new(
+                                (c & 1023) as f64,
+                                (c >> 10 & 1023) as f64,
+                                (c >> 20 & 1023) as f64,
+                            );
+                            (at + rot * p * (size * crate::avatar::SCALE) as f64).y
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .fold(f64::MAX, f64::min);
+            let tall = species.traits().tall;
+            assert!(lowest.abs() < 0.12 * tall, "{species:?} {act:?}: {lowest}");
+        }
+    }
+
+    #[test]
+    fn whats_aimed_at_is_found_and_says_what_e_does() {
+        let (mut all, _) = Animals::new(0);
+        let at = DVec3::new(0.0, 0.0, -200.0);
+        told(&mut all, &info(Species::Cat, 0, false), at, Act::Sit, true);
+        all.step(0.1, DVec3::ZERO, None);
+        let eye = DVec3::new(0.0, 50.0, 0.0);
+        let dir = (at + DVec3::Y * 7.0 - eye).normalize();
+        assert_eq!(all.aimed(eye, dir, 480.0), Some(1));
+        assert_eq!(all.aimed(eye, dir, 100.0), None, "behind something");
+        assert_eq!(all.aimed(eye, DVec3::X, 480.0), None);
+        assert_eq!(all.labels(Some(1), eye)[0].1, "wild cat (E: feed)");
+    }
+
+    /// What a frame's share of them costs: `cargo test --release
+    /// -p superbrick-client --lib -- --ignored --nocapture what_animals`
+    #[test]
+    #[ignore = "a measurement"]
+    fn what_animals_cost_a_frame() {
+        let (mut all, _) = Animals::new(0);
+        for k in 0..64u16 {
+            let kinds = Species::ALL.len();
+            let mut i = info(Species::ALL[k as usize % kinds], 0, false);
+            i.id = k;
+            let at = DVec3::new(20.0 * k as f64, 0.0, 0.0);
+            told(&mut all, &i, at, Act::Idle, true);
+        }
+        let start = std::time::Instant::now();
+        let mut parts = 0;
+        for _ in 0..10_000 {
+            all.step(1.0 / 200.0, DVec3::ZERO, None);
+            parts += all.placed(DVec3::ZERO).count();
+        }
+        let each = start.elapsed().as_secs_f64() / 10.0;
+        println!("64 animals, {} parts: {each:.4} ms a frame", parts / 10_000);
+    }
+}

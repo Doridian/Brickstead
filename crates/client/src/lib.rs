@@ -5,6 +5,7 @@
 
 #[cfg(any(target_arch = "wasm32", test))]
 mod alloc;
+mod animals;
 mod app;
 mod avatar;
 mod build;

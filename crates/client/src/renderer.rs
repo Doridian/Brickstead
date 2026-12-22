@@ -292,6 +292,10 @@ impl GpuSection {
     }
 }
 
+/// Part of a figure as it's drawn: which mesh (`set_figure_parts`), where
+/// its joint is, how big it is, and how it's turned.
+pub type Placed = (usize, DVec3, f32, DQuat);
+
 pub struct Renderer {
     surface: wgpu::Surface<'static>,
     device: wgpu::Device,
@@ -432,7 +436,7 @@ pub struct Renderer {
     /// Players' figures: the meshes of their parts, and which to draw
     /// where, sorted by mesh.
     figure_parts: Vec<GpuSection>,
-    figures: Vec<(usize, DVec3, DQuat)>,
+    figures: Vec<Placed>,
     /// Who's walking through the grass: feet, and how hard they push.
     walkers: Vec<(DVec3, f32)>,
     /// Falling constructs: how far each is drawn as having fallen, and
@@ -1616,7 +1620,7 @@ impl Renderer {
     }
 
     /// The parts to draw this frame: which, where, and turned how.
-    pub fn set_figures(&mut self, parts: impl IntoIterator<Item = (usize, DVec3, DQuat)>) {
+    pub fn set_figures(&mut self, parts: impl IntoIterator<Item = Placed>) {
         self.figures.clear();
         self.figures.extend(parts);
         self.figures.sort_by_key(|f| f.0);
@@ -2164,7 +2168,7 @@ impl Renderer {
             .chain(
                 avatars
                     .iter()
-                    .map(|&(_, a, rot)| (a, crate::avatar::SCALE, rot)),
+                    .map(|&(_, a, size, rot)| (a, size * crate::avatar::SCALE, rot)),
             )
             .chain(
                 lods.iter()
@@ -2311,11 +2315,13 @@ impl Renderer {
                 let i = i as u32;
                 pass.draw(0..n * 6, i..i + 1);
             }
-            for (i, &(part, ..)) in avatars.iter().enumerate() {
-                let part = &self.figure_parts[part];
+            // (Sorted, so all of a part are drawn in one go.)
+            let mut i = avatars_at;
+            for same in avatars.chunk_by(|a, b| a.0 == b.0) {
+                let part = &self.figure_parts[same[0].0];
                 pass.set_bind_group(1, &part.bind, &[]);
-                let i = avatars_at + i as u32;
-                pass.draw(0..part.free * 6, i..i + 1);
+                pass.draw(0..part.free * 6, i..i + same.len() as u32);
+                i += same.len() as u32;
             }
             for (i, (_, g)) in moving[..casting].iter().enumerate() {
                 if g.free + g.grass_free > 0 {
@@ -2415,11 +2421,13 @@ impl Renderer {
                 let i = i as u32;
                 pass.draw(0..n * 6, i..i + 1);
             }
-            for (i, &(part, ..)) in avatars.iter().enumerate() {
-                let part = &self.figure_parts[part];
+            // (Sorted, so all of a part are drawn in one go.)
+            let mut i = avatars_at;
+            for same in avatars.chunk_by(|a, b| a.0 == b.0) {
+                let part = &self.figure_parts[same[0].0];
                 pass.set_bind_group(1, &part.bind, &[]);
-                let i = avatars_at + i as u32;
-                pass.draw(0..part.free * 6, i..i + 1);
+                pass.draw(0..part.free * 6, i..i + same.len() as u32);
+                i += same.len() as u32;
             }
             for (i, (_, g)) in moving.iter().enumerate() {
                 if g.free + g.grass_free > 0 {

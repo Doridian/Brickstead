@@ -37,7 +37,9 @@ mod admin;
 mod ahead;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod config;
+pub mod fauna;
 mod grid;
+mod ground;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod http;
 #[cfg(not(target_arch = "wasm32"))]
@@ -115,7 +117,13 @@ pub trait Saves: Send {
     /// The saved world clock (as [`Server::save`] wrote it), if any.
     fn load_clock(&mut self) -> std::io::Result<Option<Vec<u8>>>;
     fn save_clock(&mut self, data: &[u8]) -> std::io::Result<()>;
+    /// Players' animals (as [`Server::save`] wrote them), if any.
+    fn load_pets(&mut self) -> std::io::Result<Option<Vec<u8>>>;
+    fn save_pets(&mut self, data: &[u8]) -> std::io::Result<()>;
 }
+
+/// File players' animals are saved in, in a world's folder.
+const PETS_FILE: &str = "pets.bin";
 
 /// File the lit light pipes are saved in, in a world's folder.
 const SIGNALS_FILE: &str = "signals.bin";
@@ -187,6 +195,14 @@ where
 
     fn save_clock(&mut self, data: &[u8]) -> std::io::Result<()> {
         self.backend_mut().write_file(CLOCK_FILE, data)
+    }
+
+    fn load_pets(&mut self) -> std::io::Result<Option<Vec<u8>>> {
+        self.backend_mut().read_file(PETS_FILE)
+    }
+
+    fn save_pets(&mut self, data: &[u8]) -> std::io::Result<()> {
+        self.backend_mut().write_file(PETS_FILE, data)
     }
 }
 
@@ -748,6 +764,10 @@ pub struct Server {
     lookups: Vec<admin::Pending>,
     /// Makes terrain before it's needed, if it may.
     ahead: Option<ahead::Ahead>,
+    /// The animals about.
+    pub fauna: fauna::Fauna,
+    /// How often each slab has changed, for the animals' map of it.
+    changes: HashMap<Slab, u32>,
 }
 
 impl Server {
@@ -785,6 +805,14 @@ impl Server {
                 None
             }
             _ => None,
+        };
+        let pets = match saves.as_mut().map(|s| s.load_pets()) {
+            Some(Err(err)) => {
+                log::error!("reading pets: {err}");
+                None
+            }
+            Some(Ok(pets)) => pets,
+            None => None,
         };
         let saved = match saves.as_mut().map(|s| s.load_constructs()) {
             Some(Ok(Some(data))) => read_constructs(&data, &reg).unwrap_or_else(|err| {
@@ -901,6 +929,8 @@ impl Server {
             lookup: None,
             lookups: Vec::new(),
             ahead: None,
+            fauna: fauna::Fauna::new(seed, pets),
+            changes: HashMap::new(),
         }
     }
 
@@ -908,6 +938,7 @@ impl Server {
     /// wait for it. (Not of itself: when exactly it's there then varies.)
     pub fn work_ahead(&mut self) {
         self.ahead = Some(ahead::Ahead::new(self.seed));
+        self.fauna.on = true;
     }
 
     /// Take in the terrain made since the last tick.
@@ -930,6 +961,7 @@ impl Server {
                         self.take_in(pos, section);
                     }
                 }
+                Done::Ground(col, tile) => self.fauna.learn(col, tile),
             }
         }
     }
@@ -1106,6 +1138,7 @@ impl Server {
         if self.ticks.is_multiple_of(PLAYERS_INTERVAL) {
             self.send_players();
         }
+        self.animals();
         if self.ticks.is_multiple_of(SAVE_INTERVAL) {
             self.save();
             self.unload_far();
@@ -1214,6 +1247,12 @@ impl Server {
                         }
                     }
                     self.chat(format!("{name} joined"));
+                }
+            }
+            ClientMsg::Greet { animal } => {
+                let now = self.fauna_now();
+                if let Some(said) = self.fauna.greet(self.clients[i].id, animal, now) {
+                    self.clients[i].send(ServerMsg::Chat(said));
                 }
             }
             ClientMsg::Chat(text) => {
@@ -1354,7 +1393,7 @@ impl Server {
         let reply = match (words.next(), words.next()) {
             (Some("help"), _) => {
                 self.clients[i].send(ServerMsg::Chat(
-                    "commands: /time [noon|midnight|dawn|dusk|0-1], /weather [clear|cloudy|rain|storm|snowstorm|sandstorm|firestorm], /find [desert|ocean|...], /who, /tp x y z (metres)".into()
+                    "commands: /time [noon|midnight|dawn|dusk|0-1], /weather [clear|cloudy|rain|storm|snowstorm|sandstorm|firestorm], /find [desert|ocean|...], /pet [name|come|stay|free], /animal [duck|...], /who, /tp x y z (metres)".into()
                 ));
                 // (Nobody to run on one's own computer.)
                 if !op || self.clients[i].proven.is_none() {
@@ -1363,6 +1402,16 @@ impl Server {
                 self.admin_help().into()
             }
             (Some("who"), _) => self.who(),
+            (Some("pet" | "pets"), first) => {
+                let args: Vec<&str> = first.into_iter().chain(words).collect();
+                self.fauna.pet_command(self.clients[i].id, &args)
+            }
+            (Some("animal"), _) if !op => "only ops can call up animals".into(),
+            (Some("animal"), what) => {
+                let what: Vec<&str> = what.into_iter().chain(words).collect();
+                let now = self.fauna_now();
+                self.fauna.summon(self.clients[i].id, &what.join(" "), now)
+            }
             (Some("find"), what) => self.find(i, what),
             (Some("time" | "weather"), Some(_)) if !op => {
                 "only ops can change that: ask one, or whoever runs the server".into()
@@ -2756,6 +2805,14 @@ impl Server {
             }
         }
         if let Some(saves) = self.saves.as_mut()
+            && let Some(data) = self.fauna.to_save()
+        {
+            match saves.save_pets(&data) {
+                Ok(()) => self.fauna.has_saved(data),
+                Err(err) => log::error!("saving pets: {err}"),
+            }
+        }
+        if let Some(saves) = self.saves.as_mut()
             && self.seen_unsaved
         {
             let list: Vec<SavedPlayer> = self
@@ -2922,6 +2979,89 @@ impl Server {
         }
     }
 
+    fn fauna_now(&self) -> fauna::Now {
+        fauna::Now {
+            tick: self.ticks,
+            seed: self.seed,
+            day: self.day(),
+        }
+    }
+
+    /// The animals' tick: look after their map, let them do what they do,
+    /// and tell players about it.
+    fn animals(&mut self) {
+        if !self.fauna.on {
+            return;
+        }
+        let tell = self.ticks.is_multiple_of(PLAYERS_INTERVAL);
+        if tell {
+            let clients = &self.clients;
+            (self.fauna).keep_clients(|id| clients.iter().any(|c| c.id == id && c.pos.is_some()));
+            let dt = PLAYERS_INTERVAL as f64 / TICK_HZ as f64;
+            for c in &self.clients {
+                if let (Some(pos), Some(player)) = (c.pos, c.player) {
+                    let feet = pos - DVec3::Y * fauna::EYE;
+                    let w = fauna::Fauna::watcher(c.id, player, feet, c.yaw as f64);
+                    self.fauna.see(w, dt, self.ticks);
+                }
+            }
+            for slab in self.fauna.wants(self.ticks) {
+                self.look_over(slab);
+            }
+        }
+        // Whether it's raining on them, now and then.
+        if self.ticks.is_multiple_of(60) {
+            let (secs, forced) = (self.weather_secs(), self.forced.map(|f| f.0));
+            for c in &self.clients {
+                if let Some(p) = c.pos {
+                    let look = weather::at(self.seed, p.x, p.z, secs, forced);
+                    let wet = look.rain > 0.3 && realms::weather(p.y) > 0.5;
+                    self.fauna.set_rain(c.id, wet);
+                }
+            }
+        }
+        let now = self.fauna_now();
+        self.fauna.tick(now);
+        if tell {
+            for c in &mut self.clients {
+                if let (Some(pos), Some(player)) = (c.pos, c.player)
+                    && let Some(msg) = self.fauna.tell(c.id, player, pos, self.ticks)
+                {
+                    c.send(msg);
+                }
+            }
+        }
+    }
+
+    /// Have the animals' map of `slab` made (again), with what's changed
+    /// there since it was generated.
+    fn look_over(&mut self, slab: Slab) {
+        if !(self.ahead.as_ref()).is_some_and(|a| a.has_room_for_ground()) {
+            return;
+        }
+        let parts = ground::FROM.map(|d| {
+            let of = (slab.0, slab.1 + d);
+            let mut given = Vec::new();
+            if let Some((lo, hi)) = self.built(of) {
+                for y in lo..=hi {
+                    let pos = protocol::section_in(of.1.x, y, of.1.y);
+                    if self.modified.contains(&pos)
+                        && let Some(s) = self.world.section_arc(pos)
+                    {
+                        given.push((y, ground::Given::Whole(s.clone())));
+                    } else if let Some(Ok(Some(blob))) = self.saves.as_mut().map(|s| s.load(pos)) {
+                        given.push((y, ground::Given::Saved(blob)));
+                    }
+                }
+            }
+            (self.changes.get(&of).copied().unwrap_or(0), given)
+        });
+        let ahead = self.ahead.as_mut().expect("just looked");
+        if ahead.ask_ground(slab, || ground::Changed(parts)) {
+            self.fauna.asked(slab);
+        }
+    }
+
     /// Tell each client where everyone else is, if that changed.
     fn send_players(&mut self) {
         let all: Vec<PlayerState> = self
@@ -3027,6 +3167,8 @@ impl Server {
         if let Some(range) = self.built.get_mut(&slab(section)) {
             *range = wider(*range, section.0.y);
         }
+        *self.changes.entry(slab(section)).or_default() += 1;
+        self.fauna.changed(slab(section), self.ticks);
     }
 
     /// Drop loaded sections no client is near, once they're safe to lose:

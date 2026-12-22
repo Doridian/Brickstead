@@ -9,6 +9,7 @@ pub mod colour;
 pub mod compress;
 pub mod connect;
 pub mod encode;
+pub mod fauna;
 pub mod kinetic;
 
 pub mod lattice;
