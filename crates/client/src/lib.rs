@@ -28,6 +28,7 @@ mod lod;
 mod menu;
 mod mesh;
 mod online;
+mod options;
 mod particles;
 mod physics;
 mod post;

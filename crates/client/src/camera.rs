@@ -131,6 +131,9 @@ pub struct FlyController {
     up: bool,
     down: bool,
     sprint: bool,
+    /// Mouse speed, of the usual, and whether it's upside down.
+    pub mouse: f32,
+    pub invert_y: bool,
     /// Base speed, in studs per second.
     speed: f32,
     pub walking: bool,
@@ -171,6 +174,8 @@ impl Default for FlyController {
             up: false,
             down: false,
             sprint: false,
+            mouse: 1.0,
+            invert_y: false,
             speed: 30.0,
             walking: false,
             fall: 0.0,
@@ -215,6 +220,8 @@ impl FlyController {
     /// events would otherwise be missed.
     pub fn release_all(&mut self) {
         *self = Self {
+            mouse: self.mouse,
+            invert_y: self.invert_y,
             speed: self.speed,
             walking: self.walking,
             fall: self.fall,
@@ -225,9 +232,11 @@ impl FlyController {
     }
 
     pub fn mouse_motion(&self, camera: &mut Camera, dx: f64, dy: f64) {
-        camera.yaw -= dx as f32 * MOUSE_SENSITIVITY;
+        let turn = MOUSE_SENSITIVITY * self.mouse;
+        let dy = if self.invert_y { -dy } else { dy };
+        camera.yaw -= dx as f32 * turn;
         camera.yaw = camera.yaw.rem_euclid(std::f32::consts::TAU);
-        camera.pitch -= dy as f32 * MOUSE_SENSITIVITY;
+        camera.pitch -= dy as f32 * turn;
         camera.pitch = camera.pitch.clamp(-FRAC_PI_2 + 0.001, FRAC_PI_2 - 0.001);
     }
 

@@ -415,6 +415,9 @@ pub struct Audio {
     out: Option<Output>,
     rng: Rng,
     pub muted: bool,
+    /// Loudness of everything, and of the weather among it (1 is normal).
+    pub volume: f32,
+    pub weather: f32,
     /// How loud each ambience is to be, and whether it's been made.
     wanted: [f32; Ambience::ALL.len()],
     made: [bool; Ambience::ALL.len()],
@@ -430,6 +433,8 @@ impl Audio {
             out,
             rng: Rng::default(),
             muted,
+            volume: 1.0,
+            weather: 1.0,
             wanted: Default::default(),
             made: Default::default(),
         }
@@ -438,14 +443,18 @@ impl Audio {
     /// Have each ambience go on at these volumes (1 is normal), easing over
     /// to them. Called each frame.
     pub fn ambience(&mut self, volumes: [f32; Ambience::ALL.len()]) {
-        let muted = self.muted;
+        let loud = if self.muted {
+            0.0
+        } else {
+            self.volume * self.weather
+        };
         let Some(out) = &mut self.out else {
             return;
         };
         let Some(rate) = out.rate() else {
             return;
         };
-        let volumes = volumes.map(|v| if muted { 0.0 } else { v * MASTER });
+        let volumes = volumes.map(|v| v * loud * MASTER);
         for (i, what) in Ambience::ALL.into_iter().enumerate() {
             if volumes[i] > 0.0 && !self.made[i] {
                 // One a frame, in the browser, where it holds things up.
@@ -472,7 +481,8 @@ impl Audio {
             return;
         };
         let mut samples = synth(sound, rate, &mut self.rng);
-        let gain = volume * MASTER;
+        let weather = matches!(sound, Sound::Thunder { .. });
+        let gain = volume * MASTER * self.volume * if weather { self.weather } else { 1.0 };
         for s in &mut samples {
             *s = (*s * gain).clamp(-1.0, 1.0);
         }

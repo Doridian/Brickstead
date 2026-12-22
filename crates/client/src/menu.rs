@@ -12,6 +12,7 @@ use winit::keyboard::{Key, NamedKey};
 
 use crate::inventory::Rect;
 use crate::online::{self, Health, Online, SignIn};
+use crate::options::{ITEMS, Options};
 use crate::profile;
 use crate::servers::{self, Saved};
 use crate::ui::{self, UiRect};
@@ -72,6 +73,8 @@ pub enum Screen {
     },
     /// Signing in: waiting for a yes on the master server's website.
     SignIn,
+    /// What players set to their liking; then back to where it was opened.
+    Settings(Box<Screen>),
     Pause,
     /// Something went wrong: then OK goes to the screen given.
     Message(String, Box<Screen>),
@@ -167,6 +170,8 @@ type DrawButton<'a> = dyn FnMut(&mut Vec<UiRect>, &mut Vec<(Rect, Hit)>, Rect, B
 enum Hit {
     Button(Button),
     Row(usize),
+    /// A setting, by where it is in `ITEMS`.
+    Setting(usize),
     Field(usize),
 }
 
@@ -196,6 +201,8 @@ enum Button {
     SignIn,
     SignOut,
     OpenPage,
+    Settings,
+    Defaults,
 }
 
 impl Button {
@@ -224,6 +231,8 @@ impl Button {
             Button::SignIn => "Sign in",
             Button::SignOut => "Sign out",
             Button::OpenPage => "Open the page",
+            Button::Settings => "Settings",
+            Button::Defaults => "Defaults",
             // (`Menu::hdr` says how it's set.)
             Button::Hdr => "HDR",
         }
@@ -263,6 +272,10 @@ pub struct Menu {
     pub cursor: Option<Vec2>,
     /// What the HDR button says, where there's HDR to be had.
     pub hdr: Option<&'static str>,
+    /// What's set, for the game to go by.
+    pub options: Options,
+    /// The slider being dragged.
+    sliding: Option<usize>,
     online: Online,
     /// The servers saved, as of when the list was shown.
     saved: Vec<Saved>,
@@ -293,6 +306,8 @@ impl Menu {
             fresh: true,
             cursor: None,
             hdr: None,
+            options: Options::load(),
+            sliding: None,
             online: Online::default(),
             saved: Vec::new(),
             rows: Vec::new(),
@@ -478,12 +493,37 @@ impl Menu {
     /// Lay the screen out for a window `size` pixels big: its rectangles,
     /// with what can be clicked remembered.
     pub fn draw(&mut self, size: Vec2, in_game: bool) -> Vec<UiRect> {
+        // As big as goes on the window: first with less room over it, then
+        // smaller.
+        let most = (size.y / 240.0).floor().clamp(2.0, 4.0);
+        for (px, top) in [
+            (most, None),
+            (most, Some(0.025)),
+            (most - 1.0, None),
+            (most - 1.0, Some(0.025)),
+        ] {
+            let (out, bottom) = self.lay_out(size, in_game, px.max(1.0), top);
+            if bottom <= size.y {
+                return out;
+            }
+        }
+        self.lay_out(size, in_game, 1.0, Some(0.01)).0
+    }
+
+    /// The same with font pixels of `px`, starting at `top` of the window's
+    /// height or where the screen usually does; and how far down it goes.
+    fn lay_out(
+        &mut self,
+        size: Vec2,
+        in_game: bool,
+        px: f32,
+        top: Option<f32>,
+    ) -> (Vec<UiRect>, f32) {
         let mut out = Vec::new();
         self.hits.clear();
         let Some(screen) = self.screen.clone() else {
-            return out;
+            return (out, 0.0);
         };
-        let px = (size.y / 240.0).floor().clamp(2.0, 4.0);
         let line = ui::CELL.y * px;
         // A dim veil over the game, or the sky alone.
         out.push(UiRect::srgb(
@@ -494,7 +534,8 @@ impl Menu {
         ));
         let width = (ui::CELL.x * px * 36.0).min(size.x - 2.0 * px);
         let left = (size.x - width) / 2.0;
-        let mut y = (size.y * 0.16).max(px * 4.0);
+        let start = |usual: f32| (size.y * top.unwrap_or(usual)).max(px * 2.0);
+        let mut y = start(0.16);
         let title = |out: &mut Vec<UiRect>, y: &mut f32, text: &str, scale: f32| {
             let w = ui::text_width(text, px * scale);
             ui::text(
@@ -580,10 +621,11 @@ impl Menu {
         match &screen {
             Screen::Main => {
                 title(&mut out, &mut y, superbrick_common::GAME_NAME, 3.0);
-                let mut buttons = vec![(Button::Singleplayer, true), (Button::Multiplayer, true)];
-                if hdr.is_some() {
-                    buttons.push((Button::Hdr, true));
-                }
+                let mut buttons = vec![
+                    (Button::Singleplayer, true),
+                    (Button::Multiplayer, true),
+                    (Button::Settings, true),
+                ];
                 if native {
                     buttons.push((Button::Quit, true));
                 }
@@ -591,14 +633,52 @@ impl Menu {
             }
             Screen::Pause => {
                 title(&mut out, &mut y, "Paused", 2.0);
-                let mut buttons = vec![(Button::Resume, true), (Button::MainMenu, true)];
-                if hdr.is_some() {
-                    buttons.push((Button::Hdr, true));
-                }
+                let mut buttons = vec![
+                    (Button::Resume, true),
+                    (Button::Settings, true),
+                    (Button::MainMenu, true),
+                ];
                 if native {
                     buttons.push((Button::Quit, true));
                 }
                 column(&mut out, &mut hits, &mut y, &buttons, &mut button);
+            }
+            Screen::Settings(_) => {
+                y = start(0.06);
+                title(&mut out, &mut y, "Settings", 2.0);
+                for (k, &item) in ITEMS.iter().enumerate() {
+                    let rect = Rect {
+                        min: Vec2::new(left, y),
+                        size: Vec2::new(width, row_h),
+                    };
+                    let picked = self.field == k || hover.is_some_and(|c| rect.contains(c));
+                    let fill = if picked {
+                        [0.16, 0.19, 0.3]
+                    } else {
+                        [0.05, 0.06, 0.1]
+                    };
+                    out.push(UiRect::srgb(rect.min, rect.size, fill, 0.85));
+                    if let Some(along) = self.options.along(item) {
+                        // The row is its own slider, filled as far as it's
+                        // set.
+                        let far = Vec2::new(width * along, row_h);
+                        out.push(UiRect::srgb(rect.min, far, [0.3, 0.42, 0.72], 0.75));
+                    }
+                    let at = rect.min + Vec2::new(px * 5.0, (row_h - line) / 2.0);
+                    ui::text(&mut out, at, item.label(), px, [1.0; 3]);
+                    let value = self.options.shown(item);
+                    let w = ui::text_width(&value, px);
+                    let at = Vec2::new(left + width - w - px * 5.0, at.y);
+                    ui::text(&mut out, at, &value, px, [1.0, 0.95, 0.75]);
+                    hits.push((rect, Hit::Setting(k)));
+                    y += row_h + px;
+                }
+                y += gap;
+                let mut buttons = vec![(Button::Back, true), (Button::Defaults, true)];
+                if hdr.is_some() {
+                    buttons.push((Button::Hdr, true));
+                }
+                row(&mut out, &mut hits, &mut y, &buttons, &mut button);
             }
             Screen::Worlds => {
                 title(&mut out, &mut y, "Singleplayer", 2.0);
@@ -639,7 +719,7 @@ impl Menu {
                 );
             }
             Screen::Servers { public } => {
-                y = size.y * 0.04;
+                y = start(0.04);
                 let heading = if *public {
                     "Public servers"
                 } else {
@@ -650,10 +730,10 @@ impl Menu {
                 self.scroll = self.scroll.min(count.saturating_sub(SERVER_ROWS));
                 let has_master = profile::with(|p| p.master().is_some());
                 let empty = match (public, self.online.public()) {
-                    (false, _) => "None yet: add one, or start one nearby",
-                    (true, _) if !has_master => "No master server is set: see Account",
+                    (false, _) => "None yet: add one to get started",
+                    (true, _) if !has_master => "No master server: see Account",
                     (true, None) => "...",
-                    (true, Some(Err(_))) => "The master server can't be reached",
+                    (true, Some(Err(_))) => "Can't reach the master server",
                     (true, Some(Ok(_))) => "Nobody has a public server up",
                 };
                 let rows: Vec<_> = self
@@ -884,7 +964,7 @@ impl Menu {
             }
         }
         self.hits = hits;
-        out
+        (out, y)
     }
 
     /// The mouse wheel turned by `lines` (up positive).
@@ -924,7 +1004,36 @@ impl Menu {
                 self.fresh = false;
                 None
             }
+            Hit::Setting(k) => {
+                self.field = k;
+                if self.options.along(ITEMS[k]).is_some() {
+                    self.sliding = Some(k);
+                    self.slide();
+                } else {
+                    self.options.step(ITEMS[k], true);
+                    self.options.save();
+                }
+                None
+            }
             Hit::Button(b) => self.press(b),
+        }
+    }
+
+    /// The mouse moved: a slider held goes with it.
+    pub fn slide(&mut self) {
+        let (Some(k), Some(c)) = (self.sliding, self.cursor) else {
+            return;
+        };
+        let row = self.hits.iter().find(|(_, h)| *h == Hit::Setting(k));
+        if let Some((r, _)) = row {
+            self.options.slide(ITEMS[k], (c.x - r.min.x) / r.size.x);
+        }
+    }
+
+    /// The mouse button's let go.
+    pub fn release(&mut self) {
+        if self.sliding.take().is_some() {
+            self.options.save();
         }
     }
 
@@ -991,6 +1100,11 @@ impl Menu {
             Button::Resume => return Some(Action::Resume),
             Button::MainMenu => return Some(Action::Leave),
             Button::Hdr => return Some(Action::Hdr),
+            Button::Settings => self.show(Screen::Settings(Box::new(screen))),
+            Button::Defaults => {
+                self.options = Options::default();
+                self.options.save();
+            }
             Button::Play => return self.selected().map(Action::Play),
             Button::New => self.show(Screen::Create {
                 name: "New world".into(),
@@ -1145,7 +1259,7 @@ impl Menu {
         match self.screen.as_ref()? {
             Screen::Main => {}
             Screen::Pause => return Some(Action::Resume),
-            Screen::Message(_, then) => self.show(*then.clone()),
+            Screen::Message(_, then) | Screen::Settings(then) => self.show(*then.clone()),
             Screen::Worlds => self.show(Screen::Main),
             Screen::Servers { .. } => {
                 self.online.stop_looking();
@@ -1179,10 +1293,34 @@ impl Menu {
                     Screen::SignIn => Button::OpenPage,
                     Screen::Delete { .. } => Button::Delete,
                     Screen::Worlds => Button::Play,
+                    Screen::Settings(_) => {
+                        self.options.step(ITEMS[self.field], true);
+                        self.options.save();
+                        return None;
+                    }
                     Screen::Pause => Button::Resume,
                     Screen::Main => Button::Singleplayer,
                 };
                 return self.press(main);
+            }
+            Key::Named(
+                k @ (NamedKey::ArrowUp
+                | NamedKey::ArrowDown
+                | NamedKey::ArrowLeft
+                | NamedKey::ArrowRight
+                | NamedKey::Tab),
+            ) if matches!(self.screen, Some(Screen::Settings(_))) => {
+                let n = ITEMS.len();
+                match k {
+                    NamedKey::ArrowUp => self.field = (self.field + n - 1) % n,
+                    NamedKey::ArrowDown | NamedKey::Tab => self.field = (self.field + 1) % n,
+                    _ => {
+                        let up = *k == NamedKey::ArrowRight;
+                        self.options.step(ITEMS[self.field], up);
+                        self.options.save();
+                    }
+                }
+                return None;
             }
             Key::Named(NamedKey::Tab) => {
                 let n = self.fields().len().max(1);
@@ -1416,8 +1554,27 @@ mod tests {
         let hdr = |m: &Menu| m.hits.iter().any(|h| h.1 == Hit::Button(Button::Hdr));
         assert!(!hdr(&m));
         m.hdr = Some("HDR: off");
+        assert_eq!(click_on(&mut m, "Settings"), None);
         assert_eq!(click_on(&mut m, "HDR"), Some(Action::Hdr));
         assert!(hdr(&m));
+        // A slider goes with the mouse while it's held.
+        let (r, _) = *m.hits.iter().find(|(_, h)| *h == Hit::Setting(0)).unwrap();
+        m.cursor = Some(r.centre());
+        m.click();
+        assert_eq!(m.options.volume, 50);
+        m.cursor = Some(r.min);
+        m.slide();
+        m.release();
+        assert_eq!(m.options.volume, 0);
+        m.cursor = Some(r.centre());
+        m.slide();
+        assert_eq!((m.options.volume, Options::load().volume), (0, 0));
+        m.key(&Key::Named(NamedKey::ArrowRight), None);
+        assert_eq!(m.options.volume, 5);
+        assert_eq!(click_on(&mut m, "Defaults"), None);
+        assert_eq!(m.options, Options::default());
+        m.key(&Key::Named(NamedKey::Escape), None);
+        assert_eq!(m.screen(), Some(&Screen::Main));
         assert_eq!(click_on(&mut m, "Multiplayer"), None);
         assert_eq!(m.screen(), Some(&Screen::Servers { public: false }));
         assert_eq!(click_on(&mut m, "Public servers"), None);
@@ -1511,6 +1668,40 @@ mod tests {
             p.key(&Key::Named(NamedKey::Escape), None),
             Some(Action::Resume)
         );
+    }
+
+    /// Whatever the window's size, every button is on it.
+    #[test]
+    fn screens_fit_the_window() {
+        let mut m = Menu::new();
+        m.hdr = Some("HDR: off");
+        for screen in [
+            Screen::Main,
+            Screen::Pause,
+            Screen::Worlds,
+            Screen::Servers { public: true },
+            Screen::Settings(Box::new(Screen::Main)),
+            Screen::account(),
+        ] {
+            m.show(screen.clone());
+            for (w, h) in [
+                (640.0, 480.0),
+                (800.0, 600.0),
+                (1280.0, 720.0),
+                (1280.0, 800.0),
+                (1920.0, 1080.0),
+                (3840.0, 1528.0),
+                (3840.0, 2160.0),
+            ] {
+                m.draw(Vec2::new(w, h), false);
+                assert!(!m.hits.is_empty());
+                for (r, hit) in &m.hits {
+                    let end = r.min + r.size;
+                    let on = r.min.cmpge(Vec2::ZERO).all() && end.x <= w && end.y <= h;
+                    assert!(on, "{hit:?} of {screen:?} at {w}x{h}: {r:?}");
+                }
+            }
+        }
     }
 
     #[test]

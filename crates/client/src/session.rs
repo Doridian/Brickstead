@@ -32,6 +32,8 @@ const PLAYER_EASE: f64 = 12.0;
 pub struct Session {
     /// `None` only while dropping.
     end: Option<ClientEnd>,
+    /// Only there to be looked at.
+    is_backdrop: bool,
     /// The local server's thread, joined on drop so it can save.
     #[cfg(not(target_arch = "wasm32"))]
     server_thread: Option<std::thread::JoinHandle<()>>,
@@ -97,15 +99,37 @@ impl Session {
         Self::blank(None)
     }
 
-    /// Whether there's a game (as opposed to [`idle`](Self::idle)).
+    /// A world to look at behind the menus, kept nowhere.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn backdrop(seed: u64) -> Self {
+        let mut server = Server::new(seed, None);
+        let end = server.connect();
+        end.send(ClientMsg::Hello {
+            gen_version: GEN_VERSION,
+            player: Default::default(),
+        })
+        .expect("server just started");
+        let mut s = Self::blank(Some(end));
+        s.server_thread = Some(run(server));
+        s.is_backdrop = true;
+        s
+    }
+
+    /// Whether there's a game (as opposed to [`idle`](Self::idle), or only
+    /// a backdrop).
     pub fn is_playing(&self) -> bool {
-        self.end.is_some()
+        self.end.is_some() && !self.is_backdrop
+    }
+
+    pub fn is_backdrop(&self) -> bool {
+        self.is_backdrop
     }
 
     /// A session over `end`, nothing known yet.
     fn blank(end: Option<ClientEnd>) -> Self {
         Self {
             end,
+            is_backdrop: false,
             #[cfg(not(target_arch = "wasm32"))]
             server_thread: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -160,24 +184,10 @@ impl Session {
         })
         .expect("server just started");
 
-        #[cfg(not(target_arch = "wasm32"))]
-        let server_thread = std::thread::Builder::new()
-            .name("server".into())
-            .spawn(move || {
-                let period = Duration::from_secs(1) / superbrick_server::TICK_HZ;
-                // Runs until the client hangs up.
-                while server.has_clients() {
-                    let start = Instant::now();
-                    server.tick();
-                    std::thread::sleep(period.saturating_sub(start.elapsed()));
-                }
-            })
-            .expect("failed to spawn server thread");
-
         let mut s = Self::blank(Some(end));
         #[cfg(not(target_arch = "wasm32"))]
         {
-            s.server_thread = Some(server_thread);
+            s.server_thread = Some(run(server));
             s.place = format!(
                 "\"{}\" (folder {})",
                 world.name,
@@ -611,6 +621,22 @@ impl Drop for Session {
             log::error!("server thread panicked");
         }
     }
+}
+
+/// Tick `server` on a thread of its own until its client hangs up.
+#[cfg(not(target_arch = "wasm32"))]
+fn run(mut server: Server) -> std::thread::JoinHandle<()> {
+    std::thread::Builder::new()
+        .name("server".into())
+        .spawn(move || {
+            let period = Duration::from_secs(1) / superbrick_server::TICK_HZ;
+            while server.has_clients() {
+                let start = Instant::now();
+                server.tick();
+                std::thread::sleep(period.saturating_sub(start.elapsed()));
+            }
+        })
+        .expect("failed to spawn server thread")
 }
 
 /// Where singleplayer world `id` is saved: `saves/<id>` in the working

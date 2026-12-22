@@ -154,6 +154,16 @@ const SECTION_MARK: f32 = 2.0;
 const LOD_MARK: f32 = -2.0;
 
 /// A cube of light texels (see [`crate::light`]), `side` to an edge.
+fn present_mode(vsync: bool) -> wgpu::PresentMode {
+    #[cfg(not(target_arch = "wasm32"))]
+    let vsync = vsync && std::env::var("SUPERBRICK_VSYNC").map_or(true, |v| v != "0");
+    if vsync {
+        wgpu::PresentMode::AutoVsync
+    } else {
+        wgpu::PresentMode::AutoNoVsync
+    }
+}
+
 fn light_texture(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -362,6 +372,7 @@ pub struct Renderer {
     hud: Option<crate::build::Hud>,
     /// Whether the crosshair, hotbar and chat show (not behind a menu).
     overlay_shown: bool,
+    far_blur: bool,
     /// Whether the crosshair shows (with the rest of the overlay).
     crosshair: bool,
 
@@ -551,15 +562,7 @@ impl Renderer {
         // Wait for the display (which with variable refresh follows the
         // frame rate up to its maximum) rather than drawing thousands of
         // frames nobody sees; SUPERBRICK_VSYNC=0 draws flat out.
-        #[cfg(not(target_arch = "wasm32"))]
-        let vsync = std::env::var("SUPERBRICK_VSYNC").map_or(true, |v| v != "0");
-        #[cfg(target_arch = "wasm32")]
-        let vsync = true;
-        config.present_mode = if vsync {
-            wgpu::PresentMode::AutoVsync
-        } else {
-            wgpu::PresentMode::AutoNoVsync
-        };
+        config.present_mode = present_mode(true);
         log::info!("present mode {:?}", config.present_mode);
         surface.configure(&device, &config);
 
@@ -1189,6 +1192,7 @@ impl Renderer {
             near_bind,
             hud: None,
             overlay_shown: true,
+            far_blur: true,
             crosshair: true,
             text: bytemuck::Zeroable::zeroed(),
             labels: Vec::new(),
@@ -1284,6 +1288,20 @@ impl Renderer {
     /// How bright HDR goes, in times white (1: off); none without HDR.
     pub fn hdr(&self) -> Option<f32> {
         self.post.peak()
+    }
+
+    /// Wait for the display before each frame, or don't.
+    pub fn set_vsync(&mut self, on: bool) {
+        let mode = present_mode(on);
+        if self.config.present_mode != mode {
+            self.config.present_mode = mode;
+            self.surface.configure(&self.device, &self.config);
+        }
+    }
+
+    /// Whether what's far off is a little soft.
+    pub fn set_far_blur(&mut self, on: bool) {
+        self.far_blur = on;
     }
 
     pub fn set_hdr(&mut self, peak: f32) {
@@ -2513,7 +2531,7 @@ impl Renderer {
             },
         );
         // What's far off a little soft.
-        if !underwater {
+        if !underwater && self.far_blur {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("dof"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {

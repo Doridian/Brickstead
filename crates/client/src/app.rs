@@ -124,6 +124,14 @@ const LABEL_ABOVE_EYE: f64 = 20.0;
 /// The player's own among the figures.
 const OWN_FIGURE: u32 = u32::MAX;
 const DEFAULT_SEED: u64 = 1;
+/// The world behind the menus: which, from how high over its spawn point
+/// (units), and how fast the view turns (radians a second).
+#[cfg(not(target_arch = "wasm32"))]
+const BACKDROP_SEED: u64 = 55;
+#[cfg(not(target_arch = "wasm32"))]
+const BACKDROP_HEIGHT: f64 = 450.0;
+#[cfg(not(target_arch = "wasm32"))]
+const BACKDROP_TURN: f64 = 0.02;
 
 /// The world a dev run asks for at once (`SUPERBRICK_SEED`, or any
 /// scripted screenshot; `?seed=` in the browser), skipping the menu: the
@@ -283,6 +291,7 @@ pub fn run() -> anyhow::Result<()> {
             "servers" => Screen::Servers { public: false },
             "public" => Screen::Servers { public: true },
             "account" => Screen::account(),
+            "settings" => Screen::Settings(Box::new(Screen::Main)),
             "join" => Screen::Join {
                 address: "example.org:4433".into(),
                 hash: String::new(),
@@ -356,6 +365,10 @@ pub fn run() -> anyhow::Result<()> {
         history: crate::build::History::default(),
         chat: crate::chat::Chat::default(),
         chat_drawn: false,
+        #[cfg(not(target_arch = "wasm32"))]
+        backdrop_since: Instant::now(),
+        #[cfg(not(target_arch = "wasm32"))]
+        fullscreen_set: None,
         clipboard: Default::default(),
         mods: Default::default(),
         particles: Default::default(),
@@ -423,6 +436,11 @@ struct App {
     chat: crate::chat::Chat,
     /// Whether the open chat's rectangles are up.
     chat_drawn: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    backdrop_since: Instant,
+    /// What was last asked of the window.
+    #[cfg(not(target_arch = "wasm32"))]
+    fullscreen_set: Option<bool>,
     clipboard: crate::clipboard::Clipboard,
     mods: crate::chat::Mods,
     particles: crate::particles::Particles,
@@ -698,6 +716,9 @@ impl App {
         {
             return day;
         }
+        if self.session.is_backdrop() {
+            return 0.31;
+        }
         self.session.day().unwrap_or(0.35)
     }
 
@@ -711,6 +732,10 @@ impl App {
         {
             let secs = self.session.weather().map_or(0.0, |c| c.0);
             return Some((secs, Some(w)));
+        }
+        if self.session.is_backdrop() {
+            let secs = self.session.weather().map_or(0.0, |c| c.0);
+            return Some((secs, Some(superbrick_common::weather::Weather::Cloudy)));
         }
         self.session.weather()
     }
@@ -1658,7 +1683,54 @@ impl App {
         }
     }
 
+    /// Go by the settings, as they are now.
+    fn apply_options(&mut self) {
+        let o = self.menu.options;
+        self.audio.volume = o.volume as f32 / 100.0;
+        self.audio.weather = o.weather as f32 / 100.0;
+        self.fly.mouse = o.mouse as f32 / 100.0;
+        self.fly.invert_y = o.invert_y;
+        self.camera.fov_y = (o.fov as f32).to_radians();
+        if let Some(r) = &mut self.renderer {
+            r.set_vsync(o.vsync);
+            r.set_far_blur(o.far_blur);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(w) = &self.window
+            && w.fullscreen().is_some() != o.fullscreen
+            && self.fullscreen_set != Some(o.fullscreen)
+        {
+            // Asked for once: not every window system obliges.
+            self.fullscreen_set = Some(o.fullscreen);
+            let full = winit::window::Fullscreen::Borderless(None);
+            w.set_fullscreen(o.fullscreen.then_some(full));
+        }
+    }
+
+    /// Behind the menus, a world drifts by (natively; a browser has enough
+    /// to do starting up).
+    fn show_backdrop(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if !self.menu.is_open() || self.renderer.is_none() || self.session.is_playing() {
+                return;
+            }
+            if !self.session.is_backdrop() {
+                self.reset_world();
+                self.session = Session::backdrop(BACKDROP_SEED);
+                self.weather = crate::weather::WeatherState::new(BACKDROP_SEED);
+                self.backdrop_since = Instant::now();
+            }
+            let secs = self.backdrop_since.elapsed().as_secs_f64();
+            // (The spawn point is only right once the server has said.)
+            self.camera.pos = self.spawn + DVec3::Y * BACKDROP_HEIGHT;
+            self.camera.yaw = (0.3 + secs * BACKDROP_TURN) as f32;
+            self.camera.pitch = -0.12;
+        }
+    }
+
     fn frame(&mut self) -> bool {
+        self.apply_options();
         let now = Instant::now();
         let dt = self
             .last_frame
@@ -1682,6 +1754,7 @@ impl App {
                 Box::new(crate::menu::Screen::Main),
             ));
         }
+        self.show_backdrop();
         if let Some((spawn, yaw)) = self.session.take_spawn() {
             let kept = self.session.take_kept();
             if !self.pinned {
@@ -2005,7 +2078,8 @@ impl App {
             }
         }
         let mut chatted = false;
-        for line in self.session.take_chat() {
+        let said = self.session.take_chat();
+        for line in said.into_iter().filter(|_| self.session.is_playing()) {
             self.chat.push(line);
             chatted = true;
         }
@@ -2036,7 +2110,7 @@ impl App {
             Some(path)
                 if (self.session.is_loaded()
                     || (!self.session.is_playing()
-                        && now - self.started > Duration::from_secs(1)))
+                        && now - self.started > Duration::from_secs(8)))
                     && self.actions.is_empty()
                     && self.wait_until.is_none_or(|t| now >= t) =>
             {
@@ -2228,6 +2302,15 @@ impl ApplicationHandler<UserEvent> for App {
                     shift: held.shift_key(),
                 };
             }
+            WindowEvent::KeyboardInput { event, .. }
+                if event.physical_key == PhysicalKey::Code(KeyCode::F11)
+                    && cfg!(not(target_arch = "wasm32")) =>
+            {
+                if event.state == ElementState::Pressed && !event.repeat {
+                    self.menu.options.fullscreen = !self.menu.options.fullscreen;
+                    self.menu.options.save();
+                }
+            }
             WindowEvent::KeyboardInput { event, .. } => {
                 if self.menu.is_open() {
                     if self.mods.control {
@@ -2379,6 +2462,7 @@ impl ApplicationHandler<UserEvent> for App {
                 let at = glam::Vec2::new(position.x as f32, position.y as f32);
                 self.inventory.cursor = Some(at);
                 self.menu.cursor = Some(at);
+                self.menu.slide();
                 self.chat.moved(at);
                 let size = self.renderer.as_ref().map(|r| r.size());
                 if let Some(p) = &mut self.key_panel {
@@ -2424,6 +2508,10 @@ impl ApplicationHandler<UserEvent> for App {
                     winit::event::MouseScrollDelta::PixelDelta(p) => p.y as f32 / 50.0,
                 });
             }
+            WindowEvent::MouseInput {
+                state: ElementState::Released,
+                ..
+            } if self.menu.is_open() => self.menu.release(),
             WindowEvent::MouseWheel { delta, .. } if self.menu.is_open() => {
                 self.menu.scroll(match delta {
                     winit::event::MouseScrollDelta::LineDelta(_, y) => y,
@@ -2541,7 +2629,12 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 // SUPERBRICK_FPS=n caps the frame rate below the display's.
                 #[cfg(not(target_arch = "wasm32"))]
-                if let Some(min) = self.min_frame {
+                let limit = match self.menu.options.fps {
+                    0 => None,
+                    n => Some(Duration::from_secs_f64(1.0 / n as f64)),
+                };
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(min) = self.min_frame.or(limit) {
                     let next = self.frame_due.map_or(Instant::now(), |d| d + min);
                     let now = Instant::now();
                     if next > now {
