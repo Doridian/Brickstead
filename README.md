@@ -37,6 +37,8 @@ Client controls: click to capture the mouse, Escape to pause. WASD to fly, Space
 
 ### Multiplayer
 
+To play with others on your network, open a world of yours from the pause menu ("Open to LAN"): it shows up in their Multiplayer list by itself, and closes when you leave it. You're its op, and it keeps its bans and allowlist with the world. For a server that's always there:
+
 `cargo run -p superbrick-server -- [--world DIR] [--seed 1] [--port 4433] [--name NAME] [--public|--no-public] [--lan|--no-lan] [--master URL] [--accounts|--offline]` serves a world over WebTransport. The rest is set in `server.toml` in the world folder, written with everything explained the first time. Games on the same network find it by themselves; from elsewhere the port (UDP) has to be reachable.
 
 Players are known by a key their game makes (`saves/player-key`), which they prove they hold when joining, so nobody can pose as someone else even without accounts. Servers have one too (`server-key` in the world folder), and the game notices if another server turns up in the place of one it knows. Keep both files secret. If you copy a world folder to run as another server, leave `server-key` out.

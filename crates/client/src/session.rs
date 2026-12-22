@@ -39,6 +39,14 @@ pub struct Session {
     /// The local server's thread, joined on drop so it can save.
     #[cfg(not(target_arch = "wasm32"))]
     server_thread: Option<std::thread::JoinHandle<()>>,
+    /// Has it let in others, and what does once it's asked to.
+    #[cfg(not(target_arch = "wasm32"))]
+    guests: Option<std::sync::mpsc::Sender<Guests>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    lan: Option<Lan>,
+    /// The world's folder and name, if it's one of ours.
+    #[cfg(not(target_arch = "wasm32"))]
+    world: Option<crate::worlds::WorldInfo>,
     /// Drives a remote connection.
     #[cfg(not(target_arch = "wasm32"))]
     runtime: Option<(tokio::runtime::Runtime, tokio::task::JoinHandle<()>)>,
@@ -112,9 +120,86 @@ impl Session {
         })
         .expect("server just started");
         let mut s = Self::blank(Some(end));
-        s.server_thread = Some(run(server));
+        s.server_thread = Some(run(server).0);
         s.is_backdrop = true;
         s
+    }
+
+    /// Whether this world could be opened to the local network, and the port
+    /// if it is.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn lan(&self) -> Option<Option<u16>> {
+        self.guests.as_ref()?;
+        Some(self.lan.as_ref().map(|l| l.port))
+    }
+
+    /// Open this world to the local network: others there find it in their
+    /// list of servers. Returns the port it's at.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn open_to_lan(&mut self) -> anyhow::Result<u16> {
+        use std::net::{Ipv6Addr, SocketAddr};
+        use std::sync::{Arc, mpsc};
+
+        use anyhow::Context;
+        use superbrick_common::auth::{Accept, Identity, ServerStatus};
+        use superbrick_server::{access::Access, lan, net};
+
+        let (Some(guests), Some(world)) = (&self.guests, &self.world) else {
+            anyhow::bail!("this isn't a world of yours");
+        };
+        if let Some(lan) = &self.lan {
+            return Ok(lan.port);
+        }
+        // Its own key, so it's known again next time, and who's banned.
+        let dir = crate::worlds::root().join(&world.id);
+        let identity = Identity::load_or_create(&dir.join("server-key"))?;
+        let access = Access::load(&dir)?;
+        let host = crate::profile::with(|p| p.name().to_string());
+        let status = ServerStatus {
+            name: format!("{} ({host})", world.name),
+            players: 1,
+            max_players: LAN_PLAYERS,
+            ..Default::default()
+        };
+        let (key, name) = (identity.public(), status.name.clone());
+        let door = Arc::new(net::Door::new(identity, Some(Accept::Keys), status));
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("lan")
+            .enable_all()
+            .build()?;
+        // The usual port, or if that's taken any.
+        let listener = runtime.block_on(async {
+            [crate::worlds::DEFAULT_PORT, 0]
+                .into_iter()
+                .map(|port| {
+                    let addr = SocketAddr::from((Ipv6Addr::UNSPECIFIED, port));
+                    net::Listener::bind(addr, net::self_signed()?, door.clone())
+                })
+                .find_map(Result::ok)
+                .context("no port to listen on")
+        })?;
+        let port = listener.local_addr().port();
+        let (connect, requests) = mpsc::channel();
+        runtime.spawn(Arc::new(listener).run(connect));
+        let sent = guests.send(Guests {
+            requests,
+            door,
+            access,
+            host,
+        });
+        sent.ok().context("the world has stopped")?;
+        // (Not announced, it can still be joined by its address.)
+        let announced = lan::announce(&key, &name, port)
+            .inspect_err(|err| log::warn!("not announced on the local network: {err:#}"))
+            .ok();
+        self.lan = Some(Lan {
+            port,
+            runtime: Some(runtime),
+            announced,
+        });
+        self.is_own = false;
+        Ok(port)
     }
 
     /// Whether there's a game (as opposed to [`idle`](Self::idle), or only
@@ -135,6 +220,12 @@ impl Session {
             is_backdrop: false,
             #[cfg(not(target_arch = "wasm32"))]
             server_thread: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            guests: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            lan: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            world: None,
             #[cfg(not(target_arch = "wasm32"))]
             runtime: None,
             terrain: None,
@@ -195,7 +286,10 @@ impl Session {
         s.is_own = true;
         #[cfg(not(target_arch = "wasm32"))]
         {
-            s.server_thread = Some(run(server));
+            let (thread, guests) = run(server);
+            s.server_thread = Some(thread);
+            s.guests = Some(guests);
+            s.world = Some(world.clone());
             s.place = format!(
                 "\"{}\" (folder {})",
                 world.name,
@@ -630,23 +724,72 @@ impl Drop for Session {
         {
             log::error!("server thread panicked");
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(mut lan) = self.lan.take() {
+            lan.announced = None;
+            // A moment for guests to hear that it's over.
+            if let Some(rt) = lan.runtime.take() {
+                rt.block_on(async { tokio::time::sleep(Duration::from_millis(300)).await });
+                rt.shutdown_background();
+            }
+        }
     }
 }
 
-/// Tick `server` on a thread of its own until its client hangs up.
+/// What a local server lets others in by: who's at the door, the door
+/// itself, who may come in, and what the host's called.
 #[cfg(not(target_arch = "wasm32"))]
-fn run(mut server: Server) -> std::thread::JoinHandle<()> {
-    std::thread::Builder::new()
+struct Guests {
+    requests: std::sync::mpsc::Receiver<superbrick_server::net::ConnectRequest>,
+    door: std::sync::Arc<superbrick_server::net::Door>,
+    access: superbrick_server::access::Access,
+    host: String,
+}
+
+/// A world of ours opened to the local network.
+#[cfg(not(target_arch = "wasm32"))]
+struct Lan {
+    port: u16,
+    runtime: Option<tokio::runtime::Runtime>,
+    announced: Option<superbrick_server::lan::Announced>,
+}
+
+/// Most in a world opened to the local network, the host included.
+#[cfg(not(target_arch = "wasm32"))]
+const LAN_PLAYERS: u16 = 16;
+
+/// Tick `server` on a thread of its own until its host hangs up; others get
+/// in once it's sent `Guests`.
+#[cfg(not(target_arch = "wasm32"))]
+fn run(mut server: Server) -> (std::thread::JoinHandle<()>, std::sync::mpsc::Sender<Guests>) {
+    let (open, opened) = std::sync::mpsc::channel::<Guests>();
+    let thread = std::thread::Builder::new()
         .name("server".into())
         .spawn(move || {
             let period = Duration::from_secs(1) / superbrick_server::TICK_HZ;
-            while server.has_clients() {
+            let mut door = None;
+            while server.has_host() {
                 let start = Instant::now();
+                if let Ok(g) = opened.try_recv() {
+                    server.access = g.access;
+                    server.max_players = LAN_PLAYERS.into();
+                    server.name_host(&g.host);
+                    door = Some((g.requests, g.door));
+                }
+                if let Some((requests, door)) = &door {
+                    while let Ok(r) = requests.try_recv() {
+                        let _ = r.reply.send(server.join(r.player, r.ip));
+                    }
+                    let mut status = door.status.write().expect("not poisoned");
+                    status.players = server.players() as u16;
+                }
                 server.tick();
                 std::thread::sleep(period.saturating_sub(start.elapsed()));
             }
+            server.close("the host has left");
         })
-        .expect("failed to spawn server thread")
+        .expect("failed to spawn server thread");
+    (thread, open)
 }
 
 /// Where singleplayer world `id` is saved: `saves/<id>` in the working
@@ -681,6 +824,9 @@ fn player_id() -> superbrick_common::protocol::PlayerId {
     {
         let root = std::env::var_os("SUPERBRICK_SAVES").unwrap_or_else(|| "saves".into());
         let path = std::path::Path::new(&root).join("player-id");
+        if cfg!(test) {
+            return random_id(); // Tests leave the saves alone.
+        }
         if let Some(id) = std::fs::read_to_string(&path)
             .ok()
             .and_then(|s| parse_id(&s))
@@ -760,6 +906,71 @@ fn angle_between(a: f32, b: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A world opened to the network lets others in, who hear when it
+    /// closes.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn worlds_open_to_the_local_network() {
+        use superbrick_common::auth::Identity;
+        use superbrick_server::net;
+
+        let id = format!("test-lan-{}", std::process::id());
+        let world = crate::worlds::WorldInfo {
+            id: id.clone(),
+            name: "Ours".into(),
+            seed: 3,
+        };
+        let mut host = Session::singleplayer(&world);
+        assert_eq!(host.lan(), Some(None));
+        let port = host.open_to_lan().unwrap();
+        assert_eq!(host.lan(), Some(Some(port)));
+        let name = crate::profile::with(|p| p.name().to_string());
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let target = net::Target {
+            url: format!("https://127.0.0.1:{port}"),
+            key: None,
+            cert: None,
+        };
+        let join = |name: &str| {
+            let login = net::Login {
+                identity: Identity::generate(),
+                name: name.into(),
+                master: None,
+                account: None,
+            };
+            rt.block_on(net::connect(&target, &login))
+        };
+        let refused = join(&name).err().expect("that's the host's name");
+        assert!(refused.to_string().contains("another name"), "{refused}");
+        let guest = join("Guest").unwrap();
+        assert_eq!(guest.status.name, format!("Ours ({name})"));
+        guest
+            .end
+            .send(ClientMsg::Hello {
+                gen_version: GEN_VERSION,
+                player: Default::default(),
+            })
+            .unwrap();
+        let mut names = Vec::new();
+        while names.len() < 2 {
+            if let ServerMsg::Names(n) = guest.end.recv().unwrap() {
+                names.extend(n.into_iter().map(|n| n.1));
+            }
+        }
+        names.sort();
+        let mut both = [name, "Guest".to_string()];
+        both.sort();
+        assert_eq!(names, both);
+        drop(host);
+        let told = std::iter::from_fn(|| guest.end.recv().ok())
+            .any(|m| matches!(m, ServerMsg::Kicked(why) if why.contains("host")));
+        assert!(told);
+        let _ = std::fs::remove_dir_all(crate::worlds::root().join(id));
+        // (Only if there's nothing else in it.)
+        let _ = std::fs::remove_dir(crate::worlds::root());
+    }
 
     #[test]
     fn angles_turn_the_short_way() {

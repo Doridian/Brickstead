@@ -65,6 +65,7 @@ const VIEW_UP: f64 = 10.0;
 const VIEW_CLEAR: f64 = 6.0;
 /// Nearer the eye than this, the player's own figure isn't drawn: the view
 /// would be inside it.
+const VIEW_IN_FIGURE: f64 = 14.0;
 const VIEW_HIDE_FIGURE: f64 = 30.0;
 
 /// One brick of `shape` in `colour`, meshed on its own for the hotbar, with
@@ -562,6 +563,24 @@ impl App {
                 self.menu.show(Screen::Main);
             }
             Action::Quit => return true,
+            Action::OpenLan =>
+            {
+                #[cfg(not(target_arch = "wasm32"))]
+                match self.session.open_to_lan() {
+                    Ok(port) => {
+                        self.menu.close();
+                        self.set_grab(true);
+                        self.chat.push(format!(
+                            "open to your local network at port {port}: others there find it \
+                             under Multiplayer. /help lists what you can do about guests"
+                        ));
+                    }
+                    Err(err) => self.menu.show(Screen::Message(
+                        format!("Couldn't open it: {err:#}"),
+                        Box::new(Screen::Pause),
+                    )),
+                }
+            }
             Action::Hdr => {
                 if let Some(r) = &mut self.renderer
                     && let Some(peak) = r.hdr()
@@ -1903,13 +1922,23 @@ impl App {
                 .or_insert_with(|| Figure::new(at))
                 .step(at, dt as f64);
         }
+        // Nor anyone we're standing in: all there'd be to see is their
+        // inside.
+        let from = self.view_camera().pos;
+        let within: Vec<u32> = (all.iter())
+            .filter(|(_, at)| {
+                let d = at.eye - from;
+                d.with_y(0.0).length() < VIEW_IN_FIGURE && d.y.abs() < 60.0
+            })
+            .map(|p| p.0)
+            .collect();
         let Some(renderer) = &mut self.renderer else {
             return false;
         };
         renderer.set_figures(
             self.figures
                 .iter()
-                .filter(|&(&id, _)| id != OWN_FIGURE || outside)
+                .filter(|&(&id, _)| (id != OWN_FIGURE || outside) && !within.contains(&id))
                 .flat_map(|(&id, f)| f.pose(if id == OWN_FIGURE { 0 } else { id })),
         );
         let mut treads: Vec<_> = self.figures.values().flat_map(|f| f.treads()).collect();
@@ -2044,6 +2073,10 @@ impl App {
         if self.menu.is_open() {
             if let Some(r) = &mut self.renderer {
                 self.menu.hdr = r.hdr().map(crate::post::label);
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    self.menu.lan = self.session.lan();
+                }
                 self.menu.update();
                 let rects = self.menu.draw(r.size(), self.session.is_playing());
                 r.set_ui(&rects);
@@ -2099,6 +2132,10 @@ impl App {
         if let Some(renderer) = &mut self.renderer {
             renderer.set_text(&self.chat.lines(now));
             renderer.set_debug_lines(debug.unwrap_or_default());
+        }
+        // A server only says which world it is once we've joined.
+        if let Some(seed) = self.session.seed().filter(|&s| s != self.weather.seed()) {
+            self.weather = crate::weather::WeatherState::new(seed);
         }
         let sky = crate::sky::at(self.day());
         let clock = self.weather_clock();

@@ -35,6 +35,8 @@ pub enum Action {
     Quit,
     /// Go on to the next HDR setting.
     Hdr,
+    /// Let others on the local network into this world.
+    OpenLan,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -203,6 +205,7 @@ enum Button {
     OpenPage,
     Settings,
     Defaults,
+    OpenLan,
 }
 
 impl Button {
@@ -233,6 +236,8 @@ impl Button {
             Button::OpenPage => "Open the page",
             Button::Settings => "Settings",
             Button::Defaults => "Defaults",
+            // (`Menu::lan` says if it is.)
+            Button::OpenLan => "Open to LAN",
             // (`Menu::hdr` says how it's set.)
             Button::Hdr => "HDR",
         }
@@ -272,6 +277,9 @@ pub struct Menu {
     pub cursor: Option<Vec2>,
     /// What the HDR button says, where there's HDR to be had.
     pub hdr: Option<&'static str>,
+    /// Whether this world could be opened to the local network, and what
+    /// port it's at if it is.
+    pub lan: Option<Option<u16>>,
     /// What's set, for the game to go by.
     pub options: Options,
     /// The slider being dragged.
@@ -306,6 +314,7 @@ impl Menu {
             fresh: true,
             cursor: None,
             hdr: None,
+            lan: None,
             options: Options::load(),
             sliding: None,
             online: Online::default(),
@@ -549,6 +558,10 @@ impl Menu {
         };
         let hover = self.cursor;
         let hdr = self.hdr;
+        let lan = self.lan;
+        let open_at = lan
+            .flatten()
+            .map(|port| format!("Open to LAN, port {port}"));
         let mut button = |out: &mut Vec<UiRect>,
                           hits: &mut Vec<(Rect, Hit)>,
                           rect: Rect,
@@ -563,6 +576,10 @@ impl Menu {
             out.push(UiRect::srgb(rect.min, rect.size, fill, 0.92));
             ui::outline(out, rect.min, rect.size, px / 2.0, edge, 1.0);
             let label = hdr.filter(|_| b == Button::Hdr).unwrap_or(b.label());
+            let label = match &open_at {
+                Some(at) if b == Button::OpenLan => at,
+                _ => label,
+            };
             let w = ui::text_width(label, px);
             let colour = if enabled { [1.0; 3] } else { [0.55; 3] };
             ui::text(
@@ -638,6 +655,9 @@ impl Menu {
                     (Button::Settings, true),
                     (Button::MainMenu, true),
                 ];
+                if let Some(open) = lan {
+                    buttons.insert(1, (Button::OpenLan, open.is_none()));
+                }
                 if native {
                     buttons.push((Button::Quit, true));
                 }
@@ -1100,6 +1120,7 @@ impl Menu {
             Button::Resume => return Some(Action::Resume),
             Button::MainMenu => return Some(Action::Leave),
             Button::Hdr => return Some(Action::Hdr),
+            Button::OpenLan => return Some(Action::OpenLan),
             Button::Settings => self.show(Screen::Settings(Box::new(screen))),
             Button::Defaults => {
                 self.options = Options::default();
@@ -1662,6 +1683,12 @@ mod tests {
         let mut p = Menu::closed();
         assert!(!p.is_open());
         p.show(Screen::Pause);
+        p.lan = Some(None);
+        assert_eq!(click_on(&mut p, "Open to LAN"), Some(Action::OpenLan));
+        // Once it is, there's nothing to press.
+        p.lan = Some(Some(4433));
+        p.draw(size, true);
+        assert!(!p.hits.iter().any(|h| h.1 == Hit::Button(Button::OpenLan)));
         assert_eq!(click_on(&mut p, "Main menu"), Some(Action::Leave));
         assert_eq!(click_on(&mut p, "Back to game"), Some(Action::Resume));
         assert_eq!(

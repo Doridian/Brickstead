@@ -1013,6 +1013,37 @@ fn spilt_water_runs_on_after_loading() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Players who arrive while others are still where they did don't start
+/// inside them.
+#[test]
+fn newcomers_spawn_beside_each_other() {
+    let mut server = Server::new(1, None);
+    let mut at: Vec<DVec3> = Vec::new();
+    for n in 0..6u8 {
+        let client = server.connect();
+        client
+            .send(ClientMsg::Hello {
+                gen_version: GEN_VERSION,
+                player: [n + 1; 16],
+            })
+            .unwrap();
+        server.tick();
+        let spawn = drain(&client)
+            .into_iter()
+            .find_map(|m| match m {
+                ServerMsg::Welcome { spawn, .. } => Some(spawn),
+                _ => None,
+            })
+            .unwrap();
+        assert!(at.iter().all(|p| p.distance(spawn) >= 60.0), "{n}: {spawn}");
+        client.send(ClientMsg::Position(spawn)).unwrap();
+        server.tick();
+        at.push(spawn);
+        std::mem::forget(client);
+    }
+    assert_eq!(at[0], server.spawn());
+}
+
 #[test]
 fn chat_reaches_every_player_and_floods_are_cut() {
     let mut server = Server::new(1, None);

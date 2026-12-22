@@ -137,6 +137,11 @@ impl WeatherState {
         }
     }
 
+    /// The world whose weather it is.
+    pub fn seed(&self) -> u64 {
+        self.seed
+    }
+
     /// How much of the rain falls as snow at `p`: in cold climates, and
     /// high up.
     fn snow(&self, p: DVec3) -> f32 {

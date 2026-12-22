@@ -256,7 +256,7 @@ Singleplayer's own client is trusted, and is an op.
 
 ### 7.7 Finding servers
 
-Servers announce themselves with mDNS service discovery (`_superbrick._udp`, natively). An announcement is only a hint: the server still has to prove the key in it. The game's list has the servers saved, each known by its key once joined and found by it if it moved (on the local network or in the public list), then those nearby.
+Servers announce themselves with mDNS service discovery (`_superbrick._udp`, natively). An announcement is only a hint: the server still has to prove the key in it. A singleplayer world can be opened the same way from the pause menu (`Session::open_to_lan`): its own server lets others in by a door like a dedicated one's, without accounts, until its host leaves. The game's list has the servers saved, each known by its key once joined and found by it if it moved (on the local network or in the public list), then those nearby.
 
 ## 8. Saving (Minecraft style)
 

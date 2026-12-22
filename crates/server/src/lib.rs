@@ -938,6 +938,40 @@ impl Server {
         DVec3::new(0.0, (ground + SPAWN_HEIGHT) as f64, 0.0)
     }
 
+    /// The same for client `i`, a step or more from anyone who's still
+    /// there.
+    fn free_spawn(&self, i: usize) -> DVec3 {
+        let at = |x: i64, z: i64| {
+            let y = self.wg.surface_height(x, z) + SPAWN_HEIGHT;
+            DVec3::new(x as f64, y as f64, z as f64)
+        };
+        let taken = |p: DVec3| {
+            let others = self
+                .clients
+                .iter()
+                .enumerate()
+                .filter(|(k, c)| *k != i && !c.gone);
+            let mut eyes = others.filter_map(|(_, c)| c.pos);
+            eyes.any(|q| (q - p).with_y(0.0).length() < 60.0)
+        };
+        // Round the usual place, further and further out.
+        const ROUND: [(i64, i64); 8] = [
+            (1, 0),
+            (0, 1),
+            (-1, 0),
+            (0, -1),
+            (1, 1),
+            (-1, 1),
+            (-1, -1),
+            (1, -1),
+        ];
+        let around = (1..=4).flat_map(|r| ROUND.map(|(x, z)| at(80 * r * x, 80 * r * z)));
+        std::iter::once(self.spawn())
+            .chain(around)
+            .find(|&p| !taken(p))
+            .unwrap_or_else(|| self.spawn())
+    }
+
     pub fn has_clients(&self) -> bool {
         !self.clients.is_empty()
     }
@@ -1030,7 +1064,7 @@ impl Server {
                 );
                 let again = self.clients[i].player.replace(player).is_some();
                 let (seed, day) = (self.seed, self.day());
-                let spawn = seen.map_or_else(|| self.spawn(), |s| DVec3::from_array(s.pos));
+                let spawn = seen.map_or_else(|| self.free_spawn(i), |s| DVec3::from_array(s.pos));
                 self.clients[i].send(ServerMsg::Welcome {
                     seed,
                     gen_version: GEN_VERSION,

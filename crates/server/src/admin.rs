@@ -77,6 +77,16 @@ impl Server {
         if playing >= self.max_players && !self.access.is_op(&player.id) {
             return Err(refused("the server is full".into()));
         }
+        // (The host has no id here to go by, only a name.)
+        let taken = |c: &&Client| {
+            !c.gone && c.proven.is_none() && c.name.eq_ignore_ascii_case(&player.name)
+        };
+        if self.clients.iter().any(|c| taken(&c)) {
+            return Err(refused(format!(
+                "someone else goes by {} on this server: pick another name",
+                player.name
+            )));
+        }
         self.access.claim_name(&player).map_err(refused)?;
         log::info!(
             "{} ({}) joins from {ip}",
@@ -86,6 +96,30 @@ impl Server {
         let (client, server) = protocol::in_process();
         self.add_client(server, Some((player, ip)));
         Ok(client)
+    }
+
+    /// Whether whoever's own computer this is, is still playing.
+    pub fn has_host(&self) -> bool {
+        self.clients.iter().any(|c| !c.gone && c.proven.is_none())
+    }
+
+    /// Call the host `name`, for others to know them by.
+    pub fn name_host(&mut self, name: &str) {
+        let mut names = Vec::new();
+        for c in self.clients.iter_mut().filter(|c| c.proven.is_none()) {
+            c.name = name.into();
+            names.push((c.id, c.name.clone()));
+        }
+        for c in &mut self.clients {
+            c.send(ServerMsg::Names(names.clone()));
+        }
+    }
+
+    /// Hang up on everyone, saying why.
+    pub fn close(&mut self, why: &str) {
+        for c in self.clients.iter_mut().filter(|c| !c.gone) {
+            c.kick(why);
+        }
     }
 
     /// Players in the game.
