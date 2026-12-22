@@ -823,7 +823,7 @@ fn fs_far_water(in: VsOut) -> WaterOut {
     // (Not where fog, or so little being reflected, would hide it.)
     var seen = vec4(0.0);
     if w.fresnel * (1.0 - haze(in.rel)) > 0.02 {
-        seen = reflected_scene(in.rel, mirrored(normalize(-in.rel), w.normal), in.clip.xy);
+        seen = reflected_scene(in.rel, mirrored(normalize(-in.rel), w.normal));
     }
     let c = far_water_colour(w, mix(sky_along(w.refl), seen.rgb, seen.a), in.rel);
     return WaterOut(vec4(c, 1.0), vec4(length(in.rel), 0.0, 0.0, 0.0));
@@ -1008,7 +1008,7 @@ fn water(in: VsOut, front: bool, footprint: f32) -> vec4<f32> {
     let lit = light_at(in.rel, vec3(0.0, 1.0, 0.0), in.origin);
     let fog = haze(in.rel);
     if g.refract.x > 0.5 && !wall && fresnel * lit.x * (1.0 - fog) > 0.025 {
-        let seen = reflected_scene(in.rel, mirrored(to_eye, n), in.clip.xy);
+        let seen = reflected_scene(in.rel, mirrored(to_eye, n));
         reflected = mix(reflected, seen.rgb, seen.a);
     }
     let sunlit = sunlight(in.rel, vec3(0.0, 1.0, 0.0));

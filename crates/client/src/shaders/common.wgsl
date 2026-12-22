@@ -1369,68 +1369,83 @@ fn mirrored(to_eye: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
 // What the reflected ray `dir` from camera-relative `rel` meets of the
 // scene drawn so far: its colour, and how much to believe it (0 where it
 // leaves the screen, meets only sky, or goes behind something). Marched in
-// longer and longer steps, then narrowed down.
+// longer and longer steps, then narrowed down. (All pixels step alike:
+// starting each somewhere else speckles the edges of what's reflected.)
 const SSR_STEPS = 28;
-fn reflected_scene(rel: vec3<f32>, dir: vec3<f32>, pix: vec2<f32>) -> vec4<f32> {
+fn reflected_scene(rel: vec3<f32>, d: vec3<f32>) -> vec4<f32> {
     let dist = length(rel);
-    let d = dir;
     let start = 3.0 + dist * 0.004;
     // Out to well past what's in view from here.
     let grow = pow((4000.0 + dist * 6.0) / start, 1.0 / f32(SSR_STEPS));
-    let noise = fract(52.9829189 * fract(dot(pix, vec2(0.06711056, 0.00583715))));
-    var t = start * mix(1.0, grow, noise);
+    var t = start;
     var before = 0.0;
+    // How far off what's drawn at the last step is.
+    var drawn = SSR_SKY;
     for (var i = 0; i < SSR_STEPS; i++) {
         let at = ssr_look(rel + d * t);
         if at.x < 0.0 {
             return vec4(0.0);
         }
         // How far behind what's drawn there the ray has got.
-        if at.z > 0.0 {
+        var met = at.z > 0.0;
+        // Further off now than what it was in front of: it may have gone
+        // in behind that and be past its edge already, so look between.
+        let depth = at.z + at.w;
+        if met || (at.w > depth && depth > drawn) {
             var lo = before;
             var hi = t;
             var uv = at.xy;
             var behind = at.z;
-            for (var k = 0; k < 5; k++) {
+            for (var k = 0; k < 6; k++) {
                 let mid = (lo + hi) * 0.5;
                 let m = ssr_look(rel + d * mid);
                 if m.z > 0.0 {
+                    met = true;
                     hi = mid;
                     uv = m.xy;
                     behind = m.z;
+                } else if !met && m.w > depth {
+                    // Past the edge.
+                    hi = mid;
                 } else {
                     lo = mid;
                 }
             }
             // Passing far behind something near isn't meeting it.
-            if behind < 12.0 + (hi - lo) * 2.0 + hi * 0.04 {
+            if met && behind < 12.0 + (hi - lo) * 2.0 + hi * 0.04 {
                 let edge = min(min(uv.x, 1.0 - uv.x) * 8.0, min(uv.y, 1.0 - uv.y) * 12.0);
                 let c = textureLoad(scene_colour, vec2<i32>(uv * g.screen.xy), 0).rgb;
                 return vec4(c, clamp(edge, 0.0, 1.0));
             }
         }
         before = t;
+        drawn = at.w;
         t *= grow;
     }
     return vec4(0.0);
 }
 
+// As far off as sky counts.
+const SSR_SKY = 1e7;
+
 // Where on screen (0 to 1) camera-relative `p` is, and how far (units of
-// view depth) it's behind what's drawn there; x under 0 off the screen.
-fn ssr_look(p: vec3<f32>) -> vec3<f32> {
+// view depth) it's behind what's drawn there, and how far off that is; x
+// under 0 off the screen.
+fn ssr_look(p: vec3<f32>) -> vec4<f32> {
     let c = g.view_proj * vec4(p, 1.0);
     if c.w <= 1.0 {
-        return vec3(-1.0);
+        return vec4(-1.0);
     }
     let uv = vec2(c.x, -c.y) / c.w * 0.5 + 0.5;
     if any(uv <= vec2(0.0)) || any(uv >= vec2(1.0)) {
-        return vec3(-1.0);
+        return vec4(-1.0);
     }
     let z = textureLoad(scene_depth, vec2<i32>(uv * g.screen.xy), 0);
     if z <= 0.0 {
-        return vec3(uv, -1.0);
+        return vec4(uv, c.w - SSR_SKY, SSR_SKY);
     }
-    return vec3(uv, c.w - view_depth(z));
+    let far = view_depth(z);
+    return vec4(uv, c.w - far, far);
 }
 
 // Glass whose own colour (lit, fogged) is `c` at camera-relative `rel`, over
@@ -1465,7 +1480,7 @@ fn glass(c: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, edge: f32, out: vec3<f32>, 
     let refl = reflect(view, nn);
     var seen = sky_along(refl) * light.x * light.x * (0.35 + 0.65 * smoothstep(-0.2, 0.3, refl.y));
     if mirror > 0.02 && dist < 4000.0 {
-        let met = reflected_scene(rel + n, refl, pix);
+        let met = reflected_scene(rel + n, refl);
         seen = mix(seen, met.rgb, met.a);
     }
     var lit = vec3(0.0);
