@@ -60,6 +60,28 @@ pub struct SectionMesh {
     pub glass_studs: u32,
     /// Whether there's lava among the water, for the hot air over it.
     pub lava: bool,
+    /// Which of the opaque quads face each way (see [`by_face`]), if they're
+    /// in order of that.
+    pub faces: Option<Faces>,
+}
+
+/// Where the quads facing each way start, in the order of [`FACE_ORDER`],
+/// and where the last end.
+pub type Faces = [u32; 7];
+
+/// The faces of a box that can be seen at once are next to each other here,
+/// mostly. (Up is last: water's surface follows, in the distance.)
+pub const FACE_ORDER: [u8; 6] = [3, 1, 5, 0, 4, 2];
+
+/// Put quads in order of the way they face, for the renderer to leave out
+/// those that face away from the camera.
+pub fn by_face(quads: &mut [Quad]) -> Faces {
+    let place = |q: &Quad| {
+        let face = (q.size >> 20 & 7) as u8;
+        FACE_ORDER.iter().position(|f| *f == face).unwrap()
+    };
+    quads.sort_by_key(place);
+    std::array::from_fn(|i| quads.partition_point(|q| place(q) < i) as u32)
 }
 
 impl SectionMesh {
@@ -592,6 +614,7 @@ pub fn mesh_section_with(
     out.clear_studs = (clear.studs.len() + glass.studs.len()) as u32;
     let lava = superbrick_common::colour::LAVA.0;
     out.lava = clear.quads.iter().any(|q| q.colour as u16 == lava);
+    out.faces = Some(by_face(&mut out.quads));
     out.quads.append(&mut clear.quads);
     out.quads.append(&mut glass.quads);
     out.studs.append(&mut clear.studs);
@@ -2122,5 +2145,21 @@ mod tests {
             drawn[shutter(true)].is_some() && drawn[shutter(false)].is_none(),
             "shutter across"
         );
+    }
+
+    #[test]
+    fn quads_are_told_apart_by_the_way_they_face() {
+        let quad = |face: u32| Quad {
+            pos: 0,
+            size: 1 | 1 << 10 | face << 20,
+            colour: 0,
+        };
+        let mut quads: Vec<Quad> = [2, 0, 5, 2, 3, 0, 2].map(quad).into();
+        let faces = by_face(&mut quads);
+        for (i, face) in FACE_ORDER.into_iter().enumerate() {
+            let run = &quads[faces[i] as usize..faces[i + 1] as usize];
+            assert!(run.iter().all(|q| q.face() == face), "{face}");
+        }
+        assert_eq!((faces[0], faces[6]), (0, 7));
     }
 }

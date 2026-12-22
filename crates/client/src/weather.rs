@@ -431,6 +431,11 @@ impl WeatherState {
             if !(sx0..=sx1).contains(&(p.x as i64)) || !(sz0..=sz1).contains(&(p.z as i64)) {
                 continue;
             }
+            // (Under a roof as high as the depths', it's what's over the
+            // camera's head that matters.)
+            if realms::depth(cam.y).1 > 0.5 && (p.y as i64 * size) as f64 > cam.y + 400.0 {
+                continue;
+            }
             keep.insert(pos);
             let seen = (
                 section as *const Section as usize,
@@ -594,6 +599,8 @@ fn shelter(here: [f32; 4], y: f64) -> [f32; 4] {
 /// The haze of the sky islands' realm, and of the depths.
 const SPACE_HAZE: Vec3 = Vec3::new(0.15, 0.10, 0.30);
 const SMOKE: Vec3 = Vec3::new(0.20, 0.03, 0.01);
+/// How bright it is under the depths' roof.
+const UNDER_ROOF: f32 = 1.9;
 
 /// The sky at height `y`, on into the realms: over the clouds it's
 /// always bright enough to see by, however late; down in the depths
@@ -602,7 +609,10 @@ pub fn realm_sky(mut sky: crate::sky::Sky, fog: f32, y: f64) -> (crate::sky::Sky
     let (above, below) = realms::depth(y);
     let ease = |from: f32, to: f32, k: f32| from + (to - from) * k;
     sky.colour = sky.colour.lerp(SPACE_HAZE, above).lerp(SMOKE, below);
-    sky.ambient = ease(ease(sky.ambient, sky.ambient.max(0.7), above), 0.75, below);
+    // (Under the roof only what's round it lights anything.)
+    let roofed = 1.0 - smoothstep(realms::ROOF_TOP, realms::ROOF_TOP + 900.0, y) as f32;
+    let deep = ease(0.75, UNDER_ROOF, roofed);
+    sky.ambient = ease(ease(sky.ambient, sky.ambient.max(0.7), above), deep, below);
     sky.sun *= 1.0 - below;
     sky.dusk *= (1.0 - above) * (1.0 - below);
     sky.light = sky.light.lerp(Vec3::ONE, above);

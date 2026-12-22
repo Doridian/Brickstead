@@ -12,7 +12,7 @@ use winit::window::Window;
 
 use crate::camera::{Camera, Frustum};
 use crate::lod::{LodKey, LodMesh};
-use crate::mesh::SectionMesh;
+use crate::mesh::{FACE_ORDER, Faces, SectionMesh};
 use crate::post::{Post, SCENE};
 use superbrick_common::water::Fluid;
 use superbrick_common::worldgen::realms;
@@ -255,6 +255,8 @@ fn put_line(text: &mut Text, row: usize, line: &str, alpha: f32, at: [f32; 2]) {
 /// A section's geometry on the GPU.
 struct GpuSection {
     bind: wgpu::BindGroup,
+    /// To draw it with as it is from under the depths' roof.
+    roofed: Option<wgpu::BindGroup>,
     /// Faces of shapes that aren't boxes, then see-through ones.
     /// (Those before the last `grass_free` are drawn however far off.)
     free: u32,
@@ -267,6 +269,8 @@ struct GpuSection {
     /// Opaque quads and studs; the see-through ones follow them.
     quads: u32,
     studs: u32,
+    /// Which of the opaque quads face each way, if that's known.
+    faces: Option<Faces>,
     /// Water quads and studs, then glass ones.
     clear_quads: u32,
     clear_studs: u32,
@@ -276,6 +280,42 @@ struct GpuSection {
     /// Bytes its light takes, for the line a screenshot logs.
     #[cfg(not(target_arch = "wasm32"))]
     light: usize,
+}
+
+impl GpuSection {
+    /// What to draw it with, seen from height `y`.
+    fn bind_from(&self, y: f64) -> &wgpu::BindGroup {
+        let roofed = self.roofed.as_ref().filter(|_| y < realms::ROOF_TOP);
+        roofed.unwrap_or(&self.bind)
+    }
+
+    /// Those of its opaque quads that may face the camera, if it's all
+    /// between `min` and `max` from it: in runs.
+    fn facing(&self, min: Vec3, max: Vec3) -> impl Iterator<Item = std::ops::Range<u32>> {
+        let faces = self.faces.unwrap_or([0, 0, 0, 0, 0, 0, self.quads]);
+        // (Lava's walls swell.)
+        const SLACK: f32 = 100.0;
+        let seen = |i: usize| {
+            let face = FACE_ORDER[i] as usize;
+            let axis = face / 2;
+            self.faces.is_none()
+                || match face % 2 {
+                    0 => min[axis] < SLACK,
+                    _ => max[axis] > -SLACK,
+                }
+        };
+        let mut runs = [(); 6].map(|_| 0..0);
+        let mut n = 0;
+        for i in (0..6).filter(|&i| seen(i) && faces[i] < faces[i + 1]) {
+            if n > 0 && runs[n - 1].end == faces[i] {
+                runs[n - 1].end = faces[i + 1];
+            } else {
+                runs[n] = faces[i]..faces[i + 1];
+                n += 1;
+            }
+        }
+        runs.into_iter().take(n)
+    }
 }
 
 impl GpuSection {
@@ -354,6 +394,8 @@ pub struct Renderer {
     light_sampler: wgpu::Sampler,
     /// Light for draws that have none of their own: full daylight.
     daylight: wgpu::TextureView,
+    /// And for the far depths, under their roof: none.
+    gloom: wgpu::TextureView,
     terrain: wgpu::RenderPipeline,
     studs: wgpu::RenderPipeline,
     overlay: wgpu::RenderPipeline,
@@ -703,6 +745,10 @@ impl Renderer {
         let dim = crate::light::DIM;
         let texels = crate::gi::daylight().map(|t| t.repeat(dim * dim * dim));
         let daylight = light_texture(&device, &queue, dim, &texels.concat());
+        // (Nothing of the sky, nor of what comes off bricks in its light.)
+        let none = [[0; 4], [0, 0, 0, 128], [128, 128, 128, 0]];
+        let texels = none.map(|t: [u8; 4]| t.repeat(dim * dim * dim));
+        let gloom = light_texture(&device, &queue, dim, &texels.concat());
         let globals_bind = create_globals_bind(
             &device,
             &globals_layout,
@@ -1232,6 +1278,7 @@ impl Renderer {
             section_layout,
             light_sampler,
             daylight,
+            gloom,
             terrain,
             studs,
             overlay,
@@ -1641,6 +1688,11 @@ impl Renderer {
     }
 
     fn gpu_section(&self, mesh: &SectionMesh) -> GpuSection {
+        self.gpu_section_in(mesh, false)
+    }
+
+    /// The same, and if it's `roofed`, a way to draw it as under a roof.
+    fn gpu_section_in(&self, mesh: &SectionMesh, roofed: bool) -> GpuSection {
         assert!(mesh.studs.len() < 1 << STUD_INDEX_BITS, "too many studs");
         let quads = self.storage("section quads", bytemuck::cast_slice(&mesh.quads));
         let studs = self.storage("section studs", bytemuck::cast_slice(&mesh.studs));
@@ -1655,40 +1707,41 @@ impl Renderer {
         ) -> wgpu::BindingResource<'a> {
             b.as_ref().unwrap_or(empty).as_entire_binding()
         }
-        let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("section"),
-            layout: &self.section_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: or_empty(&quads, &self.empty),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: or_empty(&studs, &self.empty),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: or_empty(&free, &self.empty),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: or_empty(&cables, &self.empty),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::TextureView(
-                        light.as_ref().unwrap_or(&self.daylight),
-                    ),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: wgpu::BindingResource::Sampler(&self.light_sampler),
-                },
-            ],
-        });
+        let bind_in = |light: &wgpu::TextureView| {
+            self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("section"),
+                layout: &self.section_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: or_empty(&quads, &self.empty),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: or_empty(&studs, &self.empty),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: or_empty(&free, &self.empty),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: or_empty(&cables, &self.empty),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(light),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::Sampler(&self.light_sampler),
+                    },
+                ],
+            })
+        };
         GpuSection {
-            bind,
+            bind: bind_in(light.as_ref().unwrap_or(&self.daylight)),
+            roofed: roofed.then(|| bind_in(&self.gloom)),
             free: mesh.free.len() as u32 - mesh.glass_free - mesh.grass_free,
             grass_free: mesh.grass_free,
             glass_free: mesh.glass_free,
@@ -1696,6 +1749,7 @@ impl Renderer {
             glass_cables: mesh.glass_cables,
             quads: mesh.quads.len() as u32 - mesh.clear_quads,
             studs: mesh.studs.len() as u32 - mesh.clear_studs,
+            faces: mesh.faces,
             clear_quads: mesh.clear_quads - mesh.glass_quads,
             clear_studs: mesh.clear_studs - mesh.glass_studs,
             glass_quads: mesh.glass_quads,
@@ -1901,7 +1955,7 @@ impl Renderer {
 
     pub fn upload_lod(&mut self, key: LodKey, lod: &LodMesh) {
         self.far_lights.upload(&self.device, key, &lod.lights);
-        let mut gpu = self.gpu_section(&lod.mesh);
+        let mut gpu = self.gpu_section_in(&lod.mesh, key.layer == realms::Layer::Hell);
         // Its water (last, see `lod.rs`) is among the opaque quads, and
         // counted by itself to be drawn again.
         gpu.clear_quads = lod.water_quads();
@@ -2058,7 +2112,7 @@ impl Renderer {
             shore: [
                 (superbrick_common::worldgen::SEA_LEVEL as f64 - camera.pos.y) as f32,
                 mist(sky.dir.y, camera.pos.y) * (1.0 - above - below) * rain_mist,
-                (realms::LAVA_LEVEL as f64 - camera.pos.y) as f32,
+                (realms::lava_level(camera.pos.y) as f64 - camera.pos.y) as f32,
                 0.0,
             ],
             realm: [above, below, 0.0, 0.0],
@@ -2121,7 +2175,14 @@ impl Renderer {
             .write_buffer(&self.hud_globals, 0, bytemuck::bytes_of(&hud_globals));
 
         // Offsets are computed in f64 so they're exact before the cast.
-        let draws: Vec<_> = self.sections.iter().collect();
+        // Nearest first: what's behind them (all the caves over and under the
+        // depths, say) needn't be shaded only to be drawn over.
+        let mut draws: Vec<_> = self.sections.iter().collect();
+        let far = |p: &SectionPos| {
+            let mid = p.origin().as_dvec3() + SECTION_SIZE as f64 / 2.0;
+            mid.distance_squared(camera.pos)
+        };
+        draws.sort_by_cached_key(|(p, _)| far(p) as i64);
         // After the sections come the ghost's offset, then the avatars'.
         let ghost_at = draws.len() as u32;
         let avatars_at = ghost_at + self.ghost.is_some() as u32;
@@ -2297,13 +2358,15 @@ impl Renderer {
             pass.set_pipeline(&self.shadow);
             pass.set_bind_group(0, &self.globals_bind, &[]);
             let shadow_frustum = Frustum::new(shadow_proj);
+            // (In the depths there's no sun.)
+            let sunlit = sun != Vec3::ZERO;
             let casts = |o: &[f32; 8], size: f32| {
                 let min = Vec3::new(o[0], o[1], o[2]);
                 shadow_frustum.sees(min, min + Vec3::splat(size))
             };
             let size = (SECTION_SIZE + MAX_BRICK_EXTENT) as f32;
             for (i, (_, section)) in draws.iter().enumerate() {
-                if section.quads == 0 || !casts(&offsets[i], size) {
+                if section.quads == 0 || !sunlit || !casts(&offsets[i], size) {
                     continue;
                 }
                 pass.set_bind_group(1, &section.bind, &[]);
@@ -2318,7 +2381,7 @@ impl Renderer {
             pass.set_pipeline(&self.free_shadow);
             for (i, (_, section)) in draws.iter().enumerate() {
                 let n = section.free_within(&offsets[i], GRASS_SHADOWS);
-                if n == 0 || !casts(&offsets[i], size) {
+                if n == 0 || !sunlit || !casts(&offsets[i], size) {
                     continue;
                 }
                 pass.set_bind_group(1, &section.bind, &[]);
@@ -2398,18 +2461,31 @@ impl Renderer {
                     continue;
                 }
                 pass.set_bind_group(1, &section.bind, &[]);
+                let min = Vec3::from_slice(&offsets[i][..3]);
+                let size = (SECTION_SIZE + MAX_BRICK_EXTENT) as f32;
                 let i = i as u32;
-                pass.draw(0..section.quads * 6, i..i + 1);
+                for run in section.facing(min, min + size) {
+                    pass.draw(run.start * 6..run.end * 6, i..i + 1);
+                }
             }
-            for (i, (_, _, lod, extent)) in lods.iter().enumerate() {
+            let mut near_first: Vec<usize> = (0..lods.len()).collect();
+            near_first.sort_by_cached_key(|&i| {
+                let (origin, _, _, extent) = lods[i];
+                let off = (*origin + *extent / 2.0 - camera.pos) * DVec3::new(1.0, 0.0, 1.0);
+                off.length() as i64
+            });
+            for i in near_first {
+                let (_, _, lod, extent) = lods[i];
                 let o = &offsets[lods_at as usize + i];
                 let min = Vec3::new(o[0], o[1], o[2]);
                 if !frustum.sees(min - waves, min + extent.as_vec3() + waves) {
                     continue;
                 }
-                pass.set_bind_group(1, &lod.bind, &[]);
+                pass.set_bind_group(1, lod.bind_from(camera.pos.y), &[]);
                 let i = lods_at + i as u32;
-                pass.draw(0..lod.quads * 6, i..i + 1);
+                for run in lod.facing(min, min + extent.as_vec3()) {
+                    pass.draw(run.start * 6..run.end * 6, i..i + 1);
+                }
             }
 
             if let Some((_, bits)) = &self.particles {
@@ -2650,7 +2726,7 @@ impl Renderer {
             pass.set_pipeline(&self.far_water_pipeline);
             for i in far_water {
                 let lod = &lods[i as usize].2;
-                pass.set_bind_group(1, &lod.bind, &[]);
+                pass.set_bind_group(1, lod.bind_from(camera.pos.y), &[]);
                 let (from, i) = ((lod.quads - lod.clear_quads) * 6, lods_at + i);
                 pass.draw(from..lod.quads * 6, i..i + 1);
             }
