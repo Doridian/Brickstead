@@ -920,6 +920,7 @@ mod tests {
             id: id.clone(),
             name: "Ours".into(),
             seed: 3,
+            played: None,
         };
         let mut host = Session::singleplayer(&world);
         assert_eq!(host.lan(), Some(None));

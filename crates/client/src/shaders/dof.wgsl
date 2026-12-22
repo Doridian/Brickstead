@@ -18,6 +18,8 @@ const DOF_FROM = 900.0;
 const DOF_TO = 4500.0;
 const DOF_WIDEST = 3.2;
 const DOF_TAPS = 22;
+// How soft at least the blend into far terrain is.
+const BLEND_SOFT = 0.45;
 
 // How soft (0 to 1) what's at depth `d` of pixel `px` is, or the water in
 // front of it: that's what's looked at, not what's deep behind it.
@@ -28,7 +30,13 @@ fn softness(px: vec2<i32>, d: f32) -> f32 {
     }
     let uv = (vec2<f32>(px) + 0.5) / g.screen.xy;
     let p = g.inv_view_proj * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);
-    return min(water, smoothstep(DOF_FROM, DOF_TO, length(p.xyz / p.w)));
+    let rel = p.xyz / p.w;
+    // Where full detail gives way to far terrain, pixel by pixel, soft
+    // enough that the pixels don't show.
+    let band = smoothstep(0.93 * g.lod_fade.x, g.lod_fade.x, length(rel.xz))
+        * (1.0 - smoothstep(g.lod_fade.y, 1.12 * g.lod_fade.y, length(rel.xz)));
+    let own = max(smoothstep(DOF_FROM, DOF_TO, length(rel)), BLEND_SOFT * band * g.lod_fade.z);
+    return min(max(water, select(0.0, own, water >= 0.999)), own);
 }
 
 @fragment

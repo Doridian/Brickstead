@@ -26,38 +26,68 @@
         ];
     in
     {
-      packages = forAll (pkgs: {
-        # The game (client with its server built in), native.
-        default = pkgs.rustPlatform.buildRustPackage {
-          pname = "superbrick";
-          version = "0.1.0";
-          src = ./.;
-          cargoLock.lockFile = ./Cargo.lock;
-          cargoBuildFlags = [
-            "--package"
-            "superbrick-client"
-          ];
-          # cpal (sound) links ALSA, gilrs (gamepads) libudev; saves are
-          # compressed with zstd; HTTPS (to the master server) uses AWS-LC,
-          # which nixpkgs has Rust packages take from the system.
-          nativeBuildInputs = with pkgs; [
-            pkg-config
-            makeWrapper
-          ];
-          buildInputs = with pkgs; [
-            alsa-lib
-            aws-lc
-            udev
-            zstd
-          ];
-          # Tested by the Rust check.
-          doCheck = false;
-          postFixup = ''
-            wrapProgram $out/bin/superbrick \
-              --prefix LD_LIBRARY_PATH : ${pkgs.lib.makeLibraryPath (runtimeLibs pkgs)}
-          '';
-        };
-      });
+      packages = forAll (
+        pkgs:
+        let
+          # One of the servers: nothing to see or hear, so few libraries.
+          server =
+            name:
+            pkgs.rustPlatform.buildRustPackage {
+              pname = name;
+              version = "0.1.0";
+              src = ./.;
+              cargoLock.lockFile = ./Cargo.lock;
+              cargoBuildFlags = [
+                "--package"
+                name
+              ];
+              nativeBuildInputs = [ pkgs.pkg-config ];
+              buildInputs = with pkgs; [
+                aws-lc
+                sqlite
+                zstd
+              ];
+              doCheck = false;
+              meta.mainProgram = name;
+            };
+        in
+        {
+          # A world to join, and the master server (accounts and the public
+          # list).
+          server = server "superbrick-server";
+          master = server "superbrick-master";
+          # The game (client with its server built in), native.
+          default = pkgs.rustPlatform.buildRustPackage {
+            pname = "superbrick";
+            version = "0.1.0";
+            src = ./.;
+            cargoLock.lockFile = ./Cargo.lock;
+            cargoBuildFlags = [
+              "--package"
+              "superbrick-client"
+            ];
+            # cpal (sound) links ALSA, gilrs (gamepads) libudev; saves are
+            # compressed with zstd; HTTPS (to the master server) uses AWS-LC,
+            # which nixpkgs has Rust packages take from the system.
+            nativeBuildInputs = with pkgs; [
+              pkg-config
+              makeWrapper
+            ];
+            buildInputs = with pkgs; [
+              alsa-lib
+              aws-lc
+              udev
+              zstd
+            ];
+            # Tested by the Rust check.
+            doCheck = false;
+            postFixup = ''
+              wrapProgram $out/bin/superbrick \
+                --prefix LD_LIBRARY_PATH : ${pkgs.lib.makeLibraryPath (runtimeLibs pkgs)}
+            '';
+          };
+        }
+      );
 
       devShells = forAll (pkgs: {
         default = pkgs.mkShell {

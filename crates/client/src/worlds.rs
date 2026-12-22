@@ -16,6 +16,21 @@ pub struct WorldInfo {
     pub id: String,
     pub name: String,
     pub seed: u64,
+    /// When it was last played (seconds since 1970), if that's known.
+    pub played: Option<u64>,
+}
+
+/// How long ago `then` was at `now` (seconds), in words.
+pub fn ago(then: u64, now: u64) -> String {
+    let secs = now.saturating_sub(then);
+    let (n, unit) = match secs {
+        0..60 => return "just now".into(),
+        60..3600 => (secs / 60, "minute"),
+        3600..86_400 => (secs / 3600, "hour"),
+        86_400..2_592_000 => (secs / 86_400, "day"),
+        _ => (secs / 2_592_000, "month"),
+    };
+    format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" })
 }
 
 /// The file in a world's folder that names it.
@@ -48,6 +63,7 @@ pub fn parse(id: &str, meta: Option<&str>) -> Option<WorldInfo> {
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| format!("Seed {seed}")),
         seed,
+        played: None,
     })
 }
 
@@ -90,12 +106,13 @@ pub fn clean_name(name: &str) -> String {
         .collect()
 }
 
-/// Worlds by name, then folder.
+/// Worlds by when they were last played, the latest first, then by name and
+/// folder.
 fn sorted(mut list: Vec<WorldInfo>) -> Vec<WorldInfo> {
     list.sort_by(|a, b| {
-        a.name
-            .to_lowercase()
-            .cmp(&b.name.to_lowercase())
+        b.played
+            .cmp(&a.played)
+            .then(a.name.to_lowercase().cmp(&b.name.to_lowercase()))
             .then(a.id.cmp(&b.id))
     });
     list
@@ -141,7 +158,13 @@ mod store {
                 .filter_map(|e| {
                     let id = e.file_name().to_string_lossy().into_owned();
                     let meta = std::fs::read_to_string(e.path().join(META)).ok();
-                    parse(&id, meta.as_deref())
+                    let mut world = parse(&id, meta.as_deref())?;
+                    // The clock's saved whenever a world is.
+                    let clock = std::fs::metadata(e.path().join("clock.bin"));
+                    let saved = clock.and_then(|m| m.modified()).ok();
+                    let at = saved.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+                    world.played = at.map(|d| d.as_secs());
+                    Some(world)
                 })
                 .collect();
             self.list = sorted(list);
@@ -158,6 +181,7 @@ mod store {
                 id,
                 name: name.to_string(),
                 seed,
+                played: None,
             })
         }
 
@@ -359,6 +383,7 @@ export async function worlds_delete(id) {
                 id: id.clone(),
                 name: name.to_string(),
                 seed,
+                played: None,
             };
             let text = meta(name, seed);
             // Listed at once, so it's there to play while it's written.
@@ -497,6 +522,25 @@ mod tests {
         let renamed = parse("seed-7", Some("name=Castle\n")).unwrap();
         assert_eq!((renamed.name.as_str(), renamed.seed), ("Castle", 7));
         assert!(parse("junk", None).is_none());
+    }
+
+    #[test]
+    fn the_last_played_comes_first() {
+        let world = |name: &str, played| WorldInfo {
+            played,
+            ..parse(name, Some(&meta(name, 1))).unwrap()
+        };
+        let list = vec![
+            world("a", None),
+            world("c", Some(5)),
+            world("b", Some(9)),
+            world("B2", None),
+        ];
+        let names: Vec<String> = sorted(list).into_iter().map(|w| w.name).collect();
+        assert_eq!(names, ["b", "c", "a", "B2"]);
+        assert_eq!(ago(100, 130), "just now");
+        assert_eq!(ago(0, 3600), "1 hour ago");
+        assert_eq!(ago(0, 86_400 * 3), "3 days ago");
     }
 
     #[test]

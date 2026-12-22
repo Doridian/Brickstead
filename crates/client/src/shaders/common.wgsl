@@ -744,7 +744,9 @@ fn blended_out(side: f32, rel: vec3<f32>, pix: vec2<f32>) -> bool {
     if side == 0.0 || g.lod_fade.z == 0.0 {
         return false;
     }
-    let t = clamp((length(rel.xz) - g.lod_fade.x) / (g.lod_fade.y - g.lod_fade.x), 0.0, 1.0);
+    // (Under 0 before the band: far terrain, coarser than what it stands in
+    // for, would show round it there.)
+    let t = (length(rel.xz) - g.lod_fade.x) / (g.lod_fade.y - g.lod_fade.x);
     // Interleaved gradient noise: a fine, even dither.
     let n = fract(52.9829189 * fract(dot(pix, vec2(0.06711056, 0.00583715))));
     if side > 0.0 {

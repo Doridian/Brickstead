@@ -47,6 +47,8 @@ In the server's console, or in the chat as an op (start with `op NAME` in the co
 
 To skip the menu: natively `SUPERBRICK_CONNECT=https://localhost:4433 cargo run`, in the browser `?connect=https://localhost:4433&hash=<hash>`, with the certificate hash the server prints (also in `cert-hash` in the world folder; it changes every 10 days). Browsers need that hash for servers that aren't public.
 
+With Nix, `nix run .#server -- ...` and `nix run .#master -- ...` run the two servers without a checkout's toolchain.
+
 The master server: `cargo run -p superbrick-master -- --origin https://HOST [--listen 127.0.0.1:8080] [--data DIR] [--behind-proxy]`. Put a proxy in front of it that serves `https://HOST`, and give `--behind-proxy` if that sets `X-Forwarded-For`. Passkeys are tied to the host for good, so choose one to keep, and back up the data folder. To try it out, `--origin http://localhost:8080 --private-servers` needs no proxy. Build the game with `SUPERBRICK_MASTER=https://HOST` to have it, and its servers, use that one unless told otherwise.
 
 Singleplayer worlds are saved in folders under `saves` in the working directory (override it with `SUPERBRICK_SAVES`); in the browser, in its origin-private file system. A world's name and seed are in `world.txt` in its folder (a folder without one, like the older `seed-<n>`, is the world with seed n). The servers you know are kept in `saves/servers.json`, and your name and account in `saves/profile.json`.

@@ -713,7 +713,12 @@ impl Menu {
                     .iter()
                     .map(|w| {
                         let picked = self.selected.as_ref() == Some(&w.id);
-                        (w.name.clone(), format!("seed {}", w.seed), picked)
+                        let when = match w.played {
+                            _ if picked => format!("seed {}", w.seed),
+                            Some(at) => worlds::ago(at, superbrick_common::master::now()),
+                            None => format!("seed {}", w.seed),
+                        };
+                        (w.name.clone(), when, picked)
                     })
                     .collect();
                 table.draw(&mut out, &mut hits, &mut y, ROWS, self.scroll, &rows, empty);
