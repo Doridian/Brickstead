@@ -928,6 +928,13 @@ impl Figure {
                     let out = (-side * self.aside).max(0.0);
                     let up = x(reach).slerp(chest * z(side * 0.9) * x(1.25), 0.9 * out);
                     let free = free.slerp(up, self.climbing * stand);
+                    // Looking at the compass in its hand.
+                    let looks = self.at.holding == Holding::Compass && side > 0.0;
+                    let free = if looks && !self.at.seated {
+                        free.slerp(z(-0.3) * x(1.05), 1.0 - flat)
+                    } else {
+                        free
+                    };
                     let free = free.slerp(z(side * -0.1) * x(1.9), self.gliding * stand);
                     if let Holding::Hook(Some(to)) = self.at.holding
                         && side > 0.0

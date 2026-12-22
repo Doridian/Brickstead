@@ -142,6 +142,8 @@ pub enum Holding {
     /// The same with climbing claws, and with gecko gloves.
     Claws(Option<DVec3>),
     Gloves(Option<DVec3>),
+    /// A compass, held up to look at.
+    Compass,
     /// A grappling hook, and what it has caught on.
     Hook(Option<DVec3>),
     /// A glider, and whether it's spread.
@@ -779,6 +781,7 @@ mod tests {
             ClientMsg::Hold(Holding::Glider(true)),
             ClientMsg::Hold(Holding::Gloves(Some(DVec3::X))),
             ClientMsg::Pose(Posture::Prone),
+            ClientMsg::Hold(Holding::Compass),
         ];
         for m in client {
             assert_eq!(from_wire::<ClientMsg>(&to_wire(&m)).unwrap(), m);

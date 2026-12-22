@@ -2222,6 +2222,25 @@ fn gecko_gloves() -> BrickShape {
     tool("gecko_gloves", (2 * S, 2 * B, 2 * S), parts)
 }
 
+/// A compass lying on its back: a round case with its needle, and the
+/// altimeter's window below.
+fn compass() -> BrickShape {
+    let parts = vec![
+        (bx(5, 0, 0, 15, 5, 14), c::GOLD),
+        (bx(3, 0, 2, 17, 5, 12), c::GOLD),
+        (bx(2, 0, 14, 18, 5, 20), c::DARK_GREY),
+        (bx(6, 5, 1, 14, 6, 13), c::BLACK),
+        (bx(4, 5, 3, 16, 6, 11), c::BLACK),
+        (bx(9, 6, 2, 11, 7, 7), c::RED),
+        (bx(9, 6, 7, 11, 7, 12), c::WHITE),
+        (bx(4, 5, 15, 16, 6, 19), c::BLACK),
+        (bx(6, 6, 16, 7, 7, 18), c::LAMP),
+        (bx(8, 6, 16, 10, 7, 18), c::LAMP),
+        (bx(11, 6, 16, 13, 7, 18), c::LAMP),
+    ];
+    tool("compass", (2 * S, 8, 2 * S), parts)
+}
+
 /// A grappling hook standing on its coil of rope.
 fn grappling_hook() -> BrickShape {
     let mut parts = vec![
@@ -2419,6 +2438,7 @@ pub fn all() -> Vec<BrickShape> {
         glider(),
         climbing_claws(),
         gecko_gloves(),
+        compass(),
     ]
 }
 

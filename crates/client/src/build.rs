@@ -136,6 +136,33 @@ const PAGES: [[(&str, Colour); 8]; 10] = {
             ("gecko_gloves", DARK_GREY),
             ("grappling_hook", DARK_GREY),
             ("glider", DARK_GREY),
+            ("compass", DARK_GREY),
+            ("lamp_post", DARK_GREY),
+            ("brick_1x2", ROCK),
+        ],
+    ]
+};
+/// The page of tools (the last) as it was handed out before: whoever still
+/// has it so gets it as it is now, with what's come since.
+const TOOLS_BEFORE: [[(&str, Colour); 8]; 2] = {
+    use superbrick_common::colour::*;
+    [
+        [
+            ("ice_picks", DARK_GREY),
+            ("grappling_hook", DARK_GREY),
+            ("glider", DARK_GREY),
+            ("rope_spool", TAN),
+            ("lamp_post", DARK_GREY),
+            ("fence_1x4", REDDISH_BROWN),
+            ("plate_2x4", PLANKS),
+            ("brick_1x2", ROCK),
+        ],
+        [
+            ("ice_picks", DARK_GREY),
+            ("climbing_claws", DARK_GREY),
+            ("gecko_gloves", DARK_GREY),
+            ("grappling_hook", DARK_GREY),
+            ("glider", DARK_GREY),
             ("rope_spool", TAN),
             ("lamp_post", DARK_GREY),
             ("brick_1x2", ROCK),
@@ -267,6 +294,12 @@ impl Builder {
     /// start.
     pub fn restore(&mut self, reg: &ShapeRegistry, kept: &Hotbar) {
         let fresh = Self::new(reg);
+        let as_it_was = |page: &[(String, u16)]| {
+            TOOLS_BEFORE.iter().any(|old| {
+                let old = old.iter().map(|&(name, colour)| (name, colour.0));
+                old.eq(page.iter().map(|(name, colour)| (name.as_str(), *colour)))
+            })
+        };
         self.pages = fresh
             .pages
             .iter()
@@ -277,6 +310,7 @@ impl Builder {
                     .map(|(i, &slot)| {
                         kept.pages
                             .get(p)
+                            .filter(|k| p + 1 < PAGES.len() || !as_it_was(k))
                             .and_then(|k| k.get(i))
                             .and_then(|(name, colour)| {
                                 let shape = reg.by_name(name)?;
@@ -789,6 +823,19 @@ mod tests {
         back.page_back();
         back.key(KeyCode::Digit1);
         assert_eq!(back.tool(&reg), Some(Tool::Picks));
+
+        // The tools' page as it was handed out before gets the new ones;
+        // once it's been changed it's left alone.
+        for before in TOOLS_BEFORE {
+            let mut old = kept.clone();
+            let page = before.map(|(name, colour)| (name.to_string(), colour.0));
+            *old.pages.last_mut().unwrap() = page.to_vec();
+            back.restore(&reg, &old);
+            assert_eq!(back.kept(&reg), kept);
+            old.pages.last_mut().unwrap()[7].0 = "brick_2x2".into();
+            back.restore(&reg, &old);
+            assert_eq!(back.kept(&reg), old);
+        }
 
         // A shape that's gone is as it starts.
         let mut odd = kept.clone();
