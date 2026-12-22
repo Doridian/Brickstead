@@ -65,7 +65,12 @@ pub struct View {
     /// Seconds, for the rain to fall by.
     pub secs: f64,
     /// How far (units) the snow has fallen and been blown.
-    pub snowed: [f64; 2],
+    /// East and south.
+    pub snowed: [f64; 3],
+    /// The wind that blows it, in units a second along x and z.
+    pub blows: [f32; 2],
+    /// How hard a gust is on, 0 to 1.
+    pub gust: f32,
     /// How wet the ground is, 0 to 1.
     pub wet: f32,
     /// How hard a snowstorm blows here, 0 to 1.
@@ -109,7 +114,12 @@ pub struct WeatherState {
     tops_now: Option<(DVec3, Vec<f32>)>,
     roofs_in: f64,
     secs: f64,
-    snowed: [f64; 2],
+    snowed: [f64; 3],
+    gust: f32,
+    /// How shut in the player is, 0 to 1: as last looked, and easing over
+    /// to that; and seconds until the next look.
+    shut: [f32; 2],
+    shut_in: f64,
     wet: Option<f64>,
     /// How hard sand, and embers, blow and how much ash falls, eased.
     grits: Option<[f32; 3]>,
@@ -126,6 +136,45 @@ fn blown(here: [f32; 4], much: f32, hard: f32) -> [f32; 4] {
 /// storm).
 fn blizzard([_, rain, snow, storm]: [f32; 4]) -> f32 {
     rain * storm * smoothstep(0.3, 0.8, snow as f64) as f32
+}
+
+/// Something that goes from one number (0 to 1) to another by chance, one
+/// for each 1 of `t`. `which` of them: they're all different.
+fn wander(t: f64, which: u64) -> f64 {
+    let at = |i: f64| {
+        let h = (i as i64 as u64 ^ which << 40).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let h = (h ^ h >> 29).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        (h >> 40) as f64 / (1u64 << 24) as f64
+    };
+    let (i, f) = (t.floor(), t.fract());
+    let f = f * f * (3.0 - 2.0 * f);
+    at(i) + (at(i + 1.0) - at(i)) * f
+}
+
+/// How hard a gust is on after `secs`, 0 to 1: mostly it's lighter, and now
+/// and then it's hard.
+fn gusting(secs: f64) -> f64 {
+    let slow = wander(secs / 5.0, 1);
+    let quick = wander(secs / 1.3, 2);
+    smoothstep(0.25, 0.85, 0.65 * slow + 0.35 * quick)
+}
+
+/// How far off (units) walls still shut one in.
+const WALLS: f64 = 700.0;
+
+/// How shut in one is at `at`, 0 to 1: by how many ways out there are.
+fn shut_in(reg: &ShapeRegistry, world: &World, at: DVec3) -> f32 {
+    let firm =
+        |b: &superbrick_common::world::Brick| reg.get(b.kind.shape).is_some_and(|s| !s.is_soft());
+    let mut hits = 0;
+    for i in 0..16 {
+        // Level all round, and up all round.
+        let turn = (i as f64 + 0.3) * std::f64::consts::TAU / 8.0;
+        let up: f64 = if i < 8 { 0.08 } else { 1.0 };
+        let dir = DVec3::new(turn.cos(), up, turn.sin()).normalize();
+        hits += world.raycast_by(reg, at, dir, WALLS, firm).is_some() as u32;
+    }
+    smoothstep(0.55, 0.95, hits as f64 / 16.0) as f32
 }
 
 fn smoothstep(e0: f64, e1: f64, x: f64) -> f64 {
@@ -159,7 +208,10 @@ impl WeatherState {
             tops_now: None,
             roofs_in: 0.0,
             secs: 0.0,
-            snowed: [0.0; 2],
+            snowed: [0.0; 3],
+            gust: 0.0,
+            shut: [0.0; 2],
+            shut_in: 0.0,
             wet: None,
             grits: None,
             peaks: Default::default(),
@@ -268,7 +320,14 @@ impl WeatherState {
         // Embers go up instead.
         let down = if grit == Grit::Ember { -0.9 } else { 1.0 };
         self.snowed[0] += down * dt * crate::sky_gpu::SNOW_SPEED * (1.0 + 1.4 * b);
-        self.snowed[1] += dt * weather::WIND.0 * (0.6 + 3.6 * b);
+        // In a storm it comes in gusts, from one side and then another.
+        let gust = gusting(self.secs);
+        self.gust = gust as f32;
+        let speed = weather::WIND.0 * (0.6 + b * (1.0 + 5.4 * gust));
+        let turn = b * 2.4 * (wander(self.secs / 11.0, 5) - 0.5);
+        let blows = [speed * turn.cos(), speed * turn.sin()];
+        self.snowed[1] += dt * blows[0];
+        self.snowed[2] += dt * blows[1];
         let rain = (dry[1] * (1.0 - dry[2])).clamp(0.0, 1.0) as f64;
         let wet = self.wet.unwrap_or(rain.min(1.0 / SOAK) * SOAK);
         let wet = (wet + dt * (rain / SOAK - (1.0 - rain) / DRY)).clamp(0.0, 1.0);
@@ -277,6 +336,12 @@ impl WeatherState {
         if roofs.is_some() {
             self.tops_now.clone_from(&roofs);
         }
+        self.shut_in -= dt;
+        if self.shut_in < 0.0 {
+            self.shut_in = 0.25;
+            self.shut[0] = world.map_or(0.0, |(reg, w)| shut_in(reg, w, cam));
+        }
+        self.shut[1] += (self.shut[0] - self.shut[1]) * (1.0 - (-dt / 0.3).exp()) as f32;
         self.muffled += (self.roofed - self.muffled) * (1.0 - (-dt / 0.4).exp()) as f32;
         let mut lightning = self.storm.seen(cam);
         lightning.light *= left;
@@ -290,6 +355,8 @@ impl WeatherState {
                 roofs,
                 secs: self.secs,
                 snowed: self.snowed,
+                blows: blows.map(|v| v as f32),
+                gust: self.gust,
                 // (It's the land that's wet: not what's up in the realms.)
                 wet: wet as f32 * left,
                 blizzard,
@@ -322,12 +389,22 @@ impl WeatherState {
         // Even a little snow in it is seen as snow.
         let wet = rain * (1.0 - smoothstep(0.1, 0.5, snow as f64) as f32);
         let white = rain - wet;
-        let out = 1.0 - self.muffled;
+        let shut = self.shut[1];
+        let out = 1.0 - self.muffled.max(shut);
+        // Gusts are heard.
+        let blows = blizzard(here) * (1.2 * self.gust - 0.4);
         mix[Ambience::Patter as usize] += wet.sqrt() * (0.05 + 0.65 * out);
         mix[Ambience::Downpour as usize] += wet * wet * (0.15 + 0.85 * out);
-        mix[Ambience::Roof as usize] += wet * 0.9 * self.muffled;
-        mix[Ambience::Wind as usize] +=
-            (0.6 * white + 0.7 * storm + 0.12 * wet).min(1.0) * (0.35 + 0.65 * out);
+        mix[Ambience::Roof as usize] += wet * self.muffled * (0.7 - 0.25 * shut);
+        mix[Ambience::Wind as usize] += ((0.6 * white + 0.7 * storm + 0.12 * wet).min(1.0) + blows)
+            .max(0.0)
+            * (0.25 + 0.75 * out);
+    }
+
+    /// How shut in the player is, 0 to 1: walls and a roof all round keep
+    /// sound out.
+    pub fn shut_in(&self) -> f32 {
+        self.shut[1]
     }
 
     /// How much of what's overhead is roof, 0 to 1.
@@ -550,7 +627,9 @@ pub fn firelight(mut sky: crate::sky::Sky, view: &View) -> crate::sky::Sky {
         return sky;
     }
     let t = view.secs as f32;
-    let flicker = 1.0 + 0.10 * (t * 2.3).sin() * (t * 3.7).cos() + 0.05 * (t * 9.1).sin();
+    // (And it flares up as gusts fan it.)
+    let flicker =
+        0.8 + 0.7 * view.gust + 0.10 * (t * 2.3).sin() * (t * 3.7).cos() + 0.05 * (t * 9.1).sin();
     let glow = Vec3::new(0.36, 0.065, 0.010) * flicker;
     sky.colour = sky.colour.lerp(glow, 0.9 * view.blizzard);
     sky.ambient *= 1.0 + 0.25 * view.blizzard * flicker;
@@ -641,6 +720,16 @@ mod tests {
         );
     }
 
+    /// Storms come in gusts: slack at times, hard at others, never all at
+    /// once.
+    #[test]
+    fn storms_come_in_gusts() {
+        let all: Vec<f64> = (0..6000).map(|i| gusting(i as f64 * 0.05)).collect();
+        let part = |f: fn(f64) -> bool| all.iter().filter(|&&g| f(g)).count() as f64 / 6000.0;
+        assert!(part(|g| g < 0.2) > 0.1 && part(|g| g > 0.8) > 0.05);
+        assert!(all.windows(2).all(|w| (w[1] - w[0]).abs() < 0.12));
+    }
+
     /// In a storm, lightning strikes before long, and its thunder follows
     /// later the further it struck.
     #[test]
@@ -698,7 +787,7 @@ mod tests {
         }
         w.muffled = 1.0;
         let [patter, pour, roof, _] = heard(&w, [1.0, 1.0, 0.0, 0.0]);
-        assert!(patter < 0.2 && pour < 0.4 && roof > 0.8);
+        assert!(patter < 0.2 && pour < 0.4 && roof > 0.6);
         assert_eq!(heard(&w, [0.0; 4]), [0.0; 4]);
     }
 

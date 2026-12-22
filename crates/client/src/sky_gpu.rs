@@ -7,7 +7,7 @@ use crate::weather::{ROOF_CELLS, View};
 /// Most drops or flakes at once, in the heaviest rain, and how many more in
 /// a snowstorm.
 pub const MAX_DROPS: u32 = 14_000;
-const STORM_DROPS: u32 = 16_000;
+const STORM_DROPS: u32 = 26_000;
 /// Splashes at once in the heaviest rain (gone as quickly as they come).
 const SPLASHES: u32 = 2_600;
 /// The box rain and snow fall in, around the camera (units).

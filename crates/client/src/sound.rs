@@ -224,6 +224,17 @@ impl Sound {
     }
 }
 
+impl Sound {
+    /// Whether it's heard from outdoors: dully, from in a house.
+    fn outside(self) -> bool {
+        self.wild()
+            && !matches!(
+                self,
+                Sound::Drip | Sound::Rockfall | Sound::Groan | Sound::Quake
+            )
+    }
+}
+
 /// Sounds that go on for as long as they last.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ambience {
@@ -282,6 +293,20 @@ impl Ambience {
         Self::Heights,
         Self::Underwater,
     ];
+
+    /// Whether it's outdoors: heard dully from in a house.
+    fn outside(self) -> bool {
+        !matches!(
+            self,
+            Self::Roof
+                | Self::Stream
+                | Self::Waterfall
+                | Self::Cave
+                | Self::Depths
+                | Self::Lava
+                | Self::Underwater
+        )
+    }
 
     fn file(self) -> File {
         macro_rules! round {
@@ -449,6 +474,16 @@ struct Voice {
     pan: f32,
     /// Seconds from now.
     delay: f32,
+    /// Heard from outdoors (`Audio::muffle`).
+    outside: bool,
+}
+
+/// The highest pitch (Hz) that comes through from outdoors when one's `much`
+/// (0 to 1) shut in: walls let through the low ones.
+fn cutoff(much: f32) -> f32 {
+    const OPEN: f32 = 18_000.0;
+    const SHUT: f32 = 420.0;
+    OPEN * (SHUT / OPEN).powf(much.clamp(0.0, 1.0))
 }
 
 /// What a clip is known by: where its file is, or its sound for the
@@ -468,6 +503,8 @@ pub struct Audio {
     /// is normal).
     pub volume: f32,
     pub weather: f32,
+    /// How muffled what's outdoors is, 0 to 1.
+    muffled: f32,
     /// Where the player's ears are, and which way is right.
     ear: (DVec3, DVec3),
     /// What's to be unpacked, first come first served, and what's to be
@@ -499,6 +536,7 @@ impl Audio {
             muted,
             volume: 1.0,
             weather: 1.0,
+            muffled: 0.0,
             ear: (DVec3::ZERO, DVec3::X),
             unpack: unpack.collect(),
             waiting: Vec::new(),
@@ -513,6 +551,17 @@ impl Audio {
     /// Where the player hears from: their eyes, turned by `yaw`.
     pub fn hear_from(&mut self, at: DVec3, yaw: f64) {
         self.ear = (at, DVec3::new(yaw.cos(), 0.0, -yaw.sin()));
+    }
+
+    /// Have what's outdoors sound as from indoors, by how `much` (0 to 1)
+    /// the player's shut in. Called each frame.
+    pub fn muffle(&mut self, much: f32) {
+        if (much - self.muffled).abs() > 0.004 {
+            self.muffled = much;
+            if let Some(out) = &mut self.out {
+                out.muffle(cutoff(much));
+            }
+        }
     }
 
     /// Have each ambience go on at these volumes (1 is normal), easing over
@@ -637,6 +686,7 @@ impl Audio {
             pitch: 1.0,
             pan,
             delay: 0.0,
+            outside: sound.outside(),
         };
         let takes = sound.takes();
         let Some(&first) = takes.first() else {
@@ -694,7 +744,7 @@ mod output {
 
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
-    use super::{AMBIENCES, Clip, EASE, Key, MAX_VOICES, Mix, Voice};
+    use super::{AMBIENCES, Ambience, Clip, EASE, Key, MAX_VOICES, Mix, Voice};
 
     /// A clip on its way through the speakers.
     pub(super) struct Running {
@@ -705,6 +755,7 @@ mod output {
         step: f64,
         /// Left and right.
         gains: [f32; 2],
+        outside: bool,
     }
 
     impl Running {
@@ -715,6 +766,7 @@ mod output {
                 at: -(voice.delay * clip.rate) as f64,
                 step: step * voice.pitch as f64,
                 gains: [side(-voice.pan), side(voice.pan)],
+                outside: voice.outside,
                 clip,
             }
         }
@@ -752,21 +804,30 @@ mod output {
 
     /// What's playing.
     #[derive(Default)]
-    struct Playing {
-        voices: Vec<Running>,
+    pub(super) struct Playing {
+        pub(super) voices: Vec<Running>,
         rounds: [Option<Running>; AMBIENCES],
         volume: Mix,
         wanted: Mix,
+        /// How much of the way to what's outdoors its muffled sound goes in
+        /// a moment (0, as at first, for not muffled), and where it is:
+        /// twice over, left and right.
+        pub(super) through: f32,
+        muffled: [[f32; 2]; 2],
     }
 
     impl Playing {
         /// The next moment, left and right. `ease`: how far a volume may
         /// move in it.
-        fn next(&mut self, ease: f32) -> [f32; 2] {
-            let mut out = [0.0; 2];
+        pub(super) fn next(&mut self, ease: f32) -> [f32; 2] {
+            // What's indoors, and outdoors.
+            let mut out = [[0.0; 2]; 2];
+            let mut add = |outside: bool, v: f32, [l, r]: [f32; 2]| {
+                let to: &mut [f32; 2] = &mut out[outside as usize];
+                *to = [to[0] + v * l, to[1] + v * r];
+            };
             for v in &mut self.voices {
-                let [l, r] = v.next(false);
-                out = [out[0] + l, out[1] + r];
+                add(v.outside, 1.0, v.next(false));
             }
             for (i, round) in self.rounds.iter_mut().enumerate() {
                 let Some(round) = round else {
@@ -775,11 +836,19 @@ mod output {
                 let v = &mut self.volume[i];
                 *v += (self.wanted[i] - *v).clamp(-ease, ease);
                 if *v > 0.0 {
-                    let [l, r] = round.next(true);
-                    out = [out[0] + *v * l, out[1] + *v * r];
+                    add(round.outside, *v, round.next(true));
                 }
             }
-            out.map(|v| v.clamp(-1.0, 1.0))
+            let [near, mut far] = out;
+            if self.through > 0.0 {
+                for past in &mut self.muffled {
+                    for (past, far) in past.iter_mut().zip(&mut far) {
+                        *past += (*far - *past) * self.through;
+                        *far = *past;
+                    }
+                }
+            }
+            [near[0] + far[0], near[1] + far[1]].map(|v| v.clamp(-1.0, 1.0))
         }
     }
 
@@ -913,6 +982,7 @@ mod output {
                 pitch: 1.0,
                 pan: 0.0,
                 delay: 0.0,
+                outside: Ambience::ALL[i].outside(),
             };
             let running = Running::new(clip.clone(), self.rate, voice);
             let mut playing = self.voices.lock().unwrap();
@@ -932,6 +1002,12 @@ mod output {
         pub fn set_ambience(&mut self, volumes: Mix) {
             self.voices.lock().unwrap().wanted = volumes;
         }
+
+        /// Let only what's lower than `hz` through from outdoors.
+        pub fn muffle(&mut self, hz: f32) {
+            let through = 1.0 - (-std::f32::consts::TAU * hz / self.rate).exp();
+            self.voices.lock().unwrap().through = through;
+        }
     }
 }
 
@@ -942,13 +1018,17 @@ mod output {
 
     use wasm_bindgen::JsValue;
 
-    use super::{AMBIENCES, Clip, EASE, Key, Mix, Voice};
+    use super::{AMBIENCES, Ambience, Clip, EASE, Key, Mix, Voice};
 
     /// Browsers only let audio start after a click or key press, so the
     /// context is made at the first `wake`.
     #[derive(Default)]
     pub struct Output {
         ctx: RefCell<Option<web_sys::AudioContext>>,
+        /// What's outdoors goes through this.
+        muffle: RefCell<Option<web_sys::BiquadFilterNode>>,
+        /// What it's to let through, if that's been said.
+        through: Option<f32>,
         clips: HashMap<Key, web_sys::AudioBuffer>,
         /// The ambiences going round, and how loud each is.
         rounds: [Option<(web_sys::AudioBufferSourceNode, web_sys::GainNode)>; AMBIENCES],
@@ -967,13 +1047,41 @@ mod output {
             let mut ctx = self.ctx.borrow_mut();
             match &*ctx {
                 None => match web_sys::AudioContext::new() {
-                    Ok(c) => *ctx = Some(c),
+                    Ok(c) => {
+                        let make = || -> Result<_, JsValue> {
+                            let f = c.create_biquad_filter()?;
+                            f.set_type(web_sys::BiquadFilterType::Lowpass);
+                            f.frequency()
+                                .set_value(self.through.unwrap_or(super::cutoff(0.0)));
+                            f.q().set_value(0.0);
+                            f.connect_with_audio_node(&c.destination())?;
+                            Ok(f)
+                        };
+                        *self.muffle.borrow_mut() = make().ok();
+                        *ctx = Some(c)
+                    }
                     Err(e) => log::warn!("audio: {e:?}"),
                 },
                 Some(c) if c.state() == web_sys::AudioContextState::Suspended => {
                     let _ = c.resume();
                 }
                 Some(_) => {}
+            }
+        }
+
+        /// Where a sound goes from its own controls.
+        fn to(&self, ctx: &web_sys::AudioContext, outside: bool) -> web_sys::AudioNode {
+            match &*self.muffle.borrow() {
+                Some(f) if outside => f.clone().into(),
+                _ => ctx.destination().into(),
+            }
+        }
+
+        /// Let only what's lower than `hz` through from outdoors.
+        pub fn muffle(&mut self, hz: f32) {
+            self.through = Some(hz);
+            if let Some(f) = &*self.muffle.borrow() {
+                f.frequency().set_value(hz);
             }
         }
 
@@ -1026,7 +1134,7 @@ mod output {
                 pan.pan().set_value(voice.pan.clamp(-1.0, 1.0));
                 source.connect_with_audio_node(&gain)?;
                 gain.connect_with_audio_node(&pan)?;
-                pan.connect_with_audio_node(&ctx.destination())?;
+                pan.connect_with_audio_node(&self.to(ctx, voice.outside))?;
                 source.start_with_when(ctx.current_time() + voice.delay as f64)?;
                 Ok(())
             };
@@ -1048,7 +1156,7 @@ mod output {
                 let gain = ctx.create_gain()?;
                 gain.gain().set_value(0.0);
                 source.connect_with_audio_node(&gain)?;
-                gain.connect_with_audio_node(&ctx.destination())?;
+                gain.connect_with_audio_node(&self.to(ctx, Ambience::ALL[i].outside()))?;
                 source.start()?;
                 Ok((source, gain))
             };
@@ -1196,6 +1304,36 @@ mod tests {
         }
     }
 
+    /// From in a house, high sounds outdoors are all but gone and low ones
+    /// aren't; what's in it too is as ever.
+    #[test]
+    fn walls_keep_high_sounds_out() {
+        const RATE: f32 = 48_000.0;
+        let loud = |hz: f32, outside: bool, shut: f32| {
+            let wave = |i: usize| (i as f32 * hz / RATE * std::f32::consts::TAU).sin();
+            let clip = std::sync::Arc::new(Clip {
+                channels: 1,
+                rate: RATE,
+                samples: (0..9600).map(|i| (16384.0 * wave(i)) as i16).collect(),
+            });
+            let voice = Voice {
+                volume: 1.0,
+                pitch: 1.0,
+                pan: 0.0,
+                delay: 0.0,
+                outside,
+            };
+            let mut p = output::Playing::default();
+            p.voices.push(output::Running::new(clip, RATE, voice));
+            p.through = 1.0 - (-std::f32::consts::TAU * cutoff(shut) / RATE).exp();
+            (0..9600).map(|_| p.next(0.0)[0].abs()).fold(0.0, f32::max)
+        };
+        assert!(loud(4000.0, true, 1.0) < 0.05);
+        assert!(loud(100.0, true, 1.0) > 0.4);
+        assert!(loud(4000.0, true, 0.0) > 0.4);
+        assert!(loud(4000.0, false, 1.0) > 0.45);
+    }
+
     #[test]
     fn sounds_are_heard_from_their_side_and_run_out() {
         let clip = std::sync::Arc::new(Clip {
@@ -1208,6 +1346,7 @@ mod tests {
             pitch: 2.0,
             pan: 0.5,
             delay: 0.1,
+            outside: false,
         };
         let mut r = output::Running::new(clip, 200.0, voice);
         let all: Vec<[f32; 2]> = (0..200).map(|_| r.next(false)).collect();

@@ -79,6 +79,12 @@ impl Class {
             Class::Lane => 4,
         }
     }
+
+    /// How many studs across its bridges are. (Kerbs would leave a lane
+    /// hardly room to walk.)
+    fn deck(self) -> i64 {
+        self.width().max(8)
+    }
 }
 
 /// A straight piece of a road's middle line, along x or z, in units.
@@ -162,6 +168,19 @@ impl Road {
         self.class.width() * STUD / 2
     }
 
+    /// Half its width on its bridges, kerbs and all.
+    fn deck_half(&self) -> i64 {
+        self.class.deck() * STUD / 2
+    }
+
+    /// Half its width `s` units along it.
+    fn half_at(&self, s: i64) -> i64 {
+        match self.bridge(s) {
+            Some(_) => self.deck_half(),
+            None => self.half(),
+        }
+    }
+
     /// The bridge the road is on `s` units along it, if any.
     fn bridge(&self, s: i64) -> Option<Bridge> {
         self.bridges.iter().find(|b| s > b.s0 && s < b.s1).copied()
@@ -194,7 +213,6 @@ impl Road {
     }
 
     fn near(&self, x: i64, z: i64) -> Option<Near> {
-        let half = self.half();
         if self
             .ends
             .iter()
@@ -208,8 +226,8 @@ impl Road {
                 let (t, p) = if leg.along_x { (x, z) } else { (z, x) };
                 // Square ends, so legs meet in a square corner.
                 let dt = (leg.lo - t).max(t - leg.hi).max(0);
-                let out = dt.max((p - leg.at).abs()) - half;
                 let s = leg.s0 + (t.clamp(leg.lo, leg.hi) - leg.from).abs();
+                let out = dt.max((p - leg.at).abs()) - self.half_at(s);
                 (out < BANK).then_some(Near { out, s, leg })
             })
             .min_by_key(|n| n.out)
@@ -229,7 +247,7 @@ impl Road {
 
     /// Bounds of the road with its banks: (x0, x1, z0, z1).
     fn bounds(&self) -> (i64, i64, i64, i64) {
-        let r = self.half() + BANK;
+        let r = self.deck_half() + BANK;
         let mut b = (i64::MAX, i64::MIN, i64::MAX, i64::MIN);
         for l in &self.legs {
             let (x0, x1, z0, z1) = if l.along_x {
@@ -922,7 +940,7 @@ pub fn top_in(seed: u64, x: (i64, i64), z: (i64, i64)) -> Option<i64> {
             };
             let at = |l: Leg, t: i64| if l.along_x { (t, l.at) } else { (l.at, t) };
             let ((ax, az), (bx, bz)) = (at(a, ta), at(b, tb));
-            let out = road.half() + BESIDE;
+            let out = road.deck_half() + BESIDE;
             let over =
                 |a: i64, b: i64, to: (i64, i64)| a.min(b) - out < to.1 && a.max(b) + out > to.0;
             if !over(ax, bx, x) || !over(az, bz, z) {
@@ -991,7 +1009,7 @@ pub fn adjust(seed: u64, x: i64, z: i64, land: i64) -> i64 {
 pub fn covers(seed: u64, x: (i64, i64), z: (i64, i64)) -> bool {
     roads_in(seed, x, z).iter().any(|r| {
         let road = r.as_ref().as_ref().expect("only roads");
-        let room = road.half() + 4 * STUD;
+        let room = road.deck_half() + 4 * STUD;
         let on = road.legs.iter().any(|l| {
             let (x0, x1, z0, z1) = if l.along_x {
                 (l.lo, l.hi, l.at, l.at)
@@ -1111,11 +1129,11 @@ fn cell(wg: &WorldGen, found: &[Rc<Option<Road>>], x: i64, z: i64) -> Option<Cel
         Some(match road.bridge(n.s) {
             Some(b) => {
                 let (t, p) = if n.leg.along_x { (x, mz) } else { (z, mx) };
-                let across = (p - (n.leg.at - road.half())).div_euclid(STUD);
+                let across = (p - (n.leg.at - road.deck_half())).div_euclid(STUD);
                 Cell::Deck {
                     h: b.h,
                     colour,
-                    edge: across == 0 || across == road.class.width() - 1,
+                    edge: across == 0 || across == road.class.deck() - 1,
                     style: b.style,
                     t,
                 }
@@ -1255,11 +1273,10 @@ pub fn for_each(wg: &WorldGen, x: (i64, i64), z: (i64, i64), mut emit: impl FnMu
         if road.bridges.is_empty() {
             continue;
         }
-        let w = road.class.width();
-        let acrosses: &[i64] = if w > 4 { &[1, w - 3] } else { &[1] };
+        let w = road.class.deck();
         for l in &road.legs {
-            for &across in acrosses {
-                let p = l.at - road.half() + across * STUD;
+            for across in [1, w - 3] {
+                let p = l.at - road.deck_half() + across * STUD;
                 let t0 = l.lo.div_euclid(2 * STUD) * 2 * STUD;
                 for t in (t0..=l.hi).step_by(2 * STUD as usize) {
                     let (px, pz) = if l.along_x { (t, p) } else { (p, t) };
@@ -1423,7 +1440,7 @@ fn suspension(
     let Some(sus) = Suspension::new(road, br) else {
         return;
     };
-    let w = road.class.width();
+    let w = road.class.deck();
     let place = |t: i64, across: i64| sus.place(t, across);
     let inside = |(px, pz): (i64, i64)| (x.0..x.1).contains(&px) && (z.0..z.1).contains(&pz);
     let top = sus.top;
@@ -1484,7 +1501,7 @@ impl Suspension {
         let top = br.h + TOWERS;
         let mut out = Self {
             along_x: leg.along_x,
-            low_side: leg.at - road.half(),
+            low_side: leg.at - road.deck_half(),
             towers: [ta, tb],
             top,
             hangers: Vec::new(),
@@ -1540,7 +1557,7 @@ pub fn ropes(seed: u64, x: (i64, i64), z: (i64, i64), mut emit: impl FnMut(Cable
             let mut ties = sus.hangers.clone();
             ties.extend(sus.towers.map(|t| (t, sus.top)));
             ties.sort_unstable();
-            for across in [0, road.class.width() - 1] {
+            for across in [0, road.class.deck() - 1] {
                 let stud = |&(t, y): &(i64, i64)| {
                     let (px, pz) = sus.place(t, across);
                     let at = glam::I64Vec3::new(px + STUD / 2, y + PLATE, pz + STUD / 2);

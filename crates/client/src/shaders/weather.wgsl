@@ -38,18 +38,108 @@ fn pcg4(i: u32) -> vec4<f32> {
     return vec4<f32>(v) / 4294967295.0;
 }
 
+const TAU2 = 6.28318530718;
+// Fire's and dust's whirls: how many there may be at once, and how many
+// seconds each lasts (a ninth of what the clock wraps at).
+const WHIRLS = 7u;
+const WHIRL_LASTS = 13.96263;
+
+// How far the storm throws a flake that would be at `q` of the box at
+// `t`: eddies big and small, which bunch flakes up and tear them apart.
+// (Whole waves in the box, and in the clock's round.)
+fn eddies(q: vec3<f32>, t: f32) -> vec3<f32> {
+    let p = q * (TAU2 / PRECIP_BOX);
+    let a = p.x + p.z + 0.85 * t;
+    let b = 2.0 * p.x - p.z + p.y - 1.3 * t;
+    let c = 3.0 * p.z - 2.0 * p.x + 2.0 * p.y + 2.1 * t;
+    let d = 6.0 * p.x + 5.0 * p.z - 3.0 * p.y - 3.7 * t;
+    return vec3(150.0 * sin(a) + 70.0 * sin(c) + 22.0 * cos(d),
+                110.0 * sin(b) + 80.0 * cos(c + 1.0) + 26.0 * sin(d + 2.0),
+                170.0 * cos(b + 0.7) + 60.0 * cos(c) + 22.0 * sin(d));
+}
+
+// How high (camera-relative) what's at `xz` reaches: smoothly from one roof
+// cell to the next.
+fn top_near(xz: vec2<f32>) -> f32 {
+    let n = i32(g.roofs.w);
+    let at = (xz - g.roofs.xy) / g.roofs.z - 0.5;
+    let i = floor(at);
+    let f = at - i;
+    var tops: array<f32, 4>;
+    for (var k = 0; k < 4; k++) {
+        let c = clamp(vec2<i32>(i) + vec2(k & 1, k >> 1u), vec2(0), vec2(n - 1));
+        tops[k] = max(roofs[c.y * n + c.x] - g.cloud_cam.y, -900.0);
+    }
+    return mix(mix(tops[0], tops[1], f.x), mix(tops[2], tops[3], f.x), f.y);
+}
+
+// Where a flake is that's caught up in a whirl, by its numbers `h` and
+// `own`: round and round a column that leans and wanders over the ground.
+// w: how much of it there is.
+fn whirled(h: vec4<f32>, own: vec4<f32>, t: f32) -> vec4<f32> {
+    let which = u32(own.x * f32(WHIRLS)) % WHIRLS;
+    let beat = t / WHIRL_LASTS + f32(which) / f32(WHIRLS);
+    let turn = u32(floor(beat)) % 9u;
+    let age = fract(beat);
+    let is = pcg4(which * 131u + turn * 17u + 5u);
+    let grown = smoothstep(0.0, 0.25, age) * (1.0 - smoothstep(0.75, 1.0, age));
+    // Fixed in the world, about where it began.
+    let began = fract(is.xy - g.precip.xz / PRECIP_BOX.xz) - 0.5;
+    var mid = began * 2400.0;
+    mid += 260.0 * vec2(sin(0.35 * t + 9.0 * is.z), cos(0.25 * t + 9.0 * is.w));
+    mid += 60.0 * vec2(sin(1.4 * t + 5.0 * is.w), cos(1.1 * t));
+    // (Whole rounds in the clock's.)
+    let up = fract(h.y + t * floor(28.0 + 34.0 * own.y) / 125.6637);
+    let round = TAU2 * (h.x + t * floor(70.0 + 70.0 * own.z) / 125.6637);
+    let big = 0.6 + 0.9 * is.z;
+    let tall = (700.0 + 900.0 * is.w) * (0.3 + 0.7 * grown);
+    // (Snow and sand are flung about loosely; fire burns in a rope.)
+    let loose = select(0.35 + 2.9 * h.z * h.z, 0.7 + 0.9 * h.z * h.z * h.z, g.wet.w == 2.0);
+    let wide = big * (22.0 + 190.0 * up * sqrt(up)) * loose;
+    let sway = 90.0 * up * vec2(sin(1.6 * t + 5.0 * up), cos(1.25 * t + 4.0 * up));
+    let e = vec2(120.0, 0.0);
+    let foot = 0.25 * (top_near(mid + e.xy) + top_near(mid - e.xy) + top_near(mid + e.yx) + top_near(mid - e.yx));
+    let xz = mid + sway + wide * vec2(cos(round), sin(round));
+    return vec4(xz.x, foot + up * tall, xz.y, grown * (1.0 - smoothstep(0.7, 1.0, up)));
+}
+
 @vertex
 fn vs_main(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> PrecipOut {
     let h = pcg4(i);
     let snow = h.w < g.weather.z;
     let fall = select(g.fall.x, g.fall.y, snow);
     let drift = select(g.fall.z, g.fall.w, snow);
-    var p = h.xyz * PRECIP_BOX + vec3(drift, -fall, 0.0) - g.precip.xyz;
+    let along = select(0.0, g.precip.w, snow);
+    let q = h.xyz * PRECIP_BOX + vec3(drift, -fall, along);
+    let p = q - g.precip.xyz;
     var rel = fract(p / PRECIP_BOX) * PRECIP_BOX - PRECIP_BOX * vec3(0.5, 0.35, 0.5);
     let t = g.cloud_cam.w;
     if snow {
         rel.x += sin(t * 1.1 + h.x * 40.0) * 12.0;
         rel.z += cos(t * 0.9 + h.z * 40.0) * 12.0;
+    }
+    // In a storm: how it moves, and how much of it is seen.
+    let storm = select(0.0, g.wet.z, snow);
+    let own = pcg4(i + 90001u);
+    let ember = g.wet.w == 2.0;
+    var vel = vec3(g.cloud_cam.x, select(-SNOW_SPEED * 2.4, SNOW_SPEED * 2.2, ember), g.cloud_cam.z);
+    var shown = 1.0;
+    if storm > 0.0 {
+        const DT = 0.05;
+        if own.w < storm * select(0.09, 0.36, ember) {
+            let now = whirled(h, own, t);
+            vel = (now.xyz - whirled(h, own, t - DT).xyz) / DT;
+            rel = now.xyz;
+            shown = now.w;
+        } else {
+            let thrown = eddies(q, t);
+            rel += storm * thrown;
+            vel += storm * (thrown - eddies(q - vel * DT, t - DT)) / DT;
+            // Thick here and thin there.
+            let k = q * (TAU2 / PRECIP_BOX);
+            let sheets = sin(k.x + 2.0 * k.z - 0.6 * t) + sin(3.0 * k.x - k.z + k.y + 0.95 * t);
+            shown = mix(1.0, smoothstep(-0.25, 0.25, 0.55 + 0.42 * sheets - own.x), storm);
+        }
     }
 
     var out: PrecipOut;
@@ -65,20 +155,24 @@ fn vs_main(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Pr
     let dist = length(rel);
     // (A drop passing right by is only a blur; a flake can be seen.)
     let close = select(smoothstep(60.0, 220.0, dist), smoothstep(20.0, 60.0, dist), snow);
-    let fade = (1.0 - smoothstep(0.6, 1.0, dist / (PRECIP_BOX.x * 0.5))) * close;
+    let fade = (1.0 - smoothstep(0.6, 1.0, dist / (PRECIP_BOX.x * 0.5))) * close * shown;
 
     let corner = array(vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(0.0, 1.0), vec2(0.0, 1.0), vec2(1.0, 0.0), vec2(1.0, 1.0))[v];
     var pos: vec3<f32>;
     if snow {
         let side = normalize(cross(vec3(0.0, 1.0, 0.0), rel));
         let up = normalize(cross(rel, side));
-        let size = (FLAKE + dist * 0.002) * select(1.0, 0.55, g.wet.w == 1.0 || g.wet.w == 2.0);
+        var size = (FLAKE + dist * 0.002) * select(1.0, 0.55, g.wet.w == 1.0 || ember);
+        // (Sparks, and now and then a burning flake.)
+        size *= select(1.0, 0.7 + 1.8 * pow(own.y, 8.0), ember);
         pos = rel + (side * (corner.x - 0.5) + up * (corner.y - 0.5)) * size;
         if g.wet.z > 0.0 {
             // Drawn out along the wind.
-            let vel = normalize(vec3(900.0, -SNOW_SPEED * 2.4, 0.0));
-            let thin = normalize(cross(vel, rel));
-            let long = rel + thin * (corner.x - 0.5) * size * 0.8 + vel * (corner.y - 0.5) * size * 6.0;
+            let fast = max(length(vel), 1.0);
+            let to = vel / fast;
+            let thin = normalize(cross(to, rel));
+            let drawn = clamp(fast / 150.0, 1.0, 9.0);
+            let long = rel + thin * (corner.x - 0.5) * size * 0.8 + to * (corner.y - 0.5) * size * drawn;
             pos = mix(pos, long, g.wet.z);
         }
     } else {

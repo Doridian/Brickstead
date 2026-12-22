@@ -2310,6 +2310,8 @@ impl App {
             if mix[crate::sound::Ambience::Underwater as usize] == 0.0 {
                 self.weather.ambience(view.here, &mut mix);
             }
+            // (Not from in the water, which is one dull sound anyway.)
+            self.audio.muffle(self.weather.shut_in());
             self.audio.ambience(mix);
             quake = view.quake as f64;
             let (sky, fog) = crate::weather::sky(sky, &view);

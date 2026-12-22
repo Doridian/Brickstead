@@ -3235,9 +3235,9 @@ impl Renderer {
         g.weather = [cover, rain, snow, w.lightning.light];
         // (Wraps where the flakes' swaying does.)
         let sway = w.secs.rem_euclid(20.0 * std::f64::consts::TAU);
-        g.cloud_cam = [0.0, cam.y as f32, 0.0, sway as f32];
+        g.cloud_cam = [w.blows[0], cam.y as f32, w.blows[1], sway as f32];
         // Gusts of it, thicker and thinner.
-        let gust = 1.0 + 0.3 * (0.7 * w.secs).sin() as f32 * (0.31 * w.secs).cos() as f32;
+        let gust = 0.55 + 1.1 * w.gust;
         let thick = w.blizzard * w.blizzard * BLIZZARD * gust;
         // (Embers light what they hide.)
         let thick = if w.grit == crate::weather::Grit::Ember {
@@ -3250,7 +3250,12 @@ impl Renderer {
         g.grid = [o.x as f32, o.z as f32, GRID_STEP as f32, GRID as f32];
         g.cells = w.grid;
         let wrap = |v: f64, k: usize| v.rem_euclid(PRECIP_BOX[k]) as f32;
-        g.precip = [wrap(cam.x, 0), wrap(cam.y, 1), wrap(cam.z, 2), 0.0];
+        g.precip = [
+            wrap(cam.x, 0),
+            wrap(cam.y, 1),
+            wrap(cam.z, 2),
+            wrap(w.snowed[2], 2),
+        ];
         let wind = superbrick_common::weather::WIND.0 * w.secs;
         g.fall = [
             wrap(RAIN_SPEED * w.secs, 1),

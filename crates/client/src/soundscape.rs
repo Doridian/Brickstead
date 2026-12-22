@@ -5,6 +5,7 @@
 //! are in `weather`.)
 
 use glam::DVec3;
+use superbrick_common::colour;
 use superbrick_common::water::Fluid;
 use superbrick_common::worldgen::biome::{self, Biome};
 use superbrick_common::worldgen::{SEA_LEVEL, realms};
@@ -65,6 +66,26 @@ fn daylight(hour: f64) -> f32 {
     smooth(0.21, 0.29, hour) * (1.0 - smooth(0.73, 0.81, hour))
 }
 
+/// Whether it's bare rock or snow at (x, z), as high in the mountains:
+/// whatever grows round them, nothing there does.
+fn bare(terrain: &Terrain, x: f64, z: f64) -> bool {
+    use superbrick_common::worldgen::relief::ROCK_LINE;
+    let h = terrain.ground(x, z) as i64;
+    let what = biome::top_colour(terrain.seed(), x as i64, z as i64, h, h >= ROCK_LINE);
+    matches!(
+        what,
+        colour::SNOW
+            | colour::ROCK
+            | colour::ROCK_LIGHT
+            | colour::DARK_GREY
+            | colour::BASALT
+            | colour::OBSIDIAN
+            | colour::ASH
+            | colour::CINDER
+            | colour::SCORCHED
+    )
+}
+
 /// How near something `far` units off is, half at `half`.
 fn near(far: f64, half: f64) -> f32 {
     (1.0 / (1.0 + (far / half).powi(2))) as f32
@@ -117,7 +138,12 @@ impl Around {
             // Nothing lives on open water, whatever the shore's like; and
             // ice is ice.
             let b = if terrain.ground(x, z) >= SEA_LEVEL as f64 {
-                wg.biome(x as i64, z as i64)
+                let b = wg.biome(x as i64, z as i64);
+                if b != Biome::City && bare(terrain, x, z) {
+                    Biome::Snowy
+                } else {
+                    b
+                }
             } else if biome::icebound(terrain.seed(), x, z) {
                 Biome::Arctic
             } else {
@@ -399,6 +425,23 @@ mod tests {
         };
         assert_eq!(sea.mix(&DRY).iter().filter(|&&v| v > 0.0).count(), 1);
         assert!(sea.calls(&DRY).is_empty());
+    }
+
+    /// High on a mountain it's wind and eagles, whatever wood is round its
+    /// foot.
+    #[test]
+    fn no_woods_are_heard_on_bare_mountains() {
+        let terrain = Terrain::new(55);
+        let at = DVec3::new(42_456.0, 3338.0, 317_309.0);
+        let a = Around::look(at, &[], &terrain);
+        assert_eq!(a.mix(&DRY)[Ambience::Woods as usize], 0.0, "{a:?}");
+        assert!(a.mix(&DRY)[Ambience::Wind as usize] > 0.05, "{a:?}");
+        let calls = a.calls(&DRY);
+        assert!(
+            !calls
+                .iter()
+                .any(|c| matches!(c.0, Sound::Songbird | Sound::Crow))
+        );
     }
 
     /// Out on the ice of a cold lake it's wind and creaking ice: no birds

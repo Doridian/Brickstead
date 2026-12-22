@@ -56,7 +56,7 @@ use crate::threads::OnceLock;
 use crate::water::{Fluid, Span, Water};
 
 /// Bump whenever output changes for any input.
-pub const GEN_VERSION: u16 = 50;
+pub const GEN_VERSION: u16 = 51;
 /// The first generator with harbours' small boats afloat, as constructs
 /// (`WorldGen::berths`): sections saved by one before have theirs built in,
 /// so none are put out there.
