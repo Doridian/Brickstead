@@ -168,7 +168,7 @@ impl WaterColumn {
 }
 
 /// Longest chat line the server passes on, in characters.
-pub const CHAT_MAX: usize = 100;
+pub const CHAT_MAX: usize = 8192;
 
 /// A brick on the wire. Peers are untrusted, so it is checked when turned
 /// back into a [`Brick`].

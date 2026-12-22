@@ -355,6 +355,9 @@ pub fn run() -> anyhow::Result<()> {
         builder: Builder::new(&ShapeRegistry::builtin()),
         history: crate::build::History::default(),
         chat: crate::chat::Chat::default(),
+        chat_drawn: false,
+        clipboard: Default::default(),
+        mods: Default::default(),
         particles: Default::default(),
         held: None,
         ride_yaw: None,
@@ -418,6 +421,10 @@ struct App {
     /// Our own edits, for Z (undo) and Y (redo).
     history: crate::build::History,
     chat: crate::chat::Chat,
+    /// Whether the open chat's rectangles are up.
+    chat_drawn: bool,
+    clipboard: crate::clipboard::Clipboard,
+    mods: crate::chat::Mods,
     particles: crate::particles::Particles,
     audio: crate::sound::Audio,
     /// Rings on the water, where wading started its last one, and where
@@ -563,6 +570,7 @@ impl App {
 
     /// Leave the game for the menus: the world saves as its server stops.
     fn leave_world(&mut self) {
+        self.chat.close();
         self.send_kept(true);
         self.session = Session::idle();
         self.reset_world();
@@ -1980,6 +1988,21 @@ impl App {
             }
             self.update_ghost();
             self.update_hud();
+            if let Some(r) = &mut self.renderer {
+                if self.chat.is_typing() {
+                    r.set_ui(&self.chat.draw(r.size()));
+                    self.chat_drawn = true;
+                } else if std::mem::take(&mut self.chat_drawn) {
+                    r.set_ui(&[]);
+                }
+            }
+        }
+        if let Some(text) = self.clipboard.pasted() {
+            if self.menu.is_open() {
+                self.menu.paste(&text);
+            } else {
+                self.chat.type_text(&text);
+            }
         }
         let mut chatted = false;
         for line in self.session.take_chat() {
@@ -2197,8 +2220,23 @@ impl ApplicationHandler<UserEvent> for App {
                     renderer.resize(size);
                 }
             }
+            WindowEvent::ModifiersChanged(mods) => {
+                let held = mods.state();
+                self.mods = crate::chat::Mods {
+                    // (Or Command, on a Mac. With Alt it's AltGr, which types.)
+                    control: (held.control_key() && !held.alt_key()) || held.super_key(),
+                    shift: held.shift_key(),
+                };
+            }
             WindowEvent::KeyboardInput { event, .. } => {
                 if self.menu.is_open() {
+                    if self.mods.control {
+                        let paste = event.physical_key == PhysicalKey::Code(KeyCode::KeyV);
+                        if paste && event.state == ElementState::Pressed {
+                            self.clipboard.ask();
+                        }
+                        return;
+                    }
                     if event.state == ElementState::Pressed
                         && let Some(a) = self.menu.key(&event.logical_key, event.text.as_deref())
                         && self.menu_action(a)
@@ -2239,23 +2277,19 @@ impl ApplicationHandler<UserEvent> for App {
                     return;
                 }
                 if self.chat.is_typing() {
-                    if pressed {
-                        match code {
-                            KeyCode::Enter | KeyCode::NumpadEnter => {
-                                if let Some(line) = self.chat.send() {
-                                    self.say(line);
-                                }
-                            }
-                            KeyCode::Escape => drop(self.chat.close()),
-                            KeyCode::Backspace => self.chat.backspace(),
-                            KeyCode::ArrowUp => self.chat.recall(true),
-                            KeyCode::ArrowDown => self.chat.recall(false),
-                            _ => {
-                                if let Some(text) = &event.text {
-                                    self.chat.type_text(text);
-                                }
-                            }
+                    if !pressed {
+                        return;
+                    }
+                    use crate::chat::Ask;
+                    match self.chat.key(code, event.text.as_deref(), self.mods) {
+                        Ask::Nothing => {}
+                        Ask::Copy(text) => self.clipboard.copy(text),
+                        Ask::Paste => self.clipboard.ask(),
+                        Ask::Send(line) => {
+                            self.set_grab(true);
+                            self.say(line);
                         }
+                        Ask::Close => self.set_grab(true),
                     }
                     return;
                 }
@@ -2265,7 +2299,10 @@ impl ApplicationHandler<UserEvent> for App {
                     && matches!(code, KeyCode::KeyT | KeyCode::Enter)
                 {
                     self.chat.open();
+                    // The mouse is for the chat now, as in a menu.
+                    self.held = None;
                     self.fly.release_all();
+                    self.set_grab(false);
                     return;
                 }
                 if pressed && !event.repeat && code == KeyCode::F3 {
@@ -2342,6 +2379,7 @@ impl ApplicationHandler<UserEvent> for App {
                 let at = glam::Vec2::new(position.x as f32, position.y as f32);
                 self.inventory.cursor = Some(at);
                 self.menu.cursor = Some(at);
+                self.chat.moved(at);
                 let size = self.renderer.as_ref().map(|r| r.size());
                 if let Some(p) = &mut self.key_panel {
                     p.cursor = Some(at);
@@ -2373,6 +2411,18 @@ impl ApplicationHandler<UserEvent> for App {
                 {
                     event_loop.exit();
                 }
+            }
+            WindowEvent::MouseInput { state, button, .. } if self.chat.is_typing() => {
+                if button == MouseButton::Left {
+                    let pressed = state == ElementState::Pressed;
+                    self.chat.click(pressed, self.mods.shift);
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } if self.chat.is_typing() => {
+                self.chat.wheel(match delta {
+                    winit::event::MouseScrollDelta::LineDelta(_, y) => y,
+                    winit::event::MouseScrollDelta::PixelDelta(p) => p.y as f32 / 50.0,
+                });
             }
             WindowEvent::MouseWheel { delta, .. } if self.menu.is_open() => {
                 self.menu.scroll(match delta {

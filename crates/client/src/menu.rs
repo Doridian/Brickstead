@@ -1236,11 +1236,13 @@ impl Menu {
             }
             _ => {}
         }
-        let typed: String = text
-            .unwrap_or("")
-            .chars()
-            .filter(|c| !c.is_control())
-            .collect();
+        self.paste(text.unwrap_or(""));
+        None
+    }
+
+    /// Type `text` into the field typed into.
+    pub fn paste(&mut self, text: &str) {
+        let typed: String = text.chars().filter(|c| !c.is_control()).collect();
         if !typed.is_empty() {
             let (field, fresh) = (self.field, std::mem::take(&mut self.fresh));
             if let Some((_, v)) = self.fields().into_iter().nth(field)
@@ -1249,10 +1251,9 @@ impl Menu {
                 if fresh {
                     v.clear();
                 }
-                v.push_str(&typed);
+                v.extend(typed.chars().take(200));
             }
         }
-        None
     }
 }
 

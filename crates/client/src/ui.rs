@@ -62,31 +62,38 @@ pub const CELL: Vec2 = Vec2::new(6.0, 10.0);
 /// `text` with its top left corner at `at`, each font pixel `px` screen
 /// pixels, with a dark shadow down and to the right.
 pub fn text(out: &mut Vec<UiRect>, at: Vec2, text: &str, px: f32, rgb: [f32; 3]) {
-    for (shadow, (colour, alpha)) in [(true, ([0.0; 3], 0.8)), (false, (rgb, 1.0))] {
-        let off = if shadow { Vec2::splat(px) } else { Vec2::ZERO };
-        for (col, c) in text.chars().enumerate() {
-            let left = at.x + col as f32 * CELL.x * px;
-            // The glyph sits one font pixel down in its cell.
-            for y in 0..8 {
-                // Runs of lit pixels along the row, one rectangle each.
-                let mut x = 0;
-                while x < 5 {
-                    if !crate::font::lit(c, x, y) {
-                        x += 1;
-                        continue;
-                    }
-                    let start = x;
-                    while x < 5 && crate::font::lit(c, x, y) {
-                        x += 1;
-                    }
-                    let min = Vec2::new(left + start as f32 * px, at.y + (y + 1) as f32 * px);
-                    out.push(UiRect::srgb(
-                        min + off,
-                        Vec2::new((x - start) as f32 * px, px),
-                        colour,
-                        alpha,
-                    ));
+    glyphs(out, at + Vec2::splat(px), text, px, [0.0; 3], 0.8);
+    plain_text(out, at, text, px, rgb);
+}
+
+/// The same without a shadow, for much of it on a dark panel.
+pub fn plain_text(out: &mut Vec<UiRect>, at: Vec2, text: &str, px: f32, rgb: [f32; 3]) {
+    glyphs(out, at, text, px, rgb, 1.0);
+}
+
+fn glyphs(out: &mut Vec<UiRect>, at: Vec2, text: &str, px: f32, colour: [f32; 3], alpha: f32) {
+    for (col, c) in text.chars().enumerate() {
+        let left = at.x + col as f32 * CELL.x * px;
+        // The glyph sits one font pixel down in its cell.
+        for y in 0..8 {
+            // Runs of lit pixels along the row, one rectangle each.
+            let mut x = 0;
+            while x < 5 {
+                if !crate::font::lit(c, x, y) {
+                    x += 1;
+                    continue;
                 }
+                let start = x;
+                while x < 5 && crate::font::lit(c, x, y) {
+                    x += 1;
+                }
+                let min = Vec2::new(left + start as f32 * px, at.y + (y + 1) as f32 * px);
+                out.push(UiRect::srgb(
+                    min,
+                    Vec2::new((x - start) as f32 * px, px),
+                    colour,
+                    alpha,
+                ));
             }
         }
     }

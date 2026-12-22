@@ -9,6 +9,7 @@ mod build;
 mod cables;
 mod camera;
 mod chat;
+mod clipboard;
 mod font;
 mod gamepad;
 

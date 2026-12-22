@@ -1033,7 +1033,8 @@ fn chat_reaches_every_player_and_floods_are_cut() {
     assert_eq!(chat(&b), ["player 2 joined"]);
     a.send(ClientMsg::Chat("  hi\u{7}  there ".into())).unwrap();
     a.send(ClientMsg::Chat("again".into())).unwrap();
-    b.send(ClientMsg::Chat("x".repeat(500))).unwrap();
+    let too_long = "x".repeat(protocol::CHAT_MAX + 500);
+    b.send(ClientMsg::Chat(too_long)).unwrap();
     server.tick();
     let long = format!("player 2: {}", "x".repeat(protocol::CHAT_MAX));
     assert_eq!(chat(&a), ["player 1: hi  there".to_string(), long.clone()]);
