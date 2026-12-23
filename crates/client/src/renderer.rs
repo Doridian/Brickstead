@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -18,6 +17,7 @@ use crate::lod::{LodKey, LodMesh};
 use crate::mesh::{FACE_ORDER, Faces, SectionMesh};
 use crate::post::{Post, SCENE};
 use superbrick_common::water::Fluid;
+use superbrick_common::worldgen::kept::{Map, Set};
 use superbrick_common::worldgen::realms;
 
 /// Depth is reversed (near = 1, infinity = 0) for precision at distance.
@@ -463,7 +463,7 @@ pub struct Renderer {
     water: (f64, Vec<(DVec3, f32, f32)>, Option<Fluid>),
     /// The layers drawn in full detail (`Terrain::detail`).
     detail: crate::terrain::Detail,
-    whole: std::collections::HashSet<realms::Slab>,
+    whole: Set<realms::Slab>,
     /// The swell, as drawn (see `Globals::swell`).
     swell: [[f32; 4]; superbrick_common::swell::COUNT],
     /// How warm the sea here looks, -1 to 1.
@@ -580,20 +580,20 @@ pub struct Renderer {
     walkers: Vec<(DVec3, f32)>,
     /// Falling constructs: how far each is drawn as having fallen, and
     /// its sections.
-    constructs: HashMap<u32, Loose>,
+    constructs: Map<u32, Loose>,
     /// The ropes they're tied up with, those near by as they hang this
     /// frame (relative to a point by the camera), and what's wound round
     /// the studs at their ends.
-    moorings: HashMap<u32, Vec<Mooring>>,
+    moorings: Map<u32, Vec<Mooring>>,
     /// What's in the way of each, by where it's tied up (`set_posts`).
-    posts: HashMap<RopeKey, Vec<WorldBox>>,
+    posts: Map<RopeKey, Vec<WorldBox>>,
     hanging: Option<(DVec3, GpuSection)>,
     coil: Option<GpuSection>,
     /// Turning parts (§5.5) by section: each one's brick position, pivot,
     /// axis and mesh (relative to the section's origin), and how far
     /// round each is turned, by brick position.
-    turners: HashMap<SectionPos, Vec<(I64Vec3, DVec3, DVec3, GpuSection)>>,
-    turned: HashMap<I64Vec3, f64>,
+    turners: Map<SectionPos, Vec<(I64Vec3, DVec3, DVec3, GpuSection)>>,
+    turned: Map<I64Vec3, f64>,
     /// The rotation gizmo round the placement preview: drawn like a
     /// construct, but casting no shadow.
     gizmo: Option<(SectionPos, GpuSection)>,
@@ -608,7 +608,7 @@ pub struct Renderer {
     glow_bind: wgpu::BindGroup,
     /// Far terrain: origin, scale and mesh of each node.
     /// Far terrain: origin, cell size, mesh, and the mesh's size in units.
-    lods: HashMap<LodKey, (glam::DVec3, f32, GpuSection, DVec3)>,
+    lods: Map<LodKey, (glam::DVec3, f32, GpuSection, DVec3)>,
     far_lights: crate::far_lights::FarLights,
     /// Clouds, rain and snow, and the weather they show.
     clouds: crate::clouds::Clouds,
@@ -621,7 +621,7 @@ pub struct Renderer {
     /// Bits of broken bricks, likewise.
     particles: Option<(DVec3, GpuSection)>,
     crater: Option<(DVec3, f32)>,
-    sections: HashMap<SectionPos, GpuSection>,
+    sections: Map<SectionPos, GpuSection>,
     /// Dev aid: save the next frame to this PNG file.
     #[cfg(not(target_arch = "wasm32"))]
     capture: Option<std::path::PathBuf>,
@@ -1477,22 +1477,22 @@ impl Renderer {
             fog_scale: 1.0,
             particles: None,
             crater: None,
-            lods: HashMap::new(),
+            lods: Map::default(),
             far_lights,
-            constructs: HashMap::new(),
-            moorings: HashMap::new(),
-            posts: HashMap::new(),
+            constructs: Map::default(),
+            moorings: Map::default(),
+            posts: Map::default(),
             hanging: None,
             coil: None,
-            turners: HashMap::new(),
-            turned: HashMap::new(),
+            turners: Map::default(),
+            turned: Map::default(),
             gizmo: None,
             ghost_masks,
             glow,
             glow_layout,
             glow_mask,
             glow_bind,
-            sections: HashMap::new(),
+            sections: Map::default(),
             #[cfg(not(target_arch = "wasm32"))]
             capture: None,
         })
@@ -1705,7 +1705,7 @@ impl Renderer {
 
     /// The columns whose bricks are all here: far terrain stands in for the
     /// others.
-    pub fn set_whole(&mut self, whole: &std::collections::HashSet<realms::Slab>) {
+    pub fn set_whole(&mut self, whole: &Set<realms::Slab>) {
         self.whole.clone_from(whole);
     }
 
@@ -1953,7 +1953,7 @@ impl Renderer {
 
     /// Turn the turning parts on by `dt` seconds at `spins` (radians per
     /// second, by brick position).
-    pub fn turn(&mut self, dt: f64, spins: &HashMap<I64Vec3, f32>) {
+    pub fn turn(&mut self, dt: f64, spins: &Map<I64Vec3, f32>) {
         for (&p, &w) in spins {
             let a = self.turned.entry(p).or_default();
             *a = (*a + w as f64 * dt).rem_euclid(std::f64::consts::TAU);
@@ -2147,7 +2147,7 @@ impl Renderer {
     }
 
     /// The bricks that are in the way of the mooring ropes about.
-    pub fn set_posts(&mut self, posts: HashMap<RopeKey, Vec<WorldBox>>) {
+    pub fn set_posts(&mut self, posts: Map<RopeKey, Vec<WorldBox>>) {
         self.posts = posts;
     }
 

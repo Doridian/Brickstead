@@ -213,6 +213,13 @@ impl Section {
         Self::default()
     }
 
+    /// What kinds of brick are in it, each once: far quicker to look through
+    /// than all its bricks.
+    pub fn kinds(&self) -> impl Iterator<Item = BrickKind> {
+        let used = self.palette.entries.iter().filter(|(_, n)| *n > 0);
+        used.map(|&(kind, _)| kind)
+    }
+
     /// Number of bricks.
     pub fn len(&self) -> usize {
         self.len

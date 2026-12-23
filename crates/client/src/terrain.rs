@@ -13,7 +13,7 @@
 //! again. If a version doesn't match, the client asks for the column anew.
 
 use crate::power::Power;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -29,6 +29,7 @@ use superbrick_common::shape::ShapeRegistry;
 use superbrick_common::water::Fluid;
 use superbrick_common::world::{Brick, World};
 use superbrick_common::worldgen::GEN_VERSION;
+use superbrick_common::worldgen::kept::{Map, Set};
 use superbrick_common::worldgen::realms::{Layer, Slab, slab as column};
 
 use crate::jobs::{self, Context, Done, Job, Jobs};
@@ -107,9 +108,9 @@ const HOLD_MAX: f64 = 1.0;
 /// bricks are never drawn twice or not at all.
 struct Hold {
     /// Constructs whose events wait with it.
-    ids: HashSet<u32>,
+    ids: Set<u32>,
     /// Sections to be meshed before it's shown.
-    waiting: HashSet<SectionPos>,
+    waiting: Set<SectionPos>,
     /// Their meshes so far, and the construct's events, in order.
     stash: Vec<TerrainEvent>,
     after: Vec<TerrainEvent>,
@@ -139,28 +140,28 @@ pub struct Terrain {
     jobs: Jobs,
     world: World,
     /// Top section of each column the server has announced.
-    columns: HashMap<Slab, i32>,
+    columns: Map<Slab, i32>,
     /// Columns the server has let go of, to be forgotten.
-    going: HashSet<Slab>,
+    going: Set<Slab>,
     /// Sections received but not yet handed to a job.
     incoming: VecDeque<(SectionPos, SectionData)>,
     /// Generate or decode jobs in flight.
-    loading: HashSet<SectionPos>,
+    loading: Set<SectionPos>,
     /// Sections whose bricks are in `world` (or which are empty).
-    known: HashSet<SectionPos>,
+    known: Set<SectionPos>,
     /// The cell columns each known section roofs over, for lighting the
     /// sections below.
-    roofs: HashMap<SectionPos, Roof>,
-    meshing: HashSet<SectionPos>,
-    meshed: HashSet<SectionPos>,
+    roofs: Map<SectionPos, Roof>,
+    meshing: Set<SectionPos>,
+    meshed: Set<SectionPos>,
     /// Known sections not meshed yet, and whether one may have become
     /// ready since the last check.
-    unmeshed: HashSet<SectionPos>,
+    unmeshed: Set<SectionPos>,
     dirty: bool,
     /// Sections edited while a mesh job for them was running.
-    remesh: HashSet<SectionPos>,
+    remesh: Set<SectionPos>,
     /// Edits for sections still loading, in order.
-    pending_edits: HashMap<SectionPos, Vec<(u64, Change)>>,
+    pending_edits: Map<SectionPos, Vec<(u64, Change)>>,
     /// Our own edits, applied ahead of the server's answer, oldest first.
     predictions: Vec<Prediction>,
     /// Predictions taken off by `rewind`, newest first, for `replay`.
@@ -175,24 +176,24 @@ pub struct Terrain {
     detail: Detail,
     /// Columns all of whose bricks are here and shown: far terrain stands in
     /// for the others.
-    whole: HashSet<Slab>,
-    lod_wanted: HashSet<LodKey>,
-    lod_shown: HashSet<LodKey>,
+    whole: Set<Slab>,
+    lod_wanted: Set<LodKey>,
+    lod_shown: Set<LodKey>,
     /// Nodes of the wanted set built but held back until all of it is,
     /// so a node and the ones it gives way to never overlap (they'd
     /// z-fight).
-    lod_ready: HashMap<LodKey, LodMesh>,
+    lod_ready: Map<LodKey, LodMesh>,
 
-    lod_meshing: HashSet<LodKey>,
+    lod_meshing: Set<LodKey>,
     lod_queue: Vec<LodKey>,
     /// Messages for the server.
     outbox: Vec<ClientMsg>,
     /// Constructs: their bricks as spawned, and where they are now.
-    constructs: HashMap<u32, Loose>,
+    constructs: Map<u32, Loose>,
     /// Which lamps and light pipes are lit, as the server says.
     power: Power,
     /// Turning parts that turn, and how fast (§5.5).
-    spins: HashMap<I64Vec3, f32>,
+    spins: Map<I64Vec3, f32>,
     /// Changes between bricks and constructs held back, oldest first.
     holds: Vec<Hold>,
     /// The longest they are (`HOLD_MAX`; tests on slow machines wait on).
@@ -206,10 +207,10 @@ struct Loose {
     world: World,
     /// Its light pipes and fibres lit (§5.3), and how many gauge segments
     /// its batteries show (§5.2), as the server says.
-    lit: HashMap<I64Vec3, i8>,
-    levels: HashMap<I64Vec3, u8>,
+    lit: Map<I64Vec3, i8>,
+    levels: Map<I64Vec3, u8>,
     /// How its logic parts look (those not here: at rest).
-    looks: HashMap<I64Vec3, u32>,
+    looks: Map<I64Vec3, u32>,
     /// Its belts' ends: pulleys they join turn together.
     belts: Vec<(I64Vec3, I64Vec3)>,
     /// What it's tied up with.
@@ -244,35 +245,35 @@ impl Terrain {
         Self {
             jobs: Jobs::new(ctx.clone()),
             power: Power::new(&ctx.reg),
-            spins: HashMap::new(),
+            spins: Map::default(),
             ctx,
-            remesh: HashSet::new(),
-            pending_edits: HashMap::new(),
+            remesh: Set::default(),
+            pending_edits: Map::default(),
             predictions: Vec::new(),
             unwound: Vec::new(),
             dropped: 0,
             surface: None,
             lod_centre: None,
             detail: Default::default(),
-            whole: HashSet::new(),
-            lod_wanted: HashSet::new(),
-            lod_shown: HashSet::new(),
-            lod_ready: HashMap::new(),
+            whole: Set::default(),
+            lod_wanted: Set::default(),
+            lod_shown: Set::default(),
+            lod_ready: Map::default(),
 
-            lod_meshing: HashSet::new(),
+            lod_meshing: Set::default(),
             lod_queue: Vec::new(),
             outbox: Vec::new(),
-            constructs: HashMap::new(),
+            constructs: Map::default(),
             world: World::new(),
-            columns: HashMap::new(),
-            going: HashSet::new(),
+            columns: Map::default(),
+            going: Set::default(),
             incoming: VecDeque::new(),
-            loading: HashSet::new(),
-            known: HashSet::new(),
-            roofs: HashMap::new(),
-            meshing: HashSet::new(),
-            meshed: HashSet::new(),
-            unmeshed: HashSet::new(),
+            loading: Set::default(),
+            known: Set::default(),
+            roofs: Map::default(),
+            meshing: Set::default(),
+            meshed: Set::default(),
+            unmeshed: Set::default(),
             holds: Vec::new(),
             hold_max: Duration::from_secs_f64(HOLD_MAX),
             dirty: false,
@@ -336,7 +337,7 @@ impl Terrain {
                 let charged = self.power.charged(reset, batteries);
                 // And logic parts whose insides moved.
                 let looked = self.power.looked(reset, looks);
-                let pipes: HashSet<SectionPos> = toggled
+                let pipes: Set<SectionPos> = toggled
                     .pipes
                     .iter()
                     .chain(&charged)
@@ -397,9 +398,9 @@ impl Terrain {
                     id,
                     Loose {
                         world,
-                        lit: HashMap::new(),
-                        levels: HashMap::new(),
-                        looks: HashMap::new(),
+                        lit: Map::default(),
+                        levels: Map::default(),
+                        looks: Map::default(),
                         belts: cables
                             .iter()
                             .filter(|c| c.kind() == superbrick_common::cable::CableKind::Belt)
@@ -572,7 +573,7 @@ impl Terrain {
             .filter_map(|b| superbrick_common::kinetic::turning(reg, b).map(|t| (b.pos, t)))
             .collect();
         let only: Vec<_> = parts.iter().map(|p| p.1).collect();
-        let trains: HashMap<I64Vec3, (I64Vec3, f32)> =
+        let trains: Map<I64Vec3, (I64Vec3, f32)> =
             superbrick_common::kinetic::train_ratios(&only, &c.belts)
                 .into_iter()
                 .zip(&parts)
@@ -619,7 +620,7 @@ impl Terrain {
     /// `around` waiting to be meshed are, and at least `glide` seconds.
     fn hold(&mut self, id: u32, around: Option<WorldBox>, glide: f64) {
         let reach = light::REACH as i64 + MAX_BRICK_EXTENT as i64;
-        let waiting: HashSet<SectionPos> = around
+        let waiting: Set<SectionPos> = around
             .map(|b| {
                 let (lo, hi) = (
                     SectionPos::containing(b.min - reach).0,
@@ -639,7 +640,7 @@ impl Terrain {
             return;
         }
         self.holds.push(Hold {
-            ids: HashSet::from([id]),
+            ids: Set::from_iter([id]),
             waiting,
             stash: Vec::new(),
             after: Vec::new(),
@@ -657,7 +658,7 @@ impl Terrain {
             return;
         };
         let last = self.holds.iter().rposition(waits).expect("the first");
-        let mut ids: HashSet<u32> = (self.holds.iter().filter(|h| waits(h)))
+        let mut ids: Set<u32> = (self.holds.iter().filter(|h| waits(h)))
             .flat_map(|h| h.ids.iter().copied())
             .collect();
         // (One taken in may have others with it.)
@@ -696,7 +697,7 @@ impl Terrain {
         let now = Instant::now();
         // Oldest first, and none past one still held for the same
         // construct.
-        let mut blocked: HashSet<u32> = HashSet::new();
+        let mut blocked: Set<u32> = Set::default();
         let mut keep = Vec::new();
         for h in std::mem::take(&mut self.holds) {
             let ready = (h.waiting.is_empty() && now >= h.until) || now >= h.deadline;
@@ -713,7 +714,7 @@ impl Terrain {
     /// The sections the client has.
     /// Turning parts that turn, and how fast (radians per second about
     /// their world axis).
-    pub fn spins(&self) -> &HashMap<I64Vec3, f32> {
+    pub fn spins(&self) -> &Map<I64Vec3, f32> {
         &self.spins
     }
 
@@ -1461,7 +1462,7 @@ impl Terrain {
     }
 
     /// The columns all of whose bricks are here and shown.
-    pub fn whole(&self) -> &HashSet<Slab> {
+    pub fn whole(&self) -> &Set<Slab> {
         &self.whole
     }
 
@@ -1477,22 +1478,14 @@ impl Terrain {
         }
         // Columns with some still on the way, and with some to be meshed.
         // (Not those that can't be: the lowest have nothing under them.)
-        let on_the_way: HashSet<Slab> = (self.incoming.iter().map(|(p, _)| p))
+        let on_the_way: Set<Slab> = (self.incoming.iter().map(|(p, _)| p))
             .chain(&self.loading)
             .map(|p| column(*p))
             .collect();
-        let shown = |p: &SectionPos| self.meshed.contains(p);
-        let unshown: HashSet<Slab> = (self.meshing.iter().filter(|p| !shown(p)))
-            .chain((self.unmeshed.iter()).filter(|p| !shown(p) && self.ready(**p)))
-            .copied()
-            .chain((self.holds.iter()).flat_map(|h| h.stash.iter().filter_map(|e| e.section())))
-            .map(column)
-            .collect();
-        for col in new {
-            let (layer, at) = col;
+        let here = |&(layer, at): &Slab| {
             let around = (-1..=1).flat_map(|z| (-1..=1).map(move |x| IVec2::new(x, z)));
             // (All of a column is sent at once, its top last.)
-            let here = around.map(|d| (layer, at + d)).all(|c| {
+            around.map(|d| (layer, at + d)).all(|c| {
                 let top = self.columns.get(&c);
                 !on_the_way.contains(&c)
                     && top.is_some_and(|&y| {
@@ -1501,11 +1494,23 @@ impl Terrain {
                                 .known
                                 .contains(&SectionPos(IVec3::new(c.1.x, y, c.1.y)))
                     })
-            });
-            if here && !unshown.contains(&col) {
-                self.whole.insert(col);
+            })
+        };
+        let mut new: Set<Slab> = new.into_iter().filter(here).collect();
+        if new.is_empty() {
+            return;
+        }
+        let shown = |p: &SectionPos| self.meshed.contains(p);
+        let held = (self.holds.iter()).flat_map(|h| h.stash.iter().filter_map(|e| e.section()));
+        for p in (self.meshing.iter().copied().filter(|p| !shown(p))).chain(held) {
+            new.remove(&column(p));
+        }
+        for p in self.unmeshed.iter().filter(|p| !shown(p)) {
+            if new.contains(&column(*p)) && self.ready(*p) {
+                new.remove(&column(*p));
             }
         }
+        self.whole.extend(new);
     }
 
     /// Section `pos` came. What it touches or shades in the layers beside
@@ -2101,7 +2106,7 @@ mod tests {
         .unwrap();
         end.send(ClientMsg::Position(cam)).unwrap();
 
-        let shown = std::cell::RefCell::new(HashSet::new());
+        let shown = std::cell::RefCell::new(Set::default());
         let mut on_event = |e| match e {
             // (Again for a section something changed around since, which
             // depends on what came first; it replaces the old one.)
@@ -2129,7 +2134,7 @@ mod tests {
         // Every column whose whole neighbourhood was streamed is meshed.
         let r = superbrick_server::STREAM_RADIUS;
         let streamed = |x: i32, z: i32| x * x + z * z <= r * r;
-        let shown_cols: HashSet<_> = shown.borrow().iter().map(|&p| column(p).1).collect();
+        let shown_cols: Set<_> = shown.borrow().iter().map(|&p| column(p).1).collect();
         let mut expected = 0;
         for z in -r..=r {
             for x in -r..=r {
@@ -2183,7 +2188,7 @@ mod tests {
         })
         .unwrap();
 
-        let shown = std::cell::RefCell::new(HashSet::new());
+        let shown = std::cell::RefCell::new(Set::default());
         let mut on_event = |e| match e {
             // (Again when something changed round it: that replaces it.)
             TerrainEvent::Upload(p, _) => {
@@ -2227,7 +2232,7 @@ mod tests {
         let kept = |p: IVec2| (p - centre).length_squared() <= f * f;
         let meshable =
             |p: IVec2| (-1..=1).all(|dz| (-1..=1).all(|dx| streamed(p + IVec2::new(dx, dz))));
-        let shown_cols: HashSet<_> = shown.borrow().iter().map(|&p| column(p).1).collect();
+        let shown_cols: Set<_> = shown.borrow().iter().map(|&p| column(p).1).collect();
         for col in &shown_cols {
             assert!(kept(*col), "stale column {col}");
         }

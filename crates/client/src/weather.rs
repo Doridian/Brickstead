@@ -8,14 +8,13 @@
 //! so a storm can be seen coming; rain and snow (`weather.wgsl`) fall in a
 //! box around the camera, stopped by the roof heights.
 
-use std::collections::HashMap;
-
 use glam::{DVec3, IVec3, Vec3};
 use superbrick_common::lattice::SectionPos;
 use superbrick_common::section::Section;
 use superbrick_common::shape::ShapeRegistry;
 use superbrick_common::weather::{self, Look, Weather};
 use superbrick_common::world::World;
+use superbrick_common::worldgen::kept::{Map, Set};
 use superbrick_common::worldgen::realms;
 
 use crate::peaks::Plume;
@@ -109,7 +108,7 @@ pub struct WeatherState {
     muffled: f32,
     /// Each section's highest solid tops per roof cell column (units up
     /// from its origin; -1 for none), and what it was then.
-    tops: HashMap<SectionPos, (Seen, Box<[i16]>)>,
+    tops: Map<SectionPos, (Seen, Box<[i16]>)>,
     /// The cell the heightmap was centred on and when.
     roofs_at: Option<(i64, i64)>,
     /// As last worked out (`View::roofs`).
@@ -221,7 +220,7 @@ impl WeatherState {
             boom: 4.0,
             roofed: 0.0,
             muffled: 0.0,
-            tops: HashMap::new(),
+            tops: Map::default(),
             roofs_at: None,
             tops_now: None,
             roofs_in: 0.0,
@@ -507,7 +506,7 @@ impl WeatherState {
         let sc = SECTION_CELLS as i64;
         let (sx0, sx1) = ((x0).div_euclid(sc), (x0 + n - 1).div_euclid(sc));
         let (sz0, sz1) = ((z0).div_euclid(sc), (z0 + n - 1).div_euclid(sc));
-        let mut keep = std::collections::HashSet::new();
+        let mut keep = Set::default();
         let start = web_time::Instant::now();
         for (pos, section) in world.sections() {
             let p = pos.0;

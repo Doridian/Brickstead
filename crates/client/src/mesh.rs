@@ -1585,6 +1585,14 @@ pub fn turning(reg: &ShapeRegistry, world: &World, pos: SectionPos) -> Vec<Turne
     let Some(section) = world.section(pos) else {
         return Vec::new();
     };
+    // Hardly any section has any.
+    let spins = |kind: superbrick_common::shape::BrickKind| {
+        let shape = reg.get(kind.shape);
+        shape.is_some_and(|s| s.kinetic.is_some_and(|k| k.spins))
+    };
+    if !section.kinds().any(spins) {
+        return Vec::new();
+    }
     let origin = pos.origin();
     section
         .iter()

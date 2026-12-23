@@ -6,7 +6,6 @@
 //! needn't know about power at all. Batteries are recoloured to say how
 //! full they are (`colour::BATTERY_0` on), which their gauges show.
 
-use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use glam::I64Vec3;
@@ -16,6 +15,7 @@ use superbrick_common::lattice::SectionPos;
 use superbrick_common::power::{Role, Roles};
 use superbrick_common::section::{Section, SectionBrick};
 use superbrick_common::shape::{Colour, ShapeId, ShapeRegistry};
+use superbrick_common::worldgen::kept::{Map, Set};
 
 /// What a section was when it was last looked at: its address, version
 /// and brick count.
@@ -33,19 +33,19 @@ pub struct Toggled {
 
 pub struct Power {
     roles: Roles,
-    lamps: HashSet<I64Vec3>,
+    lamps: Set<I64Vec3>,
     /// Pipes carrying a signal, at what level (percent).
-    pipes: HashMap<I64Vec3, i8>,
+    pipes: Map<I64Vec3, i8>,
     /// Batteries, and how many of their gauge's segments are lit.
-    levels: HashMap<I64Vec3, u8>,
+    levels: Map<I64Vec3, u8>,
     /// Logic parts not at rest, and how they look (`PartLook`).
-    looks: HashMap<I64Vec3, u32>,
+    looks: Map<I64Vec3, u32>,
     /// By shape: whether it's drawn as the server says it is.
     told: Vec<bool>,
     /// Each section as last drawn: what it was then, and if it has lamps,
     /// light pipes and the like, when that was (`changes`) and how they
     /// looked. It's asked for again for each of its neighbours.
-    drawn: HashMap<SectionPos, (Seen, Option<Drawn>)>,
+    drawn: Map<SectionPos, (Seen, Option<Drawn>)>,
     /// How many times the server's word has changed anything.
     changes: u64,
 }
@@ -64,11 +64,11 @@ impl Power {
             told,
             changes: 0,
             roles,
-            lamps: HashSet::new(),
-            pipes: HashMap::new(),
-            levels: HashMap::new(),
-            looks: HashMap::new(),
-            drawn: HashMap::new(),
+            lamps: Set::default(),
+            pipes: Map::default(),
+            levels: Map::default(),
+            looks: Map::default(),
+            drawn: Map::default(),
         }
     }
 
@@ -80,11 +80,11 @@ impl Power {
         pipes: Vec<([i64; 3], i8)>,
     ) -> Toggled {
         fn apply(
-            set: &mut HashSet<I64Vec3>,
+            set: &mut Set<I64Vec3>,
             reset: bool,
             (on, off): (Vec<[i64; 3]>, Vec<[i64; 3]>),
         ) -> Vec<I64Vec3> {
-            let mut new = if reset { HashSet::new() } else { set.clone() };
+            let mut new = if reset { Set::default() } else { set.clone() };
             new.extend(on.into_iter().map(I64Vec3::from_array));
             for p in off {
                 new.remove(&I64Vec3::from_array(p));
@@ -187,9 +187,9 @@ impl Power {
             Some((_, Some((then, drawn)))) if *then == self.changes => return drawn.clone(),
             Some(_) => {}
             None => {
-                let has = section.iter().any(|(_, b)| {
-                    let told = self.told.get(b.kind.shape.0 as usize);
-                    b.kind.colour == colour::LAMP || told.is_some_and(|&t| t)
+                let has = section.kinds().any(|kind| {
+                    let told = self.told.get(kind.shape.0 as usize);
+                    kind.colour == colour::LAMP || told.is_some_and(|&t| t)
                 }) || section.cables().iter().any(|c| c.kind == CableKind::Fiber);
                 if !has {
                     self.drawn.insert(pos, (seen, None));
@@ -233,7 +233,7 @@ pub fn recolour(
     pos: SectionPos,
     section: &Arc<Section>,
     lamp: &dyn Fn(I64Vec3) -> bool,
-    pipes: &HashMap<I64Vec3, i8>,
+    pipes: &Map<I64Vec3, i8>,
     level: &dyn Fn(I64Vec3) -> Option<u8>,
     look: &dyn Fn(I64Vec3) -> Option<u32>,
 ) -> Arc<Section> {

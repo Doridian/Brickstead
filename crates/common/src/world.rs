@@ -1,7 +1,6 @@
 //! The brick world: sections keyed by position, with placement rules that
 //! span section borders.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use glam::{DVec3, I64Vec3, IVec3};
@@ -13,6 +12,7 @@ use crate::orientation::{Dir, Orientation};
 use crate::section::{BrickFlags, Section, SectionBrick, Slot};
 use crate::shape::{BrickKind, ShapeId, ShapeRegistry};
 use crate::water::Fluid;
+use crate::worldgen::kept::Map;
 
 /// A brick with a world position: the minimum corner of its bounding box.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -68,7 +68,7 @@ pub type FluidSpan = (i64, i64, bool, Fluid);
 /// few sections to another thread copies pointers, not bricks.
 #[derive(Clone, Debug, Default)]
 pub struct World {
-    sections: HashMap<SectionPos, Arc<Section>>,
+    sections: Map<SectionPos, Arc<Section>>,
 }
 
 impl World {

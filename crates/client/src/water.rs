@@ -172,6 +172,9 @@ pub const LAVA_OPEN: f32 = 400.0;
 fn distances(marked: &[bool]) -> Vec<f32> {
     const N: usize = CURRENT_SIDE;
     const DIAGONAL: f32 = std::f32::consts::SQRT_2;
+    if !marked.contains(&true) {
+        return vec![f32::MAX; N * N];
+    }
     let mut far: Vec<f32> = marked
         .iter()
         .map(|&m| if m { 0.0 } else { f32::MAX })
@@ -244,7 +247,8 @@ pub struct Currents {
     sea: Vec<bool>,
     /// Points in the snow, where the sea freezes over: the sea's surge
     /// dies down there, so open water doesn't stand over the ice beside it.
-    ice: Vec<bool>,
+    /// Only worked out once each (`None`: not yet), as it takes a while.
+    ice: Vec<Option<bool>>,
     /// Points where the lava sea is (only looked at in the depths, where the
     /// sea isn't), and where rock stands in it, or land in the sea; neither
     /// where nothing's loaded.
@@ -254,6 +258,8 @@ pub struct Currents {
     sea_next: usize,
     texels: Vec<[f32; 4]>,
     changed: bool,
+    /// Whether what's looked at a few points at a time has changed.
+    stale: bool,
     /// The feet of falls: about where water lands from a step above.
     falls: Vec<DVec3>,
 }
@@ -272,6 +278,7 @@ impl Default for Currents {
             sea_next: 0,
             texels: Vec::new(),
             changed: false,
+            stale: false,
             falls: Vec::new(),
         }
     }
@@ -293,7 +300,7 @@ impl Currents {
                 corner: want,
                 points: vec![None; CURRENT_SIDE * CURRENT_SIDE],
                 sea: vec![false; CURRENT_SIDE * CURRENT_SIDE],
-                ice: vec![false; CURRENT_SIDE * CURRENT_SIDE],
+                ice: vec![None; CURRENT_SIDE * CURRENT_SIDE],
                 lava: vec![false; CURRENT_SIDE * CURRENT_SIDE],
                 rock: vec![false; CURRENT_SIDE * CURRENT_SIDE],
                 ..Self::default()
@@ -304,7 +311,7 @@ impl Currents {
         if (want.0 - self.corner.0).abs() > N / 8 || (want.1 - self.corner.1).abs() > N / 8 {
             let mut points = vec![None; CURRENT_SIDE * CURRENT_SIDE];
             let mut sea = vec![false; CURRENT_SIDE * CURRENT_SIDE];
-            let mut ice = vec![false; CURRENT_SIDE * CURRENT_SIDE];
+            let mut ice = vec![None; CURRENT_SIDE * CURRENT_SIDE];
             let mut lava = vec![false; CURRENT_SIDE * CURRENT_SIDE];
             let mut rock = vec![false; CURRENT_SIDE * CURRENT_SIDE];
             for j in 0..N {
@@ -351,9 +358,10 @@ impl Currents {
         let deep = (realms::depth(at.y).1 > 0.0).then(|| realms::lava_level(at.y));
         if deep != self.deep {
             self.deep = deep;
-            for seen in [&mut self.sea, &mut self.ice, &mut self.lava, &mut self.rock] {
+            for seen in [&mut self.sea, &mut self.lava, &mut self.rock] {
                 seen.fill(false);
             }
+            self.ice.fill(None);
             self.changed = true;
         }
         // The sea, a few points at a time; or the lava's.
@@ -387,7 +395,7 @@ impl Currents {
                 if lava != self.lava[k] || rock != self.rock[k] {
                     self.lava[k] = lava;
                     self.rock[k] = rock;
-                    self.changed = true;
+                    self.stale = true;
                 }
             }
         } else {
@@ -415,17 +423,25 @@ impl Currents {
                     (z / size).floor() as i32,
                 ));
                 let land = !sea && world.section(section).is_some();
-                let (ux, uz) = (x * stud, z * stud);
-                let ice = superbrick_common::worldgen::biome::icebound(seed, ux, uz);
-                if sea != self.sea[k] || ice != self.ice[k] || land != self.rock[k] {
+                if self.ice[k].is_none() {
+                    let (ux, uz) = (x * stud, z * stud);
+                    let ice = superbrick_common::worldgen::biome::icebound(seed, ux, uz);
+                    self.ice[k] = Some(ice);
+                    self.stale |= ice;
+                }
+                if sea != self.sea[k] || land != self.rock[k] {
                     self.rock[k] = land;
                     self.sea[k] = sea;
-                    self.ice[k] = ice;
-                    self.changed = true;
+                    self.stale = true;
                 }
             }
         }
+        // (Once round, as working out the rest again takes a while.)
+        if self.sea_next < SHORE_BUDGET {
+            self.changed |= self.stale;
+        }
         if self.changed {
+            self.stale = false;
             self.texels.clear();
             self.falls.clear();
             for j in 0..N {
@@ -477,7 +493,13 @@ impl Currents {
             }
             // The shore: by the sea if it's within a point; and where the
             // sea freezes.
-            let to_ice = distances(&self.ice);
+            let to_ice = distances(
+                &self
+                    .ice
+                    .iter()
+                    .map(|&i| i == Some(true))
+                    .collect::<Vec<_>>(),
+            );
             let off_rock = off_rock(&self.rock);
             for j in 0..N {
                 for i in 0..N {
