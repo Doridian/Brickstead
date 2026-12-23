@@ -21,7 +21,7 @@ use glam::{I64Vec3, IVec3};
 use superbrick_common::kinetic::{self, Turning};
 use superbrick_common::lattice::{SECTION_SIZE, SectionPos, UNITS_PER_STUD};
 use superbrick_common::power::{self, Circuit, Flow, Part, Role, Roles, SLOTS, Tap};
-use superbrick_common::quick::{Map, Set};
+use superbrick_common::quick::{Many, Map, Set};
 use superbrick_common::section::Section;
 use superbrick_common::shape::{PartLook, ShapeId, ShapeRegistry};
 use superbrick_common::sunlight::{self, Point};
@@ -143,11 +143,11 @@ pub struct Grid {
     /// The furthest any piece reaches from its position, in units.
     reach: i64,
     /// Each looked-at section's parts (empty for none).
-    sections: Map<SectionPos, Vec<PartId>>,
+    sections: Many<SectionPos, Vec<PartId>>,
     slots: Vec<Option<Slot>>,
     free_slots: Vec<PartId>,
     /// Which part fills each cell.
-    cells: Map<I64Vec3, PartId>,
+    cells: Many<I64Vec3, PartId>,
     /// The cables ending in each cell (§5.4).
     links: Map<I64Vec3, Vec<PartId>>,
     groups: Vec<Option<Group>>,
@@ -214,10 +214,10 @@ impl Grid {
                 .map(|s| s.bounds.size().max_element() as i64)
                 .max()
                 .unwrap_or(0),
-            sections: Map::default(),
+            sections: Many::default(),
             slots: Vec::new(),
             free_slots: Vec::new(),
-            cells: Map::default(),
+            cells: Many::default(),
             links: Map::default(),
             groups: Vec::new(),
             free_groups: Vec::new(),
