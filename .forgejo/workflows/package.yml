@@ -2,11 +2,16 @@
 # and the browser game) and puts it in the package registry, from where
 # FoxDen/core installs it (nix/packages/superbrick-master): bump the version
 # and hash there. Everyone can download that package; the source isn't in it.
+# Started by hand it only builds, to see that that works.
 name: Package
 
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
+
+# For the registry token (get-actions-jwt)
+enable-openid-connect: true
 
 jobs:
   package:
@@ -21,9 +26,13 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           echo "VERSION=$version" >> "$GITHUB_ENV"
           nix develop .#package -c tools/package.sh https://bricks.doridian.net "$version"
+      - id: jwt
+        if: ${{ github.event_name == 'push' }}
+        run: get-actions-jwt ${{ vars.PACKAGES_JWT_AUD }}
       - name: Upload
+        if: ${{ github.event_name == 'push' }}
         env:
-          TOKEN: ${{ github.token }}
+          TOKEN: ${{ steps.jwt.outputs.jwt }}
         run: |
           file="superbrick-master-$VERSION.tar.xz"
           sha256sum "target/$file"
