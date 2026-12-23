@@ -33,6 +33,7 @@ mod sound;
 mod soundscape;
 mod storm;
 mod terrain;
+mod times;
 mod tools;
 mod ui;
 mod water;

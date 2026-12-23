@@ -40,6 +40,7 @@ pub fn run() -> anyhow::Result<()> {
         audio: crate::sound::Audio::new(dev.muted),
         menu: start_menu(session.is_playing()),
         dev,
+        times: crate::times::Frames::new(),
         #[cfg(not(target_arch = "wasm32"))]
         report_note: None,
         frame_due: None,

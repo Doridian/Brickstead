@@ -35,6 +35,7 @@ const VIEW_HIDE_FIGURE: f64 = 30.0;
 impl App {
     /// Do and draw a frame. True when the app should exit.
     pub(super) fn frame(&mut self) -> bool {
+        self.times.start();
         self.apply_options();
         let now = Instant::now();
         let dt = self
@@ -57,21 +58,26 @@ impl App {
         }
         self.feel_sea();
         self.get_about(dt);
+        self.times.done("move");
         if self.hear_server() {
             return true;
         }
+        self.times.done("terrain");
         if self.renderer.is_none() {
             return false;
         }
         self.move_loose(dt);
         self.sit();
+        self.times.done("loose");
         self.show_figures(secs);
+        self.times.done("figures");
         self.dev_action(now);
         self.click_again(now);
         self.show_ui();
         self.hear_chat();
         self.make_splashes(t);
         self.show_text(now);
+        self.times.done("ui");
         let picture = self.dev_picture(now);
         let exit = picture.is_some();
         #[cfg(not(target_arch = "wasm32"))]
@@ -81,19 +87,25 @@ impl App {
         let Some((sky, quake)) = self.show_weather(secs) else {
             return false;
         };
+        self.times.done("weather");
         self.show_particles(secs);
+        self.times.done("particles");
         let view = self.shaken(quake, t);
         self.show_water(&view, secs, t);
+        self.times.done("water");
         if let Some(renderer) = &mut self.renderer {
             renderer.set_crosshair(self.view != View::Front);
             renderer.render(&view, sky);
         }
+        self.times.done("render");
         // Said once the report's screenshot is taken, so it isn't in it.
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(dir) = self.report_note.take() {
             self.chat.push(format!("report saved to {dir}"));
         }
         self.show_title(now);
+        self.times
+            .end(self.session.terrain().map(|t| t.job_times()));
         exit
     }
 

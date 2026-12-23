@@ -798,6 +798,10 @@ impl Terrain {
         &self.world
     }
 
+    pub fn job_times(&self) -> &crate::times::Jobs {
+        &self.ctx.times
+    }
+
     pub fn registry(&self) -> &ShapeRegistry {
         &self.ctx.reg
     }

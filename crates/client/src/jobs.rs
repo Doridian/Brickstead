@@ -50,10 +50,24 @@ pub enum Done {
 pub struct Context {
     pub reg: ShapeRegistry,
     pub wg: WorldGen,
+    pub times: crate::times::Jobs,
 }
 
 impl Context {
     fn run(&self, job: Job) -> Done {
+        let start = web_time::Instant::now();
+        let kind = match &job {
+            Job::Generate(..) => 0,
+            Job::Decode(..) => 1,
+            Job::Mesh(..) => 2,
+            Job::Lod(..) => 3,
+        };
+        let done = self.do_job(job);
+        self.times.did(kind, start);
+        done
+    }
+
+    fn do_job(&self, job: Job) -> Done {
         match job {
             Job::Generate(pos) => self.generated(pos, self.wg.generate(&self.reg, pos)),
             Job::Decode(pos, blob) => {
@@ -200,5 +214,9 @@ fn give_way() {
 pub fn context(seed: u64) -> Arc<Context> {
     let reg = ShapeRegistry::builtin();
     let wg = WorldGen::new(seed, &reg);
-    Arc::new(Context { reg, wg })
+    Arc::new(Context {
+        reg,
+        wg,
+        times: Default::default(),
+    })
 }

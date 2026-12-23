@@ -163,6 +163,7 @@ struct App {
     /// What the server was last told the player keeps (`Kept`), and when.
     kept_sent: Option<(superbrick_common::protocol::Kept, Instant)>,
     dev: dev::Dev,
+    times: crate::times::Frames,
     /// A report just saved, to say so once its screenshot is taken.
     #[cfg(not(target_arch = "wasm32"))]
     report_note: Option<String>,
