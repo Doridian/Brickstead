@@ -1,0 +1,11 @@
+{
+  "url": "https://git.foxden.network/FoxDen/SuperBrick/releases/download/v0.1.9",
+  "files": {
+    "SuperBrick-0.1.9-macos.zip": "d2f00cc406eecf977310874fc2000bf2363cb0ed6650c2db4c7202e6eb5e3c79",
+    "SuperBrick-0.1.9-x86_64.AppImage": "924ff1016c56ae38c506a3471be515a76615135bb62e4a35286ab218a7c2a942",
+    "SuperBrick-0.1.9.exe": "f6c01a1fde0412a324f19575201735e9323f91a6a1973ba2191940da76850e9b",
+    "superbrick-master-0.1.9-x86_64-linux.tar.xz": "1775c72eb0ed7bb398232b4e0acaccea1bff29fe98013151a4cffdf6c4c3d9d5",
+    "superbrick-server-0.1.9-x86_64-linux.tar.xz": "c8c2c972c1e829be6f93775fcf3f72465cdae9aa51021f9bb6e91f18bcde4038",
+    "superbrick-web-0.1.9.tar.xz": "93a3551bce82ecfe12576780b7f44499b2736c029cc60e52c10f66a19493d3d4"
+  }
+}
