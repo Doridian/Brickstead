@@ -3,6 +3,7 @@
 //! Rendering goes through `wgpu`, which uses Vulkan natively and WebGPU
 //! in the browser, so one renderer serves both targets.
 
+mod airmap;
 #[cfg(any(target_arch = "wasm32", test))]
 mod alloc;
 mod animals;

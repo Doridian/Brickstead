@@ -531,7 +531,7 @@ pub enum ServerMsg {
     /// forced everywhere, if any: sent on joining and when it's forced.
     Weather {
         secs: f64,
-        forced: Option<crate::weather::Weather>,
+        forced: Option<crate::weather::Forced>,
     },
     /// You're now driving construct `id` (or nothing).
     Riding(Option<Ride>),
@@ -630,6 +630,8 @@ pub fn section_in(x: i32, y: i32, z: i32) -> SectionPos {
 
 /// Seconds in a game day.
 pub const DAY_SECONDS: f64 = 20.0 * 60.0;
+/// The time of day a new world starts at.
+pub const START_OF_DAY: f64 = 0.35;
 
 /// Largest network frame accepted, in bytes.
 pub const MAX_FRAME: usize = 16 << 20;

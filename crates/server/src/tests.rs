@@ -11,7 +11,7 @@ fn drain(end: &ClientEnd) -> Vec<ServerMsg> {
     std::iter::from_fn(|| end.try_recv().unwrap()).collect()
 }
 
-fn join(server: &mut Server, at: DVec3) -> ClientEnd {
+pub(crate) fn join(server: &mut Server, at: DVec3) -> ClientEnd {
     static NEXT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     join_as(server, at, [n; 16])
@@ -941,7 +941,7 @@ fn players_keep_their_hotbar_and_the_world_its_clock() {
         a.send(ClientMsg::Position(DVec3::new(5.0, 300.0, 5.0)))
             .unwrap();
         server.set_day(0.8);
-        server.forced = Some((Weather::Rain, server.ticks + 100));
+        server.forced = Some((Weather::Rain.into(), server.ticks + 100));
         for _ in 0..30 {
             server.tick();
         }
@@ -951,7 +951,7 @@ fn players_keep_their_hotbar_and_the_world_its_clock() {
     assert!((server.day() - day).abs() < 1e-9, "the time of day goes on");
     assert_eq!(server.weather_secs(), weather_secs, "and the weather");
     assert_eq!(
-        server.forced.map(|f| (f.0, f.1 - server.ticks)),
+        server.forced.map(|f| (f.0.kind, f.1 - server.ticks)),
         Some((Weather::Rain, 70))
     );
     let c = join_as(&mut server, DVec3::ZERO, [9; 16]);
@@ -1773,7 +1773,7 @@ fn weather_can_be_forced_for_a_while() {
     let forced = |msgs: Vec<ServerMsg>| {
         msgs.into_iter()
             .filter_map(|m| match m {
-                ServerMsg::Weather { forced, .. } => Some(forced),
+                ServerMsg::Weather { forced, .. } => Some(forced.map(|f| f.kind)),
                 _ => None,
             })
             .collect::<Vec<_>>()
@@ -2186,7 +2186,7 @@ fn cables_carry_power_and_signals() {
 }
 
 /// A piece turned by `orient` whose bounds start at `min`.
-fn piece(
+pub(crate) fn piece(
     reg: &ShapeRegistry,
     name: &str,
     colour: superbrick_common::shape::Colour,
@@ -3326,7 +3326,7 @@ fn voyage(weather: superbrick_common::weather::Weather) -> (f64, f64) {
     let (x, z) = ((x as i64 / 10) * 10, (z as i64 / 10) * 10);
     let mut server = Server::new(1, None);
     let a = join(&mut server, DVec3::new(x as f64, 0.0, z as f64));
-    server.forced = Some((weather, u64::MAX));
+    server.forced = Some((weather.into(), u64::MAX));
     for _ in 0..5 {
         server.tick();
     }
@@ -5558,7 +5558,7 @@ fn at_berths(server: &Server) -> Vec<(i64, i64)> {
 /// gets, and how much further than its rope lets it (units).
 fn moored(weather: superbrick_common::weather::Weather) -> (f64, f64, f64) {
     let (mut server, a) = harbour(None);
-    server.forced = Some((weather, u64::MAX));
+    server.forced = Some((weather.into(), u64::MAX));
     let start: HashMap<u32, DVec3> = (server.constructs.iter())
         .map(|c| (c.id, server.physics.pose(c.body).0))
         .collect();

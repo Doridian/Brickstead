@@ -3,6 +3,9 @@
 //! It doesn't go where one looks at once: it banks and comes round after
 //! that, wider the faster it is, and pays for it in speed. The view is held
 //! near its nose, so there's no spinning on the spot.
+//!
+//! It goes with the air it's in (`worldgen::weather::lift`): up where that
+//! rises, along with the wind, and about where it's rough.
 
 use std::f64::consts::{PI, TAU};
 
@@ -48,6 +51,13 @@ const SLIPS: f64 = 70.0;
 const LEAD: [f64; 2] = [0.65, 0.5];
 const HEAVY: f64 = 0.4;
 const BACK: f64 = 3.0;
+/// How much of the wind takes it along, and of what rises: enough to feel,
+/// but it can still go against it. How soon it does (times a second).
+const TAKES: f64 = 0.5;
+const LIFTS: f64 = 1.0;
+const FEELS: f64 = 1.6;
+/// And how fast at most, whatever the storm (units a second).
+const THROWN: f64 = 1300.0;
 /// How much of its bank the view tips over by.
 pub(super) const ROLL: f64 = 0.28;
 
@@ -57,7 +67,10 @@ fn wrapped(a: f64) -> f64 {
 }
 
 pub struct Glide {
+    /// Through the air, not over the ground.
     velocity: DVec3,
+    /// How the air it's in moves, as it has come to feel that.
+    air: DVec3,
     /// Which way its nose points: about +Y, 0 along -Z, and up.
     pub(super) yaw: f64,
     pitch: f64,
@@ -71,6 +84,11 @@ impl Glide {
         (self.velocity.length() / MOST).powf(1.5).min(1.0) as f32
     }
 
+    /// How loud it is where it's going up with the air, 0 to 1.
+    pub fn lifted(&self) -> f32 {
+        ((self.air.y - 25.0) / 300.0).clamp(0.0, 1.0).sqrt() as f32
+    }
+
     /// Spread by someone going at `velocity` and looking along `look`.
     fn new(velocity: DVec3, look: DVec3) -> Self {
         // It starts off the way they're going already, if they are.
@@ -78,6 +96,7 @@ impl Glide {
         let way = if level.length() > 60.0 { level } else { look };
         Self {
             velocity,
+            air: DVec3::ZERO,
             yaw: (-way.x).atan2(-way.z),
             pitch: look.y.clamp(-0.9, 0.7).asin(),
             bank: 0.0,
@@ -149,7 +168,7 @@ impl Gear {
         let mut v = g.velocity;
         let done = |gear: &mut Self, body: &mut Body, v: DVec3| {
             gear.glide = None;
-            gear.momentum = v.with_y(0.0);
+            gear.momentum = v.with_y(0.0).clamp_length_max(MOST);
             body.fall = v.y;
             gear.sounds.push((Sound::Fold, 0.6));
         };
@@ -181,11 +200,17 @@ impl Gear {
         let sink = SINK + (MUSH - SINK) * slow + SLIPS * (1.0 - g.bank.cos());
         let want = nose * speed - DVec3::Y * sink;
         ease(&mut v, want, FOLLOW, dt);
-        let (moved, blocked) = physics::sweep(t, body.at, v * dt);
+        let air = self.air * DVec3::new(TAKES, LIFTS, TAKES);
+        ease(&mut g.air, air.clamp_length_max(THROWN), FEELS, dt);
+        // Rough air throws it over to one side and the other.
+        let rough = (g.air.length() - 350.0).max(0.0) / 900.0;
+        g.bank += rough * 2.2 * dt * (g.air.x * 0.011 + g.yaw * 3.0 + g.pitch * 7.0).sin();
+        let (moved, blocked) = physics::sweep(t, body.at, (v + g.air) * dt);
         body.at = body.at.translate(moved);
         for a in 0..3 {
             if blocked[a] {
                 v[a] = 0.0;
+                g.air[a] = 0.0;
             }
         }
         g.velocity = v;

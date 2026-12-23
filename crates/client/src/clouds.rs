@@ -3,10 +3,12 @@
 //! them, and laid over the scene (`clouds_blend.wgsl`). And the noises
 //! they're made of.
 
+use std::sync::Arc;
+
 use glam::{DVec3, Mat4, Vec3};
 use superbrick_worldgen::realms;
-use superbrick_worldgen::weather::WIND;
 
+use crate::airmap;
 use crate::gpu_times::GpuTimes;
 use crate::peaks;
 use crate::storm;
@@ -40,7 +42,14 @@ struct Layers {
     plumes: [[f32; 4]; peaks::PLUMES],
     moods: [[f32; 4]; peaks::PLUMES],
     flashes: [[f32; 4]; storm::FLASHES],
+    air: [f32; 4],
+    map: [f32; 4],
+    twisters: [[f32; 4]; TWISTERS],
+    twists: [[f32; 4]; TWISTERS],
 }
+
+/// Most tornadoes drawn at once.
+const TWISTERS: usize = 2;
 
 /// How wide the aurora's pattern is before it repeats, as in clouds.wgsl,
 /// and the height its curtains hang down to: over all but the highest sky
@@ -56,6 +65,11 @@ pub struct Clouds {
     blend: wgpu::RenderPipeline,
     over_water: wgpu::RenderPipeline,
     layers: wgpu::Buffer,
+    /// The weather round about (`airmap`), and the map it has.
+    airs: wgpu::Texture,
+    airs_now: Option<Arc<airmap::Map>>,
+    /// Whether they're to cost little.
+    light: bool,
     noise: wgpu::BindGroup,
     from_layout: wgpu::BindGroupLayout,
     found_layout: wgpu::BindGroupLayout,
@@ -324,6 +338,26 @@ fn sampler_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
+/// What the map of the weather is kept in.
+fn air_texture(device: &wgpu::Device) -> wgpu::Texture {
+    let side = airmap::SIDE as u32;
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("air map"),
+        size: wgpu::Extent3d {
+            width: side,
+            height: side,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    })
+}
+
 impl Clouds {
     /// Reading the globals by `globals` and the scene's depth by `depth`,
     /// drawing to a scene in `format`, `size` pixels. `water_near` is how
@@ -402,28 +436,21 @@ impl Clouds {
                     },
                     count: None,
                 },
+                texture(4, D2),
             ],
         });
+        let entry = |binding, resource| wgpu::BindGroupEntry { binding, resource };
+        let airs = air_texture(device);
+        let airs_view = airs.create_view(&Default::default());
         let noise = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("cloud noise"),
             layout: &noise_layout,
             entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&map),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&tiling),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&puff),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: layers.as_entire_binding(),
-                },
+                entry(0, wgpu::BindingResource::TextureView(&map)),
+                entry(1, wgpu::BindingResource::Sampler(&tiling)),
+                entry(2, wgpu::BindingResource::TextureView(&puff)),
+                entry(3, layers.as_entire_binding()),
+                entry(4, wgpu::BindingResource::TextureView(&airs_view)),
             ],
         });
         let from_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -525,6 +552,9 @@ impl Clouds {
             blend: pipeline("fs_blend", &blending, true, &[format], over),
             over_water: pipeline("fs_over_water", &blending, true, &[format], over),
             layers,
+            airs,
+            airs_now: None,
+            light: false,
             noise,
             sized: AtSize::new(
                 device,
@@ -538,6 +568,31 @@ impl Clouds {
             sampler: smooth,
             rays_show: false,
         }
+    }
+
+    /// Whether they're to cost little: fewer steps, and simpler shade.
+    pub fn set_light(&mut self, on: bool) {
+        self.light = on;
+    }
+
+    /// Take the map of the weather, if it's a new one.
+    fn take_airs(&mut self, queue: &wgpu::Queue, airs: &Arc<airmap::Map>) {
+        let old = self.airs_now.as_ref().is_some_and(|a| Arc::ptr_eq(a, airs));
+        if old || airs.cells.is_empty() {
+            return;
+        }
+        let side = airmap::SIDE as u32;
+        queue.write_texture(
+            self.airs.as_image_copy(),
+            bytemuck::cast_slice(&airs.cells),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4 * side),
+                rows_per_image: None,
+            },
+            self.airs.size(),
+        );
+        self.airs_now = Some(airs.clone());
     }
 
     pub fn resize(
@@ -572,8 +627,9 @@ impl Clouds {
             let gone = view.clock;
             [wrap(cam.x - wind.0 * gone), wrap(cam.z - wind.1 * gone)]
         };
-        let most = view.grid.iter().map(|l| l[0]).fold(0.0, f32::max);
-        let [x, z] = drifted(WIND);
+        self.take_airs(queue, &view.airs);
+        let most = view.airs.cells.iter().map(|l| l[2]).max().unwrap_or(0);
+        let [x, z] = [wrap(cam.x - view.gone.0), wrap(cam.z - view.gone.1)];
         let ([cx, cz], [px, pz]) = (drifted(CIRRUS_WIND), drifted(PUFFS_WIND));
         let turn = |rate: f64| (view.secs * rate).rem_euclid(1.0) as f32;
         let (sun_at, rays) = sun_on_screen(view_proj, sun_dir);
@@ -582,7 +638,12 @@ impl Clouds {
         let rays = rays * sun.length() * (0.35 + 1.25 * cloudy) * (1.0 - realms::depth(cam.y).0);
         self.rays_show = rays > 0.004;
         let mut out = Layers {
-            field: [x, heap_height(most), z, 0.0],
+            field: [
+                x,
+                heap_height(most as f32 / 255.0),
+                z,
+                self.light as u8 as f32,
+            ],
             high: [cx, cz, px, pz],
             // The billows rise 8 units a second; the aurora goes sideways.
             glide: [turn(8.0 / PUFF_TILE), turn(0.0011), turn(0.0007), view.murk],
@@ -604,7 +665,23 @@ impl Clouds {
             plumes: [[0.0; 4]; peaks::PLUMES],
             moods: [[0.0; 4]; peaks::PLUMES],
             flashes: [[0.0; 4]; storm::FLASHES],
+            air: [
+                view.way.0 as f32,
+                view.way.1 as f32,
+                view.omen,
+                view.twisters.len().min(TWISTERS) as f32,
+            ],
+            map: [view.airs_off[0], view.airs_off[1], 0.0, 0.0],
+            twisters: [[0.0; 4]; TWISTERS],
+            twists: [[0.0; 4]; TWISTERS],
         };
+        for (i, (t, ground, water)) in view.twisters.iter().enumerate().take(TWISTERS) {
+            let at = (DVec3::new(t.x, *ground, t.z) - cam).as_vec3();
+            out.twisters[i] = [at.x, at.y, at.z, t.wide as f32];
+            let turned = (view.secs * 3.1).rem_euclid(std::f64::consts::TAU) as f32;
+            let turned = if *water { turned - 100.0 } else { turned };
+            out.twists[i] = [t.lean.0 as f32, t.lean.1 as f32, t.down as f32, turned];
+        }
         // Overcast swallows them, and rain.
         let clear = (1.0 - smoothstep(0.75, 0.92, view.here[0])) * (1.0 - view.here[1]);
         for (i, cap) in view.caps.iter().enumerate() {
@@ -804,10 +881,10 @@ fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// How high over their base heaps reach where the sky's `cover`ed (as in
+/// How high over their base heaps reach where they `tower` so (as in
 /// `layers.wgsl`).
-fn heap_height(cover: f32) -> f32 {
-    5000.0 + (15_000.0 - 5000.0) * smoothstep(0.1, 1.0, cover)
+fn heap_height(tower: f32) -> f32 {
+    4500.0 + (16_500.0 - 4500.0) * tower
 }
 
 /// Where the sun, towards `dir`, is on screen (from its top left corner,
@@ -877,8 +954,11 @@ mod tests {
     #[test]
     fn heaps_are_as_high_as_the_shader_has_them() {
         let source = include_str!("shaders/layers.wgsl");
-        assert!(source.contains("mix(5000.0, 15000.0, smoothstep(0.1, 1.0, cover))"));
-        assert_eq!(heap_height(1.0), 15_000.0);
-        assert_eq!(heap_height(0.0), 5000.0);
+        assert!(source.contains("mix(4500.0, 16500.0, tower)"));
+        assert_eq!(heap_height(1.0), 16_500.0);
+        assert_eq!(heap_height(0.0), 4500.0);
+        let source = include_str!("shaders/clouds.wgsl");
+        assert!(source.contains(&format!("AIR_SIDE = {}.0", airmap::SIDE)));
+        assert!(source.contains(&format!("AIR_STEP = {}.0", airmap::STEP)));
     }
 }

@@ -4,28 +4,28 @@
 //! roofs are around the camera so rain and snow stay outside.
 //!
 //! What it works out goes to the renderer as a [`View`]: the clouds
-//! (`clouds.wgsl`) read the field from a grid of looks around the camera,
-//! so a storm can be seen coming; rain and snow (`weather.wgsl`) fall in a
+//! (`clouds.wgsl`) read it from a map of what's round the camera
+//! (`airmap.rs`), so a storm can be seen coming; rain and snow (`weather.wgsl`) fall in a
 //! box around the camera, stopped by the roof heights.
+
+use std::sync::Arc;
 
 use glam::{DVec3, IVec3, Vec3};
 use superbrick_common::lattice::SectionPos;
 use superbrick_common::quick::{Map, Set};
 use superbrick_common::section::Section;
 use superbrick_common::shape::ShapeRegistry;
-use superbrick_common::weather::Weather;
+use superbrick_common::weather::{Forced, Weather};
 use superbrick_common::world::World;
 use superbrick_worldgen::realms;
-use superbrick_worldgen::weather::{self, Look};
+use superbrick_worldgen::weather::whirl::{self, Twister};
+use superbrick_worldgen::weather::{self, air, lift};
 
+use crate::airmap::{AirMap, Map as Airs};
 use crate::peaks::Plume;
 use crate::sound::{Ambience, Mix, Sound};
 use crate::storm::{Heard, Seen as Lightning, Storm};
 
-/// Looks along each side of the grid around the camera, and units
-/// between them.
-pub const GRID: usize = 8;
-pub const GRID_STEP: f64 = 12_000.0;
 /// Roof cells along each side of the heightmap, and units across one.
 pub const ROOF_CELLS: usize = 160;
 pub const ROOF_CELL: i64 = 20;
@@ -52,10 +52,25 @@ pub struct View {
     /// Here: cover, rain, snow (share of the rain falling as snow) and
     /// storm.
     pub here: [f32; 4],
-    /// Grid looks (cover, rain, snow, storm), row by row in z, and the
-    /// world position of the grid's first point.
-    pub grid: [[f32; 4]; GRID * GRID],
-    pub grid_origin: DVec3,
+    /// How thick the high veil of cloud is here, and how much of an omen
+    /// there is of a tornado, 0 to 1 each.
+    pub veil: f32,
+    pub omen: f32,
+    /// The wind by the ground here, units a second along x and z, and how
+    /// far rain has been carried by it.
+    pub wind: [f32; 2],
+    pub rained: [f64; 2],
+    /// The weather round about, and how far (units) into the map the camera
+    /// is.
+    pub airs: Arc<Airs>,
+    pub airs_off: [f32; 2],
+    /// Which way the wind up there goes (a unit long), and how far it has
+    /// carried the clouds.
+    pub way: (f64, f64),
+    pub gone: (f64, f64),
+    /// Tornadoes near, how high the ground is at each one's foot, and
+    /// whether that's water.
+    pub twisters: Vec<(Twister, f64, bool)>,
     /// Seconds on the weather's clock, for the clouds to drift by.
     pub clock: f64,
     pub lightning: Lightning,
@@ -87,6 +102,15 @@ pub struct View {
     pub quake: f32,
 }
 
+/// Seconds on the weather's clock, and the weather forced, if any.
+pub type Clock = (f64, Option<Forced>);
+
+/// `now` brought by `ease` of the way to `to`; or all of it, the first time.
+fn eased<const N: usize>(now: &mut Option<[f32; N]>, to: [f32; N], ease: f32) -> [f32; N] {
+    let was = now.unwrap_or(to);
+    *now.insert(std::array::from_fn(|i| was[i] + (to[i] - was[i]) * ease))
+}
+
 /// What a section was when its roof heights were found: address,
 /// version and brick count (as `power::Seen`).
 type Seen = (usize, u64, usize);
@@ -94,10 +118,14 @@ type Seen = (usize, u64, usize);
 pub struct WeatherState {
     seed: u64,
     here: Option<[f32; 4]>,
-    grid: [[f32; 4]; GRID * GRID],
-    grid_origin: DVec3,
-    /// Seconds until the grid is worked out again.
-    grid_in: f64,
+    airs: AirMap,
+    /// How much of the world's weather there is as high up as we are.
+    left: f32,
+    /// Here, eased as that: the wind, veil, fog and omen.
+    more: Option<[f32; 5]>,
+    /// How loud the nearest tornado is.
+    roar: f32,
+    rained: [f64; 2],
     storm: Storm,
     /// How hard the ground shook last, and seconds until a volcano is
     /// heard again.
@@ -138,6 +166,47 @@ fn blown(here: [f32; 4], much: f32, hard: f32) -> [f32; 4] {
 /// storm).
 fn blizzard([_, rain, snow, storm]: [f32; 4]) -> f32 {
     rain * storm * smoothstep(0.3, 0.8, snow as f64) as f32
+}
+
+/// Dev aids: `SUPERBRICK_WEATHER` forces a kind (as `/weather` names them;
+/// a tornado or hurricane a minute old, by where the camera starts), and
+/// `SUPERBRICK_WEATHER_SECS` stops the weather's clock at that.
+/// `SUPERBRICK_WEATHER_AT="x,z"` and `SUPERBRICK_WEATHER_AGE` say where and
+/// how old (seconds) a tornado or hurricane is instead.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn asked_for(clock: Option<Clock>, cam: DVec3) -> Option<Clock> {
+    use std::sync::LazyLock;
+    fn var(name: &str) -> Option<String> {
+        std::env::var(name).ok()
+    }
+    static KIND: LazyLock<Option<Weather>> =
+        LazyLock::new(|| Weather::by_name(&var("SUPERBRICK_WEATHER")?));
+    static SECS: LazyLock<Option<f64>> =
+        LazyLock::new(|| var("SUPERBRICK_WEATHER_SECS")?.parse().ok());
+    static AGE: LazyLock<f64> = LazyLock::new(|| {
+        let age = var("SUPERBRICK_WEATHER_AGE").and_then(|s| s.parse().ok());
+        age.unwrap_or(60.0)
+    });
+    static FROM: std::sync::OnceLock<(DVec3, f64)> = std::sync::OnceLock::new();
+    let (secs, forced) = clock?;
+    let secs = SECS.unwrap_or(secs);
+    let Some(kind) = *KIND else {
+        return Some((secs, forced));
+    };
+    let (at, since) = *FROM.get_or_init(|| {
+        let at = var("SUPERBRICK_WEATHER_AT").and_then(|at| {
+            let (x, z) = at.split_once(',')?;
+            Some(DVec3::new(x.parse().ok()?, 0.0, z.parse().ok()?))
+        });
+        (at.unwrap_or(cam), secs - *AGE)
+    });
+    let forced = Forced {
+        kind,
+        x: at.x,
+        z: at.z,
+        since,
+    };
+    Some((secs, Some(forced)))
 }
 
 /// Something that goes from one number (0 to 1) to another by chance, one
@@ -213,9 +282,11 @@ impl WeatherState {
         Self {
             seed,
             here: None,
-            grid: [[0.0; 4]; GRID * GRID],
-            grid_origin: DVec3::ZERO,
-            grid_in: 0.0,
+            airs: AirMap::new(seed),
+            left: 1.0,
+            more: None,
+            roar: 0.0,
+            rained: [0.0; 2],
             storm: Storm::default(),
             shook: 0.0,
             boom: 4.0,
@@ -241,9 +312,56 @@ impl WeatherState {
         self.seed
     }
 
-    fn look(&self, p: DVec3, clock: (f64, Option<Weather>)) -> [f32; 4] {
-        let Look { cover, rain, storm } = weather::at(self.seed, p.x, p.z, clock.0, clock.1);
-        [cover, rain, weather::snow(self.seed, p, clock.1), storm]
+    /// How the air moves at `p` at `hour` (0 to 1 from midnight), units a
+    /// second, for someone on a glider.
+    pub fn air(&self, p: DVec3, hour: f64, (secs, forced): Clock) -> DVec3 {
+        let left = realms::weather(p.y) as f64;
+        let look = weather::at(self.seed, p.x, p.z, secs, forced);
+        let now = lift::Now {
+            seed: self.seed,
+            secs,
+            forced,
+            hour,
+            look,
+        };
+        left * weather::wind(self.seed, p, secs, forced) + DVec3::Y * now.at(p)
+    }
+
+    /// Where near `eye` the air rises best at `hour`: the foot of it.
+    pub fn best_lift(&self, eye: DVec3, hour: f64, (secs, forced): Clock) -> Option<DVec3> {
+        let now = lift::Now {
+            seed: self.seed,
+            secs,
+            forced,
+            hour,
+            look: weather::at(self.seed, eye.x, eye.z, secs, forced),
+        };
+        now.thermals(eye.x, eye.z)
+            .filter(|t| t.rises > 60.0)
+            .max_by(|a, b| a.rises.total_cmp(&b.rises))
+            .map(|t| {
+                let (x, z) = t.middle(t.ground + 1300.0);
+                DVec3::new(x, t.ground, z)
+            })
+    }
+
+    /// Which way the wind blows by the ground (a unit long).
+    pub fn way(&self) -> DVec3 {
+        let [x, z, ..] = self.more.unwrap_or_default();
+        DVec3::new(x as f64, 0.0, z as f64)
+            .try_normalize()
+            .unwrap_or(DVec3::X)
+    }
+
+    /// How a tornado's wind drags at someone on foot at `p`: not in a house.
+    pub fn drags(&self, p: DVec3, (secs, forced): Clock) -> DVec3 {
+        let shelter = (1.0 - self.shut[1].max(self.muffled)) as f64;
+        whirl::twisters(self.seed, p.x, p.z, secs, forced)
+            .iter()
+            .map(|t| t.wind(p))
+            .sum::<DVec3>()
+            * shelter
+            * realms::weather(p.y) as f64
     }
 
     /// Move on by `dt` seconds with the camera at `cam` and the server's
@@ -253,37 +371,45 @@ impl WeatherState {
         &mut self,
         dt: f64,
         cam: DVec3,
-        clock: Option<(f64, Option<Weather>)>,
+        clock: Option<Clock>,
         world: Option<(&ShapeRegistry, &World)>,
     ) -> (View, Vec<Heard>) {
         let mut sounds = Vec::new();
         self.secs += dt;
-        let clock = clock.unwrap_or((0.0, Some(Weather::Clear)));
-        let target = self.look(cam, clock);
-        let here = match self.here {
-            None => target,
-            Some(h) => {
-                let k = 1.0 - (-dt / EASE).exp() as f32;
-                std::array::from_fn(|i| h[i] + (target[i] - h[i]) * k)
-            }
-        };
-        self.here = Some(here);
-        self.grid_in -= dt;
-        if self.grid_in <= 0.0 {
-            self.grid_in = 0.5;
-            let half = (GRID as f64 - 1.0) / 2.0;
-            let snap = |v: f64| (v / GRID_STEP).round() * GRID_STEP - half * GRID_STEP;
-            self.grid_origin = DVec3::new(snap(cam.x), 0.0, snap(cam.z));
-            for j in 0..GRID {
-                for i in 0..GRID {
-                    let p = self.grid_origin
-                        + DVec3::new(i as f64 * GRID_STEP, 0.0, j as f64 * GRID_STEP);
-                    self.grid[j * GRID + i] = self.look(p, clock);
-                }
-            }
+        let clock = clock.unwrap_or((0.0, Some(Weather::Clear.into())));
+        let look = weather::at(self.seed, cam.x, cam.z, clock.0, clock.1);
+        let snow = weather::snow(self.seed, cam, clock.1);
+        let twisters = whirl::twisters(self.seed, cam.x, cam.z, clock.0, clock.1);
+        let omen = whirl::omen_at(&twisters, cam.x, cam.z) as f32;
+        let ease = (1.0 - (-dt / EASE).exp()) as f32;
+        let here = eased(
+            &mut self.here,
+            [look.cover, look.rain, snow, look.storm],
+            ease,
+        );
+        let [wx, wz] = look.wind;
+        let more = eased(&mut self.more, [wx, wz, look.veil, look.fog, omen], ease);
+        let wind = [more[0], more[1]];
+        for (rained, wind) in self.rained.iter_mut().zip(wind) {
+            *rained += dt * wind as f64;
         }
+        let airs = self.airs.step(dt, cam, clock.0, clock.1);
+        let loud = |t: &Twister| {
+            let far = (t.x - cam.x).hypot(t.z - cam.z);
+            (t.down / (1.0 + (far / 4500.0).powi(2))) as f32
+        };
+        self.roar = twisters.iter().map(loud).fold(0.0, f32::max) * realms::weather(cam.y);
+        let twisters = (twisters.into_iter())
+            .filter(|t| t.down > 0.0)
+            .map(|t| {
+                let ground = superbrick_worldgen::biome::natural_height(self.seed, t.x, t.z);
+                let sea = superbrick_worldgen::SEA_LEVEL as f64;
+                (t, ground.max(sea), ground < sea)
+            })
+            .collect::<Vec<_>>();
         // None of it in the realms, to see or to hear.
         let left = realms::weather(cam.y);
+        self.left = left;
         // (There's no land to have them under the ground.)
         let (caps, plumes) = if realms::depth(cam.y).1 > 0.0 {
             (Vec::new(), Vec::new())
@@ -343,6 +469,8 @@ impl WeatherState {
         self.gust = gust as f32;
         let speed = weather::WIND.0 * (0.6 + b * (1.0 + 5.4 * gust));
         let turn = b * 2.4 * (wander(self.secs / 11.0, 5) - 0.5);
+        // (To one side and the other of where the wind goes.)
+        let turn = turn + (wind[1] as f64).atan2(wind[0] as f64);
         let blows = [speed * turn.cos(), speed * turn.sin()];
         self.snowed[1] += dt * blows[0];
         self.snowed[2] += dt * blows[1];
@@ -366,8 +494,15 @@ impl WeatherState {
         (
             View {
                 here,
-                grid: self.grid,
-                grid_origin: self.grid_origin,
+                veil: more[2] * left,
+                omen: more[4] * left,
+                wind: wind.map(|v| v * left),
+                rained: self.rained,
+                airs,
+                airs_off: self.airs.off(cam),
+                way: air::way(self.seed, clock.0),
+                gone: air::gone(self.seed, clock.0),
+                twisters,
                 clock: clock.0,
                 lightning,
                 roofs,
@@ -377,7 +512,7 @@ impl WeatherState {
                 gust: self.gust,
                 // (It's the land that's wet: not what's up in the realms.)
                 wet: wet as f32 * left,
-                murk: murk(clock.0, here, wet as f32) * left,
+                murk: murk(clock.0, here, wet as f32).max(0.8 * more[3]) * left,
                 blizzard,
                 grit,
                 caps,
@@ -418,6 +553,16 @@ impl WeatherState {
         mix[Ambience::Wind as usize] += ((0.6 * white + 0.7 * storm + 0.12 * wet).min(1.0) + blows)
             .max(0.0)
             * (0.25 + 0.75 * out);
+        // A gale's heard whatever comes with it; but not in the realms.
+        let more = self.more.unwrap_or_default().map(|v| v * self.left);
+        let gale = smoothstep(250.0, 1100.0, more[0].hypot(more[1]) as f64) as f32;
+        let loud = &mut mix[Ambience::Wind as usize];
+        *loud = loud.max(0.9 * gale * (0.7 + 0.5 * self.gust) * (0.25 + 0.75 * out));
+        // Before a tornado it wails, up and down as a siren does; and then
+        // there's the roar of the thing itself.
+        let wail = 0.5 - 0.5 * (self.secs * std::f64::consts::TAU / 7.0).cos() as f32;
+        mix[Ambience::Heights as usize] += 0.7 * more[4] * wail * (0.3 + 0.7 * out);
+        mix[Ambience::Waterfall as usize] += self.roar * (0.5 + 0.5 * out);
     }
 
     /// How shut in the player is, 0 to 1: walls and a roof all round keep
@@ -434,16 +579,22 @@ impl WeatherState {
     /// Lightning in stormy weather nearby and in volcanoes' smoke, and the
     /// thunder heard.
     fn lightning(&mut self, dt: f64, cam: DVec3, here: [f32; 4], smoke: &[Plume]) -> Vec<Heard> {
-        // How stormy it is about: here, or in the grid's stormiest look.
+        // How stormy it is about: here, or where it's worst on the map.
         // (Snowstorms have none.)
-        let bolts = |g: &[f32; 4]| g[3] * (1.0 - g[2]);
-        let most = self.grid.iter().map(bolts).fold(bolts(&here), f32::max);
+        let most = (here[3] * (1.0 - here[2])).max(self.airs.stormiest());
         let mut storm = std::mem::take(&mut self.storm);
         let ground = |x, z| {
             superbrick_worldgen::biome::natural_height(self.seed, x, z)
                 .max(superbrick_worldgen::SEA_LEVEL as f64)
         };
-        let heard = storm.step(dt, cam, most, |p| self.storm_at(p), ground, smoke);
+        let heard = storm.step(
+            dt,
+            cam,
+            most,
+            |p| self.airs.storm_at(p.x, p.z),
+            ground,
+            smoke,
+        );
         self.storm = storm;
         heard
     }
@@ -462,18 +613,6 @@ impl WeatherState {
             if loud > 0.05 {
                 to.push((Sound::Eruption, loud as f32, p.at));
             }
-        }
-    }
-
-    /// How stormy (with lightning) the grid says it is at `p`.
-    fn storm_at(&self, p: DVec3) -> f32 {
-        let i = ((p.x - self.grid_origin.x) / GRID_STEP).round() as i64;
-        let j = ((p.z - self.grid_origin.z) / GRID_STEP).round() as i64;
-        if (0..GRID as i64).contains(&i) && (0..GRID as i64).contains(&j) {
-            let g = self.grid[j as usize * GRID + i as usize];
-            g[3] * (1.0 - g[2])
-        } else {
-            0.0
         }
     }
 
@@ -608,6 +747,7 @@ fn section_tops(reg: &ShapeRegistry, section: &Section) -> Box<[i16]> {
 pub fn sky(mut sky: crate::sky::Sky, view: &View) -> (crate::sky::Sky, f32) {
     let [cover, rain, _, _] = view.here;
     let overcast = smoothstep(0.45, 1.0, cover as f64) as f32;
+    let overcast = overcast.max(0.8 * view.veil * view.veil);
     let grey = Vec3::splat(sky.colour.dot(Vec3::new(0.3, 0.5, 0.2)));
     sky.colour = sky.colour.lerp(grey * 0.85, overcast * 0.8);
     sky.sun *= 1.0 - 0.8 * overcast;
@@ -615,6 +755,9 @@ pub fn sky(mut sky: crate::sky::Sky, view: &View) -> (crate::sky::Sky, f32) {
     // The low sun's colours are over the clouds, and shine through gaps.
     sky.dusk *= 1.0 - 0.9 * overcast * overcast;
     sky.light = sky.light.lerp(Vec3::ONE, 0.7 * overcast * overcast);
+    // Under a storm that may have a tornado the sky goes dark and green.
+    sky.colour = (sky.colour).lerp(sky.colour * Vec3::new(0.42, 0.62, 0.42), view.omen);
+    sky.ambient *= 1.0 - 0.2 * view.omen;
     // In a snowstorm all there is to see is snow.
     // (Or sand.)
     let white = match view.grit {
@@ -630,11 +773,11 @@ pub fn sky(mut sky: crate::sky::Sky, view: &View) -> (crate::sky::Sky, f32) {
     (sky, 1.0 + 3.0 * rain + 9.0 * view.murk)
 }
 
-/// How hard the wind blows in `view`, 0 to 1, by its clouds, rain and
-/// storms; in gusts.
+/// How hard the wind blows in `view`, 0 to 1; in gusts.
 pub fn wind(view: &View) -> f32 {
-    let [cover, rain, _, storm] = view.here;
-    let blows = 0.10 + 0.16 * cover + 0.2 * rain + 0.5 * storm.max(view.blizzard);
+    let [x, z] = view.wind;
+    let blows = 0.05 + 0.85 * ((x * x + z * z).sqrt() / 720.0).min(1.0);
+    let blows = blows.max(0.8 * view.blizzard);
     let t = view.secs as f32;
     let gust = 0.5 + 0.25 * (0.61 * t).sin() + 0.25 * (0.23 * t + 1.7 * (0.11 * t).sin()).sin();
     (blows * (0.55 + 0.8 * gust)).clamp(0.0, 1.0)
@@ -754,7 +897,7 @@ mod tests {
     #[test]
     fn storms_strike_and_thunder() {
         let mut w = WeatherState::new(3);
-        let storm = Some((0.0, Some(Weather::Storm)));
+        let storm = Some((0.0, Some(Weather::Storm.into())));
         let (mut flashes, mut thunder) = (0, 0);
         for _ in 0..(60 * 30) {
             let (view, sounds) = w.update(1.0 / 30.0, DVec3::ZERO, storm, None);
@@ -769,7 +912,7 @@ mod tests {
         assert!(thunder >= 2, "{thunder} thunder in a minute");
         // Clear: none.
         let mut w = WeatherState::new(3);
-        let clear = Some((0.0, Some(Weather::Clear)));
+        let clear = Some((0.0, Some(Weather::Clear.into())));
         for _ in 0..(60 * 30) {
             let (view, sounds) = w.update(1.0 / 30.0, DVec3::ZERO, clear, None);
             assert_eq!(view.lightning.light, 0.0);
@@ -814,7 +957,7 @@ mod tests {
     /// world between them.
     #[test]
     fn realms_have_no_weather() {
-        let storm = Some((0.0, Some(Weather::Storm)));
+        let storm = Some((0.0, Some(Weather::Storm.into())));
         for y in [realms::LAVA_LEVEL as f64 + 100.0, 53_000.0] {
             let mut w = WeatherState::new(3);
             // Thunder and rain on their way as we leave the world.

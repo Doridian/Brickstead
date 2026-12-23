@@ -5,7 +5,8 @@
 use std::collections::HashMap;
 
 use glam::DVec3;
-use superbrick_worldgen::{biome::natural_height, volcano};
+use superbrick_worldgen::biome::natural_height;
+use superbrick_worldgen::volcano::{self, fury, lot};
 
 /// Peaks are looked for one in each cell this wide (units).
 const CELL: f64 = 4800.0;
@@ -50,55 +51,17 @@ pub struct Plume {
     pub thick: f64,
     pub fury: f32,
     pub tall: f64,
+    /// Which way the wind blows it (a unit long).
+    pub way: (f64, f64),
 }
 
 impl Plume {
     /// How far the wind has carried its middle `h` up (`plume_middle` in
     /// `clouds.wgsl`).
     pub fn middle(&self, h: f64) -> DVec3 {
-        let u = h / self.tall;
-        DVec3::new(0.945, 0.0, 0.327) * self.tall * (0.12 * u + 0.62 * u * u)
+        let (x, z) = self.way;
+        DVec3::new(x, 0.0, z) * volcano::plume_off(h, self.tall)
     }
-}
-
-/// How long (seconds on the weather's clock) a volcano is in one mood, and
-/// takes to go over to the next.
-const MOOD: f64 = 1500.0;
-const CHANGE: f64 = 90.0;
-
-/// A number from 0 to 1 of the volcano at (x, z) and of `k`.
-fn lot(x: i64, z: i64, k: i64) -> f64 {
-    let mut h = (x as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)
-        ^ (z as u64).wrapping_mul(0xc2b2_ae3d_27d4_eb4f)
-        ^ (k as u64).wrapping_mul(0x1656_67b1_9e37_79f9);
-    h = (h ^ h >> 32).wrapping_mul(0xd6e8_feb8_6659_fd93);
-    h = (h ^ h >> 32).wrapping_mul(0xd6e8_feb8_6659_fd93);
-    (h >> 40) as f64 / (1u64 << 24) as f64
-}
-
-/// How angry the volcano at (x, z) is at `secs` on the weather's clock, the
-/// same for all players: mostly it only steams (up to 0.3), at times it
-/// smokes (0.4 to 0.65), and now and then it rages (0.85 on).
-/// Dev aid: `SUPERBRICK_FURY` sets it for all of them.
-pub fn fury(x: i64, z: i64, secs: f64) -> f32 {
-    #[cfg(not(target_arch = "wasm32"))]
-    if let Some(f) = std::env::var("SUPERBRICK_FURY")
-        .ok()
-        .and_then(|f| f.parse().ok())
-    {
-        return f;
-    }
-    let mood = |k: i64| match lot(x, z, k) {
-        u if u < 0.6 => 0.3 * u / 0.6,
-        u if u < 0.9 => 0.4 + 0.25 * (u - 0.6) / 0.3,
-        u => 0.85 + 0.15 * (u - 0.9) / 0.1,
-    };
-    // (Not all at the same time.)
-    let t = secs / MOOD + lot(x, z, i64::MAX);
-    let k = t.floor();
-    let into = ((t - k) * MOOD / CHANGE).min(1.0);
-    let into = into * into * (3.0 - 2.0 * into);
-    (mood(k as i64 - 1) * (1.0 - into) + mood(k as i64) * into) as f32
 }
 
 /// How often the ground may shake (seconds), and how far off it's felt half
@@ -135,6 +98,7 @@ pub fn quake(plumes: &[Plume], cam: DVec3, secs: f64) -> f32 {
 /// clock, nearest first.
 pub fn plumes(seed: u64, cam: DVec3, secs: f64) -> Vec<Plume> {
     let (x, z, r) = (cam.x as i64, cam.z as i64, FAR as i64);
+    let way = superbrick_worldgen::weather::air::way(seed, secs);
     let mut out: Vec<(f64, Plume)> = volcano::near(seed, (x - r, x + r), (z - r, z + r), 0)
         .filter(|v| !v.underwater)
         .map(|v| {
@@ -147,7 +111,8 @@ pub fn plumes(seed: u64, cam: DVec3, secs: f64) -> Vec<Plume> {
                 at,
                 wide: v.pool() as f64 * (0.7 + 2.0 * f * f * f),
                 fury,
-                tall: 5000.0 + 7000.0 * f + 13_000.0 * f.powi(4),
+                way,
+                tall: volcano::plume_tall(f),
                 thick: much * ((FAR - far) / (FAR - FADE)).clamp(0.0, 1.0),
             };
             (far, plume)
@@ -263,6 +228,7 @@ fn peak(seed: u64, c: (i64, i64)) -> Option<DVec3> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use superbrick_worldgen::volcano::MOOD;
 
     #[test]
     fn volcanoes_mostly_steam_and_seldom_rage() {
@@ -291,6 +257,7 @@ mod tests {
             thick: 0.8,
             fury,
             tall: 9000.0,
+            way: (1.0, 0.0),
         };
         let most = |fury: f32, cam: DVec3| {
             (0..6000)

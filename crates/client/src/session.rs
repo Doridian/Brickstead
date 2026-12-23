@@ -93,7 +93,7 @@ pub struct Session {
     day: Option<(f64, Instant)>,
     /// The weather clock and forced weather from the server, and when it
     /// said so.
-    weather: Option<(f64, Option<superbrick_common::weather::Weather>, Instant)>,
+    weather: Option<(f64, Option<superbrick_common::weather::Forced>, Instant)>,
     /// Chat lines from the server, until the app takes them.
     chat: Vec<String>,
     /// Disturbances of the water from the server, until the app takes
@@ -750,7 +750,7 @@ impl Session {
 
     /// The weather clock now and the weather forced everywhere, once
     /// joined.
-    pub fn weather(&self) -> Option<(f64, Option<superbrick_common::weather::Weather>)> {
+    pub fn weather(&self) -> Option<crate::weather::Clock> {
         self.weather
             .map(|(secs, forced, at)| (secs + at.elapsed().as_secs_f64(), forced))
     }

@@ -154,6 +154,59 @@ fn plan(seed: u64, cx: i64, cz: i64) -> Option<Volcano> {
     })
 }
 
+/// How long (seconds on the weather's clock) a volcano is in one mood, and
+/// takes to go over to the next.
+pub const MOOD: f64 = 1500.0;
+const CHANGE: f64 = 90.0;
+
+/// A number from 0 to 1 of the volcano at (x, z) and of `k`.
+pub fn lot(x: i64, z: i64, k: i64) -> f64 {
+    let mut h = (x as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+        ^ (z as u64).wrapping_mul(0xc2b2_ae3d_27d4_eb4f)
+        ^ (k as u64).wrapping_mul(0x1656_67b1_9e37_79f9);
+    h = (h ^ h >> 32).wrapping_mul(0xd6e8_feb8_6659_fd93);
+    h = (h ^ h >> 32).wrapping_mul(0xd6e8_feb8_6659_fd93);
+    (h >> 40) as f64 / (1u64 << 24) as f64
+}
+
+/// How angry the volcano at (x, z) is at `secs` on the weather's clock, the
+/// same for all players: mostly it only steams (up to 0.3), at times it
+/// smokes (0.4 to 0.65), and now and then it rages (0.85 on).
+/// Dev aid: `SUPERBRICK_FURY` sets it for all of them.
+pub fn fury(x: i64, z: i64, secs: f64) -> f32 {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(f) = *FORCED_FURY {
+        return f;
+    }
+    let mood = |k: i64| match lot(x, z, k) {
+        u if u < 0.6 => 0.3 * u / 0.6,
+        u if u < 0.9 => 0.4 + 0.25 * (u - 0.6) / 0.3,
+        u => 0.85 + 0.15 * (u - 0.9) / 0.1,
+    };
+    // (Not all at the same time.)
+    let t = secs / MOOD + lot(x, z, i64::MAX);
+    let k = t.floor();
+    let into = ((t - k) * MOOD / CHANGE).min(1.0);
+    let into = into * into * (3.0 - 2.0 * into);
+    (mood(k as i64 - 1) * (1.0 - into) + mood(k as i64) * into) as f32
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+static FORCED_FURY: std::sync::LazyLock<Option<f32>> =
+    std::sync::LazyLock::new(|| std::env::var("SUPERBRICK_FURY").ok()?.parse().ok());
+
+/// How tall (units) the smoke over a volcano so angry stands.
+pub fn plume_tall(fury: f64) -> f64 {
+    5000.0 + 7000.0 * fury + 13_000.0 * fury.powi(4)
+}
+
+/// How far the way of the wind its middle is `h` up, when it's so `tall`
+/// (`plume_middle` in `clouds.wgsl`).
+pub fn plume_off(h: f64, tall: f64) -> f64 {
+    let u = h / tall;
+    tall * (0.12 * u + 0.62 * u * u)
+}
+
 /// The volcano whose cone reaches (x, z), and how far from its middle.
 fn reaching(seed: u64, x: f64, z: f64) -> Option<(Volcano, f64)> {
     let (cx, cz) = (

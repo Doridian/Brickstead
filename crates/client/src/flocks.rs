@@ -5,6 +5,7 @@
 //! A flock follows a point that flies past; each bird also keeps clear of
 //! those next to it, flies as they do and stays among them.
 
+use crate::weather::{Clock, WeatherState};
 use std::f64::consts::TAU;
 
 use glam::{DQuat, DVec3, Vec3};
@@ -31,6 +32,8 @@ enum Kind {
     Starling,
     Gull,
     Goose,
+    /// Few, and going round where the air goes up.
+    Buzzard,
 }
 
 struct Traits {
@@ -50,7 +53,7 @@ struct Traits {
 }
 
 impl Kind {
-    const ALL: [Kind; 3] = [Kind::Starling, Kind::Gull, Kind::Goose];
+    const ALL: [Kind; 4] = [Kind::Starling, Kind::Gull, Kind::Goose, Kind::Buzzard];
     /// Parts to a bird: its body and its wings, right and left.
     const PARTS: usize = 3;
 
@@ -83,6 +86,15 @@ impl Kind {
                 over: 700.0,
                 winds: 0.12,
             },
+            Kind::Buzzard => Traits {
+                many: (3, 6),
+                speed: 190.0,
+                room: 85.0,
+                beat: 1.6,
+                glide: 0.93,
+                over: 1100.0,
+                winds: 0.0,
+            },
         }
     }
 
@@ -93,6 +105,7 @@ impl Kind {
             Kind::Starling => (7.0, 4.2, [c::BLACK, c::DARK_GREY, c::BLACK]),
             Kind::Gull => (14.0, 7.0, [c::WHITE, c::LIGHT_GREY, c::DARK_GREY]),
             Kind::Goose => (15.0, 10.0, [c::BROWN, c::DARK_TAN, c::DARK_GREY]),
+            Kind::Buzzard => (19.0, 8.0, [c::BROWN, c::BROWN, c::BLACK]),
         }
     }
 
@@ -169,6 +182,8 @@ struct Flock {
     age: f64,
     look: f64,
     floor: f64,
+    /// What they go round, if they do: rising air.
+    round: Option<DVec3>,
     /// And until they're heard again.
     call: f64,
 }
@@ -178,12 +193,19 @@ pub struct Flocks {
     /// Its first part among the figures'.
     first: usize,
     all: Vec<Flock>,
-    /// Seconds until another comes.
+    /// Seconds until another comes, and until rising air's looked for.
     next: f64,
+    next_round: f64,
     /// Calls, and where from, since last taken.
     heard: Vec<(Sound, DVec3)>,
     rng: u64,
 }
+
+/// How far off (units) birds are seen going round in rising air, how wide
+/// they go round, and how long they stay (seconds).
+const ROUND_FROM: f64 = 4200.0;
+const ROUND: f64 = 260.0;
+const ROUND_FOR: f64 = 150.0;
 
 /// What it's like out, for birds.
 pub struct Out {
@@ -194,6 +216,14 @@ pub struct Out {
 }
 
 impl Out {
+    /// `day` days on, in weather that's `here` ([`crate::weather::View`]).
+    pub fn new(day: f64, [_, rain, _, storm]: [f32; 4]) -> Self {
+        Self {
+            hour: day.rem_euclid(1.0),
+            foul: rain.max(storm) as f64,
+        }
+    }
+
     fn fair(&self) -> bool {
         (0.25..0.77).contains(&self.hour) && self.foul < 0.25
     }
@@ -253,14 +283,51 @@ impl Flocks {
                     Kind::Starling => (Sound::Starlings, 5.0),
                     Kind::Gull => (Sound::Gull, 5.0),
                     Kind::Goose => (Sound::Goose, 2.5),
+                    Kind::Buzzard => (Sound::Eagle, 25.0),
                 };
                 f.call = every * (0.5 + chance);
                 let bird = &f.birds[(who * f.birds.len() as f64) as usize];
                 self.heard.push((sound, bird.at));
             }
         }
+        for f in self.all.iter_mut().filter(|f| f.age > ROUND_FOR) {
+            f.round = None;
+        }
         self.all
             .retain(|f| (f.lead - eye).with_y(0.0).length() < GONE);
+    }
+
+    /// Buzzards go round in the rising air near `eye`, `dt` seconds on: how
+    /// one on a glider can find it.
+    pub fn soar(
+        &mut self,
+        dt: f64,
+        eye: DVec3,
+        out: &Out,
+        (weather, clock): (&WeatherState, Option<Clock>),
+    ) {
+        self.next_round -= dt;
+        if self.next_round > 0.0 || !SKY.contains(&eye.y) || !out.fair() {
+            return;
+        }
+        self.next_round = 6.0;
+        if self.all.iter().any(|f| f.round.is_some()) {
+            return;
+        }
+        let best = clock.and_then(|c| weather.best_lift(eye, out.hour, c));
+        if let Some(at) = best.filter(|b| (*b - eye).with_y(0.0).length() < ROUND_FROM) {
+            self.go_round(at);
+        }
+    }
+
+    /// Have some come that go round `at`. (They're there already, when one
+    /// comes near.)
+    fn go_round(&mut self, at: DVec3) {
+        let from = self.chance() * TAU;
+        self.come(Kind::Buzzard, at, from, ROUND, |_, _| at.y);
+        if let Some(f) = self.all.last_mut() {
+            f.round = Some(at);
+        }
     }
 
     pub fn take_heard(&mut self) -> Vec<(Sound, DVec3)> {
@@ -273,7 +340,7 @@ impl Flocks {
     pub fn all_come(&mut self, eye: DVec3, yaw: f64, terrain: &Terrain) {
         self.all.retain(|f| f.age < 3.5);
         if self.all.is_empty() {
-            for (k, kind) in Kind::ALL.into_iter().enumerate() {
+            for (k, kind) in Kind::ALL.into_iter().take(3).enumerate() {
                 let from = yaw + TAU / 2.0 + 0.4 * (k as f64 - 1.0);
                 self.come(kind, eye, from, 1100.0, |x, z| terrain.ground(x, z));
             }
@@ -324,6 +391,7 @@ impl Flocks {
             age: 0.0,
             look: 0.0,
             floor,
+            round: None,
             call: 1.0,
         });
     }
@@ -383,6 +451,12 @@ impl Flock {
 
     /// The way its point is going: on the whole one way, but winding.
     fn lead_way(&self, t: &Traits) -> DVec3 {
+        if let Some(middle) = self.round {
+            let off = (self.lead - middle).with_y(0.0);
+            let out = off.normalize_or(DVec3::X);
+            let back = ((off.length() - ROUND) / ROUND).clamp(-1.0, 1.0);
+            return (DVec3::new(-out.z, 0.0, out.x) - out * back).normalize();
+        }
         let a = self.way + t.winds * ((0.37 * self.age).sin() + 0.45 * (0.83 * self.age).sin());
         DVec3::new(a.sin(), 0.0, a.cos())
     }
@@ -509,5 +583,18 @@ mod tests {
         let drawn: Vec<Placed> = flocks.placed().collect();
         assert_eq!(drawn.len(), flocks.all[0].birds.len() * Kind::PARTS);
         assert!(drawn.iter().all(|p| (11..14).contains(&p.0)));
+    }
+
+    #[test]
+    fn buzzards_go_round_in_rising_air() {
+        let (mut flocks, _) = Flocks::new(0, 7);
+        let middle = DVec3::new(2000.0, 100.0, 0.0);
+        flocks.go_round(middle);
+        let f = &mut flocks.all[0];
+        for _ in 0..60 * 60 {
+            f.step(1.0 / 60.0, |_, _| 100.0);
+            let far = (f.lead - middle).with_y(0.0).length();
+            assert!((0.5 * ROUND..2.0 * ROUND).contains(&far), "{far} off");
+        }
     }
 }

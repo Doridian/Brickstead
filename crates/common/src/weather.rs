@@ -13,10 +13,37 @@ pub enum Weather {
     Sandstorm,
     /// A storm of embers, down in the depths; fair above.
     Firestorm,
+    /// A storm with a tornado under it, by whoever asked; elsewhere it's as
+    /// it would be.
+    Tornado,
+    /// A hurricane, passing over whoever asked.
+    Hurricane,
+}
+
+/// Weather forced on the world, and for what's in one place, where that is
+/// (units) and since when (on the weather clock).
+#[derive(Clone, Copy, Debug, PartialEq, bitcode::Encode, bitcode::Decode)]
+pub struct Forced {
+    pub kind: Weather,
+    pub x: f64,
+    pub z: f64,
+    pub since: f64,
+}
+
+/// The same everywhere, whenever.
+impl From<Weather> for Forced {
+    fn from(kind: Weather) -> Self {
+        Self {
+            kind,
+            x: 0.0,
+            z: 0.0,
+            since: 0.0,
+        }
+    }
 }
 
 impl Weather {
-    pub const ALL: [Weather; 7] = [
+    pub const ALL: [Weather; 9] = [
         Self::Clear,
         Self::Cloudy,
         Self::Rain,
@@ -24,7 +51,14 @@ impl Weather {
         Self::Snowstorm,
         Self::Sandstorm,
         Self::Firestorm,
+        Self::Tornado,
+        Self::Hurricane,
     ];
+
+    /// Whether it's in one place, not all over.
+    pub fn is_local(self) -> bool {
+        matches!(self, Self::Tornado | Self::Hurricane)
+    }
 
     pub fn name(self) -> &'static str {
         match self {
@@ -35,6 +69,8 @@ impl Weather {
             Self::Snowstorm => "snowstorm",
             Self::Sandstorm => "sandstorm",
             Self::Firestorm => "firestorm",
+            Self::Tornado => "tornado",
+            Self::Hurricane => "hurricane",
         }
     }
 

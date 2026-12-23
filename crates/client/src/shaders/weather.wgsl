@@ -67,7 +67,7 @@ fn vs_main(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Pr
     let snow = h.w < g.weather.z;
     let fall = select(g.fall.x, g.fall.y, snow);
     let drift = select(g.fall.z, g.fall.w, snow);
-    let along = select(0.0, g.precip.w, snow);
+    let along = select(g.rain.z, g.precip.w, snow);
     let q = h.xyz * PRECIP_BOX + vec3(drift, -fall, along);
     let p = q - g.precip.xyz;
     var rel = fract(p / PRECIP_BOX) * PRECIP_BOX - PRECIP_BOX * vec3(0.5, 0.35, 0.5);
@@ -125,7 +125,7 @@ fn vs_main(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Pr
             pos = mix(pos, long, g.wet.z);
         }
     } else {
-        let vel = normalize(vec3(260.0, -RAIN_SPEED, 0.0));
+        let vel = normalize(vec3(g.rain.x, -RAIN_SPEED, g.rain.y));
         let side = normalize(cross(vel, rel));
         let width = 0.8 + dist * 0.0012;
         pos = rel + side * (corner.x - 0.5) * width + vel * (corner.y - 0.5) * STREAK;

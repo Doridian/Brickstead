@@ -63,11 +63,14 @@ fn bent(rel: vec3<f32>, share: u32) -> vec3<f32> {
     // WAVE_PERIOD and to CLOCK, so neither shows where it wraps.)
     let at = (rel.xz + g.water.yz) * (TAU / WAVE_PERIOD);
     let t = g.water.x * (TAU / CLOCK);
-    let wind = 0.55 + 0.35 * g.weather.x + 1.1 * g.weather.y;
+    let wind = 0.45 + 1.9 * g.rain.w;
     let gust = sin(dot(at, vec2(11.0, 6.0)) - t * 160.0) + 0.6 * sin(dot(at, vec2(-7.0, 19.0)) - t * 230.0);
     let flutter = sin(dot(at, vec2(170.0, 90.0)) + t * 470.0);
     let cross_flutter = sin(dot(at, vec2(-110.0, 200.0)) + t * 390.0);
-    var shift = vec3(0.45 + 0.4 * gust + 0.3 * flutter, 0.0, 0.2 + 0.25 * gust + 0.3 * cross_flutter) * wind * loose;
+    let along = 0.5 + 0.46 * gust + 0.3 * flutter;
+    let across = 0.3 * cross_flutter;
+    let way = g.rain.xy / max(length(g.rain.xy), 1.0);
+    var shift = vec3(along * way.x - across * way.y, 0.0, along * way.y + across * way.x) * wind * loose;
     let give = f32(share) / 3.0;
     for (var i = 0; i < 16; i++) {
         let w = g.walkers[i];

@@ -812,21 +812,16 @@ impl App {
         self.session.day().unwrap_or(0.35)
     }
 
-    /// The weather clock and forced weather, from the server. Dev aid:
-    /// `SUPERBRICK_WEATHER` forces a kind (as `/weather` names them).
-    fn weather_clock(&self) -> Option<(f64, Option<superbrick_common::weather::Weather>)> {
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(w) = std::env::var("SUPERBRICK_WEATHER")
-            .ok()
-            .and_then(|w| superbrick_common::weather::Weather::by_name(&w))
-        {
-            let secs = self.session.weather().map_or(0.0, |c| c.0);
-            return Some((secs, Some(w)));
-        }
+    /// The weather clock and forced weather, from the server.
+    fn weather_clock(&self) -> Option<crate::weather::Clock> {
         if self.session.is_backdrop() {
             let secs = self.session.weather().map_or(0.0, |c| c.0);
-            return Some((secs, Some(superbrick_common::weather::Weather::Cloudy)));
+            let cloudy = superbrick_common::weather::Weather::Cloudy;
+            return Some((secs, Some(cloudy.into())));
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        return crate::weather::asked_for(self.session.weather(), self.camera.pos);
+        #[cfg(target_arch = "wasm32")]
         self.session.weather()
     }
 
@@ -2373,6 +2368,8 @@ impl App {
         if riding.is_none() && self.session.is_playing() {
             let pad = self.pad_on_foot();
             self.fly.set_pad(pad);
+            let clock = self.weather_clock();
+            (self.fly).feel(&self.weather, self.camera.pos, self.day(), clock);
             self.fly
                 .update(&mut self.camera, dt, self.session.terrain());
             if let Some(push) = self.fly.pushing() {
@@ -2846,9 +2843,7 @@ impl App {
             if mix[crate::sound::Ambience::Underwater as usize] == 0.0 {
                 self.weather.ambience(view.here, &mut mix);
             }
-            // The air going by a glider.
-            let wind = &mut mix[crate::sound::Ambience::Wind as usize];
-            *wind = wind.max(0.9 * self.fly.gear.rush());
+            self.fly.gear.ambience(&mut mix);
             // (Not from in the water, which is one dull sound anyway.)
             self.audio.muffle(self.weather.shut_in());
             self.audio.ambience(mix);
@@ -2857,11 +2852,7 @@ impl App {
             let (sky, fog) = crate::weather::realm_sky(sky, fog, self.camera.pos.y);
             let sky = crate::weather::firelight(sky, &view);
             let wind = crate::weather::wind(&view) as f64;
-            let [_, rain, _, storm] = view.here;
-            let out = crate::flocks::Out {
-                hour: day.rem_euclid(1.0),
-                foul: rain.max(storm) as f64,
-            };
+            let out = crate::flocks::Out::new(day, view.here);
             renderer.set_weather(view, fog);
             if let Some(t) = self.session.terrain() {
                 self.particles
@@ -2872,6 +2863,7 @@ impl App {
                         .all_come(self.camera.pos, self.camera.yaw as f64, t);
                 }
                 self.flocks.step(dt as f64, self.camera.pos, &out, t);
+                (self.flocks).soar(dt as f64, self.camera.pos, &out, (&self.weather, clock));
             }
             sky
         };
