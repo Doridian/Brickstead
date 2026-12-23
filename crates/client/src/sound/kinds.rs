@@ -1,0 +1,433 @@
+//! The sounds there are: their files, how loud and how far they're heard.
+
+use crate::tools::Struck;
+
+/// What's walked on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ground {
+    Brick,
+    Grass,
+    Sand,
+    Snow,
+    Wood,
+}
+
+/// The game's sounds. `size` (0 small to 1 big) lowers a brick's pitch.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Sound {
+    /// A brick snapping into place.
+    Place {
+        size: f32,
+    },
+    /// A brick coming off, with its bits rattling down.
+    Break {
+        size: f32,
+    },
+    Step(Ground),
+    /// A stroke, or a step in the shallows.
+    Swim,
+    /// Landing from a fall.
+    Land,
+    /// Falling or wading into water.
+    Splash,
+    /// An ice pick biting into a wall, scraping down it, and glancing off
+    /// one it can't bite.
+    Pick(Struck),
+    Scrape,
+    Glance,
+    /// A sticky glove patted on a wall, and coming off it.
+    Pat,
+    Peel,
+    /// Clothes, as one crouches or lies down or gets up.
+    Rustle,
+    /// A pick through the air.
+    Swing,
+    /// A grappling hook thrown, and catching, and its rope pulled in.
+    Throw,
+    Catch,
+    Reel,
+    /// A glider spreading, and folding.
+    Wing,
+    Fold,
+    /// A chat line arriving.
+    Chat,
+    /// Picking a shape, colour or turn.
+    Tick,
+    /// Thunder, `near` 1 close by (a crack, then rolling) to 0 far away
+    /// (a low rumble).
+    Thunder {
+        near: f32,
+    },
+    /// Lightning's from cloud to cloud, crackling across the sky.
+    SkyThunder,
+    /// A volcano's, and the ground shaking by it.
+    Eruption,
+    Quake,
+    /// A wolf's, far over the hills.
+    Howl,
+    /// A bear's, low: that's near enough.
+    Growl,
+    /// One charging.
+    BearRoar,
+    LionRoar,
+    TigerRoar,
+    /// A panther's, or any big cat's that has none of its own: low, and like
+    /// sawing.
+    BigCat,
+    Cougar,
+    Cheetah,
+    SnowLeopard,
+    /// A big animal's blow.
+    PawHit,
+    /// An angry one's.
+    Stag,
+    Hedgehog,
+    SkunkStamp,
+    SkunkSpray,
+    RabbitThump,
+    /// A fox's: three hoarse yaps, [`BARK_EVERY`] apart.
+    Bark,
+    Quack,
+    Duckling,
+    Songbird,
+    Parrot,
+    Deer,
+    Raccoon,
+    Cat,
+    Squirrel,
+    Bee,
+    /// Seen near by, and heard from afar, too (`soundscape`).
+    Crow,
+    Coyote,
+    // Flocks passing over.
+    Goose,
+    Gull,
+    /// One's long laughing call, its alarm, and what it says to itself.
+    GullLong,
+    GullAlarm,
+    GullMutter,
+    /// One diving into the sea, and taking off.
+    GullDive,
+    GullFlap,
+    Starlings,
+    // Heard from afar, never seen (see `soundscape`).
+    Owl,
+    Woodpecker,
+    Frog,
+    Eagle,
+    JungleCall,
+    Cricket,
+    Dog,
+    ShipHorn,
+    Drip,
+    Rockfall,
+    Ice,
+    Groan,
+    Chime,
+}
+
+/// Seconds from one of a fox's yaps to the next.
+pub const BARK_EVERY: f64 = 0.3;
+
+/// The files of a sound's takes. (Statics, so that each is there once: they're
+/// known by where they are.)
+macro_rules! takes {
+    ($name:literal: $($k:literal)*) => {
+        {
+            static TAKES: &[File] =
+                &[$(include_bytes!(concat!("../../sounds/", $name, "_", $k, ".ogg"))),*];
+            TAKES
+        }
+    };
+}
+
+/// A sound file.
+pub(super) type File = &'static [u8];
+
+impl Sound {
+    /// Its takes, of which one's played.
+    pub(super) fn takes(self) -> &'static [File] {
+        match self {
+            Sound::Place { .. } => takes!("place": 1 2 3 4 5 6),
+            Sound::Break { .. } => takes!("break": 1 2 3 4 5),
+            Sound::Step(Ground::Brick) => takes!("step_brick": 1 2 3 4 5 6),
+            Sound::Step(Ground::Grass) => takes!("step_grass": 1 2 3 4 5 6),
+            Sound::Step(Ground::Sand) => takes!("step_sand": 1 2 3 4 5 6),
+            Sound::Step(Ground::Snow) => takes!("step_snow": 1 2 3 4 5 6),
+            Sound::Step(Ground::Wood) => takes!("step_wood": 1 2 3 4 5),
+            Sound::Swim => takes!("swim": 1 2 3 4 5),
+            Sound::Land => takes!("land": 1 2 3 4),
+            Sound::Splash => takes!("splash": 1 2 3 4),
+            Sound::Pick(Struck::Ice) => takes!("pick_ice": 1 2 3 4 5),
+            Sound::Pick(Struck::Rock) => takes!("pick_rock": 1 2 3 4 5),
+            Sound::Pick(Struck::Snow) => takes!("pick_snow": 1 2 3 4),
+            Sound::Pick(Struck::Soil) => takes!("pick_soil": 1 2 3 4),
+            Sound::Pick(Struck::Wood) => takes!("pick_wood": 1 2 3 4),
+            Sound::Pick(Struck::Brick) => takes!("claw_brick": 1 2 3 4),
+            Sound::Pat => takes!("glove_pat": 1 2 3 4),
+            Sound::Peel => takes!("glove_peel": 1 2 3 4),
+            Sound::Rustle => takes!("rustle": 1 2 3 4),
+            Sound::Scrape => takes!("pick_scrape": 1 2 3),
+            Sound::Glance => takes!("pick_glance": 1 2 3 4),
+            Sound::Swing => Sound::Swim.takes(),
+            Sound::Throw => takes!("hook_throw": 1 2 3),
+            Sound::Catch => takes!("hook_catch": 1 2 3 4),
+            Sound::Reel => takes!("rope_creak": 1 2 3 4),
+            Sound::Wing => takes!("wing_open": 1 2 3),
+            Sound::Fold => takes!("wing_fold": 1 2 3),
+            Sound::Chat | Sound::Tick => &[],
+            Sound::Thunder { near } if near > 0.85 => takes!("thunder_near": 1 2 3 4),
+            Sound::Thunder { near } if near > 0.3 => takes!("thunder_mid": 1 2 3 4),
+            Sound::Thunder { .. } => takes!("thunder_far": 1 2 3 4),
+            Sound::SkyThunder => takes!("thunder_sky": 1 2 3 4),
+            Sound::Eruption => takes!("eruption": 1 2 3 4),
+            Sound::Quake => takes!("quake": 1 2 3),
+            Sound::Howl => takes!("howl": 1 2 3 4),
+            Sound::Growl => takes!("growl": 1 2 3 4),
+            Sound::BearRoar => takes!("bear_roar": 1 2 3 4),
+            Sound::LionRoar => takes!("lion_roar": 1 2 3),
+            Sound::TigerRoar => takes!("tiger_roar": 1 2 3),
+            Sound::BigCat => takes!("big_cat": 1 2 3 4),
+            Sound::Cougar => takes!("cougar": 1 2 3),
+            Sound::Cheetah => takes!("cheetah": 1 2 3 4),
+            Sound::SnowLeopard => takes!("snow_leopard": 1 2 3),
+            Sound::PawHit => takes!("paw_hit": 1 2 3 4),
+            Sound::Stag => takes!("stag": 1 2 3),
+            Sound::Hedgehog => takes!("hedgehog": 1 2 3 4),
+            Sound::SkunkStamp => takes!("skunk_stamp": 1 2 3),
+            Sound::SkunkSpray => takes!("skunk_spray": 1 2 3),
+            Sound::RabbitThump => takes!("rabbit_thump": 1 2 3),
+            Sound::Bark => takes!("yap": 1 2 3 4 5),
+            Sound::Quack => takes!("quack": 1 2 3 4 5),
+            Sound::Duckling => takes!("duckling": 1 2 3 4),
+            Sound::Songbird => takes!("songbird": 1 2 3 4 5 6 7 8 9 10),
+            Sound::Parrot => takes!("parrot": 1 2 3 4 5),
+            Sound::Deer => takes!("deer": 1 2 3 4),
+            Sound::Raccoon => takes!("raccoon": 1 2 3 4),
+            Sound::Cat => takes!("cat": 1 2 3 4 5),
+            Sound::Squirrel => takes!("squirrel": 1 2 3 4),
+            Sound::Bee => takes!("bee": 1 2 3 4),
+            Sound::Goose => takes!("goose": 1 2 3 4 5 6),
+            Sound::Gull => takes!("gull": 1 2 3 4 5 6),
+            Sound::GullLong => takes!("gull_long": 1 2 3),
+            Sound::GullAlarm => takes!("gull_alarm": 1 2 3 4),
+            Sound::GullMutter => takes!("gull_mutter": 1 2 3 4),
+            Sound::GullDive => takes!("gull_dive": 1 2 3),
+            Sound::GullFlap => takes!("gull_flap": 1 2 3),
+            Sound::Starlings => takes!("starlings": 1 2 3 4),
+            Sound::Owl => takes!("owl": 1 2 3 4),
+            Sound::Woodpecker => takes!("woodpecker": 1 2 3 4),
+            Sound::Crow => takes!("crow": 1 2 3 4),
+            Sound::Frog => takes!("frog": 1 2 3 4 5),
+            Sound::Eagle => takes!("eagle": 1 2 3),
+            Sound::JungleCall => takes!("jungle_call": 1 2 3 4 5),
+            Sound::Coyote => takes!("coyote": 1 2 3),
+            Sound::Cricket => takes!("cricket": 1 2 3 4 5 6),
+            Sound::Dog => takes!("dog": 1 2 3),
+            Sound::ShipHorn => takes!("ship_horn": 1 2 3),
+            Sound::Drip => takes!("drip": 1 2 3 4 5),
+            Sound::Rockfall => takes!("rockfall": 1 2 3 4),
+            Sound::Ice => takes!("ice": 1 2 3 4),
+            Sound::Groan => takes!("groan": 1 2 3 4 5),
+            Sound::Chime => takes!("chime": 1 2 3 4 5),
+        }
+    }
+
+    /// How loud it is by itself (the files are all as loud as they go), and
+    /// how much its pitch varies either way.
+    pub(super) fn level(self) -> (f32, f32) {
+        match self {
+            Sound::Place { .. } => (0.5, 0.05),
+            Sound::Break { .. } => (0.45, 0.06),
+            Sound::Step(_) => (0.16, 0.09),
+            Sound::Swim => (0.2, 0.08),
+            Sound::Land => (0.4, 0.05),
+            Sound::Splash => (0.5, 0.06),
+            Sound::Pick(_) => (0.35, 0.1),
+            Sound::Scrape | Sound::Glance => (0.3, 0.12),
+            Sound::Pat => (0.35, 0.1),
+            Sound::Peel => (0.25, 0.12),
+            Sound::Rustle => (0.2, 0.1),
+            Sound::Swing => (0.15, 0.1),
+            Sound::Throw => (0.35, 0.08),
+            Sound::Catch => (0.5, 0.05),
+            Sound::Reel => (0.2, 0.12),
+            Sound::Wing | Sound::Fold => (0.45, 0.06),
+            Sound::Chat | Sound::Tick => (1.0, 0.0),
+            Sound::Thunder { .. } | Sound::Eruption | Sound::Quake => (1.0, 0.08),
+            Sound::SkyThunder => (0.8, 0.1),
+            Sound::Howl | Sound::Growl | Sound::BigCat => (0.5, 0.05),
+            Sound::BearRoar | Sound::LionRoar | Sound::TigerRoar | Sound::PawHit => (0.7, 0.06),
+            Sound::Hedgehog | Sound::RabbitThump | Sound::Cheetah => (0.25, 0.08),
+            Sound::Bark | Sound::Goose | Sound::Gull => (0.45, 0.06),
+            Sound::GullLong | Sound::GullAlarm => (0.4, 0.08),
+            Sound::GullMutter | Sound::GullFlap => (0.25, 0.1),
+            Sound::GullDive => (0.35, 0.1),
+            Sound::Bee => (0.2, 0.08),
+            Sound::Cricket => (0.12, 0.1),
+            Sound::Duckling | Sound::Squirrel | Sound::Raccoon | Sound::Deer => (0.25, 0.06),
+            _ => (0.35, 0.05),
+        }
+    }
+
+    /// How far off (units) it's half as loud: howls carry; most are only
+    /// heard near by.
+    pub(super) fn reach(self) -> f64 {
+        match self {
+            Sound::Howl | Sound::LionRoar => 2500.0,
+            Sound::Cougar | Sound::TigerRoar => 1500.0,
+            Sound::Hedgehog => 150.0,
+            Sound::Coyote => 2000.0,
+            Sound::Goose => 1600.0,
+            Sound::Crow => 900.0,
+            Sound::Bark | Sound::Gull | Sound::GullLong | Sound::GullAlarm | Sound::Starlings => {
+                1200.0
+            }
+            Sound::Bee => 120.0,
+            _ => 500.0,
+        }
+    }
+
+    /// Whether it's of the world round about, not something done: as loud
+    /// as the player has nature.
+    pub(super) fn wild(self) -> bool {
+        !matches!(
+            self,
+            Sound::Place { .. }
+                | Sound::Break { .. }
+                | Sound::Step(_)
+                | Sound::Swim
+                | Sound::Land
+                | Sound::Splash
+                | Sound::Pick(_)
+                | Sound::Scrape
+                | Sound::Glance
+                | Sound::Pat
+                | Sound::Peel
+                | Sound::Rustle
+                | Sound::Swing
+                | Sound::Throw
+                | Sound::Catch
+                | Sound::Reel
+                | Sound::Wing
+                | Sound::Fold
+                | Sound::Chat
+                | Sound::Tick
+        )
+    }
+}
+
+impl Sound {
+    /// Whether it's heard from outdoors: dully, from in a house.
+    pub(super) fn outside(self) -> bool {
+        self.wild()
+            && !matches!(
+                self,
+                Sound::Drip | Sound::Rockfall | Sound::Groan | Sound::Quake
+            )
+    }
+}
+
+/// Sounds that go on for as long as they last.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ambience {
+    /// Single drops, near by: on bricks, in puddles.
+    Patter,
+    /// The rush of heavy rain all round.
+    Downpour,
+    /// Rain on the roof one's under.
+    Roof,
+    /// Wind, rising and falling: all that's heard of snow.
+    Wind,
+    Breeze,
+    /// Birds in the woods, by day.
+    Woods,
+    Crickets,
+    Jungle,
+    JungleNight,
+    Desert,
+    Sea,
+    Stream,
+    Waterfall,
+    City,
+    Cave,
+    /// Far under the ground.
+    Depths,
+    Lava,
+    /// Up among the sky islands.
+    Heights,
+    Underwater,
+}
+
+pub(super) const AMBIENCES: usize = Ambience::ALL.len();
+
+/// How loud each ambience is.
+pub type Mix = [f32; AMBIENCES];
+
+impl Ambience {
+    pub const ALL: [Self; 19] = [
+        Self::Patter,
+        Self::Downpour,
+        Self::Roof,
+        Self::Wind,
+        Self::Breeze,
+        Self::Woods,
+        Self::Crickets,
+        Self::Jungle,
+        Self::JungleNight,
+        Self::Desert,
+        Self::Sea,
+        Self::Stream,
+        Self::Waterfall,
+        Self::City,
+        Self::Cave,
+        Self::Depths,
+        Self::Lava,
+        Self::Heights,
+        Self::Underwater,
+    ];
+
+    /// Whether it's outdoors: heard dully from in a house.
+    pub(super) fn outside(self) -> bool {
+        !matches!(
+            self,
+            Self::Roof
+                | Self::Stream
+                | Self::Waterfall
+                | Self::Cave
+                | Self::Depths
+                | Self::Lava
+                | Self::Underwater
+        )
+    }
+
+    pub(super) fn file(self) -> File {
+        macro_rules! round {
+            ($name:literal) => {{
+                static ROUND: File = include_bytes!(concat!("../../sounds/", $name, ".ogg"));
+                ROUND
+            }};
+        }
+        match self {
+            Self::Patter => round!("patter"),
+            Self::Downpour => round!("downpour"),
+            Self::Roof => round!("roof"),
+            Self::Wind => round!("wind"),
+            Self::Breeze => round!("breeze"),
+            Self::Woods => round!("woods"),
+            Self::Crickets => round!("crickets"),
+            Self::Jungle => round!("jungle"),
+            Self::JungleNight => round!("jungle_night"),
+            Self::Desert => round!("desert"),
+            Self::Sea => round!("sea"),
+            Self::Stream => round!("stream"),
+            Self::Waterfall => round!("waterfall"),
+            Self::City => round!("city"),
+            Self::Cave => round!("cave"),
+            Self::Depths => round!("depths"),
+            Self::Lava => round!("lava"),
+            Self::Heights => round!("heights"),
+            Self::Underwater => round!("underwater"),
+        }
+    }
+}
