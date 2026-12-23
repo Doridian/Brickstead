@@ -122,7 +122,7 @@ impl Options {
         crate::keep::read_json::<Self>(FILE)
             // (Phones and tablets start out light.)
             .unwrap_or_else(|| Self {
-                light: crate::touch::first(),
+                light: crate::touch::first() || std::env::var_os("SUPERBRICK_LIGHT").is_some(),
                 ..Self::default()
             })
             .sane()

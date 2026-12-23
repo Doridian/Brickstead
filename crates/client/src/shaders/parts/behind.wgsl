@@ -57,17 +57,20 @@ fn mirrored(to_eye: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
 // longer and longer steps, then narrowed down. (All pixels step alike:
 // starting each somewhere else speckles the edges of what's reflected.)
 const SSR_STEPS = 28;
+// For light graphics.
+const FEW_SSR_STEPS = 12;
 
 fn reflected_scene(rel: vec3<f32>, d: vec3<f32>) -> vec4<f32> {
     let dist = length(rel);
     let start = 3.0 + dist * 0.004;
     // Out to well past what's in view from here.
-    let grow = pow((4000.0 + dist * 6.0) / start, 1.0 / f32(SSR_STEPS));
+    let steps = select(SSR_STEPS, FEW_SSR_STEPS, cheaply());
+    let grow = pow((4000.0 + dist * 6.0) / start, 1.0 / f32(steps));
     var t = start;
     var before = 0.0;
     // How far off what's drawn at the last step is.
     var drawn = SSR_SKY;
-    for (var i = 0; i < SSR_STEPS; i++) {
+    for (var i = 0; i < steps; i++) {
         let at = ssr_look(rel + d * t);
         if at.x < 0.0 {
             return vec4(0.0);

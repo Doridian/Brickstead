@@ -186,7 +186,7 @@ impl Renderer {
             shadow_proj: shadow_proj.to_cols_array_2d(),
             sun: [sun.x, sun.y, sun.z, sky.ambient],
             sky: [colour.x, colour.y, colour.z, fog_density],
-            stud_fade: [stud_fade[0], stud_fade[1], 0.0, 0.0],
+            stud_fade: [stud_fade[0], stud_fade[1], 0.0, self.light as u8 as f32],
             screen: [
                 self.config.width as f32,
                 self.config.height as f32,

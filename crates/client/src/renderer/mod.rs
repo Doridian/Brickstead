@@ -169,7 +169,7 @@ impl Renderer {
             pipelines: pipelines::Pipelines::new(&device, &layouts),
             shared: shared::Shared::new(&device, &layouts.globals),
             meshes: meshes::Meshes::new(&device, &queue, &layouts.section),
-            shadow: shadow::Shadow::new(&device, &layouts),
+            shadow: shadow::Shadow::new(&device, &layouts, false),
             ui: crate::ui::UiPass::new(&device, SCENE),
             sky_gpu: crate::sky_gpu::SkyGpu::new(&device, &layouts.globals, SCENE, depth),
             far_lights: crate::far_lights::FarLights::new(
@@ -239,9 +239,13 @@ impl Renderer {
     }
 
     /// Leave out what costs the most for what it adds: darker corners,
-    /// studs far off, and hot air.
+    /// studs far off, and hot air; and draw shadows, reflections and relief
+    /// more coarsely (`Globals::stud_fade`).
     pub fn set_light(&mut self, on: bool) {
-        self.light = on;
+        if self.light != on {
+            self.light = on;
+            self.shadow = shadow::Shadow::new(&self.device, &self.layouts, on);
+        }
     }
 
     /// Whether what's far off is a little soft.
@@ -394,13 +398,17 @@ impl Renderer {
             self.clouds
                 .draw_over_water(&mut f.encoder, scene, &self.shared.bind, depth, times);
         }
-        // As it is now, for that and for crystal to bend.
-        targets.copy_scene(&mut f.encoder);
-        if !under && self.far_blur && !self.light {
+        let hot = || deep || self.crater.is_some() || drawn.seen().any(|(_, g)| g.lava);
+        let soft = !under && self.far_blur && !self.light;
+        let hot = !under && !self.light && hot();
+        if soft || hot || clear.any_glass() {
+            // As it is now, for that and for crystal to bend.
+            targets.copy_scene(&mut f.encoder);
+        }
+        if soft {
             self.draw_over(f, "dof", &self.pipelines.dof);
         }
-        let lava = deep || self.crater.is_some() || drawn.seen().any(|(_, g)| g.lava);
-        if !under && lava && !self.light {
+        if hot {
             self.draw_over(f, "heat", &self.pipelines.heat);
         }
         self.draw_glow_mask(f, &drawn);

@@ -43,6 +43,10 @@ impl<'a> SeeThrough<'a> {
         !self.water.is_empty() || !self.far_water.is_empty()
     }
 
+    pub(super) fn any_glass(&self) -> bool {
+        !self.glass.is_empty()
+    }
+
     fn draw_glass(&self, pass: &mut wgpu::RenderPass, drawn: &Drawn, with: &Bricks) {
         pass.set_pipeline(&with.faces);
         for &(i, g) in self.glass.iter().filter(|(_, g)| g.glass_quads > 0) {
@@ -73,7 +77,7 @@ impl Renderer {
     /// its own to is a copy). Glass looks at how deep the scene is, and how
     /// far the water, so this goes before it, water or not.
     pub(super) fn draw_water(&self, frame: &mut Frame, clear: &SeeThrough) {
-        let glass = !clear.glass.is_empty();
+        let glass = clear.any_glass();
         let water = clear.any_water();
         if water || glass {
             self.targets.copy_depth(&mut frame.encoder);
@@ -160,7 +164,7 @@ impl Renderer {
     /// Which glass is nearest, then crystal (solid as far as the rest goes)
     /// and the glass behind that.
     pub(super) fn draw_glass_behind(&self, frame: &mut Frame, drawn: &Drawn, clear: &SeeThrough) {
-        if clear.glass.is_empty() {
+        if !clear.any_glass() {
             return;
         }
         let begin = |pass: &mut wgpu::RenderPass| {
@@ -203,7 +207,7 @@ impl Renderer {
         self.meshes.corners.bind(&mut pass);
         pass.set_bind_group(2, &self.shadow.bind, &[]);
         pass.set_bind_group(3, &self.targets.near_bind, &[]);
-        if !clear.glass.is_empty() {
+        if clear.any_glass() {
             clear.draw_glass(&mut pass, drawn, &self.pipelines.glass);
         }
         // Fibres' glass, in the world and on constructs.

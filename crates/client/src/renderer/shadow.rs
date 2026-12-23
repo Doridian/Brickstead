@@ -1,6 +1,8 @@
 //! The sun's shadow map: what near the camera the sun sees first.
 
-use glam::{DVec3, Vec3};
+use std::cell::Cell;
+
+use glam::{DVec3, Mat4, Vec3};
 use superbrick_common::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE};
 
 use super::Renderer;
@@ -11,10 +13,11 @@ use super::meshes::draw_faces;
 use super::targets::DEPTH_FORMAT;
 use crate::camera::Frustum;
 
-/// The sun's shadow map: its size in texels, the half-width it covers
-/// around the camera and the depth it spans (units).
-const SHADOW_SIZE: u32 = 2048;
-const SHADOW_RANGE: f64 = 1600.0;
+/// The sun's shadow map: its size in texels and the half-width it covers
+/// around the camera (units), and the same for light graphics.
+const SHADOWS: (u32, f64) = (2048, 1600.0);
+const LIGHT_SHADOWS: (u32, f64) = (1024, 1000.0);
+/// The depth it spans.
 const SHADOW_DEPTH: f64 = 6000.0;
 /// How far the sun turns (radians) before the shadow map follows.
 const SHADOW_SUN_STEP: f32 = 0.005;
@@ -27,16 +30,25 @@ pub(super) struct Shadow {
     pub(super) bind: wgpu::BindGroup,
     /// The sun's direction it was last turned to.
     sun: Vec3,
+    size: u32,
+    range: f64,
+    /// For light graphics: drawn every other frame.
+    light: bool,
+    /// Whether to draw it this frame.
+    due: bool,
+    /// Where the camera was when it was last drawn, and its clip space then.
+    drawn: Cell<Option<(DVec3, Mat4)>>,
 }
 
 impl Shadow {
-    pub(super) fn new(device: &wgpu::Device, layouts: &Layouts) -> Self {
+    pub(super) fn new(device: &wgpu::Device, layouts: &Layouts, light: bool) -> Self {
+        let (size, range) = if light { LIGHT_SHADOWS } else { SHADOWS };
         let map = device
             .create_texture(&wgpu::TextureDescriptor {
                 label: Some("shadow map"),
                 size: wgpu::Extent3d {
-                    width: SHADOW_SIZE,
-                    height: SHADOW_SIZE,
+                    width: size,
+                    height: size,
                     depth_or_array_layers: 1,
                 },
                 mip_level_count: 1,
@@ -74,6 +86,11 @@ impl Shadow {
             map,
             bind,
             sun: Vec3::ZERO,
+            size,
+            range,
+            light,
+            due: true,
+            drawn: Default::default(),
         }
     }
 
@@ -86,54 +103,64 @@ impl Shadow {
         if turned.is_nan() || turned > SHADOW_SUN_STEP {
             self.sun = sun;
         }
+        self.due = !self.light || !self.due || self.drawn.get().is_none();
     }
 
     /// Camera-relative position to its clip space, for a camera at `cam`.
-    pub(super) fn proj(&self, cam: DVec3) -> glam::Mat4 {
-        proj(cam, self.sun)
+    pub(super) fn proj(&self, cam: DVec3) -> Mat4 {
+        match self.drawn.get().filter(|_| !self.due) {
+            Some((eye, proj)) => proj * Mat4::from_translation((cam - eye).as_vec3()),
+            None => self.proj_from(cam),
+        }
+    }
+
+    /// The same, drawn anew: an orthographic view down the sun's rays,
+    /// centred on the camera and snapped to whole texels in world space so
+    /// shadows don't shimmer as the camera moves.
+    fn proj_from(&self, cam: DVec3) -> Mat4 {
+        let sun = self.sun;
+        let dir = if sun.length_squared() > 1e-8 {
+            sun.normalize().as_dvec3()
+        } else {
+            DVec3::Y
+        };
+        let up = if dir.y.abs() > 0.99 {
+            DVec3::Z
+        } else {
+            DVec3::Y
+        };
+        let right = up.cross(dir).normalize();
+        let up = dir.cross(right);
+        // Where the camera falls between texels, along the map's axes.
+        let texel = 2.0 * self.range / self.size as f64;
+        let off = |axis: DVec3| cam.dot(axis).rem_euclid(texel);
+        let centre = -(right * off(right) + up * off(up));
+        // Camera-relative values are small, so f32 is exact enough from here.
+        let eye = (centre + dir * SHADOW_DEPTH / 2.0).as_vec3();
+        let view = glam::camera::rh::view::look_at_mat4(eye, centre.as_vec3(), up.as_vec3());
+        let r = self.range as f32;
+        let proj =
+            glam::camera::rh::proj::directx::orthographic(-r, r, -r, r, 0.0, SHADOW_DEPTH as f32);
+        proj * view
     }
 }
 
-/// Camera-relative position to the shadow map's clip space: an
-/// orthographic view down the sun's rays, centred on the camera and
-/// snapped to whole texels in world space so shadows don't shimmer as the
-/// camera moves.
-fn proj(cam: DVec3, sun: Vec3) -> glam::Mat4 {
-    let dir = if sun.length_squared() > 1e-8 {
-        sun.normalize().as_dvec3()
-    } else {
-        DVec3::Y
-    };
-    let up = if dir.y.abs() > 0.99 {
-        DVec3::Z
-    } else {
-        DVec3::Y
-    };
-    let right = up.cross(dir).normalize();
-    let up = dir.cross(right);
-    // Where the camera falls between texels, along the map's axes.
-    let texel = 2.0 * SHADOW_RANGE / SHADOW_SIZE as f64;
-    let off = |axis: DVec3| cam.dot(axis).rem_euclid(texel);
-    let centre = -(right * off(right) + up * off(up));
-    // Camera-relative values are small, so f32 is exact enough from here.
-    let eye = (centre + dir * SHADOW_DEPTH / 2.0).as_vec3();
-    let view = glam::camera::rh::view::look_at_mat4(eye, centre.as_vec3(), up.as_vec3());
-    let r = SHADOW_RANGE as f32;
-    let proj =
-        glam::camera::rh::proj::directx::orthographic(-r, r, -r, r, 0.0, SHADOW_DEPTH as f32);
-    proj * view
-}
-
 impl Renderer {
-    /// Draw everything near enough to cast into it, seen from the sun.
+    /// Draw everything near enough to cast into it, seen from the sun, if
+    /// it's due.
     pub(super) fn draw_shadows(&self, frame: &mut Frame, drawn: &Drawn) {
+        if !self.shadow.due {
+            return;
+        }
+        let proj = self.shadow.proj_from(drawn.eye);
+        self.shadow.drawn.set(Some((drawn.eye, proj)));
         let clear = wgpu::LoadOp::Clear(1.0);
         let depth = (&self.shadow.map, clear, wgpu::StoreOp::Store);
         let mut pass = frame.pass("shadow", &[], Some(depth));
         pass.set_pipeline(&self.pipelines.shadow.faces);
         pass.set_bind_group(0, &self.shared.bind, &[]);
         self.meshes.corners.bind(&mut pass);
-        let frustum = Frustum::new(self.shadow.proj(drawn.eye));
+        let frustum = Frustum::new(proj);
         let size = (SECTION_SIZE + MAX_BRICK_EXTENT) as f32;
         let casts = |i: u32| {
             let min = drawn.at(i);

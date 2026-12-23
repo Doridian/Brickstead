@@ -21,6 +21,7 @@ struct Globals {
     sky: vec4<f32>,
     // x, y: distance (units) where studs start shrinking and are gone.
     // z: 1 for bricks among the menus, seen from straight before them.
+    // w: 1 for light graphics (`cheaply`).
     stud_fade: vec4<f32>,
     // xy: framebuffer size in pixels. z: 1 to leave out the crosshair.
     // w: 1 when the ghost's piece doesn't fit where it is.
@@ -112,6 +113,11 @@ struct Globals {
 @group(0) @binding(0) var<uniform> g: Globals;
 // Linear RGB per colour index.
 @group(0) @binding(1) var<storage, read> colours: array<vec4<f32>>;
+
+// Whether to do with less, where it's hardly missed (`set_light`).
+fn cheaply() -> bool {
+    return g.stud_fade.w > 0.5;
+}
 
 // Per draw: where its mesh's origin is relative to the camera, a scale
 // (`origin.w`: cell size for far terrain, else 1) and a rotation (a unit

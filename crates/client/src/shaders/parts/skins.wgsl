@@ -45,7 +45,9 @@ fn finish_of(alpha: f32) -> u32 {
 
 // How much of relief `size` units across shows where a pixel is `px`.
 fn shows(size: f32, px: f32) -> f32 {
-    return 1.0 - smoothstep(0.25 * size, 0.7 * size, px);
+    // (For light graphics only up close.)
+    let far = select(0.7, 0.25, cheaply()) * size;
+    return 1.0 - smoothstep(0.36 * far, far, px);
 }
 
 // `lumps`, unless they show by nothing: most of what's in view is further off
