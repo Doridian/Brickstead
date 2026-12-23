@@ -23,8 +23,9 @@
 use std::collections::VecDeque;
 
 use crate::swell::GRAVITY;
-use superbrick_common::lattice::UNITS_PER_STUD;
-use superbrick_common::water::Q;
+use glam::IVec3;
+use superbrick_common::lattice::{SECTION_SIZE, SectionPos, UNITS_PER_STUD};
+use superbrick_common::water::{COLS, Fluid, Q};
 use superbrick_common::world::World;
 
 /// A cell, in units (2 × 2 studs).
@@ -399,20 +400,43 @@ impl Patch {
 /// within a unit of the same top, at least `MIN_DEPTH` deep.
 fn survey(world: &World, x: i64, z: i64, y: i64) -> f32 {
     let per = CELL / UNITS_PER_STUD as i64;
+    // (A cell is all in one column of sections, so those are looked up once
+    // for it: with many players it's a good part of a server's tick.)
+    let (cols, high) = (COLS as i64, SECTION_SIZE as i64 * Q);
+    let (lo, hi) = ((y - 600) * Q, (y + 200) * Q);
+    let at = |sy: i64| {
+        let (sx, sz) = ((x * per).div_euclid(cols), (z * per).div_euclid(cols));
+        let pos = SectionPos(IVec3::new(sx as i32, sy as i32, sz as i32));
+        (sy * high, world.section(pos).map(|s| s.water()))
+    };
+    let (first, last) = (lo.div_euclid(high), (hi - 1).div_euclid(high));
+    const SECTIONS: usize = 800 / SECTION_SIZE as usize + 2;
+    let mut waters = [(0, None); SECTIONS];
+    for (k, sy) in (first..=last).rev().enumerate() {
+        waters[k] = at(sy);
+    }
     let (mut lo_top, mut hi_top, mut depth) = (i64::MAX, i64::MIN, i64::MAX);
     for k in 0..per * per {
-        let (sx, sz) = (x * per + k % per, z * per + k / per);
-        let spans = world.water_spans(sx, sz, (y - 600) * Q, (y + 200) * Q);
-        let Some(&(mut bottom, top, _)) = spans.last() else {
+        let cx = (x * per + k % per).rem_euclid(cols) as usize;
+        let cz = (z * per + k / per).rem_euclid(cols) as usize;
+        // The topmost water, and how far down it's wet without a break.
+        let mut wet: Option<(i64, i64)> = None;
+        'down: for (base, water) in waters {
+            for sp in water.iter().flat_map(|w| w.column(cx, cz)).rev() {
+                let (a, b) = ((base + sp.lo as i64).max(lo), (base + sp.hi as i64).min(hi));
+                if b <= a || sp.fluid != Fluid::Water {
+                    continue;
+                }
+                wet = match wet {
+                    None => Some((a, b)),
+                    Some((bottom, top)) if b >= bottom => Some((a, top)),
+                    _ => break 'down,
+                };
+            }
+        }
+        let Some((bottom, top)) = wet else {
             return 0.0;
         };
-        // How far down it's wet without a break.
-        for s in spans.iter().rev().skip(1) {
-            if s.1 < bottom {
-                break;
-            }
-            bottom = s.0;
-        }
         lo_top = lo_top.min(top);
         hi_top = hi_top.max(top);
         depth = depth.min(top - bottom);
@@ -429,6 +453,60 @@ mod tests {
     use superbrick_common::protocol::Push;
 
     use super::*;
+
+    /// What a cell's surveyed as is by the topmost water of each of its stud
+    /// columns, whatever sections and gaps that goes through.
+    #[test]
+    fn a_cell_is_water_by_what_is_topmost_in_its_columns() {
+        let mut world = World::new();
+        let per = CELL / UNITS_PER_STUD as i64;
+        let mut n = 7u64;
+        let mut some = |of: u64| {
+            n = crate::noise::mix(n);
+            (n % of) as i64
+        };
+        for x in -40..40 {
+            // Two spans, now and then touching, and mostly alike in a cell.
+            let mid = -200 + 10 * i64::div_euclid(x, per);
+            for z in 0..per {
+                let gap = some(3) * some(2) * 5;
+                let deep = 5 + some(2) * 400;
+                let under = ((mid - gap - deep) * Q, (mid - gap) * Q, true);
+                let over = (mid * Q, (mid + 1 + some(12) / 11) * Q, false);
+                world.set_water(x, z, -1000 * Q, 1000 * Q, &[under, over]);
+            }
+        }
+        let mut waters = 0;
+        for x in -21..21 {
+            for y in [-500, -200, 0, 300] {
+                let tops = (0..per * per).map(|k| {
+                    let (sx, sz) = (x * per + k % per, k / per);
+                    let spans = world.water_spans(sx, sz, (y - 600) * Q, (y + 200) * Q);
+                    let &(mut bottom, top, _) = spans.last()?;
+                    for s in spans.iter().rev().skip(1) {
+                        if s.1 < bottom {
+                            break;
+                        }
+                        bottom = s.0;
+                    }
+                    Some((bottom, top))
+                });
+                let is = tops.collect::<Option<Vec<_>>>().map_or(0.0, |t| {
+                    let lo = t.iter().map(|t| t.1).min().unwrap();
+                    let hi = t.iter().map(|t| t.1).max().unwrap();
+                    let depth = t.iter().map(|t| t.1 - t.0).min().unwrap();
+                    if hi - lo > Q || depth < MIN_DEPTH * Q {
+                        return 0.0;
+                    }
+                    let speed = (GRAVITY * depth as f64 / Q as f64).sqrt().min(SPEED);
+                    (speed * speed / (CELL * CELL) as f64) as f32
+                });
+                assert_eq!(survey(&world, x, 0, y), is, "at {x}, looking from {y}");
+                waters += (is > 0.0) as usize;
+            }
+        }
+        assert!((5..160).contains(&waters), "{waters}");
+    }
 
     /// A patch of open water, walls where `wall` says (cell index).
     fn open(wall: impl Fn(i64, i64) -> bool) -> Patch {

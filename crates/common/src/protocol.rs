@@ -835,6 +835,11 @@ impl<S, R> Endpoint<S, R> {
         self.tx.waiting()
     }
 
+    /// Another way to send, for another thread.
+    pub fn sender(&self) -> Tx<S> {
+        self.tx.clone()
+    }
+
     /// Wait for the next message.
     pub fn recv(&self) -> Result<R, Disconnected> {
         self.rx.recv()

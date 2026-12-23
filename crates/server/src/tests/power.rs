@@ -555,6 +555,7 @@ fn batteries_keep_their_charge_on_the_move() {
     let k = server.lift_out(vec![plate, battery], None);
     let fill = server.constructs[k].fills.get(&battery.pos).copied();
     assert!(fill.is_some_and(|f| (f - 0.25).abs() < 0.01), "{fill:?}");
+    server.send_all();
     let told = drain(&a).into_iter().find_map(|m| match m {
         ServerMsg::ConstructLit { batteries, .. } => Some(batteries),
         _ => None,
@@ -566,6 +567,7 @@ fn batteries_keep_their_charge_on_the_move() {
     );
     // Set down, it keeps it there.
     server.land(k);
+    server.send_all();
     let landed = edits(&drain(&a))
         .into_iter()
         .find_map(|(_, _, op)| match op {

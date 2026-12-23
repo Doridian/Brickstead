@@ -60,6 +60,7 @@ mod flow;
 mod gusts;
 mod landing;
 mod players;
+mod post;
 mod power;
 mod rotor;
 mod rules;
@@ -174,6 +175,8 @@ pub struct Server {
     changes: Map<Slab, u32>,
     /// The boats at jetties.
     berths: berths::Berths,
+    /// The thread that sends to players elsewhere, once there are any.
+    post: Option<post::Post>,
 }
 
 impl Server {
@@ -323,6 +326,7 @@ impl Server {
             fauna: fauna::Fauna::new(seed, pets),
             changes: Map::default(),
             berths: berths::Berths::new(taken),
+            post: None,
         }
     }
 
@@ -335,6 +339,19 @@ impl Server {
 
     pub fn has_clients(&self) -> bool {
         !self.clients.is_empty()
+    }
+
+    /// Send everyone what the tick has for them.
+    fn send_all(&mut self) {
+        let letters: Vec<_> = (self.clients.iter_mut())
+            .filter_map(|c| c.letter())
+            .collect();
+        if let Some(post) = self.post.as_ref().filter(|_| !letters.is_empty()) {
+            post.send(letters);
+        }
+        for c in &mut self.clients {
+            c.flush();
+        }
     }
 
     pub fn tick(&mut self) {
@@ -397,6 +414,8 @@ impl Server {
             self.unload_far();
             self.times.done("unloading");
         }
+        self.send_all();
+        self.times.done("sending");
         if let Some(said) = self.times.end() {
             log::info!("ticks: {said}");
         }

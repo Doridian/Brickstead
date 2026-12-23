@@ -34,6 +34,7 @@ use superbrick_worldgen::waves::{self, Patch};
 mod afloat;
 mod blows;
 mod bodies;
+mod cells;
 mod drive;
 mod ground;
 mod gusts;
@@ -94,7 +95,7 @@ const WAVES_BEYOND: i64 = 1000;
 
 /// Yards with less to step than this between them (`Yard::weight`) aren't
 /// worth waking other threads for.
-const WORTH_SHARING: usize = 60;
+const WORTH_SHARING: usize = 400;
 /// How long everything in a yard sleeps before the ground round it is let
 /// go of (ticks).
 const LET_GO: u32 = 300;
@@ -464,7 +465,8 @@ impl Physics {
         }
         for id in moved {
             let room = rooms::room_for(self.loose(id), self.body(id));
-            self.coming.push(rooms::soon(room, self.body(id)));
+            let soon = rooms::soon(room, self.body(id));
+            self.coming.extend(self.covered(soon));
             let was = self.loose_mut(id).room.replace(room);
             self.rooms.leave(id, was);
             for other in self.rooms.enter(id, room) {
@@ -565,10 +567,15 @@ impl Physics {
         self.around.ground.sections()
     }
 
-    /// The parts of the world a body with these bounds needs round it, at
-    /// rest.
+    /// The parts of the world a body with these bounds needs round it,
+    /// wherever it drifts to in a while.
     pub fn surroundings(&self, bounds: WorldBox) -> [WorldBox; 2] {
-        let room = rooms::at_rest(bounds);
+        self.covered(rooms::drifting(bounds))
+    }
+
+    /// The parts of the world a body somewhere in `room` needs: how deep the
+    /// sea is under it, too.
+    fn covered(&self, room: WorldBox) -> [WorldBox; 2] {
         let (solid, wet) = ground::cover(room, rough_at(&self.around, room));
         [solid.bounds(), wet.bounds()]
     }
@@ -673,13 +680,15 @@ impl Physics {
     }
 }
 
-/// Whether `region` is within reach of a great ocean's waves.
+/// Whether some of `region` is within reach of a great ocean's waves.
 fn rough_at(around: &Around, region: WorldBox) -> bool {
     let near = swell::HIGHEST as i64 + 200;
     region.min.y < SEA_LEVEL + near
         && region.max.y > SEA_LEVEL - near
         && around.sea.is_some_and(|(seed, ..)| {
-            swell::roughness(seed, region.min.x as f64, region.min.z as f64) > 1.0
+            [region.min, region.max]
+                .iter()
+                .any(|p| swell::roughness(seed, p.x as f64, p.z as f64) > 1.0)
         })
 }
 

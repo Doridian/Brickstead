@@ -15,6 +15,7 @@ use superbrick_common::protocol::{
 };
 use superbrick_worldgen::GEN_VERSION;
 
+use crate::post::{Letter, Post};
 use crate::saving::Seen;
 use crate::streaming::retarget;
 use crate::survival::AtWork;
@@ -71,12 +72,44 @@ pub(crate) struct Client {
     pub chatted: Option<u64>,
     /// What they're mining, and all else survival needs to know.
     pub at_work: AtWork,
+    /// What's to be sent.
+    pub out: Vec<ServerMsg>,
+    /// Who sends it, if they're not in this same process: then it's quick.
+    pub post: Option<Post>,
+}
+
+impl Drop for Client {
+    /// What was said to them last (why they're hung up on) still goes.
+    fn drop(&mut self) {
+        self.flush();
+    }
 }
 
 impl Client {
+    /// To go at the end of the tick, with all else there is by then: each
+    /// client has a thread to be woken for what comes.
     pub(crate) fn send(&mut self, msg: ServerMsg) {
-        if self.end.send(msg).is_err() {
-            self.gone = true;
+        self.out.push(msg);
+    }
+
+    /// What there is to send, for the thread that does (`post.rs`); none
+    /// if it's to be sent from here.
+    pub(crate) fn letter(&mut self) -> Option<Letter> {
+        self.post.as_ref()?;
+        (!self.out.is_empty()).then(|| (self.end.sender(), std::mem::take(&mut self.out)))
+    }
+
+    /// Send what there is.
+    pub(crate) fn flush(&mut self) {
+        if let Some(letter) = self.letter()
+            && let Some(post) = &self.post
+        {
+            post.send(vec![letter]);
+        }
+        for msg in self.out.drain(..) {
+            if self.end.send(msg).is_err() {
+                self.gone = true;
+            }
         }
         if self.proven.is_some() && !self.gone && self.end.unsent() > FAR_BEHIND {
             log::info!("{} takes nothing any more: hung up", self.name);
@@ -125,6 +158,7 @@ impl Server {
     pub(crate) fn add_client(&mut self, end: ServerEnd, who: Option<(Player, IpAddr)>) {
         self.next_id += 1;
         let (proven, ip) = who.unzip();
+        let post = (proven.is_some()).then(|| self.post.get_or_insert_with(Post::new).clone());
         self.clients.push(Client {
             end,
             id: self.next_id,
@@ -150,6 +184,8 @@ impl Server {
             kicked: false,
             chatted: None,
             at_work: AtWork::default(),
+            out: Vec::new(),
+            post,
         });
     }
 

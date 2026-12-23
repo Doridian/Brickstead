@@ -2,14 +2,16 @@
 //! and what they do to it.
 
 use glam::{DQuat, DVec3};
-use rapier3d::prelude::*;
-use superbrick_common::quick::Map;
+use superbrick_common::lattice::WorldBox;
 use superbrick_common::water::Fluid;
+use superbrick_worldgen::swell::There;
 use superbrick_worldgen::waves;
 
 use super::GRAVITY;
-use super::units::{STUD, UNITS_PER_METRE, from_r, pose_of, to_r};
-use super::yard::{Around, Stirred, Yard};
+use super::cells::{Cells, Steps};
+use super::pools::{Look, Pools, find};
+use super::units::{STUD, UNITS_PER_METRE, from_r, gv, pose_of, to_r};
+use super::yard::{Around, Felt, Loose, Stirred, Yard, nearest};
 
 /// How much of a brick floats under water at rest: water pushes up this
 /// much harder than a body's weight per volume.
@@ -19,93 +21,156 @@ const WATER_DRAG: f32 = 8.0;
 /// Going down into the water faster than this (units a second), a body
 /// throws it up (`stir`).
 const PLUNGE: f64 = 120.0;
+/// What goes and turns slower than this (units a second) looks what water is
+/// by it once a tick, as that's all but the same for all of it; what's quicker,
+/// each substep.
+const QUICK: f64 = 300.0;
+/// How far (units) from the water a cell may be to be in it later in the
+/// tick, if it's not quick.
+const SOON: f64 = 12.0;
 /// How deep (units) a hovercraft right down on the water presses it.
 const CUSHION: f64 = 6.0;
 
-/// A part of a body, cut into cells for floating.
-pub struct Part {
-    /// The middle of each cell (units, the body's own frame, from its
-    /// centre).
-    pub cells: Vec<DVec3>,
-    /// How far a cell reaches from there along each axis; one that's round
-    /// about its axis, by that, its radius and half its width.
-    half: DVec3,
-    round: Option<(DVec3, f64, f64)>,
-    /// What each cell weighs (as `Collider::mass`) and its volume (units³).
-    mass: f32,
-    volume: f64,
+/// How much the water by a body is raised, over the cells of the waves it may
+/// be in; dropped, it puts that with the rest.
+struct Sheet<'a> {
+    /// The first cell, and how many along x and z.
+    lo: (i64, i64),
+    n: (i64, i64),
+    raised: Vec<f64>,
+    all: &'a mut Stirred,
 }
 
-impl Part {
-    /// Of a collider not yet put on its body. A box is cut into cells about
-    /// a stud across (at most 16 along a side); anything else counts as its
-    /// bounding box.
-    pub fn new(collider: &Collider) -> Self {
-        let pos = collider.position();
-        let centre = from_r(pos.translation);
-        // Units³.
-        let volume =
-            (collider.mass() / collider.density().max(1e-9)) as f64 * UNITS_PER_METRE.powi(3);
-        if let Some(c) = collider.shape().as_cylinder() {
-            let r = pos.rotation;
-            let rot = DQuat::from_xyzw(r.x as f64, r.y as f64, r.z as f64, r.w as f64);
-            return Self {
-                cells: vec![centre],
-                half: DVec3::ZERO,
-                round: Some((
-                    rot * DVec3::Y,
-                    c.radius as f64 * UNITS_PER_METRE,
-                    c.half_height as f64 * UNITS_PER_METRE,
-                )),
-                mass: collider.mass(),
-                volume,
-            };
+impl<'a> Sheet<'a> {
+    fn over(b: WorldBox, all: &'a mut Stirred) -> Self {
+        let on = |v: i64| v.div_euclid(waves::CELL);
+        let lo = (on(b.min.x) - 2, on(b.min.z) - 2);
+        let n = (on(b.max.x) + 3 - lo.0, on(b.max.z) + 3 - lo.1);
+        let raised = vec![0.0; (n.0 * n.1) as usize];
+        Self { lo, n, raised, all }
+    }
+
+    /// Into the four cells round (x, z), by how near their middles.
+    fn spread(&mut self, x: f64, z: f64, amount: f64) {
+        let c = waves::CELL as f64;
+        let (fx, fz) = (x / c - 0.5, z / c - 0.5);
+        let (i, j) = (fx.floor(), fz.floor());
+        let (tx, tz) = (fx - i, fz - j);
+        let (i, j) = (i as i64, j as i64);
+        for (di, dj, w) in [
+            (0, 0, (1.0 - tx) * (1.0 - tz)),
+            (1, 0, tx * (1.0 - tz)),
+            (0, 1, (1.0 - tx) * tz),
+            (1, 1, tx * tz),
+        ] {
+            let (a, b) = (i + di - self.lo.0, j + dj - self.lo.1);
+            if (0..self.n.0).contains(&a) && (0..self.n.1).contains(&b) {
+                self.raised[(b * self.n.0 + a) as usize] += amount * w;
+            } else {
+                // Where something quick was a tick ago.
+                self.all.push(((i + di, j + dj), amount * w));
+            }
         }
-        let cuboid = collider.shape().as_cuboid().expect("a box or a cylinder");
-        let half = from_r(cuboid.half_extents);
-        let n = (half * 2.0 / STUD as f64)
-            .round()
-            .clamp(DVec3::ONE, DVec3::splat(16.0))
-            .as_uvec3();
-        let cell = half * 2.0 / n.as_dvec3();
-        let mut cells = Vec::with_capacity(n.element_product() as usize);
-        for i in 0..n.x {
-            for j in 0..n.y {
-                for k in 0..n.z {
-                    let along = DVec3::new(i as f64, j as f64, k as f64) + 0.5;
-                    cells.push(centre - half + cell * along);
+    }
+}
+
+impl Drop for Sheet<'_> {
+    fn drop(&mut self) {
+        let (lo, n) = (self.lo, self.n.0);
+        let raised = (self.raised.iter().enumerate()).filter(|(_, dh)| **dh != 0.0);
+        let at = |k: usize| (lo.0 + k as i64 % n, lo.1 + k as i64 / n);
+        self.all.extend(raised.map(|(k, &dh)| (at(k), dh)));
+    }
+}
+
+/// A cell of a body with water by it: where it is (units, the body's own
+/// frame, from its centre), the water's bottom and top there, and how that
+/// moves (as Rapier has it).
+pub struct Soaked {
+    part: usize,
+    at: DVec3,
+    bottom: f64,
+    top: f64,
+    flow: rapier3d::math::Vector,
+}
+
+impl Loose {
+    /// Look what water is by each cell of it, `felt` round it, with it at
+    /// `pose` at `now`. (Most of what floating costs.)
+    fn soak(
+        &mut self,
+        pools: &Pools,
+        around: &Around,
+        felt: &Felt,
+        (centre, rot): (DVec3, DQuat),
+        now: f64,
+    ) {
+        self.cells.clear();
+        let sea = &felt.sea;
+        let current = DVec3::new(felt.current.x, 0.0, felt.current.y);
+        let highest = pools.top as f64 + sea.most() + waves::MOST + SOON;
+        let patches = around.patches_by(self.bounds);
+        let mut look = Look::new(pools);
+        let mut steps = Steps::default();
+        let back = rot.inverse();
+        for (k, part) in self.parts.iter().enumerate() {
+            let half_y = part.half_y(rot);
+            let start = centre + rot * part.first;
+            let ways = steps.along(part, sea, |v| rot * v);
+            // (Masts and cabins, mostly.)
+            let lowest: f64 = ways.iter().map(|w| w.far.y.min(0.0)).sum();
+            if start.y + lowest - half_y > highest {
+                continue;
+            }
+            let there = sea.there(start.x, start.z, now);
+            for (mid, there) in Cells::new(part, start, there, ways) {
+                let (lo, hi) = (mid.y - half_y, mid.y + half_y);
+                let column = look.at(
+                    (mid.x as i64).div_euclid(STUD),
+                    (mid.z as i64).div_euclid(STUD),
+                );
+                for pool in column {
+                    let (bottom, mut top) = (pool.bottom as f64, pool.top as f64);
+                    if lo > top + sea.most() + waves::MOST + SOON {
+                        continue;
+                    }
+                    let swell = look.swell_part(*pool, sea, mid.x, mid.z);
+                    // Only water has swell and waves.
+                    if pool.fluid == Fluid::Water {
+                        top += swell * there.height
+                            + nearest(patches.iter().copied(), mid.x, mid.z)
+                                .map_or(0.0, |p| p.height(mid.x, mid.z));
+                    }
+                    if lo > top + SOON || hi < bottom - SOON {
+                        continue;
+                    }
+                    // The sea's own motion under its waves, by the middle of
+                    // what's under.
+                    let mut flow = current;
+                    if swell > 0.0 {
+                        let deep = (top - (lo.max(bottom) + hi.min(top)) / 2.0).max(0.0);
+                        flow += swell * (there.motion(deep).with_y(0.0) + there.roller(deep));
+                    }
+                    self.cells.push(Soaked {
+                        part: k,
+                        at: back * (mid - centre),
+                        bottom,
+                        top,
+                        flow: to_r(flow),
+                    });
                 }
             }
         }
-        let share = 1.0 / cells.len() as f64;
-        Self {
-            cells,
-            half: cell / 2.0,
-            round: None,
-            mass: collider.mass() * share as f32,
-            volume: volume * share,
-        }
-    }
-
-    /// How far a cell reaches up and down, turned by `rot`.
-    fn half_y(&self, rot: DQuat) -> f64 {
-        if let Some((axis, radius, width)) = self.round {
-            let up = (rot * axis).y.abs().min(1.0);
-            return up * width + (1.0 - up * up).sqrt() * radius;
-        }
-        let axes = [rot * DVec3::X, rot * DVec3::Y, rot * DVec3::Z];
-        (0..3).map(|k| axes[k].y.abs() * self.half[k]).sum()
     }
 }
 
 impl Yard {
     /// Push up on (and drag) each part of each awake body by how much of
-    /// it is under water, and towards the water's current.
-    pub fn float(&mut self, around: &Around) {
-        let density_ratio = 1.0 / FLOAT_DEPTH;
-        let (pools, rapier, now) = (&self.pools, &mut self.rapier, self.now);
-        // How much of what's where is under, and how the water moves there.
-        let mut pushes: Vec<(DVec3, f32, DVec3)> = Vec::new();
+    /// it is under water, and towards the water's current; `left` more
+    /// substeps come after this one in the tick.
+    pub fn float(&mut self, around: &Around, left: usize) {
+        let (pools, rapier) = (&self.pools, &mut self.rapier);
+        let dt = rapier.integration_parameters.dt as f64;
         for loose in self.bodies.values_mut() {
             loose.afloat = false;
             let b = &mut rapier.bodies[loose.handle];
@@ -120,66 +185,47 @@ impl Yard {
             if !pools.may_reach(loose.bounds) {
                 continue;
             }
+            let speed = b.linvel().length() as f64 * UNITS_PER_METRE
+                + b.angvel().length() as f64 * loose.reach;
+            let quick = speed > QUICK;
+            if quick || !loose.soaked {
+                // (Or as it is half way through what's left of the tick.)
+                let ahead = if quick { 0.0 } else { left as f64 / 2.0 };
+                let pose = pose_of(b);
+                loose.soak(pools, around, &felt, pose, self.now + ahead * dt);
+                loose.soaked = !quick;
+            }
             let (centre, rot) = pose_of(b);
-            let sea = &felt.sea;
-            let most = sea.most() + waves::MOST;
-            pushes.clear();
+            let density_ratio = 1.0 / FLOAT_DEPTH;
             // Each cell of it, about a stud across, held up by as much
             // of it as is under water there: so a hull is pushed up
             // where it dips and is righted.
-            for part in &loose.parts {
-                let half_y = part.half_y(rot);
-                for &at in &part.cells {
-                    let mid = centre + rot * at;
-                    let (lo, hi) = (mid.y - half_y, mid.y + half_y);
-                    let column = pools.at(
-                        (mid.x as i64).div_euclid(STUD),
-                        (mid.z as i64).div_euclid(STUD),
-                    );
-                    for pool in column {
-                        let mut top = pool.top as f64;
-                        if lo > top + most {
-                            continue;
-                        }
-                        let swell = pools.swell_part(*pool, sea, mid.x, mid.z);
-                        let there = (swell > 0.0).then(|| sea.there(mid.x, mid.z, now));
-                        // Only water has swell and waves.
-                        if pool.fluid == Fluid::Water {
-                            top += swell * there.map_or(0.0, |s| s.height)
-                                + around.wave_height(mid.x, mid.z);
-                        }
-                        let (wet_lo, wet_hi) = (lo.max(pool.bottom as f64), hi.min(top));
-                        if wet_hi <= wet_lo {
-                            continue;
-                        }
-                        let share = ((wet_hi - wet_lo) / (hi - lo).max(1e-6)) as f32;
-                        let at = DVec3::new(mid.x, (wet_lo + wet_hi) / 2.0, mid.z);
-                        // The sea's own motion under its waves.
-                        let deep = top - at.y;
-                        let v = there.map_or(DVec3::ZERO, |s| {
-                            swell * (s.motion(deep).with_y(0.0) + s.roller(deep))
-                        });
-                        pushes.push((at, part.mass * share, v));
+            let (mut of, mut half_y) = (usize::MAX, 0.0);
+            for cell in &loose.cells {
+                if cell.part != of {
+                    of = cell.part;
+                    half_y = loose.parts[of].half_y(rot);
+                }
+                let mid = centre + rot * cell.at;
+                let (lo, hi) = (mid.y - half_y, mid.y + half_y);
+                let (wet_lo, wet_hi) = (lo.max(cell.bottom), hi.min(cell.top));
+                if wet_hi <= wet_lo {
+                    continue;
+                }
+                if !loose.wet {
+                    loose.wet = true;
+                    if moves {
+                        loose.afloat = true;
+                        b.wake_up(true);
                     }
                 }
-            }
-            if pushes.is_empty() {
-                continue;
-            }
-            loose.wet = true;
-            if moves {
-                loose.afloat = true;
-                b.wake_up(true);
-            }
-            let flow = to_r(DVec3::new(felt.current.x, 0.0, felt.current.y));
-            for &(at, wet_mass, waves) in &pushes {
-                let point = to_r(at);
+                let share = ((wet_hi - wet_lo) / (hi - lo).max(1e-6)) as f32;
+                let pushed = loose.parts[of].mass * share * density_ratio;
+                let point = to_r(DVec3::new(mid.x, (wet_lo + wet_hi) / 2.0, mid.z));
                 // Dragged towards the water's own speed.
-                let v = b.velocity_at_point(point) - flow - to_r(waves);
-                let lift =
-                    rapier3d::math::Vector::new(0.0, wet_mass * density_ratio * GRAVITY, 0.0);
-                let drag = -v * (wet_mass * density_ratio * WATER_DRAG);
-                b.add_force_at_point(lift + drag, point, false);
+                let v = b.velocity_at_point(point) - cell.flow;
+                let lift = rapier3d::math::Vector::new(0.0, pushed * GRAVITY, 0.0);
+                b.add_force_at_point(lift - v * (pushed * WATER_DRAG), point, false);
             }
         }
     }
@@ -196,26 +242,11 @@ impl Yard {
     /// more and more). How deep a part is, is taken against the swell's
     /// surface alone.
     pub fn stir(&self, around: &Around, dt: f64) -> Stirred {
-        let mut stirs: Map<(i64, i64), f64> = Map::default();
+        let mut stirs = Stirred::new();
         if around.waves.is_empty() || self.pools.is_empty() {
-            return Vec::new();
+            return stirs;
         }
         let c = waves::CELL as f64;
-        // Into the four cells round (x, z), by how near their middles.
-        let mut spread = |x: f64, z: f64, amount: f64| {
-            let (fx, fz) = (x / c - 0.5, z / c - 0.5);
-            let (i, j) = (fx.floor(), fz.floor());
-            let (tx, tz) = (fx - i, fz - j);
-            let (i, j) = (i as i64, j as i64);
-            for (di, dj, w) in [
-                (0, 0, (1.0 - tx) * (1.0 - tz)),
-                (1, 0, tx * (1.0 - tz)),
-                (0, 1, (1.0 - tx) * tz),
-                (1, 1, tx * tz),
-            ] {
-                *stirs.entry((i + di, j + dj)).or_default() += amount * w;
-            }
-        };
         for loose in self.bodies.values() {
             let b = &self.rapier.bodies[loose.handle];
             let Some(felt) = loose.felt.filter(|_| b.is_dynamic() && !b.is_sleeping()) else {
@@ -239,33 +270,48 @@ impl Yard {
             if !loose.wet && !self.pools.may_reach(loose.bounds) {
                 continue;
             }
+            let mut look = Look::new(&self.pools);
+            let mut sheet = Sheet::over(loose.bounds, &mut stirs);
+            // How fast (units a second) each of it goes through the water, and
+            // how much faster what's further on.
+            let speed = |p: DVec3| from_r(b.velocity_at_point(to_r(p))) - waves;
+            let spin = gv(b.angvel()).as_dvec3();
+            let (mut steps, mut before) = (Steps::default(), Steps::default());
             for part in &loose.parts {
                 let half_y = part.half_y(rot);
-                for &at in &part.cells {
-                    let mid = centre + rot * at;
-                    // How much of it would be under water at `p`.
-                    let wet = |p: DVec3| {
-                        let pool = self.pools.pool_at(p).filter(|q| q.fluid == Fluid::Water)?;
-                        let (bottom, top) = (pool.bottom, pool.top);
-                        let top = top as f64
-                            + self.pools.swell_part(pool, &sea, p.x, p.z)
-                                * sea.height(p.x, p.z, self.now);
-                        let (lo, hi) = (p.y - half_y, p.y + half_y);
-                        let (wet_lo, wet_hi) = (lo.max(bottom as f64), hi.min(top));
-                        (wet_hi > wet_lo)
-                            .then(|| part.volume * (wet_hi - wet_lo) / (hi - lo).max(1e-6))
-                    };
-                    let mut v = from_r(b.velocity_at_point(to_r(mid))) - waves;
-                    if v.y > -PLUNGE {
-                        v.y = 0.0;
+                // How much of it would be under water at `p`, the sea as it
+                // is `there`.
+                let mut wet = |p: DVec3, there: &There| {
+                    let pools =
+                        look.at((p.x as i64).div_euclid(STUD), (p.z as i64).div_euclid(STUD));
+                    let pool = find(pools, p).filter(|q| q.fluid == Fluid::Water)?;
+                    let top =
+                        pool.top as f64 + look.swell_part(pool, &sea, p.x, p.z) * there.height;
+                    let (lo, hi) = (p.y - half_y, p.y + half_y);
+                    let (wet_lo, wet_hi) = (lo.max(pool.bottom as f64), hi.min(top));
+                    (wet_hi > wet_lo).then(|| part.volume * (wet_hi - wet_lo) / (hi - lo).max(1e-6))
+                };
+                let start = centre + rot * part.first;
+                let was = start - speed(start) * dt;
+                let ways = steps.along(part, &sea, |v| rot * v);
+                let ways_was = before.along(part, &sea, |v| {
+                    let v = rot * v;
+                    v - spin.cross(v) * dt
+                });
+                let there = |p: DVec3| sea.there(p.x, p.z, self.now);
+                let now = Cells::new(part, start, there(start), ways);
+                let then = Cells::new(part, was, there(was), ways_was);
+                for ((mid, there), (mut was, there_was)) in now.zip(then) {
+                    if mid.y - was.y > -PLUNGE * dt {
+                        was.y = mid.y;
                     }
-                    let was = mid - v * dt;
-                    let (now, then) = (wet(mid), wet(was));
-                    if now.is_none() && then.is_none() {
-                        continue;
+                    let (now, then) = (wet(mid, &there), wet(was, &there_was));
+                    if let Some(now) = now {
+                        sheet.spread(mid.x, mid.z, now * gain);
                     }
-                    spread(mid.x, mid.z, now.unwrap_or(0.0) * gain);
-                    spread(was.x, was.z, -then.unwrap_or(0.0) * gain);
+                    if let Some(then) = then {
+                        sheet.spread(was.x, was.z, -then * gain);
+                    }
                 }
             }
             // A hovercraft over water presses it down under itself, as
@@ -307,14 +353,11 @@ impl Yard {
                     let squeeze = (1.0 - (p.y - top) / d.drive.reach).clamp(0.0, 1.0);
                     let pressed = CUSHION * squeeze * area * gain;
                     let was = p - v * dt;
-                    spread(p.x, p.z, -pressed);
-                    spread(was.x, was.z, pressed);
+                    sheet.spread(p.x, p.z, -pressed);
+                    sheet.spread(was.x, was.z, pressed);
                 }
             }
         }
-        // (In order, so what they add up to is the same every time.)
-        let mut stirs: Stirred = stirs.into_iter().collect();
-        stirs.sort_unstable_by_key(|s| s.0);
         stirs
     }
 }

@@ -70,6 +70,15 @@ pub fn room_for(b: &Loose, body: &RigidBody) -> WorldBox {
 const AHEAD: f64 = 1.5;
 const ROUND: i64 = 160;
 
+/// Where a body with these bounds may come to in a while, moored or adrift.
+pub fn drifting(bounds: WorldBox) -> WorldBox {
+    let room = at_rest(bounds);
+    WorldBox {
+        min: room.min - ROUND,
+        max: room.max + ROUND,
+    }
+}
+
 /// Where a body with this `room` may come to in a while.
 pub fn soon(room: WorldBox, body: &RigidBody) -> WorldBox {
     let go = (from_r(body.linvel()) * AHEAD)

@@ -274,6 +274,8 @@ fn one_who_says_a_great_deal_is_heard_a_bit_at_a_time() {
     }
     a.send(ClientMsg::Chat("done".into())).unwrap();
     let done = |a: &ClientEnd| {
+        // (What a tick says to them is sent by another thread.)
+        std::thread::sleep(std::time::Duration::from_millis(20));
         let said = |m: &ServerMsg| matches!(m, ServerMsg::Chat(l) if l.ends_with("done"));
         drain(a).iter().any(said)
     };

@@ -49,6 +49,8 @@ pub struct Sea {
     pub k: [(f64, f64); COUNT],
     pub omega: [f64; COUNT],
     pub amp: [f64; COUNT],
+    /// How long each wave vector is.
+    kl: [f64; COUNT],
 }
 
 /// How high (units) the first wave is in weather `look`, on waters of
@@ -86,11 +88,13 @@ impl Sea {
             k: [(0.0, 0.0); COUNT],
             omega: [0.0; COUNT],
             amp: [0.0; COUNT],
+            kl: [0.0; COUNT],
         };
         for (i, &(turn, length, wind_waves, long)) in WAVES.iter().enumerate() {
             let kl = std::f64::consts::TAU / length;
             let a = wind + turn;
             sea.k[i] = (kl * a.cos(), kl * a.sin());
+            sea.kl[i] = kl;
             sea.omega[i] = (GRAVITY * kl).sqrt();
             sea.amp[i] = strength * wind_waves + heave * long;
         }
@@ -143,8 +147,7 @@ impl Sea {
 
     /// How far (units) the open surface is raised at (x, z) at `secs`.
     pub fn height(&self, x: f64, z: f64, secs: f64) -> f64 {
-        let ph = self.phases(x, z, secs);
-        (0..COUNT).map(|i| self.amp[i] * ph[i].cos()).sum()
+        self.there(x, z, secs).height
     }
 
     /// How much of the swell the sea has where its `share` is that (0 at
@@ -191,17 +194,28 @@ impl Sea {
     pub fn there(&self, x: f64, z: f64, secs: f64) -> There<'_> {
         let mut there = There {
             sea: self,
-            turn: [(0.0, 0.0); COUNT],
+            turn: self.turn(|i| self.k[i].0 * x + self.k[i].1 * z - self.omega[i] * secs),
             height: 0.0,
         };
-        for i in 0..COUNT {
-            if self.amp[i] > 0.0 {
-                let ph = self.k[i].0 * x + self.k[i].1 * z - self.omega[i] * secs;
-                there.turn[i] = ph.sin_cos();
-                there.height += self.amp[i] * there.turn[i].1;
-            }
-        }
+        there.rise();
         there
+    }
+
+    /// How the waves turn over a step of `x`, `z` (units), for `There::go`.
+    pub fn step(&self, x: f64, z: f64) -> Turn {
+        self.turn(|i| self.k[i].0 * x + self.k[i].1 * z)
+    }
+
+    /// Of the waves there are, by `angle`; nothing of the others.
+    fn turn(&self, angle: impl Fn(usize) -> f64) -> Turn {
+        let mut turn = Turn {
+            sin: [0.0; COUNT],
+            cos: [0.0; COUNT],
+        };
+        for i in (0..COUNT).filter(|&i| self.amp[i] > 0.0) {
+            (turn.sin[i], turn.cos[i]) = angle(i).sin_cos();
+        }
+        turn
     }
 
     /// How the water there moves (`There::motion`), `depth` units down.
@@ -210,29 +224,53 @@ impl Sea {
     }
 }
 
+/// An angle for each wave: its sine and cosine.
+#[derive(Clone, Copy, Debug)]
+pub struct Turn {
+    sin: [f64; COUNT],
+    cos: [f64; COUNT],
+}
+
 /// The sea at one place and time.
 #[derive(Clone, Copy, Debug)]
 pub struct There<'a> {
     sea: &'a Sea,
-    /// Each wave's phase: its sine and cosine.
-    turn: [(f64, f64); COUNT],
+    /// Each wave's phase.
+    turn: Turn,
     /// How far (units) the open surface is raised.
     pub height: f64,
 }
 
 impl There<'_> {
+    /// On to a place a `step` away (`Sea::step`). It's a fifth of the work of
+    /// asking for the sea there, and as good for hundreds of steps.
+    pub fn go(&mut self, step: &Turn) {
+        let Turn { sin, cos } = self.turn;
+        for i in 0..COUNT {
+            self.turn.sin[i] = sin[i] * step.cos[i] + cos[i] * step.sin[i];
+            self.turn.cos[i] = cos[i] * step.cos[i] - sin[i] * step.sin[i];
+        }
+        self.rise();
+    }
+
+    fn rise(&mut self) {
+        self.height = (0..COUNT).map(|i| self.sea.amp[i] * self.turn.cos[i]).sum();
+    }
+
     /// How the water moves (units a second), `depth` units under its
     /// surface: round and round, along with a crest and back under a
     /// trough, less the deeper.
     pub fn motion(&self, depth: f64) -> DVec3 {
+        let less = fades(depth.max(0.0));
         let mut v = DVec3::ZERO;
-        for (i, (sin, cos)) in self.turn.into_iter().enumerate() {
+        for i in 0..COUNT {
+            let (sin, cos) = (self.turn.sin[i], self.turn.cos[i]);
             if self.sea.amp[i] <= 0.0 {
                 continue;
             }
             let (kx, kz) = self.sea.k[i];
-            let kl = (kx * kx + kz * kz).sqrt();
-            let fast = self.sea.amp[i] * self.sea.omega[i] * (-kl * depth.max(0.0)).exp();
+            let kl = self.sea.kl[i];
+            let fast = self.sea.amp[i] * self.sea.omega[i] * less[i];
             v += fast * DVec3::new(cos * kx / kl, sin, cos * kz / kl);
         }
         v
@@ -251,13 +289,32 @@ impl There<'_> {
         let falls: f64 = (0..COUNT)
             .map(|i| {
                 let (kx, kz) = self.sea.k[i];
-                self.sea.amp[i] * self.turn[i].0 * (kx * way.x + kz * way.z)
+                self.sea.amp[i] * self.turn.sin[i] * (kx * way.x + kz * way.z)
             })
             .sum();
         let front = (falls / 0.1).clamp(-1.0, 1.0);
         let on = breaks * (-depth.max(0.0) / BREAKER_DEEP).exp();
         on * (BREAKER * way - ROLL * front * DVec3::Y)
     }
+}
+
+/// How much of each wave's motion there is left `depth` units down. It's asked
+/// for each stud of what floats, so it's looked up: right to a three thousandth.
+fn fades(depth: f64) -> [f64; COUNT] {
+    const APART: f64 = 4.0;
+    const ROWS: usize = 256;
+    static ROW: std::sync::LazyLock<Vec<[f64; COUNT]>> =
+        std::sync::LazyLock::new(|| (0..=ROWS).map(|k| exactly(k as f64 * APART)).collect());
+    fn exactly(depth: f64) -> [f64; COUNT] {
+        WAVES.map(|(_, length, ..)| (-std::f64::consts::TAU / length * depth).exp())
+    }
+    let at = depth / APART;
+    let k = at as usize;
+    if k >= ROWS {
+        return exactly(depth);
+    }
+    let (t, rows) = (at - k as f64, &*ROW);
+    std::array::from_fn(|i| rows[k][i] + (rows[k + 1][i] - rows[k][i]) * t)
 }
 
 /// At the least, how high (units) the sea surges at its highest, however
@@ -514,6 +571,19 @@ mod tests {
                 most_step.max((storm.height(x + 10.0, 0.0, 5.0) - storm.height(x, 0.0, 5.0)).abs());
         }
         assert!(most_step < 2.0, "{most_step}");
+    }
+
+    /// What's looked up of how the waves' motion fades is what it is, as near
+    /// as anything floating could tell.
+    #[test]
+    fn waves_fade_with_depth_as_they_should() {
+        for k in 0..12_000 {
+            let depth = k as f64 * 0.1;
+            for (i, fade) in fades(depth).into_iter().enumerate() {
+                let is = (-std::f64::consts::TAU / WAVES[i].1 * depth).exp();
+                assert!((fade - is).abs() < 3.4e-4, "{fade} for {is} at {depth}");
+            }
+        }
     }
 
     use superbrick_common::weather::Weather;

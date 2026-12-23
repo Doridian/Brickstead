@@ -16,8 +16,9 @@ use superbrick_worldgen::swell::Sea;
 use superbrick_worldgen::waves::{self, Patch};
 use superbrick_worldgen::weather;
 
-use super::afloat::Part;
+use super::afloat::Soaked;
 use super::blows::Blow;
+use super::cells::Part;
 use super::drive::Driver;
 use super::ground::{self, Blocks, Ground, Missing, Solid, Wet};
 use super::pools::Pools;
@@ -67,19 +68,24 @@ pub struct Around {
 }
 
 impl Around {
-    /// The patch of waves (x, z) is on: of those it's in, the one whose
-    /// middle is nearest.
+    /// The patch of waves (x, z) is on.
     pub fn patch_at(&self, x: f64, z: f64) -> Option<&Patch> {
-        let half = (waves::SIDE as i64 * waves::CELL / 2) as f64;
-        self.waves
-            .iter()
-            .map(|(_, p)| {
+        nearest(self.waves.iter().map(|w| &w.1), x, z)
+    }
+
+    /// Those that reach any of `b`: with 40 players it's too many to go
+    /// through for every stud of a boat.
+    pub fn patches_by(&self, b: WorldBox) -> Vec<&Patch> {
+        let side = (waves::SIDE as i64 * waves::CELL) as f64;
+        // (And where it may be by the end of the tick.)
+        let by = |lo: i64, hi: i64, c: f64| (lo as f64) < c + side + 200.0 && hi as f64 + 200.0 > c;
+        (self.waves.iter())
+            .map(|w| &w.1)
+            .filter(|p| {
                 let (cx, cz) = p.corner();
-                ((x - cx - half).abs().max((z - cz - half).abs()), p)
+                by(b.min.x, b.max.x, cx) && by(b.min.z, b.max.z, cz)
             })
-            .filter(|(d, _)| *d < half)
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-            .map(|(_, p)| p)
+            .collect()
     }
 
     /// How far (units) wakes and splashes raise the water at (x, z).
@@ -113,6 +119,23 @@ impl Around {
     }
 }
 
+/// Of `patches` that (x, z) is on, the one whose middle is nearest.
+pub fn nearest<'a>(
+    patches: impl IntoIterator<Item = &'a Patch>,
+    x: f64,
+    z: f64,
+) -> Option<&'a Patch> {
+    let half = (waves::SIDE as i64 * waves::CELL / 2) as f64;
+    (patches.into_iter())
+        .map(|p| {
+            let (cx, cz) = p.corner();
+            ((x - cx - half).abs().max((z - cz - half).abs()), p)
+        })
+        .filter(|(d, _)| *d < half)
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, p)| p)
+}
+
 /// The water by a body, for a tick: the swell, the current, and whether
 /// wakes or splashes are rocking it.
 #[derive(Clone, Copy)]
@@ -143,6 +166,10 @@ pub struct Loose {
     pub cover: Option<(Blocks, Blocks)>,
     /// What it's made of, for floating.
     pub parts: Vec<Part>,
+    /// The water by it as last looked, and whether that will do for the
+    /// rest of the tick.
+    pub cells: Vec<Soaked>,
+    pub soaked: bool,
     /// How it's driven, if it is.
     pub driver: Option<Driver>,
     /// Held still while nobody's near to see it (`Physics::hold`).
@@ -217,12 +244,14 @@ impl Yard {
         &mut self.rapier.bodies[self.bodies[&id].handle]
     }
 
-    /// How much there is to step, roughly, for sharing yards out.
+    /// How long it takes to step, very roughly in half microseconds, for
+    /// sharing yards out.
     pub fn weight(&self) -> usize {
         (self.bodies.values())
             .map(|b| {
-                let driven = if b.driver.is_some() { 40 } else { 0 };
-                driven + b.parts.len() + if b.wet { b.parts.len() * 5 } else { 0 }
+                let driven = if b.driver.is_some() { 400 } else { 0 };
+                let wet = if b.wet { b.cells.len() } else { 0 };
+                driven + 10 * b.parts.len() + wet
             })
             .sum()
     }
@@ -403,7 +432,8 @@ impl Yard {
         for id in self.ids(|_| true) {
             let b = &self.bodies[&id];
             let felt = (!b.held && !self.pools.is_empty()).then(|| self.feel(b, around));
-            self.bodies.get_mut(&id).expect("just seen").felt = felt;
+            let b = self.bodies.get_mut(&id).expect("just seen");
+            (b.felt, b.soaked) = (felt, false);
         }
         self.keep_held();
         let dt = self.rapier.integration_parameters.dt as f64;
@@ -420,7 +450,7 @@ impl Yard {
             for id in self.ids(|b| b.driver.is_some()) {
                 self.push(id, around);
             }
-            self.float(around);
+            self.float(around, SUBSTEPS - 1 - n);
             self.pull();
             self.shove();
             let before = self.minds_blows.then(|| self.courses());

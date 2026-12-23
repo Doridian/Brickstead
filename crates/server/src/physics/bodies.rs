@@ -5,7 +5,7 @@ use rapier3d::prelude::*;
 use superbrick_common::shape::ShapeRegistry;
 use superbrick_common::world::Brick;
 
-use super::afloat::Part;
+use super::cells::Part;
 use super::drive::{WHEEL, WHEEL_GIVE};
 use super::solid::{boxes, merged, soft, world_boxes};
 use super::units::{UNITS_PER_METRE, extents, from_r, rv, to_r};
@@ -99,6 +99,8 @@ pub fn make(
         room: None,
         cover: None,
         parts,
+        cells: Vec::new(),
+        soaked: false,
         driver: None,
         held: false,
         wet: false,
