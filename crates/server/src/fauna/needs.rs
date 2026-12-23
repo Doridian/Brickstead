@@ -12,41 +12,8 @@
 
 use superbrick_common::fauna::Species;
 
+use super::kinds::Kind;
 use super::{Mood, Rng, TICK_HZ};
-
-/// How long (seconds) until each is as great as it gets.
-struct Pace {
-    food: f64,
-    water: f64,
-    play: f64,
-    roam: f64,
-}
-
-fn pace(species: Species) -> Pace {
-    use Species::*;
-    let (food, water, play, roam) = match species {
-        Deer => (35.0, 200.0, 170.0, 90.0),
-        // (Where there's water, there's fish.)
-        Bear => (60.0, 110.0, 130.0, 80.0),
-        Wolf => (90.0, 220.0, 130.0, 55.0),
-        Coyote => (75.0, 240.0, 110.0, 55.0),
-        // (To wash what they've found.)
-        Raccoon => (50.0, 75.0, 110.0, 80.0),
-        Cat => (70.0, 240.0, 80.0, 70.0),
-        // Not often, but then they mean it.
-        Lion => (150.0, 260.0, 180.0, 140.0),
-        Cougar | SnowLeopard | Cheetah | Tiger | Panther => (100.0, 200.0, 160.0, 60.0),
-        Rabbit => (30.0, 400.0, 120.0, 130.0),
-        Hedgehog | Skunk => (40.0, 220.0, 150.0, 60.0),
-        _ => (60.0, 240.0, 95.0, 70.0),
-    };
-    Pace {
-        food,
-        water,
-        play,
-        roam,
-    }
-}
 
 /// How much of each need there is, 0 to 1.
 #[derive(Clone, Copy, Debug)]
@@ -84,7 +51,7 @@ impl Needs {
     pub fn grow(&mut self, species: Species, mood: Mood, night: bool, wet: bool, tick: u64) {
         let secs = (tick - self.at.min(tick)) as f64 / TICK_HZ as f64;
         self.at = tick;
-        let (p, own) = (pace(species), self.temper);
+        let (p, own) = (species.ways(), self.temper);
         // Up in so many seconds while it's `on`, else down in as many.
         let go = |v: &mut f64, on: bool, up: f64, down: f64| {
             let by = if on { secs / up } else { -secs / down };

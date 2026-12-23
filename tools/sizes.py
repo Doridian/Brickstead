@@ -9,15 +9,7 @@ import sys
 
 FILE, FUNCTION = 1500, 200
 LATER = {  # path or "path:function": lines
-    "crates/client/src/animals/mod.rs": 1757,
-    "crates/client/src/animals/mod.rs:hold_beast": 352,
-    "crates/client/src/animals/models.rs": 2695,
-    "crates/client/src/animals/models.rs:big_cat": 271,
     "crates/client/src/water.rs:update": 246,
-    "crates/server/src/fauna/mind.rs": 1850,
-    "crates/server/src/fauna/mind.rs:beast": 241,
-    "crates/server/src/fauna/mod.rs": 1967,
-    "crates/server/src/fauna/tests.rs": 1878,
     "crates/server/src/lib.rs": 3285,
     "crates/server/src/lib.rs:handle": 259,
     "crates/server/src/physics.rs": 1807,

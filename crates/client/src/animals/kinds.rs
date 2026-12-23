@@ -1,0 +1,187 @@
+//! What each kind does its own way, in how it holds itself and what's
+//! heard of it. (How it's built is in `models/`, and how it lives, the
+//! server's business.)
+
+use superbrick_common::fauna::{Act, Species};
+
+use crate::sound::Sound;
+
+/// A kind's own ways.
+#[derive(Clone, Copy, Debug)]
+pub struct Ways {
+    /// How far down (radians) a beast's head goes to be at the ground, and
+    /// how far up its tail is at ease.
+    pub reach: f64,
+    pub tail: f64,
+    /// How upright a bird sits, how deep (units) it swims, and how often a
+    /// second it beats its wings.
+    pub upright: f64,
+    pub draught: f64,
+    pub flaps: f64,
+    /// What's heard when it starts to do something.
+    pub cries: &'static [(Act, Sound)],
+    /// And every so many seconds or so, awake.
+    pub murmur: Option<(f64, Sound)>,
+}
+
+const BEAST: Ways = Ways {
+    reach: -0.8,
+    tail: -0.6,
+    upright: 0.0,
+    draught: 3.2,
+    flaps: 5.2,
+    cries: &[(Act::Charge, Sound::Growl)],
+    murmur: None,
+};
+/// Its tail hanging, the end curled up. (Mostly they're quiet.)
+const BIG_CAT: Ways = Ways {
+    reach: -0.9,
+    tail: -0.75,
+    murmur: Some((90.0, Sound::BigCat)),
+    ..BEAST
+};
+
+pub trait Kind {
+    fn ways(self) -> Ways;
+}
+
+impl Kind for Species {
+    fn ways(self) -> Ways {
+        let murmur = |every, sound| Some((every, sound));
+        match self {
+            Self::Bear => Ways {
+                reach: -0.75,
+                tail: 0.0,
+                cries: &[(Act::Warn, Sound::Growl), (Act::Charge, Sound::BearRoar)],
+                ..BEAST
+            },
+            Self::Wolf => Ways {
+                reach: -0.95,
+                tail: -0.95,
+                cries: &[(Act::Howl, Sound::Howl), (Act::Charge, Sound::Growl)],
+                ..BEAST
+            },
+            Self::Coyote => Ways {
+                cries: &[(Act::Howl, Sound::Coyote), (Act::Charge, Sound::Growl)],
+                ..Self::Wolf.ways()
+            },
+            Self::Fox => Ways {
+                cries: &[(Act::Bark, Sound::Bark), (Act::Charge, Sound::Growl)],
+                ..BEAST
+            },
+            Self::Raccoon => Ways {
+                murmur: murmur(35.0, Sound::Raccoon),
+                ..BEAST
+            },
+            // (Its tail up.)
+            Self::Cat => Ways {
+                tail: 0.35,
+                murmur: murmur(35.0, Sound::Cat),
+                ..BEAST
+            },
+            Self::Cougar => Ways {
+                murmur: murmur(90.0, Sound::Cougar),
+                ..BIG_CAT
+            },
+            Self::SnowLeopard => Ways {
+                murmur: murmur(80.0, Sound::SnowLeopard),
+                ..BIG_CAT
+            },
+            Self::Cheetah => Ways {
+                murmur: murmur(45.0, Sound::Cheetah),
+                ..BIG_CAT
+            },
+            Self::Lion => Ways {
+                cries: &[
+                    (Act::Howl, Sound::LionRoar),
+                    (Act::Charge, Sound::LionRoar),
+                    (Act::Warn, Sound::BigCat),
+                ],
+                ..BIG_CAT
+            },
+            Self::Tiger => Ways {
+                cries: &[
+                    (Act::Warn, Sound::TigerRoar),
+                    (Act::Charge, Sound::TigerRoar),
+                ],
+                ..BIG_CAT
+            },
+            Self::Panther => BIG_CAT,
+            Self::Squirrel => Ways {
+                reach: -0.4,
+                tail: 0.0,
+                murmur: murmur(30.0, Sound::Squirrel),
+                ..BEAST
+            },
+            Self::Rabbit => Ways {
+                reach: -0.55,
+                tail: 0.0,
+                cries: &[(Act::Stamp, Sound::RabbitThump)],
+                ..BEAST
+            },
+            Self::Hedgehog => Ways {
+                reach: -0.4,
+                tail: 0.0,
+                murmur: murmur(18.0, Sound::Hedgehog),
+                ..BEAST
+            },
+            Self::Skunk => Ways {
+                tail: 0.35,
+                cries: &[
+                    (Act::Stamp, Sound::SkunkStamp),
+                    (Act::Spray, Sound::SkunkSpray),
+                ],
+                ..BEAST
+            },
+            Self::Deer => Ways {
+                reach: -1.95,
+                tail: -0.5,
+                cries: &[(Act::Warn, Sound::Stag), (Act::Charge, Sound::Stag)],
+                murmur: murmur(50.0, Sound::Deer),
+                ..BEAST
+            },
+            Self::Duck => Ways {
+                flaps: 6.5,
+                murmur: murmur(24.0, Sound::Quack),
+                ..BEAST
+            },
+            Self::Parrot => Ways {
+                upright: 0.75,
+                flaps: 3.6,
+                murmur: murmur(25.0, Sound::Parrot),
+                ..BEAST
+            },
+            Self::Songbird => Ways {
+                upright: 0.4,
+                flaps: 9.0,
+                murmur: murmur(25.0, Sound::Songbird),
+                ..BEAST
+            },
+            Self::Crow => Ways {
+                upright: 0.3,
+                flaps: 4.2,
+                cries: &[(Act::Bark, Sound::Crow)],
+                ..BEAST
+            },
+            Self::Gull => Ways {
+                upright: 0.1,
+                draught: 4.6,
+                flaps: 2.6,
+                cries: &[
+                    (Act::Bark, Sound::GullLong),
+                    (Act::Flee, Sound::GullAlarm),
+                    (Act::Warn, Sound::GullAlarm),
+                    (Act::Fly, Sound::GullFlap),
+                ],
+                murmur: murmur(30.0, Sound::GullMutter),
+                ..BEAST
+            },
+            Self::Bee => Ways {
+                flaps: 17.0,
+                murmur: murmur(5.0, Sound::Bee),
+                ..BEAST
+            },
+            Self::Fish | Self::Crab | Self::Hive | Self::Butterfly => BEAST,
+        }
+    }
+}

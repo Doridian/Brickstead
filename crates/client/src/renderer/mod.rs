@@ -250,6 +250,11 @@ impl Renderer {
         }
     }
 
+    /// How much wider the picture is than high.
+    pub fn aspect(&self) -> f32 {
+        self.config.width as f32 / self.config.height as f32
+    }
+
     /// Whether what's far off is a little soft.
     pub fn set_far_blur(&mut self, on: bool) {
         self.far_blur = on;

@@ -1,0 +1,367 @@
+//! The animals (§15): which there are, what they're like, and how players
+//! are told of them (`telling.rs`). What they do is the server's business
+//! (`fauna` there), how they look the client's (`animals/`).
+
+mod kinds;
+mod telling;
+
+pub use kinds::Kind;
+pub use telling::{Info, Known, News, Place, SEEN, crowd, told_every};
+
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, bitcode::Encode, bitcode::Decode,
+)]
+pub enum Species {
+    Bear,
+    Wolf,
+    Coyote,
+    Fox,
+    Raccoon,
+    Cat,
+    Cougar,
+    SnowLeopard,
+    Cheetah,
+    Lion,
+    Tiger,
+    Panther,
+    Squirrel,
+    Rabbit,
+    Hedgehog,
+    Skunk,
+    Deer,
+    Duck,
+    Fish,
+    Crab,
+    Parrot,
+    Songbird,
+    Crow,
+    Gull,
+    Bee,
+    /// Where bees live: it hangs on a tree, and doesn't move.
+    Hive,
+    Butterfly,
+}
+
+/// How a kind of animal is built and how it gets about.
+#[derive(Clone, Copy, Debug)]
+pub struct Traits {
+    /// Its height and half its length (units).
+    pub tall: f64,
+    pub long: f64,
+    /// At ease, and in a hurry (units a second).
+    pub walk: f64,
+    pub run: f64,
+    /// How far (units) up and down it goes in one step.
+    pub up: i64,
+    pub down: i64,
+    /// How deep (units) it wades.
+    pub wade: i64,
+    /// It goes from whoever comes this near (units), walking as players
+    /// do; sooner if they rush, later if they stand still.
+    pub shy: f64,
+}
+
+/// The room an animal takes as it's drawn (units, from its middle), so that
+/// the server can keep it out of walls. The client's models are held to it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Body {
+    /// How far its nose is ahead, and its rump and its tail behind.
+    pub nose: f64,
+    pub rump: f64,
+    pub tail: f64,
+    /// Half as wide as its trunk, and as its head (antlers and all).
+    pub half: f64,
+    pub brow: f64,
+    /// Its feet, before and behind.
+    pub legs: f64,
+    /// How high its belly is, standing.
+    pub belly: f64,
+}
+
+impl Body {
+    /// How high (units) the ground may come over its feet: under its belly,
+    /// or about a stud of it. It couldn't get up any step otherwise.
+    pub fn give(&self) -> f64 {
+        (self.belly + 5.0).max(13.0)
+    }
+
+    fn scaled(self, k: f64) -> Self {
+        Self {
+            nose: self.nose * k,
+            rump: self.rump * k,
+            tail: self.tail * k,
+            half: self.half * k,
+            brow: self.brow * k,
+            legs: self.legs * k,
+            belly: self.belly * k,
+        }
+    }
+}
+
+impl Species {
+    pub const ALL: [Species; 27] = [
+        Self::Bear,
+        Self::Wolf,
+        Self::Coyote,
+        Self::Fox,
+        Self::Raccoon,
+        Self::Cat,
+        Self::Cougar,
+        Self::SnowLeopard,
+        Self::Cheetah,
+        Self::Lion,
+        Self::Tiger,
+        Self::Panther,
+        Self::Squirrel,
+        Self::Rabbit,
+        Self::Hedgehog,
+        Self::Skunk,
+        Self::Deer,
+        Self::Duck,
+        Self::Fish,
+        Self::Crab,
+        Self::Parrot,
+        Self::Songbird,
+        Self::Crow,
+        Self::Gull,
+        Self::Bee,
+        Self::Hive,
+        Self::Butterfly,
+    ];
+
+    /// What its variants are called, in order.
+    pub fn variants(self) -> &'static [&'static str] {
+        self.kind().variants
+    }
+
+    /// What one is called.
+    pub fn called(self, variant: u8, young: bool) -> &'static str {
+        let kind = self.kind();
+        (kind.young.filter(|_| young))
+            .or_else(|| kind.variants.get(variant as usize).copied())
+            .unwrap_or("animal")
+    }
+
+    /// The kind (and variant) called `name`: its own name, or one of its
+    /// variants', with dashes or spaces.
+    pub fn by_name(name: &str) -> Option<(Self, Option<u8>)> {
+        let name = name.to_lowercase().replace('-', " ");
+        Self::ALL
+            .into_iter()
+            .find(|s| format!("{s:?}").to_lowercase() == name)
+            .map(|s| (s, None))
+            .or_else(|| {
+                Self::ALL.into_iter().find_map(|s| {
+                    let v = s.variants().iter().position(|v| *v == name)?;
+                    Some((s, Some(v as u8)))
+                })
+            })
+    }
+
+    pub fn traits(self) -> &'static Traits {
+        &self.kind().traits
+    }
+
+    /// Times it has to be fed before it's somebody's; none if it never is.
+    pub fn trusts_after(self) -> Option<u8> {
+        self.kind().trusts_after
+    }
+
+    /// How large the young are drawn, next to the grown.
+    pub fn size(self, young: bool) -> f64 {
+        if young { self.kind().young_size } else { 1.0 }
+    }
+
+    /// How far before and behind its middle its feet are, if it goes on all
+    /// fours: it leans with a slope by those.
+    pub fn legs(self, young: bool) -> Option<f64> {
+        let kind = self.kind();
+        let grown = kind.legs.or(kind.body.map(|b| b.legs))?;
+        Some(grown * self.size(young))
+    }
+
+    /// The room it takes, doing `act`. None for those so small, or so much
+    /// in the air, that it doesn't matter.
+    pub fn body(self, act: Act, young: bool) -> Option<Body> {
+        let mut b = self.kind().body?;
+        let Body { nose, rump, .. } = b;
+        let deer = self == Self::Deer;
+        match act {
+            // Up on its hind legs there's little of it before them.
+            Act::Rear => {
+                b.nose = 0.36 * nose;
+                b.rump = 1.42 * rump;
+                b.brow += if deer { 6.0 } else { 0.0 };
+            }
+            Act::Sit | Act::Howl | Act::Bark | Act::Huddle | Act::Wash | Act::Sleep => {
+                b.rump += 3.0;
+                b.brow += if deer { 14.0 } else { 3.0 };
+            }
+            Act::Roll => {
+                b.rump += if deer { 14.0 } else { 8.0 };
+                b.half += 5.0;
+                b.brow += if deer { 9.0 } else { 3.0 };
+            }
+            Act::Shake | Act::Spray => {
+                b.half += 2.0;
+                b.brow += if deer { 13.0 } else { 5.0 };
+            }
+            // Neck out, down to the grass.
+            Act::Forage if deer => b.brow += 6.0,
+            _ => {}
+        }
+        if deer && matches!(act, Act::Forage | Act::Pounce | Act::Roll) {
+            b.nose += 8.0;
+        }
+        Some(b.scaled(self.size(young)))
+    }
+
+    /// Whether it swims on top of the water.
+    pub fn swims(self) -> bool {
+        self.kind().swims
+    }
+
+    /// Whether it takes food from people at all.
+    pub fn eats(self) -> bool {
+        self.kind().eats
+    }
+
+    /// Where it's awake: by day, or from dusk to dawn.
+    pub fn nocturnal(self) -> bool {
+        self.kind().nocturnal
+    }
+
+    /// The big cats: rare, and nobody's pets.
+    pub fn big_cat(self) -> bool {
+        self.kind().big_cat
+    }
+}
+
+/// What an animal is doing, as far as it shows (how fast it goes shows by
+/// itself).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, bitcode::Encode, bitcode::Decode)]
+pub enum Act {
+    /// Standing about, or on its way.
+    #[default]
+    Idle,
+    /// Head up, taking notice.
+    Alert,
+    /// Head down: grazing, sniffing, pecking.
+    Forage,
+    Sit,
+    Sleep,
+    /// Up on its hind legs.
+    Rear,
+    /// "That's near enough": head low, or claws up.
+    Warn,
+    Howl,
+    /// In the air, off its feet, after a mouse; or a gull, after a fish.
+    Pounce,
+    /// Paws in the water, or at its fur or feathers.
+    Wash,
+    Eat,
+    /// Tail up, head under water.
+    Dabble,
+    Fly,
+    /// Up a trunk, head up or down by the way it goes.
+    Climb,
+    /// Dug in, out of sight.
+    Hide,
+    /// Calling at somebody: a fox, sitting, or a crow or a gull.
+    Bark,
+    /// Creeping up on something, low to the ground.
+    Stalk,
+    /// Running for its life, or so it thinks.
+    Flee,
+    /// Chest down, rump up: come and play! Or stretching, after a sleep.
+    Bow,
+    /// On its back, kicking.
+    Roll,
+    /// A paw out at something: a leaf, or a fish.
+    Swat,
+    /// Head down to the water.
+    Drink,
+    /// Hunched up in the rain.
+    Huddle,
+    /// Shaking itself dry.
+    Shake,
+    /// Coming straight at somebody.
+    Charge,
+    /// A blow with a paw, or antlers.
+    Strike,
+    /// A foot thumped on the ground: "I've seen you", to a foe or a friend.
+    /// A gull treads the sand, for worms.
+    Stamp,
+    /// A skunk's back turned and tail up, and what comes of that.
+    Spray,
+    /// Rolled up in a ball.
+    Curl,
+}
+
+impl Act {
+    pub const ALL: [Act; 29] = [
+        Self::Idle,
+        Self::Alert,
+        Self::Forage,
+        Self::Sit,
+        Self::Sleep,
+        Self::Rear,
+        Self::Warn,
+        Self::Howl,
+        Self::Pounce,
+        Self::Wash,
+        Self::Eat,
+        Self::Dabble,
+        Self::Fly,
+        Self::Climb,
+        Self::Hide,
+        Self::Bark,
+        Self::Stalk,
+        Self::Flee,
+        Self::Bow,
+        Self::Roll,
+        Self::Swat,
+        Self::Drink,
+        Self::Huddle,
+        Self::Shake,
+        Self::Charge,
+        Self::Strike,
+        Self::Stamp,
+        Self::Spray,
+        Self::Curl,
+    ];
+}
+
+/// Whose it is, to the one who's told.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, bitcode::Encode, bitcode::Decode)]
+pub enum Bond {
+    #[default]
+    Wild,
+    Yours,
+    Theirs,
+}
+
+/// How near (units) an animal has to be to be fed or told anything.
+pub const REACH: f64 = 480.0;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn animals_are_found_by_name() {
+        assert_eq!(Species::by_name("duck"), Some((Species::Duck, None)));
+        assert_eq!(
+            Species::by_name("polar-bear"),
+            Some((Species::Bear, Some(2)))
+        );
+        assert_eq!(Species::by_name("dragon"), None);
+        for s in Species::ALL {
+            assert_eq!(
+                Species::by_name(&format!("{s:?}")).map(|f| f.0),
+                Some(s),
+                "{s:?}"
+            );
+        }
+    }
+}

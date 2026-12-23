@@ -25,6 +25,10 @@ impl Hasher for Quick {
         self.add(v as u64);
     }
 
+    fn write_u16(&mut self, v: u16) {
+        self.add(v as u64);
+    }
+
     fn write_u32(&mut self, v: u32) {
         self.add(v as u64);
     }

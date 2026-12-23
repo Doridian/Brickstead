@@ -1,0 +1,386 @@
+//! Where an animal's parts are, from how it holds itself, how far through
+//! its stride it is, and the time.
+
+use std::f64::consts::{FRAC_PI_2, PI, TAU};
+
+use superbrick_common::shape::Colour;
+
+use super::*;
+use crate::avatar::Model;
+
+/// How large those in one piece are meshed: a stag wouldn't fit whole.
+const WHOLE: f64 = 0.5;
+
+impl Animal {
+    /// All of it as one of the `models`, if it's doing what those show.
+    pub(super) fn stiff(&self, models: [usize; 2]) -> Option<Placed> {
+        let h = &self.held;
+        let odd = self.flies() || matches!(self.act, Act::Climb | Act::Dabble | Act::Rear);
+        if odd || h.over > 0.1 {
+            return None;
+        }
+        // (Birds sink where they sit.)
+        let lies = h.hips < 0.6 || (!self.afloat && h.sink > 0.5);
+        let grown = (self.age / GROW).clamp(0.05, 1.0);
+        let size = self.size() * grown;
+        let turn = DQuat::from_rotation_y(self.yaw) * DQuat::from_rotation_x(self.lean);
+        let sunk = if self.afloat { h.sink * size } else { 0.0 };
+        let at = self.at - DVec3::Y * sunk;
+        let size = size / WHOLE;
+        let at = at - turn * DVec3::splat(crate::avatar::MIDDLE_AT) * size;
+        Some((models[lies as usize], at, size as f32, turn))
+    }
+
+    /// Where its parts are now, added to `out`.
+    pub(super) fn pose(&self, rig: &Rig, out: &mut Vec<Placed>) {
+        let x = DQuat::from_rotation_x;
+        let y = DQuat::from_rotation_y;
+        let z = DQuat::from_rotation_z;
+        let h = &self.held;
+        let grown = (self.age / GROW).min(1.0);
+        let size = rig.size * self.size() * (grown * (2.0 - grown)).max(0.05);
+        let t = self.time;
+        let step = |off: f64| self.stepped(off);
+        let flies = self.flies();
+
+        // The whole of it: which way it faces, and its body about its hips.
+        let mut root = y(self.yaw) * x(self.lean);
+        // On a slope its legs stay nearly upright, unless it's lying down.
+        // Its feet would be off the ground so: it's that much lower.
+        let upright = 0.75 * self.lean * ((h.hips - 0.4) / 0.5).clamp(0.0, 1.0);
+        let mut lift = -h.sink;
+        let (mut pitch, mut roll, mut sway) = (h.pitch, 0.0, 0.0);
+        let hips = match rig.gait {
+            Gait::Beast => DVec3::new(0.0, rig.leg, rig.hips.1),
+            Gait::Bird => DVec3::new(0.0, rig.leg + 3.0, 0.0),
+            _ => DVec3::ZERO,
+        };
+        match rig.gait {
+            Gait::Beast => {
+                lift += rig.leg * (h.hips - 1.0);
+                lift -= rig.leg * (1.0 - upright.cos());
+                let g = self.gallop * self.stride;
+                // Up and down with its steps; rocking at a gallop.
+                lift += self.stride * rig.leg * (0.03 * step(0.0).abs() + 0.16 * g * step(0.1));
+                pitch += 0.16 * g * step(0.35);
+                roll += 0.025 * self.stride * (1.0 - g) * step(0.0);
+                if self.info.species == Species::Rabbit {
+                    lift += 0.9 * rig.leg * self.stride * step(0.0).abs();
+                    if self.act == Act::Hide {
+                        lift -= 5.0 * rig.leg * (self.acting / 0.35).min(1.0);
+                    }
+                }
+                if self.act == Act::Pounce {
+                    let p = (self.acting / LEAP).clamp(0.0, 1.0);
+                    lift += 4.0 * p * (1.0 - p) * 1.6 * rig.leg;
+                }
+                if self.act == Act::Climb {
+                    root = root * z(PI * self.down) * x(FRAC_PI_2);
+                }
+                // Over on its back, from side to side; lower, being only
+                // as high as it's thick.
+                roll += h.over * (PI + 0.35 * (t * 5.0).sin());
+                lift -= h.over * (1.8 * rig.leg - rig.back);
+                if self.act == Act::Shake {
+                    roll += 0.22 * (t * 34.0).sin();
+                }
+                // Breathing, asleep above all.
+                lift += 0.012 * rig.leg * (t * 1.6).sin();
+            }
+            Gait::Bird => {
+                if flies {
+                    roll = (0.35 * self.turning).clamp(-0.7, 0.7);
+                    lift += 0.4 * (t * self.flaps() * TAU).cos();
+                } else if self.info.species.swims() {
+                    // A waddle, or a paddle.
+                    let wide = match self.info.species {
+                        _ if self.afloat => 0.03,
+                        Species::Gull => 0.05,
+                        _ => 0.14,
+                    };
+                    roll = wide * self.stride * step(0.0);
+                    sway = 0.5 * roll;
+                    if self.afloat {
+                        pitch += 0.02 * (t * 1.3).sin();
+                    }
+                } else {
+                    // Hops.
+                    lift += 1.6 * self.stride * step(0.0).abs() * rig.leg * 0.5;
+                }
+            }
+            Gait::Fish => {
+                pitch = (self.climb / (self.speed + 20.0)).clamp(-0.6, 0.6);
+                let beat = (t * (1.2 + 0.035 * self.speed) * TAU).sin();
+                sway = 0.12 * beat;
+                roll = (-0.12 * self.turning).clamp(-0.4, 0.4);
+            }
+            Gait::Crab => {
+                lift += 0.4 * self.stride * (step(0.0) * 2.0).sin().abs();
+                roll = 0.03 * self.stride * step(0.0);
+                pitch = 0.18 * (h.open - 0.3).max(0.0);
+            }
+            Gait::Bug => {
+                pitch = -0.1;
+                if self.act == Act::Fly {
+                    lift += 1.4 / size * (t * 5.0).sin();
+                    roll = (0.2 * self.turning).clamp(-0.5, 0.5);
+                }
+            }
+            Gait::Still => {}
+        }
+        let body = root * y(sway) * x(pitch) * z(roll);
+        let place = |p: DVec3| {
+            let turned = body * (p - hips);
+            self.at + (root * (hips + DVec3::Y * lift) + turned) * size
+        };
+
+        out.extend(rig.parts.iter().enumerate().map(|(i, &(role, joint))| {
+            let mut at = place(joint);
+            let mut scale = size;
+            let turn = match role {
+                Role::Body => body,
+                Role::Head => {
+                    if self.info.young && rig.gait == Gait::Beast {
+                        // Big heads, being little.
+                        scale *= 1.32;
+                    }
+                    // It nods with its steps.
+                    let nod = 0.05 * self.stride * step(0.25);
+                    let shake = if self.act == Act::Shake {
+                        z(0.35 * (t * 34.0 + 1.2).sin())
+                    } else {
+                        DQuat::IDENTITY
+                    };
+                    // Nearer level than its back is, on a slope: more
+                    // so going down, when the ground's out of its way,
+                    // and not when it's down to the ground.
+                    let level = if self.lean > 0.0 { 0.4 } else { 0.7 };
+                    let level = level * (1.0 + 2.0 * h.head).clamp(0.0, 1.0) * self.lean;
+                    body * y(h.turn) * x(h.head + nod - level) * shake
+                }
+                Role::Leg(k) => self.leg(rig, k, (&root, &body), upright),
+                Role::Tail => match rig.gait {
+                    Gait::Fish => {
+                        let beat = (t * (1.2 + 0.035 * self.speed) * TAU + 1.2).cos();
+                        body * y(0.45 * beat)
+                    }
+                    Gait::Bird => {
+                        let fan = if flies { 0.0 } else { 0.25 * h.pitch };
+                        body * y(0.1 * step(0.0) * self.stride) * x(fan)
+                    }
+                    _ => {
+                        let wag = match self.act {
+                            Act::Eat | Act::Bow => 0.4 * (t * 9.0).sin(),
+                            Act::Stalk
+                                if self.info.species == Species::Cat
+                                    || self.info.species.big_cat() =>
+                            {
+                                0.4 * (t * 4.0).sin()
+                            }
+                            Act::Sleep | Act::Spray => 0.0,
+                            _ => 0.14 * (t * 1.7).sin() + 0.1 * self.stride * step(0.0),
+                        };
+                        // (Level, whatever its body does, but for
+                        // squirrels', which stand up from it.)
+                        let level = if self.info.species == Species::Squirrel {
+                            0.0
+                        } else {
+                            pitch
+                        };
+                        body * y(wag) * x(-h.tail - level)
+                    }
+                },
+                Role::Wing(right) => {
+                    let side = if right { 1.0 } else { -1.0 };
+                    let beat = self.beat();
+                    if rig.gait == Gait::Bug {
+                        body * z(side * beat)
+                    } else {
+                        // Folded, it lies back along its side.
+                        let spread = z(side * beat * h.open);
+                        let folded = folded(side);
+                        body * folded.slerp(spread, h.open.clamp(0.0, 1.0))
+                    }
+                }
+                Role::Claw(right) => {
+                    let side = if right { 1.0 } else { -1.0 };
+                    let snap = 0.12 * h.open * (t * 7.0 + side).sin();
+                    body * x(0.95 * h.open + snap) * y(side * 0.35 * h.open)
+                }
+            };
+            // Meshed about their joints, in the middle of the mesh.
+            at -= turn * DVec3::splat(crate::avatar::MIDDLE_AT) * scale;
+            (rig.first + i, at, scale as f32, turn)
+        }));
+    }
+
+    /// How far forward (1) or back a foot is that's `off` through a stride
+    /// from the first.
+    pub(super) fn stepped(&self, off: f64) -> f64 {
+        ((self.phase + off) * TAU).sin()
+    }
+
+    /// How its leg `k` is turned, of one whose whole and whose body are
+    /// turned so.
+    pub(super) fn leg(
+        &self,
+        rig: &Rig,
+        k: u8,
+        (root, body): (&DQuat, &DQuat),
+        upright: f64,
+    ) -> DQuat {
+        let h = &self.held;
+        let step = |off: f64| self.stepped(off);
+        let x = DQuat::from_rotation_x;
+        let front = k < 2;
+        match rig.gait {
+            Gait::Crab => {
+                let off = if k == 0 || k == 3 { 0.0 } else { 0.5 };
+                let side = if k.is_multiple_of(2) { 1.0 } else { -1.0 };
+                let reach = 0.32 * self.stride * step(off);
+                let up = 0.22 * self.stride * step(off + 0.25).max(0.0);
+                *body * DQuat::from_rotation_z(side * (up + 0.35 * reach))
+            }
+            Gait::Bird => {
+                let off = if k == 2 { 0.0 } else { 0.5 };
+                let paddle = if self.afloat { 0.9 } else { 0.55 };
+                let hops = !self.info.species.swims();
+                let swing = if hops { 0.0 } else { step(off) };
+                if self.act == Act::Stamp {
+                    let tread = (self.time * 11.0 + if k == 2 { 0.0 } else { PI }).sin();
+                    *root * x(0.4 * tread)
+                } else if self.flies() {
+                    *body * x(h.back)
+                } else {
+                    *root * x(paddle * self.stride * swing + h.back)
+                }
+            }
+            _ => {
+                // Corner to corner at a walk; front and back at a gallop.
+                let walk = step(if k == 0 || k == 3 { 0.0 } else { 0.5 });
+                let run = step(match k {
+                    0 => 0.0,
+                    1 => 0.09,
+                    2 => 0.5,
+                    _ => 0.58,
+                });
+                let g = self.gallop;
+                let wide = (0.42 + 0.33 * g) * self.stride;
+                let swing = wide * (walk * (1.0 - g) + run * g);
+                let own = if front { h.front } else { h.back };
+                if self.act == Act::Climb {
+                    return *body * x(own + 1.2 * swing);
+                }
+                if h.over > 0.5 {
+                    // In the air, every one for itself.
+                    return *body * x(own + 0.45 * (self.time * 8.0 + 1.9 * k as f64).sin());
+                }
+                if self.act == Act::Swat && k == 0 {
+                    // Out, and back.
+                    let out = (self.time * 5.5).sin().max(-0.3);
+                    return *root * x(0.75 + 0.75 * out - upright);
+                }
+                // From straight down, however its body's tilted; sideways
+                // it goes with that. On a slope they're nearer upright.
+                *root * x(own + swing - upright)
+            }
+        }
+    }
+
+    /// A bird in the air. (Beasts that pounce or flee aren't.)
+    pub(super) fn flies(&self) -> bool {
+        matches!(self.act, Act::Fly | Act::Flee | Act::Pounce)
+    }
+
+    /// Wingbeats a second.
+    pub(super) fn flaps(&self) -> f64 {
+        // (A gull in a hurry.)
+        if self.info.species == Species::Gull && self.act == Act::Flee {
+            return 4.0;
+        }
+        self.info.species.ways().flaps
+    }
+
+    /// How far up its wings are now.
+    pub(super) fn beat(&self) -> f64 {
+        let t = self.time;
+        let s = (t * self.flaps() * TAU).sin();
+        match self.info.species {
+            Species::Bee if self.act == Act::Fly => 0.35 + 0.75 * s,
+            Species::Bee => -0.1,
+            // Together over its back, and slowly open and shut, at rest.
+            Species::Butterfly if self.act != Act::Fly => 0.9 + 0.55 * (t * 1.4).sin(),
+            Species::Butterfly => 0.35 + 0.95 * s,
+            // A bout of beating, then a glide.
+            Species::Crow if (t * 0.35).fract() > 0.8 => 0.1,
+            Species::Parrot if (t * 0.45).fract() > 0.7 => 0.12,
+            // On stiff wings most of the way, a few slow beats between.
+            Species::Gull if self.act == Act::Fly => {
+                let k = (t * 0.17).fract();
+                let beats = (8.0 * k).min(8.0 * (0.36 - k)).clamp(0.0, 1.0);
+                0.14 + 0.03 * (t * 0.9).sin() + 0.6 * beats * s
+            }
+            Species::Gull if self.act == Act::Pounce => 0.35,
+            Species::Songbird if (t * 1.3).fract() > 0.72 => 0.0,
+            _ => 0.12 + 0.75 * s,
+        }
+    }
+}
+
+/// How a folded wing lies: along the body, its flat to the side, front edge
+/// up.
+fn folded(side: f64) -> DQuat {
+    // What points out goes back, what points ahead goes up.
+    let m = glam::DMat3::from_cols(DVec3::Z * side, DVec3::NEG_X * side, DVec3::NEG_Y);
+    let q = DQuat::from_mat3(&m);
+    // Its tip a little up and in.
+    DQuat::from_rotation_y(side * 0.12) * q
+}
+
+/// Models of all of one of `species`, standing and lying down, of its parts'
+/// meshes; without what's too small to be seen from as far off as they're
+/// for. None for those that always move.
+pub(super) fn in_one_piece(
+    species: Species,
+    rig: &Rig,
+    parts: &[SectionMesh],
+) -> Option<[SectionMesh; 2]> {
+    let lies = match rig.gait {
+        Gait::Beast => Act::Sleep,
+        Gait::Bird => Act::Sit,
+        _ => return None,
+    };
+    Some([Act::Idle, lies].map(|act| {
+        let info = Info {
+            id: 0,
+            species,
+            variant: 0,
+            young: false,
+            bond: Bond::Wild,
+            name: None,
+        };
+        let mut a = Animal::new(info, 0, &Place::new(DVec3::ZERO, 0.0, 0.0, act, false));
+        a.age = 2.0 * GROW;
+        a.held = a.hold(rig);
+        let mut placed = Vec::new();
+        a.pose(rig, &mut placed);
+        let mut all = Model::default();
+        for (part, at, size, turn) in placed {
+            for q in &parts[part - rig.first].free {
+                let corners = q.corners.map(|c| {
+                    let c = [c, c >> 10, c >> 20].map(|c| (c & 1023) as f64);
+                    let c = DVec3::from_array(c) * (size * crate::avatar::SCALE) as f64;
+                    ((at + turn * c) * WHOLE).as_vec3()
+                });
+                let (lo, hi) = (corners.into_iter())
+                    .fold((corners[0], corners[0]), |(lo, hi), c| {
+                        (lo.min(c), hi.max(c))
+                    });
+                if (hi - lo).max_element() as f64 > 0.05 * WHOLE * rig.top {
+                    all.quad(corners, Colour(q.colour_edges as _));
+                }
+            }
+        }
+        all.0
+    }))
+}

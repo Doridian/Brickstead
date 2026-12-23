@@ -8,6 +8,7 @@
 use glam::DVec3;
 use superbrick_common::fauna::{Act, Species};
 
+use super::kinds::Kind;
 use super::mind::{act, face, go, halt};
 use super::way::{ahead, towards};
 use super::{Animal, Fauna, Group, Mood, Now, TICK_HZ, Watcher};
@@ -254,23 +255,30 @@ impl Fauna {
         self.groups.insert(group, g);
     }
 
+    /// Groups of one of `kinds` whose first is within `far` of `at`.
+    fn groups_near(&self, kinds: &[Species], at: DVec3, far: f64) -> Vec<u16> {
+        (kinds.iter())
+            .flat_map(|&s| self.peeks.near(s, at, far))
+            .filter(|p| {
+                let g = self.groups.get(&p.group);
+                g.is_some_and(|g| g.members.first() == Some(&p.id))
+            })
+            .map(|p| p.group)
+            .collect()
+    }
+
     /// Those round about who'd run from the same thing see `g` run, and do.
     pub(super) fn others_too(&mut self, species: Species, at: DVec3, from: DVec3, now: Now) {
         use Species::*;
-        let grazes = |s: Species| matches!(s, Deer | Rabbit);
-        if !grazes(species) {
+        let grazes = [Deer, Rabbit];
+        if !grazes.contains(&species) {
             return;
         }
-        let near: Vec<u16> = (self.groups.iter())
-            .filter(|(_, g)| grazes(g.species) && g.alarm.is_none() && g.charge.is_none())
-            .filter(|(_, g)| {
-                let lead = g.members.first().and_then(|m| self.slots.get(m));
-                lead.is_some_and(|&i| self.animals[i].at.distance(at) < 700.0)
-            })
-            .map(|(&id, _)| id)
-            .collect();
+        let near = self.groups_near(&grazes, at, 700.0);
         for id in near {
-            self.scare(id, from, now);
+            if (self.groups.get(&id)).is_some_and(|g| g.alarm.is_none() && g.charge.is_none()) {
+                self.scare(id, from, now);
+            }
         }
     }
 
@@ -278,21 +286,18 @@ impl Fauna {
     /// crows come down there, and the smaller hunters wait near by.
     pub(super) fn leavings(&mut self, at: DVec3, now: Now) {
         use Species::*;
-        let near: Vec<(u16, Species)> = (self.groups.iter())
-            .filter(|(_, g)| match g.species {
-                Crow => !now.night(),
-                Fox | Coyote | Raccoon => true,
-                _ => false,
-            })
-            .filter(|(_, g)| g.alarm.is_none() && g.charge.is_none() && !g.mood.lies())
-            .filter(|(_, g)| {
-                let lead = g.members.first().and_then(|m| self.slots.get(m));
-                let far = if g.species == Crow { 2600.0 } else { 1500.0 };
-                lead.is_some_and(|&i| self.animals[i].at.distance(at) < far)
-            })
-            .map(|(&id, g)| (id, g.species))
-            .collect();
-        for (id, species) in near {
+        let mut near = self.groups_near(&[Fox, Coyote, Raccoon], at, 1500.0);
+        if !now.night() {
+            near.extend(self.groups_near(&[Crow], at, 2600.0));
+        }
+        for id in near {
+            let Some(g) = self.groups.get(&id) else {
+                continue;
+            };
+            if g.alarm.is_some() || g.charge.is_some() || g.mood.lies() {
+                continue;
+            }
+            let species = g.species;
             let (far, mood) = match species {
                 Crow => ((40.0, 110.0), Mood::Feed),
                 _ => ((520.0, 640.0), Mood::Travel),
@@ -452,11 +457,8 @@ impl Fauna {
         a.yaw = towards(d);
         act(a, Act::Strike, now, 18);
         (c.blows, c.wait) = (c.blows + 1, now.tick + 2 * BETWEEN_BLOWS / 3 + 20);
-        let hard = match a.species {
-            Species::Bear if a.variant == 2 => 460.0,
-            Species::Bear | Species::Lion | Species::Tiger => 400.0,
-            _ => 310.0,
-        };
+        let polar = (a.species, a.variant) == (Species::Bear, 2);
+        let hard = if polar { 460.0 } else { a.species.ways().blow };
         self.shoves
             .push((client, way * hard + DVec3::Y * 0.45 * hard));
     }
@@ -476,14 +478,13 @@ impl Fauna {
             // (It has only so much of it.)
             a.spent = now.tick + self.rng.secs(8.0, 12.0);
             let at = a.at;
-            let near: Vec<u16> = (self.groups.iter())
-                .filter(|(_, g)| avoids(g.species, Species::Skunk) > 0.0)
-                .filter(|(_, g)| {
-                    let mut all = g.members.iter().filter_map(|m| self.slots.get(m));
-                    all.any(|&i| self.animals[i].at.distance(at) < STINKS)
-                })
-                .map(|(&id, _)| id)
+            let hates = |s: &Species| avoids(*s, Species::Skunk) > 0.0;
+            let mut near: Vec<u16> = (Species::ALL.into_iter().filter(hates))
+                .flat_map(|s| self.peeks.near(s, at, STINKS))
+                .map(|p| p.group)
                 .collect();
+            near.sort_unstable();
+            near.dedup();
             for id in near {
                 self.scare(id, at, now);
             }

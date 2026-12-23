@@ -2975,13 +2975,13 @@ impl Server {
                 c.send(ServerMsg::Shove(push.as_vec3().to_array()));
             }
         }
-        if tell {
-            for c in &mut self.clients {
-                if let (Some(pos), Some(player)) = (c.pos, c.player)
-                    && let Some(msg) = self.fauna.tell(c.id, player, pos, self.ticks)
-                {
-                    c.send(msg);
-                }
+        // (Not all of them in the same tick.)
+        for c in &mut self.clients {
+            if (self.ticks + c.id as u64).is_multiple_of(PLAYERS_INTERVAL)
+                && let (Some(pos), Some(player)) = (c.pos, c.player)
+                && let Some(msg) = self.fauna.tell(c.id, player, pos, self.ticks)
+            {
+                c.send(msg);
             }
         }
     }
