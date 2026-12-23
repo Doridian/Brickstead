@@ -9,10 +9,6 @@ import sys
 
 FILE, FUNCTION = 1500, 200
 LATER = {  # path or "path:function": lines
-    "crates/client/src/animals/mod.rs": 1757,
-    "crates/client/src/animals/mod.rs:hold_beast": 352,
-    "crates/client/src/animals/models.rs": 2695,
-    "crates/client/src/animals/models.rs:big_cat": 271,
     "crates/client/src/app.rs": 3389,
     "crates/client/src/app.rs:frame": 677,
     "crates/client/src/app.rs:run": 232,
