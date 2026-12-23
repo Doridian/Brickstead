@@ -110,6 +110,7 @@ mod tests {
     use super::super::realms;
     use super::super::*;
     use superbrick_common::layer::Layer;
+    use superbrick_common::section::BrickFlags;
 
     /// What's in each plate cell of a block of columns: 0 nothing, 1
     /// something built, 2 natural ground.

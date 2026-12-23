@@ -3,11 +3,12 @@
 //! section took. To see that a change to the generator made it quicker, and
 //! changed nothing: `tests::golden` looks at far fewer.
 //!
-//! `cargo run --release -p superbrick-worldgen --example worldgen_check [threads]`
+//! `cargo run --release -p superbrick-worldgen --example worldgen_check [threads] [each]`
 //!
 //! Hashes don't depend on the number of threads. For timings use one thread
 //! of an idle machine; with more, each place still counts what its own
 //! thread took, so the sum shows how much they're in each other's way.
+//! `each` prints every section's hash first, to find those that differ.
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -183,7 +184,7 @@ fn timed<T>(sum: &mut f64, f: impl FnOnce() -> T) -> T {
     v
 }
 
-fn make(reg: &ShapeRegistry, p: &Place) -> Sum {
+fn make(reg: &ShapeRegistry, p: &Place, each: bool) -> Sum {
     let wg = WorldGen::new(p.seed, reg);
     let mut s = Sum::default();
     let add = |hash: &mut u64, v: u64| *hash = noise::mix(*hash ^ v);
@@ -204,8 +205,11 @@ fn make(reg: &ShapeRegistry, p: &Place) -> Sum {
             let blob = timed(&mut s.encoded, || encode(&section, reg, meta));
             let back = timed(&mut s.decoded, || decode(&blob, reg)).expect("reads back");
             assert_eq!(back.0.len(), section.len());
-            add(&mut s.hash, fnv(&blob));
-            add(&mut s.hash, fnv(&encode(&built, reg, meta)));
+            let hashes = [fnv(&blob), fnv(&encode(&built, reg, meta))];
+            hashes.into_iter().for_each(|h| add(&mut s.hash, h));
+            if each {
+                println!("{} {} {:?} {hashes:x?}", p.kind, p.seed, pos.0);
+            }
             s.sections += 1;
             s.bricks += section.len();
         }
@@ -241,12 +245,9 @@ fn make(reg: &ShapeRegistry, p: &Place) -> Sum {
 }
 
 fn main() {
-    let arg = |k: usize, or: usize| {
-        std::env::args()
-            .nth(k)
-            .map_or(or, |a| a.parse().expect("a number"))
-    };
-    let threads = arg(1, 1);
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let each = args.iter().any(|a| a == "each");
+    let threads = args.iter().find_map(|a| a.parse().ok()).unwrap_or(1);
     let reg = ShapeRegistry::builtin();
     let mut all = Vec::new();
     for seed in SEEDS {
@@ -261,7 +262,7 @@ fn main() {
                 loop {
                     let k = next.fetch_add(1, Ordering::Relaxed);
                     let Some(p) = all.get(k) else { return };
-                    let sum = make(&reg, p);
+                    let sum = make(&reg, p, each);
                     done.lock().unwrap()[k] = sum;
                 }
             });

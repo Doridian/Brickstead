@@ -5,8 +5,12 @@
 //! Structure bricks are not natural: they stand on the terrain through
 //! their studs, and fall if cut loose.
 
+use std::sync::Arc;
+
 use glam::I64Vec3;
 
+use super::features::Piece;
+use super::kept::Kept;
 use super::noise::hash2;
 use super::{BEACH_HEIGHT, COURSE, PLATE, SEA_LEVEL, STUD, WorldGen};
 use superbrick_common::colour;
@@ -105,6 +109,20 @@ pub(crate) fn column_top(wg: &WorldGen, x: i64, z: i64) -> i64 {
     (h + PLATE / 2).div_euclid(PLATE) * PLATE
 }
 
+/// A piece of what stands in a cell, and the heights it matters between:
+/// its own, or all of the tree's or rock's it's part of.
+#[derive(Clone, Copy)]
+struct Standing {
+    from: i64,
+    to: i64,
+    piece: Piece,
+}
+
+/// What stands in the cells asked about lately. (Every section over or
+/// beside a cell asks, and to work out where a tree fits takes the land's
+/// height at a hundred points.)
+static STANDING: Kept<Arc<Vec<Standing>>> = Kept::new(1 << 13);
+
 /// Every brick of every tree whose cell overlaps x in `x0..x1`, z in
 /// `z0..z1`, and whose height range overlaps `y0..y1`.
 pub fn for_each(
@@ -112,50 +130,59 @@ pub fn for_each(
     (x0, x1): (i64, i64),
     (y0, y1): (i64, i64),
     (z0, z1): (i64, i64),
-    mut emit: impl FnMut(I64Vec3, ShapeId, Orientation, Colour),
+    mut emit: impl FnMut(Piece),
 ) {
     for cz in z0.div_euclid(CELL)..=(z1 - 1).div_euclid(CELL) {
         for cx in x0.div_euclid(CELL)..=(x1 - 1).div_euclid(CELL) {
-            if kept_clear(wg, cx, cz) {
-                continue;
+            let all = STANDING.get((wg.seed, cx, cz), || Arc::new(in_cell(wg, cx, cz)));
+            for s in all.iter().filter(|s| s.from < y1 && s.to > y0) {
+                emit(s.piece);
             }
-            // Dense woods: a grove fills the cell.
-            let grove = super::groves::grove(wg, cx, cz);
-            if !grove.pieces.is_empty() {
-                for &(p, shape, orient, colour) in &grove.pieces {
-                    let top = p.y + wg.structures.size(shape, orient).y as i64;
-                    if p.y < y1 && top > y0 {
-                        emit(p, shape, orient, colour);
-                    }
-                }
-                continue;
-            }
-            tree(wg, cx, cz, (y0, y1), &mut emit);
-            let feature = lone_feature(wg, cx, cz);
-            for &(p, shape, orient, colour) in feature.iter().flatten() {
-                let top = p.y + wg.structures.size(shape, orient).y as i64;
-                if p.y < y1 && top > y0 {
-                    emit(p, shape, orient, colour);
-                }
-            }
-            let rock = rock_plan(wg, cx, cz);
-            if let Some(rock) = rock
-                && rock.ground < y1
-                && rock.ground + Rock::MAX_HEIGHT > y0
-            {
-                let mut bricks = rock.bricks(&wg.structures);
-                super::footing::settle(wg, &mut bricks);
-                for (p, shape, orient, colour) in bricks {
-                    emit(p, shape, orient, colour);
-                }
-            }
-            flowers(wg, cx, cz, rock, feature.as_deref(), (y0, y1), &mut emit);
         }
     }
 }
 
+/// All that stands in cell (cx, cz).
+fn in_cell(wg: &WorldGen, cx: i64, cz: i64) -> Vec<Standing> {
+    let mut out = Vec::new();
+    if kept_clear(wg, cx, cz) {
+        return out;
+    }
+    let own = |piece: Piece| {
+        let (p, shape, orient, _) = piece;
+        Standing {
+            from: p.y,
+            to: p.y + wg.structures.size(shape, orient).y as i64,
+            piece,
+        }
+    };
+    // Dense woods: a grove fills the cell.
+    let grove = super::groves::grove(wg, cx, cz);
+    if !grove.pieces.is_empty() {
+        out.extend(grove.pieces.iter().copied().map(own));
+        return out;
+    }
+    if let Some(t) = plan(wg, cx, cz) {
+        let (from, to) = (t.ground, t.ground + t.trunk + Tree::CANOPY_HEIGHT);
+        let pieces = tree(wg, &t).into_iter();
+        out.extend(pieces.map(|piece| Standing { from, to, piece }));
+    }
+    let feature = lone_feature(wg, cx, cz);
+    out.extend(feature.iter().flatten().copied().map(own));
+    let rock = rock_plan(wg, cx, cz);
+    if let Some(rock) = rock {
+        let (from, to) = (rock.ground, rock.ground + Rock::MAX_HEIGHT);
+        let mut bricks = rock.bricks(&wg.structures);
+        super::footing::settle(wg, &mut bricks);
+        let bricks = bricks.into_iter();
+        out.extend(bricks.map(|piece| Standing { from, to, piece }));
+    }
+    flowers(wg, cx, cz, rock, feature.as_deref(), &mut out);
+    out
+}
+
 /// The feature in cell (cx, cz), if no tree or rock has the place.
-fn lone_feature(wg: &WorldGen, cx: i64, cz: i64) -> Option<Vec<super::features::Piece>> {
+fn lone_feature(wg: &WorldGen, cx: i64, cz: i64) -> Option<Vec<Piece>> {
     if plan(wg, cx, cz).is_some() || rock_plan(wg, cx, cz).is_some() {
         return None;
     }
@@ -165,7 +192,7 @@ fn lone_feature(wg: &WorldGen, cx: i64, cz: i64) -> Option<Vec<super::features::
 }
 
 /// The feature that really stands in cell (cx, cz), clear of all else.
-pub(crate) fn standing(wg: &WorldGen, cx: i64, cz: i64) -> Vec<super::features::Piece> {
+pub(crate) fn standing(wg: &WorldGen, cx: i64, cz: i64) -> Vec<Piece> {
     if kept_clear(wg, cx, cz) || !super::groves::grove(wg, cx, cz).pieces.is_empty() {
         return Vec::new();
     }
@@ -284,36 +311,17 @@ fn plan(wg: &WorldGen, cx: i64, cz: i64) -> Option<Tree> {
     })
 }
 
-fn tree(
-    wg: &WorldGen,
-    cx: i64,
-    cz: i64,
-    (y0, y1): (i64, i64),
-    emit: &mut impl FnMut(I64Vec3, ShapeId, Orientation, Colour),
-) {
-    let Some(Tree {
-        x: tx,
-        z: tz,
-        ground,
-        trunk,
-        ..
-    }) = plan(wg, cx, cz)
-    else {
-        return;
-    };
-    let canopy_y = ground + trunk;
-    if canopy_y + Tree::CANOPY_HEIGHT <= y0 || ground >= y1 {
-        return;
-    }
-    let trunk = trunk / COURSE;
+/// A tree's bricks.
+fn tree(wg: &WorldGen, t: &Tree) -> Vec<Piece> {
     let shapes = &wg.structures;
     let mut b = super::features::Build::new(shapes);
-    let rooted = super::groves::rootable(wg, tx, tz);
-    super::groves::trunk(&mut b, (tx, ground, tz), trunk, rooted, |_| colour::BARK);
+    let rooted = super::groves::rootable(wg, t.x, t.z);
+    let courses = t.trunk / COURSE;
+    super::groves::trunk(&mut b, (t.x, t.ground, t.z), courses, rooted, |_| {
+        colour::BARK
+    });
     super::footing::settle(wg, &mut b.out);
-    for (p, shape, orient, colour) in b.out {
-        emit(p, shape, orient, colour);
-    }
+    let canopy_y = t.ground + t.trunk;
     for (layer, (&size, &shape)) in CANOPY.iter().zip(&shapes.layers).enumerate() {
         let inset = (size - 2) / 2 * STUD;
         let colour = if layer % 2 == 0 {
@@ -321,13 +329,14 @@ fn tree(
         } else {
             colour::LEAF
         };
-        emit(
-            I64Vec3::new(tx - inset, canopy_y + layer as i64 * COURSE, tz - inset),
+        b.out.push((
+            I64Vec3::new(t.x - inset, canopy_y + layer as i64 * COURSE, t.z - inset),
             shape,
             Orientation::IDENTITY,
             colour,
-        );
+        ));
     }
+    b.out
 }
 
 /// A rock: a big or small stack of grey bricks on flat ground.
@@ -354,7 +363,7 @@ impl Rock {
         (x * STUD, z * STUD)
     }
 
-    fn bricks(&self, s: &Shapes) -> Vec<(I64Vec3, ShapeId, Orientation, Colour)> {
+    fn bricks(&self, s: &Shapes) -> Vec<Piece> {
         let turn = if self.turned {
             Orientation::yaw(1)
         } else {
@@ -423,9 +432,8 @@ fn flowers(
     cx: i64,
     cz: i64,
     rock: Option<Rock>,
-    feature: Option<&[super::features::Piece]>,
-    (y0, y1): (i64, i64),
-    emit: &mut impl FnMut(I64Vec3, ShapeId, Orientation, Colour),
+    feature: Option<&[Piece]>,
+    out: &mut Vec<Standing>,
 ) {
     // Flowers grow in green woods; elsewhere biomes have their own.
     let mid = (cx * CELL + CELL / 2, cz * CELL + CELL / 2);
@@ -481,18 +489,21 @@ fn flowers(
         if wg.surface_height(x + STUD / 2, z + STUD / 2) < SEA_LEVEL + BEACH_HEIGHT {
             continue;
         }
-        if ground < y1 && ground + 2 * COURSE > y0 {
-            emit(
+        let shape = match (h >> 44) % 3 {
+            0 => wg.structures.flower,
+            1 => wg.structures.get("flower_tall"),
+            _ => wg.structures.get("tulip"),
+        };
+        out.push(Standing {
+            from: ground,
+            to: ground + 2 * COURSE,
+            piece: (
                 I64Vec3::new(x, ground, z),
-                match (h >> 44) % 3 {
-                    0 => wg.structures.flower,
-                    1 => wg.structures.get("flower_tall"),
-                    _ => wg.structures.get("tulip"),
-                },
+                shape,
                 Orientation::IDENTITY,
                 colour,
-            );
-        }
+            ),
+        });
     }
 }
 

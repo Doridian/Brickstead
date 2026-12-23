@@ -405,12 +405,7 @@ pub fn for_each(
     x: (i64, i64),
     y: (i64, i64),
     z: (i64, i64),
-    mut emit: impl FnMut(
-        I64Vec3,
-        superbrick_common::shape::ShapeId,
-        superbrick_common::orientation::Orientation,
-        Colour,
-    ),
+    mut emit: impl FnMut(Piece),
 ) {
     let s = &wg.structures;
     for tz in z.0.div_euclid(TOWN)..=(z.1 - 1).div_euclid(TOWN) {
@@ -432,7 +427,7 @@ pub fn for_each(
                     && p.y < y.1
                     && p.y + size.y as i64 > y.0;
                 if hits {
-                    emit(p, shape, o, c);
+                    emit((p, shape, o, c));
                 }
             }
         }

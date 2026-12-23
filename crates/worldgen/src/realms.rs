@@ -14,9 +14,10 @@ use std::sync::Arc;
 
 use glam::{DVec2, DVec3, I64Vec3, IVec3, Vec3Swizzles};
 
+use super::ground::PIECES;
 use super::kept::Kept;
 use super::noise::{fbm2, gradient2, hash2, mix};
-use super::{COURSE, FLOOR, PIECES, PLATE, SIZE, STUD, WorldGen};
+use super::{COURSE, FLOOR, PLATE, SIZE, STUD, WorldGen};
 use superbrick_common::cable::{Cable, CableKind, LocalCable};
 use superbrick_common::colour;
 use superbrick_common::lattice::{LocalPos, SectionPos};
@@ -316,7 +317,7 @@ impl Canvas {
             let shape = if (sx.min(sz), sx.max(sz)) == (4, 8) {
                 wg.big[0].shape
             } else {
-                wg.pieces[&(sx.min(sz), sx.max(sz), brick)]
+                wg.pieces.get(sx, sz, brick).0
             };
             out.insert(
                 reg,

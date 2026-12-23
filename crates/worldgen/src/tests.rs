@@ -1,7 +1,9 @@
 use glam::IVec3;
 
+use super::columns::Heights;
 use super::*;
 use superbrick_common::encode::{SectionMeta, encode};
+use superbrick_common::section::{BrickFlags, Section};
 use superbrick_common::world::World;
 
 const SEED: u64 = 0x5eed;

@@ -1,6 +1,7 @@
 //! What the generator keeps once worked out, for all threads to share.
 
 use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
 use superbrick_common::quick::{Map, Quick};
 use superbrick_common::threads::{Mutex, OnceLock};
@@ -8,13 +9,22 @@ use superbrick_common::threads::{Mutex, OnceLock};
 /// A seed and a cell of some grid.
 pub type Key = (u64, i64, i64);
 
-type Part<V> = Mutex<Map<Key, V>>;
+/// Something being worked out, or worked out.
+type Made<V> = Arc<OnceLock<V>>;
 
-/// Things kept once worked out, for all threads. In parts by key, each
+/// One lock's share: the latest, and those before them.
+struct Part<V> {
+    young: Map<Key, Made<V>>,
+    old: Map<Key, Made<V>>,
+}
+
+/// Things kept once worked out, for all threads: one works a thing out,
+/// and any others that want it meanwhile wait for it. In parts by key, each
 /// with a lock of its own, so many threads asking at once seldom wait for
-/// each other; a part's things are all forgotten when it grows too big.
+/// each other; when a part grows too big, what hasn't been asked for since
+/// it was last half as big is forgotten.
 pub struct Kept<V> {
-    parts: OnceLock<Box<[Part<V>]>>,
+    parts: OnceLock<Box<[Mutex<Part<V>>]>>,
     most: usize,
 }
 
@@ -31,30 +41,60 @@ impl<V: Clone> Kept<V> {
         }
     }
 
+    /// The one of `key`. What makes it must not ask for the same again.
     pub fn get(&self, key: Key, make: impl FnOnce() -> V) -> V {
         let parts = self.parts.get_or_init(|| {
             let n = (self.most / WORTH).clamp(1, PARTS);
-            (0..n).map(|_| Mutex::default()).collect()
+            let part = || Part {
+                young: Map::default(),
+                old: Map::default(),
+            };
+            (0..n).map(|_| Mutex::new(part())).collect()
         });
         let mut hash = Quick::default();
         key.hash(&mut hash);
         // (By other bits than the maps themselves go by.)
         let part = &parts[(hash.finish() >> 40) as usize % parts.len()];
-        if let Some(v) = part.lock().unwrap().get(&key) {
-            return v.clone();
-        }
-        let v = make();
-        let mut map = part.lock().unwrap();
-        if map.len() >= self.most / parts.len() {
-            map.clear();
-        }
-        map.entry(key).or_insert(v).clone()
+        let mut forgotten = Map::default();
+        let made = {
+            let mut part = part.lock().unwrap();
+            match part.young.get(&key) {
+                Some(made) => match made.get() {
+                    Some(v) => return v.clone(),
+                    None => made.clone(),
+                },
+                None => {
+                    if part.young.len() >= (self.most / parts.len() / 2).max(1) {
+                        let old = std::mem::take(&mut part.young);
+                        forgotten = std::mem::replace(&mut part.old, old);
+                    }
+                    let made = part.old.remove(&key).unwrap_or_default();
+                    part.young.insert(key, made.clone());
+                    made
+                }
+            }
+        };
+        // (Out of the lock: it may be a lot to let go of.)
+        drop(forgotten);
+        made.get_or_init(make).clone()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What's in use stays, however much else comes and goes.
+    #[test]
+    fn whats_asked_for_often_stays() {
+        let kept = Kept::new(32);
+        let made = std::cell::Cell::new(0);
+        for i in 0..2000 {
+            kept.get((1, i, 5), || 0);
+            let get = || kept.get((1, -1, -1), || made.replace(made.get() + 1));
+            assert_eq!(get(), 0);
+        }
+    }
 
     #[test]
     fn things_are_made_once_and_forgotten_in_time() {
@@ -73,7 +113,11 @@ mod tests {
             get(i);
         }
         let parts = kept.parts.get().unwrap();
-        let sizes: Vec<usize> = parts.iter().map(|p| p.lock().unwrap().len()).collect();
+        let sizes: Vec<usize> = parts
+            .iter()
+            .map(|p| p.lock().unwrap())
+            .map(|p| p.young.len() + p.old.len())
+            .collect();
         assert!(parts.len() > 1 && sizes.iter().sum::<usize>() <= 1000);
         assert!(sizes.iter().all(|&n| n > 0), "spread over all: {sizes:?}");
     }
