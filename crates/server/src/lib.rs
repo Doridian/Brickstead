@@ -18,7 +18,7 @@ use superbrick_common::shape::ShapeRegistry;
 use superbrick_common::weather::Forced;
 use superbrick_common::world::Brick;
 use superbrick_common::world::World;
-use superbrick_worldgen::{SEA_LEVEL, WorldGen};
+use superbrick_worldgen::WorldGen;
 
 pub mod access;
 mod admin;
@@ -226,10 +226,8 @@ impl Server {
                 if rotor.is_some() {
                     physics.set_kinematic(body);
                 } else {
-                    let b = physics.bounds(body);
-                    if b.min.y < SEA_LEVEL && b.max.y > SEA_LEVEL {
-                        physics.hold_saved(body);
-                    }
+                    // (It may have been held on its way down, or afloat.)
+                    physics.hold_saved(body);
                 }
                 if !s.ropes.is_empty() {
                     physics.tie(body, berths::ties(&s.ropes, centre));

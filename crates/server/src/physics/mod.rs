@@ -250,8 +250,8 @@ impl Physics {
         self.body_mut(h).sleep();
     }
 
-    /// The same for one from a save, which may have been afloat: it's
-    /// looked at when someone comes near.
+    /// The same for one from a save, which may not have been at rest: it
+    /// goes on when someone comes near.
     pub fn hold_saved(&mut self, h: BodyId) {
         let b = self.loose_mut(h);
         b.held = true;

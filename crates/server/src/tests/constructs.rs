@@ -196,8 +196,15 @@ fn constructs_survive_a_restart() {
         msgs.iter()
             .any(|m| matches!(m, ServerMsg::ConstructSpawn { id: i, .. } if *i == id))
     );
-    // Still asleep: nothing to simulate.
-    assert!(server.physics.asleep(server.constructs[0].body));
+    // It's looked at whether it still lies on something, and rests again
+    // where it was.
+    for _ in 0..90 {
+        server.tick();
+    }
+    let body = server.constructs[0].body;
+    assert!(server.physics.asleep(body));
+    let after = server.physics.pose(body);
+    assert!(after.0.distance(before.0) < 1.0, "{after:?} {before:?}");
     drop(server);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -356,4 +363,36 @@ fn far_players_hear_less_of_what_moves_but_learn_where_it_rests() {
     }
     assert!(server.physics.asleep(body));
     assert_eq!(last, [last[0]; 3]);
+}
+
+/// Held still in the air when everyone left, and saved so, it falls the
+/// rest of the way once somebody comes.
+#[test]
+fn what_was_falling_when_saved_falls_on_after_loading() {
+    let (dir, saves) = temp_saves("falling");
+    let reg = ShapeRegistry::builtin();
+    let up = {
+        let mut server = Server::new(1, Some(saves()));
+        let at = server.spawn().as_i64vec3() + I64Vec3::Y * 400;
+        let at = at / 20 * 20;
+        let red = superbrick_common::colour::RED;
+        let b = piece(&reg, "brick_2x4", red, Default::default(), at);
+        server.lift_out(vec![b], None);
+        for _ in 0..30 {
+            server.tick();
+        }
+        server.save();
+        server.physics.pose(server.constructs[0].body).0.y
+    };
+    let mut server = Server::new(1, Some(saves()));
+    let at = server.spawn();
+    let _a = join(&mut server, at);
+    for _ in 0..150 {
+        server.tick();
+    }
+    let body = server.constructs[0].body;
+    let y = server.physics.pose(body).0.y;
+    assert!(y < up - 300.0, "from {up} to {y}");
+    assert!(server.physics.asleep(body), "and lies still");
+    let _ = std::fs::remove_dir_all(dir);
 }
