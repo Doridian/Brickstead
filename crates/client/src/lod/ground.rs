@@ -1,0 +1,405 @@
+//! The land from afar: a height field, with towns, trees and rocks on it.
+
+use superbrick_common::colour::{BARK, ROCK, SOIL, WATER};
+use superbrick_worldgen::{Tree, biome, city, rocks_in, towns, trees_in};
+
+use super::*;
+
+/// Cells per node side, with a one-cell border.
+const B: usize = CELLS + 2;
+
+/// A node's cells, those in it from (0, 0) and a border of one round it.
+struct Land {
+    /// In cells, and the lowest of them.
+    heights: [i64; B * B],
+    base: i64,
+    tops: [u16; B * B],
+    sides: [u16; B * B],
+    shares: [Option<f64>; B * B],
+    land: [f64; B * B],
+}
+
+impl Land {
+    fn new(wg: &WorldGen, key: LodKey) -> Self {
+        let cell = key.cell();
+        let (ox, oz) = key.origin();
+        // Heights in cells, with a one-cell border for the sides.
+        let mut heights = [0i64; B * B];
+        // Each cell's top: water (or ice) at sea level under the sea, else
+        // the biome's ground.
+        let mut tops = [0u16; B * B];
+        // Side colour below each cell's top: earth, or a building's walls.
+        let mut sides = [SOIL.0; B * B];
+        // Its share of the sea's swell, if it's sea.
+        let mut shares = [None::<f64>; B * B];
+        // As much of it as the land leaves the sea beside it, elsewhere.
+        let mut land = [0.0f64; B * B];
+        for j in 0..B {
+            for i in 0..B {
+                let x = ox + (i as i64 - 1) * cell + cell / 2;
+                let z = oz + (j as i64 - 1) * cell + cell / 2;
+                let far = wg.far(x, z);
+                tops[j * B + i] = far.colour.0;
+                // Under the sea, or a river's water, that's the top.
+                let top = far.water.unwrap_or(far.height);
+                if far.water == Some(SEA_LEVEL) && far.colour == WATER {
+                    shares[j * B + i] = Some(swell::calm((SEA_LEVEL - far.height) as f64));
+                }
+                land[j * B + i] = swell::against((top - SEA_LEVEL).min(swell::BANK) as f64);
+                heights[j * B + i] = (top + cell / 2).div_euclid(cell);
+            }
+        }
+        raise_towns(wg, key, &mut heights, &mut tops, &mut sides);
+        let base = *heights.iter().min().expect("non-empty");
+        Self {
+            heights,
+            base,
+            tops,
+            sides,
+            shares,
+            land,
+        }
+    }
+
+    fn index(i: i64, j: i64) -> usize {
+        (j + 1) as usize * B + (i + 1) as usize
+    }
+
+    /// The height of cell (i, j) over the base.
+    fn h(&self, i: i64, j: i64) -> i32 {
+        (self.heights[Self::index(i, j)] - self.base).min(1023) as i32
+    }
+
+    fn top_colour(&self, i: i64, j: i64) -> u16 {
+        self.tops[Self::index(i, j)]
+    }
+
+    fn side_colour(&self, i: i64, j: i64) -> u16 {
+        self.sides[Self::index(i, j)]
+    }
+
+    fn share(&self, i: i64, j: i64) -> Option<f64> {
+        self.shares[Self::index(i, j)]
+    }
+
+    fn sea(&self, i: i64, j: i64) -> bool {
+        self.share(i, j).is_some()
+    }
+
+    /// A corner's share of the swell, in sevenths: the least of the cells
+    /// round it.
+    fn corner(&self, i: i64, j: i64) -> u32 {
+        let least = [(i - 1, j - 1), (i, j - 1), (i - 1, j), (i, j)]
+            .into_iter()
+            .map(|(i, j)| self.share(i, j).unwrap_or(self.land[Self::index(i, j)]))
+            .fold(1.0, f64::min);
+        (least * 7.0) as u32
+    }
+}
+
+/// Build a node from the generator's height field.
+pub(super) fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
+    let cell = key.cell();
+    let (ox, oz) = key.origin();
+    let land = Land::new(wg, key);
+    let base = land.base;
+    // How many cells across the sea's pieces are at most: far off, only the
+    // great oceans have waves long enough to see.
+    let mid = (ox + 16 * cell, oz + 16 * cell);
+    let patch = match cell {
+        ..=80 => 80 / cell,
+        160 => 1,
+        _ if biome::vastness(wg.seed(), mid.0 as f64, mid.1 as f64) > 0.0 => 2,
+        _ => CELLS as i64,
+    };
+    let mut quads = Vec::new();
+    let sea_tops = tops(&land, patch, &mut quads);
+    sides(&land, &mut quads);
+    if key.level <= TREE_LEVEL {
+        woods(wg, key, base, &mut quads);
+    }
+
+    let mut lights = Vec::new();
+    let size = key.span() as i64 * SECTION_SIZE as i64;
+    wg.beacons((ox, ox + size), (oz, oz + size), |b| {
+        // Over the land as it's drawn, which is coarser than it is.
+        let (i, j) = ((b.at.x - ox) / cell, (b.at.z - oz) / cell);
+        let ground = (land.h(i, j) as i64 + base) * cell;
+        lights.push([
+            (b.at.x - ox) as f32,
+            (b.at.y.max(ground + 20) - base * cell) as f32,
+            (b.at.z - oz) as f32,
+            if b.fire { -b.strength } else { b.strength },
+        ]);
+    });
+
+    quads.extend(sea_tops);
+    // Water last, for the renderer to draw it again (`water_quads`).
+    quads.sort_by_key(is_water_top);
+    let faces = Some(crate::mesh::by_face(&mut quads));
+    LodMesh {
+        origin: DVec3::new(ox as f64, (base * cell) as f64, oz as f64),
+        scale: cell as f32,
+        mesh: SectionMesh {
+            quads,
+            faces,
+            ..Default::default()
+        },
+        lights,
+    }
+}
+
+/// The tops of the cells; the sea's apart, in pieces of `patch` cells.
+fn tops(land: &Land, patch: i64, quads: &mut Vec<Quad>) -> Vec<Quad> {
+    let mut sea_tops = Vec::new();
+    // Tops (+Y: u is z, v is x), merged into rectangles of equal height.
+    let n = CELLS as i64;
+    let mut done = [false; CELLS * CELLS];
+    for j in 0..n {
+        for i in 0..n {
+            if done[(j * n + i) as usize] {
+                continue;
+            }
+            let top = land.h(i, j);
+            let colour = land.top_colour(i, j);
+            let same = |i: i64, j: i64| {
+                !done[(j * n + i) as usize]
+                    && land.h(i, j) == top
+                    && land.top_colour(i, j) == colour
+            };
+            let mut w = 1;
+            while i + w < n && same(i + w, j) {
+                w += 1;
+            }
+            let mut d = 1;
+            while j + d < n && (i..i + w).all(|k| same(k, j + d)) {
+                d += 1;
+            }
+            for jj in j..j + d {
+                for ii in i..i + w {
+                    done[(jj * n + ii) as usize] = true;
+                }
+            }
+            if !land.sea(i, j) {
+                put(
+                    quads,
+                    [i as i32, top, j as i32],
+                    d as i32,
+                    w as i32,
+                    2,
+                    colour,
+                );
+                continue;
+            }
+            // The sea in pieces small enough to follow its waves, and what
+            // share of them each corner has.
+            let mut jj = j;
+            while jj < j + d {
+                let dj = (patch - jj.rem_euclid(patch)).min(j + d - jj);
+                let mut ii = i;
+                while ii < i + w {
+                    let di = (patch - ii.rem_euclid(patch)).min(i + w - ii);
+                    let bits = [(0, 0), (0, dj), (di, dj), (di, 0)]
+                        .iter()
+                        .enumerate()
+                        .map(|(k, &(a, b))| land.corner(ii + a, jj + b) << (3 * k))
+                        .sum::<u32>();
+                    sea_tops.push(Quad {
+                        pos: pack_pos([ii as i32, top, jj as i32]),
+                        size: dj as u32 | (di as u32) << 10 | 2 << 20,
+                        colour: colour as u32 | (SEA_TOP | bits) << 16,
+                    });
+                    ii += di;
+                }
+                jj += dj;
+            }
+        }
+    }
+    sea_tops
+}
+
+/// The cliffs between cells of unequal height, and round the node.
+fn sides(land: &Land, quads: &mut Vec<Quad>) {
+    let n = CELLS as i64;
+    // Sides, merged along each row of cells. Inside the node a side runs
+    // down to the lower neighbour. Along the node's edge it runs down to
+    // the node's floor instead (a skirt), and a wall is added wherever the
+    // cell just outside is higher: neighbours drawn at another level, or
+    // in full detail, never quite match, and these hide the cracks.
+    for (dx, dz, face) in [(1, 0, 0u32), (-1, 0, 1), (0, 1, 4), (0, -1, 5)] {
+        let along_z = dx != 0;
+        for row in 0..n {
+            // (face, low, high) per cell along the row, for both kinds.
+            let mut out_spans = [None; CELLS];
+            let mut in_spans = [None; CELLS];
+            for k in 0..n {
+                let (i, j) = if along_z { (row, k) } else { (k, row) };
+                let (ni, nj) = (i + dx, j + dz);
+                let top = land.h(i, j);
+                let beyond = land.h(ni, nj);
+                let edge = !(0..n).contains(&ni) || !(0..n).contains(&nj);
+                let ours = (land.top_colour(i, j), land.side_colour(i, j));
+                let theirs = (land.top_colour(ni, nj), land.side_colour(ni, nj));
+                if edge && land.sea(i, j) && land.sea(ni, nj) {
+                    // (Nothing to hide between waves, but it would show
+                    // over their troughs.)
+                } else if edge {
+                    out_spans[k as usize] = Some((0, top, ours));
+                    if beyond > top {
+                        in_spans[k as usize] = Some((top, beyond, theirs));
+                    }
+                } else if beyond < top {
+                    out_spans[k as usize] = Some((beyond, top, ours));
+                }
+            }
+            for (spans, f) in [(&out_spans, face), (&in_spans, face ^ 1)] {
+                let mut k = 0;
+                while k < CELLS {
+                    let Some((lo, hi, (band, side))) = spans[k] else {
+                        k += 1;
+                        continue;
+                    };
+                    let mut len = 1;
+                    while k + len < CELLS && spans[k + len] == spans[k] {
+                        len += 1;
+                    }
+                    let (i, j) = if along_z {
+                        (row, k as i64)
+                    } else {
+                        (k as i64, row)
+                    };
+                    let plane = if along_z {
+                        (i + dx.max(0)) as i32
+                    } else {
+                        (j + dz.max(0)) as i32
+                    };
+                    // Grass (or water, or a roof) on the top cell of every
+                    // side, earth (or walls) below.
+                    let split = (hi - 1).max(lo);
+                    for (lo, hi, colour) in [(lo, split, side), (split, hi, band)] {
+                        if hi <= lo {
+                            continue;
+                        }
+                        if along_z {
+                            // X faces: u is y, v is z.
+                            put(quads, [plane, lo, j as i32], hi - lo, len as i32, f, colour);
+                        } else {
+                            // Z faces: u is x, v is y.
+                            put(quads, [i as i32, lo, plane], len as i32, hi - lo, f, colour);
+                        }
+                    }
+                    k += len;
+                }
+            }
+        }
+    }
+}
+
+/// Trees and rocks as boxes, near enough to still be seen.
+fn woods(wg: &WorldGen, key: LodKey, base: i64, quads: &mut Vec<Quad>) {
+    let cell = key.cell();
+    let (ox, oz) = key.origin();
+    let size = key.span() as i64 * SECTION_SIZE as i64;
+    // A box in units, relative to the node origin, rounded to cells.
+    let mut cuboid = |min: [i64; 3], max: [i64; 3], colour: u16| {
+        let c = |v: i64| v.div_euclid(cell);
+        let r = |v: i64| (v + cell / 2).div_euclid(cell);
+        let (x0, z0) = (r(min[0]), r(min[2]));
+        let (x1, z1) = (r(max[0]).max(x0 + 1), r(max[2]).max(z0 + 1));
+        let y0 = (r(min[1]) - base).clamp(0, 1022);
+        let y1 = (c(max[1] + cell - 1) - base).clamp(y0 + 1, 1023);
+        let [x0, x1, y0, y1, z0, z1] = [x0, x1, y0, y1, z0, z1].map(|v| v as i32);
+        let (w, h, d) = (x1 - x0, y1 - y0, z1 - z0);
+        put(quads, [x0, y1, z0], d, w, 2, colour);
+        put(quads, [x1, y0, z0], h, d, 0, colour);
+        put(quads, [x0, y0, z0], h, d, 1, colour);
+        put(quads, [x0, y0, z1], w, h, 4, colour);
+        put(quads, [x0, y0, z0], w, h, 5, colour);
+    };
+    let (xs, zs) = ((ox, ox + size), (oz, oz + size));
+    rocks_in(wg, xs, zs, |r| {
+        let (w, d) = r.footprint();
+        let (x, z) = (r.x - ox, r.z - oz);
+        let top = r.ground + if r.big { 2 * 12 } else { 12 };
+        cuboid([x, r.ground, z], [x + w, top, z + d], ROCK.0);
+    });
+    trees_in(wg, xs, zs, |t: Tree| {
+        let (x, z) = (t.x - ox, t.z - oz);
+        let top = t.ground + t.trunk;
+        let w = t.width;
+        cuboid([x, t.ground, z], [x + w, top, z + w], BARK.0);
+        let inset = (t.canopy - w) / 2;
+        cuboid(
+            [x - inset, top, z - inset],
+            [x + w + inset, top + t.crown, z + w + inset],
+            t.leaves.0,
+        );
+    });
+}
+
+/// Raise the cells (with a one-cell border, as in `mesh`) that towns and
+/// cities build on: to where their pieces, stacked from the top down, cover half the
+/// cell (so a lone lamp post doesn't make a spike), with that piece's
+/// colour on top and the colour deeper down on the sides.
+pub(super) fn raise_towns(
+    wg: &WorldGen,
+    key: LodKey,
+    heights: &mut [i64],
+    tops: &mut [u16],
+    sides: &mut [u16],
+) {
+    const B: i64 = super::ground::B as i64;
+    let cell = key.cell();
+    let (ox, oz) = key.origin();
+    let (x0, z0) = (ox - cell, oz - cell);
+    let (x1, z1) = (x0 + B * cell, z0 + B * cell);
+    // Per cell: (top, area covered, colour, and that of its sides if it's a
+    // whole building) of each piece over it.
+    type Piled = (i64, i64, u16, Option<u16>);
+    let mut stacks: Vec<Vec<Piled>> = Vec::new();
+    let mut stack = |min: glam::I64Vec3, max: glam::I64Vec3, colour: u16, side: Option<u16>| {
+        if stacks.is_empty() {
+            stacks.resize_with((B * B) as usize, Vec::new);
+        }
+        let i0 = ((min.x - x0).div_euclid(cell)).max(0);
+        let i1 = ((max.x - 1 - x0).div_euclid(cell)).min(B - 1);
+        let j0 = ((min.z - z0).div_euclid(cell)).max(0);
+        let j1 = ((max.z - 1 - z0).div_euclid(cell)).min(B - 1);
+        for j in j0..=j1 {
+            let (cz0, cz1) = (z0 + j * cell, z0 + (j + 1) * cell);
+            let dz = max.z.min(cz1) - min.z.max(cz0);
+            for i in i0..=i1 {
+                let (cx0, cx1) = (x0 + i * cell, x0 + (i + 1) * cell);
+                let dx = max.x.min(cx1) - min.x.max(cx0);
+                stacks[(j * B + i) as usize].push((max.y, dx * dz, colour, side));
+            }
+        }
+    };
+    towns::boxes_in(wg, (x0, x1), (z0, z1), |min, max, c| {
+        stack(min, max, c.0, None)
+    });
+    city::masses(wg.seed(), (x0, x1), (z0, z1), |m| {
+        stack(m.min, m.max, m.roof.0, Some(m.wall.0))
+    });
+    let area = cell * cell;
+    for (k, stack) in stacks.iter_mut().enumerate() {
+        stack.sort_unstable_by_key(|&(top, ..)| std::cmp::Reverse(top));
+        let mut covered = 0;
+        let mut roof = None;
+        for &(top, a, colour, side) in stack.iter() {
+            covered += a;
+            if roof.is_none() && 2 * covered >= area {
+                roof = Some((top, colour));
+                tops[k] = colour;
+                sides[k] = side.unwrap_or(colour);
+                heights[k] = heights[k].max((top + cell / 2).div_euclid(cell));
+                if side.is_some() {
+                    break;
+                }
+            } else if roof.is_some_and(|(t, c)| covered >= 3 * area && colour != c && top < t) {
+                sides[k] = colour;
+                break;
+            }
+        }
+    }
+}
