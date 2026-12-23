@@ -80,13 +80,14 @@ fn heap(p: vec3<f32>, look: vec4<f32>) -> vec2<f32> {
     // (Swaying a little with height, or their sides are walls.)
     let sway = vec2(sin(p.y * 0.0011), cos(p.y * 0.0008 + 1.0)) * 520.0;
     let map = map_at((p.xz + sway) / MAP_TILE);
-    // Broken cloud leaves gaps till it's nearly overcast.
+    // Broken cloud leaves gaps till it's nearly overcast, and none where it
+    // pours.
     let c2 = look.x * look.x;
-    let m = clamp((map.r * 0.72 + map.a * 0.28 - (0.63 - 0.03 * look.x - 0.42 * c2 * c2)) * 3.6, 0.0, 1.0);
+    let m = clamp((map.r * 0.72 + map.a * 0.28 - (0.63 - 0.03 * look.x - 0.42 * c2 * c2 - 0.2 * look.y)) * 3.6, 0.0, 1.0);
     // Taller the further into a cluster and with the weather, in domes of
     // which some tower over the rest.
     let tower = map.a * (0.55 + 0.6 * smoothstep(0.3, 0.7, map.g));
-    let top = heap_height(look.z) * (1.0 - (1.0 - m) * (1.0 - m)) * (0.12 + 0.88 * tower);
+    let top = heap_height(look.z) * (1.0 - (1.0 - m) * (1.0 - m)) * mix(tower, 1.0, 0.12 + 0.2 * look.y);
     let under = (top - (p.y - CLOUD_BASE)) / CLOUD_SKIN;
     return vec2(min(under, m * 9.0), under);
 }

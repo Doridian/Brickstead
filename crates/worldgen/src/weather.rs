@@ -218,7 +218,7 @@ fn drifting(seed: u64, x: f64, z: f64, secs: f64) -> Look {
     let shield = air.shield * (0.3 + 0.7 * smoothstep(0.1, 0.7, moist));
     let core = air.core * smoothstep(0.1, 0.8, moist);
     // (Even over dry land a front has its cloud.)
-    let towers = air.towers * (0.35 + 0.65 * smoothstep(0.1, 0.6, moist));
+    let towers = air.towers * (0.55 + 0.45 * smoothstep(0.1, 0.6, moist));
     let steady = 0.75 * smoothstep(0.35, 0.85, shield).max(smoothstep(0.35, 0.85, core));
     // Showers now and then, where it's cloudy enough.
     let showers = 0.55
@@ -238,7 +238,9 @@ fn drifting(seed: u64, x: f64, z: f64, secs: f64) -> Look {
         .max(smoothstep(0.1, 0.6, towers))
         .max(0.12 + 0.86 * smoothstep(0.2, 0.7, shield))
         .max(smoothstep(0.1, 0.6, core))
-        .max(smoothstep(0.05, 0.5, grown));
+        .max(smoothstep(0.05, 0.5, grown))
+        // (It doesn't rain out of the blue.)
+        .max(smoothstep(-0.2, 0.45, rain) * smoothstep(0.0, 0.1, rain));
     let tower = (0.45 * fair)
         .max(smoothstep(0.1, 0.8, towers))
         .max(0.35 * shield)
