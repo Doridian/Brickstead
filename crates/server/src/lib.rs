@@ -26,7 +26,7 @@ use superbrick_common::region::{Backend, RegionError, RegionStore};
 use superbrick_common::section::BrickFlags;
 use superbrick_common::section::Section;
 use superbrick_common::shape::ShapeRegistry;
-use superbrick_common::weather::Weather;
+use superbrick_common::weather::{Forced, Weather};
 use superbrick_common::world::Brick;
 use superbrick_common::world::World;
 use superbrick_common::{compress, connect, kinetic};
@@ -60,6 +60,7 @@ use ahead::{Done, Job};
 use physics::Physics;
 
 mod flow;
+mod gusts;
 mod rotor;
 mod sun;
 
@@ -394,8 +395,7 @@ fn drives(
     (wheels, propellers)
 }
 
-/// Time of day when a server starts.
-const START_OF_DAY: f64 = 0.35;
+use superbrick_common::protocol::START_OF_DAY;
 
 /// Bricks out of the world, moving as one rigid body: they fell, or are a
 /// vehicle. They stay a body (asleep once at rest, and saved as one) until
@@ -583,8 +583,8 @@ pub struct Server {
     seed: u64,
     /// Added to the time of day by `/time`.
     day_shift: f64,
-    /// The weather forced everywhere by `/weather`, until a tick.
-    forced: Option<(Weather, u64)>,
+    /// The weather forced by `/weather`, until a tick.
+    forced: Option<(Forced, u64)>,
     reg: ShapeRegistry,
     wg: WorldGen,
     saves: Option<Box<dyn Saves>>,
@@ -766,7 +766,7 @@ impl Server {
             day_shift: clock.map_or(0.0, |c| c.day_shift),
             forced: clock
                 .and_then(|c| c.forced)
-                .map(|(w, left)| (w, clock.map_or(0, |c| c.ticks) + left)),
+                .map(|(w, left)| (w.into(), clock.map_or(0, |c| c.ticks) + left)),
             next_id: 0,
             constructs,
             constructs_unsaved: false,
@@ -1274,7 +1274,7 @@ impl Server {
         let reply = match (words.next(), words.next()) {
             (Some("help"), _) => {
                 self.clients[i].send(ServerMsg::Chat(
-                    "commands: /time [noon|midnight|dawn|dusk|0-1], /weather [clear|cloudy|rain|storm|snowstorm|sandstorm|firestorm], /find [desert|ocean|...], /pet [name|come|stay|free], /animal [duck|...], /who, /tp x y z (metres)".into()
+                    "commands: /time [noon|midnight|dawn|dusk|0-1], /weather [clear|cloudy|rain|storm|snowstorm|sandstorm|firestorm|tornado|hurricane], /find [desert|ocean|...], /pet [name|come|stay|free], /animal [duck|...], /who, /tp x y z (metres)".into()
                 ));
                 // (Nobody to run on one's own computer.)
                 if !op || self.clients[i].proven.is_none() {
@@ -1336,34 +1336,32 @@ impl Server {
                         _ => "it's quiet here, for down here".into(),
                     }
                 } else {
-                    let look = weather::at(
-                        self.seed,
-                        at.x,
-                        at.z,
-                        self.weather_secs(),
-                        self.forced.map(|f| f.0),
-                    );
-                    let snow = weather::snow(self.seed, at, self.forced.map(|f| f.0));
-                    let sand = weather::sand(
-                        self.seed,
-                        at.x,
-                        at.z,
-                        self.weather_secs(),
-                        self.forced.map(|f| f.0),
-                    );
-                    format!("the weather here is {}", look.kind(snow, sand).name())
+                    let (secs, forced) = (self.weather_secs(), self.forced.map(|f| f.0));
+                    weather::told(self.seed, at, secs, forced)
                 }
             }
             (Some("weather"), Some(kind)) => match Weather::by_name(kind) {
                 Some(w) => {
                     // Everywhere, for a while; then as it comes again.
-                    self.forced = Some((w, self.ticks + FORCED_SECS * TICK_HZ as u64));
+                    let at = self.clients[i].pos.unwrap_or_default();
+                    let forced = Forced {
+                        kind: w,
+                        x: at.x,
+                        z: at.z,
+                        since: self.weather_secs(),
+                    };
+                    let secs = match w {
+                        // (It takes a while to pass over.)
+                        Weather::Hurricane => 2 * FORCED_SECS,
+                        _ => FORCED_SECS,
+                    };
+                    self.forced = Some((forced, self.ticks + secs * TICK_HZ as u64));
                     self.send_weather();
                     self.chat(format!("{name} made the weather {kind} for a while"));
                     return;
                 }
                 None => {
-                    "usage: /weather [clear|cloudy|rain|storm|snowstorm|sandstorm|firestorm]".into()
+                    "usage: /weather [clear|cloudy|rain|storm|snowstorm|sandstorm|firestorm|tornado|hurricane]".into()
                 }
             },
             (Some(other), first) => {
@@ -1494,8 +1492,7 @@ impl Server {
     /// The weather clock, in seconds: it starts somewhere of the seed's
     /// choosing and runs with the ticks.
     fn weather_secs(&self) -> f64 {
-        (superbrick_worldgen::noise::mix(self.seed) % 100_000) as f64
-            + self.ticks as f64 / TICK_HZ as f64
+        weather::clock_start(self.seed) + self.ticks as f64 / TICK_HZ as f64
     }
 
     fn weather(&self) -> ServerMsg {
@@ -2291,6 +2288,7 @@ impl Server {
                 self.physics.hold(c.body);
             }
         }
+        self.blow();
         // What they could hit this tick: the world around each. Sleeping
         // ones too, while anything moves: taking the ground from under a
         // sleeping body wakes it, so it would never rest.
@@ -2734,7 +2732,9 @@ impl Server {
                 day_shift: self.day_shift,
                 forced: self
                     .forced
-                    .map(|(w, until)| (w, until.saturating_sub(self.ticks))),
+                    // (What's in one place is over by then.)
+                    .filter(|(w, _)| !w.kind.is_local())
+                    .map(|(w, until)| (w.kind, until.saturating_sub(self.ticks))),
             };
             let mut data = CLOCK_MAGIC.to_vec();
             data.extend(bitcode::encode(&clock));

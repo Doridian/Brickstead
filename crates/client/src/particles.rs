@@ -53,7 +53,7 @@ pub struct Vent {
     pub at: DVec3,
     pub radius: f64,
     pub underwater: bool,
-    /// How angry it is now (`peaks::fury`).
+    /// How angry it is now (`volcano::fury`).
     pub fury: f64,
 }
 
@@ -73,7 +73,7 @@ pub fn vents_near(seed: u64, cam: DVec3, secs: f64) -> Vec<Vent> {
             at: DVec3::new(v.x as f64, v.lava as f64, v.z as f64),
             radius: v.pool() as f64,
             underwater: v.underwater,
-            fury: crate::peaks::fury(v.x, v.z, secs) as f64,
+            fury: volcano::fury(v.x, v.z, secs) as f64,
         })
         .collect()
 }
@@ -450,9 +450,8 @@ impl Particles {
         dt: f64,
     ) {
         use superbrick_common::colour::Finish;
-        use superbrick_worldgen::weather::WIND;
         self.focus = Some(cam);
-        let way = DVec3::new(WIND.0, 0.0, WIND.1).normalize();
+        let way = tops.way();
         self.wind = way * (40.0 + 800.0 * hard);
         let brick = |at: DVec3, deep: i64| {
             let min = at.floor().as_i64vec3();

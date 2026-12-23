@@ -163,8 +163,7 @@ struct Globals {
     weather: [f32; 4],
     over: [f32; 4],
     cloud_cam: [f32; 4],
-    grid: [f32; 4],
-    cells: [[f32; 4]; crate::weather::GRID * crate::weather::GRID],
+    rain: [f32; 4],
     precip: [f32; 4],
     fall: [f32; 4],
     roofs: [f32; 4],
@@ -1574,6 +1573,7 @@ impl Renderer {
     /// studs far off, and hot air.
     pub fn set_light(&mut self, on: bool) {
         self.light = on;
+        self.clouds.set_light(on);
     }
 
     /// Whether what's far off is a little soft.
@@ -2337,8 +2337,7 @@ impl Renderer {
             weather: [0.0; 4],
             over: above_water.extend(0.0).to_array(),
             cloud_cam: [0.0; 4],
-            grid: [0.0; 4],
-            cells: [[0.0; 4]; crate::weather::GRID * crate::weather::GRID],
+            rain: [0.0; 4],
             precip: [0.0; 4],
             fall: [0.0; 4],
             roofs: [0.0; 4],
@@ -3403,7 +3402,7 @@ impl Renderer {
     /// Fill in the weather's globals for a camera at `cam`.
     fn weather_globals(&self, g: &mut Globals, w: &crate::weather::View, cam: DVec3) {
         use crate::sky_gpu::{PRECIP_BOX, RAIN_SPEED};
-        use crate::weather::{GRID, GRID_STEP, ROOF_CELL, ROOF_CELLS};
+        use crate::weather::{ROOF_CELL, ROOF_CELLS};
         let [cover, rain, snow, _] = w.here;
         g.weather = [cover, rain, snow, w.lightning.light];
         // (Wraps where the flakes' swaying does.)
@@ -3419,9 +3418,6 @@ impl Renderer {
             thick
         };
         g.wet = [w.wet, thick, w.blizzard, w.grit as u8 as f32];
-        let o = w.grid_origin - cam;
-        g.grid = [o.x as f32, o.z as f32, GRID_STEP as f32, GRID as f32];
-        g.cells = w.grid;
         let wrap = |v: f64, k: usize| v.rem_euclid(PRECIP_BOX[k]) as f32;
         g.precip = [
             wrap(cam.x, 0),
@@ -3429,11 +3425,12 @@ impl Renderer {
             wrap(cam.z, 2),
             wrap(w.snowed[2], 2),
         ];
-        let wind = superbrick_worldgen::weather::WIND.0 * w.secs;
+        let ([x, z], z_gone) = (w.wind, wrap(w.rained[1], 2));
+        g.rain = [x, z, z_gone, crate::weather::wind(w)];
         g.fall = [
             wrap(RAIN_SPEED * w.secs, 1),
             wrap(w.snowed[0], 1),
-            wrap(wind, 0),
+            wrap(w.rained[0], 0),
             wrap(w.snowed[1], 0),
         ];
         let r = self.roofs_origin - cam;

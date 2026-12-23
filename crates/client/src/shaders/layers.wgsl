@@ -3,7 +3,8 @@
 
 struct Layers {
     // xz: the camera in the heaps' field, drifted with the wind (wraps).
-    // y: how high over their base the tallest reach.
+    // y: how high over their base the tallest reach. w: 1 when they're to
+    // cost little.
     field: vec4<f32>,
     // The camera (x, z) in the cirrus' field, then in the puffs'.
     high: vec4<f32>,
@@ -29,6 +30,17 @@ struct Layers {
     moods: array<vec4<f32>, 6>,
     // Lightning in the clouds: where (camera-relative) and how bright.
     flashes: array<vec4<f32>, 4>,
+    // The way the wind goes up there (x, z, a unit long). z: how much of an
+    // omen of a tornado there is. w: how many tornadoes there are.
+    air: vec4<f32>,
+    // xy: how far (units) into the air's map the camera is.
+    map: vec4<f32>,
+    // Tornadoes: the middle of the foot (camera-relative), and how wide it
+    // is there.
+    twisters: array<vec4<f32>, 2>,
+    // How far (x, z) their tops lean, how far down they've come (0 to 1),
+    // and how far they've turned (radians); less than 0 over water, by 100.
+    twists: array<vec4<f32>, 2>,
 };
 @group(2) @binding(3) var<uniform> layers: Layers;
 
@@ -57,9 +69,9 @@ fn scene_far(clip: vec2<f32>, d: f32) -> f32 {
     return min(length(p.xyz / p.w), 0.5 * SKY_FAR);
 }
 
-// How high over their base heaps reach where the sky's this covered.
-fn heap_height(cover: f32) -> f32 {
-    return mix(5000.0, 15000.0, smoothstep(0.1, 1.0, cover));
+// How high over their base heaps reach where they `tower` so.
+fn heap_height(tower: f32) -> f32 {
+    return mix(4500.0, 16500.0, tower);
 }
 
 fn sun_colour() -> vec3<f32> {

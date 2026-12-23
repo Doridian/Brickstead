@@ -283,6 +283,8 @@ pub struct Gear {
     latched: bool,
     /// Sideways speed kept after letting go (units a second).
     pub momentum: DVec3,
+    /// How the air there moves (units a second).
+    pub air: DVec3,
     climb: Option<picks::Climb>,
     mantle: Option<Mantle>,
     hook: Option<hook::Hook>,
@@ -561,6 +563,20 @@ impl Gear {
     /// back from the wall, to see what one's doing.
     pub fn swayed(&self) -> DVec3 {
         self.swayed
+    }
+
+    /// Whether a glider's spread.
+    pub fn glides(&self) -> bool {
+        self.glide.is_some()
+    }
+
+    /// What a glider hears of the air: it going by, and going up under it,
+    /// which is how rising air is found.
+    pub fn ambience(&self, mix: &mut crate::sound::Mix) {
+        use crate::sound::Ambience;
+        let wind = &mut mix[Ambience::Wind as usize];
+        *wind = wind.max(0.9 * self.rush());
+        mix[Ambience::Breeze as usize] += self.glide.as_ref().map_or(0.0, |g| g.lifted());
     }
 
     /// How loud the air is that a wing goes through, 0 to 1.

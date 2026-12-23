@@ -13,17 +13,17 @@
 //! [`UNITS_PER_METRE`] lattice units (10 studs), which keeps bricks at a
 //! size its default tolerances suit.
 
+mod gusts;
 use std::collections::{HashMap, HashSet};
 
 use glam::{DQuat, DVec2, DVec3, I64Vec3, Quat, Vec3};
 use rapier3d::prelude::*;
 use superbrick_common::lattice::WorldBox;
-use superbrick_common::protocol::Push;
-use superbrick_common::protocol::ServerMsg;
+use superbrick_common::protocol::{Push, ServerMsg};
 use superbrick_common::quick::Map;
 use superbrick_common::shape::ShapeRegistry;
 use superbrick_common::water::Fluid;
-use superbrick_common::weather::Weather;
+use superbrick_common::weather::Forced;
 use superbrick_common::world::{Brick, BrickKey, World};
 use superbrick_worldgen::SEA_LEVEL;
 use superbrick_worldgen::swell::{self, Sea};
@@ -216,7 +216,7 @@ pub struct Physics {
     shares: std::cell::RefCell<Shares>,
     /// The swell: the world's seed, the weather clock (seconds) at this
     /// tick and the weather forced, if any; and the clock at this substep.
-    sea: Option<(u64, f64, Option<Weather>)>,
+    sea: Option<(u64, f64, Option<Forced>)>,
     now: f64,
     /// Bodies in the water at the last substep: they're kept awake.
     afloat: HashSet<RigidBodyHandle>,
@@ -362,7 +362,7 @@ impl Physics {
 
     /// The swell for the next step: the world's `seed`, the weather clock
     /// (`secs`) and the weather `forced`, if any.
-    pub fn set_sea(&mut self, seed: u64, secs: f64, forced: Option<Weather>) {
+    pub fn set_sea(&mut self, seed: u64, secs: f64, forced: Option<Forced>) {
         self.sea = Some((seed, secs, forced));
     }
 

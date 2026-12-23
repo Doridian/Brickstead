@@ -163,6 +163,8 @@ pub struct FlyController {
     fall: f64,
     /// How fast, and where to, something's sent us off (`shove`).
     thrown: DVec3,
+    /// How the air there moves (units a second): on foot only a tornado's.
+    pub air: DVec3,
     on_ground: bool,
     /// How far over the player's own height the view still is after a step
     /// down (or under it, after one up), and how long since the ground was
@@ -226,6 +228,7 @@ impl Default for FlyController {
             walking: false,
             fall: 0.0,
             thrown: DVec3::ZERO,
+            air: DVec3::ZERO,
             on_ground: false,
             lag: 0.0,
             aloft: 0.0,
@@ -553,6 +556,36 @@ impl FlyController {
         self.on_ground = false;
     }
 
+    /// Feel how the air moves at `at`, `day` days on: all of it on a
+    /// glider, and on foot only a tornado's.
+    pub fn feel(
+        &mut self,
+        weather: &crate::weather::WeatherState,
+        at: DVec3,
+        day: f64,
+        clock: Option<crate::weather::Clock>,
+    ) {
+        self.air = clock.map_or(DVec3::ZERO, |clock| match self.gear.glides() {
+            true => weather.air(at, day.rem_euclid(1.0), clock),
+            false => weather.drags(at, clock),
+        });
+    }
+
+    /// How far (level) a tornado's wind (`air`) drags us in `dt` seconds; and
+    /// close by it lifts us off our feet. A lesser wind we lean into.
+    fn dragged(&mut self, dt: f64) -> DVec3 {
+        const HOLDS: f64 = 550.0;
+        let hard = (self.air.length() - HOLDS).max(0.0) / self.air.length().max(1.0);
+        if hard <= 0.0 {
+            return DVec3::ZERO;
+        }
+        if self.air.y > 700.0 && self.fall < 0.5 * self.air.y {
+            self.fall += 2.6 * self.air.y * dt;
+            self.on_ground = false;
+        }
+        self.air.with_y(0.0) * (0.4 * hard * dt)
+    }
+
     /// How far (level) that takes us in `dt` seconds. It wears off, sooner
     /// with our feet on the ground, or in the water.
     fn thrown(&mut self, dt: f64, wet: bool) -> DVec3 {
@@ -638,6 +671,7 @@ impl FlyController {
         let went = self.went;
         // (Not while there's no room to stand up and use it.)
         let by_tool = if self.posture == Posture::Standing {
+            self.gear.air = self.air;
             self.gear.carry(t, &mut carried, &held.wants, went, dt)
         } else {
             self.gear.wait();
@@ -692,6 +726,7 @@ impl FlyController {
             self.gear.momentum = DVec3::ZERO;
         }
         step += self.thrown(dt, wet);
+        step += self.dragged(dt);
         let mut climbed = 0.0;
         let (mut moved, blocked, by) = physics::sweep_by(t, body, step);
         // (Against a wall, that's the end of being thrown.)

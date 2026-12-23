@@ -1085,3 +1085,42 @@ fn every_tool_is_a_piece_and_says_how_it_works() {
     }
     assert_eq!(Tool::of("brick_2x4"), None);
 }
+
+#[test]
+fn a_glider_rises_with_the_air_and_goes_with_the_wind() {
+    let after = |air: DVec3| {
+        let mut s = gliding();
+        let from = s.at();
+        for _ in 0..(4.0 / FRAME as f64) as usize {
+            s.fly.air = air;
+            s.go(FRAME as f64);
+        }
+        s.at() - from
+    };
+    let (still, up) = (after(DVec3::ZERO), after(DVec3::Y * 220.0));
+    assert!(still.y < 0.0 && up.y > 300.0, "{still} {up}");
+    // Down again where it sinks, and along with a wind.
+    assert!(after(DVec3::Y * -80.0).y < still.y - 100.0);
+    assert!((after(DVec3::X * 400.0) - still).x > 300.0);
+    // Not even a tornado throws one through the sky without end.
+    let wild = after(DVec3::new(9000.0, 9000.0, 0.0));
+    assert!(wild.length() < 4.0 * 2500.0, "{wild}");
+}
+
+#[test]
+fn a_tornado_drags_one_along_and_a_breeze_does_not() {
+    let after = |air: DVec3| {
+        let mut s = gliding();
+        s.fly.gear = Default::default();
+        s.fly.walking = true;
+        let from = s.at();
+        for _ in 0..60 {
+            s.fly.air = air;
+            s.go(FRAME as f64);
+        }
+        s.at() - from
+    };
+    let still = after(DVec3::ZERO);
+    assert!((after(DVec3::X * 400.0) - still).length() < 1.0);
+    assert!((after(DVec3::X * 2000.0) - still).x > 100.0);
+}

@@ -337,6 +337,7 @@ mod tests {
             thick: 0.9,
             fury: 1.0,
             tall: 14_000.0,
+            way: (1.0, 0.0),
         }
     }
 

@@ -1,10 +1,10 @@
 // Clouds, at half the scene's size, after the opaque scene: each pixel
 // marches its ray through the heaped clouds up to whatever the depth buffer
 // says is in the way, adding up cloud lit by the sun through the cloud
-// before it and by the sky. How cloudy it is comes from the weather grid
-// (weather.rs), so fronts and storms have edges you can see coming, and
-// under its rainy parts rain hangs in the air as grey curtains. Over the
-// heaps lie two thin sheets, each drifting its own way: rows of small puffs,
+// before it and by the sky. How cloudy it is comes from the map of the
+// weather (airmap.rs), so fronts and storms have edges you can see coming,
+// and under its rainy parts rain hangs in the air as grey curtains. Over the
+// heaps lie the veil that comes before a warm front, and two thin sheets, each drifting its own way: rows of small puffs,
 // and cirrus. Smooth caps stand over mountain tops (peaks.rs). From the sky
 // islands the galaxy's dust and the aurora are drawn here too, being soft.
 // clouds_blend.wgsl lays it over the scene. Prefixed with common.wgsl,
@@ -17,6 +17,13 @@
 @group(2) @binding(1) var noise_sampler: sampler;
 // Tiled in 3D: r billows, g finer billows, b smooth noise.
 @group(2) @binding(2) var puff_tex: texture_3d<f32>;
+// The weather round about: r cloud cover, g rain, b how high it towers, a
+// the high veil.
+@group(2) @binding(4) var air_tex: texture_2d<f32>;
+
+// Points along the map's side, and units between them (airmap.rs).
+const AIR_SIDE = 64.0;
+const AIR_STEP = 4000.0;
 
 // Where the heaps' flat undersides are, world units.
 const CLOUD_BASE = 5200.0;
@@ -26,6 +33,7 @@ const PUFF_TILE = 8000.0;
 // How far clouds are drawn, and the most steps a march takes.
 const CLOUD_FAR = 110000.0;
 const CLOUD_STEPS = 72;
+const FEW_STEPS = 44;
 // Extinction per unit at density 1.
 const CLOUD_SIGMA = 0.0045;
 // Units over which a heap thickens inwards from its edge.
@@ -34,7 +42,7 @@ const CLOUD_SKIN = 1500.0;
 const PUFFS_AT = 21500.0;
 const CIRRUS_AT = 28000.0;
 // How far rain curtains reach, and their haze per unit in full rain.
-const RAIN_FAR = 60000.0;
+const RAIN_FAR = 100000.0;
 const RAIN_HAZE = 0.000035;
 
 struct CloudOut {
@@ -49,16 +57,12 @@ fn vs_main(@builtin(vertex_index) i: u32) -> CloudOut {
     return CloudOut(vec4(clip, 0.0, 1.0), clip);
 }
 
-// The weather grid's look at camera-relative `rel` (x, z), bilinear.
+// The weather at camera-relative `rel` (x, z), off the map.
 fn look_at(rel: vec2<f32>) -> vec4<f32> {
-    let n = i32(g.grid.w);
-    let c = clamp((rel - g.grid.xy) / g.grid.z, vec2(0.0), vec2(f32(n - 1)));
-    let i0 = vec2<i32>(floor(c));
-    let i1 = min(i0 + 1, vec2(n - 1));
-    let f = c - vec2<f32>(i0);
-    let a = mix(g.cells[i0.y * n + i0.x], g.cells[i0.y * n + i1.x], f.x);
-    let b = mix(g.cells[i1.y * n + i0.x], g.cells[i1.y * n + i1.x], f.x);
-    return mix(a, b, f.y);
+    let uv = ((rel + layers.map.xy) / AIR_STEP + 0.5) / AIR_SIDE;
+    // (Its edge goes on for ever.)
+    let half = 0.5 / AIR_SIDE;
+    return textureSampleLevel(air_tex, noise_sampler, clamp(uv, vec2(half), vec2(1.0 - half)), 0.0);
 }
 
 fn map_at(uv: vec2<f32>) -> vec4<f32> {
@@ -76,13 +80,14 @@ fn heap(p: vec3<f32>, look: vec4<f32>) -> vec2<f32> {
     // (Swaying a little with height, or their sides are walls.)
     let sway = vec2(sin(p.y * 0.0011), cos(p.y * 0.0008 + 1.0)) * 520.0;
     let map = map_at((p.xz + sway) / MAP_TILE);
-    // Broken cloud leaves gaps till it's nearly overcast.
+    // Broken cloud leaves gaps till it's nearly overcast, and none where it
+    // pours.
     let c2 = look.x * look.x;
-    let m = clamp((map.r * 0.72 + map.a * 0.28 - (0.63 - 0.03 * look.x - 0.42 * c2 * c2)) * 3.6, 0.0, 1.0);
+    let m = clamp((map.r * 0.72 + map.a * 0.28 - (0.63 - 0.03 * look.x - 0.42 * c2 * c2 - 0.2 * look.y)) * 3.6, 0.0, 1.0);
     // Taller the further into a cluster and with the weather, in domes of
     // which some tower over the rest.
     let tower = map.a * (0.55 + 0.6 * smoothstep(0.3, 0.7, map.g));
-    let top = heap_height(look.x) * (1.0 - (1.0 - m) * (1.0 - m)) * (0.12 + 0.88 * tower);
+    let top = heap_height(look.z) * (1.0 - (1.0 - m) * (1.0 - m)) * mix(tower, 1.0, 0.12 + 0.2 * look.y);
     let under = (top - (p.y - CLOUD_BASE)) / CLOUD_SKIN;
     return vec2(min(under, m * 9.0), under);
 }
@@ -145,6 +150,11 @@ fn light_along(dir: vec3<f32>) -> Light {
     out.ahead = 0.72 * sends(c, -0.12) + 0.28 * min(sends(c, 0.68), 5.0);
     out.haze = haze_colour(dir);
     out.sky = mix(g.sky.rgb, out.haze, 0.35) * 0.62 + vec3(0.07) * g.sun.w + vec3(0.7, 0.75, 1.0) * 0.3 * g.weather.w;
+    // Green under a storm that may have a tornado.
+    let green = mix(vec3(1.0), vec3(0.66, 0.84, 0.66), layers.air.z);
+    out.sky *= green * mix(1.0, 0.75, layers.air.z);
+    out.colour *= mix(1.0, 0.5, layers.air.z);
+    out.haze *= mix(vec3(1.0), green, 0.5);
     return out;
 }
 
@@ -178,17 +188,18 @@ fn lost(t: f32) -> f32 {
     return 1.0 - exp(-t * g.sky.w * mix(0.7, 0.28, g.weather.y));
 }
 
-// Cloud between `p` and the light, in optical depths: five looks, each
-// further than the last.
+// Cloud between `p` and the light, in optical depths: five looks (or three),
+// each further than the last.
 fn shade_at(p: vec3<f32>, to: vec3<f32>, look: vec4<f32>) -> f32 {
     var sum = 0.0;
     var at = 0.0;
-    var len = 260.0;
-    for (var k = 0; k < 5; k++) {
+    let few = layers.field.w > 0.5;
+    var len = select(260.0, 420.0, few);
+    for (var k = 0; k < select(5, 3, few); k++) {
         let q = p + to * (at + 0.5 * len);
         sum += density(q, heap(q, look).x, false) * len;
         at += len;
-        len *= 1.9;
+        len *= select(1.9, 2.7, few);
     }
     return sum * CLOUD_SIGMA;
 }
@@ -221,7 +232,8 @@ fn heaps(dir: vec3<f32>, scene: f32, jitter: f32, light: Light) -> Laid {
     var seen = 0.0;
     // How far the last step went through the open.
     var leapt = 0.0;
-    for (var i = 0; i < CLOUD_STEPS; i++) {
+    let steps = select(CLOUD_STEPS, FEW_STEPS, layers.field.w > 0.5);
+    for (var i = 0; i < steps; i++) {
         if t >= t1 {
             break;
         }
@@ -254,7 +266,7 @@ fn heaps(dir: vec3<f32>, scene: f32, jitter: f32, light: Light) -> Laid {
             let open = exp(-max(inside.y, 0.0) * 0.55);
             let sky = light.sky * (0.34 + 0.6 * open + 0.26 * smoothstep(0.05, 0.6, h));
             // Rain clouds are dark underneath.
-            let under = look.y * (1.0 - smoothstep(0.0, 0.9, h));
+            let under = max(look.y, layers.air.z * look.z) * (1.0 - smoothstep(0.0, 0.9, h));
             // Cloud's never as even as its edge would have it: rolls on a
             // storm's underside, and something to see from within.
             let q = p / PUFF_TILE;
@@ -297,6 +309,32 @@ fn meets(dir: vec3<f32>, y: f32, scene: f32) -> vec2<f32> {
     // (From the sky islands the heaps under them are what's to see.)
     let faint = 1.0 - 0.65 * g.realm.x;
     return vec2(t, faint * (1.0 - smoothstep(90000.0, 190000.0, t)) * smoothstep(0.015, 0.09, abs(dir.y)));
+}
+
+// The veil that comes before a warm front: a wide grey sheet, first only
+// streaks of it, and then all the sky, with the sun a pale spot in it.
+const VEIL_AT = 18500.0;
+
+fn veil(dir: vec3<f32>, scene: f32, light: Light) -> Laid {
+    let m = meets(dir, VEIL_AT, scene);
+    if m.y <= 0.0 {
+        return Laid(vec3(0.0), 1.0);
+    }
+    let rel = dir.xz * m.x;
+    let much = look_at(rel).w;
+    if much <= 0.004 {
+        return Laid(vec3(0.0), 1.0);
+    }
+    let p = (layers.field.xz + rel) / MAP_TILE;
+    let map = map_at(p * 1.5);
+    let fibres = map_at(vec2(p.x * 2.0 + p.y, p.y * 7.0 - p.x * 2.0)).b;
+    let uneven = 0.6 * map.g + 0.4 * fibres;
+    let d = smoothstep(0.75 - 0.95 * much, 1.25 - 0.75 * much, uneven) * m.y;
+    // (What's thin shines, and what's thick is grey.)
+    let through = light.colour * (0.62 + 0.5 * light.ahead) * mix(0.8, 0.2, d);
+    let col = through + light.sky * (0.65 + 0.35 * uneven);
+    let a = 0.94 * d;
+    return Laid(a * mix(col, light.haze, lost(m.x) * 0.8), 1.0 - a);
 }
 
 // Rows of small puffs, in patches.
@@ -353,8 +391,9 @@ fn caps(dir: vec3<f32>, scene: f32, jitter: f32, light: Light) -> Laid {
         let at = layers.caps[i];
         let size = layers.sizes[i];
         // Stretched to a unit ball round the lot, longer across the wind.
-        let turn = vec2(WIND_ACROSS.x * dir.x + WIND_ACROSS.y * dir.z, WIND_ACROSS.x * dir.z - WIND_ACROSS.y * dir.x);
-        let to = vec2(WIND_ACROSS.x * at.x + WIND_ACROSS.y * at.z, WIND_ACROSS.x * at.z - WIND_ACROSS.y * at.x);
+        let across = wind_across();
+        let turn = vec2(across.x * dir.x + across.y * dir.z, across.x * dir.z - across.y * dir.x);
+        let to = vec2(across.x * at.x + across.y * at.z, across.x * at.z - across.y * at.x);
         let reach = vec3(size.x, size.y, size.x * 0.62);
         let d = vec3(turn.x, dir.y, turn.y) / reach;
         let o = -vec3(to.x, at.y, to.y) / reach;
@@ -395,7 +434,7 @@ fn caps(dir: vec3<f32>, scene: f32, jitter: f32, light: Light) -> Laid {
 // off by the wind, the more the higher (`Plume::middle` in peaks.rs).
 fn plume_middle(h: f32, tall: f32) -> vec2<f32> {
     let u = h / tall;
-    return vec2(WIND_ACROSS.y, -WIND_ACROSS.x) * tall * (0.12 * u + 0.62 * u * u);
+    return layers.air.xy * tall * (0.12 * u + 0.62 * u * u);
 }
 
 // Smoke standing over volcanoes: billows rolling up out of the crater,
@@ -488,8 +527,97 @@ fn plumes(dir: vec3<f32>, scene: f32, jitter: f32, light: Light) -> Laid {
     return out;
 }
 
-// Across the wind (x, z): `weather::WIND` turned a quarter, a unit long.
-const WIND_ACROSS = vec2(-0.327, 0.945);
+// Across the wind (x, z): that turned a quarter.
+fn wind_across() -> vec2<f32> {
+    return vec2(-layers.air.y, layers.air.x);
+}
+
+// Tornadoes: a funnel let down out of the clouds, turning, and round its
+// foot the dust (or spray) it throws up.
+const FUNNEL_STEPS = 44;
+const FUNNEL_WIDE = 2700.0;
+
+fn funnels(dir: vec3<f32>, scene: f32, jitter: f32, light: Light) -> Laid {
+    var out = Laid(vec3(0.0), 1.0);
+    for (var i = 0; i < i32(layers.air.w); i++) {
+        let foot = layers.twisters[i];
+        let twist = layers.twists[i];
+        let wide = foot.w;
+        let down = twist.z;
+        let tall = CLOUD_BASE + 900.0 - g.cloud_cam.y - foot.y;
+        // An upright pillar round all of it.
+        let mid = foot.xz + 0.4 * twist.xy;
+        let a = max(dot(dir.xz, dir.xz), 1e-6);
+        let b = dot(mid, dir.xz);
+        let disc = b * b - a * (dot(mid, mid) - FUNNEL_WIDE * FUNNEL_WIDE);
+        if disc <= 0.0 {
+            continue;
+        }
+        var t0 = max((b - sqrt(disc)) / a, 0.0);
+        var t1 = min((b + sqrt(disc)) / a, scene);
+        if abs(dir.y) > 1e-4 {
+            let ta = foot.y / dir.y;
+            let tb = (foot.y + tall) / dir.y;
+            t0 = max(t0, min(ta, tb));
+            t1 = min(t1, max(ta, tb));
+        }
+        if t1 <= t0 {
+            continue;
+        }
+        let water = twist.w < -10.0;
+        let turned = select(twist.w, twist.w + 100.0, water);
+        // (Dust is what the land's made of; spray's white.)
+        let dirt = select(vec3(0.46, 0.36, 0.26), vec3(0.75, 0.8, 0.84), water);
+        let step = (t1 - t0) / f32(FUNNEL_STEPS);
+        var laid = Laid(vec3(0.0), 1.0);
+        var gone = 0.0;
+        for (var k = 0; k < FUNNEL_STEPS; k++) {
+            let t = t0 + (f32(k) + jitter) * step;
+            let q = dir * t - foot.xyz;
+            let u = clamp(q.y / tall, 0.0, 1.0);
+            let kink = vec2(sin(u * 7.0 + turned * 0.5), cos(u * 5.0)) * 90.0 * u * (1.0 - u) * 4.0;
+            let off = q.xz - twist.xy * u * u - kink;
+            let r = length(off);
+            // Narrow by the ground, and wide where it goes into the cloud.
+            let tip = 1.0 - down * 1.05;
+            let ends = smoothstep(tip, tip + 0.22, u);
+            let funnel = wide * (0.6 + 1.3 * u + 3.4 * u * u * u * u * u) * ends;
+            // Wound round it, and turning: whole turns between one frame's
+            // `turned` and the next lap's.
+            let swirl = turned + 5.0 * u - 1.6 * log(max(r, 40.0) / wide);
+            let c = cos(swirl);
+            let s = sin(swirl);
+            let turn = vec2(c * off.x + s * off.y, c * off.y - s * off.x);
+            let n = puff_at(vec3(turn.x / 2100.0, q.y / 3600.0 - layers.sun_at.w * 2.0, turn.y / 2100.0)).r - 0.5;
+            let core = smoothstep(1.12, 0.62, r / max(funnel, 1.0) + 0.75 * n) * smoothstep(0.0, 0.1, ends);
+            // The dust stands in a skirt round its foot, lower further out.
+            let skirt = 3.6 * wide + 350.0;
+            let high = (260.0 + 750.0 * (1.0 - smoothstep(0.0, skirt, r))) * (0.7 + 1.5 * n);
+            let dust = smoothstep(high, 0.35 * high, q.y) * smoothstep(skirt, 0.45 * skirt, r * (1.0 + 0.7 * n))
+                * smoothstep(0.55, 1.0, down) * 0.8;
+            let d = max(core, dust);
+            if d <= 0.004 {
+                continue;
+            }
+            let cut = 1.0 - exp(-d * step * mix(0.013, 0.0065, dust / d));
+            let side = dot(vec3(off.x, 0.2 * r, off.y) / max(r, 1.0), light.to);
+            let lit = light.colour * (0.32 + 0.3 * side) + light.sky * (0.62 + 0.9 * n);
+            let own = mix(vec3(0.34, 0.35, 0.37), dirt, dust / (dust + core));
+            laid.col += laid.trans * cut * (own * lit + 0.6 * lit_up(dir * t));
+            gone += laid.trans * cut * t;
+            laid.trans *= 1.0 - cut;
+            if laid.trans < 0.02 {
+                break;
+            }
+        }
+        let seen = 1.0 - laid.trans;
+        if seen > 0.0 {
+            laid.col = mix(laid.col, light.haze * seen, lost(gone / seen));
+        }
+        out = over(out, laid);
+    }
+    return out;
+}
 
 // The lenses at `q` in a cap's unit ball: how thick, and how lit from over
 // it.
@@ -535,12 +663,22 @@ fn curtains(dir: vec3<f32>, scene: f32, jitter: f32, light: Light) -> Laid {
     if below <= start {
         return Laid(vec3(0.0), 1.0);
     }
+    // (Often enough not to miss a squall that's narrow.)
+    let looks = select(12, 6, layers.field.w > 0.5);
     var haze = 0.0;
-    for (var i = 0; i < 6; i++) {
-        let t = mix(start, below, (f32(i) + jitter) / 6.0);
-        haze += look_at((dir * t).xz).y * smoothstep(1500.0, 5000.0, t);
+    for (var i = 0; i < looks; i++) {
+        let t = mix(start, below, (f32(i) + jitter) / f32(looks));
+        let rel = dir * t;
+        let rain = look_at(rel.xz).y;
+        if rain > 0.0 {
+            // Heavier here than there, in shafts, and slanting.
+            let down = CLOUD_BASE - (g.cloud_cam.y + rel.y);
+            let at = layers.field.xz + rel.xz + g.rain.xy * down / 850.0;
+            let shafts = 0.35 + 1.3 * map_at(at * 5.0 / MAP_TILE).r;
+            haze += rain * shafts * smoothstep(1500.0, 5000.0, t);
+        }
     }
-    let a = 1.0 - exp(-haze / 6.0 * (below - start) * RAIN_HAZE);
+    let a = 1.0 - exp(-haze / f32(looks) * (below - start) * RAIN_HAZE);
     // (In a fog all but the nearest is lost.)
     let fog = (1.0 - exp(-0.25 * below * g.sky.w)) * smoothstep(0.0, 0.4, layers.glide.w);
     return Laid(a * mix(light.sky * 0.8, light.haze, fog), 1.0 - a);
@@ -878,18 +1016,21 @@ fn fs_main(in: CloudOut) -> Found {
     if g.realm.x > 0.0 {
         out = over(out, drifts(dir, scene, jitter, light));
     }
-    let low = over(plumes(dir, scene, jitter, light), caps(dir, scene, jitter, light));
+    var low = over(plumes(dir, scene, jitter, light), caps(dir, scene, jitter, light));
+    if layers.air.w > 0.0 {
+        low = over(funnels(dir, scene, jitter, light), low);
+    }
     if g.cloud_cam.y < CLOUD_BASE {
         out = over(out, low);
     }
     if !up {
-        out = over(out, over(cirrus(dir, scene, light), puffs(dir, scene, light)));
+        out = over(out, over(cirrus(dir, scene, light), over(puffs(dir, scene, light), veil(dir, scene, light))));
     }
     if out.trans > 0.01 {
         out = over(out, heaps(dir, scene, jitter, light));
     }
     if up && out.trans > 0.01 {
-        out = over(out, over(puffs(dir, scene, light), cirrus(dir, scene, light)));
+        out = over(out, over(veil(dir, scene, light), over(puffs(dir, scene, light), cirrus(dir, scene, light))));
     }
     if g.cloud_cam.y >= CLOUD_BASE {
         out = over(out, low);

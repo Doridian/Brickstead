@@ -61,11 +61,10 @@ struct Globals {
     // wind that drives snow (units a second). w: seconds, which wrap at 40
     // pi.
     cloud_cam: vec4<f32>,
-    // The weather grid: first point (camera-relative x, z), units between
-    // points, points along a side.
-    grid: vec4<f32>,
-    // Its looks: cover, rain, snow, storm.
-    cells: array<vec4<f32>, 64>,
+    // xy: the wind by the ground that drives the rain (x, z, units a
+    // second). z: how far rain has drifted along z (wrapped to its box). w:
+    // how hard it blows, in gusts, 0 to 1.
+    rain: vec4<f32>,
     // The camera's position wrapped to the rain's box. w: how far snow
     // has drifted along z (wrapped to it).
     precip: vec4<f32>,

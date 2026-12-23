@@ -68,7 +68,9 @@ pub fn roughness(seed: u64, x: f64, z: f64) -> f64 {
 /// `look`: a slow heave when it's fair, over a metre in a storm.
 fn heave(look: Look) -> f64 {
     let l = |v: f32| v.clamp(0.0, 1.0) as f64;
-    12.0 + 8.0 * l(look.cover) + 25.0 * l(look.rain) + 95.0 * l(look.storm)
+    // (A hurricane's wind raises the highest of all.)
+    let gale = ((look.blows() as f64 - 800.0) / 1200.0).clamp(0.0, 1.0);
+    12.0 + 8.0 * l(look.cover) + 25.0 * l(look.rain) + 95.0 * l(look.storm) + 12.0 * gale
 }
 
 impl Sea {
@@ -99,10 +101,36 @@ impl Sea {
     /// `look` (seed for the waters' roughness).
     pub fn at(seed: u64, x: f64, z: f64, look: Look) -> Self {
         let vast = crate::biome::vastness(seed, x, z);
-        Self::rough(
+        let mut sea = Self::rough(
             strength(look, roughness(seed, x, z)),
             if vast > 0.0 { vast * heave(look) } else { 0.0 },
-        )
+        );
+        sea.lean(look.wind);
+        sea
+    }
+
+    /// Of the waves the wind raises, those that go its way are higher, and
+    /// the others lower, all as high together. (Their ways are fixed: far
+    /// from the world's origin they'd race about if those turned.)
+    fn lean(&mut self, [wx, wz]: [f32; 2]) {
+        let (wx, wz) = (wx as f64, wz as f64);
+        let blows = (wx * wx + wz * wz).sqrt() + 60.0;
+        let (mut was, mut is) = (0.0, 0.0);
+        let mut by = [1.0; COUNT];
+        for (i, &(_, length, wind_waves, _)) in WAVES.iter().enumerate() {
+            if wind_waves > 0.0 {
+                let kl = std::f64::consts::TAU / length;
+                let along = (self.k[i].0 * wx + self.k[i].1 * wz) / (kl * blows);
+                by[i] = 0.62 + 0.38 * along;
+                was += self.amp[i];
+                is += self.amp[i] * by[i];
+            }
+        }
+        for (i, by) in by.into_iter().enumerate() {
+            if WAVES[i].2 > 0.0 && is > 0.0 {
+                self.amp[i] *= by * was / is;
+            }
+        }
     }
 
     /// Each wave's phase at (x, z) at `secs`, wrapped to a turn.
