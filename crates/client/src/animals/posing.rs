@@ -8,6 +8,9 @@ use superbrick_common::shape::Colour;
 use super::*;
 use crate::avatar::Model;
 
+/// How large those in one piece are meshed: a stag wouldn't fit whole.
+const WHOLE: f64 = 0.5;
+
 impl Animal {
     /// All of it as one of the `models`, if it's doing what those show.
     pub(super) fn stiff(&self, models: [usize; 2]) -> Option<Placed> {
@@ -23,6 +26,7 @@ impl Animal {
         let turn = DQuat::from_rotation_y(self.yaw) * DQuat::from_rotation_x(self.lean);
         let sunk = if self.afloat { h.sink * size } else { 0.0 };
         let at = self.at - DVec3::Y * sunk;
+        let size = size / WHOLE;
         let at = at - turn * DVec3::splat(crate::avatar::MIDDLE_AT) * size;
         Some((models[lies as usize], at, size as f32, turn))
     }
@@ -366,13 +370,13 @@ pub(super) fn in_one_piece(
                 let corners = q.corners.map(|c| {
                     let c = [c, c >> 10, c >> 20].map(|c| (c & 1023) as f64);
                     let c = DVec3::from_array(c) * (size * crate::avatar::SCALE) as f64;
-                    (at + turn * c).as_vec3()
+                    ((at + turn * c) * WHOLE).as_vec3()
                 });
                 let (lo, hi) = (corners.into_iter())
                     .fold((corners[0], corners[0]), |(lo, hi), c| {
                         (lo.min(c), hi.max(c))
                     });
-                if (hi - lo).max_element() as f64 > 0.05 * rig.top {
+                if (hi - lo).max_element() as f64 > 0.05 * WHOLE * rig.top {
                     all.quad(corners, Colour(q.colour_edges as _));
                 }
             }
