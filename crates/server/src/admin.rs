@@ -8,8 +8,9 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use superbrick_common::auth::{self, Player};
 use superbrick_common::protocol::{self, ClientEnd, ServerMsg};
 
+use crate::Server;
 use crate::access::is_account;
-use crate::{Client, Server};
+use crate::players::Client;
 
 /// Looks up an account by name at the master server, answering later.
 pub type Lookup = Box<dyn Fn(&str) -> Receiver<Result<Option<Player>, String>> + Send>;

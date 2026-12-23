@@ -1,0 +1,625 @@
+//! Rigid bodies for falling constructs, simulated with Rapier.
+//!
+//! Each construct is one dynamic body, made of a cuboid per box its bricks
+//! fill (`solid.rs`). Those that could meet are in one yard (`yard.rs`), a
+//! Rapier world of its own; yards are stepped side by side on the crew's
+//! threads. The world's bricks near any body are fixed colliders in its yard
+//! (`ground.rs`), except water: that's kept as where each stud column is
+//! wet (`pools.rs`), and pushes up on whatever is in it by how much of it is
+//! under water (bricks are hollow, so they float), and drags on it
+//! (`afloat.rs`). The open water's surface rises and falls with the swell
+//! (`swell.rs`), so what floats rides it; and what floats doesn't sleep
+//! while there's a swell. On top of that, round each player, wakes and
+//! splashes (`waves.rs`): bodies moving in the water stir it, and ride
+//! what they and others stirred. What's driven is in `drive.rs`. Rapier
+//! works in metres; one metre is 100 lattice units (10 studs), which keeps
+//! bricks at a size its default tolerances suit.
+
+use std::collections::BTreeMap;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::sync::Arc;
+
+use glam::{DQuat, DVec3, I64Vec3};
+use rapier3d::prelude::*;
+use superbrick_common::lattice::WorldBox;
+use superbrick_common::protocol::{Push, ServerMsg};
+use superbrick_common::quick::{Map, Set};
+use superbrick_common::shape::ShapeRegistry;
+use superbrick_common::weather::Forced;
+use superbrick_common::world::{Brick, World};
+use superbrick_worldgen::SEA_LEVEL;
+use superbrick_worldgen::swell;
+use superbrick_worldgen::waves::{self, Patch};
+
+mod afloat;
+mod bodies;
+mod drive;
+mod ground;
+mod gusts;
+mod pools;
+mod rooms;
+mod solid;
+mod units;
+mod yard;
+
+use crate::crew::Crew;
+use drive::Driver;
+pub use drive::{Drive, PropDrive, THRUST, WheelDrive};
+use rooms::Rooms;
+pub use solid::{soft, world_boxes};
+use units::{pose_of, to_r};
+pub use yard::Tie;
+use yard::{Around, Loose, PUSH_SPEED, Yard, bounds_of};
+
+/// Physics steps per server tick.
+const SUBSTEPS: usize = 4;
+/// Metres per second²: the same as the player's (11 m/s²).
+const GRAVITY: f32 = 11.0;
+
+/// A body, wherever it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct BodyId(u32);
+
+pub struct Physics {
+    pub reg: Arc<ShapeRegistry>,
+    /// Those who help with a tick's work, this and other.
+    pub crew: Crew,
+    /// The parts of the world bodies may come to in a while (as of the last
+    /// `arrange`), to have made ahead.
+    pub coming: Vec<WorldBox>,
+    /// Seconds a substep.
+    dt: f32,
+    yards: BTreeMap<u32, Yard>,
+    /// Which yard each body is in.
+    of: Map<BodyId, u32>,
+    rooms: Rooms,
+    /// The last yard and body made.
+    last: u32,
+    ticks: u32,
+    around: Around,
+    /// The disturbances of the water this tick, for clients' patches.
+    pub pushes: Vec<Push>,
+}
+
+/// Yards with less to step than this between them (`Yard::weight`) aren't
+/// worth waking other threads for.
+const WORTH_SHARING: usize = 60;
+/// How long everything in a yard sleeps before the ground round it is let
+/// go of (ticks).
+const LET_GO: u32 = 300;
+/// How often it's looked whether a yard's bodies have parted (ticks).
+const PART: u32 = 30;
+
+impl Physics {
+    pub fn new(tick_hz: u32) -> Self {
+        Self {
+            reg: Arc::new(ShapeRegistry::builtin()),
+            crew: Crew::default(),
+            coming: Vec::new(),
+            dt: 1.0 / (tick_hz as usize * SUBSTEPS) as f32,
+            yards: BTreeMap::new(),
+            of: Map::default(),
+            rooms: Rooms::default(),
+            last: 0,
+            ticks: 0,
+            around: Around::default(),
+            pushes: Vec::new(),
+        }
+    }
+
+    fn yard(&self, id: BodyId) -> &Yard {
+        &self.yards[&self.of[&id]]
+    }
+
+    fn yard_mut(&mut self, id: BodyId) -> &mut Yard {
+        self.yards
+            .get_mut(&self.of[&id])
+            .expect("a body has a yard")
+    }
+
+    fn loose(&self, id: BodyId) -> &Loose {
+        &self.yard(id).bodies[&id]
+    }
+
+    fn loose_mut(&mut self, id: BodyId) -> &mut Loose {
+        self.yard_mut(id)
+            .bodies
+            .get_mut(&id)
+            .expect("it's in its yard")
+    }
+
+    fn body(&self, id: BodyId) -> &RigidBody {
+        self.yard(id).body(id)
+    }
+
+    fn body_mut(&mut self, id: BodyId) -> &mut RigidBody {
+        self.yard_mut(id).body_mut(id)
+    }
+
+    /// A new yard with nothing in it.
+    fn new_yard(&mut self) -> u32 {
+        self.last += 1;
+        self.yards.insert(self.last, Yard::new(self.dt));
+        self.last
+    }
+
+    /// The swell for the next step: the world's `seed`, the weather clock
+    /// (`secs`) and the weather `forced`, if any.
+    pub fn set_sea(&mut self, seed: u64, secs: f64, forced: Option<Forced>) {
+        self.around.sea = Some((seed, secs, forced));
+    }
+
+    /// Keep a patch of waves round each of `players` (client id and where
+    /// they are), surveying the water of `world` for them; drop those of
+    /// players gone.
+    pub fn follow(&mut self, world: &World, players: &[(u32, DVec3)]) {
+        self.around
+            .waves
+            .retain(|(id, _)| players.iter().any(|p| p.0 == *id));
+        for &(id, at) in players {
+            let k = match self.around.waves.iter().position(|w| w.0 == id) {
+                Some(k) => k,
+                None => {
+                    self.around.waves.push((id, Patch::new(at.x, at.y, at.z)));
+                    self.around.waves.len() - 1
+                }
+            };
+            let patch = &mut self.around.waves[k].1;
+            patch.follow(world, at.x, at.y, at.z);
+            if let Some((seed, _, _)) = self.around.sea {
+                patch.strength = waves::strength(swell::roughness(seed, at.x, at.z));
+            }
+        }
+    }
+
+    /// The bodies of a construct: a body for `bricks`, whose pose is measured
+    /// around `centre`, set spinning at `spin` (rad/s, world axes) and moving
+    /// at `push` (units per second).
+    pub fn add_body(
+        &mut self,
+        reg: &ShapeRegistry,
+        bricks: &[Brick],
+        centre: I64Vec3,
+        spin: DVec3,
+        push: DVec3,
+    ) -> BodyId {
+        let k = self.new_yard();
+        let id = BodyId(k);
+        let yard = self.yards.get_mut(&k).expect("just made");
+        let loose = bodies::make(&mut yard.rapier, reg, bricks, centre, spin, push);
+        yard.bodies.insert(id, loose);
+        self.of.insert(id, k);
+        id
+    }
+
+    /// Put a body at `at` (where its centre is, in units) turned by `rot`,
+    /// asleep: a construct coming back from a save.
+    pub fn place_asleep(&mut self, h: BodyId, at: DVec3, rot: DQuat) {
+        let b = self.body_mut(h);
+        let q = rot.as_quat();
+        b.set_translation(to_r(at), false);
+        b.set_rotation(
+            rapier3d::math::Rotation::from_xyzw(q.x, q.y, q.z, q.w),
+            false,
+        );
+        b.set_linvel(rapier3d::math::Vector::ZERO, false);
+        b.set_angvel(rapier3d::math::Vector::ZERO, false);
+        b.sleep();
+        let y = self.yard_mut(h);
+        y.rapier
+            .bodies
+            .propagate_modified_body_positions_to_colliders(&mut y.rapier.colliders);
+        let bounds = bounds_of(&y.rapier, y.bodies[&h].handle);
+        self.loose_mut(h).bounds = bounds;
+    }
+
+    /// Make body `h` kinematic: it goes where it's put (`move_to`),
+    /// pushing loose things aside, and isn't pushed itself.
+    pub fn set_kinematic(&mut self, h: BodyId) {
+        let b = self.body_mut(h);
+        b.set_body_type(RigidBodyType::KinematicPositionBased, true);
+        b.set_linvel(rapier3d::math::Vector::ZERO, true);
+        b.set_angvel(rapier3d::math::Vector::ZERO, true);
+    }
+
+    /// Move kinematic body `h` to `at` (where its centre is, in units),
+    /// turned by `rot`, over the next step.
+    pub fn move_to(&mut self, h: BodyId, at: DVec3, rot: DQuat) {
+        let q = rot.as_quat();
+        let b = self.body_mut(h);
+        b.set_next_kinematic_position(rapier3d::math::Pose::from_parts(
+            to_r(at),
+            rapier3d::math::Rotation::from_xyzw(q.x, q.y, q.z, q.w),
+        ));
+        b.wake_up(true);
+    }
+
+    /// What body `h` weighs, in newtons.
+    pub fn weight(&self, h: BodyId) -> f32 {
+        self.body(h).mass() * GRAVITY
+    }
+
+    /// Hold body `h` still, whatever it's doing, till it's let go: for
+    /// when nobody's near.
+    pub fn hold(&mut self, h: BodyId) {
+        if self.is_held(h) || self.asleep(h) {
+            return;
+        }
+        self.hold_saved(h);
+        self.loose_mut(h).afloat = false;
+        self.body_mut(h).sleep();
+    }
+
+    /// The same for one from a save, which may have been afloat: it's
+    /// looked at when someone comes near.
+    pub fn hold_saved(&mut self, h: BodyId) {
+        let b = self.loose_mut(h);
+        b.held = true;
+        // (It needs no ground.)
+        b.cover = None;
+        self.yard_mut(h).stale = true;
+    }
+
+    /// Let a held body go on.
+    pub fn let_go(&mut self, h: BodyId) {
+        if std::mem::take(&mut self.loose_mut(h).held) {
+            self.wake(h);
+        }
+    }
+
+    pub fn is_held(&self, h: BodyId) -> bool {
+        self.loose(h).held
+    }
+
+    /// Tie body `h` to the world by `ties` and no others.
+    pub fn tie(&mut self, h: BodyId, ties: Vec<Tie>) {
+        let b = self.loose_mut(h);
+        b.ties = ties;
+        if !b.held {
+            self.wake(h);
+        }
+    }
+
+    /// Whether the body is asleep: at rest, not simulated until something
+    /// wakes it.
+    pub fn asleep(&self, h: BodyId) -> bool {
+        self.body(h).is_sleeping() && !self.loose(h).afloat
+    }
+
+    /// Wake a body: something near it changed.
+    pub fn wake(&mut self, h: BodyId) {
+        self.body_mut(h).wake_up(true);
+    }
+
+    /// Set body `h` moving at `v` (units a second) along x and z, as it
+    /// is up and down.
+    #[cfg(test)]
+    pub fn set_course(&mut self, h: BodyId, v: DVec3) {
+        let b = self.body_mut(h);
+        let up = b.linvel().y;
+        let mut v = to_r(v);
+        v.y = up;
+        b.set_linvel(v, true);
+    }
+
+    /// Body `h`'s turning (rad/s, world axes).
+    #[cfg(test)]
+    pub fn spin(&self, h: BodyId) -> DVec3 {
+        units::gv(self.body(h).angvel()).as_dvec3()
+    }
+
+    pub fn remove_body(&mut self, h: BodyId) {
+        let k = self.of[&h];
+        let yard = self.yard_mut(h);
+        let (b, ..) = yard.take_out(h);
+        // (What rested on it falls.)
+        yard.disturbed = true;
+        if yard.bodies.is_empty() {
+            self.yards.remove(&k);
+        }
+        self.of.remove(&h);
+        self.rooms.leave(h, b.room);
+    }
+
+    /// The body's pose: where `centre` has moved to, in units, and its
+    /// rotation.
+    pub fn pose(&self, h: BodyId) -> (DVec3, DQuat) {
+        pose_of(self.body(h))
+    }
+
+    /// The message telling clients where construct `id` is now.
+    pub fn motion(&self, id: u32, h: BodyId, centre: I64Vec3) -> ServerMsg {
+        let (moved, rot) = self.pose(h);
+        ServerMsg::ConstructMove {
+            id,
+            offset: moved - centre.as_dvec3(),
+            rot: rot.as_quat().to_array(),
+        }
+    }
+
+    /// The body's bounds, in units.
+    pub fn bounds(&self, h: BodyId) -> WorldBox {
+        self.loose(h).bounds
+    }
+
+    /// Start driving body `h` as `drive` says, facing `forward` (its own
+    /// frame).
+    pub fn drive(&mut self, h: BodyId, drive: Drive, forward: DVec3) {
+        self.yard_mut(h).grip(h, 0.0);
+        self.loose_mut(h).driver = Some(Driver {
+            drive,
+            forward,
+            sticks: Vec::new(),
+        });
+    }
+
+    /// Which way a driven body faces, its own frame.
+    pub fn forward(&self, h: BodyId) -> Option<DVec3> {
+        self.loose(h).driver.as_ref().map(|d| d.forward)
+    }
+
+    /// Change how a driven body's wheels and propellers are driven: its
+    /// motors changed.
+    pub fn redrive(&mut self, h: BodyId, wheels: Vec<WheelDrive>, propellers: Vec<PropDrive>) {
+        if let Some(d) = &mut self.loose_mut(h).driver {
+            d.drive.wheels = wheels;
+            d.drive.propellers = propellers;
+            self.wake(h);
+        }
+    }
+
+    /// Stop driving body `h`: no more springs or engine.
+    pub fn release(&mut self, h: BodyId) {
+        if self.loose_mut(h).driver.take().is_some() {
+            self.yard_mut(h).grip(h, 1.0);
+            self.body_mut(h).reset_forces(true);
+        }
+    }
+
+    /// A player pushes body `h` at `at` (units) along `dir` (horizontal),
+    /// walking at `speed` (units a second), for the next step.
+    pub fn shove_body(&mut self, h: BodyId, at: DVec3, dir: DVec3, speed: f32) {
+        if !self.of.contains_key(&h) || !self.body(h).is_dynamic() {
+            return;
+        }
+        self.wake(h);
+        let dir = dir.with_y(0.0).normalize_or_zero();
+        let shove = (at, dir, speed.clamp(0.0, PUSH_SPEED));
+        self.loose_mut(h).shoves.push(shove);
+    }
+
+    /// Get ready for a tick: put bodies that could meet in it into one yard,
+    /// and those that no longer could into yards of their own. Returns the
+    /// parts of the world that some have come near, to have loaded; none
+    /// if everything's asleep.
+    pub fn arrange(&mut self) -> Option<Vec<WorldBox>> {
+        self.ticks = self.ticks.wrapping_add(1);
+        self.coming.clear();
+        let tick = (self.dt * SUBSTEPS as f32) as f64;
+        let mut moved = Vec::new();
+        for y in self.yards.values() {
+            for (&id, b) in &y.bodies {
+                let body = &y.rapier.bodies[b.handle];
+                if b.room.is_none() || !body.is_sleeping() && !rooms::fits(b, body, tick) {
+                    moved.push(id);
+                }
+            }
+        }
+        for id in moved {
+            let room = rooms::room_for(self.loose(id), self.body(id));
+            self.coming.push(rooms::soon(room, self.body(id)));
+            let was = self.loose_mut(id).room.replace(room);
+            self.rooms.leave(id, was);
+            for other in self.rooms.enter(id, room) {
+                self.join(self.of[&id], self.of[&other]);
+            }
+        }
+        for k in self.yards.keys().copied().collect::<Vec<_>>() {
+            if (self.ticks + k).is_multiple_of(PART) {
+                self.part(k);
+            }
+        }
+        let awake: Set<u32> = (self.yards.iter())
+            .filter(|(_, y)| y.is_awake(&self.around))
+            .map(|(&k, _)| k)
+            .collect();
+        let mut near = Vec::new();
+        let mut done = Vec::new();
+        for (&k, y) in &mut self.yards {
+            if !awake.contains(&k) {
+                y.idle = y.idle.saturating_add(1);
+                if y.idle == LET_GO && y.has_ground() {
+                    done.push(k);
+                }
+                continue;
+            }
+            y.idle = 0;
+            for b in y.bodies.values_mut().filter(|b| !b.held) {
+                let room = b.room.expect("given one above");
+                let cover = ground::cover(room, rough_at(&self.around, room));
+                if b.cover != Some(cover) {
+                    b.cover = Some(cover);
+                    y.stale = true;
+                    near.extend([cover.0.bounds(), cover.1.bounds()]);
+                }
+            }
+        }
+        for k in done {
+            self.clear(k);
+        }
+        (!awake.is_empty()).then_some(near)
+    }
+
+    /// Put what's in yards `a` and `b` together.
+    fn join(&mut self, a: u32, b: u32) {
+        if a == b {
+            return;
+        }
+        // The fewest things change yards.
+        let size = |k: u32| self.yards[&k].bodies.len();
+        let (from, to) = if size(a) < size(b) { (a, b) } else { (b, a) };
+        let mut from = self.yards.remove(&from).expect("a yard");
+        for id in from.ids(|_| true) {
+            self.move_to_yard(&mut from, id, to);
+        }
+    }
+
+    fn move_to_yard(&mut self, from: &mut Yard, id: BodyId, to: u32) {
+        let body = from.take_out(id);
+        self.yards.get_mut(&to).expect("a yard").put_in(id, body);
+        self.of.insert(id, to);
+    }
+
+    /// Put the bodies of yard `k` that could no longer meet the others into
+    /// yards of their own.
+    fn part(&mut self, k: u32) {
+        let yard = &self.yards[&k];
+        if yard.bodies.len() < 2 {
+            return;
+        }
+        let mut groups = rooms::groups(&yard.bodies);
+        // The biggest stays.
+        groups.sort_by_key(|g| std::cmp::Reverse(g.len()));
+        for group in groups.into_iter().skip(1) {
+            let mut from = self.yards.remove(&k).expect("a yard");
+            let to = self.new_yard();
+            for id in group {
+                self.move_to_yard(&mut from, id, to);
+            }
+            self.yards.insert(k, from);
+        }
+    }
+
+    /// Let go of the ground round yard `k`, all asleep: its bodies go to a
+    /// new one just as they are. (Taking the ground from under them would
+    /// wake them.)
+    fn clear(&mut self, k: u32) {
+        let mut from = self.yards.remove(&k).expect("a yard");
+        let to = self.new_yard();
+        for id in from.ids(|_| true) {
+            self.move_to_yard(&mut from, id, to);
+            self.loose_mut(id).cover = None;
+        }
+        self.yards.get_mut(&to).expect("just made").idle = LET_GO;
+    }
+
+    /// The sections of the world the ground round bodies is made of.
+    pub fn sections(&self) -> impl Iterator<Item = superbrick_common::lattice::SectionPos> {
+        self.around.ground.sections()
+    }
+
+    /// The parts of the world a body with these bounds needs round it, at
+    /// rest.
+    pub fn surroundings(&self, bounds: WorldBox) -> [WorldBox; 2] {
+        let room = rooms::at_rest(bounds);
+        let (solid, wet) = ground::cover(room, rough_at(&self.around, room));
+        [solid.bounds(), wet.bounds()]
+    }
+
+    /// Advance one server tick, in `world` as it is now.
+    pub fn step(&mut self, world: &World) {
+        let changed = self.around.ground.catch_up(world);
+        let mut awake = Vec::new();
+        let mut missing = Set::default();
+        for (&k, y) in &mut self.yards {
+            if !y.is_awake(&self.around) {
+                // (It hears of the change when it wakes.)
+                y.stale |= !changed.is_empty() && y.wants_any(&changed);
+                continue;
+            }
+            if y.stale || !changed.is_empty() && y.wants_any(&changed) {
+                y.stale = true;
+                y.survey(&self.around.ground, &mut missing);
+            }
+            awake.push(k);
+        }
+        (self.around.ground).make(&self.reg, world, missing, &mut self.crew);
+
+        let mut yards: Vec<(u32, Yard)> = (awake.into_iter())
+            .map(|k| (k, self.yards.remove(&k).expect("just seen")))
+            .collect();
+        yards.sort_by_cached_key(|(_, y)| std::cmp::Reverse(y.weight()));
+        let work: usize = yards.iter().map(|(_, y)| y.weight()).sum();
+        let around = Arc::new(std::mem::take(&mut self.around));
+        let with = around.clone();
+        // (If one panics it comes back all the same, and it goes on once all
+        // are where they were: the world's saved on the way out.)
+        let tick = move |(k, mut y): (u32, Yard)| {
+            let stirred = catch_unwind(AssertUnwindSafe(|| y.tick(&with)));
+            (k, y, stirred)
+        };
+        let done: Vec<_> = if work < WORTH_SHARING {
+            yards.into_iter().map(tick).collect()
+        } else {
+            self.crew.map(yards, tick)
+        };
+        self.around = Arc::into_inner(around).expect("the crew's done with it");
+        let mut stirred = Vec::new();
+        let mut panicked = None;
+        for (k, yard, how) in done {
+            self.yards.insert(k, yard);
+            match how {
+                Ok(how) => stirred.push(how),
+                Err(panic) => panicked = Some(panic),
+            }
+        }
+        if let Some(panic) = panicked {
+            resume_unwind(panic);
+        }
+        self.ripple(stirred);
+        self.tidy();
+    }
+
+    /// Now and then, forget the ground no yard wants.
+    fn tidy(&mut self) {
+        if self.ticks.is_multiple_of(LET_GO) {
+            let yards = &self.yards;
+            self.around
+                .ground
+                .retain(|at| yards.values().any(|y| y.wants(at)));
+        }
+    }
+
+    /// Put into the patches of waves what bodies stirred up, and run them on.
+    fn ripple(&mut self, stirred: Vec<Vec<((i64, i64), f64)>>) {
+        self.pushes.clear();
+        if self.around.waves.is_empty() {
+            return;
+        }
+        let mut sum: BTreeMap<(i64, i64), f64> = BTreeMap::new();
+        for (at, dh) in stirred.into_iter().flatten() {
+            *sum.entry(at).or_default() += dh;
+        }
+        for ((x, z), dh) in sum {
+            // Too little to be worth a wave (or sending).
+            if dh.abs() >= 0.02 {
+                self.pushes
+                    .push(Push::new(x, z, dh.clamp(-waves::MOST, waves::MOST)));
+            }
+        }
+        let dt = (self.dt * SUBSTEPS as f32) as f64;
+        let pushes = self.pushes.clone();
+        let run = move |(id, mut p): (u32, Patch)| {
+            for push in &pushes {
+                p.push(push.x as i64, push.z as i64, push.height());
+            }
+            p.step(dt);
+            (id, p)
+        };
+        let waves = std::mem::take(&mut self.around.waves);
+        self.around.waves = self.crew.map(waves, run);
+    }
+}
+
+/// Whether `region` is within reach of a great ocean's waves.
+fn rough_at(around: &Around, region: WorldBox) -> bool {
+    let near = swell::HIGHEST as i64 + 200;
+    region.min.y < SEA_LEVEL + near
+        && region.max.y > SEA_LEVEL - near
+        && around.sea.is_some_and(|(seed, ..)| {
+            swell::roughness(seed, region.min.x as f64, region.min.z as f64) > 1.0
+        })
+}
+
+#[cfg(test)]
+mod tests;

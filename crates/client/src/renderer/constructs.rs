@@ -4,6 +4,7 @@
 use glam::{DQuat, DVec3, I64Vec3};
 use superbrick_common::cable::Mooring;
 use superbrick_common::lattice::{SectionPos, WorldBox};
+use superbrick_common::protocol::move_lasts;
 use superbrick_common::quick::Map;
 
 use super::Renderer;
@@ -125,7 +126,7 @@ impl Glide {
     }
 
     pub(super) fn retarget(&mut self, offset: DVec3, rot: DQuat) {
-        self.glide(offset, rot, SERVER_TICK, false);
+        self.glide(offset, rot, move_lasts(self.t), false);
     }
 
     fn glide(&mut self, offset: DVec3, rot: DQuat, span: f64, eased: bool) {

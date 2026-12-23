@@ -1,0 +1,106 @@
+//! The animals' tick (`fauna/`): what they're told of players, the land and
+//! the weather, and what players are told of them.
+
+use glam::DVec3;
+use superbrick_common::layer::Slab;
+use superbrick_common::protocol::{self, ServerMsg};
+use superbrick_worldgen::realms;
+use superbrick_worldgen::weather;
+
+use crate::constructs::Construct;
+use crate::{PLAYERS_INTERVAL, Server, TICK_HZ};
+use crate::{fauna, ground};
+
+impl Server {
+    pub(crate) fn fauna_now(&self) -> fauna::Now {
+        fauna::Now {
+            tick: self.ticks,
+            seed: self.seed,
+            day: self.day(),
+        }
+    }
+
+    /// The animals' tick: look after their map, let them do what they do,
+    /// and tell players about it.
+    pub(crate) fn animals(&mut self) {
+        if !self.fauna.on {
+            return;
+        }
+        let tell = self.ticks.is_multiple_of(PLAYERS_INTERVAL);
+        if tell {
+            let clients = &self.clients;
+            (self.fauna).keep_clients(|id| clients.iter().any(|c| c.id == id && c.pos.is_some()));
+            let dt = PLAYERS_INTERVAL as f64 / TICK_HZ as f64;
+            for c in &self.clients {
+                if let (Some(pos), Some(player)) = (c.pos, c.player) {
+                    let feet = pos - DVec3::Y * c.posture.eye();
+                    let mut w = fauna::Fauna::watcher(c.id, player, feet, c.yaw as f64);
+                    let rides = |k: &Construct| k.ride.as_ref().is_some_and(|r| r.client == c.id);
+                    w.afoot = self.kept.get(&player).is_none_or(|k| k.walking)
+                        && !self.constructs.iter().any(rides);
+                    w.posture = c.posture;
+                    self.fauna.see(w, dt, self.ticks);
+                }
+            }
+            for slab in self.fauna.wants(self.ticks) {
+                self.look_over(slab);
+            }
+        }
+        // Whether it's raining on them, now and then.
+        if self.ticks.is_multiple_of(60) {
+            let (secs, forced) = (self.weather_secs(), self.forced.map(|f| f.0));
+            for c in &self.clients {
+                if let Some(p) = c.pos {
+                    let look = weather::at(self.seed, p.x, p.z, secs, forced);
+                    let wet = look.rain > 0.3 && realms::weather(p.y) > 0.5;
+                    self.fauna.set_rain(c.id, wet);
+                }
+            }
+        }
+        let now = self.fauna_now();
+        self.fauna.tick(now);
+        for (client, push) in self.fauna.take_shoves() {
+            if let Some(c) = self.clients.iter_mut().find(|c| c.id == client) {
+                c.send(ServerMsg::Shove(push.as_vec3().to_array()));
+            }
+        }
+        // (Not all of them in the same tick.)
+        for c in &mut self.clients {
+            if (self.ticks + c.id as u64).is_multiple_of(PLAYERS_INTERVAL)
+                && let (Some(pos), Some(player)) = (c.pos, c.player)
+                && let Some(msg) = self.fauna.tell(c.id, player, pos, self.ticks)
+            {
+                c.send(msg);
+            }
+        }
+    }
+
+    /// Have the animals' map of `slab` made (again), with what's changed
+    /// there since it was generated.
+    pub(crate) fn look_over(&mut self, slab: Slab) {
+        if !(self.ahead.as_ref()).is_some_and(|a| a.has_room_for_ground()) {
+            return;
+        }
+        let parts = ground::FROM.map(|d| {
+            let of = (slab.0, slab.1 + d);
+            let mut given = Vec::new();
+            if let Some((lo, hi)) = self.built(of) {
+                for y in lo..=hi {
+                    let pos = protocol::section_in(of.1.x, y, of.1.y);
+                    if self.modified.contains(&pos)
+                        && let Some(s) = self.world.section_arc(pos)
+                    {
+                        given.push((y, ground::Given::Whole(s.clone())));
+                    } else if let Some(Ok(Some(blob))) = self.saves.as_mut().map(|s| s.load(pos)) {
+                        given.push((y, ground::Given::Saved(blob)));
+                    }
+                }
+            }
+            (self.changes.get(&of).copied().unwrap_or(0), given)
+        });
+        let ahead = self.ahead.as_mut().expect("just looked");
+        if ahead.ask_ground(slab, || ground::Changed(parts)) {
+            self.fauna.asked(slab);
+        }
+    }
+}

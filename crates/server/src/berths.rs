@@ -15,9 +15,11 @@ use superbrick_common::orientation::Dir;
 use superbrick_common::protocol::ServerMsg;
 use superbrick_worldgen::Berth;
 
+use crate::Server;
 use crate::ahead::Job;
+use crate::driving::BOARD_REACH;
 use crate::physics::Tie;
-use crate::{BOARD_REACH, Server, round_about, sections_round};
+use crate::sections::sections_round;
 
 /// How often (ticks) boats are put out and away.
 pub const INTERVAL: u64 = 6;
@@ -138,8 +140,10 @@ impl Server {
             return true;
         };
         let mut ready = true;
-        for pos in sections_round(self.felt_round(round_about(bounds))) {
-            ready &= self.is_ready(pos);
+        for part in self.physics.surroundings(bounds) {
+            for pos in sections_round(part) {
+                ready &= self.is_ready(pos);
+            }
         }
         if !ready {
             return false;

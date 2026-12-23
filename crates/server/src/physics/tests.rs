@@ -1,0 +1,336 @@
+//! Tests of the physics alone.
+
+use superbrick_common::shape::{BrickKind, Colour};
+
+use std::ops::{Deref, DerefMut};
+
+use superbrick_common::water::Fluid;
+
+use super::drive::WHEEL_GIVE;
+use super::pools::{Pool, Pools};
+use super::solid::merged;
+use super::*;
+
+/// A world, and the physics in it.
+struct Scene {
+    p: Physics,
+    world: World,
+}
+
+impl Scene {
+    fn new(world: World) -> Self {
+        Self {
+            p: Physics::new(30),
+            world,
+        }
+    }
+
+    fn step(&mut self) {
+        if self.p.arrange().is_some() {
+            self.p.step(&self.world);
+        }
+    }
+}
+
+impl Deref for Scene {
+    type Target = Physics;
+
+    fn deref(&self) -> &Physics {
+        &self.p
+    }
+}
+
+impl DerefMut for Scene {
+    fn deref_mut(&mut self) -> &mut Physics {
+        &mut self.p
+    }
+}
+
+/// A cave's water under the ground isn't one with a pond over it, and
+/// only the pond's is found from in it.
+#[test]
+fn pools_over_one_another_are_apart() {
+    let pool = |bottom, top, fluid| Pool { bottom, top, fluid };
+    let (cave, pond) = (pool(-500, -400, Fluid::Water), pool(-20, 0, Fluid::Water));
+    let lava = pool(-900, -800, Fluid::Lava);
+    let columns = (0..256).map(|k| {
+        if k == 0 {
+            vec![lava, cave, pond]
+        } else {
+            Vec::new()
+        }
+    });
+    let tile = Arc::new(ground::Wet::new(columns, None));
+    let fluids = Pools::new(Map::from_iter([((0, 0), tile)]), None);
+    let at = |y: f64| fluids.pool_at(DVec3::new(5.0, y, 5.0));
+    assert_eq!(at(50.0), Some(pond));
+    assert_eq!(at(-10.0), Some(pond));
+    assert_eq!(at(-200.0), Some(cave));
+    assert_eq!(at(-450.0), Some(cave));
+    assert_eq!(at(-700.0), Some(lava));
+    assert_eq!(at(-1000.0), None);
+    assert_eq!(fluids.pool_at(DVec3::new(15.0, 0.0, 5.0)), None);
+}
+
+/// A wall of bricks in a bond is one box, one with a window a few, and
+/// what they fill stays the same.
+#[test]
+fn boxes_that_make_up_a_bigger_one_are_one() {
+    let bx = |x: i64, y: i64, w: i64| WorldBox {
+        min: I64Vec3::new(x, y, 0),
+        max: I64Vec3::new(x + w, y + 12, 20),
+    };
+    let volume =
+        |b: &[WorldBox]| -> i64 { (b.iter().map(|b| (b.max - b.min).element_product())).sum() };
+    let mut wall = Vec::new();
+    for y in 0..6 {
+        let shift = y % 2 * 20;
+        wall.extend((0..5).map(|x| bx(x * 40 + shift, y * 12, 40)));
+        wall.push(bx(if shift > 0 { 0 } else { 200 }, y * 12, 20));
+    }
+    let whole = merged(wall.clone());
+    assert_eq!(whole.len(), 1, "{whole:?}");
+    assert_eq!(volume(&whole), volume(&wall));
+    wall.retain(|b| b.min.y != 24 || b.min.x != 80);
+    let holed = merged(wall.clone());
+    assert!((4..=5).contains(&holed.len()), "{holed:?}");
+    assert_eq!(volume(&holed), volume(&wall));
+    for (i, a) in holed.iter().enumerate() {
+        let on = |b: &WorldBox| a.min.cmplt(b.max).all() && b.min.cmplt(a.max).all();
+        assert!(!holed[i + 1..].iter().any(on));
+    }
+}
+
+#[test]
+fn a_spun_body_turns_the_right_way() {
+    let reg = ShapeRegistry::builtin();
+    let mut p = Scene::new(World::new());
+    let b = Brick {
+        kind: BrickKind {
+            shape: reg.by_name("brick_2x2").unwrap(),
+            colour: Colour(1),
+        },
+        pos: I64Vec3::new(0, 1000, 0),
+        orient: Default::default(),
+        flags: Default::default(),
+        state: 0,
+    };
+    let centre = I64Vec3::new(10, 1006, 10);
+    // Spinning about -z: +y turns towards +x.
+    let h = p.add_body(&reg, &[b], centre, DVec3::new(0.0, 0.0, -1.0), DVec3::ZERO);
+    for _ in 0..10 {
+        p.step();
+    }
+    let (_, rot) = p.pose(h);
+    let up = rot * DVec3::Y;
+    assert!(up.x > 0.2, "{up}");
+}
+
+fn plate(reg: &ShapeRegistry, at: [i64; 3]) -> Brick {
+    Brick {
+        kind: BrickKind {
+            shape: reg.by_name("plate_6x6").unwrap(),
+            colour: Colour(1),
+        },
+        pos: I64Vec3::from_array(at),
+        orient: Default::default(),
+        flags: Default::default(),
+        state: 0,
+    }
+}
+
+/// A 6 × 6 plate on four wheels at its corners (none of them turning
+/// it: their motors stand), dropped onto ground a step higher on its
+/// left than its right.
+fn on_a_step(speed: Option<f32>) -> (Scene, BodyId) {
+    dropped_on_a_step(speed, 70)
+}
+
+/// As `on_a_step`, the plate dropped from `height`.The ground runs on
+/// a long way ahead and behind, for it to drive along.
+fn dropped_on_a_step(speed: Option<f32>, height: i64) -> (Scene, BodyId) {
+    let reg = ShapeRegistry::builtin();
+    let mut world = World::new();
+    for i in -3..3 {
+        for j in -9..9 {
+            world.place(&reg, plate(&reg, [i * 60, 0, j * 60])).unwrap();
+            if i < 0 {
+                for k in 1..4 {
+                    world
+                        .place(&reg, plate(&reg, [i * 60, k * 4, j * 60]))
+                        .unwrap();
+                }
+            }
+        }
+    }
+    let mut p = Scene::new(world);
+    let centre = I64Vec3::new(0, height + 2, 0);
+    let h = p.add_body(
+        &reg,
+        &[plate(&reg, [-30, height, -30])],
+        centre,
+        DVec3::ZERO,
+        DVec3::ZERO,
+    );
+    let wheels = [(-25.0, -25.0), (25.0, -25.0), (-25.0, 25.0), (25.0, 25.0)]
+        .map(|(x, z)| WheelDrive {
+            at: DVec3::new(x, -2.0, z),
+            axis: DVec3::X,
+            radius: 15.0,
+            width: 8.0,
+            speed,
+            torque: 1.0,
+        })
+        .to_vec();
+    p.drive(
+        h,
+        Drive {
+            wheels,
+            ..Default::default()
+        },
+        DVec3::NEG_Z,
+    );
+    (p, h)
+}
+
+/// A wheel pushes no harder than its motors' torque over its radius:
+/// with weak motors a car pulls away slower, getting up to the same
+/// speed in the end.
+#[test]
+fn weak_motors_pull_away_slower() {
+    let run = |torque: f32| {
+        let (mut p, h) = on_a_step(Some(0.0));
+        for _ in 0..90 {
+            p.step();
+        }
+        let (start, _) = p.pose(h);
+        let mut drive = p.loose(h).driver.as_ref().unwrap().drive.clone();
+        for w in &mut drive.wheels {
+            w.speed = Some(4.0);
+            w.torque = torque;
+        }
+        p.drive(h, drive, DVec3::NEG_Z);
+        let mut gone = Vec::new();
+        for _ in 0..8 {
+            for _ in 0..15 {
+                p.step();
+            }
+            gone.push((p.pose(h).0 - start).with_y(0.0).length());
+        }
+        gone
+    };
+    // A light plate: its grip is a few hundredths of a newton.
+    let (strong, weak) = (run(1.0), run(0.0005));
+    assert!(
+        weak[0] < strong[0] * 0.5,
+        "pulls away slower: {weak:?} {strong:?}"
+    );
+    // Then rolls on: 4 rad/s at 15 units, 60 a second.
+    let speed = |g: &[f64]| (g[7] - g[6]) * 2.0;
+
+    assert!((speed(&strong) - 60.0).abs() < 10.0, "{strong:?}");
+    assert!(speed(&weak) > 20.0, "{weak:?}");
+}
+
+/// Each wheel holds up its own corner: a car leans as the ground
+/// under it does, and isn't stood level.
+#[test]
+fn a_car_leans_with_the_ground() {
+    let (mut p, h) = on_a_step(Some(0.0));
+    for _ in 0..90 {
+        p.step();
+    }
+    let (was, _) = p.pose(h);
+    for _ in 0..30 {
+        p.step();
+    }
+    let (at, rot) = p.pose(h);
+    let up = rot * DVec3::Y;
+    // 12 units higher on its left, 50 between its wheels.
+    assert!(up.x > 0.15, "leans to its lower right: {up}");
+    // Its wheels touch the ground: each axle a radius (and half its
+    // travel) over the ground under it, give or take how far its
+    // springs are squeezed by its lean, and never into it.
+    for (x, ground) in [(-25.0, 16.0), (25.0, 4.0)] {
+        let axle = at + rot * DVec3::new(x, -2.0, 0.0);
+        let over = axle.y - ground - 15.0;
+        assert!(
+            (-0.5..4.0).contains(&over),
+            "wheel at {x} {over} over the ground"
+        );
+    }
+    // Settled where it landed, astride the step, not sliding off it.
+    assert!(at.distance(was) < 1.0, "at rest: {was} -> {at}");
+    assert!(at.x.abs() < 25.0, "astride: {at}");
+}
+
+/// A wheel's collider is round about its axle, standing as tall as the
+/// wheel: a car rests on its wheels' rims.
+#[test]
+fn wheels_are_round_about_their_axles() {
+    let reg = ShapeRegistry::builtin();
+    let mut p = Physics::new(30);
+    let wheel = Brick {
+        kind: BrickKind {
+            shape: reg.by_name("wheel").unwrap(),
+            colour: Colour(1),
+        },
+        pos: I64Vec3::new(0, 1000, 0),
+        orient: Default::default(),
+        flags: Default::default(),
+        state: 0,
+    };
+    let h = p.add_body(&reg, &[wheel], wheel.pos, DVec3::ZERO, DVec3::ZERO);
+    let b = p.bounds(h);
+    let r = match reg.get(wheel.kind.shape).unwrap().kinetic.unwrap().kind {
+        superbrick_common::kinetic::KineticKind::Wheel(r) => r as i64,
+        _ => unreachable!(),
+    };
+    let (_, axis) = superbrick_common::kinetic::pivot(&reg, &wheel).unwrap();
+    // Across its axle it's its diameter (short of its give) both ways.
+    let want = 2 * (r - WHEEL_GIVE as i64);
+    for a in 0..3 {
+        if axis[a] == 0.0 {
+            let size = b.max[a] - b.min[a];
+            assert!((size - want).abs() <= 2, "{size} across axis {a}");
+        }
+    }
+}
+
+/// Dropped from high up, its wheels bounce on the ground instead of
+/// sinking into it, and it bounces a little and settles.
+#[test]
+fn wheels_bounce_off_the_ground() {
+    let (mut p, h) = dropped_on_a_step(Some(0.0), 300);
+    let mut lowest = f64::MAX;
+    let mut heights = Vec::new();
+    for _ in 0..150 {
+        p.step();
+        let (at, rot) = p.pose(h);
+        let axle = at + rot * DVec3::new(25.0, -2.0, 25.0);
+        let over = axle.y - 4.0 - 15.0;
+        lowest = lowest.min(over);
+        heights.push(over);
+    }
+    assert!(lowest > -4.0, "a wheel sank {lowest} into the ground");
+    let last = heights[heights.len() - 1];
+    assert!((0.0..4.0).contains(&last), "settled {last} over it");
+}
+
+/// Only a wheel on the ground drives: off it, it turns in the air.
+#[test]
+fn wheels_drive_only_on_the_ground() {
+    let (mut p, h) = on_a_step(Some(10.0));
+    // Falling to the ground, they don't push it along...
+    for _ in 0..3 {
+        p.step();
+    }
+    let (at, _) = p.pose(h);
+    assert!(at.z.abs() < 1.0, "{at}");
+    // ...and on it, they do (rolling along axis × up, +z).
+    for _ in 0..40 {
+        p.step();
+    }
+    let (at, _) = p.pose(h);
+    assert!(at.z > 50.0, "{at}");
+}

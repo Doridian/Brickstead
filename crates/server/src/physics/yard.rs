@@ -1,0 +1,519 @@
+//! A yard: bodies near enough to one another to meet, in a Rapier world of
+//! their own with the ground round them. Nothing in one can touch anything
+//! in another, so each tick they're stepped side by side on many threads,
+//! and one where everything's asleep costs nothing.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use glam::{DQuat, DVec2, DVec3, IVec3, Vec3};
+use rapier3d::prelude::*;
+use superbrick_common::lattice::WorldBox;
+use superbrick_common::quick::{Map, Set};
+use superbrick_common::water::Fluid;
+use superbrick_common::weather::Forced;
+use superbrick_worldgen::swell::Sea;
+use superbrick_worldgen::waves::{self, Patch};
+use superbrick_worldgen::weather;
+
+use super::afloat::Part;
+use super::drive::Driver;
+use super::ground::{self, Blocks, Ground, Missing, Solid, Wet};
+use super::pools::Pools;
+use super::solid::face;
+use super::units::{UNITS_PER_METRE, extents, from_r, gv, pose_of, rv, to_r};
+use super::{BodyId, GRAVITY, SUBSTEPS};
+
+/// How hard a player can push a construct at most (newtons, as weights
+/// here go: a 2 × 4 brick weighs about 0.1): enough to shove a small
+/// hovercraft along the ground, not a buggy (each held by its friction on
+/// the ground); and how quickly they bring where they push to their
+/// walking speed, per second.
+pub const PUSH: f32 = 3.0;
+const PUSH_GRIP: f32 = 10.0;
+/// Players push no faster than this (units a second).
+pub const PUSH_SPEED: f32 = 600.0;
+
+/// A rope from a point in the world to one on a body (its own frame, from
+/// its centre), and how long it is (all units).
+#[derive(Clone, Copy, Debug)]
+pub struct Tie {
+    pub to: DVec3,
+    pub at: DVec3,
+    pub length: f64,
+}
+
+/// How stiff a taut rope is (its natural frequency with what it holds,
+/// rad/s) and how damped (of critically): it gives a little, so a boat is
+/// brought up softly.
+const ROPE_STIFF: f32 = 14.0;
+const ROPE_DAMPING: f32 = 0.7;
+
+/// A player pushing: where (units), along which way, how fast they'd go
+/// (units a second).
+pub type Shove = (DVec3, DVec3, f32);
+
+/// What's the same for every yard for a tick.
+#[derive(Default)]
+pub struct Around {
+    pub ground: Ground,
+    /// The swell: the world's seed, the weather clock (seconds) at this
+    /// tick and the weather forced, if any.
+    pub sea: Option<(u64, f64, Option<Forced>)>,
+    /// Wakes and splashes: a patch of waves round each player (by client
+    /// id).
+    pub waves: Vec<(u32, Patch)>,
+}
+
+impl Around {
+    /// The patch of waves (x, z) is on: of those it's in, the one whose
+    /// middle is nearest.
+    pub fn patch_at(&self, x: f64, z: f64) -> Option<&Patch> {
+        let half = (waves::SIDE as i64 * waves::CELL / 2) as f64;
+        self.waves
+            .iter()
+            .map(|(_, p)| {
+                let (cx, cz) = p.corner();
+                ((x - cx - half).abs().max((z - cz - half).abs()), p)
+            })
+            .filter(|(d, _)| *d < half)
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, p)| p)
+    }
+
+    /// How far (units) wakes and splashes raise the water at (x, z).
+    pub fn wave_height(&self, x: f64, z: f64) -> f64 {
+        self.patch_at(x, z).map_or(0.0, |p| p.height(x, z))
+    }
+
+    /// The swell where (x, z) is, with no swell if none was set.
+    pub fn sea_at(&self, x: f64, z: f64) -> Sea {
+        match self.sea {
+            Some((seed, now, forced)) => {
+                Sea::felt(seed, x, z, weather::at(seed, x, z, now, forced))
+            }
+            None => Sea::new(0.0),
+        }
+    }
+
+    /// The current at `at` (units a second, x and z): a river's, where the
+    /// water there stands at its level (`rivers.rs`), else none.
+    fn current_at(&self, pools: &Pools, at: DVec3) -> DVec2 {
+        let Some((seed, _, _)) = self.sea else {
+            return DVec2::ZERO;
+        };
+        let Some(pool) = pools.pool_at(at).filter(|p| p.fluid == Fluid::Water) else {
+            return DVec2::ZERO;
+        };
+        match superbrick_worldgen::rivers::at(seed, at.x, at.z) {
+            Some(r) if r.stands_at(pool.top) => r.dir * r.speed,
+            _ => DVec2::ZERO,
+        }
+    }
+}
+
+/// The water by a body, for a tick: the swell, the current, and whether
+/// wakes or splashes are rocking it.
+#[derive(Clone, Copy)]
+pub struct Felt {
+    pub sea: Sea,
+    pub current: DVec2,
+    pub stirred: bool,
+}
+
+impl Felt {
+    /// Whether what floats there can't rest.
+    pub fn moves(&self) -> bool {
+        self.sea.most() > 0.0 || self.current != DVec2::ZERO || self.stirred
+    }
+}
+
+/// A body in a yard.
+pub struct Loose {
+    pub handle: RigidBodyHandle,
+    /// The bounds of its colliders as of the last step (units).
+    pub bounds: WorldBox,
+    /// How far it reaches from the middle it turns about (units).
+    pub reach: f64,
+    /// Where it can go without meeting what's in other yards.
+    pub room: Option<WorldBox>,
+    /// The ground and the water it needs there; none while nothing's asked
+    /// for it (it's held, or its yard's asleep).
+    pub cover: Option<(Blocks, Blocks)>,
+    /// What it's made of, for floating.
+    pub parts: Vec<Part>,
+    /// How it's driven, if it is.
+    pub driver: Option<Driver>,
+    /// Held still while nobody's near to see it (`Physics::hold`).
+    pub held: bool,
+    /// Whether any of it was in the water when last looked, and whether
+    /// that kept it awake.
+    pub wet: bool,
+    pub afloat: bool,
+    /// The ropes tying it to the world.
+    pub ties: Vec<Tie>,
+    /// Players pushing it this tick.
+    pub shoves: Vec<Shove>,
+    /// The water by it, this tick.
+    pub felt: Option<Felt>,
+}
+
+pub struct Yard {
+    pub rapier: PhysicsWorld,
+    pub bodies: BTreeMap<BodyId, Loose>,
+    /// The ground's colliders, a block at a time.
+    solids: Map<IVec3, (Arc<Vec<Solid>>, Vec<ColliderHandle>)>,
+    pub pools: Pools,
+    /// The blocks its bodies need round them.
+    wanted: Set<IVec3>,
+    wanted_wet: Set<IVec3>,
+    /// Whether that, or something in those, has changed.
+    pub stale: bool,
+    /// Whether what its bodies touch changed, so they have to be looked at
+    /// though they're asleep.
+    pub disturbed: bool,
+    /// Whether bodies came from another yard since the last tick.
+    fresh: bool,
+    /// How many ticks everything has been asleep.
+    pub idle: u32,
+    /// The weather clock at this substep.
+    pub now: f64,
+}
+
+/// (x, z) of a wave cell and how much the water there is raised.
+pub type Stirred = Vec<((i64, i64), f64)>;
+
+impl Yard {
+    pub fn new(dt: f32) -> Self {
+        let mut rapier = PhysicsWorld::new();
+        rapier.gravity = rapier3d::math::Vector::new(0.0, -GRAVITY, 0.0);
+        rapier.integration_parameters.dt = dt;
+        Self {
+            rapier,
+            bodies: BTreeMap::new(),
+            solids: Map::default(),
+            pools: Pools::default(),
+            wanted: Set::default(),
+            wanted_wet: Set::default(),
+            stale: false,
+            disturbed: false,
+            fresh: false,
+            idle: 0,
+            now: 0.0,
+        }
+    }
+
+    pub fn body(&self, id: BodyId) -> &RigidBody {
+        &self.rapier.bodies[self.bodies[&id].handle]
+    }
+
+    pub fn body_mut(&mut self, id: BodyId) -> &mut RigidBody {
+        &mut self.rapier.bodies[self.bodies[&id].handle]
+    }
+
+    /// How much there is to step, roughly, for sharing yards out.
+    pub fn weight(&self) -> usize {
+        (self.bodies.values())
+            .map(|b| {
+                let driven = if b.driver.is_some() { 40 } else { 0 };
+                driven + b.parts.len() + if b.wet { b.parts.len() * 5 } else { 0 }
+            })
+            .sum()
+    }
+
+    /// Whether anything in it moves, or may start to.
+    pub fn is_awake(&self, around: &Around) -> bool {
+        self.disturbed
+            || self.bodies.values().any(|b| {
+                let body = &self.rapier.bodies[b.handle];
+                !b.held
+                    && (!body.is_sleeping()
+                        || b.afloat
+                        || b.driver.is_some()
+                        || b.wet && self.feel(b, around).moves())
+            })
+    }
+
+    fn feel(&self, b: &Loose, around: &Around) -> Felt {
+        let (at, _) = pose_of(&self.rapier.bodies[b.handle]);
+        Felt {
+            sea: around.sea_at(at.x, at.z),
+            current: around.current_at(&self.pools, at),
+            stirred: (around.patch_at(at.x, at.z)).is_some_and(|p| p.moving(at.x, at.z)),
+        }
+    }
+
+    /// Take body `id` out, with its colliders, to put into another yard.
+    pub fn take_out(&mut self, id: BodyId) -> (Loose, RigidBody, Vec<Collider>) {
+        let loose = self.bodies.remove(&id).expect("it's in this yard");
+        let body = &self.rapier.bodies[loose.handle];
+        let colliders = (body.colliders().iter())
+            .map(|&c| self.rapier.colliders[c].clone())
+            .collect();
+        let body = (self.rapier)
+            .remove_body_with_colliders(loose.handle, true)
+            .expect("it's there");
+        self.stale = true;
+        (loose, body, colliders)
+    }
+
+    /// Put in a body taken out of another, just as it was.
+    pub fn put_in(
+        &mut self,
+        id: BodyId,
+        (mut loose, body, colliders): (Loose, RigidBody, Vec<Collider>),
+    ) {
+        loose.handle = self.rapier.insert_body(body);
+        for c in colliders {
+            self.rapier.insert_collider(c, Some(loose.handle));
+        }
+        self.bodies.insert(id, loose);
+        (self.stale, self.fresh) = (true, true);
+    }
+
+    /// Whether any ground is kept round its bodies.
+    pub fn has_ground(&self) -> bool {
+        !self.solids.is_empty() || !self.pools.is_empty()
+    }
+
+    /// Look which blocks it needs, and which of them `ground` doesn't have.
+    pub fn survey(&mut self, ground: &Ground, missing: &mut Set<Missing>) {
+        self.wanted.clear();
+        self.wanted_wet.clear();
+        for (solid, wet) in self.bodies.values().filter_map(|b| b.cover) {
+            self.wanted.extend(solid.iter());
+            self.wanted_wet.extend(wet.iter());
+        }
+        let solid = self
+            .wanted
+            .iter()
+            .filter(|a| !ground.solids.contains_key(*a));
+        missing.extend(solid.map(|&a| Missing::Solid(a)));
+        let wet = (self.wanted_wet.iter()).filter(|a| !ground.wets.contains_key(*a));
+        missing.extend(wet.map(|&a| Missing::Wet(a)));
+    }
+
+    pub fn wants_any(&self, of: &Set<IVec3>) -> bool {
+        of.iter()
+            .any(|a| self.wanted.contains(a) || self.wanted_wet.contains(a))
+    }
+
+    pub fn wants(&self, at: IVec3) -> bool {
+        self.wanted.contains(&at) || self.wanted_wet.contains(&at)
+    }
+
+    /// Have the ground and the water it needs, and no more. Colliders that
+    /// stay as they were are left alone, so what rests on them does too.
+    fn lay_ground(&mut self, around: &Around) {
+        let old: Vec<IVec3> = (self.solids.keys())
+            .filter(|a| !self.wanted.contains(*a))
+            .copied()
+            .collect();
+        for at in old {
+            for h in self.solids.remove(&at).into_iter().flat_map(|s| s.1) {
+                self.rapier.remove_collider(h);
+            }
+        }
+        for at in &self.wanted {
+            let Some(want) = around.ground.solids.get(at) else {
+                continue;
+            };
+            let have = self.solids.get(at);
+            if have.is_some_and(|h| Arc::ptr_eq(&h.0, want) || h.0 == *want) {
+                continue;
+            }
+            // Both are in order, so what's in both is found going along them.
+            let (was, handles) = self.solids.remove(at).unwrap_or_default();
+            let mut was = was.iter().zip(handles).peekable();
+            let mut now = Vec::with_capacity(want.len());
+            for b in want.iter() {
+                while let Some((_, h)) = was.next_if(|o| ground::key(o.0) < ground::key(b)) {
+                    self.rapier.remove_collider(h);
+                }
+                if let Some((_, h)) = was.next_if(|o| o.0 == b) {
+                    now.push(h);
+                    continue;
+                }
+                let (half, mid) = extents(b.0);
+                let mut collider = ColliderBuilder::cuboid(half.x, half.y, half.z)
+                    .translation(to_r(mid))
+                    .friction(1.0);
+                if b.1 != 0 {
+                    collider = collider
+                        .user_data(COVERED + b.1 as u128)
+                        .active_hooks(ActiveHooks::MODIFY_SOLVER_CONTACTS);
+                }
+                now.push(self.rapier.insert_collider(collider, None));
+            }
+            for (_, h) in was {
+                self.rapier.remove_collider(h);
+            }
+            self.solids.insert(*at, (want.clone(), now));
+        }
+        // From the bottom up.
+        let mut wet: Vec<(&IVec3, &Arc<Wet>)> = (self.wanted_wet.iter())
+            .filter_map(|at| Some((at, around.ground.wets.get(at)?.as_ref()?)))
+            .collect();
+        wet.sort_unstable_by_key(|(at, _)| (at.x, at.z, at.y));
+        let tiles = (wet.chunk_by(|a, b| (a.0.x, a.0.z) == (b.0.x, b.0.z)))
+            .map(|column| {
+                let parts: Vec<Arc<Wet>> = column.iter().map(|c| c.1.clone()).collect();
+                ((column[0].0.x, column[0].0.z), Wet::stacked(&parts))
+            })
+            .collect();
+        self.pools = Pools::new(tiles, around.sea.map(|s| s.0));
+    }
+
+    /// Held bodies stay asleep, whatever would wake them: something
+    /// touching them, or the world going from round them.
+    fn keep_held(&mut self) {
+        for b in self.bodies.values().filter(|b| b.held) {
+            let body = &mut self.rapier.bodies[b.handle];
+            if !body.is_sleeping() {
+                body.sleep();
+            }
+        }
+    }
+
+    /// A tick: every substep, driven bodies drive and water holds things up.
+    /// Returns how its bodies stirred the water.
+    pub fn tick(&mut self, around: &Around) -> Stirred {
+        if std::mem::take(&mut self.stale) {
+            self.lay_ground(around);
+        }
+        if std::mem::take(&mut self.fresh) {
+            // (Or its wheels would find no ground to stand on at first:
+            // Rapier only looks for what's new when it steps.)
+            let world = &mut self.rapier;
+            for (h, c) in world.colliders.iter() {
+                let params = &world.integration_parameters;
+                world.broad_phase.set_aabb(params, h, c.compute_aabb());
+            }
+        }
+        self.disturbed = false;
+        for id in self.ids(|_| true) {
+            let b = &self.bodies[&id];
+            let felt = (!b.held && !self.pools.is_empty()).then(|| self.feel(b, around));
+            self.bodies.get_mut(&id).expect("just seen").felt = felt;
+        }
+        self.keep_held();
+        let dt = self.rapier.integration_parameters.dt as f64;
+        for n in 0..SUBSTEPS {
+            self.now = around.sea.map_or(0.0, |s| s.1) + n as f64 * dt;
+            for (_, b) in self.rapier.bodies.iter_mut() {
+                if b.is_dynamic() && !b.is_sleeping() {
+                    // Both: torques are kept apart from forces, and would
+                    // otherwise pile up substep after substep.
+                    b.reset_forces(false);
+                    b.reset_torques(false);
+                }
+            }
+            for id in self.ids(|b| b.driver.is_some()) {
+                self.push(id, around);
+            }
+            self.float(around);
+            self.pull();
+            self.shove();
+            self.rapier.step_with_events(&Seams, &());
+            self.keep_held();
+        }
+        for b in self.bodies.values_mut() {
+            b.shoves.clear();
+            b.bounds = bounds_of(&self.rapier, b.handle);
+        }
+        self.stir(around, dt * SUBSTEPS as f64)
+    }
+
+    /// The bodies `which` says.
+    pub fn ids(&self, which: impl Fn(&Loose) -> bool) -> Vec<BodyId> {
+        let of = self.bodies.iter().filter(|(_, b)| which(b));
+        of.map(|(&id, _)| id).collect()
+    }
+
+    /// The pull of each taut rope on what it holds: along it, and only
+    /// ever inwards.
+    fn pull(&mut self) {
+        for loose in self.bodies.values() {
+            let b = &mut self.rapier.bodies[loose.handle];
+            if loose.ties.is_empty() || b.is_sleeping() {
+                continue;
+            }
+            let (_, rot): (DVec3, DQuat) = pose_of(b);
+            for t in &loose.ties {
+                let at = from_r(b.translation()) + rot * t.at;
+                let line = t.to - at;
+                let over = line.length() - t.length;
+                if over <= 0.0 {
+                    continue;
+                }
+                let way = line.normalize().as_vec3();
+                let out = -gv(b.velocity_at_point(to_r(at))).dot(way);
+                let pull = ROPE_STIFF * ROPE_STIFF * (over / UNITS_PER_METRE) as f32
+                    + 2.0 * ROPE_DAMPING * ROPE_STIFF * out;
+                let pull = pull.max(0.0) * b.mass();
+                b.add_force_at_point(rv(way * pull), to_r(at), false);
+            }
+        }
+    }
+
+    /// Each push this tick: towards the player's walking speed where
+    /// they push, no harder than a player can; whether that moves it is up
+    /// to its weight and what holds it.
+    fn shove(&mut self) {
+        for loose in self.bodies.values() {
+            for &(at, dir, speed) in &loose.shoves {
+                let b = &mut self.rapier.bodies[loose.handle];
+                let point = to_r(at);
+                let dir: Vec3 = dir.as_vec3();
+                let v = gv(b.velocity_at_point(point)).dot(dir);
+                let want = speed / UNITS_PER_METRE as f32;
+                let f = ((want - v) * b.mass() * PUSH_GRIP).clamp(0.0, PUSH);
+                b.add_force_at_point(rv(dir * f), point, true);
+            }
+        }
+    }
+}
+
+/// The `user_data` of ground some of whose faces are covered: which, added
+/// to this.
+const COVERED: u128 = 0x100;
+
+/// Keeps what slides over the ground from catching on its seams: where a
+/// body's edge has sunk in a hair, the side of the next box looks as good a
+/// way out as up. But no one can touch a side with something against it.
+struct Seams;
+
+impl PhysicsHooks for Seams {
+    fn modify_solver_contacts(&self, context: &mut ContactModificationContext) {
+        let ModifiableContacts::Rigid(m) = &mut context.contacts else {
+            return;
+        };
+        let sides = [(context.collider1, 1.0), (context.collider2, -1.0)];
+        for (collider, out) in sides {
+            let covered = context.colliders[collider].user_data;
+            if covered < COVERED {
+                continue;
+            }
+            let normal = gv(*m.normal) * out;
+            let axis = normal.abs().max_position();
+            if normal[axis].abs() > 0.99 && covered as u8 & face(axis, normal[axis] > 0.0) != 0 {
+                m.solver_contacts.clear();
+            }
+        }
+    }
+}
+
+/// The bounds of body `h`'s colliders (units).
+pub fn bounds_of(rapier: &PhysicsWorld, h: RigidBodyHandle) -> WorldBox {
+    let mut min = DVec3::INFINITY;
+    let mut max = DVec3::NEG_INFINITY;
+    for &c in rapier.bodies[h].colliders() {
+        let aabb = rapier.colliders[c].compute_aabb();
+        min = min.min(from_r(aabb.mins));
+        max = max.max(from_r(aabb.maxs));
+    }
+    WorldBox {
+        min: min.floor().as_i64vec3(),
+        max: max.ceil().as_i64vec3(),
+    }
+}

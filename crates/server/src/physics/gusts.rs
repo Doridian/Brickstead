@@ -2,9 +2,9 @@
 //! or placed in the world is a body, so no wind ever touches that.
 
 use glam::DVec3;
-use rapier3d::prelude::RigidBodyHandle;
 
-use super::{Physics, to_r};
+use super::units::{from_r, to_r};
+use super::{BodyId, Physics};
 
 /// How soon (times a second) a body on the ground, and one that flies, go
 /// the way of the air.
@@ -20,18 +20,22 @@ const FASTEST: f64 = 650.0;
 
 impl Physics {
     /// Whether its propellers hold it up.
-    pub fn flies(&self, h: RigidBodyHandle) -> bool {
-        self.drivers.get(&h).is_some_and(|d| d.drive.flies())
+    pub fn flies(&self, h: BodyId) -> bool {
+        self.loose(h)
+            .driver
+            .as_ref()
+            .is_some_and(|d| d.drive.flies())
     }
 
     /// Have `air` (units a second) blow on a body for a tick of `dt`
     /// seconds.
-    pub fn blow(&mut self, h: RigidBodyHandle, air: DVec3, dt: f64) {
+    pub fn blow(&mut self, h: BodyId, air: DVec3, dt: f64) {
         let flies = self.flies(h);
-        let Some(b) = self.world.bodies.get_mut(h).filter(|b| b.is_dynamic()) else {
+        let b = self.body_mut(h);
+        if !b.is_dynamic() {
             return;
-        };
-        let v = super::from_r(b.linvel());
+        }
+        let v = from_r(b.linvel());
         let push = if flies {
             // (It keeps its own speed, and is carried with the air.)
             CARRIES * air

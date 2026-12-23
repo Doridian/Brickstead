@@ -1,0 +1,463 @@
+//! What floats, and the waves it makes.
+
+use super::showroom::vehicles;
+use super::*;
+
+#[test]
+fn bricks_dropped_in_water_float() {
+    use superbrick_worldgen::SEA_LEVEL;
+    let (x, z) = (-1900, -600);
+    let mut server = Server::new(1, None);
+    let a = join(&mut server, DVec3::new(x as f64, 0.0, z as f64));
+    for _ in 0..5 {
+        server.tick();
+    }
+    drain(&a);
+    assert!(
+        server.wg.surface_height(x, z) < SEA_LEVEL - 30,
+        "deep enough"
+    );
+    let raft = Brick {
+        kind: superbrick_common::shape::BrickKind {
+            shape: server.reg.by_name("brick_4x4").unwrap(),
+            colour: superbrick_common::colour::RED,
+        },
+        pos: I64Vec3::new(x, SEA_LEVEL + 60, z),
+        orient: superbrick_common::orientation::Orientation::IDENTITY,
+        flags: Default::default(),
+        state: 0,
+    };
+    let k = server.lift_out(vec![raft], None);
+    let (id, body) = (server.constructs[k].id, server.constructs[k].body);
+    let mut lowest = f64::MAX;
+    for _ in 0..TICK_HZ * 10 {
+        server.tick();
+        lowest = lowest.min(server.physics.pose(body).0.y);
+        if server.constructs.iter().any(|c| c.id == id && c.asleep) {
+            break;
+        }
+    }
+    let (at, rot) = server.physics.pose(body);
+    // Its centre is 6 above its bottom: half under, the centre near the
+    // surface; and level.
+    assert!(
+        (at.y - SEA_LEVEL as f64).abs() < 4.0,
+        "floats at the surface: {at} (dipped to {lowest})"
+    );
+    assert!(lowest > SEA_LEVEL as f64 - 30.0, "didn't sink: {lowest}");
+    assert!((rot * DVec3::Y).y > 0.99, "level");
+}
+
+/// A raft dropped on the sea floats upright without rocking over (its
+/// lift is spread over its hull, so it's righted wherever it dips), and
+/// rises and falls with the swell, kept awake by it.
+#[test]
+fn a_raft_drifts_down_a_river() {
+    use superbrick_worldgen::{SEA_LEVEL, WorldGen};
+    let reg = ShapeRegistry::builtin();
+    let wg = WorldGen::new(1, &reg);
+    // A wide, straight-ish stretch of river above the sea.
+    let (x, z, river) = (0..40000)
+        .map(|i| (-10000 + (i % 200) * 101, -10000 + (i / 200) * 103))
+        .find_map(|(x, z)| {
+            let r = wg.river(x, z)?;
+            (r.wet()
+                && r.off < 5.0
+                && r.width > 30.0
+                && (40.0..70.0).contains(&r.speed)
+                && r.level > SEA_LEVEL
+                && wg.water_level(x, z) == r.level)
+                .then_some((x, z, r))
+        })
+        .expect("a running river");
+    let mut server = Server::new(1, None);
+    // Watching from the bank, out of the way.
+    let side = DVec2::new(-river.dir.y, river.dir.x) * 150.0;
+    let a = join(
+        &mut server,
+        DVec3::new(x as f64 + side.x, 0.0, z as f64 + side.y),
+    );
+    for _ in 0..5 {
+        server.tick();
+    }
+    drain(&a);
+    use superbrick_common::colour as c;
+    use superbrick_common::orientation::Orientation;
+    let deck = I64Vec3::new(x - 20, river.level + 10, z - 20);
+    let k = server.lift_out(
+        vec![piece(
+            &reg,
+            "plate_4x4",
+            c::MEDIUM_BLUE,
+            Orientation::IDENTITY,
+            deck,
+        )],
+        None,
+    );
+    let body = server.constructs[k].body;
+    let (start, _) = server.physics.pose(body);
+    for _ in 0..TICK_HZ * 3 {
+        server.tick();
+    }
+    let (end, _) = server.physics.pose(body);
+    let moved = DVec2::new(end.x - start.x, end.z - start.z);
+    let along = moved.dot(river.dir);
+    eprintln!(
+        "drifted {moved:?}, {along:.0} downstream at {:.0}/s",
+        river.speed
+    );
+    assert!(along > river.speed * 0.5, "carried downstream: {along}");
+    assert!((end.y - river.level as f64).abs() < 30.0, "afloat: {end}");
+    drain(&a);
+}
+
+#[test]
+fn a_raft_floats_upright_and_rides_the_swell() {
+    use superbrick_worldgen::SEA_LEVEL;
+    let (x, z) = (-1900, -600);
+    let mut server = Server::new(1, None);
+    let a = join(&mut server, DVec3::new(x as f64, 0.0, z as f64));
+    for _ in 0..5 {
+        server.tick();
+    }
+    drain(&a);
+    // A raft: a deck of plates, a seat, a windscreen.
+    use superbrick_common::colour as c;
+    use superbrick_common::orientation::{Dir, Orientation};
+    let reg = ShapeRegistry::builtin();
+    let v = |dx: i64, dy: i64, dz: i64| I64Vec3::new(x + dx, SEA_LEVEL + 30 + dy, z + dz);
+    let id = Orientation::IDENTITY;
+    let bricks = vec![
+        piece(&reg, "plate_8x8", c::MEDIUM_BLUE, id, v(0, 0, 0)),
+        piece(
+            &reg,
+            "plate_4x8",
+            c::MEDIUM_BLUE,
+            facing(Dir::NegX),
+            v(0, 0, 80),
+        ),
+        piece(&reg, "seat_2x2", c::BLACK, id, v(30, 4, 50)),
+        piece(&reg, "slope_2x2", c::WHITE, id, v(30, 4, 30)),
+        piece(&reg, "brick_2x4", c::RED, facing(Dir::NegX), v(0, 4, 70)),
+        piece(&reg, "brick_2x4", c::RED, facing(Dir::NegX), v(40, 4, 70)),
+    ];
+    let k = server.lift_out(bricks, None);
+    let (id, body) = (server.constructs[k].id, server.constructs[k].body);
+    let mut least_up = 1.0f64;
+    // Settling, then riding the swell: its height against the swell's
+    // where it is.
+    let mut ride = Vec::new();
+    for t in 0..TICK_HZ * 20 {
+        server.tick();
+        let (at, rot) = server.physics.pose(body);
+        least_up = least_up.min((rot * DVec3::Y).y);
+        if t >= TICK_HZ * 8 {
+            let look = superbrick_worldgen::weather::at(1, at.x, at.z, server.weather_secs(), None);
+            let sea = superbrick_worldgen::swell::Sea::at(1, at.x, at.z, look);
+            ride.push((at.y, sea.height(at.x, at.z, server.weather_secs())));
+        }
+    }
+    let (at, rot) = server.physics.pose(body);
+    assert!(least_up > 0.8, "rocked over: up dipped to {least_up}");
+    assert!((rot * DVec3::Y).y > 0.97, "level: {:?}", rot * DVec3::Y);
+    assert!(
+        (at.y - SEA_LEVEL as f64).abs() < 30.0,
+        "floats at the surface: {at}"
+    );
+    assert!(
+        !server.constructs.iter().any(|c| c.id == id && c.asleep),
+        "awake on the swell"
+    );
+    // It rises and falls with the swell.
+    let n = ride.len() as f64;
+    let (my, ms) = (
+        ride.iter().map(|r| r.0).sum::<f64>() / n,
+        ride.iter().map(|r| r.1).sum::<f64>() / n,
+    );
+    let cov: f64 = ride.iter().map(|r| (r.0 - my) * (r.1 - ms)).sum();
+    let (vy, vs): (f64, f64) = (
+        ride.iter().map(|r| (r.0 - my).powi(2)).sum(),
+        ride.iter().map(|r| (r.1 - ms).powi(2)).sum(),
+    );
+    let corr = cov / (vy * vs).sqrt();
+    let swing = vy.sqrt() / vs.sqrt();
+    eprintln!("ride: correlation {corr:.2}, swing {swing:.2}of the swell's");
+    assert!(
+        corr > 0.7 && swing > 0.5 && swing < 1.5,
+        "rides the swell: {corr} {swing}"
+    );
+    drain(&a);
+}
+
+/// How a ship fares out on a great ocean in `weather`: the least its mast
+/// pointed up (1 upright, 0 on its side, -1 over) and how far it went up and
+/// down (units), in a minute (or until it's over).
+fn voyage(weather: superbrick_common::weather::Weather) -> (f64, f64) {
+    use superbrick_common::colour as c;
+    use superbrick_common::orientation::Orientation;
+    use superbrick_worldgen::SEA_LEVEL;
+    use superbrick_worldgen::biome::Ocean;
+    let (x, z) = Ocean::Any.nearest(1, 0.0, 0.0).unwrap();
+    let (x, z) = ((x as i64 / 10) * 10, (z as i64 / 10) * 10);
+    let mut server = Server::new(1, None);
+    let a = join(&mut server, DVec3::new(x as f64, 0.0, z as f64));
+    server.forced = Some((weather.into(), u64::MAX));
+    for _ in 0..5 {
+        server.tick();
+    }
+    let reg = ShapeRegistry::builtin();
+    // 2.4 m by 6.4 m: a hull two bricks deep, a cabin and a mast.
+    let v = |dx: i64, dy: i64, dz: i64| I64Vec3::new(x + dx, SEA_LEVEL + 10 + dy, z + dz);
+    let id = Orientation::IDENTITY;
+    let mut bricks = Vec::new();
+    for j in 0..8 {
+        for i in 0..3 {
+            for k in 0..2 {
+                let at = v(i * 80, k * 12, j * 80);
+                bricks.push(piece(&reg, "brick_8x8", c::BROWN, id, at));
+            }
+        }
+    }
+    bricks.push(piece(&reg, "brick_8x8", c::WHITE, id, v(80, 24, 160)));
+    for k in 0..6 {
+        bricks.push(piece(
+            &reg,
+            "brick_2x2",
+            c::BROWN,
+            id,
+            v(110, 24 + 12 * k, 320),
+        ));
+    }
+    let k = server.lift_out(bricks, None);
+    let body = server.constructs[k].body;
+    let (mut least, mut low, mut high) = (1.0f64, f64::MAX, f64::MIN);
+    for t in 0..TICK_HZ * 60 {
+        server.tick();
+        drain(&a);
+        let (at, rot) = server.physics.pose(body);
+        if least < 0.0 {
+            break;
+        }
+        if t > TICK_HZ * 5 {
+            least = least.min((rot * DVec3::Y).y);
+            (low, high) = (low.min(at.y), high.max(at.y));
+        }
+    }
+    eprintln!("{weather:?}: up {least:.2}, from {low:.0} to {high:.0}");
+    (least, high - low)
+}
+
+/// Out on a great ocean a good ship rides it out in fair weather, but a
+/// storm's waves throw it on its side.
+#[test]
+fn ocean_storms_roll_ships_over() {
+    use superbrick_common::weather::Weather;
+    let (up, swing) = voyage(Weather::Clear);
+    assert!(up > 0.9 && swing < 100.0, "{up} {swing}");
+    let (up, swing) = voyage(Weather::Storm);
+    assert!(up < 0.3 && swing > 200.0, "{up} {swing}");
+}
+
+/// A raft sent along past another leaves a wake that rocks it, more than
+/// the swell alone does; and the server tells the client how it stirred
+/// the water.
+#[test]
+fn a_moving_raft_leaves_a_wake_that_rocks_another() {
+    let (x, z) = (-1900, -600);
+    // How much the still raft rocks (its tilting speed, root mean
+    // square, rad/s) while the other passes, or sits still, beside it.
+    let rocking = |moves: bool| {
+        let mut server = Server::new(1, None);
+        let a = join(&mut server, DVec3::new(x as f64, 0.0, z as f64));
+        for _ in 0..5 {
+            server.tick();
+        }
+        drain(&a);
+        let (_, still) = raft(&mut server, x, z);
+        let (_, mover) = raft(&mut server, x - 700, z + 160);
+        // Settle.
+        for _ in 0..TICK_HZ * 6 {
+            server.tick();
+        }
+        let mut stirred = 0;
+        let mut sum = 0.0;
+        let mut n = 0;
+        for t in 0..TICK_HZ * 8 {
+            if moves && t < TICK_HZ * 5 {
+                server
+                    .physics
+                    .set_course(mover, DVec3::new(280.0, 0.0, 0.0));
+            }
+            server.tick();
+            let w = server.physics.spin(still);
+            // While its wake goes by.
+            if (TICK_HZ * 2..TICK_HZ * 6).contains(&t) {
+                sum += w.x * w.x + w.z * w.z;
+                n += 1;
+            }
+            stirred += drain(&a)
+                .iter()
+                .filter(|m| matches!(m, ServerMsg::Waves(p) if !p.is_empty()))
+                .count();
+        }
+        let (at, _) = server.physics.pose(mover);
+        ((sum / n as f64).sqrt(), stirred, at)
+    };
+    let (calm, calm_stirs, _) = rocking(false);
+    let (wake, stirs, end) = rocking(true);
+    eprintln!(
+        "rocking: {calm:.4} still, {wake:.4} in the wake; {calm_stirs} / {stirs} ticks stirred; mover ended at {end}"
+    );
+    assert!(end.x > (x + 400) as f64, "it went past: {end}");
+    assert!(
+        stirs > TICK_HZ as usize * 3,
+        "the client heard of the stirring: {stirs}"
+    );
+    assert!(
+        wake > calm * 1.5,
+        "rocked by the wake: {wake} against {calm}"
+    );
+    // Gently.
+    assert!(wake < 0.5, "{wake}");
+}
+
+/// A hovercraft driven over the sea presses a wake into it, the client is
+/// told, and it rides over it as it did; parked, it stirs nothing.
+#[test]
+fn a_hovercraft_leaves_a_wake() {
+    use superbrick_common::power::Key;
+    use superbrick_worldgen::SEA_LEVEL;
+    // Open sea for a good way ahead (-z).
+    let (x, z) = (3000, -3000);
+    let mut server = Server::new(1, None);
+    let a = join(&mut server, DVec3::new(x as f64, 0.0, z as f64));
+    for _ in 0..5 {
+        server.tick();
+    }
+    let reg = ShapeRegistry::builtin();
+    let (_, bricks, cables, seat) =
+        vehicles(&reg, I64Vec3::new(x, SEA_LEVEL + 20, z)).swap_remove(0);
+    let at = I64Vec3::new(x, SEA_LEVEL, z);
+    server.load_around(WorldBox {
+        min: at - 400,
+        max: at + 400,
+    });
+    for b in &bricks {
+        server.world.place(&reg, *b).expect("room");
+    }
+    for c in &cables {
+        server.world.add_cable(c).expect("strung");
+    }
+    let k = server.lift_out(bricks, None);
+    let (id, body) = (server.constructs[k].id, server.constructs[k].body);
+    for _ in 0..TICK_HZ * 3 {
+        server.tick();
+    }
+    let (start, _) = server.physics.pose(body);
+    a.send(ClientMsg::Position(start)).unwrap();
+    a.send(ClientMsg::BoardConstruct {
+        id,
+        seat: WireBrick::new(&seat),
+    })
+    .unwrap();
+    // Sitting still on its cushion.
+    for _ in 0..TICK_HZ * 8 {
+        server.tick();
+    }
+    drain(&a);
+    for _ in 0..TICK_HZ {
+        server.tick();
+    }
+    let parked: usize = drain(&a)
+        .iter()
+        .map(|m| match m {
+            ServerMsg::Waves(p) => p.len(),
+            _ => 0,
+        })
+        .sum();
+    let (hovering, _) = server.physics.pose(body);
+    // Off it goes.
+    a.send(ClientMsg::Drive(superbrick_common::power::Input::keys(
+        Key::W.bit(),
+    )))
+    .unwrap();
+    let mut pushes = 0;
+    let mut deepest: f64 = 0.0;
+    let mut low: f64 = 0.0;
+    for _ in 0..TICK_HZ * 4 {
+        server.tick();
+        for m in drain(&a) {
+            if let ServerMsg::Waves(p) = m {
+                pushes += p.len();
+                deepest = p.iter().map(|p| p.height()).fold(deepest, f64::min);
+            }
+        }
+        let (at, _) = server.physics.pose(body);
+        low = low.min(at.y - hovering.y);
+    }
+    let (end, _) = server.physics.pose(body);
+    eprintln!(
+        "parked {parked} pushes; driving {pushes}, deepest {deepest:.2}; moved {:.0}; lowest {low:.1}",
+        (end - start).length()
+    );
+    assert!((end - start).length() > 300.0, "it drove: {start} to {end}");
+    assert!(parked < 20, "parked, it hardly stirs: {parked}");
+    assert!(
+        pushes > 200 && deepest < -0.1,
+        "a wake: {pushes} pushes, deepest {deepest}"
+    );
+    assert!(deepest > -waves_most(), "gently: {deepest}");
+    assert!(low > -15.0, "rides over it: {low}");
+}
+
+/// Not a test: a world for trying out wakes, in `SUPERBRICK_DEMO`/seed-1:
+/// the showroom's hovercraft parked on open sea. Prints where to put the
+/// camera (relative to spawn) to look down on its seat.
+#[test]
+#[ignore]
+fn wake_demo() {
+    use superbrick_worldgen::SEA_LEVEL;
+    let root = std::path::PathBuf::from(std::env::var("SUPERBRICK_DEMO").unwrap());
+    let dir = root.join("seed-1");
+    let saves = Box::new(RegionStore::new(FsBackend::new(&dir).unwrap()));
+    let mut server = Server::new(1, Some(saves));
+    let (x, z) = (3200, -1900);
+    let reg = ShapeRegistry::builtin();
+    let (_, bricks, cables, seat) =
+        vehicles(&reg, I64Vec3::new(x, SEA_LEVEL + 20, z)).swap_remove(0);
+    let at = I64Vec3::new(x, SEA_LEVEL, z);
+    server.load_around(WorldBox {
+        min: at - 400,
+        max: at + 400,
+    });
+    for b in &bricks {
+        server.world.place(&reg, *b).expect("room");
+    }
+    for c in &cables {
+        server.world.add_cable(c).expect("strung");
+    }
+    let k = server.lift_out(bricks, None);
+    for _ in 0..TICK_HZ * 10 {
+        server.tick();
+    }
+    let c = &server.constructs[k];
+    let (pos, rot) = server.physics.pose(c.body);
+    let b = reg
+        .get(seat.kind.shape)
+        .unwrap()
+        .placed_bounds(seat.orient)
+        .to_world(seat.pos);
+    let mid = (b.min + b.max).as_dvec3() / 2.0;
+    let seat_at = pos + rot * (mid - c.centre.as_dvec3());
+    let rel = seat_at - server.spawn();
+    let f = rot * DVec3::NEG_Z;
+    let yaw = (-f.x).atan2(-f.z).to_degrees();
+    eprintln!(
+        "seat at {seat_at:.1}, facing {yaw:.0}°; camera \"{:.0},{:.0},{:.0},{yaw:.0},-89\"",
+        rel.x,
+        rel.y + 120.0,
+        rel.z
+    );
+    server.save();
+    std::fs::write(dir.join("world.txt"), "name=Wakes (seed 1)\nseed=1\n").unwrap();
+}

@@ -16,7 +16,9 @@ use superbrick_common::orientation::Orientation;
 use superbrick_common::protocol::{EditOp, ServerMsg, WireBrick};
 use superbrick_common::world::Brick;
 
-use crate::{MAX_VEHICLE_BRICKS, Server, TICK_HZ};
+use crate::Server;
+use crate::TICK_HZ;
+use crate::driving::MAX_VEHICLE_BRICKS;
 
 /// A construct turning on a turntable.
 #[derive(Clone, Copy, Debug)]

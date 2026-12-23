@@ -1,0 +1,173 @@
+//! What players ask for in the chat: `/help` and the rest. (Ops' commands
+//! are in `admin.rs`.)
+
+use superbrick_common::protocol::ServerMsg;
+use superbrick_common::weather::{Forced, Weather};
+use superbrick_worldgen::realms;
+use superbrick_worldgen::weather;
+
+use crate::admin::By;
+use crate::{FORCED_SECS, Server, TICK_HZ};
+
+impl Server {
+    /// Carry out a chat command from client `i`.
+    pub(crate) fn command(&mut self, i: usize, command: &str) {
+        let name = self.clients[i].name.clone();
+        let op = self.may_run(i);
+        let mut words = command.split_whitespace();
+        let reply = match (words.next(), words.next()) {
+            (Some("help"), _) => {
+                self.clients[i].send(ServerMsg::Chat(
+                    "commands: /time [noon|midnight|dawn|dusk|0-1], /weather [clear|cloudy|rain|storm|snowstorm|sandstorm|firestorm|tornado|hurricane], /find [desert|ocean|...], /pet [name|come|stay|free], /animal [duck|...], /who, /tp x y z (metres)".into()
+                ));
+                // (Nobody to run on one's own computer.)
+                if !op || self.clients[i].proven.is_none() {
+                    return;
+                }
+                self.admin_help().into()
+            }
+            (Some("who"), _) => self.who(),
+            (Some("pet" | "pets"), first) => {
+                let args: Vec<&str> = first.into_iter().chain(words).collect();
+                self.fauna.pet_command(self.clients[i].id, &args)
+            }
+            (Some("animal"), _) if !op => "only ops can call up animals".into(),
+            (Some("animal"), what) => {
+                let what: Vec<&str> = what.into_iter().chain(words).collect();
+                let now = self.fauna_now();
+                self.fauna.summon(self.clients[i].id, &what.join(" "), now)
+            }
+            (Some("find"), what) => self.find(i, what),
+            (Some("time" | "weather"), Some(_)) if !op => {
+                "only ops can change that: ask one, or whoever runs the server".into()
+            }
+            (Some("time"), None) => {
+                let minutes = (self.day() * 24.0 * 60.0) as u32;
+                format!("it is {:02}:{:02}", minutes / 60, minutes % 60)
+            }
+            (Some("time"), Some(when)) => {
+                let to = match when {
+                    "midnight" => Some(0.0),
+                    "dawn" => Some(0.25),
+                    "noon" => Some(0.5),
+                    "dusk" => Some(0.75),
+                    n => n.parse::<f64>().ok().filter(|d| (0.0..=1.0).contains(d)),
+                };
+                match to {
+                    Some(to) => {
+                        self.day_shift += to - self.day();
+                        let day = self.days();
+                        for c in &mut self.clients {
+                            if c.player.is_some() && !c.gone {
+                                c.send(ServerMsg::Day(day));
+                            }
+                        }
+                        self.chat(format!("{name} set the time to {when}"));
+                        return;
+                    }
+                    None => "usage: /time [noon|midnight|dawn|dusk|0-1]".into(),
+                }
+            }
+            (Some("weather"), None) => {
+                let at = self.clients[i].pos.unwrap_or_default();
+                if realms::weather(at.y) < 0.5 {
+                    let forced = self.forced.map(|f| f.0);
+                    let secs = self.weather_secs();
+                    match weather::depths(self.seed, at.x, at.z, secs, forced) {
+                        _ if realms::depth(at.y).1 < 0.5 => "there's no weather here".into(),
+                        (fire, _) if fire > 0.4 => "the weather here is firestorm".into(),
+                        (_, ash) if ash > 0.4 => "ash is falling here".into(),
+                        _ => "it's quiet here, for down here".into(),
+                    }
+                } else {
+                    let (secs, forced) = (self.weather_secs(), self.forced.map(|f| f.0));
+                    weather::told(self.seed, at, secs, forced)
+                }
+            }
+            (Some("weather"), Some(kind)) => match Weather::by_name(kind) {
+                Some(w) => {
+                    // Everywhere, for a while; then as it comes again.
+                    let at = self.clients[i].pos.unwrap_or_default();
+                    let forced = Forced {
+                        kind: w,
+                        x: at.x,
+                        z: at.z,
+                        since: self.weather_secs(),
+                    };
+                    let secs = match w {
+                        // (It takes a while to pass over.)
+                        Weather::Hurricane => 2 * FORCED_SECS,
+                        _ => FORCED_SECS,
+                    };
+                    self.forced = Some((forced, self.ticks + secs * TICK_HZ as u64));
+                    self.send_weather();
+                    self.chat(format!("{name} made the weather {kind} for a while"));
+                    return;
+                }
+                None => {
+                    "usage: /weather [clear|cloudy|rain|storm|snowstorm|sandstorm|firestorm|tornado|hurricane]".into()
+                }
+            },
+            (Some(other), first) => {
+                let args: Vec<&str> = first.into_iter().chain(words).collect();
+                let by = By::Client(self.clients[i].id, name);
+                let unknown = format!("unknown command /{other}; try /help");
+                // Those not ops needn't know which there are.
+                if op {
+                    self.admin(&by, other, &args).unwrap_or(unknown)
+                } else {
+                    unknown
+                }
+            }
+            (None, _) => "try /help".into(),
+        };
+        self.clients[i].send(ServerMsg::Chat(reply));
+    }
+
+    /// Where the nearest land of the kind called `what` is from client
+    /// `i`; or what there is to ask for.
+    pub(crate) fn find(&self, i: usize, what: Option<&str>) -> String {
+        use superbrick_worldgen::{Biome, biome};
+        let at = self.clients[i].pos.unwrap_or_default();
+        use biome::Ocean;
+        let sea = Ocean::ALL.into_iter().find(|o| Some(o.name()) == what);
+        let (name, found) = if let Some(o) = sea {
+            (o.name(), o.nearest(self.seed, at.x, at.z))
+        } else if let Some(want) = what.and_then(Biome::by_name) {
+            (want.name(), biome::nearest(self.seed, at.x, at.z, want))
+        } else {
+            let names: Vec<_> = (Biome::ALL.iter().map(|b| b.name()))
+                .chain(Ocean::ALL.iter().map(|o| o.name()))
+                .collect();
+            let here = Ocean::at(self.seed, at.x, at.z)
+                .map_or_else(|| biome::biome(self.seed, at.x, at.z).name(), |o| o.name());
+            return format!("this is {here}; /find [{}]", names.join("|"));
+        };
+        let Some((x, z)) = found else {
+            return format!("no {name} anywhere near");
+        };
+        let (dx, dz) = (x - at.x, z - at.z);
+        let far = (dx * dx + dz * dz).sqrt() / 100.0;
+        if far < 1.0 {
+            return format!("this is {name}");
+        }
+        // North is along -z.
+        let turn = dx.atan2(-dz) / std::f64::consts::FRAC_PI_4;
+        const WAYS: [&str; 8] = [
+            "north",
+            "north-east",
+            "east",
+            "south-east",
+            "south",
+            "south-west",
+            "west",
+            "north-west",
+        ];
+        let way = WAYS[(turn.round() as i64).rem_euclid(8) as usize];
+        format!(
+            "{name}: {far:.0} m {way}, at x {:.0}, z {:.0}",
+            x / 100.0,
+            z / 100.0
+        )
+    }
+}

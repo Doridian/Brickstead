@@ -10,11 +10,6 @@ import sys
 FILE, FUNCTION = 1500, 200
 LATER = {  # path or "path:function": lines
     "crates/client/src/water.rs:update": 246,
-    "crates/server/src/lib.rs": 3285,
-    "crates/server/src/lib.rs:handle": 259,
-    "crates/server/src/physics.rs": 1807,
-    "crates/server/src/tests.rs": 5770,
-    "crates/server/src/tests.rs:vehicles": 314,
 }
 
 files = subprocess.run(
