@@ -269,7 +269,6 @@ impl Flocks {
 
     /// Dev aid: flocks of all kinds ahead, again and again
     /// (SUPERBRICK_FLOCKS=1).
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn all_come(&mut self, eye: DVec3, yaw: f64, terrain: &Terrain) {
         self.all.retain(|f| f.age < 3.5);
         if self.all.is_empty() {

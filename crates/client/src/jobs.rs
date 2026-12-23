@@ -2,7 +2,7 @@
 //!
 //! Jobs are self-contained (a section position, or a snapshot of the
 //! sections a mesh needs), and run on a pool of threads: in the browser
-//! those are Web Workers sharing our memory (`webthreads.rs`).
+//! those are Web Workers sharing our memory (`web/threads.rs`).
 
 use std::collections::VecDeque;
 use std::sync::mpsc::{Receiver, channel};

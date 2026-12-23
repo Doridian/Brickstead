@@ -1,0 +1,554 @@
+//! The window: its size, the pointer, and what comes in by it.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use web_time::Instant;
+use winit::application::ApplicationHandler;
+use winit::event::{DeviceEvent, DeviceId, ElementState, KeyEvent, MouseButton};
+use winit::event::{MouseScrollDelta, WindowEvent};
+use winit::event_loop::ActiveEventLoop;
+use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::window::{CursorGrabMode, Window, WindowId};
+
+use super::act::REPEAT_DELAY;
+use super::{App, UserEvent};
+use crate::renderer::Renderer;
+
+/// Clicks do nothing in a world just entered till it has loaded, or for
+/// this long: a double click on it in the list enters with the first, and
+/// shouldn't break a brick with the second (which may come late, as loading
+/// keeps the browser busy).
+pub(super) const ENTER_DELAY: Duration = Duration::from_secs(5);
+
+/// The window's size in pixels. In a browser it's worked out as where
+/// touches are is: winit's own can leave out how dense the screen is.
+pub(super) fn window_size(w: &Window) -> winit::dpi::PhysicalSize<u32> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        use winit::platform::web::WindowExtWebSys;
+        if let Some(c) = w.canvas() {
+            let (width, height) = (c.client_width() as f64, c.client_height() as f64);
+            return winit::dpi::LogicalSize::new(width, height).to_physical(w.scale_factor());
+        }
+    }
+    w.inner_size()
+}
+
+/// Notches the wheel turned: a touchpad's pixels add up to them.
+fn notches(delta: MouseScrollDelta) -> f32 {
+    match delta {
+        MouseScrollDelta::LineDelta(_, y) => y,
+        MouseScrollDelta::PixelDelta(p) => p.y as f32 / 50.0,
+    }
+}
+
+impl App {
+    /// The click of a button or a setting changed.
+    pub(super) fn tick(&mut self) {
+        self.audio.play(crate::sound::Sound::Tick, 1.0);
+    }
+
+    pub(super) fn set_grab(&mut self, grab: bool) {
+        let Some(window) = &self.window else {
+            return;
+        };
+        if self.touch.on {
+            // There's no pointer to catch.
+            self.grabbed = grab;
+            return;
+        }
+        if grab {
+            // Locked gives relative motion; X11 only supports Confined.
+            let ok = window
+                .set_cursor_grab(CursorGrabMode::Locked)
+                .or_else(|_| window.set_cursor_grab(CursorGrabMode::Confined));
+            if let Err(err) = ok {
+                log::warn!("cursor grab failed: {err}");
+                return;
+            }
+        } else {
+            let _ = window.set_cursor_grab(CursorGrabMode::None);
+        }
+        window.set_cursor_visible(!grab);
+        self.grabbed = grab;
+    }
+
+    /// The browser releases pointer lock on Escape without telling winit,
+    /// so check the real state before using mouse motion.
+    pub(super) fn pointer_locked(&mut self) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        if self.grabbed && !self.touch.on {
+            let locked = web_sys::window()
+                .and_then(|w| w.document())
+                .and_then(|d| d.pointer_lock_element())
+                .is_some();
+            if !locked {
+                self.grabbed = false;
+                self.fly.release_all();
+                if let Some(window) = &self.window {
+                    window.set_cursor_visible(true);
+                }
+                if !self.chat.is_typing() {
+                    self.pause();
+                }
+            }
+        }
+        self.grabbed
+    }
+
+    /// Where on what's drawn `at`, in the window's pixels, is: a browser may
+    /// have us draw fewer than there are.
+    pub(super) fn on_screen(&self, at: winit::dpi::PhysicalPosition<f64>) -> glam::Vec2 {
+        let at = glam::DVec2::new(at.x, at.y).as_vec2();
+        let (Some(r), Some(w)) = (&self.renderer, &self.window) else {
+            return at;
+        };
+        let size = window_size(w);
+        at * r.size() / glam::UVec2::new(size.width.max(1), size.height.max(1)).as_vec2()
+    }
+
+    /// Draw as many pixels as there are, or in a browser, which stretches
+    /// them, fewer: for light graphics, and so that what's to be tapped is
+    /// big enough on a small screen.
+    pub(super) fn fit(&mut self) {
+        let (Some(r), Some(w)) = (&mut self.renderer, &self.window) else {
+            return;
+        };
+        let mut size = window_size(w);
+        let short = size.width.min(size.height);
+        let most = match (self.touch.on, self.menu.options.light) {
+            _ if cfg!(not(target_arch = "wasm32")) => u32::MAX,
+            (true, true) => 640,
+            (true, false) => 900,
+            (false, true) => 720,
+            (false, false) => u32::MAX,
+        };
+        // (The hotbar has to fit, too.)
+        let least = if self.touch.on { 600 } else { 0 };
+        let to = short.max(least).min(most);
+        if short > 0 && short != to {
+            let of = to as f64 / short as f64;
+            size.width = (size.width as f64 * of).round() as u32;
+            size.height = (size.height as f64 * of).round() as u32;
+        }
+        if size.width > 0 && glam::UVec2::new(size.width, size.height).as_vec2() != r.size() {
+            r.resize(size);
+        }
+    }
+
+    /// The mouse (or a finger in a menu) is at `at`.
+    pub(super) fn point(&mut self, at: glam::Vec2) {
+        self.inventory.cursor = Some(at);
+        self.menu.cursor = Some(at);
+        self.menu.slide();
+        self.chat.moved(at);
+        let size = self.renderer.as_ref().map(|r| r.size());
+        if let Some(size) = size {
+            self.set_panel(|p, state| {
+                p.cursor = Some(at);
+                p.drag(size, state)
+            });
+        }
+    }
+
+    /// A mouse button pressed or let go. True if that quits the game.
+    pub(super) fn mouse(&mut self, pressed: bool, button: MouseButton) -> bool {
+        let left = button == MouseButton::Left;
+        let size = self.renderer.as_ref().map(|r| r.size());
+        if self.menu.is_open() {
+            if !pressed {
+                self.menu.release();
+            } else if left && let Some(a) = self.menu.click() {
+                return self.menu_action(a);
+            }
+        } else if self.chat.is_typing() {
+            if left {
+                self.chat.click(pressed, self.mods.shift);
+            }
+        } else if self.panel.is_some() {
+            if let (true, Some(size)) = (left, size) {
+                self.set_panel(|p, state| {
+                    if pressed {
+                        p.press(size, state)
+                    } else {
+                        p.release();
+                        None
+                    }
+                });
+            }
+        } else if !pressed {
+            self.tool_button(button, false);
+            if self.held.is_some_and(|(b, _)| b == button) {
+                self.held = None;
+            }
+        } else if self.inventory.is_open() {
+            if left {
+                self.inventory_click();
+            }
+        } else if !self.pointer_locked() {
+            if left {
+                self.set_grab(true);
+            }
+        } else {
+            let early = |t: Instant| t.elapsed() < ENTER_DELAY && !self.session.is_loaded();
+            if self.entered.is_some_and(early) {
+                return false;
+            }
+            self.entered = None;
+            if self.fly.gear.held().is_some() && button != MouseButton::Middle {
+                self.tool_button(button, true);
+                return false;
+            }
+            self.click(button);
+            if matches!(button, MouseButton::Left | MouseButton::Right) {
+                self.held = Some((button, Instant::now() + REPEAT_DELAY));
+            }
+        }
+        false
+    }
+
+    /// A key pressed or let go: for what's open, or else for playing. True
+    /// if that quits the game.
+    fn keyboard(&mut self, event: &KeyEvent) -> bool {
+        let pressed = event.state == ElementState::Pressed;
+        if event.physical_key == PhysicalKey::Code(KeyCode::F11)
+            && cfg!(not(target_arch = "wasm32"))
+        {
+            if pressed && !event.repeat {
+                self.menu.options.fullscreen = !self.menu.options.fullscreen;
+                self.menu.options.save();
+            }
+            return false;
+        }
+        if self.menu.is_open() {
+            return self.menu_key(event);
+        }
+        let PhysicalKey::Code(code) = event.physical_key else {
+            return false;
+        };
+        self.keys_held.key(code, pressed);
+        let fresh = pressed && !event.repeat;
+        if self.panel.is_some() {
+            if fresh && matches!(code, KeyCode::KeyE | KeyCode::Escape) {
+                self.open_panel(None);
+            } else if pressed {
+                self.panel_key(code, event.repeat);
+            }
+        } else if self.chat.is_typing() {
+            if pressed {
+                self.chat_key(code, event.text.as_deref());
+            }
+        } else if fresh && self.pointer_locked() && matches!(code, KeyCode::KeyT | KeyCode::Enter) {
+            self.chat.open();
+            // The mouse is for the chat now, as in a menu.
+            self.held = None;
+            self.fly.release_all();
+            self.set_grab(false);
+        } else if fresh && code == KeyCode::F3 {
+            self.debug = !self.debug;
+        } else if fresh && code == KeyCode::F5 {
+            self.view = self.view.next();
+        } else if self.inventory.is_open() {
+            // The hotbar keys still work, the walking ones don't.
+            if fresh && matches!(code, KeyCode::KeyE | KeyCode::Escape) {
+                self.set_inventory(false);
+            } else if fresh && self.builder.key(code) {
+                self.tick();
+            }
+        } else if fresh && code == KeyCode::KeyE && !self.pointer_locked() {
+            // With the pointer already free (after Escape, say).
+            self.set_inventory(true);
+        } else if code == KeyCode::Escape && pressed {
+            self.set_grab(false);
+            self.fly.release_all();
+            self.pause();
+        } else if self.pointer_locked() && !self.fly.key(code, event.state) && fresh {
+            self.play_key(code);
+        }
+        false
+    }
+
+    /// A key in the menu. True if that quits the game.
+    fn menu_key(&mut self, event: &KeyEvent) -> bool {
+        let pressed = event.state == ElementState::Pressed;
+        if self.mods.control {
+            if pressed && event.physical_key == PhysicalKey::Code(KeyCode::KeyV) {
+                self.clipboard.ask();
+            }
+            return false;
+        }
+        pressed
+            && (self.menu.key(&event.logical_key, event.text.as_deref()))
+                .is_some_and(|a| self.menu_action(a))
+    }
+
+    /// A key while typing in the chat.
+    fn chat_key(&mut self, code: KeyCode, text: Option<&str>) {
+        use crate::ui::chat::Ask;
+        match self.chat.key(code, text, self.mods) {
+            Ask::Nothing => {}
+            Ask::Copy(text) => self.clipboard.copy(text),
+            Ask::Paste => self.clipboard.ask(),
+            Ask::Send(line) => {
+                self.set_grab(true);
+                self.say(line);
+            }
+            Ask::Close => self.set_grab(true),
+        }
+    }
+
+    /// A key pressed while playing, other than those for getting about.
+    fn play_key(&mut self, code: KeyCode) {
+        match code {
+            KeyCode::Tab if self.mods.shift => {
+                self.builder.page_back();
+                self.tick();
+            }
+            KeyCode::KeyZ => self.undo(false),
+            KeyCode::KeyY => self.undo(true),
+            KeyCode::KeyE => {
+                if !self.use_aimed() {
+                    self.set_inventory(true);
+                }
+            }
+            KeyCode::KeyG => self.settle(),
+            KeyCode::KeyV => {
+                self.builder.tip(self.tip_axis());
+                self.tick();
+            }
+            KeyCode::KeyM => {
+                self.audio.muted = !self.audio.muted;
+                let state = if self.audio.muted { "off" } else { "on" };
+                self.chat.push(format!("sound {state}"));
+            }
+            _ => {
+                if self.builder.key(code) {
+                    self.tick();
+                }
+            }
+        }
+    }
+
+    /// The wheel turned: through what's open, or along the hotbar.
+    fn wheel(&mut self, delta: MouseScrollDelta) {
+        let by = notches(delta);
+        if self.chat.is_typing() {
+            self.chat.wheel(by);
+        } else if self.menu.is_open() {
+            self.menu.scroll(by);
+        } else if self.fly.sprinting() && !self.inventory.is_open() {
+            // Control and the wheel: how fast to fly.
+            self.fly.scroll(delta);
+        } else {
+            self.wheel += by;
+            let steps = self.wheel.trunc();
+            self.wheel -= steps;
+            if steps != 0.0 {
+                self.builder.scroll(steps as i32);
+                self.tick();
+            }
+        }
+    }
+
+    /// The window's no longer what's typed in.
+    fn unfocused(&mut self) {
+        self.held = None;
+        self.keys_held.clear();
+        let was = self.grabbed;
+        self.set_grab(false);
+        self.fly.release_all();
+        self.touch.let_go();
+        // (Asking for text takes it too, by touch.)
+        if was && !self.touch.on {
+            self.pause();
+        }
+    }
+
+    /// Wait till the next frame may start, if they're capped.
+    fn cap_frames(&mut self) {
+        // (A browser draws when it likes, and mustn't sleep.)
+        if cfg!(target_arch = "wasm32") {
+            return;
+        }
+        let limit = match self.menu.options.fps {
+            0 => None,
+            n => Some(Duration::from_secs_f64(1.0 / n as f64)),
+        };
+        if let Some(min) = self.dev.min_frame.or(limit) {
+            let next = self.frame_due.map_or(Instant::now(), |d| d + min);
+            let now = Instant::now();
+            if next > now {
+                std::thread::sleep(next - now);
+            }
+            // Don't try to catch up after a slow frame.
+            self.frame_due = Some(next.max(now));
+        }
+    }
+}
+
+impl ApplicationHandler<UserEvent> for App {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        // Only create the window once; `resumed` can fire again on some platforms.
+        let Some(proxy) = self.proxy.take() else {
+            return;
+        };
+
+        let attrs = Window::default_attributes().with_title(superbrick_common::GAME_NAME);
+        #[cfg(target_arch = "wasm32")]
+        let attrs = {
+            use winit::platform::web::WindowAttributesExtWebSys;
+            attrs.with_append(true)
+        };
+
+        let window = Arc::new(
+            event_loop
+                .create_window(attrs)
+                .expect("failed to create window"),
+        );
+        self.window = Some(window.clone());
+
+        let display = event_loop.owned_display_handle();
+        let hdr = self.dev.hdr.or_else(crate::worlds::hdr);
+        let init = async move {
+            let renderer = match Renderer::new(window, display, hdr).await {
+                Ok(r) => r,
+                #[cfg(target_arch = "wasm32")]
+                Err(err) => {
+                    log::error!("failed to initialise renderer: {err:?}");
+                    show_page_error("SuperBrick needs a browser with WebGPU.");
+                    return;
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                Err(err) => panic!("failed to initialise renderer: {err:?}"),
+            };
+            // Fails only if the event loop already exited.
+            let _ = proxy.send_event(UserEvent::RendererReady(renderer));
+        };
+
+        #[cfg(not(target_arch = "wasm32"))]
+        pollster::block_on(init);
+        #[cfg(target_arch = "wasm32")]
+        wasm_bindgen_futures::spawn_local(init);
+    }
+
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: UserEvent) {
+        match event {
+            UserEvent::RendererReady(mut renderer) => {
+                if let Some(window) = &self.window {
+                    renderer.resize(window.inner_size());
+                    window.request_redraw();
+                }
+                let mut parts = crate::avatar::parts();
+                let (animals, theirs) = crate::animals::Animals::new(parts.len());
+                parts.extend(theirs);
+                self.animals = animals;
+                let seed = web_time::SystemTime::now()
+                    .duration_since(web_time::UNIX_EPOCH)
+                    .map_or(1, |t| t.as_nanos() as u64);
+                let (flocks, theirs) = crate::flocks::Flocks::new(parts.len(), seed);
+                parts.extend(theirs);
+                self.flocks = flocks;
+                self.tool_parts = parts.len();
+                parts.extend(crate::tools::show::parts());
+                renderer.set_figure_parts(&parts);
+                self.renderer = Some(renderer);
+            }
+        }
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        // Any of these lets a browser play sound, some only while they're
+        // being told of. (A finger only counts as it lifts.)
+        #[cfg(target_arch = "wasm32")]
+        match event {
+            WindowEvent::KeyboardInput { .. }
+            | WindowEvent::MouseInput { .. }
+            | WindowEvent::Touch(_) => self.audio.wake(),
+            WindowEvent::Occluded(hidden) => self.audio.hide(hidden),
+            _ => {}
+        }
+        let quit = match event {
+            WindowEvent::CloseRequested => true,
+            WindowEvent::Resized(size) => {
+                if size.width > 0 {
+                    self.fit();
+                }
+                false
+            }
+            WindowEvent::ModifiersChanged(mods) => {
+                let held = mods.state();
+                self.mods = crate::ui::chat::Mods {
+                    // (Or Command, on a Mac. With Alt it's AltGr, which types.)
+                    control: (held.control_key() && !held.alt_key()) || held.super_key(),
+                    shift: held.shift_key(),
+                };
+                false
+            }
+            WindowEvent::KeyboardInput { event, .. } => self.keyboard(&event),
+            WindowEvent::CursorMoved { position, .. } => {
+                let at = self.on_screen(position);
+                self.point(at);
+                false
+            }
+            WindowEvent::CursorLeft { .. } => {
+                self.inventory.cursor = None;
+                self.menu.cursor = None;
+                false
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                if state == ElementState::Pressed && std::mem::take(&mut self.touch.on) {
+                    // Someone's got a mouse after all: it's caught anew.
+                    self.touch.let_go();
+                    self.grabbed = false;
+                }
+                self.mouse(state == ElementState::Pressed, button)
+            }
+            WindowEvent::Touch(touch) => self.touched(touch),
+            WindowEvent::MouseWheel { delta, .. } => {
+                self.wheel(delta);
+                false
+            }
+            WindowEvent::Focused(false) => {
+                self.unfocused();
+                false
+            }
+            WindowEvent::RedrawRequested => {
+                let quit = self.frame();
+                self.cap_frames();
+                if let Some(window) = &self.window {
+                    window.request_redraw();
+                }
+                quit
+            }
+            _ => false,
+        };
+        if quit {
+            event_loop.exit();
+        }
+    }
+
+    fn device_event(&mut self, _event_loop: &ActiveEventLoop, _id: DeviceId, event: DeviceEvent) {
+        if let DeviceEvent::MouseMotion { delta: (dx, dy) } = event
+            && self.pointer_locked()
+        {
+            self.fly.mouse_motion(&mut self.camera, dx, dy);
+        }
+    }
+}
+
+/// Replace the page with a message, for errors the game can't run past.
+#[cfg(target_arch = "wasm32")]
+pub(super) fn show_page_error(text: &str) {
+    if let Some(body) = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.body())
+    {
+        body.set_inner_html("");
+        let _ = body.set_attribute(
+            "style",
+            "color:#eee;font:16px sans-serif;display:flex;align-items:center;justify-content:center",
+        );
+        body.set_text_content(Some(text));
+    }
+}

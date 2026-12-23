@@ -95,10 +95,10 @@ async fn look_up(
     key: Option<Key>,
     cert: Option<CertHash>,
 ) -> Result<(String, CertHash), String> {
-    let master = crate::profile::with(|p| p.master().map(str::to_string));
+    let master = crate::net::profile::with(|p| p.master().map(str::to_string));
     if let (Some(master), Some(key)) = (master, key)
-        && let Ok(list) = crate::online::fetch_public(&master).await
-        && let Some((address, Some(cert))) = crate::online::whereabouts(&key, &[], &list)
+        && let Ok(list) = crate::net::online::fetch_public(&master).await
+        && let Some((address, Some(cert))) = crate::net::online::whereabouts(&key, &[], &list)
     {
         return Ok((crate::worlds::server_url(&address), cert));
     }
@@ -143,8 +143,8 @@ async fn pump(
     tx: std::sync::mpsc::Sender<ServerMsg>,
     rx: std::sync::mpsc::Receiver<ClientMsg>,
 ) -> Result<(), String> {
-    if crate::online::account_due()
-        && let Err(err) = crate::online::fetch_account_now().await
+    if crate::net::online::account_due()
+        && let Err(err) = crate::net::online::fetch_account_now().await
     {
         log::warn!("couldn't refresh the account: {err}");
     }
@@ -214,7 +214,7 @@ async fn pump(
     let result = match joined {
         Ok((server, status)) => {
             let address = url.trim_start_matches("https://");
-            crate::servers::remember(crate::servers::Saved::new(
+            crate::net::servers::remember(crate::net::servers::Saved::new(
                 &superbrick_common::master::one_line(&status.name, 48),
                 address,
                 Some(server),
@@ -274,7 +274,7 @@ async fn join(
     let status = knock
         .check(&hello, key.as_ref())
         .map_err(|e| e.to_string())?;
-    let proof = crate::profile::with(|p| {
+    let proof = crate::net::profile::with(|p| {
         let account = status.account_to_show(p.master(), p.certificate())?;
         Ok::<_, auth::AuthError>(knock.prove(&hello, &p.identity, p.name(), account))
     })

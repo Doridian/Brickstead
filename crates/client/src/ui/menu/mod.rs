@@ -10,11 +10,11 @@ use superbrick_common::auth::{self, CertHash, Key as ServerKey};
 use superbrick_common::master::Listed;
 use winit::keyboard::{Key, NamedKey};
 
-use crate::inventory::Rect;
-use crate::online::{self, Health, Online, SignIn};
-use crate::options::{ITEMS, Options};
-use crate::profile;
-use crate::servers::{self, Saved};
+use crate::net::online::{self, Health, Online, SignIn};
+use crate::net::profile;
+use crate::net::servers::{self, Saved};
+use crate::ui::inventory::Rect;
+use crate::ui::options::{ITEMS, Options};
 use crate::ui::{self, UiRect};
 use crate::worlds::{self, WorldInfo, Worlds};
 

@@ -205,7 +205,6 @@ impl Animals {
 
     /// Dev aid: one of every look of the `kinds` (of `Species::ALL`), in rows
     /// from `at` on, all at `act` (SUPERBRICK_ZOO=act, from 0).
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn zoo(&mut self, at: DVec3, act: u8, kinds: std::ops::Range<usize>, lean: f64) {
         let from = at.floor().as_i64vec3();
         let (mut here, mut moves) = (Vec::new(), Vec::new());

@@ -1034,7 +1034,9 @@ pub fn key_glyph(key: superbrick_common::power::Key) -> Glyph {
     use superbrick_common::power::Key;
     let rows = |r: [&str; 7]| r.map(|s| s.bytes().fold(0u8, |a, c| a << 1 | (c == b'#') as u8));
     let ch = |c: char| -> [u8; 7] {
-        std::array::from_fn(|y| (0..5).fold(0u8, |a, x| a << 1 | crate::font::lit(c, x, y) as u8))
+        std::array::from_fn(|y| {
+            (0..5).fold(0u8, |a, x| a << 1 | crate::ui::font::lit(c, x, y) as u8)
+        })
     };
     let up = rows([
         "..#..", ".###.", "#.#.#", "..#..", "..#..", "..#..", "..#..",

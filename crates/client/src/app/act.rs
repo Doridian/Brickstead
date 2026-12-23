@@ -1,0 +1,252 @@
+//! What the player does to the world: building, breaking, using what's
+//! there, the tool in hand, and the sound of it.
+
+use std::time::Duration;
+
+use superbrick_common::protocol::{EditOp, WireBrick};
+use web_time::Instant;
+use winit::event::MouseButton;
+
+use super::App;
+use crate::build::REACH;
+use crate::sound::Sound;
+
+/// Holding a mouse button breaks or places again after `REPEAT_DELAY`,
+/// then every `REPEAT_EVERY`.
+pub(super) const REPEAT_DELAY: Duration = Duration::from_millis(350);
+pub(super) const REPEAT_EVERY: Duration = Duration::from_millis(200);
+
+impl App {
+    /// Make an edit of our own, which Z can undo.
+    pub(super) fn edit(&mut self, op: EditOp) {
+        self.edit_sound(op);
+        self.session.edit(op);
+        self.history.record(op);
+    }
+
+    /// Break (left), place (right) or pick (middle) at the crosshair.
+    pub(super) fn click(&mut self, button: MouseButton) {
+        // An empty hand only picks.
+        if self.builder.empty() && button != MouseButton::Middle {
+            return;
+        }
+        // Nor does a tool build or break.
+        if self.fly.gear.held().is_some() && button != MouseButton::Middle {
+            return;
+        }
+        // A rope something's tied up with comes off it, if it's in front.
+        if button == MouseButton::Left
+            && let Some((id, rope)) = self.aimed_mooring()
+        {
+            self.edit_sound(EditOp::Uncable(rope));
+            self.session.untie(id, rope);
+            return;
+        }
+        // Loose things aren't built on or broken, but set down first.
+        if let Some((_, brick)) = self.aimed_construct() {
+            if matches!(button, MouseButton::Middle) {
+                self.builder.pick_brick(&brick);
+            } else {
+                self.chat
+                    .push("that's loose: press G to set it into the world first".into());
+            }
+            return;
+        }
+        let Some(terrain) = self.session.terrain() else {
+            return;
+        };
+        let (eye, dir) = self.aim();
+        if let (MouseButton::Right, Some(kind)) = (button, self.spool()) {
+            self.string_cable(kind);
+            return;
+        }
+        // A cable in front of what's aimed at comes down first.
+        if button == MouseButton::Left {
+            let brick_at = terrain.raycast(eye, dir, REACH).map(|h| h.2);
+            if let Some((c, at)) =
+                crate::cables::aimed(terrain.registry(), terrain.world(), eye, dir, REACH)
+                && brick_at.is_none_or(|b| at < b)
+            {
+                self.edit(EditOp::Uncable(c));
+                return;
+            }
+        }
+        let op = match button {
+            MouseButton::Left => self.builder.break_target(terrain, eye, dir),
+            MouseButton::Right => self
+                .builder
+                .place_brick(terrain, eye, dir)
+                .filter(|b| !self.inside_player(terrain, b))
+                .map(|b| EditOp::Place(WireBrick::new(&b))),
+            MouseButton::Middle => {
+                self.builder.pick(terrain, eye, dir);
+                None
+            }
+            _ => None,
+        };
+        if let (Some(EditOp::Remove(w)), Some(terrain)) = (op, self.session.terrain()) {
+            let reg = terrain.registry();
+            if let Some((brick, shape)) =
+                w.brick(reg).and_then(|b| Some((b, reg.get(b.kind.shape)?)))
+            {
+                let b = shape.placed_bounds(brick.orient).to_world(brick.pos);
+                self.particles
+                    .burst(b.min.as_dvec3(), b.max.as_dvec3(), brick.kind.colour.0);
+            }
+        }
+        if let Some(op) = op {
+            self.edit(op);
+        }
+    }
+
+    /// A held button breaks or places again every so often.
+    pub(super) fn click_again(&mut self, now: Instant) {
+        if let Some((button, at)) = self.held
+            && now >= at
+        {
+            if self.pointer_locked() && !self.chat.is_typing() {
+                self.click(button);
+                self.held = Some((button, now + REPEAT_EVERY));
+            } else {
+                self.held = None;
+            }
+        }
+    }
+
+    /// The snap of a brick going on, or the pop of one coming off: lower
+    /// for bigger bricks.
+    pub(super) fn edit_sound(&mut self, op: EditOp) {
+        let Some(reg) = self.session.terrain().map(|t| t.registry()) else {
+            return;
+        };
+        let w = match op {
+            EditOp::Place(w) | EditOp::Remove(w) => w,
+            EditOp::Cable(_) => {
+                self.audio.play(Sound::Place { size: 0.0 }, 0.7);
+                return;
+            }
+            EditOp::Uncable(_) => {
+                self.audio.play(Sound::Break { size: 0.0 }, 0.7);
+                return;
+            }
+            EditOp::Configure { .. } => {
+                self.tick();
+                return;
+            }
+        };
+        let Some((brick, shape)) = w.brick(reg).and_then(|b| Some((b, reg.get(b.kind.shape)?)))
+        else {
+            return;
+        };
+        let b = shape.placed_bounds(brick.orient);
+        let volume = (b.max - b.min).as_vec3().element_product();
+        // From a 1x1 plate (400) up to a 4x8 brick or so.
+        let size = ((volume / 400.0).log2() / 7.0).clamp(0.0, 1.0);
+        let sound = match op {
+            EditOp::Remove(_) => Sound::Break { size },
+            _ => Sound::Place { size },
+        };
+        self.audio.play(sound, 1.0);
+        // A brick going into or coming out of water rings it.
+        if let Some(terrain) = self.session.terrain() {
+            let mid = (brick.pos.as_dvec3() * 2.0 + (b.min + b.max).as_dvec3()) / 2.0;
+            let t = (Instant::now() - self.started).as_secs_f64();
+            self.ripples.disturb(terrain, mid, 12.0, t, 0.8);
+        }
+    }
+
+    /// Undo (Z) or redo (Y) our own last edit.
+    pub(super) fn undo(&mut self, redo: bool) {
+        let op = if redo {
+            self.history.redo()
+        } else {
+            self.history.undo()
+        };
+        if let Some(op) = op {
+            self.edit_sound(op);
+            self.session.edit(op);
+        }
+    }
+
+    /// Use what's aimed at. False if there's nothing there to.
+    pub(super) fn use_aimed(&mut self) -> bool {
+        if self.session.riding().is_some() || self.aimed_seat().is_some() {
+            self.ride();
+        } else if let Some(b) = self.aimed_switch() {
+            self.session.toggle(WireBrick::new(&b));
+            self.tick();
+        } else if let Some(b) = self.aimed_configurable() {
+            self.open_panel(Some(b));
+        } else if self.aimed_animal.is_some() {
+            self.greet();
+        } else {
+            return false;
+        }
+        true
+    }
+
+    /// Get into the seat under the crosshair and drive, or get out.
+    pub(super) fn ride(&mut self) {
+        if self.session.riding().is_some() {
+            self.session.leave();
+            return;
+        }
+        let Some((construct, seat)) = self.aimed_seat() else {
+            self.chat.push("aim at a seat and press E to drive".into());
+            return;
+        };
+        match construct {
+            Some(id) => self.session.board_construct(id, WireBrick::new(&seat)),
+            None => self.session.board(WireBrick::new(&seat)),
+        }
+        self.tick();
+    }
+
+    /// Set the construct under the crosshair back into the world.
+    pub(super) fn settle(&mut self) {
+        match self.aimed_construct() {
+            Some((id, _)) => {
+                self.session.settle(id);
+                self.audio.play(Sound::Place { size: 1.0 }, 1.0);
+            }
+            None => self
+                .chat
+                .push("aim at something loose and press G to set it into the world".into()),
+        }
+    }
+
+    /// Feed the animal under the crosshair, or tell it to stay or come if
+    /// it's ours.
+    pub(super) fn greet(&mut self) {
+        if let Some(id) = self.aimed_animal {
+            self.session.greet(id);
+            self.tick();
+        }
+    }
+
+    /// The tool in the player's hand, as the hotbar has it: and what to do
+    /// with it, the first time.
+    pub(super) fn take_tool(&mut self, riding: bool) {
+        let tool = (self.session.terrain()).and_then(|t| self.builder.tool(t.registry()));
+        let Some(tool) = tool.filter(|_| !riding) else {
+            self.fly.gear.hold(None);
+            return;
+        };
+        if self.fly.gear.hold(Some(tool)) && !self.tools_known.contains(&tool) {
+            self.tools_known.push(tool);
+            self.chat.push(tool.hint().into());
+        }
+        if let Some(why) = self.fly.gear.take_word() {
+            self.chat.push(why);
+        }
+    }
+
+    /// A mouse button pressed or let go with a tool in hand.
+    pub(super) fn tool_button(&mut self, button: MouseButton, down: bool) {
+        match button {
+            MouseButton::Right => self.fly.gear.button(false, down),
+            MouseButton::Left => self.fly.gear.button(true, down),
+            _ => {}
+        }
+    }
+}

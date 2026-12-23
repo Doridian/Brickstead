@@ -141,7 +141,7 @@ struct Globals {
     /// Towards the sun, unscaled; w: how far the sky has turned.
     sun_dir: [f32; 4],
     /// The overlay's pixel font (see `font::packed`).
-    font: [[u32; 4]; crate::font::FONT_VECS],
+    font: [[u32; 4]; crate::ui::font::FONT_VECS],
     /// Text lines: glyph indices, four to a word. The chat's lines, bottom
     /// first, then name tags.
     text: [[u32; 4]; TEXT_VECS],
@@ -298,10 +298,10 @@ const WAVE_PERIOD: f64 = 6400.0;
 /// Name tags drawn at once (the nearest), and debug overlay lines.
 const LABELS: usize = 8;
 pub const DEBUG_LINES: usize = 6;
-const TEXT_ROWS: usize = crate::chat::LINES + LABELS + DEBUG_LINES;
+const TEXT_ROWS: usize = crate::ui::chat::LINES + LABELS + DEBUG_LINES;
 /// A text cell's size in pixels (as `CELL * FONT_PX` in overlay.wgsl).
 const CELL_PX: Vec2 = Vec2::new(12.0, 20.0);
-const TEXT_VECS: usize = TEXT_ROWS * crate::chat::LINE_CHARS / 16;
+const TEXT_VECS: usize = TEXT_ROWS * crate::ui::chat::LINE_CHARS / 16;
 /// Name tags fade out over this range of distances, in units.
 const LABEL_FADE: (f32, f32) = (3000.0, 4000.0);
 
@@ -309,11 +309,11 @@ type Text = ([[u32; 4]; TEXT_VECS], [[f32; 4]; TEXT_ROWS]);
 
 /// Put `line` in text row `row`, with its opacity and screen position.
 fn put_line(text: &mut Text, row: usize, line: &str, alpha: f32, at: [f32; 2]) {
-    use crate::chat::LINE_CHARS;
+    use crate::ui::chat::LINE_CHARS;
     let mut len = 0;
     for (col, c) in line.chars().take(LINE_CHARS).enumerate() {
         let i = row * LINE_CHARS + col;
-        text.0[i / 16][(i / 4) % 4] |= (crate::font::index(c) as u32) << ((i % 4) * 8);
+        text.0[i / 16][(i / 4) % 4] |= (crate::ui::font::index(c) as u32) << ((i % 4) * 8);
         len = col + 1;
     }
     text.1[row] = [alpha, len as f32, at[0], at[1]];
@@ -550,7 +550,7 @@ pub struct Renderer {
     labels: Vec<(DVec3, String)>,
     /// The debug overlay's lines, top first.
     debug_lines: Vec<String>,
-    font: [[u32; 4]; crate::font::FONT_VECS],
+    font: [[u32; 4]; crate::ui::font::FONT_VECS],
     ghost_terrain: wgpu::RenderPipeline,
     ghost_studs: wgpu::RenderPipeline,
     /// Glass (quads, studs, free): just how deep it is, that behind other
@@ -714,7 +714,7 @@ impl Renderer {
         // time with them.
         #[cfg(target_arch = "wasm32")]
         let surface = {
-            let ahead = crate::webpipes::Ahead::new(&device);
+            let ahead = crate::web::pipes::Ahead::new(&device);
             let blank = Default::default();
             let told = Self::build(
                 surface,
@@ -1458,7 +1458,7 @@ impl Renderer {
             text: bytemuck::Zeroable::zeroed(),
             labels: Vec::new(),
             debug_lines: Vec::new(),
-            font: crate::font::packed(),
+            font: crate::ui::font::packed(),
             ghost_terrain,
             ghost_studs,
             glass,
@@ -1618,7 +1618,7 @@ impl Renderer {
     /// opacity.
     pub fn set_text(&mut self, lines: &[(String, f32)]) {
         self.text = bytemuck::Zeroable::zeroed();
-        for (row, (line, alpha)) in lines.iter().take(crate::chat::LINES).enumerate() {
+        for (row, (line, alpha)) in lines.iter().take(crate::ui::chat::LINES).enumerate() {
             put_line(&mut self.text, row, line, *alpha, [0.0; 2]);
         }
     }
@@ -1659,11 +1659,11 @@ impl Renderer {
             let alpha =
                 1.0 - ((dist - LABEL_FADE.0) / (LABEL_FADE.1 - LABEL_FADE.0)).clamp(0.0, 1.0);
             // Centred over the point.
-            let len = line.chars().count().min(crate::chat::LINE_CHARS) as f32;
+            let len = line.chars().count().min(crate::ui::chat::LINE_CHARS) as f32;
             let corner = px - Vec2::new(len * CELL_PX.x / 2.0, CELL_PX.y);
             put_line(
                 &mut text,
-                crate::chat::LINES + k,
+                crate::ui::chat::LINES + k,
                 line,
                 alpha,
                 corner.to_array(),
@@ -1671,7 +1671,7 @@ impl Renderer {
         }
         for (k, line) in self.debug_lines.iter().take(DEBUG_LINES).enumerate() {
             let corner = Vec2::new(10.0, 10.0 + k as f32 * CELL_PX.y);
-            let row = crate::chat::LINES + LABELS + k;
+            let row = crate::ui::chat::LINES + LABELS + k;
             put_line(&mut text, row, line, 1.0, corner.to_array());
         }
         text
@@ -3488,7 +3488,7 @@ impl Renderer {
             return (globals, icons.collect());
         };
         // Matches the overlay's slots (overlay.wgsl).
-        use crate::touch::{GAP, MARGIN, SLOT};
+        use crate::input::touch::{GAP, MARGIN, SLOT};
         let n = self.hotbar.len() as f32;
         let left = (w - (n * SLOT + (n - 1.0) * GAP)) / 2.0;
         let offsets = self

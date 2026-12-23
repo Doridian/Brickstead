@@ -14,7 +14,7 @@ use superbrick_server::{Server, TICK_HZ};
 use wasm_bindgen::prelude::*;
 use web_time::Instant;
 
-use crate::webnet::sleep;
+use crate::web::net::sleep;
 
 /// How often the worker looks for a world to run, in milliseconds.
 const IDLE_MS: i32 = 10;
@@ -43,7 +43,7 @@ pub fn start(id: &str, seed: u64) -> ClientEnd {
         game,
     });
     if !STARTED.replace(true)
-        && let Err(err) = crate::webthreads::start("server_main")
+        && let Err(err) = crate::web::threads::start("server_main")
     {
         log::error!("starting the server's worker: {err:?}");
     }
@@ -68,7 +68,7 @@ pub async fn server_main() {
 
 /// Run a world until the game hangs up, then save it.
 async fn serve(world: World) {
-    let files = crate::websave::load(&world.id).await;
+    let files = crate::web::save::load(&world.id).await;
     let mut server = Server::new(world.seed, files.clone().map(saves));
     server.work_ahead();
     server.join_here(world.game);
@@ -79,13 +79,13 @@ async fn serve(world: World) {
         let (over, copied) = (over.clone(), copied.clone());
         wasm_bindgen_futures::spawn_local(async move {
             while !over.get() {
-                crate::websave::flush(&world.id, &files).await;
-                let next = Instant::now() + crate::websave::FLUSH_EVERY;
+                crate::web::save::flush(&world.id, &files).await;
+                let next = Instant::now() + crate::web::save::FLUSH_EVERY;
                 while !over.get() && Instant::now() < next {
                     sleep(IDLE_MS).await;
                 }
             }
-            crate::websave::flush(&world.id, &files).await;
+            crate::web::save::flush(&world.id, &files).await;
             copied.set(true);
         });
     }

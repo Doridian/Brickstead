@@ -1,0 +1,94 @@
+//! What opens over the world with the pointer free: the inventory, and
+//! the settings of a brick.
+
+use superbrick_common::protocol::{EditOp, WireBrick};
+use superbrick_common::world::Brick;
+use winit::keyboard::KeyCode;
+
+use super::App;
+use crate::ui::inventory::Target;
+use crate::ui::settings::Panel;
+
+impl App {
+    /// Whether something that isn't the world has the keys.
+    pub(super) fn busy(&self) -> bool {
+        self.menu.is_open()
+            || self.chat.is_typing()
+            || self.panel.is_some()
+            || self.inventory.is_open()
+    }
+
+    /// Open or close the inventory: the pointer goes free to point at it,
+    /// and back to looking round after.
+    pub(super) fn set_inventory(&mut self, open: bool) {
+        if self.inventory.is_open() == open {
+            return;
+        }
+        self.inventory.set_open(open);
+        self.held = None;
+        self.fly.release_all();
+        self.set_grab(!open);
+        self.tick();
+    }
+
+    /// A click in the open inventory: a shape goes in the selected slot, a
+    /// colour becomes the colour.
+    pub(super) fn inventory_click(&mut self) {
+        let Some(target) = self.inventory.hover() else {
+            return;
+        };
+        match target {
+            Target::Shape(shape) => self.builder.set_shape(shape),
+            Target::Colour(c) => self.builder.set_colour(c),
+        }
+        self.tick();
+    }
+
+    /// Open the settings of `brick`, or shut them.
+    pub(super) fn open_panel(&mut self, brick: Option<Brick>) {
+        self.panel = brick.and_then(|b| {
+            let reg = self.session.terrain()?.registry();
+            Some(Panel::new(b, crate::ui::settings::kind(reg, b.kind.shape)?))
+        });
+        self.held = None;
+        self.fly.release_all();
+        self.set_grab(brick.is_none());
+        self.tick();
+    }
+
+    /// How the brick whose settings are open is set in the world (None if
+    /// it's gone, which shuts its panel).
+    pub(super) fn panel_brick(&mut self) -> Option<Brick> {
+        let at = self.panel.as_ref()?.brick;
+        let terrain = self.session.terrain()?;
+        let (world, reg) = (terrain.world(), terrain.registry());
+        let now = world.find(reg, at.key()).and_then(|r| world.get(r));
+        if now.is_none() {
+            self.open_panel(None);
+        }
+        now
+    }
+
+    /// Set the brick whose settings are open to what `how` makes of how
+    /// it's set, if anything.
+    pub(super) fn set_panel(&mut self, how: impl FnOnce(&mut Panel, u32) -> Option<u32>) {
+        let (Some(now), Some(panel)) = (self.panel_brick(), &mut self.panel) else {
+            return;
+        };
+        let Some(state) = how(panel, now.state).filter(|&s| s != now.state) else {
+            return;
+        };
+        self.edit(EditOp::Configure {
+            brick: WireBrick {
+                state,
+                ..WireBrick::new(&now)
+            },
+            from: now.state,
+        });
+    }
+
+    /// A key pressed while a brick's settings are open.
+    pub(super) fn panel_key(&mut self, code: KeyCode, repeat: bool) {
+        self.set_panel(|p, state| p.key(code, repeat, state));
+    }
+}

@@ -1,5 +1,5 @@
 // A Web Worker as a thread of the client's wasm (crates/client/src/
-// webthreads.rs). Its one message has the module, the memory it shares,
+// web/threads.rs). Its one message has the module, the memory it shares,
 // and the name of our export to run.
 import * as client from "./pkg/superbrick_client.js";
 

@@ -10,7 +10,7 @@ use superbrick_common::auth::{CertHash, Key};
 use superbrick_common::master::{Account, Link, LinkStart, Listed, Signed, paths};
 use web_time::{Duration, Instant};
 
-use crate::profile;
+use crate::net::profile;
 
 /// How often the public list is asked for again, servers how they are, and
 /// the master server whether we've been let in.
