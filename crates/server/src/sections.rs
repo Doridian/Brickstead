@@ -9,10 +9,17 @@ use superbrick_common::encode::{self, SectionMeta};
 use superbrick_common::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE, SectionPos, WorldBox};
 use superbrick_common::layer::{Slab, slab};
 use superbrick_common::section::Section;
+use superbrick_common::shape::ShapeRegistry;
 use superbrick_worldgen::GEN_VERSION;
 
 use crate::Server;
 use crate::ahead::{Done, Job};
+
+/// A section (none: an empty one) as it's saved and sent.
+pub(crate) fn pack(reg: &ShapeRegistry, section: Option<&Section>, meta: SectionMeta) -> Vec<u8> {
+    let empty = Section::new();
+    compress::compress(&encode::encode(section.unwrap_or(&empty), reg, meta))
+}
 
 impl Server {
     /// Take in the terrain made since the last tick.
@@ -175,13 +182,15 @@ impl Server {
 
     /// The compressed blob of a loaded section.
     pub(crate) fn blob(&self, pos: SectionPos) -> Vec<u8> {
-        let empty = Section::new();
-        let section = self.world.section(pos).unwrap_or(&empty);
-        let meta = SectionMeta {
+        pack(&self.reg, self.world.section(pos), self.meta(pos))
+    }
+
+    /// What's saved and sent of section `pos` besides what's in it.
+    pub(crate) fn meta(&self, pos: SectionPos) -> SectionMeta {
+        SectionMeta {
             gen_version: GEN_VERSION,
             pristine: !self.modified.contains(&pos),
-        };
-        compress::compress(&encode::encode(section, &self.reg, meta))
+        }
     }
 
     /// The lowest and highest sections of a slab that players have changed,

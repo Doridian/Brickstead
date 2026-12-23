@@ -9,6 +9,7 @@ use superbrick_common::shape::ShapeRegistry;
 use superbrick_common::weather::Weather;
 
 use crate::Server;
+use crate::sections::pack;
 
 /// Where saved sections live.
 pub trait Saves: Send {
@@ -383,14 +384,15 @@ impl Server {
         if self.unsaved.is_empty() || self.saves.is_none() {
             return;
         }
-        let batch: Vec<_> = self
-            .unsaved
-            .iter()
-            .map(|&p| {
-                let version = self.world.section(p).map_or(0, |s| s.version());
-                (p, self.blob(p), version)
-            })
+        // Packed by the crew: each takes a millisecond or so.
+        let sections: Vec<_> = (self.unsaved.iter())
+            .map(|&p| (p, self.world.section_arc(p).cloned(), self.meta(p)))
             .collect();
+        let reg = self.physics.reg.clone();
+        let batch = self.physics.crew.map(sections, move |(p, section, meta)| {
+            let version = section.as_ref().map_or(0, |s| s.version());
+            (p, pack(&reg, section.as_deref(), meta), version)
+        });
         let saves = self.saves.as_mut().expect("checked above");
         match saves.save(&batch) {
             Ok(()) => {

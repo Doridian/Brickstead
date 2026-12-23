@@ -1,6 +1,7 @@
 //! What busy worlds cost a tick, to measure before and after a change:
 //!
 //! cargo test --release -p superbrick-server what_contraptions_cost -- --ignored --nocapture
+//! cargo test --release -p superbrick-server what_crowds_cost -- --ignored --nocapture
 
 use super::showroom::vehicles;
 use super::*;
@@ -218,6 +219,50 @@ fn fleet(n: i64) {
     }
     let name = format!("{n} rafts at sea in a storm");
     time(&name, &mut server, &[a], |_, _| {});
+}
+
+/// `n` players flying off every way from spawn and building on the ground as
+/// they go, in a world that's saved.
+fn crowd(n: usize) {
+    let (dir, saves) = temp_saves("crowd");
+    let mut server = Server::new(1, Some(saves()));
+    server.work_ahead();
+    let spawn = server.spawn() + DVec3::Y * 400.0;
+    let ends: Vec<_> = (0..n).map(|_| join(&mut server, spawn)).collect();
+    let (reg, red) = (ShapeRegistry::builtin(), superbrick_common::colour::RED);
+    let name = format!("{n} players flying about and building");
+    time(&name, &mut server, &ends, |server, t| {
+        for (k, a) in ends.iter().enumerate() {
+            let way = k as f64 * 2.4;
+            let at = spawn + DVec3::new(way.cos(), 0.0, way.sin()) * 20.0 * t as f64;
+            a.send(ClientMsg::Position(at)).unwrap();
+            a.send(ClientMsg::Look {
+                yaw: (t + k) as f32 % 6.0,
+                pitch: 0.0,
+            })
+            .unwrap();
+            if (t + k).is_multiple_of(5) {
+                let mut foot = at.as_i64vec3() / 20 * 20;
+                foot.y = server.wg.surface_height(foot.x, foot.z);
+                let mut b = piece(&reg, "brick_2x4", red, Default::default(), foot);
+                // (In trees and in the ground too, and nothing holds it.)
+                b.flags = BrickFlags::NATURAL;
+                if let Ok(r) = server.world.place(&reg, b) {
+                    server.touched(r.section);
+                }
+            }
+        }
+    });
+    drop(server);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+#[ignore]
+fn what_crowds_cost() {
+    crowd(10);
+    crowd(50);
+    crowd(100);
 }
 
 #[test]
