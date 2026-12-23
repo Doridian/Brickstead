@@ -1,0 +1,339 @@
+//! Constructs: bricks out of the world, moving as one rigid body. How they
+//! come loose, and their tick.
+
+use std::collections::{HashMap, HashSet};
+
+use glam::{DVec3, I64Vec3};
+use superbrick_common::cable::{self, Cable, Mooring};
+use superbrick_common::lattice::UNITS_PER_STUD;
+use superbrick_common::lattice::{SECTION_SIZE, SectionPos, WorldBox};
+use superbrick_common::protocol::{EditOp, ServerMsg, WireBrick};
+use superbrick_common::world::Brick;
+
+use crate::driving::Driving;
+use crate::mirrored::Mirrored;
+use crate::rotor;
+use crate::{FORGET_RADIUS, Server};
+
+/// Bricks out of the world, moving as one rigid body: they fell, or are a
+/// vehicle. They stay a body (asleep once at rest, and saved as one) until
+/// a player sets them back into the world (`ClientMsg::Settle`).
+pub(crate) struct Construct {
+    pub id: u32,
+    /// Where the bricks were when they came loose.
+    pub bricks: Vec<Brick>,
+    /// The point its pose turns around, in units.
+    pub centre: I64Vec3,
+    pub body: rapier3d::prelude::RigidBodyHandle,
+    /// Whether clients were last told where it is as it fell asleep.
+    pub asleep: bool,
+    /// Who's driving it, if it's a vehicle being driven.
+    pub ride: Option<Driving>,
+    /// The turntable it turns on, if it's a turning structure (§5.5).
+    pub rotor: Option<rotor::Rotor>,
+    /// The cables strung between its bricks, where they were when it came
+    /// loose.
+    pub cables: Vec<Cable>,
+    /// The ropes tying it to the world.
+    pub ropes: Vec<Mooring>,
+    /// The berth it lies at, if it's a boat nobody has taken
+    /// (`berths.rs`): put away when nobody's near, and not saved.
+    pub berth: Option<(i64, i64)>,
+    /// Its machinery, run while it's driven, and what its pilot holds.
+    pub machine: Option<superbrick_common::machine::Machine>,
+    pub input: superbrick_common::power::Input,
+    /// Its pipes and fibres lit, as players were last told.
+    pub lit: Vec<([i64; 3], i8)>,
+    /// How full its batteries are, 0 to 1, by brick position (as in
+    /// `bricks`), when its machine last stopped; and their gauges as
+    /// players were last told.
+    pub fills: HashMap<I64Vec3, f32>,
+    pub levels: Vec<([i64; 3], u8)>,
+    /// How its logic parts look, as players were last told.
+    pub looks: Vec<([i64; 3], u32)>,
+}
+
+impl Construct {
+    /// How full its batteries are now, by brick position.
+    pub(crate) fn fills_now(&self) -> HashMap<I64Vec3, f32> {
+        match &self.machine {
+            Some(m) => m.fills().into_iter().collect(),
+            None => self.fills.clone(),
+        }
+    }
+
+    /// Its batteries' gauges now, by brick position, sorted.
+    pub(crate) fn levels_now(&self) -> Vec<([i64; 3], u8)> {
+        let mut out: Vec<([i64; 3], u8)> = match &self.machine {
+            Some(m) => m
+                .levels()
+                .into_iter()
+                .map(|(p, l)| (p.to_array(), l))
+                .collect(),
+            None => self
+                .fills
+                .iter()
+                .map(|(p, &f)| {
+                    let g = superbrick_common::power::GAUGE as f32;
+                    (p.to_array(), (f * g).round().clamp(0.0, g) as u8)
+                })
+                .collect(),
+        };
+        out.sort_unstable();
+        out
+    }
+
+    /// What to tell players of the ropes tying it to the world.
+    pub(crate) fn moored_msg(&self) -> ServerMsg {
+        ServerMsg::Moored {
+            id: self.id,
+            ropes: self.ropes.clone(),
+        }
+    }
+
+    /// What to tell players of what's lit on it and its batteries.
+    pub(crate) fn lit_msg(&self) -> ServerMsg {
+        ServerMsg::ConstructLit {
+            id: self.id,
+            pipes: self.lit.clone(),
+            batteries: self.levels.clone(),
+            looks: self.looks.clone(),
+        }
+    }
+}
+
+/// Constructs further than this from every player (units, horizontally)
+/// are held still: as far as anyone's sent the world.
+pub(crate) const WATCHED: f64 = (FORGET_RADIUS * SECTION_SIZE) as f64;
+/// How fast a cut construct starts tipping over, away from whoever cut
+/// it, in rad/s. It pivots about its base.
+pub(crate) const TOPPLE_SPIN: f64 = 4.0;
+
+impl Server {
+    /// Take `bricks` out of the world and make them a construct, pushed
+    /// over away from `cutter` if given. Returns its index.
+    pub(crate) fn lift_out(&mut self, bricks: Vec<Brick>, cutter: Option<DVec3>) -> usize {
+        // Cables strung between its bricks go with it; those to anything
+        // else come down. Each its own edit, before the bricks'.
+        let exits: HashSet<I64Vec3> = bricks
+            .iter()
+            .flat_map(|b| cable::all_exits(&self.reg, b))
+            .map(|(p, _)| p)
+            .collect();
+        let near: HashSet<Cable> = exits
+            .iter()
+            .map(|&p| SectionPos::containing(p))
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .flat_map(|s| self.world.cables_near(s, 1))
+            .collect();
+        self.untie_from(|p| exits.contains(&p));
+        let mut cables = Vec::new();
+        for c in near {
+            let (a, b) = (exits.contains(&c.a()), exits.contains(&c.b()));
+            if !(a || b) {
+                continue;
+            }
+            if let Some(section) = self.world.remove_cable(&c) {
+                let (section, from_version) = self.touched(section);
+                self.broadcast_edit(section, from_version, EditOp::Uncable(c), None);
+                if a && b {
+                    cables.push(c);
+                }
+            }
+        }
+        for b in &bricks {
+            self.take_out(b);
+        }
+        // Its batteries take their charge with them.
+        let fills: HashMap<I64Vec3, f32> = bricks
+            .iter()
+            .filter_map(|b| Some((b.pos, self.grid.take_fill(b.pos)?)))
+            .collect();
+        log::debug!("{} bricks fall", bricks.len());
+        self.add_construct(bricks, cables, fills, cutter)
+    }
+
+    /// Make a construct of `bricks`, with the `cables` between them and
+    /// their batteries as full as `fills` says, pushed over away from
+    /// `cutter` if given. Returns its index.
+    pub(crate) fn add_construct(
+        &mut self,
+        bricks: Vec<Brick>,
+        cables: Vec<Cable>,
+        fills: HashMap<I64Vec3, f32>,
+        cutter: Option<DVec3>,
+    ) -> usize {
+        self.next_construct += 1;
+        let id = self.next_construct;
+        let wire: Vec<WireBrick> = bricks.iter().map(WireBrick::new).collect();
+        let bounds = bricks
+            .iter()
+            .map(|b| self.reach(b))
+            .reduce(|a, b| WorldBox {
+                min: a.min.min(b.min),
+                max: a.max.max(b.max),
+            })
+            .expect("components are not empty");
+        let centre = (bounds.min + bounds.max) / 2;
+        // Topple away from whoever cut it.
+        let away = cutter
+            .map(|p| centre.as_dvec3() - p)
+            .map(|d| DVec3::new(d.x, 0.0, d.z).normalize_or_zero())
+            .unwrap_or_default();
+        let spin = DVec3::Y.cross(away) * TOPPLE_SPIN;
+        // Turning about the base, not the centre: the centre moves.
+        let push = away * TOPPLE_SPIN * (centre.y - bounds.min.y) as f64;
+        let body = self
+            .physics
+            .add_body(&self.reg, &bricks, centre, spin, push);
+        for c in &mut self.clients {
+            c.send(ServerMsg::ConstructSpawn {
+                id,
+                bricks: wire.clone(),
+                centre: centre.to_array(),
+                cables: cables.clone(),
+            });
+        }
+        self.constructs_unsaved = true;
+        self.constructs.push(Construct {
+            id,
+            bricks,
+            centre,
+            body,
+            asleep: false,
+            ride: None,
+            rotor: None,
+            cables,
+            ropes: Vec::new(),
+            berth: None,
+            machine: None,
+            input: Default::default(),
+            lit: Vec::new(),
+            fills,
+            levels: Vec::new(),
+            looks: Vec::new(),
+        });
+        let k = self.constructs.len() - 1;
+        self.light_up(k);
+        k
+    }
+
+    /// Client `i`, walking into construct `id`, pushes it (if it's near
+    /// enough to and isn't driving it), for the next tick.
+    pub(crate) fn push(&mut self, i: usize, id: u32, at: DVec3, dir: DVec3, speed: f32) {
+        const NEAR: f64 = 150.0;
+        let client = &self.clients[i];
+        let Some(eye) = client.pos else {
+            return;
+        };
+        let Some(c) = self.constructs.iter_mut().find(|c| c.id == id) else {
+            return;
+        };
+        let bounds = self.physics.bounds(c.body);
+        let near = |p: DVec3| {
+            p.cmpge(bounds.min.as_dvec3() - NEAR).all()
+                && p.cmple(bounds.max.as_dvec3() + NEAR).all()
+        };
+        if c.ride.as_ref().is_some_and(|r| r.client == client.id)
+            || c.rotor.is_some()
+            || !dir.is_finite()
+            || !speed.is_finite()
+            || eye.distance(at) > NEAR
+            || !near(at)
+        {
+            return;
+        }
+        c.asleep = false;
+        self.physics.shove_body(c.body, at, dir, speed);
+    }
+
+    /// Simulate the constructs for a tick. Those at rest sleep, and are
+    /// left out until something wakes them.
+    pub(crate) fn step_constructs(&mut self) {
+        // Nobody near to see it, a construct waits: one afloat would never
+        // rest otherwise.
+        for c in &self.constructs {
+            let (at, _) = self.physics.pose(c.body);
+            let near = |p: DVec3| (p - at).with_y(0.0).length() < WATCHED;
+            // (Someone who hasn't said where they are may be.)
+            let watched = (self.clients.iter()).any(|c| c.pos.is_none_or(near));
+            if watched || c.ride.is_some() || c.rotor.is_some() {
+                self.physics.let_go(c.body);
+            } else {
+                self.physics.hold(c.body);
+            }
+        }
+        // What they could hit this tick: the world around each. Sleeping
+        // ones too, while anything moves: taking the ground from under a
+        // sleeping body wakes it, so it would never rest.
+        if self.constructs.iter().all(|c| self.physics.asleep(c.body)) {
+            self.physics.sync_statics(&self.reg, &self.world, &[]);
+            self.mirrored = Mirrored::default();
+            return;
+        }
+        self.physics
+            .set_sea(self.seed, self.weather_secs(), self.forced.map(|f| f.0));
+        if !self.is_mirrored() {
+            self.mirror();
+        }
+        let players: Vec<(u32, DVec3)> = self
+            .clients
+            .iter()
+            .filter_map(|c| c.pos.map(|p| (c.id, p)))
+            .collect();
+        self.physics.follow(&self.world, &players);
+        self.physics.step();
+        if !self.physics.pushes.is_empty() {
+            // To each client whose own patch they could be in.
+            let reach =
+                (superbrick_worldgen::waves::SIDE as i64 * superbrick_worldgen::waves::CELL) as f64;
+            let cell = superbrick_worldgen::waves::CELL as f64;
+            for client in &mut self.clients {
+                let Some(at) = client.pos else {
+                    continue;
+                };
+                let near: Vec<_> = self
+                    .physics
+                    .pushes
+                    .iter()
+                    .filter(|p| {
+                        (p.x as f64 * cell - at.x).abs() < reach
+                            && (p.z as f64 * cell - at.z).abs() < reach
+                    })
+                    .copied()
+                    .collect();
+                if !near.is_empty() {
+                    client.send(ServerMsg::Waves(near));
+                }
+            }
+        }
+
+        for c in &mut self.constructs {
+            let asleep = self.physics.asleep(c.body);
+            if asleep && c.asleep {
+                continue;
+            }
+            // Once more as it falls asleep, so clients see where it rests.
+            c.asleep = asleep;
+            self.constructs_unsaved |= c.berth.is_none();
+            let msg = self.physics.motion(c.id, c.body, c.centre);
+            for client in &mut self.clients {
+                client.send(msg.clone());
+            }
+        }
+    }
+
+    /// Wake every construct near `region`: the world it rests on changed.
+    pub(crate) fn wake_near(&mut self, region: WorldBox) {
+        let margin = I64Vec3::splat(UNITS_PER_STUD as i64);
+        for c in &mut self.constructs {
+            let b = self.physics.bounds(c.body);
+            let near =
+                b.min.cmple(region.max + margin).all() && b.max.cmpge(region.min - margin).all();
+            if near && self.physics.asleep(c.body) {
+                self.physics.wake(c.body);
+            }
+        }
+    }
+}

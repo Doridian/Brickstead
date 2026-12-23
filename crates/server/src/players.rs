@@ -1,0 +1,482 @@
+//! Players: joining, what their clients say, and telling them of one
+//! another.
+
+use std::collections::{HashMap, HashSet};
+use std::net::IpAddr;
+
+use glam::{DVec3, I64Vec3, IVec2, IVec3};
+use superbrick_common::auth::Player;
+use superbrick_common::lattice::{SECTION_SIZE, SectionPos};
+use superbrick_common::layer::{Layer, Slab};
+use superbrick_common::protocol::{
+    self, ClientEnd, ClientMsg, Holding, PlayerId, PlayerState, Posture, ServerEnd, ServerMsg,
+    WireBrick,
+};
+use superbrick_worldgen::GEN_VERSION;
+
+use crate::saving::Seen;
+use crate::streaming::retarget;
+use crate::{CHAT_TICKS, LEAST_RADIUS, SPAWN_HEIGHT, STREAM_HEIGHT, STREAM_RADIUS, Server};
+
+pub(crate) struct Client {
+    pub end: ServerEnd,
+    pub id: u32,
+    /// Who they've proved to be, over the network. None is the player
+    /// whose own computer this is, who needn't.
+    pub proven: Option<Player>,
+    pub ip: Option<IpAddr>,
+    /// What to call them.
+    pub name: String,
+    /// Lasting identity, once the client has said hello.
+    pub player: Option<PlayerId>,
+    /// Eye position, once the client has said.
+    pub pos: Option<DVec3>,
+    pub yaw: f32,
+    pub pitch: f32,
+    /// The tool in their hand.
+    pub holding: Holding,
+    /// Standing, crouched or lying down.
+    pub posture: Posture,
+    /// The players list last sent.
+    pub players: Vec<PlayerState>,
+    /// Column the client is in, once it has said where it is.
+    pub centre: Option<IVec2>,
+    /// The section it's in.
+    pub at: Option<IVec3>,
+    /// The layers it's near enough, up and down, to be sent.
+    pub near: [bool; Layer::ALL.len()],
+    /// How far off columns are sent, and forgotten one further.
+    pub radius: i32,
+    /// Columns sent (completely or in part), with the lowest section sent.
+    pub sent: HashMap<Slab, i32>,
+    /// Columns still to send, nearest first.
+    pub pending: Vec<Slab>,
+    /// Set when sending failed: the client is gone.
+    pub gone: bool,
+    /// We hung up on them: nothing they still say counts.
+    pub kicked: bool,
+    /// The tick of the client's last chat line, against flooding.
+    pub chatted: Option<u64>,
+}
+
+impl Client {
+    pub(crate) fn send(&mut self, msg: ServerMsg) {
+        if self.end.send(msg).is_err() {
+            self.gone = true;
+        }
+    }
+
+    /// Hang up on them, saying why.
+    pub(crate) fn kick(&mut self, why: &str) {
+        self.send(ServerMsg::Kicked(why.into()));
+        self.gone = true;
+        self.kicked = true;
+    }
+
+    /// How far down slab `col` is needed for the client to have what's
+    /// round it, however deep it is: the section under the one it's in, and
+    /// one more to mesh that with. `i32::MAX` away from it.
+    pub(crate) fn down_to(&self, col: Slab) -> i32 {
+        match self.at {
+            Some(at)
+                if Layer::of(at.y) == col.0
+                    && (at.x - col.1.x).abs() <= 2
+                    && (at.z - col.1.y).abs() <= 2 =>
+            {
+                at.y - 2
+            }
+            _ => i32::MAX,
+        }
+    }
+}
+
+impl Server {
+    /// Connect an in-process client: trusted to say who it is, and an op.
+    /// Those from elsewhere [`join`](Self::join).
+    pub fn connect(&mut self) -> ClientEnd {
+        let (client, server) = protocol::in_process();
+        self.join_here(server);
+        client
+    }
+
+    /// Let in the game at the other end of `end`, in the same process.
+    pub fn join_here(&mut self, end: ServerEnd) {
+        self.add_client(end, None);
+    }
+
+    pub(crate) fn add_client(&mut self, end: ServerEnd, who: Option<(Player, IpAddr)>) {
+        self.next_id += 1;
+        let (proven, ip) = who.unzip();
+        self.clients.push(Client {
+            end,
+            id: self.next_id,
+            name: proven
+                .as_ref()
+                .map_or_else(|| format!("player {}", self.next_id), |p| p.name.clone()),
+            proven,
+            ip,
+            player: None,
+            pos: None,
+            yaw: 0.0,
+            pitch: 0.0,
+            holding: Holding::Nothing,
+            posture: Posture::default(),
+            players: Vec::new(),
+            centre: None,
+            at: None,
+            near: [false; Layer::ALL.len()],
+            radius: STREAM_RADIUS,
+            sent: HashMap::new(),
+            pending: Vec::new(),
+            gone: false,
+            kicked: false,
+            chatted: None,
+        });
+    }
+
+    /// Where players start: above the ground at the origin.
+    pub fn spawn(&self) -> DVec3 {
+        let ground = self.wg.surface_height(0, 0);
+        DVec3::new(0.0, (ground + SPAWN_HEIGHT) as f64, 0.0)
+    }
+
+    /// The same for client `i`, a step or more from anyone who's still
+    /// there.
+    pub(crate) fn free_spawn(&self, i: usize) -> DVec3 {
+        let at = |x: i64, z: i64| {
+            let y = self.wg.surface_height(x, z) + SPAWN_HEIGHT;
+            DVec3::new(x as f64, y as f64, z as f64)
+        };
+        let taken = |p: DVec3| {
+            let others = self
+                .clients
+                .iter()
+                .enumerate()
+                .filter(|(k, c)| *k != i && !c.gone);
+            let mut eyes = others.filter_map(|(_, c)| c.pos);
+            eyes.any(|q| (q - p).with_y(0.0).length() < 60.0)
+        };
+        // Round the usual place, further and further out.
+        const ROUND: [(i64, i64); 8] = [
+            (1, 0),
+            (0, 1),
+            (-1, 0),
+            (0, -1),
+            (1, 1),
+            (-1, 1),
+            (-1, -1),
+            (1, -1),
+        ];
+        let around = (1..=4).flat_map(|r| ROUND.map(|(x, z)| at(80 * r * x, 80 * r * z)));
+        std::iter::once(self.spawn())
+            .chain(around)
+            .find(|&p| !taken(p))
+            .unwrap_or_else(|| self.spawn())
+    }
+
+    pub(crate) fn handle(&mut self, i: usize, msg: ClientMsg) {
+        let c = &self.clients[i];
+        match &msg {
+            // Over the network, once: it's answered with all there is.
+            ClientMsg::Hello { .. } if c.proven.is_some() && c.player.is_some() => return,
+            ClientMsg::Hello { .. } => {}
+            // Nothing before hello from strangers.
+            _ if c.proven.is_some() && c.player.is_none() => return,
+            _ => {}
+        }
+        match msg {
+            ClientMsg::Hello {
+                gen_version,
+                player,
+            } => self.hello(i, gen_version, player),
+            ClientMsg::Greet { animal } => {
+                let now = self.fauna_now();
+                if let Some(said) = self.fauna.greet(self.clients[i].id, animal, now) {
+                    self.clients[i].send(ServerMsg::Chat(said));
+                }
+            }
+            ClientMsg::Chat(text) => {
+                let c = &mut self.clients[i];
+                // Only from players who've said hello, at most a few a second.
+                if c.player.is_none() || c.chatted.is_some_and(|t| self.ticks < t + CHAT_TICKS) {
+                    return;
+                }
+                c.chatted = Some(self.ticks);
+                let text: String = text
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .take(protocol::CHAT_MAX)
+                    .collect();
+                let text = text.trim();
+                if let Some(command) = text.strip_prefix('/') {
+                    self.command(i, command);
+                } else if !text.is_empty() {
+                    let line = format!("{}: {text}", c.name);
+                    log::info!("{line}");
+                    self.chat(line);
+                }
+            }
+            ClientMsg::Reach(r) => {
+                let c = &mut self.clients[i];
+                let r = (r as i32).clamp(LEAST_RADIUS, STREAM_RADIUS);
+                if std::mem::replace(&mut c.radius, r) != r {
+                    // As if they'd just come there, once they next say where.
+                    c.centre = None;
+                }
+            }
+            ClientMsg::Position(p) => self.moved(i, p),
+            ClientMsg::Keep(kept) => {
+                if let Some(player) = self.clients[i].player
+                    && kept.sane()
+                    && self.kept.get(&player) != Some(&kept)
+                {
+                    self.kept.insert(player, kept);
+                    self.seen_unsaved = true;
+                }
+            }
+            ClientMsg::Look { yaw, pitch } => {
+                if yaw.is_finite() && pitch.is_finite() {
+                    let c = &mut self.clients[i];
+                    (c.yaw, c.pitch) = (yaw, pitch);
+                    if let Some(seen) = c.player.and_then(|p| self.seen.get_mut(&p)) {
+                        seen.yaw = yaw;
+                        self.seen_unsaved = true;
+                    }
+                }
+            }
+            ClientMsg::Hold(holding) => {
+                let c = &mut self.clients[i];
+                if c.pos.is_some_and(|eye| holding.sane(eye)) {
+                    c.holding = holding;
+                }
+            }
+            ClientMsg::Pose(posture) => self.clients[i].posture = posture,
+            ClientMsg::Board(seat) => self.board(i, seat),
+            ClientMsg::BoardConstruct { id, seat } => self.board_construct(i, id, seat),
+            ClientMsg::Settle { id } => self.settle(i, id),
+            ClientMsg::Untie { id, rope } => self.untie(i, id, rope),
+            ClientMsg::Drive(input) => {
+                let id = self.clients[i].id;
+                let driven = self
+                    .constructs
+                    .iter_mut()
+                    .find(|c| c.ride.as_ref().is_some_and(|r| r.client == id));
+                if let Some(c) = driven {
+                    c.input = input;
+                }
+            }
+            ClientMsg::Leave => {
+                let id = self.clients[i].id;
+                self.release(id);
+            }
+            ClientMsg::Toggle(w) => self.toggle(w),
+            ClientMsg::Push { id, at, dir, speed } => {
+                let at = DVec3::from_array(at);
+                let dir = glam::Vec3::from_array(dir).as_dvec3();
+                self.push(i, id, at, dir, speed);
+            }
+
+            ClientMsg::Resend { x, z, layer } => {
+                let c = &mut self.clients[i];
+                let col = (layer, IVec2::new(x, z));
+                if c.sent.remove(&col).is_some() {
+                    // Next in line.
+                    c.pending.push(col);
+                }
+            }
+            ClientMsg::Edit(seq, op) => {
+                let mut freed = Vec::new();
+                let applied = self.apply(op, &mut freed);
+                log::debug!(
+                    "edit {op:?}: {}",
+                    if applied.is_some() {
+                        "applied"
+                    } else {
+                        "refused"
+                    }
+                );
+                let Some((section, from_version)) = applied else {
+                    self.clients[i].send(ServerMsg::Rejected { seq });
+                    return;
+                };
+                self.broadcast_edit(section, from_version, op, Some((i, seq)));
+                let cutter = self.clients[i].pos;
+                self.detach_unsupported(&freed, cutter);
+            }
+        }
+    }
+
+    /// Client `i` says who they are: tell them all there is, and others that
+    /// they're here.
+    fn hello(&mut self, i: usize, gen_version: u16, player: PlayerId) {
+        if gen_version != GEN_VERSION {
+            // Pristine sections can't be regenerated by this
+            // client; sending full sections instead comes later.
+            log::warn!("client has generator v{gen_version}, server v{GEN_VERSION}");
+        }
+        let player = match &self.clients[i].proven {
+            Some(p) => p.id,
+            None => player,
+        };
+        let seen = self.seen.get(&player).copied();
+        log::info!(
+            "{} joined{}",
+            self.clients[i].name,
+            if seen.is_some() { " again" } else { "" }
+        );
+        let again = self.clients[i].player.replace(player).is_some();
+        let (seed, day) = (self.seed, self.days());
+        let spawn = seen.map_or_else(|| self.free_spawn(i), |s| DVec3::from_array(s.pos));
+        self.clients[i].send(ServerMsg::Welcome {
+            seed,
+            gen_version: GEN_VERSION,
+            spawn,
+            yaw: seen.map(|s| s.yaw),
+            kept: self.kept.get(&player).cloned(),
+            day,
+        });
+        let weather = self.weather();
+        self.clients[i].send(weather);
+        let all = |set: &HashSet<I64Vec3>| set.iter().map(|p| p.to_array()).collect();
+        let lit = ServerMsg::Lit {
+            reset: true,
+            lamps_on: all(self.grid.lit_lamps()),
+            lamps_off: Vec::new(),
+            pipes: self
+                .grid
+                .lit_pipes()
+                .iter()
+                .map(|(p, &l)| (p.to_array(), l))
+                .collect(),
+            spins: self
+                .grid
+                .spinning()
+                .iter()
+                .map(|(p, &w)| (p.to_array(), w))
+                .collect(),
+            batteries: self
+                .grid
+                .levels()
+                .iter()
+                .map(|(p, &l)| (p.to_array(), l))
+                .collect(),
+            looks: self
+                .grid
+                .looks()
+                .iter()
+                .map(|(p, l)| (p.to_array(), l.0))
+                .collect(),
+        };
+        self.clients[i].send(lit);
+        for c in &self.constructs {
+            let bricks = c.bricks.iter().map(WireBrick::new).collect();
+            self.clients[i].send(ServerMsg::ConstructSpawn {
+                id: c.id,
+                bricks,
+                centre: c.centre.to_array(),
+                cables: c.cables.clone(),
+            });
+            if !c.ropes.is_empty() {
+                self.clients[i].send(c.moored_msg());
+            }
+            if !c.lit.is_empty() || !c.levels.is_empty() || !c.looks.is_empty() {
+                self.clients[i].send(c.lit_msg());
+            }
+            self.clients[i].send(self.physics.motion(c.id, c.body, c.centre));
+        }
+        let names = self
+            .clients
+            .iter()
+            .filter(|c| c.player.is_some() && !c.gone)
+            .map(|c| (c.id, c.name.clone()))
+            .collect();
+        self.clients[i].send(ServerMsg::Names(names));
+        if !again {
+            let (id, name) = (self.clients[i].id, self.clients[i].name.clone());
+            for c in &mut self.clients {
+                if c.player.is_some() && !c.gone && c.id != id {
+                    c.send(ServerMsg::Names(vec![(id, name.clone())]));
+                }
+            }
+            self.chat(format!("{name} joined"));
+        }
+    }
+
+    /// Client `i` is at `p` (their eye).
+    fn moved(&mut self, i: usize, p: DVec3) {
+        let s = SectionPos::containing(p.floor().as_i64vec3()).0;
+        let centre = IVec2::new(s.x, s.z);
+        let c = &mut self.clients[i];
+        c.pos = Some(p);
+        if let Some(player) = c.player {
+            let yaw = c.yaw;
+            // (Where their eye is standing there, as they'll do
+            // when they come back.)
+            let up = Posture::Standing.eye() - c.posture.eye();
+            let p = p + DVec3::Y * up;
+            self.seen.insert(
+                player,
+                Seen {
+                    pos: p.to_array(),
+                    yaw,
+                },
+            );
+            self.seen_unsaved = true;
+        }
+        let c = &mut self.clients[i];
+        // Kept a little further off than they're sent from, so
+        // hovering at the edge doesn't send them over and over.
+        let near = std::array::from_fn(|k| {
+            let slack = if c.near[k] { SECTION_SIZE as f64 } else { 0.0 };
+            Layer::ALL[k].distance(p.y) < STREAM_HEIGHT + slack
+        });
+        if c.centre != Some(centre) || c.near != near {
+            c.centre = Some(centre);
+            c.near = near;
+            retarget(c, centre, p.y);
+        }
+        if c.at != Some(s) {
+            c.at = Some(s);
+            self.follow_down(i);
+            self.make_round(s);
+        }
+    }
+
+    /// Send a chat line to every player.
+    pub(crate) fn chat(&mut self, line: String) {
+        for c in &mut self.clients {
+            if c.player.is_some() && !c.gone {
+                c.send(ServerMsg::Chat(line.clone()));
+            }
+        }
+    }
+
+    /// Tell each client where everyone else is, if that changed.
+    pub(crate) fn send_players(&mut self) {
+        let all: Vec<PlayerState> = self
+            .clients
+            .iter()
+            .filter_map(|c| {
+                Some(PlayerState {
+                    id: c.id,
+                    pos: c.pos?,
+                    yaw: c.yaw,
+                    pitch: c.pitch,
+                    holding: c.holding,
+                    posture: c.posture,
+                    seated: self
+                        .constructs
+                        .iter()
+                        .any(|k| k.ride.as_ref().is_some_and(|r| r.client == c.id)),
+                })
+            })
+            .collect();
+        for c in &mut self.clients {
+            let others: Vec<_> = all.iter().filter(|p| p.id != c.id).copied().collect();
+            if others != c.players {
+                c.players = others.clone();
+                c.send(ServerMsg::Players(others));
+            }
+        }
+    }
+}

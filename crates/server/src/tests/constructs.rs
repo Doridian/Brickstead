@@ -1,0 +1,321 @@
+//! What comes loose: falling, resting, being pushed and set back.
+
+use super::showroom::showroom;
+use super::*;
+
+#[test]
+fn a_cut_tower_falls_and_lands_on_its_stump() {
+    let mut server = Server::new(1, None);
+    let a = join(&mut server, DVec3::ZERO);
+    server.tick();
+    drain(&a);
+    let tower: Vec<_> = (0..5).map(|k| tower_brick(&mut server, k)).collect();
+    for b in &tower {
+        a.send(ClientMsg::Edit(0, EditOp::Place(*b))).unwrap();
+    }
+    server.tick();
+    assert_eq!(edits(&drain(&a)).len(), 5);
+
+    // Knock out the second brick from straight above, so nothing pushes
+    // it over: the three above come loose together.
+    a.send(ClientMsg::Position(DVec3::new(5.0, 1000.0, 5.0)))
+        .unwrap();
+    a.send(ClientMsg::Edit(0, EditOp::Remove(tower[1])))
+        .unwrap();
+    server.tick();
+    let msgs = drain(&a);
+    let removed: Vec<_> = edits(&msgs).into_iter().map(|(_, _, op)| op).collect();
+    assert_eq!(removed.len(), 4, "the cut brick and the three above");
+    let spawned = msgs.iter().find_map(|m| match m {
+        ServerMsg::ConstructSpawn { id, bricks, .. } => Some((*id, bricks.clone())),
+        _ => None,
+    });
+    let (id, bricks) = spawned.expect("a construct");
+    assert_eq!(bricks.len(), 3);
+
+    // It falls one brick's height onto the stump and stays a body there,
+    // asleep, until settled back into the world.
+    let (msgs, asleep) = rest(&mut server, &a, id, 120);
+    assert!(asleep, "comes to rest");
+    assert!(
+        edits(&msgs).is_empty(),
+        "doesn't rejoin the world by itself"
+    );
+    for _ in 0..30 {
+        server.tick();
+    }
+    assert!(
+        !drain(&a)
+            .iter()
+            .any(|m| matches!(m, ServerMsg::ConstructMove { .. })),
+        "nothing sent while it sleeps"
+    );
+    let top = tower[0].pos[1] as f64;
+    let landed = settle(&mut server, &a, id, DVec3::new(5.0, top + 100.0, 60.0));
+    let mut ys: Vec<i64> = landed.iter().map(|w| w.pos[1]).collect();
+    ys.sort();
+    let base = tower[0].pos[1];
+    assert_eq!(ys, vec![base + 12, base + 24, base + 36]);
+    assert!(server.constructs.is_empty());
+}
+
+#[test]
+fn a_felled_tree_falls() {
+    let mut server = Server::new(1, None);
+    let a = join(&mut server, DVec3::ZERO);
+    server.tick();
+    drain(&a);
+    // Find the foot of a tree near the spawn: the lowest brick of a trunk.
+    let h = server.wg.surface_height(0, 0);
+    let area = WorldBox {
+        min: I64Vec3::new(-640, h - 400, -640),
+        max: I64Vec3::new(640, h + 400, 640),
+    };
+    server.load_around(area);
+    let trunk = server.reg.by_name("trunk_2x2").unwrap();
+    let mut feet = Vec::new();
+    server.world.query(&server.reg, area, |_, b| {
+        if b.kind.shape == trunk
+            && b.kind.colour == superbrick_common::colour::BARK
+            && !b
+                .flags
+                .contains(superbrick_common::section::BrickFlags::NATURAL)
+        {
+            feet.push(b);
+        }
+    });
+    feet.sort_by_key(|b| b.pos.y);
+    // Not by water, where it would fall in and float off.
+    let dry = |f: &Brick| {
+        [I64Vec3::X, I64Vec3::NEG_X, I64Vec3::Z, I64Vec3::NEG_Z]
+            .iter()
+            .all(|d| {
+                let p = f.pos + d * 250;
+                server.wg.surface_height(p.x, p.z) > superbrick_worldgen::SEA_LEVEL + 40
+            })
+    };
+    let foot = *feet
+        .iter()
+        .find(|f| {
+            !feet.iter().any(|o| o.pos == f.pos - I64Vec3::new(0, 12, 0))
+                && server.wg.river(f.pos.x, f.pos.z).is_none()
+                && dry(f)
+        })
+        .expect("a tree near the spawn");
+
+    // Cut it above the stump, from the uphill side, so it falls downhill.
+    let foot = Brick {
+        pos: foot.pos + I64Vec3::new(0, 12, 0),
+        ..foot
+    };
+    let dirs = [I64Vec3::X, I64Vec3::NEG_X, I64Vec3::Z, I64Vec3::NEG_Z];
+    let down = *dirs
+        .iter()
+        .min_by_key(|d| {
+            let p = foot.pos + **d * 200;
+            server.wg.surface_height(p.x, p.z)
+        })
+        .unwrap();
+    let trunk_middle = foot.pos.as_dvec3() + DVec3::new(10.0, 50.0, 10.0);
+    a.send(ClientMsg::Position(trunk_middle - down.as_dvec3() * 150.0))
+        .unwrap();
+    a.send(ClientMsg::Edit(0, EditOp::Remove(WireBrick::new(&foot))))
+        .unwrap();
+    server.tick();
+    let msgs = drain(&a);
+    let (id, bricks) = msgs
+        .iter()
+        .find_map(|m| match m {
+            ServerMsg::ConstructSpawn { id, bricks, .. } => Some((*id, bricks.len())),
+            _ => None,
+        })
+        .expect("the tree comes loose");
+    // At least the top of a three-brick trunk and three canopy layers.
+    assert!(bricks >= 4, "{bricks}");
+
+    // It topples over, away from the cutter, and lies where it fell.
+    let (msgs, asleep) = rest(&mut server, &a, id, TICK_HZ * 20);
+    let moves = msgs
+        .iter()
+        .filter(|m| matches!(m, ServerMsg::ConstructMove { .. }))
+        .count();
+    assert!(asleep, "still falling after {moves} moves");
+    let landed = settle(&mut server, &a, id, trunk_middle);
+    assert!(server.constructs.is_empty());
+    assert!(
+        landed.len() >= bricks - 1,
+        "{} of {bricks} landed",
+        landed.len()
+    );
+    let lying = landed.iter().filter(|w| {
+        let o = superbrick_common::orientation::Orientation::new(w.orient).unwrap();
+        o.apply(IVec3::Y) != IVec3::Y
+    });
+    assert_eq!(lying.count(), landed.len(), "the whole tree lies down");
+    let beyond = landed
+        .iter()
+        .filter(|w| (w.position() - foot.pos).dot(down) > 20)
+        .count();
+    let rel: Vec<_> = landed.iter().map(|w| w.position() - foot.pos).collect();
+    assert!(beyond > landed.len() / 2, "it fell towards {down}: {rel:?}");
+}
+
+#[test]
+fn constructs_survive_a_restart() {
+    let (dir, saves) = temp_saves("constructs");
+    let (id, before) = {
+        let mut server = Server::new(1, Some(saves()));
+        let a = join(&mut server, DVec3::ZERO);
+        server.tick();
+        let tower: Vec<_> = (0..3).map(|k| tower_brick(&mut server, k)).collect();
+        for b in &tower {
+            a.send(ClientMsg::Edit(0, EditOp::Place(*b))).unwrap();
+        }
+        server.tick();
+        a.send(ClientMsg::Position(DVec3::new(5.0, 1000.0, 5.0)))
+            .unwrap();
+        a.send(ClientMsg::Edit(0, EditOp::Remove(tower[1])))
+            .unwrap();
+        server.tick();
+        let id = server.constructs[0].id;
+        let (_, asleep) = rest(&mut server, &a, id, 120);
+        assert!(asleep);
+        (id, server.physics.pose(server.constructs[0].body))
+    };
+    let mut server = Server::new(1, Some(saves()));
+    assert_eq!(server.constructs.len(), 1);
+    let c = &server.constructs[0];
+    assert_eq!((c.id, c.bricks.len()), (id, 1));
+    let after = server.physics.pose(c.body);
+    assert!(after.0.distance(before.0) < 1e-3, "{after:?} {before:?}");
+    // A joining client is told about it.
+    let a = join(&mut server, DVec3::ZERO);
+    server.tick();
+    let msgs = drain(&a);
+    assert!(
+        msgs.iter()
+            .any(|m| matches!(m, ServerMsg::ConstructSpawn { id: i, .. } if *i == id))
+    );
+    // Still asleep: nothing to simulate.
+    assert!(server.physics.asleep(server.constructs[0].body));
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn settled_bricks_fall_again_when_their_support_goes() {
+    let mut server = Server::new(1, None);
+    let a = join(&mut server, DVec3::ZERO);
+    server.tick();
+    drain(&a);
+    // A tower of four; cut the second so the top two fall onto the stump,
+    // and settle them there, unconnected: they rest on it.
+    let tower: Vec<_> = (0..4).map(|k| tower_brick(&mut server, k)).collect();
+    for b in &tower {
+        a.send(ClientMsg::Edit(0, EditOp::Place(*b))).unwrap();
+    }
+    server.tick();
+    a.send(ClientMsg::Position(DVec3::new(5.0, 1000.0, 5.0)))
+        .unwrap();
+    a.send(ClientMsg::Edit(0, EditOp::Remove(tower[1])))
+        .unwrap();
+    server.tick();
+    let id = server.constructs[0].id;
+    assert!(rest(&mut server, &a, id, 120).1);
+    let top = tower[0].pos[1] as f64;
+    let landed = settle(&mut server, &a, id, DVec3::new(5.0, top + 100.0, 60.0));
+    assert_eq!(landed.len(), 2);
+    assert!(server.constructs.is_empty(), "held up by resting");
+
+    // Taking the stump away leaves them resting on nothing: they fall.
+    a.send(ClientMsg::Edit(0, EditOp::Remove(tower[0])))
+        .unwrap();
+    server.tick();
+    let msgs = drain(&a);
+    let spawned = msgs.iter().find_map(|m| match m {
+        ServerMsg::ConstructSpawn { bricks, .. } => Some(bricks.len()),
+        _ => None,
+    });
+    assert_eq!(spawned, Some(2), "the two fall again");
+}
+
+/// Fibres strung between bricks that come loose go with them, are saved
+/// with them, and are strung again where they're set back down.
+#[test]
+fn fibres_go_with_what_they_join() {
+    let dir = std::env::temp_dir().join(format!("superbrick-fibres-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let saves = || -> Box<dyn Saves> { Box::new(RegionStore::new(FsBackend::new(&dir).unwrap())) };
+    let mut server = Server::new(1, Some(saves()));
+    let spawn = server.spawn();
+    let _a = join(&mut server, spawn);
+    server.tick();
+    showroom(&mut server);
+    for _ in 0..200 {
+        server.tick();
+    }
+    let carried: Vec<usize> = server.constructs.iter().map(|c| c.cables.len()).collect();
+    assert!(carried.iter().all(|&n| n > 0), "{carried:?}");
+    server.save();
+    drop(server);
+
+    let mut server = Server::new(1, Some(saves()));
+    let again: Vec<usize> = server.constructs.iter().map(|c| c.cables.len()).collect();
+    assert_eq!(carried, again, "saved");
+    let _a = join(&mut server, spawn);
+    server.tick();
+    // The buggy, set down: its fibres strung in the world again.
+    let k = 1;
+    let want = server.constructs[k].cables.len();
+    let (at, _) = server.physics.pose(server.constructs[k].body);
+    server.land(k);
+    let strung = server
+        .world
+        .cables_near(SectionPos::containing(at.as_i64vec3()), 2)
+        .len();
+    assert_eq!(strung, want, "strung again");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A player walking into a loose construct pushes it: a light one slides
+/// along the ground; a heavy one (the buggy) holds them back.
+#[test]
+fn players_push_light_things_not_heavy_ones() {
+    let mut server = Server::new(1, None);
+    let spawn = server.spawn();
+    let a = join(&mut server, spawn);
+    server.tick();
+    let cars = showroom(&mut server);
+    for _ in 0..200 {
+        server.tick();
+    }
+    let shove = |server: &mut Server, id: u32| -> f64 {
+        let k = server.constructs.iter().position(|c| c.id == id).unwrap();
+        let body = server.constructs[k].body;
+        let (start, _) = server.physics.pose(body);
+        let b = server.physics.bounds(body);
+        // From the +x side, at its middle's height, pushing towards -x.
+        let at = DVec3::new(b.max.x as f64, (b.min.y + b.max.y) as f64 / 2.0, start.z);
+        a.send(ClientMsg::Position(at + DVec3::new(20.0, 0.0, 0.0)))
+            .unwrap();
+        for _ in 0..60 {
+            a.send(ClientMsg::Push {
+                id,
+                at: at.to_array(),
+                dir: [-1.0, 0.0, 0.0],
+                speed: 120.0,
+            })
+            .unwrap();
+            server.tick();
+        }
+        let (end, _) = server.physics.pose(body);
+        start.x - end.x
+    };
+    let id = |name: &str| cars.iter().find(|c| c.0 == name).unwrap().1;
+    // On the showroom's flat floor, against the friction of its plate.
+    let light = shove(&mut server, id("helicopter"));
+    assert!(light > 10.0, "the helicopter slides: {light}");
+    let heavy = shove(&mut server, id("buggy"));
+
+    assert!(heavy.abs() < 10.0, "the buggy holds: {heavy}");
+}

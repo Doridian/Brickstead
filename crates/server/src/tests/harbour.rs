@@ -1,0 +1,220 @@
+//! Boats tied up at jetties.
+
+use super::*;
+
+/// A harbour town's jetties (seed 55), where someone reported its boats
+/// standing on posts.
+const HARBOUR: DVec3 = DVec3::new(-117526.0, -58.0, 279672.0);
+
+/// A server with boats at `HARBOUR`, and someone there to see them.
+fn harbour(saves: Option<Box<dyn Saves>>) -> (Server, ClientEnd) {
+    let mut server = Server::new(55, saves);
+    server.berths.on = true;
+    let a = join(&mut server, HARBOUR);
+    wait_for_boats(&mut server, &a);
+    (server, a)
+}
+
+/// Tick until the boats round `HARBOUR` are out, or away.
+fn wait_for_boats(server: &mut Server, a: &ClientEnd) -> Vec<ServerMsg> {
+    let mut msgs = Vec::new();
+    for _ in 0..berths::INTERVAL * 4 {
+        server.tick();
+        msgs.extend(drain(a));
+    }
+    msgs
+}
+
+/// The berths whose boats lie there now, in order.
+fn at_berths(server: &Server) -> Vec<(i64, i64)> {
+    let mut all: Vec<_> = server.constructs.iter().filter_map(|c| c.berth).collect();
+    all.sort_unstable();
+    all
+}
+
+/// How the boats at `HARBOUR` fare in `weather` for a minute and a half:
+/// how upright the worst of them stays (1 is quite), how far the furthest
+/// gets, and how much further than its rope lets it (units).
+fn moored(weather: superbrick_common::weather::Weather) -> (f64, f64, f64) {
+    let (mut server, a) = harbour(None);
+    server.forced = Some((weather, u64::MAX));
+    let start: HashMap<u32, DVec3> = (server.constructs.iter())
+        .map(|c| (c.id, server.physics.pose(c.body).0))
+        .collect();
+    assert!(start.len() >= 6, "{} boats", start.len());
+    let (mut upright, mut far, mut over) = (1.0f64, 0.0f64, 0.0f64);
+    let mut took = Vec::new();
+    for _ in 0..TICK_HZ * 90 {
+        let began = std::time::Instant::now();
+        server.tick();
+        took.push(began.elapsed().as_secs_f64() * 1e3);
+        drain(&a);
+        assert_eq!(server.constructs.len(), start.len(), "none lost");
+        for c in &server.constructs {
+            let (at, rot) = server.physics.pose(c.body);
+            upright = upright.min((rot * DVec3::Y).y);
+            far = far.max((at - start[&c.id]).with_y(0.0).length());
+            for t in berths::ties(&c.ropes, c.centre) {
+                over = over.max((at + rot * t.at).distance(t.to) - t.length);
+            }
+        }
+    }
+    took.sort_by(f64::total_cmp);
+    eprintln!(
+        "{weather:?}: {} boats, a tick takes {:.2} ms (at worst {:.1}); up {upright:.3}, {far:.0} off, ropes {over:.1} over",
+        start.len(),
+        took[took.len() / 2],
+        took[took.len() - 1],
+    );
+    (upright, far, over)
+}
+
+/// Boats at jetties ride the swell on their ropes: upright, near where they
+/// were put, and even a storm neither tips them over nor pulls them loose.
+#[test]
+fn harbour_boats_float_upright_and_stay_moored() {
+    use superbrick_common::weather::Weather;
+    let (upright, far, over) = moored(Weather::Clear);
+    assert!(upright > 0.93 && far < 60.0 && over < 5.0);
+    let (upright, far, over) = moored(Weather::Storm);
+    assert!(upright > 0.4 && far < 160.0 && over < 10.0);
+}
+
+/// Boats nobody has touched are put away once everyone's gone, not saved,
+/// and there again (once each) for whoever comes next.
+#[test]
+fn untouched_harbour_boats_are_put_away_and_come_back() {
+    let (dir, saves) = temp_saves("boats-away");
+    let (mut server, a) = harbour(Some(saves()));
+    let there = at_berths(&server);
+    assert!(there.len() >= 6);
+    a.send(ClientMsg::Position(HARBOUR + DVec3::X * 40_000.0))
+        .unwrap();
+    let msgs = wait_for_boats(&mut server, &a);
+    assert!(at_berths(&server).iter().all(|b| !there.contains(b)));
+    let gone = |m: &&ServerMsg| matches!(m, ServerMsg::ConstructGone { landed: None, .. });
+    assert_eq!(msgs.iter().filter(gone).count(), there.len());
+    a.send(ClientMsg::Position(HARBOUR)).unwrap();
+    wait_for_boats(&mut server, &a);
+    assert_eq!(at_berths(&server), there);
+    drop((server, a));
+    let (server, _a) = harbour(Some(saves()));
+    assert_eq!(at_berths(&server), there);
+    assert_eq!(server.constructs.len(), there.len());
+    drop(server);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A boat someone unties is theirs: it's saved, and its berth stays empty.
+#[test]
+fn a_boat_taken_from_its_berth_is_never_made_again() {
+    let (dir, saves) = temp_saves("boats-taken");
+    let (mut server, a) = harbour(Some(saves()));
+    let there = at_berths(&server);
+    let boat = &server.constructs[0];
+    let (id, berth, ropes) = (boat.id, boat.berth.unwrap(), boat.ropes.clone());
+    let at = server.physics.pose(boat.body).0;
+    a.send(ClientMsg::Position(at + DVec3::Y * 100.0)).unwrap();
+    for m in &ropes {
+        a.send(ClientMsg::Untie { id, rope: m.rope }).unwrap();
+    }
+    server.tick();
+    let last = drain(&a).into_iter().rev().find_map(|m| match m {
+        ServerMsg::Moored { id: i, ropes } if i == id => Some(ropes),
+        _ => None,
+    });
+    assert_eq!(last, Some(Vec::new()), "players are told");
+    let left: Vec<_> = there.iter().copied().filter(|b| *b != berth).collect();
+    wait_for_boats(&mut server, &a);
+    assert_eq!(at_berths(&server), left);
+    drop((server, a));
+
+    let (server, _a) = harbour(Some(saves()));
+    assert_eq!(at_berths(&server), left);
+    let mine: Vec<_> = (server.constructs.iter())
+        .filter(|c| c.berth.is_none())
+        .collect();
+    assert_eq!(mine.len(), 1, "the one taken's still there");
+    assert_eq!((mine[0].id, mine[0].ropes.len()), (id, 0));
+    drop(server);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Set into the world, a boat's bricks like any others: its berth's taken,
+/// and stays so.
+#[test]
+fn a_boat_set_into_the_world_is_not_made_again() {
+    let (mut server, a) = harbour(None);
+    let boat = &server.constructs[0];
+    let (id, berth, bricks) = (boat.id, boat.berth.unwrap(), boat.bricks.len());
+    let (at, n) = (server.physics.pose(boat.body).0, server.constructs.len());
+    a.send(ClientMsg::Position(at + DVec3::Y * 100.0)).unwrap();
+    a.send(ClientMsg::Settle { id }).unwrap();
+    server.tick();
+    let placed = edits(&drain(&a))
+        .into_iter()
+        .filter(|(_, _, op)| matches!(op, EditOp::Place(_)))
+        .count();
+    assert_eq!(placed, bricks);
+    wait_for_boats(&mut server, &a);
+    assert_eq!(server.constructs.len(), n - 1);
+    assert!(!at_berths(&server).contains(&berth));
+}
+
+/// With its bollard broken, a boat comes off that.
+#[test]
+fn breaking_a_bollard_lets_go_what_is_tied_to_it() {
+    let (mut server, a) = harbour(None);
+    let boat = &server.constructs[0];
+    let (id, ropes) = (boat.id, boat.ropes.clone());
+    let post = ropes[0].rope;
+    let min = post.a() - I64Vec3::Y;
+    let mut bollard = None;
+    let at = WorldBox { min, max: min + 1 };
+    server
+        .world
+        .query(&server.reg, at, |_, b| bollard = Some(b));
+    let bollard = WireBrick::new(&bollard.expect("tied to something"));
+    a.send(ClientMsg::Position(post.a().as_dvec3() + DVec3::Y * 100.0))
+        .unwrap();
+    a.send(ClientMsg::Edit(0, EditOp::Remove(bollard))).unwrap();
+    server.tick();
+    let boat = server.constructs.iter().find(|c| c.id == id).unwrap();
+    assert_eq!(boat.ropes, ropes[1..]);
+    assert_eq!(boat.berth, None, "someone's");
+}
+
+/// Boats left floating where nobody is lie still, and cost next to nothing.
+#[test]
+fn a_loose_boat_far_from_everyone_is_held_still() {
+    let (mut server, a) = harbour(None);
+    let boat = &server.constructs[0];
+    let (id, rope) = (boat.id, boat.ropes[0].rope);
+    let at = server.physics.pose(boat.body).0;
+    a.send(ClientMsg::Position(at + DVec3::Y * 100.0)).unwrap();
+    a.send(ClientMsg::Untie { id, rope }).unwrap();
+    wait_for_boats(&mut server, &a);
+    a.send(ClientMsg::Position(HARBOUR + DVec3::X * 40_000.0))
+        .unwrap();
+    wait_for_boats(&mut server, &a);
+    let where_is = |s: &Server| {
+        let c = s.constructs.iter().find(|c| c.id == id).unwrap();
+        (s.physics.pose(c.body), s.physics.asleep(c.body))
+    };
+    let before = where_is(&server);
+    assert!(before.1);
+    let mut took = Vec::new();
+    for _ in 0..TICK_HZ {
+        let began = std::time::Instant::now();
+        server.step_constructs();
+        took.push(began.elapsed().as_secs_f64() * 1e6);
+        drain(&a);
+    }
+    took.sort_by(f64::total_cmp);
+    eprintln!("stepping it takes {:.1} us", took[took.len() / 2]);
+    assert_eq!(where_is(&server), before);
+    a.send(ClientMsg::Position(at + DVec3::Y * 100.0)).unwrap();
+    wait_for_boats(&mut server, &a);
+    let after = where_is(&server);
+    assert!(!after.1 && after.0 != before.0, "afloat again");
+}

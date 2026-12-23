@@ -1,0 +1,248 @@
+//! The server's copy of the world, a section at a time: loaded when needed
+//! from the saves or the generator, dropped when nobody's near.
+
+use std::collections::HashSet;
+
+use glam::{I64Vec3, IVec2, IVec3};
+use superbrick_common::compress;
+use superbrick_common::encode::{self, SectionMeta};
+use superbrick_common::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE, SectionPos, WorldBox};
+use superbrick_common::layer::{Slab, slab};
+use superbrick_common::section::Section;
+use superbrick_worldgen::GEN_VERSION;
+
+use crate::Server;
+use crate::ahead::{Done, Job};
+
+impl Server {
+    /// Take in the terrain made since the last tick.
+    pub(crate) fn take_ahead(&mut self) {
+        while let Some(done) = self.ahead.as_mut().and_then(|a| a.next()) {
+            // Changed meanwhile, a section's no longer as generated.
+            let fresh = |s: &Self, p| !s.loaded.contains(p) && !s.modified.contains(p);
+            match done {
+                Done::Bounds(col, bounds) => {
+                    self.columns.insert(col, bounds);
+                }
+                Done::Built(pos, section) => {
+                    if fresh(self, &pos) && !self.grid.has(pos) {
+                        self.grid.set(&self.reg, pos, Some(&section));
+                    }
+                }
+                Done::Whole(pos, section) => {
+                    if fresh(self, &pos) {
+                        self.loaded.insert(pos);
+                        self.take_in(pos, section);
+                    }
+                }
+                Done::Berths(col, list) => self.berths.learn(col, list),
+                Done::Ground(col, tile) => self.fauna.learn(col, tile),
+                Done::Sun(of, points) => self.seen(of, &points),
+            }
+        }
+    }
+
+    /// Whether how high and deep column `col` and those round it reach is
+    /// known, so that it can be streamed; if not they're being worked out.
+    pub(crate) fn is_surveyed(&mut self, col: Slab) -> bool {
+        let Some(ahead) = &mut self.ahead else {
+            return true; // As it goes.
+        };
+        let (layer, at) = col;
+        let mut known = true;
+        for z in -1..=1 {
+            for x in -1..=1 {
+                let near = (layer, at + IVec2::new(x, z));
+                if !self.columns.contains_key(&near) {
+                    ahead.ask(Job::Bounds(near));
+                    known = false;
+                }
+            }
+        }
+        known
+    }
+
+    /// Have the terrain round section `at` made, for whoever's there to
+    /// build on.
+    pub(crate) fn make_round(&mut self, at: IVec3) {
+        if self.ahead.is_none() {
+            return;
+        }
+        for z in -1..=1 {
+            for y in -1..=1 {
+                for x in -1..=1 {
+                    // (Loaded now if it's saved: made anew it would lack
+                    // what players have built there.)
+                    self.is_ready(SectionPos(at + IVec3::new(x, y, z)));
+                }
+            }
+        }
+    }
+
+    /// Load every section whose bricks could overlap `b`.
+    pub(crate) fn load_around(&mut self, b: WorldBox) {
+        for pos in sections_round(b) {
+            self.load(pos);
+        }
+    }
+
+    /// Bring a section into `world`: from the saves, else the generator.
+    pub(crate) fn load(&mut self, pos: SectionPos) {
+        if !self.loaded.insert(pos) {
+            return;
+        }
+        let section = match self.load_saved(pos) {
+            Some(s) => {
+                self.modified.insert(pos);
+                s
+            }
+            None => self.wg.generate(&self.reg, pos),
+        };
+        self.take_in(pos, section);
+    }
+
+    /// Put a section just loaded into `world`.
+    pub(crate) fn take_in(&mut self, pos: SectionPos, section: Section) {
+        if !self.grid.has(pos) {
+            self.grid.set(&self.reg, pos, Some(&section));
+        }
+        let saved = self.modified.contains(&pos);
+        if !section.is_empty() {
+            self.world.insert_section(pos, section);
+            if saved {
+                self.wake_loose(pos);
+            }
+        }
+    }
+
+    pub(crate) fn load_saved(&mut self, pos: SectionPos) -> Option<Section> {
+        self.read_section(pos).map(|(_, section)| section)
+    }
+
+    /// The section saved at `pos`, as it's saved and read.
+    pub(crate) fn read_section(&mut self, pos: SectionPos) -> Option<(Vec<u8>, Section)> {
+        let blob = match self.saves.as_mut()?.load(pos) {
+            Ok(blob) => blob?,
+            Err(err) => {
+                log::error!("loading section {:?}: {err}", pos.0);
+                return None;
+            }
+        };
+        let decoded = compress::decompress(&blob)
+            .map_err(|e| e.to_string())
+            .and_then(|raw| encode::decode(&raw, &self.reg).map_err(|e| e.to_string()));
+        match decoded {
+            Ok((section, _)) => Some((blob, section)),
+            Err(err) => {
+                log::error!("decoding saved section {:?}: {err}", pos.0);
+                // The generator's takes its place, and may be saved over
+                // it: keep what was there.
+                let name = format!("unreadable.{}.{}.{}.bin", pos.0.x, pos.0.y, pos.0.z);
+                let saves = self.saves.as_mut().expect("loaded from");
+                if let Err(err) = saves.set_aside(&name, &blob) {
+                    log::error!("keeping {name}: {err}");
+                }
+                None
+            }
+        }
+    }
+
+    /// The compressed blob of a loaded section.
+    pub(crate) fn blob(&self, pos: SectionPos) -> Vec<u8> {
+        let empty = Section::new();
+        let section = self.world.section(pos).unwrap_or(&empty);
+        let meta = SectionMeta {
+            gen_version: GEN_VERSION,
+            pristine: !self.modified.contains(&pos),
+        };
+        compress::compress(&encode::encode(section, &self.reg, meta))
+    }
+
+    /// The lowest and highest sections of a slab that players have changed,
+    /// in this run or one before (found in the saves' region headers), if
+    /// any.
+    pub(crate) fn built(&mut self, col: Slab) -> Option<(i32, i32)> {
+        if let Some(&range) = self.built.get(&col) {
+            return range;
+        }
+        let (layer, at) = col;
+        let mut range = None;
+        for p in self.modified.iter().filter(|&&p| slab(p) == col) {
+            range = wider(range, p.0.y);
+        }
+        if let Some(saves) = self.saves.as_mut() {
+            let (from, to) = layer.span();
+            match saves.saved_range(at.x, at.y, from, to) {
+                Ok(saved) => {
+                    for y in saved.into_iter().flat_map(|(lo, hi)| [lo, hi]) {
+                        range = wider(range, y);
+                    }
+                }
+                Err(err) => log::error!("finding column ({}, {}) in saves: {err}", at.x, at.y),
+            }
+        }
+        self.built.insert(col, range);
+        range
+    }
+
+    /// `section` has been changed: its slab reaches at least there.
+    pub(crate) fn note_built(&mut self, section: SectionPos) {
+        if let Some(range) = self.built.get_mut(&slab(section)) {
+            *range = wider(*range, section.0.y);
+        }
+        *self.changes.entry(slab(section)).or_default() += 1;
+        self.fauna.changed(slab(section), self.ticks);
+    }
+
+    /// Drop loaded sections no client is near, once they're safe to lose:
+    /// unmodified (the generator makes them again) or saved.
+    pub(crate) fn unload_far(&mut self) {
+        let can_save = self.saves.is_some();
+        let near: HashSet<Slab> = self
+            .clients
+            .iter()
+            .flat_map(|c| c.sent.keys().copied())
+            .collect();
+        // (Nor what's round constructs, or it would be made again at once.)
+        let round: HashSet<SectionPos> = self.mirrored.sections.iter().map(|s| s.0).collect();
+        let far: Vec<SectionPos> = self
+            .loaded
+            .iter()
+            .copied()
+            .filter(|p| !near.contains(&slab(*p)) && !round.contains(p))
+            .filter(|p| !self.modified.contains(p) || (can_save && !self.unsaved.contains(p)))
+            .collect();
+        for pos in &far {
+            self.loaded.remove(pos);
+            self.world.remove_section(*pos);
+        }
+        if !far.is_empty() {
+            log::debug!("unloaded {} sections", far.len());
+        }
+    }
+
+    /// Surface section range of a column, cached.
+    pub(crate) fn bounds(&mut self, col: Slab) -> (i32, i32) {
+        let wg = &self.wg;
+        *self
+            .columns
+            .entry(col)
+            .or_insert_with(|| wg.layer_bounds(col.0, col.1.x, col.1.y))
+    }
+}
+
+/// Every section whose bricks could overlap `b`.
+pub(crate) fn sections_round(b: WorldBox) -> impl Iterator<Item = SectionPos> {
+    let s = SECTION_SIZE as i64;
+    let reach = (SECTION_SIZE + MAX_BRICK_EXTENT) as i64;
+    let lo = ((b.min - reach).div_euclid(I64Vec3::splat(s)) + 1).as_ivec3();
+    let hi = (b.max - 1).div_euclid(I64Vec3::splat(s)).as_ivec3();
+    (lo.z..=hi.z).flat_map(move |z| {
+        (lo.y..=hi.y).flat_map(move |y| (lo.x..=hi.x).map(move |x| SectionPos(IVec3::new(x, y, z))))
+    })
+}
+
+/// `range` (lowest and highest), widened to take in `y`.
+pub(crate) fn wider(range: Option<(i32, i32)>, y: i32) -> Option<(i32, i32)> {
+    Some(range.map_or((y, y), |(lo, hi)| (lo.min(y), hi.max(y))))
+}
