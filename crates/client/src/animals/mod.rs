@@ -13,6 +13,10 @@ use glam::{DQuat, DVec3};
 use superbrick_common::fauna::{Act, Bond, Info, News, Place, REACH, Species, told_every};
 use superbrick_worldgen::SEA_LEVEL;
 
+use superbrick_common::shape::Colour;
+
+use crate::avatar::Model;
+use crate::camera::Camera;
 use crate::mesh::SectionMesh;
 use crate::physics::Surface;
 use crate::renderer::Placed;
@@ -22,6 +26,13 @@ use crate::terrain::Terrain;
 mod models;
 
 use models::{Gait, Role, Shape};
+
+/// Shadows reach this far (units) from who casts them, and a bit more: those
+/// just out of view are drawn as well.
+const SHADOW: f64 = 60.0;
+/// From so many times as far off as they're high they're drawn in one
+/// piece: they're five to ten points high there, and their legs one or two.
+const STIFF: f64 = 90.0;
 
 /// Seconds an animal takes to be there when it comes into sight.
 const GROW: f64 = 0.5;
@@ -100,6 +111,38 @@ struct Rig {
     /// How high its back is.
     back: f64,
     top: f64,
+    /// The whole of it in one piece, standing and lying down, for far off.
+    stiff: Option<[usize; 2]>,
+}
+
+/// What's in view, roughly: a cone round the picture.
+#[derive(Clone, Copy, Debug)]
+pub struct View {
+    eye: DVec3,
+    ahead: DVec3,
+    /// Of half how wide it is.
+    sin: f64,
+    cos: f64,
+}
+
+impl View {
+    pub fn new(camera: &Camera, aspect: f32) -> Self {
+        let up = (0.5 * camera.fov_y as f64).tan();
+        let corner = (up * (1.0 + aspect as f64 * aspect as f64).sqrt()).atan();
+        Self {
+            eye: camera.pos,
+            ahead: camera.forward().as_dvec3().normalize_or(DVec3::NEG_Z),
+            sin: corner.sin(),
+            cos: corner.cos(),
+        }
+    }
+
+    /// Whether any of what's within `r` of `at` may be in it.
+    fn shows(&self, at: DVec3, r: f64) -> bool {
+        // (The cone, moved back so that what touches it is in it.)
+        let d = at - self.eye + self.ahead * (r / self.sin);
+        d.dot(self.ahead) >= d.length() * self.cos
+    }
 }
 
 struct Animal {
@@ -153,6 +196,52 @@ pub struct Animals {
     /// What skunks have let off: from where, and which way.
     puffs: Vec<(DVec3, DVec3)>,
     rng: u64,
+    /// What was last to be drawn.
+    drawn: Vec<Placed>,
+}
+
+/// Models of all of one of `species`, standing and lying down, of its parts'
+/// meshes; without what's too small to be seen from as far off as they're
+/// for. None for those that always move.
+fn in_one_piece(species: Species, rig: &Rig, parts: &[SectionMesh]) -> Option<[SectionMesh; 2]> {
+    let lies = match rig.gait {
+        Gait::Beast => Act::Sleep,
+        Gait::Bird => Act::Sit,
+        _ => return None,
+    };
+    Some([Act::Idle, lies].map(|act| {
+        let info = Info {
+            id: 0,
+            species,
+            variant: 0,
+            young: false,
+            bond: Bond::Wild,
+            name: None,
+        };
+        let mut a = Animal::new(info, 0, &Place::new(DVec3::ZERO, 0.0, 0.0, act, false));
+        a.age = 2.0 * GROW;
+        a.held = a.hold(rig);
+        let mut placed = Vec::new();
+        a.pose(rig, &mut placed);
+        let mut all = Model::default();
+        for (part, at, size, turn) in placed {
+            for q in &parts[part - rig.first].free {
+                let corners = q.corners.map(|c| {
+                    let c = [c, c >> 10, c >> 20].map(|c| (c & 1023) as f64);
+                    let c = DVec3::from_array(c) * (size * crate::avatar::SCALE) as f64;
+                    (at + turn * c).as_vec3()
+                });
+                let (lo, hi) = (corners.into_iter())
+                    .fold((corners[0], corners[0]), |(lo, hi), c| {
+                        (lo.min(c), hi.max(c))
+                    });
+                if (hi - lo).max_element() as f64 > 0.05 * rig.top {
+                    all.quad(corners, Colour(q.colour_edges as _));
+                }
+            }
+        }
+        all.0
+    }))
 }
 
 fn wrapped(a: f64) -> f64 {
@@ -189,8 +278,15 @@ impl Animals {
                     leg,
                     back,
                     top,
+                    stiff: None,
                 });
+                let own = meshes.len();
                 meshes.extend(parts.into_iter().map(|p| p.2.0));
+                let rig = all.rigs.last_mut().expect("just made");
+                if let Some([up, down]) = in_one_piece(species, rig, &meshes[own..]) {
+                    rig.stiff = Some([first + meshes.len(), first + meshes.len() + 1]);
+                    meshes.extend([up, down]);
+                }
             }
         }
         (all, meshes)
@@ -328,12 +424,14 @@ impl Animals {
         std::mem::take(&mut self.puffs)
     }
 
-    /// Their parts, to be drawn: those that aren't too small to see from
-    /// `eye`.
-    pub fn placed(&self, eye: DVec3) -> impl Iterator<Item = Placed> {
-        self.all.values().flat_map(move |a| {
+    /// Their parts, to be drawn: of those `view` shows that aren't too small
+    /// to see.
+    pub fn placed(&mut self, view: &View) -> impl Iterator<Item = Placed> {
+        self.drawn.clear();
+        for a in self.all.values() {
             let rig = &self.rigs[a.rig];
-            let seen = a.at.distance_squared(eye) < (500.0 * (rig.top + 4.0)).powi(2);
+            let far = a.at.distance_squared(view.eye);
+            let small = |per: f64| far > (per * (rig.top + 4.0)).powi(2);
             // (In the hive, a squirrel in its nest, a rabbit down its hole.)
             let hidden = a.act == Act::Hide
                 && match a.info.species {
@@ -341,12 +439,15 @@ impl Animals {
                     Species::Rabbit => a.acting > 0.35,
                     s => s == Species::Squirrel,
                 };
-            if seen && !hidden {
-                a.pose(rig)
-            } else {
-                Vec::new()
+            if hidden || small(500.0) || !view.shows(a.at, SHADOW + 3.0 * rig.top) {
+                continue;
             }
-        })
+            match rig.stiff.filter(|_| small(STIFF)).and_then(|s| a.stiff(s)) {
+                Some(one) => self.drawn.push(one),
+                None => a.pose(rig, &mut self.drawn),
+            }
+        }
+        self.drawn.iter().copied()
     }
 
     /// The nearest one looked at from `eye` along `dir`, within reach.
@@ -1112,8 +1213,26 @@ impl Animal {
         }
     }
 
-    /// Where its parts are now.
-    fn pose(&self, rig: &Rig) -> Vec<Placed> {
+    /// All of it as one of the `models`, if it's doing what those show.
+    fn stiff(&self, models: [usize; 2]) -> Option<Placed> {
+        let h = &self.held;
+        let odd = self.flies() || matches!(self.act, Act::Climb | Act::Dabble | Act::Rear);
+        if odd || h.over > 0.1 {
+            return None;
+        }
+        // (Birds sink where they sit.)
+        let lies = h.hips < 0.6 || (!self.afloat && h.sink > 0.5);
+        let grown = (self.age / GROW).clamp(0.05, 1.0);
+        let size = self.size() * grown;
+        let turn = DQuat::from_rotation_y(self.yaw) * DQuat::from_rotation_x(self.lean);
+        let sunk = if self.afloat { h.sink * size } else { 0.0 };
+        let at = self.at - DVec3::Y * sunk;
+        let at = at - turn * DVec3::splat(crate::avatar::MIDDLE_AT) * size;
+        Some((models[lies as usize], at, size as f32, turn))
+    }
+
+    /// Where its parts are now, added to `out`.
+    fn pose(&self, rig: &Rig, out: &mut Vec<Placed>) {
         let x = DQuat::from_rotation_x;
         let y = DQuat::from_rotation_y;
         let z = DQuat::from_rotation_z;
@@ -1215,88 +1334,84 @@ impl Animal {
             self.at + (root * (hips + DVec3::Y * lift) + turned) * size
         };
 
-        rig.parts
-            .iter()
-            .enumerate()
-            .map(|(i, &(role, joint))| {
-                let mut at = place(joint);
-                let mut scale = size;
-                let turn = match role {
-                    Role::Body => body,
-                    Role::Head => {
-                        if self.info.young && rig.gait == Gait::Beast {
-                            // Big heads, being little.
-                            scale *= 1.32;
-                        }
-                        // It nods with its steps.
-                        let nod = 0.05 * self.stride * step(0.25);
-                        let shake = if self.act == Act::Shake {
-                            z(0.35 * (t * 34.0 + 1.2).sin())
-                        } else {
-                            DQuat::IDENTITY
+        out.extend(rig.parts.iter().enumerate().map(|(i, &(role, joint))| {
+            let mut at = place(joint);
+            let mut scale = size;
+            let turn = match role {
+                Role::Body => body,
+                Role::Head => {
+                    if self.info.young && rig.gait == Gait::Beast {
+                        // Big heads, being little.
+                        scale *= 1.32;
+                    }
+                    // It nods with its steps.
+                    let nod = 0.05 * self.stride * step(0.25);
+                    let shake = if self.act == Act::Shake {
+                        z(0.35 * (t * 34.0 + 1.2).sin())
+                    } else {
+                        DQuat::IDENTITY
+                    };
+                    // Nearer level than its back is, on a slope: more
+                    // so going down, when the ground's out of its way,
+                    // and not when it's down to the ground.
+                    let level = if self.lean > 0.0 { 0.4 } else { 0.7 };
+                    let level = level * (1.0 + 2.0 * h.head).clamp(0.0, 1.0) * self.lean;
+                    body * y(h.turn) * x(h.head + nod - level) * shake
+                }
+                Role::Leg(k) => self.leg(rig, k, h, &root, &body, upright, &step),
+                Role::Tail => match rig.gait {
+                    Gait::Fish => {
+                        let beat = (t * (1.2 + 0.035 * self.speed) * TAU + 1.2).cos();
+                        body * y(0.45 * beat)
+                    }
+                    Gait::Bird => {
+                        let fan = if flies { 0.0 } else { 0.25 * h.pitch };
+                        body * y(0.1 * step(0.0) * self.stride) * x(fan)
+                    }
+                    _ => {
+                        let wag = match self.act {
+                            Act::Eat | Act::Bow => 0.4 * (t * 9.0).sin(),
+                            Act::Stalk
+                                if self.info.species == Species::Cat
+                                    || self.info.species.big_cat() =>
+                            {
+                                0.4 * (t * 4.0).sin()
+                            }
+                            Act::Sleep | Act::Spray => 0.0,
+                            _ => 0.14 * (t * 1.7).sin() + 0.1 * self.stride * step(0.0),
                         };
-                        // Nearer level than its back is, on a slope: more
-                        // so going down, when the ground's out of its way,
-                        // and not when it's down to the ground.
-                        let level = if self.lean > 0.0 { 0.4 } else { 0.7 };
-                        let level = level * (1.0 + 2.0 * h.head).clamp(0.0, 1.0) * self.lean;
-                        body * y(h.turn) * x(h.head + nod - level) * shake
-                    }
-                    Role::Leg(k) => self.leg(rig, k, h, &root, &body, upright, &step),
-                    Role::Tail => match rig.gait {
-                        Gait::Fish => {
-                            let beat = (t * (1.2 + 0.035 * self.speed) * TAU + 1.2).cos();
-                            body * y(0.45 * beat)
-                        }
-                        Gait::Bird => {
-                            let fan = if flies { 0.0 } else { 0.25 * h.pitch };
-                            body * y(0.1 * step(0.0) * self.stride) * x(fan)
-                        }
-                        _ => {
-                            let wag = match self.act {
-                                Act::Eat | Act::Bow => 0.4 * (t * 9.0).sin(),
-                                Act::Stalk
-                                    if self.info.species == Species::Cat
-                                        || self.info.species.big_cat() =>
-                                {
-                                    0.4 * (t * 4.0).sin()
-                                }
-                                Act::Sleep | Act::Spray => 0.0,
-                                _ => 0.14 * (t * 1.7).sin() + 0.1 * self.stride * step(0.0),
-                            };
-                            // (Level, whatever its body does, but for
-                            // squirrels', which stand up from it.)
-                            let level = if self.info.species == Species::Squirrel {
-                                0.0
-                            } else {
-                                pitch
-                            };
-                            body * y(wag) * x(-h.tail - level)
-                        }
-                    },
-                    Role::Wing(right) => {
-                        let side = if right { 1.0 } else { -1.0 };
-                        let beat = self.beat();
-                        if rig.gait == Gait::Bug {
-                            body * z(side * beat)
+                        // (Level, whatever its body does, but for
+                        // squirrels', which stand up from it.)
+                        let level = if self.info.species == Species::Squirrel {
+                            0.0
                         } else {
-                            // Folded, it lies back along its side.
-                            let spread = z(side * beat * h.open);
-                            let folded = folded(side);
-                            body * folded.slerp(spread, h.open.clamp(0.0, 1.0))
-                        }
+                            pitch
+                        };
+                        body * y(wag) * x(-h.tail - level)
                     }
-                    Role::Claw(right) => {
-                        let side = if right { 1.0 } else { -1.0 };
-                        let snap = 0.12 * h.open * (t * 7.0 + side).sin();
-                        body * x(0.95 * h.open + snap) * y(side * 0.35 * h.open)
+                },
+                Role::Wing(right) => {
+                    let side = if right { 1.0 } else { -1.0 };
+                    let beat = self.beat();
+                    if rig.gait == Gait::Bug {
+                        body * z(side * beat)
+                    } else {
+                        // Folded, it lies back along its side.
+                        let spread = z(side * beat * h.open);
+                        let folded = folded(side);
+                        body * folded.slerp(spread, h.open.clamp(0.0, 1.0))
                     }
-                };
-                // Meshed about their joints, in the middle of the mesh.
-                at -= turn * DVec3::splat(crate::avatar::MIDDLE_AT) * scale;
-                (rig.first + i, at, scale as f32, turn)
-            })
-            .collect()
+                }
+                Role::Claw(right) => {
+                    let side = if right { 1.0 } else { -1.0 };
+                    let snap = 0.12 * h.open * (t * 7.0 + side).sin();
+                    body * x(0.95 * h.open + snap) * y(side * 0.35 * h.open)
+                }
+            };
+            // Meshed about their joints, in the middle of the mesh.
+            at -= turn * DVec3::splat(crate::avatar::MIDDLE_AT) * scale;
+            (rig.first + i, at, scale as f32, turn)
+        }));
     }
 
     /// How its leg `k` is turned.
@@ -1426,6 +1541,14 @@ fn folded(side: f64) -> DQuat {
 mod tests {
     use super::*;
 
+    /// Everything round the origin.
+    const ROUND: View = View {
+        eye: DVec3::ZERO,
+        ahead: DVec3::X,
+        sin: 1.0,
+        cos: -1.0,
+    };
+
     fn told(all: &mut Animals, info: &Info, at: DVec3, act: Act, new: bool) {
         let here = if new { vec![info.clone()] } else { Vec::new() };
         let m = Place::new(at, 0.0, 0.0, act, false);
@@ -1541,7 +1664,7 @@ mod tests {
             all.step(1.0 / 30.0, DVec3::ZERO, None);
             let rig = &all.rigs[all.all[&1].rig];
             let head = rig.parts.iter().position(|p| p.0 == Role::Head).unwrap();
-            let placed = all.placed(DVec3::ZERO).nth(head).unwrap();
+            let placed = all.placed(&ROUND).nth(head).unwrap();
             placed.1.y
         };
         let (up, level, down) = (
@@ -1568,8 +1691,9 @@ mod tests {
             for _ in 0..60 {
                 all.step(1.0 / 30.0, DVec3::ZERO, None);
             }
+            let placed: Vec<_> = all.placed(&ROUND).collect();
             let rig = &all.rigs[all.all[&1].rig];
-            for (part, at, size, rot) in all.placed(DVec3::ZERO) {
+            for (part, at, size, rot) in placed {
                 let role = rig.parts[part - rig.first].0;
                 if !matches!(role, Role::Leg(_)) {
                     continue;
@@ -1623,8 +1747,9 @@ mod tests {
                         if k < 45 || k % 3 > 0 {
                             continue;
                         }
+                        let placed: Vec<_> = all.placed(&ROUND).collect();
                         let rig = &all.rigs[all.all[&1].rig];
-                        for (part, at, size, rot) in all.placed(DVec3::ZERO) {
+                        for (part, at, size, rot) in placed {
                             let role = rig.parts[part - rig.first].0;
                             for c in meshes[part].free.iter().flat_map(|q| q.corners) {
                                 let c = [c, c >> 10, c >> 20].map(|c| (c & 1023) as f64);
@@ -1696,7 +1821,7 @@ mod tests {
             for _ in 0..200 {
                 all.step(1.0 / 60.0, DVec3::ZERO, None);
             }
-            let lowest = (all.placed(DVec3::ZERO))
+            let lowest = (all.placed(&ROUND))
                 .flat_map(|(part, at, size, rot)| {
                     let corners = meshes[part].free.iter().flat_map(|q| q.corners);
                     corners
@@ -1771,26 +1896,62 @@ mod tests {
         assert_eq!(all.labels(Some(1), eye)[0].1, "wild cat (E: feed)");
     }
 
-    /// What a frame's share of them costs: `cargo test --release
+    /// What a frame's share of them costs, up to a zoo of thousands within
+    /// 24 m, all round whoever looks: `cargo test --release
     /// -p superbrick-client --lib -- --ignored --nocapture what_animals`
     #[test]
     #[ignore = "a measurement"]
     fn what_animals_cost_a_frame() {
-        let (mut all, _) = Animals::new(0);
-        for k in 0..64u16 {
-            let kinds = Species::ALL.len();
-            let mut i = info(Species::ALL[k as usize % kinds], 0, false);
-            i.id = k;
-            let at = DVec3::new(20.0 * k as f64, 0.0, 0.0);
-            told(&mut all, &i, at, Act::Idle, true);
+        let camera = Camera::new(DVec3::ZERO);
+        println!("animals | in view | parts drawn | faces | step, ms | parts, ms");
+        let views = [("all", ROUND), ("70°", View::new(&camera, 1.78))];
+        for (n, (name, view)) in [64u16, 1000, 4000]
+            .into_iter()
+            .flat_map(|n| views.map(|v| (n, v)))
+        {
+            let (mut all, meshes) = Animals::new(0);
+            let mut places = Vec::new();
+            for k in 0..n {
+                let mut i = info(Species::ALL[k as usize % Species::ALL.len()], 0, false);
+                i.id = k;
+                // (Evenly all over the round.)
+                let (r, turn) = (2400.0 * (k as f64 / n as f64).sqrt(), 2.4 * k as f64);
+                let at = DVec3::new(r * turn.sin(), -50.0, r * turn.cos());
+                places.push((i, at));
+            }
+            for (i, at) in &places {
+                told(&mut all, i, *at, Act::Idle, true);
+            }
+            let (mut step, mut parts, mut faces, mut place) = (0.0, 0, 0, 0.0);
+            let frames = 60_000 / n as usize;
+            let mut out: Vec<Placed> = Vec::new();
+            for f in 0..frames {
+                if f % 20 == 0 {
+                    // Half of them walk.
+                    for (i, at) in places.iter_mut().filter(|p| p.0.id % 2 == 0) {
+                        *at += DVec3::X * 4.0;
+                        told(&mut all, i, *at, Act::Idle, false);
+                    }
+                }
+                let t = std::time::Instant::now();
+                all.step(1.0 / 200.0, DVec3::ZERO, None);
+                step += t.elapsed().as_secs_f64();
+                let t = std::time::Instant::now();
+                out.clear();
+                out.extend(all.placed(&view));
+                out.sort_by_key(|p| p.0);
+                place += t.elapsed().as_secs_f64();
+                parts += out.len();
+                faces += out.iter().map(|p| meshes[p.0].free.len()).sum::<usize>();
+            }
+            let ms = 1e3 / frames as f64;
+            println!(
+                "{n:7} | {name:7} | {:11} | {:6} | {:.3} | {:.3}",
+                parts / frames,
+                faces / frames,
+                step * ms,
+                place * ms
+            );
         }
-        let start = std::time::Instant::now();
-        let mut parts = 0;
-        for _ in 0..10_000 {
-            all.step(1.0 / 200.0, DVec3::ZERO, None);
-            parts += all.placed(DVec3::ZERO).count();
-        }
-        let each = start.elapsed().as_secs_f64() / 10.0;
-        println!("64 animals, {} parts: {each:.4} ms a frame", parts / 10_000);
     }
 }

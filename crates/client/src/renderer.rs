@@ -1832,6 +1832,11 @@ impl Renderer {
         self.figure_parts = parts.iter().map(|m| self.gpu_section(m)).collect();
     }
 
+    /// How much wider the picture is than high.
+    pub fn aspect(&self) -> f32 {
+        self.config.width as f32 / self.config.height as f32
+    }
+
     /// The parts to draw this frame: which, where, and turned how.
     pub fn set_figures(&mut self, parts: impl IntoIterator<Item = Placed>) {
         self.figures.clear();
@@ -2259,7 +2264,7 @@ impl Renderer {
             STUD_FADE
         };
         self.hang_ropes(camera.pos);
-        let aspect = self.config.width as f32 / self.config.height as f32;
+        let aspect = self.aspect();
         let (sun, mut colour) = (sky.sun, sky.colour);
         let above_water = sky.colour;
         let inside = self.water.2;
