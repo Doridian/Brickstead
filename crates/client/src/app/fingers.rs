@@ -167,7 +167,7 @@ impl App {
                 }
                 if !self.menu.is_open() {
                     #[cfg(target_arch = "wasm32")]
-                    crate::web::page::fill_screen(false);
+                    crate::web::page::fill_screen();
                 }
                 self.menu.cursor = None;
                 return quit;

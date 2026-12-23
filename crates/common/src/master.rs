@@ -40,6 +40,11 @@ pub mod paths {
     pub const SERVERS: &str = "/api/servers";
     /// Then a name: whose it is, as a [`User`](super::User).
     pub const USERS: &str = "/api/users/";
+    /// `Signed<Report>`: something's wrong, says who's signed in on this
+    /// device.
+    pub const REPORT: &str = "/api/report";
+    /// The same, for the game on the master server's own website.
+    pub const SITE_REPORT: &str = "/api/me/report";
 }
 
 /// Keys and the like, as hex in JSON.
@@ -164,6 +169,63 @@ pub struct Account {
     pub certificate: String,
     /// When it runs out (seconds since 1970).
     pub expires: u64,
+}
+
+/// What a player says is wrong (`/report`), for whoever runs the master
+/// server to look into.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Report {
+    /// Their words, and where and when it was, as Markdown.
+    pub text: String,
+    /// What they saw: a PNG, in Base64.
+    pub shot: String,
+}
+
+/// The longest text and the biggest picture (bytes) a report may have.
+pub const REPORT_TEXT: usize = 8 << 10;
+pub const REPORT_SHOT: usize = 6 << 20;
+
+impl Report {
+    pub fn new(text: String, png: &[u8]) -> Self {
+        use base64::prelude::*;
+        Self {
+            text,
+            shot: BASE64_STANDARD.encode(png),
+        }
+    }
+
+    /// The picture, if it is one and not too big.
+    pub fn png(&self) -> Result<Vec<u8>, String> {
+        use base64::prelude::*;
+        let png = (BASE64_STANDARD.decode(&self.shot)).map_err(|_| "the picture isn't readable")?;
+        if !png.starts_with(b"\x89PNG\r\n\x1a\n") {
+            return Err("the picture isn't a PNG".into());
+        }
+        if png.len() > REPORT_SHOT {
+            return Err("the picture's too big".into());
+        }
+        Ok(png)
+    }
+}
+
+/// A UTC date and time from seconds since 1970: ("2026-12-21", "10:12:45").
+pub fn civil(secs: u64) -> (String, String) {
+    let days = (secs / 86400) as i64;
+    let rem = secs % 86400;
+    // Howard Hinnant's days-to-civil.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    (
+        format!("{y:04}-{m:02}-{d:02}"),
+        format!("{:02}:{:02}:{:02}", rem / 3600, rem % 3600 / 60, rem % 60),
+    )
 }
 
 /// A server saying it's there, and wants listing.
@@ -294,6 +356,16 @@ mod tests {
             late.open::<LinkStart>("https://a.example", paths::LINK)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn dates_are_civil() {
+        assert_eq!(civil(0), ("1970-01-01".into(), "00:00:00".into()));
+        assert_eq!(
+            civil(1_798_020_765),
+            ("2026-12-23".into(), "10:12:45".into())
+        );
+        assert_eq!(civil(951_782_400), ("2000-02-29".into(), "00:00:00".into()));
     }
 
     #[test]

@@ -20,9 +20,6 @@ pub struct Options {
     /// Less to draw, for phones and slow graphics cards.
     pub light: bool,
     pub fullscreen: bool,
-    /// In a browser: fill the screen while playing, which is what lets us
-    /// have keys like Control W.
-    pub fill: bool,
     pub vsync: bool,
     /// Most frames a second; 0 for no limit.
     pub fps: u16,
@@ -39,20 +36,10 @@ impl Default for Options {
             far_blur: true,
             light: false,
             fullscreen: false,
-            fill: holds_keys(),
             vsync: true,
             fps: 0,
         }
     }
-}
-
-/// Whether filling the screen gets us the browser's own keys: if so it's
-/// worth doing without being asked.
-fn holds_keys() -> bool {
-    #[cfg(target_arch = "wasm32")]
-    return crate::web::page::can_hold_keys();
-    #[cfg(not(target_arch = "wasm32"))]
-    false
 }
 
 const FILE: &str = "options.json";
@@ -70,7 +57,6 @@ pub enum Item {
     FarBlur,
     Light,
     Fullscreen,
-    Fill,
     Vsync,
     Fps,
 }
@@ -86,7 +72,7 @@ pub const ITEMS: &[Item] = if cfg!(target_arch = "wasm32") {
         Item::Fov,
         Item::FarBlur,
         Item::Light,
-        Item::Fill,
+        Item::Fullscreen,
     ]
 } else {
     &[
@@ -114,7 +100,6 @@ impl Item {
             Item::FarBlur => "Soft distance",
             Item::Light => "Light graphics",
             Item::Fullscreen => "Fullscreen (F11)",
-            Item::Fill => "Fullscreen while playing",
             Item::Vsync => "Wait for display (vsync)",
             Item::Fps => "Frame rate limit",
         }
@@ -135,14 +120,17 @@ impl Item {
 
 impl Options {
     pub fn load() -> Self {
-        crate::keep::read_json::<Self>(FILE)
+        let mut o = crate::keep::read_json::<Self>(FILE)
             // (Phones and tablets start out light.)
             .unwrap_or_else(|| Self {
                 light: crate::input::touch::first()
                     || std::env::var_os("SUPERBRICK_LIGHT").is_some(),
                 ..Self::default()
             })
-            .sane()
+            .sane();
+        // A browser only fills the screen when asked just then.
+        o.fullscreen &= cfg!(not(target_arch = "wasm32"));
+        o
     }
 
     pub fn save(&self) {
@@ -178,7 +166,6 @@ impl Options {
             Item::FarBlur => Some(&mut self.far_blur),
             Item::Light => Some(&mut self.light),
             Item::Fullscreen => Some(&mut self.fullscreen),
-            Item::Fill => Some(&mut self.fill),
             Item::Vsync => Some(&mut self.vsync),
             _ => None,
         }

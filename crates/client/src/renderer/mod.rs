@@ -1,7 +1,6 @@
 //! Drawing: what the game gives there is to draw, and the passes that draw
 //! it each frame ([`Renderer::render`]).
 
-#[cfg(not(target_arch = "wasm32"))]
 mod capture;
 mod constructs;
 mod device;
@@ -21,6 +20,8 @@ mod targets;
 mod tests;
 mod world;
 
+pub use capture::Picture;
+use capture::Taken;
 use std::sync::Arc;
 
 use glam::{DVec3, Vec2, Vec3};
@@ -71,9 +72,8 @@ pub struct Renderer {
     far_blur: bool,
     /// Whether to do with less (`set_light`).
     light: bool,
-    /// Dev aid: save the next frame to this PNG file.
-    #[cfg(not(target_arch = "wasm32"))]
-    capture: Option<std::path::PathBuf>,
+    /// What to do with a picture of the next frame, if one's wanted.
+    capture: Option<Taken>,
 }
 
 /// The sea and rivers, as they move.
@@ -201,7 +201,6 @@ impl Renderer {
             crater: None,
             far_blur: true,
             light: false,
-            #[cfg(not(target_arch = "wasm32"))]
             capture: None,
         })
     }
@@ -422,10 +421,7 @@ impl Renderer {
         self.draw_glass_behind(f, &drawn, &clear);
         self.draw_see_through(f, &drawn, &clear, under);
 
-        #[cfg(not(target_arch = "wasm32"))]
         let saving = self.capture.is_some();
-        #[cfg(target_arch = "wasm32")]
-        let saving = false;
         let shown = &targets.copy_view;
         let times = f.times.as_mut();
         self.post
@@ -444,19 +440,12 @@ impl Renderer {
         if let Some(t) = &mut frame.times {
             t.resolve(&mut frame.encoder);
         }
-        #[cfg(not(target_arch = "wasm32"))]
         match self.capture.take() {
-            Some(path) => {
-                if let Err(err) = self.save_frame(frame.encoder, &path) {
-                    log::error!("saving {}: {err:?}", path.display());
-                }
-            }
+            Some(then) => self.take_picture(frame.encoder, then),
             None => {
                 self.queue.submit([frame.encoder.finish()]);
             }
         }
-        #[cfg(target_arch = "wasm32")]
-        self.queue.submit([frame.encoder.finish()]);
         self.queue.present(window);
         if let Some(t) = &mut frame.times {
             t.update(&self.device);

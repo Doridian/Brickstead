@@ -9,8 +9,6 @@ use superbrick_common::shape::ShapeRegistry;
 use web_time::Instant;
 
 use super::App;
-#[cfg(not(target_arch = "wasm32"))]
-use super::report;
 use super::start::DEFAULT_SEED;
 use crate::build::Builder;
 use crate::camera::Camera;
@@ -250,7 +248,7 @@ impl App {
     }
 
     /// Send a chat line, or carry out a command that's ours to do: `/tp x y
-    /// z` moves the camera there (in metres); `/report text` saves a bug
+    /// z` moves the camera there (in metres); `/report text` is a bug
     /// report (`report.rs`). The server does the rest.
     pub(super) fn say(&mut self, line: String) {
         if let Some(text) = line.strip_prefix("/report") {
@@ -272,50 +270,6 @@ impl App {
                 self.chat.push(format!("moved to {x} {y} {z}"));
             }
             _ => self.chat.push("usage: /tp x y z (metres)".into()),
-        }
-    }
-
-    /// Save a bug report: `text`, where we are and which world, and the
-    /// next frame drawn.
-    pub(super) fn report(&mut self, text: &str) {
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _ = text;
-            self.chat
-                .push("reports can only be saved in the desktop game".into());
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            if text.is_empty() {
-                self.chat.push("usage: /report what's wrong".into());
-                return;
-            }
-            let facts = report::Facts {
-                world: self.session.place().to_owned(),
-                seed: self.session.seed(),
-                pos: self.camera.pos,
-                yaw: self.camera.yaw,
-                pitch: self.camera.pitch,
-                day: self.day(),
-                weather: self
-                    .session
-                    .weather()
-                    .and_then(|(_, w)| w)
-                    .map_or("as the world has it".into(), |w| format!("{w:?} (set)")),
-                walking: self.fly.walking,
-            };
-            match report::write(text, &facts) {
-                Ok(shot) => {
-                    let dir = shot.parent().and_then(|d| d.canonicalize().ok());
-                    let dir = dir.map(|d| d.display().to_string()).unwrap_or_default();
-                    if let Some(r) = self.renderer.as_mut() {
-                        r.capture_next_frame(shot);
-                    }
-                    log::info!("report saved to {dir}");
-                    self.report_note = Some(dir);
-                }
-                Err(err) => self.chat.push(format!("couldn't save the report: {err}")),
-            }
         }
     }
 }

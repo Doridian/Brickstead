@@ -366,6 +366,7 @@ impl Menu {
     fn label(&self, b: Button) -> String {
         match (b, self.hdr, self.lan.flatten()) {
             (Button::Hdr, Some(set), _) => set.into(),
+            (Button::Fullscreen, ..) if self.options.fullscreen => "Leave fullscreen (F11)".into(),
             (Button::OpenLan, _, Some(port)) => format!("Open to LAN, port {port}"),
             _ => b.label().into(),
         }
@@ -399,7 +400,16 @@ impl Menu {
         if cfg!(not(target_arch = "wasm32")) {
             buttons.push((Button::Quit, true));
         }
+        if self.fill.is_some() {
+            buttons.insert(1, (Button::Fullscreen, true));
+        }
         page.column(self, &buttons);
+        if self.fill == Some(true) && !self.options.fullscreen {
+            page.y += page.gap;
+            let why = "In fullscreen, Control W sprints and doesn't close the tab.";
+            page.centred(why, 1.0, [0.8, 0.85, 0.9]);
+            page.y += page.line;
+        }
     }
 
     fn settings_page(&self, page: &mut Page) {

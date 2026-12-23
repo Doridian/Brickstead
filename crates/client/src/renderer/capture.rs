@@ -1,25 +1,91 @@
-//! Dev aid: a frame saved as a picture (native only).
+//! A frame taken as a picture: for reports, and as a dev aid.
 
 use super::Renderer;
 
-impl Renderer {
-    /// Save the next rendered frame as a PNG (native only).
-    pub fn capture_next_frame(&mut self, path: std::path::PathBuf) {
-        self.capture = Some(path);
+/// A picture, four bytes a pixel.
+pub struct Picture {
+    pub size: (u32, u32),
+    pub rgba: Vec<u8>,
+}
+
+/// What to do with one once it's taken.
+#[cfg(not(target_arch = "wasm32"))]
+pub type Taken = Box<dyn FnOnce(Picture) + Send>;
+#[cfg(target_arch = "wasm32")]
+pub type Taken = Box<dyn FnOnce(Picture)>;
+
+impl Picture {
+    /// At most `most` pixels wide: each the mean of those it stands for.
+    pub fn no_wider(self, most: u32) -> Self {
+        let by = self.size.0.div_ceil(most) as usize;
+        if by <= 1 {
+            return self;
+        }
+        let row = self.size.0 as usize * 4;
+        let (w, h) = (
+            self.size.0 as usize / by,
+            (self.size.1 as usize / by).max(1),
+        );
+        let mut rgba = Vec::with_capacity(w * h * 4);
+        for y in 0..h {
+            for x in 0..w {
+                for c in 0..4 {
+                    let mut sum = 0;
+                    let mut of = 0;
+                    for line in self.rgba.chunks(row).skip(y * by).take(by) {
+                        for i in 0..by {
+                            sum += line[(x * by + i) * 4 + c] as usize;
+                            of += 1;
+                        }
+                    }
+                    rgba.push((sum / of) as u8);
+                }
+            }
+        }
+        Self {
+            size: (w as u32, h as u32),
+            rgba,
+        }
     }
 
-    /// Finish `encoder` with a copy of `texture` and write it out as PNG.
-    pub(super) fn save_frame(
-        &self,
-        mut encoder: wgpu::CommandEncoder,
-        path: &std::path::Path,
-    ) -> anyhow::Result<()> {
+    pub fn png(&self) -> Result<Vec<u8>, png::EncodingError> {
+        let mut out = Vec::new();
+        let mut enc = png::Encoder::new(&mut out, self.size.0, self.size.1);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.write_header()?.write_image_data(&self.rgba)?;
+        Ok(out)
+    }
+}
+
+impl Renderer {
+    /// Hand `then` the next rendered frame: natively before that's shown, in
+    /// the browser some frames later.
+    pub fn capture_next_frame(&mut self, then: Taken) {
+        self.capture = Some(then);
+    }
+
+    /// Dev aid: save the next rendered frame as a PNG.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn save_next_frame(&mut self, path: std::path::PathBuf) {
         let light: usize = self.world.sections.values().map(|s| s.light_bytes).sum();
         log::info!(
             "light of {} sections: {:.0} MB",
             self.world.sections.len(),
             light as f64 / 1e6
         );
+        self.capture_next_frame(Box::new(move |picture| {
+            let saved = (picture.png().map_err(std::io::Error::other))
+                .and_then(|png| std::fs::write(&path, png));
+            match saved {
+                Ok(()) => log::info!("saved {}", path.display()),
+                Err(err) => log::error!("saving {}: {err}", path.display()),
+            }
+        }));
+    }
+
+    /// Finish `encoder` with a copy of the picture, and hand that to `then`.
+    pub(super) fn take_picture(&self, mut encoder: wgpu::CommandEncoder, then: Taken) {
         let texture = self
             .post
             .picture(&self.device, &mut encoder, self.targets.size);
@@ -44,27 +110,50 @@ impl Renderer {
             texture.size(),
         );
         self.queue.submit([encoder.finish()]);
-        let slice = buffer.slice(..);
-        slice.map_async(wgpu::MapMode::Read, |r| r.expect("map capture buffer"));
-        self.device.poll(wgpu::PollType::wait_indefinitely())?;
-
-        let data = slice.get_mapped_range()?;
-        let mut pixels = Vec::with_capacity((w * h * 4) as usize);
-        for y in 0..h as usize {
-            for px in data[y * row as usize..][..w as usize * 4]
-                .as_chunks::<4>()
-                .0
-            {
-                let &[r, g, b, _] = px;
-                pixels.extend([r, g, b, 255]);
-            }
+        let from = buffer.clone();
+        buffer
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |mapped| {
+                let data = match mapped {
+                    Ok(()) => from.slice(..).get_mapped_range(),
+                    Err(err) => return log::error!("reading the picture: {err}"),
+                };
+                let data = match data {
+                    Ok(data) => data,
+                    Err(err) => return log::error!("reading the picture: {err}"),
+                };
+                let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+                for y in 0..h as usize {
+                    rgba.extend_from_slice(&data[y * row as usize..][..w as usize * 4]);
+                }
+                for px in rgba.as_chunks_mut::<4>().0 {
+                    px[3] = 255;
+                }
+                then(Picture { size: (w, h), rgba });
+            });
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Err(err) = self.device.poll(wgpu::PollType::wait_indefinitely()) {
+            log::error!("taking a picture: {err}");
         }
-        let mut enc =
-            png::Encoder::new(std::io::BufWriter::new(std::fs::File::create(path)?), w, h);
-        enc.set_color(png::ColorType::Rgba);
-        enc.set_depth(png::BitDepth::Eight);
-        enc.write_header()?.write_image_data(&pixels)?;
-        log::info!("saved {}", path.display());
-        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pictures_shrink_to_the_mean_of_their_pixels() {
+        let rgba = [0u8, 100, 200, 50]
+            .into_iter()
+            .cycle()
+            .take(5 * 4)
+            .flat_map(|v| [v, v, v, 255])
+            .collect();
+        let p = Picture { size: (5, 4), rgba }.no_wider(3);
+        assert_eq!(p.size, (2, 2));
+        assert_eq!(p.rgba.len(), 16);
+        assert!(p.rgba.chunks(4).all(|px| px[0] > 0 && px[3] == 255));
+        assert_eq!(p.no_wider(2).size, (2, 2));
     }
 }

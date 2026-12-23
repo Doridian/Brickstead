@@ -24,7 +24,6 @@ mod hud;
 mod open;
 mod play;
 mod preview;
-#[cfg(not(target_arch = "wasm32"))]
 mod report;
 mod start;
 mod window;
@@ -76,7 +75,6 @@ struct App {
     #[cfg(not(target_arch = "wasm32"))]
     backdrop_since: Instant,
     /// What was last asked of the window.
-    #[cfg(not(target_arch = "wasm32"))]
     fullscreen_set: Option<bool>,
     clipboard: crate::ui::clipboard::Clipboard,
     mods: crate::ui::chat::Mods,
@@ -164,9 +162,7 @@ struct App {
     kept_sent: Option<(superbrick_common::protocol::Kept, Instant)>,
     dev: dev::Dev,
     times: crate::times::Frames,
-    /// A report just saved, to say so once its screenshot is taken.
-    #[cfg(not(target_arch = "wasm32"))]
-    report_note: Option<String>,
+    report_said: report::Said,
     /// When the last capped frame was due.
     frame_due: Option<Instant>,
 }

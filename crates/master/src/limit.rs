@@ -13,6 +13,8 @@ pub enum Kind {
     Register,
     /// Starting to sign in, on the website or a device.
     SignIn,
+    /// Saying something's wrong: that's kept, with a picture.
+    Report,
     Other,
 }
 
@@ -22,6 +24,7 @@ impl Kind {
         match self {
             Kind::Register => (10.0, Duration::from_secs(360)),
             Kind::SignIn => (30.0, Duration::from_secs(5)),
+            Kind::Report => (10.0, Duration::from_secs(300)),
             Kind::Other => (120.0, Duration::from_millis(500)),
         }
     }

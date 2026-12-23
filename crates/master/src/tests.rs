@@ -8,7 +8,8 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use superbrick_common::auth::{self, Accept, Certificate, Identity, ServerStatus};
 use superbrick_common::master::{
-    Account, Heartbeat, HeartbeatReply, Info, Link, LinkStart, Listed, Listing, Signed, User, paths,
+    Account, Heartbeat, HeartbeatReply, Info, Link, LinkStart, Listed, Listing, REPORT_SHOT,
+    REPORT_TEXT, Report, Signed, User, paths,
 };
 use superbrick_server::{http, net};
 use webauthn_authenticator_rs::WebauthnAuthenticator;
@@ -23,6 +24,13 @@ struct Site {
     url: String,
     identity: Identity,
     rt: tokio::runtime::Runtime,
+    reports: std::path::PathBuf,
+}
+
+impl Drop for Site {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.reports);
+    }
 }
 
 fn site() -> Site {
@@ -36,18 +44,28 @@ fn site_with(registration: bool, game: Option<Files>, db: Db) -> Site {
         .unwrap();
     let url = format!("http://localhost:{}", listener.local_addr().unwrap().port());
     let identity = Identity::generate();
+    let reports = std::env::temp_dir().join(format!(
+        "superbrick-reports-{}",
+        auth::hex(&identity.public()[..8])
+    ));
     let settings = Settings {
         origin: url.clone(),
         behind_proxy: false,
         private_servers: true,
         own_servers: Vec::new(),
         registration,
+        reports: reports.clone(),
         game,
     };
     let app = App::new(settings, identity.clone(), db).unwrap();
     let service = router(app).into_make_service_with_connect_info::<SocketAddr>();
     rt.spawn(async move { axum::serve(listener, service).await });
-    Site { url, identity, rt }
+    Site {
+        url,
+        identity,
+        rt,
+        reports,
+    }
 }
 
 /// Someone at the website.
@@ -361,6 +379,72 @@ fn games_are_let_in_by_their_players() {
 
     http::post::<()>(&site.url, paths::UNLINK, &ask(paths::UNLINK)).unwrap();
     assert_eq!(account(), None);
+}
+
+/// Only from who's signed in, and only what a report is.
+#[test]
+fn reports_are_kept_with_who_sent_them() {
+    let site = site();
+    let game = Identity::generate();
+    let png = |size: usize| {
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        png.resize(size, 7);
+        png
+    };
+    let send = |report: &Report| {
+        let signed = Signed::new(&game, &site.url, paths::REPORT, report);
+        http::post::<()>(&site.url, paths::REPORT, &signed)
+    };
+    let fine = Report::new("a wall\x1b[2J fell on me\n".into(), &png(REPORT_SHOT));
+    assert!(send(&fine).unwrap_err().contains("signed in"));
+    let kept = || std::fs::read_dir(&site.reports).map_or(0, |d| d.count());
+    assert_eq!(kept(), 0);
+
+    let start = Signed::new(
+        &game,
+        &site.url,
+        paths::LINK,
+        &LinkStart {
+            device: "desk".into(),
+        },
+    );
+    let link: Link = http::post(&site.url, paths::LINK, &start).unwrap();
+    let mut ann = Visitor::new(&site);
+    ann.register("Ann").unwrap();
+    ann.post::<()>(&format!("/api/me/link/{}/approve", link.code), json!({}))
+        .unwrap();
+    send(&fine).unwrap();
+    let dir = std::fs::read_dir(&site.reports).unwrap().next().unwrap();
+    let dir = dir.unwrap().path();
+    assert!(dir.to_str().unwrap().ends_with("_Ann"));
+    let text = std::fs::read_to_string(dir.join("report.md")).unwrap();
+    assert!(text.starts_with("Sent by Ann (") && text.ends_with("a wall[2J fell on me\n"));
+    assert_eq!(
+        std::fs::read(dir.join("shot.png")).unwrap(),
+        png(REPORT_SHOT)
+    );
+
+    let refused = [
+        Report::new("too big".into(), &png(REPORT_SHOT + 1)),
+        Report::new("no picture".into(), b"<script>"),
+        Report::new("x".repeat(REPORT_TEXT + 1), &png(9)),
+    ];
+    for r in &refused {
+        assert!(send(r).is_err());
+    }
+    assert_eq!(kept(), 1);
+
+    // From the game on the site, by who's signed in there.
+    let small = Report::new("hm".into(), &png(9));
+    let site_path = paths::SITE_REPORT;
+    let signed = json!(Signed::new(&game, &site.url, site_path, &small));
+    ann.post::<()>(site_path, signed.clone()).unwrap();
+    assert_eq!(kept(), 2);
+    let evil = ann.call_from::<()>("https://evil.example", site_path, Some(signed.clone()));
+    assert!(evil.unwrap_err().contains("only from this site"));
+    ann.post::<()>(paths::LOGOUT, json!({})).unwrap();
+    assert!(ann.post::<()>(site_path, signed).is_err());
+    assert_eq!(kept(), 2);
 }
 
 /// A real server is listed once it has been reached; one that only says

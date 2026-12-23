@@ -28,6 +28,9 @@ fn agent() -> &'static Agent {
     })
 }
 
+/// More than this (bytes) to send is a lot.
+const BIG: usize = 100 << 10;
+
 /// Largest answer read, in bytes.
 const MAX_ANSWER: u64 = 4 << 20;
 
@@ -63,9 +66,14 @@ pub fn post<T: DeserializeOwned>(
     body: &impl Serialize,
 ) -> Result<T, String> {
     let body = serde_json::to_string(body).expect("plain data");
+    // (A picture takes a while over a slow line.)
+    let time = Duration::from_secs(if body.len() > BIG { 180 } else { 15 });
     answer(
         agent()
             .post(format!("{master}{path}"))
+            .config()
+            .timeout_global(Some(time))
+            .build()
             .header("content-type", "application/json")
             .send(body),
     )?

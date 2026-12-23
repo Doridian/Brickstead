@@ -41,8 +41,7 @@ pub fn run() -> anyhow::Result<()> {
         menu: start_menu(session.is_playing()),
         dev,
         times: crate::times::Frames::new(),
-        #[cfg(not(target_arch = "wasm32"))]
-        report_note: None,
+        report_said: Default::default(),
         frame_due: None,
         menu_drawn: false,
         wheel: 0.0,
@@ -70,7 +69,6 @@ pub fn run() -> anyhow::Result<()> {
         chat_drawn: false,
         #[cfg(not(target_arch = "wasm32"))]
         backdrop_since: Instant::now(),
-        #[cfg(not(target_arch = "wasm32"))]
         fullscreen_set: None,
         clipboard: Default::default(),
         mods: Default::default(),
@@ -176,6 +174,10 @@ fn start_session(world: Option<&WorldInfo>) -> anyhow::Result<Session> {
 /// (?menu= in the browser), for screenshots.
 fn start_menu(playing: bool) -> Menu {
     let mut menu = if playing { Menu::closed() } else { Menu::new() };
+    #[cfg(target_arch = "wasm32")]
+    if crate::web::page::can_fill_screen() {
+        menu.fill = Some(crate::web::page::can_hold_keys());
+    }
     if let Some(m) = dev::asked("menu") {
         menu.show(match m.as_str() {
             "worlds" => Screen::Worlds,

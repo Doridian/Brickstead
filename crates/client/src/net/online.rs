@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use serde::de::DeserializeOwned;
 use superbrick_common::auth::{CertHash, Key};
-use superbrick_common::master::{Account, Link, LinkStart, Listed, Signed, paths};
+use superbrick_common::master::{Account, Link, LinkStart, Listed, Report, Signed, paths};
 use web_time::{Duration, Instant};
 
 use crate::net::profile;
@@ -403,6 +403,30 @@ fn post<T: DeserializeOwned + 'static>(
     wasm_bindgen_futures::spawn_local(async move { done(web::post(&master, path, &signed).await) });
 }
 
+/// Send `report` to the master server, as whoever's signed in.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn send_report(report: &Report, done: impl FnOnce(Result<(), String>) + Send + 'static) {
+    match profile::with(|p| p.master().map(str::to_string)) {
+        Some(master) => post(master, paths::REPORT, report, done),
+        None => done(Err("no master server is set".into())),
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn send_report(report: &Report, done: impl FnOnce(Result<(), String>) + 'static) {
+    let Some(master) = profile::with(|p| p.master().map(str::to_string)) else {
+        return done(Err("no master server is set".into()));
+    };
+    if !on_site(&master) {
+        return post(master, paths::REPORT, report, done);
+    }
+    let path = paths::SITE_REPORT;
+    let signed = profile::with(|p| Signed::new(&p.identity, &master, path, report));
+    wasm_bindgen_futures::spawn_local(async move {
+        done(web::site_post(&master, path, &signed).await);
+    });
+}
+
 /// The public servers, now: the browser finds certificates there.
 #[cfg(target_arch = "wasm32")]
 pub async fn fetch_public(master: &str) -> Result<Vec<Listed>, String> {
@@ -427,7 +451,8 @@ export async function http_ask(url, body, cookies) {
     ...options,
     credentials: cookies ? "same-origin" : "omit",
     redirect: "error",
-    signal: AbortSignal.timeout(15000),
+    // (A picture takes a while over a slow line.)
+    signal: AbortSignal.timeout(body && body.length > 100000 ? 180000 : 15000),
   });
   return [response.ok, await response.text()];
 }

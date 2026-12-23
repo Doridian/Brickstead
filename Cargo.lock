@@ -4726,7 +4726,7 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "superbrick-client"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "anyhow",
  "arboard",
@@ -4760,8 +4760,9 @@ dependencies = [
 
 [[package]]
 name = "superbrick-common"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
+ "base64 0.23.1",
  "bitcode",
  "crc32fast",
  "ed25519-dalek",
@@ -4778,7 +4779,7 @@ dependencies = [
 
 [[package]]
 name = "superbrick-master"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "anyhow",
  "axum",
@@ -4798,7 +4799,7 @@ dependencies = [
 
 [[package]]
 name = "superbrick-server"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "anyhow",
  "bitcode",
@@ -4819,7 +4820,7 @@ dependencies = [
 
 [[package]]
 name = "superbrick-worldgen"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "glam 0.34.4",
  "superbrick-common",

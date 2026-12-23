@@ -132,6 +132,7 @@ enum Button {
     Settings,
     Defaults,
     OpenLan,
+    Fullscreen,
     Download,
 }
 
@@ -165,6 +166,7 @@ impl Button {
             Button::Defaults => "Defaults",
             // (`Menu::lan` says if it is.)
             Button::OpenLan => "Open to LAN",
+            Button::Fullscreen => "Fullscreen (F11)",
             Button::Download => "Get the app",
             // (`Menu::hdr` says how it's set.)
             Button::Hdr => "HDR",
@@ -208,6 +210,9 @@ pub struct Menu {
     pub lan: Option<Option<u16>>,
     /// What's set, for the game to go by.
     pub options: Options,
+    /// In a browser that can fill the screen: whether that gives us its
+    /// shortcut keys, too.
+    pub fill: Option<bool>,
     /// The slider being dragged.
     sliding: Option<usize>,
     online: Online,
@@ -242,6 +247,7 @@ impl Menu {
             hdr: None,
             lan: None,
             options: Options::load(),
+            fill: None,
             sliding: None,
             online: Online::default(),
             saved: Vec::new(),
@@ -550,6 +556,9 @@ impl Menu {
             Button::MainMenu => return Some(Action::Leave),
             Button::Hdr => return Some(Action::Hdr),
             Button::OpenLan => return Some(Action::OpenLan),
+            Button::Fullscreen => {
+                self.options.fullscreen = !self.options.fullscreen;
+            }
             Button::Settings => self.show(Screen::Settings(Box::new(screen))),
             Button::Defaults => {
                 self.options = Options::default();

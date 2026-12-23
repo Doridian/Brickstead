@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+base64 = "0.23.1"
 bitcode = { version = "0.6.9", features = ["glam"] }
 crc32fast = "1.5.6"
 ed25519-dalek = "3.0.0"

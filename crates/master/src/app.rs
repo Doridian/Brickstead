@@ -16,8 +16,8 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use superbrick_common::auth::{self, CERTIFICATE_SECS, Certificate, Identity, Key, Player};
 use superbrick_common::master::{
-    self, Account, Failure, Heartbeat, HeartbeatReply, Info, Link, LinkStart, Listed, Signed,
-    one_line, paths,
+    self, Account, Failure, Heartbeat, HeartbeatReply, Info, Link, LinkStart, Listed, Report,
+    Signed, one_line, paths,
 };
 use superbrick_common::protocol::PlayerId;
 use tokio::sync::Semaphore;
@@ -26,6 +26,7 @@ use webauthn_rs::prelude::*;
 use crate::db::{self, Db};
 use crate::files::Files;
 use crate::limit::{Kind, Limiter};
+use crate::reports::{self, Refused};
 use crate::servers::Servers;
 
 /// How long a passkey may take to be used, and a device to be let in.
@@ -52,6 +53,8 @@ pub struct Settings {
     pub own_servers: Vec<String>,
     /// Anyone can make an account; otherwise only who's invited.
     pub registration: bool,
+    /// Where what players say is wrong is kept.
+    pub reports: std::path::PathBuf,
     /// The game, if it's served here too.
     pub game: Option<Files>,
 }
@@ -294,6 +297,7 @@ fn is_open(path: &str) -> bool {
         paths::ACCOUNT,
         paths::UNLINK,
         paths::SERVERS,
+        paths::REPORT,
     ]
     .contains(&path)
         || path.starts_with(paths::USERS)
@@ -318,6 +322,7 @@ async fn guard(
             let kind = match path.as_str() {
                 "/api/register/start" => Kind::Register,
                 "/api/login/start" | paths::LINK => Kind::SignIn,
+                paths::REPORT | paths::SITE_REPORT => Kind::Report,
                 _ => Kind::Other,
             };
             let now = Instant::now();
@@ -375,6 +380,8 @@ pub fn router(app: Arc<App>) -> Router {
     let page = |kind: &'static str, text: &'static str| {
         get(move || async move { ([(header::CONTENT_TYPE, kind)], text) })
     };
+    // (Base64 is a third longer, and the text's quoted twice.)
+    let pictures = DefaultBodyLimit::max(master::REPORT_SHOT * 4 / 3 + 8 * master::REPORT_TEXT);
     Router::new()
         .route(
             ACCOUNT_PAGE,
@@ -410,6 +417,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/me/link/{code}", get(link_show))
         .route("/api/me/link/{code}/approve", post(link_approve))
         .route(paths::SITE_ACCOUNT, post(site_account))
+        .route(paths::SITE_REPORT, post(site_report).layer(pictures))
+        .route(paths::REPORT, post(report).layer(pictures))
         .route(paths::INFO, get(info))
         .route(paths::LINK, post(link_start))
         .route(paths::ACCOUNT, post(account))
@@ -832,6 +841,52 @@ fn vouch(app: &App, user: &db::User, device: Key) -> Account {
         user: public(user),
         certificate: auth::hex(&certificate.issue(&app.identity)),
         expires: certificate.expires,
+    }
+}
+
+async fn report(State(app): Shared, Json(signed): Json<Signed>) -> Answer<()> {
+    let report = app.open(&signed, paths::REPORT)?;
+    let user = app.db().device_user(&signed.key, master::now())?;
+    keep_report(app, user, report).await
+}
+
+/// From the game on this very site: as with [`site_account`].
+async fn site_report(
+    State(app): Shared,
+    headers: HeaderMap,
+    Json(signed): Json<Signed>,
+) -> Answer<()> {
+    let report = app.open(&signed, paths::SITE_REPORT)?;
+    let user = app.user(&headers)?;
+    keep_report(app, Some(user), report).await
+}
+
+async fn keep_report(app: Arc<App>, user: Option<db::User>, report: Report) -> Answer<()> {
+    let user = user.ok_or(Oops(StatusCode::UNAUTHORIZED, NOT_SIGNED_IN.into()))?;
+    let kept = tokio::task::spawn_blocking(move || {
+        reports::keep(&app.settings.reports, &user, &report, master::now())
+    });
+    let broken = |why: String| {
+        log::error!("keeping a report: {why}");
+        Oops(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "it couldn't be kept: try again later".into(),
+        )
+    };
+    match kept.await.map_err(|err| broken(err.to_string()))? {
+        Ok(dir) => {
+            log::info!("a report: {}", dir.display());
+            Ok(Json(()))
+        }
+        Err(Refused::Bad(why)) => Err(bad(why)),
+        Err(Refused::Full) => {
+            log::warn!("there's no room for more reports: clear some up");
+            Err(Oops(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "there are too many reports to look at just now".into(),
+            ))
+        }
+        Err(Refused::Io(err)) => Err(broken(err.to_string())),
     }
 }
 

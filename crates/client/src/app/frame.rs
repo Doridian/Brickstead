@@ -82,7 +82,7 @@ impl App {
         let exit = picture.is_some();
         #[cfg(not(target_arch = "wasm32"))]
         if let (Some(path), Some(renderer)) = (picture, &mut self.renderer) {
-            renderer.capture_next_frame(path);
+            renderer.save_next_frame(path);
         }
         let Some((sky, quake)) = self.show_weather(secs) else {
             return false;
@@ -98,11 +98,7 @@ impl App {
             renderer.render(&view, sky);
         }
         self.times.done("render");
-        // Said once the report's screenshot is taken, so it isn't in it.
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(dir) = self.report_note.take() {
-            self.chat.push(format!("report saved to {dir}"));
-        }
+        self.say_reports();
         self.show_title(now);
         self.times
             .end(self.session.terrain().map(|t| t.job_times()));
@@ -134,10 +130,25 @@ impl App {
         }
         self.inventory.set_touch(self.touch.on);
         self.fit();
-        // (It's filled when playing next goes on: that takes a click.)
         #[cfg(target_arch = "wasm32")]
-        if !o.fill && !self.touch.on {
-            crate::web::page::leave_full_screen();
+        {
+            use crate::web::page;
+            // (Each frame, so soon enough after the click or key for it that
+            // the browser allows it.)
+            let was = self.fullscreen_set.unwrap_or(false);
+            if o.fullscreen != was {
+                if o.fullscreen {
+                    page::fill_screen();
+                } else {
+                    page::leave_full_screen();
+                }
+                self.fullscreen_set = Some(o.fullscreen);
+            } else {
+                // Left by holding Escape, or filled for a tap.
+                let is = page::is_full_screen();
+                self.menu.options.fullscreen = is;
+                self.fullscreen_set = Some(is);
+            }
         }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(w) = &self.window

@@ -159,6 +159,11 @@ fn menus_go_where_their_buttons_say() {
     let mut p = Menu::closed();
     assert!(!p.is_open());
     p.show(Screen::Pause);
+    p.fill = Some(true);
+    assert_eq!(click_on(&mut p, "Fullscreen (F11)"), None);
+    assert!(p.options.fullscreen);
+    assert_eq!(click_on(&mut p, "Fullscreen (F11)"), None);
+    assert!(!p.options.fullscreen);
     p.lan = Some(None);
     assert_eq!(click_on(&mut p, "Open to LAN"), Some(Action::OpenLan));
     // Once it is, there's nothing to press.
@@ -178,6 +183,7 @@ fn menus_go_where_their_buttons_say() {
 fn screens_fit_the_window() {
     let mut m = Menu::new();
     m.hdr = Some("HDR: off");
+    m.fill = Some(true);
     for screen in [
         Screen::Main,
         Screen::Pause,

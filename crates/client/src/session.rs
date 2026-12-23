@@ -106,10 +106,11 @@ pub struct Session {
     riding: Option<Ride>,
     /// The world's seed, once joined.
     seed: Option<u64>,
-    /// Which world this is, for `/report`: its name and folder, or the
-    /// server joined.
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    /// Which world this is, for `/report`: its name, or the server joined;
+    /// and the folder it's saved in, if it's here.
     place: String,
+    #[cfg(not(target_arch = "wasm32"))]
+    folder: Option<std::path::PathBuf>,
 }
 
 impl Session {
@@ -262,6 +263,8 @@ impl Session {
             riding: None,
             seed: None,
             place: String::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            folder: None,
         }
     }
 
@@ -271,6 +274,7 @@ impl Session {
         #[cfg(target_arch = "wasm32")]
         {
             let mut s = Self::over(crate::web::server::start(&world.id, world.seed));
+            s.place = format!("\"{}\"", world.name);
             s.is_own = true;
             s
         }
@@ -305,11 +309,8 @@ impl Session {
             s.server_thread = Some(thread);
             s.guests = Some(guests);
             s.world = Some(world.clone());
-            s.place = format!(
-                "\"{}\" (folder {})",
-                world.name,
-                crate::worlds::root().join(&world.id).display()
-            );
+            s.place = format!("\"{}\"", world.name);
+            s.folder = Some(crate::worlds::root().join(&world.id));
         }
         s
     }
@@ -338,7 +339,9 @@ impl Session {
             player: Default::default(),
         })
         .expect("the pump holds the other end");
-        Self::blank(Some(end))
+        let mut s = Self::blank(Some(end));
+        s.place = format!("the server at {url}");
+        s
     }
 
     /// Join the server at `url` (`https://host:port`): the one with the key
@@ -692,13 +695,18 @@ impl Session {
         self.riding
     }
 
-    /// The world's seed, once joined.
-    /// Which world this is: its name and folder, or the server joined.
-    #[cfg(not(target_arch = "wasm32"))]
+    /// Which world this is: its name, or the server joined.
     pub fn place(&self) -> &str {
         &self.place
     }
 
+    /// The folder the world's saved in, if it's here.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn folder(&self) -> Option<&std::path::Path> {
+        self.folder.as_deref()
+    }
+
+    /// The world's seed, once joined.
     pub fn seed(&self) -> Option<u64> {
         self.seed
     }

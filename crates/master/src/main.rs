@@ -5,7 +5,8 @@
 //! ```text
 //! superbrick-master --origin https://HOST [--listen 127.0.0.1:8080]
 //!     [--data DIR] [--behind-proxy] [--private-servers]
-//!     [--own-server HOST:PORT] [--game DIR] [--no-registration] [--invite]
+//!     [--own-server HOST:PORT] [--game DIR] [--reports DIR]
+//!     [--no-registration] [--invite]
 //! ```
 //!
 //! It speaks plain HTTP, for a proxy in front of it to serve as HTTPS at
@@ -28,7 +29,8 @@
 //! lets one person in, and exits. The server may be running meanwhile.
 //!
 //! In the data folder, `master-key` signs who players are, and must be kept
-//! secret; `master.db` holds the accounts.
+//! secret; `master.db` holds the accounts. What players say is wrong
+//! (`/report`) goes to its `reports`, or where `--reports` says.
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -41,6 +43,7 @@ mod app;
 mod db;
 mod files;
 mod limit;
+mod reports;
 mod servers;
 #[cfg(test)]
 mod tests;
@@ -51,7 +54,7 @@ use files::Files;
 
 const USAGE: &str = "superbrick-master --origin https://HOST [--listen 127.0.0.1:8080] \
     [--data DIR] [--behind-proxy] [--private-servers] [--own-server HOST:PORT] \
-    [--game DIR] [--no-registration] [--invite]";
+    [--game DIR] [--reports DIR] [--no-registration] [--invite]";
 
 struct Args {
     listen: SocketAddr,
@@ -66,6 +69,7 @@ fn args() -> anyhow::Result<Args> {
     let mut data = PathBuf::from("master");
     let (mut origin, mut behind_proxy, mut private_servers) = (None, false, false);
     let mut own_servers = Vec::new();
+    let mut reports = None;
     let (mut game, mut registration, mut invite) = (None, true, false);
     let mut it = std::env::args().skip(1);
     while let Some(flag) = it.next() {
@@ -78,6 +82,7 @@ fn args() -> anyhow::Result<Args> {
             "--private-servers" => private_servers = true,
             "--own-server" => own_servers.push(value()?),
             "--game" => game = Some(PathBuf::from(value()?)),
+            "--reports" => reports = Some(PathBuf::from(value()?)),
             "--no-registration" => registration = false,
             "--invite" => invite = true,
             "-h" | "--help" => {
@@ -88,6 +93,7 @@ fn args() -> anyhow::Result<Args> {
         }
     }
     let origin = origin.with_context(|| format!("--origin is needed\n{USAGE}"))?;
+    let reports = reports.unwrap_or_else(|| data.join("reports"));
     Ok(Args {
         listen,
         data,
@@ -98,6 +104,7 @@ fn args() -> anyhow::Result<Args> {
             private_servers,
             own_servers,
             registration,
+            reports,
             game: game.as_deref().map(Files::load).transpose()?,
         },
     })

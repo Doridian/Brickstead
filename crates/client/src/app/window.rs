@@ -58,14 +58,6 @@ impl App {
             self.grabbed = grab;
             return;
         }
-        #[cfg(target_arch = "wasm32")]
-        if !grab {
-            crate::web::page::leave_mouse();
-        } else if self.menu.options.fill && crate::web::page::fill_screen(true) {
-            window.set_cursor_visible(false);
-            self.grabbed = true;
-            return;
-        }
         if grab {
             // Locked gives relative motion; X11 only supports Confined.
             let ok = window
@@ -86,7 +78,7 @@ impl App {
     /// so check the real state before using mouse motion.
     pub(super) fn pointer_locked(&mut self) -> bool {
         #[cfg(target_arch = "wasm32")]
-        if self.grabbed && !self.touch.on && !crate::web::page::is_filling() {
+        if self.grabbed && !self.touch.on {
             let locked = web_sys::window()
                 .and_then(|w| w.document())
                 .and_then(|d| d.pointer_lock_element())
@@ -225,9 +217,9 @@ impl App {
         if event.repeat && event.physical_key == PhysicalKey::Code(KeyCode::Escape) {
             return false;
         }
-        if event.physical_key == PhysicalKey::Code(KeyCode::F11)
-            && cfg!(not(target_arch = "wasm32"))
-        {
+        // (In a browser too: filled by its own F11 it wouldn't let us have
+        // its keys.)
+        if event.physical_key == PhysicalKey::Code(KeyCode::F11) {
             if pressed && !event.repeat {
                 self.menu.options.fullscreen = !self.menu.options.fullscreen;
                 self.menu.options.save();
