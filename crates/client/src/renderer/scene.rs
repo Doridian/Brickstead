@@ -1,15 +1,39 @@
-//! The opaque scene: the sky, then everything one can't see through, and the
-//! darker corners ambient occlusion finds in it.
+//! The opaque scene: everything one can't see through, the sky behind it, and
+//! the darker corners ambient occlusion finds in it.
 
 use glam::Vec3;
 use superbrick_common::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE};
 use wgpu::{LoadOp, StoreOp};
 
 use super::Renderer;
-use super::drawn::Drawn;
+use super::drawn::{Draw, Drawn};
 use super::frame::{Frame, cleared, over};
 use super::globals::GRASS_FADE;
-use super::meshes::{CLOSE_STUD, STUD, draw_faces, draw_studs};
+use super::meshes::{CLOSE_STUD, FAR_STUD, STUD, STUDS_CLOSE, STUDS_FAR, draw_faces, draw_studs};
+
+/// The pipeline for what's drawn whole, and that for what may have some of it
+/// left out, set as they're needed.
+struct Either<'a> {
+    whole: &'a wgpu::RenderPipeline,
+    part: &'a wgpu::RenderPipeline,
+    set: Option<bool>,
+}
+
+impl<'a> Either<'a> {
+    fn new(whole: &'a wgpu::RenderPipeline, part: &'a wgpu::RenderPipeline) -> Self {
+        Self {
+            whole,
+            part,
+            set: None,
+        }
+    }
+
+    fn set(&mut self, pass: &mut wgpu::RenderPass, whole: bool) {
+        if self.set.replace(whole) != Some(whole) {
+            pass.set_pipeline(if whole { self.whole } else { self.part });
+        }
+    }
+}
 
 impl Renderer {
     /// Draw it, over a sky of `colour` at the least. `underwater`: in some
@@ -26,10 +50,6 @@ impl Renderer {
         let mut pass = frame.pass("main", &[sky], Some(depth));
         pass.set_bind_group(0, &self.shared.bind, &[]);
         self.meshes.corners.bind(&mut pass);
-        if !underwater {
-            pass.set_pipeline(&self.pipelines.sky);
-            pass.draw(0..3, 0..1);
-        }
         pass.set_bind_group(2, &self.shadow.bind, &[]);
         self.draw_faces(&mut pass, drawn);
         self.draw_free(&mut pass, drawn);
@@ -41,26 +61,33 @@ impl Renderer {
             pass.draw(0..g.cables, i..i + 1);
         }
         self.draw_studs(&mut pass, drawn);
+        if !underwater {
+            pass.set_pipeline(&self.pipelines.sky);
+            pass.draw(0..3, 0..1);
+        }
     }
 
     /// The faces of boxes: the sections', far terrain's, and of what moves.
     fn draw_faces(&self, pass: &mut wgpu::RenderPass, drawn: &Drawn) {
-        pass.set_pipeline(&self.pipelines.scene.faces);
+        let mut with = Either::new(&self.pipelines.whole.faces, &self.pipelines.scene.faces);
         let size = Vec3::splat((SECTION_SIZE + MAX_BRICK_EXTENT) as f32);
         for (i, g) in drawn.seen().filter(|(_, g)| g.quads > 0) {
+            with.set(pass, drawn.whole(i, g));
             pass.set_bind_group(1, &g.bind, &[]);
             let min = drawn.at(i);
             for run in g.facing(min, min + size) {
                 draw_faces(pass, run, i..i + 1);
             }
         }
-        for (i, far) in drawn.far() {
+        for (i, far, whole) in drawn.far() {
+            with.set(pass, whole);
             pass.set_bind_group(1, far.mesh.bind_from(drawn.eye.y), &[]);
             let min = drawn.at(i);
             for run in far.mesh.facing(min, min + far.extent.as_vec3()) {
                 draw_faces(pass, run, i..i + 1);
             }
         }
+        with.set(pass, true);
         let rest = drawn.particles.into_iter().chain(drawn.moving());
         for (i, g) in rest.filter(|(_, g)| g.quads > 0) {
             pass.set_bind_group(1, &g.bind, &[]);
@@ -70,15 +97,17 @@ impl Renderer {
 
     /// The faces of shapes that aren't boxes.
     fn draw_free(&self, pass: &mut wgpu::RenderPass, drawn: &Drawn) {
-        pass.set_pipeline(&self.pipelines.scene.free);
+        let mut with = Either::new(&self.pipelines.whole.free, &self.pipelines.scene.free);
         let reach = GRASS_FADE[1].min(crate::lod::fade().1 as f32);
         for (i, g) in drawn.seen() {
             let n = drawn.free_within(i, g, reach);
             if n > 0 {
+                with.set(pass, drawn.whole(i, g));
                 pass.set_bind_group(1, &g.bind, &[]);
                 draw_faces(pass, 0..n, i..i + 1);
             }
         }
+        with.set(pass, true);
         drawn.draw_figures(pass);
         for (i, g) in drawn.moving().filter(|(_, g)| g.free + g.grass_free > 0) {
             pass.set_bind_group(1, &g.bind, &[]);
@@ -86,17 +115,25 @@ impl Renderer {
         }
     }
 
+    /// Studs, which are all gone nearer than far terrain takes over.
     fn draw_studs(&self, pass: &mut wgpu::RenderPass, drawn: &Drawn) {
-        let show = |&(i, g): &super::drawn::Draw| g.studs > 0 && drawn.studs_show(i);
-        let (close, rest): (Vec<_>, Vec<_>) =
-            (drawn.seen().filter(show)).partition(|&(i, _)| drawn.studs_close(i));
-        pass.set_pipeline(&self.pipelines.studs_close);
-        for (i, g) in close {
-            pass.set_bind_group(1, &g.bind, &[]);
-            draw_studs(pass, CLOSE_STUD, i, 0..g.studs);
+        let show = |&(i, g): &Draw| g.studs > 0 && drawn.studs_show(i);
+        // Nearest first, the closest rounder.
+        let with = &self.pipelines;
+        for (pipeline, sides, from, to) in [
+            (&with.studs_close, CLOSE_STUD, 0.0, STUDS_CLOSE),
+            (&with.whole.studs, STUD, STUDS_CLOSE, STUDS_FAR),
+            (&with.studs_far, FAR_STUD, STUDS_FAR, f32::MAX),
+        ] {
+            pass.set_pipeline(pipeline);
+            let there = |&(i, _): &Draw| (from..to).contains(&drawn.distance(i));
+            for (i, g) in drawn.seen().filter(show).filter(there) {
+                pass.set_bind_group(1, &g.bind, &[]);
+                draw_studs(pass, sides.clone(), i, 0..g.studs);
+            }
         }
-        pass.set_pipeline(&self.pipelines.scene.studs);
-        for (i, g) in rest.into_iter().chain(drawn.moving().filter(show)) {
+        pass.set_pipeline(&with.whole.studs);
+        for (i, g) in drawn.moving().filter(show) {
             pass.set_bind_group(1, &g.bind, &[]);
             draw_studs(pass, STUD, i, 0..g.studs);
         }

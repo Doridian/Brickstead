@@ -344,6 +344,9 @@ fn underside(uv: vec2<f32>, d: f32, aa: f32, size: vec2<f32>, edges: u32) -> f32
     return mix(0.35, 1.0, solid);
 }
 
+// Whether there turned out to be nothing here (far aether has gaps).
+var<private> nothing: bool = false;
+
 fn colour(in: VsOut) -> vec3<f32> {
     // Derivatives first: they need uniform control flow (no branch above).
     let aa = max(fwidth(in.local.x), fwidth(in.local.y));
@@ -363,9 +366,7 @@ fn colour(in: VsOut) -> vec3<f32> {
         shaded = 0.0;
         let f = aether(in, footprint);
         let free = (in.under & 0x8000u) != 0u;
-        if free && f.a < 0.04 {
-            discard;
-        }
+        nothing = free && f.a < 0.04;
         return f.rgb + (1.0 - f.a) * select(vec3(0.05, 0.05, 0.12), g.sky.rgb, free);
     }
     if in.face_edges_colour.z == WATER_COLOUR && face == 2u && in.scale != 1.0 {
@@ -450,10 +451,17 @@ fn colour(in: VsOut) -> vec3<f32> {
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let c = colour(in);
-    if blended_out(in.side, in.rel, in.clip.xy) {
+    if nothing || blended_out(in.side, in.rel, in.clip.xy) {
         discard;
     }
     return vec4(c, shaded);
+}
+
+// What there's none of to leave out (`Drawn::whole`): without `discard`
+// the GPU knows early what's hidden, and doesn't shade it.
+@fragment
+fn fs_whole(in: VsOut) -> @location(0) vec4<f32> {
+    return vec4(colour(in), shaded);
 }
 
 // Placement preview: brightened and translucent.

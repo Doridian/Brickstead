@@ -11,36 +11,37 @@ use wgpu::util::DeviceExt;
 use super::pipelines::Bricks;
 use crate::mesh::{FACE_ORDER, Faces, SectionMesh};
 
-/// How many sides a stud has: a few, or up close (nearer than this many
-/// units) twice as many.
+/// How many sides a stud has: twice as many nearer than `STUDS_CLOSE`, and
+/// fewer further than `STUDS_FAR` (units), where that's a fraction of a pixel.
 pub(super) const STUD_SIDES: u32 = 12;
+pub(super) const CLOSE_SIDES: u32 = 24;
+pub(super) const FAR_SIDES: u32 = 8;
 pub(super) const STUDS_CLOSE: f32 = 500.0;
+pub(super) const STUDS_FAR: f32 = 1000.0;
 /// Stud indices take the low bits of `instance_index`; the draw slot the rest.
 const STUD_INDEX_BITS: u32 = 20;
 
 /// Which corners make up a stud with `sides` sides, numbered as in
-/// `studs.wgsl`: four rings of them (the wall's foot and rim, the cap's
-/// edge and, one point over and over, its middle).
+/// `studs.wgsl`: three rings of them (the wall's foot and rim, and the cap's
+/// edge). The wall's far half isn't drawn: just over half its sides can face
+/// the camera.
 fn stud_corners(sides: u32) -> impl Iterator<Item = u32> {
-    (0..sides).flat_map(|k| {
-        let [foot, rim, cap, middle] = [0, 1, 2, 3].map(|ring| 4 * k + ring);
-        let next = 4;
-        [
-            foot,
-            foot + next,
-            rim + next,
-            foot,
-            rim + next,
-            rim,
-            middle,
-            cap,
-            cap + next,
-        ]
-    })
+    let wall = (0..sides / 2 + 1).flat_map(|k| {
+        let [foot, rim] = [3 * k, 3 * k + 1];
+        let next = 3;
+        [foot, foot + next, rim + next, foot, rim + next, rim]
+    });
+    let cap = (1..sides - 1).flat_map(|k| [0, k, k + 1].map(|k| 3 * k + 2));
+    wall.chain(cap)
+}
+
+/// How many of them that is.
+const fn stud_length(sides: u32) -> u32 {
+    (sides / 2 + 1) * 6 + (sides - 2) * 3
 }
 
 /// Which corners the triangles drawn have, for the vertex shaders to work
-/// out each just once: a stud's, a close one's, and those of ever so many
+/// out each just once: a stud's, a close one's, a far one's, and those of ever so many
 /// faces with four corners each.
 pub(super) struct Corners {
     buffer: wgpu::Buffer,
@@ -48,13 +49,15 @@ pub(super) struct Corners {
     faces: u32,
 }
 
-pub(super) const STUD: Range<u32> = 0..STUD_SIDES * 9;
-pub(super) const CLOSE_STUD: Range<u32> = STUD.end..STUD.end + 2 * STUD_SIDES * 9;
+pub(super) const STUD: Range<u32> = 0..stud_length(STUD_SIDES);
+pub(super) const CLOSE_STUD: Range<u32> = STUD.end..STUD.end + stud_length(CLOSE_SIDES);
+pub(super) const FAR_STUD: Range<u32> = CLOSE_STUD.end..CLOSE_STUD.end + stud_length(FAR_SIDES);
 
 impl Corners {
     fn new(device: &wgpu::Device, faces: u32) -> Self {
         let all: Vec<u32> = stud_corners(STUD_SIDES)
-            .chain(stud_corners(2 * STUD_SIDES))
+            .chain(stud_corners(CLOSE_SIDES))
+            .chain(stud_corners(FAR_SIDES))
             .chain((0..faces).flat_map(|f| [0, 1, 2, 0, 2, 3].map(|c| 4 * f + c)))
             .collect();
         let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -74,13 +77,13 @@ impl Corners {
 /// the pipeline has it), with `Corners` bound.
 pub(super) fn draw_faces(pass: &mut wgpu::RenderPass, faces: Range<u32>, instances: Range<u32>) {
     if !faces.is_empty() {
-        let from = CLOSE_STUD.end;
+        let from = FAR_STUD.end;
         pass.draw_indexed(from + faces.start * 6..from + faces.end * 6, 0, instances);
     }
 }
 
 /// Draw `studs` of the bound section, in place `i`, each as `sides` has it
-/// (`STUD` or `CLOSE_STUD`), with `Corners` bound.
+/// (`STUD`, or those closer or further), with `Corners` bound.
 pub(super) fn draw_studs(
     pass: &mut wgpu::RenderPass,
     sides: Range<u32>,

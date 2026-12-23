@@ -1,8 +1,9 @@
 //! What a frame draws, sorted, culled and each put in its place.
 
-use glam::{DQuat, DVec3, Mat4, Vec3};
+use glam::{DQuat, DVec3, Mat4, Vec3, Vec3Swizzles};
 use superbrick_common::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE};
 
+use super::globals::GRASS_FADE;
 use super::meshes::{GpuSection, draw_faces};
 use super::shared::Place;
 use super::world::{Far, World};
@@ -234,9 +235,13 @@ impl<'a> Drawn<'a> {
         self.moving().take(self.casting)
     }
 
-    /// Far terrain in view, nearest first.
-    pub(super) fn far(&self) -> impl Iterator<Item = (u32, &'a Far)> {
-        (self.far_seen.iter()).map(|&i| (self.lods_at + i, self.lods[i as usize].1))
+    /// Far terrain in view, nearest first, and whether nothing of it is left
+    /// out.
+    pub(super) fn far(&self) -> impl Iterator<Item = (u32, &'a Far, bool)> {
+        (self.far_seen.iter()).map(|&n| {
+            let (i, (key, far)) = (self.lods_at + n, &self.lods[n as usize]);
+            (i, *far, self.far_whole(i, key, far))
+        })
     }
 
     /// The nodes of all far terrain, and their places.
@@ -250,21 +255,37 @@ impl<'a> Drawn<'a> {
     }
 
     /// How far (units) section `i`'s nearest point is.
-    fn distance(&self, i: u32) -> f32 {
+    pub(super) fn distance(&self, i: u32) -> f32 {
         let d = self.at(i);
         let nearest = (-d).clamp(Vec3::ZERO, Vec3::splat(SECTION_SIZE as f32));
         (d + nearest).length()
+    }
+
+    /// Whether nothing of section `i` is left out for the far terrain that
+    /// takes over from it, nor any of its plants.
+    pub(super) fn whole(&self, i: u32, g: &GpuSection) -> bool {
+        let size = Vec3::splat((SECTION_SIZE + MAX_BRICK_EXTENT) as f32);
+        let min = self.at(i);
+        let far = min.abs().max((min + size).abs());
+        let fade = crate::lod::fade().0 as f32;
+        far.xz().length() < fade && (g.grass_free == 0 || far.length() < GRASS_FADE[0])
+    }
+
+    /// Whether nothing of far terrain's node in place `i` is.
+    fn far_whole(&self, i: u32, key: &LodKey, far: &Far) -> bool {
+        // (There's aether up there, with gaps in it.)
+        if key.layer == superbrick_common::layer::Layer::Sky {
+            return false;
+        }
+        let min = self.at(i);
+        let nearest = (-min).clamp(Vec3::ZERO, far.extent.as_vec3()) + min;
+        nearest.xz().length() > crate::lod::fade().1 as f32
     }
 
     /// Whether draw `i` is near enough for its studs to show (studs may
     /// overhang by a brick).
     pub(super) fn studs_show(&self, i: u32) -> bool {
         self.distance(i) < self.stud_end + MAX_BRICK_EXTENT as f32
-    }
-
-    /// Whether it's near enough for the rounder ones.
-    pub(super) fn studs_close(&self, i: u32) -> bool {
-        self.distance(i) < super::meshes::STUDS_CLOSE
     }
 
     /// How many faces of other shapes than boxes (that aren't see-through) to

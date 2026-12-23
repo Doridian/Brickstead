@@ -342,6 +342,6 @@ impl Renderer {
         self.meshes.corners.bind(&mut pass);
         pass.set_bind_group(2, &self.shadow.bind, &[]);
         let meshes: Vec<_> = (drawn.hud_at..).zip(meshes).collect();
-        draw_whole(&mut pass, &meshes, &self.pipelines.scene);
+        draw_whole(&mut pass, &meshes, &self.pipelines.whole);
     }
 }

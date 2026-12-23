@@ -9,7 +9,8 @@ struct Stud {
 
 @group(1) @binding(1) var<storage, read> studs: array<Stud>;
 
-// (Twice as many close by: renderer/pipelines.rs changes this line.)
+// (More of them close by, fewer far off: renderer/pipelines.rs changes this
+// line.)
 const SEGMENTS = 12u;
 // A real stud is 4.8 mm wide and 1.7 mm tall at 0.8 mm per unit.
 const RADIUS = 3.0;
@@ -54,18 +55,19 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) inst: u32) -
     let dist = length(base);
     let h = w * HEIGHT * clamp((g.stud_fade.y - dist) / (g.stud_fade.y - g.stud_fade.x), 0.0, 1.0);
 
-    // Four vertices at each step round it (`stud_corners` in renderer/meshes.rs):
-    // the wall's foot and rim, the cap's edge and its middle.
-    let k = vi % 4u;
-    let a = f32(vi / 4u) / f32(SEGMENTS) * TAU;
+    // Three vertices at each step round it (`stud_corners` in
+    // renderer/meshes.rs): the wall's foot and rim, and the cap's edge. The
+    // steps start a quarter turn before the side facing the camera, so only
+    // the wall's near half need be drawn.
+    let k = vi % 3u;
+    let eye = atan2(-dot(base, v), -dot(base, u)) / TAU;
+    let start = floor((eye - 0.25) * f32(SEGMENTS));
+    let a = (start + f32(vi / 3u)) / f32(SEGMENTS) * TAU;
     let radial = cos(a) * u + sin(a) * v;
     var p = radial * RADIUS * w;
     var normal = radial;
-    if k >= 2u {
+    if k == 2u {
         normal = n;
-        if k == 3u {
-            p = vec3(0.0);
-        }
     }
     if k >= 1u {
         p += n * h;
@@ -118,6 +120,13 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         discard;
     }
     return vec4(c, shaded);
+}
+
+// What there's none of to leave out (`Drawn::whole`): without `discard`
+// the GPU knows early what's hidden, and doesn't shade it.
+@fragment
+fn fs_whole(in: VsOut) -> @location(0) vec4<f32> {
+    return vec4(colour(in), shaded);
 }
 
 // Placement preview, as in terrain.wgsl.

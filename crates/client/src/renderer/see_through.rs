@@ -30,7 +30,7 @@ impl<'a> SeeThrough<'a> {
         let far = (drawn.far()).filter(|_| !underwater && drawn.eye.y < CLOUD_BASE);
         Self {
             water: drawn.seen().filter(|(_, g)| g.clear_quads > 0).collect(),
-            far_water: (far.map(|(i, far)| (i, &far.mesh)))
+            far_water: (far.map(|(i, far, _)| (i, &far.mesh)))
                 .filter(|(_, g)| g.clear_quads > 0)
                 .collect(),
             glass: (drawn.seen().chain(drawn.moving()))

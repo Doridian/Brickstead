@@ -177,6 +177,13 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     return vec4(c, shaded);
 }
 
+// What there's none of to leave out (`Drawn::whole`): without `discard`
+// the GPU knows early what's hidden, and doesn't shade it.
+@fragment
+fn fs_whole(in: VsOut) -> @location(0) vec4<f32> {
+    return vec4(colour(in), shaded);
+}
+
 @fragment
 fn fs_ghost(in: VsOut) -> @location(0) vec4<f32> {
     return vec4(mix(colour(in), vec3(1.0), 0.25), 0.55);

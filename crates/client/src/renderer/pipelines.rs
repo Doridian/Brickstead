@@ -2,7 +2,7 @@
 //! colour.
 
 use super::layouts::Layouts;
-use super::meshes::STUD_SIDES;
+use super::meshes::{CLOSE_SIDES, FAR_SIDES, STUD_SIDES};
 use super::targets::{AO_FORMAT, DEPTH_FORMAT, GLOW_FORMAT, NEAR_FORMAT};
 use crate::post::SCENE;
 use crate::shaders;
@@ -23,11 +23,15 @@ pub(super) struct Casting {
 
 pub(super) struct Pipelines {
     pub(super) shadow: Casting,
-    /// The sky, drawn first behind everything.
+    /// The sky, drawn last, where there's nothing before it.
     pub(super) sky: wgpu::RenderPipeline,
     pub(super) scene: Bricks,
+    /// The same for what has nothing left out of it (`Drawn::whole`).
+    pub(super) whole: Bricks,
     /// Studs up close.
     pub(super) studs_close: wgpu::RenderPipeline,
+    /// And those far enough off for fewer sides.
+    pub(super) studs_far: wgpu::RenderPipeline,
     pub(super) cable: wgpu::RenderPipeline,
     /// Ambient occlusion, from the depth buffer once the opaque scene is
     /// drawn; then the two drawings that smooth it into the scene.
@@ -97,7 +101,7 @@ impl Pipelines {
             }
         };
         let sides = |n: u32| format!("const SEGMENTS = {n}u;");
-        let close = shaders::STUDS.replace(&sides(STUD_SIDES), &sides(2 * STUD_SIDES));
+        let studs = |n| shaders::STUDS.replace(&sides(STUD_SIDES), &sides(n));
         let mask = |source| create_mask_pipeline(device, &solid, source);
         let shadow = |source| create_shadow_pipeline(device, &casting, source);
         let (ao, ao_blend) = create_ao_pipelines(device, layouts);
@@ -107,9 +111,11 @@ impl Pipelines {
                 free: shadow(shaders::FREE),
                 cables: shadow(shaders::CABLE),
             },
-            sky: pipeline(&alone, "sky", shaders::SKY, Pass::Overlay),
+            sky: pipeline(&alone, "sky", shaders::SKY, Pass::Sky),
             scene: bricks(&solid, "scene", Pass::Scene),
-            studs_close: pipeline(&solid, "studs close", &close, Pass::Scene),
+            whole: bricks(&solid, "whole", Pass::Whole),
+            studs_close: pipeline(&solid, "studs close", &studs(CLOSE_SIDES), Pass::Whole),
+            studs_far: pipeline(&solid, "studs far", &studs(FAR_SIDES), Pass::Whole),
             cable: pipeline(&solid, "cable", shaders::CABLE, Pass::Scene),
             ao,
             ao_blend,
@@ -149,6 +155,8 @@ impl Pipelines {
 enum Pass {
     /// Opaque scene geometry: depth-tested and written, back faces culled.
     Scene,
+    /// The same with nothing left out of it (`fs_whole`).
+    Whole,
     /// Translucent preview: depth-tested but not written, alpha-blended,
     /// using the `fs_ghost` entry point.
     Ghost,
@@ -160,6 +168,8 @@ enum Pass {
     GlassDepth,
     /// Crystal: opaque, showing what's behind it itself (`fs_crystal`).
     Crystal,
+    /// The sky, wherever nothing's drawn yet.
+    Sky,
     /// Screen overlay: drawn on top, alpha-blended.
     Overlay,
 }
@@ -171,8 +181,8 @@ fn create_pipeline(
     source: &str,
     pass: Pass,
 ) -> wgpu::RenderPipeline {
-    let scene = pass == Pass::Scene;
-    let tested = pass != Pass::Overlay;
+    let scene = matches!(pass, Pass::Scene | Pass::Whole);
+    let flat = matches!(pass, Pass::Overlay | Pass::Sky);
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(label),
         source: wgpu::ShaderSource::Wgsl(source.into()),
@@ -187,16 +197,17 @@ fn create_pipeline(
             buffers: &[],
         },
         primitive: wgpu::PrimitiveState {
-            cull_mode: tested.then_some(wgpu::Face::Back),
+            cull_mode: (!flat).then_some(wgpu::Face::Back),
             ..Default::default()
         },
         depth_stencil: Some(wgpu::DepthStencilState {
             format: DEPTH_FORMAT,
             depth_write_enabled: Some(scene || matches!(pass, Pass::Crystal | Pass::GlassDepth)),
-            depth_compare: Some(if tested {
-                wgpu::CompareFunction::Greater
-            } else {
-                wgpu::CompareFunction::Always
+            depth_compare: Some(match pass {
+                Pass::Overlay => wgpu::CompareFunction::Always,
+                // (It's drawn as far off as can be: 0.)
+                Pass::Sky => wgpu::CompareFunction::Equal,
+                _ => wgpu::CompareFunction::Greater,
             }),
             stencil: Default::default(),
             bias: Default::default(),
@@ -209,13 +220,16 @@ fn create_pipeline(
                 Pass::Glass => "fs_glass",
                 Pass::GlassBehind => "fs_glass_behind",
                 Pass::Crystal => "fs_crystal",
-                Pass::Scene | Pass::Overlay | Pass::GlassDepth => "fs_main",
+                Pass::Whole => "fs_whole",
+                Pass::Scene | Pass::Sky | Pass::Overlay | Pass::GlassDepth => "fs_main",
             }),
             compilation_options: Default::default(),
             targets: &[Some(wgpu::ColorTargetState {
                 format: SCENE,
                 blend: match pass {
-                    Pass::Scene | Pass::Crystal | Pass::GlassDepth => None,
+                    Pass::Scene | Pass::Whole | Pass::Sky | Pass::Crystal | Pass::GlassDepth => {
+                        None
+                    }
                     Pass::Glass | Pass::GlassBehind => {
                         Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING)
                     }
