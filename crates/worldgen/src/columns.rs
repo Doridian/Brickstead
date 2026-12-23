@@ -107,6 +107,23 @@ pub(crate) struct Heights {
     hollows: OnceLock<Arc<Vec<Hollow>>>,
 }
 
+/// Columns are worked out in tiles this wide, in studs: as wide as the margin
+/// round a section, so that is shared with the sections beside it, and no
+/// more is worked out for one alone than it needs.
+const TILE: i64 = MAX_SLOT / STUD;
+type Tile = [Column; (TILE * TILE) as usize];
+static TILES: Kept<Arc<Tile>> = Kept::new(1 << 12);
+
+/// The tile whose first stud column is at world (x, z).
+fn tile(wg: &WorldGen, x: i64, z: i64) -> Arc<Tile> {
+    TILES.get((wg.seed, x, z), || {
+        Arc::new(std::array::from_fn(|k| {
+            let (i, j) = (k as i64 % TILE, k as i64 / TILE);
+            wg.column(x + i * STUD + STUD / 2, z + j * STUD + STUD / 2)
+        }))
+    })
+}
+
 /// The latest columns' heights: their sections are mostly made together, by
 /// different threads.
 static HEIGHTS: Kept<Arc<Heights>> = Kept::new(256);
@@ -132,10 +149,14 @@ impl Heights {
         let mut rocky = Vec::with_capacity((width * width) as usize);
         let mut water = Vec::with_capacity((width * width) as usize);
         let mut built = Vec::with_capacity((width * width) as usize);
+        let tiles: Vec<_> = (0..width * width / (TILE * TILE))
+            .map(|k| (k / (width / TILE), k % (width / TILE)))
+            .map(|(j, i)| tile(wg, x0 + i * TILE * STUD, z0 + j * TILE * STUD))
+            .collect();
         for j in 0..width {
             for i in 0..width {
-                let (x, z) = (x0 + i * STUD + STUD / 2, z0 + j * STUD + STUD / 2);
-                let c = wg.column(x, z);
+                let tile = &tiles[(j / TILE * (width / TILE) + i / TILE) as usize];
+                let c = tile[(j % TILE * TILE + i % TILE) as usize];
                 data.push(c.height);
                 water.push(c.water);
                 built.push(c.built);
