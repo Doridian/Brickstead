@@ -5507,7 +5507,7 @@ fn the_deep_streams_round_whoever_is_there() {
 /// is saved.
 #[test]
 fn unreadable_sections_are_kept() {
-    let (dir, saves) = temp_saves("unreadable");
+    let (dir, saves) = temp_saves("unreadable-kept");
     let pos = protocol::section_in(0, 0, 0);
     let bad = vec![1u8, 2, 3, 4, 5];
     saves().save(&[(pos, bad.clone(), 1)]).unwrap();
