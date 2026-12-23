@@ -1,8 +1,10 @@
-//! The animals (§15): which there are, what they're like, and how they go
-//! over the wire. What they do is the server's business (`fauna` there),
-//! how they look the client's (`animals.rs`).
+//! The animals (§15): which there are, what they're like, and how players
+//! are told of them (`telling.rs`). What they do is the server's business (`fauna` there),
+//! how they look the client's (`animals/`).
 
-use glam::{DVec3, I64Vec3};
+mod telling;
+
+pub use telling::{Info, Known, News, Place, SEEN, crowd, told_every};
 
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, bitcode::Encode, bitcode::Decode,
@@ -478,113 +480,12 @@ pub enum Bond {
     Theirs,
 }
 
-/// An animal come into sight, or changed.
-#[derive(Clone, Debug, PartialEq, bitcode::Encode, bitcode::Decode)]
-pub struct Info {
-    pub id: u16,
-    pub species: Species,
-    pub variant: u8,
-    pub young: bool,
-    pub bond: Bond,
-    pub name: Option<String>,
-}
-
-/// Where an animal is now, as sent: kept small, since there are many.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, bitcode::Encode, bitcode::Decode)]
-pub struct Move {
-    pub id: u16,
-    /// From the message's `from`, in `STEPS`ths of a unit.
-    pub at: [i16; 3],
-    /// Which way it faces, in 256ths of a turn.
-    pub yaw: u8,
-    /// How far its nose is up, or down, on a slope: in `LEANS`ths of a
-    /// radian.
-    pub lean: i8,
-    pub act: Act,
-    /// It's in the water, and goes up and down with it.
-    pub afloat: bool,
-}
-
-/// Positions are sent in this many steps a unit.
-pub const STEPS: f64 = 4.0;
-/// And leans in this many a radian.
-const LEANS: f64 = 100.0;
-/// Animals are seen within this of a player (units), which `Move` can say.
-pub const SEEN: f64 = 5000.0;
-
-/// Those `far` (units) from a player are told of every so many tenths of a
-/// second, if they've moved.
-pub fn told_every(far: f64) -> u32 {
-    match far {
-        f if f < 1800.0 => 1,
-        f if f < 3200.0 => 2,
-        _ => 4,
-    }
-}
-
 /// How near (units) an animal has to be to be fed or told anything.
 pub const REACH: f64 = 480.0;
-
-impl Move {
-    pub fn new(id: u16, at: DVec3, from: I64Vec3, yaw: f64, act: Act, afloat: bool) -> Self {
-        let d = (at - from.as_dvec3()) * STEPS;
-        // (Out of range it's held at the edge; nobody sees that far.)
-        let q = |v: f64| v.round().clamp(-32767.0, 32767.0) as i16;
-        Self {
-            id,
-            at: [q(d.x), q(d.y), q(d.z)],
-            yaw: (yaw / std::f64::consts::TAU * 256.0)
-                .round()
-                .rem_euclid(256.0) as u8,
-            lean: 0,
-            act,
-            afloat,
-        }
-    }
-
-    /// The same, leaning (radians, nose up).
-    pub fn leaning(mut self, lean: f64) -> Self {
-        self.lean = (lean * LEANS).round() as i8;
-        self
-    }
-
-    pub fn lean(&self) -> f64 {
-        self.lean as f64 / LEANS
-    }
-
-    pub fn place(&self, from: I64Vec3) -> DVec3 {
-        from.as_dvec3() + DVec3::from_array(self.at.map(|v| v as f64)) / STEPS
-    }
-
-    /// Which way it faces: radians about +Y, 0 along -Z, as players.
-    pub fn facing(&self) -> f64 {
-        self.yaw as f64 / 256.0 * std::f64::consts::TAU
-    }
-}
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn moves_are_small_and_close_enough() {
-        let from = I64Vec3::new(1 << 40, -160, -77);
-        let at = from.as_dvec3() + DVec3::new(3999.3, -20.6, -4123.9);
-        let m = Move::new(9, at, from, -1.0, Act::Forage, true);
-        assert!((m.place(from) - at).length() < 0.25);
-        let turn = (m.facing() + 1.0).rem_euclid(std::f64::consts::TAU);
-        assert!(turn < 0.02 || turn > std::f64::consts::TAU - 0.02);
-        // A flock of them comes to about ten bytes each.
-        let many: Vec<Move> = (0..40)
-            .map(|i| Move {
-                id: i * 7,
-                at: [i as i16 * 301, 5, -(i as i16) * 57],
-                ..m
-            })
-            .collect();
-        let n = crate::protocol::to_wire(&many).len();
-        assert!(n <= 40 * 11, "{n} bytes");
-    }
 
     #[test]
     fn animals_are_found_by_name() {

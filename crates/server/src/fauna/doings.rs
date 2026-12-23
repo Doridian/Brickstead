@@ -161,11 +161,13 @@ impl Fauna {
     /// Something for `hunter` at `at` to go after.
     fn quarry(&self, hunter: Species, at: DVec3) -> Option<u16> {
         let far = notices(hunter);
-        (self.peeks.iter())
-            .filter(|p| hunts(hunter, p.species) > 0.0 && !p.pet)
+        (Species::ALL.into_iter())
+            .filter(|&s| hunts(hunter, s) > 0.0)
+            .flat_map(|s| self.peeks.near(s, at, far))
+            .filter(|p| !p.pet)
             .filter(|p| p.mode == Mode::Foot || p.species == Species::Butterfly)
             .filter(|p| p.act != Act::Hide)
-            .filter(|p| p.at.distance_squared(at) < far * far && (p.at.y - at.y).abs() < 150.0)
+            .filter(|p| (p.at.y - at.y).abs() < 150.0)
             // (Those on the water are safe there, or up on something.)
             .filter(|p| {
                 let low = |s: Spot| s.depth() < 5.0 && p.at.y < s.ground + 30.0;
@@ -173,6 +175,12 @@ impl Fauna {
             })
             .min_by(|a, b| (a.at.distance_squared(at)).total_cmp(&b.at.distance_squared(at)))
             .map(|p| p.id)
+    }
+
+    /// Those of the same group as `p`, and itself.
+    fn group_of(&self, p: &Peek) -> impl Iterator<Item = &Peek> {
+        let g = self.groups.get(&p.group);
+        self.peers(g.map_or(&[], |g| &g.members))
     }
 
     /// How a hunt goes on, while there is one: up to it, after it, and home
@@ -199,7 +207,7 @@ impl Fauna {
                     || hidden
                     || d > 1.3 * notices(g.species)
                     || (h.rush
-                        && (self.peeks.iter().filter(|o| o.group == p.group))
+                        && (self.group_of(p))
                             .any(|o| o.at.distance(at) < misses(g.species, p.species)))
             }
             _ => true,
@@ -404,7 +412,7 @@ impl Fauna {
         let a = &self.animals[i];
         if h.rush {
             // After whichever of them's nearest by now, not over it.
-            let family = self.peeks.iter().filter(|o| o.group == p.group);
+            let family = self.group_of(&p);
             let off = |o: &&Peek| o.at.distance_squared(a.at);
             let near = family.min_by(|x, y| off(x).total_cmp(&off(y)));
             p = near.copied().unwrap_or(p);

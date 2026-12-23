@@ -129,7 +129,7 @@ fn a_tamed_cat_is_there_when_the_world_is_opened_again() {
     let yours = |end: &ClientEnd| {
         std::iter::from_fn(|| end.try_recv().ok().flatten())
             .filter_map(|m| match m {
-                ServerMsg::Animals { here, .. } => Some(here),
+                ServerMsg::Animals(news) => Some(news.here),
                 _ => None,
             })
             .flatten()

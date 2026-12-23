@@ -11,6 +11,8 @@ use super::*;
 /// How long (ticks) after being paired a duck has a brood, and how long
 /// until that's grown.
 const BROOD_AFTER: u64 = 90 * 30;
+/// How many look about for another at a time.
+const SUITORS: usize = 32;
 const GROWN_AFTER: u64 = 12 * 60 * 30;
 
 impl Fauna {
@@ -33,7 +35,9 @@ impl Fauna {
                 (!a.young && g.alarm.is_none()).then_some((*id, a.variant, a.at))
             })
             .collect();
-        for (k, &(id, sex, at)) in single.iter().enumerate() {
+        // (Only so many of them each time, if there's a crowd.)
+        let first = (now.tick / 30) as usize * SUITORS % single.len().max(1);
+        for (k, &(id, sex, at)) in single.iter().enumerate().skip(first).take(SUITORS) {
             let other = (single[k + 1..].iter())
                 .filter(|o| o.1 != sex && o.2.distance(at) < 2500.0)
                 .min_by_key(|o| o.2.distance(at) as i64);
@@ -70,7 +74,8 @@ impl Fauna {
                 let i = self.slots[&who];
                 let sex = self.rng.below(2) as u8;
                 let a = &mut self.animals[i];
-                (a.young, a.variant, a.rev) = (false, sex, a.rev.wrapping_add(1));
+                self.changes += 1;
+                (a.young, a.variant, a.rev) = (false, sex, self.changes);
                 let own = self.new_group(now, Species::Duck, at);
                 let g = self.groups.get_mut(&id).expect("listed");
                 g.members.retain(|&m| m != who);

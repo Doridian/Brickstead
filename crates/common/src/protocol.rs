@@ -573,15 +573,8 @@ pub enum ServerMsg {
     /// moving through it, things falling in), for its own wave patch
     /// (`waves.rs`).
     Waves(Vec<Push>),
-    /// The animals (§15) near the client: those come into sight or
-    /// changed, those gone, and where those that moved are now, from
-    /// `from`.
-    Animals {
-        from: [i64; 3],
-        here: Vec<crate::fauna::Info>,
-        gone: Vec<u16>,
-        moves: Vec<crate::fauna::Move>,
-    },
+    /// What's new of the animals (§15) near the client.
+    Animals(crate::fauna::News),
     /// An animal has given the player a shove: how fast that sends them off
     /// (units per second). Where they are is their client's business, so
     /// it's for that to have them go no further than bricks let them, and

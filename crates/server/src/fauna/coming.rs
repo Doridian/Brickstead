@@ -435,7 +435,7 @@ impl Fauna {
         let hardy = superbrick_worldgen::weather::snow(now.seed, home, None) > 0.5;
         self.groups.insert(
             self.next_group,
-            Group {
+            Box::new(Group {
                 species,
                 members: Vec::new(),
                 home,
@@ -454,7 +454,7 @@ impl Fauna {
                 calm_until: 0,
                 stared: 0,
                 treat: None,
-            },
+            }),
         );
         self.next_group
     }
@@ -511,6 +511,8 @@ impl Fauna {
             side: if id.is_multiple_of(2) { 1.0 } else { -1.0 },
             way: Vec::new(),
             stuck: 0,
+            went_at: now.tick,
+            rests: None,
             // (Looked at as soon as it's there.)
             fit: (Fit::unknown(), Act::Fly),
             wedged: (0, at),
@@ -532,6 +534,7 @@ impl Fauna {
             pet: None,
             rev: 0,
             far: false,
+            rough: false,
         });
         Some(id)
     }
@@ -543,9 +546,10 @@ impl Fauna {
         if self.animals.len() == before {
             return;
         }
-        self.slots = (self.animals.iter().enumerate())
-            .map(|(i, a)| (a.id, i))
-            .collect();
+        self.leavings += 1;
+        self.slots.clear();
+        self.slots
+            .extend(self.animals.iter().enumerate().map(|(i, a)| (a.id, i)));
         let slots = &self.slots;
         self.groups.retain(|_, g| {
             g.members.retain(|m| slots.contains_key(m));
@@ -570,12 +574,14 @@ impl Fauna {
         let near = |p: DVec3, far: f64| {
             (self.watchers.iter()).any(|w| w.feet.distance_squared(p) < far * far)
         };
+        let crowding = crowding(self.animals.len());
         let mut kept: HashSet<u16> = HashSet::new();
         for a in &mut self.animals {
             if near(a.at, GONE) && self.map.at(a.at).is_some() {
                 kept.insert(a.group);
             }
-            a.far = !near(a.at, 2600.0);
+            a.far = !near(a.at, FAR);
+            a.rough = !near(a.at, FAR / crowding);
         }
         let map = &self.map;
         let lost = |a: &Animal| match &a.pet {

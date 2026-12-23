@@ -6,12 +6,13 @@
 //! (`Finder`) is one search at a time for all of them, `NODES` steps of it
 //! a tick, whatever's asked for: that's the most it can cost.
 
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::BinaryHeap;
 
 use glam::{DVec3, I64Vec3, IVec2, IVec3};
 use superbrick_common::fauna::Traits;
 use superbrick_common::lattice::{SECTION_SIZE, SectionPos};
 use superbrick_common::layer::{Slab, slab};
+use superbrick_common::quick;
 
 use crate::ground::{NONE, Tile};
 
@@ -46,7 +47,7 @@ impl Spot {
 /// The land near players, a tile per column.
 #[derive(Default)]
 pub struct Map {
-    pub tiles: HashMap<Slab, Tile>,
+    pub tiles: quick::Map<Slab, Tile>,
 }
 
 /// The part of the map (x, y, z) is on.
@@ -56,7 +57,8 @@ pub fn tile_of(p: DVec3) -> Slab {
 
 /// What `tile` has (x, z) units from its corner.
 fn spot(tile: &Tile, x: f64, z: f64) -> Option<Spot> {
-    let c = tile.cell((x / STUD) as usize, (z / STUD) as usize);
+    let (x, z) = stud(x, z);
+    let c = tile.cell(x, z);
     let y = |v: i16| (tile.base + v as i64) as f64;
     (c.ground != NONE).then(|| Spot {
         ground: y(c.ground),
@@ -80,6 +82,11 @@ pub struct Look<'a> {
     last: std::cell::Cell<Option<([f64; 2], &'a Tile)>>,
 }
 
+/// Where in its tile's cells (x, z) units from its corner is.
+fn stud(x: f64, z: f64) -> (usize, usize) {
+    ((x / STUD) as usize, (z / STUD) as usize)
+}
+
 impl<'a> Look<'a> {
     pub fn new(map: &'a Map, y: f64) -> Self {
         let last = std::cell::Cell::new(None);
@@ -87,17 +94,33 @@ impl<'a> Look<'a> {
     }
 
     pub fn at(&self, p: DVec3) -> Option<Spot> {
+        let (tile, x, z) = self.tile(p)?;
+        spot(tile, x, z)
+    }
+
+    /// Only how high the ground is: what's asked most, and the quicker for
+    /// it.
+    pub fn ground(&self, p: DVec3) -> Option<f64> {
+        let (tile, x, z) = self.tile(p)?;
+        let (x, z) = stud(x, z);
+        let ground = tile.cell(x, z).ground;
+        (ground != NONE).then(|| (tile.base + ground as i64) as f64)
+    }
+
+    /// The tile `p` is on, and how far from its corner.
+    #[inline]
+    fn tile(&self, p: DVec3) -> Option<(&'a Tile, f64, f64)> {
         const SIDE: f64 = SECTION_SIZE as f64;
         if let Some(([x, z], tile)) = self.last.get()
             && (0.0..SIDE).contains(&(p.x - x))
             && (0.0..SIDE).contains(&(p.z - z))
         {
-            return spot(tile, p.x - x, p.z - z);
+            return Some((tile, p.x - x, p.z - z));
         }
         let tile = self.map.tiles.get(&tile_of(p.with_y(self.y)))?;
         let corner = |v: f64| (v / SIDE).floor() * SIDE;
         self.last.set(Some(([corner(p.x), corner(p.z)], tile)));
-        spot(tile, within(p.x), within(p.z))
+        Some((tile, within(p.x), within(p.z)))
     }
 }
 
@@ -276,7 +299,7 @@ struct Search {
     /// Best guess of the whole way's length first; then the way so far.
     open: BinaryHeap<(std::cmp::Reverse<u32>, u32, [i32; 2])>,
     /// Where each was come to from, and how far it is.
-    seen: HashMap<[i32; 2], ([i32; 2], u32)>,
+    seen: quick::Map<[i32; 2], ([i32; 2], u32)>,
     /// The nearest it's come.
     near: (u32, [i32; 2]),
     y: f64,
@@ -328,7 +351,7 @@ impl Finder {
             from: a,
             to: b,
             open: [(std::cmp::Reverse(far), 0, start)].into(),
-            seen: [(start, (start, 0))].into(),
+            seen: [(start, (start, 0))].into_iter().collect(),
             near: (far, start),
             y: from.y,
             steps: 0,

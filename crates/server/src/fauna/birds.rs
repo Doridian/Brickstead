@@ -58,9 +58,9 @@ impl Fauna {
                 let p = g.goal + self.rng.way() * self.rng.range(8.0, 90.0);
                 if let Some(s) = self.map.at(p) {
                     let y = if high { s.top } else { s.ground };
-                    let room = !self.peeks.iter().any(|o| {
-                        o.species == self.animals[i].species && o.at.distance(p.with_y(y)) < 11.0
-                    });
+                    let room = (self.peeks.near(self.animals[i].species, p.with_y(y), 11.0))
+                        .next()
+                        .is_none();
                     if (y - g.goal.y).abs() < 28.0 && s.depth() <= 0.0 && room {
                         to = Some(p.with_y(y));
                         break;
@@ -68,7 +68,7 @@ impl Fauna {
                 }
             }
             // One's a crowd on a lamp post: there's another near by.
-            let taken = |p: DVec3| self.peeks.iter().any(|o| o.at.distance(p) < 11.0);
+            let taken = |p: DVec3| self.peeks.near_any(p, 11.0).next().is_some();
             if to.is_none() && self.animals[i].species == Species::Crow && taken(g.goal) {
                 to = self.lookout(g.goal, (15.0, 420.0));
             }

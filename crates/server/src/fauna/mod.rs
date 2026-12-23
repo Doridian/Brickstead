@@ -11,12 +11,13 @@
 //! `ground.rs`), made on other threads. Players are told where those near
 //! them are, less often the further off.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use glam::{DVec3, IVec2};
 use superbrick_common::fauna::{Act, Species};
 use superbrick_common::layer::{Layer, Slab};
 use superbrick_common::protocol::{PlayerId, Posture};
+use superbrick_common::quick;
 
 use crate::ground::Tile;
 
@@ -24,6 +25,7 @@ mod beasts;
 mod birds;
 mod body;
 mod coming;
+mod crowd;
 mod doings;
 mod ducks;
 mod gulls;
@@ -39,6 +41,7 @@ mod way;
 
 use crate::TICK_HZ;
 use body::Fit;
+use crowd::{Crowd, Peek};
 use manners::Charge;
 use needs::Needs;
 use pets::{PETS_MAGIC, SavedPet};
@@ -63,6 +66,17 @@ pub struct Limits {
 /// They stop coming by themselves at this many round a player: ducklings
 /// and such want room, too.
 const ENOUGH: usize = 48;
+
+/// Those further (units) from every player than this don't do things so
+/// often.
+const FAR: f64 = 2600.0;
+
+/// How much less (at least 1) of everything each of `many` animals gets,
+/// for there being so many: near by is that much nearer. So it costs more
+/// to have more of them about, but not in proportion.
+fn crowding(many: usize) -> f64 {
+    (many as f64 / 800.0).sqrt().clamp(1.0, 4.0)
+}
 
 /// The map reaches this many columns round each player, and is let go of
 /// past this many.
@@ -220,6 +234,11 @@ pub struct Animal {
     way: Vec<DVec3>,
     /// How long it's got nowhere (ticks).
     stuck: u32,
+    /// When it last got on (a tick).
+    went_at: u64,
+    /// Come to rest, doing that and facing that way: there's nothing to it
+    /// until it does something else.
+    rests: Option<(Act, f64)>,
     /// How its body fits where it is, and the pose that's for.
     fit: (Fit, Act),
     /// How long its body's been in its way (ticks) and from where it hasn't
@@ -254,10 +273,14 @@ pub struct Animal {
     /// When it was last fed, if it has been.
     fed: Option<u64>,
     pub pet: Option<Pet>,
-    /// Goes up when what players know of it (`Info`) changes.
-    rev: u8,
-    /// Far from everyone: it thinks and moves seldom.
+    /// Which change (`Fauna::changes`) the last in what players know of it
+    /// (`Info`) was.
+    rev: u32,
+    /// Far from everyone: it thinks seldom.
     far: bool,
+    /// Far enough, for how many there are, to move only every third tick
+    /// and not to mind its body.
+    rough: bool,
 }
 
 /// What a group's about.
@@ -321,21 +344,6 @@ struct Hunt {
     until: u64,
 }
 
-/// An animal as the others see it.
-#[derive(Clone, Copy)]
-struct Peek {
-    id: u16,
-    species: Species,
-    young: bool,
-    at: DVec3,
-    yaw: f64,
-    speed: f64,
-    act: Act,
-    group: u16,
-    mode: Mode,
-    pet: bool,
-}
-
 pub struct Fauna {
     /// Whether there are any animals (not without threads to look over the
     /// land).
@@ -349,8 +357,8 @@ pub struct Fauna {
     asking: HashSet<Slab>,
     pub animals: Vec<Animal>,
     /// Where each is in `animals`.
-    slots: HashMap<u16, usize>,
-    pub groups: BTreeMap<u16, Group>,
+    slots: quick::Map<u16, usize>,
+    pub groups: quick::Map<u16, Box<Group>>,
     next_id: u16,
     next_group: u16,
     finder: Finder,
@@ -360,8 +368,11 @@ pub struct Fauna {
     /// `pets.bin` as last saved.
     saved: Vec<u8>,
     told: HashMap<u32, Told>,
+    changes: u32,
+    /// Goes up when any go.
+    leavings: u32,
     rng: Rng,
-    peeks: Vec<Peek>,
+    peeks: Crowd,
     /// Blows not told of yet: whose client, and how they're pushed.
     shoves: Vec<(u32, DVec3)>,
 }
@@ -390,8 +401,8 @@ impl Fauna {
             stale: HashMap::new(),
             asking: HashSet::new(),
             animals: Vec::new(),
-            slots: HashMap::new(),
-            groups: BTreeMap::new(),
+            slots: Default::default(),
+            groups: Default::default(),
             next_id: 0,
             next_group: 0,
             finder: Finder::default(),
@@ -399,8 +410,10 @@ impl Fauna {
             away,
             saved: pets.unwrap_or_default(),
             told: HashMap::new(),
+            changes: 0,
+            leavings: 0,
             rng: Rng::new(seed ^ 0xfa_0a),
-            peeks: Vec::new(),
+            peeks: Crowd::default(),
             shoves: Vec::new(),
         }
     }
@@ -462,19 +475,7 @@ impl Fauna {
         if now.tick.is_multiple_of(30) {
             self.thin_out();
         }
-        self.peeks.clear();
-        self.peeks.extend(self.animals.iter().map(|a| Peek {
-            id: a.id,
-            species: a.species,
-            young: a.young,
-            at: a.at,
-            yaw: a.yaw,
-            speed: a.speed,
-            act: a.act,
-            group: a.group,
-            mode: a.mode,
-            pet: a.pet.is_some(),
-        }));
+        self.peeks.look(&self.animals);
         self.groups_think(now);
         self.think(now);
         if let Some((who, way)) = self.finder.step(&self.map)
@@ -483,13 +484,8 @@ impl Fauna {
             self.animals[i].way = way;
             self.animals[i].stuck = 0;
         }
-        for (i, a) in self.animals.iter_mut().enumerate() {
-            // Those far off go three ticks' way every third.
-            if !a.far {
-                a.advance(&self.map, 1.0 / TICK_HZ as f64, now.tick);
-            } else if (now.tick + i as u64).is_multiple_of(3) {
-                a.advance(&self.map, 3.0 / TICK_HZ as f64, now.tick);
-            }
+        for a in &mut self.animals {
+            a.advance(&self.map, now.tick);
         }
     }
 

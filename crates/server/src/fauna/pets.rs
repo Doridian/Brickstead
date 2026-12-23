@@ -97,7 +97,8 @@ impl Fauna {
                 return Some(format!("{name} is somebody else's"));
             }
             p.stay = !p.stay;
-            a.rev = a.rev.wrapping_add(1);
+            self.changes += 1;
+            a.rev = self.changes;
             (a.aim, a.until, a.think_at) = (None, 0, now.tick);
             a.way.clear();
             return Some(if a.pet.as_ref().is_some_and(|p| p.stay) {
@@ -162,7 +163,8 @@ impl Fauna {
             stay: false,
             name: None,
         });
-        a.rev = a.rev.wrapping_add(1);
+        self.changes += 1;
+        a.rev = self.changes;
         let (id, group) = (a.id, std::mem::take(&mut a.group));
         a.rank = 0;
         if let Some(g) = self.groups.get_mut(&group) {
@@ -209,7 +211,8 @@ impl Fauna {
             let mut n = 0;
             for a in self.animals.iter_mut().filter(|a| mine(a)) {
                 a.pet.as_mut().expect("mine").stay = false;
-                a.rev = a.rev.wrapping_add(1);
+                self.changes += 1;
+                a.rev = self.changes;
                 n += 1;
             }
             for p in self.away.iter_mut().filter(|p| p.owner == w.player) {
@@ -227,19 +230,22 @@ impl Fauna {
             ("name", Some(_)) => {
                 let name: String = args[1..].join(" ").chars().take(20).collect();
                 a.pet.as_mut().expect("mine").name = Some(name.clone());
-                a.rev = a.rev.wrapping_add(1);
+                self.changes += 1;
+                a.rev = self.changes;
                 format!("{title} is called {name} now")
             }
             ("stay", _) => {
                 a.pet.as_mut().expect("mine").stay = true;
-                a.rev = a.rev.wrapping_add(1);
+                self.changes += 1;
+                a.rev = self.changes;
                 a.aim = None;
                 format!("{title} waits here")
             }
             ("free", _) => {
                 a.pet = None;
                 a.trust = None;
-                a.rev = a.rev.wrapping_add(1);
+                self.changes += 1;
+                a.rev = self.changes;
                 let (id, species, at) = (a.id, a.species, a.at);
                 let now = Now {
                     tick: 0,
@@ -268,8 +274,7 @@ impl Fauna {
         }
         let Some(p) = a.pet.clone() else { return };
         // Whatever it's been told, not next to a skunk.
-        let skunk = (self.peeks.iter())
-            .find(|o| o.species == Species::Skunk && !o.pet && o.at.distance(at) < 170.0);
+        let skunk = (self.peeks.near(Species::Skunk, at, 170.0)).find(|o| !o.pet);
         if let Some(from) = skunk.map(|o| o.at).filter(|_| !flies) {
             let away = (at - from).with_y(0.0).normalize_or(DVec3::X);
             let a = &mut self.animals[i];

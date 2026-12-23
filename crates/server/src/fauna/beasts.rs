@@ -274,7 +274,7 @@ impl Fauna {
         let t = species.traits();
         // Cubs and kits play whenever they can, and are hungry in between.
         if young && species != Deer && (now.tick / 500 + a.group as u64).is_multiple_of(2) {
-            let first = self.peeks.iter().find(|p| p.group == a.group && !p.young);
+            let first = self.peers(&g.members).find(|p| !p.young);
             if first.is_some_and(|p| p.at.distance(at) > 150.0) {
                 self.trail(i, g);
             } else {

@@ -2,6 +2,7 @@ use glam::I64Vec3;
 
 use super::way::tests::land;
 use super::*;
+use superbrick_common::fauna::{Known, News};
 use superbrick_common::protocol::ServerMsg;
 
 mod beasts;
@@ -139,6 +140,7 @@ fn everyone_is_told_of_the_same_animals() {
         DVec3::new(-900.0, 50.0, 700.0),
     ];
     let mut known: [HashMap<u16, DVec3>; 2] = Default::default();
+    let mut told: [Known; 2] = Default::default();
     let mut bytes = 0;
     for t in 0..900 {
         s.step();
@@ -149,22 +151,18 @@ fn everyone_is_told_of_the_same_animals() {
             let msg = s.f.tell(k as u32 + 1, [k as u8; 16], *eye, s.now.tick);
             let Some(msg) = msg else { continue };
             bytes += superbrick_common::protocol::to_wire(&msg).len();
-            let ServerMsg::Animals {
-                from,
-                here,
-                gone,
-                moves,
-            } = msg
-            else {
+            let ServerMsg::Animals(news) = msg else {
                 unreachable!()
             };
-            for i in &here {
+            let (moves, sense) = told[k].read(&news);
+            assert!(sense);
+            for i in &news.here {
                 known[k].entry(i.id).or_insert(DVec3::NAN);
             }
-            for m in moves {
-                *known[k].get_mut(&m.id).expect("told of first") = m.place(from.into());
+            for (id, to) in moves {
+                *known[k].get_mut(&id).expect("told of first") = to.at();
             }
-            for g in gone {
+            for g in news.gone {
                 known[k].remove(&g);
             }
         }
@@ -176,12 +174,12 @@ fn everyone_is_told_of_the_same_animals() {
         }
     }
     // Half a minute of a herd, to two players.
-    assert!(bytes < 40_000, "{bytes}");
+    assert!(bytes < 16_000, "{bytes}");
     // Gone from the world, they're gone for both.
     s.f.remove(|_| true);
     for (k, eye) in eyes.iter().enumerate() {
         let told = s.f.tell(k as u32 + 1, [k as u8; 16], *eye, 3);
-        let Some(ServerMsg::Animals { gone, .. }) = told else {
+        let Some(ServerMsg::Animals(News { gone, .. })) = told else {
             panic!()
         };
         assert_eq!(gone.len(), known[k].len());

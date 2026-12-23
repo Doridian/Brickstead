@@ -11,7 +11,7 @@
 use glam::DVec3;
 use superbrick_common::fauna::{Act, Species};
 
-use super::manners::{Foe, avoids};
+use super::manners::Foe;
 use super::way::{ahead, towards};
 use super::{Animal, Fauna, Group, Mode, Mood, Now, Peek, Rng, Watcher, medium};
 
@@ -68,10 +68,6 @@ pub(super) fn manner(w: &Watcher, at: DVec3) -> f64 {
 /// How far off a fox by itself barks at someone.
 const BARKS: f64 = 2200.0;
 
-/// Nobody's afraid of another animal further off than this (units): the
-/// most `hunts` and `avoids` say.
-const FEARS: f64 = 900.0;
-
 /// Who hunts whom (nobody's ever caught), and how near `prey` lets one.
 pub(super) fn hunts(hunter: Species, prey: Species) -> f64 {
     use Species::*;
@@ -89,16 +85,6 @@ pub(super) fn hunts(hunter: Species, prey: Species) -> f64 {
         (Cat, Butterfly) => 40.0,
         (Bear, Fish) => 90.0,
         _ => 0.0,
-    }
-}
-
-/// How much of that's left when the hunter's doing `act`: one creeping up
-/// isn't noticed so soon, and one asleep is no danger.
-fn noticed(act: Act) -> f64 {
-    match act {
-        Act::Stalk => 0.4,
-        Act::Sleep | Act::Sit | Act::Huddle => 0.35,
-        _ => 1.0,
     }
 }
 
@@ -370,18 +356,10 @@ impl Fauna {
                     watched = Some(watched.map_or(d, |v: f64| v.min(d)));
                 }
             }
-            for p in &self.peeks {
-                // (Most are nowhere near.)
-                if p.at.distance_squared(a.at) > FEARS * FEARS {
-                    continue;
-                }
-                let far = (hunts(p.species, g.species) * noticed(p.act))
-                    .max(avoids(g.species, p.species));
-                if far > 0.0 && !p.pet && p.at.distance_squared(a.at) < far * far {
-                    let d = p.at.distance(a.at);
-                    if threat.is_none_or(|t| d < t.1) {
-                        threat = Some((p.at, d, Foe::Animal(p.id)));
-                    }
+            for p in self.peeks.feared(g.species, a.at) {
+                let d = p.at.distance(a.at);
+                if threat.is_none_or(|t| d < t.1) {
+                    threat = Some((p.at, d, Foe::Animal(p.id)));
                 }
             }
         }
@@ -564,6 +542,11 @@ impl Fauna {
     pub(super) fn before(&self, g: &Group, rank: u8) -> Option<Peek> {
         let m = g.members.get((rank as usize).checked_sub(1)?)?;
         self.peeks.get(*self.slots.get(m)?).copied()
+    }
+
+    /// How those of `members` that there are were when the tick began.
+    pub(super) fn peers(&self, members: &[u16]) -> impl Iterator<Item = &Peek> {
+        (members.iter()).filter_map(|m| self.peeks.get(*self.slots.get(m)?))
     }
 
     fn think_one(&mut self, i: usize, g: &Group, now: Now) {

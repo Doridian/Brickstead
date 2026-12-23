@@ -43,16 +43,16 @@ impl Fit {
 }
 
 /// How high the ground is under its front feet and its hind ones, `legs`
-/// before and behind it, if that's a step or two off; and under itself.
-fn feet(look: &Look, legs: f64, m: &Medium, at: DVec3, yaw: f64) -> Option<(f64, f64, f64)> {
+/// before and behind it along `dir`, if that's a step or two off; and under itself.
+fn feet(look: &Look, legs: f64, m: &Medium, at: DVec3, dir: DVec3) -> Option<(f64, f64, f64)> {
     let Medium::Land { up, down, .. } = *m else {
         return None;
     };
-    let here = look.at(at)?.ground;
+    let here = look.ground(at)?;
     let foot = |s: f64| {
         let mut was = here;
         for s in [0.5 * s, s] {
-            let g = look.at(at + ahead(yaw) * s).map_or(here, |g| g.ground);
+            let g = look.ground(at + dir * s).unwrap_or(here);
             if g - was > up || was - g > down {
                 return here;
             }
@@ -65,7 +65,7 @@ fn feet(look: &Look, legs: f64, m: &Medium, at: DVec3, yaw: f64) -> Option<(f64,
 
 /// Only how it lies along the slope, for those whose body doesn't matter.
 pub fn slope(look: &Look, legs: f64, m: &Medium, at: DVec3, yaw: f64) -> Option<Fit> {
-    let (front, back, here) = feet(look, legs, m, at, yaw)?;
+    let (front, back, here) = feet(look, legs, m, at, ahead(yaw))?;
     let slope = ((front - back) / (2.0 * legs)).clamp(-STEEP, STEEP);
     Some(Fit {
         y: (0.5 * (front + back)).clamp(here - 8.0, here + 8.0),
@@ -81,8 +81,8 @@ pub fn fit(look: &Look, body: &Body, m: &Medium, at: DVec3, yaw: f64) -> Option<
     };
     let dir = ahead(yaw);
     let right = DVec3::new(-dir.z, 0.0, dir.x);
-    let (front, back, here) = feet(look, body.legs, m, at, yaw)?;
-    let ground = |s: f64| look.at(at + dir * s).map_or(here, |g| g.ground);
+    let (front, back, here) = feet(look, body.legs, m, at, dir)?;
+    let ground = |s: f64| look.ground(at + dir * s).unwrap_or(here);
     let y = (0.5 * (front + back)).clamp(here - 8.0, here + 8.0);
     let give = body.give();
     let mut out = Fit {
@@ -117,8 +117,8 @@ pub fn fit(look: &Look, body: &Body, m: &Medium, at: DVec3, yaw: f64) -> Option<
     // Something narrow just before its nose.
     let tip = at + dir * body.nose;
     for side in [-0.5, 0.5] {
-        let g = look.at(tip + right * (side * body.brow));
-        if g.is_some_and(|g| g.ground > y + body.nose * least.max(0.0) + give + up) {
+        let g = look.ground(tip + right * (side * body.brow));
+        if g.is_some_and(|g| g > y + body.nose * least.max(0.0) + give + up) {
             out.jam += 1;
             out.away -= dir;
         }
@@ -174,7 +174,7 @@ pub fn roomy(look: &Look, body: &Body, at: DVec3) -> bool {
     (0..16).all(|k| {
         let far = if k % 2 == 0 { 0.95 } else { 0.5 };
         let p = at + ahead(k as f64 * 0.393) * far * body.nose;
-        look.at(p).is_none_or(|s| s.ground <= over)
+        look.ground(p).is_none_or(|g| g <= over)
     })
 }
 
@@ -189,7 +189,7 @@ pub fn hemmed(look: &Look, body: &Body, at: DVec3, yaw: f64) -> bool {
     [-1.0, 1.0].into_iter().all(|side| {
         (1..=4).any(|k| {
             let p = at + right * (side * 0.25 * k as f64 * body.nose);
-            look.at(p).is_some_and(|s| s.ground > over)
+            look.ground(p).is_some_and(|g| g > over)
         })
     })
 }

@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use glam::{DQuat, DVec3};
-use superbrick_common::fauna::{Act, Bond, Info, Move, REACH, Species, told_every};
+use superbrick_common::fauna::{Act, Bond, Info, News, Place, REACH, Species, told_every};
 use superbrick_worldgen::SEA_LEVEL;
 
 use crate::mesh::SectionMesh;
@@ -207,7 +207,6 @@ impl Animals {
     /// from `at` on, all at `act` (SUPERBRICK_ZOO=act, from 0).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn zoo(&mut self, at: DVec3, act: u8, kinds: std::ops::Range<usize>, lean: f64) {
-        let from = at.floor().as_i64vec3();
         let (mut here, mut moves) = (Vec::new(), Vec::new());
         let mut p = DVec3::ZERO;
         for &species in Species::ALL.get(kinds).unwrap_or(&Species::ALL) {
@@ -236,10 +235,10 @@ impl Animals {
                 let to = at + p + DVec3::Y * if fly { 16.0 } else { 0.0 };
                 p.x += wide;
                 let act = Act::ALL[act as usize % Act::ALL.len()];
-                moves.push(Move::new(id, to, from, 2.6, act, false).leaning(lean));
+                moves.push((id, Place::new(to, 2.6, lean, act, false)));
             }
         }
-        self.told(from.to_array(), here, Vec::new(), moves);
+        self.told(News::come(here), moves, at);
     }
 
     pub fn clear(&mut self) {
@@ -250,79 +249,38 @@ impl Animals {
         self.all.is_empty()
     }
 
-    /// What the server says of them.
-    pub fn told(&mut self, from: [i64; 3], here: Vec<Info>, gone: Vec<u16>, moves: Vec<Move>) {
-        for id in gone {
-            self.all.remove(&id);
+    /// What the server says of them, to somebody at `eye`: what's new, and
+    /// where those that moved are now.
+    pub fn told(&mut self, news: News, moves: Vec<(u16, Place)>, eye: DVec3) {
+        for id in &news.gone {
+            self.all.remove(id);
         }
-        let from = glam::I64Vec3::from_array(from);
-        let mut new: HashMap<u16, Info> = here.into_iter().map(|i| (i.id, i)).collect();
-        for m in moves {
-            let (at, yaw) = (m.place(from), m.facing());
-            let info = new.remove(&m.id);
-            let rig =
-                |i: &Info| self.first[&i.species] + models::look(i.species, i.variant, i.young);
-            match self.all.get_mut(&m.id) {
+        let crowd = news.crowd();
+        let rigs = |i: &Info| self.first[&i.species] + models::look(i.species, i.variant, i.young);
+        let mut new: HashMap<u16, Info> = news.here.into_iter().map(|i| (i.id, i)).collect();
+        for (id, to) in moves {
+            let to_now = (to.at(), to.facing(), to.lean());
+            let info = new.remove(&id);
+            match self.all.get_mut(&id) {
                 Some(a) => {
                     if let Some(info) = info {
-                        a.rig = rig(&info);
+                        a.rig = rigs(&info);
                         a.info = info;
                     }
-                    if m.act != a.act {
+                    if to.act != a.act {
                         // (Into the sea, that was.)
                         if a.info.species == Species::Gull && a.act == Act::Pounce {
                             self.heard.push((Sound::GullDive, a.at));
                         }
-                        (a.act, a.acting) = (m.act, 0.0);
+                        (a.act, a.acting) = (to.act, 0.0);
                     }
-                    a.afloat = m.afloat;
-                    // It takes as long as it'll be until the next word,
-                    // and a bit for that to be late.
-                    let far = at.distance(from.as_dvec3());
-                    a.takes = 0.1 * told_every(far) as f64 * 1.2;
-                    a.from = (a.at - DVec3::Y * a.lift, a.yaw, a.lean);
-                    a.to = (at, a.yaw + wrapped(yaw - a.yaw), m.lean());
-                    a.since = 0.0;
-                    if at.distance(a.from.0) > 400.0 {
-                        a.from = a.to;
-                    }
+                    a.afloat = to.afloat;
+                    a.heads_for(to_now, eye, crowd);
                 }
                 None => {
                     let Some(info) = info else { continue };
-                    let rig = rig(&info);
-                    let seed = m.id as f64 * 0.618;
-                    self.all.insert(
-                        m.id,
-                        Animal {
-                            info,
-                            rig,
-                            to: (at, yaw, m.lean()),
-                            from: (at, yaw, m.lean()),
-                            takes: 0.1,
-                            since: 0.0,
-                            act: m.act,
-                            acting: 10.0,
-                            afloat: m.afloat,
-                            at,
-                            yaw,
-                            lean: m.lean(),
-                            speed: 0.0,
-                            climb: 0.0,
-                            turning: 0.0,
-                            held: Held {
-                                hips: 1.0,
-                                ..Held::default()
-                            },
-                            phase: seed.fract(),
-                            stride: 0.0,
-                            gallop: 0.0,
-                            down: 0.0,
-                            age: 0.0,
-                            time: 10.0 * seed.fract(),
-                            share: (0.0, -1.0),
-                            lift: 0.0,
-                        },
-                    );
+                    let rig = rigs(&info);
+                    self.all.insert(id, Animal::new(info, rig, &to));
                 }
             }
         }
@@ -439,6 +397,56 @@ impl Animals {
 }
 
 impl Animal {
+    fn new(info: Info, rig: usize, place: &Place) -> Self {
+        let seed = info.id as f64 * 0.618;
+        let to = (place.at(), place.facing(), place.lean());
+        Self {
+            info,
+            rig,
+            to,
+            from: to,
+            takes: 0.1,
+            since: 0.0,
+            act: place.act,
+            acting: 10.0,
+            afloat: place.afloat,
+            at: to.0,
+            yaw: to.1,
+            lean: to.2,
+            speed: 0.0,
+            climb: 0.0,
+            turning: 0.0,
+            held: Held {
+                hips: 1.0,
+                ..Held::default()
+            },
+            phase: seed.fract(),
+            stride: 0.0,
+            gallop: 0.0,
+            down: 0.0,
+            age: 0.0,
+            time: 10.0 * seed.fract(),
+            share: (0.0, -1.0),
+            lift: 0.0,
+        }
+    }
+
+    /// It's said to be at `to` (its place, which way it faces and how far
+    /// its nose is up), and goes there from where it's shown.
+    fn heads_for(&mut self, to: (DVec3, f64, f64), eye: DVec3, crowd: f64) {
+        // It takes as long as it'll be until the next word, and a bit for
+        // that to be late. (The server goes by where it last heard the
+        // player was: rather too long than too short.)
+        let far = to.0.distance(eye) + 80.0;
+        self.takes = 0.1 * told_every(far, crowd) as f64 * 1.2;
+        self.from = (self.at - DVec3::Y * self.lift, self.yaw, self.lean);
+        self.to = (to.0, self.yaw + wrapped(to.1 - self.yaw), to.2);
+        self.since = 0.0;
+        if to.0.distance(self.from.0) > 400.0 {
+            self.from = self.to;
+        }
+    }
+
     fn size(&self) -> f64 {
         self.info.species.size(self.info.young)
     }
@@ -1419,10 +1427,9 @@ mod tests {
     use super::*;
 
     fn told(all: &mut Animals, info: &Info, at: DVec3, act: Act, new: bool) {
-        let from = at.floor().as_i64vec3();
         let here = if new { vec![info.clone()] } else { Vec::new() };
-        let m = Move::new(info.id, at, from, 0.0, act, false);
-        all.told(from.to_array(), here, Vec::new(), vec![m]);
+        let m = Place::new(at, 0.0, 0.0, act, false);
+        all.told(News::come(here), vec![(info.id, m)], at);
     }
 
     fn info(species: Species, variant: u8, young: bool) -> Info {
@@ -1489,15 +1496,48 @@ mod tests {
         assert!(a.speed < 5.0);
     }
 
+    /// In a crowd those further off are told of rarely, and glide all the
+    /// same: no faster nor slower than they go, and without a jump.
+    #[test]
+    fn those_rarely_told_of_go_evenly() {
+        for (far, crowd) in [(300.0, 1.0), (2500.0, 1.0), (1000.0, 4.0), (4000.0, 4.0)] {
+            let (mut all, _) = Animals::new(0);
+            let eye = DVec3::X * far;
+            let every = told_every(far, crowd) as usize;
+            let mut was = DVec3::ZERO;
+            for frame in 0..60 * 12 {
+                if frame % (6 * every) == 0 {
+                    // Round in a wide circle, 60 units a second.
+                    let turn = frame as f64 / 60.0 * 0.3;
+                    let at = DVec3::new(200.0 * turn.sin(), 0.0, 200.0 * turn.cos());
+                    let mut news = News::default();
+                    if frame == 0 {
+                        news = News::come(vec![info(Species::Wolf, 0, false)]);
+                    }
+                    news.set_crowd(crowd);
+                    let place = Place::new(at, turn, 0.0, Act::Idle, false);
+                    all.told(news, vec![(1, place)], eye);
+                }
+                all.step(1.0 / 60.0, eye, None);
+                let at = all.all[&1].at;
+                let speed = at.distance(was) * 60.0;
+                was = at;
+                if frame > 60 * 5 {
+                    assert!((45.0..70.0).contains(&speed), "{far} off: {speed}");
+                }
+            }
+        }
+    }
+
     /// Told that it leans, up a slope, it's the head that goes up.
     #[test]
     fn going_uphill_their_heads_are_higher() {
         let (mut all, _) = Animals::new(0);
         let high = |all: &mut Animals, lean: f64| {
             all.clear();
-            let m = Move::new(1, DVec3::ZERO, glam::I64Vec3::ZERO, 1.0, Act::Idle, false);
+            let m = Place::new(DVec3::ZERO, 1.0, lean, Act::Idle, false);
             let here = vec![info(Species::Bear, 0, false)];
-            all.told([0; 3], here, Vec::new(), vec![m.leaning(lean)]);
+            all.told(News::come(here), vec![(1, m)], DVec3::ZERO);
             all.step(1.0 / 30.0, DVec3::ZERO, None);
             let rig = &all.rigs[all.all[&1].rig];
             let head = rig.parts.iter().position(|p| p.0 == Role::Head).unwrap();
@@ -1522,9 +1562,9 @@ mod tests {
         let kinds = Species::ALL.into_iter().filter(|s| s.legs(false).is_some());
         for (species, lean) in kinds.flat_map(|s| [-0.7, -0.35, 0.35, 0.7].map(|l| (s, l))) {
             all.clear();
-            let m = Move::new(1, DVec3::ZERO, glam::I64Vec3::ZERO, 0.0, Act::Idle, false);
+            let m = Place::new(DVec3::ZERO, 0.0, lean, Act::Idle, false);
             let here = vec![info(species, 0, false)];
-            all.told([0; 3], here, Vec::new(), vec![m.leaning(lean)]);
+            all.told(News::come(here), vec![(1, m)], DVec3::ZERO);
             for _ in 0..60 {
                 all.step(1.0 / 30.0, DVec3::ZERO, None);
             }
@@ -1539,7 +1579,7 @@ mod tests {
                     let c = [c, c >> 10, c >> 20].map(|c| (c & 1023) as f64);
                     let p = at + rot * DVec3::from_array(c) * (size * crate::avatar::SCALE) as f64;
                     // (It faces -Z, up the slope or down it.)
-                    p.y + p.z * m.leaning(lean).lean().tan()
+                    p.y + p.z * m.lean().tan()
                 });
                 let low = over.fold(f64::MAX, f64::min);
                 // (The edge of a flat paw is in a steep slope a little.)

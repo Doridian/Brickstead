@@ -31,13 +31,10 @@ const REPORT_INTERVAL: Duration = Duration::from_millis(100);
 /// How quickly drawn players catch up with reported positions, per second.
 const PLAYER_EASE: f64 = 12.0;
 
-/// Of the animals, from the server: from where moves are, those come or
-/// changed, those gone, and moves (`ServerMsg::Animals`).
+/// Of the animals, from the server, and where those that moved are now.
 pub type AnimalNews = (
-    [i64; 3],
-    Vec<superbrick_common::fauna::Info>,
-    Vec<u16>,
-    Vec<superbrick_common::fauna::Move>,
+    superbrick_common::fauna::News,
+    Vec<(u16, superbrick_common::fauna::Place)>,
 );
 
 pub struct Session {
@@ -101,6 +98,8 @@ pub struct Session {
     waves: Vec<superbrick_common::protocol::Push>,
     /// What the server's said of the animals, till it's taken.
     animals: Vec<AnimalNews>,
+    /// Where it said they were (what it says next goes by that).
+    animals_known: superbrick_common::fauna::Known,
     /// How an animal's just shoved us, till it's taken.
     shove: Option<DVec3>,
     /// The vehicle we're driving, if any.
@@ -258,6 +257,7 @@ impl Session {
             chat: Vec::new(),
             waves: Vec::new(),
             animals: Vec::new(),
+            animals_known: Default::default(),
             shove: None,
             riding: None,
             seed: None,
@@ -522,18 +522,17 @@ impl Session {
                 }
                 ServerMsg::Riding(ride) => self.riding = ride,
                 ServerMsg::Shove(v) => self.shove = Some(glam::Vec3::from_array(v).as_dvec3()),
-                ServerMsg::Animals {
-                    from,
-                    here,
-                    gone,
-                    moves,
-                } => {
+                ServerMsg::Animals(news) => {
+                    let (moves, sense) = self.animals_known.read(&news);
+                    if !sense {
+                        log::error!("animals' moves that make no sense");
+                    }
                     // (Nobody's drawing: as with waves. What's missed then
                     // is moves of animals not known, which is no harm.)
                     if self.animals.len() > 1 << 12 {
                         self.animals.clear();
                     }
-                    self.animals.push((from, here, gone, moves));
+                    self.animals.push((news, moves));
                 }
                 ServerMsg::Players(list) => {
                     let old = std::mem::take(&mut self.players);

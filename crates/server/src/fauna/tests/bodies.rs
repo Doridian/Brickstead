@@ -103,7 +103,7 @@ fn they_lean_with_the_slope_they_are_on() {
             let b = &mut s.f.animals[a.1];
             (b.aim, b.pace) = (Some(DVec3::Z * -1300.0), species.traits().walk);
             let was = b.lean;
-            b.advance(&s.f.map, 1.0 / 30.0, tick);
+            b.advance(&s.f.map, tick);
             assert!((b.lean - was).abs() < 0.22, "{species:?} jerks");
             match -b.at.z as i64 {
                 60..340 => up.push(b.lean),
@@ -129,7 +129,7 @@ fn they_lean_with_the_slope_they_are_on() {
             let s = &mut a.0;
             let b = &mut s.f.animals[a.1];
             (b.aim, b.pace) = (Some(DVec3::Z * -900.0), species.traits().walk);
-            b.advance(&s.f.map, 1.0 / 30.0, tick);
+            b.advance(&s.f.map, tick);
             assert!(b.lean.abs() < 0.45, "{species:?} {}", b.lean);
         }
     }
@@ -168,7 +168,7 @@ fn sent(map: Map, species: Species, from: DVec3, to: DVec3) -> Option<(f64, f64)
             s.f.animals[i].way = way;
         }
         let a = &mut s.f.animals[i];
-        a.advance(&s.f.map, 1.0 / 30.0, tick);
+        a.advance(&s.f.map, tick);
         worst = worst.max(sunk(&s.f.map, a));
     }
     None

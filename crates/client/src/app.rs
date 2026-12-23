@@ -2515,8 +2515,8 @@ impl App {
             })
             .map(|p| p.0)
             .collect();
-        for (from, here, gone, moves) in self.session.take_animals() {
-            self.animals.told(from, here, gone, moves);
+        for (news, moves) in self.session.take_animals() {
+            self.animals.told(news, moves, self.camera.pos);
         }
         #[cfg(not(target_arch = "wasm32"))]
         if self.animals.is_empty()

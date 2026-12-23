@@ -18,16 +18,20 @@ fn wolves_go_together_and_keep_off_people() {
     }
     assert!(apart * 20 < ticks, "apart {apart} of {ticks}");
     assert!(howls > 0, "never howled");
-    // Someone walks right up to them, wherever they go.
-    for _ in 0..30 * 40 {
+    let mut near = f64::MAX;
+    // Someone walks right up to them, wherever they go. (Not so far that
+    // they come to the edge of the land there is.)
+    for _ in 0..30 * 20 {
         let to = middle(&s.of(g));
         s.feet += (to - s.feet).with_y(0.0).normalize() * 140.0 / 30.0;
         s.step();
+        near = near.min(middle(&s.of(g)).distance(s.feet));
         for a in s.of(g) {
             // They may make as if to, but never come at anyone.
             assert!(a.at.distance(s.feet) > 40.0);
         }
     }
+    assert!(near < 900.0, "{near}");
     assert!(s.blows.is_empty());
 }
 

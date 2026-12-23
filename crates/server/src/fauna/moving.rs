@@ -6,19 +6,28 @@ use superbrick_common::fauna::{Act, Body, Species};
 
 use super::body::{self, Fit};
 use super::way::{self, Look, Map, Medium};
-use super::{Animal, Mode, medium};
+use super::{Animal, Mode, TICK_HZ, medium};
 
 impl Animal {
-    /// Get on with where it's going, `dt` seconds.
-    pub(super) fn advance(&mut self, map: &Map, dt: f64, tick: u64) {
+    /// Get on with where it's going. Those far off do that every third
+    /// tick, three ticks' way. (Nobody's told of anyone more often.)
+    pub(super) fn advance(&mut self, map: &Map, tick: u64) {
+        let every = if self.rough { 3 } else { 1 };
+        if !(tick + self.id as u64).is_multiple_of(every) {
+            return;
+        }
+        let ticks = tick.saturating_sub(self.went_at).clamp(1, 3) as u32;
+        self.went_at = tick;
+        let dt = ticks as f64 / TICK_HZ as f64;
         match self.mode {
-            Mode::Foot | Mode::Under => self.walk(map, dt, tick),
+            Mode::Foot | Mode::Under => self.walk(map, ticks, tick),
             Mode::Air => self.fly(map, dt),
             Mode::Trunk => self.climb(dt),
         }
     }
 
-    fn walk(&mut self, map: &Map, dt: f64, tick: u64) {
+    fn walk(&mut self, map: &Map, ticks: u32, tick: u64) {
+        let dt = ticks as f64 / TICK_HZ as f64;
         if self.perched {
             // (The ground under it is no matter.)
             (self.at, self.speed, self.afloat) = (self.spot, 0.0, false);
@@ -26,6 +35,11 @@ impl Animal {
             self.yaw += off.clamp(-5.0 * dt, 5.0 * dt);
             return;
         }
+        let looks = (tick + self.id as u64).is_multiple_of(45);
+        if self.rests == Some((self.act, self.course)) && self.aim.is_none() && !looks {
+            return;
+        }
+        self.rests = None;
         let m = medium(self.species);
         let look = Look::new(map, self.at.y);
         let Some(here) = look.at(self.at) else {
@@ -34,7 +48,7 @@ impl Animal {
         let under = self.mode == Mode::Under;
         // (From far off it doesn't show, and once it's nearer it gets itself
         // out of whatever it's in.)
-        let body = self.body().filter(|_| !under && !self.far);
+        let body = self.body().filter(|_| !under && !self.rough);
         let mut want = 0.0;
         // How far it is to where it's going.
         let mut left = f64::MAX;
@@ -56,7 +70,7 @@ impl Animal {
             } else {
                 // Where to put its feet, a few times a second: its nose
                 // gets there first, if it's going that far.
-                if self.far || (tick + self.id as u64).is_multiple_of(3) {
+                if ticks > 1 || (tick + self.id as u64).is_multiple_of(3) {
                     let far = (self.pace * 0.22).clamp(16.0, 40.0).min(left.max(10.0));
                     let yaw = way::towards(d);
                     let roomy = body.filter(|_| self.squeeze == 0).and_then(|b| {
@@ -86,7 +100,9 @@ impl Animal {
         } else {
             self.course
         };
+        // (To the last bit of a turn it never would get.)
         let off = way::wrapped(facing - self.yaw);
+        let off = if off.abs() < 1e-6 { 0.0 } else { off };
         let faced = self.yaw;
         if want > 0.0 || self.aim.is_none() {
             // Small ones turn on the spot; big ones take their time.
@@ -96,6 +112,9 @@ impl Animal {
         }
         want *= off.cos().max(0.12);
         self.speed += (want - self.speed) * (dt * 7.0).min(1.0);
+        if want == 0.0 && self.speed < 0.5 {
+            self.speed = 0.0;
+        }
         if self.speed > 0.5 {
             let way = if sideways {
                 way::ahead(self.course)
@@ -104,8 +123,17 @@ impl Animal {
             };
             let mut step = way * self.speed * dt;
             let fits = |p: DVec3| {
-                look.at(p)
-                    .is_some_and(|s| m.goes(&here, &s) || !m.holds(&here))
+                // (Not past a fence, however long the step.)
+                let n = ((p - self.at).length() / 9.0).ceil().max(1.0);
+                let mut was = here;
+                (1..=n as u32).all(|k| {
+                    let s = look.at(self.at.lerp(p, k as f64 / n));
+                    s.is_some_and(|s| {
+                        let goes = m.goes(&was, &s) || !m.holds(&was);
+                        was = s;
+                        goes
+                    })
+                })
             };
             let mut goes = fits(self.at + step);
             if !goes {
@@ -119,24 +147,24 @@ impl Animal {
             }
             let goes = goes
                 && match &body {
-                    Some(b) => self.fit_in(&look, b, &m, (step, faced, off), left, dt),
+                    Some(b) => self.fit_in(&look, b, &m, (step, faced, off), left, ticks),
                     None => {
                         self.at += step;
                         true
                     }
                 };
             if goes {
-                self.stuck = self.stuck.saturating_sub(1);
+                self.stuck = self.stuck.saturating_sub(ticks);
             } else {
                 self.speed *= 0.5;
-                self.stuck += 1;
+                self.stuck += ticks;
             }
         } else if let Some(b) = &body {
             // Turned, or in another pose; or what's round it has changed,
             // which is looked at now and then.
             let new = self.fit.1 != self.act || self.fit.0.jam > 0 || self.yaw != faced;
-            if new || (tick + self.id as u64).is_multiple_of(45) {
-                self.fit_in(&look, b, &m, (DVec3::ZERO, faced, off), left, dt);
+            if new || looks {
+                self.fit_in(&look, b, &m, (DVec3::ZERO, faced, off), left, ticks);
             }
         }
         let here = look.at(self.at).unwrap_or(here);
@@ -151,8 +179,8 @@ impl Animal {
             let mut lean = 0.0;
             if let Some(legs) = self.species.legs(self.young) {
                 // Those whose bodies don't matter now do lie along a slope.
-                let looks = self.speed > 0.5 || self.yaw != faced || self.fit.0.y == f64::MIN;
-                if body.is_none() && (looks || (tick + self.id as u64).is_multiple_of(45)) {
+                let turns = self.speed > 0.5 || self.yaw != faced || self.fit.0.y == f64::MIN;
+                if body.is_none() && (turns || looks) {
                     self.fit.0 = body::slope(&look, legs, &m, self.at, self.yaw).unwrap_or(Fit {
                         y,
                         ..Fit::default()
@@ -170,6 +198,10 @@ impl Animal {
             self.at.y += (y - self.at.y).clamp(-2.0 * quick * dt, quick * dt);
             if (self.at.y - y).abs() > 60.0 {
                 self.at.y = y;
+            }
+            let settled = (self.at.y - y).abs() < 0.05 && (self.lean - lean).abs() < 0.002;
+            if settled && self.speed == 0.0 && off == 0.0 && self.fit.0.jam == 0 {
+                self.rests = Some((self.act, self.course));
             }
         }
     }
@@ -189,8 +221,9 @@ impl Animal {
         m: &Medium,
         (step, faced, off): (DVec3, f64, f64),
         left: f64,
-        dt: f64,
+        ticks: u32,
     ) -> bool {
+        let dt = ticks as f64 / TICK_HZ as f64;
         let to = |at: DVec3, yaw: f64| body::fit(look, body, m, at, yaw);
         let here = look.at(self.at);
         let stands = |p: DVec3| {
@@ -248,7 +281,7 @@ impl Animal {
         // Never further into anything than it is; or, squeezing, no more than
         // a brush with it.
         let most = if self.squeeze > 0 { 3 } else { 0 };
-        self.squeeze = self.squeeze.saturating_sub(1);
+        self.squeeze = self.squeeze.saturating_sub(ticks);
         let dodging = moves && self.dodge.1 > 0;
         // (What it's in already, it gets out of first.)
         let free = new.jam == 0 || moves && (new.jam < was.jam || new.jam <= most);
@@ -269,7 +302,7 @@ impl Animal {
         {
             self.way.remove(0);
         }
-        self.wedged.0 += 1;
+        self.wedged.0 += ticks;
         // It steps out of the way of what it'd turn into, for a stride: else
         // it'd be back the next moment.
         if !dodging {
@@ -278,7 +311,7 @@ impl Animal {
             self.dodge = (away.normalize_or(-way::ahead(faced)), 12);
         }
         let aside = self.dodge.0 * 45.0 * dt;
-        self.dodge.1 -= 1;
+        self.dodge.1 = self.dodge.1.saturating_sub(ticks);
         let tries = [
             Some((aside, yaw)),
             Some((aside, faced)),

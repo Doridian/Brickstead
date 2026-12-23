@@ -45,7 +45,7 @@ fn what_animals_cost() {
         let mut drain = |ends: &[superbrick_common::protocol::ClientEnd]| {
             for e in ends {
                 while let Ok(Some(m)) = e.try_recv() {
-                    if matches!(m, ServerMsg::Animals { .. }) {
+                    if matches!(m, ServerMsg::Animals(..)) {
                         bytes += superbrick_common::protocol::to_wire(&m).len();
                     }
                 }
@@ -233,7 +233,7 @@ fn what_a_zoo_costs() {
             let mut bytes = 0;
             for e in &ends {
                 while let Ok(Some(m)) = e.try_recv() {
-                    if matches!(m, ServerMsg::Animals { .. }) {
+                    if matches!(m, ServerMsg::Animals(..)) {
                         bytes += superbrick_common::protocol::to_wire(&m).len();
                     }
                 }
