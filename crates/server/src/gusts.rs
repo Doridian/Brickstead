@@ -9,6 +9,8 @@ use crate::{Server, TICK_HZ};
 
 /// Less than this (units a second) moves nothing that stands on the ground.
 const MOVES: f64 = 650.0;
+/// And air that rises or sinks slower than this, nothing that flies.
+const GENTLE: f64 = 120.0;
 
 impl Server {
     /// Blow on the constructs there are for a tick.
@@ -47,8 +49,9 @@ impl Server {
                     hour,
                     look,
                 };
-                air.y += now.at(at);
-                // (One that hovers holds its place in a breeze.)
+                // (One that hovers holds its height and place in what's gentle.)
+                let rises = now.at(at);
+                air.y += rises - rises.clamp(-GENTLE, GENTLE);
                 let gale = 0.25 * (1.0 - 300.0 / look.blows().max(300.0) as f64);
                 let [x, z] = look.wind.map(|v| gale * v as f64);
                 air += DVec3::new(x, 0.0, z);
