@@ -230,7 +230,7 @@ struct Course {
 }
 
 /// A sinkhole a river pours into: a sheer pit, with a pool at the bottom
-/// that runs on under the rock around it (`underground.rs` makes that).
+/// that runs on under the rock around it (`underground` makes that).
 #[derive(Clone, Copy, Debug)]
 pub struct Sink {
     pub at: DVec2,

@@ -8,7 +8,7 @@
 //! trunks grows undergrowth: ferns, tufts, flowers and bushes.
 //!
 //! Each tree is kept only if none of it digs into the terrain, and the
-//! whole grove is planned from the cell alone, once per thread.
+//! whole grove is planned from the cell alone.
 
 use std::sync::Arc;
 

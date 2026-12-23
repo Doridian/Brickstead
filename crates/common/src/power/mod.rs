@@ -23,6 +23,7 @@ use crate::cable::{Cable, CableKind};
 use crate::colour;
 use crate::lattice::{UNITS_PER_PLATE, UNITS_PER_STUD};
 use crate::orientation::Dir;
+use crate::quick::Map;
 use crate::section::SectionBrick;
 use crate::shape::{PartLook, ShapeId, ShapeRegistry, Signal};
 

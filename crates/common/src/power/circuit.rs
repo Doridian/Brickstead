@@ -93,7 +93,7 @@ pub fn circuit(parts: &[Part]) -> Circuit {
     let fibers: Vec<usize> = (0..parts.len())
         .filter(|&i| parts[i].role == Role::Fiber)
         .collect();
-    let mut cells: HashMap<I64Vec3, usize> = HashMap::new();
+    let mut cells: Map<I64Vec3, usize> = Map::default();
     for (k, &i) in fibers.iter().enumerate() {
         let p = &parts[i];
         for z in p.lo.z..p.hi.z {
@@ -105,13 +105,6 @@ pub fn circuit(parts: &[Part]) -> Circuit {
         }
     }
     let mut parent: Vec<usize> = (0..fibers.len()).collect();
-    fn find(parent: &mut [usize], mut i: usize) -> usize {
-        while parent[i] != i {
-            parent[i] = parent[parent[i]];
-            i = parent[i];
-        }
-        i
-    }
     // A fibre cable fills the cells just outside its ends, as the end of
     // a pipe there would: it joins what touches them, and what it's
     // plugged into reads it there.
@@ -138,7 +131,7 @@ pub fn circuit(parts: &[Part]) -> Circuit {
             }
         }
     }
-    let mut index: HashMap<usize, usize> = HashMap::new();
+    let mut index: Map<usize, usize> = Map::default();
     let mut fiber = vec![None; parts.len()];
     let mut net_of = vec![0; fibers.len()];
     for (k, &i) in fibers.iter().enumerate() {

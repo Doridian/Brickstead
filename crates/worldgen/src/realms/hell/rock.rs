@@ -185,12 +185,11 @@ impl Spot<'_> {
         let bank = |v: f64| 24.0 * smooth(3.0, 40.0, v);
         let up = up + bank(up) - bank(-up);
         // (What's under the lava can't be seen: it's no deeper than it need be.)
-        let up = if up < 0.0 {
+        if up < 0.0 {
             260.0 * up / (260.0 - up)
         } else {
             up
-        };
-        up
+        }
     }
 
     fn kinds(&self) -> Kinds {

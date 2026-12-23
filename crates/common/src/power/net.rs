@@ -102,6 +102,16 @@ pub struct Net {
     pub capacity: f32,
 }
 
+/// What `i` has been joined to, one for all that are together: `parent` is
+/// what each was last joined to, itself at first.
+pub(super) fn find(parent: &mut [usize], mut i: usize) -> usize {
+    while parent[i] != i {
+        parent[i] = parent[parent[i]];
+        i = parent[i];
+    }
+    i
+}
+
 /// Which network each part is in (indices into `parts`), and the networks.
 /// `closed(i)`: whether relay `i` carries power now; one that doesn't is
 /// a network of its own.
@@ -109,13 +119,6 @@ pub fn networks(parts: &[Part], closed: impl Fn(usize) -> bool) -> (Vec<usize>, 
     let carries =
         |i: usize| parts[i].role.is_power() && (parts[i].role != Role::Relay || closed(i));
     let mut parent: Vec<usize> = (0..parts.len()).collect();
-    fn find(parent: &mut [usize], mut i: usize) -> usize {
-        while parent[i] != i {
-            parent[i] = parent[parent[i]];
-            i = parent[i];
-        }
-        i
-    }
     // A motor or servo takes power only from a connector it touches, or
     // a wire plugged into it: not from copper or a battery it stands on.
     let motor = |i: usize| matches!(parts[i].role, Role::Turning(t) if t.kind.is_driver());
@@ -123,7 +126,7 @@ pub fn networks(parts: &[Part], closed: impl Fn(usize) -> bool) -> (Vec<usize>, 
         (!motor(i) || parts[j].role == Role::Connector)
             && (!motor(j) || parts[i].role == Role::Connector)
     };
-    let mut cells: HashMap<I64Vec3, usize> = HashMap::new();
+    let mut cells: Map<I64Vec3, usize> = Map::default();
     for (i, p) in parts.iter().enumerate() {
         if !carries(i) {
             continue;
@@ -169,7 +172,7 @@ pub fn networks(parts: &[Part], closed: impl Fn(usize) -> bool) -> (Vec<usize>, 
             }
         }
     }
-    let mut index: HashMap<usize, usize> = HashMap::new();
+    let mut index: Map<usize, usize> = Map::default();
     let mut nets: Vec<Net> = Vec::new();
     let of: Vec<usize> = (0..parts.len())
         .map(|i| {

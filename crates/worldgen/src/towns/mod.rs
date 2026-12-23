@@ -6,8 +6,7 @@
 //! its middle, on a square of land flattened to one height that eases
 //! back into the hills around it. The cell at the origin always has one.
 //! Everything is planned from the cell alone, so any section can ask
-//! which town reaches it, and the whole plan is worked out once per
-//! thread.
+//! which town reaches it, and the whole plan is worked out only once.
 
 use std::sync::Arc;
 
