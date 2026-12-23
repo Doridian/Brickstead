@@ -24,8 +24,6 @@ LATER = {  # path or "path:function": lines
     "crates/client/src/shaders/common.wgsl:skin_at": 202,
     "crates/client/src/shaders/terrain.wgsl:water": 213,
     "crates/client/src/sound.rs": 1690,
-    "crates/client/src/terrain.rs": 2870,
-    "crates/client/src/terrain.rs:handle": 220,
     "crates/client/src/tools/picks.rs:climb_step": 278,
     "crates/client/src/water.rs:update": 246,
     "crates/common/src/pieces.rs": 2467,
