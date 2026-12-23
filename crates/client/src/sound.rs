@@ -7,16 +7,20 @@
 //! stereo that join up end to start ([`Ambience`]), played round and round,
 //! only louder or softer as things go.
 //!
-//! They're Ogg Vorbis, unpacked when first wanted, a little a frame, and
+//! They're Ogg Vorbis, unpacked on another thread when first wanted, and
 //! kept. Natively they're mixed into a cpal output stream; in the browser
-//! WebAudio does that. With no audio device the game carries on silently.
+//! WebAudio does that, on a thread of its own, however busy the page is.
+//! With no audio device the game carries on silently.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::f32::consts::TAU;
 use std::io::Cursor;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
 
 use glam::DVec3;
 use lewton::inside_ogg::OggStreamReader;
+use superbrick_common::threads::{self, Mutex};
 use web_time::{Duration, Instant};
 
 use crate::tools::Struck;
@@ -455,11 +459,9 @@ impl Ambience {
 const EASE: f32 = 0.6;
 /// Ambiences not heard for this long are forgotten: they're a few MB each.
 const FORGET: Duration = Duration::from_secs(60);
-/// How long a frame spends unpacking, at least and at most, and between
-/// those what share of its time (so that it's done in time where frames
-/// are slow, too).
-const UNPACKING: [Duration; 2] = [Duration::from_micros(1200), Duration::from_millis(25)];
-const UNPACKING_SHARE: u32 = 14;
+/// How long a frame may spend handing what's unpacked to the output: in the
+/// browser that copies it, some milliseconds for a whole ambience.
+const HANDING: Duration = Duration::from_millis(1);
 /// A sound that couldn't be played for this long isn't any more.
 const LATE: Duration = Duration::from_millis(400);
 
@@ -576,6 +578,87 @@ impl Unpacking {
     }
 }
 
+/// Files to be unpacked, and whether something waits for each.
+#[derive(Default)]
+struct Asked {
+    files: Vec<(File, bool)>,
+    /// Whether there's a thread at it.
+    going: bool,
+}
+
+/// Unpacks files on a thread, which ends when there are no more.
+struct Unpacker {
+    asked: Arc<Mutex<Asked>>,
+    send: Sender<(Key, Clip)>,
+    done: Receiver<(Key, Clip)>,
+}
+
+impl Unpacker {
+    fn new() -> Self {
+        let (send, done) = channel();
+        Self {
+            asked: Arc::default(),
+            send,
+            done,
+        }
+    }
+
+    /// Unpack `file`, before others if something waits for it (`soon`).
+    fn ask(&self, file: File, soon: bool) {
+        let mut asked = self.asked.lock().expect("lock poisoned");
+        asked.files.push((file, soon));
+        if std::mem::replace(&mut asked.going, true) {
+            return;
+        }
+        drop(asked);
+        let (asked, send) = (self.asked.clone(), self.send.clone());
+        threads::spawn("sounds".into(), move || unpack_all(&asked, &send));
+    }
+
+    /// Something waits for `file` now, asked for before.
+    fn hurry(&self, file: File) {
+        let mut asked = self.asked.lock().expect("lock poisoned");
+        if let Some(f) = asked.files.iter_mut().find(|f| key(f.0) == key(file)) {
+            f.1 = true;
+        }
+    }
+}
+
+/// Unpack what's asked for until there's no more.
+fn unpack_all(asked: &Mutex<Asked>, done: &Sender<(Key, Clip)>) {
+    let mut started: HashMap<Key, Unpacking> = HashMap::new();
+    loop {
+        // (Looked at anew for each bit: a footstep doesn't wait for 20 s of
+        // rain.)
+        let file = {
+            let mut asked = asked.lock().expect("lock poisoned");
+            let files = &asked.files;
+            let soon = files.iter().find(|f| f.1).or(files.first());
+            let Some(&(file, _)) = soon else {
+                asked.going = false;
+                return;
+            };
+            file
+        };
+        let k = key(file);
+        if !started.contains_key(&k)
+            && let Some(new) = Unpacking::new(file)
+        {
+            started.insert(k, new);
+        }
+        if started.get_mut(&k).is_some_and(|u| u.step()) {
+            continue;
+        }
+        let mut left = asked.lock().expect("lock poisoned");
+        left.files.retain(|f| key(f.0) != k);
+        drop(left);
+        if let Some(u) = started.remove(&k) {
+            // (Nobody's there to hear it once the game's over.)
+            let _ = done.send((k, u.done()));
+        }
+    }
+}
+
 /// How to play a sound.
 #[derive(Clone, Copy, Debug)]
 struct Voice {
@@ -588,6 +671,14 @@ struct Voice {
     delay: f32,
     /// Heard from outdoors (`Audio::muffle`).
     outside: bool,
+}
+
+impl Voice {
+    /// How loud it is left and right: as loud as ever on the side it's
+    /// on, and softer on the other.
+    fn sides(&self) -> [f32; 2] {
+        [-self.pan, self.pan].map(|pan| self.volume * (1.0 + pan).clamp(0.0, 1.0))
+    }
 }
 
 /// The highest pitch (Hz) that comes through from outdoors when one's `much`
@@ -619,11 +710,10 @@ pub struct Audio {
     muffled: f32,
     /// Where the player's ears are, and which way is right.
     ear: (DVec3, DVec3),
-    /// What's to be unpacked, first come first served, and what's to be
-    /// played once it is.
-    unpack: Vec<(File, Option<Unpacking>)>,
+    /// What's being unpacked, and what's to be played once it is.
+    unpacker: Unpacker,
+    unpacking: HashSet<Key>,
     waiting: Vec<(Key, Voice, Instant)>,
-    unpacked: Instant,
     /// The last take played of each sound (by its first).
     last: HashMap<Key, usize>,
     /// How loud each ambience is to be, whether it's going, and when it
@@ -639,10 +729,7 @@ impl Audio {
         if out.is_none() {
             log::warn!("no audio output: playing silently");
         }
-        // What's heard first, and mustn't come late.
-        let soon = [Sound::Place { size: 0.0 }, Sound::Break { size: 0.0 }];
-        let unpack = soon.iter().flat_map(|s| s.takes()).map(|&f| (f, None));
-        Self {
+        let mut audio = Self {
             out,
             rng: Rng::default(),
             muted,
@@ -650,14 +737,24 @@ impl Audio {
             weather: 1.0,
             muffled: 0.0,
             ear: (DVec3::ZERO, DVec3::X),
-            unpack: unpack.collect(),
+            unpacker: Unpacker::new(),
+            unpacking: HashSet::new(),
             waiting: Vec::new(),
-            unpacked: Instant::now(),
             last: HashMap::new(),
             wanted: [0.0; AMBIENCES],
             going: [false; AMBIENCES],
             heard: [None; AMBIENCES],
+        };
+        if audio.out.is_some() {
+            // What's heard first, and mustn't come late.
+            for sound in [Sound::Place { size: 0.0 }, Sound::Break { size: 0.0 }] {
+                for &file in sound.takes() {
+                    audio.unpacking.insert(key(file));
+                    audio.unpacker.ask(file, false);
+                }
+            }
         }
+        audio
     }
 
     /// Where the player hears from: their eyes, turned by `yaw`.
@@ -679,7 +776,7 @@ impl Audio {
     /// Have each ambience go on at these volumes (1 is normal), easing over
     /// to them. Called each frame.
     pub fn ambience(&mut self, volumes: Mix) {
-        self.unpack();
+        self.take_unpacked();
         let loud = if self.muted {
             0.0
         } else {
@@ -704,8 +801,8 @@ impl Audio {
                     self.going[i] = true;
                     out.start(i, key(file));
                     out.set_ambience(self.wanted);
-                } else if !self.unpack.iter().any(|u| key(u.0) == key(file)) {
-                    self.unpack.push((file, None));
+                } else if self.unpacking.insert(key(file)) {
+                    self.unpacker.ask(file, false);
                 }
             } else if self.going[i] && self.heard[i].is_some_and(|t| now - t > FORGET) {
                 self.going[i] = false;
@@ -718,31 +815,19 @@ impl Audio {
         }
     }
 
-    /// Unpack some of what's to be.
-    fn unpack(&mut self) {
+    /// Hand what's been unpacked to the output, and play what waited for it.
+    fn take_unpacked(&mut self) {
         let Some(out) = self.out.as_mut().filter(|o| o.ready()) else {
             return;
         };
         let start = Instant::now();
-        let frame = start - std::mem::replace(&mut self.unpacked, start);
-        let most = (frame / UNPACKING_SHARE).clamp(UNPACKING[0], UNPACKING[1]);
-        // (Those something waits for before the long ones.)
-        while start.elapsed() < most && !self.unpack.is_empty() {
-            let asked = |f: File| self.waiting.iter().any(|w| w.0 == key(f));
-            let i = (self.unpack.iter().position(|u| asked(u.0))).unwrap_or(0);
-            let (file, going) = &mut self.unpack[i];
-            let file = *file;
-            if going.is_none() {
-                *going = Unpacking::new(file);
-            }
-            let more = going.as_mut().is_some_and(|g| g.step());
-            if more {
-                continue;
-            }
-            if let (_, Some(done)) = self.unpack.remove(i) {
-                out.load(key(file), done.done());
-            }
+        while start.elapsed() < HANDING
+            && let Ok((k, clip)) = self.unpacker.done.try_recv()
+        {
+            out.load(k, clip);
         }
+        out.load_more(start + HANDING);
+        self.unpacking.retain(|&k| !out.has(k));
         self.waiting.retain(|&(k, voice, asked)| {
             if out.has(k) {
                 // (Late thunder is still thunder.)
@@ -788,7 +873,7 @@ impl Audio {
         let Some(out) = &mut self.out else {
             return;
         };
-        if !out.ready() {
+        if !out.hears() {
             return;
         }
         let (level, varies) = sound.level();
@@ -833,18 +918,30 @@ impl Audio {
                 continue;
             }
             self.waiting.push((key(file), voice, Instant::now()));
-            if !self.unpack.iter().any(|u| key(u.0) == key(file)) {
-                self.unpack.push((file, None));
+            if self.unpacking.insert(key(file)) {
+                self.unpacker.ask(file, true);
+            } else {
+                self.unpacker.hurry(file);
             }
         }
     }
 
-    /// Browsers start audio paused until the player does something: call
-    /// this from a click or key press.
-    pub fn wake(&self) {
-        #[cfg(target_arch = "wasm32")]
-        if let Some(out) = &self.out {
+    /// Browsers start audio paused until the player does something, and may
+    /// pause it again (for a call, say): call this from every click and key
+    /// press.
+    #[cfg(target_arch = "wasm32")]
+    pub fn wake(&mut self) {
+        if let Some(out) = &mut self.out {
             out.wake();
+        }
+    }
+
+    /// The page is out of sight (`hidden`), or back. The game stands still
+    /// meanwhile, and would leave the rain going as it last was.
+    #[cfg(target_arch = "wasm32")]
+    pub fn hide(&mut self, hidden: bool) {
+        if let Some(out) = &mut self.out {
+            out.hide(hidden);
         }
     }
 }
@@ -853,6 +950,8 @@ impl Audio {
 mod output {
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
+
+    use web_time::Instant;
 
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
@@ -873,11 +972,10 @@ mod output {
     impl Running {
         pub(super) fn new(clip: Arc<Clip>, rate: f32, voice: Voice) -> Self {
             let step = (clip.rate / rate) as f64;
-            let side = |pan: f32| voice.volume * (1.0 + pan).min(1.0);
             Self {
                 at: -(voice.delay * clip.rate) as f64,
                 step: step * voice.pitch as f64,
-                gains: [side(-voice.pan), side(voice.pan)],
+                gains: voice.sides(),
                 outside: voice.outside,
                 clip,
             }
@@ -1065,6 +1163,10 @@ mod output {
             true
         }
 
+        pub fn hears(&self) -> bool {
+            true
+        }
+
         pub fn has(&self, key: Key) -> bool {
             self.clips.contains_key(&key)
         }
@@ -1072,6 +1174,8 @@ mod output {
         pub fn load(&mut self, key: Key, clip: Clip) {
             self.clips.insert(key, Arc::new(clip));
         }
+
+        pub fn load_more(&mut self, _until: Instant) {}
 
         pub fn play(&mut self, key: Key, voice: Voice) {
             let Some(clip) = self.clips.get(&key) else {
@@ -1125,23 +1229,67 @@ mod output {
 
 #[cfg(target_arch = "wasm32")]
 mod output {
-    use std::cell::RefCell;
-    use std::collections::HashMap;
+    use std::collections::{HashMap, VecDeque};
 
     use wasm_bindgen::JsValue;
+    use web_sys::{AudioBuffer, AudioContext, AudioContextState, BiquadFilterNode};
+    use web_time::{Duration, Instant};
 
     use super::{AMBIENCES, Ambience, Clip, EASE, Key, Mix, Voice};
+
+    /// How much of a clip is copied at a time (moments): well under a
+    /// millisecond's worth.
+    const PIECE: usize = 32 * 1024;
+    /// How long the context may take to start or go on, once told to.
+    const STARTING: Duration = Duration::from_secs(1);
+
+    /// A clip on its way into a buffer of the browser's.
+    struct Loading {
+        key: Key,
+        clip: Clip,
+        buffer: AudioBuffer,
+        /// Moments copied so far.
+        done: usize,
+    }
+
+    impl Loading {
+        /// Copy another piece; whether that was the last.
+        fn piece(&mut self) -> Result<bool, JsValue> {
+            let channels = self.clip.channels;
+            let from = &self.clip.samples[self.done * channels..];
+            let from = &from[..from.len().min(PIECE * channels)];
+            for c in 0..channels {
+                let samples: Vec<f32> = (from.iter().skip(c).step_by(channels))
+                    .map(|&s| s as f32 / 32768.0)
+                    .collect();
+                // (Copied first: ours are in memory shared between
+                // threads, which this doesn't take.)
+                let samples = js_sys::Float32Array::from(&samples[..]);
+                (self.buffer).copy_to_channel_with_f32_array_and_start_in_channel(
+                    &samples,
+                    c as i32,
+                    self.done as u32,
+                )?;
+            }
+            self.done += from.len() / channels;
+            Ok(self.done * channels >= self.clip.samples.len())
+        }
+    }
 
     /// Browsers only let audio start after a click or key press, so the
     /// context is made at the first `wake`.
     #[derive(Default)]
     pub struct Output {
-        ctx: RefCell<Option<web_sys::AudioContext>>,
+        ctx: Option<AudioContext>,
+        /// When it was last told to start or go on.
+        woken: Option<Instant>,
         /// What's outdoors goes through this.
-        muffle: RefCell<Option<web_sys::BiquadFilterNode>>,
+        muffle: Option<BiquadFilterNode>,
         /// What it's to let through, if that's been said.
         through: Option<f32>,
-        clips: HashMap<Key, web_sys::AudioBuffer>,
+        clips: HashMap<Key, AudioBuffer>,
+        /// Long ones, copied some each frame.
+        loading: VecDeque<Loading>,
         /// The ambiences going round, and how loud each is.
         rounds: [Option<(web_sys::AudioBufferSourceNode, web_sys::GainNode)>; AMBIENCES],
     }
@@ -1151,39 +1299,65 @@ mod output {
             Some(Self::default())
         }
 
+        /// Whether sounds can be loaded.
         pub fn ready(&self) -> bool {
-            self.ctx.borrow().is_some()
+            self.ctx.is_some()
         }
 
-        pub fn wake(&self) {
-            let mut ctx = self.ctx.borrow_mut();
-            match &*ctx {
-                None => match web_sys::AudioContext::new() {
+        /// Whether a sound played now is heard now. (While the context's
+        /// paused they'd gather, and all go off when it goes on.)
+        pub fn hears(&self) -> bool {
+            let running = |c: &AudioContext| c.state() == AudioContextState::Running;
+            self.ctx.as_ref().is_some_and(running)
+                || self.woken.is_some_and(|t| t.elapsed() < STARTING)
+        }
+
+        pub fn wake(&mut self) {
+            use AudioContextState::{Closed, Running};
+            match &self.ctx {
+                None => match AudioContext::new() {
                     Ok(c) => {
-                        let make = || -> Result<_, JsValue> {
-                            let f = c.create_biquad_filter()?;
-                            f.set_type(web_sys::BiquadFilterType::Lowpass);
-                            f.frequency()
-                                .set_value(self.through.unwrap_or(super::cutoff(0.0)));
-                            f.q().set_value(0.0);
-                            f.connect_with_audio_node(&c.destination())?;
-                            Ok(f)
-                        };
-                        *self.muffle.borrow_mut() = make().ok();
-                        *ctx = Some(c)
+                        self.muffle = self.filter(&c).ok();
+                        self.ctx = Some(c);
+                        self.woken = Some(Instant::now());
                     }
                     Err(e) => log::warn!("audio: {e:?}"),
                 },
-                Some(c) if c.state() == web_sys::AudioContextState::Suspended => {
+                // (Not only when suspended: Safari has "interrupted", too.)
+                Some(c) if !matches!(c.state(), Running | Closed) => {
                     let _ = c.resume();
+                    self.woken = Some(Instant::now());
                 }
                 Some(_) => {}
             }
         }
 
+        pub fn hide(&mut self, hidden: bool) {
+            match &self.ctx {
+                Some(c) if hidden => {
+                    let _ = c.suspend();
+                    self.woken = None;
+                }
+                Some(_) => self.wake(),
+                None => {}
+            }
+        }
+
+        fn filter(&self, ctx: &AudioContext) -> Result<BiquadFilterNode, JsValue> {
+            let f = ctx.create_biquad_filter()?;
+            f.set_type(web_sys::BiquadFilterType::Lowpass);
+            f.frequency()
+                .set_value(self.through.unwrap_or(super::cutoff(0.0)));
+            // In decibels: a half, which is what the native mixer's two
+            // simple filters in a row make. (0 would ring.)
+            f.q().set_value(-6.02);
+            f.connect_with_audio_node(&ctx.destination())?;
+            Ok(f)
+        }
+
         /// Where a sound goes from its own controls.
-        fn to(&self, ctx: &web_sys::AudioContext, outside: bool) -> web_sys::AudioNode {
-            match &*self.muffle.borrow() {
+        fn to(&self, ctx: &AudioContext, outside: bool) -> web_sys::AudioNode {
+            match &self.muffle {
                 Some(f) if outside => f.clone().into(),
                 _ => ctx.destination().into(),
             }
@@ -1192,8 +1366,11 @@ mod output {
         /// Let only what's lower than `hz` through from outdoors.
         pub fn muffle(&mut self, hz: f32) {
             self.through = Some(hz);
-            if let Some(f) = &*self.muffle.borrow() {
-                f.frequency().set_value(hz);
+            if let (Some(ctx), Some(f)) = (&self.ctx, &self.muffle) {
+                // (Gliding there over a few frames, not in steps.)
+                let _ = f
+                    .frequency()
+                    .set_target_at_time(hz, ctx.current_time(), 0.03);
             }
         }
 
@@ -1201,49 +1378,64 @@ mod output {
             self.clips.contains_key(&key)
         }
 
+        /// Take `clip`: a short one at once, a long one by `load_more`.
         pub fn load(&mut self, key: Key, clip: Clip) {
-            let ctx = self.ctx.borrow();
-            let Some(ctx) = ctx.as_ref() else {
+            let Some(ctx) = &self.ctx else {
                 return;
             };
-            let make = || -> Result<web_sys::AudioBuffer, JsValue> {
-                let moments = clip.samples.len() / clip.channels;
-                let buffer = ctx.create_buffer(clip.channels as u32, moments as u32, clip.rate)?;
-                for c in 0..clip.channels {
-                    let samples: Vec<f32> = (clip.samples[c..].iter())
-                        .step_by(clip.channels)
-                        .map(|&s| s as f32 / 32768.0)
-                        .collect();
-                    // (Copied first: ours are in memory shared between
-                    // threads, which this doesn't take.)
-                    let samples = js_sys::Float32Array::from(&samples[..]);
-                    buffer.copy_to_channel_with_f32_array(&samples, c as i32)?;
-                }
-                Ok(buffer)
-            };
-            match make() {
+            let moments = clip.samples.len() / clip.channels;
+            match ctx.create_buffer(clip.channels as u32, moments as u32, clip.rate) {
                 Ok(buffer) => {
-                    self.clips.insert(key, buffer);
+                    let loading = Loading {
+                        key,
+                        clip,
+                        buffer,
+                        done: 0,
+                    };
+                    self.load_piece(loading);
                 }
                 Err(e) => log::warn!("audio: {e:?}"),
             }
         }
 
+        fn load_piece(&mut self, mut loading: Loading) {
+            match loading.piece() {
+                Ok(true) => {
+                    self.clips.insert(loading.key, loading.buffer);
+                }
+                Ok(false) => self.loading.push_front(loading),
+                Err(e) => log::warn!("audio: {e:?}"),
+            }
+        }
+
+        /// Go on with the long ones `until` then, a piece at least.
+        pub fn load_more(&mut self, until: Instant) {
+            while let Some(loading) = self.loading.pop_front() {
+                self.load_piece(loading);
+                if Instant::now() >= until {
+                    break;
+                }
+            }
+        }
+
         pub fn play(&mut self, key: Key, voice: Voice) {
-            let ctx = self.ctx.borrow();
-            let (Some(ctx), Some(buffer)) = (ctx.as_ref(), self.clips.get(&key)) else {
+            let (Some(ctx), Some(buffer)) = (&self.ctx, self.clips.get(&key)) else {
                 return;
             };
             let play = || -> Result<(), JsValue> {
                 let source = ctx.create_buffer_source()?;
                 source.set_buffer(Some(buffer));
                 source.playback_rate().set_value(voice.pitch);
+                // The panner makes one side the cosine of an angle and the
+                // other its sine: find the angle and loudness that make
+                // them what they're to be.
+                let [left, right] = voice.sides();
+                let angle = right.atan2(left);
                 let gain = ctx.create_gain()?;
-                // (Panning leaves what's in the middle softer.)
-                gain.gain()
-                    .set_value(voice.volume * std::f32::consts::SQRT_2);
+                gain.gain().set_value(left.hypot(right));
                 let pan = ctx.create_stereo_panner()?;
-                pan.pan().set_value(voice.pan.clamp(-1.0, 1.0));
+                pan.pan()
+                    .set_value((angle / std::f32::consts::FRAC_PI_4 - 1.0).clamp(-1.0, 1.0));
                 source.connect_with_audio_node(&gain)?;
                 gain.connect_with_audio_node(&pan)?;
                 pan.connect_with_audio_node(&self.to(ctx, voice.outside))?;
@@ -1257,8 +1449,7 @@ mod output {
 
         /// Have ambience `i` go round.
         pub fn start(&mut self, i: usize, key: Key) {
-            let ctx = self.ctx.borrow();
-            let (Some(ctx), Some(buffer)) = (ctx.as_ref(), self.clips.get(&key)) else {
+            let (Some(ctx), Some(buffer)) = (&self.ctx, self.clips.get(&key)) else {
                 return;
             };
             let start = || -> Result<_, JsValue> {
@@ -1281,6 +1472,10 @@ mod output {
         /// Have it end, and forget it.
         pub fn stop(&mut self, i: usize, key: Key) {
             if let Some((source, gain)) = self.rounds[i].take() {
+                // (Stopped, too: one that's only disconnected goes round
+                // unheard forever, and its 7 MB are never given back.)
+                #[allow(deprecated)]
+                let _ = source.stop();
                 let _ = source.disconnect();
                 let _ = gain.disconnect();
             }
@@ -1288,8 +1483,7 @@ mod output {
         }
 
         pub fn set_ambience(&mut self, volumes: Mix) {
-            let ctx = self.ctx.borrow();
-            let Some(ctx) = ctx.as_ref() else {
+            let Some(ctx) = &self.ctx else {
                 return;
             };
             for (round, v) in self.rounds.iter().zip(volumes) {
@@ -1449,6 +1643,24 @@ mod tests {
         assert!(loud(100.0, true, 1.0) > 0.4);
         assert!(loud(4000.0, true, 0.0) > 0.4);
         assert!(loud(4000.0, false, 1.0) > 0.45);
+    }
+
+    /// What's waited for is unpacked before a long one asked for earlier.
+    #[test]
+    fn a_footstep_does_not_wait_for_the_rain() {
+        let (rain, step) = (
+            Ambience::Downpour.file(),
+            Sound::Step(Ground::Grass).takes()[0],
+        );
+        let asked = Mutex::new(Asked {
+            files: vec![(rain, false), (step, true)],
+            going: true,
+        });
+        let (send, done) = channel();
+        unpack_all(&asked, &send);
+        let order: Vec<Key> = done.try_iter().map(|d| d.0).collect();
+        assert_eq!(order, [key(step), key(rain)]);
+        assert!(!asked.lock().unwrap().going);
     }
 
     #[test]
