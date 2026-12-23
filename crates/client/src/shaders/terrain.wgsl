@@ -43,24 +43,17 @@ struct VsOut {
 const SMALL_WATER = 0.3;
 
 const CORNERS = array<vec2<f32>, 4>(vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(1.0, 1.0), vec2(0.0, 1.0));
-// Counter-clockwise seen from the front for positive faces; reversed for
-// negative ones.
-const ORDER_POS = array<u32, 6>(0u, 1u, 2u, 0u, 2u, 3u);
-const ORDER_NEG = array<u32, 6>(0u, 2u, 1u, 0u, 3u, 2u);
 
+// (Four vertices a face, see `Corners` in renderer.rs.)
 @vertex
 fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32) -> VsOut {
-    let q = quads[vi / 6u];
-    let corner_i = vi % 6u;
+    let q = quads[vi / 4u];
     let face = (q.size >> 20u) & 7u;
     let axis = face / 2u;
     let negative = (face & 1u) == 1u;
-    var c: vec2<f32>;
-    if negative {
-        c = CORNERS[ORDER_NEG[corner_i]];
-    } else {
-        c = CORNERS[ORDER_POS[corner_i]];
-    }
+    // Counter-clockwise seen from the front: the other way round for
+    // negative faces.
+    let c = CORNERS[select(vi, 4u - vi % 4u, negative) % 4u];
 
     let p = unpack_pos(q.pos);
     var size = vec2(f32(q.size & 1023u), f32((q.size >> 10u) & 1023u));
@@ -216,11 +209,11 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
 // The sun's shadow map: just the depth of each quad, seen from the sun.
 @vertex
 fn vs_shadow(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32) -> @builtin(position) vec4<f32> {
-    let q = quads[vi / 6u];
+    let q = quads[vi / 4u];
     let face = (q.size >> 20u) & 7u;
     let axis = face / 2u;
     // Winding doesn't matter here: the shadow pass culls nothing.
-    let c = CORNERS[ORDER_POS[vi % 6u]];
+    let c = CORNERS[vi % 4u];
     let p = unpack_pos(q.pos);
     let size = vec2(f32(q.size & 1023u), f32((q.size >> 10u) & 1023u));
     let u = AXES[(axis + 1u) % 3u];

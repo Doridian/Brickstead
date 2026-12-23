@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::Arc;
 
 use anyhow::Context;
@@ -25,14 +26,73 @@ const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// Linear sky colour, also the fog colour.
 /// Studs shrink into the surface between these camera distances (units).
 const STUD_FADE: [f32; 2] = [1200.0, 1800.0];
-/// Vertices per stud; matches `studs.wgsl`.
-const STUD_VERTS: u32 = STUD_SIDES * 9;
 /// How many sides a stud has: a few, or up close (nearer than this many
 /// units) twice as many.
 const STUD_SIDES: u32 = 12;
 const STUDS_CLOSE: f64 = 500.0;
 /// Stud indices take the low bits of `instance_index`; the draw slot the rest.
 const STUD_INDEX_BITS: u32 = 20;
+
+/// Which corners make up a stud with `sides` sides, numbered as in
+/// `studs.wgsl`: four rings of them (the wall's foot and rim, the cap's
+/// edge and, one point over and over, its middle).
+fn stud_corners(sides: u32) -> impl Iterator<Item = u32> {
+    (0..sides).flat_map(|k| {
+        let [foot, rim, cap, middle] = [0, 1, 2, 3].map(|ring| 4 * k + ring);
+        let next = 4;
+        [
+            foot,
+            foot + next,
+            rim + next,
+            foot,
+            rim + next,
+            rim,
+            middle,
+            cap,
+            cap + next,
+        ]
+    })
+}
+
+/// Which corners the triangles drawn have, for the vertex shaders to work
+/// out each just once: a stud's, a close one's, and those of ever so many
+/// faces with four corners each.
+struct Corners {
+    buffer: wgpu::Buffer,
+    /// How many faces it has them of.
+    faces: u32,
+}
+
+const STUD: Range<u32> = 0..STUD_SIDES * 9;
+const CLOSE_STUD: Range<u32> = STUD.end..STUD.end + 2 * STUD_SIDES * 9;
+
+impl Corners {
+    fn new(device: &wgpu::Device, faces: u32) -> Self {
+        let all: Vec<u32> = stud_corners(STUD_SIDES)
+            .chain(stud_corners(2 * STUD_SIDES))
+            .chain((0..faces).flat_map(|f| [0, 1, 2, 0, 2, 3].map(|c| 4 * f + c)))
+            .collect();
+        let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("corners"),
+            contents: bytemuck::cast_slice(&all),
+            usage: wgpu::BufferUsages::INDEX,
+        });
+        Self { buffer, faces }
+    }
+
+    fn bind(&self, pass: &mut wgpu::RenderPass) {
+        pass.set_index_buffer(self.buffer.slice(..), wgpu::IndexFormat::Uint32);
+    }
+}
+
+/// Draw `faces` of the bound section (its boxes' or its other shapes', as
+/// the pipeline has it), with `Corners` bound.
+fn draw_faces(pass: &mut wgpu::RenderPass, faces: Range<u32>, instances: Range<u32>) {
+    if !faces.is_empty() {
+        let from = CLOSE_STUD.end;
+        pass.draw_indexed(from + faces.start * 6..from + faces.end * 6, 0, instances);
+    }
+}
 
 /// The sun's shadow map: its size in texels, the half-width it covers
 /// around the camera and the depth it spans (units).
@@ -296,7 +356,7 @@ impl GpuSection {
 
     /// Those of its opaque quads that may face the camera, if it's all
     /// between `min` and `max` from it: in runs.
-    fn facing(&self, min: Vec3, max: Vec3) -> impl Iterator<Item = std::ops::Range<u32>> {
+    fn facing(&self, min: Vec3, max: Vec3) -> impl Iterator<Item = Range<u32>> {
         let faces = self.faces.unwrap_or([0, 0, 0, 0, 0, 0, self.quads]);
         // (Lava's walls swell.)
         const SLACK: f32 = 100.0;
@@ -339,13 +399,15 @@ impl GpuSection {
     ) {
         pass.set_pipeline(faces);
         let quads = self.quads + self.clear_quads + self.glass_quads;
-        pass.draw(0..quads * 6, i..i + 1);
+        draw_faces(pass, 0..quads, i..i + 1);
         pass.set_pipeline(free);
-        pass.draw(0..self.all_free() * 6, i..i + 1);
+        draw_faces(pass, 0..self.all_free(), i..i + 1);
         pass.set_pipeline(studs);
         let first = i << STUD_INDEX_BITS;
         let all = self.studs + self.clear_studs + self.glass_studs;
-        pass.draw(0..STUD_VERTS, first..first + all);
+        if all > 0 {
+            pass.draw_indexed(STUD, 0, first..first + all);
+        }
     }
 
     /// How many of those (that aren't see-through) to draw of a section
@@ -381,6 +443,9 @@ pub struct Renderer {
     offsets_cap: usize,
     globals_layout: wgpu::BindGroupLayout,
     globals_bind: wgpu::BindGroup,
+    corners: Corners,
+    /// The most faces any mesh so far has had.
+    most_faces: std::cell::Cell<u32>,
     /// The hotbar's own globals (a screen-space camera and a fixed light)
     /// and bind group, for drawing its bricks.
     hud_globals: wgpu::Buffer,
@@ -1315,6 +1380,7 @@ impl Renderer {
         });
         let ui = crate::ui::UiPass::new(&device, target_format);
         let times = crate::gpu_times::GpuTimes::new(&device, &queue);
+        let corners = Corners::new(&device, 1 << 14);
         Ok(Self {
             ui,
             icons: Vec::new(),
@@ -1330,6 +1396,8 @@ impl Renderer {
             offsets_cap,
             globals_layout,
             globals_bind,
+            corners,
+            most_faces: Default::default(),
             hud_globals,
             hud_bind,
             hotbar: Vec::new(),
@@ -1773,6 +1841,8 @@ impl Renderer {
     /// The same, and if it's `roofed`, a way to draw it as under a roof.
     fn gpu_section_in(&self, mesh: &SectionMesh, roofed: bool) -> GpuSection {
         assert!(mesh.studs.len() < 1 << STUD_INDEX_BITS, "too many studs");
+        let faces = mesh.quads.len().max(mesh.free.len()) as u32;
+        self.most_faces.set(self.most_faces.get().max(faces));
         let quads = self.storage("section quads", bytemuck::cast_slice(&mesh.quads));
         let studs = self.storage("section studs", bytemuck::cast_slice(&mesh.studs));
         let free = self.storage("section free faces", bytemuck::cast_slice(&mesh.free));
@@ -2507,6 +2577,10 @@ impl Renderer {
         };
         let view = self.scene.create_view(&Default::default());
 
+        let most = self.most_faces.get();
+        if most > self.corners.faces {
+            self.corners = Corners::new(&self.device, most.next_power_of_two());
+        }
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let mut times = self.times.take();
         {
@@ -2528,6 +2602,7 @@ impl Renderer {
             });
             pass.set_pipeline(&self.shadow);
             pass.set_bind_group(0, &self.globals_bind, &[]);
+            self.corners.bind(&mut pass);
             let shadow_frustum = Frustum::new(shadow_proj);
             // (In the depths there's no sun.)
             let sunlit = sun != Vec3::ZERO;
@@ -2542,12 +2617,12 @@ impl Renderer {
                 }
                 pass.set_bind_group(1, &section.bind, &[]);
                 let i = i as u32;
-                pass.draw(0..section.quads * 6, i..i + 1);
+                draw_faces(&mut pass, 0..section.quads, i..i + 1);
             }
             for (i, (_, g)) in moving[..casting].iter().enumerate() {
                 pass.set_bind_group(1, &g.bind, &[]);
                 let i = moving_at + i as u32;
-                pass.draw(0..g.quads * 6, i..i + 1);
+                draw_faces(&mut pass, 0..g.quads, i..i + 1);
             }
             pass.set_pipeline(&self.free_shadow);
             for (i, (_, section)) in draws.iter().enumerate() {
@@ -2557,21 +2632,21 @@ impl Renderer {
                 }
                 pass.set_bind_group(1, &section.bind, &[]);
                 let i = i as u32;
-                pass.draw(0..n * 6, i..i + 1);
+                draw_faces(&mut pass, 0..n, i..i + 1);
             }
             // (Sorted, so all of a part are drawn in one go.)
             let mut i = avatars_at;
             for same in avatars.chunk_by(|a, b| a.0 == b.0) {
                 let part = &self.figure_parts[same[0].0];
                 pass.set_bind_group(1, &part.bind, &[]);
-                pass.draw(0..part.free * 6, i..i + same.len() as u32);
+                draw_faces(&mut pass, 0..part.free, i..i + same.len() as u32);
                 i += same.len() as u32;
             }
             for (i, (_, g)) in moving[..casting].iter().enumerate() {
                 if g.free + g.grass_free > 0 {
                     pass.set_bind_group(1, &g.bind, &[]);
                     let i = moving_at + i as u32;
-                    pass.draw(0..(g.free + g.grass_free) * 6, i..i + 1);
+                    draw_faces(&mut pass, 0..g.free + g.grass_free, i..i + 1);
                 }
             }
             pass.set_pipeline(&self.cable_shadow);
@@ -2621,6 +2696,7 @@ impl Renderer {
                 multiview_mask: None,
             });
             pass.set_bind_group(0, &self.globals_bind, &[]);
+            self.corners.bind(&mut pass);
             if !underwater {
                 pass.set_pipeline(&self.sky);
                 pass.draw(0..3, 0..1);
@@ -2636,7 +2712,7 @@ impl Renderer {
                 let size = (SECTION_SIZE + MAX_BRICK_EXTENT) as f32;
                 let i = i as u32;
                 for run in section.facing(min, min + size) {
-                    pass.draw(run.start * 6..run.end * 6, i..i + 1);
+                    draw_faces(&mut pass, run, i..i + 1);
                 }
             }
             let mut near_first: Vec<usize> = (0..lods.len()).collect();
@@ -2655,18 +2731,18 @@ impl Renderer {
                 pass.set_bind_group(1, lod.bind_from(camera.pos.y), &[]);
                 let i = lods_at + i as u32;
                 for run in lod.facing(min, min + extent.as_vec3()) {
-                    pass.draw(run.start * 6..run.end * 6, i..i + 1);
+                    draw_faces(&mut pass, run, i..i + 1);
                 }
             }
 
             if let Some((_, bits)) = &self.particles {
                 pass.set_bind_group(1, &bits.bind, &[]);
-                pass.draw(0..bits.quads * 6, particles_at..particles_at + 1);
+                draw_faces(&mut pass, 0..bits.quads, particles_at..particles_at + 1);
             }
             for (i, (_, g)) in moving.iter().enumerate() {
                 pass.set_bind_group(1, &g.bind, &[]);
                 let i = moving_at + i as u32;
-                pass.draw(0..g.quads * 6, i..i + 1);
+                draw_faces(&mut pass, 0..g.quads, i..i + 1);
             }
             pass.set_pipeline(&self.free);
             for (i, (_, section)) in draws.iter().enumerate() {
@@ -2676,21 +2752,21 @@ impl Renderer {
                 }
                 pass.set_bind_group(1, &section.bind, &[]);
                 let i = i as u32;
-                pass.draw(0..n * 6, i..i + 1);
+                draw_faces(&mut pass, 0..n, i..i + 1);
             }
             // (Sorted, so all of a part are drawn in one go.)
             let mut i = avatars_at;
             for same in avatars.chunk_by(|a, b| a.0 == b.0) {
                 let part = &self.figure_parts[same[0].0];
                 pass.set_bind_group(1, &part.bind, &[]);
-                pass.draw(0..part.free * 6, i..i + same.len() as u32);
+                draw_faces(&mut pass, 0..part.free, i..i + same.len() as u32);
                 i += same.len() as u32;
             }
             for (i, (_, g)) in moving.iter().enumerate() {
                 if g.free + g.grass_free > 0 {
                     pass.set_bind_group(1, &g.bind, &[]);
                     let i = moving_at + i as u32;
-                    pass.draw(0..(g.free + g.grass_free) * 6, i..i + 1);
+                    draw_faces(&mut pass, 0..g.free + g.grass_free, i..i + 1);
                 }
             }
             // Cables hang past their section's bounds, so aren't culled by
@@ -2713,12 +2789,12 @@ impl Renderer {
                 }
             }
             for close in [true, false] {
-                let verts = if close {
+                let stud = if close {
                     pass.set_pipeline(&self.studs_close);
-                    2 * STUD_VERTS
+                    CLOSE_STUD
                 } else {
                     pass.set_pipeline(&self.studs);
-                    STUD_VERTS
+                    STUD
                 };
                 for (i, (_, section)) in draws.iter().enumerate() {
                     if section.studs == 0
@@ -2730,7 +2806,7 @@ impl Renderer {
                     }
                     pass.set_bind_group(1, &section.bind, &[]);
                     let first = (i as u32) << STUD_INDEX_BITS;
-                    pass.draw(0..verts, first..first + section.studs);
+                    pass.draw_indexed(stud.clone(), 0, first..first + section.studs);
                 }
             }
             for (i, (_, g)) in moving.iter().enumerate() {
@@ -2740,7 +2816,7 @@ impl Renderer {
                 }
                 pass.set_bind_group(1, &g.bind, &[]);
                 let first = i << STUD_INDEX_BITS;
-                pass.draw(0..STUD_VERTS, first..first + g.studs);
+                pass.draw_indexed(STUD, 0, first..first + g.studs);
             }
         }
         {
@@ -2893,14 +2969,15 @@ impl Renderer {
                 multiview_mask: None,
             });
             pass.set_bind_group(0, &self.globals_bind, &[]);
+            self.corners.bind(&mut pass);
             pass.set_bind_group(2, &self.shadow_bind, &[]);
             pass.set_bind_group(3, &self.water_bind, &[]);
             pass.set_pipeline(&self.far_water_pipeline);
             for i in far_water {
                 let lod = &lods[i as usize].2;
                 pass.set_bind_group(1, lod.bind_from(camera.pos.y), &[]);
-                let (from, i) = ((lod.quads - lod.clear_quads) * 6, lods_at + i);
-                pass.draw(from..lod.quads * 6, i..i + 1);
+                let (from, i) = (lod.quads - lod.clear_quads, lods_at + i);
+                draw_faces(&mut pass, from..lod.quads, i..i + 1);
             }
             pass.set_pipeline(&self.water_pipeline);
             for (i, (_, section)) in draws.iter().enumerate() {
@@ -2909,8 +2986,8 @@ impl Renderer {
                     continue;
                 }
                 pass.set_bind_group(1, &section.bind, &[]);
-                let (from, i) = (section.quads * 6, i as u32);
-                pass.draw(from..from + water * 6, i..i + 1);
+                let (from, i) = (section.quads, i as u32);
+                draw_faces(&mut pass, from..from + water, i..i + 1);
             }
         }
         if clouds && any_water {
@@ -3005,6 +3082,7 @@ impl Renderer {
                 multiview_mask: None,
             });
             pass.set_bind_group(0, &self.globals_bind, &[]);
+            self.corners.bind(&mut pass);
             pass.set_bind_group(1, &ghost.bind, &[]);
             pass.set_bind_group(2, &self.shadow_bind, &[]);
             ghost.draw_all(&mut pass, ghost_at, [0, 1, 2].map(|k| &self.ghost_masks[k]));
@@ -3022,25 +3100,23 @@ impl Renderer {
             pass.set_pipeline(quads);
             for &(i, g) in see_through.iter().filter(|(_, g)| g.glass_quads > 0) {
                 pass.set_bind_group(1, &g.bind, &[]);
-                let from = (g.quads + g.clear_quads) * 6;
-                pass.draw(from..from + g.glass_quads * 6, i..i + 1);
+                let from = g.quads + g.clear_quads;
+                draw_faces(pass, from..from + g.glass_quads, i..i + 1);
             }
             pass.set_pipeline(studs);
             for &(i, g) in see_through.iter().filter(|(_, g)| g.glass_studs > 0) {
                 if near_studs(&offsets[i as usize]) {
                     pass.set_bind_group(1, &g.bind, &[]);
                     let first = (i << STUD_INDEX_BITS) + g.studs + g.clear_studs;
-                    pass.draw(0..STUD_VERTS, first..first + g.glass_studs);
+                    pass.draw_indexed(STUD, 0, first..first + g.glass_studs);
                 }
             }
             // What's round, and cut crystals.
             pass.set_pipeline(free);
             for &(i, g) in see_through.iter().filter(|(_, g)| g.glass_free > 0) {
                 pass.set_bind_group(1, &g.bind, &[]);
-                pass.draw(
-                    (g.all_free() - g.glass_free) * 6..g.all_free() * 6,
-                    i..i + 1,
-                );
+                let all = g.all_free();
+                draw_faces(pass, all - g.glass_free..all, i..i + 1);
             }
         };
         if any_glass {
@@ -3085,6 +3161,7 @@ impl Renderer {
                     multiview_mask: None,
                 });
                 pass.set_bind_group(0, &self.globals_bind, &[]);
+                self.corners.bind(&mut pass);
                 pass.set_bind_group(2, &self.shadow_bind, &[]);
                 if behind {
                     pass.set_bind_group(3, &self.near_bind, &[]);
@@ -3126,6 +3203,7 @@ impl Renderer {
                 multiview_mask: None,
             });
             pass.set_bind_group(0, &self.globals_bind, &[]);
+            self.corners.bind(&mut pass);
             pass.set_bind_group(2, &self.shadow_bind, &[]);
             // (Water was drawn in its own pass, before this one.)
             // Glass, after water.
@@ -3249,6 +3327,7 @@ impl Renderer {
                 multiview_mask: None,
             });
             pass.set_bind_group(0, &self.hud_bind, &[]);
+            self.corners.bind(&mut pass);
             pass.set_bind_group(2, &self.shadow_bind, &[]);
             let slots: Vec<(u32, &GpuSection)> = hud_meshes
                 .into_iter()
@@ -3260,13 +3339,13 @@ impl Renderer {
                 pass.set_bind_group(1, &g.bind, &[]);
                 let quads = g.quads + g.clear_quads + g.glass_quads;
                 if quads > 0 {
-                    pass.draw(0..quads * 6, i..i + 1);
+                    draw_faces(&mut pass, 0..quads, i..i + 1);
                 }
             }
             pass.set_pipeline(&self.free);
             for &(i, g) in slots.iter().filter(|(_, g)| g.all_free() > 0) {
                 pass.set_bind_group(1, &g.bind, &[]);
-                pass.draw(0..g.all_free() * 6, i..i + 1);
+                draw_faces(&mut pass, 0..g.all_free(), i..i + 1);
             }
             pass.set_pipeline(&self.studs);
             for &(i, g) in &slots {
@@ -3274,7 +3353,7 @@ impl Renderer {
                 let studs = g.studs + g.clear_studs + g.glass_studs;
                 let first = i << STUD_INDEX_BITS;
                 if studs > 0 {
-                    pass.draw(0..STUD_VERTS, first..first + studs);
+                    pass.draw_indexed(STUD, 0, first..first + studs);
                 }
             }
         }

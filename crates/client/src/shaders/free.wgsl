@@ -30,8 +30,6 @@ struct VsOut {
     @location(10) at: vec3<f32>,
 };
 
-const ORDER = array<u32, 6>(0u, 1u, 2u, 0u, 2u, 3u);
-
 fn corners(q: FreeQuad, section: u32) -> array<vec3<f32>, 4> {
     let d = offsets[section];
     let p = array<u32, 4>(q.c0, q.c1, q.c2, q.c3);
@@ -90,12 +88,13 @@ fn bent(rel: vec3<f32>, share: u32) -> vec3<f32> {
     return shift;
 }
 
+// (Four vertices a face, see `Corners` in renderer.rs.)
 @vertex
 fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32) -> VsOut {
-    let q = free[vi / 6u];
+    let q = free[vi / 4u];
     let c = corners(q, section);
     var out: VsOut;
-    out.rel = c[ORDER[vi % 6u]];
+    out.rel = c[vi % 4u];
     out.clip = lod_depth(g.view_proj * vec4(out.rel, 1.0), blend_side(offsets[section]));
     // Corners 0, 1, 2 are never the same (only 2 and 3 may be).
     out.normal = normalize(cross(c[1] - c[0], c[2] - c[0]));
@@ -106,7 +105,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
     }
     out.rot = offsets[section].rot;
     let p = array<u32, 4>(q.c0, q.c1, q.c2, q.c3);
-    out.at = unpack_pos(p[ORDER[vi % 6u]]);
+    out.at = unpack_pos(p[vi % 4u]);
     out.colour_edges = q.colour_edges;
     out.side = blend_side(offsets[section]);
     out.origin = offsets[section].origin.xyz;
@@ -119,8 +118,8 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
 
 @vertex
 fn vs_shadow(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32) -> @builtin(position) vec4<f32> {
-    let c = corners(free[vi / 6u], section);
-    return g.shadow_proj * vec4(c[ORDER[vi % 6u]], 1.0);
+    let c = corners(free[vi / 4u], section);
+    return g.shadow_proj * vec4(c[vi % 4u], 1.0);
 }
 
 // Distance from `p` to the line through `a` and `b` (far away if they're

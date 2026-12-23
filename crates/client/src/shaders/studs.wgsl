@@ -11,8 +11,6 @@ struct Stud {
 
 // (Twice as many close by: renderer.rs changes this line.)
 const SEGMENTS = 12u;
-// Per segment: a side quad (6 vertices) and a top-cap triangle (3).
-const VERTS_PER_SEGMENT = 9u;
 // A real stud is 4.8 mm wide and 1.7 mm tall at 0.8 mm per unit.
 const RADIUS = 3.0;
 const HEIGHT = 2.1;
@@ -56,23 +54,20 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) inst: u32) -
     let dist = length(base);
     let h = w * HEIGHT * clamp((g.stud_fade.y - dist) / (g.stud_fade.y - g.stud_fade.x), 0.0, 1.0);
 
-    let seg = vi / VERTS_PER_SEGMENT;
-    let k = vi % VERTS_PER_SEGMENT;
-    // (segment step, on top) per vertex; side quad wound counter-clockwise
-    // from outside, then the cap fan.
-    var step = array<u32, 9>(0u, 1u, 1u, 0u, 1u, 0u, 0u, 0u, 1u);
-    var top = array<bool, 9>(false, false, true, false, true, true, true, true, true);
-    let a = f32(seg + step[k]) / f32(SEGMENTS) * TAU;
+    // Four vertices at each step round it (`stud_corners` in renderer.rs):
+    // the wall's foot and rim, the cap's edge and its middle.
+    let k = vi % 4u;
+    let a = f32(vi / 4u) / f32(SEGMENTS) * TAU;
     let radial = cos(a) * u + sin(a) * v;
     var p = radial * RADIUS * w;
     var normal = radial;
-    if k >= 6u {
+    if k >= 2u {
         normal = n;
-        if k == 6u {
+        if k == 3u {
             p = vec3(0.0);
         }
     }
-    if top[k] {
+    if k >= 1u {
         p += n * h;
     }
 
