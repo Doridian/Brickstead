@@ -100,6 +100,9 @@ fn switch(on: bool) -> &'static str {
     if on { "on" } else { "off" }
 }
 
+/// The most letters the server list keeps of [`Rules::told`].
+pub const TOLD_MAX: usize = 80;
+
 impl Rules {
     pub const NAMES: [&str; 7] = [
         "mode",
@@ -262,6 +265,8 @@ mod tests {
         rules.crashes = Crashes::Everything;
         rules.fighting = true;
         let told = "survival, builds can be damaged, players can fight";
+        // (All there can be to say, and the list has room for it.)
+        assert!(told.len() <= TOLD_MAX);
         assert_eq!(rules.told(), told);
     }
 }

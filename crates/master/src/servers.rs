@@ -100,7 +100,7 @@ impl Servers {
             players: beat.players,
             max_players: beat.max_players,
             accounts: beat.accounts,
-            rules: one_line(&beat.rules, NAME_MAX),
+            rules: one_line(&beat.rules, superbrick_common::rules::TOLD_MAX),
             cert: beat.cert,
             protocol: beat.protocol,
         };
