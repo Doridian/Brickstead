@@ -1,0 +1,226 @@
+//! What busy worlds cost a tick, to measure before and after a change:
+//!
+//! cargo test --release -p superbrick-server what_contraptions_cost -- --ignored --nocapture
+
+use super::showroom::vehicles;
+use super::*;
+
+/// Ticks each case runs before it's timed, and then for.
+const WARM: usize = 60;
+const TIMED: usize = 150;
+
+/// Run `server`, `before` each tick, and say what ticks took.
+fn time(
+    name: &str,
+    server: &mut Server,
+    ends: &[ClientEnd],
+    mut before: impl FnMut(&mut Server, usize),
+) {
+    let mut took = Vec::new();
+    let mut sent = 0;
+    for t in 0..WARM + TIMED {
+        before(server, t);
+        let began = std::time::Instant::now();
+        server.tick();
+        let ms = began.elapsed().as_secs_f64() * 1e3;
+        let got: usize = ends.iter().map(|a| drain(a).len()).sum();
+        if t >= WARM {
+            took.push(ms);
+            sent += got;
+        }
+    }
+    let mean = took.iter().sum::<f64>() / took.len() as f64;
+    took.sort_by(f64::total_cmp);
+    println!(
+        "{name:44} mean {mean:7.2} ms  median {:7.2}  99% {:7.2}  worst {:7.2}  {:6.0} messages a tick",
+        took[took.len() / 2],
+        took[took.len() * 99 / 100],
+        took[took.len() - 1],
+        sent as f64 / TIMED as f64,
+    );
+}
+
+/// A floor of natural plates, `span` units each way from `at`.
+fn flat(server: &mut Server, at: I64Vec3, span: i64) {
+    server.load_around(WorldBox {
+        min: at - 50,
+        max: at + I64Vec3::new(span, 1500, span),
+    });
+    for x in 0..span / 60 {
+        for z in 0..span / 60 {
+            let mut b = piece(
+                &ShapeRegistry::builtin(),
+                "plate_6x6",
+                superbrick_common::colour::GREEN,
+                Default::default(),
+                at + I64Vec3::new(x * 60, 0, z * 60),
+            );
+            b.flags = BrickFlags::NATURAL;
+            let r = server.world.place(&server.reg, b).expect("room");
+            server.touched(r.section);
+        }
+    }
+}
+
+/// `n` builds of about `bricks` bricks each, `pitch` studs apart on a
+/// floor, shoved about now and then. `ragged` ones have holes all over and
+/// no two bricks of them make a box.
+fn builds(n: usize, bricks: usize, pitch: i64, ragged: bool) {
+    let mut server = Server::new(1, None);
+    let reg = ShapeRegistry::builtin();
+    let spawn = server.spawn();
+    let a = join(&mut server, spawn);
+    server.tick();
+    let side = (n as f64).sqrt().ceil() as i64;
+    let span = (side + 2) * pitch * 10;
+    let s = spawn.as_i64vec3();
+    let corner = I64Vec3::new(
+        s.x.div_euclid(60) * 60 - span / 120 * 60,
+        0,
+        s.z.div_euclid(60) * 60 - span / 120 * 60,
+    );
+    let ground = (0..span / 30)
+        .flat_map(|i| (0..span / 30).map(move |j| (i, j)))
+        .map(|(i, j)| {
+            server
+                .wg
+                .surface_height(corner.x + i * 30, corner.z + j * 30)
+        })
+        .max()
+        .unwrap();
+    let floor = corner.with_y(ground + 300);
+    flat(&mut server, floor, span);
+    let (w, d) = if bricks > 100 { (8, 4) } else { (4, 2) };
+    for k in 0..n as i64 {
+        let at = floor + I64Vec3::new((k % side + 1) * pitch * 10, 60, (k / side + 1) * pitch * 10);
+        let all: Vec<Brick> = (0..)
+            .flat_map(|y| (0..w).flat_map(move |i| (0..d).map(move |j| (i, y, j))))
+            .filter(|&(i, y, j)| !ragged || (i * 7 + y * 5 + j * 3 + k) % 4 != 0)
+            .take(bricks)
+            .map(|(i, y, j)| {
+                let shift = y % 2 * 10;
+                let name = if ragged && (i + y + j) % 2 == 0 {
+                    "slope_2x2"
+                } else {
+                    "brick_2x2"
+                };
+                let at = at + I64Vec3::new(i * 20 + shift, y * 12, j * 20 + shift);
+                piece(
+                    &reg,
+                    name,
+                    superbrick_common::colour::RED,
+                    Default::default(),
+                    at,
+                )
+            })
+            .collect();
+        for b in &all {
+            server.world.place(&reg, *b).expect("room");
+        }
+        server.lift_out(all, None);
+    }
+    let kind = if ragged { "ragged builds" } else { "builds" };
+    let name = format!("{n} {kind} of {bricks} bricks, {pitch} studs apart");
+    time(&name, &mut server, &[a], |server, t| {
+        if t.is_multiple_of(15) {
+            for (k, c) in server.constructs.iter().enumerate() {
+                let a = k as f64 * 2.4 + t as f64;
+                let v = DVec3::new(a.cos(), 0.0, a.sin()) * 150.0;
+                server.physics.set_course(c.body, v);
+            }
+        }
+    });
+}
+
+/// `n` of the showroom's buggies and tricycles, each with someone at its
+/// wheel, driving off every way over the hills round spawn, `pitch` units
+/// apart to begin with.
+fn traffic(n: usize, pitch: i64) {
+    use superbrick_common::power::{Input, Key};
+    let mut server = Server::new(1, None);
+    let reg = ShapeRegistry::builtin();
+    let spawn = server.spawn().as_i64vec3();
+    let side = (n as f64).sqrt().ceil() as i64;
+    let mut ends = Vec::new();
+    for k in 0..n as i64 {
+        let (x, z) = (k % side - side / 2, k / side - side / 2);
+        let (x, z) = (spawn.x + x * pitch, spawn.z + z * pitch);
+        let top = (0..12)
+            .flat_map(|i| (0..12).map(move |j| (i, j)))
+            .map(|(i, j)| server.wg.surface_height(x + i * 10, z + j * 10))
+            .max()
+            .unwrap();
+        let near = I64Vec3::new(x, top, z);
+        server.load_around(WorldBox {
+            min: near - 300,
+            max: near + 600,
+        });
+        // (Clear of the trees.)
+        let (_, bricks, cables, seat) = (0..60)
+            .map(|up| {
+                vehicles(&reg, near + I64Vec3::Y * (24 + 12 * up)).swap_remove(1 + k as usize % 2)
+            })
+            .find(|v| (v.1.iter()).all(|b| server.world.overlapping(&reg, b).is_empty()))
+            .expect("room above");
+        for b in &bricks {
+            server.world.place(&reg, *b).expect("room");
+        }
+        for c in &cables {
+            server.world.add_cable(c).expect("strung");
+        }
+        let i = server.lift_out(bricks, None);
+        let id = server.constructs[i].id;
+        let a = join(&mut server, near.as_dvec3());
+        let seat = WireBrick::new(&seat);
+        a.send(ClientMsg::BoardConstruct { id, seat }).unwrap();
+        ends.push(a);
+    }
+    let name = format!("{n} cars driven about the hills");
+    time(&name, &mut server, &ends, |server, t| {
+        for (k, a) in ends.iter().enumerate() {
+            if t.is_multiple_of(10) {
+                let turning = (t / 10 + k).is_multiple_of(4);
+                let keys = Key::W.bit() | if turning { Key::A.bit() } else { 0 };
+                a.send(ClientMsg::Drive(Input::keys(keys))).unwrap();
+            }
+            let c = &server.constructs[k];
+            let at = server.physics.pose(c.body).0;
+            a.send(ClientMsg::Position(at + DVec3::Y * 20.0)).unwrap();
+        }
+    });
+}
+
+/// `n` rafts out at sea in a storm.
+fn fleet(n: i64) {
+    let mut server = Server::new(1, None);
+    server.forced = Some((Weather::Storm, u64::MAX));
+    let (x, z) = superbrick_worldgen::biome::Ocean::Any
+        .nearest(1, 0.0, 0.0)
+        .unwrap();
+    let sea = (x as i64 / 10 * 10, z as i64 / 10 * 10);
+    let a = join(&mut server, DVec3::new(sea.0 as f64, 100.0, sea.1 as f64));
+    server.tick();
+    let side = (n as f64).sqrt().ceil() as i64;
+    for k in 0..n {
+        raft(
+            &mut server,
+            sea.0 + (k % side) * 250,
+            sea.1 + (k / side) * 250,
+        );
+    }
+    let name = format!("{n} rafts at sea in a storm");
+    time(&name, &mut server, &[a], |_, _| {});
+}
+
+#[test]
+#[ignore]
+fn what_contraptions_cost() {
+    builds(200, 50, 24, false);
+    builds(500, 50, 24, false);
+    builds(200, 50, 9, false);
+    builds(200, 500, 40, false);
+    builds(100, 200, 40, true);
+    traffic(20, 600);
+    traffic(60, 600);
+    fleet(100);
+}

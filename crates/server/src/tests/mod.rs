@@ -20,6 +20,7 @@ use super::*;
 
 mod afloat;
 mod constructs;
+mod contraptions;
 mod driving;
 mod edits;
 mod flowing;
