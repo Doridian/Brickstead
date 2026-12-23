@@ -10,7 +10,7 @@ use glam::DVec3;
 use superbrick_common::auth::{CertHash, Key};
 use superbrick_common::lattice::SectionPos;
 use superbrick_common::protocol::{
-    ClientEnd, ClientMsg, Disconnected, EditOp, Holding, Kept, PlayerState, Posture, Ride,
+    ClientEnd, ClientMsg, Crash, Disconnected, EditOp, Holding, Kept, PlayerState, Posture, Ride,
     ServerMsg, WireBrick,
 };
 use superbrick_common::rules::Rules;
@@ -112,6 +112,7 @@ pub struct Session {
     bag: Bag,
     halves: u8,
     harms: Vec<Harm>,
+    crashes: Vec<Crash>,
     /// Where the server's put us, till it's taken.
     put: Option<DVec3>,
     /// Bags lying about where somebody died.
@@ -278,6 +279,7 @@ impl Session {
             bag: Bag::default(),
             halves: health::MOST,
             harms: Vec::new(),
+            crashes: Vec::new(),
             put: None,
             dropped: Vec::new(),
             riding: None,
@@ -555,6 +557,7 @@ impl Session {
                     self.weather = Some((secs, forced, Instant::now()));
                 }
                 ServerMsg::Riding(ride) => self.riding = ride,
+                ServerMsg::Crash(c) => self.crashes.push(c),
                 ServerMsg::Shove(v) => self.shove = Some(glam::Vec3::from_array(v).as_dvec3()),
                 ServerMsg::Animals(news) => {
                     let (moves, sense) = self.animals_known.read(&news);
@@ -655,6 +658,10 @@ impl Session {
         self.halves
     }
 
+    pub fn take_crashes(&mut self) -> Vec<Crash> {
+        std::mem::take(&mut self.crashes)
+    }
+
     pub fn take_harms(&mut self) -> Vec<Harm> {
         std::mem::take(&mut self.harms)
     }
@@ -747,6 +754,11 @@ impl Session {
     /// Ask to drive from the seat `seat`.
     pub fn board(&mut self, seat: WireBrick) {
         self.send(ClientMsg::Board(seat));
+    }
+
+    /// Get up by `bed` after dying.
+    pub fn rest(&mut self, bed: WireBrick) {
+        self.send(ClientMsg::Rest(bed));
     }
 
     /// Flip the switch `brick`.

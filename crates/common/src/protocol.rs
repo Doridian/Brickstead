@@ -108,6 +108,8 @@ pub enum ClientMsg {
     Make(u16),
     /// Hit player `id`, where that's allowed.
     Hit(u32),
+    /// Get up by this bed from now on, after dying.
+    Rest(WireBrick),
 }
 
 /// How a player holds themselves on foot. (Their box is as wide whichever
@@ -603,6 +605,8 @@ pub enum ServerMsg {
     /// it's for that to have them go no further than bricks let them, and
     /// not at all if they're flying or riding.
     Shove([f32; 3]),
+    /// Something hit something hard near by.
+    Crash(Crash),
     /// What the player carries (survival): sent on joining and when it
     /// changes.
     Bag(Bag),
@@ -784,6 +788,16 @@ pub fn in_process() -> (ClientEnd, ServerEnd) {
     let (ctx, srx) = channel();
     let (stx, crx) = channel();
     (Endpoint { tx: ctx, rx: crx }, Endpoint { tx: stx, rx: srx })
+}
+
+/// What's heard and seen of a hard blow.
+#[derive(Clone, Copy, Debug, PartialEq, bitcode::Encode, bitcode::Decode)]
+pub struct Crash {
+    pub at: [f64; 3],
+    /// How hard (joules, as weights here go).
+    pub lost: f32,
+    /// The colour of the bits that fly, if something broke.
+    pub bits: Option<u16>,
 }
 
 #[cfg(test)]

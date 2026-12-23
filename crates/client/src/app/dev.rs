@@ -189,6 +189,9 @@ impl App {
             "Z" => self.undo(false),
             "Y" => self.undo(true),
             "E" if self.aimed_animal.is_some() => self.greet(),
+            "E" if self.aimed_bed().is_some() => {
+                self.use_aimed();
+            }
             "E" => self.ride(),
             // Use the key sensor at the crosshair: its settings.
             "U" => {

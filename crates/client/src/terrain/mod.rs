@@ -388,6 +388,7 @@ impl Terrain {
             | ServerMsg::Weather { .. }
             | ServerMsg::Waves(_)
             | ServerMsg::Shove(_)
+            | ServerMsg::Crash(_)
             | ServerMsg::Animals(..)
             | ServerMsg::Riding(_) => {}
         }

@@ -16,6 +16,8 @@ use crate::physics::{self};
 pub(crate) struct Driving {
     /// The driving client's id.
     pub client: u32,
+    /// The seat they drive from (one of its `bricks`).
+    pub seat: Brick,
 }
 
 /// How far from a seat a player may board it (units), and the most bricks
@@ -233,9 +235,10 @@ impl Server {
         let has_keys = machine.has_keys();
         drive.wheels = wheels;
         drive.propellers = propellers;
-        c.ride = Some(Driving { client: id });
+        c.ride = Some(Driving { client: id, seat });
         c.machine = Some(machine);
         c.input = Default::default();
+        c.crumb = None;
         c.asleep = false;
         self.physics.wake(c.body);
         self.physics.drive(c.body, drive, forward);

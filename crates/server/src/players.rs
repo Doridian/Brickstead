@@ -260,6 +260,7 @@ impl Server {
             }
             ClientMsg::Pose(posture) => self.clients[i].posture = posture,
             ClientMsg::Board(seat) => self.board(i, seat),
+            ClientMsg::Rest(bed) => self.rest(i, bed),
             ClientMsg::BoardConstruct { id, seat } => self.board_construct(i, id, seat),
             ClientMsg::Settle { id } => self.settle(i, id),
             ClientMsg::Untie { id, rope } => self.untie(i, id, rope),

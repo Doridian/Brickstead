@@ -12,16 +12,23 @@ export function worker_at() {
 }
 
 export async function sound(name) {
+  // They may come from elsewhere, as the wasm may (`main.js`). If that
+  // doesn't work, they're here too, at the same path.
   const at = document.documentElement.dataset.sounds;
+  const here = at.slice(at.indexOf("/sounds/"));
   for (let wait = 1; ; wait *= 4) {
-    try {
-      const r = await fetch(at + name + ".ogg");
-      if (r.ok) return new Uint8Array(await r.arrayBuffer());
-      throw new Error(r.status);
-    } catch (e) {
-      if (wait > 60) throw e;
-      await new Promise((go) => setTimeout(go, wait * 1000));
+    let why;
+    for (const from of new Set([at, here])) {
+      try {
+        const r = await fetch(`${from}${name}.ogg`);
+        if (r.ok) return new Uint8Array(await r.arrayBuffer());
+        why = r.status;
+      } catch (e) {
+        why = e;
+      }
     }
+    if (wait > 60) throw new Error(why);
+    await new Promise((go) => setTimeout(go, wait * 1000));
   }
 }
 "#)]

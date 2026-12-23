@@ -263,9 +263,8 @@ mod tests {
                     }
                     drop(to);
                     kept.into_iter().for_each(&free);
-                    while let Ok(g) = rx.recv_timeout(std::time::Duration::from_millis(300)) {
-                        free(g);
-                    }
+                    // Until the one before is done, however long it takes.
+                    rx.into_iter().for_each(&free);
                 });
             }
             drop(tx);

@@ -31,7 +31,7 @@ pub enum Cost {
 
 /// Ordinary pieces, which any colour makes.
 fn plain(name: &str) -> bool {
-    const PLAIN: [&str; 14] = [
+    const PLAIN: [&str; 15] = [
         "brick_",
         "plate_",
         "tile_",
@@ -46,6 +46,7 @@ fn plain(name: &str) -> bool {
         "crystal_",
         "lamp_post",
         "seat",
+        "bed_",
     ];
     const PLANTS: [&str; 10] = [
         "flower",

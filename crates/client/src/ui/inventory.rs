@@ -634,7 +634,10 @@ mod tests {
         for (s, _) in layout.shape_cells() {
             let name = &reg.get(s).unwrap().name;
             if category(name) == 9 {
-                assert!(["seat_2x2", "fence_1x4"].contains(&name.as_str()), "{name}");
+                assert!(
+                    ["seat_2x2", "fence_1x4", "bed_2x6"].contains(&name.as_str()),
+                    "{name}"
+                );
             }
         }
     }

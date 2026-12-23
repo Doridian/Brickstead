@@ -32,6 +32,7 @@ use superbrick_worldgen::swell;
 use superbrick_worldgen::waves::{self, Patch};
 
 mod afloat;
+mod blows;
 mod bodies;
 mod drive;
 mod ground;
@@ -43,6 +44,8 @@ mod units;
 mod yard;
 
 use crate::crew::Crew;
+pub use blows::{Blow, Motion};
+pub use bodies::BLADES;
 use drive::Driver;
 pub use drive::{Drive, PropDrive, THRUST, WheelDrive};
 use rooms::Rooms;
@@ -79,6 +82,10 @@ pub struct Physics {
     around: Around,
     /// The disturbances of the water this tick, for clients' patches.
     pub pushes: Vec<Push>,
+    /// Whether blows are looked for (nobody else needs them), and those of
+    /// the last tick.
+    pub minds_blows: bool,
+    pub blows: Vec<Blow>,
 }
 
 /// Yards with less to step than this between them (`Yard::weight`) aren't
@@ -104,6 +111,8 @@ impl Physics {
             ticks: 0,
             around: Around::default(),
             pushes: Vec::new(),
+            minds_blows: false,
+            blows: Vec::new(),
         }
     }
 
@@ -211,6 +220,38 @@ impl Physics {
             .propagate_modified_body_positions_to_colliders(&mut y.rapier.colliders);
         let bounds = bounds_of(&y.rapier, y.bodies[&h].handle);
         self.loose_mut(h).bounds = bounds;
+    }
+
+    /// Put body `h`, just made of part of another, where that part was, at
+    /// `at` turned by `rot`, going on as it did by `motion`.
+    pub fn go_on(&mut self, h: BodyId, at: DVec3, rot: DQuat, motion: Motion) {
+        self.place_asleep(h, at, rot);
+        let b = self.body_mut(h);
+        let speed = motion.speed_at(units::from_r(b.center_of_mass()));
+        b.set_linvel(units::rv(speed), true);
+        b.set_angvel(units::rv(motion.spin), true);
+        // (Setting a speed it has already doesn't.)
+        b.wake_up(true);
+    }
+
+    /// How body `h` moves.
+    pub fn motion_of(&self, h: BodyId) -> Motion {
+        Motion::of(self.body(h))
+    }
+
+    /// How heavy body `h` is (kg, as weights here go).
+    pub fn mass(&self, h: BodyId) -> f32 {
+        self.body(h).mass()
+    }
+
+    /// Whether body `h` comes within `near` (units) of `p`.
+    pub fn is_by(&self, h: BodyId, p: DVec3, near: f64) -> bool {
+        let y = self.yard(h);
+        let far = (near / units::UNITS_PER_METRE) as f32;
+        y.body(h).colliders().iter().any(|&c| {
+            let c = &y.rapier.colliders[c];
+            c.shape().distance_to_point(c.position(), to_r(p), true) < far
+        })
     }
 
     /// Make body `h` kinematic: it goes where it's put (`move_to`),
@@ -538,6 +579,9 @@ impl Physics {
         let mut yards: Vec<(u32, Yard)> = (awake.into_iter())
             .map(|k| (k, self.yards.remove(&k).expect("just seen")))
             .collect();
+        for (_, y) in &mut yards {
+            y.minds_blows = self.minds_blows;
+        }
         yards.sort_by_cached_key(|(_, y)| std::cmp::Reverse(y.weight()));
         let work: usize = yards.iter().map(|(_, y)| y.weight()).sum();
         let around = Arc::new(std::mem::take(&mut self.around));
@@ -556,7 +600,9 @@ impl Physics {
         self.around = Arc::into_inner(around).expect("the crew's done with it");
         let mut stirred = Vec::new();
         let mut panicked = None;
-        for (k, yard, how) in done {
+        self.blows.clear();
+        for (k, mut yard, how) in done {
+            self.blows.append(&mut yard.blows);
             self.yards.insert(k, yard);
             match how {
                 Ok(how) => stirred.push(how),

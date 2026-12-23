@@ -479,6 +479,11 @@ impl BrickShape {
         self.name.starts_with("seat")
     }
 
+    /// Whether whoever uses this gets up by it after dying.
+    pub fn is_bed(&self) -> bool {
+        self.name.starts_with("bed_")
+    }
+
     /// An inverted slope, `studs_x` wide and two studs deep, a brick tall:
     /// flat on top with studs, standing on the back row only and sloping
     /// up underneath towards +Z to a plate-high lip at the front.

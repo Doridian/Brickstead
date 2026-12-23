@@ -350,7 +350,7 @@ impl Server {
             let list: Vec<SavedConstruct> = self
                 .constructs
                 .iter()
-                .filter(|c| c.berth.is_none())
+                .filter(|c| c.berth.is_none() && c.crumb.is_none())
                 .map(|c| {
                     let (at, rot) = self.physics.pose(c.body);
                     SavedConstruct {

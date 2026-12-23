@@ -38,6 +38,9 @@ pub(crate) struct Construct {
     /// The berth it lies at, if it's a boat nobody has taken
     /// (`berths.rs`): put away when nobody's near, and not saved.
     pub berth: Option<(i64, i64)>,
+    /// A small bit broken off, that's cleared away at this tick (and not
+    /// saved).
+    pub crumb: Option<u64>,
     /// Its machinery, run while it's driven, and what its pilot holds.
     pub machine: Option<superbrick_common::machine::Machine>,
     pub input: superbrick_common::power::Input,
@@ -219,6 +222,7 @@ impl Server {
             cables,
             ropes: Vec::new(),
             berth: None,
+            crumb: None,
             machine: None,
             input: Default::default(),
             lit: Vec::new(),
@@ -257,6 +261,8 @@ impl Server {
             return;
         }
         c.asleep = false;
+        // (Somebody cares for it.)
+        c.crumb = c.crumb.map(|_| self.ticks + crate::apart::CLEARED);
         self.physics.shove_body(c.body, at, dir, speed);
     }
 
@@ -293,7 +299,9 @@ impl Server {
             .filter_map(|c| c.pos.map(|p| (c.id, p)))
             .collect();
         self.physics.follow(&self.world, &players);
+        self.physics.minds_blows = self.rules.survival() || self.rules.breaking;
         self.physics.step(&self.world);
+        self.take_blows();
         if !self.physics.pushes.is_empty() {
             // To each client whose own patch they could be in.
             let reach =
@@ -332,7 +340,7 @@ impl Server {
                 continue;
             }
             c.asleep = asleep;
-            self.constructs_unsaved |= c.berth.is_none();
+            self.constructs_unsaved |= c.berth.is_none() && c.crumb.is_none();
             let msg = self.physics.motion(c.id, c.body, c.centre);
             let (at, _) = self.physics.pose(c.body);
             let driver = c.ride.as_ref().map(|r| r.client);

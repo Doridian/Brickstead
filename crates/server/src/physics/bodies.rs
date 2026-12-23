@@ -11,6 +11,9 @@ use super::solid::{boxes, merged, soft, world_boxes};
 use super::units::{UNITS_PER_METRE, extents, from_r, rv, to_r};
 use super::yard::{Loose, bounds_of};
 
+/// How dense a propeller is, taken as a disc: it's mostly air.
+pub const BLADES: f32 = 0.1;
+
 /// Put a body for `bricks` into `rapier`, whose pose is measured around
 /// `centre`, set spinning at `spin` (rad/s, world axes) and moving at `push`
 /// (units per second).
@@ -40,7 +43,7 @@ pub fn make(
             .get(b.kind.shape)
             .and_then(|s| match s.kinetic?.kind {
                 KineticKind::Wheel(r) => Some((r, 1.0)),
-                KineticKind::Propeller(r) => Some((r, 0.1)),
+                KineticKind::Propeller(r) => Some((r, BLADES)),
                 _ => None,
             })
             .zip(superbrick_common::kinetic::pivot(reg, b))

@@ -177,6 +177,13 @@ impl App {
             .filter(|b| superbrick_common::power::toggled(reg, b.kind.shape).is_some())
     }
 
+    /// The bed at the crosshair, one that stands in the world.
+    pub(super) fn aimed_bed(&self) -> Option<Brick> {
+        let reg = self.session.terrain()?.registry();
+        self.aimed_brick()
+            .filter(|b| reg.get(b.kind.shape).is_some_and(|s| s.is_bed()))
+    }
+
     /// The seat at the crosshair: of the construct given, or in the world.
     pub(super) fn aimed_seat(&self) -> Option<(Option<u32>, Brick)> {
         let reg = self.session.terrain()?.registry();

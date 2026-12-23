@@ -24,6 +24,8 @@ use superbrick_worldgen::WorldGen;
 pub mod access;
 mod admin;
 mod ahead;
+mod apart;
+mod beds;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod behind;
 mod berths;
@@ -41,6 +43,7 @@ pub mod listing;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod net;
 mod physics;
+mod tearing;
 
 use access::Access;
 pub use admin::Lookup;
@@ -255,6 +258,7 @@ impl Server {
                     cables: s.cables,
                     ropes: s.ropes,
                     berth: None,
+                    crumb: None,
                     machine: None,
                     input: Default::default(),
                     lit: Vec::new(),
@@ -376,6 +380,7 @@ impl Server {
             self.run_machines();
         }
         self.step_constructs();
+        self.clear_crumbs();
         self.taps();
         self.flow();
         if self.ticks.is_multiple_of(PLAYERS_INTERVAL) {

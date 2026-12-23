@@ -149,6 +149,8 @@ pub struct WeatherState {
     /// How shut in the player is, 0 to 1: as last looked, and easing over
     /// to that; and seconds until the next look.
     shut: [f32; 2],
+    /// Whether tornadoes move nothing here, by the world's rules.
+    pub still: bool,
     shut_in: f64,
     wet: Option<f64>,
     /// How hard sand, and embers, blow and how much ash falls, eased.
@@ -300,6 +302,7 @@ impl WeatherState {
             snowed: [0.0; 3],
             gust: 0.0,
             shut: [0.0; 2],
+            still: false,
             shut_in: 0.0,
             wet: None,
             grits: None,
@@ -324,7 +327,12 @@ impl WeatherState {
             hour,
             look,
         };
-        left * weather::wind(self.seed, p, secs, forced) + DVec3::Y * now.at(p)
+        let mut wind = weather::wind(self.seed, p, secs, forced);
+        if self.still {
+            let round = whirl::twisters(self.seed, p.x, p.z, secs, forced);
+            wind -= round.iter().map(|t| t.wind(p)).sum::<DVec3>();
+        }
+        left * wind + DVec3::Y * now.at(p)
     }
 
     /// Where near `eye` the air rises best at `hour`: the foot of it.
@@ -355,6 +363,9 @@ impl WeatherState {
 
     /// How a tornado's wind drags at someone on foot at `p`: not in a house.
     pub fn drags(&self, p: DVec3, (secs, forced): Clock) -> DVec3 {
+        if self.still {
+            return DVec3::ZERO;
+        }
         let shelter = (1.0 - self.shut[1].max(self.muffled)) as f64;
         whirl::twisters(self.seed, p.x, p.z, secs, forced)
             .iter()

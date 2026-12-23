@@ -1,6 +1,6 @@
 # Survival, damage and difficulty
 
-Of the order of work (§7), the first two steps are built; machines coming apart (§6), damage to the world and by storms are planned. What's decided is said plainly; numbers are first guesses, to be tuned by playing.
+Numbers are first guesses, to be tuned by playing.
 
 ## 1. Rules of a world
 
@@ -49,26 +49,31 @@ Ten hearts, in halves. Lost by falling (over about 4 m, softer into water or wit
 
 Falling, running out of air (20 s) and lava a player's own game says (`ClientMsg::Hurt`), as it's the one that moves them; the rest the server finds by itself.
 
-At none, one gets up at the world's spawn (beds are to come), with the tools, and with the bag or not by `death`. A dropped bag lies there, only its owner's for 10 minutes, then anyone's who walks up to it.
+At none, one gets up by the bed they last used (E on it; `server/src/beds.rs`) if it still stands and there's room, or at the world's spawn, with the tools, and with the bag or not by `death`. A dropped bag lies there, only its owner's for 10 minutes, then anyone's who walks up to it.
 
 ## 5. What survival takes away
 
 Flying, `/tp` and going through walls. The server minds how fast players get along and up: faster than anything on foot, on a rope or gliding goes, they're put back where they were. Walls and the way down aren't looked at. It's there against the plainest cheats, not a copy of the client's movement.
 
+Someone run into by something of more than 30 g that goes over 5 m/s faster than they do is hurt and thrown; whoever's aboard is hurt by a change of course of over 8 m/s. Either way it's half a heart for each metre a second beyond.
+
 ## 6. Coming apart
 
-Only the server works this out, and only when something hits: Rapier reports contact forces, and nothing's looked at below a threshold no ordinary driving or landing reaches.
+Only the server works this out (`server/src/apart.rs`), and only when something hits. A blow is a body changing course by more than 3 m/s within a step of the physics (120 a second), with something touching it (`physics/blows.rs`): gravity, motors and water never do that. What weighs what is as in physics, where a 2 × 4 brick is 10 g.
 
-- A joint between two pieces holds by the studs they share (and pins, axles and so on by their kind), times `toughness`. Pieces themselves don't break in machines.
-- A blow is a force at a point. From there it's passed on through the graph of joints, each piece keeping what its mass takes to be sped up; a joint that has to pass more than it holds gives way. So a long arm on one plate goes first, and a solid hull stays whole.
-- What's no longer connected becomes constructs of its own, as when somebody cuts one in two, moving on as they were. A vehicle whose wheel's gone drives without it.
-- Pieces under a certain size and nobody's touching are cleared after a while, and at most so many joints are worked out a tick: a big crash comes apart over a few ticks rather than stopping the server.
-- With `crashes` on, a blow to the world breaks its bricks by their material's hardness, and what no longer holds falls, as when it's mined. `builds` spares what's natural; `everything` doesn't, except bedrock.
+- A joint between two pieces holds by the studs they share (an axle counts as 8), times `toughness`: 0.1 N s for each. Pieces themselves don't break in machines.
+- What was struck stops at once; everything behind it has to be stopped through the joints. From the furthest piece inwards, each hands what it takes on to those nearer the blow, and a joint that has to pass more than it holds gives way. So a long arm on one plate goes first, and a solid hull stays whole.
+- What's no longer connected becomes constructs of its own: what was struck goes on as it does after the blow, the rest as it went before. Whoever drove stays in their seat, on what's left.
+- Pieces of up to 6 bricks are cleared after two minutes, unless someone pushes, drives or sets them down. A machine falls into 12 parts at most, the smallest beyond that are lost; and in a tick only 3000 bricks' joints are worked out.
+- With `crashes` on, a blow to the world breaks its bricks from where it fell outwards, by how long each takes to mine: a second's worth takes 6 J. What no longer holds falls, as when it's mined. `builds` spares the land itself (trees and towns stand on it, and aren't spared); `everything` doesn't, except bedrock.
+- Players near by are told (`ServerMsg::Crash`), to hear it and see the bits.
 
-## 7. Order of work
+The showroom's vehicles, dropped: all whole from 5 m, a wheel or two off from 7 m, more from 10 m. A slab of 2000 bricks falling to pieces takes 11 ms in its worst tick (`how_long_a_big_crash_takes`).
 
-1. ~~Rules: saved, sent, set, shown.~~
-2. ~~Survival: bag, mining, tools, health, dying, movement checks, and the screens for them.~~ (Being hit by something heavy, crashing in a vehicle and storms don't hurt yet.)
-3. Coming apart, then damage to the world.
-4. Storms that damage.
-5. Both public servers on survival, and Redzone beside bricks1.
+## 7. Storms
+
+`off`: tornadoes move nothing. `push`: they drag along what's loose, and whoever's on foot. `damage` (`server/src/tearing.rs`): besides, being out in more than 16 m/s without a roof costs half a heart a second; and as far as `crashes` allows, tornadoes and hurricanes tear at what's topmost here and there. The wind pulls by how wide a brick is, and joints hold by their studs: a brick held by all of its studs stays in any wind there is, one held by half of them goes at 18 m/s. Loose earth, sand and plants hold less than half as well. So it pays to build well.
+
+## 8. What's to come
+
+Both public servers on survival, and Redzone beside bricks1. Beds, to get up in.

@@ -126,5 +126,6 @@ pub fn all() -> Vec<BrickShape> {
         climbing_claws(),
         gecko_gloves(),
         compass(),
+        bed("bed_2x6"),
     ]
 }

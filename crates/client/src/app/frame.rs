@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use glam::DVec3;
 use superbrick_common::power::Input;
+use superbrick_common::rules::Storms;
 use superbrick_common::weather::Weather;
 use superbrick_worldgen::{biome, swell, weather as climate};
 use web_time::Instant;
@@ -215,6 +216,7 @@ impl App {
     /// Walk, swim or fly on, unless we're riding.
     fn get_about(&mut self, dt: f32) {
         let riding = self.session.riding().is_some();
+        self.crashes();
         if let Some(push) = self.session.take_shove().filter(|_| !riding) {
             self.fly.shove(push);
         }
@@ -503,6 +505,7 @@ impl App {
         };
         let terrain = self.session.terrain();
         let world = terrain.map(|t| (t.registry(), t.world()));
+        self.weather.still = self.session.rules().storms == Storms::Off;
         let (view, sounds) = self.weather.update(dt, self.camera.pos, clock, world);
         for (sound, volume, at) in sounds {
             self.audio.play_towards(sound, volume, at);

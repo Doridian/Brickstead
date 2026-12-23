@@ -55,6 +55,8 @@ const PUSH: f64 = 260.0;
 pub(crate) struct Life {
     pub bag: Bag,
     pub health: Health,
+    /// Where the bed is that they get up by (`beds.rs`).
+    pub bed: Option<[i64; 3]>,
 }
 
 /// A bag lying where somebody died.
@@ -69,7 +71,8 @@ struct Dropped {
 
 #[derive(bitcode::Encode, bitcode::Decode)]
 struct Saved {
-    lives: Vec<(PlayerId, Bag, u8)>,
+    /// With their half hearts, and where their bed is.
+    lives: Vec<(PlayerId, Bag, u8, Option<[i64; 3]>)>,
     dropped: Vec<Dropped>,
 }
 
@@ -87,9 +90,9 @@ impl Lives {
         let Some(saved) = saved else {
             return Self::default();
         };
-        let life = |(id, bag, halves)| {
+        let life = |(id, bag, halves, bed)| {
             let health = Health::of(halves);
-            (id, Life { bag, health })
+            (id, Life { bag, health, bed })
         };
         Self {
             all: saved.lives.into_iter().map(life).collect(),
@@ -99,7 +102,7 @@ impl Lives {
     }
 
     pub fn to_save(&self) -> Vec<u8> {
-        let life = |(id, l): (&PlayerId, &Life)| (*id, l.bag.clone(), l.health.halves);
+        let life = |(id, l): (&PlayerId, &Life)| (*id, l.bag.clone(), l.health.halves, l.bed);
         let mut data = LIVES_MAGIC.to_vec();
         data.extend(bitcode::encode(&Saved {
             lives: self.all.iter().map(life).collect(),
@@ -127,7 +130,11 @@ pub(crate) struct AtWork {
     /// When they were last told that it's full.
     full_told: Option<u64>,
     /// Where they last were, and when.
-    was: Option<(DVec3, u64)>,
+    pub was: Option<(DVec3, u64)>,
+    /// How fast they went by that (units a second), and when something
+    /// last ran into them.
+    pub speed: DVec3,
+    pub run_over: u64,
     safe_until: u64,
     hit_at: u64,
 }
@@ -180,7 +187,7 @@ impl Server {
     }
 
     /// The brick `w` names, if it's there.
-    fn brick_there(&mut self, w: &WireBrick) -> Option<Brick> {
+    pub(crate) fn brick_there(&mut self, w: &WireBrick) -> Option<Brick> {
         let key = w.key(&self.reg)?;
         self.load(split(key.pos).0);
         let r = self.world.find(&self.reg, key)?;
@@ -394,12 +401,13 @@ impl Server {
         self.tell_dropped();
     }
 
-    /// Client `i`, dead, gets up at the world's spawn.
+    /// Client `i`, dead, gets up by their bed, or at the world's spawn.
     pub(crate) fn rise(&mut self, i: usize) {
         if self.alive(i) {
             return;
         }
-        let at = self.free_spawn(i);
+        let bed = self.by_their_bed(i);
+        let at = bed.unwrap_or_else(|| self.free_spawn(i));
         let now = self.ticks;
         if let Some(life) = self.life(i) {
             life.health = Health::default();
@@ -467,6 +475,11 @@ impl Server {
                 c.send(ServerMsg::Place(was));
                 return false;
             }
+        }
+        if let Some((was, then)) = c.at_work.was
+            && now > then
+        {
+            c.at_work.speed = (p - was) * TICK_HZ as f64 / (now - then) as f64;
         }
         c.at_work.was = Some((p, now));
         true

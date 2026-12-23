@@ -1,0 +1,513 @@
+//! Coming apart (docs/survival.md §6): what a hard blow does to a machine,
+//! to whoever's aboard or in the way, and to the world.
+
+use std::collections::{HashMap, HashSet};
+
+use glam::{DVec3, I64Vec3};
+use superbrick_common::cable;
+use superbrick_common::connect;
+use superbrick_common::kinetic::KineticKind;
+use superbrick_common::lattice::WorldBox;
+use superbrick_common::power::Input;
+use superbrick_common::protocol::{Crash, ServerMsg};
+use superbrick_common::rules::Crashes;
+use superbrick_common::section::BrickFlags;
+use superbrick_common::survival::health::Harm;
+use superbrick_common::survival::material;
+use superbrick_common::world::Brick;
+
+use crate::constructs::Construct;
+use crate::physics::{BLADES, Blow, Motion};
+use crate::{Server, TICK_HZ};
+
+/// How big a blow (newton seconds, as weights here go: a 2 × 4 brick weighs
+/// 10 g) one stud holds through, with toughness 1. By it the showroom's
+/// vehicles land whole from 5 m, lose a wheel or two from 7 and more from 10.
+pub(crate) const STUD: f32 = 0.1;
+/// Bricks this near (units) to where a blow fell take it.
+const STRUCK: i64 = 3;
+/// All the bricks of machines whose joints are worked out in a tick, and
+/// the parts one falls into at most: the smallest beyond that are lost.
+const MOST_BRICKS: usize = 3000;
+const MOST_PARTS: usize = 12;
+/// Parts of up to so many bricks are cleared away after so many ticks.
+const CRUMB: usize = 6;
+pub(crate) const CLEARED: u64 = 120 * TICK_HZ as u64;
+/// Whoever's aboard comes to no harm by a change of course up to this
+/// (metres a second); then half a heart for each so much more.
+const BUCKLED: f32 = 8.0;
+const PER_HALF: f32 = 1.0;
+/// Someone's run over by what's going this much faster than they are (metres
+/// a second), and weighs at least this: then the same per half heart.
+const RUN_OVER: f32 = 5.0;
+const HEAVY: f32 = 0.03;
+/// Ticks till that can happen to them again.
+const AGAIN: u64 = TICK_HZ as u64 / 2;
+/// How wide players are, from the middle (units), and how tall.
+const WIDE: f64 = 8.0;
+/// Blows of less than this (joules) leave the world as it is; and this many
+/// break what takes a second to mine. At most so many bricks go at once.
+const DENT: f32 = 4.0;
+const PER_SECOND: f32 = 6.0;
+const MOST_BROKEN: usize = 60;
+/// How far round where it was hit the world breaks (units).
+const SPREAD: i64 = 60;
+
+/// Blows of less than this (joules) go unheard, but where something breaks;
+/// how many of a tick are told of, and how far off (units).
+const HEARD: f32 = 0.1;
+const MOST_HEARD: usize = 8;
+const EARSHOT: f64 = 4000.0;
+
+/// Two pieces held together, by their numbers, and how big a blow the joint
+/// passes on (newton seconds).
+type Joint = (usize, usize, f32);
+
+/// Which of `joints` give way when the pieces `struck` change course by
+/// `force` (metres a second) and those of `mass` behind them have to follow.
+///
+/// The pieces furthest from the blow each hand what it takes to turn them
+/// round to those nearer, and these theirs with it, shared out by how well
+/// each joint holds. So a long arm on one plate goes first.
+fn give_way(mass: &[f32], joints: &[Joint], struck: &[usize], force: f32) -> Vec<bool> {
+    let mut of: Vec<Vec<usize>> = vec![Vec::new(); mass.len()];
+    for (k, j) in joints.iter().enumerate() {
+        of[j.0].push(k);
+        of[j.1].push(k);
+    }
+    let mut far = vec![usize::MAX; mass.len()];
+    let mut order = Vec::with_capacity(mass.len());
+    for &s in struck {
+        if far[s] != 0 {
+            far[s] = 0;
+            order.push(s);
+        }
+    }
+    let other = |k: usize, i: usize| {
+        if joints[k].0 == i {
+            joints[k].1
+        } else {
+            joints[k].0
+        }
+    };
+    let mut next = 0;
+    while next < order.len() {
+        let i = order[next];
+        next += 1;
+        for &k in &of[i] {
+            let o = other(k, i);
+            if far[o] == usize::MAX {
+                far[o] = far[i] + 1;
+                order.push(o);
+            }
+        }
+    }
+    let mut broken = vec![false; joints.len()];
+    let mut load: Vec<f32> = mass.iter().map(|m| m * force).collect();
+    for &i in order.iter().rev().filter(|i| far[**i] > 0) {
+        let nearer = |k: &usize| far[other(*k, i)] < far[i];
+        let holds: f32 = of[i]
+            .iter()
+            .filter(|k| nearer(k))
+            .map(|&k| joints[k].2)
+            .sum();
+        let gives = load[i] > holds;
+        // (What gives way passes on no more than it held.)
+        let passed = load[i].min(holds);
+        for &k in of[i].iter().filter(|k| nearer(k)) {
+            broken[k] = gives;
+            load[other(k, i)] += passed * joints[k].2 / holds.max(f32::MIN_POSITIVE);
+        }
+    }
+    broken
+}
+
+/// The pieces (of `n`) still held together by the joints not `broken`,
+/// the most first.
+fn parts(n: usize, joints: &[Joint], broken: &[bool]) -> Vec<Vec<usize>> {
+    let mut of: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (j, _) in joints.iter().zip(broken).filter(|j| !j.1) {
+        of[j.0].push(j.1);
+        of[j.1].push(j.0);
+    }
+    let mut seen = vec![false; n];
+    let mut out = Vec::new();
+    for first in 0..n {
+        if std::mem::replace(&mut seen[first], true) {
+            continue;
+        }
+        let mut part = vec![first];
+        let mut k = 0;
+        while k < part.len() {
+            for &o in &of[part[k]] {
+                if !std::mem::replace(&mut seen[o], true) {
+                    part.push(o);
+                }
+            }
+            k += 1;
+        }
+        out.push(part);
+    }
+    out.sort_by_key(|p| std::cmp::Reverse(p.len()));
+    out
+}
+
+/// Half hearts lost by a change of course of `force`, `free` of it for
+/// nothing.
+fn halves(force: f32, free: f32) -> u8 {
+    ((force - free) / PER_HALF).clamp(0.0, 20.0) as u8
+}
+
+impl Server {
+    /// What the blows of a tick do.
+    pub(crate) fn take_blows(&mut self) {
+        let mut blows = std::mem::take(&mut self.physics.blows);
+        blows.sort_by(|a, b| b.force.total_cmp(&a.force));
+        let mut left = MOST_BRICKS;
+        let mut heard = Vec::new();
+        for blow in blows {
+            let Some(k) = self.constructs.iter().position(|c| c.body == blow.body) else {
+                continue;
+            };
+            let c = &self.constructs[k];
+            // (Those the world turns are held by it.)
+            if c.rotor.is_some() {
+                continue;
+            }
+            if let Some(ride) = &c.ride {
+                let id = ride.client;
+                let force = (blow.after.speed - blow.before.speed).length();
+                if let Some(i) = self.clients.iter().position(|c| c.id == id) {
+                    self.hurt(i, Harm::Crash, halves(force, BUCKLED));
+                }
+            }
+            let colour = self.constructs[k].bricks[0].kind.colour.0;
+            let mut broke = self.dent(&blow);
+            let n = self.constructs[k].bricks.len();
+            if self.rules.breaking && n > 1 && n <= left {
+                left -= n;
+                broke |= self.come_apart(k, &blow);
+            }
+            if blow.lost() >= HEARD || broke {
+                heard.push(Crash {
+                    at: blow.after.at.to_array(),
+                    lost: blow.lost(),
+                    bits: broke.then_some(colour),
+                });
+            }
+        }
+        heard.sort_by(|a, b| b.lost.total_cmp(&a.lost));
+        for c in heard.into_iter().take(MOST_HEARD) {
+            let at = DVec3::from_array(c.at);
+            for client in &mut self.clients {
+                if client.pos.is_some_and(|p| p.distance(at) < EARSHOT) {
+                    client.send(ServerMsg::Crash(c));
+                }
+            }
+        }
+        self.run_over();
+    }
+
+    /// Construct `k` was hit: what doesn't hold comes off it.
+    /// Whether anything did.
+    fn come_apart(&mut self, k: usize, blow: &Blow) -> bool {
+        let c = &self.constructs[k];
+        let bounds: Vec<WorldBox> = c.bricks.iter().map(|b| self.reach(b)).collect();
+        let at: Vec<I64Vec3> = (blow.points.iter())
+            .map(|p| c.centre + p.round().as_i64vec3())
+            .collect();
+        let struck: Vec<usize> = (bounds.iter().enumerate())
+            .filter(|(_, b)| {
+                let hit =
+                    |p: &I64Vec3| p.cmpge(b.min - STRUCK).all() && p.cmple(b.max + STRUCK).all();
+                at.iter().any(hit)
+            })
+            .map(|(i, _)| i)
+            .collect();
+        if struck.is_empty() {
+            return false;
+        }
+        let mass: Vec<f32> = (c.bricks.iter())
+            .map(|b| {
+                let volume = |w: WorldBox| (w.max - w.min).element_product() as f32;
+                let kind = self
+                    .reg
+                    .get(b.kind.shape)
+                    .and_then(|s| Some(s.kinetic?.kind));
+                let dense = match kind {
+                    Some(KineticKind::Propeller(_)) => BLADES,
+                    _ => 1.0,
+                };
+                dense * self.boxes_of(b).into_iter().map(volume).sum::<f32>() / 1e6
+            })
+            .collect();
+        let hold = STUD * self.rules.toughness;
+        let joints: Vec<Joint> = connect::joints(&self.reg, &c.bricks)
+            .into_iter()
+            .map(|(a, b, studs)| (a, b, studs as f32 * hold))
+            .collect();
+        let broken = give_way(&mass, &joints, &struck, blow.force);
+        if !broken.contains(&true) {
+            return false;
+        }
+        // (It may have been in parts before, as what's lifted out by its
+        // cables is: those stay together.)
+        let whole = parts(mass.len(), &joints, &vec![false; joints.len()]).len();
+        let parts = parts(mass.len(), &joints, &broken);
+        let breaks = parts.len() > whole;
+        if breaks {
+            self.break_up(k, parts, &struck, blow);
+        }
+        breaks
+    }
+
+    /// Make constructs of their own of the `parts` of construct `k`: what
+    /// was struck goes as it does now, the rest as it went before.
+    fn break_up(&mut self, k: usize, parts: Vec<Vec<usize>>, struck: &[usize], blow: &Blow) {
+        self.take_berth(k);
+        let driver = self.constructs[k].ride.as_ref().map(|r| (r.client, r.seat));
+        let input = self.constructs[k].input;
+        if let Some((client, _)) = driver {
+            self.release(client);
+        }
+        let c = self.constructs.remove(k);
+        let (at, rot) = self.physics.pose(c.body);
+        self.physics.remove_body(c.body);
+        for client in &mut self.clients {
+            client.send(ServerMsg::ConstructGone {
+                id: c.id,
+                landed: None,
+            });
+        }
+        log::debug!("construct {} breaks into {}", c.id, parts.len());
+        let seat = driver.map(|(_, seat)| seat);
+        for (n, part) in parts.into_iter().enumerate() {
+            let bricks: Vec<Brick> = part.iter().map(|&i| c.bricks[i]).collect();
+            let aboard = seat.filter(|s| bricks.contains(s));
+            if n >= MOST_PARTS && aboard.is_none() {
+                continue;
+            }
+            let hit = part.iter().any(|i| struck.contains(i));
+            let motion = if hit { blow.after } else { blow.before };
+            let new = self.split_off(&c, bricks, (at, rot), motion);
+            if let (Some((client, _)), Some(seat)) = (driver, aboard) {
+                self.drive_on(new, client, seat, input);
+            }
+        }
+        self.constructs_unsaved = true;
+    }
+
+    /// A construct of the `bricks` of `c`, which was at `pose`, moving by
+    /// `motion`. Returns its index.
+    fn split_off(
+        &mut self,
+        c: &Construct,
+        bricks: Vec<Brick>,
+        (at, rot): (DVec3, glam::DQuat),
+        motion: Motion,
+    ) -> usize {
+        let exits: HashSet<I64Vec3> = (bricks.iter())
+            .flat_map(|b| cable::all_exits(&self.reg, b))
+            .map(|e| e.0)
+            .collect();
+        let cables = (c.cables.iter())
+            .filter(|k| exits.contains(&k.a()) && exits.contains(&k.b()))
+            .copied()
+            .collect();
+        let fills: HashMap<I64Vec3, f32> = (bricks.iter())
+            .filter_map(|b| Some((b.pos, *c.fills.get(&b.pos)?)))
+            .collect();
+        let crumb = bricks.len() <= CRUMB;
+        let k = self.add_construct(bricks, cables, fills, None);
+        let new = &mut self.constructs[k];
+        new.crumb = crumb.then_some(self.ticks + CLEARED);
+        let there = at + rot * (new.centre - c.centre).as_dvec3();
+        self.physics.go_on(new.body, there, rot, motion);
+        let msg = self.physics.motion(new.id, new.body, new.centre);
+        for client in &mut self.clients {
+            client.send(msg.clone());
+        }
+        k
+    }
+
+    /// `client` stays in their `seat`, on what's left of what they drove.
+    fn drive_on(&mut self, k: usize, client: u32, seat: Brick, input: Input) {
+        let Some(i) = self.clients.iter().position(|c| c.id == client) else {
+            return;
+        };
+        if self.alive(i) {
+            self.drive(i, k, seat);
+            self.constructs[k].input = input;
+        }
+    }
+
+    /// The world breaks where something hit it, as the rules have it.
+    /// Whether it did.
+    fn dent(&mut self, blow: &Blow) -> bool {
+        let lost = blow.lost();
+        if self.rules.crashes == Crashes::Nothing || lost < DENT || blow.ground.is_empty() {
+            return false;
+        }
+        let round = |p: &DVec3| p.round().as_i64vec3();
+        let region = (blow.ground.iter().map(round))
+            .map(|p| WorldBox {
+                min: p - SPREAD,
+                max: p + SPREAD,
+            })
+            .reduce(|a, b| WorldBox {
+                min: a.min.min(b.min),
+                max: a.max.max(b.max),
+            })
+            .expect("somewhere");
+        self.load_around(region);
+        let land = self.rules.crashes == Crashes::Everything;
+        let mut near: Vec<(f64, Brick, f32)> = Vec::new();
+        self.world.query(&self.reg, region, |_, b| {
+            let natural = b.flags.contains(BrickFlags::NATURAL);
+            let Some(shape) = self.reg.get(b.kind.shape).filter(|_| land || !natural) else {
+                return;
+            };
+            // (None for bedrock.)
+            let Some(secs) = material::seconds(shape, &b) else {
+                return;
+            };
+            let w = shape.placed_bounds(b.orient).to_world(b.pos);
+            let (lo, hi) = (w.min.as_dvec3(), w.max.as_dvec3());
+            let far = |p: &DVec3| p.clamp(lo, hi).distance(*p);
+            let far = blow.ground.iter().map(far).fold(f64::MAX, f64::min);
+            if far <= SPREAD as f64 {
+                near.push((far, b, secs * PER_SECOND));
+            }
+        });
+        near.sort_by(|a, b| {
+            (a.0.total_cmp(&b.0)).then(a.1.pos.to_array().cmp(&b.1.pos.to_array()))
+        });
+        let mut left = lost;
+        let mut gone = Vec::new();
+        for (_, b, takes) in near {
+            if takes > left || gone.len() >= MOST_BROKEN {
+                break;
+            }
+            left -= takes;
+            gone.push(b);
+        }
+        self.break_bricks(&gone);
+        !gone.is_empty()
+    }
+
+    /// `gone` are broken: what they held falls.
+    pub(crate) fn break_bricks(&mut self, gone: &[Brick]) {
+        let mut freed = Vec::new();
+        for b in gone {
+            let reach = self.reach(b);
+            self.load_around(reach);
+            self.unplug(b);
+            freed.extend(connect::connected(&self.reg, &self.world, b));
+            self.take_out(b);
+            self.grid.take_fill(b.pos);
+            self.unrest_above(b, &mut freed);
+            self.wake_near(reach);
+        }
+        freed.retain(|b| self.world.find(&self.reg, b.key()).is_some());
+        self.detach_unsupported(&freed, None);
+    }
+
+    /// Whoever's in the way of something heavy and fast is hit by it.
+    fn run_over(&mut self) {
+        if !self.rules.survival() {
+            return;
+        }
+        for k in 0..self.constructs.len() {
+            let c = &self.constructs[k];
+            let body = c.body;
+            if self.physics.asleep(body) || self.physics.mass(body) < HEAVY {
+                continue;
+            }
+            let motion = self.physics.motion_of(body);
+            let bounds = self.physics.bounds(body);
+            let driver = c.ride.as_ref().map(|r| r.client);
+            for i in 0..self.clients.len() {
+                let client = &self.clients[i];
+                let Some(eye) = client.pos.filter(|_| driver != Some(client.id)) else {
+                    continue;
+                };
+                let tall = client.posture.eye();
+                let near = eye.cmpge(bounds.min.as_dvec3() - WIDE).all()
+                    && (eye - DVec3::Y * tall)
+                        .cmple(bounds.max.as_dvec3() + WIDE)
+                        .all();
+                if !near
+                    || self.ticks < client.at_work.run_over + AGAIN
+                    || self.is_riding(client.id)
+                {
+                    continue;
+                }
+                let theirs = (client.at_work.speed / 100.0).as_vec3();
+                let mid = eye - DVec3::Y * tall / 2.0;
+                let force = (motion.speed_at(mid) - theirs).length();
+                let hit = halves(force, RUN_OVER);
+                // At their head, middle and knees.
+                let touches = |down: f64| {
+                    let p = eye - DVec3::Y * tall * down;
+                    self.physics.is_by(body, p, WIDE)
+                };
+                if hit > 0 && [0.0, 0.5, 0.8].into_iter().any(touches) {
+                    let push = (motion.speed - theirs).with_y(0.0) * 60.0;
+                    let push = push.clamp_length_max(700.0) + glam::Vec3::Y * 200.0;
+                    self.clients[i].at_work.run_over = self.ticks;
+                    self.clients[i].send(ServerMsg::Shove(push.to_array()));
+                    self.hurt(i, Harm::Crash, hit);
+                }
+            }
+        }
+    }
+
+    fn is_riding(&self, client: u32) -> bool {
+        (self.constructs.iter()).any(|c| c.ride.as_ref().is_some_and(|r| r.client == client))
+    }
+
+    /// Clear away the crumbs whose time it is, but not one somebody's in.
+    pub(crate) fn clear_crumbs(&mut self) {
+        let now = self.ticks;
+        let due = |c: &Construct| c.crumb.is_some_and(|t| t <= now) && c.ride.is_none();
+        for k in (0..self.constructs.len()).rev() {
+            if !due(&self.constructs[k]) {
+                continue;
+            }
+            let c = self.constructs.remove(k);
+            self.physics.remove_body(c.body);
+            for client in &mut self.clients {
+                client.send(ServerMsg::ConstructGone {
+                    id: c.id,
+                    landed: None,
+                });
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Ten pieces in a row, held by one joint each, hit at one end.
+    #[test]
+    fn a_long_arm_breaks_near_where_it_is_hit() {
+        let mass = [0.01; 10];
+        let joints: Vec<Joint> = (0..9).map(|i| (i, i + 1, 0.5)).collect();
+        assert!(!give_way(&mass, &joints, &[0], 5.0).contains(&true));
+        let broken = give_way(&mass, &joints, &[0], 10.0);
+        assert!(broken[0] && !broken[8]);
+        let parts = parts(10, &joints, &broken);
+        assert!(parts.len() > 1 && parts[0].len() >= 5, "{parts:?}");
+    }
+
+    #[test]
+    fn what_is_held_twice_as_well_takes_twice_the_blow() {
+        let mass = [0.0, 1.0];
+        let twice = [(0, 1, 1.0), (0, 1, 1.0)];
+        assert!(give_way(&mass, &twice[..1], &[0], 1.5)[0]);
+        assert_eq!(give_way(&mass, &twice, &[0], 1.5), [false, false]);
+        assert_eq!(give_way(&mass, &twice, &[0], 2.5), [true, true]);
+    }
+}

@@ -12,7 +12,7 @@ use glam::I64Vec3;
 
 use crate::lattice::WorldBox;
 use crate::orientation::Dir;
-use crate::quick::Set;
+use crate::quick::{Map, Set};
 
 use crate::shape::{ConnectorKind, ShapeRegistry};
 use crate::world::{Brick, BrickKey, World};
@@ -86,6 +86,31 @@ pub fn connected(reg: &ShapeRegistry, world: &World, brick: &Brick) -> Vec<Brick
     out.sort_by_key(|&(k, _)| k);
     out.into_iter().map(|(_, b)| b).collect()
 }
+
+/// Which of `bricks` (by their number, the lower first) are joined, and how
+/// many studs hold them together. An axle holds as well as [`AXLE`] studs.
+pub fn joints(reg: &ShapeRegistry, bricks: &[Brick]) -> Vec<(usize, usize, u32)> {
+    let mut at: Map<I64Vec3, Vec<(usize, WorldConnector)>> = Map::default();
+    let mut held: Map<(usize, usize), u32> = Map::default();
+    for (i, b) in bricks.iter().enumerate() {
+        for c in connectors(reg, b) {
+            let there = at.entry(c.pos).or_default();
+            for (k, o) in there.iter() {
+                if *k != i && o.mates(&c) {
+                    let axle = c.kind == ConnectorKind::Axle;
+                    *held.entry((*k, i)).or_default() += if axle { AXLE } else { 1 };
+                }
+            }
+            there.push((i, c));
+        }
+    }
+    let mut out: Vec<_> = held.into_iter().map(|((a, b), n)| (a, b, n)).collect();
+    out.sort_unstable();
+    out
+}
+
+/// How many studs an axle in its hole holds as well as.
+const AXLE: u32 = 8;
 
 /// Whether `brick` would connect to anything already in `world`.
 pub fn connects(reg: &ShapeRegistry, world: &World, brick: &Brick) -> bool {
@@ -211,6 +236,19 @@ mod tests {
         // Floating just above, not touching.
         let above = brick(&reg, "brick_2x2", [0, 16, 0], false);
         assert!(!connects(&reg, &world, &above));
+    }
+
+    #[test]
+    fn joints_are_as_many_studs_as_are_shared() {
+        let reg = ShapeRegistry::builtin();
+        let base = brick(&reg, "brick_2x4", [0, 0, 0], false);
+        let row = brick(&reg, "brick_2x2", [0, 12, 30], false);
+        let full = brick(&reg, "plate_2x4", [0, -4, 0], false);
+        let apart = brick(&reg, "brick_2x2", [100, 0, 0], false);
+        assert_eq!(
+            joints(&reg, &[base, row, full, apart]),
+            vec![(0, 1, 2), (0, 2, 8)]
+        );
     }
 
     #[test]

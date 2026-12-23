@@ -229,3 +229,77 @@ fn bags_and_wounds_are_kept() {
     drop(server);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Client `a`, the only one, killed and up again: where to, and what
+/// they're told.
+fn up_again(server: &mut Server, a: &ClientEnd) -> (DVec3, Vec<String>) {
+    for _ in 0..100 {
+        server.tick();
+    }
+    drain(a);
+    a.send(ClientMsg::Hurt(Harm::Fall, MOST)).unwrap();
+    a.send(ClientMsg::Rise).unwrap();
+    server.tick();
+    let (mut to, mut said) = (None, Vec::new());
+    for m in drain(a) {
+        match m {
+            ServerMsg::Place(p) => to = Some(p),
+            ServerMsg::Chat(line) => said.push(line),
+            _ => {}
+        }
+    }
+    (to.expect("put somewhere"), said)
+}
+
+#[test]
+fn who_has_a_bed_gets_up_by_it_while_it_stands() {
+    let (dir, saves) = temp_saves("bed");
+    let mut server = Server::new(1, Some(saves()));
+    // On a post, clear of the land.
+    let post: Vec<WireBrick> = (0..8).map(|n| tower_brick(&mut server, n)).collect();
+    let at = post[7].position() + I64Vec3::Y * 12;
+    let by = at.as_dvec3() + DVec3::new(40.0, 50.0, 30.0);
+    let a = join_as(&mut server, by, [9; 16]);
+    let bed = WireBrick {
+        shape: server.reg.by_name("bed_2x6").unwrap().0,
+        pos: at.to_array(),
+        ..post[0]
+    };
+    for (n, w) in post.into_iter().chain([bed]).enumerate() {
+        a.send(ClientMsg::Edit(n as u32, EditOp::Place(w))).unwrap();
+        server.tick();
+    }
+    assert!(server.brick_there(&bed).is_some());
+    server.set_rules(survival());
+    let on_it = at.as_dvec3() + DVec3::new(10.0, 10.0 + Posture::Standing.eye(), 30.0);
+    assert_ne!(up_again(&mut server, &a).0, on_it, "not theirs yet");
+
+    server.clients[0].at_work.was = None;
+    a.send(ClientMsg::Position(by)).unwrap();
+    a.send(ClientMsg::Rest(bed)).unwrap();
+    let (to, said) = up_again(&mut server, &a);
+    assert_eq!(to, on_it, "{said:?}");
+    // It's kept.
+    server.save();
+    drop((server, a));
+    let mut server = Server::new(1, Some(saves()));
+    let a = join_as(&mut server, by, [9; 16]);
+    assert_eq!(up_again(&mut server, &a).0, on_it);
+
+    // With a brick over it they get up beside it, and without it at the
+    // spawn.
+    let brick = bed.brick(&server.reg).unwrap();
+    let over = Brick {
+        pos: at + I64Vec3::new(0, 30, 20),
+        ..tower_brick(&mut server, 0).brick(&server.reg).unwrap()
+    };
+    server.world.place(&server.reg, over).unwrap();
+    let (to, _) = up_again(&mut server, &a);
+    assert!(to != on_it && to.distance(on_it) < 60.0, "{to} by {on_it}");
+    server.break_bricks(&[brick]);
+    let (to, said) = up_again(&mut server, &a);
+    assert!(to.distance(on_it) > 20.0);
+    assert!(said.iter().any(|l| l.contains("gone")), "{said:?}");
+    drop(server);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

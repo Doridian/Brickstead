@@ -491,6 +491,26 @@ impl App {
         })
     }
 
+    /// What's heard and seen of things hitting others hard.
+    pub(super) fn crashes(&mut self) {
+        for c in self.session.take_crashes() {
+            let at = DVec3::from_array(c.at);
+            let loud = (c.lost / 4.0).sqrt().clamp(0.1, 1.2) as f64;
+            // (Quieter is as if further off.)
+            let sound = match c.bits {
+                Some(_) => Sound::Break { size: 1.0 },
+                None => Sound::Place { size: 1.0 },
+            };
+            let ear = self.camera.pos;
+            let heard = ear + (at - ear) / loud;
+            self.audio.play_at(sound, heard);
+            if let Some(colour) = c.bits {
+                let round = DVec3::splat(20.0);
+                self.particles.burst(at - round, at + round, colour);
+            }
+        }
+    }
+
     /// Bits of a brick coming off.
     pub(super) fn burst(&mut self, brick: &Brick) {
         let shape = (self.session.terrain()).and_then(|t| t.registry().get(brick.kind.shape));

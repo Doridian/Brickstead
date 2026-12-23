@@ -200,6 +200,9 @@ impl App {
         } else if let Some(b) = self.aimed_switch() {
             self.session.toggle(WireBrick::new(&b));
             self.tick();
+        } else if let Some(b) = self.aimed_bed() {
+            self.session.rest(WireBrick::new(&b));
+            self.tick();
         } else if let Some(b) = self.aimed_configurable() {
             self.open_panel(Some(b));
         } else if self.aimed_animal.is_some() {

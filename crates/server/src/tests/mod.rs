@@ -19,6 +19,7 @@ use superbrick_worldgen::*;
 use super::*;
 
 mod afloat;
+mod apart;
 mod constructs;
 mod contraptions;
 mod driving;

@@ -382,3 +382,47 @@ pub(super) fn fence(name: &str) -> BrickShape {
     s.solid = boxes;
     s
 }
+
+/// A bed two studs wide and six long, its head towards +Z: a wooden frame,
+/// white linen, and a blanket in the brick's own colour.
+pub(super) fn bed(name: &str) -> BrickShape {
+    let (w, l) = (2 * S, 6 * S);
+    let parts = [
+        // The frame, its head and foot.
+        (bx(0, 0, 0, w, 5, l - 3), Some(c::PLANKS)),
+        (bx(0, 0, l - 3, w, 16, l), Some(c::PLANKS)),
+        (bx(0, 5, 0, w, 10, 2), Some(c::PLANKS)),
+        // The blanket, turned down over a sheet, the mattress and pillow.
+        (bx(0, 5, 2, w, 9, 36), None),
+        (bx(0, 5, 36, w, 10, 40), Some(c::WHITE)),
+        (bx(1, 5, 40, w - 1, 8, l - 3), Some(c::WHITE)),
+        (bx(3, 8, 44, w - 3, 10, l - 5), Some(c::WHITE)),
+    ];
+    let mut faces = Vec::new();
+    let mut colours = Vec::new();
+    for (b, colour) in parts {
+        faces.extend(box_faces(b));
+        colours.resize(faces.len(), colour);
+    }
+    let mut s = special(
+        name,
+        vec![bx(0, 0, 0, w, 10, l - 3), parts[1].0],
+        vec![parts[0].0, parts[1].0],
+        faces,
+        connectors(2, 6, None, true),
+    );
+    s.face_own = colours;
+    s
+}
+
+/// The six sides of a box.
+fn box_faces(b: UnitBox) -> impl Iterator<Item = ShapeFace> {
+    (0..3).flat_map(move |a| {
+        let (u, v) = (IVec3::AXES[(a + 1) % 3], IVec3::AXES[(a + 2) % 3]);
+        let size = b.size();
+        let (u, v) = (u * size, v * size);
+        [(b.min, IVec3::NEG_ONE), (b.max - u - v, IVec3::ONE)].map(|(p, out)| {
+            ShapeFace::facing([p, p + u, p + u + v, p + v], 0b1111, IVec3::AXES[a] * out)
+        })
+    })
+}

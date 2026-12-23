@@ -17,6 +17,7 @@ use superbrick_worldgen::waves::{self, Patch};
 use superbrick_worldgen::weather;
 
 use super::afloat::Part;
+use super::blows::Blow;
 use super::drive::Driver;
 use super::ground::{self, Blocks, Ground, Missing, Solid, Wet};
 use super::pools::Pools;
@@ -178,6 +179,9 @@ pub struct Yard {
     pub idle: u32,
     /// The weather clock at this substep.
     pub now: f64,
+    /// Whether blows are looked for, and those of this tick.
+    pub minds_blows: bool,
+    pub blows: Vec<Blow>,
 }
 
 /// (x, z) of a wave cell and how much the water there is raised.
@@ -200,6 +204,8 @@ impl Yard {
             fresh: false,
             idle: 0,
             now: 0.0,
+            minds_blows: false,
+            blows: Vec::new(),
         }
     }
 
@@ -267,6 +273,9 @@ impl Yard {
         for c in colliders {
             self.rapier.insert_collider(c, Some(loose.handle));
         }
+        // (It came with its mass, and was given that of each collider again.)
+        let world = &mut self.rapier;
+        world.bodies[loose.handle].recompute_mass_properties_from_colliders(&world.colliders);
         self.bodies.insert(id, loose);
         (self.stale, self.fresh) = (true, true);
     }
@@ -414,7 +423,11 @@ impl Yard {
             self.float(around);
             self.pull();
             self.shove();
+            let before = self.minds_blows.then(|| self.courses());
             self.rapier.step_with_events(&Seams, &());
+            if let Some(before) = before {
+                self.feel_blows(before);
+            }
             self.keep_held();
         }
         for b in self.bodies.values_mut() {

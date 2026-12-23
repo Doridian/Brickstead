@@ -3,6 +3,7 @@
 //! is pushed the physics' (`physics/gusts.rs`).
 
 use glam::DVec3;
+use superbrick_common::rules::Storms;
 use superbrick_worldgen::weather::{self, lift, whirl};
 
 use crate::{Server, TICK_HZ};
@@ -13,21 +14,24 @@ const MOVES: f64 = 650.0;
 const GENTLE: f64 = 120.0;
 
 impl Server {
-    /// Blow on the constructs there are for a tick.
+    /// Blow on the constructs there are for a tick, and on what's built if
+    /// the rules have it.
     pub(crate) fn blow(&mut self) {
-        if self.constructs.is_empty() {
+        if self.constructs.is_empty() && self.rules.storms != Storms::Damage {
             return;
         }
         let (secs, forced) = (self.weather_secs(), self.forced.map(|f| f.0));
         // The tornadoes by anyone. (A construct nobody's near waits.)
         let mut twisters: Vec<whirl::Twister> = Vec::new();
-        for p in self.clients.iter().filter_map(|c| c.pos) {
+        let still = self.rules.storms == Storms::Off;
+        for p in (self.clients.iter()).filter_map(|c| c.pos.filter(|_| !still)) {
             for t in whirl::twisters(self.seed, p.x, p.z, secs, forced) {
                 if t.down > 0.0 && !twisters.contains(&t) {
                     twisters.push(t);
                 }
             }
         }
+        self.tear(&twisters);
         let hour = self.day();
         for c in &self.constructs {
             // (What turns on a turntable is held by it.)
