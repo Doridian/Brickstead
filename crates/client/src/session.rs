@@ -762,6 +762,11 @@ impl Session {
     }
 
     /// Tell the server what the player keeps, to save with them.
+    /// Have the server send columns up to `columns` off.
+    pub fn reach(&self, columns: i32) {
+        self.send(ClientMsg::Reach(columns as u8));
+    }
+
     pub fn keep(&self, kept: Kept) {
         self.send(ClientMsg::Keep(kept));
     }

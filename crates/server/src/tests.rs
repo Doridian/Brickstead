@@ -1729,6 +1729,37 @@ fn switches_light_pipes_and_it_lasts() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A player whose device can't take as much is sent less, and forgets what
+/// it had past that.
+#[test]
+fn players_can_have_less_sent() {
+    let mut server = Server::new(1, None);
+    let a = join(&mut server, DVec3::ZERO);
+    let mut have = HashSet::new();
+    let mut run = |server: &mut Server, reach: u8| {
+        a.send(ClientMsg::Reach(reach)).unwrap();
+        a.send(ClientMsg::Position(DVec3::ZERO)).unwrap();
+        for _ in 0..200 {
+            server.tick();
+            for m in drain(&a) {
+                match m {
+                    ServerMsg::Section { pos, .. } => {
+                        have.insert((pos.0.x, pos.0.z));
+                    }
+                    ServerMsg::ForgetColumn { x, z, .. } => {
+                        have.remove(&(x, z));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        have.len()
+    };
+    assert_eq!(run(&mut server, 5), columns_within(5));
+    assert_eq!(run(&mut server, 200), columns_within(STREAM_RADIUS));
+    assert_eq!(run(&mut server, 0), columns_within(LEAST_RADIUS + 1));
+}
+
 /// `/weather storm` makes it storm everywhere for a while, for everyone,
 /// then the weather goes back to the field's.
 #[test]

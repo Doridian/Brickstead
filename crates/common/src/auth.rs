@@ -28,7 +28,7 @@ use crate::protocol::{PlayerId, from_wire, to_wire};
 /// The version of everything said between client and server, the handshake
 /// and the game's messages both. Goes up whenever either changes: the two
 /// ends must match.
-pub const PROTOCOL: u16 = 1;
+pub const PROTOCOL: u16 = 2;
 
 /// A public key.
 pub type Key = [u8; 32];

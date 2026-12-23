@@ -379,6 +379,14 @@ impl Builder {
         true
     }
 
+    /// Take what's in cell `k`, the one after the last being the empty hand.
+    pub fn select(&mut self, k: usize) {
+        self.empty = k >= self.hotbar.len();
+        if !self.empty {
+            self.selected = k;
+        }
+    }
+
     /// Whether the hand is empty: nothing placed or broken.
     pub fn empty(&self) -> bool {
         self.empty

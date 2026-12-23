@@ -54,6 +54,7 @@ mod soundscape;
 mod storm;
 mod terrain;
 mod tools;
+mod touch;
 mod ui;
 mod water;
 mod weather;

@@ -253,6 +253,8 @@ const SERVER_ROWS: usize = 6;
 /// Lines about the server picked.
 const ABOUT: usize = 4;
 
+const VERSION: &str = concat!("SuperBrick ", env!("CARGO_PKG_VERSION"));
+
 /// What the second field of adding a server is: natively a server vouches
 /// for its certificate with its key, but the browser has to know that
 /// beforehand.
@@ -519,6 +521,15 @@ impl Menu {
     /// Lay the screen out for a window `size` pixels big: its rectangles,
     /// with what can be clicked remembered.
     pub fn draw(&mut self, size: Vec2, in_game: bool) -> Vec<UiRect> {
+        let mut out = self.fit(size, in_game);
+        // The version, in a corner of them all.
+        let px = (size.y / 360.0).round().clamp(1.0, 4.0);
+        let at = Vec2::new(4.0, 0.0) * px + Vec2::Y * (size.y - (ui::CELL.y + 3.0) * px);
+        ui::text(&mut out, at.floor(), VERSION, px, [0.8, 0.83, 0.9]);
+        out
+    }
+
+    fn fit(&mut self, size: Vec2, in_game: bool) -> Vec<UiRect> {
         // As big as goes on the window: first with less room over it, then
         // smaller.
         let most = (size.y / 240.0).floor().clamp(2.0, 4.0);
@@ -1042,6 +1053,34 @@ impl Menu {
         }
     }
 
+    /// Whether the mouse is on a slider, which goes by where it's pressed.
+    pub fn on_slider(&self) -> bool {
+        let on = |c| self.hits.iter().find(|(r, _)| r.contains(c));
+        match self.cursor.and_then(on) {
+            Some((_, Hit::Setting(k))) => self.options.along(ITEMS[*k]).is_some(),
+            _ => false,
+        }
+    }
+
+    /// The field the mouse is on: what it's called and what's in it.
+    pub fn on_field(&mut self) -> Option<(&'static str, String)> {
+        let c = self.cursor?;
+        let (_, hit) = self.hits.iter().find(|(r, _)| r.contains(c))?;
+        let Hit::Field(k) = *hit else { return None };
+        let (label, v) = self.fields().into_iter().nth(k)?;
+        Some((label, v.clone()))
+    }
+
+    /// Have `text` be what's in the field typed into.
+    pub fn fill(&mut self, text: &str) {
+        let field = self.focus();
+        if let Some((_, v)) = self.fields().into_iter().nth(field) {
+            v.clear();
+        }
+        self.fresh = false;
+        self.paste(text);
+    }
+
     /// A left click where the mouse is.
     pub fn click(&mut self) -> Option<Action> {
         let c = self.cursor?;
@@ -1094,6 +1133,10 @@ impl Menu {
         if let Some((r, _)) = row {
             self.options.slide(ITEMS[k], (c.x - r.min.x) / r.size.x);
         }
+    }
+
+    pub fn is_sliding(&self) -> bool {
+        self.sliding.is_some()
     }
 
     /// The mouse button's let go.

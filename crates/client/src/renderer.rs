@@ -26,6 +26,8 @@ const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// Linear sky colour, also the fog colour.
 /// Studs shrink into the surface between these camera distances (units).
 const STUD_FADE: [f32; 2] = [1200.0, 1800.0];
+/// The same with light graphics.
+const LIGHT_STUD_FADE: [f32; 2] = [600.0, 1000.0];
 /// How many sides a stud has: a few, or up close (nearer than this many
 /// units) twice as many.
 const STUD_SIDES: u32 = 12;
@@ -537,6 +539,8 @@ pub struct Renderer {
     /// Whether the crosshair, hotbar and chat show (not behind a menu).
     overlay_shown: bool,
     far_blur: bool,
+    /// Whether to do with less (`set_light`).
+    light: bool,
     /// Whether the crosshair shows (with the rest of the overlay).
     crosshair: bool,
 
@@ -1449,6 +1453,7 @@ impl Renderer {
             hud: None,
             overlay_shown: true,
             far_blur: true,
+            light: false,
             crosshair: true,
             text: bytemuck::Zeroable::zeroed(),
             labels: Vec::new(),
@@ -1563,6 +1568,12 @@ impl Renderer {
             self.config.present_mode = mode;
             self.surface.configure(&self.device, &self.config);
         }
+    }
+
+    /// Leave out what costs the most for what it adds: darker corners,
+    /// studs far off, and hot air.
+    pub fn set_light(&mut self, on: bool) {
+        self.light = on;
     }
 
     /// Whether what's far off is a little soft.
@@ -2238,6 +2249,12 @@ impl Renderer {
     }
 
     pub fn render(&mut self, camera: &Camera, sky: crate::sky::Sky) {
+        let fade = crate::lod::fade();
+        let stud_fade = if self.light {
+            LIGHT_STUD_FADE
+        } else {
+            STUD_FADE
+        };
         self.hang_ropes(camera.pos);
         let aspect = self.config.width as f32 / self.config.height as f32;
         let (sun, mut colour) = (sky.sun, sky.colour);
@@ -2279,7 +2296,7 @@ impl Renderer {
             shadow_proj: shadow_proj.to_cols_array_2d(),
             sun: [sun.x, sun.y, sun.z, sky.ambient],
             sky: [colour.x, colour.y, colour.z, fog_density],
-            stud_fade: [STUD_FADE[0], STUD_FADE[1], 0.0, 0.0],
+            stud_fade: [stud_fade[0], stud_fade[1], 0.0, 0.0],
             screen: [
                 self.config.width as f32,
                 self.config.height as f32,
@@ -2313,12 +2330,7 @@ impl Renderer {
                 ]
             },
             refract: [1.0, camera.pos.y.rem_euclid(WAVE_PERIOD) as f32, GLOW, 0.0],
-            lod_fade: [
-                crate::lod::FADE.0 as f32,
-                crate::lod::FADE.1 as f32,
-                1.0,
-                self.warmth,
-            ],
+            lod_fade: [fade.0 as f32, fade.1 as f32, 1.0, self.warmth],
             weather: [0.0; 4],
             over: above_water.extend(0.0).to_array(),
             cloud_cam: [0.0; 4],
@@ -2521,7 +2533,7 @@ impl Renderer {
         }
         // Sections that may have studs within the fade distance: nearest
         // point of the section's box (studs may overhang by a brick).
-        let stud_reach = STUD_FADE[1] as f64 + MAX_BRICK_EXTENT as f64;
+        let stud_reach = stud_fade[1] as f64 + MAX_BRICK_EXTENT as f64;
         let distance = |o: &[f32; 8]| {
             let size = SECTION_SIZE as f64;
             let d = glam::DVec3::new(o[0] as f64, o[1] as f64, o[2] as f64);
@@ -2746,7 +2758,7 @@ impl Renderer {
             }
             pass.set_pipeline(&self.free);
             for (i, (_, section)) in draws.iter().enumerate() {
-                let n = section.free_within(&offsets[i], GRASS_FADE[1]);
+                let n = section.free_within(&offsets[i], GRASS_FADE[1].min(fade.1 as f32));
                 if n == 0 || !section_seen(&offsets[i]) {
                     continue;
                 }
@@ -2819,7 +2831,7 @@ impl Renderer {
                 pass.draw_indexed(STUD, 0, first..first + g.studs);
             }
         }
-        {
+        if !self.light {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("ao"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -2841,7 +2853,7 @@ impl Renderer {
             pass.set_bind_group(1, &self.ao_bind, &[]);
             pass.draw(0..3, 0..1);
         }
-        {
+        if !self.light {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("ao blend"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -3010,7 +3022,7 @@ impl Renderer {
             },
         );
         // What's far off a little soft.
-        if !underwater && self.far_blur {
+        if !underwater && self.far_blur && !self.light {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("dof"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -3037,7 +3049,7 @@ impl Renderer {
         let lava = below > 0.5
             || self.crater.is_some()
             || (draws.iter().enumerate()).any(|(i, (_, s))| s.lava && section_seen(&offsets[i]));
-        if !underwater && lava {
+        if !underwater && lava && !self.light {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("heat"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -3473,9 +3485,7 @@ impl Renderer {
             return (globals, icons.collect());
         };
         // Matches the overlay's slots (overlay.wgsl).
-        const SLOT: f32 = 56.0;
-        const GAP: f32 = 6.0;
-        const MARGIN: f32 = 14.0;
+        use crate::touch::{GAP, MARGIN, SLOT};
         let n = self.hotbar.len() as f32;
         let left = (w - (n * SLOT + (n - 1.0) * GAP)) / 2.0;
         let offsets = self

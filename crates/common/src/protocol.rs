@@ -33,6 +33,9 @@ pub enum ClientMsg {
     },
     /// Where the player's view is, in world units. Drives streaming.
     Position(DVec3),
+    /// How many columns off to send, for a device that can't take as many
+    /// as there'd be. The server has a limit to it either way.
+    Reach(u8),
     /// Which way the player faces: radians about +Y, 0 along -Z.
     Look {
         yaw: f32,

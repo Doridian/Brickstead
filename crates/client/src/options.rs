@@ -17,6 +17,8 @@ pub struct Options {
     pub fov: u16,
     /// What's far off a little soft.
     pub far_blur: bool,
+    /// Less to draw, for phones and slow graphics cards.
+    pub light: bool,
     pub fullscreen: bool,
     pub vsync: bool,
     /// Most frames a second; 0 for no limit.
@@ -32,6 +34,7 @@ impl Default for Options {
             invert_y: false,
             fov: 70,
             far_blur: true,
+            light: false,
             fullscreen: false,
             vsync: true,
             fps: 0,
@@ -52,6 +55,7 @@ pub enum Item {
     InvertY,
     Fov,
     FarBlur,
+    Light,
     Fullscreen,
     Vsync,
     Fps,
@@ -67,6 +71,7 @@ pub const ITEMS: &[Item] = if cfg!(target_arch = "wasm32") {
         Item::InvertY,
         Item::Fov,
         Item::FarBlur,
+        Item::Light,
     ]
 } else {
     &[
@@ -76,6 +81,7 @@ pub const ITEMS: &[Item] = if cfg!(target_arch = "wasm32") {
         Item::InvertY,
         Item::Fov,
         Item::FarBlur,
+        Item::Light,
         Item::Fullscreen,
         Item::Vsync,
         Item::Fps,
@@ -91,6 +97,7 @@ impl Item {
             Item::InvertY => "Invert mouse up/down",
             Item::Fov => "Field of view",
             Item::FarBlur => "Soft distance",
+            Item::Light => "Light graphics",
             Item::Fullscreen => "Fullscreen (F11)",
             Item::Vsync => "Wait for display (vsync)",
             Item::Fps => "Frame rate limit",
@@ -113,7 +120,11 @@ impl Item {
 impl Options {
     pub fn load() -> Self {
         crate::keep::read_json::<Self>(FILE)
-            .unwrap_or_default()
+            // (Phones and tablets start out light.)
+            .unwrap_or_else(|| Self {
+                light: crate::touch::first(),
+                ..Self::default()
+            })
             .sane()
     }
 
@@ -148,6 +159,7 @@ impl Options {
         match item {
             Item::InvertY => Some(&mut self.invert_y),
             Item::FarBlur => Some(&mut self.far_blur),
+            Item::Light => Some(&mut self.light),
             Item::Fullscreen => Some(&mut self.fullscreen),
             Item::Vsync => Some(&mut self.vsync),
             _ => None,

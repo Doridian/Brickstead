@@ -356,6 +356,13 @@ impl SettingsPanel {
         (min, panel, s, tracks)
     }
 
+    /// Whether the mouse is on the panel at all.
+    pub fn holds(&self, size: Vec2, state: u32) -> bool {
+        let (min, panel, ..) = Self::layout(size, &view(self.kind, state));
+        let on = |c: Vec2| c.cmpge(min).all() && c.cmplt(min + panel).all();
+        self.cursor.is_some_and(on)
+    }
+
     /// The slider under the mouse, and the step it points at along it,
     /// with the piece set to `state`.
     pub fn hover(&self, size: Vec2, state: u32) -> Option<(usize, u8)> {

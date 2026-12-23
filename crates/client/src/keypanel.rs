@@ -126,6 +126,13 @@ impl KeyPanel {
         (min, panel, s, cells, track)
     }
 
+    /// Whether the mouse is on the panel at all.
+    pub fn holds(&self, size: Vec2) -> bool {
+        let (min, panel, ..) = Self::layout(size);
+        let on = |c: Vec2| c.cmpge(min).all() && c.cmplt(min + panel).all();
+        self.cursor.is_some_and(on)
+    }
+
     /// The key, or step along the level slider, under the mouse.
     pub fn hover(&self, size: Vec2) -> Option<Hit> {
         let at = self.cursor?;

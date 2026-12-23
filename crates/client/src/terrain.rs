@@ -2154,7 +2154,7 @@ mod tests {
         for z in -r..=r {
             for x in -r..=r {
                 let near = (IVec2::new(x, z) - centre).abs().as_dvec2() * SECTION_SIZE as f64;
-                if (near - SECTION_SIZE as f64).max(glam::DVec2::ZERO).length() < lod::FADE.1 {
+                if (near - SECTION_SIZE as f64).max(glam::DVec2::ZERO).length() < lod::fade().1 {
                     assert!(
                         shown_cols.contains(&IVec2::new(x, z)),
                         "column {x},{z} inside the fade"

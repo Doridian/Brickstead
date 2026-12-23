@@ -80,7 +80,9 @@ pub const STREAM_RADIUS: i32 = 7;
 /// How far (units) up or down from a layer (`realms::Layer`) a player is
 /// sent it.
 pub const STREAM_HEIGHT: f64 = 4.0 * SECTION_SIZE as f64;
-/// Columns are forgotten beyond this radius.
+/// The least a client can ask for instead (`ClientMsg::Reach`).
+pub const LEAST_RADIUS: i32 = 4;
+/// Columns are forgotten beyond this radius, or as far past a client's own.
 pub const FORGET_RADIUS: i32 = STREAM_RADIUS + 1;
 /// Columns whose heights are found ahead of streaming them, per client.
 const SURVEYED_AHEAD: usize = 48;
@@ -530,6 +532,8 @@ struct Client {
     at: Option<IVec3>,
     /// The layers it's near enough, up and down, to be sent.
     near: [bool; Layer::ALL.len()],
+    /// How far off columns are sent, and forgotten one further.
+    radius: i32,
     /// Columns sent (completely or in part), with the lowest section sent.
     sent: HashMap<Slab, i32>,
     /// Columns still to send, nearest first.
@@ -884,6 +888,7 @@ impl Server {
             centre: None,
             at: None,
             near: [false; Layer::ALL.len()],
+            radius: STREAM_RADIUS,
             sent: HashMap::new(),
             pending: Vec::new(),
             gone: false,
@@ -1128,6 +1133,14 @@ impl Server {
                     let line = format!("{}: {text}", c.name);
                     log::info!("{line}");
                     self.chat(line);
+                }
+            }
+            ClientMsg::Reach(r) => {
+                let c = &mut self.clients[i];
+                let r = (r as i32).clamp(LEAST_RADIUS, STREAM_RADIUS);
+                if std::mem::replace(&mut c.radius, r) != r {
+                    // As if they'd just come there, once they next say where.
+                    c.centre = None;
                 }
             }
             ClientMsg::Position(p) => {
@@ -3243,7 +3256,7 @@ fn retarget(c: &mut Client, centre: IVec2, y: f64) {
         .sent
         .keys()
         .copied()
-        .filter(|&(layer, col)| !near[layer as usize] || !within(col, FORGET_RADIUS))
+        .filter(|&(layer, col)| !near[layer as usize] || !within(col, c.radius + 1))
         .collect();
     for col in forget {
         c.sent.remove(&col);
@@ -3253,7 +3266,7 @@ fn retarget(c: &mut Client, centre: IVec2, y: f64) {
             layer: col.0,
         });
     }
-    let r = STREAM_RADIUS;
+    let r = c.radius;
     c.pending = Layer::ALL
         .into_iter()
         .filter(|&l| near[l as usize])

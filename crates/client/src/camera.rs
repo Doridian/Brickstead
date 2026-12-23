@@ -315,6 +315,12 @@ impl FlyController {
         self.look(camera, -dx as f32 * turn, -dy as f32 * turn);
     }
 
+    /// A finger's dragged across: as the mouse, at its speed.
+    pub fn sweep(&self, camera: &mut Camera, left: f32, up: f32) {
+        let up = if self.invert_y { -up } else { up };
+        self.look(camera, left * self.mouse, up * self.mouse);
+    }
+
     /// Turn the view, to the left and up: as far as a glider lets it.
     fn look(&self, camera: &mut Camera, left: f32, up: f32) {
         let (left, up) = self.gear.dampened(camera.yaw, camera.pitch, left, up);

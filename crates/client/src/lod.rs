@@ -7,6 +7,8 @@
 //! merged tops and cliff sides in the ordinary quad format, in cell units.
 //! Player edits don't show in the distance yet.
 
+use std::sync::atomic::{AtomicI32, Ordering};
+
 use glam::{DVec2, DVec3, IVec2, IVec3};
 use superbrick_common::colour::{BARK, ROCK, SOIL, WATER};
 use superbrick_common::lattice::SECTION_SIZE;
@@ -31,20 +33,43 @@ const TREE_LEVEL: u8 = 3;
 const SPLIT: f64 = 4.0;
 /// Coarsest nodes are drawn out to this many node widths.
 const VIEW: f64 = 6.0;
+/// How many columns off there's full detail: as the server sends them, or
+/// fewer with light graphics.
+static REACH: AtomicI32 = AtomicI32::new(superbrick_server::STREAM_RADIUS);
+pub const LIGHT_REACH: i32 = 5;
+
+pub fn reach() -> i32 {
+    REACH.load(Ordering::Relaxed)
+}
+
+pub fn set_reach(columns: i32) {
+    REACH.store(columns, Ordering::Relaxed);
+}
+
 /// Distances from the camera (units) over which streamed sections give way
-/// to far terrain, dithered. Within 4.2 columns everything is meshed for
-/// a camera anywhere in its column (with the server's `STREAM_RADIUS` 7
-/// and the 3 × 3 neighbourhood meshing needs), and a circle fits that area
+/// to far terrain, dithered. With 7 columns sent, and the 3 × 3
+/// neighbourhood meshing needs, everything within 4.2 is meshed for a
+/// camera anywhere in its column (2.8 with 5), and a circle fits that area
 /// best, so full detail ends in a round, soft edge instead of a staircase
 /// of columns.
-pub const FADE: (f64, f64) = (2350.0, 2680.0);
+pub fn fade() -> (f64, f64) {
+    fade_for(reach())
+}
+
+fn fade_for(reach: i32) -> (f64, f64) {
+    if reach > LIGHT_REACH {
+        (2350.0, 2680.0)
+    } else {
+        (1500.0, 1800.0)
+    }
+}
 
 /// Whether column `col` is near enough the camera, at `cam`, that far
 /// terrain doesn't show there: wholly within the start of the fade.
 pub fn hidden(col: IVec2, cam: DVec3) -> bool {
     let from = col.as_dvec2() * SECTION_SIZE as f64 - DVec2::new(cam.x, cam.z);
     let far = from.abs().max((from + SECTION_SIZE as f64).abs());
-    far.length() <= FADE.0
+    far.length() <= fade().0
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -136,7 +161,7 @@ impl LodMesh {
 pub fn select(layer: Layer, cam: DVec3) -> Vec<LodKey> {
     let p = DVec2::new(cam.x, cam.z) / SECTION_SIZE as f64;
     // Full-detail columns are within this many columns of the camera.
-    let full_reach = superbrick_server::STREAM_RADIUS as f64 + 1.0;
+    let full_reach = reach() as f64 + 1.0;
     let top = LodKey {
         layer,
         level: MAX_LEVEL,
@@ -994,6 +1019,21 @@ mod tests {
         );
         let near = keys.iter().filter(|k| k.level == 1).count();
         assert!(near > 0 && keys.iter().any(|k| k.level == MAX_LEVEL));
+    }
+
+    /// Wherever the camera is in its column, all that the fade takes in is
+    /// meshed: its whole neighbourhood is sent.
+    #[test]
+    fn detail_reaches_past_its_fade() {
+        for r in [LIGHT_REACH, superbrick_server::STREAM_RADIUS] {
+            let sent = |c: IVec2| c.length_squared() <= r * r;
+            let round =
+                |r: i32| (-r..=r).flat_map(move |z| (-r..=r).map(move |x| IVec2::new(x, z)));
+            for col in round(r + 1).filter(|&c| !round(1).all(|d| sent(c + d))) {
+                let off = (col.abs().as_dvec2() - 1.0).max(DVec2::ZERO).length();
+                assert!(off * SECTION_SIZE as f64 >= fade_for(r).1, "{col} of {r}");
+            }
+        }
     }
 
     #[test]

@@ -445,6 +445,7 @@ impl Physics {
             .angular_damping(0.8)
             .ccd_enabled(true);
         let handle = self.world.insert_body(body);
+        let mut solid = Vec::new();
         let all_soft = bricks.iter().all(|b| soft(reg, b));
         for b in bricks {
             // A wheel is round, so it rides up a step instead of stopping
@@ -484,12 +485,15 @@ impl Physics {
             if soft(reg, b) && !all_soft {
                 continue;
             }
-            for (half, mid) in boxes(reg, b) {
-                let collider = ColliderBuilder::cuboid(half.x, half.y, half.z)
-                    .translation(to_r(mid - centre.as_dvec3()))
-                    .friction(1.0);
-                self.world.insert_collider(collider, Some(handle));
-            }
+            solid.extend(world_boxes(reg, b));
+        }
+        // What bricks fill together counts, not each: most of a step's time
+        // goes on how many colliders there are.
+        for (half, mid) in joined(solid).into_iter().map(extents) {
+            let collider = ColliderBuilder::cuboid(half.x, half.y, half.z)
+                .translation(to_r(mid - centre.as_dvec3()))
+                .friction(1.0);
+            self.world.insert_collider(collider, Some(handle));
         }
         handle
     }
@@ -1421,7 +1425,7 @@ impl Physics {
 /// The cells a collider is split into for floating: each one's middle
 /// (units, world), how far it reaches up and down from there, and its
 /// share of the collider. A box is cut into cells about a stud across
-/// (at most 6 along a side); anything else is its bounding box.
+/// (at most 16 along a side); anything else is its bounding box.
 fn cells(collider: &rapier3d::geometry::Collider) -> Vec<(DVec3, f64, f32)> {
     let Some(cuboid) = collider.shape().as_cuboid() else {
         let aabb = collider.compute_aabb();
@@ -1435,7 +1439,7 @@ fn cells(collider: &rapier3d::geometry::Collider) -> Vec<(DVec3, f64, f32)> {
     let half = from_r(cuboid.half_extents);
     let n = (half * 2.0 / STUD as f64)
         .round()
-        .clamp(DVec3::ONE, DVec3::splat(6.0))
+        .clamp(DVec3::ONE, DVec3::splat(16.0))
         .as_uvec3();
     let cell = half * 2.0 / n.as_dvec3();
     // How far a cell reaches up and down, turned as it is.
@@ -1459,20 +1463,51 @@ fn soft(reg: &ShapeRegistry, b: &Brick) -> bool {
     reg.get(b.kind.shape).is_some_and(|s| s.is_soft())
 }
 
-/// Half extents (metres) and centre (units) of each occupancy box of `b`.
-fn boxes<'a>(reg: &'a ShapeRegistry, b: &Brick) -> impl Iterator<Item = (Vec3, DVec3)> + 'a {
+/// Each occupancy box of `b`.
+fn world_boxes<'a>(reg: &'a ShapeRegistry, b: &Brick) -> impl Iterator<Item = WorldBox> + 'a {
     let (pos, orient) = (b.pos, b.orient);
     reg.get(b.kind.shape)
         .into_iter()
         .flat_map(move |s| s.placed_boxes(orient))
-        .map(move |bx| {
-            let w = bx.to_world(pos);
-            let (min, max) = (w.min.as_dvec3(), w.max.as_dvec3());
-            (
-                ((max - min) / (2.0 * UNITS_PER_METRE)).as_vec3(),
-                (min + max) / 2.0,
-            )
-        })
+        .map(move |bx| bx.to_world(pos))
+}
+
+/// Half extents (metres) and centre (units) of a box.
+fn extents(b: WorldBox) -> (Vec3, DVec3) {
+    let (min, max) = (b.min.as_dvec3(), b.max.as_dvec3());
+    (
+        ((max - min) / (2.0 * UNITS_PER_METRE)).as_vec3(),
+        (min + max) / 2.0,
+    )
+}
+
+/// The same of each occupancy box of `b`.
+fn boxes<'a>(reg: &'a ShapeRegistry, b: &Brick) -> impl Iterator<Item = (Vec3, DVec3)> + 'a {
+    world_boxes(reg, b).map(extents)
+}
+
+/// `boxes` with those that make up a bigger one together made one, along
+/// each way in turn until none are: they fill just the same.
+fn joined(mut boxes: Vec<WorldBox>) -> Vec<WorldBox> {
+    loop {
+        let before = boxes.len();
+        // (Layers first, as walls and floors are laid, then up.)
+        for along in [0, 2, 1] {
+            let (u, v) = ((along + 1) % 3, (along + 2) % 3);
+            let face = |b: &WorldBox| (b.min[u], b.max[u], b.min[v], b.max[v]);
+            boxes.sort_unstable_by_key(|b| (face(b), b.min[along]));
+            boxes.dedup_by(|b, a| {
+                let one = face(a) == face(b) && a.max[along] == b.min[along];
+                if one {
+                    a.max[along] = b.max[along];
+                }
+                one
+            });
+        }
+        if boxes.len() == before {
+            return boxes;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1497,6 +1532,35 @@ mod tests {
         assert_eq!(at(-700.0), Some(lava));
         assert_eq!(at(-1000.0), None);
         assert_eq!(pool_at(&fluids, DVec3::new(15.0, 0.0, 5.0)), None);
+    }
+
+    /// A wall of bricks in a bond is one box, one with a window a few, and
+    /// what they fill stays the same.
+    #[test]
+    fn boxes_that_make_up_a_bigger_one_are_one() {
+        let bx = |x: i64, y: i64, w: i64| WorldBox {
+            min: I64Vec3::new(x, y, 0),
+            max: I64Vec3::new(x + w, y + 12, 20),
+        };
+        let volume =
+            |b: &[WorldBox]| -> i64 { (b.iter().map(|b| (b.max - b.min).element_product())).sum() };
+        let mut wall = Vec::new();
+        for y in 0..6 {
+            let shift = y % 2 * 20;
+            wall.extend((0..5).map(|x| bx(x * 40 + shift, y * 12, 40)));
+            wall.push(bx(if shift > 0 { 0 } else { 200 }, y * 12, 20));
+        }
+        let whole = joined(wall.clone());
+        assert_eq!(whole.len(), 1, "{whole:?}");
+        assert_eq!(volume(&whole), volume(&wall));
+        wall.retain(|b| b.min.y != 24 || b.min.x != 80);
+        let holed = joined(wall.clone());
+        assert!((4..=5).contains(&holed.len()), "{holed:?}");
+        assert_eq!(volume(&holed), volume(&wall));
+        for (i, a) in holed.iter().enumerate() {
+            let on = |b: &WorldBox| a.min.cmplt(b.max).all() && b.min.cmplt(a.max).all();
+            assert!(!holed[i + 1..].iter().any(on));
+        }
     }
 
     #[test]

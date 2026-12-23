@@ -37,6 +37,22 @@ const ENTER_DELAY: Duration = Duration::from_secs(5);
 /// Holding a mouse button breaks or places again after `REPEAT_DELAY`,
 /// then every `REPEAT_EVERY`.
 const REPEAT_DELAY: Duration = Duration::from_millis(350);
+/// The window's size in pixels. In a browser it's worked out as where
+/// touches are is: winit's own can leave out how dense the screen is.
+fn window_size(w: &Window) -> winit::dpi::PhysicalSize<u32> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        use winit::platform::web::WindowExtWebSys;
+        if let Some(c) = w.canvas() {
+            let (width, height) = (c.client_width() as f64, c.client_height() as f64);
+            return winit::dpi::LogicalSize::new(width, height).to_physical(w.scale_factor());
+        }
+    }
+    w.inner_size()
+}
+
+/// How far a finger drags a list for each row it goes on (pixels drawn).
+const ROW_DRAG: f32 = 30.0;
 const REPEAT_EVERY: Duration = Duration::from_millis(200);
 /// How high a seated driver's eye is above the seat.
 const SEATED_EYE: f64 = 30.0;
@@ -382,6 +398,9 @@ pub fn run() -> anyhow::Result<()> {
         mods: Default::default(),
         particles: Default::default(),
         held: None,
+        touch: crate::touch::Touch::new(),
+        turning: None,
+        reach_said: None,
         entered: None,
         ride_yaw: None,
         hotbar_shown: None,
@@ -474,6 +493,11 @@ struct App {
     currents: crate::water::Currents,
     waded: Option<DVec3>,
     construct_ripples: std::collections::HashMap<u32, DVec3>,
+    /// Fingers on the screen, and since when one's held Turn.
+    touch: crate::touch::Touch,
+    turning: Option<Instant>,
+    /// How many columns off we've asked this server for.
+    reach_said: Option<i32>,
     /// A mouse button held down to break or place again, and when next.
     held: Option<(MouseButton, Instant)>,
     /// When the world being played was entered, till it takes clicks.
@@ -710,6 +734,7 @@ impl App {
         self.inventory.set_open(false);
         self.icons_shown = None;
         self.hotbar_shown = None;
+        self.reach_said = None;
         self.fly.release_all();
         self.fly.gear = Default::default();
     }
@@ -725,6 +750,11 @@ impl App {
         let Some(window) = &self.window else {
             return;
         };
+        if self.touch.on {
+            // There's no pointer to catch.
+            self.grabbed = grab;
+            return;
+        }
         if grab {
             // Locked gives relative motion; X11 only supports Confined.
             let ok = window
@@ -745,7 +775,7 @@ impl App {
     /// so check the real state before using mouse motion.
     fn pointer_locked(&mut self) -> bool {
         #[cfg(target_arch = "wasm32")]
-        if self.grabbed {
+        if self.grabbed && !self.touch.on {
             let locked = web_sys::window()
                 .and_then(|w| w.document())
                 .and_then(|d| d.pointer_lock_element())
@@ -1014,6 +1044,17 @@ impl App {
                 .and_then(|r| terrain.world().get(r))
                 .map_or(panel.brick.state, |b| b.state);
             renderer.set_ui(&panel.draw(renderer.size(), now));
+            self.panel_drawn = true;
+            return;
+        }
+        if self.touch.on && !self.inventory.is_open() {
+            let slots = self.builder.showing().len() + 1;
+            let walking = self.fly.walking || self.session.riding().is_some();
+            renderer.set_ui(&self.touch.draw(renderer.size(), slots, walking));
+            if self.icons_shown.take().is_some() {
+                renderer.set_icons(&[]);
+                renderer.set_icon_places(Vec::new());
+            }
             self.panel_drawn = true;
             return;
         }
@@ -1492,6 +1533,16 @@ impl App {
         }
     }
 
+    /// What fingers hold, on foot or driving.
+    fn by_touch(&self, driving: bool) -> superbrick_common::power::Input {
+        let size = self.renderer.as_ref().map(|r| r.size());
+        match size.filter(|_| self.touch.on) {
+            Some(size) if driving => self.touch.driving(size),
+            Some(size) => self.touch.input(size),
+            None => Default::default(),
+        }
+    }
+
     /// What the gamepad holds, for getting about on foot: nothing while
     /// something else is open. Its shoulder buttons go along the hotbar.
     fn pad_on_foot(&mut self) -> superbrick_common::power::Input {
@@ -1512,10 +1563,343 @@ impl App {
                 self.audio.play(crate::sound::Sound::Tick, 1.0);
             }
         }
+        let touch = if busy {
+            Input::default()
+        } else {
+            self.by_touch(false)
+        };
         Input {
-            keys: pad.keys | self.dev_keys,
-            ..pad
+            keys: pad.keys | touch.keys | self.dev_keys,
+            axes: std::array::from_fn(|k| match touch.axes[k] {
+                0 => pad.axes[k],
+                pushed => pushed,
+            }),
         }
+    }
+
+    /// Where on what's drawn `at`, in the window's pixels, is: a browser may
+    /// have us draw fewer than there are.
+    fn on_screen(&self, at: winit::dpi::PhysicalPosition<f64>) -> glam::Vec2 {
+        let at = glam::DVec2::new(at.x, at.y).as_vec2();
+        let (Some(r), Some(w)) = (&self.renderer, &self.window) else {
+            return at;
+        };
+        let size = window_size(w);
+        at * r.size() / glam::UVec2::new(size.width.max(1), size.height.max(1)).as_vec2()
+    }
+
+    /// Draw as many pixels as there are, or in a browser, which stretches
+    /// them, fewer: for light graphics, and so that what's to be tapped is
+    /// big enough on a small screen.
+    fn fit(&mut self) {
+        let (Some(r), Some(w)) = (&mut self.renderer, &self.window) else {
+            return;
+        };
+        let mut size = window_size(w);
+        let short = size.width.min(size.height);
+        let most = match (self.touch.on, self.menu.options.light) {
+            _ if cfg!(not(target_arch = "wasm32")) => u32::MAX,
+            (true, true) => 640,
+            (true, false) => 900,
+            (false, true) => 720,
+            (false, false) => u32::MAX,
+        };
+        // (The hotbar has to fit, too.)
+        let least = if self.touch.on { 600 } else { 0 };
+        let to = short.max(least).min(most);
+        if short > 0 && short != to {
+            let of = to as f64 / short as f64;
+            size.width = (size.width as f64 * of).round() as u32;
+            size.height = (size.height as f64 * of).round() as u32;
+        }
+        if size.width > 0 && glam::UVec2::new(size.width, size.height).as_vec2() != r.size() {
+            r.resize(size);
+        }
+    }
+
+    /// The mouse (or a finger in a menu) is at `at`.
+    fn point(&mut self, at: glam::Vec2) {
+        self.inventory.cursor = Some(at);
+        self.menu.cursor = Some(at);
+        self.menu.slide();
+        self.chat.moved(at);
+        let size = self.renderer.as_ref().map(|r| r.size());
+        if let Some(p) = &mut self.key_panel {
+            p.cursor = Some(at);
+            if let Some(step) = size.and_then(|size| p.drag(size)) {
+                self.set_sensor_level(crate::keypanel::step_level(step));
+            }
+        }
+        let state = self.settings_panel.as_ref().map(|p| p.brick.key());
+        let state = state.and_then(|_| self.panel_brick()).map(|b| b.state);
+        if let (Some(p), Some(state)) = (&mut self.settings_panel, state) {
+            p.cursor = Some(at);
+            if let Some((k, step)) = size.and_then(|size| p.drag(size, state)) {
+                self.set_slider(k, step);
+            }
+        }
+    }
+
+    /// A mouse button pressed or let go. True if that quits the game.
+    fn mouse(&mut self, pressed: bool, button: MouseButton) -> bool {
+        let left = button == MouseButton::Left;
+        let size = self.renderer.as_ref().map(|r| r.size());
+        if self.menu.is_open() {
+            if !pressed {
+                self.menu.release();
+            } else if left && let Some(a) = self.menu.click() {
+                return self.menu_action(a);
+            }
+        } else if self.chat.is_typing() {
+            if left {
+                self.chat.click(pressed, self.mods.shift);
+            }
+        } else if let Some(p) = &mut self.key_panel {
+            if !left {
+                return false;
+            }
+            if !pressed {
+                p.dragging = false;
+                return false;
+            }
+            match size.and_then(|size| p.hover(size)) {
+                Some(crate::keypanel::Hit::Key(k)) => self.set_sensor_key(k),
+                Some(crate::keypanel::Hit::Level(step)) => {
+                    p.dragging = true;
+                    self.set_sensor_level(crate::keypanel::step_level(step));
+                }
+                None => {}
+            }
+        } else if self.settings_panel.is_some() {
+            let now = self.panel_brick();
+            let (true, Some(now), Some(p)) = (left, now, &mut self.settings_panel) else {
+                return false;
+            };
+            if !pressed {
+                p.dragging = None;
+            } else if let Some((k, step)) = size.and_then(|size| p.hover(size, now.state)) {
+                p.focus = k;
+                p.dragging = Some(k);
+                self.set_slider(k, step);
+            }
+        } else if !pressed {
+            self.tool_button(button, false);
+            if self.held.is_some_and(|(b, _)| b == button) {
+                self.held = None;
+            }
+        } else if self.inventory.is_open() {
+            if left {
+                self.inventory_click();
+            }
+        } else if !self.pointer_locked() {
+            if left {
+                self.set_grab(true);
+            }
+        } else {
+            let early = |t: Instant| t.elapsed() < ENTER_DELAY && !self.session.is_loaded();
+            if self.entered.is_some_and(early) {
+                return false;
+            }
+            self.entered = None;
+            if self.fly.gear.held().is_some() && button != MouseButton::Middle {
+                self.tool_button(button, true);
+                return false;
+            }
+            self.click(button);
+            if matches!(button, MouseButton::Left | MouseButton::Right) {
+                self.held = Some((button, Instant::now() + REPEAT_DELAY));
+            }
+        }
+        false
+    }
+
+    /// A finger's put down, moved or lifted: in a menu it's the mouse, else
+    /// it plays (`touch.rs`). True if that quits the game.
+    fn touched(&mut self, touch: winit::event::Touch) -> bool {
+        use crate::touch::{Did, InMenu, Pad};
+        use winit::event::TouchPhase;
+        let at = self.on_screen(touch.location);
+        let Some(size) = self.renderer.as_ref().map(|r| r.size()) else {
+            return false;
+        };
+        self.touch.on = true;
+        let id = touch.id;
+        if self.menu.is_open() || self.inventory.is_open() || self.panel_open() {
+            let did = match touch.phase {
+                TouchPhase::Started => self.touch.menu_down(id, at),
+                TouchPhase::Moved => self.touch.menu_moved(id, at, size),
+                TouchPhase::Ended => self.touch.menu_up(id),
+                TouchPhase::Cancelled => match self.touch.menu_up(id) {
+                    InMenu::Nothing => InMenu::Nothing,
+                    _ => InMenu::Up,
+                },
+            };
+            return self.touched_menu(did, at, size);
+        }
+        let slots = self.builder.showing().len() + 1;
+        let did = match touch.phase {
+            TouchPhase::Started => self.touch.down(id, at, size, slots),
+            TouchPhase::Moved => self.touch.moved(id, at, size),
+            TouchPhase::Ended | TouchPhase::Cancelled => self.touch.up(id),
+        };
+        if !self.pointer_locked() {
+            // Not playing yet, but for this.
+            self.set_grab(true);
+        }
+        let tick = |app: &mut Self| app.audio.play(crate::sound::Sound::Tick, 1.0);
+        match did {
+            Did::Nothing => {}
+            Did::Look(left, up) => self.fly.sweep(&mut self.camera, left, up),
+            Did::Slot(k) => {
+                self.builder.select(k);
+                tick(self);
+            }
+            Did::Press(Pad::Break) => return self.mouse(true, MouseButton::Left),
+            Did::Release(Pad::Break) => return self.mouse(false, MouseButton::Left),
+            Did::Press(Pad::Place) => return self.mouse(true, MouseButton::Right),
+            Did::Release(Pad::Place) => return self.mouse(false, MouseButton::Right),
+            Did::Press(Pad::Use) => {
+                if self.session.riding().is_none() && self.aimed_construct().is_some() {
+                    if self.aiming_at_seat() {
+                        self.ride();
+                    } else {
+                        self.settle();
+                    }
+                } else {
+                    self.use_aimed();
+                }
+            }
+            // Held, it tips it over instead.
+            Did::Press(Pad::Turn) => self.turning = Some(Instant::now()),
+            Did::Release(Pad::Turn) => {
+                let long = |t: Instant| t.elapsed() > REPEAT_DELAY;
+                if self.turning.take().is_some_and(long) {
+                    self.builder.tip(self.tip_axis());
+                } else {
+                    self.builder.key(KeyCode::KeyR);
+                }
+                tick(self);
+            }
+            Did::Press(Pad::Fly) => {
+                self.fly.key(KeyCode::KeyF, ElementState::Pressed);
+                tick(self);
+            }
+            Did::Press(Pad::Undo) => self.undo(false),
+            // (As they're lifted: a browser only asks for text then.)
+            Did::Release(Pad::Bag) => self.set_inventory(true),
+            Did::Release(Pad::Chat) => {
+                let line = crate::touch::ask("Say to everyone (or a /command)", "");
+                if let Some(line) = line.filter(|l| !l.trim().is_empty()) {
+                    self.say(line.trim().to_string());
+                }
+            }
+            Did::Release(Pad::Menu) => {
+                self.set_grab(false);
+                self.fly.release_all();
+                self.pause();
+            }
+            Did::Press(_) | Did::Release(_) => {}
+        }
+        false
+    }
+
+    /// The same in a menu or panel.
+    fn touched_menu(
+        &mut self,
+        did: crate::touch::InMenu,
+        at: glam::Vec2,
+        size: glam::Vec2,
+    ) -> bool {
+        use crate::touch::InMenu;
+        // Sliders go by where they're held.
+        let panel = self.panel_open();
+        match did {
+            InMenu::Nothing => {}
+            InMenu::Down => {
+                self.wheel = 0.0;
+                self.point(at);
+                if panel || (self.menu.is_open() && self.menu.on_slider()) {
+                    self.mouse(true, MouseButton::Left);
+                }
+            }
+            InMenu::Drag(by) => {
+                self.point(at);
+                if self.menu.is_open() {
+                    self.wheel += by.y / ROW_DRAG;
+                    let rows = self.wheel.trunc();
+                    self.wheel -= rows;
+                    if rows != 0.0 && !self.menu.is_sliding() {
+                        self.menu.scroll(rows);
+                    }
+                } else if self.inventory.is_open() {
+                    self.inventory.cursor = None;
+                    self.inventory.drag(-by.y);
+                }
+            }
+            InMenu::Up => {
+                self.mouse(false, MouseButton::Left);
+                self.menu.cursor = None;
+            }
+            InMenu::Tap if panel => {
+                self.mouse(false, MouseButton::Left);
+                let state = self.panel_brick().map(|b| b.state);
+                let on = self.key_panel.as_ref().is_some_and(|p| p.holds(size))
+                    || (self.settings_panel.as_ref())
+                        .is_some_and(|p| state.is_some_and(|s| p.holds(size, s)));
+                if !on {
+                    self.set_key_panel(None);
+                }
+            }
+            InMenu::Tap if self.menu.is_open() => {
+                self.point(at);
+                if self.menu.is_sliding() {
+                    self.menu.release();
+                    return false;
+                }
+                let field = self.menu.on_field();
+                let quit = self.mouse(true, MouseButton::Left);
+                self.menu.release();
+                if let Some((what, now)) = field
+                    && let Some(text) = crate::touch::ask(what, &now)
+                {
+                    self.menu.fill(&text);
+                }
+                if !self.menu.is_open() {
+                    crate::touch::fill_screen();
+                }
+                self.menu.cursor = None;
+                return quit;
+            }
+            InMenu::Tap => {
+                let slots = self.builder.showing().len() + 1;
+                self.point(at);
+                if let Some(k) = crate::touch::slot(size, slots, at) {
+                    self.builder.select(k);
+                } else if self.inventory.holds() {
+                    self.inventory_click();
+                } else {
+                    self.set_inventory(false);
+                }
+            }
+        }
+        false
+    }
+
+    /// Use what's aimed at. False if there's nothing there to.
+    fn use_aimed(&mut self) -> bool {
+        if self.aiming_at_seat() {
+            self.ride();
+        } else if let Some(b) = self.aimed_switch() {
+            self.session.toggle(WireBrick::new(&b));
+            self.audio.play(crate::sound::Sound::Tick, 1.0);
+        } else if let Some(b) = self.aimed_configurable() {
+            self.set_key_panel(Some(b));
+        } else if self.aimed_animal.is_some() {
+            self.greet();
+        } else {
+            return false;
+        }
+        true
     }
 
     /// Break (left), place (right) or pick (middle) at the crosshair.
@@ -1859,7 +2243,20 @@ impl App {
         if let Some(r) = &mut self.renderer {
             r.set_vsync(o.vsync);
             r.set_far_blur(o.far_blur);
+            r.set_light(o.light);
         }
+        let reach = if o.light {
+            crate::lod::LIGHT_REACH
+        } else {
+            superbrick_server::STREAM_RADIUS
+        };
+        crate::lod::set_reach(reach);
+        if self.session.is_playing() && self.reach_said != Some(reach) {
+            self.reach_said = Some(reach);
+            self.session.reach(reach);
+        }
+        self.inventory.set_touch(self.touch.on);
+        self.fit();
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(w) = &self.window
             && w.fullscreen().is_some() != o.fullscreen
@@ -2067,10 +2464,13 @@ impl App {
                 {
                     Default::default()
                 } else {
-                    let pad = self.pads.input();
+                    let (pad, touch) = (self.pads.input(), self.by_touch(true));
                     superbrick_common::power::Input {
-                        keys: self.keys_held.bits() | pad.keys | self.dev_keys,
-                        axes: pad.axes,
+                        keys: self.keys_held.bits() | pad.keys | touch.keys | self.dev_keys,
+                        axes: std::array::from_fn(|k| match touch.axes[k] {
+                            0 => pad.axes[k],
+                            pushed => pushed,
+                        }),
                     }
                 };
                 if input != self.driven {
@@ -2691,8 +3091,8 @@ impl ApplicationHandler<UserEvent> for App {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(size) => {
-                if let Some(renderer) = &mut self.renderer {
-                    renderer.resize(size);
+                if size.width > 0 {
+                    self.fit();
                 }
             }
             WindowEvent::ModifiersChanged(mods) => {
@@ -2833,19 +3233,11 @@ impl ApplicationHandler<UserEvent> for App {
                         }
                         KeyCode::KeyZ => self.undo(false),
                         KeyCode::KeyY => self.undo(true),
-                        KeyCode::KeyE if self.aiming_at_seat() => self.ride(),
-                        KeyCode::KeyE if self.aimed_switch().is_some() => {
-                            if let Some(b) = self.aimed_switch() {
-                                self.session.toggle(WireBrick::new(&b));
-                                self.audio.play(crate::sound::Sound::Tick, 1.0);
+                        KeyCode::KeyE => {
+                            if !self.use_aimed() {
+                                self.set_inventory(true);
                             }
                         }
-                        KeyCode::KeyE if self.aimed_configurable().is_some() => {
-                            let b = self.aimed_configurable();
-                            self.set_key_panel(b);
-                        }
-                        KeyCode::KeyE if self.aimed_animal.is_some() => self.greet(),
-                        KeyCode::KeyE => self.set_inventory(true),
                         KeyCode::KeyG => self.settle(),
                         KeyCode::KeyV => {
                             self.builder.tip(self.tip_axis());
@@ -2865,47 +3257,26 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
-                let at = glam::Vec2::new(position.x as f32, position.y as f32);
-                self.inventory.cursor = Some(at);
-                self.menu.cursor = Some(at);
-                self.menu.slide();
-                self.chat.moved(at);
-                let size = self.renderer.as_ref().map(|r| r.size());
-                if let Some(p) = &mut self.key_panel {
-                    p.cursor = Some(at);
-                    if let Some(step) = size.and_then(|size| p.drag(size)) {
-                        self.set_sensor_level(crate::keypanel::step_level(step));
-                    }
-                }
-                let state = self.settings_panel.as_ref().map(|p| p.brick.key());
-                let state = state.and_then(|_| self.panel_brick()).map(|b| b.state);
-                if let (Some(p), Some(state)) = (&mut self.settings_panel, state) {
-                    p.cursor = Some(at);
-                    if let Some((k, step)) = size.and_then(|size| p.drag(size, state)) {
-                        self.set_slider(k, step);
-                    }
-                }
+                let at = self.on_screen(position);
+                self.point(at);
             }
             WindowEvent::CursorLeft { .. } => {
                 self.inventory.cursor = None;
                 self.menu.cursor = None;
             }
-            WindowEvent::MouseInput {
-                state: ElementState::Pressed,
-                button,
-                ..
-            } if self.menu.is_open() => {
-                if button == MouseButton::Left
-                    && let Some(a) = self.menu.click()
-                    && self.menu_action(a)
-                {
+            WindowEvent::MouseInput { state, button, .. } => {
+                if state == ElementState::Pressed && std::mem::take(&mut self.touch.on) {
+                    // Someone's got a mouse after all: it's caught anew.
+                    self.touch.let_go();
+                    self.grabbed = false;
+                }
+                if self.mouse(state == ElementState::Pressed, button) {
                     event_loop.exit();
                 }
             }
-            WindowEvent::MouseInput { state, button, .. } if self.chat.is_typing() => {
-                if button == MouseButton::Left {
-                    let pressed = state == ElementState::Pressed;
-                    self.chat.click(pressed, self.mods.shift);
+            WindowEvent::Touch(touch) => {
+                if self.touched(touch) {
+                    event_loop.exit();
                 }
             }
             WindowEvent::MouseWheel { delta, .. } if self.chat.is_typing() => {
@@ -2914,100 +3285,11 @@ impl ApplicationHandler<UserEvent> for App {
                     winit::event::MouseScrollDelta::PixelDelta(p) => p.y as f32 / 50.0,
                 });
             }
-            WindowEvent::MouseInput {
-                state: ElementState::Released,
-                ..
-            } if self.menu.is_open() => self.menu.release(),
             WindowEvent::MouseWheel { delta, .. } if self.menu.is_open() => {
                 self.menu.scroll(match delta {
                     winit::event::MouseScrollDelta::LineDelta(_, y) => y,
                     winit::event::MouseScrollDelta::PixelDelta(p) => p.y as f32 / 50.0,
                 });
-            }
-            WindowEvent::MouseInput {
-                state,
-                button: MouseButton::Left,
-                ..
-            } if self.key_panel.is_some() => {
-                let size = self.renderer.as_ref().map(|r| r.size());
-                let Some(p) = &mut self.key_panel else { return };
-                if state == ElementState::Released {
-                    p.dragging = false;
-                    return;
-                }
-                match size.and_then(|size| p.hover(size)) {
-                    Some(crate::keypanel::Hit::Key(k)) => self.set_sensor_key(k),
-                    Some(crate::keypanel::Hit::Level(step)) => {
-                        p.dragging = true;
-                        self.set_sensor_level(crate::keypanel::step_level(step));
-                    }
-                    None => {}
-                }
-            }
-            WindowEvent::MouseInput { .. } if self.key_panel.is_some() => {}
-            WindowEvent::MouseInput {
-                state,
-                button: MouseButton::Left,
-                ..
-            } if self.settings_panel.is_some() => {
-                let size = self.renderer.as_ref().map(|r| r.size());
-                let Some(now) = self.panel_brick() else {
-                    return;
-                };
-                let Some(p) = &mut self.settings_panel else {
-                    return;
-                };
-                if state == ElementState::Released {
-                    p.dragging = None;
-                } else if let Some((k, step)) = size.and_then(|size| p.hover(size, now.state)) {
-                    p.focus = k;
-                    p.dragging = Some(k);
-                    self.set_slider(k, step);
-                }
-            }
-            WindowEvent::MouseInput { .. } if self.settings_panel.is_some() => {}
-            WindowEvent::MouseInput {
-                state: ElementState::Pressed,
-                button,
-                ..
-            } if self.inventory.is_open() => {
-                if button == MouseButton::Left {
-                    self.inventory_click();
-                }
-            }
-            WindowEvent::MouseInput {
-                state: ElementState::Pressed,
-                button: MouseButton::Left,
-                ..
-            } if !self.pointer_locked() => self.set_grab(true),
-            WindowEvent::MouseInput {
-                state: ElementState::Pressed,
-                button,
-                ..
-            } if self.pointer_locked() => {
-                let early = |t: Instant| t.elapsed() < ENTER_DELAY && !self.session.is_loaded();
-                if self.entered.is_some_and(early) {
-                    return;
-                }
-                self.entered = None;
-                if self.fly.gear.held().is_some() && button != MouseButton::Middle {
-                    self.tool_button(button, true);
-                    return;
-                }
-                self.click(button);
-                if matches!(button, MouseButton::Left | MouseButton::Right) {
-                    self.held = Some((button, Instant::now() + REPEAT_DELAY));
-                }
-            }
-            WindowEvent::MouseInput {
-                state: ElementState::Released,
-                button,
-                ..
-            } => {
-                self.tool_button(button, false);
-                if self.held.is_some_and(|(b, _)| b == button) {
-                    self.held = None;
-                }
             }
             WindowEvent::MouseWheel { delta, .. }
                 if self.fly.sprinting() && !self.inventory.is_open() =>
@@ -3035,7 +3317,9 @@ impl ApplicationHandler<UserEvent> for App {
                 let was = self.grabbed;
                 self.set_grab(false);
                 self.fly.release_all();
-                if was {
+                self.touch.let_go();
+                // (Asking for text takes it too, by touch.)
+                if was && !self.touch.on {
                     self.pause();
                 }
             }

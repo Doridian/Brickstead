@@ -163,10 +163,64 @@ pub struct Layout {
     pub cells: Vec<Cell>,
     /// Where the line naming what's pointed at starts.
     pub footer: Vec2,
+    /// For fingers: how far it's moved up.
+    touch: Option<f32>,
 }
 
 impl Layout {
     pub fn new(reg: &ShapeRegistry, screen: Vec2) -> Self {
+        Self::columns(reg, screen, COLS)
+    }
+
+    /// For fingers: cells of a size to tap, as many side by side as there's
+    /// room for, and as long as that gets, moved up by `scroll`.
+    pub fn for_touch(reg: &ShapeRegistry, screen: Vec2, scroll: f32) -> Self {
+        let room = screen.x - 2.0 * (SCREEN_MARGIN + PAD) + GAP;
+        let mut l = Self::columns(reg, screen, ((room / PITCH) as usize).clamp(4, COLS));
+        // (Back to full size, about the middle.)
+        let (middle, scale) = (screen.x / 2.0, l.scale);
+        let top = l.panel.min.y;
+        let length = l.panel.size.y / scale;
+        let window = Rect {
+            min: Vec2::new(middle + (l.panel.min.x - middle) / scale, SCREEN_MARGIN),
+            size: Vec2::new(
+                l.panel.size.x / scale,
+                length.min(screen.y - HOTBAR_CLEARANCE - SCREEN_MARGIN),
+            ),
+        };
+        let up = scroll.clamp(0.0, length - window.size.y);
+        let place = |p: Vec2| {
+            let at = (p - Vec2::new(middle, top)) / scale;
+            Vec2::new(middle + at.x, SCREEN_MARGIN + at.y - up)
+        };
+        // Between the title and the panel's end, which stay; what doesn't
+        // fit there is put out of the way.
+        let from = SCREEN_MARGIN + TITLE;
+        let shown = |y: f32, h: f32| y >= from && y + h <= window.min.y + window.size.y;
+        let away = Vec2::splat(-1e4);
+        for c in &mut l.cells {
+            c.rect.min = place(c.rect.min);
+            c.rect.size /= scale;
+            if !shown(c.rect.min.y, c.rect.size.y) {
+                c.rect.min = away;
+            }
+        }
+        let texts = (l.headings.iter_mut().map(|h| &mut h.0))
+            .chain([&mut l.palette_heading, &mut l.footer]);
+        for p in texts {
+            *p = place(*p);
+            if !shown(p.y, HEADING * 0.8) {
+                *p = away;
+            }
+        }
+        l.title = window.min + Vec2::new(PAD, PAD - 6.0);
+        l.panel = window;
+        l.touch = Some(up);
+        l.scale = 1.0;
+        l
+    }
+
+    fn columns(reg: &ShapeRegistry, screen: Vec2, columns: usize) -> Self {
         // Shapes by category, each in registry order.
         let mut groups: Vec<Vec<ShapeId>> = vec![Vec::new(); CATEGORIES.len()];
         for i in 0..reg.len() {
@@ -177,14 +231,14 @@ impl Layout {
         }
         // Lay out at full size from the panel's corner, then fit it to the
         // screen.
-        let width = COLS as f32 * PITCH - GAP;
+        let width = columns as f32 * PITCH - GAP;
         let mut cells = Vec::new();
         let mut headings = Vec::new();
         let top = PAD + TITLE;
         let (mut x, mut y, mut row_h) = (0.0f32, top, 0.0f32);
         for (cat, ids) in groups.iter().enumerate().filter(|(_, g)| !g.is_empty()) {
-            let cols = ids.len().min(COLS);
-            let rows = ids.len().div_ceil(COLS);
+            let cols = ids.len().min(columns);
+            let rows = ids.len().div_ceil(columns);
             let w = cols as f32 * PITCH - GAP;
             if x > 0.0 && x + BLOCK_GAP + w > width {
                 y += row_h;
@@ -196,8 +250,8 @@ impl Layout {
             headings.push((Vec2::new(PAD + x, y), CATEGORIES[cat]));
             for (k, &id) in ids.iter().enumerate() {
                 let at = Vec2::new(
-                    PAD + x + (k % COLS) as f32 * PITCH,
-                    y + HEADING + (k / COLS) as f32 * PITCH,
+                    PAD + x + (k % columns) as f32 * PITCH,
+                    y + HEADING + (k / columns) as f32 * PITCH,
                 );
                 cells.push(Cell {
                     rect: Rect {
@@ -214,16 +268,17 @@ impl Layout {
         // The palette: the buildable colours, filling the width.
         let palette_heading = Vec2::new(PAD, y);
         y += HEADING;
-        let pitch = (width + GAP) / SWATCHES_PER_ROW as f32;
+        let per_row = (SWATCHES_PER_ROW * columns).div_ceil(COLS);
+        let pitch = (width + GAP) / per_row as f32;
         let buildable = (0..COLOURS.len() as u16).filter(|&c| colour::is_buildable(Colour(c)));
         let mut rows = 0;
         for (k, c) in buildable.enumerate() {
-            rows = k / SWATCHES_PER_ROW + 1;
+            rows = k / per_row + 1;
             cells.push(Cell {
                 rect: Rect {
                     min: Vec2::new(
-                        PAD + (k % SWATCHES_PER_ROW) as f32 * pitch,
-                        y + (k / SWATCHES_PER_ROW) as f32 * pitch,
+                        PAD + (k % per_row) as f32 * pitch,
+                        y + (k / per_row) as f32 * pitch,
                     ),
                     size: Vec2::splat(pitch - GAP),
                 },
@@ -259,6 +314,7 @@ impl Layout {
                 size: size * scale,
             },
             scale,
+            touch: None,
             title: place(Vec2::new(PAD, PAD - 2.0)),
             headings,
             palette_heading: place(palette_heading),
@@ -315,7 +371,10 @@ impl Layout {
         line(p, 2.0, [1.0, 1.0, 1.0], 0.14, &mut out);
 
         ui::text(&mut out, self.title, "Creative inventory", px, WHITE);
-        let hint = "E or Esc to close";
+        let hint = match self.touch {
+            Some(_) => "Tap here to close",
+            None => "E or Esc to close",
+        };
         let hint_at = Vec2::new(
             p.min.x + p.size.x - PAD * s - ui::text_width(hint, px),
             self.title.y,
@@ -405,6 +464,8 @@ pub struct Inventory {
     /// The pointer, in window pixels.
     pub cursor: Option<Vec2>,
     layout: Option<Layout>,
+    /// How far it's been moved up, if it's for fingers.
+    scroll: Option<f32>,
 }
 
 impl Inventory {
@@ -414,14 +475,48 @@ impl Inventory {
 
     pub fn set_open(&mut self, open: bool) {
         self.open = open;
+        self.layout = None;
+        self.scroll = self.scroll.map(|_| 0.0);
     }
 
     /// The layout for a `screen` pixels in size.
     pub fn layout(&mut self, reg: &ShapeRegistry, screen: Vec2) -> &Layout {
         if self.layout.as_ref().is_none_or(|l| l.screen != screen) {
-            self.layout = Some(Layout::new(reg, screen));
+            self.layout = Some(match self.scroll {
+                Some(up) => Layout::for_touch(reg, screen, up),
+                None => Layout::new(reg, screen),
+            });
+            // (No further than it goes.)
+            self.scroll = self.layout.as_ref().and_then(|l| l.touch);
         }
         self.layout.as_ref().expect("just made")
+    }
+
+    /// Have it be for fingers, or a mouse.
+    pub fn set_touch(&mut self, on: bool) {
+        if self.scroll.is_some() != on {
+            self.scroll = on.then_some(0.0);
+            self.layout = None;
+        }
+    }
+
+    /// Dragged up by `by`.
+    pub fn drag(&mut self, by: f32) {
+        if let Some(up) = &mut self.scroll {
+            *up += by;
+            self.layout = None;
+        }
+    }
+
+    /// Whether the pointer's on it at all.
+    pub fn holds(&self) -> bool {
+        let on = |l: &Layout| {
+            // (A tap on its title closes it.)
+            let top = l.panel.min.y + TITLE;
+            self.cursor
+                .is_some_and(|c| l.panel.contains(c) && c.y > top)
+        };
+        self.layout.as_ref().is_some_and(on)
     }
 
     /// What the pointer is over.
@@ -434,6 +529,35 @@ impl Inventory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fingers_reach_all_of_it() {
+        let reg = ShapeRegistry::builtin();
+        for screen in [Vec2::new(600.0, 1298.0), Vec2::new(1385.0, 640.0)] {
+            let mut inv = Inventory::default();
+            inv.set_touch(true);
+            inv.set_open(true);
+            let mut seen = std::collections::HashSet::new();
+            let first = inv.layout(&reg, screen).cells[0];
+            assert_eq!(first.rect.size, Vec2::splat(TILE));
+            let all = inv.layout(&reg, screen).cells.len();
+            for _ in 0..40 {
+                let l = inv.layout(&reg, screen);
+                for (k, c) in l.cells.iter().enumerate() {
+                    let far = c.rect.min + c.rect.size;
+                    if c.rect.min.x > 0.0 {
+                        assert!(c.rect.min.y >= SCREEN_MARGIN + TITLE && far.x < screen.x);
+                        assert!(far.y <= screen.y - HOTBAR_CLEARANCE);
+                        seen.insert(k);
+                    }
+                }
+                inv.drag(80.0);
+            }
+            assert_eq!(seen.len(), all, "all of it goes by");
+            inv.drag(-1e6);
+            assert_eq!(inv.layout(&reg, screen).cells[0], first);
+        }
+    }
 
     #[test]
     fn every_shape_and_buildable_colour_appears_once() {
