@@ -48,6 +48,15 @@ fn shows(size: f32, px: f32) -> f32 {
     return 1.0 - smoothstep(0.25 * size, 0.7 * size, px);
 }
 
+// `lumps`, unless they show by nothing: most of what's in view is further off
+// than the finest do.
+fn lumps_by(p: vec3<f32>, much: f32) -> vec4<f32> {
+    if much <= 0.0 {
+        return vec4(0.0);
+    }
+    return lumps(p);
+}
+
 // Leaves overlapping like shingles, `p` across and up a face: xy the slope
 // of the one on top, z how dark.
 fn leaves(p: vec2<f32>) -> vec3<f32> {
@@ -120,7 +129,7 @@ fn skin_at(kind: u32, at: vec3<f32>, n: vec3<f32>, grain: u32, px: f32) -> Skin 
             let a = shows(1.0, px);
             let b = shows(5.0, px);
             if b > 0.0 {
-                let fine = lumps(at * 1.3);
+                let fine = lumps_by(at * 1.3, a);
                 let wide = lumps(at * 0.27 + 40.0);
                 slope = fine.yzw * 0.28 * a + wide.yzw * 0.12 * b;
                 s.tone = 1.0 + 0.07 * fine.x * a + 0.05 * wide.x * b;
@@ -133,7 +142,7 @@ fn skin_at(kind: u32, at: vec3<f32>, n: vec3<f32>, grain: u32, px: f32) -> Skin 
                 let wide = lumps(at * 0.2);
                 // Creased where it crosses nothing: hewn facets.
                 let mid = lumps(at * 0.42 + 13.0);
-                let fine = lumps(at * 1.1 + 31.0);
+                let fine = lumps_by(at * 1.1 + 31.0, a);
                 slope = (wide.yzw * 0.5 - sign(mid.x) * mid.yzw * 0.42) * b + fine.yzw * 0.16 * a;
                 s.tone = 1.0 + (0.12 * abs(mid.x) - 0.06) * b + 0.05 * fine.x * a;
             }
@@ -186,7 +195,7 @@ fn skin_at(kind: u32, at: vec3<f32>, n: vec3<f32>, grain: u32, px: f32) -> Skin 
             let a = shows(0.9, px);
             let b = shows(6.0, px);
             if b > 0.0 {
-                let fine = lumps(at * vec3(1.7, 0.7, 1.7));
+                let fine = lumps_by(at * vec3(1.7, 0.7, 1.7), a);
                 let wide = lumps(at * 0.23 + 3.0);
                 slope = fine.yzw * 0.4 * a + wide.yzw * 0.16 * b;
                 s.tone = 1.0 + 0.2 * fine.x * a + 0.09 * wide.x * b;
@@ -222,7 +231,7 @@ fn skin_at(kind: u32, at: vec3<f32>, n: vec3<f32>, grain: u32, px: f32) -> Skin 
             let a = shows(1.2, px);
             let b = shows(6.0, px);
             if b > 0.0 {
-                let fine = lumps(at * 1.1);
+                let fine = lumps_by(at * 1.1, a);
                 let wide = lumps(at * 0.2 + 40.0);
                 slope = fine.yzw * 0.12 * a + wide.yzw * 0.13 * b;
                 s.tone = 1.0 + 0.025 * fine.x * a + 0.02 * wide.x * b;
@@ -257,8 +266,8 @@ fn skin_at(kind: u32, at: vec3<f32>, n: vec3<f32>, grain: u32, px: f32) -> Skin 
             if c > 0.0 {
                 // Trowelled, sandy up close, and streaked where rain has run
                 // down it.
-                let fine = lumps(at * 1.5);
-                let wide = lumps(at * vec3(0.33, 0.26, 0.33) + 11.0);
+                let fine = lumps_by(at * 1.5, a);
+                let wide = lumps_by(at * vec3(0.33, 0.26, 0.33) + 11.0, b);
                 let run = lumps(at * vec3(0.16, 0.018, 0.16) + 5.0);
                 let blot = lumps(at * 0.05 + 23.0);
                 slope = fine.yzw * 0.13 * a + wide.yzw * 0.10 * b;
@@ -274,7 +283,7 @@ fn skin_at(kind: u32, at: vec3<f32>, n: vec3<f32>, grain: u32, px: f32) -> Skin 
             let b = shows(9.0, px);
             s.gloss = 0.3;
             if b > 0.0 {
-                let fine = lumps(at * 1.8);
+                let fine = lumps_by(at * 1.8, a);
                 let wide = lumps(at * 0.13 + 7.0);
                 slope = fine.yzw * 0.035 * a + wide.yzw * 0.045 * b;
                 s.tone = 1.0 + 0.02 * fine.x * a + 0.035 * wide.x * b;

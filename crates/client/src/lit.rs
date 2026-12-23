@@ -69,10 +69,9 @@ pub const SLAB: usize = DIM * DIM * DIM * 4;
 
 /// Whether slabs 1 and 2 have any light in them: off bricks, or of the sky.
 fn has_day(light: &[u8]) -> bool {
-    let off_bricks = light[SLAB..2 * SLAB].chunks_exact(4);
-    let sky = light[2 * SLAB..3 * SLAB].chunks_exact(4);
-    off_bricks
-        .zip(sky)
+    let texels = |slab: usize| light[slab * SLAB..][..SLAB].as_chunks::<4>().0.iter();
+    texels(1)
+        .zip(texels(2))
         .any(|(b, s)| b[..3] != [0; 3] || s[3] > 0)
 }
 

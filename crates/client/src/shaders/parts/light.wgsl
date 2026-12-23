@@ -117,6 +117,12 @@ fn sunlight(rel: vec3<f32>, n: vec3<f32>) -> f32 {
     let facing = clamp(dot(n, g.sun.xyz), 0.0, 1.0);
     let push = SHADOW_NORMAL_OFFSET + SHADOW_GRAZING_OFFSET * (1.0 - facing);
     let p = g.shadow_proj * vec4(rel + n * push, 1.0);
+    // Fade out over the outer tenth of the map, and past its depth.
+    let edge = max(abs(p.x), abs(p.y));
+    let fade = smoothstep(0.9, 1.0, edge) + select(0.0, 1.0, p.z > 1.0);
+    if fade >= 1.0 {
+        return 1.0;
+    }
     let uv = p.xy * vec2(0.5, -0.5) + 0.5;
     let texel = 1.0 / f32(textureDimensions(shadow_map).x);
     // Nine bilinear comparisons a texel apart: a soft 4×4-texel
@@ -127,8 +133,5 @@ fn sunlight(rel: vec3<f32>, n: vec3<f32>) -> f32 {
         lit += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + o, p.z);
     }
     lit *= 1.0 / 9.0;
-    // Fade out over the outer tenth of the map, and past its depth.
-    let edge = max(abs(p.x), abs(p.y));
-    let fade = smoothstep(0.9, 1.0, edge) + select(0.0, 1.0, p.z > 1.0);
     return mix(lit, 1.0, clamp(fade, 0.0, 1.0));
 }
