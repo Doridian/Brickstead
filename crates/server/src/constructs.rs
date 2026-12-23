@@ -11,7 +11,6 @@ use superbrick_common::protocol::{EditOp, ServerMsg, WireBrick};
 use superbrick_common::world::Brick;
 
 use crate::driving::Driving;
-use crate::mirrored::Mirrored;
 use crate::rotor;
 use crate::{FORGET_RADIUS, Server};
 
@@ -24,7 +23,7 @@ pub(crate) struct Construct {
     pub bricks: Vec<Brick>,
     /// The point its pose turns around, in units.
     pub centre: I64Vec3,
-    pub body: rapier3d::prelude::RigidBodyHandle,
+    pub body: crate::physics::BodyId,
     /// Whether clients were last told where it is as it fell asleep.
     pub asleep: bool,
     /// Who's driving it, if it's a vehicle being driven.
@@ -264,26 +263,19 @@ impl Server {
                 self.physics.hold(c.body);
             }
         }
-        // What they could hit this tick: the world around each. Sleeping
-        // ones too, while anything moves: taking the ground from under a
-        // sleeping body wakes it, so it would never rest.
-        if self.constructs.iter().all(|c| self.physics.asleep(c.body)) {
-            self.physics.sync_statics(&self.reg, &self.world, &[]);
-            self.mirrored = Mirrored::default();
-            return;
-        }
         self.physics
             .set_sea(self.seed, self.weather_secs(), self.forced.map(|f| f.0));
-        if !self.is_mirrored() {
-            self.mirror();
-        }
+        let Some(near) = self.physics.arrange() else {
+            return; // All asleep.
+        };
+        self.load_all(&near);
         let players: Vec<(u32, DVec3)> = self
             .clients
             .iter()
             .filter_map(|c| c.pos.map(|p| (c.id, p)))
             .collect();
         self.physics.follow(&self.world, &players);
-        self.physics.step();
+        self.physics.step(&self.world);
         if !self.physics.pushes.is_empty() {
             // To each client whose own patch they could be in.
             let reach =

@@ -166,7 +166,7 @@ impl Server {
     }
 
     /// How far `eye` is from a body's bounds, in units.
-    pub(crate) fn distance_to(&self, body: rapier3d::prelude::RigidBodyHandle, eye: DVec3) -> f64 {
+    pub(crate) fn distance_to(&self, body: physics::BodyId, eye: DVec3) -> f64 {
         let b = self.physics.bounds(body);
         eye.clamp(b.min.as_dvec3(), b.max.as_dvec3()).distance(eye)
     }

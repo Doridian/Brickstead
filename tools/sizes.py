@@ -44,7 +44,6 @@ LATER = {  # path or "path:function": lines
     "crates/server/src/fauna/mind.rs:beast": 241,
     "crates/server/src/fauna/mod.rs": 1967,
     "crates/server/src/fauna/tests.rs": 1878,
-    "crates/server/src/physics.rs": 1807,
     "crates/worldgen/src/city/lots.rs": 1529,
     "crates/worldgen/src/lib.rs:generate": 252,
     "crates/worldgen/src/realms.rs": 3155,

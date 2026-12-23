@@ -18,7 +18,6 @@ use superbrick_worldgen::Berth;
 use crate::Server;
 use crate::ahead::Job;
 use crate::driving::BOARD_REACH;
-use crate::mirrored::round_about;
 use crate::physics::Tie;
 use crate::sections::sections_round;
 
@@ -141,8 +140,10 @@ impl Server {
             return true;
         };
         let mut ready = true;
-        for pos in sections_round(self.felt_round(round_about(bounds))) {
-            ready &= self.is_ready(pos);
+        for part in self.physics.surroundings(bounds) {
+            for pos in sections_round(part) {
+                ready &= self.is_ready(pos);
+            }
         }
         if !ready {
             return false;

@@ -9,6 +9,9 @@ use super::*;
 const WARM: usize = 60;
 const TIMED: usize = 150;
 
+/// How long there is for each.
+const PERIOD: std::time::Duration = std::time::Duration::from_millis(33);
+
 /// Run `server`, `before` each tick, and say what ticks took.
 fn time(
     name: &str,
@@ -24,6 +27,8 @@ fn time(
         server.tick();
         let ms = began.elapsed().as_secs_f64() * 1e3;
         let got: usize = ends.iter().map(|a| drain(a).len()).sum();
+        // (What's done ahead has as long for it as it would.)
+        std::thread::sleep(PERIOD.saturating_sub(began.elapsed()));
         if t >= WARM {
             took.push(ms);
             sent += got;
@@ -67,6 +72,7 @@ fn flat(server: &mut Server, at: I64Vec3, span: i64) {
 /// no two bricks of them make a box.
 fn builds(n: usize, bricks: usize, pitch: i64, ragged: bool) {
     let mut server = Server::new(1, None);
+    server.work_ahead();
     let reg = ShapeRegistry::builtin();
     let spawn = server.spawn();
     let a = join(&mut server, spawn);
@@ -138,6 +144,7 @@ fn builds(n: usize, bricks: usize, pitch: i64, ragged: bool) {
 fn traffic(n: usize, pitch: i64) {
     use superbrick_common::power::{Input, Key};
     let mut server = Server::new(1, None);
+    server.work_ahead();
     let reg = ShapeRegistry::builtin();
     let spawn = server.spawn().as_i64vec3();
     let side = (n as f64).sqrt().ceil() as i64;
@@ -193,6 +200,7 @@ fn traffic(n: usize, pitch: i64) {
 /// `n` rafts out at sea in a storm.
 fn fleet(n: i64) {
     let mut server = Server::new(1, None);
+    server.work_ahead();
     server.forced = Some((Weather::Storm, u64::MAX));
     let (x, z) = superbrick_worldgen::biome::Ocean::Any
         .nearest(1, 0.0, 0.0)

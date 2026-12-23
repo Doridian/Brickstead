@@ -8,6 +8,7 @@
 //! has the section, and saves modified sections to region files.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use glam::{DVec3, I64Vec3};
 use superbrick_common::lattice::{SECTION_SIZE, SectionPos};
@@ -45,11 +46,11 @@ use physics::Physics;
 mod clock;
 mod commands;
 mod constructs;
+mod crew;
 mod driving;
 mod edits;
 mod flow;
 mod landing;
-mod mirrored;
 mod players;
 mod power;
 mod rotor;
@@ -60,7 +61,6 @@ mod sun;
 mod wildlife;
 
 use constructs::Construct;
-use mirrored::Mirrored;
 use players::Client;
 pub use saving::Saves;
 use saving::{
@@ -106,7 +106,7 @@ pub struct Server {
     /// The weather forced everywhere by `/weather`, until a tick.
     forced: Option<(Weather, u64)>,
     reg: ShapeRegistry,
-    wg: WorldGen,
+    wg: Arc<WorldGen>,
     saves: Option<Box<dyn Saves>>,
     clients: Vec<Client>,
     /// Column bounds cache, (lo, hi) in sections.
@@ -158,8 +158,6 @@ pub struct Server {
     changes: HashMap<Slab, u32>,
     /// The boats at jetties.
     berths: berths::Berths,
-    /// What of the world the physics has.
-    mirrored: Mirrored,
 }
 
 impl Server {
@@ -272,7 +270,7 @@ impl Server {
             seen_unsaved: false,
             stuck: HashMap::new(),
             seed,
-            wg: WorldGen::new(seed, &reg),
+            wg: Arc::new(WorldGen::new(seed, &reg)),
             reg,
             saves,
             clients: Vec::new(),
@@ -301,7 +299,6 @@ impl Server {
             fauna: fauna::Fauna::new(seed, pets),
             changes: HashMap::new(),
             berths: berths::Berths::new(taken),
-            mirrored: Mirrored::default(),
         }
     }
 

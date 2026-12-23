@@ -372,7 +372,7 @@ fn fiber(
 
 /// A raft like the one above (a deck, a seat, a windscreen) with its
 /// corner at (x, z), lifted out over the sea to fall in.
-fn raft(server: &mut Server, x: i64, z: i64) -> (u32, rapier3d::prelude::RigidBodyHandle) {
+fn raft(server: &mut Server, x: i64, z: i64) -> (u32, crate::physics::BodyId) {
     use superbrick_common::colour as c;
     use superbrick_common::orientation::{Dir, Orientation};
     use superbrick_worldgen::SEA_LEVEL;

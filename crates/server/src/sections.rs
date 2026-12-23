@@ -86,6 +86,32 @@ impl Server {
         }
     }
 
+    /// Load every section whose bricks could overlap any of `parts`, the
+    /// crew making those that aren't saved.
+    pub(crate) fn load_all(&mut self, parts: &[WorldBox]) {
+        let mut making = Vec::new();
+        for pos in parts.iter().flat_map(|b| sections_round(*b)) {
+            if self.loaded.contains(&pos) {
+                continue;
+            }
+            let saved = (self.saves.as_mut()).is_some_and(|s| !matches!(s.load(pos), Ok(None)));
+            if saved || self.modified.contains(&pos) {
+                self.load(pos);
+            } else {
+                self.loaded.insert(pos);
+                making.push(pos);
+            }
+        }
+        if making.is_empty() {
+            return;
+        }
+        let (wg, reg) = (self.wg.clone(), self.physics.reg.clone());
+        let make = move |pos| (pos, wg.generate(&reg, pos));
+        for (pos, section) in self.physics.crew.map(making, make) {
+            self.take_in(pos, section);
+        }
+    }
+
     /// Bring a section into `world`: from the saves, else the generator.
     pub(crate) fn load(&mut self, pos: SectionPos) {
         if !self.loaded.insert(pos) {
@@ -204,7 +230,7 @@ impl Server {
             .flat_map(|c| c.sent.keys().copied())
             .collect();
         // (Nor what's round constructs, or it would be made again at once.)
-        let round: HashSet<SectionPos> = self.mirrored.sections.iter().map(|s| s.0).collect();
+        let round: HashSet<SectionPos> = self.physics.sections().collect();
         let far: Vec<SectionPos> = self
             .loaded
             .iter()
