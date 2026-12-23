@@ -51,9 +51,8 @@ pub enum UserEvent {
 }
 
 struct App {
-    /// The menu showing, if any, and whether its rectangles are up.
+    /// The menu showing, if any.
     menu: crate::ui::menu::Menu,
-    menu_drawn: bool,
     /// Wheel turned but not yet a whole notch.
     wheel: f32,
     /// The connection to the server was lost: back to the menu.
@@ -71,8 +70,6 @@ struct App {
     /// Our own edits, for Z (undo) and Y (redo).
     history: crate::build::History,
     chat: crate::ui::chat::Chat,
-    /// Whether the open chat's rectangles are up.
-    chat_drawn: bool,
     #[cfg(not(target_arch = "wasm32"))]
     backdrop_since: Instant,
     /// What was last asked of the window.
@@ -80,8 +77,6 @@ struct App {
     clipboard: crate::ui::clipboard::Clipboard,
     mods: crate::ui::chat::Mods,
     survive: survive::Survive,
-    /// What of survival was last drawn.
-    survival_drawn: Vec<crate::ui::UiRect>,
     particles: crate::particles::Particles,
     audio: crate::sound::Audio,
     /// Rings on the water, where wading started its last one, and where
@@ -112,9 +107,6 @@ struct App {
     inventory: crate::ui::inventory::Inventory,
     /// The settings of a brick, while they're open.
     panel: Option<crate::ui::settings::Panel>,
-    /// Whether a settings panel was drawn last frame (to clear it once
-    /// shut).
-    panel_drawn: bool,
     /// The keys key sensors read that are held.
     keys_held: crate::input::keys::Held,
     /// Gamepads, for key sensors too.

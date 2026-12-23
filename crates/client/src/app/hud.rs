@@ -50,6 +50,9 @@ impl App {
         let Some(r) = &mut self.renderer else {
             return;
         };
+        // Each frame says all of it anew: what's kept from the last may have
+        // been drawn over since.
+        r.set_ui(&[]);
         if self.menu.is_open() {
             self.menu.hdr = r.hdr().map(crate::post::label);
             #[cfg(not(target_arch = "wasm32"))]
@@ -59,11 +62,7 @@ impl App {
             self.menu.update();
             r.set_ui(&self.menu.draw(r.size(), self.session.is_playing()));
             r.set_overlay_shown(false);
-            self.menu_drawn = true;
             return;
-        }
-        if std::mem::take(&mut self.menu_drawn) {
-            r.set_ui(&[]);
         }
         r.set_overlay_shown(true);
         self.update_ghost();
@@ -73,9 +72,6 @@ impl App {
         };
         if self.chat.is_typing() {
             r.set_ui(&self.chat.draw(r.size()));
-            self.chat_drawn = true;
-        } else if std::mem::take(&mut self.chat_drawn) {
-            r.set_ui(&[]);
         }
     }
 
@@ -121,7 +117,6 @@ impl App {
                 .and_then(|r| terrain.world().get(r))
                 .map_or(panel.brick.state, |b| b.state);
             renderer.set_ui(&panel.draw(renderer.size(), now));
-            self.panel_drawn = true;
             return;
         }
         if self.touch.on && !self.inventory.is_open() {
@@ -134,15 +129,10 @@ impl App {
                 renderer.set_icons(&[]);
                 renderer.set_icon_places(Vec::new());
             }
-            self.panel_drawn = true;
             return;
         }
         if !self.inventory.is_open() {
-            let shut = std::mem::take(&mut self.panel_drawn) || self.icons_shown.is_some();
-            if shut || life != self.survival_drawn {
-                renderer.set_ui(&life);
-                self.survival_drawn = life;
-            }
+            renderer.set_ui(&life);
         }
         // The inventory: its panel, and its shapes' icons in the colour.
         let inv = &mut self.inventory;

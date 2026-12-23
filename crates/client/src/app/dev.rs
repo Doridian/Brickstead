@@ -201,6 +201,10 @@ impl App {
                 }
             }
             "ESC" if self.panel.is_some() => self.open_panel(None),
+            "MENU" if self.menu.is_open() => {
+                self.menu_action(crate::ui::menu::Action::Resume);
+            }
+            "MENU" => self.menu.show(crate::ui::menu::Screen::Pause),
             "G" => self.settle(),
             "C" => drop(self.builder.key(KeyCode::KeyC)),
             "X" => drop(self.builder.key(KeyCode::KeyX)),
