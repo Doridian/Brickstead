@@ -1,0 +1,599 @@
+//! How the menu's screens look: each laid out on a `Page`, top to bottom.
+
+use glam::Vec2;
+use superbrick_common::auth;
+
+use super::servers::Row;
+use super::{Button, Hit, Menu, ROWS, SERVER_ROWS, Screen};
+use crate::net::online::SignIn;
+use crate::net::profile;
+use crate::ui::inventory::Rect;
+use crate::ui::options::ITEMS;
+use crate::ui::{self, UiRect};
+use crate::worlds;
+
+/// Lines about the server picked.
+const ABOUT: usize = 4;
+
+const VERSION: &str = concat!("SuperBrick ", env!("CARGO_PKG_VERSION"));
+
+const HEADING: [f32; 3] = [1.0, 0.95, 0.75];
+
+/// When the menu first drew, for the caret's blink.
+static START: std::sync::OnceLock<web_time::Instant> = std::sync::OnceLock::new();
+
+/// A row of a list: what it says at its left and right, and whether it's
+/// picked.
+type Entry = (String, String, bool);
+
+/// A screen being laid out, from the top down.
+struct Page {
+    out: Vec<UiRect>,
+    /// What can be clicked, and where.
+    hits: Vec<(Rect, Hit)>,
+    /// How big the window is, and a font pixel.
+    size: Vec2,
+    px: f32,
+    /// Where it starts, in window heights, if not where the screen would.
+    top: Option<f32>,
+    /// The column everything's in, and how far down it that is.
+    left: f32,
+    width: f32,
+    y: f32,
+    /// How high a line of text is, and a button; and the room between two.
+    line: f32,
+    row_h: f32,
+    gap: f32,
+    hover: Option<Vec2>,
+}
+
+impl Page {
+    fn new(size: Vec2, px: f32, top: Option<f32>, hover: Option<Vec2>) -> Self {
+        let width = (ui::CELL.x * px * 36.0).min(size.x - 2.0 * px);
+        let line = ui::CELL.y * px;
+        let mut page = Self {
+            out: Vec::new(),
+            hits: Vec::new(),
+            size,
+            px,
+            top,
+            left: (size.x - width) / 2.0,
+            width,
+            y: 0.0,
+            line,
+            row_h: line * 2.0,
+            gap: px * 3.0,
+            hover,
+        };
+        page.start(0.16);
+        page
+    }
+
+    /// Start as far down the window as this screen usually does.
+    fn start(&mut self, usual: f32) {
+        self.y = (self.size.y * self.top.unwrap_or(usual)).max(self.px * 2.0);
+    }
+
+    /// The next row's rectangle, all across.
+    fn next_row(&self) -> Rect {
+        Rect {
+            min: Vec2::new(self.left, self.y),
+            size: Vec2::new(self.width, self.row_h),
+        }
+    }
+
+    fn is_over(&self, rect: Rect) -> bool {
+        self.hover.is_some_and(|c| rect.contains(c))
+    }
+
+    fn fill(&mut self, rect: Rect, rgb: [f32; 3], alpha: f32) {
+        self.out.push(UiRect::srgb(rect.min, rect.size, rgb, alpha));
+    }
+
+    fn text(&mut self, at: Vec2, text: &str, rgb: [f32; 3]) {
+        ui::text(&mut self.out, at, text, self.px, rgb);
+    }
+
+    /// `text` in the middle of the window, `scale` times as big.
+    fn centred(&mut self, text: &str, scale: f32, rgb: [f32; 3]) {
+        let px = self.px * scale;
+        let left = (self.size.x - ui::text_width(text, px)) / 2.0;
+        ui::text(&mut self.out, Vec2::new(left, self.y), text, px, rgb);
+    }
+
+    fn title(&mut self, text: &str, scale: f32) {
+        self.centred(text, scale, HEADING);
+        self.y += self.line * scale + self.line;
+    }
+
+    /// `text` in lines as long as fit.
+    fn wrapped(&self, text: &str) -> Vec<String> {
+        wrap(text, (self.width / (ui::CELL.x * self.px)) as usize)
+    }
+
+    fn paragraph(&mut self, text: &str, rgb: [f32; 3]) {
+        for l in self.wrapped(text) {
+            self.text(Vec2::new(self.left, self.y), &l, rgb);
+            self.y += self.line + self.px;
+        }
+        self.y += self.gap;
+    }
+
+    /// Button `b` saying `label`, which can be pressed if it's `enabled`.
+    fn button(&mut self, rect: Rect, b: Button, label: &str, enabled: bool) {
+        let (fill, edge) = match (enabled, enabled && self.is_over(rect)) {
+            (false, _) => ([0.18, 0.18, 0.2], [0.3, 0.3, 0.32]),
+            (true, false) => ([0.25, 0.3, 0.45], [0.55, 0.6, 0.8]),
+            (true, true) => ([0.35, 0.45, 0.7], [0.9, 0.92, 1.0]),
+        };
+        self.fill(rect, fill, 0.92);
+        let edge_w = self.px / 2.0;
+        ui::outline(&mut self.out, rect.min, rect.size, edge_w, edge, 1.0);
+        let room = rect.size - Vec2::new(ui::text_width(label, self.px), self.line);
+        let colour = if enabled { [1.0; 3] } else { [0.55; 3] };
+        self.text(rect.min + room / 2.0, label, colour);
+        if enabled {
+            self.hits.push((rect, Hit::Button(b)));
+        }
+    }
+
+    /// A column of buttons, one under another.
+    fn column(&mut self, menu: &Menu, buttons: &[(Button, bool)]) {
+        for &(b, enabled) in buttons {
+            self.button(self.next_row(), b, &menu.label(b), enabled);
+            self.y += self.row_h + self.gap;
+        }
+    }
+
+    /// A row of buttons side by side.
+    fn row(&mut self, menu: &Menu, buttons: &[(Button, bool)]) {
+        let n = buttons.len() as f32;
+        let w = (self.width - self.gap * (n - 1.0)) / n;
+        for (k, &(b, enabled)) in buttons.iter().enumerate() {
+            let rect = Rect {
+                min: Vec2::new(self.left + k as f32 * (w + self.gap), self.y),
+                size: Vec2::new(w, self.row_h),
+            };
+            self.button(rect, b, &menu.label(b), enabled);
+        }
+        self.y += self.row_h + self.gap;
+    }
+
+    /// A list of `rows` from the `scroll`th on, `shown` at once, or `empty`
+    /// if there are none.
+    fn list(&mut self, rows: &[Entry], scroll: usize, shown: usize, empty: &str) {
+        let (left, width, px, row_h) = (self.left, self.width, self.px, self.row_h);
+        let top = self.y;
+        let whole = Rect {
+            min: Vec2::new(left, top),
+            size: Vec2::new(width, shown as f32 * row_h),
+        };
+        self.fill(whole, [0.05, 0.06, 0.1], 0.8);
+        if rows.is_empty() {
+            self.text(whole.min + px * 3.0, empty, [0.7; 3]);
+        }
+        for (k, (name, right, picked)) in rows.iter().enumerate().skip(scroll).take(shown) {
+            let rect = Rect {
+                min: Vec2::new(left, top + (k - scroll) as f32 * row_h),
+                size: Vec2::new(width, row_h),
+            };
+            if *picked {
+                self.fill(rect, [0.3, 0.4, 0.65], 0.9);
+            } else if self.is_over(rect) {
+                self.fill(rect, [0.18, 0.2, 0.3], 0.9);
+            }
+            let at = rect.min + Vec2::new(px * 3.0, (row_h - self.line) / 2.0);
+            let room = (width - px * 6.0) / (ui::CELL.x * px);
+            let room = (room as usize).saturating_sub(right.chars().count() + 1);
+            let name: String = name.chars().take(room).collect();
+            self.text(at, &name, [1.0; 3]);
+            let w = ui::text_width(right, px);
+            let at = Vec2::new(left + width - w - px * 3.0, at.y);
+            self.text(at, right, [0.6; 3]);
+            self.hits.push((rect, Hit::Row(k)));
+        }
+        self.y = top + whole.size.y;
+        if rows.len() > shown {
+            let more = format!(
+                "{}-{} of {} (scroll for more)",
+                scroll + 1,
+                (scroll + shown).min(rows.len()),
+                rows.len()
+            );
+            let w = ui::text_width(&more, px);
+            let at = Vec2::new(left + (width - w) / 2.0, self.y + px);
+            self.text(at, &more, [0.6; 3]);
+        }
+        self.y += self.line + px * 6.0;
+    }
+
+    /// A text field, the `k`th. Can't be typed into if it's `locked`; typed
+    /// into it's `focus`, with what it holds selected if that's to be
+    /// replaced.
+    fn field(&mut self, k: usize, label: &str, value: &str, locked: bool, focus: Option<bool>) {
+        let px = self.px;
+        self.text(Vec2::new(self.left, self.y), label, [0.8; 3]);
+        self.y += self.line + px;
+        let rect = self.next_row();
+        let back = if locked {
+            [0.16, 0.17, 0.2]
+        } else {
+            [0.03, 0.04, 0.07]
+        };
+        self.fill(rect, back, 0.95);
+        let edge = if focus.is_some() {
+            [0.9, 0.92, 1.0]
+        } else {
+            [0.35, 0.38, 0.5]
+        };
+        ui::outline(&mut self.out, rect.min, rect.size, px / 2.0, edge, 1.0);
+        // The end of a long value, so what's typed shows.
+        let room = ((self.width - px * 6.0) / (ui::CELL.x * px)) as usize;
+        let skip = (value.chars().count()).saturating_sub(room.saturating_sub(1));
+        let mut shown: String = value.chars().skip(skip).collect();
+        if focus == Some(true) && !shown.is_empty() {
+            let over = Rect {
+                min: rect.min + px * 2.0,
+                size: Vec2::new(ui::text_width(&shown, px) + px * 2.0, self.row_h - px * 4.0),
+            };
+            self.fill(over, [0.2, 0.32, 0.6], 1.0);
+        }
+        if focus.is_some() && blink() {
+            shown.push('_');
+        }
+        let at = rect.min + Vec2::new(px * 3.0, (self.row_h - self.line) / 2.0);
+        self.text(at, &shown, if locked { [0.55; 3] } else { [1.0; 3] });
+        if !locked {
+            self.hits.push((rect, Hit::Field(k)));
+        }
+        self.y += self.row_h + self.gap * 2.0;
+    }
+
+    /// Setting `k`, called `label` and at `value`: its row is its own
+    /// slider, filled as far `along` as it's set.
+    fn setting(&mut self, k: usize, label: &str, value: &str, along: Option<f32>, picked: bool) {
+        let (rect, px) = (self.next_row(), self.px);
+        let fill = if picked || self.is_over(rect) {
+            [0.16, 0.19, 0.3]
+        } else {
+            [0.05, 0.06, 0.1]
+        };
+        self.fill(rect, fill, 0.85);
+        if let Some(along) = along {
+            let far = Rect {
+                min: rect.min,
+                size: Vec2::new(self.width * along, self.row_h),
+            };
+            self.fill(far, [0.3, 0.42, 0.72], 0.75);
+        }
+        let at = rect.min + Vec2::new(px * 5.0, (self.row_h - self.line) / 2.0);
+        self.text(at, label, [1.0; 3]);
+        let w = ui::text_width(value, px);
+        let at = Vec2::new(self.left + self.width - w - px * 5.0, at.y);
+        self.text(at, value, HEADING);
+        self.hits.push((rect, Hit::Setting(k)));
+        self.y += self.row_h + px;
+    }
+}
+
+impl Menu {
+    /// Lay the screen out for a window `size` pixels big: its rectangles,
+    /// with what can be clicked remembered.
+    pub fn draw(&mut self, size: Vec2, in_game: bool) -> Vec<UiRect> {
+        let mut out = self.fit(size, in_game);
+        // The version, in a corner of them all.
+        let px = (size.y / 360.0).round().clamp(1.0, 4.0);
+        let at = Vec2::new(4.0, 0.0) * px + Vec2::Y * (size.y - (ui::CELL.y + 3.0) * px);
+        ui::text(&mut out, at.floor(), VERSION, px, [0.8, 0.83, 0.9]);
+        out
+    }
+
+    fn fit(&mut self, size: Vec2, in_game: bool) -> Vec<UiRect> {
+        // As big as goes on the window: first with less room over it, then
+        // smaller.
+        let most = (size.y / 240.0).floor().clamp(2.0, 4.0);
+        for (px, top) in [
+            (most, None),
+            (most, Some(0.025)),
+            (most - 1.0, None),
+            (most - 1.0, Some(0.025)),
+        ] {
+            let (out, bottom) = self.lay_out(size, in_game, px.max(1.0), top);
+            if bottom <= size.y {
+                return out;
+            }
+        }
+        self.lay_out(size, in_game, 1.0, Some(0.01)).0
+    }
+
+    /// The same with font pixels of `px`, starting at `top` of the window's
+    /// height or where the screen usually does; and how far down it goes.
+    fn lay_out(
+        &mut self,
+        size: Vec2,
+        in_game: bool,
+        px: f32,
+        top: Option<f32>,
+    ) -> (Vec<UiRect>, f32) {
+        self.hits.clear();
+        let Some(screen) = self.screen.clone() else {
+            return (Vec::new(), 0.0);
+        };
+        let mut page = Page::new(size, px, top, self.cursor);
+        // A dim veil over the game, or the sky alone.
+        let veil = Rect {
+            min: Vec2::ZERO,
+            size,
+        };
+        page.fill(veil, [0.02, 0.03, 0.06], if in_game { 0.55 } else { 0.25 });
+        match &screen {
+            Screen::Main => self.main_page(&mut page),
+            Screen::Pause => self.pause_page(&mut page),
+            Screen::Settings(_) => self.settings_page(&mut page),
+            Screen::Worlds => self.worlds_page(&mut page),
+            Screen::Servers { public } => self.servers_page(&mut page, *public),
+            Screen::SignIn => self.sign_in_page(&mut page),
+            Screen::Create { .. } => self.form_page(&mut page, "New world", Button::Create),
+            Screen::Rename { world, .. } => {
+                self.form_page(&mut page, &format!("Rename {}", world.name), Button::Ok)
+            }
+            Screen::Copy { world, .. } => {
+                self.form_page(&mut page, &format!("Copy {}", world.name), Button::Ok)
+            }
+            Screen::Join { .. } => self.form_page(&mut page, "Add a server", Button::Join),
+            Screen::Account { .. } => self.form_page(&mut page, "Account", Button::Save),
+            Screen::Delete { world } => {
+                page.title(&format!("Delete {}?", world.name), 2.0);
+                let warning = "It's gone for good: this can't be undone.";
+                page.centred(warning, 1.0, [1.0, 0.7, 0.6]);
+                page.y += page.line * 2.0 + page.gap;
+                page.row(self, &[(Button::Delete, true), (Button::Back, true)]);
+            }
+            Screen::Message(text, _) => {
+                for l in page.wrapped(text) {
+                    page.centred(&l, 1.0, [1.0, 0.85, 0.7]);
+                    page.y += page.line + px;
+                }
+                page.y += page.gap * 2.0;
+                page.column(self, &[(Button::Ok, true)]);
+            }
+        }
+        self.hits = page.hits;
+        (page.out, page.y)
+    }
+
+    /// What button `b` says, as things are.
+    fn label(&self, b: Button) -> String {
+        match (b, self.hdr, self.lan.flatten()) {
+            (Button::Hdr, Some(set), _) => set.into(),
+            (Button::OpenLan, _, Some(port)) => format!("Open to LAN, port {port}"),
+            _ => b.label().into(),
+        }
+    }
+
+    fn main_page(&self, page: &mut Page) {
+        page.title(superbrick_common::GAME_NAME, 3.0);
+        let mut buttons = vec![
+            (Button::Singleplayer, true),
+            (Button::Multiplayer, true),
+            (Button::Settings, true),
+        ];
+        if cfg!(not(target_arch = "wasm32")) {
+            buttons.push((Button::Quit, true));
+        } else if crate::RELEASE.is_some() {
+            buttons.push((Button::Download, true));
+        }
+        page.column(self, &buttons);
+    }
+
+    fn pause_page(&self, page: &mut Page) {
+        page.title("Paused", 2.0);
+        let mut buttons = vec![
+            (Button::Resume, true),
+            (Button::Settings, true),
+            (Button::MainMenu, true),
+        ];
+        if let Some(open) = self.lan {
+            buttons.insert(1, (Button::OpenLan, open.is_none()));
+        }
+        if cfg!(not(target_arch = "wasm32")) {
+            buttons.push((Button::Quit, true));
+        }
+        page.column(self, &buttons);
+    }
+
+    fn settings_page(&self, page: &mut Page) {
+        page.start(0.06);
+        page.title("Settings", 2.0);
+        for (k, &item) in ITEMS.iter().enumerate() {
+            let (value, along) = (self.options.shown(item), self.options.along(item));
+            page.setting(k, item.label(), &value, along, self.field == k);
+        }
+        page.y += page.gap;
+        let mut buttons = vec![(Button::Back, true), (Button::Defaults, true)];
+        if self.hdr.is_some() {
+            buttons.push((Button::Hdr, true));
+        }
+        page.row(self, &buttons);
+    }
+
+    fn worlds_page(&mut self, page: &mut Page) {
+        page.title("Singleplayer", 2.0);
+        let list = self.worlds.list();
+        self.scroll = self.scroll.min(list.len().saturating_sub(ROWS));
+        let now = superbrick_common::master::now();
+        let rows: Vec<Entry> = list
+            .iter()
+            .map(|w| {
+                let picked = self.selected.as_ref() == Some(&w.id);
+                let when = match w.played {
+                    Some(at) if !picked => worlds::ago(at, now),
+                    _ => format!("seed {}", w.seed),
+                };
+                (w.name.clone(), when, picked)
+            })
+            .collect();
+        let empty = if self.worlds.busy() {
+            "..."
+        } else {
+            "No worlds yet: make a new one"
+        };
+        page.list(&rows, self.scroll, ROWS, empty);
+        let some = self.selected().is_some();
+        page.row(self, &[(Button::Play, some), (Button::New, true)]);
+        page.row(
+            self,
+            &[
+                (Button::Copy, some),
+                (Button::Rename, some),
+                (Button::Delete, some),
+                (Button::Back, true),
+            ],
+        );
+    }
+
+    fn servers_page(&mut self, page: &mut Page, public: bool) {
+        page.start(0.04);
+        let (heading, other) = if public {
+            ("Public servers", Button::Mine)
+        } else {
+            ("Multiplayer", Button::Public)
+        };
+        page.title(heading, 2.0);
+        self.scroll = (self.scroll).min(self.rows.len().saturating_sub(SERVER_ROWS));
+        let has_master = profile::with(|p| p.master().is_some());
+        let empty = match (public, self.online.public()) {
+            (false, _) => "None yet: add one to get started",
+            (true, _) if !has_master => "No master server: see Account",
+            (true, None) => "...",
+            (true, Some(Err(_))) => "Can't reach the master server",
+            (true, Some(Ok(_))) => "Nobody has a public server up",
+        };
+        let rows: Vec<Entry> = (self.rows.iter())
+            .map(|r| {
+                let picked = self.picked.as_ref() == Some(&r.id());
+                let near = if r.near { "LAN " } else { "" };
+                (r.name.clone(), format!("{near}{}", r.state()), picked)
+            })
+            .collect();
+        page.list(&rows, self.scroll, SERVER_ROWS, empty);
+        let picked = self.picked();
+        let about = page.wrapped(&picked.map(Row::about).unwrap_or_default());
+        for (k, l) in about.iter().take(ABOUT).enumerate() {
+            let at = Vec2::new(page.left, page.y + k as f32 * page.line);
+            page.text(at, l, [0.8; 3]);
+        }
+        page.y += ABOUT as f32 * page.line + page.gap;
+        page.row(self, &[(Button::Join, picked.is_some()), (other, true)]);
+        let keep = match picked {
+            Some(r) if r.saved.is_none() => (Button::Save, true),
+            _ => (Button::Remove, picked.is_some()),
+        };
+        page.row(self, &[(Button::Add, true), keep]);
+        page.row(self, &[(Button::Account, true), (Button::Back, true)]);
+    }
+
+    fn sign_in_page(&mut self, page: &mut Page) {
+        const PLAIN: [f32; 3] = [0.85; 3];
+        page.title("Sign in", 2.0);
+        let mut buttons = vec![(Button::OpenPage, true)];
+        match self.online.signing_in() {
+            SignIn::Waiting(link) => {
+                page.paragraph(
+                    "Sign in on the page in your browser, check that it shows this code, and \
+                     say yes:",
+                    PLAIN,
+                );
+                page.title(&link.code, 3.0);
+                page.paragraph(&format!("The page is {}", link.url), PLAIN);
+            }
+            SignIn::OnSite => page.paragraph(
+                "Sign in on the account page that opened: the game follows by itself.",
+                PLAIN,
+            ),
+            _ => {
+                page.paragraph("Asking the master server...", PLAIN);
+                buttons.clear();
+            }
+        }
+        buttons.push((Button::Back, true));
+        page.row(self, &buttons);
+    }
+
+    /// A screen with text to fill in, and `ok` to go by it.
+    fn form_page(&mut self, page: &mut Page, heading: &str, ok: Button) {
+        page.title(heading, 2.0);
+        let (focus, name) = (self.focus(), self.locked_name());
+        let fresh = self.fresh;
+        for (k, (label, value)) in self.fields().into_iter().enumerate() {
+            let focus = (k == focus).then_some(fresh);
+            match name.as_ref().filter(|_| k == 0) {
+                Some(name) => page.field(k, "Name (your account's)", name, true, focus),
+                None => page.field(k, label, value, false, focus),
+            }
+        }
+        page.y += page.gap;
+        let mut buttons = vec![(ok, true)];
+        match self.screen {
+            Some(Screen::Join { .. }) => buttons.push((Button::Save, true)),
+            Some(Screen::Account { .. }) => {
+                let (who, button) = profile::with(|p| match p.account() {
+                    Some(a) => (format!("Signed in as {}", a.user.name), Button::SignOut),
+                    None => (
+                        format!(
+                            "Not signed in. Without an account your id is {}",
+                            auth::uuid(&auth::offline_id(&p.identity.public()))
+                        ),
+                        Button::SignIn,
+                    ),
+                });
+                page.paragraph(&who, HEADING);
+                buttons.push((button, true));
+            }
+            _ => {}
+        }
+        buttons.push((Button::Back, true));
+        page.row(self, &buttons);
+    }
+}
+
+/// Whether the caret shows: every other half second.
+fn blink() -> bool {
+    let since = START.get_or_init(web_time::Instant::now).elapsed();
+    (since.as_millis() / 500).is_multiple_of(2)
+}
+
+/// `text` in lines of at most `width` characters, broken between words,
+/// and within those longer than a line.
+fn wrap(text: &str, width: usize) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut last = 0;
+    for word in text.split_whitespace() {
+        let word: Vec<char> = word.chars().collect();
+        for (k, part) in word.chunks(width.max(1)).enumerate() {
+            match lines.last_mut() {
+                Some(l) if k == 0 && last + 1 + part.len() <= width => {
+                    l.push(' ');
+                    l.extend(part);
+                    last += 1 + part.len();
+                }
+                _ => {
+                    lines.push(part.iter().collect());
+                    last = part.len();
+                }
+            }
+        }
+    }
+    lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_messages_wrap() {
+        assert_eq!(wrap("a bb ccc dddd", 6), ["a bb", "ccc", "dddd"]);
+        assert_eq!(wrap("a bbbbbbbb c", 6), ["a", "bbbbbb", "bb c"]);
+    }
+}

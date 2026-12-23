@@ -17,8 +17,6 @@ LATER = {  # path or "path:function": lines
     "crates/client/src/lod.rs:hell_mesh": 202,
     "crates/client/src/lod.rs:mesh": 270,
     "crates/client/src/lod.rs:sky_mesh": 212,
-    "crates/client/src/ui/menu/mod.rs": 1857,
-    "crates/client/src/ui/menu/mod.rs:lay_out": 493,
     "crates/client/src/mesh.rs": 2176,
     "crates/client/src/mesh.rs:mesh_section_with": 307,
     "crates/client/src/mesh.rs:mesh_side": 221,
