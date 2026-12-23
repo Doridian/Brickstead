@@ -44,3 +44,9 @@ jobs:
           for file in target/release-files/*; do
             call -F "attachment=@$file" "$API/$id/assets?name=$(basename "$file")" >/dev/null
           done
+      - name: The flake takes it
+        run: |
+          built() { nix build --no-link --print-out-paths ".#$1"; }
+          test -f "$(built superbrick-web)/index.html"
+          test -x "$(built superbrick-server)/bin/superbrick-server"
+          test -x "$(built superbrick-master)/bin/superbrick-master"

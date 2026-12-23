@@ -43,7 +43,9 @@
                 url = "${release.url}/${name}";
                 sha256 = release.files.${name};
               };
-              installPhase = "cp -r . $out";
+              # (Left to itself Nix would go into a folder that's alone in it.)
+              dontUnpack = true;
+              installPhase = "mkdir $out && tar -xf $src -C $out";
               dontFixup = true;
             };
           # The release's servers, which are static, run on x86-64.
