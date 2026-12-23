@@ -83,8 +83,8 @@ impl Context {
     fn mesh(&self, world: &World, pos: SectionPos, roofs: &Roofs) -> SectionMesh {
         let mut m = crate::mesh::mesh_section_with(&self.reg, world, pos, true);
         if !m.is_empty() {
-            m.light = light::light(&self.reg, world, pos, roofs);
-            m.lit = crate::lit::Part::of(&m, None);
+            let light = light::light(&self.reg, world, pos, roofs);
+            m.light = crate::lit::Light::on(&m, light);
         }
         m
     }

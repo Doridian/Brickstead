@@ -1657,9 +1657,7 @@ impl Terrain {
             // Even an outdated mesh beats the one shown.
             let mut turners = crate::mesh::turning(&self.ctx.reg, &self.world, pos);
             for t in &mut turners {
-                t.mesh.light = mesh.light.clone();
-                let pivot = (t.pivot - pos.origin().as_dvec3()).as_vec3();
-                t.mesh.lit = crate::lit::Part::of(&t.mesh, Some(pivot));
+                t.mesh.light = mesh.light.for_turner(t, pos);
             }
             let events = [
                 if mesh.is_empty() {

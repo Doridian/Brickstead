@@ -463,6 +463,7 @@ The radii below are tunable.
 ### 11.3 Rendering
 
 - **GPU-driven.** All section and LOD meshes live in one suballocated buffer pool. Each mesh has a GPU-side draw record. A compute pass does frustum and Hi-Z occlusion culling and writes indirect draw arguments, followed by `multi_draw_indexed_indirect`. wgpu 31 supports this on WebGPU too, where it is emulated as a loop of indirect draws.
+- **As built** (`client/src/renderer/`, a module per group of passes; `Renderer::render` lists them): each mesh has its own buffers and one draw, culled by the frustum on the CPU and drawn nearest first. Of its faces only those that can face the camera are drawn. What lies wholly on one side of the blend (below) is drawn by a shader without `discard`, so hidden pixels are thrown out before they're shaded, and the sky goes last. A stud is the half of its wall towards the camera and its cap: 24 sides nearer than 500 units, 12, and 8 past 1000. Shaders are put together from `shaders/parts/` (`shaders.rs`). A frame at 720p on an RX 7900 takes about 2.4 ms in the depths and 2.15 over a city (`SUPERBRICK_GPU_TIMES=1`, `SUPERBRICK_VSYNC=0`), most of it the main pass; in the depths over a third of that is triangles, 2.5 million quads of them, which only occlusion culling would thin.
 - **Quads.** LOD meshes are greedy-meshed quads of 8 bytes each (position, size, face, material).
 - `first_instance` in indirect draws is optional on WebGPU, so per-draw data is looked up from `instance_index` plus a base in the draw record. Native and web use the same scheme.
 - Constructs reuse section meshing in local space and are drawn with a per-construct transform.
@@ -483,7 +484,7 @@ The radii below are tunable.
 
 They play the browser version. Fingers (`client/src/touch.rs`) say what a gamepad would: a stick under the left thumb, buttons at the right, and a drag anywhere else to look; in menus and panels the first finger is the mouse, acting as it lifts so a drag can scroll. Text is asked for with the browser's own prompt, since phones only show a keyboard for that. Touch mode starts with the device or the first touch and ends with a mouse click.
 
-**Light graphics** (a setting, on to begin with on touch devices) draws fewer pixels in a browser (the shorter side 640 by touch, 720 with a mouse), leaves out darkened corners, soft distance and hot air, draws studs less far, and has the server send 5 columns round the player instead of 7 (`ClientMsg::Reach`, `lod::reach`), which halves what's to be loaded, meshed and drawn. It hasn't been measured on a phone.
+**Light graphics** (a setting, on to begin with on touch devices) draws fewer pixels in a browser (the shorter side 640 by touch, 720 with a mouse), leaves out darkened corners, soft distance and hot air, draws studs less far, draws shadows into a map of 1024 texels rather than 2048, reaching 1000 units rather than 1600, every other frame, looks them up 4 times rather than 9, follows reflections in 12 steps rather than 28, shows bricks' relief only up close, and has the server send 5 columns round the player instead of 7 (`ClientMsg::Reach`, `lod::reach`), which halves what's to be loaded, meshed and drawn. On an RX 7900 at 720p a frame takes 1.05 ms with it rather than 2.4 in the depths, and 1.2 rather than 2.15 over a city. It hasn't been measured on a phone.
 
 ## 13. Decision log
 

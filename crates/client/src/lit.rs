@@ -4,10 +4,42 @@
 //! nothing in the depths sees the sky.
 
 use glam::Vec3;
-use superbrick_common::lattice::SECTION_SIZE;
+use superbrick_common::lattice::{SECTION_SIZE, SectionPos};
 
 use crate::light::{CELL, DIM};
-use crate::mesh::SectionMesh;
+use crate::mesh::{SectionMesh, Turner};
+
+/// Light for a mesh: its section's (see [`crate::light`]), and how much of
+/// that it needs.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Light {
+    /// None for what's as in full daylight.
+    pub texels: Vec<u8>,
+    pub part: Part,
+}
+
+impl Light {
+    /// That of a section, `texels`, for the `mesh` of it.
+    pub fn on(mesh: &SectionMesh, texels: Vec<u8>) -> Self {
+        let part = Part::of(mesh, &texels, None);
+        Self { texels, part }
+    }
+
+    /// The same for what turns in section `pos`.
+    pub fn for_turner(&self, turner: &Turner, pos: SectionPos) -> Self {
+        let pivot = (turner.pivot - pos.origin().as_dvec3()).as_vec3();
+        Self {
+            texels: self.texels.clone(),
+            part: Part::of(&turner.mesh, &self.texels, Some(pivot)),
+        }
+    }
+
+    /// Bytes it takes on the GPU.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn bytes(&self) -> usize {
+        self.part.size.iter().product::<usize>() * self.part.slabs().count() * 4
+    }
+}
 
 /// A box of its cells, from the one before the section's.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -20,9 +52,9 @@ pub struct Part {
 }
 
 impl Part {
-    /// What `mesh` needs of its light. If it turns, `pivot` is about where.
-    pub fn of(mesh: &SectionMesh, pivot: Option<Vec3>) -> Self {
-        let Some(first) = mesh.light.get(..SLAB) else {
+    /// What `mesh` needs of `light`. If it turns, `pivot` is about where.
+    fn of(mesh: &SectionMesh, light: &[u8], pivot: Option<Vec3>) -> Self {
+        let Some(first) = light.get(..SLAB) else {
             return Self::default();
         };
         let (mut lo, mut hi) = bounds(mesh);
@@ -36,13 +68,13 @@ impl Part {
         let (lo, hi) = (lo.to_array().map(cell), hi.to_array().map(cell));
         let from = lo.map(|v| (v.floor().max(0.0) as usize).min(DIM - 1));
         let last = hi.map(|v| (v.ceil() as i32 + 1).clamp(0, DIM as i32 - 1) as usize);
-        let slabs = mesh.light.len() / SLAB;
+        let slabs = light.len() / SLAB;
         let any = |ch: usize| first.as_chunks::<4>().0.iter().any(|t| t[ch] > 0);
         Self {
             from,
             size: std::array::from_fn(|a| last[a].max(from[a]) + 1 - from[a]),
             // (Light from the sky next door comes off bricks here too.)
-            day: slabs > 2 && (any(0) || has_day(&mesh.light)),
+            day: slabs > 2 && (any(0) || has_day(light)),
             glow: slabs > 4,
         }
     }
@@ -120,6 +152,9 @@ mod tests {
     use super::*;
     use crate::mesh::Quad;
 
+    /// Light with a glow's slabs, all of it dark.
+    static DARK: [u8; 5 * SLAB] = [0; 5 * SLAB];
+
     /// A face turned up, 40 units each way, with its corner at `x`, `y`, `z`.
     fn floor(x: u32, y: u32, z: u32) -> SectionMesh {
         SectionMesh {
@@ -128,37 +163,36 @@ mod tests {
                 size: 40 | 40 << 10 | 2 << 20,
                 colour: 1,
             }],
-            light: vec![0; 5 * SLAB],
             ..Default::default()
         }
     }
 
     #[test]
     fn a_mesh_takes_the_light_of_the_cells_it_is_in_and_beside() {
-        let part = Part::of(&floor(100, 60, 0), None);
+        let part = Part::of(&floor(100, 60, 0), &DARK, None);
         assert_eq!(part.from, [5, 3, 0]);
         // Up to that whose middle is past half a cell out from it.
         assert_eq!(part.size, [4, 2, 4]);
         // At the section's very end there's the border, and no more.
-        let part = Part::of(&floor(600, 640, 600), None);
+        let part = Part::of(&floor(600, 640, 600), &DARK, None);
         assert_eq!(part.from.map(|v| v < DIM), [true; 3]);
         assert!((0..3).all(|a| part.from[a] + part.size[a] <= DIM));
-        assert_eq!(Part::of(&SectionMesh::default(), None), Part::default());
+        assert_eq!(Part::of(&floor(0, 0, 0), &[], None), Part::default());
     }
 
     #[test]
     fn where_no_sky_is_seen_only_the_glow_is_kept() {
-        let mut mesh = floor(0, 0, 0);
-        let part = Part::of(&mesh, None);
+        let (mesh, mut light) = (floor(0, 0, 0), DARK.to_vec());
+        let part = Part::of(&mesh, &light, None);
         assert_eq!(part.slabs().collect::<Vec<_>>(), [0, 3, 4]);
-        mesh.light[2 * SLAB + 3] = 9;
-        let part = Part::of(&mesh, None);
+        light[2 * SLAB + 3] = 9;
+        let part = Part::of(&mesh, &light, None);
         assert_eq!(part.slabs().collect::<Vec<_>>(), [0, 1, 2, 3, 4]);
     }
 
     #[test]
     fn what_turns_has_light_all_the_way_round() {
-        let part = Part::of(&floor(100, 100, 100), Some(Vec3::splat(100.0)));
+        let part = Part::of(&floor(100, 100, 100), &DARK, Some(Vec3::splat(100.0)));
         // (40 units off along two axes is under three cells.)
         assert!((0..3).all(|a| part.from[a] <= 2 && part.from[a] + part.size[a] >= 9));
     }

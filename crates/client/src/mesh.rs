@@ -53,9 +53,7 @@ pub struct SectionMesh {
     pub glass_cables: u32,
     /// The section's light (see [`crate::light`]): `DIM`³ RGBA texels, or
     /// none (unlit, as in full daylight).
-    pub light: Vec<u8>,
-    /// How much of that its faces are in.
-    pub lit: crate::lit::Part,
+    pub light: crate::lit::Light,
     pub clear_quads: u32,
     pub clear_studs: u32,
     pub glass_quads: u32,

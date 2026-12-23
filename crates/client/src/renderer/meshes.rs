@@ -10,7 +10,7 @@ use wgpu::util::DeviceExt;
 
 use super::pipelines::Bricks;
 use crate::light::DIM;
-use crate::lit::{Part, SLAB};
+use crate::lit::{Light, SLAB};
 use crate::mesh::{FACE_ORDER, Faces, SectionMesh};
 
 /// How many sides a stud has: twice as many nearer than `STUDS_CLOSE`, and
@@ -269,7 +269,7 @@ impl Meshes {
         let studs = self.storage("section studs", bytemuck::cast_slice(&mesh.studs));
         let free = self.storage("section free faces", bytemuck::cast_slice(&mesh.free));
         let cables = self.storage("section cables", bytemuck::cast_slice(&mesh.cables));
-        let light = (!mesh.light.is_empty()).then(|| self.light(&mesh.light, &mesh.lit));
+        let light = (!mesh.light.texels.is_empty()).then(|| self.light(&mesh.light));
         // Bindings can't be empty, so empty lists share a dummy buffer.
         fn or_empty<'a>(
             b: &'a Option<wgpu::Buffer>,
@@ -311,7 +311,7 @@ impl Meshes {
         });
         GpuSection {
             bind,
-            light: light.map_or(DAYLIGHT, |_| mesh.lit.packed()),
+            light: light.map_or(DAYLIGHT, |_| mesh.light.part.packed()),
             roofed: false,
             free: mesh.free.len() as u32 - mesh.glass_free - mesh.grass_free,
             grass_free: mesh.grass_free,
@@ -327,16 +327,13 @@ impl Meshes {
             glass_studs: mesh.glass_studs,
             lava: mesh.lava,
             #[cfg(not(target_arch = "wasm32"))]
-            light_bytes: if mesh.light.is_empty() {
-                0
-            } else {
-                mesh.lit.size.iter().product::<usize>() * mesh.lit.slabs().count() * 4
-            },
+            light_bytes: mesh.light.bytes(),
         }
     }
 
-    /// The `part` that's needed of a section's light, slab after slab.
-    fn light(&self, light: &[u8], part: &Part) -> wgpu::TextureView {
+    /// The part that's needed of a section's light, slab after slab.
+    fn light(&self, light: &Light) -> wgpu::TextureView {
+        let part = &light.part;
         let [x, y, z] = part.from;
         let [width, height, deep] = part.size.map(|v| v as u32);
         let slab = wgpu::Extent3d {
@@ -360,7 +357,7 @@ impl Meshes {
                     },
                     ..texture.as_image_copy()
                 },
-                light,
+                &light.texels,
                 wgpu::TexelCopyBufferLayout {
                     offset: (from * SLAB + 4 * (x + DIM * (y + DIM * z))) as u64,
                     bytes_per_row: Some(DIM as u32 * 4),
