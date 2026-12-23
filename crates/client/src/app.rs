@@ -325,6 +325,7 @@ pub fn run() -> anyhow::Result<()> {
         proxy: Some(event_loop.create_proxy()),
         window: None,
         renderer: None,
+        early: Vec::new(),
         session,
         spawn,
         weather: crate::weather::WeatherState::new(seed),
@@ -441,6 +442,8 @@ struct App {
     proxy: Option<EventLoopProxy<UserEvent>>,
     window: Option<Arc<Window>>,
     renderer: Option<Renderer>,
+    /// What's to be drawn of the world, till there's a renderer.
+    early: Vec<TerrainEvent>,
     session: Session,
     title: TitleStats,
     camera: Camera,
@@ -680,6 +683,7 @@ impl App {
     fn reset_world(&mut self) {
         self.animals.clear();
         self.flocks.clear();
+        self.early.clear();
         if let Some(r) = &mut self.renderer {
             r.clear_world();
         }
@@ -1972,30 +1976,18 @@ impl App {
                 self.session.push(push);
             }
         }
-        let Some(renderer) = &mut self.renderer else {
-            return false;
-        };
+        // Before there's anything to draw with, the world can already load.
+        let (renderer, early) = (&mut self.renderer, &mut self.early);
+        if let Some(r) = renderer {
+            early.drain(..).for_each(|event| show_terrain(r, event));
+        }
         let update = self.session.update(
             self.camera.pos,
             (self.camera.yaw, self.camera.pitch),
             (self.fly.gear.holding(), self.fly.posture()),
-            |event| match event {
-                TerrainEvent::Upload(pos, mesh) => renderer.upload_section(pos, &mesh),
-                TerrainEvent::Remove(pos) => renderer.remove_section(pos),
-                TerrainEvent::Turners(pos, turners) => renderer.set_turners(pos, turners),
-                TerrainEvent::UploadLod(key, lod) => renderer.upload_lod(key, &lod),
-                TerrainEvent::RemoveLod(key) => renderer.remove_lod(key),
-                TerrainEvent::Construct(id, centre, meshes, turners) => {
-                    renderer.add_construct(id, centre, &meshes, &turners)
-                }
-                TerrainEvent::ConstructMove(id, offset, rot) => {
-                    renderer.move_construct(id, offset, rot)
-                }
-                TerrainEvent::ConstructSettle(id, offset, rot) => {
-                    renderer.settle_construct(id, offset, rot, crate::terrain::SETTLE_GLIDE)
-                }
-                TerrainEvent::ConstructGone(id) => renderer.remove_construct(id),
-                TerrainEvent::Moored(id, ropes) => renderer.moor_construct(id, ropes),
+            |event| match renderer {
+                Some(r) => show_terrain(r, event),
+                None => early.push(event),
             },
         );
         if update.is_err() {
@@ -2006,6 +1998,9 @@ impl App {
             }
             self.lost = true;
         }
+        let Some(renderer) = &mut self.renderer else {
+            return false;
+        };
 
         renderer.set_labels(
             self.animals
@@ -2567,6 +2562,26 @@ impl App {
             };
         }
         exit
+    }
+}
+
+/// Have `renderer` draw what's changed about the terrain.
+fn show_terrain(renderer: &mut Renderer, event: TerrainEvent) {
+    match event {
+        TerrainEvent::Upload(pos, mesh) => renderer.upload_section(pos, &mesh),
+        TerrainEvent::Remove(pos) => renderer.remove_section(pos),
+        TerrainEvent::Turners(pos, turners) => renderer.set_turners(pos, turners),
+        TerrainEvent::UploadLod(key, lod) => renderer.upload_lod(key, &lod),
+        TerrainEvent::RemoveLod(key) => renderer.remove_lod(key),
+        TerrainEvent::Construct(id, centre, meshes, turners) => {
+            renderer.add_construct(id, centre, &meshes, &turners)
+        }
+        TerrainEvent::ConstructMove(id, offset, rot) => renderer.move_construct(id, offset, rot),
+        TerrainEvent::ConstructSettle(id, offset, rot) => {
+            renderer.settle_construct(id, offset, rot, crate::terrain::SETTLE_GLIDE)
+        }
+        TerrainEvent::ConstructGone(id) => renderer.remove_construct(id),
+        TerrainEvent::Moored(id, ropes) => renderer.moor_construct(id, ropes),
     }
 }
 

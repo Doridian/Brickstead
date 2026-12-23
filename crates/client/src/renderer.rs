@@ -600,6 +600,7 @@ impl Renderer {
         display: OwnedDisplayHandle,
         hdr: Option<f32>,
     ) -> anyhow::Result<Self> {
+        let clouds = crate::clouds::Noises::start();
         let mut desc = wgpu::InstanceDescriptor::new_with_display_handle(Box::new(display));
         desc.backends = backends();
         let instance = wgpu::Instance::new(desc);
@@ -638,13 +639,47 @@ impl Renderer {
             })
             .await?;
 
+        // The browser compiles pipelines one after another as they're asked
+        // for, holding up the whole page, or many at once if it's told about
+        // them all first: so everything's built twice, and only the second
+        // time with them.
+        #[cfg(target_arch = "wasm32")]
+        let surface = {
+            let ahead = crate::webpipes::Ahead::new(&device);
+            let blank = Default::default();
+            let told = Self::build(
+                surface,
+                &adapter,
+                device.clone(),
+                queue.clone(),
+                size,
+                hdr,
+                &blank,
+            )?;
+            ahead.ready().await;
+            told.surface
+        };
+        let clouds = clouds.ready().await;
+        Self::build(surface, &adapter, device, queue, size, hdr, &clouds)
+    }
+
+    /// All there is to draw with on `device`.
+    fn build(
+        surface: wgpu::Surface<'static>,
+        adapter: &wgpu::Adapter,
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        size: PhysicalSize<u32>,
+        hdr: Option<f32>,
+        noises: &crate::clouds::Noises,
+    ) -> anyhow::Result<Self> {
         let mut config = surface
-            .get_default_config(&adapter, size.width.max(1), size.height.max(1))
+            .get_default_config(adapter, size.width.max(1), size.height.max(1))
             .context("surface not supported by adapter")?;
         // Out through an sRGB format, unless it's to be HDR (post.rs): the
         // surface's own if it has one, else an sRGB view of it (WebGPU
         // canvases only come in plain formats).
-        let caps = surface.get_capabilities(&adapter);
+        let caps = surface.get_capabilities(adapter);
         if let Some(format) = caps
             .formats
             .iter()
@@ -660,7 +695,7 @@ impl Renderer {
         let target_format = SCENE;
         let scene = create_scene(&device, &config);
         let scene_copy = create_scene(&device, &config);
-        let info = surface.display_hdr_info(&adapter);
+        let info = surface.display_hdr_info(adapter);
         let post = Post::new(
             &device,
             &mut config,
@@ -1223,13 +1258,13 @@ impl Renderer {
             [&water_depth, &glass_depth],
         );
         let clouds = crate::clouds::Clouds::new(
-            &device,
-            &queue,
+            (&device, &queue),
             &globals_layout,
             &ao_layout,
             target_format,
             (config.width, config.height),
             &water_near,
+            noises,
         );
         let far_lights = crate::far_lights::FarLights::new(
             &device,

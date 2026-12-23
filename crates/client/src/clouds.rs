@@ -168,11 +168,72 @@ fn stretched(vals: &[f64]) -> impl Iterator<Item = u8> + '_ {
         .map(move |v| ((v - lo) / (hi - lo) * 255.0).round() as u8)
 }
 
+/// What the clouds are made of (`map` and `puffs`).
+pub struct Noises {
+    map: Vec<u8>,
+    puffs: Vec<u8>,
+}
+
+/// All blank.
+impl Default for Noises {
+    fn default() -> Self {
+        Self {
+            map: vec![0; MAP * MAP * 4],
+            puffs: vec![0; PUFF.pow(3) * 4],
+        }
+    }
+}
+
+/// Those being worked out, on threads of their own: it takes a while.
+pub struct Making([std::sync::mpsc::Receiver<Vec<u8>>; 2]);
+
+impl Noises {
+    pub fn start() -> Making {
+        type Maker = (&'static str, fn() -> Vec<u8>);
+        let makers: [Maker; 2] = [("cloud map", map), ("cloud billows", puffs)];
+        Making(makers.map(|(name, make)| {
+            let (done, made) = std::sync::mpsc::channel();
+            superbrick_common::threads::spawn(name.into(), move || {
+                // (Nobody's waiting if the game's shut meanwhile.)
+                let _ = done.send(make());
+            });
+            made
+        }))
+    }
+}
+
+impl Making {
+    pub async fn ready(self) -> Noises {
+        let [map, puffs] = self.0;
+        Noises {
+            map: made(map).await,
+            puffs: made(puffs).await,
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn made(from: std::sync::mpsc::Receiver<Vec<u8>>) -> Vec<u8> {
+    from.recv().expect("its thread sends it")
+}
+
+/// (The page's thread can't sleep, so it looks again every so often.)
+#[cfg(target_arch = "wasm32")]
+async fn made(from: std::sync::mpsc::Receiver<Vec<u8>>) -> Vec<u8> {
+    loop {
+        match from.try_recv() {
+            Ok(made) => return made,
+            Err(std::sync::mpsc::TryRecvError::Empty) => crate::webnet::sleep(4).await,
+            Err(err) => panic!("its thread sends it: {err}"),
+        }
+    }
+}
+
 /// The clouds seen from above (`map_tex` in `clouds.wgsl`): RGBA8, `MAP`
 /// square, each channel octaves of tileable value noise. Red: the heaps'
 /// clusters. Green: what's larger and smoother. Blue: what's finer.
 /// Alpha: domes, big ones with smaller by them.
-pub fn map() -> Vec<u8> {
+fn map() -> Vec<u8> {
     let channels: [&[(u32, f64)]; 3] = [
         &[(4, 1.0), (9, 0.7), (19, 0.4), (41, 0.22), (87, 0.1)],
         &[(8, 1.0), (16, 0.35), (32, 0.1)],
@@ -215,7 +276,7 @@ pub fn map() -> Vec<u8> {
 /// The clouds' billows (`puff_tex`): RGBA8, `PUFF` cubed and tiling. Red:
 /// round billows with smaller ones on them. Green: finer ones. Blue: smooth
 /// noise, for the galaxy's dust.
-pub fn puffs() -> Vec<u8> {
+fn puffs() -> Vec<u8> {
     let strewn = [(1, 4), (2, 8), (3, 16)].map(|(seed, n)| Strewn::new(seed, n));
     let at = |i: usize, n: u32| {
         [i % PUFF, i / PUFF % PUFF, i / PUFF / PUFF].map(|v| v as f64 * n as f64 / PUFF as f64)
@@ -268,13 +329,13 @@ impl Clouds {
     /// drawing to a scene in `format`, `size` pixels. `water_near` is how
     /// far off water is (common.wgsl).
     pub fn new(
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        (device, queue): (&wgpu::Device, &wgpu::Queue),
         globals: &wgpu::BindGroupLayout,
         depth: &wgpu::BindGroupLayout,
         format: wgpu::TextureFormat,
         size: (u32, u32),
         water_near: &wgpu::TextureView,
+        noises: &Noises,
     ) -> Self {
         use wgpu::TextureViewDimension::{D2, D3};
         use wgpu::util::DeviceExt;
@@ -305,8 +366,8 @@ impl Clouds {
                 )
                 .create_view(&Default::default())
         };
-        let map = noise_texture("cloud map", MAP, 1, &map());
-        let puff = noise_texture("cloud billows", PUFF, PUFF, &puffs());
+        let map = noise_texture("cloud map", MAP, 1, &noises.map);
+        let puff = noise_texture("cloud billows", PUFF, PUFF, &noises.puffs);
         let sampler = |label, mode| {
             device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some(label),

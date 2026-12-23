@@ -60,6 +60,8 @@ mod weather;
 #[cfg(target_arch = "wasm32")]
 mod webnet;
 #[cfg(target_arch = "wasm32")]
+mod webpipes;
+#[cfg(target_arch = "wasm32")]
 mod websave;
 #[cfg(target_arch = "wasm32")]
 mod webserver;
