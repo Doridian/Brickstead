@@ -720,7 +720,6 @@ impl App {
             return;
         };
         if grab {
-            self.audio.wake();
             // Locked gives relative motion; X11 only supports Confined.
             let ok = window
                 .set_cursor_grab(CursorGrabMode::Locked)
@@ -2657,6 +2656,16 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        // Any of these lets a browser play sound, some only while they're
+        // being told of. (A finger only counts as it lifts.)
+        #[cfg(target_arch = "wasm32")]
+        match event {
+            WindowEvent::KeyboardInput { .. }
+            | WindowEvent::MouseInput { .. }
+            | WindowEvent::Touch(_) => self.audio.wake(),
+            WindowEvent::Occluded(hidden) => self.audio.hide(hidden),
+            _ => {}
+        }
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(size) => {
