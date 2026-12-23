@@ -189,6 +189,9 @@ fn main() -> anyhow::Result<()> {
     let rt = tokio::runtime::Runtime::new()?;
     let addr = SocketAddr::from((Ipv6Addr::UNSPECIFIED, config.port));
     let certificate = net::self_signed()?;
+    // The land around the start takes a quarter of a second to work out (its
+    // rivers and towns), which the first to join would hold everyone up with.
+    server.spawn();
     let listener =
         Arc::new(rt.block_on(async { Listener::bind(addr, certificate, door.clone()) })?);
     let hash = auth::hex(&door.cert());

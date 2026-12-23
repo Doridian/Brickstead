@@ -1,0 +1,188 @@
+//! Tests of `camera.rs`.
+
+use glam::I64Vec3;
+use superbrick_common::colour;
+use superbrick_common::orientation::Orientation;
+use superbrick_common::protocol::{ServerMsg, WireBrick};
+use superbrick_common::shape::BrickKind;
+use superbrick_common::world::Brick;
+
+use super::*;
+
+/// This is looked at every step: heard every step it's a roar.
+#[test]
+fn clothes_rustle_only_as_one_gets_up_or_down() {
+    let t = Terrain::new(1);
+    let mut camera = Camera::new(DVec3::Y * 1000.0);
+    let mut fly = FlyController::default();
+    let mut rustles = |fly: &mut FlyController| {
+        for _ in 0..60 {
+            fly.pose(&mut camera, &t);
+        }
+        let all = fly.take_sounds();
+        all.iter().filter(|s| s.0 == Sound::Rustle).count()
+    };
+    assert_eq!(rustles(&mut fly), 0, "standing about");
+    fly.down = true;
+    assert_eq!(rustles(&mut fly), 1, "crouching, and staying so");
+    fly.down = false;
+    assert_eq!(rustles(&mut fly), 1, "getting up again");
+}
+
+#[test]
+fn pressing_forward_twice_and_holding_it_sprints() {
+    let mut camera = Camera::new(DVec3::ZERO);
+    // How far a second goes after forward's pressed again `after` a tap.
+    let mut goes = |after: f32| {
+        let mut fly = FlyController::default();
+        let from = camera.pos;
+        fly.key(KeyCode::KeyW, ElementState::Pressed);
+        fly.key(KeyCode::KeyW, ElementState::Released);
+        fly.update(&mut camera, after, None);
+        fly.key(KeyCode::KeyW, ElementState::Pressed);
+        // It repeats while it's held.
+        fly.key(KeyCode::KeyW, ElementState::Pressed);
+        fly.update(&mut camera, 1.0, None);
+        let gone = (camera.pos - from).length();
+        fly.key(KeyCode::KeyW, ElementState::Released);
+        assert!(!fly.dash, "letting go ends it");
+        gone
+    };
+    let (slow, quick) = (goes(TWICE * 2.0), goes(TWICE * 0.5));
+    assert!((quick / slow - 5.0).abs() < 0.01, "{quick} and {slow}");
+}
+
+/// A plate to step onto with a lintel over it just high enough to stand
+/// under, as at a shop's door: there's no going up a whole step there.
+#[test]
+fn a_low_doorway_can_be_stepped_up_into() {
+    let mut t = Terrain::new(1);
+    let brick = |shape: &str, y: i64| {
+        WireBrick::new(&Brick {
+            kind: BrickKind {
+                shape: t.registry().by_name(shape).unwrap(),
+                colour: colour::RED,
+            },
+            pos: I64Vec3::new(0, 1000 + y, 0),
+            orient: Orientation::IDENTITY,
+            flags: Default::default(),
+            state: 0,
+        })
+    };
+    let spawn = |rise: i64| ServerMsg::ConstructSpawn {
+        id: 1,
+        bricks: vec![brick("plate_2x2", rise - 4), brick("brick_2x2", rise + 56)],
+        centre: [10, 1000, 10],
+        cables: Vec::new(),
+    };
+    let body = Aabb {
+        min: DVec3::new(-10.0, 1000.0, 6.0),
+        max: DVec3::new(-2.0, 1000.0 + Posture::Standing.height(), 14.0),
+    };
+    let messages = [4, 8, 12, 16].map(spawn);
+    for (message, goes) in messages.into_iter().zip([true, true, true, false]) {
+        t.handle(message, &mut |_| {});
+        let step = DVec3::X * 6.0;
+        let (moved, _) = physics::sweep(&t, body, step);
+        assert!(moved.x < 2.1, "{moved}");
+        let over = step_up(&t, body, step, moved);
+        assert_eq!(over.is_some_and(|v| v.x > 5.9), goes, "{over:?}");
+    }
+}
+
+/// Standing on a deck that heaves, slides and turns, one goes along with
+/// it; and one that comes up from under the feet lifts them, however
+/// far it jumps.
+#[test]
+fn nobody_falls_through_a_heaving_deck() {
+    let mut t = Terrain::new(1);
+    let brick = WireBrick::new(&Brick {
+        kind: BrickKind {
+            shape: t.registry().by_name("plate_4x4").unwrap(),
+            colour: colour::RED,
+        },
+        pos: I64Vec3::new(0, 1000, 0),
+        orient: Orientation::IDENTITY,
+        flags: Default::default(),
+        state: 0,
+    });
+    t.handle(
+        ServerMsg::ConstructSpawn {
+            id: 3,
+            bricks: vec![brick],
+            centre: [20, 1002, 20],
+            cables: Vec::new(),
+        },
+        &mut |_| {},
+    );
+    let deck = 1004.0;
+    let mut camera = Camera::new(DVec3::new(26.0, deck + EYE, 20.0));
+    let mut fly = FlyController {
+        walking: true,
+        on_ground: true,
+        ..Default::default()
+    };
+    let point = camera.pos - DVec3::Y * EYE;
+    fly.aboard = Some((3, point, glam::DQuat::IDENTITY));
+    let turned = glam::DQuat::from_rotation_y(0.5);
+    t.drawn_at(3, DVec3::new(9.0, -6.0, 4.0), turned);
+    fly.go_along(&mut camera, &t);
+    let to = DVec3::new(20.0, 1002.0, 20.0)
+        + DVec3::new(9.0, -6.0, 4.0)
+        + turned * DVec3::new(6.0, 2.0, 0.0);
+    assert!(
+        (camera.pos - DVec3::Y * EYE).distance(to) < 1e-6,
+        "{}",
+        camera.pos
+    );
+    assert!((camera.yaw - 0.5).abs() < 1e-4, "{}", camera.yaw);
+    // Not standing on it, and it comes up past them.
+    fly.aboard = None;
+    for up in [0.0, 5.0, 11.0, 3.0, 12.0] {
+        t.drawn_at(3, DVec3::new(9.0, up, 4.0), turned);
+        fly.go_along(&mut camera, &t);
+        assert!(
+            camera.pos.y - EYE >= deck + up - 1e-6,
+            "{up}: {}",
+            camera.pos
+        );
+    }
+}
+
+/// A blow sends someone walking off a few steps and no further, and
+/// someone flying nowhere.
+#[test]
+fn a_shove_wears_off_and_doesnt_reach_those_who_fly() {
+    let push = DVec3::new(400.0, 200.0, 0.0);
+    let mut fly = FlyController::default();
+    fly.shove(push);
+    assert_eq!((fly.thrown, fly.fall), (DVec3::ZERO, 0.0));
+    fly.walking = true;
+    fly.shove(push);
+    assert_eq!(fly.fall, 200.0);
+    let mut far = 0.0;
+    for k in 0..240 {
+        // (Down again after a third of a second.)
+        fly.on_ground = k > 20;
+        far += fly.thrown(1.0 / 60.0, false).x;
+    }
+    assert!((100.0..260.0).contains(&far), "{far}");
+    assert_eq!(fly.thrown, DVec3::ZERO);
+    fly.shove(DVec3::X * 1e9);
+    assert!(fly.thrown.length() <= MOST_SHOVE);
+    fly.shove(DVec3::NAN);
+    assert!(fly.thrown.is_finite());
+}
+
+#[test]
+fn the_frustum_sees_ahead_not_behind_or_aside() {
+    let cam = Camera::new(DVec3::ZERO);
+    let f = Frustum::new(cam.view_proj(1.0));
+    let cube = |c: Vec3| f.sees(c - 5.0, c + 5.0);
+    assert!(cube(Vec3::new(0.0, 0.0, -100.0)));
+    assert!(!cube(Vec3::new(0.0, 0.0, 100.0)));
+    assert!(!cube(Vec3::new(500.0, 0.0, -100.0)));
+    assert!(!cube(Vec3::new(0.0, -500.0, -100.0)));
+    // Around the camera, it's seen.
+    assert!(f.sees(Vec3::splat(-10.0), Vec3::splat(10.0)));
+}
