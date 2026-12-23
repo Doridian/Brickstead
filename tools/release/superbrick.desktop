@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=SuperBrick
+Comment=Build and explore a world of bricks
+Exec=superbrick
+Icon=superbrick
+Categories=Game;

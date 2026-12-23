@@ -6,6 +6,11 @@
   outputs =
     { nixpkgs, ... }:
     let
+      inherit (nixpkgs) lib;
+      inherit ((lib.importTOML ./Cargo.toml).workspace.package) version;
+      # What was built for this version. Only at its tag, where the release
+      # workflow adds it: anywhere else everything is built from source.
+      release = if lib.pathExists ./release.json then lib.importJSON ./release.json else null;
       systems = [
         "x86_64-linux"
         "aarch64-linux"
@@ -29,12 +34,35 @@
       packages = forAll (
         pkgs:
         let
+          # The file `name` of this release, unpacked.
+          released =
+            pname: name:
+            pkgs.stdenvNoCC.mkDerivation {
+              inherit pname version meta;
+              src = pkgs.fetchurl {
+                url = "${release.url}/${name}";
+                sha256 = release.files.${name};
+              };
+              installPhase = "cp -r . $out";
+              dontFixup = true;
+            };
+          # The release's servers, which are static, run on x86-64.
+          released-server =
+            name:
+            if release != null && pkgs.stdenv.hostPlatform.system == "x86_64-linux" then
+              (released name "${name}-${version}-x86_64-linux.tar.xz").overrideAttrs {
+                meta = meta // {
+                  mainProgram = name;
+                };
+              }
+            else
+              server name;
           # One of the servers: nothing to see or hear, so few libraries.
           server =
             name:
             pkgs.rustPlatform.buildRustPackage {
               pname = name;
-              version = "0.1.0";
+              inherit version;
               src = ./.;
               cargoLock.lockFile = ./Cargo.lock;
               cargoBuildFlags = [
@@ -58,15 +86,20 @@
           # (Named in full, as FoxDen/core adds these to its own packages.)
           # A world to join, and the master server (accounts and the public
           # list).
-          superbrick-server = server "superbrick-server";
-          superbrick-master = server "superbrick-master";
+          superbrick-server = released-server "superbrick-server";
+          superbrick-master = released-server "superbrick-master";
           # The game for browsers, for the master server's `--game`. It uses
           # the master server at `master`.
-          superbrick-web = pkgs.lib.makeOverridable (
+          superbrick-web =
+            if release != null then
+              released "superbrick-web" "superbrick-web-${version}.tar.xz"
+            else
+              superbrick-web-source;
+          superbrick-web-source = pkgs.lib.makeOverridable (
             { master }:
             pkgs.stdenv.mkDerivation {
               pname = "superbrick-web";
-              version = "0.1.0";
+              inherit version;
               src = ./.;
               cargoDeps = pkgs.rustPlatform.importCargoLock { lockFile = ./Cargo.lock; };
               nativeBuildInputs = with pkgs; [
@@ -111,7 +144,7 @@
               installPhase = ''
                 runHook preInstall
                 mkdir $out
-                cp -r web/{index.html,main.js,worker.js,pkg} $out/
+                cp -r web/{index.html,icon.svg,main.js,worker.js,pkg} $out/
                 # Beside each file, for the server to send instead.
                 find $out -type f -size +1k -exec brotli --best --keep {} +
                 runHook postInstall
@@ -123,7 +156,7 @@
           default = superbrick;
           superbrick = pkgs.rustPlatform.buildRustPackage {
             pname = "superbrick";
-            version = "0.1.0";
+            inherit version;
             src = ./.;
             cargoLock.lockFile = ./Cargo.lock;
             cargoBuildFlags = [
@@ -157,6 +190,41 @@
       );
 
       devShells = forAll (pkgs: {
+        # What tools/release/build.sh builds for all systems with. (The macOS
+        # SDK is the one nixpkgs gets from Apple.)
+        release = pkgs.mkShellNoCC {
+          packages = with pkgs; [
+            brotli
+            cargo-zigbuild
+            cmake
+            icoutils
+            jq
+            libicns
+            librsvg
+            llvmPackages.lld
+            llvmPackages.llvm
+            pkgsCross.mingwW64.stdenv.cc
+            pkg-config
+            rcodesign
+            rustup
+            squashfsTools
+            stdenv.cc
+            wasm-bindgen-cli
+            zig
+            zip
+          ];
+          CLANG = "${pkgs.llvmPackages.clang-unwrapped}/bin/clang";
+          MACOS_SDK = pkgs.pkgsCross.aarch64-darwin.apple-sdk_15.src;
+          MINGW_PTHREADS = pkgs.pkgsCross.mingwW64.windows.pthreads;
+          PKG_CONFIG_PATH = lib.makeSearchPathOutput "dev" "lib/pkgconfig" [
+            pkgs.alsa-lib
+            pkgs.udev
+          ];
+          APPIMAGE_RUNTIME = pkgs.fetchurl {
+            url = "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64";
+            hash = "sha256-L8qLRDySUQ8Ug6iD9gBhrQm0a5eLJjHIB82HOkfsJg0=";
+          };
+        };
         default = pkgs.mkShell {
           packages = with pkgs; [
             rustup

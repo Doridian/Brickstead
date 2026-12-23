@@ -47,6 +47,9 @@ pub struct Settings {
     pub behind_proxy: bool,
     /// List servers on private networks too (for trying things out).
     pub private_servers: bool,
+    /// Addresses (host:port) listed wherever they lead: servers of ours, on
+    /// the same network, which others reach from outside.
+    pub own_servers: Vec<String>,
     /// Anyone can make an account; otherwise only who's invited.
     pub registration: bool,
     /// The game, if it's served here too.
@@ -854,7 +857,13 @@ async fn heartbeat(
             let Ok(_turn) = app.checks.acquire().await else {
                 return;
             };
-            let result = check.run(app.settings.private_servers).await;
+            let private = app.settings.private_servers
+                || app
+                    .settings
+                    .own_servers
+                    .iter()
+                    .any(|s| s == check.address());
+            let result = check.run(private).await;
             match &result {
                 Ok(()) => log::info!("reached {}", check.address()),
                 Err(why) => log::info!("couldn't reach {}: {why}", check.address()),

@@ -69,6 +69,10 @@ mod worlds;
 
 pub use app::run;
 
+/// The version, if this is one of the builds people download or the
+/// browser build beside them (tools/release/build.sh).
+const RELEASE: Option<&str> = option_env!("SUPERBRICK_RELEASE");
+
 #[cfg(target_arch = "wasm32")]
 #[global_allocator]
 static ALLOCATOR: alloc::PerThread = alloc::PerThread;

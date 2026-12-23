@@ -206,6 +206,7 @@ enum Button {
     Settings,
     Defaults,
     OpenLan,
+    Download,
 }
 
 impl Button {
@@ -238,6 +239,7 @@ impl Button {
             Button::Defaults => "Defaults",
             // (`Menu::lan` says if it is.)
             Button::OpenLan => "Open to LAN",
+            Button::Download => "Get the app",
             // (`Menu::hdr` says how it's set.)
             Button::Hdr => "HDR",
         }
@@ -645,6 +647,8 @@ impl Menu {
                 ];
                 if native {
                     buttons.push((Button::Quit, true));
+                } else if crate::RELEASE.is_some() {
+                    buttons.push((Button::Download, true));
                 }
                 column(&mut out, &mut hits, &mut y, &buttons, &mut button);
             }
@@ -1073,6 +1077,8 @@ impl Menu {
                 hash: String::new(),
             }),
             Button::Account => self.show(Screen::account()),
+            // (The master server has that page beside a release.)
+            Button::Download => online::open_url("/download"),
             Button::SignIn => {
                 // With what's typed in, which says where.
                 self.keep_profile()?;

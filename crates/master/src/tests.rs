@@ -40,6 +40,7 @@ fn site_with(registration: bool, game: Option<Files>, db: Db) -> Site {
         origin: url.clone(),
         behind_proxy: false,
         private_servers: true,
+        own_servers: Vec::new(),
         registration,
         game,
     };
@@ -233,6 +234,7 @@ fn the_game_is_served_with_what_its_threads_need() {
     let dir = std::env::temp_dir().join(format!("superbrick-game-{}", std::process::id()));
     std::fs::create_dir_all(dir.join("pkg")).unwrap();
     std::fs::write(dir.join("index.html"), "the game").unwrap();
+    std::fs::write(dir.join("download.html"), "get it").unwrap();
     std::fs::write(dir.join("pkg/a.wasm"), "plain").unwrap();
     std::fs::write(dir.join("pkg/a.wasm.br"), "small").unwrap();
     let files = Files::load(&dir).unwrap();
@@ -274,6 +276,8 @@ fn the_game_is_served_with_what_its_threads_need() {
     assert_eq!(get("/pkg/a.wasm", ("if-none-match", &tag.unwrap())).0, 304);
     assert_eq!(get("/pkg/../index.html", any).0, 404);
     assert_eq!(get("/nothing", any).0, 404);
+    let (_, page, kind, ..) = get("/download", any);
+    assert!(page == "get it" && kind.starts_with("text/html"));
     // The accounts are where they were.
     let (status, page, _, _, isolated) = get("/account", any);
     assert!(status == 200 && page.contains("accounts") && isolated.is_none());

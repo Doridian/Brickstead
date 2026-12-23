@@ -1,0 +1,46 @@
+# Releases the version Cargo.toml says. Start it by hand, on main, once that's
+# been raised. It builds everything (tools/release/build.sh), adds release.json,
+# with the files' hashes, in a commit of its own, tags that, and puts the files
+# in that tag's release. So the flake at a tag gets what was built from there
+# instead of building it, which is what FoxDen/core uses.
+name: Release
+
+on:
+  workflow_dispatch:
+
+jobs:
+  release:
+    runs-on: ${{ vars.MANAGED_RUNNER_TAG || 'ubuntu-26.04' }}
+    env:
+      # Nix and its substituters come pre-configured in the runner image
+      NIX_CONFIG: access-tokens = github.com=${{ secrets.EXT_GITHUB_TOKEN }}
+      TOKEN: ${{ github.token }}
+      API: ${{ github.api_url }}/repos/${{ github.repository }}/releases
+    steps:
+      - uses: https://data.forgejo.org/actions/checkout@v7
+      - name: Which version
+        run: |
+          tag="v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          if git ls-remote --exit-code origin "refs/tags/$tag"; then
+            echo "$tag is out already: raise the version in Cargo.toml" >&2
+            exit 1
+          fi
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+      - name: Build
+        run: nix develop .#release -c tools/release/build.sh
+      - name: Tag
+        run: |
+          mv target/release-files/release.json .
+          git add release.json
+          git -c user.name=Release -c user.email=noreply@git.foxden.network \
+            commit -qm "Release $TAG"
+          git tag "$TAG"
+          git push origin "refs/tags/$TAG"
+      - name: Publish
+        run: |
+          call() { curl -fsS -H "Authorization: token $TOKEN" "$@"; }
+          id=$(jq -n --arg tag "$TAG" '{tag_name: $tag, name: $tag}' |
+            call -H 'Content-Type: application/json' -d @- "$API" | jq .id)
+          for file in target/release-files/*; do
+            call -F "attachment=@$file" "$API/$id/assets?name=$(basename "$file")" >/dev/null
+          done

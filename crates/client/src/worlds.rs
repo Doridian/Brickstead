@@ -126,9 +126,37 @@ mod store {
 
     /// Where the worlds are.
     pub fn root() -> PathBuf {
-        std::env::var_os("SUPERBRICK_SAVES")
-            .unwrap_or_else(|| "saves".into())
-            .into()
+        kept("saves", "SUPERBRICK_SAVES")
+    }
+
+    /// The folder `name`: where the variable `var` says; else in the working
+    /// directory. The builds people download can be started from anywhere,
+    /// so unless there's one there, they keep it with their other data.
+    pub fn kept(name: &str, var: &str) -> PathBuf {
+        if let Some(dir) = std::env::var_os(var) {
+            return dir.into();
+        }
+        let here = PathBuf::from(name);
+        if crate::RELEASE.is_none() || here.is_dir() {
+            return here;
+        }
+        data().map_or(here, |d| d.join(name))
+    }
+
+    /// Where this system has programs keep things.
+    fn data() -> Option<PathBuf> {
+        let dir = |var| {
+            let dir = PathBuf::from(std::env::var_os(var)?);
+            dir.is_absolute().then_some(dir)
+        };
+        if cfg!(target_os = "windows") {
+            Some(dir("APPDATA")?.join("SuperBrick"))
+        } else if cfg!(target_os = "macos") {
+            Some(dir("HOME")?.join("Library/Application Support/SuperBrick"))
+        } else {
+            let share = dir("XDG_DATA_HOME").or_else(|| Some(dir("HOME")?.join(".local/share")));
+            Some(share?.join("superbrick"))
+        }
     }
 
     /// The saves: worlds, in order.
