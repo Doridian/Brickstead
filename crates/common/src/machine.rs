@@ -391,7 +391,14 @@ mod tests {
         let (shape, state) = reg
             .by_name(name)
             .map(|s| (s, 0))
-            .or_else(|| crate::migrate::shape(reg, name))
+            .or_else(|| {
+                let key = match name {
+                    "key_w" => crate::power::Key::W,
+                    "key_s" => crate::power::Key::S,
+                    _ => return None,
+                };
+                Some((reg.by_name("key_sensor")?, key.code()))
+            })
             .unwrap();
         let lo = reg.get(shape).unwrap().placed_bounds(orient).min;
         Brick {

@@ -144,18 +144,6 @@ impl Server {
         if !ready {
             return false;
         }
-        // Where the land was saved with boats built into it, those are all
-        // there are (or were, if they've been broken).
-        let (lo, hi) = (
-            SectionPos::containing(bounds.min).0,
-            SectionPos::containing(bounds.max - 1).0,
-        );
-        let old = |p: &SectionPos| p.0.cmpge(lo).all() && p.0.cmple(hi).all();
-        if self.before_boats.iter().any(old) {
-            self.berths.taken.insert(b.at);
-            self.constructs_unsaved = true;
-            return true;
-        }
         // Another boat's swung into its place: not yet.
         let afloat = self.constructs.iter().any(|c| {
             let o = self.physics.bounds(c.body);

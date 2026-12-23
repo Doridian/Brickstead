@@ -85,7 +85,7 @@ pub enum Screen {
 impl Screen {
     pub fn account() -> Self {
         profile::with(|p| Screen::Account {
-            name: p.name().into(),
+            name: p.own_name().into(),
             master: p.master().unwrap_or_default().into(),
         })
     }
@@ -493,11 +493,26 @@ impl Menu {
             Some(Screen::Join { address, hash }) => {
                 vec![("Server address (host:port)", address), (HASH_LABEL, hash)]
             }
-            Some(Screen::Account { name, master }) => vec![
-                ("Name, where no account is needed", name),
-                ("Master server (for accounts)", master),
-            ],
+            Some(Screen::Account { name, master }) => {
+                vec![("Name", name), ("Master server (for accounts)", master)]
+            }
             _ => Vec::new(),
+        }
+    }
+
+    /// The account's name, if that's what the first field shows, which then
+    /// can't be typed into.
+    fn locked_name(&self) -> Option<String> {
+        matches!(self.screen, Some(Screen::Account { .. }))
+            .then(|| profile::with(|p| p.account().map(|a| a.user.name.clone())))
+            .flatten()
+    }
+
+    /// The field typed into.
+    fn focus(&self) -> usize {
+        match self.field {
+            0 if self.locked_name().is_some() => 1,
+            field => field,
         }
     }
 
@@ -846,6 +861,14 @@ impl Menu {
                         say(&mut out, &mut y, &format!("The page is {}", link.url));
                         buttons.push((Button::OpenPage, true));
                     }
+                    SignIn::OnSite => {
+                        say(
+                            &mut out,
+                            &mut y,
+                            "Sign in on the account page that opened: the game follows by itself.",
+                        );
+                        buttons.push((Button::OpenPage, true));
+                    }
                     _ => say(&mut out, &mut y, "Asking the master server..."),
                 }
                 buttons.push((Button::Back, true));
@@ -864,7 +887,7 @@ impl Menu {
                     _ => ("Add a server".to_string(), Button::Join),
                 };
                 title(&mut out, &mut y, &heading, 2.0);
-                let field = self.field;
+                let (field, locked) = (self.focus(), self.locked_name());
                 let blink = (web_time::Instant::now()
                     .duration_since(*START.get_or_init(web_time::Instant::now))
                     .as_millis()
@@ -876,13 +899,21 @@ impl Menu {
                     .map(|(l, v)| (l, v.clone()))
                     .collect();
                 for (k, (label, value)) in fields.iter().enumerate() {
+                    let locked = locked.as_ref().filter(|_| k == 0);
+                    let value = locked.unwrap_or(value);
+                    let label = locked.map_or(*label, |_| "Name (your account's)");
                     ui::text(&mut out, Vec2::new(left, y), label, px, [0.8; 3]);
                     y += line + px;
                     let rect = Rect {
                         min: Vec2::new(left, y),
                         size: Vec2::new(width, row_h),
                     };
-                    out.push(UiRect::srgb(rect.min, rect.size, [0.03, 0.04, 0.07], 0.95));
+                    let back = if locked.is_some() {
+                        [0.16, 0.17, 0.2]
+                    } else {
+                        [0.03, 0.04, 0.07]
+                    };
+                    out.push(UiRect::srgb(rect.min, rect.size, back, 0.95));
                     let edge = if k == field {
                         [0.9, 0.92, 1.0]
                     } else {
@@ -914,9 +945,15 @@ impl Menu {
                         rect.min + Vec2::new(px * 3.0, (row_h - line) / 2.0),
                         &format!("{shown}{caret}"),
                         px,
-                        [1.0; 3],
+                        if locked.is_some() {
+                            [0.55; 3]
+                        } else {
+                            [1.0; 3]
+                        },
                     );
-                    hits.push((rect, Hit::Field(k)));
+                    if locked.is_none() {
+                        hits.push((rect, Hit::Field(k)));
+                    }
                     y += row_h + gap * 2.0;
                 }
                 y += gap;
@@ -1077,8 +1114,8 @@ impl Menu {
                 hash: String::new(),
             }),
             Button::Account => self.show(Screen::account()),
-            // (The master server has that page beside a release.)
-            Button::Download => online::open_url("/download"),
+            // (The master server's front page, beside a release.)
+            Button::Download => online::open_url("/"),
             Button::SignIn => {
                 // With what's typed in, which says where.
                 self.keep_profile()?;
@@ -1092,16 +1129,19 @@ impl Menu {
                 self.opened = false;
                 self.online.sign_in();
                 self.show(Screen::SignIn);
+                if self.online.signing_in() == SignIn::OnSite {
+                    online::open_url("/account");
+                }
             }
             Button::SignOut => {
                 self.online.sign_out();
                 self.show(Screen::account());
             }
-            Button::OpenPage => {
-                if let SignIn::Waiting(link) = self.online.signing_in() {
-                    online::open_url(&link.url);
-                }
-            }
+            Button::OpenPage => match self.online.signing_in() {
+                SignIn::Waiting(link) => online::open_url(&link.url),
+                SignIn::OnSite => online::open_url("/account"),
+                _ => {}
+            },
             Button::Remove => {
                 let i = self.picked()?.saved?;
                 self.saved.remove(i);
@@ -1356,12 +1396,12 @@ impl Menu {
             }
             Key::Named(NamedKey::Tab) => {
                 let n = self.fields().len().max(1);
-                self.field = (self.field + 1) % n;
+                self.field = (self.focus() + 1) % n;
                 self.fresh = true;
                 return None;
             }
             Key::Named(NamedKey::Backspace) => {
-                let (field, fresh) = (self.field, std::mem::take(&mut self.fresh));
+                let (field, fresh) = (self.focus(), std::mem::take(&mut self.fresh));
                 if let Some((_, v)) = self.fields().into_iter().nth(field) {
                     if fresh {
                         v.clear();
@@ -1414,7 +1454,7 @@ impl Menu {
     pub fn paste(&mut self, text: &str) {
         let typed: String = text.chars().filter(|c| !c.is_control()).collect();
         if !typed.is_empty() {
-            let (field, fresh) = (self.field, std::mem::take(&mut self.fresh));
+            let (field, fresh) = (self.focus(), std::mem::take(&mut self.fresh));
             if let Some((_, v)) = self.fields().into_iter().nth(field)
                 && v.chars().count() < 200
             {
@@ -1558,6 +1598,7 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use superbrick_common::master::{Account, User};
 
     #[test]
     fn seeds_from_numbers_words_or_nothing() {
@@ -1670,6 +1711,28 @@ mod tests {
         m.key(&Key::Character("x".into()), Some("Better"));
         assert_eq!(click_on(&mut m, "Save"), None);
         assert_eq!(profile::with(|p| p.name().to_string()), "Better");
+        // With an account the name's the account's, and isn't typed.
+        let member = Account {
+            user: User {
+                id: String::new(),
+                name: "Member".into(),
+            },
+            certificate: String::new(),
+            expires: u64::MAX,
+        };
+        let master = "https://m.example";
+        profile::with(|p| {
+            p.set("Better", master).unwrap();
+            p.set_account(master, Some(member));
+        });
+        assert_eq!(click_on(&mut m, "Account"), None);
+        m.draw(size, false);
+        assert!(!m.hits.iter().any(|(_, h)| *h == Hit::Field(0)));
+        m.key(&Key::Named(NamedKey::Tab), None);
+        m.key(&Key::Character("x".into()), Some(master));
+        assert_eq!(click_on(&mut m, "Save"), None);
+        let names = profile::with(|p| (p.name().to_string(), p.own_name().to_string()));
+        assert_eq!(names, ("Member".into(), "Better".into()));
         m.key(&Key::Named(NamedKey::Escape), None);
         assert_eq!(m.screen(), Some(&Screen::Main));
 

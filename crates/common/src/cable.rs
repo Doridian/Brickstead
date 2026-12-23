@@ -58,7 +58,7 @@ impl CableKind {
     pub fn connector(self) -> &'static str {
         match self {
             CableKind::Wire => "wire_connector",
-            CableKind::Fiber => "fiber_holder",
+            CableKind::Fiber => "fiber_hub",
             CableKind::Belt => "pulley",
             CableKind::Rope => "stud",
         }
@@ -103,12 +103,6 @@ const WIRE_EXITS: &[(IVec3, Dir)] = &[
     (IVec3::new(0, 4, 10), Dir::NegX),
     (IVec3::new(20, 4, 10), Dir::PosX),
 ];
-/// Either mouth of a 1 × 1 brick's hole; the front first.
-const FIBER_EXITS: &[(IVec3, Dir)] = &[
-    (IVec3::new(5, 6, 0), Dir::NegZ),
-    (IVec3::new(5, 6, 10), Dir::PosZ),
-];
-
 /// Logic parts (§5.3) take fibres where they'd meet a light pipe: in the
 /// middle of a 2 × 2 plate's sides, near the bottom (its front first),
 /// and a hub on top too.
@@ -198,7 +192,6 @@ fn exit_sets(name: &str) -> Vec<(&'static [(IVec3, Dir)], CableKind)> {
 fn exits_local(name: &str) -> Option<(&'static [(IVec3, Dir)], CableKind)> {
     match name {
         "wire_connector" => Some((WIRE_EXITS, CableKind::Wire)),
-        "fiber_holder" => Some((FIBER_EXITS, CableKind::Fiber)),
         "fiber_hub" => Some((HUB_EXITS, CableKind::Fiber)),
         "gate_and" | "gate_or" | "gate_xor" => Some((GATE_EXITS, CableKind::Fiber)),
         "gate_not" | "diode" | "inverter" | "attenuator" | "amplifier" => {
@@ -741,7 +734,7 @@ mod tests {
     fn cables_leave_connectors_from_the_front() {
         let reg = ShapeRegistry::builtin();
         for turns in 0..4 {
-            for name in ["wire_connector", "fiber_holder"] {
+            for name in ["wire_connector", "fiber_hub"] {
                 let b = connector(&reg, name, [100, 40, 200], turns);
                 let (at, dir, _) = exit(&reg, &b).unwrap();
                 let shape = reg.get(b.kind.shape).unwrap();
@@ -845,7 +838,7 @@ mod tests {
         }
         for (name, kind) in [
             ("wire_connector", CableKind::Wire),
-            ("fiber_holder", CableKind::Fiber),
+            ("fiber_hub", CableKind::Fiber),
         ] {
             for ta in 0..4 {
                 for tb in 0..4 {
@@ -860,10 +853,12 @@ mod tests {
                     let c = string(&ea, &eb, kind, Colour(1), top);
                     assert!(c.is_ok(), "{name} turned {ta}, {tb}: {c:?}");
                     let mut walled = w.clone();
-                    // Wider than either could swing round.
-                    for z in -2..3 {
+                    // Wider than either could swing round, and too tall to
+                    // go over from a hub's top.
+                    for (z, y) in (-2..3).flat_map(|z| (0..4).map(move |y| (z, y))) {
+                        let at = [120, 4 + 12 * y, z * 40 - 10];
                         walled
-                            .place(&reg, connector(&reg, "brick_1x4", [120, 4, z * 40 - 10], 0))
+                            .place(&reg, connector(&reg, "brick_1x4", at, 0))
                             .unwrap();
                     }
                     let top = |x, z, lo, hi| column_top(&reg, &walled, x, z, lo, hi);

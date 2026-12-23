@@ -47,6 +47,6 @@ jobs:
       - name: The flake takes it
         run: |
           built() { nix build --no-link --print-out-paths ".#$1"; }
-          test -f "$(built superbrick-web)/index.html"
+          test -f "$(built superbrick-web)/play.html"
           test -x "$(built superbrick-server)/bin/superbrick-server"
           test -x "$(built superbrick-master)/bin/superbrick-master"

@@ -139,16 +139,16 @@
               '';
               buildPhase = ''
                 runHook preBuild
-                patchShebangs web/build.sh
+                patchShebangs web/build.sh web/pack.sh
                 web/build.sh
                 runHook postBuild
               '';
               installPhase = ''
                 runHook preInstall
                 mkdir $out
-                cp -r web/{index.html,icon.svg,main.js,worker.js,pkg} $out/
+                web/pack.sh $out
                 # Beside each file, for the server to send instead.
-                find $out -type f -size +1k -exec brotli --best --keep {} +
+                find $out -type f ! -name '*.webp' -size +1k -exec brotli --best --keep {} +
                 runHook postInstall
               '';
               inherit meta;

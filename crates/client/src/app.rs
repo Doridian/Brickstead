@@ -141,8 +141,8 @@ const BACKDROP_HEIGHT: f64 = 450.0;
 const BACKDROP_TURN: f64 = 0.02;
 
 /// The world a dev run asks for at once (`SUPERBRICK_SEED`, or any
-/// scripted screenshot; `?seed=` in the browser), skipping the menu: the
-/// old-style folder `seed-<n>`.
+/// scripted screenshot; `?seed=` in the browser), skipping the menu:
+/// the folder `seed-<n>`.
 fn dev_world() -> Option<crate::worlds::WorldInfo> {
     #[cfg(not(target_arch = "wasm32"))]
     let asked = {
@@ -166,7 +166,9 @@ fn dev_world() -> Option<crate::worlds::WorldInfo> {
         std::fs::read_to_string(crate::worlds::root().join(&id).join(crate::worlds::META)).ok();
     #[cfg(target_arch = "wasm32")]
     let meta: Option<String> = None;
-    crate::worlds::parse(&id, meta.as_deref())
+    // (One that isn't saved yet has no name.)
+    let meta = meta.unwrap_or_else(|| crate::worlds::meta("", seed));
+    crate::worlds::parse(&id, Some(&meta))
 }
 
 /// The seed a dev run asks for.
@@ -976,6 +978,11 @@ impl App {
             return;
         };
         let reg = terrain.registry();
+        // (For pictures of just the world.)
+        if std::env::var_os("SUPERBRICK_NO_HUD").is_some() {
+            renderer.set_overlay_shown(false);
+            return;
+        }
         renderer.set_hud(self.builder.hud(reg));
         // Remesh the hotbar's bricks when the page or a slot changes.
         let showing = self.builder.showing();

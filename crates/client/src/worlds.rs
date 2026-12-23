@@ -1,8 +1,7 @@
 //! Singleplayer worlds (§7.1): each a folder of its own in the saves
 //! (natively `saves/` or `$SUPERBRICK_SAVES`; in the browser the
 //! origin-private file system), holding the world's files and a small
-//! `world.txt` with its name and seed. A folder from before worlds had
-//! names, `seed-<n>`, is the world "Seed n". Renaming a world only
+//! `world.txt` with its name and seed. Renaming a world only
 //! rewrites its `world.txt`; the folder keeps its name.
 //!
 //! In the browser the file system is only reached asynchronously, so the
@@ -44,12 +43,10 @@ pub fn meta(name: &str, seed: u64) -> String {
     format!("name={name}\nseed={seed}\n")
 }
 
-/// The world in folder `id`, from its `world.txt` if it has one (`meta`),
-/// or else from the folder's name if it's an old `seed-<n>` one.
+/// The world in folder `id`, from its `world.txt` (`meta`).
 pub fn parse(id: &str, meta: Option<&str>) -> Option<WorldInfo> {
-    let legacy = id.strip_prefix("seed-").and_then(|s| s.parse::<u64>().ok());
-    let (mut name, mut seed) = (None, legacy);
-    for line in meta.unwrap_or("").lines() {
+    let (mut name, mut seed) = (None, None);
+    for line in meta?.lines() {
         if let Some(n) = line.strip_prefix("name=") {
             name = Some(n.trim().to_string());
         } else if let Some(s) = line.strip_prefix("seed=") {
@@ -541,14 +538,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn worlds_are_named_by_their_file_or_their_folder() {
+    fn worlds_are_named_by_their_file() {
         let w = parse("world-home", Some(&meta("Home", 42))).unwrap();
         assert_eq!((w.name.as_str(), w.seed), ("Home", 42));
-        let old = parse("seed-7", None).unwrap();
-        assert_eq!((old.name.as_str(), old.seed), ("Seed 7", 7));
-        // An old one renamed keeps its seed.
-        let renamed = parse("seed-7", Some("name=Castle\n")).unwrap();
-        assert_eq!((renamed.name.as_str(), renamed.seed), ("Castle", 7));
+        let nameless = parse("a", Some("seed=7\n")).unwrap();
+        assert_eq!((nameless.name.as_str(), nameless.seed), ("Seed 7", 7));
         assert!(parse("junk", None).is_none());
     }
 

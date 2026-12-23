@@ -1038,7 +1038,7 @@ mod tests {
         let before = grid.regrouped;
         let s = place(&mut world, &reg, "switch_on", colour::RED, [5020, 4, 5000]);
         let pipe = [5030, 4, 5000];
-        let s2 = place(&mut world, &reg, "light_pipe_1x4", colour::WHITE, pipe);
+        let s2 = place(&mut world, &reg, "pipe_1x4", colour::WHITE, pipe);
         grid.set(&reg, s, world.section(s));
         grid.set(&reg, s2, world.section(s2));
         let mut changes = Changes::default();
@@ -1127,7 +1127,7 @@ mod tests {
             touched.insert(place(
                 &mut world,
                 &reg,
-                "light_pipe_1x2",
+                "pipe_1x2",
                 colour::WHITE,
                 [20, 0, 20],
             ));
@@ -1168,13 +1168,13 @@ mod tests {
             put("solar_panel_2x2", colour::BLACK, [0, 4, -20]);
             put("relay_optic", colour::TEAL, [20, 4, 20]);
             // Its back, lit by a switch.
-            put("light_pipe_1x2", colour::WHITE, [20, 4, 0]);
+            put("pipe_1x2", colour::WHITE, [20, 4, 0]);
             put("switch_on", colour::RED, [20, 4, -20]);
             // Its left, and the switch working it.
-            put("light_pipe_1x2", colour::WHITE, [10, 4, 20]);
+            put("pipe_1x2", colour::WHITE, [10, 4, 20]);
             put(control, colour::RED, [0, 4, 20]);
             // Its front.
-            put("light_pipe_1x2", colour::WHITE, [20, 4, 40]);
+            put("pipe_1x2", colour::WHITE, [20, 4, 40]);
             let mut grid = Grid::new(&reg, HashMap::new(), HashMap::new());
             for &s in &touched {
                 grid.set(&reg, s, world.section(s));
@@ -1213,7 +1213,7 @@ mod tests {
         put("round_brick_1x1", colour::LAMP, [30, 4, 0]);
         put("switch_on", colour::RED, [30, 4, 20]);
         put("relay", colour::BLACK, [40, 0, 20]);
-        put("light_pipe_1x2", colour::WHITE, [40, 4, 20]);
+        put("pipe_1x2", colour::WHITE, [40, 4, 20]);
         put("plate_2x2", colour::COPPER, [60, 0, 20]);
         put("round_brick_1x1", colour::LAMP, [60, 4, 20]);
         let mut grid = Grid::new(&reg, HashMap::new(), HashMap::new());

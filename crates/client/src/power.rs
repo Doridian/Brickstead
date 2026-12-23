@@ -326,13 +326,7 @@ mod tests {
             [100, 12, 100],
             colour::LAMP,
         );
-        place(
-            &mut world,
-            &reg,
-            "light_pipe_1x4",
-            [200, 12, 100],
-            colour::WHITE,
-        );
+        place(&mut world, &reg, "pipe_1x4", [200, 12, 100], colour::WHITE);
         let pos = SectionPos::containing(I64Vec3::ZERO);
         let mut power = Power::new(&reg);
         let colours = |power: &mut Power| -> Vec<Colour> {

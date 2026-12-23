@@ -15,8 +15,8 @@
 //! that up. For trying it out, `--origin http://localhost:8080` works
 //! without one.
 //!
-//! With `--game` it serves the browser build in that folder (`web/`) at `/`;
-//! the accounts are at `/account` either way.
+//! With `--game` it serves the website in that folder (as `web/pack.sh` makes
+//! it): the front page at `/` and the game at `/play`. The accounts are at `/account` either way.
 //!
 //! Public servers are only listed if they're out on the internet, unless
 //! `--private-servers`. One of ours which others do reach there, but whose

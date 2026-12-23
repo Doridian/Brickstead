@@ -43,8 +43,13 @@ impl Profile {
         crate::keep::write_json("profile.json", &self.kept);
     }
 
-    /// The name to go by without an account.
+    /// The name to go by: our account's, or without one our own.
     pub fn name(&self) -> &str {
+        self.account().map_or(&self.kept.name, |a| &a.user.name)
+    }
+
+    /// The name to go by without an account.
+    pub fn own_name(&self) -> &str {
         &self.kept.name
     }
 
@@ -168,7 +173,9 @@ mod tests {
         };
         p.set_account("https://other.example", Some(account.clone()));
         assert!(p.account().is_none());
+        assert_eq!(p.name(), "Somebody");
         p.set_account("https://m.example", Some(account));
+        assert_eq!((p.name(), p.own_name()), ("Member", "Somebody"));
         assert_eq!(p.certificate(), Some(vec![10, 11]));
         assert!(p.is_stale());
         p.set("Someone", "https://m.example").unwrap();

@@ -965,24 +965,18 @@ fn players_keep_their_hotbar_and_the_world_its_clock() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// What can't be read (of another version, say) isn't lost when the world's
+/// saved over it.
 #[test]
-fn players_saved_before_they_kept_more_still_load() {
-    let old: Vec<(PlayerId, Seen)> = vec![(
-        [3; 16],
-        Seen {
-            pos: [1.0, 2.0, 3.0],
-            yaw: 0.5,
-        },
-    )];
-    let read = read_players(&bitcode::encode(&old)).unwrap();
-    assert_eq!(
-        read,
-        vec![SavedPlayer {
-            id: [3; 16],
-            seen: old[0].1,
-            kept: None
-        }]
-    );
+fn unreadable_files_are_put_aside() {
+    let (dir, saves) = temp_saves("unreadable");
+    std::fs::create_dir_all(&dir).unwrap();
+    let old = b"SBC0 constructs of long ago";
+    std::fs::write(dir.join("constructs.bin"), old).unwrap();
+    Server::new(1, Some(saves())).save();
+    let kept = std::fs::read(dir.join("unreadable.constructs.bin")).unwrap();
+    assert_eq!(kept, old);
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
@@ -1676,7 +1670,7 @@ fn switches_light_pipes_and_it_lasts() {
         put(&mut server, "plate_4x4", c::COPPER, [0, 0, 0]);
         put(&mut server, "battery_1x1", c::BLACK, [0, 4, 0]);
         switch = put(&mut server, "switch_off", c::RED, [20, 4, 0]);
-        pipe = put(&mut server, "light_pipe_1x4", c::WHITE, [30, 4, 0])
+        pipe = put(&mut server, "pipe_1x4", c::WHITE, [30, 4, 0])
             .pos
             .to_array();
         let (mut lamps, mut pipes) = (HashSet::new(), HashSet::new());
@@ -1845,22 +1839,22 @@ fn logic_demo() {
     // Switches A (on) and B (off), their pipes into the AND's sides.
     put("switch_on", c::RED, [70, 4, 20], flat);
     put("switch_off", c::RED, [70, 4, 60], flat);
-    put("light_pipe_1x4", c::WHITE, [80, 4, 30], east);
-    put("light_pipe_1x4", c::WHITE, [80, 4, 60], east);
+    put("pipe_1x4", c::WHITE, [80, 4, 30], east);
+    put("pipe_1x4", c::WHITE, [80, 4, 60], east);
     put("gate_and", c::DARK_GREY, [100, 4, 40], east);
     // Its output, a NOT gate, and a lamp on that.
-    put("light_pipe_1x4", c::WHITE, [120, 4, 40], east);
+    put("pipe_1x4", c::WHITE, [120, 4, 40], east);
     put("gate_not", c::DARK_GREY, [160, 4, 40], east);
-    put("light_pipe_1x4", c::WHITE, [180, 4, 40], east);
+    put("pipe_1x4", c::WHITE, [180, 4, 40], east);
     put("round_brick_1x1", c::LAMP, [220, 4, 40], flat);
     // A daylight sensor straight onto a pipe and a lamp.
     put("daylight_sensor", c::WHITE, [70, 4, 90], flat);
-    put("light_pipe_1x4", c::WHITE, [80, 4, 90], east);
+    put("pipe_1x4", c::WHITE, [80, 4, 90], east);
     put("round_brick_1x1", c::LAMP, [120, 4, 90], flat);
     // A lamp on a relay, closed by a switch's pipe.
     put("relay", c::BLACK, [140, 4, 90], flat);
     put("round_brick_1x1", c::LAMP, [150, 8, 100], flat);
-    put("light_pipe_1x2", c::WHITE, [160, 4, 90], east);
+    put("pipe_1x2", c::WHITE, [160, 4, 90], east);
     put("switch_on", c::RED, [180, 4, 90], flat);
 
     // Across a gap, a pad fed by a wire, and a fibre from a switch to a
@@ -1880,9 +1874,9 @@ fn logic_demo() {
     let plug_b = put("wire_connector", c::RED, [440, 4, 60], facing(Dir::NegX));
     put("round_brick_1x1", c::LAMP, [490, 4, 60], flat);
     put("switch_on", c::RED, [180, 4, 110], flat);
-    let holder_a = put("fiber_holder", c::RED, [190, 4, 110], facing(Dir::PosX));
-    let holder_b = put("fiber_holder", c::RED, [450, 4, 110], facing(Dir::NegX));
-    put("light_pipe_1x4", c::WHITE, [460, 4, 110], east);
+    let holder_a = put("fiber_hub", c::RED, [190, 4, 110], facing(Dir::PosX));
+    let holder_b = put("fiber_hub", c::RED, [440, 4, 110], facing(Dir::NegX));
+    put("pipe_1x4", c::WHITE, [460, 4, 110], east);
     put("round_brick_1x1", c::LAMP, [500, 4, 110], flat);
     // A motor on the pad turning an axle, a small gear, a large gear
     // beside it and a wheel on that (§5.5).
@@ -2007,7 +2001,7 @@ fn power_reaches_past_what_is_loaded() {
 }
 
 /// A wire strung between two connectors carries power from a battery to a
-/// lamp on copper apart from it, and a fibre between two holders carries a
+/// lamp on copper apart from it, and a fibre between two hubs carries a
 /// switch's signal to a light pipe. Cables not plugged into connectors are
 /// refused, and taking a connector away takes its cable down.
 #[test]
@@ -2029,7 +2023,7 @@ fn cables_carry_power_and_signals() {
     }
     let plug_a = put(&mut server, "wire_connector", c::RED, [20, 4, 20]);
     put(&mut server, "switch_on", c::RED, [10, 4, 0]);
-    let holder_a = put(&mut server, "fiber_holder", c::RED, [20, 4, 0]);
+    let holder_a = put(&mut server, "fiber_hub", c::RED, [20, 4, 0]);
     put_with(
         &mut server,
         "plate_4x4",
@@ -2037,12 +2031,12 @@ fn cables_carry_power_and_signals() {
         [300, 0, 0],
         BrickFlags::NATURAL,
     );
-    let lamp = put(&mut server, "round_brick_1x1", c::LAMP, [300, 4, 0])
+    let lamp = put(&mut server, "round_brick_1x1", c::LAMP, [300, 4, 30])
         .pos
         .to_array();
     let plug_b = put(&mut server, "wire_connector", c::RED, [320, 4, 20]);
-    let holder_b = put(&mut server, "fiber_holder", c::RED, [320, 4, 0]);
-    let pipe = put(&mut server, "light_pipe_1x2", c::WHITE, [330, 4, 0])
+    let holder_b = put(&mut server, "fiber_hub", c::RED, [310, 4, 0]);
+    let pipe = put(&mut server, "pipe_1x2", c::WHITE, [330, 4, 0])
         .pos
         .to_array();
     let reg = superbrick_common::shape::ShapeRegistry::builtin();
@@ -2051,9 +2045,14 @@ fn cables_carry_power_and_signals() {
         (p, d)
     };
     let wire = Cable::new(exit(&plug_a), exit(&plug_b), CableKind::Wire, c::BLACK);
+    // From the sides that face each other.
+    let side = |b: &Brick, d: Dir| {
+        let (all, _) = cable::exits(&reg, b).unwrap();
+        all.into_iter().find(|e| e.1 == d).unwrap()
+    };
     let fibre = Cable::new(
-        exit(&holder_a),
-        exit(&holder_b),
+        side(&holder_a, Dir::PosX),
+        side(&holder_b, Dir::NegX),
         CableKind::Fiber,
         c::LIGHT_GREY,
     );
@@ -2078,7 +2077,7 @@ fn cables_carry_power_and_signals() {
         c::BLACK,
     );
     a.send(ClientMsg::Edit(1, EditOp::Cable(loose))).unwrap();
-    // A wire between holders: refused too.
+    // A wire between hubs: refused too.
     let crossed = Cable::new(exit(&holder_a), exit(&holder_b), CableKind::Wire, c::BLACK);
     a.send(ClientMsg::Edit(2, EditOp::Cable(crossed))).unwrap();
     a.send(ClientMsg::Edit(3, EditOp::Cable(wire))).unwrap();
@@ -2138,16 +2137,27 @@ fn piece(
     orient: superbrick_common::orientation::Orientation,
     min: I64Vec3,
 ) -> Brick {
+    use superbrick_common::power::{Key, key_state};
     // "key_w" and the like: a key sensor set to that key; "key_w-" one
     // driving at -100%.
     let (name, back) = name.strip_suffix('-').map_or((name, false), |n| (n, true));
     let (shape, mut state) = reg
         .by_name(name)
         .map(|s| (s, 0))
-        .or_else(|| superbrick_common::migrate::shape(reg, name))
+        .or_else(|| {
+            let key = match name.strip_prefix("key_")? {
+                "w" => Key::W,
+                "a" => Key::A,
+                "s" => Key::S,
+                "d" => Key::D,
+                "space" => Key::SPACE,
+                "shift" => Key::SHIFT,
+                _ => return None,
+            };
+            Some((reg.by_name("key_sensor")?, key.code()))
+        })
         .unwrap_or_else(|| panic!("{name}"));
     if back {
-        use superbrick_common::power::{Key, key_state};
         state = key_state(Key::of_state(state), -1.0);
     }
     let lo = reg.get(shape).unwrap().placed_bounds(orient).min;
@@ -3771,8 +3781,7 @@ fn turntables_cant_turn_what_is_held() {
 }
 
 /// A structure part way round when the server saves comes back turning
-/// on its turntable after a restart; constructs saved before turning
-/// structures still load.
+/// on its turntable after a restart.
 #[test]
 fn turning_structures_survive_a_restart() {
     let (dir, saves) = temp_saves("rotor");
@@ -3803,60 +3812,6 @@ fn turning_structures_survive_a_restart() {
         r.angle
     );
     let _ = std::fs::remove_dir_all(&dir);
-
-    // The old form: a bare list, with shapes numbered as they were before
-    // propellers came in among them.
-    let reg = ShapeRegistry::builtin();
-    let id = |name: &str| reg.by_name(name).unwrap().0;
-    let brick = |shape| crate::OldBrick {
-        shape,
-        colour: 1,
-        pos: [0, 0, 0],
-        orient: 0,
-    };
-    let old = vec![crate::SavedConstructV1 {
-        id: 7,
-        bricks: vec![brick(id("motor")), brick(id("fiber_holder") - 3)],
-        centre: [1, 2, 3],
-        at: [0.0; 3],
-        rot: [0.0, 0.0, 0.0, 1.0],
-    }];
-    let (read, _) = crate::read_constructs(&bitcode::encode(&old), &reg).unwrap();
-    assert_eq!(
-        (read[0].id, read[0].centre, read[0].rotor),
-        (7, [1, 2, 3], None)
-    );
-    let shapes: Vec<u16> = read[0].bricks.iter().map(|b| b.shape).collect();
-    assert_eq!(shapes, vec![id("motor"), id("fiber_holder")]);
-
-    // Before settings, with a key sensor for each key: it comes back as
-    // the one key sensor, set to its key.
-    let names = ["motor", "key_space", "key_w"].map(String::from).to_vec();
-    let old = crate::SavedConstructsV3 {
-        shapes: names,
-        list: vec![crate::SavedConstructV3 {
-            id: 8,
-            bricks: vec![brick(0), brick(1), brick(2)],
-            centre: [0; 3],
-            at: [0.0; 3],
-            rot: [0.0, 0.0, 0.0, 1.0],
-            rotor: None,
-            cables: Vec::new(),
-        }],
-    };
-    let mut data = b"SBC3".to_vec();
-    data.extend(bitcode::encode(&old));
-    let (read, _) = crate::read_constructs(&data, &reg).unwrap();
-    let got: Vec<(u16, u32)> = read[0].bricks.iter().map(|b| (b.shape, b.state)).collect();
-    use superbrick_common::power::Key;
-    assert_eq!(
-        got,
-        vec![
-            (id("motor"), 0),
-            (id("key_sensor"), Key::SPACE.code()),
-            (id("key_sensor"), Key::W.code())
-        ]
-    );
 }
 
 /// Fibres strung between bricks that come loose go with them, are saved
@@ -4894,14 +4849,7 @@ fn a_switch_turns_a_spring_on_and_off() {
     put_piece(&mut server, "plate_4x4", c::COPPER, id, v(0, 0, 0), true);
     put_piece(&mut server, "battery_1x1", c::BLACK, id, v(0, 4, 0), false);
     let switch = put_piece(&mut server, "switch_off", c::RED, id, v(10, 4, 0), false);
-    put_piece(
-        &mut server,
-        "light_pipe_1x4",
-        c::WHITE,
-        id,
-        v(20, 4, 0),
-        false,
-    );
+    put_piece(&mut server, "pipe_1x4", c::WHITE, id, v(20, 4, 0), false);
     let spring = put_piece(
         &mut server,
         "spring",
@@ -5042,7 +4990,7 @@ fn water_demo() {
     );
     put_piece(
         &mut server,
-        "light_pipe_1x2",
+        "pipe_1x2",
         c::WHITE,
         id,
         at + I64Vec3::new(110, 4, 30),
@@ -5699,34 +5647,6 @@ fn breaking_a_bollard_lets_go_what_is_tied_to_it() {
     let boat = server.constructs.iter().find(|c| c.id == id).unwrap();
     assert_eq!(boat.ropes, ropes[1..]);
     assert_eq!(boat.berth, None, "someone's");
-}
-
-/// Land saved when boats were still built into it gets no others.
-#[test]
-fn harbours_saved_with_boats_built_in_get_no_more() {
-    let (dir, saves) = temp_saves("boats-old");
-    let all = {
-        let (server, _a) = harbour(None);
-        let boat = &server.constructs[0];
-        let pos = SectionPos::containing(boat.bricks[0].pos);
-        let meta = encode::SectionMeta {
-            gen_version: superbrick_common::worldgen::BOATS_SINCE - 1,
-            pristine: false,
-        };
-        let section = server.wg.generate(&server.reg, pos);
-        let blob = compress::compress(&encode::encode(&section, &server.reg, meta));
-        saves().save(&[(pos, blob, 1)]).unwrap();
-        let berth = boat.berth.unwrap();
-        (at_berths(&server), berth)
-    };
-    for _ in 0..2 {
-        // (The second time, as saved.)
-        let (server, _a) = harbour(Some(saves()));
-        let now = at_berths(&server);
-        assert!(!now.contains(&all.1) && now.len() < all.0.len());
-        assert_eq!(server.constructs.len(), now.len());
-    }
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// Boats left floating where nobody is lie still, and cost next to nothing.

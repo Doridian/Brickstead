@@ -10,17 +10,13 @@
 //! state   := count varint, then per cable (§5.4): a's sort key varint,
 //!            b - a as 3 zigzag varints, kind | da << 2 | db << 5 u8,
 //!            colour varint
-//!            | count varint, then per brick with a setting (format 2
-//!            on), in order: how many bricks on from the last varint, its
-//!            setting varint
-//! water   := (format 3 on) count varint, then per wet column, in order:
+//!            | count varint, then per brick with a setting, in order:
+//!            how many bricks on from the last varint, its setting varint
+//! water   := count varint, then per wet column, in order:
 //!            how many columns on from the last varint, span count
 //!            varint, then per span: lo - last hi varint, hi - lo
 //!            varint, kind u8 (`Span::kind`; steps of a sixteenth of a unit)
 //! ```
-//!
-//! Before format 3 water was bricks of the water colour: they're turned
-//! into the section's water as it's read (the parts inside it).
 //!
 //! Columns are stored separately (all keys, then all kinds, ...) because
 //! like values next to each other compress much better. Shapes are stored
@@ -39,7 +35,9 @@ use crate::orientation::Orientation;
 use crate::section::{BrickFlags, Section, SectionBrick};
 use crate::shape::{BrickKind, Colour, ShapeRegistry};
 
-pub const FORMAT_VERSION: u16 = 4;
+/// Goes up when the form of a blob changes; `decode` then still reads those
+/// before it.
+pub const FORMAT_VERSION: u16 = 1;
 
 /// Section metadata stored alongside its bricks.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -177,9 +175,7 @@ fn encode_with(
 pub fn decode(data: &[u8], reg: &ShapeRegistry) -> Result<(Section, SectionMeta), DecodeError> {
     let mut r = Reader(data);
     let format = u16::from_le_bytes(r.bytes(2)?.try_into().unwrap());
-    // Format 1 had no brick settings, 2 no water of its own, 3 no other
-    // fluids.
-    if !(1..=FORMAT_VERSION).contains(&format) {
+    if format != FORMAT_VERSION {
         return Err(DecodeError::Format(format));
     }
     let gen_version = u16::from_le_bytes(r.bytes(2)?.try_into().unwrap());
@@ -249,42 +245,37 @@ pub fn decode(data: &[u8], reg: &ShapeRegistry) -> Result<(Section, SectionMeta)
         .iter()
         .map(|k| match k {
             Became::Brick { state, .. } => *state,
-            _ => 0,
+            Became::Gone => 0,
         })
         .collect();
-    if format >= 2 {
-        let mut i = 0usize;
-        for _ in 0..r.len(data.len())? {
-            i = i.saturating_add(r.varint()? as usize);
-            let v = u32::try_from(r.varint()?).map_err(|_| DecodeError::Invalid("setting"))?;
-            *states.get_mut(i).ok_or(DecodeError::Invalid("setting"))? = v;
-        }
+    let mut i = 0usize;
+    for _ in 0..r.len(data.len())? {
+        i = i.saturating_add(r.varint()? as usize);
+        let v = u32::try_from(r.varint()?).map_err(|_| DecodeError::Invalid("setting"))?;
+        *states.get_mut(i).ok_or(DecodeError::Invalid("setting"))? = v;
     }
+    use crate::water::{COLS, HEIGHT, Span};
     let mut water = crate::water::Water::default();
-    if format >= 3 {
-        use crate::water::{COLS, HEIGHT, Span};
-        let mut k = 0usize;
-        let bad = || DecodeError::Invalid("water");
-        for n in 0..r.len(COLS * COLS)? {
-            k = k.saturating_add(r.varint()? as usize);
-            if k >= COLS * COLS || (n > 0 && k == 0) {
+    let mut k = 0usize;
+    let bad = || DecodeError::Invalid("water");
+    for n in 0..r.len(COLS * COLS)? {
+        k = k.saturating_add(r.varint()? as usize);
+        if k >= COLS * COLS || (n > 0 && k == 0) {
+            return Err(bad());
+        }
+        let mut spans = Vec::new();
+        let mut last = 0u64;
+        for _ in 0..r.len(HEIGHT as usize)? {
+            let lo = last.saturating_add(r.varint()?);
+            let hi = lo.saturating_add(r.varint()?);
+            if hi > HEIGHT as u64 {
                 return Err(bad());
             }
-            let mut spans = Vec::new();
-            let mut last = 0u64;
-            for _ in 0..r.len(HEIGHT as usize)? {
-                let lo = last.saturating_add(r.varint()?);
-                let hi = lo.saturating_add(r.varint()?);
-                if hi > HEIGHT as u64 {
-                    return Err(bad());
-                }
-                // (Format 3 only had water: the same bytes.)
-                let kind = r.bytes(1)?[0];
-                spans.push(Span::of_kind(lo as u16, hi as u16, kind).ok_or_else(bad)?);
-                last = hi;
-            }
-            water.set(k % COLS, k / COLS, spans);
+            let kind = r.bytes(1)?[0];
+            spans.push(Span::of_kind(lo as u16, hi as u16, kind).ok_or_else(bad)?);
+            last = hi;
         }
+        water.set(k % COLS, k / COLS, spans);
     }
     if !r.0.is_empty() {
         return Err(DecodeError::Invalid("trailing data"));
@@ -296,31 +287,6 @@ pub fn decode(data: &[u8], reg: &ShapeRegistry) -> Result<(Section, SectionMeta)
         let kind = match became {
             Became::Brick { shape, colour, .. } => BrickKind { shape, colour },
             Became::Gone => continue,
-            Became::Fluid { shape, fluid } => {
-                let Some(sh) = reg.get(shape) else { continue };
-                for b in sh.placed_boxes(orient) {
-                    let b = b.translate(pos);
-                    let q = crate::water::Q as i32;
-                    let (lo, hi) = (b.min.y.max(0) * q, b.max.y.min(SECTION_SIZE) * q);
-                    let stud = crate::lattice::UNITS_PER_STUD;
-                    for z in (b.min.z.max(0) / stud)..(b.max.z.min(SECTION_SIZE) / stud) {
-                        for x in (b.min.x.max(0) / stud)..(b.max.x.min(SECTION_SIZE) / stud) {
-                            if hi > lo {
-                                let (x, z) = (x as usize, z as usize);
-                                let mut spans = water.column(x, z).to_vec();
-                                spans.push(crate::water::Span {
-                                    lo: lo as u16,
-                                    hi: hi as u16,
-                                    natural: true,
-                                    fluid,
-                                });
-                                water.set(x, z, spans);
-                            }
-                        }
-                    }
-                }
-                continue;
-            }
         };
         section.insert(
             reg,
@@ -485,24 +451,21 @@ pub(crate) mod tests {
         );
     }
 
-    /// A section saved in format 1, with a key sensor for each key: it
-    /// comes back with the one key sensor, set to that key.
+    /// Bricks whose shape has been retired since come back as what took its
+    /// place, or not at all.
     #[test]
-    fn retired_key_sensors_come_back_set() {
-        use crate::power::Key;
-        // The registry as it was, with key_shift.
+    fn retired_shapes_come_back_as_what_took_their_place() {
+        // The registry as it was.
         let mut old = ShapeRegistry::builtin();
-        old.register(crate::shape::BrickShape::cuboid("key_shift", 2, 1, 2))
-            .unwrap();
+        for name in ["retired_sensor", "retired_for_good"] {
+            old.register(crate::shape::BrickShape::cuboid(name, 2, 1, 2))
+                .unwrap();
+        }
         let mut s = Section::new();
-        s.insert(&old, sensor(&old, "key_shift", 0, 0));
+        s.insert(&old, sensor(&old, "retired_sensor", 0, 0));
         s.insert(&old, sensor(&old, "plate_2x2", 40, 0));
-        let mut blob = encode(&s, &old, SectionMeta::default());
-        // As format 1 wrote it: no settings (or water) at the end.
-        blob[..2].copy_from_slice(&1u16.to_le_bytes());
-        assert_eq!(blob.pop(), Some(0));
-        assert_eq!(blob.pop(), Some(0));
-
+        s.insert(&old, sensor(&old, "retired_for_good", 80, 0));
+        let blob = encode(&s, &old, SectionMeta::default());
         let reg = ShapeRegistry::builtin();
         let (back, _) = decode(&blob, &reg).unwrap();
         let mut got: Vec<(String, u32)> = back
@@ -510,68 +473,29 @@ pub(crate) mod tests {
             .map(|(_, b)| (reg.get(b.kind.shape).unwrap().name.clone(), b.state))
             .collect();
         got.sort();
-        assert_eq!(
-            got,
-            vec![
-                ("key_sensor".into(), Key::SHIFT.code()),
-                ("plate_2x2".into(), 0)
-            ]
-        );
-        // And saved again, in this format.
-        let (again, _) = decode(&encode(&back, &reg, SectionMeta::default()), &reg).unwrap();
-        assert_eq!(
-            again
-                .iter()
-                .filter(|(_, b)| b.state == Key::SHIFT.code())
-                .count(),
-            1
-        );
+        assert_eq!(got, [("key_sensor".into(), 7), ("plate_2x2".into(), 0)]);
     }
 
-    /// Format 2 had water as bricks of its colour, and no water at the end:
-    /// they come back as natural water, and the other bricks as they were.
     #[test]
-    fn water_bricks_come_back_as_water() {
-        use crate::water::{Fluid, Q};
-        let reg = ShapeRegistry::builtin();
-        let mut s = Section::new();
-        for (x, colour) in [(0, Fluid::Water.colour()), (40, crate::colour::RED)] {
-            let mut b = sensor(&reg, "plate_2x2", x, 0);
-            b.kind.colour = colour;
-            s.insert(&reg, b);
-        }
-        let mut blob = encode(&s, &reg, SectionMeta::default());
-        blob[..2].copy_from_slice(&2u16.to_le_bytes());
-        assert_eq!(blob.pop(), Some(0), "no water");
-        let (back, _) = decode(&blob, &reg).unwrap();
-        assert_eq!(back.len(), 1);
-        assert_eq!(back.iter().next().unwrap().1.pos.get().x, 40);
-        let wet: Vec<_> = back.water().columns().collect();
-        assert_eq!(wet.len(), 4, "a 2x2's studs");
-        for (_, _, spans) in wet {
-            let sp = spans[0];
-            assert_eq!((sp.lo, sp.hi), (0, 4 * Q as u16));
-            assert!(sp.natural && sp.fluid == Fluid::Water);
-        }
-    }
-
-    /// Format 3 had water of its own, written as now.
-    #[test]
-    fn format_3_water_is_read() {
+    fn water_round_trips() {
         use crate::water::{Fluid, Span};
         let reg = ShapeRegistry::builtin();
         let mut s = Section::new();
-        let span = |lo, hi, natural| Span {
+        let span = |lo, hi, natural, fluid| Span {
             lo,
             hi,
             natural,
-            fluid: Fluid::Water,
+            fluid,
         };
         let mut water = crate::water::Water::default();
-        water.set(3, 5, vec![span(10, 200, true), span(300, 301, false)]);
+        let (wet, hot) = (Fluid::Water, Fluid::Lava);
+        water.set(
+            3,
+            5,
+            vec![span(10, 200, true, wet), span(300, 301, false, hot)],
+        );
         s.put_water(water);
-        let mut blob = encode(&s, &reg, SectionMeta::default());
-        blob[..2].copy_from_slice(&3u16.to_le_bytes());
+        let blob = encode(&s, &reg, SectionMeta::default());
         let (back, _) = decode(&blob, &reg).unwrap();
         assert_eq!(back.water().column(3, 5), s.water().column(3, 5));
         assert_eq!(back.water().columns().count(), 1);

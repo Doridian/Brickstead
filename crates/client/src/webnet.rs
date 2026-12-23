@@ -143,7 +143,7 @@ async fn pump(
     tx: std::sync::mpsc::Sender<ServerMsg>,
     rx: std::sync::mpsc::Receiver<ClientMsg>,
 ) -> Result<(), String> {
-    if crate::profile::with(|p| p.is_stale())
+    if crate::online::account_due()
         && let Err(err) = crate::online::fetch_account_now().await
     {
         log::warn!("couldn't refresh the account: {err}");

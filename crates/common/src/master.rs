@@ -29,6 +29,11 @@ pub mod paths {
     /// `Signed<()>`: the certificate for this device's account, answered
     /// with an [`Account`](super::Account).
     pub const ACCOUNT: &str = "/api/account";
+    /// The same, but for the game on the master server's own website: for
+    /// the account signed in there, going by its cookie.
+    pub const SITE_ACCOUNT: &str = "/api/me/game";
+    /// Sign out of the website.
+    pub const LOGOUT: &str = "/api/logout";
     /// `Signed<()>`: sign this device out.
     pub const UNLINK: &str = "/api/unlink";
     /// Get the public servers, or as `Signed<Heartbeat>` be one.

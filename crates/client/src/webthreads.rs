@@ -1,6 +1,6 @@
 //! Threads in the browser: Web Workers running this same module on the
 //! same memory (`web/worker.js`). The page has to be cross-origin isolated
-//! for that: `web/index.html` checks, the README has the headers to send.
+//! for that: `web/main.js` checks, the README has the headers to send.
 //!
 //! A worker costs memory that's never given back, so those done with their
 //! work wait for more.

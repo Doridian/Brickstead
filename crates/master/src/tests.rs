@@ -233,8 +233,8 @@ fn an_invite_makes_one_account_while_registration_is_closed() {
 fn the_game_is_served_with_what_its_threads_need() {
     let dir = std::env::temp_dir().join(format!("superbrick-game-{}", std::process::id()));
     std::fs::create_dir_all(dir.join("pkg")).unwrap();
-    std::fs::write(dir.join("index.html"), "the game").unwrap();
-    std::fs::write(dir.join("download.html"), "get it").unwrap();
+    std::fs::write(dir.join("index.html"), "the front").unwrap();
+    std::fs::write(dir.join("play.html"), "play it").unwrap();
     std::fs::write(dir.join("pkg/a.wasm"), "plain").unwrap();
     std::fs::write(dir.join("pkg/a.wasm.br"), "small").unwrap();
     let files = Files::load(&dir).unwrap();
@@ -263,7 +263,7 @@ fn the_game_is_served_with_what_its_threads_need() {
     };
     let any = ("accept-encoding", "gzip");
     let (status, text, _, _, isolated) = get("/", any);
-    assert_eq!((status, text.as_str()), (200, "the game"));
+    assert_eq!((status, text.as_str()), (200, "the front"));
     assert_eq!(isolated.as_deref(), Some("require-corp"));
     let (_, text, kind, tag, _) = get("/pkg/a.wasm", any);
     assert_eq!(
@@ -276,11 +276,36 @@ fn the_game_is_served_with_what_its_threads_need() {
     assert_eq!(get("/pkg/a.wasm", ("if-none-match", &tag.unwrap())).0, 304);
     assert_eq!(get("/pkg/../index.html", any).0, 404);
     assert_eq!(get("/nothing", any).0, 404);
-    let (_, page, kind, ..) = get("/download", any);
-    assert!(page == "get it" && kind.starts_with("text/html"));
+    let (_, page, kind, ..) = get("/play", any);
+    assert!(page == "play it" && kind.starts_with("text/html"));
     // The accounts are where they were.
     let (status, page, _, _, isolated) = get("/account", any);
     assert!(status == 200 && page.contains("accounts") && isolated.is_none());
+}
+
+#[test]
+fn the_game_on_the_site_is_signed_in_as_the_site_is() {
+    let site = site();
+    let game = Identity::generate();
+    let ask = |path: &str| json!(Signed::new(&game, &site.url, path, &()));
+    let path = paths::SITE_ACCOUNT;
+    let mut ann = Visitor::new(&site);
+    assert_eq!(ann.post(path, ask(path)), Ok(None::<Account>));
+    ann.register("Ann").unwrap();
+    let a = ann.post::<Option<Account>>(path, ask(path)).unwrap();
+    assert_eq!(a.unwrap().user.name, "Ann");
+    // Not for another website, nor with what was signed for something else.
+    let evil = "https://evil.example";
+    let from_evil = ann.call_from::<Option<Account>>(evil, path, Some(ask(path)));
+    assert!(from_evil.unwrap_err().contains("only from this site"));
+    let other = ann.post::<Option<Account>>(path, ask(paths::ACCOUNT));
+    assert!(other.is_err());
+    // It isn't let in for good like other games.
+    let signed = Signed::new(&game, &site.url, paths::ACCOUNT, &());
+    let linked = http::post::<Option<Account>>(&site.url, paths::ACCOUNT, &signed);
+    assert_eq!(linked, Ok(None));
+    ann.post::<()>(paths::LOGOUT, json!({})).unwrap();
+    assert_eq!(ann.post(path, ask(path)), Ok(None::<Account>));
 }
 
 #[test]

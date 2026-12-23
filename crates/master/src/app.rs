@@ -362,7 +362,7 @@ async fn guard(
     }
     set(
         header::CONTENT_SECURITY_POLICY,
-        "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; \
+        "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; \
          base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
     );
     set(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
@@ -400,7 +400,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/register/finish", post(register_finish))
         .route("/api/login/start", post(login_start))
         .route("/api/login/finish", post(login_finish))
-        .route("/api/logout", post(logout))
+        .route(paths::LOGOUT, post(logout))
         .route("/api/me", get(me))
         .route("/api/me/rename", post(rename))
         .route("/api/me/passkey/start", post(passkey_start))
@@ -409,6 +409,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/me/device/remove", post(device_remove))
         .route("/api/me/link/{code}", get(link_show))
         .route("/api/me/link/{code}/approve", post(link_approve))
+        .route(paths::SITE_ACCOUNT, post(site_account))
         .route(paths::INFO, get(info))
         .route(paths::LINK, post(link_start))
         .route(paths::ACCOUNT, post(account))
@@ -798,23 +799,40 @@ async fn link_start(State(app): Shared, Json(signed): Json<Signed>) -> Answer<Li
 
 async fn account(State(app): Shared, Json(signed): Json<Signed>) -> Answer<Option<Account>> {
     let () = app.open(&signed, paths::ACCOUNT)?;
-    let now = master::now();
-    let Some(user) = app.db().device_user(&signed.key, now)? else {
-        return Ok(Json(None));
-    };
+    let user = app.db().device_user(&signed.key, master::now())?;
+    Ok(Json(user.map(|u| vouch(&app, &u, signed.key))))
+}
+
+/// The game on this very site goes by who's signed in here: there's no
+/// device to let in, nor to sign out.
+async fn site_account(
+    State(app): Shared,
+    headers: HeaderMap,
+    Json(signed): Json<Signed>,
+) -> Answer<Option<Account>> {
+    let () = app.open(&signed, paths::SITE_ACCOUNT)?;
+    match app.user(&headers) {
+        Ok(user) => Ok(Json(Some(vouch(&app, &user, signed.key)))),
+        Err(Oops(StatusCode::UNAUTHORIZED, _)) => Ok(Json(None)),
+        Err(oops) => Err(oops),
+    }
+}
+
+/// Our word that whoever has the key `device` is `user`, for a while.
+fn vouch(app: &App, user: &db::User, device: Key) -> Account {
     let certificate = Certificate {
         player: Player {
             id: user.id,
             name: user.name.clone(),
         },
-        device: signed.key,
-        expires: now + CERTIFICATE_SECS,
+        device,
+        expires: master::now() + CERTIFICATE_SECS,
     };
-    Ok(Json(Some(Account {
-        user: public(&user),
+    Account {
+        user: public(user),
         certificate: auth::hex(&certificate.issue(&app.identity)),
         expires: certificate.expires,
-    })))
+    }
 }
 
 async fn unlink(State(app): Shared, Json(signed): Json<Signed>) -> Answer<()> {

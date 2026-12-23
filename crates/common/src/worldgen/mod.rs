@@ -1,4 +1,4 @@
-//! World generation v0: a height field laid out in bricks.
+//! World generation: a height field laid out in bricks.
 //!
 //! Generation is a pure function of `(seed, GEN_VERSION, section)` and is
 //! bit-identical on every platform (see [`noise`]), so clients can
@@ -56,11 +56,7 @@ use crate::threads::OnceLock;
 use crate::water::{Fluid, Span, Water};
 
 /// Bump whenever output changes for any input.
-pub const GEN_VERSION: u16 = 52;
-/// The first generator with harbours' small boats afloat, as constructs
-/// (`WorldGen::berths`): sections saved by one before have theirs built in,
-/// so none are put out there.
-pub const BOATS_SINCE: u16 = 49;
+pub const GEN_VERSION: u16 = 1;
 
 /// The water surface, in units. Columns whose terrain ends below it are
 /// filled with water bricks up to here.

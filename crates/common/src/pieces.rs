@@ -1087,30 +1087,6 @@ fn battery(name: &str, studs: i32) -> BrickShape {
     s
 }
 
-/// A light pipe `studs` long along z: a thin rod lying in a plate's
-/// height, which carries a logic signal and glows while it's on.
-fn light_pipe(name: &str, studs: i32) -> BrickShape {
-    let l = studs * S;
-    let mut s = BrickShape::new(
-        name,
-        vec![bx(0, 0, 0, S, P, l)],
-        connectors(1, studs, None, true),
-    );
-    s.solid = vec![bx(3, 0, 0, 7, P, l)];
-    s
-}
-
-/// A light pipe standing a brick tall.
-fn light_pipe_up(name: &str) -> BrickShape {
-    let mut s = BrickShape::new(
-        name,
-        vec![bx(0, 0, 0, S, B, S)],
-        connectors(1, 1, Some(B), true),
-    );
-    s.solid = vec![bx(3, 0, 3, 7, B, 7)];
-    s
-}
-
 /// The insides of a logic part (§5.3) seen through its glass: boxes in a
 /// plate's height over its floor, each in a colour of its own or showing
 /// what the part is doing ([`Look`]).
@@ -2048,23 +2024,6 @@ fn wire_connector(name: &str) -> BrickShape {
     )
 }
 
-/// A fibre holder: a 1 × 1 brick with a square hole through it front to
-/// back, for a fibre's tip.
-fn fiber_holder(name: &str) -> BrickShape {
-    let mut s = BrickShape::new(
-        name,
-        vec![bx(0, 0, 0, S, B, S)],
-        connectors(1, 1, Some(B), true),
-    );
-    s.solid = vec![
-        bx(0, 0, 0, S, 4, S),
-        bx(0, 8, 0, S, B, S),
-        bx(0, 4, 0, 3, 8, S),
-        bx(7, 4, 0, S, 8, S),
-    ];
-    paint(s, |_| c::MEDIUM_BLUE, 4, c::MEDIUM_BLUE)
-}
-
 /// A light pipe `studs` long along z that lies between two rows of
 /// studs, half a stud over from them: so it meets the middle of a 2 × 2
 /// gate's side. It's held by the studs along its edges.
@@ -2374,10 +2333,6 @@ pub fn all() -> Vec<BrickShape> {
         solar_panel("solar_panel_3x3", 3),
         battery("battery_1x1", 1),
         battery("battery_2x2", 2),
-        light_pipe("light_pipe_1x2", 2),
-        light_pipe("light_pipe_1x4", 4),
-        light_pipe("light_pipe_1x8", 8),
-        light_pipe_up("light_pipe_up"),
         gate_not("gate_not"),
         gate_and("gate_and"),
         gate_or("gate_or"),
@@ -2400,7 +2355,6 @@ pub fn all() -> Vec<BrickShape> {
         propeller("rotor", 3 * M, 2),
         turntable("turntable"),
         wire_connector("wire_connector"),
-        fiber_holder("fiber_holder"),
         spool("wire_spool", c::BLACK),
         spool("fiber_spool", c::FIBER_ON),
         spool("belt_spool", c::DARK_GREY),

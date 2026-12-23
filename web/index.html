@@ -4,13 +4,102 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>SuperBrick</title>
-  <link rel="icon" href="./icon.svg">
-  <style>
-    html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
-    canvas { display: block; width: 100%; height: 100%; }
-  </style>
+  <meta name="description" content="A building game in a world made of bricks. For Windows, macOS, Linux and the browser.">
+  <link rel="icon" href="/icon.svg">
+  <link rel="stylesheet" href="/home.css">
+  <script type="module" src="/home.js"></script>
 </head>
 <body>
-  <script type="module" src="./main.js"></script>
+  <header>
+    <img class="view" src="/shots/town.webp" srcset="/shots/town-small.webp 1280w, /shots/town.webp 2560w"
+      sizes="max(100vw, 80vh)" width="2560" height="1440"
+      alt="A small town of brick houses among green hills, with a snowy mountain behind it">
+    <nav>
+      <a href="/play">Play in the browser</a>
+      <a href="/account">Account</a>
+    </nav>
+    <div class="title">
+      <h1><img src="/icon.svg" alt="" width="64" height="64">SuperBrick</h1>
+      <p>A building game in a world made of bricks, from the towns to the mountains behind them.
+        Take any of it apart, and build with it.</p>
+      <a class="brick red" id="get" href="#download">Download</a>
+    </div>
+  </header>
+
+  <main>
+    <section id="download">
+      <h2>Download <span>version @VERSION@</span></h2>
+      <div class="systems">
+        <article data-system="windows">
+          <h3>Windows</h3>
+          <a class="brick blue" href="@URL@/SuperBrick-@VERSION@.exe">Download .exe</a>
+          <p>Nothing to install: just run it. It isn't signed, so Windows may warn you the first
+            time. Choose More info, then Run anyway.</p>
+        </article>
+        <article data-system="macos">
+          <h3>macOS</h3>
+          <a class="brick grey" href="@URL@/SuperBrick-@VERSION@-macos.zip">Download .zip</a>
+          <p>For Apple and Intel Macs, macOS 11 or later. The first time, macOS will refuse to open
+            it. Go to System Settings, Privacy &amp; Security, and choose Open Anyway.</p>
+        </article>
+        <article data-system="linux">
+          <h3>Linux</h3>
+          <a class="brick yellow" href="@URL@/SuperBrick-@VERSION@-x86_64.AppImage">Download .AppImage</a>
+          <p>For x86-64, with Vulkan. Make the file executable, then run it.</p>
+        </article>
+      </div>
+      <p>Don't want to download anything? <a href="/play">Play in the browser</a>. It's the same
+        game, and needs a browser with WebGPU, such as a recent Chrome or Edge.</p>
+    </section>
+
+    <section>
+      <h2>Places to go</h2>
+      <div class="places">
+        <figure>
+          <img src="/shots/city.webp" alt="Brick towers by a harbour with cranes and a lighthouse" width="1600" height="900" loading="lazy">
+          <figcaption>Cities with harbours, roads and bridges</figcaption>
+        </figure>
+        <figure>
+          <img src="/shots/islands.webp" alt="Hundreds of floating islands under green and violet northern lights" width="1600" height="900" loading="lazy">
+          <figcaption>Islands high above the clouds</figcaption>
+        </figure>
+        <figure>
+          <img src="/shots/depths.webp" alt="Giant orange and purple mushrooms beside a glowing lake of lava" width="1600" height="900" loading="lazy">
+          <figcaption>Mushroom forests far underground</figcaption>
+        </figure>
+        <figure>
+          <img src="/shots/volcano.webp" alt="Smoke rising from a volcano's crater of lava, beside a wide lake" width="1600" height="900" loading="lazy">
+          <figcaption>Volcanoes, still smoking</figcaption>
+        </figure>
+        <figure>
+          <img src="/shots/bridge.webp" alt="A red hanging bridge over blue water to a forest in autumn colours" width="1600" height="900" loading="lazy">
+          <figcaption>Autumn woods, and the way across</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="things">
+      <h2>Things to build</h2>
+      <dl>
+        <div><dt>Buildings</dt><dd>Hundreds of shapes and colours of brick, which have to hold
+          each other up: cut a tower at its foot and it falls.</dd></div>
+        <div><dt>Machines</dt><dd>Motors, gears, axles and belts, powered by solar panels and
+          batteries over copper and wire.</dd></div>
+        <div><dt>Logic</dt><dd>Switches, sensors and gates, joined by glowing light pipes and
+          fibres.</dd></div>
+        <div><dt>Vehicles</dt><dd>Put wheels, propellers and a seat on it, and drive, fly or sail
+          away.</dd></div>
+      </dl>
+      <p>Alone in worlds of your own, or together: join a public server, or
+        <a href="https://git.foxden.network/FoxDen/SuperBrick#development">run one yourself</a>.
+        An <a href="/account">account</a> keeps your name yours everywhere, and isn't needed to
+        play alone.</p>
+    </section>
+  </main>
+
+  <footer>
+    <p>SuperBrick is free software, under the AGPL:
+      <a href="https://git.foxden.network/FoxDen/SuperBrick">get its source</a>.</p>
+  </footer>
 </body>
 </html>

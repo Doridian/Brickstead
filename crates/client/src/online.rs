@@ -54,6 +54,8 @@ pub enum SignIn {
     #[default]
     Idle,
     Starting,
+    /// Waiting for whoever plays to sign in on the website this game is on.
+    OnSite,
     /// Waiting for a yes on the website.
     Waiting(Link),
     Done,
@@ -181,8 +183,12 @@ impl Online {
         let Some(master) = profile::with(|p| p.master().map(str::to_string)) else {
             return;
         };
-        *self.sign_in.lock().expect("not poisoned") = SignIn::Starting;
         self.asked = None;
+        if on_site(&master) {
+            *self.sign_in.lock().expect("not poisoned") = SignIn::OnSite;
+            return;
+        }
+        *self.sign_in.lock().expect("not poisoned") = SignIn::Starting;
         let start = LinkStart {
             device: device_name(),
         };
@@ -211,13 +217,13 @@ impl Online {
     /// How signing in goes, asking whether it's done.
     pub fn signing_in(&mut self) -> SignIn {
         let now = self.sign_in.lock().expect("not poisoned").clone();
-        if matches!(now, SignIn::Waiting(_)) && self.asked.is_none_or(|t| t.elapsed() >= LINK_EVERY)
-        {
+        let waiting = |s: &SignIn| matches!(s, SignIn::Waiting(_) | SignIn::OnSite);
+        if waiting(&now) && self.asked.is_none_or(|t| t.elapsed() >= LINK_EVERY) {
             self.asked = Some(Instant::now());
             let shared = self.sign_in.clone();
             fetch_account(move |answer| {
                 let mut now = shared.lock().expect("not poisoned");
-                if matches!((&*now, answer), (SignIn::Waiting(_), Ok(true))) {
+                if waiting(&now) && answer == Ok(true) {
                     *now = SignIn::Done;
                 }
             });
@@ -239,6 +245,17 @@ impl Online {
         }) else {
             return;
         };
+        #[cfg(target_arch = "wasm32")]
+        if on_site(&master) {
+            // Asked again only once that's done, not to be told we're still in.
+            self.asked = Some(Instant::now());
+            wasm_bindgen_futures::spawn_local(async move {
+                if let Err(err) = web::site_post::<()>(&master, paths::LOGOUT, &()).await {
+                    log::warn!("couldn't sign out of the website: {err}");
+                }
+            });
+            return;
+        }
         post(master, paths::UNLINK, &(), |answer: Result<(), _>| {
             if let Err(err) = answer {
                 log::warn!("couldn't sign out at the master server: {err}");
@@ -246,9 +263,10 @@ impl Online {
         });
     }
 
-    /// Get our account's certificate anew if it's getting old.
+    /// Get our account's certificate anew if it's getting old; or on the
+    /// master server's own site, see who's signed in there.
     pub fn refresh_account(&mut self) {
-        if profile::with(|p| p.is_stale()) && self.asked.is_none_or(|t| t.elapsed() >= LIST_EVERY) {
+        if account_due() && self.asked.is_none_or(|t| t.elapsed() >= LIST_EVERY) {
             self.asked = Some(Instant::now());
             fetch_account(|answer| {
                 if let Err(err) = answer {
@@ -257,6 +275,26 @@ impl Online {
             });
         }
     }
+}
+
+/// Whether this game is on the website of the master server `master`: then
+/// it's signed in as the website is.
+fn on_site(master: &str) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let here = web_sys::window().and_then(|w| w.location().origin().ok());
+        here.is_some_and(|h| h == master)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = master;
+        false
+    }
+}
+
+/// Whether to ask about our account before relying on it.
+pub fn account_due() -> bool {
+    profile::with(|p| p.is_stale() || p.master().is_some_and(on_site))
 }
 
 /// What to call this computer on the website.
@@ -287,11 +325,16 @@ fn fetch_account(done: impl FnOnce(Result<bool, String>) + 'static) {
     wasm_bindgen_futures::spawn_local(async move { done(fetch_account_now().await) });
 }
 
-fn account_request() -> Option<(String, Signed)> {
+fn account_request() -> Option<(String, &'static str, Signed)> {
     profile::with(|p| {
         let master = p.master()?.to_string();
-        let signed = Signed::new(&p.identity, &master, paths::ACCOUNT, &());
-        Some((master, signed))
+        let path = if on_site(&master) {
+            paths::SITE_ACCOUNT
+        } else {
+            paths::ACCOUNT
+        };
+        let signed = Signed::new(&p.identity, &master, path, &());
+        Some((master, path, signed))
     })
 }
 
@@ -303,15 +346,19 @@ fn took_account(master: &str, account: Option<Account>) -> bool {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn fetch_account_now() -> Result<bool, String> {
-    let (master, signed) = account_request().ok_or("no master server is set")?;
-    let account = superbrick_server::http::post(&master, paths::ACCOUNT, &signed)?;
+    let (master, path, signed) = account_request().ok_or("no master server is set")?;
+    let account = superbrick_server::http::post(&master, path, &signed)?;
     Ok(took_account(&master, account))
 }
 
 #[cfg(target_arch = "wasm32")]
 pub async fn fetch_account_now() -> Result<bool, String> {
-    let (master, signed) = account_request().ok_or("no master server is set")?;
-    let account = web::post(&master, paths::ACCOUNT, &signed).await?;
+    let (master, path, signed) = account_request().ok_or("no master server is set")?;
+    let account = if path == paths::SITE_ACCOUNT {
+        web::site_post(&master, path, &signed).await?
+    } else {
+        web::post(&master, path, &signed).await?
+    };
     Ok(took_account(&master, account))
 }
 
@@ -370,7 +417,7 @@ mod web {
     use wasm_bindgen::prelude::*;
 
     #[wasm_bindgen(inline_js = r#"
-export async function http_ask(url, body) {
+export async function http_ask(url, body, cookies) {
   const options = body === undefined ? {} : {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -378,7 +425,7 @@ export async function http_ask(url, body) {
   };
   const response = await fetch(url, {
     ...options,
-    credentials: "omit",
+    credentials: cookies ? "same-origin" : "omit",
     redirect: "error",
     signal: AbortSignal.timeout(15000),
   });
@@ -387,11 +434,19 @@ export async function http_ask(url, body) {
 "#)]
     extern "C" {
         #[wasm_bindgen(catch)]
-        async fn http_ask(url: &str, body: Option<String>) -> Result<JsValue, JsValue>;
+        async fn http_ask(
+            url: &str,
+            body: Option<String>,
+            cookies: bool,
+        ) -> Result<JsValue, JsValue>;
     }
 
-    async fn ask<T: DeserializeOwned>(url: String, body: Option<String>) -> Result<T, String> {
-        let answer = http_ask(&url, body)
+    async fn ask<T: DeserializeOwned>(
+        url: String,
+        body: Option<String>,
+        cookies: bool,
+    ) -> Result<T, String> {
+        let answer = http_ask(&url, body, cookies)
             .await
             .map_err(|_| "can't reach the master server".to_string())?;
         let answer = js_sys::Array::from(&answer);
@@ -405,7 +460,7 @@ export async function http_ask(url, body) {
     }
 
     pub async fn get<T: DeserializeOwned>(master: &str, path: &str) -> Result<T, String> {
-        ask(format!("{master}{path}"), None).await
+        ask(format!("{master}{path}"), None, false).await
     }
 
     pub async fn post<T: DeserializeOwned>(
@@ -414,7 +469,18 @@ export async function http_ask(url, body) {
         body: &impl Serialize,
     ) -> Result<T, String> {
         let body = serde_json::to_string(body).expect("plain data");
-        ask(format!("{master}{path}"), Some(body)).await
+        ask(format!("{master}{path}"), Some(body), false).await
+    }
+
+    /// The same, as whoever's signed in on the website, which this game is
+    /// on.
+    pub async fn site_post<T: DeserializeOwned>(
+        master: &str,
+        path: &str,
+        body: &impl Serialize,
+    ) -> Result<T, String> {
+        let body = serde_json::to_string(body).expect("plain data");
+        ask(format!("{master}{path}"), Some(body), true).await
     }
 }
 

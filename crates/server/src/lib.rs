@@ -29,7 +29,7 @@ use superbrick_common::weather::{self, Weather};
 use superbrick_common::world::Brick;
 use superbrick_common::world::World;
 use superbrick_common::worldgen::realms::{self, Layer, Slab, slab};
-use superbrick_common::worldgen::{BOATS_SINCE, GEN_VERSION, SEA_LEVEL, WorldGen};
+use superbrick_common::worldgen::{GEN_VERSION, SEA_LEVEL, WorldGen};
 use superbrick_common::{compress, connect, kinetic};
 
 pub mod access;
@@ -225,22 +225,41 @@ struct SavedPlayer {
     kept: Option<Kept>,
 }
 
-/// `players.bin` starts with this; before, it was a bare list of
-/// (id, `Seen`).
-const PLAYERS_MAGIC: &[u8] = b"SBP2";
+/// How each file of the world's own starts: which file it is, and the
+/// version of its form. The number goes up when that changes, and the forms
+/// before it are still read.
+const PLAYERS_MAGIC: &[u8] = b"SBP1";
+const CLOCK_MAGIC: &[u8] = b"SBT1";
+const CONSTRUCTS_MAGIC: &[u8] = b"SBC1";
+const SIGNALS_MAGIC: &[u8] = b"SBS1";
 
-fn read_players(data: &[u8]) -> Result<Vec<SavedPlayer>, bitcode::Error> {
-    match data.strip_prefix(PLAYERS_MAGIC) {
-        Some(rest) => bitcode::decode(rest),
-        None => Ok(bitcode::decode::<Vec<(PlayerId, Seen)>>(data)?
-            .into_iter()
-            .map(|(id, seen)| SavedPlayer {
-                id,
-                seen,
-                kept: None,
-            })
-            .collect()),
-    }
+/// Read one of those files with `load`, which starts with `magic`. If it
+/// can't be read it's put aside, as another's saved in its place.
+fn read_saved<T: bitcode::DecodeOwned>(
+    saves: &mut Option<Box<dyn Saves>>,
+    name: &str,
+    magic: &[u8],
+    load: fn(&mut dyn Saves) -> std::io::Result<Option<Vec<u8>>>,
+) -> Option<T> {
+    let saves = saves.as_mut()?;
+    let data = match load(saves.as_mut()) {
+        Ok(data) => data?,
+        Err(err) => {
+            log::error!("reading {name}: {err}");
+            return None;
+        }
+    };
+    let read = match data.strip_prefix(magic) {
+        Some(rest) => bitcode::decode(rest).map_err(|e| e.to_string()),
+        None => Err("it's of another version".into()),
+    };
+    read.map_err(|err| {
+        log::error!("reading {name}: {err}");
+        if let Err(err) = saves.set_aside(&format!("unreadable.{name}"), &data) {
+            log::error!("keeping {name}: {err}");
+        }
+    })
+    .ok()
 }
 
 /// The world's clock as saved: how long it has run (ticks, which the
@@ -252,8 +271,6 @@ struct SavedClock {
     day_shift: f64,
     forced: Option<(Weather, u64)>,
 }
-
-const CLOCK_MAGIC: &[u8] = b"SBT1";
 
 /// A construct as saved: its bricks where they came loose (each's shape
 /// an index into the file's [`SavedConstructs::shapes`]), the point its
@@ -275,47 +292,9 @@ struct SavedConstruct {
     ropes: Vec<Mooring>,
 }
 
-/// How constructs were saved before ropes tied them to the world: read
-/// still.
-#[derive(bitcode::Encode, bitcode::Decode)]
-struct SavedConstructV5 {
-    id: u32,
-    bricks: Vec<WireBrick>,
-    centre: [i64; 3],
-    at: [f64; 3],
-    rot: [f64; 4],
-    rotor: Option<SavedRotor>,
-    cables: Vec<Cable>,
-    fills: Vec<([i64; 3], f32)>,
-}
-
-#[derive(bitcode::Encode, bitcode::Decode)]
-struct SavedConstructsV5 {
-    shapes: Vec<String>,
-    list: Vec<SavedConstructV5>,
-}
-
-/// How constructs were saved before batteries stored energy: read still.
-#[derive(bitcode::Encode, bitcode::Decode)]
-struct SavedConstructV4 {
-    id: u32,
-    bricks: Vec<WireBrick>,
-    centre: [i64; 3],
-    at: [f64; 3],
-    rot: [f64; 4],
-    rotor: Option<SavedRotor>,
-    cables: Vec<Cable>,
-}
-
-#[derive(bitcode::Encode, bitcode::Decode)]
-struct SavedConstructsV4 {
-    shapes: Vec<String>,
-    list: Vec<SavedConstructV4>,
-}
-
 /// `constructs.bin` after its header: shapes by name, so it survives
 /// shapes added to the registry.
-#[derive(bitcode::Encode, bitcode::Decode)]
+#[derive(Default, bitcode::Encode, bitcode::Decode)]
 struct SavedConstructs {
     shapes: Vec<String>,
     list: Vec<SavedConstruct>,
@@ -328,8 +307,7 @@ struct SavedConstructs {
 type SavedRotor = ([i64; 3], [i64; 3], u8, f64, f32);
 
 /// `signals.bin`: the light pipes lit, and how full each battery is (0
-/// to 1), after [`SIGNALS_MAGIC`]; before batteries stored energy, a bare
-/// list of the pipes.
+/// to 1).
 #[derive(Default, bitcode::Encode, bitcode::Decode)]
 struct SavedSignals {
     /// Pipes carrying a signal, at what level (percent).
@@ -337,216 +315,28 @@ struct SavedSignals {
     batteries: Vec<([i64; 3], f32)>,
 }
 
-const SIGNALS_MAGIC: &[u8] = b"SBS3";
-
-/// Saved signals; from before signals had levels, none.
-fn read_signals(data: &[u8]) -> Result<SavedSignals, bitcode::Error> {
-    match data.strip_prefix(SIGNALS_MAGIC) {
-        Some(rest) => bitcode::decode(rest),
-        None => Ok(SavedSignals::default()),
-    }
-}
-
-/// A brick as saved before bricks had settings.
-#[derive(Clone, Copy, bitcode::Encode, bitcode::Decode)]
-struct OldBrick {
-    shape: u16,
-    colour: u16,
-    pos: [i64; 3],
-    orient: u8,
-}
-
-impl OldBrick {
-    fn now(self) -> WireBrick {
-        WireBrick {
-            shape: self.shape,
-            colour: self.colour,
-            pos: self.pos,
-            orient: self.orient,
-            state: 0,
-        }
-    }
-}
-
-/// How constructs were saved before bricks had settings (shapes by
-/// name): read still.
-#[derive(bitcode::Encode, bitcode::Decode)]
-struct SavedConstructV3 {
-    id: u32,
-    bricks: Vec<OldBrick>,
-    centre: [i64; 3],
-    at: [f64; 3],
-    rot: [f64; 4],
-    rotor: Option<SavedRotor>,
-    cables: Vec<Cable>,
-}
-
-#[derive(bitcode::Encode, bitcode::Decode)]
-struct SavedConstructsV3 {
-    shapes: Vec<String>,
-    list: Vec<SavedConstructV3>,
-}
-
-/// How constructs were saved with turning structures, before cables and
-/// shape names (shapes by id): read still.
-#[derive(bitcode::Encode, bitcode::Decode)]
-struct SavedConstructV2 {
-    id: u32,
-    bricks: Vec<OldBrick>,
-    centre: [i64; 3],
-    at: [f64; 3],
-    rot: [f64; 4],
-    rotor: Option<SavedRotor>,
-}
-
-/// How constructs were saved before turning structures: read still.
-#[derive(bitcode::Encode, bitcode::Decode)]
-struct SavedConstructV1 {
-    id: u32,
-    bricks: Vec<OldBrick>,
-    centre: [i64; 3],
-    at: [f64; 3],
-    rot: [f64; 4],
-}
-
-/// The start of `constructs.bin`: since ropes tied them to the world, and
-/// before (with stored energy, with brick settings, with shape names, with
-/// turning structures); before that, it was a bare list of
-/// [`SavedConstructV1`].
-const CONSTRUCTS_MAGIC: &[u8] = b"SBC6";
-const CONSTRUCTS_MAGIC_V5: &[u8] = b"SBC5";
-const CONSTRUCTS_MAGIC_V4: &[u8] = b"SBC4";
-const CONSTRUCTS_MAGIC_V3: &[u8] = b"SBC3";
-const CONSTRUCTS_MAGIC_V2: &[u8] = b"SBC2";
-
-/// Constructs saved, and the berths whose boats were taken.
-type Constructs = (Vec<SavedConstruct>, Vec<(i64, i64)>);
-
-/// Read the constructs saved in `data`, in any form, with their bricks'
-/// shapes as `reg` numbers them (bricks of shapes it hasn't are dropped).
-fn read_constructs(data: &[u8], reg: &ShapeRegistry) -> Result<Constructs, bitcode::Error> {
-    let renumber = |list: &mut Vec<SavedConstruct>, id: &dyn Fn(u16) -> Option<u16>| {
-        for c in list {
-            for b in &mut c.bricks {
-                b.shape = id(b.shape).unwrap_or(u16::MAX);
-            }
-        }
-    };
-    // Bricks saved with their shapes' names: what's since been retired
-    // comes back as what took its place (a fluid has none on a construct).
-    let migrate = |list: &mut Vec<SavedConstruct>, shapes: &[String]| {
-        use superbrick_common::migrate::{Became, brick};
-        for b in list.iter_mut().flat_map(|c| &mut c.bricks) {
-            let name = shapes.get(b.shape as usize).map_or("", |s| s.as_str());
-            match brick(reg, name, superbrick_common::shape::Colour(b.colour)) {
-                Some(Became::Brick {
-                    shape,
-                    colour,
-                    state,
-                }) => {
-                    b.shape = shape.0;
-                    b.colour = colour.0;
-                    if b.state == 0 {
-                        b.state = state;
-                    }
+/// Give the bricks saved in `list` the shapes `reg` has for the names in
+/// `shapes`: what's since been retired comes back as what took its place, and
+/// what's gone gets none.
+fn migrate(list: &mut [SavedConstruct], shapes: &[String], reg: &ShapeRegistry) {
+    use superbrick_common::migrate::{Became, brick};
+    for b in list.iter_mut().flat_map(|c| &mut c.bricks) {
+        let name = shapes.get(b.shape as usize).map_or("", |s| s.as_str());
+        match brick(reg, name, superbrick_common::shape::Colour(b.colour)) {
+            Some(Became::Brick {
+                shape,
+                colour,
+                state,
+            }) => {
+                b.shape = shape.0;
+                b.colour = colour.0;
+                if b.state == 0 {
+                    b.state = state;
                 }
-                _ => b.shape = u16::MAX,
             }
+            _ => b.shape = u16::MAX,
         }
-    };
-    if let Some(rest) = data.strip_prefix(CONSTRUCTS_MAGIC) {
-        let saved: SavedConstructs = bitcode::decode(rest)?;
-        let mut list = saved.list;
-        migrate(&mut list, &saved.shapes);
-        return Ok((list, saved.taken));
     }
-    if let Some(rest) = data.strip_prefix(CONSTRUCTS_MAGIC_V5) {
-        let saved: SavedConstructsV5 = bitcode::decode(rest)?;
-        let mut list: Vec<SavedConstruct> = saved
-            .list
-            .into_iter()
-            .map(|c| SavedConstruct {
-                id: c.id,
-                bricks: c.bricks,
-                centre: c.centre,
-                at: c.at,
-                rot: c.rot,
-                rotor: c.rotor,
-                cables: c.cables,
-                fills: c.fills,
-                ropes: Vec::new(),
-            })
-            .collect();
-        migrate(&mut list, &saved.shapes);
-        return Ok((list, Vec::new()));
-    }
-    if let Some(rest) = data.strip_prefix(CONSTRUCTS_MAGIC_V4) {
-        let saved: SavedConstructsV4 = bitcode::decode(rest)?;
-        let mut list: Vec<SavedConstruct> = saved
-            .list
-            .into_iter()
-            .map(|c| SavedConstruct {
-                id: c.id,
-                bricks: c.bricks,
-                centre: c.centre,
-                at: c.at,
-                rot: c.rot,
-                rotor: c.rotor,
-                cables: c.cables,
-                fills: Vec::new(),
-                ropes: Vec::new(),
-            })
-            .collect();
-        migrate(&mut list, &saved.shapes);
-        return Ok((list, Vec::new()));
-    }
-    if let Some(rest) = data.strip_prefix(CONSTRUCTS_MAGIC_V3) {
-        let saved: SavedConstructsV3 = bitcode::decode(rest)?;
-        let mut list: Vec<SavedConstruct> = saved
-            .list
-            .into_iter()
-            .map(|c| SavedConstruct {
-                id: c.id,
-                bricks: c.bricks.into_iter().map(|b| b.now()).collect(),
-                centre: c.centre,
-                at: c.at,
-                rot: c.rot,
-                rotor: c.rotor,
-                cables: c.cables,
-                fills: Vec::new(),
-                ropes: Vec::new(),
-            })
-            .collect();
-        migrate(&mut list, &saved.shapes);
-        return Ok((list, Vec::new()));
-    }
-    let old = |id, bricks: Vec<OldBrick>, centre, at, rot, rotor| SavedConstruct {
-        id,
-        bricks: bricks.into_iter().map(OldBrick::now).collect(),
-        centre,
-        at,
-        rot,
-        rotor,
-        cables: Vec::new(),
-        fills: Vec::new(),
-        ropes: Vec::new(),
-    };
-    if let Some(rest) = data.strip_prefix(CONSTRUCTS_MAGIC_V2) {
-        let list = bitcode::decode::<Vec<SavedConstructV2>>(rest)?
-            .into_iter()
-            .map(|s| old(s.id, s.bricks, s.centre, s.at, s.rot, s.rotor))
-            .collect();
-        return Ok((list, Vec::new()));
-    }
-    let mut list: Vec<SavedConstruct> = bitcode::decode::<Vec<SavedConstructV1>>(data)?
-        .into_iter()
-        .map(|s| old(s.id, s.bricks, s.centre, s.at, s.rot, None))
-        .collect();
-    // Propellers, the rotor and the turntable came in among the shapes
-    // with turning structures, before the wire connector.
-    let added = reg.by_name("propeller").map_or(u16::MAX, |s| s.0);
-    renumber(&mut list, &|i| Some(if i >= added { i + 3 } else { i }));
-    Ok((list, Vec::new()))
 }
 
 /// How a vehicle's `machine` drives its wheels and propellers now, from
@@ -844,46 +634,22 @@ pub struct Server {
     berths: berths::Berths,
     /// What of the world the physics has.
     mirrored: Mirrored,
-    /// Sections saved by generators from before those were constructs.
-    before_boats: HashSet<SectionPos>,
 }
 
 impl Server {
     pub fn new(seed: u64, mut saves: Option<Box<dyn Saves>>) -> Self {
         let reg = ShapeRegistry::builtin();
-        let players: HashMap<PlayerId, (Seen, Option<Kept>)> =
-            match saves.as_mut().map(|s| s.load_players()) {
-                Some(Ok(Some(data))) => read_players(&data)
-                    .map(|v| v.into_iter().map(|p| (p.id, (p.seen, p.kept))).collect())
-                    .unwrap_or_else(|err| {
-                        log::error!("reading players: {err}");
-                        HashMap::new()
-                    }),
-                Some(Err(err)) => {
-                    log::error!("reading players: {err}");
-                    HashMap::new()
-                }
-                _ => HashMap::new(),
-            };
-        let seen = players.iter().map(|(&id, &(s, _))| (id, s)).collect();
+        let players: Vec<SavedPlayer> = read_saved(&mut saves, PLAYERS_FILE, PLAYERS_MAGIC, |s| {
+            s.load_players()
+        })
+        .unwrap_or_default();
+        let seen = players.iter().map(|p| (p.id, p.seen)).collect();
         let kept = players
             .into_iter()
-            .filter_map(|(id, (_, k))| Some((id, k?)))
+            .filter_map(|p| Some((p.id, p.kept?)))
             .collect();
-        let clock = match saves.as_mut().map(|s| s.load_clock()) {
-            Some(Ok(Some(data))) => data
-                .strip_prefix(CLOCK_MAGIC)
-                .and_then(|rest| bitcode::decode::<SavedClock>(rest).ok())
-                .or_else(|| {
-                    log::error!("reading the clock: not one");
-                    None
-                }),
-            Some(Err(err)) => {
-                log::error!("reading the clock: {err}");
-                None
-            }
-            _ => None,
-        };
+        let clock: Option<SavedClock> =
+            read_saved(&mut saves, CLOCK_FILE, CLOCK_MAGIC, |s| s.load_clock());
         let pets = match saves.as_mut().map(|s| s.load_pets()) {
             Some(Err(err)) => {
                 log::error!("reading pets: {err}");
@@ -892,28 +658,17 @@ impl Server {
             Some(Ok(pets)) => pets,
             None => None,
         };
-        let (saved, taken) = match saves.as_mut().map(|s| s.load_constructs()) {
-            Some(Ok(Some(data))) => read_constructs(&data, &reg).unwrap_or_else(|err| {
-                log::error!("reading constructs: {err}");
-                Constructs::default()
-            }),
-            Some(Err(err)) => {
-                log::error!("reading constructs: {err}");
-                Constructs::default()
-            }
-            _ => Constructs::default(),
-        };
-        let signals = match saves.as_mut().map(|s| s.load_signals()) {
-            Some(Ok(Some(data))) => read_signals(&data).unwrap_or_else(|err| {
-                log::error!("reading signals: {err}");
-                SavedSignals::default()
-            }),
-            Some(Err(err)) => {
-                log::error!("reading signals: {err}");
-                SavedSignals::default()
-            }
-            _ => SavedSignals::default(),
-        };
+        let mut constructs: SavedConstructs =
+            read_saved(&mut saves, CONSTRUCTS_FILE, CONSTRUCTS_MAGIC, |s| {
+                s.load_constructs()
+            })
+            .unwrap_or_default();
+        migrate(&mut constructs.list, &constructs.shapes, &reg);
+        let (saved, taken) = (constructs.list, constructs.taken);
+        let signals: SavedSignals = read_saved(&mut saves, SIGNALS_FILE, SIGNALS_MAGIC, |s| {
+            s.load_signals()
+        })
+        .unwrap_or_default();
         let lit_pipes: HashMap<I64Vec3, i8> = signals
             .pipes
             .into_iter()
@@ -1020,7 +775,6 @@ impl Server {
             fauna: fauna::Fauna::new(seed, pets),
             changes: HashMap::new(),
             berths: berths::Berths::new(taken),
-            before_boats: HashSet::new(),
             mirrored: Mirrored::default(),
         }
     }
@@ -2929,12 +2683,7 @@ impl Server {
             .map_err(|e| e.to_string())
             .and_then(|raw| encode::decode(&raw, &self.reg).map_err(|e| e.to_string()));
         match decoded {
-            Ok((section, meta)) => {
-                if meta.gen_version < BOATS_SINCE {
-                    self.before_boats.insert(pos);
-                }
-                Some(section)
-            }
+            Ok((section, _)) => Some(section),
             Err(err) => {
                 log::error!("decoding saved section {:?}: {err}", pos.0);
                 // The generator's takes its place, and may be saved over

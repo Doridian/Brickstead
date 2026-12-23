@@ -27,11 +27,9 @@ for size in 16 32 48 128 256 512; do icon "$size"; done
 
 echo "== browser"
 web/build.sh
-mkdir "$work/web"
-cp -r web/{index.html,icon.svg,main.js,worker.js,pkg} "$work/web/"
-fill $here/download.html > "$work/web/download.html"
+web/pack.sh "$work/web"
 # Beside each file, for the server to send instead.
-find "$work/web" -type f -size +1k -exec brotli --best --keep {} +
+find "$work/web" -type f ! -name '*.webp' -size +1k -exec brotli --best --keep {} +
 pack "$work/web" "$out/superbrick-web-$version.tar.xz"
 
 echo "== servers"
