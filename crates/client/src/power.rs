@@ -198,16 +198,14 @@ impl Power {
             }
         }
         let (lamps, levels, looks) = (&self.lamps, &self.levels, &self.looks);
-        let drawn = recolour(
-            &self.roles,
-            reg,
-            pos,
-            section,
-            &|p| lamps.contains(&p),
-            &self.pipes,
-            &|p| levels.get(&p).copied(),
-            &|p| looks.get(&p).copied(),
-        );
+        let said = Said {
+            roles: &self.roles,
+            lamp: &|p| lamps.contains(&p),
+            pipes: &self.pipes,
+            level: &|p| levels.get(&p).copied(),
+            look: &|p| looks.get(&p).copied(),
+        };
+        let drawn = said.recolour(reg, pos, section);
         self.drawn
             .insert(pos, (seen, Some((self.changes, drawn.clone()))));
         drawn
@@ -221,70 +219,78 @@ fn looks(reg: &ShapeRegistry, b: &SectionBrick) -> bool {
         .is_some_and(|p| !p.looks.is_empty())
 }
 
-/// Section `pos` recoloured for drawing: its lamps lit if `lamp` says so
-/// (by brick position), its pipes and fibres lit at their level in
-/// `pipes` (a fibre by its first end), its batteries as full as `level`
-/// says, its logic parts looking as `look` says (`PartLook`; at rest if
-/// it says nothing).
-#[allow(clippy::too_many_arguments)]
-pub fn recolour(
-    roles: &Roles,
-    reg: &ShapeRegistry,
-    pos: SectionPos,
-    section: &Arc<Section>,
-    lamp: &dyn Fn(I64Vec3) -> bool,
-    pipes: &Map<I64Vec3, i8>,
-    level: &dyn Fn(I64Vec3) -> Option<u8>,
-    look: &dyn Fn(I64Vec3) -> Option<u32>,
-) -> Arc<Section> {
-    let origin = pos.origin();
-    let recolour: Vec<_> = section
-        .iter()
-        .filter_map(|(slot, b)| {
-            let at = origin + b.pos.get().as_i64vec3();
-            if looks(reg, &b) {
-                let l = look(at)?;
-                return Some((slot, b, colour::LOOKED, l));
-            }
-            let c = match roles.of(&b) {
-                Some(Role::Fiber) => colour::fiber(pipes.get(&at).copied().unwrap_or(0)),
-                Some(Role::Lamp) if !lamp(at) => colour::LAMP_OFF,
-                Some(Role::Battery(_)) => Colour(colour::BATTERY_0.0 + level(at)? as u16),
-                _ => return None,
-            };
-            Some((slot, b, c, b.state))
-        })
-        .collect();
-    let fibres: Vec<_> = section
-        .cables()
-        .iter()
-        .filter(|c| c.kind == CableKind::Fiber)
-        .map(|c| {
-            let colour = colour::fiber(
-                pipes
-                    .get(&(origin + c.a.as_i64vec3()))
-                    .copied()
-                    .unwrap_or(0),
-            );
-            (*c, LocalCable { colour, ..*c })
-        })
-        .filter(|(c, d)| c != d)
-        .collect();
-    if recolour.is_empty() && fibres.is_empty() {
-        return section.clone();
+/// What the server said of the parts there are, for drawing them so.
+pub struct Said<'a> {
+    pub roles: &'a Roles,
+    /// Whether the lamp at a brick position is lit.
+    pub lamp: &'a dyn Fn(I64Vec3) -> bool,
+    /// The levels of lit pipes and fibres (a fibre by its first end).
+    pub pipes: &'a Map<I64Vec3, i8>,
+    /// How full a battery is.
+    pub level: &'a dyn Fn(I64Vec3) -> Option<u8>,
+    /// How a logic part looks (`PartLook`; at rest if it says nothing).
+    pub look: &'a dyn Fn(I64Vec3) -> Option<u32>,
+}
+
+impl Said<'_> {
+    /// Section `pos` recoloured for drawing.
+    pub fn recolour(
+        &self,
+        reg: &ShapeRegistry,
+        pos: SectionPos,
+        section: &Arc<Section>,
+    ) -> Arc<Section> {
+        let origin = pos.origin();
+        let recolour: Vec<_> = section
+            .iter()
+            .filter_map(|(slot, b)| {
+                let at = origin + b.pos.get().as_i64vec3();
+                if looks(reg, &b) {
+                    let l = (self.look)(at)?;
+                    return Some((slot, b, colour::LOOKED, l));
+                }
+                let c = match self.roles.of(&b) {
+                    Some(Role::Fiber) => colour::fiber(self.pipes.get(&at).copied().unwrap_or(0)),
+                    Some(Role::Lamp) if !(self.lamp)(at) => colour::LAMP_OFF,
+                    Some(Role::Battery(_)) => {
+                        Colour(colour::BATTERY_0.0 + (self.level)(at)? as u16)
+                    }
+                    _ => return None,
+                };
+                Some((slot, b, c, b.state))
+            })
+            .collect();
+        let fibres: Vec<_> = section
+            .cables()
+            .iter()
+            .filter(|c| c.kind == CableKind::Fiber)
+            .map(|c| {
+                let colour = colour::fiber(
+                    self.pipes
+                        .get(&(origin + c.a.as_i64vec3()))
+                        .copied()
+                        .unwrap_or(0),
+                );
+                (*c, LocalCable { colour, ..*c })
+            })
+            .filter(|(c, d)| c != d)
+            .collect();
+        if recolour.is_empty() && fibres.is_empty() {
+            return section.clone();
+        }
+        let mut copy = (**section).clone();
+        for (old, new) in fibres {
+            copy.remove_cable(&old);
+            copy.add_cable(new);
+        }
+        for (slot, b, c, state) in recolour {
+            copy.remove(reg, slot);
+            let mut kind = b.kind;
+            kind.colour = c;
+            copy.insert(reg, SectionBrick { kind, state, ..b });
+        }
+        Arc::new(copy)
     }
-    let mut copy = (**section).clone();
-    for (old, new) in fibres {
-        copy.remove_cable(&old);
-        copy.add_cable(new);
-    }
-    for (slot, b, c, state) in recolour {
-        copy.remove(reg, slot);
-        let mut kind = b.kind;
-        kind.colour = c;
-        copy.insert(reg, SectionBrick { kind, state, ..b });
-    }
-    Arc::new(copy)
 }
 
 #[cfg(test)]

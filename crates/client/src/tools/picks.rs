@@ -277,39 +277,8 @@ impl Gear {
         dt: f64,
     ) -> bool {
         let gripping = self.right || self.left || self.latched;
-        if self.climb.is_none() {
-            let pressed = self.pressed != [false; 2];
-            let into = (gripping && self.rest == 0.0)
-                .then(|| reach(t, body, wants.level()))
-                .flatten();
-            let Some(into) = into else {
-                if pressed {
-                    // At the air.
-                    self.hands.strike(0);
-                    self.hands.strike(1);
-                    self.sounds.push((Sound::Swing, 0.5));
-                }
-                return false;
-            };
-            if body.on_ground
-                && let Some(c) = slippery(t, &body.at, into, tool)
-            {
-                // It only glances off. They stay standing.
-                if pressed {
-                    (0..2).for_each(|k| self.hands.strike(k));
-                    self.sounds.push((Sound::Glance, 0.8));
-                    self.explain(tool, c);
-                }
-                return false;
-            }
-            let c = Climb::new(t, body, into, tool);
-            for k in 0..2 {
-                self.hands.strike(k);
-                self.bite(t, c.tips[k], c.into, 1.0);
-            }
-            self.climb = Some(c);
-            self.momentum = DVec3::ZERO;
-            body.fall = 0.0;
+        if self.climb.is_none() && self.take_hold(t, body, wants, tool).is_none() {
+            return false;
         }
         let Some(mut c) = self.climb.take() else {
             return false;
@@ -414,40 +383,8 @@ impl Gear {
         if !good {
             want = want.with_y(want.y.min(0.0)) * SLIPPING - DVec3::Y * SLIP;
         }
-        // Hand over hand: a pull, then a moment while the other reaches.
         let moving = side != 0.0 || up != 0.0;
-        let rate = if wants.sprint { HURRY } else { 1.0 } / REACHES;
-        if moving || c.phase > 0.0 {
-            c.phase += dt * rate;
-        }
-        let pull = (std::f64::consts::PI * c.phase.min(1.0)).sin().powi(2);
-        if c.phase >= 1.0 {
-            c.phase = if moving { c.phase - 1.0 } else { 0.0 };
-            // (Not where there's no getting any further.)
-            if moving && c.gone > 5.0 {
-                c.gone = 0.0;
-                c.hand = 1 - c.hand;
-                c.tips[c.hand] = c.dig(t, &body.at, c.hand);
-                self.hands.strike(c.hand);
-                self.bite(t, c.tips[c.hand], c.into, 0.7);
-            }
-        }
-        // Resting, they get both picks up level again, one after the other.
-        c.idle = if moving || c.slide > 0.0 {
-            0.0
-        } else {
-            c.idle + dt
-        };
-        if c.idle > REACHES && good {
-            c.idle = 0.0;
-            let low = |c: &Climb, k: usize| c.dig(t, &body.at, k).distance(c.tips[k]) > 8.0;
-            if let Some(k) = [1 - c.hand, c.hand].into_iter().find(|&k| low(&c, k)) {
-                c.hand = k;
-                c.tips[k] = c.dig(t, &body.at, k);
-                self.hands.strike(k);
-                self.bite(t, c.tips[k], c.into, 0.5);
-            }
-        }
+        let pull = self.hand_over_hand(t, &body.at, &mut c, (moving, good, wants.sprint), dt);
         want *= 0.45 + 1.1 * pull;
         ease(&mut c.velocity, want, 18.0, dt);
         if !moving && good && c.velocity.length_squared() < 0.25 {
@@ -508,23 +445,9 @@ impl Gear {
             }
         }
 
-        // Round a corner: into the one that's in the way, or out round the
-        // end of the wall. Where right and left go on the same way.
-        let across = right * side;
-        if side != 0.0 && c.slide == 0.0 && gone.dot(across) < side.abs() * ACROSS * dt * 0.02 {
-            let axis = if right.x != 0.0 { 0 } else { 2 };
-            let way = right * side.signum();
-            let next = if stopped[axis] { way } else { -way };
-            let zone = before(&body.at, next, -LIP, HOLD, CORNER, 0.0, 0.0);
-            if c.velocity.dot(way) > ACROSS * 0.2 && wall(t, &body.at, next, &zone).is_some() {
-                if wants.look.dot(c.into) > 0.5 {
-                    // To the right is less yaw.
-                    self.turn = c.into.cross(next).y * std::f64::consts::FRAC_PI_2;
-                }
-                c.velocity = c.into * if stopped[axis] { 0.0 } else { ACROSS * 0.3 };
-                c.into = next;
-                (c.phase, c.inward) = (0.0, 0.0);
-            }
+        if side != 0.0 && c.slide == 0.0 && gone.dot(right * side) < side.abs() * ACROSS * dt * 0.02
+        {
+            self.round_corner(t, &body.at, &mut c, wants, side, stopped);
         }
 
         // Down on the ground again: standing on it.
@@ -535,17 +458,122 @@ impl Gear {
             return false;
         }
 
-        // The view leans to the hand that reaches.
-        let lean = if moving {
-            let k = if c.hand == 0 { 1.0 } else { -1.0 };
-            right * k * 1.2 * pull - DVec3::Y * 0.8 * (1.0 - pull)
-        } else {
-            DVec3::ZERO
-        };
+        let lean = leaning(right, c.hand, moving, pull);
         ease(&mut self.sway, lean - c.into * BACK, 9.0, dt);
         (body.fall, body.on_ground) = (0.0, false);
         self.climb = Some(c);
         true
+    }
+
+    /// Strike the wall and hang by it, if there's one in reach that takes
+    /// `tool`.
+    fn take_hold(&mut self, t: &Terrain, body: &mut Body, wants: &Wants, tool: Tool) -> Option<()> {
+        let gripping = self.right || self.left || self.latched;
+        let pressed = self.pressed != [false; 2];
+        let into = (gripping && self.rest == 0.0)
+            .then(|| reach(t, body, wants.level()))
+            .flatten();
+        let Some(into) = into else {
+            if pressed {
+                // At the air.
+                self.hands.strike(0);
+                self.hands.strike(1);
+                self.sounds.push((Sound::Swing, 0.5));
+            }
+            return None;
+        };
+        if body.on_ground
+            && let Some(c) = slippery(t, &body.at, into, tool)
+        {
+            // It only glances off. They stay standing.
+            if pressed {
+                (0..2).for_each(|k| self.hands.strike(k));
+                self.sounds.push((Sound::Glance, 0.8));
+                self.explain(tool, c);
+            }
+            return None;
+        }
+        let c = Climb::new(t, body, into, tool);
+        for k in 0..2 {
+            self.hands.strike(k);
+            self.bite(t, c.tips[k], c.into, 1.0);
+        }
+        self.climb = Some(c);
+        self.momentum = DVec3::ZERO;
+        body.fall = 0.0;
+        Some(())
+    }
+
+    /// Hand over hand: a pull, then a moment while the other reaches. How
+    /// much of a pull it is now.
+    fn hand_over_hand(
+        &mut self,
+        t: &Terrain,
+        at: &Aabb,
+        c: &mut Climb,
+        (moving, good, sprint): (bool, bool, bool),
+        dt: f64,
+    ) -> f64 {
+        let rate = if sprint { HURRY } else { 1.0 } / REACHES;
+        if moving || c.phase > 0.0 {
+            c.phase += dt * rate;
+        }
+        let pull = (std::f64::consts::PI * c.phase.min(1.0)).sin().powi(2);
+        if c.phase >= 1.0 {
+            c.phase = if moving { c.phase - 1.0 } else { 0.0 };
+            // (Not where there's no getting any further.)
+            if moving && c.gone > 5.0 {
+                c.gone = 0.0;
+                c.hand = 1 - c.hand;
+                c.tips[c.hand] = c.dig(t, at, c.hand);
+                self.hands.strike(c.hand);
+                self.bite(t, c.tips[c.hand], c.into, 0.7);
+            }
+        }
+        // Resting, they get both picks up level again, one after the other.
+        c.idle = if moving || c.slide > 0.0 {
+            0.0
+        } else {
+            c.idle + dt
+        };
+        if c.idle > REACHES && good {
+            c.idle = 0.0;
+            let low = |c: &Climb, k: usize| c.dig(t, at, k).distance(c.tips[k]) > 8.0;
+            if let Some(k) = [1 - c.hand, c.hand].into_iter().find(|&k| low(c, k)) {
+                c.hand = k;
+                c.tips[k] = c.dig(t, at, k);
+                self.hands.strike(k);
+                self.bite(t, c.tips[k], c.into, 0.5);
+            }
+        }
+        pull
+    }
+
+    /// Round a corner: into the one that's in the way, or out round the end
+    /// of the wall. Where right and left go on the same way.
+    fn round_corner(
+        &mut self,
+        t: &Terrain,
+        at: &Aabb,
+        c: &mut Climb,
+        wants: &Wants,
+        side: f64,
+        stopped: [bool; 3],
+    ) {
+        let right = c.right();
+        let axis = if right.x != 0.0 { 0 } else { 2 };
+        let way = right * side.signum();
+        let next = if stopped[axis] { way } else { -way };
+        let zone = before(at, next, -LIP, HOLD, CORNER, 0.0, 0.0);
+        if c.velocity.dot(way) > ACROSS * 0.2 && wall(t, at, next, &zone).is_some() {
+            if wants.look.dot(c.into) > 0.5 {
+                // To the right is less yaw.
+                self.turn = c.into.cross(next).y * std::f64::consts::FRAC_PI_2;
+            }
+            c.velocity = c.into * if stopped[axis] { 0.0 } else { ACROSS * 0.3 };
+            c.into = next;
+            (c.phase, c.inward) = (0.0, 0.0);
+        }
     }
 
     /// A pick strikes the wall at `tip`: its sound, and what flies off.
@@ -573,5 +601,16 @@ impl Gear {
         {
             self.chips.push((tip - into, colour));
         }
+    }
+}
+
+/// How far the view leans to the hand that reaches, `pull` of the way;
+/// `right` is along the wall.
+fn leaning(right: DVec3, hand: usize, moving: bool, pull: f64) -> DVec3 {
+    if moving {
+        let k = if hand == 0 { 1.0 } else { -1.0 };
+        right * k * 1.2 * pull - DVec3::Y * 0.8 * (1.0 - pull)
+    } else {
+        DVec3::ZERO
     }
 }

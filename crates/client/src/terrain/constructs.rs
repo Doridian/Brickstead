@@ -127,26 +127,18 @@ impl Terrain {
             return;
         };
         let reg = &self.ctx.reg;
+        let full = superbrick_common::power::GAUGE;
+        let said = crate::power::Said {
+            roles: self.power.roles(),
+            lamp: &|_| true,
+            pipes: &c.lit,
+            level: &|p| Some(c.levels.get(&p).copied().unwrap_or(full)),
+            look: &|p| c.looks.get(&p).copied(),
+        };
         let mut drawn = World::new();
         for (pos, _) in c.world.sections() {
             let section = c.world.section_arc(pos).expect("listed");
-            let section = crate::power::recolour(
-                self.power.roles(),
-                reg,
-                pos,
-                section,
-                &|_| true,
-                &c.lit,
-                &|p| {
-                    Some(
-                        c.levels
-                            .get(&p)
-                            .copied()
-                            .unwrap_or(superbrick_common::power::GAUGE),
-                    )
-                },
-                &|p| c.looks.get(&p).copied(),
-            );
+            let section = said.recolour(reg, pos, section);
             drawn.insert_section(pos, section);
         }
         let sections: Vec<SectionPos> = drawn.sections().map(|(pos, _)| pos).collect();
