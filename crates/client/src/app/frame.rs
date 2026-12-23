@@ -111,8 +111,13 @@ impl App {
         }
         self.say_reports();
         self.show_title(now);
-        self.times
-            .end(self.session.terrain().map(|t| t.job_times()));
+        if let Some(said) = self.times.end() {
+            log::info!("frames: {said}");
+            let jobs = self.session.terrain().and_then(|t| t.job_times().tell());
+            if let Some(jobs) = jobs {
+                log::info!("  jobs: {jobs}");
+            }
+        }
         exit
     }
 

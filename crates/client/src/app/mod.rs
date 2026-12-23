@@ -165,7 +165,7 @@ struct App {
     /// What the server was last told the player keeps (`Kept`), and when.
     kept_sent: Option<(superbrick_common::protocol::Kept, Instant)>,
     dev: dev::Dev,
-    times: crate::times::Frames,
+    times: superbrick_common::times::Steps,
     report_said: report::Said,
     /// Whether there's been anything to see yet.
     #[cfg(target_arch = "wasm32")]

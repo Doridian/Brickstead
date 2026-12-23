@@ -40,7 +40,10 @@ pub fn run() -> anyhow::Result<()> {
         audio: crate::sound::Audio::new(dev.muted),
         menu: start_menu(session.is_playing()),
         dev,
-        times: crate::times::Frames::new(),
+        times: superbrick_common::times::Steps::new(
+            "SUPERBRICK_FRAME_TIMES",
+            web_time::Duration::from_secs(1),
+        ),
         report_said: Default::default(),
         #[cfg(target_arch = "wasm32")]
         shown: false,

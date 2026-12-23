@@ -88,6 +88,10 @@ pub struct Physics {
     pub blows: Vec<Blow>,
 }
 
+/// How far off a player's patch of waves (units) something that moves has
+/// it run: it's surveyed by the time that's there.
+const WAVES_BEYOND: i64 = 1000;
+
 /// Yards with less to step than this between them (`Yard::weight`) aren't
 /// worth waking other threads for.
 const WORTH_SHARING: usize = 60;
@@ -162,9 +166,21 @@ impl Physics {
     /// they are), surveying the water of `world` for them; drop those of
     /// players gone.
     pub fn follow(&mut self, world: &World, players: &[(u32, DVec3)]) {
-        self.around
-            .waves
-            .retain(|(id, _)| players.iter().any(|p| p.0 == *id));
+        // (A patch costs a good 0.1 ms a tick, so there's one only where
+        // something could float on it.)
+        let moving: Vec<DVec3> = (self.yards.values())
+            .filter(|y| y.is_awake(&self.around))
+            .flat_map(|y| y.bodies.values().filter(|b| !b.held).map(move |b| (y, b)))
+            .map(|(y, b)| units::from_r(y.rapier.bodies[b.handle].center_of_mass()))
+            .collect();
+        let far = (waves::SIDE as i64 * waves::CELL / 2 + WAVES_BEYOND) as f64;
+        let near = |at: DVec3| {
+            let by = |b: &DVec3| (b.x - at.x).abs() < far && (b.z - at.z).abs() < far;
+            moving.iter().any(by)
+        };
+        let players = players.iter().filter(|p| near(p.1));
+        let kept: Vec<u32> = players.clone().map(|p| p.0).collect();
+        self.around.waves.retain(|(id, _)| kept.contains(id));
         for &(id, at) in players {
             let k = match self.around.waves.iter().position(|w| w.0 == id) {
                 Some(k) => k,

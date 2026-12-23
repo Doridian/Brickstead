@@ -362,7 +362,9 @@ impl Server {
         self.tell_life(i);
         let weather = self.weather();
         self.clients[i].send(weather);
-        let all = |set: &HashSet<I64Vec3>| set.iter().map(|p| p.to_array()).collect();
+        let all = |set: &superbrick_common::quick::Set<I64Vec3>| {
+            set.iter().map(|p| p.to_array()).collect()
+        };
         let lit = ServerMsg::Lit {
             reset: true,
             lamps_on: all(self.grid.lit_lamps()),

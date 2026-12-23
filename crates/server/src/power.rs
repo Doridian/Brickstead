@@ -12,7 +12,6 @@ impl Server {
     /// Look at a few more sections for their electrical parts, and tell
     /// everyone what went on or off.
     pub(crate) fn power(&mut self) {
-        self.take_ahead();
         let most = (self.ahead.as_ref()).map_or(usize::MAX, |a| {
             a.room().saturating_sub(ahead::KEPT_FOR_WHOLE)
         });

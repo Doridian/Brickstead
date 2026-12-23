@@ -7,13 +7,14 @@
 //! applies edits to its own copy of the world, tells every client that
 //! has the section, and saves modified sections to region files.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use glam::{DVec3, I64Vec3};
 use superbrick_common::lattice::{SECTION_SIZE, SectionPos};
 use superbrick_common::layer::Slab;
 use superbrick_common::protocol::{self, Kept, PlayerId};
+use superbrick_common::quick::{Map, Set};
 use superbrick_common::rules::Rules;
 use superbrick_common::shape::ShapeRegistry;
 use superbrick_common::weather::Forced;
@@ -124,18 +125,19 @@ pub struct Server {
     saves: Option<Box<dyn Saves>>,
     clients: Vec<Client>,
     /// Column bounds cache, (lo, hi) in sections.
-    columns: HashMap<Slab, (i32, i32)>,
+    columns: Map<Slab, (i32, i32)>,
     /// The lowest and highest sections changed in each slab, cached.
-    built: HashMap<Slab, Option<(i32, i32)>>,
+    built: Map<Slab, Option<(i32, i32)>>,
     /// The server's copy of the sections edits have needed so far.
     world: World,
     /// Sections in `world` (it only stores non-empty ones).
-    loaded: HashSet<SectionPos>,
+    loaded: Set<SectionPos>,
     /// Sections that differ from what the generator makes.
-    modified: HashSet<SectionPos>,
+    modified: Set<SectionPos>,
     /// Modified sections not saved since their last change.
-    unsaved: HashSet<SectionPos>,
+    unsaved: Set<SectionPos>,
     ticks: u64,
+    times: superbrick_common::times::Steps,
     next_id: u32,
     /// Falling bodies of bricks, until they land.
     constructs: Vec<Construct>,
@@ -157,7 +159,7 @@ pub struct Server {
     seen_unsaved: bool,
     /// Turntables that couldn't turn what's on them, and when to look
     /// again (a tick).
-    stuck: HashMap<I64Vec3, u64>,
+    stuck: Map<I64Vec3, u64>,
     /// Who may join, and who's an op.
     pub access: Access,
     pub max_players: usize,
@@ -169,7 +171,7 @@ pub struct Server {
     /// The animals about.
     pub fauna: fauna::Fauna,
     /// How often each slab has changed, for the animals' map of it.
-    changes: HashMap<Slab, u32>,
+    changes: Map<Slab, u32>,
     /// The boats at jetties.
     berths: berths::Berths,
 }
@@ -209,12 +211,12 @@ impl Server {
             s.load_signals()
         })
         .unwrap_or_default();
-        let lit_pipes: HashMap<I64Vec3, i8> = signals
+        let lit_pipes: Map<I64Vec3, i8> = signals
             .pipes
             .into_iter()
             .map(|(p, l)| (I64Vec3::from_array(p), l))
             .collect();
-        let fills: HashMap<I64Vec3, f32> = signals
+        let fills: Map<I64Vec3, f32> = signals
             .batteries
             .into_iter()
             .map(|(p, f)| (I64Vec3::from_array(p), f))
@@ -283,7 +285,7 @@ impl Server {
             seen,
             kept,
             seen_unsaved: false,
-            stuck: HashMap::new(),
+            stuck: Map::default(),
             seed,
             has_rules: rules.is_some(),
             rules: rules.unwrap_or_default(),
@@ -292,13 +294,17 @@ impl Server {
             reg,
             saves,
             clients: Vec::new(),
-            columns: HashMap::new(),
-            built: HashMap::new(),
+            columns: Map::default(),
+            built: Map::default(),
             world: World::new(),
-            loaded: HashSet::new(),
-            modified: HashSet::new(),
-            unsaved: HashSet::new(),
+            loaded: Set::default(),
+            modified: Set::default(),
+            unsaved: Set::default(),
             ticks: clock.map_or(0, |c| c.ticks),
+            times: superbrick_common::times::Steps::new(
+                "SUPERBRICK_TICK_TIMES",
+                std::time::Duration::from_secs(10),
+            ),
             day_shift: clock.map_or(0.0, |c| c.day_shift),
             forced: clock
                 .and_then(|c| c.forced)
@@ -315,7 +321,7 @@ impl Server {
             lookups: Vec::new(),
             ahead: None,
             fauna: fauna::Fauna::new(seed, pets),
-            changes: HashMap::new(),
+            changes: Map::default(),
             berths: berths::Berths::new(taken),
         }
     }
@@ -333,7 +339,11 @@ impl Server {
 
     pub fn tick(&mut self) {
         self.ticks += 1;
+        self.times.start();
+        self.take_ahead();
+        self.times.done("terrain");
         self.power();
+        self.times.done("power");
         if self.forced.is_some_and(|(_, until)| self.ticks >= until) {
             self.forced = None;
             self.send_weather();
@@ -357,9 +367,11 @@ impl Server {
                 }
             }
         }
+        self.times.done("messages");
         for i in 0..self.clients.len() {
             self.stream(i);
         }
+        self.times.done("streaming");
         let gone: Vec<u32> = self
             .clients
             .iter()
@@ -375,21 +387,32 @@ impl Server {
         if self.ticks.is_multiple_of(berths::INTERVAL) {
             self.tend_berths();
         }
+        self.times.done("players");
         self.turn_rotors();
         if self.ticks.is_multiple_of(grid::GATE_TICKS) {
             self.run_machines();
         }
+        self.times.done("machines");
         self.step_constructs();
         self.clear_crumbs();
+        self.times.done("constructs");
         self.taps();
         self.flow();
+        self.times.done("water");
         if self.ticks.is_multiple_of(PLAYERS_INTERVAL) {
             self.send_players();
         }
+        self.times.done("telling where");
         self.animals();
+        self.times.done("animals");
         if self.ticks.is_multiple_of(SAVE_INTERVAL) {
             self.save();
+            self.times.done("saving");
             self.unload_far();
+            self.times.done("unloading");
+        }
+        if let Some(said) = self.times.end() {
+            log::info!("ticks: {said}");
         }
     }
 }

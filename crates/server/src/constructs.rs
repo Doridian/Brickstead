@@ -283,6 +283,7 @@ impl Server {
             }
         }
         self.blow();
+        self.times.done("wind");
         self.physics
             .set_sea(self.seed, self.weather_secs(), self.forced.map(|f| f.0));
         let Some(near) = self.physics.arrange() else {
@@ -298,9 +299,12 @@ impl Server {
             .iter()
             .filter_map(|c| c.pos.map(|p| (c.id, p)))
             .collect();
+        self.times.done("rooms");
         self.physics.follow(&self.world, &players);
         self.physics.minds_blows = self.rules.survival() || self.rules.breaking;
+        self.times.done("waves");
         self.physics.step(&self.world);
+        self.times.done("physics");
         self.take_blows();
         if !self.physics.pushes.is_empty() {
             // To each client whose own patch they could be in.

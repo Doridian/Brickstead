@@ -29,6 +29,7 @@ pub mod sky;
 pub mod sunlight;
 pub mod survival;
 pub mod threads;
+pub mod times;
 pub mod water;
 pub mod weather;
 pub mod world;

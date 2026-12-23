@@ -40,7 +40,7 @@ mod small;
 mod telling;
 mod way;
 
-use crate::TICK_HZ;
+use crate::{PLAYERS_INTERVAL, TICK_HZ};
 use body::Fit;
 use crowd::{Crowd, Peek};
 use manners::Charge;
@@ -85,6 +85,8 @@ const REACH_COLS: i32 = 5;
 const FORGET_COLS: i32 = 7;
 /// Tiles of it asked for at once.
 const ASKING: usize = 16;
+/// Players whose surroundings are looked over for more at once.
+const AT_ONCE: usize = 8;
 /// New animals appear between these distances (units) of a player, in
 /// front of them only past `UNSEEN`; when a player's just come, from
 /// `FIRST` on.
@@ -529,18 +531,30 @@ impl Fauna {
         if self.asking.len() >= ASKING {
             return Vec::new();
         }
+        // (Each goes by who they're looked for, not by everyone; and with
+        // many players some are looked for each time, in turn.)
         let r = REACH_COLS;
-        let mut out: Vec<Slab> = (centres.iter())
-            .flat_map(|&(l, c)| {
-                (-r..=r).flat_map(move |z| (-r..=r).map(move |x| (l, c + IVec2::new(x, z))))
-            })
-            .filter(|s| far(s) <= r * r && !self.asking.contains(s))
-            .filter(|s| {
-                !self.map.tiles.contains_key(s) || self.stale.get(s).is_some_and(|&t| t <= tick)
-            })
-            .collect();
-        out.sort_unstable_by_key(|s| (far(s), s.1.x, s.1.y));
-        out.dedup();
+        let turn = tick as usize / PLAYERS_INTERVAL as usize * AT_ONCE;
+        let mut found: Vec<(i32, Slab)> = Vec::new();
+        for k in 0..centres.len().min(AT_ONCE) {
+            let (l, c) = centres[(turn + k) % centres.len()];
+            let round = (-r..=r).flat_map(|z| (-r..=r).map(move |x| IVec2::new(x, z)));
+            for d in round.filter(|d| d.length_squared() <= r * r) {
+                let s = (l, c + d);
+                let known =
+                    self.map.tiles.contains_key(&s) && self.stale.get(&s).is_none_or(|&t| t > tick);
+                if !known && !self.asking.contains(&s) {
+                    found.push((d.length_squared(), s));
+                }
+            }
+        }
+        found.sort_unstable_by_key(|&(far, s)| (far, s.1.x, s.1.y));
+        let mut out: Vec<Slab> = Vec::new();
+        for (_, s) in found {
+            if out.len() < ASKING && !out.contains(&s) {
+                out.push(s);
+            }
+        }
         out.truncate(ASKING - self.asking.len());
         out
     }

@@ -13,12 +13,14 @@ use std::sync::{Arc, Condvar};
 use glam::IVec2;
 use superbrick_common::lattice::SectionPos;
 use superbrick_common::layer::Slab;
+use superbrick_common::power::{Part, Roles};
 use superbrick_common::section::Section;
 use superbrick_common::shape::ShapeRegistry;
 use superbrick_common::sunlight::Point;
 use superbrick_common::threads::{self, Mutex};
 use superbrick_worldgen::{Berth, WorldGen};
 
+use crate::grid;
 use crate::ground::{self, Changed, Tile};
 
 /// What to work out.
@@ -55,8 +57,10 @@ pub struct Skywards {
 
 pub enum Done {
     Bounds(Slab, (i32, i32)),
-    Whole(SectionPos, Section),
-    Built(SectionPos, Section),
+    /// With its electrical parts, for the grid.
+    Whole(SectionPos, Box<Section>, Vec<Part>),
+    /// Only its parts.
+    Built(SectionPos, Vec<Part>),
     Berths(IVec2, Vec<Berth>),
     Ground(Slab, Tile),
     Sun(Panels, Vec<Point>),
@@ -78,6 +82,8 @@ struct Queue {
     changed: HashMap<Slab, Changed>,
     /// The panels to look up from (`Job::Sun`).
     skywards: HashMap<Panels, Skywards>,
+    /// Sections nobody needs any more, to free: a good 50 µs each.
+    waste: Vec<Arc<Section>>,
     stopped: bool,
 }
 
@@ -101,14 +107,22 @@ impl Ahead {
             let (queue, finished) = (queue.clone(), finished.clone());
             let (reg, wg, store) = (reg.clone(), wg.clone(), store.clone());
             threads::spawn(format!("ahead-{i}"), move || {
+                let roles = Roles::new(&reg);
                 while let Some((job, changed, mut up)) = next_job(&queue) {
                     let done = match job {
                         Job::Bounds(col) => {
                             let (layer, at) = col;
                             Done::Bounds(col, wg.layer_bounds(layer, at.x, at.y))
                         }
-                        Job::Whole(pos) => Done::Whole(pos, wg.generate(&reg, pos)),
-                        Job::Built(pos) => Done::Built(pos, wg.built(&reg, pos)),
+                        Job::Whole(pos) => {
+                            let section = wg.generate(&reg, pos);
+                            let parts = grid::parts(&reg, &roles, pos, &section);
+                            Done::Whole(pos, Box::new(section), parts)
+                        }
+                        Job::Built(pos) => {
+                            let section = wg.built(&reg, pos);
+                            Done::Built(pos, grid::parts(&reg, &roles, pos, &section))
+                        }
                         Job::Berths(col) => {
                             let (x, z) = crate::berths::area(col);
                             Done::Berths(col, wg.berths(&reg, x, z))
@@ -194,6 +208,13 @@ impl Ahead {
         self.ask(Job::Sun(of));
     }
 
+    /// Have `waste` freed.
+    pub fn discard(&self, waste: Vec<Arc<Section>>) {
+        let (queue, wake) = &*self.queue;
+        queue.lock().expect("not poisoned").waste.extend(waste);
+        wake.notify_one();
+    }
+
     /// Something that's done.
     pub fn next(&mut self) -> Option<Done> {
         let (job, done) = self.done.try_recv().ok()?;
@@ -205,13 +226,20 @@ impl Ahead {
 /// The next job (and what's changed where, if it's a `Ground`, or the
 /// panels, if it's a `Sun`), once there is one; none when it's over.
 fn next_job(queue: &Shared) -> Option<(Job, Changed, Skywards)> {
-    let (queue, wake) = &**queue;
-    let mut queue = queue.lock().expect("not poisoned");
+    let (all, wake) = &**queue;
+    let mut queue = all.lock().expect("not poisoned");
     loop {
         if queue.stopped {
             return None;
         }
         let job = queue.urgent.pop_front();
+        if job.is_none() && !queue.waste.is_empty() {
+            let waste = std::mem::take(&mut queue.waste);
+            std::mem::drop(queue);
+            std::mem::drop(waste);
+            queue = all.lock().expect("not poisoned");
+            continue;
+        }
         if let Some(job) = job.or_else(|| queue.rest.pop_front()) {
             let changed = match job {
                 Job::Ground(slab) => queue.changed.remove(&slab),

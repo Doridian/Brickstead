@@ -1,13 +1,12 @@
 //! The server's copy of the world, a section at a time: loaded when needed
 //! from the saves or the generator, dropped when nobody's near.
 
-use std::collections::HashSet;
-
 use glam::{I64Vec3, IVec2, IVec3};
 use superbrick_common::compress;
 use superbrick_common::encode::{self, SectionMeta};
 use superbrick_common::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE, SectionPos, WorldBox};
 use superbrick_common::layer::{Slab, slab};
+use superbrick_common::quick::Set;
 use superbrick_common::section::Section;
 use superbrick_common::shape::ShapeRegistry;
 use superbrick_worldgen::GEN_VERSION;
@@ -31,15 +30,18 @@ impl Server {
                 Done::Bounds(col, bounds) => {
                     self.columns.insert(col, bounds);
                 }
-                Done::Built(pos, section) => {
+                Done::Built(pos, parts) => {
                     if fresh(self, &pos) && !self.grid.has(pos) {
-                        self.grid.set(&self.reg, pos, Some(&section));
+                        self.grid.set_parts(pos, parts);
                     }
                 }
-                Done::Whole(pos, section) => {
+                Done::Whole(pos, section, parts) => {
                     if fresh(self, &pos) {
                         self.loaded.insert(pos);
-                        self.take_in(pos, section);
+                        if !self.grid.has(pos) {
+                            self.grid.set_parts(pos, parts);
+                        }
+                        self.take_in(pos, *section);
                     }
                 }
                 Done::Berths(col, list) => self.berths.learn(col, list),
@@ -245,13 +247,13 @@ impl Server {
     /// unmodified (the generator makes them again) or saved.
     pub(crate) fn unload_far(&mut self) {
         let can_save = self.saves.is_some();
-        let near: HashSet<Slab> = self
+        let near: Set<Slab> = self
             .clients
             .iter()
             .flat_map(|c| c.sent.keys().copied())
             .collect();
         // (Nor what's round constructs, or it would be made again at once.)
-        let round: HashSet<SectionPos> = self.physics.sections().collect();
+        let round: Set<SectionPos> = self.physics.sections().collect();
         let far: Vec<SectionPos> = self
             .loaded
             .iter()
@@ -259,10 +261,14 @@ impl Server {
             .filter(|p| !near.contains(&slab(*p)) && !round.contains(p))
             .filter(|p| !self.modified.contains(p) || (can_save && !self.unsaved.contains(p)))
             .collect();
+        let mut waste = Vec::new();
         for pos in &far {
             self.loaded.remove(pos);
-            self.world.remove_section(*pos);
+            waste.extend(self.world.remove_section(*pos));
             self.flow.bricks_changed(*pos);
+        }
+        if let Some(ahead) = &self.ahead {
+            ahead.discard(waste);
         }
         if !far.is_empty() {
             log::debug!("unloaded {} sections", far.len());
