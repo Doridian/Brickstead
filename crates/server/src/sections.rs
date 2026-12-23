@@ -93,6 +93,17 @@ impl Server {
         }
     }
 
+    /// Have the sections whose bricks could overlap `b` made ahead, those
+    /// that aren't loaded.
+    pub(crate) fn make_ahead(&mut self, b: WorldBox) {
+        if self.ahead.is_none() {
+            return;
+        }
+        for pos in sections_round(b) {
+            self.is_ready(pos);
+        }
+    }
+
     /// Load every section whose bricks could overlap any of `parts`, the
     /// crew making those that aren't saved.
     pub(crate) fn load_all(&mut self, parts: &[WorldBox]) {

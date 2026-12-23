@@ -619,6 +619,22 @@ pub fn from_wire<'a, T: bitcode::Decode<'a>>(bytes: &'a [u8]) -> Result<T, bitco
     bitcode::decode(bytes)
 }
 
+/// Every how many ticks a client's told of a moving construct (`ConstructMove`)
+/// that's a way off; of one near it's every tick.
+pub const FAR_MOVES: u64 = 8;
+
+/// How long (seconds) to take over moving a construct where the server says it
+/// is, `since` the last time it said: as long as that was for one a way off,
+/// so it doesn't go by jerks.
+pub fn move_lasts(since: f64) -> f64 {
+    const TICK: f64 = 1.0 / 30.0;
+    if since > 4.0 * TICK {
+        since.min(FAR_MOVES as f64 * TICK)
+    } else {
+        TICK
+    }
+}
+
 /// Columns are addressed as (x, z) in sections.
 pub fn column_of(pos: SectionPos) -> (i32, i32) {
     (pos.0.x, pos.0.z)

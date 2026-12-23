@@ -5,8 +5,8 @@ use anyhow::Context;
 use glam::{DQuat, DVec3, I64Vec3, Vec2, Vec3};
 use superbrick_common::cable::Mooring;
 use superbrick_common::colour::COLOURS;
-use superbrick_common::lattice::WorldBox;
-use superbrick_common::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE, SectionPos};
+use superbrick_common::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE, SectionPos, WorldBox};
+use superbrick_common::protocol::move_lasts;
 use wgpu::util::DeviceExt;
 use winit::dpi::PhysicalSize;
 use winit::event_loop::OwnedDisplayHandle;
@@ -4313,14 +4313,7 @@ impl Glide {
     }
 
     fn retarget(&mut self, offset: DVec3, rot: DQuat) {
-        // One far off is told of less often: it takes as long as the last
-        // one stood, so it doesn't go by jerks.
-        let span = if self.t > 4.0 * SERVER_TICK {
-            self.t.min(8.0 * SERVER_TICK)
-        } else {
-            SERVER_TICK
-        };
-        self.glide(offset, rot, span, false);
+        self.glide(offset, rot, move_lasts(self.t), false);
     }
 
     fn glide(&mut self, offset: DVec3, rot: DQuat, span: f64, eased: bool) {

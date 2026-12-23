@@ -63,6 +63,9 @@ pub struct Physics {
     pub reg: Arc<ShapeRegistry>,
     /// Those who help with a tick's work, this and other.
     pub crew: Crew,
+    /// The parts of the world bodies may come to in a while (as of the last
+    /// `arrange`), to have made ahead.
+    pub coming: Vec<WorldBox>,
     /// Seconds a substep.
     dt: f32,
     yards: BTreeMap<u32, Yard>,
@@ -91,6 +94,7 @@ impl Physics {
         Self {
             reg: Arc::new(ShapeRegistry::builtin()),
             crew: Crew::default(),
+            coming: Vec::new(),
             dt: 1.0 / (tick_hz as usize * SUBSTEPS) as f32,
             yards: BTreeMap::new(),
             of: Map::default(),
@@ -389,6 +393,7 @@ impl Physics {
     /// if everything's asleep.
     pub fn arrange(&mut self) -> Option<Vec<WorldBox>> {
         self.ticks = self.ticks.wrapping_add(1);
+        self.coming.clear();
         let tick = (self.dt * SUBSTEPS as f32) as f64;
         let mut moved = Vec::new();
         for y in self.yards.values() {
@@ -401,6 +406,7 @@ impl Physics {
         }
         for id in moved {
             let room = rooms::room_for(self.loose(id), self.body(id));
+            self.coming.push(rooms::soon(room, self.body(id)));
             let was = self.loose_mut(id).room.replace(room);
             self.rooms.leave(id, was);
             for other in self.rooms.enter(id, room) {

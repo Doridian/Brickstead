@@ -16,13 +16,16 @@ use super::yard::Loose;
 /// the speed it's going (seconds).
 const SPARE: f64 = 30.0;
 const FOR: f64 = 0.25;
+/// The furthest it's given room to go (units): something flung off beyond all
+/// measure mustn't have half the world loaded.
+const FURTHEST: f64 = 3000.0;
 /// How far apart (units) bodies' rooms have to be before they're parted, so
 /// they aren't joined again at once.
 const PARTED: i64 = 40;
 
 /// Where `b` may get to in `secs`, going and turning as it is.
 fn after(b: &Loose, body: &RigidBody, secs: f64) -> WorldBox {
-    let go = from_r(body.linvel()) * secs;
+    let go = (from_r(body.linvel()) * secs).clamp(DVec3::splat(-FURTHEST), DVec3::splat(FURTHEST));
     let turn = gv(body.angvel()).length() as f64 * secs * b.reach;
     let (lo, hi) = (b.bounds.min.as_dvec3(), b.bounds.max.as_dvec3());
     // However it turns, no further than it reaches.
@@ -60,6 +63,22 @@ pub fn at_rest(bounds: WorldBox) -> WorldBox {
 /// Room for `b`, as it moves.
 pub fn room_for(b: &Loose, body: &RigidBody) -> WorldBox {
     at_rest(after(b, body, FOR))
+}
+
+/// How far ahead (seconds) the world is made for what moves, and how far all
+/// round (units).
+const AHEAD: f64 = 1.5;
+const ROUND: i64 = 160;
+
+/// Where a body with this `room` may come to in a while.
+pub fn soon(room: WorldBox, body: &RigidBody) -> WorldBox {
+    let go = (from_r(body.linvel()) * AHEAD)
+        .clamp(DVec3::splat(-FURTHEST), DVec3::splat(FURTHEST))
+        .as_i64vec3();
+    WorldBox {
+        min: room.min + go.min(I64Vec3::ZERO) - ROUND,
+        max: room.max + go.max(I64Vec3::ZERO) + ROUND,
+    }
 }
 
 /// Side of the squares `Rooms` looks bodies up by (units).

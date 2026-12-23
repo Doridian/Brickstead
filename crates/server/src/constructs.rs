@@ -7,7 +7,7 @@ use glam::{DVec3, I64Vec3};
 use superbrick_common::cable::{self, Cable, Mooring};
 use superbrick_common::lattice::UNITS_PER_STUD;
 use superbrick_common::lattice::{SECTION_SIZE, SectionPos, WorldBox};
-use superbrick_common::protocol::{EditOp, ServerMsg, WireBrick};
+use superbrick_common::protocol::{EditOp, FAR_MOVES, ServerMsg, WireBrick};
 use superbrick_common::world::Brick;
 
 use crate::driving::Driving;
@@ -112,9 +112,9 @@ fn told_every(far: f64) -> u64 {
     if far < WATCHED {
         1
     } else if far < 4.0 * WATCHED {
-        8
+        FAR_MOVES
     } else {
-        64
+        8 * FAR_MOVES
     }
 }
 /// How fast a cut construct starts tipping over, away from whoever cut
@@ -283,6 +283,9 @@ impl Server {
             return self.tell_motions();
         };
         self.load_all(&near);
+        for part in std::mem::take(&mut self.physics.coming) {
+            self.make_ahead(part);
+        }
         let players: Vec<(u32, DVec3)> = self
             .clients
             .iter()
