@@ -1,6 +1,7 @@
 //! Drawing: what the game gives there is to draw, and the passes that draw
 //! it each frame ([`Renderer::render`]).
 
+#[cfg(not(target_arch = "wasm32"))]
 mod capture;
 mod constructs;
 mod device;
