@@ -1,6 +1,6 @@
 //! Generate an area and report brick counts, blob sizes and timings.
 //!
-//! cargo run --release -p superbrick-common --example worldgen_stats [radius]
+//! cargo run --release -p superbrick-worldgen --example worldgen_stats [radius]
 
 use std::time::{Duration, Instant};
 

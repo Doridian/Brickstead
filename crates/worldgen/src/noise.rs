@@ -14,6 +14,33 @@ pub fn hash2(seed: u64, x: i64, z: i64) -> u64 {
     mix(seed ^ mix((x as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (z as u64)))
 }
 
+/// The `k`th number that follows from `h`.
+pub(crate) fn rnd(h: u64, k: u64) -> u64 {
+    mix(h ^ k.wrapping_mul(0x9e37_79b9_7f4a_7c15))
+}
+
+/// One from `lo` up to `hi`, that not included.
+pub(crate) fn range(h: u64, k: u64, lo: i64, hi: i64) -> i64 {
+    lo + (rnd(h, k) % (hi - lo).max(1) as u64) as i64
+}
+
+/// One of a list.
+pub(crate) fn pick<T: Copy>(h: u64, k: u64, list: &[T]) -> T {
+    list[(rnd(h, k) % list.len() as u64) as usize]
+}
+
+/// Whether it's one of so many in a hundred.
+pub(crate) fn chance(h: u64, k: u64, percent: u64) -> bool {
+    rnd(h, k) % 100 < percent
+}
+
+/// From 0 at `e0` to 1 at `e1` (either may be the higher), gently at both
+/// ends.
+pub(crate) fn smoothstep(e0: f64, e1: f64, x: f64) -> f64 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 /// Unit gradients: 8 directions, axis-aligned and diagonal.
 const D: f64 = std::f64::consts::FRAC_1_SQRT_2;
 const GRADIENTS: [(f64, f64); 8] = [
@@ -94,8 +121,8 @@ fn corners2(seed: u64, ix: i64, iz: i64) -> u64 {
 const CACHED2: usize = 1024;
 type Cell2 = std::cell::Cell<(u64, i64, i64, u64)>;
 std::thread_local! {
-    static CORNERS2: Box<[Cell2; CACHED2]> =
-        Box::new([const { std::cell::Cell::new((0, i64::MIN, 0, 0)) }; CACHED2]);
+    static CORNERS2: [Cell2; CACHED2] =
+        const { [const { std::cell::Cell::new((0, i64::MIN, 0, 0)) }; CACHED2] };
 }
 
 fn cached_corners2(seed: u64, ix: i64, iz: i64) -> u64 {
@@ -183,23 +210,65 @@ fn cached_corners3(seed: u64, ix: i64, iy: i64, iz: i64) -> u32 {
 
 /// 3D gradient noise, roughly in −1..1, with a lattice period of 1.
 pub fn gradient3(seed: u64, x: f64, y: f64, z: f64) -> f64 {
-    let ((ix, x0), (iy, y0), (iz, z0)) = (floor(x), floor(y), floor(z));
-    let (fx, fy, fz) = (x - x0, y - y0, z - z0);
-    let g = cached_corners3(seed, ix, iy, iz);
-    let corner = |dx: i64, dy: i64, dz: i64| {
-        let k = dx | dy << 1 | dz << 2;
-        let (gx, gy, gz) = GRADIENTS3[(g >> (4 * k) & 15) as usize];
-        gx * (fx - dx as f64) + gy * (fy - dy as f64) + gz * (fz - dz as f64)
-    };
-    let (u, v, w) = (fade(fx), fade(fy), fade(fz));
-    let plane = |dz: i64| {
-        lerp(
-            lerp(corner(0, 0, dz), corner(1, 0, dz), u),
-            lerp(corner(0, 1, dz), corner(1, 1, dz), u),
-            v,
-        )
-    };
-    lerp(plane(0), plane(1), w)
+    Upright::new(seed, x, z).at(y)
+}
+
+/// [`gradient3`] up and down one line: what's asked for a cell at a time
+/// up a column, and hardly leaves the lattice's cell.
+#[derive(Clone, Copy, Debug)]
+pub struct Upright {
+    seed: u64,
+    ix: i64,
+    iz: i64,
+    fx: f64,
+    fz: f64,
+    u: f64,
+    w: f64,
+    /// The cell last asked in, and its corners.
+    iy: i64,
+    corners: u32,
+}
+
+impl Upright {
+    pub fn new(seed: u64, x: f64, z: f64) -> Self {
+        let ((ix, x0), (iz, z0)) = (floor(x), floor(z));
+        let (fx, fz) = (x - x0, z - z0);
+        Self {
+            seed,
+            ix,
+            iz,
+            fx,
+            fz,
+            u: fade(fx),
+            w: fade(fz),
+            iy: i64::MIN,
+            corners: 0,
+        }
+    }
+
+    pub fn at(&mut self, y: f64) -> f64 {
+        let (iy, y0) = floor(y);
+        let (fx, fy, fz) = (self.fx, y - y0, self.fz);
+        if iy != self.iy {
+            self.iy = iy;
+            self.corners = cached_corners3(self.seed, self.ix, iy, self.iz);
+        }
+        let g = self.corners;
+        let corner = |dx: i64, dy: i64, dz: i64| {
+            let k = dx | dy << 1 | dz << 2;
+            let (gx, gy, gz) = GRADIENTS3[(g >> (4 * k) & 15) as usize];
+            gx * (fx - dx as f64) + gy * (fy - dy as f64) + gz * (fz - dz as f64)
+        };
+        let v = fade(fy);
+        let plane = |dz: i64| {
+            lerp(
+                lerp(corner(0, 0, dz), corner(1, 0, dz), self.u),
+                lerp(corner(0, 1, dz), corner(1, 1, dz), self.u),
+                v,
+            )
+        };
+        lerp(plane(0), plane(1), self.w)
+    }
 }
 
 #[cfg(test)]

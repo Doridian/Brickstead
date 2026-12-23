@@ -5,13 +5,12 @@
 //! those bricks may reach up to [`MAX_BRICK_EXTENT`] units past its far
 //! faces. Overlap rules across sections are enforced by [`crate::world`].
 
-use std::collections::HashMap;
-
 use glam::IVec3;
 
 use crate::cable::LocalCable;
 use crate::lattice::{LocalPos, MAX_BRICK_EXTENT, SECTION_SIZE, UnitBox};
 use crate::orientation::Orientation;
+use crate::quick::Map;
 use crate::shape::{BrickKind, ShapeRegistry};
 use crate::water::{Span, Water};
 
@@ -78,7 +77,7 @@ fn shape_bounds(reg: &ShapeRegistry, kind: BrickKind, orient: Orientation) -> Un
 #[derive(Clone, Debug, Default)]
 struct Palette {
     entries: Vec<(BrickKind, u32)>,
-    lookup: HashMap<BrickKind, u16>,
+    lookup: Map<BrickKind, u16>,
     free: Vec<u16>,
 }
 
@@ -179,6 +178,20 @@ impl SpatialGrid {
         Self::for_each_bucket(b, |_, i| self.buckets[i].push(slot));
     }
 
+    /// Put the slots with these bounds in an empty grid.
+    fn fill(&mut self, bounds: &[UnitBox]) {
+        let mut sizes = vec![0u32; self.buckets.len()];
+        for &b in bounds {
+            Self::for_each_bucket(b, |_, i| sizes[i] += 1);
+        }
+        for (bucket, n) in self.buckets.iter_mut().zip(sizes) {
+            bucket.reserve_exact(n as usize);
+        }
+        for (slot, &b) in bounds.iter().enumerate() {
+            self.insert(slot as u32, b);
+        }
+    }
+
     fn remove(&mut self, slot: u32, b: UnitBox) {
         Self::for_each_bucket(b, |_, i| {
             let bucket = &mut self.buckets[i];
@@ -211,6 +224,43 @@ pub struct Section {
 impl Section {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// One of `bricks`, as if each were [`Self::insert`]ed in turn, but
+    /// quicker: room is made for all of them at once.
+    pub fn of(reg: &ShapeRegistry, bricks: impl IntoIterator<Item = SectionBrick>) -> Self {
+        let bricks = bricks.into_iter();
+        let mut out = Self::default();
+        let most = bricks.size_hint().0;
+        out.kind.reserve_exact(most);
+        out.pos.reserve_exact(most);
+        out.orient.reserve_exact(most);
+        out.flags.reserve_exact(most);
+        out.state.reserve_exact(most);
+        let mut bounds = Vec::with_capacity(most);
+        // (Most are the same kind as the one before.)
+        let mut last = None;
+        for brick in bricks {
+            let k = match last {
+                Some((kind, k)) if kind == brick.kind => {
+                    out.palette.entries[k as usize].1 += 1;
+                    k
+                }
+                _ => out.palette.acquire(brick.kind),
+            };
+            last = Some((brick.kind, k));
+            bounds.push(brick.bounds(reg));
+            out.kind.push(k);
+            out.pos.push(brick.pos);
+            out.orient.push(brick.orient);
+            out.flags.push(brick.flags);
+            out.state.push(brick.state);
+        }
+        u32::try_from(bounds.len()).expect("section slot space full");
+        out.grid.fill(&bounds);
+        out.len = bounds.len();
+        out.version = bounds.len() as u64;
+        out
     }
 
     /// What kinds of brick are in it, each once: far quicker to look through

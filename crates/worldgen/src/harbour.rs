@@ -14,7 +14,7 @@ use glam::{I64Vec3, IVec3};
 
 use super::features::{Build, Piece, light_tower};
 use super::kept::Kept;
-use super::noise::mix;
+use super::noise::{chance, pick, rnd};
 use super::structures::column_top;
 use super::{COURSE, PLATE, SEA_LEVEL, STUD, WorldGen, biome, roads, towns};
 use superbrick_common::cable::{self, Cable, CableKind, Mooring};
@@ -36,18 +36,6 @@ const CRANE: i64 = 16;
 /// The lowest that ground's built up to by the sea at (x, z) (units).
 pub fn quay(seed: u64, x: f64, z: f64) -> f64 {
     SEA_LEVEL as f64 + QUAY + (HIGH - QUAY) * biome::vastness(seed, x, z)
-}
-
-fn rnd(h: u64, k: u64) -> u64 {
-    mix(h ^ k.wrapping_mul(0x9e37_79b9_7f4a_7c15))
-}
-
-fn chance(h: u64, k: u64, percent: u64) -> bool {
-    rnd(h, k) % 100 < percent
-}
-
-fn pick<T: Copy>(h: u64, k: u64, list: &[T]) -> T {
-    list[(rnd(h, k) % list.len() as u64) as usize]
 }
 
 /// An area turned about: its corner in the world and its size as it is by
@@ -845,7 +833,7 @@ impl Boat {
         let c = self.colour();
         let put = |b: &mut Build, (x, k, z): (i64, i64, i64), size: (i64, i64), plate, c| {
             let (x, z) = ((self.x + x) * STUD, (self.z + z) * STUD);
-            b.fill(x, y + k * COURSE, z, size.0, size.1, plate, c);
+            b.fill((x, y + k * COURSE, z), (size.0, size.1), plate, c);
         };
         let floor = |b: &mut Build, at, size| put(b, at, size, true, colour::PLANKS_DARK);
         let mut fill = |at, size, c: Colour| put(&mut *b, at, size, false, c);
@@ -912,7 +900,7 @@ impl Boat {
                 }
                 let (x, z) = (self.x * STUD, self.z * STUD);
                 let roof = (x + STUD, y + 5 * COURSE, z + 8 * STUD);
-                b.fill(roof.0, roof.1, roof.2, 4, 4, true, colour::DARK_BLUE);
+                b.fill((roof.0, roof.1, roof.2), (4, 4), true, colour::DARK_BLUE);
                 for k in 2..6 {
                     let at = (x + 2 * STUD, y + k * COURSE, z + 5 * STUD);
                     b.put("round_brick_2x2", at.0, at.1, at.2, 0, colour::PLANKS);

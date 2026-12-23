@@ -6,12 +6,13 @@
 //! Natural (worldgen) bricks are anchors. Every other brick must reach one
 //! through the graph, or it's unsupported.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::VecDeque;
 
 use glam::I64Vec3;
 
 use crate::lattice::WorldBox;
 use crate::orientation::Dir;
+use crate::quick::Set;
 
 use crate::shape::{ConnectorKind, ShapeRegistry};
 use crate::world::{Brick, BrickKey, World};
@@ -54,26 +55,36 @@ pub fn connectors(reg: &ShapeRegistry, brick: &Brick) -> Vec<WorldConnector> {
         .collect()
 }
 
-/// The bricks in `world` that `brick` is connected to. `brick` itself
-/// needn't be in the world (as when checking a placement).
+/// The bricks in `world` that `brick` is connected to, by the first of its
+/// connectors each is on. `brick` itself needn't be in the world (as when
+/// checking a placement).
 pub fn connected(reg: &ShapeRegistry, world: &World, brick: &Brick) -> Vec<Brick> {
     let mine = connectors(reg, brick);
-    let mut out: Vec<Brick> = Vec::new();
-    for c in &mine {
-        let probe = WorldBox {
-            min: c.pos - I64Vec3::ONE,
-            max: c.pos + I64Vec3::ONE,
-        };
-        world.query(reg, probe, |_, other| {
-            if other == *brick || out.contains(&other) {
-                return;
-            }
-            if connectors(reg, &other).iter().any(|o| o.mates(c)) {
-                out.push(other);
-            }
-        });
-    }
-    out
+    let ends = (mine.iter()).fold(None, |ends: Option<(I64Vec3, I64Vec3)>, c| {
+        let (lo, hi) = ends.unwrap_or((c.pos, c.pos));
+        Some((lo.min(c.pos), hi.max(c.pos)))
+    });
+    let Some((lo, hi)) = ends else {
+        return Vec::new();
+    };
+    // (Asked for once, round all of them. A query for each made a support
+    // search through 4000 bricks take 57 ms and not 8, which is ticks.)
+    let round = WorldBox {
+        min: lo - I64Vec3::ONE,
+        max: hi + I64Vec3::ONE,
+    };
+    let mut out: Vec<(usize, Brick)> = Vec::new();
+    world.query(reg, round, |_, other| {
+        if other == *brick {
+            return;
+        }
+        let theirs = connectors(reg, &other);
+        if let Some(k) = (mine.iter()).position(|c| theirs.iter().any(|o| o.mates(c))) {
+            out.push((k, other));
+        }
+    });
+    out.sort_by_key(|&(k, _)| k);
+    out.into_iter().map(|(_, b)| b).collect()
 }
 
 /// Whether `brick` would connect to anything already in `world`.
@@ -121,16 +132,16 @@ pub fn unsupported_with(
     mut connected: impl FnMut(&Brick) -> Vec<Brick>,
     neighbours: &[Brick],
 ) -> Vec<Vec<Brick>> {
-    let mut held: HashSet<BrickKey> = HashSet::new();
+    let mut held: Set<BrickKey> = Set::default();
     let mut falling: Vec<Vec<Brick>> = Vec::new();
-    let mut seen_falling: HashSet<BrickKey> = HashSet::new();
+    let mut seen_falling: Set<BrickKey> = Set::default();
     for start in neighbours {
         let k = start.key();
         if held.contains(&k) || seen_falling.contains(&k) {
             continue;
         }
         let mut visited: Vec<Brick> = vec![*start];
-        let mut keys: HashSet<BrickKey> = HashSet::from([k]);
+        let mut keys: Set<BrickKey> = Set::from_iter([k]);
         let mut queue = VecDeque::from([*start]);
         let mut anchored = false;
         while let Some(b) = queue.pop_front() {

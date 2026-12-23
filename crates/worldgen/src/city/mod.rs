@@ -19,15 +19,12 @@ use std::sync::Arc;
 
 use glam::I64Vec3;
 
-use self::plan::{
-    Block, District, Found, STEP, Street, Use, WALK, chance, district_at, districts_in, pick,
-    range, rnd,
-};
+use self::plan::{Block, District, Found, STEP, Street, Use, WALK, district_at, districts_in};
 use super::features::{Build, Piece};
 use super::footing;
 use super::harbour::{self, Docks, Frame, Trade};
 use super::kept::Kept;
-use super::noise::{gradient2, hash2};
+use super::noise::{chance, gradient2, hash2, pick, range, rnd};
 use super::structures::{Tree, column_top};
 use super::towns::{self, Town};
 use super::underground::Hollow;

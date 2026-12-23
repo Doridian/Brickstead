@@ -9,7 +9,6 @@ use glam::{I64Vec3, IVec3, Vec3};
 
 use crate::lattice::{SectionPos, WorldBox};
 use crate::orientation::Dir;
-use crate::section::SectionBrick;
 use crate::shape::{Colour, ConnectorKind, ShapeRegistry};
 use crate::world::{Brick, World};
 
@@ -275,24 +274,6 @@ pub fn all_exits(reg: &ShapeRegistry, brick: &Brick) -> Vec<(I64Vec3, Dir)> {
 pub fn exit(reg: &ShapeRegistry, brick: &Brick) -> Option<(I64Vec3, Dir, CableKind)> {
     let (e, kind) = exits(reg, brick)?;
     Some((e[0].0, e[0].1, kind))
-}
-
-/// As [`exits`], for a brick in a section at `origin`.
-pub fn exits_in(
-    reg: &ShapeRegistry,
-    origin: I64Vec3,
-    b: &SectionBrick,
-) -> Option<(Vec<(I64Vec3, Dir)>, CableKind)> {
-    exits(
-        reg,
-        &Brick {
-            kind: b.kind,
-            pos: origin + b.pos.get().as_i64vec3(),
-            orient: b.orient,
-            flags: b.flags,
-            state: b.state,
-        },
-    )
 }
 
 /// A belt's loop round pulleys of radius `ra` (round `a`) and `rb` (round

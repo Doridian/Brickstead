@@ -1,0 +1,219 @@
+//! Where in its cell a town goes, if there's room, and what kind it is.
+
+use super::*;
+
+pub(super) fn plan(seed: u64, tx: i64, tz: i64) -> Option<Town> {
+    let h = hash2(seed ^ SALT, tx, tz);
+    let tries = if (tx, tz) == (0, 0) { 16 } else { 1 };
+    (0..tries).find_map(|t| try_town(seed, tx, tz, if t == 0 { h } else { rnd(h, 500 + t) }))
+}
+
+fn try_town(seed: u64, tx: i64, tz: i64, h: u64) -> Option<Town> {
+    let (ox, oz) = (tx * TOWN, tz * TOWN);
+    let mid = (ox + TOWN / 2, oz + TOWN / 2);
+    let biome = biome::biome(seed, mid.0 as f64, mid.1 as f64).builds_as();
+    if crate::city::near(seed, (ox, ox + TOWN), (oz, oz + TOWN)) {
+        return None;
+    }
+    let roll = rnd(h, 7) % 100;
+    let spawn = (tx, tz) == (0, 0);
+    if !spawn && let Some(t) = by_sea(seed, (ox, oz), biome, h) {
+        return Some(t);
+    }
+    let kind = match biome {
+        // (Always by spawn.)
+        Biome::Temperate | Biome::Forest if spawn || roll < 80 => Kind::Village,
+        Biome::Temperate | Biome::Forest => Kind::Castle,
+        Biome::Rainforest if roll < 35 => Kind::Station,
+        Biome::Jungle if roll < 30 => Kind::Resort,
+        Biome::Jungle | Biome::Rainforest => Kind::Village,
+        Biome::Magical => Kind::Magic,
+        Biome::Desert if roll < 40 => Kind::Station,
+        Biome::Snowy if roll < 40 => Kind::Station,
+        Biome::Snowy if roll >= 70 => Kind::Castle,
+        Biome::Desert | Biome::Snowy => Kind::Village,
+        Biome::Tropical if roll < 70 => Kind::Resort,
+        Biome::Tropical => Kind::Village,
+        _ => unreachable!("built as another biome's"),
+    };
+    let studs = match kind {
+        Kind::Magic => 88,
+        Kind::Station => 64,
+        Kind::Resort | Kind::Castle => 80,
+        Kind::Village => 72,
+        Kind::City | Kind::Harbour => unreachable!("planned elsewhere"),
+    };
+    let size = studs * STUD;
+    let margin = FALL + 100;
+    let snap = |v: i64| v.div_euclid(8 * STUD) * 8 * STUD;
+    let x0 = snap(ox + range(h, 1, margin, TOWN - margin - size));
+    let z0 = snap(oz + range(h, 2, margin, TOWN - margin - size));
+    if crate::volcano::covers(seed, (x0, x0 + size), (z0, z0 + size), FALL + 200) {
+        return None;
+    }
+    let (mut lo, mut hi, mut sum, mut n) = (f64::MAX, f64::MIN, 0.0, 0.0);
+    for x in (x0..=x0 + size).step_by(80) {
+        for z in (z0..=z0 + size).step_by(80) {
+            let v = biome::natural_height(seed, x as f64, z as f64);
+            lo = lo.min(v);
+            hi = hi.max(v);
+            sum += v;
+            n += 1.0;
+        }
+    }
+    if lo < (SEA_LEVEL + COURSE) as f64 || hi - lo > 360.0 {
+        return None;
+    }
+    let ground = ((sum / n) / COURSE as f64).round() as i64 * COURSE;
+    Some(Town {
+        kind,
+        x0,
+        z0,
+        size,
+        ground: ground.max(SEA_LEVEL + 2 * COURSE),
+        biome,
+        seed: h,
+        docks: None,
+    })
+}
+
+impl Town {
+    /// Where a road runs into a city at (x, z), `ground` high.
+    pub(crate) fn gate(x: i64, z: i64, ground: i64) -> Self {
+        Self {
+            kind: Kind::City,
+            x0: x,
+            z0: z,
+            size: 0,
+            ground,
+            biome: Biome::City,
+            seed: 0,
+            docks: None,
+        }
+    }
+
+    /// Whether what's built of it, docks and all, is in x.0..x.1, z.0..z.1.
+    pub(super) fn meets(&self, x: (i64, i64), z: (i64, i64)) -> bool {
+        let (mut lo, mut hi) = (
+            (self.x0, self.z0),
+            (self.x0 + self.size, self.z0 + self.size),
+        );
+        if let Some((f, _)) = &self.docks {
+            let (a, b) = (f.place(0, 0), f.place(f.w - 1, f.d - 1));
+            lo = (lo.0.min(a.0.min(b.0) * STUD), lo.1.min(a.1.min(b.1) * STUD));
+            hi = (
+                hi.0.max((a.0.max(b.0) + 1) * STUD),
+                hi.1.max((a.1.max(b.1) + 1) * STUD),
+            );
+        }
+        lo.0 < x.1 && hi.0 > x.0 && lo.1 < z.1 && hi.1 > z.0
+    }
+
+    /// Whether (x, z) is straight out to sea off a harbour's quay.
+    pub(crate) fn at_sea(&self, x: i64, z: i64) -> bool {
+        // (The docks' front is on the land's side.)
+        self.docks.as_ref().is_some_and(|(f, _)| match f.turn {
+            0 => z >= self.z0 + self.size,
+            1 => x >= self.x0 + self.size,
+            2 => z < self.z0,
+            _ => x < self.x0,
+        })
+    }
+}
+
+/// A harbour town on the shore in the cell at (ox, oz), if there's a good
+/// place for one: its square on land, with deep enough water off one side.
+fn by_sea(seed: u64, (ox, oz): (i64, i64), biome: Biome, h: u64) -> Option<Town> {
+    const SIZE: i64 = 64 * STUD;
+    let land = |x: i64, z: i64| biome::land_height(seed, x as f64, z as f64) - SEA_LEVEL as f64;
+    // Most cells are all land or all sea.
+    let grid = |k: i64| (ox + k % 4 * TOWN / 3, oz + k / 4 * TOWN / 3);
+    let wet = (0..16)
+        .filter(|&k| land(grid(k).0, grid(k).1) < 0.0)
+        .count();
+    if !(2..15).contains(&wet) {
+        return None;
+    }
+    let margin = FALL + 100;
+    let (lo, hi) = (margin, TOWN - margin);
+    (0..12).find_map(|k| {
+        let hk = rnd(h, 700 + k);
+        // The way the sea is, as the docks' front faces land: they go on
+        // out to high z, high x, low z, low x.
+        let turn = (hk % 4) as u8;
+        let (dx, dz) = [(0, 1), (1, 0), (0, -1), (-1, 0)][turn as usize];
+        let across = range(hk, 1, lo + SIZE / 2, hi - SIZE / 2);
+        let point = |t: i64, off: i64| {
+            let t = if dx + dz > 0 { t } else { TOWN - t };
+            if dx != 0 {
+                (ox + t, oz + across + off)
+            } else {
+                (ox + across + off, oz + t)
+            }
+        };
+        // Along that way, where land ends in sea.
+        let (first, last) = (lo + SIZE, hi - OUT * STUD);
+        let shore = (first..last).step_by(80).find(|&t| {
+            let ((x0, z0), (x1, z1)) = (point(t - 80, 0), point(t, 0));
+            land(x0, z0) >= 0.0 && land(x1, z1) < 0.0
+        })?;
+        // Deep enough for boats all along, a little way out?
+        let deep = [-SIZE / 3, SIZE / 3].into_iter().all(|off| {
+            let (x, z) = point(shore + 16 * STUD, off);
+            land(x, z) < (-2 * COURSE) as f64
+        });
+        if !deep {
+            return None;
+        }
+        // The middle of the square, a little inland of it.
+        let (mx, mz) = point(shore - SIZE / 2 + 20, 0);
+        let snap = |v: i64| (v - SIZE / 2 + 4 * STUD).div_euclid(8 * STUD) * 8 * STUD;
+        let (x0, z0) = (snap(mx), snap(mz));
+        if crate::volcano::covers(seed, (x0, x0 + SIZE), (z0, z0 + SIZE), FALL + 200) {
+            return None;
+        }
+        let mut sum = 0.0;
+        for k in 0..81 {
+            let (x, z) = (x0 + k % 9 * SIZE / 8, z0 + k / 9 * SIZE / 8);
+            let v = biome::natural_height(seed, x as f64, z as f64);
+            sum += v;
+            let fits = (SEA_LEVEL - 14 * COURSE) as f64..=(SEA_LEVEL + 40 * COURSE) as f64;
+            if !fits.contains(&v) {
+                return None;
+            }
+        }
+        // No higher than boats can be got at from.
+        let quay = harbour::quay(seed, mx as f64, mz as f64);
+        let ground = (sum / 81.0).clamp(quay, quay + (3 * COURSE) as f64);
+        let ground = (ground / COURSE as f64).round() as i64 * COURSE;
+        let (s, out) = (SIZE / STUD, OUT);
+        let (x, z) = (x0 / STUD, z0 / STUD);
+        let (x, z) = match turn {
+            0 => (x, z + s),
+            1 => (x + s, z),
+            2 => (x, z - out),
+            _ => (x - out, z),
+        };
+        let frame = Frame {
+            x,
+            z,
+            w: s,
+            d: out,
+            turn,
+        };
+        let docks = Docks::plan(seed, frame, ground, Trade::Fishing, rnd(hk, 2) % 5 < 2, hk);
+        if docks.jetties() < 2 {
+            return None;
+        }
+        Some(Town {
+            kind: Kind::Harbour,
+            x0,
+            z0,
+            size: SIZE,
+            ground,
+            biome,
+            seed: hk,
+            docks: Some((frame, Arc::new(docks))),
+        })
+    })
+}

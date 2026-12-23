@@ -10,9 +10,10 @@
 use glam::I64Vec3;
 
 use super::biome::Biome;
+use super::columns::Heights;
 use super::noise::{fbm2, hash2};
 use super::structures::CELL;
-use super::{BEACH_HEIGHT, COURSE, Heights, PLATE, SEA_LEVEL, SIZE, STUD, WorldGen};
+use super::{BEACH_HEIGHT, COURSE, PLATE, SEA_LEVEL, SIZE, STUD, WorldGen};
 use superbrick_common::colour;
 use superbrick_common::lattice::WorldBox;
 use superbrick_common::shape::{Colour, ShapeId};

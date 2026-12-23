@@ -705,7 +705,7 @@ impl Lay<'_, '_> {
         } else {
             FILL
         };
-        self.b.cover(x, y, z, w, d, &mut mask, kind, sizes, c);
+        self.b.cover((x, y, z), (w, d), &mut mask, (kind, sizes), c);
     }
 
     /// An upside-down slope two studs along, its foot at (t, a), leaning
@@ -737,6 +737,9 @@ mod tests {
     use super::*;
     use superbrick_common::lattice::WorldBox;
     use superbrick_common::power;
+    use superbrick_common::section::BrickFlags;
+    use superbrick_common::shape::BrickKind;
+    use superbrick_common::sunlight::{self, Point};
     use superbrick_common::world::{Brick, World};
 
     /// All the sections a tunnel and what's just outside it is in, laid
