@@ -194,6 +194,11 @@ impl Grid {
     /// Every brick of `section`, whose origin is `offset` units from ours,
     /// that reaches into the grid.
     fn add(&mut self, reg: &ShapeRegistry, section: &Section, offset: IVec3) {
+        self.add_bricks(reg, section, offset);
+        self.add_water(section, offset);
+    }
+
+    fn add_bricks(&mut self, reg: &ShapeRegistry, section: &Section, offset: IVec3) {
         let units = self.units();
         let query = UnitBox::new(units.min - offset, units.max - offset);
         section.query(reg, query, |_, b| {
@@ -206,7 +211,11 @@ impl Grid {
                 self.raster(s.translate(at), flag, b.kind.colour);
             }
         });
-        // And its water, each column's spans (to the unit).
+    }
+
+    /// Its water, each column's spans (to the unit).
+    fn add_water(&mut self, section: &Section, offset: IVec3) {
+        let units = self.units();
         let q = superbrick_common::water::Q as i32;
         let stud = superbrick_common::lattice::UNITS_PER_STUD;
         for (x, z, spans) in section.water().columns() {
@@ -242,18 +251,36 @@ impl Grid {
 
 /// The cell columns something opaque in `section` covers.
 pub fn roof(reg: &ShapeRegistry, section: &Section) -> Roof {
-    let mut grid = Grid::new(IVec3::ZERO, IVec3::splat(N));
-    grid.add(reg, section, IVec3::ZERO);
     let mut out = [0; 16];
-    for z in 0..N {
-        for x in 0..N {
-            if (0..N).any(|y| opaque(grid.cells[grid.index(IVec3::new(x, y, z))])) {
-                let bit = (x + N * z) as usize;
-                out[bit / 64] |= 1 << (bit % 64);
-            }
+    let all = UnitBox::new(IVec3::ZERO, IVec3::splat(SECTION_SIZE));
+    reroof(reg, section, all, &mut out);
+    out
+}
+
+/// Bring `roof`, that of `section`, up to date where a brick in `changed`
+/// (section-local units) came or went. Looking at all of the section takes
+/// over a millisecond, and part of a building may fall in one frame: 200
+/// bricks' worth take 5 ms like this, and 350 looking at all of it each time
+/// (`a_fall_costs`).
+pub fn reroof(reg: &ShapeRegistry, section: &Section, changed: UnitBox, roof: &mut Roof) {
+    let cell = |v: IVec3| v.div_euclid(IVec3::splat(CELL));
+    let lo = cell(changed.min).max(IVec3::ZERO).with_y(0);
+    let hi = (cell(changed.max - 1) + 1).min(IVec3::splat(N)).with_y(N);
+    if lo.cmpge(hi).any() {
+        return;
+    }
+    let mut grid = Grid::new(lo, hi - lo);
+    // (Water covers nothing.)
+    grid.add_bricks(reg, section, IVec3::ZERO);
+    for z in lo.z..hi.z {
+        for x in lo.x..hi.x {
+            let at = |y| grid.index(IVec3::new(x, y, z) - lo);
+            let covered = (0..N).any(|y| opaque(grid.cells[at(y)]));
+            let bit = (x + N * z) as usize;
+            let (word, bit) = (&mut roof[bit / 64], 1 << (bit % 64));
+            *word = if covered { *word | bit } else { *word & !bit };
         }
     }
-    out
 }
 
 /// A section's light, as `DIM`³ texels of RGBA: sky, lamp, crystal and
@@ -592,6 +619,44 @@ mod tests {
         assert!(covered(5, 5));
         assert!(!covered(15, 15));
         assert_eq!(r.iter().map(|w| w.count_ones()).sum::<u32>(), 1);
+    }
+
+    /// A shaft dug through real land brick by brick, and filled in again:
+    /// looking only where each was finds the same roof as looking at all of
+    /// it.
+    #[test]
+    fn a_roof_is_kept_up_brick_by_brick() {
+        let reg = ShapeRegistry::builtin();
+        let wg = superbrick_worldgen::WorldGen::new(1, &reg);
+        let (_, top) = wg.column_bounds(0, 0);
+        let pos = SectionPos(IVec3::new(0, top - 1, 0));
+        let mut section = wg.generate(&reg, pos);
+        let mut kept = roof(&reg, &section);
+        let shaft = UnitBox::new(IVec3::new(195, 0, 195), IVec3::new(265, SECTION_SIZE, 265));
+        let bricks: Vec<_> = (section.iter())
+            .filter(|(_, b)| b.bounds(&reg).intersects(shaft))
+            .collect();
+        let (mut changes, mut done) = (0, 0);
+        let mut check = |section: &Section, b: &superbrick_common::section::SectionBrick| {
+            let was = kept;
+            reroof(&reg, section, b.bounds(&reg), &mut kept);
+            changes += (kept != was) as u32;
+            // (Not each time: all of it's slow to look at.)
+            done += 1;
+            if done % 16 == 0 {
+                assert_eq!(kept, roof(&reg, section), "{b:?}");
+            }
+        };
+        for &(slot, b) in &bricks {
+            section.remove(&reg, slot).unwrap();
+            check(&section, &b);
+        }
+        for (_, b) in &bricks {
+            section.insert(&reg, *b);
+            check(&section, b);
+        }
+        assert_eq!(kept, roof(&reg, &section));
+        assert!(changes > 1, "it never changed");
     }
 
     /// Cost on real terrain. Run with `cargo test --release -p

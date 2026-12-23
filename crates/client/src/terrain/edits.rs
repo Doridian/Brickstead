@@ -169,7 +169,7 @@ impl Terrain {
             min: brick.pos,
             max: brick.pos + size,
         });
-        self.reroof(SectionPos::containing(brick.pos));
+        self.reroof(brick.pos, size);
         self.relight_near(brick.pos, brick.pos + size);
         // Cables kept nearby drape over it, or fall where it was.
         let here = SectionPos::containing(brick.pos);
@@ -391,15 +391,19 @@ impl Terrain {
         });
     }
 
-    /// After an edit in `pos`, work out its roof again; where that changed
-    /// what's covered, light the sections below again, down to where
-    /// something else covers it anyway.
-    pub(super) fn reroof(&mut self, pos: SectionPos) {
+    /// After a brick `size` large came or went at `at`, work out its section's
+    /// roof again there; where that changed what's covered, light the
+    /// sections below again, down to where something else covers it anyway.
+    pub(super) fn reroof(&mut self, at: I64Vec3, size: I64Vec3) {
+        let pos = SectionPos::containing(at);
         let Some(section) = self.world.section(pos) else {
             return;
         };
-        let new = light::roof(&self.ctx.reg, section);
+        let lo = (at - pos.origin()).as_ivec3();
+        let changed = UnitBox::new(lo, lo + size.as_ivec3());
         let old = self.roofs.get(&pos).copied().unwrap_or([0; 16]);
+        let mut new = old;
+        light::reroof(&self.ctx.reg, section, changed, &mut new);
         if new == old {
             return;
         }

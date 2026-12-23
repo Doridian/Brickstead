@@ -139,7 +139,7 @@ impl App {
 /// puts it (units relative to spawn, degrees).
 fn start_camera(spawn: DVec3, dev: &mut Dev) -> anyhow::Result<Camera> {
     let mut camera = Camera::new(spawn);
-    let Ok(spec) = std::env::var("SUPERBRICK_CAMERA") else {
+    let Some(spec) = dev::asked_at_home("camera") else {
         return Ok(camera);
     };
     // "@x,y,z,yaw,pitch": absolute, as `/report` writes it, and kept there

@@ -37,6 +37,19 @@ pub(super) fn asked(name: &str) -> Option<String> {
         .and_then(|p| p.get(name))
 }
 
+/// The same, but in a browser only for a page this computer serves: links to
+/// the real game mustn't play it for whoever follows them.
+pub(super) fn asked_at_home(name: &str) -> Option<String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let host = web_sys::window()?.location().hostname().ok()?;
+        if host != "localhost" && host != "127.0.0.1" {
+            return None;
+        }
+    }
+    asked(name)
+}
+
 /// What this run was asked to do.
 #[derive(Default)]
 pub(super) struct Dev {
@@ -92,7 +105,7 @@ impl Dev {
             muted: is_set("SUPERBRICK_MUTE") || is_set("SUPERBRICK_SCREENSHOT"),
             zoo: std::env::var("SUPERBRICK_ZOO").ok(),
             flocks: is_set("SUPERBRICK_FLOCKS"),
-            actions: std::env::var("SUPERBRICK_ACTIONS")
+            actions: asked_at_home("actions")
                 .map(|a| a.split(',').map(action).collect())
                 .unwrap_or_default(),
             ..Self::default()
@@ -205,6 +218,7 @@ impl App {
                 self.menu_action(crate::ui::menu::Action::Resume);
             }
             "MENU" => self.menu.show(crate::ui::menu::Screen::Pause),
+            "INV" => self.set_inventory(!self.inventory.is_open()),
             "G" => self.settle(),
             "C" => drop(self.builder.key(KeyCode::KeyC)),
             "X" => drop(self.builder.key(KeyCode::KeyX)),

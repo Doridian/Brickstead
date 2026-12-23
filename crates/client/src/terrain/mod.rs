@@ -27,7 +27,7 @@ use web_time::Instant;
 use glam::{DVec3, I64Vec3, IVec2, IVec3, Vec3};
 use superbrick_common::cable::{Cable, Mooring};
 use superbrick_common::connect;
-use superbrick_common::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE, SectionPos, WorldBox};
+use superbrick_common::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE, SectionPos, UnitBox, WorldBox};
 use superbrick_common::layer::{Layer, Slab, slab as column};
 use superbrick_common::orientation::Dir;
 use superbrick_common::protocol::{

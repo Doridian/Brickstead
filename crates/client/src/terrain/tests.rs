@@ -72,6 +72,70 @@ fn job_costs() {
     }
 }
 
+/// What a frame has to do when 200 bricks go at once, as when part of a
+/// building falls. Run like `job_costs`.
+#[test]
+#[ignore]
+fn a_fall_costs() {
+    let ctx = jobs::context(1);
+    let mut t = Terrain::with_context(ctx.clone());
+    let (_, top) = ctx.wg.column_bounds(0, 0);
+    for z in -1..=1 {
+        for x in -1..=1 {
+            let top = ctx.wg.column_bounds(x, z).1;
+            t.columns.insert((Layer::Ground, IVec2::new(x, z)), top);
+            for y in top - 4..=top {
+                let pos = SectionPos(IVec3::new(x, y, z));
+                let section = ctx.wg.generate(&ctx.reg, pos);
+                t.roofs.insert(pos, light::roof(&ctx.reg, &section));
+                t.world.insert_section(pos, section);
+                t.known.insert(pos);
+                t.meshed.insert(pos);
+            }
+        }
+    }
+    let pos = SectionPos(IVec3::new(0, top - 1, 0));
+    let section = t.world.section(pos).unwrap();
+    let bricks: Vec<_> = (section.iter().take(200))
+        .map(|(_, b)| {
+            let pos = pos.origin() + b.pos.get().as_i64vec3();
+            WireBrick::new(&Brick {
+                kind: b.kind,
+                pos,
+                orient: b.orient,
+                flags: b.flags,
+                state: b.state,
+            })
+        })
+        .collect();
+    let from = section.version();
+    let start = Instant::now();
+    for (k, b) in bricks.iter().enumerate() {
+        t.handle(
+            ServerMsg::Edit {
+                section: pos,
+                from_version: from + k as u64,
+                op: EditOp::Remove(*b),
+                seq: None,
+            },
+            &mut |_| {},
+        );
+    }
+    println!("{} edits in {:?}", bricks.len(), start.elapsed());
+    assert_eq!(t.world.section(pos).unwrap().version(), from + 200);
+    for n in [20, 200] {
+        let start = Instant::now();
+        let spawn = ServerMsg::ConstructSpawn {
+            id: n as u32,
+            bricks: bricks[..n].to_vec(),
+            centre: bricks[0].pos,
+            cables: Vec::new(),
+        };
+        t.handle(spawn, &mut |_| {});
+        println!("a construct of {n} in {:?}", start.elapsed());
+    }
+}
+
 /// Tests waiting longer than this on the world give up. (A busy CI
 /// machine can take minutes over what takes seconds here.)
 const STUCK: Duration = Duration::from_secs(600);
