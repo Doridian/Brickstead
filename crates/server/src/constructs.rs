@@ -104,6 +104,19 @@ impl Construct {
 /// Constructs further than this from every player (units, horizontally)
 /// are held still: as far as anyone's sent the world.
 pub(crate) const WATCHED: f64 = (FORGET_RADIUS * SECTION_SIZE) as f64;
+
+/// Every how many ticks a client is told where a moving construct is that's
+/// `far` (units) from it: each while it's over ground the client has, and
+/// less often past that.
+fn told_every(far: f64) -> u64 {
+    if far < WATCHED {
+        1
+    } else if far < 4.0 * WATCHED {
+        8
+    } else {
+        64
+    }
+}
 /// How fast a cut construct starts tipping over, away from whoever cut
 /// it, in rad/s. It pivots about its base.
 pub(crate) const TOPPLE_SPIN: f64 = 4.0;
@@ -266,7 +279,8 @@ impl Server {
         self.physics
             .set_sea(self.seed, self.weather_secs(), self.forced.map(|f| f.0));
         let Some(near) = self.physics.arrange() else {
-            return; // All asleep.
+            // All asleep, some maybe only just.
+            return self.tell_motions();
         };
         self.load_all(&near);
         let players: Vec<(u32, DVec3)> = self
@@ -301,17 +315,35 @@ impl Server {
             }
         }
 
+        self.tell_motions();
+    }
+
+    /// Tell clients where the constructs that move are now: those near
+    /// every tick, those further off now and then. (Where one comes to
+    /// rest, everyone's told: it's not told again.)
+    fn tell_motions(&mut self) {
         for c in &mut self.constructs {
             let asleep = self.physics.asleep(c.body);
             if asleep && c.asleep {
                 continue;
             }
-            // Once more as it falls asleep, so clients see where it rests.
             c.asleep = asleep;
             self.constructs_unsaved |= c.berth.is_none();
             let msg = self.physics.motion(c.id, c.body, c.centre);
+            let (at, _) = self.physics.pose(c.body);
+            let driver = c.ride.as_ref().map(|r| r.client);
+            // (Not all in the same tick.)
+            let turn = self.ticks.wrapping_add(c.id as u64);
             for client in &mut self.clients {
-                client.send(msg.clone());
+                let every = match client.pos {
+                    Some(p) if !asleep && driver != Some(client.id) => {
+                        told_every((p - at).with_y(0.0).length())
+                    }
+                    _ => 1,
+                };
+                if turn.is_multiple_of(every) {
+                    client.send(msg.clone());
+                }
             }
         }
     }

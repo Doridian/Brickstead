@@ -4313,7 +4313,14 @@ impl Glide {
     }
 
     fn retarget(&mut self, offset: DVec3, rot: DQuat) {
-        self.glide(offset, rot, SERVER_TICK, false);
+        // One far off is told of less often: it takes as long as the last
+        // one stood, so it doesn't go by jerks.
+        let span = if self.t > 4.0 * SERVER_TICK {
+            self.t.min(8.0 * SERVER_TICK)
+        } else {
+            SERVER_TICK
+        };
+        self.glide(offset, rot, span, false);
     }
 
     fn glide(&mut self, offset: DVec3, rot: DQuat, span: f64, eased: bool) {

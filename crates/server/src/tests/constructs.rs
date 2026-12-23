@@ -319,3 +319,41 @@ fn players_push_light_things_not_heavy_ones() {
 
     assert!(heavy.abs() < 10.0, "the buggy holds: {heavy}");
 }
+
+/// Those far off are told less often where something is, but all of them
+/// where it comes to rest.
+#[test]
+fn far_players_hear_less_of_what_moves_but_learn_where_it_rests() {
+    let mut server = Server::new(1, None);
+    let spawn = server.spawn();
+    let off = |by: f64| spawn + DVec3::X * by * crate::constructs::WATCHED;
+    let ends = [0.0, 2.0, 6.0].map(|by| join(&mut server, off(by)));
+    server.tick();
+    let id = showroom(&mut server)[1].1;
+    let body = server.constructs.iter().find(|c| c.id == id).unwrap().body;
+    server.tick();
+    let told = |ends: &[ClientEnd; 3]| {
+        ends.each_ref().map(|a| {
+            let moves = drain(a).into_iter().filter_map(|m| match m {
+                ServerMsg::ConstructMove { id: i, offset, .. } if i == id => Some(offset),
+                _ => None,
+            });
+            moves.collect::<Vec<_>>()
+        })
+    };
+    told(&ends);
+    for _ in 0..128 {
+        server.physics.set_course(body, DVec3::X * 20.0);
+        server.tick();
+    }
+    assert_eq!(told(&ends).map(|t| t.len()), [128, 16, 2]);
+    let mut last = [DVec3::ZERO; 3];
+    for _ in 0..600 {
+        server.tick();
+        for (last, t) in last.iter_mut().zip(told(&ends)) {
+            *last = t.last().copied().unwrap_or(*last);
+        }
+    }
+    assert!(server.physics.asleep(body));
+    assert_eq!(last, [last[0]; 3]);
+}

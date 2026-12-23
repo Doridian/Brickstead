@@ -453,6 +453,9 @@ impl Server {
 
     /// Tell each client where everyone else is, if that changed.
     pub(crate) fn send_players(&mut self) {
+        let seated: HashSet<u32> = (self.constructs.iter())
+            .filter_map(|k| Some(k.ride.as_ref()?.client))
+            .collect();
         let all: Vec<PlayerState> = self
             .clients
             .iter()
@@ -464,10 +467,7 @@ impl Server {
                     pitch: c.pitch,
                     holding: c.holding,
                     posture: c.posture,
-                    seated: self
-                        .constructs
-                        .iter()
-                        .any(|k| k.ride.as_ref().is_some_and(|r| r.client == c.id)),
+                    seated: seated.contains(&c.id),
                 })
             })
             .collect();
