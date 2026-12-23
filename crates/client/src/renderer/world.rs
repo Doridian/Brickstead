@@ -207,10 +207,8 @@ impl Renderer {
 
     pub fn upload_lod(&mut self, key: LodKey, lod: &LodMesh) {
         self.far_lights.upload(&self.device, key, &lod.lights);
-        let mut gpu = self.meshes.take_in(
-            &lod.mesh,
-            key.layer == superbrick_common::layer::Layer::Hell,
-        );
+        let mut gpu = self.meshes.take(&lod.mesh);
+        gpu.roofed = key.layer == superbrick_common::layer::Layer::Hell;
         // Its water (last, see `lod.rs`) is among the opaque quads, and
         // counted by itself to be drawn again.
         gpu.clear_quads = lod.water_quads();

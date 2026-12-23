@@ -349,15 +349,3 @@ pub fn look_round(lit: &Lit, out: &mut Vec<u8>) {
         }
     }
 }
-
-/// A cell's light out in the open, slab after slab: for draws without light
-/// of their own.
-pub fn daylight() -> [[u8; 4]; 3] {
-    let byte = |v: f32| (v * 255.0 + 0.5) as u8;
-    let [r, g, b] = (BEYOND * 0.5).to_array().map(|v| byte(v.sqrt()));
-    [
-        [255, 0, 0, 0],
-        [r, g, b, 64],
-        [128, 191, 128, byte(OPEN_SKY.w.sqrt())],
-    ]
-}

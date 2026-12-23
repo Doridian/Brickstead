@@ -29,7 +29,7 @@ use superbrick_common::world::World;
 
 /// A cell, in units (2 × 2 studs).
 pub const CELL: i64 = 20;
-/// Cells along a side: 32 m (`WAVE_SIDE` in common.wgsl too).
+/// Cells along a side: 32 m (`WAVE_SIDE` in parts/sea.wgsl too).
 pub const SIDE: usize = 160;
 /// The fastest waves go (units a second), however deep the water.
 pub const SPEED: f64 = 150.0;

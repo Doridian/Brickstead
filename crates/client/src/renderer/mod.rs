@@ -388,7 +388,7 @@ impl Renderer {
                 .draw(&mut f.encoder, scene, &self.shared.bind, depth, times);
         }
         let clear = SeeThrough::of(&drawn, under);
-        self.draw_water(f, &drawn, &clear);
+        self.draw_water(f, &clear);
         if clouds && clear.any_water() {
             let times = f.times.as_mut();
             self.clouds

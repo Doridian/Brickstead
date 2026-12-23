@@ -24,7 +24,7 @@ struct VsOut {
     @location(5) @interpolate(flat) c2: vec3<f32>,
     @location(6) @interpolate(flat) c3: vec3<f32>,
     @location(7) @interpolate(flat) side: f32,
-    @location(8) @interpolate(flat) origin: vec3<f32>,
+    @location(8) @interpolate(flat) origin: vec4<f32>,
     @location(9) @interpolate(flat) rot: vec4<f32>,
     // Where in the section, for its finish.
     @location(10) at: vec3<f32>,
@@ -108,7 +108,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
     out.at = unpack_pos(p[vi % 4u]);
     out.colour_edges = q.colour_edges;
     out.side = blend_side(offsets[section]);
-    out.origin = offsets[section].origin.xyz;
+    out.origin = origin_of(offsets[section]);
     out.c0 = c[0];
     out.c1 = c[1];
     out.c2 = c[2];

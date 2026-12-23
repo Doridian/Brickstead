@@ -12,7 +12,31 @@ const WAVE_TEXELS: usize = superbrick_worldgen::waves::SIDE * superbrick_worldge
 
 /// Where a draw's mesh is, camera-relative, its scale, and how it's turned
 /// (`Draw` in parts/globals.wgsl).
-pub(super) type Place = [f32; 8];
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub(super) struct Place {
+    pub(super) origin: [f32; 3],
+    pub(super) scale: f32,
+    /// A quaternion, but for what's not turned: then `w` may be a mark
+    /// (see `drawn::SECTION_MARK`).
+    pub(super) rot: [f32; 4],
+    /// Which light it's in: `origin_of` in parts/light.wgsl.
+    pub(super) light: f32,
+    pub(super) unused: [f32; 3],
+}
+
+impl Place {
+    /// In daylight.
+    pub(super) fn new(origin: glam::Vec3, scale: f32, rot: glam::Quat) -> Self {
+        Self {
+            origin: origin.to_array(),
+            scale,
+            rot: rot.to_array(),
+            light: super::meshes::DAYLIGHT,
+            unused: [0.0; 3],
+        }
+    }
+}
 
 pub(super) struct Shared {
     layout: wgpu::BindGroupLayout,

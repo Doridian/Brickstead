@@ -143,7 +143,7 @@ impl Sea {
     }
 
     /// The swell as the sea at (x, z) really has it, as it's drawn
-    /// (`surge` in common.wgsl): made more of when it's calm, and none
+    /// (`surge` in parts/sea.wgsl): made more of when it's calm, and none
     /// where the sea freezes over.
     pub fn felt(seed: u64, x: f64, z: f64, look: Look) -> Self {
         use crate::biome;
@@ -233,15 +233,15 @@ impl There<'_> {
 }
 
 /// At the least, how high (units) the sea surges at its highest, however
-/// calm (`SURGE` in common.wgsl too).
+/// calm (`SURGE` in parts/sea.wgsl too).
 pub const SURGE: f64 = 7.0;
 /// The swell is never higher than this (units).
 pub const HIGHEST: f64 = 335.0;
 /// How high it can stand in water `FULL_DEPTH` deep; where it's shallower,
-/// as much less as that is (`DEEP_HIGH` in common.wgsl too).
+/// as much less as that is (`DEEP_HIGH` in parts/sea.wgsl too).
 const DEEP_HIGH: f64 = 350.0;
 /// Seas break from the first of these heights (units, at most), and wholly
-/// from the second (`BREAKS` in common.wgsl too).
+/// from the second (`BREAKS` in parts/sea.wgsl too).
 const BREAKS: (f64, f64) = (110.0, 260.0);
 /// How fast (units a second) a breaking crest throws its water forward, and
 /// how far down that goes.

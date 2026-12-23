@@ -1658,6 +1658,8 @@ impl Terrain {
             let mut turners = crate::mesh::turning(&self.ctx.reg, &self.world, pos);
             for t in &mut turners {
                 t.mesh.light = mesh.light.clone();
+                let pivot = (t.pivot - pos.origin().as_dvec3()).as_vec3();
+                t.mesh.lit = crate::lit::Part::of(&t.mesh, Some(pivot));
             }
             let events = [
                 if mesh.is_empty() {

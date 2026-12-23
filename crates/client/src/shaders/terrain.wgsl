@@ -27,7 +27,7 @@ struct VsOut {
     @location(8) @interpolate(flat) tv: vec3<f32>,
     @location(6) @interpolate(flat) scale: f32,
     @location(9) @interpolate(flat) side: f32,
-    @location(10) @interpolate(flat) origin: vec3<f32>,
+    @location(10) @interpolate(flat) origin: vec4<f32>,
     // Water's top: x: how much of the swell it has here (0 to 1). y: how
     // big the wind's waves are on it: all of them on the open sea, little
     // on ponds, lakes and rivers and by the shore. zw: how it slopes where
@@ -200,7 +200,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
         out.at.x = 0.0;
     }
     out.side = blend_side(d);
-    out.origin = d.origin.xyz;
+    out.origin = origin_of(d);
     out.waters = vec4(swell, calm, slope);
     out.flow = flow;
     return out;

@@ -84,6 +84,7 @@ impl Context {
         let mut m = crate::mesh::mesh_section_with(&self.reg, world, pos, true);
         if !m.is_empty() {
             m.light = light::light(&self.reg, world, pos, roofs);
+            m.lit = crate::lit::Part::of(&m, None);
         }
         m
     }

@@ -251,7 +251,7 @@ impl Renderer {
             shadow_proj: shadow_proj.to_cols_array_2d(),
             sun: [sun.x, sun.y, sun.z, 1.0],
             sky: [0.0; 4],
-            stud_fade: [1e6, 2e6, 0.0, 0.0],
+            stud_fade: [1e6, 2e6, 1.0, 0.0],
             lod_fade: [0.0; 4],
             // Lamps no brighter than white, among the menus.
             refract: [scene.refract[0], scene.refract[1], 1.0, 0.0],
@@ -271,9 +271,7 @@ impl Renderer {
                 let scale = 0.78 * cell / size.length().max(30.0);
                 let centre = Vec3::new(centre.x, h - centre.y, 0.0);
                 let origin = centre - rot * (*mid * scale);
-                [
-                    origin.x, origin.y, origin.z, scale, rot.x, rot.y, rot.z, rot.w,
-                ]
+                Place::new(origin, scale, rot)
             });
         let Some(hud) = self.hud.shown else {
             return (globals, icons.collect());
@@ -308,9 +306,7 @@ impl Renderer {
                     0.0,
                 );
                 let origin = centre - rot * (*mid * scale);
-                [
-                    origin.x, origin.y, origin.z, scale, rot.x, rot.y, rot.z, rot.w,
-                ]
+                Place::new(origin, scale, rot)
             })
             .chain(icons)
             .collect();

@@ -31,6 +31,7 @@ mod settings;
 mod keys;
 
 mod light;
+mod lit;
 mod lod;
 mod menu;
 mod mesh;

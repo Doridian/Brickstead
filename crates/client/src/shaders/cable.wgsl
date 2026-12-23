@@ -17,7 +17,7 @@ struct VsOut {
     @location(1) normal: vec3<f32>,
     @location(2) @interpolate(flat) colour: u32,
     @location(3) @interpolate(flat) side: f32,
-    @location(4) @interpolate(flat) origin: vec3<f32>,
+    @location(4) @interpolate(flat) origin: vec4<f32>,
     // Of rope, the strands that have gone by here; else -1.
     @location(5) twist: f32,
 };
@@ -48,7 +48,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
     out.normal = rotate(d.rot, unpack_normal(v.normal));
     out.colour = v.colour & 0xffffu;
     out.twist = select(-1.0, f32((v.colour >> 16u) & 0x7fffu) / 32.0, (v.colour >> 31u) != 0u);
-    out.origin = d.origin.xyz;
+    out.origin = origin_of(d);
     return out;
 }
 

@@ -14,7 +14,7 @@ impl Renderer {
         mut encoder: wgpu::CommandEncoder,
         path: &std::path::Path,
     ) -> anyhow::Result<()> {
-        let light: usize = self.world.sections.values().map(|s| s.light).sum();
+        let light: usize = self.world.sections.values().map(|s| s.light_bytes).sum();
         log::info!(
             "light of {} sections: {:.0} MB",
             self.world.sections.len(),

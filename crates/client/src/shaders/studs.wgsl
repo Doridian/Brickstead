@@ -22,7 +22,7 @@ struct VsOut {
     @location(1) normal: vec3<f32>,
     @location(2) @interpolate(flat) colour: u32,
     @location(3) @interpolate(flat) side: f32,
-    @location(4) @interpolate(flat) origin: vec3<f32>,
+    @location(4) @interpolate(flat) origin: vec4<f32>,
     @location(5) @interpolate(flat) rot: vec4<f32>,
     // Where in the section, for its finish. Then the axis it stands along.
     @location(6) at: vec3<f32>,
@@ -60,7 +60,9 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) inst: u32) -
     // steps start a quarter turn before the side facing the camera, so only
     // the wall's near half need be drawn.
     let k = vi % 3u;
-    let eye = atan2(-dot(base, v), -dot(base, u)) / TAU;
+    // (Menus' bricks are seen from straight before them.)
+    let to_eye = select(-base, vec3(0.0, 0.0, 1.0), g.stud_fade.z > 0.0);
+    let eye = atan2(dot(to_eye, v), dot(to_eye, u)) / TAU;
     let start = floor((eye - 0.25) * f32(SEGMENTS));
     let a = (start + f32(vi / 3u)) / f32(SEGMENTS) * TAU;
     let radial = cos(a) * u + sin(a) * v;
@@ -78,7 +80,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) inst: u32) -
     out.clip = lod_depth(g.view_proj * vec4(rel, 1.0), blend_side(d));
     out.rel = rel;
     out.side = blend_side(d);
-    out.origin = d.origin.xyz;
+    out.origin = origin_of(d);
     out.normal = normal;
     out.rot = d.rot;
     out.at = unpack_pos(s.pos) + unrotate(d.rot, p) / w;

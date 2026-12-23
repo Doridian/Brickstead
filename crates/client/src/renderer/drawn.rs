@@ -105,15 +105,12 @@ impl World {
         let still = DQuat::IDENTITY;
         // Relative to the camera, worked out in f64 so it's exact before the
         // cast.
-        let place = |origin: DVec3, scale: f32, rot: DQuat| -> Place {
-            let o = origin - eye;
-            let q = rot.as_quat();
-            [
-                o.x as f32, o.y as f32, o.z as f32, scale, q.x, q.y, q.z, q.w,
-            ]
+        let place = |g: &GpuSection, (origin, rot): (DVec3, DQuat), scale: f32| Place {
+            light: g.light_from(eye.y),
+            ..Place::new((origin - eye).as_vec3(), scale, rot.as_quat())
         };
         let marked = |mut place: Place, mark: Option<f32>| {
-            place[7] = mark.unwrap_or(place[7]);
+            place.rot[3] = mark.unwrap_or(place.rot[3]);
             place
         };
         let mut places: Vec<Place> = Vec::new();
@@ -125,21 +122,21 @@ impl World {
             let mid = p.origin().as_dvec3() + SECTION_SIZE as f64 / 2.0;
             mid.distance_squared(eye) as i64
         });
-        places.extend(sections.iter().map(|(pos, _)| {
-            let there = place(pos.origin().as_dvec3(), 1.0, still);
+        places.extend(sections.iter().map(|(pos, g)| {
+            let there = place(g, (pos.origin().as_dvec3(), still), 1.0);
             marked(there, Some(SECTION_MARK))
         }));
 
         let ghost = self.ghost.as_ref().map(|(pos, g)| {
-            let (origin, rot) = self.by_ghost(*pos);
-            places.push(place(origin, 1.0, rot));
+            places.push(place(g, self.by_ghost(*pos), 1.0));
             (places.len() as u32 - 1, g)
         });
 
         let figures_at = places.len() as u32;
         let scale = crate::avatar::SCALE;
-        places
-            .extend((self.figures.iter()).map(|&(_, at, size, rot)| place(at, size * scale, rot)));
+        places.extend(self.figures.iter().map(|&(part, at, size, rot)| {
+            place(&self.figure_parts[part], (at, rot), size * scale)
+        }));
 
         let lods_at = places.len() as u32;
         let lods: Vec<(LodKey, &Far)> = (self.lods.iter())
@@ -150,13 +147,15 @@ impl World {
                     || !crate::lod::hidden(glam::IVec2::new(k.x, k.z), eye)
             })
             .collect();
-        places.extend(
-            (lods.iter())
-                .map(|(k, far)| marked(place(far.origin, far.scale, still), self.far_mark(k))),
-        );
+        places.extend((lods.iter()).map(|(k, far)| {
+            marked(
+                place(&far.mesh, (far.origin, still), far.scale),
+                self.far_mark(k),
+            )
+        }));
 
         let particles = self.particles.as_ref().map(|(origin, g)| {
-            places.push(place(*origin, crate::particles::SCALE, still));
+            places.push(place(g, (*origin, still), crate::particles::SCALE));
             (places.len() as u32 - 1, g)
         });
 
@@ -167,7 +166,7 @@ impl World {
             moving.push((self.by_ghost(*pos), g));
         }
         let moving_at = places.len() as u32;
-        places.extend((moving.iter()).map(|((origin, rot), _)| place(*origin, 1.0, *rot)));
+        places.extend((moving.iter()).map(|(at, g)| place(g, *at, 1.0)));
         let hud_at = places.len() as u32;
         places.extend(hud);
 
@@ -176,7 +175,7 @@ impl World {
         let frustum = Frustum::new(view.view_proj);
         let waves = Vec3::Y * view.waves;
         let sees = |i: usize, size: Vec3| {
-            let min = Vec3::from_slice(&places[i][..3]);
+            let min = Vec3::from_array(places[i].origin);
             frustum.sees(min - waves, min + size + waves)
         };
         let size = Vec3::splat((SECTION_SIZE + MAX_BRICK_EXTENT) as f32);
@@ -251,7 +250,7 @@ impl<'a> Drawn<'a> {
 
     /// Where draw `i`'s mesh starts, camera-relative.
     pub(super) fn at(&self, i: u32) -> Vec3 {
-        Vec3::from_slice(&self.places[i as usize][..3])
+        Vec3::from_array(self.places[i as usize].origin)
     }
 
     /// How far (units) section `i`'s nearest point is.

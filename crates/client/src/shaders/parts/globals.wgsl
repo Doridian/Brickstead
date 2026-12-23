@@ -20,6 +20,7 @@ struct Globals {
     // rgb: sky colour, also used for fog. a: fog density per unit.
     sky: vec4<f32>,
     // x, y: distance (units) where studs start shrinking and are gone.
+    // z: 1 for bricks among the menus, seen from straight before them.
     stud_fade: vec4<f32>,
     // xy: framebuffer size in pixels. z: 1 to leave out the crosshair.
     // w: 1 when the ghost's piece doesn't fit where it is.
@@ -118,6 +119,8 @@ struct Globals {
 struct Draw {
     origin: vec4<f32>,
     rot: vec4<f32>,
+    // x: what light it has (`origin_of`).
+    light: vec4<f32>,
 };
 @group(0) @binding(2) var<storage, read> offsets: array<Draw>;
 

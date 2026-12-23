@@ -11,50 +11,77 @@ const LAVA_LIGHT = vec3(1.0, 0.23, 0.03) * 8.0;
 const DARK = 0.025;
 
 // A section's light (light.rs): sky, lamp, crystal and lava light per
-// 20-unit cell, with a border of one cell. Draws without their own see daylight.
+// 20-unit cell, of those cells its mesh is in and beside; then what's round
+// them (gi.rs), as more such boxes of cells along z ("slabs").
 @group(1) @binding(3) var light_tex: texture_3d<f32>;
 @group(1) @binding(4) var light_sampler: sampler;
 const LIGHT_CELL = 20.0;
-const LIGHT_DIM = 34.0;
+
+// Where a draw is, and which light it has: its first cell (6 bits an axis,
+// from the one before the section's), and above that one of these, or which
+// slabs there are: 1 for daylight's and 2 for the glow's, two each.
+const DAYLIGHT = 4u;
+const GLOOM = 5u;
+fn origin_of(d: Draw) -> vec4<f32> {
+    return vec4(d.origin.xyz, d.light.x);
+}
 
 // Sky, lamp, crystal and lava light (0..1) by a surface at `rel` (camera-
-// relative) facing `n`, in a draw whose origin is at `origin`: sampled half
-// a cell out from it, in the open.
-fn light_at(rel: vec3<f32>, n: vec3<f32>, origin: vec3<f32>) -> vec4<f32> {
-    let p = rel - origin + n * (LIGHT_CELL * 0.5);
-    let uvw = (p / LIGHT_CELL + 1.0) / LIGHT_DIM;
-    // (Not over the edge into the next cube of cells.)
-    let q = vec3(uvw.xy, clamp(uvw.z, 0.5 / LIGHT_DIM, 1.0 - 0.5 / LIGHT_DIM));
-    let slabs = f32(textureDimensions(light_tex).z) / LIGHT_DIM;
+// relative) facing `n`, in a draw whose origin and light are `origin`
+// (`origin_of`): sampled half a cell out from it, in the open.
+fn light_at(rel: vec3<f32>, n: vec3<f32>, origin: vec4<f32>) -> vec4<f32> {
+    let which = u32(origin.w);
+    let kind = which >> 18u;
+    if kind == DAYLIGHT {
+        round_day = OPEN_DAY;
+        round_sky = OPEN_SKY;
+        round_glow = vec3(0.0);
+        round_lamps = vec3(0.0);
+        return vec4(1.0, 0.0, 0.0, 0.0);
+    }
     round_day = vec4(0.0);
     round_sky = vec4(0.0);
     round_glow = vec3(0.0);
     round_lamps = vec3(0.0);
-    if slabs > 2.0 {
-        let day = light_slab(q, 1.0, slabs);
-        round_day = vec4(day.rgb * day.rgb, day.a * 2.0 - 1.0);
-        let sky = light_slab(q, 2.0, slabs);
+    if kind == GLOOM {
+        return vec4(0.0);
+    }
+    let first = vec3(f32(which & 63u), f32((which >> 6u) & 63u), f32((which >> 12u) & 63u));
+    let size = vec3<f32>(textureDimensions(light_tex));
+    let day = f32(kind & 1u);
+    let glows = f32(kind >> 1u);
+    let deep = size.z / (1.0 + 2.0 * day + 2.0 * glows);
+    let cell = (rel - origin.xyz + n * (LIGHT_CELL * 0.5)) / LIGHT_CELL + 1.0 - first;
+    // (Not over the edge into the next slab.)
+    let at = vec3(cell.xy, clamp(cell.z, 0.5, deep - 0.5)) / size;
+    let slab = deep / size.z;
+    if day > 0.0 {
+        let off_bricks = light_texel(at, slab);
+        round_day = vec4(off_bricks.rgb * off_bricks.rgb, off_bricks.a * 2.0 - 1.0);
+        let sky = light_texel(at, 2.0 * slab);
         round_sky = vec4(sky.xyz * 2.0 - 1.0, sky.a * sky.a);
     }
-    if slabs > 4.0 {
-        let glow = light_slab(q, 3.0, slabs).rgb;
+    if glows > 0.0 {
+        let glow = light_texel(at, (2.0 * day + 1.0) * slab).rgb;
         round_glow = glow * glow * GLOW_MOST;
-        round_lamps = light_slab(q, 4.0, slabs).xyz * 2.0 - 1.0;
+        round_lamps = light_texel(at, (2.0 * day + 2.0) * slab).xyz * 2.0 - 1.0;
     }
-    return light_slab(q, 0.0, slabs);
+    return light_texel(at, 0.0);
 }
 
-fn light_slab(uvw: vec3<f32>, slab: f32, slabs: f32) -> vec4<f32> {
-    return textureSampleLevel(light_tex, light_sampler, vec3(uvw.xy, (uvw.z + slab) / slabs), 0.0);
+fn light_texel(at: vec3<f32>, along: f32) -> vec4<f32> {
+    return textureSampleLevel(light_tex, light_sampler, vec3(at.xy, at.z + along), 0.0);
 }
 
 // What light there is round a surface, from its section's light (gi.rs), as
 // `light_at` last found it. Off bricks, in daylight (w: how much of it from
 // above, -1 to 1) and from lamps; the sky (which way, and how much of all
 // round); and which way lamps are. As in the open until then.
-var<private> round_day: vec4<f32> = vec4(0.065, 0.085, 0.055, -0.5);
+const OPEN_DAY = vec4(0.065, 0.085, 0.055, -0.5);
+const OPEN_SKY = vec4(0.0, 0.5, 0.0, 0.5);
+var<private> round_day: vec4<f32> = OPEN_DAY;
 var<private> round_glow: vec3<f32> = vec3(0.0);
-var<private> round_sky: vec4<f32> = vec4(0.0, 0.5, 0.0, 0.5);
+var<private> round_sky: vec4<f32> = OPEN_SKY;
 var<private> round_lamps: vec3<f32> = vec3(0.0);
 // The brightest of `round_glow` there can be (gi.rs).
 const GLOW_MOST = 8.0;

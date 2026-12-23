@@ -72,7 +72,7 @@ impl Renderer {
     /// Water's surface, reading the opaque scene's depth (so what it writes
     /// its own to is a copy). Glass looks at how deep the scene is, and how
     /// far the water, so this goes before it, water or not.
-    pub(super) fn draw_water(&self, frame: &mut Frame, drawn: &Drawn, clear: &SeeThrough) {
+    pub(super) fn draw_water(&self, frame: &mut Frame, clear: &SeeThrough) {
         let glass = !clear.glass.is_empty();
         let water = clear.any_water();
         if water || glass {
@@ -112,7 +112,7 @@ impl Renderer {
         pass.set_bind_group(3, &self.targets.water_bind, &[]);
         pass.set_pipeline(&self.pipelines.far_water);
         for &(i, g) in &clear.far_water {
-            pass.set_bind_group(1, g.bind_from(drawn.eye.y), &[]);
+            pass.set_bind_group(1, &g.bind, &[]);
             draw_faces(&mut pass, g.quads - g.clear_quads..g.quads, i..i + 1);
         }
         pass.set_pipeline(&self.pipelines.water);

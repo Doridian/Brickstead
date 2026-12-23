@@ -9,6 +9,8 @@ use superbrick_worldgen::realms;
 use wgpu::util::DeviceExt;
 
 use super::pipelines::Bricks;
+use crate::light::DIM;
+use crate::lit::{Part, SLAB};
 use crate::mesh::{FACE_ORDER, Faces, SectionMesh};
 
 /// How many sides a stud has: twice as many nearer than `STUDS_CLOSE`, and
@@ -73,6 +75,12 @@ impl Corners {
     }
 }
 
+/// The light (`Place::light`) of what has none of its own: full daylight; and
+/// for the far depths, under their roof, none. (`DAYLIGHT` and `GLOOM` in
+/// parts/light.wgsl, above 18 bits.)
+pub(super) const DAYLIGHT: f32 = (4 << 18) as f32;
+const GLOOM: f32 = (5 << 18) as f32;
+
 /// Draw `faces` of the bound section (its boxes' or its other shapes', as
 /// the pipeline has it), with `Corners` bound.
 pub(super) fn draw_faces(pass: &mut wgpu::RenderPass, faces: Range<u32>, instances: Range<u32>) {
@@ -99,8 +107,10 @@ pub(super) fn draw_studs(
 /// A section's geometry on the GPU.
 pub(super) struct GpuSection {
     pub(super) bind: wgpu::BindGroup,
-    /// To draw it with as it is from under the depths' roof.
-    pub(super) roofed: Option<wgpu::BindGroup>,
+    /// Which light it's in (`Place::light`).
+    light: f32,
+    /// Whether it's dark from under the depths' roof.
+    pub(super) roofed: bool,
     /// Faces of shapes that aren't boxes, then see-through ones.
     /// (Those before the last `grass_free` are drawn however far off.)
     pub(super) free: u32,
@@ -123,14 +133,17 @@ pub(super) struct GpuSection {
     pub(super) lava: bool,
     /// Bytes its light takes, for the line a screenshot logs.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(super) light: usize,
+    pub(super) light_bytes: usize,
 }
 
 impl GpuSection {
-    /// What to draw it with, seen from height `y`.
-    pub(super) fn bind_from(&self, y: f64) -> &wgpu::BindGroup {
-        let roofed = self.roofed.as_ref().filter(|_| y < realms::ROOF_TOP);
-        roofed.unwrap_or(&self.bind)
+    /// Which light it's in, seen from height `y`.
+    pub(super) fn light_from(&self, y: f64) -> f32 {
+        if self.roofed && y < realms::ROOF_TOP {
+            GLOOM
+        } else {
+            self.light
+        }
     }
 
     /// Those of its opaque quads that may face the camera, if it's all
@@ -199,10 +212,8 @@ pub(super) struct Meshes {
     layout: wgpu::BindGroupLayout,
     /// Samples sections' light textures.
     sampler: wgpu::Sampler,
-    /// Light for draws that have none of their own: full daylight.
-    daylight: wgpu::TextureView,
-    /// And for the far depths, under their roof: none.
-    gloom: wgpu::TextureView,
+    /// Bound in place of the light of what has none.
+    no_light: wgpu::TextureView,
     /// Bound in place of an empty list: big enough for one of anything.
     empty: wgpu::Buffer,
     pub(super) corners: Corners,
@@ -222,14 +233,8 @@ impl Meshes {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        // As big as a section's, whose size the shaders go by.
-        let dim = crate::light::DIM;
-        let texels = crate::gi::daylight().map(|t| t.repeat(dim * dim * dim));
-        let daylight = light_texture(device, queue, dim, &texels.concat());
-        // (Nothing of the sky, nor of what comes off bricks in its light.)
-        let none = [[0; 4], [0, 0, 0, 128], [128, 128, 128, 0]];
-        let texels = none.map(|t: [u8; 4]| t.repeat(dim * dim * dim));
-        let gloom = light_texture(device, queue, dim, &texels.concat());
+        let one = wgpu::Extent3d::default();
+        let no_light = light_texture(device, one).create_view(&Default::default());
         let empty = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("empty list"),
             contents: &[0; 64],
@@ -240,8 +245,7 @@ impl Meshes {
             queue: queue.clone(),
             layout: layout.clone(),
             sampler,
-            daylight,
-            gloom,
+            no_light,
             empty,
             corners: Corners::new(device, 1 << 14),
             most_faces: Default::default(),
@@ -258,11 +262,6 @@ impl Meshes {
 
     /// `mesh` on the GPU.
     pub(super) fn take(&self, mesh: &SectionMesh) -> GpuSection {
-        self.take_in(mesh, false)
-    }
-
-    /// The same, and if it's `roofed`, a way to draw it as under a roof.
-    pub(super) fn take_in(&self, mesh: &SectionMesh, roofed: bool) -> GpuSection {
         assert!(mesh.studs.len() < 1 << STUD_INDEX_BITS, "too many studs");
         let faces = mesh.quads.len().max(mesh.free.len()) as u32;
         self.most_faces.set(self.most_faces.get().max(faces));
@@ -270,8 +269,7 @@ impl Meshes {
         let studs = self.storage("section studs", bytemuck::cast_slice(&mesh.studs));
         let free = self.storage("section free faces", bytemuck::cast_slice(&mesh.free));
         let cables = self.storage("section cables", bytemuck::cast_slice(&mesh.cables));
-        let light = (!mesh.light.is_empty())
-            .then(|| light_texture(&self.device, &self.queue, crate::light::DIM, &mesh.light));
+        let light = (!mesh.light.is_empty()).then(|| self.light(&mesh.light, &mesh.lit));
         // Bindings can't be empty, so empty lists share a dummy buffer.
         fn or_empty<'a>(
             b: &'a Option<wgpu::Buffer>,
@@ -279,41 +277,42 @@ impl Meshes {
         ) -> wgpu::BindingResource<'a> {
             b.as_ref().unwrap_or(empty).as_entire_binding()
         }
-        let bind_in = |light: &wgpu::TextureView| {
-            self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("section"),
-                layout: &self.layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: or_empty(&quads, &self.empty),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: or_empty(&studs, &self.empty),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: or_empty(&free, &self.empty),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 5,
-                        resource: or_empty(&cables, &self.empty),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: wgpu::BindingResource::TextureView(light),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: wgpu::BindingResource::Sampler(&self.sampler),
-                    },
-                ],
-            })
-        };
+        let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("section"),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: or_empty(&quads, &self.empty),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: or_empty(&studs, &self.empty),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: or_empty(&free, &self.empty),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: or_empty(&cables, &self.empty),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(
+                        light.as_ref().unwrap_or(&self.no_light),
+                    ),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+        });
         GpuSection {
-            bind: bind_in(light.as_ref().unwrap_or(&self.daylight)),
-            roofed: roofed.then(|| bind_in(&self.gloom)),
+            bind,
+            light: light.map_or(DAYLIGHT, |_| mesh.lit.packed()),
+            roofed: false,
             free: mesh.free.len() as u32 - mesh.glass_free - mesh.grass_free,
             grass_free: mesh.grass_free,
             glass_free: mesh.glass_free,
@@ -328,8 +327,49 @@ impl Meshes {
             glass_studs: mesh.glass_studs,
             lava: mesh.lava,
             #[cfg(not(target_arch = "wasm32"))]
-            light: mesh.light.len(),
+            light_bytes: if mesh.light.is_empty() {
+                0
+            } else {
+                mesh.lit.size.iter().product::<usize>() * mesh.lit.slabs().count() * 4
+            },
         }
+    }
+
+    /// The `part` that's needed of a section's light, slab after slab.
+    fn light(&self, light: &[u8], part: &Part) -> wgpu::TextureView {
+        let [x, y, z] = part.from;
+        let [width, height, deep] = part.size.map(|v| v as u32);
+        let slab = wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: deep,
+        };
+        let texture = light_texture(
+            &self.device,
+            wgpu::Extent3d {
+                depth_or_array_layers: deep * part.slabs().count() as u32,
+                ..slab
+            },
+        );
+        for (to, from) in (0..).zip(part.slabs()) {
+            self.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    origin: wgpu::Origin3d {
+                        z: to * deep,
+                        ..Default::default()
+                    },
+                    ..texture.as_image_copy()
+                },
+                light,
+                wgpu::TexelCopyBufferLayout {
+                    offset: (from * SLAB + 4 * (x + DIM * (y + DIM * z))) as u64,
+                    bytes_per_row: Some(DIM as u32 * 4),
+                    rows_per_image: Some(DIM as u32),
+                },
+                slab,
+            );
+        }
+        texture.create_view(&Default::default())
     }
 
     /// A storage buffer holding `data`, or none for no data.
@@ -345,22 +385,9 @@ impl Meshes {
     }
 }
 
-/// The light of a section (see [`crate::light`]), cubes of texels `side` to
-/// an edge.
-fn light_texture(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    side: usize,
-    texels: &[u8],
-) -> wgpu::TextureView {
-    // One cube of them, or more along z (`crate::gi`).
-    let deep = texels.len() / (4 * side * side);
-    let size = wgpu::Extent3d {
-        width: side as u32,
-        height: side as u32,
-        depth_or_array_layers: deep as u32,
-    };
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
+/// Room for the light of a section (see [`crate::light`]).
+fn light_texture(device: &wgpu::Device, size: wgpu::Extent3d) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
         label: Some("light"),
         size,
         mip_level_count: 1,
@@ -370,21 +397,5 @@ fn light_texture(
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
         texture_binding_view_dimension: None,
-    });
-    queue.write_texture(
-        wgpu::TexelCopyTextureInfo {
-            texture: &texture,
-            mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
-            aspect: wgpu::TextureAspect::All,
-        },
-        texels,
-        wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(side as u32 * 4),
-            rows_per_image: Some(side as u32),
-        },
-        size,
-    );
-    texture.create_view(&Default::default())
+    })
 }
