@@ -1,0 +1,244 @@
+//! A world's rules: what kind of game it is, and what can be hurt or
+//! broken there (docs/survival.md §1). Written and read by name, in the
+//! world's own file, a server's settings and `/rule`.
+
+/// Something with a few values, each with a name.
+macro_rules! choice {
+    ($(#[$about:meta])* $name:ident { $($(#[$doc:meta])* $value:ident = $text:literal),+ $(,)? }) => {
+        $(#[$about])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, bitcode::Encode, bitcode::Decode)]
+        pub enum $name { $($(#[$doc])* $value),+ }
+
+        impl $name {
+            pub const ALL: &[Self] = &[$(Self::$value),+];
+
+            pub fn name(self) -> &'static str {
+                match self { $(Self::$value => $text),+ }
+            }
+
+            pub fn by_name(name: &str) -> Option<Self> {
+                Self::ALL.iter().copied().find(|v| v.name() == name)
+            }
+        }
+    };
+}
+
+choice! {
+    Mode {
+        /// Flying, everything to build with, and nothing hurts.
+        Creative = "creative",
+        Survival = "survival",
+    }
+}
+
+choice! {
+    /// What crashes and blasts break of what stands in the world.
+    Crashes {
+        Nothing = "nothing",
+        /// What players built.
+        Builds = "builds",
+        /// The land too, but for bedrock.
+        Everything = "everything",
+    }
+}
+
+choice! {
+    /// What tornadoes and hurricanes do.
+    Storms {
+        Off = "off",
+        Push = "push",
+        /// They break things too, as far as `Crashes` lets them.
+        Damage = "damage",
+    }
+}
+
+choice! {
+    /// What becomes of a bag when its owner dies.
+    Death {
+        Keep = "keep",
+        Drop = "drop",
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, bitcode::Encode, bitcode::Decode)]
+pub struct Rules {
+    pub mode: Mode,
+    /// Whether machines come apart when hit hard.
+    pub breaking: bool,
+    /// How much more than usual their joints hold.
+    pub toughness: f32,
+    pub crashes: Crashes,
+    pub storms: Storms,
+    pub death: Death,
+    /// Whether players can hurt each other.
+    pub fighting: bool,
+}
+
+const TOUGHNESS: std::ops::RangeInclusive<f32> = 0.25..=4.0;
+
+impl Default for Rules {
+    /// Those of a world that doesn't say: one from before there were any.
+    fn default() -> Self {
+        Self {
+            mode: Mode::Creative,
+            breaking: false,
+            toughness: 1.0,
+            crashes: Crashes::Nothing,
+            storms: Storms::Push,
+            death: Death::Keep,
+            fighting: false,
+        }
+    }
+}
+
+fn names<T: Copy>(all: &[T], name: fn(T) -> &'static str) -> String {
+    let all: Vec<_> = all.iter().map(|v| name(*v)).collect();
+    all.join(", ")
+}
+
+fn switch(on: bool) -> &'static str {
+    if on { "on" } else { "off" }
+}
+
+impl Rules {
+    pub const NAMES: [&str; 7] = [
+        "mode",
+        "breaking",
+        "toughness",
+        "crashes",
+        "storms",
+        "death",
+        "fighting",
+    ];
+
+    /// Those a new world of this mode starts with.
+    pub fn new(mode: Mode) -> Self {
+        Self {
+            mode,
+            breaking: true,
+            ..Self::default()
+        }
+    }
+
+    pub fn survival(&self) -> bool {
+        self.mode == Mode::Survival
+    }
+
+    pub fn get(&self, name: &str) -> Option<String> {
+        Some(match name {
+            "mode" => self.mode.name().into(),
+            "breaking" => switch(self.breaking).into(),
+            "toughness" => self.toughness.to_string(),
+            "crashes" => self.crashes.name().into(),
+            "storms" => self.storms.name().into(),
+            "death" => self.death.name().into(),
+            "fighting" => switch(self.fighting).into(),
+            _ => return None,
+        })
+    }
+
+    /// Set one; the error says what it could have been.
+    pub fn set(&mut self, name: &str, value: &str) -> Result<(), String> {
+        fn pick<T: Copy>(
+            to: &mut T,
+            found: Option<T>,
+            all: &[T],
+            name: fn(T) -> &'static str,
+        ) -> Result<(), String> {
+            *to = found.ok_or_else(|| format!("it can be {}", names(all, name)))?;
+            Ok(())
+        }
+        fn flip(to: &mut bool, value: &str) -> Result<(), String> {
+            *to = match value {
+                "on" | "true" => true,
+                "off" | "false" => false,
+                _ => return Err("it can be on or off".into()),
+            };
+            Ok(())
+        }
+        match name {
+            "mode" => pick(&mut self.mode, Mode::by_name(value), Mode::ALL, Mode::name),
+            "breaking" => flip(&mut self.breaking, value),
+            "toughness" => {
+                let v = value.parse().ok().filter(|v| TOUGHNESS.contains(v));
+                self.toughness = v.ok_or("it can be from 0.25 to 4")?;
+                Ok(())
+            }
+            "crashes" => pick(
+                &mut self.crashes,
+                Crashes::by_name(value),
+                Crashes::ALL,
+                Crashes::name,
+            ),
+            "storms" => pick(
+                &mut self.storms,
+                Storms::by_name(value),
+                Storms::ALL,
+                Storms::name,
+            ),
+            "death" => pick(
+                &mut self.death,
+                Death::by_name(value),
+                Death::ALL,
+                Death::name,
+            ),
+            "fighting" => flip(&mut self.fighting, value),
+            _ => Err(format!("the rules are {}", Self::NAMES.join(", "))),
+        }
+    }
+
+    /// As kept in a world's file: a line each.
+    pub fn to_text(&self) -> String {
+        let line = |n: &&str| format!("{n}={}\n", self.get(n).expect("a rule"));
+        Self::NAMES.iter().map(line).collect()
+    }
+
+    /// Those in `text`. A line that isn't one, or can't be read, leaves
+    /// that rule as it is by default.
+    pub fn from_text(text: &str) -> Self {
+        let mut rules = Self::default();
+        for (name, value) in text.lines().filter_map(|l| l.split_once('=')) {
+            let _ = rules.set(name.trim(), value.trim());
+        }
+        rules
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rules_are_written_and_read_back() {
+        let mut rules = Rules::new(Mode::Survival);
+        for (name, value) in [
+            ("toughness", "2.5"),
+            ("crashes", "everything"),
+            ("storms", "damage"),
+            ("death", "drop"),
+            ("fighting", "on"),
+        ] {
+            rules.set(name, value).unwrap();
+            assert_eq!(rules.get(name).as_deref(), Some(value));
+        }
+        assert_eq!(Rules::from_text(&rules.to_text()), rules);
+    }
+
+    /// A world from before there were rules stays what it was.
+    #[test]
+    fn a_world_without_rules_is_creative_and_safe() {
+        let old = Rules::from_text("name=Home\nseed=7\n");
+        assert_eq!(old, Rules::default());
+        assert!(!old.survival() && !old.breaking && old.crashes == Crashes::Nothing);
+    }
+
+    #[test]
+    fn a_wrong_rule_changes_nothing_and_says_what_goes() {
+        let mut rules = Rules::default();
+        for (name, value) in [("mode", "hard"), ("toughness", "NaN"), ("toughness", "90")] {
+            assert!(rules.set(name, value).unwrap_err().starts_with("it can be"));
+        }
+        assert!(rules.set("gravity", "0").unwrap_err().contains("fighting"));
+        assert_eq!(rules, Rules::default());
+    }
+}

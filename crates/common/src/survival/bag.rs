@@ -1,0 +1,299 @@
+//! What a player carries: material by colour, counted in 1 × 1 plates of
+//! it, and parts by number.
+
+use std::collections::BTreeMap;
+
+use super::material::bulk;
+use crate::colour::{self, *};
+use crate::shape::{BrickKind, BrickShape, Colour, ShapeRegistry};
+
+/// All a bag holds, in 1 × 1 plates: 2000 2 × 4 bricks.
+pub const ROOM: u32 = 48_000;
+
+#[derive(Clone, Debug, Default, PartialEq, bitcode::Encode, bitcode::Decode)]
+pub struct Bag {
+    /// By colour: how much.
+    pub stuff: BTreeMap<u16, u32>,
+    /// By shape's name, which lasts where its number might not: how many.
+    pub parts: BTreeMap<String, u32>,
+}
+
+/// What a kind of piece is made with.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Cost {
+    /// Its own colour, as much as it's big.
+    Own(u32),
+    /// A part: these colours, by hand. Its own colour is free to choose.
+    Recipe(Vec<(Colour, u32)>),
+    /// Only found.
+    Found,
+}
+
+/// Ordinary pieces, which any colour makes.
+fn plain(name: &str) -> bool {
+    const PLAIN: [&str; 14] = [
+        "brick_",
+        "plate_",
+        "tile_",
+        "slope_",
+        "round_",
+        "cone_",
+        "dome_",
+        "dish_",
+        "fence_",
+        "trunk_",
+        "palm_trunk_",
+        "crystal_",
+        "lamp_post",
+        "seat",
+    ];
+    const PLANTS: [&str; 10] = [
+        "flower",
+        "palm_leaf",
+        "plant",
+        "seaweed",
+        "coral",
+        "fern",
+        "vine",
+        "grass_",
+        "tulip",
+        "inverted_",
+    ];
+    PLAIN.iter().chain(&PLANTS).any(|p| name.starts_with(p))
+}
+
+/// A part's recipe, by what its name starts with; else some metal.
+fn recipe(name: &str) -> Vec<(Colour, u32)> {
+    type Row = (&'static [&'static str], &'static [(Colour, u32)]);
+    let table: &[Row] = &[
+        (&["solar_"], &[(GLASS, 8), (COPPER, 4), (GOLD, 1)]),
+        (&["battery_"], &[(METAL, 6), (COPPER, 6)]),
+        (&["wire_connector", "wire_spool"], &[(COPPER, 2)]),
+        (&["fiber", "pipe_"], &[(GLASS, 3)]),
+        (
+            &["gate_", "diode", "inverter", "attenuator", "amplifier"],
+            &[(COPPER, 2), (GOLD, 1)],
+        ),
+        (
+            &["relay", "switch_", "key_", "daylight"],
+            &[(COPPER, 2), (METAL, 1)],
+        ),
+        (&["motor", "servo"], &[(METAL, 8), (COPPER, 8)]),
+        (&["propeller", "rotor", "turntable"], &[(METAL, 8)]),
+        (&["wheel", "small_wheels"], &[(METAL, 2), (BLACK, 8)]),
+        (&["rope_spool", "belt"], &[(PLANKS, 2)]),
+        (&["compass"], &[(METAL, 2), (GLASS, 1)]),
+        (&["glider"], &[(PLANKS, 8), (LEAF, 16)]),
+        (
+            &["ice_picks", "climbing_claws", "grappling_hook"],
+            &[(METAL, 8)],
+        ),
+        (&["gecko_gloves"], &[(LEAF, 16), (GOLD, 2)]),
+    ];
+    let of = table
+        .iter()
+        .find(|(names, _)| names.iter().any(|n| name.starts_with(n)));
+    of.map_or_else(|| vec![(METAL, 2)], |(_, r)| r.to_vec())
+}
+
+pub fn cost(shape: &BrickShape) -> Cost {
+    match shape.name.as_str() {
+        "coin" | "gold_bar" => Cost::Found,
+        name if plain(name) => Cost::Own(bulk(shape)),
+        name => Cost::Recipe(recipe(name)),
+    }
+}
+
+/// What's got from mining a piece's colour: ore gives what's in it, and
+/// the rest itself.
+fn mined(c: Colour, amount: u32) -> Vec<(Colour, u32)> {
+    match c {
+        // (Copper lies with the iron.)
+        IRON_ORE => vec![(METAL, amount - amount / 3), (COPPER, amount / 3)],
+        GOLD_ORE => vec![(GOLD, amount)],
+        LAMP_OFF => vec![(LAMP, amount)],
+        _ => vec![(c, amount)],
+    }
+}
+
+impl Bag {
+    pub fn has(&self, c: Colour) -> u32 {
+        self.stuff.get(&c.0).copied().unwrap_or(0)
+    }
+
+    /// How much of its room is taken.
+    pub fn full(&self, reg: &ShapeRegistry) -> u32 {
+        let part = |(name, n): (&String, &u32)| {
+            let shape = reg.by_name(name).and_then(|id| reg.get(id));
+            shape.map_or(1, bulk).saturating_mul(*n)
+        };
+        let parts = self.parts.iter().map(part);
+        self.stuff
+            .values()
+            .copied()
+            .chain(parts)
+            .fold(0, u32::saturating_add)
+    }
+
+    /// Put in what taking down a piece gives. What there's no room for is
+    /// left out; false if anything was.
+    pub fn gather(&mut self, reg: &ShapeRegistry, kind: BrickKind) -> bool {
+        let Some(shape) = reg.get(kind.shape) else {
+            return true;
+        };
+        let mut room = ROOM.saturating_sub(self.full(reg));
+        let mut all = true;
+        match cost(shape) {
+            Cost::Own(amount) => {
+                for (c, n) in mined(kind.colour, amount) {
+                    if n == 0 || !colour::is_buildable(c) {
+                        continue;
+                    }
+                    let got = n.min(room);
+                    room -= got;
+                    all &= got == n;
+                    if got > 0 {
+                        *self.stuff.entry(c.0).or_default() += got;
+                    }
+                }
+            }
+            Cost::Recipe(_) | Cost::Found => {
+                all = bulk(shape) <= room;
+                if all {
+                    *self.parts.entry(shape.name.clone()).or_default() += 1;
+                }
+            }
+        }
+        all
+    }
+
+    /// Take out what a piece needs: the part itself if it's there, else
+    /// what it's made of. False, and nothing's taken, if that's not there.
+    pub fn spend(&mut self, reg: &ShapeRegistry, kind: BrickKind) -> bool {
+        let Some(shape) = reg.get(kind.shape) else {
+            return false;
+        };
+        if let Some(n) = self.parts.get_mut(&shape.name) {
+            *n -= 1;
+            if *n == 0 {
+                self.parts.remove(&shape.name);
+            }
+            return true;
+        }
+        let needs = match cost(shape) {
+            Cost::Own(amount) => vec![(kind.colour, amount)],
+            Cost::Recipe(needs) => needs,
+            Cost::Found => return false,
+        };
+        if needs.iter().any(|&(c, n)| self.has(c) < n) {
+            return false;
+        }
+        for (c, n) in needs {
+            let left = self.has(c) - n;
+            if left == 0 {
+                self.stuff.remove(&c.0);
+            } else {
+                self.stuff.insert(c.0, left);
+            }
+        }
+        true
+    }
+
+    /// How many of a piece there's enough for.
+    pub fn enough_for(&self, reg: &ShapeRegistry, kind: BrickKind) -> u32 {
+        let Some(shape) = reg.get(kind.shape) else {
+            return 0;
+        };
+        let made = match cost(shape) {
+            Cost::Own(amount) => self.has(kind.colour) / amount,
+            Cost::Recipe(needs) => (needs.iter())
+                .map(|&(c, n)| self.has(c) / n)
+                .min()
+                .unwrap_or(0),
+            Cost::Found => 0,
+        };
+        let ready = self.parts.get(&shape.name).copied().unwrap_or(0);
+        made.saturating_add(ready)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shape::ShapeId;
+
+    fn kind(reg: &ShapeRegistry, name: &str, colour: Colour) -> BrickKind {
+        let shape = reg.by_name(name).unwrap_or_else(|| panic!("{name}"));
+        BrickKind { shape, colour }
+    }
+
+    #[test]
+    fn a_mined_brick_builds_others_of_its_colour() {
+        let reg = ShapeRegistry::builtin();
+        let mut bag = Bag::default();
+        assert!(bag.gather(&reg, kind(&reg, "brick_2x4", ROCK)));
+        let plate = kind(&reg, "plate_2x4", ROCK);
+        assert_eq!(bag.enough_for(&reg, plate), 3);
+        for _ in 0..3 {
+            assert!(bag.spend(&reg, plate));
+        }
+        assert!(!bag.spend(&reg, plate));
+        assert_eq!(bag, Bag::default());
+        assert!(!bag.spend(&reg, kind(&reg, "plate_1x1", RED)));
+    }
+
+    /// Building something and taking it down again never makes any more of
+    /// anything: nobody gets rich by it.
+    #[test]
+    fn nothing_comes_from_nothing() {
+        let reg = ShapeRegistry::builtin();
+        for k in 0..reg.len() {
+            for colour in [ROCK, GOLD, IRON_ORE, LAMP_OFF] {
+                let kind = BrickKind {
+                    shape: ShapeId(k as u16),
+                    colour,
+                };
+                let mut bag = Bag::default();
+                for c in 0..COLOURS.len() as u16 {
+                    bag.stuff.insert(c, 100);
+                }
+                let before = bag.full(&reg);
+                if !bag.spend(&reg, kind) {
+                    continue;
+                }
+                let spent = before - bag.full(&reg);
+                bag.gather(&reg, kind);
+                let shape = reg.get(kind.shape).unwrap();
+                if matches!(cost(shape), Cost::Own(_)) {
+                    assert!(bag.full(&reg) <= before, "{}", shape.name);
+                } else {
+                    assert!(spent > 0 && bag.parts[&shape.name] == 1, "{}", shape.name);
+                    assert!(bag.spend(&reg, kind), "{}", shape.name);
+                    assert!(bag.parts.is_empty());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ore_gives_what_is_in_it_and_motors_come_of_that() {
+        let reg = ShapeRegistry::builtin();
+        let mut bag = Bag::default();
+        let motor = kind(&reg, "motor", YELLOW);
+        assert_eq!(bag.enough_for(&reg, motor), 0);
+        bag.gather(&reg, kind(&reg, "brick_2x4", IRON_ORE));
+        assert_eq!((bag.has(METAL), bag.has(COPPER)), (16, 8));
+        assert_eq!(bag.enough_for(&reg, motor), 1);
+    }
+
+    #[test]
+    fn a_full_bag_takes_no_more() {
+        let reg = ShapeRegistry::builtin();
+        let mut bag = Bag::default();
+        bag.stuff.insert(ROCK.0, ROOM - 10);
+        assert!(!bag.gather(&reg, kind(&reg, "brick_2x4", SAND)));
+        assert_eq!((bag.has(SAND), bag.full(&reg)), (10, ROOM));
+        let motor = kind(&reg, "motor", YELLOW);
+        assert!(!bag.gather(&reg, motor) && bag.parts.is_empty());
+    }
+}
