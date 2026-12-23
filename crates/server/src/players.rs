@@ -335,6 +335,7 @@ impl Server {
             kept: self.kept.get(&player).cloned(),
             day,
         });
+        self.clients[i].send(ServerMsg::Rules(self.rules));
         let weather = self.weather();
         self.clients[i].send(weather);
         let all = |set: &HashSet<I64Vec3>| set.iter().map(|p| p.to_array()).collect();

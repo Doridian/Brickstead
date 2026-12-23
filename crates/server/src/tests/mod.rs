@@ -27,6 +27,7 @@ mod flowing;
 mod harbour;
 mod players;
 mod power;
+mod rules;
 mod saving;
 mod showroom;
 mod streaming;

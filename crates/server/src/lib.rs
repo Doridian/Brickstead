@@ -14,6 +14,7 @@ use glam::{DVec3, I64Vec3};
 use superbrick_common::lattice::{SECTION_SIZE, SectionPos};
 use superbrick_common::layer::Slab;
 use superbrick_common::protocol::{self, Kept, PlayerId};
+use superbrick_common::rules::Rules;
 use superbrick_common::shape::ShapeRegistry;
 use superbrick_common::weather::Forced;
 use superbrick_common::world::Brick;
@@ -57,6 +58,7 @@ mod landing;
 mod players;
 mod power;
 mod rotor;
+mod rules;
 mod saving;
 mod sections;
 mod streaming;
@@ -104,6 +106,7 @@ const SAVE_INTERVAL: u64 = 5 * TICK_HZ as u64;
 
 pub struct Server {
     seed: u64,
+    rules: Rules,
     /// Added to the time of day by `/time`.
     day_shift: f64,
     /// The weather forced by `/weather`, until a tick.
@@ -185,6 +188,7 @@ impl Server {
             Some(Ok(pets)) => pets,
             None => None,
         };
+        let rules = rules::load(saves.as_mut());
         let mut constructs: SavedConstructs =
             read_saved(&mut saves, CONSTRUCTS_FILE, CONSTRUCTS_MAGIC, |s| {
                 s.load_constructs()
@@ -271,6 +275,7 @@ impl Server {
             seen_unsaved: false,
             stuck: HashMap::new(),
             seed,
+            rules,
             wg: Arc::new(WorldGen::new(seed, &reg)),
             reg,
             saves,

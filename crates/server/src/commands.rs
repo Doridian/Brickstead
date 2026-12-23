@@ -18,7 +18,7 @@ impl Server {
         let reply = match (words.next(), words.next()) {
             (Some("help"), _) => {
                 self.clients[i].send(ServerMsg::Chat(
-                    "commands: /time [noon|midnight|dawn|dusk|0-1], /weather [clear|cloudy|rain|storm|snowstorm|sandstorm|firestorm|tornado|hurricane], /find [desert|ocean|...], /pet [name|come|stay|free], /animal [duck|...], /who, /tp x y z (metres)".into()
+                    "commands: /time [noon|midnight|dawn|dusk|0-1], /weather [clear|cloudy|rain|storm|snowstorm|sandstorm|firestorm|tornado|hurricane], /find [desert|ocean|...], /pet [name|come|stay|free], /animal [duck|...], /rules, /who, /tp x y z (metres)".into()
                 ));
                 // (Nobody to run on one's own computer.)
                 if !op || self.clients[i].proven.is_none() {
@@ -36,6 +36,10 @@ impl Server {
                 let what: Vec<&str> = what.into_iter().chain(words).collect();
                 let now = self.fauna_now();
                 self.fauna.summon(self.clients[i].id, &what.join(" "), now)
+            }
+            (Some("rule" | "rules"), first) => {
+                let args: Vec<&str> = first.into_iter().chain(words).collect();
+                self.rule(op.then_some(name.as_str()), &args)
             }
             (Some("find"), what) => self.find(i, what),
             (Some("time" | "weather"), Some(_)) if !op => {

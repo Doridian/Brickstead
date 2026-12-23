@@ -380,6 +380,7 @@ impl Terrain {
             | ServerMsg::Kicked(_)
             | ServerMsg::Chat(_)
             | ServerMsg::Day(_)
+            | ServerMsg::Rules(_)
             | ServerMsg::Weather { .. }
             | ServerMsg::Waves(_)
             | ServerMsg::Shove(_)

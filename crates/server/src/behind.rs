@@ -12,7 +12,9 @@ use std::time::Duration;
 use superbrick_common::lattice::SectionPos;
 use superbrick_common::region::{Backend, FsBackend, RegionError, RegionStore};
 
-use crate::saving::{CLOCK_FILE, CONSTRUCTS_FILE, PETS_FILE, PLAYERS_FILE, SIGNALS_FILE, Saves};
+use crate::saving::{
+    CLOCK_FILE, CONSTRUCTS_FILE, PETS_FILE, PLAYERS_FILE, RULES_FILE, SIGNALS_FILE, Saves,
+};
 
 /// How long until what couldn't be written is tried again, unless there's
 /// more to write before.
@@ -259,6 +261,14 @@ where
 
     fn save_pets(&mut self, data: &[u8]) -> std::io::Result<()> {
         self.save_file(PETS_FILE, data)
+    }
+
+    fn load_rules(&mut self) -> std::io::Result<Option<Vec<u8>>> {
+        self.load_file(RULES_FILE)
+    }
+
+    fn save_rules(&mut self, data: &[u8]) -> std::io::Result<()> {
+        self.save_file(RULES_FILE, data)
     }
 }
 

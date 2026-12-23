@@ -431,10 +431,18 @@ async fn reach(target: &Target) -> anyhow::Result<Reached> {
     .build();
     let endpoint = wtransport::Endpoint::client(config)?;
     let url = &target.url;
-    let connection = endpoint
-        .connect(url)
-        .await
-        .with_context(|| format!("connecting to {url}"))?;
+    let mut tries = 0;
+    let connection = loop {
+        use wtransport::error::{ConnectingError::ConnectionError as Lost, ConnectionError};
+        tries += 1;
+        match endpoint.connect(url).await {
+            // On a busy computer the library now and then loses its place in
+            // the greeting, at either end, and hangs up over it.
+            Err(Lost(ConnectionError::ApplicationClosed(_) | ConnectionError::LocalH3Error(_)))
+                if tries < 4 => {}
+            other => break other.with_context(|| format!("connecting to {url}"))?,
+        }
+    };
     let chain = connection
         .peer_identity()
         .context("the server has no certificate")?;

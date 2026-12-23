@@ -1,6 +1,6 @@
 # Survival, damage and difficulty
 
-Planned, not built yet. What's decided is said plainly; numbers are first guesses, to be tuned by playing.
+Planned; of the order of work (§7), the first step is built, but for showing the rules: worlds have them, and nothing goes by them yet. What's decided is said plainly; numbers are first guesses, to be tuned by playing.
 
 ## 1. Rules of a world
 

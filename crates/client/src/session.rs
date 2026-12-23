@@ -520,6 +520,8 @@ impl Session {
                     self.waves.extend(pushes);
                 }
                 ServerMsg::Day(day) => self.day = Some((day, Instant::now())),
+                // (Until there's survival to play, the server minds them alone.)
+                ServerMsg::Rules(_) => {}
                 ServerMsg::Weather { secs, forced } => {
                     self.weather = Some((secs, forced, Instant::now()));
                 }

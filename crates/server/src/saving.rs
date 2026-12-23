@@ -44,10 +44,17 @@ pub trait Saves: Send {
     /// Players' animals (as [`Server::save`] wrote them), if any.
     fn load_pets(&mut self) -> std::io::Result<Option<Vec<u8>>>;
     fn save_pets(&mut self, data: &[u8]) -> std::io::Result<()>;
+    /// The world's rules (`Rules::to_text`), if any.
+    fn load_rules(&mut self) -> std::io::Result<Option<Vec<u8>>>;
+    fn save_rules(&mut self, data: &[u8]) -> std::io::Result<()>;
 }
 
 /// File players' animals are saved in, in a world's folder.
 pub(crate) const PETS_FILE: &str = "pets.bin";
+
+/// File a world's rules are in, in its folder: a line each, for people to
+/// read too.
+pub(crate) const RULES_FILE: &str = "rules.txt";
 
 /// File the lit light pipes are saved in, in a world's folder.
 pub(crate) const SIGNALS_FILE: &str = "signals.bin";
@@ -127,6 +134,14 @@ where
 
     fn save_pets(&mut self, data: &[u8]) -> std::io::Result<()> {
         self.backend_mut().write_file(PETS_FILE, data)
+    }
+
+    fn load_rules(&mut self) -> std::io::Result<Option<Vec<u8>>> {
+        self.backend_mut().read_file(RULES_FILE)
+    }
+
+    fn save_rules(&mut self, data: &[u8]) -> std::io::Result<()> {
+        self.backend_mut().write_file(RULES_FILE, data)
     }
 }
 

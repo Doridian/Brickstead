@@ -9,13 +9,14 @@ fn streams_nearest_columns_and_forgets_far_ones() {
     server.tick();
     let msgs = drain(&client);
     assert!(matches!(msgs[0], ServerMsg::Welcome { seed: 1, .. }));
-    assert!(matches!(msgs[1], ServerMsg::Weather { forced: None, .. }));
-    assert!(matches!(msgs[2], ServerMsg::Lit { reset: true, .. }));
-    assert!(matches!(&msgs[3], ServerMsg::Names(names) if names.len() == 1));
-    assert!(matches!(&msgs[4], ServerMsg::Chat(line) if line == "player 1 joined"));
-    assert!(matches!(msgs[5], ServerMsg::Column { x: 0, z: 0, .. }));
+    assert!(matches!(msgs[1], ServerMsg::Rules(_)));
+    assert!(matches!(msgs[2], ServerMsg::Weather { forced: None, .. }));
+    assert!(matches!(msgs[3], ServerMsg::Lit { reset: true, .. }));
+    assert!(matches!(&msgs[4], ServerMsg::Names(names) if names.len() == 1));
+    assert!(matches!(&msgs[5], ServerMsg::Chat(line) if line == "player 1 joined"));
+    assert!(matches!(msgs[6], ServerMsg::Column { x: 0, z: 0, .. }));
     assert!(matches!(
-        msgs[6],
+        msgs[7],
         ServerMsg::Section {
             data: SectionData::Pristine { .. },
             ..

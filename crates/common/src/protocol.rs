@@ -527,6 +527,8 @@ pub enum ServerMsg {
     Kicked(String),
     /// The time of day was changed: it is now this (as in `Welcome`).
     Day(f64),
+    /// The world's rules: sent on joining and when they change.
+    Rules(crate::rules::Rules),
     /// The weather clock (seconds, see `weather::at`) and the weather
     /// forced everywhere, if any: sent on joining and when it's forced.
     Weather {
@@ -843,6 +845,7 @@ mod tests {
                 }),
                 day: 0.75,
             },
+            ServerMsg::Rules(crate::rules::Rules::new(crate::rules::Mode::Survival)),
             ServerMsg::Players(vec![PlayerState {
                 id: 3,
                 pos: DVec3::new(-1.5, 2.0, 1e12),

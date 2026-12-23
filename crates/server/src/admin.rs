@@ -53,7 +53,7 @@ impl By {
 
 const ADMIN_HELP: &str = "for ops: /kick NAME [why], /ban NAME [why], /pardon NAME, /bans, \
     /ban-ip NAME or IP, /pardon-ip IP, /allowlist [on|off], /allow NAME, /disallow NAME, \
-    /op NAME, /deop NAME, /ops, /forget NAME (free it for another). A player's id does for NAME";
+    /op NAME, /deop NAME, /ops, /forget NAME (free it for another), /rule NAME VALUE. A player's id does for NAME";
 
 impl Server {
     /// Let `player`, who has proved who they are, in from `ip`, or say why
@@ -138,6 +138,7 @@ impl Server {
             None => String::new(),
             Some("help") => ADMIN_HELP.into(),
             Some("who") => self.who(),
+            Some("rule" | "rules") => self.rule(Some("console"), &words.collect::<Vec<_>>()),
             Some(verb) => self
                 .admin(&By::Console, verb, &words.collect::<Vec<_>>())
                 .unwrap_or_else(|| format!("unknown command {verb}; try help")),

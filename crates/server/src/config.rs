@@ -6,8 +6,9 @@ use std::path::Path;
 use anyhow::{Context, ensure};
 use serde::Deserialize;
 use superbrick_common::master::{self, one_line};
+use superbrick_common::rules::Rules;
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub name: String,
@@ -24,6 +25,8 @@ pub struct Config {
     /// Only players with an account at the master server get in; unless
     /// said, so if there is one.
     pub accounts: Option<bool>,
+    /// The world's rules to hold to, by name, whatever it was made with.
+    pub rules: toml::Table,
 }
 
 impl Default for Config {
@@ -38,6 +41,7 @@ impl Default for Config {
             address: None,
             master: master::DEFAULT_URL.map(str::to_string),
             accounts: None,
+            rules: toml::Table::new(),
         }
     }
 }
@@ -69,6 +73,18 @@ public = false
 # so to keep people out use the allowlist (/allowlist on). Without this
 # line: only if a master server is set.
 # accounts = false
+
+# The world's rules, set each time the server starts; those not given stay
+# as they were (creative, with nothing damaged, in a new world). /rule
+# changes them until then.
+[rules]
+# mode = "creative"       # or "survival"
+# breaking = false        # whether machines come apart when hit hard
+# toughness = 1.0         # how much their joints hold: 0.25 to 4
+# crashes = "nothing"     # what those damage: or "builds", "everything"
+# storms = "push"         # tornadoes and hurricanes: or "off", "damage"
+# death = "keep"          # the bag of whoever dies: or "drop"
+# fighting = false        # whether players can hurt each other
 "#;
 
 /// Longest name and description shown.
@@ -109,6 +125,19 @@ impl Config {
         Ok(self)
     }
 
+    /// `rules` with those given here.
+    pub fn rules(&self, mut rules: Rules) -> anyhow::Result<Rules> {
+        for (name, value) in &self.rules {
+            let value = match value {
+                toml::Value::String(s) => s.clone(),
+                other => other.to_string(),
+            };
+            (rules.set(name, &value))
+                .map_err(|why| anyhow::anyhow!("server.toml, [rules], {name}: {why}"))?;
+        }
+        Ok(rules)
+    }
+
     /// The master server whose accounts players need, if they do.
     pub fn accounts_at(&self) -> Option<&str> {
         self.master
@@ -126,6 +155,18 @@ mod tests {
         let written: Config = toml::from_str(TEMPLATE).unwrap();
         assert_eq!(written, Config::default());
         assert!(toml::from_str::<Config>("pubic = true").is_err());
+    }
+
+    #[test]
+    fn rules_given_override_the_worlds() {
+        let read = |s: &str| toml::from_str::<Config>(s).unwrap();
+        let world = Rules::from_text("death=drop");
+        let mode = "[rules]\nmode = \"survival\"\nfighting = true\ntoughness = 2";
+        let rules = read(mode).rules(world).unwrap();
+        assert!(rules.survival() && rules.fighting && rules.toughness == 2.0);
+        assert_eq!(rules.get("death").as_deref(), Some("drop"));
+        assert_eq!(read(TEMPLATE).rules(world).unwrap(), world);
+        assert!(read("[rules]\nmode = \"hard\"").rules(world).is_err());
     }
 
     #[test]
