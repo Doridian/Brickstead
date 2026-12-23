@@ -3,6 +3,7 @@
 //! go by where no account is needed; and the account we're signed in to, if
 //! we are.
 
+#[cfg(not(test))]
 use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
@@ -128,10 +129,20 @@ fn identity() -> Identity {
 }
 
 /// Look at or change our profile.
+#[cfg(not(test))]
 pub fn with<R>(f: impl FnOnce(&mut Profile) -> R) -> R {
     static PROFILE: OnceLock<Mutex<Profile>> = OnceLock::new();
     let profile = PROFILE.get_or_init(|| Mutex::new(Profile::load()));
     f(&mut profile.lock().expect("not poisoned"))
+}
+
+/// The same, but each test has its own, so none renames another's player.
+#[cfg(test)]
+pub fn with<R>(f: impl FnOnce(&mut Profile) -> R) -> R {
+    thread_local! {
+        static PROFILE: std::cell::RefCell<Profile> = std::cell::RefCell::new(Profile::load());
+    }
+    PROFILE.with_borrow_mut(f)
 }
 
 #[cfg(test)]
