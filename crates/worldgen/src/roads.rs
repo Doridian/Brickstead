@@ -932,7 +932,12 @@ fn roads_in(seed: u64, x: (i64, i64), z: (i64, i64)) -> Vec<Arc<Option<Road>>> {
                 let road = r.as_ref().as_ref().expect("only roads");
                 let (x0, x1, z0, z1) = road.bounds();
                 let hits = x0 < x.1 && x1 > x.0 && z0 < z.1 && z1 > z.0;
-                if hits && !out.iter().any(|o| Arc::ptr_eq(o, r)) {
+                // (Known by its ends: one forgotten and planned again is
+                // the same road, but not the same in memory.)
+                let same = |o: &Arc<Option<Road>>| {
+                    (o.as_ref().as_ref()).is_some_and(|o| o.ends == road.ends)
+                };
+                if hits && !out.iter().any(same) {
                     out.push(r.clone());
                 }
             }
