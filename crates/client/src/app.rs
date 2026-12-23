@@ -221,8 +221,8 @@ pub fn run() -> anyhow::Result<()> {
     // the server's spawn turns out to be from that, when it arrives.
     let world = dev_world();
     let seed = world.as_ref().map_or(DEFAULT_SEED, |w| w.seed);
-    let ground_y = superbrick_common::worldgen::WorldGen::new(seed, &ShapeRegistry::builtin())
-        .surface_height(0, 0);
+    let ground_y =
+        superbrick_worldgen::WorldGen::new(seed, &ShapeRegistry::builtin()).surface_height(0, 0);
     let spawn = DVec3::new(
         0.0,
         (ground_y + superbrick_server::SPAWN_HEIGHT) as f64,
@@ -2355,9 +2355,9 @@ impl App {
             self.weather_clock(),
         ) {
             let (x, z) = (self.camera.pos.x, self.camera.pos.z);
-            let look = superbrick_common::weather::at(seed, x, z, secs, forced);
+            let look = superbrick_worldgen::weather::at(seed, x, z, secs, forced);
             self.session.set_surface(crate::physics::Surface {
-                sea: superbrick_common::swell::Sea::felt(seed, x, z, look),
+                sea: superbrick_worldgen::swell::Sea::felt(seed, x, z, look),
                 secs,
                 wake: self.wakes.height(x, z),
             });
@@ -2929,9 +2929,9 @@ impl App {
             (self.session.terrain().map(|t| t.seed()), clock)
         {
             let (x, z) = (view.pos.x, view.pos.z);
-            let look = superbrick_common::weather::at(seed, x, z, secs, forced);
-            let sea = superbrick_common::swell::Sea::at(seed, x, z, look);
-            let warmth = superbrick_common::worldgen::biome::water_warmth(seed, x, z);
+            let look = superbrick_worldgen::weather::at(seed, x, z, secs, forced);
+            let sea = superbrick_worldgen::swell::Sea::at(seed, x, z, look);
+            let warmth = superbrick_worldgen::biome::water_warmth(seed, x, z);
             renderer.set_swell(&sea, (x, z), secs, warmth);
         }
         renderer.set_crosshair(self.view != View::Front);

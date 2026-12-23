@@ -527,7 +527,7 @@ pub async fn connect(target: &Target, login: &Login) -> anyhow::Result<Joined> {
 #[cfg(test)]
 mod tests {
     use superbrick_common::protocol::{ClientMsg, EditOp, ServerMsg, WireBrick};
-    use superbrick_common::worldgen::GEN_VERSION;
+    use superbrick_worldgen::GEN_VERSION;
 
     use std::time::Instant;
 

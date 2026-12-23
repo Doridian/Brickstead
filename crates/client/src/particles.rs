@@ -17,7 +17,7 @@
 
 use glam::DVec3;
 use superbrick_common::colour;
-use superbrick_common::worldgen::{SEA_LEVEL, volcano};
+use superbrick_worldgen::{SEA_LEVEL, volcano};
 
 use crate::mesh::{Quad, SectionMesh, pack_pos};
 
@@ -450,7 +450,7 @@ impl Particles {
         dt: f64,
     ) {
         use superbrick_common::colour::Finish;
-        use superbrick_common::weather::WIND;
+        use superbrick_worldgen::weather::WIND;
         self.focus = Some(cam);
         let way = DVec3::new(WIND.0, 0.0, WIND.1).normalize();
         self.wind = way * (40.0 + 800.0 * hard);

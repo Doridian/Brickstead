@@ -10,10 +10,10 @@ use std::collections::{HashMap, HashSet};
 use glam::{DVec3, I64Vec3, IVec2};
 use superbrick_common::cable::{self, Cable, CableKind, Mooring};
 use superbrick_common::lattice::{SECTION_SIZE, SectionPos, UNITS_PER_STUD, WorldBox};
+use superbrick_common::layer::Layer;
 use superbrick_common::orientation::Dir;
 use superbrick_common::protocol::ServerMsg;
-use superbrick_common::worldgen::Berth;
-use superbrick_common::worldgen::realms::Layer;
+use superbrick_worldgen::Berth;
 
 use crate::ahead::Job;
 use crate::physics::Tie;

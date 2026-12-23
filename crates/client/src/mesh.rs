@@ -30,8 +30,8 @@ use superbrick_common::colour::{Finish, finish, is_clear, is_crystal, is_fluid, 
 use superbrick_common::lattice::{SectionPos, UNITS_PER_STUD, UnitBox};
 use superbrick_common::orientation::{Dir, Orientation};
 use superbrick_common::shape::{BrickShape, Colour, ConnectorKind, PartLook, ShapeRegistry, Sway};
-use superbrick_common::swell;
 use superbrick_common::world::World;
+use superbrick_worldgen::swell;
 
 /// A section's renderable geometry. The last `clear_quads` quads and
 /// `clear_studs` studs are see-through and drawn blended after everything
@@ -467,7 +467,7 @@ pub fn mesh_section_with(
             UnitBox::new(e.min.min(all.min), e.max.max(all.max))
         }));
     }
-    use superbrick_common::worldgen::SEA_LEVEL;
+    use superbrick_worldgen::SEA_LEVEL;
     let wash = washed(reg, world, pos);
     if !wash.is_empty() {
         let plane = (SEA_LEVEL - pos.origin().y) as i32;
@@ -638,7 +638,7 @@ fn water_faces(
     planes: &mut HashMap<(u8, i32), Side>,
 ) -> Vec<Quad> {
     use superbrick_common::water::{CELL, COLS, Fluid, HEIGHT, Q};
-    use superbrick_common::worldgen::SEA_LEVEL;
+    use superbrick_worldgen::SEA_LEVEL;
     let mut slopes = Vec::new();
     let Some(section) = world.section(pos) else {
         return slopes;
@@ -864,7 +864,7 @@ fn water_faces(
                 let (wx, wz) = (at.x as f64 + 5.0, at.z as f64 + 5.0);
                 let seed = RIVER_SEED.load(std::sync::atomic::Ordering::Relaxed);
                 let river = seed != u64::MAX
-                    && superbrick_common::worldgen::rivers::at(seed, wx, wz)
+                    && superbrick_worldgen::rivers::at(seed, wx, wz)
                         .is_some_and(|r| r.stands_at(at.y));
                 slopes.push(Quad::slope(
                     [x0, uh, z0],
@@ -1187,7 +1187,7 @@ fn top_bits(
     y: i64,
     c: [(i32, i32); 4],
 ) -> u32 {
-    use superbrick_common::worldgen::{SEA_LEVEL, rivers};
+    use superbrick_worldgen::{SEA_LEVEL, rivers};
     if y == SEA_LEVEL {
         return c
             .iter()
@@ -1222,7 +1222,7 @@ fn top_bits(
 /// out of it.
 pub(crate) fn cell_share(reg: &ShapeRegistry, world: &World, cx: i64, cz: i64) -> f64 {
     use superbrick_common::water::Q;
-    use superbrick_common::worldgen::SEA_LEVEL as Y;
+    use superbrick_worldgen::SEA_LEVEL as Y;
     let n = swell::CELL / UNITS_PER_STUD as i64;
     let full = swell::FULL_DEPTH as i64;
     let (x0, z0) = (cx * n, cz * n);
@@ -1261,7 +1261,7 @@ fn shore_of(seed: u64, cx: i64, cz: i64) -> swell::Shore {
 /// is wherever that is.
 fn washed(reg: &ShapeRegistry, world: &World, pos: SectionPos) -> Vec<Rect> {
     use superbrick_common::lattice::{SECTION_SIZE, WorldBox};
-    use superbrick_common::worldgen::SEA_LEVEL;
+    use superbrick_worldgen::SEA_LEVEL;
     let seed = RIVER_SEED.load(std::sync::atomic::Ordering::Relaxed);
     let (at, side) = (pos.origin(), SECTION_SIZE as i64);
     if seed == u64::MAX
@@ -1890,7 +1890,7 @@ mod tests {
         let water = superbrick_common::colour::WATER;
         // 160 × 160, as deep as it takes, up to the sea's level.
         let _ = water;
-        let sea = superbrick_common::worldgen::SEA_LEVEL;
+        let sea = superbrick_worldgen::SEA_LEVEL;
         let pos = SectionPos::containing(I64Vec3::new(0, sea - 1, 0));
         world.flood(superbrick_common::lattice::WorldBox {
             min: I64Vec3::new(0, sea - 600, 0),

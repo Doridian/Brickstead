@@ -3,9 +3,9 @@
 
 use glam::{DVec3, I64Vec3};
 use superbrick_common::lattice::WorldBox;
-use superbrick_common::swell::{self, Sea};
 use superbrick_common::water::Fluid;
-use superbrick_common::worldgen::SEA_LEVEL;
+use superbrick_worldgen::SEA_LEVEL;
+use superbrick_worldgen::swell::{self, Sea};
 
 use crate::terrain::Terrain;
 

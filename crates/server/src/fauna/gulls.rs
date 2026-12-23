@@ -9,7 +9,7 @@
 
 use glam::DVec3;
 use superbrick_common::fauna::Act;
-use superbrick_common::weather::WIND;
+use superbrick_worldgen::weather::WIND;
 
 use super::mind::{act, face, go, halt};
 use super::way::{ahead, towards};

@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use glam::DVec3;
-use superbrick_common::worldgen::{biome::natural_height, volcano};
+use superbrick_worldgen::{biome::natural_height, volcano};
 
 /// Peaks are looked for one in each cell this wide (units).
 const CELL: f64 = 4800.0;

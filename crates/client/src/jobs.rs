@@ -13,8 +13,8 @@ use superbrick_common::section::Section;
 use superbrick_common::shape::ShapeRegistry;
 use superbrick_common::threads::{self, Mutex};
 use superbrick_common::world::World;
-use superbrick_common::worldgen::WorldGen;
 use superbrick_common::{compress, encode};
+use superbrick_worldgen::WorldGen;
 
 use crate::light::{self, Roof, Roofs};
 use crate::lod::{self, LodKey, LodMesh};

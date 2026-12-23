@@ -78,8 +78,8 @@ Native dev aids: `SUPERBRICK_MENU=main|worlds|servers|public|join|account|settin
 Tests run natively with `cargo test`. The worldgen determinism test also has to pass in wasm (run under Node):
 
 ```sh
-cargo test -p superbrick-common --target wasm32-unknown-unknown --lib
-cargo run --release -p superbrick-common --example worldgen_stats   # brick counts, sizes, timings
+cargo test -p superbrick-worldgen --target wasm32-unknown-unknown --lib
+cargo run --release -p superbrick-worldgen --example worldgen_stats  # brick counts, sizes, timings
 ```
 
 The `wasm-bindgen` CLI version must match the `wasm-bindgen` crate version in `Cargo.lock`.

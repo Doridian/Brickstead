@@ -354,7 +354,7 @@ The interest volume per player is an ellipsoid. Most of it is air (never stored)
   - no `HashMap` iteration order;
   - no threading-dependent order.
 - No platform `libm` in practice means v0 noise uses only IEEE basic operations (+ − × ÷, `floor`) and integer hashing, with no transcendental functions at all.
-- A golden test (`worldgen::tests::golden`) hashes generated sections and compares against a fixed value. It runs natively and in wasm under Node (`cargo test -p superbrick-common --target wasm32-unknown-unknown --lib`). Changing worldgen output on purpose means bumping `GEN_VERSION` and the hash together.
+- A golden test (`tests::golden`) hashes generated sections and compares against a fixed value. It runs natively and in wasm under Node (`cargo test -p superbrick-worldgen --target wasm32-unknown-unknown --lib`). Changing worldgen output on purpose means bumping `GEN_VERSION` and the hash together.
 
 ### 10.2 Laying bricks
 

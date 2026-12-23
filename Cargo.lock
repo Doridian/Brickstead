@@ -4748,6 +4748,7 @@ dependencies = [
  "serde_json",
  "superbrick-common",
  "superbrick-server",
+ "superbrick-worldgen",
  "tokio",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -4771,7 +4772,6 @@ dependencies = [
  "serde_json",
  "sha2",
  "thiserror 2.0.21",
- "wasm-bindgen-test",
  "web-time",
  "zstd",
 ]
@@ -4810,10 +4810,20 @@ dependencies = [
  "serde",
  "serde_json",
  "superbrick-common",
+ "superbrick-worldgen",
  "tokio",
  "toml",
  "ureq",
  "wtransport",
+]
+
+[[package]]
+name = "superbrick-worldgen"
+version = "0.1.5"
+dependencies = [
+ "glam 0.34.4",
+ "superbrick-common",
+ "wasm-bindgen-test",
 ]
 
 [[package]]

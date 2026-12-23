@@ -12,11 +12,12 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use glam::{DVec2, DVec3, IVec2, IVec3};
 use superbrick_common::colour::{BARK, ROCK, SOIL, WATER};
 use superbrick_common::lattice::SECTION_SIZE;
+use superbrick_common::layer::Layer;
 use superbrick_common::shape::Colour;
-use superbrick_common::swell;
-use superbrick_common::worldgen::SEA_LEVEL;
-use superbrick_common::worldgen::realms::{self, Isles, Layer, Sheet};
-use superbrick_common::worldgen::{Tree, WorldGen, biome, city, rocks_in, towns, trees_in};
+use superbrick_worldgen::SEA_LEVEL;
+use superbrick_worldgen::realms::{self, Isles, Sheet};
+use superbrick_worldgen::swell;
+use superbrick_worldgen::{Tree, WorldGen, biome, city, rocks_in, towns, trees_in};
 
 use crate::mesh::{Quad, SectionMesh, pack_pos};
 

@@ -1193,7 +1193,7 @@ fn coast() -> Map {
 /// about have their beaks to the wind.
 #[test]
 fn gulls_live_by_the_sea() {
-    use superbrick_common::weather::WIND;
+    use superbrick_worldgen::weather::WIND;
     let mut s = Scene::new(coast(), DVec3::new(600.0, 40.0, 0.0));
     let g = s.put(Species::Gull, 0, DVec3::X * 40.0, |a| a.len() >= 4);
     let mut did: HashMap<&str, usize> = HashMap::new();
@@ -1481,7 +1481,7 @@ fn everyone_is_told_of_the_same_animals() {
 fn there_are_never_too_many() {
     let mut map = lake();
     for t in map.tiles.values_mut() {
-        t.base = superbrick_common::worldgen::SEA_LEVEL + 20;
+        t.base = superbrick_worldgen::SEA_LEVEL + 20;
     }
     // Trees and flowers all over.
     for (s, t) in map.tiles.iter_mut() {
@@ -1556,7 +1556,7 @@ fn there_are_never_too_many() {
 fn a_tamed_cat_is_there_when_the_world_is_opened_again() {
     use superbrick_common::protocol::{ClientEnd, ClientMsg};
     use superbrick_common::region::{FsBackend, RegionStore};
-    use superbrick_common::worldgen::GEN_VERSION;
+    use superbrick_worldgen::GEN_VERSION;
 
     let dir = std::env::temp_dir().join(format!("superbrick-pets-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -1619,7 +1619,7 @@ fn a_tamed_cat_is_there_when_the_world_is_opened_again() {
 #[test]
 fn a_blow_reaches_the_client_of_someone_walking_only() {
     use superbrick_common::protocol::{ClientMsg, Hotbar, Kept};
-    use superbrick_common::worldgen::GEN_VERSION;
+    use superbrick_worldgen::GEN_VERSION;
 
     let shoved = |walking: bool| {
         let mut server = crate::Server::new(5, None);
@@ -1673,8 +1673,8 @@ fn what_animals_cost() {
     use std::time::{Duration, Instant};
 
     use superbrick_common::protocol::ClientMsg;
-    use superbrick_common::worldgen::Biome;
-    use superbrick_common::worldgen::GEN_VERSION;
+    use superbrick_worldgen::Biome;
+    use superbrick_worldgen::GEN_VERSION;
 
     let seed = 55;
     let mut spots: Vec<(String, f64, f64)> = Biome::ALL
@@ -1797,7 +1797,7 @@ fn what_animals_cost() {
 #[ignore = "a measurement"]
 fn where_gulls_live() {
     use superbrick_common::protocol::ClientMsg;
-    use superbrick_common::worldgen::GEN_VERSION;
+    use superbrick_worldgen::GEN_VERSION;
 
     let seed = 55;
     let mut spots = vec![("harbour".to_string(), 83498.0, 227713.0)];

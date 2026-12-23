@@ -13,9 +13,9 @@ use superbrick_common::cable::{CableKind, LocalCable};
 use superbrick_common::colour;
 use superbrick_common::lattice::SectionPos;
 use superbrick_common::power::{Role, Roles};
+use superbrick_common::quick::{Map, Set};
 use superbrick_common::section::{Section, SectionBrick};
 use superbrick_common::shape::{Colour, ShapeId, ShapeRegistry};
-use superbrick_common::worldgen::kept::{Map, Set};
 
 /// What a section was when it was last looked at: its address, version
 /// and brick count.

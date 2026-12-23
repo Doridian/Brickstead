@@ -16,6 +16,7 @@ use superbrick_common::cable::{self, Cable, Mooring};
 use superbrick_common::encode::{self, SectionMeta};
 use superbrick_common::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE, SectionPos, WorldBox, split};
 use superbrick_common::lattice::{UNITS_PER_PLATE, UNITS_PER_STUD};
+use superbrick_common::layer::{Layer, Slab, slab};
 use superbrick_common::orientation::{Dir, Orientation};
 use superbrick_common::protocol::{
     self, ClientEnd, ClientMsg, EditOp, Holding, Kept, PlayerId, PlayerState, Posture, SectionData,
@@ -25,12 +26,13 @@ use superbrick_common::region::{Backend, RegionError, RegionStore};
 use superbrick_common::section::BrickFlags;
 use superbrick_common::section::Section;
 use superbrick_common::shape::ShapeRegistry;
-use superbrick_common::weather::{self, Weather};
+use superbrick_common::weather::Weather;
 use superbrick_common::world::Brick;
 use superbrick_common::world::World;
-use superbrick_common::worldgen::realms::{self, Layer, Slab, slab};
-use superbrick_common::worldgen::{GEN_VERSION, SEA_LEVEL, WorldGen};
 use superbrick_common::{compress, connect, kinetic};
+use superbrick_worldgen::realms;
+use superbrick_worldgen::weather;
+use superbrick_worldgen::{GEN_VERSION, SEA_LEVEL, WorldGen};
 
 pub mod access;
 mod admin;
@@ -77,7 +79,7 @@ const PLAYERS_INTERVAL: u64 = 3;
 /// Columns are streamed within this radius (sections, horizontal). Clients
 /// mesh one less, since a section needs all its neighbours.
 pub const STREAM_RADIUS: i32 = 7;
-/// How far (units) up or down from a layer (`realms::Layer`) a player is
+/// How far (units) up or down from a layer (`superbrick_common::layer::Layer`) a player is
 /// sent it.
 pub const STREAM_HEIGHT: f64 = 4.0 * SECTION_SIZE as f64;
 /// The least a client can ask for instead (`ClientMsg::Reach`).
@@ -1349,10 +1351,7 @@ impl Server {
                         self.weather_secs(),
                         self.forced.map(|f| f.0),
                     );
-                    format!(
-                        "the weather here is {}",
-                        Weather::of(look, snow, sand).name()
-                    )
+                    format!("the weather here is {}", look.kind(snow, sand).name())
                 }
             }
             (Some("weather"), Some(kind)) => match Weather::by_name(kind) {
@@ -1386,7 +1385,7 @@ impl Server {
     /// Where the nearest land of the kind called `what` is from client
     /// `i`; or what there is to ask for.
     fn find(&self, i: usize, what: Option<&str>) -> String {
-        use superbrick_common::worldgen::{Biome, biome};
+        use superbrick_worldgen::{Biome, biome};
         let at = self.clients[i].pos.unwrap_or_default();
         use biome::Ocean;
         let sea = Ocean::ALL.into_iter().find(|o| Some(o.name()) == what);
@@ -1495,7 +1494,7 @@ impl Server {
     /// The weather clock, in seconds: it starts somewhere of the seed's
     /// choosing and runs with the ticks.
     fn weather_secs(&self) -> f64 {
-        (superbrick_common::worldgen::noise::mix(self.seed) % 100_000) as f64
+        (superbrick_worldgen::noise::mix(self.seed) % 100_000) as f64
             + self.ticks as f64 / TICK_HZ as f64
     }
 
@@ -2315,8 +2314,8 @@ impl Server {
         if !self.physics.pushes.is_empty() {
             // To each client whose own patch they could be in.
             let reach =
-                (superbrick_common::waves::SIDE as i64 * superbrick_common::waves::CELL) as f64;
-            let cell = superbrick_common::waves::CELL as f64;
+                (superbrick_worldgen::waves::SIDE as i64 * superbrick_worldgen::waves::CELL) as f64;
+            let cell = superbrick_worldgen::waves::CELL as f64;
             for client in &mut self.clients {
                 let Some(at) = client.pos else {
                     continue;
@@ -2364,7 +2363,7 @@ impl Server {
                 // As far as it gets, and the water round it that says how
                 // high the waves are there.
                 let far = self.physics.speed(c.body) * 2.0 / TICK_HZ as f64;
-                let reach = I64Vec3::splat(2 * superbrick_common::swell::CELL + 10 + far as i64);
+                let reach = I64Vec3::splat(2 * superbrick_worldgen::swell::CELL + 10 + far as i64);
                 (self.mirrored.round.get(&c.body)).is_some_and(|r| {
                     r.min.cmple(b.min - reach).all() && r.max.cmpge(b.max + reach).all()
                 })
@@ -2648,7 +2647,7 @@ impl Server {
     /// it its waves reach.
     fn felt_round(&self, mut region: WorldBox) -> WorldBox {
         if self.physics.rough_at(region) {
-            let deep = superbrick_common::swell::FULL_DEPTH as i64;
+            let deep = superbrick_worldgen::swell::FULL_DEPTH as i64;
             region.min.y = region.min.y.min(SEA_LEVEL - deep);
             region.max.y = region.max.y.max(SEA_LEVEL + 1);
         }

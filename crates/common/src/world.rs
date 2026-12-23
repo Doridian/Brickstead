@@ -9,10 +9,10 @@ use thiserror::Error;
 use crate::cable::{Cable, LocalCable};
 use crate::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE, SectionPos, WorldBox, split};
 use crate::orientation::{Dir, Orientation};
+use crate::quick::Map;
 use crate::section::{BrickFlags, Section, SectionBrick, Slot};
 use crate::shape::{BrickKind, ShapeId, ShapeRegistry};
 use crate::water::Fluid;
-use crate::worldgen::kept::Map;
 
 /// A brick with a world position: the minimum corner of its bounding box.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

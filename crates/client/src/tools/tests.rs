@@ -524,8 +524,8 @@ fn a_real_cliff_can_be_climbed() {
 /// layers, bare ice, banded rock, snowy woods.
 #[test]
 fn climbers_get_on_over_all_kinds_of_land() {
-    use superbrick_common::worldgen::biome::{self, Biome};
-    use superbrick_common::worldgen::{WorldGen, volcano};
+    use superbrick_worldgen::biome::{self, Biome};
+    use superbrick_worldgen::{WorldGen, volcano};
     let seed = 55;
     let v = (0..9i64)
         .flat_map(|r| (-r..=r).flat_map(move |a| [(a, -r), (a, r), (-r, a), (r, a)]))

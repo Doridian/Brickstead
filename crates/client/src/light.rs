@@ -592,7 +592,7 @@ mod tests {
     #[ignore]
     fn light_cost() {
         let reg = ShapeRegistry::builtin();
-        let wg = superbrick_common::worldgen::WorldGen::new(1, &reg);
+        let wg = superbrick_worldgen::WorldGen::new(1, &reg);
         for (x, z) in [(0, 0), (3, -2), (-5, 4)] {
             let (lo, hi) = wg.column_bounds(x, z);
             for y in lo..=hi {

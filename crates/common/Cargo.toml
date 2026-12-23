@@ -23,8 +23,5 @@ zstd = "0.14.5"
 ruzstd = "0.9.1"
 web-time = "1.1.0"
 
-[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
-wasm-bindgen-test = "0.3.80"
-
 [dev-dependencies]
 ruzstd = "0.9.1"

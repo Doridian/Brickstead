@@ -10,11 +10,11 @@ use glam::{DVec3, I64Vec3, IVec3};
 
 use crate::cable::Cable;
 use crate::lattice::SectionPos;
+use crate::layer::Layer;
 use crate::orientation::Orientation;
 use crate::section::BrickFlags;
 use crate::shape::{BrickKind, Colour, ShapeId, ShapeRegistry};
 use crate::world::{Brick, BrickKey};
-use crate::worldgen::realms::Layer;
 
 /// A player's lasting identity (unlike the per-connection ids in
 /// [`PlayerState`]): over the network, a UUID, an account's or following
@@ -398,6 +398,29 @@ pub struct PlayerState {
     pub posture: Posture,
 }
 
+/// A disturbance: the surface of cell (x, z) raised by `dh` units (in
+/// 64ths), as the server sends it.
+#[derive(Clone, Copy, Debug, PartialEq, bitcode::Encode, bitcode::Decode)]
+pub struct Push {
+    pub x: i32,
+    pub z: i32,
+    pub dh: i16,
+}
+
+impl Push {
+    pub fn new(x: i64, z: i64, dh: f64) -> Self {
+        Self {
+            x: x as i32,
+            z: z as i32,
+            dh: (dh * 64.0).round().clamp(i16::MIN as f64, i16::MAX as f64) as i16,
+        }
+    }
+
+    pub fn height(&self) -> f64 {
+        self.dh as f64 / 64.0
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, bitcode::Encode, bitcode::Decode)]
 pub enum ServerMsg {
     Welcome {
@@ -549,7 +572,7 @@ pub enum ServerMsg {
     /// This tick's disturbances of the water near the client (boats
     /// moving through it, things falling in), for its own wave patch
     /// (`waves.rs`).
-    Waves(Vec<crate::waves::Push>),
+    Waves(Vec<Push>),
     /// The animals (§15) near the client: those come into sight or
     /// changed, those gone, and where those that moved are now, from
     /// `from`.

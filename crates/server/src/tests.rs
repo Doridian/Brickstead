@@ -672,7 +672,7 @@ fn a_felled_tree_falls() {
             .iter()
             .all(|d| {
                 let p = f.pos + d * 250;
-                server.wg.surface_height(p.x, p.z) > superbrick_common::worldgen::SEA_LEVEL + 40
+                server.wg.surface_height(p.x, p.z) > superbrick_worldgen::SEA_LEVEL + 40
             })
     };
     let foot = *feet
@@ -792,7 +792,7 @@ fn days_pass() {
 #[test]
 fn building_in_water_takes_the_water_out() {
     use superbrick_common::colour::{RED, WATER};
-    use superbrick_common::worldgen::SEA_LEVEL;
+    use superbrick_worldgen::SEA_LEVEL;
     let (x, z) = (-1900, -600);
     let at = DVec3::new(x as f64, 0.0, z as f64);
     let mut server = Server::new(1, None);
@@ -1474,7 +1474,7 @@ fn settled_bricks_fall_again_when_their_support_goes() {
 #[test]
 fn water_flows_back_into_holes_dug_under_it() {
     use superbrick_common::colour::WATER;
-    use superbrick_common::worldgen::SEA_LEVEL;
+    use superbrick_worldgen::SEA_LEVEL;
     let (x, z) = (-1900, -600);
     let mut server = Server::new(1, None);
     let a = join(&mut server, DVec3::new(x as f64, 0.0, z as f64));
@@ -1547,7 +1547,7 @@ fn water_flows_back_into_holes_dug_under_it() {
 
 #[test]
 fn bricks_dropped_in_water_float() {
-    use superbrick_common::worldgen::SEA_LEVEL;
+    use superbrick_worldgen::SEA_LEVEL;
     let (x, z) = (-1900, -600);
     let mut server = Server::new(1, None);
     let a = join(&mut server, DVec3::new(x as f64, 0.0, z as f64));
@@ -3178,7 +3178,7 @@ fn showroom_world() {
 /// rises and falls with the swell, kept awake by it.
 #[test]
 fn a_raft_drifts_down_a_river() {
-    use superbrick_common::worldgen::{SEA_LEVEL, WorldGen};
+    use superbrick_worldgen::{SEA_LEVEL, WorldGen};
     let reg = ShapeRegistry::builtin();
     let wg = WorldGen::new(1, &reg);
     // A wide, straight-ish stretch of river above the sea.
@@ -3238,7 +3238,7 @@ fn a_raft_drifts_down_a_river() {
 
 #[test]
 fn a_raft_floats_upright_and_rides_the_swell() {
-    use superbrick_common::worldgen::SEA_LEVEL;
+    use superbrick_worldgen::SEA_LEVEL;
     let (x, z) = (-1900, -600);
     let mut server = Server::new(1, None);
     let a = join(&mut server, DVec3::new(x as f64, 0.0, z as f64));
@@ -3277,8 +3277,8 @@ fn a_raft_floats_upright_and_rides_the_swell() {
         let (at, rot) = server.physics.pose(body);
         least_up = least_up.min((rot * DVec3::Y).y);
         if t >= TICK_HZ * 8 {
-            let look = superbrick_common::weather::at(1, at.x, at.z, server.weather_secs(), None);
-            let sea = superbrick_common::swell::Sea::at(1, at.x, at.z, look);
+            let look = superbrick_worldgen::weather::at(1, at.x, at.z, server.weather_secs(), None);
+            let sea = superbrick_worldgen::swell::Sea::at(1, at.x, at.z, look);
             ride.push((at.y, sea.height(at.x, at.z, server.weather_secs())));
         }
     }
@@ -3320,8 +3320,8 @@ fn a_raft_floats_upright_and_rides_the_swell() {
 fn voyage(weather: superbrick_common::weather::Weather) -> (f64, f64) {
     use superbrick_common::colour as c;
     use superbrick_common::orientation::Orientation;
-    use superbrick_common::worldgen::SEA_LEVEL;
-    use superbrick_common::worldgen::biome::Ocean;
+    use superbrick_worldgen::SEA_LEVEL;
+    use superbrick_worldgen::biome::Ocean;
     let (x, z) = Ocean::Any.nearest(1, 0.0, 0.0).unwrap();
     let (x, z) = ((x as i64 / 10) * 10, (z as i64 / 10) * 10);
     let mut server = Server::new(1, None);
@@ -3388,7 +3388,7 @@ fn ocean_storms_roll_ships_over() {
 fn raft(server: &mut Server, x: i64, z: i64) -> (u32, rapier3d::prelude::RigidBodyHandle) {
     use superbrick_common::colour as c;
     use superbrick_common::orientation::{Dir, Orientation};
-    use superbrick_common::worldgen::SEA_LEVEL;
+    use superbrick_worldgen::SEA_LEVEL;
     let reg = ShapeRegistry::builtin();
     let v = |dx: i64, dy: i64, dz: i64| I64Vec3::new(x + dx, SEA_LEVEL + 30 + dy, z + dz);
     let id = Orientation::IDENTITY;
@@ -3478,7 +3478,7 @@ fn a_moving_raft_leaves_a_wake_that_rocks_another() {
 #[test]
 fn a_hovercraft_leaves_a_wake() {
     use superbrick_common::power::Key;
-    use superbrick_common::worldgen::SEA_LEVEL;
+    use superbrick_worldgen::SEA_LEVEL;
     // Open sea for a good way ahead (-z).
     let (x, z) = (3000, -3000);
     let mut server = Server::new(1, None);
@@ -3563,7 +3563,7 @@ fn a_hovercraft_leaves_a_wake() {
 }
 
 fn waves_most() -> f64 {
-    superbrick_common::waves::MOST
+    superbrick_worldgen::waves::MOST
 }
 
 /// Place `name` with its lowest corner at `min`, straight into the world
@@ -5077,7 +5077,7 @@ fn water_demo() {
 #[test]
 #[ignore]
 fn wake_demo() {
-    use superbrick_common::worldgen::SEA_LEVEL;
+    use superbrick_worldgen::SEA_LEVEL;
     let root = std::path::PathBuf::from(std::env::var("SUPERBRICK_DEMO").unwrap());
     let dir = root.join("seed-1");
     let saves = Box::new(RegionStore::new(FsBackend::new(&dir).unwrap()));
@@ -5371,7 +5371,7 @@ fn lava_runs_slowly_and_keeps_apart_from_water() {
 /// the air is always there on both sides of whoever climbs it.
 #[test]
 fn climbing_streams_whats_near() {
-    use superbrick_common::worldgen::realms::Layer;
+    use superbrick_common::layer::Layer;
     let mut server = Server::new(1, None);
     let client = join(&mut server, DVec3::new(10.0, 300.0, 10.0));
     let mut have: HashMap<Layer, i32> = HashMap::new();
@@ -5466,7 +5466,7 @@ fn builds_far_from_the_ground_stream_after_a_restart() {
         ServerMsg::ForgetColumn {
             x: 0,
             z: 0,
-            layer: superbrick_common::worldgen::realms::Layer::Air
+            layer: superbrick_common::layer::Layer::Air
         }
     )));
     drop(server);

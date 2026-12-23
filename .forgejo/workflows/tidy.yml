@@ -1,0 +1,14 @@
+name: Tidy
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  sizes:
+    runs-on: ${{ vars.MANAGED_RUNNER_TAG || 'ubuntu-26.04' }}
+    steps:
+      - uses: https://data.forgejo.org/actions/checkout@v7
+      - name: No file or function has grown too long
+        run: python3 tools/sizes.py

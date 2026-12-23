@@ -4,8 +4,8 @@
 //! they're made of.
 
 use glam::{DVec3, Mat4, Vec3};
-use superbrick_common::weather::WIND;
-use superbrick_common::worldgen::realms;
+use superbrick_worldgen::realms;
+use superbrick_worldgen::weather::WIND;
 
 use crate::gpu_times::GpuTimes;
 use crate::peaks;

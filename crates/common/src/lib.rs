@@ -11,8 +11,8 @@ pub mod connect;
 pub mod encode;
 pub mod fauna;
 pub mod kinetic;
-
 pub mod lattice;
+pub mod layer;
 pub mod machine;
 pub mod master;
 pub mod migrate;
@@ -20,19 +20,16 @@ pub mod orientation;
 pub mod pieces;
 pub mod power;
 pub mod protocol;
+pub mod quick;
 pub mod region;
 pub mod section;
 pub mod shape;
 pub mod sky;
 pub mod sunlight;
-pub mod swell;
 pub mod threads;
 pub mod water;
-pub mod waves;
-
 pub mod weather;
 pub mod world;
-pub mod worldgen;
 
 /// Name shown in window titles and logs.
 pub const GAME_NAME: &str = "SuperBrick";

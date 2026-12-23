@@ -10,7 +10,7 @@ use std::f64::consts::TAU;
 use glam::{DQuat, DVec3, Vec3};
 use superbrick_common::colour as c;
 use superbrick_common::shape::Colour;
-use superbrick_common::worldgen::SEA_LEVEL;
+use superbrick_worldgen::SEA_LEVEL;
 
 use crate::avatar::{MIDDLE_AT, Model};
 use crate::mesh::SectionMesh;

@@ -15,9 +15,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use glam::{DVec3, IVec2};
 use superbrick_common::fauna::{Act, Body, Bond, Info, Move, REACH, SEEN, Species};
+use superbrick_common::layer::{Layer, Slab};
 use superbrick_common::protocol::{PlayerId, Posture, ServerMsg};
-use superbrick_common::worldgen::realms::{Layer, Slab};
-use superbrick_common::worldgen::{Biome, SEA_LEVEL, biome};
+use superbrick_worldgen::{Biome, SEA_LEVEL, biome};
 
 use crate::ground::Tile;
 
@@ -73,7 +73,7 @@ pub struct Rng(u64);
 
 impl Rng {
     pub fn new(seed: u64) -> Self {
-        Self(superbrick_common::worldgen::noise::mix(seed) | 1)
+        Self(superbrick_worldgen::noise::mix(seed) | 1)
     }
 
     /// From 0 up to 1.
@@ -820,7 +820,7 @@ impl Fauna {
         };
         // Up in the mountains there are the cats that climb.
         if s.ground > HIGH && self.rng.chance(0.12) {
-            let cold = superbrick_common::weather::snow(seed, p, None) > 0.5;
+            let cold = superbrick_worldgen::weather::snow(seed, p, None) > 0.5;
             return Some(if cold { (SnowLeopard, 0) } else { (Cougar, 0) });
         }
         // Day's animals aren't out at night, but some do sleep in sight.
@@ -982,7 +982,7 @@ impl Fauna {
         let asleep = species.nocturnal() != now.late(species);
         let needs = Needs::new(&mut self.rng, now.tick, asleep);
         let first = self.rng.secs(10.0, 60.0);
-        let hardy = superbrick_common::weather::snow(now.seed, home, None) > 0.5;
+        let hardy = superbrick_worldgen::weather::snow(now.seed, home, None) > 0.5;
         self.groups.insert(
             self.next_group,
             Group {

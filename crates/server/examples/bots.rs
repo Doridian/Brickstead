@@ -13,8 +13,8 @@ use glam::DVec3;
 use superbrick_common::auth::Identity;
 use superbrick_common::protocol::{ClientMsg, EditOp, ServerMsg, WireBrick};
 use superbrick_common::shape::ShapeRegistry;
-use superbrick_common::worldgen::GEN_VERSION;
 use superbrick_server::net::{self, Joined, Login, Target};
+use superbrick_worldgen::GEN_VERSION;
 
 /// Units a second: a brisk flight.
 const SPEED: f64 = 600.0;

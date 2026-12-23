@@ -13,13 +13,13 @@ use std::sync::Arc;
 
 use glam::{I64Vec3, IVec2};
 use superbrick_common::lattice::{SECTION_SIZE, SectionPos};
+use superbrick_common::layer::{Layer, Slab};
 use superbrick_common::section::{BrickFlags, Section};
 use superbrick_common::shape::ShapeRegistry;
 use superbrick_common::threads::Mutex;
 use superbrick_common::water::{Fluid, Q};
-use superbrick_common::worldgen::WorldGen;
-use superbrick_common::worldgen::realms::{Layer, Slab};
 use superbrick_common::{colour, compress, encode, protocol};
+use superbrick_worldgen::WorldGen;
 
 const STUD: i64 = 10;
 const SIDE: i64 = SECTION_SIZE as i64 / STUD;

@@ -18,15 +18,17 @@ use std::collections::{HashMap, HashSet};
 use glam::{DQuat, DVec2, DVec3, I64Vec3, Quat, Vec3};
 use rapier3d::prelude::*;
 use superbrick_common::lattice::WorldBox;
+use superbrick_common::protocol::Push;
 use superbrick_common::protocol::ServerMsg;
+use superbrick_common::quick::Map;
 use superbrick_common::shape::ShapeRegistry;
-use superbrick_common::swell::{self, Sea};
 use superbrick_common::water::Fluid;
-use superbrick_common::waves::{self, Patch, Push};
-use superbrick_common::weather::{self, Weather};
+use superbrick_common::weather::Weather;
 use superbrick_common::world::{Brick, BrickKey, World};
-use superbrick_common::worldgen::SEA_LEVEL;
-use superbrick_common::worldgen::kept::Map;
+use superbrick_worldgen::SEA_LEVEL;
+use superbrick_worldgen::swell::{self, Sea};
+use superbrick_worldgen::waves::{self, Patch};
+use superbrick_worldgen::weather;
 
 pub const UNITS_PER_METRE: f64 = 100.0;
 /// Physics steps per server tick.
@@ -1085,7 +1087,7 @@ impl Physics {
         let Some(pool) = pool_at(&self.water, at).filter(|p| p.fluid == Fluid::Water) else {
             return DVec2::ZERO;
         };
-        match superbrick_common::worldgen::rivers::at(seed, at.x, at.z) {
+        match superbrick_worldgen::rivers::at(seed, at.x, at.z) {
             Some(r) if r.stands_at(pool.top) => r.dir * r.speed,
             _ => DVec2::ZERO,
         }

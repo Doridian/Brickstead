@@ -8,7 +8,7 @@
 use glam::{DVec3, IVec3};
 use superbrick_common::lattice::UNITS_PER_STUD;
 use superbrick_common::water::Fluid;
-use superbrick_common::worldgen::realms;
+use superbrick_worldgen::realms;
 
 use crate::physics::{self, Aabb};
 use crate::renderer::MAX_RIPPLES;
@@ -71,7 +71,7 @@ pub type WaveDraw<'a> = ((f64, f64), Option<&'a [[f32; 4]]>);
 /// The patch of wakes and splashes round the camera, run at the server's
 /// tick rate.
 pub struct Wakes {
-    patch: Option<superbrick_common::waves::Patch>,
+    patch: Option<superbrick_worldgen::waves::Patch>,
     /// Seconds of waves not run yet.
     behind: f64,
     /// What to draw, per cell (`Patch::texels`), and whether it changed
@@ -102,16 +102,14 @@ impl Wakes {
         terrain: &Terrain,
         at: DVec3,
         dt: f64,
-        pushes: &[superbrick_common::waves::Push],
+        pushes: &[superbrick_common::protocol::Push],
     ) {
         let patch = self
             .patch
-            .get_or_insert_with(|| superbrick_common::waves::Patch::new(at.x, at.y, at.z));
-        patch.strength = superbrick_common::waves::strength(superbrick_common::swell::roughness(
-            terrain.seed(),
-            at.x,
-            at.z,
-        ));
+            .get_or_insert_with(|| superbrick_worldgen::waves::Patch::new(at.x, at.y, at.z));
+        patch.strength = superbrick_worldgen::waves::strength(
+            superbrick_worldgen::swell::roughness(terrain.seed(), at.x, at.z),
+        );
         for p in pushes {
             patch.push(p.x as i64, p.z as i64, p.height());
         }
@@ -288,7 +286,7 @@ impl Currents {
     /// Keep up with the camera at `at` in a world of `seed`, its water
     /// as `world` has it.
     pub fn update(&mut self, seed: u64, world: &superbrick_common::world::World, at: DVec3) {
-        use superbrick_common::worldgen::rivers;
+        use superbrick_worldgen::rivers;
         const N: i64 = CURRENT_SIDE as i64;
         let want = (
             (at.x / CURRENT_CELL).floor() as i64 - N / 2,
@@ -401,7 +399,7 @@ impl Currents {
         } else {
             use superbrick_common::lattice::{SECTION_SIZE, SectionPos};
             use superbrick_common::water::Q;
-            use superbrick_common::worldgen::SEA_LEVEL;
+            use superbrick_worldgen::SEA_LEVEL;
             let stud = superbrick_common::lattice::UNITS_PER_STUD as f64;
             for _ in 0..SHORE_BUDGET {
                 let k = self.sea_next;
@@ -425,7 +423,7 @@ impl Currents {
                 let land = !sea && world.section(section).is_some();
                 if self.ice[k].is_none() {
                     let (ux, uz) = (x * stud, z * stud);
-                    let ice = superbrick_common::worldgen::biome::icebound(seed, ux, uz);
+                    let ice = superbrick_worldgen::biome::icebound(seed, ux, uz);
                     self.ice[k] = Some(ice);
                     self.stale |= ice;
                 }
@@ -623,7 +621,7 @@ mod tests {
                 )
             })
             .find(|&(x, z)| {
-                superbrick_common::worldgen::rivers::at(seed, x, z)
+                superbrick_worldgen::rivers::at(seed, x, z)
                     .is_some_and(|r| r.wet() && r.speed > 20.0)
             })
             .expect("a river");

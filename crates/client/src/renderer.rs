@@ -16,9 +16,9 @@ use crate::camera::{Camera, Frustum};
 use crate::lod::{LodKey, LodMesh};
 use crate::mesh::{FACE_ORDER, Faces, SectionMesh};
 use crate::post::{Post, SCENE};
+use superbrick_common::quick::{Map, Set};
 use superbrick_common::water::Fluid;
-use superbrick_common::worldgen::kept::{Map, Set};
-use superbrick_common::worldgen::realms;
+use superbrick_worldgen::realms;
 
 /// Depth is reversed (near = 1, infinity = 0) for precision at distance.
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -170,7 +170,7 @@ struct Globals {
     roofs: [f32; 4],
     /// The swell's waves (see `swell.rs`): wave vector (x, z), height,
     /// and phase at the camera.
-    swell: [[f32; 4]; superbrick_common::swell::COUNT],
+    swell: [[f32; 4]; superbrick_worldgen::swell::COUNT],
     /// Wakes and splashes (`waves.rs`): the patch's corner (camera-
     /// relative x and z), units across a cell, and 1 if there's a patch.
     waves: [f32; 4],
@@ -218,13 +218,13 @@ fn mist(sun: f32, y: f64) -> f32 {
     };
     let low = (-(sun / 0.22) * (sun / 0.22)).exp();
     let night = ramp(0.1, -0.15, sun);
-    let sea = superbrick_common::worldgen::SEA_LEVEL as f64;
+    let sea = superbrick_worldgen::SEA_LEVEL as f64;
     let out = ramp(-220.0, -30.0, (y - sea) as f32);
     0.00036 * low.max(0.6 * night).max(0.06) * out
 }
 
 /// Texels of the wave patch, at the start of `wave_cells`.
-const WAVE_TEXELS: usize = superbrick_common::waves::SIDE * superbrick_common::waves::SIDE;
+const WAVE_TEXELS: usize = superbrick_worldgen::waves::SIDE * superbrick_worldgen::waves::SIDE;
 
 /// Marks in a draw's rotation (`w` of a quaternion with no xyz, which
 /// leaves it the identity): a streamed section, which fades out with
@@ -465,9 +465,9 @@ pub struct Renderer {
     water: (f64, Vec<(DVec3, f32, f32)>, Option<Fluid>),
     /// The layers drawn in full detail (`Terrain::detail`).
     detail: crate::terrain::Detail,
-    whole: Set<realms::Slab>,
+    whole: Set<superbrick_common::layer::Slab>,
     /// The swell, as drawn (see `Globals::swell`).
-    swell: [[f32; 4]; superbrick_common::swell::COUNT],
+    swell: [[f32; 4]; superbrick_worldgen::swell::COUNT],
     /// How warm the sea here looks, -1 to 1.
     warmth: f32,
     /// The wave patch's corner (world x and z), if there is one, and its
@@ -1409,7 +1409,7 @@ impl Renderer {
             detail: Default::default(),
             whole: Default::default(),
             water_depth,
-            swell: [[0.0; 4]; superbrick_common::swell::COUNT],
+            swell: [[0.0; 4]; superbrick_worldgen::swell::COUNT],
             warmth: 0.0,
             waves: None,
             currents: None,
@@ -1716,7 +1716,7 @@ impl Renderer {
 
     /// The columns whose bricks are all here: far terrain stands in for the
     /// others.
-    pub fn set_whole(&mut self, whole: &Set<realms::Slab>) {
+    pub fn set_whole(&mut self, whole: &Set<superbrick_common::layer::Slab>) {
         self.whole.clone_from(whole);
     }
 
@@ -1730,7 +1730,7 @@ impl Renderer {
     /// (`warmth`: how warm the water looks, `biome::water_warmth`.)
     pub fn set_swell(
         &mut self,
-        sea: &superbrick_common::swell::Sea,
+        sea: &superbrick_worldgen::swell::Sea,
         (x, z): (f64, f64),
         secs: f64,
         warmth: f64,
@@ -2192,7 +2192,10 @@ impl Renderer {
 
     pub fn upload_lod(&mut self, key: LodKey, lod: &LodMesh) {
         self.far_lights.upload(&self.device, key, &lod.lights);
-        let mut gpu = self.gpu_section_in(&lod.mesh, key.layer == realms::Layer::Hell);
+        let mut gpu = self.gpu_section_in(
+            &lod.mesh,
+            key.layer == superbrick_common::layer::Layer::Hell,
+        );
         // Its water (last, see `lod.rs`) is among the opaque quads, and
         // counted by itself to be drawn again.
         gpu.clear_quads = lod.water_quads();
@@ -2344,13 +2347,13 @@ impl Renderer {
                 Some((x, z)) => [
                     (x - camera.pos.x) as f32,
                     (z - camera.pos.z) as f32,
-                    superbrick_common::waves::CELL as f32,
+                    superbrick_worldgen::waves::CELL as f32,
                     1.0,
                 ],
                 None => [0.0; 4],
             },
             shore: [
-                (superbrick_common::worldgen::SEA_LEVEL as f64 - camera.pos.y) as f32,
+                (superbrick_worldgen::SEA_LEVEL as f64 - camera.pos.y) as f32,
                 mist(sky.dir.y, camera.pos.y) * (1.0 - above - below) * rain_mist,
                 (realms::lava_level(camera.pos.y) as f64 - camera.pos.y) as f32,
                 0.0,
@@ -3426,7 +3429,7 @@ impl Renderer {
             wrap(cam.z, 2),
             wrap(w.snowed[2], 2),
         ];
-        let wind = superbrick_common::weather::WIND.0 * w.secs;
+        let wind = superbrick_worldgen::weather::WIND.0 * w.secs;
         g.fall = [
             wrap(RAIN_SPEED * w.secs, 1),
             wrap(w.snowed[0], 1),
@@ -4349,7 +4352,8 @@ mod tests {
     /// What the shaders and the rest both go by is the same in both.
     #[test]
     fn shaders_agree_on_constants() {
-        use superbrick_common::{colour, water::Fluid, waves};
+        use superbrick_common::{colour, water::Fluid};
+        use superbrick_worldgen::waves;
         let common = include_str!("shaders/common.wgsl");
         let clouds = include_str!("shaders/clouds.wgsl");
         for (source, name, ours) in [

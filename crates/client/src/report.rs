@@ -79,7 +79,7 @@ pub fn write(text: &str, f: &Facts) -> std::io::Result<PathBuf> {
          ```\nSUPERBRICK_SEED={seed} SUPERBRICK_DAY={day:.3} SUPERBRICK_CAMERA=\"@{ux:.0},{uy:.0},{uz:.0},{yaw:.1},{pitch:.1}\"\n```\n\n\
          In game: `/tp {mx:.2} {my:.2} {mz:.2}`\n",
         world = f.world,
-        gen = superbrick_common::worldgen::GEN_VERSION,
+        gen = superbrick_worldgen::GEN_VERSION,
         version = env!("CARGO_PKG_VERSION"),
         mx = m.x,
         my = m.y,

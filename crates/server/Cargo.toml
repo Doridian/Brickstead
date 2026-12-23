@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 superbrick-common.workspace = true
+superbrick-worldgen.workspace = true
 anyhow = "1.0.105"
 log = "0.4.35"
 glam = "0.34.3"

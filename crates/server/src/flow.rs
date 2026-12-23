@@ -434,7 +434,7 @@ impl Server {
             self.world.set_version(pos, from_version + 1);
             self.modified.insert(pos);
             self.unsaved.insert(pos);
-            let col = superbrick_common::worldgen::realms::slab(pos);
+            let col = superbrick_common::layer::slab(pos);
             self.note_built(pos);
             for c in self.clients.iter_mut() {
                 if c.sent.contains_key(&col) {

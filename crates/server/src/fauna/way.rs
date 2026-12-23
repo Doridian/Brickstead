@@ -11,7 +11,7 @@ use std::collections::{BinaryHeap, HashMap};
 use glam::{DVec3, I64Vec3, IVec2, IVec3};
 use superbrick_common::fauna::Traits;
 use superbrick_common::lattice::{SECTION_SIZE, SectionPos};
-use superbrick_common::worldgen::realms::{Slab, slab};
+use superbrick_common::layer::{Slab, slab};
 
 use crate::ground::{NONE, Tile};
 
@@ -422,7 +422,7 @@ fn guess(a: [i32; 2], b: IVec3) -> u32 {
 
 #[cfg(test)]
 pub mod tests {
-    use superbrick_common::worldgen::realms::Layer;
+    use superbrick_common::layer::Layer;
 
     use super::*;
 

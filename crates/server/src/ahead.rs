@@ -12,12 +12,12 @@ use std::sync::{Arc, Condvar};
 
 use glam::IVec2;
 use superbrick_common::lattice::SectionPos;
+use superbrick_common::layer::Slab;
 use superbrick_common::section::Section;
 use superbrick_common::shape::ShapeRegistry;
 use superbrick_common::sunlight::Point;
 use superbrick_common::threads::{self, Mutex};
-use superbrick_common::worldgen::realms::Slab;
-use superbrick_common::worldgen::{Berth, WorldGen};
+use superbrick_worldgen::{Berth, WorldGen};
 
 use crate::ground::{self, Changed, Tile};
 

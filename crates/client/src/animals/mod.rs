@@ -11,7 +11,7 @@ use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use glam::{DQuat, DVec3};
 use superbrick_common::fauna::{Act, Bond, Info, Move, REACH, Species, told_every};
-use superbrick_common::worldgen::SEA_LEVEL;
+use superbrick_worldgen::SEA_LEVEL;
 
 use crate::mesh::SectionMesh;
 use crate::physics::Surface;

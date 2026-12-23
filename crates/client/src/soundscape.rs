@@ -7,8 +7,8 @@
 use glam::DVec3;
 use superbrick_common::colour;
 use superbrick_common::water::Fluid;
-use superbrick_common::worldgen::biome::{self, Biome};
-use superbrick_common::worldgen::{SEA_LEVEL, realms};
+use superbrick_worldgen::biome::{self, Biome};
+use superbrick_worldgen::{SEA_LEVEL, realms};
 
 use crate::sound::{Ambience, Mix, Rng, Sound};
 use crate::terrain::Terrain;
@@ -69,7 +69,7 @@ fn daylight(hour: f64) -> f32 {
 /// Whether it's bare rock or snow at (x, z), as high in the mountains:
 /// whatever grows round them, nothing there does.
 fn bare(terrain: &Terrain, x: f64, z: f64) -> bool {
-    use superbrick_common::worldgen::relief::ROCK_LINE;
+    use superbrick_worldgen::relief::ROCK_LINE;
     let h = terrain.ground(x, z) as i64;
     let what = biome::top_colour(terrain.seed(), x as i64, z as i64, h, h >= ROCK_LINE);
     matches!(

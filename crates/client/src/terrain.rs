@@ -23,14 +23,14 @@ use glam::{DVec3, I64Vec3, IVec2, IVec3, Vec3};
 use superbrick_common::cable::{Cable, Mooring};
 use superbrick_common::connect;
 use superbrick_common::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE, SectionPos, WorldBox};
+use superbrick_common::layer::{Layer, Slab, slab as column};
 use superbrick_common::orientation::Dir;
 use superbrick_common::protocol::{ClientMsg, EditOp, SectionData, ServerMsg, WaterColumn};
+use superbrick_common::quick::{Map, Set};
 use superbrick_common::shape::ShapeRegistry;
 use superbrick_common::water::Fluid;
 use superbrick_common::world::{Brick, World};
-use superbrick_common::worldgen::GEN_VERSION;
-use superbrick_common::worldgen::kept::{Map, Set};
-use superbrick_common::worldgen::realms::{Layer, Slab, slab as column};
+use superbrick_worldgen::GEN_VERSION;
 
 use crate::jobs::{self, Context, Done, Job, Jobs};
 
@@ -720,7 +720,7 @@ impl Terrain {
 
     /// How high the sea stands at (x, z), if it's breaking there now.
     pub fn breaking_at(&self, x: f64, z: f64) -> Option<f64> {
-        use superbrick_common::worldgen::{SEA_LEVEL, biome};
+        use superbrick_worldgen::{SEA_LEVEL, biome};
         let s = self.surface.as_ref()?;
         let height = s.sea.height(x, z, s.secs);
         // (Out where it has all of the swell.)
@@ -762,7 +762,7 @@ impl Terrain {
     }
 
     /// The world as it's generated.
-    pub fn generated(&self) -> &superbrick_common::worldgen::WorldGen {
+    pub fn generated(&self) -> &superbrick_worldgen::WorldGen {
         &self.ctx.wg
     }
 
@@ -774,7 +774,7 @@ impl Terrain {
     /// How high the sea stands at (x, z), and how far that is over its
     /// level, if a wave is running up against rocks there now.
     pub fn slaps_at(&self, x: f64, z: f64) -> Option<(f64, f64)> {
-        use superbrick_common::worldgen::{SEA_LEVEL, biome};
+        use superbrick_worldgen::{SEA_LEVEL, biome};
         let s = self.surface.as_ref()?;
         let (now, soon) = (s.sea.height(x, z, s.secs), s.sea.height(x, z, s.secs + 0.1));
         if now < 10.0 || soon < now {
@@ -2755,8 +2755,8 @@ mod tests {
     /// The sea wets what its waves reach as they stand, and carries it.
     #[test]
     fn the_sea_is_as_high_as_its_waves() {
-        use superbrick_common::swell::{Sea, strength};
-        use superbrick_common::worldgen::SEA_LEVEL;
+        use superbrick_worldgen::SEA_LEVEL;
+        use superbrick_worldgen::swell::{Sea, strength};
 
         use crate::physics::{Surface, carried};
         use crate::water::under;
@@ -2772,7 +2772,7 @@ mod tests {
         assert_eq!(under(&t, over), None);
         assert_eq!(under(&t, below), Some(Fluid::Water));
         let sea = Sea::new(strength(
-            superbrick_common::weather::Weather::Storm.look(),
+            superbrick_worldgen::weather::Look::forced(superbrick_common::weather::Weather::Storm),
             1.0,
         ));
         let (mut crests, mut troughs) = (0, 0);

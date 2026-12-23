@@ -13,9 +13,9 @@ use superbrick_common::protocol::{
     ClientEnd, ClientMsg, Disconnected, EditOp, Holding, Kept, PlayerState, Posture, Ride,
     ServerMsg, WireBrick,
 };
-use superbrick_common::worldgen::GEN_VERSION;
 #[cfg(not(target_arch = "wasm32"))]
 use superbrick_server::Server;
+use superbrick_worldgen::GEN_VERSION;
 use web_time::Instant;
 
 use crate::avatar::Stance;
@@ -98,7 +98,7 @@ pub struct Session {
     chat: Vec<String>,
     /// Disturbances of the water from the server, until the app takes
     /// them (`waves.rs`).
-    waves: Vec<superbrick_common::waves::Push>,
+    waves: Vec<superbrick_common::protocol::Push>,
     /// What the server's said of the animals, till it's taken.
     animals: Vec<AnimalNews>,
     /// How an animal's just shoved us, till it's taken.
@@ -710,7 +710,7 @@ impl Session {
     }
 
     /// Disturbances of the water that arrived since the last call.
-    pub fn take_waves(&mut self) -> Vec<superbrick_common::waves::Push> {
+    pub fn take_waves(&mut self) -> Vec<superbrick_common::protocol::Push> {
         std::mem::take(&mut self.waves)
     }
 

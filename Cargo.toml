@@ -10,11 +10,15 @@ publish = false
 
 [workspace.dependencies]
 superbrick-common = { path = "crates/common" }
+superbrick-worldgen = { path = "crates/worldgen" }
 
 # Worldgen and meshing are too slow unoptimised to fly around in a debug
-# build; optimise dependencies and the shared crate even in dev.
+# build; optimise dependencies and the shared crates even in dev.
 [profile.dev.package."*"]
 opt-level = 3
 
 [profile.dev.package.superbrick-common]
+opt-level = 3
+
+[profile.dev.package.superbrick-worldgen]
 opt-level = 3

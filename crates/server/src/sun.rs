@@ -10,8 +10,8 @@ use std::collections::HashSet;
 
 use glam::{DVec3, IVec2};
 use superbrick_common::lattice::{SECTION_SIZE, SectionPos};
+use superbrick_common::layer::Layer;
 use superbrick_common::sunlight::{self, Point};
-use superbrick_common::worldgen::realms::Layer;
 
 use crate::Server;
 use crate::ahead::{Panels, Skywards};

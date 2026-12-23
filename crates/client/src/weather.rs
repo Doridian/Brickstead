@@ -1,5 +1,5 @@
 //! The weather as the client sees it: the server's weather field
-//! (`superbrick_common::weather`) around the camera, eased so it changes
+//! (`superbrick_worldgen::weather`) around the camera, eased so it changes
 //! gently, whether it snows, lightning and thunder, and how high the
 //! roofs are around the camera so rain and snow stay outside.
 //!
@@ -10,12 +10,13 @@
 
 use glam::{DVec3, IVec3, Vec3};
 use superbrick_common::lattice::SectionPos;
+use superbrick_common::quick::{Map, Set};
 use superbrick_common::section::Section;
 use superbrick_common::shape::ShapeRegistry;
-use superbrick_common::weather::{self, Look, Weather};
+use superbrick_common::weather::Weather;
 use superbrick_common::world::World;
-use superbrick_common::worldgen::kept::{Map, Set};
-use superbrick_common::worldgen::realms;
+use superbrick_worldgen::realms;
+use superbrick_worldgen::weather::{self, Look};
 
 use crate::peaks::Plume;
 use crate::sound::{Ambience, Mix, Sound};
@@ -439,8 +440,8 @@ impl WeatherState {
         let most = self.grid.iter().map(bolts).fold(bolts(&here), f32::max);
         let mut storm = std::mem::take(&mut self.storm);
         let ground = |x, z| {
-            superbrick_common::worldgen::biome::natural_height(self.seed, x, z)
-                .max(superbrick_common::worldgen::SEA_LEVEL as f64)
+            superbrick_worldgen::biome::natural_height(self.seed, x, z)
+                .max(superbrick_worldgen::SEA_LEVEL as f64)
         };
         let heard = storm.step(dt, cam, most, |p| self.storm_at(p), ground, smoke);
         self.storm = storm;
