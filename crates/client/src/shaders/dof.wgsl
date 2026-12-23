@@ -1,7 +1,7 @@
 // Depth of field, after the scene and its water: what's far off goes a
 // little soft, as a lens focused on what's near would have it, which also
-// takes the edge off where full detail gives way to far terrain. Prefixed
-// with common.wgsl.
+// takes the edge off where full detail gives way to far terrain. (Its parts:
+// shaders.rs.)
 
 @group(1) @binding(0) var depth_tex: texture_depth_2d;
 @group(1) @binding(1) var scene_tex: texture_2d<f32>;

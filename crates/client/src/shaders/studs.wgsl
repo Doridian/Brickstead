@@ -1,6 +1,6 @@
 // Studs as instanced cylinders built from `vertex_index`. One draw per
 // section; `instance_index` packs the section's draw slot (high bits) and
-// the stud index (low 20 bits). Prefixed with common.wgsl.
+// the stud index (low 20 bits). (Its parts: shaders.rs.)
 
 struct Stud {
     pos: u32,
@@ -9,7 +9,7 @@ struct Stud {
 
 @group(1) @binding(1) var<storage, read> studs: array<Stud>;
 
-// (Twice as many close by: renderer.rs changes this line.)
+// (Twice as many close by: renderer/pipelines.rs changes this line.)
 const SEGMENTS = 12u;
 // A real stud is 4.8 mm wide and 1.7 mm tall at 0.8 mm per unit.
 const RADIUS = 3.0;
@@ -54,7 +54,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) inst: u32) -
     let dist = length(base);
     let h = w * HEIGHT * clamp((g.stud_fade.y - dist) / (g.stud_fade.y - g.stud_fade.x), 0.0, 1.0);
 
-    // Four vertices at each step round it (`stud_corners` in renderer.rs):
+    // Four vertices at each step round it (`stud_corners` in renderer/meshes.rs):
     // the wall's foot and rim, the cap's edge and its middle.
     let k = vi % 4u;
     let a = f32(vi / 4u) / f32(SEGMENTS) * TAU;

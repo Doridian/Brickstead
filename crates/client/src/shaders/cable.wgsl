@@ -1,6 +1,5 @@
 // Cables (§5.4): triangles pulled from a storage buffer (see `CableVertex`
-// in cables.rs), lit like brick faces. Lit fibres glow. Prefixed with
-// common.wgsl.
+// in cables.rs), lit like brick faces. Lit fibres glow. (Its parts: shaders.rs.)
 
 struct CableVertex {
     x: f32,

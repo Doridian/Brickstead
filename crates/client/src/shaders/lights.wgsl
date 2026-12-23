@@ -1,6 +1,6 @@
 // Lamps too far off for their bricks to be drawn: by night each is a speck
 // of light that never gets smaller than a pixel or so, only fainter.
-// Prefixed with common.wgsl.
+// (Its parts: shaders.rs.)
 
 struct Light {
     // From its node's origin, in units.

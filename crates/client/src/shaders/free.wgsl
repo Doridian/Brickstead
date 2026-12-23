@@ -1,7 +1,7 @@
 // Faces of shapes that aren't boxes (slopes): four corners each, at any
 // angle, pulled from a storage buffer (see `FreeQuad` in mesh.rs). Lit
 // like brick faces, with seams drawn along the edges that are real brick
-// edges. Prefixed with common.wgsl.
+// edges. (Its parts: shaders.rs.)
 
 struct FreeQuad {
     c0: u32,
@@ -49,7 +49,7 @@ fn corners(q: FreeQuad, section: u32) -> array<vec3<f32>, 4> {
 const GROUND_PLANT = 0x40000000u;
 const SOFT = 0x80000000u;
 // Between these distances (units) ground plants thin out to none
-// (`GRASS_FADE` in renderer.rs).
+// (`GRASS_FADE` in renderer/globals.rs).
 const GRASS_FADE = vec2(1400.0, 2000.0);
 
 // How far a walker pushes plants aside from (units).
@@ -88,7 +88,7 @@ fn bent(rel: vec3<f32>, share: u32) -> vec3<f32> {
     return shift;
 }
 
-// (Four vertices a face, see `Corners` in renderer.rs.)
+// (Four vertices a face, see `Corners` in renderer/meshes.rs.)
 @vertex
 fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32) -> VsOut {
     let q = free[vi / 4u];

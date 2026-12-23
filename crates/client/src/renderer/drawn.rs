@@ -1,0 +1,291 @@
+//! What a frame draws, sorted, culled and each put in its place.
+
+use glam::{DQuat, DVec3, Mat4, Vec3};
+use superbrick_common::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE};
+
+use super::meshes::{GpuSection, draw_faces};
+use super::shared::Place;
+use super::world::{Far, World};
+use crate::camera::Frustum;
+use crate::lod::LodKey;
+
+/// Marks in a draw's rotation (`w` of a quaternion with no xyz, which
+/// leaves it the identity): a streamed section, which fades out with
+/// distance, and far terrain, which fades in.
+const SECTION_MARK: f32 = 2.0;
+const LOD_MARK: f32 = -2.0;
+/// Far terrain where the sections aren't here yet: it doesn't fade out near
+/// by, but still gives way to those that are.
+const STAND_IN_MARK: f32 = -4.0;
+
+/// How a frame's seen.
+pub(super) struct View {
+    pub(super) eye: DVec3,
+    pub(super) view_proj: Mat4,
+    /// The distance (units) studs are gone by.
+    pub(super) stud_end: f32,
+    /// How high the sea's waves are.
+    pub(super) waves: f32,
+}
+
+pub(super) struct Drawn<'a> {
+    pub(super) eye: DVec3,
+    /// Where each draw goes: the sections' first, then what's below, in that
+    /// order, and last the bricks drawn over the frame, from `hud_at`.
+    pub(super) places: Vec<Place>,
+    /// Nearest first.
+    sections: Vec<&'a GpuSection>,
+    /// Which of them are in view.
+    seen: Vec<u32>,
+    pub(super) ghost: Option<(u32, &'a GpuSection)>,
+    figures_at: u32,
+    figures: &'a World,
+    lods_at: u32,
+    lods: Vec<(LodKey, &'a Far)>,
+    /// Which of them are in view, nearest first.
+    far_seen: Vec<u32>,
+    pub(super) particles: Option<(u32, &'a GpuSection)>,
+    moving_at: u32,
+    moving: Vec<&'a GpuSection>,
+    /// How many of those cast shadows: all but the gizmo, last.
+    casting: usize,
+    pub(super) hud_at: u32,
+    stud_end: f32,
+}
+
+impl World {
+    /// What moves on its own: constructs, turning parts, and mooring ropes.
+    fn moving(&self, eye: DVec3) -> Vec<((DVec3, DQuat), &GpuSection)> {
+        let still = DQuat::IDENTITY;
+        let loose = self.constructs.values().flat_map(|c| {
+            let sections =
+                (c.sections.iter()).map(move |(p, g)| (c.glide.place(p.origin().as_dvec3()), g));
+            sections.chain(c.parts.iter().map(move |p| {
+                let (at, rot) = c.glide.place(p.pivot);
+                let rot = rot * DQuat::from_axis_angle(p.axis, p.angle);
+                ((at + rot * (p.origin - p.pivot), rot), &p.mesh)
+            }))
+        });
+        let turners = self.turners.iter().flat_map(|(pos, ts)| {
+            let origin = pos.origin().as_dvec3();
+            ts.iter().map(move |(at, pivot, axis, g)| {
+                let turned = self.turned.get(at).copied().unwrap_or(0.0);
+                let rot = DQuat::from_axis_angle(*axis, turned);
+                ((*pivot + rot * (origin - *pivot), rot), g)
+            })
+        });
+        let mut moving: Vec<_> = loose.chain(turners).collect();
+        if let (Some((origin, g)), Some(coil)) = (&self.hanging, &self.coil) {
+            moving.push(((*origin, still), g));
+            for (_, a, b) in self.moored_near(eye) {
+                moving.push(((a, still), coil));
+                moving.push((b, coil));
+            }
+        }
+        moving
+    }
+
+    /// The mark (see `SECTION_MARK`) of far terrain's node `key`: full detail
+    /// hides it near by, once it's here.
+    fn far_mark(&self, key: &LodKey) -> Option<f32> {
+        match key.level {
+            // (A layer too far up or down has no full detail to give way to.)
+            _ if !self.detail[key.layer as usize] => None,
+            1 if !(self.whole).contains(&(key.layer, glam::IVec2::new(key.x, key.z))) => {
+                Some(STAND_IN_MARK)
+            }
+            _ => Some(LOD_MARK),
+        }
+    }
+
+    /// What to draw of it, and after that what goes to `hud`.
+    pub(super) fn drawn(&self, view: &View, hud: &[Place]) -> Drawn<'_> {
+        let eye = view.eye;
+        let still = DQuat::IDENTITY;
+        // Relative to the camera, worked out in f64 so it's exact before the
+        // cast.
+        let place = |origin: DVec3, scale: f32, rot: DQuat| -> Place {
+            let o = origin - eye;
+            let q = rot.as_quat();
+            [
+                o.x as f32, o.y as f32, o.z as f32, scale, q.x, q.y, q.z, q.w,
+            ]
+        };
+        let marked = |mut place: Place, mark: Option<f32>| {
+            place[7] = mark.unwrap_or(place[7]);
+            place
+        };
+        let mut places: Vec<Place> = Vec::new();
+
+        // Nearest first: what's behind them (all the caves over and under the
+        // depths, say) needn't be shaded only to be drawn over.
+        let mut sections: Vec<_> = self.sections.iter().collect();
+        sections.sort_by_cached_key(|(p, _)| {
+            let mid = p.origin().as_dvec3() + SECTION_SIZE as f64 / 2.0;
+            mid.distance_squared(eye) as i64
+        });
+        places.extend(sections.iter().map(|(pos, _)| {
+            let there = place(pos.origin().as_dvec3(), 1.0, still);
+            marked(there, Some(SECTION_MARK))
+        }));
+
+        let ghost = self.ghost.as_ref().map(|(pos, g)| {
+            let (origin, rot) = self.by_ghost(*pos);
+            places.push(place(origin, 1.0, rot));
+            (places.len() as u32 - 1, g)
+        });
+
+        let figures_at = places.len() as u32;
+        let scale = crate::avatar::SCALE;
+        places
+            .extend((self.figures.iter()).map(|&(_, at, size, rot)| place(at, size * scale, rot)));
+
+        let lods_at = places.len() as u32;
+        let lods: Vec<(LodKey, &Far)> = (self.lods.iter())
+            .map(|(k, far)| (*k, far))
+            .filter(|(k, _)| {
+                k.level > 1
+                    || self.far_mark(k) != Some(LOD_MARK)
+                    || !crate::lod::hidden(glam::IVec2::new(k.x, k.z), eye)
+            })
+            .collect();
+        places.extend(
+            (lods.iter())
+                .map(|(k, far)| marked(place(far.origin, far.scale, still), self.far_mark(k))),
+        );
+
+        let particles = self.particles.as_ref().map(|(origin, g)| {
+            places.push(place(*origin, crate::particles::SCALE, still));
+            (places.len() as u32 - 1, g)
+        });
+
+        let mut moving = self.moving(eye);
+        let casting = moving.len();
+        if let Some((pos, g)) = &self.gizmo {
+            // Turning with the ghost it's round.
+            moving.push((self.by_ghost(*pos), g));
+        }
+        let moving_at = places.len() as u32;
+        places.extend((moving.iter()).map(|((origin, rot), _)| place(*origin, 1.0, *rot)));
+        let hud_at = places.len() as u32;
+        places.extend(hud);
+
+        // Bricks reach up to their largest size past their section, and the
+        // sea's waves over it.
+        let frustum = Frustum::new(view.view_proj);
+        let waves = Vec3::Y * view.waves;
+        let sees = |i: usize, size: Vec3| {
+            let min = Vec3::from_slice(&places[i][..3]);
+            frustum.sees(min - waves, min + size + waves)
+        };
+        let size = Vec3::splat((SECTION_SIZE + MAX_BRICK_EXTENT) as f32);
+        let seen = (0..sections.len()).filter(|&i| sees(i, size));
+        let seen = seen.map(|i| i as u32).collect();
+        let mut far_seen: Vec<u32> = (0..lods.len() as u32)
+            .filter(|&i| sees((lods_at + i) as usize, lods[i as usize].1.extent.as_vec3()))
+            .collect();
+        far_seen.sort_by_cached_key(|&i| {
+            let far = lods[i as usize].1;
+            let off = (far.origin + far.extent / 2.0 - eye) * DVec3::new(1.0, 0.0, 1.0);
+            off.length() as i64
+        });
+        Drawn {
+            eye,
+            places,
+            sections: sections.into_iter().map(|(_, g)| g).collect(),
+            seen,
+            ghost,
+            figures_at,
+            figures: self,
+            lods_at,
+            lods,
+            far_seen,
+            particles,
+            moving_at,
+            moving: moving.into_iter().map(|(_, g)| g).collect(),
+            casting,
+            hud_at,
+            stud_end: view.stud_end,
+        }
+    }
+}
+
+/// A draw: which place it goes to, and its mesh.
+pub(super) type Draw<'a> = (u32, &'a GpuSection);
+
+impl<'a> Drawn<'a> {
+    /// All sections, nearest first.
+    pub(super) fn sections(&self) -> impl Iterator<Item = Draw<'a>> {
+        (0..).zip(self.sections.iter().copied())
+    }
+
+    /// Those in view.
+    pub(super) fn seen(&self) -> impl Iterator<Item = Draw<'a>> {
+        (self.seen.iter()).map(|&i| (i, self.sections[i as usize]))
+    }
+
+    /// What moves on its own, and the gizmo.
+    pub(super) fn moving(&self) -> impl Iterator<Item = Draw<'a>> {
+        (self.moving_at..).zip(self.moving.iter().copied())
+    }
+
+    /// That of it which casts shadows.
+    pub(super) fn casting(&self) -> impl Iterator<Item = Draw<'a>> {
+        self.moving().take(self.casting)
+    }
+
+    /// Far terrain in view, nearest first.
+    pub(super) fn far(&self) -> impl Iterator<Item = (u32, &'a Far)> {
+        (self.far_seen.iter()).map(|&i| (self.lods_at + i, self.lods[i as usize].1))
+    }
+
+    /// The nodes of all far terrain, and their places.
+    pub(super) fn far_keys(&self) -> impl Iterator<Item = (u32, LodKey)> {
+        (self.lods_at..).zip(self.lods.iter().map(|(k, _)| *k))
+    }
+
+    /// Where draw `i`'s mesh starts, camera-relative.
+    pub(super) fn at(&self, i: u32) -> Vec3 {
+        Vec3::from_slice(&self.places[i as usize][..3])
+    }
+
+    /// How far (units) section `i`'s nearest point is.
+    fn distance(&self, i: u32) -> f32 {
+        let d = self.at(i);
+        let nearest = (-d).clamp(Vec3::ZERO, Vec3::splat(SECTION_SIZE as f32));
+        (d + nearest).length()
+    }
+
+    /// Whether draw `i` is near enough for its studs to show (studs may
+    /// overhang by a brick).
+    pub(super) fn studs_show(&self, i: u32) -> bool {
+        self.distance(i) < self.stud_end + MAX_BRICK_EXTENT as f32
+    }
+
+    /// Whether it's near enough for the rounder ones.
+    pub(super) fn studs_close(&self, i: u32) -> bool {
+        self.distance(i) < super::meshes::STUDS_CLOSE
+    }
+
+    /// How many faces of other shapes than boxes (that aren't see-through) to
+    /// draw of section `i`, if plants show as far off as `reach`.
+    pub(super) fn free_within(&self, i: u32, g: &GpuSection, reach: f32) -> u32 {
+        if g.grass_free > 0 && self.distance(i) < reach {
+            g.free + g.grass_free
+        } else {
+            g.free
+        }
+    }
+
+    /// Draw the figures with the pipeline that's set. (They're sorted, so all
+    /// of a part go in one draw.)
+    pub(super) fn draw_figures(&self, pass: &mut wgpu::RenderPass) {
+        let mut i = self.figures_at;
+        for same in self.figures.figures.chunk_by(|a, b| a.0 == b.0) {
+            let part = &self.figures.figure_parts[same[0].0];
+            pass.set_bind_group(1, &part.bind, &[]);
+            draw_faces(pass, 0..part.free, i..i + same.len() as u32);
+            i += same.len() as u32;
+        }
+    }
+}

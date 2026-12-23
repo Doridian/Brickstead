@@ -48,6 +48,7 @@ mod session;
 use superbrick_common::sky;
 mod profile;
 mod servers;
+mod shaders;
 mod sky_gpu;
 mod sound;
 mod soundscape;

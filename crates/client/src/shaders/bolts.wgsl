@@ -1,6 +1,6 @@
 // Lightning's bolts (storm.rs): each straight piece a strip of light facing
 // the eye, brightest along its middle. Where they overlap the brighter one
-// shows, so there are no knots at their joints. Prefixed with common.wgsl.
+// shows, so there are no knots at their joints. (Its parts: shaders.rs.)
 
 struct Piece {
     // One end (camera-relative) and how thick; the other and how bright.

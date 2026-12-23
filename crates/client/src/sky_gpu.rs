@@ -71,23 +71,11 @@ impl SkyGpu {
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("rain and snow"),
-            source: wgpu::ShaderSource::Wgsl(
-                concat!(
-                    include_str!("shaders/common.wgsl"),
-                    include_str!("shaders/weather.wgsl")
-                )
-                .into(),
-            ),
+            source: wgpu::ShaderSource::Wgsl(crate::shaders::WEATHER.into()),
         });
         let bolt_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("lightning"),
-            source: wgpu::ShaderSource::Wgsl(
-                concat!(
-                    include_str!("shaders/common.wgsl"),
-                    include_str!("shaders/bolts.wgsl")
-                )
-                .into(),
-            ),
+            source: wgpu::ShaderSource::Wgsl(crate::shaders::BOLTS.into()),
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("rain and snow"),

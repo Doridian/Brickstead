@@ -1,7 +1,6 @@
 // The air over lava, wavering with its heat, after the scene and its water:
 // what's seen through it is drawn a little aside, by waves that rise, and
-// dimmed by wisps of smoke. A fullscreen triangle; only what's behind hot air is drawn. Prefixed with
-// common.wgsl.
+// dimmed by wisps of smoke. A fullscreen triangle; only what's behind hot air is drawn. (Its parts: shaders.rs.)
 
 @group(1) @binding(0) var depth_tex: texture_depth_2d;
 @group(1) @binding(1) var scene_tex: texture_2d<f32>;

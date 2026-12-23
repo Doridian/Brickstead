@@ -2,7 +2,7 @@
 // a thin, soft band just outside where the piece is on screen
 // (`glow_mask`, drawn without depth, so it shows through what's in
 // front), green where the piece fits and red where it doesn't
-// (`outline_colour`). A fullscreen triangle. Prefixed with common.wgsl.
+// (`outline_colour`). A fullscreen triangle. (Its parts: shaders.rs.)
 
 @group(1) @binding(0) var glow_mask: texture_2d<f32>;
 
