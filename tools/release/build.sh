@@ -29,7 +29,7 @@ echo "== browser"
 web/build.sh
 web/pack.sh "$work/web"
 # Beside each file, for the server to send instead.
-find "$work/web" -type f ! -name '*.webp' -size +1k -exec brotli --best --keep {} +
+find "$work/web" -type f ! -name '*.webp' ! -name '*.ogg' -size +1k -exec brotli --best --keep {} +
 pack "$work/web" "$out/superbrick-web-$version.tar.xz"
 
 echo "== servers"

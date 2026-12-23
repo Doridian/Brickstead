@@ -417,6 +417,8 @@ impl ApplicationHandler<UserEvent> for App {
 
         let display = event_loop.owned_display_handle();
         let hdr = self.dev.hdr.or_else(crate::worlds::hdr);
+        #[cfg(target_arch = "wasm32")]
+        crate::web::page::doing("Starting…");
         let init = async move {
             let renderer = match Renderer::new(window, display, hdr).await {
                 Ok(r) => r,

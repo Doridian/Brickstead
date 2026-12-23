@@ -163,6 +163,9 @@ struct App {
     dev: dev::Dev,
     times: crate::times::Frames,
     report_said: report::Said,
+    /// Whether there's been anything to see yet.
+    #[cfg(target_arch = "wasm32")]
+    shown: bool,
     /// When the last capped frame was due.
     frame_due: Option<Instant>,
 }

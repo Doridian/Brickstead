@@ -3,6 +3,9 @@
 Sends the headers that let its threads share memory."""
 import functools, http.server, os, sys
 
+HERE = os.path.dirname(os.path.abspath(__file__))
+SOUNDS = os.path.join(HERE, "../crates/client/sounds")
+
 class Handler(http.server.SimpleHTTPRequestHandler):
     def end_headers(self):
         self.send_header("Cross-Origin-Opener-Policy", "same-origin")
@@ -13,6 +16,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
     def translate_path(self, path):
         # As the master server has it: pages go without their .html.
+        if path.startswith("/sounds/"):
+            return os.path.join(SOUNDS, os.path.basename(path))
         path = super().translate_path(path)
         return path + ".html" if os.path.exists(path + ".html") else path
 
@@ -20,7 +25,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         pass
 
 port = int(sys.argv[1]) if len(sys.argv) > 1 else 8000
-handler = functools.partial(Handler, directory=os.path.dirname(os.path.abspath(__file__)))
+handler = functools.partial(Handler, directory=HERE)
 with http.server.ThreadingHTTPServer(("127.0.0.1", port), handler) as server:
     print(f"http://localhost:{port}/play")
     try:

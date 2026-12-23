@@ -5,7 +5,7 @@
 //! ```text
 //! superbrick-master --origin https://HOST [--listen 127.0.0.1:8080]
 //!     [--data DIR] [--behind-proxy] [--private-servers]
-//!     [--own-server HOST:PORT] [--game DIR] [--reports DIR]
+//!     [--own-server HOST:PORT] [--game DIR] [--cdn URL] [--reports DIR]
 //!     [--no-registration] [--invite]
 //! ```
 //!
@@ -18,6 +18,9 @@
 //!
 //! With `--game` it serves the website in that folder (as `web/pack.sh` makes
 //! it): the front page at `/` and the game at `/play`. The accounts are at `/account` either way.
+//!
+//! With `--cdn` browsers get the game's large files from there, which is to
+//! fetch what it's asked for from this website's `/game/` and `/sounds/`.
 //!
 //! Public servers are only listed if they're out on the internet, unless
 //! `--private-servers`. One of ours which others do reach there, but whose
@@ -54,7 +57,7 @@ use files::Files;
 
 const USAGE: &str = "superbrick-master --origin https://HOST [--listen 127.0.0.1:8080] \
     [--data DIR] [--behind-proxy] [--private-servers] [--own-server HOST:PORT] \
-    [--game DIR] [--reports DIR] [--no-registration] [--invite]";
+    [--game DIR] [--cdn URL] [--reports DIR] [--no-registration] [--invite]";
 
 struct Args {
     listen: SocketAddr,
@@ -69,7 +72,7 @@ fn args() -> anyhow::Result<Args> {
     let mut data = PathBuf::from("master");
     let (mut origin, mut behind_proxy, mut private_servers) = (None, false, false);
     let mut own_servers = Vec::new();
-    let mut reports = None;
+    let (mut reports, mut cdn) = (None, None);
     let (mut game, mut registration, mut invite) = (None, true, false);
     let mut it = std::env::args().skip(1);
     while let Some(flag) = it.next() {
@@ -82,6 +85,7 @@ fn args() -> anyhow::Result<Args> {
             "--private-servers" => private_servers = true,
             "--own-server" => own_servers.push(value()?),
             "--game" => game = Some(PathBuf::from(value()?)),
+            "--cdn" => cdn = Some(value()?.trim_end_matches('/').to_string()),
             "--reports" => reports = Some(PathBuf::from(value()?)),
             "--no-registration" => registration = false,
             "--invite" => invite = true,
@@ -105,7 +109,9 @@ fn args() -> anyhow::Result<Args> {
             own_servers,
             registration,
             reports,
-            game: game.as_deref().map(Files::load).transpose()?,
+            game: (game.as_deref())
+                .map(|dir| Files::load(dir, cdn.as_deref()))
+                .transpose()?,
         },
     })
 }

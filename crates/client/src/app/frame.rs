@@ -98,6 +98,14 @@ impl App {
             renderer.render(&view, sky);
         }
         self.times.done("render");
+        #[cfg(target_arch = "wasm32")]
+        if !std::mem::replace(&mut self.shown, true) {
+            log::info!(
+                "first frame {:.1} s after the page",
+                crate::web::page::age()
+            );
+            crate::web::page::loaded();
+        }
         self.say_reports();
         self.show_title(now);
         self.times

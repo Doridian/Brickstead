@@ -42,6 +42,8 @@ pub fn run() -> anyhow::Result<()> {
         dev,
         times: crate::times::Frames::new(),
         report_said: Default::default(),
+        #[cfg(target_arch = "wasm32")]
+        shown: false,
         frame_due: None,
         menu_drawn: false,
         wheel: 0.0,

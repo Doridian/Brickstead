@@ -129,20 +129,36 @@ pub enum Sound {
 /// Seconds from one of a fox's yaps to the next.
 pub const BARK_EVERY: f64 = 0.3;
 
+macro_rules! file {
+    ($name:expr) => {
+        File {
+            name: $name,
+            #[cfg(not(target_arch = "wasm32"))]
+            bytes: include_bytes!(concat!("../../sounds/", $name, ".ogg")),
+        }
+    };
+}
+
 /// The files of a sound's takes. (Statics, so that each is there once: they're
 /// known by where they are.)
 macro_rules! takes {
     ($name:literal: $($k:literal)*) => {
         {
             static TAKES: &[File] =
-                &[$(include_bytes!(concat!("../../sounds/", $name, "_", $k, ".ogg"))),*];
+                &[$(file!(concat!($name, "_", $k))),*];
             TAKES
         }
     };
 }
 
-/// A sound file.
-pub(super) type File = &'static [u8];
+/// A sound file. The browser gets each as it's needed (`web/files.rs`): all
+/// of them are 8 MB, and the rest of the game's a fifth of that.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct File {
+    pub name: &'static str,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub bytes: &'static [u8],
+}
 
 impl Sound {
     /// Its takes, of which one's played.
@@ -404,7 +420,7 @@ impl Ambience {
     pub(super) fn file(self) -> File {
         macro_rules! round {
             ($name:literal) => {{
-                static ROUND: File = include_bytes!(concat!("../../sounds/", $name, ".ogg"));
+                static ROUND: File = file!($name);
                 ROUND
             }};
         }

@@ -255,7 +255,16 @@ fn the_game_is_served_with_what_its_threads_need() {
     std::fs::write(dir.join("play.html"), "play it").unwrap();
     std::fs::write(dir.join("pkg/a.wasm"), "plain").unwrap();
     std::fs::write(dir.join("pkg/a.wasm.br"), "small").unwrap();
-    let files = Files::load(&dir).unwrap();
+    for folder in ["game/1f", "sounds/2e"] {
+        std::fs::create_dir_all(dir.join(folder)).unwrap();
+    }
+    std::fs::write(dir.join("game/1f/a.wasm"), "wasm").unwrap();
+    std::fs::write(
+        dir.join("play.html"),
+        r#"play it <html data-game="/game/1f/" data-wasm="/game/1f/a.wasm" data-sounds="/sounds/2e/">"#,
+    )
+    .unwrap();
+    let files = Files::load(&dir, Some("https://cdn.example")).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
     let site = site_with(true, Some(files), Db::in_memory());
     let agent: ureq::Agent = ureq::Agent::config_builder()
@@ -295,7 +304,14 @@ fn the_game_is_served_with_what_its_threads_need() {
     assert_eq!(get("/pkg/../index.html", any).0, 404);
     assert_eq!(get("/nothing", any).0, 404);
     let (_, page, kind, ..) = get("/play", any);
-    assert!(page == "play it" && kind.starts_with("text/html"));
+    let from_cdn = r#"play it <html data-game="/game/1f/" data-wasm="https://cdn.example/game/1f/a.wasm" data-sounds="https://cdn.example/sounds/2e/">"#;
+    assert!(page == from_cdn && kind.starts_with("text/html"));
+    // What's named after what's in it is kept for good.
+    for (path, kept) in [("/game/1f/a.wasm", true), ("/pkg/a.wasm", false)] {
+        let r = agent.get(format!("{}{path}", site.url)).call().unwrap();
+        let says = r.headers().get("cache-control").unwrap().to_str().unwrap();
+        assert_eq!(says.contains("immutable"), kept);
+    }
     // The accounts are where they were.
     let (status, page, _, _, isolated) = get("/account", any);
     assert!(status == 200 && page.contains("accounts") && isolated.is_none());

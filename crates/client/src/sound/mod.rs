@@ -121,12 +121,12 @@ fn cutoff(much: f32) -> f32 {
     OPEN * (SHUT / OPEN).powf(much.clamp(0.0, 1.0))
 }
 
-/// What a clip is known by: where its file is, or its sound for the
+/// What a clip is known by: where its file's name is, or its sound for the
 /// menus'.
 type Key = usize;
 
 fn key(file: File) -> Key {
-    file.as_ptr() as usize
+    file.name.as_ptr() as usize
 }
 
 /// Plays sounds, if there's anywhere to play them.

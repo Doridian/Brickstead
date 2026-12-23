@@ -1,17 +1,44 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-game="/" data-wasm="/pkg/superbrick_client_bg.wasm" data-sounds="/sounds/">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
   <title>SuperBrick</title>
   <link rel="icon" href="/icon.svg">
+  <!-- Asked for all at once, not each once the one before is here. -->
+  <link rel="preload" href="/pkg/superbrick_client_bg.wasm" as="fetch" crossorigin="anonymous">
+  <link rel="modulepreload" href="/pkg/superbrick_client.js">
+  <script type="module" src="/main.js"></script>
   <style>
-    html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+    html, body { margin: 0; height: 100%; background: #16202c; overflow: hidden; }
     body { position: fixed; inset: 0; }
     canvas { display: block; width: 100%; height: 100%; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+    #loading { position: absolute; inset: 0; z-index: 1; display: flex; flex-direction: column;
+      align-items: center; justify-content: center; gap: 20px; background: #16202c; color: #dfe7ee;
+      font: 16px/1.4 system-ui, sans-serif; text-align: center; }
+    #loading p { margin: 0 24px; min-height: 1.4em; }
+    /* Bricks that hop one after another. Only moved: that goes on while the game's busy. */
+    #bricks { display: flex; gap: 6px; }
+    #bricks i { width: 34px; height: 20px; border-radius: 2px; position: relative;
+      animation: hop 1.2s ease-in-out infinite; will-change: transform; }
+    #bricks i::before, #bricks i::after { content: ""; position: absolute; top: -5px; width: 10px;
+      height: 5px; border-radius: 2px 2px 0 0; background: inherit; }
+    #bricks i::before { left: 5px; }
+    #bricks i::after { right: 5px; }
+    #bricks i:nth-child(1) { background: #c4281c; }
+    #bricks i:nth-child(2) { background: #f5cd2f; animation-delay: .15s; }
+    #bricks i:nth-child(3) { background: #287f46; animation-delay: .3s; }
+    #bricks i:nth-child(4) { background: #0d69ab; animation-delay: .45s; }
+    #loading.failed #bricks { display: none; }
+    @keyframes hop { 0%, 50%, 100% { transform: none; } 25% { transform: translateY(-16px); } }
+    @media (prefers-reduced-motion: reduce) { #bricks i { animation: none; } }
   </style>
 </head>
 <body>
-  <script type="module" src="/main.js"></script>
+  <div id="loading">
+    <div id="bricks" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+    <p id="doing" role="status">Getting the game…</p>
+  </div>
+  <noscript>SuperBrick needs JavaScript.</noscript>
 </body>
 </html>

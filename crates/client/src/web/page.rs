@@ -54,6 +54,19 @@ export function leave_full_screen() {
   document.exitFullscreen().catch(() => {}).finally(() => { leaving = false; });
 }
 
+export function doing(what) {
+  const line = document.getElementById("doing");
+  if (line) line.textContent = what;
+}
+
+export function age() {
+  return performance.now() / 1000;
+}
+
+export function loaded() {
+  document.getElementById("loading")?.remove();
+}
+
 export function ask_before_closing() {
   // Only with the mouse caught, so in the middle of playing: from a menu
   // it's meant.
@@ -72,6 +85,12 @@ extern "C" {
     /// Whether it's filled, or about to be.
     pub fn is_full_screen() -> bool;
     pub fn leave_full_screen();
+    /// Say what's being done, while the page shows that it's loading.
+    pub fn doing(what: &str);
+    /// Seconds since the page was opened.
+    pub fn age() -> f64;
+    /// There's something to see: no more of that.
+    pub fn loaded();
     /// Have the browser ask before it closes the page in mid-play.
     pub fn ask_before_closing();
 }

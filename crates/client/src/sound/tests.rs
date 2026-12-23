@@ -2,11 +2,11 @@ use std::sync::mpsc::channel;
 
 use superbrick_common::threads::Mutex;
 
-use super::unpack::{Asked, Unpacking, unpack_all};
+use super::unpack::{Asked, Unpacking, Wanted, unpack_all};
 use super::*;
 
 fn unpacked(file: File) -> Clip {
-    let mut u = Unpacking::new(file).expect("a sound file");
+    let mut u = Unpacking::new(file.bytes.into()).expect("a sound file");
     while u.step() {}
     u.done()
 }
@@ -73,7 +73,7 @@ const SOUNDS: [Sound; 50] = [
 fn every_sound_starts_at_once_and_ends_quietly() {
     for sound in SOUNDS {
         assert!(sound.takes().len() > 2, "{sound:?} would get old");
-        for (k, file) in sound.takes().iter().enumerate() {
+        for (k, &file) in sound.takes().iter().enumerate() {
             let c = unpacked(file);
             assert_eq!(c.channels, 1);
             let peak = |s: &[i16]| s.iter().fold(0, |m, v| m.max(v.unsigned_abs()));
@@ -153,8 +153,13 @@ fn a_footstep_does_not_wait_for_the_rain() {
         Ambience::Downpour.file(),
         Sound::Step(Ground::Grass).takes()[0],
     );
+    let wanted = |file: File, soon| Wanted {
+        file,
+        soon,
+        bytes: Some(file.bytes.into()),
+    };
     let asked = Mutex::new(Asked {
-        files: vec![(rain, false), (step, true)],
+        files: vec![wanted(rain, false), wanted(step, true)],
         going: true,
     });
     let (send, done) = channel();

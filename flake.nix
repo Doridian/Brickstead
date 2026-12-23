@@ -105,6 +105,7 @@
               src = ./.;
               cargoDeps = pkgs.rustPlatform.importCargoLock { lockFile = ./Cargo.lock; };
               nativeBuildInputs = with pkgs; [
+                binaryen
                 brotli
                 cargo
                 lld
@@ -148,7 +149,7 @@
                 mkdir $out
                 web/pack.sh $out
                 # Beside each file, for the server to send instead.
-                find $out -type f ! -name '*.webp' -size +1k -exec brotli --best --keep {} +
+                find $out -type f ! -name '*.webp' ! -name '*.ogg' -size +1k -exec brotli --best --keep {} +
                 runHook postInstall
               '';
               inherit meta;
@@ -196,6 +197,7 @@
         # SDK is the one nixpkgs gets from Apple.)
         release = pkgs.mkShellNoCC {
           packages = with pkgs; [
+            binaryen
             brotli
             cargo-zigbuild
             cmake
@@ -235,6 +237,7 @@
             alsa-lib
             udev
             wasm-bindgen-cli
+            binaryen
             vulkan-tools
             vulkan-validation-layers
           ];

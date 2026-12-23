@@ -39,6 +39,7 @@ fn kind(path: &str) -> &'static str {
         Some("png") => "image/png",
         Some("svg") => "image/svg+xml",
         Some("webp") => "image/webp",
+        Some("ogg") => "audio/ogg",
         _ => "application/octet-stream",
     }
 }
@@ -62,10 +63,33 @@ fn read(dir: &Path, at: &str, out: &mut HashMap<String, Bytes>) -> anyhow::Resul
     Ok(())
 }
 
+/// Whether what's at `path` never changes: what's in it is in its name
+/// (`web/pack.sh`).
+fn lasts(path: &str) -> bool {
+    path.starts_with("/game/") || path.starts_with("/sounds/")
+}
+
 impl Files {
-    pub fn load(dir: &Path) -> anyhow::Result<Self> {
+    /// Those in `dir`. With `cdn`, the page has the browser get the game's
+    /// large files from there: it's to have what's kept for good here
+    /// ([`lasts`]), at the same paths.
+    pub fn load(dir: &Path, cdn: Option<&str>) -> anyhow::Result<Self> {
         let mut all = HashMap::new();
         read(dir, "", &mut all)?;
+        if let (Some(cdn), Some(page)) = (cdn, all.get("/play.html")) {
+            let page = String::from_utf8_lossy(page);
+            let page = (page.split_inclusive('"').map(|part| {
+                let large = part.starts_with("/sounds/") || part.ends_with(".wasm\"");
+                if large && lasts(part) {
+                    format!("{cdn}{part}")
+                } else {
+                    part.to_string()
+                }
+            }))
+            .collect::<String>();
+            all.insert("/play.html".into(), page.into());
+            all.remove("/play.html.br");
+        }
         let mut files = HashMap::new();
         for (path, plain) in &all {
             if path.ends_with(".br") {
@@ -117,9 +141,18 @@ impl Files {
         let headers = response.headers_mut();
         let mut set = |name, value| headers.insert(name, HeaderValue::from_static(value));
         set(header::CONTENT_TYPE, file.kind);
-        // Kept, but asked after each time: the parts of a build only go
-        // with each other.
-        set(header::CACHE_CONTROL, "no-cache");
+        if lasts(path) {
+            set(header::CACHE_CONTROL, "public, max-age=31536000, immutable");
+            // A CDN passes these on: the game may get them from there.
+            set(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*");
+            set(
+                header::HeaderName::from_static("cross-origin-resource-policy"),
+                "cross-origin",
+            );
+        } else {
+            // Kept, but asked after each time.
+            set(header::CACHE_CONTROL, "no-cache");
+        }
         set(header::VARY, "accept-encoding");
         set(header::CONTENT_SECURITY_POLICY, POLICY);
         // Browsers let threads share memory only in pages with these.

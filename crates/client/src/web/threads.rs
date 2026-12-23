@@ -49,7 +49,7 @@ fn spawn(f: Work) {
 pub fn start(main: &str) -> Result<(), JsValue> {
     let options = web_sys::WorkerOptions::new();
     options.set_type(web_sys::WorkerType::Module);
-    let worker = web_sys::Worker::new_with_options("worker.js", &options)?;
+    let worker = web_sys::Worker::new_with_options(&super::files::worker_at(), &options)?;
     let on_error = Closure::<dyn FnMut(_)>::new(|e: web_sys::ErrorEvent| {
         log::error!("a worker failed: {}", e.message());
     });
