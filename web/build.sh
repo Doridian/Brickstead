@@ -7,10 +7,15 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-nightly=nightly-2026-12-21
-rustup toolchain list | grep -q "^$nightly" ||
-  rustup toolchain install "$nightly" --profile minimal \
-    --component rust-src --target wasm32-unknown-unknown
+cargo=(cargo)
+# (Nix, without rustup, has stable's do it: flake.nix.)
+if command -v rustup >/dev/null; then
+  nightly=nightly-2026-12-21
+  cargo=(cargo "+$nightly")
+  rustup toolchain list | grep -q "^$nightly" ||
+    rustup toolchain install "$nightly" --profile minimal \
+      --component rust-src --target wasm32-unknown-unknown
+fi
 
 profile="${1:-release}"
 # Shared memory of up to 4 GB, and what a thread needs to set itself up.
@@ -21,7 +26,7 @@ for arg in --shared-memory --import-memory --max-memory=4294967296 \
   flags+=(-C "link-arg=$arg")
 done
 CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="${flags[*]}" \
-  cargo "+$nightly" build -p superbrick-client --lib \
+  "${cargo[@]}" build -p superbrick-client --lib \
   --target wasm32-unknown-unknown --target-dir target/web \
   -Z build-std=std,panic_abort --profile "$profile"
 
