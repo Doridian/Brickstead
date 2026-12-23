@@ -5,7 +5,7 @@
 //! ```text
 //! superbrick-master --origin https://HOST [--listen 127.0.0.1:8080]
 //!     [--data DIR] [--behind-proxy] [--private-servers]
-//!     [--game DIR] [--no-registration] [--invite]
+//!     [--own-server HOST:PORT] [--game DIR] [--no-registration] [--invite]
 //! ```
 //!
 //! It speaks plain HTTP, for a proxy in front of it to serve as HTTPS at
@@ -17,6 +17,11 @@
 //!
 //! With `--game` it serves the browser build in that folder (`web/`) at `/`;
 //! the accounts are at `/account` either way.
+//!
+//! Public servers are only listed if they're out on the internet, unless
+//! `--private-servers`. One of ours which others do reach there, but whose
+//! name leads to a private address on this network, is let in with
+//! `--own-server` (as many times as there are such).
 //!
 //! With `--no-registration` only who has an invite can make an account.
 //! `--invite`, with the arguments the server runs with, prints a link that
@@ -45,8 +50,8 @@ use db::Db;
 use files::Files;
 
 const USAGE: &str = "superbrick-master --origin https://HOST [--listen 127.0.0.1:8080] \
-    [--data DIR] [--behind-proxy] [--private-servers] [--game DIR] [--no-registration] \
-    [--invite]";
+    [--data DIR] [--behind-proxy] [--private-servers] [--own-server HOST:PORT] \
+    [--game DIR] [--no-registration] [--invite]";
 
 struct Args {
     listen: SocketAddr,
@@ -60,6 +65,7 @@ fn args() -> anyhow::Result<Args> {
     let mut listen = SocketAddr::from(([127, 0, 0, 1], 8080));
     let mut data = PathBuf::from("master");
     let (mut origin, mut behind_proxy, mut private_servers) = (None, false, false);
+    let mut own_servers = Vec::new();
     let (mut game, mut registration, mut invite) = (None, true, false);
     let mut it = std::env::args().skip(1);
     while let Some(flag) = it.next() {
@@ -70,6 +76,7 @@ fn args() -> anyhow::Result<Args> {
             "--origin" => origin = Some(value()?),
             "--behind-proxy" => behind_proxy = true,
             "--private-servers" => private_servers = true,
+            "--own-server" => own_servers.push(value()?),
             "--game" => game = Some(PathBuf::from(value()?)),
             "--no-registration" => registration = false,
             "--invite" => invite = true,
@@ -89,6 +96,7 @@ fn args() -> anyhow::Result<Args> {
             origin: master::clean_url(&origin).map_err(anyhow::Error::msg)?,
             behind_proxy,
             private_servers,
+            own_servers,
             registration,
             game: game.as_deref().map(Files::load).transpose()?,
         },

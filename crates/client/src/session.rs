@@ -883,8 +883,8 @@ fn saves(id: &str) -> Option<Box<dyn superbrick_server::Saves>> {
 fn player_id() -> superbrick_common::protocol::PlayerId {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let root = std::env::var_os("SUPERBRICK_SAVES").unwrap_or_else(|| "saves".into());
-        let path = std::path::Path::new(&root).join("player-id");
+        let root = crate::worlds::root();
+        let path = root.join("player-id");
         if cfg!(test) {
             return random_id(); // Tests leave the saves alone.
         }

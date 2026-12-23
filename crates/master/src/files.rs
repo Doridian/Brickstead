@@ -70,8 +70,9 @@ impl Files {
             if path.ends_with(".br") {
                 continue;
             }
+            // Pages go by their name alone.
             files.insert(
-                path.clone(),
+                path.strip_suffix(".html").unwrap_or(path).to_string(),
                 File {
                     kind: kind(path),
                     plain: plain.clone(),
@@ -81,7 +82,7 @@ impl Files {
             );
         }
         let index = files
-            .remove("/index.html")
+            .remove("/index")
             .with_context(|| format!("there's no index.html in {}", dir.display()))?;
         files.insert("/".into(), index);
         Ok(Self(files))

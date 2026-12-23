@@ -24,9 +24,7 @@ pub struct Facts {
 
 /// Where reports go.
 fn root() -> PathBuf {
-    std::env::var_os("SUPERBRICK_REPORTS")
-        .unwrap_or_else(|| "reports".into())
-        .into()
+    crate::worlds::kept("reports", "SUPERBRICK_REPORTS")
 }
 
 /// A UTC date and time from seconds since 1970: ("2026-12-21", "10:12:45").
