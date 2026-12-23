@@ -22,11 +22,10 @@ pub struct Steps {
 }
 
 impl Steps {
-    /// On if the environment has `variable`.
-    pub fn new(variable: &str, every: Duration) -> Self {
+    pub fn new(on: bool, every: Duration) -> Self {
         let now = Instant::now();
         Self {
-            on: std::env::var_os(variable).is_some(),
+            on,
             every,
             start: now,
             last: now,

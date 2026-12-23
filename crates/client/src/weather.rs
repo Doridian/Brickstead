@@ -138,6 +138,8 @@ pub struct WeatherState {
     /// Each section's highest solid tops per roof cell column (units up
     /// from its origin; -1 for none), and what it was then.
     tops: Map<SectionPos, (Seen, Box<[i16]>)>,
+    /// Whether any of them changed since `tops_now`.
+    tops_new: bool,
     /// The cell the heightmap was centred on and when.
     roofs_at: Option<(i64, i64)>,
     /// As last worked out (`View::roofs`).
@@ -296,6 +298,7 @@ impl WeatherState {
             muffled: 0.0,
             tops: Map::default(),
             roofs_at: None,
+            tops_new: false,
             tops_now: None,
             roofs_in: 0.0,
             secs: 0.0,
@@ -490,9 +493,6 @@ impl WeatherState {
         let wet = (wet + dt * (rain / SOAK - (1.0 - rain) / DRY)).clamp(0.0, 1.0);
         self.wet = Some(wet);
         let roofs = world.and_then(|(reg, w)| self.roofs(dt, cam, reg, w));
-        if roofs.is_some() {
-            self.tops_now.clone_from(&roofs);
-        }
         self.shut_in -= dt;
         if self.shut_in < 0.0 {
             self.shut_in = 0.25;
@@ -649,24 +649,65 @@ impl WeatherState {
             return None;
         }
         self.roofs_in = 0.5;
-        self.roofs_at = Some(cell);
+        // (It stays where it is till the camera's a few cells off.)
+        let middle = *match moved {
+            true => self.roofs_at.insert(cell),
+            false => self.roofs_at.get_or_insert(cell),
+        };
         let n = ROOF_CELLS as i64;
-        let (x0, z0) = (cell.0 - n / 2, cell.1 - n / 2);
-        let mut out = vec![f32::MIN; ROOF_CELLS * ROOF_CELLS];
+        let (x0, z0) = (middle.0 - n / 2, middle.1 - n / 2);
+        let from = DVec3::new((x0 * ROOF_CELL) as f64, 0.0, (z0 * ROOF_CELL) as f64);
+        if !self.look_at_tops(cam, (x0, z0), reg, world) {
+            // The rest next frame.
+            self.roofs_in = 0.0;
+            self.roofs_at = None;
+            return None;
+        }
+        let known = (self.tops_now.take()).filter(|t| t.0 == from && !self.tops_new);
+        let new = known.is_none();
+        self.tops_new = false;
+        let (_, tops) = known.unwrap_or_else(|| (from, self.tops_from((x0, z0))));
+        // Over the few metres round the camera.
+        let (mut over, mut all) = (0.0, 0.0);
+        for dz in -ROOFED..=ROOFED {
+            for dx in -ROOFED..=ROOFED {
+                let (x, z) = (cell.0 - x0 + dx, cell.1 - z0 + dz);
+                all += 1.0;
+                over += (tops[(z * n + x) as usize] as f64 > cam.y) as i32 as f32;
+            }
+        }
+        self.roofed = over / all;
+        let told = new.then(|| (from, tops.clone()));
+        self.tops_now = Some((from, tops));
+        told
+    }
+
+    /// Find the tops of the sections in the grid from cell (x0, z0) on that
+    /// are new or changed, and forget those out of it. False if there were
+    /// too many for a frame.
+    fn look_at_tops(
+        &mut self,
+        cam: DVec3,
+        (x0, z0): (i64, i64),
+        reg: &ShapeRegistry,
+        world: &World,
+    ) -> bool {
+        let last = ROOF_CELLS as i64 - 1;
         let size = superbrick_common::lattice::SECTION_SIZE as i64;
         let sc = SECTION_CELLS as i64;
-        let (sx0, sx1) = ((x0).div_euclid(sc), (x0 + n - 1).div_euclid(sc));
-        let (sz0, sz1) = ((z0).div_euclid(sc), (z0 + n - 1).div_euclid(sc));
+        let across = x0.div_euclid(sc)..=(x0 + last).div_euclid(sc);
+        let along = z0.div_euclid(sc)..=(z0 + last).div_euclid(sc);
+        let deep = realms::depth(cam.y).1 > 0.5;
         let mut keep = Set::default();
         let start = web_time::Instant::now();
         for (pos, section) in world.sections() {
             let p = pos.0;
-            if !(sx0..=sx1).contains(&(p.x as i64)) || !(sz0..=sz1).contains(&(p.z as i64)) {
+            if !across.contains(&(p.x as i64)) || !along.contains(&(p.z as i64)) {
                 continue;
             }
             // (Under a roof as high as the depths', it's what's over the
             // camera's head that matters.)
-            if realms::depth(cam.y).1 > 0.5 && (p.y as i64 * size) as f64 > cam.y + 400.0 {
+            if deep && (p.y as i64 * size) as f64 > cam.y + 400.0 {
                 continue;
             }
             keep.insert(pos);
@@ -675,53 +716,48 @@ impl WeatherState {
                 section.version(),
                 section.len(),
             );
-            let tops = match self.tops.get(&pos) {
-                Some((s, t)) if *s == seen => t,
-                // Many are new after moving fast: the rest next frame.
-                _ if start.elapsed() > ROOFS_BUDGET => {
-                    self.roofs_in = 0.0;
-                    self.roofs_at = None;
-                    return None;
-                }
-                _ => {
-                    let t = section_tops(reg, section);
-                    &self.tops.entry(pos).insert_entry((seen, t)).into_mut().1
-                }
-            };
-            let base = p.y as i64 * size;
-            for cz in 0..sc {
-                let z = p.z as i64 * sc + cz - z0;
-                if !(0..n).contains(&z) {
-                    continue;
-                }
-                for cx in 0..sc {
-                    let x = p.x as i64 * sc + cx - x0;
-                    if !(0..n).contains(&x) {
-                        continue;
-                    }
-                    let top = tops[(cz * sc + cx) as usize];
+            if self.tops.get(&pos).is_some_and(|(s, _)| *s == seen) {
+                continue;
+            }
+            // Many are new after moving fast.
+            if start.elapsed() > ROOFS_BUDGET {
+                return false;
+            }
+            self.tops.insert(pos, (seen, section_tops(reg, section)));
+            self.tops_new = true;
+        }
+        let had = self.tops.len();
+        self.tops.retain(|p, _| keep.contains(p));
+        self.tops_new |= self.tops.len() != had;
+        true
+    }
+
+    /// The highest top over each cell of the grid from (x0, z0) on.
+    fn tops_from(&self, (x0, z0): (i64, i64)) -> Vec<f32> {
+        let n = ROOF_CELLS as i64;
+        let sc = SECTION_CELLS as i64;
+        let mut out = vec![f32::MIN; ROOF_CELLS * ROOF_CELLS];
+        for (pos, (_, tops)) in &self.tops {
+            let p = pos.0;
+            let base = p.y as i64 * superbrick_common::lattice::SECTION_SIZE as i64;
+            // Where its first cell is in the grid, and which of its cells are.
+            let (x, z) = (p.x as i64 * sc - x0, p.z as i64 * sc - z0);
+            let within = |at: i64| (-at).clamp(0, sc)..(n - at).clamp(0, sc);
+            let (xs, zs) = (within(x), within(z));
+            if xs.is_empty() {
+                continue;
+            }
+            for cz in zs {
+                let row = &tops[(cz * sc + xs.start) as usize..(cz * sc + xs.end) as usize];
+                let to = &mut out[((z + cz) * n + x + xs.start) as usize..][..row.len()];
+                for (o, &top) in to.iter_mut().zip(row) {
                     if top >= 0 {
-                        let o = &mut out[(z * n + x) as usize];
                         *o = o.max((base + top as i64) as f32);
                     }
                 }
             }
         }
-        self.tops.retain(|p, _| keep.contains(p));
-        // Over the few metres round the camera.
-        let (mut over, mut all) = (0.0, 0.0);
-        for dz in -ROOFED..=ROOFED {
-            for dx in -ROOFED..=ROOFED {
-                let (x, z) = (cell.0 - x0 + dx, cell.1 - z0 + dz);
-                all += 1.0;
-                over += (out[(z * n + x) as usize] as f64 > cam.y) as i32 as f32;
-            }
-        }
-        self.roofed = over / all;
-        Some((
-            DVec3::new((x0 * ROOF_CELL) as f64, 0.0, (z0 * ROOF_CELL) as f64),
-            out,
-        ))
+        out
     }
 }
 
@@ -877,13 +913,13 @@ mod tests {
         let cam = DVec3::new(15.0, 100.0, 15.0);
         let (view, _) = w.update(0.1, cam, None, Some((&reg, &world)));
         let (origin, h) = view.roofs.expect("built on the first update");
-        let at = |x: f64, z: f64| {
+        let at = |h: &[f32], x: f64, z: f64| {
             let i = ((x - origin.x) / ROOF_CELL as f64) as usize;
             let j = ((z - origin.z) / ROOF_CELL as f64) as usize;
             h[j * ROOF_CELLS + i]
         };
-        assert_eq!(at(15.0, 15.0), 304.0);
-        assert_eq!(at(-15.0, 15.0), f32::MIN);
+        assert_eq!(at(&h, 15.0, 15.0), 304.0);
+        assert_eq!(at(&h, -15.0, 15.0), f32::MIN);
         // Not again straight away.
         assert!(
             w.update(0.1, cam, None, Some((&reg, &world)))
@@ -891,6 +927,17 @@ mod tests {
                 .roofs
                 .is_none()
         );
+        // Nor later on, but for what's built or taken away.
+        let mut later = |world: &World| {
+            let (view, _) = w.update(1.0, cam, None, Some((&reg, world)));
+            view.roofs.map(|(_, h)| at(&h, 15.0, 15.0))
+        };
+        assert_eq!(later(&world), None);
+        place(&mut world, 0, 400, 0);
+        assert_eq!(later(&world), Some(404.0));
+        assert_eq!(later(&world), None);
+        world.remove_section(superbrick_common::lattice::SectionPos::default());
+        assert_eq!(later(&world), Some(f32::MIN));
     }
 
     /// Storms come in gusts: slack at times, hard at others, never all at

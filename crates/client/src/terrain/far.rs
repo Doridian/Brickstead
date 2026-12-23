@@ -136,15 +136,15 @@ impl Terrain {
         let complete = self.lod_queue.is_empty()
             && !self.lod_meshing.iter().any(|k| self.lod_wanted.contains(k));
         // Where nothing's shown yet (come from far off, say) they needn't
-        // wait for one another: the nearest come first.
-        if !complete && !self.lod_ready.is_empty() {
-            let shown = &mut self.lod_shown;
-            let free: Vec<LodKey> = (self.lod_ready.keys().copied())
-                .filter(|k| !shown.iter().any(|s| s.overlaps(*k)))
-                .collect();
-            for key in free {
-                let mesh = self.lod_ready.remove(&key).expect("just seen");
-                shown.insert(key);
+        // wait for one another: the nearest come first. (One that has to
+        // when it comes has to until the set is complete, as nothing's taken
+        // away before. Looking at each every frame took up to 5 ms.)
+        for key in std::mem::take(&mut self.lod_came) {
+            if complete || self.lod_shown.iter().any(|s| s.overlaps(key)) {
+                continue;
+            }
+            if let Some(mesh) = self.lod_ready.remove(&key) {
+                self.lod_shown.insert(key);
                 emit(TerrainEvent::UploadLod(key, mesh));
             }
         }

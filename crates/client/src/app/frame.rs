@@ -98,9 +98,8 @@ impl App {
         self.times.done("water");
         if let Some(renderer) = &mut self.renderer {
             renderer.set_crosshair(self.view != View::Front);
-            renderer.render(&view, sky);
+            renderer.render(&view, sky, &mut self.times);
         }
-        self.times.done("render");
         #[cfg(target_arch = "wasm32")]
         if !std::mem::replace(&mut self.shown, true) {
             log::info!(
@@ -145,6 +144,10 @@ impl App {
             self.session.reach(reach);
         }
         self.inventory.set_touch(self.touch.on);
+        // (Natively only its size changes that, which it's told of. Asking
+        // for it each frame waits for the X server: a quarter of a
+        // millisecond, and now and then three.)
+        #[cfg(target_arch = "wasm32")]
         self.fit();
         #[cfg(target_arch = "wasm32")]
         {
@@ -607,7 +610,7 @@ impl App {
             renderer.set_whole(terrain.whole());
             self.wakes.update(terrain, view.pos, dt, &pushes);
             self.currents
-                .update(terrain.seed(), terrain.world(), view.pos);
+                .update(terrain.seed(), terrain.world(), view.pos, dt);
         }
         renderer.set_waves(self.wakes.take());
         renderer.set_currents(self.currents.take());

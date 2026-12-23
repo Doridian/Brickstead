@@ -41,7 +41,7 @@ pub fn run() -> anyhow::Result<()> {
         menu: start_menu(session.is_playing()),
         dev,
         times: superbrick_common::times::Steps::new(
-            "SUPERBRICK_FRAME_TIMES",
+            dev::asked("frame_times").is_some(),
             web_time::Duration::from_secs(1),
         ),
         report_said: Default::default(),

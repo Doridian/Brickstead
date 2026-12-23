@@ -404,7 +404,7 @@ fn changes_waiting_for_one_section_are_shown_together() {
         t.out(TerrainEvent::ConstructGone(id), &mut emit);
     }
     t.release(&mut emit);
-    t.show(pos, SectionMesh::default(), &mut emit);
+    t.show(pos, SectionMesh::default(), Vec::new(), &mut emit);
     t.release(&mut emit);
     assert!(t.holds.is_empty());
     assert_eq!(shown, [0, 7, 8, 9]);
@@ -427,10 +427,10 @@ fn nothing_held_back_is_shown_of_land_left_behind() {
         t.unmeshed.remove(&p);
         t.meshing.insert(p);
     }
-    t.show(left, SectionMesh::default(), &mut emit);
+    t.show(left, SectionMesh::default(), Vec::new(), &mut emit);
     t.going.insert(column(left));
     t.forget_going(&mut emit);
-    t.show(stays, SectionMesh::default(), &mut emit);
+    t.show(stays, SectionMesh::default(), Vec::new(), &mut emit);
     t.release(&mut emit);
     // (It may be taken away, though it was never shown.)
     assert_eq!(shown.iter().filter(|&&p| p == left).count(), 1);

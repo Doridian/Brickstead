@@ -9,8 +9,7 @@ use superbrick_worldgen::realms;
 use wgpu::util::DeviceExt;
 
 use super::pipelines::Bricks;
-use crate::light::DIM;
-use crate::lit::{Light, SLAB};
+use crate::lit::Light;
 use crate::mesh::{FACE_ORDER, Faces, SectionMesh};
 
 /// How many sides a stud has: twice as many nearer than `STUDS_CLOSE`, and
@@ -265,37 +264,42 @@ impl Meshes {
         assert!(mesh.studs.len() < 1 << STUD_INDEX_BITS, "too many studs");
         let faces = mesh.quads.len().max(mesh.free.len()) as u32;
         self.most_faces.set(self.most_faces.get().max(faces));
-        let quads = self.storage("section quads", bytemuck::cast_slice(&mesh.quads));
-        let studs = self.storage("section studs", bytemuck::cast_slice(&mesh.studs));
-        let free = self.storage("section free faces", bytemuck::cast_slice(&mesh.free));
-        let cables = self.storage("section cables", bytemuck::cast_slice(&mesh.cables));
+        let lists: [&[u8]; 4] = [
+            bytemuck::cast_slice(&mesh.quads),
+            bytemuck::cast_slice(&mesh.studs),
+            bytemuck::cast_slice(&mesh.free),
+            bytemuck::cast_slice(&mesh.cables),
+        ];
+        let (buffer, places) = self.lists(&lists);
         let light = (!mesh.light.texels.is_empty()).then(|| self.light(&mesh.light));
-        // Bindings can't be empty, so empty lists share a dummy buffer.
-        fn or_empty<'a>(
-            b: &'a Option<wgpu::Buffer>,
-            empty: &'a wgpu::Buffer,
-        ) -> wgpu::BindingResource<'a> {
-            b.as_ref().unwrap_or(empty).as_entire_binding()
-        }
+        // Bindings can't be empty, so for empty lists there's a dummy buffer.
+        let list = |k: usize| match (&buffer, std::num::NonZero::new(lists[k].len() as u64)) {
+            (Some(buffer), Some(size)) => wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                buffer,
+                offset: places[k],
+                size: Some(size),
+            }),
+            _ => self.empty.as_entire_binding(),
+        };
         let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("section"),
             layout: &self.layout,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: or_empty(&quads, &self.empty),
+                    resource: list(0),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: or_empty(&studs, &self.empty),
+                    resource: list(1),
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
-                    resource: or_empty(&free, &self.empty),
+                    resource: list(2),
                 },
                 wgpu::BindGroupEntry {
                     binding: 5,
-                    resource: or_empty(&cables, &self.empty),
+                    resource: list(3),
                 },
                 wgpu::BindGroupEntry {
                     binding: 3,
@@ -331,54 +335,56 @@ impl Meshes {
         }
     }
 
-    /// The part that's needed of a section's light, slab after slab.
+    /// A mesh's light, slab after slab.
     fn light(&self, light: &Light) -> wgpu::TextureView {
-        let part = &light.part;
-        let [x, y, z] = part.from;
-        let [width, height, deep] = part.size.map(|v| v as u32);
-        let slab = wgpu::Extent3d {
+        let [width, height, deep] = light.part.size.map(|v| v as u32);
+        let size = wgpu::Extent3d {
             width,
             height,
-            depth_or_array_layers: deep,
+            depth_or_array_layers: deep * light.part.slabs().count() as u32,
         };
-        let texture = light_texture(
-            &self.device,
-            wgpu::Extent3d {
-                depth_or_array_layers: deep * part.slabs().count() as u32,
-                ..slab
+        let texture = light_texture(&self.device, size);
+        self.queue.write_texture(
+            texture.as_image_copy(),
+            &light.texels,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(width * 4),
+                rows_per_image: Some(height),
             },
+            size,
         );
-        for (to, from) in (0..).zip(part.slabs()) {
-            self.queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    origin: wgpu::Origin3d {
-                        z: to * deep,
-                        ..Default::default()
-                    },
-                    ..texture.as_image_copy()
-                },
-                &light.texels,
-                wgpu::TexelCopyBufferLayout {
-                    offset: (from * SLAB + 4 * (x + DIM * (y + DIM * z))) as u64,
-                    bytes_per_row: Some(DIM as u32 * 4),
-                    rows_per_image: Some(DIM as u32),
-                },
-                slab,
-            );
-        }
         texture.create_view(&Default::default())
     }
 
-    /// A storage buffer holding `data`, or none for no data.
-    fn storage(&self, label: &str, data: &[u8]) -> Option<wgpu::Buffer> {
-        (!data.is_empty()).then(|| {
-            self.device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some(label),
-                    contents: data,
-                    usage: wgpu::BufferUsages::STORAGE,
-                })
-        })
+    /// A storage buffer with all of `lists`, and where in it each starts; none
+    /// if they're empty. (One for each would do, but what wgpu does for a pass
+    /// goes with how many buffers there are, drawn or not.)
+    fn lists(&self, lists: &[&[u8]; 4]) -> (Option<wgpu::Buffer>, [u64; 4]) {
+        let align = self.device.limits().min_storage_buffer_offset_alignment as u64;
+        let mut end = 0;
+        let places = lists.map(|list| {
+            let at = end;
+            end = (at + list.len() as u64).next_multiple_of(align);
+            at
+        });
+        if end == 0 {
+            return (None, places);
+        }
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("section"),
+            size: end,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: true,
+        });
+        let mut all = (buffer.get_mapped_range_mut(..)).expect("mapped as it's made");
+        for (list, at) in lists.iter().zip(places).filter(|(l, _)| !l.is_empty()) {
+            let at = at as usize;
+            all.slice(at..at + list.len()).copy_from_slice(list);
+        }
+        drop(all);
+        buffer.unmap();
+        (Some(buffer), places)
     }
 }
 

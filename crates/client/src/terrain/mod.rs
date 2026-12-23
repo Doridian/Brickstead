@@ -128,6 +128,8 @@ pub struct Terrain {
     /// ready since the last check.
     unmeshed: Set<SectionPos>,
     dirty: bool,
+    /// Whether all there was to load has been, once.
+    loaded: bool,
     /// Sections edited while a mesh job for them was running.
     remesh: Set<SectionPos>,
     /// Edits for sections still loading, in order.
@@ -155,7 +157,8 @@ pub struct Terrain {
     /// so a node and the ones it gives way to never overlap (they'd
     /// z-fight).
     lod_ready: Map<LodKey, LodMesh>,
-
+    /// Those of them that came this frame.
+    lod_came: Vec<LodKey>,
     lod_meshing: Set<LodKey>,
     lod_queue: Vec<LodKey>,
     /// Messages for the server.
@@ -173,6 +176,11 @@ pub struct Terrain {
 
     ctx: Arc<Context>,
 }
+
+/// How long a frame takes in finished jobs, once the world's there: a mesh
+/// takes up to 2 ms to put on the GPU, and as many as there are cores can be
+/// done at once.
+const SHOW_BUDGET: Duration = Duration::from_millis(2);
 
 /// Something about each layer.
 pub type Detail = [bool; Layer::ALL.len()];
@@ -207,7 +215,7 @@ impl Terrain {
             lod_wanted: Set::default(),
             lod_shown: Set::default(),
             lod_ready: Map::default(),
-
+            lod_came: Vec::new(),
             lod_meshing: Set::default(),
             lod_queue: Vec::new(),
             outbox: Vec::new(),
@@ -225,6 +233,7 @@ impl Terrain {
             holds: Vec::new(),
             hold_max: Duration::from_secs_f64(HOLD_MAX),
             dirty: false,
+            loaded: false,
         }
     }
 
@@ -447,13 +456,17 @@ impl Terrain {
         }
         self.roofs.retain(|p, _| !here(p));
         self.power.forget(|p| here(&p));
+        let mut waste = Vec::new();
         let world = &mut self.world;
         self.known.retain(|p| {
             if here(p) {
-                world.remove_section(*p);
+                waste.extend(world.remove_section(*p));
             }
             !here(p)
         });
+        if !waste.is_empty() {
+            self.jobs.free(waste);
+        }
         self.meshed.retain(|&p| {
             if here(&p) {
                 emit(TerrainEvent::Remove(p));
@@ -501,7 +514,11 @@ impl Terrain {
     /// Collect finished jobs and queue more, nearest the camera first.
     pub fn update(&mut self, cam: DVec3, mut emit: impl FnMut(TerrainEvent)) {
         self.forget_going(&mut emit);
-        for done in self.jobs.poll() {
+        let start = Instant::now();
+        while !self.loaded || start.elapsed() < SHOW_BUDGET {
+            let Some(done) = self.jobs.poll() else {
+                break;
+            };
             self.look_whole = true;
             match done {
                 Done::Generated(pos, section, roof) => {
@@ -527,9 +544,10 @@ impl Terrain {
                     self.lod_meshing.remove(&key);
                     if self.lod_wanted.contains(&key) && !self.lod_shown.contains(&key) {
                         self.lod_ready.insert(key, mesh);
+                        self.lod_came.push(key);
                     }
                 }
-                Done::Meshed(pos, mesh) => self.show(pos, mesh, &mut emit),
+                Done::Meshed(pos, mesh, turners) => self.show(pos, mesh, turners, &mut emit),
             }
         }
 
@@ -567,6 +585,7 @@ impl Terrain {
             self.update_whole();
         }
         self.update_lod(cam, &mut emit);
+        self.loaded |= self.is_idle();
     }
 
     /// Hand the `room` sections nearest the camera that are ready to be meshed
@@ -595,7 +614,7 @@ impl Terrain {
             self.unmeshed.remove(&pos);
             self.meshing.insert(pos);
             self.look_whole = true;
-            self.show(pos, Default::default(), emit);
+            self.show(pos, Default::default(), Vec::new(), emit);
         }
         for pos in ready {
             let mut snapshot = World::new();
@@ -612,7 +631,13 @@ impl Terrain {
     }
 
     /// Section `pos` has been meshed: show it.
-    fn show(&mut self, pos: SectionPos, mesh: SectionMesh, emit: &mut impl FnMut(TerrainEvent)) {
+    fn show(
+        &mut self,
+        pos: SectionPos,
+        mesh: SectionMesh,
+        turners: Vec<crate::mesh::Turner>,
+        emit: &mut impl FnMut(TerrainEvent),
+    ) {
         if self.meshing.remove(&pos) {
             if self.remesh.remove(&pos) {
                 self.unmeshed.insert(pos);
@@ -621,10 +646,6 @@ impl Terrain {
                 self.meshed.insert(pos);
             }
             // Even an outdated mesh beats the one shown.
-            let mut turners = crate::mesh::turning(&self.ctx.reg, &self.world, pos);
-            for t in &mut turners {
-                t.mesh.light = mesh.light.for_turner(t, pos);
-            }
             let events = [
                 if mesh.is_empty() {
                     TerrainEvent::Remove(pos)

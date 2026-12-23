@@ -17,8 +17,9 @@ use superbrick_common::{compress, encode};
 use superbrick_worldgen::WorldGen;
 
 use crate::light::{self, Roof, Roofs};
+use crate::lit::Light;
 use crate::lod::{self, LodKey, LodMesh};
-use crate::mesh::SectionMesh;
+use crate::mesh::{SectionMesh, Turner};
 
 /// At most this many workers, however many cores: in the browser each is
 /// a whole worker.
@@ -42,7 +43,8 @@ pub enum Job {
 pub enum Done {
     /// A section, and the cell columns it roofs over.
     Generated(SectionPos, Box<Section>, Roof),
-    Meshed(SectionPos, SectionMesh),
+    /// With its turning parts, which are drawn on their own.
+    Meshed(SectionPos, SectionMesh, Vec<Turner>),
     Lod(LodKey, LodMesh),
 }
 
@@ -83,7 +85,10 @@ impl Context {
                     }
                 }
             }
-            Job::Mesh(pos, world, roofs) => Done::Meshed(pos, self.mesh(&world, pos, &roofs)),
+            Job::Mesh(pos, world, roofs) => {
+                let (mesh, turners) = self.mesh(&world, pos, &roofs);
+                Done::Meshed(pos, mesh, turners)
+            }
             Job::Lod(key) => Done::Lod(key, lod::mesh(&self.wg, key)),
         }
     }
@@ -93,14 +98,19 @@ impl Context {
         Done::Generated(pos, Box::new(section), roof)
     }
 
-    /// A section's mesh, lit unless there's nothing to light.
-    fn mesh(&self, world: &World, pos: SectionPos, roofs: &Roofs) -> SectionMesh {
+    /// A section's mesh and its turning parts, lit unless there's nothing to
+    /// light.
+    fn mesh(&self, world: &World, pos: SectionPos, roofs: &Roofs) -> (SectionMesh, Vec<Turner>) {
+        let mut turners = crate::mesh::turning(&self.reg, world, pos);
         let mut m = crate::mesh::mesh_section_with(&self.reg, world, pos, true);
         if !m.is_empty() {
             let light = light::light(&self.reg, world, pos, roofs);
-            m.light = crate::lit::Light::on(&m, light);
+            for t in &mut turners {
+                t.mesh.light = Light::on_turner(t, pos, &light);
+            }
+            m.light = Light::on(&m, &light);
         }
-        m
+        (m, turners)
     }
 }
 
@@ -108,6 +118,9 @@ impl Context {
 #[derive(Default)]
 struct Queue {
     jobs: VecDeque<Job>,
+    /// Sections left behind, to free: dozens at once held up the frame for
+    /// 2.5 ms.
+    waste: Vec<Arc<Section>>,
     stopped: bool,
 }
 
@@ -163,21 +176,35 @@ impl Jobs {
         wake.notify_one();
     }
 
-    /// The jobs finished since last time.
-    pub fn poll(&mut self) -> Vec<Done> {
-        let done: Vec<_> = self.done.try_iter().collect();
-        self.in_flight -= done.len();
-        done
+    /// The next of the jobs finished.
+    pub fn poll(&mut self) -> Option<Done> {
+        let done = self.done.try_recv().ok()?;
+        self.in_flight -= 1;
+        Some(done)
+    }
+
+    /// Have a worker free `sections`.
+    pub fn free(&self, sections: Vec<Arc<Section>>) {
+        let (queue, wake) = &*self.queue;
+        queue.lock().expect("lock poisoned").waste.extend(sections);
+        wake.notify_one();
     }
 }
 
 /// The next job, once there is one; none when it's over.
 fn next_job(queue: &Shared) -> Option<Job> {
-    let (queue, wake) = &**queue;
-    let mut queue = queue.lock().expect("lock poisoned");
+    let (lock, wake) = &**queue;
+    let mut queue = lock.lock().expect("lock poisoned");
     loop {
         if queue.stopped {
             return None;
+        }
+        if !queue.waste.is_empty() {
+            let waste = std::mem::take(&mut queue.waste);
+            drop(queue);
+            drop(waste);
+            queue = lock.lock().expect("lock poisoned");
+            continue;
         }
         if let Some(job) = queue.jobs.pop_front() {
             return Some(job);

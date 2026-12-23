@@ -48,11 +48,35 @@ const OPEN_SKY: Vec4 = Vec4::new(0.0, 0.5, 0.0, 0.5);
 /// them.
 pub type Paint = [u8; 20];
 
-/// The light flooded through a grid of cells, and what's in them.
+/// The cells looked at: the section's and those this far round it, which is
+/// all that rays from them or the border can reach. How many that is along a
+/// side, and in all.
+const ROUND: i32 = REACH as i32 + 2;
+const SIDE: i32 = N + 2 * ROUND;
+pub const CELLS: usize = (SIDE * SIDE * SIDE) as usize;
+
+/// Which of them cell `c` of the section is, if it is.
+pub fn index(c: IVec3) -> Option<usize> {
+    let c = c + ROUND;
+    let within = c.min_element() >= 0 && c.max_element() < SIDE;
+    within.then(|| (c.x + SIDE * (c.y + SIDE * c.z)) as usize)
+}
+
+/// Those of a larger grid of `size` cells, whose first is the section's `lo`.
+pub fn cut<T: Copy>(all: &[T], lo: IVec3, size: IVec3) -> Vec<T> {
+    let from = -ROUND - lo;
+    let mut out = Vec::with_capacity(CELLS);
+    for z in from.z..from.z + SIDE {
+        for y in from.y..from.y + SIDE {
+            let row = (from.x + size.x * (y + size.y * z)) as usize;
+            out.extend_from_slice(&all[row..row + SIDE as usize]);
+        }
+    }
+    out
+}
+
+/// The light flooded through them, and what's in them.
 pub struct Lit<'a> {
-    /// The grid's first cell, from the section's.
-    pub lo: IVec3,
-    pub size: IVec3,
     pub opaque: &'a [bool],
     /// Cells with anything in them that light falls on.
     pub filled: &'a dyn Fn(usize) -> bool,
@@ -71,8 +95,8 @@ struct Ray {
 }
 
 /// Spread evenly over the sphere.
-fn rays(size: IVec3) -> Vec<Ray> {
-    let stride = [1, size.x as isize, (size.x * size.y) as isize];
+fn rays() -> Vec<Ray> {
+    let stride = [1, SIDE as isize, (SIDE * SIDE) as isize];
     (0..RAYS)
         .map(|i| {
             let y = 1.0 - (2 * i + 1) as f32 / RAYS as f32;
@@ -178,14 +202,9 @@ pub fn look_round(lit: &Lit, out: &mut Vec<u8>) {
     }
     let (n, dim) = (DIM as i32, DIM);
     let grid = |c: IVec3| {
-        let c = c - 1 - lit.lo;
-        (c.x + lit.size.x * (c.y + lit.size.y * c.z)) as usize
+        let c = c - 1 + ROUND;
+        (c.x + SIDE * (c.y + SIDE * c.z)) as usize
     };
-    debug_assert!(
-        lit.lo.max_element() <= -(REACH as i32 + 2),
-        "rays leave the grid"
-    );
-    debug_assert!((lit.lo + lit.size).min_element() > N + REACH as i32 + 1);
     let cells = |f: &mut dyn FnMut(IVec3, usize)| {
         let mut t = 0;
         for z in 0..n {
@@ -218,7 +237,7 @@ pub fn look_round(lit: &Lit, out: &mut Vec<u8>) {
     } else {
         Vec::new()
     };
-    let rays = rays(lit.size);
+    let rays = rays();
     // What faces send back, worked out as rays first meet them.
     let mut known = vec![0u32; lit.opaque.len() * 6];
     let mut faces: Vec<[Vec3; 2]> = Vec::new();
@@ -301,7 +320,6 @@ pub fn look_round(lit: &Lit, out: &mut Vec<u8>) {
 
     // Opaque cells are only filtered towards: they take the mean of the open
     // ones round them, so nothing shows of the walls themselves.
-    let walls = found.clone();
     cells(&mut |c, t| {
         if !lit.opaque[grid(c)] {
             return;
@@ -316,7 +334,7 @@ pub fn look_round(lit: &Lit, out: &mut Vec<u8>) {
             }
             // Those across a face count for more than those round a corner.
             let w = [0.0, 1.0, 0.25, 0.1][d.abs().element_sum() as usize];
-            let from = &walls[(o.x + n * (o.y + n * o.z)) as usize];
+            let from = &found[(o.x + n * (o.y + n * o.z)) as usize];
             for (s, f) in sum.iter_mut().zip(from) {
                 *s += *f * w;
             }

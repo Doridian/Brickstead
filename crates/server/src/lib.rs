@@ -302,7 +302,7 @@ impl Server {
             unsaved: Set::default(),
             ticks: clock.map_or(0, |c| c.ticks),
             times: superbrick_common::times::Steps::new(
-                "SUPERBRICK_TICK_TIMES",
+                std::env::var_os("SUPERBRICK_TICK_TIMES").is_some(),
                 std::time::Duration::from_secs(10),
             ),
             day_shift: clock.map_or(0.0, |c| c.day_shift),

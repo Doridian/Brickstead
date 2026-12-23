@@ -9,35 +9,48 @@ use superbrick_common::lattice::{SECTION_SIZE, SectionPos};
 use crate::light::{CELL, DIM};
 use crate::mesh::{SectionMesh, Turner};
 
-/// Light for a mesh: its section's (see [`crate::light`]), and how much of
-/// that it needs.
+/// Light for a mesh: as much of its section's (see [`crate::light`]) as it
+/// needs.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Light {
-    /// None for what's as in full daylight.
+    /// Slab after slab of the part's box; none for what's as in full
+    /// daylight. (A section's whole light is up to 800 KB, and in a browser
+    /// hundreds of meshes can wait for there to be something to draw with.)
     pub texels: Vec<u8>,
     pub part: Part,
 }
 
 impl Light {
-    /// That of a section, `texels`, for the `mesh` of it.
-    pub fn on(mesh: &SectionMesh, texels: Vec<u8>) -> Self {
-        let part = Part::of(mesh, &texels, None);
-        Self { texels, part }
+    /// What `mesh` needs of its section's light.
+    pub fn on(mesh: &SectionMesh, light: &[u8]) -> Self {
+        Self::taken(Part::of(mesh, light, None), light)
     }
 
-    /// The same for what turns in section `pos`.
-    pub fn for_turner(&self, turner: &Turner, pos: SectionPos) -> Self {
+    /// What `turner` does, in section `pos`.
+    pub fn on_turner(turner: &Turner, pos: SectionPos, light: &[u8]) -> Self {
         let pivot = (turner.pivot - pos.origin().as_dvec3()).as_vec3();
-        Self {
-            texels: self.texels.clone(),
-            part: Part::of(&turner.mesh, &self.texels, Some(pivot)),
+        Self::taken(Part::of(&turner.mesh, light, Some(pivot)), light)
+    }
+
+    fn taken(part: Part, light: &[u8]) -> Self {
+        let mut texels = Vec::new();
+        if !light.is_empty() {
+            let ([x, y, z], [width, height, deep]) = (part.from, part.size);
+            texels.reserve_exact(4 * width * height * deep * part.slabs().count());
+            for slab in part.slabs() {
+                for (z, y) in (z..z + deep).flat_map(|z| (y..y + height).map(move |y| (z, y))) {
+                    let row = slab * SLAB + 4 * (x + DIM * (y + DIM * z));
+                    texels.extend_from_slice(&light[row..row + 4 * width]);
+                }
+            }
         }
+        Self { texels, part }
     }
 
     /// Bytes it takes on the GPU.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn bytes(&self) -> usize {
-        self.part.size.iter().product::<usize>() * self.part.slabs().count() * 4
+        self.texels.len()
     }
 }
 
@@ -96,8 +109,8 @@ impl Part {
     }
 }
 
-/// Bytes a slab has.
-pub const SLAB: usize = DIM * DIM * DIM * 4;
+/// Bytes a slab of a section's light has.
+const SLAB: usize = DIM * DIM * DIM * 4;
 
 /// Whether slabs 1 and 2 have any light in them: off bricks, or of the sky.
 fn has_day(light: &[u8]) -> bool {
@@ -178,6 +191,30 @@ mod tests {
         assert_eq!(part.from.map(|v| v < DIM), [true; 3]);
         assert!((0..3).all(|a| part.from[a] + part.size[a] <= DIM));
         assert_eq!(Part::of(&floor(0, 0, 0), &[], None), Part::default());
+    }
+
+    #[test]
+    fn a_mesh_keeps_no_more_light_than_it_takes() {
+        // (Each texel says which it is.)
+        let light: Vec<u8> = (0..5 * SLAB / 4)
+            .flat_map(|i| (i as u32 | 1 << 31).to_le_bytes())
+            .collect();
+        let kept = Light::on(&floor(100, 60, 0), &light);
+        let Part { from, size, .. } = kept.part;
+        let texels = kept.texels.as_chunks::<4>().0;
+        assert_eq!(texels.len(), 5 * size.iter().product::<usize>());
+        let mut next = texels.iter();
+        for slab in 0..5 {
+            for z in from[2]..from[2] + size[2] {
+                for y in from[1]..from[1] + size[1] {
+                    for x in from[0]..from[0] + size[0] {
+                        let at = slab * SLAB + 4 * (x + DIM * (y + DIM * z));
+                        assert_eq!(next.next().unwrap()[..], light[at..at + 4]);
+                    }
+                }
+            }
+        }
+        assert_eq!(Light::on(&floor(0, 0, 0), &[]), Light::default());
     }
 
     #[test]

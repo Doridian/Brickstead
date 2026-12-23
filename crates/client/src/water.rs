@@ -159,8 +159,10 @@ pub const CURRENT_SIDE: usize = 128;
 pub const CURRENT_CELL: f64 = 40.0;
 /// Points worked out a frame at most, so a new grid fills in over a few.
 const CURRENT_BUDGET: usize = 4096;
-/// Points looked at again for the sea a frame (it changes as sections
-/// come in and as players dig and build).
+/// Seconds in which all points are looked at again for the sea (it changes
+/// as sections come in and as players dig and build), and how many are in a
+/// frame at most.
+const SHORE_ROUND: f64 = 0.25;
 const SHORE_BUDGET: usize = 2048;
 /// How far (units) from the rock the lava sea counts as open.
 pub const LAVA_OPEN: f32 = 400.0;
@@ -283,9 +285,91 @@ impl Default for Currents {
 }
 
 impl Currents {
+    /// Where lava at `level` is and where rock, at the next `looks` points.
+    fn look_at_lava(&mut self, world: &superbrick_common::world::World, level: i64, looks: usize) {
+        use superbrick_common::lattice::{SECTION_SIZE, SectionPos};
+        use superbrick_common::water::Q;
+        let (size, stud) = (SECTION_SIZE as i64, UNITS_PER_STUD as i64);
+        for _ in 0..looks {
+            let k = self.sea_next;
+            self.sea_next = (k + 1) % self.lava.len();
+            let (i, j) = ((k % CURRENT_SIDE) as i64, (k / CURRENT_SIDE) as i64);
+            let cell = CURRENT_CELL as i64;
+            let x = (self.corner.0 + i) * cell + cell / 2;
+            let z = (self.corner.1 + j) * cell + cell / 2;
+            let section = SectionPos(IVec3::new(
+                x.div_euclid(size) as i32,
+                (level - 1).div_euclid(size) as i32,
+                z.div_euclid(size) as i32,
+            ));
+            let loaded = world.section(section).is_some();
+            let lava = world
+                .fluid_spans(
+                    x.div_euclid(stud),
+                    z.div_euclid(stud),
+                    (level - 1) * Q,
+                    level * Q,
+                )
+                .iter()
+                .any(|s| s.3 == Fluid::Lava);
+            let rock = loaded && !lava;
+            if lava != self.lava[k] || rock != self.rock[k] {
+                self.lava[k] = lava;
+                self.rock[k] = rock;
+                self.stale = true;
+            }
+        }
+    }
+
+    /// Where the sea is and where land, at the next `looks` points.
+    fn look_at_sea(&mut self, world: &superbrick_common::world::World, looks: usize) {
+        use superbrick_common::lattice::{SECTION_SIZE, SectionPos};
+        use superbrick_common::water::Q;
+        use superbrick_worldgen::SEA_LEVEL;
+        let stud = superbrick_common::lattice::UNITS_PER_STUD as f64;
+        for _ in 0..looks {
+            let k = self.sea_next;
+            self.sea_next = (k + 1) % self.sea.len();
+            let (i, j) = ((k % CURRENT_SIDE) as i64, (k / CURRENT_SIDE) as i64);
+            let x = ((self.corner.0 + i) as f64 + 0.5) * CURRENT_CELL / stud;
+            let z = ((self.corner.1 + j) as f64 + 0.5) * CURRENT_CELL / stud;
+            let spans = world.water_spans(
+                x.floor() as i64,
+                z.floor() as i64,
+                (SEA_LEVEL - 1) * Q,
+                (SEA_LEVEL + 1) * Q,
+            );
+            let sea = spans.iter().any(|s| s.1 == SEA_LEVEL * Q && s.2);
+            let size = SECTION_SIZE as f64 / stud;
+            let section = SectionPos(IVec3::new(
+                (x / size).floor() as i32,
+                (SEA_LEVEL - 1).div_euclid(SECTION_SIZE as i64) as i32,
+                (z / size).floor() as i32,
+            ));
+            let land = !sea && world.section(section).is_some();
+            if self.ice[k].is_none() {
+                let (ux, uz) = (x * stud, z * stud);
+                let ice = superbrick_worldgen::biome::icebound(self.seed, ux, uz);
+                self.ice[k] = Some(ice);
+                self.stale |= ice;
+            }
+            if sea != self.sea[k] || land != self.rock[k] {
+                self.rock[k] = land;
+                self.sea[k] = sea;
+                self.stale = true;
+            }
+        }
+    }
+
     /// Keep up with the camera at `at` in a world of `seed`, its water
-    /// as `world` has it.
-    pub fn update(&mut self, seed: u64, world: &superbrick_common::world::World, at: DVec3) {
+    /// as `world` has it, `dt` seconds on.
+    pub fn update(
+        &mut self,
+        seed: u64,
+        world: &superbrick_common::world::World,
+        at: DVec3,
+        dt: f64,
+    ) {
         use superbrick_worldgen::rivers;
         const N: i64 = CURRENT_SIDE as i64;
         let want = (
@@ -363,79 +447,14 @@ impl Currents {
             self.changed = true;
         }
         // The sea, a few points at a time; or the lava's.
-        if let Some(level) = deep {
-            use superbrick_common::lattice::{SECTION_SIZE, SectionPos};
-            use superbrick_common::water::Q;
-            let (size, stud) = (SECTION_SIZE as i64, UNITS_PER_STUD as i64);
-            for _ in 0..SHORE_BUDGET {
-                let k = self.sea_next;
-                self.sea_next = (k + 1) % self.lava.len();
-                let (i, j) = ((k % CURRENT_SIDE) as i64, (k / CURRENT_SIDE) as i64);
-                let cell = CURRENT_CELL as i64;
-                let x = (self.corner.0 + i) * cell + cell / 2;
-                let z = (self.corner.1 + j) * cell + cell / 2;
-                let section = SectionPos(IVec3::new(
-                    x.div_euclid(size) as i32,
-                    (level - 1).div_euclid(size) as i32,
-                    z.div_euclid(size) as i32,
-                ));
-                let loaded = world.section(section).is_some();
-                let lava = world
-                    .fluid_spans(
-                        x.div_euclid(stud),
-                        z.div_euclid(stud),
-                        (level - 1) * Q,
-                        level * Q,
-                    )
-                    .iter()
-                    .any(|s| s.3 == Fluid::Lava);
-                let rock = loaded && !lava;
-                if lava != self.lava[k] || rock != self.rock[k] {
-                    self.lava[k] = lava;
-                    self.rock[k] = rock;
-                    self.stale = true;
-                }
-            }
-        } else {
-            use superbrick_common::lattice::{SECTION_SIZE, SectionPos};
-            use superbrick_common::water::Q;
-            use superbrick_worldgen::SEA_LEVEL;
-            let stud = superbrick_common::lattice::UNITS_PER_STUD as f64;
-            for _ in 0..SHORE_BUDGET {
-                let k = self.sea_next;
-                self.sea_next = (k + 1) % self.sea.len();
-                let (i, j) = ((k % CURRENT_SIDE) as i64, (k / CURRENT_SIDE) as i64);
-                let x = ((self.corner.0 + i) as f64 + 0.5) * CURRENT_CELL / stud;
-                let z = ((self.corner.1 + j) as f64 + 0.5) * CURRENT_CELL / stud;
-                let spans = world.water_spans(
-                    x.floor() as i64,
-                    z.floor() as i64,
-                    (SEA_LEVEL - 1) * Q,
-                    (SEA_LEVEL + 1) * Q,
-                );
-                let sea = spans.iter().any(|s| s.1 == SEA_LEVEL * Q && s.2);
-                let size = SECTION_SIZE as f64 / stud;
-                let section = SectionPos(IVec3::new(
-                    (x / size).floor() as i32,
-                    (SEA_LEVEL - 1).div_euclid(SECTION_SIZE as i64) as i32,
-                    (z / size).floor() as i32,
-                ));
-                let land = !sea && world.section(section).is_some();
-                if self.ice[k].is_none() {
-                    let (ux, uz) = (x * stud, z * stud);
-                    let ice = superbrick_worldgen::biome::icebound(seed, ux, uz);
-                    self.ice[k] = Some(ice);
-                    self.stale |= ice;
-                }
-                if sea != self.sea[k] || land != self.rock[k] {
-                    self.rock[k] = land;
-                    self.sea[k] = sea;
-                    self.stale = true;
-                }
-            }
+        let looks = (dt / SHORE_ROUND * self.sea.len() as f64).ceil() as usize;
+        let looks = looks.min(SHORE_BUDGET);
+        match deep {
+            Some(level) => self.look_at_lava(world, level, looks),
+            None => self.look_at_sea(world, looks),
         }
         // (Once round, as working out the rest again takes a while.)
-        if self.sea_next < SHORE_BUDGET {
+        if self.sea_next < looks {
             self.changed |= self.stale;
         }
         if self.changed {
@@ -628,7 +647,7 @@ mod tests {
         let at = DVec3::new(x, 0.0, z);
         let t = std::time::Instant::now();
         while c.points.iter().any(|p| p.is_none()) || c.points.is_empty() {
-            c.update(seed, &world, at);
+            c.update(seed, &world, at, 0.02);
         }
         eprintln!("grid in {:?}", t.elapsed());
         let ((x, z), texels) = c.take().unwrap();
@@ -639,7 +658,7 @@ mod tests {
         assert!(running > 50, "some river: {running}");
         assert!(c.take().unwrap().1.is_none(), "unchanged");
         // Moved far: recentred, the rest worked out again.
-        c.update(seed, &world, at + DVec3::new(3000.0, 0.0, 0.0));
+        c.update(seed, &world, at + DVec3::new(3000.0, 0.0, 0.0), 0.02);
         assert!(c.take().unwrap().1.is_some());
     }
 }

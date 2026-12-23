@@ -112,7 +112,9 @@ struct Grid {
     lo: IVec3,
     size: IVec3,
     cells: Vec<u32>,
-    /// The colours of the solid sub-cells, if anything's to bounce off them.
+    /// The colours of the solid sub-cells of the cells `gi.rs` looks at, if
+    /// anything's to bounce off them. (Of all of them they'd take 17 MB with
+    /// lava about, and a browser never gives memory back.)
     paint: Vec<Paint>,
     // Scratch per axis: (cell offset, sub-cell bits).
     axes: [Vec<(i32, u32)>; 3],
@@ -174,10 +176,12 @@ impl Grid {
                     }
                     let i = self.index(IVec3::new(x, y, z));
                     self.cells[i] |= if flag == 0 { m } else { flag };
-                    if flag == 0 && !self.paint.is_empty() {
+                    let seen = (flag == 0 && !self.paint.is_empty())
+                        .then(|| gi::index(IVec3::new(x, y, z) + self.lo));
+                    if let Some(at) = seen.flatten() {
                         let mut left = m;
                         while left != 0 {
-                            self.paint[i][left.trailing_zeros() as usize] = c.0 as u8;
+                            self.paint[at][left.trailing_zeros() as usize] = c.0 as u8;
                             left &= left - 1;
                         }
                     }
@@ -272,7 +276,7 @@ pub fn light(reg: &ShapeRegistry, world: &World, pos: SectionPos, roofs: &Roofs)
     let lo = IVec3::splat(-margin);
     let size = IVec3::new(N + 2 * margin, margin + 2 * N, N + 2 * margin);
     let mut grid = Grid::new(lo, size);
-    grid.paint = vec![Paint::default(); grid.cells.len()];
+    grid.paint = vec![Paint::default(); gi::CELLS];
     for d in around() {
         if let Some(s) = world.section(SectionPos(pos.0 + d)) {
             grid.add(reg, s, d * SECTION_SIZE);
@@ -371,16 +375,20 @@ pub fn light(reg: &ShapeRegistry, world: &World, pos: SectionPos, roofs: &Roofs)
             }
         }
     }
+    // Only what's near enough to look at, and nothing else kept meanwhile.
+    let near = |v: &[u8]| gi::cut(v, lo, size);
+    let (sky, glow) = (near(&sky), [&lamp, &crystal, &lava].map(|v| near(v)));
+    let cells = gi::cut(&grid.cells, lo, size);
+    let paint = grid.paint;
+    drop((grid.cells, lamp, crystal, lava));
     let opaque: Vec<bool> = cells.iter().map(|&m| opaque(m)).collect();
     let lit = gi::Lit {
-        lo,
-        size,
         opaque: &opaque,
         filled: &|i| cells[i] != 0,
         solid: &|i| cells[i] & SOLID,
-        paint: &grid.paint,
+        paint: &paint,
         sky: &sky,
-        glow: [&lamp, &crystal, &lava],
+        glow: glow.each_ref().map(|v| &v[..]),
     };
     gi::look_round(&lit, &mut out);
     out

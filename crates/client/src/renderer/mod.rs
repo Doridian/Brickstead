@@ -25,6 +25,7 @@ use capture::Taken;
 use std::sync::Arc;
 
 use glam::{DVec3, Vec2, Vec3};
+use superbrick_common::times::Steps;
 use superbrick_common::water::Fluid;
 use superbrick_worldgen::realms;
 use winit::dpi::PhysicalSize;
@@ -349,7 +350,8 @@ impl Renderer {
         }
     }
 
-    pub fn render(&mut self, camera: &Camera, sky: crate::sky::Sky) {
+    /// Draw a frame, telling `steps` how long its steps take.
+    pub fn render(&mut self, camera: &Camera, sky: crate::sky::Sky, steps: &mut Steps) {
         self.hang_ropes(camera.pos);
         self.shadow.follow(sky.sun);
         let view_proj = camera.view_proj(self.size().x / self.size().y);
@@ -371,9 +373,11 @@ impl Renderer {
         self.shared
             .set_places(&self.device, &self.queue, &drawn.places);
         self.meshes.fit_corners();
+        steps.done("sorting");
         let Some(window) = self.next_frame() else {
             return;
         };
+        steps.done("waiting");
 
         let mut frame = Frame::new(&self.device, self.times.take());
         let f = &mut frame;
@@ -432,24 +436,31 @@ impl Renderer {
             .draw(&self.device, &self.queue, &mut f.encoder, shown, size);
         self.draw_hud_bricks(f, &drawn);
         self.post.present(&mut f.encoder, &window.texture);
-        self.finish(frame, window);
+        steps.done("recording");
+        self.finish(frame, window, steps);
     }
 
     /// Hand the frame to the GPU, and show it.
-    fn finish(&mut self, mut frame: Frame, window: wgpu::SurfaceTexture) {
+    fn finish(&mut self, mut frame: Frame, window: wgpu::SurfaceTexture, steps: &mut Steps) {
         if let Some(t) = &mut frame.times {
             t.resolve(&mut frame.encoder);
         }
         match self.capture.take() {
             Some(then) => self.take_picture(frame.encoder, then),
             None => {
-                self.queue.submit([frame.encoder.finish()]);
+                let commands = frame.encoder.finish();
+                steps.done("encoding");
+                self.queue.submit([commands]);
             }
         }
+        steps.done("submitting");
+        // (Run by tools/picture.sh, this waits for the GPU and copies the
+        // picture; on a screen it doesn't.)
         self.queue.present(window);
         if let Some(t) = &mut frame.times {
             t.update(&self.device);
         }
         self.times = frame.times;
+        steps.done("presenting");
     }
 }
