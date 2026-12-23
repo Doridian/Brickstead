@@ -10,6 +10,7 @@ use superbrick_common::threads::OnceLock;
 
 use super::biome::{self, Biome};
 use super::kept::Kept;
+use super::underground::{Carver, Hollow, hollows};
 use super::{
     COURSE, MAX_SLOT, PLATE, SEA_LEVEL, SIZE, STUD, WorldGen, city, rivers, roads, towns, volcano,
 };
@@ -102,6 +103,8 @@ pub(crate) struct Heights {
     /// The level water stands at over each column.
     pub water: Vec<i64>,
     pub max: i64,
+    /// The hollows that reach into the area, once any section asks.
+    hollows: OnceLock<Arc<Vec<Hollow>>>,
 }
 
 /// The latest columns' heights: their sections are mostly made together, by
@@ -208,7 +211,15 @@ impl Heights {
             built,
             water,
             max,
+            hollows: OnceLock::new(),
         }
+    }
+
+    /// What answers which cells of the area are hollowed out.
+    pub fn carver<'a>(&self, wg: &'a WorldGen) -> Carver<'a> {
+        let (x, z) = self.region();
+        let hollows = self.hollows.get_or_init(|| Arc::new(hollows(wg, x, z)));
+        Carver::of(wg, hollows.clone())
     }
 
     /// The level water stands at over the stud column at world (x, z).

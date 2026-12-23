@@ -15,20 +15,20 @@
 //! Like towns, a road is planned from its two towns alone, so any section
 //! can ask which roads reach it.
 
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::sync::Arc;
+
 use superbrick_common::cable::{Cable, CableKind};
 use superbrick_common::orientation::Dir;
 
 use super::biome;
 use super::features::{Build, Piece};
 use super::footing;
+use super::kept::{Kept, Key, Latest};
 use super::towns::{self, Kind, TOWN, Town};
 use super::tunnels::{self, Tunnel};
 use super::underground::Hollow;
 use super::{COURSE, PLATE, SEA_LEVEL, STUD, WorldGen};
 use superbrick_common::colour;
-use superbrick_common::quick::Map;
 use superbrick_common::shape::Colour;
 
 /// How far beyond its edge a road eases back into the land, in units.
@@ -266,17 +266,21 @@ impl Road {
     }
 }
 
-/// A town's cell, and whether it's the freeway from there.
-type Key = (u64, i64, i64, bool);
-type Cache = RefCell<Map<Key, Rc<Option<Road>>>>;
-type Drafts = RefCell<Map<Key, Rc<Draft>>>;
-type Found = Rc<Vec<Rc<Option<Road>>>>;
+type Found = Arc<Vec<Arc<Option<Road>>>>;
+
+// (Those of a town's cell are kept by where it is, twice as far apart along
+// x, with the freeway from there in between.)
+static ROADS: Kept<Arc<Option<Road>>> = Kept::new(4096);
+static DRAFTS: Kept<Arc<Draft>> = Kept::new(1 << 13);
+static ENDS: Kept<End> = Kept::new(1 << 13);
+/// The roads that can reach each town cell asked about lately.
+static NEAR: Kept<Found> = Kept::new(4096);
 thread_local! {
-    static ROADS: Cache = RefCell::new(Map::default());
-    static ENDS: RefCell<Map<(u64, i64, i64), End>> = RefCell::new(Map::default());
-    static DRAFTS: Drafts = RefCell::new(Map::default());
-    /// The roads that can reach each town cell asked about lately.
-    static NEAR: RefCell<Map<(u64, i64, i64), Found>> = RefCell::new(Map::default());
+    static LAST_NEAR: Latest<Found> = const { Latest::new() };
+}
+
+fn key(seed: u64, tx: i64, tz: i64, city: bool) -> Key {
+    (seed, 2 * tx + city as i64, tz)
 }
 
 /// Towns are joined to towns at most this many town cells away.
@@ -295,10 +299,12 @@ fn sources(seed: u64, tx: i64, tz: i64) -> impl Iterator<Item = (i64, i64, bool)
 
 /// Every road that can reach town cell (tx, tz).
 fn roads_of_cell(seed: u64, tx: i64, tz: i64) -> Found {
-    let key = (seed, tx, tz);
-    if let Some(found) = NEAR.with(|n| n.borrow().get(&key).cloned()) {
-        return found;
-    }
+    NEAR.get_near(&LAST_NEAR, (seed, tx, tz), || {
+        Arc::new(find_roads(seed, tx, tz))
+    })
+}
+
+fn find_roads(seed: u64, tx: i64, tz: i64) -> Vec<Arc<Option<Road>>> {
     let (x0, z0) = (tx * TOWN, tz * TOWN);
     let mut found = Vec::new();
     for (sx, sz, city) in sources(seed, tx, tz) {
@@ -311,14 +317,6 @@ fn roads_of_cell(seed: u64, tx: i64, tz: i64) -> Found {
         }
     }
     found.sort_by_key(|r| r.as_ref().as_ref().map(|r| r.class));
-    let found = Rc::new(found);
-    NEAR.with(|n| {
-        let mut n = n.borrow_mut();
-        if n.len() > 64 {
-            n.clear();
-        }
-        n.insert(key, found.clone());
-    });
     found
 }
 
@@ -331,25 +329,15 @@ fn roads_at(seed: u64, x: i64, z: i64) -> Found {
 /// it (further on in x, or in the same column further on in z), or with
 /// `city` to the nearest ahead that a freeway joins it to; if it's worth building
 /// and doesn't run through another town.
-fn road(seed: u64, tx: i64, tz: i64, city: bool) -> Rc<Option<Road>> {
-    let key = (seed, tx, tz, city);
-    if let Some(r) = ROADS.with(|c| c.borrow().get(&key).cloned()) {
-        return r;
-    }
-    let draft = draft(seed, tx, tz, city);
-    let bored = draft.road.as_ref().as_ref();
-    let r = match &draft.plain {
-        Some(plain) if bored.is_some_and(|r| crossed(seed, r)) => plain.clone(),
-        _ => draft.road.clone(),
-    };
-    ROADS.with(|c| {
-        let mut c = c.borrow_mut();
-        if c.len() > 256 {
-            c.clear();
+fn road(seed: u64, tx: i64, tz: i64, city: bool) -> Arc<Option<Road>> {
+    ROADS.get(key(seed, tx, tz, city), || {
+        let draft = draft(seed, tx, tz, city);
+        let bored = draft.road.as_ref().as_ref();
+        match &draft.plain {
+            Some(plain) if bored.is_some_and(|r| crossed(seed, r)) => plain.clone(),
+            _ => draft.road.clone(),
         }
-        c.insert(key, r.clone());
-    });
-    r
+    })
 }
 
 /// Whether a freeway joins these: cities to each other, and to the
@@ -361,29 +349,19 @@ fn by_freeway(a: Kind, b: Kind) -> bool {
 }
 
 /// The town in cell (tx, tz), or where roads come into the city there.
-type End = Rc<Option<(Town, [bool; 2])>>;
+type End = Arc<Option<(Town, [bool; 2])>>;
 
 fn end(seed: u64, tx: i64, tz: i64) -> End {
     if !towns::may_have_town(seed, tx, tz) {
-        return Rc::new(None);
+        return Arc::new(None);
     }
-    let key = (seed, tx, tz);
-    if let Some(e) = ENDS.with(|c| c.borrow().get(&key).cloned()) {
-        return e;
-    }
-    let town = towns::town(seed, tx, tz);
-    let e = Rc::new(match town.as_ref() {
-        Some(t) => Some((t.clone(), [true; 2])),
-        None => super::city::gate(seed, tx * TOWN, tz * TOWN, TOWN),
-    });
-    ENDS.with(|c| {
-        let mut c = c.borrow_mut();
-        if c.len() > 512 {
-            c.clear();
-        }
-        c.insert(key, e.clone());
-    });
-    e
+    ENDS.get((seed, tx, tz), || {
+        let town = towns::town(seed, tx, tz);
+        Arc::new(match town.as_ref() {
+            Some(t) => Some((t.clone(), [true; 2])),
+            None => super::city::gate(seed, tx * TOWN, tz * TOWN, TOWN),
+        })
+    })
 }
 
 /// Whether two ends are of one city: no need of a road between.
@@ -398,24 +376,14 @@ fn one_city(seed: u64, a: (i64, i64), b: (i64, i64)) -> bool {
 /// is without, should another road be in their way.
 #[derive(Default)]
 struct Draft {
-    road: Rc<Option<Road>>,
-    plain: Option<Rc<Option<Road>>>,
+    road: Arc<Option<Road>>,
+    plain: Option<Arc<Option<Road>>>,
 }
 
-fn draft(seed: u64, tx: i64, tz: i64, city: bool) -> Rc<Draft> {
-    let key = (seed, tx, tz, city);
-    if let Some(d) = DRAFTS.with(|c| c.borrow().get(&key).cloned()) {
-        return d;
-    }
-    let d = Rc::new(find_road(seed, tx, tz, city).unwrap_or_default());
-    DRAFTS.with(|c| {
-        let mut c = c.borrow_mut();
-        if c.len() > 1024 {
-            c.clear();
-        }
-        c.insert(key, d.clone());
-    });
-    d
+fn draft(seed: u64, tx: i64, tz: i64, city: bool) -> Arc<Draft> {
+    DRAFTS.get(key(seed, tx, tz, city), || {
+        Arc::new(find_road(seed, tx, tz, city).unwrap_or_default())
+    })
 }
 
 /// Whether any other road, as it may turn out, is in the way of `road`'s
@@ -482,9 +450,9 @@ fn find_road(seed: u64, tx: i64, tz: i64, city: bool) -> Option<Draft> {
     let plain = road
         .as_ref()
         .is_some_and(|r| !r.tunnels.is_empty())
-        .then(|| Rc::new(way(false)));
+        .then(|| Arc::new(way(false)));
     Some(Draft {
-        road: Rc::new(road),
+        road: Arc::new(road),
         plain,
     })
 }
@@ -956,15 +924,15 @@ pub fn top_in(seed: u64, x: (i64, i64), z: (i64, i64)) -> Option<i64> {
 }
 
 /// Every road that can reach into x0..x1, z0..z1.
-fn roads_in(seed: u64, x: (i64, i64), z: (i64, i64)) -> Vec<Rc<Option<Road>>> {
-    let mut out: Vec<Rc<Option<Road>>> = Vec::new();
+fn roads_in(seed: u64, x: (i64, i64), z: (i64, i64)) -> Vec<Arc<Option<Road>>> {
+    let mut out: Vec<Arc<Option<Road>>> = Vec::new();
     for tz in z.0.div_euclid(TOWN)..=(z.1 - 1).div_euclid(TOWN) {
         for tx in x.0.div_euclid(TOWN)..=(x.1 - 1).div_euclid(TOWN) {
             for r in roads_of_cell(seed, tx, tz).iter() {
                 let road = r.as_ref().as_ref().expect("only roads");
                 let (x0, x1, z0, z1) = road.bounds();
                 let hits = x0 < x.1 && x1 > x.0 && z0 < z.1 && z1 > z.0;
-                if hits && !out.iter().any(|o| Rc::ptr_eq(o, r)) {
+                if hits && !out.iter().any(|o| Arc::ptr_eq(o, r)) {
                     out.push(r.clone());
                 }
             }
@@ -1114,7 +1082,7 @@ impl Cell {
 
 /// What the first of `found` roads over stud column (x, z) (its corner)
 /// makes of it. (Tunnels lay their own.)
-fn cell(wg: &WorldGen, found: &[Rc<Option<Road>>], x: i64, z: i64) -> Option<Cell> {
+fn cell(wg: &WorldGen, found: &[Arc<Option<Road>>], x: i64, z: i64) -> Option<Cell> {
     let (mx, mz) = (x + STUD / 2, z + STUD / 2);
     // (In a city, its streets are what's laid.)
     if super::city::spot(wg.seed, mx, mz).is_some() {
@@ -1343,7 +1311,7 @@ pub fn for_each(wg: &WorldGen, x: (i64, i64), z: (i64, i64), mut emit: impl FnMu
 /// beside freeways, not on bridges.
 fn lamps(
     wg: &WorldGen,
-    found: &[Rc<Option<Road>>],
+    found: &[Arc<Option<Road>>],
     x: (i64, i64),
     z: (i64, i64),
     mut emit: impl FnMut(i64, i64, i64),

@@ -27,7 +27,6 @@
 //! those of the rivers it meets, so any section can work out which rivers
 //! reach it; they're kept once worked out.
 
-use std::cell::RefCell;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::ops::Range;
@@ -38,7 +37,7 @@ use superbrick_common::threads::OnceLock;
 
 use superbrick_common::quick::Map;
 
-use super::kept::{Kept, Key};
+use super::kept::{Kept, Latest};
 use super::noise::{gradient2, hash2, mix};
 use super::{COURSE, PLATE, SEA_LEVEL, STUD, biome, towns, volcano};
 
@@ -1114,7 +1113,7 @@ fn near_region(seed: u64, ri: i64, rj: i64) -> Arc<Vec<Arc<Plan>>> {
 
 /// The rivers near tile (ti, tj), and what of them is.
 fn near_tile(seed: u64, ti: i64, tj: i64) -> Arc<Vec<Near>> {
-    TILES.get((seed, ti, tj), || {
+    TILES.get_near(&LAST, (seed, ti, tj), || {
         let lo = DVec2::new(ti as f64, tj as f64) * TILE;
         let hi = lo + TILE;
         let region = ((lo + hi) / 2.0 / REGION).floor();
@@ -1153,23 +1152,12 @@ fn near_tile(seed: u64, ti: i64, tj: i64) -> Arc<Vec<Near>> {
 }
 
 thread_local! {
-    /// The tile last looked in: what's asked for next is mostly by it.
-    static LAST: RefCell<Option<(Key, Arc<Vec<Near>>)>> = const { RefCell::new(None) };
+    static LAST: Latest<Arc<Vec<Near>>> = const { Latest::new() };
 }
 
 /// The rivers near the tile (x, z) is in.
 fn tile_at(seed: u64, x: f64, z: f64) -> Arc<Vec<Near>> {
-    let key = (seed, (x / TILE).floor() as i64, (z / TILE).floor() as i64);
-    LAST.with(|last| {
-        if let Some((k, near)) = &*last.borrow()
-            && *k == key
-        {
-            return near.clone();
-        }
-        let near = near_tile(key.0, key.1, key.2);
-        *last.borrow_mut() = Some((key, near.clone()));
-        near
-    })
+    near_tile(seed, (x / TILE).floor() as i64, (z / TILE).floor() as i64)
 }
 
 /// The sinkhole at `p`, if there's one, of the rivers near.

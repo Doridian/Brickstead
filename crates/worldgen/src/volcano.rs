@@ -8,13 +8,11 @@
 //! so any point asks only its own cell. The cone is part of the natural
 //! land: towns, roads and trees keep off it.
 
-use std::cell::RefCell;
-
 use super::biome;
+use super::kept::{Kept, Latest};
 use super::noise::{fbm2, gradient2, hash2, mix};
 use super::{COURSE, DIRT_DEPTH, PLATE, SEA_LEVEL};
 use superbrick_common::colour;
-use superbrick_common::quick::Map;
 use superbrick_common::shape::Colour;
 
 /// Volcanoes are planned on cells this wide, one at most in each, kept
@@ -51,8 +49,9 @@ pub struct Volcano {
     pub underwater: bool,
 }
 
+static PLANS: Kept<Option<Volcano>> = Kept::new(4096);
 thread_local! {
-    static PLANS: RefCell<Map<(u64, i64, i64), Option<Volcano>>> = RefCell::new(Map::default());
+    static LAST: Latest<Option<Volcano>> = const { Latest::new() };
 }
 
 fn smoothstep(e0: f64, e1: f64, x: f64) -> f64 {
@@ -74,19 +73,7 @@ pub fn of_cell(seed: u64, cx: i64, cz: i64) -> Option<Volcano> {
     if !may_have(seed, cx, cz) {
         return None;
     }
-    let key = (seed, cx, cz);
-    if let Some(v) = PLANS.with(|p| p.borrow().get(&key).copied()) {
-        return v;
-    }
-    let v = plan(seed, cx, cz);
-    PLANS.with(|p| {
-        let mut p = p.borrow_mut();
-        if p.len() > 256 {
-            p.clear();
-        }
-        p.insert(key, v);
-    });
-    v
+    PLANS.get_near(&LAST, (seed, cx, cz), || plan(seed, cx, cz))
 }
 
 fn plan(seed: u64, cx: i64, cz: i64) -> Option<Volcano> {

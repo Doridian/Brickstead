@@ -9,8 +9,6 @@
 //! which town reaches it, and the whole plan is worked out once per
 //! thread.
 
-use std::cell::RefCell;
-use std::rc::Rc;
 use std::sync::Arc;
 
 use glam::I64Vec3;
@@ -18,11 +16,11 @@ use glam::I64Vec3;
 use super::biome::{self, Biome};
 use super::features::{Build, Piece, palm, treasure};
 use super::harbour::{self, Docks, Frame, Trade};
+use super::kept::{Kept, Latest};
 use super::noise::{hash2, mix};
 use super::underground::Hollow;
 use super::{COURSE, PLATE, SEA_LEVEL, STUD, WorldGen};
 use superbrick_common::colour;
-use superbrick_common::quick::Map;
 use superbrick_common::shape::Colour;
 
 /// Towns are planned on cells this wide.
@@ -80,32 +78,11 @@ fn pick<T: Copy>(h: u64, k: u64, list: &[T]) -> T {
     list[(rnd(h, k) % list.len() as u64) as usize]
 }
 
-type Cache<T> = RefCell<Map<(u64, i64, i64), Rc<T>>>;
-const CACHE: usize = 256;
-
+static TOWNS: Kept<Arc<Option<Town>>> = Kept::new(1 << 13);
+static PIECES: Kept<Arc<Vec<Piece>>> = Kept::new(256);
+static TOPS: Kept<i64> = Kept::new(1024);
 thread_local! {
-    static TOWNS: Cache<Option<Town>> = RefCell::new(Map::default());
-    static PIECES: Cache<Vec<Piece>> = RefCell::new(Map::default());
-    static TOPS: Cache<i64> = RefCell::new(Map::default());
-}
-
-fn cached<T>(
-    cache: &'static std::thread::LocalKey<Cache<T>>,
-    key: (u64, i64, i64),
-    make: impl FnOnce() -> T,
-) -> Rc<T> {
-    if let Some(v) = cache.with(|c| c.borrow().get(&key).cloned()) {
-        return v;
-    }
-    let v = Rc::new(make());
-    cache.with(|c| {
-        let mut c = c.borrow_mut();
-        if c.len() > CACHE {
-            c.clear();
-        }
-        c.insert(key, v.clone());
-    });
-    v
+    static LAST_TOWNS: Latest<Arc<Option<Town>>> = const { Latest::new() };
 }
 
 pub(crate) fn may_have_town(seed: u64, tx: i64, tz: i64) -> bool {
@@ -113,11 +90,11 @@ pub(crate) fn may_have_town(seed: u64, tx: i64, tz: i64) -> bool {
 }
 
 /// The town in town cell (tx, tz), if there is one.
-pub fn town(seed: u64, tx: i64, tz: i64) -> Rc<Option<Town>> {
+pub fn town(seed: u64, tx: i64, tz: i64) -> Arc<Option<Town>> {
     if !may_have_town(seed, tx, tz) {
-        return Rc::new(None);
+        return Arc::new(None);
     }
-    cached(&TOWNS, (seed, tx, tz), || plan(seed, tx, tz))
+    TOWNS.get_near(&LAST_TOWNS, (seed, tx, tz), || Arc::new(plan(seed, tx, tz)))
 }
 
 fn plan(seed: u64, tx: i64, tz: i64) -> Option<Town> {
@@ -368,7 +345,7 @@ pub fn flatten(seed: u64, x: f64, z: f64, natural: f64) -> f64 {
 }
 
 /// The town whose square (with its eased edge, if `edge`) holds (x, z).
-pub fn at(seed: u64, x: i64, z: i64, edge: bool) -> Option<Rc<Option<Town>>> {
+pub fn at(seed: u64, x: i64, z: i64, edge: bool) -> Option<Arc<Option<Town>>> {
     let (tx, tz) = (x.div_euclid(TOWN), z.div_euclid(TOWN));
     if !may_have_town(seed, tx, tz) {
         return None;
@@ -417,7 +394,7 @@ pub fn for_each(
             if !t.meets(x, z) {
                 continue;
             }
-            let pieces = cached(&PIECES, (wg.seed, tx, tz), || build(wg, t));
+            let pieces = PIECES.get((wg.seed, tx, tz), || Arc::new(build(wg, t)));
             for &(p, shape, o, c) in pieces.iter() {
                 let size = s.size(shape, o);
                 let hits = p.x < x.1
@@ -468,8 +445,8 @@ pub fn top_in(wg: &WorldGen, x: (i64, i64), z: (i64, i64)) -> Option<i64> {
             if !t.meets(x, z) {
                 continue;
             }
-            let high = cached(&TOPS, (wg.seed, tx, tz), || {
-                let pieces = cached(&PIECES, (wg.seed, tx, tz), || build(wg, t));
+            let high = TOPS.get((wg.seed, tx, tz), || {
+                let pieces = PIECES.get((wg.seed, tx, tz), || Arc::new(build(wg, t)));
                 let s = &wg.structures;
                 pieces
                     .iter()
@@ -477,7 +454,7 @@ pub fn top_in(wg: &WorldGen, x: (i64, i64), z: (i64, i64)) -> Option<i64> {
                     .max()
                     .unwrap_or(t.ground)
             });
-            top = top.max(Some(*high));
+            top = top.max(Some(high));
         }
     }
     top
@@ -501,7 +478,7 @@ pub fn boxes_in(
             if !t.meets(x, z) {
                 continue;
             }
-            let pieces = cached(&PIECES, (wg.seed, tx, tz), || build(wg, t));
+            let pieces = PIECES.get((wg.seed, tx, tz), || Arc::new(build(wg, t)));
             for &(p, shape, o, c) in pieces.iter() {
                 let max = p + s.size(shape, o).as_i64vec3();
                 let hits = p.x < x.1 && max.x > x.0 && p.z < z.1 && max.z > z.0;

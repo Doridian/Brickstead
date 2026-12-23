@@ -119,7 +119,7 @@ impl WorldGen {
         let first = origin.y.max(FLOOR).div_euclid(COURSE);
         let last = (origin.y + SIZE - 1).div_euclid(COURSE);
         let (xs, zs) = heights.region();
-        let carver = underground::Carver::new(self, xs, zs);
+        let carver = heights.carver(self);
         let hollowed = hollow(&heights, &carver, (first * COURSE, (last + 1) * COURSE));
         let ground = Ground {
             wg: self,

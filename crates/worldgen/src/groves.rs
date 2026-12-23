@@ -10,20 +10,19 @@
 //! Each tree is kept only if none of it digs into the terrain, and the
 //! whole grove is planned from the cell alone, once per thread.
 
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use glam::{I64Vec3, IVec3};
 
 use super::biome::Biome;
 use super::features::{Build, Piece, flat, palm};
 use super::footing;
+use super::kept::Kept;
 use super::noise::{fbm2, hash2, mix};
 use super::structures::{CELL, Tree, column_top, kept_clear};
 use super::{BEACH_HEIGHT, COURSE, PLATE, SEA_LEVEL, STUD, WorldGen};
 use superbrick_common::colour;
 use superbrick_common::orientation::Orientation;
-use superbrick_common::quick::Map;
 use superbrick_common::shape::Colour;
 
 const SALT: u64 = 0x9e0f_0000_0000_0051;
@@ -45,10 +44,7 @@ pub struct Grove {
     pub pieces: Vec<Piece>,
 }
 
-thread_local! {
-    static GROVES: RefCell<Map<(u64, i64, i64), Rc<Grove>>> = RefCell::new(Map::default());
-}
-const CACHE: usize = 2048;
+static GROVES: Kept<Arc<Grove>> = Kept::new(1 << 13);
 
 fn rnd(h: u64, k: u64) -> u64 {
     mix(h ^ k.wrapping_mul(0x9e37_79b9_7f4a_7c15))
@@ -80,20 +76,8 @@ fn tree_line(biome: Biome) -> i64 {
 }
 
 /// The grove in structure cell (cx, cz): empty outside the wooded biomes.
-pub fn grove(wg: &WorldGen, cx: i64, cz: i64) -> Rc<Grove> {
-    let key = (wg.seed, cx, cz);
-    if let Some(g) = GROVES.with(|c| c.borrow().get(&key).cloned()) {
-        return g;
-    }
-    let g = Rc::new(plan(wg, cx, cz));
-    GROVES.with(|c| {
-        let mut c = c.borrow_mut();
-        if c.len() > CACHE {
-            c.clear();
-        }
-        c.insert(key, g.clone());
-    });
-    g
+pub fn grove(wg: &WorldGen, cx: i64, cz: i64) -> Arc<Grove> {
+    GROVES.get((wg.seed, cx, cz), || Arc::new(plan(wg, cx, cz)))
 }
 
 /// The stud columns of a cell that something stands in or hangs over.

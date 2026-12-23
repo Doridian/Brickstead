@@ -1,7 +1,9 @@
 //! What the generator keeps once worked out, for all threads to share.
 
+use std::cell::RefCell;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
+use std::thread::LocalKey;
 
 use superbrick_common::quick::{Map, Quick};
 use superbrick_common::threads::{Mutex, OnceLock};
@@ -51,10 +53,8 @@ impl<V: Clone> Kept<V> {
             };
             (0..n).map(|_| Mutex::new(part())).collect()
         });
-        let mut hash = Quick::default();
-        key.hash(&mut hash);
         // (By other bits than the maps themselves go by.)
-        let part = &parts[(hash.finish() >> 40) as usize % parts.len()];
+        let part = &parts[(hash(key) >> 40) as usize % parts.len()];
         let mut forgotten = Map::default();
         let made = {
             let mut part = part.lock().unwrap();
@@ -78,6 +78,49 @@ impl<V: Clone> Kept<V> {
         drop(forgotten);
         made.get_or_init(make).clone()
     }
+
+    /// The same, for what's asked for over and over (at every point of the
+    /// land, say): each thread has the `latest` it asked for at hand.
+    pub fn get_near(
+        &self,
+        latest: &'static LocalKey<Latest<V>>,
+        key: Key,
+        make: impl FnOnce() -> V,
+    ) -> V {
+        let slot = hash(key) as usize % LATEST;
+        let had = latest.with(|l| match &l.0.borrow()[slot] {
+            Some((k, v)) if *k == key => Some(v.clone()),
+            _ => None,
+        });
+        had.unwrap_or_else(|| {
+            let v = self.get(key, make);
+            latest.with(|l| l.0.borrow_mut()[slot] = Some((key, v.clone())));
+            v
+        })
+    }
+}
+
+/// What one thread asked for lately: see [`Kept::get_near`].
+pub struct Latest<V>(RefCell<[Option<(Key, V)>; LATEST]>);
+
+const LATEST: usize = 16;
+
+impl<V> Latest<V> {
+    pub const fn new() -> Self {
+        Self(RefCell::new([const { None }; LATEST]))
+    }
+}
+
+impl<V> Default for Latest<V> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn hash(key: Key) -> u64 {
+    let mut hash = Quick::default();
+    key.hash(&mut hash);
+    hash.finish()
 }
 
 #[cfg(test)]

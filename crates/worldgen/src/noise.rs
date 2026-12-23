@@ -183,23 +183,65 @@ fn cached_corners3(seed: u64, ix: i64, iy: i64, iz: i64) -> u32 {
 
 /// 3D gradient noise, roughly in −1..1, with a lattice period of 1.
 pub fn gradient3(seed: u64, x: f64, y: f64, z: f64) -> f64 {
-    let ((ix, x0), (iy, y0), (iz, z0)) = (floor(x), floor(y), floor(z));
-    let (fx, fy, fz) = (x - x0, y - y0, z - z0);
-    let g = cached_corners3(seed, ix, iy, iz);
-    let corner = |dx: i64, dy: i64, dz: i64| {
-        let k = dx | dy << 1 | dz << 2;
-        let (gx, gy, gz) = GRADIENTS3[(g >> (4 * k) & 15) as usize];
-        gx * (fx - dx as f64) + gy * (fy - dy as f64) + gz * (fz - dz as f64)
-    };
-    let (u, v, w) = (fade(fx), fade(fy), fade(fz));
-    let plane = |dz: i64| {
-        lerp(
-            lerp(corner(0, 0, dz), corner(1, 0, dz), u),
-            lerp(corner(0, 1, dz), corner(1, 1, dz), u),
-            v,
-        )
-    };
-    lerp(plane(0), plane(1), w)
+    Upright::new(seed, x, z).at(y)
+}
+
+/// [`gradient3`] up and down one line: what's asked for a cell at a time
+/// up a column, and hardly leaves the lattice's cell.
+#[derive(Clone, Copy, Debug)]
+pub struct Upright {
+    seed: u64,
+    ix: i64,
+    iz: i64,
+    fx: f64,
+    fz: f64,
+    u: f64,
+    w: f64,
+    /// The cell last asked in, and its corners.
+    iy: i64,
+    corners: u32,
+}
+
+impl Upright {
+    pub fn new(seed: u64, x: f64, z: f64) -> Self {
+        let ((ix, x0), (iz, z0)) = (floor(x), floor(z));
+        let (fx, fz) = (x - x0, z - z0);
+        Self {
+            seed,
+            ix,
+            iz,
+            fx,
+            fz,
+            u: fade(fx),
+            w: fade(fz),
+            iy: i64::MIN,
+            corners: 0,
+        }
+    }
+
+    pub fn at(&mut self, y: f64) -> f64 {
+        let (iy, y0) = floor(y);
+        let (fx, fy, fz) = (self.fx, y - y0, self.fz);
+        if iy != self.iy {
+            self.iy = iy;
+            self.corners = cached_corners3(self.seed, self.ix, iy, self.iz);
+        }
+        let g = self.corners;
+        let corner = |dx: i64, dy: i64, dz: i64| {
+            let k = dx | dy << 1 | dz << 2;
+            let (gx, gy, gz) = GRADIENTS3[(g >> (4 * k) & 15) as usize];
+            gx * (fx - dx as f64) + gy * (fy - dy as f64) + gz * (fz - dz as f64)
+        };
+        let v = fade(fy);
+        let plane = |dz: i64| {
+            lerp(
+                lerp(corner(0, 0, dz), corner(1, 0, dz), self.u),
+                lerp(corner(0, 1, dz), corner(1, 1, dz), self.u),
+                v,
+            )
+        };
+        lerp(plane(0), plane(1), self.w)
+    }
 }
 
 #[cfg(test)]
