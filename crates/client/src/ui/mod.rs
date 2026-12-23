@@ -1,6 +1,15 @@
-//! Flat rectangles over the frame, for menus (the inventory): panels,
+//! Flat rectangles over the frame, for the menus and panels in here: panels,
 //! cells, colour swatches and pixel-font text, all as filled rectangles in
 //! screen pixels.
+
+pub mod chat;
+pub mod clipboard;
+pub mod font;
+pub mod gizmo;
+pub mod inventory;
+pub mod menu;
+pub mod options;
+pub mod settings;
 
 use glam::Vec2;
 
@@ -79,12 +88,12 @@ fn glyphs(out: &mut Vec<UiRect>, at: Vec2, text: &str, px: f32, colour: [f32; 3]
             // Runs of lit pixels along the row, one rectangle each.
             let mut x = 0;
             while x < 5 {
-                if !crate::font::lit(c, x, y) {
+                if !crate::ui::font::lit(c, x, y) {
                     x += 1;
                     continue;
                 }
                 let start = x;
-                while x < 5 && crate::font::lit(c, x, y) {
+                while x < 5 && crate::ui::font::lit(c, x, y) {
                     x += 1;
                 }
                 let min = Vec2::new(left + start as f32 * px, at.y + (y + 1) as f32 * px);
@@ -117,7 +126,7 @@ impl UiPass {
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("ui"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/ui.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/ui.wgsl").into()),
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("ui"),

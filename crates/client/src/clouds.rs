@@ -237,7 +237,7 @@ async fn made(from: std::sync::mpsc::Receiver<Vec<u8>>) -> Vec<u8> {
     loop {
         match from.try_recv() {
             Ok(made) => return made,
-            Err(std::sync::mpsc::TryRecvError::Empty) => crate::webnet::sleep(4).await,
+            Err(std::sync::mpsc::TryRecvError::Empty) => crate::web::net::sleep(4).await,
             Err(err) => panic!("its thread sends it: {err}"),
         }
     }

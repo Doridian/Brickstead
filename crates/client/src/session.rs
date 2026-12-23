@@ -165,7 +165,7 @@ impl Session {
         let dir = crate::worlds::root().join(&world.id);
         let identity = Identity::load_or_create(&dir.join("server-key"))?;
         let access = Access::load(&dir)?;
-        let host = crate::profile::with(|p| p.name().to_string());
+        let host = crate::net::profile::with(|p| p.name().to_string());
         let status = ServerStatus {
             name: format!("{} ({host})", world.name),
             players: 1,
@@ -270,7 +270,7 @@ impl Session {
         // In the browser the server has a worker of its own.
         #[cfg(target_arch = "wasm32")]
         {
-            let mut s = Self::over(crate::webserver::start(&world.id, world.seed));
+            let mut s = Self::over(crate::web::server::start(&world.id, world.seed));
             s.is_own = true;
             s
         }
@@ -331,8 +331,8 @@ impl Session {
     /// once; the session ends, saying why, if the connection fails.
     #[cfg(target_arch = "wasm32")]
     pub fn connect(url: &str, key: Option<Key>, cert: Option<CertHash>) -> Self {
-        let known = crate::servers::known(url);
-        let end = crate::webnet::connect(url.to_owned(), key.or(known.0), cert.or(known.1));
+        let known = crate::net::servers::known(url);
+        let end = crate::web::net::connect(url.to_owned(), key.or(known.0), cert.or(known.1));
         end.send(ClientMsg::Hello {
             gen_version: GEN_VERSION,
             player: Default::default(),
@@ -349,15 +349,15 @@ impl Session {
         use superbrick_server::net;
         let target = net::Target {
             url: url.to_owned(),
-            key: key.or(crate::servers::known(url).0),
+            key: key.or(crate::net::servers::known(url).0),
             cert,
         };
-        if crate::profile::with(|p| p.is_stale())
-            && let Err(err) = crate::online::fetch_account_now()
+        if crate::net::profile::with(|p| p.is_stale())
+            && let Err(err) = crate::net::online::fetch_account_now()
         {
             log::warn!("couldn't refresh the account: {err}");
         }
-        let login = crate::profile::with(|p| net::Login {
+        let login = crate::net::profile::with(|p| net::Login {
             identity: p.identity.clone(),
             name: p.name().into(),
             master: p.master().map(Into::into),
@@ -374,7 +374,7 @@ impl Session {
                 tokio::time::timeout(Duration::from_secs(10), net::connect(&target, &login)).await
             })
             .map_err(|_| anyhow::anyhow!("no answer from {url}"))??;
-        crate::servers::remember(crate::servers::Saved::new(
+        crate::net::servers::remember(crate::net::servers::Saved::new(
             &superbrick_common::master::one_line(&joined.status.name, 48),
             url.trim_start_matches("https://"),
             Some(joined.server),
@@ -715,7 +715,6 @@ impl Session {
     }
 
     /// Wait for terrain to settle again before `is_loaded` (after an edit).
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn settle_again(&mut self) {
         self.idle_since = None;
     }
@@ -865,7 +864,7 @@ fn run(mut server: Server) -> (std::thread::JoinHandle<()>, std::sync::mpsc::Sen
 }
 
 /// Where singleplayer world `id` is saved: `saves/<id>` in the working
-/// directory, or `$SUPERBRICK_SAVES/<id>`. (In the browser see `websave`.)
+/// directory, or `$SUPERBRICK_SAVES/<id>`. (In the browser see `web/save.rs`.)
 #[cfg(not(target_arch = "wasm32"))]
 fn saves(id: &str) -> Option<Box<dyn superbrick_server::Saves>> {
     use superbrick_common::region::{FsBackend, RegionStore};
@@ -883,7 +882,7 @@ fn saves(id: &str) -> Option<Box<dyn superbrick_server::Saves>> {
 }
 
 /// This player's lasting id in their own worlds, made up the first time and
-/// kept (servers know players by their keys, `profile.rs`): natively
+/// kept (servers know players by their keys, `net/profile.rs`): natively
 /// in `player-id` in the saves folder, in the browser in local storage.
 fn player_id() -> superbrick_common::protocol::PlayerId {
     #[cfg(not(target_arch = "wasm32"))]
@@ -992,7 +991,7 @@ mod tests {
         assert_eq!(host.lan(), Some(None));
         let port = host.open_to_lan().unwrap();
         assert_eq!(host.lan(), Some(Some(port)));
-        let name = crate::profile::with(|p| p.name().to_string());
+        let name = crate::net::profile::with(|p| p.name().to_string());
 
         let rt = tokio::runtime::Runtime::new().unwrap();
         let target = net::Target {

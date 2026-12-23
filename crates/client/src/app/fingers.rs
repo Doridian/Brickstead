@@ -1,0 +1,188 @@
+//! Fingers on the screen: in a menu they're the mouse, else they play
+//! (`input/touch.rs`).
+
+use glam::Vec2;
+use superbrick_common::power::Input;
+use web_time::Instant;
+use winit::event::{ElementState, MouseButton, TouchPhase};
+use winit::keyboard::KeyCode;
+
+use super::App;
+use super::act::REPEAT_DELAY;
+use crate::input::touch::{self, Did, InMenu, Pad};
+
+/// How far a finger drags a list for each row it goes on (pixels drawn).
+pub(super) const ROW_DRAG: f32 = 30.0;
+
+impl App {
+    /// What fingers hold, on foot or driving.
+    pub(super) fn by_touch(&self, driving: bool) -> Input {
+        let size = self.renderer.as_ref().map(|r| r.size());
+        match size.filter(|_| self.touch.on) {
+            Some(size) if driving => self.touch.driving(size),
+            Some(size) => self.touch.input(size),
+            None => Default::default(),
+        }
+    }
+
+    /// A finger's put down, moved or lifted: in a menu it's the mouse, else
+    /// it plays (`input/touch.rs`). True if that quits the game.
+    pub(super) fn touched(&mut self, touch: winit::event::Touch) -> bool {
+        let at = self.on_screen(touch.location);
+        let Some(size) = self.renderer.as_ref().map(|r| r.size()) else {
+            return false;
+        };
+        self.touch.on = true;
+        let id = touch.id;
+        if self.menu.is_open() || self.inventory.is_open() || self.panel.is_some() {
+            let did = match touch.phase {
+                TouchPhase::Started => self.touch.menu_down(id, at),
+                TouchPhase::Moved => self.touch.menu_moved(id, at, size),
+                TouchPhase::Ended => self.touch.menu_up(id),
+                TouchPhase::Cancelled => match self.touch.menu_up(id) {
+                    InMenu::Nothing => InMenu::Nothing,
+                    _ => InMenu::Up,
+                },
+            };
+            return self.touched_menu(did, at, size);
+        }
+        let slots = self.builder.showing().len() + 1;
+        let did = match touch.phase {
+            TouchPhase::Started => self.touch.down(id, at, size, slots),
+            TouchPhase::Moved => self.touch.moved(id, at, size),
+            TouchPhase::Ended | TouchPhase::Cancelled => self.touch.up(id),
+        };
+        if !self.pointer_locked() {
+            // Not playing yet, but for this.
+            self.set_grab(true);
+        }
+        match did {
+            Did::Nothing => {}
+            Did::Look(left, up) => self.fly.sweep(&mut self.camera, left, up),
+            Did::Slot(k) => {
+                self.builder.select(k);
+                self.tick();
+            }
+            Did::Press(Pad::Break) => return self.mouse(true, MouseButton::Left),
+            Did::Release(Pad::Break) => return self.mouse(false, MouseButton::Left),
+            Did::Press(Pad::Place) => return self.mouse(true, MouseButton::Right),
+            Did::Release(Pad::Place) => return self.mouse(false, MouseButton::Right),
+            Did::Press(Pad::Use) => {
+                if self.session.riding().is_none() && self.aimed_construct().is_some() {
+                    if self.aimed_seat().is_some() {
+                        self.ride();
+                    } else {
+                        self.settle();
+                    }
+                } else {
+                    self.use_aimed();
+                }
+            }
+            // Held, it tips it over instead.
+            Did::Press(Pad::Turn) => self.turning = Some(Instant::now()),
+            Did::Release(Pad::Turn) => {
+                let long = |t: Instant| t.elapsed() > REPEAT_DELAY;
+                if self.turning.take().is_some_and(long) {
+                    self.builder.tip(self.tip_axis());
+                } else {
+                    self.builder.key(KeyCode::KeyR);
+                }
+                self.tick();
+            }
+            Did::Press(Pad::Fly) => {
+                self.fly.key(KeyCode::KeyF, ElementState::Pressed);
+                self.tick();
+            }
+            Did::Press(Pad::Undo) => self.undo(false),
+            // (As they're lifted: a browser only asks for text then.)
+            Did::Release(Pad::Bag) => self.set_inventory(true),
+            Did::Release(Pad::Chat) => {
+                let line = touch::ask("Say to everyone (or a /command)", "");
+                if let Some(line) = line.filter(|l| !l.trim().is_empty()) {
+                    self.say(line.trim().to_string());
+                }
+            }
+            Did::Release(Pad::Menu) => {
+                self.set_grab(false);
+                self.fly.release_all();
+                self.pause();
+            }
+            Did::Press(_) | Did::Release(_) => {}
+        }
+        false
+    }
+
+    /// The same in a menu or panel.
+    pub(super) fn touched_menu(&mut self, did: touch::InMenu, at: Vec2, size: Vec2) -> bool {
+        // Sliders go by where they're held.
+        let panel = self.panel.is_some();
+        match did {
+            InMenu::Nothing => {}
+            InMenu::Down => {
+                self.wheel = 0.0;
+                self.point(at);
+                if panel || (self.menu.is_open() && self.menu.on_slider()) {
+                    self.mouse(true, MouseButton::Left);
+                }
+            }
+            InMenu::Drag(by) => {
+                self.point(at);
+                if self.menu.is_open() {
+                    self.wheel += by.y / ROW_DRAG;
+                    let rows = self.wheel.trunc();
+                    self.wheel -= rows;
+                    if rows != 0.0 && !self.menu.is_sliding() {
+                        self.menu.scroll(rows);
+                    }
+                } else if self.inventory.is_open() {
+                    self.inventory.cursor = None;
+                    self.inventory.drag(-by.y);
+                }
+            }
+            InMenu::Up => {
+                self.mouse(false, MouseButton::Left);
+                self.menu.cursor = None;
+            }
+            InMenu::Tap if panel => {
+                self.mouse(false, MouseButton::Left);
+                let state = self.panel_brick().map(|b| b.state);
+                let on = (self.panel.as_ref().zip(state)).is_some_and(|(p, s)| p.holds(size, s));
+                if !on {
+                    self.open_panel(None);
+                }
+            }
+            InMenu::Tap if self.menu.is_open() => {
+                self.point(at);
+                if self.menu.is_sliding() {
+                    self.menu.release();
+                    return false;
+                }
+                let field = self.menu.on_field();
+                let quit = self.mouse(true, MouseButton::Left);
+                self.menu.release();
+                if let Some((what, now)) = field
+                    && let Some(text) = touch::ask(what, &now)
+                {
+                    self.menu.fill(&text);
+                }
+                if !self.menu.is_open() {
+                    touch::fill_screen();
+                }
+                self.menu.cursor = None;
+                return quit;
+            }
+            InMenu::Tap => {
+                let slots = self.builder.showing().len() + 1;
+                self.point(at);
+                if let Some(k) = touch::slot(size, slots, at) {
+                    self.builder.select(k);
+                } else if self.inventory.holds() {
+                    self.inventory_click();
+                } else {
+                    self.set_inventory(false);
+                }
+            }
+        }
+        false
+    }
+}

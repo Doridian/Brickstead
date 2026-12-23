@@ -1,12 +1,12 @@
 //! Playing by touch: a stick under the left thumb, buttons under the right
 //! one, and a drag anywhere else looks round. What fingers do comes out as a
 //! gamepad's stick and buttons do, so walking, flying and driving all go by
-//! it. Menus and panels take the first finger as the mouse (`app.rs`).
+//! it. Menus and panels take the first finger as the mouse (`app/fingers.rs`).
 
 use glam::Vec2;
 use superbrick_common::power::{Input, Key};
 
-use crate::inventory::Rect;
+use crate::ui::inventory::Rect;
 use crate::ui::{self, UiRect};
 
 /// What's on the screen to press.

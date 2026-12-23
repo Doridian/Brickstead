@@ -4,72 +4,46 @@
 //! in the browser, so one renderer serves both targets.
 
 mod airmap;
-#[cfg(any(target_arch = "wasm32", test))]
-mod alloc;
 mod animals;
 mod app;
 mod avatar;
 mod build;
 mod cables;
 mod camera;
-mod chat;
-mod clipboard;
 mod clouds;
 mod far_lights;
 mod flocks;
-mod font;
-mod gamepad;
 mod gi;
-
-mod gizmo;
 mod gpu_times;
-mod inventory;
+mod input;
 mod jobs;
 mod keep;
-mod keypanel;
-mod settings;
-
-mod keys;
-
 mod light;
 mod lod;
-mod menu;
 mod mesh;
-mod online;
-mod options;
+mod net;
 mod particles;
 mod peaks;
 mod physics;
 mod post;
 mod power;
 mod renderer;
-#[cfg(not(target_arch = "wasm32"))]
-mod report;
 mod session;
-use superbrick_common::sky;
-mod profile;
-mod servers;
 mod sky_gpu;
 mod sound;
 mod soundscape;
 mod storm;
 mod terrain;
+mod times;
 mod tools;
-mod touch;
 mod ui;
 mod water;
 mod weather;
-#[cfg(target_arch = "wasm32")]
-mod webnet;
-#[cfg(target_arch = "wasm32")]
-mod webpipes;
-#[cfg(target_arch = "wasm32")]
-mod websave;
-#[cfg(target_arch = "wasm32")]
-mod webserver;
-#[cfg(target_arch = "wasm32")]
-mod webthreads;
+#[cfg(any(target_arch = "wasm32", test))]
+mod web;
 mod worlds;
+
+use superbrick_common::sky;
 
 pub use app::run;
 
@@ -79,7 +53,7 @@ const RELEASE: Option<&str> = option_env!("SUPERBRICK_RELEASE");
 
 #[cfg(target_arch = "wasm32")]
 #[global_allocator]
-static ALLOCATOR: alloc::PerThread = alloc::PerThread;
+static ALLOCATOR: web::alloc::PerThread = web::alloc::PerThread;
 
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen::prelude::wasm_bindgen(start)]
@@ -90,7 +64,7 @@ pub async fn wasm_start() {
     }
     console_error_panic_hook::set_once();
     console_log::init_with_level(log::Level::Info).expect("failed to init logger");
-    webthreads::init();
+    web::threads::init();
     if let Err(err) = run() {
         log::error!("{err:?}");
     }

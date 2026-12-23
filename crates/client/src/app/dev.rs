@@ -1,0 +1,306 @@
+//! Dev aids (listed in the README): what a run is asked to do beforehand,
+//! by environment variables or, for some, the page's address, so the game
+//! can be looked at and measured without anyone playing.
+
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use glam::DVec3;
+use superbrick_common::power::Key;
+use web_time::Instant;
+use winit::event::{ElementState, MouseButton};
+use winit::keyboard::KeyCode;
+
+use super::App;
+use super::start::DEFAULT_SEED;
+use crate::worlds::{self, WorldInfo};
+
+/// How long a picture of the menus waits for the world behind them.
+const MENU_PICTURE: f64 = 8.0;
+
+/// The environment variable `name`; there are none in a browser.
+fn var<T: std::str::FromStr>(name: &str) -> Option<T> {
+    std::env::var(name).ok()?.trim().parse().ok()
+}
+
+/// What's asked for by `name`: `SUPERBRICK_<NAME>` natively, or in the
+/// page's address.
+pub(super) fn asked(name: &str) -> Option<String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    return std::env::var(format!("SUPERBRICK_{}", name.to_uppercase())).ok();
+    #[cfg(target_arch = "wasm32")]
+    web_sys::window()
+        .and_then(|w| w.location().search().ok())
+        .and_then(|s| web_sys::UrlSearchParams::new_with_str(&s).ok())
+        .and_then(|p| p.get(name))
+}
+
+/// What this run was asked to do.
+#[derive(Default)]
+pub(super) struct Dev {
+    /// The time of day it stays (`SUPERBRICK_DAY`: 0 midnight, 0.5 noon).
+    pub day: Option<f64>,
+    /// How much brighter than white HDR goes (`SUPERBRICK_HDR`).
+    pub hdr: Option<f32>,
+    /// Shortest time between frames (`SUPERBRICK_FPS`).
+    pub min_frame: Option<Duration>,
+    /// Save a picture here once the world has loaded, then quit
+    /// (`SUPERBRICK_SCREENSHOT`), or so many seconds in, loaded or not
+    /// (`SUPERBRICK_SCREENSHOT_AFTER`).
+    pub picture: Option<PathBuf>,
+    picture_after: Option<f64>,
+    /// Pictures of just the world.
+    pub no_ghost: bool,
+    pub no_hud: bool,
+    pub muted: bool,
+    /// Every animal there is, before the first camera (`SUPERBRICK_ZOO`).
+    zoo: Option<String>,
+    /// Birds pass over all the time (`SUPERBRICK_FLOCKS`).
+    pub flocks: bool,
+    /// The camera was put somewhere absolute (`SUPERBRICK_CAMERA="@..."`):
+    /// the spawn the server sends doesn't move it.
+    pub pinned: bool,
+    /// Building actions to go through once the world has loaded
+    /// (`SUPERBRICK_ACTIONS`), and till when they wait.
+    actions: VecDeque<String>,
+    wait_until: Option<Instant>,
+    /// Keys they hold, and till when.
+    pub keys: u64,
+    keys_until: Option<Instant>,
+}
+
+impl Dev {
+    pub fn read() -> Self {
+        let is_set = |name| std::env::var_os(name).is_some();
+        // Chat and names keep their case.
+        let action = |s: &str| match s.trim() {
+            s if s.contains('=') => s.to_string(),
+            s => s.to_uppercase(),
+        };
+        Self {
+            day: var("SUPERBRICK_DAY"),
+            hdr: var("SUPERBRICK_HDR"),
+            min_frame: var("SUPERBRICK_FPS")
+                .filter(|&f: &f64| f > 0.0)
+                .map(|f| Duration::from_secs_f64(1.0 / f)),
+            picture: std::env::var_os("SUPERBRICK_SCREENSHOT").map(Into::into),
+            picture_after: var("SUPERBRICK_SCREENSHOT_AFTER"),
+            no_ghost: is_set("SUPERBRICK_NO_GHOST"),
+            no_hud: is_set("SUPERBRICK_NO_HUD"),
+            muted: is_set("SUPERBRICK_MUTE") || is_set("SUPERBRICK_SCREENSHOT"),
+            zoo: std::env::var("SUPERBRICK_ZOO").ok(),
+            flocks: is_set("SUPERBRICK_FLOCKS"),
+            actions: std::env::var("SUPERBRICK_ACTIONS")
+                .map(|a| a.split(',').map(action).collect())
+                .unwrap_or_default(),
+            ..Self::default()
+        }
+    }
+
+    fn waiting(&self, now: Instant) -> bool {
+        self.wait_until.is_some_and(|t| now < t)
+    }
+}
+
+/// The inventory, closed; SUPERBRICK_INVENTORY=1 opens it (for
+/// screenshots), or =x,y opens it with the pointer at that pixel.
+pub(super) fn inventory() -> crate::ui::inventory::Inventory {
+    let mut inv = crate::ui::inventory::Inventory::default();
+    if let Ok(v) = std::env::var("SUPERBRICK_INVENTORY") {
+        inv.set_open(true);
+        let xy: Vec<f32> = v.split(',').filter_map(|n| n.trim().parse().ok()).collect();
+        if let [x, y] = xy[..] {
+            inv.cursor = Some(glam::Vec2::new(x, y));
+        }
+    }
+    inv
+}
+
+/// The world a dev run asks for at once (a seed, or any scripted
+/// screenshot), skipping the menu: the folder `seed-<n>`.
+pub(super) fn world() -> Option<WorldInfo> {
+    // A menu asked for is shown alone, but pausing is over a world.
+    let menu = asked("menu").filter(|m| m != "pause" && cfg!(not(target_arch = "wasm32")));
+    let picture = std::env::var_os("SUPERBRICK_SCREENSHOT").is_some();
+    if (asked("seed").is_none() && !picture) || menu.is_some() {
+        return None;
+    }
+    let seed = seed();
+    let id = format!("seed-{seed}");
+    #[cfg(not(target_arch = "wasm32"))]
+    let meta = std::fs::read_to_string(worlds::root().join(&id).join(worlds::META)).ok();
+    #[cfg(target_arch = "wasm32")]
+    let meta: Option<String> = None;
+    // (One that isn't saved yet has no name.)
+    let new = worlds::meta("", seed);
+    worlds::parse(&id, Some(meta.as_deref().unwrap_or(&new)))
+}
+
+/// The seed a dev run asks for.
+pub(super) fn seed() -> u64 {
+    match asked("seed").map(|s| s.trim().parse()) {
+        Some(Ok(seed)) => seed,
+        Some(Err(_)) => {
+            log::warn!("the seed must be a whole number: playing seed {DEFAULT_SEED}");
+            DEFAULT_SEED
+        }
+        None => DEFAULT_SEED,
+    }
+}
+
+impl App {
+    /// The next of the building actions asked for (P place, B break, M
+    /// pick, and so on: the README lists them), one a frame once the
+    /// world has loaded.
+    pub(super) fn dev_action(&mut self, now: Instant) {
+        if self.dev.keys_until.is_some_and(|t| now >= t) {
+            self.dev.keys = 0;
+            self.dev.keys_until = None;
+        }
+        if !self.session.is_loaded() || self.dev.waiting(now) {
+            return;
+        }
+        let Some(action) = self.dev.actions.pop_front() else {
+            return;
+        };
+        self.session.settle_again();
+        if let Some((what, with)) = action.split_once('=') {
+            return self.dev_action_with(what, with, now);
+        }
+        match action.as_str() {
+            "P" => self.click(MouseButton::Right),
+            "B" => self.click(MouseButton::Left),
+            "M" => self.click(MouseButton::Middle),
+            "LIE" => self.fly.lie(),
+            "USE" => self.fly.gear.toggle_button(false),
+            "USE2" => self.fly.gear.toggle_button(true),
+            "D" => self.debug = !self.debug,
+            "HDR" => {
+                self.menu_action(crate::ui::menu::Action::Hdr);
+            }
+            "F5" => self.view = self.view.next(),
+            "Z" => self.undo(false),
+            "Y" => self.undo(true),
+            "E" if self.aimed_animal.is_some() => self.greet(),
+            "E" => self.ride(),
+            // Use the key sensor at the crosshair: its settings.
+            "U" => {
+                let b = self.aimed_configurable();
+                if b.is_some() {
+                    self.open_panel(b);
+                }
+            }
+            "ESC" if self.panel.is_some() => self.open_panel(None),
+            "G" => self.settle(),
+            "C" => drop(self.builder.key(KeyCode::KeyC)),
+            "X" => drop(self.builder.key(KeyCode::KeyX)),
+            "TAB" => drop(self.builder.key(KeyCode::Tab)),
+            "R" => drop(self.builder.key(KeyCode::KeyR)),
+            "V" => self.builder.tip(self.tip_axis()),
+            "F" => drop(self.fly.key(KeyCode::KeyF, ElementState::Pressed)),
+            "W" => self.dev.wait_until = Some(now + Duration::from_millis(500)),
+            d if d.len() == 1 && d.as_bytes()[0].is_ascii_digit() => {
+                let code = [
+                    KeyCode::Digit1,
+                    KeyCode::Digit2,
+                    KeyCode::Digit3,
+                    KeyCode::Digit4,
+                    KeyCode::Digit5,
+                    KeyCode::Digit6,
+                    KeyCode::Digit7,
+                    KeyCode::Digit8,
+                    KeyCode::Digit9,
+                ];
+                let i = (d.as_bytes()[0] - b'1') as usize;
+                if let Some(&c) = code.get(i) {
+                    self.builder.key(c);
+                }
+            }
+            other => log::warn!("unknown action {other:?}"),
+        }
+    }
+
+    /// Those that say with what.
+    fn dev_action_with(&mut self, what: &str, with: &str, now: Instant) {
+        let key = |name: &str| Key::all().find(|k| k.name().eq_ignore_ascii_case(name));
+        match what {
+            "T" => self.say(with.to_string()),
+            // V=yaw;pitch: turn the camera (degrees).
+            "V" => {
+                let mut it = with.split(';').map(|v| v.trim().parse::<f32>());
+                if let (Some(Ok(yaw)), Some(Ok(pitch))) = (it.next(), it.next()) {
+                    self.camera.yaw = yaw.to_radians();
+                    self.camera.pitch = pitch.to_radians();
+                }
+            }
+            "TOOL" => {
+                let reg = self.session.terrain().map(|t| t.registry());
+                match reg.and_then(|r| r.by_name(with)) {
+                    Some(shape) => self.builder.set_shape(shape),
+                    None => log::warn!("no such tool"),
+                }
+            }
+            // The open settings panel's sliders, by step.
+            "M" => {
+                for (k, step) in with.split(';').enumerate() {
+                    if let Ok(step) = step.parse() {
+                        self.set_panel(|p, state| Some(p.slide(k, step, state)));
+                    }
+                }
+            }
+            // The key the open key sensor reads, and its level in percent.
+            "K" => match key(with) {
+                Some(k) => self.set_panel(|p, state| p.read_key(k, state)),
+                None => log::warn!("no key {with:?}"),
+            },
+            "L" => {
+                if let Ok(pct) = with.parse::<f32>() {
+                    let step = crate::ui::settings::level_step(pct / 100.0);
+                    self.set_panel(|p, state| Some(p.slide(0, step, state)));
+                }
+            }
+            // H=key;seconds: let go after that long (and wait).
+            "H" => {
+                let mut it = with.split(';');
+                self.dev.keys = key(it.next().unwrap_or_default()).map_or(0, |k| k.bit());
+                self.dev.keys_until = it
+                    .next()
+                    .and_then(|s| s.trim().parse::<f64>().ok())
+                    .map(|secs| now + Duration::from_secs_f64(secs));
+                self.dev.wait_until = self.dev.keys_until;
+            }
+            _ => log::warn!("unknown action {what:?}"),
+        }
+    }
+
+    /// Bring on the zoo: how they act, where, and from which kind to which
+    /// (0: all), leaning how much, as on a slope.
+    pub(super) fn show_zoo(&mut self) {
+        let Some(zoo) = self.dev.zoo.as_ref().filter(|_| self.animals.is_empty()) else {
+            return;
+        };
+        let mut n = zoo
+            .split(',')
+            .map(|v| v.trim().parse::<f64>().unwrap_or(0.0));
+        let mut next = || n.next().unwrap_or(0.0);
+        let (act, x, y, z) = (next(), next(), next(), next());
+        let kinds = match (next() as usize, next() as usize) {
+            (_, 0) => 0..usize::MAX,
+            (from, to) => from..to,
+        };
+        let lean = next();
+        self.animals
+            .zoo(DVec3::new(x, y, z), act as u8, kinds, lean);
+    }
+
+    /// Where to save the next frame as the picture asked for, once it's
+    /// time, to quit after it.
+    pub(super) fn dev_picture(&self, now: Instant) -> Option<PathBuf> {
+        let secs = (now - self.started).as_secs_f64();
+        let there = self.session.is_loaded() || (!self.session.is_playing() && secs > MENU_PICTURE);
+        let done = there && self.dev.actions.is_empty() && !self.dev.waiting(now);
+        let due = done || self.dev.picture_after.is_some_and(|s| secs > s);
+        self.dev.picture.clone().filter(|_| due)
+    }
+}

@@ -9,6 +9,7 @@ use wgpu::{SurfaceColorSpace, SurfaceColorSpaces, TextureFormat};
 /// What the scene is drawn in.
 pub const SCENE: TextureFormat = TextureFormat::Rgba16Float;
 /// What saved frames are in.
+#[cfg(not(target_arch = "wasm32"))]
 const SAVED: TextureFormat = TextureFormat::Rgba8UnormSrgb;
 /// Sizes the bloom is gathered at, each half the last.
 const SIZES: u32 = 6;
@@ -75,6 +76,7 @@ pub struct Post {
     tone: wgpu::RenderPipeline,
     shader: wgpu::ShaderModule,
     present: wgpu::RenderPipeline,
+    #[cfg(not(target_arch = "wasm32"))]
     save: wgpu::RenderPipeline,
     sized: AtSize,
     /// The surface without HDR (format and colour space), and with it, if
@@ -185,6 +187,7 @@ impl Post {
             down: make("fs_down", SCENE, false),
             up: make("fs_up", SCENE, true),
             tone: make("fs_tone", SCENE, false),
+            #[cfg(not(target_arch = "wasm32"))]
             save: make("fs_sdr", SAVED, false),
             present: make("fs_sdr", plain.0.add_srgb_suffix(), false),
             sized: AtSize::new(device, &layout, &sampler, &params, scene, shown),

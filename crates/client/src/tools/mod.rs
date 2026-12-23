@@ -345,7 +345,6 @@ impl Gear {
     }
 
     /// Dev aid: press a button that's up, or let go of it.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn toggle_button(&mut self, second: bool) {
         let down = if second { self.left } else { self.right };
         self.button(second, !down);

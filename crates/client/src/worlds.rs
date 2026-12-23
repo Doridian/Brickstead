@@ -249,7 +249,7 @@ mod store {
     }
 
     /// The server joined last (address, certificate hash), as kept before
-    /// there was a list of them (`servers.rs`).
+    /// there was a list of them (`net/servers.rs`).
     pub fn last_server() -> Option<(String, String)> {
         let text = std::fs::read_to_string(root().join("last-server.txt")).ok()?;
         let mut lines = text.lines();
@@ -464,7 +464,7 @@ export async function worlds_delete(id) {
     }
 
     /// The server joined last (address, certificate hash), as kept before
-    /// there was a list of them (`servers.rs`).
+    /// there was a list of them (`net/servers.rs`).
     pub fn last_server() -> Option<(String, String)> {
         let s = storage()?;
         let address = s.get_item("superbrick-server").ok()??;

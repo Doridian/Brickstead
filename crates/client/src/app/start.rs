@@ -1,0 +1,195 @@
+//! Starting: what to begin with, a world, a server or the menu.
+
+use std::collections::HashMap;
+
+use glam::DVec3;
+use superbrick_common::orientation::Dir;
+use superbrick_common::shape::ShapeRegistry;
+use web_time::Instant;
+use winit::event_loop::EventLoop;
+
+use super::aim::View;
+use super::dev::{self, Dev};
+use super::{App, TitleStats, UserEvent};
+use crate::build::Builder;
+use crate::camera::{Camera, FlyController};
+use crate::session::Session;
+use crate::ui::menu::{Menu, Screen};
+use crate::worlds::WorldInfo;
+
+/// The world a dev run plays unless it says which.
+pub(super) const DEFAULT_SEED: u64 = 1;
+
+pub fn run() -> anyhow::Result<()> {
+    let event_loop = EventLoop::<UserEvent>::with_user_event().build()?;
+    // Start where singleplayer would spawn; the camera moves by however far
+    // the server's spawn turns out to be from that, when it arrives.
+    let world = dev::world();
+    let seed = world.as_ref().map_or(DEFAULT_SEED, |w| w.seed);
+    let ground_y =
+        superbrick_worldgen::WorldGen::new(seed, &ShapeRegistry::builtin()).surface_height(0, 0);
+    let spawn = DVec3::new(
+        0.0,
+        (ground_y + superbrick_server::SPAWN_HEIGHT) as f64,
+        0.0,
+    );
+    let mut dev = Dev::read();
+    let camera = start_camera(spawn, &mut dev)?;
+    let session = start_session(world.as_ref())?;
+    let app = App {
+        audio: crate::sound::Audio::new(dev.muted),
+        menu: start_menu(session.is_playing()),
+        dev,
+        times: crate::times::Frames::new(),
+        #[cfg(not(target_arch = "wasm32"))]
+        report_note: None,
+        frame_due: None,
+        menu_drawn: false,
+        wheel: 0.0,
+        lost: false,
+        ripples: Default::default(),
+        wakes: Default::default(),
+        currents: Default::default(),
+        waded: None,
+        construct_ripples: Default::default(),
+        proxy: Some(event_loop.create_proxy()),
+        window: None,
+        renderer: None,
+        early: Vec::new(),
+        session,
+        spawn,
+        weather: crate::weather::WeatherState::new(seed),
+        started: Instant::now(),
+        title: TitleStats::default(),
+        camera,
+        fly: FlyController::default(),
+        kept_sent: None,
+        builder: Builder::new(&ShapeRegistry::builtin()),
+        history: crate::build::History::default(),
+        chat: crate::ui::chat::Chat::default(),
+        chat_drawn: false,
+        #[cfg(not(target_arch = "wasm32"))]
+        backdrop_since: Instant::now(),
+        #[cfg(not(target_arch = "wasm32"))]
+        fullscreen_set: None,
+        clipboard: Default::default(),
+        mods: Default::default(),
+        particles: Default::default(),
+        held: None,
+        touch: crate::input::touch::Touch::new(),
+        turning: None,
+        reach_said: None,
+        entered: None,
+        ride_yaw: None,
+        hotbar_shown: None,
+        inventory: dev::inventory(),
+        panel: None,
+        panel_drawn: false,
+        keys_held: Default::default(),
+        pads: crate::input::gamepad::Pads::new(),
+        pad_keys: 0,
+        figures: HashMap::new(),
+        animals: Default::default(),
+        flocks: Default::default(),
+        soundscape: Default::default(),
+        posts_in: 0.0,
+        tool_parts: 0,
+        tools_known: Vec::new(),
+        aimed_animal: None,
+        icons_shown: None,
+        driven: Default::default(),
+        debug: false,
+        view: View::First,
+
+        ghost: None,
+        ghost_cable: None,
+        cable_start: None,
+        ghost_tip: Dir::PosX,
+        gizmo_keys: Vec::new(),
+        last_frame: None,
+        grabbed: false,
+    };
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut app = app;
+        event_loop.run_app(&mut app)?;
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        use winit::platform::web::EventLoopExtWebSys;
+        event_loop.spawn_app(app);
+    }
+    Ok(())
+}
+
+/// The camera at `spawn`, or where SUPERBRICK_CAMERA="dx,dy,dz,yaw,pitch"
+/// puts it (units relative to spawn, degrees).
+fn start_camera(spawn: DVec3, dev: &mut Dev) -> anyhow::Result<Camera> {
+    let mut camera = Camera::new(spawn);
+    let Ok(spec) = std::env::var("SUPERBRICK_CAMERA") else {
+        return Ok(camera);
+    };
+    // "@x,y,z,yaw,pitch": absolute, as `/report` writes it, and kept there
+    // whatever spawn the server sends.
+    let spec = match spec.strip_prefix('@') {
+        Some(rest) => {
+            dev.pinned = true;
+            rest
+        }
+        None => &spec,
+    };
+    let v: Vec<f64> = spec
+        .split(',')
+        .map(|x| x.trim().parse())
+        .collect::<Result<_, _>>()?;
+    anyhow::ensure!(v.len() == 5, "SUPERBRICK_CAMERA needs 5 numbers");
+    let at = DVec3::new(v[0], v[1], v[2]);
+    camera.pos = if dev.pinned { at } else { spawn + at };
+    camera.yaw = (v[3] as f32).to_radians();
+    camera.pitch = (v[4] as f32).to_radians();
+    Ok(camera)
+}
+
+/// The server asked for (SUPERBRICK_CONNECT=https://host:port, with
+/// SUPERBRICK_CERT_HASH only if it has that certificate; in the browser
+/// ?connect=https://host:port&hash=<hex>), or else `world`, or nothing yet.
+#[cfg_attr(target_arch = "wasm32", expect(clippy::unnecessary_wraps))]
+fn start_session(world: Option<&WorldInfo>) -> anyhow::Result<Session> {
+    if let Some(url) = dev::asked("connect") {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let cert = dev::asked("cert_hash").map(|h| superbrick_server::net::parse_hash(&h));
+            return Session::connect(&url, None, cert.transpose()?);
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let hash = dev::asked("hash").and_then(|h| superbrick_common::auth::unhex(&h));
+            return Ok(Session::connect(&url, None, hash));
+        }
+    }
+    Ok(world.map_or_else(Session::idle, Session::singleplayer))
+}
+
+/// The main menu, unless we're playing already, or the one asked for with
+/// SUPERBRICK_MENU=main|worlds|servers|public|join|account|settings|pause
+/// (?menu= in the browser), for screenshots.
+fn start_menu(playing: bool) -> Menu {
+    let mut menu = if playing { Menu::closed() } else { Menu::new() };
+    if let Some(m) = dev::asked("menu") {
+        menu.show(match m.as_str() {
+            "worlds" => Screen::Worlds,
+            "servers" => Screen::Servers { public: false },
+            "public" => Screen::Servers { public: true },
+            "account" => Screen::account(),
+            "settings" => Screen::Settings(Box::new(Screen::Main)),
+            "join" => Screen::Join {
+                address: "example.org:4433".into(),
+                hash: String::new(),
+            },
+            "pause" => Screen::Pause,
+            _ => Screen::Main,
+        });
+    }
+    menu
+}

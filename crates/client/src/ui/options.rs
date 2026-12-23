@@ -122,7 +122,7 @@ impl Options {
         crate::keep::read_json::<Self>(FILE)
             // (Phones and tablets start out light.)
             .unwrap_or_else(|| Self {
-                light: crate::touch::first(),
+                light: crate::input::touch::first(),
                 ..Self::default()
             })
             .sane()

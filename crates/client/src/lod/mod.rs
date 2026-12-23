@@ -1,0 +1,248 @@
+//! Far terrain (§11): coarse stand-ins beyond the streamed area.
+//!
+//! A node at level *n* covers 2ⁿ⁻¹ × 2ⁿ⁻¹ section columns with a 32 × 32
+//! grid of cells 20·2ⁿ⁻¹ units wide. For now the terrain is a pure height
+//! field, so the client builds nodes itself from the generator's heights
+//! (§10.3): each cell is a box up to the plate-rounded height, meshed as
+//! merged tops and cliff sides in the ordinary quad format, in cell units.
+//! Player edits don't show in the distance yet.
+
+mod ground;
+mod hell;
+mod sky;
+
+use std::sync::atomic::{AtomicI32, Ordering};
+
+use glam::{DVec2, DVec3, IVec2, IVec3};
+use superbrick_common::lattice::SECTION_SIZE;
+use superbrick_common::layer::Layer;
+use superbrick_common::shape::Colour;
+use superbrick_worldgen::SEA_LEVEL;
+use superbrick_worldgen::WorldGen;
+use superbrick_worldgen::realms;
+use superbrick_worldgen::swell;
+
+use crate::mesh::{Quad, SectionMesh, pack_pos};
+
+/// Cells per node side.
+const CELLS: usize = 32;
+/// Cell width at level 1, in units (2 studs).
+const CELL: i64 = 20;
+/// The coarsest level; a node there covers 32 × 32 columns.
+pub const MAX_LEVEL: u8 = 6;
+/// Trees and rocks are drawn up to this level; beyond it they'd be under
+/// a pixel.
+const TREE_LEVEL: u8 = 3;
+/// A node is split while the camera is closer than this many node widths.
+const SPLIT: f64 = 4.0;
+/// Coarsest nodes are drawn out to this many node widths.
+const VIEW: f64 = 6.0;
+/// How many columns off there's full detail: as the server sends them, or
+/// fewer with light graphics.
+static REACH: AtomicI32 = AtomicI32::new(superbrick_server::STREAM_RADIUS);
+pub const LIGHT_REACH: i32 = 5;
+
+pub fn reach() -> i32 {
+    REACH.load(Ordering::Relaxed)
+}
+
+pub fn set_reach(columns: i32) {
+    REACH.store(columns, Ordering::Relaxed);
+}
+
+/// Distances from the camera (units) over which streamed sections give way
+/// to far terrain, dithered. With 7 columns sent, and the 3 × 3
+/// neighbourhood meshing needs, everything within 4.2 is meshed for a
+/// camera anywhere in its column (2.8 with 5), and a circle fits that area
+/// best, so full detail ends in a round, soft edge instead of a staircase
+/// of columns.
+pub fn fade() -> (f64, f64) {
+    fade_for(reach())
+}
+
+fn fade_for(reach: i32) -> (f64, f64) {
+    if reach > LIGHT_REACH {
+        (2350.0, 2680.0)
+    } else {
+        (1500.0, 1800.0)
+    }
+}
+
+/// Whether column `col` is near enough the camera, at `cam`, that far
+/// terrain doesn't show there: wholly within the start of the fade.
+pub fn hidden(col: IVec2, cam: DVec3) -> bool {
+    let from = col.as_dvec2() * SECTION_SIZE as f64 - DVec2::new(cam.x, cam.z);
+    let far = from.abs().max((from + SECTION_SIZE as f64).abs());
+    far.length() <= fade().0
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct LodKey {
+    pub layer: Layer,
+    pub level: u8,
+    /// Node coordinates: columns `x * span .. (x + 1) * span`.
+    pub x: i32,
+    pub z: i32,
+}
+
+impl LodKey {
+    /// Columns per side.
+    pub fn span(self) -> i32 {
+        1 << (self.level - 1)
+    }
+
+    /// Cell width in units.
+    pub fn cell(self) -> i64 {
+        CELL << (self.level - 1)
+    }
+
+    /// Minimum corner, in units (x, z).
+    fn origin(self) -> (i64, i64) {
+        let s = self.span() as i64 * SECTION_SIZE as i64;
+        (self.x as i64 * s, self.z as i64 * s)
+    }
+
+    fn children(self) -> [LodKey; 4] {
+        let (x, z, level) = (self.x * 2, self.z * 2, self.level - 1);
+        let layer = self.layer;
+        [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(dx, dz)| LodKey {
+            layer,
+            level,
+            x: x + dx,
+            z: z + dz,
+        })
+    }
+
+    /// Whether any of the same land is in both.
+    pub fn overlaps(self, other: LodKey) -> bool {
+        let (fine, coarse) = if self.level < other.level {
+            (self, other)
+        } else {
+            (other, self)
+        };
+        let up = coarse.level - fine.level;
+        self.layer == other.layer && (fine.x >> up, fine.z >> up) == (coarse.x, coarse.z)
+    }
+
+    /// Distance in columns from `p` (in columns) to the node's footprint.
+    pub fn distance_to(self, p: DVec2) -> f64 {
+        let s = self.span() as f64;
+        let lo = DVec2::new(self.x as f64, self.z as f64) * s;
+        let nearest = p.clamp(lo, lo + s);
+        p.distance(nearest)
+    }
+}
+
+/// A meshed node: draw `mesh` scaled by `scale` with its origin at `origin`.
+pub struct LodMesh {
+    pub origin: DVec3,
+    pub scale: f32,
+    pub mesh: SectionMesh,
+    /// Its lamps, for the night: where from the origin (units) and how
+    /// strong, negative for a fire (`Light` in lights.wgsl).
+    pub lights: Vec<[f32; 4]>,
+}
+
+/// In a quad's upper bits (`terrain.wgsl`): a piece of the sea's top, its
+/// corners' shares of the swell under it.
+const SEA_TOP: u32 = 1 << 12;
+
+fn is_water_top(q: &Quad) -> bool {
+    (q.size >> 20) & 7 == 2 && q.colour & 0xffff == superbrick_common::colour::WATER.0 as u32
+}
+
+impl LodMesh {
+    /// How many of the last quads are water's surface.
+    pub fn water_quads(&self) -> u32 {
+        let water = self.mesh.quads.iter().rev();
+        water.take_while(|q| is_water_top(q)).count() as u32
+    }
+}
+
+/// The nodes of `layer` to draw around `cam`: finer near it, coarser further
+/// out. Also where there's full detail, to stand in for it until it's here;
+/// nodes there are a column each.
+pub fn select(layer: Layer, cam: DVec3) -> Vec<LodKey> {
+    let p = DVec2::new(cam.x, cam.z) / SECTION_SIZE as f64;
+    // Full-detail columns are within this many columns of the camera.
+    let full_reach = reach() as f64 + 1.0;
+    let top = LodKey {
+        layer,
+        level: MAX_LEVEL,
+        x: 0,
+        z: 0,
+    }
+    .span() as f64;
+    let reach = (VIEW + 1.0) as i32;
+    let centre = (p / top).floor().as_ivec2();
+    let mut out = Vec::new();
+    let mut stack: Vec<LodKey> = Vec::new();
+    for z in -reach..=reach {
+        for x in -reach..=reach {
+            let key = LodKey {
+                layer,
+                level: MAX_LEVEL,
+                x: centre.x + x,
+                z: centre.y + z,
+            };
+            if key.distance_to(p) < VIEW * top {
+                stack.push(key);
+            }
+        }
+    }
+    while let Some(key) = stack.pop() {
+        let d = key.distance_to(p);
+        if layer == Layer::Hell && d * SECTION_SIZE as f64 > HELL_VIEW {
+            continue;
+        }
+        if key.level == 1 {
+            out.push(key);
+        } else if d < SPLIT * key.span() as f64 || d < full_reach {
+            stack.extend(key.children());
+        } else {
+            out.push(key);
+        }
+    }
+    out
+}
+
+/// How far off (units) the depths are drawn: past that there's nothing but
+/// haze, and under their roof no sky to see anything against.
+const HELL_VIEW: f64 = 52_000.0;
+
+/// Build a node: what's seen of `key` from afar.
+pub fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
+    match key.layer {
+        Layer::Sky => sky::mesh(wg, key),
+        Layer::Hell => hell::mesh(wg, key),
+        _ => ground::mesh(wg, key),
+    }
+}
+
+/// One face, of colour `colour`: which and how `u` and `v` lie is as in
+/// [`Quad`].
+fn put(quads: &mut Vec<Quad>, p: [i32; 3], u: i32, v: i32, face: u32, colour: u16) {
+    quads.push(Quad {
+        pos: pack_pos(p.map(|v| v.min(1023))),
+        size: u.min(1023) as u32 | (v.min(1023) as u32) << 10 | face << 20,
+        colour: colour as u32,
+    });
+}
+
+/// The six faces of a box from `a` to `b` (world units) in a node of
+/// `unit`-sized steps from `o`.
+fn cuboid(quads: &mut Vec<Quad>, o: DVec3, unit: i64, [a, b]: [DVec3; 2], c: Colour) {
+    let r = |v: DVec3| ((v - o) / unit as f64).round().as_ivec3();
+    let lo = r(a).clamp(IVec3::ZERO, IVec3::splat(1000));
+    let hi = r(b).max(lo + 1).min(IVec3::splat(1023));
+    let (p, s) = (lo, hi - lo);
+    put(quads, [p.x, hi.y, p.z], s.z, s.x, 2, c.0);
+    put(quads, [p.x, p.y, p.z], s.z, s.x, 3, c.0);
+    put(quads, [hi.x, p.y, p.z], s.y, s.z, 0, c.0);
+    put(quads, [p.x, p.y, p.z], s.y, s.z, 1, c.0);
+    put(quads, [p.x, p.y, hi.z], s.x, s.y, 4, c.0);
+    put(quads, [p.x, p.y, p.z], s.x, s.y, 5, c.0);
+}
+
+#[cfg(test)]
+mod tests;

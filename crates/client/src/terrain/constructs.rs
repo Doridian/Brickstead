@@ -1,0 +1,315 @@
+//! Loose constructs: their bricks as spawned and where they are now, meshed,
+//! aimed at and walked into.
+
+use super::*;
+
+/// A construct as the client knows it, for aiming at.
+pub(super) struct Loose {
+    pub world: World,
+    /// Its light pipes and fibres lit (§5.3), and how many gauge segments
+    /// its batteries show (§5.2), as the server says.
+    pub lit: Map<I64Vec3, i8>,
+    pub levels: Map<I64Vec3, u8>,
+    /// How its logic parts look (those not here: at rest).
+    pub looks: Map<I64Vec3, u32>,
+    /// Its belts' ends: pulleys they join turn together.
+    pub belts: Vec<(I64Vec3, I64Vec3)>,
+    /// What it's tied up with.
+    pub ropes: Vec<Mooring>,
+    pub centre: glam::DVec3,
+    pub offset: glam::DVec3,
+    pub rot: glam::DQuat,
+}
+
+impl Terrain {
+    /// Construct `id`, just come loose, of `bricks` and `cables`.
+    pub(super) fn spawn(
+        &mut self,
+        id: u32,
+        bricks: Vec<WireBrick>,
+        centre: [i64; 3],
+        cables: Vec<Cable>,
+        emit: &mut impl FnMut(TerrainEvent),
+    ) {
+        let reg = &self.ctx.reg;
+        let mut world = World::new();
+        let all: Vec<_> = bricks.iter().filter_map(|w| w.brick(reg)).collect();
+        for &b in &all {
+            let _ = world.place(reg, b);
+        }
+        // Its cables, drawn with it.
+        for c in &cables {
+            world.add_cable(c);
+        }
+        let centre = glam::I64Vec3::from_array(centre).as_dvec3();
+        self.constructs.insert(
+            id,
+            Loose {
+                world,
+                lit: Map::default(),
+                levels: Map::default(),
+                looks: Map::default(),
+                belts: cables
+                    .iter()
+                    .filter(|c| c.kind() == superbrick_common::cable::CableKind::Belt)
+                    .map(|c| (c.a(), c.b()))
+                    .collect(),
+                ropes: Vec::new(),
+                centre,
+                offset: glam::DVec3::ZERO,
+                rot: glam::DQuat::IDENTITY,
+            },
+        );
+        // Shown once the sections it came out of are meshed without
+        // it.
+        let around = all.iter().fold(None, |b: Option<WorldBox>, x| {
+            let p = WorldBox {
+                min: x.pos,
+                max: x.pos + 1,
+            };
+            Some(b.map_or(p, |b| WorldBox {
+                min: b.min.min(p.min),
+                max: b.max.max(p.max),
+            }))
+        });
+        self.hold(id, around, 0.0);
+        self.mesh_construct(id, emit);
+    }
+
+    /// Construct `id` is no more: its bricks went into the world at `landed`, if
+    /// anywhere.
+    pub(super) fn gone(
+        &mut self,
+        id: u32,
+        landed: Option<(DVec3, [f32; 4])>,
+        emit: &mut impl FnMut(TerrainEvent),
+    ) {
+        // Where its bricks went: glide there, and go once their
+        // sections are meshed with them in.
+        let landed = landed.map(|(o, r)| (o, glam::Quat::from_array(r).normalize().as_dquat()));
+        let around = self.constructs.get(&id).and_then(|c| {
+            let (offset, rot) = landed.unwrap_or((c.offset, c.rot));
+            let mut b: Option<WorldBox> = None;
+            for (pos, section) in c.world.sections() {
+                for (_, brick) in section.iter() {
+                    let p = pos.origin() + brick.pos.get().as_i64vec3();
+                    let at = c.centre + offset + rot * (p.as_dvec3() - c.centre);
+                    let at = at.round().as_i64vec3();
+                    let me = WorldBox {
+                        min: at,
+                        max: at + 1,
+                    };
+                    b = Some(b.map_or(me, |b| WorldBox {
+                        min: b.min.min(me.min),
+                        max: b.max.max(me.max),
+                    }));
+                }
+            }
+            b
+        });
+        self.constructs.remove(&id);
+        if let Some((offset, rot)) = landed {
+            self.out(TerrainEvent::ConstructSettle(id, offset, rot), emit);
+        }
+        self.hold(
+            id,
+            around,
+            if landed.is_some() { SETTLE_GLIDE } else { 0.0 },
+        );
+        self.out(TerrainEvent::ConstructGone(id), emit);
+    }
+
+    /// Mesh construct `id` as it's drawn now (its pipes and fibres lit and
+    /// its batteries as full as the server says; full, new, if it hasn't)
+    /// and hand it over.
+    pub(super) fn mesh_construct(&mut self, id: u32, emit: &mut impl FnMut(TerrainEvent)) {
+        let Some(c) = self.constructs.get(&id) else {
+            return;
+        };
+        let reg = &self.ctx.reg;
+        let full = superbrick_common::power::GAUGE;
+        let said = crate::power::Said {
+            roles: self.power.roles(),
+            lamp: &|_| true,
+            pipes: &c.lit,
+            level: &|p| Some(c.levels.get(&p).copied().unwrap_or(full)),
+            look: &|p| c.looks.get(&p).copied(),
+        };
+        let mut drawn = World::new();
+        for (pos, _) in c.world.sections() {
+            let section = c.world.section_arc(pos).expect("listed");
+            let section = said.recolour(reg, pos, section);
+            drawn.insert_section(pos, section);
+        }
+        let sections: Vec<SectionPos> = drawn.sections().map(|(pos, _)| pos).collect();
+        let meshes = sections
+            .iter()
+            .map(|&pos| (pos, crate::mesh::mesh_section_with(reg, &drawn, pos, true)))
+            .collect();
+        // Its propellers, and how fast its motors would turn them
+        // (as the server reckons a vehicle's).
+        let all: Vec<_> = sections
+            .iter()
+            .filter_map(|&pos| c.world.section(pos).map(|s| (pos, s)))
+            .flat_map(|(pos, s)| {
+                s.iter().map(move |(_, b)| superbrick_common::world::Brick {
+                    kind: b.kind,
+                    pos: pos.origin() + b.pos.get().as_i64vec3(),
+                    orient: b.orient,
+                    flags: b.flags,
+                    state: b.state,
+                })
+            })
+            .collect();
+        let props = superbrick_common::kinetic::propellers(reg, &all);
+        // Which train each turning part turns in, and how fast against
+        // its first part: gears and axles turn with the wheels they're
+        // geared to.
+        let parts: Vec<(I64Vec3, superbrick_common::kinetic::Turning)> = all
+            .iter()
+            .filter_map(|b| superbrick_common::kinetic::turning(reg, b).map(|t| (b.pos, t)))
+            .collect();
+        let only: Vec<_> = parts.iter().map(|p| p.1).collect();
+        let trains: Map<I64Vec3, (I64Vec3, f32)> =
+            superbrick_common::kinetic::train_ratios(&only, &c.belts)
+                .into_iter()
+                .zip(&parts)
+                .map(|((root, ratio), (at, _))| (*at, (parts[root].0, ratio)))
+                .collect();
+        let turners = sections
+            .iter()
+            .flat_map(|&pos| crate::mesh::turning(reg, &drawn, pos))
+            .map(|mut t| {
+                // Its ratio about its own (drawn) axis, not the world's.
+                let sign = (t.axis.x + t.axis.y + t.axis.z).signum() as f32;
+                t.train = trains.get(&t.at).map(|&(root, r)| (root, r * sign));
+                t.spin = props
+                    .iter()
+                    .find(|p| {
+                        let d = p.centre - t.pivot;
+                        d.cross(t.axis).length() < 0.5 && d.length() <= 20.0
+                    })
+                    .filter(|p| p.speed != 0.0)
+                    .map(|p| p.speed);
+                t
+            })
+            .collect();
+        let event = TerrainEvent::Construct(id, c.centre, meshes, turners);
+        match self.holds.iter().rposition(|h| h.ids.contains(&id)) {
+            Some(i) => self.holds[i].after.push(event),
+            None => emit(event),
+        }
+    }
+
+    /// The nearest construct brick along a ray, within `max`: the
+    /// construct's id, the brick (where it was as spawned) and the
+    /// distance.
+    pub fn raycast_constructs(
+        &self,
+        origin: glam::DVec3,
+        dir: glam::DVec3,
+        max: f64,
+    ) -> Option<(u32, Brick, f64)> {
+        let mut best: Option<(u32, Brick, f64)> = None;
+        for (&id, c) in &self.constructs {
+            let back = c.rot.inverse();
+            let o = c.centre + back * (origin - c.centre - c.offset);
+            let reach = best.map_or(max, |b| b.2);
+            if let Some(hit) = c.world.raycast(&self.ctx.reg, o, back * dir, reach)
+                && let Some(brick) = c.world.get(hit.brick)
+            {
+                best = Some((id, brick, hit.t));
+            }
+        }
+        best
+    }
+
+    /// The nearest rope a construct's tied up with along a ray, within
+    /// `max`: the construct's id, the rope and the distance.
+    pub fn raycast_moorings(&self, eye: DVec3, dir: DVec3, max: f64) -> Option<(u32, Cable, f64)> {
+        let mut best: Option<(u32, Cable, f64)> = None;
+        for (&id, c) in &self.constructs {
+            for m in &c.ropes {
+                let a = m.rope.a().as_dvec3();
+                let b = c.centre + c.offset + c.rot * (m.rope.b().as_dvec3() - c.centre);
+                let pts = m.hangs(Vec3::ZERO, (b - a).as_vec3());
+                let reach = m.rope.kind().radius() as f64 + 2.0;
+                let max = best.map_or(max, |b| b.2);
+                if let Some(t) = crate::cables::along(&pts, eye - a, dir, reach, max) {
+                    best = Some((id, m.rope, t));
+                }
+            }
+        }
+        best
+    }
+
+    /// Construct `id` is drawn at `offset`, turned by `rot`: on its way to
+    /// where the server last had it, and that's where it's to be walked into
+    /// and aimed at.
+    pub fn drawn_at(&mut self, id: u32, offset: DVec3, rot: glam::DQuat) {
+        if let Some(c) = self.constructs.get_mut(&id) {
+            (c.offset, c.rot) = (offset, rot);
+        }
+    }
+
+    /// Where a point of construct `id` is now, given as it was built, and
+    /// how the construct's turned.
+    pub fn on_construct(&self, id: u32, p: DVec3) -> Option<(DVec3, glam::DQuat)> {
+        let c = self.constructs.get(&id)?;
+        Some((c.centre + c.offset + c.rot * (p - c.centre), c.rot))
+    }
+
+    /// What point of construct `id`, as it was built, is at `at` now.
+    pub fn of_construct(&self, id: u32, at: DVec3) -> Option<DVec3> {
+        let c = self.constructs.get(&id)?;
+        Some(c.centre + c.rot.inverse() * (at - c.centre - c.offset))
+    }
+
+    /// The bricks of loose constructs meeting `min..max`, each box as the
+    /// world box around it as the construct lies now (a turned brick's
+    /// box is a little bigger than it), with its construct.
+    pub fn construct_boxes(&self, min: DVec3, max: DVec3, mut f: impl FnMut(u32, DVec3, DVec3)) {
+        let reg = &self.ctx.reg;
+        let around = |points: &mut dyn Iterator<Item = DVec3>| {
+            points.fold((DVec3::MAX, DVec3::MIN), |(lo, hi), p| {
+                (lo.min(p), hi.max(p))
+            })
+        };
+        let corners = |lo: DVec3, hi: DVec3| {
+            (0..8).map(move |k| {
+                DVec3::new(
+                    if k & 1 == 0 { lo.x } else { hi.x },
+                    if k & 2 == 0 { lo.y } else { hi.y },
+                    if k & 4 == 0 { lo.z } else { hi.z },
+                )
+            })
+        };
+        for (&id, c) in &self.constructs {
+            let back = c.rot.inverse();
+            let (lo, hi) =
+                around(&mut corners(min, max).map(|p| c.centre + back * (p - c.centre - c.offset)));
+            let region = WorldBox {
+                min: lo.floor().as_i64vec3() - I64Vec3::ONE,
+                max: hi.ceil().as_i64vec3() + I64Vec3::ONE,
+            };
+            c.world.query(reg, region, |_, b| {
+                if superbrick_common::colour::is_water(b.kind.colour) {
+                    return;
+                }
+                let Some(shape) = reg.get(b.kind.shape).filter(|s| !s.is_soft()) else {
+                    return;
+                };
+                for bx in shape.placed_boxes(b.orient) {
+                    let w = bx.to_world(b.pos);
+                    let (wlo, whi) = around(
+                        &mut corners(w.min.as_dvec3(), w.max.as_dvec3())
+                            .map(|p| c.centre + c.offset + c.rot * (p - c.centre)),
+                    );
+                    if wlo.cmplt(max).all() && min.cmplt(whi).all() {
+                        f(id, wlo, whi);
+                    }
+                }
+            });
+        }
+    }
+}

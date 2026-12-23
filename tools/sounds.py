@@ -212,7 +212,7 @@ def encode(name, loop):
         gain = min(0.1 * 32768 / rms, 0.95 * 32768 / peak)
         filters, channels, rate, quality = f"volume={gain}", 2, 32000, 0
         # Vorbis is rough at a file's ends, so there's a bit more of the round
-        # at each, which the game cuts off (`SPARE` in sound.rs).
+        # at each, which the game cuts off (`SPARE` in sound/unpack.rs).
         spare = 2 * SPARE * RATE // rate
         samples = both[-spare:] + both + both[:spare]
     else:
