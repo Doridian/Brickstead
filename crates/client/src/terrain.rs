@@ -1914,34 +1914,72 @@ mod tests {
     use web_time::Instant;
 
     use super::*;
-    use crate::mesh::mesh_section;
 
-    /// Meshing cost and output size on real worldgen terrain. Run with
-    /// `cargo test --release -p superbrick-client -- --ignored --nocapture`.
+    /// What each kind of job costs, on one thread, round the start of a few
+    /// worlds. Run with `cargo test --release -p superbrick-client --
+    /// --ignored --nocapture job_costs`.
     #[test]
     #[ignore]
-    fn mesh_stats() {
-        let ctx = jobs::context(1);
-        let (lo, hi) = ctx.wg.column_bounds(0, 0);
-        let mut world = World::new();
-        for y in lo..=hi {
-            for n in neighbourhood(SectionPos(IVec3::new(0, y, 0))) {
-                if world.section(n).is_none() {
-                    world.insert_section(n, ctx.wg.generate(&ctx.reg, n));
+    fn job_costs() {
+        const ROUND: i32 = 2;
+        for seed in [1, 55] {
+            let ctx = jobs::context(seed);
+            let mut t = Terrain::with_context(ctx.clone());
+            let round = |r: i32| (-r..=r).flat_map(move |z| (-r..=r).map(move |x| (x, z)));
+            let took = |start: Instant, n: usize| {
+                let all = start.elapsed().as_secs_f64() * 1000.0;
+                format!("{n} in {all:.0} ms, {:.3} each", all / n.max(1) as f64)
+            };
+            let start = Instant::now();
+            for (x, z) in round(ROUND + 1) {
+                let (lo, hi) = ctx.wg.column_bounds(x, z);
+                t.columns
+                    .insert(column(SectionPos(IVec3::new(x, hi, z))), hi);
+                for y in lo..=hi {
+                    let pos = SectionPos(IVec3::new(x, y, z));
+                    let section = ctx.wg.generate(&ctx.reg, pos);
+                    let roof = light::roof(&ctx.reg, &section);
+                    t.roofs.insert(pos, roof);
+                    t.world.insert_section(pos, section);
                 }
             }
-        }
-        for y in lo..=hi {
-            let pos = SectionPos(IVec3::new(0, y, 0));
-            let bricks = world.section(pos).map_or(0, |s| s.len());
-            let start = Instant::now();
-            let mesh = mesh_section(&ctx.reg, &world, pos);
-            println!(
-                "section y={y}: {bricks} bricks -> {} quads, {} studs in {:?}",
-                mesh.quads.len(),
-                mesh.studs.len(),
-                start.elapsed()
-            );
+            println!("seed {seed}\n  generate {}", took(start, t.roofs.len()));
+            let near = |p: &SectionPos| p.0.x.abs().max(p.0.z.abs()) <= ROUND;
+            let all: Vec<_> = (t.world.sections().map(|(p, _)| p)).filter(near).collect();
+            // (The best of a few goes: others may be busy too.)
+            let best = |what: &str, go: &mut dyn FnMut()| {
+                let took = (0..7).map(|_| {
+                    let start = Instant::now();
+                    go();
+                    start.elapsed().as_secs_f64() * 1000.0
+                });
+                let ms = took.fold(f64::MAX, f64::min) / all.len() as f64;
+                println!("  {what} {} in {ms:.2} ms each", all.len());
+            };
+            let mut size = [0; 2];
+            best("mesh", &mut || {
+                size = [0; 2];
+                for &p in &all {
+                    let m = crate::mesh::mesh_section_with(&ctx.reg, &t.world, p, true);
+                    size[0] += m.quads.len();
+                    size[1] += m.studs.len();
+                }
+            });
+            println!("    {} quads, {} studs", size[0], size[1]);
+            best("light", &mut || {
+                for &p in &all {
+                    let roofs = t.roofs_over(p);
+                    std::hint::black_box(light::light(&ctx.reg, &t.world, p, &roofs));
+                }
+            });
+            for level in 1..=lod::MAX_LEVEL {
+                let start = Instant::now();
+                for (x, z) in round(2) {
+                    let layer = Layer::Ground;
+                    std::hint::black_box(lod::mesh(&ctx.wg, LodKey { layer, level, x, z }));
+                }
+                println!("  lod {level}: {}", took(start, 25));
+            }
         }
     }
 
