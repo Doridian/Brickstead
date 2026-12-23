@@ -874,12 +874,11 @@ fn run(mut server: Server) -> (std::thread::JoinHandle<()>, std::sync::mpsc::Sen
 /// directory, or `$SUPERBRICK_SAVES/<id>`. (In the browser see `web/save.rs`.)
 #[cfg(not(target_arch = "wasm32"))]
 fn saves(id: &str) -> Option<Box<dyn superbrick_server::Saves>> {
-    use superbrick_common::region::{FsBackend, RegionStore};
     let dir = crate::worlds::root().join(id);
-    match FsBackend::new(&dir) {
-        Ok(b) => {
+    match superbrick_server::behind::Behind::open(&dir) {
+        Ok(saves) => {
             log::info!("saving to {}", dir.display());
-            Some(Box::new(RegionStore::new(b)))
+            Some(Box::new(saves))
         }
         Err(err) => {
             log::error!("can't save to {}: {err}", dir.display());

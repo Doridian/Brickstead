@@ -282,6 +282,7 @@ Servers announce themselves with mDNS service discovery (`_superbrick._udp`, nat
 ### 8.1 What gets saved
 
 - Only sections that were changed are saved, whole. Those left as generated aren't: they're generated again. So a new generator changes all the land nobody has touched, also in older worlds, and what was built stays as it was, with the ground of its own section, which can show seams round it. Each section records its `gen_version`.
+- Files are written by a thread of its own (`server/src/behind.rs`), as having a busy disk confirm a write took up to 800 ms of a tick. What's on its way is read from memory; reading another section while sections are being written still waits for that.
 - Constructs are saved in their own file by construct ID, since they move between regions. Players are saved separately.
 - Each singleplayer world is a folder of these files, plus `world.txt` holding its name and seed. The client's menu lists, copies, renames and deletes the folders (natively under `saves`, in the browser in OPFS); a dedicated server is given its folder.
 - A saved section that can't be read is put aside in that folder (`unreadable.x.y.z.bin`) before the generator's takes its place, so nothing is lost for good.

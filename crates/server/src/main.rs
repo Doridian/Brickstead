@@ -22,8 +22,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
 use superbrick_common::auth::{self, Accept, ServerStatus};
-use superbrick_common::region::{FsBackend, RegionStore};
 use superbrick_server::access::Access;
+use superbrick_server::behind::Behind;
 use superbrick_server::config::Config;
 use superbrick_server::listing::{self, Listed};
 use superbrick_server::net::{self, ConnectRequest, Door, Listener};
@@ -159,9 +159,7 @@ fn main() -> anyhow::Result<()> {
     let identity = auth::Identity::load_or_create(&world.join("server-key"))
         .context("reading the server's key")?;
     let key = identity.public();
-    let saves = RegionStore::new(
-        FsBackend::new(&world).with_context(|| format!("opening {}", world.display()))?,
-    );
+    let saves = Behind::open(&world).with_context(|| format!("opening {}", world.display()))?;
     let mut server = Server::new(seed, Some(Box::new(saves)));
     server.access = access;
     server.work_ahead();

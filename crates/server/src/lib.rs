@@ -23,6 +23,8 @@ use superbrick_worldgen::WorldGen;
 pub mod access;
 mod admin;
 mod ahead;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod behind;
 mod berths;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod config;
