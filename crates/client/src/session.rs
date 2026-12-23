@@ -13,6 +13,10 @@ use superbrick_common::protocol::{
     ClientEnd, ClientMsg, Disconnected, EditOp, Holding, Kept, PlayerState, Posture, Ride,
     ServerMsg, WireBrick,
 };
+use superbrick_common::rules::Rules;
+use superbrick_common::shape::{BrickKind, ShapeId};
+use superbrick_common::survival::bag::Bag;
+use superbrick_common::survival::health::{self, Harm};
 #[cfg(not(target_arch = "wasm32"))]
 use superbrick_server::Server;
 use superbrick_worldgen::GEN_VERSION;
@@ -102,6 +106,16 @@ pub struct Session {
     animals_known: superbrick_common::fauna::Known,
     /// How an animal's just shoved us, till it's taken.
     shove: Option<DVec3>,
+    /// The world's rules, and in survival what we carry, how many half
+    /// hearts we have, and what's hurt us, till it's taken.
+    rules: Rules,
+    bag: Bag,
+    halves: u8,
+    harms: Vec<Harm>,
+    /// Where the server's put us, till it's taken.
+    put: Option<DVec3>,
+    /// Bags lying about where somebody died.
+    dropped: Vec<DVec3>,
     /// The vehicle we're driving, if any.
     riding: Option<Ride>,
     /// The world's seed, once joined.
@@ -260,6 +274,12 @@ impl Session {
             animals: Vec::new(),
             animals_known: Default::default(),
             shove: None,
+            rules: Rules::default(),
+            bag: Bag::default(),
+            halves: health::MOST,
+            harms: Vec::new(),
+            put: None,
+            dropped: Vec::new(),
             riding: None,
             seed: None,
             place: String::new(),
@@ -273,7 +293,7 @@ impl Session {
         // In the browser the server has a worker of its own.
         #[cfg(target_arch = "wasm32")]
         {
-            let mut s = Self::over(crate::web::server::start(&world.id, world.seed));
+            let mut s = Self::over(crate::web::server::start(world));
             s.place = format!("\"{}\"", world.name);
             s.is_own = true;
             s
@@ -286,6 +306,9 @@ impl Session {
     fn hosting(world: &crate::worlds::WorldInfo) -> Self {
         let seed = world.seed;
         let mut server = Server::new(seed, saves(&world.id));
+        if let Some(mode) = world.mode {
+            server.made_with(Rules::new(mode));
+        }
         server.work_ahead();
         // Dev aid: SUPERBRICK_DAY sets the time the world runs at too, for
         // solar power and daylight sensors (the app holds the sky there).
@@ -520,8 +543,14 @@ impl Session {
                     self.waves.extend(pushes);
                 }
                 ServerMsg::Day(day) => self.day = Some((day, Instant::now())),
-                // (Until there's survival to play, the server minds them alone.)
-                ServerMsg::Rules(_) => {}
+                ServerMsg::Rules(rules) => self.rules = rules,
+                ServerMsg::Bag(bag) => self.bag = bag,
+                ServerMsg::Health(halves, harm) => {
+                    self.halves = halves;
+                    self.harms.extend(harm);
+                }
+                ServerMsg::Place(at) => self.put = Some(at),
+                ServerMsg::Dropped(all) => self.dropped = all,
                 ServerMsg::Weather { secs, forced } => {
                     self.weather = Some((secs, forced, Instant::now()));
                 }
@@ -600,6 +629,69 @@ impl Session {
         self.shove.take()
     }
 
+    pub fn rules(&self) -> &Rules {
+        &self.rules
+    }
+
+    /// Whether it's survival we're playing.
+    pub fn survival(&self) -> bool {
+        self.is_playing() && self.terrain.is_some() && self.rules.survival()
+    }
+
+    /// What we carry.
+    pub fn bag(&self) -> &Bag {
+        &self.bag
+    }
+
+    /// Take out what a piece takes, before the server says so.
+    pub fn spend(&mut self, kind: BrickKind) {
+        if let Some(t) = &self.terrain {
+            self.bag.spend(t.registry(), kind);
+        }
+    }
+
+    /// How many half hearts we have left.
+    pub fn halves(&self) -> u8 {
+        self.halves
+    }
+
+    pub fn take_harms(&mut self) -> Vec<Harm> {
+        std::mem::take(&mut self.harms)
+    }
+
+    /// Where the server's put us, if it has since last asked.
+    pub fn take_put(&mut self) -> Option<DVec3> {
+        self.put.take()
+    }
+
+    pub fn dropped(&self) -> &[DVec3] {
+        &self.dropped
+    }
+
+    /// We start on a brick, or stop.
+    pub fn mine(&self, brick: Option<WireBrick>) {
+        self.send(ClientMsg::Mine(brick));
+    }
+
+    /// We've come to harm, by half hearts.
+    pub fn hurt(&self, harm: Harm, halves: u8) {
+        self.send(ClientMsg::Hurt(harm, halves));
+    }
+
+    /// Get up, having died.
+    pub fn rise(&self) {
+        self.send(ClientMsg::Rise);
+    }
+
+    /// Make a part to hold.
+    pub fn make(&self, shape: ShapeId) {
+        self.send(ClientMsg::Make(shape.0));
+    }
+
+    pub fn hit(&self, player: u32) {
+        self.send(ClientMsg::Hit(player));
+    }
+
     /// What the server's said of the animals since last asked.
     pub fn take_animals(&mut self) -> Vec<AnimalNews> {
         std::mem::take(&mut self.animals)
@@ -628,11 +720,11 @@ impl Session {
 
     /// Change the world: shown at once, then confirmed or undone by the
     /// server. Edits that can't apply to what we have aren't sent.
-    pub fn edit(&mut self, op: EditOp) {
+    pub fn edit(&mut self, op: EditOp) -> bool {
         self.next_seq = self.next_seq.wrapping_add(1);
         let seq = self.next_seq;
         let Some(t) = self.terrain.as_mut() else {
-            return;
+            return false;
         };
         // Placing into water isn't predicted (the server takes the water
         // out first); anything else that can't apply would be refused.
@@ -641,9 +733,10 @@ impl Session {
             _ => false,
         };
         if !t.predict(seq, op) && !into_water {
-            return;
+            return false;
         }
         self.send(ClientMsg::Edit(seq, op));
+        true
     }
 
     /// Say `line` in the chat.
@@ -862,6 +955,7 @@ fn run(mut server: Server) -> (std::thread::JoinHandle<()>, std::sync::mpsc::Sen
                     }
                     let mut status = door.status.write().expect("not poisoned");
                     status.players = server.players() as u16;
+                    status.rules = server.rules().told();
                 }
                 server.tick();
                 std::thread::sleep(period.saturating_sub(start.elapsed()));
@@ -994,6 +1088,7 @@ mod tests {
             name: "Ours".into(),
             seed: 3,
             played: None,
+            mode: None,
         };
         let mut host = Session::singleplayer(&world);
         assert_eq!(host.lan(), Some(None));

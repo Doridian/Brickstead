@@ -170,6 +170,7 @@ impl App {
         self.reach_said = None;
         self.fly.release_all();
         self.fly.gear = Default::default();
+        self.survive = Default::default();
     }
 
     /// Pause, if playing and nothing else has the pointer: the pause menu.
@@ -265,6 +266,10 @@ impl App {
             .filter(|v: &f64| v.is_finite())
             .collect();
         match at[..] {
+            _ if self.session.survival() => {
+                self.chat
+                    .push("no /tp in survival: walk, or build something that goes".into());
+            }
             [x, y, z] => {
                 self.camera.pos = DVec3::new(x, y, z) * 100.0;
                 self.chat.push(format!("moved to {x} {y} {z}"));

@@ -935,6 +935,12 @@ impl Figure {
                     } else {
                         free
                     };
+                    let free = if matches!(self.at.holding, Holding::Tool(_)) && side > 0.0 {
+                        let down = crate::tools::show::stroke(self.time);
+                        free.slerp(z(-0.15) * x(2.3 - 1.5 * down), 1.0 - flat)
+                    } else {
+                        free
+                    };
                     let free = free.slerp(z(side * -0.1) * x(1.9), self.gliding * stand);
                     if let Holding::Hook(Some(to)) = self.at.holding
                         && side > 0.0

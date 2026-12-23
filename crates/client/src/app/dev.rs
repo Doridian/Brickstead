@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use glam::DVec3;
 use superbrick_common::power::Key;
+use superbrick_common::rules::Mode;
 use web_time::Instant;
 use winit::event::{ElementState, MouseButton};
 use winit::keyboard::KeyCode;
@@ -133,7 +134,7 @@ pub(super) fn world() -> Option<WorldInfo> {
     #[cfg(target_arch = "wasm32")]
     let meta: Option<String> = None;
     // (One that isn't saved yet has no name.)
-    let new = worlds::meta("", seed);
+    let new = worlds::meta("", seed, asked("mode").and_then(|m| Mode::by_name(&m)));
     worlds::parse(&id, Some(meta.as_deref().unwrap_or(&new)))
 }
 
@@ -171,6 +172,11 @@ impl App {
         match action.as_str() {
             "P" => self.click(MouseButton::Right),
             "B" => self.click(MouseButton::Left),
+            // In survival that's held down, or let go.
+            "MINE" => {
+                let held = Some((MouseButton::Left, now + Duration::from_secs(3600)));
+                self.held = held.filter(|_| self.held.is_none());
+            }
             "M" => self.click(MouseButton::Middle),
             "LIE" => self.fly.lie(),
             "USE" => self.fly.gear.toggle_button(false),

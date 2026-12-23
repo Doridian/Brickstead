@@ -1,0 +1,538 @@
+//! Survival from the player's side (docs/survival.md): mining, what
+//! building takes, coming to harm and dying. The server decides all of it
+//! (`server/src/survival.rs`); this keeps in step with it so nothing waits
+//! for an answer.
+
+use std::collections::VecDeque;
+
+use glam::DVec3;
+use superbrick_common::colour::COLOURS;
+use superbrick_common::protocol::{EditOp, WireBrick};
+use superbrick_common::shape::{BrickKind, Colour, ShapeId, ShapeRegistry};
+use superbrick_common::survival::bag::{Bag, Cost, cost};
+use superbrick_common::survival::health::{self, Harm};
+use superbrick_common::survival::material;
+use superbrick_common::water::Fluid;
+use superbrick_common::world::{Brick, BrickKey};
+use web_time::Instant;
+use winit::event::MouseButton;
+
+use super::App;
+use crate::build::REACH;
+use crate::sound::Sound;
+use crate::tools::{show, struck};
+use crate::ui::hearts;
+use crate::ui::inventory::display_name;
+
+/// As many as the server lets come down at once again.
+const JUST_BUILT: usize = 64;
+/// Out of breath, or in lava: half hearts, and seconds from one to the next.
+const DROWNS: (u8, f32) = (2, 1.0);
+const BURNS: (u8, f32) = (4, 0.5);
+/// Breath comes back so many times faster than it goes.
+const BREATHES: f32 = 6.0;
+/// Seconds the view stays red.
+const RED: f32 = 0.5;
+/// Seconds till one may get up, so as not to click past it unseen.
+const LIE: f32 = 1.0;
+/// How far one can hit another player (units), and how wide they are.
+const ARM: f64 = 170.0;
+const WIDE: f64 = 22.0;
+/// Seconds till being short of something is said again.
+const SAID: f32 = 3.0;
+/// Bags left lying are seen from so far (units).
+const BAGS_SEEN: f64 = 20_000.0;
+
+/// A brick being mined.
+struct Mining {
+    brick: Brick,
+    /// Seconds spent on it, and it takes; none if it can't be mined.
+    spent: f32,
+    takes: Option<f32>,
+    strokes: u32,
+}
+
+/// What goes on besides what the session knows.
+pub(super) struct Survive {
+    mining: Option<Mining>,
+    /// The press of the button did something else: it doesn't mine till
+    /// it's let go.
+    done: bool,
+    built: VecDeque<BrickKey>,
+    breath: f32,
+    /// Seconds till lava hurts again.
+    burnt: f32,
+    red: f32,
+    dead_for: f32,
+    died_of: Option<Harm>,
+    /// Till it's said again that there's too little of something.
+    quiet: f32,
+    /// The part last asked to be made.
+    asked: Option<ShapeId>,
+    /// What was carried when last looked at.
+    bag: Bag,
+}
+
+impl Default for Survive {
+    fn default() -> Self {
+        Self {
+            mining: None,
+            done: false,
+            built: VecDeque::new(),
+            breath: health::BREATH,
+            burnt: 0.0,
+            red: 0.0,
+            dead_for: 0.0,
+            died_of: None,
+            quiet: 0.0,
+            asked: None,
+            bag: Bag::default(),
+        }
+    }
+}
+
+/// What a piece takes, in words, as "8 metal and 8 copper".
+fn takes(reg: &ShapeRegistry, kind: BrickKind) -> String {
+    let named = |(c, n): (Colour, u32)| format!("{n} {}", display_name(COLOURS[c.0 as usize].name));
+    match reg.get(kind.shape).map(cost) {
+        Some(Cost::Own(n)) => named((kind.colour, n)),
+        Some(Cost::Recipe(all)) => {
+            let all: Vec<_> = all.into_iter().map(named).collect();
+            all.join(" and ")
+        }
+        _ => "finding: it can't be made".into(),
+    }
+}
+
+/// What's carried of a piece, for the inventory's last line.
+pub(super) fn told(reg: &ShapeRegistry, bag: &Bag, kind: BrickKind) -> String {
+    format!(
+        "takes {}; enough for {}",
+        takes(reg, kind),
+        bag.enough_for(reg, kind)
+    )
+}
+
+impl App {
+    /// Whether they lie dead.
+    pub(super) fn is_dead(&self) -> bool {
+        self.session.survival() && self.session.halves() == 0
+    }
+
+    /// Get up again, once they've seen that they died.
+    pub(super) fn get_up(&mut self) {
+        if self.survive.dead_for > LIE {
+            self.survive.dead_for = 0.0;
+            self.session.rise();
+        }
+    }
+
+    /// A frame of it: harm, breath, and what's new in the bag.
+    pub(super) fn survive(&mut self, dt: f32) {
+        let survival = self.session.survival();
+        self.fly.grounded = survival;
+        self.fly.walking |= survival;
+        self.touch.grounded = survival;
+        let landed = self.fly.take_landed();
+        if let Some(at) = self.session.take_put() {
+            self.camera.pos = at;
+            self.fly.settle();
+        }
+        let harms = self.session.take_harms();
+        if !survival {
+            return;
+        }
+        let s = &mut self.survive;
+        s.red = (s.red - dt / RED).max(0.0);
+        s.quiet -= dt;
+        if let Some(&harm) = harms.last() {
+            s.red = 1.0;
+            s.died_of = Some(harm);
+            self.audio.play(Sound::Land, 1.0);
+        }
+        if self.is_dead() {
+            if self.survive.dead_for == 0.0 {
+                self.fall_dead();
+            }
+            self.survive.dead_for += dt;
+            return;
+        }
+        self.survive.dead_for = 0.0;
+        self.sort_bag();
+        if self.session.riding().is_some() {
+            self.survive.breath = health::BREATH;
+            return;
+        }
+        let fall = health::fall(landed);
+        if fall > 0 {
+            self.session.hurt(Harm::Fall, fall);
+        }
+        let Some(terrain) = self.session.terrain() else {
+            return;
+        };
+        let under = crate::water::under(terrain, self.camera.pos) == Some(Fluid::Water);
+        let body = self.fly.body(&self.camera);
+        let lava = body.and_then(|b| crate::physics::fluid(terrain, b)) == Some(Fluid::Lava);
+        let s = &mut self.survive;
+        s.breath = if under {
+            s.breath - dt
+        } else {
+            (s.breath.max(0.0) + BREATHES * dt).min(health::BREATH)
+        };
+        if s.breath < 0.0 {
+            s.breath += DROWNS.1;
+            self.session.hurt(Harm::Drowning, DROWNS.0);
+        }
+        s.burnt -= dt;
+        if lava && s.burnt <= 0.0 {
+            s.burnt = BURNS.1;
+            self.session.hurt(Harm::Heat, BURNS.0);
+        }
+    }
+
+    fn fall_dead(&mut self) {
+        self.stop_mining();
+        self.held = None;
+        self.cable_start = None;
+        self.survive.breath = health::BREATH;
+        if self.panel.is_some() {
+            self.open_panel(None);
+        }
+        self.set_inventory(false);
+        self.fly.release_all();
+        self.fly.settle();
+    }
+
+    /// A colour there wasn't any of goes to a slot that's no use as it is,
+    /// so that what's just been mined is there to build with.
+    fn sort_bag(&mut self) {
+        let bag = self.session.bag();
+        if *bag == self.survive.bag {
+            return;
+        }
+        if let Some(t) = self.session.terrain() {
+            let reg = t.registry();
+            for &c in bag.stuff.keys() {
+                if !self.survive.bag.stuff.contains_key(&c) {
+                    self.builder.offer(c, |shape, colour| {
+                        let own = matches!(reg.get(shape).map(cost), Some(Cost::Own(_)));
+                        let colour = Colour(colour);
+                        own && bag.enough_for(reg, BrickKind { shape, colour }) == 0
+                    });
+                }
+            }
+        }
+        self.survive.bag = bag.clone();
+    }
+
+    /// Whether there's what it takes for `op`; if not, that's said.
+    pub(super) fn can_do(&mut self, op: EditOp) -> bool {
+        if !self.session.survival() {
+            return true;
+        }
+        let Some(reg) = self.session.terrain().map(|t| t.registry()) else {
+            return false;
+        };
+        let word = match op {
+            EditOp::Place(w) => w.brick(reg).and_then(|b| {
+                let short = self.session.bag().enough_for(reg, b.kind) == 0;
+                short.then(|| {
+                    format!(
+                        "you're short of something: that takes {}",
+                        takes(reg, b.kind)
+                    )
+                })
+            }),
+            EditOp::Remove(w) => {
+                (!self.just_built(&w)).then(|| "that can't be undone any more: mine it".to_string())
+            }
+            _ => None,
+        };
+        let Some(word) = word else {
+            return true;
+        };
+        if self.survive.quiet <= 0.0 {
+            self.survive.quiet = SAID;
+            self.chat.push(word);
+        }
+        false
+    }
+
+    /// An edit's been sent: the bag as it'll be, and what was built.
+    pub(super) fn settle_up(&mut self, op: EditOp) {
+        let Some(reg) = (self.session.terrain()).filter(|_| self.session.survival()) else {
+            return;
+        };
+        let reg = reg.registry();
+        let built = &mut self.survive.built;
+        match op {
+            EditOp::Place(w) => {
+                let Some(b) = w.brick(reg) else {
+                    return;
+                };
+                built.push_back(b.key());
+                if built.len() > JUST_BUILT {
+                    built.pop_front();
+                }
+                self.session.spend(b.kind);
+            }
+            EditOp::Remove(w) => {
+                let key = w.key(reg);
+                built.retain(|k| Some(*k) != key);
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether they built it so lately that it comes down at once.
+    pub(super) fn just_built(&self, w: &WireBrick) -> bool {
+        let key = self.session.terrain().and_then(|t| w.key(t.registry()));
+        key.is_some_and(|k| self.survive.built.contains(&k))
+    }
+
+    /// Hit whoever's in front. True if anyone is.
+    pub(super) fn hit_player(&mut self) -> bool {
+        if !self.session.survival() || !self.session.rules().fighting {
+            return false;
+        }
+        let Some(terrain) = self.session.terrain() else {
+            return false;
+        };
+        let (eye, dir) = self.aim();
+        let far = terrain.raycast(eye, dir, ARM).map_or(ARM, |h| h.2);
+        let hit = (self.session.players()).find(|(_, p)| {
+            // Nearest the line of sight, somewhere from their head to feet.
+            let along = (p.eye - eye).with_y(0.0).dot(dir.with_y(0.0));
+            let level = dir.with_y(0.0).length_squared().max(1e-6);
+            let t = (along / level).clamp(0.0, far);
+            let at = eye + dir * t;
+            let height = at.y - (p.eye.y - p.posture.eye());
+            (at - p.eye).with_y(0.0).length() < WIDE
+                && (0.0..p.posture.eye() + 15.0).contains(&height)
+        });
+        let Some((id, _)) = hit else {
+            return false;
+        };
+        self.session.hit(id);
+        self.audio.play(Sound::Swing, 1.0);
+        true
+    }
+
+    /// The button's done something other than mining, till it's let go.
+    pub(super) fn spent_press(&mut self) {
+        self.survive.done = true;
+    }
+
+    pub(super) fn stop_mining(&mut self) {
+        if self.survive.mining.take().is_some() {
+            self.session.mine(None);
+        }
+        self.fly.gear.mining = None;
+    }
+
+    /// The left button's held, or not: mine what's in front.
+    pub(super) fn mine_on(&mut self, dt: f32) {
+        let held = self.held.is_some_and(|h| h.0 == MouseButton::Left);
+        if !held {
+            self.survive.done = false;
+        }
+        let mines = held
+            && !self.survive.done
+            && self.session.survival()
+            && !self.is_dead()
+            && self.fly.gear.held().is_none()
+            && self.session.riding().is_none()
+            && self.aimed_construct().is_none();
+        let (eye, dir) = self.aim();
+        let aimed = (self.session.terrain())
+            .filter(|_| mines)
+            .and_then(|t| t.raycast(eye, dir, REACH));
+        let Some((brick, _, far)) = aimed else {
+            self.stop_mining();
+            return;
+        };
+        let at = eye + dir * far;
+        let same = |m: &Mining| m.brick.key() == brick.key();
+        if !self.survive.mining.as_ref().is_some_and(same) {
+            self.start_mining(brick);
+        }
+        self.strike(at, dt);
+    }
+
+    fn start_mining(&mut self, brick: Brick) {
+        let Some(terrain) = self.session.terrain() else {
+            return;
+        };
+        let Some(shape) = terrain.registry().get(brick.kind.shape) else {
+            return;
+        };
+        let takes = material::seconds(shape, &brick);
+        self.fly.gear.mining = Some(material::tool(shape, brick.kind.colour));
+        self.session.mine(Some(WireBrick::new(&brick)));
+        // (The swing goes on from one brick to the next, but not its sound
+        // of the last.)
+        self.survive.mining = Some(Mining {
+            brick,
+            spent: 0.0,
+            takes,
+            strokes: 0,
+        });
+        if takes.is_none() && self.survive.quiet <= 0.0 {
+            self.survive.quiet = SAID;
+            self.chat
+                .push("that's bedrock: nothing gets through it".into());
+        }
+    }
+
+    /// Go on with it for `dt`, at `at`.
+    fn strike(&mut self, at: DVec3, dt: f32) {
+        let Some(m) = &mut self.survive.mining else {
+            return;
+        };
+        m.spent += dt;
+        let colour = m.brick.kind.colour;
+        let strokes = (m.spent as f64 * show::STROKES) as u32 + 1;
+        if strokes != m.strokes {
+            m.strokes = strokes;
+            let sound = match struck(colour) {
+                Some(what) if m.takes.is_some() => Sound::Pick(what),
+                _ => Sound::Glance,
+            };
+            self.audio.play(sound, 0.6);
+            self.particles.chip(at, colour.0);
+        }
+        if m.takes.is_some_and(|t| m.spent >= t) {
+            let brick = m.brick;
+            self.survive.mining = None;
+            self.burst(&brick);
+            self.edit(EditOp::Remove(WireBrick::new(&brick)));
+        }
+    }
+
+    /// Whether the part in hand may be used: it's made first, if there's
+    /// what it takes.
+    pub(super) fn has_part(&mut self) -> bool {
+        if !self.session.survival() {
+            return true;
+        }
+        let Some(reg) = self.session.terrain().map(|t| t.registry()) else {
+            return false;
+        };
+        let shape = self.builder.shape();
+        let Some(name) = reg.get(shape).map(|s| s.name.clone()) else {
+            return false;
+        };
+        let bag = self.session.bag();
+        if bag.holds(&name) {
+            self.survive.asked = None;
+            return true;
+        }
+        if self.survive.asked == Some(shape) {
+            return false;
+        }
+        let kind = BrickKind {
+            shape,
+            colour: Colour(self.builder.colour()),
+        };
+        let (needs, called) = (takes(reg, kind), display_name(&name));
+        let word = if bag.enough_for(reg, kind) > 0 {
+            self.session.make(shape);
+            format!("made: {called}, of {needs}")
+        } else {
+            format!("{called}: making it takes {needs}")
+        };
+        self.survive.asked = Some(shape);
+        self.chat.push(word);
+        false
+    }
+
+    /// Something else is in hand: a part they were short of may be asked
+    /// for again.
+    pub(super) fn no_part(&mut self) {
+        self.survive.asked = None;
+    }
+
+    /// Where bags lie about that can be seen.
+    pub(super) fn bags_lying(&self) -> impl Iterator<Item = DVec3> + '_ {
+        let near = |at: &DVec3| at.distance(self.camera.pos) < BAGS_SEEN;
+        self.session.dropped().iter().copied().filter(near)
+    }
+
+    /// What survival adds to the screen: nothing in a creative world.
+    pub(super) fn survival_ui(&self, size: glam::Vec2) -> Vec<crate::ui::UiRect> {
+        let Some(terrain) = self.session.terrain().filter(|_| self.session.survival()) else {
+            return Vec::new();
+        };
+        let (reg, bag, s) = (terrain.registry(), self.session.bag(), &self.survive);
+        let count = |(shape, colour): crate::build::Slot| {
+            let colour = Colour(colour);
+            let ready = reg.get(shape).is_some_and(|s| bag.holds(&s.name));
+            let once = Self::is_held(reg, shape);
+            (!(ready && once)).then(|| bag.enough_for(reg, BrickKind { shape, colour }))
+        };
+        let mut counts: Vec<_> = self.builder.showing().into_iter().map(count).collect();
+        // (The empty hand's.)
+        counts.push(None);
+        let shown = hearts::Shown {
+            halves: self.session.halves(),
+            breath: (s.breath < health::BREATH).then_some(s.breath / health::BREATH),
+            mined: (s.mining.as_ref()).and_then(|m| Some(m.spent / m.takes?)),
+            counts,
+            red: s.red,
+            dead: self.is_dead().then(|| s.died_of.map_or("", how)),
+        };
+        hearts::draw(&shown, size)
+    }
+
+    /// Whether a piece is for holding rather than building with.
+    fn is_held(reg: &ShapeRegistry, shape: ShapeId) -> bool {
+        reg.get(shape).is_some_and(|s| {
+            crate::tools::Tool::of(&s.name).is_some() || s.name.ends_with("_spool")
+        })
+    }
+
+    /// Bits of a brick coming off.
+    pub(super) fn burst(&mut self, brick: &Brick) {
+        let shape = (self.session.terrain()).and_then(|t| t.registry().get(brick.kind.shape));
+        if let Some(shape) = shape {
+            let b = shape.placed_bounds(brick.orient).to_world(brick.pos);
+            let (min, max) = (b.min.as_dvec3(), b.max.as_dvec3());
+            self.particles.burst(min, max, brick.kind.colour.0);
+        }
+    }
+
+    /// Seconds since the game started, for what turns by itself.
+    pub(super) fn going(&self) -> f64 {
+        (Instant::now() - self.started).as_secs_f64()
+    }
+}
+
+/// What the dead are told.
+fn how(harm: Harm) -> &'static str {
+    match harm {
+        Harm::Fall => "You fell too far",
+        Harm::Drowning => "You ran out of air",
+        Harm::Heat => "You got too hot",
+        Harm::Crash => "You crashed",
+        Harm::Animal => "You got too close to the wildlife",
+        Harm::Storm => "The storm took you",
+        Harm::Player => "You lost a fight",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_a_piece_takes_is_said_in_words() {
+        let reg = ShapeRegistry::builtin();
+        let kind = |name| BrickKind {
+            shape: reg.by_name(name).unwrap(),
+            colour: superbrick_common::colour::ROCK,
+        };
+        assert_eq!(takes(&reg, kind("brick_2x4")), "24 rock");
+        assert_eq!(takes(&reg, kind("motor")), "8 metal and 8 copper");
+        assert!(takes(&reg, kind("coin")).contains("can't be made"));
+    }
+}

@@ -100,6 +100,7 @@ impl Servers {
             players: beat.players,
             max_players: beat.max_players,
             accounts: beat.accounts,
+            rules: one_line(&beat.rules, NAME_MAX),
             cert: beat.cert,
             protocol: beat.protocol,
         };
@@ -268,6 +269,7 @@ mod tests {
             players: 1,
             max_players: 16,
             accounts: true,
+            rules: String::new(),
             cert: [1; 32],
             protocol: 1,
             leaving: false,

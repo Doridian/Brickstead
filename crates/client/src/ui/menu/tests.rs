@@ -142,12 +142,14 @@ fn menus_go_where_their_buttons_say() {
     m.show(Screen::Create {
         name: "New world".into(),
         seed: String::new(),
+        mode: Mode::Creative,
     });
     m.key(&Key::Character("C".into()), Some("Castle"));
     assert!(matches!(m.screen(), Some(Screen::Create { name, .. }) if name == "Castle"));
     m.show(Screen::Create {
         name: "New world".into(),
         seed: String::new(),
+        mode: Mode::Creative,
     });
     m.draw(size, false);
     let (field, _) = *m.hits.iter().find(|(_, h)| *h == Hit::Field(0)).unwrap();

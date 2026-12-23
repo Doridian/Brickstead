@@ -122,6 +122,8 @@ pub struct Touch {
     /// Whether that's how it's played: from the first touch until a mouse
     /// is clicked.
     pub on: bool,
+    /// Nobody flies in survival: there's no button for it then.
+    pub grounded: bool,
     fingers: Vec<Finger>,
 }
 
@@ -211,7 +213,7 @@ impl Touch {
     /// A finger put down at `at` while playing.
     pub fn down(&mut self, id: u64, at: Vec2, size: Vec2, slots: usize) -> Did {
         self.fingers.retain(|f| f.id != id);
-        let pad = pads(size, slots).find(|(_, r)| r.contains(at));
+        let pad = (self.pads(size, slots)).find(|(_, r)| r.contains(at));
         let stick = |f: &Finger| matches!(f.on, On::Stick(_));
         let (on, did) = if let Some((p, _)) = pad {
             (On::Pad(p), Did::Press(p))
@@ -295,6 +297,11 @@ impl Touch {
         self.fingers.clear();
     }
 
+    fn pads(&self, size: Vec2, slots: usize) -> impl Iterator<Item = (Pad, Rect)> + use<> {
+        let grounded = self.grounded;
+        pads(size, slots).filter(move |p| !(grounded && p.0 == Pad::Fly))
+    }
+
     fn holds(&self, p: Pad) -> bool {
         self.fingers.iter().any(|f| f.on == On::Pad(p))
     }
@@ -351,7 +358,7 @@ impl Touch {
     /// The stick and buttons, for a screen `size` with a hotbar of `slots`.
     pub fn draw(&self, size: Vec2, slots: usize, walking: bool) -> Vec<UiRect> {
         let mut out = Vec::new();
-        for (p, r) in pads(size, slots) {
+        for (p, r) in self.pads(size, slots) {
             let held = self.holds(p);
             let label = p.label(walking);
             let px = (r.size.x * 0.86 / ui::text_width("Bricks", 1.0)).floor();

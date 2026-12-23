@@ -182,6 +182,7 @@ fn main() -> anyhow::Result<()> {
             players: 0,
             max_players: config.max_players,
             accounts: config.accounts_at().map(str::to_string),
+            rules: server.rules().told(),
         },
     ));
 
@@ -252,6 +253,7 @@ fn main() -> anyhow::Result<()> {
         config.port
     );
     log::info!("certificate hash, for browsers: SUPERBRICK_CERT_HASH={hash}");
+    let mut rules = *server.rules();
     let listed = Listed::start(&config, door.clone(), &world);
     let announced = config
         .lan
@@ -278,6 +280,10 @@ fn main() -> anyhow::Result<()> {
         let players = server.players().try_into().unwrap_or(u16::MAX);
         if door.status.read().expect("not poisoned").players != players {
             door.status.write().expect("not poisoned").players = players;
+        }
+        if *server.rules() != rules {
+            rules = *server.rules();
+            door.status.write().expect("not poisoned").rules = rules.told();
         }
         let took = start.elapsed();
         if let Some(said) = pace.tick(took, period) {

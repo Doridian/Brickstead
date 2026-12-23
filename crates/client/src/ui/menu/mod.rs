@@ -7,6 +7,7 @@
 
 use glam::Vec2;
 use superbrick_common::auth::{self, CertHash, Key as ServerKey};
+use superbrick_common::rules::Mode;
 use winit::keyboard::{Key, NamedKey};
 
 mod draw;
@@ -48,6 +49,7 @@ pub enum Screen {
     Create {
         name: String,
         seed: String,
+        mode: Mode,
     },
     Rename {
         world: WorldInfo,
@@ -134,6 +136,8 @@ enum Button {
     OpenLan,
     Fullscreen,
     Download,
+    /// What kind of game a new world is.
+    Mode,
 }
 
 impl Button {
@@ -168,6 +172,8 @@ impl Button {
             Button::OpenLan => "Open to LAN",
             Button::Fullscreen => "Fullscreen (F11)",
             Button::Download => "Get the app",
+            // (`Menu::label` says which.)
+            Button::Mode => "Mode",
             // (`Menu::hdr` says how it's set.)
             Button::Hdr => "HDR",
         }
@@ -353,7 +359,7 @@ impl Menu {
     /// The text fields of the screen showing: label and contents.
     fn fields(&mut self) -> Vec<(&'static str, &mut String)> {
         match &mut self.screen {
-            Some(Screen::Create { name, seed }) => {
+            Some(Screen::Create { name, seed, .. }) => {
                 vec![("World name", name), ("Seed (blank for random)", seed)]
             }
             Some(Screen::Rename { name, .. }) | Some(Screen::Copy { name, .. }) => {
@@ -568,6 +574,7 @@ impl Menu {
             Button::New => self.show(Screen::Create {
                 name: "New world".into(),
                 seed: String::new(),
+                mode: Mode::Creative,
             }),
             Button::Copy => {
                 let world = self.selected()?;
@@ -591,8 +598,16 @@ impl Menu {
                 }
             },
             Button::Back => return self.back(),
+            Button::Mode => {
+                if let Some(Screen::Create { mode, .. }) = &mut self.screen {
+                    *mode = match mode {
+                        Mode::Creative => Mode::Survival,
+                        Mode::Survival => Mode::Creative,
+                    };
+                }
+            }
             Button::Create => {
-                let Screen::Create { name, seed } = screen else {
+                let Screen::Create { name, seed, mode } = screen else {
                     return None;
                 };
                 let name = worlds::clean_name(&name);
@@ -601,7 +616,7 @@ impl Menu {
                 } else {
                     name
                 };
-                match self.worlds.create(&name, parse_seed(&seed)) {
+                match self.worlds.create(&name, parse_seed(&seed), Some(mode)) {
                     Ok(w) => {
                         self.selected = Some(w.id.clone());
                         return Some(Action::Play(w));

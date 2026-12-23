@@ -46,6 +46,12 @@ impl App {
             };
             return self.touched_menu(did, at, size);
         }
+        if self.is_dead() {
+            if touch.phase == TouchPhase::Ended {
+                self.get_up();
+            }
+            return false;
+        }
         let slots = self.builder.showing().len() + 1;
         let did = match touch.phase {
             TouchPhase::Started => self.touch.down(id, at, size, slots),

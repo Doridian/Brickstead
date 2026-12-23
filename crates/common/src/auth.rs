@@ -28,7 +28,7 @@ use crate::protocol::{PlayerId, from_wire, to_wire};
 /// The version of everything said between client and server, the handshake
 /// and the game's messages both. Goes up whenever either changes: the two
 /// ends must match.
-pub const PROTOCOL: u16 = 4;
+pub const PROTOCOL: u16 = 5;
 
 /// A public key.
 pub type Key = [u8; 32];
@@ -286,6 +286,8 @@ pub struct ServerStatus {
     /// The master server whose accounts it takes, if it only lets players
     /// with one in.
     pub accounts: Option<String>,
+    /// Its rules, as `Rules::told` says them.
+    pub rules: String,
 }
 
 impl ServerStatus {

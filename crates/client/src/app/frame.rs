@@ -58,6 +58,7 @@ impl App {
         }
         self.feel_sea();
         self.get_about(dt);
+        self.survive(dt);
         self.times.done("move");
         if self.hear_server() {
             return true;
@@ -73,6 +74,7 @@ impl App {
         self.times.done("figures");
         self.dev_action(now);
         self.click_again(now);
+        self.mine_on(dt);
         self.show_ui();
         self.hear_chat();
         self.make_splashes(t);
@@ -219,7 +221,7 @@ impl App {
         self.take_tool(riding);
         if riding {
             self.fly.stand();
-        } else if self.session.is_playing() {
+        } else if self.session.is_playing() && !self.is_dead() {
             let pad = self.pad_on_foot();
             self.fly.set_pad(pad);
             let clock = self.weather_clock();
@@ -423,6 +425,10 @@ impl App {
             own_hands = (self.fly.gear).first_person(&view, self.tool_parts, dt);
         }
         let tool_parts = self.tool_parts;
+        let going = self.going();
+        let bags: Vec<_> = (self.bags_lying())
+            .map(|at| crate::tools::show::left_lying(tool_parts, at, going))
+            .collect();
         let Some(renderer) = &mut self.renderer else {
             return;
         };
@@ -435,6 +441,7 @@ impl App {
                     f.pose(look).into_iter().chain(f.tool(tool_parts))
                 })
                 .chain(own_hands)
+                .chain(bags)
                 .chain(self.animals.placed(&view, renderer.aspect()))
                 .chain(self.flocks.placed()),
         );

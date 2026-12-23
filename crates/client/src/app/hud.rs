@@ -1,12 +1,14 @@
 //! What's drawn over the world: the hotbar, the inventory, the chat, open
 //! settings, the menus and the debug overlay.
 
-use superbrick_common::shape::ShapeRegistry;
+use superbrick_common::shape::{BrickKind, Colour, ShapeRegistry};
+use superbrick_common::survival::bag::ROOM;
 use superbrick_common::world::{Brick, World};
 use web_time::Instant;
 
 use super::App;
 use crate::mesh::mesh_section;
+use crate::ui::inventory::Carried;
 
 /// One brick of `shape` in `colour`, meshed on its own for the hotbar, with
 /// the middle and size of its bounds in the mesh's frame.
@@ -87,6 +89,8 @@ impl App {
     }
 
     pub(super) fn update_hud(&mut self) {
+        let size = self.renderer.as_ref().map(|r| r.size());
+        let life = size.map_or_else(Vec::new, |s| self.survival_ui(s));
         let (Some(renderer), Some(terrain)) = (&mut self.renderer, self.session.terrain()) else {
             return;
         };
@@ -123,7 +127,9 @@ impl App {
         if self.touch.on && !self.inventory.is_open() {
             let slots = self.builder.showing().len() + 1;
             let walking = self.fly.walking || self.session.riding().is_some();
-            renderer.set_ui(&self.touch.draw(renderer.size(), slots, walking));
+            let mut all = life;
+            all.extend(self.touch.draw(renderer.size(), slots, walking));
+            renderer.set_ui(&all);
             if self.icons_shown.take().is_some() {
                 renderer.set_icons(&[]);
                 renderer.set_icon_places(Vec::new());
@@ -131,20 +137,33 @@ impl App {
             self.panel_drawn = true;
             return;
         }
-        if std::mem::take(&mut self.panel_drawn) && !self.inventory.is_open() {
-            renderer.set_ui(&[]);
+        if !self.inventory.is_open() {
+            let shut = std::mem::take(&mut self.panel_drawn) || self.icons_shown.is_some();
+            if shut || life != self.survival_drawn {
+                renderer.set_ui(&life);
+                self.survival_drawn = life;
+            }
         }
         // The inventory: its panel, and its shapes' icons in the colour.
         let inv = &mut self.inventory;
         if !inv.is_open() {
             if self.icons_shown.take().is_some() {
-                renderer.set_ui(&[]);
                 renderer.set_icons(&[]);
                 renderer.set_icon_places(Vec::new());
             }
             return;
         }
         let colour = self.builder.colour();
+        let (survival, bag) = (self.session.survival(), self.session.bag());
+        let kind = |shape| BrickKind {
+            shape,
+            colour: Colour(colour),
+        };
+        let carried = Carried {
+            full: bag.full(reg) * 100 / ROOM,
+            of: &|c| bag.has(Colour(c)),
+            told: &|shape| super::survive::told(reg, bag, kind(shape)),
+        };
         inv.layout(reg, renderer.size());
         let hover = inv.hover();
         let layout = inv.layout(reg, renderer.size());
@@ -153,6 +172,7 @@ impl App {
             hover,
             (self.builder.shape(), colour),
             self.builder.hud(reg).selected,
+            survival.then_some(carried),
         ));
         if self.icons_shown != Some(colour) {
             let icons: Vec<_> = layout
@@ -172,7 +192,10 @@ impl App {
                 } else {
                     0.0
                 };
-                (rect.centre(), rect.size.x, turn)
+                // What there isn't enough for is small.
+                let some = !survival || bag.enough_for(reg, kind(shape)) > 0;
+                let size = rect.size.x * if some { 1.0 } else { 0.5 };
+                (rect.centre(), size, turn)
             })
             .collect();
         renderer.set_icon_places(places);

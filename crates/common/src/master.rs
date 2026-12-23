@@ -240,6 +240,9 @@ pub struct Heartbeat {
     pub players: u16,
     pub max_players: u16,
     pub accounts: bool,
+    /// Its rules, as `Rules::told` says them; older servers don't.
+    #[serde(default)]
+    pub rules: String,
     /// Its TLS certificate's hash, which browsers need.
     #[serde(with = "as_hex")]
     pub cert: auth::CertHash,
@@ -283,6 +286,9 @@ pub struct Listed {
     pub players: u16,
     pub max_players: u16,
     pub accounts: bool,
+    /// Its rules, as `Rules::told` says them; older servers don't.
+    #[serde(default)]
+    pub rules: String,
     #[serde(with = "as_hex")]
     pub cert: auth::CertHash,
     pub protocol: u16,

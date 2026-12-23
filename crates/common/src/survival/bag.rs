@@ -199,6 +199,55 @@ impl Bag {
         true
     }
 
+    /// Make a part of what it takes, to have rather than to build with.
+    pub fn make(&mut self, reg: &ShapeRegistry, kind: BrickKind) -> bool {
+        let Some(shape) = reg.get(kind.shape) else {
+            return false;
+        };
+        if !matches!(cost(shape), Cost::Recipe(_)) || self.holds(&shape.name) {
+            return false;
+        }
+        let made = self.spend(reg, kind);
+        if made {
+            self.parts.insert(shape.name.clone(), 1);
+        }
+        made
+    }
+
+    /// Whether there's such a part in it, ready made.
+    pub fn holds(&self, name: &str) -> bool {
+        self.parts.contains_key(name)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.stuff.is_empty() && self.parts.is_empty()
+    }
+
+    /// Take what's in `other`, as far as there's room.
+    pub fn take_from(&mut self, reg: &ShapeRegistry, other: &mut Bag) {
+        let mut room = ROOM.saturating_sub(self.full(reg));
+        for (name, n) in &mut other.parts {
+            let shape = reg.by_name(name).and_then(|id| reg.get(id));
+            let size = shape.map_or(1, bulk).max(1);
+            let got = (*n).min(room / size);
+            if got > 0 {
+                room -= got * size;
+                *n -= got;
+                *self.parts.entry(name.clone()).or_default() += got;
+            }
+        }
+        for (&c, n) in &mut other.stuff {
+            let got = (*n).min(room);
+            if got > 0 {
+                room -= got;
+                *n -= got;
+                *self.stuff.entry(c).or_default() += got;
+            }
+        }
+        other.parts.retain(|_, n| *n > 0);
+        other.stuff.retain(|_, n| *n > 0);
+    }
+
     /// How many of a piece there's enough for.
     pub fn enough_for(&self, reg: &ShapeRegistry, kind: BrickKind) -> u32 {
         let Some(shape) = reg.get(kind.shape) else {
@@ -284,6 +333,32 @@ mod tests {
         bag.gather(&reg, kind(&reg, "brick_2x4", IRON_ORE));
         assert_eq!((bag.has(METAL), bag.has(COPPER)), (16, 8));
         assert_eq!(bag.enough_for(&reg, motor), 1);
+    }
+
+    #[test]
+    fn a_dropped_bag_is_taken_up_as_far_as_there_is_room() {
+        let reg = ShapeRegistry::builtin();
+        let (mut mine, mut lost) = (Bag::default(), Bag::default());
+        mine.stuff.insert(ROCK.0, ROOM - 100);
+        lost.stuff.extend([(ROCK.0, 60), (SAND.0, 60)]);
+        mine.take_from(&reg, &mut lost);
+        assert_eq!(mine.full(&reg), ROOM);
+        assert_eq!(lost.full(&reg), 20);
+        Bag::default().take_from(&reg, &mut lost);
+        assert!(lost.is_empty());
+    }
+
+    #[test]
+    fn a_tool_is_made_once_and_kept() {
+        let reg = ShapeRegistry::builtin();
+        let glider = kind(&reg, "glider", DARK_GREY);
+        let mut bag = Bag::default();
+        assert!(!bag.make(&reg, glider));
+        bag.stuff.extend([(PLANKS.0, 20), (LEAF.0, 40)]);
+        assert!(bag.make(&reg, glider) && bag.holds("glider"));
+        assert!(!bag.make(&reg, glider));
+        assert_eq!(bag.has(PLANKS), 12);
+        assert!(!bag.make(&reg, kind(&reg, "brick_2x4", PLANKS)));
     }
 
     #[test]

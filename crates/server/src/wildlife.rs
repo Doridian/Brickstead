@@ -4,6 +4,7 @@
 use glam::DVec3;
 use superbrick_common::layer::Slab;
 use superbrick_common::protocol::{self, ServerMsg};
+use superbrick_common::survival::health::Harm;
 use superbrick_worldgen::realms;
 use superbrick_worldgen::weather;
 
@@ -60,8 +61,13 @@ impl Server {
         let now = self.fauna_now();
         self.fauna.tick(now);
         for (client, push) in self.fauna.take_shoves() {
-            if let Some(c) = self.clients.iter_mut().find(|c| c.id == client) {
-                c.send(ServerMsg::Shove(push.as_vec3().to_array()));
+            if let Some(i) = self.clients.iter().position(|c| c.id == client) {
+                self.clients[i].send(ServerMsg::Shove(push.as_vec3().to_array()));
+                self.hurt(
+                    i,
+                    Harm::Animal,
+                    (push.length() / 120.0).clamp(1.0, 6.0) as u8,
+                );
             }
         }
         // (Not all of them in the same tick.)

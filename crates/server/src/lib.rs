@@ -63,6 +63,7 @@ mod saving;
 mod sections;
 mod streaming;
 mod sun;
+mod survival;
 mod wildlife;
 
 use constructs::Construct;
@@ -107,6 +108,10 @@ const SAVE_INTERVAL: u64 = 5 * TICK_HZ as u64;
 pub struct Server {
     seed: u64,
     rules: Rules,
+    /// Whether the world's own, not those of one without any.
+    has_rules: bool,
+    /// What players carry, and how they are.
+    lives: survival::Lives,
     /// Added to the time of day by `/time`.
     day_shift: f64,
     /// The weather forced by `/weather`, until a tick.
@@ -189,6 +194,7 @@ impl Server {
             None => None,
         };
         let rules = rules::load(saves.as_mut());
+        let lives = survival::Lives::load(&mut saves);
         let mut constructs: SavedConstructs =
             read_saved(&mut saves, CONSTRUCTS_FILE, CONSTRUCTS_MAGIC, |s| {
                 s.load_constructs()
@@ -275,7 +281,9 @@ impl Server {
             seen_unsaved: false,
             stuck: HashMap::new(),
             seed,
-            rules,
+            has_rules: rules.is_some(),
+            rules: rules.unwrap_or_default(),
+            lives,
             wg: Arc::new(WorldGen::new(seed, &reg)),
             reg,
             saves,
@@ -358,6 +366,7 @@ impl Server {
             self.release(id);
         }
         self.clients.retain(|c| !c.gone);
+        self.live();
         self.finish_lookups();
         if self.ticks.is_multiple_of(berths::INTERVAL) {
             self.tend_berths();

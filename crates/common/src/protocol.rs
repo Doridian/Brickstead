@@ -14,6 +14,9 @@ use crate::layer::Layer;
 use crate::orientation::Orientation;
 use crate::section::BrickFlags;
 use crate::shape::{BrickKind, Colour, ShapeId, ShapeRegistry};
+use crate::survival::bag::Bag;
+use crate::survival::health::Harm;
+use crate::survival::material::Tool;
 use crate::world::{Brick, BrickKey};
 
 /// A player's lasting identity (unlike the per-connection ids in
@@ -92,6 +95,19 @@ pub enum ClientMsg {
     /// The player crouches, lies down or stands up again: sent before the
     /// `Position` that goes with it, as their eye's at another height.
     Pose(Posture),
+    /// The player starts to mine this brick, or stops (survival). Once
+    /// it's through they ask for the edit.
+    Mine(Option<WireBrick>),
+    /// Something that only the player's own game sees has hurt them: how
+    /// many half hearts. (A fall, the water, the heat: what a player's
+    /// moves come to is worked out there.)
+    Hurt(Harm, u8),
+    /// Get up again after dying.
+    Rise,
+    /// Make one of this part, a tool to have in hand.
+    Make(u16),
+    /// Hit player `id`, where that's allowed.
+    Hit(u32),
 }
 
 /// How a player holds themselves on foot. (Their box is as wide whichever
@@ -151,6 +167,8 @@ pub enum Holding {
     Hook(Option<DVec3>),
     /// A glider, and whether it's spread.
     Glider(bool),
+    /// What they mine with.
+    Tool(Tool),
 }
 
 impl Holding {
@@ -267,6 +285,9 @@ impl WaterColumn {
         Some((i % COLS, i / COLS, spans))
     }
 }
+
+/// How far a player's hands reach from their eye, in units.
+pub const REACH: f64 = 400.0;
 
 /// Longest chat line the server passes on, in characters.
 pub const CHAT_MAX: usize = 8192;
@@ -582,6 +603,17 @@ pub enum ServerMsg {
     /// it's for that to have them go no further than bricks let them, and
     /// not at all if they're flying or riding.
     Shove([f32; 3]),
+    /// What the player carries (survival): sent on joining and when it
+    /// changes.
+    Bag(Bag),
+    /// How many half hearts they have left, and what took the last, if
+    /// that's why it's said. None left: they're dead till they `Rise`.
+    Health(u8, Option<Harm>),
+    /// Be here (their eye): they got up again, or were where nobody could
+    /// have got to.
+    Place(DVec3),
+    /// The bags lying about where somebody died, all of them.
+    Dropped(Vec<DVec3>),
 }
 
 /// Where a driver sits in their vehicle, in the construct's own frame:

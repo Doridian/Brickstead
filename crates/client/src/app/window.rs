@@ -166,6 +166,10 @@ impl App {
             if left {
                 self.chat.click(pressed, self.mods.shift);
             }
+        } else if self.is_dead() && self.pointer_locked() {
+            if pressed {
+                self.get_up();
+            }
         } else if self.panel.is_some() {
             if let (true, Some(size)) = (left, size) {
                 self.set_panel(|p, state| {
@@ -250,6 +254,8 @@ impl App {
             self.held = None;
             self.fly.release_all();
             self.set_grab(false);
+        } else if fresh && code == KeyCode::Space && self.is_dead() {
+            self.get_up();
         } else if fresh && code == KeyCode::F3 {
             self.debug = !self.debug;
         } else if fresh && code == KeyCode::F5 {
@@ -261,6 +267,8 @@ impl App {
             } else if fresh && self.builder.key(code) {
                 self.tick();
             }
+        } else if self.is_dead() && code != KeyCode::Escape {
+            // (The dead do nothing.)
         } else if fresh && code == KeyCode::KeyE && !self.pointer_locked() {
             // With the pointer already free (after Escape, say).
             self.set_inventory(true);

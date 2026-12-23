@@ -31,6 +31,7 @@ mod rules;
 mod saving;
 mod showroom;
 mod streaming;
+mod survival;
 mod turning;
 
 fn drain(end: &ClientEnd) -> Vec<ServerMsg> {

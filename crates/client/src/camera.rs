@@ -167,6 +167,11 @@ pub struct FlyController {
     /// Base speed, in studs per second.
     speed: f32,
     pub walking: bool,
+    /// Whether that's all there is: in survival nobody flies.
+    pub grounded: bool,
+    /// How fast (units a second) they last came down on something hard,
+    /// till it's taken.
+    landed: f64,
     /// Vertical speed while walking, units per second.
     fall: f64,
     /// How fast, and where to, something's sent us off (`shove`).
@@ -236,6 +241,8 @@ impl Default for FlyController {
             invert_y: false,
             speed: 30.0,
             walking: false,
+            grounded: false,
+            landed: 0.0,
             fall: 0.0,
             thrown: DVec3::ZERO,
             air: DVec3::ZERO,
@@ -293,7 +300,7 @@ impl FlyController {
             }
             KeyCode::ControlLeft | KeyCode::ControlRight => &mut self.sprint,
             KeyCode::KeyF => {
-                if pressed {
+                if pressed && !self.grounded {
                     self.walking = !self.walking;
                     self.fall = 0.0;
                     self.stand();
@@ -319,6 +326,7 @@ impl FlyController {
             invert_y: self.invert_y,
             speed: self.speed,
             walking: self.walking,
+            grounded: self.grounded,
             fall: self.fall,
             thrown: self.thrown,
             on_ground: self.on_ground,
@@ -578,6 +586,20 @@ impl FlyController {
         self.on_ground = false;
     }
 
+    /// How fast they came down on something hard since last asked (units a
+    /// second).
+    pub fn take_landed(&mut self) -> f64 {
+        std::mem::take(&mut self.landed)
+    }
+
+    /// They've been put somewhere else: nothing they were doing goes on.
+    pub fn settle(&mut self) {
+        self.gear.let_go();
+        self.stand();
+        (self.fall, self.landed, self.lag) = (0.0, 0.0, 0.0);
+        (self.thrown, self.aboard) = (DVec3::ZERO, None);
+    }
+
     /// Feel how the air moves at `at`, `day` days on: all of it on a
     /// glider, and on foot only a tornado's.
     pub fn feel(
@@ -808,6 +830,7 @@ impl FlyController {
         let was_on_ground = self.on_ground;
         self.on_ground = hit[1] && self.fall + waves.y < 0.0;
         if self.on_ground && !was_on_ground && self.fall < -LAND_SPEED {
+            self.landed = self.landed.max(-self.fall);
             let v = (-self.fall / (2.0 * JUMP_SPEED)).min(1.0) as f32;
             self.sounds.push((Sound::Land, v));
         }

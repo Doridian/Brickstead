@@ -8,6 +8,8 @@
 //! list is kept here and refreshed after every change; natively changes
 //! are made at once.
 
+use superbrick_common::rules::Mode;
+
 /// A world in the saves.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorldInfo {
@@ -17,6 +19,9 @@ pub struct WorldInfo {
     pub seed: u64,
     /// When it was last played (seconds since 1970), if that's known.
     pub played: Option<u64>,
+    /// What kind of game it was made as, if that was asked: the rules it
+    /// starts with (its own file has them once it's been played).
+    pub mode: Option<Mode>,
 }
 
 /// How long ago `then` was at `now` (seconds), in words.
@@ -39,18 +44,21 @@ pub const META: &str = "world.txt";
 pub const MAX_NAME: usize = 32;
 
 /// `world.txt`'s contents for a world.
-pub fn meta(name: &str, seed: u64) -> String {
-    format!("name={name}\nseed={seed}\n")
+pub fn meta(name: &str, seed: u64, mode: Option<Mode>) -> String {
+    let mode = mode.map_or(String::new(), |m| format!("mode={}\n", m.name()));
+    format!("name={name}\nseed={seed}\n{mode}")
 }
 
 /// The world in folder `id`, from its `world.txt` (`meta`).
 pub fn parse(id: &str, meta: Option<&str>) -> Option<WorldInfo> {
-    let (mut name, mut seed) = (None, None);
+    let (mut name, mut seed, mut mode) = (None, None, None);
     for line in meta?.lines() {
         if let Some(n) = line.strip_prefix("name=") {
             name = Some(n.trim().to_string());
         } else if let Some(s) = line.strip_prefix("seed=") {
             seed = s.trim().parse().ok().or(seed);
+        } else if let Some(m) = line.strip_prefix("mode=") {
+            mode = Mode::by_name(m.trim());
         }
     }
     let seed = seed?;
@@ -61,6 +69,7 @@ pub fn parse(id: &str, meta: Option<&str>) -> Option<WorldInfo> {
             .unwrap_or_else(|| format!("Seed {seed}")),
         seed,
         played: None,
+        mode,
     })
 }
 
@@ -196,17 +205,23 @@ mod store {
         }
 
         /// Make a new world: its folder and name. Returns it, to play.
-        pub fn create(&mut self, name: &str, seed: u64) -> std::io::Result<WorldInfo> {
+        pub fn create(
+            &mut self,
+            name: &str,
+            seed: u64,
+            mode: Option<Mode>,
+        ) -> std::io::Result<WorldInfo> {
             let id = new_id(name, &self.list);
             let dir = root().join(&id);
             std::fs::create_dir_all(&dir)?;
-            std::fs::write(dir.join(META), meta(name, seed))?;
+            std::fs::write(dir.join(META), meta(name, seed, mode))?;
             self.refresh();
             Ok(WorldInfo {
                 id,
                 name: name.to_string(),
                 seed,
                 played: None,
+                mode,
             })
         }
 
@@ -215,13 +230,16 @@ mod store {
             let id = new_id(name, &self.list);
             let dst = root().join(&id);
             copy_dir(&root().join(&from.id), &dst)?;
-            std::fs::write(dst.join(META), meta(name, from.seed))?;
+            std::fs::write(dst.join(META), meta(name, from.seed, from.mode))?;
             self.refresh();
             Ok(())
         }
 
         pub fn rename(&mut self, world: &WorldInfo, name: &str) -> std::io::Result<()> {
-            std::fs::write(root().join(&world.id).join(META), meta(name, world.seed))?;
+            std::fs::write(
+                root().join(&world.id).join(META),
+                meta(name, world.seed, world.mode),
+            )?;
             self.refresh();
             Ok(())
         }
@@ -402,15 +420,21 @@ export async function worlds_delete(id) {
             self.then_refresh(async {});
         }
 
-        pub fn create(&mut self, name: &str, seed: u64) -> std::io::Result<WorldInfo> {
+        pub fn create(
+            &mut self,
+            name: &str,
+            seed: u64,
+            mode: Option<Mode>,
+        ) -> std::io::Result<WorldInfo> {
             let id = new_id(name, &self.shared.borrow().list);
             let world = WorldInfo {
                 id: id.clone(),
                 name: name.to_string(),
                 seed,
                 played: None,
+                mode,
             };
-            let text = meta(name, seed);
+            let text = meta(name, seed, mode);
             // Listed at once, so it's there to play while it's written.
             {
                 let mut s = self.shared.borrow_mut();
@@ -426,7 +450,7 @@ export async function worlds_delete(id) {
 
         pub fn copy(&mut self, from: &WorldInfo, name: &str) -> std::io::Result<()> {
             let id = new_id(name, &self.shared.borrow().list);
-            let (src, text) = (from.id.clone(), meta(name, from.seed));
+            let (src, text) = (from.id.clone(), meta(name, from.seed, from.mode));
             self.then_refresh(async move {
                 if let Err(err) = worlds_copy(&src, &id).await {
                     log::error!("copying the world: {err:?}");
@@ -439,7 +463,7 @@ export async function worlds_delete(id) {
         }
 
         pub fn rename(&mut self, world: &WorldInfo, name: &str) -> std::io::Result<()> {
-            let (id, text) = (world.id.clone(), meta(name, world.seed));
+            let (id, text) = (world.id.clone(), meta(name, world.seed, world.mode));
             self.then_refresh(async move {
                 if let Err(err) = worlds_write(&id, META, &text).await {
                     log::error!("renaming the world: {err:?}");
@@ -539,9 +563,11 @@ mod tests {
 
     #[test]
     fn worlds_are_named_by_their_file() {
-        let w = parse("world-home", Some(&meta("Home", 42))).unwrap();
+        let w = parse("world-home", Some(&meta("Home", 42, Some(Mode::Survival)))).unwrap();
         assert_eq!((w.name.as_str(), w.seed), ("Home", 42));
+        assert_eq!(w.mode, Some(Mode::Survival));
         let nameless = parse("a", Some("seed=7\n")).unwrap();
+        assert_eq!(nameless.mode, None);
         assert_eq!((nameless.name.as_str(), nameless.seed), ("Seed 7", 7));
         assert!(parse("junk", None).is_none());
     }
@@ -550,7 +576,7 @@ mod tests {
     fn the_last_played_comes_first() {
         let world = |name: &str, played| WorldInfo {
             played,
-            ..parse(name, Some(&meta(name, 1))).unwrap()
+            ..parse(name, Some(&meta(name, 1, None))).unwrap()
         };
         let list = vec![
             world("a", None),
@@ -567,7 +593,7 @@ mod tests {
 
     #[test]
     fn new_worlds_get_folders_of_their_own() {
-        let taken = vec![parse("world-home", Some(&meta("Home", 1))).unwrap()];
+        let taken = vec![parse("world-home", Some(&meta("Home", 1, None))).unwrap()];
         assert_eq!(new_id("Home", &taken), "world-home-2");
         assert_eq!(new_id("My Castle!", &taken), "world-my-castle");
         assert_eq!(new_id("???", &taken), "world");

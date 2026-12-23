@@ -1,0 +1,542 @@
+//! Survival (docs/survival.md): what players carry, how long mining takes
+//! them, what hurts them, and dying. In a creative world none of it does
+//! anything.
+//!
+//! What a player's own moves do to them (falling, drowning) their game says,
+//! as it's the one that moves them. All they get and give is decided here.
+
+use std::collections::{HashMap, VecDeque};
+
+use glam::{DVec3, I64Vec3};
+use superbrick_common::colour::DARK_GREY;
+use superbrick_common::lattice::{MAX_BRICK_EXTENT, split};
+use superbrick_common::protocol::{EditOp, PlayerId, REACH, ServerMsg, WireBrick};
+use superbrick_common::rules::Death;
+use superbrick_common::shape::{BrickKind, ShapeId};
+use superbrick_common::survival::bag::Bag;
+use superbrick_common::survival::health::{Harm, Health};
+use superbrick_common::survival::material;
+use superbrick_common::world::{Brick, BrickKey};
+
+use crate::saving::{LIVES_FILE, LIVES_MAGIC, read_saved};
+use crate::{Saves, Server, TICK_HZ};
+
+/// A brick may be done this many ticks early: messages don't take equally
+/// long. It isn't gained again with every one ([`AtWork::busy_until`]).
+const EARLY: f64 = 6.0;
+/// At most so many edits wait till they're due, and so many bricks just
+/// built come down at once again.
+const MOST_LATE: usize = 16;
+const JUST_BUILT: usize = 64;
+/// Where someone says they are and where they are by now, apart (units).
+const MOVED_ON: f64 = 250.0;
+/// Faster than this (units a second), nobody gets along or up on foot, on a
+/// rope or gliding; and this much more is let pass. Falling isn't minded.
+const FASTEST: f64 = 7000.0;
+const LEEWAY: f64 = 500.0;
+/// Ticks after getting up (or joining) in which nothing hurts.
+const SAFE: u64 = 3 * TICK_HZ as u64;
+/// A dropped bag is only its owner's for so long, in ticks; and is taken up
+/// from so near (units).
+const OWN: u64 = 10 * 60 * TICK_HZ as u64;
+const PICKED: f64 = 90.0;
+/// So many bags lie about at most: the oldest goes for another.
+const MOST_DROPPED: usize = 200;
+/// Ticks between two looks at who's by a bag.
+const LOOKS: u64 = 10;
+/// A blow by hand: how far it reaches (units), ticks from one to the next,
+/// half hearts, and how hard it pushes (units a second).
+const ARM: f64 = 170.0;
+const BLOWS: u64 = TICK_HZ as u64 / 2;
+const BLOW: u8 = 3;
+const PUSH: f64 = 260.0;
+
+#[derive(Default)]
+pub(crate) struct Life {
+    pub bag: Bag,
+    pub health: Health,
+}
+
+/// A bag lying where somebody died.
+#[derive(Clone, Debug, bitcode::Encode, bitcode::Decode)]
+struct Dropped {
+    at: [f64; 3],
+    bag: Bag,
+    owner: PlayerId,
+    /// From this tick on it's anyone's.
+    opens: u64,
+}
+
+#[derive(bitcode::Encode, bitcode::Decode)]
+struct Saved {
+    lives: Vec<(PlayerId, Bag, u8)>,
+    dropped: Vec<Dropped>,
+}
+
+/// Everyone who has ever been here, and the bags lying about.
+#[derive(Default)]
+pub(crate) struct Lives {
+    pub all: HashMap<PlayerId, Life>,
+    dropped: Vec<Dropped>,
+    pub unsaved: bool,
+}
+
+impl Lives {
+    pub fn load(saves: &mut Option<Box<dyn Saves>>) -> Self {
+        let saved: Option<Saved> = read_saved(saves, LIVES_FILE, LIVES_MAGIC, |s| s.load_lives());
+        let Some(saved) = saved else {
+            return Self::default();
+        };
+        let life = |(id, bag, halves)| {
+            let health = Health::of(halves);
+            (id, Life { bag, health })
+        };
+        Self {
+            all: saved.lives.into_iter().map(life).collect(),
+            dropped: saved.dropped,
+            unsaved: false,
+        }
+    }
+
+    pub fn to_save(&self) -> Vec<u8> {
+        let life = |(id, l): (&PlayerId, &Life)| (*id, l.bag.clone(), l.health.halves);
+        let mut data = LIVES_MAGIC.to_vec();
+        data.extend(bitcode::encode(&Saved {
+            lives: self.all.iter().map(life).collect(),
+            dropped: self.dropped.clone(),
+        }));
+        data
+    }
+}
+
+/// What a client's about, for as long as they're here.
+#[derive(Default)]
+pub(crate) struct AtWork {
+    /// The brick they're mining, and since what tick.
+    mining: Option<(BrickKey, u64)>,
+    /// The tick by which all they've mined so far takes them.
+    busy_until: f64,
+    /// Edits asked for before they were due: when they are, and their
+    /// numbers.
+    late: Vec<(u64, u32, EditOp)>,
+    /// What they built last, which comes down again at once: it was
+    /// likely put wrong.
+    built: VecDeque<BrickKey>,
+    /// The bag's changed since they were told.
+    bag_unsent: bool,
+    /// When they were last told that it's full.
+    full_told: Option<u64>,
+    /// Where they last were, and when.
+    was: Option<(DVec3, u64)>,
+    safe_until: u64,
+    hit_at: u64,
+}
+
+impl Server {
+    pub(crate) fn life(&mut self, i: usize) -> Option<&mut Life> {
+        let player = self.clients[i].player?;
+        Some(self.lives.all.entry(player).or_default())
+    }
+
+    /// Whether client `i` can do anything: not while they're dead.
+    pub(crate) fn alive(&self, i: usize) -> bool {
+        let life = (self.clients[i].player).and_then(|p| self.lives.all.get(&p));
+        !self.rules.survival() || life.is_none_or(|l| l.health.alive())
+    }
+
+    fn near(&self, i: usize, at: I64Vec3, far: f64) -> bool {
+        let pos = self.clients[i].pos;
+        pos.is_some_and(|p| p.distance(at.as_dvec3()) < far + MOVED_ON)
+    }
+
+    /// Whether client `i` can get at what's at `at` with their hands.
+    pub(crate) fn may_use(&self, i: usize, at: I64Vec3) -> bool {
+        let far = REACH + MAX_BRICK_EXTENT as f64;
+        !self.rules.survival() || (self.alive(i) && self.near(i, at, far))
+    }
+
+    /// Client `i` asks for an edit: in survival it may have to wait till
+    /// they can have done it, and takes or gives what it's made of.
+    pub(crate) fn asks(&mut self, i: usize, seq: u32, op: EditOp) {
+        if !self.rules.survival() {
+            self.edit(i, seq, op);
+            return;
+        }
+        let due = self.due(i, op);
+        match due {
+            Some(due) if due <= self.ticks => self.do_edit(i, seq, op),
+            Some(due) if self.clients[i].at_work.late.len() < MOST_LATE => {
+                self.clients[i].at_work.late.push((due, seq, op));
+            }
+            _ => self.refuse(i, seq),
+        }
+    }
+
+    /// Client `i` can't do what they've counted on having done.
+    fn refuse(&mut self, i: usize, seq: u32) {
+        let c = &mut self.clients[i];
+        c.send(ServerMsg::Rejected { seq });
+        c.at_work.bag_unsent = true;
+    }
+
+    /// The brick `w` names, if it's there.
+    fn brick_there(&mut self, w: &WireBrick) -> Option<Brick> {
+        let key = w.key(&self.reg)?;
+        self.load(split(key.pos).0);
+        let r = self.world.find(&self.reg, key)?;
+        self.world.get(r)
+    }
+
+    /// The tick from which client `i` may make `op`, if at all.
+    fn due(&mut self, i: usize, op: EditOp) -> Option<u64> {
+        let now = self.ticks;
+        let at = match op {
+            EditOp::Place(w) | EditOp::Remove(w) | EditOp::Configure { brick: w, .. } => {
+                w.position()
+            }
+            // (One end's enough: they're strung from afar.)
+            EditOp::Cable(c) | EditOp::Uncable(c) if self.may_use(i, c.a()) => c.a(),
+            EditOp::Cable(c) | EditOp::Uncable(c) => c.b(),
+        };
+        if !self.may_use(i, at) {
+            return None;
+        }
+        match op {
+            EditOp::Place(w) => {
+                let kind = w.brick(&self.reg)?.kind;
+                let player = self.clients[i].player?;
+                let bag = &self.lives.all.get(&player)?.bag;
+                (bag.enough_for(&self.reg, kind) > 0).then_some(now)
+            }
+            EditOp::Remove(w) => {
+                let brick = self.brick_there(&w)?;
+                let work = &mut self.clients[i].at_work;
+                if work.built.contains(&brick.key()) {
+                    return Some(now);
+                }
+                let (_, since) = work.mining.filter(|m| m.0 == brick.key())?;
+                let shape = self.reg.get(brick.kind.shape)?;
+                let takes = material::seconds(shape, &brick)? * TICK_HZ as f32;
+                let done = work.busy_until.max(since as f64) + takes as f64;
+                work.busy_until = done;
+                Some((done - EARLY).max(0.0).ceil() as u64)
+            }
+            EditOp::Cable(_) | EditOp::Uncable(_) | EditOp::Configure { .. } => Some(now),
+        }
+    }
+
+    /// Make an edit that's due, and settle up for it.
+    fn do_edit(&mut self, i: usize, seq: u32, op: EditOp) {
+        // (It may have changed while this waited, or been mined by another.)
+        let brick = match op {
+            EditOp::Remove(w) => self.brick_there(&w),
+            EditOp::Place(w) => w.brick(&self.reg),
+            _ => None,
+        };
+        if !self.edit(i, seq, op) {
+            // (They've counted on it.)
+            self.clients[i].at_work.bag_unsent = true;
+            return;
+        }
+        let (Some(b), Some(player)) = (brick, self.clients[i].player) else {
+            return;
+        };
+        let bag = &mut self.lives.all.entry(player).or_default().bag;
+        let work = &mut self.clients[i].at_work;
+        work.bag_unsent = true;
+        self.lives.unsaved = true;
+        if let EditOp::Place(_) = op {
+            bag.spend(&self.reg, b.kind);
+            work.built.push_back(b.key());
+            if work.built.len() > JUST_BUILT {
+                work.built.pop_front();
+            }
+            return;
+        }
+        work.built.retain(|k| *k != b.key());
+        if !bag.gather(&self.reg, b.kind) {
+            let again = 30 * TICK_HZ as u64;
+            if work.full_told.is_none_or(|t| self.ticks > t + again) {
+                work.full_told = Some(self.ticks);
+                self.clients[i].send(ServerMsg::Chat("your bag is full".into()));
+            }
+        }
+    }
+
+    /// Client `i` starts on a brick, or stops.
+    pub(crate) fn mine(&mut self, i: usize, brick: Option<WireBrick>) {
+        let key = brick.and_then(|w| w.key(&self.reg));
+        self.clients[i].at_work.mining = key.map(|k| (k, self.ticks));
+    }
+
+    /// Make a part for client `i` to hold.
+    pub(crate) fn make(&mut self, i: usize, shape: u16) {
+        if !self.rules.survival() || !self.alive(i) {
+            return;
+        }
+        let Some(player) = self.clients[i].player else {
+            return;
+        };
+        let kind = BrickKind {
+            shape: ShapeId(shape),
+            colour: DARK_GREY,
+        };
+        let life = self.lives.all.entry(player).or_default();
+        if life.bag.make(&self.reg, kind) {
+            self.lives.unsaved = true;
+        }
+        // (Told either way: they may have thought they could.)
+        self.clients[i].at_work.bag_unsent = true;
+    }
+
+    /// Everyone's here for survival from now on.
+    pub(crate) fn begin_survival(&mut self) {
+        for i in 0..self.clients.len() {
+            if self.clients[i].player.is_some() {
+                self.tell_life(i);
+            }
+        }
+    }
+
+    /// Tell client `i`, who's just come, how they are and what they have.
+    pub(crate) fn tell_life(&mut self, i: usize) {
+        let now = self.ticks;
+        if !self.rules.survival() {
+            return;
+        }
+        let Some(life) = self.life(i) else {
+            return;
+        };
+        let (bag, halves) = (life.bag.clone(), life.health.halves);
+        let c = &mut self.clients[i];
+        c.at_work = AtWork {
+            safe_until: now + SAFE,
+            ..Default::default()
+        };
+        c.send(ServerMsg::Bag(bag));
+        c.send(ServerMsg::Health(halves, None));
+        let dropped = self.dropped_msg();
+        self.clients[i].send(dropped);
+    }
+
+    fn dropped_msg(&self) -> ServerMsg {
+        let at = |d: &Dropped| DVec3::from_array(d.at);
+        ServerMsg::Dropped(self.lives.dropped.iter().map(at).collect())
+    }
+
+    fn tell_dropped(&mut self) {
+        let msg = self.dropped_msg();
+        for c in &mut self.clients {
+            if c.player.is_some() && !c.gone {
+                c.send(msg.clone());
+            }
+        }
+        self.lives.unsaved = true;
+    }
+
+    /// Something their own game says hurt client `i`.
+    pub(crate) fn hurt_self(&mut self, i: usize, harm: Harm, halves: u8) {
+        if matches!(harm, Harm::Fall | Harm::Drowning | Harm::Heat | Harm::Crash) {
+            self.hurt(i, harm, halves);
+        }
+    }
+
+    /// Client `i` loses `halves` half hearts, and maybe the last.
+    pub(crate) fn hurt(&mut self, i: usize, harm: Harm, halves: u8) {
+        if !self.rules.survival()
+            || halves == 0
+            || !self.alive(i)
+            || self.ticks < self.clients[i].at_work.safe_until
+        {
+            return;
+        }
+        let Some(life) = self.life(i) else {
+            return;
+        };
+        let died = life.health.hurt(halves);
+        let left = life.health.halves;
+        self.lives.unsaved = true;
+        self.clients[i].send(ServerMsg::Health(left, Some(harm)));
+        if died {
+            self.die(i, harm);
+        }
+    }
+
+    fn die(&mut self, i: usize, harm: Harm) {
+        let c = &mut self.clients[i];
+        (c.at_work.mining, c.at_work.late) = (None, Vec::new());
+        let (id, eye) = (c.id, c.pos);
+        let (posture, player) = (c.posture, c.player);
+        let line = harm.told(&c.name);
+        log::info!("{line}");
+        self.release(id);
+        self.chat(line);
+        let (Some(eye), Some(player)) = (eye, player) else {
+            return;
+        };
+        if self.rules.death != Death::Drop {
+            return;
+        }
+        let bag = std::mem::take(&mut self.lives.all.entry(player).or_default().bag);
+        self.clients[i].at_work.bag_unsent = true;
+        if bag.is_empty() {
+            return;
+        }
+        if self.lives.dropped.len() >= MOST_DROPPED {
+            self.lives.dropped.remove(0);
+        }
+        self.lives.dropped.push(Dropped {
+            at: (eye - DVec3::Y * posture.eye()).to_array(),
+            bag,
+            owner: player,
+            opens: self.ticks + OWN,
+        });
+        self.tell_dropped();
+    }
+
+    /// Client `i`, dead, gets up at the world's spawn.
+    pub(crate) fn rise(&mut self, i: usize) {
+        if self.alive(i) {
+            return;
+        }
+        let at = self.free_spawn(i);
+        let now = self.ticks;
+        if let Some(life) = self.life(i) {
+            life.health = Health::default();
+            let halves = life.health.halves;
+            let c = &mut self.clients[i];
+            // (What they still say of where they lay is sent back.)
+            c.at_work.was = Some((at, now));
+            c.at_work.safe_until = now + SAFE;
+            c.send(ServerMsg::Health(halves, None));
+            c.send(ServerMsg::Place(at));
+            self.lives.unsaved = true;
+            self.moved(i, at);
+        }
+    }
+
+    /// Client `i` hits player `id`.
+    pub(crate) fn hit(&mut self, i: usize, id: u32) {
+        let c = &self.clients[i];
+        let Some(k) = self.clients.iter().position(|o| o.id == id && !o.gone) else {
+            return;
+        };
+        if !self.rules.fighting
+            || !self.rules.survival()
+            || i == k
+            || !(self.alive(i) && self.alive(k))
+            || self.ticks < c.at_work.hit_at + BLOWS
+        {
+            return;
+        }
+        let (Some(from), Some(to)) = (c.pos, self.clients[k].pos) else {
+            return;
+        };
+        if from.distance(to) > ARM + MOVED_ON / 2.0 {
+            return;
+        }
+        self.clients[i].at_work.hit_at = self.ticks;
+        let push = (to - from).with_y(0.0).normalize_or_zero() * PUSH + DVec3::Y * PUSH / 2.0;
+        self.clients[k].send(ServerMsg::Shove(push.as_vec3().to_array()));
+        self.hurt(k, Harm::Player, BLOW);
+    }
+
+    /// Whether client `i` could be at `p`, going by where they were. If
+    /// not they're put back there. (It's there against the plainest of
+    /// cheats: walls and the way up aren't looked at.)
+    pub(crate) fn could_be(&mut self, i: usize, p: DVec3) -> bool {
+        if !p.is_finite() {
+            return false;
+        }
+        if !self.rules.survival() {
+            return true;
+        }
+        if !self.alive(i) {
+            // (Where they died is what they see till they get up.)
+            return self.clients[i].pos.is_none();
+        }
+        let now = self.ticks;
+        let id = self.clients[i].id;
+        let rides =
+            (self.constructs.iter()).any(|k| k.ride.as_ref().is_some_and(|r| r.client == id));
+        let c = &mut self.clients[i];
+        if let (Some((was, then)), false) = (c.at_work.was, rides) {
+            let most = FASTEST * (now - then) as f64 / TICK_HZ as f64 + LEEWAY;
+            let by = p - was;
+            if by.with_y(0.0).length() > most || by.y > most {
+                c.send(ServerMsg::Place(was));
+                return false;
+            }
+        }
+        c.at_work.was = Some((p, now));
+        true
+    }
+
+    /// The tick's share of it: edits that are due, mending, and bags.
+    pub(crate) fn live(&mut self) {
+        if !self.rules.survival() {
+            return;
+        }
+        for i in 0..self.clients.len() {
+            let now = self.ticks;
+            let late = &mut self.clients[i].at_work.late;
+            let due: Vec<_> = late.extract_if(.., |l| l.0 <= now).collect();
+            for (_, seq, op) in due {
+                self.do_edit(i, seq, op);
+            }
+            let Some(life) = self.life(i) else {
+                continue;
+            };
+            if life.health.rest(1.0 / TICK_HZ as f32) {
+                let halves = life.health.halves;
+                self.clients[i].send(ServerMsg::Health(halves, None));
+                self.lives.unsaved = true;
+            }
+        }
+        if self.ticks.is_multiple_of(LOOKS) {
+            self.pick_up();
+        }
+        for i in 0..self.clients.len() {
+            if std::mem::take(&mut self.clients[i].at_work.bag_unsent)
+                && let Some(life) = self.life(i)
+            {
+                let bag = life.bag.clone();
+                self.clients[i].send(ServerMsg::Bag(bag));
+            }
+        }
+    }
+
+    /// Bags lying about go to who's by them.
+    fn pick_up(&mut self) {
+        let mut any = false;
+        for d in 0..self.lives.dropped.len() {
+            for i in 0..self.clients.len() {
+                let bag = &self.lives.dropped[d];
+                let (Some(eye), Some(player)) = (self.clients[i].pos, self.clients[i].player)
+                else {
+                    continue;
+                };
+                let feet = eye - DVec3::Y * self.clients[i].posture.eye();
+                if feet.distance(DVec3::from_array(bag.at)) > PICKED
+                    || (bag.owner != player && self.ticks < bag.opens)
+                    || !self.alive(i)
+                {
+                    continue;
+                }
+                let bag = &mut self.lives.dropped[d].bag;
+                let before = bag.full(&self.reg);
+                let mine = &mut self.lives.all.entry(player).or_default().bag;
+                mine.take_from(&self.reg, bag);
+                if bag.full(&self.reg) < before {
+                    self.clients[i].at_work.bag_unsent = true;
+                    self.lives.unsaved = true;
+                }
+                any |= bag.is_empty();
+            }
+        }
+        if any {
+            self.lives.dropped.retain(|d| !d.bag.is_empty());
+            self.tell_dropped();
+        }
+    }
+}

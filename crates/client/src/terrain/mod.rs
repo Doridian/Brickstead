@@ -381,6 +381,10 @@ impl Terrain {
             | ServerMsg::Chat(_)
             | ServerMsg::Day(_)
             | ServerMsg::Rules(_)
+            | ServerMsg::Bag(_)
+            | ServerMsg::Health(..)
+            | ServerMsg::Place(_)
+            | ServerMsg::Dropped(_)
             | ServerMsg::Weather { .. }
             | ServerMsg::Waves(_)
             | ServerMsg::Shove(_)

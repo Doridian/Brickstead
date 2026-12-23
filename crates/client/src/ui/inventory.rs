@@ -12,6 +12,17 @@ use superbrick_common::shape::{Colour, ShapeId, ShapeRegistry};
 
 use crate::ui::{self, UiRect};
 
+/// What the player carries, in survival.
+#[derive(Clone, Copy)]
+pub struct Carried<'a> {
+    /// How full their bag is, in percent.
+    pub full: u32,
+    /// How much of a colour's in it.
+    pub of: &'a dyn Fn(u16) -> u32,
+    /// What a piece takes, and for how many there's enough.
+    pub told: &'a dyn Fn(ShapeId) -> String,
+}
+
 /// What a cell holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
@@ -354,6 +365,7 @@ impl Layout {
         hover: Option<Target>,
         selected: (ShapeId, u16),
         slot: usize,
+        carried: Option<Carried>,
     ) -> Vec<UiRect> {
         const WHITE: [f32; 3] = [0.95, 0.95, 0.95];
         const GOLD: [f32; 3] = [1.0, 0.82, 0.35];
@@ -370,7 +382,11 @@ impl Layout {
         out.push(UiRect::srgb(p.min, p.size, [0.04, 0.05, 0.07], 0.93));
         line(p, 2.0, [1.0, 1.0, 1.0], 0.14, &mut out);
 
-        ui::text(&mut out, self.title, "Creative inventory", px, WHITE);
+        let title = match carried {
+            Some(c) => format!("Your bag, {}% full", c.full),
+            None => "Creative inventory".into(),
+        };
+        ui::text(&mut out, self.title, &title, px, WHITE);
         let hint = match self.touch {
             Some(_) => "Tap here to close",
             None => "E or Esc to close",
@@ -419,6 +435,13 @@ impl Layout {
                     } else {
                         out.push(UiRect::srgb(r.min, r.size, rgb, 1.0));
                     }
+                    let n = carried.map_or(0, |b| (b.of)(c));
+                    if n > 0 {
+                        let label = ui::hearts::short(n);
+                        let wide = Vec2::new(ui::text_width(&label, 1.0), 10.0);
+                        let at = (r.centre() - wide / 2.0).floor();
+                        ui::text(&mut out, at, &label, 1.0, WHITE);
+                    }
                     if hovered {
                         line(r, 3.0, GOLD, 1.0, &mut out);
                     } else if c == selected.1 {
@@ -452,6 +475,19 @@ impl Layout {
             ),
         };
         ui::text(&mut out, self.footer, &text, px, rgb);
+        if let Some(c) = carried {
+            let shape = match hover {
+                Some(Target::Shape(id)) => id,
+                _ => selected.0,
+            };
+            // (Of what's pointed at in the colours, just how much there is.)
+            let what = match hover {
+                Some(Target::Colour(c2)) => format!("{} in it", (c.of)(c2)),
+                _ => (c.told)(shape),
+            };
+            let at = self.footer + Vec2::new(ui::text_width(&text, px) + 3.0 * px * 6.0, 0.0);
+            ui::text(&mut out, at, &what, px, DIM);
+        }
         out
     }
 }

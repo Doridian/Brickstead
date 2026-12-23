@@ -61,21 +61,29 @@ impl Row {
         } else {
             format!("{}.", self.address)
         };
-        let (description, accounts) = match (&self.listed, &self.health) {
-            (Some(l), _) => (l.description.as_str(), l.accounts),
+        let (description, accounts, rules) = match (&self.listed, &self.health) {
+            (Some(l), _) => (l.description.as_str(), l.accounts, l.rules.as_str()),
             (
                 None,
                 Some(Health::Up {
                     description,
                     accounts,
+                    rules,
                     ..
                 }),
-            ) => (description.as_str(), *accounts),
+            ) => (description.as_str(), *accounts, rules.as_str()),
             (None, Some(Health::Down(why))) => return format!("{place} Offline: {why}"),
-            _ => ("", false),
+            _ => ("", false, ""),
         };
         let accounts = if accounts { " Needs an account." } else { "" };
-        format!("{place}{accounts} {description}")
+        // As a sentence of its own.
+        let mut rules = rules.to_string();
+        if let Some(first) = rules.get_mut(..1) {
+            first.make_ascii_uppercase();
+            rules.insert(0, ' ');
+            rules.push('.');
+        }
+        format!("{place}{rules}{accounts} {description}")
     }
 }
 

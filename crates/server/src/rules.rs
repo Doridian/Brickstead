@@ -7,16 +7,14 @@ use superbrick_common::rules::Rules;
 use crate::Server;
 use crate::saving::{RULES_FILE, Saves};
 
-/// Those kept in `saves`, or if there are none, of a world from before there
-/// were any.
-pub(crate) fn load(saves: Option<&mut Box<dyn Saves>>) -> Rules {
-    match saves.map(|s| s.load_rules()) {
-        Some(Ok(Some(text))) => Rules::from_text(&String::from_utf8_lossy(&text)),
-        Some(Err(err)) => {
+/// Those kept in `saves`, if there are any.
+pub(crate) fn load(saves: Option<&mut Box<dyn Saves>>) -> Option<Rules> {
+    match saves?.load_rules() {
+        Ok(text) => Some(Rules::from_text(&String::from_utf8_lossy(&text?))),
+        Err(err) => {
             log::error!("reading {RULES_FILE}: {err}");
-            Rules::default()
+            Some(Rules::default())
         }
-        Some(Ok(None)) | None => Rules::default(),
     }
 }
 
@@ -25,11 +23,20 @@ impl Server {
         &self.rules
     }
 
+    /// The rules a new world was made with, for one that has none yet.
+    pub fn made_with(&mut self, rules: Rules) {
+        if !self.has_rules {
+            self.set_rules(rules);
+        }
+    }
+
     /// Go by `rules` from here on, and tell everyone.
     pub fn set_rules(&mut self, rules: Rules) {
-        if rules == self.rules {
+        if rules == self.rules && self.has_rules {
             return;
         }
+        self.has_rules = true;
+        let begins = rules.survival() && !self.rules.survival();
         self.rules = rules;
         if let Some(saves) = &mut self.saves
             && let Err(err) = saves.save_rules(rules.to_text().as_bytes())
@@ -40,6 +47,9 @@ impl Server {
             if c.player.is_some() && !c.gone {
                 c.send(ServerMsg::Rules(rules));
             }
+        }
+        if begins {
+            self.begin_survival();
         }
     }
 

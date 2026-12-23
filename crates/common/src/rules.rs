@@ -120,6 +120,18 @@ impl Rules {
         }
     }
 
+    /// What somebody looking for a server wants to know of them, in short.
+    pub fn told(&self) -> String {
+        let mut out = self.mode.name().to_string();
+        if self.crashes != Crashes::Nothing || self.storms == Storms::Damage {
+            out += ", builds can be damaged";
+        }
+        if self.survival() && self.fighting {
+            out += ", players can fight";
+        }
+        out
+    }
+
     pub fn survival(&self) -> bool {
         self.mode == Mode::Survival
     }
@@ -240,5 +252,16 @@ mod tests {
         }
         assert!(rules.set("gravity", "0").unwrap_err().contains("fighting"));
         assert_eq!(rules, Rules::default());
+    }
+
+    #[test]
+    fn the_list_says_what_one_risks_on_a_server() {
+        let mut rules = Rules::default();
+        assert_eq!(rules.told(), "creative");
+        rules.mode = Mode::Survival;
+        rules.crashes = Crashes::Everything;
+        rules.fighting = true;
+        let told = "survival, builds can be damaged, players can fight";
+        assert_eq!(rules.told(), told);
     }
 }

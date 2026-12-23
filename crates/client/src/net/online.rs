@@ -73,6 +73,8 @@ pub enum Health {
         players: u16,
         max_players: u16,
         accounts: bool,
+        /// What kind of game it is.
+        rules: String,
         /// Round trip.
         millis: u32,
     },
@@ -588,6 +590,7 @@ impl Probes {
                         players: s.players,
                         max_players: s.max_players,
                         accounts: s.accounts.is_some(),
+                        rules: s.rules,
                         millis: rtt.as_millis() as u32,
                     },
                     // That it isn't who it was matters; how it can't be

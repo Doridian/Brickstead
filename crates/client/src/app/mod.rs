@@ -26,6 +26,7 @@ mod play;
 mod preview;
 mod report;
 mod start;
+mod survive;
 mod window;
 
 pub use start::run;
@@ -78,6 +79,9 @@ struct App {
     fullscreen_set: Option<bool>,
     clipboard: crate::ui::clipboard::Clipboard,
     mods: crate::ui::chat::Mods,
+    survive: survive::Survive,
+    /// What of survival was last drawn.
+    survival_drawn: Vec<crate::ui::UiRect>,
     particles: crate::particles::Particles,
     audio: crate::sound::Audio,
     /// Rings on the water, where wading started its last one, and where

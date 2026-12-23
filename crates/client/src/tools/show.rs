@@ -5,6 +5,7 @@ use std::f64::consts::PI;
 
 use glam::{DQuat, DVec3, Vec3};
 use superbrick_common::colour as c;
+use superbrick_common::survival::material;
 
 use super::hook::hand;
 use super::{Gear, Tool, compass, ease, smooth, turned_aside};
@@ -20,8 +21,13 @@ const ROPE: usize = 2;
 const WING: usize = 3;
 const CLAW: usize = 4;
 const GLOVE: usize = 5;
+const PICKAXE: usize = 6;
+const SHOVEL: usize = 7;
+const AXE: usize = 8;
+const HAMMER: usize = 9;
+const SACK: usize = 10;
 /// The compass has several.
-const COMPASS: usize = 6;
+const COMPASS: usize = 11;
 
 /// A pick's tip, from where it's held; and what touches the wall of a claw
 /// and a glove, from the palm.
@@ -44,8 +50,16 @@ const PIECE: f64 = 14.0;
 /// -Z, a hook and a piece of rope along -Z, a wing flying along -Z, a claw and a glove
 /// with their fingers up and what holds towards -Z.
 pub fn parts() -> Vec<SectionMesh> {
+    let mining = [
+        material::Tool::Pickaxe,
+        material::Tool::Shovel,
+        material::Tool::Axe,
+        material::Tool::Hammer,
+    ];
     [pick(), hook(), rope(), wing(), claw(), glove()]
         .into_iter()
+        .chain(mining.map(mining_tool))
+        .chain([sack()])
         .chain(compass::parts())
         .map(|m| m.0)
         .collect()
@@ -79,6 +93,108 @@ fn pick() -> Model {
         c::METAL,
     );
     m
+}
+
+/// What's mined with: its handle up from the hand, its edge towards -Z.
+fn mining_tool(tool: material::Tool) -> Model {
+    let mut m = Model::default();
+    let v = Vec3::new;
+    m.tube(
+        &[(v(0.0, -4.5, 0.0), 0.95), (v(0.0, 15.0, 0.0), 0.8)],
+        c::PLANKS_DARK,
+    );
+    match tool {
+        material::Tool::Pickaxe => m.tube(
+            &[
+                (v(0.0, 12.6, 8.4), 0.25),
+                (v(0.0, 14.6, 4.6), 0.9),
+                (v(0.0, 15.4, 0.0), 1.35),
+                (v(0.0, 14.6, -4.6), 0.9),
+                (v(0.0, 12.6, -8.4), 0.25),
+            ],
+            c::METAL,
+        ),
+        material::Tool::Shovel => m.block(
+            0.0,
+            &[
+                (13.4, 1.1, 0.8, 0.3, 0.0),
+                (15.0, 3.2, 0.6, 0.3, -0.2),
+                (19.6, 3.0, 0.5, 0.2, -0.6),
+                (22.4, 1.0, 0.3, 0.1, -1.0),
+            ],
+            c::METAL,
+        ),
+        material::Tool::Axe => m.block(
+            0.0,
+            &[
+                (9.6, 0.25, 0.9, 0.1, -6.2),
+                (12.0, 0.8, 3.2, 0.3, -3.4),
+                (14.6, 0.8, 3.2, 0.3, -3.4),
+                (16.6, 0.25, 0.9, 0.1, -6.2),
+            ],
+            c::METAL,
+        ),
+        material::Tool::Hammer => m.block(
+            0.0,
+            &[(12.6, 1.9, 4.2, 0.6, 0.0), (16.2, 1.9, 4.2, 0.6, 0.0)],
+            c::DARK_GREY,
+        ),
+    }
+    m
+}
+
+fn mines_with(tool: material::Tool) -> usize {
+    match tool {
+        material::Tool::Pickaxe => PICKAXE,
+        material::Tool::Shovel => SHOVEL,
+        material::Tool::Axe => AXE,
+        material::Tool::Hammer => HAMMER,
+    }
+}
+
+/// A bag left lying, tied up at the top.
+fn sack() -> Model {
+    let mut m = Model::default();
+    m.block(
+        0.0,
+        &[
+            (0.0, 5.0, 5.0, 1.6, 0.0),
+            (4.5, 6.4, 6.4, 2.2, 0.0),
+            (8.6, 4.4, 4.4, 1.6, 0.0),
+            (10.4, 1.9, 1.9, 0.7, 0.0),
+        ],
+        c::REDDISH_BROWN,
+    );
+    m.block(
+        0.0,
+        &[(10.2, 2.3, 2.3, 0.8, 0.0), (11.2, 2.3, 2.3, 0.8, 0.0)],
+        c::YELLOW,
+    );
+    m.block(
+        0.0,
+        &[(11.2, 1.9, 1.9, 0.7, 0.0), (13.4, 3.4, 3.4, 1.0, 0.0)],
+        c::REDDISH_BROWN,
+    );
+    m
+}
+
+/// A bag lying at `at`, `time` seconds on: it turns, to be noticed.
+pub fn left_lying(first: usize, at: DVec3, time: f64) -> Placed {
+    let up = DVec3::Y * (2.0 + 1.5 * (time * 2.0).sin());
+    placed(first + SACK, at + up, DQuat::from_rotation_y(time), 1.2)
+}
+
+/// Strokes a second, mining.
+pub const STROKES: f64 = 2.6;
+
+/// How far through a stroke mining is at `time`, up (0) to down (1).
+pub fn stroke(time: f64) -> f64 {
+    let t = (time * STROKES).fract();
+    if t < 0.55 {
+        smooth(1.0 - t / 0.55)
+    } else {
+        smooth((t - 0.55) / 0.45).powi(2)
+    }
 }
 
 fn hook() -> Model {
@@ -313,6 +429,10 @@ pub fn in_hands(
                 placed(first + part, at, turned, 1.0)
             })
             .collect(),
+        Holding::Tool(tool) => {
+            let (at, turned) = hands[0];
+            vec![placed(first + mines_with(tool), at, carried(turned), 1.0)]
+        }
         Holding::Hook(None) => {
             let (at, turned) = hands[0];
             vec![placed(first + HOOK, at, turned * facing(DVec3::NEG_Y), 1.0)]
@@ -378,11 +498,36 @@ impl Hands {
 }
 
 impl Gear {
+    /// The player's own hand while they mine, from the first stroke on.
+    fn mining_hand(&mut self, view: &Camera, first: usize, dt: f64) -> Vec<Placed> {
+        let Some(tool) = self.mining else {
+            self.hands.time = 0.0;
+            return Vec::new();
+        };
+        self.hands.time += dt;
+        let look = DQuat::from_rotation_y(view.yaw as f64)
+            * DQuat::from_rotation_x(view.pitch as f64)
+            * DQuat::from_rotation_z(view.roll as f64);
+        let down = stroke(self.hands.time);
+        let hand = view.pos + look * DVec3::new(9.5, -10.5 - 3.0 * down, -17.0 - 5.0 * down);
+        let turned =
+            look * DQuat::from_rotation_y(0.25) * DQuat::from_rotation_x(0.35 - 1.25 * down);
+        let near = |(part, at, scale, turned): Placed| {
+            let middle = view.pos + (at - view.pos) * NEARER;
+            (part, middle, scale * NEARER as f32, turned)
+        };
+        let (part, at) = arm(0, view.pos, look, hand);
+        vec![
+            near(placed(first + mines_with(tool), hand, turned, 0.8)),
+            near(placed(part, at.0, at.1, 1.0)),
+        ]
+    }
+
     /// The player's own hands and what's in them, seen from `view`, `dt`
     /// after they last were. `first` is where the tools' meshes start.
     pub fn first_person(&mut self, view: &Camera, first: usize, dt: f64) -> Vec<Placed> {
         let Some(tool) = self.held else {
-            return Vec::new();
+            return self.mining_hand(view, first, dt);
         };
         let h = &mut self.hands;
         h.time = (h.time + dt) % 1000.0;

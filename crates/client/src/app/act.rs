@@ -20,18 +20,30 @@ impl App {
     /// Make an edit of our own, which Z can undo.
     pub(super) fn edit(&mut self, op: EditOp) {
         self.edit_sound(op);
-        self.session.edit(op);
+        if self.session.edit(op) {
+            self.settle_up(op);
+        }
         self.history.record(op);
     }
 
     /// Break (left), place (right) or pick (middle) at the crosshair.
     pub(super) fn click(&mut self, button: MouseButton) {
-        // An empty hand only picks.
-        if self.builder.empty() && button != MouseButton::Middle {
+        if self.is_dead() {
+            self.get_up();
+            return;
+        }
+        let survival = self.session.survival();
+        let mines = survival && button == MouseButton::Left;
+        // An empty hand only picks, or mines.
+        if self.builder.empty() && button != MouseButton::Middle && !mines {
             return;
         }
         // Nor does a tool build or break.
         if self.fly.gear.held().is_some() && button != MouseButton::Middle {
+            return;
+        }
+        if mines && self.hit_player() {
+            self.spent_press();
             return;
         }
         // A rope something's tied up with comes off it, if it's in front.
@@ -40,6 +52,7 @@ impl App {
         {
             self.edit_sound(EditOp::Uncable(rope));
             self.session.untie(id, rope);
+            self.spent_press();
             return;
         }
         // Loose things aren't built on or broken, but set down first.
@@ -57,7 +70,9 @@ impl App {
         };
         let (eye, dir) = self.aim();
         if let (MouseButton::Right, Some(kind)) = (button, self.spool()) {
-            self.string_cable(kind);
+            if self.has_part() {
+                self.string_cable(kind);
+            }
             return;
         }
         // A cable in front of what's aimed at comes down first.
@@ -68,6 +83,7 @@ impl App {
                 && brick_at.is_none_or(|b| at < b)
             {
                 self.edit(EditOp::Uncable(c));
+                self.spent_press();
                 return;
             }
         }
@@ -84,17 +100,21 @@ impl App {
             }
             _ => None,
         };
-        if let (Some(EditOp::Remove(w)), Some(terrain)) = (op, self.session.terrain()) {
-            let reg = terrain.registry();
-            if let Some((brick, shape)) =
-                w.brick(reg).and_then(|b| Some((b, reg.get(b.kind.shape)?)))
-            {
-                let b = shape.placed_bounds(brick.orient).to_world(brick.pos);
-                self.particles
-                    .burst(b.min.as_dvec3(), b.max.as_dvec3(), brick.kind.colour.0);
-            }
+        // In survival it takes a while (`mine_on`), but for what's only just
+        // been built.
+        let op = op.filter(|op| match op {
+            EditOp::Remove(w) => !survival || self.just_built(w),
+            _ => true,
+        });
+        if survival && matches!(op, Some(EditOp::Remove(_))) {
+            self.spent_press();
         }
-        if let Some(op) = op {
+        if let (Some(EditOp::Remove(w)), Some(terrain)) = (op, self.session.terrain())
+            && let Some(brick) = w.brick(terrain.registry())
+        {
+            self.burst(&brick);
+        }
+        if let Some(op) = op.filter(|op| self.can_do(*op)) {
             self.edit(op);
         }
     }
@@ -105,7 +125,10 @@ impl App {
             && now >= at
         {
             if self.pointer_locked() && !self.chat.is_typing() {
-                self.click(button);
+                // (Mining goes on by itself.)
+                if button != MouseButton::Left || !self.session.survival() {
+                    self.click(button);
+                }
                 self.held = Some((button, now + REPEAT_EVERY));
             } else {
                 self.held = None;
@@ -162,9 +185,11 @@ impl App {
         } else {
             self.history.undo()
         };
-        if let Some(op) = op {
+        if let Some(op) = op.filter(|op| self.can_do(*op)) {
             self.edit_sound(op);
-            self.session.edit(op);
+            if self.session.edit(op) {
+                self.settle_up(op);
+            }
         }
     }
 
@@ -230,8 +255,15 @@ impl App {
         let tool = (self.session.terrain()).and_then(|t| self.builder.tool(t.registry()));
         let Some(tool) = tool.filter(|_| !riding) else {
             self.fly.gear.hold(None);
+            if self.spool().is_none() {
+                self.no_part();
+            }
             return;
         };
+        if !self.has_part() {
+            self.fly.gear.hold(None);
+            return;
+        }
         if self.fly.gear.hold(Some(tool)) && !self.tools_known.contains(&tool) {
             self.tools_known.push(tool);
             self.chat.push(tool.hint().into());

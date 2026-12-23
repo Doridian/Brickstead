@@ -2,6 +2,7 @@
 
 use glam::Vec2;
 use superbrick_common::auth;
+use superbrick_common::rules::Mode;
 
 use super::servers::Row;
 use super::{Button, Hit, Menu, ROWS, SERVER_ROWS, Screen};
@@ -368,6 +369,10 @@ impl Menu {
             (Button::Hdr, Some(set), _) => set.into(),
             (Button::Fullscreen, ..) if self.options.fullscreen => "Leave fullscreen (F11)".into(),
             (Button::OpenLan, _, Some(port)) => format!("Open to LAN, port {port}"),
+            (Button::Mode, ..) => match self.screen {
+                Some(Screen::Create { mode, .. }) => format!("Mode: {}", mode.name()),
+                _ => b.label().into(),
+            },
             _ => b.label().into(),
         }
     }
@@ -543,6 +548,14 @@ impl Menu {
             }
         }
         page.y += page.gap;
+        if let Some(Screen::Create { mode, .. }) = &self.screen {
+            let what = match mode {
+                Mode::Creative => "Fly, build with everything, and nothing hurts.",
+                Mode::Survival => "Mine what you build with, and stay alive.",
+            };
+            page.column(self, &[(Button::Mode, true)]);
+            page.paragraph(what, HEADING);
+        }
         let mut buttons = vec![(ok, true)];
         match self.screen {
             Some(Screen::Join { .. }) => buttons.push((Button::Save, true)),

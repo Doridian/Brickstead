@@ -6,6 +6,7 @@ pub mod chat;
 pub mod clipboard;
 pub mod font;
 pub mod gizmo;
+pub mod hearts;
 pub mod inventory;
 pub mod menu;
 pub mod options;

@@ -490,6 +490,7 @@ fn servers_are_listed_if_theyre_there() {
             players: 3,
             max_players: 16,
             accounts: false,
+            rules: "creative".into(),
             cert: door.cert(),
             protocol: auth::PROTOCOL,
             leaving,

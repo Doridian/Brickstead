@@ -19,6 +19,7 @@ use superbrick_common::lattice::WorldBox;
 use superbrick_common::protocol::Holding;
 use superbrick_common::section::BrickFlags;
 use superbrick_common::shape::Colour;
+use superbrick_common::survival::material;
 use superbrick_common::world::Brick;
 
 use crate::physics::{self, Aabb};
@@ -308,6 +309,8 @@ pub struct Gear {
     /// Chips struck off: where, and of what colour.
     chips: Vec<(DVec3, Colour)>,
     hands: show::Hands,
+    /// What's mined with, while they do.
+    pub mining: Option<material::Tool>,
 }
 
 impl Gear {
@@ -595,6 +598,9 @@ impl Gear {
 
     /// What others see in the player's hand.
     pub fn holding(&self) -> Holding {
+        if let (None, Some(tool)) = (self.held, self.mining) {
+            return Holding::Tool(tool);
+        }
         match self.held {
             None => Holding::Nothing,
             Some(Tool::Picks) => Holding::Picks(self.climb.as_ref().map(|c| c.hold())),

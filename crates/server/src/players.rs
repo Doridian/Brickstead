@@ -9,13 +9,14 @@ use superbrick_common::auth::Player;
 use superbrick_common::lattice::{SECTION_SIZE, SectionPos};
 use superbrick_common::layer::{Layer, Slab};
 use superbrick_common::protocol::{
-    self, ClientEnd, ClientMsg, Holding, PlayerId, PlayerState, Posture, ServerEnd, ServerMsg,
-    WireBrick,
+    self, ClientEnd, ClientMsg, EditOp, Holding, PlayerId, PlayerState, Posture, ServerEnd,
+    ServerMsg, WireBrick,
 };
 use superbrick_worldgen::GEN_VERSION;
 
 use crate::saving::Seen;
 use crate::streaming::retarget;
+use crate::survival::AtWork;
 use crate::{CHAT_TICKS, LEAST_RADIUS, SPAWN_HEIGHT, STREAM_HEIGHT, STREAM_RADIUS, Server};
 
 pub(crate) struct Client {
@@ -57,6 +58,8 @@ pub(crate) struct Client {
     pub kicked: bool,
     /// The tick of the client's last chat line, against flooding.
     pub chatted: Option<u64>,
+    /// What they're mining, and all else survival needs to know.
+    pub at_work: AtWork,
 }
 
 impl Client {
@@ -131,6 +134,7 @@ impl Server {
             gone: false,
             kicked: false,
             chatted: None,
+            at_work: AtWork::default(),
         });
     }
 
@@ -224,7 +228,11 @@ impl Server {
                     c.centre = None;
                 }
             }
-            ClientMsg::Position(p) => self.moved(i, p),
+            ClientMsg::Position(p) => {
+                if self.could_be(i, p) {
+                    self.moved(i, p);
+                }
+            }
             ClientMsg::Keep(kept) => {
                 if let Some(player) = self.clients[i].player
                     && kept.sane()
@@ -269,7 +277,11 @@ impl Server {
                 let id = self.clients[i].id;
                 self.release(id);
             }
-            ClientMsg::Toggle(w) => self.toggle(w),
+            ClientMsg::Toggle(w) => {
+                if self.may_use(i, w.position()) {
+                    self.toggle(w);
+                }
+            }
             ClientMsg::Push { id, at, dir, speed } => {
                 let at = DVec3::from_array(at);
                 let dir = glam::Vec3::from_array(dir).as_dvec3();
@@ -284,26 +296,36 @@ impl Server {
                     c.pending.push(col);
                 }
             }
-            ClientMsg::Edit(seq, op) => {
-                let mut freed = Vec::new();
-                let applied = self.apply(op, &mut freed);
-                log::debug!(
-                    "edit {op:?}: {}",
-                    if applied.is_some() {
-                        "applied"
-                    } else {
-                        "refused"
-                    }
-                );
-                let Some((section, from_version)) = applied else {
-                    self.clients[i].send(ServerMsg::Rejected { seq });
-                    return;
-                };
-                self.broadcast_edit(section, from_version, op, Some((i, seq)));
-                let cutter = self.clients[i].pos;
-                self.detach_unsupported(&freed, cutter);
-            }
+            ClientMsg::Edit(seq, op) => self.asks(i, seq, op),
+            ClientMsg::Mine(brick) => self.mine(i, brick),
+            ClientMsg::Hurt(harm, halves) => self.hurt_self(i, harm, halves),
+            ClientMsg::Rise => self.rise(i),
+            ClientMsg::Make(shape) => self.make(i, shape),
+            ClientMsg::Hit(id) => self.hit(i, id),
         }
+    }
+
+    /// Client `i` asks for edit `op`, their number `seq`: make it if it
+    /// can be. False if not, which they're told.
+    pub(crate) fn edit(&mut self, i: usize, seq: u32, op: EditOp) -> bool {
+        let mut freed = Vec::new();
+        let applied = self.apply(op, &mut freed);
+        log::debug!(
+            "edit {op:?}: {}",
+            if applied.is_some() {
+                "applied"
+            } else {
+                "refused"
+            }
+        );
+        let Some((section, from_version)) = applied else {
+            self.clients[i].send(ServerMsg::Rejected { seq });
+            return false;
+        };
+        self.broadcast_edit(section, from_version, op, Some((i, seq)));
+        let cutter = self.clients[i].pos;
+        self.detach_unsupported(&freed, cutter);
+        true
     }
 
     /// Client `i` says who they are: tell them all there is, and others that
@@ -336,6 +358,7 @@ impl Server {
             day,
         });
         self.clients[i].send(ServerMsg::Rules(self.rules));
+        self.tell_life(i);
         let weather = self.weather();
         self.clients[i].send(weather);
         let all = |set: &HashSet<I64Vec3>| set.iter().map(|p| p.to_array()).collect();
@@ -404,7 +427,7 @@ impl Server {
     }
 
     /// Client `i` is at `p` (their eye).
-    fn moved(&mut self, i: usize, p: DVec3) {
+    pub(crate) fn moved(&mut self, i: usize, p: DVec3) {
         let s = SectionPos::containing(p.floor().as_i64vec3()).0;
         let centre = IVec2::new(s.x, s.z);
         let c = &mut self.clients[i];
@@ -457,10 +480,11 @@ impl Server {
         let seated: HashSet<u32> = (self.constructs.iter())
             .filter_map(|k| Some(k.ride.as_ref()?.client))
             .collect();
-        let all: Vec<PlayerState> = self
-            .clients
-            .iter()
-            .filter_map(|c| {
+        let all: Vec<PlayerState> = (0..self.clients.len())
+            // (Who's died isn't there till they get up.)
+            .filter(|&i| self.alive(i))
+            .filter_map(|i| {
+                let c = &self.clients[i];
                 Some(PlayerState {
                     id: c.id,
                     pos: c.pos?,

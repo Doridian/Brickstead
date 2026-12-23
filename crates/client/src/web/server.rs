@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use superbrick_common::protocol::{self, ClientEnd, ServerEnd};
 use superbrick_common::region::{MemBackend, RegionStore, SharedFiles};
+use superbrick_common::rules::{Mode, Rules};
 use superbrick_common::threads::{self, Mutex};
 use superbrick_server::{Server, TICK_HZ};
 use wasm_bindgen::prelude::*;
@@ -23,6 +24,7 @@ const IDLE_MS: i32 = 10;
 struct World {
     id: String,
     seed: u64,
+    mode: Option<Mode>,
     game: ServerEnd,
 }
 
@@ -33,13 +35,13 @@ thread_local! {
     static STARTED: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Have the world in folder `id`, with `seed`, run in the worker, and
-/// connect to it.
-pub fn start(id: &str, seed: u64) -> ClientEnd {
+/// Have `world` run in the worker, and connect to it.
+pub fn start(world: &crate::worlds::WorldInfo) -> ClientEnd {
     let (ours, game) = protocol::in_process();
     NEXT.lock().expect("lock poisoned").push(World {
-        id: id.to_string(),
-        seed,
+        id: world.id.clone(),
+        seed: world.seed,
+        mode: world.mode,
         game,
     });
     if !STARTED.replace(true)
@@ -70,6 +72,9 @@ pub async fn server_main() {
 async fn serve(world: World) {
     let files = crate::web::save::load(&world.id).await;
     let mut server = Server::new(world.seed, files.clone().map(saves));
+    if let Some(mode) = world.mode {
+        server.made_with(Rules::new(mode));
+    }
     server.work_ahead();
     server.join_here(world.game);
     // Copied out alongside, as that takes a while.

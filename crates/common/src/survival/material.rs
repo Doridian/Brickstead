@@ -1,7 +1,9 @@
 //! What each colour is made of, and how long it takes to mine.
 
 use crate::colour::{self, *};
+use crate::section::BrickFlags;
 use crate::shape::{BrickShape, Colour};
+use crate::world::Brick;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Material {
@@ -19,23 +21,21 @@ pub enum Material {
     Plastic,
 }
 
-/// What everyone always has.
+/// What everyone always has. The right one comes to hand by itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, bitcode::Encode, bitcode::Decode)]
 pub enum Tool {
     Pickaxe,
     Shovel,
     Axe,
-    /// Takes down what's been built.
+    /// For what's made: plastic bricks and machinery.
     Hammer,
 }
 
-/// How many times as long it takes with a tool that isn't for it.
-const WRONG: f32 = 4.0;
 /// A piece this big (in 1 × 1 plates) takes its material's `hardness`
 /// seconds: a 2 × 4 brick.
 const USUAL: f32 = 24.0;
-/// The same for anything built, with the hammer.
-const BUILT: f32 = 0.2;
+/// Seconds a part takes, of whatever size.
+const PART: f32 = 0.4;
 
 impl Material {
     /// Glass and metal are told from the rest by how they look; other
@@ -89,33 +89,44 @@ pub fn bulk(shape: &BrickShape) -> u32 {
     ((all + PLATE - 1) / PLATE).clamp(1, u32::MAX as i64) as u32
 }
 
-/// Seconds a piece of this `bulk` and colour takes with `tool`, `natural`
-/// or built.
-pub fn seconds(bulk: u32, c: Colour, natural: bool, tool: Tool) -> f32 {
-    let size = (bulk as f32 / USUAL).powf(2.0 / 3.0);
-    let of = Material::of(c);
-    if !natural && tool == Tool::Hammer {
-        return BUILT * size;
+/// Seconds it takes to mine `brick`, with the tool for it; none if it
+/// can't be: bedrock, which is all the land has that's black.
+pub fn seconds(shape: &BrickShape, brick: &Brick) -> Option<f32> {
+    let c = brick.kind.colour;
+    if c == BLACK && brick.flags.contains(BrickFlags::NATURAL) {
+        return None;
     }
-    let right = if natural { of.tool() } else { Tool::Hammer };
-    of.hardness() * size * if tool == right { 1.0 } else { WRONG }
+    if !matches!(super::bag::cost(shape), super::bag::Cost::Own(_)) {
+        return Some(PART);
+    }
+    let size = (bulk(shape) as f32 / USUAL).powf(2.0 / 3.0);
+    Some(Material::of(c).hardness() * size)
 }
 
-/// The tool that's quickest on it.
-pub fn best_tool(c: Colour, natural: bool) -> Tool {
-    if natural {
-        Material::of(c).tool()
-    } else {
-        Tool::Hammer
+/// The tool for it.
+pub fn tool(shape: &BrickShape, c: Colour) -> Tool {
+    match super::bag::cost(shape) {
+        super::bag::Cost::Own(_) => Material::of(c).tool(),
+        _ => Tool::Hammer,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shape::ShapeRegistry;
+    use crate::shape::{BrickKind, ShapeId, ShapeRegistry};
 
-    const TOOLS: [Tool; 4] = [Tool::Pickaxe, Tool::Shovel, Tool::Axe, Tool::Hammer];
+    fn time(reg: &ShapeRegistry, name: &str, colour: Colour, flags: BrickFlags) -> Option<f32> {
+        let shape = reg.by_name(name).unwrap();
+        let brick = Brick {
+            kind: BrickKind { shape, colour },
+            pos: Default::default(),
+            orient: Default::default(),
+            flags,
+            state: 0,
+        };
+        seconds(reg.get(shape).unwrap(), &brick)
+    }
 
     #[test]
     fn a_piece_is_as_big_as_what_it_fills() {
@@ -125,21 +136,22 @@ mod tests {
         assert_eq!(of("plate_1x1"), 1);
         assert_eq!(of("plate_4x4"), 16);
         for k in 0..reg.len() {
-            let shape = reg.get(crate::shape::ShapeId(k as u16)).unwrap();
+            let shape = reg.get(ShapeId(k as u16)).unwrap();
             assert!((1..5000).contains(&bulk(shape)), "{}", shape.name);
         }
     }
 
-    /// The tool said to be best is; with any other it still gets done.
     #[test]
-    fn every_colour_can_be_mined_with_every_tool() {
+    fn everything_but_bedrock_can_be_mined() {
+        let reg = ShapeRegistry::builtin();
         for (k, def) in COLOURS.iter().enumerate() {
             let c = Colour(k as u16);
-            for natural in [true, false] {
-                let best = seconds(24, c, natural, best_tool(c, natural));
-                for tool in TOOLS {
-                    let t = seconds(24, c, natural, tool);
-                    assert!((best..=12.0).contains(&t), "{} {tool:?}: {t}", def.name);
+            for flags in [BrickFlags::default(), BrickFlags::NATURAL] {
+                let t = time(&reg, "brick_2x4", c, flags);
+                if c == BLACK && flags == BrickFlags::NATURAL {
+                    assert_eq!(t, None);
+                } else {
+                    assert!((0.1..4.0).contains(&t.unwrap()), "{}", def.name);
                 }
             }
         }
@@ -147,8 +159,10 @@ mod tests {
 
     #[test]
     fn big_pieces_take_longer_but_give_more_for_the_time() {
-        let t = |bulk| seconds(bulk, ROCK, true, Tool::Pickaxe);
-        assert!(t(96) > 2.0 * t(24) && t(96) < 4.0 * t(24));
-        assert!((t(24) - 1.2).abs() < 1e-6);
+        let reg = ShapeRegistry::builtin();
+        let t = |name| time(&reg, name, ROCK, BrickFlags::NATURAL).unwrap();
+        let (small, big) = (t("brick_2x4"), t("brick_4x8"));
+        assert!(big > 2.0 * small && big < 4.0 * small);
+        assert!((small - 1.2).abs() < 1e-6);
     }
 }

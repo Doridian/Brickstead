@@ -74,6 +74,8 @@ pub fn run() -> anyhow::Result<()> {
         fullscreen_set: None,
         clipboard: Default::default(),
         mods: Default::default(),
+        survive: Default::default(),
+        survival_drawn: Vec::new(),
         particles: Default::default(),
         held: None,
         touch: crate::input::touch::Touch::new(),
@@ -172,7 +174,7 @@ fn start_session(world: Option<&WorldInfo>) -> anyhow::Result<Session> {
 }
 
 /// The main menu, unless we're playing already, or the one asked for with
-/// SUPERBRICK_MENU=main|worlds|servers|public|join|account|settings|pause
+/// SUPERBRICK_MENU=main|worlds|create|servers|public|join|account|settings|pause
 /// (?menu= in the browser), for screenshots.
 fn start_menu(playing: bool) -> Menu {
     let mut menu = if playing { Menu::closed() } else { Menu::new() };
@@ -183,6 +185,11 @@ fn start_menu(playing: bool) -> Menu {
     if let Some(m) = dev::asked("menu") {
         menu.show(match m.as_str() {
             "worlds" => Screen::Worlds,
+            "create" => Screen::Create {
+                name: "New world".into(),
+                seed: String::new(),
+                mode: superbrick_common::rules::Mode::Survival,
+            },
             "servers" => Screen::Servers { public: false },
             "public" => Screen::Servers { public: true },
             "account" => Screen::account(),

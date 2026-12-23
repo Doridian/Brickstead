@@ -44,6 +44,9 @@ pub trait Saves: Send {
     /// Players' animals (as [`Server::save`] wrote them), if any.
     fn load_pets(&mut self) -> std::io::Result<Option<Vec<u8>>>;
     fn save_pets(&mut self, data: &[u8]) -> std::io::Result<()>;
+    /// What players carry and how they are (`survival.rs`), if any.
+    fn load_lives(&mut self) -> std::io::Result<Option<Vec<u8>>>;
+    fn save_lives(&mut self, data: &[u8]) -> std::io::Result<()>;
     /// The world's rules (`Rules::to_text`), if any.
     fn load_rules(&mut self) -> std::io::Result<Option<Vec<u8>>>;
     fn save_rules(&mut self, data: &[u8]) -> std::io::Result<()>;
@@ -55,6 +58,8 @@ pub(crate) const PETS_FILE: &str = "pets.bin";
 /// File a world's rules are in, in its folder: a line each, for people to
 /// read too.
 pub(crate) const RULES_FILE: &str = "rules.txt";
+/// File what players carry in survival is in, in a world's folder.
+pub(crate) const LIVES_FILE: &str = "survival.bin";
 
 /// File the lit light pipes are saved in, in a world's folder.
 pub(crate) const SIGNALS_FILE: &str = "signals.bin";
@@ -136,6 +141,14 @@ where
         self.backend_mut().write_file(PETS_FILE, data)
     }
 
+    fn load_lives(&mut self) -> std::io::Result<Option<Vec<u8>>> {
+        self.backend_mut().read_file(LIVES_FILE)
+    }
+
+    fn save_lives(&mut self, data: &[u8]) -> std::io::Result<()> {
+        self.backend_mut().write_file(LIVES_FILE, data)
+    }
+
     fn load_rules(&mut self) -> std::io::Result<Option<Vec<u8>>> {
         self.backend_mut().read_file(RULES_FILE)
     }
@@ -169,6 +182,7 @@ pub(crate) const PLAYERS_MAGIC: &[u8] = b"SBP1";
 pub(crate) const CLOCK_MAGIC: &[u8] = b"SBT1";
 pub(crate) const CONSTRUCTS_MAGIC: &[u8] = b"SBC1";
 pub(crate) const SIGNALS_MAGIC: &[u8] = b"SBS1";
+pub(crate) const LIVES_MAGIC: &[u8] = b"SBL1";
 
 /// Read one of those files with `load`, which starts with `magic`. If it
 /// can't be read it's put aside, as another's saved in its place.
@@ -320,6 +334,14 @@ impl Server {
             match saves.save_players(&data) {
                 Ok(()) => self.seen_unsaved = false,
                 Err(err) => log::error!("saving players: {err}"),
+            }
+        }
+        if let Some(saves) = self.saves.as_mut()
+            && self.lives.unsaved
+        {
+            match saves.save_lives(&self.lives.to_save()) {
+                Ok(()) => self.lives.unsaved = false,
+                Err(err) => log::error!("saving what players carry: {err}"),
             }
         }
         if let Some(saves) = self.saves.as_mut()

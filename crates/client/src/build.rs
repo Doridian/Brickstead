@@ -15,7 +15,7 @@ use crate::terrain::Terrain;
 use crate::tools::Tool;
 
 /// How far the player can reach, in units (about 14 m).
-pub const REACH: f64 = 400.0;
+pub use superbrick_common::protocol::REACH;
 
 /// Shapes on the number keys, in pages that Tab switches between, each
 /// slot in its own colour to begin with.
@@ -454,6 +454,19 @@ impl Builder {
     pub fn set_shape(&mut self, shape: ShapeId) {
         self.empty = false;
         self.hotbar[self.selected].0 = shape;
+    }
+
+    /// Give colour `c`, if no slot has it, to the first slot that
+    /// `useless` says is that.
+    pub fn offer(&mut self, c: u16, useless: impl Fn(ShapeId, u16) -> bool) {
+        if self.hotbar.iter().any(|s| s.1 == c)
+            || !superbrick_common::colour::is_buildable(Colour(c))
+        {
+            return;
+        }
+        if let Some(slot) = self.hotbar.iter_mut().find(|s| useless(s.0, s.1)) {
+            slot.1 = c;
+        }
     }
 
     /// Paint the selected slot `colour`.
