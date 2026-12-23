@@ -60,7 +60,7 @@ struct Rig {
 
 /// What's in view, roughly: a cone round the picture.
 #[derive(Clone, Copy, Debug)]
-pub struct View {
+struct View {
     eye: DVec3,
     ahead: DVec3,
     /// Of half how wide it is.
@@ -69,7 +69,7 @@ pub struct View {
 }
 
 impl View {
-    pub fn new(camera: &Camera, aspect: f32) -> Self {
+    fn new(camera: &Camera, aspect: f32) -> Self {
         let up = (0.5 * camera.fov_y as f64).tan();
         let corner = (up * (1.0 + aspect as f64 * aspect as f64).sqrt()).atan();
         Self {
@@ -323,9 +323,13 @@ impl Animals {
         std::mem::take(&mut self.puffs)
     }
 
-    /// Their parts, to be drawn: of those `view` shows that aren't too small
-    /// to see.
-    pub fn placed(&mut self, view: &View) -> impl Iterator<Item = Placed> {
+    /// Their parts, to be drawn: of those `camera` shows, in a picture
+    /// `aspect` as wide as high, that aren't too small to see.
+    pub fn placed(&mut self, camera: &Camera, aspect: f32) -> impl Iterator<Item = Placed> {
+        self.seen_in(View::new(camera, aspect))
+    }
+
+    fn seen_in(&mut self, view: View) -> impl Iterator<Item = Placed> {
         self.drawn.clear();
         for a in self.all.values() {
             let rig = &self.rigs[a.rig];

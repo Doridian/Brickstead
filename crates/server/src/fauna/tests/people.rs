@@ -26,7 +26,7 @@ fn running_at_them_frightens_more_than_running_past() {
 fn fed_until_tame(s: &mut Scene, species: Species) -> u16 {
     let g = s.put(species, 0, DVec3::ZERO, |a| a.len() == 1 && !a[0].young);
     let id = s.of(g)[0].id;
-    let need = species.traits().trusts_after.unwrap();
+    let need = species.trusts_after().unwrap();
     for n in 0..need {
         s.feet = s.f.animals[s.f.slots[&id]].at + DVec3::new(150.0, 0.0, 0.0);
         let said = s.f.greet(1, id, s.now).unwrap();
@@ -144,7 +144,7 @@ fn a_tamed_cat_is_there_when_the_world_is_opened_again() {
     let p = DVec3::new(0.0, 0.0, -200.0);
     server.fauna.settle(now, Species::Cat, 1, p).unwrap();
     let animal = server.fauna.animals[0].id;
-    for _ in 0..Species::Cat.traits().trusts_after.unwrap() {
+    for _ in 0..Species::Cat.trusts_after().unwrap() {
         end.send(ClientMsg::Greet { animal }).unwrap();
         for _ in 0..100 {
             server.tick();

@@ -29,6 +29,7 @@ mod crowd;
 mod doings;
 mod ducks;
 mod gulls;
+mod kinds;
 mod manners;
 mod mind;
 mod moving;
@@ -576,7 +577,7 @@ impl Fauna {
 fn medium(species: Species) -> Medium {
     match species {
         Species::Fish => Medium::Water { deep: 14.0 },
-        s => Medium::land(&s.traits(), s.swims()),
+        s => Medium::land(s.traits(), s.swims()),
     }
 }
 

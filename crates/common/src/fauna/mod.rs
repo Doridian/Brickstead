@@ -1,9 +1,11 @@
 //! The animals (§15): which there are, what they're like, and how players
-//! are told of them (`telling.rs`). What they do is the server's business (`fauna` there),
-//! how they look the client's (`animals/`).
+//! are told of them (`telling.rs`). What they do is the server's business
+//! (`fauna` there), how they look the client's (`animals/`).
 
+mod kinds;
 mod telling;
 
+pub use kinds::Kind;
 pub use telling::{Info, Known, News, Place, SEEN, crowd, told_every};
 
 #[derive(
@@ -57,8 +59,6 @@ pub struct Traits {
     /// It goes from whoever comes this near (units), walking as players
     /// do; sooner if they rush, later if they stand still.
     pub shy: f64,
-    /// Times it has to be fed before it's somebody's; none if it never is.
-    pub trusts_after: Option<u8>,
 }
 
 /// The room an animal takes as it's drawn (units, from its middle), so that
@@ -131,62 +131,15 @@ impl Species {
 
     /// What its variants are called, in order.
     pub fn variants(self) -> &'static [&'static str] {
-        match self {
-            Self::Bear => &["brown bear", "black bear", "polar bear"],
-            Self::Wolf => &["grey wolf", "white wolf"],
-            Self::Coyote => &["coyote", "desert coyote"],
-            Self::Fox => &["fox", "arctic fox", "desert fox"],
-            Self::Raccoon => &["raccoon"],
-            Self::Cat => &["wild cat", "ocelot", "sand cat"],
-            Self::Cougar => &["cougar"],
-            Self::SnowLeopard => &["snow leopard"],
-            Self::Cheetah => &["cheetah"],
-            // The males have manes.
-            Self::Lion => &["lion", "lioness"],
-            Self::Tiger => &["tiger"],
-            Self::Panther => &["black panther", "leopard", "jaguar"],
-            Self::Squirrel => &["red squirrel", "grey squirrel"],
-            Self::Rabbit => &["rabbit", "white rabbit", "desert rabbit"],
-            Self::Hedgehog => &["hedgehog"],
-            Self::Skunk => &["skunk"],
-            // Of each kind, a hind and a stag.
-            Self::Deer => &["deer", "stag", "reindeer", "reindeer bull"],
-            Self::Duck => &["duck", "drake"],
-            Self::Fish => &["clownfish", "blue tang", "trout", "herring"],
-            Self::Crab => &["crab", "blue crab"],
-            Self::Parrot => &["scarlet macaw", "blue macaw", "green parrot"],
-            Self::Songbird => &["robin", "blue tit", "goldfinch"],
-            Self::Crow => &["crow"],
-            Self::Gull => &["seagull"],
-            Self::Bee => &["bee"],
-            Self::Hive => &["beehive"],
-            Self::Butterfly => &["orange butterfly", "blue butterfly", "white butterfly"],
-        }
+        self.kind().variants
     }
 
     /// What one is called.
     pub fn called(self, variant: u8, young: bool) -> &'static str {
-        match (self, young) {
-            (Self::Duck, true) => "duckling",
-            (Self::Gull, true) => "young seagull",
-            (Self::Bear, true) => "bear cub",
-            (Self::Deer, true) => "fawn",
-            (Self::Coyote, true) => "coyote pup",
-            (Self::Fox, true) => "fox kit",
-            (Self::Raccoon, true) => "raccoon kit",
-            (Self::Cougar, true) => "cougar cub",
-            (Self::SnowLeopard, true) => "snow leopard cub",
-            (Self::Cheetah, true) => "cheetah cub",
-            (Self::Lion, true) => "lion cub",
-            (Self::Tiger, true) => "tiger cub",
-            (Self::Rabbit, true) => "bunny",
-            (Self::Skunk, true) => "skunk kit",
-            _ => self
-                .variants()
-                .get(variant as usize)
-                .copied()
-                .unwrap_or("animal"),
-        }
+        let kind = self.kind();
+        (kind.young.filter(|_| young))
+            .or_else(|| kind.variants.get(variant as usize).copied())
+            .unwrap_or("animal")
     }
 
     /// The kind (and variant) called `name`: its own name, or one of its
@@ -205,103 +158,33 @@ impl Species {
             })
     }
 
-    pub fn traits(self) -> Traits {
-        let t = |tall, long, walk, run, up, down, wade, shy, trusts_after| Traits {
-            tall,
-            long,
-            walk,
-            run,
-            up,
-            down,
-            wade,
-            shy,
-            trusts_after,
-        };
-        match self {
-            Self::Bear => t(34.0, 26.0, 42.0, 170.0, 13, 24, 14, 260.0, None),
-            Self::Wolf => t(24.0, 18.0, 70.0, 220.0, 13, 24, 8, 700.0, None),
-            Self::Coyote => t(20.0, 15.0, 60.0, 210.0, 13, 24, 6, 620.0, None),
-            Self::Fox => t(14.0, 12.0, 48.0, 190.0, 13, 24, 4, 520.0, Some(4)),
-            Self::Raccoon => t(12.0, 9.0, 34.0, 120.0, 13, 24, 5, 330.0, Some(3)),
-            Self::Cat => t(13.0, 10.0, 40.0, 200.0, 13, 36, 2, 420.0, Some(4)),
-            // (Those that don't live here in life do keep off people, too.)
-            Self::Cougar => t(28.0, 21.0, 50.0, 235.0, 13, 40, 4, 620.0, None),
-            Self::SnowLeopard => t(25.0, 20.0, 46.0, 225.0, 13, 48, 4, 700.0, None),
-            Self::Cheetah => t(30.0, 21.0, 55.0, 420.0, 13, 24, 4, 640.0, None),
-            Self::Lion => t(35.0, 27.0, 44.0, 235.0, 13, 24, 6, 420.0, None),
-            Self::Tiger => t(34.0, 28.0, 46.0, 230.0, 13, 30, 40, 460.0, None),
-            Self::Panther => t(27.0, 21.0, 46.0, 230.0, 13, 36, 6, 600.0, None),
-            Self::Squirrel => t(8.0, 5.0, 65.0, 160.0, 13, 24, 1, 330.0, None),
-            Self::Rabbit => t(9.0, 6.0, 34.0, 235.0, 13, 24, 1, 380.0, None),
-            Self::Hedgehog => t(7.0, 5.0, 15.0, 34.0, 13, 13, 2, 170.0, None),
-            // (It needn't hurry.)
-            Self::Skunk => t(11.0, 8.0, 25.0, 80.0, 13, 24, 4, 330.0, None),
-            Self::Deer => t(36.0, 18.0, 40.0, 260.0, 13, 24, 6, 850.0, None),
-            Self::Duck => t(9.0, 6.0, 26.0, 85.0, 13, 24, 4000, 300.0, None),
-            Self::Fish => t(4.0, 5.0, 32.0, 150.0, 0, 0, 4000, 190.0, None),
-            Self::Crab => t(6.0, 5.0, 26.0, 85.0, 13, 24, 60, 230.0, None),
-            Self::Parrot => t(9.0, 5.0, 200.0, 280.0, 5, 12, 0, 330.0, Some(3)),
-            Self::Songbird => t(6.0, 3.0, 170.0, 240.0, 5, 12, 0, 300.0, None),
-            Self::Crow => t(9.0, 5.0, 185.0, 260.0, 5, 12, 1, 340.0, None),
-            Self::Gull => t(10.0, 6.0, 125.0, 235.0, 13, 24, 4000, 250.0, None),
-            Self::Bee => t(2.0, 1.5, 85.0, 140.0, 0, 0, 0, 0.0, None),
-            Self::Hive => t(12.0, 5.0, 0.0, 0.0, 0, 0, 0, 0.0, None),
-            Self::Butterfly => t(4.0, 2.0, 48.0, 110.0, 0, 0, 0, 90.0, None),
-        }
+    pub fn traits(self) -> &'static Traits {
+        &self.kind().traits
+    }
+
+    /// Times it has to be fed before it's somebody's; none if it never is.
+    pub fn trusts_after(self) -> Option<u8> {
+        self.kind().trusts_after
     }
 
     /// How large the young are drawn, next to the grown.
     pub fn size(self, young: bool) -> f64 {
-        match self {
-            // (Only their feathers show they're young.)
-            Self::Gull => 1.0,
-            Self::Deer if young => 0.58,
-            _ if young => 0.5,
-            _ => 1.0,
-        }
+        if young { self.kind().young_size } else { 1.0 }
     }
 
     /// How far before and behind its middle its feet are, if it goes on all
     /// fours: it leans with a slope by those.
     pub fn legs(self, young: bool) -> Option<f64> {
-        let grown = match self {
-            // (Theirs are shorter, but a stud's the least there is to a
-            // slope.)
-            Self::Squirrel | Self::Rabbit | Self::Hedgehog => Some(10.0),
-            _ => self.body(Act::Idle, false).map(|b| b.legs),
-        };
-        grown.map(|l| l * self.size(young))
+        let kind = self.kind();
+        let grown = kind.legs.or(kind.body.map(|b| b.legs))?;
+        Some(grown * self.size(young))
     }
 
     /// The room it takes, doing `act`. None for those so small, or so much
     /// in the air, that it doesn't matter.
     pub fn body(self, act: Act, young: bool) -> Option<Body> {
-        let (nose, rump, tail, half, brow, belly) = match self {
-            Self::Bear => (40.0, 22.0, 26.0, 12.0, 12.0, 10.0),
-            Self::Wolf => (33.0, 17.0, 34.0, 7.0, 9.0, 10.0),
-            Self::Coyote => (28.0, 14.0, 30.0, 5.0, 7.0, 9.0),
-            Self::Fox => (23.0, 11.0, 27.0, 5.0, 7.0, 5.0),
-            Self::Raccoon => (20.0, 10.0, 24.0, 6.0, 7.0, 4.0),
-            Self::Cat => (17.0, 9.0, 21.0, 4.0, 6.0, 6.0),
-            Self::Cougar => (26.0, 16.0, 37.0, 6.0, 6.0, 10.0),
-            Self::SnowLeopard => (25.0, 15.0, 42.0, 6.0, 7.0, 7.0),
-            Self::Cheetah => (26.0, 17.0, 36.0, 5.0, 5.0, 14.0),
-            Self::Lion => (35.0, 20.0, 43.0, 8.0, 13.0, 12.0),
-            Self::Tiger => (36.0, 20.0, 44.0, 9.0, 10.0, 12.0),
-            Self::Panther => (28.0, 16.0, 37.0, 7.0, 8.0, 8.0),
-            Self::Skunk => (15.0, 9.0, 25.0, 5.0, 5.0, 3.0),
-            Self::Deer => (39.0, 18.0, 23.0, 7.0, 13.0, 20.0),
-            _ => return None,
-        };
-        let mut b = Body {
-            nose,
-            rump,
-            tail,
-            half,
-            brow,
-            legs: 0.65 * rump,
-            belly,
-        };
+        let mut b = self.kind().body?;
+        let Body { nose, rump, .. } = b;
         let deer = self == Self::Deer;
         match act {
             // Up on its hind legs there's little of it before them.
@@ -335,44 +218,22 @@ impl Species {
 
     /// Whether it swims on top of the water.
     pub fn swims(self) -> bool {
-        matches!(self, Self::Duck | Self::Gull)
+        self.kind().swims
     }
 
     /// Whether it takes food from people at all.
     pub fn eats(self) -> bool {
-        !matches!(self, Self::Hive | Self::Bee | Self::Butterfly)
+        self.kind().eats
     }
 
     /// Where it's awake: by day, or from dusk to dawn.
     pub fn nocturnal(self) -> bool {
-        matches!(
-            self,
-            Self::Wolf
-                | Self::Coyote
-                | Self::Raccoon
-                | Self::Fox
-                | Self::Cat
-                | Self::Hedgehog
-                | Self::Skunk
-                | Self::Cougar
-                | Self::SnowLeopard
-                | Self::Lion
-                | Self::Tiger
-                | Self::Panther
-        )
+        self.kind().nocturnal
     }
 
     /// The big cats: rare, and nobody's pets.
     pub fn big_cat(self) -> bool {
-        matches!(
-            self,
-            Self::Cougar
-                | Self::SnowLeopard
-                | Self::Cheetah
-                | Self::Lion
-                | Self::Tiger
-                | Self::Panther
-        )
+        self.kind().big_cat
     }
 }
 

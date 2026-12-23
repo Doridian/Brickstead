@@ -125,7 +125,7 @@ fn going_uphill_their_heads_are_higher() {
         all.step(1.0 / 30.0, DVec3::ZERO, None);
         let rig = &all.rigs[all.all[&1].rig];
         let head = rig.parts.iter().position(|p| p.0 == Role::Head).unwrap();
-        let placed = all.placed(&ROUND).nth(head).unwrap();
+        let placed = all.seen_in(ROUND).nth(head).unwrap();
         placed.1.y
     };
     let (up, level, down) = (
@@ -152,7 +152,7 @@ fn their_feet_are_on_the_slope() {
         for _ in 0..60 {
             all.step(1.0 / 30.0, DVec3::ZERO, None);
         }
-        let placed: Vec<_> = all.placed(&ROUND).collect();
+        let placed: Vec<_> = all.seen_in(ROUND).collect();
         let rig = &all.rigs[all.all[&1].rig];
         for (part, at, size, rot) in placed {
             let role = rig.parts[part - rig.first].0;
@@ -208,7 +208,7 @@ fn they_are_no_larger_than_the_server_thinks() {
                     if k < 45 || k % 3 > 0 {
                         continue;
                     }
-                    let placed: Vec<_> = all.placed(&ROUND).collect();
+                    let placed: Vec<_> = all.seen_in(ROUND).collect();
                     let rig = &all.rigs[all.all[&1].rig];
                     for (part, at, size, rot) in placed {
                         let role = rig.parts[part - rig.first].0;
@@ -282,7 +282,7 @@ fn feet_stay_on_the_ground() {
         for _ in 0..200 {
             all.step(1.0 / 60.0, DVec3::ZERO, None);
         }
-        let lowest = (all.placed(&ROUND))
+        let lowest = (all.seen_in(ROUND))
             .flat_map(|(part, at, size, rot)| {
                 let corners = meshes[part].free.iter().flat_map(|q| q.corners);
                 corners
@@ -399,7 +399,7 @@ fn what_animals_cost_a_frame() {
             step += t.elapsed().as_secs_f64();
             let t = std::time::Instant::now();
             out.clear();
-            out.extend(all.placed(&view));
+            out.extend(all.seen_in(view));
             out.sort_by_key(|p| p.0);
             place += t.elapsed().as_secs_f64();
             parts += out.len();

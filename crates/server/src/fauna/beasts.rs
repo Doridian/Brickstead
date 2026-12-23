@@ -15,77 +15,12 @@ impl Fauna {
         let a = &self.animals[i];
         let (at, rank, species, young, id) = (a.at, a.rank, a.species, a.young, a.id);
         let t = species.traits();
-        let lead = self.before(g, 1);
         if species == Rabbit && a.act == Act::Hide {
-            // Out again once it's been quiet.
-            let near = |w: &Watcher| w.feet.distance(at) < 0.8 * t.shy;
-            let bad = g.alarm.is_some() || self.watchers.iter().any(near);
-            let long = self.rng.secs(1.0, 4.0);
-            let a = &mut self.animals[i];
-            if now.tick >= a.until {
-                let what = if bad { Act::Hide } else { Act::Alert };
-                act(a, what, now, long);
-            }
-            return;
+            return self.look_out(i, g, now);
         }
         // Danger: off, together.
-        if let Some((from, to, until)) = g.alarm {
-            match species {
-                // Not it. It's got its spines.
-                Hedgehog => {
-                    let a = &mut self.animals[i];
-                    halt(a);
-                    a.act = Act::Curl;
-                    return;
-                }
-                Skunk if young => {
-                    self.trail(i, g);
-                    return;
-                }
-                Skunk => return self.skunk(i, from, now),
-                Rabbit => return self.bolt(i, to, until, now),
-                _ => {}
-            }
-            let near = from.distance(at);
-            // Each its own place in the group, so they don't all run to one.
-            let own = to + ahead(id as f64 * 2.4) * (12.0 + 14.0 * rank as f64).min(70.0);
-            let to = if self.map.at(own).is_some_and(|s| medium(species).holds(&s)) {
-                own
-            } else {
-                to
-            };
-            // Not right past whoever it is, though, where they've come in
-            // among them.
-            let (foe, there) = ((from - at).with_y(0.0), (to - at).with_y(0.0));
-            let past = near < 300.0 && foe.normalize_or_zero().dot(there.normalize_or_zero()) > 0.3;
-            let to = if past {
-                let side = foe.normalize_or_zero().cross(DVec3::Y);
-                let side = side * side.dot(there).signum();
-                at + (side - foe.normalize_or_zero()) * 120.0
-            } else {
-                to
-            };
-            let a = &mut self.animals[i];
-            // Big ones go, but don't run unless they must.
-            let pace = match species {
-                Bear if near > 160.0 => 1.7 * t.walk,
-                // (Lions don't run from anyone.)
-                Lion | Tiger if near > 220.0 => 1.7 * t.walk,
-                Wolf | Coyote if near > 380.0 => 1.7 * t.walk,
-                _ => t.run * if young { 0.92 } else { 1.0 },
-            };
-            if to.distance(at) > 30.0 && near < 1900.0 {
-                a.act = if pace > 2.0 * t.walk {
-                    Act::Flee
-                } else {
-                    Act::Idle
-                };
-                go(a, to, pace);
-            } else {
-                face(a, from);
-                a.act = Act::Alert;
-            }
-            return;
+        if let Some(alarm) = g.alarm {
+            return self.flee(i, g, alarm, now);
         }
         if let Some((to, _)) = g.treat {
             let a = &mut self.animals[i];
@@ -127,58 +62,11 @@ impl Fauna {
         if g.mood == Mood::Watch
             && let Some((from, d, _)) = nearest
         {
-            let a = &mut self.animals[i];
-            match species {
-                Bear if young => {
-                    // Behind its mother.
-                    if let Some(m) = lead {
-                        let to = m.at + (m.at - from).with_y(0.0).normalize_or(DVec3::X) * 40.0;
-                        go(a, to, 1.5 * t.walk);
-                        a.act = Act::Idle;
-                    }
-                }
-                Bear => {
-                    face(a, from);
-                    // Up for a better look; then, if they're no further
-                    // off, a warning.
-                    a.act = if d > 1.35 * t.shy {
-                        Act::Rear
-                    } else {
-                        Act::Warn
-                    };
-                }
-                Rabbit => {
-                    // Not a hair moves, but for the first of them, who
-                    // thumps a foot for the others to hear.
-                    face(a, from);
-                    if now.tick >= a.until {
-                        let thump = rank == 0 && a.act != Act::Stamp;
-                        let what = if thump { Act::Stamp } else { Act::Alert };
-                        act(a, what, now, if thump { 20 } else { 50 });
-                    }
-                }
-                Wolf | Coyote | Lion | Tiger if rank < 2 && !young && d < 1.25 * t.shy => {
-                    face(a, from);
-                    a.act = Act::Warn;
-                }
-                Fox if g.members.len() == 1 && d > t.shy => {
-                    face(a, from);
-                    // Down, and a bark every couple of seconds.
-                    a.act = match g.until.saturating_sub(now.tick) % 66 {
-                        20..42 => Act::Bark,
-                        _ => Act::Sit,
-                    };
-                }
-                _ => {
-                    face(a, from);
-                    a.act = Act::Alert;
-                }
-            }
-            return;
+            return self.watch(i, g, (from, d), now);
         }
         // Someone who's stood still a good while is worth a closer look.
         if let Some((there, d, still)) = nearest
-            && t.trusts_after.is_some()
+            && species.trusts_after().is_some()
             && !young
             && rank == 0
             && !g.mood.lies()
@@ -250,6 +138,140 @@ impl Fauna {
             // (A hind, or a bear, has better things to do.)
             Mood::Play if young || !matches!(species, Deer | Bear) => self.play(i, g, now),
             Mood::Play | Mood::Feed | Mood::Watch | Mood::Charge => self.feed(i, g, now),
+        }
+    }
+
+    /// In its hole: out again once it's been quiet.
+    fn look_out(&mut self, i: usize, g: &Group, now: Now) {
+        let at = self.animals[i].at;
+        let shy = self.animals[i].species.traits().shy;
+        let near = |w: &Watcher| w.feet.distance(at) < 0.8 * shy;
+        let bad = g.alarm.is_some() || self.watchers.iter().any(near);
+        let long = self.rng.secs(1.0, 4.0);
+        let a = &mut self.animals[i];
+        if now.tick >= a.until {
+            let what = if bad { Act::Hide } else { Act::Alert };
+            act(a, what, now, long);
+        }
+    }
+
+    /// Off, away from what's frightened group `g`: from, to and until when.
+    fn flee(&mut self, i: usize, g: &Group, alarm: (DVec3, DVec3, u64), now: Now) {
+        use Species::*;
+        let (from, to, until) = alarm;
+        let a = &self.animals[i];
+        let (at, rank, species, young, id) = (a.at, a.rank, a.species, a.young, a.id);
+        let t = species.traits();
+        match species {
+            // Not it. It's got its spines.
+            Hedgehog => {
+                let a = &mut self.animals[i];
+                halt(a);
+                a.act = Act::Curl;
+                return;
+            }
+            Skunk if young => {
+                self.trail(i, g);
+                return;
+            }
+            Skunk => return self.skunk(i, from, now),
+            Rabbit => return self.bolt(i, to, until, now),
+            _ => {}
+        }
+        let near = from.distance(at);
+        // Each its own place in the group, so they don't all run to one.
+        let own = to + ahead(id as f64 * 2.4) * (12.0 + 14.0 * rank as f64).min(70.0);
+        let to = if self.map.at(own).is_some_and(|s| medium(species).holds(&s)) {
+            own
+        } else {
+            to
+        };
+        // Not right past whoever it is, though, where they've come in
+        // among them.
+        let (foe, there) = ((from - at).with_y(0.0), (to - at).with_y(0.0));
+        let past = near < 300.0 && foe.normalize_or_zero().dot(there.normalize_or_zero()) > 0.3;
+        let to = if past {
+            let side = foe.normalize_or_zero().cross(DVec3::Y);
+            let side = side * side.dot(there).signum();
+            at + (side - foe.normalize_or_zero()) * 120.0
+        } else {
+            to
+        };
+        let a = &mut self.animals[i];
+        // Big ones go, but don't run unless they must.
+        let pace = match species {
+            Bear if near > 160.0 => 1.7 * t.walk,
+            // (Lions don't run from anyone.)
+            Lion | Tiger if near > 220.0 => 1.7 * t.walk,
+            Wolf | Coyote if near > 380.0 => 1.7 * t.walk,
+            _ => t.run * if young { 0.92 } else { 1.0 },
+        };
+        if to.distance(at) > 30.0 && near < 1900.0 {
+            a.act = if pace > 2.0 * t.walk {
+                Act::Flee
+            } else {
+                Act::Idle
+            };
+            go(a, to, pace);
+        } else {
+            face(a, from);
+            a.act = Act::Alert;
+        }
+    }
+
+    /// What it does with somebody `d` units off, at `from`, to keep an eye
+    /// on.
+    fn watch(&mut self, i: usize, g: &Group, (from, d): (DVec3, f64), now: Now) {
+        use Species::*;
+        let lead = self.before(g, 1);
+        let a = &mut self.animals[i];
+        let (rank, species, young) = (a.rank, a.species, a.young);
+        let t = species.traits();
+        match species {
+            Bear if young => {
+                // Behind its mother.
+                if let Some(m) = lead {
+                    let to = m.at + (m.at - from).with_y(0.0).normalize_or(DVec3::X) * 40.0;
+                    go(a, to, 1.5 * t.walk);
+                    a.act = Act::Idle;
+                }
+            }
+            Bear => {
+                face(a, from);
+                // Up for a better look; then, if they're no further
+                // off, a warning.
+                a.act = if d > 1.35 * t.shy {
+                    Act::Rear
+                } else {
+                    Act::Warn
+                };
+            }
+            Rabbit => {
+                // Not a hair moves, but for the first of them, who
+                // thumps a foot for the others to hear.
+                face(a, from);
+                if now.tick >= a.until {
+                    let thump = rank == 0 && a.act != Act::Stamp;
+                    let what = if thump { Act::Stamp } else { Act::Alert };
+                    act(a, what, now, if thump { 20 } else { 50 });
+                }
+            }
+            Wolf | Coyote | Lion | Tiger if rank < 2 && !young && d < 1.25 * t.shy => {
+                face(a, from);
+                a.act = Act::Warn;
+            }
+            Fox if g.members.len() == 1 && d > t.shy => {
+                face(a, from);
+                // Down, and a bark every couple of seconds.
+                a.act = match g.until.saturating_sub(now.tick) % 66 {
+                    20..42 => Act::Bark,
+                    _ => Act::Sit,
+                };
+            }
+            _ => {
+                face(a, from);
+                a.act = Act::Alert;
+            }
         }
     }
 

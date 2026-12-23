@@ -1832,6 +1832,16 @@ impl Renderer {
         self.figure_parts = parts.iter().map(|m| self.gpu_section(m)).collect();
     }
 
+    /// Figures' `parts`, placed from `i` on. (Sorted, so all alike go at once.)
+    fn draw_figures(&self, pass: &mut wgpu::RenderPass, parts: &[Placed], mut i: u32) {
+        for same in parts.chunk_by(|a, b| a.0 == b.0) {
+            let part = &self.figure_parts[same[0].0];
+            pass.set_bind_group(1, &part.bind, &[]);
+            draw_faces(pass, 0..part.free, i..i + same.len() as u32);
+            i += same.len() as u32;
+        }
+    }
+
     /// How much wider the picture is than high.
     pub fn aspect(&self) -> f32 {
         self.config.width as f32 / self.config.height as f32
@@ -2264,7 +2274,6 @@ impl Renderer {
             STUD_FADE
         };
         self.hang_ropes(camera.pos);
-        let aspect = self.aspect();
         let (sun, mut colour) = (sky.sun, sky.colour);
         let above_water = sky.colour;
         let inside = self.water.2;
@@ -2286,7 +2295,7 @@ impl Renderer {
             }
             None => FOG_DENSITY * self.fog_scale,
         };
-        let globals_view_proj = camera.view_proj(aspect);
+        let globals_view_proj = camera.view_proj(self.aspect());
         // The shadow map turns with the sun only in steps: every turn moves
         // the texel grid it's snapped to, and turning a little each frame
         // makes shadow edges jitter by a texel.
@@ -2654,14 +2663,7 @@ impl Renderer {
                 let i = i as u32;
                 draw_faces(&mut pass, 0..n, i..i + 1);
             }
-            // (Sorted, so all of a part are drawn in one go.)
-            let mut i = avatars_at;
-            for same in avatars.chunk_by(|a, b| a.0 == b.0) {
-                let part = &self.figure_parts[same[0].0];
-                pass.set_bind_group(1, &part.bind, &[]);
-                draw_faces(&mut pass, 0..part.free, i..i + same.len() as u32);
-                i += same.len() as u32;
-            }
+            self.draw_figures(&mut pass, avatars, avatars_at);
             for (i, (_, g)) in moving[..casting].iter().enumerate() {
                 if g.free + g.grass_free > 0 {
                     pass.set_bind_group(1, &g.bind, &[]);
@@ -2774,14 +2776,7 @@ impl Renderer {
                 let i = i as u32;
                 draw_faces(&mut pass, 0..n, i..i + 1);
             }
-            // (Sorted, so all of a part are drawn in one go.)
-            let mut i = avatars_at;
-            for same in avatars.chunk_by(|a, b| a.0 == b.0) {
-                let part = &self.figure_parts[same[0].0];
-                pass.set_bind_group(1, &part.bind, &[]);
-                draw_faces(&mut pass, 0..part.free, i..i + same.len() as u32);
-                i += same.len() as u32;
-            }
+            self.draw_figures(&mut pass, avatars, avatars_at);
             for (i, (_, g)) in moving.iter().enumerate() {
                 if g.free + g.grass_free > 0 {
                     pass.set_bind_group(1, &g.bind, &[]);

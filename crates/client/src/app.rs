@@ -2508,10 +2508,9 @@ impl App {
         // Nor anyone we're standing in: all there'd be to see is their
         // inside.
         let view = self.view_camera();
-        let from = view.pos;
         let within: Vec<u32> = (all.iter())
             .filter(|(_, at)| {
-                let d = at.eye - from;
+                let d = at.eye - view.pos;
                 d.with_y(0.0).length() < VIEW_IN_FIGURE && d.y.abs() < 60.0
             })
             .map(|p| p.0)
@@ -2560,7 +2559,6 @@ impl App {
         let Some(renderer) = &mut self.renderer else {
             return false;
         };
-        let view = crate::animals::View::new(&view, renderer.aspect());
         renderer.set_figures(
             self.figures
                 .iter()
@@ -2570,7 +2568,7 @@ impl App {
                     f.pose(look).into_iter().chain(f.tool(tool_parts))
                 })
                 .chain(own_hands)
-                .chain(self.animals.placed(&view))
+                .chain(self.animals.placed(&view, renderer.aspect()))
                 .chain(self.flocks.placed()),
         );
         let mut treads: Vec<_> = self.figures.values().flat_map(|f| f.treads()).collect();

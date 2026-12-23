@@ -9,6 +9,7 @@ use superbrick_common::layer::Layer;
 use superbrick_worldgen::{Biome, SEA_LEVEL, biome};
 
 use super::body::Fit;
+use super::kinds::Kind;
 use super::needs::Needs;
 use super::pets::saved;
 use super::way::{self, Map, Spot, tile_of};
@@ -79,19 +80,10 @@ impl Fauna {
             return;
         };
         // One lot of a kind about, or two of small fry.
-        let lots = match species {
-            Species::Fish
-            | Species::Squirrel
-            | Species::Rabbit
-            | Species::Songbird
-            | Species::Butterfly => 2,
-            Species::Duck | Species::Gull => 2,
-            _ => 1,
-        };
         let about = (self.groups.values())
             .filter(|g| g.species == species && g.goal.distance(p) < 4500.0)
             .count();
-        if about < lots {
+        if about < species.ways().lots {
             self.settle(now, species, variant, p);
         }
     }

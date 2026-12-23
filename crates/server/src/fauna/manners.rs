@@ -8,6 +8,7 @@
 use glam::DVec3;
 use superbrick_common::fauna::{Act, Species};
 
+use super::kinds::Kind;
 use super::mind::{act, face, go, halt};
 use super::way::{ahead, towards};
 use super::{Animal, Fauna, Group, Mood, Now, TICK_HZ, Watcher};
@@ -456,11 +457,8 @@ impl Fauna {
         a.yaw = towards(d);
         act(a, Act::Strike, now, 18);
         (c.blows, c.wait) = (c.blows + 1, now.tick + 2 * BETWEEN_BLOWS / 3 + 20);
-        let hard = match a.species {
-            Species::Bear if a.variant == 2 => 460.0,
-            Species::Bear | Species::Lion | Species::Tiger => 400.0,
-            _ => 310.0,
-        };
+        let polar = (a.species, a.variant) == (Species::Bear, 2);
+        let hard = if polar { 460.0 } else { a.species.ways().blow };
         self.shoves
             .push((client, way * hard + DVec3::Y * 0.45 * hard));
     }

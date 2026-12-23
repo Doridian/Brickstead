@@ -119,7 +119,7 @@ impl Fauna {
         a.fright.1 = 0;
         let to = way::towards(w.feet - a.at);
         (a.yaw, a.course) = (to, to);
-        let Some(need) = a.species.traits().trusts_after.filter(|_| !a.young) else {
+        let Some(need) = a.species.trusts_after().filter(|_| !a.young) else {
             // Nobody's pet, but the word gets round that there's food.
             let around = w.feet + (a.at - w.feet).normalize_or_zero() * 60.0;
             if let Some(g) = self.groups.get_mut(&a.group) {

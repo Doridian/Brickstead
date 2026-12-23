@@ -9,6 +9,7 @@
 use glam::DVec3;
 use superbrick_common::fauna::{Act, Species};
 
+use super::kinds::Kind;
 use super::mind::{act, face, go, halt, hunts};
 use super::way::{ahead, towards};
 use super::{Fauna, Group, Hunt, Mode, Mood, Now, Peek, Spot, medium};
@@ -18,38 +19,9 @@ fn misses(hunter: Species, prey: Species) -> f64 {
     (hunter.traits().long + prey.traits().long).max(32.0)
 }
 
-/// How long (seconds) `hunter` can run flat out, and how long it sits
-/// after that.
-fn sprint(hunter: Species) -> ((f64, f64), (f64, f64)) {
-    match hunter {
-        // The fastest there is, and soon out of breath.
-        Species::Cheetah => ((2.5, 3.5), (14.0, 22.0)),
-        s if s.big_cat() => ((3.0, 5.0), (7.0, 12.0)),
-        _ => ((4.0, 7.0), (5.0, 9.0)),
-    }
-}
-
 /// Whether there's something over one's head there.
 fn covered(s: &Spot) -> bool {
     s.roof - s.ground < 700.0
-}
-
-/// How far off `hunter` notices something to go after.
-fn notices(hunter: Species) -> f64 {
-    match hunter {
-        Species::Wolf => 2200.0,
-        Species::Coyote => 1100.0,
-        Species::Fox | Species::Cat => 800.0,
-        s if s.big_cat() => 1500.0,
-        _ => 0.0,
-    }
-}
-
-/// Whether some of `g` would play: the young of any kind, and the grown of
-/// those that never quite do.
-fn playful(species: Species, any_young: bool) -> bool {
-    use Species::*;
-    any_young || matches!(species, Wolf | Coyote | Fox | Raccoon | Cat | Lion | Rabbit)
 }
 
 impl Fauna {
@@ -63,10 +35,9 @@ impl Fauna {
         pressing: Option<Mood>,
         now: Now,
     ) {
-        use Species::*;
         g.hunt = None;
         // (Lions roar.)
-        let howls = matches!(g.species, Wolf | Coyote | Lion);
+        let howls = g.species.ways().howls;
         if howls
             && now.night()
             && pressing.is_none()
@@ -94,7 +65,7 @@ impl Fauna {
             .filter_map(|m| self.slots.get(m))
             .any(|&i| self.animals[i].young);
         let rng = &mut self.rng;
-        match g.needs.next(g.mood, playful(g.species, young)) {
+        match g.needs.next(g.mood, young || g.species.ways().plays) {
             Mood::Drink => {
                 if let Some((dry, water)) = self.bank(at, 700.0) {
                     let long = dry.distance(at) / g.species.traits().walk;
@@ -115,15 +86,7 @@ impl Fauna {
                 return;
             }
             Mood::Travel => {
-                let far = match g.species {
-                    Wolf | Tiger | Cheetah => (500.0, 1200.0),
-                    Cougar | SnowLeopard | Panther => (400.0, 1000.0),
-                    Coyote => (350.0, 1000.0),
-                    Bear => (200.0, 700.0),
-                    Deer => (180.0, 520.0),
-                    Rabbit | Hedgehog => (80.0, 260.0),
-                    _ => (150.0, 600.0),
-                };
+                let far = g.species.ways().roams;
                 let from = if at.distance(g.home) > 1700.0 {
                     g.home
                 } else {
@@ -160,7 +123,7 @@ impl Fauna {
 
     /// Something for `hunter` at `at` to go after.
     fn quarry(&self, hunter: Species, at: DVec3) -> Option<u16> {
-        let far = notices(hunter);
+        let far = hunter.ways().notices;
         (Species::ALL.into_iter())
             .filter(|&s| hunts(hunter, s) > 0.0)
             .flat_map(|s| self.peeks.near(s, at, far))
@@ -195,7 +158,7 @@ impl Fauna {
                 // Seen, or near enough.
                 if !h.rush && (d < 0.55 * fear || p.act == Act::Flee) && d < 1.5 * fear {
                     h.rush = true;
-                    let long = sprint(g.species).0;
+                    let long = g.species.ways().sprint.0;
                     h.until = now.tick + self.rng.secs(long.0, long.1);
                 }
                 let flies = p.species == Species::Butterfly;
@@ -205,7 +168,7 @@ impl Fauna {
                 let hidden = p.act == Act::Hide;
                 away || wet
                     || hidden
-                    || d > 1.3 * notices(g.species)
+                    || d > 1.3 * g.species.ways().notices
                     || (h.rush
                         && (self.group_of(p))
                             .any(|o| o.at.distance(at) < misses(g.species, p.species)))
@@ -215,7 +178,7 @@ impl Fauna {
         if over || now.tick >= h.until {
             let ran = h.rush;
             // They sit down to get their breath back, and leave it at that.
-            let long = sprint(g.species).1;
+            let long = g.species.ways().sprint.1;
             g.turn_to(Mood::Rest, at, now.tick + self.rng.secs(long.0, long.1));
             g.hunt = None;
             g.needs.hungry *= 0.3;

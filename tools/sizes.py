@@ -36,7 +36,6 @@ LATER = {  # path or "path:function": lines
     "crates/client/src/water.rs:update": 246,
     "crates/common/src/pieces.rs": 2467,
     "crates/common/src/power.rs": 1804,
-    "crates/server/src/fauna/beasts.rs:beast": 241,
     "crates/server/src/lib.rs": 3285,
     "crates/server/src/lib.rs:handle": 259,
     "crates/server/src/physics.rs": 1807,

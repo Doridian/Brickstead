@@ -11,6 +11,7 @@
 use glam::DVec3;
 use superbrick_common::fauna::{Act, Species};
 
+use super::kinds::{Kind, Mind};
 use super::manners::Foe;
 use super::way::{ahead, towards};
 use super::{Animal, Fauna, Group, Mode, Mood, Now, Peek, Rng, Watcher, medium};
@@ -91,19 +92,6 @@ pub(super) fn hunts(hunter: Species, prey: Species) -> f64 {
 /// Behind `lead`, `gap` units.
 fn behind(lead: &Peek, gap: f64) -> DVec3 {
     lead.at - ahead(lead.yaw) * gap
-}
-
-/// How far apart a family walks in line, by its kind.
-fn gap(s: Species, young: bool) -> f64 {
-    match (s, young) {
-        (Species::Duck, true) => 9.0,
-        (Species::Duck, false) => 17.0,
-        (Species::Raccoon | Species::Skunk, _) => 17.0,
-        (Species::Bear | Species::Lion, _) => 38.0,
-        (Species::Wolf, _) => 38.0,
-        (Species::Coyote, false) => 34.0,
-        _ => 26.0,
-    }
 }
 
 /// Set off for `to`, at `pace`.
@@ -365,11 +353,7 @@ impl Fauna {
         }
         let Some((from, d, who)) = threat else {
             // Big ones stop and look at who's there.
-            let looks = matches!(
-                g.species,
-                Wolf | Coyote | Bear | Deer | Fox | Raccoon | Rabbit
-            ) || g.species.big_cat();
-            if watched.is_some() && looks {
+            if watched.is_some() && g.species.ways().looks {
                 if g.mood.calm() && now.tick >= g.since {
                     let long = self.rng.secs(3.0, 5.0);
                     g.turn_to(Mood::Watch, at, now.tick + long);
@@ -397,18 +381,7 @@ impl Fauna {
     pub(super) fn take_fright(&mut self, g: &mut Group, at: DVec3, from: DVec3, now: Now) {
         use Species::*;
         let away = (at - from).with_y(0.0).normalize_or(DVec3::X);
-        let (near, far) = match g.species {
-            Deer | Wolf | Coyote => (900.0, 1500.0),
-            Bear | Fox | Cat | Raccoon | Lion => (500.0, 900.0),
-            Cougar | SnowLeopard | Cheetah | Tiger | Panther => (700.0, 1200.0),
-            Rabbit => (320.0, 620.0),
-            Parrot => (600.0, 1500.0),
-            Songbird | Crow => (200.0, 900.0),
-            Duck => (260.0, 460.0),
-            Crab => (60.0, 160.0),
-            Butterfly => (60.0, 140.0),
-            _ => (150.0, 350.0),
-        };
+        let (near, far) = g.species.ways().flees;
         let to = match g.species {
             Parrot | Songbird => {
                 let there = at + away * 0.5 * (near + far);
@@ -550,22 +523,21 @@ impl Fauna {
     }
 
     fn think_one(&mut self, i: usize, g: &Group, now: Now) {
-        use Species::*;
         // Eating out of somebody's hand.
         if self.animals[i].act == Act::Eat && now.tick < self.animals[i].until {
             return;
         }
-        match self.animals[i].species {
-            Duck => self.duck(i, g, now),
-            Fish => self.fish(i, g, now),
-            Crab => self.crab(i, g, now),
-            Squirrel => self.squirrel(i, g, now),
-            Parrot | Songbird | Crow => self.bird(i, g, now),
-            Gull => self.gull(i, g, now),
-            Bee => self.bee(i, g, now),
-            Butterfly => self.butterfly(i, g, now),
-            Hive => {}
-            _ => self.beast(i, g, now),
+        match self.animals[i].species.ways().mind {
+            Mind::Beast => self.beast(i, g, now),
+            Mind::Bird => self.bird(i, g, now),
+            Mind::Gull => self.gull(i, g, now),
+            Mind::Duck => self.duck(i, g, now),
+            Mind::Fish => self.fish(i, g, now),
+            Mind::Crab => self.crab(i, g, now),
+            Mind::Squirrel => self.squirrel(i, g, now),
+            Mind::Bee => self.bee(i, g, now),
+            Mind::Butterfly => self.butterfly(i, g, now),
+            Mind::None => {}
         }
     }
 
@@ -574,7 +546,8 @@ impl Fauna {
         let lead = self.before(g, self.animals[i].rank)?;
         let a = &mut self.animals[i];
         let t = a.species.traits();
-        let gap = gap(a.species, a.young);
+        let (grown, young) = a.species.ways().gap;
+        let gap = if a.young { young } else { grown };
         let to = behind(&lead, gap);
         let far = (lead.at - a.at).with_y(0.0).length();
         if far > 1.35 * gap || lead.speed > 0.4 * t.walk {
