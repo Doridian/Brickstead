@@ -979,6 +979,31 @@ fn unreadable_files_are_put_aside() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Nor are players sent a section that can't be: they get the generator's.
+#[test]
+fn unreadable_sections_are_made_anew() {
+    let (dir, saves) = temp_saves("unreadable-section");
+    let at = SectionPos::containing(Server::new(1, None).spawn().as_i64vec3());
+    saves().save(&[(at, vec![1, 2, 3], 1)]).unwrap();
+    let mut server = Server::new(1, Some(saves()));
+    let a = join(&mut server, DVec3::ZERO);
+    let mut got = None;
+    for _ in 0..200 {
+        server.tick();
+        for m in drain(&a) {
+            if let ServerMsg::Section { pos, data, .. } = m
+                && pos == at
+            {
+                got = Some(data);
+            }
+        }
+    }
+    assert!(matches!(got, Some(SectionData::Pristine { .. })), "{got:?}");
+    let name = format!("unreadable.{}.{}.{}.bin", at.0.x, at.0.y, at.0.z);
+    assert_eq!(std::fs::read(dir.join(name)).unwrap(), [1, 2, 3]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn spilt_water_runs_on_after_loading() {
     let dir = std::env::temp_dir().join(format!("superbrick-spill-{}", std::process::id()));

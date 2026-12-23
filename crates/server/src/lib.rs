@@ -2672,6 +2672,11 @@ impl Server {
     }
 
     fn load_saved(&mut self, pos: SectionPos) -> Option<Section> {
+        self.read_section(pos).map(|(_, section)| section)
+    }
+
+    /// The section saved at `pos`, as it's saved and read.
+    fn read_section(&mut self, pos: SectionPos) -> Option<(Vec<u8>, Section)> {
         let blob = match self.saves.as_mut()?.load(pos) {
             Ok(blob) => blob?,
             Err(err) => {
@@ -2683,7 +2688,7 @@ impl Server {
             .map_err(|e| e.to_string())
             .and_then(|raw| encode::decode(&raw, &self.reg).map_err(|e| e.to_string()));
         match decoded {
-            Ok((section, _)) => Some(section),
+            Ok((section, _)) => Some((blob, section)),
             Err(err) => {
                 log::error!("decoding saved section {:?}: {err}", pos.0);
                 // The generator's takes its place, and may be saved over
@@ -3150,18 +3155,12 @@ impl Server {
         if self.modified.contains(&pos) && self.loaded.contains(&pos) {
             return SectionData::Full(self.blob(pos));
         }
-        let saved = self.saves.as_mut().map(|s| s.load(pos)).transpose();
-        match saved {
-            Ok(Some(Some(blob))) => SectionData::Full(blob),
-            Ok(_) => SectionData::Pristine {
+        // (Read, as players would find a hole where they can't read it.)
+        match self.read_section(pos) {
+            Some((blob, _)) => SectionData::Full(blob),
+            None => SectionData::Pristine {
                 gen_version: GEN_VERSION,
             },
-            Err(err) => {
-                log::error!("loading section {:?}: {err}", pos.0);
-                SectionData::Pristine {
-                    gen_version: GEN_VERSION,
-                }
-            }
         }
     }
 }
