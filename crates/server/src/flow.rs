@@ -37,16 +37,20 @@
 //! stays dry until it's breached. Each tick's changes go out to players
 //! a section at a time (`ServerMsg::Water`).
 
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, VecDeque};
 
-use glam::I64Vec3;
-use superbrick_common::lattice::{SectionPos, UNITS_PER_PLATE, UNITS_PER_STUD, WorldBox};
+use glam::{I64Vec3, IVec3};
+use superbrick_common::lattice::{
+    SECTION_SIZE, SectionPos, UNITS_PER_PLATE, UNITS_PER_STUD, WorldBox,
+};
 use superbrick_common::power::Tap;
 use superbrick_common::protocol::{ServerMsg, WaterColumn};
+use superbrick_common::quick::{Map, Set};
 use superbrick_common::water::{CELL, COLS, Fluid, Q, RISE};
 use superbrick_common::world::Brick;
 
 use crate::Server;
+use crate::physics::{soft, world_boxes};
 
 const STUD: i64 = UNITS_PER_STUD as i64;
 const PLATE: i64 = UNITS_PER_PLATE as i64;
@@ -61,16 +65,25 @@ const LAVA_PACE: u32 = 5;
 /// A cell: stud column x, plate layer, stud column z.
 type Cell = (i64, i64, i64);
 
+/// Whether each cell looked at has something in the way of water, by the
+/// section it's in.
+type Solid = Map<SectionPos, Map<Cell, bool>>;
+
+/// Most of them remembered.
+const MOST_SOLID: usize = 1 << 19;
+
 /// Cells waiting to be worked through, and the columns changed this tick
 /// (per section, section-local), to send.
 #[derive(Default)]
 pub struct Flow {
     queue: VecDeque<Cell>,
-    waiting: HashSet<Cell>,
+    waiting: Set<Cell>,
     /// Those of them with lava in, till it's lava's turn; and ticks so far.
     slow: Vec<Cell>,
     tick: u32,
-    changed: HashMap<SectionPos, BTreeSet<(usize, usize)>>,
+    /// Kept from tick to tick: looking takes most of the time.
+    solid: Solid,
+    changed: Map<SectionPos, BTreeSet<(usize, usize)>>,
     /// Sections' water sent so far (to see when it's still).
     #[cfg(test)]
     pub sent: u64,
@@ -80,6 +93,15 @@ impl Flow {
     #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.queue.is_empty() && self.slow.is_empty()
+    }
+
+    /// The bricks of section `pos` changed, or it was loaded or unloaded.
+    pub fn bricks_changed(&mut self, pos: SectionPos) {
+        // They may reach into those after it.
+        for k in 0..8 {
+            let on = IVec3::new(k & 1, k >> 1 & 1, k >> 2);
+            self.solid.remove(&SectionPos(pos.0 + on));
+        }
     }
 
     fn wake(&mut self, c: Cell) {
@@ -126,10 +148,7 @@ impl Server {
     pub(crate) fn wake_loose(&mut self, pos: SectionPos) {
         let o = pos.origin();
         let (x0, z0) = (o.x.div_euclid(STUD), o.z.div_euclid(STUD));
-        let (lo, hi) = (
-            o.y * Q,
-            (o.y + superbrick_common::lattice::SECTION_SIZE as i64) * Q,
-        );
+        let (lo, hi) = (o.y * Q, (o.y + SECTION_SIZE as i64) * Q);
         for z in z0..z0 + COLS as i64 {
             for x in x0..x0 + COLS as i64 {
                 for (a, b, natural, _) in self.world.fluid_spans(x, z, lo, hi) {
@@ -179,14 +198,20 @@ impl Server {
 
     /// How much cell `c` holds (steps), whether it's natural, and of what.
     fn held(&self, c: Cell) -> (i64, bool, Fluid) {
-        let base = c.1 * CELL;
-        self.world
-            .fluid_spans(c.0, c.2, base, base + CELL)
-            .iter()
-            .fold(
-                (0, false, Fluid::Water),
-                |(a, n, _), &(lo, hi, natural, fluid)| (a + hi - lo, n || natural, fluid),
-            )
+        // (A cell lies in one section. This is asked ten times a cell: no
+        // list's made of what's in it.)
+        let Some(section) = self.world.section(section_of(c)) else {
+            return (0, false, Fluid::Water);
+        };
+        let side = COLS as i64;
+        let (x, z) = (c.0.rem_euclid(side) as usize, c.2.rem_euclid(side) as usize);
+        let base = (c.1 * CELL).rem_euclid(SECTION_SIZE as i64 * Q);
+        (section.water().column(x, z).iter())
+            .map(|s| (s, (s.hi as i64).min(base + CELL) - (s.lo as i64).max(base)))
+            .filter(|&(_, amount)| amount > 0)
+            .fold((0, false, Fluid::Water), |(a, n, _), (s, amount)| {
+                (a + amount, n || s.natural, s.fluid)
+            })
     }
 
     /// Set cell `c` to hold `amount` of loose `fluid`, at its bottom (one
@@ -206,20 +231,20 @@ impl Server {
 
     /// Whether water can't go into cell `c`: a brick fills some of it, or
     /// it's not loaded.
-    fn blocked(&self, solid: &mut HashMap<Cell, bool>, c: Cell) -> bool {
+    fn blocked(&self, solid: &mut Solid, c: Cell) -> bool {
+        let section = section_of(c);
+        let solid = solid.entry(section).or_default();
         if let Some(&s) = solid.get(&c) {
             return s;
         }
-        let s = !self.loaded.contains(&section_of(c)) || {
+        let s = !self.loaded.contains(&section) || {
             let cell = cell_box(c);
             let mut hit = false;
             self.world.query(&self.reg, cell, |_, b| {
                 // (Water runs through grass.)
                 hit = hit
-                    || !self.is_soft(&b)
-                        && self
-                            .boxes_of(&b)
-                            .iter()
+                    || !soft(&self.reg, &b)
+                        && world_boxes(&self.reg, &b)
                             .any(|x| x.min.cmplt(cell.max).all() && x.max.cmpgt(cell.min).all());
             });
             hit
@@ -230,7 +255,7 @@ impl Server {
 
     /// Whether `fluid` can't go into cell `c`: it's `blocked`, or there's
     /// another in it.
-    fn closed(&self, solid: &mut HashMap<Cell, bool>, c: Cell, fluid: Fluid) -> bool {
+    fn closed(&self, solid: &mut Solid, c: Cell, fluid: Fluid) -> bool {
         let (a, _, f) = self.held(c);
         (a > 0 && f != fluid) || self.blocked(solid, c)
     }
@@ -264,7 +289,7 @@ impl Server {
             .values()
             .map(|&(t, c)| (t, (c.x, c.y, c.z)))
             .collect();
-        let mut solid = HashMap::new();
+        let mut solid = std::mem::take(&mut self.flow.solid);
         for (t, c) in taps {
             let (a, natural, fluid) = self.held(c);
             if natural {
@@ -282,12 +307,16 @@ impl Server {
                 _ => {}
             }
         }
+        self.flow.solid = solid;
     }
 
     /// Work through the cells that are waiting, then tell players what
     /// changed.
     pub(crate) fn flow(&mut self) {
-        let mut solid = HashMap::new();
+        let mut solid = std::mem::take(&mut self.flow.solid);
+        if self.flow.queue.is_empty() || solid.values().map(Map::len).sum::<usize>() > MOST_SOLID {
+            solid.clear();
+        }
         let mut budget = BUDGET;
         self.flow.tick = self.flow.tick.wrapping_add(1);
         let lava = self.flow.tick.is_multiple_of(LAVA_PACE);
@@ -316,12 +345,13 @@ impl Server {
                 }
             }
         }
+        self.flow.solid = solid;
         self.send_water();
     }
 
     /// Move what's in cell `c`: down (aether, up), then aside. Returns
     /// whether any moved.
-    fn step_cell(&mut self, solid: &mut HashMap<Cell, bool>, c: Cell) -> bool {
+    fn step_cell(&mut self, solid: &mut Solid, c: Cell) -> bool {
         let (mut a, natural, fluid) = self.held(c);
         if a == 0 || self.blocked(solid, c) {
             return false;

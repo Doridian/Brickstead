@@ -45,6 +45,7 @@ use crate::crew::Crew;
 use drive::Driver;
 pub use drive::{Drive, PropDrive, THRUST, WheelDrive};
 use rooms::Rooms;
+pub use solid::{soft, world_boxes};
 use units::{pose_of, to_r};
 pub use yard::Tie;
 use yard::{Around, Loose, PUSH_SPEED, Yard, bounds_of};

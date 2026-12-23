@@ -139,6 +139,7 @@ impl Server {
         if !self.grid.has(pos) {
             self.grid.set(&self.reg, pos, Some(&section));
         }
+        self.flow.bricks_changed(pos);
         let saved = self.modified.contains(&pos);
         if !section.is_empty() {
             self.world.insert_section(pos, section);
@@ -250,6 +251,7 @@ impl Server {
         for pos in &far {
             self.loaded.remove(pos);
             self.world.remove_section(*pos);
+            self.flow.bricks_changed(*pos);
         }
         if !far.is_empty() {
             log::debug!("unloaded {} sections", far.len());

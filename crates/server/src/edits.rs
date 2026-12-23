@@ -237,6 +237,7 @@ impl Server {
     pub(crate) fn touched(&mut self, section: SectionPos) -> (SectionPos, u64) {
         self.grid
             .set(&self.reg, section, self.world.section(section));
+        self.flow.bricks_changed(section);
         let version = self.world.section(section).map_or(0, |s| s.version());
         self.modified.insert(section);
         self.unsaved.insert(section);

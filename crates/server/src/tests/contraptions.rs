@@ -2,6 +2,7 @@
 //!
 //! cargo test --release -p superbrick-server what_contraptions_cost -- --ignored --nocapture
 //! cargo test --release -p superbrick-server what_crowds_cost -- --ignored --nocapture
+//! cargo test --release -p superbrick-server what_networks_and_water_cost -- --ignored --nocapture
 
 use super::showroom::vehicles;
 use super::*;
@@ -255,6 +256,112 @@ fn crowd(n: usize) {
     });
     drop(server);
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// `n` blinkers: a NOT gate each, fed by itself through a ring of light
+/// pipes, a lamp on that, and a deck of copper under them all, lit by the
+/// sun.
+fn blinkers(n: i64) {
+    use superbrick_common::colour as c;
+    let mut server = Server::new(1, None);
+    server.work_ahead();
+    let spawn = server.spawn();
+    let a = join(&mut server, spawn);
+    server.tick();
+    let east = facing(superbrick_common::orientation::Dir::PosX);
+    let reg = ShapeRegistry::builtin();
+    let side = (n as f64).sqrt().ceil() as i64;
+    let corner = I64Vec3::new(0, 6000, 0);
+    let span = I64Vec3::new(side * 120 + 200, 100, side * 80 + 200);
+    server.load_around(WorldBox {
+        min: corner - 100,
+        max: corner + span,
+    });
+    let mut put = |name: &str, colour, p: I64Vec3, orient| {
+        let mut b = piece(&reg, name, colour, orient, corner + p);
+        b.flags = BrickFlags::NATURAL;
+        let r = server.world.place(&reg, b).expect("room");
+        r.section
+    };
+    let mut changed = HashSet::new();
+    for k in 0..n {
+        let o = I64Vec3::new(k % side * 120, 0, k / side * 80);
+        let flat = Default::default();
+        for i in 0..6 {
+            changed.insert(put(
+                "plate_4x4",
+                c::COPPER,
+                o + I64Vec3::new(i % 3 * 40, 0, i / 3 * 40),
+                flat,
+            ));
+        }
+        let across = (0..5).map(|i| (i * 20, 10));
+        for (x, z) in across.chain([(10, 30), (30, 30), (70, 30)]) {
+            changed.insert(put("pipe_1x2", c::WHITE, o + I64Vec3::new(x, 4, z), east));
+        }
+        for x in [0, 90] {
+            changed.insert(put("pipe_1x2", c::WHITE, o + I64Vec3::new(x, 4, 20), flat));
+        }
+        changed.insert(put(
+            "gate_not",
+            c::DARK_GREY,
+            o + I64Vec3::new(50, 4, 30),
+            east,
+        ));
+        changed.insert(put(
+            "round_brick_1x1",
+            c::LAMP,
+            o + I64Vec3::new(100, 4, 10),
+            flat,
+        ));
+        changed.insert(put(
+            "solar_panel_2x2",
+            c::DARK_BLUE,
+            o + I64Vec3::new(20, 4, 50),
+            flat,
+        ));
+    }
+    for s in changed {
+        server.touched(s);
+    }
+    let name = format!("{n} blinkers");
+    time(&name, &mut server, &[a], |_, _| {});
+}
+
+/// `n` springs up in the air, each running down over the land.
+fn springs(n: i64) {
+    let mut server = Server::new(1, None);
+    server.work_ahead();
+    let spawn = server.spawn().as_i64vec3();
+    let a = join(&mut server, spawn.as_dvec3());
+    server.tick();
+    let side = (n as f64).sqrt().ceil() as i64;
+    for k in 0..n {
+        let (x, z) = (k % side - side / 2, k / side - side / 2);
+        let (x, z) = (
+            spawn.x.div_euclid(10) * 10 + x * 200,
+            spawn.z.div_euclid(10) * 10 + z * 200,
+        );
+        let y = server.wg.surface_height(x, z).div_euclid(4) * 4 + 200;
+        put_with(
+            &mut server,
+            "spring",
+            superbrick_common::colour::WHITE,
+            [x, y - 3000, z + 300],
+            BrickFlags::NATURAL,
+        );
+    }
+    let name = format!("{n} springs running down the hills");
+    time(&name, &mut server, &[a], |_, _| {});
+}
+
+#[test]
+#[ignore]
+fn what_networks_and_water_cost() {
+    blinkers(100);
+    blinkers(1000);
+    springs(20);
+    springs(100);
 }
 
 #[test]
