@@ -3,8 +3,8 @@
 // its surface against the depth buffer, and the share that lands inside
 // something darkens it. That goes to a texture (`fs_main`), and is then
 // smoothed and multiplied into what's drawn (`fs_blend`). Inner corners,
-// brick bases and the ground around studs go a little darker. Prefixed
-// with common.wgsl.
+// brick bases and the ground around studs go a little darker. (Its parts:
+// shaders.rs.)
 
 @group(1) @binding(0) var depth_tex: texture_depth_2d;
 @group(2) @binding(0) var ao_tex: texture_2d<f32>;

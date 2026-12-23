@@ -1,6 +1,5 @@
 // Screen overlay drawn over the scene: the crosshair and the hotbar. A
-// fullscreen triangle; pixels outside both are discarded. Prefixed with
-// common.wgsl.
+// fullscreen triangle; pixels outside both are discarded. (Its parts: shaders.rs.)
 
 @vertex
 fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {

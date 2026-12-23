@@ -1,0 +1,167 @@
+// What every shader starts with: the frame's values, the palette and the
+// draws' places (`Shared` in renderer/shared.rs), and constants that
+// more than one part goes by.
+
+// How much ambient occlusion (ao.wgsl) darkens the fragment last coloured:
+// all it finds, or less where it glows. The opaque scene's alpha.
+var<private> shaded: f32 = 1.0;
+// What's left of it on a lamp: enough to see its shape by.
+const GLOW_SHADED = 0.25;
+
+// How many waves the swell has (`swell::COUNT`).
+const SWELL_WAVES = 6;
+
+struct Globals {
+    view_proj: mat4x4<f32>,
+    // Camera-relative position to the sun's shadow map (clip space).
+    shadow_proj: mat4x4<f32>,
+    // xyz: towards the sun, scaled by its strength. w: ambient light level.
+    sun: vec4<f32>,
+    // rgb: sky colour, also used for fog. a: fog density per unit.
+    sky: vec4<f32>,
+    // x, y: distance (units) where studs start shrinking and are gone.
+    // z: 1 for bricks among the menus, seen from straight before them.
+    // w: 1 for light graphics (`cheaply`).
+    stud_fade: vec4<f32>,
+    // xy: framebuffer size in pixels. z: 1 to leave out the crosshair.
+    // w: 1 when the ghost's piece doesn't fit where it is.
+    screen: vec4<f32>,
+    // Hotbar: selected slot, colour index, slot count, selected yaw.
+    hud: vec4<f32>,
+    // Per hotbar slot: studs in x and z, 1 for a plate, 1 for a slope.
+    slots: array<vec4<f32>, 9>,
+    // Clip space to camera-relative position.
+    inv_view_proj: mat4x4<f32>,
+    // xyz: towards the sun, unscaled. w: how far the sky has turned.
+    sun_dir: vec4<f32>,
+    // The overlay's pixel font: two words a glyph, rows 0-3 then 4-7, five
+    // bits a row.
+    font: array<vec4<u32>, 48>,
+    // Text lines: glyph indices, four to a word, 96 a line. The chat's 12,
+    // bottom first, then 8 name tags and 6 debug lines.
+    text: array<vec4<u32>, 156>,
+    // Per text line: opacity, length, and past the chat's lines where its
+    // top left corner is on screen.
+    text_lines: array<vec4<f32>, 26>,
+    // x: seconds, for waves (wraps). yz: the camera's x and z, wrapped to
+    // WAVE_PERIOD. w: 1 when the camera is under water.
+    water: vec4<f32>,
+    // x: 1 when `scene_colour` holds the scene behind the water. y: the
+    // camera's y, wrapped to WAVE_PERIOD. z: how many times as bright as
+    // their colour things that glow are drawn.
+    refract: vec4<f32>,
+    // Ripples on the water: camera-relative x and z, age (seconds), and
+    // strength (0 for none).
+    ripples: array<vec4<f32>, 16>,
+    // Full detail gives way to far terrain between distances x and y
+    // (units), dithered; z: 1 to blend at all.
+    lod_fade: vec4<f32>,
+    // The weather here (weather.rs): cloud cover, rain, share of it
+    // falling as snow, and lightning's flash.
+    weather: vec4<f32>,
+    // The sky's colour over the water, seen from under it.
+    over: vec4<f32>,
+    // y: the camera's height (world units), for the clouds. x and z: the
+    // wind that drives snow (units a second). w: seconds, which wrap at 40
+    // pi.
+    cloud_cam: vec4<f32>,
+    // xy: the wind by the ground that drives the rain (x, z, units a
+    // second). z: how far rain has drifted along z (wrapped to its box). w:
+    // how hard it blows, in gusts, 0 to 1.
+    rain: vec4<f32>,
+    // The camera's position wrapped to the rain's box. w: how far snow
+    // has drifted along z (wrapped to it).
+    precip: vec4<f32>,
+    // How far rain and snow have fallen, and drifted with the wind, each
+    // wrapped to the box.
+    fall: vec4<f32>,
+    // The roof heights: first cell's corner (camera-relative x, z), units
+    // across a cell, cells along a side.
+    roofs: vec4<f32>,
+    // The swell's waves (swell.rs): wave vector (x, z), height (units) and
+    // phase at the camera.
+    swell: array<vec4<f32>, SWELL_WAVES>,
+    // Wakes and splashes (waves.rs): the patch's corner (camera-relative x,
+    // z), units across a cell, and 1 if there's a patch.
+    waves: vec4<f32>,
+    // The rivers' current grid (water::Currents): its first point
+    // (camera-relative x, z), units between points, and 1 if there's one.
+    currents: vec4<f32>,
+    // x: the sea's level, camera-relative. z: the lava sea's.
+    shore: vec4<f32>,
+    // How far the camera is into the realms over and under the world
+    // (`realms` in worldgen), 0 to 1. x: the sky islands. y: the depths.
+    realm: vec4<f32>,
+    // Who's walking through the grass (feet, camera-relative; w: how hard
+    // they push it aside, 0 to 1), then where they just were.
+    walkers: array<vec4<f32>, 16>,
+    // rgb: the colour of the sun's light. w: how much of the low sun's
+    // colours the sky has.
+    sunset: vec4<f32>,
+    // xyz: towards the moon. w: how much of its face is lit.
+    moon: vec4<f32>,
+    // x: how wet the ground is. y: how thick (per unit) a snowstorm is, z:
+    // how hard it blows (0 to 1). w: what of
+    // (`weather::Grit`): 0 snow, 1 sand, 2 embers, 3 ash.
+    wet: vec4<f32>,
+    // The nearest volcano's crater, full of melt: its middle (camera-
+    // relative) and radius, 0 for none.
+    crater: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> g: Globals;
+// Linear RGB per colour index.
+@group(0) @binding(1) var<storage, read> colours: array<vec4<f32>>;
+
+// Whether to do with less, where it's hardly missed (`set_light`).
+fn cheaply() -> bool {
+    return g.stud_fade.w > 0.5;
+}
+
+// Per draw: where its mesh's origin is relative to the camera, a scale
+// (`origin.w`: cell size for far terrain, else 1) and a rotation (a unit
+// quaternion; identity except for falling constructs).
+struct Draw {
+    origin: vec4<f32>,
+    rot: vec4<f32>,
+    // x: what light it has (`origin_of`).
+    light: vec4<f32>,
+};
+@group(0) @binding(2) var<storage, read> offsets: array<Draw>;
+
+// World distance (units) after which the wave pattern repeats; the
+// camera's position comes wrapped to it, so wave vectors are whole
+// multiples of 2π/WAVE_PERIOD.
+const WAVE_PERIOD = 6400.0;
+const TAU = 6.283185307;
+// The palette's water colour (`colour::WATER`).
+const WATER_COLOUR = 11u;
+// The other fluids' (`colour::LAVA`, `colour::AETHER`).
+const LAVA_COLOUR = 75u;
+const AETHER_COLOUR = 76u;
+const ICE_COLOUR = 24u;
+// Half-molten rock (`colour::MAGMA`).
+const MAGMA_COLOUR = 42u;
+
+// `g.water.x` wraps after this many seconds: what moves does so a whole
+// number of times in it.
+const CLOCK = 1000.0;
+
+// Whether the palette entry `c` is crystal's (`palette` in renderer/shared.rs marks them so).
+fn is_crystal(c: vec4<f32>) -> bool {
+    return c.a > 2.5;
+}
+
+// View depth (units) of a reversed infinite depth value (NEAR is 1).
+fn view_depth(z: f32) -> f32 {
+    return 1.0 / max(z, 1e-7);
+}
+
+// The placement preview's outline: green where the piece fits, red where
+// it doesn't.
+fn outline_colour() -> vec3<f32> {
+    if g.screen.w > 0.5 {
+        return vec3(1.0, 0.18, 0.12);
+    }
+    return vec3(0.25, 1.0, 0.3);
+}

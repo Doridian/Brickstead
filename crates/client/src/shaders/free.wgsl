@@ -1,7 +1,7 @@
 // Faces of shapes that aren't boxes (slopes): four corners each, at any
 // angle, pulled from a storage buffer (see `FreeQuad` in mesh.rs). Lit
 // like brick faces, with seams drawn along the edges that are real brick
-// edges. Prefixed with common.wgsl.
+// edges. (Its parts: shaders.rs.)
 
 struct FreeQuad {
     c0: u32,
@@ -24,7 +24,7 @@ struct VsOut {
     @location(5) @interpolate(flat) c2: vec3<f32>,
     @location(6) @interpolate(flat) c3: vec3<f32>,
     @location(7) @interpolate(flat) side: f32,
-    @location(8) @interpolate(flat) origin: vec3<f32>,
+    @location(8) @interpolate(flat) origin: vec4<f32>,
     @location(9) @interpolate(flat) rot: vec4<f32>,
     // Where in the section, for its finish.
     @location(10) at: vec3<f32>,
@@ -49,7 +49,7 @@ fn corners(q: FreeQuad, section: u32) -> array<vec3<f32>, 4> {
 const GROUND_PLANT = 0x40000000u;
 const SOFT = 0x80000000u;
 // Between these distances (units) ground plants thin out to none
-// (`GRASS_FADE` in renderer.rs).
+// (`GRASS_FADE` in renderer/globals.rs).
 const GRASS_FADE = vec2(1400.0, 2000.0);
 
 // How far a walker pushes plants aside from (units).
@@ -91,7 +91,7 @@ fn bent(rel: vec3<f32>, share: u32) -> vec3<f32> {
     return shift;
 }
 
-// (Four vertices a face, see `Corners` in renderer.rs.)
+// (Four vertices a face, see `Corners` in renderer/meshes.rs.)
 @vertex
 fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32) -> VsOut {
     let q = free[vi / 4u];
@@ -111,7 +111,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
     out.at = unpack_pos(p[vi % 4u]);
     out.colour_edges = q.colour_edges;
     out.side = blend_side(offsets[section]);
-    out.origin = offsets[section].origin.xyz;
+    out.origin = origin_of(offsets[section]);
     out.c0 = c[0];
     out.c1 = c[1];
     out.c2 = c[2];
@@ -178,6 +178,13 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         }
     }
     return vec4(c, shaded);
+}
+
+// What there's none of to leave out (`Drawn::whole`): without `discard`
+// the GPU knows early what's hidden, and doesn't shade it.
+@fragment
+fn fs_whole(in: VsOut) -> @location(0) vec4<f32> {
+    return vec4(colour(in), shaded);
 }
 
 @fragment

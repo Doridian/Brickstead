@@ -7,8 +7,8 @@
 // heaps lie the veil that comes before a warm front, and two thin sheets, each drifting its own way: rows of small puffs,
 // and cirrus. Smooth caps stand over mountain tops (peaks.rs). From the sky
 // islands the galaxy's dust and the aurora are drawn here too, being soft.
-// clouds_blend.wgsl lays it over the scene. Prefixed with common.wgsl,
-// space.wgsl and layers.wgsl.
+// clouds_blend.wgsl lays it over the scene. (Its parts:
+// shaders.rs.)
 
 @group(1) @binding(0) var depth_tex: texture_depth_2d;
 // Seen from above, tiled (sky_gpu.rs): r the heaps' clusters, g what's

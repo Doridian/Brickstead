@@ -633,7 +633,7 @@ pub const IRON_ORE: Colour = Colour(112);
 /// How a colour's bricks are moulded. Most are the plain shiny plastic;
 /// materials have a surface that suits them, like the grained and ribbed
 /// bricks of a real set: still plastic, not a picture of the thing. Drawn
-/// by `finish` in `common.wgsl`, which numbers them as here.
+/// by `skin_at` in `parts/skins.wgsl`, which numbers them as here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum Finish {

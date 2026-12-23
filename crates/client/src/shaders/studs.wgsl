@@ -1,6 +1,6 @@
 // Studs as instanced cylinders built from `vertex_index`. One draw per
 // section; `instance_index` packs the section's draw slot (high bits) and
-// the stud index (low 20 bits). Prefixed with common.wgsl.
+// the stud index (low 20 bits). (Its parts: shaders.rs.)
 
 struct Stud {
     pos: u32,
@@ -9,7 +9,8 @@ struct Stud {
 
 @group(1) @binding(1) var<storage, read> studs: array<Stud>;
 
-// (Twice as many close by: renderer.rs changes this line.)
+// (More of them close by, fewer far off: renderer/pipelines.rs changes this
+// line.)
 const SEGMENTS = 12u;
 // A real stud is 4.8 mm wide and 1.7 mm tall at 0.8 mm per unit.
 const RADIUS = 3.0;
@@ -21,7 +22,7 @@ struct VsOut {
     @location(1) normal: vec3<f32>,
     @location(2) @interpolate(flat) colour: u32,
     @location(3) @interpolate(flat) side: f32,
-    @location(4) @interpolate(flat) origin: vec3<f32>,
+    @location(4) @interpolate(flat) origin: vec4<f32>,
     @location(5) @interpolate(flat) rot: vec4<f32>,
     // Where in the section, for its finish. Then the axis it stands along.
     @location(6) at: vec3<f32>,
@@ -54,18 +55,21 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) inst: u32) -
     let dist = length(base);
     let h = w * HEIGHT * clamp((g.stud_fade.y - dist) / (g.stud_fade.y - g.stud_fade.x), 0.0, 1.0);
 
-    // Four vertices at each step round it (`stud_corners` in renderer.rs):
-    // the wall's foot and rim, the cap's edge and its middle.
-    let k = vi % 4u;
-    let a = f32(vi / 4u) / f32(SEGMENTS) * TAU;
+    // Three vertices at each step round it (`stud_corners` in
+    // renderer/meshes.rs): the wall's foot and rim, and the cap's edge. The
+    // steps start a quarter turn before the side facing the camera, so only
+    // the wall's near half need be drawn.
+    let k = vi % 3u;
+    // (Menus' bricks are seen from straight before them.)
+    let to_eye = select(-base, vec3(0.0, 0.0, 1.0), g.stud_fade.z > 0.0);
+    let eye = atan2(dot(to_eye, v), dot(to_eye, u)) / TAU;
+    let start = floor((eye - 0.25) * f32(SEGMENTS));
+    let a = (start + f32(vi / 3u)) / f32(SEGMENTS) * TAU;
     let radial = cos(a) * u + sin(a) * v;
     var p = radial * RADIUS * w;
     var normal = radial;
-    if k >= 2u {
+    if k == 2u {
         normal = n;
-        if k == 3u {
-            p = vec3(0.0);
-        }
     }
     if k >= 1u {
         p += n * h;
@@ -76,7 +80,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) inst: u32) -
     out.clip = lod_depth(g.view_proj * vec4(rel, 1.0), blend_side(d));
     out.rel = rel;
     out.side = blend_side(d);
-    out.origin = d.origin.xyz;
+    out.origin = origin_of(d);
     out.normal = normal;
     out.rot = d.rot;
     out.at = unpack_pos(s.pos) + unrotate(d.rot, p) / w;
@@ -118,6 +122,13 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         discard;
     }
     return vec4(c, shaded);
+}
+
+// What there's none of to leave out (`Drawn::whole`): without `discard`
+// the GPU knows early what's hidden, and doesn't shade it.
+@fragment
+fn fs_whole(in: VsOut) -> @location(0) vec4<f32> {
+    return vec4(colour(in), shaded);
 }
 
 // Placement preview, as in terrain.wgsl.

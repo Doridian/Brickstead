@@ -8,7 +8,8 @@
 //! that has bounced more than once is in it too, more or less.
 //!
 //! What they find goes after the section's light in the same texture, as
-//! more cubes of cells along z ("slabs", read by `light_at` in common.wgsl):
+//! more cubes of cells along z ("slabs", read by `light_at` in
+//! parts/light.wgsl):
 //!
 //! 1. Daylight off bricks: RGB (square root), and how much it's from above.
 //! 2. The sky: which way it's seen (xyz), and how much of it.
@@ -31,9 +32,9 @@ const REACH: f32 = 9.0;
 /// How many ways it looks.
 const RAYS: usize = 64;
 /// The brightest lamplight off bricks that's kept: `GLOW_MOST` in
-/// common.wgsl.
+/// parts/light.wgsl.
 const GLOW_MOST: f32 = 8.0;
-/// As in common.wgsl.
+/// As in parts/light.wgsl.
 const LAMP_LIGHT: Vec3 = Vec3::new(1.5, 1.08, 0.6);
 const CRYSTAL_LIGHT: Vec3 = Vec3::new(0.9, 0.66, 1.2);
 const LAVA_LIGHT: Vec3 = Vec3::new(8.0, 1.84, 0.24);
@@ -347,16 +348,4 @@ pub fn look_round(lit: &Lit, out: &mut Vec<u8>) {
             out.extend([x, y, z, 0]);
         }
     }
-}
-
-/// A cell's light out in the open, slab after slab: for draws without light
-/// of their own.
-pub fn daylight() -> [[u8; 4]; 3] {
-    let byte = |v: f32| (v * 255.0 + 0.5) as u8;
-    let [r, g, b] = (BEYOND * 0.5).to_array().map(|v| byte(v.sqrt()));
-    [
-        [255, 0, 0, 0],
-        [r, g, b, 64],
-        [128, 191, 128, byte(OPEN_SKY.w.sqrt())],
-    ]
 }

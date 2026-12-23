@@ -3,7 +3,7 @@
 // camera moves. Each is hidden where the roof heights (weather.rs) say
 // something above it keeps the weather off. Rain is a thin streak along
 // its fall, which splashes where it lands; snow a soft dot that sways, or in
-// a storm is driven along. Prefixed with common.wgsl.
+// a storm is driven along. (Its parts: shaders.rs.)
 
 @group(1) @binding(0) var<storage, read> roofs: array<f32>;
 

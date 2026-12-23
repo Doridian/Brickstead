@@ -1,0 +1,461 @@
+//! Drawing: what the game gives there is to draw, and the passes that draw
+//! it each frame ([`Renderer::render`]).
+
+#[cfg(not(target_arch = "wasm32"))]
+mod capture;
+mod constructs;
+mod device;
+mod drawn;
+mod frame;
+mod globals;
+mod hud;
+mod layouts;
+mod meshes;
+mod pipelines;
+mod scene;
+mod see_through;
+mod shadow;
+mod shared;
+mod targets;
+#[cfg(test)]
+mod tests;
+mod world;
+
+use std::sync::Arc;
+
+use glam::{DVec3, Vec2, Vec3};
+use superbrick_common::water::Fluid;
+use superbrick_worldgen::realms;
+use winit::dpi::PhysicalSize;
+use winit::event_loop::OwnedDisplayHandle;
+use winit::window::Window;
+
+use crate::camera::Camera;
+use crate::post::{Post, SCENE};
+use device::present_mode;
+use frame::Frame;
+use see_through::SeeThrough;
+
+pub use globals::MAX_RIPPLES;
+pub use world::Placed;
+
+pub struct Renderer {
+    surface: wgpu::Surface<'static>,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    config: wgpu::SurfaceConfiguration,
+    layouts: layouts::Layouts,
+    pipelines: pipelines::Pipelines,
+    targets: targets::Targets,
+    shared: shared::Shared,
+    meshes: meshes::Meshes,
+    shadow: shadow::Shadow,
+    post: Post,
+    ui: crate::ui::UiPass,
+    /// Clouds, rain and snow, and the weather they show.
+    clouds: crate::clouds::Clouds,
+    sky_gpu: crate::sky_gpu::SkyGpu,
+    far_lights: crate::far_lights::FarLights,
+    times: Option<crate::gpu_times::GpuTimes>,
+
+    world: world::World,
+    sea: Sea,
+    hud: hud::Hud,
+    weather: Option<crate::weather::View>,
+    /// The roof heights' first corner, as last uploaded.
+    roofs_origin: DVec3,
+    /// How much the weather thickens the fog.
+    fog_scale: f32,
+    /// The nearest crater full of melt.
+    crater: Option<(DVec3, f32)>,
+    far_blur: bool,
+    /// Whether to do with less (`set_light`).
+    light: bool,
+    /// Dev aid: save the next frame to this PNG file.
+    #[cfg(not(target_arch = "wasm32"))]
+    capture: Option<std::path::PathBuf>,
+}
+
+/// The sea and rivers, as they move.
+#[derive(Default)]
+struct Sea {
+    /// Seconds since the start, for waves.
+    secs: f64,
+    /// Where, age in seconds, and strength.
+    ripples: Vec<(DVec3, f32, f32)>,
+    /// What the camera's in.
+    inside: Option<Fluid>,
+    /// The swell, as drawn (see `Globals::swell`).
+    swell: [[f32; 4]; superbrick_worldgen::swell::COUNT],
+    /// How warm the sea here looks, -1 to 1.
+    warmth: f32,
+    /// The wave patch's corner (world x and z), if there is one.
+    waves: Option<(f64, f64)>,
+    /// The current grid's first point (world x and z), if there is one.
+    currents: Option<(f64, f64)>,
+}
+
+impl Renderer {
+    pub async fn new(
+        window: Arc<Window>,
+        display: OwnedDisplayHandle,
+        hdr: Option<f32>,
+    ) -> anyhow::Result<Self> {
+        let clouds = crate::clouds::Noises::start();
+        let size = window.inner_size();
+        let opened = device::open(window, display).await?;
+
+        // The browser compiles pipelines one after another as they're asked
+        // for, holding up the whole page, or many at once if it's told about
+        // them all first: so everything's built twice, and only the second
+        // time with them.
+        #[cfg(target_arch = "wasm32")]
+        let opened = {
+            let ahead = crate::web::pipes::Ahead::new(&opened.device);
+            let adapter = opened.adapter.clone();
+            let blank = Default::default();
+            let (device, queue) = (opened.device.clone(), opened.queue.clone());
+            let told = Self::build(opened, size, hdr, &blank)?;
+            ahead.ready().await;
+            device::Opened {
+                surface: told.surface,
+                adapter,
+                device,
+                queue,
+            }
+        };
+        let clouds = clouds.ready().await;
+        Self::build(opened, size, hdr, &clouds)
+    }
+
+    /// All there is to draw with on the device opened.
+    fn build(
+        opened: device::Opened,
+        size: PhysicalSize<u32>,
+        hdr: Option<f32>,
+        noises: &crate::clouds::Noises,
+    ) -> anyhow::Result<Self> {
+        let device::Opened {
+            surface,
+            adapter,
+            device,
+            queue,
+        } = opened;
+        let (mut config, caps) = device::configuration(&surface, &adapter, size)?;
+        let layouts = layouts::Layouts::new(&device);
+        let size = (config.width, config.height);
+        let targets = targets::Targets::new(&device, &layouts, size);
+        let info = surface.display_hdr_info(&adapter);
+        let scene = (&targets.scene, &targets.copy);
+        let post = Post::new(&device, &mut config, &caps, &info, scene, hdr);
+        log::info!("surface {:?} {:?}", config.format, config.color_space);
+        // Wait for the display (which with variable refresh follows the
+        // frame rate up to its maximum) rather than drawing thousands of
+        // frames nobody sees; SUPERBRICK_VSYNC=0 draws flat out.
+        config.present_mode = present_mode(true);
+        log::info!("present mode {:?}", config.present_mode);
+        surface.configure(&device, &config);
+
+        let clouds = crate::clouds::Clouds::new(
+            (&device, &queue),
+            &layouts.globals,
+            &layouts.depth,
+            SCENE,
+            size,
+            &targets.water_near,
+            noises,
+        );
+        let depth = targets::DEPTH_FORMAT;
+        Ok(Self {
+            pipelines: pipelines::Pipelines::new(&device, &layouts),
+            shared: shared::Shared::new(&device, &layouts.globals),
+            meshes: meshes::Meshes::new(&device, &queue, &layouts.section),
+            shadow: shadow::Shadow::new(&device, &layouts, false),
+            ui: crate::ui::UiPass::new(&device, SCENE),
+            sky_gpu: crate::sky_gpu::SkyGpu::new(&device, &layouts.globals, SCENE, depth),
+            far_lights: crate::far_lights::FarLights::new(
+                &device,
+                &layouts.globals,
+                clouds.found_layout(),
+                SCENE,
+                depth,
+            ),
+            times: crate::gpu_times::GpuTimes::new(&device, &queue),
+            surface,
+            device,
+            queue,
+            config,
+            layouts,
+            targets,
+            post,
+            clouds,
+            world: world::World {
+                ghost_fits: true,
+                ..Default::default()
+            },
+            sea: Default::default(),
+            hud: hud::Hud::new(),
+            weather: None,
+            roofs_origin: DVec3::ZERO,
+            fog_scale: 1.0,
+            crater: None,
+            far_blur: true,
+            light: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            capture: None,
+        })
+    }
+
+    pub fn resize(&mut self, size: PhysicalSize<u32>) {
+        if size.width == 0 || size.height == 0 {
+            return;
+        }
+        (self.config.width, self.config.height) = (size.width, size.height);
+        self.surface.configure(&self.device, &self.config);
+        let size = (size.width, size.height);
+        self.targets = targets::Targets::new(&self.device, &self.layouts, size);
+        let targets = &self.targets;
+        self.post
+            .resize(&self.device, &targets.scene, &targets.copy);
+        self.clouds.resize(&self.device, size, &targets.water_near);
+    }
+
+    /// The window's size in pixels.
+    pub fn size(&self) -> Vec2 {
+        Vec2::new(self.config.width as f32, self.config.height as f32)
+    }
+
+    /// How bright HDR goes, in times white (1: off); none without HDR.
+    pub fn hdr(&self) -> Option<f32> {
+        self.post.peak()
+    }
+
+    /// Wait for the display before each frame, or don't.
+    pub fn set_vsync(&mut self, on: bool) {
+        let mode = present_mode(on);
+        if self.config.present_mode != mode {
+            self.config.present_mode = mode;
+            self.surface.configure(&self.device, &self.config);
+        }
+    }
+
+    /// Leave out what costs the most for what it adds: darker corners,
+    /// studs far off, and hot air; and draw shadows, reflections and relief
+    /// more coarsely (`Globals::stud_fade`).
+    pub fn set_light(&mut self, on: bool) {
+        self.clouds.set_light(on);
+        if self.light != on {
+            self.light = on;
+            self.shadow = shadow::Shadow::new(&self.device, &self.layouts, on);
+        }
+    }
+
+    /// Whether what's far off is a little soft.
+    pub fn set_far_blur(&mut self, on: bool) {
+        self.far_blur = on;
+    }
+
+    pub fn set_hdr(&mut self, peak: f32) {
+        self.post.set_peak(&self.device, &mut self.config, peak);
+        self.surface.configure(&self.device, &self.config);
+    }
+
+    /// Forget everything of the world being left: its terrain, things in
+    /// it and the preview, for another world (or none) to come.
+    pub fn clear_world(&mut self) {
+        self.world.clear();
+        self.far_lights.clear();
+        self.hud.clear();
+    }
+
+    /// Water: seconds since the start (for waves), ripples (where, age in
+    /// seconds, strength) and whether the camera is under water.
+    pub fn set_water(&mut self, time: f64, ripples: Vec<(DVec3, f32, f32)>, inside: Option<Fluid>) {
+        (self.sea.secs, self.sea.ripples, self.sea.inside) = (time, ripples, inside);
+    }
+
+    /// The swell, its phases taken at the camera (x, z) at `secs` on the
+    /// weather clock.
+    /// (`warmth`: how warm the water looks, `biome::water_warmth`.)
+    pub fn set_swell(
+        &mut self,
+        sea: &superbrick_worldgen::swell::Sea,
+        (x, z): (f64, f64),
+        secs: f64,
+        warmth: f64,
+    ) {
+        self.sea.warmth = warmth as f32;
+        let ph = sea.phases(x, z, secs);
+        self.sea.swell = std::array::from_fn(|i| {
+            [
+                sea.k[i].0 as f32,
+                sea.k[i].1 as f32,
+                sea.amp[i] as f32,
+                ph[i] as f32,
+            ]
+        });
+    }
+
+    /// Wakes and splashes: the patch's corner (world x and z) and, if
+    /// they changed, its cells (`Patch::texels`); or no patch.
+    pub fn set_waves(&mut self, waves: Option<crate::water::WaveDraw<'_>>) {
+        self.sea.waves = waves.map(|w| w.0);
+        if let Some((_, Some(cells))) = waves {
+            self.shared.set_waves(&self.queue, cells);
+        }
+    }
+
+    /// The rivers' current grid: its first point (world x and z) and, if
+    /// they changed, its texels (`water::Currents`); or none.
+    pub fn set_currents(&mut self, currents: Option<crate::water::WaveDraw<'_>>) {
+        self.sea.currents = currents.map(|c| c.0);
+        if let Some((_, Some(texels))) = currents {
+            self.shared.set_currents(&self.queue, texels);
+        }
+    }
+
+    /// The weather to draw, and how much it thickens the fog.
+    pub fn set_weather(&mut self, view: crate::weather::View, fog_scale: f32) {
+        self.sky_gpu.upload(&self.queue, &view);
+        if let Some((origin, _)) = &view.roofs {
+            self.roofs_origin = *origin;
+        }
+        self.weather = Some(view);
+        self.fog_scale = fog_scale;
+    }
+
+    /// The nearest crater full of melt, for the hot air over it.
+    pub fn set_crater(&mut self, crater: Option<(DVec3, f32)>) {
+        self.crater = crater;
+    }
+
+    /// The window's next frame, if there's one to draw.
+    fn next_frame(&self) -> Option<wgpu::SurfaceTexture> {
+        match self.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(frame)
+            | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => Some(frame),
+            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                self.surface.configure(&self.device, &self.config);
+                None
+            }
+            other => {
+                log::warn!("skipping frame: {other:?}");
+                None
+            }
+        }
+    }
+
+    pub fn render(&mut self, camera: &Camera, sky: crate::sky::Sky) {
+        self.hang_ropes(camera.pos);
+        self.shadow.follow(sky.sun);
+        let view_proj = camera.view_proj(self.size().x / self.size().y);
+        let globals = self.globals(camera, view_proj, &sky);
+        if let Some(w) = &self.weather {
+            let suns = (sky.sun, sky.dir);
+            self.clouds
+                .upload(&self.queue, w, camera.pos, view_proj, suns);
+        }
+        let (hud_globals, hud_places) = self.hud_view(&globals);
+        self.shared.set_globals(&self.queue, &globals, &hud_globals);
+        let view = drawn::View {
+            eye: camera.pos,
+            view_proj,
+            stud_end: globals.stud_fade[1],
+            waves: self.sea.swell.iter().map(|w| w[2]).sum(),
+        };
+        let drawn = self.world.drawn(&view, &hud_places);
+        self.shared
+            .set_places(&self.device, &self.queue, &drawn.places);
+        self.meshes.fit_corners();
+        let Some(window) = self.next_frame() else {
+            return;
+        };
+
+        let mut frame = Frame::new(&self.device, self.times.take());
+        let f = &mut frame;
+        let targets = &self.targets;
+        // In some fluid, and in the depths.
+        let under = self.sea.inside.is_some();
+        let deep = realms::depth(camera.pos.y).1 > 0.5;
+        // (In the depths there's no sun.)
+        if sky.sun != Vec3::ZERO {
+            self.draw_shadows(f, &drawn);
+        }
+        let [r, g, b, _] = globals.sky.map(f64::from);
+        self.draw_scene(f, &drawn, [r, g, b], under);
+        if !self.light {
+            self.draw_ao(f);
+        }
+        let clouds = self.weather.is_some() && !under && !deep;
+        let (scene, depth) = (&targets.scene_view, &targets.depth_bind);
+        if clouds {
+            let times = f.times.as_mut();
+            self.clouds
+                .draw(&mut f.encoder, scene, &self.shared.bind, depth, times);
+        }
+        let clear = SeeThrough::of(&drawn, under);
+        self.draw_water(f, &clear);
+        if clouds && clear.any_water() {
+            let times = f.times.as_mut();
+            self.clouds
+                .draw_over_water(&mut f.encoder, scene, &self.shared.bind, depth, times);
+        }
+        let hot = || deep || self.crater.is_some() || drawn.seen().any(|(_, g)| g.lava);
+        let soft = !under && self.far_blur && !self.light;
+        let hot = !under && !self.light && hot();
+        if soft || hot || clear.any_glass() {
+            // As it is now, for that and for crystal to bend.
+            targets.copy_scene(&mut f.encoder);
+        }
+        if soft {
+            self.draw_over(f, "dof", &self.pipelines.dof);
+        }
+        if hot {
+            self.draw_over(f, "heat", &self.pipelines.heat);
+        }
+        self.draw_glow_mask(f, &drawn);
+        self.draw_glass_behind(f, &drawn, &clear);
+        self.draw_see_through(f, &drawn, &clear, under);
+
+        #[cfg(not(target_arch = "wasm32"))]
+        let saving = self.capture.is_some();
+        #[cfg(target_arch = "wasm32")]
+        let saving = false;
+        let shown = &targets.copy_view;
+        let times = f.times.as_mut();
+        self.post
+            .tone(&self.queue, &mut f.encoder, shown, saving, times);
+        self.draw_overlay(f);
+        let size = self.size();
+        self.ui
+            .draw(&self.device, &self.queue, &mut f.encoder, shown, size);
+        self.draw_hud_bricks(f, &drawn);
+        self.post.present(&mut f.encoder, &window.texture);
+        self.finish(frame, window);
+    }
+
+    /// Hand the frame to the GPU, and show it.
+    fn finish(&mut self, mut frame: Frame, window: wgpu::SurfaceTexture) {
+        if let Some(t) = &mut frame.times {
+            t.resolve(&mut frame.encoder);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        match self.capture.take() {
+            Some(path) => {
+                if let Err(err) = self.save_frame(frame.encoder, &path) {
+                    log::error!("saving {}: {err:?}", path.display());
+                }
+            }
+            None => {
+                self.queue.submit([frame.encoder.finish()]);
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        self.queue.submit([frame.encoder.finish()]);
+        self.queue.present(window);
+        if let Some(t) = &mut frame.times {
+            t.update(&self.device);
+        }
+        self.times = frame.times;
+    }
+}

@@ -2,7 +2,7 @@
 // each pixel by the direction it looks in. Darker towards the zenith and
 // the fog colour at the horizon (so far terrain fades into it), with the
 // sun, the moon opposite it, and stars that turn with them and come out
-// at night. Prefixed with common.wgsl and space.wgsl.
+// at night. (Its parts: shaders.rs.)
 
 struct SkyOut {
     @builtin(position) pos: vec4<f32>,

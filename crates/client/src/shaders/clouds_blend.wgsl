@@ -1,7 +1,7 @@
 // The clouds over the scene, after clouds.wgsl has found them at half its
 // size: smoothed (`fs_soft`), the sun's rays drawn out from the gaps
 // (`fs_gaps`, `fs_rays`), and all of it laid over the scene (`fs_blend`),
-// and once more over water (`fs_over_water`). Prefixed with common.wgsl and layers.wgsl.
+// and once more over water (`fs_over_water`). (Its parts: shaders.rs.)
 
 @group(1) @binding(0) var depth_tex: texture_depth_2d;
 @group(3) @binding(0) var cloud_tex: texture_2d<f32>;

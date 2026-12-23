@@ -36,13 +36,7 @@ impl FarLights {
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("far lights"),
-            source: wgpu::ShaderSource::Wgsl(
-                concat!(
-                    include_str!("shaders/common.wgsl"),
-                    include_str!("shaders/lights.wgsl")
-                )
-                .into(),
-            ),
+            source: wgpu::ShaderSource::Wgsl(crate::shaders::LIGHTS.into()),
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("far lights"),

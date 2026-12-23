@@ -1,6 +1,5 @@
 // Flat screen rectangles for menus (the inventory): one instance each,
-// already in clip space, alpha-blended over the frame. Standalone: no
-// common.wgsl.
+// already in clip space, alpha-blended over the frame. Standalone.
 
 struct Out {
     @builtin(position) pos: vec4<f32>,

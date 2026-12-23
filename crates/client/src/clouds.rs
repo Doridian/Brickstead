@@ -361,7 +361,7 @@ fn air_texture(device: &wgpu::Device) -> wgpu::Texture {
 impl Clouds {
     /// Reading the globals by `globals` and the scene's depth by `depth`,
     /// drawing to a scene in `format`, `size` pixels. `water_near` is how
-    /// far off water is (common.wgsl).
+    /// far off water is (parts/water.wgsl).
     pub fn new(
         (device, queue): (&wgpu::Device, &wgpu::Queue),
         globals: &wgpu::BindGroupLayout,
@@ -478,23 +478,8 @@ impl Clouds {
                 source: wgpu::ShaderSource::Wgsl(source.into()),
             })
         };
-        let marching = shader(
-            "clouds",
-            concat!(
-                include_str!("shaders/common.wgsl"),
-                include_str!("shaders/space.wgsl"),
-                include_str!("shaders/layers.wgsl"),
-                include_str!("shaders/clouds.wgsl")
-            ),
-        );
-        let blending = shader(
-            "cloud blend",
-            concat!(
-                include_str!("shaders/common.wgsl"),
-                include_str!("shaders/layers.wgsl"),
-                include_str!("shaders/clouds_blend.wgsl")
-            ),
-        );
+        let marching = shader("clouds", crate::shaders::CLOUDS);
+        let blending = shader("cloud blend", crate::shaders::CLOUDS_BLEND);
         let pipeline =
             |entry: &str, module, after: bool, targets: &[wgpu::TextureFormat], blend| {
                 let groups = [
