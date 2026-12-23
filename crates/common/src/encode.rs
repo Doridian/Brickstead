@@ -23,8 +23,6 @@
 //! by name so blobs survive shape registry changes. The result is meant
 //! to be passed through [`crate::compress`].
 
-use std::collections::HashMap;
-
 use glam::IVec3;
 use thiserror::Error;
 
@@ -32,6 +30,7 @@ use crate::cable::{CableKind, LocalCable};
 use crate::lattice::{LocalPos, SECTION_SIZE};
 use crate::migrate::Became;
 use crate::orientation::Orientation;
+use crate::quick::Map;
 use crate::section::{BrickFlags, Section, SectionBrick};
 use crate::shape::{BrickKind, Colour, ShapeRegistry};
 
@@ -92,7 +91,7 @@ fn encode_with(
 
     // Compact palette in first-use order.
     let mut palette: Vec<BrickKind> = Vec::new();
-    let mut index: HashMap<BrickKind, u64> = HashMap::new();
+    let mut index: Map<BrickKind, u64> = Map::default();
     for (_, b) in &bricks {
         index.entry(b.kind).or_insert_with(|| {
             palette.push(b.kind);
@@ -123,8 +122,15 @@ fn encode_with(
         put_varint(&mut out, (k - prev) as u64);
         prev = k;
     }
+    // (Most are of the kind of the one before.)
+    let mut last = None;
     for (_, b) in &bricks {
-        put_varint(&mut out, index[&b.kind]);
+        let i = match last {
+            Some((kind, i)) if kind == b.kind => i,
+            _ => index[&b.kind],
+        };
+        last = Some((b.kind, i));
+        put_varint(&mut out, i);
     }
     for (_, b) in &bricks {
         debug_assert!(b.flags.0 < 8, "flags must fit in 3 bits");
@@ -281,24 +287,22 @@ pub fn decode(data: &[u8], reg: &ShapeRegistry) -> Result<(Section, SectionMeta)
         return Err(DecodeError::Invalid("trailing data"));
     }
 
-    let mut section = Section::new();
+    let mut bricks = Vec::with_capacity(count);
     for (((pos, became), &m), state) in keys.into_iter().zip(kinds).zip(meta_bytes).zip(states) {
         let orient = Orientation::new(m & 0x1f).ok_or(DecodeError::Invalid("orientation"))?;
         let kind = match became {
             Became::Brick { shape, colour, .. } => BrickKind { shape, colour },
             Became::Gone => continue,
         };
-        section.insert(
-            reg,
-            SectionBrick {
-                kind,
-                pos: LocalPos::new(pos),
-                orient,
-                flags: BrickFlags(m >> 5),
-                state,
-            },
-        );
+        bricks.push(SectionBrick {
+            kind,
+            pos: LocalPos::new(pos),
+            orient,
+            flags: BrickFlags(m >> 5),
+            state,
+        });
     }
+    let mut section = Section::of(reg, bricks);
     for c in cables {
         section.add_cable(c);
     }

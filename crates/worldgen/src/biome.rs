@@ -275,9 +275,18 @@ pub fn water_warmth(seed: u64, x: f64, z: f64) -> f64 {
 
 /// How much of an ocean (x, z) is: 0 on land, 1 out at sea.
 pub fn oceanness(seed: u64, x: f64, z: f64) -> f64 {
-    let c = fbm2(mix(seed ^ CONTINENT_SALT), x, z, CONTINENT) - 0.95 * vastness(seed, x, z);
+    let c = fbm2(mix(seed ^ CONTINENT_SALT), x, z, CONTINENT);
     let home = (1.0 - (x * x + z * z) / (HOME * HOME)).max(0.0);
-    smoothstep(-0.12, -0.42, c + home * 0.8)
+    let sea = |vast: f64| smoothstep(-0.12, -0.42, c - 0.95 * vast + home * 0.8);
+    // Mostly it's the same however far out on a great ocean: all land even
+    // well out on one, or all sea off them.
+    if sea(1.0) == 0.0 {
+        return 0.0;
+    }
+    if sea(0.0) == 1.0 {
+        return 1.0;
+    }
+    sea(vastness(seed, x, z))
 }
 
 /// The land's height before anything is built on it, in units:

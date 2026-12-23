@@ -94,8 +94,8 @@ fn corners2(seed: u64, ix: i64, iz: i64) -> u64 {
 const CACHED2: usize = 1024;
 type Cell2 = std::cell::Cell<(u64, i64, i64, u64)>;
 std::thread_local! {
-    static CORNERS2: Box<[Cell2; CACHED2]> =
-        Box::new([const { std::cell::Cell::new((0, i64::MIN, 0, 0)) }; CACHED2]);
+    static CORNERS2: [Cell2; CACHED2] =
+        const { [const { std::cell::Cell::new((0, i64::MIN, 0, 0)) }; CACHED2] };
 }
 
 fn cached_corners2(seed: u64, ix: i64, iz: i64) -> u64 {
