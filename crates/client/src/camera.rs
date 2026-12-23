@@ -140,9 +140,13 @@ const MOST_SHOVE: f64 = 700.0;
 /// second).
 const STICK_TURN: f32 = 2.8;
 
+/// Pressed again within this (seconds), forward sprints.
+const TWICE: f32 = 0.3;
+
 /// Moving the camera. Flying is spectator-style: WASD moves in the look
 /// direction projected onto the horizontal plane, Space and Shift move
-/// straight up and down, Control sprints and with the scroll wheel changes the
+/// straight up and down, Control (or forward pressed twice) sprints
+/// and Control with the scroll wheel changes the
 /// base speed. F switches to walking, with gravity and collision, where
 /// Space jumps, Shift crouches while it's held and B lies down.
 pub struct FlyController {
@@ -153,6 +157,10 @@ pub struct FlyController {
     up: bool,
     down: bool,
     sprint: bool,
+    /// Forward pressed twice quickly, and still held: that sprints too.
+    dash: bool,
+    /// How long since forward was last pressed (seconds).
+    since_forward: f32,
     /// Mouse speed, of the usual, and whether it's upside down.
     pub mouse: f32,
     pub invert_y: bool,
@@ -222,6 +230,8 @@ impl Default for FlyController {
             up: false,
             down: false,
             sprint: false,
+            dash: false,
+            since_forward: f32::INFINITY,
             mouse: 1.0,
             invert_y: false,
             speed: 30.0,
@@ -255,7 +265,15 @@ impl FlyController {
     pub fn key(&mut self, code: KeyCode, state: ElementState) -> bool {
         let pressed = state.is_pressed();
         let slot = match code {
-            KeyCode::KeyW => &mut self.forward,
+            KeyCode::KeyW => {
+                // (Held keys repeat.)
+                if pressed && !self.forward {
+                    self.dash = self.since_forward < TWICE;
+                    self.since_forward = 0.0;
+                }
+                self.dash &= pressed;
+                &mut self.forward
+            }
             KeyCode::KeyS => &mut self.back,
             KeyCode::KeyA => &mut self.left,
             KeyCode::KeyD => &mut self.right,
@@ -395,6 +413,9 @@ impl FlyController {
             if grow > 0.0 && physics::sweep(t, body, DVec3::Y * grow).0.y < grow - 1e-6 {
                 continue;
             }
+            if to == self.posture {
+                return;
+            }
             let up = to.eye() - self.posture.eye();
             camera.pos.y += up;
             self.bend -= up;
@@ -463,6 +484,7 @@ impl FlyController {
     /// Move the camera. Walking needs the terrain to collide with; without
     /// it (still joining) the camera flies.
     pub fn update(&mut self, camera: &mut Camera, dt: f32, terrain: Option<&Terrain>) {
+        self.since_forward += dt;
         let axis = |pos: bool, neg: bool| pos as i32 as f32 - neg as i32 as f32;
         let stick = |i: usize| self.pad.axes[i] as f32 / 100.0;
         // (Finely near the middle.)
@@ -495,7 +517,7 @@ impl FlyController {
         up &= !self.risen && self.posture != Posture::Prone;
         let fresh = up && !self.was_up;
         self.was_up = up;
-        let sprint = self.sprint || self.holds(&[Key::CTRL, Key::PAD_L3]);
+        let sprint = self.sprint || self.dash || self.holds(&[Key::CTRL, Key::PAD_L3]);
         let (sy, cy) = camera.yaw.sin_cos();
         let ahead = Vec3::new(-sy, 0.0, -cy);
         let right = Vec3::new(cy, 0.0, -sy);
@@ -922,6 +944,49 @@ mod tests {
     use superbrick_common::world::Brick;
 
     use super::*;
+
+    /// This is looked at every step: heard every step it's a roar.
+    #[test]
+    fn clothes_rustle_only_as_one_gets_up_or_down() {
+        let t = Terrain::new(1);
+        let mut camera = Camera::new(DVec3::Y * 1000.0);
+        let mut fly = FlyController::default();
+        let mut rustles = |fly: &mut FlyController| {
+            for _ in 0..60 {
+                fly.pose(&mut camera, &t);
+            }
+            let all = fly.take_sounds();
+            all.iter().filter(|s| s.0 == Sound::Rustle).count()
+        };
+        assert_eq!(rustles(&mut fly), 0, "standing about");
+        fly.down = true;
+        assert_eq!(rustles(&mut fly), 1, "crouching, and staying so");
+        fly.down = false;
+        assert_eq!(rustles(&mut fly), 1, "getting up again");
+    }
+
+    #[test]
+    fn pressing_forward_twice_and_holding_it_sprints() {
+        let mut camera = Camera::new(DVec3::ZERO);
+        // How far a second goes after forward's pressed again `after` a tap.
+        let mut goes = |after: f32| {
+            let mut fly = FlyController::default();
+            let from = camera.pos;
+            fly.key(KeyCode::KeyW, ElementState::Pressed);
+            fly.key(KeyCode::KeyW, ElementState::Released);
+            fly.update(&mut camera, after, None);
+            fly.key(KeyCode::KeyW, ElementState::Pressed);
+            // It repeats while it's held.
+            fly.key(KeyCode::KeyW, ElementState::Pressed);
+            fly.update(&mut camera, 1.0, None);
+            let gone = (camera.pos - from).length();
+            fly.key(KeyCode::KeyW, ElementState::Released);
+            assert!(!fly.dash, "letting go ends it");
+            gone
+        };
+        let (slow, quick) = (goes(TWICE * 2.0), goes(TWICE * 0.5));
+        assert!((quick / slow - 5.0).abs() < 0.01, "{quick} and {slow}");
+    }
 
     /// A plate to step onto with a lintel over it just high enough to stand
     /// under, as at a shop's door: there's no going up a whole step there.

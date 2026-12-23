@@ -152,19 +152,6 @@ pub fn ask(what: &str, now: &str) -> Option<String> {
     }
 }
 
-/// Fill the screen, where a browser lets us (not on iPhones): it has to be
-/// for a tap.
-pub fn fill_screen() {
-    #[cfg(target_arch = "wasm32")]
-    if let Some(page) = web_sys::window()
-        .and_then(|w| w.document())
-        .filter(|d| d.fullscreen_element().is_none())
-        .and_then(|d| d.document_element())
-    {
-        let _ = page.request_fullscreen();
-    }
-}
-
 /// How wide a button is on a screen `size`.
 fn button(size: Vec2) -> f32 {
     (size.min_element() * 0.135).clamp(40.0, 130.0)

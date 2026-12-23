@@ -131,10 +131,24 @@ fn laid_over(in: Screen) -> vec4<f32> {
 
     let far = g.inv_view_proj * vec4(clip, 1.0, 1.0);
     let dir = normalize(far.xyz / far.w);
-    // The sun's disc is many times as bright as white, but it blurs into
-    // the cloud before it long before its light's gone.
-    let disc = smoothstep(0.9987, 0.9991, dot(dir, normalize(g.sun_dir.xyz)));
-    trans *= mix(1.0, trans * trans, disc);
+    // The sun's disc is many times as bright as white, but its edge blurs
+    // into the cloud before it long before its light's gone. Of what's
+    // there, only the sun's share fades sooner: the sky before it is as
+    // bright as beside it, or it'd be a hole in the cloud. (The disc as in
+    // sky.wgsl's `fs_main`.)
+    let sun = normalize(g.sun_dir.xyz);
+    let s = dot(dir, sun);
+    let low = smoothstep(-0.05, 0.3, sun.y);
+    let disc = smoothstep(0.99885, 0.9991, s) * mix(2.9, 10.8, low) * smoothstep(-0.004, 0.004, dir.y);
+    let grey = vec3(0.3, 0.5, 0.2);
+    let bright = disc * dot(g.sunset.rgb, grey);
+    let share = bright / (bright + dot(g.sky.rgb + 0.55 * g.sunset.rgb, grey));
+    let t2 = trans * trans;
+    // What's lost of it lights up the cloud round it.
+    if scene >= 0.9 * SKY_FAR && s > 0.9 {
+        col += sun_colour() * smoothstep(-0.05, 0.1, sun.y) * 1.8 * trans * (1.0 - trans) * pow(s, 260.0);
+    }
+    trans = mix(trans, t2 * t2 * t2, share);
     if layers.sun_at.z > 0.0 {
         // There's more lit air before what's further.
         let air = 1.0 - exp(-scene / 14000.0);

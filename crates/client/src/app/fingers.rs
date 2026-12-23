@@ -166,7 +166,8 @@ impl App {
                     self.menu.fill(&text);
                 }
                 if !self.menu.is_open() {
-                    touch::fill_screen();
+                    #[cfg(target_arch = "wasm32")]
+                    crate::web::page::fill_screen(false);
                 }
                 self.menu.cursor = None;
                 return quit;

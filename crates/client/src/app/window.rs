@@ -58,6 +58,14 @@ impl App {
             self.grabbed = grab;
             return;
         }
+        #[cfg(target_arch = "wasm32")]
+        if !grab {
+            crate::web::page::leave_mouse();
+        } else if self.menu.options.fill && crate::web::page::fill_screen(true) {
+            window.set_cursor_visible(false);
+            self.grabbed = true;
+            return;
+        }
         if grab {
             // Locked gives relative motion; X11 only supports Confined.
             let ok = window
@@ -78,7 +86,7 @@ impl App {
     /// so check the real state before using mouse motion.
     pub(super) fn pointer_locked(&mut self) -> bool {
         #[cfg(target_arch = "wasm32")]
-        if self.grabbed && !self.touch.on {
+        if self.grabbed && !self.touch.on && !crate::web::page::is_filling() {
             let locked = web_sys::window()
                 .and_then(|w| w.document())
                 .and_then(|d| d.pointer_lock_element())
@@ -212,6 +220,11 @@ impl App {
     /// if that quits the game.
     fn keyboard(&mut self, event: &KeyEvent) -> bool {
         let pressed = event.state == ElementState::Pressed;
+        // (Held, it's to leave a browser's fullscreen, not to pause and go
+        // on over and over.)
+        if event.repeat && event.physical_key == PhysicalKey::Code(KeyCode::Escape) {
+            return false;
+        }
         if event.physical_key == PhysicalKey::Code(KeyCode::F11)
             && cfg!(not(target_arch = "wasm32"))
         {
@@ -407,6 +420,8 @@ impl ApplicationHandler<UserEvent> for App {
                 .expect("failed to create window"),
         );
         self.window = Some(window.clone());
+        #[cfg(target_arch = "wasm32")]
+        crate::web::page::ask_before_closing();
 
         let display = event_loop.owned_display_handle();
         let hdr = self.dev.hdr.or_else(crate::worlds::hdr);

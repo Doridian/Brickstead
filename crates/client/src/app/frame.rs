@@ -134,6 +134,11 @@ impl App {
         }
         self.inventory.set_touch(self.touch.on);
         self.fit();
+        // (It's filled when playing next goes on: that takes a click.)
+        #[cfg(target_arch = "wasm32")]
+        if !o.fill && !self.touch.on {
+            crate::web::page::leave_full_screen();
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(w) = &self.window
             && w.fullscreen().is_some() != o.fullscreen
