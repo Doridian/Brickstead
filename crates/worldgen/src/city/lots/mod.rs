@@ -8,11 +8,12 @@
 
 use glam::I64Vec3;
 
-use super::plan::{Rect, chance, pick, range, rnd};
+use super::plan::Rect;
 use super::region;
 use crate::features::{Build, Piece};
 use crate::harbour::Frame;
 use crate::noise::hash2;
+use crate::noise::{chance, pick, range, rnd};
 use crate::towns::{self, STOREY, TILES};
 use crate::{COURSE, PLATE, STUD, WorldGen};
 use superbrick_common::colour;

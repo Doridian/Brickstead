@@ -16,7 +16,7 @@ use glam::{DVec2, DVec3, I64Vec3, IVec3, Vec3Swizzles};
 
 use super::ground::PIECES;
 use super::kept::Kept;
-use super::noise::{fbm2, gradient2, hash2, mix};
+use super::noise::{fbm2, gradient2, hash2, mix, rnd, smoothstep as smooth};
 use super::{COURSE, FLOOR, PLATE, SIZE, STUD, WorldGen};
 use superbrick_common::cable::{Cable, CableKind, LocalCable};
 use superbrick_common::colour;
@@ -87,15 +87,6 @@ pub fn weather(y: f64) -> f32 {
 pub fn veil(y: f64) -> f32 {
     let t = (1.0 - ((y - (SKY_NEAR - 3000.0)) / 9000.0).abs()).max(0.0);
     (t * t * (3.0 - 2.0 * t)) as f32
-}
-
-fn smooth(e0: f64, e1: f64, x: f64) -> f64 {
-    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
-fn rnd(h: u64, k: u64) -> u64 {
-    mix(h ^ k.wrapping_mul(0x9e37_79b9_7f4a_7c15))
 }
 
 /// A number from `lo` to `hi` from `h`'s `k`th draw.

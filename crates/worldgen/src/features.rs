@@ -76,30 +76,24 @@ impl<'a> Build<'a> {
 
     /// Fill `w` × `d` studs at (x, z) with bricks (or plates) one course
     /// (or plate) high at `y`, biggest first.
-    #[allow(clippy::too_many_arguments)]
-    pub fn fill(&mut self, x: i64, y: i64, z: i64, w: i64, d: i64, plate: bool, colour: Colour) {
+    pub fn fill(&mut self, at: (i64, i64, i64), (w, d): (i64, i64), plate: bool, colour: Colour) {
         if w <= 0 || d <= 0 {
             return;
         }
         let mut open = vec![true; (w * d) as usize];
         let kind = if plate { "plate" } else { "brick" };
-        self.cover(x, y, z, w, d, &mut open, kind, FILL, colour);
+        self.cover(at, (w, d), &mut open, (kind, FILL), colour);
     }
 
     /// Cover the set cells of a `w` × `d` stud mask at (x, y, z) with
     /// pieces named `{kind}_{a}x{b}` of the given footprints, largest
     /// first, clearing the cells as it goes.
-    #[allow(clippy::too_many_arguments)]
     pub fn cover(
         &mut self,
-        x: i64,
-        y: i64,
-        z: i64,
-        w: i64,
-        d: i64,
+        (x, y, z): (i64, i64, i64),
+        (w, d): (i64, i64),
         open: &mut [bool],
-        kind: &str,
-        sizes: &[(i64, i64)],
+        (kind, sizes): (&str, &[(i64, i64)]),
         colour: Colour,
     ) {
         let wu = w as usize;
@@ -132,41 +126,31 @@ impl<'a> Build<'a> {
     /// A wall ring `t` studs thick round a `w` × `d` stud rectangle at
     /// (x, z), one course at `y`, leaving a gap `gap` studs wide in the
     /// middle of the front (low z) side if asked.
-    #[allow(clippy::too_many_arguments)]
     pub fn ring(
         &mut self,
-        x: i64,
-        y: i64,
-        z: i64,
-        w: i64,
-        d: i64,
+        (x, y, z): (i64, i64, i64),
+        (w, d): (i64, i64),
         t: i64,
         gap: i64,
         colour: Colour,
     ) {
         let side = (w - gap) / 2;
         if gap > 0 {
-            self.fill(x, y, z, side, t, false, colour);
+            self.fill((x, y, z), (side, t), false, colour);
             self.fill(
-                x + (side + gap) * STUD,
-                y,
-                z,
-                w - side - gap,
-                t,
+                (x + (side + gap) * STUD, y, z),
+                (w - side - gap, t),
                 false,
                 colour,
             );
         } else {
-            self.fill(x, y, z, w, t, false, colour);
+            self.fill((x, y, z), (w, t), false, colour);
         }
-        self.fill(x, y, z + (d - t) * STUD, w, t, false, colour);
-        self.fill(x, y, z + t * STUD, t, d - 2 * t, false, colour);
+        self.fill((x, y, z + (d - t) * STUD), (w, t), false, colour);
+        self.fill((x, y, z + t * STUD), (t, d - 2 * t), false, colour);
         self.fill(
-            x + (w - t) * STUD,
-            y,
-            z + t * STUD,
-            t,
-            d - 2 * t,
+            (x + (w - t) * STUD, y, z + t * STUD),
+            (t, d - 2 * t),
             false,
             colour,
         );
@@ -416,7 +400,7 @@ fn lighthouse(wg: &WorldGen, b: &mut Build, (x, z): (i64, i64), h: u64) -> Optio
 
 /// A lighthouse on 8 × 8 studs at `g`.
 pub(super) fn light_tower(b: &mut Build, (x, g, z): (i64, i64, i64), h: u64) {
-    b.fill(x, g, z, 8, 8, false, colour::DARK_GREY);
+    b.fill((x, g, z), (8, 8), false, colour::DARK_GREY);
     let (tx, tz) = (x + STUD, z + STUD);
     let mut y = g + COURSE;
     for c in 0..14 + (h >> 20) as i64 % 5 {
@@ -425,10 +409,10 @@ pub(super) fn light_tower(b: &mut Build, (x, g, z): (i64, i64, i64), h: u64) {
         } else {
             colour::RED
         };
-        b.ring(tx, y, tz, 6, 6, 2, 0, band);
+        b.ring((tx, y, tz), (6, 6), 2, 0, band);
         y += COURSE;
     }
-    b.fill(tx, y, tz, 6, 6, true, colour::DARK_GREY);
+    b.fill((tx, y, tz), (6, 6), true, colour::DARK_GREY);
     y += PLATE;
     for k in 0..3 {
         let (shape, c) = if k == 0 {
@@ -437,10 +421,10 @@ pub(super) fn light_tower(b: &mut Build, (x, g, z): (i64, i64, i64), h: u64) {
             ("brick_2x2", colour::LAMP)
         };
         b.put(shape, tx + 2 * STUD, y, tz + 2 * STUD, 0, c);
-        b.ring(tx + STUD, y, tz + STUD, 4, 4, 1, 0, colour::GLASS);
+        b.ring((tx + STUD, y, tz + STUD), (4, 4), 1, 0, colour::GLASS);
         y += COURSE;
     }
-    b.fill(tx + STUD, y, tz + STUD, 4, 4, true, colour::COPPER);
+    b.fill((tx + STUD, y, tz + STUD), (4, 4), true, colour::COPPER);
     y += PLATE;
     for (i, j) in [(0, 0), (1, 1)] {
         b.put(
@@ -505,30 +489,27 @@ fn snowman(wg: &WorldGen, b: &mut Build, (x, z): (i64, i64)) -> Option<()> {
 fn igloo(wg: &WorldGen, b: &mut Build, (x, z): (i64, i64)) -> Option<()> {
     let g = flat(wg, x, z, 14, 14, COURSE)?;
     for k in 0..5 {
-        b.ring(x, g + k * COURSE, z, 14, 14, 2, 2, colour::SNOW);
+        b.ring((x, g + k * COURSE, z), (14, 14), 2, 2, colour::SNOW);
     }
     let mut y = g + 5 * COURSE;
     for inset in 1..=3 {
         let w = 14 - 2 * inset;
         b.ring(
-            x + inset * STUD,
-            y,
-            z + inset * STUD,
-            w,
-            w,
+            (x + inset * STUD, y, z + inset * STUD),
+            (w, w),
             2,
             0,
             colour::SNOW,
         );
         y += COURSE;
     }
-    b.fill(x + 3 * STUD, y, z + 3 * STUD, 8, 8, true, colour::SNOW);
+    b.fill((x + 3 * STUD, y, z + 3 * STUD), (8, 8), true, colour::SNOW);
     Some(())
 }
 
 fn spikes(wg: &WorldGen, b: &mut Build, (x, z): (i64, i64), h: u64, colour: Colour) -> Option<()> {
     let g = flat(wg, x, z, 4, 4, 2 * PLATE)?;
-    b.fill(x, g, z, 4, 4, true, colour::DARK_GREY);
+    b.fill((x, g, z), (4, 4), true, colour::DARK_GREY);
     b.put("crystal_2x2", x + STUD, g + PLATE, z + STUD, 0, colour);
     for (k, (dx, dz)) in [(0, 0), (3, 0), (0, 3), (3, 3)].into_iter().enumerate() {
         if (h >> (20 + k)) & 1 == 1 {
@@ -643,11 +624,8 @@ fn pyramid(wg: &WorldGen, b: &mut Build, (x, z): (i64, i64)) -> Option<()> {
     for k in 0..6 {
         let w = 12 - 2 * k;
         b.fill(
-            x + k * STUD,
-            g + k * COURSE,
-            z + k * STUD,
-            w,
-            w,
+            (x + k * STUD, g + k * COURSE, z + k * STUD),
+            (w, w),
             false,
             colour::SANDSTONE,
         );
@@ -923,7 +901,7 @@ fn wreck(wg: &WorldGen, b: &mut Build, (x, z): (i64, i64), h: u64) -> Option<()>
     let fill = |b: &mut Build, i: i64, y: i64, j: i64, wi: i64, lj: i64, c: Colour| {
         let (px, pz) = at(i, j);
         let (ww, ll) = if turned { (lj, wi) } else { (wi, lj) };
-        b.fill(px, y, pz, ww, ll, false, c);
+        b.fill((px, y, pz), (ww, ll), false, c);
     };
     if turned && flat(wg, x, z, l, w, COURSE).is_none() {
         return None;

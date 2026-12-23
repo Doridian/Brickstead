@@ -47,7 +47,7 @@ pub(super) fn fill_on(
         };
         y -= high;
         let mut open: Vec<bool> = tops.iter().map(|&t| t <= y).collect();
-        b.cover(x, y, z, w, d, &mut open, kind, FILL, c);
+        b.cover((x, y, z), (w, d), &mut open, (kind, FILL), c);
     }
 }
 

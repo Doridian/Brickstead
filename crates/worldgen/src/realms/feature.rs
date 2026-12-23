@@ -183,28 +183,7 @@ impl Feature {
                 };
                 c.loose.push((piece, corner, colour));
             }
-            What::Tree => {
-                // A trunk that leans as it goes up, and a crown of a few
-                // blobs.
-                let Tree { lean, bark, blobs } = Tree::new(self);
-                let trunk = t - w * 0.9;
-                let lo = at - DVec3::new(FEATURE_REACH as f64, 8.0, FEATURE_REACH as f64);
-                let hi = at + DVec3::new(FEATURE_REACH as f64, trunk, FEATURE_REACH as f64);
-                c.draw(lo, hi, |p| {
-                    let k = ((p.y - at.y) / t).max(0.0);
-                    let r = 11.0 - 4.0 * k + 9.0 * (1.0 - k * 7.0).max(0.0);
-                    (flat(p) - lean * k * k).length().lt(&r).then_some(bark)
-                });
-                let crown = at + DVec3::new(lean.x, t - w * 0.75, lean.y);
-                let reach = DVec3::splat(w * 1.4);
-                c.draw(crown - reach, crown + reach, |p| {
-                    let inside = blobs.iter().any(|&(b, r)| {
-                        let v = (p - b) * DVec3::new(1.0, SQUAT, 1.0);
-                        v.length_squared() < r * r
-                    });
-                    inside.then_some(self.colour)
-                });
-            }
+            What::Tree => self.draw_tree(c),
             What::Crystal => {
                 for s in spikes(self) {
                     let (a, b) = (s.foot, s.foot + s.lean);
@@ -247,39 +226,7 @@ impl Feature {
                     (v.length() < w && y < t - jag).then_some(colour::WHITE)
                 });
             }
-            What::Well => {
-                // A kerb round a pool the aether wells up out of.
-                let r = w + 14.0;
-                let reach = DVec3::new(r, 0.0, r);
-                let rim = if self.colour == colour::CREAM {
-                    colour::GOLD
-                } else {
-                    colour::WHITE
-                };
-                c.draw(
-                    at - reach - DVec3::Y * 40.0,
-                    at + reach + DVec3::Y * 12.0,
-                    |p| {
-                        let d = flat(p).length();
-                        (d < r && (p.y < at.y - 4.0 || d >= w)).then_some(rim)
-                    },
-                );
-                let n = (w / STUD as f64).ceil() as i64 + 1;
-                let (sx, sz) = (
-                    (at.x / STUD as f64).floor() as i64,
-                    (at.z / STUD as f64).floor() as i64,
-                );
-                for z in sz - n..=sz + n {
-                    for x in sx - n..=sx + n {
-                        let mid = DVec2::new((x * STUD) as f64 + 5.0, (z * STUD) as f64 + 5.0);
-                        let d = mid.distance(DVec2::new(at.x, at.z));
-                        if d < w {
-                            let y = at.y as i64 - PLATE;
-                            c.pour(x, z, y, y + RISE, Fluid::Aether);
-                        }
-                    }
-                }
-            }
+            What::Well => self.draw_well(c),
             What::Fungus => {
                 let f = Fungus::new(self);
                 f.stems.iter().for_each(|s| s.draw(c));
@@ -366,6 +313,66 @@ impl Feature {
                                 .then_some(colour::CREAM)
                         },
                     );
+                }
+            }
+        }
+    }
+
+    /// A trunk that leans as it goes up, and a crown of a few blobs.
+    fn draw_tree(&self, c: &mut Canvas) {
+        let (at, t, w) = (self.at, self.tall, self.wide);
+        let flat = |p: DVec3| DVec2::new(p.x - at.x, p.z - at.z);
+        let Tree { lean, bark, blobs } = Tree::new(self);
+        let trunk = t - w * 0.9;
+        let lo = at - DVec3::new(FEATURE_REACH as f64, 8.0, FEATURE_REACH as f64);
+        let hi = at + DVec3::new(FEATURE_REACH as f64, trunk, FEATURE_REACH as f64);
+        c.draw(lo, hi, |p| {
+            let k = ((p.y - at.y) / t).max(0.0);
+            let r = 11.0 - 4.0 * k + 9.0 * (1.0 - k * 7.0).max(0.0);
+            (flat(p) - lean * k * k).length().lt(&r).then_some(bark)
+        });
+        let crown = at + DVec3::new(lean.x, t - w * 0.75, lean.y);
+        let reach = DVec3::splat(w * 1.4);
+        c.draw(crown - reach, crown + reach, |p| {
+            let inside = blobs.iter().any(|&(b, r)| {
+                let v = (p - b) * DVec3::new(1.0, SQUAT, 1.0);
+                v.length_squared() < r * r
+            });
+            inside.then_some(self.colour)
+        });
+    }
+
+    /// A kerb round a pool the aether wells up out of.
+    fn draw_well(&self, c: &mut Canvas) {
+        let (at, w) = (self.at, self.wide);
+        let flat = |p: DVec3| DVec2::new(p.x - at.x, p.z - at.z);
+        let r = w + 14.0;
+        let reach = DVec3::new(r, 0.0, r);
+        let rim = if self.colour == colour::CREAM {
+            colour::GOLD
+        } else {
+            colour::WHITE
+        };
+        c.draw(
+            at - reach - DVec3::Y * 40.0,
+            at + reach + DVec3::Y * 12.0,
+            |p| {
+                let d = flat(p).length();
+                (d < r && (p.y < at.y - 4.0 || d >= w)).then_some(rim)
+            },
+        );
+        let n = (w / STUD as f64).ceil() as i64 + 1;
+        let (sx, sz) = (
+            (at.x / STUD as f64).floor() as i64,
+            (at.z / STUD as f64).floor() as i64,
+        );
+        for z in sz - n..=sz + n {
+            for x in sx - n..=sx + n {
+                let mid = DVec2::new((x * STUD) as f64 + 5.0, (z * STUD) as f64 + 5.0);
+                let d = mid.distance(DVec2::new(at.x, at.z));
+                if d < w {
+                    let y = at.y as i64 - PLATE;
+                    c.pour(x, z, y, y + RISE, Fluid::Aether);
                 }
             }
         }

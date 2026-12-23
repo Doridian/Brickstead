@@ -57,14 +57,10 @@ pub(super) fn harbour(wg: &WorldGen, b: &mut Build, t: &Town) {
             let floor = colour::PLANKS_DARK;
             let (x, z) = (x * STUD, z * STUD);
             b.cover(
-                x + STUD,
-                y,
-                z + STUD,
-                w - 2,
-                10,
+                (x + STUD, y, z + STUD),
+                (w - 2, 10),
                 &mut mask,
-                "tile",
-                TILES,
+                ("tile", TILES),
                 floor,
             );
             sill(b, (x, y, z), w, 2, floor);
@@ -83,7 +79,7 @@ pub(super) fn harbour(wg: &WorldGen, b: &mut Build, t: &Town) {
             }
             let top = y + 5 * COURSE;
             match roof {
-                Some(r) => gable_roof(b, x, top, z, w, 12, r, wall),
+                Some(r) => gable_roof(b, (x, top, z), (w, 12), r, wall),
                 None => deck(b, x, top, z, w, 12, wall),
             }
             return;
@@ -116,7 +112,7 @@ pub(super) fn harbour(wg: &WorldGen, b: &mut Build, t: &Town) {
             }
             let top = y + 6 * COURSE;
             let roof = roofs.map_or(colour::TAN, |r| pick(h, 5, r));
-            gable_roof(b, x * STUD, top, z * STUD, hw, 14, roof, wall);
+            gable_roof(b, (x * STUD, top, z * STUD), (hw, 14), roof, wall);
             for k in 0..4 {
                 let (name, c) = pick(
                     h,
@@ -155,7 +151,29 @@ pub(super) fn harbour(wg: &WorldGen, b: &mut Build, t: &Town) {
             park_tree(b, (x + 3) * STUD, y, (z + 4) * STUD, c);
         }
     }
-    // On the quay: lamps, stalls, crates and a boat hauled out.
+    quay(b, &mut plan, h, y);
+    plan.tile(
+        b,
+        &Town {
+            x0: 0,
+            z0: 0,
+            ..t.clone()
+        },
+    );
+    Frame {
+        x: t.x0 / STUD,
+        z: t.z0 / STUD,
+        w,
+        d: w,
+        turn: (docks_at.turn + 2) % 4,
+    }
+    .turn(b);
+    b.out.extend(docks.build(wg));
+}
+
+/// What's on the quay: lamps, stalls, crates and a boat hauled out.
+fn quay(b: &mut Build, plan: &mut Plan, h: u64, y: i64) {
+    let w = plan.w;
     for x in [6, w / 2 - 8, w / 2 + 8, w - 7] {
         plan.paint(x, 2, 1, 1, None);
         street_lamp(b, x * STUD, y, 2 * STUD);
@@ -187,27 +205,15 @@ pub(super) fn harbour(wg: &WorldGen, b: &mut Build, t: &Town) {
                 // Upside down on the quay, keel up.
                 plan.paint(x, 2, 4, 8, None);
                 let c = pick(hk, 1, &[colour::BLUE, colour::DARK_GREEN, colour::RED]);
-                b.fill(sx, y, 2 * STUD, 4, 8, false, c);
-                b.fill(sx + STUD, y + COURSE, 3 * STUD, 2, 6, false, colour::PLANKS);
+                b.fill((sx, y, 2 * STUD), (4, 8), false, c);
+                b.fill(
+                    (sx + STUD, y + COURSE, 3 * STUD),
+                    (2, 6),
+                    false,
+                    colour::PLANKS,
+                );
             }
             _ => {}
         }
     }
-    plan.tile(
-        b,
-        &Town {
-            x0: 0,
-            z0: 0,
-            ..t.clone()
-        },
-    );
-    Frame {
-        x: t.x0 / STUD,
-        z: t.z0 / STUD,
-        w,
-        d: w,
-        turn: (docks_at.turn + 2) % 4,
-    }
-    .turn(b);
-    b.out.extend(docks.build(wg));
 }

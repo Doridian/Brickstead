@@ -38,7 +38,7 @@ use glam::{DVec2, DVec3, I64Vec3};
 
 use super::features::{Build, Piece};
 use super::kept::Kept;
-use super::noise::{Upright, gradient2, hash2, mix};
+use super::noise::{Upright, gradient2, hash2, mix, range, rnd};
 use super::structures::{CELL, Shapes};
 use super::{BEACH_HEIGHT, COURSE, PLATE, SEA_LEVEL, STUD, WorldGen};
 use superbrick_common::colour;
@@ -88,15 +88,6 @@ const HEADINGS: [(f64, f64); 16] = [
     (H, -H),
     (0.92388, -0.38268),
 ];
-
-fn rnd(h: u64, k: u64) -> u64 {
-    mix(h ^ k.wrapping_mul(0x9e37_79b9_7f4a_7c15))
-}
-
-/// A number in `lo..hi` from `h`'s `k`th draw.
-fn range(h: u64, k: u64, lo: i64, hi: i64) -> i64 {
-    lo + (rnd(h, k) % (hi - lo) as u64) as i64
-}
 
 /// Whether structure cell (cx, cz) must stay clear for a mine's way in.
 pub fn reserved(wg: &WorldGen, cx: i64, cz: i64) -> bool {

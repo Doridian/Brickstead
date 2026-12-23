@@ -9,7 +9,7 @@
 //! along the coasts. The land around the world's origin is always land.
 
 use super::city;
-use super::noise::{fbm2, gradient2, hash2, mix};
+use super::noise::{fbm2, gradient2, hash2, mix, smoothstep};
 use super::relief::{self, Relief};
 use super::{OCTAVES, SEA_LEVEL};
 use superbrick_common::colour;
@@ -143,11 +143,6 @@ pub const OCEAN_FLOOR: f64 = -1100.0;
 const FLOOR_ROLL: &[(f64, f64)] = &[(3000.0, 160.0), (700.0, 50.0)];
 /// Within this many units of the origin it's always land.
 const HOME: f64 = 6000.0;
-
-fn smoothstep(e0: f64, e1: f64, x: f64) -> f64 {
-    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
 
 /// How far out on a great ocean (x, z) is: 0 off them, 1 well out.
 pub fn vastness(seed: u64, x: f64, z: f64) -> f64 {

@@ -143,7 +143,7 @@ pub(crate) fn pave(
                 .map(|&k| k.and_then(what) == Some((h, kind, c)))
                 .collect();
             let sizes = if kind == "brick" { KERB } else { TILES };
-            b.cover(bx, h, bz, 4, 4, &mut mask, kind, sizes, c);
+            b.cover((bx, h, bz), (4, 4), &mut mask, (kind, sizes), c);
         }
     };
     let cells_of = |bx: i64, bz: i64| -> [Option<Cell>; 16] {

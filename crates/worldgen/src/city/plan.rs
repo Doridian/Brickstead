@@ -14,7 +14,7 @@ use std::sync::Arc;
 use super::lots::{self, Lot};
 use super::region;
 use crate::kept::Kept;
-use crate::noise::{hash2, mix};
+use crate::noise::{chance, hash2, range, rnd};
 use crate::{COURSE, PLATE, SEA_LEVEL, STUD, biome, harbour, rivers};
 use superbrick_common::threads::OnceLock;
 
@@ -39,23 +39,6 @@ const GAPS: (i64, i64) = (160, 88);
 const LOW: i64 = SEA_LEVEL + 10 * COURSE;
 /// Streets higher than this have no docks by them.
 pub const HIGHEST_QUAY: i64 = SEA_LEVEL + 14 * COURSE;
-
-pub fn rnd(h: u64, k: u64) -> u64 {
-    mix(h ^ k.wrapping_mul(0x9e37_79b9_7f4a_7c15))
-}
-
-/// From `lo` up to, not with, `hi`.
-pub fn range(h: u64, k: u64, lo: i64, hi: i64) -> i64 {
-    lo + (rnd(h, k) % (hi - lo).max(1) as u64) as i64
-}
-
-pub fn chance(h: u64, k: u64, percent: u64) -> bool {
-    rnd(h, k) % 100 < percent
-}
-
-pub fn pick<T: Copy>(h: u64, k: u64, list: &[T]) -> T {
-    list[(rnd(h, k) % list.len() as u64) as usize]
-}
 
 /// A rectangle of studs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

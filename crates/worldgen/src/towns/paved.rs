@@ -33,10 +33,10 @@ pub(super) fn station(b: &mut Build, t: &Town) {
         cx += STUD;
         cz += STUD;
         // Two studs thick, so each ring sits on the one below.
-        b.ring(cx, top, cz, wb, wb, 2, 0, colour::WHITE);
+        b.ring((cx, top, cz), (wb, wb), 2, 0, colour::WHITE);
         top += COURSE;
     }
-    b.fill(cx, top, cz, 4, 4, true, colour::WHITE);
+    b.fill((cx, top, cz), (4, 4), true, colour::WHITE);
     b.put("dome_4x4", cx, top + PLATE, cz, 0, colour::GLASS);
     // Labs.
     for (k, (i, j)) in [(28, 4), (28, 20), (4, 28)].into_iter().enumerate() {
@@ -49,9 +49,7 @@ pub(super) fn station(b: &mut Build, t: &Town) {
             (x, y, z),
             (16, 10),
             range(hk, 2, 1, 3),
-            colour::WHITE,
-            colour::BLUE_GLASS,
-            trim,
+            (colour::WHITE, colour::BLUE_GLASS, trim),
             Some(colour::WHITE),
         );
     }
@@ -141,16 +139,14 @@ pub(super) fn resort(wg: &WorldGen, b: &mut Build, t: &Town) {
         (hx, y, hz),
         (32, 14),
         range(h, 2, 3, 6),
-        colour::WHITE,
-        glass,
-        colour::CORAL,
+        (colour::WHITE, glass, colour::CORAL),
         Some(colour::CREAM),
     );
     // A pool with a rim.
     plan.paint(10, 14, 28, 16, None);
     let (px, pz) = at(10, 14);
-    b.ring(px, y, pz, 28, 16, 1, 0, colour::TEAL);
-    b.fill(px + STUD, y, pz + STUD, 26, 14, false, colour::WATER);
+    b.ring((px, y, pz), (28, 16), 1, 0, colour::TEAL);
+    b.fill((px + STUD, y, pz + STUD), (26, 14), false, colour::WATER);
     // Palms, umbrellas and towels.
     for k in 0..6 {
         let (i, j) = (48 + 10 * (k % 3), 8 + 22 * (k / 3));

@@ -10,7 +10,7 @@
 
 use super::biome;
 use super::kept::{Kept, Latest};
-use super::noise::{fbm2, gradient2, hash2, mix};
+use super::noise::{fbm2, gradient2, hash2, mix, smoothstep};
 use super::{COURSE, DIRT_DEPTH, PLATE, SEA_LEVEL};
 use superbrick_common::colour;
 use superbrick_common::shape::Colour;
@@ -52,11 +52,6 @@ pub struct Volcano {
 static PLANS: Kept<Option<Volcano>> = Kept::new(4096);
 thread_local! {
     static LAST: Latest<Option<Volcano>> = const { Latest::new() };
-}
-
-fn smoothstep(e0: f64, e1: f64, x: f64) -> f64 {
-    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
 }
 
 fn rnd(h: u64, k: u64) -> f64 {

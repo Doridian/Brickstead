@@ -5,7 +5,7 @@ use super::*;
 
 /// A ground plan: what covers each stud cell of a town's square.
 pub(super) struct Plan {
-    w: i64,
+    pub(super) w: i64,
     cells: Vec<Option<Colour>>,
 }
 
@@ -36,7 +36,11 @@ impl Plan {
         for c in colours {
             let mut mask: Vec<bool> = self.cells.iter().map(|&k| k == Some(c)).collect();
             b.cover(
-                t.x0, t.ground, t.z0, self.w, self.w, &mut mask, "tile", TILES, c,
+                (t.x0, t.ground, t.z0),
+                (self.w, self.w),
+                &mut mask,
+                ("tile", TILES),
+                c,
             );
         }
     }
@@ -45,14 +49,14 @@ impl Plan {
 /// A two-plate deck over `w` × `d` studs, its layers' joints staggered so
 /// every piece is held by the ones it overlaps.
 pub(crate) fn deck(b: &mut Build, x: i64, y: i64, z: i64, w: i64, d: i64, c: Colour) {
-    b.fill(x, y, z, w, d, true, c);
+    b.fill((x, y, z), (w, d), true, c);
     let (sx, sz) = (4.min(w), 4.min(d));
     let y = y + PLATE;
     let (ox, oz) = (sx * STUD, sz * STUD);
-    b.fill(x, y, z, sx, sz, true, c);
-    b.fill(x + ox, y, z, w - sx, sz, true, c);
-    b.fill(x, y, z + oz, sx, d - sz, true, c);
-    b.fill(x + ox, y, z + oz, w - sx, d - sz, true, c);
+    b.fill((x, y, z), (sx, sz), true, c);
+    b.fill((x + ox, y, z), (w - sx, sz), true, c);
+    b.fill((x, y, z + oz), (sx, d - sz), true, c);
+    b.fill((x + ox, y, z + oz), (w - sx, d - sz), true, c);
 }
 
 /// The floor in a doorway `gate` studs wide, in the middle of a front `w`
@@ -60,13 +64,12 @@ pub(crate) fn deck(b: &mut Build, x: i64, y: i64, z: i64, w: i64, d: i64, c: Col
 pub(crate) fn sill(b: &mut Build, (x, y, z): (i64, i64, i64), w: i64, gate: i64, c: Colour) {
     let x = x + (w - gate) / 2 * STUD;
     let mut mask = vec![true; gate as usize];
-    b.cover(x, y, z, gate, 1, &mut mask, "tile", TILES, c);
+    b.cover((x, y, z), (gate, 1), &mut mask, ("tile", TILES), c);
 }
 
 /// One course of a one-stud wall round `w` × `d` studs: windows (`glass`)
 /// two studs wide every four, away from the corners, if asked; a doorway
 /// two studs wide in the middle of the front (low z) if asked.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn wall_course(
     b: &mut Build,
     (x, y, z): (i64, i64, i64),
@@ -124,7 +127,7 @@ pub(crate) fn wall_ring(
             } else {
                 (1, n as i64)
             };
-            b.fill(px, y, pz, sx, sz, false, c);
+            b.fill((px, y, pz), (sx, sz), false, c);
             i += n;
         }
     };
@@ -141,29 +144,22 @@ pub(crate) fn wall_ring(
 /// A building of `storeys` with glass windows, a door at the front (low
 /// z), a tiled ground floor, decks between storeys and a parapet round
 /// the roof.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn building(
     b: &mut Build,
     (x, y, z): (i64, i64, i64),
     (w, d): (i64, i64),
     storeys: i64,
-    wall: Colour,
-    glass: Colour,
-    trim: Colour,
+    (wall, glass, trim): (Colour, Colour, Colour),
     floor: Option<Colour>,
 ) {
     debug_assert!(colour::is_glass(glass), "windows of glass");
     if let Some(f) = floor {
         let mut mask = vec![true; ((w - 2) * (d - 2)) as usize];
         b.cover(
-            x + STUD,
-            y,
-            z + STUD,
-            w - 2,
-            d - 2,
+            (x + STUD, y, z + STUD),
+            (w - 2, d - 2),
             &mut mask,
-            "tile",
-            TILES,
+            ("tile", TILES),
             f,
         );
         sill(b, (x, y, z), w, 2, f);
@@ -272,25 +268,19 @@ pub(crate) fn bank_digs(x: i64, z: i64, ground: i64) -> (Vec<Hollow>, Hollow) {
 
 /// A fountain on 8 × 8 studs.
 pub(crate) fn fountain(b: &mut Build, fx: i64, y: i64, fz: i64) {
-    b.ring(fx, y, fz, 8, 8, 1, 0, colour::LIGHT_GREY);
+    b.ring((fx, y, fz), (8, 8), 1, 0, colour::LIGHT_GREY);
     // Water round a pillar (water holds nothing up), the spout on that.
     for (i, j, w, d) in [(0, 0, 6, 2), (0, 4, 6, 2), (0, 2, 2, 2), (4, 2, 2, 2)] {
         b.fill(
-            fx + (1 + i) * STUD,
-            y,
-            fz + (1 + j) * STUD,
-            w,
-            d,
+            (fx + (1 + i) * STUD, y, fz + (1 + j) * STUD),
+            (w, d),
             false,
             colour::WATER,
         );
     }
     b.fill(
-        fx + 3 * STUD,
-        y,
-        fz + 3 * STUD,
-        2,
-        2,
+        (fx + 3 * STUD, y, fz + 3 * STUD),
+        (2, 2),
         false,
         colour::LIGHT_GREY,
     );
@@ -314,14 +304,10 @@ pub(crate) fn bank(wg: &WorldGen, b: &mut Build, y: i64, x: i64, z: i64) {
         }
     }
     b.cover(
-        x + STUD,
-        y,
-        z + STUD,
-        18,
-        18,
+        (x + STUD, y, z + STUD),
+        (18, 18),
         &mut mask,
-        "tile",
-        TILES,
+        ("tile", TILES),
         colour::WHITE,
     );
     building(
@@ -329,9 +315,7 @@ pub(crate) fn bank(wg: &WorldGen, b: &mut Build, y: i64, x: i64, z: i64) {
         (x, y, z),
         (20, 20),
         2,
-        colour::WHITE,
-        colour::GLASS,
-        colour::GOLD,
+        (colour::WHITE, colour::GLASS, colour::GOLD),
         None,
     );
     // Columns along the front.
@@ -353,7 +337,7 @@ pub(crate) fn bank(wg: &WorldGen, b: &mut Build, y: i64, x: i64, z: i64) {
     let mut v = Build::new(&wg.structures);
     for row in 0..3 {
         let rz = z + (3 + 4 * row) * STUD;
-        v.fill(x + 3 * STUD, floor, rz, 8, 2, true, colour::LIGHT_GREY);
+        v.fill((x + 3 * STUD, floor, rz), (8, 2), true, colour::LIGHT_GREY);
         for k in 0..8 {
             v.put(
                 "gold_bar",
@@ -404,14 +388,10 @@ pub(crate) fn slope_row(b: &mut Build, x: i64, y: i64, z: i64, w: i64, yaw: u8, 
 /// A pitched roof over `w` × `d` studs (d even) on walls topped at `y`:
 /// rows of slopes stepping in a stud a course from the front and back to a
 /// ridge along x, with the side walls built up into gables.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn gable_roof(
     b: &mut Build,
-    x: i64,
-    y: i64,
-    z: i64,
-    w: i64,
-    d: i64,
+    (x, y, z): (i64, i64, i64),
+    (w, d): (i64, i64),
     roof: Colour,
     wall: Colour,
 ) {
@@ -422,24 +402,18 @@ pub(crate) fn gable_roof(
         slope_row(b, x, yy, z + (d - 2 - k) * STUD, w, 0, roof);
         let (g0, g1) = (k + 2, d - 2 - k);
         if g1 > g0 {
-            b.fill(x, yy, z + g0 * STUD, 1, g1 - g0, false, wall);
+            b.fill((x, yy, z + g0 * STUD), (1, g1 - g0), false, wall);
             b.fill(
-                x + (w - 1) * STUD,
-                yy,
-                z + g0 * STUD,
-                1,
-                g1 - g0,
+                (x + (w - 1) * STUD, yy, z + g0 * STUD),
+                (1, g1 - g0),
                 false,
                 wall,
             );
         }
     }
     b.fill(
-        x,
-        y + courses * COURSE,
-        z + courses * STUD,
-        w,
-        2,
+        (x, y + courses * COURSE, z + courses * STUD),
+        (w, 2),
         true,
         roof,
     );

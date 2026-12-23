@@ -32,7 +32,8 @@ impl Ground<'_, '_> {
 
     fn fill(&mut self, at: (i64, i64, i64), (w, d): (i64, i64), plate: bool, c: Colour) {
         let (x, up, z) = at;
-        self.b.fill(x * STUD, self.y + up, z * STUD, w, d, plate, c);
+        self.b
+            .fill((x * STUD, self.y + up, z * STUD), (w, d), plate, c);
     }
 
     /// A tree on a 4 × 4 spot, if that's all on the lot.
@@ -59,8 +60,13 @@ impl Ground<'_, '_> {
         colours.dedup();
         for c in colours {
             let mut mask: Vec<bool> = self.paint.iter().map(|&k| k == Some(c)).collect();
-            self.b
-                .cover(0, self.y, 0, self.w, self.d, &mut mask, "tile", TILES, c);
+            self.b.cover(
+                (0, self.y, 0),
+                (self.w, self.d),
+                &mut mask,
+                ("tile", TILES),
+                c,
+            );
         }
     }
 }
@@ -207,7 +213,7 @@ pub fn build(wg: &WorldGen, lot: &Lot) -> Vec<Piece> {
             let stone = own.look.wall;
             let (x, z) = (STUD, 7 * STUD);
             let roof = own.gable.unwrap_or(colour::DARK_GREY);
-            towns::tower(g.b, x, g.y, z, 8, STEEPLE - 5, stone, roof, h);
+            towns::tower(g.b, (x, g.y, z), (8, STEEPLE - 5), stone, roof, h);
             if d - own.z - own.d >= 5 {
                 g.tree(2, d - 5, leaves(h));
                 g.tree(w - 6, d - 5, leaves(rnd(h, 9)));
@@ -284,11 +290,8 @@ pub fn square(wg: &WorldGen, at: Rect, y: i64, h: u64) -> Vec<Piece> {
         let stone = pick(h, 3, &[colour::TAN, colour::WHITE, colour::DARK_RED]);
         towns::tower(
             g.b,
-            cx * STUD,
-            y,
-            cz * STUD,
-            8,
-            14,
+            (cx * STUD, y, cz * STUD),
+            (8, 14),
             stone,
             colour::DARK_GREEN,
             h,
@@ -387,7 +390,7 @@ fn garden(g: &mut Ground, own: Body, h: u64) {
     if d - back >= 12 && w >= 14 && chance(h, 51, 22) {
         // A pool.
         let (x, z) = (range(h, 52, 1, w - 11), back + 2);
-        g.b.ring(x * STUD, g.y, z * STUD, 10, 8, 1, 0, colour::WHITE);
+        g.b.ring((x * STUD, g.y, z * STUD), (10, 8), 1, 0, colour::WHITE);
         g.fill((x + 1, 0, z + 1), (8, 6), false, colour::WATER);
     } else if d - back >= 5 {
         g.tree(

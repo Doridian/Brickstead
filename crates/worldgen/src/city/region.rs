@@ -7,7 +7,7 @@
 //! streets can climb.
 
 use crate::biome;
-use crate::noise::{fbm2, gradient2, mix};
+use crate::noise::{fbm2, gradient2, mix, smoothstep};
 use crate::relief;
 
 const SALT: u64 = 0xc171_0000_0000_0091;
@@ -29,11 +29,6 @@ pub const TAMED: f64 = -0.025;
 const NONE: f64 = -1.0;
 /// Nothing of a city is this near the origin; past `HOME.1` all may be.
 pub const HOME: (f64, f64) = (12_000.0, 19_000.0);
-
-fn smoothstep(e0: f64, e1: f64, x: f64) -> f64 {
-    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
 
 /// How far into a city (x, z) is: over 0 in one, some 0.3 in the middle of
 /// a big one, and under `OFF` out in the country.

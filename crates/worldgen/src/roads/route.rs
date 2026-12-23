@@ -3,22 +3,27 @@
 
 use super::*;
 
-/// A road from `a` to `b`, along x first (or z first), with tunnels
-/// through hills if `bored`.
-pub(super) fn plan(seed: u64, a: &Town, b: &Town, x_first: bool, bored: bool) -> Option<Road> {
-    let paved = |k: Kind| matches!(k, Kind::Station | Kind::Resort);
-    let class = match (a.kind, b.kind) {
-        (p, q) if by_freeway(p, q) => Class::Freeway,
-        (Kind::City, _) | (_, Kind::City) => Class::Road,
-        (p, q) if paved(p) && paved(q) => Class::Road,
-        _ => Class::Lane,
-    };
+/// Which way a road goes, before anything is known of its heights.
+struct Way {
+    legs: Vec<Leg>,
+    /// The middles of the towns at its ends, and where it turns.
+    ends: [(i64, i64); 2],
+    corner: (i64, i64),
+    /// Where it meets each end's ground (a square: its corner and side), and
+    /// how high that is.
+    meets: [(i64, i64, i64, i64); 2],
+    /// From where to where along it it's out of any city it runs into.
+    open: (i64, i64),
+    /// How long it is, middle to middle.
+    total: i64,
+}
+
+/// The way from `a` to `b`, along x first or z first.
+fn way(seed: u64, a: &Town, b: &Town, x_first: bool) -> Option<Way> {
     let (pa, pb) = (middle(a), middle(b));
     let corner = if x_first { (pb.0, pa.1) } else { (pa.0, pb.1) };
     let mut legs = Vec::new();
     let mut s = 0;
-    // Where it meets each end's ground, and how high that is; and from
-    // where to where along it it's out of any city it runs into.
     let mut meets = [a, b].map(|t| (t.x0, t.z0, t.size, t.ground));
     let mut open = (0, i64::MAX);
     for (p, q) in [(pa, corner), (corner, pb)] {
@@ -72,6 +77,18 @@ pub(super) fn plan(seed: u64, a: &Town, b: &Town, x_first: bool, bored: bool) ->
     if legs.is_empty() {
         return None;
     }
+    Some(Way {
+        legs,
+        ends: [pa, pb],
+        corner,
+        meets,
+        open,
+        total: s,
+    })
+}
+
+/// Whether nothing's in the way of `legs`: no city, dock or other town.
+fn clear_of_all(seed: u64, (a, b): (&Town, &Town), legs: &[Leg], open: (i64, i64)) -> bool {
     // No road through a city, or right by one.
     let room = Class::Freeway.width() * STUD;
     let clear = legs.iter().all(|l| {
@@ -83,7 +100,7 @@ pub(super) fn plan(seed: u64, a: &Town, b: &Town, x_first: bool, bored: bool) ->
         })
     });
     if !clear {
-        return None;
+        return false;
     }
     // Nor into a harbour town from the sea, over its jetties.
     let over_docks = legs.iter().any(|l| {
@@ -93,7 +110,7 @@ pub(super) fn plan(seed: u64, a: &Town, b: &Town, x_first: bool, bored: bool) ->
         })
     });
     if over_docks {
-        return None;
+        return false;
     }
     let r = (Class::Freeway.width() * STUD) / 2 + BANK;
     let through = legs.iter().any(|l| {
@@ -104,32 +121,18 @@ pub(super) fn plan(seed: u64, a: &Town, b: &Town, x_first: bool, bored: bool) ->
         };
         blocked(seed, a, b, b_)
     });
-    if through {
-        return None;
-    }
-    // Heights along the whole L, then smoothed, kept above the sea.
-    let total = s;
-    let at = |d: i64| -> (i64, i64) {
-        let d = d.clamp(0, total);
-        let first = (corner.0 - pa.0).abs() + (corner.1 - pa.1).abs();
-        let (p, q, d) = if d <= first {
-            (pa, corner, d)
-        } else {
-            (corner, pb, d - first)
-        };
-        (
-            p.0 + (q.0 - p.0).signum() * d,
-            p.1 + (q.1 - p.1).signum() * d,
-        )
-    };
-    let raw: Vec<i64> = (0..=total / STEP + 1)
-        .map(|k| {
-            let (x, z) = at(k * STEP);
-            land(seed, x, z)
-        })
-        .collect();
+    !through
+}
+
+/// The heights along a road, a step apart: the land's smoothed, kept above
+/// the sea, and easing to each town's own ground at its ends.
+fn eased(
+    raw: &[i64],
+    meets: &[(i64, i64, i64, i64); 2],
+    at: impl Fn(i64) -> (i64, i64),
+) -> Vec<i64> {
     let w = (SMOOTH / STEP) as usize;
-    let mut heights: Vec<i64> = (0..raw.len())
+    (0..raw.len())
         .map(|i| {
             let (lo, hi) = (i.saturating_sub(w), (i + w).min(raw.len() - 1));
             let avg = raw[lo..=hi].iter().sum::<i64>() / (hi - lo + 1) as i64;
@@ -149,7 +152,51 @@ pub(super) fn plan(seed: u64, a: &Town, b: &Town, x_first: bool, bored: bool) ->
             let k = k * k * (3.0 - 2.0 * k);
             (ground as f64 + (h - ground) as f64 * k).floor() as i64
         })
+        .collect()
+}
+
+/// A road from `a` to `b`, along x first (or z first), with tunnels
+/// through hills if `bored`.
+pub(super) fn plan(seed: u64, a: &Town, b: &Town, x_first: bool, bored: bool) -> Option<Road> {
+    let paved = |k: Kind| matches!(k, Kind::Station | Kind::Resort);
+    let class = match (a.kind, b.kind) {
+        (p, q) if by_freeway(p, q) => Class::Freeway,
+        (Kind::City, _) | (_, Kind::City) => Class::Road,
+        (p, q) if paved(p) && paved(q) => Class::Road,
+        _ => Class::Lane,
+    };
+    let Way {
+        legs,
+        ends: [pa, pb],
+        corner,
+        meets,
+        open,
+        total,
+    } = way(seed, a, b, x_first)?;
+    if !clear_of_all(seed, (a, b), &legs, open) {
+        return None;
+    }
+    // Heights along the whole L, then smoothed, kept above the sea.
+    let at = |d: i64| -> (i64, i64) {
+        let d = d.clamp(0, total);
+        let first = (corner.0 - pa.0).abs() + (corner.1 - pa.1).abs();
+        let (p, q, d) = if d <= first {
+            (pa, corner, d)
+        } else {
+            (corner, pb, d - first)
+        };
+        (
+            p.0 + (q.0 - p.0).signum() * d,
+            p.1 + (q.1 - p.1).signum() * d,
+        )
+    };
+    let raw: Vec<i64> = (0..=total / STEP + 1)
+        .map(|k| {
+            let (x, z) = at(k * STEP);
+            land(seed, x, z)
+        })
         .collect();
+    let mut heights = eased(&raw, &meets, at);
     let turn = (corner.0 - pa.0).abs() + (corner.1 - pa.1).abs();
     let in_town = |k: usize| {
         let (x, z) = at(k as i64 * STEP);

@@ -705,7 +705,7 @@ impl Lay<'_, '_> {
         } else {
             FILL
         };
-        self.b.cover(x, y, z, w, d, &mut mask, kind, sizes, c);
+        self.b.cover((x, y, z), (w, d), &mut mask, (kind, sizes), c);
     }
 
     /// An upside-down slope two studs along, its foot at (t, a), leaning

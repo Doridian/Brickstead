@@ -38,7 +38,7 @@ use superbrick_common::threads::OnceLock;
 use superbrick_common::quick::Map;
 
 use super::kept::{Kept, Latest};
-use super::noise::{gradient2, hash2, mix};
+use super::noise::{gradient2, hash2, mix, smoothstep};
 use super::{COURSE, PLATE, SEA_LEVEL, STUD, biome, towns, volcano};
 
 const SPRING_SALT: u64 = 0x51e7_0000_0000_0031;
@@ -283,11 +283,6 @@ struct Lake {
     shore: Vec<f64>,
     /// Which way what's in it drifts.
     dir: DVec2,
-}
-
-fn smoothstep(e0: f64, e1: f64, x: f64) -> f64 {
-    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
 }
 
 /// A float to order by, for heaps.
@@ -886,26 +881,8 @@ impl Course {
             lakes: Vec::new(),
             sink: None,
         };
-        // The land all along it: the lowest of its middle and sides.
-        let steps = (end / DS).ceil() as usize + 1;
-        let mut seg = 0;
-        let mut ground: Vec<f64> = (0..steps)
-            .map(|n| {
-                let at = (n as f64 * DS).clamp(spring, end);
-                while seg + 2 < c.s.len() && c.s[seg + 1] < at {
-                    seg += 1;
-                }
-                let d = c.pts[seg + 1] - c.pts[seg];
-                let t = (at - c.s[seg]) / d.length();
-                let p = c.pts[seg] + d * t;
-                let side = d.perp() / d.length() * (c.width[seg] + STUD as f64);
-                [p, p - side, p + side]
-                    .map(|q| biome::land_height(seed, q.x, q.y))
-                    .into_iter()
-                    .fold(f64::MAX, f64::min)
-                    - SUNK
-            })
-            .collect();
+        let mut ground = c.land_along(seed, end);
+        let steps = ground.len();
         if into.is_some() {
             // Down to the river it joins just before it.
             let from = (((end - mouth) / DS).max(0.0) as usize).min(steps - 1);
@@ -917,8 +894,56 @@ impl Course {
             let low = ground[..out].iter().copied().fold(f64::MAX, f64::min);
             ground[..out].fill(low);
         }
-        // Lakes: wherever the land after a hollow is too high to cut
-        // through.
+        c.fill_lakes(seed, &mut ground, end_level);
+        // The level: never rising.
+        let mut lowest = f64::MAX;
+        c.slope = ground
+            .iter()
+            .map(|&h| {
+                lowest = lowest.min(h).max(end_level as f64);
+                lowest
+            })
+            .collect();
+        c.level = c.slope.iter().map(|&h| plate(h)).collect();
+        if !plan.sea && into.is_none() {
+            c.come_to_an_end(seed, plan.cell, end);
+        }
+        if pond {
+            let mut pond = Lake::round(c.pts[0], c.level[0], POND);
+            pond.dir = (c.pts[1] - c.pts[0]).normalize_or(DVec2::X);
+            c.lakes.insert(0, pond);
+        }
+        c.speed = c.speeds(end);
+        c
+    }
+
+    /// The land all along it: the lowest of its middle and sides.
+    fn land_along(&self, seed: u64, end: f64) -> Vec<f64> {
+        let steps = (end / DS).ceil() as usize + 1;
+        let mut seg = 0;
+        (0..steps)
+            .map(|n| {
+                let at = (n as f64 * DS).clamp(self.spring, end);
+                while seg + 2 < self.s.len() && self.s[seg + 1] < at {
+                    seg += 1;
+                }
+                let d = self.pts[seg + 1] - self.pts[seg];
+                let t = (at - self.s[seg]) / d.length();
+                let p = self.pts[seg] + d * t;
+                let side = d.perp() / d.length() * (self.width[seg] + STUD as f64);
+                [p, p - side, p + side]
+                    .map(|q| biome::land_height(seed, q.x, q.y))
+                    .into_iter()
+                    .fold(f64::MAX, f64::min)
+                    - SUNK
+            })
+            .collect()
+    }
+
+    /// Lakes: wherever the land after a hollow is too high to cut through.
+    /// `ground` is up to their levels then.
+    fn fill_lakes(&mut self, seed: u64, ground: &mut [f64], end_level: i64) {
+        let steps = ground.len();
         let mut k = 0;
         while k < steps {
             // The lowest so far, and the highest until it's lower again.
@@ -932,9 +957,9 @@ impl Course {
             }
             let before = ground[..k].iter().copied().fold(f64::MAX, f64::min);
             let high = before.min(rim).min(low + LAKE_DEPTH);
-            let at = c.place(k as f64 * DS);
+            let at = self.place(k as f64 * DS);
             let mut lake = Lake::fill(seed, at, plate(low), plate(high));
-            lake.dir = (c.place(k as f64 * DS + 20.0) - at).normalize_or(DVec2::X);
+            lake.dir = (self.place(k as f64 * DS + 20.0) - at).normalize_or(DVec2::X);
             // Up to its level from where the land's first under it, until
             // the land's under it past the rim.
             let level = lake.level as f64;
@@ -943,7 +968,7 @@ impl Course {
             let past = past.map_or(steps, |r| top + r);
             // And at least until it's out of the lake.
             let inside = |n: &usize| {
-                let r = lake.at(c.place(*n as f64 * DS));
+                let r = lake.at(self.place(*n as f64 * DS));
                 r.off < r.width + STUD as f64
             };
             let past = past.max((k..steps).find(|n| !inside(n)).unwrap_or(steps));
@@ -951,79 +976,68 @@ impl Course {
             for h in &mut ground[from..past] {
                 *h = h.max(level);
             }
-            c.lakes.push(lake);
+            self.lakes.push(lake);
             k = past;
         }
-        // The level: never rising.
-        let mut lowest = f64::MAX;
-        c.slope = ground
-            .iter()
-            .map(|&h| {
-                lowest = lowest.min(h).max(end_level as f64);
-                lowest
-            })
-            .collect();
-        c.level = c.slope.iter().map(|&h| plate(h)).collect();
-        if !plan.sea && into.is_none() {
-            let low = *c.level.last().unwrap();
-            let h = hash2(mix(seed ^ SINK_SALT), plan.cell.0, plan.cell.1);
-            let drop = DROP.0 + (DROP.1 - DROP.0) * (h >> 8 & 0xff) as f64 / 255.0;
-            let sink = Sink {
-                at: *c.pts.last().unwrap(),
-                radius: c.width.last().unwrap() + 45.0 + (h >> 16 & 31) as f64,
-                pool: plate(low as f64 - drop),
-                lip: low,
-                seed: h,
-            };
-            if !h.is_multiple_of(3)
-                && low as f64 - drop > (SEA_LEVEL + SINK_BED + SINK_DEPTH) as f64
-            {
-                c.sink = Some(sink);
-            }
+    }
+
+    /// The end of one that comes to neither the sea nor another river: down a
+    /// sinkhole, or in a lake.
+    fn come_to_an_end(&mut self, seed: u64, cell: (i64, i64), end: f64) {
+        let low = *self.level.last().unwrap();
+        let h = hash2(mix(seed ^ SINK_SALT), cell.0, cell.1);
+        let drop = DROP.0 + (DROP.1 - DROP.0) * (h >> 8 & 0xff) as f64 / 255.0;
+        let sink = Sink {
+            at: *self.pts.last().unwrap(),
+            radius: self.width.last().unwrap() + 45.0 + (h >> 16 & 31) as f64,
+            pool: plate(low as f64 - drop),
+            lip: low,
+            seed: h,
+        };
+        if !h.is_multiple_of(3) && low as f64 - drop > (SEA_LEVEL + SINK_BED + SINK_DEPTH) as f64 {
+            self.sink = Some(sink);
         }
-        if !plan.sea && into.is_none() && c.sink.is_none() {
-            let low = *c.level.last().unwrap();
-            let before = c.level_at(end - 2.0 * LAKE_RADIUS);
-            let at = *c.pts.last().unwrap();
+        if self.sink.is_none() {
+            let low = *self.level.last().unwrap();
+            let before = self.level_at(end - 2.0 * LAKE_RADIUS);
+            let at = *self.pts.last().unwrap();
             let high = before.min(low + LAKE_DEPTH as i64);
             let mut lake = Lake::fill(seed, at, low, high);
-            lake.dir = (at - c.pts[c.pts.len() - 2]).normalize_or(DVec2::X);
-            for l in &mut c.level {
+            lake.dir = (at - self.pts[self.pts.len() - 2]).normalize_or(DVec2::X);
+            for l in &mut self.level {
                 *l = (*l).max(lake.level);
             }
-            for l in &mut c.slope {
+            for l in &mut self.slope {
                 *l = l.max(lake.level as f64);
             }
-            c.lakes.push(lake);
+            self.lakes.push(lake);
         }
-        if pond {
-            let mut pond = Lake::round(c.pts[0], c.level[0], POND);
-            pond.dir = (c.pts[1] - c.pts[0]).normalize_or(DVec2::X);
-            c.lakes.insert(0, pond);
-        }
+    }
+
+    /// How fast it runs at each of its points.
+    fn speeds(&self, end: f64) -> Vec<f64> {
         // Faster where it falls, slow as it wells up and as it comes into
         // a lake.
-        c.speed =
-            c.s.iter()
-                .zip(&c.pts)
-                .map(|(&s, &p)| {
-                    let grade = (c.level_at(s - 100.0) - c.level_at(s + 100.0)) as f64 / 200.0;
-                    let base = (30.0 + 450.0 * grade).min(120.0);
-                    let still = c.lakes[pond as usize..].iter().map(|l| {
-                        let r = l.at(p);
-                        0.15 + 0.85 * smoothstep(-40.0, 60.0, r.off - r.width)
-                    });
-                    let still = still.fold(1.0, f64::min);
-                    // Racing to the edge of a sinkhole.
-                    let base = if c.sink.is_some() {
-                        base.max(110.0 * smoothstep(end - 400.0, end - 100.0, s))
-                    } else {
-                        base
-                    };
-                    base * smoothstep(spring, spring + 120.0, s) * still
-                })
-                .collect();
-        c
+        self.s
+            .iter()
+            .zip(&self.pts)
+            .map(|(&s, &p)| {
+                let grade = (self.level_at(s - 100.0) - self.level_at(s + 100.0)) as f64 / 200.0;
+                let base = (30.0 + 450.0 * grade).min(120.0);
+                let still = self.lakes[self.pond as usize..].iter().map(|l| {
+                    let r = l.at(p);
+                    0.15 + 0.85 * smoothstep(-40.0, 60.0, r.off - r.width)
+                });
+                let still = still.fold(1.0, f64::min);
+                // Racing to the edge of a sinkhole.
+                let base = if self.sink.is_some() {
+                    base.max(110.0 * smoothstep(end - 400.0, end - 100.0, s))
+                } else {
+                    base
+                };
+                base * smoothstep(self.spring, self.spring + 120.0, s) * still
+            })
+            .collect()
     }
 
     /// The point `k` points along.

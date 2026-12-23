@@ -14,7 +14,14 @@ pub(super) fn magic(b: &mut Build, t: &Town) {
     plan.paint(w / 2 - 10, w / 2 - 10, 20, 20, None);
     // The wizard's tower in the middle.
     let (cx, cz) = (t.x0 + (w / 2 - 5) * STUD, t.z0 + (w / 2 - 5) * STUD);
-    tower(b, cx, y, cz, 10, 20, colour::LAVENDER, colour::DARK_BLUE, h);
+    tower(
+        b,
+        (cx, y, cz),
+        (10, 20),
+        colour::LAVENDER,
+        colour::DARK_BLUE,
+        h,
+    );
     // Crystal lamps along the paths.
     for k in 0..(w / 8) {
         let s = k * 8 + 2;
@@ -79,11 +86,8 @@ pub(super) fn magic(b: &mut Build, t: &Town) {
                 );
                 tower(
                     b,
-                    x + 2 * STUD,
-                    y,
-                    z + 2 * STUD,
-                    6,
-                    range(hk, 3, 10, 18),
+                    (x + 2 * STUD, y, z + 2 * STUD),
+                    (6, range(hk, 3, 10, 18)),
                     stone,
                     roof,
                     hk,
@@ -108,14 +112,10 @@ pub(super) fn magic(b: &mut Build, t: &Town) {
 
 /// A square tower `w` studs wide and `courses` tall, with slit windows,
 /// a door, and a cone roof.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn tower(
     b: &mut Build,
-    x: i64,
-    y: i64,
-    z: i64,
-    w: i64,
-    courses: i64,
+    (x, y, z): (i64, i64, i64),
+    (w, courses): (i64, i64),
     stone: Colour,
     roof: Colour,
     h: u64,
@@ -141,7 +141,7 @@ pub(crate) fn tower(
         let next = wb - 2;
         cx += STUD;
         cz += STUD;
-        b.fill(cx, cy, cz, next, next, false, roof);
+        b.fill((cx, cy, cz), (next, next), false, roof);
         cy += COURSE;
         wb = next;
     }
@@ -177,8 +177,13 @@ fn mushroom_house(b: &mut Build, x: i64, y: i64, z: i64, h: u64) {
     let top = y + 6 * COURSE;
     deck(b, x, top, z, 12, 12, cap);
     let top = top + 2 * PLATE;
-    b.fill(x + STUD, top, z + STUD, 10, 10, false, cap);
-    b.fill(x + 2 * STUD, top + COURSE, z + 2 * STUD, 8, 8, false, cap);
+    b.fill((x + STUD, top, z + STUD), (10, 10), false, cap);
+    b.fill(
+        (x + 2 * STUD, top + COURSE, z + 2 * STUD),
+        (8, 8),
+        false,
+        cap,
+    );
     b.put(
         "dome_4x4",
         x + 4 * STUD,

@@ -24,7 +24,7 @@
 //! grass gives way to rock and then snow.
 
 use super::biome::Biome;
-use super::noise::{fbm2, gradient2, gradient2_slope, hash2, mix};
+use super::noise::{fbm2, gradient2, gradient2_slope, hash2, mix, smoothstep};
 use super::{COURSE, PLATE, SEA_LEVEL, STUD};
 use superbrick_common::colour;
 use superbrick_common::shape::Colour;
@@ -98,11 +98,6 @@ impl Relief {
             rock: false,
         }
     }
-}
-
-fn smoothstep(e0: f64, e1: f64, x: f64) -> f64 {
-    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
 }
 
 /// How wild the land is at (x, z): 0 at home, 1 far from it.

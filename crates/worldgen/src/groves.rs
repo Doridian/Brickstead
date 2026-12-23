@@ -18,7 +18,7 @@ use super::biome::Biome;
 use super::features::{Build, Piece, flat, palm};
 use super::footing;
 use super::kept::Kept;
-use super::noise::{fbm2, hash2, mix};
+use super::noise::{fbm2, hash2, mix, rnd};
 use super::structures::{CELL, Tree, column_top, kept_clear};
 use super::{BEACH_HEIGHT, COURSE, PLATE, SEA_LEVEL, STUD, WorldGen};
 use superbrick_common::colour;
@@ -45,10 +45,6 @@ pub struct Grove {
 }
 
 static GROVES: Kept<Arc<Grove>> = Kept::new(1 << 13);
-
-fn rnd(h: u64, k: u64) -> u64 {
-    mix(h ^ k.wrapping_mul(0x9e37_79b9_7f4a_7c15))
-}
 
 /// The biome whose grove grows in structure cell (cx, cz), if one does.
 pub fn wooded(wg: &WorldGen, cx: i64, cz: i64) -> Option<Biome> {

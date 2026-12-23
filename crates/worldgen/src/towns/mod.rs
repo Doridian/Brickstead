@@ -17,7 +17,7 @@ use super::biome::{self, Biome};
 use super::features::{Build, Piece, palm, treasure};
 use super::harbour::{self, Docks, Frame, Trade};
 use super::kept::{Kept, Latest};
-use super::noise::{hash2, mix};
+use super::noise::{hash2, pick, range, rnd};
 use super::underground::Hollow;
 use super::{COURSE, PLATE, SEA_LEVEL, STUD, WorldGen};
 use superbrick_common::colour;
@@ -81,18 +81,6 @@ pub struct Town {
 
 /// How many studs out to sea a harbour's jetties may go.
 const OUT: i64 = 48;
-
-fn rnd(h: u64, k: u64) -> u64 {
-    mix(h ^ k.wrapping_mul(0x9e37_79b9_7f4a_7c15))
-}
-
-fn range(h: u64, k: u64, lo: i64, hi: i64) -> i64 {
-    lo + (rnd(h, k) % (hi - lo).max(1) as u64) as i64
-}
-
-fn pick<T: Copy>(h: u64, k: u64, list: &[T]) -> T {
-    list[(rnd(h, k) % list.len() as u64) as usize]
-}
 
 static TOWNS: Kept<Arc<Option<Town>>> = Kept::new(1 << 13);
 static PIECES: Kept<Arc<Vec<Piece>>> = Kept::new(256);

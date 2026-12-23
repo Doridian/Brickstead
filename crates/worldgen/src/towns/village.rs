@@ -5,7 +5,6 @@ use super::*;
 /// A cottage: five courses of wall with windows and a door at the front
 /// (low z), a tiled floor, and a pitched roof (or a flat one with a
 /// parapet, where `roof` is none).
-#[allow(clippy::too_many_arguments)]
 pub(super) fn cottage(
     b: &mut Build,
     (x, y, z): (i64, i64, i64),
@@ -16,14 +15,10 @@ pub(super) fn cottage(
 ) {
     let mut mask = vec![true; ((w - 2) * (d - 2)) as usize];
     b.cover(
-        x + STUD,
-        y,
-        z + STUD,
-        w - 2,
-        d - 2,
+        (x + STUD, y, z + STUD),
+        (w - 2, d - 2),
         &mut mask,
-        "tile",
-        TILES,
+        ("tile", TILES),
         floor,
     );
     sill(b, (x, y, z), w, 2, floor);
@@ -33,7 +28,7 @@ pub(super) fn cottage(
     }
     let top = y + 5 * COURSE;
     match roof {
-        Some(r) => gable_roof(b, x, top, z, w, d, r, wall),
+        Some(r) => gable_roof(b, (x, top, z), (w, d), r, wall),
         None => {
             deck(b, x, top, z, w, d, wall);
             wall_course(b, (x, top + 2 * PLATE, z), (w, d), wall, None, false);
@@ -43,7 +38,7 @@ pub(super) fn cottage(
 
 /// A fenced field of crops on `w` × `d` studs (w a multiple of 4, d too).
 fn field(b: &mut Build, x: i64, y: i64, z: i64, w: i64, d: i64, crop: Colour) {
-    b.fill(x, y, z, w, d, true, colour::SOIL);
+    b.fill((x, y, z), (w, d), true, colour::SOIL);
     for j in (0..d).step_by(2) {
         for i in (0..w).step_by(2) {
             b.put("plant", x + i * STUD, y + PLATE, z + j * STUD, 0, crop);
@@ -119,9 +114,9 @@ pub(super) fn village(b: &mut Build, t: &Town) {
     let (wx, wz) = (t.x0 + (w / 2 - 2) * STUD, t.z0 + (w / 2 - 2) * STUD);
     plan.paint(w / 2 - 2, w / 2 - 2, 4, 4, None);
     for c in 0..2 {
-        b.ring(wx, y + c * COURSE, wz, 4, 4, 1, 0, colour::LIGHT_GREY);
+        b.ring((wx, y + c * COURSE, wz), (4, 4), 1, 0, colour::LIGHT_GREY);
     }
-    b.fill(wx + STUD, y, wz + STUD, 2, 2, false, colour::WATER);
+    b.fill((wx + STUD, y, wz + STUD), (2, 2), false, colour::WATER);
     let quarter = w / 2 - 2;
     let mut fields = 0;
     for q in 0..4 {

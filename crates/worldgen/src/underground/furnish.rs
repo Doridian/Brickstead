@@ -22,15 +22,20 @@ impl<'a, 'b> Group<'a, 'b> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn put(&mut self, name: &str, x: i64, y: i64, z: i64, yaw: u8, c: Colour, standing: bool) {
+    fn put(&mut self, name: &str, x: i64, y: i64, z: i64, yaw: u8, c: Colour) {
         self.b.put(name, x, y, z, yaw, c);
-        self.standing.push(standing);
+        self.standing.push(false);
+    }
+
+    /// A piece that must stand on ground.
+    fn stand(&mut self, name: &str, x: i64, y: i64, z: i64, yaw: u8, c: Colour) {
+        self.b.put(name, x, y, z, yaw, c);
+        self.standing.push(true);
     }
 
     fn fill(&mut self, x: i64, y: i64, z: i64, w: i64, d: i64, c: Colour) {
         let before = self.b.out.len();
-        self.b.fill(x, y, z, w, d, true, c);
+        self.b.fill((x, y, z), (w, d), true, c);
         self.standing.resize(self.b.out.len().max(before), false);
     }
 
@@ -68,51 +73,6 @@ fn furnish(wg: &WorldGen, m: &Mine, mx: i64, mz: i64) -> Vec<Piece> {
         (mz * MINE - CAVE, (mz + 1) * MINE + CAVE),
     );
     let mut out = Vec::new();
-    let timber = colour::PLANKS;
-    // A frame across a corridor at the strip (x0, z0)-(x1, z1), one stud
-    // deep, on `floor`.
-    let frame =
-        |out: &mut Vec<Piece>, (x0, z0, x1, z1): (i64, i64, i64, i64), floor: i64, lamp: bool| {
-            let mut g = Group::new(&carver, s);
-            let (far_x, far_z) = (x1 - STUD, z1 - STUD);
-            for k in 0..5 {
-                g.put("brick_1x1", x0, floor + k * COURSE, z0, 0, timber, k == 0);
-                g.put(
-                    "brick_1x1",
-                    far_x,
-                    floor + k * COURSE,
-                    far_z,
-                    0,
-                    timber,
-                    k == 0,
-                );
-            }
-            g.fill(
-                x0,
-                floor + 5 * COURSE,
-                z0,
-                (x1 - x0) / STUD,
-                (z1 - z0) / STUD,
-                timber,
-            );
-            if lamp {
-                let (mx, mz) = ((x0 + x1) / 2, (z0 + z1) / 2);
-                let (lx, lz) = (
-                    (mx - STUD / 2).div_euclid(STUD) * STUD,
-                    (mz - STUD / 2).div_euclid(STUD) * STUD,
-                );
-                g.put(
-                    "round_plate_1x1",
-                    lx,
-                    floor + 5 * COURSE - PLATE,
-                    lz,
-                    0,
-                    colour::FLAME,
-                    false,
-                );
-            }
-            g.finish(out);
-        };
     let strip = |(x0, z0, x1, z1): (i64, i64, i64, i64), along_x: bool, t: i64| {
         if along_x {
             (x0 + t * STUD, z0, x0 + (t + 1) * STUD, z1)
@@ -123,6 +83,7 @@ fn furnish(wg: &WorldGen, m: &Mine, mx: i64, mz: i64) -> Vec<Piece> {
     for (k, &(x0, z0, x1, z1, floor, along_x)) in m.steps.iter().enumerate() {
         if k % 4 == 2 {
             frame(
+                &carver,
                 &mut out,
                 strip((x0, z0, x1, z1), along_x, 0),
                 floor,
@@ -139,130 +100,20 @@ fn furnish(wg: &WorldGen, m: &Mine, mx: i64, mz: i64) -> Vec<Piece> {
         };
         let mut t = 4;
         while t < len - 1 {
-            frame(&mut out, strip(r, along_x, t), floor, (t / 8) % 4 == 1);
+            frame(
+                &carver,
+                &mut out,
+                strip(r, along_x, t),
+                floor,
+                (t / 8) % 4 == 1,
+            );
             t += 8;
         }
         // Rails down the middle, with now and then a cart of gold on them.
-        let mut cart_at = if rnd(m.seed, 70 + c as u64).is_multiple_of(3) {
-            range(m.seed, 80 + c as u64, 6, (len - 6).max(7))
-        } else {
-            -100
-        };
-        // No cart where another corridor crosses (it'd sit on its rails).
-        let (cx, cz) = if along_x {
-            (x0 + cart_at * STUD, z0 + STUD)
-        } else {
-            (x0 + STUD, z0 + cart_at * STUD)
-        };
-        if m.corridors
-            .iter()
-            .enumerate()
-            .any(|(o, &(a0, b0, a1, b1, _, _))| {
-                o != c && a0 < cx + 4 * STUD && a1 > cx && b0 < cz + 4 * STUD && b1 > cz
-            })
-        {
-            cart_at = -100;
-        }
-        let mut t = 0;
-        while t + 2 <= len {
-            // Rails are two studs long: none that reach under the cart.
-            if t + 2 > cart_at && t < cart_at + 4 {
-                t += 2;
-                continue;
-            }
-            // Not under a chest.
-            let (rx, rz) = if along_x {
-                (x0 + t * STUD, z0)
-            } else {
-                (x0, z0 + t * STUD)
-            };
-            let (rw, rd) = if along_x {
-                (2 * STUD, z1 - z0)
-            } else {
-                (x1 - x0, 2 * STUD)
-            };
-            let chest = m.ends.iter().any(|&(cx, cz, _)| {
-                cx < rx + rw && cx + 4 * STUD > rx && cz < rz + rd && cz + 2 * STUD > rz
-            });
-            if chest {
-                t += 2;
-                continue;
-            }
-            let mut g = Group::new(&carver, s);
-            for rail in [WIDE / 2 - 1, WIDE / 2] {
-                let (x, z, yaw) = if along_x {
-                    (x0 + t * STUD, z0 + rail * STUD, 1)
-                } else {
-                    (x0 + rail * STUD, z0 + t * STUD, 0)
-                };
-                g.put("tile_1x2", x, floor, z, yaw, colour::DARK_GREY, true);
-            }
-            g.finish(&mut out);
-            t += 2;
-        }
-        if cart_at >= 0 {
-            let mut g = Group::new(&carver, s);
-            let (x, z) = if along_x {
-                (x0 + cart_at * STUD, z0 + STUD)
-            } else {
-                (x0 + STUD, z0 + cart_at * STUD)
-            };
-            g.put("plate_4x4", x, floor, z, 0, colour::DARK_GREY, true);
-            let y = floor + PLATE;
-            if along_x {
-                g.put("brick_1x4", x, y, z, 1, colour::PLANKS_DARK, false);
-                g.put(
-                    "brick_1x4",
-                    x,
-                    y,
-                    z + 3 * STUD,
-                    1,
-                    colour::PLANKS_DARK,
-                    false,
-                );
-                g.put("brick_1x2", x, y, z + STUD, 0, colour::PLANKS_DARK, false);
-                g.put(
-                    "brick_1x2",
-                    x + 3 * STUD,
-                    y,
-                    z + STUD,
-                    0,
-                    colour::PLANKS_DARK,
-                    false,
-                );
-            } else {
-                g.put("brick_1x4", x, y, z, 0, colour::PLANKS_DARK, false);
-                g.put(
-                    "brick_1x4",
-                    x + 3 * STUD,
-                    y,
-                    z,
-                    0,
-                    colour::PLANKS_DARK,
-                    false,
-                );
-                g.put("brick_1x2", x + STUD, y, z, 1, colour::REDDISH_BROWN, false);
-                g.put(
-                    "brick_1x2",
-                    x + STUD,
-                    y,
-                    z + 3 * STUD,
-                    1,
-                    colour::REDDISH_BROWN,
-                    false,
-                );
-            }
-            g.put("gold_bar", x + STUD, y, z + STUD, 0, colour::GOLD, false);
-            g.put(
-                "gold_bar",
-                x + 2 * STUD,
-                y,
-                z + STUD,
-                0,
-                colour::GOLD,
-                false,
-            );
-            g.finish(&mut out);
+        let cart_at = cart_at(m, c);
+        rails(&carver, m, c, cart_at, &mut out);
+        if let Some(t) = cart_at {
+            cart(&carver, &m.corridors[c], t, &mut out);
         }
     }
     for &(x, z, floor) in &m.ends {
@@ -279,6 +130,162 @@ fn furnish(wg: &WorldGen, m: &Mine, mx: i64, mz: i64) -> Vec<Piece> {
         cavern_pieces(&carver, s, h, m.seed, &mut out);
     }
     out
+}
+
+/// A frame across a corridor at the strip (x0, z0)-(x1, z1), one stud deep,
+/// on `floor`.
+fn frame(
+    carver: &Carver,
+    out: &mut Vec<Piece>,
+    (x0, z0, x1, z1): (i64, i64, i64, i64),
+    floor: i64,
+    lamp: bool,
+) {
+    let timber = colour::PLANKS;
+    let mut g = Group::new(carver, &carver.wg.structures);
+    let (far_x, far_z) = (x1 - STUD, z1 - STUD);
+    for k in 0..5 {
+        let y = floor + k * COURSE;
+        for (x, z) in [(x0, z0), (far_x, far_z)] {
+            if k == 0 {
+                g.stand("brick_1x1", x, y, z, 0, timber);
+            } else {
+                g.put("brick_1x1", x, y, z, 0, timber);
+            }
+        }
+    }
+    g.fill(
+        x0,
+        floor + 5 * COURSE,
+        z0,
+        (x1 - x0) / STUD,
+        (z1 - z0) / STUD,
+        timber,
+    );
+    if lamp {
+        let (mx, mz) = ((x0 + x1) / 2, (z0 + z1) / 2);
+        let (lx, lz) = (
+            (mx - STUD / 2).div_euclid(STUD) * STUD,
+            (mz - STUD / 2).div_euclid(STUD) * STUD,
+        );
+        g.put(
+            "round_plate_1x1",
+            lx,
+            floor + 5 * COURSE - PLATE,
+            lz,
+            0,
+            colour::FLAME,
+        );
+    }
+    g.finish(out);
+}
+
+/// How far along corridor `c` its cart is, in studs, if it has one.
+fn cart_at(m: &Mine, c: usize) -> Option<i64> {
+    let (x0, z0, x1, z1, _, along_x) = m.corridors[c];
+    let len = if along_x { x1 - x0 } else { z1 - z0 } / STUD;
+    if !rnd(m.seed, 70 + c as u64).is_multiple_of(3) {
+        return None;
+    }
+    let cart_at = range(m.seed, 80 + c as u64, 6, (len - 6).max(7));
+    // No cart where another corridor crosses (it'd sit on its rails).
+    let (cx, cz) = if along_x {
+        (x0 + cart_at * STUD, z0 + STUD)
+    } else {
+        (x0 + STUD, z0 + cart_at * STUD)
+    };
+    let crossed = (m.corridors.iter().enumerate()).any(|(o, &(a0, b0, a1, b1, _, _))| {
+        o != c && a0 < cx + 4 * STUD && a1 > cx && b0 < cz + 4 * STUD && b1 > cz
+    });
+    (!crossed).then_some(cart_at)
+}
+
+/// Rails all along corridor `c`, but for under its cart and chests.
+fn rails(carver: &Carver, m: &Mine, c: usize, cart_at: Option<i64>, out: &mut Vec<Piece>) {
+    let (x0, z0, x1, z1, floor, along_x) = m.corridors[c];
+    let len = if along_x { x1 - x0 } else { z1 - z0 } / STUD;
+    let mut t = 0;
+    while t + 2 <= len {
+        // Rails are two studs long: none that reach under the cart.
+        if cart_at.is_some_and(|at| t + 2 > at && t < at + 4) {
+            t += 2;
+            continue;
+        }
+        // Not under a chest.
+        let (rx, rz) = if along_x {
+            (x0 + t * STUD, z0)
+        } else {
+            (x0, z0 + t * STUD)
+        };
+        let (rw, rd) = if along_x {
+            (2 * STUD, z1 - z0)
+        } else {
+            (x1 - x0, 2 * STUD)
+        };
+        let chest = m.ends.iter().any(|&(cx, cz, _)| {
+            cx < rx + rw && cx + 4 * STUD > rx && cz < rz + rd && cz + 2 * STUD > rz
+        });
+        if chest {
+            t += 2;
+            continue;
+        }
+        let mut g = Group::new(carver, &carver.wg.structures);
+        for rail in [WIDE / 2 - 1, WIDE / 2] {
+            let (x, z, yaw) = if along_x {
+                (x0 + t * STUD, z0 + rail * STUD, 1)
+            } else {
+                (x0 + rail * STUD, z0 + t * STUD, 0)
+            };
+            g.stand("tile_1x2", x, floor, z, yaw, colour::DARK_GREY);
+        }
+        g.finish(out);
+        t += 2;
+    }
+}
+
+/// A cart of gold, `at` studs along a corridor.
+fn cart(
+    carver: &Carver,
+    &(x0, z0, _, _, floor, along_x): &(i64, i64, i64, i64, i64, bool),
+    at: i64,
+    out: &mut Vec<Piece>,
+) {
+    let mut g = Group::new(carver, &carver.wg.structures);
+    let (x, z) = if along_x {
+        (x0 + at * STUD, z0 + STUD)
+    } else {
+        (x0 + STUD, z0 + at * STUD)
+    };
+    g.stand("plate_4x4", x, floor, z, 0, colour::DARK_GREY);
+    let y = floor + PLATE;
+    if along_x {
+        g.put("brick_1x4", x, y, z, 1, colour::PLANKS_DARK);
+        g.put("brick_1x4", x, y, z + 3 * STUD, 1, colour::PLANKS_DARK);
+        g.put("brick_1x2", x, y, z + STUD, 0, colour::PLANKS_DARK);
+        g.put(
+            "brick_1x2",
+            x + 3 * STUD,
+            y,
+            z + STUD,
+            0,
+            colour::PLANKS_DARK,
+        );
+    } else {
+        g.put("brick_1x4", x, y, z, 0, colour::PLANKS_DARK);
+        g.put("brick_1x4", x + 3 * STUD, y, z, 0, colour::PLANKS_DARK);
+        g.put("brick_1x2", x + STUD, y, z, 1, colour::REDDISH_BROWN);
+        g.put(
+            "brick_1x2",
+            x + STUD,
+            y,
+            z + 3 * STUD,
+            1,
+            colour::REDDISH_BROWN,
+        );
+    }
+    g.put("gold_bar", x + STUD, y, z + STUD, 0, colour::GOLD);
+    g.put("gold_bar", x + 2 * STUD, y, z + STUD, 0, colour::GOLD);
+    g.finish(out);
 }
 
 /// Crystals in a tinted cavern, stalagmites in a plain one.
@@ -332,16 +339,15 @@ fn cavern_pieces(carver: &Carver, s: &Shapes, h: &Hollow, seed: u64, out: &mut V
                     let mut g = Group::new(carver, s);
                     let big = k >> 20 & 3 == 0;
                     match crystals {
-                        Some(c) => g.put(
+                        Some(c) => g.stand(
                             if big { "crystal_2x2" } else { "crystal_1x1" },
                             x,
                             y,
                             z,
                             0,
                             c,
-                            true,
                         ),
-                        None => g.put(
+                        None => g.stand(
                             if big { "cone_2x2" } else { "cone_1x1" },
                             x,
                             y,
@@ -352,7 +358,6 @@ fn cavern_pieces(carver: &Carver, s: &Shapes, h: &Hollow, seed: u64, out: &mut V
                             } else {
                                 colour::LIGHT_GREY
                             },
-                            true,
                         ),
                     }
                     g.finish(out);

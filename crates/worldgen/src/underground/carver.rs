@@ -4,7 +4,7 @@ use super::*;
 
 /// Answers which plate cells are open, from a set of hollows.
 pub struct Carver<'a> {
-    wg: &'a WorldGen,
+    pub(super) wg: &'a WorldGen,
     pub(super) hollows: Arc<Vec<Hollow>>,
     /// Which of them can tint the walls round them.
     tinted: Vec<usize>,

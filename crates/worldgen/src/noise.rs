@@ -14,6 +14,33 @@ pub fn hash2(seed: u64, x: i64, z: i64) -> u64 {
     mix(seed ^ mix((x as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (z as u64)))
 }
 
+/// The `k`th number that follows from `h`.
+pub(crate) fn rnd(h: u64, k: u64) -> u64 {
+    mix(h ^ k.wrapping_mul(0x9e37_79b9_7f4a_7c15))
+}
+
+/// One from `lo` up to `hi`, that not included.
+pub(crate) fn range(h: u64, k: u64, lo: i64, hi: i64) -> i64 {
+    lo + (rnd(h, k) % (hi - lo).max(1) as u64) as i64
+}
+
+/// One of a list.
+pub(crate) fn pick<T: Copy>(h: u64, k: u64, list: &[T]) -> T {
+    list[(rnd(h, k) % list.len() as u64) as usize]
+}
+
+/// Whether it's one of so many in a hundred.
+pub(crate) fn chance(h: u64, k: u64, percent: u64) -> bool {
+    rnd(h, k) % 100 < percent
+}
+
+/// From 0 at `e0` to 1 at `e1` (either may be the higher), gently at both
+/// ends.
+pub(crate) fn smoothstep(e0: f64, e1: f64, x: f64) -> f64 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 /// Unit gradients: 8 directions, axis-aligned and diagonal.
 const D: f64 = std::f64::consts::FRAC_1_SQRT_2;
 const GRADIENTS: [(f64, f64); 8] = [

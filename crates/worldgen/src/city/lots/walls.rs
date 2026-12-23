@@ -76,17 +76,14 @@ fn ledge(
     for k in 0..n / 2 {
         let c = c[(k % 2) as usize];
         b.fill(
-            x + 2 * k * STUD,
-            y + own,
-            z - out * STUD,
-            2,
-            out + 1,
+            (x + 2 * k * STUD, y + own, z - out * STUD),
+            (2, out + 1),
             true,
             c,
         );
     }
     for up in [0, PLATE, 2 * PLATE].into_iter().filter(|&up| up != own) {
-        b.fill(x, y + up, z, n, 1, true, wall);
+        b.fill((x, y + up, z), (n, 1), true, wall);
     }
 }
 
@@ -103,14 +100,10 @@ pub(super) fn raise(b: &mut Build, ground: i64, body: &Body) {
         };
         let mut mask = vec![true; ((w - 2) * (d - 2)) as usize];
         b.cover(
-            x + STUD,
-            y,
-            z + STUD,
-            w - 2,
-            d - 2,
+            (x + STUD, y, z + STUD),
+            (w - 2, d - 2),
             &mut mask,
-            "tile",
-            TILES,
+            ("tile", TILES),
             floor,
         );
         let gate = match body.make {
@@ -130,7 +123,7 @@ pub(super) fn raise(b: &mut Build, ground: i64, body: &Body) {
                 towns::wall_course(b, (x, y + c * COURSE, z), (w, d), look.wall, window, true);
             }
             let top = y + 5 * COURSE;
-            towns::gable_roof(b, x, top, z, w, d, roof.unwrap_or(look.trim), look.wall);
+            towns::gable_roof(b, (x, top, z), (w, d), roof.unwrap_or(look.trim), look.wall);
             return;
         }
         Make::Hall(n) => {
@@ -162,7 +155,7 @@ pub(super) fn raise(b: &mut Build, ground: i64, body: &Body) {
             match body.gable {
                 Some(roof) => {
                     towns::deck(b, x, top, z, w, d, look.wall);
-                    towns::gable_roof(b, x, top + 2 * PLATE, z, w, d, roof, look.wall);
+                    towns::gable_roof(b, (x, top + 2 * PLATE, z), (w, d), roof, look.wall);
                 }
                 None => {
                     towns::deck(b, x, top, z, w, d, look.trim);
@@ -171,7 +164,7 @@ pub(super) fn raise(b: &mut Build, ground: i64, body: &Body) {
                     for j in (0..=d - 4).step_by(4) {
                         let z = z + j * STUD;
                         towns::slope_row(b, x, top, z, w, 2, look.trim);
-                        b.fill(x, top, z + 2 * STUD, w, 1, false, look.glass);
+                        b.fill((x, top, z + 2 * STUD), (w, 1), false, look.glass);
                     }
                 }
             }
@@ -237,7 +230,7 @@ pub(super) fn raise(b: &mut Build, ground: i64, body: &Body) {
     }
     let top = y + n * STOREY;
     match body.gable {
-        Some(roof) => towns::gable_roof(b, x, top, z, w, d, roof, look.wall),
+        Some(roof) => towns::gable_roof(b, (x, top, z), (w, d), roof, look.wall),
         None => towns::wall_course(b, (x, top, z), (w, d), look.trim, None, false),
     }
 }

@@ -23,7 +23,7 @@ pub(super) fn castle(b: &mut Build, t: &Town, sides: [bool; 4]) {
     // Corner towers.
     for (i, j) in [(0, 0), (w - 10, 0), (0, w - 10), (w - 10, w - 10)] {
         let (x, z) = at(i, j);
-        tower(b, x, y, z, 10, 10, stone, roof, h);
+        tower(b, (x, y, z), (10, 10), stone, roof, h);
     }
     // Walls between them, two studs thick and seven courses high, with
     // gateways and battlements on top. Each wall: its corner (in studs),
@@ -42,7 +42,7 @@ pub(super) fn castle(b: &mut Build, t: &Town, sides: [bool; 4]) {
         let piece = |b: &mut Build, k: i64, n: i64, yy: i64| {
             let (x, z) = if along_x { at(i + k, j) } else { at(i, j + k) };
             let (dx, dz) = if along_x { (n, 2) } else { (2, n) };
-            b.fill(x, yy, z, dx, dz, false, stone);
+            b.fill((x, yy, z), (dx, dz), false, stone);
         };
         for c in 0..7 {
             let yy = y + c * COURSE;
@@ -81,7 +81,7 @@ pub(super) fn castle(b: &mut Build, t: &Town, sides: [bool; 4]) {
     }
     // The keep, and paths to it from the gates.
     let (kx, kz) = at(w / 2 - 8, w / 2 - 8);
-    tower(b, kx, y, kz, 16, 14, stone, roof, h);
+    tower(b, (kx, y, kz), (16, 14), stone, roof, h);
     let mut plan = Plan::new(w);
     let path = Some(colour::DARK_TAN);
     plan.paint(w / 2 - 3, 0, 6, w / 2 - 8, path);
