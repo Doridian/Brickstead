@@ -76,3 +76,16 @@ fn angles_turn_the_short_way() {
     assert!((angle_between(pi - 0.1, -pi + 0.1) - 0.2).abs() < 1e-6);
     assert!((angle_between(-pi + 0.1, pi - 0.1) + 0.2).abs() < 1e-6);
 }
+
+/// A server takes the first place it's told for where they are.
+#[test]
+fn where_we_are_is_not_said_before_the_server_has_put_us_there() {
+    let (end, server) = superbrick_common::protocol::in_process();
+    let mut session = Session::blank(Some(end));
+    let as_we_are = (Holding::Nothing, Posture::Standing);
+    let at = DVec3::Y * 2000.0;
+    session.go_on(at, (0.0, 0.0), as_we_are, |_| {}).unwrap();
+    while let Ok(Some(msg)) = server.try_recv() {
+        assert!(!matches!(msg, ClientMsg::Position(_)), "{msg:?}");
+    }
+}

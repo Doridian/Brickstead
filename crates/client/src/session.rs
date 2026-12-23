@@ -110,6 +110,8 @@ pub struct Session {
     /// hearts we have, and what's hurt us, till it's taken.
     rules: Rules,
     bag: Bag,
+    /// Whether that's been said.
+    has_bag: bool,
     halves: u8,
     harms: Vec<Harm>,
     crashes: Vec<Crash>,
@@ -277,6 +279,7 @@ impl Session {
             shove: None,
             rules: Rules::default(),
             bag: Bag::default(),
+            has_bag: false,
             halves: health::MOST,
             harms: Vec::new(),
             crashes: Vec::new(),
@@ -468,7 +471,11 @@ impl Session {
             self.end().send(ClientMsg::Pose(posture))?;
             self.posed = posture;
         }
+        // (Not before we've been put where we are: the server would have us
+        // here instead.)
+        let placed = self.terrain.is_some() && self.spawn.is_none();
         let report = match self.reported {
+            _ if !placed => false,
             _ if posed => true,
             None => true,
             Some((p, t)) => {
@@ -546,7 +553,7 @@ impl Session {
                 }
                 ServerMsg::Day(day) => self.day = Some((day, Instant::now())),
                 ServerMsg::Rules(rules) => self.rules = rules,
-                ServerMsg::Bag(bag) => self.bag = bag,
+                ServerMsg::Bag(bag) => (self.bag, self.has_bag) = (bag, true),
                 ServerMsg::Health(halves, harm) => {
                     self.halves = halves;
                     self.harms.extend(harm);
@@ -644,6 +651,11 @@ impl Session {
     /// What we carry.
     pub fn bag(&self) -> &Bag {
         &self.bag
+    }
+
+    /// The same, once the server's said.
+    pub fn bag_told(&self) -> Option<&Bag> {
+        self.has_bag.then_some(&self.bag)
     }
 
     /// Take out what a piece takes, before the server says so.

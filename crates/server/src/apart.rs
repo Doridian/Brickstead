@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use glam::{DVec3, I64Vec3};
-use superbrick_common::cable;
+use superbrick_common::cable::{self, Mooring};
 use superbrick_common::connect;
 use superbrick_common::kinetic::KineticKind;
 use superbrick_common::lattice::WorldBox;
@@ -314,6 +314,11 @@ impl Server {
             .filter(|k| exits.contains(&k.a()) && exits.contains(&k.b()))
             .copied()
             .collect();
+        // (Tied up, a boat's part stays so.)
+        let ropes: Vec<Mooring> = (c.ropes.iter())
+            .filter(|m| exits.contains(&m.rope.b()))
+            .copied()
+            .collect();
         let fills: HashMap<I64Vec3, f32> = (bricks.iter())
             .filter_map(|b| Some((b.pos, *c.fills.get(&b.pos)?)))
             .collect();
@@ -321,6 +326,10 @@ impl Server {
         let k = self.add_construct(bricks, cables, fills, None);
         let new = &mut self.constructs[k];
         new.crumb = crumb.then_some(self.ticks + CLEARED);
+        if !ropes.is_empty() {
+            self.moor(k, ropes);
+        }
+        let new = &self.constructs[k];
         let there = at + rot * (new.centre - c.centre).as_dvec3();
         self.physics.go_on(new.body, there, rot, motion);
         let msg = self.physics.motion(new.id, new.body, new.centre);

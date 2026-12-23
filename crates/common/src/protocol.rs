@@ -4,12 +4,15 @@
 //! [`to_wire`]/[`from_wire`] (`bitcode`); in-process they travel as values
 //! over channels.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 
 use glam::{DVec3, I64Vec3, IVec3};
 
 use crate::cable::Cable;
-use crate::lattice::SectionPos;
+use crate::colour::COLOURS;
+use crate::lattice::{self, SectionPos};
 use crate::layer::Layer;
 use crate::orientation::Orientation;
 use crate::section::BrickFlags;
@@ -358,8 +361,8 @@ impl WireBrick {
         }
     }
 
-    /// The brick, if its shape and orientation exist. Bricks from the
-    /// network are never natural.
+    /// The brick, if its shape, colour, orientation and place exist. Bricks
+    /// from the network are never natural.
     pub fn brick(&self, reg: &ShapeRegistry) -> Option<Brick> {
         let shape = reg.get(ShapeId(self.shape))?;
         // A shape with colours of its own is always in its base colour.
@@ -367,6 +370,9 @@ impl WireBrick {
             .paint
             .as_ref()
             .map_or(Colour(self.colour), |p| p.base());
+        if colour.0 as usize >= COLOURS.len() || !lattice::exists(self.position()) {
+            return None;
+        }
         Some(Brick {
             kind: BrickKind {
                 shape: ShapeId(self.shape),
@@ -739,8 +745,72 @@ pub fn take_frames<M: bitcode::DecodeOwned>(buf: &mut Vec<u8>) -> Vec<Result<M, 
 
 /// One end of a connection.
 pub struct Endpoint<Send, Recv> {
-    tx: Sender<Send>,
-    rx: Receiver<Recv>,
+    tx: Tx<Send>,
+    rx: Rx<Recv>,
+}
+
+/// The sending half of an [`Endpoint`], which knows how many messages the
+/// other end has yet to take: whoever's sent more than they can keep up with
+/// can be waited for.
+pub struct Tx<T> {
+    tx: Sender<T>,
+    waiting: Arc<AtomicUsize>,
+}
+
+/// The receiving half.
+pub struct Rx<T> {
+    rx: Receiver<T>,
+    waiting: Arc<AtomicUsize>,
+}
+
+fn pipe<T>() -> (Tx<T>, Rx<T>) {
+    let (tx, rx) = channel();
+    let waiting = Arc::new(AtomicUsize::new(0));
+    let there = waiting.clone();
+    let rx = Rx { rx, waiting: there };
+    (Tx { tx, waiting }, rx)
+}
+
+impl<T> Clone for Tx<T> {
+    fn clone(&self) -> Self {
+        Self {
+            tx: self.tx.clone(),
+            waiting: self.waiting.clone(),
+        }
+    }
+}
+
+impl<T> Tx<T> {
+    pub fn send(&self, msg: T) -> Result<(), Disconnected> {
+        self.waiting.fetch_add(1, Ordering::Relaxed);
+        self.tx.send(msg).map_err(|_| Disconnected)
+    }
+
+    /// How many messages haven't been taken yet.
+    pub fn waiting(&self) -> usize {
+        self.waiting.load(Ordering::Relaxed)
+    }
+}
+
+impl<T> Rx<T> {
+    /// Wait for the next message.
+    pub fn recv(&self) -> Result<T, Disconnected> {
+        let msg = self.rx.recv().map_err(|_| Disconnected)?;
+        self.waiting.fetch_sub(1, Ordering::Relaxed);
+        Ok(msg)
+    }
+
+    /// The next message, if one is waiting.
+    pub fn try_recv(&self) -> Result<Option<T>, Disconnected> {
+        match self.rx.try_recv() {
+            Ok(m) => {
+                self.waiting.fetch_sub(1, Ordering::Relaxed);
+                Ok(Some(m))
+            }
+            Err(TryRecvError::Empty) => Ok(None),
+            Err(TryRecvError::Disconnected) => Err(Disconnected),
+        }
+    }
 }
 
 /// The connection is gone.
@@ -757,26 +827,27 @@ impl std::error::Error for Disconnected {}
 
 impl<S, R> Endpoint<S, R> {
     pub fn send(&self, msg: S) -> Result<(), Disconnected> {
-        self.tx.send(msg).map_err(|_| Disconnected)
+        self.tx.send(msg)
+    }
+
+    /// How many messages sent the other end hasn't taken yet.
+    pub fn unsent(&self) -> usize {
+        self.tx.waiting()
     }
 
     /// Wait for the next message.
     pub fn recv(&self) -> Result<R, Disconnected> {
-        self.rx.recv().map_err(|_| Disconnected)
+        self.rx.recv()
     }
 
     /// The sending and receiving halves, to use from different threads.
-    pub fn into_parts(self) -> (Sender<S>, Receiver<R>) {
+    pub fn into_parts(self) -> (Tx<S>, Rx<R>) {
         (self.tx, self.rx)
     }
 
     /// The next message, if one is waiting.
     pub fn try_recv(&self) -> Result<Option<R>, Disconnected> {
-        match self.rx.try_recv() {
-            Ok(m) => Ok(Some(m)),
-            Err(TryRecvError::Empty) => Ok(None),
-            Err(TryRecvError::Disconnected) => Err(Disconnected),
-        }
+        self.rx.try_recv()
     }
 }
 
@@ -785,8 +856,8 @@ pub type ServerEnd = Endpoint<ServerMsg, ClientMsg>;
 
 /// A connected pair for a server running in the same process.
 pub fn in_process() -> (ClientEnd, ServerEnd) {
-    let (ctx, srx) = channel();
-    let (stx, crx) = channel();
+    let (ctx, srx) = pipe();
+    let (stx, crx) = pipe();
     (Endpoint { tx: ctx, rx: crx }, Endpoint { tx: stx, rx: srx })
 }
 
@@ -940,6 +1011,19 @@ mod tests {
         assert_eq!(WireBrick::new(&b), ok);
         assert!(WireBrick { orient: 24, ..ok }.brick(&reg).is_none());
         assert!(WireBrick { shape: 60000, ..ok }.brick(&reg).is_none());
+        assert!(
+            WireBrick {
+                colour: 60000,
+                ..ok
+            }
+            .brick(&reg)
+            .is_none()
+        );
+        let nowhere = WireBrick {
+            pos: [0, i64::MIN, 0],
+            ..ok
+        };
+        assert!(nowhere.brick(&reg).is_none());
     }
 
     #[test]
@@ -950,6 +1034,18 @@ mod tests {
         };
         let n = to_wire(&m).len();
         assert!(n <= 16, "{n} bytes");
+    }
+
+    #[test]
+    fn an_end_knows_how_far_behind_the_other_is() {
+        let (client, server) = in_process();
+        for _ in 0..3 {
+            client.send(ClientMsg::Rise).unwrap();
+        }
+        server.recv().unwrap();
+        assert_eq!((client.unsent(), server.unsent()), (2, 0));
+        while server.try_recv().unwrap().is_some() {}
+        assert_eq!(client.unsent(), 0);
     }
 
     #[test]

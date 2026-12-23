@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
+use std::time::{Duration, Instant};
 
 use glam::{DVec3, I64Vec3, IVec2, IVec3};
 use superbrick_common::auth::Player;
@@ -18,6 +19,16 @@ use crate::saving::Seen;
 use crate::streaming::retarget;
 use crate::survival::AtWork;
 use crate::{CHAT_TICKS, LEAST_RADIUS, SPAWN_HEIGHT, STREAM_HEIGHT, STREAM_RADIUS, Server};
+
+/// Of one player over the network, so many messages are heard in a tick at
+/// most, and for so long: a game says a few a frame.
+const MOST_HEARD: usize = 1000;
+const HEARING: Duration = Duration::from_millis(8);
+/// Whoever's fallen behind by so many messages is sent no more of the land
+/// till they've caught up, and by so many isn't there any more. (They come
+/// out of memory, and somebody might never take them.)
+pub(crate) const BEHIND: usize = 4096;
+const FAR_BEHIND: usize = 100_000;
 
 pub(crate) struct Client {
     pub end: ServerEnd,
@@ -66,6 +77,10 @@ impl Client {
     pub(crate) fn send(&mut self, msg: ServerMsg) {
         if self.end.send(msg).is_err() {
             self.gone = true;
+        }
+        if self.proven.is_some() && !self.gone && self.end.unsent() > FAR_BEHIND {
+            log::info!("{} takes nothing any more: hung up", self.name);
+            (self.gone, self.kicked) = (true, true);
         }
     }
 
@@ -178,7 +193,45 @@ impl Server {
             .unwrap_or_else(|| self.spawn())
     }
 
+    /// Hear what client `i` has said since: all of it, but of one over the
+    /// network no more than there's time for, or nobody else would get any.
+    /// The rest waits for the next tick.
+    pub(crate) fn hear(&mut self, i: usize) {
+        // (Theirs alone are timed: a browser's own world has no such clock.)
+        let since = (self.clients[i].proven.is_some()).then(Instant::now);
+        let mut heard = 0;
+        while !self.clients[i].kicked {
+            if since.is_some_and(|t| heard >= MOST_HEARD || t.elapsed() > HEARING) {
+                break;
+            }
+            heard += 1;
+            match self.clients[i].end.try_recv() {
+                Ok(Some(msg)) => self.handle(i, msg),
+                Ok(None) => break,
+                Err(protocol::Disconnected) => {
+                    self.clients[i].gone = true;
+                    let name = self.clients[i].name.clone();
+                    log::info!("{name} left");
+                    if self.clients[i].player.is_some() {
+                        self.chat(format!("{name} left"));
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
     pub(crate) fn handle(&mut self, i: usize, msg: ClientMsg) {
+        let acts = matches!(
+            msg,
+            ClientMsg::Settle { .. }
+                | ClientMsg::Untie { .. }
+                | ClientMsg::Push { .. }
+                | ClientMsg::Greet { .. }
+        );
+        if acts && !self.alive(i) {
+            return;
+        }
         let c = &self.clients[i];
         match &msg {
             // Over the network, once: it's answered with all there is.
@@ -349,6 +402,9 @@ impl Server {
         );
         let again = self.clients[i].player.replace(player).is_some();
         let (seed, day) = (self.seed, self.days());
+        if let Some(s) = seen {
+            self.clients[i].yaw = s.yaw;
+        }
         let spawn = seen.map_or_else(|| self.free_spawn(i), |s| DVec3::from_array(s.pos));
         self.clients[i].send(ServerMsg::Welcome {
             seed,
@@ -359,6 +415,10 @@ impl Server {
             day,
         });
         self.clients[i].send(ServerMsg::Rules(self.rules));
+        if self.rules.survival() {
+            // They're there whatever they say next.
+            self.moved(i, spawn);
+        }
         self.tell_life(i);
         let weather = self.weather();
         self.clients[i].send(weather);

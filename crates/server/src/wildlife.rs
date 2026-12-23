@@ -37,8 +37,10 @@ impl Server {
                     let feet = pos - DVec3::Y * c.posture.eye();
                     let mut w = fauna::Fauna::watcher(c.id, player, feet, c.yaw as f64);
                     let rides = |k: &Construct| k.ride.as_ref().is_some_and(|r| r.client == c.id);
-                    w.afoot = self.kept.get(&player).is_none_or(|k| k.walking)
-                        && !self.constructs.iter().any(rides);
+                    // (In survival nobody flies, whatever they say.)
+                    let walks = self.kept.get(&player).is_none_or(|k| k.walking);
+                    w.afoot =
+                        (walks || self.rules.survival()) && !self.constructs.iter().any(rides);
                     w.posture = c.posture;
                     self.fauna.see(w, dt, self.ticks);
                 }

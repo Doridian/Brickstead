@@ -13,7 +13,7 @@ use std::sync::Arc;
 use glam::{DVec3, I64Vec3};
 use superbrick_common::lattice::{SECTION_SIZE, SectionPos};
 use superbrick_common::layer::Slab;
-use superbrick_common::protocol::{self, Kept, PlayerId};
+use superbrick_common::protocol::{Kept, PlayerId};
 use superbrick_common::quick::{Map, Set};
 use superbrick_common::rules::Rules;
 use superbrick_common::shape::ShapeRegistry;
@@ -351,21 +351,7 @@ impl Server {
         // Messages first, so streaming below already sees this tick's edits
         // and no client gets both new data and the edit that made it.
         for i in 0..self.clients.len() {
-            while !self.clients[i].kicked {
-                match self.clients[i].end.try_recv() {
-                    Ok(Some(msg)) => self.handle(i, msg),
-                    Ok(None) => break,
-                    Err(protocol::Disconnected) => {
-                        self.clients[i].gone = true;
-                        let name = self.clients[i].name.clone();
-                        log::info!("{name} left");
-                        if self.clients[i].player.is_some() {
-                            self.chat(format!("{name} left"));
-                        }
-                        break;
-                    }
-                }
-            }
+            self.hear(i);
         }
         self.times.done("messages");
         for i in 0..self.clients.len() {

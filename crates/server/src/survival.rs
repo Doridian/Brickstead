@@ -9,7 +9,7 @@ use std::collections::{HashMap, VecDeque};
 
 use glam::{DVec3, I64Vec3};
 use superbrick_common::colour::DARK_GREY;
-use superbrick_common::lattice::{MAX_BRICK_EXTENT, split};
+use superbrick_common::lattice::{MAX_BRICK_EXTENT, exists, split};
 use superbrick_common::protocol::{EditOp, PlayerId, REACH, ServerMsg, WireBrick};
 use superbrick_common::rules::Death;
 use superbrick_common::shape::{BrickKind, ShapeId};
@@ -31,9 +31,17 @@ const JUST_BUILT: usize = 64;
 /// Where someone says they are and where they are by now, apart (units).
 const MOVED_ON: f64 = 250.0;
 /// Faster than this (units a second), nobody gets along or up on foot, on a
-/// rope or gliding; and this much more is let pass. Falling isn't minded.
+/// rope or gliding. Falling isn't minded.
 const FASTEST: f64 = 7000.0;
-const LEEWAY: f64 = 500.0;
+/// So far (units) they may be ahead of that, in all and not with every
+/// message: what's said while the network stalls comes at once.
+const AHEAD: f64 = 2.0 * FASTEST;
+/// However long (seconds) they've said nothing, they've come no further than
+/// in this: standing still isn't said.
+const SILENT: f64 = 3.0;
+/// Whoever drives is no further than this (units) from what they drive: they
+/// see where it was a moment ago.
+const ABOARD: f64 = 3000.0;
 /// Ticks after getting up (or joining) in which nothing hurts.
 const SAFE: u64 = 3 * TICK_HZ as u64;
 /// A dropped bag is only its owner's for so long, in ticks; and is taken up
@@ -90,13 +98,16 @@ impl Lives {
         let Some(saved) = saved else {
             return Self::default();
         };
-        let life = |(id, bag, halves, bed)| {
+        let life = |(id, mut bag, halves, bed): (_, Bag, _, _)| {
+            bag.sort();
             let health = Health::of(halves);
             (id, Life { bag, health, bed })
         };
+        let mut dropped = saved.dropped;
+        dropped.iter_mut().for_each(|d| d.bag.sort());
         Self {
             all: saved.lives.into_iter().map(life).collect(),
-            dropped: saved.dropped,
+            dropped,
             unsaved: false,
         }
     }
@@ -131,6 +142,8 @@ pub(crate) struct AtWork {
     full_told: Option<u64>,
     /// Where they last were, and when.
     pub was: Option<(DVec3, u64)>,
+    /// How far they were ahead of the fastest one can be, then.
+    ahead: f64,
     /// How fast they went by that (units a second), and when something
     /// last ran into them.
     pub speed: DVec3,
@@ -159,7 +172,7 @@ impl Server {
     /// Whether client `i` can get at what's at `at` with their hands.
     pub(crate) fn may_use(&self, i: usize, at: I64Vec3) -> bool {
         let far = REACH + MAX_BRICK_EXTENT as f64;
-        !self.rules.survival() || (self.alive(i) && self.near(i, at, far))
+        exists(at) && (!self.rules.survival() || (self.alive(i) && self.near(i, at, far)))
     }
 
     /// Client `i` asks for an edit: in survival it may have to wait till
@@ -184,6 +197,13 @@ impl Server {
         let c = &mut self.clients[i];
         c.send(ServerMsg::Rejected { seq });
         c.at_work.bag_unsent = true;
+    }
+
+    /// The edits of client `i` that wait won't be made.
+    fn refuse_late(&mut self, i: usize) {
+        for (_, seq, _) in std::mem::take(&mut self.clients[i].at_work.late) {
+            self.refuse(i, seq);
+        }
     }
 
     /// The brick `w` names, if it's there.
@@ -305,6 +325,19 @@ impl Server {
         }
     }
 
+    /// It's creative from now on: nothing waits any more, and nobody's dead.
+    pub(crate) fn end_survival(&mut self) {
+        for i in 0..self.clients.len() {
+            self.refuse_late(i);
+            if !self.alive(i)
+                && let Some(life) = self.life(i)
+            {
+                life.health = Health::default();
+                self.lives.unsaved = true;
+            }
+        }
+    }
+
     /// Tell client `i`, who's just come, how they are and what they have.
     pub(crate) fn tell_life(&mut self, i: usize) {
         let now = self.ticks;
@@ -318,6 +351,7 @@ impl Server {
         let c = &mut self.clients[i];
         c.at_work = AtWork {
             safe_until: now + SAFE,
+            was: c.pos.map(|at| (at, now)),
             ..Default::default()
         };
         c.send(ServerMsg::Bag(bag));
@@ -370,8 +404,9 @@ impl Server {
     }
 
     fn die(&mut self, i: usize, harm: Harm) {
+        self.clients[i].at_work.mining = None;
+        self.refuse_late(i);
         let c = &mut self.clients[i];
-        (c.at_work.mining, c.at_work.late) = (None, Vec::new());
         let (id, eye) = (c.id, c.pos);
         let (posture, player) = (c.posture, c.player);
         let line = harm.told(&c.name);
@@ -453,7 +488,7 @@ impl Server {
     /// not they're put back there. (It's there against the plainest of
     /// cheats: walls and the way up aren't looked at.)
     pub(crate) fn could_be(&mut self, i: usize, p: DVec3) -> bool {
-        if !p.is_finite() {
+        if !p.is_finite() || !exists(p.as_i64vec3()) {
             return false;
         }
         if !self.rules.survival() {
@@ -461,21 +496,32 @@ impl Server {
         }
         if !self.alive(i) {
             // (Where they died is what they see till they get up.)
-            return self.clients[i].pos.is_none();
+            return false;
         }
         let now = self.ticks;
         let id = self.clients[i].id;
-        let rides =
-            (self.constructs.iter()).any(|k| k.ride.as_ref().is_some_and(|r| r.client == id));
-        let c = &mut self.clients[i];
-        if let (Some((was, then)), false) = (c.at_work.was, rides) {
-            let most = FASTEST * (now - then) as f64 / TICK_HZ as f64 + LEEWAY;
+        let ridden =
+            (self.constructs.iter()).find(|k| k.ride.as_ref().is_some_and(|r| r.client == id));
+        if let Some(body) = ridden.map(|k| k.body) {
+            if self.distance_to(body, p) > ABOARD {
+                let at = self.physics.pose(body).0;
+                self.clients[i].at_work.was = Some((at, now));
+                return false;
+            }
+        } else if let Some((was, then)) = self.clients[i].at_work.was {
+            let c = &mut self.clients[i];
+            let secs = (now - then) as f64 / TICK_HZ as f64;
+            let could = FASTEST * secs.min(SILENT);
             let by = p - was;
-            if by.with_y(0.0).length() > most || by.y > most {
+            let went = by.with_y(0.0).length().max(by.y);
+            let ahead = (c.at_work.ahead + went - could).max(0.0);
+            if ahead > AHEAD {
                 c.send(ServerMsg::Place(was));
                 return false;
             }
+            c.at_work.ahead = ahead;
         }
+        let c = &mut self.clients[i];
         if let Some((was, then)) = c.at_work.was
             && now > then
         {

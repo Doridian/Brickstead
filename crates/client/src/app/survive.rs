@@ -69,8 +69,8 @@ pub(super) struct Survive {
     quiet: f32,
     /// The part last asked to be made.
     asked: Option<ShapeId>,
-    /// What was carried when last looked at.
-    bag: Bag,
+    /// What was carried when last looked at, if it has been.
+    bag: Option<Bag>,
 }
 
 impl Default for Survive {
@@ -86,7 +86,7 @@ impl Default for Survive {
             died_of: None,
             quiet: 0.0,
             asked: None,
-            bag: Bag::default(),
+            bag: None,
         }
     }
 }
@@ -140,6 +140,8 @@ impl App {
         }
         let harms = self.session.take_harms();
         if !survival {
+            // (Should it come back, the server knows of nothing just built.)
+            self.survive.built.clear();
             return;
         }
         let s = &mut self.survive;
@@ -206,14 +208,17 @@ impl App {
     /// A colour there wasn't any of goes to a slot that's no use as it is,
     /// so that what's just been mined is there to build with.
     fn sort_bag(&mut self) {
-        let bag = self.session.bag();
-        if *bag == self.survive.bag {
+        let Some(bag) = self.session.bag_told() else {
+            return;
+        };
+        if self.survive.bag.as_ref() == Some(bag) {
             return;
         }
-        if let Some(t) = self.session.terrain() {
+        // (What they come with isn't new: their hotbar's as they left it.)
+        if let (Some(t), Some(was)) = (self.session.terrain(), &self.survive.bag) {
             let reg = t.registry();
             for &c in bag.stuff.keys() {
-                if !self.survive.bag.stuff.contains_key(&c) {
+                if !was.stuff.contains_key(&c) {
                     self.builder.offer(c, |shape, colour| {
                         let own = matches!(reg.get(shape).map(cost), Some(Cost::Own(_)));
                         let colour = Colour(colour);
@@ -222,7 +227,7 @@ impl App {
                 }
             }
         }
-        self.survive.bag = bag.clone();
+        self.survive.bag = Some(bag.clone());
     }
 
     /// Whether there's what it takes for `op`; if not, that's said.
@@ -455,7 +460,8 @@ impl App {
     /// Where bags lie about that can be seen.
     pub(super) fn bags_lying(&self) -> impl Iterator<Item = DVec3> + '_ {
         let near = |at: &DVec3| at.distance(self.camera.pos) < BAGS_SEEN;
-        self.session.dropped().iter().copied().filter(near)
+        let all = self.session.dropped().iter().copied().filter(near);
+        all.filter(|_| self.session.survival())
     }
 
     /// What survival adds to the screen: nothing in a creative world.

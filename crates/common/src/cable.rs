@@ -408,11 +408,19 @@ impl Cable {
         SectionPos::containing(self.a())
     }
 
+    /// Whether its ends are somewhere there can be anything.
+    pub fn exists(&self) -> bool {
+        crate::lattice::exists(self.a()) && crate::lattice::exists(self.b())
+    }
+
     /// Whether it could be strung at all: the kind and directions known,
     /// and neither too short nor too long.
     /// A belt runs between pulleys turning about parallel axes, in the
     /// plane across them.
     pub fn valid(&self) -> bool {
+        if !self.exists() || self.colour as usize >= crate::colour::COLOURS.len() {
+            return false;
+        }
         let len = (self.b() - self.a()).as_dvec3().length();
         let belt_lines_up = || {
             let axis = self.dir_a().vec().abs();

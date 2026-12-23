@@ -297,3 +297,57 @@ fn how_long_a_big_crash_takes() {
     slow.sort_by(|a, b| b.total_cmp(a));
     println!("{:.1?} ms; {} parts", &slow[..5], server.constructs.len());
 }
+
+/// What a seat is noted to have lain on (or grown on) is no part of which
+/// seat it is.
+#[test]
+fn whoever_drives_from_a_seat_that_lay_on_the_ground_stays_in_it_too() {
+    let (mut server, a, cars) = standing(Rules::new(Mode::Creative));
+    for b in server.constructs.iter_mut().flat_map(|c| &mut c.bricks) {
+        b.flags = BrickFlags::RESTING;
+    }
+    let id = aboard(&mut server, &a, &cars);
+    send_off(&mut server, id, 1000.0, glam::Vec3::ZERO);
+    for _ in 0..90 {
+        server.tick();
+    }
+    assert!(index(&server, id).is_none(), "it broke");
+    assert!(server.constructs.iter().any(|c| c.ride.is_some()));
+}
+
+/// A boat that breaks up at its jetty doesn't all drift off.
+#[test]
+fn ropes_hold_on_to_the_part_they_are_tied_to() {
+    let (mut server, a, cars) = standing(Rules::new(Mode::Creative));
+    let id = cars.iter().find(|c| c.0 == "buggy").unwrap().1;
+    let k = index(&server, id).unwrap();
+    let stud = |b: &Brick| cable::exits_of(&server.reg, b, cable::CableKind::Rope);
+    let (at, dir) = (server.constructs[k].bricks.iter())
+        .find_map(|b| stud(b)?.first().copied())
+        .unwrap();
+    let rope = Cable::new(
+        (at + I64Vec3::Y * 100, Dir::ALL[0]),
+        (at, dir),
+        cable::CableKind::Rope,
+        superbrick_common::colour::TAN,
+    );
+    let ropes = vec![cable::Mooring {
+        rope,
+        length: 5000.0,
+    }];
+    server.moor(k, ropes.clone());
+    send_off(&mut server, id, 1000.0, glam::Vec3::ZERO);
+    for _ in 0..120 {
+        server.tick();
+    }
+    assert!(index(&server, id).is_none(), "it broke");
+    let tied: Vec<_> = (server.constructs.iter())
+        .filter(|c| !c.ropes.is_empty())
+        .collect();
+    assert_eq!(tied.len(), 1);
+    assert_eq!(tied[0].ropes, ropes);
+    let has = |b: &Brick| cable::all_exits(&server.reg, b).iter().any(|e| e.0 == at);
+    assert!(tied[0].bricks.iter().any(has));
+    let told = |m: &ServerMsg| matches!(m, ServerMsg::Moored { id, .. } if *id == tied[0].id);
+    assert!(drain(&a).iter().any(told));
+}

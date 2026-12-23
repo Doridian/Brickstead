@@ -7,7 +7,7 @@ use glam::{DVec2, DVec3, I64Vec3, IVec3};
 use superbrick_common::cable::{self, Cable};
 use superbrick_common::lattice::*;
 use superbrick_common::orientation::{Dir, Orientation};
-use superbrick_common::protocol::*;
+use superbrick_common::protocol::{self, *};
 use superbrick_common::region::*;
 use superbrick_common::section::BrickFlags;
 use superbrick_common::shape::ShapeRegistry;
@@ -34,6 +34,7 @@ mod showroom;
 mod streaming;
 mod survival;
 mod turning;
+mod untrusted;
 
 fn drain(end: &ClientEnd) -> Vec<ServerMsg> {
     std::iter::from_fn(|| end.try_recv().unwrap()).collect()
@@ -46,6 +47,14 @@ pub(crate) fn join(server: &mut Server, at: DVec3) -> ClientEnd {
 }
 
 fn join_as(server: &mut Server, at: DVec3, player: PlayerId) -> ClientEnd {
+    // (In survival they're where they were, and not wherever they say.)
+    if server.rules.survival() {
+        let seen = Seen {
+            pos: at.to_array(),
+            yaw: 0.0,
+        };
+        server.seen.entry(player).or_insert(seen);
+    }
     let client = server.connect();
     client
         .send(ClientMsg::Hello {

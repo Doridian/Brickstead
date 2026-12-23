@@ -7,11 +7,15 @@ use superbrick_common::layer::{Layer, Slab};
 use superbrick_common::protocol::{self, SectionData, ServerMsg};
 use superbrick_worldgen::GEN_VERSION;
 
-use crate::players::Client;
+use crate::players::{BEHIND, Client};
 use crate::{SECTIONS_PER_TICK, SURVEYED_AHEAD, Server};
 
 impl Server {
     pub(crate) fn stream(&mut self, i: usize) {
+        let c = &self.clients[i];
+        if c.proven.is_some() && c.end.unsent() > BEHIND {
+            return;
+        }
         let mut budget = SECTIONS_PER_TICK;
         // The nearest ones' heights are found first, many at once.
         let next: Vec<Slab> = (self.clients[i].pending.iter().rev())

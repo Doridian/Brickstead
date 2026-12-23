@@ -396,3 +396,36 @@ fn what_was_falling_when_saved_falls_on_after_loading() {
     assert!(server.physics.asleep(body), "and lies still");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// Whatever way it goes: mined, torn off by a storm or knocked out.
+#[test]
+fn what_rested_on_something_that_is_gone_falls() {
+    let mut server = Server::new(1, None);
+    let spawn = server.spawn();
+    let _a = join(&mut server, spawn);
+    let p = spawn.as_i64vec3().div_euclid(I64Vec3::new(10, 4, 10)) * I64Vec3::new(10, 4, 10);
+    let under = [p.x + 200, p.y + 400, p.z];
+    let held = put(
+        &mut server,
+        "brick_2x4",
+        superbrick_common::colour::RED,
+        under,
+    );
+    let on = Brick {
+        pos: held.pos + I64Vec3::Y * 12,
+        ..held
+    };
+    let k = server.add_construct(vec![on], Vec::new(), HashMap::new(), None);
+    let body = server.constructs[k].body;
+    for _ in 0..300 {
+        server.tick();
+    }
+    let y = server.physics.pose(body).0.y;
+    assert!(y > held.pos.y as f64 && server.physics.asleep(body));
+    server.lift_out(vec![held], None);
+    for _ in 0..60 {
+        server.tick();
+    }
+    let fell = y - server.physics.pose(body).0.y;
+    assert!(fell > 100.0, "{fell}");
+}

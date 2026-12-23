@@ -87,6 +87,9 @@ impl Server {
                 return Some(self.touched(section));
             }
             EditOp::Uncable(c) => {
+                if !c.exists() {
+                    return None;
+                }
                 self.load(c.section());
                 let section = self.world.remove_cable(&c)?;
                 return Some(self.touched(section));

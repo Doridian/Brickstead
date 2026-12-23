@@ -105,6 +105,14 @@ pub fn cost(shape: &BrickShape) -> Cost {
     }
 }
 
+/// The name a part goes by in a bag: a switch is one, on or off.
+fn kept_as(name: &str) -> &str {
+    match name {
+        "switch_on" => "switch_off",
+        _ => name,
+    }
+}
+
 /// What's got from mining a piece's colour: ore gives what's in it, and
 /// the rest itself.
 fn mined(c: Colour, amount: u32) -> Vec<(Colour, u32)> {
@@ -161,7 +169,7 @@ impl Bag {
             Cost::Recipe(_) | Cost::Found => {
                 all = bulk(shape) <= room;
                 if all {
-                    *self.parts.entry(shape.name.clone()).or_default() += 1;
+                    *self.parts.entry(kept_as(&shape.name).into()).or_default() += 1;
                 }
             }
         }
@@ -174,10 +182,11 @@ impl Bag {
         let Some(shape) = reg.get(kind.shape) else {
             return false;
         };
-        if let Some(n) = self.parts.get_mut(&shape.name) {
+        let name = kept_as(&shape.name);
+        if let Some(n) = self.parts.get_mut(name) {
             *n -= 1;
             if *n == 0 {
-                self.parts.remove(&shape.name);
+                self.parts.remove(name);
             }
             return true;
         }
@@ -210,14 +219,22 @@ impl Bag {
         }
         let made = self.spend(reg, kind);
         if made {
-            self.parts.insert(shape.name.clone(), 1);
+            self.parts.insert(kept_as(&shape.name).into(), 1);
         }
         made
     }
 
     /// Whether there's such a part in it, ready made.
     pub fn holds(&self, name: &str) -> bool {
-        self.parts.contains_key(name)
+        self.parts.contains_key(kept_as(name))
+    }
+
+    /// Call the parts in a bag that was saved what they go by.
+    pub fn sort(&mut self) {
+        for (name, n) in std::mem::take(&mut self.parts) {
+            let of = self.parts.entry(kept_as(&name).into()).or_default();
+            *of = of.saturating_add(n);
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -262,7 +279,7 @@ impl Bag {
                 .unwrap_or(0),
             Cost::Found => 0,
         };
-        let ready = self.parts.get(&shape.name).copied().unwrap_or(0);
+        let ready = self.parts.get(kept_as(&shape.name)).copied().unwrap_or(0);
         made.saturating_add(ready)
     }
 }
@@ -317,7 +334,11 @@ mod tests {
                 if matches!(cost(shape), Cost::Own(_)) {
                     assert!(bag.full(&reg) <= before, "{}", shape.name);
                 } else {
-                    assert!(spent > 0 && bag.parts[&shape.name] == 1, "{}", shape.name);
+                    assert!(
+                        spent > 0 && bag.parts[kept_as(&shape.name)] == 1,
+                        "{}",
+                        shape.name
+                    );
                     assert!(bag.spend(&reg, kind), "{}", shape.name);
                     assert!(bag.parts.is_empty());
                 }
@@ -334,6 +355,23 @@ mod tests {
         bag.gather(&reg, kind(&reg, "brick_2x4", IRON_ORE));
         assert_eq!((bag.has(METAL), bag.has(COPPER)), (16, 8));
         assert_eq!(bag.enough_for(&reg, motor), 1);
+    }
+
+    #[test]
+    fn a_switch_taken_down_while_on_is_one_like_any_other() {
+        let reg = ShapeRegistry::builtin();
+        let (on, off) = (
+            kind(&reg, "switch_on", YELLOW),
+            kind(&reg, "switch_off", YELLOW),
+        );
+        let mut bag = Bag::default();
+        bag.gather(&reg, on);
+        assert_eq!(bag.enough_for(&reg, off), 1);
+        assert!(bag.spend(&reg, off) && bag.is_empty());
+        bag.parts
+            .extend([("switch_on".into(), 2), ("switch_off".into(), 1)]);
+        bag.sort();
+        assert_eq!(bag.enough_for(&reg, off), 3);
     }
 
     #[test]

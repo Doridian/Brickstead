@@ -40,15 +40,25 @@ const HANDSHAKES_EACH: usize = 8;
 
 /// Largest message taken from a player, in bytes.
 const MAX_FROM_PLAYER: usize = 1 << 16;
+/// Most messages of a player's that wait to be heard.
+const MOST_WAITING: usize = 2000;
+/// Messages handed to the network that aren't sent yet: the rest stay where
+/// they can be counted (`Tx::waiting`).
+const ON_THE_WAY: usize = 64;
+/// Whoever hasn't taken a message after so long never will.
+const TAKES: Duration = Duration::from_secs(60);
 
 /// Copy messages between `end` and a stream pair: what arrives on `recv`
 /// is sent into `end`, what `end` receives is written to `send`. Returns
-/// once either side is done. Messages over `max` bytes aren't taken.
+/// once either side is done. Messages over `max` bytes aren't taken, and
+/// none while `waiting` of them wait to be heard: the sender's own
+/// computer keeps the rest.
 async fn pump<In, Out>(
     end: Endpoint<In, Out>,
     mut send: SendStream,
     mut recv: RecvStream,
     max: usize,
+    waiting: usize,
 ) where
     In: bitcode::DecodeOwned + Send + 'static,
     Out: bitcode::Encode + Send + 'static,
@@ -57,12 +67,12 @@ async fn pump<In, Out>(
     // The endpoint's receiver blocks, so a plain thread forwards it to the
     // async writer. (Not Tokio's blocking pool: a runtime waits for those
     // on shutdown, and this one only ends when the game side hangs up.)
-    let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel::<Out>();
+    let (out_tx, mut out_rx) = tokio::sync::mpsc::channel::<Out>(ON_THE_WAY);
     std::thread::Builder::new()
         .name("net-forward".into())
         .spawn(move || {
             while let Ok(msg) = rx.recv() {
-                if out_tx.send(msg).is_err() {
+                if out_tx.blocking_send(msg).is_err() {
                     return;
                 }
             }
@@ -70,7 +80,9 @@ async fn pump<In, Out>(
         .expect("failed to spawn forwarding thread");
     let writer = async move {
         while let Some(msg) = out_rx.recv().await {
-            if send.write_all(&protocol::frame(&msg)).await.is_err() {
+            let frame = protocol::frame(&msg);
+            let sent = tokio::time::timeout(TAKES, send.write_all(&frame)).await;
+            if !matches!(sent, Ok(Ok(()))) {
                 return;
             }
         }
@@ -78,6 +90,9 @@ async fn pump<In, Out>(
     };
     let reader = async move {
         loop {
+            while tx.waiting() >= waiting {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
             let msg: In = match read_frame(&mut recv, max).await {
                 Ok(Some(body)) => match protocol::from_wire(&body) {
                     Ok(msg) => msg,
@@ -308,7 +323,7 @@ async fn serve(
     let Some((connection, end, send, recv)) = met else {
         return Ok(());
     };
-    pump(end, send, recv, MAX_FROM_PLAYER).await;
+    pump(end, send, recv, MAX_FROM_PLAYER, MOST_WAITING).await;
     drop(connection);
     log::info!("{ip} disconnected");
     Ok(())
@@ -520,7 +535,7 @@ pub async fn connect(target: &Target, login: &Login) -> anyhow::Result<Joined> {
     }
     let (end, net) = protocol::in_process();
     let task = tokio::spawn(async move {
-        pump(net, send, recv, protocol::MAX_FRAME).await;
+        pump(net, send, recv, protocol::MAX_FRAME, usize::MAX).await;
         connection.close(0u32.into(), b"bye");
         let _ = tokio::time::timeout(Duration::from_millis(500), endpoint.wait_idle()).await;
     });
@@ -692,6 +707,23 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(!h.server.has_clients());
+    }
+
+    /// What a server can't keep up with stays with whoever says it.
+    #[test]
+    fn a_flood_waits_at_its_source() {
+        let mut h = host(Some(Accept::Keys));
+        let joined = h.join(h.target(), &login("Chatty")).unwrap();
+        joined.end.send(hello()).unwrap();
+        // (Big ones, so that they don't all fit on the way there.)
+        let long = "x".repeat(1000);
+        for _ in 0..30_000 {
+            joined.end.send(ClientMsg::Chat(long.clone())).unwrap();
+        }
+        std::thread::sleep(Duration::from_secs(3));
+        assert!(joined.end.unsent() > 10_000, "{}", joined.end.unsent());
+        let before = joined.end.unsent();
+        assert!(h.until(&joined.end, |_| joined.end.unsent() + 2000 < before));
     }
 
     #[test]

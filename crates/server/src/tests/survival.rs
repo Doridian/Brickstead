@@ -303,3 +303,59 @@ fn who_has_a_bed_gets_up_by_it_while_it_stands() {
     drop(server);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A brick somebody else built there, and `a` asking for it at once.
+fn asks_too_soon(server: &mut Server, a: &ClientEnd, w: WireBrick) {
+    let w = WireBrick {
+        shape: server.reg.by_name("brick_2x4").unwrap().0,
+        colour: ROCK.0,
+        pos: [w.pos[0] + 40, w.pos[1] + 120, w.pos[2]],
+        ..w
+    };
+    let b = w.brick(&server.reg).unwrap();
+    server.world.place(&server.reg, b).unwrap();
+    a.send(ClientMsg::Mine(Some(w))).unwrap();
+    a.send(ClientMsg::Edit(7, EditOp::Remove(w))).unwrap();
+    server.tick();
+    assert!(!drain(a).contains(&ServerMsg::Rejected { seq: 7 }));
+}
+
+/// They've counted on it: a hole would be left where it still is.
+#[test]
+fn an_edit_still_waiting_when_one_dies_is_refused() {
+    let (mut server, a, w) = world(survival());
+    asks_too_soon(&mut server, &a, w);
+    a.send(ClientMsg::Hurt(Harm::Fall, MOST)).unwrap();
+    server.tick();
+    assert!(drain(&a).contains(&ServerMsg::Rejected { seq: 7 }));
+}
+
+#[test]
+fn an_edit_still_waiting_when_survival_ends_is_answered() {
+    let (mut server, a, w) = world(survival());
+    asks_too_soon(&mut server, &a, w);
+    server.set_rules(Rules::new(Mode::Creative));
+    for _ in 0..60 {
+        server.tick();
+    }
+    let answered = |m: &ServerMsg| {
+        matches!(
+            m,
+            ServerMsg::Rejected { seq: 7 } | ServerMsg::Edit { seq: Some(7), .. }
+        )
+    };
+    assert!(drain(&a).iter().any(answered));
+}
+
+#[test]
+fn who_was_dead_when_survival_ended_lives_when_it_comes_back() {
+    let (mut server, a, _) = world(survival());
+    a.send(ClientMsg::Hurt(Harm::Fall, MOST)).unwrap();
+    server.tick();
+    server.set_rules(Rules::new(Mode::Creative));
+    server.tick();
+    drain(&a);
+    server.set_rules(survival());
+    server.tick();
+    assert_eq!(health(&drain(&a)), Some(MOST));
+}

@@ -78,10 +78,10 @@ pub(crate) fn drives(
 
 impl Server {
     /// Whether client `i` already drives something, or can't drive (not
-    /// said hello or where they are). Returns their eye otherwise.
+    /// said hello or where they are, or dead). Returns their eye otherwise.
     pub(crate) fn may_drive(&self, i: usize) -> Option<DVec3> {
         let c = &self.clients[i];
-        let (Some(_), Some(eye)) = (c.player, c.pos) else {
+        let (Some(_), Some(eye), true) = (c.player, c.pos, self.alive(i)) else {
             return None;
         };
         let id = c.id;
@@ -106,11 +106,20 @@ impl Server {
             return;
         };
         let reach = self.reach(&seat);
-        self.load_around(reach);
         let mid = (reach.min + reach.max).as_dvec3() / 2.0;
-        if self.world.find(&self.reg, seat.key()).is_none() || mid.distance(eye) > BOARD_REACH {
+        if mid.distance(eye) > BOARD_REACH {
             return;
         }
+        self.load_around(reach);
+        // (As it is there, not as they say it is.)
+        let there = self.world.find(&self.reg, seat.key());
+        let Some(seat) = there.and_then(|r| self.world.get(r)) else {
+            return;
+        };
+        let seat = Brick {
+            flags: BrickFlags::default(),
+            ..seat
+        };
 
         // Everything joined to the seat short of the world's own bricks:
         // what rests on the ground (as a vehicle set down with G does)
@@ -150,14 +159,16 @@ impl Server {
             return;
         };
         let c = &self.constructs[k];
-        let Some(seat) = seat.brick(&self.reg) else {
+        let Some(key) = seat.key(&self.reg) else {
+            return;
+        };
+        let Some(seat) = c.bricks.iter().find(|b| b.key() == key).copied() else {
             return;
         };
         let is_seat = self.reg.get(seat.kind.shape).is_some_and(|s| s.is_seat());
         if c.ride.is_some()
             || c.rotor.is_some()
             || !is_seat
-            || !c.bricks.iter().any(|b| b.key() == seat.key())
             || self.distance_to(c.body, eye) > BOARD_REACH
             || c.bricks.len() > MAX_VEHICLE_BRICKS
         {

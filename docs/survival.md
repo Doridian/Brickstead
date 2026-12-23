@@ -53,7 +53,7 @@ At none, one gets up by the bed they last used (E on it; `server/src/beds.rs`) i
 
 ## 5. What survival takes away
 
-Flying, `/tp` and going through walls. The server minds how fast players get along and up: faster than anything on foot, on a rope or gliding goes, they're put back where they were. Walls and the way down aren't looked at. It's there against the plainest cheats, not a copy of the client's movement.
+Flying, `/tp` and going through walls. The server minds how fast players get along and up: faster than anything on foot, on a rope or gliding goes, they're put back where they were. Whoever drives has to be by what they drive, and whoever comes back is where they left, whatever their game says first. Walls and the way down aren't looked at. It's there against the plainest cheats, not a copy of the client's movement.
 
 Someone run into by something of more than 30 g that goes over 5 m/s faster than they do is hurt and thrown; whoever's aboard is hurt by a change of course of over 8 m/s. Either way it's half a heart for each metre a second beyond.
 

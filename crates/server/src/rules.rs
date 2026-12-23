@@ -37,6 +37,9 @@ impl Server {
         }
         self.has_rules = true;
         let begins = rules.survival() && !self.rules.survival();
+        if self.rules.survival() && !rules.survival() {
+            self.end_survival();
+        }
         self.rules = rules;
         if let Some(saves) = &mut self.saves
             && let Err(err) = saves.save_rules(rules.to_text().as_bytes())

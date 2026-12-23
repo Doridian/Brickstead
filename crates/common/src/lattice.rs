@@ -8,6 +8,15 @@ pub const UNITS_PER_BRICK: i32 = 12;
 
 /// Edge length of a section, in units (64 studs, 160 plates).
 pub const SECTION_SIZE: i32 = 640;
+/// Nothing's further than this from the origin, along any axis (units, some
+/// 700,000 km): what a peer says of places past it isn't so much as looked
+/// up, and sums with those there are don't overflow.
+pub const FURTHEST: i64 = 1 << 36;
+
+/// Whether `p` is somewhere there can be anything.
+pub fn exists(p: I64Vec3) -> bool {
+    p.cmpge(I64Vec3::splat(-FURTHEST)).all() && p.cmple(I64Vec3::splat(FURTHEST)).all()
+}
 /// Largest extent of any brick shape along any axis, in units (32 studs).
 /// A brick therefore reaches at most one section past its origin's section.
 pub const MAX_BRICK_EXTENT: i32 = 320;

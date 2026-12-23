@@ -140,8 +140,8 @@ async fn pump(
     url: &str,
     key: Option<Key>,
     cert: Option<CertHash>,
-    tx: std::sync::mpsc::Sender<ServerMsg>,
-    rx: std::sync::mpsc::Receiver<ClientMsg>,
+    tx: protocol::Tx<ServerMsg>,
+    rx: protocol::Rx<ClientMsg>,
 ) -> Result<(), String> {
     if crate::net::online::account_due()
         && let Err(err) = crate::net::online::fetch_account_now().await
@@ -152,7 +152,7 @@ async fn pump(
 
     // Dropping the sender tells the game the connection is gone. It's
     // handed over once we've joined; until then messages wait.
-    let game = Rc::new(RefCell::new(None::<std::sync::mpsc::Sender<ServerMsg>>));
+    let game = Rc::new(RefCell::new(None::<protocol::Tx<ServerMsg>>));
     let closed = Rc::new(RefCell::new(false));
     let arrived = Arrived::default();
     let deliver = {
@@ -226,13 +226,13 @@ async fn pump(
             'run: while !*closed.borrow() {
                 loop {
                     match rx.try_recv() {
-                        Ok(msg) => {
+                        Ok(Some(msg)) => {
                             if write(&protocol::frame(&msg)).is_err() {
                                 break 'run;
                             }
                         }
-                        Err(std::sync::mpsc::TryRecvError::Empty) => break,
-                        Err(std::sync::mpsc::TryRecvError::Disconnected) => break 'run,
+                        Ok(None) => break,
+                        Err(protocol::Disconnected) => break 'run,
                     }
                 }
                 wt_sleep(FLUSH_MS).await;

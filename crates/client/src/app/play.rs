@@ -170,6 +170,8 @@ impl App {
         self.reach_said = None;
         self.fly.release_all();
         self.fly.gear = Default::default();
+        self.fly.settle();
+        self.panel = None;
         self.survive = Default::default();
     }
 
