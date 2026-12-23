@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use glam::{DVec3, Mat4, Vec3};
+use superbrick_common::sky::smoothstep;
 use superbrick_worldgen::realms;
 
 use crate::airmap;
@@ -859,11 +860,6 @@ impl AtSize {
             rays,
         }
     }
-}
-
-fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
-    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
 }
 
 /// How high over their base heaps reach where they `tower` so (as in

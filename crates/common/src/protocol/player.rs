@@ -1,0 +1,138 @@
+//! What's said of a player: how they hold themselves, what's in their hand,
+//! and what's kept for them till they're back.
+
+use glam::DVec3;
+
+use crate::survival::material::Tool;
+
+/// How a player holds themselves on foot. (Their box is as wide whichever
+/// it is.)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, bitcode::Encode, bitcode::Decode)]
+pub enum Posture {
+    #[default]
+    Standing,
+    Crouched,
+    Prone,
+}
+
+impl Posture {
+    /// How high (units) the eye is over the feet.
+    pub fn eye(self) -> f64 {
+        match self {
+            Posture::Standing => 50.0,
+            Posture::Crouched => 31.0,
+            Posture::Prone => 14.0,
+        }
+    }
+
+    /// How tall it is: crouched they fit under three bricks, and lying
+    /// down through a gap of two.
+    pub fn height(self) -> f64 {
+        match self {
+            Posture::Standing => 56.0,
+            Posture::Crouched => 36.0,
+            Posture::Prone => 19.0,
+        }
+    }
+
+    /// How near animals let them come, as a share of how near when they
+    /// stand.
+    pub fn noticed(self) -> f64 {
+        match self {
+            Posture::Standing => 1.0,
+            Posture::Crouched => 0.6,
+            Posture::Prone => 0.4,
+        }
+    }
+}
+
+/// The tool a player has in hand, as others see it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, bitcode::Encode, bitcode::Decode)]
+pub enum Holding {
+    #[default]
+    Nothing,
+    /// Ice picks, and where they're dug into a wall, if they are.
+    Picks(Option<DVec3>),
+    /// The same with climbing claws, and with gecko gloves.
+    Claws(Option<DVec3>),
+    Gloves(Option<DVec3>),
+    /// A compass, held up to look at.
+    Compass,
+    /// A grappling hook, and what it has caught on.
+    Hook(Option<DVec3>),
+    /// A glider, and whether it's spread.
+    Glider(bool),
+    /// What they mine with.
+    Tool(Tool),
+}
+
+impl Holding {
+    /// Where someone climbs with it, if they do.
+    pub fn climbs(&self) -> Option<DVec3> {
+        match *self {
+            Holding::Picks(at) | Holding::Claws(at) | Holding::Gloves(at) => at,
+            _ => None,
+        }
+    }
+
+    /// Furthest a hook holds from whoever threw it (units, about 30 m).
+    pub const ROPE: f64 = 860.0;
+
+    /// Whether it's something a client whose eye is at `eye` could have
+    /// sent: what it has hold of is within reach. (With some to spare, as
+    /// where it is was said a moment before.)
+    pub fn sane(&self, eye: DVec3) -> bool {
+        match self {
+            Holding::Picks(Some(at))
+            | Holding::Claws(Some(at))
+            | Holding::Gloves(Some(at))
+            | Holding::Hook(Some(at)) => at.is_finite() && at.distance(eye) < 2.0 * Self::ROPE,
+            _ => true,
+        }
+    }
+}
+
+/// What a player keeps between visits besides where they are and which
+/// way they face: how they look and move, and their hotbar. The server
+/// saves it with the player, and gives it back in `Welcome`. Peers are
+/// untrusted: [`Kept::sane`].
+#[derive(Clone, Debug, Default, PartialEq, bitcode::Encode, bitcode::Decode)]
+pub struct Kept {
+    /// Radians above the horizon.
+    pub pitch: f32,
+    pub walking: bool,
+    /// Fly speed, studs per second.
+    pub speed: f32,
+    pub hotbar: Hotbar,
+}
+
+/// A hotbar as kept: every page's slots (shapes by name, so they survive
+/// the registry changing, and colours), and which page and slot are in
+/// use, whether the hand is empty, and how the piece held is turned
+/// (`Orientation::index`).
+#[derive(Clone, Debug, Default, PartialEq, bitcode::Encode, bitcode::Decode)]
+pub struct Hotbar {
+    pub pages: Vec<Vec<(String, u16)>>,
+    pub page: u8,
+    pub selected: u8,
+    pub empty: bool,
+    pub orient: u8,
+}
+
+impl Kept {
+    /// Most pages, slots on a page, and characters in a shape's name.
+    const MOST: usize = 32;
+
+    /// Whether it's something a client could have sent.
+    pub fn sane(&self) -> bool {
+        let h = &self.hotbar;
+        self.pitch.is_finite()
+            && self.pitch.abs() <= 2.0
+            && self.speed.is_finite()
+            && (0.0..=1e4).contains(&self.speed)
+            && h.pages.len() <= Self::MOST
+            && h.pages
+                .iter()
+                .all(|p| p.len() <= Self::MOST && p.iter().all(|(n, _)| n.len() <= Self::MOST * 2))
+    }
+}

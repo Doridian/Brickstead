@@ -375,16 +375,7 @@ impl Server {
             self.stream(i);
         }
         self.times.done("streaming");
-        let gone: Vec<u32> = self
-            .clients
-            .iter()
-            .filter(|c| c.gone)
-            .map(|c| c.id)
-            .collect();
-        for id in gone {
-            self.release(id);
-        }
-        self.clients.retain(|c| !c.gone);
+        self.see_off();
         self.live();
         self.finish_lookups();
         if self.ticks.is_multiple_of(berths::INTERVAL) {

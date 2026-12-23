@@ -168,10 +168,9 @@ impl App {
         self.icons_shown = None;
         self.hotbar_shown = None;
         self.reach_said = None;
-        self.fly.release_all();
-        self.fly.gear = Default::default();
-        self.fly.settle();
+        self.fly = Default::default();
         self.panel = None;
+        self.lost = false;
         self.survive = Default::default();
     }
 
@@ -215,7 +214,7 @@ impl App {
             }
         }
         self.spawn = spawn;
-        // A returning player's hotbar and way of moving; a new one's
+        // A returning player's hotbar and way of moving; a new one's are
         // as they start.
         let reg = ShapeRegistry::builtin();
         self.builder = Builder::new(&reg);

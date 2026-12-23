@@ -8,6 +8,7 @@ use superbrick_common::shape::ShapeId;
 use superbrick_common::survival::health::{Harm, MOST};
 
 use super::*;
+use crate::players::{BEHIND, FAR_BEHIND};
 
 /// A world by `mode` with somebody in it, whom things hurt.
 fn world(mode: Mode) -> (Server, ClientEnd) {
@@ -254,35 +255,134 @@ fn places_there_can_not_be_are_nothing_to_the_server() {
     }
 }
 
-#[test]
-fn one_who_says_a_great_deal_is_heard_a_bit_at_a_time() {
-    let mut server = Server::new(1, None);
+/// Somebody who's come over the network.
+fn stranger(server: &mut Server, name: &str) -> ClientEnd {
     let who = Player {
-        id: [5; 16],
-        name: "Chatty".into(),
+        id: [name.as_bytes()[0]; 16],
+        name: name.into(),
     };
-    let a = server.join(who, [127, 0, 0, 1].into()).unwrap();
-    a.send(ClientMsg::Hello {
+    let end = server.join(who, [127, 0, 0, 1].into()).unwrap();
+    end.send(ClientMsg::Hello {
         gen_version: GEN_VERSION,
         player: [0; 16],
     })
     .unwrap();
+    end
+}
+
+/// Say so much to the first there that they're `behind` by more.
+fn swamp(server: &Server, behind: usize) {
+    let end = &server.clients[0].end;
+    while end.unsent() <= behind {
+        end.send(ServerMsg::Chat(String::new())).unwrap();
+    }
+}
+
+/// A tick, and what it says to those from elsewhere is with them: that's
+/// sent by another thread, one letter after another.
+fn tick(server: &mut Server) {
     server.tick();
+    if let Some(post) = &server.post {
+        let (end, last) = in_process();
+        post.send(vec![(last.sender(), vec![ServerMsg::Chat(String::new())])]);
+        end.recv().unwrap();
+    }
+}
+
+#[test]
+fn whoever_falls_behind_gets_no_more_land_till_they_have_caught_up() {
+    let mut server = Server::new(1, None);
+    let a = stranger(&mut server, "Slow");
+    let land = |a: &ClientEnd| {
+        let is_land = |m: &&ServerMsg| matches!(m, ServerMsg::Column { .. });
+        drain(a).iter().filter(is_land).count()
+    };
+    tick(&mut server);
+    drain(&a);
+    swamp(&server, BEHIND);
+    a.send(ClientMsg::Position(server.spawn())).unwrap();
+    for _ in 0..20 {
+        tick(&mut server);
+    }
+    let waiting = server.clients[0].pending.len();
+    assert!(waiting >= columns_within(STREAM_RADIUS));
+    assert_eq!(land(&a), 0);
+    // (That took all there was.)
+    for _ in 0..20 {
+        tick(&mut server);
+    }
+    assert_eq!(land(&a), waiting);
+    assert_eq!(server.clients[0].pending, []);
+}
+
+/// Their own computer's memory is all it takes.
+#[test]
+fn whoever_plays_here_gets_land_however_far_behind() {
+    let mut server = Server::new(1, None);
+    let spawn = server.spawn();
+    let _a = join(&mut server, spawn);
+    swamp(&server, FAR_BEHIND);
+    tick(&mut server);
+    assert!(server.clients[0].sent.len() >= columns_within(STREAM_RADIUS));
+}
+
+#[test]
+fn whoever_takes_nothing_any_more_is_hung_up_on_and_others_hear_they_left() {
+    let mut server = Server::new(1, None);
+    let a = stranger(&mut server, "Stuck");
+    let b = stranger(&mut server, "Other");
+    tick(&mut server);
+    drain(&b);
+    swamp(&server, FAR_BEHIND);
+    // (It's seen as it sends, and they're seen off by the next.)
+    tick(&mut server);
+    tick(&mut server);
+    assert_eq!(server.clients.len(), 1);
+    let left = |m: &ServerMsg| matches!(m, ServerMsg::Chat(l) if l == "Stuck left");
+    assert_eq!(drain(&b).iter().filter(|m| left(m)).count(), 1);
+    while let Ok(Some(_)) = a.try_recv() {}
+    assert_eq!(a.try_recv(), Err(Disconnected));
+}
+
+/// (One who plays here is found out by what's sent them, one from elsewhere
+/// when they're next heard.)
+#[test]
+fn others_hear_that_someone_left_whichever_way_it_shows() {
+    let mut server = Server::new(1, None);
+    let spawn = server.spawn();
+    let here = join(&mut server, spawn);
+    let brief = stranger(&mut server, "Brief");
+    let b = stranger(&mut server, "Longer");
+    tick(&mut server);
+    drain(&b);
+    drop((here, brief));
+    server.clients[0].send(ServerMsg::Chat(String::new()));
+    server.send_all();
+    let gone: Vec<bool> = server.clients.iter().map(|c| c.gone).collect();
+    assert_eq!(gone, [true, false, false]);
+    tick(&mut server);
+    let left = |m: &ServerMsg| matches!(m, ServerMsg::Chat(l) if l.ends_with(" left"));
+    assert_eq!(drain(&b).iter().filter(|m| left(m)).count(), 2);
+}
+
+#[test]
+fn one_who_says_a_great_deal_is_heard_a_bit_at_a_time() {
+    let mut server = Server::new(1, None);
+    let a = stranger(&mut server, "Chatty");
+    tick(&mut server);
     drain(&a);
     for _ in 0..5000 {
         a.send(ClientMsg::Mine(None)).unwrap();
     }
     a.send(ClientMsg::Chat("done".into())).unwrap();
     let done = |a: &ClientEnd| {
-        // (What a tick says to them is sent by another thread.)
-        std::thread::sleep(std::time::Duration::from_millis(20));
         let said = |m: &ServerMsg| matches!(m, ServerMsg::Chat(l) if l.ends_with("done"));
         drain(a).iter().any(said)
     };
-    server.tick();
+    tick(&mut server);
     assert!(!done(&a));
     let heard = (0..30).any(|_| {
-        server.tick();
+        tick(&mut server);
         done(&a)
     });
     assert!(heard, "but all of it");

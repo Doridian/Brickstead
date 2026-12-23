@@ -1,7 +1,7 @@
-//! The client's connection to a game. Singleplayer runs the server
-//! in-process (§7.1): natively on its own thread, in the browser ticked
-//! from the frame loop until it moves to a Web Worker. Natively a session
-//! can also join a server over WebTransport (§7.2).
+//! The client's connection to a game: what the server's said, and what's
+//! said to it. Singleplayer runs the server alongside (§7.1): natively on a
+//! thread of its own (`hosting.rs`), in the browser in a worker
+//! (`web/server.rs`). Others are joined over WebTransport (§7.2).
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -11,19 +11,27 @@ use superbrick_common::auth::{CertHash, Key};
 use superbrick_common::lattice::SectionPos;
 use superbrick_common::protocol::{
     ClientEnd, ClientMsg, Crash, Disconnected, EditOp, Holding, Kept, PlayerState, Posture, Ride,
-    ServerMsg, WireBrick,
+    ServerMsg,
 };
 use superbrick_common::rules::Rules;
-use superbrick_common::shape::{BrickKind, ShapeId};
+use superbrick_common::shape::BrickKind;
 use superbrick_common::survival::bag::Bag;
 use superbrick_common::survival::health::{self, Harm};
-#[cfg(not(target_arch = "wasm32"))]
-use superbrick_server::Server;
 use superbrick_worldgen::GEN_VERSION;
 use web_time::Instant;
 
 use crate::avatar::Stance;
 use crate::terrain::{Terrain, TerrainEvent};
+
+#[cfg(not(target_arch = "wasm32"))]
+mod hosting;
+mod says;
+mod who;
+
+#[cfg(not(target_arch = "wasm32"))]
+use hosting::{Guests, Lan};
+#[cfg(target_arch = "wasm32")]
+use who::player_id;
 
 /// How long terrain must stay idle before it counts as loaded (the server
 /// streams over several ticks, so a single idle frame proves little).
@@ -136,100 +144,6 @@ impl Session {
         Self::blank(None)
     }
 
-    /// A world to look at behind the menus, kept nowhere.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn backdrop(seed: u64) -> Self {
-        let mut server = Server::new(seed, None);
-        server.work_ahead();
-        let end = server.connect();
-        end.send(ClientMsg::Hello {
-            gen_version: GEN_VERSION,
-            player: Default::default(),
-        })
-        .expect("server just started");
-        let mut s = Self::blank(Some(end));
-        s.server_thread = Some(run(server).0);
-        s.is_backdrop = true;
-        s
-    }
-
-    /// Whether this world could be opened to the local network, and the port
-    /// if it is.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn lan(&self) -> Option<Option<u16>> {
-        self.guests.as_ref()?;
-        Some(self.lan.as_ref().map(|l| l.port))
-    }
-
-    /// Open this world to the local network: others there find it in their
-    /// list of servers. Returns the port it's at.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn open_to_lan(&mut self) -> anyhow::Result<u16> {
-        use std::net::{Ipv6Addr, SocketAddr};
-        use std::sync::{Arc, mpsc};
-
-        use anyhow::Context;
-        use superbrick_common::auth::{Accept, Identity, ServerStatus};
-        use superbrick_server::{access::Access, lan, net};
-
-        let (Some(guests), Some(world)) = (&self.guests, &self.world) else {
-            anyhow::bail!("this isn't a world of yours");
-        };
-        if let Some(lan) = &self.lan {
-            return Ok(lan.port);
-        }
-        // Its own key, so it's known again next time, and who's banned.
-        let dir = crate::worlds::root().join(&world.id);
-        let identity = Identity::load_or_create(&dir.join("server-key"))?;
-        let access = Access::load(&dir)?;
-        let host = crate::net::profile::with(|p| p.name().to_string());
-        let status = ServerStatus {
-            name: format!("{} ({host})", world.name),
-            players: 1,
-            max_players: LAN_PLAYERS,
-            ..Default::default()
-        };
-        let (key, name) = (identity.public(), status.name.clone());
-        let door = Arc::new(net::Door::new(identity, Some(Accept::Keys), status));
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .thread_name("lan")
-            .enable_all()
-            .build()?;
-        // The usual port, or if that's taken any.
-        let listener = runtime.block_on(async {
-            [crate::worlds::DEFAULT_PORT, 0]
-                .into_iter()
-                .map(|port| {
-                    let addr = SocketAddr::from((Ipv6Addr::UNSPECIFIED, port));
-                    net::Listener::bind(addr, net::self_signed()?, door.clone())
-                })
-                .find_map(Result::ok)
-                .context("no port to listen on")
-        })?;
-        let port = listener.local_addr().port();
-        let (connect, requests) = mpsc::channel();
-        runtime.spawn(Arc::new(listener).run(connect));
-        let sent = guests.send(Guests {
-            requests,
-            door,
-            access,
-            host,
-        });
-        sent.ok().context("the world has stopped")?;
-        // (Not announced, it can still be joined by its address.)
-        let announced = lan::announce(&key, &name, port)
-            .inspect_err(|err| log::warn!("not announced on the local network: {err:#}"))
-            .ok();
-        self.lan = Some(Lan {
-            port,
-            runtime: Some(runtime),
-            announced,
-        });
-        self.is_own = false;
-        Ok(port)
-    }
-
     /// Whether there's a game (as opposed to [`idle`](Self::idle), or only
     /// a backdrop).
     pub fn is_playing(&self) -> bool {
@@ -241,7 +155,7 @@ impl Session {
     }
 
     /// A session over `end`, nothing known yet.
-    fn blank(end: Option<ClientEnd>) -> Self {
+    pub(crate) fn blank(end: Option<ClientEnd>) -> Self {
         Self {
             end,
             is_own: false,
@@ -305,42 +219,6 @@ impl Session {
         }
         #[cfg(not(target_arch = "wasm32"))]
         Self::hosting(world)
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    fn hosting(world: &crate::worlds::WorldInfo) -> Self {
-        let seed = world.seed;
-        let mut server = Server::new(seed, saves(&world.id));
-        if let Some(mode) = world.mode {
-            server.made_with(Rules::new(mode));
-        }
-        server.work_ahead();
-        // Dev aid: SUPERBRICK_DAY sets the time the world runs at too, for
-        // solar power and daylight sensors (the app holds the sky there).
-        if let Some(day) = std::env::var("SUPERBRICK_DAY")
-            .ok()
-            .and_then(|d| d.parse().ok())
-        {
-            server.set_day(day);
-        }
-        let end = server.connect();
-        end.send(ClientMsg::Hello {
-            gen_version: GEN_VERSION,
-            player: player_id(),
-        })
-        .expect("server just started");
-
-        let mut s = Self::blank(Some(end));
-        s.is_own = true;
-        {
-            let (thread, guests) = run(server);
-            s.server_thread = Some(thread);
-            s.guests = Some(guests);
-            s.world = Some(world.clone());
-            s.place = format!("\"{}\"", world.name);
-            s.folder = Some(crate::worlds::root().join(&world.id));
-        }
-        s
     }
 
     /// A session over `end`, with the player's hello sent.
@@ -462,6 +340,49 @@ impl Session {
             .map_or(0.0, |t| (now - t).as_secs_f64().min(0.25));
         self.last_update = Some(now);
 
+        self.tell(cam, (yaw, pitch), (holding, posture), now)?;
+        let ease = 1.0 - (-dt * PLAYER_EASE).exp();
+        for (target, shown) in self.players.values_mut() {
+            shown.0 += (target.pos - shown.0) * ease;
+            shown.1 += angle_between(shown.1, target.yaw) * ease as f32;
+            shown.2 += (target.pitch - shown.2) * ease as f32;
+        }
+
+        while let Some(msg) = self.end().try_recv()? {
+            self.hear(msg, &mut emit)?;
+        }
+
+        if let Some(t) = &mut self.terrain {
+            t.update(cam, &mut emit);
+            for msg in t.take_outbox() {
+                self.end
+                    .as_ref()
+                    .expect("connected until dropped")
+                    .send(msg)?;
+            }
+            if t.is_idle() {
+                if self.idle_since.is_none()
+                    && let Some(started) = self.started.take()
+                {
+                    log::info!("terrain loaded in {:.1} s", started.elapsed().as_secs_f64());
+                }
+                self.idle_since.get_or_insert_with(Instant::now);
+            } else {
+                self.idle_since = None;
+            }
+        }
+        Ok(())
+    }
+
+    /// Tell the server where we are, which way we look and what's in hand,
+    /// if that's changed and it's time.
+    fn tell(
+        &mut self,
+        cam: DVec3,
+        (yaw, pitch): (f32, f32),
+        (holding, posture): (Holding, Posture),
+        now: Instant,
+    ) -> Result<(), Disconnected> {
         // Report a new section at once (it decides what's streamed), other
         // movement at most every REPORT_INTERVAL.
         let section = |p: DVec3| SectionPos::containing(p.floor().as_i64vec3());
@@ -511,108 +432,87 @@ impl Session {
             self.end().send(ClientMsg::Hold(holding))?;
             self.held = Some((holding, now));
         }
+        Ok(())
+    }
 
-        let ease = 1.0 - (-dt * PLAYER_EASE).exp();
-        for (target, shown) in self.players.values_mut() {
-            shown.0 += (target.pos - shown.0) * ease;
-            shown.1 += angle_between(shown.1, target.yaw) * ease as f32;
-            shown.2 += (target.pitch - shown.2) * ease as f32;
-        }
-
-        while let Some(msg) = self.end().try_recv()? {
-            match msg {
-                ServerMsg::Welcome {
-                    seed,
-                    gen_version,
-                    spawn,
-                    yaw,
-                    kept,
-                    day,
-                } => {
-                    log::info!("joined: seed {seed}, generator v{gen_version}");
-                    self.seed = Some(seed);
-                    self.terrain = Some(Terrain::new(seed));
-                    self.spawn = Some((spawn, yaw));
-                    self.kept = kept;
-                    self.day = Some((day, Instant::now()));
-                }
-                // (In one's own world there's nobody to tell.)
-                ServerMsg::Chat(line) if self.is_own && line.ends_with(" joined") => {}
-                ServerMsg::Chat(line) => self.chat.push(line),
-                ServerMsg::Names(names) => self.names.extend(names),
-                ServerMsg::Kicked(why) => {
-                    self.ended = Some(why);
-                    return Err(Disconnected);
-                }
-                ServerMsg::Waves(pushes) => {
-                    // Untaken for long (nobody's drawing): old news.
-                    if self.waves.len() > 1 << 14 {
-                        self.waves.clear();
-                    }
-                    self.waves.extend(pushes);
-                }
-                ServerMsg::Day(day) => self.day = Some((day, Instant::now())),
-                ServerMsg::Rules(rules) => self.rules = rules,
-                ServerMsg::Bag(bag) => (self.bag, self.has_bag) = (bag, true),
-                ServerMsg::Health(halves, harm) => {
-                    self.halves = halves;
-                    self.harms.extend(harm);
-                }
-                ServerMsg::Place(at) => self.put = Some(at),
-                ServerMsg::Dropped(all) => self.dropped = all,
-                ServerMsg::Weather { secs, forced } => {
-                    self.weather = Some((secs, forced, Instant::now()));
-                }
-                ServerMsg::Riding(ride) => self.riding = ride,
-                ServerMsg::Crash(c) => self.crashes.push(c),
-                ServerMsg::Shove(v) => self.shove = Some(glam::Vec3::from_array(v).as_dvec3()),
-                ServerMsg::Animals(news) => {
-                    let (moves, sense) = self.animals_known.read(&news);
-                    if !sense {
-                        log::error!("animals' moves that make no sense");
-                    }
-                    // (Nobody's drawing: as with waves. What's missed then
-                    // is moves of animals not known, which is no harm.)
-                    if self.animals.len() > 1 << 12 {
-                        self.animals.clear();
-                    }
-                    self.animals.push((news, moves));
-                }
-                ServerMsg::Players(list) => {
-                    let old = std::mem::take(&mut self.players);
-                    self.players = list
-                        .into_iter()
-                        .map(|p| {
-                            let shown = old.get(&p.id).map_or((p.pos, p.yaw, p.pitch), |&(_, s)| s);
-                            (p.id, (p, shown))
-                        })
-                        .collect();
-                }
-                msg => match &mut self.terrain {
-                    Some(t) => t.handle(msg, &mut emit),
-                    None => log::warn!("message before welcome: {msg:?}"),
-                },
+    /// Take in what the server says.
+    fn hear(
+        &mut self,
+        msg: ServerMsg,
+        emit: &mut impl FnMut(TerrainEvent),
+    ) -> Result<(), Disconnected> {
+        match msg {
+            ServerMsg::Welcome {
+                seed,
+                gen_version,
+                spawn,
+                yaw,
+                kept,
+                day,
+            } => {
+                log::info!("joined: seed {seed}, generator v{gen_version}");
+                self.seed = Some(seed);
+                self.terrain = Some(Terrain::new(seed));
+                self.spawn = Some((spawn, yaw));
+                self.kept = kept;
+                self.day = Some((day, Instant::now()));
             }
-        }
-
-        if let Some(t) = &mut self.terrain {
-            t.update(cam, &mut emit);
-            for msg in t.take_outbox() {
-                self.end
-                    .as_ref()
-                    .expect("connected until dropped")
-                    .send(msg)?;
+            // (In one's own world there's nobody to tell.)
+            ServerMsg::Chat(line) if self.is_own && line.ends_with(" joined") => {}
+            ServerMsg::Chat(line) => self.chat.push(line),
+            ServerMsg::Names(names) => self.names.extend(names),
+            ServerMsg::Kicked(why) => {
+                self.ended = Some(why);
+                return Err(Disconnected);
             }
-            if t.is_idle() {
-                if self.idle_since.is_none()
-                    && let Some(started) = self.started.take()
-                {
-                    log::info!("terrain loaded in {:.1} s", started.elapsed().as_secs_f64());
+            ServerMsg::Waves(pushes) => {
+                // Untaken for long (nobody's drawing): old news.
+                if self.waves.len() > 1 << 14 {
+                    self.waves.clear();
                 }
-                self.idle_since.get_or_insert_with(Instant::now);
-            } else {
-                self.idle_since = None;
+                self.waves.extend(pushes);
             }
+            ServerMsg::Day(day) => self.day = Some((day, Instant::now())),
+            ServerMsg::Rules(rules) => self.rules = rules,
+            ServerMsg::Bag(bag) => (self.bag, self.has_bag) = (bag, true),
+            ServerMsg::Health(halves, harm) => {
+                self.halves = halves;
+                self.harms.extend(harm);
+            }
+            ServerMsg::Place(at) => self.put = Some(at),
+            ServerMsg::Dropped(all) => self.dropped = all,
+            ServerMsg::Weather { secs, forced } => {
+                self.weather = Some((secs, forced, Instant::now()));
+            }
+            ServerMsg::Riding(ride) => self.riding = ride,
+            ServerMsg::Crash(c) => self.crashes.push(c),
+            ServerMsg::Shove(v) => self.shove = Some(glam::Vec3::from_array(v).as_dvec3()),
+            ServerMsg::Animals(news) => {
+                let (moves, sense) = self.animals_known.read(&news);
+                if !sense {
+                    log::error!("animals' moves that make no sense");
+                }
+                // (Nobody's drawing: as with waves. What's missed then
+                // is moves of animals not known, which is no harm.)
+                if self.animals.len() > 1 << 12 {
+                    self.animals.clear();
+                }
+                self.animals.push((news, moves));
+            }
+            ServerMsg::Players(list) => {
+                let old = std::mem::take(&mut self.players);
+                self.players = list
+                    .into_iter()
+                    .map(|p| {
+                        let shown = old.get(&p.id).map_or((p.pos, p.yaw, p.pitch), |&(_, s)| s);
+                        (p.id, (p, shown))
+                    })
+                    .collect();
+            }
+            msg => match &mut self.terrain {
+                Some(t) => t.handle(msg, emit),
+                None => log::warn!("message before welcome: {msg:?}"),
+            },
         }
         Ok(())
     }
@@ -687,38 +587,9 @@ impl Session {
         &self.dropped
     }
 
-    /// We start on a brick, or stop.
-    pub fn mine(&self, brick: Option<WireBrick>) {
-        self.send(ClientMsg::Mine(brick));
-    }
-
-    /// We've come to harm, by half hearts.
-    pub fn hurt(&self, harm: Harm, halves: u8) {
-        self.send(ClientMsg::Hurt(harm, halves));
-    }
-
-    /// Get up, having died.
-    pub fn rise(&self) {
-        self.send(ClientMsg::Rise);
-    }
-
-    /// Make a part to hold.
-    pub fn make(&self, shape: ShapeId) {
-        self.send(ClientMsg::Make(shape.0));
-    }
-
-    pub fn hit(&self, player: u32) {
-        self.send(ClientMsg::Hit(player));
-    }
-
     /// What the server's said of the animals since last asked.
     pub fn take_animals(&mut self) -> Vec<AnimalNews> {
         std::mem::take(&mut self.animals)
-    }
-
-    /// Hold out food to an animal, or have a word with it if it's ours.
-    pub fn greet(&self, animal: u16) {
-        self.send(ClientMsg::Greet { animal });
     }
 
     /// How the sea's surface moves now, for who's in it.
@@ -756,57 +627,6 @@ impl Session {
         }
         self.send(ClientMsg::Edit(seq, op));
         true
-    }
-
-    /// Say `line` in the chat.
-    pub fn chat(&mut self, line: String) {
-        self.send(ClientMsg::Chat(line));
-    }
-
-    /// Ask to drive from the seat `seat`.
-    pub fn board(&mut self, seat: WireBrick) {
-        self.send(ClientMsg::Board(seat));
-    }
-
-    /// Get up by `bed` after dying.
-    pub fn rest(&mut self, bed: WireBrick) {
-        self.send(ClientMsg::Rest(bed));
-    }
-
-    /// Flip the switch `brick`.
-    pub fn toggle(&mut self, brick: WireBrick) {
-        self.send(ClientMsg::Toggle(brick));
-    }
-
-    pub fn board_construct(&mut self, id: u32, seat: WireBrick) {
-        self.send(ClientMsg::BoardConstruct { id, seat });
-    }
-
-    pub fn settle(&mut self, id: u32) {
-        self.send(ClientMsg::Settle { id });
-    }
-
-    /// Let go of a rope construct `id`'s tied up with.
-    pub fn untie(&mut self, id: u32, rope: superbrick_common::cable::Cable) {
-        self.send(ClientMsg::Untie { id, rope });
-    }
-
-    pub fn leave(&mut self) {
-        self.send(ClientMsg::Leave);
-    }
-
-    pub fn drive(&mut self, input: superbrick_common::power::Input) {
-        self.send(ClientMsg::Drive(input));
-    }
-
-    /// Push construct `id` (we're walking into it).
-    pub fn push(&mut self, p: crate::camera::Push) {
-        self.send(ClientMsg::Push {
-            id: p.id,
-            at: p.at.to_array(),
-            dir: p.dir.as_vec3().to_array(),
-            speed: p.speed as f32,
-        });
     }
 
     /// The vehicle we're driving, if any.
@@ -880,22 +700,13 @@ impl Session {
             .map(|(secs, forced, at)| (secs + at.elapsed().as_secs_f64(), forced))
     }
 
-    /// The spawn point, once, when the server has sent it.
     /// What the player kept from their last visit, once (with the spawn).
     pub fn take_kept(&mut self) -> Option<Kept> {
         self.kept.take()
     }
 
-    /// Tell the server what the player keeps, to save with them.
-    /// Have the server send columns up to `columns` off.
-    pub fn reach(&self, columns: i32) {
-        self.send(ClientMsg::Reach(columns as u8));
-    }
-
-    pub fn keep(&self, kept: Kept) {
-        self.send(ClientMsg::Keep(kept));
-    }
-
+    /// The spawn point (and facing, for a returning player), once, when the
+    /// server has sent it.
     pub fn take_spawn(&mut self) -> Option<(DVec3, Option<f32>)> {
         self.spawn.take()
     }
@@ -921,171 +732,7 @@ impl Drop for Session {
         {
             log::error!("server thread panicked");
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(mut lan) = self.lan.take() {
-            lan.announced = None;
-            // A moment for guests to hear that it's over.
-            if let Some(rt) = lan.runtime.take() {
-                rt.block_on(async { tokio::time::sleep(Duration::from_millis(300)).await });
-                rt.shutdown_background();
-            }
-        }
     }
-}
-
-/// What a local server lets others in by: who's at the door, the door
-/// itself, who may come in, and what the host's called.
-#[cfg(not(target_arch = "wasm32"))]
-struct Guests {
-    requests: std::sync::mpsc::Receiver<superbrick_server::net::ConnectRequest>,
-    door: std::sync::Arc<superbrick_server::net::Door>,
-    access: superbrick_server::access::Access,
-    host: String,
-}
-
-/// A world of ours opened to the local network.
-#[cfg(not(target_arch = "wasm32"))]
-struct Lan {
-    port: u16,
-    runtime: Option<tokio::runtime::Runtime>,
-    announced: Option<superbrick_server::lan::Announced>,
-}
-
-/// Most in a world opened to the local network, the host included.
-#[cfg(not(target_arch = "wasm32"))]
-const LAN_PLAYERS: u16 = 16;
-
-/// Tick `server` on a thread of its own until its host hangs up; others get
-/// in once it's sent `Guests`.
-#[cfg(not(target_arch = "wasm32"))]
-fn run(mut server: Server) -> (std::thread::JoinHandle<()>, std::sync::mpsc::Sender<Guests>) {
-    let (open, opened) = std::sync::mpsc::channel::<Guests>();
-    let thread = std::thread::Builder::new()
-        .name("server".into())
-        .spawn(move || {
-            let period = Duration::from_secs(1) / superbrick_server::TICK_HZ;
-            let mut door = None;
-            while server.has_host() {
-                let start = Instant::now();
-                if let Ok(g) = opened.try_recv() {
-                    server.access = g.access;
-                    server.max_players = LAN_PLAYERS.into();
-                    server.name_host(&g.host);
-                    door = Some((g.requests, g.door));
-                }
-                if let Some((requests, door)) = &door {
-                    while let Ok(r) = requests.try_recv() {
-                        let _ = r.reply.send(server.join(r.player, r.ip));
-                    }
-                    let mut status = door.status.write().expect("not poisoned");
-                    status.players = server.players() as u16;
-                    status.rules = server.rules().told();
-                }
-                server.tick();
-                std::thread::sleep(period.saturating_sub(start.elapsed()));
-            }
-            server.close("the host has left");
-        })
-        .expect("failed to spawn server thread");
-    (thread, open)
-}
-
-/// Where singleplayer world `id` is saved: `saves/<id>` in the working
-/// directory, or `$SUPERBRICK_SAVES/<id>`. (In the browser see `web/save.rs`.)
-#[cfg(not(target_arch = "wasm32"))]
-fn saves(id: &str) -> Option<Box<dyn superbrick_server::Saves>> {
-    let dir = crate::worlds::root().join(id);
-    match superbrick_server::behind::Behind::open(&dir) {
-        Ok(saves) => {
-            log::info!("saving to {}", dir.display());
-            Some(Box::new(saves))
-        }
-        Err(err) => {
-            log::error!("can't save to {}: {err}", dir.display());
-            None
-        }
-    }
-}
-
-/// This player's lasting id in their own worlds, made up the first time and
-/// kept (servers know players by their keys, `net/profile.rs`): natively
-/// in `player-id` in the saves folder, in the browser in local storage.
-fn player_id() -> superbrick_common::protocol::PlayerId {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let root = crate::worlds::root();
-        let path = root.join("player-id");
-        if cfg!(test) {
-            return random_id(); // Tests leave the saves alone.
-        }
-        if let Some(id) = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|s| parse_id(&s))
-        {
-            return id;
-        }
-        let id = random_id();
-        let saved = std::fs::create_dir_all(&root).and_then(|()| std::fs::write(&path, hex(&id)));
-        if let Err(err) = saved {
-            log::error!("can't save {}: {err}", path.display());
-        }
-        id
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        let storage = web_sys::window().and_then(|w| w.local_storage().ok().flatten());
-        let key = "superbrick-player-id";
-        if let Some(id) = storage
-            .as_ref()
-            .and_then(|s| s.get_item(key).ok().flatten())
-            .and_then(|s| parse_id(&s))
-        {
-            return id;
-        }
-        let id = random_id();
-        if let Some(s) = storage {
-            let _ = s.set_item(key, &hex(&id));
-        }
-        id
-    }
-}
-
-fn random_id() -> [u8; 16] {
-    let mut id = [0u8; 16];
-    for chunk in id.chunks_mut(8) {
-        #[cfg(not(target_arch = "wasm32"))]
-        let r = {
-            use std::hash::{BuildHasher, Hasher};
-            let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-            h.write_u128(
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_nanos()),
-            );
-            h.finish()
-        };
-        #[cfg(target_arch = "wasm32")]
-        let r = (js_sys::Math::random() * 2f64.powi(32)) as u64
-            | ((js_sys::Math::random() * 2f64.powi(32)) as u64) << 32;
-        chunk.copy_from_slice(&r.to_le_bytes());
-    }
-    id
-}
-
-fn hex(id: &[u8; 16]) -> String {
-    id.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn parse_id(s: &str) -> Option<[u8; 16]> {
-    let s = s.trim();
-    if s.len() != 32 {
-        return None;
-    }
-    let mut id = [0u8; 16];
-    for (i, b) in id.iter_mut().enumerate() {
-        *b = u8::from_str_radix(s.get(2 * i..2 * i + 2)?, 16).ok()?;
-    }
-    Some(id)
 }
 
 /// The signed turn from angle `a` to angle `b`, the short way round.

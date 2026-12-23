@@ -18,7 +18,7 @@ use crate::orientation::{Dir, Orientation};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ShapeId(pub u16);
 
-/// Colour/material index. A real colour table comes later.
+/// Colour/material index, into the table in `colour.rs`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Colour(pub u16);
 

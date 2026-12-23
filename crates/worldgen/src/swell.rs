@@ -19,6 +19,7 @@ use std::collections::HashMap;
 use glam::{DVec3, I64Vec3};
 
 use crate::SEA_LEVEL;
+use crate::noise::smoothstep;
 use crate::weather::{Look, WIND};
 use superbrick_common::lattice::{UNITS_PER_STUD, WorldBox};
 use superbrick_common::shape::ShapeRegistry;
@@ -334,11 +335,6 @@ const BREAKER: f64 = 1000.0;
 const BREAKER_DEEP: f64 = 80.0;
 /// How fast it goes down in front, and up behind.
 const ROLL: f64 = 1200.0;
-
-fn smoothstep(e0: f64, e1: f64, x: f64) -> f64 {
-    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
 
 /// The share of the swell (as `Sea::part` takes it) water `depth` units
 /// deep has.

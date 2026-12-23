@@ -10,17 +10,16 @@
 //! edges that occur in it, so the cost depends on the number of faces,
 //! not on their size in units.
 //!
-//! Merging stays within one brick face for now, and each quad records
-//! which of its edges are real brick edges, so the shader can draw seams.
-//! Merging across bricks with seam lists (§5, step 3) comes later.
+//! Merging stays within one brick's face, and each quad records which of
+//! its edges are real brick edges, so the shader can draw seams.
 //!
 //! Shapes that aren't boxes (slopes) list their own faces, which are
 //! drawn as they are, never culled; their solid boxes still hide what's
 //! against them and carry their studs.
 //!
-//! Studs are listed separately for an instanced pass. Until the connection
-//! graph exists, a stud counts as engaged (hidden) when the face under it
-//! is covered, which falls out of the same rasterisation.
+//! Studs are listed separately for an instanced pass. A stud counts as
+//! engaged (hidden) when the face under it is covered, which falls out of
+//! the same rasterisation, without asking what's connected.
 
 use glam::IVec3;
 use superbrick_common::colour::{Finish, finish, is_clear, is_crystal, is_fluid, is_glass};

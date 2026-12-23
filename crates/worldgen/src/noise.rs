@@ -36,7 +36,7 @@ pub(crate) fn chance(h: u64, k: u64, percent: u64) -> bool {
 
 /// From 0 at `e0` to 1 at `e1` (either may be the higher), gently at both
 /// ends.
-pub(crate) fn smoothstep(e0: f64, e1: f64, x: f64) -> f64 {
+pub fn smoothstep(e0: f64, e1: f64, x: f64) -> f64 {
     let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }

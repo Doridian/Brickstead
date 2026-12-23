@@ -1,8 +1,7 @@
 //! WebTransport (§7.2): the server listens with `wtransport`, and native
 //! clients connect with it. A connection carries one bidirectional stream.
 //! On it, first both ends say who they are (`auth.rs`, §7.4), at the
-//! [`Door`]; then length-prefixed `bitcode` messages follow. Datagrams come
-//! with entities.
+//! [`Door`]; then length-prefixed `bitcode` messages follow.
 //!
 //! Game code only ever sees in-process [`Endpoint`]s, of players who have
 //! proved who they are: [`pump`] copies messages between one and a stream
@@ -45,8 +44,13 @@ const MOST_WAITING: usize = 2000;
 /// Messages handed to the network that aren't sent yet: the rest stay where
 /// they can be counted (`Tx::waiting`).
 const ON_THE_WAY: usize = 64;
-/// Whoever hasn't taken a message after so long never will.
-const TAKES: Duration = Duration::from_secs(60);
+/// Whoever hasn't taken a message after so long never will. (Tests can't
+/// wait that long.)
+const TAKES: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 60 });
+/// How long what was said before hanging up has to get there, and to be
+/// read: why, or from a game what to keep. (Land may be on its way before
+/// it.)
+const LAST_WORDS: Duration = Duration::from_secs(10);
 
 /// Copy messages between `end` and a stream pair: what arrives on `recv`
 /// is sent into `end`, what `end` receives is written to `send`. Returns
@@ -81,9 +85,12 @@ async fn pump<In, Out>(
     let writer = async move {
         while let Some(msg) = out_rx.recv().await {
             let frame = protocol::frame(&msg);
-            let sent = tokio::time::timeout(TAKES, send.write_all(&frame)).await;
-            if !matches!(sent, Ok(Ok(()))) {
-                return;
+            match tokio::time::timeout(TAKES, send.write_all(&frame)).await {
+                Ok(Ok(())) => {}
+                // The other end's hung up, but what it said last may be here
+                // and not read yet: the reader's done when it is.
+                Ok(Err(_)) => return tokio::time::sleep(LAST_WORDS).await,
+                Err(_) => return,
             }
         }
         let _ = send.finish().await;
@@ -108,6 +115,9 @@ async fn pump<In, Out>(
                 }
             };
             if tx.send(msg).is_err() {
+                // The game side's hung up, which ends the writer once it's
+                // written what's left.
+                tokio::time::sleep(LAST_WORDS).await;
                 return;
             }
         }
@@ -724,6 +734,62 @@ mod tests {
         assert!(joined.end.unsent() > 10_000, "{}", joined.end.unsent());
         let before = joined.end.unsent();
         assert!(h.until(&joined.end, |_| joined.end.unsent() + 2000 < before));
+    }
+
+    /// Whoever's kicked is told why, whatever they're still saying and
+    /// had yet to hear.
+    #[test]
+    fn last_words_arrive() {
+        let mut h = host(Some(Accept::Keys));
+        let joined = h.join(h.target(), &login("Chatty")).unwrap();
+        joined.end.send(hello()).unwrap();
+        assert!(h.until(&joined.end, |m| matches!(m, ServerMsg::Welcome { .. })));
+        let long = "x".repeat(1000);
+        for _ in 0..3000 {
+            h.server.chat(long.clone());
+        }
+        h.server.close("that's all");
+        h.server.tick();
+        let mut why = None;
+        while let Ok(msg) = joined.end.recv() {
+            let _ = joined.end.send(ClientMsg::Chat("and another thing".into()));
+            if let ServerMsg::Kicked(w) = msg {
+                why = Some(w);
+            }
+        }
+        assert_eq!(why.as_deref(), Some("that's all"));
+    }
+
+    /// A connection that's kept open, but not read from.
+    #[test]
+    fn whoever_takes_nothing_is_not_waited_for_for_good() {
+        let mut h = host(Some(Accept::Keys));
+        let (target, login) = (h.target(), login("Deaf"));
+        let task = h.rt.spawn(async move {
+            let mut r = reach(&target).await.unwrap();
+            let proof = r.knock.prove(&r.hello, &login.identity, &login.name, None);
+            say(&mut r.send, &proof).await.unwrap();
+            assert_eq!(hear(&mut r.recv).await.unwrap(), Some(Verdict::Welcome));
+            say(&mut r.send, &hello()).await.unwrap();
+            r
+        });
+        while !task.is_finished() || h.server.players() == 0 {
+            h.serve_requests();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let _connection = h.rt.block_on(task).unwrap();
+        // (More than fits on the way there.)
+        let since = Instant::now();
+        let long = "x".repeat(10_000);
+        for _ in 0..3000 {
+            h.server.chat(long.clone());
+        }
+        while h.server.has_clients() && since.elapsed() < 5 * TAKES {
+            h.server.tick();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!h.server.has_clients());
+        assert!(since.elapsed() >= TAKES, "{:?}", since.elapsed());
     }
 
     #[test]

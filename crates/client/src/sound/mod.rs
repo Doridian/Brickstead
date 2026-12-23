@@ -157,7 +157,8 @@ pub struct Audio {
 
 impl Audio {
     pub fn new(muted: bool) -> Self {
-        let out = Output::open();
+        // (Tests are silent.)
+        let out = (!cfg!(test)).then(Output::open).flatten();
         if out.is_none() {
             log::warn!("no audio output: playing silently");
         }

@@ -27,6 +27,8 @@ mod preview;
 mod report;
 mod start;
 mod survive;
+#[cfg(test)]
+mod tests;
 mod window;
 
 pub use start::run;

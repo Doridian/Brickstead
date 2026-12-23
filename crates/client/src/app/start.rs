@@ -36,92 +36,103 @@ pub fn run() -> anyhow::Result<()> {
     let mut dev = Dev::read();
     let camera = start_camera(spawn, &mut dev)?;
     let session = start_session(world.as_ref())?;
-    let app = App {
-        audio: crate::sound::Audio::new(dev.muted),
-        menu: start_menu(session.is_playing()),
-        dev,
-        times: superbrick_common::times::Steps::new(
-            dev::asked("frame_times").is_some(),
-            web_time::Duration::from_secs(1),
-        ),
-        report_said: Default::default(),
-        #[cfg(target_arch = "wasm32")]
-        shown: false,
-        frame_due: None,
-        wheel: 0.0,
-        lost: false,
-        ripples: Default::default(),
-        wakes: Default::default(),
-        currents: Default::default(),
-        waded: None,
-        construct_ripples: Default::default(),
-        proxy: Some(event_loop.create_proxy()),
-        window: None,
-        renderer: None,
-        early: Vec::new(),
-        session,
-        spawn,
-        weather: crate::weather::WeatherState::new(seed),
-        started: Instant::now(),
-        title: TitleStats::default(),
-        camera,
-        fly: FlyController::default(),
-        kept_sent: None,
-        builder: Builder::new(&ShapeRegistry::builtin()),
-        history: crate::build::History::default(),
-        chat: crate::ui::chat::Chat::default(),
-        #[cfg(not(target_arch = "wasm32"))]
-        backdrop_since: Instant::now(),
-        fullscreen_set: None,
-        clipboard: Default::default(),
-        mods: Default::default(),
-        survive: Default::default(),
-        particles: Default::default(),
-        held: None,
-        touch: crate::input::touch::Touch::new(),
-        turning: None,
-        reach_said: None,
-        entered: None,
-        ride_yaw: None,
-        hotbar_shown: None,
-        inventory: dev::inventory(),
-        panel: None,
-        keys_held: Default::default(),
-        pads: crate::input::gamepad::Pads::new(),
-        pad_keys: 0,
-        figures: HashMap::new(),
-        animals: Default::default(),
-        flocks: Default::default(),
-        soundscape: Default::default(),
-        posts_in: 0.0,
-        tool_parts: 0,
-        tools_known: Vec::new(),
-        aimed_animal: None,
-        icons_shown: None,
-        driven: Default::default(),
-        debug: false,
-        view: View::First,
-
-        ghost: None,
-        ghost_cable: None,
-        cable_start: None,
-        ghost_tip: Dir::PosX,
-        gizmo_keys: Vec::new(),
-        last_frame: None,
-        grabbed: false,
-    };
+    let mut app = App::new(dev, session, (spawn, camera), seed);
+    app.proxy = Some(event_loop.create_proxy());
 
     #[cfg(not(target_arch = "wasm32"))]
-    {
-        let mut app = app;
-        event_loop.run_app(&mut app)?;
-    }
+    event_loop.run_app(&mut app)?;
     #[cfg(target_arch = "wasm32")]
     {
         use winit::platform::web::EventLoopExtWebSys;
         event_loop.spawn_app(app);
     }
     Ok(())
+}
+
+impl App {
+    /// The game as it starts, without a window yet: in `session` (the
+    /// world of `seed`), its camera placed for a spawn point.
+    pub(super) fn new(
+        dev: Dev,
+        session: Session,
+        (spawn, camera): (DVec3, Camera),
+        seed: u64,
+    ) -> Self {
+        Self {
+            audio: crate::sound::Audio::new(dev.muted),
+            menu: start_menu(session.is_playing()),
+            dev,
+            times: superbrick_common::times::Steps::new(
+                dev::asked("frame_times").is_some(),
+                web_time::Duration::from_secs(1),
+            ),
+            report_said: Default::default(),
+            #[cfg(target_arch = "wasm32")]
+            shown: false,
+            frame_due: None,
+            wheel: 0.0,
+            lost: false,
+            ripples: Default::default(),
+            wakes: Default::default(),
+            currents: Default::default(),
+            waded: None,
+            construct_ripples: Default::default(),
+            proxy: None,
+            window: None,
+            renderer: None,
+            early: Vec::new(),
+            session,
+            spawn,
+            weather: crate::weather::WeatherState::new(seed),
+            started: Instant::now(),
+            title: TitleStats::default(),
+            camera,
+            fly: FlyController::default(),
+            kept_sent: None,
+            builder: Builder::new(&ShapeRegistry::builtin()),
+            history: crate::build::History::default(),
+            chat: crate::ui::chat::Chat::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            backdrop_since: Instant::now(),
+            fullscreen_set: None,
+            clipboard: Default::default(),
+            mods: Default::default(),
+            survive: Default::default(),
+            particles: Default::default(),
+            held: None,
+            touch: crate::input::touch::Touch::new(),
+            turning: None,
+            reach_said: None,
+            entered: None,
+            ride_yaw: None,
+            hotbar_shown: None,
+            inventory: dev::inventory(),
+            panel: None,
+            keys_held: Default::default(),
+            pads: crate::input::gamepad::Pads::new(),
+            pad_keys: 0,
+            figures: HashMap::new(),
+            animals: Default::default(),
+            flocks: Default::default(),
+            soundscape: Default::default(),
+            posts_in: 0.0,
+            tool_parts: 0,
+            tools_known: Vec::new(),
+            aimed_animal: None,
+            icons_shown: None,
+            driven: Default::default(),
+            debug: false,
+            view: View::First,
+
+            ghost: None,
+            ghost_cable: None,
+            cable_start: None,
+            ghost_tip: Dir::PosX,
+            gizmo_keys: Vec::new(),
+            last_frame: None,
+            grabbed: false,
+        }
+    }
 }
 
 /// The camera at `spawn`, or where SUPERBRICK_CAMERA="dx,dy,dz,yaw,pitch"

@@ -24,7 +24,7 @@ use superbrick_common::protocol::{DAY_SECONDS, START_OF_DAY};
 use superbrick_common::weather::{Forced, Weather};
 
 use crate::biome::climate;
-use crate::noise::{fbm2, gradient2, mix};
+use crate::noise::{fbm2, gradient2, mix, smoothstep};
 
 pub mod air;
 pub mod lift;
@@ -60,11 +60,6 @@ const EVOLVE: f64 = 1500.0;
 /// How far apart storms that grow by themselves are (units).
 const HEAT: f64 = 46_000.0;
 const SALT: u64 = 0x3ea7_4e00_0000_0000;
-
-fn smoothstep(e0: f64, e1: f64, x: f64) -> f64 {
-    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
 
 /// Where the weather's clock starts, in seconds: somewhere of the seed's
 /// choosing.

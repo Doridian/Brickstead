@@ -45,7 +45,7 @@ The client says what it starts on (`ClientMsg::Mine`) and asks for the edit when
 
 ## 4. Health
 
-Ten hearts, in halves. Lost by falling (over about 4 m, softer into water or with a glider), staying under water too long, lava and fire, being run into by something heavy and fast, animals that already hit, and storms. They come back by themselves after 8 seconds without harm. No hunger for now: it would only be a chore until there's farming and cooking to go with it.
+Ten hearts, in halves. Lost by falling (over about 4 m, softer into water or with a glider), staying under water too long, lava and fire, being run into by something heavy and fast, animals that hit, storms, and with `fighting` on other players. They come back by themselves after 8 seconds without harm. No hunger for now: it would only be a chore until there's farming and cooking to go with it.
 
 Falling, running out of air (20 s) and lava a player's own game says (`ClientMsg::Hurt`), as it's the one that moves them; the rest the server finds by itself.
 
@@ -73,7 +73,3 @@ The showroom's vehicles, dropped: all whole from 5 m, a wheel or two off from 7 
 ## 7. Storms
 
 `off`: tornadoes move nothing. `push`: they drag along what's loose, and whoever's on foot. `damage` (`server/src/tearing.rs`): besides, being out in more than 16 m/s without a roof costs half a heart a second; and as far as `crashes` allows, tornadoes and hurricanes tear at what's topmost here and there. The wind pulls by how wide a brick is, and joints hold by their studs: a brick held by all of its studs stays in any wind there is, one held by half of them goes at 18 m/s. Loose earth, sand and plants hold less than half as well. So it pays to build well.
-
-## 8. What's to come
-
-Both public servers on survival, and Redzone beside bricks1. Beds, to get up in.

@@ -592,6 +592,12 @@ impl FlyController {
         std::mem::take(&mut self.landed)
     }
 
+    /// As if they'd come down so fast, and were falling so still.
+    #[cfg(test)]
+    pub fn fell(&mut self, speed: f64) {
+        (self.fall, self.landed) = (-speed, speed);
+    }
+
     /// They've been put somewhere else: nothing they were doing goes on.
     pub fn settle(&mut self) {
         self.gear.let_go();

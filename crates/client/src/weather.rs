@@ -1,22 +1,19 @@
 //! The weather as the client sees it: the server's weather field
 //! (`superbrick_worldgen::weather`) around the camera, eased so it changes
-//! gently, whether it snows, lightning and thunder, and how high the
-//! roofs are around the camera so rain and snow stay outside.
+//! gently, whether it snows, and lightning and thunder.
 //!
 //! What it works out goes to the renderer as a [`View`]: the clouds
 //! (`clouds.wgsl`) read it from a map of what's round the camera
 //! (`airmap.rs`), so a storm can be seen coming; rain and snow (`weather.wgsl`) fall in a
-//! box around the camera, stopped by the roof heights.
+//! box around the camera, stopped by the roofs (`weather/roofs.rs`).
 
 use std::sync::Arc;
 
-use glam::{DVec3, IVec3, Vec3};
-use superbrick_common::lattice::SectionPos;
-use superbrick_common::quick::{Map, Set};
-use superbrick_common::section::Section;
+use glam::DVec3;
 use superbrick_common::shape::ShapeRegistry;
 use superbrick_common::weather::{Forced, Weather};
 use superbrick_common::world::World;
+use superbrick_worldgen::noise::smoothstep;
 use superbrick_worldgen::realms;
 use superbrick_worldgen::weather::whirl::{self, Twister};
 use superbrick_worldgen::weather::{self, air, lift};
@@ -26,9 +23,13 @@ use crate::peaks::Plume;
 use crate::sound::{Ambience, Mix, Sound};
 use crate::storm::{Heard, Seen as Lightning, Storm};
 
-/// Roof cells along each side of the heightmap, and units across one.
-pub const ROOF_CELLS: usize = 160;
-pub const ROOF_CELL: i64 = 20;
+mod roofs;
+mod sky;
+
+use roofs::Roofs;
+pub use roofs::{ROOF_CELL, ROOF_CELLS};
+pub use sky::{firelight, realm_sky, sky, wind};
+
 /// Seconds the local weather takes to come most of the way to the
 /// field's.
 const EASE: f64 = 6.0;
@@ -111,10 +112,6 @@ fn eased<const N: usize>(now: &mut Option<[f32; N]>, to: [f32; N], ease: f32) ->
     *now.insert(std::array::from_fn(|i| was[i] + (to[i] - was[i]) * ease))
 }
 
-/// What a section was when its roof heights were found: address,
-/// version and brick count (as `power::Seen`).
-type Seen = (usize, u64, usize);
-
 pub struct WeatherState {
     seed: u64,
     here: Option<[f32; 4]>,
@@ -131,20 +128,10 @@ pub struct WeatherState {
     /// heard again.
     shook: f32,
     boom: f64,
-    /// How much of what's overhead is roof (0 to 1), and as it's heard,
-    /// easing over to that.
-    roofed: f32,
+    roofs: Roofs,
+    /// How much of what's overhead is roof (0 to 1) as it's heard, easing
+    /// over to what it is.
     muffled: f32,
-    /// Each section's highest solid tops per roof cell column (units up
-    /// from its origin; -1 for none), and what it was then.
-    tops: Map<SectionPos, (Seen, Box<[i16]>)>,
-    /// Whether any of them changed since `tops_now`.
-    tops_new: bool,
-    /// The cell the heightmap was centred on and when.
-    roofs_at: Option<(i64, i64)>,
-    /// As last worked out (`View::roofs`).
-    tops_now: Option<(DVec3, Vec<f32>)>,
-    roofs_in: f64,
     secs: f64,
     snowed: [f64; 3],
     gust: f32,
@@ -268,19 +255,6 @@ fn shut_in(reg: &ShapeRegistry, world: &World, at: DVec3) -> f32 {
     smoothstep(0.55, 0.95, hits as f64 / 16.0) as f32
 }
 
-fn smoothstep(e0: f64, e1: f64, x: f64) -> f64 {
-    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
-/// Longest a frame spends finding the roofs of sections.
-const ROOFS_BUDGET: std::time::Duration = std::time::Duration::from_millis(1);
-/// How far round (roof cells) a roof matters to how rain is heard.
-const ROOFED: i64 = 4;
-
-/// Cells across a section.
-const SECTION_CELLS: usize = (superbrick_common::lattice::SECTION_SIZE as i64 / ROOF_CELL) as usize;
-
 impl WeatherState {
     pub fn new(seed: u64) -> Self {
         Self {
@@ -294,13 +268,8 @@ impl WeatherState {
             storm: Storm::default(),
             shook: 0.0,
             boom: 4.0,
-            roofed: 0.0,
+            roofs: Roofs::default(),
             muffled: 0.0,
-            tops: Map::default(),
-            roofs_at: None,
-            tops_new: false,
-            tops_now: None,
-            roofs_in: 0.0,
             secs: 0.0,
             snowed: [0.0; 3],
             gust: 0.0,
@@ -455,11 +424,7 @@ impl WeatherState {
         } else {
             (0.0, 0.0)
         };
-        let to = [sand, fire, ash];
-        let k = (1.0 - (-dt / EASE).exp()) as f32;
-        let was = self.grits.unwrap_or(to);
-        let grits: [f32; 3] = std::array::from_fn(|i| was[i] + (to[i] - was[i]) * k);
-        self.grits = Some(grits);
+        let grits = eased(&mut self.grits, [sand, fire, ash], ease);
         let sand = shelter([0.0, grits[0], 0.0, 0.0], cam.y)[1];
         let fire = grits[1] * deep;
         let ash = 0.4 * grits[2] * deep;
@@ -492,14 +457,14 @@ impl WeatherState {
         let wet = self.wet.unwrap_or(rain.min(1.0 / SOAK) * SOAK);
         let wet = (wet + dt * (rain / SOAK - (1.0 - rain) / DRY)).clamp(0.0, 1.0);
         self.wet = Some(wet);
-        let roofs = world.and_then(|(reg, w)| self.roofs(dt, cam, reg, w));
+        let roofs = world.and_then(|(reg, w)| self.roofs.update(dt, cam, reg, w));
         self.shut_in -= dt;
         if self.shut_in < 0.0 {
             self.shut_in = 0.25;
             self.shut[0] = world.map_or(0.0, |(reg, w)| shut_in(reg, w, cam));
         }
         self.shut[1] += (self.shut[0] - self.shut[1]) * (1.0 - (-dt / 0.3).exp()) as f32;
-        self.muffled += (self.roofed - self.muffled) * (1.0 - (-dt / 0.4).exp()) as f32;
+        self.muffled += (self.roofs.over - self.muffled) * (1.0 - (-dt / 0.4).exp()) as f32;
         let mut lightning = self.storm.seen(cam);
         lightning.light *= left;
         (
@@ -536,13 +501,7 @@ impl WeatherState {
 
     /// How high what stands at (x, z) reaches, if that's near the camera.
     pub fn top(&self, x: f64, z: f64) -> Option<f64> {
-        let (from, tops) = self.tops_now.as_ref()?;
-        let cell = |v: f64| {
-            let c = (v / ROOF_CELL as f64).floor();
-            (0.0..ROOF_CELLS as f64).contains(&c).then_some(c as usize)
-        };
-        let top = tops[cell(z - from.z)? * ROOF_CELLS + cell(x - from.x)?];
-        (top > f32::MIN).then_some(top as f64)
+        self.roofs.top(x, z)
     }
 
     /// How loud each of the weather's sounds is now, into `mix`: rain by
@@ -626,223 +585,6 @@ impl WeatherState {
             }
         }
     }
-
-    /// The roof heights around the camera, when they need rebuilding:
-    /// when the camera has moved a few cells, or a while has passed (for
-    /// building and newly loaded sections).
-    fn roofs(
-        &mut self,
-        dt: f64,
-        cam: DVec3,
-        reg: &ShapeRegistry,
-        world: &World,
-    ) -> Option<(DVec3, Vec<f32>)> {
-        let cell = (
-            (cam.x / ROOF_CELL as f64).floor() as i64,
-            (cam.z / ROOF_CELL as f64).floor() as i64,
-        );
-        self.roofs_in -= dt;
-        let moved = self
-            .roofs_at
-            .is_none_or(|(x, z)| (x - cell.0).abs().max((z - cell.1).abs()) > 8);
-        if !moved && self.roofs_in > 0.0 {
-            return None;
-        }
-        self.roofs_in = 0.5;
-        // (It stays where it is till the camera's a few cells off.)
-        let middle = *match moved {
-            true => self.roofs_at.insert(cell),
-            false => self.roofs_at.get_or_insert(cell),
-        };
-        let n = ROOF_CELLS as i64;
-        let (x0, z0) = (middle.0 - n / 2, middle.1 - n / 2);
-        let from = DVec3::new((x0 * ROOF_CELL) as f64, 0.0, (z0 * ROOF_CELL) as f64);
-        if !self.look_at_tops(cam, (x0, z0), reg, world) {
-            // The rest next frame.
-            self.roofs_in = 0.0;
-            self.roofs_at = None;
-            return None;
-        }
-        let known = (self.tops_now.take()).filter(|t| t.0 == from && !self.tops_new);
-        let new = known.is_none();
-        self.tops_new = false;
-        let (_, tops) = known.unwrap_or_else(|| (from, self.tops_from((x0, z0))));
-        // Over the few metres round the camera.
-        let (mut over, mut all) = (0.0, 0.0);
-        for dz in -ROOFED..=ROOFED {
-            for dx in -ROOFED..=ROOFED {
-                let (x, z) = (cell.0 - x0 + dx, cell.1 - z0 + dz);
-                all += 1.0;
-                over += (tops[(z * n + x) as usize] as f64 > cam.y) as i32 as f32;
-            }
-        }
-        self.roofed = over / all;
-        let told = new.then(|| (from, tops.clone()));
-        self.tops_now = Some((from, tops));
-        told
-    }
-
-    /// Find the tops of the sections in the grid from cell (x0, z0) on that
-    /// are new or changed, and forget those out of it. False if there were
-    /// too many for a frame.
-    fn look_at_tops(
-        &mut self,
-        cam: DVec3,
-        (x0, z0): (i64, i64),
-        reg: &ShapeRegistry,
-        world: &World,
-    ) -> bool {
-        let last = ROOF_CELLS as i64 - 1;
-        let size = superbrick_common::lattice::SECTION_SIZE as i64;
-        let sc = SECTION_CELLS as i64;
-        let across = x0.div_euclid(sc)..=(x0 + last).div_euclid(sc);
-        let along = z0.div_euclid(sc)..=(z0 + last).div_euclid(sc);
-        let deep = realms::depth(cam.y).1 > 0.5;
-        let mut keep = Set::default();
-        let start = web_time::Instant::now();
-        for (pos, section) in world.sections() {
-            let p = pos.0;
-            if !across.contains(&(p.x as i64)) || !along.contains(&(p.z as i64)) {
-                continue;
-            }
-            // (Under a roof as high as the depths', it's what's over the
-            // camera's head that matters.)
-            if deep && (p.y as i64 * size) as f64 > cam.y + 400.0 {
-                continue;
-            }
-            keep.insert(pos);
-            let seen = (
-                section as *const Section as usize,
-                section.version(),
-                section.len(),
-            );
-            if self.tops.get(&pos).is_some_and(|(s, _)| *s == seen) {
-                continue;
-            }
-            // Many are new after moving fast.
-            if start.elapsed() > ROOFS_BUDGET {
-                return false;
-            }
-            self.tops.insert(pos, (seen, section_tops(reg, section)));
-            self.tops_new = true;
-        }
-        let had = self.tops.len();
-        self.tops.retain(|p, _| keep.contains(p));
-        self.tops_new |= self.tops.len() != had;
-        true
-    }
-
-    /// The highest top over each cell of the grid from (x0, z0) on.
-    fn tops_from(&self, (x0, z0): (i64, i64)) -> Vec<f32> {
-        let n = ROOF_CELLS as i64;
-        let sc = SECTION_CELLS as i64;
-        let mut out = vec![f32::MIN; ROOF_CELLS * ROOF_CELLS];
-        for (pos, (_, tops)) in &self.tops {
-            let p = pos.0;
-            let base = p.y as i64 * superbrick_common::lattice::SECTION_SIZE as i64;
-            // Where its first cell is in the grid, and which of its cells are.
-            let (x, z) = (p.x as i64 * sc - x0, p.z as i64 * sc - z0);
-            let within = |at: i64| (-at).clamp(0, sc)..(n - at).clamp(0, sc);
-            let (xs, zs) = (within(x), within(z));
-            if xs.is_empty() {
-                continue;
-            }
-            for cz in zs {
-                let row = &tops[(cz * sc + xs.start) as usize..(cz * sc + xs.end) as usize];
-                let to = &mut out[((z + cz) * n + x + xs.start) as usize..][..row.len()];
-                for (o, &top) in to.iter_mut().zip(row) {
-                    if top >= 0 {
-                        *o = o.max((base + top as i64) as f32);
-                    }
-                }
-            }
-        }
-        out
-    }
-}
-
-/// The highest top of anything in each roof cell column of `section`,
-/// in units up from its origin, or -1.
-fn section_tops(reg: &ShapeRegistry, section: &Section) -> Box<[i16]> {
-    let n = SECTION_CELLS;
-    let mut tops = vec![-1i16; n * n].into_boxed_slice();
-    let c = ROOF_CELL as i32;
-    for (_, b) in section.iter() {
-        // (Grass and flowers keep nothing off.)
-        let Some(shape) = reg.get(b.kind.shape).filter(|s| !s.is_soft()) else {
-            continue;
-        };
-        let size = shape.placed_bounds(b.orient).max;
-        let lo: IVec3 = b.pos.get();
-        let hi = lo + size;
-        let top = hi.y.min(superbrick_common::lattice::SECTION_SIZE) as i16;
-        let (x0, x1) = ((lo.x.max(0)) / c, ((hi.x - 1).min(n as i32 * c - 1)) / c);
-        let (z0, z1) = ((lo.z.max(0)) / c, ((hi.z - 1).min(n as i32 * c - 1)) / c);
-        for z in z0..=z1 {
-            for x in x0..=x1 {
-                let t = &mut tops[z as usize * n + x as usize];
-                *t = (*t).max(top);
-            }
-        }
-    }
-    tops
-}
-
-/// The sky as the weather leaves it: overcast greys it and dims the sun,
-/// rain hazes the distance, and lightning lights everything for a moment.
-/// Returns the sky and how much thicker the fog is.
-pub fn sky(mut sky: crate::sky::Sky, view: &View) -> (crate::sky::Sky, f32) {
-    let [cover, rain, _, _] = view.here;
-    let overcast = smoothstep(0.45, 1.0, cover as f64) as f32;
-    let overcast = overcast.max(0.8 * view.veil * view.veil);
-    let grey = Vec3::splat(sky.colour.dot(Vec3::new(0.3, 0.5, 0.2)));
-    sky.colour = sky.colour.lerp(grey * 0.85, overcast * 0.8);
-    sky.sun *= 1.0 - 0.8 * overcast;
-    sky.ambient *= 1.0 - 0.25 * overcast;
-    // The low sun's colours are over the clouds, and shine through gaps.
-    sky.dusk *= 1.0 - 0.9 * overcast * overcast;
-    sky.light = sky.light.lerp(Vec3::ONE, 0.7 * overcast * overcast);
-    // Under a storm that may have a tornado the sky goes dark and green.
-    sky.colour = (sky.colour).lerp(sky.colour * Vec3::new(0.42, 0.62, 0.42), view.omen);
-    sky.ambient *= 1.0 - 0.2 * view.omen;
-    // In a snowstorm all there is to see is snow.
-    // (Or sand.)
-    let white = match view.grit {
-        Grit::Sand => Vec3::new(0.60, 0.37, 0.17),
-        _ => Vec3::new(0.72, 0.76, 0.82),
-    } * sky.ambient.powi(2);
-    sky.colour = sky.colour.lerp(white, 0.85 * view.blizzard);
-    sky.sun *= 1.0 - view.blizzard;
-    sky.dusk *= 1.0 - 0.8 * view.blizzard;
-    let f = view.lightning.light;
-    sky.colour += Vec3::new(0.55, 0.6, 0.8) * f * 0.6;
-    sky.ambient += f * 0.8;
-    (sky, 1.0 + 3.0 * rain + 9.0 * view.murk)
-}
-
-/// How hard the wind blows in `view`, 0 to 1; in gusts.
-pub fn wind(view: &View) -> f32 {
-    let [x, z] = view.wind;
-    let blows = 0.05 + 0.85 * ((x * x + z * z).sqrt() / 720.0).min(1.0);
-    let blows = blows.max(0.8 * view.blizzard);
-    let t = view.secs as f32;
-    let gust = 0.5 + 0.25 * (0.61 * t).sin() + 0.25 * (0.23 * t + 1.7 * (0.11 * t).sin()).sin();
-    (blows * (0.55 + 0.8 * gust)).clamp(0.0, 1.0)
-}
-
-/// The depths' `sky` in a storm of embers: all aglow, and flickering.
-pub fn firelight(mut sky: crate::sky::Sky, view: &View) -> crate::sky::Sky {
-    if view.grit != Grit::Ember {
-        return sky;
-    }
-    let t = view.secs as f32;
-    // (And it flares up as gusts fan it.)
-    let flicker =
-        0.8 + 0.7 * view.gust + 0.10 * (t * 2.3).sin() * (t * 3.7).cos() + 0.05 * (t * 9.1).sin();
-    let glow = Vec3::new(0.36, 0.065, 0.010) * flicker;
-    sky.colour = sky.colour.lerp(glow, 0.9 * view.blizzard);
-    sky.ambient *= 1.0 + 0.25 * view.blizzard * flicker;
-    sky
 }
 
 /// The weather `here` (cover, rain, snow, storm) as it is at height `y`: it
@@ -856,182 +598,5 @@ fn shelter(here: [f32; 4], y: f64) -> [f32; 4] {
     here
 }
 
-/// The haze of the sky islands' realm, and of the depths.
-const SPACE_HAZE: Vec3 = Vec3::new(0.15, 0.10, 0.30);
-const SMOKE: Vec3 = Vec3::new(0.20, 0.03, 0.01);
-/// How bright it is under the depths' roof.
-const UNDER_ROOF: f32 = 1.9;
-
-/// The sky at height `y`, on into the realms: over the clouds it's
-/// always bright enough to see by, however late; down in the depths
-/// there's no sun, only the glow of what burns, and thick smoke.
-pub fn realm_sky(mut sky: crate::sky::Sky, fog: f32, y: f64) -> (crate::sky::Sky, f32) {
-    let (above, below) = realms::depth(y);
-    let ease = |from: f32, to: f32, k: f32| from + (to - from) * k;
-    sky.colour = sky.colour.lerp(SPACE_HAZE, above).lerp(SMOKE, below);
-    // (Under the roof only what's round it lights anything.)
-    let roofed = 1.0 - smoothstep(realms::ROOF_TOP, realms::ROOF_TOP + 900.0, y) as f32;
-    let deep = ease(0.75, UNDER_ROOF, roofed);
-    sky.ambient = ease(ease(sky.ambient, sky.ambient.max(0.7), above), deep, below);
-    sky.sun *= 1.0 - below;
-    sky.dusk *= (1.0 - above) * (1.0 - below);
-    sky.light = sky.light.lerp(Vec3::ONE, above);
-    let fog = ease(ease(fog, 0.6 * fog, above), 4.0, below);
-    (sky, fog + 3.5 * realms::veil(y))
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A roof over the camera shows in the heightmap; open ground beside
-    /// it is lower.
-    #[test]
-    fn roofs_are_found() {
-        let reg = ShapeRegistry::builtin();
-        let mut world = World::new();
-        let place = |world: &mut World, x: i64, y: i64, z: i64| {
-            world
-                .place(
-                    &reg,
-                    superbrick_common::world::Brick {
-                        kind: superbrick_common::shape::BrickKind {
-                            shape: reg.by_name("plate_4x4").unwrap(),
-                            colour: superbrick_common::colour::RED,
-                        },
-                        pos: glam::I64Vec3::new(x, y, z),
-                        orient: Default::default(),
-                        flags: Default::default(),
-                        state: 0,
-                    },
-                )
-                .unwrap();
-        };
-        place(&mut world, 0, 0, 0);
-        place(&mut world, 0, 300, 0);
-        let mut w = WeatherState::new(1);
-        let cam = DVec3::new(15.0, 100.0, 15.0);
-        let (view, _) = w.update(0.1, cam, None, Some((&reg, &world)));
-        let (origin, h) = view.roofs.expect("built on the first update");
-        let at = |h: &[f32], x: f64, z: f64| {
-            let i = ((x - origin.x) / ROOF_CELL as f64) as usize;
-            let j = ((z - origin.z) / ROOF_CELL as f64) as usize;
-            h[j * ROOF_CELLS + i]
-        };
-        assert_eq!(at(&h, 15.0, 15.0), 304.0);
-        assert_eq!(at(&h, -15.0, 15.0), f32::MIN);
-        // Not again straight away.
-        assert!(
-            w.update(0.1, cam, None, Some((&reg, &world)))
-                .0
-                .roofs
-                .is_none()
-        );
-        // Nor later on, but for what's built or taken away.
-        let mut later = |world: &World| {
-            let (view, _) = w.update(1.0, cam, None, Some((&reg, world)));
-            view.roofs.map(|(_, h)| at(&h, 15.0, 15.0))
-        };
-        assert_eq!(later(&world), None);
-        place(&mut world, 0, 400, 0);
-        assert_eq!(later(&world), Some(404.0));
-        assert_eq!(later(&world), None);
-        world.remove_section(superbrick_common::lattice::SectionPos::default());
-        assert_eq!(later(&world), Some(f32::MIN));
-    }
-
-    /// Storms come in gusts: slack at times, hard at others, never all at
-    /// once.
-    #[test]
-    fn storms_come_in_gusts() {
-        let all: Vec<f64> = (0..6000).map(|i| gusting(i as f64 * 0.05)).collect();
-        let part = |f: fn(f64) -> bool| all.iter().filter(|&&g| f(g)).count() as f64 / 6000.0;
-        assert!(part(|g| g < 0.2) > 0.1 && part(|g| g > 0.8) > 0.05);
-        assert!(all.windows(2).all(|w| (w[1] - w[0]).abs() < 0.12));
-    }
-
-    /// In a storm, lightning strikes before long, and its thunder follows
-    /// later the further it struck.
-    #[test]
-    fn storms_strike_and_thunder() {
-        let mut w = WeatherState::new(3);
-        let storm = Some((0.0, Some(Weather::Storm.into())));
-        let (mut flashes, mut thunder) = (0, 0);
-        for _ in 0..(60 * 30) {
-            let (view, sounds) = w.update(1.0 / 30.0, DVec3::ZERO, storm, None);
-            flashes += (!view.lightning.flashes.is_empty()) as u32;
-            thunder += sounds
-                .iter()
-                .filter(|(s, ..)| matches!(s, Sound::Thunder { .. } | Sound::SkyThunder))
-                .count();
-            assert_eq!(view.here[3], 1.0);
-        }
-        assert!(flashes >= 3, "{flashes} flashes in a minute");
-        assert!(thunder >= 2, "{thunder} thunder in a minute");
-        // Clear: none.
-        let mut w = WeatherState::new(3);
-        let clear = Some((0.0, Some(Weather::Clear.into())));
-        for _ in 0..(60 * 30) {
-            let (view, sounds) = w.update(1.0 / 30.0, DVec3::ZERO, clear, None);
-            assert_eq!(view.lightning.light, 0.0);
-            assert!(
-                !sounds
-                    .iter()
-                    .any(|(s, ..)| matches!(s, Sound::Thunder { .. }))
-            );
-            assert_eq!(heard(&w, view.here), [0.0; 4]);
-        }
-    }
-
-    /// How loud the patter, the downpour, the drumming on the roof and the
-    /// wind are.
-    fn heard(w: &WeatherState, here: [f32; 4]) -> [f32; 4] {
-        let mut mix = [0.0; Ambience::ALL.len()];
-        w.ambience(here, &mut mix);
-        use Ambience::*;
-        [Patter, Downpour, Roof, Wind].map(|a| mix[a as usize])
-    }
-
-    /// Rain patters and pours, and drums on a roof instead; snow only has
-    /// wind.
-    #[test]
-    fn rain_and_snow_are_heard_apart() {
-        let mut w = WeatherState::new(3);
-        let [patter, pour, roof, wind] = heard(&w, [1.0, 1.0, 0.0, 0.0]);
-        assert!(patter > 0.6 && pour > 0.9 && roof == 0.0 && wind < 0.2);
-        let [patter, pour, ..] = heard(&w, [1.0, 0.2, 0.0, 0.0]);
-        assert!(patter > 5.0 * pour);
-        for snow in [0.5, 1.0] {
-            let [patter, pour, _, wind] = heard(&w, [1.0, 1.0, snow, 0.0]);
-            assert!(patter == 0.0 && pour == 0.0 && wind > 0.3);
-        }
-        w.muffled = 1.0;
-        let [patter, pour, roof, _] = heard(&w, [1.0, 1.0, 0.0, 0.0]);
-        assert!(patter < 0.2 && pour < 0.4 && roof > 0.6);
-        assert_eq!(heard(&w, [0.0; 4]), [0.0; 4]);
-    }
-
-    /// The realms have no weather, to see or hear, whatever it does in the
-    /// world between them.
-    #[test]
-    fn realms_have_no_weather() {
-        let storm = Some((0.0, Some(Weather::Storm.into())));
-        for y in [realms::LAVA_LEVEL as f64 + 100.0, 53_000.0] {
-            let mut w = WeatherState::new(3);
-            // Thunder and rain on their way as we leave the world.
-            for _ in 0..(20 * 30) {
-                w.update(1.0 / 30.0, DVec3::ZERO, storm, None);
-            }
-            for _ in 0..(60 * 30) {
-                let (view, sounds) = w.update(1.0 / 30.0, DVec3::Y * y, storm, None);
-                assert_eq!(view.here, [0.0; 4], "at {y}");
-                assert!(
-                    view.lightning.light == 0.0 && view.lightning.flashes.is_empty(),
-                    "at {y}"
-                );
-                assert!(sounds.is_empty(), "at {y}: {sounds:?}");
-                assert_eq!(heard(&w, view.here), [0.0; 4], "at {y}");
-            }
-        }
-    }
-}
+mod tests;

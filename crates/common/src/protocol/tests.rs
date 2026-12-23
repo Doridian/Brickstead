@@ -1,0 +1,187 @@
+//! Tests of the messages and how they travel.
+
+use glam::DVec3;
+
+use super::*;
+use crate::shape::ShapeRegistry;
+
+#[test]
+fn frames_split_anywhere_reassemble() {
+    let msgs = vec![
+        ClientMsg::Look {
+            yaw: 0.5,
+            pitch: -0.25,
+        },
+        ClientMsg::Position(DVec3::new(1.0, 2.0, 3.0)),
+        ClientMsg::Resend {
+            x: -3,
+            z: 9,
+            layer: Layer::Air,
+        },
+    ];
+    let wire: Vec<u8> = msgs.iter().flat_map(frame).collect();
+    for cut in 0..wire.len() {
+        let mut buf = wire[..cut].to_vec();
+        let mut got: Vec<ClientMsg> = take_frames(&mut buf)
+            .into_iter()
+            .map(Result::unwrap)
+            .collect();
+        buf.extend(&wire[cut..]);
+        got.extend(take_frames(&mut buf).into_iter().map(Result::unwrap));
+        assert_eq!(got, msgs, "cut at {cut}");
+        assert!(buf.is_empty());
+    }
+    // An absurd length is refused.
+    let mut bad = u32::MAX.to_le_bytes().to_vec();
+    assert!(take_frames::<ClientMsg>(&mut bad)[0].is_err());
+}
+
+#[test]
+fn messages_round_trip_on_the_wire() {
+    let client = [
+        ClientMsg::Hello {
+            gen_version: 3,
+            player: [7; 16],
+        },
+        ClientMsg::Position(DVec3::new(1.5, -2e9, 7.25)),
+        ClientMsg::Look {
+            yaw: 1.25,
+            pitch: 0.0,
+        },
+        ClientMsg::Edit(
+            7,
+            EditOp::Remove(WireBrick {
+                shape: 3,
+                colour: 0,
+                pos: [-1, 1 << 40, 5],
+                orient: 23,
+                state: 0,
+            }),
+        ),
+        ClientMsg::Resend {
+            x: 1,
+            z: 2,
+            layer: Layer::Sky,
+        },
+        ClientMsg::Hold(Holding::Picks(None)),
+        ClientMsg::Hold(Holding::Glider(true)),
+        ClientMsg::Hold(Holding::Gloves(Some(DVec3::X))),
+        ClientMsg::Pose(Posture::Prone),
+        ClientMsg::Hold(Holding::Compass),
+    ];
+    for m in client {
+        assert_eq!(from_wire::<ClientMsg>(&to_wire(&m)).unwrap(), m);
+    }
+    let server = [
+        ServerMsg::Welcome {
+            seed: u64::MAX,
+            gen_version: 1,
+            spawn: DVec3::new(0.5, -1e9, 7.0),
+            yaw: Some(1.0),
+            kept: Some(Kept {
+                pitch: 0.25,
+                walking: true,
+                speed: 30.0,
+                hotbar: Hotbar {
+                    pages: vec![vec![("brick_2x4".into(), 4)]],
+                    page: 1,
+                    selected: 2,
+                    empty: true,
+                    orient: 5,
+                },
+            }),
+            day: 0.75,
+        },
+        ServerMsg::Rules(crate::rules::Rules::new(crate::rules::Mode::Survival)),
+        ServerMsg::Players(vec![PlayerState {
+            id: 3,
+            pos: DVec3::new(-1.5, 2.0, 1e12),
+            yaw: -2.5,
+            pitch: 0.5,
+            seated: true,
+            holding: Holding::Hook(Some(DVec3::new(1.0, 2.0, -3.0))),
+            posture: Posture::Crouched,
+        }]),
+        ServerMsg::Column {
+            x: -4,
+            z: i32::MAX,
+            top: -1,
+            layer: Layer::Hell,
+        },
+        ServerMsg::Section {
+            pos: section_in(1, -2, 3),
+            data: SectionData::Pristine { gen_version: 1 },
+        },
+        ServerMsg::Section {
+            pos: section_in(0, 0, 0),
+            data: SectionData::Full(vec![1, 2, 3, 255]),
+        },
+        ServerMsg::ForgetColumn {
+            x: 9,
+            z: -9,
+            layer: Layer::Void,
+        },
+    ];
+    for m in server {
+        assert_eq!(from_wire::<ServerMsg>(&to_wire(&m)).unwrap(), m);
+    }
+}
+
+#[test]
+fn wire_bricks_are_checked() {
+    let reg = ShapeRegistry::builtin();
+    let ok = WireBrick {
+        shape: reg.by_name("brick_2x4").unwrap().0,
+        colour: 2,
+        pos: [1, 2, 3],
+        orient: 5,
+        state: 0,
+    };
+    let b = ok.brick(&reg).unwrap();
+    assert_eq!(WireBrick::new(&b), ok);
+    assert!(WireBrick { orient: 24, ..ok }.brick(&reg).is_none());
+    assert!(WireBrick { shape: 60000, ..ok }.brick(&reg).is_none());
+    assert!(
+        WireBrick {
+            colour: 60000,
+            ..ok
+        }
+        .brick(&reg)
+        .is_none()
+    );
+    let nowhere = WireBrick {
+        pos: [0, i64::MIN, 0],
+        ..ok
+    };
+    assert!(nowhere.brick(&reg).is_none());
+}
+
+#[test]
+fn pristine_sections_are_tiny() {
+    let m = ServerMsg::Section {
+        pos: section_in(-123, 4, 5678),
+        data: SectionData::Pristine { gen_version: 1 },
+    };
+    let n = to_wire(&m).len();
+    assert!(n <= 16, "{n} bytes");
+}
+
+#[test]
+fn an_end_knows_how_far_behind_the_other_is() {
+    let (client, server) = in_process();
+    for _ in 0..3 {
+        client.send(ClientMsg::Rise).unwrap();
+    }
+    server.recv().unwrap();
+    assert_eq!((client.unsent(), server.unsent()), (2, 0));
+    while server.try_recv().unwrap().is_some() {}
+    assert_eq!(client.unsent(), 0);
+}
+
+#[test]
+fn garbage_is_an_error_not_a_panic() {
+    for bytes in [&[][..], &[0xff; 3], &[7; 64]] {
+        let _ = from_wire::<ServerMsg>(bytes);
+        let _ = from_wire::<ClientMsg>(bytes);
+    }
+}
