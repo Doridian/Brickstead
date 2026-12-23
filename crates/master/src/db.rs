@@ -14,6 +14,8 @@ pub const SESSION_SECS: u64 = 30 * 24 * 60 * 60;
 /// How long until a name can be changed again, and for how long after the
 /// old one stays its owner's, so nobody poses as them.
 pub const RENAME_SECS: u64 = 30 * 24 * 60 * 60;
+/// How long an invite is good for.
+pub const INVITE_SECS: u64 = 30 * 24 * 60 * 60;
 /// Most devices and passkeys an account has.
 pub const MAX_DEVICES: usize = 50;
 pub const MAX_PASSKEYS: usize = 20;
@@ -48,6 +50,10 @@ CREATE TABLE IF NOT EXISTS devices (
     label TEXT NOT NULL,
     created INTEGER NOT NULL,
     used INTEGER NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS invites (
+    code BLOB PRIMARY KEY,
+    expires INTEGER NOT NULL
 ) STRICT;
 ";
 
@@ -129,6 +135,8 @@ fn hashed(token: &str) -> Vec<u8> {
 }
 
 pub const TAKEN: Error = Error::Refused("that name is taken");
+pub const NOT_INVITED: Error =
+    Error::Refused("new accounts need an invite, and that one is used up or too old");
 
 impl Db {
     pub fn open(path: &Path) -> anyhow::Result<Self> {
@@ -160,9 +168,47 @@ impl Db {
         name_free(&tx, name, &[0; 16], now)
     }
 
-    /// A new account called `name`, with its first passkey.
-    pub fn register(&mut self, id: &PlayerId, name: &str, key: &Passkey, now: u64) -> Result<()> {
+    /// A code that lets one person make an account while that's closed.
+    pub fn new_invite(&self, now: u64) -> anyhow::Result<String> {
+        self.0
+            .execute("DELETE FROM invites WHERE expires <= ?1", [now])?;
+        let code = auth::hex(&auth::random::<16>());
+        self.0.execute(
+            "INSERT INTO invites (code, expires) VALUES (?1, ?2)",
+            params![hashed(&code), now + INVITE_SECS],
+        )?;
+        Ok(code)
+    }
+
+    /// Whether the invite `code` can still be used.
+    pub fn invited(&self, code: &str, now: u64) -> Result<bool> {
+        Ok(self.0.query_row(
+            "SELECT EXISTS (SELECT 1 FROM invites WHERE code = ?1 AND expires > ?2)",
+            params![hashed(code), now],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// A new account called `name`, with its first passkey, which uses up
+    /// the `invite` if it takes one.
+    pub fn register(
+        &mut self,
+        id: &PlayerId,
+        name: &str,
+        key: &Passkey,
+        invite: Option<&str>,
+        now: u64,
+    ) -> Result<()> {
         let tx = self.0.transaction()?;
+        if let Some(code) = invite {
+            let used = tx.execute(
+                "DELETE FROM invites WHERE code = ?1 AND expires > ?2",
+                params![hashed(code), now],
+            )?;
+            if used == 0 {
+                return Err(NOT_INVITED);
+            }
+        }
         if !name_free(&tx, name, id, now)? {
             return Err(TAKEN);
         }
@@ -405,6 +451,15 @@ mod tests {
         db.rename(&db_user(&db, "anna"), "Ann", 100 + RENAME_SECS)
             .unwrap();
         assert!(!db.name_free("Ann", u64::MAX >> 1).unwrap());
+    }
+
+    #[test]
+    fn invites_run_out() {
+        let db = Db::in_memory();
+        let code = db.new_invite(100).unwrap();
+        assert!(db.invited(&code, 99 + INVITE_SECS).unwrap());
+        assert!(!db.invited(&code, 100 + INVITE_SECS).unwrap());
+        assert!(!db.invited("junk", 100).unwrap());
     }
 
     fn db_user(db: &Db, name: &str) -> User {

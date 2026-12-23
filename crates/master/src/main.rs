@@ -1,9 +1,11 @@
 //! The master server (§7.5): accounts, which players make and sign in to
-//! with passkeys on its website, and the list of public servers.
+//! with passkeys on its website, and the list of public servers. It can
+//! serve the game too.
 //!
 //! ```text
 //! superbrick-master --origin https://HOST [--listen 127.0.0.1:8080]
 //!     [--data DIR] [--behind-proxy] [--private-servers]
+//!     [--game DIR] [--no-registration] [--invite]
 //! ```
 //!
 //! It speaks plain HTTP, for a proxy in front of it to serve as HTTPS at
@@ -12,6 +14,13 @@
 //! (`X-Forwarded-For`) for who's asking; without a proxy anyone could make
 //! that up. For trying it out, `--origin http://localhost:8080` works
 //! without one.
+//!
+//! With `--game` it serves the browser build in that folder (`web/`) at `/`;
+//! the accounts are at `/account` either way.
+//!
+//! With `--no-registration` only who has an invite can make an account.
+//! `--invite`, with the arguments the server runs with, prints a link that
+//! lets one person in, and exits. The server may be running meanwhile.
 //!
 //! In the data folder, `master-key` signs who players are, and must be kept
 //! secret; `master.db` holds the accounts.
@@ -25,6 +34,7 @@ use superbrick_common::master;
 
 mod app;
 mod db;
+mod files;
 mod limit;
 mod servers;
 #[cfg(test)]
@@ -32,13 +42,17 @@ mod tests;
 
 use app::{App, Settings};
 use db::Db;
+use files::Files;
 
 const USAGE: &str = "superbrick-master --origin https://HOST [--listen 127.0.0.1:8080] \
-    [--data DIR] [--behind-proxy] [--private-servers]";
+    [--data DIR] [--behind-proxy] [--private-servers] [--game DIR] [--no-registration] \
+    [--invite]";
 
 struct Args {
     listen: SocketAddr,
     data: PathBuf,
+    /// Print an invite, and that's all.
+    invite: bool,
     settings: Settings,
 }
 
@@ -46,6 +60,7 @@ fn args() -> anyhow::Result<Args> {
     let mut listen = SocketAddr::from(([127, 0, 0, 1], 8080));
     let mut data = PathBuf::from("master");
     let (mut origin, mut behind_proxy, mut private_servers) = (None, false, false);
+    let (mut game, mut registration, mut invite) = (None, true, false);
     let mut it = std::env::args().skip(1);
     while let Some(flag) = it.next() {
         let mut value = || it.next().with_context(|| format!("{flag} needs a value"));
@@ -55,6 +70,9 @@ fn args() -> anyhow::Result<Args> {
             "--origin" => origin = Some(value()?),
             "--behind-proxy" => behind_proxy = true,
             "--private-servers" => private_servers = true,
+            "--game" => game = Some(PathBuf::from(value()?)),
+            "--no-registration" => registration = false,
+            "--invite" => invite = true,
             "-h" | "--help" => {
                 println!("{USAGE}");
                 std::process::exit(0);
@@ -66,10 +84,13 @@ fn args() -> anyhow::Result<Args> {
     Ok(Args {
         listen,
         data,
+        invite,
         settings: Settings {
             origin: master::clean_url(&origin).map_err(anyhow::Error::msg)?,
             behind_proxy,
             private_servers,
+            registration,
+            game: game.as_deref().map(Files::load).transpose()?,
         },
     })
 }
@@ -83,12 +104,25 @@ async fn main() -> anyhow::Result<()> {
     let Args {
         listen,
         data,
+        invite,
         settings,
     } = args()?;
+    let accounts = data.join("master.db");
+    if invite {
+        // Making them here would leave the server without its own.
+        if !accounts.exists() {
+            bail!("there are no accounts in {}", data.display());
+        }
+        let code = Db::open(&accounts)
+            .context("opening the accounts")?
+            .new_invite(master::now())?;
+        println!("{}{}#invite={code}", settings.origin, app::ACCOUNT_PAGE);
+        return Ok(());
+    }
     std::fs::create_dir_all(&data).with_context(|| format!("making {}", data.display()))?;
     let identity = Identity::load_or_create(&data.join("master-key"))
         .context("reading the key accounts are signed with")?;
-    let db = Db::open(&data.join("master.db")).context("opening the accounts")?;
+    let db = Db::open(&accounts).context("opening the accounts")?;
     log::info!("serving {} on {listen}", settings.origin);
     let app = App::new(settings, identity, db)?;
     let listener = tokio::net::TcpListener::bind(listen)

@@ -17,6 +17,7 @@ use webauthn_rs::prelude::Url;
 
 use crate::app::{App, Settings, router};
 use crate::db::Db;
+use crate::files::Files;
 
 struct Site {
     url: String,
@@ -25,6 +26,10 @@ struct Site {
 }
 
 fn site() -> Site {
+    site_with(true, None, Db::in_memory())
+}
+
+fn site_with(registration: bool, game: Option<Files>, db: Db) -> Site {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let listener = rt
         .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
@@ -35,8 +40,10 @@ fn site() -> Site {
         origin: url.clone(),
         behind_proxy: false,
         private_servers: true,
+        registration,
+        game,
     };
-    let app = App::new(settings, identity.clone(), Db::in_memory()).unwrap();
+    let app = App::new(settings, identity.clone(), db).unwrap();
     let service = router(app).into_make_service_with_connect_info::<SocketAddr>();
     rt.spawn(async move { axum::serve(listener, service).await });
     Site { url, identity, rt }
@@ -184,6 +191,92 @@ fn accounts_are_made_and_entered_with_passkeys() {
     let anna: Option<User> = http::user(&site.url, "anna").unwrap();
     assert_eq!(Some(anna.unwrap().id.as_str()), me["id"].as_str());
     assert_eq!(http::user(&site.url, "ann").unwrap(), None);
+}
+
+#[test]
+fn an_invite_makes_one_account_while_registration_is_closed() {
+    let db = Db::in_memory();
+    let invite = db.new_invite(superbrick_common::master::now()).unwrap();
+    let site = site_with(false, None, db);
+    let mut ann = Visitor::new(&site);
+    let open: Value = ann.get("/api/registration").unwrap();
+    assert_eq!(open["open"], false);
+    assert!(ann.register("Ann").unwrap_err().contains("invite"));
+    let with = |name: &str, code: &str| json!({"name": name, "invite": code});
+    assert!(
+        ann.make_passkey("/api/register", with("Ann", "junk"))
+            .is_err()
+    );
+    // Bob begins with the same invite before it's used up, and is too late.
+    let mut bob = Visitor::new(&site);
+    let started: Value = bob
+        .post("/api/register/start", with("Bob", &invite))
+        .unwrap();
+    ann.make_passkey("/api/register", with("Ann", &invite))
+        .unwrap();
+    assert_eq!(ann.get::<Value>("/api/me").unwrap()["name"], "Ann");
+    let options = serde_json::from_value(started["options"].clone()).unwrap();
+    let made = bob
+        .passkeys
+        .do_registration(Url::parse(&site.url).unwrap(), options)
+        .unwrap();
+    let done = json!({"ceremony": started["ceremony"], "credential": made});
+    let late = bob.post::<()>("/api/register/finish", done);
+    assert!(late.unwrap_err().contains("used up"));
+    // She can still come and go.
+    ann.post::<()>("/api/logout", json!({})).unwrap();
+    ann.login("Ann").0.unwrap();
+}
+
+#[test]
+fn the_game_is_served_with_what_its_threads_need() {
+    let dir = std::env::temp_dir().join(format!("superbrick-game-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("pkg")).unwrap();
+    std::fs::write(dir.join("index.html"), "the game").unwrap();
+    std::fs::write(dir.join("pkg/a.wasm"), "plain").unwrap();
+    std::fs::write(dir.join("pkg/a.wasm.br"), "small").unwrap();
+    let files = Files::load(&dir).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    let site = site_with(true, Some(files), Db::in_memory());
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .build()
+        .into();
+    let get = |path: &str, header: (&str, &str)| {
+        let url = format!("{}{path}", site.url);
+        let mut r = agent.get(url).header(header.0, header.1).call().unwrap();
+        let text = r.body_mut().read_to_string().unwrap();
+        let of = |name: &str| {
+            r.headers()
+                .get(name)
+                .map(|v| v.to_str().unwrap().to_string())
+        };
+        (
+            r.status().as_u16(),
+            text,
+            of("content-type").unwrap_or_default(),
+            of("etag"),
+            of("cross-origin-embedder-policy"),
+        )
+    };
+    let any = ("accept-encoding", "gzip");
+    let (status, text, _, _, isolated) = get("/", any);
+    assert_eq!((status, text.as_str()), (200, "the game"));
+    assert_eq!(isolated.as_deref(), Some("require-corp"));
+    let (_, text, kind, tag, _) = get("/pkg/a.wasm", any);
+    assert_eq!(
+        (text.as_str(), kind.as_str()),
+        ("plain", "application/wasm")
+    );
+    let (_, small, _, small_tag, _) = get("/pkg/a.wasm", ("accept-encoding", "gzip, br"));
+    assert_eq!(small, "small");
+    assert_ne!(tag, small_tag);
+    assert_eq!(get("/pkg/a.wasm", ("if-none-match", &tag.unwrap())).0, 304);
+    assert_eq!(get("/pkg/../index.html", any).0, 404);
+    assert_eq!(get("/nothing", any).0, 404);
+    // The accounts are where they were.
+    let (status, page, _, _, isolated) = get("/account", any);
+    assert!(status == 200 && page.contains("accounts") && isolated.is_none());
 }
 
 #[test]

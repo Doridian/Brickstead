@@ -104,6 +104,22 @@
           LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath (runtimeLibs pkgs);
           VK_LAYER_PATH = "${pkgs.vulkan-validation-layers}/share/vulkan/explicit_layer.d";
         };
+        # For tools/package.sh: a static server, and the browser build.
+        package =
+          let
+            musl = pkgs.pkgsCross.musl64.stdenv.cc;
+            cc = "${musl}/bin/${musl.targetPrefix}cc";
+          in
+          pkgs.mkShell {
+            packages = with pkgs; [
+              rustup
+              wasm-bindgen-cli
+              brotli
+              xz
+            ];
+            CC_x86_64_unknown_linux_musl = cc;
+            CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER = cc;
+          };
       });
     };
 }

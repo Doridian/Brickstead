@@ -66,10 +66,16 @@ async function usePasskey(name) {
 
 /// The code of a game that wants in, from the address it opened.
 const linkCode = () => new URLSearchParams(location.hash.slice(1)).get("link");
+/// What lets someone make an account while that's closed, from its address.
+const inviteCode = () => new URLSearchParams(location.hash.slice(1)).get("invite");
 
-function forgetLink() {
-  history.replaceState(null, "", location.pathname);
+function forget(what) {
+  const params = new URLSearchParams(location.hash.slice(1));
+  params.delete(what);
+  history.replaceState(null, "", location.pathname + (params.size ? `#${params}` : ""));
 }
+
+const forgetLink = () => forget("link");
 
 const day = (secs) => new Date(secs * 1000).toLocaleDateString();
 
@@ -111,6 +117,15 @@ async function show() {
   $("link").hidden = !link;
   $("account").hidden = !me || !!link;
   $("enter-why").textContent = code ? "Sign in to let the game in." : "";
+  if (!me) {
+    const { open } = await call("/api/registration");
+    const invited = !!inviteCode();
+    $("register").hidden = !open && !invited;
+    $("closed").hidden = open || invited;
+    if (!open && invited && !code) {
+      $("enter-why").textContent = "You're invited: choose a name and create your account.";
+    }
+  }
   if (link) {
     $("link-device").textContent = link.device;
     $("link-name").textContent = me.name;
@@ -147,7 +162,12 @@ $("enter-form").addEventListener("submit", (e) => {
   const name = $("enter-name").value;
   const register = e.submitter?.value === "register";
   attempt(async () => {
-    await (register ? makePasskey("/api/register", { name }) : usePasskey(name));
+    if (register) {
+      await makePasskey("/api/register", { name, invite: inviteCode() });
+      forget("invite");
+    } else {
+      await usePasskey(name);
+    }
     await show();
   });
 });

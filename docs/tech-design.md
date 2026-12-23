@@ -256,10 +256,12 @@ Singleplayer's own client is trusted, and is an op.
 
 `crates/master`: accounts and the public list, plain HTTP behind a proxy that serves it as HTTPS, SQLite for storage.
 
-- **Accounts** have a UUID and a unique name (3 to 16 letters, digits and underscores, regardless of case), which can be changed every 30 days; the old one is held for its owner for as long. They're made and entered with passkeys only (`webauthn-rs`, user verification required), on its website. An account can have several; one with none left can't be recovered.
+- **Accounts** have a UUID and a unique name (3 to 16 letters, digits and underscores, regardless of case), which can be changed every 30 days; the old one is held for its owner for as long. They're made and entered with passkeys only (`webauthn-rs`, user verification required), on its website. An account can have several; one with none left can't be recovered. With `--no-registration` a new one takes an invite, made on the server's command line: a code kept hashed that works once, within 30 days.
 - **Games sign in** by asking for a code with their key. The player opens the page, checks that the code matches and says yes, and the key is theirs. The game then fetches a new certificate whenever half its day has gone.
 - **Requests** from games and servers are signed for one path of one master server at one time. The website's use a `SameSite=Strict` cookie and must come from its own origin.
 - **The public list** holds servers heard from in the last 150 seconds. Each is reached from the master server before it's shown, and has to prove the key it signed up with, so nobody lists what isn't theirs or isn't there. Private addresses aren't tried (`--private-servers` allows them, to try things out).
+
+- **The game** can be served from the same origin (`--game`), with the headers its threads need. Its policy (CSP) allows no scripts but its own files, as the accounts' cookie is sent to that origin. The files are read into memory at the start, with Brotli copies if there are any.
 
 ### 7.6 Running a server
 

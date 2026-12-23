@@ -61,7 +61,11 @@ To skip the menu: natively `SUPERBRICK_CONNECT=https://localhost:4433 cargo run`
 
 With Nix, `nix run .#server -- ...` and `nix run .#master -- ...` run the two servers without a checkout's toolchain.
 
-The master server: `cargo run -p superbrick-master -- --origin https://HOST [--listen 127.0.0.1:8080] [--data DIR] [--behind-proxy]`. Put a proxy in front of it that serves `https://HOST`, and give `--behind-proxy` if that sets `X-Forwarded-For`. Passkeys are tied to the host for good, so choose one to keep, and back up the data folder. To try it out, `--origin http://localhost:8080 --private-servers` needs no proxy. Build the game with `SUPERBRICK_MASTER=https://HOST` to have it, and its servers, use that one unless told otherwise.
+The master server: `cargo run -p superbrick-master -- --origin https://HOST [--listen 127.0.0.1:8080] [--data DIR] [--behind-proxy] [--game DIR] [--no-registration]`. Put a proxy in front of it that serves `https://HOST`, and give `--behind-proxy` if that sets `X-Forwarded-For`. Passkeys are tied to the host for good, so choose one to keep, and back up the data folder. To try it out, `--origin http://localhost:8080 --private-servers` needs no proxy. Build the game with `SUPERBRICK_MASTER=https://HOST` to have it, and its servers, use that one unless told otherwise.
+
+With `--game web` (after `web/build.sh`) it serves the game at `/` too; the accounts are at `/account`. With `--no-registration` making an account takes an invite: run it with the same arguments and `--invite` (the server can stay up) for a link that's good for one account within 30 days. Those who have an account sign in as ever.
+
+It runs at bricks.doridian.net, from FoxDen/core (`nix/packages/superbrick-master`). A tag `v…` here has CI package the server and the game for it (`tools/package.sh`); then bump the version and hash there.
 
 Singleplayer worlds are saved in folders under `saves` in the working directory (override it with `SUPERBRICK_SAVES`); in the browser, in its origin-private file system. A world's name and seed are in `world.txt` in its folder (a folder without one, like the older `seed-<n>`, is the world with seed n). The servers you know are kept in `saves/servers.json`, and your name and account in `saves/profile.json`.
 

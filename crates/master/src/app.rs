@@ -8,9 +8,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Request, State};
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
@@ -24,6 +24,7 @@ use tokio::sync::Semaphore;
 use webauthn_rs::prelude::*;
 
 use crate::db::{self, Db};
+use crate::files::Files;
 use crate::limit::{Kind, Limiter};
 use crate::servers::Servers;
 
@@ -46,13 +47,22 @@ pub struct Settings {
     pub behind_proxy: bool,
     /// List servers on private networks too (for trying things out).
     pub private_servers: bool,
+    /// Anyone can make an account; otherwise only who's invited.
+    pub registration: bool,
+    /// The game, if it's served here too.
+    pub game: Option<Files>,
 }
+
+/// Where the accounts' page is.
+pub const ACCOUNT_PAGE: &str = "/account";
 
 /// A passkey about to be used.
 enum Ceremony {
     Register {
         id: PlayerId,
         name: String,
+        /// The invite it takes, if it does.
+        invite: Option<String>,
         state: PasskeyRegistration,
     },
     Login {
@@ -335,8 +345,11 @@ async fn guard(
         next.run(request).await
     };
     let headers = response.headers_mut();
+    // The game's files have some of their own.
     let mut set = |name, value| {
-        headers.insert(name, HeaderValue::from_static(value));
+        headers
+            .entry(name)
+            .or_insert(HeaderValue::from_static(value));
     };
     if open {
         set(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*");
@@ -361,7 +374,7 @@ pub fn router(app: Arc<App>) -> Router {
     };
     Router::new()
         .route(
-            "/",
+            ACCOUNT_PAGE,
             page(
                 "text/html; charset=utf-8",
                 include_str!("../web/index.html"),
@@ -378,6 +391,8 @@ pub fn router(app: Arc<App>) -> Router {
             "/style.css",
             page("text/css; charset=utf-8", include_str!("../web/style.css")),
         )
+        .fallback(get(file))
+        .route("/api/registration", get(registration))
         .route("/api/register/start", post(register_start))
         .route("/api/register/finish", post(register_finish))
         .route("/api/login/start", post(login_start))
@@ -424,13 +439,54 @@ struct Finished<T> {
 
 const BAD_NAME: &str = "names are 3 to 16 letters, digits or underscores";
 
+/// Whether accounts can be made without an invite.
+#[derive(Serialize)]
+struct Registration {
+    open: bool,
+}
+
+async fn registration(State(app): Shared) -> Json<Registration> {
+    Json(Registration {
+        open: app.settings.registration,
+    })
+}
+
+/// The game, or, without it, the way to the accounts.
+async fn file(State(app): Shared, uri: Uri, headers: HeaderMap) -> Response {
+    match &app.settings.game {
+        Some(files) => files.get(uri.path(), &headers),
+        None if uri.path() == "/" => Redirect::temporary(ACCOUNT_PAGE).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct Newcomer {
+    name: String,
+    invite: Option<String>,
+}
+
 async fn register_start(
     State(app): Shared,
-    Json(Named { name }): Json<Named>,
+    Json(Newcomer { name, invite }): Json<Newcomer>,
 ) -> Answer<Started<CreationChallengeResponse>> {
     if !auth::valid_name(&name) {
         return Err(bad(BAD_NAME));
     }
+    let invite = if app.settings.registration {
+        None
+    } else {
+        let Some(code) = invite else {
+            return Err(Oops(
+                StatusCode::FORBIDDEN,
+                "new accounts need an invite for now".into(),
+            ));
+        };
+        if !app.db().invited(&code, master::now())? {
+            return Err(db::NOT_INVITED.into());
+        }
+        Some(code)
+    };
     if !app.db().name_free(&name, master::now())? {
         return Err(db::TAKEN.into());
     }
@@ -438,7 +494,12 @@ async fn register_start(
     let (options, state) =
         app.webauthn
             .start_passkey_registration(Uuid::from_bytes(id), &name, &name, None)?;
-    let ceremony = app.start(Ceremony::Register { id, name, state })?;
+    let ceremony = app.start(Ceremony::Register {
+        id,
+        name,
+        invite,
+        state,
+    })?;
     Ok(Json(Started { ceremony, options }))
 }
 
@@ -446,13 +507,20 @@ async fn register_finish(
     State(app): Shared,
     Json(done): Json<Finished<RegisterPublicKeyCredential>>,
 ) -> Result<Response, Oops> {
-    let Ceremony::Register { id, name, state } = app.finish(&done.ceremony)? else {
+    let Ceremony::Register {
+        id,
+        name,
+        invite,
+        state,
+    } = app.finish(&done.ceremony)?
+    else {
         return Err(bad("that isn't what was started"));
     };
     let passkey = app
         .webauthn
         .finish_passkey_registration(&done.credential, &state)?;
-    app.db().register(&id, &name, &passkey, master::now())?;
+    app.db()
+        .register(&id, &name, &passkey, invite.as_deref(), master::now())?;
     log::info!("{name} ({}) registered", auth::uuid(&id));
     app.sign_in(&id)
 }
@@ -719,7 +787,7 @@ async fn link_start(State(app): Shared, Json(signed): Json<Signed>) -> Answer<Li
         },
     )?;
     Ok(Json(Link {
-        url: format!("{}/#link={code}", app.settings.origin),
+        url: format!("{}{ACCOUNT_PAGE}#link={code}", app.settings.origin),
         code,
         expires_in: LINK_TIME.as_secs(),
     }))
