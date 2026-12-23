@@ -4726,7 +4726,7 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "superbrick-client"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "arboard",
@@ -4759,7 +4759,7 @@ dependencies = [
 
 [[package]]
 name = "superbrick-common"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bitcode",
  "crc32fast",
@@ -4778,7 +4778,7 @@ dependencies = [
 
 [[package]]
 name = "superbrick-master"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -4798,7 +4798,7 @@ dependencies = [
 
 [[package]]
 name = "superbrick-server"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "bitcode",
