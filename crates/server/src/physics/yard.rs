@@ -172,8 +172,7 @@ pub struct Yard {
     /// Whether what its bodies touch changed, so they have to be looked at
     /// though they're asleep.
     pub disturbed: bool,
-    /// Whether bodies came from another yard, whose contacts Rapier has yet
-    /// to find.
+    /// Whether bodies came from another yard since the last tick.
     fresh: bool,
     /// How many ticks everything has been asleep.
     pub idle: u32,
@@ -383,8 +382,13 @@ impl Yard {
             self.lay_ground(around);
         }
         if std::mem::take(&mut self.fresh) {
-            // (Or its wheels would find no ground to stand on at first.)
-            self.rapier.detect_collisions(&Seams, &());
+            // (Or its wheels would find no ground to stand on at first:
+            // Rapier only looks for what's new when it steps.)
+            let world = &mut self.rapier;
+            for (h, c) in world.colliders.iter() {
+                let params = &world.integration_parameters;
+                world.broad_phase.set_aabb(params, h, c.compute_aabb());
+            }
         }
         self.disturbed = false;
         for id in self.ids(|_| true) {
