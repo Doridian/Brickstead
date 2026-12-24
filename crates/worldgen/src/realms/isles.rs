@@ -16,6 +16,9 @@ const APART: f64 = 2400.0;
 /// How high the sky's islands go, and the most one's top rises over its
 /// edge, in radii.
 pub(super) const SKY_TALL: f64 = ((SKY_TO - SKY_FROM + 1) as i64 * SIZE) as f64;
+/// How far apart islands with cities are, and how large the largest is.
+const CITIES: f64 = 38_000.0;
+pub(super) const CITY_MAX: f64 = 2750.0;
 const RISES: f64 = 0.62;
 /// How far out from its middle one's edge may be, in radii.
 pub(super) const RAGGED: f64 = 1.4;
@@ -35,6 +38,8 @@ pub enum Isle {
     Ruins,
     /// Trees in the colours of autumn.
     Autumn,
+    /// A heavenly city's (`heaven`): gardens and white walls.
+    City,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -121,6 +126,7 @@ pub struct Isles(pub(super) Vec<Island>);
 /// The grids islands are strewn on, strongest first.
 #[derive(Clone, Copy)]
 pub(super) enum Grid {
+    City,
     Great,
     Main,
     Drift,
@@ -129,16 +135,17 @@ pub(super) enum Grid {
 type Few = Arc<Vec<Island>>;
 /// Each cell's islands before and after those that run into others are
 /// taken out.
-static DRAWN: [Kept<Few>; 3] = [const { Kept::new(20_000) }; 3];
-static LEFT: [Kept<Few>; 3] = [const { Kept::new(20_000) }; 3];
+static DRAWN: [Kept<Few>; 4] = [const { Kept::new(20_000) }; 4];
+static LEFT: [Kept<Few>; 4] = [const { Kept::new(20_000) }; 4];
 
 impl Grid {
-    pub(super) const ALL: [Grid; 3] = [Grid::Great, Grid::Main, Grid::Drift];
+    pub(super) const ALL: [Grid; 4] = [Grid::City, Grid::Great, Grid::Main, Grid::Drift];
 
     /// How big its cells are, the most one of its islands' middles is out of
     /// its cell, and the biggest it has.
     pub(super) fn size(self) -> (f64, f64, f64) {
         match self {
+            Grid::City => (CITIES, 0.0, CITY_MAX),
             Grid::Great => (GREATS, 0.0, GREAT_MAX),
             Grid::Main => (ISLES, APART, ISLE_MAX),
             Grid::Drift => (DRIFTERS, APART, ISLE_MAX),
@@ -149,6 +156,7 @@ impl Grid {
     fn drawn(self, seed: u64, x: i64, z: i64) -> Few {
         DRAWN[self as usize].get((seed, x, z), || {
             Arc::new(match self {
+                Grid::City => Isles::city(seed, x, z).into_iter().collect(),
                 Grid::Great => Isles::great(seed, x, z).into_iter().collect(),
                 Grid::Main => Isles::cell(seed, x, z),
                 Grid::Drift => Isles::drift(seed, x, z),
@@ -212,6 +220,29 @@ impl Isles {
         Self(Grid::all(seed, (lo, hi), 0.0, RAGGED))
     }
 
+    /// The island with a heavenly city of a cell, if there's one.
+    fn city(seed: u64, cx: i64, cz: i64) -> Option<Island> {
+        let h = mix(hash2(seed ^ CITY_SALT, cx, cz).wrapping_add(cx as u64));
+        if h % 10 > 6 {
+            return None;
+        }
+        let c = (DVec2::new(cx as f64, cz as f64)
+            + DVec2::new(pick(h, 2, 0.3, 0.7), pick(h, 3, 0.3, 0.7)))
+            * CITIES;
+        Some(Island {
+            // (On a whole stud.)
+            c: (c / STUD as f64).round() * STUD as f64,
+            y: (SKY_FROM as i64 * SIZE) as f64 + pick(h, 5, 3700.0, 6200.0),
+            r: pick(h, 1, 2350.0, CITY_MAX),
+            depth: pick(h, 6, 1500.0, 1900.0),
+            kind: Isle::City,
+            seed: rnd(h, 7),
+            gem: gem(seed, c, h),
+            rank: 0,
+            great: None,
+        })
+    }
+
     /// The great island of a cell, if there's one.
     fn great(seed: u64, cx: i64, cz: i64) -> Option<Island> {
         // (`hash2` alone is the same for (-1, -1) as for (1, 1).)
@@ -247,7 +278,7 @@ impl Isles {
             kind: KINDS[(rnd(h, 4) % 4) as usize],
             seed: rnd(h, 7),
             gem: gem(seed, c, h),
-            rank: 0,
+            rank: 1,
             great: Some(Great {
                 lake: y - depth * 0.36,
                 mouth: y - 72.0,
@@ -287,7 +318,7 @@ impl Isles {
         let up = 0.45
             + 0.7 * gradient2(seed ^ SKY_SALT, c.x / 9000.0, c.y / 9000.0)
             + pick(h, 5, -0.3, 0.3);
-        let main = Self::one(seed, h, c, (r, r * pick(h, 6, 0.55, 1.25)), up, 1);
+        let main = Self::one(seed, h, c, (r, r * pick(h, 6, 0.55, 1.25)), up, 2);
         let mut out = vec![main];
         main.company(rnd(h, 8), &mut out);
         out
@@ -305,7 +336,7 @@ impl Isles {
             + DVec2::new(pick(h, 2, 0.1, 0.9), pick(h, 3, 0.1, 0.9)))
             * DRIFTERS;
         let deep = r * pick(h, 6, 0.6, 1.5);
-        let main = Self::one(seed, h, c, (r, deep), pick(h, 5, 0.0, 1.0), 2);
+        let main = Self::one(seed, h, c, (r, deep), pick(h, 5, 0.0, 1.0), 3);
         let mut out = vec![main];
         main.company(rnd(h, 8), &mut out);
         out
@@ -342,6 +373,34 @@ impl Isles {
         let (top, _, rock) = self.0[of].kind.ground();
         (top, rock)
     }
+}
+
+/// What the island whose ground is nearest to `at`, over or under it, is like.
+pub fn isle_at(seed: u64, at: DVec3) -> Option<Isle> {
+    let (x, z) = (at.x.floor() as i64, at.z.floor() as i64);
+    let isles = Isles::near(seed, (x, x + 1), (z, z + 1));
+    let sheets = isles.at(x, z);
+    let near = sheets.iter().min_by_key(|s| (s.top - at.y as i64).abs())?;
+    Some(isles.0[near.of].kind)
+}
+
+/// The islands with their middles within `reach` of (x, z), nearest first:
+/// what each is like, somewhere to stand half way out from its middle, and
+/// how large (its radius) it is.
+pub fn isles_round(seed: u64, (x, z): (f64, f64), reach: f64) -> Vec<(Isle, DVec3, f64)> {
+    let p = DVec2::new(x, z);
+    let mut all = Grid::all(seed, (p, p), reach, 0.0);
+    all.sort_by(|a, b| {
+        let far = |i: &Island| i.c.distance_squared(p);
+        far(a).total_cmp(&far(b)).then(a.seed.cmp(&b.seed))
+    });
+    let stand = |i: &Island| {
+        let p = i.c + way(i.seed, 77) * 0.5 * i.r;
+        let mut top = None;
+        i.sheets(p, |_, y, _| top = Some(y));
+        Some((i.kind, DVec3::new(p.x, top? as f64, p.y), i.r))
+    };
+    all.iter().filter_map(stand).collect()
 }
 
 /// The cells `size` big with their middles within reach of a box.
@@ -383,6 +442,7 @@ impl Isle {
             Isle::Crystal => (colour::LAVENDER, colour::PURPLE, colour::DARK_BLUE),
             Isle::Ruins => (colour::CREAM, colour::SANDSTONE, colour::TAN),
             Isle::Autumn => (colour::DARK_TAN, colour::REDDISH_BROWN, colour::ROCK),
+            Isle::City => (colour::TURF, colour::SANDSTONE, colour::ROCK_LIGHT),
         }
     }
 }
@@ -416,6 +476,9 @@ impl Island {
     pub(super) fn span(&self) -> (i64, i64) {
         let r = self.r.min(ISLE_MAX);
         let low = self.y - 1.7 * self.depth - 0.25 * r;
+        if self.kind == Isle::City {
+            return (low as i64, self.y as i64 + heaven::TALL);
+        }
         (low as i64, (self.y + RISES * r) as i64 + 460)
     }
 
@@ -428,7 +491,12 @@ impl Island {
         // About where its rock is, and the trees on it.
         let rock = |i: &Island| {
             let r = i.r.min(ISLE_MAX);
-            (i.y - 1.35 * i.depth - 0.1 * r, i.y + 0.4 * r)
+            let tall = if i.kind == Isle::City {
+                heaven::TALL as f64
+            } else {
+                0.4 * r
+            };
+            (i.y - 1.35 * i.depth - 0.1 * r, i.y + tall)
         };
         let ((a, b), (c, d)) = (rock(self), rock(other));
         self.c.distance_squared(other.c) < near * near && a < d + HEADROOM && c < b + HEADROOM
@@ -499,6 +567,7 @@ impl Island {
                 Peaks, Peaks, Peaks, Peaks, Rolling, Rolling, Cliffs, Cliffs, Terraces, Terraces,
             ][k],
             Isle::Ruins => Terraces,
+            Isle::City => Rolling,
             Isle::Autumn => [
                 Peaks, Peaks, Peaks, Rolling, Rolling, Cliffs, Cliffs, Cliffs, Terraces, Terraces,
             ][k],
@@ -515,6 +584,7 @@ impl Island {
             Isle::Crystal => [(380.0, 0.16), (120.0, 0.05)],
             Isle::Ruins => [(700.0, 0.08), (200.0, 0.01)],
             Isle::Autumn => [(430.0, 0.17), (150.0, 0.04)],
+            Isle::City => [(300.0, 0.05), (110.0, 0.02)],
         }
         .map(|(wave, share)| (wave, share * r));
         let mut rise = (fbm2(self.seed ^ 2, p.x, p.y, &hills) + 0.09 * r) * body;
@@ -566,8 +636,10 @@ impl Island {
             return far;
         }
         let q = v / self.r * 1.8;
+        // (Round a city its edge keeps well clear.)
+        let wild = if self.kind == Isle::City { 0.07 } else { 0.34 };
         let ragged = 1.0
-            + 0.34 * gradient2(self.seed, q.x, q.y)
+            + wild * gradient2(self.seed, q.x, q.y)
             + 0.12
                 * (ISLE_MAX / self.r).min(1.0)
                 * gradient2(self.seed ^ 1, v.x / 110.0, v.y / 110.0);
@@ -691,7 +763,18 @@ impl Island {
         }
         let body = 1.0 - d * d;
         let r = self.r.min(ISLE_MAX);
-        let top = self.y + self.rise(p, body);
+        let mut top = self.y + self.rise(p, body);
+        let city = self.kind == Isle::City;
+        if city {
+            // Level under the city, and rising a little from its edge on.
+            let r = heaven::radius(self.r);
+            let y = plates(self.y) as f64;
+            let far = p.distance(self.c);
+            top = match heaven::ground(p - self.c, r) {
+                Some(up) => y + up as f64,
+                None => y + (top - self.y) * 0.6 * smooth(r, r + 160.0, far),
+            };
+        }
         let wave = if self.great.is_some() { 640.0 } else { 210.0 };
         let rough = 0.85 + 0.45 * gradient2(self.seed ^ 3, p.x / wave, p.y / wave);
         let spikes = 1.0 - 3.0 * gradient2(self.seed ^ 4, p.x / 62.0, p.y / 62.0).abs();
@@ -699,6 +782,10 @@ impl Island {
             - 14.0
             - self.depth * (0.55 * (1.0 - d) + 0.45 * body) * rough
             - spikes.max(0.0) * 0.16 * r * body;
+        if city {
+            // (Deep enough for the beds of its water.)
+            bottom -= 60.0;
+        }
         if let Some((r, level)) = self.lake() {
             let q = p.distance(self.c) / r;
             if q < 1.0 {
@@ -732,4 +819,17 @@ pub(super) fn footing(tops: impl IntoIterator<Item = i64>, y: i64) -> Option<i64
         .map(|t| (t + PLATE / 2).div_euclid(PLATE) * PLATE)
         .filter(|t| (y - DROP..y + DROP).contains(t))
         .max()
+}
+
+/// The middle of the heavenly city nearest to (x, z).
+pub fn nearest_city(seed: u64, x: f64, z: f64) -> Option<(f64, f64)> {
+    let p = DVec2::new(x, z);
+    let mut near: Option<DVec2> = None;
+    cells(p, p, 3.0 * CITIES, CITIES, |x, z| {
+        // (Nothing's in the way of one, and they never meet.)
+        let c = Isles::city(seed, x, z).map(|i| i.c);
+        let nearer = |c: &DVec2| near.is_none_or(|n| c.distance(p) < n.distance(p));
+        near = c.filter(nearer).or(near);
+    });
+    near.map(|c| (c.x, c.y))
 }

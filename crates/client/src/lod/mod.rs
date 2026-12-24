@@ -7,6 +7,7 @@
 //! merged tops and cliff sides in the ordinary quad format, in cell units.
 //! Player edits don't show in the distance yet.
 
+mod city;
 mod ground;
 mod hell;
 mod sky;

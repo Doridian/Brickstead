@@ -16,6 +16,7 @@ mod birds;
 mod cats;
 mod foes;
 mod others;
+mod skyborn;
 mod small;
 
 pub use foes::bolts;
@@ -43,6 +44,8 @@ pub enum Gait {
     Bug,
     /// In the air, hanging there.
     Hover,
+    /// Upright in the air, on wings: a fairy.
+    Sprite,
     /// Not at all.
     Still,
 }
@@ -300,7 +303,23 @@ pub fn look(species: Species, variant: u8, young: bool) -> usize {
     (variant as usize).min(species.variants().len() - 1)
 }
 
-pub fn shape(species: Species, look: u8) -> Shape {
+/// What comes off the wings of a fairy with this look.
+pub fn dust(look: u8) -> Colour {
+    [
+        c::CRYSTAL_PINK,
+        c::CRYSTAL_EMERALD,
+        c::CRYSTAL_BLUE,
+        c::CRYSTAL_AMETHYST,
+    ][look as usize % 4]
+}
+
+/// Whether some of `species` glows from dusk on: it has each look twice then
+/// (`shape`'s `lit`).
+pub fn glows(species: Species) -> bool {
+    matches!(species, Species::Unicorn | Species::Fairy | Species::Moth)
+}
+
+pub fn shape(species: Species, look: u8, lit: bool) -> Shape {
     match species {
         Species::Bear => beasts::bear(look),
         Species::Wolf => beasts::wolf(look),
@@ -335,5 +354,8 @@ pub fn shape(species: Species, look: u8) -> Shape {
         Species::Cinder => foes::cinder(),
         Species::Wrecker => foes::wrecker(),
         Species::Witch => foes::witch(look),
+        Species::Unicorn => skyborn::unicorn(look, lit),
+        Species::Fairy => skyborn::fairy(look, lit),
+        Species::Moth => skyborn::moth(look, lit),
     }
 }

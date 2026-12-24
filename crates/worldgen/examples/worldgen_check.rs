@@ -152,6 +152,9 @@ fn places(seed: u64, wg: &WorldGen) -> Vec<Place> {
         if let Some((x, z)) = realms::nearest_ruin(seed, from.0 as f64, from.1 as f64) {
             add("ruins", Layer::Hell, (x as i64, z as i64));
         }
+        if let Some((x, z)) = realms::nearest_city(seed, from.0 as f64, from.1 as f64) {
+            add("heaven", Layer::Sky, (x as i64, z as i64));
+        }
     }
     // Where the golden test found special things.
     if seed == 0x5eed {

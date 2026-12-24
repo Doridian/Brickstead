@@ -359,6 +359,11 @@ impl Animal {
     fn fly(&mut self, map: &Map, dt: f64) {
         let Some(aim) = self.aim else {
             self.speed = 0.0;
+            if self.species == Species::Fairy {
+                // It hangs there, and turns to what it looks at.
+                let off = way::wrapped(self.course - self.yaw);
+                self.yaw += off.clamp(-5.0 * dt, 5.0 * dt);
+            }
             return;
         };
         let d = aim - self.at;
@@ -367,7 +372,10 @@ impl Animal {
             (self.at, self.aim) = (aim, None);
             return;
         }
-        let small = matches!(self.species, Species::Bee | Species::Butterfly);
+        let small = matches!(
+            self.species,
+            Species::Bee | Species::Butterfly | Species::Moth | Species::Fairy
+        );
         // Over what's in the way: whatever's highest here and just ahead.
         let mut y = aim.y;
         if level > 45.0 {

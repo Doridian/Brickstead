@@ -31,7 +31,6 @@ const CELL: f64 = 400.0;
 const NOBODY: u32 = u32::MAX;
 
 /// Each place in the list is that of the animal in `Fauna::animals`.
-#[derive(Default)]
 pub(super) struct Crowd {
     all: Vec<Peek>,
     /// Those of a kind in a cell hang in a chain: the first in each bucket,
@@ -46,12 +45,24 @@ fn cell(x: f64, z: f64) -> IVec2 {
     IVec2::new((x / CELL).floor() as i32, (z / CELL).floor() as i32)
 }
 
+// (By hand: an array this long has no default of its own.)
+impl Default for Crowd {
+    fn default() -> Self {
+        Self {
+            all: Vec::new(),
+            first: Vec::new(),
+            next: Vec::new(),
+            many: [0; Species::ALL.len()],
+        }
+    }
+}
+
 impl Crowd {
     /// Look at them all anew.
     pub fn look(&mut self, animals: &[Animal]) {
         self.all.clear();
         self.next.clear();
-        self.many = Default::default();
+        self.many.fill(0);
         self.first.clear();
         let buckets = (2 * animals.len()).next_power_of_two().max(64);
         self.first.resize(buckets, NOBODY);

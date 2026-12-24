@@ -193,8 +193,12 @@ fn they_are_no_larger_than_the_server_thinks() {
             let Some(body) = species.body(act, false) else {
                 continue;
             };
-            if species == Species::Deer && matches!(act, Howl | Bark) {
-                // (They never do.)
+            let never = match species {
+                Species::Deer => matches!(act, Howl | Bark),
+                Species::Unicorn => matches!(act, Howl | Bark | Wash),
+                _ => false,
+            };
+            if never {
                 continue;
             }
             // (Nor do foes do any of what's done at ease. Winding up, they're
@@ -259,6 +263,8 @@ fn feet_stay_on_the_ground() {
         (Species::Fox, Act::Sit),
         (Species::Fox, Act::Bark),
         (Species::Deer, Act::Forage),
+        (Species::Unicorn, Act::Idle),
+        (Species::Unicorn, Act::Forage),
         (Species::Duck, Act::Idle),
         (Species::Coyote, Act::Idle),
         (Species::Coyote, Act::Howl),

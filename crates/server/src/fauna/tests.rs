@@ -10,6 +10,7 @@ mod birds;
 mod bodies;
 mod measures;
 mod people;
+mod skyborn;
 
 pub(super) const NOON: f64 = 0.5;
 

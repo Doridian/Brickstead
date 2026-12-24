@@ -144,6 +144,7 @@ impl App {
     pub(super) fn reset_world(&mut self) {
         self.animals.clear();
         self.flocks.clear();
+        self.whales.clear();
         self.early.clear();
         if let Some(r) = &mut self.renderer {
             r.clear_world();

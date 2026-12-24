@@ -52,6 +52,11 @@ pub enum Species {
     Wrecker,
     /// On a broom over the sky islands: witches, and wizards.
     Witch,
+    // On the islands in the sky.
+    Unicorn,
+    Fairy,
+    /// It glows, and flies by night.
+    Moth,
 }
 
 /// How a kind of animal is built and how it gets about.
@@ -111,7 +116,7 @@ impl Body {
 }
 
 impl Species {
-    pub const ALL: [Species; 31] = [
+    pub const ALL: [Species; 34] = [
         Self::Bear,
         Self::Wolf,
         Self::Coyote,
@@ -143,6 +148,9 @@ impl Species {
         Self::Cinder,
         Self::Wrecker,
         Self::Witch,
+        Self::Unicorn,
+        Self::Fairy,
+        Self::Moth,
     ];
 
     /// What its variants are called, in order.
@@ -201,35 +209,43 @@ impl Species {
     pub fn body(self, act: Act, young: bool) -> Option<Body> {
         let mut b = self.kind().body?;
         let Body { nose, rump, .. } = b;
-        let deer = self == Self::Deer;
+        // (Long legs to fold away, and a long neck to put down.)
+        let hoofed = self.hoofed();
         match act {
             // Up on its hind legs there's little of it before them.
             Act::Rear => {
                 b.nose = 0.36 * nose;
                 b.rump = 1.42 * rump;
-                b.brow += if deer { 6.0 } else { 0.0 };
+                b.brow += if hoofed { 6.0 } else { 0.0 };
             }
             Act::Sit | Act::Howl | Act::Bark | Act::Huddle | Act::Wash | Act::Sleep => {
                 b.rump += 3.0;
-                b.brow += if deer { 14.0 } else { 3.0 };
+                b.brow += if hoofed { 14.0 } else { 3.0 };
             }
             Act::Roll => {
-                b.rump += if deer { 14.0 } else { 8.0 };
+                b.rump += if hoofed { 14.0 } else { 8.0 };
                 b.half += 5.0;
-                b.brow += if deer { 9.0 } else { 3.0 };
+                b.brow += if hoofed { 9.0 } else { 3.0 };
             }
             Act::Shake | Act::Spray => {
                 b.half += 2.0;
-                b.brow += if deer { 13.0 } else { 5.0 };
+                b.brow += if hoofed { 13.0 } else { 5.0 };
             }
             // Neck out, down to the grass.
-            Act::Forage if deer => b.brow += 6.0,
+            Act::Forage if hoofed => b.brow += 6.0,
             _ => {}
         }
-        if deer && matches!(act, Act::Forage | Act::Pounce | Act::Roll) {
+        use Act::{Eat, Forage, Huddle, Pounce, Roll};
+        if hoofed && matches!(act, Forage | Eat | Huddle | Pounce | Roll) {
             b.nose += 8.0;
         }
         Some(b.scaled(self.size(young)))
+    }
+
+    /// Whether it's on hooves: it grazes, and lies down with its legs under
+    /// it.
+    pub fn hoofed(self) -> bool {
+        self.kind().hoofed
     }
 
     /// Whether it swims on top of the water.

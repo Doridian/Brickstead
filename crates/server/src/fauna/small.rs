@@ -1,5 +1,5 @@
-//! What the small ones do: fish in their shoals, crabs, squirrels, bees and
-//! butterflies.
+//! What the small ones do: fish in their shoals, crabs, squirrels, bees,
+//! butterflies and moths.
 
 use glam::DVec3;
 use superbrick_common::fauna::{Act, Species};
@@ -322,10 +322,10 @@ impl Fauna {
     }
 
     pub(super) fn butterfly(&mut self, i: usize, g: &Group, now: Now) {
-        let t = Species::Butterfly.traits();
         let a = &self.animals[i];
+        let t = a.species.traits();
         let at = a.at;
-        let bad = now.night() || self.wet(at);
+        let bad = now.night() != a.species.nocturnal() || self.wet(at);
         let scared = now.tick < a.fright.1;
         if a.act == Act::Sit && !scared && (now.tick < a.until || bad) {
             return;

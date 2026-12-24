@@ -365,3 +365,26 @@ fn a_sleeping_town_is_left_alone() {
         assert!(!s.f.animals.is_empty(), "{species:?} is still about");
     }
 }
+
+/// Over the sky islands they come, but never where there's a heavenly city.
+#[test]
+fn no_foe_comes_to_a_heavenly_city() {
+    use superbrick_worldgen::realms::Isle;
+    const SKY: i64 = superbrick_common::layer::SKY_FROM as i64 * 640;
+    let come = |isle: Isle| {
+        let made = land(|_, _| (0, None));
+        let mut map = Map::default();
+        for ((_, at), mut tile) in made.tiles {
+            (tile.isle, tile.base) = (Some(isle), SKY);
+            map.tiles.insert((Layer::Sky, at), tile);
+        }
+        let mut s = Fighting::new(map, DVec3::new(0.0, SKY as f64, 0.0));
+        s.f.wild = true;
+        (0..60 * 30 * 30).any(|_| {
+            s.step();
+            s.f.foes_about() > 0
+        })
+    };
+    assert!(come(Isle::Meadow), "nor do they come elsewhere");
+    assert!(!come(Isle::City));
+}

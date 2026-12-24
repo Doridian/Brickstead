@@ -1149,3 +1149,69 @@ fn lava_runs_slowly_and_keeps_apart_from_water() {
     let (_, sums) = run(Fluid::Lava, true);
     assert_eq!(sums, [16 * Q, 16 * Q, 0], "none of either lost");
 }
+
+/// Where a heavenly city's water falls off its island, it stays as it is
+/// when somebody builds beside it, and doesn't keep the server busy.
+#[test]
+fn a_citys_falls_stay_put_when_stirred() {
+    use superbrick_common::orientation::Orientation;
+    use superbrick_worldgen::realms::{Isle, Isles, Stack, Stuff, isles_round};
+    let isles = isles_round(1, (0.0, 0.0), 60_000.0);
+    let city = isles.into_iter().find(|i| i.0 == Isle::City).unwrap().1;
+    let (cx, cz) = (city.x as i64, city.z as i64);
+    let area = |v: i64| (v - 4000, v + 4000);
+    let built = Isles::near(1, area(cx), area(cz)).cities(area(cx), area(cz));
+    let mut stack = Stack::default();
+    // The outermost column of a fall, and its foot and top.
+    let (x, z, lo, hi) = (0..160_000i64)
+        .map(|k| (cx + (k % 400 - 200) * 20 + 5, cz + (k / 400 - 200) * 20 + 5))
+        .find_map(|(x, z)| {
+            built.at(x, z, &mut stack);
+            let mut falls = stack.runs.iter().filter(|r| r.2 == Stuff::Water);
+            let fall = falls.find(|r| r.1 - r.0 > 500)?;
+            Some((x, z, fall.0, fall.1))
+        })
+        .expect("a fall");
+    let mut server = Server::new(1, None);
+    let _a = join(&mut server, DVec3::new(x as f64, hi as f64, z as f64));
+    let at = I64Vec3::new(x - 5, (lo + hi) / 2 / 12 * 12, z - 5);
+    let r = I64Vec3::new(200, 900, 200);
+    server.load_around(WorldBox {
+        min: at - r,
+        max: at + r,
+    });
+    let wet = |server: &Server| {
+        let mut n = 0;
+        for i in -20..20 {
+            for j in -20..20 {
+                let (x, z) = (at.x / 10 + i, at.z / 10 + j);
+                let q = superbrick_common::water::Q;
+                let spans = server
+                    .world
+                    .fluid_spans(x, z, (at.y - 900) * q, (at.y + 900) * q);
+                n += spans.iter().map(|s| (s.1 - s.0) / q).sum::<i64>();
+            }
+        }
+        n
+    };
+    let before = wet(&server);
+    assert!(before > 10_000, "{before}");
+    // In the fall itself.
+    put_piece(
+        &mut server,
+        "brick_1x1",
+        superbrick_common::colour::WHITE,
+        Orientation::IDENTITY,
+        at,
+        true,
+    );
+    let mut worst = std::time::Duration::ZERO;
+    for _ in 0..600 {
+        let t = std::time::Instant::now();
+        server.tick();
+        worst = worst.max(t.elapsed());
+    }
+    let after = wet(&server);
+    println!("{before} {after} worst {worst:?}");
+    assert!((after - before).abs() < before / 20, "{before}, {after}");
+}

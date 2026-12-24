@@ -96,6 +96,7 @@ impl Animal {
                 .held()
             }
             Gait::Bird => self.hold_bird(rig, stand, glance),
+            Gait::Sprite => self.hold_fairy(rig, stand, glance),
             Gait::Crab => Held {
                 open: match self.act {
                     Act::Warn => 1.0,
@@ -122,6 +123,75 @@ impl Animal {
     /// To and fro, once in `every` seconds.
     fn slow(&self, every: f64) -> f64 {
         (self.time * TAU / every).sin()
+    }
+
+    /// (`front` is how far out its arms are, `back` how far forward its
+    /// legs.)
+    fn hold_fairy(&self, rig: &Rig, stand: Held, glance: f64) -> Held {
+        let fast = (self.speed / 150.0).min(1.0);
+        let up = (self.climb / 160.0).clamp(-0.5, 0.5);
+        let stand = Held {
+            turn: 0.6 * glance,
+            front: 0.45,
+            back: 0.1,
+            open: 1.0,
+            ..stand
+        };
+        match self.act {
+            Act::Fly | Act::Flee => Held {
+                // Leaning into it, its legs trailing, and looking ahead.
+                pitch: -1.05 * fast + 0.3 * up,
+                head: 0.8 * fast,
+                turn: 0.4 * glance * (1.0 - fast),
+                front: 0.7 + 0.7 * fast + up.max(0.0),
+                back: -0.25 * fast,
+                ..stand
+            },
+            Act::Sit => Held {
+                // On the edge of a flower, dangling its legs.
+                sink: rig.leg * 0.36,
+                front: 0.3,
+                back: 1.2 + 0.15 * self.slow(1.6),
+                open: 0.0,
+                ..stand
+            },
+            Act::Sleep => Held {
+                sink: rig.leg * 0.36,
+                pitch: -0.12,
+                head: -0.45 + 0.03 * self.slow(4.0),
+                turn: 0.25,
+                front: 0.1,
+                back: 1.35,
+                open: 0.0,
+                ..stand
+            },
+            // A curtsy, in the air.
+            Act::Bow => {
+                let k = (self.acting / 1.1).min(1.0) * PI;
+                Held {
+                    pitch: -0.55 * k.sin(),
+                    head: -0.2 * k.sin(),
+                    turn: 0.0,
+                    front: 0.45 + 0.9 * k.sin(),
+                    back: 0.45 * k.sin(),
+                    ..stand
+                }
+            }
+            Act::Roll => Held {
+                front: 2.2,
+                back: 0.6,
+                turn: 0.0,
+                ..stand
+            },
+            // Its head on one side.
+            Act::Alert => Held {
+                head: -0.1,
+                turn: 0.35 * self.slow(3.7),
+                front: 0.35,
+                ..stand
+            },
+            _ => stand,
+        }
     }
 
     fn hold_bird(&self, rig: &Rig, stand: Held, glance: f64) -> Held {
@@ -370,8 +440,8 @@ impl Beast<'_> {
         Held {
             head: match species {
                 // Antlers first.
-                Species::Deer if a.act == Act::Charge => -0.95,
-                Species::Deer => -0.35 * a.gallop - 0.1,
+                Species::Deer | Species::Unicorn if a.act == Act::Charge => -0.95,
+                Species::Deer | Species::Unicorn => -0.35 * a.gallop - 0.1,
                 _ if a.act == Act::Charge => -0.3,
                 _ => -0.1,
             },
@@ -381,6 +451,8 @@ impl Beast<'_> {
                 // theirs in.
                 (Act::Flee, Species::Deer) => 1.1,
                 // (A cheetah steers with its.)
+                // And a unicorn's streams behind it.
+                (_, Species::Unicorn) => -0.8 + 0.75 * a.gallop + 0.08 * a.slow(0.5),
                 (_, Species::Cheetah) => -0.1 + 0.25 * a.slow(0.6),
                 (Act::Flee, _) => at_ease - 0.35,
                 _ => at_ease * (1.0 - 0.8 * a.gallop),
@@ -417,7 +489,7 @@ impl Beast<'_> {
             Act::Curl => ball,
             Act::Sleep if species == Species::Hedgehog => ball,
             Act::Sleep => Held {
-                hips: if species == Species::Deer { 0.32 } else { 0.4 },
+                hips: if species.hoofed() { 0.32 } else { 0.4 },
                 front: 1.3,
                 back: 1.25,
                 head: 0.55 * reach.max(-1.1) + 0.03 * slow(4.0),
@@ -435,7 +507,7 @@ impl Beast<'_> {
                 tail: 0.75,
                 ..stand
             },
-            Act::Sit if species == Species::Deer => Held {
+            Act::Sit if species.hoofed() => Held {
                 hips: 0.34,
                 front: 1.25,
                 back: 1.2,
@@ -471,7 +543,7 @@ impl Beast<'_> {
                     ..sit(0.3)
                 },
             },
-            Act::Huddle if species == Species::Deer => Held {
+            Act::Huddle if species.hoofed() => Held {
                 hips: 0.34,
                 front: 1.25,
                 back: 1.2,
@@ -527,7 +599,7 @@ impl Beast<'_> {
                 // Down, nibbling, and now and then along the ground.
                 head: reach + 0.07 * slow(0.55),
                 turn: 0.25 * slow(4.7),
-                pitch: if species == Species::Deer { -0.06 } else { 0.0 },
+                pitch: if species.hoofed() { -0.06 } else { 0.0 },
                 ..stand
             },
             Act::Eat => Held {
@@ -539,11 +611,7 @@ impl Beast<'_> {
             Act::Drink => Held {
                 // Down to the water, and hardly moving but for its tongue.
                 head: 1.12 * reach + 0.025 * slow(0.35),
-                pitch: if species == Species::Deer {
-                    -0.14
-                } else {
-                    -0.1
-                },
+                pitch: if species.hoofed() { -0.14 } else { -0.1 },
                 front: 0.12,
                 turn: 0.0,
                 ..stand
@@ -659,7 +727,10 @@ impl Beast<'_> {
                 ..stand
             },
             Act::Flee => Held {
-                tail: if species == Species::Deer { 1.1 } else { -1.0 },
+                tail: match species {
+                    Species::Deer => 1.1,
+                    _ => -1.0,
+                },
                 ..stand
             },
             Act::Warn => Held {
@@ -683,7 +754,7 @@ impl Beast<'_> {
                 // Up, and down on them with a paw; or a toss of the head.
                 let p = (a.acting / BLOW).clamp(0.0, 1.0);
                 let k = (p * PI).sin();
-                if species == Species::Deer {
+                if species.hoofed() {
                     Held {
                         head: -1.2 + 1.5 * p,
                         turn: 0.3 * k,

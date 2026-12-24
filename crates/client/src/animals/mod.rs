@@ -17,6 +17,8 @@ use superbrick_worldgen::SEA_LEVEL;
 use crate::camera::Camera;
 use crate::mesh::SectionMesh;
 use crate::physics::Surface;
+use superbrick_common::shape::Colour;
+
 use crate::renderer::Placed;
 use crate::sound::Sound;
 use crate::terrain::Terrain;
@@ -52,6 +54,8 @@ fn bits_of(species: Species) -> u16 {
     }
 }
 
+/// Dust off fairies is seen this far off (units).
+const DUSTY: f64 = 480.0;
 /// Seconds an animal takes to be there when it comes into sight.
 const GROW: f64 = 0.5;
 /// How long (seconds) one that leaps after something is off the ground.
@@ -71,6 +75,8 @@ struct Rig {
     top: f64,
     /// The whole of it in one piece, standing and lying down, for far off.
     stiff: Option<[usize; 2]>,
+    /// The same look after dusk, if it glows then.
+    lit: Option<usize>,
 }
 
 /// What's in view, roughly: a cone round the picture.
@@ -134,6 +140,8 @@ struct Animal {
     down: f64,
     age: f64,
     time: f64,
+    /// Seconds since a mote last came off it.
+    dust: f64,
     /// How much of the sea's swell there is where it is, and when that was
     /// looked up; how high that has it now.
     share: (f64, f64),
@@ -159,6 +167,10 @@ pub struct Animals {
     /// What skunks have let off: from where, and which way.
     puffs: Vec<(DVec3, DVec3)>,
     rng: u64,
+    /// Time of day, 0 to 1 from midnight.
+    hour: f64,
+    /// Glowing dust off fairies' wings: from where, and its colour.
+    motes: Vec<(DVec3, Colour)>,
     /// What was last to be drawn.
     drawn: Vec<Placed>,
 }
@@ -172,12 +184,20 @@ impl Animals {
     pub fn new(first: usize) -> (Self, Vec<SectionMesh>) {
         let mut all = Self {
             rng: 0x9e37_79b9_7f4a_7c15,
+            hour: 0.5,
             ..Self::default()
         };
         let mut meshes = Vec::new();
         for species in Species::ALL {
             all.first.insert(species, all.rigs.len());
-            for look in 0..models::looks(species) {
+            let looks = models::looks(species);
+            let many = if models::glows(species) {
+                2 * looks
+            } else {
+                looks
+            };
+            for look in 0..many {
+                let lit = look >= looks;
                 let Shape {
                     gait,
                     parts,
@@ -185,7 +205,7 @@ impl Animals {
                     hips,
                     leg,
                     top,
-                } = models::shape(species, look as u8);
+                } = models::shape(species, (look % looks) as u8, lit);
                 // (Bodies stand as modelled: their highest corner's it.)
                 let back = models::height(&parts[0].2);
                 all.rigs.push(Rig {
@@ -198,6 +218,7 @@ impl Animals {
                     back,
                     top,
                     stiff: None,
+                    lit: (many > looks && !lit).then_some(all.rigs.len() + looks),
                 });
                 let own = meshes.len();
                 meshes.extend(parts.into_iter().map(|p| p.2.0));
@@ -333,6 +354,16 @@ impl Animals {
             if near && (a.acting == 0.0 || k == who) {
                 heard.extend(a.sound(odds).map(|s| (s, a.at)));
             }
+            if a.info.species == Species::Fairy && a.at.distance(eye) < DUSTY {
+                let flies = a.speed > 20.0 || a.act == Act::Roll;
+                let every = if flies { 0.07 } else { 0.8 };
+                a.dust += dt;
+                if a.dust > every && !matches!(a.act, Act::Sit | Act::Sleep) {
+                    a.dust = 0.0;
+                    let colour = models::dust(a.info.variant);
+                    self.motes.push((a.at + DVec3::Y * 8.0, colour));
+                }
+            }
             let was = a.acting;
             a.acting += dt;
             if a.act == Act::Spray && was < TAIL_UP && a.acting >= TAIL_UP && near {
@@ -361,6 +392,15 @@ impl Animals {
         std::mem::take(&mut self.bits)
     }
 
+    /// It's `hour` (0 to 1 from midnight): some glow from dusk on.
+    pub fn set_hour(&mut self, hour: f64) {
+        self.hour = hour;
+    }
+
+    pub fn take_motes(&mut self) -> Vec<(DVec3, Colour)> {
+        std::mem::take(&mut self.motes)
+    }
+
     pub fn take_puffs(&mut self) -> Vec<(DVec3, DVec3)> {
         std::mem::take(&mut self.puffs)
     }
@@ -374,7 +414,10 @@ impl Animals {
     fn seen_in(&mut self, view: View) -> impl Iterator<Item = Placed> {
         self.drawn.clear();
         for a in self.all.values() {
-            let rig = &self.rigs[a.rig];
+            let mut rig = &self.rigs[a.rig];
+            if let Some(lit) = rig.lit.filter(|_| a.glows(self.hour)) {
+                rig = &self.rigs[lit];
+            }
             let far = a.at.distance_squared(view.eye);
             let small = |per: f64| far > (per * (rig.top + 4.0)).powi(2);
             // (In the hive, a squirrel in its nest, a rabbit down its hole.)
@@ -489,6 +532,7 @@ impl Animal {
             down: 0.0,
             age: 0.0,
             time: 10.0 * seed.fract(),
+            dust: 0.0,
             share: (0.0, -1.0),
             lift: 0.0,
         }
@@ -508,6 +552,13 @@ impl Animal {
         if to.0.distance(self.from.0) > SNAPS {
             self.from = self.to;
         }
+    }
+
+    /// Whether it glows at that hour: from dusk to dawn, each beginning in
+    /// its own time.
+    fn glows(&self, hour: f64) -> bool {
+        let own = 0.025 * (self.info.id as f64 * 0.618).fract();
+        !(0.24 - own..0.75 + own).contains(&hour)
     }
 
     fn size(&self) -> f64 {

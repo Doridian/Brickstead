@@ -7,11 +7,15 @@
 //! A section's bricks can reach past its far sides, so a tile (a column's
 //! part of the map) is put together from four columns' `Stuff`. That's
 //! kept for a while, as each column is needed for four tiles.
+//!
+//! In the sky there may be one island over another, and a tile has only one
+//! ground: there it's made for a height (`Tile::level`), that of whoever it's
+//! wanted for, and has the island nearest to that.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use glam::{I64Vec3, IVec2};
+use glam::{DVec3, I64Vec3, IVec2};
 use superbrick_common::lattice::{SECTION_SIZE, SectionPos};
 use superbrick_common::layer::{Layer, Slab};
 use superbrick_common::section::{BrickFlags, Section};
@@ -19,6 +23,7 @@ use superbrick_common::shape::ShapeRegistry;
 use superbrick_common::threads::Mutex;
 use superbrick_common::water::{Fluid, Q};
 use superbrick_common::{colour, compress, encode, protocol};
+use superbrick_worldgen::realms::{Isle, Isles, isle_at};
 use superbrick_worldgen::{WorldGen, realms};
 
 const STUD: i64 = 10;
@@ -30,6 +35,8 @@ const WIDE: i64 = SIDE + OVER;
 /// What's this far (units) over the ground, or nearer, is part of it: too
 /// low for anything to walk under.
 const LOW: i64 = 20;
+/// How deep (units) wells of aether are, as animals see them.
+const WELL: i32 = 12;
 /// Most flowers, trunks and perches kept per tile.
 const MOST: usize = 48;
 
@@ -52,6 +59,11 @@ pub struct Cell {
 #[derive(Clone, Debug)]
 pub struct Tile {
     pub base: i64,
+    /// In the sky: the height it was made for.
+    pub level: i64,
+    /// And the kind of island that's there. (Looking for that is no work for
+    /// a tick.)
+    pub isle: Option<Isle>,
     cells: Box<[Cell]>,
     /// The tops of flowers.
     pub flowers: Vec<I64Vec3>,
@@ -89,6 +101,8 @@ impl Tile {
             .collect();
         Self {
             base: 0,
+            level: 0,
+            isle: None,
             cells,
             flowers: Vec::new(),
             trunks: Vec::new(),
@@ -183,8 +197,10 @@ impl Cavern {
 /// its far sides.
 struct Stuff {
     stamp: u32,
-    /// The highest natural ground (units) of each stud column.
+    /// The highest natural ground (units) of each stud column; and in the sky
+    /// all of it, from and to, lowest first, each lot apart from the next.
     ground: Vec<i32>,
+    sheets: Vec<(u16, i32, i32)>,
     /// What stands on it: stud column, from, to (units).
     standing: Vec<(u16, i32, i32, Kind)>,
     /// Water, and other fluids: the same, and whether it's water.
@@ -200,10 +216,15 @@ pub enum Given {
     Saved(Vec<u8>),
 }
 
-/// What's needed to make a tile besides the generator: for each of the four
-/// columns (`FROM`), how often it has changed, and its changed sections.
+/// What's needed to make a tile besides the generator.
 #[derive(Clone, Default)]
-pub struct Changed(pub [(u32, Vec<(i32, Given)>); 4]);
+pub struct Changed {
+    /// For each of the four columns (`FROM`), how often it has changed, and
+    /// its changed sections.
+    pub parts: [(u32, Vec<(i32, Given)>); 4],
+    /// `Tile::level`.
+    pub level: i64,
+}
 
 /// The columns whose bricks reach a tile, from it.
 pub const FROM: [IVec2; 4] = [
@@ -228,7 +249,7 @@ pub fn tile(
     slab: Slab,
     changed: Changed,
 ) -> Tile {
-    let parts: Vec<_> = (changed.0.into_iter().zip(FROM))
+    let parts: Vec<_> = (changed.parts.into_iter().zip(FROM))
         .map(|((stamp, given), d)| {
             let of = (slab.0, slab.1 + d);
             let kept = store.0.lock().expect("not poisoned").get(&of).cloned();
@@ -247,7 +268,67 @@ pub fn tile(
             })
         })
         .collect();
-    put_together(slab, &parts)
+    let mut tile = put_together(slab, changed.level, &parts);
+    if slab.0 == Layer::Sky {
+        let o = slab.1.as_dvec2() * SECTION_SIZE as f64;
+        let mid = DVec3::new(o.x, changed.level as f64, o.y);
+        // (Its middle, or else any of it.)
+        let spots = [(0.5, 0.5), (0.2, 0.2), (0.8, 0.2), (0.2, 0.8), (0.8, 0.8)];
+        tile.isle = spots.into_iter().find_map(|(x, z)| {
+            isle_at(wg.seed(), mid + DVec3::new(x, 0.0, z) * SECTION_SIZE as f64)
+        });
+    }
+    tile
+}
+
+/// What's an island's own ground over a column in the sky: all that grows
+/// there is laid of the same kind of bricks.
+struct Land {
+    /// The heights of its tops in each stud.
+    tops: Vec<Vec<i32>>,
+    /// How high things stand on it, and whether any bridge is near.
+    tall: i64,
+    bridged: bool,
+}
+
+impl Land {
+    fn of(wg: &WorldGen, at: IVec2) -> Self {
+        let o = at.as_i64vec2() * SECTION_SIZE as i64;
+        let past = WIDE * STUD;
+        let isles = Isles::near(wg.seed(), (o.x, o.x + past), (o.y, o.y + past));
+        let tops = |k: i64| {
+            let (x, z) = (k % WIDE * STUD + STUD / 2, k / WIDE * STUD + STUD / 2);
+            let sheets = isles.at(o.x + x, o.y + z);
+            sheets.iter().map(|s| s.top as i32).collect()
+        };
+        let (x, z) = ((o.x, o.x + past), (o.y, o.y + past));
+        Self {
+            tops: (0..WIDE * WIDE).map(tops).collect(),
+            tall: isles.tallest(x, z),
+            bridged: !realms::bridges(wg.seed(), x, z).is_empty(),
+        }
+    }
+
+    /// Whether there's nothing to see in section `y` but rock (or air): most
+    /// of a large island's are, and they're the dearest to make.
+    fn is_bare(&self, y: i32) -> bool {
+        let lo = y as i64 * SECTION_SIZE as i64;
+        let here = lo - self.tall..lo + SECTION_SIZE as i64 + 8;
+        !self.bridged
+            && !self
+                .tops
+                .iter()
+                .flatten()
+                .any(|&t| here.contains(&(t as i64)))
+    }
+
+    /// Whether a brick of `kind` up to `y` in stud `k` is part of it, or of a
+    /// bridge between two.
+    fn has(&self, k: usize, y: i32, kind: Kind) -> bool {
+        // (Laid to the nearest plate.)
+        let next = self.tops[k].iter().find(|&&t| t + 3 >= y);
+        kind == Kind::Other && (next.is_some() || self.tops[k].is_empty())
+    }
 }
 
 /// Look over what's in column `slab`.
@@ -261,6 +342,7 @@ fn survey(
     let mut out = Stuff {
         stamp,
         ground: vec![i32::MIN; (WIDE * WIDE) as usize],
+        sheets: Vec::new(),
         standing: Vec::new(),
         fluids: Vec::new(),
         flowers: Vec::new(),
@@ -291,8 +373,12 @@ fn survey(
         lo = lo.min(y.max(lo - 4));
         hi = hi.max(y.min(hi + 4));
     }
+    let land = (layer == Layer::Sky).then(|| Land::of(wg, at));
     let empty = Section::new();
     for y in lo..=hi {
+        if !given.contains_key(&y) && land.as_ref().is_some_and(|l| l.is_bare(y)) {
+            continue;
+        }
         let pos = protocol::section_in(at.x, y, at.y);
         let mut made = None;
         let section: &Section = match given.remove(&y) {
@@ -314,6 +400,7 @@ fn survey(
             pos,
             if section.is_empty() { &empty } else { section },
             cavern.as_mut(),
+            land.as_ref(),
             &mut out,
         );
     }
@@ -325,6 +412,7 @@ fn survey(
             out.standing.extend(roof.map(up));
         }
     }
+    join(&mut out.sheets);
     out
 }
 
@@ -334,6 +422,7 @@ fn look(
     pos: SectionPos,
     section: &Section,
     mut cavern: Option<&mut Cavern>,
+    land: Option<&Land>,
     out: &mut Stuff,
 ) {
     let base = pos.origin().y as i32;
@@ -342,8 +431,11 @@ fn look(
             continue;
         };
         let local = b.pos.get();
-        if shape.is_soft() {
-            if shape.name.starts_with("flower") {
+        // (Up there small crystals grow where flowers don't, and do as well.)
+        let blooms =
+            shape.name.starts_with("flower") || land.is_some() && shape.name.starts_with("crystal");
+        if shape.is_soft() || blooms {
+            if blooms {
                 let u = shape.placed_bounds(b.orient).translate(local);
                 let top =
                     glam::IVec3::new((u.min.x + u.max.x) / 2, u.max.y, (u.min.z + u.max.z) / 2);
@@ -369,13 +461,14 @@ fn look(
             for z in u.min.z.div_euclid(stud)..=(u.max.z - 1).div_euclid(stud) {
                 for x in xs.clone() {
                     let k = x as usize + z as usize * WIDE as usize;
-                    if let Some(c) = cavern.as_mut().filter(|_| natural) {
-                        c.fill(k, (base + u.min.y) as i64, (base + u.max.y) as i64);
-                    } else if natural {
-                        out.ground[k] = out.ground[k].max(base + u.max.y);
-                    } else {
-                        let (from, to) = (base + u.min.y, base + u.max.y);
-                        out.standing.push((k as u16, from, to, kind));
+                    let (from, to) = (base + u.min.y, base + u.max.y);
+                    match (cavern.as_mut(), land) {
+                        (Some(c), _) if natural => c.fill(k, from as i64, to as i64),
+                        (_, None) if natural => out.ground[k] = out.ground[k].max(to),
+                        (_, Some(l)) if natural && l.has(k, to, kind) => {
+                            out.sheets.push((k as u16, from, to));
+                        }
+                        _ => out.standing.push((k as u16, from, to, kind)),
                     }
                 }
             }
@@ -388,13 +481,18 @@ fn look(
             let water = s.fluid == Fluid::Water;
             if s.fluid != Fluid::Aether {
                 out.fluids.push((k, at(s.lo), at(s.hi), water));
+            } else if land.is_some() {
+                // Where it wells up it's water to them: to drink from, and
+                // nowhere to walk.
+                let hi = at(s.hi).min(at(s.lo) + WELL);
+                out.fluids.push((k, at(s.lo), hi, true));
             }
         }
     }
 }
 
-/// The tile over `slab`, from its four columns' stuff (`FROM`).
-fn put_together(slab: Slab, parts: &[Arc<Stuff>]) -> Tile {
+/// The tile over `slab` at `level`, from its four columns' stuff (`FROM`).
+fn put_together(slab: Slab, level: i64, parts: &[Arc<Stuff>]) -> Tile {
     let n = (SIDE * SIDE) as usize;
     let mut ground = vec![i32::MIN; n];
     let mut standing: Vec<(u16, i32, i32, Kind)> = Vec::new();
@@ -404,8 +502,19 @@ fn put_together(slab: Slab, parts: &[Arc<Stuff>]) -> Tile {
         let (x, z) = (x + d.x as i64 * SIDE, z + d.y as i64 * SIDE);
         ((0..SIDE).contains(&x) && (0..SIDE).contains(&z)).then(|| (x + z * SIDE) as usize)
     };
+    // In the sky, what's over the island that's gone by: another.
+    let mut over = Vec::new();
+    let sky = slab.0 == Layer::Sky;
+    if sky {
+        (ground, over) = nearest(level, parts, place);
+    }
     for (part, d) in parts.iter().zip(FROM) {
-        for (k, &g) in part.ground.iter().enumerate().filter(|p| *p.1 > i32::MIN) {
+        for (k, &g) in part
+            .ground
+            .iter()
+            .enumerate()
+            .filter(|p| !sky && *p.1 > i32::MIN)
+        {
             if let Some(i) = place(d, k) {
                 ground[i] = ground[i].max(g);
             }
@@ -449,7 +558,8 @@ fn put_together(slab: Slab, parts: &[Arc<Stuff>]) -> Tile {
         let (mut at, mut top, mut roof) = (foot, foot, None);
         let mut trunk = None;
         let mut leafy = false;
-        for &(_, lo, hi, kind) in mine.iter().filter(|s| s.2 > foot) {
+        let ceiling = over.get(i).copied().unwrap_or(i32::MAX);
+        for &(_, lo, hi, kind) in mine.iter().filter(|s| s.2 > foot && s.1 < ceiling) {
             if roof.is_none() {
                 if (lo as i64) < at as i64 + LOW {
                     if kind == Kind::Bark && lo <= at + 1 {
@@ -464,6 +574,7 @@ fn put_together(slab: Slab, parts: &[Arc<Stuff>]) -> Tile {
                 (top, leafy) = (hi, kind == Kind::Leaves);
             }
         }
+        roof = roof.or((ceiling < i32::MAX).then_some(ceiling));
         *cell = Cell {
             ground: rel(at),
             roof: roof.map_or(NONE, rel),
@@ -552,15 +663,66 @@ fn put_together(slab: Slab, parts: &[Arc<Stuff>]) -> Tile {
         let by = v.len().div_ceil(MOST).max(1);
         v.into_iter().step_by(by).collect::<Vec<_>>()
     };
+    let mut flowers = parts[0].flowers.clone();
+    if sky {
+        // (Not those on another island.)
+        flowers.retain(|f| {
+            let (x, z) = ((f.x - o.x) / STUD, (f.z - o.z) / STUD);
+            let inside = (0..SIDE).contains(&x) && (0..SIDE).contains(&z);
+            let c = inside.then(|| cells[(x + z * SIDE) as usize]);
+            c.is_some_and(|c| c.ground != NONE && (f.y - base - c.ground as i64).abs() < 100)
+        });
+    }
     Tile {
         base,
+        level,
+        isle: None,
         cells: cells.into(),
-        flowers: thin(parts[0].flowers.clone()),
+        flowers: thin(flowers),
         trunks,
         perches: thin(perches),
         lookouts: [thin(posts), thin(edges)].concat(),
         touched: parts.iter().any(|p| p.touched),
     }
+}
+
+/// Make one of what's on top of each other in the same place: `all` of it, from
+/// and to.
+fn join<K: Copy + Ord>(all: &mut Vec<(K, i32, i32)>) {
+    all.sort_unstable();
+    all.dedup_by(|b, a| {
+        let joins = a.0 == b.0 && b.1 <= a.2 + LOW as i32;
+        if joins {
+            a.2 = a.2.max(b.2);
+        }
+        joins
+    });
+}
+
+/// Of each stud of a tile, the top of the ground nearest to `level`, and
+/// where what's over that starts, if anything is.
+fn nearest(
+    level: i64,
+    parts: &[Arc<Stuff>],
+    place: impl Fn(IVec2, usize) -> Option<usize>,
+) -> (Vec<i32>, Vec<i32>) {
+    let n = (SIDE * SIDE) as usize;
+    let mut all = Vec::new();
+    for (part, d) in parts.iter().zip(FROM) {
+        let here = |s: &(u16, i32, i32)| Some((place(d, s.0 as usize)?, s.1, s.2));
+        all.extend(part.sheets.iter().filter_map(here));
+    }
+    join(&mut all);
+    let (mut ground, mut over) = (vec![i32::MIN; n], vec![i32::MAX; n]);
+    let off = |y: i32| (y as i64 - level).abs();
+    for (i, lo, hi) in all {
+        if off(hi) < off(ground[i]) {
+            (ground[i], over[i]) = (hi, i32::MAX);
+        } else if over[i] == i32::MAX {
+            over[i] = lo;
+        }
+    }
+    (ground, over)
 }
 
 #[cfg(test)]
@@ -642,6 +804,86 @@ mod tests {
         );
     }
 
+    /// In the sky the map is of the island nearest to the height it's made
+    /// for: where there's one over another, each has its own.
+    #[test]
+    fn each_island_over_another_has_its_map() {
+        use superbrick_worldgen::realms::isles_round;
+        let reg = ShapeRegistry::builtin();
+        let wg = WorldGen::new(55, &reg);
+        let (mut right, mut open, mut stacked) = (0, 0, 0);
+        for (_, at, _) in isles_round(55, (0.0, 0.0), 14_000.0) {
+            let p = at.floor().as_i64vec3();
+            let isles = Isles::near(55, (p.x, p.x + 1), (p.z, p.z + 1));
+            let sheets = isles.at(p.x, p.z);
+            if sheets.len() < 2 || stacked > 5 || sheets.iter().any(|s| s.cave) {
+                continue;
+            }
+            stacked += 1;
+            let col = IVec2::new(p.x.div_euclid(640) as i32, p.z.div_euclid(640) as i32);
+            for level in sheets.iter().map(|s| s.top) {
+                let changed = Changed {
+                    level,
+                    ..Changed::default()
+                };
+                let t = tile(&wg, &reg, &Store::default(), (Layer::Sky, col), changed);
+                for k in 0..SIDE * SIDE {
+                    let (x, z) = (k % SIDE, k / SIDE);
+                    let c = t.cell(x as usize, z as usize);
+                    let (wx, wz) = (
+                        (col.x as i64 * SIDE + x) * STUD + STUD / 2,
+                        (col.y as i64 * SIDE + z) * STUD + STUD / 2,
+                    );
+                    let here = Isles::near(55, (wx, wx + 1), (wz, wz + 1)).at(wx, wz);
+                    let near = here.iter().min_by_key(|s| (s.top - level).abs());
+                    let Some(near) = near else {
+                        continue;
+                    };
+                    open += 1;
+                    let ground = t.base + c.ground as i64;
+                    right += (c.ground != NONE && (ground - near.top).abs() <= 8) as i32;
+                }
+            }
+        }
+        assert!(stacked > 0);
+        assert!(right * 10 > open * 8, "{right} of {open}");
+    }
+
+    /// What a tile takes a worker thread, with the columns round it known or
+    /// not (`--ignored --nocapture`, release).
+    #[test]
+    #[ignore = "a measurement"]
+    fn what_a_tile_costs() {
+        use superbrick_worldgen::realms::{Isle, isles_round};
+        let reg = ShapeRegistry::builtin();
+        let wg = WorldGen::new(55, &reg);
+        let isles = isles_round(55, (0.0, 0.0), 60_000.0);
+        let of = |city: bool| {
+            let mut all = isles.iter();
+            let found = all.find(|i| (i.0 == Isle::City) == city && i.2 > 1500.0);
+            found.expect("a large island").1
+        };
+        let spots = [
+            ("ground", Layer::Ground, DVec3::ZERO),
+            ("island", Layer::Sky, of(false)),
+            ("city", Layer::Sky, of(true)),
+        ];
+        for (name, layer, at) in spots {
+            let store = Store::default();
+            let mid = (at / SECTION_SIZE as f64).floor().as_ivec3();
+            let t = std::time::Instant::now();
+            for k in 0..36 {
+                let col = IVec2::new(mid.x + k % 6 - 3, mid.z + k / 6 - 3);
+                let changed = Changed {
+                    level: at.y as i64,
+                    ..Changed::default()
+                };
+                tile(&wg, &reg, &store, (layer, col), changed);
+            }
+            println!("{name}: {:.1} ms a tile", t.elapsed().as_secs_f64() / 0.036);
+        }
+    }
+
     /// What's been built is part of it: a wall is higher ground, a roof
     /// something to walk under.
     #[test]
@@ -676,7 +918,7 @@ mod tests {
         put(0, 12);
         put(10, 48);
         let mut changed = Changed::default();
-        changed.0[0] = (1, vec![(pos.0.y, Given::Whole(Arc::new(s)))]);
+        changed.parts[0] = (1, vec![(pos.0.y, Given::Whole(Arc::new(s)))]);
         let t = tile(&wg, &reg, &Store::default(), slab, changed);
         let height = |c: i16| t.base + c as i64 - y;
         assert_eq!(height(t.cell(0, 0).ground), 24);

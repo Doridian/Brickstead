@@ -129,6 +129,7 @@ struct App {
     animals: crate::animals::Animals,
     /// Birds passing over.
     flocks: crate::flocks::Flocks,
+    whales: crate::whales::Whales,
     /// What's heard of the land about.
     soundscape: crate::soundscape::Soundscape,
     /// Seconds until mooring ropes' surroundings are looked at again.

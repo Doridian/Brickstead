@@ -12,6 +12,8 @@ What's new for those who play, or run a server. Versions with only small fixes a
 - **Caves are dark**, so there are torches to put up and lights to hold. Castles, vaults and mines have torches of their own.
 - **Burnt cities in hell**: towers with open floors to climb through, some still on fire, over streets that rusty iron grows across. `/find ruins` says where one is.
 - **Foes** for those who play for survival: rust hounds, cinders and wreckers in hell, and now and then a witch or a wizard over the sky islands. They're there in new worlds. In others the rule `hostiles` turns them on, and `ravages` says what they may break.
+- **Heavenly cities**: rare islands in the sky with white and gold towers, baths, libraries, gardens and falling water, all to be walked through. No foes come there. `/find heaven` says where one is.
+- **Life on the sky islands**: unicorns, fairies, glowing moths, and whales that swim between the islands. Stand still for a while and some come to you.
 - **Airstrips** out in the country, with hangars, a tower and a runway.
 - **Big buildings fall** without holding up everyone on the server.
 - **You have a body**: look down and there it is.

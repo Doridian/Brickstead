@@ -63,6 +63,31 @@ pub(super) fn sky(wg: &WorldGen, reg: &ShapeRegistry, origin: I64Vec3) -> Sectio
             }
         }
     }
+    let cities = isles.cities(x, z);
+    if !cities.is_empty() {
+        let mut stack = Stack::default();
+        for sz in z.0 / STUD..z.1 / STUD {
+            for sx in x.0 / STUD..x.1 / STUD {
+                cities.at(sx * STUD + STUD / 2, sz * STUD + STUD / 2, &mut stack);
+                for &(lo, hi, what) in &stack.runs {
+                    match what {
+                        Stuff::Brick(of) => {
+                            c.column(sx, sz, lo, hi, |_| of);
+                            c.built(sx, sz, lo, hi);
+                        }
+                        Stuff::Ground(of) => c.column(sx, sz, lo, hi, |_| of),
+                        Stuff::Air => c.clear(sx, sz, lo, hi),
+                        Stuff::Water => {}
+                    }
+                }
+                for &(lo, hi, what) in &stack.runs {
+                    if what == Stuff::Water {
+                        c.pour(sx, sz, lo, hi, Fluid::Water);
+                    }
+                }
+            }
+        }
+    }
     if !isles.0.is_empty() {
         sky_features(wg.seed, x, z, |f| {
             // (Nothing's taller, or goes further down.)

@@ -38,6 +38,13 @@ impl Fauna {
         self.foes_about() + more <= MOST && self.animals.iter().filter(near).count() + more <= ROUND
     }
 
+    /// Whether `p` is in a heavenly city: no foe comes there, nor after
+    /// anybody who's there.
+    pub fn is_haven(&self, p: DVec3) -> bool {
+        let tile = self.map.tiles.get(&tile_of(p));
+        tile.is_some_and(|t| t.isle == Some(realms::Isle::City))
+    }
+
     pub(super) fn bring_foes(&mut self, now: Now) {
         if !now.tick.is_multiple_of(EVERY) || self.foes_about() >= MOST {
             return;
@@ -71,6 +78,9 @@ impl Fauna {
         let p = w.feet + dir * r;
         let ahead = dir.dot(way::ahead(w.yaw)) > 0.4;
         if ahead && r < UNSEEN || !self.is_wild(p) {
+            return;
+        }
+        if self.is_haven(p) {
             return;
         }
         let Some(s) = self.map.at(p) else { return };

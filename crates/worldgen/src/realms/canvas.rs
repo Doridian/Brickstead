@@ -7,6 +7,9 @@ use super::*;
 pub(super) const N: i64 = SIZE / STUD;
 const H: i64 = SIZE / PLATE;
 
+/// On a cell's colour: it's built, not part of the ground.
+const BUILT: u16 = 1 << 15;
+
 /// What's drawn of a section.
 pub(super) struct Canvas {
     pub(super) origin: I64Vec3,
@@ -16,6 +19,8 @@ pub(super) struct Canvas {
     /// nothing's drawn there.
     blocked: Vec<bool>,
     water: Water,
+    /// Whether some of it's built (`BUILT`).
+    any_built: bool,
     /// Special pieces to stand in it where there's room: which, its corner
     /// (units), and its colour.
     pub(super) loose: Vec<(&'static str, I64Vec3, Colour)>,
@@ -32,6 +37,7 @@ impl Canvas {
             cells: vec![0; (N * N * H) as usize],
             blocked: Vec::new(),
             water: Water::default(),
+            any_built: false,
             loose: Vec::new(),
             foot: None,
             feet: Vec::new(),
@@ -85,6 +91,27 @@ impl Canvas {
         for (y, z) in (a.y..b.y).flat_map(|y| (a.z..b.z).map(move |z| (y, z))) {
             for x in a.x..b.x {
                 self.blocked[Self::at(x, y, z)] = true;
+            }
+        }
+    }
+
+    /// Mark what's in column (x, z) from `lo` to `hi` as built: it falls when
+    /// what holds it goes.
+    pub(super) fn built(&mut self, x: i64, z: i64, lo: i64, hi: i64) {
+        let (i, j) = (x - self.origin.x / STUD, z - self.origin.z / STUD);
+        if !(0..N).contains(&i) || !(0..N).contains(&j) {
+            return;
+        }
+        let plate = |y: i64| {
+            (y - self.origin.y + PLATE / 2)
+                .div_euclid(PLATE)
+                .clamp(0, H)
+        };
+        for k in plate(lo)..plate(hi) {
+            let cell = &mut self.cells[Self::at(i, k, j)];
+            if *cell != 0 {
+                self.any_built = true;
+                *cell |= BUILT;
             }
         }
     }
@@ -269,29 +296,38 @@ impl Canvas {
         for piece in self.standing(wg) {
             out.insert(reg, piece);
         }
+        let any_built = self.any_built;
+        let mut laid = Vec::new();
         let mut lay = |x: i64, y: i64, z: i64, sx: i64, sz: i64, brick: bool, c: u16| {
             let shape = if (sx.min(sz), sx.max(sz)) == (4, 8) {
                 wg.big[0].shape
             } else {
                 wg.pieces.get(sx, sz, brick).0
             };
-            out.insert(
-                reg,
-                SectionBrick {
-                    kind: BrickKind {
-                        shape,
-                        colour: Colour(c - 1),
-                    },
-                    pos: LocalPos::new(IVec3::new(
-                        (x * STUD) as i32,
-                        (y * PLATE) as i32,
-                        (z * STUD) as i32,
-                    )),
-                    orient: Orientation::yaw((sx > sz) as u8),
-                    flags: BrickFlags::NATURAL,
-                    state: 0,
+            let built = c & BUILT != 0;
+            let piece = SectionBrick {
+                kind: BrickKind {
+                    shape,
+                    colour: Colour((c & !BUILT) - 1),
                 },
-            );
+                pos: LocalPos::new(IVec3::new(
+                    (x * STUD) as i32,
+                    (y * PLATE) as i32,
+                    (z * STUD) as i32,
+                )),
+                orient: Orientation::yaw((sx > sz) as u8),
+                flags: if built {
+                    BrickFlags::default()
+                } else {
+                    BrickFlags::NATURAL
+                },
+                state: 0,
+            };
+            if any_built {
+                laid.push((piece, [x, y, z, sx, if brick { 3 } else { 1 }, sz]));
+            } else {
+                out.insert(reg, piece);
+            }
         };
         let layer = (N * N) as usize;
         let mut whole = vec![0u16; layer];
@@ -324,8 +360,75 @@ impl Canvas {
             }
             y += 3;
         }
+        hold(&mut laid);
+        for (piece, _) in laid {
+            out.insert(reg, piece);
+        }
         out.put_water(self.water);
         out
+    }
+}
+
+/// Pieces hold on to what's over and under them, never to what's beside them,
+/// so a corner of a dome or a floor can come out on its own. Those are made
+/// part of the ground, that holds itself. (What goes on over or under the
+/// section is likely held there, but for a few pieces nobody knows.)
+fn hold(laid: &mut [(SectionBrick, [i64; 6])]) {
+    let at = |x: i64, y: i64, z: i64| ((y * N + z) * N + x) as usize;
+    // Which piece each cell is of, counted from 1.
+    let mut of = vec![
+        0u32;
+        if laid.is_empty() {
+            0
+        } else {
+            (N * N * H) as usize
+        }
+    ];
+    // How well each group is held: enough of it on the section's top or
+    // bottom is as good as ground.
+    const ENOUGH: u32 = 40;
+    let mut held = vec![0u32; laid.len() + 1];
+    for (k, (piece, [x, y, z, sx, sy, sz])) in laid.iter().enumerate() {
+        held[k + 1] = if piece.flags.contains(BrickFlags::NATURAL) {
+            ENOUGH
+        } else {
+            (*y == 0 || y + sy == H) as u32
+        };
+        for l in *y..y + sy {
+            for j in *z..z + sz {
+                of[at(*x, l, j)..][..*sx as usize].fill(k as u32 + 1);
+            }
+        }
+    }
+    let mut root: Vec<u32> = (0..held.len() as u32).collect();
+    fn top(root: &mut [u32], mut k: u32) -> u32 {
+        while root[k as usize] != k {
+            root[k as usize] = root[root[k as usize] as usize];
+            k = root[k as usize];
+        }
+        k
+    }
+    for (k, &(_, [x, y, z, sx, sy, sz])) in laid.iter().enumerate() {
+        if y + sy >= H {
+            continue;
+        }
+        for (i, j) in (0..sz).flat_map(|j| (0..sx).map(move |i| (i, j))) {
+            let over = of[at(x + i, y + sy, z + j)];
+            if over == 0 {
+                continue;
+            }
+            let (a, b) = (top(&mut root, k as u32 + 1), top(&mut root, over));
+            if a != b {
+                root[b as usize] = a;
+                held[a as usize] += held[b as usize];
+            }
+        }
+    }
+    for (k, (piece, _)) in laid.iter_mut().enumerate() {
+        let group = top(&mut root, k as u32 + 1);
+        if held[group as usize] < ENOUGH {
+            piece.flags = BrickFlags::NATURAL;
+        }
     }
 }
 

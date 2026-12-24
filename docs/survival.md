@@ -90,7 +90,7 @@ Animals never mean harm; foes do, and there are some only where `hostiles` is on
 | Rust hound | Hell, in threes and fours | 4 | Goes round its prey, and two at a time leap: 1½ hearts | Crouches and shakes for 0.6 s | Metal, copper |
 | Cinder | Hell, one to three | 3 | Throws embers from the air: 1 heart to all within 5 studs | Its shell opens for 0.8 s; the ember takes 0.6 s or more | Lamp, gold |
 | Wrecker | Hell's ruins, by itself | 18 | Brings both arms down: 3 hearts; goes through walls where it may | Arms up for 1.1 s | Much metal and copper, a gold bar |
-| Witch, wizard | Sky islands, rare | 6 | Keeps 6 m off and throws slow stars: 1½ hearts; is elsewhere when one gets near | Wand up for 1.1 s; the star takes 0.6 s or more | Coins, gold, lamp |
+| Witch, wizard | Sky islands, rare, never in a heavenly city | 6 | Keeps 6 m off and throws slow stars: 1½ hearts; is elsewhere when one gets near | Wand up for 1.1 s; the star takes 0.6 s or more | Coins, gold, lamp |
 
 - **Hitting back**: the left button, with a tool in hand or none, 1½ hearts a blow, twice a second. It stops all but the wrecker in what they're about. Those in the air come down to get their breath after three throws, for 4 seconds: that's the time to go for them.
 - **Getting away**: a blow comes down where it was aimed, so a step aside does. What's thrown is aimed as it leaves. All are slower than somebody running. Those on the ground can't get at anyone four bricks up. Unseen for 8 seconds, or kept from their prey for 20, they give up and leave it for a while.

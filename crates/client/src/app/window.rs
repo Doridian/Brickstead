@@ -478,6 +478,9 @@ impl ApplicationHandler<UserEvent> for App {
                 let (flocks, theirs) = crate::flocks::Flocks::new(parts.len(), seed);
                 parts.extend(theirs);
                 self.flocks = flocks;
+                let (whales, theirs) = crate::whales::Whales::new(parts.len());
+                parts.extend(theirs);
+                self.whales = whales;
                 self.tool_parts = parts.len();
                 parts.extend(crate::tools::show::parts());
                 renderer.set_figure_parts(&parts);

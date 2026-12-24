@@ -42,7 +42,7 @@ impl Server {
                     let walks = self.kept.get(&player).is_none_or(|k| k.walking);
                     w.afoot = (walks || self.survives(i)) && !self.constructs.iter().any(rides);
                     w.posture = c.posture;
-                    w.prey = self.is_prey(i);
+                    w.prey = self.is_prey(i) && !self.fauna.is_haven(w.feet);
                     w.built_at = c.at_work.built_at;
                     self.fauna.see(w, dt, self.ticks);
                 }
@@ -110,8 +110,9 @@ impl Server {
             }
             (self.changes.get(&of).copied().unwrap_or(0), given)
         });
+        let level = self.fauna.level(slab);
         let ahead = self.ahead.as_mut().expect("just looked");
-        if ahead.ask_ground(slab, || ground::Changed(parts)) {
+        if ahead.ask_ground(slab, || ground::Changed { parts, level }) {
             self.fauna.asked(slab);
         }
     }

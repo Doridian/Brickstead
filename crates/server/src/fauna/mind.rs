@@ -19,7 +19,7 @@ use super::{Animal, Fauna, Group, Mode, Mood, Now, Peek, Rng, Watcher, medium};
 impl Mood {
     /// They've time to look at who's there.
     fn calm(self) -> bool {
-        !matches!(self, Mood::Watch | Mood::Hunt | Mood::Charge) && !self.lies()
+        !matches!(self, Mood::Watch | Mood::Hunt | Mood::Charge | Mood::Visit) && !self.lies()
     }
 
     /// They're lying low, whatever for, or up in their trees.
@@ -187,7 +187,8 @@ impl Fauna {
         }
         if g.alarm.is_some_and(|a| a.2 <= now.tick) {
             g.alarm = None;
-            if g.species != Gull {
+            // (Those are at home by the sea, and by their flowers.)
+            if !matches!(g.species, Gull | Fairy) {
                 g.home = at;
             }
             (g.goal, g.until) = (at, now.tick);
@@ -198,6 +199,9 @@ impl Fauna {
         if g.alarm.is_some() {
             return;
         }
+        if self.visits(g, at, now) {
+            return;
+        }
         self.chase(g, at, now);
         // Rain and sleep don't wait till they're done, and they're done
         // when it's over.
@@ -205,7 +209,7 @@ impl Fauna {
         let turns = pressing.is_some_and(|m| m != g.mood);
         let over = matches!(g.mood, Mood::Sleep | Mood::Shelter) && pressing.is_none();
         let minds = match g.species {
-            Duck | Fish | Crab | Butterfly => false,
+            Duck | Fish | Crab | Butterfly | Moth | Fairy => false,
             _ => turns || over,
         };
         if now.tick < g.until && !minds {
@@ -310,7 +314,8 @@ impl Fauna {
                 g.mood = pressing.unwrap_or(Mood::Feed);
                 g.until = secs(&mut self.rng, 10.0, 20.0);
             }
-            Butterfly | Crab => {
+            Fairy => self.plan_fairies(g, at, now),
+            Butterfly | Moth | Crab => {
                 g.mood = if asleep { Mood::Rest } else { Mood::Feed };
                 g.until = secs(&mut self.rng, 10.0, 20.0);
             }
@@ -352,6 +357,10 @@ impl Fauna {
                     _ => 1.0,
                 };
                 let eaten = if a.fed_within(now, 240) { 0.3 } else { 1.0 };
+                if g.mood == Mood::Visit && w.still > 1.0 {
+                    // (It's them they've come to see.)
+                    continue;
+                }
                 let d = a.at.distance(w.feet);
                 if d < shy * manner(w, a.at) * known * eaten {
                     if threat.is_none_or(|t| d < t.1) {
@@ -455,6 +464,7 @@ impl Fauna {
             }
             let near = match self.animals[i].species {
                 Species::Fish | Species::Duck | Species::Butterfly => 5,
+                Species::Fairy => 5,
                 Species::Hive => 900,
                 _ => 7,
             };
@@ -557,6 +567,7 @@ impl Fauna {
             Mind::Squirrel => self.squirrel(i, g, now),
             Mind::Bee => self.bee(i, g, now),
             Mind::Butterfly => self.butterfly(i, g, now),
+            Mind::Fairy => self.fairy(i, g, now),
             Mind::Foe | Mind::None => {}
         }
     }

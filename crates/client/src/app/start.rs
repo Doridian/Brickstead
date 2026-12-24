@@ -127,6 +127,7 @@ impl App {
             figures: HashMap::new(),
             animals: Default::default(),
             flocks: Default::default(),
+            whales: Default::default(),
             soundscape: Default::default(),
             posts_in: 0.0,
             tool_parts: 0,

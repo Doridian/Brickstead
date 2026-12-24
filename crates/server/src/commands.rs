@@ -149,6 +149,8 @@ impl Server {
         use superbrick_worldgen::{Biome, biome, realms};
         /// The burnt cities, down in the depths.
         const RUINS: &str = "ruins";
+        /// The cities up on the islands.
+        const HEAVEN: &str = "heaven";
         let at = self.clients[i].pos.unwrap_or_default();
         use biome::Ocean;
         let sea = Ocean::ALL.into_iter().find(|o| Some(o.name()) == what);
@@ -156,12 +158,14 @@ impl Server {
             (o.name(), o.nearest(self.seed, at.x, at.z))
         } else if what == Some(RUINS) {
             (RUINS, realms::nearest_ruin(self.seed, at.x, at.z))
+        } else if what == Some(HEAVEN) {
+            (HEAVEN, realms::nearest_city(self.seed, at.x, at.z))
         } else if let Some(want) = what.and_then(Biome::by_name) {
             (want.name(), biome::nearest(self.seed, at.x, at.z, want))
         } else {
             let names: Vec<_> = (Biome::ALL.iter().map(|b| b.name()))
                 .chain(Ocean::ALL.iter().map(|o| o.name()))
-                .chain([RUINS])
+                .chain([RUINS, HEAVEN])
                 .collect();
             let here = Ocean::at(self.seed, at.x, at.z)
                 .map_or_else(|| biome::biome(self.seed, at.x, at.z).name(), |o| o.name());

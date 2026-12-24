@@ -28,6 +28,7 @@ mod coming;
 mod crowd;
 mod doings;
 mod ducks;
+mod fairies;
 pub mod foes;
 mod gulls;
 mod kinds;
@@ -39,6 +40,7 @@ mod pets;
 mod places;
 mod small;
 mod telling;
+mod visits;
 mod way;
 
 use crate::{PLAYERS_INTERVAL, TICK_HZ};
@@ -102,6 +104,9 @@ const GONE: f64 = 4700.0;
 const HIGH: f64 = 1100.0;
 /// Faster than this (units a second) a player's only passing by.
 const PASSING: f64 = 900.0;
+/// How far up or down (units) somebody goes in the sky before the map's made
+/// for where they are.
+const LEVEL: f64 = 900.0;
 /// A changed tile is made again after this long at the earliest (ticks).
 const STALE_FOR: u64 = 20;
 
@@ -194,6 +199,10 @@ impl Now {
         if species == Species::Rabbit {
             let d = self.day;
             return !((0.17..0.42).contains(&d) || (0.62..0.87).contains(&d));
+        }
+        if species == Species::Fairy {
+            // Up from dawn till well after midnight.
+            return (0.04..0.24).contains(&self.day);
         }
         self.night()
     }
@@ -314,6 +323,8 @@ pub enum Mood {
     Howl,
     /// One of them's going at somebody (`Group::charge`).
     Charge,
+    /// Gone to see somebody who's standing still (`visits.rs`).
+    Visit,
 }
 
 /// Animals that keep together: a family, pack, herd, shoal, flock or
@@ -338,7 +349,8 @@ pub struct Group {
     /// What they're after, and when they'd next go after something.
     hunt: Option<Hunt>,
     hunts_at: u64,
-    /// Whom one of them's going at; not again until `calm_until`.
+    /// Whom one of them's going at; not again until `calm_until` (nor do
+    /// those that go to see people).
     charge: Option<Charge>,
     calm_until: u64,
     /// A polar bear's had a good look by then (0: nobody's there).
@@ -564,6 +576,18 @@ impl Fauna {
         if self.asking.len() >= ASKING {
             return Vec::new();
         }
+        // (An island over the one they're on, or under it, is another place.)
+        let (watchers, tiles) = (&self.watchers, &self.map.tiles);
+        let level_off = |s: &Slab| {
+            let made_for = |l: i64| {
+                let near = |w: &&Watcher| {
+                    (tile_of(w.feet).1 - s.1).length_squared() <= 2 * REACH_COLS * REACH_COLS
+                };
+                let mut near = watchers.iter().filter(near);
+                near.any(|w| (w.feet.y - l as f64).abs() < LEVEL)
+            };
+            s.0 == Layer::Sky && tiles.get(s).is_some_and(|t| !made_for(t.level))
+        };
         // (Each goes by who they're looked for, not by everyone; and with
         // many players some are looked for each time, in turn.)
         let r = REACH_COLS;
@@ -576,7 +600,7 @@ impl Fauna {
                 let s = (l, c + d);
                 let known =
                     self.map.tiles.contains_key(&s) && self.stale.get(&s).is_none_or(|&t| t > tick);
-                if !known && !self.asking.contains(&s) {
+                if (!known || level_off(&s)) && !self.asking.contains(&s) {
                     found.push((d.length_squared(), s));
                 }
             }
@@ -590,6 +614,17 @@ impl Fauna {
         }
         out.truncate(ASKING - self.asking.len());
         out
+    }
+
+    /// The height the tile over `slab` is wanted for: that of whoever's
+    /// nearest.
+    pub fn level(&self, slab: Slab) -> i64 {
+        let off = |w: &&Watcher| {
+            let at = tile_of(w.feet);
+            (at.0 != slab.0, (at.1 - slab.1).length_squared())
+        };
+        let w = self.watchers.iter().min_by_key(off);
+        w.map_or(0, |w| w.feet.y as i64)
     }
 
     pub fn asked(&mut self, slab: Slab) {
@@ -633,7 +668,8 @@ fn surface(species: Species, s: &Spot) -> f64 {
     match species {
         Species::Fish => s.ground + 0.5 * s.depth(),
         Species::Duck | Species::Gull => s.footing(true),
-        Species::Bee | Species::Butterfly => s.ground + 20.0,
+        Species::Bee | Species::Butterfly | Species::Moth => s.ground + 20.0,
+        Species::Fairy => s.ground + 30.0,
         Species::Cinder | Species::Witch => s.footing(true) + 60.0,
         _ => s.ground,
     }

@@ -106,7 +106,7 @@ impl Fauna {
                     }
                     return;
                 }
-                if species == Deer && !young {
+                if species.hoofed() && !young {
                     // A herd goes loosely, all roughly the same way.
                     let own = g.goal + ahead(id as f64 * 2.4) * (30.0 + 16.0 * rank as f64);
                     let a = &mut self.animals[i];
@@ -138,6 +138,7 @@ impl Fauna {
             }
             Mood::Rest | Mood::Sleep | Mood::Shelter => self.lie_down(i, g, now),
             Mood::Drink => self.drink(i, g, now),
+            Mood::Visit => self.visit(i, g, now),
             Mood::Hunt => self.hunt(i, g, now),
             // (A hind, or a bear, has better things to do.)
             Mood::Play if young || !matches!(species, Deer | Bear) => self.play(i, g, now),
@@ -316,7 +317,7 @@ impl Fauna {
         let (at, rank, species, young) = (a.at, a.rank, a.species, a.young);
         let t = species.traits();
         // Cubs and kits play whenever they can, and are hungry in between.
-        if young && species != Deer && (now.tick / 500 + a.group as u64).is_multiple_of(2) {
+        if young && !species.hoofed() && (now.tick / 500 + a.group as u64).is_multiple_of(2) {
             let first = self.peers(&g.members).find(|p| !p.young);
             if first.is_some_and(|p| p.at.distance(at) > 150.0) {
                 self.trail(i, g);
@@ -337,7 +338,7 @@ impl Fauna {
             // The one whose turn it is keeps its head up.
             return;
         }
-        if species == Deer {
+        if species.hoofed() {
             let turn = (now.tick / 180) as usize % g.members.len().max(1);
             if turn == rank as usize && !young {
                 let a = &mut self.animals[i];
@@ -377,8 +378,8 @@ impl Fauna {
                 _ => a.count = self.rng.chance(0.45) as u8,
             }
         }
-        if self.rng.chance(if species == Deer { 0.35 } else { 0.5 }) {
-            let r = if species == Deer { 130.0 } else { 90.0 };
+        if self.rng.chance(if species.hoofed() { 0.35 } else { 0.5 }) {
+            let r = if species.hoofed() { 130.0 } else { 90.0 };
             let from = if at.distance(g.goal) > 2.0 * r {
                 g.goal
             } else {

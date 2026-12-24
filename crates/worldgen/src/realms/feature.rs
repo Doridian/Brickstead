@@ -432,6 +432,20 @@ pub fn sky_features(seed: u64, x: (i64, i64), z: (i64, i64), mut f: impl FnMut(F
                     colour::MEDIUM_BLUE,
                 ][((h >> 20) % 4) as usize];
                 let roll = h % 100;
+                if let Some(city) = City::of(i) {
+                    // Gardens and orchards; and round it, a meadow.
+                    if let Some((tall, wide, leaves)) = city.tree(px, pz, h) {
+                        f(one(What::Tree, tall, wide, leaves));
+                    } else if city.is_garden(px, pz, 6.0) && roll < 88 {
+                        let c = if roll.is_multiple_of(3) {
+                            flower
+                        } else {
+                            colour::TURF
+                        };
+                        f(one(What::Flower, 8.0, 5.0, c));
+                    }
+                    continue;
+                }
                 if s.cave {
                     // Only small ones, on the floors of caves.
                     if roll < 30 {
@@ -521,6 +535,8 @@ pub fn sky_features(seed: u64, x: (i64, i64), z: (i64, i64), mut f: impl FnMut(F
                         }
                         _ => {}
                     },
+                    // (Done above.)
+                    Isle::City => {}
                     Isle::Ruins => match roll {
                         0..=11 => f(one(
                             What::Pillar,

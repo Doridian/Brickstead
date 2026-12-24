@@ -428,12 +428,19 @@ impl App {
             self.animals.told(news, moves, self.camera.pos);
         }
         self.show_zoo();
+        let secs = self.weather_clock().map_or(0.0, |c| c.0);
+        if let Some(seed) = self.session.terrain().map(|t| t.seed()) {
+            self.whales.step(seed, self.camera.pos, secs);
+        }
         self.animals
             .step(dt, self.camera.pos, self.session.terrain());
         self.audio
             .hear_from(self.camera.pos, self.camera.yaw as f64);
         for (sound, at) in (self.animals.take_heard().into_iter()).chain(self.flocks.take_heard()) {
             self.audio.play_at(sound, at);
+        }
+        for (at, colour) in self.animals.take_motes() {
+            self.particles.mote(at, colour.0);
         }
         for (at, dir) in self.animals.take_puffs() {
             self.particles.puff(at, dir);
@@ -475,7 +482,8 @@ impl App {
                 .chain(bags)
                 .chain(self.animals.placed(&view, renderer.aspect()))
                 .chain(bolts)
-                .chain(self.flocks.placed()),
+                .chain(self.flocks.placed())
+                .chain(self.whales.placed()),
             own_shade,
             |p| air.as_ref().map_or(DAYLIGHT, |a| a.packed(p)),
         );
@@ -620,6 +628,7 @@ impl App {
         let sky = crate::weather::firelight(sky, &view);
         let wind = crate::weather::wind(&view) as f64;
         let out = crate::flocks::Out::new(day, view.here);
+        self.animals.set_hour(out.hour);
         renderer.set_weather(view, fog);
         if let Some(t) = self.session.terrain() {
             self.particles

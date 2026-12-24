@@ -34,13 +34,21 @@ pub(super) fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
             isles.at(at(ox, k % B), at(oz, k / B))
         })
         .collect();
+    let cities = isles.cities(near(ox), near(oz));
     let slabs: Vec<Vec<(i32, i32, usize, bool)>> = (0..B * B)
         .map(|k| {
+            let at = |o: i64, i: i64| o + (i - 1) * cell + cell / 2;
+            let under = cities.under(at(ox, k % B), at(oz, k / B), cell);
             let sheets = ground[k as usize].iter();
             sheets
                 .map(|s| {
                     let lo = (s.bottom + cell / 2).div_euclid(cell);
-                    let hi = (s.top + cell / 2).div_euclid(cell).max(lo + 1);
+                    let top = under.filter(|u| (s.bottom..s.top).contains(u));
+                    let hi = match top {
+                        Some(under) => under.div_euclid(cell),
+                        None => (s.top + cell / 2).div_euclid(cell),
+                    };
+                    let hi = hi.max(lo + 1);
                     let steep = [k - 1, k + 1, k - B, k + B].iter().any(|&k| {
                         let beside = ground.get(k as usize).into_iter().flatten();
                         s.steep(beside, cell)
@@ -64,13 +72,18 @@ pub(super) fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
     let lowest = spans
         .iter()
         .map(|(a, ..)| (a.y as i64).div_euclid(cell) as i32);
-    let Some(base) = slabs.iter().flatten().map(|s| s.0).chain(lowest).min() else {
-        return empty(cell as f32);
-    };
-    let at = |i: i64, j: i64| &slabs[((j + 1) * B + i + 1) as usize];
     // Drawn in parts of a cell, so what stands on them keeps its shape.
     let part = if key.level == 1 { 2 } else { 4 };
     let unit = cell / part;
+    let built = (!cities.is_empty())
+        .then(|| city::Columns::new(&cities, (ox, oz), unit, (n * part) as i32));
+    let low = built.as_ref().and_then(|b| b.lowest());
+    let low = low.map(|y| y.div_euclid(part as i32));
+    let lows = slabs.iter().flatten().map(|s| s.0).chain(lowest).chain(low);
+    let Some(base) = lows.min() else {
+        return empty(cell as f32);
+    };
+    let at = |i: i64, j: i64| &slabs[((j + 1) * B + i + 1) as usize];
     let part = part as i32;
     let mut quads = Vec::new();
     // Aether under them, and where it pours up: as far as it's level with
@@ -160,6 +173,9 @@ pub(super) fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
                 cuboid(a, b, c);
             }
         });
+    }
+    if let Some(built) = built {
+        built.faces(base * part, &mut quads);
     }
     let faces = Some(crate::mesh::by_face(&mut quads));
     LodMesh {

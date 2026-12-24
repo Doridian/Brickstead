@@ -43,6 +43,8 @@ enum Kind {
     Surf,
     /// A spark off lava, whirled up by the heat.
     Spark,
+    /// Glowing dust, sinking slowly.
+    Mote,
     /// Lava thrown up by a bubble bursting.
     Blob,
     /// The fire out of a jet.
@@ -97,6 +99,7 @@ const SPRAY_REACH: f64 = 450.0;
 const LEAF_LIFE: f64 = 9.0;
 const SURF_LIFE: f64 = 1.1;
 const SPARK_LIFE: f64 = 2.4;
+const MOTE_LIFE: f64 = 1.8;
 const BLOB_LIFE: f64 = 1.6;
 const FLAME_LIFE: f64 = 0.16;
 const DRIFT_LIFE: f64 = 1.6;
@@ -131,6 +134,7 @@ impl Particle {
             Kind::Drift => DRIFT_LIFE,
             Kind::Surf => SURF_LIFE,
             Kind::Spark => SPARK_LIFE,
+            Kind::Mote => MOTE_LIFE,
             Kind::Blob => BLOB_LIFE,
             Kind::Flame => FLAME_LIFE,
             Kind::Drop(_) => 3.0,
@@ -148,6 +152,7 @@ impl Particle {
             Kind::Drift => 4.0 * (1.0 - self.age / DRIFT_LIFE),
             Kind::Surf => 6.0 * (1.0 - self.age / SURF_LIFE),
             Kind::Spark => 2.0 * (1.0 - self.age / SPARK_LIFE).sqrt(),
+            Kind::Mote => 1.6 * (1.0 - self.age / MOTE_LIFE).sqrt(),
             Kind::Blob => 2.0 + 3.0 * (1.0 - self.age / BLOB_LIFE),
             Kind::Flame => 10.0 * (1.0 - self.age / FLAME_LIFE),
             Kind::Drop(_) => 2.0,
@@ -224,6 +229,22 @@ impl Particles {
         }
     }
 
+    /// A bit of glowing dust come off something at `at`.
+    pub fn mote(&mut self, at: DVec3, colour: u16) {
+        if self.list.len() >= MAX {
+            return;
+        }
+        let off = DVec3::new(self.next() - 0.5, self.next() - 0.5, self.next() - 0.5);
+        let (sinks, age) = (9.0 + 8.0 * self.next(), 0.5 * self.next());
+        self.list.push(Particle {
+            pos: at + 9.0 * off,
+            vel: DVec3::new(8.0 * off.x, -sinks, 8.0 * off.z),
+            age,
+            colour,
+            kind: Kind::Mote,
+        });
+    }
+
     /// A few bits of `colour` struck off at `at`.
     pub fn chip(&mut self, at: DVec3, colour: u16) {
         for _ in 0..4 {
@@ -261,6 +282,11 @@ impl Particles {
                     let own = p.vel.z * 0.05 + p.age * 3.0;
                     let to = DVec3::new((own * 1.7).sin() * 60.0, 90.0, (own * 1.3).cos() * 60.0);
                     p.vel += (to - p.vel) * (1.6 * dt).min(1.0);
+                }
+                Kind::Mote => {
+                    // Down, from side to side.
+                    let a = p.age * 2.4 + p.vel.x;
+                    p.pos += DVec3::new(a.sin(), 0.0, (1.3 * a).cos()) * 6.0 * dt;
                 }
                 // (One lying still has landed.)
                 Kind::Leaf if p.vel == DVec3::ZERO => {}

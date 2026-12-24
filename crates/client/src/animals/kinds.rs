@@ -228,7 +228,32 @@ impl Kind for Species {
                 murmur: murmur(20.0, Sound::Wing),
                 ..BEAST
             },
+            Self::Unicorn | Self::Fairy | Self::Moth => skyborn(self),
             Self::Fish | Self::Crab | Self::Hive | Self::Butterfly => BEAST,
         }
+    }
+}
+
+/// Those of the islands in the sky.
+fn skyborn(species: Species) -> Ways {
+    match species {
+        // (Its tail hanging, but for when it runs.)
+        Species::Unicorn => Ways {
+            reach: -2.0,
+            tail: -1.15,
+            murmur: Some((70.0, Sound::Deer)),
+            ..BEAST
+        },
+        Species::Fairy => Ways {
+            flaps: 8.0,
+            cries: &[(Act::Bow, Sound::Chime), (Act::Roll, Sound::Chime)],
+            murmur: Some((40.0, Sound::Chime)),
+            ..BEAST
+        },
+        Species::Moth => Ways {
+            flaps: 6.0,
+            ..BEAST
+        },
+        _ => BEAST,
     }
 }

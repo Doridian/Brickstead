@@ -30,6 +30,8 @@ pub struct Kind {
     pub eats: bool,
     /// It's no animal, and means harm.
     pub hostile: bool,
+    /// It's on hooves.
+    pub hoofed: bool,
 }
 
 const KIND: Kind = Kind {
@@ -45,6 +47,7 @@ const KIND: Kind = Kind {
     swims: false,
     eats: true,
     hostile: false,
+    hoofed: false,
 };
 
 const FOE: Kind = Kind {
@@ -109,6 +112,35 @@ impl Species {
     /// All there is to say of its kind.
     pub fn kind(self) -> &'static Kind {
         &KINDS[self as usize]
+    }
+}
+
+/// Those of the islands in the sky.
+const fn skyborn(species: Species) -> Kind {
+    match species {
+        Species::Unicorn => Kind {
+            variants: &["unicorn", "golden unicorn", "moonlit unicorn"],
+            young: Some("unicorn foal"),
+            young_size: 0.55,
+            traits: traits(46.0, 22.0, 46.0, 300.0, (13, 24, 6), 700.0),
+            body: body(45.8, 22.0, 40.0, 8.0, 8.0, 25.0),
+            hoofed: true,
+            ..KIND
+        },
+        Species::Fairy => Kind {
+            variants: &["rose fairy", "leaf fairy", "bluebell fairy", "violet fairy"],
+            traits: traits(15.0, 4.0, 95.0, 260.0, (0, 0, 0), 150.0),
+            eats: false,
+            ..KIND
+        },
+        Species::Moth => Kind {
+            variants: &["moon moth", "rose moth", "amber moth"],
+            traits: traits(5.0, 3.0, 40.0, 100.0, (0, 0, 0), 80.0),
+            nocturnal: true,
+            eats: false,
+            ..KIND
+        },
+        _ => KIND,
     }
 }
 
@@ -273,6 +305,7 @@ const fn kind(species: Species) -> Kind {
             young_size: 0.58,
             traits: traits(36.0, 18.0, 40.0, 260.0, (13, 24, 6), 850.0),
             body: body(39.0, 18.0, 23.0, 7.0, 13.0, 20.0),
+            hoofed: true,
             ..KIND
         },
         Species::Duck => Kind {
@@ -336,5 +369,6 @@ const fn kind(species: Species) -> Kind {
             ..KIND
         },
         Species::RustHound | Species::Cinder | Species::Wrecker | Species::Witch => foe(species),
+        Species::Unicorn | Species::Fairy | Species::Moth => skyborn(species),
     }
 }

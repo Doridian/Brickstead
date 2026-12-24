@@ -46,6 +46,7 @@ mod water;
 mod weather;
 #[cfg(any(target_arch = "wasm32", test))]
 mod web;
+mod whales;
 mod worlds;
 
 use superbrick_common::sky;

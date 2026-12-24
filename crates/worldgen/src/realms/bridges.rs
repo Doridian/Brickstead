@@ -33,8 +33,8 @@ pub(super) enum Way {
 pub(super) type Bridges = Arc<Vec<Bridge>>;
 /// The bridges of each cell's islands, before and after those that run into
 /// others are taken out.
-static PLANNED: [Kept<Bridges>; 3] = [const { Kept::new(20_000) }; 3];
-static BRIDGES: [Kept<Bridges>; 3] = [const { Kept::new(20_000) }; 3];
+static PLANNED: [Kept<Bridges>; 4] = [const { Kept::new(20_000) }; 4];
+static BRIDGES: [Kept<Bridges>; 4] = [const { Kept::new(20_000) }; 4];
 
 /// Every bridge that reaches into an area.
 pub fn bridges(seed: u64, x: (i64, i64), z: (i64, i64)) -> Vec<Bridge> {
@@ -99,7 +99,13 @@ impl Island {
     /// The bridges to neighbours that aren't theirs to find: each of the
     /// two is among the other's nearest.
     fn bridges(&self, seed: u64) -> Vec<Bridge> {
-        let most = |i: &Island| if i.great.is_some() { 8 } else { 3 };
+        let most = |i: &Island| {
+            if i.great.is_some() || i.kind == Isle::City {
+                8
+            } else {
+                3
+            }
+        };
         let (mine, me) = (self.neighbours(seed), self);
         mine.iter()
             .take(most(me))

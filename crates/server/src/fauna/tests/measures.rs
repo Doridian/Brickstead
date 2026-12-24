@@ -14,22 +14,37 @@ fn what_animals_cost() {
     use std::time::{Duration, Instant};
 
     let seed = 55;
-    let mut spots: Vec<(String, f64, f64)> = Biome::ALL
+    let mut spots: Vec<(String, DVec3)> = Biome::ALL
         .iter()
         .filter_map(|b| {
             let (x, z) = biome::nearest(seed, 0.0, 0.0, *b)?;
-            Some((format!("{b:?}"), x, z))
+            Some((format!("{b:?}"), DVec3::new(x, f64::NAN, z)))
         })
         .collect();
     spots.truncate(16);
+    // `AREA=sky`: large islands, and the cities among them, instead.
+    if std::env::var("AREA").is_ok_and(|a| a == "sky") {
+        let isles = superbrick_worldgen::realms::isles_round(seed, (0.0, 0.0), 60_000.0);
+        let mut seen: Vec<(superbrick_worldgen::realms::Isle, usize)> = Vec::new();
+        spots.clear();
+        for (kind, at, _) in isles.into_iter().filter(|i| i.2 > 700.0) {
+            let n = seen.iter().filter(|s| s.0 == kind).count();
+            if n < 3 && spots.iter().all(|s| s.1.distance(at) > 6000.0) {
+                seen.push((kind, n));
+                spots.push((format!("{kind:?}"), at));
+            }
+        }
+    }
     for on in [false, true] {
         let mut server = crate::Server::new(seed, None);
         server.work_ahead();
         server.fauna.on = on;
         server.set_day(0.45);
         let mut ends = Vec::new();
-        for (k, (_, x, z)) in spots.iter().enumerate() {
-            let y = server.wg.surface_height(*x as i64, *z as i64) as f64 + 50.0;
+        for (k, (_, at)) in spots.iter_mut().enumerate() {
+            if at.y.is_nan() {
+                at.y = server.wg.surface_height(at.x as i64, at.z as i64) as f64 + 50.0;
+            }
             let end = server.connect();
             let player = [k as u8 + 1; 16];
             end.send(ClientMsg::Hello {
@@ -37,8 +52,7 @@ fn what_animals_cost() {
                 player,
             })
             .unwrap();
-            end.send(ClientMsg::Position(DVec3::new(*x, y, *z)))
-                .unwrap();
+            end.send(ClientMsg::Position(*at)).unwrap();
             ends.push(end);
         }
         let mut bytes = 0;
@@ -65,12 +79,25 @@ fn what_animals_cost() {
             drain(&ends);
             std::thread::sleep(Duration::from_millis(3));
         }
-        // As many as there may be.
+        // Those that came by themselves, then as many as there may be.
+        if on {
+            let t = Instant::now();
+            for _ in 0..3000 {
+                server.ticks += 1;
+                server.animals();
+            }
+            println!(
+                "{} by themselves: {:.4} ms a tick",
+                server.fauna.animals.len(),
+                t.elapsed().as_secs_f64() / 3.0
+            );
+            drain(&ends);
+        }
         let now = server.fauna_now();
         for k in 0..if on { 20_000 } else { 0 } {
-            let (_, x, z) = &spots[k % spots.len()];
+            let (_, at) = &spots[k % spots.len()];
             let mut rng = Rng::new(k as u64);
-            let p = DVec3::new(*x, 0.0, *z) + rng.way() * rng.range(500.0, 3000.0);
+            let p = *at + rng.way() * rng.range(500.0, 3000.0);
             let species = Species::ALL[k / spots.len() % Species::ALL.len()];
             if let Some(s) = server.fauna.map.at(p)
                 && !species.hostile()
@@ -114,10 +141,10 @@ fn what_animals_cost() {
             server.fauna.asking.len(),
             server.fauna.watchers.len()
         );
-        for (name, x, z) in spots.iter().filter(|_| on) {
+        for (name, at) in spots.iter().filter(|_| on) {
             let mut kinds: std::collections::BTreeMap<&str, usize> = Default::default();
             for a in &server.fauna.animals {
-                if (a.at - DVec3::new(*x, a.at.y, *z)).length() < GONE {
+                if a.at.distance(at.with_y(a.at.y)) < GONE {
                     *kinds
                         .entry(a.species.called(a.variant, a.young))
                         .or_default() += 1;

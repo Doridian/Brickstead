@@ -6,6 +6,7 @@ use std::collections::HashSet;
 use glam::DVec3;
 use superbrick_common::fauna::{Act, Species};
 use superbrick_common::layer::Layer;
+use superbrick_worldgen::realms::Isle;
 use superbrick_worldgen::{Biome, SEA_LEVEL, biome};
 
 use super::body::Fit;
@@ -95,7 +96,7 @@ impl Fauna {
         let b = biome::biome(seed, p.x, p.z);
         let night = now.night();
         match tile_of(p).0 {
-            Layer::Sky => return Some((Butterfly, 1)),
+            Layer::Sky => return self.suited_up_there(now, p, s),
             // (No animals: see `foes/`.)
             Layer::Hell => return None,
             _ => {}
@@ -141,6 +142,11 @@ impl Fauna {
         if s.ground >= sea && s.ground < sea + 13.0 && !b.frozen() && self.rng.chance(0.6) {
             let warm = biome::warm_water(seed, p.x, p.z);
             return Some((Crab, warm as u8 & self.rng.chance(0.4) as u8));
+        }
+        // Up in the mountains there are the cats that climb.
+        if s.ground > HIGH && self.rng.chance(0.12) {
+            let cold = superbrick_worldgen::weather::snow(seed, p, &Default::default(), None) > 0.5;
+            return Some(if cold { (SnowLeopard, 0) } else { (Cougar, 0) });
         }
         let list: &[(Species, u8, u32)] = match b {
             Biome::Temperate => &[
@@ -263,21 +269,89 @@ impl Fauna {
                 (Fox, 0, 1),
             ],
         };
-        // Up in the mountains there are the cats that climb.
-        if s.ground > HIGH && self.rng.chance(0.12) {
-            let cold = superbrick_worldgen::weather::snow(seed, p, &Default::default(), None) > 0.5;
-            return Some(if cold { (SnowLeopard, 0) } else { (Cougar, 0) });
-        }
-        // Day's animals aren't out at night, but some do sleep in sight.
-        // And some sleep all winter, or fly off.
         let warm = biome::temperature(seed, p.x, p.z);
         let winter = superbrick_common::season::colder(&now.year, warm) > 0.15;
+        self.one_of(list, night, winter)
+    }
+
+    /// The same on an island in the sky, where there's no winter.
+    fn suited_up_there(&mut self, now: Now, p: DVec3, s: &Spot) -> Option<(Species, u8)> {
+        use Species::*;
+        if s.water.is_some() || s.roof - s.ground < 60.0 {
+            return None;
+        }
+        let list: &[(Species, u8, u32)] = match self.map.tiles.get(&tile_of(p))?.isle? {
+            Isle::Meadow => &[
+                (Unicorn, 0, 4),
+                (Unicorn, 1, 1),
+                (Fairy, 0, 5),
+                (Moth, 0, 2),
+                (Butterfly, 1, 2),
+                (Butterfly, 2, 2),
+                (Songbird, 1, 1),
+                (Rabbit, 1, 2),
+            ],
+            Isle::City => &[
+                (Unicorn, 0, 2),
+                (Unicorn, 1, 2),
+                (Fairy, 0, 4),
+                (Moth, 0, 3),
+                (Butterfly, 1, 3),
+                (Songbird, 1, 3),
+                (Rabbit, 1, 1),
+            ],
+            Isle::Autumn => &[
+                (Unicorn, 1, 4),
+                (Fairy, 1, 3),
+                (Moth, 2, 2),
+                (Butterfly, 0, 2),
+                (Songbird, 0, 2),
+                (Squirrel, 0, 2),
+            ],
+            Isle::Crystal => &[
+                (Unicorn, 2, 3),
+                (Fairy, 3, 4),
+                (Moth, 1, 4),
+                (Butterfly, 1, 3),
+            ],
+            Isle::Ruins => &[
+                (Unicorn, 0, 2),
+                (Unicorn, 2, 2),
+                (Fairy, 2, 3),
+                (Moth, 0, 3),
+                (Butterfly, 2, 3),
+                (Songbird, 2, 1),
+            ],
+        };
+        let found = self.one_of(list, now.night(), false)?;
+        // (The smallest are no place for a herd.)
+        let there = |k: u32| {
+            let q = p + way::ahead(k as f64 * 0.785) * 260.0;
+            self.map
+                .at(q)
+                .is_some_and(|q| (q.ground - s.ground).abs() < 200.0)
+        };
+        let wide = found.0 != Unicorn || (0..8).filter(|&k| there(k)).count() > 5;
+        wide.then_some(found)
+    }
+
+    /// One of a `list` of kinds, their looks, and how likely each is by day.
+    fn one_of(
+        &mut self,
+        list: &[(Species, u8, u32)],
+        night: bool,
+        winter: bool,
+    ) -> Option<(Species, u8)> {
+        use Species::*;
+        // Day's animals aren't out at night, but some do sleep in sight.
+        // And some sleep all winter, or fly off.
         let weight = |&(s, v, w): &(Species, u8, u32)| match s {
             Butterfly | Bee | Hedgehog | Skunk if winter => 0,
             // (Not the polar ones.)
             Bear if winter && v < 2 => 0,
             Butterfly | Bee | Songbird | Crow if night => 0,
-            Wolf | Coyote | Raccoon | Hedgehog | Skunk if night => 3 * w,
+            Wolf | Coyote | Raccoon | Hedgehog | Skunk | Moth if night => 3 * w,
+            Moth => 0,
             _ => w,
         };
         let all: u32 = list.iter().map(weight).sum();
@@ -351,6 +425,19 @@ impl Fauna {
             RustHound => (vec![variant; two(rng, 3, 4)], 0),
             Cinder => (vec![variant; two(rng, 1, 3)], 0),
             Wrecker | Witch => (vec![variant], 0),
+            Moth => (vec![variant; two(rng, 3, 6)], 0),
+            // One in a while is of another colour.
+            Unicorn => {
+                let mut v = vec![variant; two(rng, 2, 4)];
+                if rng.chance(0.3) {
+                    v[1] = rng.below(3) as u8;
+                }
+                (v, two(rng, 0, 2))
+            }
+            Fairy => {
+                let many = two(rng, 3, 6);
+                ((0..many).map(|k| (variant + k as u8) % 4).collect(), 0)
+            }
         };
         let hive = matches!(species, Bee | Hive);
         let many = old.len() + young + hive as usize;
@@ -386,7 +473,8 @@ impl Fauna {
                 let up = (bare as f64 - 14.0).clamp(12.0, 46.0);
                 home = foot.as_dvec3() + DVec3::new(0.0, up, 14.0);
             }
-            Butterfly if flowers(&self.map, 700.0) < 2 => return None,
+            Butterfly | Moth if flowers(&self.map, 700.0) < 2 => return None,
+            Fairy if flowers(&self.map, 500.0) < 4 => return None,
             Parrot => {
                 let all = self.map.near(p, 2).flat_map(|t| t.perches.iter());
                 home = all
@@ -515,6 +603,7 @@ impl Fauna {
                 Species::Fish => Mode::Under,
                 Species::Bee | Species::Hive | Species::Butterfly => Mode::Air,
                 Species::Cinder | Species::Witch => Mode::Air,
+                Species::Moth | Species::Fairy => Mode::Air,
                 _ => Mode::Foot,
             },
             aim: None,

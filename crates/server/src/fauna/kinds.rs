@@ -20,9 +20,11 @@ pub enum Mind {
     Crab,
     Squirrel,
     Bee,
+    /// And moths.
     Butterfly,
     /// Those that mean harm (`foes/`).
     Foe,
+    Fairy,
     /// Nothing: it only hangs there.
     None,
 }
@@ -285,6 +287,38 @@ impl Kind for Species {
                 flees: (60.0, 140.0),
                 ..BEAST
             },
+            Self::Unicorn | Self::Fairy | Self::Moth => skyborn(self),
         }
+    }
+}
+
+/// Those of the islands in the sky.
+fn skyborn(species: Species) -> &'static Ways {
+    match species {
+        Species::Unicorn => &Ways {
+            gap: (44.0, 34.0),
+            food: 40.0,
+            water: 140.0,
+            play: 110.0,
+            roam: 90.0,
+            flees: (600.0, 1100.0),
+            roams: (180.0, 520.0),
+            looks: true,
+            plays: true,
+            ..BEAST
+        },
+        Species::Fairy => &Ways {
+            mind: Mind::Fairy,
+            lots: 2,
+            flees: (120.0, 260.0),
+            ..BEAST
+        },
+        Species::Moth => &Ways {
+            mind: Mind::Butterfly,
+            lots: 2,
+            flees: (60.0, 140.0),
+            ..BEAST
+        },
+        _ => &BEAST,
     }
 }

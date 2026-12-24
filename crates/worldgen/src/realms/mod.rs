@@ -47,22 +47,27 @@ mod bridges;
 mod canvas;
 mod feature;
 mod growth;
+mod heaven;
 mod isles;
 mod sky;
 #[cfg(test)]
 mod tests;
+mod whales;
 
 pub use bridges::*;
 use canvas::*;
 pub use feature::*;
 use growth::*;
+pub use heaven::*;
 pub use isles::*;
 use sky::*;
+pub use whales::*;
 
 const ISLE_SALT: u64 = 0x5ca1_0000_0000_0041;
 const SKY_SALT: u64 = 0x5ca1_0000_0000_0042;
 const DRIFT_SALT: u64 = 0x5ca1_0000_0000_0046;
 const GREAT_SALT: u64 = 0x5ca1_0000_0000_0045;
+const CITY_SALT: u64 = 0x5ca1_0000_0000_0048;
 const HELL_SALT: u64 = 0x4e11_0000_0000_0043;
 const DEEP_SALT: u64 = 0x4e11_0000_0000_0044;
 
