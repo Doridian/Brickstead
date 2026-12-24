@@ -10,7 +10,7 @@ on:
 
 jobs:
   release:
-    runs-on: ${{ vars.MANAGED_RUNNER_TAG || 'ubuntu-26.04' }}
+    runs-on: nix
     env:
       # Nix and its substituters come pre-configured in the runner image
       NIX_CONFIG: access-tokens = github.com=${{ secrets.EXT_GITHUB_TOKEN }}
