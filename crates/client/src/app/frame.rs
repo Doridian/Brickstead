@@ -549,6 +549,8 @@ impl App {
             self.weather.ambience(view.here, &mut mix);
         }
         self.fly.gear.ambience(&mut mix);
+        let jets = (self.session.terrain().into_iter()).flat_map(|t| t.jets());
+        mix[Ambience::Jet as usize] = crate::soundscape::jets(self.camera.pos, jets);
         // (Not from in the water, which is one dull sound anyway.)
         self.audio.muffle(self.weather.shut_in());
         self.audio.ambience(mix);
@@ -589,6 +591,7 @@ impl App {
                 .spray(self.camera.pos, self.currents.falls(), dt);
             if let Some(t) = self.session.terrain() {
                 self.particles.lava(self.camera.pos, t, &vents, dt);
+                self.particles.jets(self.camera.pos, t.jets(), dt);
             }
         }
         let bits = self.particles.mesh();

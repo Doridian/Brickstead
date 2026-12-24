@@ -220,6 +220,9 @@ impl App {
             "MENU" => self.menu.show(crate::ui::menu::Screen::Pause),
             "INV" => self.set_inventory(!self.inventory.is_open()),
             "G" => self.settle(),
+            "COPY" => self.copy(false),
+            "CUT" => self.copy(true),
+            "PASTE" => self.paste(),
             "C" => drop(self.builder.key(KeyCode::KeyC)),
             "X" => drop(self.builder.key(KeyCode::KeyX)),
             "TAB" => drop(self.builder.key(KeyCode::Tab)),
@@ -261,6 +264,7 @@ impl App {
                     self.camera.pitch = pitch.to_radians();
                 }
             }
+            "READY" => self.set_down_ready(with.parse().unwrap_or(0)),
             "TOOL" => {
                 let reg = self.session.terrain().map(|t| t.registry());
                 match reg.and_then(|r| r.by_name(with)) {

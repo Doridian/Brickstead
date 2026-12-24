@@ -97,6 +97,7 @@ impl App {
             #[cfg(not(target_arch = "wasm32"))]
             backdrop_since: Instant::now(),
             fullscreen_set: None,
+            copied: None,
             clipboard: Default::default(),
             mods: Default::default(),
             survive: Default::default(),

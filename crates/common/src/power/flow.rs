@@ -124,6 +124,9 @@ pub fn demand(
             Role::Turning(t) if t.kind == crate::kinetic::KineticKind::Servo => {
                 crate::kinetic::SERVO_LOAD
             }
+            Role::Turning(t) if t.kind == crate::kinetic::KineticKind::Jet => {
+                crate::kinetic::JET_LOAD * drive.get(&i).copied().unwrap_or(1.0).abs()
+            }
             _ => 0.0,
         };
         out[of[i]] += draw;

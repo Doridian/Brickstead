@@ -130,12 +130,19 @@ pub enum KineticKind {
     /// what's built on it as a turntable does. It drives nothing else and
     /// nothing drives it.
     Servo,
+    /// A jet engine: on a vehicle it pushes the way its front (local -Z)
+    /// faces while it has power, as hard as its signal says. Nothing turns
+    /// with it.
+    Jet,
 }
 
 impl KineticKind {
-    /// Whether it draws power and reads signals: a motor or servo.
+    /// Whether it draws power and reads signals: a motor, servo or jet.
     pub fn is_driver(self) -> bool {
-        matches!(self, KineticKind::Motor | KineticKind::Servo)
+        matches!(
+            self,
+            KineticKind::Motor | KineticKind::Servo | KineticKind::Jet
+        )
     }
 }
 
@@ -143,6 +150,8 @@ impl KineticKind {
 pub const SERVO_TURNS: f32 = 0.5;
 /// Power a servo draws while it has it, in watts.
 pub const SERVO_LOAD: f32 = 1.0;
+/// Power a jet engine draws at full thrust, in watts.
+pub const JET_LOAD: f32 = 8.0;
 
 /// How many turns of its input a turntable's front makes one turn for.
 pub const TURNTABLE_RATIO: f32 = 12.0;
@@ -396,9 +405,9 @@ fn links(parts: &[Turning], belts: &[(I64Vec3, I64Vec3)]) -> Vec<Vec<(usize, f32
     // Each edge: the other part, and how fast it turns per turn of this.
     let mut edges: Vec<Vec<(usize, f32)>> = vec![Vec::new(); n];
     let mut lines: HashMap<(u8, [i64; 2]), Vec<usize>> = HashMap::new();
-    // A servo turns on its own.
+    // A servo turns on its own, and a jet turns nothing.
     for (i, p) in parts.iter().enumerate() {
-        if p.kind != KineticKind::Servo {
+        if !matches!(p.kind, KineticKind::Servo | KineticKind::Jet) {
             lines.entry((p.axis, p.line)).or_default().push(i);
         }
     }
@@ -482,6 +491,34 @@ pub struct Propeller {
     pub speed: f32,
     /// How fast it turns with every motor running forwards.
     pub full: f32,
+}
+
+/// A vehicle's jet engine: where its middle is, which way its front faces,
+/// and how hard it's run (1 full on, less than nothing backwards; 0 without
+/// power).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Jet {
+    pub centre: DVec3,
+    pub front: DVec3,
+    pub level: f32,
+    pub powered: bool,
+}
+
+/// The jet engines among a vehicle's turning parts, as [`wheels_of`].
+pub fn jets_of(turning: &[(Turning, Option<f32>, f32, f32)]) -> Vec<Jet> {
+    turning
+        .iter()
+        .filter(|(t, ..)| t.kind == KineticKind::Jet)
+        .map(|&(t, level, ..)| {
+            let (centre, axis) = middle(&t);
+            Jet {
+                centre,
+                front: axis * -(t.sign as f64),
+                level: level.unwrap_or(0.0),
+                powered: level.is_some(),
+            }
+        })
+        .collect()
 }
 
 /// The wheels among a vehicle's turning parts, as a

@@ -21,6 +21,9 @@ pub(super) struct Loose {
     pub centre: glam::DVec3,
     pub offset: glam::DVec3,
     pub rot: glam::DQuat,
+    /// Its jets that are running: where their nozzles are, as it was built,
+    /// and which way what comes out goes.
+    pub jets: Vec<(DVec3, DVec3)>,
     /// Whether the server's said where it is since.
     pub told: bool,
 }
@@ -61,6 +64,7 @@ impl Terrain {
                 centre,
                 offset: glam::DVec3::ZERO,
                 rot: glam::DQuat::IDENTITY,
+                jets: Vec::new(),
                 told: false,
             },
         );
@@ -218,6 +222,18 @@ impl Terrain {
         let mut machine = superbrick_common::machine::Machine::new(reg, &all, &c.cables, &fills);
         machine.carry(|p| c.lit.get(&p).copied().unwrap_or(0));
         let props = superbrick_common::kinetic::propellers_of(&machine.turning());
+        // (Of a parked vehicle nothing's lit, and its jets are off, though
+        // one that isn't wired would run.)
+        let jets = superbrick_common::kinetic::jets_of(&machine.turning())
+            .into_iter()
+            .filter(|j| j.level != 0.0 && !c.lit.is_empty())
+            .map(|j| {
+                (
+                    j.centre - j.front * 30.0,
+                    -j.front * j.level.signum() as f64,
+                )
+            })
+            .collect();
         let belts: Vec<_> = (c.cables.iter())
             .filter(|c| c.kind() == superbrick_common::cable::CableKind::Belt)
             .map(|c| (c.a(), c.b()))
@@ -273,11 +289,15 @@ impl Terrain {
                 max: a.max.max(b.max),
             });
         let centre = c.centre.as_i64vec3();
+        let centre_at = c.centre;
+        if let Some(c) = self.constructs.get_mut(&id) {
+            c.jets = jets;
+        }
         let bounds = bounds.unwrap_or(WorldBox {
             min: centre,
             max: centre,
         });
-        let event = TerrainEvent::Construct(id, (c.centre, bounds), meshes, turners);
+        let event = TerrainEvent::Construct(id, (centre_at, bounds), meshes, turners);
         match self.holds.iter().rposition(|h| h.ids.contains(&id)) {
             Some(i) => self.holds[i].after.push(event),
             None => emit(event),
@@ -324,6 +344,34 @@ impl Terrain {
             }
         }
         best
+    }
+
+    /// A copy of construct `id`, as it was built.
+    pub fn craft(&self, id: u32) -> Option<superbrick_common::craft::Craft> {
+        let c = self.constructs.get(&id)?;
+        let bricks: Vec<Brick> = (c.world.sections())
+            .flat_map(|(pos, s)| {
+                s.iter().map(move |(_, b)| Brick {
+                    kind: b.kind,
+                    pos: pos.origin() + b.pos.get().as_i64vec3(),
+                    orient: b.orient,
+                    flags: b.flags,
+                    state: b.state,
+                })
+            })
+            .collect();
+        Some(superbrick_common::craft::Craft::new(&bricks, &c.cables))
+    }
+
+    /// Every running jet's nozzle, where it is now, and which way what comes
+    /// out of it goes.
+    pub fn jets(&self) -> impl Iterator<Item = (DVec3, DVec3)> {
+        self.constructs.values().flat_map(|c| {
+            (c.jets.iter()).map(|&(at, out)| {
+                let at = c.centre + c.offset + c.rot * (at - c.centre);
+                (at, c.rot * out)
+            })
+        })
     }
 
     /// Construct `id` is drawn at `offset`, turned by `rot`: on its way to

@@ -25,7 +25,7 @@ const SIDE_GRIP: f32 = 0.5;
 /// stop is that it meets when its bottom reaches the ground, so it
 /// bounces off rather than sinking in; and how damped each is (of
 /// critically), a little bouncy.
-const WHEEL_TRAVEL: f64 = 4.0;
+pub(super) const WHEEL_TRAVEL: f64 = 4.0;
 /// How much smaller than a wheel its collider is (units): its suspension
 /// meets the ground (and a step's edge) first and lifts it, which a hard
 /// round collider would stop dead at; the collider only catches what the
@@ -75,6 +75,11 @@ pub struct Drive {
     pub reach: f64,
     pub wheels: Vec<WheelDrive>,
     pub propellers: Vec<PropDrive>,
+    pub jets: Vec<super::JetDrive>,
+    /// How much wing it has (square metres), and whether its pilot pulls it
+    /// up (1) or pushes it down (-1).
+    pub wing: f32,
+    pub stick: f32,
 }
 
 /// A wheel on a driven vehicle: its middle (its own frame, from its
@@ -194,7 +199,8 @@ impl Yard {
     }
 
     /// Set the forces on driven body `id` for the next physics step: its
-    /// propellers push it; on wheels it rolls (`roll`); otherwise, unless
+    /// propellers and jets push it; on its wings it glides (`glide`); on
+    /// wheels it rolls (`roll`); otherwise, unless
     /// its propellers hold it up, springs at its corners do, and it's kept
     /// level.
     pub fn push(&mut self, id: BodyId, around: &Around) {
@@ -204,9 +210,17 @@ impl Yard {
             return;
         };
         self.propel(h, &d);
+        self.jet(h, &d);
         let flying = d.drive.flies(self.rapier.bodies[h].mass() * GRAVITY);
-        if !flying && !d.drive.wheels.is_empty() {
+        let winged = (!flying).then(|| self.on_wings(h, &d)).flatten();
+        if let Some(carried) = winged {
+            d.sticks.clear();
+            self.glide(h, &d, carried);
+        } else if !flying && !d.drive.wheels.is_empty() {
             d.sticks = self.roll(h, &d);
+            if d.sticks.iter().any(Option::is_some) {
+                self.brake(h, &d);
+            }
         } else {
             self.hover(id, h, &d, (flying, around));
         }

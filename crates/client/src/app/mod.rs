@@ -17,6 +17,7 @@ use winit::window::Window;
 mod act;
 mod aim;
 mod cabling;
+mod copy;
 mod dev;
 mod fingers;
 mod frame;
@@ -80,6 +81,8 @@ struct App {
     backdrop_since: Instant,
     /// What was last asked of the window.
     fullscreen_set: Option<bool>,
+    /// What Control V sets down.
+    copied: Option<superbrick_common::craft::Craft>,
     clipboard: crate::ui::clipboard::Clipboard,
     mods: crate::ui::chat::Mods,
     survive: survive::Survive,

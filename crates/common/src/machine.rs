@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use glam::I64Vec3;
 
 use crate::cable::{Cable, CableKind};
-use crate::kinetic::{self, Turning};
+use crate::kinetic::{self, KineticKind, Turning};
 use crate::power::{self, Circuit, Flow, Part, Role, Roles};
 use crate::shape::ShapeRegistry;
 use crate::sunlight::{self, Point};
@@ -314,14 +314,17 @@ impl Machine {
     /// Each turning part, how fast it turns now (radians per second about
     /// its world axis; None if no motor is joined to it, so it turns
     /// freely), how fast with every powered motor running forwards, and
-    /// the torque its motors give it at most (newton metres).
+    /// the torque its motors give it at most (newton metres). Of a jet, how
+    /// hard it's run instead of how fast it turns.
     pub fn turning(&self) -> Vec<(Turning, Option<f32>, f32, f32)> {
         let parts: Vec<Turning> = self.turning.iter().map(|t| t.1).collect();
         let drive = self.circuit.motor_drive(&self.signals);
         let live = |k: usize| self.powered(self.turning[k].0);
-        let now = kinetic::solve_with(&parts, &self.belts, |k| {
-            live(k).then(|| drive.get(&self.turning[k].0).copied().unwrap_or(1.0))
-        });
+        let run = |k: usize| live(k).then(|| drive.get(&self.turning[k].0).copied().unwrap_or(1.0));
+        let mut now = kinetic::solve_with(&parts, &self.belts, run);
+        for (k, _) in (parts.iter().enumerate()).filter(|(_, t)| t.kind == KineticKind::Jet) {
+            now[k] = run(k);
+        }
         let full = kinetic::solve(&parts, &self.belts, live);
         let torque = kinetic::torques(&parts, &self.belts);
         let shift = self.shift;

@@ -519,6 +519,126 @@ pub(super) fn motor(name: &str) -> BrickShape {
     kinetic(s, crate::kinetic::KineticKind::Motor, (M / 2, M / 2), false)
 }
 
+/// A jet engine, three modules long: a round grey pod between two rails, one
+/// with studs to hang it under a wing by and one with anti-studs to stand it
+/// on something, its fan in a red-lipped mouth at the front (-z) and its
+/// nozzle at the back. Fibres and wires plug into the black strips on its
+/// sides.
+pub(super) fn jet_engine(name: &str) -> BrickShape {
+    const LONG: i32 = 3 * M;
+    let (w, n) = (2 * M, 20);
+    let c = (M, M);
+    let ring = |r: f32| outline(c, n, |i| (i as f32 / n as f32, r));
+    let at = |p: (i32, i32), z: i32| IVec3::new(p.0, p.1, z);
+    let (body, black, lip, fan, hot) = (0, 1, 2, 3, 4);
+    // The skin from its lip back, into the mouth and up the nozzle: each
+    // ring's radius, where it is, and the colour of the band up to it.
+    let skin = [
+        (12.0, 5, lip),
+        (15.0, 0, lip),
+        (19.0, 4, lip),
+        (19.0, 40, body),
+        (13.0, LONG, black),
+        (11.0, LONG, black),
+        (9.0, 50, hot),
+    ];
+    let mut faces = Vec::new();
+    let mut paints = Vec::new();
+    for pair in skin.windows(2) {
+        let ((r0, z0, _), (r1, z1, colour)) = (pair[0], pair[1]);
+        let (a, b) = (ring(r0), ring(r1));
+        for i in 0..n {
+            let j = (i + 1) % n;
+            let round = IVec3::new(a[i].0 + a[j].0 - w, a[i].1 + a[j].1 - w, 0);
+            // Out from the axis outside, towards it in the mouth and nozzle,
+            // and along it where it's flat across.
+            let out = if z0 == z1 {
+                IVec3::Z
+            } else if r1 > r0 && z1 < z0 || r1 < r0 && z1 < z0 {
+                -round
+            } else {
+                round
+            };
+            faces.push(ShapeFace::facing(
+                [at(a[i], z0), at(a[j], z0), at(b[j], z1), at(b[i], z1)],
+                0b0101,
+                out,
+            ));
+            paints.push(colour);
+        }
+    }
+    // The fan's blades, light and dark, and the fire in the nozzle.
+    for (r, z, out) in [(12.0, 5, IVec3::NEG_Z), (9.0, 50, IVec3::Z)] {
+        let edge = ring(r);
+        for i in 0..n {
+            let b = edge[(i + 1) % n];
+            faces.push(ShapeFace::facing(
+                [at(c, z), at(edge[i], z), at(b, z), at(b, z)],
+                0,
+                out,
+            ));
+            paints.push(if z == 50 { hot } else { [fan, black][i % 2] });
+        }
+    }
+    let rails = [bx(10, 0, 10, 30, 4, 50), bx(10, w - 4, 10, 30, w, 50)];
+    let strips = [bx(0, 16, 8, 3, 24, 48), bx(w - 3, 16, 8, w, 24, 48)];
+    for (b, colour) in rails
+        .map(|b| (b, body))
+        .into_iter()
+        .chain(strips.map(|b| (b, black)))
+    {
+        box_faces(b, &mut faces);
+        paints.resize(faces.len(), colour);
+    }
+    let mut ends = connectors(2, 4, Some(w), true);
+    for c in &mut ends {
+        c.pos += IVec3::new(S, 0, S);
+    }
+    let mut s = special(
+        name,
+        vec![bx(0, 0, 0, w, w, LONG)],
+        vec![rails[0], rails[1], strips[0], strips[1]],
+        faces,
+        ends,
+    );
+    s.face_paint = paints;
+    s.paint = Some(Paint {
+        boxes: vec![c::LIGHT_GREY, c::BLACK, c::RED, c::DARK_GREY, c::ORANGE],
+        studs: c::LIGHT_GREY,
+        gauge: Vec::new(),
+        label: None,
+        looks: Vec::new(),
+    });
+    kinetic(s, crate::kinetic::KineticKind::Jet, c, false)
+}
+
+/// The six faces of a box.
+fn box_faces(b: UnitBox, faces: &mut Vec<ShapeFace>) {
+    let (lo, hi) = (b.min, b.max);
+    for axis in 0..3 {
+        let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+        for (side, out) in [(lo[axis], -1), (hi[axis], 1)] {
+            let corner = |p: i32, q: i32| {
+                let mut c = IVec3::ZERO;
+                (c[axis], c[u], c[v]) = (side, p, q);
+                c
+            };
+            let mut normal = IVec3::ZERO;
+            normal[axis] = out;
+            faces.push(ShapeFace::facing(
+                [
+                    corner(lo[u], lo[v]),
+                    corner(hi[u], lo[v]),
+                    corner(hi[u], hi[v]),
+                    corner(lo[u], hi[v]),
+                ],
+                0b1111,
+                normal,
+            ));
+        }
+    }
+}
+
 /// A bearing: a module cube with studs, holding axles that pass through
 /// its black hub.
 pub(super) fn bearing(name: &str) -> BrickShape {

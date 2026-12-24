@@ -5,6 +5,8 @@ use std::collections::{HashMap, HashSet};
 
 use glam::{DVec2, DVec3, I64Vec3, IVec3};
 use superbrick_common::cable::{self, Cable};
+pub(crate) use superbrick_common::craft::ready::piece;
+use superbrick_common::craft::ready::{exit_of, facing, fiber};
 use superbrick_common::lattice::*;
 use superbrick_common::orientation::{Dir, Orientation};
 use superbrick_common::protocol::{self, *};
@@ -22,6 +24,7 @@ mod afloat;
 mod apart;
 mod constructs;
 mod contraptions;
+mod crafts;
 mod driving;
 mod edits;
 mod falling;
@@ -332,86 +335,6 @@ fn put_with(
     let r = server.world.place(&server.reg, b).unwrap();
     server.touched(r.section);
     b
-}
-
-/// A piece turned by `orient` whose bounds start at `min`.
-pub(crate) fn piece(
-    reg: &ShapeRegistry,
-    name: &str,
-    colour: superbrick_common::shape::Colour,
-    orient: superbrick_common::orientation::Orientation,
-    min: I64Vec3,
-) -> Brick {
-    use superbrick_common::power::{Key, key_state};
-    // "key_w" and the like: a key sensor set to that key; "key_w-" one
-    // driving at -100%.
-    let (name, back) = name.strip_suffix('-').map_or((name, false), |n| (n, true));
-    let (shape, mut state) = reg
-        .by_name(name)
-        .map(|s| (s, 0))
-        .or_else(|| {
-            let key = match name.strip_prefix("key_")? {
-                "w" => Key::W,
-                "a" => Key::A,
-                "s" => Key::S,
-                "d" => Key::D,
-                "space" => Key::SPACE,
-                "shift" => Key::SHIFT,
-                _ => return None,
-            };
-            Some((reg.by_name("key_sensor")?, key.code()))
-        })
-        .unwrap_or_else(|| panic!("{name}"));
-    if back {
-        state = key_state(Key::of_state(state), -1.0);
-    }
-    let lo = reg.get(shape).unwrap().placed_bounds(orient).min;
-    Brick {
-        kind: superbrick_common::shape::BrickKind { shape, colour },
-        pos: min - lo.as_i64vec3(),
-        orient,
-        flags: Default::default(),
-        state,
-    }
-}
-
-/// The turn that points a piece's front (-z) along `d`.
-fn facing(d: superbrick_common::orientation::Dir) -> superbrick_common::orientation::Orientation {
-    use superbrick_common::orientation::{Dir, Orientation};
-    (0..4)
-        .map(Orientation::yaw)
-        .find(|o| o.apply_dir(Dir::NegZ) == d)
-        .unwrap()
-}
-
-/// The `k`-th of `b`'s cable exits facing `d`: for a motor facing that
-/// way, 0 is its forward input and 1 its backward.
-fn exit_of(
-    reg: &ShapeRegistry,
-    b: &Brick,
-    d: superbrick_common::orientation::Dir,
-    k: usize,
-) -> (I64Vec3, superbrick_common::orientation::Dir) {
-    cable::exits(reg, b)
-        .unwrap_or_else(|| panic!("{b:?} takes no cable"))
-        .0
-        .into_iter()
-        .filter(|e| e.1 == d)
-        .nth(k)
-        .unwrap_or_else(|| panic!("{b:?} has no exit {k} facing {d:?}"))
-}
-
-/// A fibre between two exits.
-fn fiber(
-    a: (I64Vec3, superbrick_common::orientation::Dir),
-    b: (I64Vec3, superbrick_common::orientation::Dir),
-) -> Cable {
-    Cable::new(
-        a,
-        b,
-        cable::CableKind::Fiber,
-        superbrick_common::colour::WHITE,
-    )
 }
 
 /// A raft like the one above (a deck, a seat, a windscreen) with its

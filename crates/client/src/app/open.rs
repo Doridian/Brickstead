@@ -40,6 +40,10 @@ impl App {
         match target {
             Target::Shape(shape) => self.builder.set_shape(shape),
             Target::Colour(c) => self.builder.set_colour(c),
+            Target::Ready(k) => {
+                self.set_inventory(false);
+                self.set_down_ready(k);
+            }
         }
         self.tick();
     }

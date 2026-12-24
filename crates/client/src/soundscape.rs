@@ -86,6 +86,19 @@ fn bare(terrain: &Terrain, x: f64, z: f64) -> bool {
     )
 }
 
+/// How loud `jets` (their nozzles) are at `at`, all of them: each a good way
+/// off, and more behind it than before it.
+pub fn jets(at: DVec3, jets: impl Iterator<Item = (DVec3, DVec3)>) -> f32 {
+    let loud: f32 = jets
+        .map(|(nozzle, out)| {
+            let to = at - nozzle;
+            let behind = to.normalize_or_zero().dot(out) as f32;
+            (near(to.length(), 500.0) * (0.75 + 0.25 * behind)).powi(2)
+        })
+        .sum();
+    0.8 * loud.sqrt().min(1.0)
+}
+
 /// How near something `far` units off is, half at `half`.
 fn near(far: f64, half: f64) -> f32 {
     (1.0 / (1.0 + (far / half).powi(2))) as f32

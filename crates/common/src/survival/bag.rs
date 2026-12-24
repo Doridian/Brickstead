@@ -81,6 +81,7 @@ fn recipe(name: &str) -> Vec<(Colour, u32)> {
         ),
         (&["motor", "servo"], &[(METAL, 8), (COPPER, 8)]),
         (&["propeller", "rotor", "turntable"], &[(METAL, 8)]),
+        (&["jet_engine"], &[(METAL, 24), (COPPER, 8), (GOLD, 2)]),
         (&["wheel", "small_wheels"], &[(METAL, 2), (BLACK, 8)]),
         (&["rope_spool", "belt"], &[(PLANKS, 2)]),
         (&["compass"], &[(METAL, 2), (GLASS, 1)]),

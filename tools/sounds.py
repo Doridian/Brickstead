@@ -125,6 +125,7 @@ ROUND = {
     "roof": (20, f"Rain drumming on a roof heard from inside a room, muffled, {BED}"),
     "wind": (24, f"Strong wind blowing, rising and falling, low howl, {BED}"),
     "breeze": (22, f"Gentle breeze through grass and leaves on a calm day, very soft, {BED}"),
+    "jet": (18, "One jet engine running at steady high thrust heard from close by, deep roar with a thin turbine whine, constant, no change, no music, no voices"),
     "woods": (24, f"Woodland on a spring morning, several birds singing here and there, soft leaves, {BED}"),
     "crickets": (28, "Quiet night in the countryside, near silence with a soft breath of air, a few faint far crickets now and then with long pauses, field recording, no music, no voices"),
     "jungle": (24, f"Tropical rainforest by day, insects, exotic birds, humid, {BED}"),

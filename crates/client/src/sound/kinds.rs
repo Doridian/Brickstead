@@ -378,6 +378,8 @@ pub enum Ambience {
     /// Up among the sky islands.
     Heights,
     Underwater,
+    /// Jet engines running.
+    Jet,
 }
 
 pub(super) const AMBIENCES: usize = Ambience::ALL.len();
@@ -386,7 +388,7 @@ pub(super) const AMBIENCES: usize = Ambience::ALL.len();
 pub type Mix = [f32; AMBIENCES];
 
 impl Ambience {
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::Patter,
         Self::Downpour,
         Self::Roof,
@@ -406,6 +408,7 @@ impl Ambience {
         Self::Lava,
         Self::Heights,
         Self::Underwater,
+        Self::Jet,
     ];
 
     /// Whether it's outdoors: heard dully from in a house.
@@ -449,6 +452,7 @@ impl Ambience {
             Self::Lava => round!("lava"),
             Self::Heights => round!("heights"),
             Self::Underwater => round!("underwater"),
+            Self::Jet => round!("jet"),
         }
     }
 }

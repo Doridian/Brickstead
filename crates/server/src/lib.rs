@@ -53,6 +53,7 @@ use physics::Physics;
 mod clock;
 mod commands;
 mod constructs;
+mod crafts;
 mod crew;
 mod driving;
 mod edits;
@@ -72,6 +73,7 @@ mod sun;
 mod survival;
 mod upright;
 mod wildlife;
+mod wings;
 
 use constructs::Construct;
 use players::Client;

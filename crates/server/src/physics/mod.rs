@@ -36,6 +36,7 @@ mod blows;
 mod bodies;
 mod cells;
 mod drive;
+mod flight;
 mod ground;
 mod gusts;
 mod limbs;
@@ -50,10 +51,12 @@ pub use blows::{Blow, Motion};
 pub use bodies::BLADES;
 use drive::Driver;
 pub use drive::{Drive, PropDrive, THRUST, WheelDrive};
+pub use flight::{JET_PUSH, JET_SPEED, JetDrive, takeoff};
 pub use ground::Change;
 use rooms::Rooms;
 pub use solid::{merged, soft, world_boxes};
 use units::Origin;
+pub use units::UNITS_PER_METRE;
 pub use yard::Tie;
 use yard::{Around, Loose, PUSH_SPEED, Yard, bounds_of};
 
@@ -465,13 +468,22 @@ impl Physics {
         self.loose(h).driver.as_ref().map(|d| d.forward)
     }
 
-    /// Change how a driven body's wheels and propellers are driven: its
-    /// motors changed.
-    pub fn redrive(&mut self, h: BodyId, wheels: Vec<WheelDrive>, propellers: Vec<PropDrive>) {
+    /// Change how a driven body's wheels, propellers and jets are driven, to
+    /// `now`'s: its motors changed.
+    pub fn redrive(&mut self, h: BodyId, now: Drive) {
         if let Some(d) = &mut self.loose_mut(h).driver {
-            d.drive.wheels = wheels;
-            d.drive.propellers = propellers;
+            d.drive.wheels = now.wheels;
+            d.drive.propellers = now.propellers;
+            d.drive.jets = now.jets;
             self.wake(h);
+        }
+    }
+
+    /// Its pilot pulls a driven body up (1) or pushes it down (-1), if it's
+    /// on its wings.
+    pub fn steer(&mut self, h: BodyId, stick: f32) {
+        if let Some(d) = &mut self.loose_mut(h).driver {
+            d.drive.stick = stick;
         }
     }
 

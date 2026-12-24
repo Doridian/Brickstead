@@ -477,6 +477,96 @@ fn a_buggy_with_a_fan_on_its_roof_drives() {
     assert!(went.length() > 300.0, "it drives: {went}");
 }
 
+/// The showroom's jet runs along until its wings carry it, goes up when it's
+/// pulled up and not before, holds its height with nothing held, turns with
+/// one engine, and comes down and stands again.
+#[test]
+fn a_jet_takes_off_and_lands() {
+    let mut server = Server::new(1, None);
+    let floor = I64Vec3::Y * (server.wg.surface_height(0, 0) + 3000);
+    let (a, id, seat) = on_a_floor(&mut server, floor, 4, &[]);
+    let c = server.constructs.iter().find(|c| c.id == id).unwrap();
+    let (body, parked) = (c.body, server.physics.pose(c.body).0);
+    let seat = WireBrick::new(&seat);
+    a.send(ClientMsg::BoardConstruct { id, seat }).unwrap();
+    // How it goes with `keys` held for `ticks`: where it is, how fast it
+    // goes (units a second) and which way it faces, at the end.
+    let mut fly = |keys: &[Key], ticks: usize| {
+        let bits = keys.iter().fold(0, |k, key| k | key.bit());
+        let input = superbrick_common::power::Input::keys(bits);
+        a.send(ClientMsg::Drive(input)).unwrap();
+        let mut at = server.physics.pose(body).0;
+        let mut v = DVec3::ZERO;
+        for _ in 0..ticks {
+            server.tick();
+            let now = server.physics.pose(body).0;
+            (at, v) = (now, (now - at) * crate::TICK_HZ as f64);
+        }
+        let rot = server.physics.pose(body).1;
+        (at - parked, v, rot * DVec3::NEG_Z)
+    };
+    let (ran, v, _) = fly(&[Key::W], 30);
+    assert!(ran.y.abs() < 10.0 && v.z < -500.0, "it runs: {ran} at {v}");
+    let (up, _, _) = fly(&[Key::W, Key::SPACE], 60);
+    assert!(up.y > 200.0 && up.x.abs() < 60.0, "it climbs: {up}");
+    let (level, _, _) = fly(&[Key::W], 30);
+    let (kept, _, ahead) = fly(&[Key::W], 60);
+    assert!((kept.y - level.y).abs() < 30.0, "holds: {level}, {kept}");
+    assert!(ahead.z < -0.99, "straight on: {ahead}");
+    let (_, v, ahead) = fly(&[Key::W, Key::A], 45);
+    assert!(ahead.x < -0.5, "it turns left: {ahead}");
+    assert!(v.with_y(0.0).normalize().dot(ahead) > 0.8, "and goes there");
+    let said = drain(&a);
+    let wings = |m: &ServerMsg| matches!(m, ServerMsg::Chat(t) if t.contains("its wings carry it"));
+    assert!(said.iter().any(wings), "{said:?}");
+    // Engines off it slows and sinks, no faster than that.
+    let (_, v, _) = fly(&[], 240);
+    assert!(v.y < -50.0 && v.y > -700.0, "it comes down: {v}");
+}
+
+/// Off an airstrip and down on it again, on its wheels.
+#[test]
+fn a_jet_lands_on_an_airstrip() {
+    let mut server = Server::new(1, None);
+    let floor = I64Vec3::Y * (server.wg.surface_height(0, 0) + 3000);
+    let grey = superbrick_common::colour::DARK_GREY;
+    for x in -4..4 {
+        for z in -180..-12 {
+            let at = floor + I64Vec3::new(x * 60, 0, z * 60);
+            put_piece(&mut server, "plate_6x6", grey, Default::default(), at, true);
+        }
+    }
+    let (a, id, seat) = on_a_floor(&mut server, floor, 4, &[]);
+    let c = server.constructs.iter().find(|c| c.id == id).unwrap();
+    let (body, parked) = (c.body, server.physics.pose(c.body).0);
+    let seat = WireBrick::new(&seat);
+    a.send(ClientMsg::BoardConstruct { id, seat }).unwrap();
+    let mut highest = 0.0f64;
+    for (keys, ticks) in [
+        (&[Key::W][..], 30),
+        (&[Key::W, Key::SPACE], 40),
+        (&[Key::S, Key::SHIFT], 60),
+        (&[Key::SHIFT], 60),
+    ] {
+        let bits = keys.iter().fold(0, |k, key| k | key.bit());
+        let input = superbrick_common::power::Input::keys(bits);
+        a.send(ClientMsg::Drive(input)).unwrap();
+        for _ in 0..ticks {
+            server.tick();
+            highest = highest.max(server.physics.pose(body).0.y - parked.y);
+        }
+    }
+    let stopped = server.physics.pose(body).0;
+    server.tick();
+    let on = server.physics.pose(body).0.distance(stopped);
+    assert!(on < 1.0, "it has stopped: {on}");
+    assert!(highest > 80.0, "it was off the ground: {highest}");
+    let (at, rot) = server.physics.pose(body);
+    assert!((at.y - parked.y).abs() < 10.0, "it's down: {}", at - parked);
+    assert!((rot * DVec3::Y).y > 0.99, "on its wheels");
+    assert!(server.constructs.iter().any(|c| c.id == id), "in one piece");
+}
+
 /// Whoever wants to get into something that's being driven is told why not.
 #[test]
 fn only_one_drives_and_the_other_hears_why() {

@@ -20,10 +20,9 @@ pub(crate) struct Driving {
     pub seat: Brick,
 }
 
-/// How far from a seat a player may board it (units), and the most bricks
-/// a vehicle may have.
+/// How far from a seat a player may board it (units).
 pub(crate) const BOARD_REACH: f64 = 800.0;
-pub(crate) const MAX_VEHICLE_BRICKS: usize = 2048;
+pub(crate) use superbrick_common::craft::MAX_VEHICLE_BRICKS;
 
 /// How a vehicle's `machine` drives its wheels and propellers now, from
 /// its `centre`, facing `forward` (both in its own frame). A propeller
@@ -34,7 +33,7 @@ pub(crate) fn drives(
     machine: &superbrick_common::machine::Machine,
     centre: DVec3,
     forward: DVec3,
-) -> (Vec<physics::WheelDrive>, Vec<physics::PropDrive>) {
+) -> physics::Drive {
     let turning = machine.turning();
     let wheels = kinetic::wheels_of(&turning)
         .into_iter()
@@ -47,7 +46,7 @@ pub(crate) fn drives(
             torque: w.torque,
         })
         .collect();
-    let propellers = kinetic::propellers_of(&turning)
+    let mut propellers: Vec<_> = kinetic::propellers_of(&turning)
         .into_iter()
         .map(|p| {
             // Its blades are pitched to push up (standing up) or forwards
@@ -73,7 +72,34 @@ pub(crate) fn drives(
             }
         })
         .collect();
-    (wheels, propellers)
+    // A jet standing on its tail holds it up as a rotor does; the rest push.
+    let (lifts, jets): (Vec<_>, Vec<_>) =
+        (kinetic::jets_of(&turning).into_iter()).partition(|j| j.front.y > 0.7);
+    propellers.extend(lifts.into_iter().map(|j| physics::PropDrive {
+        at: j.centre - centre,
+        axis: DVec3::Y,
+        push: if j.powered { physics::JET_PUSH } else { 0.0 },
+        dir: j.level.signum() * (j.level != 0.0) as u8 as f32,
+    }));
+    let jets = jets.into_iter().map(|j| physics::JetDrive {
+        at: j.centre - centre,
+        front: j.front,
+        level: j.level,
+    });
+    physics::Drive {
+        wheels,
+        propellers,
+        jets: jets.collect(),
+        ..physics::Drive::default()
+    }
+}
+
+/// Which way `input` moves the stick between a pilot's knees: Space pulls
+/// up, Shift pushes down.
+fn stick(input: &superbrick_common::power::Input) -> f32 {
+    use superbrick_common::power::Key;
+    let held = |k: Key| (input.keys & k.bit() != 0) as u8 as f32;
+    held(Key::SPACE) - held(Key::SHIFT)
 }
 
 impl Server {
@@ -232,24 +258,30 @@ impl Server {
         // propellers drive it (§5.5).
         let machine =
             superbrick_common::machine::Machine::new(&self.reg, &c.bricks, &c.cables, &c.fills);
-        let (wheels, propellers) = drives(&machine, centre, forward);
-        let lift: f32 = propellers
+        let driven = drives(&machine, centre, forward);
+        let lift: f32 = driven
+            .propellers
             .iter()
             .filter(|p| p.axis.y.abs() > 0.7)
             .map(|p| p.push)
             .sum();
         // On wheels, each wheel holds it up where it is; without, springs
         // at its bottom corners.
-        let mut drive = if wheels.is_empty() {
+        let mut drive = if driven.wheels.is_empty() {
             physics::Drive::hover(corners)
         } else {
             physics::Drive::default()
         };
-        let any_driven =
-            wheels.iter().any(|w| w.speed.is_some()) || propellers.iter().any(|p| p.push > 0.0);
+        let any_driven = driven.wheels.iter().any(|w| w.speed.is_some())
+            || driven.propellers.iter().any(|p| p.push > 0.0)
+            || !driven.jets.is_empty();
+        let jets = !driven.jets.is_empty();
         let has_keys = machine.has_keys();
-        drive.wheels = wheels;
-        drive.propellers = propellers;
+        drive.wheels = driven.wheels;
+        drive.propellers = driven.propellers;
+        drive.jets = driven.jets;
+        drive.wing = crate::wings::area(&self.reg, &c.bricks);
+        let takeoff = physics::takeoff(drive.wing, self.physics.weight(c.body));
         c.ride = Some(Driving { client: id, seat });
         c.machine = Some(machine);
         c.input = Default::default();
@@ -270,6 +302,12 @@ impl Server {
             )
         } else if !has_keys {
             Some("no key sensors aboard: its motors run on their own; wire key sensors to them to steer".into())
+        } else if jets && lift == 0.0 {
+            Some(if takeoff < 0.8 * physics::JET_SPEED {
+                format!("from {takeoff:.0} m/s its wings carry it: Space goes up, Shift down")
+            } else {
+                "its wings are too small to carry it: they're what's flat and thin about it".into()
+            })
         } else {
             None
         };
@@ -299,10 +337,11 @@ impl Server {
             let Some(m) = c.machine.as_mut() else {
                 continue;
             };
+            self.physics.steer(c.body, stick(&c.input));
             if m.step(&c.input, day) {
                 let forward = self.physics.forward(c.body).unwrap_or(DVec3::NEG_Z);
-                let (wheels, propellers) = drives(m, c.centre.as_dvec3(), forward);
-                self.physics.redrive(c.body, wheels, propellers);
+                let now = drives(m, c.centre.as_dvec3(), forward);
+                self.physics.redrive(c.body, now);
                 self.light_up(k);
             }
         }

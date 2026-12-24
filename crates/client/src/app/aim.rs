@@ -157,7 +157,7 @@ impl App {
     }
 
     /// The brick at the crosshair, if there's one within reach.
-    fn aimed_brick(&self) -> Option<Brick> {
+    pub(super) fn aimed_brick(&self) -> Option<Brick> {
         let (eye, dir) = self.aim();
         Some(self.session.terrain()?.raycast(eye, dir, REACH)?.0)
     }

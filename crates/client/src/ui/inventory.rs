@@ -8,6 +8,7 @@
 
 use glam::Vec2;
 use superbrick_common::colour::{self, COLOURS};
+use superbrick_common::craft::ready;
 use superbrick_common::shape::{Colour, ShapeId, ShapeRegistry};
 
 use crate::ui::{self, UiRect};
@@ -28,6 +29,8 @@ pub struct Carried<'a> {
 pub enum Target {
     Shape(ShapeId),
     Colour(u16),
+    /// A vehicle of `craft::ready`.
+    Ready(usize),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -53,7 +56,7 @@ pub struct Cell {
 }
 
 /// Categories, in the order shown.
-const CATEGORIES: [&str; 10] = [
+const CATEGORIES: [&str; 11] = [
     "Bricks",
     "Plates",
     "Tiles",
@@ -64,7 +67,10 @@ const CATEGORIES: [&str; 10] = [
     "Electrical",
     "Tools",
     "Other",
+    "Vehicles",
 ];
+/// The one that isn't of shapes: what `craft::ready` has.
+const VEHICLES: usize = 10;
 
 /// Which of [`CATEGORIES`] a shape is in, by its name; anything new and
 /// unknown lands in "Other", so every shape shows somewhere.
@@ -128,6 +134,7 @@ fn category(name: &str) -> usize {
         "belt",
         "propeller",
         "rotor",
+        "jet_",
         "turntable",
     ]) {
         7
@@ -175,6 +182,8 @@ pub struct Layout {
     pub cells: Vec<Cell>,
     /// Where the line naming what's pointed at starts.
     pub footer: Vec2,
+    /// The shape each ready vehicle is shown as.
+    ready: Vec<ShapeId>,
     /// For fingers: how far it's moved up.
     touch: Option<f32>,
 }
@@ -234,13 +243,17 @@ impl Layout {
 
     fn columns(reg: &ShapeRegistry, screen: Vec2, columns: usize) -> Self {
         // Shapes by category, each in registry order.
-        let mut groups: Vec<Vec<ShapeId>> = vec![Vec::new(); CATEGORIES.len()];
+        let mut groups: Vec<Vec<Target>> = vec![Vec::new(); CATEGORIES.len()];
         for i in 0..reg.len() {
             let id = ShapeId(i as u16);
             if let Some(shape) = reg.get(id) {
-                groups[category(&shape.name)].push(id);
+                groups[category(&shape.name)].push(Target::Shape(id));
             }
         }
+        let ready: Vec<ShapeId> = (ready::SHOWN.iter())
+            .filter_map(|name| reg.by_name(name))
+            .collect();
+        groups[VEHICLES] = (0..ready.len()).map(Target::Ready).collect();
         // Lay out at full size from the panel's corner, then fit it to the
         // screen.
         let width = columns as f32 * PITCH - GAP;
@@ -260,7 +273,7 @@ impl Layout {
                 x += BLOCK_GAP;
             }
             headings.push((Vec2::new(PAD + x, y), CATEGORIES[cat]));
-            for (k, &id) in ids.iter().enumerate() {
+            for (k, &target) in ids.iter().enumerate() {
                 let at = Vec2::new(
                     PAD + x + (k % columns) as f32 * PITCH,
                     y + HEADING + (k / columns) as f32 * PITCH,
@@ -270,7 +283,7 @@ impl Layout {
                         min: at,
                         size: Vec2::splat(TILE),
                     },
-                    target: Target::Shape(id),
+                    target,
                 });
             }
             x += w;
@@ -326,6 +339,7 @@ impl Layout {
                 size: size * scale,
             },
             scale,
+            ready,
             touch: None,
             title: place(Vec2::new(PAD, PAD - 2.0)),
             headings,
@@ -345,11 +359,22 @@ impl Layout {
 
     /// The shape cells: each shape and the middle and size of its cell, for
     /// its icon.
-    pub fn shape_cells(&self) -> impl Iterator<Item = (ShapeId, Rect)> + '_ {
+    #[cfg(test)]
+    fn shape_cells(&self) -> impl Iterator<Item = (ShapeId, Rect)> + '_ {
         self.cells.iter().filter_map(|c| match c.target {
             Target::Shape(s) => Some((s, c.rect)),
-            Target::Colour(_) => None,
+            Target::Colour(_) | Target::Ready(_) => None,
         })
+    }
+
+    /// The cells with an icon: the shape in each, its cell, and what it's of.
+    pub fn icon_cells(&self) -> impl Iterator<Item = (ShapeId, Rect, Target)> + '_ {
+        let icon = |c: &Cell| match c.target {
+            Target::Shape(s) => Some((s, c.rect, c.target)),
+            Target::Ready(k) => Some((*self.ready.get(k)?, c.rect, c.target)),
+            Target::Colour(_) => None,
+        };
+        self.cells.iter().filter_map(icon)
     }
 
     /// Screen pixels per font pixel.
@@ -406,8 +431,8 @@ impl Layout {
             let r = cell.rect;
             let hovered = hover == Some(cell.target);
             match cell.target {
-                Target::Shape(id) => {
-                    let chosen = id == selected.0;
+                Target::Shape(_) | Target::Ready(_) => {
+                    let chosen = cell.target == Target::Shape(selected.0);
                     let a = if hovered {
                         0.22
                     } else if chosen {
@@ -465,6 +490,10 @@ impl Layout {
         let (text, rgb) = match hover {
             Some(Target::Shape(id)) => (shape_name(id), WHITE),
             Some(Target::Colour(c)) => (colour_name(c), WHITE),
+            Some(Target::Ready(k)) => (
+                format!("a {}, ready to go: sets one down", ready::NAMES[k]),
+                WHITE,
+            ),
             None => (
                 format!(
                     "slot {}: {} in {}",
@@ -620,7 +649,7 @@ mod tests {
                 .iter()
                 .filter_map(|c| match c.target {
                     Target::Colour(c) => Some(c),
-                    Target::Shape(_) => None,
+                    Target::Shape(_) | Target::Ready(_) => None,
                 })
                 .collect();
             let buildable: Vec<u16> = (0..COLOURS.len() as u16)

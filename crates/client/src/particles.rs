@@ -44,6 +44,8 @@ enum Kind {
     Spark,
     /// Lava thrown up by a bubble bursting.
     Blob,
+    /// The fire out of a jet.
+    Flame,
 }
 
 /// A volcano's lava pool, as particles see it: its middle, its radius
@@ -93,6 +95,7 @@ const LEAF_LIFE: f64 = 9.0;
 const SURF_LIFE: f64 = 1.1;
 const SPARK_LIFE: f64 = 2.4;
 const BLOB_LIFE: f64 = 1.6;
+const FLAME_LIFE: f64 = 0.16;
 const DRIFT_LIFE: f64 = 1.6;
 const LEAVES: usize = 210;
 const BLOWN_FROM: f64 = 480.0;
@@ -122,6 +125,7 @@ impl Particle {
             Kind::Surf => SURF_LIFE,
             Kind::Spark => SPARK_LIFE,
             Kind::Blob => BLOB_LIFE,
+            Kind::Flame => FLAME_LIFE,
         }
     }
 
@@ -137,6 +141,7 @@ impl Particle {
             Kind::Surf => 6.0 * (1.0 - self.age / SURF_LIFE),
             Kind::Spark => 2.0 * (1.0 - self.age / SPARK_LIFE).sqrt(),
             Kind::Blob => 2.0 + 3.0 * (1.0 - self.age / BLOB_LIFE),
+            Kind::Flame => 10.0 * (1.0 - self.age / FLAME_LIFE),
         }
     }
 
@@ -235,6 +240,7 @@ impl Particles {
                     p.vel.y *= 1.0 - 0.1 * dt;
                 }
                 Kind::Blob => p.vel.y -= 0.5 * GRAVITY * dt,
+                Kind::Flame => {}
                 Kind::Spark => {
                     // Up on the hot air, each its own way.
                     let own = p.vel.z * 0.05 + p.age * 3.0;
@@ -433,6 +439,35 @@ impl Particles {
                     age: 0.0,
                     colour: colour::WHITE.0,
                     kind: Kind::Spray,
+                });
+            }
+        }
+    }
+
+    /// Fire out of the running jets near the camera at `cam` for `dt`
+    /// seconds: from each nozzle, the way it blows, and a little smoke.
+    pub fn jets(&mut self, cam: DVec3, jets: impl Iterator<Item = (DVec3, DVec3)>, dt: f64) {
+        for (at, out) in jets.filter(|j| j.0.distance(cam) < DRAWN) {
+            let n = 110.0 * dt;
+            for _ in 0..n.floor() as usize + (self.next() < n.fract()) as usize {
+                if self.list.len() >= MAX {
+                    return;
+                }
+                let mut some = || self.next() - 0.5;
+                let off = DVec3::new(some(), some(), some());
+                let smoke = self.next() < 0.06;
+                let (colour, kind) = match self.next() {
+                    _ if smoke => (colour::LIGHT_GREY, Kind::Drift),
+                    x if x < 0.4 => (colour::LAMP, Kind::Flame),
+                    _ => (colour::LAVA, Kind::Flame),
+                };
+                let (fast, late) = (self.next(), self.next());
+                self.list.push(Particle {
+                    pos: at + 9.0 * off,
+                    vel: out * (260.0 + 160.0 * fast) + 60.0 * off,
+                    age: late * 0.3 * FLAME_LIFE,
+                    colour: colour.0,
+                    kind,
                 });
             }
         }

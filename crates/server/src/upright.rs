@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 
 use glam::{DQuat, DVec2, DVec3, I64Vec3, IVec3};
 use superbrick_common::cable::{Cable, Mooring};
+use superbrick_common::craft::Turned;
 use superbrick_common::kinetic::{self, KineticKind};
 use superbrick_common::lattice::{UNITS_PER_STUD, WorldBox};
 use superbrick_common::orientation::Orientation;
@@ -19,7 +20,6 @@ use superbrick_common::shape::ShapeRegistry;
 use superbrick_common::water::Q;
 use superbrick_common::world::{Brick, BrickKey, FluidSpan};
 
-use crate::landing::Turned;
 use crate::physics::{self, BodyId, Motion};
 use crate::{Server, TICK_HZ};
 

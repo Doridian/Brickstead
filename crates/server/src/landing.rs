@@ -2,14 +2,14 @@
 
 use std::collections::HashSet;
 
-use glam::{DVec3, I64Vec3, IVec3};
+use glam::I64Vec3;
 use superbrick_common::cable::Cable;
 use superbrick_common::connect;
-use superbrick_common::lattice::{UNITS_PER_PLATE, UNITS_PER_STUD};
+use superbrick_common::craft::Turned;
+use superbrick_common::lattice::UNITS_PER_PLATE;
 use superbrick_common::orientation::Orientation;
 use superbrick_common::protocol::ServerMsg;
 use superbrick_common::section::BrickFlags;
-use superbrick_common::shape::ShapeRegistry;
 use superbrick_common::world::Brick;
 
 use crate::Server;
@@ -21,71 +21,6 @@ pub(crate) const SETTLE_REACH: f64 = 800.0;
 /// How far above its snapped place a landing construct may be lifted to
 /// clear what it would overlap, or let down onto what's under it, in plates.
 const LIFT_PLATES: i64 = 12;
-
-/// Bricks turned together, and moved onto the stud grid.
-pub(crate) struct Turned {
-    pub bricks: Vec<Brick>,
-    turn: Orientation,
-    /// A point of them as they were, and where that is.
-    from: I64Vec3,
-    base: I64Vec3,
-}
-
-impl Turned {
-    /// `bricks` by `turn`, so that the point `centre` of them is `at` (or as
-    /// near to it as the grid has it).
-    pub(crate) fn new(
-        reg: &ShapeRegistry,
-        bricks: &[Brick],
-        (centre, at): (I64Vec3, DVec3),
-        turn: Orientation,
-    ) -> Self {
-        let offset = |b: &Brick| {
-            reg.get(b.kind.shape)
-                .map_or(IVec3::ZERO, |s| s.placement_offset(b.orient))
-                .as_i64vec3()
-        };
-        // Where the first brick's shape origin goes; the rest keep their
-        // places relative to it, turned exactly.
-        let first = bricks[0];
-        let from = first.pos + offset(&first);
-        let first = Brick {
-            orient: first.orient.then(turn),
-            ..first
-        };
-        let pos = at + turn.quat() * (from - centre).as_dvec3() - offset(&first).as_dvec3();
-        let grid = DVec3::new(
-            UNITS_PER_STUD as f64,
-            UNITS_PER_PLATE as f64,
-            UNITS_PER_STUD as f64,
-        );
-        let mut out = Self {
-            bricks: Vec::new(),
-            turn,
-            from,
-            base: ((pos / grid).round() * grid).as_i64vec3() + offset(&first),
-        };
-        out.bricks = (bricks.iter())
-            .map(|b| {
-                let moved = Brick {
-                    orient: b.orient.then(turn),
-                    flags: Default::default(),
-                    ..*b
-                };
-                Brick {
-                    pos: out.to(b.pos + offset(b)) - offset(&moved),
-                    ..moved
-                }
-            })
-            .collect();
-        out
-    }
-
-    /// Where point `p` of them goes.
-    pub(crate) fn to(&self, p: I64Vec3) -> I64Vec3 {
-        self.base + self.turn.apply((p - self.from).as_ivec3()).as_i64vec3()
-    }
-}
 
 impl Server {
     /// Client `i` asks to set construct `id` back into the world, where it

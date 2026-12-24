@@ -178,12 +178,28 @@ const MOTOR_POWER: &[(IVec3, Dir)] = &[
     (IVec3::new(10, 0, 30), Dir::NegY),
 ];
 
+/// A jet engine's inputs, on either side near its front and its back, and
+/// between them where wires go straight in.
+const JET_EXITS: &[(IVec3, Dir)] = &[
+    (IVec3::new(40, 20, 14), Dir::PosX),
+    (IVec3::new(0, 20, 14), Dir::NegX),
+    (IVec3::new(40, 20, 42), Dir::PosX),
+    (IVec3::new(0, 20, 42), Dir::NegX),
+];
+const JET_POWER: &[(IVec3, Dir)] = &[
+    (IVec3::new(40, 20, 28), Dir::PosX),
+    (IVec3::new(0, 20, 28), Dir::NegX),
+];
+
 /// Every set of exits a shape has, each for a kind of cable: its main
 /// one first.
 fn exit_sets(name: &str) -> Vec<(&'static [(IVec3, Dir)], CableKind)> {
     let mut sets: Vec<_> = exits_local(name).into_iter().collect();
     if name == "motor" {
         sets.push((MOTOR_POWER, CableKind::Wire));
+    }
+    if name == "jet_engine" {
+        sets.push((JET_POWER, CableKind::Wire));
     }
     sets
 }
@@ -201,6 +217,7 @@ fn exits_local(name: &str) -> Option<(&'static [(IVec3, Dir)], CableKind)> {
         "switch_off" | "switch_on" => Some((SWITCH_EXITS, CableKind::Fiber)),
         "daylight_sensor" | "spring" | "drain" => Some((SENSOR_EXITS, CableKind::Fiber)),
         "motor" => Some((MOTOR_EXITS, CableKind::Fiber)),
+        "jet_engine" => Some((JET_EXITS, CableKind::Fiber)),
         "servo" => Some((SERVO_EXITS, CableKind::Fiber)),
         "pulley_small" => Some((PULLEY_SMALL_EXITS, CableKind::Belt)),
         "pulley_large" => Some((PULLEY_LARGE_EXITS, CableKind::Belt)),

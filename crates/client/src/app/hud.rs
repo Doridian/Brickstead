@@ -182,8 +182,8 @@ impl App {
         ));
         if self.icons_shown != Some(colour) {
             let icons: Vec<_> = layout
-                .shape_cells()
-                .map(|(shape, _)| hotbar_brick(reg, shape, colour))
+                .icon_cells()
+                .map(|(shape, ..)| hotbar_brick(reg, shape, colour))
                 .collect();
             renderer.set_icons(&icons);
             self.icons_shown = Some(colour);
@@ -191,13 +191,9 @@ impl App {
         // The one pointed at turns slowly, to show all of it.
         let spin = self.started.elapsed().as_secs_f32() * 1.5;
         let places = layout
-            .shape_cells()
-            .map(|(shape, rect)| {
-                let turn = if hover == Some(crate::ui::inventory::Target::Shape(shape)) {
-                    spin
-                } else {
-                    0.0
-                };
+            .icon_cells()
+            .map(|(shape, rect, target)| {
+                let turn = if hover == Some(target) { spin } else { 0.0 };
                 // What there isn't enough for is small.
                 let some = !survival || bag.enough_for(reg, kind(shape)) > 0;
                 let size = rect.size.x * if some { 1.0 } else { 0.5 };

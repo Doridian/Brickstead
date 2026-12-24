@@ -314,6 +314,9 @@ impl App {
     /// A key pressed while playing, other than those for getting about.
     fn play_key(&mut self, code: KeyCode) {
         match code {
+            KeyCode::KeyC if self.mods.control => self.copy(false),
+            KeyCode::KeyX if self.mods.control => self.copy(true),
+            KeyCode::KeyV if self.mods.control => self.paste(),
             KeyCode::Tab if self.mods.shift => {
                 self.builder.page_back();
                 self.tick();

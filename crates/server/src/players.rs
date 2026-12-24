@@ -72,6 +72,8 @@ pub(crate) struct Client {
     pub chatted: Option<u64>,
     /// The tick a place was last looked for to set something upright for them.
     pub righted: Option<u64>,
+    /// The tick they last set down something copied.
+    pub pasted: Option<u64>,
     /// What they're mining, and all else survival needs to know.
     pub at_work: AtWork,
     /// What's to be sent.
@@ -186,6 +188,7 @@ impl Server {
             kicked: false,
             chatted: None,
             righted: None,
+            pasted: None,
             at_work: AtWork::default(),
             out: Vec::new(),
             post,
@@ -274,6 +277,8 @@ impl Server {
         let acts = matches!(
             msg,
             ClientMsg::Settle { .. }
+                | ClientMsg::Cut { .. }
+                | ClientMsg::Paste(_)
                 | ClientMsg::Untie { .. }
                 | ClientMsg::Push { .. }
                 | ClientMsg::Greet { .. }
@@ -365,6 +370,8 @@ impl Server {
             ClientMsg::Rest(bed) => self.rest(i, bed),
             ClientMsg::BoardConstruct { id, seat } => self.board_construct(i, id, seat),
             ClientMsg::Settle { id } => self.settle(i, id),
+            ClientMsg::Cut { id } => self.cut(i, id),
+            ClientMsg::Paste(craft) => self.paste(i, &craft),
             ClientMsg::Untie { id, rope } => self.untie(i, id, rope),
             ClientMsg::Drive(input) => {
                 let id = self.clients[i].id;
