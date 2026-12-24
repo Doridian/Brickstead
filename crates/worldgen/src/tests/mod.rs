@@ -82,7 +82,7 @@ fn golden() {
         let pos = SectionPos::containing(p);
         hash ^= fnv1a(&blob(&reg, &wg, pos)).rotate_left(11 + k as u32);
     }
-    assert_eq!(GEN_VERSION, 1);
+    assert_eq!(GEN_VERSION, 2);
     assert_eq!(
         hash, 0x290d_e41c_f74f_9415,
         "worldgen output changed: {hash:#x}"

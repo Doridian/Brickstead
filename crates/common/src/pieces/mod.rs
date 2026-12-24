@@ -127,5 +127,6 @@ pub fn all() -> Vec<BrickShape> {
         gecko_gloves(),
         compass(),
         bed("bed_2x6"),
+        cactus("cactus_2x2"),
     ]
 }

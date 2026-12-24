@@ -188,3 +188,42 @@ fn it_sits_with_its_legs_out() {
     let p = Figure::new(at).pose(0);
     assert!((p[5].3 * DVec3::NEG_Y).z < -0.9);
 }
+
+/// Looking down one sees one's own chest and legs, in front of nothing one
+/// looks through: never one's head, nor one's arms on foot; at the wheel
+/// those too. All of it casts a shadow either way.
+#[test]
+fn one_sees_ones_own_body_but_not_the_head() {
+    let eye = DVec3::new(0.0, 50.0, 0.0);
+    let own = |at: Stance| {
+        let (seen, shade) = Figure::new(at).own();
+        assert_eq!(seen.len() + shade.len(), JOINTS.len());
+        assert!(shade.iter().any(|p| JOINTS[p.0].0 == Part::Head));
+        seen
+    };
+    let on_foot = own(standing(eye, 0.0));
+    assert_eq!(on_foot.len(), 4);
+    let sat = Stance {
+        seated: true,
+        ..standing(eye, 0.0)
+    };
+    assert_eq!(own(sat).len(), 6);
+    let flat = Stance {
+        posture: Posture::Prone,
+        ..standing(eye, 0.0)
+    };
+    assert!(own(flat).is_empty());
+    // Nothing of it as near as what's cut off (`camera::NEAR`), nor ahead of
+    // the eye at its own height.
+    let all = parts();
+    for (i, at, _, rot) in on_foot {
+        for q in &all[i].free {
+            for c in q.corners {
+                let middle = DVec3::splat((MIDDLE * SCALE) as f64);
+                let p = at + rot * (corner(c).as_dvec3() + middle);
+                assert!(p.distance(eye) > 4.0, "part {i} at {p}");
+                assert!(p.y < eye.y - 4.0 || p.z > 0.0, "part {i} at {p}");
+            }
+        }
+    }
+}

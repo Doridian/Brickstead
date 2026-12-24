@@ -200,9 +200,9 @@ fn a_herd_sleeps_under_a_tree_with_one_awake() {
 }
 
 /// Every kind that hunts creeps up on something, runs after it, never gets
-/// it, and gives up; and nobody's fewer for it.
+/// it, and gives up; and nobody's fewer for it. (But for what's small, below.)
 #[test]
-fn hunters_stalk_and_chase_and_never_catch_anything() {
+fn hunters_stalk_and_chase_and_what_is_big_or_flies_gets_away() {
     for (hunter, prey, day) in [
         (Species::Wolf, Species::Deer, 0.0),
         (Species::Coyote, Species::Raccoon, 0.0),
@@ -211,7 +211,6 @@ fn hunters_stalk_and_chase_and_never_catch_anything() {
         (Species::Cheetah, Species::Deer, 0.5),
         (Species::Lion, Species::Deer, 0.0),
         (Species::Panther, Species::Raccoon, 0.0),
-        (Species::Fox, Species::Rabbit, 0.2),
     ] {
         let mut s = Scene::new(park(), DVec3::new(0.0, 0.0, 2300.0));
         let grown = |a: &[&Animal]| a.iter().all(|a| !a.young);
@@ -258,6 +257,91 @@ fn hunters_stalk_and_chase_and_never_catch_anything() {
         assert!(rushed > 0, "{hunter:?} only ever crept");
         assert_eq!(s.of(p).len(), many, "{prey:?} gone");
     }
+}
+
+/// Of `tries` chases of `hunter` after rabbits, how many it gets one in; it
+/// eats then, and never gets a young one, nor two at once.
+fn rabbits_caught(hunter: Species, tries: usize) -> usize {
+    let mut s = Scene::new(park(), DVec3::new(0.0, 0.0, 2300.0));
+    s.now.day = 0.2;
+    let h = s.put(hunter, 0, DVec3::ZERO, |a| a.iter().all(|a| !a.young));
+    let (mut ran, mut caught, mut was) = (0, 0, false);
+    let young = |s: &Scene, p| s.of(p).iter().filter(|a| a.young).count();
+    let mut p = None;
+    for _ in 0..30 * 60 * 90 {
+        let at = s.of(h)[0].at;
+        let away =
+            p.is_none_or(|p| !s.f.groups.contains_key(&p) || middle(&s.of(p)).distance(at) > 900.0);
+        let g = s.f.groups.get_mut(&h).unwrap();
+        if g.hunt.is_none() && g.mood != Mood::Rest {
+            (g.needs.hungry, g.needs.tired, g.hunts_at) = (1.0, 0.0, 0);
+        }
+        if g.hunt.is_none() && (away || at.length() > 2500.0) {
+            // Back to the middle, and here come some others.
+            for m in g.members.clone() {
+                let i = s.f.slots[&m];
+                s.f.animals[i].at = DVec3::new(20.0 * (m % 7) as f64, 0.0, 0.0);
+            }
+            if let Some(p) = p {
+                s.f.remove(|a| a.group == p);
+            }
+            p = Some(s.put(Species::Rabbit, 0, DVec3::X * 460.0, |_| true));
+        }
+        // (Near enough for all of them to stay about.)
+        s.feet = s.of(h)[0].at.with_y(0.0) + DVec3::Z * 1900.0;
+        let (many, small) = p.map_or((0, 0), |p| (s.of(p).len(), young(&s, p)));
+        s.step();
+        let gone = many - p.map_or(0, |p| s.of(p).len());
+        assert!(gone <= 1, "{gone} at once");
+        if gone == 1 {
+            caught += 1;
+            assert_eq!(p.map_or(0, |p| young(&s, p)), small, "a young one");
+            assert!(s.of(h).iter().any(|a| a.act == Act::Eat));
+        }
+        let rush = s.f.groups[&h].hunt.is_some_and(|h| h.rush);
+        ran += (rush && !was) as usize;
+        was = rush;
+        if ran > tries {
+            return caught;
+        }
+    }
+    panic!("{hunter:?} ran after {ran} only");
+}
+
+#[test]
+fn a_rabbit_is_caught_now_and_then() {
+    for (hunter, least) in [(Species::Coyote, 6), (Species::Fox, 2)] {
+        let caught = rabbits_caught(hunter, 30);
+        println!("{hunter:?}: {caught} of 30");
+        assert!((least..24).contains(&caught), "{hunter:?}: {caught} of 30");
+    }
+}
+
+/// At dusk a pack of coyotes yaps, all of them, one howling as others yip;
+/// two of them don't, nor does a pack at noon.
+#[test]
+fn a_pack_of_coyotes_yaps_from_dusk_on() {
+    let yaps = |day: f64, pack: bool| {
+        let mut s = Scene::new(meadow(), DVec3::new(0.0, 0.0, 2300.0));
+        s.now.day = day;
+        let g = s.put(Species::Coyote, 0, DVec3::ZERO, |a| {
+            (a.len() >= 3) == pack && a.len() != 1 && a.iter().all(|a| !a.young)
+        });
+        let (mut together, mut who) = (0, std::collections::BTreeSet::new());
+        for _ in 0..30 * 240 {
+            s.now.day = day;
+            s.step();
+            let all = s.of(g);
+            let does = |what| all.iter().filter(|a| a.act == what).count();
+            together += (does(Act::Howl) == 1 && does(Act::Bark) > 0) as usize;
+            who.extend(all.iter().filter(|a| a.act == Act::Bark).map(|a| a.id));
+        }
+        (together, who.len())
+    };
+    let (together, who) = yaps(0.8, true);
+    assert!(together > 300 && who >= 3, "{together} by {who}");
+    assert_eq!(yaps(0.8, false).0, 0);
+    assert_eq!(yaps(0.5, true).0, 0);
 }
 
 /// A pride lies about most of the day, and is up at night; the other big

@@ -151,6 +151,50 @@ pub(super) fn palm_trunk(name: &str) -> BrickShape {
     )
 }
 
+/// A course of a cactus: eight ribs round a stem, with pale spines standing
+/// out from each.
+pub(super) fn cactus(name: &str) -> BrickShape {
+    let (w, c) = (2 * S, S);
+    // A quarter of its outline from the middle: a rib, a groove, a rib on
+    // the slant, a groove; and which way each rib sticks out.
+    let quarter = [(9, 0), (5, 2), (6, 6), (2, 5)];
+    let turned = |p: (i32, i32), k: usize| (0..k).fold(p, |(x, z), _| (-z, x));
+    let ring: Vec<(i32, i32)> = (0..4)
+        .flat_map(|k| quarter.map(|p| turned(p, k)))
+        .map(|(x, z)| (c + x, c + z))
+        .collect();
+    let mut faces = loft(c, c, &[(0, ring.clone()), (B, ring)]);
+    let stem = faces.len();
+    for k in 0..4 {
+        for (rib, tip, across, low) in [((9, 0), (10, 0), (0, 1), 2), ((6, 6), (9, 9), (-1, 1), 4)]
+        {
+            let at = |(x, z): (i32, i32), y| {
+                let (x, z) = turned((x, z), k);
+                IVec3::new(c + x, y, c + z)
+            };
+            for y in [low, low + 6] {
+                // One up and one down, from the same tuft.
+                for (from, to) in [(y, y + 2), (y + 1, y - 1)] {
+                    let (a, b, t) = (at(rib, from), at(rib, from + 1), at(tip, to));
+                    let side = at(across, 0) - at((0, 0), 0);
+                    both_sides(&mut faces, [a, b, t, t], side);
+                }
+            }
+        }
+    }
+    let mut colours = vec![None; stem];
+    colours.resize(faces.len(), Some(c::CREAM));
+    let mut s = special(
+        name,
+        vec![bx(0, 0, 0, w, B, w)],
+        vec![bx(5, 0, 5, 15, B, 15)],
+        faces,
+        connectors(2, 2, Some(B), true),
+    );
+    s.face_own = colours;
+    s
+}
+
 /// Blades of grass standing round a stud, which shows between them:
 /// a brick high, or a couple and a half, arching over.
 pub(super) fn grass(name: &str, tall: bool) -> BrickShape {

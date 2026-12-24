@@ -184,6 +184,7 @@ impl Renderer {
             }
         }
         drawn.draw_figures(&mut pass);
+        drawn.draw_shades(&mut pass);
         for (i, g) in drawn.casting().filter(|(_, g)| g.free + g.grass_free > 0) {
             pass.set_bind_group(1, &g.bind, &[]);
             draw_faces(&mut pass, 0..g.free + g.grass_free, i..i + 1);

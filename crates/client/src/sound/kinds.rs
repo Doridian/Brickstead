@@ -99,6 +99,8 @@ pub enum Sound {
     /// Seen near by, and heard from afar, too (`soundscape`).
     Crow,
     Coyote,
+    /// One of a pack, yapping.
+    CoyoteYip,
     // Flocks passing over.
     Goose,
     Gull,
@@ -238,6 +240,7 @@ impl Sound {
             Sound::Eagle => takes!("eagle": 1 2 3),
             Sound::JungleCall => takes!("jungle_call": 1 2 3 4 5),
             Sound::Coyote => takes!("coyote": 1 2 3),
+            Sound::CoyoteYip => takes!("coyote_yip": 1 2 3 4 5 6),
             Sound::Cricket => takes!("cricket": 1 2 3 4 5 6),
             Sound::Dog => takes!("dog": 1 2 3),
             Sound::ShipHorn => takes!("ship_horn": 1 2 3),
@@ -275,6 +278,7 @@ impl Sound {
             Sound::Howl | Sound::Growl | Sound::BigCat => (0.5, 0.05),
             Sound::BearRoar | Sound::LionRoar | Sound::TigerRoar | Sound::PawHit => (0.7, 0.06),
             Sound::Hedgehog | Sound::RabbitThump | Sound::Cheetah => (0.25, 0.08),
+            Sound::CoyoteYip => (0.4, 0.12),
             Sound::Bark | Sound::Goose | Sound::Gull => (0.45, 0.06),
             Sound::GullLong | Sound::GullAlarm => (0.4, 0.08),
             Sound::GullMutter | Sound::GullFlap => (0.25, 0.1),
@@ -294,6 +298,7 @@ impl Sound {
             Sound::Cougar | Sound::TigerRoar => 1500.0,
             Sound::Hedgehog => 150.0,
             Sound::Coyote => 2000.0,
+            Sound::CoyoteYip => 1500.0,
             Sound::Goose => 1600.0,
             Sound::Crow => 900.0,
             Sound::Bark | Sound::Gull | Sound::GullLong | Sound::GullAlarm | Sound::Starlings => {

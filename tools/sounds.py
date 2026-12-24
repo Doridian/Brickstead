@@ -107,6 +107,7 @@ ONCE = {
     "eagle": (2.5, 3, f"One hawk screeching high up in the sky, {FAR}"),
     "jungle_call": (3, 5, f"One exotic jungle bird or howler monkey calling, {FAR}"),
     "coyote": (4, 3, f"Coyotes yipping and howling in the desert at night, {FAR}"),
+    "coyote_yip": (1.0, 6, f"One young coyote yipping excitedly, two or three quick high yips breaking into a short yowl, {WILD}"),
     "cricket": (2.5, 6, f"One single cricket chirping softly a few times, then quiet, {WILD}"),
     "dog": (2, 3, f"One dog barking a few times streets away in a quiet town, {FAR}"),
     "ship_horn": (4, 3, f"One deep ship's horn from a harbour, a single blast, {FAR}"),

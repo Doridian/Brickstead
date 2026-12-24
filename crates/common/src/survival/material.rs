@@ -45,7 +45,7 @@ impl Material {
             TURF | TURF_DARK | TURF_PALE | TURF_DRY | SOIL | SCORCHED | ASH => Self::Earth,
             SAND | RED_SAND | SNOW => Self::Sand,
             LEAF | LEAF_DARK | LEAF_LIGHT | LEAF_PINK | LEAF_WHITE | LEAF_ORANGE | LEAF_RED
-            | LEAF_YELLOW | LEAF_CORAL | LEAF_PALE => Self::Plant,
+            | LEAF_YELLOW | LEAF_CORAL | LEAF_PALE | CACTUS => Self::Plant,
             BARK | BARK_DARK | BIRCH | PALM_BARK | PLANKS | PLANKS_DARK => Self::Wood,
             ROCK | ROCK_LIGHT | SANDSTONE | LIGHT_GREY | DARK_GREY | ASPHALT | CINDER
             | GOLD_ORE | IRON_ORE => Self::Stone,

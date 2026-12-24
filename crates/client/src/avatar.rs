@@ -979,6 +979,29 @@ impl Figure {
         })
     }
 
+    /// Its parts as its own player has them: what they see of themselves
+    /// looking down, and what only casts a shadow. It stands a little further
+    /// back than others see it, or they'd look down their own neck.
+    pub fn own(&self) -> (Vec<crate::renderer::Placed>, Vec<crate::renderer::Placed>) {
+        let stand = 1.0 - self.sat;
+        let back = DVec3::new(self.body.sin(), 0.0, self.body.cos()) * (3.0 + 4.0 * stand);
+        // (Flat out there's nothing of it below, but it'd be in the way.)
+        let flat = self.prone.max(self.swoop) * stand > 0.3;
+        let sees = |part: Part| match part {
+            Part::Head => false,
+            // (Theirs, with what's in them, are drawn by `tools::show`.)
+            Part::Arm => self.sat > 0.5,
+            Part::Torso | Part::Hips | Part::Leg => !flat,
+        };
+        let pose = self
+            .pose(0)
+            .map(|(i, at, size, rot)| (i, at + back, size, rot));
+        let (seen, shade): (Vec<_>, Vec<_>) =
+            (pose.into_iter().zip(JOINTS)).partition(|(_, joint)| sees(joint.0));
+        let only = |parts: Vec<(crate::renderer::Placed, _)>| parts.into_iter().map(|p| p.0);
+        (only(seen).collect(), only(shade).collect())
+    }
+
     /// The tool in its hands, as part of it: the tools' meshes start at
     /// `first`.
     pub fn tool(&self, first: usize) -> Vec<crate::renderer::Placed> {

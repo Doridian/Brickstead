@@ -15,11 +15,7 @@ fn every_biome_has_its_features() {
             superbrick_common::colour::SNOW,
             "a snowman",
         ),
-        (
-            "round_brick_2x2",
-            superbrick_common::colour::GREEN,
-            "a cactus",
-        ),
+        ("cactus_2x2", superbrick_common::colour::CACTUS, "a cactus"),
         ("palm_leaf", superbrick_common::colour::LEAF, "a palm"),
         ("dome_4x4", superbrick_common::colour::RED, "a mushroom"),
         ("coral_fan", superbrick_common::colour::CORAL, "a reef"),

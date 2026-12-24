@@ -433,6 +433,12 @@ impl App {
             self.particles.puff(at, dir);
         }
         self.aimed_animal = self.look_at_animal();
+        // What the player sees of themselves, and what of them only casts a
+        // shadow.
+        let (own_body, own_shade) = match self.figures.get(&OWN_FIGURE) {
+            Some(f) if self.view == View::First && self.session.is_playing() => f.own(),
+            _ => Default::default(),
+        };
         // The player's own hands, if there's a tool in them.
         let mut own_hands = Vec::new();
         if self.view == View::First && !riding && self.session.is_playing() {
@@ -455,10 +461,12 @@ impl App {
                     let look = if id == OWN_FIGURE { 0 } else { id };
                     f.pose(look).into_iter().chain(f.tool(tool_parts))
                 })
+                .chain(own_body)
                 .chain(own_hands)
                 .chain(bags)
                 .chain(self.animals.placed(&view, renderer.aspect()))
                 .chain(self.flocks.placed()),
+            own_shade,
         );
         let mut treads: Vec<_> = self.figures.values().flat_map(|f| f.treads()).collect();
         let eye = self.camera.pos;

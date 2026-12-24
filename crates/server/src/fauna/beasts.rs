@@ -8,6 +8,9 @@ use super::mind::{act, face, go, halt};
 use super::way::ahead;
 use super::{Fauna, Group, Mood, Now, Watcher, medium};
 
+/// This many coyotes yap as a pack.
+pub(super) const YAPPERS: usize = 3;
+
 impl Fauna {
     /// Those on four legs.
     pub(super) fn beast(&mut self, i: usize, g: &Group, now: Now) {
@@ -51,7 +54,7 @@ impl Fauna {
         let a = &self.animals[i];
         let short = matches!(
             a.act,
-            Act::Bow | Act::Shake | Act::Roll | Act::Swat | Act::Pounce
+            Act::Bow | Act::Shake | Act::Roll | Act::Swat | Act::Pounce | Act::Eat
         );
         if short && now.tick < a.until {
             return;
@@ -121,6 +124,7 @@ impl Fauna {
                     self.arrived(i, now);
                 }
             }
+            Mood::Howl if species == Coyote && g.members.len() >= YAPPERS => self.yap(i, g, now),
             Mood::Howl => {
                 let a = &mut self.animals[i];
                 halt(a);
@@ -139,6 +143,23 @@ impl Fauna {
             Mood::Play if young || !matches!(species, Deer | Bear) => self.play(i, g, now),
             Mood::Play | Mood::Feed | Mood::Watch | Mood::Charge => self.feed(i, g, now),
         }
+    }
+
+    /// A pack of coyotes yapping all together: the first of them howls, and
+    /// the others yip in between, each in its own time.
+    fn yap(&mut self, i: usize, g: &Group, now: Now) {
+        let a = &mut self.animals[i];
+        halt(a);
+        let t = g.until.saturating_sub(now.tick);
+        let howls = (t / 130) as usize % g.members.len() == a.rank as usize;
+        let every = 50 + 11 * (a.id as u64 % 4);
+        a.act = if howls {
+            Act::Howl
+        } else if (t + 17 * a.id as u64) % every < 34 {
+            Act::Bark
+        } else {
+            Act::Sit
+        };
     }
 
     /// In its hole: out again once it's been quiet.

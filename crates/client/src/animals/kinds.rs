@@ -62,7 +62,11 @@ impl Kind for Species {
                 ..BEAST
             },
             Self::Coyote => Ways {
-                cries: &[(Act::Howl, Sound::Coyote), (Act::Charge, Sound::Growl)],
+                cries: &[
+                    (Act::Howl, Sound::Coyote),
+                    (Act::Bark, Sound::CoyoteYip),
+                    (Act::Charge, Sound::Growl),
+                ],
                 ..Self::Wolf.ways()
             },
             Self::Fox => Ways {

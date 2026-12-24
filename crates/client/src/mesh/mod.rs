@@ -203,7 +203,7 @@ fn box_colours(sh: &BrickShape, colour: Colour, state: u32) -> Vec<Option<Colour
 /// runs along: up a trunk, and along a plank.
 fn grain_axis(sh: &BrickShape, colour: Colour, orient: Orientation) -> u8 {
     let along = match finish(colour) {
-        Finish::Bark | Finish::Birch => Dir::PosY,
+        Finish::Bark | Finish::Birch | Finish::Cactus => Dir::PosY,
         Finish::Wood => {
             let size = sh.bounds.size();
             if size.y > size.x.max(size.z) || colour == superbrick_common::colour::PALM_BARK {

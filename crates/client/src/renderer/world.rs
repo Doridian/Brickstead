@@ -60,6 +60,8 @@ pub(super) struct World {
     /// to draw where, sorted by mesh.
     pub(super) figure_parts: Vec<GpuSection>,
     pub(super) figures: Vec<Placed>,
+    /// Parts of them that only cast shadows: what one can't see of oneself.
+    pub(super) shades: Vec<Placed>,
     /// Who's walking through the grass: feet, and how hard they push.
     pub(super) walkers: Vec<(DVec3, f32)>,
     /// Bits of broken bricks, at a place of their own.
@@ -106,6 +108,7 @@ impl World {
         self.ghost = None;
         self.gizmo = None;
         self.figures.clear();
+        self.shades.clear();
         self.walkers.clear();
         self.particles = None;
     }
@@ -193,10 +196,19 @@ impl Renderer {
     }
 
     /// The parts to draw this frame: which, where, and turned how.
-    pub fn set_figures(&mut self, parts: impl IntoIterator<Item = Placed>) {
-        self.world.figures.clear();
-        self.world.figures.extend(parts);
-        self.world.figures.sort_by_key(|f| f.0);
+    /// Of `shades` only the shadows are.
+    pub fn set_figures(
+        &mut self,
+        parts: impl IntoIterator<Item = Placed>,
+        shades: impl IntoIterator<Item = Placed>,
+    ) {
+        let world = &mut self.world;
+        world.figures.clear();
+        world.figures.extend(parts);
+        world.figures.sort_by_key(|f| f.0);
+        world.shades.clear();
+        world.shades.extend(shades);
+        world.shades.sort_by_key(|f| f.0);
     }
 
     /// Whose feet push plants aside this frame, and how hard (0 to 1). Those

@@ -82,6 +82,7 @@ fn category(name: &str) -> usize {
         4
     } else if starts(&[
         "flower",
+        "cactus_",
         "palm_leaf",
         "plant",
         "seaweed",

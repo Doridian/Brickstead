@@ -69,7 +69,7 @@ pub(super) fn manner(w: &Watcher, at: DVec3) -> f64 {
 /// How far off a fox by itself barks at someone.
 const BARKS: f64 = 2200.0;
 
-/// Who hunts whom (nobody's ever caught), and how near `prey` lets one.
+/// Who hunts whom, and how near `prey` lets one.
 pub(super) fn hunts(hunter: Species, prey: Species) -> f64 {
     use Species::*;
     match (hunter, prey) {
@@ -85,6 +85,18 @@ pub(super) fn hunts(hunter: Species, prey: Species) -> f64 {
         // (They don't notice.)
         (Cat, Butterfly) => 40.0,
         (Bear, Fish) => 90.0,
+        _ => 0.0,
+    }
+}
+
+/// How often a grown `prey` is caught by one that runs after it. Only small
+/// ones are, and never the young: the rest always gets away.
+pub(super) fn catches(hunter: Species, prey: Species) -> f64 {
+    use Species::*;
+    match (hunter, prey) {
+        // (They hunt together.)
+        (Coyote | Wolf, Rabbit | Squirrel) => 0.85,
+        (_, Rabbit | Squirrel) => 0.35,
         _ => 0.0,
     }
 }

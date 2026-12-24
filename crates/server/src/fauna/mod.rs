@@ -343,6 +343,8 @@ struct Hunt {
     prey: u16,
     /// They've stopped creeping up, and run.
     rush: bool,
+    /// They'll get it, unless it gets away first.
+    wins: bool,
     /// They give up then.
     until: u64,
 }
@@ -376,6 +378,8 @@ pub struct Fauna {
     leavings: u32,
     rng: Rng,
     peeks: Crowd,
+    /// Those hunters have got, gone once all have thought.
+    caught: Vec<u16>,
     /// Blows not told of yet: whose client, and how they're pushed.
     shoves: Vec<(u32, DVec3)>,
 }
@@ -416,6 +420,7 @@ impl Fauna {
             changes: 0,
             leavings: 0,
             rng: Rng::new(seed ^ 0xfa_0a),
+            caught: Vec::new(),
             peeks: Crowd::default(),
             shoves: Vec::new(),
         }
@@ -480,6 +485,11 @@ impl Fauna {
         }
         self.peeks.look(&self.animals);
         self.groups_think(now);
+        if !self.caught.is_empty() {
+            let caught = std::mem::take(&mut self.caught);
+            self.remove(|a| caught.contains(&a.id));
+            self.peeks.look(&self.animals);
+        }
         self.think(now);
         if let Some((who, way)) = self.finder.step(&self.map)
             && let Some(&i) = self.slots.get(&who)

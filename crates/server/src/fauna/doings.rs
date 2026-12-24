@@ -3,20 +3,27 @@
 //! play. As in `mind.rs`, the group makes up its mind (`plan_beast`,
 //! `chase`) and each animal then does its part.
 //!
-//! Hunts are for show: whoever's after something gives up, at the latest
-//! when they've all but got it.
+//! Hunts are mostly for show: whoever's after something gives up when
+//! they've all but got it. Only rabbits and squirrels are caught at times
+//! (`catches`), without a mark on them: they're gone, and the hunter eats.
 
 use glam::DVec3;
 use superbrick_common::fauna::{Act, Species};
 
+use super::beasts::YAPPERS;
 use super::kinds::Kind;
-use super::mind::{act, face, go, halt, hunts};
+use super::mind::{act, catches, face, go, halt, hunts};
 use super::way::{ahead, towards};
 use super::{Fauna, Group, Hunt, Mode, Mood, Now, Peek, Spot, medium};
 
 /// As near (units) as `hunter` gets to `prey`.
 fn misses(hunter: Species, prey: Species) -> f64 {
     (hunter.traits().long + prey.traits().long).max(32.0)
+}
+
+/// As near as it has to be to have it.
+fn reaches(hunter: Species, prey: Species) -> f64 {
+    0.5 * (hunter.traits().long + prey.traits().long) + 5.0
 }
 
 /// Whether there's something over one's head there.
@@ -36,15 +43,18 @@ impl Fauna {
         now: Now,
     ) {
         g.hunt = None;
-        // (Lions roar.)
-        let howls = g.species.ways().howls;
+        // (Lions roar.) A pack of coyotes is at it most from dusk on.
+        let pack = g.species == Species::Coyote && g.members.len() >= YAPPERS;
+        let dusk = pack && (0.74..0.95).contains(&now.day);
+        let howls = g.species.ways().howls && (dusk || now.night());
         if howls
-            && now.night()
             && pressing.is_none()
             && g.mood != Mood::Howl
-            && self.rng.chance(0.25)
+            && self.rng.chance(if dusk { 0.5 } else { 0.25 })
         {
-            g.turn_to(Mood::Howl, at, now.tick + self.rng.secs(7.0, 10.0));
+            let long = if pack { (12.0, 20.0) } else { (7.0, 10.0) };
+            let until = now.tick + self.rng.secs(long.0, long.1);
+            g.turn_to(Mood::Howl, at, until);
             return;
         }
         if let Some(mood) = pressing {
@@ -111,6 +121,7 @@ impl Fauna {
                         g.hunt = Some(Hunt {
                             prey,
                             rush: false,
+                            wins: false,
                             until,
                         });
                         return;
@@ -146,12 +157,35 @@ impl Fauna {
         self.peers(g.map_or(&[], |g| &g.members))
     }
 
-    /// How a hunt goes on, while there is one: up to it, after it, and home
-    /// with nothing.
+    /// The one of group `g` that has hold of `prey`, if one does.
+    fn catcher(&self, g: &Group, prey: &Peek) -> Option<usize> {
+        let near = reaches(g.species, prey.species);
+        (g.members.iter())
+            .filter_map(|m| self.slots.get(m).copied())
+            .find(|&i| !self.animals[i].young && self.animals[i].at.distance(prey.at) < near)
+    }
+
+    /// How a hunt goes on, while there is one: up to it, after it, and home,
+    /// mostly with nothing.
     pub(super) fn chase(&mut self, g: &mut Group, at: DVec3, now: Now) {
-        let Some(h) = &mut g.hunt else { return };
-        let prey = self.slots.get(&h.prey).and_then(|&i| self.peeks.get(i));
-        let over = match prey {
+        let Some(mut h) = g.hunt else { return };
+        let prey = (self.slots.get(&h.prey)).and_then(|&i| self.peeks.get(i).copied());
+        let got = (prey.filter(|p| h.wins && p.id == h.prey && p.act != Act::Hide))
+            .and_then(|p| self.catcher(g, &p));
+        if let Some(i) = got
+            && !self.caught.contains(&h.prey)
+        {
+            self.caught.push(h.prey);
+            halt(&mut self.animals[i]);
+            let long = self.rng.secs(8.0, 14.0);
+            act(&mut self.animals[i], Act::Eat, now, long);
+            g.turn_to(Mood::Rest, at, now.tick + long);
+            g.hunt = None;
+            g.needs.hungry = 0.0;
+            g.hunts_at = now.tick + self.rng.secs(150.0, 300.0);
+            return;
+        }
+        let over = match &prey {
             Some(p) if p.id == h.prey => {
                 let d = p.at.distance(at);
                 let fear = hunts(g.species, p.species);
@@ -160,6 +194,8 @@ impl Fauna {
                     h.rush = true;
                     let long = g.species.ways().sprint.0;
                     h.until = now.tick + self.rng.secs(long.0, long.1);
+                    h.wins = !self.animals[self.slots[&p.id]].young
+                        && self.rng.chance(catches(g.species, p.species));
                 }
                 let flies = p.species == Species::Butterfly;
                 let away = p.mode != Mode::Foot && !flies;
@@ -170,11 +206,13 @@ impl Fauna {
                     || hidden
                     || d > 1.3 * g.species.ways().notices
                     || (h.rush
+                        && !h.wins
                         && (self.group_of(p))
                             .any(|o| o.at.distance(at) < misses(g.species, p.species)))
             }
             _ => true,
         };
+        g.hunt = Some(h);
         if over || now.tick >= h.until {
             let ran = h.rush;
             // They sit down to get their breath back, and leave it at that.
@@ -373,7 +411,7 @@ impl Fauna {
             return;
         };
         let a = &self.animals[i];
-        if h.rush {
+        if h.rush && !h.wins {
             // After whichever of them's nearest by now, not over it.
             let family = self.group_of(&p);
             let off = |o: &&Peek| o.at.distance_squared(a.at);
@@ -391,6 +429,17 @@ impl Fauna {
         let small = p.species.traits().tall < 20.0;
         let miss = misses(a.species, p.species);
         let a = &mut self.animals[i];
+        if h.rush && h.wins {
+            // Right at where it'll be, and faster than it.
+            a.act = Act::Idle;
+            let lead = (far / t.run).min(0.4);
+            go(
+                a,
+                p.at + ahead(p.yaw) * p.speed * lead,
+                1.3 * t.run.max(p.speed),
+            );
+            return;
+        }
         if h.rush {
             if small && far < 60.0 && far > miss {
                 // A jump, and it's gone.

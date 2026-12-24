@@ -80,6 +80,7 @@ fn vs_main(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Pr
     let storm = select(0.0, g.wet.z, snow);
     let own = pcg4(i + 90001u);
     let ember = g.wet.w == 2.0;
+    let ash = g.wet.w == 3.0;
     var vel = vec3(g.cloud_cam.x, select(-SNOW_SPEED * 2.4, SNOW_SPEED * 2.2, ember), g.cloud_cam.z);
     var shown = 1.0;
     if storm > 0.0 {
@@ -114,7 +115,10 @@ fn vs_main(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Pr
         var size = (FLAKE + dist * 0.002) * select(1.0, 0.55, g.wet.w == 1.0 || ember);
         // (Sparks, and now and then a burning flake.)
         size *= select(1.0, 0.7 + 1.8 * pow(own.y, 8.0), ember);
-        pos = rel + (side * (corner.x - 0.5) + up * (corner.y - 0.5)) * size;
+        // (Most ash is fine, and flakes of it turn over as they fall.)
+        size *= select(1.0, 0.35 + 0.8 * own.y * own.y, ash);
+        let flat = select(1.0, 0.25 + 0.75 * abs(sin(t * (1.0 + 2.0 * own.z) + own.x * 40.0)), ash);
+        pos = rel + (side * (corner.x - 0.5) + up * (corner.y - 0.5) * flat) * size;
         if g.wet.z > 0.0 {
             // Drawn out along the wind.
             let fast = max(length(vel), 1.0);
@@ -149,7 +153,14 @@ fn fs_main(in: PrecipOut) -> @location(0) vec4<f32> {
             return vec4(mix(vec3(1.6, 0.25, 0.03), vec3(3.4, 1.5, 0.35), hot), a);
         }
         if g.wet.w == 3.0 {
-            return vec4(vec3(0.17, 0.15, 0.145) + 0.1 * in.own, a);
+            // Ragged grey flakes, a few still smouldering. (Under the roof
+            // the picture's made much brighter: any paler, and it's snow.)
+            let q = in.uv * 2.0 - 1.0;
+            let round = atan2(q.y, q.x);
+            let edge = 0.7 + 0.17 * sin(3.0 * round + in.own * 40.0) + 0.13 * sin(5.0 * round + in.own * 90.0);
+            let shape = (1.0 - smoothstep(0.75 * edge, edge, d)) * in.kind_fade.y;
+            let hot = step(0.86, in.own) * smoothstep(0.35, 0.8, d / edge);
+            return vec4(mix(vec3(0.028, 0.025, 0.024) * (0.7 + in.own), vec3(1.1, 0.24, 0.04), hot), 0.85 * shape);
         }
         // Sand's finer and darker.
         let sand = g.wet.w;

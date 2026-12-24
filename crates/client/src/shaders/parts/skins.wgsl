@@ -32,6 +32,7 @@ const POLISHED = 9u;
 const SNOWY = 10u;
 const PLASTER = 11u;
 const ORE = 12u;
+const CACTUS = 13u;
 
 // How much the seams between bricks of finish `kind` show, of plastic's:
 // leaves grow over them.
@@ -109,6 +110,18 @@ fn leaves_on(at: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
     return vec4(-l.x, -l.y, 0.0, l.z);
 }
 
+// A cactus's waxy skin at `p`, with fine furrows up it and paler flecks: the
+// slope there, and how dark.
+fn cactus_at(p: vec3<f32>, px: f32) -> vec4<f32> {
+    let b = shows(2.4, px);
+    if b <= 0.0 {
+        return vec4(0.0, 0.0, 0.0, 1.0);
+    }
+    let r = lumps(p * vec3(1.0, 0.09, 1.0) + 3.0);
+    let fleck = smoothstep(0.42, 0.62, lumps(p * vec3(0.8, 0.5, 0.8) + 29.0).x);
+    return vec4(r.yzw * vec3(0.3, 0.06, 0.3) * b, 1.0 + (0.16 * r.x + 0.3 * fleck) * b);
+}
+
 // The finish `kind` at `at` (section-local) on a face whose normal in the
 // same frame is `n`; `grain` is the axis its grain runs along (0 y, 1 x,
 // 2 z) and `px` a pixel's size there.
@@ -180,6 +193,13 @@ fn skin_at(kind: u32, at: vec3<f32>, n: vec3<f32>, grain: u32, px: f32) -> Skin 
             }
             s.gloss = 0.08;
             s.tight = 14.0;
+        }
+        case CACTUS: {
+            let c = cactus_at(p, px);
+            slope = c.xyz;
+            s.tone = c.w;
+            s.gloss = 0.16;
+            s.tight = 16.0;
         }
         case WOOD: {
             let b = shows(1.7, px);

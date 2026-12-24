@@ -612,7 +612,7 @@ fn cactus(wg: &WorldGen, b: &mut Build, (x, z): (i64, i64), h: u64) -> Option<()
     let g = flat(wg, x, z, 2, 2, PLATE)?;
     let n = 2 + (h >> 20) as i64 % 4;
     for k in 0..n {
-        b.put("round_brick_2x2", x, g + k * COURSE, z, 0, colour::GREEN);
+        b.put("cactus_2x2", x, g + k * COURSE, z, 0, colour::CACTUS);
     }
     let bloom = [colour::MAGENTA, colour::YELLOW, colour::PINK][((h >> 24) % 3) as usize];
     b.put("flower", x + STUD, g + n * COURSE, z, 0, bloom);
