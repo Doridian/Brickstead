@@ -3,7 +3,7 @@
 # DIR, once web/build.sh has built the game: web/pack.sh DIR
 #
 # What the game loads goes in folders named after what's in them, which
-# browsers and the master server's `--cdn` keep for good: game/HASH, and
+# browsers and the hub's `--cdn` keep for good: game/HASH, and
 # sounds/HASH, which few versions change.
 set -euo pipefail
 mkdir -p "$1"

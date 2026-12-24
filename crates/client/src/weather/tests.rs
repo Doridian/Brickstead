@@ -29,8 +29,10 @@ fn roofs_are_found() {
     place(&mut world, 0, 300, 0);
     let mut w = WeatherState::new(1);
     let cam = DVec3::new(15.0, 100.0, 15.0);
-    let (view, _) = w.update(0.1, cam, None, Some((&reg, &world)));
-    let (origin, h) = view.roofs.expect("built on the first update");
+    // There are two sections, and each update does one at least.
+    let (origin, h) = (0..2)
+        .find_map(|_| w.update(0.1, cam, None, Some((&reg, &world))).0.roofs)
+        .expect("built by the second update");
     let at = |h: &[f32], x: f64, z: f64| {
         let i = ((x - origin.x) / ROOF_CELL as f64) as usize;
         let j = ((z - origin.z) / ROOF_CELL as f64) as usize;

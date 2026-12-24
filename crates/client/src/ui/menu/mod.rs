@@ -75,9 +75,9 @@ pub enum Screen {
     /// Our name, and the account we're signed in to.
     Account {
         name: String,
-        master: String,
+        hub: String,
     },
-    /// Signing in: waiting for a yes on the master server's website.
+    /// Signing in: waiting for a yes on the hub's website.
     SignIn,
     /// What players set to their liking; then back to where it was opened.
     Settings(Box<Screen>),
@@ -90,7 +90,7 @@ impl Screen {
     pub fn account() -> Self {
         profile::with(|p| Screen::Account {
             name: p.own_name().into(),
-            master: p.master().unwrap_or_default().into(),
+            hub: p.hub().unwrap_or_default().into(),
         })
     }
 }
@@ -368,8 +368,8 @@ impl Menu {
             Some(Screen::Join { address, hash }) => {
                 vec![("Server address (host:port)", address), (HASH_LABEL, hash)]
             }
-            Some(Screen::Account { name, master }) => {
-                vec![("Name", name), ("Master server (for accounts)", master)]
+            Some(Screen::Account { name, hub }) => {
+                vec![("Name", name), ("Hub (for accounts)", hub)]
             }
             _ => Vec::new(),
         }
@@ -504,14 +504,14 @@ impl Menu {
                 hash: String::new(),
             }),
             Button::Account => self.show(Screen::account()),
-            // (The master server's front page, beside a release.)
+            // (The hub's front page, beside a release.)
             Button::Download => online::open_url("/"),
             Button::SignIn => {
                 // With what's typed in, which says where.
                 self.keep_profile()?;
-                if profile::with(|p| p.master().is_none()) {
+                if profile::with(|p| p.hub().is_none()) {
                     self.show(Screen::Message(
-                        "Accounts are kept by a master server: type its address first.".into(),
+                        "Accounts are kept by a hub: type its address first.".into(),
                         Box::new(Screen::account()),
                     ));
                     return None;
@@ -691,13 +691,13 @@ impl Menu {
         })
     }
 
-    /// Keep the name and master server typed in. None, saying why, if they
+    /// Keep the name and hub typed in. None, saying why, if they
     /// can't be.
     fn keep_profile(&mut self) -> Option<()> {
-        let Some(Screen::Account { name, master }) = &self.screen else {
+        let Some(Screen::Account { name, hub }) = &self.screen else {
             return None;
         };
-        match profile::with(|p| p.set(name, master)) {
+        match profile::with(|p| p.set(name, hub)) {
             Ok(()) => {
                 self.online.forget_public();
                 Some(())

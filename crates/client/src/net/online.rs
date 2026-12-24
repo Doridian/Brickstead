@@ -7,13 +7,13 @@ use std::sync::{Arc, Mutex};
 
 use serde::de::DeserializeOwned;
 use superbrick_common::auth::{AuthError, CertHash, Key};
-use superbrick_common::master::{Account, Link, LinkStart, Listed, Report, Signed, paths};
+use superbrick_common::hub::{Account, Link, LinkStart, Listed, Report, Signed, paths};
 use web_time::{Duration, Instant};
 
 use crate::net::profile::{self, Asking};
 
 /// How often the public list is asked for again, servers how they are, and
-/// the master server whether we've been let in.
+/// the hub whether we've been let in.
 const LIST_EVERY: Duration = Duration::from_secs(30);
 #[cfg(not(target_arch = "wasm32"))]
 const PROBE_EVERY: Duration = Duration::from_secs(10);
@@ -162,20 +162,20 @@ impl Online {
 
     /// Ask for the public servers, every now and then.
     pub fn refresh_public(&mut self) {
-        let Some(master) = profile::with(|p| p.master().map(str::to_string)) else {
+        let Some(hub) = profile::with(|p| p.hub().map(str::to_string)) else {
             return;
         };
         if !self.public.lock().expect("not poisoned").due(LIST_EVERY) {
             return;
         }
         let shared = self.public.clone();
-        get(master, paths::SERVERS, move |answer| {
+        get(hub, paths::SERVERS, move |answer| {
             let mut public = shared.lock().expect("not poisoned");
             public.hear(answer, LIST_LASTS);
         });
     }
 
-    /// Ask for the public servers anew: from another master server, say.
+    /// Ask for the public servers anew: from another hub, say.
     pub fn forget_public(&mut self) {
         self.public = Default::default();
     }
@@ -199,13 +199,13 @@ impl Online {
         }
     }
 
-    /// Ask the master server to sign this game in.
+    /// Ask the hub to sign this game in.
     pub fn sign_in(&mut self) {
-        let Some(master) = profile::with(|p| p.master().map(str::to_string)) else {
+        let Some(hub) = profile::with(|p| p.hub().map(str::to_string)) else {
             return;
         };
         (self.asked, self.waiting) = (None, None);
-        if on_site(&master) {
+        if on_site(&hub) {
             *self.sign_in.lock().expect("not poisoned") = SignIn::OnSite;
             return;
         }
@@ -215,7 +215,7 @@ impl Online {
         };
         let shared = self.sign_in.clone();
         post(
-            master.clone(),
+            hub.clone(),
             paths::LINK,
             &start,
             move |answer: Result<Link, String>| {
@@ -225,8 +225,8 @@ impl Online {
                 }
                 *now = match answer {
                     // Only its own pages are opened, whatever it says.
-                    Ok(link) if !link.url.starts_with(&format!("{master}/")) => {
-                        SignIn::Failed("the master server makes no sense".into())
+                    Ok(link) if !link.url.starts_with(&format!("{hub}/")) => {
+                        SignIn::Failed("the hub makes no sense".into())
                     }
                     Ok(link) => SignIn::Waiting(link),
                     Err(err) => SignIn::Failed(err),
@@ -264,34 +264,34 @@ impl Online {
         self.sign_in = Default::default();
     }
 
-    /// Sign this game out, here and at the master server.
+    /// Sign this game out, here and at the hub.
     pub fn sign_out(&mut self) {
-        let Some(master) = profile::with(|p| {
+        let Some(hub) = profile::with(|p| {
             p.sign_out();
-            p.master().map(str::to_string)
+            p.hub().map(str::to_string)
         }) else {
             return;
         };
         #[cfg(target_arch = "wasm32")]
-        if on_site(&master) {
+        if on_site(&hub) {
             // Asked again only once that's done, not to be told we're still in.
             self.asked = Some(Instant::now());
             wasm_bindgen_futures::spawn_local(async move {
-                if let Err(err) = web::site_post::<()>(&master, paths::LOGOUT, &()).await {
+                if let Err(err) = web::site_post::<()>(&hub, paths::LOGOUT, &()).await {
                     log::warn!("couldn't sign out of the website: {err}");
                 }
             });
             return;
         }
-        post(master, paths::UNLINK, &(), |answer: Result<(), _>| {
+        post(hub, paths::UNLINK, &(), |answer: Result<(), _>| {
             if let Err(err) = answer {
-                log::warn!("couldn't sign out at the master server: {err}");
+                log::warn!("couldn't sign out at the hub: {err}");
             }
         });
     }
 
     /// Get our account's certificate anew if it's getting old; or on the
-    /// master server's own site, see who's signed in there.
+    /// hub's own site, see who's signed in there.
     pub fn refresh_account(&mut self) {
         if account_due() && self.asked.is_none_or(|t| t.elapsed() >= LIST_EVERY) {
             self.asked = Some(Instant::now());
@@ -304,24 +304,24 @@ impl Online {
     }
 }
 
-/// Whether this game is on the website of the master server `master`: then
+/// Whether this game is on the website of the hub `hub`: then
 /// it's signed in as the website is.
-fn on_site(master: &str) -> bool {
+fn on_site(hub: &str) -> bool {
     #[cfg(target_arch = "wasm32")]
     {
         let here = web_sys::window().and_then(|w| w.location().origin().ok());
-        here.is_some_and(|h| h == master)
+        here.is_some_and(|h| h == hub)
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let _ = master;
+        let _ = hub;
         false
     }
 }
 
 /// Whether to ask about our account before relying on it.
 pub fn account_due() -> bool {
-    profile::with(|p| p.is_stale() || p.master().is_some_and(on_site))
+    profile::with(|p| p.is_stale() || p.hub().is_some_and(on_site))
 }
 
 /// Whether nobody can say yes to `link` any more, `waited` after we got it.
@@ -372,12 +372,12 @@ fn fetch_account(done: impl FnOnce(Result<bool, String>) + 'static) {
 fn account_request() -> Option<(Asking, &'static str, Signed)> {
     profile::with(|p| {
         let asking = p.asking()?;
-        let path = if on_site(&asking.master) {
+        let path = if on_site(&asking.hub) {
             paths::SITE_ACCOUNT
         } else {
             paths::ACCOUNT
         };
-        let signed = Signed::new(&p.identity, &asking.master, path, &());
+        let signed = Signed::new(&p.identity, &asking.hub, path, &());
         Some((asking, path, signed))
     })
 }
@@ -389,99 +389,99 @@ fn took_account(asked: &Asking, account: Option<Account>) -> bool {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn fetch_account_now() -> Result<bool, String> {
-    let (asking, path, signed) = account_request().ok_or("no master server is set")?;
-    let account = superbrick_server::http::post(&asking.master, path, &signed)?;
+    let (asking, path, signed) = account_request().ok_or("no hub is set")?;
+    let account = superbrick_server::http::post(&asking.hub, path, &signed)?;
     Ok(took_account(&asking, account))
 }
 
 #[cfg(target_arch = "wasm32")]
 pub async fn fetch_account_now() -> Result<bool, String> {
-    let (asking, path, signed) = account_request().ok_or("no master server is set")?;
-    let master = &asking.master;
+    let (asking, path, signed) = account_request().ok_or("no hub is set")?;
+    let hub = &asking.hub;
     let account = if path == paths::SITE_ACCOUNT {
-        web::site_post(master, path, &signed).await?
+        web::site_post(hub, path, &signed).await?
     } else {
-        web::post(master, path, &signed).await?
+        web::post(hub, path, &signed).await?
     };
     Ok(took_account(&asking, account))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn get<T: DeserializeOwned + 'static>(
-    master: String,
+    hub: String,
     path: &'static str,
     done: impl FnOnce(Result<T, String>) + Send + 'static,
 ) {
-    std::thread::spawn(move || done(superbrick_server::http::get(&master, path)));
+    std::thread::spawn(move || done(superbrick_server::http::get(&hub, path)));
 }
 
 /// Post `body`, signed.
 #[cfg(not(target_arch = "wasm32"))]
 fn post<T: DeserializeOwned + 'static>(
-    master: String,
+    hub: String,
     path: &'static str,
     body: &impl serde::Serialize,
     done: impl FnOnce(Result<T, String>) + Send + 'static,
 ) {
-    let signed = profile::with(|p| Signed::new(&p.identity, &master, path, body));
-    std::thread::spawn(move || done(superbrick_server::http::post(&master, path, &signed)));
+    let signed = profile::with(|p| Signed::new(&p.identity, &hub, path, body));
+    std::thread::spawn(move || done(superbrick_server::http::post(&hub, path, &signed)));
 }
 
 #[cfg(target_arch = "wasm32")]
 fn get<T: DeserializeOwned + 'static>(
-    master: String,
+    hub: String,
     path: &'static str,
     done: impl FnOnce(Result<T, String>) + 'static,
 ) {
-    wasm_bindgen_futures::spawn_local(async move { done(web::get(&master, path).await) });
+    wasm_bindgen_futures::spawn_local(async move { done(web::get(&hub, path).await) });
 }
 
 #[cfg(target_arch = "wasm32")]
 fn post<T: DeserializeOwned + 'static>(
-    master: String,
+    hub: String,
     path: &'static str,
     body: &impl serde::Serialize,
     done: impl FnOnce(Result<T, String>) + 'static,
 ) {
-    let signed = profile::with(|p| Signed::new(&p.identity, &master, path, body));
-    wasm_bindgen_futures::spawn_local(async move { done(web::post(&master, path, &signed).await) });
+    let signed = profile::with(|p| Signed::new(&p.identity, &hub, path, body));
+    wasm_bindgen_futures::spawn_local(async move { done(web::post(&hub, path, &signed).await) });
 }
 
-/// Send `report` to the master server, as whoever's signed in.
+/// Send `report` to the hub, as whoever's signed in.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn send_report(report: &Report, done: impl FnOnce(Result<(), String>) + Send + 'static) {
-    match profile::with(|p| p.master().map(str::to_string)) {
-        Some(master) => post(master, paths::REPORT, report, done),
-        None => done(Err("no master server is set".into())),
+    match profile::with(|p| p.hub().map(str::to_string)) {
+        Some(hub) => post(hub, paths::REPORT, report, done),
+        None => done(Err("no hub is set".into())),
     }
 }
 
 #[cfg(target_arch = "wasm32")]
 pub fn send_report(report: &Report, done: impl FnOnce(Result<(), String>) + 'static) {
-    let Some(master) = profile::with(|p| p.master().map(str::to_string)) else {
-        return done(Err("no master server is set".into()));
+    let Some(hub) = profile::with(|p| p.hub().map(str::to_string)) else {
+        return done(Err("no hub is set".into()));
     };
-    if !on_site(&master) {
-        return post(master, paths::REPORT, report, done);
+    if !on_site(&hub) {
+        return post(hub, paths::REPORT, report, done);
     }
     let path = paths::SITE_REPORT;
-    let signed = profile::with(|p| Signed::new(&p.identity, &master, path, report));
+    let signed = profile::with(|p| Signed::new(&p.identity, &hub, path, report));
     wasm_bindgen_futures::spawn_local(async move {
-        done(web::site_post(&master, path, &signed).await);
+        done(web::site_post(&hub, path, &signed).await);
     });
 }
 
 /// The public servers, now: the browser finds certificates there.
 #[cfg(target_arch = "wasm32")]
-pub async fn fetch_public(master: &str) -> Result<Vec<Listed>, String> {
-    web::get(master, paths::SERVERS).await
+pub async fn fetch_public(hub: &str) -> Result<Vec<Listed>, String> {
+    web::get(hub, paths::SERVERS).await
 }
 
 #[cfg(target_arch = "wasm32")]
 mod web {
     use serde::Serialize;
     use serde::de::DeserializeOwned;
-    use superbrick_common::master::Failure;
+    use superbrick_common::hub::Failure;
     use wasm_bindgen::prelude::*;
 
     #[wasm_bindgen(inline_js = r#"
@@ -517,43 +517,42 @@ export async function http_ask(url, body, cookies) {
     ) -> Result<T, String> {
         let answer = http_ask(&url, body, cookies)
             .await
-            .map_err(|_| "can't reach the master server".to_string())?;
+            .map_err(|_| "can't reach the hub".to_string())?;
         let answer = js_sys::Array::from(&answer);
         let text = answer.get(1).as_string().unwrap_or_default();
         if answer.get(0).is_truthy() {
-            return serde_json::from_str(&text)
-                .map_err(|e| format!("the master server makes no sense: {e}"));
+            return serde_json::from_str(&text).map_err(|e| format!("the hub makes no sense: {e}"));
         }
         Err(serde_json::from_str::<Failure>(&text)
-            .map_or_else(|_| "the master server is in trouble".into(), |f| f.error))
+            .map_or_else(|_| "the hub is in trouble".into(), |f| f.error))
     }
 
-    pub async fn get<T: DeserializeOwned>(master: &str, path: &str) -> Result<T, String> {
-        ask(format!("{master}{path}"), None, false).await
+    pub async fn get<T: DeserializeOwned>(hub: &str, path: &str) -> Result<T, String> {
+        ask(format!("{hub}{path}"), None, false).await
     }
 
     pub async fn post<T: DeserializeOwned>(
-        master: &str,
+        hub: &str,
         path: &str,
         body: &impl Serialize,
     ) -> Result<T, String> {
         let body = serde_json::to_string(body).expect("plain data");
-        ask(format!("{master}{path}"), Some(body), false).await
+        ask(format!("{hub}{path}"), Some(body), false).await
     }
 
     /// The same, as whoever's signed in on the website, which this game is
     /// on.
     pub async fn site_post<T: DeserializeOwned>(
-        master: &str,
+        hub: &str,
         path: &str,
         body: &impl Serialize,
     ) -> Result<T, String> {
         let body = serde_json::to_string(body).expect("plain data");
-        ask(format!("{master}{path}"), Some(body), true).await
+        ask(format!("{hub}{path}"), Some(body), true).await
     }
 }
 
-/// Open `url` (an http one, from the master server) in the browser.
+/// Open `url` (an http one, from the hub) in the browser.
 pub fn open_url(url: &str) {
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -696,14 +695,14 @@ mod tests {
         online.waiting = Instant::now().checked_sub(Duration::from_secs(607));
         assert!(matches!(online.signing_in(), SignIn::Failed(_)));
         assert!(matches!(online.signing_in(), SignIn::Failed(_)));
-        // Whatever the master server says.
+        // Whatever the hub says.
         assert!(!has_run_out(&link(u64::MAX), Duration::MAX));
     }
 
     #[test]
-    fn the_public_list_stays_when_the_master_server_is_away_for_a_moment() {
+    fn the_public_list_stays_when_the_hub_is_away_for_a_moment() {
         let mut public = Asked::<u8>::default();
-        let away = || Err("can't reach the master server".to_string());
+        let away = || Err("can't reach the hub".to_string());
         public.hear(away(), LIST_LASTS);
         assert_eq!(public.answer, Some(away()));
         public.hear(Ok(1), LIST_LASTS);
@@ -714,10 +713,10 @@ mod tests {
     }
 
     #[test]
-    fn who_is_signed_in_isnt_told_to_sign_in_when_the_master_server_is_away() {
-        let away = Some("can't reach the master server");
+    fn who_is_signed_in_isnt_told_to_sign_in_when_the_hub_is_away() {
+        let away = Some("can't reach the hub");
         let said = why_not(&AuthError::NeedsAccount, away);
-        assert!(said.contains("can't reach the master server"), "{said}");
+        assert!(said.contains("can't reach the hub"), "{said}");
         assert!(!said.contains("Account menu"));
         let other = AuthError::BadServer;
         assert_eq!(why_not(&other, away), other.to_string());

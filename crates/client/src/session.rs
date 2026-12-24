@@ -295,7 +295,7 @@ impl Session {
             cert,
         };
         use crate::net::online;
-        // Only waited for if there's no joining without: the master server
+        // Only waited for if there's no joining without: the hub
         // may be slow, or away.
         let mut renewing = None;
         if crate::net::profile::with(|p| p.has_run_out()) {
@@ -309,7 +309,7 @@ impl Session {
         let login = crate::net::profile::with(|p| net::Login {
             identity: p.identity.clone(),
             name: p.name().into(),
-            master: p.master().map(Into::into),
+            hub: p.hub().map(Into::into),
             account: p.certificate(),
         });
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -328,7 +328,7 @@ impl Session {
                 None => err,
             })?;
         crate::net::servers::remember(crate::net::servers::Saved::new(
-            &superbrick_common::master::one_line(&joined.status.name, 48),
+            &superbrick_common::hub::one_line(&joined.status.name, 48),
             url.trim_start_matches("https://"),
             Some(joined.server),
             None,

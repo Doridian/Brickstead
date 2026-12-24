@@ -1,4 +1,4 @@
-// Starts the game. In a file of its own, as the master server has browsers
+// Starts the game. In a file of its own, as the hub has browsers
 // refuse scripts written into the page.
 import init from "./pkg/superbrick_client.js";
 
@@ -9,7 +9,7 @@ function failed(why) {
   document.getElementById("doing").textContent = why;
 }
 
-// The wasm may come from elsewhere (the master server's `--cdn`). If that
+// The wasm may come from elsewhere (the hub's `--cdn`). If that
 // doesn't work, it's here too.
 async function wasm() {
   const { game, wasm } = document.documentElement.dataset;

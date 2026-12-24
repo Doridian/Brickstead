@@ -12,7 +12,7 @@ use crate::Server;
 use crate::access::is_account;
 use crate::players::Client;
 
-/// Looks up an account by name at the master server, answering later.
+/// Looks up an account by name at the hub, answering later.
 pub type Lookup = Box<dyn Fn(&str) -> Receiver<Result<Option<Player>, String>> + Send>;
 
 /// Something done to a player.
@@ -26,7 +26,7 @@ pub(crate) enum Deed {
     Disallow,
 }
 
-/// A deed waiting for the master server to say who's meant.
+/// A deed waiting for the hub to say who's meant.
 pub(crate) struct Pending {
     deed: Deed,
     name: String,
@@ -362,7 +362,7 @@ impl Server {
         }
     }
 
-    /// Do the deeds the master server has now said who they're for.
+    /// Do the deeds the hub has now said who they're for.
     pub(crate) fn finish_lookups(&mut self) {
         for p in std::mem::take(&mut self.lookups) {
             let reply = match p.answer.try_recv() {

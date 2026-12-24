@@ -34,7 +34,7 @@ fn worlds_open_to_the_local_network() {
         let login = net::Login {
             identity: Identity::generate(),
             name: name.into(),
-            master: None,
+            hub: None,
             account: None,
         };
         rt.block_on(net::connect(&target, &login))

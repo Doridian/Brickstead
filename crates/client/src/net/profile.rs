@@ -8,15 +8,17 @@ use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 use superbrick_common::auth::{self, Identity};
-use superbrick_common::master::{self, Account};
+use superbrick_common::hub::{self, Account};
 
 /// Kept as `profile.json`.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Kept {
     name: String,
-    /// The master server's address, if not the one the game comes with.
-    master: Option<String>,
+    /// The hub's address, if not the one the game comes with.
+    /// (`master` in what games up to 0.2.5 saved.)
+    #[serde(alias = "master")]
+    hub: Option<String>,
     account: Option<Account>,
 }
 
@@ -27,11 +29,11 @@ pub struct Profile {
     outs: u32,
 }
 
-/// Which account was asked for: the master server's, and by [`Profile::outs`]
+/// Which account was asked for: the hub's, and by [`Profile::outs`]
 /// since when.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Asking {
-    pub master: String,
+    pub hub: String,
     outs: u32,
 }
 
@@ -64,30 +66,30 @@ impl Profile {
         &self.kept.name
     }
 
-    /// The master server to use, if there's one.
-    pub fn master(&self) -> Option<&str> {
-        self.kept.master.as_deref().or(master::DEFAULT_URL)
+    /// The hub to use, if there's one.
+    pub fn hub(&self) -> Option<&str> {
+        self.kept.hub.as_deref().or(hub::DEFAULT_URL)
     }
 
     pub fn account(&self) -> Option<&Account> {
         self.kept.account.as_ref()
     }
 
-    /// Set the name and master server, as typed in; or why not.
-    pub fn set(&mut self, name: &str, master: &str) -> Result<(), String> {
+    /// Set the name and hub, as typed in; or why not.
+    pub fn set(&mut self, name: &str, hub: &str) -> Result<(), String> {
         let name = name.trim();
         if !auth::valid_name(name) {
             return Err(auth::AuthError::BadName.to_string());
         }
-        let master = match master.trim() {
+        let hub = match hub.trim() {
             "" => None,
-            url => Some(master::clean_url(url)?),
+            url => Some(hub::clean_url(url)?),
         };
-        let before = self.master().map(str::to_string);
+        let before = self.hub().map(str::to_string);
         self.kept.name = name.into();
-        self.kept.master = master.filter(|m| Some(m.as_str()) != master::DEFAULT_URL);
-        if self.master() != before.as_deref() {
-            // An account is one master server's.
+        self.kept.hub = hub.filter(|m| Some(m.as_str()) != hub::DEFAULT_URL);
+        if self.hub() != before.as_deref() {
+            // An account is one hub's.
             self.kept.account = None;
         }
         self.save();
@@ -98,14 +100,14 @@ impl Profile {
     /// with the answer.
     pub fn asking(&self) -> Option<Asking> {
         Some(Asking {
-            master: self.master()?.to_string(),
+            hub: self.hub()?.to_string(),
             outs: self.outs,
         })
     }
 
     /// We're signed in to `account`, or no longer to any, says the answer to
     /// `asked`. Whether that still counts: it doesn't if we use another
-    /// master server by now, or have signed out meanwhile.
+    /// hub by now, or have signed out meanwhile.
     pub fn set_account(&mut self, asked: &Asking, account: Option<Account>) -> bool {
         if self.asking().as_ref() != Some(asked) {
             return false;
@@ -124,9 +126,9 @@ impl Profile {
         self.save();
     }
 
-    /// The master server's word for our account, unless it has run out.
+    /// The hub's word for our account, unless it has run out.
     pub fn certificate(&self) -> Option<Vec<u8>> {
-        let a = self.account().filter(|a| a.expires > master::now())?;
+        let a = self.account().filter(|a| a.expires > hub::now())?;
         auth::unhex_all(&a.certificate)
     }
 
@@ -136,12 +138,12 @@ impl Profile {
     pub fn has_run_out(&self) -> bool {
         const SPARE: u64 = 10 * 60;
         self.account()
-            .is_some_and(|a| a.expires < master::now() + SPARE)
+            .is_some_and(|a| a.expires < hub::now() + SPARE)
     }
 
     /// Whether to get a new certificate: well before this one runs out.
     pub fn is_stale(&self) -> bool {
-        let soon = master::now() + auth::CERTIFICATE_SECS / 2;
+        let soon = hub::now() + auth::CERTIFICATE_SECS / 2;
         self.account().is_some_and(|a| a.expires < soon)
     }
 }
@@ -196,7 +198,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn accounts_are_one_master_servers() {
+    fn the_hub_set_in_an_older_game_is_kept() {
+        let old = r#"{"name":"Ann","master":"https://m.example","account":null}"#;
+        let kept: Kept = serde_json::from_str(old).unwrap();
+        assert_eq!(kept.hub.as_deref(), Some("https://m.example"));
+        let text = serde_json::to_string(&kept).unwrap();
+        let again: Kept = serde_json::from_str(&text).unwrap();
+        assert_eq!(again.hub, kept.hub);
+    }
+
+    #[test]
+    fn accounts_are_one_hubs() {
         let mut p = Profile {
             identity: Identity::generate(),
             kept: Kept::default(),
@@ -206,15 +218,15 @@ mod tests {
         assert!(p.set("Somebody", "http://m.example").is_err());
         p.set("Somebody", "https://m.example/").unwrap();
         let account = Account {
-            user: master::User {
+            user: hub::User {
                 id: String::new(),
                 name: "Member".into(),
             },
             certificate: "0a0b".into(),
-            expires: master::now() + 60,
+            expires: hub::now() + 60,
         };
         let other = Asking {
-            master: "https://other.example".into(),
+            hub: "https://other.example".into(),
             outs: 0,
         };
         assert!(!p.set_account(&other, Some(account.clone())));
@@ -240,12 +252,12 @@ mod tests {
         };
         p.set("Somebody", "https://m.example").unwrap();
         let account = Account {
-            user: master::User {
+            user: hub::User {
                 id: String::new(),
                 name: "Member".into(),
             },
             certificate: String::new(),
-            expires: master::now() + 60,
+            expires: hub::now() + 60,
         };
         let asked = p.asking().unwrap();
         p.sign_out();

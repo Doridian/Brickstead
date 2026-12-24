@@ -151,7 +151,7 @@ impl Access {
     }
 
     /// Note that `player` goes by their name here. A name belongs to
-    /// whoever first used it, but one with an account (the master server
+    /// whoever first used it, but one with an account (the hub
     /// sees to those) goes to the account's.
     pub fn claim_name(&mut self, player: &Player) -> Result<(), String> {
         let id = Id(player.id);

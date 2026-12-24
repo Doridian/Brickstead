@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! superbrick-server [--world DIR] [--seed 1] [--port 4433] [--name NAME]
-//!     [--public|--no-public] [--lan|--no-lan] [--master URL]
+//!     [--public|--no-public] [--lan|--no-lan] [--hub URL]
 //!     [--accounts|--offline]
 //! ```
 //!
@@ -11,7 +11,7 @@
 //! them.
 //!
 //! The server is known by its key (`server-key` in the world folder, to be
-//! kept secret). Browsers that don't find it through the master server need
+//! kept secret). Browsers that don't find it through the hub need
 //! its TLS certificate's hash instead, which is printed and kept in
 //! `cert-hash`; certificates are replaced every 10 days.
 
@@ -39,11 +39,11 @@ static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 /// Certificates last 14 days; a new one is swapped in well before that.
 /// Browsers joining after a rotation need the new hash, which is logged,
-/// written to `cert-hash` in the world folder and told the master server.
+/// written to `cert-hash` in the world folder and told the hub.
 const ROTATE_EVERY: Duration = Duration::from_secs(10 * 24 * 60 * 60);
 
 const USAGE: &str = "superbrick-server [--world DIR] [--seed 1] [--port 4433] [--name NAME] \
-    [--public|--no-public] [--lan|--no-lan] [--master URL] [--accounts|--offline]";
+    [--public|--no-public] [--lan|--no-lan] [--hub URL] [--accounts|--offline]";
 
 fn write_hash(path: &std::path::Path, hash: &str) {
     if let Err(err) = std::fs::write(path, format!("{hash}\n")) {
@@ -77,9 +77,10 @@ fn args() -> anyhow::Result<Args> {
                 let name = value()?;
                 overrides.push(Box::new(move |c| c.name = name));
             }
-            "--master" => {
+            // (`--master` up to 0.2.5.)
+            "--hub" | "--master" => {
                 let url = value()?;
-                overrides.push(Box::new(move |c| c.master = Some(url)));
+                overrides.push(Box::new(move |c| c.hub = Some(url)));
             }
             "--public" => overrides.push(Box::new(|c| c.public = true)),
             "--no-public" => overrides.push(Box::new(|c| c.public = false)),
@@ -175,9 +176,9 @@ fn main() -> anyhow::Result<()> {
     server.max_players = config.max_players.into();
 
     let accept = match config.accounts_at() {
-        Some(master) => {
-            server.lookup = Some(listing::lookup(master.to_string()));
-            listing::kept_key(&world, master).map(Accept::Accounts)
+        Some(hub) => {
+            server.lookup = Some(listing::lookup(hub.to_string()));
+            listing::kept_key(&world, hub).map(Accept::Accounts)
         }
         None => Some(Accept::Keys),
     };
@@ -255,7 +256,7 @@ fn main() -> anyhow::Result<()> {
         config.port
     );
     match config.accounts_at() {
-        Some(master) => log::info!("players need an account at {master}"),
+        Some(hub) => log::info!("players need an account at {hub}"),
         None => log::info!("players don't need an account: they're known by their keys"),
     }
     log::info!("server key {}", auth::hex(&key));

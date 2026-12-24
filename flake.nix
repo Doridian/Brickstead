@@ -86,19 +86,19 @@
         in
         rec {
           # (Named in full, as FoxDen/core adds these to its own packages.)
-          # A world to join, and the master server (accounts and the public
+          # A world to join, and the hub (accounts and the public
           # list).
           superbrick-server = released-server "superbrick-server";
-          superbrick-master = released-server "superbrick-master";
-          # The game for browsers, for the master server's `--game`. It uses
-          # the master server at `master`.
+          superbrick-hub = released-server "superbrick-hub";
+          # The game for browsers, for the hub's `--game`. It uses
+          # the hub at `hub`.
           superbrick-web =
             if release != null then
               released "superbrick-web" "superbrick-web-${version}.tar.xz"
             else
               superbrick-web-source;
           superbrick-web-source = pkgs.lib.makeOverridable (
-            { master }:
+            { hub }:
             pkgs.stdenv.mkDerivation {
               pname = "superbrick-web";
               inherit version;
@@ -114,7 +114,7 @@
                 wasm-bindgen-cli
               ];
               env = {
-                SUPERBRICK_MASTER = master;
+                SUPERBRICK_HUB = hub;
                 CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_LINKER = "lld";
                 # Building the standard library anew isn't for stable Rust,
                 # unless told so.
@@ -154,7 +154,7 @@
               '';
               inherit meta;
             }
-          ) { master = "https://bricks.doridian.net"; };
+          ) { hub = "https://bricks.doridian.net"; };
           # The game (client with its server built in), native.
           default = superbrick;
           superbrick = pkgs.rustPlatform.buildRustPackage {
@@ -167,7 +167,7 @@
               "superbrick-client"
             ];
             # cpal (sound) links ALSA, gilrs (gamepads) libudev; saves are
-            # compressed with zstd; HTTPS (to the master server) uses AWS-LC,
+            # compressed with zstd; HTTPS (to the hub) uses AWS-LC,
             # which nixpkgs has Rust packages take from the system.
             nativeBuildInputs = with pkgs; [
               pkg-config

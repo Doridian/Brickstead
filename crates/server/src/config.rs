@@ -5,7 +5,7 @@ use std::path::Path;
 
 use anyhow::{Context, ensure};
 use serde::Deserialize;
-use superbrick_common::master::{self, one_line};
+use superbrick_common::hub::{self, one_line};
 use superbrick_common::rules::Rules;
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -17,12 +17,14 @@ pub struct Config {
     pub max_players: u16,
     /// Announced on the local network.
     pub lan: bool,
-    /// Listed by the master server.
+    /// Listed by the hub.
     pub public: bool,
     /// `host:port` others reach it at, if not simply where it is.
     pub address: Option<String>,
-    pub master: Option<String>,
-    /// Only players with an account at the master server get in; unless
+    /// (`master` in settings written for servers up to 0.2.5.)
+    #[serde(alias = "master")]
+    pub hub: Option<String>,
+    /// Only players with an account at the hub get in; unless
     /// said, so if there is one.
     pub accounts: Option<bool>,
     /// The world's rules to hold to, by name, whatever it was made with.
@@ -39,7 +41,7 @@ impl Default for Config {
             lan: true,
             public: false,
             address: None,
-            master: master::DEFAULT_URL.map(str::to_string),
+            hub: hub::DEFAULT_URL.map(str::to_string),
             accounts: None,
             rules: toml::Table::new(),
         }
@@ -57,21 +59,21 @@ max_players = 16
 # itself.
 lan = true
 
-# List the server for everyone on the master server. It has to be reachable
+# List the server for everyone on the hub. It has to be reachable
 # from outside: forward the port (UDP) if it's behind a router.
 public = false
 
 # Where others reach it, if that isn't simply where it is.
 # address = "bricks.example.org:4433"
 
-# The master server, which keeps accounts and the public list.
-# master = "https://master.example.org"
+# The hub, which keeps accounts and the public list.
+# hub = "https://hub.example.org"
 
 # Whether players need an account there: if so, everyone's name is theirs
 # alone, and bans stick. If not, players are known by a key their game
 # makes, which nobody else can use either; but anyone can make another one,
 # so to keep people out use the allowlist (/allowlist on). Without this
-# line: only if a master server is set.
+# line: only if a hub is set.
 # accounts = false
 
 # The world's rules, set each time the server starts; those not given stay
@@ -111,16 +113,16 @@ impl Config {
         self.name = one_line(&self.name, NAME_MAX);
         self.description = one_line(&self.description, DESCRIPTION_MAX);
         ensure!(!self.name.is_empty(), "the server needs a name");
-        if let Some(url) = &self.master {
-            self.master = Some(master::clean_url(url).map_err(anyhow::Error::msg)?);
+        if let Some(url) = &self.hub {
+            self.hub = Some(hub::clean_url(url).map_err(anyhow::Error::msg)?);
         }
         ensure!(
-            self.master.is_some() || !self.public,
-            "a public server needs a master server to be listed by"
+            self.hub.is_some() || !self.public,
+            "a public server needs a hub to be listed by"
         );
         ensure!(
-            self.master.is_some() || self.accounts != Some(true),
-            "accounts need a master server"
+            self.hub.is_some() || self.accounts != Some(true),
+            "accounts need a hub"
         );
         Ok(self)
     }
@@ -138,9 +140,9 @@ impl Config {
         Ok(rules)
     }
 
-    /// The master server whose accounts players need, if they do.
+    /// The hub whose accounts players need, if they do.
     pub fn accounts_at(&self) -> Option<&str> {
-        self.master
+        self.hub
             .as_deref()
             .filter(|_| self.accounts.unwrap_or(true))
     }
@@ -172,7 +174,7 @@ mod tests {
     #[test]
     fn settings_that_cant_work_are_refused() {
         let base = Config {
-            master: None,
+            hub: None,
             ..Default::default()
         };
         assert_eq!(base.clone().checked().unwrap().accounts_at(), None);
@@ -187,7 +189,7 @@ mod tests {
         };
         assert!(accounts.checked().is_err());
         let with = Config {
-            master: Some("https://M.example/".into()),
+            hub: Some("https://M.example/".into()),
             ..base.clone()
         };
         let with = with.checked().unwrap();
@@ -198,9 +200,15 @@ mod tests {
         };
         assert_eq!(offline.accounts_at(), None);
         let plain = Config {
-            master: Some("http://m.example".into()),
+            hub: Some("http://m.example".into()),
             ..base
         };
         assert!(plain.checked().is_err());
+    }
+
+    #[test]
+    fn settings_for_an_older_server_still_say_its_hub() {
+        let config: Config = toml::from_str("master = \"https://m.example\"").unwrap();
+        assert_eq!(config.hub.as_deref(), Some("https://m.example"));
     }
 }

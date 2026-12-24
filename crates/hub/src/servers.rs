@@ -7,7 +7,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
 
 use superbrick_common::auth::Key;
-use superbrick_common::master::{Heartbeat, LISTED_SECS, Listed, Listing, one_line};
+use superbrick_common::hub::{Heartbeat, LISTED_SECS, Listed, Listing, one_line};
 use superbrick_server::config::{DESCRIPTION_MAX, NAME_MAX};
 use superbrick_server::net::{self, Target};
 

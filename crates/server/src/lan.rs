@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use anyhow::Context;
 use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
 use superbrick_common::auth::{self, Key};
-use superbrick_common::master::one_line;
+use superbrick_common::hub::one_line;
 
 const SERVICE: &str = "_superbrick._udp.local.";
 

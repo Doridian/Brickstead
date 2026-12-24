@@ -45,7 +45,7 @@ fn main() -> anyhow::Result<()> {
         let login = Login {
             identity: Identity::generate(),
             name: format!("Bot_{n}"),
-            master: None,
+            hub: None,
             account: None,
         };
         let joined = rt.block_on(net::connect(&target, &login))?;

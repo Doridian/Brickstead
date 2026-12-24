@@ -10,7 +10,7 @@ What it is and how to run it is in [README.md](README.md); why it's built as it 
 | `worldgen` | The generator, biomes, weather, swell and waves: all that follows from the seed | `common` |
 | `server` | The one that decides: physics, networks, animals, saving, the network | `common`, `worldgen` |
 | `client` | The game: input, meshing, drawing, sound, menus, native and in the browser | all of these |
-| `master` | Accounts, the server list and the website | `common` |
+| `hub` | Accounts, the server list and the website | `common` |
 
 What both sides must agree on goes in `common` or `worldgen`, once. What only one side needs stays there.
 

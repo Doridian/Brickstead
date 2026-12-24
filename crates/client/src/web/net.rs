@@ -95,9 +95,9 @@ async fn look_up(
     key: Option<Key>,
     cert: Option<CertHash>,
 ) -> Result<(String, CertHash), String> {
-    let master = crate::net::profile::with(|p| p.master().map(str::to_string));
-    if let (Some(master), Some(key)) = (master, key)
-        && let Ok(list) = crate::net::online::fetch_public(&master).await
+    let hub = crate::net::profile::with(|p| p.hub().map(str::to_string));
+    if let (Some(hub), Some(key)) = (hub, key)
+        && let Ok(list) = crate::net::online::fetch_public(&hub).await
         && let Some((address, Some(cert))) = crate::net::online::whereabouts(&key, &[], &list)
     {
         return Ok((crate::worlds::server_url(&address), cert));
@@ -217,7 +217,7 @@ async fn pump(
         Ok((server, status)) => {
             let address = url.trim_start_matches("https://");
             crate::net::servers::remember(crate::net::servers::Saved::new(
-                &superbrick_common::master::one_line(&status.name, 48),
+                &superbrick_common::hub::one_line(&status.name, 48),
                 address,
                 Some(server),
                 Some(cert),
@@ -279,7 +279,7 @@ async fn join(
         .check(&hello, key.as_ref())
         .map_err(|e| e.to_string())?;
     let proof = crate::net::profile::with(|p| {
-        let account = status.account_to_show(p.master(), p.certificate())?;
+        let account = status.account_to_show(p.hub(), p.certificate())?;
         Ok::<_, auth::AuthError>(knock.prove(&hello, &p.identity, p.name(), account))
     })
     .map_err(|e| crate::net::online::why_not(&e, renewing))?;

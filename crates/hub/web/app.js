@@ -1,4 +1,4 @@
-// The master server's website: making an account, signing in to it, and
+// The hub's website: making an account, signing in to it, and
 // letting games in. Everything shown comes in as text, never as HTML.
 
 const $ = (id) => document.getElementById(id);

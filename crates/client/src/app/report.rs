@@ -1,6 +1,6 @@
 //! `/report <text>`: what the player says is wrong, with what they're looking
 //! at, where they are and in which world, so whoever looks into it can go and
-//! see. Signed in to an account, it's sent to the master server; and natively
+//! see. Signed in to an account, it's sent to the hub; and natively
 //! it's saved, in a folder of its own under `reports/` (or
 //! `$SUPERBRICK_REPORTS`): `report.md` and `shot.png` (the next frame drawn).
 
@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use superbrick_common::master::{self, Report, civil};
+use superbrick_common::hub::{self, Report, civil};
 
 use super::App;
 use crate::net::{online, profile};
@@ -153,7 +153,7 @@ impl App {
                 .map_or("as the world has it".into(), |w| format!("{w:?} (set)")),
             walking: self.fly.walking,
         };
-        let secs = master::now();
+        let secs = hub::now();
         let sent = body(text, &facts, secs);
         let said = self.report_said.clone();
         let Some(renderer) = self.renderer.as_mut() else {

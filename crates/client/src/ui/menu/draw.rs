@@ -436,7 +436,7 @@ impl Menu {
         page.title("Singleplayer", 2.0);
         let list = self.worlds.list();
         self.scroll = self.scroll.min(list.len().saturating_sub(ROWS));
-        let now = superbrick_common::master::now();
+        let now = superbrick_common::hub::now();
         let rows: Vec<Entry> = list
             .iter()
             .map(|w| {
@@ -476,12 +476,12 @@ impl Menu {
         };
         page.title(heading, 2.0);
         self.scroll = (self.scroll).min(self.rows.len().saturating_sub(SERVER_ROWS));
-        let has_master = profile::with(|p| p.master().is_some());
+        let has_hub = profile::with(|p| p.hub().is_some());
         let empty = match (public, self.online.public()) {
             (false, _) => "None yet: add one to get started",
-            (true, _) if !has_master => "No master server: see Account",
+            (true, _) if !has_hub => "No hub: see Account",
             (true, None) => "...",
-            (true, Some(Err(_))) => "Can't reach the master server",
+            (true, Some(Err(_))) => "Can't reach the hub",
             (true, Some(Ok(_))) => "Nobody has a public server up",
         };
         let rows: Vec<Entry> = (self.rows.iter())
@@ -527,7 +527,7 @@ impl Menu {
                 PLAIN,
             ),
             _ => {
-                page.paragraph("Asking the master server...", PLAIN);
+                page.paragraph("Asking the hub...", PLAIN);
                 buttons.clear();
             }
         }

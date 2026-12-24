@@ -1,6 +1,6 @@
-//! The master server's requests: the website's, with a cookie and passkeys;
+//! The hub's requests: the website's, with a cookie and passkeys;
 //! and those of the game and dedicated servers, signed with their keys
-//! (`superbrick_common::master`).
+//! (`superbrick_common::hub`).
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -14,7 +14,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use superbrick_common::auth::{self, CERTIFICATE_SECS, Certificate, Identity, Key, Player};
-use superbrick_common::master::{
+use superbrick_common::hub::{
     self, Account, Failure, Heartbeat, HeartbeatReply, Info, Link, LinkStart, Listed, Report,
     Signed, one_line, paths,
 };
@@ -218,7 +218,7 @@ impl App {
     /// Who's signed in on the website.
     fn user(&self, headers: &HeaderMap) -> Result<db::User, Oops> {
         self.token(headers)
-            .map(|t| self.db().session(t, master::now()))
+            .map(|t| self.db().session(t, hub::now()))
             .transpose()?
             .flatten()
             .ok_or(Oops(StatusCode::UNAUTHORIZED, NOT_SIGNED_IN.into()))
@@ -226,7 +226,7 @@ impl App {
 
     /// Sign `user` in: the answer that does.
     fn sign_in(&self, user: &PlayerId) -> Result<Response, Oops> {
-        let token = self.db().new_session(user, master::now())?;
+        let token = self.db().new_session(user, hub::now())?;
         let cookie = self.cookie(&token, db::SESSION_SECS);
         Ok(([(header::SET_COOKIE, cookie)], Json(())).into_response())
     }
@@ -260,7 +260,7 @@ impl App {
             .find(|k| k.cred_id() == result.cred_id())
             .ok_or(bad("that passkey is no longer yours"))?;
         passkey.update_credential(&result);
-        db.passkey_used(&passkey, master::now())?;
+        db.passkey_used(&passkey, hub::now())?;
         Ok(())
     }
 
@@ -390,7 +390,7 @@ pub fn router(app: Arc<App>) -> Router {
         get(move || async move { ([(header::CONTENT_TYPE, kind)], text) })
     };
     // (Base64 is a third longer, and the text's quoted twice.)
-    let pictures = DefaultBodyLimit::max(master::REPORT_SHOT * 4 / 3 + 8 * master::REPORT_TEXT);
+    let pictures = DefaultBodyLimit::max(hub::REPORT_SHOT * 4 / 3 + 8 * hub::REPORT_TEXT);
     Router::new()
         .route(
             ACCOUNT_PAGE,
@@ -506,12 +506,12 @@ async fn register_start(
                 "new accounts need an invite for now".into(),
             ));
         };
-        if !app.db().invited(&code, master::now())? {
+        if !app.db().invited(&code, hub::now())? {
             return Err(db::NOT_INVITED.into());
         }
         Some(code)
     };
-    if !app.db().name_free(&name, master::now())? {
+    if !app.db().name_free(&name, hub::now())? {
         return Err(db::TAKEN.into());
     }
     let id = auth::new_account_id();
@@ -544,7 +544,7 @@ async fn register_finish(
         .webauthn
         .finish_passkey_registration(&done.credential, &state)?;
     app.db()
-        .register(&id, &name, &passkey, invite.as_deref(), master::now())?;
+        .register(&id, &name, &passkey, invite.as_deref(), hub::now())?;
     log::info!("{name} ({}) registered", auth::uuid(&id));
     app.sign_in(&id)
 }
@@ -649,7 +649,7 @@ async fn rename(
     if !auth::valid_name(&name) {
         return Err(bad(BAD_NAME));
     }
-    app.db().rename(&user, &name, master::now())?;
+    app.db().rename(&user, &name, hub::now())?;
     log::info!("{} is now {name} ({})", user.name, auth::uuid(&user.id));
     Ok(Json(()))
 }
@@ -679,7 +679,7 @@ async fn delete_finish(
         _ => return Err(bad("that isn't what was started")),
     };
     app.passkey_used(&who.id, &done.credential, &state)?;
-    app.db().delete_user(&who.id, master::now())?;
+    app.db().delete_user(&who.id, hub::now())?;
     // (Whatever else was under way finds no account.)
     let mut all = app.ceremonies.lock().expect("not poisoned");
     all.forget(|c| c.is_of(&who.id));
@@ -723,7 +723,7 @@ async fn passkey_finish(
             let passkey = app
                 .webauthn
                 .finish_passkey_registration(&done.credential, &state)?;
-            app.db().add_passkey(&user, &passkey, master::now())?;
+            app.db().add_passkey(&user, &passkey, hub::now())?;
             Ok(Json(()))
         }
         _ => Err(bad("that isn't what was started")),
@@ -797,7 +797,7 @@ async fn link_approve(
     let mut links = app.links.lock().expect("not poisoned");
     let wanted = links.get(&code).ok_or(bad(NO_LINK))?;
     app.db()
-        .add_device(&user.id, &wanted.key, &wanted.label, master::now())?;
+        .add_device(&user.id, &wanted.key, &wanted.label, hub::now())?;
     let wanted = links.take(&code).ok_or(bad(NO_LINK))?;
     log::info!("{} signed in {:?}", user.name, wanted.label);
     Ok(Json(()))
@@ -844,7 +844,7 @@ async fn link_start(State(app): Shared, Json(signed): Json<Signed>) -> Answer<Li
 
 async fn account(State(app): Shared, Json(signed): Json<Signed>) -> Answer<Option<Account>> {
     let () = app.open(&signed, paths::ACCOUNT)?;
-    let user = app.db().device_user(&signed.key, master::now())?;
+    let user = app.db().device_user(&signed.key, hub::now())?;
     Ok(Json(user.map(|u| vouch(&app, &u, signed.key))))
 }
 
@@ -871,7 +871,7 @@ fn vouch(app: &App, user: &db::User, device: Key) -> Account {
             name: user.name.clone(),
         },
         device,
-        expires: master::now() + CERTIFICATE_SECS,
+        expires: hub::now() + CERTIFICATE_SECS,
     };
     Account {
         user: public(user),
@@ -882,7 +882,7 @@ fn vouch(app: &App, user: &db::User, device: Key) -> Account {
 
 async fn report(State(app): Shared, Json(signed): Json<Signed>) -> Answer<()> {
     let report = app.open(&signed, paths::REPORT)?;
-    let user = app.db().device_user(&signed.key, master::now())?;
+    let user = app.db().device_user(&signed.key, hub::now())?;
     keep_report(app, user, report).await
 }
 
@@ -900,7 +900,7 @@ async fn site_report(
 async fn keep_report(app: Arc<App>, user: Option<db::User>, report: Report) -> Answer<()> {
     let user = user.ok_or(Oops(StatusCode::UNAUTHORIZED, NOT_SIGNED_IN.into()))?;
     let kept = tokio::task::spawn_blocking(move || {
-        reports::keep(&app.settings.reports, &user, &report, master::now())
+        reports::keep(&app.settings.reports, &user, &report, hub::now())
     });
     let broken = |why: String| {
         log::error!("keeping a report: {why}");
@@ -932,14 +932,14 @@ async fn unlink(State(app): Shared, Json(signed): Json<Signed>) -> Answer<()> {
     Ok(Json(()))
 }
 
-fn public(user: &db::User) -> master::User {
-    master::User {
+fn public(user: &db::User) -> hub::User {
+    hub::User {
         id: auth::uuid(&user.id),
         name: user.name.clone(),
     }
 }
 
-async fn user(State(app): Shared, Path(name): Path<String>) -> Answer<Option<master::User>> {
+async fn user(State(app): Shared, Path(name): Path<String>) -> Answer<Option<hub::User>> {
     Ok(Json(app.db().user_named(&name)?.as_ref().map(public)))
 }
 

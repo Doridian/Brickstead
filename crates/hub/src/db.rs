@@ -1,4 +1,4 @@
-//! What the master server keeps, in SQLite: accounts, their passkeys, who's
+//! What the hub keeps, in SQLite: accounts, their passkeys, who's
 //! signed in on the website, and the devices (keys) signed in to play.
 
 use std::path::Path;
@@ -615,9 +615,9 @@ mod tests {
         }
     }
 
-    /// The database as masters up to 0.2.4 made it.
+    /// The database as hubs up to 0.2.4 made it.
     #[test]
-    fn an_older_masters_accounts_can_be_deleted() {
+    fn an_older_hubs_accounts_can_be_deleted() {
         let old = Connection::open_in_memory().unwrap();
         let (before, _) = SCHEMA
             .split_once("CREATE TABLE IF NOT EXISTS gone_names")

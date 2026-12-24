@@ -1,7 +1,7 @@
 //! The servers listed: those we know and those near by, or the public ones.
 
 use superbrick_common::auth::{self, CertHash, Key as ServerKey};
-use superbrick_common::master::Listed;
+use superbrick_common::hub::Listed;
 
 use super::Menu;
 use crate::net::online::{self, Health};

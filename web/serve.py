@@ -15,7 +15,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         super().end_headers()
 
     def translate_path(self, path):
-        # As the master server has it: pages go without their .html.
+        # As the hub has it: pages go without their .html.
         if path.startswith("/sounds/"):
             return os.path.join(SOUNDS, os.path.basename(path))
         path = super().translate_path(path)

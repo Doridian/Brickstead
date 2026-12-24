@@ -1,4 +1,4 @@
-//! Who's who (§7.4): players, servers and the master server are each an
+//! Who's who (§7.4): players, servers and the hub are each an
 //! Ed25519 key, and prove it by signing.
 //!
 //! Joining a server starts with a handshake, before any game message:
@@ -10,7 +10,7 @@
 //!    checks that, against the key it knows the server by if it does. (This
 //!    much is also how a server is asked how it's doing.)
 //! 3. The client sends a [`Proof`]: its key and name, and a certificate from
-//!    the master server if it has an account, signed together with
+//!    the hub if it has an account, signed together with
 //!    everything before.
 //! 4. The server says yes or no ([`Verdict`]).
 //!
@@ -46,7 +46,7 @@ pub const MAX_HANDSHAKE: usize = 4096;
 
 /// How long an account certificate lasts, in seconds. Until it runs out
 /// its device can join servers even if it was signed out meanwhile, or the
-/// master server is away.
+/// hub is away.
 pub const CERTIFICATE_SECS: u64 = 24 * 60 * 60;
 
 pub fn prelude() -> [u8; PRELUDE] {
@@ -87,8 +87,8 @@ pub enum AuthError {
     BadName,
     #[error("this server needs an account: sign in from the Account menu")]
     NeedsAccount,
-    #[error("this server takes accounts from {0}, which isn't your master server")]
-    OtherMaster(String),
+    #[error("this server takes accounts from {0}, which isn't your hub")]
+    OtherHub(String),
     #[error("your account couldn't be confirmed: sign in again from the Account menu")]
     BadAccount,
     #[error("your sign-in has run out: check that the clock is right, or sign in again")]
@@ -103,7 +103,7 @@ pub fn random<const N: usize>() -> [u8; N] {
     out
 }
 
-/// A key pair: what a player, server or master server is known by.
+/// A key pair: what a player, server or hub is known by.
 #[derive(Clone)]
 pub struct Identity(SigningKey);
 
@@ -289,7 +289,7 @@ pub struct ServerStatus {
     pub description: String,
     pub players: u16,
     pub max_players: u16,
-    /// The master server whose accounts it takes, if it only lets players
+    /// The hub whose accounts it takes, if it only lets players
     /// with one in.
     pub accounts: Option<String>,
     /// Its rules, as `Rules::told` says them.
@@ -297,17 +297,17 @@ pub struct ServerStatus {
 }
 
 impl ServerStatus {
-    /// What of our account, `account` at the master server `master`, to
+    /// What of our account, `account` at the hub `hub`, to
     /// show this server: nothing if it doesn't ask.
     pub fn account_to_show(
         &self,
-        master: Option<&str>,
+        hub: Option<&str>,
         account: Option<Vec<u8>>,
     ) -> Result<Option<Vec<u8>>, AuthError> {
         match &self.accounts {
             None => Ok(None),
-            Some(theirs) if master.is_some_and(|m| m != theirs) => {
-                Err(AuthError::OtherMaster(theirs.clone()))
+            Some(theirs) if hub.is_some_and(|m| m != theirs) => {
+                Err(AuthError::OtherHub(theirs.clone()))
             }
             Some(_) => account.map(Some).ok_or(AuthError::NeedsAccount),
         }
@@ -338,7 +338,7 @@ pub struct Proof {
     pub key: Key,
     /// What to call them; an account's name goes before it.
     pub name: String,
-    /// The master server's word for the account the key belongs to
+    /// The hub's word for the account the key belongs to
     /// ([`Certificate`]), if it does.
     pub account: Option<Vec<u8>>,
     pub sig: Sig,
@@ -363,7 +363,7 @@ pub struct Player {
 pub enum Accept {
     /// Anyone, known by their key.
     Keys,
-    /// Those with an account at the master server with this key.
+    /// Those with an account at the hub with this key.
     Accounts(Key),
 }
 
@@ -472,9 +472,9 @@ impl Knock {
                     name: proof.name.clone(),
                 })
             }
-            Accept::Accounts(master) => {
+            Accept::Accounts(hub) => {
                 let account = proof.account.as_ref().ok_or(AuthError::NeedsAccount)?;
-                let c = Certificate::check(account, master)?;
+                let c = Certificate::check(account, hub)?;
                 if c.device != proof.key {
                     return Err(AuthError::BadAccount);
                 }
@@ -487,7 +487,7 @@ impl Knock {
     }
 }
 
-/// The master server's word that the device with key `device` is
+/// The hub's word that the device with key `device` is
 /// `player`'s, until `expires` (seconds since 1970). It's no secret: only
 /// the device can use it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -501,24 +501,24 @@ const ACCOUNT: &str = "superbrick account";
 
 impl Certificate {
     /// Signed bytes: the signature, then the id, device and expiry, then
-    /// the name. Laid out by hand, as master servers outlast game versions.
-    pub fn issue(&self, master: &Identity) -> Vec<u8> {
+    /// the name. Laid out by hand, as hubs outlast game versions.
+    pub fn issue(&self, hub: &Identity) -> Vec<u8> {
         let mut body = Vec::new();
         body.extend(self.player.id);
         body.extend(self.device);
         body.extend(self.expires.to_le_bytes());
         body.extend(self.player.name.as_bytes());
-        let mut out = master.sign(ACCOUNT, &[&body]).to_vec();
+        let mut out = hub.sign(ACCOUNT, &[&body]).to_vec();
         out.extend(body);
         out
     }
 
-    /// Read a certificate and check that `master` signed it. (Not whether
+    /// Read a certificate and check that `hub` signed it. (Not whether
     /// it has run out.)
-    pub fn check(bytes: &[u8], master: &Key) -> Result<Self, AuthError> {
+    pub fn check(bytes: &[u8], hub: &Key) -> Result<Self, AuthError> {
         let bad = AuthError::BadAccount;
         let (sig, body) = bytes.split_first_chunk::<64>().ok_or(bad.clone())?;
-        if !verify(master, ACCOUNT, &[body], sig) {
+        if !verify(hub, ACCOUNT, &[body], sig) {
             return Err(bad);
         }
         let (id, rest) = body.split_first_chunk::<16>().ok_or(bad.clone())?;
@@ -647,13 +647,13 @@ mod tests {
     }
 
     #[test]
-    fn accounts_need_the_masters_word_for_this_very_device() {
-        let (master, device, other) = (
+    fn accounts_need_the_hubs_word_for_this_very_device() {
+        let (hub, device, other) = (
             Identity::generate(),
             Identity::generate(),
             Identity::generate(),
         );
-        let accept = Accept::Accounts(master.public());
+        let accept = Accept::Accounts(hub.public());
         let c = Certificate {
             player: Player {
                 id: new_account_id(),
@@ -662,8 +662,8 @@ mod tests {
             device: device.public(),
             expires: 2000,
         };
-        let good = c.issue(&master);
-        assert_eq!(Certificate::check(&good, &master.public()), Ok(c.clone()));
+        let good = c.issue(&hub);
+        assert_eq!(Certificate::check(&good, &hub.public()), Ok(c.clone()));
         // The account's name, whatever was asked for.
         assert_eq!(
             joined(&accept, &device, Some(good.clone())),
@@ -683,14 +683,14 @@ mod tests {
             ..c.clone()
         };
         assert_eq!(
-            joined(&accept, &device, Some(old.issue(&master))),
+            joined(&accept, &device, Some(old.issue(&hub))),
             Err(AuthError::Expired)
         );
         for i in 0..good.len() {
             let mut bent = good.clone();
             bent[i] ^= 1;
-            assert!(Certificate::check(&bent, &master.public()).is_err());
-            assert!(Certificate::check(&good[..i], &master.public()).is_err());
+            assert!(Certificate::check(&bent, &hub.public()).is_err());
+            assert!(Certificate::check(&good[..i], &hub.public()).is_err());
         }
     }
 
@@ -704,7 +704,7 @@ mod tests {
         assert_eq!(s.account_to_show(None, None), Err(AuthError::NeedsAccount));
         assert_eq!(
             s.account_to_show(Some("b"), mine),
-            Err(AuthError::OtherMaster("a".into()))
+            Err(AuthError::OtherHub("a".into()))
         );
     }
 

@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # Build all that a release has, on x86-64 Linux, for .forgejo/workflows/release.yml:
-#   nix develop .#release -c tools/release/build.sh [MASTER]
+#   nix develop .#release -c tools/release/build.sh [HUB]
 # leaves in target/release-files the browser build, the game for Windows, macOS
 # and Linux, the servers, and release.json, which tells flake.nix what they are.
-# The game uses the master server at MASTER.
+# The game uses the hub at HUB.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 here=tools/release
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 url="https://git.foxden.network/FoxDen/SuperBrick/releases/download/v$version"
-export SUPERBRICK_MASTER="${1:-https://bricks.doridian.net}" SUPERBRICK_RELEASE="$version"
+export SUPERBRICK_HUB="${1:-https://bricks.doridian.net}" SUPERBRICK_RELEASE="$version"
 export CARGO_PROFILE_RELEASE_STRIP=symbols
 target="${CARGO_TARGET_DIR:-$PWD/target}"
 out="$PWD/target/release-files" work="$PWD/target/release-work"
@@ -33,7 +33,7 @@ find "$work/web" -type f ! -name '*.webp' ! -name '*.ogg' -size +1k -exec brotli
 pack "$work/web" "$out/superbrick-web-$version.tar.xz"
 
 echo "== servers"
-for name in superbrick-server superbrick-master; do
+for name in superbrick-server superbrick-hub; do
   cargo zigbuild --release --locked -p "$name" --target x86_64-unknown-linux-musl
   mkdir -p "$work/$name/bin"
   cp "$target/x86_64-unknown-linux-musl/release/$name" "$work/$name/bin/"

@@ -389,7 +389,7 @@ async fn meet(
     let accept = door.accept.read().expect("not poisoned").clone();
     let admitted = match accept {
         Some(accept) => knock
-            .admit(&hello, &proof, &accept, superbrick_common::master::now())
+            .admit(&hello, &proof, &accept, superbrick_common::hub::now())
             .map_err(|err| err.to_string()),
         None => Err("the server can't confirm accounts yet: try again in a minute".into()),
     };
@@ -437,8 +437,8 @@ pub struct Target {
 pub struct Login {
     pub identity: auth::Identity,
     pub name: String,
-    /// The master server they use, and its certificate for their account.
-    pub master: Option<String>,
+    /// The hub they use, and its certificate for their account.
+    pub hub: Option<String>,
     pub account: Option<Vec<u8>>,
 }
 
@@ -544,7 +544,7 @@ pub async fn connect(target: &Target, login: &Login) -> anyhow::Result<Joined> {
         hello,
         status,
     } = reach(target).await?;
-    let account = status.account_to_show(login.master.as_deref(), login.account.clone())?;
+    let account = status.account_to_show(login.hub.as_deref(), login.account.clone())?;
     let proof = knock.prove(&hello, &login.identity, &login.name, account);
     say(&mut send, &proof).await?;
     match hear::<Verdict>(&mut recv).await? {
@@ -617,7 +617,7 @@ mod tests {
         Login {
             identity: auth::Identity::generate(),
             name: name.into(),
-            master: None,
+            hub: None,
             account: None,
         }
     }
@@ -940,8 +940,8 @@ mod tests {
 
     #[test]
     fn servers_with_accounts_want_one() {
-        let master = auth::Identity::generate();
-        let mut h = host(Some(Accept::Accounts(master.public())));
+        let hub = auth::Identity::generate();
+        let mut h = host(Some(Accept::Accounts(hub.public())));
         h.door.status.write().unwrap().accounts = Some("https://m.example".into());
         let mut member = login("Whatever");
         let err = h.join(h.target(), &member).err().unwrap().to_string();
@@ -953,9 +953,9 @@ mod tests {
                 name: "Member".into(),
             },
             device: member.identity.public(),
-            expires: superbrick_common::master::now() + 60,
+            expires: superbrick_common::hub::now() + 60,
         };
-        member.account = Some(c.issue(&master));
+        member.account = Some(c.issue(&hub));
         let joined = h.join(h.target(), &member).unwrap();
         joined.end.send(hello()).unwrap();
         assert!(h.until(
@@ -968,7 +968,7 @@ mod tests {
             ..login("Member")
         };
         assert!(h.join(h.target(), &thief).is_err());
-        // With the master server's key not known, nobody gets in.
+        // With the hub's key not known, nobody gets in.
         *h.door.accept.write().unwrap() = None;
         assert!(h.join(h.target(), &member).is_err());
     }

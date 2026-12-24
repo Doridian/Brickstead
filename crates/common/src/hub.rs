@@ -1,4 +1,4 @@
-//! What's said to the master server (§7.5): JSON over HTTPS, shared by it,
+//! What's said to the hub (§7.5): JSON over HTTPS, shared by it,
 //! the game and dedicated servers. Requests made by a key rather than from
 //! the website are [`Signed`].
 
@@ -7,15 +7,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::auth::{self, Identity, Key};
 
-/// The master server used unless told otherwise: set by whoever builds the
-/// game (`SUPERBRICK_MASTER`), if there is one.
-pub const DEFAULT_URL: Option<&str> = option_env!("SUPERBRICK_MASTER");
+/// The hub used unless told otherwise: set by whoever builds the
+/// game (`SUPERBRICK_HUB`), if there is one.
+pub const DEFAULT_URL: Option<&str> = option_env!("SUPERBRICK_HUB");
 
-/// How far apart the clocks of whoever signs and the master server may
+/// How far apart the clocks of whoever signs and the hub may
 /// be, in seconds.
 pub const CLOCK_SLACK: u64 = 5 * 60;
 
-/// How often a public server tells the master server it's there, in
+/// How often a public server tells the hub it's there, in
 /// seconds, and how long after the last time it's still listed.
 pub const HEARTBEAT_SECS: u64 = 60;
 pub const LISTED_SECS: u64 = 150;
@@ -29,7 +29,7 @@ pub mod paths {
     /// `Signed<()>`: the certificate for this device's account, answered
     /// with an [`Account`](super::Account).
     pub const ACCOUNT: &str = "/api/account";
-    /// The same, but for the game on the master server's own website: for
+    /// The same, but for the game on the hub's own website: for
     /// the account signed in there, going by its cookie.
     pub const SITE_ACCOUNT: &str = "/api/me/game";
     /// Sign out of the website.
@@ -43,7 +43,7 @@ pub mod paths {
     /// `Signed<Report>`: something's wrong, says who's signed in on this
     /// device.
     pub const REPORT: &str = "/api/report";
-    /// The same, for the game on the master server's own website.
+    /// The same, for the game on the hub's own website.
     pub const SITE_REPORT: &str = "/api/me/report";
 }
 
@@ -63,7 +63,7 @@ mod as_hex {
     }
 }
 
-/// The master server itself.
+/// The hub itself.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Info {
     /// What it signs account certificates with.
@@ -71,7 +71,7 @@ pub struct Info {
     pub key: Key,
 }
 
-/// A request signed by a key: for one path of one master server, at one
+/// A request signed by a key: for one path of one hub, at one
 /// time.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Signed {
@@ -88,12 +88,12 @@ pub struct Signed {
 const REQUEST: &str = "superbrick request";
 
 impl Signed {
-    /// `body` for `path` at the master server `master` (its URL).
-    pub fn new(who: &Identity, master: &str, path: &str, body: &impl Serialize) -> Self {
+    /// `body` for `path` at the hub `hub` (its URL).
+    pub fn new(who: &Identity, hub: &str, path: &str, body: &impl Serialize) -> Self {
         let body = serde_json::to_string(body).expect("plain data");
         let time = now();
         let parts: [&[u8]; 4] = [
-            master.as_bytes(),
+            hub.as_bytes(),
             path.as_bytes(),
             &time.to_le_bytes(),
             body.as_bytes(),
@@ -107,17 +107,15 @@ impl Signed {
     }
 
     /// What's asked, if the signature is right and recent.
-    pub fn open<T: DeserializeOwned>(&self, master: &str, path: &str) -> Result<T, String> {
+    pub fn open<T: DeserializeOwned>(&self, hub: &str, path: &str) -> Result<T, String> {
         let parts: [&[u8]; 4] = [
-            master.as_bytes(),
+            hub.as_bytes(),
             path.as_bytes(),
             &self.time.to_le_bytes(),
             self.body.as_bytes(),
         ];
         if !auth::verify(&self.key, REQUEST, &parts, &self.sig) {
-            return Err(format!(
-                "the signature is wrong (is this master server at {master}?)"
-            ));
+            return Err(format!("the signature is wrong (is this hub at {hub}?)"));
         }
         if self.time.abs_diff(now()) > CLOCK_SLACK {
             return Err("the clock is wrong: set it, and try again".into());
@@ -171,8 +169,8 @@ pub struct Account {
     pub expires: u64,
 }
 
-/// What a player says is wrong (`/report`), for whoever runs the master
-/// server to look into.
+/// What a player says is wrong (`/report`), for whoever runs the hub
+///  to look into.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Report {
     /// Their words, and where and when it was, as Markdown.
@@ -254,7 +252,7 @@ pub struct Heartbeat {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HeartbeatReply {
     pub listing: Listing,
-    /// The master server's key now.
+    /// The hub's key now.
     #[serde(with = "as_hex")]
     pub key: Key,
 }
@@ -300,17 +298,17 @@ pub struct Failure {
     pub error: String,
 }
 
-/// A master server's URL, tidied: a scheme, host and maybe port, no more.
+/// A hub's URL, tidied: a scheme, host and maybe port, no more.
 /// Only `https`, as its word is taken for who players are, or this very
 /// computer.
 pub fn clean_url(url: &str) -> Result<String, String> {
     let url = url.trim().trim_end_matches('/').to_ascii_lowercase();
     let (scheme, host) = url
         .split_once("://")
-        .ok_or("a master server's address starts with https://")?;
+        .ok_or("a hub's address starts with https://")?;
     let plain = |c: char| c.is_ascii_alphanumeric() || ".-:[]".contains(c);
     if host.is_empty() || !host.chars().all(plain) {
-        return Err("a master server's address is https://host or https://host:port".into());
+        return Err("a hub's address is https://host or https://host:port".into());
     }
     let bare = match host.strip_prefix('[') {
         Some(rest) => rest.split(']').next(),
@@ -320,7 +318,7 @@ pub fn clean_url(url: &str) -> Result<String, String> {
     match scheme {
         "https" => Ok(url),
         "http" if here => Ok(url),
-        _ => Err("a master server's address starts with https://".into()),
+        _ => Err("a hub's address starts with https://".into()),
     }
 }
 
@@ -394,7 +392,7 @@ mod tests {
     }
 
     #[test]
-    fn master_servers_are_reached_safely() {
+    fn hubs_are_reached_safely() {
         assert_eq!(
             clean_url(" https://Bricks.example/ ").as_deref(),
             Ok("https://bricks.example")

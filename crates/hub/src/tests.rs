@@ -7,7 +7,7 @@ use std::time::Duration;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use superbrick_common::auth::{self, Accept, Certificate, Identity, ServerStatus};
-use superbrick_common::master::{
+use superbrick_common::hub::{
     Account, Heartbeat, HeartbeatReply, Info, Link, LinkStart, Listed, Listing, REPORT_SHOT,
     REPORT_TEXT, Report, Signed, User, paths,
 };
@@ -250,7 +250,7 @@ fn accounts_are_made_and_entered_with_passkeys() {
 #[test]
 fn an_invite_makes_one_account_while_registration_is_closed() {
     let db = Db::in_memory();
-    let invite = db.new_invite(superbrick_common::master::now()).unwrap();
+    let invite = db.new_invite(superbrick_common::hub::now()).unwrap();
     let site = site_with(false, None, db);
     let mut ann = Visitor::new(&site);
     let open: Value = ann.get("/api/registration").unwrap();

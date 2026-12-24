@@ -1,6 +1,6 @@
 use super::servers::Row;
 use super::*;
-use superbrick_common::master::{Account, User};
+use superbrick_common::hub::{Account, User};
 
 #[test]
 fn seeds_from_numbers_words_or_nothing() {
@@ -122,9 +122,9 @@ fn menus_go_where_their_buttons_say() {
         certificate: String::new(),
         expires: u64::MAX,
     };
-    let master = "https://m.example";
+    let hub = "https://m.example";
     profile::with(|p| {
-        p.set("Better", master).unwrap();
+        p.set("Better", hub).unwrap();
         let asked = p.asking().unwrap();
         assert!(p.set_account(&asked, Some(member)));
     });
@@ -132,7 +132,7 @@ fn menus_go_where_their_buttons_say() {
     m.draw(size, false);
     assert!(!m.hits.iter().any(|(_, h)| *h == Hit::Field(0)));
     m.key(&Key::Named(NamedKey::Tab), None);
-    m.key(&Key::Character("x".into()), Some(master));
+    m.key(&Key::Character("x".into()), Some(hub));
     assert_eq!(click_on(&mut m, "Save"), None);
     let names = profile::with(|p| (p.name().to_string(), p.own_name().to_string()));
     assert_eq!(names, ("Member".into(), "Better".into()));

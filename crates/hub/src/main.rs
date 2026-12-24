@@ -1,9 +1,9 @@
-//! The master server (§7.5): accounts, which players make and sign in to
+//! The hub (§7.5): accounts, which players make and sign in to
 //! with passkeys on its website, and the list of public servers. It can
 //! serve the game too.
 //!
 //! ```text
-//! superbrick-master --origin https://HOST [--listen 127.0.0.1:8080]
+//! superbrick-hub --origin https://HOST [--listen 127.0.0.1:8080]
 //!     [--data DIR] [--behind-proxy] [--private-servers]
 //!     [--own-server HOST:PORT] [--game DIR] [--cdn URL] [--reports DIR]
 //!     [--no-registration] [--invite]
@@ -31,18 +31,19 @@
 //! `--invite`, with the arguments the server runs with, prints a link that
 //! lets one person in, and exits. The server may be running meanwhile.
 //!
-//! In the data folder, `master-key` signs who players are, and must be kept
-//! secret; `master.db` holds the accounts. What players say is wrong
+//! In the data folder, `hub-key` signs who players are, and must be kept
+//! secret; `hub.db` holds the accounts. (Folders made up to 0.2.5 have them as
+//! `master-key` and `master.db`, and go on so.) What players say is wrong
 //! (`/report`) goes to its `reports`, or where `--reports` says.
 
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, bail};
 use superbrick_common::auth::Identity;
-use superbrick_common::master;
+use superbrick_common::hub;
 
 mod app;
 mod db;
@@ -58,7 +59,7 @@ use app::{App, Settings};
 use db::Db;
 use files::Files;
 
-const USAGE: &str = "superbrick-master --origin https://HOST [--listen 127.0.0.1:8080] \
+const USAGE: &str = "superbrick-hub --origin https://HOST [--listen 127.0.0.1:8080] \
     [--data DIR] [--behind-proxy] [--private-servers] [--own-server HOST:PORT] \
     [--game DIR] [--cdn URL] [--reports DIR] [--no-registration] [--invite]";
 
@@ -70,9 +71,21 @@ struct Args {
     settings: Settings,
 }
 
+/// `name` in `dir`, or what it was called up to 0.2.5 if that's what's there.
+/// It isn't renamed: a database is several files while it's in use, and an
+/// older version gone back to would start afresh, without the accounts.
+fn or_older(dir: &Path, name: &str, old: &str) -> PathBuf {
+    let (new, old) = (dir.join(name), dir.join(old));
+    if !new.exists() && old.exists() {
+        old
+    } else {
+        new
+    }
+}
+
 fn args() -> anyhow::Result<Args> {
     let mut listen = SocketAddr::from(([127, 0, 0, 1], 8080));
-    let mut data = PathBuf::from("master");
+    let mut data = or_older(Path::new(""), "hub", "master");
     let (mut origin, mut behind_proxy, mut private_servers) = (None, false, false);
     let mut own_servers = Vec::new();
     let (mut reports, mut cdn) = (None, None);
@@ -106,7 +119,7 @@ fn args() -> anyhow::Result<Args> {
         data,
         invite,
         settings: Settings {
-            origin: master::clean_url(&origin).map_err(anyhow::Error::msg)?,
+            origin: hub::clean_url(&origin).map_err(anyhow::Error::msg)?,
             behind_proxy,
             private_servers,
             own_servers,
@@ -132,7 +145,7 @@ async fn main() -> anyhow::Result<()> {
         invite,
         settings,
     } = args()?;
-    let accounts = data.join("master.db");
+    let accounts = or_older(&data, "hub.db", "master.db");
     if invite {
         // Making them here would leave the server without its own.
         if !accounts.exists() {
@@ -140,12 +153,12 @@ async fn main() -> anyhow::Result<()> {
         }
         let code = Db::open(&accounts)
             .context("opening the accounts")?
-            .new_invite(master::now())?;
+            .new_invite(hub::now())?;
         println!("{}{}#invite={code}", settings.origin, app::ACCOUNT_PAGE);
         return Ok(());
     }
     std::fs::create_dir_all(&data).with_context(|| format!("making {}", data.display()))?;
-    let identity = Identity::load_or_create(&data.join("master-key"))
+    let identity = Identity::load_or_create(&or_older(&data, "hub-key", "master-key"))
         .context("reading the key accounts are signed with")?;
     let db = Db::open(&accounts).context("opening the accounts")?;
     log::info!("serving {} on {listen}", settings.origin);
@@ -196,4 +209,22 @@ async fn stopped() {
     }
     #[cfg(not(unix))]
     let _ = tokio::signal::ctrl_c().await;
+}
+
+#[cfg(test)]
+mod older {
+    use super::*;
+
+    #[test]
+    fn a_folder_made_by_an_older_version_goes_on_as_it_is() {
+        let dir = std::env::temp_dir().join(format!("hub-older-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let of = |dir: &Path| or_older(dir, "hub.db", "master.db");
+        assert_eq!(of(&dir), dir.join("hub.db"));
+        std::fs::write(dir.join("master.db"), "").unwrap();
+        assert_eq!(of(&dir), dir.join("master.db"));
+        std::fs::write(dir.join("hub.db"), "").unwrap();
+        assert_eq!(of(&dir), dir.join("hub.db"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

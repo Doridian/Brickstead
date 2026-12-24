@@ -155,6 +155,7 @@ impl Roofs {
         let deep = realms::depth(cam.y).1 > 0.5;
         let mut keep = Set::default();
         let start = web_time::Instant::now();
+        let mut any = false;
         for (pos, section) in world.sections() {
             let p = pos.0;
             if !across.contains(&(p.x as i64)) || !along.contains(&(p.z as i64)) {
@@ -174,12 +175,14 @@ impl Roofs {
             if self.tops.get(&pos).is_some_and(|(s, _)| *s == seen) {
                 continue;
             }
-            // Many are new after moving fast.
-            if start.elapsed() > ROOFS_BUDGET {
+            // Many are new after moving fast. (One at least is done each time,
+            // however busy the computer is.)
+            if any && start.elapsed() > ROOFS_BUDGET {
                 return false;
             }
             self.tops.insert(pos, (seen, section_tops(reg, section)));
             self.new = true;
+            any = true;
         }
         let had = self.tops.len();
         self.tops.retain(|p, _| keep.contains(p));
