@@ -82,6 +82,9 @@ pub enum Screen {
     /// What players set to their liking; then back to where it was opened.
     Settings(Box<Screen>),
     Pause,
+    /// The server went: it's being joined again. And what was wrong with the
+    /// last try, if anything's known.
+    Rejoin(String),
     /// Something went wrong: then OK goes to the screen given.
     Message(String, Box<Screen>),
 }
@@ -219,6 +222,8 @@ pub struct Menu {
     /// In a browser that can fill the screen: whether that gives us its
     /// shortcut keys, too.
     pub fill: Option<bool>,
+    /// Whether it's played by touch.
+    pub touch: bool,
     /// The slider being dragged.
     sliding: Option<usize>,
     online: Online,
@@ -254,6 +259,7 @@ impl Menu {
             lan: None,
             options: Options::load(),
             fill: None,
+            touch: false,
             sliding: None,
             online: Online::default(),
             saved: Vec::new(),
@@ -338,6 +344,19 @@ impl Menu {
             _ => {}
         }
     }
+
+    /// Whether the server at `address` answers, asking it every so often.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn answers(&mut self, address: &str, key: Option<ServerKey>) -> bool {
+        let health = self.online.health(address, key);
+        matches!(health, Some(online::Health::Up { .. }))
+    }
+
+    /// How servers were doing says nothing of how they are.
+    pub fn forget_health(&mut self) {
+        self.online.forget_health();
+    }
+
     fn picked(&self) -> Option<&Row> {
         let id = self.picked.as_ref()?;
         self.rows.iter().find(|r| &r.id() == id)
@@ -733,6 +752,7 @@ impl Menu {
         match self.screen.as_ref()? {
             Screen::Main => {}
             Screen::Pause => return Some(Action::Resume),
+            Screen::Rejoin(_) => return Some(Action::Leave),
             Screen::Message(_, then) | Screen::Settings(then) => self.show(*then.clone()),
             Screen::Worlds => self.show(Screen::Main),
             Screen::Servers { .. } => {
@@ -774,6 +794,7 @@ impl Menu {
                     }
                     Screen::Pause => Button::Resume,
                     Screen::Main => Button::Singleplayer,
+                    Screen::Rejoin(_) => return None,
                 };
                 return self.press(main);
             }

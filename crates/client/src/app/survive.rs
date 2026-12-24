@@ -68,6 +68,8 @@ pub(super) struct Survive {
     died_of: Option<Harm>,
     /// Till it's said again that there's too little of something.
     quiet: f32,
+    /// They're here for the first time, and haven't been told what to do.
+    pub(super) newcomer: bool,
     /// The part last asked to be made.
     asked: Option<ShapeId>,
     /// What was carried when last looked at, if it has been.
@@ -88,6 +90,7 @@ impl Default for Survive {
             dead_for: 0.0,
             died_of: None,
             quiet: 0.0,
+            newcomer: false,
             asked: None,
             bag: None,
             let_down: false,
@@ -143,6 +146,7 @@ impl App {
             self.fly.settle();
         }
         let harms = self.session.take_harms();
+        self.survive.quiet -= dt;
         self.take_back();
         if !survival {
             self.survive.let_down = self.session.terrain().is_some() && !self.fly.walking;
@@ -152,7 +156,6 @@ impl App {
         }
         let s = &mut self.survive;
         s.red = (s.red - dt / RED).max(0.0);
-        s.quiet -= dt;
         if let Some(&harm) = harms.last() {
             s.red = 1.0;
             s.died_of = Some(harm);
@@ -172,6 +175,7 @@ impl App {
             return;
         }
         self.survive.dead_for = 0.0;
+        self.welcome();
         self.sort_bag();
         if self.session.riding().is_some() {
             self.survive.breath = health::BREATH;
@@ -257,6 +261,46 @@ impl App {
         self.survive.bag = Some(bag.clone());
     }
 
+    /// Tell who's new what to do, once they see something.
+    fn welcome(&mut self) {
+        if !self.session.is_loaded() || !std::mem::take(&mut self.survive.newcomer) {
+            return;
+        }
+        let lines = match self.touch.on {
+            true => [
+                "hold Break to mine, and build with Place",
+                "Bricks shows what you carry, and what you can build with it",
+            ],
+            false => [
+                "hold the left mouse button to mine, and build with the right one",
+                "E shows what you carry, and what you can build with it; T is for chatting",
+            ],
+        };
+        for line in lines {
+            self.chat.push(line.into());
+        }
+    }
+
+    /// Say why `b` can't be built where it's shown, if it can't.
+    pub(super) fn say_if_unfit(&mut self, b: &Brick) {
+        let Some(terrain) = self.session.terrain() else {
+            return;
+        };
+        let word = if self.inside_player(terrain, b) {
+            "you're in the way of that: step back"
+        } else if terrain.can_place(b) {
+            return;
+        } else if self.touch.on {
+            "that doesn't fit there: try elsewhere, or Turn it"
+        } else {
+            "that doesn't fit there: try elsewhere, or turn it with R or V"
+        };
+        if self.survive.quiet <= 0.0 {
+            self.survive.quiet = SAID;
+            self.chat.push(word.into());
+        }
+    }
+
     /// Whether there's what it takes for `op`; if not, that's said.
     pub(super) fn can_do(&mut self, op: EditOp) -> bool {
         if !self.session.survival() {
@@ -302,9 +346,15 @@ impl App {
                 let Some(b) = w.brick(reg) else {
                     return;
                 };
+                let bed = reg.get(b.kind.shape).is_some_and(|s| s.is_bed());
                 built.push_back(b.key());
                 if built.len() > JUST_BUILT {
                     built.pop_front();
+                }
+                if bed {
+                    let how = if self.touch.on { "tap Use" } else { "press E" };
+                    let line = format!("look at the bed and {how}, to get up by it if you die");
+                    self.chat.push(line);
                 }
             }
             EditOp::Remove(w) => {
@@ -511,6 +561,8 @@ impl App {
             mined: (s.mining.as_ref()).and_then(|m| Some(m.spent / m.takes?)),
             counts,
             red: s.red,
+            touch: self.touch.on,
+            dropped: self.session.rules().death == superbrick_common::rules::Death::Drop,
             dead: self.is_dead().then(|| s.died_of.map_or("", how)),
         };
         hearts::draw(&shown, size)

@@ -236,10 +236,11 @@ All of it goes over the one reliable, ordered stream. Datagrams, with snapshot d
 
 - **Pristine sections.** The server tracks for each section whether it is still exactly as generated. If so, the client generates it itself and receives only a few bytes, which matters with full-brick terrain: solid sections are thousands of bricks. That takes the same generator at both ends; a client with another `GEN_VERSION` is let in with a warning in the server's log, and sees other land. Sending such a client blobs is **(later)**.
 - **Falling behind** (`players.rs`, `net.rs`). A stream sends no faster than the other end takes it, so what's said to a slow player piles up in the server. With `BEHIND` (4096) messages unsent they get no more land until they've caught up, with `FAR_BEHIND` (100 000) the server hangs up, and so it does if a single message isn't taken within a minute (`TAKES`). After a hang-up the connection stays 2 s more (`LAST_WORDS`), so the reason for a kick, or what a leaving player keeps, still arrives. Singleplayer's own client is spared all this.
+- **Joining again** (`client/src/app/rejoin.rs`). A server that stops says nothing, so a connection that ends without a reason is taken for a restart: the game waits behind a screen that says so and joins the same server again, trying every 5 s for 3 minutes. Whoever is told why they had to go (kicked, banned) isn't brought back, and nor is anybody whose first try to join fails. Natively it waits until the server answers a probe, as connecting blocks the frame. The player's place, bag and hotbar come from the server as on any visit.
 - **Client prediction:**
   - **Own movement:** the client's; the server believes it, but for what survival minds ([survival.md](survival.md), §5).
   - **Brick place/break:** applied optimistically with a sequence number. The server confirms or rejects, and a rejection rolls back.
-  - **Vehicles:** the server's alone. What the pilot holds is sent, and the driven construct drawn as its poses arrive; predicting it is **(later)**.
+  - **Vehicles:** the server's alone. What the pilot holds is sent, and the driven construct drawn as its poses arrive (a tick behind, or as long as they've lately been late: `Glide` in `client/src/renderer/constructs.rs`); predicting it is **(later)**.
 
 ### 7.4 Who's who
 

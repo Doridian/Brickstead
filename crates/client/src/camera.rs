@@ -677,9 +677,9 @@ impl FlyController {
         self.walking.then(|| crouching(camera.pos, self.posture))
     }
 
-    /// Go where the construct we stand on has gone since, and out of the way
-    /// of any that has come into us.
-    fn go_along(&mut self, camera: &mut Camera, t: &Terrain) {
+    /// Go where the construct we stand on is drawn: each frame once it's
+    /// moved on, or we'd be seen a frame's way behind it.
+    pub fn ride_along(&mut self, camera: &mut Camera, t: &Terrain) {
         /// Further than this at once (units) isn't going along. (Half a
         /// second at a hovercraft's speed: a hitch mustn't leave them behind.)
         const LOST: f64 = 600.0;
@@ -687,13 +687,27 @@ impl FlyController {
         if let Some((id, point, was)) = self.aboard
             && let Some((now, rot)) = t.on_construct(id, point)
             && now.distance(feet) < LOST
+            && let Some(body) = self.body(camera)
         {
-            let body = self.body(camera).expect("walking");
             camera.pos += physics::carry(t, body, now - feet);
-            // Turning with it, too.
-            let ahead = (rot * was.inverse()) * DVec3::X;
-            camera.yaw += (-ahead.z).atan2(ahead.x) as f32;
+            // Turning with it, too, as far as that's not tipping over.
+            let turn = rot * was.inverse();
+            camera.yaw += 2.0 * turn.y.atan2(turn.w) as f32;
+            self.stand_on(id, camera, t);
         }
+    }
+
+    /// It's construct `id` we stand on, where we are.
+    fn stand_on(&mut self, id: u32, camera: &Camera, t: &Terrain) {
+        let feet = camera.pos - DVec3::Y * self.posture.eye();
+        self.aboard = (t.of_construct(id, feet))
+            .and_then(|point| Some((id, point, t.on_construct(id, point)?.1)));
+    }
+
+    /// Go where the construct we stand on has gone since, and out of the way
+    /// of any that has come into us.
+    fn go_along(&mut self, camera: &mut Camera, t: &Terrain) {
+        self.ride_along(camera, t);
         let body = self.body(camera).expect("walking");
         let out = physics::pushed_out(t, body, STEP);
         if out != DVec3::ZERO {
@@ -870,10 +884,10 @@ impl FlyController {
             self.fall = 0.0;
         }
         camera.pos += moved + dy;
-        self.aboard = onto.filter(|_| self.on_ground).and_then(|id| {
-            let point = t.of_construct(id, camera.pos - DVec3::Y * self.posture.eye())?;
-            Some((id, point, t.on_construct(id, point)?.1))
-        });
+        self.aboard = None;
+        if let Some(id) = onto.filter(|_| self.on_ground) {
+            self.stand_on(id, camera, t);
+        }
         // Down a step or a few as well as up: a short drop off one is still
         // walking, a jump or a fall isn't.
         self.aloft = if self.on_ground { 0.0 } else { self.aloft + dt };

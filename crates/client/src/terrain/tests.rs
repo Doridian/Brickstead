@@ -474,6 +474,66 @@ fn changes_waiting_for_one_section_are_shown_together() {
     assert_eq!(shown, [0, 7, 8, 9]);
 }
 
+/// Something breaks up over land that's being meshed: it goes as its pieces
+/// come, wherever it was built. But what's set back into the world waits for
+/// that to show it.
+#[test]
+fn what_breaks_up_goes_as_its_pieces_come() {
+    use superbrick_common::colour::RED;
+    let mut t = Terrain::new(1);
+    let kind = superbrick_common::shape::BrickKind {
+        shape: t.ctx.reg.by_name("brick_1x1").unwrap(),
+        colour: RED,
+    };
+    let at = I64Vec3::new(0, 40_000, 0);
+    let brick = Brick {
+        kind,
+        pos: at,
+        orient: Default::default(),
+        flags: Default::default(),
+        state: 0,
+    };
+    let spawn = |id| ServerMsg::ConstructSpawn {
+        id,
+        bricks: vec![superbrick_common::protocol::WireBrick::new(&brick)],
+        centre: at.to_array(),
+        cables: Vec::new(),
+    };
+    let there = |id, x| ServerMsg::ConstructMove {
+        id,
+        offset: DVec3::X * x,
+        rot: [0.0, 0.0, 0.0, 1.0],
+    };
+    let gone = |id| ServerMsg::ConstructGone { id, landed: None };
+    let far = 100.0 * SECTION_SIZE as f64;
+    let mut shown = Vec::new();
+    let mut tell = |t: &mut Terrain, msgs: Vec<ServerMsg>| {
+        shown.clear();
+        let mut on = |e: TerrainEvent| match e {
+            TerrainEvent::Construct(id, ..) => shown.push(Shown::Construct(id)),
+            TerrainEvent::ConstructGone(id) => shown.push(Shown::Gone(id)),
+            _ => {}
+        };
+        for msg in msgs {
+            t.handle(msg, &mut on);
+        }
+        t.release(&mut on);
+        std::mem::take(&mut shown)
+    };
+    let all = tell(&mut t, vec![spawn(1), there(1, far)]);
+    assert_eq!(all, [Shown::Construct(1)]);
+    // Where it was built and where it is.
+    for x in [0.0, far] {
+        let p = at + (DVec3::X * x).as_i64vec3();
+        t.unmeshed.insert(SectionPos::containing(p));
+    }
+    let all = tell(&mut t, vec![gone(1), spawn(2), there(2, far)]);
+    assert_eq!(all, [Shown::Gone(1), Shown::Construct(2)]);
+    // Something in the world of its kind, where it is: it went there.
+    t.put("brick_1x1", RED, at + (DVec3::X * far).as_i64vec3());
+    assert_eq!(tell(&mut t, vec![gone(2)]), []);
+}
+
 /// Meshes held back for a construct go with the land they're of.
 #[test]
 fn nothing_held_back_is_shown_of_land_left_behind() {

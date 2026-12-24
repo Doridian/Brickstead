@@ -6,15 +6,16 @@ use superbrick_common::power::Key;
 use super::showroom::vehicles;
 use super::*;
 
-/// A server with the showroom's vehicle `k` turned by `rot` on a floor high
-/// over the land, the floor's top at the height given back; and somebody a
-/// little way off.
+/// A server with a showroom vehicle on a floor high over the land, the
+/// floor's top at the height given back; and somebody a little way off.
 struct Scene {
     server: Server,
     a: ClientEnd,
     id: u32,
     seat: Brick,
     top: i64,
+    /// Where the floor's middle is, over (0, 0, 0).
+    mid: I64Vec3,
 }
 
 fn natural(server: &mut Server, name: &str, at: I64Vec3) {
@@ -22,9 +23,15 @@ fn natural(server: &mut Server, name: &str, at: I64Vec3) {
     put_piece(server, name, green, Default::default(), at, true);
 }
 
+/// With vehicle `k`, turned by `rot`.
 fn scene(k: usize, rot: DQuat) -> Scene {
+    scene_at(I64Vec3::ZERO, k, rot)
+}
+
+/// The same with its middle over `mid`.
+fn scene_at(mid: I64Vec3, k: usize, rot: DQuat) -> Scene {
     let mut server = Server::new(1, None);
-    let floor = I64Vec3::Y * (server.wg.surface_height(0, 0) + 1500);
+    let floor = mid.with_y(server.wg.surface_height(mid.x, mid.z) + 1500);
     for x in -6..6 {
         for z in -6..6 {
             natural(&mut server, "plate_6x6", floor + I64Vec3::new(x, 0, z) * 60);
@@ -43,19 +50,21 @@ fn scene(k: usize, rot: DQuat) -> Scene {
     let top = floor.y + 4;
     server
         .physics
-        .place_asleep(body, DVec3::new(0.0, top as f64 + 200.0, 0.0), rot);
+        .place_asleep(body, mid.with_y(top + 200).as_dvec3(), rot);
     // Down onto the floor as it's turned.
     let low = server.physics.bounds(body).min.y - top - 1;
-    let at = DVec3::new(0.0, (top + 200 - low) as f64, 0.0);
+    let at = mid.with_y(top + 200 - low).as_dvec3();
     server.physics.place_asleep(body, at, rot);
     server.physics.wake(body);
-    let a = join(&mut server, DVec3::new(0.0, top as f64 + 50.0, 250.0));
+    let by = mid.with_y(top) + I64Vec3::new(0, 50, 250);
+    let a = join(&mut server, by.as_dvec3());
     let mut s = Scene {
         server,
         a,
         id,
         seat,
         top,
+        mid,
     };
     s.lay(rot);
     s.server.physics.wake(body);
@@ -84,7 +93,7 @@ impl Scene {
     fn lay(&mut self, rot: DQuat) {
         let (body, top) = (self.body(), self.top);
         let physics = &mut self.server.physics;
-        let high = DVec3::Y * (top as f64 + 200.0);
+        let high = self.mid.with_y(top + 200).as_dvec3();
         physics.place_asleep(body, high, rot);
         let down = (physics.bounds(body).min.y - top - 1) as f64;
         physics.place_asleep(body, high - DVec3::Y * down, rot);
@@ -118,9 +127,9 @@ impl Scene {
     }
 
     /// Lay a wall or a roof of the world's own plates: `n` one over another
-    /// from `at` over the floor, each 60 units square.
+    /// from `at` over the floor's middle, each 60 units square.
     fn pile(&mut self, at: I64Vec3, n: i64) {
-        let from = at.with_y(at.y + self.top);
+        let from = self.mid + at.with_y(at.y + self.top);
         for k in 0..n {
             natural(&mut self.server, "plate_6x6", from + I64Vec3::Y * 4 * k);
         }
@@ -174,6 +183,34 @@ fn an_overturned_buggy_is_set_upright_and_then_driven() {
         s.a.send(ClientMsg::Drive(input)).unwrap();
         s.run(60);
         assert!(s.pose().0.distance(rests) > 200.0, "{on}: it drives");
+    }
+}
+
+/// A way from the middle of the world too, and 100 km out: on the floor, and
+/// not in a wall beside it.
+#[test]
+fn it_is_set_upright_wherever_it_lies() {
+    for mid in [(420, -780), (-30_000, 45_000), (10_000_000, -10_000_000)] {
+        let mid = I64Vec3::new(mid.0, 0, mid.1);
+        for wall in [false, true] {
+            let mut s = scene_at(mid, 1, DQuat::from_rotation_z(SIDE));
+            let body = s.body();
+            let edge = s.server.physics.bounds(body).max.x - mid.x;
+            let edge = edge + 10 - edge.rem_euclid(10);
+            for z in (-4..4).filter(|_| wall) {
+                s.pile(I64Vec3::new(edge, 0, z * 60), 60);
+            }
+            let was = s.pose().0;
+            let (riding, said) = s.press();
+            assert!(!riding && said.contains("press E again"), "{mid}: {said}");
+            s.run(30);
+            assert!(s.up() > 0.99, "{mid}");
+            assert!(s.pose().0.distance(was) < 100.0, "{mid}: where it was");
+            let bounds = s.server.physics.bounds(body);
+            let low = bounds.min.y - s.top;
+            assert!((-2..6).contains(&low), "{mid}: {low} over the floor");
+            assert!(!wall || bounds.max.x <= mid.x + edge + 1, "{mid}: in it");
+        }
     }
 }
 

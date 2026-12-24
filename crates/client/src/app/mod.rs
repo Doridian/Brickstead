@@ -24,6 +24,7 @@ mod hud;
 mod open;
 mod play;
 mod preview;
+mod rejoin;
 mod report;
 mod start;
 mod survive;
@@ -59,6 +60,9 @@ struct App {
     wheel: f32,
     /// The connection to the server was lost: back to the menu.
     lost: bool,
+    /// The server joined, and joining it again after it went.
+    joined: Option<rejoin::Joined>,
+    rejoin: Option<rejoin::Rejoin>,
     proxy: Option<EventLoopProxy<UserEvent>>,
     window: Option<Arc<Window>>,
     renderer: Option<Renderer>,

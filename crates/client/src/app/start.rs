@@ -72,6 +72,8 @@ impl App {
             frame_due: None,
             wheel: 0.0,
             lost: false,
+            joined: None,
+            rejoin: None,
             ripples: Default::default(),
             wakes: Default::default(),
             currents: Default::default(),

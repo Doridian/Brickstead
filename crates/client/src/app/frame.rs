@@ -48,6 +48,7 @@ impl App {
         if std::mem::take(&mut self.lost) {
             self.lost_world();
         }
+        self.go_on_rejoining(now);
         self.show_backdrop();
         self.take_spawn(now);
         self.send_kept(false);
@@ -68,6 +69,9 @@ impl App {
             return false;
         }
         self.move_loose(dt);
+        if let Some(t) = self.session.terrain() {
+            self.fly.ride_along(&mut self.camera, t);
+        }
         self.sit();
         self.times.done("loose");
         self.show_figures(secs);
@@ -326,12 +330,12 @@ impl App {
             .and_then(|r| r.construct_point(ride.id, DVec3::from_array(ride.seat)));
         if let Some((seat, rot)) = seat {
             self.camera.pos = seat + DVec3::Y * SEATED_EYE;
-            let f = rot * DVec3::from_array(ride.forward);
-            let yaw = (-f.x).atan2(-f.z);
+            let ahead = rot * DVec3::from_array(ride.forward);
             // Face the way the seat does on getting in, then turn
             // with the vehicle.
+            let (yaw, turned) = turned_with(self.ride_yaw, ahead);
             match self.ride_yaw {
-                Some(last) => self.camera.yaw += (yaw - last) as f32,
+                Some(_) => self.camera.yaw += turned as f32,
                 None => self.camera.yaw = yaw as f32,
             }
             self.ride_yaw = Some(yaw);
@@ -694,6 +698,31 @@ impl App {
     }
 }
 
+/// Which way a seat faces that points `ahead`, about +Y, and how far whoever
+/// sits in it turns with it if that was `last`. Straight up or down there's no
+/// saying, and going over past that it faces the other way at once: neither
+/// turns them round.
+pub(super) fn turned_with(last: Option<f64>, ahead: DVec3) -> (f64, f64) {
+    use std::f64::consts::{FRAC_PI_2, PI, TAU};
+    const STEEP: f64 = 0.98;
+    let yaw = (-ahead.x).atan2(-ahead.z);
+    let Some(last) = last else {
+        return (yaw, 0.0);
+    };
+    if ahead.y.abs() > STEEP {
+        return (last, 0.0);
+    }
+    let turned = (yaw - last + PI).rem_euclid(TAU) - PI;
+    (
+        yaw,
+        if turned.abs() > FRAC_PI_2 {
+            0.0
+        } else {
+            turned
+        },
+    )
+}
+
 /// What a gamepad and fingers hold together: what a finger pushes goes
 /// before the pad's stick.
 fn both(pad: Input, touch: Input) -> Input {
@@ -714,8 +743,8 @@ fn show_terrain(renderer: &mut Renderer, event: TerrainEvent) {
         TerrainEvent::Turners(pos, turners) => renderer.set_turners(pos, turners),
         TerrainEvent::UploadLod(key, lod) => renderer.upload_lod(key, &lod),
         TerrainEvent::RemoveLod(key) => renderer.remove_lod(key),
-        TerrainEvent::Construct(id, centre, meshes, turners) => {
-            renderer.add_construct(id, centre, &meshes, &turners)
+        TerrainEvent::Construct(id, place, meshes, turners) => {
+            renderer.add_construct(id, place, &meshes, &turners)
         }
         TerrainEvent::ConstructMove(id, offset, rot) => renderer.move_construct(id, offset, rot),
         TerrainEvent::ConstructSettle(id, offset, rot) => {

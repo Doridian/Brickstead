@@ -21,6 +21,8 @@ pub(super) struct Loose {
     pub centre: glam::DVec3,
     pub offset: glam::DVec3,
     pub rot: glam::DQuat,
+    /// Whether the server's said where it is since.
+    pub told: bool,
 }
 
 impl Terrain {
@@ -59,6 +61,7 @@ impl Terrain {
                 centre,
                 offset: glam::DVec3::ZERO,
                 rot: glam::DQuat::IDENTITY,
+                told: false,
             },
         );
         // Shown once the sections it came out of are meshed without
@@ -77,6 +80,49 @@ impl Terrain {
         self.mesh_construct(id, emit);
     }
 
+    /// The server says construct `id` is at `offset`, turned by `rot`.
+    pub(super) fn moved(&mut self, id: u32, offset: DVec3, rot: glam::DQuat) {
+        let Some(c) = self.constructs.get_mut(&id) else {
+            return;
+        };
+        (c.offset, c.rot) = (offset, rot);
+        let first = !std::mem::replace(&mut c.told, true);
+        // It's a way from where it was built, so didn't come loose there (it's
+        // a piece of another, say): it needn't wait for what's meshed there.
+        // (What's lifted out and set upright at once may go half its length.)
+        if first && offset.length() > 1000.0 {
+            for h in self.holds.iter_mut().filter(|h| h.ids.contains(&id)) {
+                if h.ids.len() == 1 {
+                    h.waiting.clear();
+                }
+            }
+        }
+    }
+
+    /// Whether bricks of construct `id` are in the world where it is.
+    fn put_back(&self, id: u32) -> bool {
+        let Some(c) = self.constructs.get(&id) else {
+            return false;
+        };
+        // (They all are or none is: a few will do, of thousands maybe.)
+        const LOOKED_AT: usize = 64;
+        let bricks = c.world.sections().flat_map(|(pos, section)| {
+            let origin = pos.origin();
+            (section.iter()).map(move |(_, b)| (origin + b.pos.get().as_i64vec3(), b.kind))
+        });
+        bricks.take(LOOKED_AT).any(|(p, kind)| {
+            let at = c.centre + c.offset + c.rot * (p.as_dvec3() - c.centre);
+            let at = at.round().as_i64vec3();
+            let near = WorldBox {
+                min: at - 4,
+                max: at + 4,
+            };
+            let mut there = false;
+            (self.world).query(&self.ctx.reg, near, |_, o| there |= o.kind == kind);
+            there
+        })
+    }
+
     /// Construct `id` is no more: its bricks went into the world at `landed`, if
     /// anywhere.
     pub(super) fn gone(
@@ -88,7 +134,10 @@ impl Terrain {
         // Where its bricks went: glide there, and go once their
         // sections are meshed with them in.
         let landed = landed.map(|(o, r)| (o, glam::Quat::from_array(r).normalize().as_dquat()));
-        let around = self.constructs.get(&id).and_then(|c| {
+        // (Or they went nowhere, and there's nothing to wait for: it broke up,
+        // or was made anew, and what there is instead is shown at once.)
+        let placed = landed.is_some() || self.put_back(id);
+        let around = self.constructs.get(&id).filter(|_| placed).and_then(|c| {
             let (offset, rot) = landed.unwrap_or((c.offset, c.rot));
             let mut b: Option<WorldBox> = None;
             for (pos, section) in c.world.sections() {
@@ -213,7 +262,22 @@ impl Terrain {
                 t
             })
             .collect();
-        let event = TerrainEvent::Construct(id, c.centre, meshes, turners);
+        let bounds = all
+            .iter()
+            .filter_map(|b| {
+                let shape = reg.get(b.kind.shape)?;
+                Some(shape.placed_bounds(b.orient).to_world(b.pos))
+            })
+            .reduce(|a, b| WorldBox {
+                min: a.min.min(b.min),
+                max: a.max.max(b.max),
+            });
+        let centre = c.centre.as_i64vec3();
+        let bounds = bounds.unwrap_or(WorldBox {
+            min: centre,
+            max: centre,
+        });
+        let event = TerrainEvent::Construct(id, (c.centre, bounds), meshes, turners);
         match self.holds.iter().rposition(|h| h.ids.contains(&id)) {
             Some(i) => self.holds[i].after.push(event),
             None => emit(event),

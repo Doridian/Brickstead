@@ -157,6 +157,103 @@ fn nobody_falls_through_a_heaving_deck() {
     }
 }
 
+/// Standing on a vehicle as it speeds up, brakes, turns and rocks, one stays
+/// where one stood on it, and is there in the frame it's drawn in.
+#[test]
+fn whoever_stands_aboard_stays_there_as_it_drives() {
+    let mut t = Terrain::new(1);
+    let brick = WireBrick::new(&Brick {
+        kind: BrickKind {
+            shape: t.registry().by_name("plate_8x8").unwrap(),
+            colour: colour::RED,
+        },
+        pos: I64Vec3::new(0, 1000, 0),
+        orient: Orientation::IDENTITY,
+        flags: Default::default(),
+        state: 0,
+    });
+    let centre = I64Vec3::new(40, 1002, 40);
+    t.handle(
+        ServerMsg::ConstructSpawn {
+            id: 3,
+            bricks: vec![brick],
+            centre: centre.to_array(),
+            cables: Vec::new(),
+        },
+        &mut |_| {},
+    );
+    let mut camera = Camera::new(DVec3::new(52.0, 1004.0 + EYE, 60.0));
+    let mut fly = FlyController {
+        walking: true,
+        ..Default::default()
+    };
+    let (mut at, mut frames, mut worst) = (DVec3::ZERO, Vec::new(), 0.0f64);
+    for frame in 0..600 {
+        let secs = frame as f64 / 60.0;
+        let feet = camera.pos - DVec3::Y * EYE;
+        for x in -1..=1 {
+            for z in -1..=1 {
+                t.know(feet.as_i64vec3() + I64Vec3::new(x, 0, z) * 160);
+            }
+        }
+        fly.update(&mut camera, 1.0 / 60.0, Some(&t));
+        if frame > 0 && fly.aboard.is_none() {
+            frames.push(frame);
+        }
+        // Up to 20 m/s, and never quite level.
+        let heading = glam::DQuat::from_rotation_y(0.4 * secs);
+        let speed = 1000.0 * (1.0 - (0.8 * secs).cos());
+        at += heading * DVec3::NEG_Z * speed / 60.0;
+        let rock = glam::DQuat::from_rotation_x(0.002 * (9.0 * secs).sin());
+        t.drawn_at(3, at, heading * rock);
+        fly.ride_along(&mut camera, &t);
+        let on_it = t.of_construct(3, camera.pos - DVec3::Y * EYE).unwrap();
+        worst = worst.max((on_it - DVec3::new(52.0, 1004.0, 60.0)).length());
+    }
+    assert!(frames.is_empty(), "not standing on it: {frames:?}");
+    assert!(worst < 1.0, "{worst} from where they stood");
+    let turned = camera.yaw - 0.4 * 599.0 / 60.0;
+    assert!(turned.abs() < 0.02, "faces {turned} off");
+}
+
+/// It's set upright under them: they aren't spun round.
+#[test]
+fn what_tips_over_underfoot_doesnt_turn_the_view() {
+    let mut t = Terrain::new(1);
+    let brick = WireBrick::new(&Brick {
+        kind: BrickKind {
+            shape: t.registry().by_name("plate_4x4").unwrap(),
+            colour: colour::RED,
+        },
+        pos: I64Vec3::new(0, 1000, 0),
+        orient: Orientation::IDENTITY,
+        flags: Default::default(),
+        state: 0,
+    });
+    t.handle(
+        ServerMsg::ConstructSpawn {
+            id: 3,
+            bricks: vec![brick],
+            centre: [20, 1002, 20],
+            cables: Vec::new(),
+        },
+        &mut |_| {},
+    );
+    let mut camera = Camera::new(DVec3::new(20.0, 1004.0 + EYE, 20.0));
+    let mut fly = FlyController {
+        walking: true,
+        ..Default::default()
+    };
+    for axis in [DVec3::X, DVec3::Z] {
+        let point = camera.pos - DVec3::Y * EYE;
+        fly.aboard = Some((3, point, glam::DQuat::IDENTITY));
+        let over = glam::DQuat::from_axis_angle(axis, 1.7);
+        t.drawn_at(3, DVec3::ZERO, over);
+        fly.ride_along(&mut camera, &t);
+        assert!(camera.yaw.abs() < 1e-4, "{axis}: {}", camera.yaw);
+    }
+}
+
 /// A blow sends someone walking off a few steps and no further, and
 /// someone flying nowhere.
 #[test]

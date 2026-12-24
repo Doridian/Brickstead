@@ -142,6 +142,10 @@ pub fn drop_onto(terrain: &Terrain, b: Aabb, dy: f64) -> (DVec3, [bool; 3], Opti
     (moved, blocked, by[1])
 }
 
+/// Something this little (units) into a construct only touches it: turning a
+/// touch, a deck comes up by as much under whoever stands on it.
+const TOUCH: f64 = 1e-3;
+
 /// How far `b` goes by `delta` if only the world's own bricks are in its
 /// way: when it's a construct that moves it.
 pub fn carry(terrain: &Terrain, b: Aabb, delta: DVec3) -> DVec3 {
@@ -152,14 +156,12 @@ pub fn carry(terrain: &Terrain, b: Aabb, delta: DVec3) -> DVec3 {
 /// it: up onto what's come up under its feet by `step` or less, or else
 /// the shortest way. As far as the world lets it.
 pub fn pushed_out(terrain: &Terrain, b: Aabb, step: f64) -> DVec3 {
-    // (Resting on or against something isn't being in it.)
-    const EPS: f64 = 1e-3;
     let mut out = DVec3::ZERO;
     for _ in 0..4 {
         let b = b.translate(out);
         // The way out of the one it's deepest in.
         let mut worst: Option<DVec3> = None;
-        terrain.construct_boxes(b.min + EPS, b.max - EPS, |_, lo, hi| {
+        terrain.construct_boxes(b.min + TOUCH, b.max - TOUCH, |_, lo, hi| {
             let up = hi.y - b.min.y;
             let ways = [
                 DVec3::Y * up,
@@ -215,18 +217,17 @@ fn sweep_past(
         };
         let mut d = want;
         // How far a box lets it go (as far as it wants, if it's not in
-        // the way).
-        let allows = |omin: DVec3, omax: DVec3| -> f64 {
+        // the way, or in it by more than `eps` already).
+        let allows = |omin: DVec3, omax: DVec3, eps: f64| -> f64 {
             // Only boxes overlapping on the other two axes can stop us.
             let across = (0..3)
                 .filter(|&a| a != axis)
                 .all(|a| omin[a] < b.max[a] && b.min[a] < omax[a]);
-            const EPS: f64 = 1e-6;
             if !across {
                 want
-            } else if want > 0.0 && omin[axis] >= b.max[axis] - EPS {
+            } else if want > 0.0 && omin[axis] >= b.max[axis] - eps {
                 want.min(omin[axis] - b.max[axis])
-            } else if want < 0.0 && omax[axis] <= b.min[axis] + EPS {
+            } else if want < 0.0 && omax[axis] <= b.min[axis] + eps {
                 want.max(omax[axis] - b.min[axis])
             } else {
                 want
@@ -235,7 +236,7 @@ fn sweep_past(
         // Nearer along the way it's going.
         let nearer = |a: f64, b: f64| if want > 0.0 { a < b } else { a > b };
         terrain.solid_boxes(region, |o| {
-            let a = allows(o.min.as_dvec3(), o.max.as_dvec3());
+            let a = allows(o.min.as_dvec3(), o.max.as_dvec3(), 1e-6);
             if nearer(a, d) {
                 d = a;
             }
@@ -244,7 +245,7 @@ fn sweep_past(
         if constructs {
             let (min, max) = (region.min.as_dvec3(), region.max.as_dvec3());
             terrain.construct_boxes(min, max, |id, omin, omax| {
-                let a = allows(omin, omax);
+                let a = allows(omin, omax, 1.01 * TOUCH);
                 if nearer(a, loose.0) {
                     loose = (a, Some(id));
                 }

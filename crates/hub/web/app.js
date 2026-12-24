@@ -34,9 +34,11 @@ async function attempt(work) {
   } catch (e) {
     const cancelled = e.name === "NotAllowedError";
     const have = e.name === "InvalidStateError";
+    // (The server says it as part of a sentence.)
+    const said = e.message.charAt(0).toUpperCase() + e.message.slice(1);
     say(cancelled ? "That was cancelled, or took too long."
       : have ? "That device has a passkey for this account already."
-      : e.message, "bad");
+      : said, "bad");
   } finally {
     buttons.forEach((b) => { b.disabled = false; });
   }
@@ -167,9 +169,13 @@ $("enter-form").addEventListener("submit", (e) => {
       await makePasskey("/api/register", { name, invite: inviteCode() });
       forget("invite");
     } else {
-      await usePasskey("/api/login", { name });
+      await usePasskey("/api/login", { name }).catch((e) => {
+        if (e.status === 404) e.message += ". If you're new here, choose Create account.";
+        throw e;
+      });
     }
     await show();
+    if (register && !linkCode()) say(`Welcome, ${name}! Your account is ready to play with.`);
   });
 });
 

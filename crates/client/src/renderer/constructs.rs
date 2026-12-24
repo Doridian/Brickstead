@@ -4,13 +4,14 @@
 use glam::{DQuat, DVec3, I64Vec3};
 use superbrick_common::cable::Mooring;
 use superbrick_common::lattice::{SectionPos, WorldBox};
-use superbrick_common::protocol::move_lasts;
+use superbrick_common::protocol::FAR_MOVES;
 use superbrick_common::quick::Map;
 
 use super::Renderer;
 use super::meshes::GpuSection;
 use super::world::{GHOST_TURN, World};
 use crate::mesh::SectionMesh;
+use crate::terrain::SETTLE_GLIDE;
 
 /// How far (radians, about `axis`) a wheel of radius `r` turns as it rolls
 /// `moved` along the ground: where it meets the ground, its rim stays put.
@@ -74,11 +75,15 @@ pub(super) fn followers(parts: &[(Train, bool, bool)]) -> Vec<Option<(usize, f64
 
 /// A construct's pose eased between server updates: each update starts a
 /// straight glide from where it's drawn to the new pose, taking one
-/// server tick, so motion is smooth at the cost of a tick's delay.
+/// server tick, so motion is smooth at the cost of a tick's delay. Where the
+/// updates come further apart, or late and then in heaps, it takes as long as
+/// they've lately been away, or it would stand and jump.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Glide {
     /// The point the construct turns around.
     centre: DVec3,
+    /// How far from there it reaches, as built.
+    reach: (DVec3, DVec3),
     from: (DVec3, DQuat),
     to: (DVec3, DQuat),
     /// Seconds since the last update, and how long it glides for; eased
@@ -86,6 +91,11 @@ pub(super) struct Glide {
     t: f64,
     span: f64,
     eased: bool,
+    /// Whether the server's said where it is yet, whether it hardly moved by
+    /// what it said last, and the longest wait for a word of late (seconds).
+    told: bool,
+    rests: bool,
+    waits: f64,
 }
 
 /// What a mooring rope's known by: its ends, as they were tied.
@@ -97,18 +107,45 @@ const ROPES_SEEN: f64 = 3000.0;
 
 /// Seconds between server updates.
 pub(super) const SERVER_TICK: f64 = 1.0 / 30.0;
+/// How much shorter waits are taken to be for each second there are none.
+/// (Three words in a hundred 0.23 s late, that has something going evenly
+/// drawn standing in 3 % of the frames and else at most 1.2 times as fast as
+/// it goes, 0.2 s behind; going by the last wait alone it stood in 18 %, and
+/// jumped at eight times its speed.)
+const WAITS_LESS: f64 = 0.05;
+/// Further than this (units), or turned more (radians), from where it was
+/// built by the first word of it, it didn't come loose there: it's there at
+/// once.
+const ELSEWHERE: (f64, f64) = (50.0, 0.3);
+/// Turned further than this (radians) at once it's been set upright.
+const SET_UPRIGHT: f64 = 1.0;
 
 impl Glide {
-    pub(super) fn new(centre: DVec3) -> Self {
+    /// One that turns around `centre`, and fills `bounds` as built.
+    pub(super) fn new(centre: DVec3, bounds: WorldBox) -> Self {
         let rest = (DVec3::ZERO, DQuat::IDENTITY);
         Self {
             centre,
+            reach: (
+                bounds.min.as_dvec3() - centre,
+                bounds.max.as_dvec3() - centre,
+            ),
             from: rest,
             to: rest,
             t: 0.0,
             span: SERVER_TICK,
             eased: false,
+            told: false,
+            rests: true,
+            waits: 0.0,
         }
+    }
+
+    /// How low it reaches at a pose, over its centre as built.
+    fn lowest(&self, (at, rot): (DVec3, DQuat)) -> f64 {
+        let up = rot.inverse() * DVec3::Y;
+        let (a, b) = (self.reach.0 * up, self.reach.1 * up);
+        at.y + a.min(b).element_sum()
     }
 
     /// Offset and rotation as drawn now.
@@ -119,14 +156,43 @@ impl Glide {
         } else {
             k
         };
-        (
-            self.from.0.lerp(self.to.0, k),
-            self.from.1.slerp(self.to.1, k),
-        )
+        let mut at = self.from.0.lerp(self.to.0, k);
+        let rot = self.from.1.slerp(self.to.1, k);
+        if self.eased && k < 1.0 {
+            // Over on its edges, not with them through the ground.
+            let (a, b) = (self.lowest(self.from), self.lowest(self.to));
+            at.y += (a + (b - a) * k - self.lowest((at, rot))).max(0.0);
+        }
+        (at, rot)
     }
 
+    /// The server says it's at `offset`, turned by `rot`.
     pub(super) fn retarget(&mut self, offset: DVec3, rot: DQuat) {
-        self.glide(offset, rot, move_lasts(self.t), false);
+        let (far, turned) = (offset.distance(self.to.0), self.to.1.angle_between(rot));
+        let first = !std::mem::replace(&mut self.told, true);
+        if first && (far > ELSEWHERE.0 || turned > ELSEWHERE.1) {
+            (self.from, self.to) = ((offset, rot), (offset, rot));
+            return;
+        }
+        if self.eased && self.t < self.span {
+            // (It goes on being set upright, to where it's got to since.)
+            self.to = (offset, rot);
+            return;
+        }
+        // (There's no word of what doesn't move: that's not a wait.)
+        let rested = std::mem::replace(&mut self.rests, far < 0.5 && turned < 0.01);
+        self.waits = if rested {
+            0.0
+        } else if self.t > 2.0 * SERVER_TICK {
+            self.waits.max(self.t).min(FAR_MOVES as f64 * SERVER_TICK)
+        } else {
+            self.waits - self.t * WAITS_LESS
+        };
+        if turned > SET_UPRIGHT {
+            self.glide(offset, rot, SETTLE_GLIDE, true);
+        } else {
+            self.glide(offset, rot, self.waits.max(SERVER_TICK), false);
+        }
     }
 
     fn glide(&mut self, offset: DVec3, rot: DQuat, span: f64, eased: bool) {
@@ -172,7 +238,7 @@ impl Renderer {
     pub fn add_construct(
         &mut self,
         id: u32,
-        centre: DVec3,
+        (centre, bounds): (DVec3, WorldBox),
         meshes: &[(SectionPos, SectionMesh)],
         turners: &[crate::mesh::Turner],
     ) {
@@ -224,7 +290,7 @@ impl Renderer {
                 }
                 glide
             }
-            None => Glide::new(centre),
+            None => Glide::new(centre, bounds),
         };
         self.world.constructs.insert(
             id,

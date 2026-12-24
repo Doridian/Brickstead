@@ -70,7 +70,9 @@ pub fn check_prelude(bytes: &[u8; PRELUDE]) -> Result<(), AuthError> {
 pub enum AuthError {
     #[error("it isn't a {} server", crate::GAME_NAME)]
     NotOurs,
-    #[error("the other end runs a different version (protocol {0}, this is {PROTOCOL})")]
+    #[error(
+        "the other end runs a different version (protocol {0}, this is {PROTOCOL}): update the older one. In the browser, reload the page"
+    )]
     Version(u16),
     #[error(
         "the server isn't the one known by this address: its key has changed. If it was set up \

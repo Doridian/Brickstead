@@ -148,6 +148,16 @@ fn drivers_are_drawn_in_their_seats() {
         let now = hear(&mut session, who, by);
         assert!(now.distance(at + DVec3::X * by) < 1e-6, "{by}: {now}");
     }
+    // Nearer to one, they got into the other: once they say where they sit.
+    who.seated = false;
+    hear(&mut session, who, 0.0);
+    (who.seated, who.pos) = (true, DVec3::new(170.0, 40_050.0, 60.0));
+    let first = hear(&mut session, who, 0.0);
+    assert!(first.x < 200.0, "{first}");
+    who.pos = at;
+    assert_eq!(hear(&mut session, who, 0.0), at);
+    // And stay there as it goes, whatever they last said.
+    assert_eq!(hear(&mut session, who, 900.0), at + DVec3::X * 900.0);
     who.seated = false;
     who.pos.x = 1500.0;
     hear(&mut session, who, 900.0);

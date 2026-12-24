@@ -59,8 +59,10 @@ impl App {
             {
                 self.menu.lan = self.session.lan();
             }
+            self.menu.touch = self.touch.on;
             self.menu.update();
-            r.set_ui(&self.menu.draw(r.size(), self.session.is_playing()));
+            let in_game = self.session.is_playing() && self.session.seed().is_some();
+            r.set_ui(&self.menu.draw(r.size(), in_game));
             r.set_overlay_shown(false);
             return;
         }
@@ -86,7 +88,13 @@ impl App {
         };
         if let Some(r) = &mut self.renderer {
             let mut lines = vec![(String::new(), 0.0); up];
-            lines.extend(self.chat.lines(now));
+            let size = r.size();
+            let slots = self.builder.showing().len() + 1;
+            let room = match self.touch.on {
+                true => crate::input::touch::left_of_buttons(size, slots),
+                false => size.x,
+            };
+            lines.extend(self.chat.lines(now, room));
             r.set_text(&lines);
             r.set_debug_lines(debug.unwrap_or_default());
         }

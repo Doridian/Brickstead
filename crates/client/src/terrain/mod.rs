@@ -59,12 +59,12 @@ pub enum TerrainEvent {
     Remove(SectionPos),
     UploadLod(LodKey, LodMesh),
     RemoveLod(LodKey),
-    /// A loose construct: the point it turns around, its meshes per section
-    /// in world coordinates, and its turning parts meshed alone (so its
-    /// wheels can roll).
+    /// A loose construct: the point it turns around and what it fills, its
+    /// meshes per section in world coordinates, and its turning parts meshed
+    /// alone (so its wheels can roll).
     Construct(
         u32,
-        DVec3,
+        (DVec3, WorldBox),
         Vec<(SectionPos, SectionMesh)>,
         Vec<crate::mesh::Turner>,
     ),
@@ -373,9 +373,7 @@ impl Terrain {
             }
             ServerMsg::ConstructMove { id, offset, rot } => {
                 let rot = glam::Quat::from_array(rot).normalize().as_dquat();
-                if let Some(c) = self.constructs.get_mut(&id) {
-                    (c.offset, c.rot) = (offset, rot);
-                }
+                self.moved(id, offset, rot);
                 self.out(TerrainEvent::ConstructMove(id, offset, rot), emit)
             }
             ServerMsg::ConstructGone { id, landed } => {

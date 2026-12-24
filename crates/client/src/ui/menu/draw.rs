@@ -14,7 +14,12 @@ use crate::ui::{self, UiRect};
 use crate::worlds;
 
 /// Lines about the server picked.
-const ABOUT: usize = 4;
+const ABOUT: usize = 6;
+/// Characters across the column everything's in.
+const COLUMN: f32 = 36.0;
+/// And as few as they can do with, so that buttons on a phone are as big as
+/// they go.
+const NARROWEST: f32 = 34.0;
 
 const VERSION: &str = concat!("SuperBrick ", env!("CARGO_PKG_VERSION"));
 
@@ -50,7 +55,7 @@ struct Page {
 
 impl Page {
     fn new(size: Vec2, px: f32, top: Option<f32>, hover: Option<Vec2>) -> Self {
-        let width = (ui::CELL.x * px * 36.0).min(size.x - 2.0 * px);
+        let width = (ui::CELL.x * px * COLUMN).min(size.x - 2.0 * px);
         let line = ui::CELL.y * px;
         let mut page = Self {
             out: Vec::new(),
@@ -118,6 +123,18 @@ impl Page {
             self.y += self.line + self.px;
         }
         self.y += self.gap;
+    }
+
+    /// The same with each line in the middle; nothing for no text.
+    fn middle(&mut self, text: &str, rgb: [f32; 3]) {
+        let lines = self.wrapped(text);
+        for l in &lines {
+            self.centred(l, 1.0, rgb);
+            self.y += self.line + self.px;
+        }
+        if !lines.is_empty() {
+            self.y += self.gap * 2.0;
+        }
     }
 
     /// Button `b` saying `label`, which can be pressed if it's `enabled`.
@@ -283,7 +300,7 @@ impl Menu {
     pub fn draw(&mut self, size: Vec2, in_game: bool) -> Vec<UiRect> {
         let mut out = self.fit(size, in_game);
         // The version, in a corner of them all.
-        let px = (size.y / 360.0).round().clamp(1.0, 4.0);
+        let px = (size.min_element() / 360.0).round().clamp(1.0, 4.0);
         let at = Vec2::new(4.0, 0.0) * px + Vec2::Y * (size.y - (ui::CELL.y + 3.0) * px);
         ui::text(&mut out, at.floor(), VERSION, px, [0.8, 0.83, 0.9]);
         out
@@ -291,8 +308,9 @@ impl Menu {
 
     fn fit(&mut self, size: Vec2, in_game: bool) -> Vec<UiRect> {
         // As big as goes on the window: first with less room over it, then
-        // smaller.
-        let most = (size.y / 240.0).floor().clamp(2.0, 4.0);
+        // smaller. The column goes across it whole, too.
+        let across = (size.x / (ui::CELL.x * NARROWEST + 2.0)).floor().max(1.0);
+        let most = (size.y / 240.0).floor().clamp(2.0, 4.0).min(across);
         for (px, top) in [
             (most, None),
             (most, Some(0.025)),
@@ -345,17 +363,20 @@ impl Menu {
             Screen::Account { .. } => self.form_page(&mut page, "Account", Button::Save),
             Screen::Delete { world } => {
                 page.title(&format!("Delete {}?", world.name), 2.0);
-                let warning = "It's gone for good: this can't be undone.";
-                page.centred(warning, 1.0, [1.0, 0.7, 0.6]);
-                page.y += page.line * 2.0 + page.gap;
+                page.middle("It's gone for good: this can't be undone.", [1.0, 0.7, 0.6]);
                 page.row(self, &[(Button::Delete, true), (Button::Back, true)]);
             }
+            Screen::Rejoin(why) => {
+                page.title("Connection lost", 2.0);
+                page.middle(
+                    "Joining again by itself as soon as the server is back...",
+                    [1.0; 3],
+                );
+                page.middle(why, [1.0, 0.85, 0.7]);
+                page.column(self, &[(Button::MainMenu, true)]);
+            }
             Screen::Message(text, _) => {
-                for l in page.wrapped(text) {
-                    page.centred(&l, 1.0, [1.0, 0.85, 0.7]);
-                    page.y += page.line + px;
-                }
-                page.y += page.gap * 2.0;
+                page.middle(text, [1.0, 0.85, 0.7]);
                 page.column(self, &[(Button::Ok, true)]);
             }
         }
@@ -367,7 +388,12 @@ impl Menu {
     fn label(&self, b: Button) -> String {
         match (b, self.hdr, self.lan.flatten()) {
             (Button::Hdr, Some(set), _) => set.into(),
+            (Button::Fullscreen, ..) if self.touch && self.options.fullscreen => {
+                "Leave fullscreen".into()
+            }
             (Button::Fullscreen, ..) if self.options.fullscreen => "Leave fullscreen (F11)".into(),
+            // (No F11 where there are no keys.)
+            (Button::Fullscreen, ..) if self.touch => "Fullscreen".into(),
             (Button::OpenLan, _, Some(port)) => format!("Open to LAN, port {port}"),
             (Button::Mode, ..) => match self.screen {
                 Some(Screen::Create { mode, .. }) => format!("Mode: {}", mode.name()),
@@ -386,7 +412,7 @@ impl Menu {
         ];
         if cfg!(not(target_arch = "wasm32")) {
             buttons.push((Button::Quit, true));
-        } else if crate::RELEASE.is_some() {
+        } else if crate::RELEASE.is_some() && !self.touch {
             buttons.push((Button::Download, true));
         }
         page.column(self, &buttons);
@@ -409,7 +435,7 @@ impl Menu {
             buttons.insert(1, (Button::Fullscreen, true));
         }
         page.column(self, &buttons);
-        if self.fill == Some(true) && !self.options.fullscreen {
+        if self.fill == Some(true) && !self.options.fullscreen && !self.touch {
             page.y += page.gap;
             let why = "In fullscreen, Control W sprints and doesn't close the tab.";
             page.centred(why, 1.0, [0.8, 0.85, 0.9]);
@@ -478,7 +504,7 @@ impl Menu {
         self.scroll = (self.scroll).min(self.rows.len().saturating_sub(SERVER_ROWS));
         let has_hub = profile::with(|p| p.hub().is_some());
         let empty = match (public, self.online.public()) {
-            (false, _) => "None yet: add one to get started",
+            (false, _) => "None yet: look at Public servers",
             (true, _) if !has_hub => "No hub: see Account",
             (true, None) => "...",
             (true, Some(Err(_))) => "Can't reach the hub",

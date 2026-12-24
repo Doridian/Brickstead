@@ -27,23 +27,25 @@ export async function wt_connect(url, hash, onData, onClose) {
   const writer = stream.writable.getWriter();
   const reader = stream.readable.getReader();
   let closed = false;
-  const close = () => { if (!closed) { closed = true; onClose(); } };
+  // Once we've hung up there's nobody to tell any more.
+  let over = false;
+  const close = () => { if (!closed && !over) { closed = true; onClose(); } };
   (async () => {
     try {
       for (;;) {
         const { value, done } = await reader.read();
-        if (done) break;
+        if (done || over) break;
         onData(value);
       }
     } catch (e) {
-      console.warn("WebTransport read failed", e);
+      if (!over) console.warn("WebTransport read failed", e);
     }
     close();
   })();
   wt.closed.then(close, close);
   return {
     send: (bytes) => writer.write(bytes).catch(close),
-    close: () => { try { wt.close(); } catch (e) {} },
+    close: () => { over = true; try { wt.close(); } catch (e) {} },
   };
 }
 
@@ -199,7 +201,11 @@ async fn pump(
         on_close.as_ref().unchecked_ref(),
     )
     .await
-    .map_err(said)?;
+    .map_err(|err| {
+        // (What a browser says of it means nothing to a player.)
+        log::warn!("can't reach {url}: {}", said(err));
+        "the server isn't answering".to_string()
+    })?;
     log::info!("connected to {url}");
     let function = |name: &str| -> Result<Function, String> {
         let f = Reflect::get(&wt, &name.into()).map_err(said)?;

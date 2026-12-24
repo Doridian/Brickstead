@@ -199,6 +199,12 @@ impl Online {
         }
     }
 
+    /// Forget how servers were doing, so that they're asked at once.
+    pub fn forget_health(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.probes.all.clear();
+    }
+
     /// Ask the hub to sign this game in.
     pub fn sign_in(&mut self) {
         let Some(hub) = profile::with(|p| p.hub().map(str::to_string)) else {

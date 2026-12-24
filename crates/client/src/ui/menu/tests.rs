@@ -215,3 +215,32 @@ fn screens_fit_the_window() {
         }
     }
 }
+
+/// On a phone held upright there's less across than down.
+#[test]
+fn menus_go_on_a_phone_held_either_way() {
+    for size in [Vec2::new(642.0, 1390.0), Vec2::new(1390.0, 642.0)] {
+        for screen in [
+            Screen::Main,
+            Screen::Pause,
+            Screen::Servers { public: false },
+            Screen::Servers { public: true },
+            Screen::account(),
+            Screen::Settings(Box::new(Screen::Main)),
+            Screen::Rejoin("This server is full".into()),
+        ] {
+            let mut m = Menu::new();
+            m.touch = true;
+            m.fill = Some(true);
+            m.show(screen.clone());
+            for r in m.draw(size, false) {
+                let [x, y, w, h] = r.rect;
+                assert!(
+                    x >= 0.0 && y >= 0.0 && x + w <= size.x && y + h <= size.y,
+                    "{screen:?} at {size}: {:?}",
+                    r.rect
+                );
+            }
+        }
+    }
+}

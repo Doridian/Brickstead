@@ -228,8 +228,11 @@ impl Renderer {
         }
         if let Some((i, ghost)) = drawn.ghost {
             draw_whole(&mut pass, &[(i, ghost)], &self.pipelines.ghost);
-            pass.set_pipeline(&self.pipelines.ghost_cable);
-            pass.draw(0..ghost.cables + ghost.glass_cables, i..i + 1);
+            let cables = ghost.cables + ghost.glass_cables;
+            if cables > 0 {
+                pass.set_pipeline(&self.pipelines.ghost_cable);
+                pass.draw(0..cables, i..i + 1);
+            }
         }
         if self.glowing(drawn).is_some() {
             pass.set_pipeline(&self.pipelines.glow);

@@ -109,8 +109,8 @@ fn levelled(rot: DQuat, ahead: DVec3) -> DQuat {
     DQuat::from_rotation_y(angle(rot * along) - angle(along))
 }
 
-/// A box of a vehicle standing level: its middle across the ground and half
-/// its size, along its own sides (`along` and square to that); and its
+/// A box of a vehicle standing level: its middle across the ground (from the
+/// vehicle's) and half its size, along its own sides (`along` and square to that); and its
 /// bottom and top.
 struct Part {
     mid: DVec2,
@@ -135,10 +135,10 @@ impl Part {
         }
     }
 
-    /// Whether it's over, in or under `b`, moved across the ground by `by`.
-    fn over(&self, b: &Block, by: DVec2) -> bool {
+    /// Whether it's over, in or under `b`, with the vehicle's middle at `at`.
+    fn over(&self, b: &Block, at: DVec2) -> bool {
         let (min, max) = (DVec2::new(b.min.x, b.min.z), DVec2::new(b.max.x, b.max.z));
-        let apart = (min + max) / 2.0 - self.mid - by;
+        let apart = (min + max) / 2.0 - self.mid - at;
         let other = (max - min) / 2.0;
         let (u, v) = (self.along, self.along.perp());
         let mine = |axis: DVec2| self.half.x * u.dot(axis).abs() + self.half.y * v.dot(axis).abs();
@@ -233,6 +233,7 @@ impl Site<'_> {
         (players, ropes): (bool, bool),
     ) -> Option<DVec3> {
         let l = self.lying;
+        let there = DVec2::new(l.at.x, l.at.z) + by;
         let bottom = self.parts.iter().map(|p| p.low).fold(f64::MAX, f64::min);
         let (low, high) = (l.bounds.min.y as f64, l.bounds.max.y as f64);
         let highest = low + self.far.min(high - low);
@@ -242,7 +243,7 @@ impl Site<'_> {
         let mut may: Vec<f64> = level.map(|y| y - bottom).into_iter().collect();
         for p in &self.parts {
             for b in self.blocks.iter().filter(|b| players || !b.player) {
-                if p.over(b, by) {
+                if p.over(b, there) {
                     not.push((b.min.y - p.high, b.max.y - p.low));
                     if !b.player {
                         may.push(b.max.y - p.low);
@@ -257,7 +258,7 @@ impl Site<'_> {
         let free = |y: &f64| !(not.iter()).any(|&(a, b)| a + TOUCH < *y && *y < b - TOUCH);
         may.into_iter()
             .filter(free)
-            .map(|y| DVec3::new(l.at.x + by.x, y + TOUCH, l.at.z + by.y))
+            .map(|y| DVec3::new(there.x, y + TOUCH, there.y))
             .find(|&at| {
                 let solid = |b: &&Block| !b.player;
                 (!ropes || self.reach(at))

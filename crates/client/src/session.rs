@@ -48,6 +48,8 @@ pub const SEATED_EYE: f64 = 30.0;
 /// How far (units) from where they're said to be the seat of someone who
 /// drives is looked for: what they drive may be a good way on already.
 const SEAT_NEAR: f64 = 500.0;
+/// As near as this it's theirs: there's no room for another so near.
+const SEAT_THERE: f64 = 15.0;
 
 /// Of the animals, from the server, and where those that moved are now.
 pub type AnimalNews = (
@@ -705,7 +707,7 @@ impl Session {
     /// Put those who drive in the seats of what they drive. (Where they say
     /// they are comes late and now and then: they'd trail behind it. The
     /// server doesn't say what they drive, but it's the seat nearest them
-    /// when they got in.)
+    /// when they got in; or another's, if that's where they say they sit.)
     fn seat_players(&mut self) {
         let Some(t) = &self.terrain else {
             return;
@@ -718,12 +720,19 @@ impl Session {
             if !said.seated {
                 continue;
             }
-            let seat = self.seats.get(&id).copied().or_else(|| {
-                let taken = |k: u32| {
-                    self.riding.is_some_and(|r| r.id == k) || self.seats.values().any(|s| s.0 == k)
-                };
-                t.seat_by(said.pos - DVec3::Y * SEATED_EYE, SEAT_NEAR, |k| !taken(k))
-            });
+            let free = |k: u32| {
+                self.riding.is_none_or(|r| r.id != k) && self.seats.values().all(|s| s.0 != k)
+            };
+            let sits = said.pos - DVec3::Y * SEATED_EYE;
+            let known = self.seats.get(&id).copied();
+            let there = |s: &(u32, DVec3)| {
+                (t.on_construct(s.0, s.1)).is_some_and(|(at, _)| at.distance(sits) < SEAT_THERE)
+            };
+            let seat = match known {
+                Some(seat) if there(&seat) => known,
+                Some(_) => t.seat_by(sits, SEAT_THERE, free).or(known),
+                None => t.seat_by(sits, SEAT_NEAR, free),
+            };
             if let Some(seat) = seat
                 && let Some((at, _)) = t.on_construct(seat.0, seat.1)
             {

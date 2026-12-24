@@ -171,9 +171,10 @@ impl SkyGpu {
         pass.set_pipeline(&self.precip);
         pass.set_bind_group(1, &self.roofs_bind, &[]);
         pass.draw(0..6, 0..drops);
-        if view.here[2] < 1.0 {
+        let splashes = (SPLASHES as f32 * rain) as u32;
+        if view.here[2] < 1.0 && splashes > 0 {
             pass.set_pipeline(&self.splash);
-            pass.draw(0..6, 0..(SPLASHES as f32 * rain) as u32);
+            pass.draw(0..6, 0..splashes);
         }
     }
 }

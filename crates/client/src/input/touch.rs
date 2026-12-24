@@ -187,6 +187,15 @@ fn pads(size: Vec2, slots: usize) -> impl Iterator<Item = (Pad, Rect)> {
     top.chain(thumb)
 }
 
+/// How far across a screen `size` there's room beside the thumb's buttons.
+pub fn left_of_buttons(size: Vec2, slots: usize) -> f32 {
+    let thumb = |p: &Pad| THUMB.iter().any(|t| t.0 == *p);
+    pads(size, slots)
+        .filter(|(p, _)| thumb(p))
+        .map(|(_, r)| r.min.x)
+        .fold(size.x, f32::min)
+}
+
 /// The cell of a hotbar of `slots` at `at`.
 pub fn slot(size: Vec2, slots: usize, at: Vec2) -> Option<usize> {
     let left = (size.x - slots as f32 * (SLOT + GAP) + GAP) / 2.0;

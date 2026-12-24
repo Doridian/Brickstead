@@ -18,10 +18,16 @@ use crate::ui::{self, UiRect};
 const KEEP: usize = 500;
 pub const LINES: usize = 12;
 pub const LINE_CHARS: usize = 96;
-/// Characters a line over the hotbar wraps at, and how many of them a
+/// Characters a line over the hotbar wraps at (or sooner where there's no
+/// room, but no sooner than the narrowest), and how many of them a
 /// message takes at most there.
 const WRAP: usize = 64;
+const NARROWEST: usize = 20;
 const SHOWN_EACH: usize = 6;
+/// How far from the left they start, and how wide a character is, as
+/// `overlay.wgsl` draws them.
+const LEFT: f32 = 10.0;
+const CELL_PX: f32 = 12.0;
 /// How long a message shows, and how long of that it fades for.
 const SHOW: Duration = Duration::from_secs(12);
 const FADE: Duration = Duration::from_secs(3);
@@ -507,8 +513,11 @@ impl Chat {
     }
 
     /// What to draw over the hotbar while the panel's shut, bottom line
-    /// first, with each line's opacity.
-    pub fn lines(&self, now: Instant) -> Vec<(String, f32)> {
+    /// first, with each line's opacity. There's `room` for it, in pixels from
+    /// the left.
+    pub fn lines(&self, now: Instant, room: f32) -> Vec<(String, f32)> {
+        let wide = ((room - 2.0 * LEFT) / CELL_PX) as usize;
+        let wide = wide.clamp(NARROWEST, WRAP);
         let mut out = Vec::new();
         if self.typing.is_some() {
             return out;
@@ -519,7 +528,7 @@ impl Chat {
                 break;
             }
             let alpha = ((SHOW - age).as_secs_f32() / FADE.as_secs_f32()).min(1.0);
-            let mut pieces = wrap(line);
+            let mut pieces = wrap(line, wide);
             if pieces.len() > SHOWN_EACH {
                 pieces.truncate(SHOWN_EACH);
                 pieces.push("... (T to read the rest)".into());
@@ -583,10 +592,10 @@ fn pieces(line: &[char], width: usize) -> Vec<Range<usize>> {
     out
 }
 
-/// `line` in lines for over the hotbar.
-fn wrap(line: &str) -> Vec<String> {
+/// `line` in lines of at most `wide` for over the hotbar.
+fn wrap(line: &str, wide: usize) -> Vec<String> {
     let chars: Vec<char> = line.chars().collect();
-    pieces(&chars, WRAP)
+    pieces(&chars, wide)
         .into_iter()
         .map(|r| chars[r].iter().collect::<String>().trim_end().to_string())
         .collect()
@@ -622,10 +631,13 @@ mod tests {
     #[test]
     fn lines_break_between_words_and_lose_nothing() {
         let line = format!("{} {}", "a".repeat(WRAP - 2), "bbbb");
-        assert_eq!(wrap(&line), ["a".repeat(WRAP - 2), "bbbb".to_string()]);
+        assert_eq!(
+            wrap(&line, WRAP),
+            ["a".repeat(WRAP - 2), "bbbb".to_string()]
+        );
         let word = "c".repeat(WRAP + 3);
-        assert_eq!(wrap(&word), ["c".repeat(WRAP), "ccc".to_string()]);
-        assert_eq!(wrap("hi"), ["hi"]);
+        assert_eq!(wrap(&word, WRAP), ["c".repeat(WRAP), "ccc".to_string()]);
+        assert_eq!(wrap("hi", WRAP), ["hi"]);
         let text: Vec<char> = "some words, and more of  them ".repeat(9).chars().collect();
         let p = pieces(&text, 17);
         assert!(p.windows(2).all(|w| w[0].end == w[1].start));
@@ -746,7 +758,7 @@ mod tests {
         let mut chat = Chat::default();
         chat.push("player 1 joined".into());
         chat.push("x".repeat(WRAP + 5));
-        let lines = chat.lines(Instant::now());
+        let lines = chat.lines(Instant::now(), 1280.0);
         assert_eq!(lines.len(), 3);
         assert_eq!(lines[0].0, "x".repeat(5));
         assert_eq!(lines[1].0.len(), WRAP);
@@ -754,12 +766,21 @@ mod tests {
         assert!(lines.iter().all(|l| l.1 == 1.0));
         // Very long ones show how they start.
         chat.push("y".repeat(CHAT_MAX));
-        let lines = chat.lines(Instant::now());
+        let lines = chat.lines(Instant::now(), 1280.0);
         assert!(lines[0].0.starts_with("..."));
         assert_eq!(lines[SHOWN_EACH + 1].0, "x".repeat(5));
         // Long after, nothing shows; nor over the open panel.
-        assert!(chat.lines(Instant::now() + SHOW).is_empty());
+        assert!(chat.lines(Instant::now() + SHOW, 1280.0).is_empty());
         chat.open();
-        assert!(chat.lines(Instant::now()).is_empty());
+        assert!(chat.lines(Instant::now(), 1280.0).is_empty());
+    }
+
+    #[test]
+    fn lines_break_where_the_room_ends() {
+        let mut chat = Chat::default();
+        chat.push("hold Break to mine, and build with Place".into());
+        let lines = chat.lines(Instant::now(), 320.0);
+        assert!(lines.len() > 1);
+        assert!(lines.iter().all(|l| l.0.len() <= 25), "{lines:?}");
     }
 }

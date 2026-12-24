@@ -87,6 +87,9 @@ impl App {
                 return;
             }
         }
+        // (Pressed, not held: then it's a row that has come to its end.)
+        let unfit = (self.builder.place_brick(terrain, eye, dir))
+            .filter(|_| button == MouseButton::Right && self.held.is_none());
         let op = match button {
             MouseButton::Left => self.builder.break_target(terrain, eye, dir),
             MouseButton::Right => self
@@ -100,6 +103,9 @@ impl App {
             }
             _ => None,
         };
+        if let Some(b) = unfit {
+            self.say_if_unfit(&b);
+        }
         // In survival it takes a while (`mine_on`), but for what's only just
         // been built.
         let op = op.filter(|op| match op {

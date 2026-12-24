@@ -229,6 +229,83 @@ fn a_connection_lost_as_they_leave_is_not_lost_in_the_next_world() {
     assert!(matches!(app.menu.screen(), Some(Screen::Message(..))));
 }
 
+/// In a world on a server, which then goes.
+fn left_by_the_server(app: &mut App) {
+    let server = enter(app, Mode::Creative, Bag::default(), None);
+    app.joined = Some(rejoin::Joined {
+        address: "localhost:1".into(),
+        key: None,
+        cert: None,
+    });
+    drop(server);
+    app.frame();
+    app.frame();
+}
+
+#[test]
+fn a_server_that_goes_without_a_word_is_joined_again() {
+    let mut app = app();
+    left_by_the_server(&mut app);
+    assert!(!app.session.is_playing());
+    assert_eq!(app.menu.screen(), Some(&Screen::Rejoin(String::new())));
+    // It's up, but not ready: that's said, and it's tried again.
+    let (end, server) = in_process();
+    app.enter(Session::blank(Some(end)), None);
+    server.send(ServerMsg::Kicked("not yet".into())).unwrap();
+    drop(server);
+    app.frame();
+    app.frame();
+    assert_eq!(app.menu.screen(), Some(&Screen::Rejoin("Not yet".into())));
+    // Then it lets them in, and they're back in the world.
+    let (end, server) = in_process();
+    app.enter(Session::blank(Some(end)), None);
+    app.frame();
+    assert!(app.menu.is_open());
+    let welcome = ServerMsg::Welcome {
+        seed: 1,
+        gen_version: superbrick_worldgen::GEN_VERSION,
+        spawn: SPAWN,
+        yaw: None,
+        kept: None,
+        day: 0.5,
+    };
+    server.send(welcome).unwrap();
+    app.frame();
+    app.frame();
+    assert!(app.session.is_playing() && !app.menu.is_open() && app.rejoin.is_none());
+}
+
+#[test]
+fn a_server_is_not_joined_again_for_ever_nor_by_who_left() {
+    let mut app = app();
+    left_by_the_server(&mut app);
+    app.go_on_rejoining(Instant::now() + std::time::Duration::from_secs(3600));
+    assert!(matches!(app.menu.screen(), Some(Screen::Message(..))));
+    assert!(app.rejoin.is_none());
+    left_by_the_server(&mut app);
+    let leave = app.menu.back().unwrap();
+    app.menu_action(leave);
+    assert_eq!(app.menu.screen(), Some(&Screen::Main));
+    assert!(app.rejoin.is_none());
+}
+
+#[test]
+fn whoever_was_told_to_go_does_not_join_again() {
+    let mut app = app();
+    let server = enter(&mut app, Mode::Creative, Bag::default(), None);
+    app.joined = Some(rejoin::Joined {
+        address: "localhost:1".into(),
+        key: None,
+        cert: None,
+    });
+    server.send(ServerMsg::Kicked("banned".into())).unwrap();
+    drop(server);
+    app.frame();
+    app.frame();
+    let said = Screen::Message("Banned".into(), Box::new(Screen::Main));
+    assert_eq!(app.menu.screen(), Some(&said));
+}
+
 /// Or undoing it would take out what was there before.
 #[test]
 fn what_could_not_be_built_is_not_undone() {
@@ -237,6 +314,34 @@ fn what_could_not_be_built_is_not_undone() {
     // (There's no land here, so nothing it could go on.)
     app.edit(EditOp::Place(WireBrick::new(&brick("brick_1x1"))));
     assert_eq!(app.history.undo(), None);
+}
+
+/// In a vehicle that turns, the view turns with it; in one that goes head over
+/// heels, it doesn't spin round.
+#[test]
+fn a_driver_turns_as_their_seat_does_but_not_as_it_goes_over() {
+    let view = |frames: &dyn Fn(f64) -> glam::DQuat| {
+        let (mut last, mut yaw, mut most) = (None, 0.0, 0.0f64);
+        for k in 0..=600 {
+            let ahead = frames(k as f64 / 600.0) * DVec3::NEG_Z;
+            let (faces, turned) = super::frame::turned_with(last, ahead);
+            last = Some(faces);
+            yaw += turned;
+            most = most.max(turned.abs());
+        }
+        (yaw, most)
+    };
+    use std::f64::consts::TAU;
+    // Twice round to the left.
+    let (yaw, most) = view(&|k| glam::DQuat::from_rotation_y(2.0 * TAU * k));
+    assert!(
+        (yaw - 2.0 * TAU).abs() < 1e-6 && most < 0.05,
+        "{yaw} {most}"
+    );
+    // Head over heels, a touch askew.
+    let (yaw, most) =
+        view(&|k| glam::DQuat::from_rotation_x(-TAU * k) * glam::DQuat::from_rotation_y(0.01));
+    assert!(yaw.abs() < 0.2 && most < 0.1, "{yaw} {most}");
 }
 
 /// In a seat they don't stand on what it's on any more, and there's no going

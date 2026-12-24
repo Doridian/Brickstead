@@ -9,6 +9,7 @@ use superbrick_common::shape::ShapeRegistry;
 use web_time::Instant;
 
 use super::App;
+use super::rejoin::Joined;
 use super::start::DEFAULT_SEED;
 use crate::build::Builder;
 use crate::camera::Camera;
@@ -29,23 +30,14 @@ impl App {
     /// Do what the menu asks. Returns true to quit.
     pub(super) fn menu_action(&mut self, action: Action) -> bool {
         self.tick();
+        self.stop_rejoining(&action);
         match action {
             Action::Play(world) => {
                 log::info!("playing {} ({})", world.name, world.id);
                 self.start(Session::singleplayer(&world), Some(world.seed));
             }
             Action::Join { address, key, cert } => {
-                let url = crate::worlds::server_url(&address);
-                #[cfg(not(target_arch = "wasm32"))]
-                match Session::connect(&url, key, cert) {
-                    Ok(session) => self.start(session, None),
-                    Err(err) => self.menu.show(Screen::Message(
-                        format!("Couldn't join {address}: {err:#}"),
-                        Box::new(Screen::Servers { public: false }),
-                    )),
-                }
-                #[cfg(target_arch = "wasm32")]
-                self.start(Session::connect(&url, key, cert), None);
+                self.join_picked(&Joined { address, key, cert });
             }
             Action::Resume => {
                 self.menu.close();
@@ -89,12 +81,22 @@ impl App {
 
     /// Play `session` (a world with `seed`, if known), leaving any other.
     pub(super) fn start(&mut self, session: Session, seed: Option<u64>) {
+        self.enter(session, seed);
+        self.go_in();
+    }
+
+    /// The same behind the menu, if one shows.
+    pub(super) fn enter(&mut self, session: Session, seed: Option<u64>) {
         self.entered = Some(Instant::now());
         // The old one goes first, saving as it does.
         self.session = Session::idle();
         self.reset_world();
         self.session = session;
         self.weather = WeatherState::new(seed.unwrap_or(DEFAULT_SEED));
+    }
+
+    /// From the menu to the world entered.
+    pub(super) fn go_in(&mut self) {
         self.menu.close();
         self.set_grab(true);
     }
@@ -181,23 +183,6 @@ impl App {
         }
     }
 
-    /// The connection's gone: back to the menu, which says why.
-    pub(super) fn lost_world(&mut self) {
-        let why = self.session.take_ended();
-        self.leave_world();
-        let why = match why {
-            Some(mut why) => {
-                // Servers say it as part of a sentence.
-                if let Some(first) = why.get_mut(..1) {
-                    first.make_ascii_uppercase();
-                }
-                why
-            }
-            None => "Lost the connection to the server.".into(),
-        };
-        self.menu.show(Screen::Message(why, Box::new(Screen::Main)));
-    }
-
     /// Go where the server says we are, once it does, with what it kept.
     pub(super) fn take_spawn(&mut self, now: Instant) {
         let Some((spawn, yaw)) = self.session.take_spawn() else {
@@ -219,6 +204,7 @@ impl App {
         let reg = ShapeRegistry::builtin();
         self.builder = Builder::new(&reg);
         self.kept_sent = None;
+        self.survive.newcomer = kept.is_none();
         if let Some(k) = kept {
             self.fly.walking = k.walking;
             self.fly.set_speed(k.speed);
