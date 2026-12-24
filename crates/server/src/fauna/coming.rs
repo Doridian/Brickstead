@@ -262,11 +262,17 @@ impl Fauna {
         };
         // Up in the mountains there are the cats that climb.
         if s.ground > HIGH && self.rng.chance(0.12) {
-            let cold = superbrick_worldgen::weather::snow(seed, p, None) > 0.5;
+            let cold = superbrick_worldgen::weather::snow(seed, p, &Default::default(), None) > 0.5;
             return Some(if cold { (SnowLeopard, 0) } else { (Cougar, 0) });
         }
         // Day's animals aren't out at night, but some do sleep in sight.
-        let weight = |&(s, _, w): &(Species, u8, u32)| match s {
+        // And some sleep all winter, or fly off.
+        let warm = biome::temperature(seed, p.x, p.z);
+        let winter = superbrick_common::season::colder(&now.year, warm) > 0.15;
+        let weight = |&(s, v, w): &(Species, u8, u32)| match s {
+            Butterfly | Bee | Hedgehog | Skunk if winter => 0,
+            // (Not the polar ones.)
+            Bear if winter && v < 2 => 0,
             Butterfly | Bee | Songbird | Crow if night => 0,
             Wolf | Coyote | Raccoon | Hedgehog | Skunk if night => 3 * w,
             _ => w,
@@ -424,7 +430,8 @@ impl Fauna {
         let asleep = species.nocturnal() != now.late(species);
         let needs = Needs::new(&mut self.rng, now.tick, asleep);
         let first = self.rng.secs(10.0, 60.0);
-        let hardy = superbrick_worldgen::weather::snow(now.seed, home, None) > 0.5;
+        let hardy =
+            superbrick_worldgen::weather::snow(now.seed, home, &Default::default(), None) > 0.5;
         self.groups.insert(
             self.next_group,
             Box::new(Group {

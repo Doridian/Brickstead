@@ -355,7 +355,7 @@ fn colour(in: VsOut) -> vec3<f32> {
     let face = in.face_edges_colour.x;
     let edges = in.face_edges_colour.y;
     let base_a = colours[in.face_edges_colour.z];
-    let base = base_a.rgb;
+    let base = grown(base_a.rgb, finish_of(base_a.a), in.rel);
     if in.face_edges_colour.z == LAVA_COLOUR {
         // Far terrain's: seas of it (up close it's drawn by `fs_water`).
         shaded = 0.0;
@@ -446,7 +446,15 @@ fn colour(in: VsOut) -> vec3<f32> {
     if (in.under & 1u) != 0u {
         skin.gloss = 0.0;
     }
-    let lit = lapped(lit_surface(col, tip, n, in.rel, light_at(in.rel, n, in.origin), skin), in.rel, in.side, footprint);
+    let light = light_at(in.rel, n, in.origin);
+    let lies = snow_lying(in.rel, n, light.x, in.side);
+    if lies > 0.0 {
+        // (Seams show through it a little.)
+        col = mix(col, colours[SNOW_COLOUR].rgb * mix(1.0, 1.0 - 0.3 * bevel * seam, 0.5), lies);
+        tip = normalize(mix(tip, n, 0.8 * lies));
+        skin = snowed_skin(skin, lies);
+    }
+    let lit = lapped(lit_surface(col, tip, n, in.rel, light, skin), in.rel, in.side, footprint);
     return fogged(swash(lit, in.rel, n, in.side, footprint), in.rel);
 }
 

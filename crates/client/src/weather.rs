@@ -138,6 +138,8 @@ pub struct WeatherState {
     /// How shut in the player is, 0 to 1: as last looked, and easing over
     /// to that; and seconds until the next look.
     shut: [f32; 2],
+    /// What time of year it is.
+    pub year: superbrick_common::season::Year,
     /// Whether tornadoes move nothing here, by the world's rules.
     pub still: bool,
     shut_in: f64,
@@ -274,6 +276,7 @@ impl WeatherState {
             snowed: [0.0; 3],
             gust: 0.0,
             shut: [0.0; 2],
+            year: Default::default(),
             still: false,
             shut_in: 0.0,
             wet: None,
@@ -361,7 +364,7 @@ impl WeatherState {
         self.secs += dt;
         let clock = clock.unwrap_or((0.0, Some(Weather::Clear.into())));
         let look = weather::at(self.seed, cam.x, cam.z, clock.0, clock.1);
-        let snow = weather::snow(self.seed, cam, clock.1);
+        let snow = weather::snow(self.seed, cam, &self.year, clock.1);
         let twisters = whirl::twisters(self.seed, cam.x, cam.z, clock.0, clock.1);
         let omen = whirl::omen_at(&twisters, cam.x, cam.z) as f32;
         let ease = (1.0 - (-dt / EASE).exp()) as f32;
@@ -376,6 +379,7 @@ impl WeatherState {
         for (rained, wind) in self.rained.iter_mut().zip(wind) {
             *rained += dt * wind as f64;
         }
+        self.airs.year = self.year;
         let airs = self.airs.step(dt, cam, clock.0, clock.1);
         let loud = |t: &Twister| {
             let far = (t.x - cam.x).hypot(t.z - cam.z);

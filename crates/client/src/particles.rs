@@ -475,13 +475,15 @@ impl Particles {
 
     /// Let the wind, blowing as `hard` as that (0 to 1), carry things off
     /// round the camera at `cam` for `dt` seconds: from the `tops` of what
-    /// stands in `terrain`, where they land again.
+    /// stands in `terrain`, where they land again. Trees `shed` (0 to 1)
+    /// leaves in autumn, wind or no wind.
     pub fn blow(
         &mut self,
         cam: DVec3,
         hard: f64,
         tops: &crate::weather::WeatherState,
         terrain: &crate::terrain::Terrain,
+        shed: f64,
         dt: f64,
     ) {
         use superbrick_common::colour::Finish;
@@ -564,7 +566,7 @@ impl Particles {
             }
         }
         // More than evenly more of them the harder it blows.
-        let n = TRIES * 210.0 * hard.powf(1.6) * dt;
+        let n = TRIES * 210.0 * hard.max(0.4 * shed).powf(1.6) * dt;
         let count = n.floor() as usize + (self.next() < n.fract()) as usize;
         for _ in 0..count.min(120) {
             if blown >= LEAVES || self.list.len() >= MAX {
@@ -599,7 +601,19 @@ impl Particles {
             };
             let y = top + 3.0;
             match colour::finish(c) {
-                Finish::Leaf => push(self, y, c.0, Kind::Leaf),
+                Finish::Leaf => {
+                    // (One that's in the air keeps its colour, which goes by
+                    // the place for those on a tree.)
+                    let green = [colour::LEAF, colour::LEAF_DARK, colour::LEAF_LIGHT];
+                    let turned = [colour::LEAF_YELLOW, colour::LEAF_ORANGE, colour::LEAF_RED];
+                    let turns = green.contains(&c) && self.next() < 2.0 * shed;
+                    let c = if turns {
+                        turned[(self.next() * 3.0) as usize % 3]
+                    } else {
+                        c
+                    };
+                    push(self, y, c.0, Kind::Leaf);
+                }
                 Finish::Turf if some && hard > 0.45 && self.next() < 0.35 => {
                     push(self, y, c.0, Kind::Leaf);
                 }

@@ -24,6 +24,7 @@ pub mod protocol;
 pub mod quick;
 pub mod region;
 pub mod rules;
+pub mod season;
 pub mod section;
 pub mod shape;
 pub mod sky;

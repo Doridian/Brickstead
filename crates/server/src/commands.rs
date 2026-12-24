@@ -2,6 +2,7 @@
 //! are in `admin.rs`.)
 
 use superbrick_common::protocol::ServerMsg;
+use superbrick_common::season::{SEASON, Season};
 use superbrick_common::weather::{Forced, Weather};
 use superbrick_worldgen::realms;
 use superbrick_worldgen::weather;
@@ -18,7 +19,7 @@ impl Server {
         let reply = match (words.next(), words.next()) {
             (Some("help"), _) => {
                 self.clients[i].send(ServerMsg::Chat(
-                    "commands: /time [noon|midnight|dawn|dusk|0-1], /weather [clear|cloudy|rain|storm|snowstorm|sandstorm|firestorm|tornado|hurricane], /find [desert|ocean|...], /pet [name|come|stay|free], /animal [duck|...], /rules, /who, /tp x y z (metres)".into()
+                    "commands: /time [noon|midnight|dawn|dusk|0-1], /season [spring|summer|autumn|winter], /weather [clear|cloudy|rain|storm|snowstorm|sandstorm|firestorm|tornado|hurricane], /find [desert|ocean|...], /pet [name|come|stay|free], /animal [duck|...], /rules, /who, /tp x y z (metres)".into()
                 ));
                 // (Nobody to run on one's own computer.)
                 if !op || self.clients[i].proven.is_none() {
@@ -42,7 +43,7 @@ impl Server {
                 self.rule(op.then_some(name.as_str()), &args)
             }
             (Some("find"), what) => self.find(i, what),
-            (Some("time" | "weather"), Some(_)) if !op => {
+            (Some("time" | "weather" | "season"), Some(_)) if !op => {
                 "only ops can change that: ask one, or whoever runs the server".into()
             }
             (Some("time"), None) => {
@@ -60,18 +61,32 @@ impl Server {
                 match to {
                     Some(to) => {
                         self.day_shift += to - self.day();
-                        let day = self.days();
-                        for c in &mut self.clients {
-                            if c.player.is_some() && !c.gone {
-                                c.send(ServerMsg::Day(day));
-                            }
-                        }
+                        self.send_day();
                         self.chat(format!("{name} set the time to {when}"));
                         return;
                     }
                     None => "usage: /time [noon|midnight|dawn|dusk|0-1]".into(),
                 }
             }
+            (Some("season"), _) if !self.rules.seasons => {
+                "this world has no seasons (/rule seasons on)".into()
+            }
+            (Some("season"), None) => {
+                let left = SEASON - self.days().rem_euclid(SEASON);
+                format!(
+                    "it is {}, for {left:.1} more days",
+                    Season::at(self.days()).name()
+                )
+            }
+            (Some("season"), Some(which)) => match Season::by_name(which) {
+                Some(s) => {
+                    self.day_shift += s.after(self.days());
+                    self.send_day();
+                    self.chat(format!("{name} made it {}", s.name()));
+                    return;
+                }
+                None => "usage: /season [spring|summer|autumn|winter]".into(),
+            },
             (Some("weather"), None) => {
                 let at = self.clients[i].pos.unwrap_or_default();
                 if realms::weather(at.y) < 0.5 {
@@ -85,7 +100,7 @@ impl Server {
                     }
                 } else {
                     let (secs, forced) = (self.weather_secs(), self.forced.map(|f| f.0));
-                    weather::told(self.seed, at, secs, forced)
+                    weather::told(self.seed, at, secs, &self.year(), forced)
                 }
             }
             (Some("weather"), Some(kind)) => match Weather::by_name(kind) {

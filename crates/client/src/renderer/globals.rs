@@ -110,6 +110,10 @@ pub(super) struct Globals {
     /// The nearest volcano's crater, full of melt (its middle, camera-
     /// relative, and radius; 0 for none).
     pub(super) crater: [f32; 4],
+    /// The time of year, and the climates round about (`seasons::Told`).
+    pub(super) year: [f32; 4],
+    pub(super) climes: [f32; 4],
+    pub(super) warmth: [[f32; 4]; 16],
     /// Lights in people's hands (see `set_hand_lights`): where they are,
     /// camera-relative, and how far they reach; their colours, and how far
     /// off half of it is left; which way they shine, and 1 for a beam.
@@ -208,6 +212,7 @@ impl Renderer {
         // More of it when it's wet.
         let rain_mist = 1.0 + self.weather.as_ref().map_or(0.0, |w| w.here[1]);
         let text = self.text_with_labels(camera, view_proj);
+        let seasons = self.climes.told(camera.pos);
         let mut globals = Globals {
             view_proj: view_proj.to_cols_array_2d(),
             shadow_proj: shadow_proj.to_cols_array_2d(),
@@ -294,6 +299,9 @@ impl Renderer {
                 .extend(0.5 - 0.5 * sky.dir.dot(sky.moon))
                 .to_array(),
             wet: [0.0; 4],
+            year: seasons.year,
+            climes: seasons.grid,
+            warmth: seasons.warmth,
             crater: self.crater.map_or([0.0; 4], |(at, radius)| {
                 let p = (at - camera.pos).as_vec3();
                 [p.x, p.y, p.z, radius]

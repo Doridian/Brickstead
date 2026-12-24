@@ -6,6 +6,7 @@ use std::time::Duration;
 use glam::DVec3;
 use superbrick_common::power::Input;
 use superbrick_common::rules::Storms;
+use superbrick_common::season;
 use superbrick_common::weather::Weather;
 use superbrick_worldgen::{biome, swell, weather as climate};
 use web_time::Instant;
@@ -543,24 +544,40 @@ impl App {
             self.weather = crate::weather::WeatherState::new(seed);
         }
         let day = self.day();
-        let sky = crate::sky::at(day);
+        let year = season::year(day, self.session.rules().seasons);
+        let sky = crate::sky::in_season(day, year.sun);
         let clock = self.weather_clock();
         let Some(renderer) = &mut self.renderer else {
             return None;
         };
+        renderer
+            .climes
+            .set(self.weather.seed(), year, self.camera.pos);
         let terrain = self.session.terrain();
         let world = terrain.map(|t| (t.registry(), t.world()));
+        self.weather.year = year;
         self.weather.still = self.session.rules().storms == Storms::Off;
         let (view, sounds) = self.weather.update(dt, self.camera.pos, clock, world);
         for (sound, volume, at) in sounds {
             self.audio.play_towards(sound, volume, at);
         }
+        let eye = self.camera.pos;
+        let warm = superbrick_worldgen::biome::temperature(self.weather.seed(), eye.x, eye.z);
+        let winter = (season::colder(&year, warm) / 0.3).min(1.0) as f32;
+        // (Where there's a winter to come.)
+        let coldest = season::Year { chill: 1.0, ..year };
+        let shed = if season::colder(&coldest, warm) > 0.15 {
+            (year.turned * (1.0 - year.withered)) as f64
+        } else {
+            0.0
+        };
         let mut mix = [0.0; Ambience::ALL.len()];
         if let Some(t) = terrain {
             let out = crate::soundscape::Out {
                 hour: day.rem_euclid(1.0),
                 rain: view.here[1],
                 roofed: self.weather.under_roof(),
+                winter,
             };
             let falls = self.currents.falls();
             mix = self.soundscape.update(dt, self.camera.pos, &out, falls, t);
@@ -587,7 +604,7 @@ impl App {
         renderer.set_weather(view, fog);
         if let Some(t) = self.session.terrain() {
             self.particles
-                .blow(self.camera.pos, wind, &self.weather, t, dt);
+                .blow(self.camera.pos, wind, &self.weather, t, shed, dt);
             if self.dev.flocks {
                 self.flocks
                     .all_come(self.camera.pos, self.camera.yaw as f64, t);

@@ -21,6 +21,7 @@ use std::f64::consts::TAU;
 
 use glam::DVec3;
 use superbrick_common::protocol::{DAY_SECONDS, START_OF_DAY};
+use superbrick_common::season::{self, Year};
 use superbrick_common::weather::{Forced, Weather};
 
 use crate::biome::climate;
@@ -260,9 +261,12 @@ fn drifting(seed: u64, x: f64, z: f64, secs: f64) -> Look {
 }
 
 /// What the weather at `p` is like, in words.
-pub fn told(seed: u64, p: DVec3, secs: f64, forced: Option<Forced>) -> String {
+pub fn told(seed: u64, p: DVec3, secs: f64, year: &Year, forced: Option<Forced>) -> String {
     let look = at(seed, p.x, p.z, secs, forced);
-    let kind = look.kind(snow(seed, p, forced), sand(seed, p.x, p.z, secs, forced));
+    let kind = look.kind(
+        snow(seed, p, year, forced),
+        sand(seed, p.x, p.z, secs, forced),
+    );
     let twisters = whirl::twisters(seed, p.x, p.z, secs, forced);
     if whirl::omen_at(&twisters, p.x, p.z) > 0.1 {
         return match twisters.iter().any(|t| t.down > 0.0) {
@@ -294,14 +298,17 @@ pub fn wind(seed: u64, p: DVec3, secs: f64, forced: Option<Forced>) -> DVec3 {
 const SNOW_LINE: f64 = 1600.0;
 
 /// How much of the rain falls as snow at `p`, unless the weather's
-/// `forced`: in cold climates, and high up.
-pub fn snow(seed: u64, p: DVec3, forced: Option<Forced>) -> f32 {
+/// `forced`: in cold climates, high up, and in winter (`year`).
+pub fn snow(seed: u64, p: DVec3, year: &Year, forced: Option<Forced>) -> f32 {
     if forced.is_some_and(|f| f.kind == Weather::Snowstorm) {
         return 1.0;
     }
     let (t, _) = climate(seed, p.x, p.z);
-    let cold = smoothstep(-0.12, -0.3, t);
-    let high = smoothstep(SNOW_LINE - 300.0, SNOW_LINE + 300.0, p.y);
+    let less = season::colder(year, t);
+    let cold = smoothstep(-0.12, -0.3, t - less);
+    // (In winter it comes down the mountains.)
+    let line = SNOW_LINE * (1.0 - less);
+    let high = smoothstep(line - 300.0, line + 300.0, p.y);
     cold.max(high) as f32
 }
 

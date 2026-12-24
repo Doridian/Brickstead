@@ -174,6 +174,8 @@ pub struct Now {
     pub seed: u64,
     /// Time of day, 0 midnight.
     pub day: f64,
+    /// And of the year.
+    pub year: superbrick_common::season::Year,
 }
 
 impl Now {

@@ -152,7 +152,9 @@ fn colour(in: VsOut) -> vec3<f32> {
     let gap = 1.0 - smoothstep(GAP - aa, GAP + aa, d);
     let bevel = 1.0 - smoothstep(0.0, BEVEL + aa, d);
     let seam = seams(finish_of(base_a.a));
-    let col = base_a.rgb * (1.0 - 0.25 * bevel * seam) * (1.0 - 0.6 * gap * seam);
+    // (Grass on the ground goes with the turf.)
+    let kind = select(finish_of(base_a.a), TURF, (in.colour_edges & GROUND_PLANT) != 0u);
+    var col = grown(base_a.rgb, kind, in.rel) * (1.0 - 0.25 * bevel * seam) * (1.0 - 0.6 * gap * seam);
     // Lamps glow (see terrain.wgsl).
     if base_a.a > 1.5 {
         shaded = GLOW_SHADED;
@@ -161,9 +163,15 @@ fn colour(in: VsOut) -> vec3<f32> {
     }
     let grain = (in.colour_edges >> 20u) & 3u;
     let n = normalize(in.normal);
-    let skin = skin_at(finish_of(base_a.a), in.at, unrotate(in.rot, n), grain, px);
+    var skin = skin_at(finish_of(base_a.a), in.at, unrotate(in.rot, n), grain, px);
     let tip = tipped(n, rotate(in.rot, skin.slope));
-    return fogged(lit_surface(col, tip, n, in.rel, light_at(in.rel, n, in.origin), skin), in.rel);
+    let light = light_at(in.rel, n, in.origin);
+    let lies = snow_lying(in.rel, n, light.x, in.side);
+    if lies > 0.0 {
+        col = mix(col, colours[SNOW_COLOUR].rgb, lies);
+        skin = snowed_skin(skin, lies);
+    }
+    return fogged(lit_surface(col, tip, n, in.rel, light, skin), in.rel);
 }
 
 @fragment

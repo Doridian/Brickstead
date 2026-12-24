@@ -72,6 +72,8 @@ pub struct Rules {
     pub death: Death,
     /// Whether players can hurt each other.
     pub fighting: bool,
+    /// Whether there are seasons (`season`), or it's always summer.
+    pub seasons: bool,
 }
 
 const TOUGHNESS: std::ops::RangeInclusive<f32> = 0.25..=4.0;
@@ -87,6 +89,7 @@ impl Default for Rules {
             storms: Storms::Push,
             death: Death::Keep,
             fighting: false,
+            seasons: true,
         }
     }
 }
@@ -104,7 +107,7 @@ fn switch(on: bool) -> &'static str {
 pub const TOLD_MAX: usize = 80;
 
 impl Rules {
-    pub const NAMES: [&str; 7] = [
+    pub const NAMES: [&str; 8] = [
         "mode",
         "breaking",
         "toughness",
@@ -112,6 +115,7 @@ impl Rules {
         "storms",
         "death",
         "fighting",
+        "seasons",
     ];
 
     /// Those a new world of this mode starts with.
@@ -148,6 +152,7 @@ impl Rules {
             "storms" => self.storms.name().into(),
             "death" => self.death.name().into(),
             "fighting" => switch(self.fighting).into(),
+            "seasons" => switch(self.seasons).into(),
             _ => return None,
         })
     }
@@ -198,6 +203,7 @@ impl Rules {
                 Death::name,
             ),
             "fighting" => flip(&mut self.fighting, value),
+            "seasons" => flip(&mut self.seasons, value),
             _ => Err(format!("the rules are {}", Self::NAMES.join(", "))),
         }
     }
@@ -232,6 +238,7 @@ mod tests {
             ("storms", "damage"),
             ("death", "drop"),
             ("fighting", "on"),
+            ("seasons", "off"),
         ] {
             rules.set(name, value).unwrap();
             assert_eq!(rules.get(name).as_deref(), Some(value));

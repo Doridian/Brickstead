@@ -127,7 +127,7 @@ fn forced_weather_is_what_was_asked_for() {
         if w == Weather::Firestorm {
             continue;
         }
-        let snow = snow(7, DVec3::ZERO, forced);
+        let snow = snow(7, DVec3::ZERO, &Default::default(), forced);
         let sand = sand(7, 0.0, 0.0, 0.0, forced);
         assert_eq!(Look::forced(w).kind(snow, sand), w);
     }

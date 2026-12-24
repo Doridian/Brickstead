@@ -110,6 +110,14 @@ struct Globals {
     // The nearest volcano's crater, full of melt: its middle (camera-
     // relative) and radius, 0 for none.
     crater: vec4<f32>,
+    // The time of year (`season::Year`), 0 to 1 each: how cold it is, how
+    // far leaves have turned, how withered they are, how much blossom.
+    year: vec4<f32>,
+    // The grid of climates (`seasons.rs`): its first point (camera-relative
+    // x, z), units between points, and 1 if there's one.
+    climes: vec4<f32>,
+    // How warm it is at each, eight along x in each row.
+    warmth: array<vec4<f32>, 16>,
     // The lights in people's hands (`hand_lights`): camera-relative, and how
     // far they reach; their colours, and how far off half of it is left;
     // which way they shine, and 1 for a beam.

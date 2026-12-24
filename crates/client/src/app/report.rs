@@ -88,7 +88,7 @@ fn body(text: &str, f: &Facts, secs: u64) -> String {
         hh = minutes / 60,
         mm = minutes % 60,
         // (The moon is as it was, too.)
-        day = f.day.rem_euclid(superbrick_common::sky::MONTH),
+        day = f.day.rem_euclid(superbrick_common::season::YEAR),
         weather = f.weather,
     )
 }

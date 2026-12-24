@@ -65,6 +65,8 @@ pub struct Renderer {
     sea: Sea,
     hud: hud::Hud,
     weather: Option<crate::weather::View>,
+    /// The time of year, and where it shows.
+    pub climes: crate::seasons::Climes,
     /// The roof heights' first corner, as last uploaded.
     roofs_origin: DVec3,
     /// How much the weather thickens the fog.
@@ -202,6 +204,7 @@ impl Renderer {
             sea: Default::default(),
             hud: hud::Hud::new(),
             weather: None,
+            climes: Default::default(),
             roofs_origin: DVec3::ZERO,
             fog_scale: 1.0,
             crater: None,

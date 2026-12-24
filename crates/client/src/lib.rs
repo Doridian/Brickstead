@@ -30,6 +30,7 @@ mod physics;
 mod post;
 mod power;
 mod renderer;
+mod seasons;
 mod session;
 mod shaders;
 mod sky_gpu;

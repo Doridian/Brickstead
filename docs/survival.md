@@ -13,6 +13,7 @@ Each world has its rules (`common/src/rules.rs`): saved with it, sent to players
 | `toughness` (of joints) | 0.25 to 4 | 1 | 1 | 1 |
 | `crashes` (what they damage in the world) | `nothing`, `builds`, `everything` | nothing | nothing | everything |
 | `storms` (tornadoes, hurricanes) | `off`, `push`, `damage` | push | push | damage |
+| `seasons` (`common/src/season.rs`) | `off`, `on` | on | on | on |
 | `death` | `keep`, `drop` (the bag, where one died) | keep | keep | drop |
 | `fighting` (players hurt players) | `off`, `on` | off | off | on |
 

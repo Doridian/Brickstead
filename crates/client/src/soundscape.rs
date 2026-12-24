@@ -24,6 +24,8 @@ pub struct Out {
     pub rain: f32,
     /// How much of what's overhead is roof, 0 to 1.
     pub roofed: f32,
+    /// How far it's winter here, 0 to 1.
+    pub winter: f32,
 }
 
 /// What there is about the player, 0 to 1 each.
@@ -255,8 +257,14 @@ impl Around {
             _ => 0.0,
         });
         let city = self.land(|b| if b == City { 1.0 } else { 0.0 });
-        set(Ambience::Woods, 0.4 * woods * day * life);
-        set(Ambience::Crickets, 0.13 * crickets * night * life);
+        set(
+            Ambience::Woods,
+            0.4 * woods * day * life * (1.0 - 0.75 * out.winter),
+        );
+        set(
+            Ambience::Crickets,
+            0.13 * crickets * night * life * (1.0 - out.winter),
+        );
         set(Ambience::Jungle, 0.45 * jungle * day * life);
         set(Ambience::JungleNight, 0.45 * jungle * night * life);
         set(Ambience::Desert, 0.4 * desert * open * (1.0 - self.high));
@@ -295,7 +303,10 @@ impl Around {
                 Sound::Crow,
                 0.6 * (trees + on(&[Steppe, Meadow, City])) * day,
             ),
-            (Sound::Songbird, 1.5 * (trees + on(&[Meadow])) * day),
+            (
+                Sound::Songbird,
+                1.5 * (trees + on(&[Meadow])) * day * (1.0 - 0.8 * out.winter),
+            ),
             (Sound::Owl, 1.5 * trees * night),
             (
                 Sound::Eagle,
@@ -308,7 +319,9 @@ impl Around {
             ),
             (
                 Sound::Cricket,
-                9.0 * on(&[Temperate, Forest, Meadow, Autumn, Steppe, Magical]) * night,
+                9.0 * on(&[Temperate, Forest, Meadow, Autumn, Steppe, Magical])
+                    * night
+                    * (1.0 - out.winter),
             ),
             (Sound::Dog, 0.6 * on(&[City]) * (day + night)),
             (
@@ -321,7 +334,7 @@ impl Around {
             ),
             (
                 Sound::Frog,
-                4.0 * smooth(0.2, 0.7, self.stream as f64) * night,
+                4.0 * smooth(0.2, 0.7, self.stream as f64) * night * (1.0 - out.winter),
             ),
             (Sound::Ice, 0.4 * on(&[Arctic]) * life),
             (Sound::Chime, 1.5 * on(&[Magical]) * life + 0.6 * self.sky),
@@ -393,6 +406,7 @@ mod tests {
         hour: 0.5,
         rain: 0.0,
         roofed: 0.0,
+        winter: 0.0,
     };
     const NIGHT: Out = Out { hour: 0.0, ..DRY };
 
@@ -412,6 +426,12 @@ mod tests {
         assert_eq!(loud(wood.mix(&NIGHT), Ambience::Woods), 0.0);
         assert!(loud(wood.mix(&NIGHT), Ambience::Crickets) > 0.1);
         let heard = |a: &Around, out, s| a.calls(out).iter().any(|c| c.0 == s);
+        let winter = Out {
+            winter: 1.0,
+            ..NIGHT
+        };
+        assert_eq!(loud(wood.mix(&winter), Ambience::Crickets), 0.0);
+        assert!(!heard(&wood, &winter, Sound::Cricket) && heard(&wood, &winter, Sound::Owl));
         assert!(heard(&wood, &NIGHT, Sound::Owl) && !heard(&wood, &DRY, Sound::Owl));
     }
 

@@ -111,8 +111,16 @@ fn colour(in: VsOut) -> vec3<f32> {
     let n = normalize(in.normal);
     // (Grained along itself: 0 is y, 1 x, 2 z.)
     let grain = select(select(2u, 1u, in.axis == 0u), 0u, in.axis == 1u);
-    let skin = skin_at(finish_of(c.a), in.at, unrotate(in.rot, n), grain, px);
-    let lit = lapped(lit_surface(c.rgb, tipped(n, rotate(in.rot, skin.slope)), n, in.rel, light_at(in.rel, n, in.origin), skin), in.rel, in.side, footprint);
+    var skin = skin_at(finish_of(c.a), in.at, unrotate(in.rot, n), grain, px);
+    let light = light_at(in.rel, n, in.origin);
+    var base = grown(c.rgb, finish_of(c.a), in.rel);
+    // (Lit as what they stand on is: their walls have it too.)
+    let lies = snow_lying(in.rel, vec3(0.0, 1.0, 0.0), light.x, in.side) * smoothstep(-0.2, 0.4, n.y);
+    if lies > 0.0 {
+        base = mix(base, colours[SNOW_COLOUR].rgb, lies);
+        skin = snowed_skin(skin, lies);
+    }
+    let lit = lapped(lit_surface(base, tipped(n, rotate(in.rot, skin.slope)), n, in.rel, light, skin), in.rel, in.side, footprint);
     return fogged(swash(lit, in.rel, n, in.side, footprint), in.rel);
 }
 

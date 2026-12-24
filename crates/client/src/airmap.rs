@@ -47,6 +47,8 @@ pub struct AirMap {
     next: Option<Next>,
     /// Whatever was forced, when that was worked out.
     forced: Option<Forced>,
+    /// What time of year it is.
+    pub year: superbrick_common::season::Year,
     gone: (f64, f64),
 }
 
@@ -61,6 +63,7 @@ impl AirMap {
             now: None,
             next: None,
             forced: None,
+            year: Default::default(),
             gone: (0.0, 0.0),
         }
     }
@@ -75,7 +78,7 @@ impl AirMap {
                 .push([look.cover, look.rain, look.tower, look.veil].map(byte));
             // (Snowstorms have no lightning.)
             let snow = match look.storm > 0.0 {
-                true => weather::snow(self.seed, DVec3::new(x, 0.0, z), self.forced),
+                true => weather::snow(self.seed, DVec3::new(x, 0.0, z), &self.year, self.forced),
                 false => 0.0,
             };
             map.storms.push(byte(look.storm * (1.0 - snow)));

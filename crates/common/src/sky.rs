@@ -54,12 +54,22 @@ fn sunlight(up: f32) -> Vec3 {
     (c / c.max_element()).lerp(Vec3::ONE, 0.05)
 }
 
+/// How far (of the sky's height) the sun goes higher at midsummer, and lower
+/// at midwinter: days are then some two hours longer or shorter.
+const TILT: f32 = 0.24;
+
 /// The sky at `day`, counted in days: whole ones are midnights, 0.25 past
 /// one sunrise, 0.5 noon and 0.75 sunset.
 pub fn at(day: f64) -> Sky {
+    in_season(day, 0.0)
+}
+
+/// The same at a time of year when the sun's as high as `high`
+/// (`season::Year::sun`): it rises earlier in summer than in winter.
+pub fn in_season(day: f64, high: f32) -> Sky {
     let angle = ((day.rem_euclid(1.0) - 0.25) * std::f64::consts::TAU) as f32;
     // Rises in the east (+x), tilted south a little so noon isn't flat.
-    let dir = Vec3::new(angle.cos(), angle.sin(), 0.35).normalize();
+    let dir = Vec3::new(angle.cos(), angle.sin() + TILT * high, 0.35).normalize();
     let up = dir.y;
     let daylight = smoothstep(-0.2, 0.25, up);
     let glow = (-(up / 0.18).powi(2)).exp() * 0.6;
@@ -104,6 +114,18 @@ mod tests {
         // A day later it's the same, but for the moon.
         assert!((at(1.5).colour - noon.colour).length() < 1e-5);
         assert!((at(1.5).sun - noon.sun).length() < 1e-5);
+    }
+
+    #[test]
+    fn summer_days_are_longer_than_winters() {
+        let long = |high: f32| {
+            let up = |k: &i32| in_season(*k as f64 / 1440.0, high).dir.y > 0.0;
+            (0..1440).filter(up).count() as f32 / 60.0
+        };
+        let [winter, spring, summer] = [-1.0, 0.0, 1.0].map(long);
+        assert!((spring - 12.0).abs() < 0.1, "{spring} hours");
+        assert!((1.5..2.5).contains(&(summer - spring)), "{summer} hours");
+        assert!((1.5..2.5).contains(&(spring - winter)), "{winter} hours");
     }
 
     #[test]

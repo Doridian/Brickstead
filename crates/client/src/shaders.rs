@@ -23,6 +23,7 @@ macro_rules! surface {
                 "parts/sea",
                 "parts/water",
                 "parts/skins",
+                "parts/seasons",
                 "parts/lit",
                 "parts/behind",
             ),

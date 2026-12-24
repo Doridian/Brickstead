@@ -35,6 +35,7 @@ impl Scene {
             tick: 0,
             seed: 5,
             day: NOON,
+            year: Default::default(),
         };
         let mut s = Self {
             f,
@@ -213,6 +214,7 @@ fn there_are_never_too_many() {
         tick: 0,
         seed: 5,
         day: NOON,
+        year: Default::default(),
     };
     let at = |k: u32| {
         DVec3::new(

@@ -1,6 +1,7 @@
 //! The time of day and the weather, and telling players of them.
 
 use superbrick_common::protocol::{self, START_OF_DAY, ServerMsg};
+use superbrick_common::season::{self, Year};
 use superbrick_worldgen::weather;
 
 use crate::{Server, TICK_HZ};
@@ -38,6 +39,21 @@ impl Server {
     /// Time of day, as a fraction: a server starts in the morning.
     pub fn day(&self) -> f64 {
         self.days().rem_euclid(1.0)
+    }
+
+    /// What the time of year does, by the world's rules.
+    pub(crate) fn year(&self) -> Year {
+        season::year(self.days(), self.rules.seasons)
+    }
+
+    /// Tell everyone the time.
+    pub(crate) fn send_day(&mut self) {
+        let day = self.days();
+        for c in &mut self.clients {
+            if c.player.is_some() && !c.gone {
+                c.send(ServerMsg::Day(day));
+            }
+        }
     }
 
     /// The same with the days gone by (the moon goes by them).

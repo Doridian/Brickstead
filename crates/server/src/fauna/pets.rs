@@ -251,6 +251,7 @@ impl Fauna {
                     tick: 0,
                     seed: 0,
                     day: 0.5,
+                    year: Default::default(),
                 };
                 let g = self.new_group(now, species, at);
                 self.groups.get_mut(&g).expect("new").members.push(id);

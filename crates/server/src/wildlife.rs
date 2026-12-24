@@ -18,6 +18,7 @@ impl Server {
             tick: self.ticks,
             seed: self.seed,
             day: self.day(),
+            year: self.year(),
         }
     }
 
