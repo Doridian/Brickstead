@@ -1,6 +1,6 @@
 //! Players building in one place at once, at random and with the network
 //! slow: they all end up with the same world, and with the one that
-//! somebody who comes later gets.
+//! somebody who comes later gets. So does who comes in the middle of it.
 
 use std::collections::BTreeSet;
 
@@ -8,6 +8,7 @@ use superbrick_common::cable;
 use superbrick_common::orientation::Orientation;
 use superbrick_common::power;
 use superbrick_common::protocol::ClientEnd;
+use superbrick_common::rules::{Crashes, Rules};
 use superbrick_server::Server;
 use web_time::Instant;
 
@@ -253,9 +254,16 @@ impl Player {
         let loose = (t.constructs.iter())
             .map(|(id, c)| {
                 let ropes = &c.ropes;
+                let mut said: Vec<String> = (c.lit.iter().map(|p| format!("lit {p:?}")))
+                    .chain(c.levels.iter().map(|p| format!("battery {p:?}")))
+                    .chain(c.looks.iter().map(|p| format!("looks {p:?}")))
+                    .collect();
+                said.sort_unstable();
                 format!(
-                    "{id} {:?} {:?} {ropes:?}",
+                    "{id} {:?} at {:.2} turned {:.3} {:?} {ropes:?} {said:?}",
                     c.centre,
+                    c.offset,
+                    c.rot,
                     bricks(&c.world, &|_| true)
                 )
             })
@@ -271,10 +279,64 @@ impl Player {
     }
 }
 
+/// Some 1600 bricks on a post near `mid`, as `p` sees the land: the
+/// post's lowest first, by which all of it hangs.
+fn great_building(p: &Player, mid: I64Vec3) -> Vec<Brick> {
+    let ctx = p.t.ctx.clone();
+    let brick = |pos: I64Vec3| {
+        let w = WireBrick {
+            shape: ctx.reg.by_name("brick_2x4").expect("there is one").0,
+            colour: 1,
+            pos: pos.to_array(),
+            orient: 0,
+            state: 0,
+        };
+        w.brick(&ctx.reg).expect("a brick")
+    };
+    let spots = (-12..12).flat_map(|z| (-12..12).map(move |x| (x, z)));
+    let foot = (spots.map(|(x, z)| mid + I64Vec3::new(10 * x, 0, 10 * z)))
+        .filter_map(|at| {
+            let from = DVec3::new(at.x as f64 + 5.0, p.eye.y, at.z as f64 + 5.0);
+            let (.., far) = p.t.raycast(from, DVec3::NEG_Y, 4000.0)?;
+            let top = (from.y - far).round() as i64;
+            Some(I64Vec3::new(at.x, top, at.z))
+        })
+        .find(|&at| p.t.can_place(&brick(at)))
+        .expect("somewhere to stand");
+    let up = |k: i64| foot + I64Vec3::Y * 12 * k;
+    let mut all: Vec<Brick> = (0..12).map(|k| brick(up(k))).collect();
+    for k in 0..16 {
+        let across = (-5..5).flat_map(|x| (-5..5).map(move |z| (x, z)));
+        all.extend(across.map(|(x, z)| {
+            let (dx, dz) = (20 * x + 10 * (k % 2), 40 * z + 20 * (k % 2));
+            brick(up(12 + k) + I64Vec3::new(dx, 0, dz))
+        }));
+    }
+    all
+}
+
+/// What happens beside building.
+#[derive(Clone, Copy, Default)]
+struct Besides {
+    /// A third player comes halfway through, and builds too.
+    joining: bool,
+    /// What falls breaks, and breaks what it falls on.
+    rough: bool,
+    /// A great building comes down as the third player joins.
+    collapse: bool,
+}
+
 /// `rounds` of it at `at` (its height the ground's), with the dice at `seed`.
-fn build_together(seed: u64, at: (i64, i64), rounds: u32) {
+fn build_together(seed: u64, at: (i64, i64), rounds: u32, besides: Besides) {
     let mut dice = Dice(seed);
     let mut server = Server::new(1, None);
+    if besides.rough {
+        server.set_rules(Rules {
+            breaking: true,
+            crashes: Crashes::Everything,
+            ..Rules::default()
+        });
+    }
     let ground =
         superbrick_worldgen::WorldGen::new(1, &ShapeRegistry::builtin()).surface_height(at.0, at.1);
     let mid = I64Vec3::new(at.0, ground, at.1);
@@ -305,7 +367,42 @@ fn build_together(seed: u64, at: (i64, i64), rounds: u32) {
         }
     };
     settle(&mut server, &mut all, &mut tick);
-    for _ in 0..rounds {
+    let mut post = None;
+    if besides.collapse {
+        let mut left = great_building(&all[0], mid);
+        post = Some(EditOp::Place(WireBrick::new(&left[0])));
+        let before = left.len();
+        while !left.is_empty() {
+            // (Each has to hold on to one that's there.)
+            let p = &mut all[0];
+            let mut most = 50;
+            left.retain(|b| {
+                let op = EditOp::Place(WireBrick::new(b));
+                let made = most > 0 && p.t.can_place(b) && p.edit(tick, op);
+                most -= usize::from(made);
+                !made
+            });
+            if most == 50 {
+                // (A hill may be in the way of a few.)
+                assert!(left.len() * 20 < before, "{} don't fit", left.len());
+                break;
+            }
+            tick += 1;
+            server.tick();
+            all.iter_mut().for_each(|p| p.step(tick, 0));
+        }
+        settle(&mut server, &mut all, &mut tick);
+        assert_eq!(all[0].t.dropped, 0, "all of it stands");
+    }
+    for round_no in 0..rounds {
+        if round_no == rounds / 2 {
+            if let Some(post) = post {
+                all[0].edit(tick + 1, post.inverse());
+            }
+            if besides.joining {
+                all.push(Player::join(&mut server, 3, eye));
+            }
+        }
         tick += 1;
         server.tick();
         for p in &mut all {
@@ -321,7 +418,7 @@ fn build_together(seed: u64, at: (i64, i64), rounds: u32) {
         }
     }
     settle(&mut server, &mut all, &mut tick);
-    all.push(Player::join(&mut server, 3, eye));
+    all.push(Player::join(&mut server, 4, eye));
     settle(&mut server, &mut all, &mut tick);
     let whats = ["bricks", "water", "constructs", "turning", "looks"];
     let has: Vec<_> = all.iter().map(|p| p.has(round)).collect();
@@ -334,7 +431,7 @@ fn build_together(seed: u64, at: (i64, i64), rounds: u32) {
     for (i, p) in all.iter().enumerate() {
         assert!(p.t.predictions.is_empty(), "{i} waits for an answer");
         for (k, what) in whats.iter().enumerate() {
-            let (a, b) = (&has[2][k], &has[i][k]);
+            let (a, b) = (&has[has.len() - 1][k], &has[i][k]);
             let more: Vec<_> = b.difference(a).take(6).collect();
             let less: Vec<_> = a.difference(b).take(6).collect();
             assert!(
@@ -350,21 +447,34 @@ fn build_together(seed: u64, at: (i64, i64), rounds: u32) {
 #[test]
 fn builders_in_each_others_way_end_up_with_the_same_world() {
     let far = -640 * 1600;
-    build_together(7, (far, far), 400);
+    build_together(7, (far, far), 400, Besides::default());
 }
 
-/// With `SEED` that one only.
+/// With `SEED` that one only: some five minutes in release on five cores,
+/// and far longer in a debug build.
 #[test]
 #[ignore = "takes long"]
 fn many_builders_end_up_with_the_same_world() {
     let from = std::env::var("SEED").ok().and_then(|s| s.parse().ok());
     let mut failed = Vec::new();
     for seed in from.map_or(1..21, |s| s..s + 1) {
-        for at in [(0, 0), (-640 * 1600, 640 * 3), (640 * 900, -640 * 2)] {
-            if std::panic::catch_unwind(|| build_together(seed, at, 1500)).is_err() {
-                failed.push((seed, at));
+        let besides = Besides {
+            joining: true,
+            rough: seed % 2 == 0,
+            collapse: seed % 3 == 0,
+        };
+        std::thread::scope(|s| {
+            let places = [(0, 0), (-640 * 1600, 640 * 3), (640 * 900, -640 * 2)];
+            let runs = places.map(|at| {
+                let run = s.spawn(move || build_together(seed, at, 1500, besides));
+                (at, run)
+            });
+            for (at, run) in runs {
+                if run.join().is_err() {
+                    failed.push((seed, at));
+                }
             }
-        }
+        });
     }
     assert!(failed.is_empty(), "{failed:?}");
 }

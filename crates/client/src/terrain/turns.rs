@@ -151,8 +151,10 @@ mod tests {
                 for p in t.meshed.clone() {
                     t.relight(p);
                 }
+                // (Seconds, unless the machine's very busy. Without its
+                // turns it takes for ever.)
                 assert!(
-                    start.elapsed() < Duration::from_secs(60),
+                    start.elapsed() < Duration::from_secs(600),
                     "again {again}: {} sections never came",
                     t.incoming.len() + t.loading.len()
                 );
