@@ -401,6 +401,12 @@ impl Physics {
         units::gv(self.body(h).angvel()).as_dvec3()
     }
 
+    /// The others by body `h`, that it may touch.
+    pub fn beside(&self, h: BodyId) -> impl Iterator<Item = BodyId> {
+        let all = self.yard(h).bodies.keys().copied();
+        all.filter(move |&b| b != h)
+    }
+
     pub fn remove_body(&mut self, h: BodyId) {
         let k = self.of[&h];
         let yard = self.yard_mut(h);
@@ -433,6 +439,11 @@ impl Physics {
     /// The body's bounds, in units.
     pub fn bounds(&self, h: BodyId) -> WorldBox {
         self.loose(h).bounds
+    }
+
+    /// How far it reaches from the middle it turns about (units).
+    pub fn reach(&self, h: BodyId) -> f64 {
+        self.loose(h).reach
     }
 
     /// The bounds (units) of each part of what's in `region`, but for body

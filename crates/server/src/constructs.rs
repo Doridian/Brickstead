@@ -9,10 +9,13 @@ use superbrick_common::lattice::UNITS_PER_STUD;
 use superbrick_common::lattice::{SECTION_SIZE, SectionPos, WorldBox};
 use superbrick_common::protocol::{EditOp, FAR_MOVES, ServerMsg, WireBrick};
 use superbrick_common::quick::Set;
+use superbrick_common::shape::ShapeRegistry;
 use superbrick_common::world::Brick;
 
 use crate::driving::Driving;
+use crate::physics::Physics;
 use crate::rotor;
+use crate::saving::{SavedConstruct, Stored};
 use crate::{FORGET_RADIUS, Server};
 
 /// Bricks out of the world, moving as one rigid body: they fell, or are a
@@ -44,6 +47,8 @@ pub(crate) struct Construct {
     /// A small bit broken off, that's cleared away at this tick (and not
     /// saved).
     pub crumb: Option<u64>,
+    /// The tick a player last did something with it, or it came to be.
+    pub tended: u64,
     /// Its machinery, run while it's driven, and what its pilot holds.
     pub machine: Option<superbrick_common::machine::Machine>,
     pub input: superbrick_common::power::Input,
@@ -85,6 +90,110 @@ impl Construct {
                 .collect(),
         };
         out.sort_unstable();
+        out
+    }
+
+    /// As it's put by.
+    pub(crate) fn stored(&self, physics: &Physics, reg: &ShapeRegistry) -> Stored {
+        let (at, rot) = physics.pose(self.body);
+        let it = SavedConstruct {
+            id: self.id,
+            bricks: self.bricks.iter().map(WireBrick::new).collect(),
+            centre: self.centre.to_array(),
+            at: at.to_array(),
+            rot: rot.to_array(),
+            rotor: self.rotor.map(|r| {
+                (
+                    r.hub.to_array(),
+                    r.pivot.to_array(),
+                    r.axis,
+                    r.angle,
+                    r.last,
+                )
+            }),
+            cables: self.cables.clone(),
+            fills: (self.fills_now().into_iter())
+                .map(|(p, f)| (p.to_array(), f))
+                .collect(),
+            ropes: self.ropes.clone(),
+        };
+        Stored::new(it, self.tended, reg)
+    }
+
+    /// One that was put by, last seen to at `tended`: asleep where it was,
+    /// and held there. None if nothing of it is left.
+    pub(crate) fn saved(
+        s: SavedConstruct,
+        tended: u64,
+        reg: &ShapeRegistry,
+        physics: &mut Physics,
+    ) -> Option<Self> {
+        let bricks: Vec<Brick> = s.bricks.iter().filter_map(|w| w.brick(reg)).collect();
+        if bricks.is_empty() {
+            return None;
+        }
+        let centre = I64Vec3::from_array(s.centre);
+        let body = physics.add_body(reg, &bricks, centre, DVec3::ZERO, DVec3::ZERO);
+        let rot = glam::DQuat::from_array(s.rot).normalize();
+        physics.place_asleep(body, DVec3::from_array(s.at), rot);
+        let rotor = s.rotor.map(|(hub, pivot, axis, angle, last)| rotor::Rotor {
+            hub: I64Vec3::from_array(hub),
+            pivot: I64Vec3::from_array(pivot),
+            axis,
+            angle,
+            last,
+        });
+        if rotor.is_some() {
+            physics.set_kinematic(body);
+        } else {
+            // (It may have been held on its way down, or afloat.)
+            physics.hold_saved(body);
+        }
+        if !s.ropes.is_empty() {
+            physics.tie(body, crate::berths::ties(&s.ropes, centre));
+        }
+        let mut c = Self {
+            id: s.id,
+            bricks,
+            joints: None,
+            centre,
+            body,
+            asleep: true,
+            ride: None,
+            rotor,
+            cables: s.cables,
+            ropes: s.ropes,
+            berth: None,
+            crumb: None,
+            tended,
+            machine: None,
+            input: Default::default(),
+            lit: Vec::new(),
+            fills: (s.fills.into_iter())
+                .map(|(p, f)| (I64Vec3::from_array(p), f))
+                .collect(),
+            levels: Vec::new(),
+            looks: Vec::new(),
+        };
+        c.levels = c.levels_now();
+        Some(c)
+    }
+
+    /// All there is to tell a player who hasn't heard of it.
+    pub(crate) fn spawned_msgs(&self, physics: &Physics) -> Vec<ServerMsg> {
+        let mut out = vec![ServerMsg::ConstructSpawn {
+            id: self.id,
+            bricks: self.bricks.iter().map(WireBrick::new).collect(),
+            centre: self.centre.to_array(),
+            cables: self.cables.clone(),
+        }];
+        if !self.ropes.is_empty() {
+            out.push(self.moored_msg());
+        }
+        if !self.lit.is_empty() || !self.levels.is_empty() || !self.looks.is_empty() {
+            out.push(self.lit_msg());
+        }
+        out.push(physics.motion(self.id, self.body, self.centre));
         out
     }
 
@@ -235,6 +344,7 @@ impl Server {
             ropes: Vec::new(),
             berth: None,
             crumb: None,
+            tended: self.ticks,
             machine: None,
             input: Default::default(),
             lit: Vec::new(),
@@ -273,6 +383,7 @@ impl Server {
             return;
         }
         c.asleep = false;
+        c.tended = self.ticks;
         // (Somebody cares for it.)
         c.crumb = c.crumb.map(|_| self.ticks + crate::apart::CLEARED);
         self.physics.shove_body(c.body, at, dir, speed);

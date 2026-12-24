@@ -12,7 +12,6 @@ use superbrick_common::cable::{self, Cable, CableKind, Mooring};
 use superbrick_common::lattice::{SECTION_SIZE, SectionPos, UNITS_PER_STUD, WorldBox};
 use superbrick_common::layer::Layer;
 use superbrick_common::orientation::Dir;
-use superbrick_common::protocol::ServerMsg;
 use superbrick_worldgen::Berth;
 
 use crate::Server;
@@ -96,13 +95,7 @@ impl Server {
             let berth = self.constructs[k].berth;
             if berth.is_some_and(|at| !near.contains(&column(at))) {
                 let c = self.constructs.remove(k);
-                self.physics.remove_body(c.body);
-                for client in &mut self.clients {
-                    client.send(ServerMsg::ConstructGone {
-                        id: c.id,
-                        landed: None,
-                    });
-                }
+                self.take_away(&c);
             }
         }
         for col in near {
@@ -240,6 +233,7 @@ impl Server {
             && (near(rope.a().as_dvec3())
                 || self.distance_to(self.constructs[k].body, eye) < BOARD_REACH)
         {
+            self.constructs[k].tended = self.ticks;
             self.drop_ropes(k, |r| *r == rope);
         }
     }

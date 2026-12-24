@@ -183,6 +183,7 @@ fn constructs_survive_a_restart() {
         (id, server.physics.pose(server.constructs[0].body))
     };
     let mut server = Server::new(1, Some(saves()));
+    server.fetch_all();
     assert_eq!(server.constructs.len(), 1);
     let c = &server.constructs[0];
     assert_eq!((c.id, c.bricks.len()), (id, 1));
@@ -267,6 +268,7 @@ fn fibres_go_with_what_they_join() {
     drop(server);
 
     let mut server = Server::new(1, Some(saves()));
+    server.fetch_all();
     let again: Vec<usize> = server.constructs.iter().map(|c| c.cables.len()).collect();
     assert_eq!(carried, again, "saved");
     let _a = join(&mut server, spawn);

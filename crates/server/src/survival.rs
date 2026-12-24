@@ -128,6 +128,12 @@ impl Lives {
         }
     }
 
+    /// What's in the bags lying about.
+    #[cfg(test)]
+    pub fn dropped_bags(&self) -> impl Iterator<Item = &Bag> {
+        self.dropped.iter().map(|d| &d.bag)
+    }
+
     pub fn to_save(&self) -> Vec<u8> {
         let life = |(id, l): (&PlayerId, &Life)| (*id, l.bag.clone(), l.health.halves, l.bed);
         let mut data = LIVES_MAGIC.to_vec();

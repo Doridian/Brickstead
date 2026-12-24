@@ -170,7 +170,9 @@ fn main() -> anyhow::Result<()> {
     let saves = Behind::open(&world).with_context(|| format!("opening {}", world.display()))?;
     let mut server = Server::new(seed, Some(Box::new(saves)));
     server.access = access;
-    server.set_rules(config.rules(*server.rules())?);
+    let (rules, upkeep) = config.rules(*server.rules(), server.upkeep())?;
+    server.set_rules(rules);
+    server.set_upkeep(upkeep);
     server.work_ahead();
     server.max_players = config.max_players.into();
 

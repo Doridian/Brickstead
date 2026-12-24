@@ -8,6 +8,8 @@ use serde::Deserialize;
 use superbrick_common::hub::{self, one_line};
 use superbrick_common::rules::Rules;
 
+use crate::upkeep::Upkeep;
+
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
@@ -87,6 +89,8 @@ public = false
 # fighting = false        # whether players can hurt each other
 # hostiles = false        # whether there are foes, in survival
 # ravages = "nothing"     # what those break: or "builds", "everything"
+# debris = "stays"        # loose bits of up to 12 bricks: or after how many
+#                         # hours they're cleared away if nobody touches them
 "#;
 
 /// Longest name and description shown.
@@ -127,17 +131,17 @@ impl Config {
         Ok(self)
     }
 
-    /// `rules` with those given here.
-    pub fn rules(&self, mut rules: Rules) -> anyhow::Result<Rules> {
+    /// `rules` and `upkeep` with those given here.
+    pub fn rules(&self, mut rules: Rules, mut upkeep: Upkeep) -> anyhow::Result<(Rules, Upkeep)> {
         for (name, value) in &self.rules {
             let value = match value {
                 toml::Value::String(s) => s.clone(),
                 other => other.to_string(),
             };
-            (rules.set(name, &value))
+            crate::rules::set(&mut rules, &mut upkeep, name, &value)
                 .map_err(|why| anyhow::anyhow!("server.toml, [rules], {name}: {why}"))?;
         }
-        Ok(rules)
+        Ok((rules, upkeep))
     }
 
     /// The hub whose accounts players need, if they do.
@@ -164,11 +168,15 @@ mod tests {
         let read = |s: &str| toml::from_str::<Config>(s).unwrap();
         let world = Rules::from_text("death=drop");
         let mode = "[rules]\nmode = \"survival\"\nfighting = true\ntoughness = 2";
-        let rules = read(mode).rules(world).unwrap();
+        let stays = Upkeep::default();
+        let (rules, _) = read(mode).rules(world, stays).unwrap();
         assert!(rules.survival() && rules.fighting && rules.toughness == 2.0);
         assert_eq!(rules.get("death").as_deref(), Some("drop"));
-        assert_eq!(read(TEMPLATE).rules(world).unwrap(), world);
-        assert!(read("[rules]\nmode = \"hard\"").rules(world).is_err());
+        assert_eq!(read(TEMPLATE).rules(world, stays).unwrap(), (world, stays));
+        let wrong = read("[rules]\nmode = \"hard\"").rules(world, stays);
+        assert!(wrong.is_err());
+        let hours = read("[rules]\ndebris = 24").rules(world, stays).unwrap();
+        assert_eq!((hours.0, hours.1.debris), (world, Some(24)));
     }
 
     #[test]

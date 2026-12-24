@@ -11,7 +11,7 @@ use superbrick_common::lattice::{SECTION_SIZE, SectionPos};
 use superbrick_common::layer::{Layer, Slab};
 use superbrick_common::protocol::{
     self, ClientEnd, ClientMsg, EditOp, HandLight, Holding, PlayerId, PlayerState, Posture,
-    ServerEnd, ServerMsg, WireBrick,
+    ServerEnd, ServerMsg,
 };
 use superbrick_worldgen::GEN_VERSION;
 
@@ -517,20 +517,9 @@ impl Server {
         };
         self.clients[i].send(lit);
         for c in &self.constructs {
-            let bricks = c.bricks.iter().map(WireBrick::new).collect();
-            self.clients[i].send(ServerMsg::ConstructSpawn {
-                id: c.id,
-                bricks,
-                centre: c.centre.to_array(),
-                cables: c.cables.clone(),
-            });
-            if !c.ropes.is_empty() {
-                self.clients[i].send(c.moored_msg());
+            for msg in c.spawned_msgs(&self.physics) {
+                self.clients[i].send(msg);
             }
-            if !c.lit.is_empty() || !c.levels.is_empty() || !c.looks.is_empty() {
-                self.clients[i].send(c.lit_msg());
-            }
-            self.clients[i].send(self.physics.motion(c.id, c.body, c.centre));
         }
         let names = self
             .clients

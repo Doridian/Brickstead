@@ -395,6 +395,11 @@ pub trait Backend {
         Ok(None)
     }
 
+    /// Whether all that was written lasts, whatever happens next.
+    fn is_written(&self) -> bool {
+        true
+    }
+
     /// Replace the file `name` with `data`, atomically.
     fn write_file(&mut self, name: &str, data: &[u8]) -> io::Result<()> {
         let _ = (name, data);
@@ -643,17 +648,30 @@ pub struct MemFiles {
     pub files: HashMap<String, Vec<u8>>,
     /// Files changed since `take_dirty` last ran.
     dirty: std::collections::BTreeSet<String>,
+    /// Those last taken are being copied.
+    copying: bool,
 }
 
 impl MemFiles {
-    /// The names of the files changed since the last call.
+    /// The names of the files changed since the last call, in the order
+    /// they're to be copied in. Say when they are ([`Self::copied`]).
     pub fn take_dirty(&mut self) -> Vec<String> {
+        self.copying = !self.dirty.is_empty();
         std::mem::take(&mut self.dirty).into_iter().collect()
     }
 
-    /// Count `name` as changed (again).
-    pub fn mark_dirty(&mut self, name: String) {
-        self.dirty.insert(name);
+    /// Whether file `name` isn't to be copied as those that `failed` weren't:
+    /// the server counts on it that `constructs.bin` comes after all of
+    /// `away.N.bin` (its `away.rs`), as it does by name.
+    pub fn waits(name: &str, failed: &[String]) -> bool {
+        name == "constructs.bin" && failed.iter().any(|f| f.starts_with("away."))
+    }
+
+    /// Those taken have been copied, but for `left`, which count as changed
+    /// again.
+    pub fn copied(&mut self, left: impl IntoIterator<Item = String>) {
+        self.copying = false;
+        self.dirty.extend(left);
     }
 }
 
@@ -695,6 +713,11 @@ impl Backend for MemBackend {
         }))
     }
 
+    fn is_written(&self) -> bool {
+        let files = self.files.lock().expect("lock poisoned");
+        !files.copying && files.dirty.is_empty()
+    }
+
     fn regions(&mut self) -> io::Result<Vec<IVec3>> {
         let files = self.files.lock().expect("lock poisoned");
         Ok(files.files.keys().filter_map(|n| region_named(n)).collect())
@@ -730,7 +753,7 @@ impl MemStorage {
         f: impl FnOnce(&mut Vec<u8>, &mut std::collections::BTreeSet<String>) -> T,
     ) -> T {
         let mut files = self.files.lock().expect("lock poisoned");
-        let MemFiles { files, dirty } = &mut *files;
+        let MemFiles { files, dirty, .. } = &mut *files;
         f(files.entry(self.name.clone()).or_default(), dirty)
     }
 }

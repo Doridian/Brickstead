@@ -18,6 +18,9 @@ Each world has its rules (`common/src/rules.rs`): saved with it, sent to players
 | `fighting` (players hurt players) | `off`, `on` | off | off | on |
 | `hostiles` (there are foes, §8) | `off`, `on` | on in survival | off | on |
 | `ravages` (what foes break) | `nothing`, `builds`, `everything` | nothing | nothing | everything |
+| `debris` (small bits that fell or broke off go when nobody has touched them for so long) | `stays`, 1 to 10000 hours | stays | stays | 24 |
+
+The last (`server/src/upkeep.rs`) is only the server's business and isn't sent to players. Debris is what's loose, of up to 12 bricks, without a seat and not tied up: 4 in 10 of the pieces that crashes, felled trees and falling buildings leave. The hours are those the world runs, from when somebody last pushed it or it came loose. Pieces of up to 6 bricks broken off go after two minutes in any case (§6). Whoever wants to keep something small sets it down (G): nothing that's part of the world is ever cleared. Nor is anything bigger, or a vehicle, however long it's been left: far from everyone it costs next to nothing ([tech-design.md](tech-design.md) §6, Away).
 
 The New world form asks for the mode; it's kept in `world.txt` till the world's first start writes its rules.
 

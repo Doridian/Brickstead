@@ -1,20 +1,50 @@
 //! The world's rules (docs/survival.md §1): kept with it, told to players,
-//! and changed by `/rule`.
+//! and changed by `/rule`. With them those only the server goes by
+//! (`upkeep.rs`).
 
 use superbrick_common::rules::Rules;
 
 use crate::Server;
 use crate::saving::{RULES_FILE, Saves};
+use crate::upkeep::Upkeep;
 
 /// Those kept in `saves`, if there are any.
-pub(crate) fn load(saves: Option<&mut Box<dyn Saves>>) -> Option<Rules> {
+pub(crate) fn load(saves: Option<&mut Box<dyn Saves>>) -> Option<(Rules, Upkeep)> {
     match saves?.load_rules() {
-        Ok(text) => Some(Rules::from_text(&String::from_utf8_lossy(&text?))),
+        Ok(text) => {
+            let text = String::from_utf8_lossy(&text?).into_owned();
+            Some((Rules::from_text(&text), Upkeep::from_text(&text)))
+        }
         Err(err) => {
             log::error!("reading {RULES_FILE}: {err}");
-            Some(Rules::default())
+            Some(Default::default())
         }
     }
+}
+
+/// The names of all of them.
+fn names() -> impl Iterator<Item = &'static str> {
+    Rules::NAMES.into_iter().chain([Upkeep::NAME])
+}
+
+/// Set the one called `name`; the error says what's wrong.
+pub(crate) fn set(
+    rules: &mut Rules,
+    upkeep: &mut Upkeep,
+    name: &str,
+    value: &str,
+) -> Result<(), String> {
+    if let Some(set) = upkeep.set(name, value) {
+        return set;
+    }
+    if !Rules::NAMES.contains(&name) {
+        return Err(format!("the rules are {}", list(names())));
+    }
+    rules.set(name, value)
+}
+
+fn list(all: impl Iterator<Item = impl Into<String>>) -> String {
+    all.map(Into::into).collect::<Vec<String>>().join(", ")
 }
 
 impl Server {
@@ -36,32 +66,55 @@ impl Server {
         }
         self.has_rules = true;
         self.change_modes(|s| s.rules = rules);
+        self.save_rules();
+    }
+
+    fn save_rules(&mut self) {
+        let text = self.rules.to_text() + &self.upkeep.to_text();
         if let Some(saves) = &mut self.saves
-            && let Err(err) = saves.save_rules(rules.to_text().as_bytes())
+            && let Err(err) = saves.save_rules(text.as_bytes())
         {
             log::error!("saving {RULES_FILE}: {err}");
+        }
+    }
+
+    pub fn upkeep(&self) -> Upkeep {
+        self.upkeep
+    }
+
+    /// Clear away by `upkeep` from here on.
+    pub fn set_upkeep(&mut self, upkeep: Upkeep) {
+        if upkeep != self.upkeep {
+            self.upkeep = upkeep;
+            self.has_rules = true;
+            self.save_rules();
         }
     }
 
     /// `/rule`, by itself, with a rule's name, or to set it too (as `by`,
     /// one who may, asks): what to say back.
     pub(crate) fn rule(&mut self, by: Option<&str>, args: &[&str]) -> String {
-        let shown = |r: &Rules, n: &str| Some(format!("{n} is {}", r.get(n)?));
+        let shown = |s: &Self, n: &str| {
+            let is = s.rules.get(n).or_else(|| s.upkeep.get(n));
+            Some(format!("{n} is {}", is?))
+        };
         match (args, by) {
             ([], _) => {
-                let all = Rules::NAMES.iter().filter_map(|n| shown(&self.rules, n));
-                format!("the rules here: {}", all.collect::<Vec<_>>().join(", "))
+                let all = names().filter_map(|n| shown(self, n));
+                format!("the rules here: {}", list(all))
             }
-            ([name], _) => shown(&self.rules, name)
-                .unwrap_or_else(|| format!("the rules are {}", Rules::NAMES.join(", "))),
+            ([name], _) => {
+                shown(self, name).unwrap_or_else(|| format!("the rules are {}", list(names())))
+            }
             (_, None) => "only ops can change the rules".into(),
             ([name, value, ..], Some(by)) => {
-                let mut rules = self.rules;
-                if let Err(why) = rules.set(name, value) {
+                let (mut rules, mut upkeep) = (self.rules, self.upkeep);
+                if let Err(why) = set(&mut rules, &mut upkeep, name, value) {
                     return format!("{name}: {why}");
                 }
                 self.set_rules(rules);
-                let said = shown(&rules, name).unwrap_or_default();
+                self.set_upkeep(upkeep);
+                let said = shown(self, name).unwrap_or_default();
                 self.chat(format!("{by} changed the rules: {said}"));
                 said
             }

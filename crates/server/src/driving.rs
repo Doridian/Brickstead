@@ -397,6 +397,7 @@ impl Server {
             let c = &mut self.constructs[k];
             if c.ride.as_ref().is_some_and(|r| r.client == id) {
                 c.ride = None;
+                c.tended = self.ticks;
                 c.fills = c.fills_now();
                 c.machine = None;
                 c.input = Default::default();

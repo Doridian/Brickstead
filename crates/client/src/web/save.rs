@@ -81,11 +81,15 @@ pub async fn flush(id: &str, files: &SharedFiles) {
             .filter_map(|n| f.files.get(&n).map(|d| (n, d.clone())))
             .collect()
     };
+    // (Tried again next time.)
+    let mut left: Vec<String> = Vec::new();
     for (name, data) in changed {
-        if let Err(err) = opfs_write(id, &name, Uint8Array::from(&data[..])).await {
+        if MemFiles::waits(&name, &left) {
+            left.push(name);
+        } else if let Err(err) = opfs_write(id, &name, Uint8Array::from(&data[..])).await {
             log::error!("saving {name}: {err:?}");
-            // Try again next time.
-            files.lock().expect("lock poisoned").mark_dirty(name);
+            left.push(name);
         }
     }
+    files.lock().expect("lock poisoned").copied(left);
 }

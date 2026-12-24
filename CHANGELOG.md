@@ -13,6 +13,7 @@ What's new for those who play, or run a server. Versions with only small fixes a
 - **Big buildings fall** without holding up everyone on the server.
 - **You have a body**: look down and there it is.
 - Places with a great deal built in them draw about twice as fast.
+- Servers can run for months: loose vehicles and wreckage far from everyone cost next to nothing, however much there is. The rule `debris` clears away small loose bits after so many hours, if you want that.
 - For servers: `/gamemode` has one player build in creative in a survival world, or the other way round. The setting `master` is called `hub`, and the old name isn't read any longer.
 
 ## 0.2.6 (2026-12-24)

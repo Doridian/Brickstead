@@ -19,9 +19,10 @@ use glam::IVec3;
 use superbrick_common::lattice::SectionPos;
 use superbrick_common::region::{Backend, FsBackend, RegionError, RegionStore, region_of};
 
+use crate::away::FILES;
 use crate::saving::{
     CLOCK_FILE, CONSTRUCTS_FILE, LIVES_FILE, PETS_FILE, PLAYERS_FILE, RULES_FILE, SIGNALS_FILE,
-    Saves,
+    Saves, away_file,
 };
 
 /// How long until what couldn't be written is tried again, unless there's
@@ -35,7 +36,7 @@ const NOTE_MAGIC: &[u8] = b"SBW1";
 /// Sections to write: each its blob and version.
 type Sections = HashMap<SectionPos, (Vec<u8>, u64)>;
 
-type Files = BTreeMap<&'static str, Vec<u8>>;
+type Files = BTreeMap<String, Vec<u8>>;
 
 /// What's in [`NOTE`], after its header.
 #[derive(Default, bitcode::Encode, bitcode::Decode)]
@@ -49,11 +50,11 @@ impl Note {
     /// is may be a little older or newer than the rest. Or if there's one
     /// `left`, which would else be done over what's written now.
     fn of(files: &Files, sections: &Sections, left: bool) -> Option<Self> {
-        let apart = |n: &&str| [CLOCK_FILE, PLAYERS_FILE, RULES_FILE].contains(n);
+        let apart = |n: &&String| [CLOCK_FILE, PLAYERS_FILE, RULES_FILE].contains(&n.as_str());
         let linked = files.keys().filter(|n| !apart(n)).count();
         (left || linked + usize::from(!sections.is_empty()) > 1).then(|| Self {
             files: (files.iter())
-                .map(|(n, d)| (n.to_string(), d.clone()))
+                .map(|(n, d)| (n.clone(), d.clone()))
                 .collect(),
             sections: (sections.iter())
                 .map(|(p, (blob, v))| (p.0.to_array(), blob.clone(), *v))
@@ -87,7 +88,7 @@ fn make_up<B: Backend>(store: &mut RegionStore<B>, backend: &mut B) -> std::io::
     for (name, data) in &note.files {
         // (Those there are: it's a file from the disk, which says where to
         // write.)
-        if SAVED.contains(&name.as_str()) {
+        if SAVED.contains(&name.as_str()) || (0..FILES).any(|k| away_file(k) == *name) {
             backend.write_file(name, data)?;
         }
     }
@@ -98,7 +99,7 @@ fn make_up<B: Backend>(store: &mut RegionStore<B>, backend: &mut B) -> std::io::
     backend.write_file(NOTE, &[])
 }
 
-/// All the files there are beside the regions.
+/// All the files there are beside the regions and those of [`away_file`].
 const SAVED: [&str; 7] = [
     CLOCK_FILE,
     CONSTRUCTS_FILE,
@@ -185,8 +186,10 @@ where
         })
     }
 
-    fn save_file(&mut self, name: &'static str, data: &[u8]) -> std::io::Result<()> {
-        self.shared.waiting().files.insert(name, data.to_vec());
+    fn save_file(&mut self, name: &str, data: &[u8]) -> std::io::Result<()> {
+        let mut w = self.shared.waiting();
+        w.files.insert(name.into(), data.to_vec());
+        drop(w);
         self.shared.more.notify_one();
         Ok(())
     }
@@ -264,7 +267,7 @@ fn write<B: Backend>(
         for (name, data) in files {
             if noted.is_err() {
                 failed.push((name, data));
-            } else if let Err(err) = backend.write_file(name, &data) {
+            } else if let Err(err) = backend.write_file(&name, &data) {
                 log::error!("saving {name}: {err}");
                 failed.push((name, data));
             }
@@ -392,6 +395,14 @@ where
 
     fn save_constructs(&mut self, data: &[u8]) -> std::io::Result<()> {
         self.save_file(CONSTRUCTS_FILE, data)
+    }
+
+    fn load_away(&mut self, k: u32) -> std::io::Result<Option<Vec<u8>>> {
+        self.load_file(&away_file(k))
+    }
+
+    fn save_away(&mut self, k: u32, data: &[u8]) -> std::io::Result<()> {
+        self.save_file(&away_file(k), data)
     }
 
     fn load_signals(&mut self) -> std::io::Result<Option<Vec<u8>>> {
@@ -641,6 +652,7 @@ mod tests {
         s.begin();
         s.save_lives(&[v]).unwrap();
         s.save_constructs(&[v]).unwrap();
+        s.save_away(7, &[v]).unwrap();
         // (The thread doesn't start on half of it.)
         std::thread::sleep(Duration::from_millis(5));
         s.save(&[(at(1), vec![v], v as u64), (at(99), vec![v], v as u64)])
@@ -669,6 +681,7 @@ mod tests {
             let found = [
                 s.load_lives().unwrap(),
                 s.load_constructs().unwrap(),
+                s.load_away(7).unwrap(),
                 s.load(at(1)).unwrap(),
                 s.load(at(99)).unwrap(),
             ];

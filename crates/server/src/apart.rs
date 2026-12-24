@@ -599,13 +599,7 @@ impl Server {
                 continue;
             }
             let c = self.constructs.remove(k);
-            self.physics.remove_body(c.body);
-            for client in &mut self.clients {
-                client.send(ServerMsg::ConstructGone {
-                    id: c.id,
-                    landed: None,
-                });
-            }
+            self.take_away(&c);
         }
     }
 }

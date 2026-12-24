@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use glam::{DVec3, I64Vec3};
+use glam::I64Vec3;
 use superbrick_common::lattice::{SECTION_SIZE, SectionPos};
 use superbrick_common::layer::Slab;
 use superbrick_common::protocol::{Kept, PlayerId};
@@ -18,7 +18,6 @@ use superbrick_common::quick::{Many, Map, Set};
 use superbrick_common::rules::Rules;
 use superbrick_common::shape::ShapeRegistry;
 use superbrick_common::weather::Forced;
-use superbrick_common::world::Brick;
 use superbrick_common::world::World;
 use superbrick_worldgen::WorldGen;
 
@@ -26,6 +25,7 @@ pub mod access;
 mod admin;
 mod ahead;
 mod apart;
+mod away;
 mod beds;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod behind;
@@ -73,6 +73,7 @@ mod sections;
 mod streaming;
 mod sun;
 mod survival;
+mod upkeep;
 mod upright;
 mod wildlife;
 mod wings;
@@ -81,10 +82,10 @@ use constructs::Construct;
 use players::Client;
 pub use saving::Saves;
 use saving::{
-    CLOCK_FILE, CLOCK_MAGIC, CONSTRUCTS_FILE, CONSTRUCTS_MAGIC, PLAYERS_FILE, PLAYERS_MAGIC,
-    SIGNALS_FILE, SIGNALS_MAGIC, SavedClock, SavedConstructs, SavedPlayer, SavedSignals, Seen,
-    migrate, read_saved,
+    CLOCK_FILE, CLOCK_MAGIC, PLAYERS_FILE, PLAYERS_MAGIC, SIGNALS_FILE, SIGNALS_MAGIC, SavedClock,
+    SavedPlayer, SavedSignals, Seen, read_constructs, read_saved,
 };
+pub use upkeep::Upkeep;
 
 /// How high above the ground players spawn, in lattice units (5 bricks).
 pub const SPAWN_HEIGHT: i64 = 60;
@@ -124,6 +125,8 @@ const FALLING: u64 = 60;
 pub struct Server {
     seed: u64,
     rules: Rules,
+    /// What it clears away of itself.
+    upkeep: upkeep::Upkeep,
     /// Whether the world's own, not those of one without any.
     has_rules: bool,
     /// What players carry, and how they are.
@@ -157,6 +160,8 @@ pub struct Server {
     next_id: u32,
     /// Falling bodies of bricks, until they land.
     constructs: Vec<Construct>,
+    /// Those nobody's near.
+    away: away::Away,
     /// What's come loose and is yet to fall.
     falls: falling::Falls,
     /// Whether it's time to save.
@@ -222,13 +227,12 @@ impl Server {
         };
         let rules = rules::load(saves.as_mut());
         let lives = survival::Lives::load(&mut saves);
-        let mut constructs: SavedConstructs =
-            read_saved(&mut saves, CONSTRUCTS_FILE, CONSTRUCTS_MAGIC, |s| {
-                s.load_constructs()
-            })
-            .unwrap_or_default();
-        migrate(&mut constructs.list, &constructs.shapes, &reg);
-        let (saved, taken) = (constructs.list, constructs.taken);
+        let ticks = clock.map_or(0, |c| c.ticks);
+        let constructs = read_constructs(&mut saves, &reg, ticks);
+        let away = saving::read_away(&mut saves, &constructs);
+        let ids = constructs.list.iter().chain(away.all()).map(|c| c.id);
+        let ids = ids.chain(constructs.left.iter().map(|l| l.0));
+        let next_construct = ids.max().unwrap_or(0);
         let signals: SavedSignals = read_saved(&mut saves, SIGNALS_FILE, SIGNALS_MAGIC, |s| {
             s.load_signals()
         })
@@ -243,66 +247,8 @@ impl Server {
             .into_iter()
             .map(|(p, f)| (I64Vec3::from_array(p), f))
             .collect();
-        let mut physics = Physics::new(TICK_HZ);
-        let constructs: Vec<Construct> = saved
-            .into_iter()
-            .filter_map(|s| {
-                let bricks: Vec<Brick> = s.bricks.iter().filter_map(|w| w.brick(&reg)).collect();
-                if bricks.is_empty() {
-                    return None;
-                }
-                let centre = I64Vec3::from_array(s.centre);
-                let body = physics.add_body(&reg, &bricks, centre, DVec3::ZERO, DVec3::ZERO);
-                let rot = glam::DQuat::from_array(s.rot).normalize();
-                physics.place_asleep(body, DVec3::from_array(s.at), rot);
-                let rotor = s.rotor.map(|(hub, pivot, axis, angle, last)| rotor::Rotor {
-                    hub: I64Vec3::from_array(hub),
-                    pivot: I64Vec3::from_array(pivot),
-                    axis,
-                    angle,
-                    last,
-                });
-                if rotor.is_some() {
-                    physics.set_kinematic(body);
-                } else {
-                    // (It may have been held on its way down, or afloat.)
-                    physics.hold_saved(body);
-                }
-                if !s.ropes.is_empty() {
-                    physics.tie(body, berths::ties(&s.ropes, centre));
-                }
-                Some(Construct {
-                    id: s.id,
-                    bricks,
-                    joints: None,
-                    centre,
-                    body,
-                    asleep: true,
-                    ride: None,
-                    rotor,
-                    cables: s.cables,
-                    ropes: s.ropes,
-                    berth: None,
-                    crumb: None,
-                    machine: None,
-                    input: Default::default(),
-                    lit: Vec::new(),
-                    fills: s
-                        .fills
-                        .into_iter()
-                        .map(|(p, f)| (I64Vec3::from_array(p), f))
-                        .collect(),
-                    levels: Vec::new(),
-                    looks: Vec::new(),
-                })
-            })
-            .collect();
-        let mut constructs = constructs;
-        for c in &mut constructs {
-            c.levels = c.levels_now();
-        }
-        let next_construct = constructs.iter().map(|c| c.id).max().unwrap_or(0);
-        Self {
+        let physics = Physics::new(TICK_HZ);
+        let mut server = Self {
             grid: grid::Grid::new(&reg, lit_pipes, fills),
             signals_unsaved: false,
             seen,
@@ -311,7 +257,8 @@ impl Server {
             stuck: Map::default(),
             seed,
             has_rules: rules.is_some(),
-            rules: rules.unwrap_or_default(),
+            rules: rules.unwrap_or_default().0,
+            upkeep: rules.unwrap_or_default().1,
             lives,
             wg: Arc::new(WorldGen::new(seed, &reg)),
             reg,
@@ -325,7 +272,7 @@ impl Server {
             unsaved: Set::default(),
             blobs: Map::default(),
             encoded: 0,
-            ticks: clock.map_or(0, |c| c.ticks),
+            ticks,
             times: superbrick_common::times::Steps::new(
                 std::env::var_os("SUPERBRICK_TICK_TIMES").is_some(),
                 std::time::Duration::from_secs(10),
@@ -333,12 +280,14 @@ impl Server {
             day_shift: clock.map_or(0.0, |c| c.day_shift),
             forced: clock
                 .and_then(|c| c.forced)
-                .map(|(w, left)| (w.into(), clock.map_or(0, |c| c.ticks) + left)),
+                .map(|(w, left)| (w.into(), ticks + left)),
             next_id: 0,
-            constructs,
+            constructs: Vec::new(),
             falls: Default::default(),
             saving: false,
-            constructs_unsaved: false,
+            // (From here on they're with those away.)
+            constructs_unsaved: !constructs.list.is_empty() || away.untold(),
+            away,
             flow: Default::default(),
             next_construct,
             physics,
@@ -349,9 +298,18 @@ impl Server {
             ahead: None,
             fauna: fauna::Fauna::new(seed, pets),
             changes: Map::default(),
-            berths: berths::Berths::new(taken),
+            berths: berths::Berths::new(constructs.taken),
             post: None,
+        };
+        for it in constructs.list {
+            // (Those turn with nobody there.)
+            if it.turns {
+                server.fetch(it);
+            } else {
+                server.away.put(it);
+            }
         }
+        server
     }
 
     /// Have threads make terrain before it's needed, so that ticks don't
@@ -403,6 +361,8 @@ impl Server {
         self.see_off();
         self.live();
         self.finish_lookups();
+        // (First: a boat's only put out where nothing lies.)
+        self.tend_away();
         if self.ticks.is_multiple_of(berths::INTERVAL) {
             self.tend_berths();
         }
@@ -414,6 +374,7 @@ impl Server {
         self.times.done("machines");
         self.step_constructs();
         self.clear_crumbs();
+        self.clear_debris();
         self.times.done("constructs");
         // (What's just come loose starts to move in the next tick: it takes
         // as long to find the ground for it as it did to take it out.)

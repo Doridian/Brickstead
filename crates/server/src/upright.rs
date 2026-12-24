@@ -517,7 +517,7 @@ impl Server {
         self.take_berth(k);
         let c = &mut self.constructs[k];
         // (Somebody cares for it.)
-        (c.asleep, c.crumb) = (false, None);
+        (c.asleep, c.crumb, c.tended) = (false, None, self.ticks);
         let still = Motion {
             at: place,
             speed: Default::default(),

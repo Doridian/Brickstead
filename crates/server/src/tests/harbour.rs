@@ -194,7 +194,7 @@ fn a_loose_boat_far_from_everyone_is_held_still() {
     a.send(ClientMsg::Position(at + DVec3::Y * 100.0)).unwrap();
     a.send(ClientMsg::Untie { id, rope }).unwrap();
     wait_for_boats(&mut server, &a);
-    a.send(ClientMsg::Position(HARBOUR + DVec3::X * 40_000.0))
+    a.send(ClientMsg::Position(HARBOUR + DVec3::X * 6000.0))
         .unwrap();
     wait_for_boats(&mut server, &a);
     let where_is = |s: &Server| {

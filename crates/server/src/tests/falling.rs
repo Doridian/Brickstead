@@ -89,6 +89,7 @@ fn a_building_saved_as_it_comes_loose_is_neither_lost_nor_left_hanging() {
     // The server stops there.
     drop(server);
     let mut server = Server::new(1, Some(saves()));
+    server.fetch_all();
     assert_eq!(server.constructs.len(), 1);
     let mut fell = server.constructs[0].bricks.clone();
     fell.sort_by_key(|b| b.pos.to_array());

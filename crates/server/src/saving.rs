@@ -1,15 +1,18 @@
 //! What of a world is saved, and how: where it goes ([`Saves`]), the forms
 //! of its files, and reading and writing them.
 
+use glam::I64Vec3;
 use superbrick_common::cable::{Cable, Mooring};
 use superbrick_common::lattice::SectionPos;
 use superbrick_common::protocol::{Kept, PlayerId, WireBrick};
 use superbrick_common::region::{Backend, RegionError, RegionStore};
-use superbrick_common::shape::ShapeRegistry;
+use superbrick_common::shape::{ShapeId, ShapeRegistry};
 use superbrick_common::weather::Weather;
 
 use crate::Server;
+use crate::away::{Away, FILES};
 use crate::sections::pack;
+use crate::upkeep;
 
 /// Where saved sections live.
 pub trait Saves: Send {
@@ -17,6 +20,11 @@ pub trait Saves: Send {
     /// has a brick in their bag, and the section it's gone from.
     fn begin(&mut self) {}
     fn whole(&mut self) {}
+    /// Whether all that was saved before is where it belongs, or would be put
+    /// there together with what's saved from here on.
+    fn is_written(&mut self) -> bool {
+        true
+    }
     fn load(&mut self, pos: SectionPos) -> Result<Option<Vec<u8>>, RegionError>;
     /// Save (position, compressed blob, section version) atomically per
     /// region.
@@ -39,6 +47,10 @@ pub trait Saves: Send {
     /// The saved constructs (as [`Server::save`] wrote them), if any.
     fn load_constructs(&mut self) -> std::io::Result<Option<Vec<u8>>>;
     fn save_constructs(&mut self, data: &[u8]) -> std::io::Result<()>;
+    /// File `k` of the constructs far from everyone (`away.rs`), if there is
+    /// one.
+    fn load_away(&mut self, k: u32) -> std::io::Result<Option<Vec<u8>>>;
+    fn save_away(&mut self, k: u32, data: &[u8]) -> std::io::Result<()>;
     /// The saved logic signals (as [`Server::save`] wrote them), if any.
     fn load_signals(&mut self) -> std::io::Result<Option<Vec<u8>>>;
     fn save_signals(&mut self, data: &[u8]) -> std::io::Result<()>;
@@ -76,10 +88,19 @@ pub(crate) const PLAYERS_FILE: &str = "players.bin";
 /// File the constructs are saved in, in a world's folder.
 pub(crate) const CONSTRUCTS_FILE: &str = "constructs.bin";
 
+/// File `k` of those far from everyone.
+pub(crate) fn away_file(k: u32) -> String {
+    format!("away.{k}.bin")
+}
+
 impl<B: Backend + Send> Saves for RegionStore<B>
 where
     B::Storage: Send,
 {
+    fn is_written(&mut self) -> bool {
+        self.backend_mut().is_written()
+    }
+
     fn load(&mut self, pos: SectionPos) -> Result<Option<Vec<u8>>, RegionError> {
         RegionStore::load(self, pos)
     }
@@ -119,6 +140,14 @@ where
 
     fn save_constructs(&mut self, data: &[u8]) -> std::io::Result<()> {
         self.backend_mut().write_file(CONSTRUCTS_FILE, data)
+    }
+
+    fn load_away(&mut self, k: u32) -> std::io::Result<Option<Vec<u8>>> {
+        self.backend_mut().read_file(&away_file(k))
+    }
+
+    fn save_away(&mut self, k: u32, data: &[u8]) -> std::io::Result<()> {
+        self.backend_mut().write_file(&away_file(k), data)
     }
 
     fn load_signals(&mut self) -> std::io::Result<Option<Vec<u8>>> {
@@ -184,7 +213,10 @@ pub(crate) struct SavedPlayer {
 /// before it are still read.
 pub(crate) const PLAYERS_MAGIC: &[u8] = b"SBP1";
 pub(crate) const CLOCK_MAGIC: &[u8] = b"SBT1";
-pub(crate) const CONSTRUCTS_MAGIC: &[u8] = b"SBC1";
+pub(crate) const CONSTRUCTS_MAGIC: &[u8] = b"SBC2";
+/// Up to 0.2.6 ([`FirstConstructs`]).
+pub(crate) const FIRST_CONSTRUCTS_MAGIC: &[u8] = b"SBC1";
+pub(crate) const AWAY_MAGIC: &[u8] = b"SBA1";
 pub(crate) const SIGNALS_MAGIC: &[u8] = b"SBS1";
 pub(crate) const LIVES_MAGIC: &[u8] = b"SBL1";
 
@@ -196,6 +228,19 @@ pub(crate) fn read_saved<T: bitcode::DecodeOwned>(
     magic: &[u8],
     load: fn(&mut dyn Saves) -> std::io::Result<Option<Vec<u8>>>,
 ) -> Option<T> {
+    read_with(saves, name, load, |data| match data.strip_prefix(magic) {
+        Some(rest) => bitcode::decode(rest).map_err(|e| e.to_string()),
+        None => Err("it's of another version".into()),
+    })
+}
+
+/// The same for one of several forms, made out by `read`.
+fn read_with<T>(
+    saves: &mut Option<Box<dyn Saves>>,
+    name: &str,
+    load: impl Fn(&mut dyn Saves) -> std::io::Result<Option<Vec<u8>>>,
+    read: impl Fn(&[u8]) -> Result<T, String>,
+) -> Option<T> {
     let saves = saves.as_mut()?;
     let data = match load(saves.as_mut()) {
         Ok(data) => data?,
@@ -204,17 +249,14 @@ pub(crate) fn read_saved<T: bitcode::DecodeOwned>(
             return None;
         }
     };
-    let read = match data.strip_prefix(magic) {
-        Some(rest) => bitcode::decode(rest).map_err(|e| e.to_string()),
-        None => Err("it's of another version".into()),
-    };
-    read.map_err(|err| {
-        log::error!("reading {name}: {err}");
-        if let Err(err) = saves.set_aside(&format!("unreadable.{name}"), &data) {
-            log::error!("keeping {name}: {err}");
-        }
-    })
-    .ok()
+    read(&data)
+        .map_err(|err| {
+            log::error!("reading {name}: {err}");
+            if let Err(err) = saves.set_aside(&format!("unreadable.{name}"), &data) {
+                log::error!("keeping {name}: {err}");
+            }
+        })
+        .ok()
 }
 
 /// The world's clock as saved: how long it has run (ticks, which the
@@ -228,9 +270,8 @@ pub(crate) struct SavedClock {
 }
 
 /// A construct as saved: its bricks where they came loose (each's shape
-/// an index into the file's [`SavedConstructs::shapes`]), the point its
-/// pose turns around, its pose, and the cables strung between its
-/// bricks.
+/// an index into the names saved with it), the point its pose turns
+/// around, its pose, and the cables strung between its bricks.
 #[derive(bitcode::Encode, bitcode::Decode)]
 pub(crate) struct SavedConstruct {
     pub id: u32,
@@ -247,14 +288,151 @@ pub(crate) struct SavedConstruct {
     pub ropes: Vec<Mooring>,
 }
 
-/// `constructs.bin` after its header: shapes by name, so it survives
-/// shapes added to the registry.
+/// A construct with the names of the shapes in it, so it survives shapes
+/// added to the registry however long it isn't looked at.
+#[derive(bitcode::Encode, bitcode::Decode)]
+struct Alone {
+    shapes: Vec<String>,
+    it: SavedConstruct,
+}
+
+/// A construct put by: what's to be known of it while it's not in the world,
+/// and all of it packed ([`Alone`]).
+#[derive(Clone, Debug, PartialEq, bitcode::Encode, bitcode::Decode)]
+pub(crate) struct Stored {
+    pub id: u32,
+    pub at: [f64; 3],
+    /// How far it reaches from there (units).
+    pub reach: f64,
+    /// The tick a player last did something with it, or it came to be.
+    pub tended: u64,
+    /// Whether it's only debris (`upkeep.rs`).
+    pub debris: bool,
+    /// It turns on a turntable, seen or not.
+    pub turns: bool,
+    /// Counts up with each that's put away, so of two copies the newer's
+    /// known.
+    pub stamp: u64,
+    data: Vec<u8>,
+}
+
+/// `constructs.bin` after its header: those that were near someone, and
+/// what isn't any one's. The others are in files of their own, each a list of
+/// [`Stored`].
 #[derive(Default, bitcode::Encode, bitcode::Decode)]
 pub(crate) struct SavedConstructs {
-    pub shapes: Vec<String>,
-    pub list: Vec<SavedConstruct>,
+    pub list: Vec<Stored>,
+    /// What's still in the files of those away and isn't any more: its id, and
+    /// the stamp of the last copy that doesn't count.
+    pub left: Vec<(u32, u64)>,
     /// Which boats at jetties players have taken (`berths.rs`).
     pub taken: Vec<(i64, i64)>,
+}
+
+/// The same up to 0.2.6, with the names of all shapes there were.
+#[derive(bitcode::Encode, bitcode::Decode)]
+pub(crate) struct FirstConstructs {
+    pub shapes: Vec<String>,
+    pub list: Vec<SavedConstruct>,
+    pub taken: Vec<(i64, i64)>,
+}
+
+impl Stored {
+    /// `it`, its shapes as `reg` numbers them, last seen to at `tended`.
+    pub fn new(mut it: SavedConstruct, tended: u64, reg: &ShapeRegistry) -> Self {
+        let mut shapes: Vec<u16> = Vec::new();
+        let debris = upkeep::is_debris(&it.bricks, &it.ropes, |b| reg.get(ShapeId(b.shape)));
+        let mut reach = 0.0f64;
+        for b in &mut it.bricks {
+            let shape = reg.get(ShapeId(b.shape));
+            if let (Some(shape), Some(b)) = (shape, b.brick(reg)) {
+                let bounds = shape.placed_bounds(b.orient).to_world(b.pos);
+                let mid = I64Vec3::from_array(it.centre);
+                let far = (mid - bounds.min).max(bounds.max - mid);
+                reach = reach.max(far.as_dvec3().length());
+            }
+            let known = shapes.iter().position(|s| *s == b.shape);
+            b.shape = known.unwrap_or_else(|| {
+                shapes.push(b.shape);
+                shapes.len() - 1
+            }) as u16;
+        }
+        let name = |s: u16| {
+            reg.get(ShapeId(s))
+                .map_or_else(String::new, |s| s.name.clone())
+        };
+        let shapes = shapes.into_iter().map(name).collect();
+        Self {
+            id: it.id,
+            at: it.at,
+            reach,
+            tended,
+            debris,
+            turns: it.rotor.is_some(),
+            stamp: 0,
+            data: bitcode::encode(&Alone { shapes, it }),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn bytes(&self) -> usize {
+        self.data.len()
+    }
+
+    /// Keep it, as it can't be read.
+    pub fn put_aside(&self, saves: &mut dyn Saves) -> std::io::Result<()> {
+        saves.set_aside(&format!("unreadable.construct.{}.bin", self.id), &self.data)
+    }
+
+    /// All of it, its shapes as `reg` numbers them.
+    pub fn read(&self, reg: &ShapeRegistry) -> Result<SavedConstruct, bitcode::Error> {
+        let Alone { shapes, it } = bitcode::decode(&self.data)?;
+        let mut list = [it];
+        migrate(&mut list, &shapes, reg);
+        let [it] = list;
+        Ok(it)
+    }
+}
+
+/// The constructs that are saved in files of their own, `constructs.bin`
+/// being as given.
+pub(crate) fn read_away(saves: &mut Option<Box<dyn Saves>>, others: &SavedConstructs) -> Away {
+    let mut all = Vec::new();
+    for k in 0..FILES {
+        let read = |data: &[u8]| match data.strip_prefix(AWAY_MAGIC) {
+            Some(rest) => bitcode::decode::<Vec<Stored>>(rest).map_err(|e| e.to_string()),
+            None => Err("it's of another version".into()),
+        };
+        let list = read_with(saves, &away_file(k), |s| s.load_away(k), read);
+        all.extend(list.unwrap_or_default().into_iter().map(|it| (k, it)));
+    }
+    Away::read(all, &others.list, &others.left)
+}
+
+/// The constructs saved, those of an older form as if they'd been seen to
+/// just `now`: it wasn't noted.
+pub(crate) fn read_constructs(
+    saves: &mut Option<Box<dyn Saves>>,
+    reg: &ShapeRegistry,
+    now: u64,
+) -> SavedConstructs {
+    let read = |data: &[u8]| {
+        if let Some(rest) = data.strip_prefix(CONSTRUCTS_MAGIC) {
+            return bitcode::decode(rest).map_err(|e| e.to_string());
+        }
+        let Some(rest) = data.strip_prefix(FIRST_CONSTRUCTS_MAGIC) else {
+            return Err("it's of another version".into());
+        };
+        let mut first: FirstConstructs = bitcode::decode(rest).map_err(|e| e.to_string())?;
+        migrate(&mut first.list, &first.shapes, reg);
+        let list = first.list.into_iter();
+        Ok(SavedConstructs {
+            list: list.map(|it| Stored::new(it, now, reg)).collect(),
+            left: Vec::new(),
+            taken: first.taken,
+        })
+    };
+    read_with(saves, CONSTRUCTS_FILE, |s| s.load_constructs(), read).unwrap_or_default()
 }
 
 /// A turning structure's turntable as saved: where it is, its axis's
@@ -300,11 +478,50 @@ impl Server {
         // (Saved, it would hang in the air for good.)
         self.all_fall();
         if let Some(saves) = &mut self.saves {
+            self.away.forget(saves.is_written());
             saves.begin();
         }
         self.save_all();
         if let Some(saves) = &mut self.saves {
             saves.whole();
+        }
+    }
+
+    /// Save those away and then the others, in that order (`away.rs`): if
+    /// any of those can't be, the others have to wait.
+    fn save_constructs(&mut self) {
+        let Some(saves) = self.saves.as_mut() else {
+            return;
+        };
+        let unsaved = self.away.unsaved;
+        for k in (0..FILES).filter(|k| unsaved >> k & 1 == 1) {
+            let list: Vec<Stored> = self.away.in_file(k).cloned().collect();
+            let mut data = AWAY_MAGIC.to_vec();
+            data.extend(bitcode::encode(&list));
+            if let Err(err) = saves.save_away(k, &data) {
+                log::error!("saving constructs far away: {err}");
+                return;
+            }
+            self.away.unsaved &= !(1 << k);
+        }
+        if !self.constructs_unsaved {
+            return;
+        }
+        let near = (self.constructs.iter())
+            .filter(|c| c.berth.is_none() && c.crumb.is_none())
+            .map(|c| c.stored(&self.physics, &self.reg));
+        let mut data = CONSTRUCTS_MAGIC.to_vec();
+        data.extend(bitcode::encode(&SavedConstructs {
+            list: near.collect(),
+            left: self.away.left(),
+            taken: self.berths.taken(),
+        }));
+        match saves.save_constructs(&data) {
+            Ok(()) => {
+                self.constructs_unsaved = false;
+                self.away.told();
+            }
+            Err(err) => log::error!("saving constructs: {err}"),
         }
     }
 
@@ -360,58 +577,7 @@ impl Server {
                 Err(err) => log::error!("saving what players carry: {err}"),
             }
         }
-        if let Some(saves) = self.saves.as_mut()
-            && self.constructs_unsaved
-        {
-            let list: Vec<SavedConstruct> = self
-                .constructs
-                .iter()
-                .filter(|c| c.berth.is_none() && c.crumb.is_none())
-                .map(|c| {
-                    let (at, rot) = self.physics.pose(c.body);
-                    SavedConstruct {
-                        id: c.id,
-                        bricks: c.bricks.iter().map(WireBrick::new).collect(),
-                        centre: c.centre.to_array(),
-                        at: at.to_array(),
-                        rot: rot.to_array(),
-                        rotor: c.rotor.map(|r| {
-                            (
-                                r.hub.to_array(),
-                                r.pivot.to_array(),
-                                r.axis,
-                                r.angle,
-                                r.last,
-                            )
-                        }),
-                        cables: c.cables.clone(),
-                        fills: c
-                            .fills_now()
-                            .into_iter()
-                            .map(|(p, f)| (p.to_array(), f))
-                            .collect(),
-                        ropes: c.ropes.clone(),
-                    }
-                })
-                .collect();
-            let shapes = (0..self.reg.len())
-                .map(|i| {
-                    self.reg
-                        .get(superbrick_common::shape::ShapeId(i as u16))
-                        .map_or_else(String::new, |s| s.name.clone())
-                })
-                .collect();
-            let mut data = CONSTRUCTS_MAGIC.to_vec();
-            data.extend(bitcode::encode(&SavedConstructs {
-                shapes,
-                list,
-                taken: self.berths.taken(),
-            }));
-            match saves.save_constructs(&data) {
-                Ok(()) => self.constructs_unsaved = false,
-                Err(err) => log::error!("saving constructs: {err}"),
-            }
-        }
+        self.save_constructs();
         if let Some(saves) = self.saves.as_mut()
             && self.signals_unsaved
         {
@@ -451,7 +617,7 @@ impl Server {
         let saves = self.saves.as_mut().expect("checked above");
         match saves.save(&batch) {
             Ok(()) => {
-                log::info!("saved {} sections", batch.len());
+                log::debug!("saved {} sections", batch.len());
                 self.unsaved.clear();
             }
             Err(err) => log::error!("saving: {err}"),
