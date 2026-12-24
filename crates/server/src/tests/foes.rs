@@ -76,6 +76,72 @@ fn foes_break_what_the_rules_let_them() {
     assert_eq!(left(off), (6, 6));
 }
 
+/// While a great deal's falling they bring nothing more down.
+#[test]
+fn foes_wait_while_a_lot_is_falling() {
+    let mut server = Server::new(1, None);
+    server.set_rules(rules(Crashes::Everything));
+    let brick = tower_brick(&mut server, 0);
+    let mut loose = Vec::new();
+    for k in 0..90 {
+        let w = WireBrick {
+            pos: (brick.position() + I64Vec3::new(k % 10 * 60, 3000, k / 10 * 60)).to_array(),
+            ..brick
+        };
+        let b = w.brick(&server.reg).unwrap();
+        server.load_around(server.reach(&b));
+        server.world.place(&server.reg, b).unwrap();
+        loose.push(b);
+    }
+    for _ in 0..200 {
+        server.brief_foes();
+    }
+    let at = brick.position().as_dvec3();
+    let strength = 8.0;
+    server.detach_unsupported(loose, None);
+    server.all_fall();
+    let before = server.fauna.foes.spare;
+    server.fauna.foes.deeds.push(Deed::Lands { at, strength });
+    server.see_to_foes();
+    assert_eq!(server.fauna.foes.spare, before);
+    server.constructs.clear();
+    server.fauna.foes.deeds.push(Deed::Lands { at, strength });
+    server.see_to_foes();
+    assert!(server.fauna.foes.spare < before);
+}
+
+/// Where nothing's been made yet a blow waits for it, and the tick doesn't.
+#[test]
+fn a_blow_waits_for_the_land_it_breaks() {
+    let mut server = Server::new(1, None);
+    server.work_ahead();
+    server.set_rules(rules(Crashes::Everything));
+    let ground = server.wg.surface_height(5000, 5000) as f64;
+    let at = DVec3::new(5000.0, ground, 5000.0);
+    let _a = join(&mut server, at + DVec3::Y * 60.0);
+    server.tick();
+    let strength = 8.0;
+    let there = SectionPos::containing(at.as_i64vec3());
+    assert!(!server.loaded.contains(&there));
+    for _ in 0..200 {
+        server.brief_foes();
+    }
+    // (As much as it can be: it only gets less by breaking something.)
+    let before = server.fauna.foes.spare;
+    server.fauna.foes.deeds.push(Deed::Lands { at, strength });
+    server.see_to_foes();
+    assert!(!server.loaded.contains(&there), "made in the tick");
+    let start = std::time::Instant::now();
+    while server.fauna.foes.spare >= before && start.elapsed().as_secs() < 60 {
+        for l in &mut server.fauna.foes.landing {
+            l.tries = 45;
+        }
+        server.tick();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(server.fauna.foes.spare < before, "nothing broke");
+}
+
 /// However many there are at it, so much goes in a second and no more.
 #[test]
 fn what_they_break_in_a_second_is_bounded() {

@@ -83,7 +83,7 @@ The showroom's vehicles, dropped: all whole from 5 m, a wheel or two off from 7 
 
 ## 8. Foes
 
-Animals never mean harm; foes do, and there are some only where `hostiles` is on, in survival. (In a creative world `/animal rust hound` still calls one up, and it goes for nobody.) What counts is the player's own mode, if they've one (`/gamemode`): whoever is in creative in a survival world is left alone. A world that doesn't say has none. They belong to two places, and never leave them:
+Animals never mean harm; foes do, and there are some only where `hostiles` is on, in survival. (In a creative world `/animal rust hound` still calls one up, but not in hell, and it goes for nobody.) What counts is the player's own mode, if they've one (`/gamemode`): whoever is in creative in a survival world is left alone. A world that doesn't say has none. They belong to two places, and never leave them:
 
 | Foe | Where | Hearts | What it does | How one sees it coming | What it leaves |
 |---|---|---|---|---|---|
@@ -94,6 +94,6 @@ Animals never mean harm; foes do, and there are some only where `hostiles` is on
 
 - **Hitting back**: the left button, with a tool in hand or none, 1½ hearts a blow, twice a second. It stops all but the wrecker in what they're about. Those in the air come down to get their breath after three throws, for 4 seconds: that's the time to go for them.
 - **Getting away**: a blow comes down where it was aimed, so a step aside does. What's thrown is aimed as it leaves. All are slower than somebody running. Those on the ground can't get at anyone four bricks up. Unseen for 8 seconds, or kept from their prey for 20, they give up and leave it for a while.
-- **When they come**: at least 20 m from the player they come near, 17 m from any other, only past 27 m in front of them; not in the first 40 seconds there, nor within a minute of building or mining something, nor for a while after some have come or one's been beaten. Never where anybody has built or dug within a column. At most 8 round a player and 60 in the world. In hell most are in the ruined cities, elsewhere there one place in seventeen will do. They're gone when nobody's near.
+- **When they come**: at least 20 m from the player they come near, 17 m from any other, only past 27 m in front of them; not in the first 40 seconds there, nor within a minute of building or mining something, nor for a while after some have come or one's been beaten. Never where anybody has built or dug within a column. In hell only out in the open, where they can get about, not in a house. At most 8 round a player and 60 in the world. In hell most are in the ruined cities, elsewhere there one place in seventeen will do. They're gone when nobody's near.
 - **What they break** (`ravages`, as `crashes`): a wrecker after somebody behind a wall smashes that, 8 seconds of mining a blow and 14 bricks at most; an ember what takes less than a second. All of them together break at most 40 bricks a second (60 at once, after a quiet while). It goes the way crashes do: what's lost its hold falls, and bedrock stays. With `builds`, as there, the land is spared but not the towns on it. Foes break things only on their way to somebody: where nobody is, nothing happens. A wall that didn't give is left alone for 12 seconds.
 - **Next**: something to hit harder with. A tool's as good as a hand now.

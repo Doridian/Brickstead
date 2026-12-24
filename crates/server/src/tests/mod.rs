@@ -38,6 +38,7 @@ mod long_ticks;
 mod months;
 mod players;
 mod power;
+mod ruins;
 mod rules;
 mod saving;
 mod showroom;

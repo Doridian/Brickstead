@@ -19,6 +19,11 @@ const BUILDS: u64 = 60 * TICK_HZ as u64;
 /// How often (ticks) somewhere is looked at, for so many players at once.
 const EVERY: u64 = 10;
 const AT_ONCE: usize = 4;
+/// In hell they come where there's this much over them, and so far to go
+/// (units) on so many of eight sides: not in a house or a hollow they'd
+/// never get out of.
+const OPEN: f64 = 150.0;
+const WAYS: (f64, usize) = (250.0, 3);
 /// Out of a ruined city, and over the sky islands, so many of the places
 /// looked at will do.
 const RARE: f64 = 0.06;
@@ -87,6 +92,9 @@ impl Fauna {
         if (s.ground - w.feet.y).abs() > LEVEL {
             return;
         }
+        if layer == Layer::Hell && !self.is_open(p.with_y(s.ground)) {
+            return;
+        }
         let Some((species, variant)) = self.who_haunts(now, p, layer) else {
             return;
         };
@@ -97,6 +105,18 @@ impl Fauna {
             let quiet = now.tick + self.rng.secs(25.0, 50.0);
             self.foes.rest.insert(w.client, quiet);
         }
+    }
+
+    /// Whether whoever's at `p` could get about from there.
+    fn is_open(&self, p: DVec3) -> bool {
+        let look = Look::new(&self.map, p.y);
+        let m = medium(Species::RustHound);
+        let out = |k: &i32| {
+            let to = p + way::ahead(*k as f64 * std::f64::consts::FRAC_PI_4) * WAYS.0;
+            way::straight(&look, &m, p, to, 0.0)
+        };
+        look.at(p).is_some_and(|s| s.roof - s.ground >= OPEN)
+            && (0..8).filter(out).count() >= WAYS.1
     }
 
     /// Whether nobody's near `p`, nor has built or dug there.

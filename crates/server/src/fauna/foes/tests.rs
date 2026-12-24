@@ -240,6 +240,11 @@ fn those_in_the_air_go_round_what_stands_there() {
                 let a = &s.f.animals[s.f.slots[id]];
                 let spot = s.f.map.at(a.at).unwrap();
                 assert!(a.at.y >= spot.ground - 1.0, "{species:?} at {}", a.at);
+                // Nor do they go half into it.
+                for d in [DVec3::X, -DVec3::X, DVec3::Z, -DVec3::Z] {
+                    let beside = s.f.map.at(a.at + d * 9.0).unwrap();
+                    assert!(a.at.y >= beside.ground - 8.0, "{species:?} at {}", a.at);
+                }
             }
         }
     }
@@ -335,6 +340,20 @@ fn none_come_where_people_live_or_nobody_wants_them() {
     let mut s = Fighting::new(map, feet);
     s.f.have_foes(false, false);
     assert_eq!(come(&mut s, 300).0, 0);
+}
+
+/// None come to be in hollows they'd be shut up in, however many there are.
+#[test]
+fn none_come_where_they_could_not_get_out() {
+    let (mut map, feet) = in_hell();
+    for (slab, t) in map.tiles.iter_mut() {
+        // Walls all over, a few steps apart.
+        t.roofed(slab.1, |x, z| {
+            let wall = x.rem_euclid(200) < 20 || z.rem_euclid(200) < 20;
+            wall.then_some((0, 400, true))
+        });
+    }
+    assert_eq!(come(&mut Fighting::new(map, feet), 300).0, 0);
 }
 
 /// On the ground there are none, whatever the rules.

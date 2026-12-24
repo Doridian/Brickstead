@@ -46,6 +46,13 @@ const HURTS: f64 = 1600.0;
 const EVERY: u64 = TICK_HZ as u64;
 
 impl Server {
+    /// Whether so much is falling or flying about that nothing should be set
+    /// off besides.
+    pub(crate) fn much_moves(&self) -> bool {
+        let moves = |c: &&Construct| !self.physics.asleep(c.body) && !self.physics.is_held(c.body);
+        self.constructs.iter().filter(moves).count() >= MOST_MOVING
+    }
+
     /// What a tick of the storms does, `twisters` being those near anyone.
     pub(crate) fn tear(&mut self, twisters: &[whirl::Twister]) {
         if self.rules.storms != Storms::Damage {
@@ -57,8 +64,7 @@ impl Server {
         if self.rules.crashes == Crashes::Nothing {
             return;
         }
-        let moves = |c: &&Construct| !self.physics.asleep(c.body) && !self.physics.is_held(c.body);
-        if self.constructs.iter().filter(moves).count() >= MOST_MOVING {
+        if self.much_moves() {
             return;
         }
         let mut n = 0;

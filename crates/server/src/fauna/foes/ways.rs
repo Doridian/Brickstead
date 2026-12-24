@@ -306,7 +306,8 @@ impl Fauna {
         let there = look.at(w.feet).is_some_and(|s| m.holds(&s));
         let a = &mut self.animals[i];
         a.act = Act::Idle;
-        if there || far > 300.0 {
+        // (Right under them it looks up and growls.)
+        if (there && far > 40.0) || far > 300.0 {
             go(a, w.feet, if far > 260.0 { t.run } else { t.walk });
         } else {
             face(a, w.feet);

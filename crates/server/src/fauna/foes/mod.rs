@@ -199,6 +199,15 @@ pub enum Deed {
     },
 }
 
+/// A blow that comes down once what's there is made (`crate::foes`).
+#[derive(Clone, Copy, Debug)]
+pub struct Landing {
+    pub at: DVec3,
+    pub strength: f32,
+    /// How many ticks it waits yet.
+    pub tries: u8,
+}
+
 /// What's about them all.
 #[derive(Debug, Default)]
 pub struct Foes {
@@ -207,10 +216,18 @@ pub struct Foes {
     pub breaks: bool,
     bolts: Vec<Flying>,
     pub deeds: Vec<Deed>,
+    pub landing: Vec<Landing>,
     /// How many bricks they may break yet, for now (`crate::foes`).
     pub spare: f32,
     /// When some may next come near a client's player (a tick).
     rest: HashMap<u32, u64>,
+}
+
+impl Group {
+    #[cfg(test)]
+    pub(crate) fn is_after(&self) -> bool {
+        self.after.is_some()
+    }
 }
 
 impl Fauna {
@@ -220,6 +237,7 @@ impl Fauna {
         if self.foes.on && !on {
             self.remove(|a| a.fight.is_some());
             self.foes.bolts.clear();
+            self.foes.landing.clear();
         }
         (self.foes.on, self.foes.breaks) = (on, breaks);
     }

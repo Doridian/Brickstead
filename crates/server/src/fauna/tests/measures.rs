@@ -331,10 +331,10 @@ fn what_foes_cost() {
     use superbrick_worldgen::realms;
 
     let seed = 55;
-    // On open land, ten to a place.
+    // On open land, five to a place.
     let mut spots = Vec::new();
     let mut rng = Rng::new(9);
-    while spots.len() < 4 {
+    while spots.len() < 8 {
         let (x, z) = (rng.range(-3e4, 3e4), rng.range(-3e4, 3e4));
         let rock = realms::hell_ground(seed, x as i64, z as i64);
         if !rock.sea() && rock.roof - rock.land > 400 && realms::ruin_at(seed, x, z) {
@@ -352,16 +352,8 @@ fn what_foes_cost() {
         });
         let mut ends = Vec::new();
         for k in 0..40 {
-            let end = server.connect();
-            let player = [k as u8 + 1; 16];
-            let gen_version = GEN_VERSION;
-            end.send(ClientMsg::Hello {
-                gen_version,
-                player,
-            })
-            .unwrap();
-            let apart = way::ahead(k as f64) * 12.0 * (k / 4) as f64;
-            end.send(ClientMsg::Position(spots[k % 4] + apart)).unwrap();
+            let apart = way::ahead(k as f64) * 12.0 * (k / 8) as f64;
+            let end = crate::tests::join(&mut server, spots[k % 8] + apart);
             ends.push(end);
         }
         let mut run = |server: &mut crate::Server, secs: usize, foes: bool| {
@@ -370,7 +362,7 @@ fn what_foes_cost() {
                 if foes && t % 30 == 0 {
                     let now = server.fauna_now();
                     for k in 0..60 {
-                        let p = spots[k % 4] + rng.way() * rng.range(300.0, 1500.0);
+                        let p = spots[k % 8] + rng.way() * rng.range(300.0, 1500.0);
                         let species = Species::ALL[27 + (k + t / 30) % 4];
                         if let Some(s) = server.fauna.map.at(p) {
                             (server.fauna).settle(now, species, 0, p.with_y(s.ground));
@@ -403,14 +395,18 @@ fn what_foes_cost() {
             server.ticks += 1;
             server.animals();
         }
+        let below = |p: DVec3| way::tile_of(p).0 == superbrick_common::layer::Layer::Hell;
+        let there = (server.fauna.watchers.iter()).filter(|w| below(w.feet));
+        assert_eq!(there.count(), ends.len(), "all in hell");
+        let foes = |a: &&Animal| a.fight.is_some();
         println!(
             "foes {on}: {} of them, {} tiles; a tick {:.3} ms, middle {:.3}, 99% {:.3}, worst {:.3}; {:.4} ms a tick by themselves",
-            server.fauna.animals.len(),
+            server.fauna.animals.iter().filter(foes).count(),
             server.fauna.map.tiles.len(),
             all.as_secs_f64() * 1000.0 / took.len() as f64,
             ms(500),
             ms(990),
-            ms(999),
+            took[took.len() - 1].as_secs_f64() * 1000.0,
             t.elapsed().as_secs_f64() / 3.0,
         );
     }

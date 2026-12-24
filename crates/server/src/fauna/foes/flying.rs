@@ -10,6 +10,8 @@ use super::in_the_way;
 
 /// How far off the ground they keep, and from what's over them (units).
 const CLEAR: f64 = 14.0;
+/// And from what's beside them.
+const FLANK: f64 = 10.0;
 
 impl Animal {
     pub(in super::super) fn hover(&mut self, map: &Map, dt: f64) {
@@ -33,10 +35,16 @@ impl Animal {
             let p = p - DVec3::Y * 0.5 * CLEAR;
             in_the_way(&look, p, tall + CLEAR)
         };
+        // On how many sides it's up against something.
+        let sides = |p: DVec3| {
+            let all = [DVec3::X, -DVec3::X, DVec3::Z, -DVec3::Z];
+            all.iter().filter(|&&d| blocked(p + d * FLANK)).count()
+        };
         let tries = [step, step.with_x(0.0), step.with_z(0.0)];
-        // (In something already, it may get out of it.)
-        let inside = blocked(self.at);
-        if let Some(step) = tries.into_iter().find(|&s| inside || !blocked(self.at + s)) {
+        // (In something already, or up against it, it may get out of it.)
+        let (inside, touches) = (blocked(self.at), sides(self.at));
+        let goes = |p: DVec3| inside || (!blocked(p) && sides(p) <= touches);
+        if let Some(step) = tries.into_iter().find(|&s| goes(self.at + s)) {
             self.at += step;
             self.stuck = 0;
         } else {

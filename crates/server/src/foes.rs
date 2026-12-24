@@ -11,7 +11,7 @@ use superbrick_common::shape::Colour;
 use superbrick_common::survival::bag::Bag;
 use superbrick_common::survival::health::Harm;
 
-use crate::fauna::foes::Deed;
+use crate::fauna::foes::{Deed, Landing};
 use crate::{Server, TICK_HZ};
 
 /// Whatever they do, no more than this many bricks go for it in a second,
@@ -24,6 +24,11 @@ const A_BLOW: usize = 14;
 const IN_SIGHT: f64 = 5000.0;
 /// How it sounds when a blow comes down (joules, as crashes go).
 const THUD: f32 = 12.0;
+/// How long (ticks) a blow waits for what's there to be made, at most.
+const LATE: u8 = 45;
+/// Bricks a blow breaks go on for about so far (units), and others hang on
+/// them.
+const BESIDE: i64 = 80;
 
 /// What's got for beating one: stuff, and parts.
 struct Loot {
@@ -88,7 +93,14 @@ impl Server {
                 Deed::Aims { at } => {
                     self.make_ahead(round(at));
                 }
-                Deed::Lands { at, strength } => self.lands(at, strength),
+                Deed::Lands { at, strength } => {
+                    let tries = LATE;
+                    self.fauna.foes.landing.push(Landing {
+                        at,
+                        strength,
+                        tries,
+                    });
+                }
                 Deed::Throws(bolt) => {
                     let from = bolt.at(0.0);
                     for c in &mut self.clients {
@@ -100,11 +112,29 @@ impl Server {
                 Deed::Beaten { client, species } => self.beaten(client, species),
             }
         }
+        for mut l in std::mem::take(&mut self.fauna.foes.landing) {
+            // What it could break is made by other threads: a few sections
+            // of a ruined city took 50 to 65 ms of a tick.
+            let breaks = l.strength > 0.0 && self.rules.ravages != Crashes::Nothing;
+            if breaks && self.ahead.is_some() && !self.make_ahead(round(l.at)) {
+                l.tries -= 1;
+                if l.tries > 0 {
+                    self.fauna.foes.landing.push(l);
+                }
+                continue;
+            }
+            self.lands(l.at, l.strength);
+        }
     }
 
     /// A foe's blow comes down at `at`, and breaks what the rules let it.
     fn lands(&mut self, at: DVec3, strength: f32) {
-        let most = (self.fauna.foes.spare as usize).min(A_BLOW);
+        // (No more comes down while a lot is still coming down.)
+        let most = if self.much_moves() {
+            0
+        } else {
+            (self.fauna.foes.spare as usize).min(A_BLOW)
+        };
         let what = self.rules.ravages;
         let gone = if strength > 0.0 && what != Crashes::Nothing && most > 0 {
             let near = self.within_strength(&[at], strength, most, what);
@@ -147,11 +177,12 @@ impl Server {
     }
 }
 
-/// What a blow at `at` could reach.
+/// What a blow at `at` could reach, and what's next to that.
 fn round(at: DVec3) -> WorldBox {
     let at = at.round().as_i64vec3();
+    let far = crate::apart::SPREAD + BESIDE;
     WorldBox {
-        min: at - crate::apart::SPREAD,
-        max: at + crate::apart::SPREAD,
+        min: at - far,
+        max: at + far,
     }
 }
