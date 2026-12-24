@@ -2,8 +2,9 @@
 //! and which light pipes carry a signal. Clients only draw what they're
 //! told (`ServerMsg::Lit`), so every player sees the same.
 //!
-//! The server keeps the electrical parts of every section it has looked
-//! at, loaded or not, and looks at more as it needs them: every section
+//! The server keeps the electrical parts of the sections it has looked
+//! at, loaded or not, till nobody's near and all their networks run
+//! through is as generated (`far.rs`). It looks at more as it needs them: every section
 //! it streams, and every section a network with a lamp, logic or light
 //! pipe reaches towards, whether or not anyone is near. Looking at a
 //! section doesn't load it: a changed one is read from the saves, an
@@ -25,6 +26,8 @@ use superbrick_common::quick::{Many, Map, Set};
 use superbrick_common::section::Section;
 use superbrick_common::shape::{PartLook, ShapeId, ShapeRegistry};
 use superbrick_common::sunlight::{self, Point};
+
+mod far;
 
 /// Sections looked at per tick.
 pub const INDEX_PER_TICK: usize = 96;

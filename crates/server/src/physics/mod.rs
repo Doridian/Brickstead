@@ -60,6 +60,10 @@ const SUBSTEPS: usize = 4;
 /// Metres per second²: the same as the player's (11 m/s²).
 const GRAVITY: f32 = 11.0;
 
+/// Players given a patch of waves in a tick: making one takes a good half
+/// millisecond, and something that starts to move may be by everyone.
+const NEW_WAVES: usize = 4;
+
 /// A body, wherever it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct BodyId(u32);
@@ -182,10 +186,14 @@ impl Physics {
         let players = players.iter().filter(|p| near(p.1));
         let kept: Vec<u32> = players.clone().map(|p| p.0).collect();
         self.around.waves.retain(|(id, _)| kept.contains(id));
+        let mut new = 0;
         for &(id, at) in players {
             let k = match self.around.waves.iter().position(|w| w.0 == id) {
                 Some(k) => k,
+                // The others next tick.
+                None if new == NEW_WAVES => continue,
                 None => {
+                    new += 1;
                     self.around.waves.push((id, Patch::new(at.x, at.y, at.z)));
                     self.around.waves.len() - 1
                 }

@@ -523,7 +523,8 @@ impl Fauna {
             };
             centres.iter().map(away).min().unwrap_or(i32::MAX)
         };
-        if tick.is_multiple_of(30) && !centres.is_empty() {
+        // (With everybody only passing there are none to go by.)
+        if tick.is_multiple_of(30) && (!centres.is_empty() || self.watchers.is_empty()) {
             let most = FORGET_COLS * FORGET_COLS;
             self.map.tiles.retain(|s, _| far(s) <= most);
             self.stale.retain(|s, _| far(s) <= most);

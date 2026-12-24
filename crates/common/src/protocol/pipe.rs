@@ -1,9 +1,9 @@
 //! The two ends of a connection as the game sees them: messages go over
 //! channels as they are. Over the network each end is pumped to a stream.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+use std::sync::{Arc, Weak};
 
 use super::{ClientMsg, ServerMsg};
 
@@ -19,20 +19,28 @@ pub struct Endpoint<Send, Recv> {
 pub struct Tx<T> {
     tx: Sender<T>,
     waiting: Arc<AtomicUsize>,
+    /// What the other end has for as long as it's there.
+    there: Weak<()>,
 }
 
 /// The receiving half.
 pub struct Rx<T> {
     rx: Receiver<T>,
     waiting: Arc<AtomicUsize>,
+    _here: Arc<()>,
 }
 
 fn pipe<T>() -> (Tx<T>, Rx<T>) {
     let (tx, rx) = channel();
     let waiting = Arc::new(AtomicUsize::new(0));
-    let there = waiting.clone();
-    let rx = Rx { rx, waiting: there };
-    (Tx { tx, waiting }, rx)
+    let here = Arc::new(());
+    let there = Arc::downgrade(&here);
+    let rx = Rx {
+        rx,
+        waiting: waiting.clone(),
+        _here: here,
+    };
+    (Tx { tx, waiting, there }, rx)
 }
 
 impl<T> Clone for Tx<T> {
@@ -40,6 +48,7 @@ impl<T> Clone for Tx<T> {
         Self {
             tx: self.tx.clone(),
             waiting: self.waiting.clone(),
+            there: self.there.clone(),
         }
     }
 }
@@ -53,6 +62,12 @@ impl<T> Tx<T> {
     /// How many messages haven't been taken yet.
     pub fn waiting(&self) -> usize {
         self.waiting.load(Ordering::Relaxed)
+    }
+
+    /// Whether the other end is still there, to find out without sending
+    /// anything.
+    pub fn is_heard(&self) -> bool {
+        self.there.strong_count() > 0
     }
 }
 

@@ -1,7 +1,7 @@
 //! The server's copy of the world, a section at a time: loaded when needed
 //! from the saves or the generator, dropped when nobody's near.
 
-use glam::{I64Vec3, IVec2, IVec3};
+use glam::{I64Vec3, IVec2, IVec3, swizzles::Vec3Swizzles as _};
 use superbrick_common::compress;
 use superbrick_common::encode::{self, SectionMeta};
 use superbrick_common::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE, SectionPos, WorldBox};
@@ -216,7 +216,12 @@ impl Server {
         }
         let (layer, at) = col;
         let mut range = None;
-        for p in self.modified.iter().filter(|&&p| slab(p) == col) {
+        // (Those saved are found there: no need to go through all.)
+        let changed = match self.saves {
+            Some(_) => &self.unsaved,
+            None => &self.modified,
+        };
+        for p in changed.iter().filter(|&&p| slab(p) == col) {
             range = wider(range, p.0.y);
         }
         if let Some(saves) = self.saves.as_mut() {
@@ -246,6 +251,8 @@ impl Server {
     /// Drop loaded sections no client is near, once they're safe to lose:
     /// unmodified (the generator makes them again) or saved.
     pub(crate) fn unload_far(&mut self) {
+        // (One loaded again may count its versions anew.)
+        self.blobs.clear();
         let can_save = self.saves.is_some();
         let near: Set<Slab> = self
             .clients
@@ -275,13 +282,55 @@ impl Server {
         }
     }
 
+    /// Forget what's been found out about land far from everyone, some of it
+    /// each `turn`: it's found out again when someone comes back. (Without
+    /// this it'd be kept for all the land anyone's ever been over.)
+    pub(crate) fn forget_far(&mut self, turn: usize) {
+        // By squares of 16 sections, more than anyone's sent of any side.
+        let square = |at: IVec2| at.div_euclid(IVec2::splat(16));
+        let mut near: Set<IVec2> = Set::default();
+        for pos in self.clients.iter().filter_map(|c| c.pos) {
+            let at = square(SectionPos::containing(pos.floor().as_i64vec3()).0.xz());
+            for z in -1..=1 {
+                near.extend((-1..=1).map(|x| at + IVec2::new(x, z)));
+            }
+        }
+        let is_near = |at: IVec2| near.contains(&square(at));
+        self.columns.sift(turn, |col| is_near(col.1));
+        self.built.sift(turn, |col| is_near(col.1));
+
+        // Wires go all together, or those left would have the others looked
+        // at again. Ones that players changed stay: what's built goes on
+        // working with nobody there.
+        let stays = |s: &Self, p: &SectionPos| is_near(p.0.xz()) || s.loaded.contains(p);
+        let mut looked_at: Set<SectionPos> = Set::default();
+        for pos in self.grid.some(turn) {
+            if looked_at.contains(&pos) || stays(self, &pos) {
+                continue;
+            }
+            let Some(all) = self.grid.along_with(pos) else {
+                continue;
+            };
+            looked_at.extend(&all);
+            let wired = !self.grid.is_bare(pos);
+            if !wired
+                || !all
+                    .iter()
+                    .any(|p| stays(self, p) || self.modified.contains(p))
+            {
+                self.grid.forget(&all);
+            }
+        }
+    }
+
     /// Surface section range of a column, cached.
     pub(crate) fn bounds(&mut self, col: Slab) -> (i32, i32) {
-        let wg = &self.wg;
-        *self
-            .columns
-            .entry(col)
-            .or_insert_with(|| wg.layer_bounds(col.0, col.1.x, col.1.y))
+        if let Some(&bounds) = self.columns.get(&col) {
+            return bounds;
+        }
+        let bounds = self.wg.layer_bounds(col.0, col.1.x, col.1.y);
+        self.columns.insert(col, bounds);
+        bounds
     }
 }
 

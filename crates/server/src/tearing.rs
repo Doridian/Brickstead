@@ -14,6 +14,7 @@ use superbrick_worldgen::noise::{hash2, mix};
 use superbrick_worldgen::weather::whirl;
 
 use crate::apart::{CLEARED, STUD};
+use crate::constructs::Construct;
 use crate::{Server, TICK_HZ};
 
 /// How hard wind of a metre a second pulls at a square metre, by the measure
@@ -35,6 +36,10 @@ const UNDER: i64 = 100;
 const OVER: i64 = 2500;
 /// As many torn off bits fly about at once: more are gone at once.
 const MOST_FLYING: usize = 40;
+/// With as many constructs moving, whatever set them off, nothing more is
+/// torn off: the wind keeps all those near it awake, and 225 of them in a
+/// town took 35 to 55 ms of every tick.
+const MOST_MOVING: usize = 80;
 /// Wind that hurts whoever's out in it (units a second), and how often
 /// (ticks).
 const HURTS: f64 = 1600.0;
@@ -50,6 +55,10 @@ impl Server {
             self.batter();
         }
         if self.rules.crashes == Crashes::Nothing {
+            return;
+        }
+        let moves = |c: &&Construct| !self.physics.asleep(c.body) && !self.physics.is_held(c.body);
+        if self.constructs.iter().filter(moves).count() >= MOST_MOVING {
             return;
         }
         let mut n = 0;
@@ -88,6 +97,12 @@ impl Server {
 
     /// Tear off what's topmost at (x, z), if it doesn't hold.
     fn tear_at(&mut self, x: f64, z: f64, twisters: &[whirl::Twister]) {
+        // (Nearly always there's no storm, and how high the ground is takes
+        // up to 20 ms to find where nobody's been.)
+        let calm = |s: &Self| s.storm_wind(DVec3::new(x, 0.0, z), &[]).length() < BREEZE;
+        if twisters.is_empty() && calm(self) {
+            return;
+        }
         let (cx, cz) = (x.floor() as i64, z.floor() as i64);
         let ground = self.wg.surface_height(cx, cz);
         let wind = self.storm_wind(DVec3::new(x, ground as f64, z), twisters);

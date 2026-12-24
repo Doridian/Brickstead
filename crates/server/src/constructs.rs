@@ -149,9 +149,7 @@ impl Server {
                 }
             }
         }
-        for b in &bricks {
-            self.take_out(b);
-        }
+        self.take_out_all(&bricks);
         // Its batteries take their charge with them.
         let fills: HashMap<I64Vec3, f32> = bricks
             .iter()

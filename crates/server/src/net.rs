@@ -47,10 +47,12 @@ const ON_THE_WAY: usize = 64;
 /// Whoever hasn't taken a message after so long never will. (Tests can't
 /// wait that long.)
 const TAKES: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 60 });
-/// How long what was said before hanging up has to get there, and to be
-/// read: why, or from a game what to keep. (Land may be on its way before
-/// it.)
+/// How long what was said before hanging up has to get there, all of it, and
+/// to be read: why, or from a game what to keep. (Land may be on its way
+/// before it.) It's all in memory till then.
 const LAST_WORDS: Duration = Duration::from_secs(10);
+/// How often it's looked whether the game's hung up.
+const LOOKS: Duration = Duration::from_millis(500);
 
 /// Copy messages between `end` and a stream pair: what arrives on `recv`
 /// is sent into `end`, what `end` receives is written to `send`. Returns
@@ -82,6 +84,13 @@ async fn pump<In, Out>(
             }
         })
         .expect("failed to spawn forwarding thread");
+    let game = tx.clone();
+    let hung_up = async move {
+        while game.is_heard() {
+            tokio::time::sleep(LOOKS).await;
+        }
+        tokio::time::sleep(LAST_WORDS).await;
+    };
     let writer = async move {
         while let Some(msg) = out_rx.recv().await {
             let frame = protocol::frame(&msg);
@@ -117,8 +126,7 @@ async fn pump<In, Out>(
             if tx.send(msg).is_err() {
                 // The game side's hung up, which ends the writer once it's
                 // written what's left.
-                tokio::time::sleep(LAST_WORDS).await;
-                return;
+                return std::future::pending().await;
             }
         }
         // Dropping `tx` here hangs up the game side, which ends the writer.
@@ -126,6 +134,7 @@ async fn pump<In, Out>(
     tokio::select! {
         _ = reader => {}
         _ = writer => {}
+        _ = hung_up => {}
     }
 }
 
@@ -640,6 +649,24 @@ mod tests {
             self.rt.block_on(task).unwrap()
         }
 
+        /// Join as `name` and leave the rest, what's sent too, to the test.
+        fn join_barely(&mut self, name: &str) -> Reached {
+            let (target, login) = (self.target(), login(name));
+            let task = self.rt.spawn(async move {
+                let mut r = reach(&target).await.unwrap();
+                let proof = r.knock.prove(&r.hello, &login.identity, &login.name, None);
+                say(&mut r.send, &proof).await.unwrap();
+                assert_eq!(hear(&mut r.recv).await.unwrap(), Some(Verdict::Welcome));
+                say(&mut r.send, &hello()).await.unwrap();
+                r
+            });
+            while !task.is_finished() || self.server.players() == 0 {
+                self.serve_requests();
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            self.rt.block_on(task).unwrap()
+        }
+
         /// Tick until `done` with a message `end` receives.
         fn until(&mut self, end: &ClientEnd, mut done: impl FnMut(ServerMsg) -> bool) -> bool {
             let deadline = Instant::now() + Duration::from_secs(10);
@@ -764,20 +791,7 @@ mod tests {
     #[test]
     fn whoever_takes_nothing_is_not_waited_for_for_good() {
         let mut h = host(Some(Accept::Keys));
-        let (target, login) = (h.target(), login("Deaf"));
-        let task = h.rt.spawn(async move {
-            let mut r = reach(&target).await.unwrap();
-            let proof = r.knock.prove(&r.hello, &login.identity, &login.name, None);
-            say(&mut r.send, &proof).await.unwrap();
-            assert_eq!(hear(&mut r.recv).await.unwrap(), Some(Verdict::Welcome));
-            say(&mut r.send, &hello()).await.unwrap();
-            r
-        });
-        while !task.is_finished() || h.server.players() == 0 {
-            h.serve_requests();
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        let _connection = h.rt.block_on(task).unwrap();
+        let _connection = h.join_barely("Deaf");
         // (More than fits on the way there.)
         let since = Instant::now();
         let long = "x".repeat(10_000);
@@ -790,6 +804,38 @@ mod tests {
         }
         assert!(!h.server.has_clients());
         assert!(since.elapsed() >= TAKES, "{:?}", since.elapsed());
+    }
+
+    /// Whoever's hung up on has only so long for all that's left, though they
+    /// take a little of it now and then and say nothing.
+    #[test]
+    fn last_words_arent_kept_for_long() {
+        let mut h = host(Some(Accept::Keys));
+        let mut slow = h.join_barely("Slow");
+        let long = "x".repeat(10_000);
+        for _ in 0..3000 {
+            h.server.chat(long.clone());
+        }
+        h.server.close("that's all");
+        h.server.tick();
+        let since = Instant::now();
+        h.rt.block_on(async {
+            let Reached {
+                connection, recv, ..
+            } = &mut slow;
+            let sipping = async {
+                let mut some = vec![0; 20_000];
+                while let Ok(Some(_)) = recv.read(&mut some).await {
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+            };
+            tokio::select! {
+                _ = connection.closed() => {}
+                _ = tokio::time::sleep(3 * LAST_WORDS) => {}
+                _ = async { sipping.await; std::future::pending().await } => {}
+            }
+        });
+        assert!(since.elapsed() < 2 * LAST_WORDS, "{:?}", since.elapsed());
     }
 
     #[test]

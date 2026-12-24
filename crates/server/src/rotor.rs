@@ -79,12 +79,13 @@ impl Server {
                 .filter(|(_, s)| s.1.abs() > 1e-6)
                 .map(|(&p, s)| (p, s.0)),
         );
+        self.stuck.retain(|_, t| self.ticks < *t);
         for (pos, t) in tables {
             let carried = self
                 .constructs
                 .iter()
                 .any(|c| c.rotor.is_some_and(|r| r.hub == pos));
-            let waiting = self.stuck.get(&pos).is_some_and(|&t| self.ticks < t);
+            let waiting = self.stuck.contains_key(&pos);
             if !carried && !waiting && !self.start_rotor(pos, t) {
                 self.stuck.insert(pos, self.ticks + RETRY_TICKS);
             }

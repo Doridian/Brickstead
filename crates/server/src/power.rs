@@ -19,6 +19,7 @@ impl Server {
             if self.loaded.contains(&pos) {
                 self.grid.set(&self.reg, pos, self.world.section(pos));
             } else if let Some(s) = self.load_saved(pos) {
+                self.modified.insert(pos);
                 self.grid.set(&self.reg, pos, Some(&s));
             } else {
                 if let Some(ahead) = &mut self.ahead {

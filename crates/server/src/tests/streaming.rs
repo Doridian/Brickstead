@@ -399,3 +399,33 @@ fn sections_made_ahead_do_not_replace_saved_ones() {
     drop(server);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// Sections are encoded once for all who join, but not when they've changed
+/// since, or been taken away.
+#[test]
+fn whoever_joins_is_sent_what_is_built_there_now() {
+    use superbrick_common::colour as c;
+    let mut server = Server::new(1, None);
+    let at = |server: &Server, k: usize| server.clients[k].pos.unwrap();
+    let reg = ShapeRegistry::builtin();
+    let first = put(&mut server, "brick_2x4", c::RED, [0, 0, 0]);
+    let home = first.pos.as_dvec3();
+    let pos = SectionPos::containing(first.pos);
+    let there = |server: &mut Server| {
+        let a = join(server, home);
+        server.tick();
+        assert_eq!(at(server, server.clients.len() - 1), home);
+        match sections_sent(&drain(&a)).remove(&pos) {
+            Some(SectionData::Full(blob)) => {
+                let raw = compress::decompress(&blob).unwrap();
+                encode::decode(&raw, &reg).unwrap().0.iter().count()
+            }
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!((there(&mut server), there(&mut server)), (1, 1));
+    let second = put(&mut server, "brick_2x4", c::RED, [0, 12, 0]);
+    assert_eq!(there(&mut server), 2);
+    server.take_out_all(&[first, second]);
+    assert_eq!(there(&mut server), 0);
+}

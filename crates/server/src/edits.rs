@@ -10,6 +10,7 @@ use superbrick_common::lattice::{MAX_BRICK_EXTENT, SectionPos, UNITS_PER_PLATE, 
 use superbrick_common::layer::slab;
 use superbrick_common::orientation::Dir;
 use superbrick_common::protocol::{EditOp, ServerMsg, WireBrick};
+use superbrick_common::quick::Set;
 use superbrick_common::section::BrickFlags;
 use superbrick_common::world::Brick;
 
@@ -254,14 +255,25 @@ impl Server {
     /// Bookkeeping for a change to `section`; returns it with its version
     /// before the change.
     pub(crate) fn touched(&mut self, section: SectionPos) -> (SectionPos, u64) {
+        self.rewire(section);
+        self.noted(section)
+    }
+
+    /// The part of `touched` that looks at all there is in `section`: for
+    /// many changes to it at once, that's needed only after the last.
+    pub(crate) fn rewire(&mut self, section: SectionPos) {
         self.grid
             .set(&self.reg, section, self.world.section(section));
+        self.grid.changed_over(section);
+    }
+
+    /// The rest of it, for each change.
+    fn noted(&mut self, section: SectionPos) -> (SectionPos, u64) {
         self.flow.bricks_changed(section);
         let version = self.world.section(section).map_or(0, |s| s.version());
         self.modified.insert(section);
         self.unsaved.insert(section);
         self.note_built(section);
-        self.grid.changed_over(section);
         (section, version - 1)
     }
 
@@ -356,18 +368,30 @@ impl Server {
 
     /// Take `b` out of the world, telling clients.
     pub(crate) fn take_out(&mut self, b: &Brick) {
-        let Some(r) = self.world.find(&self.reg, b.key()) else {
-            return;
-        };
+        self.take_out_all(std::slice::from_ref(b));
+    }
+
+    /// Take `bricks` out of the world, telling clients of each.
+    pub(crate) fn take_out_all(&mut self, bricks: &[Brick]) {
+        let mut sections: Set<SectionPos> = Set::default();
+        for b in bricks {
+            sections.extend(self.take_one_out(b));
+        }
+        for section in sections {
+            self.rewire(section);
+        }
+    }
+
+    /// Take `b` out of the world, telling clients. The section it was in is
+    /// to be looked at (`rewire`) once all that go have gone.
+    pub(crate) fn take_one_out(&mut self, b: &Brick) -> Option<SectionPos> {
+        let r = self.world.find(&self.reg, b.key())?;
         self.world.remove(&self.reg, r);
         self.flow_into(b);
-        let (section, from_version) = self.touched(r.section);
-        self.broadcast_edit(
-            section,
-            from_version,
-            EditOp::Remove(WireBrick::new(b)),
-            None,
-        );
+        let (section, from_version) = self.noted(r.section);
+        let op = EditOp::Remove(WireBrick::new(b));
+        self.broadcast_edit(section, from_version, op, None);
+        Some(section)
     }
 
     /// The occupancy boxes of `b`, in world units.

@@ -777,3 +777,36 @@ fn a_long_tunnel_stays_lit_from_inside() {
 /// A long tunnel along z in seed 55: its middle's x, where it starts and
 /// how long it is, and a height in it.
 const TUNNEL: (i64, i64, i64, f64) = (17560, 14400, 6240, 350.0);
+
+/// Two lamps: one as if it were the world's own, one a player has built.
+#[test]
+fn far_off_wiring_is_forgotten_but_what_players_built_goes_on() {
+    use superbrick_common::colour as c;
+    let mut server = Server::new(1, None);
+    let home = DVec3::new(0.0, 3000.0, -300.0);
+    let a = join(&mut server, home);
+    let lamp_at = |server: &mut Server, x: i64| {
+        put(server, "plate_4x4", c::COPPER, [x, 0, 0]);
+        put(server, "battery_1x1", c::BLACK, [x, 4, 0]);
+        put(server, "brick_1x1", c::LAMP, [x + 20, 4, 0]).pos
+    };
+    let (theirs, own) = (lamp_at(&mut server, 0), lamp_at(&mut server, 2000));
+    server.modified.retain(|p| p.0.x != 0);
+    for _ in 0..10 {
+        server.tick();
+    }
+    let lit = |server: &Server| [theirs, own].map(|l| server.grid.lit_lamps().contains(&l));
+    assert_eq!(lit(&server), [true, true]);
+
+    let far = home + DVec3::X * 90_000.0;
+    a.send(ClientMsg::Position(far)).unwrap();
+    server.tick();
+    let known = (server.columns.len(), server.grid.len());
+    server.unload_far();
+    for turn in 0..64 {
+        server.forget_far(turn);
+    }
+    server.tick();
+    assert!(server.columns.len() < known.0 && server.grid.len() < known.1);
+    assert_eq!(lit(&server), [false, true]);
+}

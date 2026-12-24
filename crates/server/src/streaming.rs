@@ -8,7 +8,10 @@ use superbrick_common::protocol::{self, SectionData, ServerMsg};
 use superbrick_worldgen::GEN_VERSION;
 
 use crate::players::{BEHIND, Client};
-use crate::{SECTIONS_PER_TICK, SURVEYED_AHEAD, Server};
+use crate::{ENCODED_PER_TICK, SECTIONS_PER_TICK, SURVEYED_AHEAD, Server};
+
+/// Whether a changed section was loaded, and its version.
+pub(crate) type Which = (bool, Option<u64>);
 
 impl Server {
     pub(crate) fn stream(&mut self, i: usize) {
@@ -25,7 +28,7 @@ impl Server {
         for col in next {
             self.is_surveyed(col);
         }
-        while budget > 0 && !self.clients[i].gone {
+        while budget > 0 && self.encoded < ENCODED_PER_TICK && !self.clients[i].gone {
             if let Some(&col) = self.clients[i].pending.last()
                 && !self.is_surveyed(col)
             {
@@ -120,16 +123,29 @@ impl Server {
 
     pub(crate) fn section_data(&mut self, pos: SectionPos) -> SectionData {
         // Modified sections not loaded have been saved; read them below.
-        if self.modified.contains(&pos) && self.loaded.contains(&pos) {
-            return SectionData::Full(self.blob(pos));
+        let ours = self.modified.contains(&pos) && self.loaded.contains(&pos);
+        let version = self.world.section(pos).map(|s| s.version());
+        // (Many who join at once each want the same.)
+        if let Some((of, blob)) = self.blobs.get(&pos)
+            && *of == (ours, version)
+        {
+            return SectionData::Full(blob.clone());
         }
-        // (Read, as players would find a hole where they can't read it.)
-        match self.read_section(pos) {
-            Some((blob, _)) => SectionData::Full(blob),
-            None => SectionData::Pristine {
+        let blob = if ours {
+            Some(self.blob(pos))
+        } else {
+            // (Decoded too, as players would find a hole where they can't
+            // read it.)
+            self.read_section(pos).map(|(blob, _)| blob)
+        };
+        let Some(blob) = blob else {
+            return SectionData::Pristine {
                 gen_version: GEN_VERSION,
-            },
-        }
+            };
+        };
+        self.encoded += 1;
+        self.blobs.insert(pos, ((ours, version), blob.clone()));
+        SectionData::Full(blob)
     }
 }
 

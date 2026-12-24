@@ -1,16 +1,18 @@
 //! A world's folder, written to by a thread of its own: having the disk
 //! confirm a write takes it a moment, and most of a second when others keep
 //! it busy (up to 800 ms seen on a server with nobody on it), which a tick
-//! doesn't have. What's still on its way is read from here.
+//! doesn't have. What's still on its way is read from here, and the rest
+//! from the files without waiting for what's being written to them.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use glam::IVec3;
 use superbrick_common::lattice::SectionPos;
-use superbrick_common::region::{Backend, FsBackend, RegionError, RegionStore};
+use superbrick_common::region::{Backend, FsBackend, RegionError, RegionStore, region_of};
 
 use crate::saving::{
     CLOCK_FILE, CONSTRUCTS_FILE, LIVES_FILE, PETS_FILE, PLAYERS_FILE, RULES_FILE, SIGNALS_FILE,
@@ -30,6 +32,8 @@ struct Waiting {
     sections: Sections,
     /// Those being written.
     now: Arc<Sections>,
+    /// The regions written to since they were last read.
+    written: HashSet<IVec3>,
     /// The last write failed.
     failed: bool,
     stop: bool,
@@ -53,8 +57,12 @@ where
     B::Storage: Send,
 {
     shared: Arc<Shared>,
-    /// Held while sections are written: reading others waits for that.
-    store: Arc<Mutex<RegionStore<B>>>,
+    /// For reading. It knows nothing of what the thread's writing, but
+    /// those sections are read from `shared`; others stay where they were,
+    /// unless the file's being made smaller.
+    store: RegionStore<B>,
+    /// Held by the thread while it writes sections.
+    writing: Arc<Mutex<()>>,
     /// For the files beside the regions.
     files: B,
     thread: Option<JoinHandle<()>>,
@@ -74,16 +82,18 @@ where
     /// `backend` opens the same place each time.
     fn new(backend: impl Fn() -> std::io::Result<B>) -> std::io::Result<Self> {
         let shared = Arc::new(Shared::default());
-        let store = Arc::new(Mutex::new(RegionStore::new(backend()?)));
+        let writing = Arc::new(Mutex::new(()));
         let thread = {
-            let (shared, store, files) = (shared.clone(), store.clone(), backend()?);
+            let (shared, writing) = (shared.clone(), writing.clone());
+            let (store, files) = (RegionStore::new(backend()?), backend()?);
             std::thread::Builder::new()
                 .name("saving".into())
-                .spawn(move || write(&shared, &store, files))?
+                .spawn(move || write(&shared, &writing, store, files))?
         };
         Ok(Self {
             shared,
-            store,
+            store: RegionStore::new(backend()?),
+            writing,
             files: backend()?,
             thread: Some(thread),
         })
@@ -95,6 +105,29 @@ where
         Ok(())
     }
 
+    /// What `read` finds in region files. Should it find one half changed,
+    /// it waits till that's done and looks again.
+    fn read<T>(
+        &mut self,
+        read: impl Fn(&mut RegionStore<B>) -> Result<T, RegionError>,
+    ) -> Result<T, RegionError> {
+        self.catch_up();
+        read(&mut self.store).or_else(|_| {
+            let writing = self.writing.clone();
+            let _done = writing.lock().expect("not poisoned");
+            self.store.close_all();
+            self.catch_up();
+            read(&mut self.store)
+        })
+    }
+
+    /// Have what's been written since read anew.
+    fn catch_up(&mut self) {
+        for key in std::mem::take(&mut self.shared.waiting().written) {
+            self.store.reopen(key);
+        }
+    }
+
     /// (Only asked for as a world's opened, before anything's saved.)
     fn load_file(&mut self, name: &str) -> std::io::Result<Option<Vec<u8>>> {
         self.files.read_file(name)
@@ -102,7 +135,12 @@ where
 }
 
 /// The thread's work: write what's waiting until told to stop.
-fn write<B: Backend>(shared: &Shared, store: &Mutex<RegionStore<B>>, mut backend: B) {
+fn write<B: Backend>(
+    shared: &Shared,
+    writing: &Mutex<()>,
+    mut store: RegionStore<B>,
+    mut backend: B,
+) {
     loop {
         let (files, sections, last) = {
             let mut w = shared.waiting();
@@ -132,7 +170,7 @@ fn write<B: Backend>(shared: &Shared, store: &Mutex<RegionStore<B>>, mut backend
             }
         }
         let saved = sections.is_empty() || {
-            let mut store = store.lock().expect("not poisoned");
+            let _busy = writing.lock().expect("not poisoned");
             let saved = store.save(sections.iter().map(|(&p, (b, v))| (p, &b[..], *v)));
             if let Err(err) = &saved {
                 log::error!("saving sections: {err}");
@@ -141,6 +179,7 @@ fn write<B: Backend>(shared: &Shared, store: &Mutex<RegionStore<B>>, mut backend
         };
         let mut w = shared.waiting();
         w.now = Arc::default();
+        w.written.extend(sections.keys().map(|&p| region_of(p)));
         w.failed = !(saved && failed.is_empty());
         if w.failed && last {
             log::error!("giving up: the last changes aren't saved");
@@ -184,7 +223,7 @@ where
                 return Ok(Some(blob.clone()));
             }
         }
-        self.store.lock().expect("not poisoned").load(pos)
+        self.read(|store| store.load(pos))
     }
 
     fn save(&mut self, sections: &[(SectionPos, Vec<u8>, u64)]) -> Result<(), RegionError> {
@@ -204,7 +243,7 @@ where
         to: i32,
     ) -> Result<Option<(i32, i32)>, RegionError> {
         // Looked at first: what's being written may be done meanwhile, but
-        // is then in the store.
+        // is then in the files.
         let coming = {
             let w = self.shared.waiting();
             (w.sections.keys().chain(w.now.keys()))
@@ -212,8 +251,7 @@ where
                 .map(|p| (p.0.y, p.0.y))
                 .reduce(widest)
         };
-        let mut store = self.store.lock().expect("not poisoned");
-        let saved = store.saved_range(x, z, from, to)?;
+        let saved = self.read(|store| store.saved_range(x, z, from, to))?;
         Ok(saved.into_iter().chain(coming).reduce(widest))
     }
 
@@ -290,22 +328,52 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Instant;
 
-    use glam::IVec3;
+    use superbrick_common::region::Storage;
 
     use super::*;
 
-    /// A disk that takes its time over files, and may refuse them.
+    /// A disk that takes its time over files, and may refuse them, or not
+    /// be done with sections while it's `busy`.
     struct Slow {
         disk: FsBackend,
         refuse: Arc<AtomicBool>,
+        busy: Arc<AtomicBool>,
+    }
+
+    struct SlowFile(std::fs::File, Arc<AtomicBool>);
+
+    /// The longest it's busy, for a test that waits for it to fail.
+    const BUSY: Duration = Duration::from_secs(20);
+
+    impl Storage for SlowFile {
+        fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+            self.0.read_at(offset, buf)
+        }
+        fn write_at(&mut self, offset: u64, data: &[u8]) -> std::io::Result<()> {
+            self.0.write_at(offset, data)
+        }
+        fn size(&mut self) -> std::io::Result<u64> {
+            self.0.size()
+        }
+        fn truncate(&mut self, len: u64) -> std::io::Result<()> {
+            self.0.truncate(len)
+        }
+        fn sync(&mut self) -> std::io::Result<()> {
+            let since = Instant::now();
+            while self.1.load(Ordering::Relaxed) && since.elapsed() < BUSY {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            self.0.sync()
+        }
     }
 
     const SLOW: Duration = Duration::from_millis(150);
 
     impl Backend for Slow {
-        type Storage = std::fs::File;
-        fn open(&mut self, r: IVec3, create: bool) -> std::io::Result<Option<std::fs::File>> {
-            self.disk.open(r, create)
+        type Storage = SlowFile;
+        fn open(&mut self, r: IVec3, create: bool) -> std::io::Result<Option<SlowFile>> {
+            let file = self.disk.open(r, create)?;
+            Ok(file.map(|f| SlowFile(f, self.busy.clone())))
         }
         fn regions(&mut self) -> std::io::Result<Vec<IVec3>> {
             self.disk.regions()
@@ -327,6 +395,56 @@ mod tests {
     }
 
     #[test]
+    fn what_was_saved_is_read_while_others_are_written() {
+        let dir = std::env::temp_dir().join(format!("superbrick-reads-{}", std::process::id()));
+        let busy = Arc::new(AtomicBool::new(false));
+        let mut s = Behind::new(|| {
+            Ok(Slow {
+                disk: FsBackend::new(&dir)?,
+                refuse: Arc::default(),
+                busy: busy.clone(),
+            })
+        })
+        .unwrap();
+        let written = |s: &Behind<Slow>| {
+            while {
+                let w = s.shared.waiting();
+                !(w.sections.is_empty() && w.now.is_empty())
+            } {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        // (Not there yet: that mustn't be remembered.)
+        assert_eq!(s.load(at(1)).unwrap(), None);
+        s.save(&[(at(1), vec![1; 90_000], 1)]).unwrap();
+        written(&s);
+        for version in 2..6 {
+            busy.store(true, Ordering::Relaxed);
+            let now = [(at(2), vec![version; 90_000], version as u64)];
+            s.save(&now).unwrap();
+            // Till the thread's at it.
+            while !s.shared.waiting().sections.is_empty() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let start = Instant::now();
+            assert_eq!(s.load(at(1)).unwrap(), Some(vec![1; 90_000]));
+            assert_eq!(s.load(at(3)).unwrap(), None);
+            assert_eq!(s.saved_range(3, -4, -9, 9).unwrap(), Some((1, 2)));
+            assert!(start.elapsed() < BUSY, "waited");
+            busy.store(false, Ordering::Relaxed);
+            written(&s);
+            assert_eq!(s.load(at(2)).unwrap(), Some(vec![version; 90_000]));
+        }
+        // Moved about in the file, as that's made smaller.
+        s.save(&[(at(1), vec![7], 2), (at(2), vec![8], 9)]).unwrap();
+        written(&s);
+        assert_eq!(s.load(at(1)).unwrap(), Some(vec![7]));
+        assert_eq!(s.load(at(2)).unwrap(), Some(vec![8]));
+        drop(s);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn saving_doesnt_wait_for_the_disk_and_nothing_is_lost() {
         let dir = std::env::temp_dir().join(format!("superbrick-behind-{}", std::process::id()));
         let refuse = Arc::new(AtomicBool::new(true));
@@ -335,6 +453,7 @@ mod tests {
                 Ok(Slow {
                     disk: FsBackend::new(&dir)?,
                     refuse: refuse.clone(),
+                    busy: Arc::default(),
                 })
             })
             .unwrap()

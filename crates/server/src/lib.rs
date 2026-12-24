@@ -14,7 +14,7 @@ use glam::{DVec3, I64Vec3};
 use superbrick_common::lattice::{SECTION_SIZE, SectionPos};
 use superbrick_common::layer::Slab;
 use superbrick_common::protocol::{Kept, PlayerId};
-use superbrick_common::quick::{Map, Set};
+use superbrick_common::quick::{Many, Map, Set};
 use superbrick_common::rules::Rules;
 use superbrick_common::shape::ShapeRegistry;
 use superbrick_common::weather::Forced;
@@ -107,6 +107,9 @@ pub const FORGET_RADIUS: i32 = STREAM_RADIUS + 1;
 const SURVEYED_AHEAD: usize = 48;
 /// Sections sent per client per tick.
 const SECTIONS_PER_TICK: usize = 1024;
+/// Changed sections encoded, or read, to stream to clients per tick, for all
+/// of them: that takes a third of a millisecond or so each.
+const ENCODED_PER_TICK: usize = 24;
 /// Modified sections are saved at least this often, in ticks.
 const SAVE_INTERVAL: u64 = 5 * TICK_HZ as u64;
 
@@ -126,9 +129,9 @@ pub struct Server {
     saves: Option<Box<dyn Saves>>,
     clients: Vec<Client>,
     /// Column bounds cache, (lo, hi) in sections.
-    columns: Map<Slab, (i32, i32)>,
+    columns: Many<Slab, (i32, i32)>,
     /// The lowest and highest sections changed in each slab, cached.
-    built: Map<Slab, Option<(i32, i32)>>,
+    built: Many<Slab, Option<(i32, i32)>>,
     /// The server's copy of the sections edits have needed so far.
     world: World,
     /// Sections in `world` (it only stores non-empty ones).
@@ -137,6 +140,10 @@ pub struct Server {
     modified: Set<SectionPos>,
     /// Modified sections not saved since their last change.
     unsaved: Set<SectionPos>,
+    /// Changed sections as clients were sent them of late, and what each was
+    /// (whether loaded, and its version); and how many were encoded this tick.
+    blobs: Map<SectionPos, (streaming::Which, Vec<u8>)>,
+    encoded: usize,
     ticks: u64,
     times: superbrick_common::times::Steps,
     next_id: u32,
@@ -297,12 +304,14 @@ impl Server {
             reg,
             saves,
             clients: Vec::new(),
-            columns: Map::default(),
-            built: Map::default(),
+            columns: Many::default(),
+            built: Many::default(),
             world: World::new(),
             loaded: Set::default(),
             modified: Set::default(),
             unsaved: Set::default(),
+            blobs: Map::default(),
+            encoded: 0,
             ticks: clock.map_or(0, |c| c.ticks),
             times: superbrick_common::times::Steps::new(
                 std::env::var_os("SUPERBRICK_TICK_TIMES").is_some(),
@@ -371,6 +380,7 @@ impl Server {
             self.hear(i);
         }
         self.times.done("messages");
+        self.encoded = 0;
         for i in 0..self.clients.len() {
             self.stream(i);
         }
@@ -403,6 +413,7 @@ impl Server {
             self.save();
             self.times.done("saving");
             self.unload_far();
+            self.forget_far((self.ticks / SAVE_INTERVAL) as usize);
             self.times.done("unloading");
         }
         self.send_all();

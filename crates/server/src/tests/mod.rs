@@ -26,6 +26,7 @@ mod driving;
 mod edits;
 mod flowing;
 mod harbour;
+mod long_ticks;
 mod players;
 mod power;
 mod rules;

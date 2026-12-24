@@ -29,6 +29,14 @@ use superbrick_server::listing::{self, Listed};
 use superbrick_server::net::{self, ConnectRequest, Door, Listener};
 use superbrick_server::{Server, TICK_HZ, lan};
 
+/// The server people download is linked with musl, whose allocator has one
+/// lock for all threads: ticks waited up to 38 ms for it with 80 players
+/// about, whenever a thread making terrain was put off while it had it. (No
+/// huge pages: the kernel takes up to 60 ms to clear the way for one.)
+#[cfg(target_os = "linux")]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 /// Certificates last 14 days; a new one is swapped in well before that.
 /// Browsers joining after a rotation need the new hash, which is logged,
 /// written to `cert-hash` in the world folder and told the master server.

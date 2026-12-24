@@ -318,3 +318,19 @@ fn a_columns_saves_are_found_across_gaps() {
         assert_eq!(s.saved_range(x, -3, -6, 79).unwrap(), Some((40, 40)));
     }
 }
+
+#[test]
+fn a_big_world_doesnt_have_all_its_files_open() {
+    let files = SharedFiles::default();
+    let mut store = RegionStore::new(MemBackend { files });
+    let at = |k: i32| SectionPos(IVec3::new(k * REGION_SIZE, 0, 0));
+    let far = 3 * MOST_OPEN as i32;
+    for k in 0..far {
+        store.save([(at(k), &k.to_le_bytes()[..], 1)]).unwrap();
+        assert!(store.regions.len() <= MOST_OPEN);
+    }
+    for k in 0..far {
+        assert_eq!(store.load(at(k)).unwrap(), Some(k.to_le_bytes().to_vec()));
+        assert!(store.regions.len() <= MOST_OPEN);
+    }
+}

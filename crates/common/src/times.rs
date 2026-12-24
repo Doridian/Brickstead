@@ -69,6 +69,11 @@ impl Steps {
             return None;
         }
         self.told = Instant::now();
+        Some(self.sum_up())
+    }
+
+    /// How the rounds since the last time went.
+    pub fn sum_up(&mut self) -> String {
         let ms = |d: Duration| d.as_secs_f64() * 1000.0;
         self.whole.sort();
         let n = self.whole.len();
@@ -85,6 +90,6 @@ impl Steps {
         );
         self.steps.clear();
         self.whole.clear();
-        Some(said)
+        said
     }
 }

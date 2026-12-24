@@ -7,9 +7,10 @@ use glam::{DVec3, I64Vec3};
 use superbrick_common::cable::{self, Mooring};
 use superbrick_common::connect;
 use superbrick_common::kinetic::KineticKind;
-use superbrick_common::lattice::WorldBox;
+use superbrick_common::lattice::{SectionPos, WorldBox};
 use superbrick_common::power::Input;
 use superbrick_common::protocol::{Crash, ServerMsg};
+use superbrick_common::quick::{Map, Set};
 use superbrick_common::rules::Crashes;
 use superbrick_common::section::BrickFlags;
 use superbrick_common::survival::health::Harm;
@@ -369,6 +370,13 @@ impl Server {
             })
             .expect("somewhere");
         self.load_around(region);
+        // By squares as wide as it spreads: a big building comes down on
+        // hundreds of points at once, by thousands of bricks.
+        let square = |v: DVec3| (v / SPREAD as f64).floor().as_i64vec3();
+        let mut points: Map<I64Vec3, Vec<DVec3>> = Map::default();
+        for p in &blow.ground {
+            points.entry(square(*p)).or_default().push(*p);
+        }
         let land = self.rules.crashes == Crashes::Everything;
         let mut near: Vec<(f64, Brick, f32)> = Vec::new();
         self.world.query(&self.reg, region, |_, b| {
@@ -383,7 +391,13 @@ impl Server {
             let w = shape.placed_bounds(b.orient).to_world(b.pos);
             let (lo, hi) = (w.min.as_dvec3(), w.max.as_dvec3());
             let far = |p: &DVec3| p.clamp(lo, hi).distance(*p);
-            let far = blow.ground.iter().map(far).fold(f64::MAX, f64::min);
+            let spread = DVec3::splat(SPREAD as f64);
+            let (from, to) = (square(lo - spread), square(hi + spread));
+            let near_by = (from.x..=to.x)
+                .flat_map(|x| (from.y..=to.y).map(move |y| (x, y)))
+                .flat_map(|(x, y)| (from.z..=to.z).map(move |z| I64Vec3::new(x, y, z)))
+                .filter_map(|at| points.get(&at));
+            let far = near_by.flatten().map(far).fold(f64::MAX, f64::min);
             if far <= SPREAD as f64 {
                 near.push((far, b, secs * PER_SECOND));
             }
@@ -407,15 +421,21 @@ impl Server {
     /// `gone` are broken: what they held falls.
     pub(crate) fn break_bricks(&mut self, gone: &[Brick]) {
         let mut freed = Vec::new();
+        let mut sections: Set<SectionPos> = Set::default();
         for b in gone {
             let reach = self.reach(b);
             self.load_around(reach);
             self.unplug(b);
             freed.extend(connect::connected(&self.reg, &self.world, b));
-            self.take_out(b);
-            self.grid.take_fill(b.pos);
+            sections.extend(self.take_one_out(b));
             self.unrest_above(b, &mut freed);
             self.wake_near(reach);
+        }
+        for section in sections {
+            self.rewire(section);
+        }
+        for b in gone {
+            self.grid.take_fill(b.pos);
         }
         self.detach_unsupported(&freed, None);
     }

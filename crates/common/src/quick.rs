@@ -73,6 +73,11 @@ impl<K: Hash + Eq, V> Many<K, V> {
         (BuildHasherDefault::<Quick>::default().hash_one(k) >> 40) as usize % MANY
     }
 
+    /// One of the maps it's made of, others for each `turn`.
+    pub fn part(&self, turn: usize) -> &Map<K, V> {
+        &self.0[turn % MANY]
+    }
+
     pub fn len(&self) -> usize {
         self.0.iter().map(|m| m.len()).sum()
     }
@@ -96,6 +101,16 @@ impl<K: Hash + Eq, V> Many<K, V> {
     pub fn remove(&mut self, k: &K) -> Option<V> {
         self.0[Self::of(k)].remove(k)
     }
+
+    pub fn get_mut(&mut self, k: &K) -> Option<&mut V> {
+        self.0[Self::of(k)].get_mut(k)
+    }
+
+    /// Only keep those to `keep`, of one of the maps, others for each
+    /// `turn`.
+    pub fn sift(&mut self, turn: usize, mut keep: impl FnMut(&K) -> bool) {
+        self.0[turn % MANY].retain(|k, _| keep(k));
+    }
 }
 
 #[cfg(test)]
@@ -113,5 +128,9 @@ mod tests {
         assert!(m.0.iter().all(|m| (500..2000).contains(&m.len())));
         assert_eq!(m.remove(&at(5)), Some(5));
         assert!(!m.contains_key(&at(5)) && m.contains_key(&at(6)));
+        for turn in 0..MANY {
+            m.sift(turn, |k| k.x < 40);
+        }
+        assert!(m.len() < 40_000 && m.contains_key(&at(6)) && !m.contains_key(&at(46)));
     }
 }

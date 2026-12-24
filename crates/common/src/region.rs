@@ -407,6 +407,10 @@ pub fn region_of(pos: SectionPos) -> IVec3 {
     pos.0.div_euclid(IVec3::splat(REGION_SIZE))
 }
 
+/// Most region files open at once: each has a file descriptor, of which a
+/// process often has 1024 at most, and a server has two stores.
+const MOST_OPEN: usize = 256;
+
 /// All regions of a world, opened on demand.
 pub struct RegionStore<B: Backend> {
     backend: B,
@@ -442,7 +446,12 @@ impl<B: Backend> RegionStore<B> {
             let Some(storage) = self.backend.open(key, create)? else {
                 return Ok(None);
             };
-            self.regions.insert(key, Region::open(storage)?);
+            let region = Region::open(storage)?;
+            // (All of them, which is seldom: those in use are soon back.)
+            if self.regions.len() >= MOST_OPEN {
+                self.close_all();
+            }
+            self.regions.insert(key, region);
         }
         Ok(self.regions.get_mut(&key))
     }
@@ -518,6 +527,15 @@ impl<B: Backend> RegionStore<B> {
             }
         }
         Ok(())
+    }
+
+    /// Another store has written to region `key` of the same place, and may
+    /// have made it: it's opened anew when next needed.
+    pub fn reopen(&mut self, key: IVec3) {
+        self.regions.remove(&key);
+        if let Some(files) = &mut self.files {
+            files.entry((key.x, key.z)).or_default().insert(key.y);
+        }
     }
 
     /// Close every open region file.

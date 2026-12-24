@@ -23,3 +23,6 @@ tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "sync", "ti
 toml = "1.2.3"
 ureq = { version = "3.6.0", default-features = false, features = ["platform-verifier", "rustls"] }
 wtransport = { version = "0.7.2", features = ["dangerous-configuration"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+mimalloc = { version = "3.7.3", features = ["no_thp"] }
