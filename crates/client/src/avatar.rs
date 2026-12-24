@@ -12,9 +12,13 @@ use glam::{DQuat, DVec3, Vec3};
 use superbrick_common::colour as c;
 use superbrick_common::protocol::{HandLight, Holding, Posture};
 use superbrick_common::shape::Colour;
+use superbrick_common::survival::gear::Kit;
 
 use crate::mesh::{FreeQuad, SectionMesh};
 use crate::tools::light;
+
+mod armour;
+pub use armour::armour;
 
 /// How big parts are drawn, of the size they're meshed.
 pub const SCALE: f32 = 1.0 / FINE;
@@ -695,6 +699,8 @@ pub struct Stance {
     /// The light in its other hand.
     pub light: HandLight,
     pub posture: Posture,
+    /// How good its tools, sword and armour are.
+    pub kit: Kit,
 }
 
 /// How far (units) it goes in two steps.
@@ -951,7 +957,9 @@ impl Figure {
                     } else {
                         free
                     };
-                    let free = if matches!(self.at.holding, Holding::Tool(_)) && side > 0.0 {
+                    let free = if matches!(self.at.holding, Holding::Tool(_) | Holding::Sword)
+                        && side > 0.0
+                    {
                         let down = crate::tools::show::stroke(self.time);
                         free.slerp(z(-0.15) * x(2.3 - 1.5 * down), 1.0 - flat)
                     } else {
@@ -998,7 +1006,10 @@ impl Figure {
     /// Its parts as its own player has them: what they see of themselves
     /// looking down, and what only casts a shadow. It stands a little further
     /// back than others see it, or they'd look down their own neck.
-    pub fn own(&self) -> (Vec<crate::renderer::Placed>, Vec<crate::renderer::Placed>) {
+    pub fn own(
+        &self,
+        tool_parts: usize,
+    ) -> (Vec<crate::renderer::Placed>, Vec<crate::renderer::Placed>) {
         let stand = 1.0 - self.sat;
         let back = DVec3::new(self.body.sin(), 0.0, self.body.cos()) * (3.0 + 4.0 * stand);
         // (Flat out there's nothing of it below, but it'd be in the way.)
@@ -1011,9 +1022,12 @@ impl Figure {
         };
         let pose = self
             .pose(0)
+            .into_iter()
+            .chain(self.worn(tool_parts))
             .map(|(i, at, size, rot)| (i, at + back, size, rot));
+        // (Its armour's in the same order.)
         let (seen, shade): (Vec<_>, Vec<_>) =
-            (pose.into_iter().zip(JOINTS)).partition(|(_, joint)| sees(joint.0));
+            (pose.zip(JOINTS.iter().cycle())).partition(|(_, joint)| sees(joint.0));
         let only = |parts: Vec<(crate::renderer::Placed, _)>| parts.into_iter().map(|p| p.0);
         (only(seen).collect(), only(shade).collect())
     }
@@ -1032,6 +1046,7 @@ impl Figure {
             hands,
             (self.body, self.bank),
             self.climbing,
+            self.at.kit,
         );
         if self.climbing < 0.5 && self.gliding < 0.5 {
             let look = light::looks(self.at.yaw, self.at.pitch);
@@ -1044,6 +1059,15 @@ impl Figure {
             ));
         }
         out
+    }
+
+    /// Its armour over it, if it has any: the tools' meshes start at `first`.
+    pub fn worn(&self, first: usize) -> Vec<crate::renderer::Placed> {
+        let Some(armour) = crate::tools::kit::worn(self.at.kit) else {
+            return Vec::new();
+        };
+        let on = |(i, at, size, rot)| (first + armour + i, at, size, rot);
+        self.pose(0).into_iter().map(on).collect()
     }
 
     /// Where its hands are, right and left, and how they're turned.

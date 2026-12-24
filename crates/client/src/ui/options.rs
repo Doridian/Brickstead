@@ -16,6 +16,9 @@ pub struct Options {
     /// Mouse speed, in percent of the usual.
     pub mouse: u16,
     pub invert_y: bool,
+    /// Goals (`ui/goals.rs`): not at all, told of when reached, or with the
+    /// next in view as well.
+    pub goals: u16,
     /// How much is in view up and down, in degrees.
     pub fov: u16,
     #[serde(flatten)]
@@ -38,6 +41,7 @@ impl Default for Options {
             weather: 100,
             mouse: 100,
             invert_y: false,
+            goals: 2,
             fov: 70,
             graphics: Graphics::FULL,
             light: false,
@@ -52,6 +56,8 @@ impl Default for Options {
 const FILE: &str = "options.json";
 /// Metres a unit.
 const METRES: f64 = 0.035;
+/// How much is seen of goals.
+const GOALS: [&str; 3] = ["off", "told", "next in view"];
 /// The limits to pick from.
 const FPS: [u16; 7] = [30, 60, 90, 120, 144, 240, 0];
 
@@ -62,6 +68,7 @@ pub enum Item {
     Weather,
     Mouse,
     InvertY,
+    Goals,
     Fov,
     /// All of the graphics as one.
     Preset,
@@ -84,6 +91,7 @@ pub const ITEMS: &[Item] = &[
     Item::Mouse,
     Item::InvertY,
     Item::Fov,
+    Item::Goals,
     Item::Fullscreen,
 ];
 
@@ -115,6 +123,7 @@ impl Item {
             Item::Mouse => "Mouse speed",
             Item::InvertY => "Invert mouse up/down",
             Item::Fov => "Field of view",
+            Item::Goals => "Goals in survival",
             Item::Preset => "Graphics",
             Item::Lines => "Resolution",
             Item::Distance => "Detail distance",
@@ -137,6 +146,7 @@ impl Item {
             Item::Mouse => Some((20, 300, 10)),
             Item::Fov => Some((50, 110, 5)),
             Item::Distance => Some((DISTANCE.0, DISTANCE.1, 1)),
+            Item::Goals => Some((0, GOALS.len() as u16 - 1, 1)),
             Item::Clouds => Some((0, CLOUDS.len() as u16 - 1, 1)),
             Item::Shadows => Some((0, SHADOWS.len() as u16 - 1, 1)),
             _ => self.list().map(|l| (0, l.len() as u16 - 1, 1)),
@@ -216,6 +226,7 @@ impl Options {
             Item::Weather => Some(&mut self.weather),
             Item::Mouse => Some(&mut self.mouse),
             Item::Fov => Some(&mut self.fov),
+            Item::Goals => Some(&mut self.goals),
             Item::Lines => Some(&mut self.graphics.lines),
             Item::Distance => Some(&mut self.graphics.distance),
             Item::Clouds => Some(&mut self.graphics.clouds),
@@ -257,6 +268,7 @@ impl Options {
                 let units = crate::lod::fade_for(n as i32).1;
                 format!("{:.0} m", units * METRES)
             }
+            Item::Goals => GOALS[n as usize].into(),
             Item::Clouds => CLOUDS[n as usize].into(),
             Item::Shadows => SHADOWS[n as usize].into(),
             _ => format!("{n}%"),

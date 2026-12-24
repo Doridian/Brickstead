@@ -15,6 +15,7 @@ use winit::event::MouseButton;
 use super::App;
 use super::start::DEFAULT_SEED;
 use crate::input::bindings::Act;
+use crate::ui::book::Page;
 use crate::worlds::{self, WorldInfo};
 
 /// How long a picture of the menus waits for the world behind them.
@@ -242,6 +243,9 @@ impl App {
                     self.menu_action(a);
                 }
             }
+            // As if by touch, from here on.
+            "TOUCH" => self.touch.on = true,
+            "STRIKE" => self.fly.gear.strikes(),
             "INV" => self.set_inventory(!self.inventory.is_open()),
             "G" => self.settle(),
             "COPY" => self.copy(false),
@@ -288,6 +292,27 @@ impl App {
                 }
             }
             "REPORT" => self.ask_report(false, with.to_string()),
+            // MAKE=name: that page, with that chosen; or a ; after it to
+            // make it at once.
+            "MAKE" => match with.strip_suffix(';') {
+                Some(name) => {
+                    let reg = self.session.terrain().map(|t| t.registry());
+                    if let Some(shape) = reg.and_then(|r| r.by_name(name)) {
+                        self.session.make(shape);
+                    }
+                }
+                None => {
+                    self.open_book(Some(Page::Make));
+                    self.choose_make(with);
+                }
+            },
+            // GOALS=name: that page, with that one chosen.
+            "GOALS" => {
+                self.open_book(Some(Page::Goals));
+                if let Some(k) = superbrick_common::goals::by_name(with) {
+                    self.choose_in_book(k);
+                }
+            }
             "READY" => self.set_down_ready(with.parse().unwrap_or(0)),
             "TOOL" => {
                 let reg = self.session.terrain().map(|t| t.registry());

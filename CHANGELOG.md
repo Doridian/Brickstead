@@ -5,6 +5,11 @@ What's new for those who play, or run a server. Versions with only small fixes a
 ## Next
 
 - **Animals and players no longer turn black** when they face certain ways.
+- **Gear**, in survival: better tools to mine with, a sword and armour, each in four grades: iron, crystal, obsidian and heartstone. You use the best you have by itself, others see it on you, and you never lose it.
+- **A page for making things** (K, or the Make tab above your bag): everything you can make, what it takes, what you're still missing and where to look for it.
+- **Goals**, in survival: over fifty things to do, from your first piece of wood to hell, the sky islands, a jet and the best of gear, most with something given for them. J shows them, and the next one stays in view; Settings can turn that off.
+- For server owners: the rule `cheers` says whether everybody's told in the chat when somebody reaches one of the big goals.
+- For ops: `/give metal 48` or `/give iron_sword` puts something in your bag, or in a named player's, in survival.
 
 ## 0.2.8 (2026-12-24)
 

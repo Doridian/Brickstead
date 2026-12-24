@@ -3,5 +3,6 @@
 //! (docs/survival.md).
 
 pub mod bag;
+pub mod gear;
 pub mod health;
 pub mod material;

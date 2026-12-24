@@ -10,20 +10,22 @@ use std::collections::{HashMap, VecDeque};
 use glam::swizzles::Vec3Swizzles as _;
 use glam::{DVec3, I64Vec3, IVec2};
 use superbrick_common::colour::DARK_GREY;
+use superbrick_common::goals::{Feat, Progress};
 use superbrick_common::lattice::{
     MAX_BRICK_EXTENT, SECTION_SIZE, SectionPos, UNITS_PER_STUD, WorldBox, exists, split,
 };
 use superbrick_common::layer::Layer;
 use superbrick_common::protocol::{EditOp, PlayerId, REACH, ServerMsg, WireBrick};
 use superbrick_common::rules::Death;
+use superbrick_common::section::BrickFlags;
 use superbrick_common::shape::{BrickKind, ShapeId};
 use superbrick_common::survival::bag::Bag;
+use superbrick_common::survival::gear::Kit;
 use superbrick_common::survival::health::{Harm, Health};
-use superbrick_common::survival::material;
 use superbrick_common::water::Q;
 use superbrick_common::world::{Brick, BrickKey};
 
-use crate::saving::{LIVES_FILE, LIVES_MAGIC, read_saved};
+use crate::saving::{LIVES_FILE, LIVES_MAGIC, LIVES_MAGIC_1, read_with};
 use crate::{Saves, Server, TICK_HZ};
 
 /// A brick may be done this many ticks early: messages don't take equally
@@ -69,10 +71,9 @@ const DEEPEST: i64 = 10_000;
 /// Ticks between two looks at who's by a bag.
 const LOOKS: u64 = 10;
 /// A blow by hand: how far it reaches (units), ticks from one to the next,
-/// half hearts, and how hard it pushes (units a second).
+/// and how hard it pushes (units a second).
 const ARM: f64 = 170.0;
 const BLOWS: u64 = TICK_HZ as u64 / 2;
-const BLOW: u8 = 3;
 const PUSH: f64 = 260.0;
 
 #[derive(Default)]
@@ -81,6 +82,8 @@ pub(crate) struct Life {
     pub health: Health,
     /// Where the bed is that they get up by (`beds.rs`).
     pub bed: Option<[i64; 3]>,
+    /// How far they've got with their goals.
+    pub goals: Progress,
 }
 
 /// A bag lying where somebody died.
@@ -93,11 +96,36 @@ struct Dropped {
     opens: u64,
 }
 
+/// With their half hearts, and where their bed is.
+type LifeBefore = (PlayerId, Bag, u8, Option<[i64; 3]>);
+
 #[derive(bitcode::Encode, bitcode::Decode)]
 struct Saved {
-    /// With their half hearts, and where their bed is.
-    lives: Vec<(PlayerId, Bag, u8, Option<[i64; 3]>)>,
+    /// And their goals, by name.
+    lives: Vec<(LifeBefore, Vec<(String, u32)>)>,
     dropped: Vec<Dropped>,
+}
+
+/// The form of [`LIVES_MAGIC_1`].
+#[derive(bitcode::Encode, bitcode::Decode)]
+struct Saved1 {
+    lives: Vec<LifeBefore>,
+    dropped: Vec<Dropped>,
+}
+
+/// What's in the file, of either form.
+fn read_lives(data: &[u8]) -> Result<Saved, String> {
+    if let Some(rest) = data.strip_prefix(LIVES_MAGIC) {
+        return bitcode::decode(rest).map_err(|e| e.to_string());
+    }
+    let Some(rest) = data.strip_prefix(LIVES_MAGIC_1) else {
+        return Err("it's of another version".into());
+    };
+    let old: Saved1 = bitcode::decode(rest).map_err(|e| e.to_string())?;
+    Ok(Saved {
+        lives: old.lives.into_iter().map(|l| (l, Vec::new())).collect(),
+        dropped: old.dropped,
+    })
 }
 
 /// Everyone who has ever been here, and the bags lying about.
@@ -110,14 +138,21 @@ pub(crate) struct Lives {
 
 impl Lives {
     pub fn load(saves: &mut Option<Box<dyn Saves>>) -> Self {
-        let saved: Option<Saved> = read_saved(saves, LIVES_FILE, LIVES_MAGIC, |s| s.load_lives());
+        let saved = read_with(saves, LIVES_FILE, |s| s.load_lives(), read_lives);
         let Some(saved) = saved else {
             return Self::default();
         };
-        let life = |(id, mut bag, halves, bed): (_, Bag, _, _)| {
+        let life = |((id, mut bag, halves, bed), goals): (LifeBefore, Vec<_>)| {
             bag.sort();
             let health = Health::of(halves);
-            (id, Life { bag, health, bed })
+            let goals = Progress(goals.into_iter().collect());
+            let life = Life {
+                bag,
+                health,
+                bed,
+                goals,
+            };
+            (id, life)
         };
         let mut dropped = saved.dropped;
         dropped.iter_mut().for_each(|d| d.bag.sort());
@@ -134,8 +169,24 @@ impl Lives {
         self.dropped.iter().map(|d| &d.bag)
     }
 
-    pub fn to_save(&self) -> Vec<u8> {
+    /// As it was saved before there were goals.
+    #[cfg(test)]
+    pub fn to_save_1(&self) -> Vec<u8> {
         let life = |(id, l): (&PlayerId, &Life)| (*id, l.bag.clone(), l.health.halves, l.bed);
+        let mut data = LIVES_MAGIC_1.to_vec();
+        data.extend(bitcode::encode(&Saved1 {
+            lives: self.all.iter().map(life).collect(),
+            dropped: self.dropped.clone(),
+        }));
+        data
+    }
+
+    pub fn to_save(&self) -> Vec<u8> {
+        let life = |(id, l): (&PlayerId, &Life)| {
+            let goals = l.goals.0.iter().map(|(name, n)| (name.clone(), *n));
+            let before = (*id, l.bag.clone(), l.health.halves, l.bed);
+            (before, goals.collect())
+        };
         let mut data = LIVES_MAGIC.to_vec();
         data.extend(bitcode::encode(&Saved {
             lives: self.all.iter().map(life).collect(),
@@ -175,6 +226,12 @@ pub(crate) struct AtWork {
     safe_until: u64,
     waits_since: Option<u64>,
     hit_at: u64,
+    /// The part of a half heart their armour has let through so far.
+    owed: f32,
+    /// Where they were when their goals were last looked at, and what's
+    /// over of a metre since.
+    pub looked_at: Option<DVec3>,
+    pub metres: f64,
     /// When they last built or mined something.
     pub built_at: Option<u64>,
 }
@@ -183,6 +240,13 @@ impl Server {
     pub(crate) fn life(&mut self, i: usize) -> Option<&mut Life> {
         let player = self.clients[i].player?;
         Some(self.lives.all.entry(player).or_default())
+    }
+
+    /// The gear client `i` has: none where there's no survival.
+    pub(crate) fn kit(&self, i: usize) -> Kit {
+        let life = (self.clients[i].player).and_then(|p| self.lives.all.get(&p));
+        life.filter(|_| self.survives(i))
+            .map_or_else(Kit::default, |l| Kit::of(&l.bag))
     }
 
     /// Whether client `i` can do anything: not while they're dead.
@@ -268,13 +332,14 @@ impl Server {
             }
             EditOp::Remove(w) => {
                 let brick = self.brick_there(&w)?;
+                let kit = self.kit(i);
                 let work = &mut self.clients[i].at_work;
                 if work.built.contains(&brick.key()) {
                     return Some(now);
                 }
                 let (_, since) = work.mining.filter(|m| m.0 == brick.key())?;
                 let shape = self.reg.get(brick.kind.shape)?;
-                let takes = material::seconds(shape, &brick)? * TICK_HZ as f32;
+                let takes = kit.seconds(shape, &brick)? * TICK_HZ as f32;
                 let done = work.busy_until.max(since as f64) + takes as f64;
                 work.busy_until = done;
                 Some((done - EARLY).max(0.0).ceil() as u64)
@@ -310,11 +375,13 @@ impl Server {
             if work.built.len() > JUST_BUILT {
                 work.built.pop_front();
             }
+            self.did_build(i, &b);
             return;
         }
         // (Started on once, it's mined once.)
         work.mining.take_if(|m| m.0 == b.key());
         let full = !bag.gather(&self.reg, b.kind);
+        let found = b.flags.contains(BrickFlags::NATURAL);
         // Whoever built it, what's put there next isn't it.
         for c in &mut self.clients {
             c.at_work.built.retain(|k| *k != b.key());
@@ -326,6 +393,10 @@ impl Server {
                 work.full_told = Some(self.ticks);
                 self.clients[i].send(ServerMsg::Chat("your bag is full".into()));
             }
+        }
+        // (What somebody built isn't found: it'd be mined over and over.)
+        if found {
+            self.did(i, Feat::Mined(b.kind.colour));
         }
     }
 
@@ -348,11 +419,14 @@ impl Server {
             colour: DARK_GREY,
         };
         let life = self.lives.all.entry(player).or_default();
-        if life.bag.make(&self.reg, kind) {
-            self.lives.unsaved = true;
-        }
+        let made = life.bag.make(&self.reg, kind);
         // (Told either way: they may have thought they could.)
         self.clients[i].at_work.bag_unsent = true;
+        if made {
+            self.lives.unsaved = true;
+            let name = self.reg.get(kind.shape).map(|s| s.name.clone());
+            self.did(i, Feat::Made(&name.unwrap_or_default()));
+        }
     }
 
     /// Client `i` is in creative from now on: nothing waits any more, and
@@ -376,7 +450,7 @@ impl Server {
         let Some(life) = self.life(i) else {
             return;
         };
-        let (bag, halves) = (life.bag.clone(), life.health.halves);
+        let (bag, halves, goals) = (life.bag.clone(), life.health.halves, life.goals.told());
         let c = &mut self.clients[i];
         c.at_work = AtWork {
             safe_until: now + SAFE,
@@ -386,6 +460,7 @@ impl Server {
         };
         c.send(ServerMsg::Bag(bag));
         c.send(ServerMsg::Health(halves, None));
+        c.send(ServerMsg::Goals(goals));
         let dropped = self.dropped_msg();
         self.clients[i].send(dropped);
     }
@@ -444,6 +519,8 @@ impl Server {
         {
             return;
         }
+        let kit = self.kit(i);
+        let halves = kit.through(harm, halves, &mut self.clients[i].at_work.owed);
         let Some(life) = self.life(i) else {
             return;
         };
@@ -472,7 +549,10 @@ impl Server {
         if self.rules.death != Death::Drop {
             return;
         }
-        let bag = std::mem::take(&mut self.lives.all.entry(player).or_default().bag);
+        let mine = &mut self.lives.all.entry(player).or_default().bag;
+        // (Gear is never lost.)
+        let gear = mine.split_gear();
+        let bag = std::mem::replace(mine, gear);
         self.clients[i].at_work.bag_unsent = true;
         if bag.is_empty() {
             return;
@@ -603,7 +683,7 @@ impl Server {
         (work.safe_until, work.waits_since) = (0, None);
         let push = (to - from).with_y(0.0).normalize_or_zero() * PUSH + DVec3::Y * PUSH / 2.0;
         self.clients[k].send(ServerMsg::Shove(push.as_vec3().to_array()));
-        self.hurt(k, Harm::Player, BLOW);
+        self.hurt(k, Harm::Player, self.kit(i).blow_to_player());
     }
 
     /// Client `i` hits foe `id`.
@@ -615,8 +695,8 @@ impl Server {
             return;
         }
         let (client, now) = (self.clients[i].id, self.fauna_now());
-        let reach = ARM + MOVED_ON / 2.0;
-        if self.fauna.strike_foe(client, id, BLOW, reach, now) {
+        let (reach, blow) = (ARM + MOVED_ON / 2.0, self.kit(i).blow());
+        if self.fauna.strike_foe(client, id, blow, reach, now) {
             let work = &mut self.clients[i].at_work;
             work.hit_at = self.ticks;
             (work.safe_until, work.waits_since) = (0, None);
@@ -719,6 +799,7 @@ impl Server {
         if self.ticks.is_multiple_of(LOOKS) {
             self.pick_up();
         }
+        self.look_at_goals();
         for i in 0..self.clients.len() {
             if std::mem::take(&mut self.clients[i].at_work.bag_unsent)
                 && let Some(life) = self.life(i)

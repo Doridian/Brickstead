@@ -10,6 +10,7 @@
 mod compass;
 mod glider;
 mod hook;
+pub mod kit;
 pub mod light;
 mod picks;
 pub mod show;
@@ -326,6 +327,8 @@ pub struct Gear {
     hands: show::Hands,
     /// What's mined with, while they do.
     pub mining: Option<material::Tool>,
+    /// Seconds the sword's still out, having struck.
+    pub(super) fights: f64,
     /// What lights the way, and whether the flashlight's switched on.
     light: HandLight,
     flashlight: bool,
@@ -619,10 +622,18 @@ impl Gear {
         std::mem::take(&mut self.chips)
     }
 
+    /// They strike somebody: what they strike with is out for a moment.
+    pub fn strikes(&mut self) {
+        self.fights = kit::OUT;
+    }
+
     /// What others see in the player's hand.
     pub fn holding(&self) -> Holding {
         if let (None, Some(tool)) = (self.held, self.mining) {
             return Holding::Tool(tool);
+        }
+        if self.held.is_none() && self.fights > 0.0 {
+            return Holding::Sword;
         }
         match self.held {
             None | Some(Tool::Flashlight) => Holding::Nothing,

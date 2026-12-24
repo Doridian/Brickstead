@@ -2,12 +2,15 @@
 //! cells, colour swatches and pixel-font text, all as filled rectangles in
 //! screen pixels.
 
+pub mod book;
 pub mod chat;
 pub mod clipboard;
 pub mod font;
 pub mod gizmo;
+pub mod goals;
 pub mod hearts;
 pub mod inventory;
+pub mod making;
 pub mod menu;
 pub mod options;
 pub mod settings;

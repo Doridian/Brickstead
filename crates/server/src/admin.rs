@@ -54,7 +54,7 @@ impl By {
 
 const ADMIN_HELP: &str = "for ops: /kick NAME [why], /ban NAME [why], /pardon NAME, /bans, \
     /ban-ip NAME or IP, /pardon-ip IP, /allowlist [on|off], /allow NAME, /disallow NAME, \
-    /op NAME, /deop NAME, /ops, /forget NAME (free it for another), /rule NAME VALUE, /gamemode creative|survival|spectator|world [NAME]. A player's id does for NAME";
+    /op NAME, /deop NAME, /ops, /forget NAME (free it for another), /rule NAME VALUE, /gamemode creative|survival|spectator|world [NAME], /give WHAT [HOW MANY] [NAME] (in survival). A player's id does for NAME";
 
 impl Server {
     /// Let `player`, who has proved who they are, in from `ip`, or say why
@@ -196,6 +196,7 @@ impl Server {
                 _ => Deed::BanIp,
             },
             "gamemode" => return Some(self.gamemode(by, args)),
+            "give" => return Some(self.give(by, args)),
             "ops" => return Some(self.access.describe_ops()),
             "bans" => return Some(self.access.describe_bans()),
             "allowlist" => {

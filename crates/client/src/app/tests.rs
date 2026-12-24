@@ -593,7 +593,7 @@ fn whatever_key_breaking_and_walking_are_on_they_stop_as_it_is_let_go() {
     let mut app = app();
     let _server = enter(&mut app, Mode::Creative, Bag::default(), None);
     (app.grabbed, app.entered) = (true, None);
-    let code = winit::keyboard::KeyCode::KeyK;
+    let code = winit::keyboard::KeyCode::KeyP;
     let bind = Bind::new(code.into());
     app.menu.options.keys.set(Act::Break, Some(bind));
     app.begin(app.keys().find(bind.on, app.mods).unwrap(), false);

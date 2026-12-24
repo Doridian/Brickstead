@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use glam::{DVec3, I64Vec3, IVec2, IVec3};
 use superbrick_common::auth::Player;
+use superbrick_common::goals::Feat;
 use superbrick_common::lattice::{SECTION_SIZE, SectionPos};
 use superbrick_common::layer::{self, Layer, Mask, Slab};
 use superbrick_common::protocol::{
@@ -400,6 +401,7 @@ impl Server {
                 let now = self.fauna_now();
                 if let Some(said) = self.fauna.greet(self.clients[i].id, animal, now) {
                     self.clients[i].send(ServerMsg::Chat(said));
+                    self.did(i, Feat::Greeted);
                 }
             }
             ClientMsg::Chat(text) => {
@@ -486,8 +488,8 @@ impl Server {
                 self.release(id);
             }
             ClientMsg::Toggle(w) => {
-                if self.may_use(i, w.position()) {
-                    self.toggle(w);
+                if self.may_use(i, w.position()) && self.toggle(w) {
+                    self.did(i, Feat::Switched);
                 }
             }
             ClientMsg::Push { id, at, dir, speed } => {
@@ -719,6 +721,7 @@ impl Server {
                     light: c.light,
                     posture: c.posture,
                     seated: seated.contains(&c.id),
+                    kit: self.kit(i),
                 };
                 Some((looks_on[i], state))
             })

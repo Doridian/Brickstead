@@ -218,7 +218,9 @@ pub(crate) const CONSTRUCTS_MAGIC: &[u8] = b"SBC2";
 pub(crate) const FIRST_CONSTRUCTS_MAGIC: &[u8] = b"SBC1";
 pub(crate) const AWAY_MAGIC: &[u8] = b"SBA1";
 pub(crate) const SIGNALS_MAGIC: &[u8] = b"SBS1";
-pub(crate) const LIVES_MAGIC: &[u8] = b"SBL1";
+pub(crate) const LIVES_MAGIC: &[u8] = b"SBL2";
+/// From before there were goals.
+pub(crate) const LIVES_MAGIC_1: &[u8] = b"SBL1";
 
 /// Read one of those files with `load`, which starts with `magic`. If it
 /// can't be read it's put aside, as another's saved in its place.
@@ -235,7 +237,7 @@ pub(crate) fn read_saved<T: bitcode::DecodeOwned>(
 }
 
 /// The same for one of several forms, made out by `read`.
-fn read_with<T>(
+pub(crate) fn read_with<T>(
     saves: &mut Option<Box<dyn Saves>>,
     name: &str,
     load: impl Fn(&mut dyn Saves) -> std::io::Result<Option<Vec<u8>>>,

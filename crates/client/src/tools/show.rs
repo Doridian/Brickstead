@@ -6,10 +6,12 @@ use std::f64::consts::PI;
 use glam::{DQuat, DVec3, Vec3};
 use superbrick_common::colour as c;
 use superbrick_common::protocol::HandLight;
+use superbrick_common::shape::Colour;
+use superbrick_common::survival::gear::Kit;
 use superbrick_common::survival::material;
 
 use super::hook::hand;
-use super::{Gear, Tool, compass, ease, light, smooth, turned_aside};
+use super::{Gear, Tool, compass, ease, kit, light, smooth, turned_aside};
 use crate::avatar::{ARMS, MIDDLE_AT, Model, PALM};
 use crate::camera::Camera;
 use crate::mesh::SectionMesh;
@@ -30,6 +32,8 @@ const SACK: usize = 10;
 /// The lights and the compass have several.
 const LIGHT: usize = 11;
 const COMPASS: usize = LIGHT + light::PARTS;
+/// Better tools, swords and armour (`kit.rs`).
+pub(super) const KIT: usize = COMPASS + compass::PARTS;
 
 /// A pick's tip, from where it's held; and what touches the wall of a claw
 /// and a glove, from the palm.
@@ -52,21 +56,24 @@ const PIECE: f64 = 14.0;
 /// -Z, a hook and a piece of rope along -Z, a wing flying along -Z, a claw and a glove
 /// with their fingers up and what holds towards -Z.
 pub fn parts() -> Vec<SectionMesh> {
-    let mining = [
-        material::Tool::Pickaxe,
-        material::Tool::Shovel,
-        material::Tool::Axe,
-        material::Tool::Hammer,
-    ];
     [pick(), hook(), rope(), wing(), claw(), glove()]
         .into_iter()
-        .chain(mining.map(mining_tool))
+        .chain(MINING.map(|t| mining_tool(t, c::METAL, None)))
         .chain([sack()])
         .chain(light::parts())
         .chain(compass::parts())
+        .chain(kit::parts())
         .map(|m| m.0)
         .collect()
 }
+
+/// What's mined with, in the order of their models.
+pub(super) const MINING: [material::Tool; 4] = [
+    material::Tool::Pickaxe,
+    material::Tool::Shovel,
+    material::Tool::Axe,
+    material::Tool::Hammer,
+];
 
 fn pick() -> Model {
     let mut m = Model::default();
@@ -99,13 +106,18 @@ fn pick() -> Model {
 }
 
 /// What's mined with: its handle up from the hand, its edge towards -Z.
-fn mining_tool(tool: material::Tool) -> Model {
+/// It's `of` some colour, with bands of `trim` round its handle.
+pub(super) fn mining_tool(tool: material::Tool, of: Colour, trim: Option<Colour>) -> Model {
     let mut m = Model::default();
     let v = Vec3::new;
     m.tube(
         &[(v(0.0, -4.5, 0.0), 0.95), (v(0.0, 15.0, 0.0), 0.8)],
         c::PLANKS_DARK,
     );
+    for y in [5.0, 9.0].into_iter().filter(|_| trim.is_some()) {
+        let band = [(v(0.0, y, 0.0), 1.25), (v(0.0, y + 1.2, 0.0), 1.25)];
+        m.tube(&band, trim.unwrap_or(of));
+    }
     match tool {
         material::Tool::Pickaxe => m.tube(
             &[
@@ -115,7 +127,7 @@ fn mining_tool(tool: material::Tool) -> Model {
                 (v(0.0, 14.6, -4.6), 0.9),
                 (v(0.0, 12.6, -8.4), 0.25),
             ],
-            c::METAL,
+            of,
         ),
         material::Tool::Shovel => m.block(
             0.0,
@@ -125,7 +137,7 @@ fn mining_tool(tool: material::Tool) -> Model {
                 (19.6, 3.0, 0.5, 0.2, -0.6),
                 (22.4, 1.0, 0.3, 0.1, -1.0),
             ],
-            c::METAL,
+            of,
         ),
         material::Tool::Axe => m.block(
             0.0,
@@ -135,18 +147,21 @@ fn mining_tool(tool: material::Tool) -> Model {
                 (14.6, 0.8, 3.2, 0.3, -3.4),
                 (16.6, 0.25, 0.9, 0.1, -6.2),
             ],
-            c::METAL,
+            of,
         ),
         material::Tool::Hammer => m.block(
             0.0,
             &[(12.6, 1.9, 4.2, 0.6, 0.0), (16.2, 1.9, 4.2, 0.6, 0.0)],
-            c::DARK_GREY,
+            trim.map_or(c::DARK_GREY, |_| of),
         ),
     }
     m
 }
 
-fn mines_with(tool: material::Tool) -> usize {
+fn mines_with(tool: material::Tool, grade: u8) -> usize {
+    if let Some(better) = kit::tool(tool, grade) {
+        return KIT + better;
+    }
     match tool {
         material::Tool::Pickaxe => PICKAXE,
         material::Tool::Shovel => SHOVEL,
@@ -412,6 +427,7 @@ pub fn in_hands(
     hands: [(DVec3, DQuat); 2],
     (yaw, bank): (f64, f64),
     climbing: f64,
+    kit: Kit,
 ) -> Vec<Placed> {
     use superbrick_common::protocol::Holding;
     let ahead = DQuat::from_rotation_y(yaw);
@@ -434,7 +450,19 @@ pub fn in_hands(
             .collect(),
         Holding::Tool(tool) => {
             let (at, turned) = hands[0];
-            vec![placed(first + mines_with(tool), at, carried(turned), 1.0)]
+            vec![placed(
+                first + mines_with(tool, kit.tools),
+                at,
+                carried(turned),
+                1.0,
+            )]
+        }
+        Holding::Sword => {
+            let (at, turned) = hands[0];
+            let sword = kit::sword(kit.sword);
+            (sword.iter())
+                .map(|s| placed(first + KIT + s, at, carried(turned), 1.0))
+                .collect()
         }
         Holding::Hook(None) => {
             let (at, turned) = hands[0];
@@ -507,9 +535,15 @@ impl Hands {
 
 impl Gear {
     /// The player's own hand while they mine, from the first stroke on.
-    fn mining_hand(&mut self, view: &Camera, first: usize, dt: f64) -> Vec<Placed> {
+    fn mining_hand(&mut self, view: &Camera, first: usize, kit: Kit, dt: f64) -> Vec<Placed> {
         let mut out = self.light_hand(view, first + LIGHT);
-        let Some(tool) = self.mining else {
+        self.fights = (self.fights - dt).max(0.0);
+        let sword = kit::sword(kit.sword).filter(|_| self.fights > 0.0);
+        let with = match self.mining {
+            Some(tool) => Some(mines_with(tool, kit.tools)),
+            None => sword.map(|s| KIT + s),
+        };
+        let Some(with) = with else {
             self.hands.time = 0.0;
             return out;
         };
@@ -527,7 +561,7 @@ impl Gear {
         };
         let (part, at) = arm(0, view.pos, look, hand);
         out.extend([
-            near(placed(first + mines_with(tool), hand, turned, 0.8)),
+            near(placed(first + with, hand, turned, 0.8)),
             near(placed(part, at.0, at.1, 1.0)),
         ]);
         out
@@ -535,9 +569,9 @@ impl Gear {
 
     /// The player's own hands and what's in them, seen from `view`, `dt`
     /// after they last were. `first` is where the tools' meshes start.
-    pub fn first_person(&mut self, view: &Camera, first: usize, dt: f64) -> Vec<Placed> {
+    pub fn first_person(&mut self, view: &Camera, first: usize, kit: Kit, dt: f64) -> Vec<Placed> {
         let Some(tool) = self.held.filter(|t| *t != Tool::Flashlight) else {
-            return self.mining_hand(view, first, dt);
+            return self.mining_hand(view, first, kit, dt);
         };
         let h = &mut self.hands;
         h.time = (h.time + dt) % 1000.0;

@@ -131,6 +131,7 @@ fn drivers_are_drawn_in_their_seats() {
         holding: Holding::Nothing,
         light: HandLight::None,
         posture: Posture::Standing,
+        kit: Default::default(),
         seated: true,
     };
     let hear = |session: &mut Session, who: PlayerState, by: f64| {

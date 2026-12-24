@@ -7,8 +7,10 @@ use superbrick_common::world::{Brick, World};
 use web_time::Instant;
 
 use super::App;
+use super::book::Icons;
 use crate::input::bindings::Act;
 use crate::mesh::mesh_section;
+use crate::ui::book;
 use crate::ui::inventory::Carried;
 
 /// One brick of `shape` in `colour`, meshed on its own for the hotbar, with
@@ -108,6 +110,7 @@ impl App {
             r.set_ui(&self.chat.draw(r.size()));
         } else if (self.list_held || self.dev.who)
             && !self.inventory.is_open()
+            && !self.book.is_open()
             && self.panel.is_none()
         {
             let here = self.session.here();
@@ -135,7 +138,10 @@ impl App {
                 true => crate::input::touch::left_of_buttons(size, slots),
                 false => size.x,
             };
-            lines.extend(self.chat.lines(now, room, &key));
+            // (It'd show through an open page.)
+            if !self.book.is_open() {
+                lines.extend(self.chat.lines(now, room, &key));
+            }
             r.set_text(&lines);
             r.set_debug_lines(debug.unwrap_or_default());
         }
@@ -143,7 +149,9 @@ impl App {
 
     pub(super) fn update_hud(&mut self) {
         let size = self.renderer.as_ref().map(|r| r.size());
-        let life = size.map_or_else(Vec::new, |s| self.survival_ui(s));
+        let pages = self.pages();
+        let mut life = size.map_or_else(Vec::new, |s| self.survival_ui(s));
+        life.extend(size.map_or_else(Vec::new, |s| self.goals_ui(s)));
         let (Some(renderer), Some(terrain)) = (&mut self.renderer, self.session.terrain()) else {
             return;
         };
@@ -177,6 +185,9 @@ impl App {
                 .map_or(panel.brick.state, |b| b.state);
             renderer.set_ui(&panel.draw(renderer.size(), now, &key));
             return;
+        }
+        if self.book.is_open() {
+            return self.show_book();
         }
         if self.touch.on && !self.inventory.is_open() {
             let slots = self.builder.showing().len() + 1;
@@ -213,24 +224,29 @@ impl App {
             of: &|c| bag.has(Colour(c)),
             told: &|shape| super::survive::told(reg, bag, kind(shape)),
         };
+        inv.set_tabs(survival);
         inv.layout(reg, renderer.size());
         let hover = inv.hover();
+        let tabs = inv.tabs(&pages);
+        let cursor = inv.cursor;
         let layout = inv.layout(reg, renderer.size());
-        renderer.set_ui(&layout.draw(
+        let mut all = layout.draw(
             reg,
             hover,
             (self.builder.shape(), colour),
             self.builder.hud(reg).selected,
             survival.then_some(carried),
             &key,
-        ));
-        if self.icons_shown != Some(colour) {
+        );
+        book::draw_strip(&mut all, &tabs, cursor);
+        renderer.set_ui(&all);
+        if self.icons_shown != Some(Icons::Bag(colour)) {
             let icons: Vec<_> = layout
                 .icon_cells()
                 .map(|(shape, ..)| hotbar_brick(reg, shape, colour))
                 .collect();
             renderer.set_icons(&icons);
-            self.icons_shown = Some(colour);
+            self.icons_shown = Some(Icons::Bag(colour));
         }
         // The one pointed at turns slowly, to show all of it.
         let spin = self.started.elapsed().as_secs_f32() * 1.5;

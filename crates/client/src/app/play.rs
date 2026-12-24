@@ -174,6 +174,8 @@ impl App {
         self.driven = Default::default();
         self.particles = Default::default();
         self.inventory.set_open(false);
+        self.book = Default::default();
+        self.goals = Default::default();
         self.icons_shown = None;
         self.hotbar_shown = None;
         self.reach_said = None;
@@ -185,7 +187,11 @@ impl App {
 
     /// Pause, if playing and nothing else has the pointer: the pause menu.
     pub(super) fn pause(&mut self) {
-        if self.session.is_playing() && !self.menu.is_open() && !self.inventory.is_open() {
+        if self.session.is_playing()
+            && !self.menu.is_open()
+            && !self.inventory.is_open()
+            && !self.book.is_open()
+        {
             self.menu.show(Screen::Pause);
         }
     }

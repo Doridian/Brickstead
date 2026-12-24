@@ -94,6 +94,9 @@ pub struct Rules {
     pub ravages: Crashes,
     /// Whether everybody may be a spectator, or only ops.
     pub spectating: bool,
+    /// Whether everybody's told when somebody reaches one of the big goals
+    /// (`goals.rs`).
+    pub cheers: bool,
 }
 
 const TOUGHNESS: std::ops::RangeInclusive<f32> = 0.25..=4.0;
@@ -113,6 +116,7 @@ impl Default for Rules {
             hostiles: false,
             ravages: Crashes::Nothing,
             spectating: false,
+            cheers: true,
         }
     }
 }
@@ -130,7 +134,7 @@ fn switch(on: bool) -> &'static str {
 pub const TOLD_MAX: usize = 80;
 
 impl Rules {
-    pub const NAMES: [&str; 11] = [
+    pub const NAMES: [&str; 12] = [
         "mode",
         "breaking",
         "toughness",
@@ -142,6 +146,7 @@ impl Rules {
         "hostiles",
         "ravages",
         "spectating",
+        "cheers",
     ];
 
     /// Those a new world of this mode starts with.
@@ -196,6 +201,7 @@ impl Rules {
             "hostiles" => switch(self.hostiles).into(),
             "ravages" => self.ravages.name().into(),
             "spectating" => switch(self.spectating).into(),
+            "cheers" => switch(self.cheers).into(),
             _ => return None,
         })
     }
@@ -260,6 +266,7 @@ impl Rules {
                 Crashes::name,
             ),
             "spectating" => flip(&mut self.spectating, value),
+            "cheers" => flip(&mut self.cheers, value),
             _ => Err(format!("the rules are {}", Self::NAMES.join(", "))),
         }
     }
@@ -298,6 +305,7 @@ mod tests {
             ("hostiles", "off"),
             ("ravages", "builds"),
             ("spectating", "on"),
+            ("cheers", "off"),
         ] {
             rules.set(name, value).unwrap();
             assert_eq!(rules.get(name).as_deref(), Some(value));

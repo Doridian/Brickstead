@@ -3,6 +3,7 @@ use std::f32::consts::{FRAC_PI_2, PI};
 use glam::I64Vec3;
 use superbrick_common::power::{Input, Key};
 use superbrick_common::protocol::{Posture, ServerMsg, WireBrick};
+use superbrick_common::survival::gear::Kit;
 
 use super::*;
 use crate::camera::{Camera, FlyController};
@@ -330,7 +331,9 @@ fn an_arm_goes_with_the_view_and_the_other_holds() {
         s.camera.yaw = yaw.rem_euclid(2.0 * PI);
         for _ in 0..90 {
             s.go(FRAME as f64);
-            s.fly.gear.first_person(&s.camera, 0, FRAME as f64);
+            s.fly
+                .gear
+                .first_person(&s.camera, 0, Kit::default(), FRAME as f64);
         }
         s.fly.gear.hands.now.map(|h| h.expect("held").0)
     };

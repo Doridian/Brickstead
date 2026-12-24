@@ -106,6 +106,8 @@ fn messages_round_trip_on_the_wire() {
             day: 0.75,
         },
         ServerMsg::Rules(crate::rules::Rules::new(crate::rules::Mode::Survival)),
+        ServerMsg::Goals(vec![(0, 3), (50, u32::MAX)]),
+        ServerMsg::Goal(7, 12, false),
         ServerMsg::Players(vec![PlayerState {
             id: 3,
             pos: DVec3::new(-1.5, 2.0, 1e12),
@@ -115,6 +117,11 @@ fn messages_round_trip_on_the_wire() {
             holding: Holding::Hook(Some(DVec3::new(1.0, 2.0, -3.0))),
             light: HandLight::Flashlight,
             posture: Posture::Crouched,
+            kit: Kit {
+                tools: 3,
+                sword: 0,
+                armour: 1,
+            },
         }]),
         ServerMsg::Column {
             x: -4,

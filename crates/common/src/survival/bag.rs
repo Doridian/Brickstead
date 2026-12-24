@@ -96,6 +96,39 @@ fn recipe(name: &str) -> Vec<(Colour, u32)> {
             &[(METAL, 8)],
         ),
         (&["gecko_gloves"], &[(LEAF, 16), (GOLD, 2)]),
+        // Gear (`gear.rs`): iron's from the caves near by, crystal from
+        // deeper ones and magic woods, obsidian from volcanoes and hell.
+        (&["iron_tools"], &[(METAL, 48), (PLANKS, 24)]),
+        (&["iron_sword"], &[(METAL, 48), (PLANKS, 8)]),
+        (&["iron_armour"], &[(METAL, 96), (COPPER, 32)]),
+        (
+            &["crystal_tools"],
+            &[(CRYSTAL_BLUE, 72), (METAL, 48), (GOLD, 16)],
+        ),
+        (
+            &["crystal_sword"],
+            &[(CRYSTAL_BLUE, 72), (METAL, 32), (GOLD, 16)],
+        ),
+        (
+            &["crystal_armour"],
+            &[(CRYSTAL_BLUE, 144), (METAL, 72), (GOLD, 32)],
+        ),
+        (
+            &["obsidian_tools"],
+            &[(OBSIDIAN, 240), (MAGMA, 48), (GOLD, 32), (CRYSTAL_BLUE, 24)],
+        ),
+        (
+            &["obsidian_sword"],
+            &[(OBSIDIAN, 168), (MAGMA, 48), (GOLD, 32), (CRYSTAL_BLUE, 24)],
+        ),
+        (
+            &["obsidian_armour"],
+            &[(OBSIDIAN, 480), (MAGMA, 96), (GOLD, 64), (CRYSTAL_BLUE, 48)],
+        ),
+        // (With heartstones: [`parts_for`].)
+        (&["heartstone_tools"], &[(OBSIDIAN, 96), (GOLD, 64)]),
+        (&["heartstone_sword"], &[(OBSIDIAN, 96), (GOLD, 64)]),
+        (&["heartstone_armour"], &[(OBSIDIAN, 192), (GOLD, 128)]),
     ];
     let of = table
         .iter()
@@ -103,10 +136,42 @@ fn recipe(name: &str) -> Vec<(Colour, u32)> {
     of.map_or_else(|| vec![(METAL, 2)], |(_, r)| r.to_vec())
 }
 
+/// What strong foes leave, and treasure far out: only found.
+pub const HEARTSTONE: &str = "heartstone";
+
+/// The parts it takes besides, to make the one called `name`.
+pub fn parts_for(name: &str) -> &'static [(&'static str, u32)] {
+    match name {
+        "heartstone_tools" => &[(HEARTSTONE, 2)],
+        "heartstone_sword" => &[(HEARTSTONE, 3)],
+        "heartstone_armour" => &[(HEARTSTONE, 4)],
+        _ => &[],
+    }
+}
+
+/// Whether one of them's all there's any use for: gear, and what's held.
+pub fn makes_once(name: &str) -> bool {
+    const HELD: [&str; 11] = [
+        "ice_picks",
+        "climbing_claws",
+        "gecko_gloves",
+        "grappling_hook",
+        "glider",
+        "compass",
+        "flashlight",
+        "wire_spool",
+        "fiber_spool",
+        "rope_spool",
+        "belt_spool",
+    ];
+    HELD.contains(&name) || super::gear::of(name).is_some()
+}
+
 pub fn cost(shape: &BrickShape) -> Cost {
     match shape.name.as_str() {
         "coin" | "gold_bar" => Cost::Found,
-        name if plain(name) => Cost::Own(bulk(shape)),
+        // ("crystal_tools" aren't a crystal to build with.)
+        name if plain(name) && super::gear::of(name).is_none() => Cost::Own(bulk(shape)),
         name => Cost::Recipe(recipe(name)),
     }
 }
@@ -133,19 +198,31 @@ fn mined(c: Colour, amount: u32) -> Vec<(Colour, u32)> {
     }
 }
 
+/// Whether a recipe takes one for the other: one wood is as good as another,
+/// and one crystal.
+fn alike(a: Colour, b: Colour) -> bool {
+    let both = |f: fn(Colour) -> bool| f(a) && f(b);
+    a == b || both(|c| Material::of(c) == Material::Wood) || both(colour::is_crystal)
+}
+
+/// What a recipe calls what it wants as `c`.
+pub fn wanted(c: Colour) -> Option<&'static str> {
+    match c {
+        _ if Material::of(c) == Material::Wood => Some("wood"),
+        _ if colour::is_crystal(c) => Some("crystal, any colour"),
+        _ => None,
+    }
+}
+
 impl Bag {
     pub fn has(&self, c: Colour) -> u32 {
         self.stuff.get(&c.0).copied().unwrap_or(0)
     }
 
-    /// How much there is of what a recipe wants as `c`: one wood is as good
-    /// as another.
-    fn has_like(&self, c: Colour) -> u32 {
-        if Material::of(c) != Material::Wood {
-            return self.has(c);
-        }
-        let wood = |&(k, _): &(&u16, &u32)| Material::of(Colour(*k)) == Material::Wood;
-        let all = self.stuff.iter().filter(wood).map(|(_, n)| *n);
+    /// How much there is of what a recipe wants as `c` ([`alike`]).
+    pub fn has_like(&self, c: Colour) -> u32 {
+        let like = |&(k, _): &(&u16, &u32)| alike(Colour(*k), c);
+        let all = self.stuff.iter().filter(like).map(|(_, n)| *n);
         all.fold(0, u32::saturating_add)
     }
 
@@ -162,10 +239,10 @@ impl Bag {
     /// Take out `n` of what's as good as `c`, that itself first.
     fn take_like(&mut self, c: Colour, mut n: u32) {
         let others: Vec<u16> = self.stuff.keys().copied().collect();
-        let alike = |k: &Colour| Material::of(*k) == Material::of(c);
+        let like = |k: &Colour| alike(*k, c);
         for k in [c]
             .into_iter()
-            .chain(others.into_iter().map(Colour).filter(alike))
+            .chain(others.into_iter().map(Colour).filter(like))
         {
             let some = n.min(self.has(k));
             if some > 0 {
@@ -221,6 +298,17 @@ impl Bag {
         all
     }
 
+    /// Take out all of a recipe, if there's enough.
+    fn use_up(&mut self, stuff: &[(Colour, u32)], parts: &[(&str, u32)]) -> bool {
+        let enough = stuff.iter().all(|&(c, n)| self.has_like(c) >= n)
+            && parts.iter().all(|&(p, n)| self.count(p) >= n);
+        if enough {
+            stuff.iter().for_each(|&(c, n)| self.take_like(c, n));
+            parts.iter().for_each(|&(p, n)| self.take_part(p, n));
+        }
+        enough
+    }
+
     /// Take out what a piece needs: the part itself if it's there, else
     /// what it's made of. False, and nothing's taken, if that's not there.
     pub fn spend(&mut self, reg: &ShapeRegistry, kind: BrickKind) -> bool {
@@ -228,11 +316,8 @@ impl Bag {
             return false;
         };
         let name = kept_as(&shape.name);
-        if let Some(n) = self.parts.get_mut(name) {
-            *n -= 1;
-            if *n == 0 {
-                self.parts.remove(name);
-            }
+        if self.holds(name) {
+            self.take_part(name, 1);
             return true;
         }
         match cost(shape) {
@@ -243,30 +328,42 @@ impl Bag {
                 }
                 enough
             }
-            Cost::Recipe(needs) => {
-                let enough = needs.iter().all(|&(c, n)| self.has_like(c) >= n);
-                if enough {
-                    needs.iter().for_each(|&(c, n)| self.take_like(c, n));
-                }
-                enough
-            }
+            Cost::Recipe(needs) => self.use_up(&needs, parts_for(name)),
             Cost::Found => false,
         }
     }
 
-    /// Make a part of what it takes, to have rather than to build with.
+    /// Make a part of what it takes, to have rather than to build with. One
+    /// of what's held is enough for good ([`makes_once`]).
     pub fn make(&mut self, reg: &ShapeRegistry, kind: BrickKind) -> bool {
         let Some(shape) = reg.get(kind.shape) else {
             return false;
         };
-        if !matches!(cost(shape), Cost::Recipe(_)) || self.holds(&shape.name) {
+        let Cost::Recipe(needs) = cost(shape) else {
             return false;
-        }
-        let made = self.spend(reg, kind);
+        };
+        let made = !(makes_once(&shape.name) && self.holds(&shape.name))
+            && self.use_up(&needs, parts_for(&shape.name));
         if made {
-            self.parts.insert(kept_as(&shape.name).into(), 1);
+            let of = self.parts.entry(kept_as(&shape.name).into()).or_default();
+            *of = of.saturating_add(1);
         }
         made
+    }
+
+    /// How many such parts there are in it, ready made.
+    pub fn count(&self, name: &str) -> u32 {
+        self.parts.get(kept_as(name)).copied().unwrap_or(0)
+    }
+
+    /// Take out `n` of a part, which there are.
+    fn take_part(&mut self, name: &str, n: u32) {
+        if let Some(left) = self.parts.get_mut(name) {
+            *left = left.saturating_sub(n);
+            if *left == 0 {
+                self.parts.remove(name);
+            }
+        }
     }
 
     /// Whether there's such a part in it, ready made.
@@ -279,6 +376,15 @@ impl Bag {
         for (name, n) in std::mem::take(&mut self.parts) {
             let of = self.parts.entry(kept_as(&name).into()).or_default();
             *of = of.saturating_add(n);
+        }
+    }
+
+    /// Take out the gear, which stays with whoever has it.
+    pub fn split_gear(&mut self) -> Bag {
+        let gear = |name: &String, _: &mut u32| super::gear::of(name).is_some();
+        Bag {
+            stuff: BTreeMap::new(),
+            parts: self.parts.extract_if(.., gear).collect(),
         }
     }
 
@@ -320,12 +426,12 @@ impl Bag {
             Cost::Own(amount) => self.has(kind.colour) / amount,
             Cost::Recipe(needs) => (needs.iter())
                 .map(|&(c, n)| self.has_like(c) / n)
+                .chain((parts_for(&shape.name).iter()).map(|&(p, n)| self.count(p) / n))
                 .min()
                 .unwrap_or(0),
             Cost::Found => 0,
         };
-        let ready = self.parts.get(kept_as(&shape.name)).copied().unwrap_or(0);
-        made.saturating_add(ready)
+        made.saturating_add(self.count(&shape.name))
     }
 }
 
@@ -463,6 +569,40 @@ mod tests {
         assert!(!bag.make(&reg, glider));
         assert_eq!(bag.has(PLANKS), 12);
         assert!(!bag.make(&reg, kind(&reg, "brick_2x4", PLANKS)));
+    }
+
+    #[test]
+    fn as_many_parts_are_made_as_there_is_stuff_for() {
+        let reg = ShapeRegistry::builtin();
+        let motor = kind(&reg, "motor", DARK_GREY);
+        let mut bag = Bag::default();
+        bag.stuff.extend([(METAL.0, 20), (COPPER.0, 20)]);
+        assert!(bag.make(&reg, motor) && bag.make(&reg, motor) && !bag.make(&reg, motor));
+        assert_eq!((bag.count("motor"), bag.has(METAL)), (2, 4));
+    }
+
+    #[test]
+    fn any_crystals_do_and_the_best_gear_wants_heartstones_too() {
+        let reg = ShapeRegistry::builtin();
+        let mut bag = Bag::default();
+        bag.stuff.extend([
+            (CRYSTAL_RUBY.0, 40),
+            (CRYSTAL_CLEAR.0, 40),
+            (METAL.0, 48),
+            (GOLD.0, 100),
+        ]);
+        assert!(bag.make(&reg, kind(&reg, "crystal_tools", DARK_GREY)));
+        assert_eq!(bag.has(CRYSTAL_RUBY) + bag.has(CRYSTAL_CLEAR), 8);
+        let best = kind(&reg, "heartstone_tools", DARK_GREY);
+        bag.stuff.insert(OBSIDIAN.0, 200);
+        assert_eq!(bag.enough_for(&reg, best), 0);
+        assert!(!bag.make(&reg, best) && bag.has(OBSIDIAN) == 200);
+        bag.parts.insert(HEARTSTONE.into(), 3);
+        assert!(bag.make(&reg, best) && bag.count(HEARTSTONE) == 1);
+        // It's kept when all else is lost.
+        let kept = bag.split_gear();
+        assert_eq!(kept.parts.len(), 2);
+        assert!(bag.count(HEARTSTONE) == 1 && !bag.holds("crystal_tools"));
     }
 
     #[test]

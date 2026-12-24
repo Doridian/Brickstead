@@ -7,7 +7,10 @@ use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::time::Duration;
 
 use glam::I64Vec3;
-use superbrick_common::colour::{BARK, BLACK, COPPER, GLASS, GOLD, LEAF, METAL, PLANKS, RED, ROCK};
+use superbrick_common::colour::{
+    BARK, BLACK, COPPER, CRYSTAL_BLUE, GLASS, GOLD, LEAF, METAL, PLANKS, RED, ROCK,
+};
+use superbrick_common::goals::GOALS;
 use superbrick_common::lattice::WorldBox;
 use superbrick_common::orientation::Orientation;
 use superbrick_common::protocol::{ClientEnd, ClientMsg, ServerEnd, ServerMsg, in_process};
@@ -50,8 +53,9 @@ type Worth = BTreeMap<u16, i64>;
 
 /// What colour `c` counts as: recipes take one wood for another.
 fn counted(c: Colour) -> u16 {
-    match Material::of(c) {
-        Material::Wood => PLANKS.0,
+    match wanted(c) {
+        Some("wood") => PLANKS.0,
+        Some(_) => CRYSTAL_BLUE.0,
         _ => c.0,
     }
 }
@@ -435,7 +439,7 @@ fn live_together(seed: u64, rounds: u32, breaking: bool) {
         ..Rules::new(Mode::Survival)
     });
     println!("built after {:?}", g.began.elapsed());
-    let had = g.worth("before");
+    let mut had = g.worth("before");
     for round in 0..rounds {
         for k in 0..g.all.len() {
             if dice.roll(3) == 0 {
@@ -457,6 +461,13 @@ fn live_together(seed: u64, rounds: u32, breaking: bool) {
     }
     println!("lived after {:?}", g.began.elapsed());
     let has = g.worth("after");
+    // (Given to them for their goals.)
+    for p in &g.all {
+        let (session, reg) = (&p.app.session, ShapeRegistry::builtin());
+        for goal in GOALS.iter().filter(|g| session.goals().is_done(g)) {
+            add_bag(&mut had, &reg, &goal.gift());
+        }
+    }
     let did: Vec<_> = g.all.iter().map(|p| &p.did).collect();
     println!("seed {seed}, {:?}: {did:?}", g.began.elapsed());
     assert_eq!(has, had, "seed {seed}");

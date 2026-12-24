@@ -18,6 +18,8 @@ use crate::renderer::Placed;
 const CASE: usize = 0;
 const CARD: usize = 1;
 const DIGITS: usize = 2;
+/// How many there are.
+pub const PARTS: usize = DIGITS + 11;
 const MINUS: usize = DIGITS + 10;
 /// How big it is, of the size it's modelled.
 const SIZE: f64 = 0.44;

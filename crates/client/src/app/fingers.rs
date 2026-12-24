@@ -34,7 +34,11 @@ impl App {
         };
         self.touch.on = true;
         let id = touch.id;
-        if self.menu.is_open() || self.inventory.is_open() || self.panel.is_some() {
+        if self.menu.is_open()
+            || self.inventory.is_open()
+            || self.book.is_open()
+            || self.panel.is_some()
+        {
             let did = match touch.phase {
                 TouchPhase::Started => self.touch.menu_down(id, at),
                 TouchPhase::Moved => self.touch.menu_moved(id, at, size),
@@ -140,6 +144,9 @@ impl App {
                     if rows != 0.0 && !self.menu.is_sliding() {
                         self.menu.scroll(rows);
                     }
+                } else if self.book.is_open() {
+                    self.book.cursor = None;
+                    self.scroll_book(-by.y);
                 } else if self.inventory.is_open() {
                     self.inventory.cursor = None;
                     self.inventory.drag(-by.y);
@@ -178,12 +185,18 @@ impl App {
                 self.menu.cursor = None;
                 return quit;
             }
+            InMenu::Tap if self.book.is_open() => {
+                self.point(at);
+                self.click_book();
+                // (Nothing's pointed at once a finger's off it.)
+                self.book.cursor = None;
+            }
             InMenu::Tap => {
                 let slots = self.builder.showing().len() + 1;
                 self.point(at);
                 if let Some(k) = touch::slot(size, slots, at) {
                     self.builder.select(k);
-                } else if self.inventory.holds() {
+                } else if self.inventory.holds() || self.inventory.on_tabs(&self.pages()) {
                     self.inventory_click();
                 } else {
                     self.set_inventory(false);

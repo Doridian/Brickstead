@@ -19,6 +19,7 @@ Each world has its rules (`common/src/rules.rs`): saved with it, sent to players
 | `hostiles` (there are foes, §8) | `off`, `on` | on in survival | off | on |
 | `ravages` (what foes break) | `nothing`, `builds`, `everything` | nothing | nothing | everything |
 | `spectating` (everybody may look on, not only ops) | `off`, `on` | off | on | off |
+| `cheers` (others hear of the big goals somebody reaches, [progression.md](progression.md) §3) | `off`, `on` | on | on | on |
 | `debris` (small bits that fell or broke off go when nobody has touched them for so long) | `stays`, 1 to 10000 hours | stays | stays | 24 |
 
 The last (`server/src/upkeep.rs`) is only the server's business and isn't sent to players. Debris is what's loose, of up to 12 bricks, without a seat and not tied up: 4 in 10 of the pieces that crashes, felled trees and falling buildings leave. The hours are those the world runs, from when somebody last pushed it or it came loose. Pieces of up to 6 bricks broken off go after two minutes in any case (§6). Whoever wants to keep something small sets it down (G): nothing that's part of the world is ever cleared. Nor is anything bigger, or a vehicle, however long it's been left: far from everyone it costs next to nothing ([tech-design.md](tech-design.md) §6, Away).
@@ -34,20 +35,20 @@ Creative stays as it is: flying, everything to build with, no health. A public s
 The server keeps it; a client only shows it.
 
 - **Material by colour.** Mining a brick gives its colour, as much as the brick is big (counted in 1 × 1 plates). Building an ordinary piece (bricks, plates, tiles, slopes, round ones) in a colour takes as much of that colour. So a hill of 4 × 8s can be built with as anything, without cutting pieces one by one, and a colour is worth finding: that's the ground for extracting, mixing and dyeing later.
-- **Parts by number.** Machinery (electrical, wheels, seats…) is made by hand from materials, by a short recipe each, and comes back whole when taken down. Treasure is found, and is what the better parts take.
+- **Parts by number.** Machinery (electrical, wheels, seats…) is made by hand from materials, by a short recipe each, and comes back whole when taken down. The Make page (`client/src/ui/making.rs`), a tab beside the bag, shows all there is to make: what each takes, how much of it there is, and where to look for the rest. Treasure is found, and is what the better parts take.
 - **Room.** The bag holds so much in all, by size. A full one mines but doesn't gather: what doesn't fit is lost.
 - **What's held** (glider, hook, climbing tools, compass, flashlight, cable spools) is a part that's made once, on taking it in hand (`ClientMsg::Make`), and kept.
 - **Light.** A torch is a part of one wood, and burns in the hand as long as there's one, though not under water; it's put on floors and walls, and comes back whole. A flashlight is made once (metal, copper and glass, its battery among that) and never runs down. Where a recipe wants wood, any will do.
 - **The hotbar** shows how many of each there's enough for. A colour that's new in the bag goes to the first slot that has nothing to build with.
-- **Tools** for mining aren't in the bag: everyone always has the basic set, it doesn't wear, and it can't be lost, dropped or given away. That's for now: better tools can come as parts.
+- **Tools** for mining aren't in the bag: everyone always has the basic set, it doesn't wear, and it can't be lost, dropped or given away. Better ones are gear ([progression.md](progression.md) §2): parts that are used by themselves once they're in the bag, and stay there whoever dies.
 
 ## 3. Mining
 
 Every colour is of a material (`common/src/survival/material.rs`): earth, sand and snow, plants, wood, stone, deep stone, metal, glass and crystal, and plastic, which is every colour nothing in nature has. How long a brick takes is
 
-    seconds = hardness of its material × size^(2/3)
+    seconds = hardness of its material × size^(2/3) ÷ how good the tools are
 
-so a big brick takes longer, but gives more for the time. An earth 2 × 4 takes half a second, a stone one 1.2 s. Parts take 0.4 s whatever their size. The rock of the deep, between the ground and hell, is the hardest there is: four seconds for a 2 × 4 at its top, and six by the time one's down at hell (only where it lies: built again somewhere else it's as at the top). All of it can be mined. Bedrock (what the land has that's black, at the bottom of the world) can't be.
+so a big brick takes longer, but gives more for the time. (Both sides reckon it by `Kit::seconds` in `survival/gear.rs`; the numbers here are for the basic tools.) An earth 2 × 4 takes half a second, a stone one 1.2 s. Parts take 0.4 s whatever their size. The rock of the deep, between the ground and hell, is the hardest there is: four seconds for a 2 × 4 at its top, and six by the time one's down at hell (only where it lies: built again somewhere else it's as at the top). All of it can be mined. Bedrock (what the land has that's black, at the bottom of the world) can't be.
 
 The basic set is a pickaxe (stone, metal, glass, crystal), a shovel (earth, sand, snow), an axe (wood, plants) and a hammer (plastic and parts). The right one comes to hand by itself: nobody loses one, so having to choose would only be another key to press. Others see it at work.
 
@@ -55,11 +56,11 @@ The client says what it starts on (`ClientMsg::Mine`) and asks for the edit when
 
 ## 4. Health
 
-Ten hearts, in halves. Lost by falling (over about 4 m, softer into water or with a glider), staying under water too long, lava and fire, being run into by something heavy and fast, animals that hit, storms, foes, and with `fighting` on other players. They come back by themselves after 8 seconds without harm. Whoever joins or gets up again isn't hurt until 3 seconds after they have the land round them (at most 15 in all, however slow their network), unless they hit someone first. No hunger for now: it would only be a chore until there's farming and cooking to go with it.
+Ten hearts, in halves. Lost by falling (over about 4 m, softer into water or with a glider), staying under water too long, lava and fire, being run into by something heavy and fast, animals that hit, storms, foes, and with `fighting` on other players. They come back by themselves after 8 seconds without harm. Whoever joins or gets up again isn't hurt until 3 seconds after they have the land round them (at most 15 in all, however slow their network), unless they hit someone first. Armour takes its share off most harm, but not off falls or drowning. No hunger for now: it would only be a chore until there's farming and cooking to go with it.
 
 Falling, running out of air (20 s) and lava a player's own game says (`ClientMsg::Hurt`), as it's the one that moves them; the rest the server finds by itself.
 
-At none, one gets up by the bed they last used (E on it; `server/src/beds.rs`) if it still stands and there's room, or at the world's spawn, with the tools, and with the bag or not by `death`. A dropped bag lies there, or on what's under it if that's in the air, only its owner's for 10 minutes, then anyone's who walks up to it.
+At none, one gets up by the bed they last used (E on it; `server/src/beds.rs`) if it still stands and there's room, or at the world's spawn, with the tools and all gear, and with the bag or not by `death`. A dropped bag lies there, or on what's under it if that's in the air, only its owner's for 10 minutes, then anyone's who walks up to it.
 
 ## 5. What survival takes away
 
@@ -95,8 +96,7 @@ Animals never mean harm; foes do, and there are some only where `hostiles` is on
 | Wrecker | Hell's ruins, by itself | 18 | Brings both arms down: 3 hearts; goes through walls where it may | Arms up for 1.1 s | Much metal and copper, a gold bar |
 | Witch, wizard | Sky islands, rare, never in a heavenly city | 6 | Keeps 6 m off and throws slow stars: 1½ hearts; is elsewhere when one gets near | Wand up for 1.1 s; the star takes 0.6 s or more | Coins, gold, lamp |
 
-- **Hitting back**: the left button, with a tool in hand or none, 1½ hearts a blow, twice a second. It stops all but the wrecker in what they're about. Those in the air come down to get their breath after three throws, for 4 seconds: that's the time to go for them.
+- **Hitting back**: the left button, with a tool in hand or none, 1½ hearts a blow, or more with a sword ([progression.md](progression.md) §2), twice a second. It stops all but the wrecker in what they're about. Those in the air come down to get their breath after three throws, for 4 seconds: that's the time to go for them.
 - **Getting away**: a blow comes down where it was aimed, so a step aside does. What's thrown is aimed as it leaves. All are slower than somebody running. Those on the ground can't get at anyone four bricks up. Unseen for 8 seconds, or kept from their prey for 20, they give up and leave it for a while.
 - **When they come**: at least 20 m from the player they come near, 17 m from any other, only past 27 m in front of them; not in the first 40 seconds there, nor within a minute of building or mining something, nor for a while after some have come or one's been beaten. Never where anybody has built or dug within a column. In hell only out in the open, where they can get about, not in a house. At most 8 round a player and 60 in the world. In hell most are in the ruined cities, elsewhere there one place in seventeen will do. They're gone when nobody's near.
 - **What they break** (`ravages`, as `crashes`): a wrecker after somebody behind a wall smashes that, 8 seconds of mining a blow and 14 bricks at most; an ember what takes less than a second. All of them together break at most 40 bricks a second (60 at once, after a quiet while). It goes the way crashes do: what's lost its hold falls, and bedrock stays. With `builds`, as there, the land is spared but not the towns on it. Foes break things only on their way to somebody: where nobody is, nothing happens. A wall that didn't give is left alone for 12 seconds.
-- **Next**: something to hit harder with. A tool's as good as a hand now.

@@ -404,6 +404,7 @@ impl App {
             holding: self.fly.gear.holding(),
             light: self.fly.gear.light(),
             posture: self.fly.posture(),
+            kit: self.kit(),
         };
         // The player's own is kept apart from the others' by its number,
         // which the server doesn't give out.
@@ -456,14 +457,16 @@ impl App {
         // What the player sees of themselves, and what of them only casts a
         // shadow.
         let (own_body, own_shade) = match self.figures.get(&OWN_FIGURE) {
-            Some(f) if self.view == View::First && self.session.is_playing() => f.own(),
+            Some(f) if self.view == View::First && self.session.is_playing() => {
+                f.own(self.tool_parts)
+            }
             _ => Default::default(),
         };
         // The player's own hands, if there's a tool in them.
         let mut own_hands = Vec::new();
         if self.view == View::First && !riding && self.session.is_playing() {
             let view = self.view_camera();
-            own_hands = (self.fly.gear).first_person(&view, self.tool_parts, dt);
+            own_hands = (self.fly.gear).first_person(&view, self.tool_parts, self.kit(), dt);
         }
         let tool_parts = self.tool_parts;
         let going = self.going();
@@ -481,7 +484,10 @@ impl App {
                 .filter(|&(&id, _)| (id != OWN_FIGURE || outside) && !within.contains(&id))
                 .flat_map(|(&id, f)| {
                     let look = if id == OWN_FIGURE { 0 } else { id };
-                    f.pose(look).into_iter().chain(f.tool(tool_parts))
+                    f.pose(look)
+                        .into_iter()
+                        .chain(f.worn(tool_parts))
+                        .chain(f.tool(tool_parts))
                 })
                 .chain(own_body)
                 .chain(own_hands)

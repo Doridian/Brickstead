@@ -8,6 +8,7 @@ use crate::cable::Cable;
 use crate::lattice::SectionPos;
 use crate::layer::{Layer, Mask};
 use crate::survival::bag::Bag;
+use crate::survival::gear::Kit;
 use crate::survival::health::Harm;
 
 mod edits;
@@ -146,6 +147,8 @@ pub struct PlayerState {
     pub holding: Holding,
     pub light: HandLight,
     pub posture: Posture,
+    /// How good what they mine, hit and are clad with is.
+    pub kit: Kit,
 }
 
 /// A disturbance: the surface of cell (x, z) raised by `dh` units (in
@@ -344,6 +347,11 @@ pub enum ServerMsg {
     /// How many half hearts they have left, and what took the last, if
     /// that's why it's said. None left: they're dead till they `Rise`.
     Health(u8, Option<Harm>),
+    /// How far they've got with their goals: those by number (`goals.rs`),
+    /// and how each is kept.
+    Goals(Vec<(u16, u32)>),
+    /// This one got on just now, to that, and whether it's done by it.
+    Goal(u16, u32, bool),
     /// Be here (their eye): they got up again, or were where nobody could
     /// have got to.
     Place(DVec3),

@@ -11,6 +11,7 @@ fn standing(eye: DVec3, yaw: f64) -> Stance {
         holding: Holding::Nothing,
         light: HandLight::None,
         posture: Posture::Standing,
+        kit: Kit::default(),
     }
 }
 
@@ -208,7 +209,7 @@ fn it_sits_with_its_legs_out() {
 fn one_sees_ones_own_body_but_not_the_head() {
     let eye = DVec3::new(0.0, 50.0, 0.0);
     let own = |at: Stance| {
-        let (seen, shade) = Figure::new(at).own();
+        let (seen, shade) = Figure::new(at).own(0);
         assert_eq!(seen.len() + shade.len(), JOINTS.len());
         assert!(shade.iter().any(|p| JOINTS[p.0].0 == Part::Head));
         seen

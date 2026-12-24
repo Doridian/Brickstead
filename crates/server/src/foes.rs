@@ -4,6 +4,7 @@
 use glam::DVec3;
 use superbrick_common::colour::{COLOURS, COPPER, GOLD, LAMP, METAL};
 use superbrick_common::fauna::Species;
+use superbrick_common::goals::Feat;
 use superbrick_common::lattice::WorldBox;
 use superbrick_common::protocol::{Crash, ServerMsg};
 use superbrick_common::rules::Crashes;
@@ -174,6 +175,7 @@ impl Server {
         let called = species.called(0, false);
         let said = format!("you beat the {called}: {}", said.join(", "));
         self.clients[i].send(ServerMsg::Chat(said));
+        self.did(i, Feat::Beat(species, 0));
     }
 }
 

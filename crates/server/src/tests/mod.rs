@@ -32,6 +32,7 @@ mod edits;
 mod falling;
 mod flowing;
 mod foes;
+mod goals;
 mod harbour;
 mod killed;
 mod long_ticks;

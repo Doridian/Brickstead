@@ -235,6 +235,13 @@ pub(super) const RULES: &[About] = &[
         control: SWITCH,
     },
     About {
+        name: "cheers",
+        label: "Tell of big goals",
+        about: "In survival: whether everybody's told in the chat when somebody reaches \
+                one of the big goals.",
+        control: SWITCH,
+    },
+    About {
         name: "debris",
         label: "Loose debris",
         about: "Whether small bits that broke off stay, or are cleared away once nobody \

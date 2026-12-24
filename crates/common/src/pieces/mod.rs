@@ -16,6 +16,7 @@ use crate::shape::{
 };
 
 mod electric;
+pub mod gear;
 mod machines;
 mod plants;
 mod shapes;
@@ -35,7 +36,7 @@ const B: i32 = UNITS_PER_BRICK;
 
 /// Every special piece, to register after the plain bricks.
 pub fn all() -> Vec<BrickShape> {
-    vec![
+    let mut all = vec![
         round_brick("round_brick_1x1", 1, B),
         round_brick("round_plate_1x1", 1, P),
         round_brick("round_brick_2x2", 2, B),
@@ -138,5 +139,7 @@ pub fn all() -> Vec<BrickShape> {
         dripstone("stalagmite_2x2", 2, 5 * B, false),
         dripstone(crate::shape::STALACTITES[0], 1, 2 * B, true),
         dripstone(crate::shape::STALACTITES[1], 2, 5 * B, true),
-    ]
+    ];
+    all.extend(gear::all());
+    all
 }

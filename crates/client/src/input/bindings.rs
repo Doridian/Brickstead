@@ -44,6 +44,10 @@ pub enum Act {
     LastPage,
     Flashlight,
     Use,
+    /// The page of what can be made (`ui/making.rs`).
+    Make,
+    /// And of goals (`ui/goals.rs`).
+    Goals,
     Settle,
     Chat,
     /// The other key for it.
@@ -301,7 +305,7 @@ const HAND: &str = "What's in hand";
 const REST: &str = "Everything else";
 
 #[rustfmt::skip]
-const ROWS: [Row; 43] = [
+const ROWS: [Row; 45] = [
     row_of(ABOUT, Act::Forward, "forward", "Forward", key(KeyCode::KeyW)),
     row_of(ABOUT, Act::Back, "back", "Back", key(KeyCode::KeyS)),
     row_of(ABOUT, Act::Left, "left", "Left", key(KeyCode::KeyA)),
@@ -336,6 +340,8 @@ const ROWS: [Row; 43] = [
     row_of(HAND, Act::LastPage, "last_page", "Page before", Bind::shift(KeyCode::KeyQ)),
     row_of(HAND, Act::Flashlight, "flashlight", "Flashlight", key(KeyCode::KeyL)),
     row_of(REST, Act::Use, "use", "Use or inventory", key(KeyCode::KeyE)),
+    row_of(REST, Act::Make, "make", "Make things", key(KeyCode::KeyK)),
+    row_of(REST, Act::Goals, "goals", "Goals", key(KeyCode::KeyJ)),
     row_of(REST, Act::Settle, "settle", "Set into world", key(KeyCode::KeyG)),
     row_of(REST, Act::Chat, "chat", "Chat", key(KeyCode::KeyT)),
     row_of(REST, Act::ChatToo, "chat_too", "Chat as well", key(KeyCode::Enter)),

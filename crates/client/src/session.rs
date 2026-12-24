@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use glam::DVec3;
 use superbrick_common::auth::{CertHash, Key};
+use superbrick_common::goals::{GOALS, Progress};
 use superbrick_common::lattice::SectionPos;
 use superbrick_common::protocol::{
     ClientEnd, ClientMsg, Crash, Disconnected, EditOp, HandLight, Holding, Kept, PlayerState,
@@ -140,6 +141,9 @@ pub struct Session {
     /// The same as the server last said, if it has.
     bag_told: Option<Bag>,
     halves: u8,
+    /// How far we've got with goals, and those reached, till they're taken.
+    goals: Progress,
+    reached: Vec<usize>,
     harms: Vec<Harm>,
     crashes: Vec<Crash>,
     bolts: Vec<superbrick_common::fauna::Bolt>,
@@ -238,6 +242,8 @@ impl Session {
             bag: Bag::default(),
             bag_told: None,
             halves: health::MOST,
+            goals: Progress::default(),
+            reached: Vec::new(),
             harms: Vec::new(),
             crashes: Vec::new(),
             bolts: Vec::new(),
@@ -546,6 +552,16 @@ impl Session {
                 self.halves = halves;
                 self.harms.extend(harm);
             }
+            ServerMsg::Goals(all) => {
+                self.goals = Progress::default();
+                all.into_iter().for_each(|(k, n)| self.goals.hear(k, n));
+            }
+            ServerMsg::Goal(k, kept, done) => {
+                self.goals.hear(k, kept);
+                if done && (k as usize) < GOALS.len() && self.reached.len() < GOALS.len() {
+                    self.reached.push(k as usize);
+                }
+            }
             ServerMsg::Place(at) => self.put = Some(at),
             ServerMsg::Dropped(all) => self.dropped = all,
             ServerMsg::Weather { secs, forced } => {
@@ -696,6 +712,15 @@ impl Session {
 
     pub fn take_crashes(&mut self) -> Vec<Crash> {
         std::mem::take(&mut self.crashes)
+    }
+
+    pub fn goals(&self) -> &Progress {
+        &self.goals
+    }
+
+    /// The goals reached since that was last asked.
+    pub fn take_reached(&mut self) -> Vec<usize> {
+        std::mem::take(&mut self.reached)
     }
 
     pub fn take_harms(&mut self) -> Vec<Harm> {
@@ -853,6 +878,7 @@ impl Session {
                 holding: p.holding,
                 light: p.light,
                 posture: p.posture,
+                kit: p.kit,
             };
             (id, at)
         })

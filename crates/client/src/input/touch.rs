@@ -189,6 +189,11 @@ fn pads(size: Vec2, slots: usize) -> impl Iterator<Item = (Pad, Rect)> {
     top.chain(thumb)
 }
 
+/// How far down a screen `size` the buttons along its top reach.
+pub fn under_the_top(size: Vec2) -> f32 {
+    MARGIN + button(size) * 0.7 + GAP
+}
+
 /// How far across a screen `size` there's room beside the thumb's buttons.
 pub fn left_of_buttons(size: Vec2, slots: usize) -> f32 {
     let thumb = |p: &Pad| THUMB.iter().any(|t| t.0 == *p);

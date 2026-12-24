@@ -218,6 +218,7 @@ impl App {
         };
         if let Some((text, paused)) = seen.opening.take() {
             self.set_inventory(false);
+            self.open_book(None);
             self.held = None;
             self.fly.release_all();
             self.set_grab(false);

@@ -28,7 +28,7 @@ pub(super) fn spool(name: &str, cable: Colour) -> BrickShape {
 
 /// Something held to get about with (the client's `tools`): like a spool
 /// it's never built, so it connects to nothing.
-fn tool(name: &str, size: (i32, i32, i32), parts: Vec<(UnitBox, Colour)>) -> BrickShape {
+pub(super) fn tool(name: &str, size: (i32, i32, i32), parts: Vec<(UnitBox, Colour)>) -> BrickShape {
     let mut s = BrickShape::new(name, vec![bx(0, 0, 0, size.0, size.1, size.2)], Vec::new());
     s.solid = parts.iter().map(|p| p.0).collect();
     let n = parts.len();

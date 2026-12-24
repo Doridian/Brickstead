@@ -91,6 +91,7 @@ public = false
 # ravages = "nothing"     # what those break: or "builds", "everything"
 # spectating = false      # whether everybody may fly about unseen and look
 #                         # (/gamemode spectator), or only ops
+# cheers = true           # whether everybody's told of the big goals others reach
 # debris = "stays"        # loose bits of up to 12 bricks: or after how many
 #                         # hours they're cleared away if nobody touches them
 "#;

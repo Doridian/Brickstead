@@ -442,6 +442,8 @@ impl Terrain {
             | ServerMsg::Rules(_)
             | ServerMsg::Bag(_)
             | ServerMsg::Health(..)
+            | ServerMsg::Goals(_)
+            | ServerMsg::Goal(..)
             | ServerMsg::Place(_)
             | ServerMsg::Dropped(_)
             | ServerMsg::Weather { .. }

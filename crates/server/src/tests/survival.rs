@@ -594,3 +594,93 @@ fn a_bag_left_in_the_old_void_is_put_on_the_ground_over_it() {
     drop(server);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+fn give(server: &mut Server, names: &[&str]) {
+    let bag = &mut server.life(0).unwrap().bag;
+    for n in names {
+        bag.parts.insert((*n).into(), 1);
+    }
+}
+
+#[test]
+fn better_tools_mine_faster_and_no_faster_than_that() {
+    let (mut server, a, w) = world(survival());
+    give(&mut server, &["crystal_tools"]);
+    let brick = WireBrick {
+        colour: ROCK.0,
+        ..w
+    };
+    let b = brick.brick(&server.reg).unwrap();
+    server.world.place(&server.reg, b).unwrap();
+    let shape = server.reg.get(b.kind.shape).unwrap();
+    let basic = superbrick_common::survival::material::seconds(shape, &b).unwrap();
+    let (ticks, _) = mine(&mut server, &a, brick);
+    let secs = ticks as f32 / TICK_HZ as f32;
+    assert!((basic / 2.0 - secs).abs() < 0.3, "{secs} of {basic}");
+}
+
+#[test]
+fn armour_takes_its_share_but_not_of_falls() {
+    let (mut server, a, _) = world(survival());
+    give(&mut server, &["obsidian_armour"]);
+    server.hurt(0, Harm::Storm, 6);
+    server.tick();
+    assert_eq!(health(&drain(&a)), Some(MOST - 3));
+    // Small harm isn't lost on the way.
+    for _ in 0..4 {
+        server.hurt(0, Harm::Heat, 1);
+    }
+    server.tick();
+    assert_eq!(health(&drain(&a)), Some(MOST - 5));
+    server.hurt(0, Harm::Fall, 4);
+    server.tick();
+    assert_eq!(health(&drain(&a)), Some(MOST - 9));
+}
+
+#[test]
+fn gear_is_kept_when_all_else_is_dropped() {
+    let mut rules = survival();
+    rules.death = Death::Drop;
+    let (mut server, a, _) = world(rules);
+    give(&mut server, &["iron_sword", "motor"]);
+    server.hurt(0, Harm::Fall, MOST);
+    server.tick();
+    let left = bag(&drain(&a)).unwrap();
+    assert!(left.holds("iron_sword") && !left.holds("motor"));
+    let lost: Vec<_> = server.lives.dropped_bags().cloned().collect();
+    assert!(lost.len() == 1 && lost[0].holds("motor") && !lost[0].holds("iron_sword"));
+}
+
+/// What others see of it comes from the bag, not from what's said.
+#[test]
+fn others_see_the_gear_one_has() {
+    let (mut server, a, _) = world(survival());
+    let at = server.clients[0].pos.unwrap();
+    let b = join(&mut server, at + DVec3::X * 100.0);
+    settle_in(&mut server, &b);
+    drain(&b);
+    give(&mut server, &["crystal_armour"]);
+    a.send(ClientMsg::Position(at + DVec3::X)).unwrap();
+    for _ in 0..10 {
+        server.tick();
+    }
+    let seen = drain(&b).into_iter().rev().find_map(|m| match m {
+        ServerMsg::Players(all) => all.first().map(|p| p.kit.armour),
+        _ => None,
+    });
+    assert_eq!(seen, Some(2));
+}
+
+#[test]
+fn ops_put_things_in_a_bag_and_only_what_there_is() {
+    let (mut server, a, _) = world(survival());
+    for what in ["metal 48", "iron_sword", "nonsense", "metal -3"] {
+        a.send(ClientMsg::Chat(format!("/give {what}"))).unwrap();
+        for _ in 0..TICK_HZ {
+            server.tick();
+        }
+    }
+    let got = bag(&drain(&a)).unwrap();
+    assert_eq!((got.has(METAL), got.count("iron_sword")), (48, 1));
+    assert_eq!((got.stuff.len(), got.parts.len()), (1, 1));
+}

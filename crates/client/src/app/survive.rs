@@ -11,9 +11,10 @@ use superbrick_common::fauna::Species;
 use superbrick_common::power::Key;
 use superbrick_common::protocol::{EditOp, WireBrick};
 use superbrick_common::shape::{BrickKind, Colour, ShapeId, ShapeRegistry};
-use superbrick_common::survival::bag::{Bag, Cost, cost};
+use superbrick_common::survival::bag::{Bag, Cost, cost, parts_for, wanted};
+use superbrick_common::survival::gear::Kit;
 use superbrick_common::survival::health::{self, Harm};
-use superbrick_common::survival::material::{self, Material};
+use superbrick_common::survival::material;
 use superbrick_common::water::Fluid;
 use superbrick_common::world::{Brick, BrickKey};
 use web_time::Instant;
@@ -103,14 +104,19 @@ impl Default for Survive {
 /// What a piece takes, in words, as "8 metal and 8 copper".
 fn takes(reg: &ShapeRegistry, kind: BrickKind) -> String {
     let named = |(c, n): (Colour, u32)| format!("{n} {}", display_name(COLOURS[c.0 as usize].name));
-    let part = |(c, n): (Colour, u32)| match Material::of(c) {
-        Material::Wood => format!("{n} wood"),
+    let part = |(c, n): (Colour, u32)| match wanted(c) {
+        Some(what) => format!("{n} {what}"),
         _ => named((c, n)),
     };
-    match reg.get(kind.shape).map(cost) {
+    let shape = reg.get(kind.shape);
+    match shape.map(cost) {
         Some(Cost::Own(n)) => named((kind.colour, n)),
         Some(Cost::Recipe(all)) => {
-            let all: Vec<_> = all.into_iter().map(part).collect();
+            let parts = parts_for(shape.map_or("", |s| &s.name));
+            let parts = parts
+                .iter()
+                .map(|(p, n)| format!("{n} {}", display_name(p)));
+            let all: Vec<_> = all.into_iter().map(part).chain(parts).collect();
             all.join(" and ")
         }
         _ => "finding: it can't be made".into(),
@@ -127,6 +133,14 @@ pub(super) fn told(reg: &ShapeRegistry, bag: &Bag, kind: BrickKind) -> String {
 }
 
 impl App {
+    /// The gear they have, in survival.
+    pub(super) fn kit(&self) -> Kit {
+        match self.session.survival() {
+            true => Kit::of(self.session.bag()),
+            false => Kit::default(),
+        }
+    }
+
     /// Whether they lie dead.
     pub(super) fn is_dead(&self) -> bool {
         self.session.survival() && self.session.halves() == 0
@@ -155,6 +169,7 @@ impl App {
         let harms = self.session.take_harms();
         self.survive.quiet -= dt;
         self.take_back();
+        self.hear_goals(dt);
         if !survival {
             self.survive.let_down = self.session.terrain().is_some() && !self.fly.walking;
             // (Should it come back, the server knows of nothing just built.)
@@ -245,6 +260,7 @@ impl App {
             self.open_panel(None);
         }
         self.set_inventory(false);
+        self.open_book(None);
         self.fly.release_all();
         self.fly.settle();
     }
@@ -429,6 +445,7 @@ impl App {
             return false;
         };
         self.session.hit_foe(id);
+        self.fly.gear.strikes();
         self.audio.play(Sound::Swing, 1.0);
         true
     }
@@ -457,6 +474,7 @@ impl App {
             return false;
         };
         self.session.hit(id);
+        self.fly.gear.strikes();
         self.audio.play(Sound::Swing, 1.0);
         true
     }
@@ -509,7 +527,7 @@ impl App {
         let Some(shape) = terrain.registry().get(brick.kind.shape) else {
             return;
         };
-        let takes = material::seconds(shape, &brick);
+        let takes = self.kit().seconds(shape, &brick);
         self.fly.gear.mining = Some(material::tool(shape, brick.kind.colour));
         self.session.mine(Some(WireBrick::new(&brick)));
         // (The swing goes on from one brick to the next, but not its sound

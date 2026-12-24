@@ -62,6 +62,8 @@ mod falling;
 mod flow;
 mod foes;
 mod gamemode;
+mod giving;
+mod goals;
 mod gusts;
 mod landing;
 mod players;

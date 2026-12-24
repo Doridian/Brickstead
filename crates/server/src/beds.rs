@@ -2,6 +2,7 @@
 //! last, for as long as it stands.
 
 use glam::{DVec3, I64Vec3};
+use superbrick_common::goals::Feat;
 use superbrick_common::lattice::WorldBox;
 use superbrick_common::protocol::{Posture, ServerMsg, WireBrick};
 use superbrick_common::world::Brick;
@@ -27,6 +28,7 @@ impl Server {
         self.lives.unsaved = true;
         let line = "if you die, you'll get up by this bed";
         self.clients[i].send(ServerMsg::Chat(line.into()));
+        self.did(i, Feat::Rested);
     }
 
     /// The bed whose corner is at `at`, if there's one.

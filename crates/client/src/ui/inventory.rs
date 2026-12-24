@@ -9,9 +9,10 @@
 use glam::Vec2;
 use superbrick_common::colour::{self, COLOURS};
 use superbrick_common::craft::ready;
-use superbrick_common::shape::{Colour, ShapeId, ShapeRegistry, TORCH, TORCH_ON_WALL};
+use superbrick_common::shape::{BrickShape, Colour, ShapeId, ShapeRegistry, TORCH, TORCH_ON_WALL};
+use superbrick_common::survival::gear;
 
-use crate::ui::{self, UiRect};
+use crate::ui::{self, UiRect, book};
 
 /// What the player carries, in survival.
 #[derive(Clone, Copy)]
@@ -247,8 +248,10 @@ impl Layout {
         let mut groups: Vec<Vec<Target>> = vec![Vec::new(); CATEGORIES.len()];
         for i in 0..reg.len() {
             let id = ShapeId(i as u16);
-            // (A torch is one piece, wherever it goes.)
-            if let Some(shape) = reg.get(id).filter(|s| s.name != TORCH_ON_WALL) {
+            // (A torch is one piece, wherever it goes; and gear is used by
+            // itself, never built with.)
+            let shown = |s: &&BrickShape| s.name != TORCH_ON_WALL && gear::of(&s.name).is_none();
+            if let Some(shape) = reg.get(id).filter(shown) {
                 groups[category(&shape.name)].push(Target::Shape(id));
             }
         }
@@ -351,6 +354,18 @@ impl Layout {
         }
     }
 
+    /// All of it `by` further down, on a screen as much higher.
+    fn lower(&mut self, by: f32) {
+        let texts = (self.headings.iter_mut().map(|h| &mut h.0)).chain([
+            &mut self.palette_heading,
+            &mut self.footer,
+            &mut self.title,
+            &mut self.panel.min,
+            &mut self.screen,
+        ]);
+        (texts.chain(self.cells.iter_mut().map(|c| &mut c.rect.min))).for_each(|p| p.y += by);
+    }
+
     /// What's under the pointer at `p`.
     pub fn hit(&self, p: Vec2) -> Option<Target> {
         self.cells
@@ -424,7 +439,10 @@ impl Layout {
             p.min.x + p.size.x - PAD * s - ui::text_width(&hint, px),
             self.title.y,
         );
-        ui::text(&mut out, hint_at, &hint, px, DIM);
+        // (On a narrow one there's no room for both.)
+        if hint_at.x > self.title.x + ui::text_width(&title, px) {
+            ui::text(&mut out, hint_at, &hint, px, DIM);
+        }
         for &(at, name) in &self.headings {
             ui::text(&mut out, at, name, px, GOLD);
         }
@@ -545,6 +563,8 @@ pub struct Inventory {
     layout: Option<Layout>,
     /// How far it's been moved up, if it's for fingers.
     scroll: Option<f32>,
+    /// There are other pages (`book.rs`), whose tabs go over it.
+    tabs: bool,
 }
 
 impl Inventory {
@@ -561,14 +581,40 @@ impl Inventory {
     /// The layout for a `screen` pixels in size.
     pub fn layout(&mut self, reg: &ShapeRegistry, screen: Vec2) -> &Layout {
         if self.layout.as_ref().is_none_or(|l| l.screen != screen) {
-            self.layout = Some(match self.scroll {
-                Some(up) => Layout::for_touch(reg, screen, up),
-                None => Layout::new(reg, screen),
-            });
+            let over = if self.tabs { book::TOP + 4.0 } else { 0.0 };
+            let room = screen - Vec2::Y * over;
+            let mut l = match self.scroll {
+                Some(up) => Layout::for_touch(reg, room, up),
+                None => Layout::new(reg, room),
+            };
+            l.lower(over);
+            self.layout = Some(l);
             // (No further than it goes.)
             self.scroll = self.layout.as_ref().and_then(|l| l.touch);
         }
         self.layout.as_ref().expect("just made")
+    }
+
+    /// Have room for tabs, or not.
+    pub fn set_tabs(&mut self, on: bool) {
+        if self.tabs != on {
+            self.tabs = on;
+            self.layout = None;
+        }
+    }
+
+    /// The tabs over it, if it has any; `keys` open them.
+    pub fn tabs(&self, keys: &[(book::Page, String)]) -> Vec<book::Tab> {
+        match self.layout.as_ref().filter(|_| self.tabs) {
+            Some(l) => book::tabs(l.panel.min + Vec2::new(4.0, -book::TOP), keys),
+            None => Vec::new(),
+        }
+    }
+
+    /// Whether the pointer's on those.
+    pub fn on_tabs(&self, keys: &[(book::Page, String)]) -> bool {
+        let on = |c| self.tabs(keys).iter().any(|t| t.rect.contains(c));
+        self.cursor.is_some_and(on)
     }
 
     /// Have it be for fingers, or a mouse.
@@ -646,7 +692,10 @@ mod tests {
             let mut shapes: Vec<u16> = layout.shape_cells().map(|(s, _)| s.0).collect();
             shapes.sort_unstable();
             let on_wall = reg.by_name(TORCH_ON_WALL).unwrap().0;
-            let offered: Vec<u16> = (0..reg.len() as u16).filter(|&s| s != on_wall).collect();
+            let offered: Vec<u16> = (0..reg.len() as u16)
+                .filter(|&s| s != on_wall)
+                .filter(|&s| gear::of(&reg.get(ShapeId(s)).unwrap().name).is_none())
+                .collect();
             assert_eq!(shapes, offered);
             let colours: Vec<u16> = layout
                 .cells

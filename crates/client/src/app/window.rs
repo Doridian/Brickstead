@@ -15,6 +15,7 @@ use super::act::REPEAT_DELAY;
 use super::{App, UserEvent};
 use crate::input::bindings::{Act, On};
 use crate::renderer::Renderer;
+use crate::ui::book::Page;
 
 /// Clicks do nothing in a world just entered till it has loaded, or for
 /// this long: a double click on it in the list enters with the first, and
@@ -139,6 +140,7 @@ impl App {
     /// The mouse (or a finger in a menu) is at `at`.
     pub(super) fn point(&mut self, at: glam::Vec2) {
         self.inventory.cursor = Some(at);
+        self.book.cursor = Some(at);
         self.menu.cursor = Some(at);
         self.menu.slide();
         self.chat.moved(at);
@@ -184,6 +186,8 @@ impl App {
             }
         } else if !pressed {
             self.end(button.into());
+        } else if self.book.is_open() && left {
+            self.click_book();
         } else if self.inventory.is_open() && left {
             self.inventory_click();
         } else if left && !self.pointer_locked() {
@@ -274,7 +278,9 @@ impl App {
         } else if !pressed {
             self.end(on);
         } else if code == KeyCode::Escape {
-            if self.inventory.is_open() {
+            if self.book.is_open() {
+                self.open_book(None);
+            } else if self.inventory.is_open() {
                 self.set_inventory(false);
             } else {
                 self.set_grab(false);
@@ -312,6 +318,14 @@ impl App {
             Act::View => self.view = self.view.next(),
             Act::Report => self.ask_report(false, String::new()),
             // The hotbar's keys still work there, the walking ones don't.
+            Act::Make if self.book.is_open() || self.inventory.is_open() || locked => {
+                self.turn_to(Page::Make);
+            }
+            Act::Goals if self.book.is_open() || self.inventory.is_open() || locked => {
+                self.turn_to(Page::Goals);
+            }
+            Act::Use if self.book.is_open() => self.open_book(Some(Page::Bag)),
+            _ if self.book.is_open() => {}
             Act::Use if self.inventory.is_open() => self.set_inventory(false),
             _ if self.inventory.is_open() => {
                 if self.builder.act(act) {
@@ -420,6 +434,8 @@ impl App {
             self.chat.wheel(by);
         } else if self.menu.is_open() {
             self.menu.scroll(by);
+        } else if self.book.is_open() {
+            self.wheel_book(by);
         } else if (self.fly.sprinting() || self.session.looks_on()) && !self.inventory.is_open() {
             // Sprinting, the wheel says how fast to fly. (Without a hotbar, the
             // wheel alone.)
@@ -595,6 +611,7 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::CursorLeft { .. } => {
                 self.inventory.cursor = None;
+                self.book.cursor = None;
                 self.menu.cursor = None;
                 false
             }

@@ -16,12 +16,14 @@ use winit::window::Window;
 
 mod act;
 mod aim;
+mod book;
 mod cabling;
 mod copy;
 mod dark;
 mod dev;
 mod fingers;
 mod frame;
+mod goals;
 mod hud;
 mod open;
 mod play;
@@ -112,8 +114,8 @@ struct App {
     ride_yaw: Option<f64>,
     /// The slots last meshed for the hotbar.
     hotbar_shown: Option<Vec<crate::build::Slot>>,
-    /// The creative inventory (E), and the colour its icons were last
-    /// meshed in, while they're shown.
+    /// The creative inventory (E); what icons over a panel were
+    /// last meshed for is in `icons_shown`.
     inventory: crate::ui::inventory::Inventory,
     /// The settings of a brick, while they're open.
     panel: Option<crate::ui::settings::Panel>,
@@ -143,7 +145,11 @@ struct App {
     aimed_animal: Option<u16>,
     /// How much daylight there is about the eye, easing.
     eye_open: Option<f32>,
-    icons_shown: Option<u16>,
+    icons_shown: Option<book::Icons>,
+    /// The pages beside the bag, and what can be made there.
+    book: crate::ui::book::Book,
+    makes: Option<crate::ui::making::Makes>,
+    goals: goals::Goals,
     /// What the pilot holds, as the server was last told.
     driven: superbrick_common::power::Input,
     /// Whether the debug overlay (F3) shows.

@@ -16,6 +16,7 @@ impl App {
             || self.chat.is_typing()
             || self.panel.is_some()
             || self.inventory.is_open()
+            || self.book.is_open()
     }
 
     /// Open or close the inventory: the pointer goes free to point at it,
@@ -24,6 +25,7 @@ impl App {
         if self.inventory.is_open() == open || (open && self.session.looks_on()) {
             return;
         }
+        self.book.open(None);
         self.inventory.set_open(open);
         self.held = None;
         self.fly.release_all();
@@ -34,6 +36,11 @@ impl App {
     /// A click in the open inventory: a shape goes in the selected slot, a
     /// colour becomes the colour.
     pub(super) fn inventory_click(&mut self) {
+        let tabs = self.inventory.tabs(&self.pages());
+        let at = self.inventory.cursor;
+        if let Some(t) = tabs.iter().find(|t| at.is_some_and(|c| t.rect.contains(c))) {
+            return self.open_book(Some(t.page));
+        }
         let Some(target) = self.inventory.hover() else {
             return;
         };

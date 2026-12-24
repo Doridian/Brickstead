@@ -223,21 +223,21 @@ impl Server {
     }
 
     /// Swap the switch `w` for its other state, in place: same bounds and
-    /// studs, so nothing around it is freed or blocked.
-    pub(crate) fn toggle(&mut self, w: WireBrick) {
+    /// studs, so nothing around it is freed or blocked. False if it isn't one.
+    pub(crate) fn toggle(&mut self, w: WireBrick) -> bool {
         let Some(key) = w.key(&self.reg) else {
-            return;
+            return false;
         };
         let (owner, _) = split(key.pos);
         self.load(owner);
         let Some(r) = self.world.find(&self.reg, key) else {
-            return;
+            return false;
         };
         let Some(old) = self.world.get(r) else {
-            return;
+            return false;
         };
         let Some(shape) = superbrick_common::power::toggled(&self.reg, old.kind.shape) else {
-            return;
+            return false;
         };
         let mut new = old;
         new.kind.shape = shape;
@@ -251,7 +251,7 @@ impl Server {
         );
         let Ok(r) = self.world.place(&self.reg, new) else {
             log::warn!("a switch at {} couldn't go back", old.pos);
-            return;
+            return false;
         };
         let (section, from_version) = self.touched(r.section);
         self.broadcast_edit(
@@ -260,6 +260,7 @@ impl Server {
             EditOp::Place(WireBrick::new(&new)),
             None,
         );
+        true
     }
 
     /// Bookkeeping for a change to `section`; returns it with its version
