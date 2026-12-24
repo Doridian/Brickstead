@@ -2,7 +2,7 @@
 
 What's new for those who play, or run a server. Versions with only small fixes aren't listed.
 
-## Next
+## 0.2.7 (2026-12-24)
 
 - **Seasons.** Leaves turn and fall, snow lies in winter, trees blossom in spring, and the days grow longer and shorter. A year is 32 days of the game. The rule `seasons` turns them off.
 - **Jet engines and wings.** Anything flat on a vehicle is a wing: once it's fast enough, it flies.
