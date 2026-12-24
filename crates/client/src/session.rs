@@ -261,9 +261,16 @@ impl Session {
             key: key.or(crate::net::servers::known(url).0),
             cert,
         };
-        if crate::net::profile::with(|p| p.is_stale())
-            && let Err(err) = crate::net::online::fetch_account_now()
-        {
+        use crate::net::online;
+        // Only waited for if there's no joining without: the master server
+        // may be slow, or away.
+        let mut renewing = None;
+        if crate::net::profile::with(|p| p.has_run_out()) {
+            renewing = online::fetch_account_now().err();
+        } else if crate::net::profile::with(|p| p.is_stale()) {
+            online::fetch_account(|_| {});
+        }
+        if let Some(err) = &renewing {
             log::warn!("couldn't refresh the account: {err}");
         }
         let login = crate::net::profile::with(|p| net::Login {
@@ -282,7 +289,11 @@ impl Session {
             .block_on(async {
                 tokio::time::timeout(Duration::from_secs(10), net::connect(&target, &login)).await
             })
-            .map_err(|_| anyhow::anyhow!("no answer from {url}"))??;
+            .map_err(|_| anyhow::anyhow!("no answer from {url}"))?
+            .map_err(|err| match err.downcast_ref() {
+                Some(e) => anyhow::anyhow!(online::why_not(e, renewing.as_deref())),
+                None => err,
+            })?;
         crate::net::servers::remember(crate::net::servers::Saved::new(
             &superbrick_common::master::one_line(&joined.status.name, 48),
             url.trim_start_matches("https://"),

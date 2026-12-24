@@ -143,10 +143,12 @@ async fn pump(
     tx: protocol::Tx<ServerMsg>,
     rx: protocol::Rx<ClientMsg>,
 ) -> Result<(), String> {
+    let mut renewing = None;
     if crate::net::online::account_due()
         && let Err(err) = crate::net::online::fetch_account_now().await
     {
         log::warn!("couldn't refresh the account: {err}");
+        renewing = Some(err);
     }
     let (url, cert) = look_up(url, key, cert).await?;
 
@@ -210,7 +212,7 @@ async fn pump(
             .map_err(said)
     };
 
-    let joined = join(key, cert, &write, &arrived, &closed).await;
+    let joined = join(key, cert, renewing.as_deref(), &write, &arrived, &closed).await;
     let result = match joined {
         Ok((server, status)) => {
             let address = url.trim_start_matches("https://");
@@ -248,10 +250,12 @@ async fn pump(
     result
 }
 
-/// Hear who the server is and say who we are.
+/// Hear who the server is and say who we are. `renewing` is why our account's
+/// certificate couldn't be renewed, if it couldn't.
 async fn join(
     key: Option<Key>,
     cert: CertHash,
+    renewing: Option<&str>,
     write: &impl Fn(&[u8]) -> Result<(), String>,
     arrived: &Arrived,
     closed: &RefCell<bool>,
@@ -278,7 +282,7 @@ async fn join(
         let account = status.account_to_show(p.master(), p.certificate())?;
         Ok::<_, auth::AuthError>(knock.prove(&hello, &p.identity, p.name(), account))
     })
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| crate::net::online::why_not(&e, renewing))?;
     write(&protocol::frame(&proof))?;
     let verdict: Verdict = wait_for(arrived, closed, |buf| {
         protocol::take_frame(buf, auth::MAX_HANDSHAKE)

@@ -123,7 +123,8 @@ impl Files {
                 .iter()
                 .filter_map(|v| v.to_str().ok())
                 .flat_map(|v| v.split(','))
-                .any(|v| v.trim() == what)
+                // (Proxies that compress what passes mark its tag as weak.)
+                .any(|v| v.trim().trim_start_matches("W/") == what)
         };
         let brotli = file
             .brotli

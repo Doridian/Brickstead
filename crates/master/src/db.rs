@@ -19,6 +19,11 @@ pub const INVITE_SECS: u64 = 30 * 24 * 60 * 60;
 /// Most devices and passkeys an account has.
 pub const MAX_DEVICES: usize = 50;
 pub const MAX_PASSKEYS: usize = 20;
+/// Most sign-ins on the website an account has at once.
+const MAX_SESSIONS: usize = 50;
+/// How often it's noted that a device is in use, in seconds: only its day is
+/// ever shown, and each time is a write to the disk.
+const NOTED_EVERY: u64 = 60 * 60;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS users (
@@ -224,6 +229,13 @@ impl Db {
 
     pub fn rename(&mut self, user: &User, name: &str, now: u64) -> Result<()> {
         let tx = self.0.transaction()?;
+        // As it is by now, whatever was so when they asked: two requests at
+        // once are still two changes.
+        let user = tx.query_row(
+            "SELECT id, name, renamed FROM users WHERE id = ?1",
+            [&user.id],
+            user_of,
+        )?;
         // Its letters' case can be changed any time.
         if !user.name.eq_ignore_ascii_case(name) {
             if user.renamed != 0 && now < user.renamed + RENAME_SECS {
@@ -334,6 +346,13 @@ impl Db {
             "INSERT INTO sessions (token, user, expires) VALUES (?1, ?2, ?3)",
             params![hashed(&token), user, now + SESSION_SECS],
         )?;
+        // The oldest are signed out.
+        self.0.execute(
+            "DELETE FROM sessions WHERE user = ?1 AND rowid NOT IN
+                 (SELECT rowid FROM sessions WHERE user = ?1
+                  ORDER BY expires DESC, rowid DESC LIMIT ?2)",
+            params![user, MAX_SESSIONS],
+        )?;
         Ok(token)
     }
 
@@ -390,15 +409,26 @@ impl Db {
 
     /// Whose device `key` is, noting that it's in use.
     pub fn device_user(&self, key: &Key, now: u64) -> Result<Option<User>> {
-        self.0.execute(
-            "UPDATE devices SET used = ?2 WHERE key = ?1",
-            params![key, now],
-        )?;
         let mut q = self.0.prepare_cached(
-            "SELECT u.id, u.name, u.renamed FROM devices d JOIN users u ON u.id = d.user
+            "SELECT u.id, u.name, u.renamed, d.used FROM devices d JOIN users u ON u.id = d.user
              WHERE d.key = ?1",
         )?;
-        Ok(q.query_row([key], user_of).optional()?)
+        let found = q
+            .query_row([key], |r| Ok((user_of(r)?, r.get::<_, u64>(3)?)))
+            .optional()?;
+        let Some((user, used)) = found else {
+            return Ok(None);
+        };
+        // With no room on the disk they're still who they are.
+        if used.abs_diff(now) >= NOTED_EVERY
+            && let Err(err) = self.0.execute(
+                "UPDATE devices SET used = ?2 WHERE key = ?1",
+                params![key, now],
+            )
+        {
+            log::error!("noting that a device is in use: {err}");
+        }
+        Ok(Some(user))
     }
 
     pub fn remove_device(&self, key: &Key, user: Option<&PlayerId>) -> Result<()> {
@@ -448,9 +478,19 @@ mod tests {
             Err(Error::Refused(_))
         ));
         db.rename(&anna, "ANNA", 200).unwrap();
-        db.rename(&db_user(&db, "anna"), "Ann", 100 + RENAME_SECS)
-            .unwrap();
+        db.rename(&ann, "Ann", 100 + RENAME_SECS).unwrap();
         assert!(!db.name_free("Ann", u64::MAX >> 1).unwrap());
+    }
+
+    #[test]
+    fn two_requests_at_once_dont_change_a_name_twice() {
+        let mut db = Db::in_memory();
+        // Both saw her as she was.
+        let ann = db.add_user("Ann");
+        db.rename(&ann, "Anna", 100).unwrap();
+        let second = db.rename(&ann, "Annie", 100);
+        assert!(matches!(second, Err(Error::Refused(_))));
+        assert!(db.name_free("Annie", 100).unwrap());
     }
 
     #[test]
@@ -462,8 +502,33 @@ mod tests {
         assert!(!db.invited("junk", 100).unwrap());
     }
 
-    fn db_user(db: &Db, name: &str) -> User {
-        db.user_named(name).unwrap().unwrap()
+    #[test]
+    fn signing_in_over_and_over_keeps_the_newest() {
+        let db = Db::in_memory();
+        let (ann, bob) = (db.add_user("Ann"), db.add_user("Bob"));
+        let bobs = db.new_session(&bob.id, 0).unwrap();
+        let first = db.new_session(&ann.id, 1).unwrap();
+        for _ in 1..MAX_SESSIONS {
+            db.new_session(&ann.id, 1).unwrap();
+        }
+        assert!(db.session(&first, 2).unwrap().is_some());
+        let last = db.new_session(&ann.id, 1).unwrap();
+        assert!(db.session(&first, 2).unwrap().is_none());
+        assert!(db.session(&last, 2).unwrap().is_some());
+        assert!(db.session(&bobs, 2).unwrap().is_some(), "others stay");
+    }
+
+    #[test]
+    fn devices_are_known_with_no_room_on_the_disk() {
+        let mut db = Db::in_memory();
+        let ann = db.add_user("Ann");
+        db.add_device(&ann.id, &[5; 32], "desk", 1).unwrap();
+        db.0.pragma_update(None, "query_only", true).unwrap();
+        let found = db.device_user(&[5; 32], 1 + NOTED_EVERY).unwrap();
+        assert_eq!(found, Some(ann.clone()));
+        db.0.pragma_update(None, "query_only", false).unwrap();
+        db.device_user(&[5; 32], 1 + NOTED_EVERY).unwrap();
+        assert_eq!(db.devices(&ann.id).unwrap()[0].used, 1 + NOTED_EVERY);
     }
 
     #[test]

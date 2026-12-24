@@ -125,7 +125,8 @@ fn menus_go_where_their_buttons_say() {
     let master = "https://m.example";
     profile::with(|p| {
         p.set("Better", master).unwrap();
-        p.set_account(master, Some(member));
+        let asked = p.asking().unwrap();
+        assert!(p.set_account(&asked, Some(member)));
     });
     assert_eq!(click_on(&mut m, "Account"), None);
     m.draw(size, false);

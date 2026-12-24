@@ -2,7 +2,6 @@
 //! and those of the game and dedicated servers, signed with their keys
 //! (`superbrick_common::master`).
 
-use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -28,14 +27,13 @@ use crate::files::Files;
 use crate::limit::{Kind, Limiter};
 use crate::reports::{self, Refused};
 use crate::servers::Servers;
+use crate::waiting::Waiting;
 
 /// How long a passkey may take to be used, and a device to be let in.
 const CEREMONY_TIME: Duration = Duration::from_secs(5 * 60);
 const LINK_TIME: Duration = Duration::from_secs(10 * 60);
-/// Most of each going on at once.
-const PENDING: usize = 10_000;
 /// Most servers being checked at once.
-const CHECKS: usize = 32;
+const CHECKS: usize = 128;
 
 /// The codes that go with signing a device in: letters and digits that
 /// aren't mistaken for others, and spell nothing.
@@ -55,6 +53,8 @@ pub struct Settings {
     pub registration: bool,
     /// Where what players say is wrong is kept.
     pub reports: std::path::PathBuf,
+    /// How long a request may take; one with a picture six times that.
+    pub patience: Duration,
     /// The game, if it's served here too.
     pub game: Option<Files>,
 }
@@ -79,44 +79,6 @@ enum Ceremony {
         user: PlayerId,
         state: PasskeyRegistration,
     },
-}
-
-/// Things waited for, each for a while.
-struct Waiting<T> {
-    time: Duration,
-    all: HashMap<String, (Instant, T)>,
-}
-
-impl<T> Waiting<T> {
-    fn new(time: Duration) -> Self {
-        Self {
-            time,
-            all: HashMap::new(),
-        }
-    }
-
-    fn put(&mut self, key: String, value: T) -> Result<(), Oops> {
-        let time = self.time;
-        self.all.retain(|_, (at, _)| at.elapsed() < time);
-        if self.all.len() >= PENDING {
-            return Err(Oops(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "busy: try later".into(),
-            ));
-        }
-        self.all.insert(key, (Instant::now(), value));
-        Ok(())
-    }
-
-    fn get(&self, key: &str) -> Option<&T> {
-        let (at, value) = self.all.get(key)?;
-        (at.elapsed() < self.time).then_some(value)
-    }
-
-    fn take(&mut self, key: &str) -> Option<T> {
-        let (at, value) = self.all.remove(key)?;
-        (at.elapsed() < self.time).then_some(value)
-    }
 }
 
 /// A device that wants to be signed in.
@@ -201,7 +163,7 @@ impl App {
         }))
     }
 
-    fn db(&self) -> MutexGuard<'_, Db> {
+    pub fn db(&self) -> MutexGuard<'_, Db> {
         self.db.lock().expect("not poisoned")
     }
 
@@ -252,11 +214,11 @@ impl App {
         Ok(([(header::SET_COOKIE, cookie)], Json(())).into_response())
     }
 
-    fn start(&self, ceremony: Ceremony) -> Result<String, Oops> {
+    fn start(&self, ceremony: Ceremony) -> String {
         let id = auth::hex(&auth::random::<16>());
         let mut all = self.ceremonies.lock().expect("not poisoned");
-        all.put(id.clone(), ceremony)?;
-        Ok(id)
+        all.put(id.clone(), ceremony, Instant::now());
+        id
     }
 
     fn finish(&self, id: &str) -> Result<Ceremony, Oops> {
@@ -350,7 +312,16 @@ async fn guard(
             }
         }
         request.extensions_mut().insert(Asker(from));
-        next.run(request).await
+        // Nobody holds a connection by sending what they send ever so slowly.
+        let patience = match path.as_str() {
+            paths::REPORT | paths::SITE_REPORT => app.settings.patience * 6,
+            _ => app.settings.patience,
+        };
+        tokio::time::timeout(patience, next.run(request))
+            .await
+            .unwrap_or_else(|_| {
+                Oops(StatusCode::REQUEST_TIMEOUT, "that took too long".into()).into_response()
+            })
     };
     let headers = response.headers_mut();
     // The game's files have some of their own.
@@ -512,7 +483,7 @@ async fn register_start(
         name,
         invite,
         state,
-    })?;
+    });
     Ok(Json(Started { ceremony, options }))
 }
 
@@ -555,7 +526,7 @@ async fn login_start(
     let ceremony = app.start(Ceremony::Login {
         user: user.id,
         state,
-    })?;
+    });
     Ok(Json(Started { ceremony, options }))
 }
 
@@ -676,7 +647,7 @@ async fn passkey_start(
     let ceremony = app.start(Ceremony::Add {
         user: user.id,
         state,
-    })?;
+    });
     Ok(Json(Started { ceremony, options }))
 }
 
@@ -760,10 +731,13 @@ async fn link_approve(
     Path(code): Path<String>,
 ) -> Answer<()> {
     let user = app.user(&headers)?;
-    let wanted = app.links.lock().expect("not poisoned").take(&code);
-    let wanted = wanted.ok_or(bad(NO_LINK))?;
+    // Held throughout, so that one yes is all it takes; and it's only used up
+    // once that worked: with too many devices, one can be signed out first.
+    let mut links = app.links.lock().expect("not poisoned");
+    let wanted = links.get(&code).ok_or(bad(NO_LINK))?;
     app.db()
         .add_device(&user.id, &wanted.key, &wanted.label, master::now())?;
+    let wanted = links.take(&code).ok_or(bad(NO_LINK))?;
     log::info!("{} signed in {:?}", user.name, wanted.label);
     Ok(Json(()))
 }
@@ -791,14 +765,15 @@ async fn link_start(State(app): Shared, Json(signed): Json<Signed>) -> Answer<Li
     let mut four = || chars.by_ref().take(4).collect::<String>();
     let code = format!("{}-{}", four(), four());
     let mut links = app.links.lock().expect("not poisoned");
-    links.all.retain(|_, (_, w)| w.key != signed.key);
+    links.forget(|w| w.key == signed.key);
     links.put(
         code.clone(),
         Wanted {
             key: signed.key,
             label,
         },
-    )?;
+        Instant::now(),
+    );
     Ok(Json(Link {
         url: format!("{}{ACCOUNT_PAGE}#link={code}", app.settings.origin),
         code,
@@ -936,10 +911,17 @@ async fn heartbeat(
                     .own_servers
                     .iter()
                     .any(|s| s == check.address());
-            let result = check.run(private).await;
+            // (A task of its own, as it counts as going on until it's noted,
+            // whatever happens to it.)
+            let address = check.address().to_string();
+            let run = {
+                let check = check.clone();
+                async move { check.run(private).await }
+            };
+            let result = (tokio::spawn(run).await).unwrap_or_else(|_| Err("no answer".into()));
             match &result {
-                Ok(()) => log::info!("reached {}", check.address()),
-                Err(why) => log::info!("couldn't reach {}: {why}", check.address()),
+                Ok(()) => log::info!("reached {address}"),
+                Err(why) => log::info!("couldn't reach {address}: {why}"),
             }
             app.servers
                 .lock()

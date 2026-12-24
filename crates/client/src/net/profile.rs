@@ -23,6 +23,16 @@ struct Kept {
 pub struct Profile {
     pub identity: Identity,
     kept: Kept,
+    /// How many times we've signed out since the start.
+    outs: u32,
+}
+
+/// Which account was asked for: the master server's, and by [`Profile::outs`]
+/// since when.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Asking {
+    pub master: String,
+    outs: u32,
 }
 
 impl Profile {
@@ -30,6 +40,7 @@ impl Profile {
         let mut p = Self {
             identity: identity(),
             kept: crate::keep::read_json("profile.json").unwrap_or_default(),
+            outs: 0,
         };
         if !auth::valid_name(&p.kept.name) {
             let [a, b] = auth::random();
@@ -83,19 +94,49 @@ impl Profile {
         Ok(())
     }
 
-    /// We're signed in to `account` at the master server `master`, or no
-    /// longer to any. (Old news if we use another by now.)
-    pub fn set_account(&mut self, master: &str, account: Option<Account>) {
-        if self.master() == Some(master) && self.kept.account != account {
+    /// Who we're to ask for our account, for [`set_account`](Self::set_account)
+    /// with the answer.
+    pub fn asking(&self) -> Option<Asking> {
+        Some(Asking {
+            master: self.master()?.to_string(),
+            outs: self.outs,
+        })
+    }
+
+    /// We're signed in to `account`, or no longer to any, says the answer to
+    /// `asked`. Whether that still counts: it doesn't if we use another
+    /// master server by now, or have signed out meanwhile.
+    pub fn set_account(&mut self, asked: &Asking, account: Option<Account>) -> bool {
+        if self.asking().as_ref() != Some(asked) {
+            return false;
+        }
+        if self.kept.account != account {
             self.kept.account = account;
             self.save();
         }
+        true
+    }
+
+    /// Be signed in no longer.
+    pub fn sign_out(&mut self) {
+        self.outs += 1;
+        self.kept.account = None;
+        self.save();
     }
 
     /// The master server's word for our account, unless it has run out.
     pub fn certificate(&self) -> Option<Vec<u8>> {
         let a = self.account().filter(|a| a.expires > master::now())?;
         auth::unhex_all(&a.certificate)
+    }
+
+    /// Whether we have an account whose certificate has run out, or is about
+    /// to: without a new one we can't join with it.
+    #[cfg_attr(target_arch = "wasm32", expect(dead_code))]
+    pub fn has_run_out(&self) -> bool {
+        const SPARE: u64 = 10 * 60;
+        self.account()
+            .is_some_and(|a| a.expires < master::now() + SPARE)
     }
 
     /// Whether to get a new certificate: well before this one runs out.
@@ -159,6 +200,7 @@ mod tests {
         let mut p = Profile {
             identity: Identity::generate(),
             kept: Kept::default(),
+            outs: 0,
         };
         assert!(p.set("no spaces", "").is_err());
         assert!(p.set("Somebody", "http://m.example").is_err());
@@ -171,16 +213,47 @@ mod tests {
             certificate: "0a0b".into(),
             expires: master::now() + 60,
         };
-        p.set_account("https://other.example", Some(account.clone()));
+        let other = Asking {
+            master: "https://other.example".into(),
+            outs: 0,
+        };
+        assert!(!p.set_account(&other, Some(account.clone())));
         assert!(p.account().is_none());
         assert_eq!(p.name(), "Somebody");
-        p.set_account("https://m.example", Some(account));
+        let asked = p.asking().unwrap();
+        assert!(p.set_account(&asked, Some(account)));
         assert_eq!((p.name(), p.own_name()), ("Member", "Somebody"));
         assert_eq!(p.certificate(), Some(vec![10, 11]));
-        assert!(p.is_stale());
+        assert!(p.is_stale() && p.has_run_out());
         p.set("Someone", "https://m.example").unwrap();
         assert!(p.account().is_some());
         p.set("Someone", "https://n.example").unwrap();
         assert!(p.account().is_none());
+    }
+
+    #[test]
+    fn an_answer_on_its_way_doesnt_sign_us_in_again() {
+        let mut p = Profile {
+            identity: Identity::generate(),
+            kept: Kept::default(),
+            outs: 0,
+        };
+        p.set("Somebody", "https://m.example").unwrap();
+        let account = Account {
+            user: master::User {
+                id: String::new(),
+                name: "Member".into(),
+            },
+            certificate: String::new(),
+            expires: master::now() + 60,
+        };
+        let asked = p.asking().unwrap();
+        p.sign_out();
+        assert!(!p.set_account(&asked, Some(account.clone())));
+        assert!(p.account().is_none());
+        // Signing in again is another matter.
+        let asked = p.asking().unwrap();
+        assert!(p.set_account(&asked, Some(account)));
+        assert!(p.account().is_some());
     }
 }

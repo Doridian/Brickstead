@@ -8,9 +8,10 @@ use std::time::{Duration, Instant};
 
 use superbrick_common::auth::Key;
 use superbrick_common::master::{Heartbeat, LISTED_SECS, Listed, Listing, one_line};
-use superbrick_server::access::network_of;
 use superbrick_server::config::{DESCRIPTION_MAX, NAME_MAX};
 use superbrick_server::net::{self, Target};
+
+use crate::limit::{Network, networks_of};
 
 /// How long until a server is tried again: one that worked, and one that
 /// didn't.
@@ -20,6 +21,12 @@ const CHECK_TIME: Duration = Duration::from_secs(8);
 /// Most servers from one address, and in all.
 const FROM_ONE: usize = 20;
 const MOST: usize = 20_000;
+/// Most of one address's being tried at once: who has us try many that don't
+/// answer isn't to keep the others waiting.
+const TRIED_FROM_ONE: usize = 4;
+/// Most shown. (Games take an answer of 4 MB at most, and one with this many
+/// is under 2.)
+const SHOWN: usize = 1000;
 
 #[derive(Clone, Debug, PartialEq)]
 enum State {
@@ -40,7 +47,11 @@ struct Entry {
 }
 
 #[derive(Default)]
-pub struct Servers(HashMap<Key, Entry>);
+pub struct Servers {
+    all: HashMap<Key, Entry>,
+    /// How many are being tried for each network.
+    trying: HashMap<Network, usize>,
+}
 
 /// A server to try to reach.
 #[derive(Clone, Debug, PartialEq)]
@@ -48,12 +59,14 @@ pub struct Check {
     key: Key,
     address: String,
     cert: [u8; 32],
+    /// Who asked for it.
+    from: IpAddr,
 }
 
 impl Servers {
     fn forget_old(&mut self, now: Instant) {
         let keep = Duration::from_secs(LISTED_SECS);
-        self.0
+        self.all
             .retain(|_, e| now.saturating_duration_since(e.seen) < keep);
     }
 
@@ -68,12 +81,12 @@ impl Servers {
         now: Instant,
     ) -> Result<(Listing, Option<Check>), &'static str> {
         self.forget_old(now);
-        let old = self.0.get(&key);
+        let old = self.all.get(&key);
         if old.is_some_and(|e| signed < e.signed) {
             return Err("that's an old request");
         }
         if beat.leaving {
-            self.0.remove(&key);
+            self.all.remove(&key);
             return Ok((Listing::Gone, None));
         }
         let from = from.to_canonical();
@@ -82,9 +95,11 @@ impl Servers {
             None => SocketAddr::new(from, beat.port).to_string(),
         };
         if old.is_none() {
-            let network = network_of(from);
-            let theirs = |e: &&Entry| network_of(e.from) == network;
-            if self.0.len() >= MOST || self.0.values().filter(theirs).count() >= FROM_ONE {
+            let crowded = |(network, times): (Network, usize)| {
+                let theirs = |e: &&Entry| networks_of(e.from).any(|(n, _)| n == network);
+                self.all.values().filter(theirs).count() >= FROM_ONE * times
+            };
+            if self.all.len() >= MOST || networks_of(from).any(crowded) {
                 return Err("too many servers");
             }
         }
@@ -104,7 +119,7 @@ impl Servers {
             cert: beat.cert,
             protocol: beat.protocol,
         };
-        let entry = self.0.entry(key).or_insert_with(|| Entry {
+        let entry = self.all.entry(key).or_insert_with(|| Entry {
             listed: listed.clone(),
             from,
             seen: now,
@@ -125,12 +140,22 @@ impl Servers {
         let due = entry
             .tried
             .is_none_or(|t| now.saturating_duration_since(t) >= again);
-        let check = due.then(|| {
+        // (If not now, with its next heartbeat.)
+        let room = networks_of(from).all(|(network, times)| {
+            self.trying
+                .get(&network)
+                .is_none_or(|&n| n < TRIED_FROM_ONE * times)
+        });
+        let check = (due && room).then(|| {
             entry.tried = Some(now);
+            for (network, _) in networks_of(from) {
+                *self.trying.entry(network).or_default() += 1;
+            }
             Check {
                 key,
                 address: entry.listed.address.clone(),
                 cert: entry.listed.cert,
+                from,
             }
         });
         let address = entry.listed.address.clone();
@@ -145,9 +170,17 @@ impl Servers {
         Ok((listing, check))
     }
 
-    /// How `check` went.
+    /// How `check` went. Each has to be told, for others to be tried.
     pub fn checked(&mut self, check: &Check, result: Result<(), String>) {
-        if let Some(e) = self.0.get_mut(&check.key)
+        for (network, _) in networks_of(check.from) {
+            if let Some(n) = self.trying.get_mut(&network) {
+                *n -= 1;
+                if *n == 0 {
+                    self.trying.remove(&network);
+                }
+            }
+        }
+        if let Some(e) = self.all.get_mut(&check.key)
             && e.listed.address == check.address
         {
             e.state = match result {
@@ -161,7 +194,7 @@ impl Servers {
     pub fn list(&mut self, now: Instant) -> Vec<Listed> {
         self.forget_old(now);
         let mut list: Vec<Listed> = self
-            .0
+            .all
             .values()
             .filter(|e| e.state == State::Reached)
             .map(|e| e.listed.clone())
@@ -170,6 +203,7 @@ impl Servers {
             let by = |s: &Listed| (std::cmp::Reverse(s.players), s.name.to_lowercase(), s.key);
             by(a).cmp(&by(b))
         });
+        list.truncate(SHOWN);
         list
     }
 }
@@ -323,6 +357,66 @@ mod tests {
             Listing::Gone
         );
         assert!(s.beat([98; 32], FROM, 1, beat(None), now).is_ok());
+    }
+
+    #[test]
+    fn one_address_doesnt_keep_the_others_from_being_tried() {
+        let (mut s, now) = (Servers::default(), Instant::now());
+        // Elsewhere each time, so it's to be tried anew, and none answer.
+        let checks: Vec<Check> = (0..100)
+            .filter_map(|n| {
+                let at = format!("8.8.4.4:{}", n + 1);
+                s.beat([1; 32], FROM, 1, beat(Some(&at)), now).unwrap().1
+            })
+            .collect();
+        assert_eq!(checks.len(), TRIED_FROM_ONE);
+        let other = "9.9.9.9".parse().unwrap();
+        assert!(
+            s.beat([2; 32], other, 1, beat(None), now)
+                .unwrap()
+                .1
+                .is_some()
+        );
+        // Its turn comes once those are done.
+        for c in &checks {
+            s.checked(c, Err("no answer".into()));
+        }
+        assert!(
+            s.beat([1; 32], FROM, 1, beat(None), now)
+                .unwrap()
+                .1
+                .is_some()
+        );
+        assert_eq!(s.trying.len(), 2);
+    }
+
+    #[test]
+    fn a_line_with_many_networks_doesnt_fill_the_list() {
+        let (mut s, now) = (Servers::default(), Instant::now());
+        let listed = (0..1000u16).filter(|&n| {
+            let mut key = [0; 32];
+            key[..2].copy_from_slice(&n.to_le_bytes());
+            let from = IpAddr::from([0x2a01, 0x4f8, 1, n, 0, 0, 0, 1]);
+            s.beat(key, from, 1, beat(None), now).is_ok()
+        });
+        assert_eq!(listed.count(), 8 * FROM_ONE);
+    }
+
+    #[test]
+    fn the_list_never_gets_too_long_for_games() {
+        let (mut s, now) = (Servers::default(), Instant::now());
+        let mut long = beat(Some(&"a".repeat(253)));
+        long.name = "\u{10ffff}".repeat(100);
+        (long.description, long.rules) = (long.name.repeat(9), long.name.repeat(9));
+        for n in 0..5000u32 {
+            let mut key = [0; 32];
+            key[..4].copy_from_slice(&n.to_le_bytes());
+            let from = IpAddr::from((n + (8 << 24)).to_be_bytes());
+            let check = s.beat(key, from, 1, long.clone(), now).unwrap().1.unwrap();
+            s.checked(&check, Ok(()));
+        }
+        let list = serde_json::to_string(&s.list(now)).unwrap();
+        assert!(list.len() < 2 << 20, "{}", list.len());
     }
 
     #[test]

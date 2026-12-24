@@ -6,11 +6,11 @@
 use std::sync::{Arc, Mutex};
 
 use serde::de::DeserializeOwned;
-use superbrick_common::auth::{CertHash, Key};
+use superbrick_common::auth::{AuthError, CertHash, Key};
 use superbrick_common::master::{Account, Link, LinkStart, Listed, Report, Signed, paths};
 use web_time::{Duration, Instant};
 
-use crate::net::profile;
+use crate::net::profile::{self, Asking};
 
 /// How often the public list is asked for again, servers how they are, and
 /// the master server whether we've been let in.
@@ -18,11 +18,15 @@ const LIST_EVERY: Duration = Duration::from_secs(30);
 #[cfg(not(target_arch = "wasm32"))]
 const PROBE_EVERY: Duration = Duration::from_secs(10);
 const LINK_EVERY: Duration = Duration::from_secs(3);
+/// For how long the public list we have does when there's no new one.
+const LIST_LASTS: Duration = Duration::from_secs(5 * 60);
 
 /// Something asked for: when last, and the last answer.
 struct Asked<T> {
     at: Option<Instant>,
     answer: Option<Result<T, String>>,
+    /// When there was last one that isn't an error.
+    good: Option<Instant>,
 }
 
 impl<T> Default for Asked<T> {
@@ -30,6 +34,7 @@ impl<T> Default for Asked<T> {
         Self {
             at: None,
             answer: None,
+            good: None,
         }
     }
 }
@@ -43,6 +48,17 @@ impl<T> Asked<T> {
             self.at = Some(Instant::now());
         }
         due
+    }
+
+    /// Take an answer. An error doesn't take the place of a good one from
+    /// less than `lasts` ago.
+    fn hear(&mut self, answer: Result<T, String>, lasts: Duration) {
+        if answer.is_ok() {
+            self.good = Some(Instant::now());
+        } else if self.good.is_some_and(|t| t.elapsed() < lasts) {
+            return;
+        }
+        self.answer = Some(answer);
     }
 }
 
@@ -93,6 +109,8 @@ pub struct Near {
 pub struct Online {
     public: Shared<Asked<Vec<Listed>>>,
     sign_in: Shared<SignIn>,
+    /// Since when it has waited for a yes.
+    waiting: Option<Instant>,
     /// When we last asked whether we're let in.
     asked: Option<Instant>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -152,7 +170,8 @@ impl Online {
         }
         let shared = self.public.clone();
         get(master, paths::SERVERS, move |answer| {
-            shared.lock().expect("not poisoned").answer = Some(answer);
+            let mut public = shared.lock().expect("not poisoned");
+            public.hear(answer, LIST_LASTS);
         });
     }
 
@@ -185,7 +204,7 @@ impl Online {
         let Some(master) = profile::with(|p| p.master().map(str::to_string)) else {
             return;
         };
-        self.asked = None;
+        (self.asked, self.waiting) = (None, None);
         if on_site(&master) {
             *self.sign_in.lock().expect("not poisoned") = SignIn::OnSite;
             return;
@@ -218,7 +237,14 @@ impl Online {
 
     /// How signing in goes, asking whether it's done.
     pub fn signing_in(&mut self) -> SignIn {
-        let now = self.sign_in.lock().expect("not poisoned").clone();
+        let mut now = self.sign_in.lock().expect("not poisoned").clone();
+        if let SignIn::Waiting(link) = &now {
+            let since = self.waiting.get_or_insert_with(Instant::now);
+            if has_run_out(link, since.elapsed()) {
+                now = SignIn::Failed("the code has run out: start again".into());
+                *self.sign_in.lock().expect("not poisoned") = now.clone();
+            }
+        }
         let waiting = |s: &SignIn| matches!(s, SignIn::Waiting(_) | SignIn::OnSite);
         if waiting(&now) && self.asked.is_none_or(|t| t.elapsed() >= LINK_EVERY) {
             self.asked = Some(Instant::now());
@@ -241,9 +267,8 @@ impl Online {
     /// Sign this game out, here and at the master server.
     pub fn sign_out(&mut self) {
         let Some(master) = profile::with(|p| {
-            let master = p.master().map(str::to_string)?;
-            p.set_account(&master, None);
-            Some(master)
+            p.sign_out();
+            p.master().map(str::to_string)
         }) else {
             return;
         };
@@ -299,6 +324,23 @@ pub fn account_due() -> bool {
     profile::with(|p| p.is_stale() || p.master().is_some_and(on_site))
 }
 
+/// Whether nobody can say yes to `link` any more, `waited` after we got it.
+/// (Not to the second: the answer to a late yes takes a moment.)
+fn has_run_out(link: &Link, waited: Duration) -> bool {
+    waited.saturating_sub(LINK_EVERY * 2).as_secs() >= link.expires_in
+}
+
+/// What to say when `err` kept us from joining, if we couldn't get a new
+/// certificate for our account before because of `renewing`.
+pub fn why_not(err: &AuthError, renewing: Option<&str>) -> String {
+    match renewing {
+        Some(why) if matches!(err, AuthError::NeedsAccount | AuthError::Expired) => {
+            format!("your sign-in has run out, and there's no new one: {why}")
+        }
+        _ => err.to_string(),
+    }
+}
+
 /// What to call this computer on the website.
 fn device_name() -> String {
     #[cfg(not(target_arch = "wasm32"))]
@@ -318,7 +360,7 @@ fn device_name() -> String {
 /// A new certificate for our account, kept in the profile: whether we're
 /// signed in to one.
 #[cfg(not(target_arch = "wasm32"))]
-fn fetch_account(done: impl FnOnce(Result<bool, String>) + Send + 'static) {
+pub fn fetch_account(done: impl FnOnce(Result<bool, String>) + Send + 'static) {
     std::thread::spawn(move || done(fetch_account_now()));
 }
 
@@ -327,41 +369,41 @@ fn fetch_account(done: impl FnOnce(Result<bool, String>) + 'static) {
     wasm_bindgen_futures::spawn_local(async move { done(fetch_account_now().await) });
 }
 
-fn account_request() -> Option<(String, &'static str, Signed)> {
+fn account_request() -> Option<(Asking, &'static str, Signed)> {
     profile::with(|p| {
-        let master = p.master()?.to_string();
-        let path = if on_site(&master) {
+        let asking = p.asking()?;
+        let path = if on_site(&asking.master) {
             paths::SITE_ACCOUNT
         } else {
             paths::ACCOUNT
         };
-        let signed = Signed::new(&p.identity, &master, path, &());
-        Some((master, path, signed))
+        let signed = Signed::new(&p.identity, &asking.master, path, &());
+        Some((asking, path, signed))
     })
 }
 
-fn took_account(master: &str, account: Option<Account>) -> bool {
+fn took_account(asked: &Asking, account: Option<Account>) -> bool {
     let there = account.is_some();
-    profile::with(|p| p.set_account(master, account));
-    there
+    profile::with(|p| p.set_account(asked, account)) && there
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn fetch_account_now() -> Result<bool, String> {
-    let (master, path, signed) = account_request().ok_or("no master server is set")?;
-    let account = superbrick_server::http::post(&master, path, &signed)?;
-    Ok(took_account(&master, account))
+    let (asking, path, signed) = account_request().ok_or("no master server is set")?;
+    let account = superbrick_server::http::post(&asking.master, path, &signed)?;
+    Ok(took_account(&asking, account))
 }
 
 #[cfg(target_arch = "wasm32")]
 pub async fn fetch_account_now() -> Result<bool, String> {
-    let (master, path, signed) = account_request().ok_or("no master server is set")?;
+    let (asking, path, signed) = account_request().ok_or("no master server is set")?;
+    let master = &asking.master;
     let account = if path == paths::SITE_ACCOUNT {
-        web::site_post(&master, path, &signed).await?
+        web::site_post(master, path, &signed).await?
     } else {
-        web::post(&master, path, &signed).await?
+        web::post(master, path, &signed).await?
     };
-    Ok(took_account(&master, account))
+    Ok(took_account(&asking, account))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -632,4 +674,54 @@ pub fn whereabouts(
     }
     let l = public.iter().find(|l| l.key == *key)?;
     Some((l.address.clone(), Some(l.cert)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn link(expires_in: u64) -> Link {
+        Link {
+            code: "BCDF-GHJK".into(),
+            url: "https://m.example/account#link=BCDF-GHJK".into(),
+            expires_in,
+        }
+    }
+
+    #[test]
+    fn a_code_that_has_run_out_isnt_waited_for() {
+        let mut online = Online::default();
+        *online.sign_in.lock().unwrap() = SignIn::Waiting(link(600));
+        assert_eq!(online.signing_in(), SignIn::Waiting(link(600)));
+        online.waiting = Instant::now().checked_sub(Duration::from_secs(607));
+        assert!(matches!(online.signing_in(), SignIn::Failed(_)));
+        assert!(matches!(online.signing_in(), SignIn::Failed(_)));
+        // Whatever the master server says.
+        assert!(!has_run_out(&link(u64::MAX), Duration::MAX));
+    }
+
+    #[test]
+    fn the_public_list_stays_when_the_master_server_is_away_for_a_moment() {
+        let mut public = Asked::<u8>::default();
+        let away = || Err("can't reach the master server".to_string());
+        public.hear(away(), LIST_LASTS);
+        assert_eq!(public.answer, Some(away()));
+        public.hear(Ok(1), LIST_LASTS);
+        public.hear(away(), LIST_LASTS);
+        assert_eq!(public.answer, Some(Ok(1)));
+        public.hear(away(), Duration::ZERO);
+        assert_eq!(public.answer, Some(away()));
+    }
+
+    #[test]
+    fn who_is_signed_in_isnt_told_to_sign_in_when_the_master_server_is_away() {
+        let away = Some("can't reach the master server");
+        let said = why_not(&AuthError::NeedsAccount, away);
+        assert!(said.contains("can't reach the master server"), "{said}");
+        assert!(!said.contains("Account menu"));
+        let other = AuthError::BadServer;
+        assert_eq!(why_not(&other, away), other.to_string());
+        let needs = AuthError::NeedsAccount;
+        assert_eq!(why_not(&needs, None), needs.to_string());
+    }
 }

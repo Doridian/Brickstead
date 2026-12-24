@@ -139,12 +139,13 @@ impl Identity {
 
     /// The identity kept in `path`, made the first time. Only its owner
     /// can read the file. One that's there but can't be read is an error:
-    /// a new one in its place would lose who this is.
+    /// a new one in its place would lose who this is. (An empty one is only
+    /// what's left of making it with no room on the disk.)
     #[cfg(not(target_arch = "wasm32"))]
     pub fn load_or_create(path: &std::path::Path) -> std::io::Result<Self> {
         use std::io::{Error, ErrorKind, Write};
         match std::fs::read_to_string(path) {
-            Ok(text) => {
+            Ok(text) if !text.is_empty() => {
                 return unhex(text.trim())
                     .map(|s| Self::from_secret(&s))
                     .ok_or_else(|| {
@@ -154,6 +155,7 @@ impl Identity {
                         )
                     });
             }
+            Ok(_) => {}
             Err(err) if err.kind() == ErrorKind::NotFound => {}
             Err(err) => return Err(err),
         }
@@ -162,15 +164,19 @@ impl Identity {
             std::fs::create_dir_all(dir)?;
         }
         let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
+        options.write(true).create(true).truncate(true);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
-        let mut file = options.open(path)?;
+        // Written beside, then moved there: it's never half a key.
+        let mut beside = path.as_os_str().to_owned();
+        beside.push(".new");
+        let mut file = options.open(&beside)?;
         file.write_all(format!("{}\n", hex(&new.secret())).as_bytes())?;
         file.sync_all()?;
+        std::fs::rename(&beside, path)?;
         Ok(new)
     }
 }
@@ -742,6 +748,12 @@ mod tests {
         // A damaged one isn't replaced.
         std::fs::write(&path, "junk").unwrap();
         assert!(Identity::load_or_create(&path).is_err());
+        // One there was no room to write held nobody.
+        std::fs::write(&path, "").unwrap();
+        let anew = Identity::load_or_create(&path).unwrap();
+        let read = Identity::load_or_create(&path).unwrap();
+        assert_eq!(anew.public(), read.public());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

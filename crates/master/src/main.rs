@@ -37,6 +37,8 @@
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context, bail};
 use superbrick_common::auth::Identity;
@@ -50,6 +52,7 @@ mod reports;
 mod servers;
 #[cfg(test)]
 mod tests;
+mod waiting;
 
 use app::{App, Settings};
 use db::Db;
@@ -109,6 +112,7 @@ fn args() -> anyhow::Result<Args> {
             own_servers,
             registration,
             reports,
+            patience: Duration::from_secs(30),
             game: (game.as_deref())
                 .map(|dir| Files::load(dir, cdn.as_deref()))
                 .transpose()?,
@@ -149,13 +153,35 @@ async fn main() -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(listen)
         .await
         .with_context(|| format!("listening on {listen}"))?;
-    axum::serve(
-        listener,
-        app::router(app).into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown(stopped())
-    .await?;
+    serve(listener, app, stopped(), GRACE).await?;
     Ok(())
+}
+
+/// How long requests going on have to finish once we're to stop.
+const GRACE: Duration = Duration::from_secs(10);
+
+/// Answer requests until `stopped`, and then for `grace` at most: whoever
+/// holds a connection open doesn't hold up a restart.
+async fn serve(
+    listener: tokio::net::TcpListener,
+    app: Arc<App>,
+    stopped: impl Future<Output = ()> + Send + 'static,
+    grace: Duration,
+) -> std::io::Result<()> {
+    let service = app::router(app).into_make_service_with_connect_info::<SocketAddr>();
+    let (stop, stopping) = tokio::sync::oneshot::channel();
+    let serving = axum::serve(listener, service).with_graceful_shutdown(async move {
+        stopped.await;
+        let _ = stop.send(());
+    });
+    let late = async {
+        let _ = stopping.await;
+        tokio::time::sleep(grace).await;
+    };
+    tokio::select! {
+        ended = serving.into_future() => ended,
+        () = late => Ok(()),
+    }
 }
 
 async fn stopped() {

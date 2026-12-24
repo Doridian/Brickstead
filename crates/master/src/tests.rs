@@ -17,7 +17,7 @@ use webauthn_authenticator_rs::softpasskey::SoftPasskey;
 use webauthn_rs::prelude::Url;
 
 use crate::app::{App, Settings, router};
-use crate::db::Db;
+use crate::db::{Db, MAX_DEVICES};
 use crate::files::Files;
 
 struct Site {
@@ -25,6 +25,24 @@ struct Site {
     identity: Identity,
     rt: tokio::runtime::Runtime,
     reports: std::path::PathBuf,
+    app: Arc<App>,
+}
+
+impl Site {
+    /// Have `name` signed in on as many devices as go.
+    fn fill_devices(&self, name: &str) {
+        let mut db = self.app.db();
+        let user = db.user_named(name).unwrap().unwrap();
+        for n in 0..MAX_DEVICES as u8 {
+            db.add_device(&user.id, &[n; 32], "old", 1).unwrap();
+        }
+    }
+
+    /// A door of its own to the same site.
+    fn another(&self) -> (tokio::net::TcpListener, Arc<App>) {
+        let bound = tokio::net::TcpListener::bind("127.0.0.1:0");
+        (self.rt.block_on(bound).unwrap(), self.app.clone())
+    }
 }
 
 impl Drop for Site {
@@ -38,6 +56,11 @@ fn site() -> Site {
 }
 
 fn site_with(registration: bool, game: Option<Files>, db: Db) -> Site {
+    site_that(db, |s| (s.registration, s.game) = (registration, game))
+}
+
+/// One set up as `change` says.
+fn site_that(db: Db, change: impl FnOnce(&mut Settings)) -> Site {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let listener = rt
         .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
@@ -48,23 +71,26 @@ fn site_with(registration: bool, game: Option<Files>, db: Db) -> Site {
         "superbrick-reports-{}",
         auth::hex(&identity.public()[..8])
     ));
-    let settings = Settings {
+    let mut settings = Settings {
         origin: url.clone(),
         behind_proxy: false,
         private_servers: true,
         own_servers: Vec::new(),
-        registration,
+        registration: true,
         reports: reports.clone(),
-        game,
+        patience: Duration::from_secs(30),
+        game: None,
     };
+    change(&mut settings);
     let app = App::new(settings, identity.clone(), db).unwrap();
-    let service = router(app).into_make_service_with_connect_info::<SocketAddr>();
+    let service = router(app.clone()).into_make_service_with_connect_info::<SocketAddr>();
     rt.spawn(async move { axum::serve(listener, service).await });
     Site {
         url,
         identity,
         rt,
         reports,
+        app,
     }
 }
 
@@ -300,7 +326,10 @@ fn the_game_is_served_with_what_its_threads_need() {
     let (_, small, _, small_tag, _) = get("/pkg/a.wasm", ("accept-encoding", "gzip, br"));
     assert_eq!(small, "small");
     assert_ne!(tag, small_tag);
-    assert_eq!(get("/pkg/a.wasm", ("if-none-match", &tag.unwrap())).0, 304);
+    let tag = tag.unwrap();
+    assert_eq!(get("/pkg/a.wasm", ("if-none-match", &tag)).0, 304);
+    let weak = format!("W/{tag}");
+    assert_eq!(get("/pkg/a.wasm", ("if-none-match", &weak)).0, 304);
     assert_eq!(get("/pkg/../index.html", any).0, 404);
     assert_eq!(get("/nothing", any).0, 404);
     let (_, page, kind, ..) = get("/play", any);
@@ -375,7 +404,7 @@ fn games_are_let_in_by_their_players() {
         "once"
     );
 
-    // The game has the account now, and can show servers so.
+    // The game has the account, and can show servers so.
     let a = account().unwrap();
     assert_eq!(a.user.name, "Ann");
     let info: Info = http::info(&site.url).unwrap();
@@ -395,6 +424,69 @@ fn games_are_let_in_by_their_players() {
 
     http::post::<()>(&site.url, paths::UNLINK, &ask(paths::UNLINK)).unwrap();
     assert_eq!(account(), None);
+}
+
+#[test]
+fn a_code_still_works_after_making_room_for_the_device() {
+    let site = site();
+    let mut ann = Visitor::new(&site);
+    ann.register("Ann").unwrap();
+    let link = |game: &Identity| {
+        let device = "desk".into();
+        let start = Signed::new(game, &site.url, paths::LINK, &LinkStart { device });
+        http::post::<Link>(&site.url, paths::LINK, &start).unwrap()
+    };
+    let approve = |link: &Link| format!("/api/me/link/{}/approve", link.code);
+    site.fill_devices("Ann");
+    let one_more = link(&Identity::generate());
+    let full = ann.post::<()>(&approve(&one_more), json!({}));
+    assert!(full.unwrap_err().contains("too many devices"));
+    let me: Value = ann.get("/api/me").unwrap();
+    let out = json!({"id": me["devices"][0]["id"]});
+    ann.post::<()>("/api/me/device/remove", out).unwrap();
+    ann.post::<()>(&approve(&one_more), json!({})).unwrap();
+}
+
+/// Bytes sent to the site by hand, and what it says until it hangs up.
+fn by_hand(site: &Site, bytes: &str) -> String {
+    use std::io::{Read, Write};
+    let at = site.url.trim_start_matches("http://");
+    let mut s = std::net::TcpStream::connect(at).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    s.write_all(bytes.as_bytes()).unwrap();
+    let mut said = [0; 4096];
+    let n = s.read(&mut said).expect("an answer");
+    String::from_utf8_lossy(&said[..n]).into_owned()
+}
+
+/// A request that says it's longer than what comes.
+const UNFINISHED: &str = "POST /api/account HTTP/1.1\r\nhost: a\r\n\
+    content-type: application/json\r\ncontent-length: 100\r\n\r\n{";
+
+#[test]
+fn a_request_that_never_ends_isnt_waited_for() {
+    let site = site_that(Db::in_memory(), |s| s.patience = Duration::from_millis(200));
+    assert!(by_hand(&site, UNFINISHED).starts_with("HTTP/1.1 408"));
+}
+
+#[test]
+fn a_connection_held_open_doesnt_hold_up_a_restart() {
+    use std::io::Write;
+    let site = site();
+    let (listener, app) = site.another();
+    let at = listener.local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let grace = Duration::from_millis(200);
+    let stopped = async { drop(stopped.await) };
+    let serving = site.rt.spawn(crate::serve(listener, app, stopped, grace));
+    let mut held = std::net::TcpStream::connect(at).unwrap();
+    held.write_all(UNFINISHED.as_bytes()).unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    stop.send(()).unwrap();
+    let ended = site
+        .rt
+        .block_on(async { tokio::time::timeout(Duration::from_secs(5), serving).await });
+    ended.expect("in time").unwrap().unwrap();
 }
 
 /// Only from who's signed in, and only what a report is.

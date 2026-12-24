@@ -324,10 +324,22 @@ pub fn clean_url(url: &str) -> Result<String, String> {
     }
 }
 
+/// Whether `c` shows as nothing itself but may change how what's round it
+/// reads: turns it about, breaks the line, or tells apart two names that look
+/// the same.
+pub fn is_unseen(c: char) -> bool {
+    matches!(c,
+        '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{feff}'
+        | '\u{200b}'..='\u{200f}'
+        | '\u{2028}'..='\u{202e}'
+        | '\u{2060}'..='\u{206f}'
+        | '\u{e0000}'..='\u{e007f}')
+}
+
 /// `text` fit to show in a list: on one line, `max` characters at most.
 pub fn one_line(text: &str, max: usize) -> String {
     text.chars()
-        .filter(|c| !c.is_control())
+        .filter(|&c| !c.is_control() && !is_unseen(c))
         .take(max)
         .collect::<String>()
         .trim()
@@ -362,6 +374,13 @@ mod tests {
             late.open::<LinkStart>("https://a.example", paths::LINK)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn what_cant_be_seen_isnt_in_a_name() {
+        assert_eq!(one_line("a\u{202e}b\u{2028}c\u{200b}\n", 9), "abc");
+        assert_eq!(one_line(" \u{200b}\u{2060} ", 9), "");
+        assert_eq!(one_line("Bäckerei 🧱", 9), "Bäckerei");
     }
 
     #[test]
