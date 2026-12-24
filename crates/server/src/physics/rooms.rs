@@ -18,7 +18,7 @@ const SPARE: f64 = 30.0;
 const FOR: f64 = 0.25;
 /// The furthest it's given room to go (units): something flung off beyond all
 /// measure mustn't have half the world loaded.
-const FURTHEST: f64 = 3000.0;
+pub const FURTHEST: f64 = 3000.0;
 /// How far apart (units) bodies' rooms have to be before they're parted, so
 /// they aren't joined again at once.
 const PARTED: i64 = 40;

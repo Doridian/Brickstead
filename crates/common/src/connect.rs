@@ -78,8 +78,22 @@ pub fn connected(reg: &ShapeRegistry, world: &World, brick: &Brick) -> Vec<Brick
         if other == *brick {
             return;
         }
+        // (Most of what's near lies beside it: none of its connectors is
+        // where any of theirs could be, no further than a unit out.)
+        let Some(shape) = reg.get(other.kind.shape) else {
+            return;
+        };
+        let reach = shape.placed_bounds(other.orient).to_world(other.pos);
+        let near = |c: &WorldConnector| {
+            c.pos.cmpge(reach.min - I64Vec3::ONE).all()
+                && c.pos.cmple(reach.max + I64Vec3::ONE).all()
+        };
+        let Some(first) = mine.iter().position(near) else {
+            return;
+        };
         let theirs = connectors(reg, &other);
-        if let Some(k) = (mine.iter()).position(|c| theirs.iter().any(|o| o.mates(c))) {
+        let mut mine = mine.iter().enumerate().skip(first).filter(|(_, c)| near(c));
+        if let Some((k, _)) = mine.find(|(_, c)| theirs.iter().any(|o| o.mates(c))) {
             out.push((k, other));
         }
     });
@@ -90,23 +104,43 @@ pub fn connected(reg: &ShapeRegistry, world: &World, brick: &Brick) -> Vec<Brick
 /// Which of `bricks` (by their number, the lower first) are joined, and how
 /// many studs hold them together. An axle holds as well as [`AXLE`] studs.
 pub fn joints(reg: &ShapeRegistry, bricks: &[Brick]) -> Vec<(usize, usize, u32)> {
-    let mut at: Map<I64Vec3, Vec<(usize, WorldConnector)>> = Map::default();
-    let mut held: Map<(usize, usize), u32> = Map::default();
+    // Every connector, and with each the last before it in the same place.
+    let mut all: Vec<(usize, WorldConnector, Option<u32>)> = Vec::new();
+    let mut last: Map<I64Vec3, u32> = Map::default();
+    // (One for each pair of connectors, those of the same bricks mostly one
+    // after the other: added up as they come, and the rest at the end.)
+    let mut held: Vec<(usize, usize, u32)> = Vec::new();
     for (i, b) in bricks.iter().enumerate() {
         for c in connectors(reg, b) {
-            let there = at.entry(c.pos).or_default();
-            for (k, o) in there.iter() {
-                if *k != i && o.mates(&c) {
-                    let axle = c.kind == ConnectorKind::Axle;
-                    *held.entry((*k, i)).or_default() += if axle { AXLE } else { 1 };
+            let before = last.insert(c.pos, all.len() as u32);
+            let mut next = before;
+            while let Some((k, o, on)) = next.map(|n| all[n as usize]) {
+                next = on;
+                if k == i || !o.mates(&c) {
+                    continue;
+                }
+                let studs = if c.kind == ConnectorKind::Axle {
+                    AXLE
+                } else {
+                    1
+                };
+                match held.last_mut() {
+                    Some(h) if (h.0, h.1) == (k, i) => h.2 += studs,
+                    _ => held.push((k, i, studs)),
                 }
             }
-            there.push((i, c));
+            all.push((i, c, before));
         }
     }
-    let mut out: Vec<_> = held.into_iter().map(|((a, b), n)| (a, b, n)).collect();
-    out.sort_unstable();
-    out
+    held.sort_unstable();
+    held.dedup_by(|b, a| {
+        let same = (a.0, a.1) == (b.0, b.1);
+        if same {
+            a.2 += b.2;
+        }
+        same
+    });
+    held
 }
 
 /// How many studs an axle in its hole holds as well as.
@@ -157,42 +191,101 @@ pub fn unsupported_with(
     mut connected: impl FnMut(&Brick) -> Vec<Brick>,
     neighbours: &[Brick],
 ) -> Vec<Vec<Brick>> {
-    let mut held: Set<BrickKey> = Set::default();
-    let mut falling: Vec<Vec<Brick>> = Vec::new();
-    let mut seen_falling: Set<BrickKey> = Set::default();
-    for start in neighbours {
-        let k = start.key();
-        if held.contains(&k) || seen_falling.contains(&k) {
-            continue;
-        }
-        let mut visited: Vec<Brick> = vec![*start];
-        let mut keys: Set<BrickKey> = Set::from_iter([k]);
-        let mut queue = VecDeque::from([*start]);
-        let mut anchored = false;
-        while let Some(b) = queue.pop_front() {
-            if b.flags.anchors() || held.contains(&b.key()) {
-                anchored = true;
-                break;
-            }
-            if visited.len() > SEARCH_LIMIT {
-                anchored = true;
-                break;
-            }
-            for n in connected(&b) {
-                if keys.insert(n.key()) {
-                    visited.push(n);
-                    queue.push_back(n);
-                }
-            }
-        }
-        if anchored {
-            held.extend(keys);
-        } else {
-            seen_falling.extend(keys);
-            falling.push(visited);
-        }
+    let mut search = Search::new(neighbours.to_vec());
+    let mut falling = Vec::new();
+    while let Found::Falls(bricks) = search.go_on(&mut { usize::MAX }, &mut connected) {
+        falling.push(bricks);
     }
     falling
+}
+
+/// A support search that can be stopped and gone on with, as long as nothing
+/// it has come to changes.
+pub struct Search {
+    /// Where it's still to start from, the next last.
+    starts: Vec<Brick>,
+    held: Set<BrickKey>,
+    falling: Set<BrickKey>,
+    /// What hangs together with where it started last, as far as it's got.
+    visited: Vec<Brick>,
+    keys: Set<BrickKey>,
+    queue: VecDeque<Brick>,
+}
+
+/// What a [`Search`] came to.
+pub enum Found {
+    /// All these hang together, and on nothing.
+    Falls(Vec<Brick>),
+    /// It's to go on another time.
+    More,
+    /// There's no more to find.
+    Done,
+}
+
+impl Search {
+    pub fn new(mut neighbours: Vec<Brick>) -> Self {
+        neighbours.reverse();
+        Self {
+            starts: neighbours,
+            held: Set::default(),
+            falling: Set::default(),
+            visited: Vec::new(),
+            keys: Set::default(),
+            queue: VecDeque::new(),
+        }
+    }
+
+    /// Go on till something's found to fall, or till `left` bricks have been
+    /// asked what they're connected to.
+    pub fn go_on(
+        &mut self,
+        left: &mut usize,
+        mut connected: impl FnMut(&Brick) -> Vec<Brick>,
+    ) -> Found {
+        loop {
+            if self.queue.is_empty() {
+                let Some(start) = self.starts.pop() else {
+                    return Found::Done;
+                };
+                let k = start.key();
+                if self.held.contains(&k) || self.falling.contains(&k) {
+                    continue;
+                }
+                self.visited = vec![start];
+                self.keys = Set::from_iter([k]);
+                self.queue.push_back(start);
+            }
+            let mut anchored = false;
+            while let Some(&b) = self.queue.front() {
+                if b.flags.anchors()
+                    || self.held.contains(&b.key())
+                    || self.visited.len() > SEARCH_LIMIT
+                {
+                    anchored = true;
+                    break;
+                }
+                if *left == 0 {
+                    return Found::More;
+                }
+                *left -= 1;
+                self.queue.pop_front();
+                for n in connected(&b) {
+                    if self.keys.insert(n.key()) {
+                        self.visited.push(n);
+                        self.queue.push_back(n);
+                    }
+                }
+            }
+            self.queue.clear();
+            let keys = std::mem::take(&mut self.keys);
+            if anchored {
+                self.held.extend(keys);
+            } else {
+                self.falling.extend(keys);
+                return Found::Falls(std::mem::take(&mut self.visited));
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -249,6 +342,40 @@ mod tests {
             joints(&reg, &[base, row, full, apart]),
             vec![(0, 1, 2), (0, 2, 8)]
         );
+    }
+
+    /// A tower is found to hang on nothing just the same a few bricks at a
+    /// time, and what stands beside it to be held.
+    #[test]
+    fn a_search_that_is_stopped_goes_on_where_it_was() {
+        let reg = ShapeRegistry::builtin();
+        let mut world = World::new();
+        let ground = brick(&reg, "brick_4x8", [0, 0, 0], true);
+        world.place(&reg, ground).unwrap();
+        let tower = |x: i64, from: i64| (from..40).map(move |k| [x, 12 + 12 * k, 0]);
+        // (One hangs in the air.)
+        let (hangs, stands): (Vec<_>, Vec<_>) = (tower(0, 1).collect(), tower(20, 0).collect());
+        for &at in hangs.iter().chain(&stands) {
+            world
+                .place(&reg, brick(&reg, "brick_2x2", at, false))
+                .unwrap();
+        }
+        let from = [stands[30], hangs[5], stands[3], hangs[20]];
+        let from = from.map(|at| brick(&reg, "brick_2x2", at, false));
+        let whole = unsupported(&reg, &world, &from);
+        assert_eq!(whole.len(), 1);
+        assert_eq!(whole[0].len(), 39);
+        let mut search = Search::new(from.to_vec());
+        let (mut found, mut stops) = (Vec::new(), 0);
+        loop {
+            match search.go_on(&mut 7, |b| connected(&reg, &world, b)) {
+                Found::Falls(bricks) => found.push(bricks),
+                Found::More => stops += 1,
+                Found::Done => break,
+            }
+        }
+        assert_eq!(found, whole);
+        assert!(stops >= 9, "{stops}");
     }
 
     #[test]

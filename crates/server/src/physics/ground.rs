@@ -19,7 +19,7 @@ use super::pools::Pool;
 use super::solid::{self, CELL, Covered, soft, world_boxes};
 use super::units::STUD;
 use crate::crew::Crew;
-use crate::sections::sections_round;
+use crate::sections::{section_range, sections_in, sections_round};
 
 /// Stud columns along a block's side.
 pub const COLUMNS: i64 = 16;
@@ -229,7 +229,22 @@ pub struct Ground {
     pub wets: Map<IVec3, Option<Arc<Wet>>>,
     /// The sections they were made of, as they were then.
     seen: Map<SectionPos, Option<u64>>,
+    /// What changed since it last caught up: in which section, what version
+    /// that was before, and what.
+    noted: Vec<(SectionPos, u64, Change)>,
 }
+
+/// A change of one version to the next.
+#[derive(Clone, Copy, Debug)]
+pub enum Change {
+    /// A brick that fills some of this box came or went.
+    Brick(WorldBox),
+    /// The water in it.
+    Water(WorldBox),
+}
+
+/// Most of those kept, should nothing look at them for long.
+const MOST_NOTED: usize = 20_000;
 
 /// Something to make.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -250,19 +265,66 @@ impl Ground {
             .filter(|(p, v)| world.section(**p).map(|s| s.version()) != **v)
             .map(|(p, _)| *p)
             .collect();
+        let mut noted: Map<SectionPos, Vec<(u64, Change)>> = Map::default();
+        for (pos, from, what) in self.noted.drain(..).filter(|_| !changed.is_empty()) {
+            noted.entry(pos).or_default().push((from, what));
+        }
         let mut gone = Set::default();
         for pos in changed {
-            self.seen.remove(&pos);
-            // All its bricks can reach, and what's beside that.
-            let min = pos.origin() - CELL;
-            let max = pos.origin() + (SECTION_SIZE + MAX_BRICK_EXTENT) as i64 + CELL;
-            for at in Blocks::round(WorldBox { min, max }).iter() {
-                if self.solids.remove(&at).is_some() | self.wets.remove(&at).is_some() {
-                    gone.insert(at);
+            let was = self.seen.remove(&pos).flatten();
+            let is = world.section(pos).map(|s| s.version());
+            // If each change since is known, only what they touched is made
+            // anew: what a crash breaks is a few bricks, and a section is in
+            // 343 blocks, at a tenth of a millisecond each.
+            let mut at = was;
+            let mut changes = Vec::new();
+            for &(from, what) in noted.get(&pos).into_iter().flatten() {
+                if Some(from) == at {
+                    at = Some(from + 1);
+                    changes.push(what);
                 }
+            }
+            // All its bricks can reach, and what's beside that.
+            let whole = WorldBox {
+                min: pos.origin(),
+                max: pos.origin() + (SECTION_SIZE + MAX_BRICK_EXTENT) as i64,
+            };
+            if at.is_some() && at == is {
+                self.seen.insert(pos, is);
+            } else {
+                changes = vec![Change::Brick(whole)];
+            }
+            for what in changes {
+                self.forget(what, &mut gone);
             }
         }
         gone
+    }
+
+    /// Forget the blocks that have something of `what` in them or beside
+    /// them, and add them to `gone`.
+    fn forget(&mut self, what: Change, gone: &mut Set<IVec3>) {
+        let (Change::Brick(b) | Change::Water(b)) = what;
+        let solid = matches!(what, Change::Brick(_));
+        let round = WorldBox {
+            min: b.min - CELL,
+            max: b.max + CELL,
+        };
+        for at in Blocks::round(round).iter() {
+            let gone_solid = solid && self.solids.remove(&at).is_some();
+            if gone_solid | self.wets.remove(&at).is_some() {
+                gone.insert(at);
+            }
+        }
+    }
+
+    /// This was changed in section `pos`, whose version was `from` before.
+    pub fn note(&mut self, pos: SectionPos, from: u64, what: Change) {
+        if self.noted.len() >= MOST_NOTED {
+            // (Those sections are looked at whole then.)
+            self.noted.clear();
+        }
+        self.noted.push((pos, from, what));
     }
 
     /// Make what's `missing`.
@@ -276,22 +338,41 @@ impl Ground {
         if missing.is_empty() {
             return;
         }
-        // The few sections it takes, to look at from other threads.
+        // The few sections it takes, to look at from other threads: the same
+        // for many of them, and none for most of those up in the air.
         let mut part = World::new();
-        for m in &missing {
-            let (Missing::Solid(at) | Missing::Wet(at)) = *m;
-            for pos in sections_round(with_beside(at)) {
-                self.seen.entry(pos).or_insert_with(|| {
-                    let s = world.section_arc(pos)?;
-                    Some(s.version())
-                });
-                if let Some(s) = world.section_arc(pos) {
-                    part.insert_section(pos, s.clone());
+        let mut looked: Map<(IVec3, IVec3), bool> = Map::default();
+        let mut something = |at: IVec3| {
+            let round = section_range(with_beside(at));
+            *looked.entry(round).or_insert_with(|| {
+                let mut some = false;
+                for pos in sections_in(round) {
+                    let section = world.section_arc(pos);
+                    let version = section.map(|s| s.version());
+                    self.seen.entry(pos).or_insert(version);
+                    if let Some(s) = section {
+                        part.insert_section(pos, s.clone());
+                        some = true;
+                    }
                 }
+                some
+            })
+        };
+        let nothing = Arc::new(Vec::new());
+        let mut todo = Vec::new();
+        for m in missing {
+            match m {
+                Missing::Solid(at) if !something(at) => {
+                    self.solids.insert(at, nothing.clone());
+                }
+                Missing::Wet(at) if !something(at) => {
+                    self.wets.insert(at, None);
+                }
+                _ => todo.push(m),
             }
         }
         let reg = reg.clone();
-        let made = crew.map(missing.into_iter().collect(), move |m| match m {
+        let made = crew.map(todo, move |m| match m {
             Missing::Solid(at) => Made::Solid(at, solid_in(&reg, &part, at)),
             Missing::Wet(at) => Made::Wet(at, wet_in(&reg, &part, at)),
         });
@@ -317,5 +398,123 @@ impl Ground {
             seen.extend(sections_round(with_beside(at)));
         }
         self.seen.retain(|p, _| seen.contains(p));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use superbrick_common::orientation::Orientation;
+    use superbrick_common::shape::{BrickKind, Colour};
+    use superbrick_common::water::Fluid;
+    use superbrick_common::world::Brick;
+
+    use super::*;
+
+    /// Every block there is of the three sections each way round the middle.
+    fn all() -> Set<Missing> {
+        let round = WorldBox {
+            min: I64Vec3::splat(-640),
+            max: I64Vec3::splat(640),
+        };
+        (Blocks::round(round).iter())
+            .flat_map(|at| [Missing::Solid(at), Missing::Wet(at)])
+            .collect()
+    }
+
+    fn looks(g: &Ground) -> Vec<String> {
+        let mut out: Vec<String> = (g.solids.iter().map(|(at, s)| format!("{at} {s:?}")))
+            .chain(g.wets.iter().map(|(at, w)| {
+                let w = w.as_ref().map(|w| (&w.from, &w.pools, &w.banks));
+                format!("{at} {w:?}")
+            }))
+            .collect();
+        out.sort_unstable();
+        out
+    }
+
+    /// Bricks and water come and go at random, some of it told of and some
+    /// not: what's kept is always what would be made of the world as it is,
+    /// and what's told of has little made anew.
+    #[test]
+    fn what_is_kept_is_what_there_is_whatever_changes() {
+        let reg = Arc::new(ShapeRegistry::builtin());
+        let mut crew = Crew::default();
+        let mut world = World::new();
+        let mut kept = Ground::default();
+        let mut dice = 88172645463325252u64;
+        let mut roll = |n: i64| {
+            dice ^= dice << 13;
+            dice ^= dice >> 7;
+            dice ^= dice << 17;
+            (dice >> 20) as i64 % n
+        };
+        let names = ["brick_2x4", "plate_8x8", "slope_2x2", "brick_1x1"];
+        let names = names.map(|n| reg.by_name(n)).into_iter().flatten();
+        let shapes: Vec<_> = names.collect();
+        assert!(shapes.len() >= 3);
+        let mut bricks: Vec<Brick> = Vec::new();
+        kept.make(&reg, &world, all(), &mut crew);
+        let mut least = usize::MAX;
+        for round in 0..60 {
+            // (Now and then nobody tells.)
+            let told = round % 5 > 0;
+            for _ in 0..1 + roll(8) {
+                let version = |w: &World, p| w.section(p).map_or(0, |s| s.version());
+                if roll(6) == 0 {
+                    let (x, z, y) = (roll(100) - 50, roll(100) - 50, roll(900) - 450);
+                    let spans = [(y * Q, (y + 8) * Q, false, Fluid::Water)];
+                    let set = world.set_fluid(x, z, y * Q, (y + 8) * Q, &spans);
+                    for pos in set {
+                        let from = version(&world, pos);
+                        world.set_version(pos, from + 1);
+                        let min = I64Vec3::new(x * STUD, pos.origin().y, z * STUD);
+                        let max = min + I64Vec3::new(STUD, SECTION_SIZE as i64, STUD);
+                        kept.note(pos, from, Change::Water(WorldBox { min, max }));
+                    }
+                    continue;
+                }
+                let grid = I64Vec3::new(10, 4, 10);
+                let b = if roll(3) == 0 && !bricks.is_empty() {
+                    bricks.swap_remove(roll(bricks.len() as i64) as usize)
+                } else {
+                    Brick {
+                        kind: BrickKind {
+                            shape: shapes[roll(shapes.len() as i64) as usize],
+                            colour: Colour(1),
+                        },
+                        pos: I64Vec3::new(roll(100) - 50, roll(250) - 125, roll(100) - 50) * grid,
+                        orient: Orientation::yaw(roll(4) as u8),
+                        flags: Default::default(),
+                        state: 0,
+                    }
+                };
+                let pos = SectionPos::containing(b.pos);
+                let from = version(&world, pos);
+                match world.find(&reg, b.key()) {
+                    Some(r) => drop(world.remove(&reg, r)),
+                    None if world.place(&reg, b).is_ok() => bricks.push(b),
+                    None => continue,
+                }
+                let shape = reg.get(b.kind.shape).unwrap();
+                let whole = shape.placed_bounds(b.orient).to_world(b.pos);
+                if told {
+                    kept.note(pos, from, Change::Brick(whole));
+                }
+            }
+            let gone = kept.catch_up(&world);
+            if told {
+                least = least.min(gone.len());
+            }
+            let missing = all().into_iter().filter(|m| match m {
+                Missing::Solid(at) => !kept.solids.contains_key(at),
+                Missing::Wet(at) => !kept.wets.contains_key(at),
+            });
+            let missing = missing.collect();
+            kept.make(&reg, &world, missing, &mut crew);
+            let mut anew = Ground::default();
+            anew.make(&reg, &world, all(), &mut crew);
+            assert_eq!(looks(&kept), looks(&anew), "round {round}");
+        }
+        assert!(least < 10, "{least}");
     }
 }

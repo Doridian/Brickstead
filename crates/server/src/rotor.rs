@@ -13,12 +13,13 @@ use superbrick_common::connect;
 use superbrick_common::kinetic::{KineticKind, SERVO_TURNS, TURNTABLE_RATIO, Turning};
 use superbrick_common::lattice::WorldBox;
 use superbrick_common::orientation::Orientation;
-use superbrick_common::protocol::{EditOp, ServerMsg, WireBrick};
+use superbrick_common::protocol::ServerMsg;
 use superbrick_common::world::Brick;
 
 use crate::Server;
 use crate::TICK_HZ;
 use crate::driving::MAX_VEHICLE_BRICKS;
+use crate::edits::Changing;
 
 /// A construct turning on a turntable.
 #[derive(Clone, Copy, Debug)]
@@ -315,24 +316,16 @@ impl Server {
                 self.grid.put_fill(new.pos, f);
             }
         }
-        let mut placed = Vec::new();
+        let (mut placed, mut at) = (Vec::new(), Changing::default());
         for b in turned {
             self.flatten(&b);
             self.dry(&b);
-            match self.world.place(&self.reg, b) {
-                Ok(at) => {
-                    placed.push(b);
-                    let (section, from_version) = self.touched(at.section);
-                    self.broadcast_edit(
-                        section,
-                        from_version,
-                        EditOp::Place(WireBrick::new(&b)),
-                        None,
-                    );
-                }
+            match self.put_one_in(b, &mut at) {
+                Ok(()) => placed.push(b),
                 Err(err) => log::warn!("turning construct {} brick lost: {err:?}", c.id),
             }
         }
+        self.all_changed(at);
         self.put_cables(&cables);
         for client in &mut self.clients {
             client.send(ServerMsg::ConstructGone {
@@ -346,7 +339,7 @@ impl Server {
             c.id
         );
         // If its turntable went while it turned, it's held by nothing.
-        self.detach_unsupported(&placed, None);
+        self.detach_unsupported(placed, None);
         true
     }
 }

@@ -24,6 +24,7 @@ mod constructs;
 mod contraptions;
 mod driving;
 mod edits;
+mod falling;
 mod flowing;
 mod harbour;
 mod long_ticks;

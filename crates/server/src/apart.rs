@@ -7,10 +7,10 @@ use glam::{DVec3, I64Vec3};
 use superbrick_common::cable::{self, Mooring};
 use superbrick_common::connect;
 use superbrick_common::kinetic::KineticKind;
-use superbrick_common::lattice::{SectionPos, WorldBox};
+use superbrick_common::lattice::WorldBox;
 use superbrick_common::power::Input;
 use superbrick_common::protocol::{Crash, ServerMsg};
-use superbrick_common::quick::{Map, Set};
+use superbrick_common::quick::Map;
 use superbrick_common::rules::Crashes;
 use superbrick_common::section::BrickFlags;
 use superbrick_common::survival::health::Harm;
@@ -18,6 +18,7 @@ use superbrick_common::survival::material;
 use superbrick_common::world::Brick;
 
 use crate::constructs::Construct;
+use crate::edits::Changing;
 use crate::physics::{BLADES, Blow, Motion};
 use crate::{Server, TICK_HZ};
 
@@ -31,6 +32,8 @@ const STRUCK: i64 = 3;
 /// the parts one falls into at most: the smallest beyond that are lost.
 const MOST_BRICKS: usize = 3000;
 const MOST_PARTS: usize = 12;
+/// What holds this many bricks together is looked for before they're hit.
+const BIG: usize = 300;
 /// Parts of up to so many bricks are cleared away after so many ticks.
 const CRUMB: usize = 6;
 pub(crate) const CLEARED: u64 = 120 * TICK_HZ as u64;
@@ -63,6 +66,11 @@ const EARSHOT: f64 = 4000.0;
 /// Two pieces held together, by their numbers, and how big a blow the joint
 /// passes on (newton seconds).
 type Joint = (usize, usize, f32);
+
+/// The same with how many studs hold them (`connect::joints`). It takes 1 µs
+/// a brick to find them, so it's done once for a construct, and its parts
+/// have theirs from it.
+pub(crate) type Studs = Vec<(usize, usize, u32)>;
 
 /// Which of `joints` give way when the pieces `struck` change course by
 /// `force` (metres a second) and those of `mass` behind them have to follow.
@@ -153,6 +161,47 @@ fn parts(n: usize, joints: &[Joint], broken: &[bool]) -> Vec<Vec<usize>> {
     out
 }
 
+/// How many parts `n` pieces are in, held together by `joints`.
+fn how_many(n: usize, joints: &[Joint]) -> usize {
+    // Each piece's link towards the first of its part.
+    let mut link: Vec<usize> = (0..n).collect();
+    fn first(link: &mut [usize], mut k: usize) -> usize {
+        while link[k] != k {
+            link[k] = link[link[k]];
+            k = link[k];
+        }
+        k
+    }
+    let mut left = n;
+    for &(a, b, _) in joints {
+        let (a, b) = (first(&mut link, a), first(&mut link, b));
+        if a != b {
+            link[a.max(b)] = a.min(b);
+            left -= 1;
+        }
+    }
+    left
+}
+
+/// What of `studs` is within each of `parts`, by each piece's number there.
+fn shared_out(studs: &Studs, n: usize, parts: &[Vec<usize>]) -> Vec<Studs> {
+    let mut at = vec![(0, 0); n];
+    for (p, part) in parts.iter().enumerate() {
+        for (k, &i) in part.iter().enumerate() {
+            at[i] = (p, k);
+        }
+    }
+    let mut out = vec![Studs::new(); parts.len()];
+    for &(a, b, held) in studs {
+        let ((p, a), (q, b)) = (at[a], at[b]);
+        if p == q {
+            out[p].push((a.min(b), a.max(b), held));
+        }
+    }
+    out.iter_mut().for_each(|s| s.sort_unstable());
+    out
+}
+
 /// Half hearts lost by a change of course of `force`, `free` of it for
 /// nothing.
 fn halves(force: f32, free: f32) -> u8 {
@@ -209,9 +258,35 @@ impl Server {
         self.run_over();
     }
 
+    /// Find what holds construct `k` together, if it's not known.
+    pub(crate) fn know_joints(&mut self, k: usize) {
+        let c = &mut self.constructs[k];
+        if c.joints.is_none() {
+            c.joints = Some(connect::joints(&self.reg, &c.bricks));
+        }
+    }
+
+    /// The same for one that's big, falls and hasn't hit anything yet, if
+    /// there is one: 3000 bricks take 3 ms, which the tick it does hasn't.
+    pub(crate) fn know_joints_ahead(&mut self) {
+        if !self.rules.breaking {
+            return;
+        }
+        let k = self.constructs.iter().position(|c| {
+            c.joints.is_none()
+                && (BIG..=MOST_BRICKS).contains(&c.bricks.len())
+                && c.rotor.is_none()
+                && !self.physics.asleep(c.body)
+        });
+        if let Some(k) = k {
+            self.know_joints(k);
+        }
+    }
+
     /// Construct `k` was hit: what doesn't hold comes off it.
     /// Whether anything did.
     fn come_apart(&mut self, k: usize, blow: &Blow) -> bool {
+        self.know_joints(k);
         let c = &self.constructs[k];
         let bounds: Vec<WorldBox> = c.bricks.iter().map(|b| self.reach(b)).collect();
         let at: Vec<I64Vec3> = (blow.points.iter())
@@ -243,9 +318,8 @@ impl Server {
             })
             .collect();
         let hold = STUD * self.rules.toughness;
-        let joints: Vec<Joint> = connect::joints(&self.reg, &c.bricks)
-            .into_iter()
-            .map(|(a, b, studs)| (a, b, studs as f32 * hold))
+        let joints: Vec<Joint> = (c.joints.iter().flatten())
+            .map(|&(a, b, studs)| (a, b, studs as f32 * hold))
             .collect();
         let broken = give_way(&mass, &joints, &struck, blow.force);
         if !broken.contains(&true) {
@@ -253,7 +327,7 @@ impl Server {
         }
         // (It may have been in parts before, as what's lifted out by its
         // cables is: those stay together.)
-        let whole = parts(mass.len(), &joints, &vec![false; joints.len()]).len();
+        let whole = how_many(mass.len(), &joints);
         let parts = parts(mass.len(), &joints, &broken);
         let breaks = parts.len() > whole;
         if breaks {
@@ -282,7 +356,9 @@ impl Server {
         }
         log::debug!("construct {} breaks into {}", c.id, parts.len());
         let seat = driver.map(|(_, seat)| seat);
-        for (n, part) in parts.into_iter().enumerate() {
+        let joints = c.joints.as_ref().expect("looked for to break it");
+        let joints = shared_out(joints, c.bricks.len(), &parts);
+        for (n, (part, joints)) in parts.into_iter().zip(joints).enumerate() {
             let bricks: Vec<Brick> = part.iter().map(|&i| c.bricks[i]).collect();
             let aboard = seat.filter(|s| bricks.contains(s));
             if n >= MOST_PARTS && aboard.is_none() {
@@ -291,6 +367,7 @@ impl Server {
             let hit = part.iter().any(|i| struck.contains(i));
             let motion = if hit { blow.after } else { blow.before };
             let new = self.split_off(&c, bricks, (at, rot), motion);
+            self.constructs[new].joints = Some(joints);
             if let (Some((client, _)), Some(seat)) = (driver, aboard) {
                 self.drive_on(new, client, seat, input);
             }
@@ -421,23 +498,21 @@ impl Server {
     /// `gone` are broken: what they held falls.
     pub(crate) fn break_bricks(&mut self, gone: &[Brick]) {
         let mut freed = Vec::new();
-        let mut sections: Set<SectionPos> = Set::default();
+        let mut at = Changing::default();
         for b in gone {
             let reach = self.reach(b);
             self.load_around(reach);
             self.unplug(b);
             freed.extend(connect::connected(&self.reg, &self.world, b));
-            sections.extend(self.take_one_out(b));
+            self.take_one_out(b, &mut at);
             self.unrest_above(b, &mut freed);
             self.wake_near(reach);
         }
-        for section in sections {
-            self.rewire(section);
-        }
+        self.all_changed(at);
         for b in gone {
             self.grid.take_fill(b.pos);
         }
-        self.detach_unsupported(&freed, None);
+        self.detach_unsupported(freed, None);
     }
 
     /// Whoever's in the way of something heavy and fast is hit by it.
@@ -528,6 +603,31 @@ mod tests {
         assert!(broken[0] && !broken[8]);
         let parts = parts(10, &joints, &broken);
         assert!(parts.len() > 1 && parts[0].len() >= 5, "{parts:?}");
+    }
+
+    /// What a part's joints are known to be is what they'd be found to be.
+    #[test]
+    fn parts_keep_the_joints_they_had() {
+        let reg = superbrick_common::shape::ShapeRegistry::builtin();
+        let bricks: Vec<Brick> = (0..60)
+            .map(|k| {
+                let at = I64Vec3::new(k % 5 * 20 + k / 5 % 2 * 10, k / 5 * 12, 0);
+                let (red, up) = (superbrick_common::colour::RED, Default::default());
+                crate::tests::piece(&reg, "brick_2x2", red, up, at)
+            })
+            .collect();
+        let studs = connect::joints(&reg, &bricks);
+        // (In no order.)
+        let which = |p: usize| (0..60).rev().filter(move |i| (i / 10 + i % 5 / 3) % 3 == p);
+        let parts: Vec<Vec<usize>> = (0..3).map(|p| which(p).collect()).collect();
+        for (part, studs) in parts.iter().zip(shared_out(&studs, 60, &parts)) {
+            let bricks: Vec<Brick> = part.iter().map(|&i| bricks[i]).collect();
+            assert!(!studs.is_empty());
+            assert_eq!(studs, connect::joints(&reg, &bricks));
+        }
+        let joints: Vec<Joint> = studs.iter().map(|&(a, b, _)| (a, b, 1.0)).collect();
+        assert_eq!(how_many(60, &joints), 1);
+        assert_eq!(how_many(60, &joints[..0]), 60);
     }
 
     #[test]

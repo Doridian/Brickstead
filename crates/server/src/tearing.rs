@@ -179,7 +179,7 @@ impl Server {
         let mut motion = self.physics.motion_of(body);
         motion.speed = (wind * 0.005 + DVec3::Y * 4.0).as_vec3();
         self.physics.go_on(body, at, rot, motion);
-        self.detach_unsupported(&freed, None);
+        self.detach_unsupported(freed, None);
     }
 
     /// Those out in the worst of it are hurt, but not under a roof.

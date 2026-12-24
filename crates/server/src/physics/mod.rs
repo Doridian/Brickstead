@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use glam::{DQuat, DVec3, I64Vec3};
 use rapier3d::prelude::*;
-use superbrick_common::lattice::WorldBox;
+use superbrick_common::lattice::{SectionPos, WorldBox};
 use superbrick_common::protocol::{Push, ServerMsg};
 use superbrick_common::quick::{Map, Set};
 use superbrick_common::shape::ShapeRegistry;
@@ -38,6 +38,7 @@ mod cells;
 mod drive;
 mod ground;
 mod gusts;
+mod limbs;
 mod pools;
 mod rooms;
 mod solid;
@@ -49,6 +50,7 @@ pub use blows::{Blow, Motion};
 pub use bodies::BLADES;
 use drive::Driver;
 pub use drive::{Drive, PropDrive, THRUST, WheelDrive};
+pub use ground::Change;
 use rooms::Rooms;
 pub use solid::{merged, soft, world_boxes};
 use units::Origin;
@@ -512,9 +514,17 @@ impl Physics {
             }
         }
         for id in moved {
-            let room = rooms::room_for(self.loose(id), self.body(id), self.yard(id).origin);
-            let soon = rooms::soon(room, self.body(id));
-            self.coming.extend(self.covered(soon));
+            let (b, body, origin) = (self.loose(id), self.body(id), self.yard(id).origin);
+            let room = rooms::room_for(b, body, origin);
+            let soon: Vec<WorldBox> = if b.limbs.is_empty() {
+                vec![rooms::soon(room, body)]
+            } else {
+                let falls = b.driver.is_none() && !b.wet;
+                (b.limbs.iter().flat_map(|l| l.soon(body, origin, falls))).collect()
+            };
+            for part in soon {
+                self.coming.extend(self.covered(part));
+            }
             let was = self.loose_mut(id).room.replace(room);
             self.rooms.leave(id, was);
             for other in self.rooms.enter(id, room) {
@@ -549,11 +559,24 @@ impl Physics {
             y.idle = 0;
             for b in y.bodies.values_mut().filter(|b| !b.held) {
                 let room = b.room.expect("given one above");
-                let cover = ground::cover(room, rough_at(&self.around, room));
-                if b.cover != Some(cover) {
+                let body = &y.rapier.bodies[b.handle];
+                let mut rooms = b.limbs.iter().zip(&b.rooms);
+                if b.limbs.is_empty() {
+                    b.rooms.clear();
+                    b.rooms.push(room);
+                } else if b.rooms.is_empty()
+                    || !rooms.all(|(l, &r)| l.fits(r, body, y.origin, tick))
+                {
+                    b.rooms = b.limbs.iter().map(|l| l.room(body, y.origin)).collect();
+                }
+                let around = &self.around;
+                let cover = |&r: &WorldBox| ground::cover(r, rough_at(around, r));
+                let have = b.cover.as_deref().unwrap_or_default();
+                if !have.iter().copied().eq(b.rooms.iter().map(cover)) {
+                    let cover: Vec<_> = b.rooms.iter().map(cover).collect();
+                    near.extend((cover.iter()).flat_map(|c| [c.0.bounds(), c.1.bounds()]));
                     b.cover = Some(cover);
                     y.stale = true;
-                    near.extend([cover.0.bounds(), cover.1.bounds()]);
                 }
             }
         }
@@ -628,8 +651,15 @@ impl Physics {
     }
 
     /// The sections of the world the ground round bodies is made of.
-    pub fn sections(&self) -> impl Iterator<Item = superbrick_common::lattice::SectionPos> {
+    pub fn sections(&self) -> impl Iterator<Item = SectionPos> {
         self.around.ground.sections()
+    }
+
+    /// This was changed in section `pos` of the world, whose version was
+    /// `from` before. (What isn't told is noticed, but then all round there
+    /// is looked at again.)
+    pub fn note_change(&mut self, pos: SectionPos, from: u64, what: Change) {
+        self.around.ground.note(pos, from, what);
     }
 
     /// The parts of the world a body with these bounds needs round it,

@@ -427,7 +427,7 @@ impl Server {
         };
         self.broadcast_edit(section, from_version, op, Some((i, seq)));
         let cutter = self.clients[i].pos;
-        self.detach_unsupported(&freed, cutter);
+        self.detach_unsupported(freed, cutter);
         true
     }
 

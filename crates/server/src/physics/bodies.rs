@@ -7,6 +7,7 @@ use superbrick_common::world::Brick;
 
 use super::cells::Part;
 use super::drive::{WHEEL, WHEEL_GIVE};
+use super::limbs;
 use super::solid::{boxes, merged, soft, world_boxes};
 use super::units::{Origin, UNITS_PER_METRE, extents, rv, to_r};
 use super::yard::{Loose, bounds_of};
@@ -84,6 +85,7 @@ pub fn make(
     }
 
     let parts = colliders.iter().map(Part::new).collect();
+    let limbs = limbs::of(&colliders);
     let handle = rapier.insert_body(body);
     for c in colliders {
         rapier.insert_collider(c, Some(handle));
@@ -97,6 +99,8 @@ pub fn make(
         bounds,
         reach,
         room: None,
+        limbs,
+        rooms: Vec::new(),
         cover: None,
         parts,
         cells: Vec::new(),

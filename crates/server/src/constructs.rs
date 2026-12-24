@@ -6,8 +6,9 @@ use std::collections::{HashMap, HashSet};
 use glam::{DVec3, I64Vec3};
 use superbrick_common::cable::{self, Cable, Mooring};
 use superbrick_common::lattice::UNITS_PER_STUD;
-use superbrick_common::lattice::{SECTION_SIZE, WorldBox};
+use superbrick_common::lattice::{SECTION_SIZE, SectionPos, WorldBox};
 use superbrick_common::protocol::{EditOp, FAR_MOVES, ServerMsg, WireBrick};
+use superbrick_common::quick::Set;
 use superbrick_common::world::Brick;
 
 use crate::driving::Driving;
@@ -21,6 +22,8 @@ pub(crate) struct Construct {
     pub id: u32,
     /// Where the bricks were when they came loose.
     pub bricks: Vec<Brick>,
+    /// How they hold together, once that's been needed.
+    pub joints: Option<crate::apart::Studs>,
     /// The point its pose turns around, in units.
     pub centre: I64Vec3,
     pub body: crate::physics::BodyId,
@@ -131,8 +134,17 @@ impl Server {
     pub(crate) fn lift_out(&mut self, bricks: Vec<Brick>, cutter: Option<DVec3>) -> usize {
         // Cables strung between its bricks go with it; those to anything
         // else come down. Each its own edit, before the bricks'.
+        // (Nearly always there are none about, and every stud is a place
+        // for a rope.)
+        let round: Set<SectionPos> = bricks
+            .iter()
+            .map(|b| SectionPos::containing(b.pos))
+            .collect();
+        let strung = self.constructs.iter().any(|c| !c.ropes.is_empty())
+            || (round.into_iter()).any(|s| !self.world.cables_near(s, 2).is_empty());
         let exits: HashSet<I64Vec3> = bricks
             .iter()
+            .filter(|_| strung)
             .flat_map(|b| cable::all_exits(&self.reg, b))
             .map(|(p, _)| p)
             .collect();
@@ -161,8 +173,7 @@ impl Server {
             self.unrest_above(b, &mut freed);
         }
         let k = self.add_construct(bricks, cables, fills, cutter);
-        // (These come after it in the list.)
-        self.detach_unsupported(&freed, None);
+        self.detach_unsupported(freed, None);
         k
     }
 
@@ -214,6 +225,7 @@ impl Server {
         self.constructs.push(Construct {
             id,
             bricks,
+            joints: None,
             centre,
             body,
             asleep: false,

@@ -96,14 +96,36 @@ impl Server {
     }
 
     /// Have the sections whose bricks could overlap `b` made ahead, those
-    /// that aren't loaded.
-    pub(crate) fn make_ahead(&mut self, b: WorldBox) {
+    /// that aren't loaded. Whether all are.
+    pub(crate) fn make_ahead(&mut self, b: WorldBox) -> bool {
         if self.ahead.is_none() {
-            return;
+            return false;
         }
+        let mut ready = true;
         for pos in sections_round(b) {
-            self.is_ready(pos);
+            ready &= self.loaded.contains(&pos) || self.take_in_air(pos) || self.is_ready(pos);
         }
+        ready
+    }
+
+    /// Have section `pos` loaded if it's known to be nothing but air, which
+    /// takes no making. Whether it was.
+    fn take_in_air(&mut self, pos: SectionPos) -> bool {
+        // (Known by how high its column is found to reach, to stream it.)
+        let over = (self.columns.get(&slab(pos))).is_some_and(|&(_, top)| pos.0.y > top);
+        let changed = |s: &mut Self| {
+            let saves = s.saves.as_mut();
+            s.modified.contains(&pos) || saves.is_some_and(|s| !matches!(s.load(pos), Ok(None)))
+        };
+        if !over || changed(self) {
+            return false;
+        }
+        self.loaded.insert(pos);
+        if !self.grid.has(pos) {
+            self.grid.set(&self.reg, pos, None);
+        }
+        self.flow.bricks_changed(pos);
+        true
     }
 
     /// Load every section whose bricks could overlap any of `parts`, the
@@ -111,7 +133,7 @@ impl Server {
     pub(crate) fn load_all(&mut self, parts: &[WorldBox]) {
         let mut making = Vec::new();
         for pos in parts.iter().flat_map(|b| sections_round(*b)) {
-            if self.loaded.contains(&pos) {
+            if self.loaded.contains(&pos) || self.take_in_air(pos) {
                 continue;
             }
             let saved = (self.saves.as_mut()).is_some_and(|s| !matches!(s.load(pos), Ok(None)));
@@ -336,10 +358,19 @@ impl Server {
 
 /// Every section whose bricks could overlap `b`.
 pub(crate) fn sections_round(b: WorldBox) -> impl Iterator<Item = SectionPos> {
+    sections_in(section_range(b))
+}
+
+/// The first and last of those.
+pub(crate) fn section_range(b: WorldBox) -> (IVec3, IVec3) {
     let s = SECTION_SIZE as i64;
     let reach = (SECTION_SIZE + MAX_BRICK_EXTENT) as i64;
     let lo = ((b.min - reach).div_euclid(I64Vec3::splat(s)) + 1).as_ivec3();
     let hi = (b.max - 1).div_euclid(I64Vec3::splat(s)).as_ivec3();
+    (lo, hi)
+}
+
+pub(crate) fn sections_in((lo, hi): (IVec3, IVec3)) -> impl Iterator<Item = SectionPos> {
     (lo.z..=hi.z).flat_map(move |z| {
         (lo.y..=hi.y).flat_map(move |y| (lo.x..=hi.x).map(move |x| SectionPos(IVec3::new(x, y, z))))
     })

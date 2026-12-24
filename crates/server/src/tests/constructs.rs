@@ -474,7 +474,8 @@ fn a_stack_saved_as_lying_on_itself_falls_too() {
     let mut freed = Vec::new();
     let op = EditOp::Remove(WireBrick::new(&stack[0]));
     server.apply(op, &mut freed).unwrap();
-    server.detach_unsupported(&freed, None);
+    server.detach_unsupported(freed, None);
+    server.all_fall();
     assert_eq!(server.constructs.len(), 1);
     assert_eq!(server.constructs[0].bricks.len(), 3);
 }
@@ -506,7 +507,8 @@ fn what_lies_on_something_that_falls_falls_as_well() {
     let mut freed = Vec::new();
     let op = EditOp::Remove(WireBrick::new(&post));
     server.apply(op, &mut freed).unwrap();
-    server.detach_unsupported(&freed, None);
+    server.detach_unsupported(freed, None);
+    server.all_fall();
     let mut parts: Vec<_> = (server.constructs.iter())
         .map(|c| c.bricks.iter().map(|b| b.pos).collect::<Vec<_>>())
         .collect();

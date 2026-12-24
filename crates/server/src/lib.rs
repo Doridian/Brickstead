@@ -56,6 +56,7 @@ mod constructs;
 mod crew;
 mod driving;
 mod edits;
+mod falling;
 mod flow;
 mod gusts;
 mod landing;
@@ -113,6 +114,8 @@ const SECTIONS_PER_TICK: usize = 1024;
 const ENCODED_PER_TICK: usize = 24;
 /// Modified sections are saved at least this often, in ticks.
 const SAVE_INTERVAL: u64 = 5 * TICK_HZ as u64;
+/// But up to so many later, till nothing's about to fall.
+const FALLING: u64 = 60;
 
 pub struct Server {
     seed: u64,
@@ -150,6 +153,10 @@ pub struct Server {
     next_id: u32,
     /// Falling bodies of bricks, until they land.
     constructs: Vec<Construct>,
+    /// What's come loose and is yet to fall.
+    falls: falling::Falls,
+    /// Whether it's time to save.
+    saving: bool,
     next_construct: u32,
     /// Whether the constructs changed since they were last saved.
     constructs_unsaved: bool,
@@ -263,6 +270,7 @@ impl Server {
                 Some(Construct {
                     id: s.id,
                     bricks,
+                    joints: None,
                     centre,
                     body,
                     asleep: true,
@@ -324,6 +332,8 @@ impl Server {
                 .map(|(w, left)| (w.into(), clock.map_or(0, |c| c.ticks) + left)),
             next_id: 0,
             constructs,
+            falls: Default::default(),
+            saving: false,
             constructs_unsaved: false,
             flow: Default::default(),
             next_construct,
@@ -401,6 +411,10 @@ impl Server {
         self.step_constructs();
         self.clear_crumbs();
         self.times.done("constructs");
+        // (What's just come loose starts to move in the next tick: it takes
+        // as long to find the ground for it as it did to take it out.)
+        self.let_fall();
+        self.times.done("falls");
         self.taps();
         self.flow();
         self.times.done("water");
@@ -410,7 +424,10 @@ impl Server {
         self.times.done("telling where");
         self.animals();
         self.times.done("animals");
-        if self.ticks.is_multiple_of(SAVE_INTERVAL) {
+        let late = self.ticks % SAVE_INTERVAL;
+        self.saving |= late == 0;
+        if self.saving && (self.falls.is_empty() || late > FALLING) {
+            self.saving = false;
             self.save();
             self.times.done("saving");
             self.unload_far();

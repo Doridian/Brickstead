@@ -57,17 +57,54 @@ fn settle_down(server: &mut Server, ends: &[ClientEnd]) {
     server.times = Steps::new(true, Duration::MAX);
 }
 
-/// Run for `n` ticks and say how long they took.
+/// How long this thread has been running on a processor: what it does itself,
+/// whoever else keeps the machine busy. (To a millisecond or so.)
+fn worked() -> Duration {
+    let stat = std::fs::read_to_string("/proc/thread-self/schedstat").unwrap_or_default();
+    let ns = stat.split(' ').next().and_then(|n| n.parse().ok());
+    Duration::from_nanos(ns.unwrap_or(0))
+}
+
+/// Run for `n` ticks and say how long they took, and of the longest what in
+/// it did.
 fn run(what: &str, server: &mut Server, ends: &[ClientEnd], n: u32) {
     let mut sent = 0;
-    for _ in 0..n {
-        let since = Instant::now();
+    let mut ticks = Vec::new();
+    for k in 0..n {
+        let (since, busy) = (Instant::now(), worked());
         server.tick();
-        let took = since.elapsed();
+        let (took, busy) = (since.elapsed(), worked() - busy);
+        ticks.push((took, busy, k, server.times.sum_up()));
         sent += ends.iter().map(|e| drain(e).len()).sum::<usize>();
         std::thread::sleep(Duration::from_millis(33).saturating_sub(took));
     }
-    println!("{what}: {sent} messages; {}", server.times.sum_up());
+    let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+    let mut own: Vec<Duration> = ticks.iter().map(|t| t.1).collect();
+    own.sort();
+    ticks.sort_by_key(|t| std::cmp::Reverse(t.0));
+    let long = (ticks.iter()).filter(|t| t.0 > Duration::from_millis(33));
+    println!(
+        "{what}: {sent} messages; of {n} ticks, {} over 33 ms; median {:.1}, longest {:.1}, \
+         of the thread's own {:.1}",
+        long.count(),
+        ms(ticks[ticks.len() / 2].0),
+        ms(ticks[0].0),
+        ms(own[own.len() - 1]),
+    );
+    for (took, busy, k, steps) in ticks.iter().take(3) {
+        let steps = steps.split("longest: ").last().unwrap_or_default();
+        // (Mean and longest are the same, of one.)
+        let steps: Vec<&str> = (steps.split(", "))
+            .filter(|s| (s.rsplit('/').next()).is_some_and(|t| !t.starts_with("0.")))
+            .map(|s| s.split('/').next().unwrap_or_default())
+            .collect();
+        println!(
+            "  tick {k}: {:.1} ({:.1} own): {}",
+            ms(*took),
+            ms(*busy),
+            steps.join(", ")
+        );
+    }
 }
 
 /// Put `name` at `at` as built (or natural, to hold up what's on it).
@@ -94,7 +131,7 @@ fn lay(server: &mut Server, name: &str, colour: Colour, at: I64Vec3, natural: bo
 
 /// A building of about `n` bricks at `at`, `wide` by `wide` rooms to a
 /// storey, all on one post, which it returns.
-fn on_a_post(server: &mut Server, at: I64Vec3, n: usize, wide: i64) -> Brick {
+pub(super) fn on_a_post(server: &mut Server, at: I64Vec3, n: usize, wide: i64) -> Brick {
     lay(server, "plate_8x8", c::DARK_GREY, at, true);
     let post = lay(
         server,
@@ -106,19 +143,15 @@ fn on_a_post(server: &mut Server, at: I64Vec3, n: usize, wide: i64) -> Brick {
     let storeys = n as i64 / (9 * wide * wide) + 1;
     for storey in 0..=storeys {
         let up = 16 + 16 * storey;
-        // Each floor half a plate on from the last, so all hangs together.
-        let on = 40 * (storey % 2);
+        // Each floor half a plate on from the last, one way or the other, so
+        // all hangs together.
+        let on = 40 * I64Vec3::new(storey % 2, 0, storey / 2 % 2);
         for k in 0..wide * wide {
             let at = at + I64Vec3::new(80 * (k % wide), up, 80 * (k / wide));
-            lay(
-                server,
-                "plate_8x8",
-                c::WHITE,
-                at + I64Vec3::new(on, 0, 0),
-                false,
-            );
+            let at = at + on;
+            lay(server, "plate_8x8", c::WHITE, at, false);
             for j in 0..8 {
-                let at = at + I64Vec3::new(on + 20 * (j % 4), 4, 40 * (j / 4));
+                let at = at + I64Vec3::new(20 * (j % 4), 4, 40 * (j / 4));
                 lay(server, "brick_2x4", c::RED, at, false);
             }
         }
@@ -129,7 +162,7 @@ fn on_a_post(server: &mut Server, at: I64Vec3, n: usize, wide: i64) -> Brick {
 #[test]
 #[ignore = "a measurement"]
 fn a_big_building_falls() {
-    for (n, wide) in [(200, 2), (1000, 1), (1000, 4), (3500, 6)] {
+    for (n, wide) in [(200, 2), (1000, 1), (1000, 4), (2500, 5), (3500, 6)] {
         let (mut server, ends) = world(1, None, 40);
         let up = server.wg.surface_height(0, 0).div_euclid(4) * 4 + 200;
         let post = on_a_post(&mut server, I64Vec3::new(0, up, 0), n, wide);
@@ -142,9 +175,62 @@ fn a_big_building_falls() {
             &ends,
             1,
         );
+        run("they fall", &mut server, &ends, 60);
         let most = server.constructs.iter().map(|c| c.bricks.len()).max();
-        run(&format!("{most:?} fall"), &mut server, &ends, 300);
+        println!("{} constructs, of up to {most:?}", server.constructs.len());
+        run("and lie there", &mut server, &ends, 240);
+        println!("{} constructs", server.constructs.len());
     }
+}
+
+/// Buildings in rows, all of whose posts go at once.
+#[test]
+#[ignore = "a measurement"]
+fn many_buildings_fall() {
+    for (many, n, apart) in [(12, 300, 300), (40, 90, 200)] {
+        let (mut server, ends) = world(1, None, 40);
+        let posts: Vec<Brick> = (0..many)
+            .map(|k| {
+                let (x, z) = ((k % 6) * apart - 600, (k / 6) * apart - 450);
+                let up = server.wg.surface_height(x, z).div_euclid(4) * 4 + 100;
+                on_a_post(&mut server, I64Vec3::new(x, up, z), n, 2)
+            })
+            .collect();
+        run("before", &mut server, &ends, 60);
+        for (k, post) in posts.iter().enumerate() {
+            let op = EditOp::Remove(WireBrick::new(post));
+            ends[k].send(ClientMsg::Edit(1, op)).unwrap();
+        }
+        let what = format!("{many} of {n} bricks come loose");
+        run(&what, &mut server, &ends, 1);
+        run("they fall", &mut server, &ends, 60);
+        println!("{} constructs", server.constructs.len());
+        run("and lie there", &mut server, &ends, 240);
+        println!("{} constructs", server.constructs.len());
+    }
+}
+
+/// A slab of 2000 bricks lying about is set down.
+#[test]
+#[ignore = "a measurement"]
+fn something_big_is_set_down() {
+    let (mut server, ends) = world(1, None, 40);
+    let up = server.wg.surface_height(0, 0).div_euclid(4) * 4 + 400;
+    let bricks = (0..2000)
+        .map(|k| {
+            let (x, y, z) = (k % 20, k / 400, k / 20 % 20);
+            let at = I64Vec3::new(20 * x + y % 2 * 10, up + 12 * y, 20 * z);
+            let reg = &server.physics.reg;
+            piece(reg, "brick_2x2", c::RED, Orientation::IDENTITY, at)
+        })
+        .collect();
+    server.add_construct(bricks, Vec::new(), HashMap::new(), None);
+    server.tick();
+    server.times.sum_up();
+    let since = Instant::now();
+    assert!(server.land(0));
+    println!("set down in {:.1?}", since.elapsed());
+    run("2000 bricks set down", &mut server, &ends, 60);
 }
 
 /// 144 huts whose roofs aren't held by much.

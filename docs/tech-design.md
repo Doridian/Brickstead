@@ -191,7 +191,7 @@ Motors turn axles, and what's on an axle turns with it (`common/src/kinetic.rs`,
 - A **construct** is a rigid body with its own brick storage, in local coordinates and the same SoA format. Vehicles, falling debris and moving machinery are all constructs. Placing a construct so it connects to anchored bricks merges it back into the world.
 - **(later)** Joints (hinge, axle, slider, turntable) connect constructs to each other or to the world, for Technic-style mechanisms. Wheels, propellers and turntables do without (§5.5).
 - Physics uses Rapier (pure Rust, works in wasm). Construct colliders are greedy-merged boxes from brick collision boxes. World collision is built lazily, only near dynamic bodies.
-  - **Yards** (`server/src/physics/`). There isn't one Rapier world but many, a **yard** each. Every body has a room, a box it can't leave for a while however it moves (`rooms.rs`); bodies whose rooms touch share a yard, and one that has left the others gets its own within a second. So yards can't touch each other, and they're stepped side by side on a crew of threads (`crew.rs`), heaviest first, while the tick waits. Little work is done by the tick's own thread, and in the browser all of it is.
+  - **Yards** (`server/src/physics/`). There isn't one Rapier world but many, a **yard** each. Every body has a room, a box it can't leave for a while however it moves (`rooms.rs`); bodies whose rooms touch share a yard, and one that has left the others gets its own within a second. What's longer than 4 m is cut into limbs (`limbs.rs`), and has ground only where those go, not all over its room. So yards can't touch each other, and they're stepped side by side on a crew of threads (`crew.rs`), heaviest first, while the tick waits. Little work is done by the tick's own thread, and in the browser all of it is.
   - **Ground** (`ground.rs`, `solid.rs`) is cut into blocks 160 units a side, each made once for all yards, on the crew: its bricks as few boxes, without those that are buried. A block is made anew when a section it's in changes, and a yard only swaps the boxes that differ. The sections round where something will be in a second and a half are generated ahead. Boxes know which of their faces have another against them, and pushes out through those are dropped, so things slide over the seams.
   - **What it costs** (`what_contraptions_cost` in `server/src/tests/contraptions.rs`, on a busy 56-thread machine, mean / worst ms a tick; the first number of each pair is one Rapier world with the ground copied round each body): 60 cars driven over hills 122 / 720 and 20 / 131; 20 cars 38 / 242 and 9 / 19; 200 builds of 500 bricks 17 / 46 and 6 / 12; 100 rafts in a storm 47 / 158 and 18 / 48. Two hundred builds a few studs apart are one yard, and no faster (16 and 15).
 - **(later)** Structural stress. The connection graph can carry load data when this is added. Until then, a natural brick left floating (dug around) stays put, as in Minecraft.
@@ -283,7 +283,28 @@ Generating terrain takes milliseconds a section, and the server ticks on one thr
 
 The server people download is linked with musl, whose allocator has one lock for all threads: with 80 bots single ticks waited up to 38 ms for it, so it has mimalloc instead (without huge pages, which the kernel takes up to 60 ms to clear the way for). Load tests of an ordinary build don't show such things: test the released kind (`tools/release/build.sh`).
 
-What makes single ticks long is measured by `server/src/tests/long_ticks.rs` (ignored tests, run by hand). With 40 players about, on a busy machine: 1000 bricks coming loose at once take 55 to 85 ms, 3500 about 140 (a narrow tower of 1000 up to 200, as all the ground it could topple onto is loaded); 59 joining at once at a town 55 (890 when what's built was encoded for each of them); a tornado in a town 15 every tick, for which storms tear nothing more off while 80 things are moving (`MOST_MOVING`: with no such limit it was 55 to 90).
+What makes single ticks long is measured by `server/src/tests/long_ticks.rs` (ignored tests, run by hand; they also say how long the ticking thread itself was at work, which counts on a busy machine). With 40 players about, on a busy machine: 59 joining at once at a town 55 (890 when what's built was encoded for each of them); a tornado in a town 15 every tick, for which storms tear nothing more off while 80 things are moving (`MOST_MOVING`: with no such limit it was 55 to 90).
+
+Big things that fall are spread out and cut down. The longest tick from the cut till 10 seconds later, with 40 players, on 8 cores of a machine with other work to do (the median of three runs, each way in turn; single runs were up to half as long again):
+
+| What comes loose | All in one tick, each brick by itself | As it is |
+|---|---|---|
+| 250 bricks, 2 × 2 rooms a floor | 9 ms | 3 ms |
+| 1000 bricks, a narrow tower | 107 ms | 8 ms |
+| 1150 bricks, 4 × 4 rooms | 24 ms | 7 ms |
+| 2900 bricks, 5 × 5 rooms | 52 ms | 8 ms |
+| 3900 bricks, 6 × 6 rooms | 70 ms | 10 ms |
+| 12 buildings of 360 at once | 95 ms | 14 ms |
+| 40 buildings of 140 at once | 131 ms | 9 ms |
+| 2000 bricks set down (G), by itself | 337 ms | 24 ms |
+
+- What has nothing to hold it is looked for 1000 bricks a tick (`server/src/falling.rs`), so a great building starts to fall a few ticks late (up to half a second if the land under it has to be made first), but all of it at once. If something changes where it's looking it starts anew. Nothing's saved till all that's loose has fallen, and stopping the server has it fall first, so nothing's left hanging, lost or doubled.
+- What there is to look at in a section when bricks come or go (its wires, who's to be sent what's under it) is done once for all of them (`Changing`), not for each: with 40 players that's some 8 µs a time.
+- A big body has limbs (`physics/limbs.rs`), each with the ground round itself for the next tenth of a second. The box round a toppling tower held 9700 blocks of ground, its limbs at most 1400 at a time.
+- Physics is told which bricks and water changed (`Physics::note_change`), and only makes the ground there anew, not the whole section's 343 blocks. What it isn't told of it notices, and makes all of.
+- What holds a construct together is found once (`Construct::joints`), for big ones before they hit anything; its parts have theirs from it.
+
+What's left: what hangs together leaves the world in one tick, at 1.5 to 2 µs a brick and up to 4096 of them, and 1 µs a brick to hand it to 40 players; setting something down is all done in one tick; how much breaks in one tick has no limit but how much hits something in it (up to 1.2 ms a dent); and physics with much moving at once takes what it takes (8 to 13 ms for the 175 parts of 12 buildings).
 
 What's known of land far from everyone is forgotten bit by bit (`Server::forget_far`), its wires too unless players changed anything they run through.
 

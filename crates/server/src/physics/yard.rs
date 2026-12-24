@@ -21,6 +21,7 @@ use super::blows::Blow;
 use super::cells::Part;
 use super::drive::Driver;
 use super::ground::{self, Blocks, Ground, Missing, Solid, Wet};
+use super::limbs::Limb;
 use super::pools::Pools;
 use super::solid::face;
 use super::units::{Origin, UNITS_PER_METRE, extents, gv, rv};
@@ -161,9 +162,12 @@ pub struct Loose {
     pub reach: f64,
     /// Where it can go without meeting what's in other yards.
     pub room: Option<WorldBox>,
-    /// The ground and the water it needs there; none while nothing's asked
-    /// for it (it's held, or its yard's asleep).
-    pub cover: Option<(Blocks, Blocks)>,
+    /// The limbs it has, if it's big, and the room each has for a few ticks.
+    pub limbs: Vec<Limb>,
+    pub rooms: Vec<WorldBox>,
+    /// The ground and the water it needs there, or each limb does; none
+    /// while nothing's asked for it (it's held, or its yard's asleep).
+    pub cover: Option<Vec<(Blocks, Blocks)>>,
     /// What it's made of, for floating.
     pub parts: Vec<Part>,
     /// The water by it as last looked, and whether that will do for the
@@ -343,7 +347,7 @@ impl Yard {
     pub fn survey(&mut self, ground: &Ground, missing: &mut Set<Missing>) {
         self.wanted.clear();
         self.wanted_wet.clear();
-        for (solid, wet) in self.bodies.values().filter_map(|b| b.cover) {
+        for (solid, wet) in self.bodies.values().flat_map(|b| b.cover.iter().flatten()) {
             self.wanted.extend(solid.iter());
             self.wanted_wet.extend(wet.iter());
         }

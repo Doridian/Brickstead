@@ -50,7 +50,7 @@ use superbrick_common::water::{CELL, COLS, Fluid, Q, RISE};
 use superbrick_common::world::Brick;
 
 use crate::Server;
-use crate::physics::{soft, world_boxes};
+use crate::physics::{Change, soft, world_boxes};
 
 const STUD: i64 = UNITS_PER_STUD as i64;
 const PLATE: i64 = UNITS_PER_PLATE as i64;
@@ -169,6 +169,22 @@ impl Server {
             min: b.min - I64Vec3::new(STUD, PLATE, STUD),
             max: b.max + I64Vec3::new(STUD, PLATE, STUD),
         };
+        // (Nearly always there's nothing about that could run, and a
+        // plate has 300 cells in and round it.)
+        let dry = |pos| {
+            let section = self.world.section(pos);
+            self.loaded.contains(&pos) && section.is_none_or(|s| s.water().is_empty())
+        };
+        let (lo, hi) = (
+            SectionPos::containing(grown.min).0,
+            SectionPos::containing(grown.max - 1).0,
+        );
+        let mut round = (lo.z..=hi.z).flat_map(|z| {
+            (lo.y..=hi.y).flat_map(move |y| (lo.x..=hi.x).map(move |x| IVec3::new(x, y, z)))
+        });
+        if round.all(|p| dry(SectionPos(p))) {
+            return;
+        }
         for c in cells(grown) {
             self.flow.wake(c);
         }
@@ -473,6 +489,17 @@ impl Server {
                 .map(|&(x, z)| WaterColumn::of(section.water(), x, z))
                 .collect();
             self.world.set_version(pos, from_version + 1);
+            let min = |f: fn(&(usize, usize)) -> usize| cols.iter().map(f).min().unwrap_or(0);
+            let max = |f: fn(&(usize, usize)) -> usize| cols.iter().map(f).max().unwrap_or(0);
+            let at = |x: usize, y: i64, z: usize| {
+                pos.origin() + I64Vec3::new(x as i64 * STUD, y, z as i64 * STUD)
+            };
+            let wet = WorldBox {
+                min: at(min(|c| c.0), 0, min(|c| c.1)),
+                max: at(max(|c| c.0) + 1, SECTION_SIZE as i64, max(|c| c.1) + 1),
+            };
+            self.physics
+                .note_change(pos, from_version, Change::Water(wet));
             self.modified.insert(pos);
             self.unsaved.insert(pos);
             let col = superbrick_common::layer::slab(pos);

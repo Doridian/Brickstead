@@ -7,12 +7,13 @@ use superbrick_common::cable::Cable;
 use superbrick_common::connect;
 use superbrick_common::lattice::{UNITS_PER_PLATE, UNITS_PER_STUD};
 use superbrick_common::orientation::Orientation;
-use superbrick_common::protocol::{EditOp, ServerMsg, WireBrick};
+use superbrick_common::protocol::ServerMsg;
 use superbrick_common::section::BrickFlags;
 use superbrick_common::shape::ShapeRegistry;
 use superbrick_common::world::Brick;
 
 use crate::Server;
+use crate::edits::Changing;
 
 /// How far from a construct a player may set it back into the world
 /// (units, from its bounds).
@@ -139,7 +140,7 @@ impl Server {
             }
         }
         // Each edit sent as it's made, so each follows on from the last.
-        let mut placed = Vec::new();
+        let (mut placed, mut at) = (Vec::new(), Changing::default());
         for b in landed {
             let b = Brick {
                 pos: b.pos + lift,
@@ -149,20 +150,12 @@ impl Server {
             self.load_around(reach);
             self.flatten(&b);
             self.dry(&b);
-            match self.world.place(&self.reg, b) {
-                Ok(r) => {
-                    placed.push(b);
-                    let (section, from_version) = self.touched(r.section);
-                    self.broadcast_edit(
-                        section,
-                        from_version,
-                        EditOp::Place(WireBrick::new(&b)),
-                        None,
-                    );
-                }
+            match self.put_one_in(b, &mut at) {
+                Ok(()) => placed.push(b),
                 Err(err) => log::warn!("construct {} brick lost on landing: {err:?}", c.id),
             }
         }
+        self.all_changed(at);
         self.put_cables(&cables);
         // Whatever doesn't connect to an anchor lies where it fell: the
         // bricks it rests on the ground with anchor it.
@@ -191,7 +184,7 @@ impl Server {
         }
         self.constructs_unsaved = true;
         // Anything still held by nothing (set down in mid-air) falls again.
-        self.detach_unsupported(&placed, None);
+        self.detach_unsupported(placed, None);
         true
     }
 

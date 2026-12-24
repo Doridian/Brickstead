@@ -3,18 +3,24 @@
 
 use std::collections::HashSet;
 
-use glam::{DVec3, I64Vec3, IVec3};
+use glam::{I64Vec3, IVec3};
 use superbrick_common::cable::{self, Cable};
 use superbrick_common::connect;
 use superbrick_common::lattice::{MAX_BRICK_EXTENT, SectionPos, UNITS_PER_PLATE, WorldBox, split};
 use superbrick_common::layer::slab;
 use superbrick_common::orientation::Dir;
 use superbrick_common::protocol::{EditOp, ServerMsg, WireBrick};
-use superbrick_common::quick::Set;
+use superbrick_common::quick::Map;
 use superbrick_common::section::BrickFlags;
-use superbrick_common::world::Brick;
+use superbrick_common::world::{Brick, PlaceError};
 
 use crate::Server;
+use crate::physics::Change;
+
+/// Sections that many bricks are going from or coming to at once, and which
+/// clients (by index) have each.
+#[derive(Default)]
+pub(crate) struct Changing(Map<SectionPos, Vec<usize>>);
 
 /// How far apart (units) things on the grid may be with nothing fitting
 /// between.
@@ -132,6 +138,10 @@ impl Server {
             self.grid.built(&b);
         }
         let out = self.touched(r.section);
+        if let Some(region) = region {
+            self.physics
+                .note_change(out.0, out.1, Change::Brick(region));
+        }
         if let EditOp::Remove(w) = op {
             self.grid.take_fill(w.position());
         }
@@ -289,60 +299,6 @@ impl Server {
         }
     }
 
-    /// The components of those of `from` still in the world that reach no
-    /// anchor.
-    pub(crate) fn unheld(&mut self, from: &[Brick]) -> Vec<Vec<Brick>> {
-        // (Checked as it's come to: in worlds saved up to 0.2.2 all of a
-        // stack that was set down counts as lying on something.)
-        let from: Vec<Brick> = (from.iter())
-            .filter_map(|b| self.world.get(self.world.find(&self.reg, b.key())?))
-            .collect();
-        let from: Vec<Brick> = from.into_iter().map(|b| self.as_it_lies(b)).collect();
-        connect::unsupported_with(
-            |b| {
-                let reach = self.reach(b);
-                self.load_around(reach);
-                (connect::connected(&self.reg, &self.world, b).into_iter())
-                    .map(|n| self.as_it_lies(n))
-                    .collect()
-            },
-            &from,
-        )
-    }
-
-    /// `b`, without `RESTING` if it lies on nothing.
-    fn as_it_lies(&mut self, b: Brick) -> Brick {
-        if !b.flags.contains(BrickFlags::RESTING) {
-            return b;
-        }
-        self.load_around(self.reach(&b));
-        if self.lies_on(&b, |_| true) {
-            return b;
-        }
-        let flags = BrickFlags(b.flags.0 & !BrickFlags::RESTING.0);
-        Brick { flags, ..b }
-    }
-
-    /// Turn every component that can no longer reach an anchor from
-    /// `freed` into a falling construct, pushed over away from `cutter`.
-    pub(crate) fn detach_unsupported(&mut self, freed: &[Brick], cutter: Option<DVec3>) {
-        if freed.is_empty() {
-            return;
-        }
-        let falling = self.unheld(freed);
-        for bricks in falling {
-            // Grass whose ground is gone is gone with it, rather than lying
-            // about as a hundred loose tufts.
-            if bricks.iter().all(|b| self.is_soft(b)) {
-                for b in &bricks {
-                    self.take_out(b);
-                }
-            } else {
-                self.lift_out(bricks, cutter);
-            }
-        }
-    }
-
     /// Whether `b` is a plant that gives way.
     pub(crate) fn is_soft(&self, b: &Brick) -> bool {
         self.reg.get(b.kind.shape).is_some_and(|s| s.is_soft())
@@ -373,25 +329,67 @@ impl Server {
 
     /// Take `bricks` out of the world, telling clients of each.
     pub(crate) fn take_out_all(&mut self, bricks: &[Brick]) {
-        let mut sections: Set<SectionPos> = Set::default();
+        let mut at = Changing::default();
         for b in bricks {
-            sections.extend(self.take_one_out(b));
+            self.take_one_out(b, &mut at);
         }
-        for section in sections {
-            self.rewire(section);
+        self.all_changed(at);
+    }
+
+    /// Take `b` out of the world, telling clients. Once all that go have
+    /// gone, call `all_changed`.
+    pub(crate) fn take_one_out(&mut self, b: &Brick, at: &mut Changing) {
+        let Some(r) = self.world.find(&self.reg, b.key()) else {
+            return;
+        };
+        self.world.remove(&self.reg, r);
+        self.flow_into(b);
+        self.one_changed(r.section, b, EditOp::Remove(WireBrick::new(b)), at);
+    }
+
+    /// Put `b` into the world, telling clients; if it can't be, why. Once
+    /// all that come have come, call `all_changed`.
+    pub(crate) fn put_one_in(&mut self, b: Brick, at: &mut Changing) -> Result<(), PlaceError> {
+        let r = self.world.place(&self.reg, b)?;
+        self.one_changed(r.section, &b, EditOp::Place(WireBrick::new(&b)), at);
+        Ok(())
+    }
+
+    /// Tell clients of `op`, by which `b` just came to `section` or went.
+    fn one_changed(&mut self, section: SectionPos, b: &Brick, op: EditOp, at: &mut Changing) {
+        if !at.0.contains_key(&section) {
+            self.noted(section);
+        }
+        let from_version = self.world.section(section).map_or(1, |s| s.version()) - 1;
+        let whole = self.reach(b);
+        self.physics
+            .note_change(section, from_version, Change::Brick(whole));
+        let clients = &mut self.clients;
+        let have = at.0.entry(section).or_insert_with(|| {
+            let col = slab(section);
+            (clients.iter().enumerate())
+                .filter(|(_, c)| c.sent.contains_key(&col))
+                .map(|(i, _)| i)
+                .collect()
+        });
+        for &mut i in have {
+            clients[i].send(ServerMsg::Edit {
+                section,
+                from_version,
+                op,
+                seq: None,
+            });
         }
     }
 
-    /// Take `b` out of the world, telling clients. The section it was in is
-    /// to be looked at (`rewire`) once all that go have gone.
-    pub(crate) fn take_one_out(&mut self, b: &Brick) -> Option<SectionPos> {
-        let r = self.world.find(&self.reg, b.key())?;
-        self.world.remove(&self.reg, r);
-        self.flow_into(b);
-        let (section, from_version) = self.noted(r.section);
-        let op = EditOp::Remove(WireBrick::new(b));
-        self.broadcast_edit(section, from_version, op, None);
-        Some(section)
+    /// All that go or come have. What has to be looked at in each section
+    /// takes a hundred times as long as a brick does, with many players
+    /// about, so it's done once.
+    pub(crate) fn all_changed(&mut self, at: Changing) {
+        for section in at.0.into_keys() {
+            self.rewire(section);
+            self.deepen(section);
+        }
     }
 
     /// The occupancy boxes of `b`, in world units.
