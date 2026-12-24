@@ -317,6 +317,7 @@ impl Server {
         let mut placed = Vec::new();
         for b in turned {
             self.flatten(&b);
+            self.dry(&b);
             match self.world.place(&self.reg, b) {
                 Ok(at) => {
                     placed.push(b);
@@ -344,9 +345,7 @@ impl Server {
             c.id
         );
         // If its turntable went while it turned, it's held by nothing.
-        for group in connect::unsupported(&self.reg, &self.world, &placed) {
-            self.lift_out(group, None);
-        }
+        self.detach_unsupported(&placed, None);
         true
     }
 }

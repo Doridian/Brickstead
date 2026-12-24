@@ -228,3 +228,13 @@ fn a_connection_lost_as_they_leave_is_not_lost_in_the_next_world() {
     assert!(!app.session.is_playing());
     assert!(matches!(app.menu.screen(), Some(Screen::Message(..))));
 }
+
+/// Or undoing it would take out what was there before.
+#[test]
+fn what_could_not_be_built_is_not_undone() {
+    let mut app = app();
+    let _server = enter(&mut app, Mode::Creative, Bag::default(), None);
+    // (There's no land here, so nothing it could go on.)
+    app.edit(EditOp::Place(WireBrick::new(&brick("brick_1x1"))));
+    assert_eq!(app.history.undo(), None);
+}

@@ -202,13 +202,15 @@ impl Grid {
         let units = self.units();
         let query = UnitBox::new(units.min - offset, units.max - offset);
         section.query(reg, query, |_, b| {
-            let flag = kind(b.kind.colour);
             let Some(shape) = reg.get(b.kind.shape) else {
                 return;
             };
+            // (A logic part at work comes in a colour there's none of.)
+            let colour = (shape.paint.as_ref()).map_or(b.kind.colour, |p| p.base());
+            let flag = kind(colour);
             let at = b.pos.get() + offset;
             for s in shape.placed_solid(b.orient) {
-                self.raster(s.translate(at), flag, b.kind.colour);
+                self.raster(s.translate(at), flag, colour);
             }
         });
     }
@@ -561,6 +563,20 @@ mod tests {
         assert_eq!(at(&l, 14, 14, 14)[0], 0, "inside the room");
         // Lit beside the room, under its overhang a little less.
         assert_eq!(at(&l, 9, 12, 14)[0], 255);
+    }
+
+    /// (Its colour is only a sign then that its state is how it looks.)
+    #[test]
+    fn a_logic_part_at_work_sends_back_the_light_it_does_at_rest() {
+        let reg = ShapeRegistry::builtin();
+        let lit = |c: Colour| {
+            let mut world = World::new();
+            for x in 0..4 {
+                place(&mut world, &reg, "gate_and", [200 + 40 * x, 200, 200], c);
+            }
+            light(&reg, &world, SectionPos::default(), &[[0; 16]; 9])
+        };
+        assert!(lit(colour::LOOKED) == lit(colour::LIGHT_GREY));
     }
 
     #[test]

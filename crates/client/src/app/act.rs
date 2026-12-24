@@ -22,8 +22,8 @@ impl App {
         self.edit_sound(op);
         if self.session.edit(op) {
             self.settle_up(op);
+            self.history.record(op);
         }
-        self.history.record(op);
     }
 
     /// Break (left), place (right) or pick (middle) at the crosshair.

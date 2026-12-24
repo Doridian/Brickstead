@@ -1,10 +1,12 @@
 //! Changing the world a brick or a cable at a time: whether an edit may be
 //! made, what goes with it, and what then has nothing to hold it.
 
+use std::collections::HashSet;
+
 use glam::{DVec3, I64Vec3, IVec3};
 use superbrick_common::cable::{self, Cable};
 use superbrick_common::connect;
-use superbrick_common::lattice::{MAX_BRICK_EXTENT, SectionPos, WorldBox, split};
+use superbrick_common::lattice::{MAX_BRICK_EXTENT, SectionPos, UNITS_PER_PLATE, WorldBox, split};
 use superbrick_common::layer::slab;
 use superbrick_common::orientation::Dir;
 use superbrick_common::protocol::{EditOp, ServerMsg, WireBrick};
@@ -12,6 +14,10 @@ use superbrick_common::section::BrickFlags;
 use superbrick_common::world::Brick;
 
 use crate::Server;
+
+/// How far apart (units) things on the grid may be with nothing fitting
+/// between.
+const GAP: i64 = UNITS_PER_PLATE as i64 - 1;
 
 impl Server {
     /// Send an applied edit to every client that has its column, and to
@@ -58,10 +64,10 @@ impl Server {
                 // Grass in the way goes, each tuft its own edit before the
                 // brick's.
                 self.flatten(&brick);
-                let r = self.world.place(&self.reg, brick).ok()?;
-                // Building in water takes out the water in the way.
+                // Building in water takes out the water in the way: before
+                // the brick goes in, as players are told of it.
                 self.dry(&brick);
-                r
+                self.world.place(&self.reg, brick).ok()?
             }
             EditOp::Remove(w) => {
                 let key = w.key(&self.reg)?;
@@ -131,9 +137,20 @@ impl Server {
         Some(out)
     }
 
-    /// Whether cable `c` may be strung: each end where a connector of its
-    /// kind lets a cable out, and it isn't strung already.
+    /// Whether cable `c` may be strung: it's `plugged` at both ends, and
+    /// doesn't have to go through anything to get there.
     pub(crate) fn can_string(&mut self, c: &Cable) -> bool {
+        self.plugged(c) && {
+            let (_, clear) = c.path(c.a(), |x, z, lo, hi| {
+                cable::column_top(&self.reg, &self.world, x, z, lo, hi)
+            });
+            clear
+        }
+    }
+
+    /// Whether each end of cable `c` is where a connector of its kind lets
+    /// a cable out, and it isn't strung already.
+    fn plugged(&mut self, c: &Cable) -> bool {
         if !c.valid() {
             return false;
         }
@@ -160,18 +177,23 @@ impl Server {
             );
             found
         };
-        // It mustn't have to go through anything to get there.
-        let (_, clear) = c.path(c.a(), |x, z, lo, hi| {
-            cable::column_top(&self.reg, &self.world, x, z, lo, hi)
-        });
-        clear
-            && plugged(c.a(), c.dir_a())
+        plugged(c.a(), c.dir_a())
             && plugged(c.b(), c.dir_b())
             && !self
                 .world
                 .cables_near(c.section(), 1)
                 .iter()
                 .any(|o| o.same(c))
+    }
+
+    /// The cables with an end at any of `exits`.
+    pub(crate) fn cables_at(&self, exits: &HashSet<I64Vec3>) -> HashSet<Cable> {
+        // (A big brick's exits may lie in more than one section.)
+        let round: HashSet<_> = exits.iter().map(|&p| SectionPos::containing(p)).collect();
+        (round.into_iter())
+            .flat_map(|s| self.world.cables_near(s, 1))
+            .filter(|c| exits.contains(&c.a()) || exits.contains(&c.b()))
+            .collect()
     }
 
     /// Take down the cables plugged into `brick`, gone.
@@ -181,13 +203,7 @@ impl Server {
             return;
         }
         self.untie_from(|p| exits.iter().any(|e| e.0 == p));
-        let near = self
-            .world
-            .cables_near(SectionPos::containing(exits[0].0), 1);
-        for c in near
-            .into_iter()
-            .filter(|c| exits.iter().any(|&(at, _)| c.ends_at(at)))
-        {
+        for c in self.cables_at(&exits.iter().map(|e| e.0).collect()) {
             if let Some(section) = self.world.remove_cable(&c) {
                 let (section, from_version) = self.touched(section);
                 self.broadcast_edit(section, from_version, EditOp::Uncable(c), None);
@@ -261,20 +277,47 @@ impl Server {
         }
     }
 
+    /// The components of those of `from` still in the world that reach no
+    /// anchor.
+    pub(crate) fn unheld(&mut self, from: &[Brick]) -> Vec<Vec<Brick>> {
+        // (Checked as it's come to: in worlds saved up to 0.2.2 all of a
+        // stack that was set down counts as lying on something.)
+        let from: Vec<Brick> = (from.iter())
+            .filter_map(|b| self.world.get(self.world.find(&self.reg, b.key())?))
+            .collect();
+        let from: Vec<Brick> = from.into_iter().map(|b| self.as_it_lies(b)).collect();
+        connect::unsupported_with(
+            |b| {
+                let reach = self.reach(b);
+                self.load_around(reach);
+                (connect::connected(&self.reg, &self.world, b).into_iter())
+                    .map(|n| self.as_it_lies(n))
+                    .collect()
+            },
+            &from,
+        )
+    }
+
+    /// `b`, without `RESTING` if it lies on nothing.
+    fn as_it_lies(&mut self, b: Brick) -> Brick {
+        if !b.flags.contains(BrickFlags::RESTING) {
+            return b;
+        }
+        self.load_around(self.reach(&b));
+        if self.lies_on(&b, |_| true) {
+            return b;
+        }
+        let flags = BrickFlags(b.flags.0 & !BrickFlags::RESTING.0);
+        Brick { flags, ..b }
+    }
+
     /// Turn every component that can no longer reach an anchor from
     /// `freed` into a falling construct, pushed over away from `cutter`.
     pub(crate) fn detach_unsupported(&mut self, freed: &[Brick], cutter: Option<DVec3>) {
         if freed.is_empty() {
             return;
         }
-        let falling = connect::unsupported_with(
-            |b| {
-                let reach = self.reach(b);
-                self.load_around(reach);
-                connect::connected(&self.reg, &self.world, b)
-            },
-            freed,
-        );
+        let falling = self.unheld(freed);
         for bricks in falling {
             // Grass whose ground is gone is gone with it, rather than lying
             // about as a hundred loose tufts.
@@ -339,26 +382,28 @@ impl Server {
             .unwrap_or_default()
     }
 
-    /// Whether some solid brick (not water) touches `b` from below.
-    pub(crate) fn rests_on_something(&self, b: &Brick) -> bool {
-        let mut rests = false;
-        for under in self.boxes_of(b) {
+    /// Whether `b` lies on water, or on some solid brick that `counts` and
+    /// isn't joined to it: with less than a plate between, as it can go no
+    /// lower on the grid.
+    pub(crate) fn lies_on(&self, b: &Brick, counts: impl Fn(&Brick) -> bool) -> bool {
+        let joined = connect::connected(&self.reg, &self.world, b);
+        self.boxes_of(b).iter().any(|under| {
             let slab = WorldBox {
-                min: I64Vec3::new(under.min.x, under.min.y - 1, under.min.z),
+                min: under.min - I64Vec3::Y * GAP,
                 max: I64Vec3::new(under.max.x, under.min.y, under.max.z),
             };
+            let mut lies = false;
             self.world.query(&self.reg, slab, |_, o| {
-                if o.key() == b.key() || self.is_soft(&o) {
+                if o.key() == b.key() || self.is_soft(&o) || joined.contains(&o) || !counts(&o) {
                     return;
                 }
-                let hit = self
+                lies |= self
                     .boxes_of(&o)
                     .iter()
                     .any(|x| x.min.cmplt(slab.max).all() && x.max.cmpgt(slab.min).all());
-                rests |= hit;
             });
-        }
-        rests
+            lies || self.is_wet(slab)
+        })
     }
 
     /// `removed` was taken out: bricks that rested on it (debris lying
@@ -369,7 +414,7 @@ impl Server {
         for top in self.boxes_of(removed) {
             let slab = WorldBox {
                 min: I64Vec3::new(top.min.x, top.max.y, top.min.z),
-                max: I64Vec3::new(top.max.x, top.max.y + 1, top.max.z),
+                max: top.max + I64Vec3::Y * GAP,
             };
             self.world.query(&self.reg, slab, |_, o| {
                 if o.flags.contains(BrickFlags::RESTING) && !above.contains(&o) {
@@ -378,7 +423,7 @@ impl Server {
             });
         }
         for b in above {
-            if !self.rests_on_something(&b) {
+            if !self.lies_on(&b, |_| true) {
                 let flags = BrickFlags(b.flags.0 & !BrickFlags::RESTING.0);
                 freed.extend(self.reflag(b, flags));
             }
@@ -401,10 +446,11 @@ impl Server {
     }
 
     /// String `cables` back into the world (set down with their bricks),
-    /// those whose connectors are both there.
+    /// those whose connectors are both there. (What's built across one after
+    /// it's strung doesn't take it down, so that doesn't here either.)
     pub(crate) fn put_cables(&mut self, cables: &[Cable]) {
         for &c in cables {
-            if !self.can_string(&c) {
+            if !self.plugged(&c) {
                 continue;
             }
             if let Some(section) = self.world.add_cable(&c) {

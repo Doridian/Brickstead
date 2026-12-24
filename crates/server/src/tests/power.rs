@@ -537,6 +537,8 @@ fn batteries_keep_their_charge_on_the_move() {
     let at = I64Vec3::new(0, 3000, -300);
     let a = join(&mut server, at.as_dvec3());
     let id = Orientation::IDENTITY;
+    let under = at - I64Vec3::Y * 4;
+    put_piece(&mut server, "tile_2x2", c::ROCK, id, under, true);
     let plate = put_piece(&mut server, "plate_4x4", c::COPPER, id, at, false);
     let battery = put_piece(
         &mut server,

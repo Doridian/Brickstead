@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use glam::{DVec3, I64Vec3};
 use superbrick_common::cable::{self, Cable, Mooring};
 use superbrick_common::lattice::UNITS_PER_STUD;
-use superbrick_common::lattice::{SECTION_SIZE, SectionPos, WorldBox};
+use superbrick_common::lattice::{SECTION_SIZE, WorldBox};
 use superbrick_common::protocol::{EditOp, FAR_MOVES, ServerMsg, WireBrick};
 use superbrick_common::world::Brick;
 
@@ -126,7 +126,8 @@ pub(crate) const TOPPLE_SPIN: f64 = 4.0;
 
 impl Server {
     /// Take `bricks` out of the world and make them a construct, pushed
-    /// over away from `cutter` if given. Returns its index.
+    /// over away from `cutter` if given; what lay on them falls too.
+    /// Returns its index.
     pub(crate) fn lift_out(&mut self, bricks: Vec<Brick>, cutter: Option<DVec3>) -> usize {
         // Cables strung between its bricks go with it; those to anything
         // else come down. Each its own edit, before the bricks'.
@@ -135,24 +136,15 @@ impl Server {
             .flat_map(|b| cable::all_exits(&self.reg, b))
             .map(|(p, _)| p)
             .collect();
-        let near: HashSet<Cable> = exits
-            .iter()
-            .map(|&p| SectionPos::containing(p))
-            .collect::<HashSet<_>>()
-            .into_iter()
-            .flat_map(|s| self.world.cables_near(s, 1))
-            .collect();
+        let near = self.cables_at(&exits);
         self.untie_from(|p| exits.contains(&p));
         let mut cables = Vec::new();
         for c in near {
-            let (a, b) = (exits.contains(&c.a()), exits.contains(&c.b()));
-            if !(a || b) {
-                continue;
-            }
+            let whole = exits.contains(&c.a()) && exits.contains(&c.b());
             if let Some(section) = self.world.remove_cable(&c) {
                 let (section, from_version) = self.touched(section);
                 self.broadcast_edit(section, from_version, EditOp::Uncable(c), None);
-                if a && b {
+                if whole {
                     cables.push(c);
                 }
             }
@@ -166,7 +158,14 @@ impl Server {
             .filter_map(|b| Some((b.pos, self.grid.take_fill(b.pos)?)))
             .collect();
         log::debug!("{} bricks fall", bricks.len());
-        self.add_construct(bricks, cables, fills, cutter)
+        let mut freed = Vec::new();
+        for b in &bricks {
+            self.unrest_above(b, &mut freed);
+        }
+        let k = self.add_construct(bricks, cables, fills, cutter);
+        // (These come after it in the list.)
+        self.detach_unsupported(&freed, None);
+        k
     }
 
     /// Make a construct of `bricks`, with the `cables` between them and

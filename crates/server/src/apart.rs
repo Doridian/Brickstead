@@ -417,7 +417,6 @@ impl Server {
             self.unrest_above(b, &mut freed);
             self.wake_near(reach);
         }
-        freed.retain(|b| self.world.find(&self.reg, b.key()).is_some());
         self.detach_unsupported(&freed, None);
     }
 

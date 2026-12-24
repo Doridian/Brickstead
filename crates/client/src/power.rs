@@ -163,6 +163,17 @@ impl Power {
         changed
     }
 
+    /// All the server has said, to compare; of batteries, those `there`.
+    #[cfg(test)]
+    pub fn told(&self, there: impl Fn(I64Vec3) -> bool) -> std::collections::BTreeSet<String> {
+        let lamps = self.lamps.iter().map(|p| format!("lamp {p}"));
+        let pipes = self.pipes.iter().map(|p| format!("pipe {p:?}"));
+        let levels = self.levels.iter().filter(|(p, _)| there(**p));
+        let levels = levels.map(|p| format!("battery {p:?}"));
+        let looks = self.looks.iter().map(|p| format!("looks {p:?}"));
+        lamps.chain(pipes).chain(levels).chain(looks).collect()
+    }
+
     /// Forget sections the client no longer has.
     pub fn forget(&mut self, gone: impl Fn(SectionPos) -> bool) {
         self.drawn.retain(|&p, _| !gone(p));

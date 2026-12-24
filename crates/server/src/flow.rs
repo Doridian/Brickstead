@@ -188,6 +188,17 @@ impl Server {
         self.send_water();
     }
 
+    /// Whether there's water (or lava) anywhere in `b`.
+    pub(crate) fn is_wet(&self, b: WorldBox) -> bool {
+        cells(b).any(|(x, _, z)| {
+            (self
+                .world
+                .fluid_spans(x, z, b.min.y * Q, b.max.y * Q)
+                .iter())
+            .any(|&(.., fluid)| !fluid.rises())
+        })
+    }
+
     pub(crate) fn water_changed(&mut self, x: i64, z: i64, sections: Vec<SectionPos>) {
         let side = COLS as i64;
         let col = (x.rem_euclid(side) as usize, z.rem_euclid(side) as usize);

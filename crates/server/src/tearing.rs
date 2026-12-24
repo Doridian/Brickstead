@@ -155,8 +155,7 @@ impl Server {
 
     /// `b` goes with the `wind`, and what it held falls.
     fn carry_off(&mut self, b: Brick, wind: DVec3) {
-        let mut freed = connect::connected(&self.reg, &self.world, &b);
-        self.unrest_above(&b, &mut freed);
+        let freed = connect::connected(&self.reg, &self.world, &b);
         let k = self.lift_out(vec![b], None);
         let c = &mut self.constructs[k];
         c.crumb = Some(self.ticks + CLEARED);
@@ -165,7 +164,6 @@ impl Server {
         let mut motion = self.physics.motion_of(body);
         motion.speed = (wind * 0.005 + DVec3::Y * 4.0).as_vec3();
         self.physics.go_on(body, at, rot, motion);
-        freed.retain(|b| self.world.find(&self.reg, b.key()).is_some());
         self.detach_unsupported(&freed, None);
     }
 

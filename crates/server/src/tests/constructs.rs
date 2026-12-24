@@ -429,3 +429,184 @@ fn what_rested_on_something_that_is_gone_falls() {
     let fell = y - server.physics.pose(body).0.y;
     assert!(fell > 100.0, "{fell}");
 }
+
+/// A stack of `n` bricks set down on a smooth tile up in the air: held by
+/// nothing but lying there. The tile, and the stack from the bottom.
+fn set_down_on_a_tile(server: &mut Server, n: i64) -> (Brick, Vec<Brick>) {
+    use superbrick_common::colour as c;
+    let tile = put_with(server, "tile_2x2", c::ROCK, [0; 3], BrickFlags::NATURAL);
+    let bricks: Vec<_> = (0..n)
+        .map(|k| {
+            let at = tile.pos + I64Vec3::Y * (4 + 12 * k);
+            piece(&server.reg, "brick_2x2", c::RED, tile.orient, at)
+        })
+        .collect();
+    let k = server.add_construct(bricks.clone(), Vec::new(), HashMap::new(), None);
+    assert!(server.land(k));
+    assert!(server.constructs.is_empty(), "it stays where it's set down");
+    (tile, bricks)
+}
+
+#[test]
+fn a_stack_set_down_falls_when_its_lowest_brick_goes() {
+    let mut server = Server::new(1, None);
+    let a = join(&mut server, DVec3::new(0.0, 3000.0, -300.0));
+    let (_, stack) = set_down_on_a_tile(&mut server, 4);
+    a.send(ClientMsg::Edit(
+        0,
+        EditOp::Remove(WireBrick::new(&stack[0])),
+    ))
+    .unwrap();
+    server.tick();
+    assert_eq!(server.constructs.len(), 1);
+    assert_eq!(server.constructs[0].bricks.len(), 3);
+}
+
+/// Worlds are saved in which each brick of such a stack counts as lying
+/// on something.
+#[test]
+fn a_stack_saved_as_lying_on_itself_falls_too() {
+    let mut server = Server::new(1, None);
+    let (_, stack) = set_down_on_a_tile(&mut server, 4);
+    for b in &stack {
+        server.reflag(*b, BrickFlags::RESTING);
+    }
+    let mut freed = Vec::new();
+    let op = EditOp::Remove(WireBrick::new(&stack[0]));
+    server.apply(op, &mut freed).unwrap();
+    server.detach_unsupported(&freed, None);
+    assert_eq!(server.constructs.len(), 1);
+    assert_eq!(server.constructs[0].bricks.len(), 3);
+}
+
+#[test]
+fn what_lies_on_something_that_falls_falls_as_well() {
+    use superbrick_common::colour as c;
+    let mut server = Server::new(1, None);
+    // A post with a tile on top, on which a stack lies.
+    let foot = put_with(
+        &mut server,
+        "brick_2x2",
+        c::ROCK,
+        [0; 3],
+        BrickFlags::NATURAL,
+    );
+    let post = put(&mut server, "brick_2x2", c::RED, [0, 12, 0]);
+    let tile = put(&mut server, "tile_2x2", c::RED, [0, 24, 0]);
+    let on = piece(
+        &server.reg,
+        "brick_2x2",
+        c::BLUE,
+        foot.orient,
+        tile.pos + I64Vec3::Y * 4,
+    );
+    let k = server.add_construct(vec![on], Vec::new(), HashMap::new(), None);
+    server.land(k);
+    assert!(server.constructs.is_empty());
+    let mut freed = Vec::new();
+    let op = EditOp::Remove(WireBrick::new(&post));
+    server.apply(op, &mut freed).unwrap();
+    server.detach_unsupported(&freed, None);
+    let mut parts: Vec<_> = (server.constructs.iter())
+        .map(|c| c.bricks.iter().map(|b| b.pos).collect::<Vec<_>>())
+        .collect();
+    parts.sort_by_key(|p| p[0].y);
+    assert_eq!(parts, [vec![tile.pos], vec![on.pos]]);
+}
+
+#[test]
+fn what_there_is_no_room_for_stays_whole_and_loose() {
+    use superbrick_common::colour as c;
+    let mut server = Server::new(1, None);
+    let a = join(&mut server, DVec3::new(0.0, 3000.0, -300.0));
+    server.tick();
+    // Where it is, a wall higher than it's lifted.
+    for k in 0..8 {
+        let at = [0, 12 * k, 0];
+        put_with(&mut server, "brick_2x2", c::ROCK, at, BrickFlags::NATURAL);
+    }
+    let on = Default::default();
+    let at = I64Vec3::new(10, 3012, -300);
+    let bricks = (0..2)
+        .map(|k| {
+            piece(
+                &server.reg,
+                "brick_2x2",
+                c::RED,
+                on,
+                at + I64Vec3::Y * 12 * k,
+            )
+        })
+        .collect();
+    let k = server.add_construct(bricks, Vec::new(), HashMap::new(), None);
+    let id = server.constructs[k].id;
+    drain(&a);
+    server.settle(0, id);
+    let left = server.constructs.iter().find(|c| c.id == id);
+    assert_eq!(left.map(|c| c.bricks.len()), Some(2));
+    server.send_all();
+    let msgs = drain(&a);
+    assert!(edits(&msgs).is_empty());
+    let told = |m: &ServerMsg| matches!(m, ServerMsg::Chat(s) if s.contains("no room"));
+    assert!(msgs.iter().any(told));
+}
+
+#[test]
+fn what_is_set_down_a_little_over_the_ground_comes_down_on_it() {
+    use superbrick_common::colour as c;
+    let mut server = Server::new(1, None);
+    let tile = put_with(
+        &mut server,
+        "tile_2x2",
+        c::ROCK,
+        [0; 3],
+        BrickFlags::NATURAL,
+    );
+    let at = tile.pos + I64Vec3::Y * (4 + 16);
+    let bricks = (0..2)
+        .map(|k| {
+            let at = at + I64Vec3::Y * 12 * k;
+            piece(&server.reg, "brick_2x2", c::RED, tile.orient, at)
+        })
+        .collect();
+    let k = server.add_construct(bricks, Vec::new(), HashMap::new(), None);
+    assert!(server.land(k));
+    assert!(server.constructs.is_empty());
+    let low = Brick {
+        pos: tile.pos + I64Vec3::Y * 4,
+        ..piece(&server.reg, "brick_2x2", c::RED, tile.orient, at)
+    };
+    assert!(server.world.find(&server.reg, low.key()).is_some());
+}
+
+#[test]
+fn a_cable_built_over_is_still_there_when_it_is_set_down() {
+    use superbrick_common::colour as c;
+    let mut server = Server::new(1, None);
+    let tile = put_with(
+        &mut server,
+        "tile_2x2",
+        c::ROCK,
+        [0; 3],
+        BrickFlags::NATURAL,
+    );
+    let red = |name, y: i64, z: i64| {
+        let at = tile.pos + I64Vec3::new(0, 4 + y, z);
+        piece(&server.reg, name, c::RED, tile.orient, at)
+    };
+    let mut bricks = vec![
+        red("plate_2x8", 0, 0),
+        red("brick_2x2", 4, 0),
+        red("brick_2x2", 4, 60),
+    ];
+    bricks.extend((0..4).map(|k| red("brick_2x2", 4 + 12 * k, 30)));
+    let stud = |b: &Brick| {
+        let all = cable::exits_of(&server.reg, b, cable::CableKind::Rope).unwrap();
+        *all.iter().find(|e| e.1 == Dir::PosY).unwrap()
+    };
+    let (a, b) = (stud(&bricks[1]), stud(&bricks[2]));
+    let rope = Cable::new(a, b, cable::CableKind::Rope, c::TAN);
+    let k = server.add_construct(bricks, vec![rope], HashMap::new(), None);
+    assert!(server.land(k));
+    assert_eq!(server.world.cables_near(rope.section(), 1).len(), 1);
+}

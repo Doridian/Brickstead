@@ -135,6 +135,30 @@ fn edits(msgs: &[ServerMsg]) -> Vec<(SectionPos, u64, EditOp)> {
         .collect()
 }
 
+/// Each change to a section follows on from the one before, or players
+/// would have to be sent it all again.
+fn assert_follow_on(msgs: &[ServerMsg]) {
+    let mut last: HashMap<SectionPos, u64> = HashMap::new();
+    for m in msgs {
+        let (ServerMsg::Edit {
+            section,
+            from_version,
+            ..
+        }
+        | ServerMsg::Water {
+            section,
+            from_version,
+            ..
+        }) = m
+        else {
+            continue;
+        };
+        if let Some(was) = last.insert(*section, *from_version) {
+            assert_eq!(*from_version, was + 1, "in {section:?}");
+        }
+    }
+}
+
 fn temp_saves(name: &str) -> (std::path::PathBuf, impl Fn() -> Box<dyn Saves>) {
     // (Tests run side by side, and two may ask for one name.)
     static MADE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -220,14 +244,7 @@ fn settle(server: &mut Server, a: &ClientEnd, id: u32, at: DVec3) -> Vec<WireBri
             middle(p)
         );
     }
-    // Each section's edits follow on from each other, or clients would
-    // have to fetch the section again.
-    let mut last: HashMap<SectionPos, u64> = HashMap::new();
-    for (section, from, _) in edits(&msgs) {
-        if let Some(prev) = last.insert(section, from) {
-            assert_eq!(from, prev + 1, "edits in {section:?} skip a version");
-        }
-    }
+    assert_follow_on(&msgs);
     edits(&msgs)
         .into_iter()
         .filter_map(|(_, _, op)| match op {

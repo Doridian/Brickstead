@@ -1,5 +1,7 @@
 //! Setting a construct back into the world: onto the grid where it lies.
 
+use std::collections::HashSet;
+
 use glam::{DVec3, I64Vec3, IVec3};
 use superbrick_common::cable::Cable;
 use superbrick_common::connect;
@@ -15,8 +17,8 @@ use crate::Server;
 /// (units, from its bounds).
 pub(crate) const SETTLE_REACH: f64 = 800.0;
 /// How far above its snapped place a landing construct may be lifted to
-/// clear what it would overlap, in plates.
-pub(crate) const LIFT_PLATES: i64 = 12;
+/// clear what it would overlap, or let down onto what's under it, in plates.
+const LIFT_PLATES: i64 = 12;
 
 impl Server {
     /// Client `i` asks to set construct `id` back into the world, where it
@@ -32,19 +34,19 @@ impl Server {
         if c.ride.is_some() || c.rotor.is_some() || self.distance_to(c.body, eye) > SETTLE_REACH {
             return;
         }
-        self.land(k);
+        if !self.land(k) {
+            let msg = "there's no room to set it down here".to_owned();
+            self.clients[i].send(ServerMsg::Chat(msg));
+        }
     }
 
     /// Put construct `i`'s bricks back into the world where its body is,
     /// turned to the nearest lattice orientation and moved onto the stud
     /// grid. Bricks that end up resting on something without connecting
-    /// to it become anchors.
-    pub(crate) fn land(&mut self, i: usize) {
-        // (Held fast there, it needs none of the ropes it was tied up with.)
-        self.take_berth(i);
-        let c = self.constructs.remove(i);
+    /// to it become anchors. False, leaving it be, if there's no room.
+    pub(crate) fn land(&mut self, i: usize) -> bool {
+        let c = &self.constructs[i];
         let (moved, rot) = self.physics.pose(c.body);
-        self.physics.remove_body(c.body);
         let turn = Orientation::nearest(rot);
         let reg = &self.reg;
         let offset = |b: &Brick| {
@@ -93,21 +95,14 @@ impl Server {
             })
             .collect();
 
-        // Lift it clear of anything it would overlap, if a little will do.
-        let lift = (0..=LIFT_PLATES)
-            .map(|k| I64Vec3::new(0, k * UNITS_PER_PLATE as i64, 0))
-            .find(|&up| {
-                landed.iter().all(|b| {
-                    let b = Brick {
-                        pos: b.pos + up,
-                        ..*b
-                    };
-                    let reach = self.reach(&b);
-                    self.load_around(reach);
-                    !self.in_the_way(&b)
-                })
-            })
-            .unwrap_or(I64Vec3::ZERO);
+        let Some(lift) = self.room_for(&landed) else {
+            return false;
+        };
+        let lift = I64Vec3::Y * lift;
+        // (Held fast there, it needs none of the ropes it was tied up with.)
+        self.take_berth(i);
+        let c = self.constructs.remove(i);
+        self.physics.remove_body(c.body);
         // Its cables, moved as its bricks are.
         let to = |p: I64Vec3| base + turn.apply((p - anchor0).as_ivec3()).as_i64vec3() + lift;
         let cables: Vec<Cable> = c
@@ -132,6 +127,7 @@ impl Server {
             let reach = self.reach(&b);
             self.load_around(reach);
             self.flatten(&b);
+            self.dry(&b);
             match self.world.place(&self.reg, b) {
                 Ok(r) => {
                     placed.push(b);
@@ -149,9 +145,11 @@ impl Server {
         self.put_cables(&cables);
         // Whatever doesn't connect to an anchor lies where it fell: the
         // bricks it rests on the ground with anchor it.
-        for group in connect::unsupported(&self.reg, &self.world, &placed) {
+        for group in self.unheld(&placed) {
+            // (Not what lies on the rest of it: that would hold itself up.)
+            let own: HashSet<_> = group.iter().map(|b| b.key()).collect();
             for b in group {
-                if self.rests_on_something(&b) {
+                if self.lies_on(&b, |o| !own.contains(&o.key())) {
                     self.reflag(b, b.flags | BrickFlags::RESTING);
                 }
             }
@@ -172,12 +170,44 @@ impl Server {
         }
         self.constructs_unsaved = true;
         // Anything still held by nothing (set down in mid-air) falls again.
-        let placed: Vec<Brick> = placed
-            .iter()
-            .filter_map(|b| self.world.get(self.world.find(&self.reg, b.key())?))
-            .collect();
-        for group in connect::unsupported(&self.reg, &self.world, &placed) {
-            self.lift_out(group, None);
+        self.detach_unsupported(&placed, None);
+        true
+    }
+
+    /// How far up (or down) `bricks` go to be clear of everything, and to
+    /// lie on what's just under them, if a little will do.
+    fn room_for(&mut self, bricks: &[Brick]) -> Option<i64> {
+        let plate = UNITS_PER_PLATE as i64;
+        let raised = |b: &Brick, up: i64| Brick {
+            pos: b.pos + I64Vec3::Y * up,
+            ..*b
+        };
+        let is_free = |s: &mut Self, up: i64| {
+            bricks.iter().all(|b| {
+                let b = raised(b, up);
+                s.load_around(s.reach(&b));
+                !s.in_the_way(&b)
+            })
+        };
+        let lift = (0..=LIFT_PLATES)
+            .map(|k| k * plate)
+            .find(|&up| is_free(self, up))?;
+        // (It lay tilted, or on the crest of a wave: turned upright, it
+        // may touch nothing, and would come loose again.)
+        let joins = |b: &Brick| connect::connects(&self.reg, &self.world, &raised(b, lift));
+        if bricks.iter().any(joins) {
+            return Some(lift);
         }
+        for down in 0..=LIFT_PLATES {
+            let up = lift - down * plate;
+            let lies = |b: &Brick| self.lies_on(&raised(b, up), |_| true);
+            if bricks.iter().any(lies) {
+                return Some(up);
+            }
+            if !is_free(self, up - plate) {
+                break;
+            }
+        }
+        Some(lift)
     }
 }

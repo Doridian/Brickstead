@@ -728,4 +728,6 @@ fn neighbourhood(pos: SectionPos) -> impl Iterator<Item = SectionPos> {
 }
 
 #[cfg(test)]
+mod crossed;
+#[cfg(test)]
 mod tests;

@@ -217,3 +217,38 @@ fn key_sensors_are_set_to_a_key() {
             .any(|m| matches!(m, ServerMsg::Rejected { seq: 4 }))
     );
 }
+
+/// A big brick over a section's border: a rope from its far side may be
+/// kept two sections from where its first stud is.
+#[test]
+fn ropes_come_down_with_a_brick_that_reaches_over_a_border() {
+    use superbrick_common::colour as c;
+    use superbrick_common::orientation::{Dir, Orientation};
+    let mut server = Server::new(1, None);
+    let id = Orientation::IDENTITY;
+    // (Below the origin too, where sections are counted down.)
+    for border in [640, -640] {
+        let y = 6400;
+        let at = I64Vec3::new(border - 40, y, 0);
+        let plate = put_piece(&mut server, "plate_8x8", c::RED, id, at, true);
+        let far = I64Vec3::new(border + 640, y, 0);
+        let post = put_piece(&mut server, "brick_1x1", c::RED, id, far, true);
+        let ends = |b: &Brick| {
+            cable::exits_of(&server.reg, b, cable::CableKind::Rope)
+                .unwrap()
+                .to_vec()
+        };
+        let up = |e: &&(I64Vec3, Dir)| e.1 == Dir::PosY;
+        let from = *ends(&post).iter().find(up).unwrap();
+        let all = ends(&plate);
+        let to = *(all.iter().filter(up)).max_by_key(|e| e.0.x).unwrap();
+        let rope = Cable::new(from, to, cable::CableKind::Rope, c::TAN);
+        assert!(server.can_string(&rope));
+        server.world.add_cable(&rope).unwrap();
+        let (kept, first) = (rope.section(), SectionPos::containing(all[0].0));
+        assert_eq!(kept.0.x - first.0.x, 2, "this far apart");
+        let op = EditOp::Remove(WireBrick::new(&plate));
+        server.apply(op, &mut Vec::new()).unwrap();
+        assert!(server.world.cables_near(kept, 0).is_empty());
+    }
+}

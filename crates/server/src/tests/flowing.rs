@@ -74,6 +74,7 @@ fn building_in_water_takes_the_water_out() {
             if columns.iter().any(|c| c.index as i64 == cx.rem_euclid(64) + cz.rem_euclid(64) * 64))),
         "players see it go"
     );
+    assert_follow_on(&msgs);
     // Above it the lake stays.
     assert!(
         !server
@@ -81,6 +82,44 @@ fn building_in_water_takes_the_water_out() {
             .water_spans(cx, cz, (bed + 12) * q, SEA_LEVEL * q)
             .is_empty()
     );
+}
+
+#[test]
+fn what_is_set_down_in_water_is_dry_inside() {
+    use superbrick_common::colour as c;
+    let mut server = Server::new(1, None);
+    let a = join(&mut server, DVec3::new(0.0, 6400.0, 0.0));
+    let top = walled_pool(&mut server, I64Vec3::new(0, 6400, 0), 6, &[]);
+    let (q, y) = (
+        superbrick_common::water::Q,
+        top * superbrick_common::water::Q,
+    );
+    let on = Default::default();
+    let brick = piece(
+        &server.reg,
+        "brick_2x2",
+        c::RED,
+        on,
+        I64Vec3::new(20, top, 20),
+    );
+    let k = server.add_construct(vec![brick], Vec::new(), HashMap::new(), None);
+    for _ in 0..5 {
+        server.tick();
+    }
+    for (x, z) in (0..6).flat_map(|z| (0..6).map(move |x| (x, z))) {
+        let water = [(y, y + 8 * q, false)];
+        let changed = server.world.set_water(x, z, y, y + 8 * q, &water);
+        server.water_changed(x, z, changed);
+    }
+    server.send_water();
+    drain(&a);
+    server.land(k);
+    server.tick();
+    let msgs = drain(&a);
+    assert!(edits(&msgs).iter().any(|e| matches!(e.2, EditOp::Place(_))));
+    assert_follow_on(&msgs);
+    let left = server.world.water_spans(2, 2, y, y + 8 * q);
+    assert!(left.is_empty(), "{left:?}");
 }
 
 #[test]
