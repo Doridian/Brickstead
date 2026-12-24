@@ -1,0 +1,83 @@
+# Changelog
+
+What's new for those who play, or run a server. Versions with only small fixes aren't listed.
+
+## Next
+
+- **Seasons.** Leaves turn and fall, snow lies in winter, trees blossom in spring, and the days grow longer and shorter. A year is 32 days of the game. The rule `seasons` turns them off.
+- **Jet engines and wings.** Anything flat on a vehicle is a wing: once it's fast enough, it flies.
+- **Copy what you've built** in creative: Control C, X and V copy, cut and set down a vehicle or anything else that's loose. The inventory has a hovercraft, a buggy, a cart, a helicopter and a jet ready to go.
+- **Caves are dark**, so there are torches to put up and lights to hold.
+- **Foes** for those who play for survival: rust hounds, cinders and wreckers in hell, and now and then a witch or a wizard over the sky islands. They're there in new worlds. In others the rule `hostiles` turns them on, and `ravages` says what they may break.
+- **Airstrips** out in the country, with hangars, a tower and a runway.
+- **Big buildings fall** without holding up everyone on the server.
+- **You have a body**: look down and there it is.
+- Places with a great deal built in them draw about twice as fast.
+- For servers: `/gamemode` has one player build in creative in a survival world, or the other way round. The setting `master` is called `hub`, and the old name isn't read any longer.
+
+## 0.2.6 (2026-12-24)
+
+- **Overturned vehicles** can be set upright: press E on the seat.
+- The game joins a server again by itself when the connection drops, tells new players how to begin, and fits a phone.
+- Vehicles move evenly on slow networks, and riders stay aboard.
+- You can delete your account on the website.
+
+## 0.2.5 (2026-12-24)
+
+- Vehicles drive and fly just as well however far you are from the start.
+- Nothing hurts you after joining until the land round you is there.
+
+## 0.2.2 (2026-12-23)
+
+- Smoother frames, above all when flying, and a quarter less memory in the browser.
+- Servers take half as long for each tick.
+
+## 0.2.0 (2026-12-23)
+
+- **Survival.** Mine what you build with, carry it in your bag, and mind falls, deep water and lava. You're asked for survival or creative when you make a world.
+- **Machines come apart** when they crash.
+- **Storms do damage**: tornadoes and hurricanes tear at what's badly held.
+- **Beds**: use one, and that's where you get up after dying.
+- Each world has its rules for how dangerous all this is. `/rule` shows and changes them.
+
+## 0.1.9 (2026-12-23)
+
+- The browser game loads in less than half the time, and shows how far it is.
+
+## 0.1.8 (2026-12-23)
+
+- `/report` sends us what's wrong, with a screenshot, if you're signed in.
+
+## 0.1.6 (2026-12-23)
+
+- **Weather that moves.** Fronts drift over the land and can be seen coming, warm air lifts gliders, and now and then there's a tornado or a hurricane.
+- Land appears twice as fast.
+- Servers manage far more animals, vehicles and players at once.
+
+## 0.1.5 (2026-12-23)
+
+- **Phones and tablets**: touch controls in the browser.
+- Light graphics, a setting for slower devices.
+- Big machines cost servers far less.
+
+## 0.1.3 (2026-12-23)
+
+- **A website**, with downloads, and the browser game at `/play`, signed in as the site is.
+- Worlds saved from this version on keep loading in later ones.
+
+## 0.1.1 (2026-12-23)
+
+- The browser game starts faster, no longer freezes at the start, and sounds as it should.
+
+## 0.1.0 (2026-12-23)
+
+The first release, for Windows, macOS, Linux and the browser.
+
+- **A world of bricks** without end: forests, jungles, deserts and snow, worn mountains, volcanoes, rivers and oceans, caves and mines, islands above the clouds and burning depths far below.
+- **Places people made**: cities with harbours, villages, castles and lighthouses, joined by roads, bridges and tunnels.
+- **Building** with hundreds of shapes and colours. What nothing holds up falls.
+- **Machines**: motors, gears, belts, wheels and propellers, run by solar panels and batteries, and steered by switches, sensors and logic.
+- **Animals** in families, packs, herds and shoals, which sleep, hunt, play and mind you.
+- **Weather, waves and water** that move boats and whatever else floats.
+- **Getting about**: ice picks, a grappling hook, a glider, claws and gecko gloves.
+- **Together** on public servers, on your own network, or alone.

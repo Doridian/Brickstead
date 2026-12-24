@@ -25,6 +25,10 @@ jobs:
             echo "$tag is out already: raise the version in Cargo.toml" >&2
             exit 1
           fi
+          if ! web/changelog.sh "${tag#v}" > notes.md; then
+            echo "CHANGELOG.md says nothing of ${tag#v}: \"Next\" becomes that, with the date" >&2
+            exit 1
+          fi
           echo "TAG=$tag" >> "$GITHUB_ENV"
       - name: Build
         run: nix develop .#release -c tools/release/build.sh
@@ -39,7 +43,8 @@ jobs:
       - name: Publish
         run: |
           call() { curl -fsS -H "Authorization: token $TOKEN" "$@"; }
-          id=$(jq -n --arg tag "$TAG" '{tag_name: $tag, name: $tag}' |
+          id=$(jq -n --arg tag "$TAG" --rawfile notes notes.md \
+            '{tag_name: $tag, name: $tag, body: $notes}' |
             call -H 'Content-Type: application/json' -d @- "$API" | jq .id)
           for file in target/release-files/*; do
             call -F "attachment=@$file" "$API/$id/assets?name=$(basename "$file")" >/dev/null

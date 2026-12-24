@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Put the website (the front page, and the game at /play) in the new folder
+# Put the website (the front page, what's new, and the game at /play) in the new folder
 # DIR, once web/build.sh has built the game: web/pack.sh DIR
 #
 # What the game loads goes in folders named after what's in them, which
@@ -26,3 +26,4 @@ cp -r ../crates/client/sounds "$to/$sounds"
 sed "s|\"/sounds/\"|\"/$sounds/\"|; s|\"/\"|\"/$game/\"|; s|\"/pkg/|\"/$game/pkg/|; s|\"/main.js\"|\"/$game/main.js\"|" \
   play.html > "$to/play.html"
 sed "s|@VERSION@|$version|g; s|@URL@|$url|g" index.html > "$to/index.html"
+./changelog.sh > "$to/changelog.html"

@@ -140,7 +140,7 @@
               '';
               buildPhase = ''
                 runHook preBuild
-                patchShebangs web/build.sh web/pack.sh
+                patchShebangs web/build.sh web/pack.sh web/changelog.sh
                 web/build.sh
                 runHook postBuild
               '';

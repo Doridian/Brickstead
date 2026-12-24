@@ -139,6 +139,19 @@ dd { color: var(--dim); }
 
 footer { padding-top: 2.5rem; padding-bottom: 3rem; color: var(--dim); font-size: .95rem; }
 
+/* A page of text, without the picture. */
+.plain header { min-height: 0; padding-bottom: 3.5rem; }
+.plain header::before { content: none; }
+.plain h1 { margin-top: 2.5rem; font-size: clamp(2.25rem, 6vw, 3.5rem); }
+.plain nav { flex-wrap: wrap; }
+.home { display: flex; align-items: center; gap: .5rem; margin-right: auto; }
+
+.changes section { max-width: 46rem; padding: 2.25rem 0 0; }
+.changes ul { margin: .9rem 0 0; padding-left: 1.2rem; }
+.changes li { margin-bottom: .45rem; }
+.changes p { margin-top: .75rem; }
+code { padding: .1em .35em; border-radius: 3px; background: light-dark(#14213d12, #eceef51c); font-size: .92em; }
+
 @media (max-width: 44rem) {
   .places { grid-template-columns: 1fr; }
   figure, figure:nth-child(-n+2) { grid-column: auto; }

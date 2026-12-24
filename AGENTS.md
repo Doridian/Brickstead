@@ -22,6 +22,7 @@ What both sides must agree on goes in `common` or `worldgen`, once. What only on
 - **The server's tick has 33 ms** for everybody. Physics is shared out among threads and waited for (`server/src/crew.rs`), the rest is on one; work that can wait or be made ahead goes to threads of its own (`server/src/ahead.rs`). Nothing in a tick may look at every pair of things, or at all of the world.
 - **The client's frame** doesn't generate, mesh or decode on the main thread, and doesn't allocate or upload what hasn't changed. Measure with `SUPERBRICK_GPU_TIMES=1` before and after touching a shader.
 - **Shaders are checked in the browser too**: Tint refuses WGSL that naga takes. `tools/check.sh` does.
+- **What players or server owners notice** gets a line under "Next" in `CHANGELOG.md`, in their words. Small fixes don't.
 - Measure before and after making something faster, in a release build, and write the numbers where the next one looks (the doc, or the comment that says why).
 
 ## Code
