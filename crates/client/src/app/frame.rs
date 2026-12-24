@@ -247,7 +247,7 @@ impl App {
 
     /// What the server says, and the terrain made for drawing. True if
     /// that's the end of a dev run.
-    fn hear_server(&mut self) -> bool {
+    pub(super) fn hear_server(&mut self) -> bool {
         // Before there's anything to draw with, the world can already load.
         let (renderer, early) = (&mut self.renderer, &mut self.early);
         if let Some(r) = renderer {

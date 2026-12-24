@@ -215,7 +215,7 @@ mod tests {
     use superbrick_common::weather::{Forced, Weather};
 
     use super::*;
-    use crate::tests::{join, piece};
+    use crate::tests::{join, piece, settle_in};
 
     /// Of 64 bricks held by all their studs, and as many plates each on a
     /// post in its corner, how many still stand after a tornado's gone over them by these rules.
@@ -294,9 +294,7 @@ mod tests {
             });
             let high = server.wg.surface_height(0, 0) as f64 + 3000.0;
             let a = join(&mut server, DVec3::new(0.0, high, 0.0));
-            for _ in 0..TICK_HZ * 6 {
-                server.tick();
-            }
+            settle_in(&mut server, &a);
             let mut forced = Forced::from(Weather::Tornado);
             forced.since = server.weather_secs() - 100.0;
             let there = whirl::twisters(1, 0.0, 0.0, server.weather_secs(), Some(forced));

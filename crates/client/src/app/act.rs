@@ -185,11 +185,19 @@ impl App {
         } else {
             self.history.undo()
         };
-        if let Some(op) = op.filter(|op| self.can_do(*op)) {
-            self.edit_sound(op);
-            if self.session.edit(op) {
-                self.settle_up(op);
+        let Some(op) = op else {
+            return;
+        };
+        if !self.can_do(op) {
+            // Once there's what it takes, it can be done after all.
+            if matches!(op, EditOp::Place(_)) {
+                self.history.put_back(redo);
             }
+            return;
+        }
+        self.edit_sound(op);
+        if self.session.edit(op) {
+            self.settle_up(op);
         }
     }
 

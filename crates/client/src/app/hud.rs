@@ -78,8 +78,16 @@ impl App {
     /// What's been said, and where we are if that's asked for.
     pub(super) fn show_text(&mut self, now: Instant) {
         let debug = self.debug.then(|| self.debug_lines());
+        // (Over the hearts, where there are any.)
+        let up = if self.session.survival() {
+            crate::ui::hearts::ROWS
+        } else {
+            0
+        };
         if let Some(r) = &mut self.renderer {
-            r.set_text(&self.chat.lines(now));
+            let mut lines = vec![(String::new(), 0.0); up];
+            lines.extend(self.chat.lines(now));
+            r.set_text(&lines);
             r.set_debug_lines(debug.unwrap_or_default());
         }
     }

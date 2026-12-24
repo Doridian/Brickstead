@@ -16,10 +16,7 @@ fn world(mode: Mode) -> (Server, ClientEnd) {
     server.set_rules(Rules::new(mode));
     let spawn = server.spawn();
     let a = join(&mut server, spawn);
-    for _ in 0..100 {
-        server.tick();
-    }
-    drain(&a);
+    settle_in(&mut server, &a);
     (server, a)
 }
 

@@ -118,9 +118,7 @@ fn aboard(server: &mut Server, a: &ClientEnd, cars: &[(&str, u32, Brick)]) -> u3
 fn whoever_drives_stays_in_their_seat_but_is_hurt() {
     let (mut server, a, cars) = standing(Rules::new(Mode::Survival));
     // (Just come, one's safe for a while.)
-    for _ in 0..150 {
-        server.tick();
-    }
+    settle_in(&mut server, &a);
     let id = aboard(&mut server, &a, &cars);
     send_off(&mut server, id, 1000.0, glam::Vec3::ZERO);
     for _ in 0..90 {

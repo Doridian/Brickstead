@@ -3,6 +3,11 @@
 //! it busy (up to 800 ms seen on a server with nobody on it), which a tick
 //! doesn't have. What's still on its way is read from here, and the rest
 //! from the files without waiting for what's being written to them.
+//!
+//! What's saved at once goes to a file of its own first ([`NOTE`]), then to
+//! where it belongs. Should the server be stopped halfway, that's made up for
+//! when the world's next opened: or a brick could be in somebody's bag and
+//! still in the world, or in neither.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
@@ -23,13 +28,93 @@ use crate::saving::{
 /// more to write before.
 const AGAIN: Duration = Duration::from_secs(10);
 
+/// The file with all of a save that's being written, empty once it is.
+const NOTE: &str = "saving.bin";
+const NOTE_MAGIC: &[u8] = b"SBW1";
+
 /// Sections to write: each its blob and version.
 type Sections = HashMap<SectionPos, (Vec<u8>, u64)>;
 
+type Files = BTreeMap<&'static str, Vec<u8>>;
+
+/// What's in [`NOTE`], after its header.
+#[derive(Default, bitcode::Encode, bitcode::Decode)]
+struct Note {
+    files: Vec<(String, Vec<u8>)>,
+    sections: Vec<([i32; 3], Vec<u8>, u64)>,
+}
+
+impl Note {
+    /// If any of it goes with any other: where players are and what time it
+    /// is may be a little older or newer than the rest. Or if there's one
+    /// `left`, which would else be done over what's written now.
+    fn of(files: &Files, sections: &Sections, left: bool) -> Option<Self> {
+        let apart = |n: &&str| [CLOCK_FILE, PLAYERS_FILE, RULES_FILE].contains(n);
+        let linked = files.keys().filter(|n| !apart(n)).count();
+        (left || linked + usize::from(!sections.is_empty()) > 1).then(|| Self {
+            files: (files.iter())
+                .map(|(n, d)| (n.to_string(), d.clone()))
+                .collect(),
+            sections: (sections.iter())
+                .map(|(p, (blob, v))| (p.0.to_array(), blob.clone(), *v))
+                .collect(),
+        })
+    }
+
+    fn write(&self, backend: &mut impl Backend) -> std::io::Result<()> {
+        let mut data = NOTE_MAGIC.to_vec();
+        data.extend(bitcode::encode(self));
+        backend.write_file(NOTE, &data)
+    }
+}
+
+/// Do what was noted and maybe not done when the world was last open. If that
+/// fails the world isn't to be opened: it's half saved, and the next save
+/// would be noted over this one.
+fn make_up<B: Backend>(store: &mut RegionStore<B>, backend: &mut B) -> std::io::Result<()> {
+    let data = backend.read_file(NOTE)?.unwrap_or_default();
+    if data.is_empty() {
+        return Ok(());
+    }
+    let read = data.strip_prefix(NOTE_MAGIC).map(bitcode::decode::<Note>);
+    let Some(Ok(note)) = read else {
+        backend.write_file(&format!("unreadable.{NOTE}"), &data)?;
+        backend.write_file(NOTE, &[])?;
+        log::error!("the last save can't be finished: {NOTE} can't be read, and is put aside");
+        return Ok(());
+    };
+    log::warn!("the world was being saved when it was last stopped: finishing that");
+    for (name, data) in &note.files {
+        // (Those there are: it's a file from the disk, which says where to
+        // write.)
+        if SAVED.contains(&name.as_str()) {
+            backend.write_file(name, data)?;
+        }
+    }
+    let sections = note.sections.iter();
+    store
+        .save(sections.map(|(p, b, v)| (SectionPos(IVec3::from_array(*p)), &b[..], *v)))
+        .map_err(std::io::Error::other)?;
+    backend.write_file(NOTE, &[])
+}
+
+/// All the files there are beside the regions.
+const SAVED: [&str; 7] = [
+    CLOCK_FILE,
+    CONSTRUCTS_FILE,
+    LIVES_FILE,
+    PETS_FILE,
+    PLAYERS_FILE,
+    RULES_FILE,
+    SIGNALS_FILE,
+];
+
 #[derive(Default)]
 struct Waiting {
-    files: BTreeMap<&'static str, Vec<u8>>,
+    files: Files,
     sections: Sections,
+    /// There's more to come that goes with these.
+    begun: bool,
     /// Those being written.
     now: Arc<Sections>,
     /// The regions written to since they were last read.
@@ -85,7 +170,8 @@ where
         let writing = Arc::new(Mutex::new(()));
         let thread = {
             let (shared, writing) = (shared.clone(), writing.clone());
-            let (store, files) = (RegionStore::new(backend()?), backend()?);
+            let (mut store, mut files) = (RegionStore::new(backend()?), backend()?);
+            make_up(&mut store, &mut files)?;
             std::thread::Builder::new()
                 .name("saving".into())
                 .spawn(move || write(&shared, &writing, store, files))?
@@ -141,10 +227,16 @@ fn write<B: Backend>(
     mut store: RegionStore<B>,
     mut backend: B,
 ) {
+    // Whether there's a note of a save that wasn't all done.
+    let mut left = false;
     loop {
         let (files, sections, last) = {
             let mut w = shared.waiting();
             loop {
+                if w.begun {
+                    w = shared.more.wait(w).expect("not poisoned");
+                    continue;
+                }
                 let none = w.files.is_empty() && w.sections.is_empty();
                 if w.stop && none {
                     return;
@@ -162,21 +254,34 @@ fn write<B: Backend>(
             w.now = Arc::new(std::mem::take(&mut w.sections));
             (std::mem::take(&mut w.files), w.now.clone(), w.stop)
         };
+        let note = Note::of(&files, &sections, left);
+        // (If there's no writing that, there's none of the rest either.)
+        let noted = note.as_ref().map_or(Ok(()), |n| n.write(&mut backend));
+        if let Err(err) = &noted {
+            log::error!("saving {NOTE}: {err}");
+        }
         let mut failed = Vec::new();
         for (name, data) in files {
-            if let Err(err) = backend.write_file(name, &data) {
+            if noted.is_err() {
+                failed.push((name, data));
+            } else if let Err(err) = backend.write_file(name, &data) {
                 log::error!("saving {name}: {err}");
                 failed.push((name, data));
             }
         }
-        let saved = sections.is_empty() || {
-            let _busy = writing.lock().expect("not poisoned");
-            let saved = store.save(sections.iter().map(|(&p, (b, v))| (p, &b[..], *v)));
-            if let Err(err) = &saved {
-                log::error!("saving sections: {err}");
-            }
-            saved.is_ok()
-        };
+        let saved = sections.is_empty()
+            || noted.is_ok() && {
+                let _busy = writing.lock().expect("not poisoned");
+                let saved = store.save(sections.iter().map(|(&p, (b, v))| (p, &b[..], *v)));
+                if let Err(err) = &saved {
+                    log::error!("saving sections: {err}");
+                }
+                saved.is_ok()
+            };
+        if note.is_some() {
+            let done = saved && failed.is_empty() && backend.write_file(NOTE, &[]).is_ok();
+            left = !done;
+        }
         let mut w = shared.waiting();
         w.now = Arc::default();
         w.written.extend(sections.keys().map(|&p| region_of(p)));
@@ -202,7 +307,9 @@ where
     B::Storage: Send,
 {
     fn drop(&mut self) {
-        self.shared.waiting().stop = true;
+        let mut w = self.shared.waiting();
+        (w.stop, w.begun) = (true, false);
+        drop(w);
         self.shared.more.notify_one();
         if let Some(thread) = self.thread.take()
             && thread.join().is_err()
@@ -216,6 +323,15 @@ impl<B: Backend + Send + 'static> Saves for Behind<B>
 where
     B::Storage: Send,
 {
+    fn begin(&mut self) {
+        self.shared.waiting().begun = true;
+    }
+
+    fn whole(&mut self) {
+        self.shared.waiting().begun = false;
+        self.shared.more.notify_one();
+    }
+
     fn load(&mut self, pos: SectionPos) -> Result<Option<Vec<u8>>, RegionError> {
         {
             let w = self.shared.waiting();
@@ -485,6 +601,83 @@ mod tests {
         assert_eq!(s.load(at(5)).unwrap(), Some(vec![5]));
         assert_eq!(s.saved_range(3, -4, -9, 9).unwrap(), Some((1, 5)));
         drop(s);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A disk that's gone after so many more writes, as if the server had been
+    /// killed then.
+    struct Dying(FsBackend, Arc<std::sync::atomic::AtomicI32>);
+
+    impl Dying {
+        fn go_on(&self) -> std::io::Result<()> {
+            match self.1.fetch_sub(1, Ordering::Relaxed) {
+                1.. => Ok(()),
+                _ => Err(std::io::Error::other("gone")),
+            }
+        }
+    }
+
+    impl Backend for Dying {
+        type Storage = std::fs::File;
+        fn open(&mut self, r: IVec3, create: bool) -> std::io::Result<Option<std::fs::File>> {
+            if create {
+                self.go_on()?;
+            }
+            self.0.open(r, create)
+        }
+        fn regions(&mut self) -> std::io::Result<Vec<IVec3>> {
+            self.0.regions()
+        }
+        fn read_file(&mut self, name: &str) -> std::io::Result<Option<Vec<u8>>> {
+            self.0.read_file(name)
+        }
+        fn write_file(&mut self, name: &str, data: &[u8]) -> std::io::Result<()> {
+            self.go_on()?;
+            self.0.write_file(name, data)
+        }
+    }
+
+    fn save_as(s: &mut impl Saves, v: u8) {
+        s.begin();
+        s.save_lives(&[v]).unwrap();
+        s.save_constructs(&[v]).unwrap();
+        // (The thread doesn't start on half of it.)
+        std::thread::sleep(Duration::from_millis(5));
+        s.save(&[(at(1), vec![v], v as u64), (at(99), vec![v], v as u64)])
+            .unwrap();
+        s.whole();
+    }
+
+    /// What's in a bag isn't in the world as well, nor gone from both.
+    #[test]
+    fn a_world_stopped_while_it_is_saved_is_all_before_or_all_after() {
+        let dir = std::env::temp_dir().join(format!("superbrick-halfway-{}", std::process::id()));
+        let mut after = 0;
+        for writes in 0..10 {
+            let _ = std::fs::remove_dir_all(&dir);
+            save_as(&mut Behind::open(&dir).unwrap(), 1);
+            let left = Arc::new(std::sync::atomic::AtomicI32::new(writes));
+            let mut s = Behind::new(|| Ok(Dying(FsBackend::new(&dir)?, left.clone()))).unwrap();
+            save_as(&mut s, 2);
+            drop(s);
+            // With no room on the disk it isn't opened half saved.
+            let noted = std::fs::read(dir.join(NOTE)).is_ok_and(|n| !n.is_empty());
+            let full = Behind::new(|| Ok(Dying(FsBackend::new(&dir)?, Arc::default())));
+            assert_eq!(full.is_err(), noted, "after {writes} writes");
+            drop(full);
+            let mut s = Behind::open(&dir).unwrap();
+            let found = [
+                s.load_lives().unwrap(),
+                s.load_constructs().unwrap(),
+                s.load(at(1)).unwrap(),
+                s.load(at(99)).unwrap(),
+            ];
+            let all = |v| found.iter().all(|f| *f == Some(vec![v]));
+            assert!(all(1) || all(2), "after {writes} writes: {found:?}");
+            assert!(all(2) || after == 0);
+            after += u32::from(all(2));
+        }
+        assert!((1..10).contains(&after), "{after}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

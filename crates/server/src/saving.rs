@@ -13,6 +13,10 @@ use crate::sections::pack;
 
 /// Where saved sections live.
 pub trait Saves: Send {
+    /// What's saved from here on belongs together, till it's `whole`: who
+    /// has a brick in their bag, and the section it's gone from.
+    fn begin(&mut self) {}
+    fn whole(&mut self) {}
     fn load(&mut self, pos: SectionPos) -> Result<Option<Vec<u8>>, RegionError>;
     /// Save (position, compressed blob, section version) atomically per
     /// region.
@@ -293,6 +297,16 @@ pub(crate) fn migrate(list: &mut [SavedConstruct], shapes: &[String], reg: &Shap
 impl Server {
     /// Write modified sections, and where players are, to the saves.
     pub fn save(&mut self) {
+        if let Some(saves) = &mut self.saves {
+            saves.begin();
+        }
+        self.save_all();
+        if let Some(saves) = &mut self.saves {
+            saves.whole();
+        }
+    }
+
+    fn save_all(&mut self) {
         if let Some(saves) = self.saves.as_mut() {
             let clock = SavedClock {
                 ticks: self.ticks,

@@ -7,6 +7,7 @@ use std::collections::VecDeque;
 
 use glam::DVec3;
 use superbrick_common::colour::COLOURS;
+use superbrick_common::power::Key;
 use superbrick_common::protocol::{EditOp, WireBrick};
 use superbrick_common::shape::{BrickKind, Colour, ShapeId, ShapeRegistry};
 use superbrick_common::survival::bag::{Bag, Cost, cost};
@@ -71,6 +72,8 @@ pub(super) struct Survive {
     asked: Option<ShapeId>,
     /// What was carried when last looked at, if it has been.
     bag: Option<Bag>,
+    /// They were flying as survival began: that fall does nothing.
+    let_down: bool,
 }
 
 impl Default for Survive {
@@ -87,6 +90,7 @@ impl Default for Survive {
             quiet: 0.0,
             asked: None,
             bag: None,
+            let_down: false,
         }
     }
 }
@@ -139,7 +143,9 @@ impl App {
             self.fly.settle();
         }
         let harms = self.session.take_harms();
+        self.take_back();
         if !survival {
+            self.survive.let_down = self.session.terrain().is_some() && !self.fly.walking;
             // (Should it come back, the server knows of nothing just built.)
             self.survive.built.clear();
             return;
@@ -157,6 +163,12 @@ impl App {
                 self.fall_dead();
             }
             self.survive.dead_for += dt;
+            // (By gamepad too: it's how they'd jump.)
+            let pad = self.pads.on_foot().keys;
+            let was = std::mem::replace(&mut self.pad_keys, pad);
+            if pad & !was & Key::PAD_A.bit() != 0 && !self.menu.is_open() {
+                self.get_up();
+            }
             return;
         }
         self.survive.dead_for = 0.0;
@@ -166,7 +178,8 @@ impl App {
             return;
         }
         let fall = health::fall(landed);
-        if fall > 0 {
+        let lands = landed > 0.0 || self.fly.is_down();
+        if !(lands && std::mem::take(&mut self.survive.let_down)) && fall > 0 {
             self.session.hurt(Harm::Fall, fall);
         }
         let Some(terrain) = self.session.terrain() else {
@@ -189,6 +202,20 @@ impl App {
         if lava && s.burnt <= 0.0 {
             s.burnt = BURNS.1;
             self.session.hurt(Harm::Heat, BURNS.0);
+        }
+    }
+
+    /// What the server's refused was never built, or is still there.
+    fn take_back(&mut self) {
+        for op in self.session.take_refused() {
+            self.history.forget(op);
+            let key = match (op, self.session.terrain()) {
+                (EditOp::Place(w), Some(t)) => w.key(t.registry()),
+                _ => None,
+            };
+            if key.is_some() {
+                self.survive.built.retain(|k| Some(*k) != key);
+            }
         }
     }
 
@@ -263,7 +290,7 @@ impl App {
         false
     }
 
-    /// An edit's been sent: the bag as it'll be, and what was built.
+    /// An edit's been sent: what was built comes down again at once.
     pub(super) fn settle_up(&mut self, op: EditOp) {
         let Some(reg) = (self.session.terrain()).filter(|_| self.session.survival()) else {
             return;
@@ -279,7 +306,6 @@ impl App {
                 if built.len() > JUST_BUILT {
                     built.pop_front();
                 }
-                self.session.spend(b.kind);
             }
             EditOp::Remove(w) => {
                 let key = w.key(reg);
@@ -546,6 +572,8 @@ fn how(harm: Harm) -> &'static str {
     }
 }
 
+#[cfg(test)]
+mod crossed;
 #[cfg(test)]
 mod tests {
     use super::*;

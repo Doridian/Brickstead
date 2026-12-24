@@ -564,6 +564,7 @@ impl FlyController {
             return;
         }
         self.lag = 0.0;
+        (self.on_ground, self.wet) = (false, false);
         let dir = flat + Vec3::Y * axis(up, down);
         let Some(dir) = dir.try_normalize() else {
             return;
@@ -590,6 +591,11 @@ impl FlyController {
     /// second).
     pub fn take_landed(&mut self) -> f64 {
         std::mem::take(&mut self.landed)
+    }
+
+    /// Whether they've come down, on the ground or into water.
+    pub fn is_down(&self) -> bool {
+        self.on_ground || self.wet
     }
 
     /// As if they'd come down so fast, and were falling so still.

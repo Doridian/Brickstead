@@ -41,6 +41,14 @@ fn drain(end: &ClientEnd) -> Vec<ServerMsg> {
     std::iter::from_fn(|| end.try_recv().unwrap()).collect()
 }
 
+/// Till whoever's just come has the land round them, and isn't safe any more.
+pub(crate) fn settle_in(server: &mut Server, end: &ClientEnd) {
+    for _ in 0..150 {
+        server.tick();
+        drain(end);
+    }
+}
+
 pub(crate) fn join(server: &mut Server, at: DVec3) -> ClientEnd {
     static NEXT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

@@ -45,11 +45,11 @@ The client says what it starts on (`ClientMsg::Mine`) and asks for the edit when
 
 ## 4. Health
 
-Ten hearts, in halves. Lost by falling (over about 4 m, softer into water or with a glider), staying under water too long, lava and fire, being run into by something heavy and fast, animals that hit, storms, and with `fighting` on other players. They come back by themselves after 8 seconds without harm. No hunger for now: it would only be a chore until there's farming and cooking to go with it.
+Ten hearts, in halves. Lost by falling (over about 4 m, softer into water or with a glider), staying under water too long, lava and fire, being run into by something heavy and fast, animals that hit, storms, and with `fighting` on other players. They come back by themselves after 8 seconds without harm. Whoever joins or gets up again isn't hurt until 3 seconds after they have the land round them (at most 15 in all, however slow their network), unless they hit someone first. No hunger for now: it would only be a chore until there's farming and cooking to go with it.
 
 Falling, running out of air (20 s) and lava a player's own game says (`ClientMsg::Hurt`), as it's the one that moves them; the rest the server finds by itself.
 
-At none, one gets up by the bed they last used (E on it; `server/src/beds.rs`) if it still stands and there's room, or at the world's spawn, with the tools, and with the bag or not by `death`. A dropped bag lies there, only its owner's for 10 minutes, then anyone's who walks up to it.
+At none, one gets up by the bed they last used (E on it; `server/src/beds.rs`) if it still stands and there's room, or at the world's spawn, with the tools, and with the bag or not by `death`. A dropped bag lies there, or on what's under it if that's in the air, only its owner's for 10 minutes, then anyone's who walks up to it.
 
 ## 5. What survival takes away
 

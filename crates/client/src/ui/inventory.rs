@@ -474,7 +474,6 @@ impl Layout {
                 DIM,
             ),
         };
-        ui::text(&mut out, self.footer, &text, px, rgb);
         if let Some(c) = carried {
             let shape = match hover {
                 Some(Target::Shape(id)) => id,
@@ -485,8 +484,19 @@ impl Layout {
                 Some(Target::Colour(c2)) => format!("{} in it", (c.of)(c2)),
                 _ => (c.told)(shape),
             };
-            let at = self.footer + Vec2::new(ui::text_width(&text, px) + 3.0 * px * 6.0, 0.0);
-            ui::text(&mut out, at, &what, px, DIM);
+            // Smaller if there's much to say.
+            let wide = |px| ui::text_width(&text, px) + 3.0 * px * 6.0;
+            let room = p.size.x - 2.0 * PAD * s;
+            let fits = |px: &f32| wide(*px) + ui::text_width(&what, *px) <= room;
+            let px = [px, px - 1.0]
+                .into_iter()
+                .find(fits)
+                .unwrap_or(1.0)
+                .max(1.0);
+            ui::text(&mut out, self.footer, &text, px, rgb);
+            ui::text(&mut out, self.footer + Vec2::X * wide(px), &what, px, DIM);
+        } else {
+            ui::text(&mut out, self.footer, &text, px, rgb);
         }
         out
     }
@@ -698,5 +708,21 @@ mod tests {
         assert!(matches!(inv.hover(), Some(Target::Shape(_))));
         let small = inv.layout(&reg, Vec2::new(800.0, 600.0)).scale;
         assert!(small < 1.0);
+    }
+
+    #[test]
+    fn what_a_piece_takes_is_told_within_the_panel() {
+        let reg = ShapeRegistry::builtin();
+        let l = Layout::new(&reg, Vec2::new(1920.0, 1080.0));
+        let carried = Carried {
+            full: 0,
+            of: &|_| 0,
+            told: &|_| "takes 8 glass, 4 copper, 1 gold; enough for 0".into(),
+        };
+        let shape = reg.by_name("slope_inverted_2x2").unwrap();
+        let all = l.draw(&reg, None, (shape, 0), 0, Some(carried));
+        let end = l.panel.min.x + l.panel.size.x;
+        let over = all.iter().find(|r| r.rect[0] + r.rect[2] > end + 1.0);
+        assert!(over.is_none(), "{over:?}, {end}");
     }
 }

@@ -1,11 +1,12 @@
 //! Survival: mining, the bag, harm and dying.
 
-use superbrick_common::colour::ROCK;
+use superbrick_common::colour::{IRON_ORE, METAL, ROCK};
 use superbrick_common::rules::{Death, Mode, Rules};
 use superbrick_common::survival::bag::Bag;
 use superbrick_common::survival::health::{Harm, MOST};
 
 use super::*;
+use crate::survival::SAFE_AT_MOST;
 
 fn survival() -> Rules {
     Rules::new(Mode::Survival)
@@ -18,10 +19,7 @@ fn world(rules: Rules) -> (Server, ClientEnd, WireBrick) {
     let brick = tower_brick(&mut server, 0);
     let at = brick.position().as_dvec3() + DVec3::new(60.0, 50.0, 0.0);
     let a = join(&mut server, at);
-    for _ in 0..100 {
-        server.tick();
-    }
-    drain(&a);
+    settle_in(&mut server, &a);
     (server, a, brick)
 }
 
@@ -184,10 +182,7 @@ fn players_only_hurt_each_other_where_they_may() {
     let (mut server, a, _) = world(survival());
     let at = server.clients[0].pos.unwrap();
     let b = join_as(&mut server, at + DVec3::X * 80.0, [7; 16]);
-    for _ in 0..100 {
-        server.tick();
-    }
-    drain(&b);
+    settle_in(&mut server, &b);
     let id = server.clients[1].id;
     a.send(ClientMsg::Hit(id)).unwrap();
     server.tick();
@@ -211,9 +206,7 @@ fn bags_and_wounds_are_kept() {
         let mut server = Server::new(1, Some(saves()));
         server.made_with(survival());
         let a = join_as(&mut server, DVec3::ZERO, [7; 16]);
-        for _ in 0..100 {
-            server.tick();
-        }
+        settle_in(&mut server, &a);
         server.life(0).unwrap().bag.stuff.insert(ROCK.0, 100);
         a.send(ClientMsg::Hurt(Harm::Heat, 5)).unwrap();
         server.tick();
@@ -233,10 +226,7 @@ fn bags_and_wounds_are_kept() {
 /// Client `a`, the only one, killed and up again: where to, and what
 /// they're told.
 fn up_again(server: &mut Server, a: &ClientEnd) -> (DVec3, Vec<String>) {
-    for _ in 0..100 {
-        server.tick();
-    }
-    drain(a);
+    settle_in(server, a);
     a.send(ClientMsg::Hurt(Harm::Fall, MOST)).unwrap();
     a.send(ClientMsg::Rise).unwrap();
     server.tick();
@@ -358,4 +348,221 @@ fn who_was_dead_when_survival_ended_lives_when_it_comes_back() {
     server.set_rules(survival());
     server.tick();
     assert_eq!(health(&drain(&a)), Some(MOST));
+}
+
+/// Killed high up, over nothing: nobody would get at the bag there.
+#[test]
+fn a_bag_dropped_in_the_air_comes_down_to_what_is_under_it() {
+    let mut rules = survival();
+    rules.death = Death::Drop;
+    let (mut server, a, brick) = world(rules);
+    let b = brick.brick(&server.reg).unwrap();
+    server.world.place(&server.reg, b).unwrap();
+    server.life(0).unwrap().bag.stuff.insert(ROCK.0, 100);
+    let top = b.pos.y + 12;
+    let up = DVec3::new(5.0, top as f64 + 3000.0, 5.0);
+    server.moved(0, up);
+    a.send(ClientMsg::Hurt(Harm::Crash, MOST)).unwrap();
+    server.tick();
+    let msgs = drain(&a);
+    let at = msgs.iter().find_map(|m| match m {
+        ServerMsg::Dropped(d) => d.first().copied(),
+        _ => None,
+    });
+    assert_eq!(at, Some(DVec3::new(5.0, top as f64, 5.0)));
+}
+
+/// What stands there now is somebody else's.
+#[test]
+fn what_another_took_down_and_built_again_is_not_just_built() {
+    let (mut server, a, brick) = world(survival());
+    let at = server.clients[0].pos.unwrap();
+    let b = join_as(&mut server, at, [7; 16]);
+    server.tick();
+    for i in 0..2 {
+        let red = superbrick_common::colour::RED;
+        server.life(i).unwrap().bag.stuff.insert(red.0, 100);
+    }
+    a.send(ClientMsg::Edit(1, EditOp::Place(brick))).unwrap();
+    server.tick();
+    mine(&mut server, &b, brick);
+    b.send(ClientMsg::Edit(2, EditOp::Place(brick))).unwrap();
+    server.tick();
+    drain(&a);
+    a.send(ClientMsg::Edit(3, EditOp::Remove(brick))).unwrap();
+    server.tick();
+    assert!(drain(&a).contains(&ServerMsg::Rejected { seq: 3 }));
+}
+
+/// They can't do anything yet.
+#[test]
+fn who_just_joined_is_not_pushed_about_by_blows() {
+    let mut rules = survival();
+    rules.fighting = true;
+    let (mut server, a, _) = world(rules);
+    let at = server.clients[0].pos.unwrap();
+    let b = join_as(&mut server, at + DVec3::X * 80.0, [7; 16]);
+    server.tick();
+    let id = server.clients[1].id;
+    a.send(ClientMsg::Hit(id)).unwrap();
+    server.tick();
+    assert!(!drain(&b).iter().any(|m| matches!(m, ServerMsg::Shove(_))));
+}
+
+/// With the network slow the land's still on its way when 3 seconds are up.
+#[test]
+fn who_joins_is_safe_until_they_have_the_land_round_them() {
+    let mut rules = survival();
+    rules.fighting = true;
+    let (mut server, a, _) = world(rules);
+    let at = server.clients[0].pos.unwrap();
+    let b = join_as(&mut server, at + DVec3::X * 80.0, [7; 16]);
+    let id = server.clients[1].id;
+    // How many seconds it takes till they can be hurt, who take what's sent
+    // from second `from` on.
+    let mut hurt_after = |b: &ClientEnd, from: u32| {
+        for n in 0..20 * TICK_HZ {
+            if n >= from * TICK_HZ {
+                let msgs = drain(b);
+                if health(&msgs).is_some_and(|h| h < MOST) {
+                    return n / TICK_HZ;
+                }
+            }
+            a.send(ClientMsg::Hit(id)).unwrap();
+            server.tick();
+        }
+        panic!("safe for good")
+    };
+    let slow = hurt_after(&b, 6);
+    assert!((9..12).contains(&slow), "{slow} s");
+}
+
+#[test]
+fn nobody_is_safe_for_long_by_taking_nothing_nor_while_they_fight() {
+    let mut rules = survival();
+    rules.fighting = true;
+    let (mut server, a, _) = world(rules);
+    let at = server.clients[0].pos.unwrap();
+    let b = join_as(&mut server, at + DVec3::X * 80.0, [7; 16]);
+    let ids = [0, 1].map(|k| server.clients[k].id);
+    for _ in 0..SAFE_AT_MOST - 10 {
+        server.tick();
+    }
+    a.send(ClientMsg::Hit(ids[1])).unwrap();
+    server.tick();
+    assert_eq!(server.life(1).unwrap().health.halves, MOST);
+    for _ in 0..20 {
+        server.tick();
+    }
+    a.send(ClientMsg::Hit(ids[1])).unwrap();
+    server.tick();
+    assert!(server.life(1).unwrap().health.halves < MOST);
+
+    // The third has only just come, and hits at once.
+    let c = join_as(&mut server, at + DVec3::X * 80.0, [8; 16]);
+    server.tick();
+    let id = server.clients[2].id;
+    c.send(ClientMsg::Hit(ids[1])).unwrap();
+    server.tick();
+    b.send(ClientMsg::Hit(id)).unwrap();
+    server.tick();
+    assert!(server.life(2).unwrap().health.halves < MOST);
+}
+
+#[test]
+fn what_was_started_on_once_is_mined_once() {
+    let (mut server, a, brick) = world(survival());
+    let b = brick.brick(&server.reg).unwrap();
+    server.world.place(&server.reg, b).unwrap();
+    mine(&mut server, &a, brick);
+    for _ in 0..100 {
+        server.tick();
+    }
+    server.world.place(&server.reg, b).unwrap();
+    a.send(ClientMsg::Edit(1, EditOp::Remove(brick))).unwrap();
+    server.tick();
+    assert!(drain(&a).contains(&ServerMsg::Rejected { seq: 1 }));
+}
+
+/// All natural bricks in reach of `at` that can be mined, the nearest first.
+fn minable(server: &mut Server, at: DVec3, reach: i64) -> Vec<Brick> {
+    let round = WorldBox {
+        min: at.as_i64vec3() - reach,
+        max: at.as_i64vec3() + reach,
+    };
+    server.load_around(round);
+    let mut all = Vec::new();
+    server.world.query(&server.reg, round, |_, b| {
+        let shape = server.reg.get(b.kind.shape).unwrap();
+        let takes = superbrick_common::survival::material::seconds(shape, &b);
+        if takes.is_some() && !shape.is_soft() {
+            all.push(b);
+        }
+    });
+    let off = |b: &Brick| (b.pos.as_dvec3() - at).length_squared();
+    all.sort_by(|a, b| off(a).total_cmp(&off(b)));
+    all
+}
+
+/// Mine `b` from `up` above it.
+fn go_and_mine(server: &mut Server, a: &ClientEnd, b: &Brick) {
+    server.moved(0, b.pos.as_dvec3() + DVec3::Y * 60.0);
+    mine(server, a, WireBrick::new(b));
+}
+
+/// Wherever a world has one start: dig, build with it, find iron, and make
+/// what one climbs with.
+#[test]
+fn the_first_steps_can_be_taken_where_one_starts() {
+    for seed in [2, 5, 7, 42, 99] {
+        let mut server = Server::new(seed, None);
+        server.set_rules(survival());
+        let at = server.free_spawn(0);
+        let a = join(&mut server, at);
+        for _ in 0..5 {
+            server.tick();
+        }
+        // Dig by one's feet, and build a wall with that.
+        let by = minable(&mut server, at, 250);
+        assert!(by.len() > 10, "seed {seed}: {} to mine by hand", by.len());
+        for b in by.iter().take(6) {
+            if server.world.find(&server.reg, b.key()).is_some() {
+                go_and_mine(&mut server, &a, b);
+            }
+        }
+        let bag = server.life(0).unwrap().bag.clone();
+        let (&c, &n) = bag.stuff.iter().max_by_key(|(_, n)| **n).unwrap();
+        assert!(n >= 1, "seed {seed}: {bag:?}");
+        // Where one of them came from, on what's left.
+        server.moved(0, at);
+        let shape = server.reg.by_name("plate_1x1").unwrap().0;
+        let built = by[..6].iter().any(|b| {
+            let w = WireBrick {
+                shape,
+                colour: c,
+                pos: b.pos.to_array(),
+                orient: 0,
+                state: 0,
+            };
+            a.send(ClientMsg::Edit(1, EditOp::Place(w))).unwrap();
+            server.tick();
+            !edits(&drain(&a)).is_empty()
+        });
+        assert!(built, "seed {seed}: nothing built of {bag:?}");
+        // Straight down there's iron, not far off the way.
+        for k in 1..20 {
+            let here = at - DVec3::Y * (k * 100) as f64;
+            for b in minable(&mut server, here, 100) {
+                let has = server.life(0).unwrap().bag.has(METAL);
+                if b.kind.colour == IRON_ORE && has < 8 {
+                    go_and_mine(&mut server, &a, &b);
+                }
+            }
+        }
+        let picks = server.reg.by_name("ice_picks").unwrap();
+        a.send(ClientMsg::Make(picks.0)).unwrap();
+        server.tick();
+        let bag = &server.life(0).unwrap().bag;
+        assert!(bag.parts.contains_key("ice_picks"), "seed {seed}: {bag:?}");
+    }
 }

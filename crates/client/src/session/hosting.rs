@@ -4,7 +4,7 @@
 use std::sync::mpsc;
 use std::time::Duration;
 
-use superbrick_common::protocol::ClientMsg;
+use superbrick_common::protocol::{ClientMsg, ServerMsg};
 use superbrick_common::rules::Rules;
 use superbrick_server::Server;
 use superbrick_worldgen::GEN_VERSION;
@@ -80,18 +80,11 @@ fn run(mut server: Server) -> (std::thread::JoinHandle<()>, mpsc::Sender<Guests>
 
 /// Where singleplayer world `id` is saved: `saves/<id>` in the working
 /// directory, or `$SUPERBRICK_SAVES/<id>`. (In the browser see `web/save.rs`.)
-fn saves(id: &str) -> Option<Box<dyn superbrick_server::Saves>> {
+fn saves(id: &str) -> std::io::Result<Box<dyn superbrick_server::Saves>> {
     let dir = crate::worlds::root().join(id);
-    match superbrick_server::behind::Behind::open(&dir) {
-        Ok(saves) => {
-            log::info!("saving to {}", dir.display());
-            Some(Box::new(saves))
-        }
-        Err(err) => {
-            log::error!("can't save to {}: {err}", dir.display());
-            None
-        }
-    }
+    let saves = superbrick_server::behind::Behind::open(&dir)?;
+    log::info!("saving to {}", dir.display());
+    Ok(Box::new(saves))
 }
 
 impl Session {
@@ -186,10 +179,26 @@ impl Session {
         Ok(port)
     }
 
+    /// `world` can't be read or saved: over before it begins, saying so. (Not
+    /// begun all the same, as it would look like all they built is gone.)
+    fn unopened(world: &crate::worlds::WorldInfo, err: &std::io::Error) -> Self {
+        log::error!("can't open world {:?}: {err}", world.id);
+        let (client, server) = superbrick_common::protocol::in_process();
+        let why = format!("\"{}\" can't be opened: {err}", world.name);
+        let _ = server.send(ServerMsg::Kicked(why));
+        let mut s = Self::blank(Some(client));
+        s.is_own = true;
+        s
+    }
+
     /// Play `world`, its server on a thread here.
     pub(super) fn hosting(world: &crate::worlds::WorldInfo) -> Self {
         let seed = world.seed;
-        let mut server = Server::new(seed, saves(&world.id));
+        let saves = match saves(&world.id) {
+            Ok(saves) => saves,
+            Err(err) => return Self::unopened(world, &err),
+        };
+        let mut server = Server::new(seed, Some(saves));
         if let Some(mode) = world.mode {
             server.made_with(Rules::new(mode));
         }

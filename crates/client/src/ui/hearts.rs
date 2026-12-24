@@ -22,6 +22,9 @@ const BUBBLE: [&str; 7] = [
 const DOT: f32 = 2.0;
 const APART: f32 = 8.0 * DOT;
 
+/// How many rows of the chat it takes, which starts over the hotbar.
+pub const ROWS: usize = 2;
+
 /// All that's shown.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Shown {
@@ -144,6 +147,21 @@ mod tests {
         for n in [0, 9999, 10_000, 999_999, u32::MAX] {
             assert!(text_width(&short(n), 1.5) <= SLOT, "{n}");
         }
+    }
+
+    #[test]
+    fn the_chat_keeps_clear_of_the_hearts() {
+        let shown = Shown {
+            halves: MOST,
+            breath: Some(0.5),
+            ..Default::default()
+        };
+        let size = Vec2::new(1280.0, 720.0);
+        let all = draw(&shown, size);
+        let top = all.iter().map(|r| r.rect[1]).fold(size.y, f32::min);
+        // (Its lines are 20 high; see overlay.wgsl.)
+        let chat = size.y - (MARGIN + SLOT + 16.0) - 20.0 * ROWS as f32;
+        assert!(chat <= top, "{chat} over {top}");
     }
 
     #[test]

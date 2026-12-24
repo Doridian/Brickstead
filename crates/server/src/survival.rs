@@ -7,15 +7,20 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use glam::{DVec3, I64Vec3};
+use glam::swizzles::Vec3Swizzles as _;
+use glam::{DVec3, I64Vec3, IVec2};
 use superbrick_common::colour::DARK_GREY;
-use superbrick_common::lattice::{MAX_BRICK_EXTENT, exists, split};
+use superbrick_common::lattice::{
+    MAX_BRICK_EXTENT, SECTION_SIZE, SectionPos, UNITS_PER_STUD, WorldBox, exists, split,
+};
+use superbrick_common::layer::Layer;
 use superbrick_common::protocol::{EditOp, PlayerId, REACH, ServerMsg, WireBrick};
 use superbrick_common::rules::Death;
 use superbrick_common::shape::{BrickKind, ShapeId};
 use superbrick_common::survival::bag::Bag;
 use superbrick_common::survival::health::{Harm, Health};
 use superbrick_common::survival::material;
+use superbrick_common::water::Q;
 use superbrick_common::world::{Brick, BrickKey};
 
 use crate::saving::{LIVES_FILE, LIVES_MAGIC, read_saved};
@@ -42,14 +47,25 @@ const SILENT: f64 = 3.0;
 /// Whoever drives is no further than this (units) from what they drive: they
 /// see where it was a moment ago.
 const ABOARD: f64 = 3000.0;
-/// Ticks after getting up (or joining) in which nothing hurts.
+/// Ticks after getting up (or joining), and having the land round about, in
+/// which nothing hurts: unless they hit someone. With the network slow that
+/// land takes a while, but it's not waited for longer than till they've been
+/// safe for so long in all.
 const SAFE: u64 = 3 * TICK_HZ as u64;
+pub(crate) const SAFE_AT_MOST: u64 = 15 * TICK_HZ as u64;
+/// The land round about: so many sections to each side. They have it with no
+/// more messages than this on their way to them.
+const ROUND_ABOUT: i32 = 2;
+const HAS_IT: usize = 30;
 /// A dropped bag is only its owner's for so long, in ticks; and is taken up
 /// from so near (units).
 const OWN: u64 = 10 * 60 * TICK_HZ as u64;
 const PICKED: f64 = 90.0;
 /// So many bags lie about at most: the oldest goes for another.
 const MOST_DROPPED: usize = 200;
+/// How far down (units) it's looked for what's under one: the land there may
+/// have to be made first, and the tick waits.
+const DEEPEST: i64 = 10_000;
 /// Ticks between two looks at who's by a bag.
 const LOOKS: u64 = 10;
 /// A blow by hand: how far it reaches (units), ticks from one to the next,
@@ -148,7 +164,10 @@ pub(crate) struct AtWork {
     /// last ran into them.
     pub speed: DVec3,
     pub run_over: u64,
+    /// Nothing hurts them till then; and since when that's put off, as they
+    /// wait for the land round them.
     safe_until: u64,
+    waits_since: Option<u64>,
     hit_at: u64,
 }
 
@@ -280,8 +299,15 @@ impl Server {
             }
             return;
         }
-        work.built.retain(|k| *k != b.key());
-        if !bag.gather(&self.reg, b.kind) {
+        // (Started on once, it's mined once.)
+        work.mining.take_if(|m| m.0 == b.key());
+        let full = !bag.gather(&self.reg, b.kind);
+        // Whoever built it, what's put there next isn't it.
+        for c in &mut self.clients {
+            c.at_work.built.retain(|k| *k != b.key());
+        }
+        let work = &mut self.clients[i].at_work;
+        if full {
             let again = 30 * TICK_HZ as u64;
             if work.full_told.is_none_or(|t| self.ticks > t + again) {
                 work.full_told = Some(self.ticks);
@@ -351,6 +377,7 @@ impl Server {
         let c = &mut self.clients[i];
         c.at_work = AtWork {
             safe_until: now + SAFE,
+            waits_since: Some(now),
             was: c.pos.map(|at| (at, now)),
             ..Default::default()
         };
@@ -373,6 +400,29 @@ impl Server {
             }
         }
         self.lives.unsaved = true;
+    }
+
+    /// Client `i` stays safe while they wait for the land round them.
+    fn keep_safe(&mut self, i: usize) {
+        let now = self.ticks;
+        let c = &mut self.clients[i];
+        let Some(since) = c.at_work.waits_since else {
+            return;
+        };
+        let most = since + SAFE_AT_MOST;
+        c.at_work.safe_until = (now + SAFE).min(most);
+        let has_land = c.end.unsent() + c.out.len() <= HAS_IT
+            && c.pos.is_some_and(|p| {
+                let at = SectionPos::containing(p.floor().as_i64vec3()).0;
+                let round = -ROUND_ABOUT..=ROUND_ABOUT;
+                (round
+                    .clone()
+                    .flat_map(|x| round.clone().map(move |z| IVec2::new(x, z))))
+                .all(|d| c.sent.contains_key(&(Layer::of(at.y), at.xz() + d)))
+            });
+        if has_land || now >= most {
+            c.at_work.waits_since = None;
+        }
     }
 
     /// Something their own game says hurt client `i`.
@@ -427,13 +477,49 @@ impl Server {
         if self.lives.dropped.len() >= MOST_DROPPED {
             self.lives.dropped.remove(0);
         }
+        let at = self.comes_down(eye - DVec3::Y * posture.eye());
         self.lives.dropped.push(Dropped {
-            at: (eye - DVec3::Y * posture.eye()).to_array(),
+            at: at.to_array(),
             bag,
             owner: player,
             opens: self.ticks + OWN,
         });
         self.tell_dropped();
+    }
+
+    /// Where a bag dropped at `p` comes to lie: on what's under it, solid or
+    /// not. Up in the air (out of a vehicle, say) nobody would get at it.
+    fn comes_down(&mut self, p: DVec3) -> DVec3 {
+        const HIGH: i64 = SECTION_SIZE as i64 / 2;
+        const STUD: i64 = UNITS_PER_STUD as i64;
+        let from = p.floor().as_i64vec3();
+        for k in 0..DEEPEST / HIGH {
+            let top = from.y - k * HIGH;
+            // (Half a player to each side: they may stand on an edge.)
+            let under = WorldBox {
+                min: I64Vec3::new(from.x - 5, top - HIGH, from.z - 5),
+                max: I64Vec3::new(from.x + 5, top + 1, from.z + 5),
+            };
+            self.load_around(under);
+            let mut on = None;
+            self.world.query(&self.reg, under, |_, b| {
+                let Some(shape) = self.reg.get(b.kind.shape).filter(|s| !s.is_soft()) else {
+                    return;
+                };
+                for o in shape.placed_boxes(b.orient).map(|o| o.to_world(b.pos)) {
+                    if o.intersects(under) {
+                        on = on.max(Some(o.max.y.min(from.y)));
+                    }
+                }
+            });
+            let (x, z) = (from.x.div_euclid(STUD), from.z.div_euclid(STUD));
+            let wet = self.world.fluid_spans(x, z, under.min.y * Q, top * Q);
+            let wet = wet.iter().filter(|f| !f.3.rises()).map(|f| f.1 / Q).max();
+            if let Some(y) = on.max(wet) {
+                return p.with_y(p.y.min(y as f64));
+            }
+        }
+        p
     }
 
     /// Client `i`, dead, gets up by their bed, or at the world's spawn.
@@ -451,6 +537,7 @@ impl Server {
             // (What they still say of where they lay is sent back.)
             c.at_work.was = Some((at, now));
             c.at_work.safe_until = now + SAFE;
+            c.at_work.waits_since = Some(now);
             c.send(ServerMsg::Health(halves, None));
             c.send(ServerMsg::Place(at));
             self.lives.unsaved = true;
@@ -469,6 +556,7 @@ impl Server {
             || i == k
             || !(self.alive(i) && self.alive(k))
             || self.ticks < c.at_work.hit_at + BLOWS
+            || self.ticks < self.clients[k].at_work.safe_until
         {
             return;
         }
@@ -478,7 +566,10 @@ impl Server {
         if from.distance(to) > ARM + MOVED_ON / 2.0 {
             return;
         }
-        self.clients[i].at_work.hit_at = self.ticks;
+        let work = &mut self.clients[i].at_work;
+        work.hit_at = self.ticks;
+        // (Whoever fights isn't safe themselves.)
+        (work.safe_until, work.waits_since) = (0, None);
         let push = (to - from).with_y(0.0).normalize_or_zero() * PUSH + DVec3::Y * PUSH / 2.0;
         self.clients[k].send(ServerMsg::Shove(push.as_vec3().to_array()));
         self.hurt(k, Harm::Player, BLOW);
@@ -537,6 +628,7 @@ impl Server {
             return;
         }
         for i in 0..self.clients.len() {
+            self.keep_safe(i);
             let now = self.ticks;
             let late = &mut self.clients[i].at_work.late;
             let due: Vec<_> = late.extract_if(.., |l| l.0 <= now).collect();

@@ -594,6 +594,25 @@ impl History {
         self.done.push(op);
         Some(op)
     }
+
+    /// The edit last undone (or redone, if `redo`) wasn't after all.
+    pub fn put_back(&mut self, redo: bool) {
+        if redo {
+            self.undo();
+        } else {
+            self.redo();
+        }
+    }
+
+    /// `op`, made or made again or as an undoing, was refused: there's
+    /// nothing of it to undo or redo.
+    pub fn forget(&mut self, op: EditOp) {
+        if let Some(k) = self.done.iter().rposition(|o| *o == op) {
+            self.done.remove(k);
+        } else if let Some(k) = self.undone.iter().rposition(|o| opposite(*o) == op) {
+            self.undone.remove(k);
+        }
+    }
 }
 
 fn opposite(op: EditOp) -> EditOp {

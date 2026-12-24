@@ -152,6 +152,12 @@ impl Pads {
         picked(&was, &now)
     }
 
+    /// As if a gamepad held these.
+    #[cfg(test)]
+    pub fn hold(&mut self, keys: u64) {
+        (self.gilrs, self.regular, self.now.keys) = (None, true, keys);
+    }
+
     /// What the gamepad holds now.
     pub fn input(&self) -> Input {
         self.now

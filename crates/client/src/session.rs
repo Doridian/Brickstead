@@ -14,7 +14,7 @@ use superbrick_common::protocol::{
     ServerMsg,
 };
 use superbrick_common::rules::Rules;
-use superbrick_common::shape::BrickKind;
+use superbrick_common::shape::{BrickKind, ShapeRegistry};
 use superbrick_common::survival::bag::Bag;
 use superbrick_common::survival::health::{self, Harm};
 use superbrick_worldgen::GEN_VERSION;
@@ -98,6 +98,10 @@ pub struct Session {
     last_update: Option<Instant>,
     /// Number of the last edit sent.
     next_seq: u32,
+    /// Edits the server hasn't said it's settled up for, and those it's
+    /// refused, till they're taken.
+    asked: Vec<Asked>,
+    refused: Vec<EditOp>,
     idle_since: Option<Instant>,
     /// When the session started, until the terrain first finishes loading.
     started: Option<Instant>,
@@ -127,8 +131,8 @@ pub struct Session {
     /// hearts we have, and what's hurt us, till it's taken.
     rules: Rules,
     bag: Bag,
-    /// Whether that's been said.
-    has_bag: bool,
+    /// The same as the server last said, if it has.
+    bag_told: Option<Bag>,
     halves: u8,
     harms: Vec<Harm>,
     crashes: Vec<Crash>,
@@ -145,6 +149,23 @@ pub struct Session {
     place: String,
     #[cfg(not(target_arch = "wasm32"))]
     folder: Option<std::path::PathBuf>,
+}
+
+/// An edit of ours, on its way.
+struct Asked {
+    seq: u32,
+    op: EditOp,
+    answered: bool,
+}
+
+impl Asked {
+    /// The piece it builds, if that's what it does.
+    fn builds(&self, reg: &ShapeRegistry) -> Option<BrickKind> {
+        match self.op {
+            EditOp::Place(w) => Some(w.brick(reg)?.kind),
+            _ => None,
+        }
+    }
 }
 
 impl Session {
@@ -190,6 +211,8 @@ impl Session {
             ended: None,
             last_update: None,
             next_seq: 0,
+            asked: Vec::new(),
+            refused: Vec::new(),
             idle_since: None,
             started: Some(Instant::now()),
             spawn: None,
@@ -203,7 +226,7 @@ impl Session {
             shove: None,
             rules: Rules::default(),
             bag: Bag::default(),
-            has_bag: false,
+            bag_told: None,
             halves: health::MOST,
             harms: Vec::new(),
             crashes: Vec::new(),
@@ -497,7 +520,12 @@ impl Session {
             }
             ServerMsg::Day(day) => self.day = Some((day, Instant::now())),
             ServerMsg::Rules(rules) => self.rules = rules,
-            ServerMsg::Bag(bag) => (self.bag, self.has_bag) = (bag, true),
+            ServerMsg::Bag(bag) => {
+                self.bag_told = Some(bag);
+                // (It's said after all the answers it goes by.)
+                self.asked.retain(|a| !a.answered);
+                self.count_bag();
+            }
             ServerMsg::Health(halves, harm) => {
                 self.halves = halves;
                 self.harms.extend(harm);
@@ -533,7 +561,17 @@ impl Session {
                     .collect();
             }
             msg => match &mut self.terrain {
-                Some(t) => t.handle(msg, emit),
+                Some(t) => {
+                    let (seq, refused) = match msg {
+                        ServerMsg::Edit { seq, .. } => (seq, false),
+                        ServerMsg::Rejected { seq } => (Some(seq), true),
+                        _ => (None, false),
+                    };
+                    t.handle(msg, emit);
+                    if let Some(seq) = seq {
+                        self.answered(seq, refused);
+                    }
+                }
                 None => log::warn!("message before welcome: {msg:?}"),
             },
         }
@@ -557,6 +595,11 @@ impl Session {
         self.terrain.as_ref()
     }
 
+    #[cfg(test)]
+    pub fn terrain_mut(&mut self) -> Option<&mut Terrain> {
+        self.terrain.as_mut()
+    }
+
     /// How an animal's shoved us since last asked, if one has.
     pub fn take_shove(&mut self) -> Option<DVec3> {
         self.shove.take()
@@ -578,14 +621,40 @@ impl Session {
 
     /// The same, once the server's said.
     pub fn bag_told(&self) -> Option<&Bag> {
-        self.has_bag.then_some(&self.bag)
+        self.bag_told.as_ref().map(|_| &self.bag)
     }
 
-    /// Take out what a piece takes, before the server says so.
-    pub fn spend(&mut self, kind: BrickKind) {
-        if let Some(t) = &self.terrain {
-            self.bag.spend(t.registry(), kind);
+    /// The bag as the server last said, less what's gone into what it hadn't
+    /// heard of by then: or with the network slow there'd seem to be more
+    /// than there is, and what's built of it be refused.
+    fn count_bag(&mut self) {
+        let (Some(told), Some(t)) = (&self.bag_told, &self.terrain) else {
+            return;
+        };
+        self.bag = told.clone();
+        for b in self.asked.iter().filter_map(|a| a.builds(t.registry())) {
+            self.bag.spend(t.registry(), b);
         }
+    }
+
+    /// The server's answered edit `seq`.
+    fn answered(&mut self, seq: u32, refused: bool) {
+        let Some(k) = self.asked.iter().position(|a| a.seq == seq) else {
+            return;
+        };
+        self.asked[k].answered = true;
+        if refused {
+            self.refused.push(self.asked[k].op);
+        }
+        // (There's no bag said in a creative world.)
+        if !self.rules.survival() {
+            self.asked.remove(k);
+        }
+    }
+
+    /// Edits of ours that were refused since last asked.
+    pub fn take_refused(&mut self) -> Vec<EditOp> {
+        std::mem::take(&mut self.refused)
     }
 
     /// How many half hearts we have left.
@@ -681,6 +750,18 @@ impl Session {
         if !t.predict(seq, op) && !into_water {
             return false;
         }
+        let asked = Asked {
+            seq,
+            op,
+            answered: false,
+        };
+        // Taken out of the bag before the server says so.
+        if self.rules.survival()
+            && let Some(kind) = asked.builds(t.registry())
+        {
+            self.bag.spend(t.registry(), kind);
+        }
+        self.asked.push(asked);
         self.send(ClientMsg::Edit(seq, op));
         true
     }

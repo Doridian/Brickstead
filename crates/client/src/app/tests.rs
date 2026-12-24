@@ -268,3 +268,162 @@ fn whoever_sits_does_not_stand_too_nor_go_elsewhere() {
     app.say("/tp 1 2 3".into());
     assert_eq!(app.camera.pos, DVec3::new(100.0, 200.0, 300.0));
 }
+
+/// A survival world with something at (0, 400, 0) to build on, and where the
+/// first brick goes.
+fn enter_land(app: &mut App, bag: Bag) -> (ServerEnd, WireBrick) {
+    let server = enter(app, Mode::Survival, bag, None);
+    let terrain = app.session.terrain_mut().unwrap();
+    terrain.put("plate_4x4", ROCK, I64Vec3::new(0, 400, 0));
+    let on_it = WireBrick {
+        pos: [0, 404, 0],
+        ..WireBrick::new(&brick("brick_1x1"))
+    };
+    (server, on_it)
+}
+
+fn up(w: WireBrick, n: i64) -> WireBrick {
+    let pos = [w.pos[0], w.pos[1] + 12 * n, w.pos[2]];
+    WireBrick { pos, ..w }
+}
+
+/// The numbers of the edits `server` has been asked for.
+fn asked(server: &ServerEnd) -> Vec<u32> {
+    let seq = |m| match m {
+        ClientMsg::Edit(seq, _) => Some(seq),
+        _ => None,
+    };
+    said(server).into_iter().filter_map(seq).collect()
+}
+
+/// With the network slow, the bag that comes after one brick doesn't know of
+/// the next.
+#[test]
+fn what_is_on_its_way_stays_out_of_the_bag() {
+    let mut app = app();
+    let mut bag = stuff(&[RED]);
+    bag.stuff.insert(RED.0, 6);
+    let (a, w) = enter_land(&mut app, bag.clone());
+    let section = EditOp::Place(w).section();
+    let world = app.session.terrain().unwrap().world();
+    let from_version = world.section(section).unwrap().version();
+    app.edit(EditOp::Place(w));
+    app.edit(EditOp::Place(up(w, 1)));
+    assert_eq!(app.session.bag().has(RED), 0);
+    let seq = asked(&a);
+    assert_eq!(seq.len(), 2);
+    a.send(ServerMsg::Edit {
+        section,
+        from_version,
+        op: EditOp::Place(w),
+        seq: Some(seq[0]),
+    })
+    .unwrap();
+    app.frame();
+    assert_eq!(app.session.bag().has(RED), 0);
+    bag.stuff.insert(RED.0, 3);
+    a.send(ServerMsg::Bag(bag.clone())).unwrap();
+    app.frame();
+    assert_eq!(
+        app.session.bag().has(RED),
+        0,
+        "the other's not heard of yet"
+    );
+    assert!(!app.can_do(EditOp::Place(up(w, 2))));
+    // Refused, that comes back.
+    a.send(ServerMsg::Rejected { seq: seq[1] }).unwrap();
+    a.send(ServerMsg::Bag(bag)).unwrap();
+    app.frame();
+    assert_eq!(app.session.bag().has(RED), 3);
+}
+
+/// Somebody else's may stand there instead, which only mining takes down.
+#[test]
+fn what_was_refused_is_neither_just_built_nor_undone() {
+    let mut app = app();
+    let (a, w) = enter_land(&mut app, stuff(&[RED]));
+    app.edit(EditOp::Place(w));
+    assert!(app.just_built(&w));
+    let seq = asked(&a)[0];
+    a.send(ServerMsg::Rejected { seq }).unwrap();
+    app.frame();
+    app.frame();
+    assert!(!app.just_built(&w));
+    assert_eq!(app.history.undo(), None);
+}
+
+#[test]
+fn what_there_was_too_little_for_can_be_undone_later() {
+    let mut app = app();
+    let (a, w) = enter_land(&mut app, stuff(&[RED]));
+    app.history.record(EditOp::Remove(w));
+    a.send(ServerMsg::Bag(Bag::default())).unwrap();
+    app.frame();
+    app.undo(false);
+    assert!(asked(&a).is_empty());
+    a.send(ServerMsg::Bag(stuff(&[RED]))).unwrap();
+    app.frame();
+    app.undo(false);
+    assert_eq!(asked(&a).len(), 1);
+}
+
+#[test]
+fn who_was_flying_when_survival_began_comes_down_unhurt() {
+    let mut app = app();
+    let a = enter(&mut app, Mode::Creative, Bag::default(), None);
+    assert!(!app.fly.walking);
+    let rules = ServerMsg::Rules(Rules::new(Mode::Survival));
+    a.send(rules).unwrap();
+    app.frame();
+    app.frame();
+    let falls = |app: &mut App| {
+        app.fly.fell(5000.0);
+        app.survive(0.01);
+        let fell = |m: &ClientMsg| matches!(m, ClientMsg::Hurt(Harm::Fall, _));
+        said(&a).iter().any(fell)
+    };
+    assert!(!falls(&mut app));
+    assert!(falls(&mut app), "only the first");
+}
+
+#[test]
+fn a_gamepad_gets_one_up_after_dying() {
+    use superbrick_common::power::Key;
+    let mut app = app();
+    let a = enter(&mut app, Mode::Survival, Bag::default(), None);
+    a.send(ServerMsg::Health(0, None)).unwrap();
+    app.pads.hold(Key::PAD_A.bit());
+    app.frame();
+    app.survive(2.0);
+    let rises = |a: &ServerEnd| said(a).contains(&ClientMsg::Rise);
+    assert!(!rises(&a), "held since they jumped");
+    app.pads.hold(0);
+    app.survive(0.1);
+    app.pads.hold(Key::PAD_A.bit());
+    app.survive(0.1);
+    assert!(rises(&a));
+}
+
+/// Rather than an empty one under its name, that isn't saved.
+#[test]
+fn a_world_that_cant_be_opened_says_so() {
+    let file = std::env::temp_dir().join(format!("superbrick-no-folder-{}", std::process::id()));
+    std::fs::write(&file, "").unwrap();
+    let world = crate::worlds::WorldInfo {
+        // (No folder can be made in a file.)
+        id: file.join("world").to_str().unwrap().into(),
+        name: "Home".into(),
+        seed: 1,
+        played: None,
+        mode: None,
+    };
+    let mut app = app();
+    app.start(Session::singleplayer(&world), None);
+    app.frame();
+    app.frame();
+    std::fs::remove_file(&file).unwrap();
+    let Some(Screen::Message(why, _)) = app.menu.screen() else {
+        panic!("nothing said");
+    };
+    assert!(why.contains("\"Home\" can't be opened"), "{why}");
+}

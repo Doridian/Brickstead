@@ -1080,6 +1080,27 @@ impl Terrain {
         self.know(pos);
     }
 
+    /// The bricks of every loose construct, by its number.
+    pub fn loose(&self) -> Vec<(u32, Vec<Brick>)> {
+        let of = |c: &constructs::Loose| {
+            let all = c.world.sections().flat_map(|(p, s)| {
+                (s.iter()).map(move |(_, b)| Brick {
+                    kind: b.kind,
+                    pos: p.origin() + b.pos.get().as_i64vec3(),
+                    orient: b.orient,
+                    flags: b.flags,
+                    state: b.state,
+                })
+            });
+            all.collect()
+        };
+        let mut all: Vec<_> = (self.constructs.iter())
+            .map(|(id, c)| (*id, of(c)))
+            .collect();
+        all.sort_unstable_by_key(|c| c.0);
+        all
+    }
+
     /// Take the brick at `pos` away again.
     pub fn take(&mut self, pos: I64Vec3) {
         let ctx = self.ctx.clone();
