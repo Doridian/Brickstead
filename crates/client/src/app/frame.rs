@@ -376,7 +376,7 @@ impl App {
         };
         let was = std::mem::replace(&mut self.pad_keys, pad.keys);
         for (key, by) in [(Key::PAD_LB, 1), (Key::PAD_RB, -1)] {
-            if pad.keys & !was & key.bit() != 0 {
+            if pad.keys & !was & key.bit() != 0 && !self.session.looks_on() {
                 self.builder.scroll(by);
                 self.tick();
             }
@@ -409,7 +409,9 @@ impl App {
         };
         // The player's own is kept apart from the others' by its number,
         // which the server doesn't give out.
-        let all: Vec<(u32, Stance)> = self.session.players().chain([(OWN_FIGURE, own)]).collect();
+        // (Who only looks on has none.)
+        let own = (!self.session.looks_on()).then_some((OWN_FIGURE, own));
+        let all: Vec<(u32, Stance)> = self.session.players().chain(own).collect();
         self.figures.retain(|id, _| all.iter().any(|p| p.0 == *id));
         for &(id, at) in &all {
             self.figures

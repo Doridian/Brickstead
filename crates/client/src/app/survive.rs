@@ -142,6 +142,7 @@ impl App {
     /// A frame of it: harm, breath, and what's new in the bag.
     pub(super) fn survive(&mut self, dt: f32) {
         let survival = self.session.survival();
+        self.look_on();
         self.fly.grounded = survival;
         self.fly.walking |= survival;
         self.touch.grounded = survival;
@@ -214,6 +215,39 @@ impl App {
         }
     }
 
+    /// Whoever only looks on flies, with nothing in hand or open.
+    fn look_on(&mut self) {
+        let looks_on = self.session.looks_on();
+        let began = looks_on && !self.fly.only_flies;
+        self.fly.only_flies = looks_on;
+        self.touch.looks_on = looks_on;
+        if !looks_on {
+            return;
+        }
+        self.fly.walking = false;
+        if began {
+            self.let_go_of_all();
+            self.chat.push(
+                "only looking on: nobody who plays sees you. /gamemode world to play on where you were"
+                    .into(),
+            );
+        }
+    }
+
+    /// Whatever they were at, they aren't any more.
+    fn let_go_of_all(&mut self) {
+        self.stop_mining();
+        self.held = None;
+        self.cable_start = None;
+        self.turning = None;
+        if self.panel.is_some() {
+            self.open_panel(None);
+        }
+        self.set_inventory(false);
+        self.fly.release_all();
+        self.fly.settle();
+    }
+
     /// What the server's refused was never built, or is still there.
     fn take_back(&mut self) {
         for op in self.session.take_refused() {
@@ -229,16 +263,8 @@ impl App {
     }
 
     fn fall_dead(&mut self) {
-        self.stop_mining();
-        self.held = None;
-        self.cable_start = None;
         self.survive.breath = health::BREATH;
-        if self.panel.is_some() {
-            self.open_panel(None);
-        }
-        self.set_inventory(false);
-        self.fly.release_all();
-        self.fly.settle();
+        self.let_go_of_all();
     }
 
     /// A colour there wasn't any of goes to a slot that's no use as it is,

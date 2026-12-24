@@ -52,7 +52,8 @@ impl App {
             .session
             .terrain()
             .and_then(|t| {
-                let b = (self.builder.place_brick(t, eye, dir)).filter(|_| !self.is_dead())?;
+                let b = (self.builder.place_brick(t, eye, dir))
+                    .filter(|_| !self.is_dead() && !self.session.looks_on())?;
                 Some((b, !blocked && t.can_place(&b) && !self.inside_player(t, &b)))
             })
             .map_or((None, false), |(b, f)| (Some(b), f));

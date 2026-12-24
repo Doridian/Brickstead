@@ -42,6 +42,7 @@ mod ruins;
 mod rules;
 mod saving;
 mod showroom;
+mod spectators;
 mod stopped;
 mod streaming;
 mod survival;

@@ -32,9 +32,18 @@ impl Server {
         if tell {
             let clients = &self.clients;
             (self.fauna).keep_clients(|id| clients.iter().any(|c| c.id == id && c.pos.is_some()));
+            // (They're told of the animals there are, but none notices them,
+            // or comes for them.)
+            let ids = self.clients.iter().enumerate();
+            let looking_on: Vec<u32> = (ids.filter(|(i, _)| self.spectates(*i)))
+                .map(|(_, c)| c.id)
+                .collect();
+            (self.fauna.watchers).retain(|w| !looking_on.contains(&w.client));
             let dt = PLAYERS_INTERVAL as f64 / TICK_HZ as f64;
             for (i, c) in self.clients.iter().enumerate() {
-                if let (Some(pos), Some(player)) = (c.pos, c.player) {
+                if let (Some(pos), Some(player)) = (c.pos, c.player)
+                    && !looking_on.contains(&c.id)
+                {
                     let feet = pos - DVec3::Y * c.posture.eye();
                     let mut w = fauna::Fauna::watcher(c.id, player, feet, c.yaw as f64);
                     let rides = |k: &Construct| k.ride.as_ref().is_some_and(|r| r.client == c.id);

@@ -636,7 +636,7 @@ impl Menu {
                 if let Some(Screen::Create { mode, .. }) = &mut self.screen {
                     *mode = match mode {
                         Mode::Creative => Mode::Survival,
-                        Mode::Survival => Mode::Creative,
+                        _ => Mode::Creative,
                     };
                 }
             }

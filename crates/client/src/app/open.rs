@@ -21,7 +21,7 @@ impl App {
     /// Open or close the inventory: the pointer goes free to point at it,
     /// and back to looking round after.
     pub(super) fn set_inventory(&mut self, open: bool) {
-        if self.inventory.is_open() == open {
+        if self.inventory.is_open() == open || (open && self.session.looks_on()) {
             return;
         }
         self.inventory.set_open(open);

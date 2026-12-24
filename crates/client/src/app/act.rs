@@ -33,6 +33,9 @@ impl App {
             self.get_up();
             return;
         }
+        if self.session.looks_on() {
+            return;
+        }
         let survival = self.session.survival();
         let mines = survival && button == MouseButton::Left;
         // An empty hand only picks, or mines.
@@ -278,7 +281,7 @@ impl App {
     pub(super) fn take_tool(&mut self, riding: bool) {
         self.light_up();
         let tool = (self.session.terrain()).and_then(|t| self.builder.tool(t.registry()));
-        let Some(tool) = tool.filter(|_| !riding) else {
+        let Some(tool) = tool.filter(|_| !riding && !self.session.looks_on()) else {
             self.fly.gear.hold(None);
             if self.spool().is_none() {
                 self.no_part();
@@ -315,6 +318,7 @@ impl App {
         let shape = self.builder.shape();
         let colour = Colour(self.builder.colour());
         let torch = !self.builder.empty()
+            && !self.session.looks_on()
             && reg.get(shape).is_some_and(|s| s.name == TORCH)
             && (!self.session.survival()
                 || self

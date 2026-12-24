@@ -89,6 +89,8 @@ public = false
 # fighting = false        # whether players can hurt each other
 # hostiles = false        # whether there are foes, in survival
 # ravages = "nothing"     # what those break: or "builds", "everything"
+# spectating = false      # whether everybody may fly about unseen and look
+#                         # (/gamemode spectator), or only ops
 # debris = "stays"        # loose bits of up to 12 bricks: or after how many
 #                         # hours they're cleared away if nobody touches them
 "#;

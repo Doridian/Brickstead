@@ -2,14 +2,22 @@
 //! looks after a survival world can be in creative there, or the other way
 //! round. Their client's told the world's rules with their own mode, and goes
 //! by that; it's kept with who may join (`access.rs`).
+//!
+//! Spectators fly about and look. Only other spectators see them, animals
+//! and foes don't notice them, and nothing they ask to do to the world is
+//! done. Where they began is kept as where they are, and there they come
+//! back to: it's no way to travel. Ops may always; with the rule
+//! `spectating` everybody may, for themselves.
 
-use superbrick_common::protocol::ServerMsg;
+use glam::DVec3;
+use superbrick_common::protocol::{PlayerId, ServerMsg};
 use superbrick_common::rules::{Mode, Rules};
 
 use crate::Server;
 use crate::admin::By;
 
-const USAGE: &str = "usage: /gamemode creative, survival or world (as the world is) [NAME]";
+const USAGE: &str =
+    "usage: /gamemode creative, survival, spectator or world (as the world is) [NAME]";
 
 impl Server {
     /// Whether client `i` plays for survival.
@@ -17,9 +25,21 @@ impl Server {
         self.rules_for(i).survival()
     }
 
+    /// Whether client `i` only looks on.
+    pub(crate) fn spectates(&self, i: usize) -> bool {
+        self.rules_for(i).spectator()
+    }
+
     /// The world's rules as client `i` plays by them.
     pub(crate) fn rules_for(&self, i: usize) -> Rules {
-        let own = (self.clients[i].player).and_then(|id| self.access.mode_of(&id));
+        let may = |id: &PlayerId, mode: &Mode| {
+            *mode != Mode::Spectator
+                || self.rules.spectating
+                || !self.access.chose_mode(id)
+                || self.may_run(i)
+        };
+        let own = (self.clients[i].player)
+            .and_then(|id| self.access.mode_of(&id).filter(|mode| may(&id, mode)));
         Rules {
             mode: own.unwrap_or(self.rules.mode),
             ..self.rules
@@ -37,14 +57,51 @@ impl Server {
             if now == before || self.clients[i].player.is_none() || self.clients[i].gone {
                 continue;
             }
-            if before.survival() && !now.survival() {
+            let begins = now.spectator() && !before.spectator();
+            if begins || (before.survival() && !now.survival()) {
                 self.end_survival(i);
             }
+            if begins {
+                self.release(self.clients[i].id);
+            }
             self.clients[i].send(ServerMsg::Rules(now));
+            if before.spectator() && !now.spectator() {
+                self.back_to_play(i);
+            }
             if now.survival() && !before.survival() {
                 self.tell_life(i);
             }
         }
+    }
+
+    /// Client `i`, who only looked on, is where they were before that.
+    fn back_to_play(&mut self, i: usize) {
+        let seen = (self.clients[i].player).and_then(|id| self.seen.get(&id).copied());
+        let at = seen.map_or_else(|| self.free_spawn(i), |s| DVec3::from_array(s.pos));
+        let at = self.out_of_the_rock(i, at).unwrap_or(at);
+        self.clients[i].send(ServerMsg::Place(at));
+        self.moved(i, at);
+    }
+
+    /// `/gamemode MODE` of client `i`, who's no op: they may look on, if the
+    /// rules let them, and play again. What to say back.
+    pub(crate) fn choose_mode(&mut self, i: usize, mode: Option<&str>) -> String {
+        let Some(id) = self.clients[i].player else {
+            return USAGE.into();
+        };
+        if !self.rules.spectating {
+            return "only ops can change that here".into();
+        }
+        if self.access.mode_of(&id).is_some() && !self.access.chose_mode(&id) {
+            return "an op has set your mode: ask one to change it".into();
+        }
+        let to = match mode {
+            Some("spectator") => Some(Mode::Spectator),
+            Some("world") => None,
+            _ => return "usage: /gamemode spectator or world (as the world is)".into(),
+        };
+        let by = By::Client(self.clients[i].id, self.clients[i].name.clone());
+        self.gamemode(&by, &[to.map_or("world", Mode::name)])
     }
 
     /// `/gamemode MODE [NAME]`, for whoever asks if they name nobody: what to
@@ -75,7 +132,13 @@ impl Server {
                 None => USAGE.into(),
             };
         };
-        self.change_modes(|s| s.access.set_mode(id, &name, to));
+        let own = |c: &crate::players::Client| asker(c) && c.player == Some(id);
+        let own = self.clients.iter().position(own);
+        // (They'd be well again, and not have to go back to their bed.)
+        if to == Some(Mode::Spectator) && own.is_some_and(|i| !self.alive(i)) {
+            return "get up first".into();
+        }
+        self.change_modes(|s| s.access.set_mode(id, &name, to, own.is_some()));
         let said = match to {
             Some(mode) => format!("{name} plays in {} mode", mode.name()),
             None => format!("{name} plays as the world does"),

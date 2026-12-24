@@ -72,6 +72,9 @@ struct Moded {
     name: String,
     /// `Mode::name`.
     mode: String,
+    /// They chose it themselves: it's theirs for as long as they may.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    chosen: bool,
 }
 
 /// `access.json`.
@@ -235,13 +238,20 @@ impl Access {
         Mode::by_name(&own.mode)
     }
 
-    /// Have player `id` play by `mode`, or as the world does.
-    pub fn set_mode(&mut self, id: PlayerId, name: &str, mode: Option<Mode>) {
+    /// Whether that mode is one they chose themselves.
+    pub fn chose_mode(&self, id: &PlayerId) -> bool {
+        self.lists.modes.iter().any(|m| m.id.0 == *id && m.chosen)
+    }
+
+    /// Have player `id` play by `mode`, or as the world does: `chosen` by
+    /// themselves, or for them.
+    pub fn set_mode(&mut self, id: PlayerId, name: &str, mode: Option<Mode>, chosen: bool) {
         self.lists.modes.retain(|m| m.id.0 != id);
         self.lists.modes.extend(mode.map(|mode| Moded {
             id: Id(id),
             name: name.to_string(),
             mode: mode.name().into(),
+            chosen,
         }));
         self.save();
     }
@@ -430,13 +440,14 @@ mod tests {
         let mut a = Access::default();
         let bob = player(1, "Bob");
         let text = |a: &Access| serde_json::to_string(&a.lists).unwrap();
-        a.set_mode(bob.id, "Bob", Some(Mode::Creative));
+        a.set_mode(bob.id, "Bob", Some(Mode::Creative), false);
+        assert!(!text(&a).contains("chosen"));
         let read = Access {
             lists: serde_json::from_str(&text(&a)).unwrap(),
             ..Default::default()
         };
         assert_eq!(read.mode_of(&bob.id), Some(Mode::Creative));
-        a.set_mode(bob.id, "Bob", None);
+        a.set_mode(bob.id, "Bob", None, false);
         assert!(a.mode_of(&bob.id).is_none() && !text(&a).contains("modes"));
     }
 

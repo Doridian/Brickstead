@@ -112,7 +112,8 @@ impl App {
             renderer.set_overlay_shown(false);
             return;
         }
-        renderer.set_hud(self.builder.hud(reg));
+        let looks_on = self.session.looks_on();
+        renderer.set_hud((!looks_on).then(|| self.builder.hud(reg)));
         // Remesh the hotbar's bricks when the page or a slot changes.
         let showing = self.builder.showing();
         if self.hotbar_shown.as_ref() != Some(&showing) {

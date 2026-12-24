@@ -21,6 +21,10 @@ impl Server {
                 self.clients[i].send(ServerMsg::Chat(
                     "commands: /time [noon|midnight|dawn|dusk|0-1], /season [spring|summer|autumn|winter], /weather [clear|cloudy|rain|storm|snowstorm|sandstorm|firestorm|tornado|hurricane], /find [desert|ocean|...], /pet [name|come|stay|free], /animal [duck|...], /rules, /who, /tp x y z (metres)".into()
                 ));
+                if self.rules.spectating && !op {
+                    let line = "/gamemode spectator: fly about unseen and look; /gamemode world: play on where you were";
+                    self.clients[i].send(ServerMsg::Chat(line.into()));
+                }
                 // (Nobody to run on one's own computer.)
                 if !op || self.clients[i].proven.is_none() {
                     return;
@@ -42,6 +46,7 @@ impl Server {
                 let args: Vec<&str> = first.into_iter().chain(words).collect();
                 self.rule(op.then_some(name.as_str()), &args)
             }
+            (Some("gamemode"), mode) if !op => self.choose_mode(i, mode),
             (Some("find"), what) => self.find(i, what),
             (Some("time" | "weather" | "season"), Some(_)) if !op => {
                 "only ops can change that: ask one, or whoever runs the server".into()

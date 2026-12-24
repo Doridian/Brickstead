@@ -18,9 +18,12 @@ Each world has its rules (`common/src/rules.rs`): saved with it, sent to players
 | `fighting` (players hurt players) | `off`, `on` | off | off | on |
 | `hostiles` (there are foes, §8) | `off`, `on` | on in survival | off | on |
 | `ravages` (what foes break) | `nothing`, `builds`, `everything` | nothing | nothing | everything |
+| `spectating` (everybody may look on, not only ops) | `off`, `on` | off | on | off |
 | `debris` (small bits that fell or broke off go when nobody has touched them for so long) | `stays`, 1 to 10000 hours | stays | stays | 24 |
 
 The last (`server/src/upkeep.rs`) is only the server's business and isn't sent to players. Debris is what's loose, of up to 12 bricks, without a seat and not tied up: 4 in 10 of the pieces that crashes, felled trees and falling buildings leave. The hours are those the world runs, from when somebody last pushed it or it came loose. Pieces of up to 6 bricks broken off go after two minutes in any case (§6). Whoever wants to keep something small sets it down (G): nothing that's part of the world is ever cleared. Nor is anything bigger, or a vehicle, however long it's been left: far from everyone it costs next to nothing ([tech-design.md](tech-design.md) §6, Away).
+
+A third mode, `spectator`, is only ever a player's own. They fly (and can't do otherwise), through walls too, and look: `send_players` leaves them out for all but other spectators, animals and foes aren't told of them (so none come for them alone either), and the server does nothing they ask of the world (`does_something` in `players.rs`). Ops may always, and with `spectating` everybody for themselves. While it lasts, where they're kept as being stays where they began, and `/gamemode world` puts them back there, as well as they were: it's no way to travel, nor out of being dead. When the rule goes off, or they're no op any more, whoever chose it plays on; whom an op made one stays one until an op says otherwise.
 
 The New world form asks for the mode; it's kept in `world.txt` till the world's first start writes its rules.
 

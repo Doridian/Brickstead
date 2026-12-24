@@ -83,7 +83,9 @@ impl Server {
                 spots.push((t.x + r * turn.cos(), t.z + r * turn.sin()));
             }
         }
-        for p in self.clients.iter().filter_map(|c| c.pos) {
+        // (Nothing breaks for somebody only looking on.)
+        let plays = (0..self.clients.len()).filter(|&i| !self.spectates(i));
+        for p in plays.filter_map(|i| self.clients[i].pos) {
             let (dx, dz) = (some() - 0.5, some() - 0.5);
             spots.push((p.x + 2.0 * NEAR * dx, p.z + 2.0 * NEAR * dz));
         }

@@ -53,7 +53,7 @@ impl By {
 
 const ADMIN_HELP: &str = "for ops: /kick NAME [why], /ban NAME [why], /pardon NAME, /bans, \
     /ban-ip NAME or IP, /pardon-ip IP, /allowlist [on|off], /allow NAME, /disallow NAME, \
-    /op NAME, /deop NAME, /ops, /forget NAME (free it for another), /rule NAME VALUE, /gamemode creative|survival|world [NAME]. A player's id does for NAME";
+    /op NAME, /deop NAME, /ops, /forget NAME (free it for another), /rule NAME VALUE, /gamemode creative|survival|spectator|world [NAME]. A player's id does for NAME";
 
 impl Server {
     /// Let `player`, who has proved who they are, in from `ip`, or say why
@@ -162,6 +162,14 @@ impl Server {
             Some(p) => self.access.is_op(&p.id),
             None => true,
         }
+    }
+
+    /// Make `player` an op or not: false if they were already. (What modes
+    /// they may play by goes with it.)
+    fn set_op(&mut self, player: &Player, on: bool) -> bool {
+        let mut changed = false;
+        self.change_modes(|s| changed = s.access.set_op(player, on));
+        changed
     }
 
     pub(crate) fn admin_help(&self) -> &'static str {
@@ -291,7 +299,7 @@ impl Server {
         let already = |changed: bool, now: String, was: String| if changed { now } else { was };
         let reply = match deed {
             Deed::Op => {
-                let changed = self.access.set_op(player, true);
+                let changed = self.set_op(player, true);
                 if changed {
                     self.tell(player, "you are now an op: see /help");
                 }
@@ -302,7 +310,7 @@ impl Server {
                 )
             }
             Deed::Deop => already(
-                self.access.set_op(player, false),
+                self.set_op(player, false),
                 format!("{name} is no longer an op"),
                 format!("{name} isn't an op"),
             ),

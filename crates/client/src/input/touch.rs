@@ -124,6 +124,8 @@ pub struct Touch {
     pub on: bool,
     /// Nobody flies in survival: there's no button for it then.
     pub grounded: bool,
+    /// Who only looks on has the buttons for that, and no hotbar.
+    pub looks_on: bool,
     fingers: Vec<Finger>,
 }
 
@@ -226,7 +228,7 @@ impl Touch {
         let stick = |f: &Finger| matches!(f.on, On::Stick(_));
         let (on, did) = if let Some((p, _)) = pad {
             (On::Pad(p), Did::Press(p))
-        } else if let Some(k) = slot(size, slots, at) {
+        } else if let Some(k) = slot(size, slots, at).filter(|_| !self.looks_on) {
             (On::Slot, Did::Slot(k))
         } else if at.x < size.x * 0.4 && at.y > size.y * 0.35 && !self.fingers.iter().any(stick) {
             (On::Stick(at), Did::Nothing)
@@ -307,8 +309,10 @@ impl Touch {
     }
 
     fn pads(&self, size: Vec2, slots: usize) -> impl Iterator<Item = (Pad, Rect)> + use<> {
-        let grounded = self.grounded;
-        pads(size, slots).filter(move |p| !(grounded && p.0 == Pad::Fly))
+        let (grounded, looks_on) = (self.grounded, self.looks_on);
+        let looks = |p| matches!(p, Pad::Menu | Pad::Chat | Pad::Jump | Pad::Down);
+        pads(size, slots)
+            .filter(move |p| !(grounded && p.0 == Pad::Fly) && (!looks_on || looks(p.0)))
     }
 
     fn holds(&self, p: Pad) -> bool {

@@ -58,7 +58,7 @@ pub fn parse(id: &str, meta: Option<&str>) -> Option<WorldInfo> {
         } else if let Some(s) = line.strip_prefix("seed=") {
             seed = s.trim().parse().ok().or(seed);
         } else if let Some(m) = line.strip_prefix("mode=") {
-            mode = Mode::by_name(m.trim());
+            mode = Mode::of_world(m.trim());
         }
     }
     let seed = seed?;

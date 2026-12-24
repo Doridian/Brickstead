@@ -231,7 +231,8 @@ fn foes_go_by_the_players_own_mode() {
     server.brief_foes();
     assert!(server.is_prey(0) && server.fauna.foes.on);
     server.change_modes(|s| {
-        s.access.set_mode(player, "Ann", Some(Mode::Creative));
+        s.access
+            .set_mode(player, "Ann", Some(Mode::Creative), false);
     });
     server.brief_foes();
     assert!(!server.is_prey(0) && !server.fauna.foes.on);

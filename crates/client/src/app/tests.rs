@@ -115,6 +115,38 @@ fn a_new_player_moves_as_players_start_whatever_world_they_were_in() {
 }
 
 #[test]
+fn whoever_only_looks_on_flies_and_does_nothing_else() {
+    let mut app = app();
+    let server = enter(&mut app, Mode::Survival, Bag::default(), None);
+    app.set_inventory(true);
+    let spectator = Rules::new(Mode::Spectator);
+    server.send(ServerMsg::Rules(spectator)).unwrap();
+    app.frame();
+    app.frame();
+    assert!(!app.fly.walking && !app.inventory.is_open());
+    said(&server);
+    let _ = app.fly.key(
+        winit::keyboard::KeyCode::KeyF,
+        winit::event::ElementState::Pressed,
+    );
+    app.set_inventory(true);
+    for button in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] {
+        app.click(button);
+    }
+    app.frame();
+    assert!(!app.fly.walking && !app.inventory.is_open());
+    let acts = |m: &ClientMsg| matches!(m, ClientMsg::Edit(..) | ClientMsg::Mine(_));
+    assert!(!said(&server).iter().any(acts));
+    // And on foot again as they play on.
+    server
+        .send(ServerMsg::Rules(Rules::new(Mode::Survival)))
+        .unwrap();
+    app.frame();
+    app.frame();
+    assert!(app.fly.walking && !app.fly.only_flies);
+}
+
+#[test]
 fn only_what_is_new_in_the_bag_goes_to_the_hotbar() {
     let mut app = app();
     let slots = |app: &App| app.builder.showing();

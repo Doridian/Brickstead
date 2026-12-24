@@ -159,7 +159,7 @@ pub(super) fn world() -> Option<WorldInfo> {
     #[cfg(target_arch = "wasm32")]
     let meta: Option<String> = None;
     // (One that isn't saved yet has no name.)
-    let new = worlds::meta("", seed, asked("mode").and_then(|m| Mode::by_name(&m)));
+    let new = worlds::meta("", seed, asked("mode").and_then(|m| Mode::of_world(&m)));
     worlds::parse(&id, Some(meta.as_deref().unwrap_or(&new)))
 }
 

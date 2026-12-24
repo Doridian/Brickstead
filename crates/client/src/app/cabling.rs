@@ -14,7 +14,7 @@ pub(super) type Exits = Vec<(I64Vec3, Dir)>;
 impl App {
     /// The kind of cable the selected piece strings, if it's a spool.
     pub(super) fn spool(&self) -> Option<CableKind> {
-        if self.builder.empty() {
+        if self.builder.empty() || self.session.looks_on() {
             return None;
         }
         let reg = self.session.terrain()?.registry();

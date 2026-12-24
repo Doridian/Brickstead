@@ -579,7 +579,7 @@ impl Menu {
         if let Some(Screen::Create { mode, .. }) = &self.screen {
             let what = match mode {
                 Mode::Creative => "Fly, build with everything, and nothing hurts.",
-                Mode::Survival => "Mine what you build with, and stay alive.",
+                _ => "Mine what you build with, and stay alive.",
             };
             page.column(self, &[(Button::Mode, true)]);
             page.paragraph(what, HEADING);

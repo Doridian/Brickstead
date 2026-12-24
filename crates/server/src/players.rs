@@ -100,6 +100,41 @@ pub(crate) enum Sent {
 /// and a bit to spare.
 const ARM: f64 = 200.0;
 
+/// Whether `msg` asks for something to be done in the world, which isn't for
+/// those who only look on.
+fn does_something(msg: &ClientMsg) -> bool {
+    match msg {
+        ClientMsg::Hello { .. }
+        | ClientMsg::Chat(_)
+        | ClientMsg::Reach(_)
+        | ClientMsg::Position(_)
+        | ClientMsg::Keep(_)
+        | ClientMsg::Look { .. }
+        | ClientMsg::Hold(..)
+        | ClientMsg::Pose(_)
+        | ClientMsg::Leave
+        | ClientMsg::Resend { .. } => false,
+        ClientMsg::Greet { .. }
+        | ClientMsg::Board(_)
+        | ClientMsg::Rest(_)
+        | ClientMsg::BoardConstruct { .. }
+        | ClientMsg::Settle { .. }
+        | ClientMsg::Cut { .. }
+        | ClientMsg::Paste(_)
+        | ClientMsg::Untie { .. }
+        | ClientMsg::Drive(_)
+        | ClientMsg::Toggle(_)
+        | ClientMsg::Push { .. }
+        | ClientMsg::Edit(..)
+        | ClientMsg::Mine(_)
+        | ClientMsg::Hurt(..)
+        | ClientMsg::Rise
+        | ClientMsg::Make(_)
+        | ClientMsg::Hit(_)
+        | ClientMsg::HitFoe(_) => true,
+    }
+}
+
 impl Drop for Client {
     /// What was said to them last (why they're hung up on) still goes.
     fn drop(&mut self) {
@@ -254,7 +289,7 @@ impl Server {
                 .clients
                 .iter()
                 .enumerate()
-                .filter(|(k, c)| *k != i && !c.gone);
+                .filter(|(k, c)| *k != i && !c.gone && !self.spectates(*k));
             let mut eyes = others.filter_map(|(_, c)| c.pos);
             eyes.any(|q| (q - p).with_y(0.0).length() < 60.0)
         };
@@ -336,6 +371,13 @@ impl Server {
             _ if c.proven.is_some() && c.player.is_none() => return,
             _ => {}
         }
+        if does_something(&msg) && self.spectates(i) {
+            // (They count on it if they hear nothing.)
+            if let ClientMsg::Edit(seq, _) = msg {
+                self.clients[i].send(ServerMsg::Rejected { seq });
+            }
+            return;
+        }
         match msg {
             ClientMsg::Hello {
                 gen_version,
@@ -392,9 +434,10 @@ impl Server {
             }
             ClientMsg::Look { yaw, pitch } => {
                 if yaw.is_finite() && pitch.is_finite() {
+                    let looks_on = self.spectates(i);
                     let c = &mut self.clients[i];
                     (c.yaw, c.pitch) = (yaw, pitch);
-                    if let Some(seen) = c.player.and_then(|p| self.seen.get_mut(&p)) {
+                    if !looks_on && let Some(seen) = c.player.and_then(|p| self.seen.get_mut(&p)) {
                         seen.yaw = yaw;
                         self.seen_unsaved = true;
                     }
@@ -588,9 +631,11 @@ impl Server {
     pub(crate) fn moved(&mut self, i: usize, p: DVec3) {
         let s = SectionPos::containing(p.floor().as_i64vec3()).0;
         let centre = IVec2::new(s.x, s.z);
+        let looks_on = self.spectates(i);
         let c = &mut self.clients[i];
         c.pos = Some(p);
-        if let Some(player) = c.player {
+        // (Those who only look on come back to where they began.)
+        if let Some(player) = c.player.filter(|_| !looks_on) {
             let yaw = c.yaw;
             // (Where their eye is standing there, as they'll do
             // when they come back.)
@@ -637,17 +682,19 @@ impl Server {
         }
     }
 
-    /// Tell each client where everyone else is, if that changed.
+    /// Tell each client where everyone else is, if that changed: of those who
+    /// only look on, just the others who do.
     pub(crate) fn send_players(&mut self) {
         let seated: HashSet<u32> = (self.constructs.iter())
             .filter_map(|k| Some(k.ride.as_ref()?.client))
             .collect();
-        let all: Vec<PlayerState> = (0..self.clients.len())
+        let looks_on: Vec<bool> = (0..self.clients.len()).map(|i| self.spectates(i)).collect();
+        let all: Vec<(bool, PlayerState)> = (0..self.clients.len())
             // (Who's died isn't there till they get up.)
             .filter(|&i| self.alive(i))
             .filter_map(|i| {
                 let c = &self.clients[i];
-                Some(PlayerState {
+                let state = PlayerState {
                     id: c.id,
                     pos: c.pos?,
                     yaw: c.yaw,
@@ -656,11 +703,15 @@ impl Server {
                     light: c.light,
                     posture: c.posture,
                     seated: seated.contains(&c.id),
-                })
+                };
+                Some((looks_on[i], state))
             })
             .collect();
-        for c in &mut self.clients {
-            let others: Vec<_> = all.iter().filter(|p| p.id != c.id).copied().collect();
+        for (c, sees_all) in self.clients.iter_mut().zip(looks_on) {
+            let others: Vec<_> = (all.iter())
+                .filter(|(hidden, p)| p.id != c.id && (sees_all || !hidden))
+                .map(|(_, p)| *p)
+                .collect();
             if others != c.players {
                 c.players = others.clone();
                 c.send(ServerMsg::Players(others));

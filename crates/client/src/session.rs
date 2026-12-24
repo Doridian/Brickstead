@@ -629,6 +629,11 @@ impl Session {
         self.is_playing() && self.terrain.is_some() && self.rules.survival()
     }
 
+    /// Whether we only look on, and can't touch anything.
+    pub fn looks_on(&self) -> bool {
+        self.is_playing() && self.terrain.is_some() && self.rules.spectator()
+    }
+
     /// What we carry.
     pub fn bag(&self) -> &Bag {
         &self.bag

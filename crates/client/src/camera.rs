@@ -169,6 +169,8 @@ pub struct FlyController {
     pub walking: bool,
     /// Whether that's all there is: in survival nobody flies.
     pub grounded: bool,
+    /// Or whether they can't walk: those who only look on.
+    pub only_flies: bool,
     /// How fast (units a second) they last came down on something hard,
     /// till it's taken.
     landed: f64,
@@ -242,6 +244,7 @@ impl Default for FlyController {
             speed: 30.0,
             walking: false,
             grounded: false,
+            only_flies: false,
             landed: 0.0,
             fall: 0.0,
             thrown: DVec3::ZERO,
@@ -300,7 +303,7 @@ impl FlyController {
             }
             KeyCode::ControlLeft | KeyCode::ControlRight => &mut self.sprint,
             KeyCode::KeyF => {
-                if pressed && !self.grounded {
+                if pressed && !self.grounded && !self.only_flies {
                     self.walking = !self.walking;
                     self.fall = 0.0;
                     self.stand();
@@ -327,6 +330,7 @@ impl FlyController {
             speed: self.speed,
             walking: self.walking,
             grounded: self.grounded,
+            only_flies: self.only_flies,
             fall: self.fall,
             thrown: self.thrown,
             on_ground: self.on_ground,

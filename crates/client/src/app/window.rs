@@ -312,6 +312,8 @@ impl App {
     /// A key pressed while playing, other than those for getting about.
     fn play_key(&mut self, code: KeyCode) {
         match code {
+            // (There's nothing for them to do but look.)
+            _ if self.session.looks_on() && !matches!(code, KeyCode::KeyL | KeyCode::KeyM) => {}
             KeyCode::KeyC if self.mods.control => self.copy(false),
             KeyCode::KeyX if self.mods.control => self.copy(true),
             KeyCode::KeyV if self.mods.control => self.paste(),
@@ -352,8 +354,9 @@ impl App {
             self.chat.wheel(by);
         } else if self.menu.is_open() {
             self.menu.scroll(by);
-        } else if self.fly.sprinting() && !self.inventory.is_open() {
-            // Control and the wheel: how fast to fly.
+        } else if (self.fly.sprinting() || self.session.looks_on()) && !self.inventory.is_open() {
+            // Control and the wheel: how fast to fly. (Without a hotbar, the
+            // wheel alone.)
             self.fly.scroll(delta);
         } else {
             self.wheel += by;

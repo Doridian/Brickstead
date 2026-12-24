@@ -90,8 +90,8 @@ impl Hud {
 
 impl Renderer {
     /// What the hotbar shows.
-    pub fn set_hud(&mut self, hud: crate::build::Hud) {
-        self.hud.shown = Some(hud);
+    pub fn set_hud(&mut self, hud: Option<crate::build::Hud>) {
+        self.hud.shown = hud;
     }
 
     /// Show or hide the crosshair alone (the view looks back at the

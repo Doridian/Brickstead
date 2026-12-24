@@ -21,6 +21,7 @@ use superbrick_common::water::Q;
 use superbrick_common::world::{Brick, BrickKey, FluidSpan};
 
 use crate::physics::{self, BodyId, Motion};
+use crate::players::Client;
 use crate::{Server, TICK_HZ};
 
 /// How much of its up still has to point up (the cosine of 60°): more than
@@ -464,15 +465,18 @@ impl Server {
             .map(|b| block((b.min.as_dvec3(), b.max.as_dvec3())))
             .collect();
         blocks.extend(self.physics.boxes_in(region, body).into_iter().map(block));
-        blocks.extend(self.clients.iter().filter(|c| !c.gone).filter_map(|c| {
-            let eye = c.pos?;
-            let feet = eye - DVec3::Y * c.posture.eye();
-            Some(Block {
-                min: feet - DVec3::new(PLAYER, 0.0, PLAYER),
-                max: feet + DVec3::new(PLAYER, c.posture.height(), PLAYER),
-                player: true,
-            })
-        }));
+        let there = |(i, c): &(usize, &Client)| !c.gone && !self.spectates(*i);
+        blocks.extend(
+            (self.clients.iter().enumerate().filter(there)).filter_map(|(_, c)| {
+                let eye = c.pos?;
+                let feet = eye - DVec3::Y * c.posture.eye();
+                Some(Block {
+                    min: feet - DVec3::new(PLAYER, 0.0, PLAYER),
+                    max: feet + DVec3::new(PLAYER, c.posture.height(), PLAYER),
+                    player: true,
+                })
+            }),
+        );
         blocks
     }
 

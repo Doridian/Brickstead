@@ -28,6 +28,19 @@ choice! {
         /// Flying, everything to build with, and nothing hurts.
         Creative = "creative",
         Survival = "survival",
+        /// Flying about to look, unseen by who plays, and touching nothing:
+        /// a player's own mode, never a world's.
+        Spectator = "spectator",
+    }
+}
+
+impl Mode {
+    /// Those a world can have.
+    pub const OF_WORLDS: &[Self] = &[Self::Creative, Self::Survival];
+
+    /// The one a world has that's called `name`.
+    pub fn of_world(name: &str) -> Option<Self> {
+        Self::by_name(name).filter(|m| Self::OF_WORLDS.contains(m))
     }
 }
 
@@ -79,6 +92,8 @@ pub struct Rules {
     pub hostiles: bool,
     /// What foes break of what stands in the world.
     pub ravages: Crashes,
+    /// Whether everybody may be a spectator, or only ops.
+    pub spectating: bool,
 }
 
 const TOUGHNESS: std::ops::RangeInclusive<f32> = 0.25..=4.0;
@@ -97,6 +112,7 @@ impl Default for Rules {
             seasons: true,
             hostiles: false,
             ravages: Crashes::Nothing,
+            spectating: false,
         }
     }
 }
@@ -114,7 +130,7 @@ fn switch(on: bool) -> &'static str {
 pub const TOLD_MAX: usize = 80;
 
 impl Rules {
-    pub const NAMES: [&str; 10] = [
+    pub const NAMES: [&str; 11] = [
         "mode",
         "breaking",
         "toughness",
@@ -125,6 +141,7 @@ impl Rules {
         "seasons",
         "hostiles",
         "ravages",
+        "spectating",
     ];
 
     /// Those a new world of this mode starts with.
@@ -158,6 +175,10 @@ impl Rules {
         self.survival() && self.hostiles
     }
 
+    pub fn spectator(&self) -> bool {
+        self.mode == Mode::Spectator
+    }
+
     pub fn survival(&self) -> bool {
         self.mode == Mode::Survival
     }
@@ -174,6 +195,7 @@ impl Rules {
             "seasons" => switch(self.seasons).into(),
             "hostiles" => switch(self.hostiles).into(),
             "ravages" => self.ravages.name().into(),
+            "spectating" => switch(self.spectating).into(),
             _ => return None,
         })
     }
@@ -198,7 +220,12 @@ impl Rules {
             Ok(())
         }
         match name {
-            "mode" => pick(&mut self.mode, Mode::by_name(value), Mode::ALL, Mode::name),
+            "mode" => pick(
+                &mut self.mode,
+                Mode::of_world(value),
+                Mode::OF_WORLDS,
+                Mode::name,
+            ),
             "breaking" => flip(&mut self.breaking, value),
             "toughness" => {
                 let v = value.parse().ok().filter(|v| TOUGHNESS.contains(v));
@@ -232,6 +259,7 @@ impl Rules {
                 Crashes::ALL,
                 Crashes::name,
             ),
+            "spectating" => flip(&mut self.spectating, value),
             _ => Err(format!("the rules are {}", Self::NAMES.join(", "))),
         }
     }
@@ -269,6 +297,7 @@ mod tests {
             ("seasons", "off"),
             ("hostiles", "off"),
             ("ravages", "builds"),
+            ("spectating", "on"),
         ] {
             rules.set(name, value).unwrap();
             assert_eq!(rules.get(name).as_deref(), Some(value));
@@ -291,7 +320,12 @@ mod tests {
     #[test]
     fn a_wrong_rule_changes_nothing_and_says_what_goes() {
         let mut rules = Rules::default();
-        for (name, value) in [("mode", "hard"), ("toughness", "NaN"), ("toughness", "90")] {
+        for (name, value) in [
+            ("mode", "hard"),
+            ("mode", "spectator"),
+            ("toughness", "NaN"),
+            ("toughness", "90"),
+        ] {
             assert!(rules.set(name, value).unwrap_err().starts_with("it can be"));
         }
         assert!(rules.set("gravity", "0").unwrap_err().contains("fighting"));
