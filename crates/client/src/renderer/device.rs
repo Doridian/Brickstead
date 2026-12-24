@@ -8,11 +8,13 @@ use winit::window::Window;
 
 use crate::post::SCENE;
 
-/// Native builds use Vulkan (override with `WGPU_BACKEND`); the web build
-/// uses WebGPU.
+/// Native builds use Vulkan, but Metal on macOS, which comes without Vulkan
+/// (override with `WGPU_BACKEND`); the web build uses WebGPU.
 fn backends() -> wgpu::Backends {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "macos")))]
     let default = wgpu::Backends::VULKAN;
+    #[cfg(target_os = "macos")]
+    let default = wgpu::Backends::METAL;
     #[cfg(target_arch = "wasm32")]
     let default = wgpu::Backends::BROWSER_WEBGPU;
     wgpu::Backends::from_env().unwrap_or(default)

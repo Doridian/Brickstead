@@ -1,7 +1,7 @@
 //! SuperBrick client: windowing, input and rendering.
 //!
-//! Rendering goes through `wgpu`, which uses Vulkan natively and WebGPU
-//! in the browser, so one renderer serves both targets.
+//! Rendering goes through `wgpu`, which uses Vulkan natively (Metal on
+//! macOS) and WebGPU in the browser, so one renderer serves them all.
 
 mod airmap;
 mod animals;

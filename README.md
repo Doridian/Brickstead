@@ -12,7 +12,7 @@
 
 ## Development
 
-Rust workspace, rendering via [wgpu](https://wgpu.rs): Vulkan on native, WebGPU in the browser.
+Rust workspace, rendering via [wgpu](https://wgpu.rs): Vulkan on native (Metal on macOS), WebGPU in the browser.
 
 - `crates/common`: what both sides share (world, bricks, power and logic, protocol)
 - `crates/worldgen`: the land, weather and waves, all from the seed
@@ -23,7 +23,7 @@ Rust workspace, rendering via [wgpu](https://wgpu.rs): Vulkan on native, WebGPU 
 `nix develop` provides the toolchain and the runtime libraries (Vulkan loader, Wayland, X11).
 
 ```sh
-cargo run -p superbrick-client   # native client (Vulkan; override with WGPU_BACKEND=...)
+cargo run -p superbrick-client   # native client (Vulkan, or Metal on macOS; override with WGPU_BACKEND=...)
 cargo run -p superbrick-server   # dedicated server
 
 ./web/build.sh                   # browser build into web/pkg (release; pass `dev` for debug)
