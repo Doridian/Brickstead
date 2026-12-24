@@ -38,9 +38,8 @@ const SPLIT: f64 = 4.0;
 /// Coarsest nodes are drawn out to this many node widths.
 const VIEW: f64 = 6.0;
 /// How many columns off there's full detail: as the server sends them, or
-/// fewer with light graphics.
+/// fewer if that's asked for (`Graphics::distance`).
 static REACH: AtomicI32 = AtomicI32::new(superbrick_server::STREAM_RADIUS);
-pub const LIGHT_REACH: i32 = 5;
 
 pub fn reach() -> i32 {
     REACH.load(Ordering::Relaxed)
@@ -53,18 +52,18 @@ pub fn set_reach(columns: i32) {
 /// Distances from the camera (units) over which streamed sections give way
 /// to far terrain, dithered. With 7 columns sent, and the 3 × 3
 /// neighbourhood meshing needs, everything within 4.2 is meshed for a
-/// camera anywhere in its column (2.8 with 5), and a circle fits that area
+/// camera anywhere in its column (3.6 with 6, 2.8 with 5), and a circle fits that area
 /// best, so full detail ends in a round, soft edge instead of a staircase
 /// of columns.
 pub fn fade() -> (f64, f64) {
     fade_for(reach())
 }
 
-fn fade_for(reach: i32) -> (f64, f64) {
-    if reach > LIGHT_REACH {
-        (2350.0, 2680.0)
-    } else {
-        (1500.0, 1800.0)
+pub fn fade_for(reach: i32) -> (f64, f64) {
+    match reach {
+        ..=5 => (1500.0, 1800.0),
+        6 => (1970.0, 2300.0),
+        _ => (2350.0, 2680.0),
     }
 }
 

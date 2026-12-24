@@ -226,7 +226,7 @@ impl Renderer {
         hotbar.chain(icons).collect()
     }
 
-    /// The hotbar's globals, from the scene's: a camera in screen pixels
+    /// The overlay's and hotbar's globals, from the scene's: a camera in screen pixels
     /// (y up, looking down -z), a fixed light, no fog, shadow or lamps; and
     /// an offset per slot brick placing it in its slot, turned to show its
     /// top, front and side.
@@ -251,6 +251,8 @@ impl Renderer {
             shadow_proj: shadow_proj.to_cols_array_2d(),
             sun: [sun.x, sun.y, sun.z, 1.0],
             sky: [0.0; 4],
+            // (The window's size: the scene may be drawn smaller.)
+            screen: [w, h, scene.screen[2], scene.screen[3]],
             stud_fade: [1e6, 2e6, 1.0, 0.0],
             lod_fade: [0.0; 4],
             // Lamps no brighter than white, among the menus.
@@ -318,9 +320,13 @@ impl Renderer {
         if !self.hud.overlay_shown {
             return;
         }
-        let depth = (&self.targets.depth, LoadOp::Clear(0.0), StoreOp::Discard);
-        let mut pass = frame.pass("overlay", &[over(&self.targets.copy_view)], Some(depth));
-        pass.set_bind_group(0, &self.shared.bind, &[]);
+        let depth = (
+            &self.targets.shown_depth,
+            LoadOp::Clear(0.0),
+            StoreOp::Discard,
+        );
+        let mut pass = frame.pass("overlay", &[over(&self.targets.shown_view)], Some(depth));
+        pass.set_bind_group(0, &self.shared.hud_bind, &[]);
         pass.set_pipeline(&self.pipelines.overlay);
         pass.draw(0..3, 0..1);
     }
@@ -332,8 +338,12 @@ impl Renderer {
         if meshes.is_empty() {
             return;
         }
-        let depth = (&self.targets.depth, LoadOp::Clear(0.0), StoreOp::Discard);
-        let mut pass = frame.pass("hotbar", &[over(&self.targets.copy_view)], Some(depth));
+        let depth = (
+            &self.targets.shown_depth,
+            LoadOp::Clear(0.0),
+            StoreOp::Discard,
+        );
+        let mut pass = frame.pass("hotbar", &[over(&self.targets.shown_view)], Some(depth));
         pass.set_bind_group(0, &self.shared.hud_bind, &[]);
         self.meshes.corners.bind(&mut pass);
         pass.set_bind_group(2, &self.shadow.bind, &[]);

@@ -14,9 +14,8 @@ use super::targets::DEPTH_FORMAT;
 use crate::camera::Frustum;
 
 /// The sun's shadow map: its size in texels and the half-width it covers
-/// around the camera (units), and the same for light graphics.
-const SHADOWS: (u32, f64) = (2048, 1600.0);
-const LIGHT_SHADOWS: (u32, f64) = (1024, 1000.0);
+/// around the camera (units), for each of `graphics::SHADOWS`.
+const SHADOWS: [(u32, f64); 3] = [(16, 1000.0), (1024, 1000.0), (2048, 1600.0)];
 /// The depth it spans.
 const SHADOW_DEPTH: f64 = 6000.0;
 /// How far the sun turns (radians) before the shadow map follows.
@@ -32,8 +31,9 @@ pub(super) struct Shadow {
     sun: Vec3,
     size: u32,
     range: f64,
-    /// For light graphics: drawn every other frame.
-    light: bool,
+    /// Which of `graphics::SHADOWS`: all are drawn each frame, few every
+    /// other, and none once, to be empty.
+    quality: u16,
     /// Whether to draw it this frame.
     due: bool,
     /// Where the camera was when it was last drawn, and its clip space then.
@@ -41,8 +41,8 @@ pub(super) struct Shadow {
 }
 
 impl Shadow {
-    pub(super) fn new(device: &wgpu::Device, layouts: &Layouts, light: bool) -> Self {
-        let (size, range) = if light { LIGHT_SHADOWS } else { SHADOWS };
+    pub(super) fn new(device: &wgpu::Device, layouts: &Layouts, quality: u16) -> Self {
+        let (size, range) = SHADOWS[(quality as usize).min(SHADOWS.len() - 1)];
         let map = device
             .create_texture(&wgpu::TextureDescriptor {
                 label: Some("shadow map"),
@@ -88,7 +88,7 @@ impl Shadow {
             sun: Vec3::ZERO,
             size,
             range,
-            light,
+            quality,
             due: true,
             drawn: Default::default(),
         }
@@ -103,7 +103,12 @@ impl Shadow {
         if turned.is_nan() || turned > SHADOW_SUN_STEP {
             self.sun = sun;
         }
-        self.due = !self.light || !self.due || self.drawn.get().is_none();
+        self.due = self.drawn.get().is_none()
+            || match self.quality {
+                0 => false,
+                1 => !self.due,
+                _ => true,
+            };
     }
 
     /// Camera-relative position to its clip space, for a camera at `cam`.
@@ -157,6 +162,9 @@ impl Renderer {
         let clear = wgpu::LoadOp::Clear(1.0);
         let depth = (&self.shadow.map, clear, wgpu::StoreOp::Store);
         let mut pass = frame.pass("shadow", &[], Some(depth));
+        if self.shadow.quality == 0 {
+            return;
+        }
         pass.set_pipeline(&self.pipelines.shadow.faces);
         pass.set_bind_group(0, &self.shared.bind, &[]);
         self.meshes.corners.bind(&mut pass);

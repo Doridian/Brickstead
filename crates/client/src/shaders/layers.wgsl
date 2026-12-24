@@ -33,7 +33,8 @@ struct Layers {
     // The way the wind goes up there (x, z, a unit long). z: how much of an
     // omen of a tornado there is. w: how many tornadoes there are.
     air: vec4<f32>,
-    // xy: how far (units) into the air's map the camera is.
+    // xy: how far (units) into the air's map the camera is. z: how many of
+    // the scene's pixels across one of the clouds' is. w: 1 for no clouds.
     map: vec4<f32>,
     // Tornadoes: the middle of the foot (camera-relative), and how wide it
     // is there.

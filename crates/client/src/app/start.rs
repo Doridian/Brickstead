@@ -21,7 +21,16 @@ use crate::worlds::WorldInfo;
 pub(super) const DEFAULT_SEED: u64 = 1;
 
 pub fn run() -> anyhow::Result<()> {
-    let event_loop = EventLoop::<UserEvent>::with_user_event().build()?;
+    let mut event_loop = EventLoop::<UserEvent>::with_user_event();
+    #[cfg(target_os = "macos")]
+    if dev::hidden().is_some() {
+        // Not in the Dock either, nor taking the keyboard from others.
+        use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
+        event_loop
+            .with_activation_policy(ActivationPolicy::Prohibited)
+            .with_activate_ignoring_other_apps(false);
+    }
+    let event_loop = event_loop.build()?;
     // Start where singleplayer would spawn; the camera moves by however far
     // the server's spawn turns out to be from that, when it arrives.
     let world = dev::world();
@@ -188,7 +197,7 @@ fn start_session(world: Option<&WorldInfo>) -> anyhow::Result<Session> {
 }
 
 /// The main menu, unless we're playing already, or the one asked for with
-/// SUPERBRICK_MENU=main|worlds|create|servers|public|join|account|settings|pause
+/// SUPERBRICK_MENU=main|worlds|create|servers|public|join|account|settings|graphics|pause
 /// (?menu= in the browser), for screenshots.
 fn start_menu(playing: bool) -> Menu {
     let mut menu = if playing { Menu::closed() } else { Menu::new() };
@@ -208,6 +217,7 @@ fn start_menu(playing: bool) -> Menu {
             "public" => Screen::Servers { public: true },
             "account" => Screen::account(),
             "settings" => Screen::Settings(Box::new(Screen::Main)),
+            "graphics" => Screen::Graphics(Box::new(Screen::Main)),
             "join" => Screen::Join {
                 address: "example.org:4433".into(),
                 hash: String::new(),

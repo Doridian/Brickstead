@@ -115,7 +115,8 @@ fn toned(c: vec3<f32>) -> vec3<f32> {
 
 @fragment
 fn fs_tone(in: Screen) -> @location(0) vec4<f32> {
-    let c = textureLoad(from_tex, vec2<i32>(in.at.xy), 0).rgb;
+    // (Smoothly, as it may be drawn smaller than it's shown.)
+    let c = look(in.uv);
     let bloom = textureSampleLevel(bloom_tex, smooth_sampler, in.uv, 0.0).rgb;
     return vec4(toned(max(c, vec3(0.0)) + bloom * post.bloom), 1.0);
 }

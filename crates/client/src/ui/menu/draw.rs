@@ -9,7 +9,6 @@ use super::{Button, Hit, Menu, ROWS, SERVER_ROWS, Screen};
 use crate::net::online::SignIn;
 use crate::net::profile;
 use crate::ui::inventory::Rect;
-use crate::ui::options::ITEMS;
 use crate::ui::{self, UiRect};
 use crate::worlds;
 
@@ -348,7 +347,8 @@ impl Menu {
         match &screen {
             Screen::Main => self.main_page(&mut page),
             Screen::Pause => self.pause_page(&mut page),
-            Screen::Settings(_) => self.settings_page(&mut page),
+            Screen::Settings(_) => self.settings_page(&mut page, "Settings"),
+            Screen::Graphics(_) => self.settings_page(&mut page, "Graphics"),
             Screen::Worlds => self.worlds_page(&mut page),
             Screen::Servers { public } => self.servers_page(&mut page, *public),
             Screen::SignIn => self.sign_in_page(&mut page),
@@ -443,17 +443,19 @@ impl Menu {
         }
     }
 
-    fn settings_page(&self, page: &mut Page) {
+    fn settings_page(&self, page: &mut Page, title: &str) {
         page.start(0.06);
-        page.title("Settings", 2.0);
-        for (k, &item) in ITEMS.iter().enumerate() {
+        page.title(title, 2.0);
+        for (k, &item) in self.items().iter().enumerate() {
             let (value, along) = (self.options.shown(item), self.options.along(item));
             page.setting(k, item.label(), &value, along, self.field == k);
         }
         page.y += page.gap;
         let mut buttons = vec![(Button::Back, true), (Button::Defaults, true)];
-        if self.hdr.is_some() {
-            buttons.push((Button::Hdr, true));
+        match self.screen {
+            Some(Screen::Settings(_)) => buttons.push((Button::Graphics, true)),
+            _ if self.hdr.is_some() => buttons.push((Button::Hdr, true)),
+            _ => {}
         }
         page.row(self, &buttons);
     }

@@ -55,7 +55,8 @@ fn selection_tiles_without_overlap() {
 /// meshed: its whole neighbourhood is sent.
 #[test]
 fn detail_reaches_past_its_fade() {
-    for r in [LIGHT_REACH, superbrick_server::STREAM_RADIUS] {
+    let (least, most) = crate::graphics::DISTANCE;
+    for r in least as i32..=most as i32 {
         let sent = |c: IVec2| c.length_squared() <= r * r;
         let round = |r: i32| (-r..=r).flat_map(move |z| (-r..=r).map(move |x| IVec2::new(x, z)));
         for col in round(r + 1).filter(|&c| !round(1).all(|d| sent(c + d))) {

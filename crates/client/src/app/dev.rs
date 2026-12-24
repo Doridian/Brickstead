@@ -68,6 +68,8 @@ pub(super) struct Dev {
     pub no_ghost: bool,
     pub no_hud: bool,
     pub muted: bool,
+    /// Draw this big with no window on the screen (`SUPERBRICK_HIDDEN`).
+    pub hidden: Option<(u32, u32)>,
     /// Every animal there is, before the first camera (`SUPERBRICK_ZOO`).
     zoo: Option<String>,
     /// Birds pass over all the time (`SUPERBRICK_FLOCKS`).
@@ -86,7 +88,7 @@ pub(super) struct Dev {
 
 impl Dev {
     pub fn read() -> Self {
-        let is_set = |name| std::env::var_os(name).is_some();
+        let is_set = |name: &str| std::env::var_os(name).is_some();
         // Chat and names keep their case.
         let action = |s: &str| match s.trim() {
             s if s.contains('=') => s.to_string(),
@@ -102,7 +104,10 @@ impl Dev {
             picture_after: var("SUPERBRICK_SCREENSHOT_AFTER"),
             no_ghost: is_set("SUPERBRICK_NO_GHOST"),
             no_hud: is_set("SUPERBRICK_NO_HUD"),
-            muted: is_set("SUPERBRICK_MUTE") || is_set("SUPERBRICK_SCREENSHOT"),
+            muted: ["MUTE", "SCREENSHOT", "HIDDEN"]
+                .iter()
+                .any(|n| is_set(&format!("SUPERBRICK_{n}"))),
+            hidden: hidden(),
             zoo: std::env::var("SUPERBRICK_ZOO").ok(),
             flocks: is_set("SUPERBRICK_FLOCKS"),
             actions: asked_at_home("actions")
@@ -115,6 +120,13 @@ impl Dev {
     fn waiting(&self, now: Instant) -> bool {
         self.wait_until.is_some_and(|t| now < t)
     }
+}
+
+/// How big to draw without a window (`SUPERBRICK_HIDDEN=1280x720`), if so.
+pub(super) fn hidden() -> Option<(u32, u32)> {
+    let said = std::env::var("SUPERBRICK_HIDDEN").ok()?;
+    let size = (said.split_once('x')).and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)));
+    Some(size.filter(|&(w, h)| w > 0 && h > 0).unwrap_or((1280, 720)))
 }
 
 /// The inventory, closed; SUPERBRICK_INVENTORY=1 opens it (for

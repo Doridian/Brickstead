@@ -138,14 +138,9 @@ impl App {
         self.camera.fov_y = (o.fov as f32).to_radians();
         if let Some(r) = &mut self.renderer {
             r.set_vsync(o.vsync);
-            r.set_far_blur(o.far_blur);
-            r.set_light(o.light);
+            r.set_graphics(o.graphics);
         }
-        let reach = if o.light {
-            crate::lod::LIGHT_REACH
-        } else {
-            superbrick_server::STREAM_RADIUS
-        };
+        let reach = o.graphics.distance as i32;
         crate::lod::set_reach(reach);
         if self.session.is_playing() && self.reach_said != Some(reach) {
             self.reach_said = Some(reach);
@@ -179,6 +174,7 @@ impl App {
         }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(w) = &self.window
+            && self.dev.hidden.is_none()
             && w.fullscreen().is_some() != o.fullscreen
             && self.fullscreen_set != Some(o.fullscreen)
         {

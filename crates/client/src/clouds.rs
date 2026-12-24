@@ -1,4 +1,4 @@
-//! The clouds' passes, after the opaque scene: marched at half its size
+//! The clouds' passes, after the opaque scene: marched at a part of its size
 //! (`clouds.wgsl`), smoothed, the sun's rays drawn out from the gaps in
 //! them, and laid over the scene (`clouds_blend.wgsl`). And the noises
 //! they're made of.
@@ -11,6 +11,7 @@ use superbrick_worldgen::realms;
 
 use crate::airmap;
 use crate::gpu_times::GpuTimes;
+use crate::graphics::Graphics;
 use crate::peaks;
 use crate::storm;
 use crate::weather::View;
@@ -69,8 +70,8 @@ pub struct Clouds {
     /// The weather round about (`airmap`), and the map it has.
     airs: wgpu::Texture,
     airs_now: Option<Arc<airmap::Map>>,
-    /// Whether they're to cost little.
-    light: bool,
+    /// Which of `graphics::CLOUDS`.
+    quality: u16,
     noise: wgpu::BindGroup,
     from_layout: wgpu::BindGroupLayout,
     found_layout: wgpu::BindGroupLayout,
@@ -93,6 +94,16 @@ struct AtSize {
     from_gaps: wgpu::BindGroup,
     to_blend: wgpu::BindGroup,
     found: wgpu::BindGroup,
+}
+
+/// How many of the scene's pixels across one of the clouds' is, for each of
+/// `graphics::CLOUDS`.
+fn part(quality: u16) -> u32 {
+    match quality {
+        0 | 1 => 4,
+        2 => 3,
+        _ => 2,
+    }
 }
 
 /// Tileable value noise at (x, y) in a lattice `period` cells across.
@@ -540,13 +551,13 @@ impl Clouds {
             layers,
             airs,
             airs_now: None,
-            light: false,
+            quality: Graphics::FULL.clouds,
             noise,
             sized: AtSize::new(
                 device,
                 [&from_layout, &found_layout],
                 &smooth,
-                size,
+                (size, part(Graphics::FULL.clouds)),
                 water_near,
             ),
             from_layout,
@@ -556,9 +567,10 @@ impl Clouds {
         }
     }
 
-    /// Whether they're to cost little: fewer steps, and simpler shade.
-    pub fn set_light(&mut self, on: bool) {
-        self.light = on;
+    /// Which of `graphics::CLOUDS` to draw: how finely, in how many steps
+    /// and with how simple a shade. Goes for the next `resize`.
+    pub fn set_quality(&mut self, quality: u16) {
+        self.quality = quality;
     }
 
     /// Take the map of the weather, if it's a new one.
@@ -591,7 +603,7 @@ impl Clouds {
             device,
             [&self.from_layout, &self.found_layout],
             &self.sampler,
-            size,
+            (size, part(self.quality)),
             water_near,
         );
     }
@@ -622,13 +634,13 @@ impl Clouds {
         // Rays want broken cloud, and air to be seen in.
         let cloudy = smoothstep(0.2, 0.6, view.here[0]);
         let rays = rays * sun.length() * (0.35 + 1.25 * cloudy) * (1.0 - realms::depth(cam.y).0);
-        self.rays_show = rays > 0.004;
+        self.rays_show = rays > 0.004 && self.quality > 0;
         let mut out = Layers {
             field: [
                 x,
                 heap_height(most as f32 / 255.0),
                 z,
-                self.light as u8 as f32,
+                (self.quality < Graphics::FULL.clouds) as u8 as f32,
             ],
             high: [cx, cz, px, pz],
             // The billows rise 8 units a second; the aurora goes sideways.
@@ -657,7 +669,12 @@ impl Clouds {
                 view.omen,
                 view.twisters.len().min(TWISTERS) as f32,
             ],
-            map: [view.airs_off[0], view.airs_off[1], 0.0, 0.0],
+            map: [
+                view.airs_off[0],
+                view.airs_off[1],
+                part(self.quality) as f32,
+                (self.quality == 0) as u8 as f32,
+            ],
             twisters: [[0.0; 4]; TWISTERS],
             twists: [[0.0; 4]; TWISTERS],
         };
@@ -791,7 +808,7 @@ impl AtSize {
         device: &wgpu::Device,
         [layout, found_layout]: [&wgpu::BindGroupLayout; 2],
         sampler: &wgpu::Sampler,
-        (width, height): (u32, u32),
+        ((width, height), part): ((u32, u32), u32),
         water_near: &wgpu::TextureView,
     ) -> Self {
         let target = |label, format, part: u32| {
@@ -814,11 +831,11 @@ impl AtSize {
                 })
                 .create_view(&Default::default())
         };
-        let cloud = target("clouds", CLOUD, 2);
-        let far = target("cloud scene", FAR, 2);
-        let soft = target("clouds smoothed", CLOUD, 2);
-        let gaps = target("gaps in clouds", FAR, 4);
-        let rays = target("sun rays", FAR, 4);
+        let cloud = target("clouds", CLOUD, part);
+        let far = target("cloud scene", FAR, part);
+        let soft = target("clouds smoothed", CLOUD, part);
+        let gaps = target("gaps in clouds", FAR, 2 * part);
+        let rays = target("sun rays", FAR, 2 * part);
         let read = |what: &wgpu::TextureView, rays: &wgpu::TextureView| {
             let views = [(0, what), (1, &far), (2, water_near), (3, rays)];
             let mut entries: Vec<_> = views

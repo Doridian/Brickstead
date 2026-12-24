@@ -88,7 +88,7 @@ impl Renderer {
     pub(super) fn take_picture(&self, mut encoder: wgpu::CommandEncoder, then: Taken) {
         let texture = self
             .post
-            .picture(&self.device, &mut encoder, self.targets.size);
+            .picture(&self.device, &mut encoder, self.targets.shown.size());
         let (w, h) = (texture.width(), texture.height());
         let row = (w * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {

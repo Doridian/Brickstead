@@ -34,6 +34,7 @@ use winit::event_loop::OwnedDisplayHandle;
 use winit::window::Window;
 
 use crate::camera::Camera;
+use crate::graphics::Graphics;
 use crate::post::{Post, SCENE};
 use device::present_mode;
 use frame::Frame;
@@ -41,6 +42,10 @@ use see_through::SeeThrough;
 
 pub use globals::MAX_RIPPLES;
 pub use world::Placed;
+
+/// How long to rest instead of drawing a frame that can't be seen.
+#[cfg(not(target_arch = "wasm32"))]
+const UNSEEN: std::time::Duration = std::time::Duration::from_millis(50);
 
 pub struct Renderer {
     surface: wgpu::Surface<'static>,
@@ -73,9 +78,10 @@ pub struct Renderer {
     fog_scale: f32,
     /// The nearest crater full of melt.
     crater: Option<(DVec3, f32)>,
-    far_blur: bool,
-    /// Whether to do with less (`set_light`).
-    light: bool,
+    /// How much to draw (`set_graphics`).
+    graphics: Graphics,
+    /// Whether there's no window to show frames in (`dev::Hidden`).
+    hidden: bool,
     /// What to do with a picture of the next frame, if one's wanted.
     capture: Option<Taken>,
 }
@@ -108,6 +114,7 @@ impl Renderer {
         window: Arc<Window>,
         display: OwnedDisplayHandle,
         hdr: Option<f32>,
+        hidden: bool,
     ) -> anyhow::Result<Self> {
         let clouds = crate::clouds::Noises::start();
         let size = window.inner_size();
@@ -133,7 +140,9 @@ impl Renderer {
             }
         };
         let clouds = clouds.ready().await;
-        Self::build(opened, size, hdr, &clouds)
+        let mut renderer = Self::build(opened, size, hdr, &clouds)?;
+        renderer.hidden = hidden;
+        Ok(renderer)
     }
 
     /// All there is to draw with on the device opened.
@@ -152,9 +161,9 @@ impl Renderer {
         let (mut config, caps) = device::configuration(&surface, &adapter, size)?;
         let layouts = layouts::Layouts::new(&device);
         let size = (config.width, config.height);
-        let targets = targets::Targets::new(&device, &layouts, size);
+        let targets = targets::Targets::new(&device, &layouts, size, size);
         let info = surface.display_hdr_info(&adapter);
-        let scene = (&targets.scene, &targets.copy);
+        let scene = (&targets.scene, &targets.shown);
         let post = Post::new(&device, &mut config, &caps, &info, scene, hdr);
         log::info!("surface {:?} {:?}", config.format, config.color_space);
         // Wait for the display (which with variable refresh follows the
@@ -178,7 +187,7 @@ impl Renderer {
             pipelines: pipelines::Pipelines::new(&device, &layouts),
             shared: shared::Shared::new(&device, &layouts.globals),
             meshes: meshes::Meshes::new(&device, &queue, &layouts.section),
-            shadow: shadow::Shadow::new(&device, &layouts, false),
+            shadow: shadow::Shadow::new(&device, &layouts, Graphics::FULL.shadows),
             ui: crate::ui::UiPass::new(&device, SCENE),
             sky_gpu: crate::sky_gpu::SkyGpu::new(&device, &layouts.globals, SCENE, depth),
             far_lights: crate::far_lights::FarLights::new(
@@ -208,8 +217,8 @@ impl Renderer {
             roofs_origin: DVec3::ZERO,
             fog_scale: 1.0,
             crater: None,
-            far_blur: true,
-            light: false,
+            graphics: Graphics::FULL,
+            hidden: false,
             capture: None,
         })
     }
@@ -220,11 +229,17 @@ impl Renderer {
         }
         (self.config.width, self.config.height) = (size.width, size.height);
         self.surface.configure(&self.device, &self.config);
-        let size = (size.width, size.height);
-        self.targets = targets::Targets::new(&self.device, &self.layouts, size);
+        self.fit_targets();
+    }
+
+    /// Make what's drawn into as big as the window and the settings want it.
+    fn fit_targets(&mut self) {
+        let window = (self.config.width, self.config.height);
+        let size = self.graphics.scene_size(window);
+        self.targets = targets::Targets::new(&self.device, &self.layouts, size, window);
         let targets = &self.targets;
         self.post
-            .resize(&self.device, &targets.scene, &targets.copy);
+            .resize(&self.device, &targets.scene, &targets.shown);
         self.clouds.resize(&self.device, size, &targets.water_near);
     }
 
@@ -247,25 +262,21 @@ impl Renderer {
         }
     }
 
-    /// Leave out what costs the most for what it adds: darker corners,
-    /// studs far off, and hot air; and draw shadows, reflections and relief
-    /// more coarsely (`Globals::stud_fade`).
-    pub fn set_light(&mut self, on: bool) {
-        self.clouds.set_light(on);
-        if self.light != on {
-            self.light = on;
-            self.shadow = shadow::Shadow::new(&self.device, &self.layouts, on);
+    /// Draw as much as `to` says from now on.
+    pub fn set_graphics(&mut self, to: Graphics) {
+        let was = std::mem::replace(&mut self.graphics, to);
+        if was.shadows != to.shadows {
+            self.shadow = shadow::Shadow::new(&self.device, &self.layouts, to.shadows);
+        }
+        if (was.lines, was.clouds) != (to.lines, to.clouds) {
+            self.clouds.set_quality(to.clouds);
+            self.fit_targets();
         }
     }
 
     /// How much wider the picture is than high.
     pub fn aspect(&self) -> f32 {
         self.config.width as f32 / self.config.height as f32
-    }
-
-    /// Whether what's far off is a little soft.
-    pub fn set_far_blur(&mut self, on: bool) {
-        self.far_blur = on;
     }
 
     pub fn set_hdr(&mut self, peak: f32) {
@@ -350,11 +361,21 @@ impl Renderer {
 
     /// The window's next frame, if there's one to draw.
     fn next_frame(&self) -> Option<wgpu::SurfaceTexture> {
+        if self.hidden {
+            return None;
+        }
         match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame)
             | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => Some(frame),
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
                 self.surface.configure(&self.device, &self.config);
+                None
+            }
+            // Nothing of it can be seen (macOS), and there's no display to
+            // wait for: without a rest this would go round as fast as it can.
+            wgpu::CurrentSurfaceTexture::Occluded => {
+                #[cfg(not(target_arch = "wasm32"))]
+                std::thread::sleep(UNSEEN);
                 None
             }
             other => {
@@ -389,9 +410,10 @@ impl Renderer {
             .set_places(&self.device, &self.queue, &drawn.places);
         self.meshes.fit_corners();
         steps.done("sorting");
-        let Some(window) = self.next_frame() else {
+        let window = self.next_frame();
+        if window.is_none() && !self.hidden {
             return;
-        };
+        }
         steps.done("waiting");
 
         let mut frame = Frame::new(&self.device, self.times.take());
@@ -406,7 +428,7 @@ impl Renderer {
         }
         let [r, g, b, _] = globals.sky.map(f64::from);
         self.draw_scene(f, &drawn, [r, g, b], under);
-        if !self.light {
+        if self.graphics.corners {
             self.draw_ao(f);
         }
         let clouds = self.weather.is_some() && !under && !deep;
@@ -424,8 +446,8 @@ impl Renderer {
                 .draw_over_water(&mut f.encoder, scene, &self.shared.bind, depth, times);
         }
         let hot = || deep || self.crater.is_some() || drawn.seen().any(|(_, g)| g.lava);
-        let soft = !under && self.far_blur && !self.light;
-        let hot = !under && !self.light && hot();
+        let soft = !under && self.graphics.far_blur;
+        let hot = !under && self.graphics.detail && hot();
         if soft || hot || clear.any_glass() {
             // As it is now, for that and for crystal to bend.
             targets.copy_scene(&mut f.encoder);
@@ -441,7 +463,7 @@ impl Renderer {
         self.draw_see_through(f, &drawn, &clear, under);
 
         let saving = self.capture.is_some();
-        let shown = &targets.copy_view;
+        let shown = &targets.shown_view;
         let times = f.times.as_mut();
         self.post
             .tone(&self.queue, &mut f.encoder, shown, saving, times);
@@ -450,13 +472,20 @@ impl Renderer {
         self.ui
             .draw(&self.device, &self.queue, &mut f.encoder, shown, size);
         self.draw_hud_bricks(f, &drawn);
-        self.post.present(&mut f.encoder, &window.texture);
+        if let Some(window) = &window {
+            self.post.present(&mut f.encoder, &window.texture);
+        }
         steps.done("recording");
         self.finish(frame, window, steps);
     }
 
     /// Hand the frame to the GPU, and show it.
-    fn finish(&mut self, mut frame: Frame, window: wgpu::SurfaceTexture, steps: &mut Steps) {
+    fn finish(
+        &mut self,
+        mut frame: Frame,
+        window: Option<wgpu::SurfaceTexture>,
+        steps: &mut Steps,
+    ) {
         if let Some(t) = &mut frame.times {
             t.resolve(&mut frame.encoder);
         }
@@ -471,7 +500,15 @@ impl Renderer {
         steps.done("submitting");
         // (Run by tools/picture.sh, this waits for the GPU and copies the
         // picture; on a screen it doesn't.)
-        self.queue.present(window);
+        match window {
+            Some(window) => self.queue.present(window),
+            // Nothing else keeps frames from piling up.
+            None => {
+                if let Err(err) = self.device.poll(wgpu::PollType::wait_indefinitely()) {
+                    log::error!("waiting for the GPU: {err}");
+                }
+            }
+        }
         if let Some(t) = &mut frame.times {
             t.update(&self.device);
         }

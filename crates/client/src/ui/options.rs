@@ -4,6 +4,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::graphics::{CLOUDS, DISTANCE, Graphics, LINES, SHADOWS};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Options {
@@ -15,10 +17,11 @@ pub struct Options {
     pub invert_y: bool,
     /// How much is in view up and down, in degrees.
     pub fov: u16,
-    /// What's far off a little soft.
-    pub far_blur: bool,
-    /// Less to draw, for phones and slow graphics cards.
-    pub light: bool,
+    #[serde(flatten)]
+    pub graphics: Graphics,
+    /// "Light graphics" as it was kept up to 0.2.6: all of `Graphics::LIGHT`.
+    #[serde(skip_serializing)]
+    light: bool,
     pub fullscreen: bool,
     pub vsync: bool,
     /// Most frames a second; 0 for no limit.
@@ -33,7 +36,7 @@ impl Default for Options {
             mouse: 100,
             invert_y: false,
             fov: 70,
-            far_blur: true,
+            graphics: Graphics::FULL,
             light: false,
             fullscreen: false,
             vsync: true,
@@ -43,6 +46,8 @@ impl Default for Options {
 }
 
 const FILE: &str = "options.json";
+/// Metres a unit.
+const METRES: f64 = 0.035;
 /// The limits to pick from.
 const FPS: [u16; 7] = [30, 60, 90, 120, 144, 240, 0];
 
@@ -54,40 +59,49 @@ pub enum Item {
     Mouse,
     InvertY,
     Fov,
+    /// All of the graphics as one.
+    Preset,
+    Lines,
+    Distance,
+    Clouds,
+    Shadows,
+    Corners,
+    Detail,
     FarBlur,
-    Light,
     Fullscreen,
     Vsync,
     Fps,
 }
 
-/// The settings there are here, in order.
-pub const ITEMS: &[Item] = if cfg!(target_arch = "wasm32") {
+/// The settings on the first page, in order.
+pub const ITEMS: &[Item] = &[
+    Item::Volume,
+    Item::Weather,
+    Item::Mouse,
+    Item::InvertY,
+    Item::Fov,
+    Item::Fullscreen,
+];
+
+/// Those on the graphics page.
+pub const GRAPHICS: &[Item] = if cfg!(target_arch = "wasm32") {
     // (A browser sees to the rest itself.)
-    &[
-        Item::Volume,
-        Item::Weather,
-        Item::Mouse,
-        Item::InvertY,
-        Item::Fov,
-        Item::FarBlur,
-        Item::Light,
-        Item::Fullscreen,
-    ]
+    ALL_GRAPHICS.split_at(8).0
 } else {
-    &[
-        Item::Volume,
-        Item::Weather,
-        Item::Mouse,
-        Item::InvertY,
-        Item::Fov,
-        Item::FarBlur,
-        Item::Light,
-        Item::Fullscreen,
-        Item::Vsync,
-        Item::Fps,
-    ]
+    ALL_GRAPHICS
 };
+const ALL_GRAPHICS: &[Item] = &[
+    Item::Preset,
+    Item::Lines,
+    Item::Distance,
+    Item::Clouds,
+    Item::Shadows,
+    Item::Corners,
+    Item::Detail,
+    Item::FarBlur,
+    Item::Vsync,
+    Item::Fps,
+];
 
 impl Item {
     pub fn label(self) -> &'static str {
@@ -97,8 +111,14 @@ impl Item {
             Item::Mouse => "Mouse speed",
             Item::InvertY => "Invert mouse up/down",
             Item::Fov => "Field of view",
+            Item::Preset => "Graphics",
+            Item::Lines => "Resolution",
+            Item::Distance => "Detail distance",
+            Item::Clouds => "Clouds",
+            Item::Shadows => "Shadows",
+            Item::Corners => "Darker corners",
+            Item::Detail => "Fine detail",
             Item::FarBlur => "Soft distance",
-            Item::Light => "Light graphics",
             Item::Fullscreen => "Fullscreen (F11)",
             Item::Vsync => "Wait for display (vsync)",
             Item::Fps => "Frame rate limit",
@@ -112,7 +132,18 @@ impl Item {
             Item::Volume | Item::Weather => Some((0, 100, 5)),
             Item::Mouse => Some((20, 300, 10)),
             Item::Fov => Some((50, 110, 5)),
-            Item::Fps => Some((0, FPS.len() as u16 - 1, 1)),
+            Item::Distance => Some((DISTANCE.0, DISTANCE.1, 1)),
+            Item::Clouds => Some((0, CLOUDS.len() as u16 - 1, 1)),
+            Item::Shadows => Some((0, SHADOWS.len() as u16 - 1, 1)),
+            _ => self.list().map(|l| (0, l.len() as u16 - 1, 1)),
+        }
+    }
+
+    /// For one that's any of a list: that. 0 is for no limit.
+    fn list(self) -> Option<&'static [u16]> {
+        match self {
+            Item::Lines => Some(&LINES),
+            Item::Fps => Some(&FPS),
             _ => None,
         }
     }
@@ -139,15 +170,39 @@ impl Options {
 
     /// Within what the sliders reach, whatever the file says.
     fn sane(mut self) -> Self {
-        for item in [Item::Volume, Item::Weather, Item::Mouse, Item::Fov] {
+        if std::mem::take(&mut self.light) {
+            self.graphics = Graphics::LIGHT;
+        }
+        for &item in ITEMS.iter().chain(ALL_GRAPHICS) {
             if let (Some((lo, hi, _)), Some(v)) = (item.range(), self.number(item)) {
-                *v = (*v).clamp(lo, hi);
+                *v = match item.list() {
+                    Some(list) if list.contains(v) => *v,
+                    Some(_) => 0,
+                    None => (*v).clamp(lo, hi),
+                };
             }
         }
-        if !FPS.contains(&self.fps) {
-            self.fps = 0;
-        }
         self
+    }
+
+    /// Put `items`, a page of them, back to what they are at first.
+    pub fn reset(&mut self, items: &[Item]) {
+        let first = Self::default();
+        *self = if items == GRAPHICS {
+            Self {
+                graphics: first.graphics,
+                vsync: first.vsync,
+                fps: first.fps,
+                ..*self
+            }
+        } else {
+            Self {
+                graphics: self.graphics,
+                vsync: self.vsync,
+                fps: self.fps,
+                ..first
+            }
+        };
     }
 
     fn number(&mut self, item: Item) -> Option<&mut u16> {
@@ -156,6 +211,11 @@ impl Options {
             Item::Weather => Some(&mut self.weather),
             Item::Mouse => Some(&mut self.mouse),
             Item::Fov => Some(&mut self.fov),
+            Item::Lines => Some(&mut self.graphics.lines),
+            Item::Distance => Some(&mut self.graphics.distance),
+            Item::Clouds => Some(&mut self.graphics.clouds),
+            Item::Shadows => Some(&mut self.graphics.shadows),
+            Item::Fps => Some(&mut self.fps),
             _ => None,
         }
     }
@@ -163,8 +223,9 @@ impl Options {
     fn switch(&mut self, item: Item) -> Option<&mut bool> {
         match item {
             Item::InvertY => Some(&mut self.invert_y),
-            Item::FarBlur => Some(&mut self.far_blur),
-            Item::Light => Some(&mut self.light),
+            Item::Corners => Some(&mut self.graphics.corners),
+            Item::Detail => Some(&mut self.graphics.detail),
+            Item::FarBlur => Some(&mut self.graphics.far_blur),
             Item::Fullscreen => Some(&mut self.fullscreen),
             Item::Vsync => Some(&mut self.vsync),
             _ => None,
@@ -173,10 +234,9 @@ impl Options {
 
     /// What it's set to, as shown.
     pub fn shown(mut self, item: Item) -> String {
-        match (item, self.fps) {
-            (Item::Fps, 0) => return "none".into(),
-            (Item::Fps, n) => return n.to_string(),
-            _ => {}
+        if item == Item::Preset {
+            let name = self.graphics.preset().map(|i| Graphics::PRESETS[i].0);
+            return name.unwrap_or("custom").into();
         }
         if let Some(on) = self.switch(item) {
             return if *on { "on" } else { "off" }.into();
@@ -184,6 +244,16 @@ impl Options {
         let n = self.number(item).map_or(0, |n| *n);
         match item {
             Item::Fov => format!("{n} deg"),
+            Item::Fps if n == 0 => "none".into(),
+            Item::Fps => n.to_string(),
+            Item::Lines if n == 0 => "full".into(),
+            Item::Lines => format!("{n} lines"),
+            Item::Distance => {
+                let units = crate::lod::fade_for(n as i32).1;
+                format!("{:.0} m", units * METRES)
+            }
+            Item::Clouds => CLOUDS[n as usize].into(),
+            Item::Shadows => SHADOWS[n as usize].into(),
             _ => format!("{n}%"),
         }
     }
@@ -191,9 +261,10 @@ impl Options {
     /// How far along its slider it is (0 to 1), if it has one.
     pub fn along(mut self, item: Item) -> Option<f32> {
         let (lo, hi, _) = item.range()?;
-        let at = match item {
-            Item::Fps => FPS.iter().position(|&f| f == self.fps)? as u16,
-            _ => *self.number(item)?,
+        let n = *self.number(item)?;
+        let at = match item.list() {
+            Some(list) => list.iter().position(|&v| v == n)? as u16,
+            None => n,
         };
         Some((at - lo) as f32 / (hi - lo) as f32)
     }
@@ -205,19 +276,24 @@ impl Options {
         };
         let steps = ((hi - lo) / step) as f32;
         let to = lo + (along.clamp(0.0, 1.0) * steps).round() as u16 * step;
-        match item {
-            Item::Fps => self.fps = FPS[to as usize],
-            _ => {
-                if let Some(n) = self.number(item) {
-                    *n = to;
-                }
-            }
+        if let Some(n) = self.number(item) {
+            *n = item.list().map_or(to, |list| list[to as usize]);
         }
     }
 
     /// A step up or down; a switch goes over.
     pub fn step(&mut self, item: Item, up: bool) {
-        if let Some(on) = self.switch(item) {
+        if item == Item::Preset {
+            // (From one's own, to the least or the most.)
+            let n = Graphics::PRESETS.len();
+            let to = match (self.graphics.preset(), up) {
+                (Some(i), true) => (i + 1) % n,
+                (Some(i), false) => (i + n - 1) % n,
+                (None, true) => 0,
+                (None, false) => n - 1,
+            };
+            self.graphics = Graphics::PRESETS[to].1;
+        } else if let Some(on) = self.switch(item) {
             *on = !*on;
         } else if let (Some((lo, hi, step)), Some(at)) = (item.range(), self.along(item)) {
             let by = step as f32 / (hi - lo) as f32;
@@ -232,7 +308,7 @@ mod tests {
 
     #[test]
     fn sliders_reach_both_ends_and_switches_go_over() {
-        for &item in ITEMS {
+        for &item in ITEMS.iter().chain(ALL_GRAPHICS) {
             let mut o = Options::default();
             if o.along(item).is_none() {
                 let was = o.shown(item);
@@ -262,9 +338,54 @@ mod tests {
     }
 
     #[test]
+    fn a_preset_sets_the_rest_until_one_is_changed() {
+        let mut o = Options::default();
+        let shown = |o: &Options| o.shown(Item::Preset);
+        assert_eq!(shown(&o), "full");
+        o.step(Item::Preset, true);
+        assert_eq!((shown(&o).as_str(), o.graphics), ("light", Graphics::LIGHT));
+        o.step(Item::Corners, true);
+        assert_eq!(shown(&o), "custom");
+        o.step(Item::Preset, true);
+        assert_eq!(shown(&o), "light");
+    }
+
+    #[test]
+    fn each_pages_defaults_leave_the_other_alone() {
+        let mut o = Options::default();
+        o.step(Item::Preset, true);
+        o.step(Item::Volume, false);
+        let both = o;
+        o.reset(ITEMS);
+        assert_eq!((o.graphics, o.volume), (Graphics::LIGHT, 100));
+        o = both;
+        o.reset(GRAPHICS);
+        assert_eq!((o.graphics, o.volume), (Graphics::FULL, 95));
+    }
+
+    #[test]
+    fn light_graphics_from_before_there_was_more_to_set_stay_light() {
+        let was = r#"{"volume":40,"far_blur":true,"light":true,"fps":60}"#;
+        let o = serde_json::from_str::<Options>(was).unwrap().sane();
+        assert_eq!((o.graphics, o.volume, o.fps), (Graphics::LIGHT, 40, 60));
+        // And what's changed after isn't undone by it.
+        let mut o = o;
+        o.step(Item::Preset, false);
+        let kept = serde_json::to_string(&o).unwrap();
+        let back = serde_json::from_str::<Options>(&kept).unwrap().sane();
+        assert_eq!((back, back.graphics), (o, Graphics::FULL));
+        let was = r#"{"far_blur":false,"light":false}"#;
+        let o = serde_json::from_str::<Options>(was).unwrap().sane();
+        assert_eq!((o.graphics.far_blur, o.graphics.lines), (false, 0));
+    }
+
+    #[test]
     fn nonsense_in_the_file_is_put_right() {
         let o: Options = serde_json::from_str("{\"fov\": 900, \"fps\": 7, \"mouse\": 0}").unwrap();
         let o = o.sane();
         assert_eq!((o.fov, o.fps, o.mouse, o.volume), (110, 0, 20, 100));
+        let o: Options =
+            serde_json::from_str(r#"{"lines": 1, "distance": 99, "clouds": 9}"#).unwrap();
+        assert_eq!(o.sane().graphics, Graphics::FULL);
     }
 }

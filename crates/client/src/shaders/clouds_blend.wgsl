@@ -1,5 +1,5 @@
-// The clouds over the scene, after clouds.wgsl has found them at half its
-// size: smoothed (`fs_soft`), the sun's rays drawn out from the gaps
+// The clouds over the scene, after clouds.wgsl has found them at a part of
+// its size: smoothed (`fs_soft`), the sun's rays drawn out from the gaps
 // (`fs_gaps`, `fs_rays`), and all of it laid over the scene (`fs_blend`),
 // and once more over water (`fs_over_water`). (Its parts: shaders.rs.)
 
@@ -107,9 +107,9 @@ fn fs_over_water(in: Screen) -> @location(0) vec4<f32> {
 fn laid_over(in: Screen) -> vec4<f32> {
     let clip = vec2(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0);
     let scene = scene_far(clip, textureLoad(depth_tex, vec2<i32>(in.at.xy), 0));
-    // Between the four half-size pixels round this one, those that see as
+    // Between the four of their pixels round this one, those that see as
     // far (half a pixel over: see `fs_soft`).
-    let p = in.at.xy * 0.5 - 1.0;
+    let p = in.at.xy / layers.map.z - 1.0;
     let c = vec2<i32>(floor(p));
     let f = p - floor(p);
     let last = vec2<i32>(textureDimensions(cloud_tex)) - 1;

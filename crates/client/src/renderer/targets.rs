@@ -1,4 +1,6 @@
-//! What's drawn into, all as big as the window: made anew when that changes.
+//! What's drawn into, made anew when the window's size or how finely to draw
+//! changes: the scene's as big as `Graphics::scene_size` says, what's shown
+//! as the window.
 
 use super::layouts::Layouts;
 use crate::post::SCENE;
@@ -28,10 +30,14 @@ pub(super) struct Targets {
     pub(super) scene: wgpu::Texture,
     pub(super) scene_view: wgpu::TextureView,
     /// A copy of the scene as it was before the water, or the glass, for
-    /// them to bend. In the end, the scene as it's shown (`post`), menus
-    /// and all.
-    pub(super) copy: wgpu::Texture,
-    pub(super) copy_view: wgpu::TextureView,
+    /// them to bend.
+    copy: wgpu::Texture,
+    /// The scene as it's shown (`post`), menus and all, and a depth for
+    /// their bricks. By then the copy and the scene's depth have been of
+    /// use, so it's those if they're big enough.
+    pub(super) shown: wgpu::Texture,
+    pub(super) shown_view: wgpu::TextureView,
+    pub(super) shown_depth: wgpu::TextureView,
     /// The opaque depth and that copy.
     pub(super) water_bind: wgpu::BindGroup,
     /// How far (units along the view ray) the nearest water surface is at
@@ -51,15 +57,17 @@ impl Targets {
     pub(super) fn new(
         device: &wgpu::Device,
         layouts: &Layouts,
-        (width, height): (u32, u32),
+        drawn: (u32, u32),
+        window: (u32, u32),
     ) -> Self {
         use wgpu::TextureUsages as Use;
-        let size = wgpu::Extent3d {
+        let extent = |(width, height)| wgpu::Extent3d {
             width,
             height,
             depth_or_array_layers: 1,
         };
-        let texture = |label, format, usage| {
+        let size = extent(drawn);
+        let sized = |label, size, format, usage| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
                 size,
@@ -72,6 +80,7 @@ impl Targets {
                 texture_binding_view_dimension: None,
             })
         };
+        let texture = |label, format, usage| sized(label, size, format, usage);
         let view = |t: wgpu::Texture| t.create_view(&Default::default());
         let copied = Use::COPY_SRC | Use::COPY_DST;
         let depth = |label| view(texture(label, DEPTH_FORMAT, copied));
@@ -95,6 +104,14 @@ impl Targets {
         let water_depth = depth("water depth");
         let glass_depth = depth("glass depth");
         let depth = depth("depth");
+        let (shown, shown_depth) = if window == drawn {
+            (copy.clone(), depth.clone())
+        } else {
+            let size = extent(window);
+            let depth = sized("shown depth", size, DEPTH_FORMAT, Use::empty());
+            (sized("shown", size, SCENE, Use::empty()), view(depth))
+        };
+        let shown_view = shown.create_view(&Default::default());
         let water_near = view(texture("water near", NEAR_FORMAT, Use::empty()));
         let ao = view(texture("ao", AO_FORMAT, Use::empty()));
         let glow = view(texture("glow mask", GLOW_FORMAT, Use::empty()));
@@ -115,7 +132,9 @@ impl Targets {
             scene,
             scene_view,
             copy,
-            copy_view,
+            shown,
+            shown_view,
+            shown_depth,
             water_near,
             ao,
             glow,

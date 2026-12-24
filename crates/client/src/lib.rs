@@ -15,6 +15,7 @@ mod far_lights;
 mod flocks;
 mod gi;
 mod gpu_times;
+mod graphics;
 mod input;
 mod jobs;
 mod keep;

@@ -108,21 +108,19 @@ impl App {
         at * r.size() / glam::UVec2::new(size.width.max(1), size.height.max(1)).as_vec2()
     }
 
-    /// Draw as many pixels as there are, or in a browser, which stretches
-    /// them, fewer: for light graphics, and so that what's to be tapped is
-    /// big enough on a small screen.
+    /// Draw as many pixels as there are, or on a small touch screen in a
+    /// browser, which stretches them, fewer: so that what's to be tapped is
+    /// big enough, and fewer still if the world's to be drawn in few.
     pub(super) fn fit(&mut self) {
         let (Some(r), Some(w)) = (&mut self.renderer, &self.window) else {
             return;
         };
         let mut size = window_size(w);
         let short = size.width.min(size.height);
-        let most = match (self.touch.on, self.menu.options.light) {
-            _ if cfg!(not(target_arch = "wasm32")) => u32::MAX,
-            (true, true) => 640,
-            (true, false) => 900,
-            (false, true) => 720,
-            (false, false) => u32::MAX,
+        let most = match self.menu.options.graphics.lines {
+            _ if cfg!(not(target_arch = "wasm32")) || !self.touch.on => u32::MAX,
+            1..=720 => 640,
+            _ => 900,
         };
         // (The hotbar has to fit, too.)
         let least = if self.touch.on { 600 } else { 0 };
@@ -418,6 +416,16 @@ impl ApplicationHandler<UserEvent> for App {
             attrs.with_append(true)
         };
 
+        #[cfg(not(target_arch = "wasm32"))]
+        let attrs = match self.dev.hidden {
+            Some((w, h)) => attrs
+                .with_visible(false)
+                .with_decorations(false)
+                .with_inner_size(winit::dpi::PhysicalSize::new(w, h)),
+            None => attrs,
+        };
+        let hidden = self.dev.hidden.is_some();
+
         let window = Arc::new(
             event_loop
                 .create_window(attrs)
@@ -432,7 +440,7 @@ impl ApplicationHandler<UserEvent> for App {
         #[cfg(target_arch = "wasm32")]
         crate::web::page::doing("Starting…");
         let init = async move {
-            let renderer = match Renderer::new(window, display, hdr).await {
+            let renderer = match Renderer::new(window, display, hdr, hidden).await {
                 Ok(r) => r,
                 #[cfg(target_arch = "wasm32")]
                 Err(err) => {

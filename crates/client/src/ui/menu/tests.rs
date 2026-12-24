@@ -30,8 +30,15 @@ fn menus_go_where_their_buttons_say() {
     assert!(!hdr(&m));
     m.hdr = Some("HDR: off");
     assert_eq!(click_on(&mut m, "Settings"), None);
+    assert_eq!(click_on(&mut m, "Graphics"), None);
     assert_eq!(click_on(&mut m, "HDR"), Some(Action::Hdr));
     assert!(hdr(&m));
+    m.key(&Key::Named(NamedKey::Enter), None);
+    assert_eq!(m.options.graphics, crate::graphics::Graphics::LIGHT);
+    assert_eq!(click_on(&mut m, "Defaults"), None);
+    assert_eq!(m.options, Options::default());
+    assert_eq!(click_on(&mut m, "Back"), None);
+    m.draw(size, false);
     // A slider goes with the mouse while it's held.
     let (r, _) = *m.hits.iter().find(|(_, h)| *h == Hit::Setting(0)).unwrap();
     m.cursor = Some(r.centre());
@@ -193,6 +200,7 @@ fn screens_fit_the_window() {
         Screen::Worlds,
         Screen::Servers { public: true },
         Screen::Settings(Box::new(Screen::Main)),
+        Screen::Graphics(Box::new(Screen::Main)),
         Screen::account(),
     ] {
         m.show(screen.clone());
@@ -227,6 +235,7 @@ fn menus_go_on_a_phone_held_either_way() {
             Screen::Servers { public: true },
             Screen::account(),
             Screen::Settings(Box::new(Screen::Main)),
+            Screen::Graphics(Box::new(Screen::Main)),
             Screen::Rejoin("This server is full".into()),
         ] {
             let mut m = Menu::new();

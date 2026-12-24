@@ -990,10 +990,13 @@ struct Found {
 fn fs_main(in: CloudOut) -> Found {
     // The furthest of the pixels this one is for: where any see sky, it's
     // the sky's cloud that's missed.
-    let px = vec2<i32>(in.pos.xy) * 2;
+    // (Its corners, that is, which with two across are all there are.)
+    let part = i32(layers.map.z);
+    let px = vec2<i32>(in.pos.xy) * part;
+    let o = part - 1;
     let last = vec2<i32>(textureDimensions(depth_tex)) - 1;
-    let d = min(min(textureLoad(depth_tex, min(px, last), 0), textureLoad(depth_tex, min(px + vec2(1, 0), last), 0)),
-        min(textureLoad(depth_tex, min(px + vec2(0, 1), last), 0), textureLoad(depth_tex, min(px + 1, last), 0)));
+    let d = min(min(textureLoad(depth_tex, min(px, last), 0), textureLoad(depth_tex, min(px + vec2(o, 0), last), 0)),
+        min(textureLoad(depth_tex, min(px + vec2(0, o), last), 0), textureLoad(depth_tex, min(px + o, last), 0)));
     let far = g.inv_view_proj * vec4(in.clip, 1.0, 1.0);
     let dir = normalize(far.xyz / far.w);
     let scene = scene_far(in.clip, d);
@@ -1005,31 +1008,37 @@ fn fs_main(in: CloudOut) -> Found {
 
     let light = light_along(dir);
     let up = dir.y > 0.0;
+    // Without clouds there's still what the weather and volcanoes do, which
+    // one has to see coming.
+    let cloudy = layers.map.w < 0.5;
     // Nearest first: the caps are under the heaps, the sheets over them.
     var out = curtains(dir, scene, jitter, light);
-    if layers.glide.w > 0.0 {
+    if cloudy && layers.glide.w > 0.0 {
         let low = rags(dir, scene, jitter, light);
         if g.cloud_cam.y < CLOUD_BASE {
             out = over(low, out);
         }
     }
-    if g.realm.x > 0.0 {
+    if cloudy && g.realm.x > 0.0 {
         out = over(out, drifts(dir, scene, jitter, light));
     }
-    var low = over(plumes(dir, scene, jitter, light), caps(dir, scene, jitter, light));
+    var low = plumes(dir, scene, jitter, light);
+    if cloudy {
+        low = over(low, caps(dir, scene, jitter, light));
+    }
     if layers.air.w > 0.0 {
         low = over(funnels(dir, scene, jitter, light), low);
     }
     if g.cloud_cam.y < CLOUD_BASE {
         out = over(out, low);
     }
-    if !up {
+    if cloudy && !up {
         out = over(out, over(cirrus(dir, scene, light), over(puffs(dir, scene, light), veil(dir, scene, light))));
     }
-    if out.trans > 0.01 {
+    if cloudy && out.trans > 0.01 {
         out = over(out, heaps(dir, scene, jitter, light));
     }
-    if up && out.trans > 0.01 {
+    if cloudy && up && out.trans > 0.01 {
         out = over(out, over(veil(dir, scene, light), over(puffs(dir, scene, light), cirrus(dir, scene, light))));
     }
     if g.cloud_cam.y >= CLOUD_BASE {

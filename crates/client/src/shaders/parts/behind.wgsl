@@ -57,7 +57,7 @@ fn mirrored(to_eye: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
 // longer and longer steps, then narrowed down. (All pixels step alike:
 // starting each somewhere else speckles the edges of what's reflected.)
 const SSR_STEPS = 28;
-// For light graphics.
+// Without fine detail.
 const FEW_SSR_STEPS = 12;
 
 fn reflected_scene(rel: vec3<f32>, d: vec3<f32>) -> vec4<f32> {

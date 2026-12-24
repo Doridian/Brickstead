@@ -17,7 +17,7 @@ use crate::net::online::{self, Online, SignIn};
 use crate::net::profile;
 use crate::net::servers::{self as known, Saved};
 use crate::ui::inventory::Rect;
-use crate::ui::options::{ITEMS, Options};
+use crate::ui::options::{GRAPHICS, ITEMS, Item, Options};
 use crate::worlds::{self, WorldInfo, Worlds};
 use servers::Row;
 
@@ -81,6 +81,8 @@ pub enum Screen {
     SignIn,
     /// What players set to their liking; then back to where it was opened.
     Settings(Box<Screen>),
+    /// How much to draw; then back to the settings.
+    Graphics(Box<Screen>),
     Pause,
     /// The server went: it's being joined again. And what was wrong with the
     /// last try, if anything's known.
@@ -103,7 +105,7 @@ impl Screen {
 enum Hit {
     Button(Button),
     Row(usize),
-    /// A setting, by where it is in `ITEMS`.
+    /// A setting, by where it is in `Menu::items`.
     Setting(usize),
     Field(usize),
 }
@@ -135,6 +137,7 @@ enum Button {
     SignOut,
     OpenPage,
     Settings,
+    Graphics,
     Defaults,
     OpenLan,
     Fullscreen,
@@ -170,6 +173,7 @@ impl Button {
             Button::SignOut => "Sign out",
             Button::OpenPage => "Open the page",
             Button::Settings => "Settings",
+            Button::Graphics => "Graphics",
             Button::Defaults => "Defaults",
             // (`Menu::lan` says if it is.)
             Button::OpenLan => "Open to LAN",
@@ -419,11 +423,19 @@ impl Menu {
         }
     }
 
+    /// The settings on this page.
+    fn items(&self) -> &'static [Item] {
+        match self.screen {
+            Some(Screen::Graphics(_)) => GRAPHICS,
+            _ => ITEMS,
+        }
+    }
+
     /// Whether the mouse is on a slider, which goes by where it's pressed.
     pub fn on_slider(&self) -> bool {
         let on = |c| self.hits.iter().find(|(r, _)| r.contains(c));
         match self.cursor.and_then(on) {
-            Some((_, Hit::Setting(k))) => self.options.along(ITEMS[*k]).is_some(),
+            Some((_, Hit::Setting(k))) => self.options.along(self.items()[*k]).is_some(),
             _ => false,
         }
     }
@@ -477,11 +489,12 @@ impl Menu {
             }
             Hit::Setting(k) => {
                 self.field = k;
-                if self.options.along(ITEMS[k]).is_some() {
+                if self.options.along(self.items()[k]).is_some() {
                     self.sliding = Some(k);
                     self.slide();
                 } else {
-                    self.options.step(ITEMS[k], true);
+                    let item = self.items()[k];
+                    self.options.step(item, true);
                     self.options.save();
                 }
                 None
@@ -497,7 +510,8 @@ impl Menu {
         };
         let row = self.hits.iter().find(|(_, h)| *h == Hit::Setting(k));
         if let Some((r, _)) = row {
-            self.options.slide(ITEMS[k], (c.x - r.min.x) / r.size.x);
+            let item = self.items()[k];
+            self.options.slide(item, (c.x - r.min.x) / r.size.x);
         }
     }
 
@@ -585,8 +599,9 @@ impl Menu {
                 self.options.fullscreen = !self.options.fullscreen;
             }
             Button::Settings => self.show(Screen::Settings(Box::new(screen))),
+            Button::Graphics => self.show(Screen::Graphics(Box::new(screen))),
             Button::Defaults => {
-                self.options = Options::default();
+                self.options.reset(self.items());
                 self.options.save();
             }
             Button::Play => return self.selected().map(Action::Play),
@@ -753,7 +768,9 @@ impl Menu {
             Screen::Main => {}
             Screen::Pause => return Some(Action::Resume),
             Screen::Rejoin(_) => return Some(Action::Leave),
-            Screen::Message(_, then) | Screen::Settings(then) => self.show(*then.clone()),
+            Screen::Message(_, then) | Screen::Settings(then) | Screen::Graphics(then) => {
+                self.show(*then.clone())
+            }
             Screen::Worlds => self.show(Screen::Main),
             Screen::Servers { .. } => {
                 self.online.stop_looking();
@@ -787,8 +804,9 @@ impl Menu {
                     Screen::SignIn => Button::OpenPage,
                     Screen::Delete { .. } => Button::Delete,
                     Screen::Worlds => Button::Play,
-                    Screen::Settings(_) => {
-                        self.options.step(ITEMS[self.field], true);
+                    Screen::Settings(_) | Screen::Graphics(_) => {
+                        let item = self.items()[self.field];
+                        self.options.step(item, true);
                         self.options.save();
                         return None;
                     }
@@ -804,14 +822,15 @@ impl Menu {
                 | NamedKey::ArrowLeft
                 | NamedKey::ArrowRight
                 | NamedKey::Tab),
-            ) if matches!(self.screen, Some(Screen::Settings(_))) => {
-                let n = ITEMS.len();
+            ) if matches!(self.screen, Some(Screen::Settings(_) | Screen::Graphics(_))) => {
+                let n = self.items().len();
                 match k {
                     NamedKey::ArrowUp => self.field = (self.field + n - 1) % n,
                     NamedKey::ArrowDown | NamedKey::Tab => self.field = (self.field + 1) % n,
                     _ => {
                         let up = *k == NamedKey::ArrowRight;
-                        self.options.step(ITEMS[self.field], up);
+                        let item = self.items()[self.field];
+                        self.options.step(item, up);
                         self.options.save();
                     }
                 }

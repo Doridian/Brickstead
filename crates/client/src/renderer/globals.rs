@@ -13,7 +13,7 @@ use crate::tools::light::Shines;
 
 /// Studs shrink into the surface between these camera distances (units).
 const STUD_FADE: [f32; 2] = [1200.0, 1800.0];
-/// The same with light graphics.
+/// The same without fine detail.
 const LIGHT_STUD_FADE: [f32; 2] = [600.0, 1000.0];
 
 /// Fog density per unit: about 50% at the 5-section full-detail radius.
@@ -170,11 +170,14 @@ pub(super) const WAVE_PERIOD: f64 = 6400.0;
 impl Renderer {
     /// Between which distances (units) studs shrink away.
     pub(super) fn stud_fade(&self) -> [f32; 2] {
-        if self.light {
-            LIGHT_STUD_FADE
-        } else {
+        let fade = if self.graphics.detail {
             STUD_FADE
-        }
+        } else {
+            LIGHT_STUD_FADE
+        };
+        // (Gone by where far terrain, which has none, takes over.)
+        let by = (crate::lod::fade().0 as f32 / fade[1]).min(1.0);
+        fade.map(|v| v * by)
     }
 
     /// This frame's, for `camera`, whose view is `view_proj` (of what's
@@ -218,10 +221,15 @@ impl Renderer {
             shadow_proj: shadow_proj.to_cols_array_2d(),
             sun: [sun.x, sun.y, sun.z, sky.ambient],
             sky: [colour.x, colour.y, colour.z, fog_density],
-            stud_fade: [stud_fade[0], stud_fade[1], 0.0, self.light as u8 as f32],
+            stud_fade: [
+                stud_fade[0],
+                stud_fade[1],
+                0.0,
+                !self.graphics.detail as u8 as f32,
+            ],
             screen: [
-                self.config.width as f32,
-                self.config.height as f32,
+                self.targets.size.width as f32,
+                self.targets.size.height as f32,
                 if self.hud.crosshair { 0.0 } else { 1.0 },
                 if self.world.ghost_fits { 0.0 } else { 1.0 },
             ],
