@@ -186,6 +186,18 @@ impl Machine {
         self.relive();
     }
 
+    /// Have its pipes and fibres carry what someone else says they do
+    /// (`lit`, by brick position as [`lit`](Self::lit) has it): to draw it
+    /// as it runs where that's worked out.
+    pub fn carry(&mut self, lit: impl Fn(I64Vec3) -> i8) {
+        for (p, net) in self.parts.iter().zip(&self.circuit.fiber) {
+            if let Some(n) = *net {
+                self.signals[n] = lit(p.pos + self.shift) as f32 / 100.0;
+            }
+        }
+        self.relive();
+    }
+
     fn relive(&mut self) {
         let closed = self.circuit.closed(&self.signals);
         let (of, nets) = power::networks(&self.parts, |i| closed.contains(&i));

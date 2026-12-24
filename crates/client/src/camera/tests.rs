@@ -136,6 +136,14 @@ fn nobody_falls_through_a_heaving_deck() {
         camera.pos
     );
     assert!((camera.yaw - 0.5).abs() < 1e-4, "{}", camera.yaw);
+    // A quarter of a second at full speed in one go, as when something
+    // holds up the game.
+    fly.aboard = t.of_construct(3, to).map(|p| (3, p, turned));
+    let was = camera.pos;
+    t.drawn_at(3, DVec3::new(309.0, -6.0, 4.0), turned);
+    fly.go_along(&mut camera, &t);
+    assert!((camera.pos - was).distance(DVec3::X * 300.0) < 1e-6);
+    camera.pos = was;
     // Not standing on it, and it comes up past them.
     fly.aboard = None;
     for up in [0.0, 5.0, 11.0, 3.0, 12.0] {

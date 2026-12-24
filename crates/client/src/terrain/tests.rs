@@ -1118,3 +1118,78 @@ impl Terrain {
         }
     }
 }
+
+/// A propeller whose motor is worked by a key turns while its fibre's lit,
+/// the way that says, and stands while it isn't: pushing a parked hovercraft
+/// along doesn't turn it. (Power comes to its motor by a wire.)
+#[test]
+fn propellers_turn_as_their_fibres_say() {
+    use superbrick_common::cable::{self, Cable, CableKind};
+    use superbrick_common::colour as c;
+    use superbrick_common::orientation::{Dir, Orientation};
+    use superbrick_common::shape::BrickKind;
+    let mut t = Terrain::new(1);
+    let reg = superbrick_common::shape::ShapeRegistry::builtin();
+    let piece = |name: &str, colour, min: [i64; 3]| {
+        let shape = reg.by_name(name).unwrap();
+        let orient = Orientation::IDENTITY;
+        let lo = reg.get(shape).unwrap().placed_bounds(orient).min;
+        Brick {
+            kind: BrickKind { shape, colour },
+            pos: I64Vec3::new(0, 40_000, 0) + I64Vec3::from_array(min) - lo.as_i64vec3(),
+            orient,
+            flags: Default::default(),
+            state: 0,
+        }
+    };
+    let exit = |b: &Brick, d: Dir| {
+        let all = cable::exits(&reg, b).unwrap().0;
+        all.into_iter().find(|e| e.1 == d).unwrap()
+    };
+    let key = piece("key_sensor", c::DARK_GREY, [0, 4, 60]);
+    let motor = piece("motor", c::DARK_GREY, [30, 4, 20]);
+    let plug = piece("wire_connector", c::DARK_GREY, [60, 4, 60]);
+    let bricks = [
+        piece("plate_8x8", c::COPPER, [0, 0, 20]),
+        piece("battery_2x2", c::BLACK, [0, 4, 30]),
+        piece("propeller", c::RED, [10, -16, 10]),
+        key,
+        motor,
+        plug,
+    ];
+    let fibre = Cable::new(
+        exit(&key, Dir::PosY),
+        exit(&motor, Dir::NegX),
+        CableKind::Fiber,
+        c::WHITE,
+    );
+    let port = cable::exits_of(&reg, &motor, CableKind::Wire).unwrap()[0];
+    let wire = Cable::new(exit(&plug, Dir::PosX), port, CableKind::Wire, c::BLACK);
+    let mut spins = Vec::new();
+    let mut on = |e: TerrainEvent| {
+        if let TerrainEvent::Construct(_, _, _, turners) = e {
+            spins.push(turners.iter().find_map(|t| t.spin));
+        }
+    };
+    let spawn = ServerMsg::ConstructSpawn {
+        id: 1,
+        bricks: bricks.iter().map(WireBrick::new).collect(),
+        centre: bricks[0].pos.to_array(),
+        cables: vec![fibre, wire],
+    };
+    t.handle(spawn, &mut on);
+    let batteries = vec![(bricks[1].pos.to_array(), 3)];
+    for level in [100, -50, 0] {
+        let lit = ServerMsg::ConstructLit {
+            id: 1,
+            pipes: vec![(fibre.a().to_array(), level)],
+            batteries: batteries.clone(),
+            looks: Vec::new(),
+        };
+        t.handle(lit, &mut on);
+    }
+    let [None, Some(ahead), Some(back), None] = spins[..] else {
+        panic!("{spins:?}");
+    };
+    assert!((back + ahead / 2.0).abs() < 1e-3, "{ahead} {back}");
+}

@@ -1,5 +1,7 @@
 //! Vehicles and who drives them.
 
+use superbrick_common::power::Key;
+
 use super::showroom::{showroom, vehicles};
 use super::*;
 
@@ -372,4 +374,124 @@ fn settled_vehicles_can_be_boarded_again() {
         a.send(ClientMsg::Leave).unwrap();
         server.tick();
     }
+}
+
+/// The showroom's vehicle `k` with what `more` adds (from the corner of its
+/// footprint), loose on a floor a long way either way with its top at
+/// `floor` + 4; and somebody by it.
+fn on_a_floor(
+    server: &mut Server,
+    floor: I64Vec3,
+    k: usize,
+    more: &[(&str, Orientation, I64Vec3)],
+) -> (ClientEnd, u32, Brick) {
+    let green = superbrick_common::colour::GREEN;
+    for x in -4..4 {
+        for z in -12..4 {
+            let at = floor + I64Vec3::new(x * 60, 0, z * 60);
+            let level = Default::default();
+            put_piece(server, "plate_6x6", green, level, at, true);
+        }
+    }
+    let reg = ShapeRegistry::builtin();
+    let corner = floor + I64Vec3::Y * 28;
+    let (_, mut bricks, cables, seat) = vehicles(&reg, corner).swap_remove(k);
+    let black = superbrick_common::colour::BLACK;
+    let more = more.iter();
+    bricks.extend(more.map(|&(name, orient, at)| piece(&reg, name, black, orient, corner + at)));
+    for b in &bricks {
+        server.world.place(&reg, *b).expect("room");
+    }
+    for c in &cables {
+        server.world.add_cable(c).expect("strung");
+    }
+    let k = server.lift_out(bricks, None);
+    let id = server.constructs[k].id;
+    let a = join(server, floor.as_dvec3() + DVec3::Y * 80.0);
+    for _ in 0..60 {
+        server.tick();
+    }
+    (a, id, seat)
+}
+
+/// Where construct `id` goes from where it is in the next `ticks`, a tick
+/// at a time, `a` driving it from `seat` and holding `key`.
+fn driven(
+    server: &mut Server,
+    a: &ClientEnd,
+    (id, seat): (u32, Brick),
+    key: superbrick_common::power::Key,
+    ticks: usize,
+) -> Vec<DVec3> {
+    let c = server.constructs.iter().find(|c| c.id == id).unwrap();
+    let body = c.body;
+    let start = server.physics.pose(body).0;
+    let seat = WireBrick::new(&seat);
+    a.send(ClientMsg::BoardConstruct { id, seat }).unwrap();
+    let input = superbrick_common::power::Input::keys(key.bit());
+    a.send(ClientMsg::Drive(input)).unwrap();
+    let mut track = Vec::new();
+    for _ in 0..ticks {
+        server.tick();
+        track.push(server.physics.pose(body).0 - start);
+    }
+    track
+}
+
+/// Vehicles go as they do by the origin wherever they are (`/tp` takes
+/// players anywhere): a buggy on a floor, and as far along each time.
+#[test]
+fn vehicles_drive_the_same_however_far_out() {
+    let drive = |far: i64| {
+        let mut server = Server::new(1, None);
+        let floor = I64Vec3::new(far, server.wg.surface_height(far, far) + 1500, far);
+        let (a, id, seat) = on_a_floor(&mut server, floor, 1, &[]);
+        driven(&mut server, &a, (id, seat), Key::W, 60)
+    };
+    let near = drive(0);
+    assert!(near[59].length() > 300.0, "it drives: {}", near[59]);
+    // 100 km and 10,000 km.
+    for far in [10_000_000, 1_000_000_000] {
+        for (a, b) in near.iter().zip(drive(far)) {
+            assert!(a.distance(b) < 1.0, "{far} out: {b}, not {a}");
+        }
+    }
+}
+
+/// A propeller standing on a buggy's roof that lifts a little of its weight
+/// doesn't take it off its wheels: it drives on.
+#[test]
+fn a_buggy_with_a_fan_on_its_roof_drives() {
+    let mut server = Server::new(1, None);
+    let floor = I64Vec3::Y * (server.wg.surface_height(0, 0) + 1500);
+    let up = Orientation::nearest(glam::DQuat::from_rotation_x(std::f64::consts::FRAC_PI_2));
+    let fan = [
+        ("motor", up, I64Vec3::new(10, 48, 100)),
+        ("propeller", up, I64Vec3::new(-10, 88, 80)),
+    ];
+    let (a, id, seat) = on_a_floor(&mut server, floor, 1, &fan);
+    let went = driven(&mut server, &a, (id, seat), Key::W, 60)[59];
+    let said = drain(&a);
+    let lifts = |m: &ServerMsg| matches!(m, ServerMsg::Chat(t) if t.starts_with("its propellers lift only"));
+    assert!(said.iter().any(lifts), "{said:?}");
+    assert!(went.length() > 300.0, "it drives: {went}");
+}
+
+/// Whoever wants to get into something that's being driven is told why not.
+#[test]
+fn only_one_drives_and_the_other_hears_why() {
+    let mut server = Server::new(1, None);
+    let floor = I64Vec3::Y * (server.wg.surface_height(0, 0) + 1500);
+    let (a, id, seat) = on_a_floor(&mut server, floor, 1, &[]);
+    driven(&mut server, &a, (id, seat), Key::S, 1);
+    let b = join(&mut server, floor.as_dvec3() + DVec3::Y * 80.0);
+    server.tick();
+    drain(&b);
+    let seat = WireBrick::new(&seat);
+    b.send(ClientMsg::BoardConstruct { id, seat }).unwrap();
+    server.tick();
+    let said = drain(&b);
+    let told = |m: &ServerMsg| matches!(m, ServerMsg::Chat(t) if t.contains("is driving it"));
+    assert!(said.iter().any(told), "{said:?}");
+    assert!(!said.iter().any(|m| matches!(m, ServerMsg::Riding(_))));
 }

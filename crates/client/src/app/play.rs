@@ -271,8 +271,12 @@ impl App {
                 self.chat
                     .push("no /tp in survival: walk, or build something that goes".into());
             }
+            _ if self.session.riding().is_some() => {
+                self.chat.push("no /tp from a seat: get out first".into());
+            }
             [x, y, z] => {
                 self.camera.pos = DVec3::new(x, y, z) * 100.0;
+                self.fly.settle();
                 self.chat.push(format!("moved to {x} {y} {z}"));
             }
             _ => self.chat.push("usage: /tp x y z (metres)".into()),

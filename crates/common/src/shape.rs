@@ -7,11 +7,12 @@
 
 use std::collections::HashMap;
 
-use glam::IVec3;
+use glam::{DVec3, IVec3};
 use thiserror::Error;
 
 use crate::lattice::{MAX_BRICK_EXTENT, UNITS_PER_BRICK, UNITS_PER_PLATE, UNITS_PER_STUD, UnitBox};
 use crate::orientation::{Dir, Orientation};
+use crate::world::Brick;
 
 /// Index into a [`ShapeRegistry`]. Only valid for the registry that issued
 /// it; anything persisted refers to shapes by name.
@@ -477,6 +478,14 @@ impl BrickShape {
     /// Whether this is something to sit in and drive from.
     pub fn is_seat(&self) -> bool {
         self.name.starts_with("seat")
+    }
+
+    /// Where whoever's in seat `b` (of this shape) sits: the middle of its
+    /// front half.
+    pub fn sitting(&self, b: &Brick) -> Option<DVec3> {
+        let base = self.placed_boxes(b.orient).next()?.to_world(b.pos);
+        let (lo, hi) = (base.min.as_dvec3(), base.max.as_dvec3());
+        self.is_seat().then(|| ((lo + hi) / 2.0).with_y(hi.y))
     }
 
     /// Whether whoever uses this gets up by it after dying.

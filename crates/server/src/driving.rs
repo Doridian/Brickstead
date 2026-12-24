@@ -166,8 +166,16 @@ impl Server {
             return;
         };
         let is_seat = self.reg.get(seat.kind.shape).is_some_and(|s| s.is_seat());
-        if c.ride.is_some()
-            || c.rotor.is_some()
+        if let Some(ride) = c.ride.as_ref().filter(|_| is_seat) {
+            // (There may be a seat free, but only one can drive.)
+            let who = (self.clients.iter())
+                .find(|o| o.id == ride.client)
+                .map_or("someone", |o| &o.name);
+            let say = format!("{who} is driving it: stand on it to come along");
+            self.clients[i].send(ServerMsg::Chat(say));
+            return;
+        }
+        if c.rotor.is_some()
             || !is_seat
             || self.distance_to(c.body, eye) > BOARD_REACH
             || c.bricks.len() > MAX_VEHICLE_BRICKS
@@ -187,20 +195,10 @@ impl Server {
     /// Client `i` drives construct `k` from its `seat`.
     pub(crate) fn drive(&mut self, i: usize, k: usize, seat: Brick) {
         let id = self.clients[i].id;
-        let Some(shape) = self.reg.get(seat.kind.shape) else {
+        let sit = (self.reg.get(seat.kind.shape)).and_then(|s| s.sitting(&seat));
+        let Some(sit) = sit else {
             return;
         };
-        // Where the driver sits: the middle of the seat's front half.
-        let base = shape
-            .placed_boxes(seat.orient)
-            .next()
-            .expect("a seat has boxes")
-            .to_world(seat.pos);
-        let sit = DVec3::new(
-            (base.min.x + base.max.x) as f64 / 2.0,
-            base.max.y as f64,
-            (base.min.z + base.max.z) as f64 / 2.0,
-        );
         let forward = seat.orient.apply(IVec3::NEG_Z).as_dvec3();
         let c = &mut self.constructs[k];
         let (lo, hi) = c

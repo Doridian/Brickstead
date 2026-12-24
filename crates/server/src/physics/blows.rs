@@ -5,7 +5,7 @@ use glam::{DVec3, Vec3};
 use rapier3d::prelude::*;
 
 use super::BodyId;
-use super::units::{from_r, gv, pose_of};
+use super::units::{Origin, gv};
 use super::yard::Yard;
 
 /// A change of course of less than this within a substep (metres a second)
@@ -22,9 +22,9 @@ pub struct Motion {
 }
 
 impl Motion {
-    pub fn of(b: &RigidBody) -> Self {
+    pub fn of(b: &RigidBody, origin: Origin) -> Self {
         Self {
-            at: from_r(b.center_of_mass()),
+            at: origin.from(b.center_of_mass()),
             speed: gv(b.linvel()),
             spin: gv(b.angvel()),
         }
@@ -66,7 +66,7 @@ impl Yard {
             .filter(|(_, b)| !b.held)
             .map(|(&id, b)| (id, &self.rapier.bodies[b.handle]))
             .filter(|(_, b)| b.is_dynamic() && !b.is_sleeping())
-            .map(|(id, b)| (id, Motion::of(b)))
+            .map(|(id, b)| (id, Motion::of(b, self.origin)))
             .collect()
     }
 
@@ -76,7 +76,7 @@ impl Yard {
         for (id, before) in before {
             let loose = &self.bodies[&id];
             let body = &self.rapier.bodies[loose.handle];
-            let after = Motion::of(body);
+            let after = Motion::of(body, self.origin);
             let turned = (after.spin - before.spin).length();
             let reach = (loose.reach / super::units::UNITS_PER_METRE) as f32;
             if (after.speed - before.speed).length() + turned * reach < GENTLE {
@@ -97,7 +97,7 @@ impl Yard {
         let world = &self.rapier;
         let handle = self.bodies[&id].handle;
         let body = &world.bodies[handle];
-        let (centre, rot) = pose_of(body);
+        let (centre, rot) = self.origin.pose_of(body);
         let mut blow = Blow {
             body: id,
             force: 0.0,
@@ -121,7 +121,7 @@ impl Yard {
                     // From the body, into what it hit.
                     let out = gv(m.data.normal) * if first { 1.0 } else { -1.0 };
                     for p in m.points.iter().filter(|p| p.data.impulse > 0.0) {
-                        let at = from_r(pose.transform_point(p.local_p1));
+                        let at = self.origin.from(pose.transform_point(p.local_p1));
                         let change = after.speed_at(at) - before.speed_at(at);
                         blow.force = blow.force.max(change.length());
                         blow.points.push(rot.inverse() * (at - centre));

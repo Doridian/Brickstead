@@ -601,7 +601,7 @@ impl Terrain {
         // Those a change is held back for first, then the nearest.
         let turn = |p: &SectionPos| {
             let held = self.holds.iter().any(|h| h.waiting.contains(p));
-            (!held, (p.0 - cam_section).length_squared())
+            (!held, (p.0 - cam_section).as_i64vec3().length_squared())
         };
         if ready.len() > room {
             ready.select_nth_unstable_by_key(room, turn);

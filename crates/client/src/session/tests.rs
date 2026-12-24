@@ -89,3 +89,69 @@ fn where_we_are_is_not_said_before_the_server_has_put_us_there() {
         assert!(!matches!(msg, ClientMsg::Position(_)), "{msg:?}");
     }
 }
+
+/// Whoever drives is drawn in the seat of what they drive, not where they
+/// last said they were, some way behind it; and where they say once they've
+/// got out.
+#[test]
+fn drivers_are_drawn_in_their_seats() {
+    use superbrick_common::protocol::{PlayerState, WireBrick};
+    use superbrick_common::shape::BrickKind;
+    let (end, server) = superbrick_common::protocol::in_process();
+    let mut session = Session::blank(Some(end));
+    let terrain = Terrain::new(1);
+    let shape = terrain.registry().by_name("seat_2x2").unwrap();
+    session.terrain = Some(terrain);
+    let seat = |x: i64| {
+        let brick = superbrick_common::world::Brick {
+            kind: BrickKind {
+                shape,
+                colour: superbrick_common::colour::RED,
+            },
+            pos: glam::I64Vec3::new(x, 40_000, 0),
+            orient: Default::default(),
+            flags: Default::default(),
+            state: 0,
+        };
+        ServerMsg::ConstructSpawn {
+            id: x as u32,
+            bricks: vec![WireBrick::new(&brick)],
+            centre: brick.pos.to_array(),
+            cables: Vec::new(),
+        }
+    };
+    // Two of them, 300 apart, and somebody getting into the second.
+    server.send(seat(100)).unwrap();
+    server.send(seat(400)).unwrap();
+    let mut who = PlayerState {
+        id: 7,
+        pos: DVec3::new(405.0, 40_034.0, 5.0),
+        yaw: 0.0,
+        pitch: 0.0,
+        holding: Holding::Nothing,
+        posture: Posture::Standing,
+        seated: true,
+    };
+    let hear = |session: &mut Session, who: PlayerState, by: f64| {
+        server.send(ServerMsg::Players(vec![who])).unwrap();
+        let as_we_are = (Holding::Nothing, Posture::Standing);
+        session
+            .go_on(who.pos, (0.0, 0.0), as_we_are, |_| {})
+            .unwrap();
+        let rot = glam::DQuat::IDENTITY;
+        let drawn = [(100, DVec3::ZERO, rot), (400, DVec3::X * by, rot)];
+        session.constructs_drawn(drawn.into_iter());
+        session.players().next().unwrap().1.eye
+    };
+    let at = hear(&mut session, who, 0.0);
+    for by in [-120.0, -260.0, -300.0, 900.0] {
+        let now = hear(&mut session, who, by);
+        assert!(now.distance(at + DVec3::X * by) < 1e-6, "{by}: {now}");
+    }
+    who.seated = false;
+    who.pos.x = 1500.0;
+    hear(&mut session, who, 900.0);
+    std::thread::sleep(Duration::from_millis(60));
+    let out = hear(&mut session, who, 1800.0);
+    assert!((1306.0..1500.0).contains(&out.x), "{out}");
+}

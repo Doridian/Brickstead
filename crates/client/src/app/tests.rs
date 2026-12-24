@@ -238,3 +238,33 @@ fn what_could_not_be_built_is_not_undone() {
     app.edit(EditOp::Place(WireBrick::new(&brick("brick_1x1"))));
     assert_eq!(app.history.undo(), None);
 }
+
+/// In a seat they don't stand on what it's on any more, and there's no going
+/// elsewhere from it.
+#[test]
+fn whoever_sits_does_not_stand_too_nor_go_elsewhere() {
+    let mut app = app();
+    let ride = superbrick_common::protocol::Ride {
+        id: 1,
+        seat: [0.0; 3],
+        forward: [0.0, 0.0, -1.0],
+    };
+    let a = enter(&mut app, Mode::Survival, Bag::default(), None);
+    a.send(ServerMsg::Riding(Some(ride))).unwrap();
+    app.frame();
+    assert!(app.session.riding().is_some());
+    app.fly.aboard = Some((1, SPAWN, glam::DQuat::IDENTITY));
+    app.frame();
+    assert_eq!(app.fly.aboard, None);
+
+    let b = enter(&mut app, Mode::Creative, Bag::default(), None);
+    let at = app.camera.pos;
+    b.send(ServerMsg::Riding(Some(ride))).unwrap();
+    app.frame();
+    app.say("/tp 1 2 3".into());
+    assert_eq!(app.camera.pos, at);
+    b.send(ServerMsg::Riding(None)).unwrap();
+    app.frame();
+    app.say("/tp 1 2 3".into());
+    assert_eq!(app.camera.pos, DVec3::new(100.0, 200.0, 300.0));
+}

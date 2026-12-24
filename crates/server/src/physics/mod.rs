@@ -51,7 +51,7 @@ use drive::Driver;
 pub use drive::{Drive, PropDrive, THRUST, WheelDrive};
 use rooms::Rooms;
 pub use solid::{soft, world_boxes};
-use units::{pose_of, to_r};
+use units::Origin;
 pub use yard::Tie;
 use yard::{Around, Loose, PUSH_SPEED, Yard, bounds_of};
 
@@ -105,6 +105,10 @@ const WORTH_SHARING: usize = 400;
 const LET_GO: u32 = 300;
 /// How often it's looked whether a yard's bodies have parted (ticks).
 const PART: u32 = 30;
+/// How far (units) what's in a yard goes from the yard's middle before that
+/// goes after it: still near enough for Rapier's numbers to be fine to a
+/// few thousandths of a unit.
+const ASTRAY: f64 = 30_000.0;
 
 impl Physics {
     pub fn new(tick_hz: u32) -> Self {
@@ -154,10 +158,11 @@ impl Physics {
         self.yard_mut(id).body_mut(id)
     }
 
-    /// A new yard with nothing in it.
-    fn new_yard(&mut self) -> u32 {
+    /// A new yard round `at` with nothing in it.
+    fn new_yard(&mut self, at: DVec3) -> u32 {
         self.last += 1;
-        self.yards.insert(self.last, Yard::new(self.dt));
+        let yard = Yard::new(self.dt, Origin::by(at));
+        self.yards.insert(self.last, yard);
         self.last
     }
 
@@ -176,7 +181,7 @@ impl Physics {
         let moving: Vec<DVec3> = (self.yards.values())
             .filter(|y| y.is_awake(&self.around))
             .flat_map(|y| y.bodies.values().filter(|b| !b.held).map(move |b| (y, b)))
-            .map(|(y, b)| units::from_r(y.rapier.bodies[b.handle].center_of_mass()))
+            .map(|(y, b)| y.origin.from(y.rapier.bodies[b.handle].center_of_mass()))
             .collect();
         let far = (waves::SIDE as i64 * waves::CELL / 2 + WAVES_BEYOND) as f64;
         let near = |at: DVec3| {
@@ -217,10 +222,17 @@ impl Physics {
         spin: DVec3,
         push: DVec3,
     ) -> BodyId {
-        let k = self.new_yard();
+        let k = self.new_yard(centre.as_dvec3());
         let id = BodyId(k);
         let yard = self.yards.get_mut(&k).expect("just made");
-        let loose = bodies::make(&mut yard.rapier, reg, bricks, centre, spin, push);
+        let loose = bodies::make(
+            (&mut yard.rapier, yard.origin),
+            reg,
+            bricks,
+            centre,
+            spin,
+            push,
+        );
         yard.bodies.insert(id, loose);
         self.of.insert(id, k);
         id
@@ -229,9 +241,15 @@ impl Physics {
     /// Put a body at `at` (where its centre is, in units) turned by `rot`,
     /// asleep: a construct coming back from a save.
     pub fn place_asleep(&mut self, h: BodyId, at: DVec3, rot: DQuat) {
-        let b = self.body_mut(h);
+        let y = self.yard_mut(h);
+        if y.bodies.len() == 1 && !y.has_ground() {
+            // (It may be far from where it was built.)
+            y.origin = Origin::by(at);
+        }
+        let to = y.origin.to(at);
+        let b = y.body_mut(h);
         let q = rot.as_quat();
-        b.set_translation(to_r(at), false);
+        b.set_translation(to, false);
         b.set_rotation(
             rapier3d::math::Rotation::from_xyzw(q.x, q.y, q.z, q.w),
             false,
@@ -243,7 +261,7 @@ impl Physics {
         y.rapier
             .bodies
             .propagate_modified_body_positions_to_colliders(&mut y.rapier.colliders);
-        let bounds = bounds_of(&y.rapier, y.bodies[&h].handle);
+        let bounds = bounds_of(&y.rapier, y.origin, y.bodies[&h].handle);
         self.loose_mut(h).bounds = bounds;
     }
 
@@ -251,8 +269,9 @@ impl Physics {
     /// `at` turned by `rot`, going on as it did by `motion`.
     pub fn go_on(&mut self, h: BodyId, at: DVec3, rot: DQuat, motion: Motion) {
         self.place_asleep(h, at, rot);
+        let origin = self.yard(h).origin;
         let b = self.body_mut(h);
-        let speed = motion.speed_at(units::from_r(b.center_of_mass()));
+        let speed = motion.speed_at(origin.from(b.center_of_mass()));
         b.set_linvel(units::rv(speed), true);
         b.set_angvel(units::rv(motion.spin), true);
         // (Setting a speed it has already doesn't.)
@@ -261,7 +280,7 @@ impl Physics {
 
     /// How body `h` moves.
     pub fn motion_of(&self, h: BodyId) -> Motion {
-        Motion::of(self.body(h))
+        Motion::of(self.body(h), self.yard(h).origin)
     }
 
     /// How heavy body `h` is (kg, as weights here go).
@@ -275,7 +294,9 @@ impl Physics {
         let far = (near / units::UNITS_PER_METRE) as f32;
         y.body(h).colliders().iter().any(|&c| {
             let c = &y.rapier.colliders[c];
-            c.shape().distance_to_point(c.position(), to_r(p), true) < far
+            c.shape()
+                .distance_to_point(c.position(), y.origin.to(p), true)
+                < far
         })
     }
 
@@ -292,9 +313,10 @@ impl Physics {
     /// turned by `rot`, over the next step.
     pub fn move_to(&mut self, h: BodyId, at: DVec3, rot: DQuat) {
         let q = rot.as_quat();
+        let to = self.yard(h).origin.to(at);
         let b = self.body_mut(h);
         b.set_next_kinematic_position(rapier3d::math::Pose::from_parts(
-            to_r(at),
+            to,
             rapier3d::math::Rotation::from_xyzw(q.x, q.y, q.z, q.w),
         ));
         b.wake_up(true);
@@ -363,7 +385,7 @@ impl Physics {
     pub fn set_course(&mut self, h: BodyId, v: DVec3) {
         let b = self.body_mut(h);
         let up = b.linvel().y;
-        let mut v = to_r(v);
+        let mut v = units::to_r(v);
         v.y = up;
         b.set_linvel(v, true);
     }
@@ -390,7 +412,7 @@ impl Physics {
     /// The body's pose: where `centre` has moved to, in units, and its
     /// rotation.
     pub fn pose(&self, h: BodyId) -> (DVec3, DQuat) {
-        pose_of(self.body(h))
+        self.yard(h).origin.pose_of(self.body(h))
     }
 
     /// The message telling clients where construct `id` is now.
@@ -466,13 +488,14 @@ impl Physics {
         for y in self.yards.values() {
             for (&id, b) in &y.bodies {
                 let body = &y.rapier.bodies[b.handle];
-                if b.room.is_none() || !body.is_sleeping() && !rooms::fits(b, body, tick) {
+                if b.room.is_none() || !body.is_sleeping() && !rooms::fits(b, body, y.origin, tick)
+                {
                     moved.push(id);
                 }
             }
         }
         for id in moved {
-            let room = rooms::room_for(self.loose(id), self.body(id));
+            let room = rooms::room_for(self.loose(id), self.body(id), self.yard(id).origin);
             let soon = rooms::soon(room, self.body(id));
             self.coming.extend(self.covered(soon));
             let was = self.loose_mut(id).room.replace(room);
@@ -485,6 +508,12 @@ impl Physics {
             if (self.ticks + k).is_multiple_of(PART) {
                 self.part(k);
             }
+        }
+        let astray: Vec<(u32, DVec3)> = (self.yards.iter())
+            .filter_map(|(&k, y)| Some((k, y.first_at().filter(|&at| y.origin.far(at) > ASTRAY)?)))
+            .collect();
+        for (k, at) in astray {
+            self.move_house(k, at);
         }
         let awake: Set<u32> = (self.yards.iter())
             .filter(|(_, y)| y.is_awake(&self.around))
@@ -533,7 +562,8 @@ impl Physics {
 
     fn move_to_yard(&mut self, from: &mut Yard, id: BodyId, to: u32) {
         let body = from.take_out(id);
-        self.yards.get_mut(&to).expect("a yard").put_in(id, body);
+        let yard = self.yards.get_mut(&to).expect("a yard");
+        yard.put_in(id, body, from.origin);
         self.of.insert(id, to);
     }
 
@@ -548,8 +578,8 @@ impl Physics {
         // The biggest stays.
         groups.sort_by_key(|g| std::cmp::Reverse(g.len()));
         for group in groups.into_iter().skip(1) {
+            let to = self.new_yard(self.pose(group[0]).0);
             let mut from = self.yards.remove(&k).expect("a yard");
-            let to = self.new_yard();
             for id in group {
                 self.move_to_yard(&mut from, id, to);
             }
@@ -557,17 +587,27 @@ impl Physics {
         }
     }
 
-    /// Let go of the ground round yard `k`, all asleep: its bodies go to a
-    /// new one just as they are. (Taking the ground from under them would
-    /// wake them.)
-    fn clear(&mut self, k: u32) {
+    /// Put all that's in yard `k`, just as it is, into a new one with its
+    /// middle by `at`. Returns that.
+    fn move_house(&mut self, k: u32, at: DVec3) -> u32 {
+        let ids = self.yards[&k].ids(|_| true);
+        let to = self.new_yard(at);
         let mut from = self.yards.remove(&k).expect("a yard");
-        let to = self.new_yard();
-        for id in from.ids(|_| true) {
+        for id in ids {
             self.move_to_yard(&mut from, id, to);
-            self.loose_mut(id).cover = None;
         }
-        self.yards.get_mut(&to).expect("just made").idle = LET_GO;
+        self.yards.get_mut(&to).expect("just made").disturbed = from.disturbed;
+        to
+    }
+
+    /// Let go of the ground round yard `k`, all asleep: its bodies go to a
+    /// new one. (Taking the ground from under them would wake them.)
+    fn clear(&mut self, k: u32) {
+        let at = self.yards[&k].first_at().unwrap_or_default();
+        let k = self.move_house(k, at);
+        let y = self.yards.get_mut(&k).expect("just made");
+        y.bodies.values_mut().for_each(|b| b.cover = None);
+        y.idle = LET_GO;
     }
 
     /// The sections of the world the ground round bodies is made of.

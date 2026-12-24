@@ -8,17 +8,17 @@ use superbrick_common::world::Brick;
 use super::cells::Part;
 use super::drive::{WHEEL, WHEEL_GIVE};
 use super::solid::{boxes, merged, soft, world_boxes};
-use super::units::{UNITS_PER_METRE, extents, from_r, rv, to_r};
+use super::units::{Origin, UNITS_PER_METRE, extents, rv, to_r};
 use super::yard::{Loose, bounds_of};
 
 /// How dense a propeller is, taken as a disc: it's mostly air.
 pub const BLADES: f32 = 0.1;
 
-/// Put a body for `bricks` into `rapier`, whose pose is measured around
+/// Put a body for `bricks` into `rapier`, its middle at `origin`, whose pose is measured around
 /// `centre`, set spinning at `spin` (rad/s, world axes) and moving at `push`
 /// (units per second).
 pub fn make(
-    rapier: &mut PhysicsWorld,
+    (rapier, origin): (&mut PhysicsWorld, Origin),
     reg: &ShapeRegistry,
     bricks: &[Brick],
     centre: I64Vec3,
@@ -27,7 +27,7 @@ pub fn make(
 ) -> Loose {
     let s = spin.as_vec3();
     let body = RigidBodyBuilder::dynamic()
-        .translation(to_r(centre.as_dvec3()))
+        .translation(origin.to(centre.as_dvec3()))
         .angvel(rapier3d::math::Vector::new(s.x, s.y, s.z))
         .linvel(to_r(push))
         .angular_damping(0.8)
@@ -88,8 +88,8 @@ pub fn make(
     for c in colliders {
         rapier.insert_collider(c, Some(handle));
     }
-    let bounds = bounds_of(rapier, handle);
-    let middle = from_r(rapier.bodies[handle].center_of_mass());
+    let bounds = bounds_of(rapier, origin, handle);
+    let middle = origin.from(rapier.bodies[handle].center_of_mass());
     let (lo, hi) = (bounds.min.as_dvec3(), bounds.max.as_dvec3());
     let reach = (hi - middle).max(middle - lo).length();
     Loose {

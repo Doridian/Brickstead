@@ -5,7 +5,7 @@ use rapier3d::prelude::*;
 use superbrick_common::water::Fluid;
 use superbrick_worldgen::swell::Sea;
 
-use super::units::{UNITS_PER_METRE, gv, pose_of, rv, to_r};
+use super::units::{UNITS_PER_METRE, gv, rv, to_r};
 use super::yard::{Around, Yard};
 use super::{BodyId, GRAVITY};
 
@@ -126,11 +126,15 @@ impl Drive {
         }
     }
 
-    /// Whether its propellers hold it up: any standing up that push.
-    pub fn flies(&self) -> bool {
-        self.propellers
-            .iter()
-            .any(|p| p.push > 0.0 && p.axis.y.abs() > 0.7)
+    /// Whether its propellers hold it up, weighing `weight` (newtons): any
+    /// standing up that push, or if it has wheels, only as hard as that (it
+    /// stands on those otherwise, whatever turns on its roof).
+    pub fn flies(&self, weight: f32) -> bool {
+        let lift: f32 = (self.propellers.iter())
+            .filter(|p| p.axis.y.abs() > 0.7)
+            .map(|p| p.push)
+            .sum();
+        lift > 0.0 && (self.wheels.is_empty() || lift >= weight)
     }
 }
 
@@ -152,7 +156,7 @@ impl Yard {
     /// it can at most; those standing up share holding up its weight.
     fn propel(&mut self, h: RigidBodyHandle, d: &Driver) {
         let b = &mut self.rapier.bodies[h];
-        let (_, rot) = pose_of(b);
+        let (_, rot) = self.origin.pose_of(b);
         let mass = b.mass();
         let weight = mass * GRAVITY;
         let props: Vec<(rapier3d::math::Vector, rapier3d::math::Vector, f32, f32)> = d
@@ -200,18 +204,24 @@ impl Yard {
             return;
         };
         self.propel(h, &d);
-        if !d.drive.flies() && !d.drive.wheels.is_empty() {
+        let flying = d.drive.flies(self.rapier.bodies[h].mass() * GRAVITY);
+        if !flying && !d.drive.wheels.is_empty() {
             d.sticks = self.roll(h, &d);
         } else {
-            self.hover(id, h, &d, around);
+            self.hover(id, h, &d, (flying, around));
         }
         self.bodies.get_mut(&id).expect("just seen").driver = Some(d);
     }
 
-    /// A body that hovers or flies.
-    fn hover(&mut self, id: BodyId, h: RigidBodyHandle, d: &Driver, around: &Around) {
-        let flying = d.drive.flies();
-        let (pos, rot) = pose_of(&self.rapier.bodies[h]);
+    /// A body that hovers, or is `flying`.
+    fn hover(
+        &mut self,
+        id: BodyId,
+        h: RigidBodyHandle,
+        d: &Driver,
+        (flying, around): (bool, &Around),
+    ) {
+        let (pos, rot) = self.origin.pose_of(&self.rapier.bodies[h]);
         if !flying {
             let sea = (self.bodies[&id].felt).map_or(Sea::new(0.0), |f| f.sea);
             let b = &self.rapier.bodies[h];
@@ -230,7 +240,7 @@ impl Yard {
             for &c in corners {
                 let p = pos + rot * c;
                 let ray = Ray::new(
-                    to_r(p + DVec3::Y * start),
+                    self.origin.to(p + DVec3::Y * start),
                     rapier3d::math::Vector::new(0.0, -1.0, 0.0),
                 );
                 let reach = ((d.drive.reach + start) / UNITS_PER_METRE) as f32;
@@ -291,7 +301,7 @@ impl Yard {
     /// A wheel no motor turns rolls freely. Nothing keeps the body upright
     /// but its wheels. Returns where each wheel sticks now.
     fn roll(&mut self, h: RigidBodyHandle, d: &Driver) -> Vec<Option<Vec3>> {
-        let (pos, rot) = pose_of(&self.rapier.bodies[h]);
+        let (pos, rot) = self.origin.pose_of(&self.rapier.bodies[h]);
         let b = &self.rapier.bodies[h];
         let mass = b.mass();
         let wheels = &d.drive.wheels;
@@ -332,7 +342,7 @@ impl Yard {
                 .flat_map(|&f| ACROSS.map(|s| (f, s)))
                 .filter_map(|(f, s)| {
                     let q = p + ahead * (f * r) + across * s + up * start;
-                    let ray = Ray::new(to_r(q), rv(-up.as_vec3()));
+                    let ray = Ray::new(self.origin.to(q), rv(-up.as_vec3()));
                     let rim = r * (1.0 - (1.0 - f * f).sqrt());
                     self.rapier
                         .cast_ray(
@@ -349,7 +359,7 @@ impl Yard {
             };
             let squeeze = ((reach - gap) / UNITS_PER_METRE).max(0.0) as f32;
             let into = ((r - gap) / UNITS_PER_METRE).max(0.0) as f32;
-            let at = to_r(p);
+            let at = self.origin.to(p);
             let rise = b.velocity_at_point(at).dot(rv(up.as_vec3()));
             let mut load = stiffness * squeeze - damping * rise;
             if into > 0.0 {

@@ -18,7 +18,7 @@ pub struct Turner {
     /// A wheel's radius: on a moving construct it rolls as it goes.
     pub wheel: Option<f64>,
     /// A propeller's speed on a construct (rad/s, about `axis`): it turns
-    /// while the construct moves.
+    /// while the construct moves. None if it stands.
     pub spin: Option<f32>,
     /// On a construct: the turning train it's in (its first part's
     /// brick), and how fast it turns about `axis` per turn of that.

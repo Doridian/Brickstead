@@ -9,7 +9,7 @@ use superbrick_common::lattice::WorldBox;
 use superbrick_common::quick::Map;
 
 use super::BodyId;
-use super::units::{from_r, gv};
+use super::units::{Origin, from_r, gv};
 use super::yard::Loose;
 
 /// The room a body has all round at the least (units), and for how long at
@@ -24,12 +24,12 @@ const FURTHEST: f64 = 3000.0;
 const PARTED: i64 = 40;
 
 /// Where `b` may get to in `secs`, going and turning as it is.
-fn after(b: &Loose, body: &RigidBody, secs: f64) -> WorldBox {
+fn after(b: &Loose, body: &RigidBody, origin: Origin, secs: f64) -> WorldBox {
     let go = (from_r(body.linvel()) * secs).clamp(DVec3::splat(-FURTHEST), DVec3::splat(FURTHEST));
     let turn = gv(body.angvel()).length() as f64 * secs * b.reach;
     let (lo, hi) = (b.bounds.min.as_dvec3(), b.bounds.max.as_dvec3());
     // However it turns, no further than it reaches.
-    let middle = from_r(body.center_of_mass());
+    let middle = origin.from(body.center_of_mass());
     let lo = (lo - turn).max(middle - b.reach).min(lo) + go.min(DVec3::ZERO);
     let hi = (hi + turn).min(middle + b.reach).max(hi) + go.max(DVec3::ZERO);
     WorldBox {
@@ -40,11 +40,11 @@ fn after(b: &Loose, body: &RigidBody, secs: f64) -> WorldBox {
 
 /// Whether `b` still has room for the next tick, `secs` long. (Twice as far
 /// as it goes: it may be getting faster.)
-pub fn fits(b: &Loose, body: &RigidBody, secs: f64) -> bool {
+pub fn fits(b: &Loose, body: &RigidBody, origin: Origin, secs: f64) -> bool {
     let Some(room) = b.room else {
         return false;
     };
-    let need = after(b, body, 2.0 * secs);
+    let need = after(b, body, origin, 2.0 * secs);
     let need = WorldBox {
         min: need.min - 5,
         max: need.max + 5,
@@ -61,8 +61,8 @@ pub fn at_rest(bounds: WorldBox) -> WorldBox {
 }
 
 /// Room for `b`, as it moves.
-pub fn room_for(b: &Loose, body: &RigidBody) -> WorldBox {
-    at_rest(after(b, body, FOR))
+pub fn room_for(b: &Loose, body: &RigidBody, origin: Origin) -> WorldBox {
+    at_rest(after(b, body, origin, FOR))
 }
 
 /// How far ahead (seconds) the world is made for what moves, and how far all

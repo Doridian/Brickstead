@@ -12,8 +12,10 @@ pub(super) struct Loose {
     pub levels: Map<I64Vec3, u8>,
     /// How its logic parts look (those not here: at rest).
     pub looks: Map<I64Vec3, u32>,
-    /// Its belts' ends: pulleys they join turn together.
-    pub belts: Vec<(I64Vec3, I64Vec3)>,
+    /// The cables between its bricks.
+    pub cables: Vec<Cable>,
+    /// Where someone in each of its seats sits, as it was built.
+    pub seats: Vec<DVec3>,
     /// What it's tied up with.
     pub ropes: Vec<Mooring>,
     pub centre: glam::DVec3,
@@ -49,10 +51,9 @@ impl Terrain {
                 lit: Map::default(),
                 levels: Map::default(),
                 looks: Map::default(),
-                belts: cables
-                    .iter()
-                    .filter(|c| c.kind() == superbrick_common::cable::CableKind::Belt)
-                    .map(|c| (c.a(), c.b()))
+                cables,
+                seats: (all.iter())
+                    .filter_map(|b| reg.get(b.kind.shape)?.sitting(b))
                     .collect(),
                 ropes: Vec::new(),
                 centre,
@@ -146,8 +147,6 @@ impl Terrain {
             .iter()
             .map(|&pos| (pos, crate::mesh::mesh_section_with(reg, &drawn, pos, true)))
             .collect();
-        // Its propellers, and how fast its motors would turn them
-        // (as the server reckons a vehicle's).
         let all: Vec<_> = sections
             .iter()
             .filter_map(|&pos| c.world.section(pos).map(|s| (pos, s)))
@@ -161,7 +160,19 @@ impl Terrain {
                 })
             })
             .collect();
-        let props = superbrick_common::kinetic::propellers(reg, &all);
+        // Its propellers, and how fast its motors turn them by what's lit,
+        // worked out as the server does. (Nothing lit on its fibres, one
+        // that's wired stands. A battery that looks empty may not quite be.)
+        let fills = (c.levels.iter())
+            .map(|(&p, &l)| (p, (l as f32 / full as f32).max(0.01)))
+            .collect();
+        let mut machine = superbrick_common::machine::Machine::new(reg, &all, &c.cables, &fills);
+        machine.carry(|p| c.lit.get(&p).copied().unwrap_or(0));
+        let props = superbrick_common::kinetic::propellers_of(&machine.turning());
+        let belts: Vec<_> = (c.cables.iter())
+            .filter(|c| c.kind() == superbrick_common::cable::CableKind::Belt)
+            .map(|c| (c.a(), c.b()))
+            .collect();
         // Which train each turning part turns in, and how fast against
         // its first part: gears and axles turn with the wheels they're
         // geared to.
@@ -171,7 +182,7 @@ impl Terrain {
             .collect();
         let only: Vec<_> = parts.iter().map(|p| p.1).collect();
         let trains: Map<I64Vec3, (I64Vec3, f32)> =
-            superbrick_common::kinetic::train_ratios(&only, &c.belts)
+            superbrick_common::kinetic::train_ratios(&only, &belts)
                 .into_iter()
                 .zip(&parts)
                 .map(|((root, ratio), (at, _))| (*at, (parts[root].0, ratio)))
@@ -189,8 +200,16 @@ impl Terrain {
                         let d = p.centre - t.pivot;
                         d.cross(t.axis).length() < 0.5 && d.length() <= 20.0
                     })
-                    .filter(|p| p.speed != 0.0)
-                    .map(|p| p.speed);
+                    // (Those that hold it up go on turning whatever's asked of
+                    // them: only their blades' pitch changes.)
+                    .map(|p| {
+                        if p.axis.y.abs() > 0.7 {
+                            p.full
+                        } else {
+                            p.speed
+                        }
+                    })
+                    .filter(|&w| w != 0.0);
                 t
             })
             .collect();
@@ -250,6 +269,20 @@ impl Terrain {
         if let Some(c) = self.constructs.get_mut(&id) {
             (c.offset, c.rot) = (offset, rot);
         }
+    }
+
+    /// The seat nearest `at`, within `far` (units), of the constructs `free`
+    /// says: its construct, and where in that one sits, as it was built.
+    pub fn seat_by(&self, at: DVec3, far: f64, free: impl Fn(u32) -> bool) -> Option<(u32, DVec3)> {
+        (self.constructs.iter())
+            .filter(|(id, c)| !c.seats.is_empty() && free(**id))
+            .flat_map(|(&id, c)| c.seats.iter().map(move |&seat| (id, seat)))
+            .filter_map(|(id, seat)| {
+                let d = self.on_construct(id, seat)?.0.distance(at);
+                (d < far).then_some((d, id, seat))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, id, seat)| (id, seat))
     }
 
     /// Where a point of construct `id` is now, given as it was built, and

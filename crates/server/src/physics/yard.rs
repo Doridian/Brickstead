@@ -23,7 +23,7 @@ use super::drive::Driver;
 use super::ground::{self, Blocks, Ground, Missing, Solid, Wet};
 use super::pools::Pools;
 use super::solid::face;
-use super::units::{UNITS_PER_METRE, extents, from_r, gv, pose_of, rv, to_r};
+use super::units::{Origin, UNITS_PER_METRE, extents, gv, rv};
 use super::{BodyId, GRAVITY, SUBSTEPS};
 
 /// How hard a player can push a construct at most (newtons, as weights
@@ -188,6 +188,8 @@ pub struct Loose {
 
 pub struct Yard {
     pub rapier: PhysicsWorld,
+    /// Where that is.
+    pub origin: Origin,
     pub bodies: BTreeMap<BodyId, Loose>,
     /// The ground's colliders, a block at a time.
     solids: Map<IVec3, (Arc<Vec<Solid>>, Vec<ColliderHandle>)>,
@@ -215,12 +217,13 @@ pub struct Yard {
 pub type Stirred = Vec<((i64, i64), f64)>;
 
 impl Yard {
-    pub fn new(dt: f32) -> Self {
+    pub fn new(dt: f32, origin: Origin) -> Self {
         let mut rapier = PhysicsWorld::new();
         rapier.gravity = rapier3d::math::Vector::new(0.0, -GRAVITY, 0.0);
         rapier.integration_parameters.dt = dt;
         Self {
             rapier,
+            origin,
             bodies: BTreeMap::new(),
             solids: Map::default(),
             pools: Pools::default(),
@@ -242,6 +245,12 @@ impl Yard {
 
     pub fn body_mut(&mut self, id: BodyId) -> &mut RigidBody {
         &mut self.rapier.bodies[self.bodies[&id].handle]
+    }
+
+    /// Where the first of its bodies is.
+    pub fn first_at(&self) -> Option<DVec3> {
+        let b = self.bodies.values().next()?;
+        Some(self.origin.pose_of(&self.rapier.bodies[b.handle]).0)
     }
 
     /// How long it takes to step, very roughly in half microseconds, for
@@ -270,7 +279,7 @@ impl Yard {
     }
 
     fn feel(&self, b: &Loose, around: &Around) -> Felt {
-        let (at, _) = pose_of(&self.rapier.bodies[b.handle]);
+        let (at, _) = self.origin.pose_of(&self.rapier.bodies[b.handle]);
         Felt {
             sea: around.sea_at(at.x, at.z),
             current: around.current_at(&self.pools, at),
@@ -292,12 +301,28 @@ impl Yard {
         (loose, body, colliders)
     }
 
-    /// Put in a body taken out of another, just as it was.
+    /// Put in a body taken out of another with its middle at `origin`, just
+    /// as it was.
     pub fn put_in(
         &mut self,
         id: BodyId,
-        (mut loose, body, colliders): (Loose, RigidBody, Vec<Collider>),
+        (mut loose, mut body, colliders): (Loose, RigidBody, Vec<Collider>),
+        origin: Origin,
     ) {
+        let shift = origin.shift(self.origin);
+        if shift != DVec3::ZERO {
+            // (Where it's going to, if it's moved by hand.)
+            let mut next = *body.next_position();
+            next.translation = self.origin.to(origin.from(next.translation));
+            let at = self.origin.to(origin.from(body.translation()));
+            body.set_translation(at, false);
+            if body.is_kinematic() {
+                body.set_next_kinematic_position(next);
+            }
+            let by = (shift / UNITS_PER_METRE).as_vec3();
+            let sticks = loose.driver.iter_mut().flat_map(|d| &mut d.sticks);
+            sticks.flatten().for_each(|s| *s += by);
+        }
         loose.handle = self.rapier.insert_body(body);
         for c in colliders {
             self.rapier.insert_collider(c, Some(loose.handle));
@@ -374,7 +399,7 @@ impl Yard {
                 }
                 let (half, mid) = extents(b.0);
                 let mut collider = ColliderBuilder::cuboid(half.x, half.y, half.z)
-                    .translation(to_r(mid))
+                    .translation(self.origin.to(mid))
                     .friction(1.0);
                 if b.1 != 0 {
                     collider = collider
@@ -462,7 +487,7 @@ impl Yard {
         }
         for b in self.bodies.values_mut() {
             b.shoves.clear();
-            b.bounds = bounds_of(&self.rapier, b.handle);
+            b.bounds = bounds_of(&self.rapier, self.origin, b.handle);
         }
         self.stir(around, dt * SUBSTEPS as f64)
     }
@@ -481,20 +506,20 @@ impl Yard {
             if loose.ties.is_empty() || b.is_sleeping() {
                 continue;
             }
-            let (_, rot): (DVec3, DQuat) = pose_of(b);
+            let (middle, rot): (DVec3, DQuat) = self.origin.pose_of(b);
             for t in &loose.ties {
-                let at = from_r(b.translation()) + rot * t.at;
+                let at = middle + rot * t.at;
                 let line = t.to - at;
                 let over = line.length() - t.length;
                 if over <= 0.0 {
                     continue;
                 }
                 let way = line.normalize().as_vec3();
-                let out = -gv(b.velocity_at_point(to_r(at))).dot(way);
+                let out = -gv(b.velocity_at_point(self.origin.to(at))).dot(way);
                 let pull = ROPE_STIFF * ROPE_STIFF * (over / UNITS_PER_METRE) as f32
                     + 2.0 * ROPE_DAMPING * ROPE_STIFF * out;
                 let pull = pull.max(0.0) * b.mass();
-                b.add_force_at_point(rv(way * pull), to_r(at), false);
+                b.add_force_at_point(rv(way * pull), self.origin.to(at), false);
             }
         }
     }
@@ -506,7 +531,7 @@ impl Yard {
         for loose in self.bodies.values() {
             for &(at, dir, speed) in &loose.shoves {
                 let b = &mut self.rapier.bodies[loose.handle];
-                let point = to_r(at);
+                let point = self.origin.to(at);
                 let dir: Vec3 = dir.as_vec3();
                 let v = gv(b.velocity_at_point(point)).dot(dir);
                 let want = speed / UNITS_PER_METRE as f32;
@@ -547,13 +572,13 @@ impl PhysicsHooks for Seams {
 }
 
 /// The bounds of body `h`'s colliders (units).
-pub fn bounds_of(rapier: &PhysicsWorld, h: RigidBodyHandle) -> WorldBox {
+pub fn bounds_of(rapier: &PhysicsWorld, origin: Origin, h: RigidBodyHandle) -> WorldBox {
     let mut min = DVec3::INFINITY;
     let mut max = DVec3::NEG_INFINITY;
     for &c in rapier.bodies[h].colliders() {
         let aabb = rapier.colliders[c].compute_aabb();
-        min = min.min(from_r(aabb.mins));
-        max = max.max(from_r(aabb.maxs));
+        min = min.min(origin.from(aabb.mins));
+        max = max.max(origin.from(aabb.maxs));
     }
     WorldBox {
         min: min.floor().as_i64vec3(),

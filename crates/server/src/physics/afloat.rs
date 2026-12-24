@@ -10,7 +10,7 @@ use superbrick_worldgen::waves;
 use super::GRAVITY;
 use super::cells::{Cells, Steps};
 use super::pools::{Look, Pools, find};
-use super::units::{STUD, UNITS_PER_METRE, from_r, gv, pose_of, to_r};
+use super::units::{STUD, UNITS_PER_METRE, from_r, gv, to_r};
 use super::yard::{Around, Felt, Loose, Stirred, Yard, nearest};
 
 /// How much of a brick floats under water at rest: water pushes up this
@@ -169,7 +169,7 @@ impl Yard {
     /// it is under water, and towards the water's current; `left` more
     /// substeps come after this one in the tick.
     pub fn float(&mut self, around: &Around, left: usize) {
-        let (pools, rapier) = (&self.pools, &mut self.rapier);
+        let (pools, rapier, origin) = (&self.pools, &mut self.rapier, self.origin);
         let dt = rapier.integration_parameters.dt as f64;
         for loose in self.bodies.values_mut() {
             loose.afloat = false;
@@ -191,11 +191,11 @@ impl Yard {
             if quick || !loose.soaked {
                 // (Or as it is half way through what's left of the tick.)
                 let ahead = if quick { 0.0 } else { left as f64 / 2.0 };
-                let pose = pose_of(b);
+                let pose = origin.pose_of(b);
                 loose.soak(pools, around, &felt, pose, self.now + ahead * dt);
                 loose.soaked = !quick;
             }
-            let (centre, rot) = pose_of(b);
+            let (centre, rot) = origin.pose_of(b);
             let density_ratio = 1.0 / FLOAT_DEPTH;
             // Each cell of it, about a stud across, held up by as much
             // of it as is under water there: so a hull is pushed up
@@ -221,7 +221,7 @@ impl Yard {
                 }
                 let share = ((wet_hi - wet_lo) / (hi - lo).max(1e-6)) as f32;
                 let pushed = loose.parts[of].mass * share * density_ratio;
-                let point = to_r(DVec3::new(mid.x, (wet_lo + wet_hi) / 2.0, mid.z));
+                let point = origin.to(DVec3::new(mid.x, (wet_lo + wet_hi) / 2.0, mid.z));
                 // Dragged towards the water's own speed.
                 let v = b.velocity_at_point(point) - cell.flow;
                 let lift = rapier3d::math::Vector::new(0.0, pushed * GRAVITY, 0.0);
@@ -252,7 +252,7 @@ impl Yard {
             let Some(felt) = loose.felt.filter(|_| b.is_dynamic() && !b.is_sleeping()) else {
                 continue;
             };
-            let (centre, rot) = pose_of(b);
+            let (centre, rot) = self.origin.pose_of(b);
             let Some(patch) = around.patch_at(centre.x, centre.z) else {
                 continue;
             };
@@ -274,7 +274,7 @@ impl Yard {
             let mut sheet = Sheet::over(loose.bounds, &mut stirs);
             // How fast (units a second) each of it goes through the water, and
             // how much faster what's further on.
-            let speed = |p: DVec3| from_r(b.velocity_at_point(to_r(p))) - waves;
+            let speed = |p: DVec3| from_r(b.velocity_at_point(self.origin.to(p))) - waves;
             let spin = gv(b.angvel()).as_dvec3();
             let (mut steps, mut before) = (Steps::default(), Steps::default());
             for part in &loose.parts {
@@ -322,7 +322,10 @@ impl Yard {
             let Some(d) = &loose.driver else {
                 continue;
             };
-            if d.drive.flies() || !d.drive.wheels.is_empty() || d.drive.corners.is_empty() {
+            if d.drive.flies(b.mass() * GRAVITY)
+                || !d.drive.wheels.is_empty()
+                || d.drive.corners.is_empty()
+            {
                 continue;
             }
             let pos = centre;

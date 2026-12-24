@@ -194,7 +194,7 @@ pub struct FlyController {
     pushing: Option<Push>,
     /// The construct under our feet, the point of it (as it was built) they
     /// stand on, and how it was turned: we go along with it.
-    aboard: Option<(u32, DVec3, glam::DQuat)>,
+    pub(crate) aboard: Option<(u32, DVec3, glam::DQuat)>,
     /// The tool in hand, and what it's doing.
     pub gear: Gear,
     /// What a gamepad (or a scripted run) holds: see [`Self::set_pad`].
@@ -598,7 +598,7 @@ impl FlyController {
         (self.fall, self.landed) = (-speed, speed);
     }
 
-    /// They've been put somewhere else: nothing they were doing goes on.
+    /// They've been put somewhere else, or sit: nothing they were doing goes on.
     pub fn settle(&mut self) {
         self.gear.let_go();
         self.stand();
@@ -674,8 +674,9 @@ impl FlyController {
     /// Go where the construct we stand on has gone since, and out of the way
     /// of any that has come into us.
     fn go_along(&mut self, camera: &mut Camera, t: &Terrain) {
-        /// Further than this at once (units) isn't going along.
-        const LOST: f64 = 80.0;
+        /// Further than this at once (units) isn't going along. (Half a
+        /// second at a hovercraft's speed: a hitch mustn't leave them behind.)
+        const LOST: f64 = 600.0;
         let feet = camera.pos - DVec3::Y * self.posture.eye();
         if let Some((id, point, was)) = self.aboard
             && let Some((now, rot)) = t.on_construct(id, point)

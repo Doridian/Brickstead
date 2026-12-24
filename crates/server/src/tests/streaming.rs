@@ -46,6 +46,25 @@ fn streams_nearest_columns_and_forgets_far_ones() {
 }
 
 #[test]
+fn going_very_far_at_once_forgets_everything_too() {
+    let mut server = Server::new(1, None);
+    let client = join(&mut server, DVec3::ZERO);
+    for _ in 0..20 {
+        server.tick();
+    }
+    drain(&client);
+    // (So many sections that their square is more than an i32 holds.)
+    let far = DVec3::X * 50_000.0 * SECTION_SIZE as f64;
+    client.send(ClientMsg::Position(far)).unwrap();
+    server.tick();
+    let forgot = drain(&client)
+        .iter()
+        .filter(|m| matches!(m, ServerMsg::ForgetColumn { .. }))
+        .count();
+    assert_eq!(forgot, columns_within(STREAM_RADIUS));
+}
+
+#[test]
 fn digging_down_streams_the_sections_below() {
     let mut server = Server::new(1, None);
     let a = join(&mut server, DVec3::ZERO);

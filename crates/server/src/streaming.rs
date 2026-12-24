@@ -152,7 +152,9 @@ impl Server {
 /// Client `c` is now at height `y` in column `centre`: have it forget
 /// what's too far off, and line up what it's come near.
 pub(crate) fn retarget(c: &mut Client, centre: IVec2, y: f64) {
-    let within = |p: IVec2, r: i32| (p - centre).length_squared() <= r * r;
+    // (In i64: someone may have gone any way at once.)
+    let within =
+        |p: IVec2, r: i32| (p - centre).as_i64vec2().length_squared() <= i64::from(r).pow(2);
     let near = c.near;
     let forget: Vec<_> = c
         .sent

@@ -334,3 +334,59 @@ fn wheels_drive_only_on_the_ground() {
     let (at, _) = p.pose(h);
     assert!(at.z > 50.0, "{at}");
 }
+
+/// A yard's middle going after what's in it is nothing to that: a car
+/// drives on as it did, wheels stuck to the ground where they were, and
+/// what's moved by hand gets where it's going.
+#[test]
+fn a_yard_that_moves_its_middle_changes_nothing() {
+    let drive = |moves: bool| {
+        let (mut p, h) = on_a_step(Some(4.0));
+        let mut track = Vec::new();
+        for t in 0..90 {
+            if moves && t % 20 == 10 {
+                let k = p.of[&h];
+                p.move_house(k, DVec3::new(t as f64 * 300.0, 5000.0, -9000.0));
+            }
+            p.step();
+            track.push(p.pose(h).0);
+        }
+        track
+    };
+    for (a, b) in drive(false).into_iter().zip(drive(true)) {
+        assert!(a.distance(b) < 0.5, "{a} {b}");
+    }
+    let (mut p, h) = on_a_step(None);
+    p.set_kinematic(h);
+    let to = DVec3::new(3.0, 90.0, -4.0);
+    p.move_to(h, to, DQuat::from_rotation_y(0.1));
+    let k = p.of[&h];
+    p.move_house(k, DVec3::splat(7000.0));
+    p.step();
+    let (at, rot) = p.pose(h);
+    assert!(at.distance(to) < 0.01, "{at}");
+    assert!((rot * DVec3::X).distance(DQuat::from_rotation_y(0.1) * DVec3::X) < 1e-3);
+}
+
+/// Something that goes a long way takes its yard's middle with it.
+#[test]
+fn a_yard_goes_after_what_leaves_it() {
+    let reg = ShapeRegistry::builtin();
+    let mut p = Scene::new(World::new());
+    let push = DVec3::X * 6000.0;
+    let h = p.add_body(
+        &reg,
+        &[plate(&reg, [0, 1000, 0])],
+        I64Vec3::new(30, 1002, 30),
+        DVec3::ZERO,
+        push,
+    );
+    let mut was = p.pose(h).0;
+    for _ in 0..400 {
+        p.step();
+        let at = p.pose(h).0;
+        assert!((at.x - was.x - 200.0).abs() < 0.1, "{was} {at}");
+        was = at;
+        assert!(p.yard(h).origin.far(at) < ASTRAY + 500.0);
+    }
+}

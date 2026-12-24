@@ -21,10 +21,8 @@ const FASTEST: f64 = 650.0;
 impl Physics {
     /// Whether its propellers hold it up.
     pub fn flies(&self, h: BodyId) -> bool {
-        self.loose(h)
-            .driver
-            .as_ref()
-            .is_some_and(|d| d.drive.flies())
+        let weight = self.weight(h);
+        (self.loose(h).driver.as_ref()).is_some_and(|d| d.drive.flies(weight))
     }
 
     /// Have `air` (units a second) blow on a body for a tick of `dt`

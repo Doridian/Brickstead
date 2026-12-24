@@ -15,14 +15,13 @@ use super::{App, OWN_FIGURE, TitleStats};
 use crate::avatar::{Figure, Stance};
 use crate::camera::Camera;
 use crate::renderer::Renderer;
+use crate::session::SEATED_EYE;
 use crate::sky::Sky;
 use crate::sound::{Ambience, Sound};
 use crate::terrain::TerrainEvent;
 
 /// Longest frame step fed to movement, so a stall doesn't teleport the camera.
 const MAX_DT: f32 = 0.1;
-/// How high a seated driver's eye is above the seat.
-const SEATED_EYE: f64 = 30.0;
 /// Distance (units) between the ripples a wader or a moving construct
 /// leaves.
 const WADE_STEP: f64 = 30.0;
@@ -230,7 +229,9 @@ impl App {
         }
         self.take_tool(riding);
         if riding {
-            self.fly.stand();
+            // (They get out as they are then, not onto where they stood on
+            // it as they got in, turned as far as it has since.)
+            self.fly.settle();
         } else if self.session.is_playing() && !self.is_dead() {
             let pad = self.pad_on_foot();
             self.fly.set_pad(pad);

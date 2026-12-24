@@ -43,6 +43,12 @@ const REPORT_INTERVAL: Duration = Duration::from_millis(100);
 /// How quickly drawn players catch up with reported positions, per second.
 const PLAYER_EASE: f64 = 12.0;
 
+/// How high a seated driver's eye is above the seat.
+pub const SEATED_EYE: f64 = 30.0;
+/// How far (units) from where they're said to be the seat of someone who
+/// drives is looked for: what they drive may be a good way on already.
+const SEAT_NEAR: f64 = 500.0;
+
 /// Of the animals, from the server, and where those that moved are now.
 pub type AnimalNews = (
     superbrick_common::fauna::News,
@@ -82,6 +88,9 @@ pub struct Session {
     /// Other players: where the server says they are, and where they are
     /// drawn, easing towards that.
     players: HashMap<u32, (PlayerState, (DVec3, f32, f32))>,
+    /// Which constructs those who drive sit in, and where in them, as
+    /// they were built.
+    seats: HashMap<u32, (u32, DVec3)>,
     /// What players are called.
     names: HashMap<u32, String>,
     /// Why the server hung up on us, if it said.
@@ -176,6 +185,7 @@ impl Session {
             held: None,
             posed: Posture::Standing,
             players: HashMap::new(),
+            seats: HashMap::new(),
             names: HashMap::new(),
             ended: None,
             last_update: None,
@@ -353,8 +363,10 @@ impl Session {
 
         self.tell(cam, (yaw, pitch), (holding, posture), now)?;
         let ease = 1.0 - (-dt * PLAYER_EASE).exp();
-        for (target, shown) in self.players.values_mut() {
-            shown.0 += (target.pos - shown.0) * ease;
+        for (id, (target, shown)) in &mut self.players {
+            if !self.seats.contains_key(id) {
+                shown.0 += (target.pos - shown.0) * ease;
+            }
             shown.1 += angle_between(shown.1, target.yaw) * ease as f32;
             shown.2 += (target.pitch - shown.2) * ease as f32;
         }
@@ -610,11 +622,44 @@ impl Session {
         }
     }
 
-    /// Where constructs are drawn now, for walking on them.
+    /// Where constructs are drawn now, for walking on them; and who drives
+    /// one is drawn in its seat.
     pub fn constructs_drawn(&mut self, all: impl Iterator<Item = (u32, DVec3, glam::DQuat)>) {
         if let Some(t) = &mut self.terrain {
             for (id, offset, rot) in all {
                 t.drawn_at(id, offset, rot);
+            }
+        }
+        self.seat_players();
+    }
+
+    /// Put those who drive in the seats of what they drive. (Where they say
+    /// they are comes late and now and then: they'd trail behind it. The
+    /// server doesn't say what they drive, but it's the seat nearest them
+    /// when they got in.)
+    fn seat_players(&mut self) {
+        let Some(t) = &self.terrain else {
+            return;
+        };
+        let players = &self.players;
+        self.seats.retain(|id, seat| {
+            players.get(id).is_some_and(|p| p.0.seated) && t.on_construct(seat.0, seat.1).is_some()
+        });
+        for (&id, (said, shown)) in &mut self.players {
+            if !said.seated {
+                continue;
+            }
+            let seat = self.seats.get(&id).copied().or_else(|| {
+                let taken = |k: u32| {
+                    self.riding.is_some_and(|r| r.id == k) || self.seats.values().any(|s| s.0 == k)
+                };
+                t.seat_by(said.pos - DVec3::Y * SEATED_EYE, SEAT_NEAR, |k| !taken(k))
+            });
+            if let Some(seat) = seat
+                && let Some((at, _)) = t.on_construct(seat.0, seat.1)
+            {
+                self.seats.insert(id, seat);
+                shown.0 = at + DVec3::Y * SEATED_EYE;
             }
         }
     }

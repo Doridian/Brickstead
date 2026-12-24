@@ -535,11 +535,6 @@ pub fn wheels(reg: &ShapeRegistry, bricks: &[Brick]) -> Vec<Wheel> {
     wheels_of(&charged(reg, bricks).turning())
 }
 
-/// The propellers among `bricks`, as [`wheels`] finds wheels.
-pub fn propellers(reg: &ShapeRegistry, bricks: &[Brick]) -> Vec<Propeller> {
-    propellers_of(&charged(reg, bricks).turning())
-}
-
 /// The machinery among `bricks` with every battery full.
 fn charged(reg: &ShapeRegistry, bricks: &[Brick]) -> crate::machine::Machine {
     let full = bricks.iter().map(|b| (b.pos, 1.0)).collect();
@@ -809,7 +804,7 @@ mod tests {
             brick("axle_1", colour::BLACK, [0, 0, -20]),
             brick("propeller", colour::BLACK, [-20, -20, -30]),
         ];
-        let p = propellers(&reg, &craft);
+        let p = propellers_of(&charged(&reg, &craft).turning());
         assert_eq!(p.len(), 1, "{p:?}");
         assert!(p[0].speed.abs() > 1.0, "{p:?}");
         assert_eq!((p[0].axis, p[0].radius), (DVec3::Z, 30.0));
