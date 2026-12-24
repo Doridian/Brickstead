@@ -12,13 +12,15 @@ use superbrick_common::quick::{Map, Set};
 use super::Renderer;
 use super::constructs::{Loose, RopeKey};
 use super::meshes::GpuSection;
+use crate::avatar::joint_of;
 use crate::lit::Lights;
 use crate::lod::{LodKey, LodMesh};
 use crate::mesh::SectionMesh;
 use crate::sight;
 
 /// Part of a figure as it's drawn: which mesh (`set_figure_parts`), where
-/// its joint is, how big it is, and how it's turned.
+/// the corner of that is (for its joint, `avatar::joint_of`), how big it is,
+/// and how it's turned.
 pub type Placed = (usize, DVec3, f32, DQuat);
 
 /// Seconds the ghost takes to turn when R or V turns it.
@@ -222,8 +224,8 @@ impl Renderer {
     }
 
     /// The parts to draw this frame: which, where, and turned how; and which
-    /// light each place is in (`LitAir::packed`). Of `shades` only the shadows
-    /// are drawn.
+    /// light each part's joint is in (`LitAir::packed`). Of `shades` only the
+    /// shadows are drawn.
     pub fn set_figures(
         &mut self,
         parts: impl IntoIterator<Item = Placed>,
@@ -237,7 +239,7 @@ impl Renderer {
         world.figures_lit.clear();
         world
             .figures_lit
-            .extend(world.figures.iter().map(|f| lit(f.1)));
+            .extend(world.figures.iter().map(|f| lit(joint_of(f))));
         world.shades.clear();
         world.shades.extend(shades);
         world.shades.sort_by_key(|f| f.0);

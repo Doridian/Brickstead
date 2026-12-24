@@ -16,7 +16,7 @@ fn standing(eye: DVec3, yaw: f64) -> Stance {
 
 /// The joint of part `i` of a pose.
 fn joint(p: &[crate::renderer::Placed; 7], i: usize) -> DVec3 {
-    p[i].1 + p[i].3 * DVec3::splat((MIDDLE * SCALE) as f64)
+    joint_of(&p[i])
 }
 
 fn corner(p: u32) -> Vec3 {
@@ -52,6 +52,20 @@ fn it_stands_as_tall_as_its_player() {
         .flat_map(|q| q.corners.map(|c| corner(c).y))
         .fold(f32::MAX, f32::min);
     assert!((sole as f64 + JOINTS[5].2.y).abs() < 0.1, "{sole}");
+}
+
+/// Which light a part's in goes by its joint: the corners of their meshes
+/// are in the ground some ways it can face.
+#[test]
+fn its_joints_are_over_the_ground_whichever_way_it_faces() {
+    for k in 0..16 {
+        let f = Figure::new(standing(DVec3::Y * 45.0, k as f64 * TAU / 16.0));
+        for p in f.pose(0) {
+            let at = joint_of(&p);
+            assert!((10.0..50.0).contains(&at.y), "{k}: {at}");
+            assert!(at.with_y(0.0).length() < 15.0, "{k}: {at}");
+        }
+    }
 }
 
 #[test]
@@ -117,8 +131,8 @@ fn its_hands_are_up_the_wall_it_climbs() {
     assert!(f.body.abs() < 0.05, "{}", f.body);
     let held = f.tool(100);
     assert_eq!(held.len(), 2);
-    for p in held {
-        let at = p.1 + p.3 * DVec3::splat(MIDDLE_AT);
+    for p in &held {
+        let at = joint_of(p);
         // (Nearly straight up at the top of its reach.)
         assert!(at.y > 89.0 - 12.0 && at.z < -1.0, "{at}");
     }
@@ -168,10 +182,7 @@ fn it_turns_from_the_wall_with_the_arm_on_that_side() {
             f.step(at, 1.0 / 60.0);
         }
         let held = f.tool(100);
-        let held: Vec<_> = held
-            .iter()
-            .map(|p| p.1 + p.3 * DVec3::splat(MIDDLE_AT))
-            .collect();
+        let held: Vec<_> = held.iter().map(joint_of).collect();
         // That one's out to its side; the other's still up the wall.
         let side = if k == 0 { 1.0 } else { -1.0 };
         assert!(held[k].x * side > 15.0, "{yaw}: {held:?}");

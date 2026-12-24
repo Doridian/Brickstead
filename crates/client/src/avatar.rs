@@ -24,6 +24,12 @@ const MIDDLE: f32 = 512.0;
 /// The same in world units, for a part drawn at its own size.
 pub const MIDDLE_AT: f64 = (MIDDLE / FINE) as f64;
 
+/// Where a part as it's drawn has its joint. (`Placed` has the corner of its
+/// mesh, which swings round far off from it, and into the ground.)
+pub fn joint_of(&(_, corner, size, turn): &crate::renderer::Placed) -> DVec3 {
+    corner + turn * DVec3::splat(MIDDLE_AT) * size as f64
+}
+
 /// The parts of a figure, each turning about its joint.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Part {
