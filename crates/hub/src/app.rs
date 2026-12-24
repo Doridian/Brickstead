@@ -3,6 +3,7 @@
 //! (`superbrick_common::hub`).
 
 use std::net::{IpAddr, SocketAddr};
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -24,6 +25,7 @@ use webauthn_rs::prelude::*;
 
 use crate::db::{self, Db};
 use crate::files::Files;
+use crate::issues::Forge;
 use crate::limit::{Kind, Limiter};
 use crate::reports::{self, Refused};
 use crate::servers::Servers;
@@ -53,6 +55,8 @@ pub struct Settings {
     pub registration: bool,
     /// Where what players say is wrong is kept.
     pub reports: std::path::PathBuf,
+    /// And filed as issues, if it is.
+    pub issues: Option<Forge>,
     /// How long a request may take; one with a picture six times that.
     pub patience: Duration,
     /// The game, if it's served here too.
@@ -106,6 +110,8 @@ struct Wanted {
 
 pub struct App {
     settings: Settings,
+    /// To tell when there's a report to file, if they are.
+    to_file: Option<Sender<()>>,
     identity: Identity,
     webauthn: Webauthn,
     db: Mutex<Db>,
@@ -159,7 +165,7 @@ impl From<WebauthnError> for Oops {
 const NOT_SIGNED_IN: &str = "you aren't signed in";
 
 impl App {
-    pub fn new(settings: Settings, identity: Identity, db: Db) -> anyhow::Result<Arc<Self>> {
+    pub fn new(mut settings: Settings, identity: Identity, db: Db) -> anyhow::Result<Arc<Self>> {
         let origin = Url::parse(&settings.origin)?;
         let host = origin
             .host_str()
@@ -167,8 +173,12 @@ impl App {
         let webauthn = WebauthnBuilder::new(host, &origin)?
             .rp_name(superbrick_common::GAME_NAME)
             .build()?;
+        let to_file = (settings.issues.take())
+            .map(|forge| forge.start(settings.reports.clone()))
+            .transpose()?;
         Ok(Arc::new(Self {
             settings,
+            to_file,
             identity,
             webauthn,
             db: Mutex::new(db),
@@ -900,7 +910,14 @@ async fn site_report(
 async fn keep_report(app: Arc<App>, user: Option<db::User>, report: Report) -> Answer<()> {
     let user = user.ok_or(Oops(StatusCode::UNAUTHORIZED, NOT_SIGNED_IN.into()))?;
     let kept = tokio::task::spawn_blocking(move || {
-        reports::keep(&app.settings.reports, &user, &report, hub::now())
+        let file = app.to_file.is_some();
+        let kept = reports::keep(&app.settings.reports, &user, &report, hub::now(), file);
+        if let (Ok(_), Some(tell)) = (&kept, &app.to_file)
+            && tell.send(()).is_err()
+        {
+            log::error!("nothing files reports any longer: they're filed after a restart");
+        }
+        kept
     });
     let broken = |why: String| {
         log::error!("keeping a report: {why}");

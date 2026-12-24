@@ -1,4 +1,4 @@
-//! Talking to the hub (§7.5), blocking: for threads of their
+//! Talking to the hub (§7.5), and for it, blocking: for threads of their
 //! own.
 
 use std::sync::OnceLock;
@@ -10,7 +10,9 @@ use superbrick_common::hub::{Failure, Info, User, paths};
 use ureq::Agent;
 use ureq::tls::{RootCerts, TlsConfig};
 
-fn agent() -> &'static Agent {
+/// What to ask with. It gives up after 15 seconds, and has answers of any
+/// status be answers.
+pub fn agent() -> &'static Agent {
     static AGENT: OnceLock<Agent> = OnceLock::new();
     AGENT.get_or_init(|| {
         // The system's certificate authorities, so one's own work too.

@@ -78,6 +78,7 @@ fn site_that(db: Db, change: impl FnOnce(&mut Settings)) -> Site {
         own_servers: Vec::new(),
         registration: true,
         reports: reports.clone(),
+        issues: None,
         patience: Duration::from_secs(30),
         game: None,
     };

@@ -6,7 +6,7 @@
 //! superbrick-hub --origin https://HOST [--listen 127.0.0.1:8080]
 //!     [--data DIR] [--behind-proxy] [--private-servers]
 //!     [--own-server HOST:PORT] [--game DIR] [--cdn URL] [--reports DIR]
-//!     [--no-registration] [--invite]
+//!     [--issues URL --issues-token FILE] [--no-registration] [--invite]
 //! ```
 //!
 //! It speaks plain HTTP, for a proxy in front of it to serve as HTTPS at
@@ -34,6 +34,11 @@
 //! In the data folder, `hub-key` signs who players are, and must be kept
 //! secret; `hub.db` holds the accounts. What players say is wrong (`/report`)
 //! goes to its `reports`, or where `--reports` says.
+//!
+//! With `--issues https://HOST/OWNER/NAME` reports are filed as issues in that
+//! repository on a Forgejo too, with a token that may write issues there, in
+//! the file `--issues-token`. They have players' names, places and pictures of
+//! their worlds in them: a private repository is best.
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -47,6 +52,7 @@ use superbrick_common::hub;
 mod app;
 mod db;
 mod files;
+mod issues;
 mod limit;
 mod reports;
 mod servers;
@@ -57,10 +63,12 @@ mod waiting;
 use app::{App, Settings};
 use db::Db;
 use files::Files;
+use issues::Forge;
 
 const USAGE: &str = "superbrick-hub --origin https://HOST [--listen 127.0.0.1:8080] \
     [--data DIR] [--behind-proxy] [--private-servers] [--own-server HOST:PORT] \
-    [--game DIR] [--cdn URL] [--reports DIR] [--no-registration] [--invite]";
+    [--game DIR] [--cdn URL] [--reports DIR] [--issues URL --issues-token FILE] \
+    [--no-registration] [--invite]";
 
 struct Args {
     listen: SocketAddr,
@@ -76,6 +84,7 @@ fn args() -> anyhow::Result<Args> {
     let (mut origin, mut behind_proxy, mut private_servers) = (None, false, false);
     let mut own_servers = Vec::new();
     let (mut reports, mut cdn) = (None, None);
+    let (mut issues, mut issues_token) = (None, None);
     let (mut game, mut registration, mut invite) = (None, true, false);
     let mut it = std::env::args().skip(1);
     while let Some(flag) = it.next() {
@@ -90,6 +99,8 @@ fn args() -> anyhow::Result<Args> {
             "--game" => game = Some(PathBuf::from(value()?)),
             "--cdn" => cdn = Some(value()?.trim_end_matches('/').to_string()),
             "--reports" => reports = Some(PathBuf::from(value()?)),
+            "--issues" => issues = Some(value()?),
+            "--issues-token" => issues_token = Some(PathBuf::from(value()?)),
             "--no-registration" => registration = false,
             "--invite" => invite = true,
             "-h" | "--help" => {
@@ -101,6 +112,15 @@ fn args() -> anyhow::Result<Args> {
     }
     let origin = origin.with_context(|| format!("--origin is needed\n{USAGE}"))?;
     let reports = reports.unwrap_or_else(|| data.join("reports"));
+    let issues = match (issues, issues_token) {
+        (Some(url), Some(file)) => {
+            let token = std::fs::read_to_string(&file)
+                .with_context(|| format!("reading {}", file.display()))?;
+            Some(Forge::new(&url, &token).map_err(anyhow::Error::msg)?)
+        }
+        (None, None) => None,
+        _ => bail!("--issues and --issues-token go together\n{USAGE}"),
+    };
     Ok(Args {
         listen,
         data,
@@ -112,6 +132,7 @@ fn args() -> anyhow::Result<Args> {
             own_servers,
             registration,
             reports,
+            issues,
             patience: Duration::from_secs(30),
             game: (game.as_deref())
                 .map(|dir| Files::load(dir, cdn.as_deref()))

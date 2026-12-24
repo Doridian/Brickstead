@@ -19,6 +19,7 @@ What's new for those who play, or run a server. Versions with only small fixes a
 - **Graphics settings** for slower machines and big screens: light, medium or full, or resolution, detail distance, clouds, shadows and more each by itself. They're under Settings, Graphics.
 - The game starts on Macs, and rests while its window is covered.
 - Servers can run for months: loose vehicles and wreckage far from everyone cost next to nothing, however much there is. The rule `debris` clears away small loose bits after so many hours, if you want that.
+- For who runs a hub: `--issues` files what players `/report` as issues on a Forgejo, too.
 - For servers: `/gamemode` has one player build in creative in a survival world, or the other way round. The setting `master` is called `hub`, and the old name isn't read any longer.
 
 ## 0.2.6 (2026-12-24)

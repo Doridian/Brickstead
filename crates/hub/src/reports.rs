@@ -8,6 +8,7 @@ use superbrick_common::auth;
 use superbrick_common::hub::{REPORT_TEXT, Report, civil, is_unseen};
 
 use crate::db::User;
+use crate::issues;
 
 /// Most kept at once: with pictures of a few MB each that's a few GB. After
 /// that someone has to clear up.
@@ -29,8 +30,15 @@ impl From<io::Error> for Refused {
     }
 }
 
-/// Keep `report` by `user`, sent at `now`, in a folder of its own in `root`.
-pub fn keep(root: &Path, user: &User, report: &Report, now: u64) -> Result<PathBuf, Refused> {
+/// Keep `report` by `user`, sent at `now`, in a folder of its own in `root`,
+/// to be filed as an issue if `file` (`issues.rs`).
+pub fn keep(
+    root: &Path,
+    user: &User,
+    report: &Report,
+    now: u64,
+    file: bool,
+) -> Result<PathBuf, Refused> {
     let png = report.png().map_err(Refused::Bad)?;
     if report.text.len() > REPORT_TEXT {
         return Err(Refused::Bad("that's too long".into()));
@@ -72,12 +80,17 @@ pub fn keep(root: &Path, user: &User, report: &Report, now: u64) -> Result<PathB
         auth::uuid(&user.id)
     );
     let text = from + &text;
-    fill(&dir, &[("shot.png", &png), ("report.md", text.as_bytes())])?;
+    let mut files = vec![("shot.png", &png[..]), ("report.md", text.as_bytes())];
+    if file {
+        // Last, when all there is to file is there.
+        files.push((issues::MARK, issues::WAITING.as_bytes()));
+    }
+    fill(&dir, &files)?;
     Ok(dir)
 }
 
 /// Who sent the report in the folder `name`, as [`keep`] calls them.
-fn sender(name: &str) -> Option<&str> {
+pub fn sender(name: &str) -> Option<&str> {
     // Names may have underscores, but no dashes.
     name.splitn(3, '_').nth(2)?.split('-').next()
 }
@@ -129,11 +142,11 @@ mod tests {
         let (ann, other) = (called("Ann"), called("x_Ann"));
         // (Some in the same second, whose folders are numbered.)
         for n in 0..MOST_FROM_ONE as u64 {
-            assert!(keep(&root.0, &ann, &report, n / 10).is_ok());
+            assert!(keep(&root.0, &ann, &report, n / 10, false).is_ok());
         }
-        let more = keep(&root.0, &ann, &report, 1000);
+        let more = keep(&root.0, &ann, &report, 1000, false);
         assert!(matches!(more, Err(Refused::Bad(_))));
-        assert!(keep(&root.0, &other, &report, 1000).is_ok());
+        assert!(keep(&root.0, &other, &report, 1000, false).is_ok());
     }
 
     #[test]
