@@ -46,8 +46,39 @@ pub(super) fn hotbar_brick(
 }
 
 impl App {
+    /// The menus' part in running the game: what the server's said, and what
+    /// it's asked.
+    fn run_menu(&mut self) {
+        let playing = self.session.is_playing();
+        let standing = self.session.desk.standing.filter(|_| playing);
+        self.menu.stand(standing);
+        self.menu.running.rules = *self.session.rules();
+        (self.menu.running.held).clone_from(&self.session.desk.held);
+        self.menu.running.alone = self.session.is_alone();
+        if self.menu.is_running() {
+            let here = self.session.here().into_iter();
+            self.menu.running.pings = here.map(|r| (r.distance(), r.name)).collect();
+        }
+        if let Some(people) = self.session.desk.take_people() {
+            self.menu.meet(people);
+        }
+        for line in self.session.desk.take_done() {
+            if self.menu.is_running() {
+                self.menu.running.said = Some(line);
+            } else {
+                self.chat.push(line);
+            }
+        }
+        for ask in self.menu.take_asks() {
+            self.session.run(ask);
+        }
+        let look = self.menu.looks_at().filter(|_| standing.is_some());
+        self.session.look_at(look);
+    }
+
     /// The menu, or while playing all that's over the world.
     pub(super) fn show_ui(&mut self) {
+        self.run_menu();
         let Some(r) = &mut self.renderer else {
             return;
         };
@@ -75,6 +106,14 @@ impl App {
         };
         if self.chat.is_typing() {
             r.set_ui(&self.chat.draw(r.size()));
+        } else if (self.list_held || self.dev.who)
+            && !self.inventory.is_open()
+            && self.panel.is_none()
+        {
+            let here = self.session.here();
+            if !here.is_empty() {
+                r.set_ui(&crate::ui::who::draw(r.size(), &here));
+            }
         }
     }
 

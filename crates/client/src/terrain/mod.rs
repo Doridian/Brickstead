@@ -450,6 +450,11 @@ impl Terrain {
             | ServerMsg::Crash(_)
             | ServerMsg::Bolt(_)
             | ServerMsg::Animals(..)
+            | ServerMsg::Standing(_)
+            | ServerMsg::Dedicated(_)
+            | ServerMsg::People(_)
+            | ServerMsg::Done(_)
+            | ServerMsg::Here { .. }
             | ServerMsg::Riding(_) => {}
         }
     }

@@ -6,7 +6,7 @@
 //! key: bans keep out who they name but not who starts over. The allowlist
 //! does, as nobody can make a key for an id on it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv6Addr};
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::{Path, PathBuf};
@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use superbrick_common::auth::{self, Player};
 use superbrick_common::protocol::PlayerId;
+use superbrick_common::protocol::running::Show;
 use superbrick_common::rules::Mode;
 
 /// A player's id, written as a UUID.
@@ -98,6 +99,8 @@ pub struct Access {
     /// Everyone who has visited, by the name they last had
     /// (`names.json`).
     names: BTreeMap<Id, String>,
+    /// Goes up with each change.
+    changes: u64,
     #[cfg(not(target_arch = "wasm32"))]
     dir: Option<PathBuf>,
 }
@@ -122,12 +125,18 @@ impl Access {
         Ok(Self {
             lists: read(&dir.join("access.json"))?,
             names: read(&dir.join("names.json"))?,
+            changes: 0,
             dir: Some(dir.to_path_buf()),
         })
     }
 
+    fn save(&mut self) {
+        self.changes += 1;
+        self.write();
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
-    fn save(&self) {
+    fn write(&self) {
         let Some(dir) = &self.dir else { return };
         for result in [
             write(&dir.join("access.json"), &self.lists),
@@ -140,7 +149,7 @@ impl Access {
     }
 
     #[cfg(target_arch = "wasm32")]
-    fn save(&self) {}
+    fn write(&self) {}
 
     /// Whether `player` may join from `ip`, or why not.
     pub fn check(&self, player: &Player, ip: IpAddr) -> Result<(), String> {
@@ -312,6 +321,72 @@ impl Access {
     pub fn set_allowlist(&mut self, on: bool) {
         self.lists.allowlist = on;
         self.save();
+    }
+
+    /// How often anything here has changed.
+    pub(crate) fn changes(&self) -> u64 {
+        self.changes
+    }
+
+    /// Those on one of the lists, or everyone there's any note of: their ids,
+    /// and names where known.
+    pub(crate) fn listed(&self, show: Show) -> Vec<(PlayerId, &str)> {
+        let names = || self.names.iter().map(|(id, n)| (*id, n.as_str()));
+        let of = |list: &'_ [Entry]| -> Vec<Id> { list.iter().map(|e| e.id).collect() };
+        let bans = || self.lists.banned.iter().map(|b| b.id);
+        let ids: Vec<Id> = match show {
+            Show::Here => Vec::new(),
+            Show::One(id) => vec![Id(id)],
+            Show::Ops => of(&self.lists.ops),
+            Show::Allowed => of(&self.lists.allowed),
+            Show::Banned => bans().collect(),
+            Show::All => {
+                let others = of(&self.lists.ops)
+                    .into_iter()
+                    .chain(of(&self.lists.allowed));
+                (others.chain(bans()))
+                    .chain(self.lists.modes.iter().map(|m| m.id))
+                    .filter(|id| !self.names.contains_key(id))
+                    .collect::<BTreeSet<Id>>()
+                    .into_iter()
+                    .chain(names().map(|n| n.0))
+                    .collect()
+            }
+        };
+        ids.into_iter()
+            .map(|id| (id.0, self.known_as(id)))
+            .collect()
+    }
+
+    /// What `id` is called: here, or by whoever put them on a list.
+    fn known_as(&self, id: Id) -> &str {
+        let entries = self.lists.ops.iter().chain(&self.lists.allowed);
+        let noted = || {
+            (entries.map(|e| (e.id, &e.name)))
+                .chain(self.lists.banned.iter().map(|b| (b.id, &b.name)))
+                .chain(self.lists.modes.iter().map(|m| (m.id, &m.name)))
+                .find(|(who, name)| *who == id && !name.is_empty())
+                .map(|(_, name)| name)
+        };
+        (self.names.get(&id).or_else(noted)).map_or("", String::as_str)
+    }
+
+    pub(crate) fn is_allowed(&self, id: &PlayerId) -> bool {
+        self.lists.allowed.iter().any(|e| e.id.0 == *id)
+    }
+
+    /// Why `id` is kept out, and who did that, if they are.
+    pub(crate) fn ban_of(&self, id: &PlayerId) -> Option<(&str, &str)> {
+        let ban = self.lists.banned.iter().find(|b| b.id.0 == *id)?;
+        Some((&ban.reason, &ban.by))
+    }
+
+    pub(crate) fn banned_ips(&self) -> impl Iterator<Item = IpAddr> + '_ {
+        self.lists.banned_ips.iter().map(|b| b.ip)
+    }
+
+    pub(crate) fn has_allowlist(&self) -> bool {
+        self.lists.allowlist
     }
 
     /// The lists, for people to read.

@@ -173,6 +173,7 @@ fn main() -> anyhow::Result<()> {
     let (rules, upkeep) = config.rules(*server.rules(), server.upkeep())?;
     server.set_rules(rules);
     server.set_upkeep(upkeep);
+    server.dedicated(config.rules.keys().cloned().collect());
     server.work_ahead();
     server.max_players = config.max_players.into();
 
@@ -281,7 +282,7 @@ fn main() -> anyhow::Result<()> {
     while stop.try_recv().is_err() {
         let start = Instant::now();
         while let Ok(r) = requests.try_recv() {
-            let _ = r.reply.send(server.join(r.player, r.ip));
+            server.admit(r);
         }
         while let Ok(line) = console.try_recv() {
             let reply = server.console(&line);

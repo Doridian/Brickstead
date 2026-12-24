@@ -25,6 +25,7 @@ use crate::terrain::{Terrain, TerrainEvent};
 
 #[cfg(not(target_arch = "wasm32"))]
 mod hosting;
+mod running;
 mod says;
 mod who;
 
@@ -148,6 +149,8 @@ pub struct Session {
     dropped: Vec<DVec3>,
     /// The vehicle we're driving, if any.
     riding: Option<Ride>,
+    /// What the menus for running a game go by.
+    pub desk: running::Desk,
     /// The world's seed, once joined.
     seed: Option<u64>,
     /// Which world this is, for `/report`: its name, or the server joined;
@@ -241,6 +244,7 @@ impl Session {
             put: None,
             dropped: Vec::new(),
             riding: None,
+            desk: Default::default(),
             seed: None,
             place: String::new(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -496,6 +500,9 @@ impl Session {
         msg: ServerMsg,
         emit: &mut impl FnMut(TerrainEvent),
     ) -> Result<(), Disconnected> {
+        let Some(msg) = self.desk.hear(msg) else {
+            return Ok(());
+        };
         match msg {
             ServerMsg::Welcome {
                 seed,

@@ -2,9 +2,12 @@
 
 What's new for those who play, or run a server. Versions with only small fixes aren't listed.
 
-## Next
+## 0.2.8 (2026-12-24)
 
 - **Spectators**: `/gamemode spectator` has you fly about and look, unseen by those who play, and `/gamemode world` puts you back where you were. Ops always can. The rule `spectating` lets everybody.
+- **Screens for running a game**, from the pause menu: your game mode, the world's rules with what each does, and the players. Ops can kick, ban and pardon there, make ops, change the allowlist and set somebody's mode. The commands are still there for those who prefer them.
+- **A list of who's here** while you hold Tab, with everyone's ping. By touch it's under Players in the pause menu.
+- `/kick`, `/ban-ip` and `/gamemode` take a player's id for a name, too.
 - **Land nobody has changed is generated anew**, for floors in every doorway of towers, mushroom houses and banks, and for market stalls that keep clear of a clock tower's door. What you've built stays as it is.
 - **Every key can be changed** under Settings, Keys, mouse buttons too, and what the game tells you names the key you've set. Tab is kept for the player list, so the hotbar's pages are on Q, and Shift Q for the one before.
 - **Report a problem** from the pause menu, or with F2: say what's wrong, and choose whether a screenshot goes with it. For who runs a hub: reports may now come without a picture.

@@ -13,6 +13,7 @@ use winit::keyboard::{Key, NamedKey};
 mod draw;
 mod keys;
 mod report;
+pub mod running;
 mod servers;
 
 use crate::net::online::{self, Online, SignIn};
@@ -21,6 +22,7 @@ use crate::net::servers::{self as known, Saved};
 use crate::ui::inventory::Rect;
 use crate::ui::options::{GRAPHICS, ITEMS, Item, Options};
 use crate::worlds::{self, WorldInfo, Worlds};
+use running::{Press, Running, Sheet};
 use servers::Row;
 
 /// What the menu asks the game to do.
@@ -102,6 +104,8 @@ pub enum Screen {
         /// From the pause menu, and back to it.
         paused: bool,
     },
+    /// One's own mode, the world's rules, or the players.
+    Running(Sheet),
     /// The server went: it's being joined again. And what was wrong with the
     /// last try, if anything's known.
     Rejoin(String),
@@ -172,6 +176,8 @@ enum Button {
     Screenshot,
     Send,
     Cancel,
+    /// For running a game (`running.rs`).
+    Running(Press),
 }
 
 impl Button {
@@ -218,6 +224,7 @@ impl Button {
             Button::Cancel => "Cancel",
             // (`Menu::hdr` says how it's set.)
             Button::Hdr => "HDR",
+            Button::Running(p) => p.label(),
         }
     }
 }
@@ -275,6 +282,8 @@ pub struct Menu {
     picked: Option<(String, Option<ServerKey>)>,
     /// Whether the page to sign in at was opened.
     opened: bool,
+    /// What the screens for running a game go by.
+    pub running: Running,
     /// What can be clicked, as last laid out.
     hits: Vec<(Rect, Hit)>,
 }
@@ -308,6 +317,7 @@ impl Menu {
             rows: Vec::new(),
             picked: None,
             opened: false,
+            running: Running::default(),
             hits: Vec::new(),
         }
     }
@@ -435,6 +445,7 @@ impl Menu {
                 vec![("Name", name), ("Hub (for accounts)", hub)]
             }
             Some(Screen::Report { text, .. }) => vec![("What's wrong?", text)],
+            Some(Screen::Running(sheet)) => running::fields(sheet, &mut self.running.find),
             _ => Vec::new(),
         }
     }
@@ -519,6 +530,10 @@ impl Menu {
                     return self.press(Button::Join);
                 }
                 self.picked = Some(id);
+                None
+            }
+            Hit::Row(k) if self.is_running() => {
+                self.running_row(k);
                 None
             }
             Hit::Row(k) => {
@@ -695,6 +710,7 @@ impl Menu {
                 }
             },
             Button::Back | Button::Cancel => return self.back(),
+            Button::Running(p) => self.running_press(p),
             Button::Mode => {
                 if let Some(Screen::Create { mode, .. }) = &mut self.screen {
                     *mode = match mode {
@@ -831,6 +847,7 @@ impl Menu {
             Screen::Main => {}
             Screen::Pause | Screen::Report { paused: false, .. } => return Some(Action::Resume),
             Screen::Report { .. } => self.show(Screen::Pause),
+            Screen::Running(_) => self.running_back(),
             Screen::Rejoin(_) => return Some(Action::Leave),
             Screen::Message(_, then)
             | Screen::Settings(then)
@@ -858,7 +875,7 @@ impl Menu {
 
     /// A key pressed (with the text it types), while a menu shows.
     pub fn key(&mut self, key: &Key, text: Option<&str>) -> Option<Action> {
-        if self.keys_page_key(key) {
+        if self.keys_page_key(key) || self.running_key(key) {
             return None;
         }
         match key {
@@ -881,7 +898,7 @@ impl Menu {
                     Screen::Pause => Button::Resume,
                     Screen::Report { .. } => Button::Send,
                     Screen::Main => Button::Singleplayer,
-                    Screen::Rejoin(_) | Screen::Keys(_) => return None,
+                    Screen::Rejoin(_) | Screen::Keys(_) | Screen::Running(_) => return None,
                 };
                 return self.press(main);
             }

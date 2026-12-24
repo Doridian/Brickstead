@@ -67,8 +67,10 @@ mod landing;
 mod players;
 mod post;
 mod power;
+pub mod roster;
 mod rotor;
 mod rules;
+mod running;
 mod saving;
 mod sections;
 mod streaming;
@@ -195,6 +197,12 @@ pub struct Server {
     /// Finds accounts by name, on a server that takes them.
     pub lookup: Option<Lookup>,
     lookups: Vec<admin::Pending>,
+    /// A dedicated server's: the rules its settings set at each start.
+    held: Option<Vec<String>>,
+    /// Goes up when who's here, or by what rules, changes.
+    comings: u64,
+    /// The list of players, as last told.
+    roster: roster::Roster,
     /// Makes terrain before it's needed, if it may.
     ahead: Option<ahead::Ahead>,
     /// The animals about.
@@ -300,6 +308,9 @@ impl Server {
             max_players: usize::MAX,
             lookup: None,
             lookups: Vec::new(),
+            held: None,
+            comings: 0,
+            roster: Default::default(),
             ahead: None,
             fauna: fauna::Fauna::new(seed, pets),
             changes: Map::default(),
@@ -394,7 +405,10 @@ impl Server {
         self.times.done("water");
         if self.ticks.is_multiple_of(PLAYERS_INTERVAL) {
             self.send_players();
+            self.tell_standings();
         }
+        self.tell_people();
+        self.tell_roster();
         self.times.done("telling where");
         self.animals();
         self.times.done("animals");

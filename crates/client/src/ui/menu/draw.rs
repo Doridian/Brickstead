@@ -6,9 +6,13 @@ use superbrick_common::rules::Mode;
 
 mod keys;
 mod report;
+mod running;
 mod widgets;
 
+pub(super) use running::LEAST_ROWS;
+
 use super::report::Fate;
+use super::running::ways_in;
 use super::servers::Row;
 use super::{Button, Hit, Menu, ROWS, SERVER_ROWS, Screen};
 use crate::input::bindings::Act;
@@ -186,6 +190,19 @@ impl Page {
     /// A list of `rows` from the `scroll`th on, `shown` at once, or `empty`
     /// if there are none.
     fn list(&mut self, rows: &[Entry], scroll: usize, shown: usize, empty: &str) {
+        let some = rows.get(scroll..).unwrap_or_default();
+        self.list_part(some, rows.len(), scroll, shown, empty);
+    }
+
+    /// The same for a list of `count`, given the rows from the `scroll`th on.
+    fn list_part(
+        &mut self,
+        rows: &[Entry],
+        count: usize,
+        scroll: usize,
+        shown: usize,
+        empty: &str,
+    ) {
         let (left, width, px, row_h) = (self.left, self.width, self.px, self.row_h);
         let top = self.y;
         let whole = Rect {
@@ -196,9 +213,9 @@ impl Page {
         if rows.is_empty() {
             self.text(whole.min + px * 3.0, empty, [0.7; 3]);
         }
-        for (k, (name, right, picked)) in rows.iter().enumerate().skip(scroll).take(shown) {
+        for (k, (name, right, picked)) in rows.iter().enumerate().take(shown) {
             let rect = Rect {
-                min: Vec2::new(left, top + (k - scroll) as f32 * row_h),
+                min: Vec2::new(left, top + k as f32 * row_h),
                 size: Vec2::new(width, row_h),
             };
             if *picked {
@@ -214,15 +231,15 @@ impl Page {
             let w = ui::text_width(right, px);
             let at = Vec2::new(left + width - w - px * 3.0, at.y);
             self.text(at, right, [0.6; 3]);
-            self.hits.push((rect, Hit::Row(k)));
+            self.hits.push((rect, Hit::Row(scroll + k)));
         }
         self.y = top + whole.size.y;
-        if rows.len() > shown {
+        if count > shown {
             let more = format!(
                 "{}-{} of {} (scroll for more)",
                 scroll + 1,
-                (scroll + shown).min(rows.len()),
-                rows.len()
+                (scroll + shown).min(count),
+                count
             );
             let w = ui::text_width(&more, px);
             let at = Vec2::new(left + (width - w) / 2.0, self.y + px);
@@ -375,6 +392,7 @@ impl Menu {
                 page.middle("It's gone for good: this can't be undone.", [1.0, 0.7, 0.6]);
                 page.row(self, &[(Button::Delete, true), (Button::Back, true)]);
             }
+            Screen::Running(sheet) => self.sheet_page(&mut page, sheet),
             Screen::Rejoin(why) => {
                 page.title("Connection lost", 2.0);
                 page.middle(
@@ -409,6 +427,7 @@ impl Menu {
                 };
                 format!("{what} ({})", self.options.keys.name(Act::Fullscreen))
             }
+            (Button::Running(p), ..) => self.running_label(p),
             (Button::OpenLan, _, Some(port)) => format!("Open to LAN, port {port}"),
             (Button::Send, ..) if Fate::now() == Fate::Saved => "Save".into(),
             (Button::Mode, ..) => match self.screen {
@@ -451,7 +470,15 @@ impl Menu {
         if self.fill.is_some() {
             buttons.insert(1, (Button::Fullscreen, true));
         }
+        // (Side by side over the settings.)
+        let at = buttons.iter().position(|b| b.0 == Button::Settings);
+        let rest = buttons.split_off(at.unwrap_or(buttons.len()));
         page.column(self, &buttons);
+        let running = ways_in(&self.running);
+        if !running.is_empty() {
+            page.row(self, &running);
+        }
+        page.column(self, &rest);
         // (With another key for it there's nothing to look out for.)
         let control = self.options.keys.name(Act::Sprint) == "Control";
         if control && self.fill == Some(true) && !self.options.fullscreen && !self.touch {

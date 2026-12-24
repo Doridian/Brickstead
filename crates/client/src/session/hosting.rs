@@ -63,7 +63,7 @@ fn run(mut server: Server) -> (std::thread::JoinHandle<()>, mpsc::Sender<Guests>
                 }
                 if let Some((requests, door)) = &door {
                     while let Ok(r) = requests.try_recv() {
-                        let _ = r.reply.send(server.join(r.player, r.ip));
+                        server.admit(r);
                     }
                     let mut status = door.status.write().expect("not poisoned");
                     status.players = server.players() as u16;

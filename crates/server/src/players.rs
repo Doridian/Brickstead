@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use glam::{DVec3, I64Vec3, IVec2, IVec3};
@@ -16,6 +17,7 @@ use superbrick_common::protocol::{
 use superbrick_worldgen::GEN_VERSION;
 
 use crate::post::{Letter, Post};
+use crate::roster::Line;
 use crate::saving::Seen;
 use crate::streaming::retarget;
 use crate::survival::AtWork;
@@ -38,6 +40,8 @@ pub(crate) struct Client {
     /// whose own computer this is, who needn't.
     pub proven: Option<Player>,
     pub ip: Option<IpAddr>,
+    /// The network between, if there is any.
+    pub line: Option<Arc<Line>>,
     /// What to call them.
     pub name: String,
     /// Lasting identity, once the client has said hello.
@@ -81,6 +85,8 @@ pub(crate) struct Client {
     /// What they're mining, and all else survival needs to know.
     pub at_work: AtWork,
     pub waiting: crate::waiting::Waiting,
+    /// What their menus show of running the server.
+    pub desk: crate::running::Desk,
     /// What's to be sent.
     pub out: Vec<ServerMsg>,
     /// Who sends it, if they're not in this same process: then it's quick.
@@ -113,6 +119,8 @@ fn does_something(msg: &ClientMsg) -> bool {
         | ClientMsg::Hold(..)
         | ClientMsg::Pose(_)
         | ClientMsg::Leave
+        // (Who may do what is seen to there.)
+        | ClientMsg::Admin(_)
         | ClientMsg::Resend { .. } => false,
         ClientMsg::Greet { .. }
         | ClientMsg::Board(_)
@@ -244,6 +252,7 @@ impl Server {
                 .map_or_else(|| format!("player {}", self.next_id), |p| p.name.clone()),
             proven,
             ip,
+            line: None,
             player: None,
             pos: None,
             yaw: 0.0,
@@ -266,6 +275,7 @@ impl Server {
             pasted: None,
             at_work: AtWork::default(),
             waiting: Default::default(),
+            desk: Default::default(),
             out: Vec::new(),
             post,
         });
@@ -339,6 +349,7 @@ impl Server {
     pub(crate) fn see_off(&mut self) {
         let gone: Vec<Client> = self.clients.extract_if(.., |c| c.gone).collect();
         for c in gone {
+            self.comings += 1;
             self.release(c.id);
             if !c.kicked {
                 log::info!("{} left", c.name);
@@ -498,6 +509,7 @@ impl Server {
             ClientMsg::Make(shape) => self.make(i, shape),
             ClientMsg::Hit(id) => self.hit(i, id),
             ClientMsg::HitFoe(id) => self.hit_foe(i, id),
+            ClientMsg::Admin(ask) => self.run(i, ask),
         }
     }
 
@@ -568,6 +580,7 @@ impl Server {
             // They're there whatever they say next.
             self.moved(i, spawn);
         }
+        self.tell_desk(i);
         self.tell_life(i);
         let weather = self.weather();
         self.clients[i].send(weather);

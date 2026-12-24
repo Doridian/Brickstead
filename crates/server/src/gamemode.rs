@@ -10,6 +10,7 @@
 //! `spectating` everybody may, for themselves.
 
 use glam::DVec3;
+use superbrick_common::auth;
 use superbrick_common::protocol::{PlayerId, ServerMsg};
 use superbrick_common::rules::{Mode, Rules};
 
@@ -32,18 +33,29 @@ impl Server {
 
     /// The world's rules as client `i` plays by them.
     pub(crate) fn rules_for(&self, i: usize) -> Rules {
+        Rules {
+            mode: self.own_mode(i).unwrap_or(self.rules.mode),
+            ..self.rules
+        }
+    }
+
+    /// The mode of their own that client `i` plays by, if they do.
+    pub(crate) fn own_mode(&self, i: usize) -> Option<Mode> {
         let may = |id: &PlayerId, mode: &Mode| {
             *mode != Mode::Spectator
                 || self.rules.spectating
                 || !self.access.chose_mode(id)
                 || self.may_run(i)
         };
-        let own = (self.clients[i].player)
-            .and_then(|id| self.access.mode_of(&id).filter(|mode| may(&id, mode)));
-        Rules {
-            mode: own.unwrap_or(self.rules.mode),
-            ..self.rules
-        }
+        let id = self.clients[i].player?;
+        self.access.mode_of(&id).filter(|mode| may(&id, mode))
+    }
+
+    /// Whether client `i`, if they're no op, may look on and play again as
+    /// they like.
+    pub(crate) fn may_spectate(&self, i: usize) -> bool {
+        let set = |id: PlayerId| self.access.mode_of(&id).is_some() && !self.access.chose_mode(&id);
+        self.rules.spectating && !self.clients[i].player.is_some_and(set)
     }
 
     /// Make `change` to what modes go by, and tell everyone whose rules are
@@ -86,13 +98,13 @@ impl Server {
     /// `/gamemode MODE` of client `i`, who's no op: they may look on, if the
     /// rules let them, and play again. What to say back.
     pub(crate) fn choose_mode(&mut self, i: usize, mode: Option<&str>) -> String {
-        let Some(id) = self.clients[i].player else {
+        if self.clients[i].player.is_none() {
             return USAGE.into();
-        };
+        }
         if !self.rules.spectating {
             return "only ops can change that here".into();
         }
-        if self.access.mode_of(&id).is_some() && !self.access.chose_mode(&id) {
+        if !self.may_spectate(i) {
             return "an op has set your mode: ask one to change it".into();
         }
         let to = match mode {
@@ -116,13 +128,18 @@ impl Server {
             None => return USAGE.into(),
         };
         let here = |c: &crate::players::Client| !c.gone && c.player.is_some();
-        let asker = |c: &crate::players::Client| matches!(by, By::Client(id, _) if *id == c.id);
+        let asker = |c: &crate::players::Client| by.client() == Some(c.id);
+        // (Whoever's own computer this is has an id, but nobody has proved it.)
+        let uuid = args.get(1).and_then(|name| auth::parse_uuid(name));
+        let called = |c: &crate::players::Client, name: &str| {
+            c.name.eq_ignore_ascii_case(name) || (uuid.is_some() && c.player == uuid)
+        };
         let of = match args.get(1) {
             None => (self.clients.iter())
                 .find(|c| here(c) && asker(c))
                 .and_then(|c| Some((c.player?, c.name.clone()))),
             Some(name) => (self.clients.iter())
-                .find(|c| here(c) && c.name.eq_ignore_ascii_case(name))
+                .find(|c| here(c) && called(c, name))
                 .and_then(|c| Some((c.player?, c.name.clone())))
                 .or_else(|| self.access.find(name).map(|p| (p.id, p.name))),
         };
@@ -146,7 +163,7 @@ impl Server {
         log::info!("{}: {said}", by.name());
         // (Whoever it's done to by another hears of it.)
         for c in &mut self.clients {
-            if c.player == Some(id) && !c.gone && !matches!(by, By::Client(b, _) if *b == c.id) {
+            if c.player == Some(id) && !c.gone && by.client() != Some(c.id) {
                 c.send(ServerMsg::Chat(said.clone()));
             }
         }

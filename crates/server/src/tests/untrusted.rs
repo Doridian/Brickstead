@@ -3,6 +3,7 @@
 
 use superbrick_common::auth::Player;
 use superbrick_common::colour::{GOLD, RED};
+use superbrick_common::protocol::running::{Admin, Deed, Look, Show};
 use superbrick_common::rules::{Mode, Rules};
 use superbrick_common::shape::ShapeId;
 use superbrick_common::survival::health::{Harm, MOST};
@@ -225,6 +226,22 @@ fn nonsense(reg: &ShapeRegistry, seat: ShapeId, at: i64) -> Vec<ClientMsg> {
         },
         ClientMsg::Make(u16::MAX),
         ClientMsg::Hit(u32::MAX),
+        ClientMsg::Admin(Admin::Look(Some(Look {
+            show: Show::Banned,
+            find: "x".repeat(100_000),
+            from: at as u32,
+        }))),
+        ClientMsg::Admin(Admin::Rule {
+            name: "toughness".into(),
+            value: format!("{at}e999"),
+        }),
+        ClientMsg::Admin(Admin::PardonIp("::ffff:999".into())),
+        ClientMsg::Admin(Admin::Do {
+            who: "\n/op \u{202e}".repeat(1000),
+            deed: Deed::Ban {
+                why: "\u{7}".repeat(100_000),
+            },
+        }),
     ];
     for c in cables {
         out.push(ClientMsg::Edit(4, EditOp::Cable(c)));

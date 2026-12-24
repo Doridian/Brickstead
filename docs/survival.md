@@ -4,7 +4,7 @@ Numbers are first guesses, to be tuned by playing.
 
 ## 1. Rules of a world
 
-Each world has its rules (`common/src/rules.rs`): saved with it, sent to players as they join and as they change, set when a world is made and later by its admins (`/rule NAME VALUE`), and for a dedicated server in `server.toml` under `[rules]`. The server list says a server's mode, and whether builds can be damaged there. One player may go by another mode than the world's (`/gamemode`, for ops; `server/src/gamemode.rs`): their client is told the rules with that mode in them, and it's kept by their id in `access.json`.
+Each world has its rules (`common/src/rules.rs`): saved with it, sent to players as they join and as they change, set when a world is made and later by its ops (`/rule NAME VALUE`, or World rules in the pause menu), and for a dedicated server in `server.toml` under `[rules]`. The server list says a server's mode, and whether builds can be damaged there. One player may go by another mode than the world's (`/gamemode` or the pause menu, for ops; `server/src/gamemode.rs`): their client is told the rules with that mode in them, and it's kept by their id in `access.json`.
 
 | Rule | Values | New singleplayer world | bricks1 | Redzone |
 |---|---|---|---|---|

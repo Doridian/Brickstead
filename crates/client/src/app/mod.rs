@@ -118,8 +118,6 @@ struct App {
     /// The settings of a brick, while they're open.
     panel: Option<crate::ui::settings::Panel>,
     /// The player list's key is held.
-    // (Read by whatever draws the list.)
-    #[allow(dead_code)]
     pub(super) list_held: bool,
     /// The keys key sensors read that are held.
     keys_held: crate::input::keys::Held,

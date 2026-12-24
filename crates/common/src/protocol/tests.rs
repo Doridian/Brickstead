@@ -2,6 +2,7 @@
 
 use glam::DVec3;
 
+use super::running::*;
 use super::*;
 use crate::shape::ShapeRegistry;
 
@@ -68,6 +69,11 @@ fn messages_round_trip_on_the_wire() {
         ClientMsg::Hold(Holding::Gloves(Some(DVec3::X)), HandLight::None),
         ClientMsg::Pose(Posture::Prone),
         ClientMsg::Hold(Holding::Compass, HandLight::Torch),
+        ClientMsg::Admin(Admin::Look(Some(Look::new(Show::One([3; 16]), "", 0)))),
+        ClientMsg::Admin(Admin::Do {
+            who: "Eve".into(),
+            deed: Deed::Ban { why: "why".into() },
+        }),
     ];
     for m in client {
         assert_eq!(from_wire::<ClientMsg>(&to_wire(&m)).unwrap(), m);
@@ -123,6 +129,19 @@ fn messages_round_trip_on_the_wire() {
             z: -9,
             layer: Layer::Deep(3),
         },
+        ServerMsg::People(People {
+            look: Look::new(Show::Banned, "e", 64),
+            count: 66,
+            some: vec![
+                Listed::Player(Person {
+                    name: "Eve".into(),
+                    ban: Some(Ban::default()),
+                    ..Default::default()
+                }),
+                Listed::Address("10.0.0.1".into()),
+            ],
+            allowlist: Some(true),
+        }),
     ];
     for m in server {
         assert_eq!(from_wire::<ServerMsg>(&to_wire(&m)).unwrap(), m);

@@ -66,6 +66,7 @@ impl Server {
         }
         self.has_rules = true;
         self.change_modes(|s| s.rules = rules);
+        self.comings += 1;
         self.save_rules();
     }
 

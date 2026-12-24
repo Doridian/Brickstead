@@ -74,6 +74,8 @@ pub(super) struct Dev {
     zoo: Option<String>,
     /// Birds pass over all the time (`SUPERBRICK_FLOCKS`).
     pub flocks: bool,
+    /// The list of who's here is up (`SUPERBRICK_WHO`).
+    pub who: bool,
     /// The camera was put somewhere absolute (`SUPERBRICK_CAMERA="@..."`):
     /// the spawn the server sends doesn't move it.
     pub pinned: bool,
@@ -110,6 +112,7 @@ impl Dev {
             hidden: hidden(),
             zoo: std::env::var("SUPERBRICK_ZOO").ok(),
             flocks: is_set("SUPERBRICK_FLOCKS"),
+            who: asked_at_home("who").is_some(),
             actions: asked_at_home("actions")
                 .map(|a| a.split(',').map(action).collect())
                 .unwrap_or_default(),
@@ -146,8 +149,9 @@ pub(super) fn inventory() -> crate::ui::inventory::Inventory {
 /// The world a dev run asks for at once (a seed, or any scripted
 /// screenshot), skipping the menu: the folder `seed-<n>`.
 pub(super) fn world() -> Option<WorldInfo> {
-    // A menu asked for is shown alone, but pausing is over a world.
-    let menu = asked("menu").filter(|m| m != "pause" && cfg!(not(target_arch = "wasm32")));
+    // A menu asked for is shown alone, but those of a game are over a world.
+    let of_game = |m: &str| matches!(m, "pause" | "mode" | "rules" | "players");
+    let menu = asked("menu").filter(|m| !of_game(m) && cfg!(not(target_arch = "wasm32")));
     let picture = std::env::var_os("SUPERBRICK_SCREENSHOT").is_some();
     if (asked("seed").is_none() && !picture) || menu.is_some() {
         return None;
@@ -266,6 +270,15 @@ impl App {
         let key = |name: &str| Key::all().find(|k| k.name().eq_ignore_ascii_case(name));
         match what {
             "T" => self.say(with.to_string()),
+            // CLICK=x;y: in a menu, at that pixel.
+            "CLICK" => {
+                let mut it = with.split(';').map(|v| v.trim().parse::<f32>());
+                if let (Some(Ok(x)), Some(Ok(y))) = (it.next(), it.next()) {
+                    self.point(glam::Vec2::new(x, y));
+                    self.mouse(true, MouseButton::Left);
+                    self.mouse(false, MouseButton::Left);
+                }
+            }
             // V=yaw;pitch: turn the camera (degrees).
             "V" => {
                 let mut it = with.split(';').map(|v| v.trim().parse::<f32>());

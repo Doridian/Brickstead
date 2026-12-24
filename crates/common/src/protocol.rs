@@ -14,6 +14,7 @@ mod edits;
 mod frames;
 mod pipe;
 mod player;
+pub mod running;
 
 pub use edits::*;
 pub use frames::*;
@@ -118,6 +119,8 @@ pub enum ClientMsg {
     Rest(WireBrick),
     /// Hit this one of the foes among the animals (`Species::hostile`).
     HitFoe(u16),
+    /// Something of running the server, from the menus.
+    Admin(running::Admin),
 }
 
 /// How far a player's hands reach from their eye, in units.
@@ -345,6 +348,21 @@ pub enum ServerMsg {
     Dropped(Vec<DVec3>),
     /// A foe has thrown something.
     Bolt(crate::fauna::Bolt),
+    /// What you may do here: sent on joining and when it changes.
+    Standing(running::Standing),
+    /// This is a dedicated server, whose `server.toml` sets these rules each
+    /// time it starts: sent on joining.
+    Dedicated(Vec<String>),
+    /// The people asked for (`Admin::Look`), as they are now.
+    People(running::People),
+    /// What came of something asked for with `Admin`.
+    Done(String),
+    /// Everyone who's here, by their ids, you too: sent when it changes, their
+    /// pings every other second at most.
+    Here {
+        you: u32,
+        all: Vec<Present>,
+    },
 }
 
 /// Where a driver sits in their vehicle, in the construct's own frame:

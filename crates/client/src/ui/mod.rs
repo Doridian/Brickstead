@@ -11,6 +11,7 @@ pub mod inventory;
 pub mod menu;
 pub mod options;
 pub mod settings;
+pub mod who;
 
 use glam::Vec2;
 

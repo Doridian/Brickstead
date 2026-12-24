@@ -22,14 +22,34 @@ use wtransport::endpoint::IncomingSession;
 use wtransport::tls::Sha256Digest;
 use wtransport::{ClientConfig, Connection, Identity, RecvStream, SendStream, ServerConfig};
 
+use crate::Server;
+use crate::roster::Line;
+
 /// Asks the thread that owns the [`crate::Server`] to let a player in.
 pub struct ConnectRequest {
     pub player: Player,
     pub ip: IpAddr,
+    /// Kept up to date for as long as they're there.
+    pub line: Arc<Line>,
     /// Their endpoint, or why not.
     pub reply: oneshot::Sender<Result<ClientEnd, String>>,
 }
 
+impl Server {
+    /// Let in whoever's at the door, or say why not.
+    pub fn admit(&mut self, r: ConnectRequest) {
+        let end = self.join(r.player, r.ip);
+        if end.is_ok()
+            && let Some(c) = self.clients.last_mut()
+        {
+            c.line = Some(r.line);
+        }
+        let _ = r.reply.send(end);
+    }
+}
+
+/// How often it's looked how good a player's connection is.
+const MEASURED: Duration = Duration::from_secs(1);
 /// How long the two ends have to say who they are.
 const HANDSHAKE_TIME: Duration = Duration::from_secs(10);
 /// How many may be at that at once, in all and from one address: they're
@@ -339,16 +359,25 @@ async fn serve(
         .await
         .with_context(|| format!("{ip} took too long to say who they are"))??;
     drop((permit, turn));
-    let Some((connection, end, send, recv)) = met else {
+    let Some((connection, line, (end, send, recv))) = met else {
         return Ok(());
     };
-    pump(end, send, recv, MAX_FROM_PLAYER, MOST_WAITING).await;
+    let measure = async {
+        loop {
+            line.set(connection.rtt());
+            tokio::time::sleep(MEASURED).await;
+        }
+    };
+    tokio::select! {
+        () = pump(end, send, recv, MAX_FROM_PLAYER, MOST_WAITING) => {}
+        () = measure => {}
+    }
     drop(connection);
     log::info!("{ip} disconnected");
     Ok(())
 }
 
-type Met = (Connection, ClientEnd, SendStream, RecvStream);
+type Met = (Connection, Arc<Line>, (ClientEnd, SendStream, RecvStream));
 
 /// Say who we are and hear who they are: a player let in, or none if they
 /// only asked, or were refused.
@@ -393,11 +422,19 @@ async fn meet(
             .map_err(|err| err.to_string()),
         None => Err("the server can't confirm accounts yet: try again in a minute".into()),
     };
+    let line = Arc::new(Line::default());
+    line.set(connection.rtt());
     let let_in = match admitted {
         Ok(player) => {
             let (reply, end) = oneshot::channel();
+            let line = line.clone();
             connect
-                .send(ConnectRequest { player, ip, reply })
+                .send(ConnectRequest {
+                    player,
+                    ip,
+                    line,
+                    reply,
+                })
                 .ok()
                 .context("server stopped")?;
             end.await.context("server stopped")?
@@ -410,7 +447,7 @@ async fn meet(
     match let_in {
         Ok(end) => {
             say(&mut send, &Verdict::Welcome).await?;
-            Ok(Some((connection, end, send, recv)))
+            Ok(Some((connection, line, (end, send, recv))))
         }
         Err(why) => {
             say(&mut send, &Verdict::Refused(why)).await?;
@@ -574,7 +611,6 @@ mod tests {
     use std::time::Instant;
 
     use super::*;
-    use crate::Server;
 
     /// A server listening on localhost, ticked by the test.
     struct Hosted {
@@ -633,7 +669,7 @@ mod tests {
 
         fn serve_requests(&mut self) {
             while let Ok(r) = self.requests.try_recv() {
-                let _ = r.reply.send(self.server.join(r.player, r.ip));
+                self.server.admit(r);
             }
             self.server.tick();
         }
@@ -747,6 +783,19 @@ mod tests {
     }
 
     /// What a server can't keep up with stays with whoever says it.
+    #[test]
+    fn everyone_hears_how_far_off_those_are_who_are_here() {
+        let mut h = host(Some(Accept::Keys));
+        let Joined { end, .. } = h.join(h.target(), &login("Somebody")).unwrap();
+        end.send(hello()).unwrap();
+        // (Here it's next to nothing, but known.)
+        let told = h.until(&end, |m| {
+            matches!(m, ServerMsg::Here { all, .. }
+                if all.len() == 1 && all[0].ping.is_some_and(|ms| ms < 1000))
+        });
+        assert!(told);
+    }
+
     #[test]
     fn a_flood_waits_at_its_source() {
         let mut h = host(Some(Accept::Keys));

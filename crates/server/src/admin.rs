@@ -6,7 +6,9 @@ use std::net::IpAddr;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 use superbrick_common::auth::{self, Player};
+use superbrick_common::protocol::running::Deed;
 use superbrick_common::protocol::{self, ClientEnd, ServerMsg};
+use superbrick_common::rules::Mode;
 
 use crate::Server;
 use crate::access::is_account;
@@ -14,17 +16,6 @@ use crate::players::Client;
 
 /// Looks up an account by name at the hub, answering later.
 pub type Lookup = Box<dyn Fn(&str) -> Receiver<Result<Option<Player>, String>> + Send>;
-
-/// Something done to a player.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum Deed {
-    Op,
-    Deop,
-    Ban { reason: String },
-    Pardon,
-    Allow,
-    Disallow,
-}
 
 /// A deed waiting for the hub to say who's meant.
 pub(crate) struct Pending {
@@ -40,13 +31,23 @@ pub(crate) enum By {
     Console,
     /// A client, by its id, and its name.
     Client(u32, String),
+    /// The same, from their menus.
+    Screen(u32, String),
 }
 
 impl By {
     pub(crate) fn name(&self) -> &str {
         match self {
             By::Console => "console",
-            By::Client(_, name) => name,
+            By::Client(_, name) | By::Screen(_, name) => name,
+        }
+    }
+
+    /// Which client it is, if it's one.
+    pub(crate) fn client(&self) -> Option<u32> {
+        match self {
+            By::Console => None,
+            By::Client(id, _) | By::Screen(id, _) => Some(*id),
         }
     }
 }
@@ -111,6 +112,7 @@ impl Server {
             c.name = name.into();
             names.push((c.id, c.name.clone()));
         }
+        self.comings += 1;
         for c in &mut self.clients {
             c.send(ServerMsg::Names(names.clone()));
         }
@@ -179,16 +181,20 @@ impl Server {
     /// Carry out command `verb` of those only ops have; none if it isn't
     /// one. (The caller has checked `by` is one.)
     pub(crate) fn admin(&mut self, by: &By, verb: &str, args: &[&str]) -> Option<String> {
-        let rest = || args[1..].join(" ");
+        let rest = || args.get(1..).unwrap_or_default().join(" ");
         let deed = match verb {
             "op" => Deed::Op,
             "deop" => Deed::Deop,
-            "ban" => Deed::Ban {
-                reason: args.get(1).map_or(String::new(), |_| rest()),
-            },
+            "ban" => Deed::Ban { why: rest() },
             "pardon" | "unban" => Deed::Pardon,
             "allow" => Deed::Allow,
             "disallow" => Deed::Disallow,
+            "forget" => Deed::Forget,
+            "kick" => Deed::Kick { why: rest() },
+            "ban-ip" => match args.first().map(|a| a.parse()) {
+                Some(Ok(ip)) => return Some(self.ban_ip(by, ip)),
+                _ => Deed::BanIp,
+            },
             "gamemode" => return Some(self.gamemode(by, args)),
             "ops" => return Some(self.access.describe_ops()),
             "bans" => return Some(self.access.describe_bans()),
@@ -201,70 +207,55 @@ impl Server {
                 }
                 return Some(self.access.describe_allowed());
             }
-            "kick" => {
-                let Some(name) = args.first() else {
-                    return Some("usage: /kick NAME [why]".into());
-                };
-                let Some(i) = self.client_called(name) else {
-                    return Some(format!("{name} isn't here"));
-                };
-                let why = match args.get(1) {
-                    Some(_) => format!("you were kicked: {}", rest()),
-                    None => "you were kicked".into(),
-                };
-                let name = self.clients[i].name.clone();
-                self.clients[i].kick(&why);
-                self.chat(format!("{name} was kicked"));
-                return Some(format!("kicked {name}"));
-            }
-            "ban-ip" => {
-                let Some(who) = args.first() else {
-                    return Some("usage: /ban-ip NAME or IP".into());
-                };
-                let ip = who.parse().ok().or_else(|| {
-                    let i = self.client_called(who)?;
-                    self.clients[i].ip
-                });
-                let Some(ip) = ip else {
-                    return Some(format!("{who} isn't an address or someone here"));
-                };
-                let ip = self.access.ban_ip(ip, by.name());
-                for c in &mut self.clients {
-                    if c.ip.is_some_and(|ip| self.access.is_ip_banned(ip)) {
-                        c.kick("you are banned from this server");
-                    }
-                }
-                return Some(format!("banned {ip}"));
-            }
             "pardon-ip" => {
                 let Some(ip) = args.first().and_then(|a| a.parse().ok()) else {
                     return Some("usage: /pardon-ip IP".into());
                 };
-                return Some(if self.access.pardon_ip(ip) {
-                    format!("{ip} may join again")
-                } else {
-                    format!("{ip} wasn't banned")
-                });
-            }
-            "forget" => {
-                let Some(name) = args.first() else {
-                    return Some("usage: /forget NAME".into());
-                };
-                return Some(if self.access.forget_name(name) {
-                    format!("{name} is free for whoever takes it next")
-                } else {
-                    format!("nobody goes by {name}")
-                });
+                return Some(self.pardon_ip(ip));
             }
             _ => return None,
         };
         let Some(name) = args.first() else {
-            return Some(format!("usage: /{verb} NAME"));
+            return Some(match deed {
+                Deed::Kick { .. } => "usage: /kick NAME [why]".into(),
+                Deed::BanIp => "usage: /ban-ip NAME or IP".into(),
+                _ => format!("usage: /{verb} NAME"),
+            });
         };
+        Some(self.deal(by, name, deed))
+    }
+
+    /// Do `deed` to whoever's called `name`, or has it for an id; what to say
+    /// about it. (The caller has checked `by` may.)
+    pub(crate) fn deal(&mut self, by: &By, name: &str, deed: Deed) -> String {
+        match deed {
+            Deed::Kick { why } => return self.kick(name, &why),
+            Deed::Mode(mode) => {
+                return self.gamemode(by, &[mode.map_or("world", Mode::name), name]);
+            }
+            Deed::BanIp => {
+                let ip = self.client_called(name).and_then(|i| self.clients[i].ip);
+                return match ip {
+                    Some(ip) => self.ban_ip(by, ip),
+                    None => format!("{name} isn't an address or someone here"),
+                };
+            }
+            Deed::Forget => {
+                // (Freed by name, whichever they're called by here.)
+                let named = self.access.find(name).map(|p| p.name);
+                let name = named.filter(|n| !n.is_empty()).unwrap_or(name.into());
+                return if self.access.forget_name(&name) {
+                    format!("{name} is free for whoever takes it next")
+                } else {
+                    format!("nobody goes by {name}")
+                };
+            }
+            _ => {}
+        }
         // Someone who has been here, or named by id; or else perhaps an
         // account that hasn't.
         if let Some(player) = self.access.find(name) {
-            return Some(self.act(&deed, &player, by.name()));
+            return self.act(&deed, &player, by.name());
         }
         match &self.lookup {
             Some(lookup) if auth::valid_name(name) => {
@@ -274,19 +265,54 @@ impl Server {
                     by: by.clone(),
                     answer: lookup(name),
                 });
-                Some(format!("looking up {name}..."))
+                format!("looking up {name}...")
             }
-            _ => Some(format!(
+            _ => format!(
                 "nobody called {name} has been here: use their id (they see it on being refused, \
                  and in their Account menu)"
-            )),
+            ),
         }
     }
 
+    /// The client called `name`, or with it for an id, who isn't the host.
     fn client_called(&self, name: &str) -> Option<usize> {
+        let id = auth::parse_uuid(name);
+        let is = |p: &Player| id == Some(p.id) || p.name.eq_ignore_ascii_case(name);
         self.clients
             .iter()
-            .position(|c| !c.gone && c.proven.is_some() && c.name.eq_ignore_ascii_case(name))
+            .position(|c| !c.gone && c.proven.as_ref().is_some_and(is))
+    }
+
+    fn kick(&mut self, name: &str, why: &str) -> String {
+        let Some(i) = self.client_called(name) else {
+            return format!("{name} isn't here");
+        };
+        let why = match why {
+            "" => "you were kicked".into(),
+            why => format!("you were kicked: {why}"),
+        };
+        let name = self.clients[i].name.clone();
+        self.clients[i].kick(&why);
+        self.chat(format!("{name} was kicked"));
+        format!("kicked {name}")
+    }
+
+    fn ban_ip(&mut self, by: &By, ip: IpAddr) -> String {
+        let ip = self.access.ban_ip(ip, by.name());
+        for c in &mut self.clients {
+            if c.ip.is_some_and(|ip| self.access.is_ip_banned(ip)) {
+                c.kick("you are banned from this server");
+            }
+        }
+        format!("banned {ip}")
+    }
+
+    pub(crate) fn pardon_ip(&mut self, ip: IpAddr) -> String {
+        if self.access.pardon_ip(ip) {
+            format!("{ip} may join again")
+        } else {
+            format!("{ip} wasn't banned")
+        }
     }
 
     /// Do `deed` to `player`; what to say about it.
@@ -317,9 +343,9 @@ impl Server {
             Deed::Ban { .. } if self.access.is_op(&player.id) => {
                 format!("{name} is an op: /deop them first")
             }
-            Deed::Ban { reason } => {
-                self.access.ban(player, reason, by);
-                let why = match reason.as_str() {
+            Deed::Ban { why } => {
+                self.access.ban(player, why, by);
+                let why = match why.as_str() {
                     "" => "you are banned from this server".into(),
                     why => format!("you are banned from this server: {why}"),
                 };
@@ -357,6 +383,8 @@ impl Server {
                 format!("{name} is off the allowlist"),
                 format!("{name} wasn't on the allowlist"),
             ),
+            // (`deal` has seen to those.)
+            Deed::Kick { .. } | Deed::BanIp | Deed::Forget | Deed::Mode(_) => String::new(),
         };
         log::info!("{by}: {reply}");
         reply
@@ -381,14 +409,10 @@ impl Server {
                 }
                 Ok(Ok(Some(player))) => {
                     // They may have been an op when they asked.
-                    let still = match &p.by {
-                        By::Console => true,
-                        By::Client(id, _) => self
-                            .clients
-                            .iter()
-                            .position(|c| c.id == *id && !c.gone)
-                            .is_some_and(|i| self.may_run(i)),
-                    };
+                    let still = p.by.client().is_none_or(|id| {
+                        let i = self.clients.iter().position(|c| c.id == id && !c.gone);
+                        i.is_some_and(|i| self.may_run(i))
+                    });
                     if !still {
                         continue;
                     }
@@ -398,14 +422,19 @@ impl Server {
                 Ok(Err(err)) => format!("couldn't look up {}: {err}", p.name),
                 Err(TryRecvError::Disconnected) => format!("couldn't look up {}", p.name),
             };
-            match p.by {
-                By::Console => log::info!("{reply}"),
-                By::Client(id, _) => {
-                    if let Some(c) = self.clients.iter_mut().find(|c| c.id == id) {
-                        c.send(ServerMsg::Chat(reply));
-                    }
-                }
-            }
+            self.answer(&p.by, reply);
+        }
+    }
+
+    /// Say `reply` to whoever asked, where they did.
+    pub(crate) fn answer(&mut self, by: &By, reply: String) {
+        let msg = match by {
+            By::Console => return log::info!("{reply}"),
+            By::Client(..) => ServerMsg::Chat(reply),
+            By::Screen(..) => ServerMsg::Done(reply),
+        };
+        if let Some(c) = self.clients.iter_mut().find(|c| by.client() == Some(c.id)) {
+            c.send(msg);
         }
     }
 }

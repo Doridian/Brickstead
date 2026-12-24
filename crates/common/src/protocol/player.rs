@@ -147,3 +147,19 @@ impl Kept {
                 .all(|p| p.len() <= Self::MOST && p.iter().all(|(n, _)| n.len() <= Self::MOST * 2))
     }
 }
+
+/// Somebody who's here, for the list of players. What they're called is in
+/// `ServerMsg::Names`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, bitcode::Encode, bitcode::Decode)]
+pub struct Present {
+    /// As in `PlayerState`.
+    pub id: u32,
+    /// How long it takes from the server to them and back, in milliseconds,
+    /// if there's a network between.
+    pub ping: Option<u16>,
+    /// The world runs on their computer.
+    pub host: bool,
+    pub op: bool,
+    /// They only look on: said to ops and others who do.
+    pub spectates: bool,
+}

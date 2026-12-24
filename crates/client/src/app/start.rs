@@ -14,6 +14,7 @@ use super::{App, TitleStats, UserEvent};
 use crate::build::Builder;
 use crate::camera::{Camera, FlyController};
 use crate::session::Session;
+use crate::ui::menu::running::Sheet;
 use crate::ui::menu::{Menu, Screen};
 use crate::worlds::WorldInfo;
 
@@ -200,7 +201,8 @@ fn start_session(world: Option<&WorldInfo>) -> anyhow::Result<Session> {
 }
 
 /// The main menu, unless we're playing already, or the one asked for with
-/// SUPERBRICK_MENU=main|worlds|create|servers|public|join|account|settings|graphics|keys|keys-taken|pause
+/// SUPERBRICK_MENU=main|worlds|create|servers|public|join|account|settings|graphics|keys|keys-taken|pause|
+/// mode|rules|players
 /// (?menu= in the browser), for screenshots.
 fn start_menu(playing: bool) -> Menu {
     let mut menu = if playing { Menu::closed() } else { Menu::new() };
@@ -227,6 +229,9 @@ fn start_menu(playing: bool) -> Menu {
                 hash: String::new(),
             },
             "pause" => Screen::Pause,
+            "mode" => Screen::Running(Sheet::Mode),
+            "rules" => Screen::Running(Sheet::Rules),
+            "players" => Screen::Running(Sheet::Players),
             _ => Screen::Main,
         });
         if m == "keys-taken" {
