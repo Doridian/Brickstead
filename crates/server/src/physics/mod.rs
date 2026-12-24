@@ -50,7 +50,7 @@ pub use bodies::BLADES;
 use drive::Driver;
 pub use drive::{Drive, PropDrive, THRUST, WheelDrive};
 use rooms::Rooms;
-pub use solid::{soft, world_boxes};
+pub use solid::{merged, soft, world_boxes};
 use units::Origin;
 pub use yard::Tie;
 use yard::{Around, Loose, PUSH_SPEED, Yard, bounds_of};
@@ -428,6 +428,23 @@ impl Physics {
     /// The body's bounds, in units.
     pub fn bounds(&self, h: BodyId) -> WorldBox {
         self.loose(h).bounds
+    }
+
+    /// The bounds (units) of each part of what's in `region`, but for body
+    /// `but`.
+    pub fn boxes_in(&self, region: WorldBox, but: Option<BodyId>) -> Vec<(DVec3, DVec3)> {
+        let mut out = Vec::new();
+        for y in self.yards.values() {
+            let near =
+                |(id, b): &(&BodyId, &Loose)| Some(**id) != but && b.bounds.intersects(region);
+            for (_, b) in y.bodies.iter().filter(near) {
+                out.extend(y.rapier.bodies[b.handle].colliders().iter().map(|&c| {
+                    let b = y.rapier.colliders[c].compute_aabb();
+                    (y.origin.from(b.mins), y.origin.from(b.maxs))
+                }));
+            }
+        }
+        out
     }
 
     /// Start driving body `h` as `drive` says, facing `forward` (its own

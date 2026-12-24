@@ -12,7 +12,8 @@ use webauthn_rs::prelude::Passkey;
 /// How long a sign-in on the website lasts, in seconds.
 pub const SESSION_SECS: u64 = 30 * 24 * 60 * 60;
 /// How long until a name can be changed again, and for how long after the
-/// old one stays its owner's, so nobody poses as them.
+/// old one stays its owner's, so nobody poses as them. As long, nobody can
+/// have the name of an account that was deleted.
 pub const RENAME_SECS: u64 = 30 * 24 * 60 * 60;
 /// How long an invite is good for.
 pub const INVITE_SECS: u64 = 30 * 24 * 60 * 60;
@@ -59,6 +60,10 @@ CREATE TABLE IF NOT EXISTS devices (
 CREATE TABLE IF NOT EXISTS invites (
     code BLOB PRIMARY KEY,
     expires INTEGER NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS gone_names (
+    name TEXT PRIMARY KEY COLLATE NOCASE,
+    until INTEGER NOT NULL
 ) STRICT;
 ";
 
@@ -114,11 +119,23 @@ fn user_of(row: &rusqlite::Row) -> rusqlite::Result<User> {
 fn name_free(tx: &Transaction, name: &str, user: &PlayerId, now: u64) -> Result<bool> {
     let taken: bool = tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM users WHERE name = ?1 AND id != ?2)
-             OR EXISTS (SELECT 1 FROM held_names WHERE name = ?1 AND user != ?2 AND until > ?3)",
+             OR EXISTS (SELECT 1 FROM held_names WHERE name = ?1 AND user != ?2 AND until > ?3)
+             OR EXISTS (SELECT 1 FROM gone_names WHERE name = ?1 AND until > ?3)",
         params![name, user, now],
         |r| r.get(0),
     )?;
     Ok(!taken)
+}
+
+/// Whether there's (still) an account `user`: it may have been deleted since
+/// whatever goes on began.
+fn still_there(db: &Connection, user: &PlayerId) -> Result<()> {
+    let there: bool = db.query_row(
+        "SELECT EXISTS (SELECT 1 FROM users WHERE id = ?1)",
+        [user],
+        |r| r.get(0),
+    )?;
+    if there { Ok(()) } else { Err(DELETED) }
 }
 
 fn add_passkey(tx: &Transaction, user: &PlayerId, passkey: &Passkey, now: u64) -> Result<()> {
@@ -140,6 +157,7 @@ fn hashed(token: &str) -> Vec<u8> {
 }
 
 pub const TAKEN: Error = Error::Refused("that name is taken");
+const DELETED: Error = Error::Refused("that account was deleted");
 pub const NOT_INVITED: Error =
     Error::Refused("new accounts need an invite, and that one is used up or too old");
 
@@ -156,6 +174,8 @@ impl Db {
     fn set_up(db: Connection) -> anyhow::Result<Self> {
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "foreign_keys", true)?;
+        // What a deleted account had is written over, not only let go of.
+        db.pragma_update(None, "secure_delete", true)?;
         db.execute_batch(SCHEMA)?;
         Ok(Self(db))
     }
@@ -218,6 +238,7 @@ impl Db {
             return Err(TAKEN);
         }
         tx.execute("DELETE FROM held_names WHERE name = ?1", [name])?;
+        tx.execute("DELETE FROM gone_names WHERE name = ?1", [name])?;
         tx.execute(
             "INSERT INTO users (id, name, created) VALUES (?1, ?2, ?3)",
             params![id, name, now],
@@ -231,6 +252,7 @@ impl Db {
         let tx = self.0.transaction()?;
         // As it is by now, whatever was so when they asked: two requests at
         // once are still two changes.
+        still_there(&tx, &user.id)?;
         let user = tx.query_row(
             "SELECT id, name, renamed FROM users WHERE id = ?1",
             [&user.id],
@@ -245,6 +267,7 @@ impl Db {
                 return Err(TAKEN);
             }
             tx.execute("DELETE FROM held_names WHERE name = ?1", [name])?;
+            tx.execute("DELETE FROM gone_names WHERE name = ?1", [name])?;
             tx.execute(
                 "INSERT OR REPLACE INTO held_names (name, user, until) VALUES (?1, ?2, ?3)",
                 params![user.name, user.id, now + RENAME_SECS],
@@ -258,6 +281,25 @@ impl Db {
             "UPDATE users SET name = ?2 WHERE id = ?1",
             params![user.id, name],
         )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Delete `user`'s account: its name, passkeys, devices and sign-ins, all
+    /// or nothing. Its name, and one it gave up lately, stay nobody's for a
+    /// while; whose they were isn't kept.
+    pub fn delete_user(&mut self, user: &PlayerId, now: u64) -> Result<()> {
+        let tx = self.0.transaction()?;
+        still_there(&tx, user)?;
+        tx.execute("DELETE FROM gone_names WHERE until <= ?1", [now])?;
+        tx.execute(
+            "INSERT OR REPLACE INTO gone_names (name, until)
+                 SELECT name, until FROM held_names WHERE user = ?1 AND until > ?2
+                 UNION ALL SELECT name, ?3 FROM users WHERE id = ?1",
+            params![user, now, now + RENAME_SECS],
+        )?;
+        // (All that's the account's goes with it: `ON DELETE CASCADE`.)
+        tx.execute("DELETE FROM users WHERE id = ?1", [user])?;
         tx.commit()?;
         Ok(())
     }
@@ -290,6 +332,7 @@ impl Db {
 
     pub fn add_passkey(&mut self, user: &PlayerId, key: &Passkey, now: u64) -> Result<()> {
         let tx = self.0.transaction()?;
+        still_there(&tx, user)?;
         let n: usize = tx.query_row(
             "SELECT count(*) FROM passkeys WHERE user = ?1",
             [user],
@@ -339,6 +382,7 @@ impl Db {
 
     /// Sign `user` in on the website; the token to know them by.
     pub fn new_session(&self, user: &PlayerId, now: u64) -> Result<String> {
+        still_there(&self.0, user)?;
         self.0
             .execute("DELETE FROM sessions WHERE expires <= ?1", [now])?;
         let token = auth::hex(&auth::random::<32>());
@@ -375,6 +419,7 @@ impl Db {
     /// other).
     pub fn add_device(&mut self, user: &PlayerId, key: &Key, label: &str, now: u64) -> Result<()> {
         let tx = self.0.transaction()?;
+        still_there(&tx, user)?;
         tx.execute("DELETE FROM devices WHERE key = ?1", [key])?;
         let n: usize = tx.query_row(
             "SELECT count(*) FROM devices WHERE user = ?1",
@@ -439,6 +484,19 @@ impl Db {
         Ok(())
     }
 
+    /// How many accounts, and things of theirs, there are.
+    #[cfg(test)]
+    pub fn left(&self) -> usize {
+        let of = |table: &str| -> usize {
+            let count = format!("SELECT count(*) FROM {table}");
+            self.0.query_row(&count, [], |r| r.get(0)).unwrap()
+        };
+        ["users", "held_names", "passkeys", "sessions", "devices"]
+            .map(of)
+            .iter()
+            .sum()
+    }
+
     #[cfg(test)]
     pub fn add_user(&self, name: &str) -> User {
         let id = auth::new_account_id();
@@ -491,6 +549,89 @@ mod tests {
         let second = db.rename(&ann, "Annie", 100);
         assert!(matches!(second, Err(Error::Refused(_))));
         assert!(db.name_free("Annie", 100).unwrap());
+    }
+
+    #[test]
+    fn a_deleted_accounts_names_are_nobodys_for_a_while() {
+        let mut db = Db::in_memory();
+        let ann = db.add_user("Ann");
+        let bob = db.add_user("Bob");
+        db.rename(&ann, "Anna", 100).unwrap();
+        db.rename(&bob, "Rob", 100).unwrap();
+        db.delete_user(&ann.id, 1000).unwrap();
+        assert_eq!(db.user_named("Anna").unwrap(), None);
+        // The one she had as long as from any change, the one before as
+        // long as it was hers; not even Bob's to change to.
+        let later = 1000 + RENAME_SECS;
+        assert!(!db.name_free("ANNA", later - 1).unwrap());
+        assert!(db.name_free("Anna", later).unwrap());
+        assert!(!db.name_free("Ann", 99 + RENAME_SECS).unwrap());
+        assert!(db.name_free("Ann", 100 + RENAME_SECS).unwrap());
+        let taken = db.rename(&bob, "anna", later - 1);
+        assert!(matches!(taken, Err(Error::Refused(_))));
+        db.rename(&bob, "anna", later).unwrap();
+        // His own old name isn't let go of by it.
+        assert!(!db.name_free("Rob", later + 1).unwrap());
+        // Those that ran out are forgotten the next time one's deleted.
+        db.delete_user(&bob.id, later + 1).unwrap();
+        let kept: Vec<String> = (db.0.prepare("SELECT name FROM gone_names ORDER BY name"))
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(kept, ["anna", "Rob"]);
+    }
+
+    #[test]
+    fn nothing_is_left_of_a_deleted_account_nor_comes_after() {
+        let mut db = Db::in_memory();
+        let (ann, bob) = (db.add_user("Ann"), db.add_user("Bob"));
+        for (user, key) in [(&ann, [5; 32]), (&bob, [6; 32])] {
+            db.add_device(&user.id, &key, "desk", 1).unwrap();
+        }
+        let token = db.new_session(&ann.id, 1).unwrap();
+        let bobs = db.new_session(&bob.id, 1).unwrap();
+        db.delete_user(&ann.id, 2).unwrap();
+        assert_eq!(db.session(&token, 3).unwrap(), None);
+        assert_eq!(db.device_user(&[5; 32], 3).unwrap(), None);
+        // What was under way as it went, seeing her as she was.
+        let refused = [
+            db.new_session(&ann.id, 3).map(|_| ()),
+            db.add_device(&ann.id, &[7; 32], "late", 3),
+            db.rename(&ann, "Annie", 3),
+            db.delete_user(&ann.id, 3),
+        ];
+        for r in refused {
+            assert!(matches!(r, Err(Error::Refused(_))), "{r:?}");
+        }
+        // One that Bob let in meanwhile stays his.
+        assert_eq!(db.device_user(&[6; 32], 3).unwrap(), Some(bob.clone()));
+        assert_eq!(db.session(&bobs, 3).unwrap(), Some(bob));
+        for table in ["sessions", "devices", "users"] {
+            let count = format!("SELECT count(*) FROM {table}");
+            let n: usize = db.0.query_row(&count, [], |r| r.get(0)).unwrap();
+            assert_eq!(n, 1, "{table}");
+        }
+    }
+
+    /// The database as masters up to 0.2.4 made it.
+    #[test]
+    fn an_older_masters_accounts_can_be_deleted() {
+        let old = Connection::open_in_memory().unwrap();
+        let (before, _) = SCHEMA
+            .split_once("CREATE TABLE IF NOT EXISTS gone_names")
+            .unwrap();
+        old.execute_batch(before).unwrap();
+        old.execute(
+            "INSERT INTO users (id, name, created) VALUES (?1, 'Ann', 5)",
+            [[1u8; 16]],
+        )
+        .unwrap();
+        let mut db = Db::set_up(old).unwrap();
+        let ann = db.user_named("ann").unwrap().unwrap();
+        db.delete_user(&ann.id, 100).unwrap();
+        assert!(!db.name_free("Ann", 101).unwrap());
     }
 
     #[test]

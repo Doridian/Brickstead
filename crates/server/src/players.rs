@@ -70,6 +70,8 @@ pub(crate) struct Client {
     pub kicked: bool,
     /// The tick of the client's last chat line, against flooding.
     pub chatted: Option<u64>,
+    /// The tick a place was last looked for to set something upright for them.
+    pub righted: Option<u64>,
     /// What they're mining, and all else survival needs to know.
     pub at_work: AtWork,
     /// What's to be sent.
@@ -183,6 +185,7 @@ impl Server {
             gone: false,
             kicked: false,
             chatted: None,
+            righted: None,
             at_work: AtWork::default(),
             out: Vec::new(),
             post,

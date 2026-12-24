@@ -36,6 +36,7 @@ mod streaming;
 mod survival;
 mod turning;
 mod untrusted;
+mod upright;
 
 fn drain(end: &ClientEnd) -> Vec<ServerMsg> {
     std::iter::from_fn(|| end.try_recv().unwrap()).collect()

@@ -171,16 +171,25 @@ impl<'a> Visitor<'a> {
 
     /// Sign in; what was sent to finish, too.
     fn login(&mut self, name: &str) -> (Result<(), String>, Value) {
-        let started: Value = self
-            .post("/api/login/start", json!({"name": name}))
-            .unwrap();
+        let done = self.use_passkey("/api/login", json!({"name": name}));
+        (self.post("/api/login/finish", done.clone()), done)
+    }
+
+    /// Delete the account.
+    fn delete(&mut self) -> Result<(), String> {
+        let done = self.use_passkey("/api/me/delete", json!({}));
+        self.post("/api/me/delete/finish", done)
+    }
+
+    /// Start what takes a passkey, and use it: what to send to finish.
+    fn use_passkey(&mut self, path: &str, body: Value) -> Value {
+        let started: Value = self.post(&format!("{path}/start"), body).unwrap();
         let options = serde_json::from_value(started["options"].clone()).unwrap();
         let used = self
             .passkeys
             .do_authentication(Url::parse(&self.site.url).unwrap(), options)
             .unwrap();
-        let done = json!({"ceremony": started["ceremony"], "credential": used});
-        (self.post("/api/login/finish", done.clone()), done)
+        json!({"ceremony": started["ceremony"], "credential": used})
     }
 }
 
@@ -445,6 +454,122 @@ fn a_code_still_works_after_making_room_for_the_device() {
     let out = json!({"id": me["devices"][0]["id"]});
     ann.post::<()>("/api/me/device/remove", out).unwrap();
     ann.post::<()>(&approve(&one_more), json!({})).unwrap();
+}
+
+/// With a passkey, and nobody else's: then all of it's gone, for the games
+/// signed in to it too.
+#[test]
+fn an_account_is_deleted_with_a_passkey_and_is_gone() {
+    let site = site();
+    let mut ann = Visitor::new(&site);
+    assert!(
+        ann.post::<Value>("/api/me/delete/start", json!({}))
+            .is_err(),
+        "nobody's signed in"
+    );
+    ann.register("Ann").unwrap();
+    let game = Identity::generate();
+    let link = |game: &Identity| {
+        let device = "desk".into();
+        let start = Signed::new(game, &site.url, paths::LINK, &LinkStart { device });
+        http::post::<Link>(&site.url, paths::LINK, &start).unwrap()
+    };
+    let approve = |link: &Link| format!("/api/me/link/{}/approve", link.code);
+    ann.post::<()>(&approve(&link(&game)), json!({})).unwrap();
+    let account = || {
+        let ask = Signed::new(&game, &site.url, paths::ACCOUNT, &());
+        http::post::<Option<Account>>(&site.url, paths::ACCOUNT, &ask).unwrap()
+    };
+    let before = account().expect("signed in").user;
+
+    // Signing in with a passkey isn't asking for that, nor is Bob's hers.
+    let login = ann.use_passkey("/api/login", json!({"name": "Ann"}));
+    let mixed = ann.post::<()>("/api/me/delete/finish", login);
+    assert!(mixed.unwrap_err().contains("isn't what was started"));
+    let mut bob = Visitor::new(&site);
+    bob.register("Bob").unwrap();
+    let hers = ann.use_passkey("/api/me/delete", json!({}));
+    assert!(bob.post::<()>("/api/me/delete/finish", hers).is_err());
+    let evil = ann.call_from::<Value>(
+        "https://evil.example",
+        "/api/me/delete/start",
+        Some(json!({})),
+    );
+    assert!(evil.unwrap_err().contains("only from this site"));
+    assert!(account().is_some());
+    assert_eq!(bob.get::<Value>("/api/me").unwrap()["name"], "Bob");
+
+    // Elsewhere she's signed in too, and about to be, and to add a passkey.
+    let old_cookie = ann.cookie.clone();
+    let login = ann.use_passkey("/api/login", json!({"name": "Ann"}));
+    let late = link(&Identity::generate());
+    ann.delete().unwrap();
+    assert!(ann.get::<Value>("/api/me").is_err());
+    ann.cookie = old_cookie;
+    assert!(ann.get::<Value>("/api/me").is_err(), "signed out for good");
+    assert!(ann.post::<()>(&approve(&late), json!({})).is_err());
+    assert!(ann.post::<()>("/api/login/finish", login).is_err());
+    assert!(ann.get::<Value>("/api/me").is_err());
+    assert_eq!(account(), None, "the game's told it's signed out");
+    assert_eq!(http::user(&site.url, "Ann").unwrap(), None);
+
+    // Nobody can pose as her, but she can begin anew.
+    let mut other = Visitor::new(&site);
+    assert!(other.register("ann").unwrap_err().contains("taken"));
+    ann.register("Ann2").unwrap();
+    ann.post::<()>(&approve(&link(&game)), json!({})).unwrap();
+    let after = account().expect("signed in again").user;
+    assert_ne!(after.id, before.id, "someone new");
+}
+
+/// Deleting while signing in, renaming and letting a game in, over and
+/// over: whatever comes first, nothing of the account is left after.
+#[test]
+fn whatever_goes_on_as_an_account_is_deleted_leaves_nothing_of_it() {
+    let site = site();
+    for round in 0..8 {
+        let name = format!("Ann{round}");
+        let mut ann = Visitor::new(&site);
+        ann.register(&name).unwrap();
+        let game = Identity::generate();
+        let device = "desk".into();
+        let start = Signed::new(&game, &site.url, paths::LINK, &LinkStart { device });
+        let link: Link = http::post(&site.url, paths::LINK, &start).unwrap();
+        let login = ann.use_passkey("/api/login", json!({"name": name}));
+        let delete = ann.use_passkey("/api/me/delete", json!({}));
+        let others = [
+            ("/api/login/finish".to_string(), login),
+            (format!("/api/me/link/{}/approve", link.code), json!({})),
+            (
+                "/api/me/rename".into(),
+                json!({"name": format!("Eve{round}")}),
+            ),
+        ];
+        let cookie = &ann.cookie;
+        std::thread::scope(|s| {
+            for (path, body) in others {
+                let mut also = Visitor::new(&site);
+                also.cookie = cookie.clone();
+                s.spawn(move || {
+                    if let Err(said) = also.post::<()>(&path, body) {
+                        assert!(!said.contains("something broke"), "{path}: {said}");
+                    }
+                    // (Signed in just before, she's out again.)
+                });
+            }
+            let mut also = Visitor::new(&site);
+            also.cookie = cookie.clone();
+            s.spawn(move || also.post::<()>("/api/me/delete/finish", delete).unwrap());
+        });
+        assert!(ann.get::<Value>("/api/me").is_err());
+        let ask = Signed::new(&game, &site.url, paths::ACCOUNT, &());
+        let left = http::post::<Option<Account>>(&site.url, paths::ACCOUNT, &ask);
+        assert_eq!(left, Ok(None));
+        for name in [name, format!("Eve{round}")] {
+            assert_eq!(http::user(&site.url, &name).unwrap(), None);
+        }
+        assert_eq!(site.app.db().left(), 0, "round {round}");
+    }
 }
 
 /// Bytes sent to the site by hand, and what it says until it hangs up.

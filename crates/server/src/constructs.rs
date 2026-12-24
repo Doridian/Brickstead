@@ -166,6 +166,16 @@ impl Server {
         k
     }
 
+    /// The bounds of all of `bricks`, of which there are some.
+    pub(crate) fn around(&self, bricks: &[Brick]) -> WorldBox {
+        (bricks.iter().map(|b| self.reach(b)))
+            .reduce(|a, b| WorldBox {
+                min: a.min.min(b.min),
+                max: a.max.max(b.max),
+            })
+            .expect("components are not empty")
+    }
+
     /// Make a construct of `bricks`, with the `cables` between them and
     /// their batteries as full as `fills` says, pushed over away from
     /// `cutter` if given. Returns its index.
@@ -179,14 +189,7 @@ impl Server {
         self.next_construct += 1;
         let id = self.next_construct;
         let wire: Vec<WireBrick> = bricks.iter().map(WireBrick::new).collect();
-        let bounds = bricks
-            .iter()
-            .map(|b| self.reach(b))
-            .reduce(|a, b| WorldBox {
-                min: a.min.min(b.min),
-                max: a.max.max(b.max),
-            })
-            .expect("components are not empty");
+        let bounds = self.around(&bricks);
         let centre = (bounds.min + bounds.max) / 2;
         // Topple away from whoever cut it.
         let away = cutter

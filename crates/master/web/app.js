@@ -56,12 +56,12 @@ async function makePasskey(where, body) {
   await call(`${where}/finish`, { ceremony, credential: made.toJSON() });
 }
 
-async function usePasskey(name) {
+async function usePasskey(where, body) {
   needPasskeys();
-  const { ceremony, options } = await call("/api/login/start", { name });
+  const { ceremony, options } = await call(`${where}/start`, body);
   const publicKey = PublicKeyCredential.parseRequestOptionsFromJSON(options.publicKey);
   const used = await navigator.credentials.get({ publicKey });
-  await call("/api/login/finish", { ceremony, credential: used.toJSON() });
+  await call(`${where}/finish`, { ceremony, credential: used.toJSON() });
 }
 
 /// The code of a game that wants in, from the address it opened.
@@ -116,6 +116,7 @@ async function show() {
   $("enter").hidden = !!me;
   $("link").hidden = !link;
   $("account").hidden = !me || !!link;
+  $("deleting").hidden = true;
   $("enter-why").textContent = code ? "Sign in to let the game in." : "";
   if (!me) {
     const { open } = await call("/api/registration");
@@ -166,7 +167,7 @@ $("enter-form").addEventListener("submit", (e) => {
       await makePasskey("/api/register", { name, invite: inviteCode() });
       forget("invite");
     } else {
-      await usePasskey(name);
+      await usePasskey("/api/login", { name });
     }
     await show();
   });
@@ -202,6 +203,23 @@ $("rename-form").addEventListener("submit", (e) => {
 $("logout").addEventListener("click", () => attempt(async () => {
   await call("/api/logout", {});
   await show();
+}));
+
+$("delete").addEventListener("click", () => attempt(async () => {
+  const { open } = await call("/api/registration");
+  $("delete-invite").hidden = open;
+  $("delete-name").textContent = $("account-name").textContent;
+  $("account").hidden = true;
+  $("deleting").hidden = false;
+  scrollTo(0, 0);
+}));
+
+$("delete-no").addEventListener("click", () => attempt(show));
+
+$("delete-yes").addEventListener("click", () => attempt(async () => {
+  await usePasskey("/api/me/delete", {});
+  await show();
+  say("Your account is deleted.");
 }));
 
 window.addEventListener("hashchange", () => attempt(show));

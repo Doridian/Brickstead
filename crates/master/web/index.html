@@ -69,7 +69,40 @@
       </form>
       <p class="note" id="rename-when"></p>
 
-      <button id="logout" class="second">Sign out of this website</button>
+      <div class="buttons" id="leave">
+        <button id="logout" class="second">Sign out of this website</button>
+        <button id="delete" class="second danger">Delete account</button>
+      </div>
+    </section>
+
+    <section id="deleting" hidden>
+      <h2>Delete <span id="delete-name"></span>?</h2>
+      <p class="warning">This can't be undone, by us either.</p>
+      <h3>What goes, at once</h3>
+      <ul class="plain">
+        <li>Your account and its name</li>
+        <li>Its passkeys: they open nothing any more, but stay on your devices until you
+          remove them there</li>
+        <li>Your sign-ins, on this website and in every game. One signed in can still join
+          servers for up to a day</li>
+      </ul>
+      <h3>What stays</h3>
+      <ul class="plain">
+        <li>What you built, in the worlds it's in</li>
+        <li>What servers keep about you there, such as where you were, under your player id.
+          A new account has another id, so it doesn't get that back</li>
+        <li>Reports you've sent us, with your name and player id: they're files that people
+          read</li>
+        <li>Your name, on a list of names nobody can take for 30 days (not you either), so
+          that nobody passes for you</li>
+      </ul>
+      <p id="delete-invite">You'd need a new invite to make another account: the one you used
+        stays used.</p>
+      <p>To delete it, use one of its passkeys once more.</p>
+      <div class="buttons">
+        <button id="delete-yes" class="danger">Delete my account</button>
+        <button id="delete-no" class="second">Keep it</button>
+      </div>
     </section>
     <p class="note"><a href="/play">Play in the browser</a>, or
       <a href="/">get the app</a>.</p>

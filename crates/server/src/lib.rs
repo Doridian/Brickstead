@@ -69,6 +69,7 @@ mod sections;
 mod streaming;
 mod sun;
 mod survival;
+mod upright;
 mod wildlife;
 
 use constructs::Construct;

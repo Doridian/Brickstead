@@ -9,6 +9,7 @@ use superbrick_common::lattice::{UNITS_PER_PLATE, UNITS_PER_STUD};
 use superbrick_common::orientation::Orientation;
 use superbrick_common::protocol::{EditOp, ServerMsg, WireBrick};
 use superbrick_common::section::BrickFlags;
+use superbrick_common::shape::ShapeRegistry;
 use superbrick_common::world::Brick;
 
 use crate::Server;
@@ -19,6 +20,71 @@ pub(crate) const SETTLE_REACH: f64 = 800.0;
 /// How far above its snapped place a landing construct may be lifted to
 /// clear what it would overlap, or let down onto what's under it, in plates.
 const LIFT_PLATES: i64 = 12;
+
+/// Bricks turned together, and moved onto the stud grid.
+pub(crate) struct Turned {
+    pub bricks: Vec<Brick>,
+    turn: Orientation,
+    /// A point of them as they were, and where that is.
+    from: I64Vec3,
+    base: I64Vec3,
+}
+
+impl Turned {
+    /// `bricks` by `turn`, so that the point `centre` of them is `at` (or as
+    /// near to it as the grid has it).
+    pub(crate) fn new(
+        reg: &ShapeRegistry,
+        bricks: &[Brick],
+        (centre, at): (I64Vec3, DVec3),
+        turn: Orientation,
+    ) -> Self {
+        let offset = |b: &Brick| {
+            reg.get(b.kind.shape)
+                .map_or(IVec3::ZERO, |s| s.placement_offset(b.orient))
+                .as_i64vec3()
+        };
+        // Where the first brick's shape origin goes; the rest keep their
+        // places relative to it, turned exactly.
+        let first = bricks[0];
+        let from = first.pos + offset(&first);
+        let first = Brick {
+            orient: first.orient.then(turn),
+            ..first
+        };
+        let pos = at + turn.quat() * (from - centre).as_dvec3() - offset(&first).as_dvec3();
+        let grid = DVec3::new(
+            UNITS_PER_STUD as f64,
+            UNITS_PER_PLATE as f64,
+            UNITS_PER_STUD as f64,
+        );
+        let mut out = Self {
+            bricks: Vec::new(),
+            turn,
+            from,
+            base: ((pos / grid).round() * grid).as_i64vec3() + offset(&first),
+        };
+        out.bricks = (bricks.iter())
+            .map(|b| {
+                let moved = Brick {
+                    orient: b.orient.then(turn),
+                    flags: Default::default(),
+                    ..*b
+                };
+                Brick {
+                    pos: out.to(b.pos + offset(b)) - offset(&moved),
+                    ..moved
+                }
+            })
+            .collect();
+        out
+    }
+
+    /// Where point `p` of them goes.
+    pub(crate) fn to(&self, p: I64Vec3) -> I64Vec3 {
+        self.base + self.turn.apply((p - self.from).as_ivec3()).as_i64vec3()
+    }
+}
 
 impl Server {
     /// Client `i` asks to set construct `id` back into the world, where it
@@ -48,54 +114,9 @@ impl Server {
         let c = &self.constructs[i];
         let (moved, rot) = self.physics.pose(c.body);
         let turn = Orientation::nearest(rot);
-        let reg = &self.reg;
-        let offset = |b: &Brick| {
-            reg.get(b.kind.shape)
-                .map_or(IVec3::ZERO, |s| s.placement_offset(b.orient))
-                .as_i64vec3()
-        };
-        // Where the first brick's shape origin goes; the rest keep their
-        // places relative to it, turned exactly.
-        let first = c.bricks[0];
-        let anchor0 = first.pos + offset(&first);
-        let to0 = moved + turn.quat() * (anchor0 - c.centre).as_dvec3();
-        let orient0 = first.orient.then(turn);
-        let pos0 = to0
-            - offset(&Brick {
-                orient: orient0,
-                ..first
-            })
-            .as_dvec3();
-        let grid = DVec3::new(
-            UNITS_PER_STUD as f64,
-            UNITS_PER_PLATE as f64,
-            UNITS_PER_STUD as f64,
-        );
-        let pos0 = ((pos0 / grid).round() * grid).as_i64vec3();
-        let base = pos0
-            + offset(&Brick {
-                orient: orient0,
-                ..first
-            });
-        let landed: Vec<Brick> = c
-            .bricks
-            .iter()
-            .map(|b| {
-                let orient = b.orient.then(turn);
-                let rel = turn.apply((b.pos + offset(b) - anchor0).as_ivec3());
-                let moved = Brick {
-                    orient,
-                    flags: Default::default(),
-                    ..*b
-                };
-                Brick {
-                    pos: base + rel.as_i64vec3() - offset(&moved),
-                    ..moved
-                }
-            })
-            .collect();
-
-        let Some(lift) = self.room_for(&landed) else {
+        let laid = Turned::new(&self.reg, &c.bricks, (c.centre, moved), turn);
+        let landed = &laid.bricks;
+        let Some(lift) = self.room_for(landed) else {
             return false;
         };
         let lift = I64Vec3::Y * lift;
@@ -104,7 +125,7 @@ impl Server {
         let c = self.constructs.remove(i);
         self.physics.remove_body(c.body);
         // Its cables, moved as its bricks are.
-        let to = |p: I64Vec3| base + turn.apply((p - anchor0).as_ivec3()).as_i64vec3() + lift;
+        let to = |p: I64Vec3| laid.to(p) + lift;
         let cables: Vec<Cable> = c
             .cables
             .iter()
@@ -112,14 +133,14 @@ impl Server {
             .collect();
         // Its batteries keep their charge where they land.
         let fills = c.fills_now();
-        for (old, new) in c.bricks.iter().zip(&landed) {
+        for (old, new) in c.bricks.iter().zip(landed) {
             if let Some(&f) = fills.get(&old.pos) {
                 self.grid.put_fill(new.pos + lift, f);
             }
         }
         // Each edit sent as it's made, so each follows on from the last.
         let mut placed = Vec::new();
-        for b in &landed {
+        for b in landed {
             let b = Brick {
                 pos: b.pos + lift,
                 ..*b
@@ -161,9 +182,9 @@ impl Server {
             c.bricks.len()
         );
         // Drawn as centre + offset + rot (p - centre), a point p of it as
-        // built lands at base + lift + turn (p - anchor0).
+        // built lands at `to(p)`.
         let rot = turn.quat();
-        let landed = (base + lift - c.centre).as_dvec3() + rot * (c.centre - anchor0).as_dvec3();
+        let landed = (to(c.centre) - c.centre).as_dvec3();
         let landed = Some((landed, rot.as_quat().to_array()));
         for client in &mut self.clients {
             client.send(ServerMsg::ConstructGone { id: c.id, landed });

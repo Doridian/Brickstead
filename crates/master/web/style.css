@@ -61,7 +61,9 @@ button {
   cursor: pointer;
 }
 
+button.danger { border-color: var(--bad); background: var(--bad); }
 button.second { background: transparent; color: var(--main); }
+button.second.danger { color: var(--bad); }
 button:disabled { opacity: .5; cursor: default; }
 :focus-visible { outline: 2px solid var(--main); outline-offset: 2px; }
 
@@ -95,4 +97,7 @@ li button { flex: none; padding: .3rem .75rem; }
 #message.good { color: var(--main); }
 #message.bad { color: var(--bad); }
 
-#logout { margin-top: 1.75rem; }
+ul.plain { padding-left: 1.25rem; list-style: disc; }
+ul.plain li { display: list-item; padding: .15rem 0; border: 0; }
+
+#leave { margin-top: 1.75rem; }

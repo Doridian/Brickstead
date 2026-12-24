@@ -94,7 +94,7 @@ impl Server {
 
     /// Client `i` wants to drive from `seat`: lift the seat and every
     /// brick joined to it (short of anchors) out of the world as a
-    /// construct they drive.
+    /// construct they drive. (An overturned one is only set upright.)
     pub(crate) fn board(&mut self, i: usize, seat: WireBrick) {
         let Some(eye) = self.may_drive(i) else {
             return;
@@ -145,12 +145,15 @@ impl Server {
                 }
             }
         }
+        if self.lift_upright(i, &bricks, &seat) {
+            return;
+        }
         let k = self.lift_out(bricks, None);
         self.drive(i, k, seat);
     }
 
     /// Client `i` wants to drive construct `id` from its brick `seat` (as
-    /// the construct was spawned).
+    /// the construct was spawned), or, if it's overturned, to have it upright.
     pub(crate) fn board_construct(&mut self, i: usize, id: u32, seat: WireBrick) {
         let Some(eye) = self.may_drive(i) else {
             return;
@@ -180,6 +183,9 @@ impl Server {
             || self.distance_to(c.body, eye) > BOARD_REACH
             || c.bricks.len() > MAX_VEHICLE_BRICKS
         {
+            return;
+        }
+        if self.set_upright(i, k, &seat) {
             return;
         }
         self.take_berth(k);

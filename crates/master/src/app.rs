@@ -79,6 +79,23 @@ enum Ceremony {
         user: PlayerId,
         state: PasskeyRegistration,
     },
+    /// To delete the account: being signed in isn't enough for that.
+    Delete {
+        user: PlayerId,
+        state: PasskeyAuthentication,
+    },
+}
+
+impl Ceremony {
+    /// Whether it's to do with the account of `who`.
+    fn is_of(&self, who: &PlayerId) -> bool {
+        match self {
+            Self::Register { id, .. } => id == who,
+            Self::Login { user, .. } | Self::Add { user, .. } | Self::Delete { user, .. } => {
+                user == who
+            }
+        }
+    }
 }
 
 /// A device that wants to be signed in.
@@ -224,6 +241,27 @@ impl App {
     fn finish(&self, id: &str) -> Result<Ceremony, Oops> {
         let mut all = self.ceremonies.lock().expect("not poisoned");
         all.take(id).ok_or(bad("that took too long: try again"))
+    }
+
+    /// Check that one of `user`'s passkeys was used, as `state` asked, and
+    /// note it.
+    fn passkey_used(
+        &self,
+        user: &PlayerId,
+        credential: &PublicKeyCredential,
+        state: &PasskeyAuthentication,
+    ) -> Result<(), Oops> {
+        let result = (self.webauthn).finish_passkey_authentication(credential, state)?;
+        let db = self.db();
+        // As it is now: it may have been removed meanwhile.
+        let mut passkey = db
+            .passkeys(user)?
+            .into_iter()
+            .find(|k| k.cred_id() == result.cred_id())
+            .ok_or(bad("that passkey is no longer yours"))?;
+        passkey.update_credential(&result);
+        db.passkey_used(&passkey, master::now())?;
+        Ok(())
     }
 
     fn open<T: serde::de::DeserializeOwned>(&self, s: &Signed, path: &str) -> Result<T, Oops> {
@@ -381,6 +419,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route(paths::LOGOUT, post(logout))
         .route("/api/me", get(me))
         .route("/api/me/rename", post(rename))
+        .route("/api/me/delete/start", post(delete_start))
+        .route("/api/me/delete/finish", post(delete_finish))
         .route("/api/me/passkey/start", post(passkey_start))
         .route("/api/me/passkey/finish", post(passkey_finish))
         .route("/api/me/passkey/remove", post(passkey_remove))
@@ -537,20 +577,7 @@ async fn login_finish(
     let Ceremony::Login { user, state } = app.finish(&done.ceremony)? else {
         return Err(bad("that isn't what was started"));
     };
-    let result = app
-        .webauthn
-        .finish_passkey_authentication(&done.credential, &state)?;
-    {
-        let db = app.db();
-        // As it is now: it may have been removed meanwhile.
-        let mut passkey = db
-            .passkeys(&user)?
-            .into_iter()
-            .find(|k| k.cred_id() == result.cred_id())
-            .ok_or(bad("that passkey is no longer yours"))?;
-        passkey.update_credential(&result);
-        db.passkey_used(&passkey, master::now())?;
-    }
+    app.passkey_used(&user, &done.credential, &state)?;
     app.sign_in(&user)
 }
 
@@ -625,6 +652,40 @@ async fn rename(
     app.db().rename(&user, &name, master::now())?;
     log::info!("{} is now {name} ({})", user.name, auth::uuid(&user.id));
     Ok(Json(()))
+}
+
+async fn delete_start(
+    State(app): Shared,
+    headers: HeaderMap,
+) -> Answer<Started<RequestChallengeResponse>> {
+    let user = app.user(&headers)?;
+    let passkeys = app.db().passkeys(&user.id)?;
+    let (options, state) = app.webauthn.start_passkey_authentication(&passkeys)?;
+    let ceremony = app.start(Ceremony::Delete {
+        user: user.id,
+        state,
+    });
+    Ok(Json(Started { ceremony, options }))
+}
+
+async fn delete_finish(
+    State(app): Shared,
+    headers: HeaderMap,
+    Json(done): Json<Finished<PublicKeyCredential>>,
+) -> Result<Response, Oops> {
+    let who = app.user(&headers)?;
+    let state = match app.finish(&done.ceremony)? {
+        Ceremony::Delete { user, state } if user == who.id => state,
+        _ => return Err(bad("that isn't what was started")),
+    };
+    app.passkey_used(&who.id, &done.credential, &state)?;
+    app.db().delete_user(&who.id, master::now())?;
+    // (Whatever else was under way finds no account.)
+    let mut all = app.ceremonies.lock().expect("not poisoned");
+    all.forget(|c| c.is_of(&who.id));
+    drop(all);
+    log::info!("an account was deleted ({})", auth::uuid(&who.id));
+    Ok(([(header::SET_COOKIE, app.cookie("", 0))], Json(())).into_response())
 }
 
 async fn passkey_start(
