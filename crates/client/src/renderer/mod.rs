@@ -397,9 +397,9 @@ impl Renderer {
         let mut frame = Frame::new(&self.device, self.times.take());
         let f = &mut frame;
         let targets = &self.targets;
-        // In some fluid, and in the depths.
+        // In some fluid, and in the depths or the rock over them.
         let under = self.sea.inside.is_some();
-        let deep = realms::depth(camera.pos.y).1 > 0.5;
+        let deep = realms::buried(camera.pos.y) > 0.9;
         // (In the depths there's no sun.)
         if sky.sun != Vec3::ZERO {
             self.draw_shadows(f, &drawn);

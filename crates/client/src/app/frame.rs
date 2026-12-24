@@ -619,7 +619,8 @@ impl App {
         self.audio.ambience(mix);
         let quake = view.quake as f64;
         let (sky, fog) = crate::weather::sky(sky, &view);
-        let (sky, fog) = crate::weather::realm_sky(sky, fog, self.camera.pos.y);
+        let warm = self.soundscape.warm();
+        let (sky, fog) = crate::weather::realm_sky(sky, fog, self.camera.pos.y, warm);
         let sky = crate::weather::firelight(sky, &view);
         let wind = crate::weather::wind(&view) as f64;
         let out = crate::flocks::Out::new(day, view.here);

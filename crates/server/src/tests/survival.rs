@@ -566,3 +566,31 @@ fn the_first_steps_can_be_taken_where_one_starts() {
         assert!(bag.parts.contains_key("ice_picks"), "seed {seed}: {bag:?}");
     }
 }
+
+/// What lay in the empty space between the ground and hell, before that was
+/// rock, isn't shut in it.
+#[test]
+fn a_bag_left_in_the_old_void_is_put_on_the_ground_over_it() {
+    let (dir, saves) = temp_saves("old-bag");
+    let at = DVec3::new(300.0, -21_000.0, 300.0);
+    {
+        let mut server = Server::new(1, Some(saves()));
+        let mut rules = survival();
+        rules.death = Death::Drop;
+        server.made_with(rules);
+        let a = join_as(&mut server, DVec3::ZERO, [7; 16]);
+        settle_in(&mut server, &a);
+        server.life(0).unwrap().bag.stuff.insert(ROCK.0, 100);
+        a.send(ClientMsg::Hurt(Harm::Crash, MOST)).unwrap();
+        server.tick();
+        server.lay_bag(at);
+        server.save();
+    }
+    let server = Server::new(1, Some(saves()));
+    let lies = server.bags()[0];
+    let ground = server.wg.surface_height(300, 300) as f64;
+    assert_eq!((lies.x, lies.z), (at.x, at.z));
+    assert!((lies.y - ground).abs() < 200.0, "{lies} by {ground}");
+    drop(server);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

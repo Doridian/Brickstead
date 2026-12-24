@@ -19,7 +19,7 @@ pub(super) struct Rift {
 pub(super) struct Round {
     pub(super) at: DVec2,
     pub(super) r: f64,
-    seed: u64,
+    pub(super) seed: u64,
 }
 
 /// A pillar where the roof comes down to the ground and that up to it.
@@ -205,6 +205,17 @@ impl Round {
             clear.then_some(dome)
         })
     }
+}
+
+/// The cells of the grid that ways in are on within `reach` of a box.
+pub fn ways(lo: DVec2, hi: DVec2, reach: f64) -> impl Iterator<Item = (i64, i64)> {
+    grid(lo, hi, reach, Round::WAYS)
+}
+
+/// Where the way in of one is, and how wide.
+pub fn way_in(seed: u64, gx: i64, gz: i64) -> (DVec2, f64) {
+    let shaft = Round::shaft(seed, gx, gz);
+    (shaft.at, shaft.r)
 }
 
 /// The cells of a grid within `reach` of a box.

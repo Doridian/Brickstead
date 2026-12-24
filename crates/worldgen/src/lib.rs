@@ -70,7 +70,6 @@ const PLATE: i64 = UNITS_PER_PLATE as i64;
 const COURSE: i64 = UNITS_PER_BRICK as i64;
 const SIZE: i64 = SECTION_SIZE as i64;
 
-const BEDROCK: i64 = 2 * COURSE;
 /// Around where the deep layers' basalt takes over from grey stone.
 const DEEP_STONE: i64 = -1500;
 const DEEP_SALT: u64 = 0xdee9_0000_0000_0042;
@@ -285,7 +284,7 @@ impl WorldGen {
         (
             (lo - 4 * COURSE)
                 .min(deepest - COURSE)
-                .max(FLOOR)
+                .max(superbrick_common::layer::GROUND_FROM as i64 * SIZE)
                 .div_euclid(SIZE) as i32,
             top.div_euclid(SIZE) as i32,
         )

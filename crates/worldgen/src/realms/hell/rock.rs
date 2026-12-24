@@ -45,7 +45,13 @@ pub(super) fn rock_at(seed: u64, x: i64, z: i64, cell: i64, near: &Near) -> Rock
     let roof = whole(roof).max(land);
     let loft = whole(loft).max(roof);
     let vault = whole(vault).max(loft);
-    let crust = whole(crust).max(vault);
+    let shell_from = whole(crust);
+    let crust = HELL_TOP.max(vault);
+    let (roof, loft, vault) = if holes.hole < 0.0 {
+        (crust, crust, crust)
+    } else {
+        (roof, loft, vault)
+    };
 
     let (patch, [mut top, under, shell]) = spot.colours(&of, land - LAVA_LEVEL, spout, holes.hole);
     // What a city's made of the ground, where that's whole.
@@ -74,6 +80,7 @@ pub(super) fn rock_at(seed: u64, x: i64, z: i64, cell: i64, near: &Near) -> Rock
         loft,
         vault,
         crust,
+        shell_from,
         kind: of.kind,
         much: of.much,
         crimson: of.crimson,
@@ -420,7 +427,7 @@ impl Spot<'_> {
         let crust = CRUST
             + 170.0 * cave(17, 2400.0)
             + 70.0 * cave(18, 520.0)
-            // A raised lip round a way in.
+            // Higher round a way in.
             + 230.0 * lip(hole, 170.0);
         vault = vault.min(crust - THICK);
         loft = loft.max(roof + THICK);

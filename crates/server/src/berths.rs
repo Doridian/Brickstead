@@ -175,6 +175,10 @@ impl Server {
         if self.loaded.contains(&pos) {
             return true;
         }
+        self.settle_round(pos);
+        if self.loaded.contains(&pos) {
+            return true;
+        }
         let saved = (self.saves.as_mut()).is_some_and(|s| !matches!(s.load(pos), Ok(None)));
         match &mut self.ahead {
             Some(ahead) if !saved && !self.modified.contains(&pos) => {

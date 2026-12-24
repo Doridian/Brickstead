@@ -398,7 +398,7 @@ impl WeatherState {
         let left = realms::weather(cam.y);
         self.left = left;
         // (There's no land to have them under the ground.)
-        let (caps, plumes) = if realms::depth(cam.y).1 > 0.0 {
+        let (caps, plumes) = if realms::buried(cam.y) >= 1.0 {
             (Vec::new(), Vec::new())
         } else {
             (

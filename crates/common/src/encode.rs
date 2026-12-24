@@ -178,6 +178,12 @@ fn encode_with(
     out
 }
 
+/// The version of the generator the land of blob `data` is by, without
+/// reading all of it.
+pub fn generated_by(data: &[u8]) -> Option<u16> {
+    Some(u16::from_le_bytes(data.get(2..4)?.try_into().ok()?))
+}
+
 pub fn decode(data: &[u8], reg: &ShapeRegistry) -> Result<(Section, SectionMeta), DecodeError> {
     let mut r = Reader(data);
     let format = u16::from_le_bytes(r.bytes(2)?.try_into().unwrap());

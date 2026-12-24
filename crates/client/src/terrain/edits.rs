@@ -400,20 +400,10 @@ impl Terrain {
         } else {
             self.roofs.insert(pos, new);
         }
-        let mut changed: Roof = std::array::from_fn(|i| old[i] ^ new[i]);
-        // Where something higher up covers it, nothing changes below. (It
-        // shades the layer under its own as well: `roofs_over`.)
+        // Where something higher up covers it, nothing changes below.
+        let over = self.covered(pos.0.x, pos.0.z, pos.0.y + 1, Layer::of(pos.0.y));
+        let mut changed: Roof = std::array::from_fn(|i| (old[i] ^ new[i]) & !over[i]);
         let layer = Layer::of(pos.0.y);
-        for (p, r) in &self.roofs {
-            if (p.0.x, p.0.z) == (pos.0.x, pos.0.z)
-                && p.0.y > pos.0.y
-                && (Layer::of(p.0.y) == layer || Some(Layer::of(p.0.y)) == layer.above())
-            {
-                for (c, w) in changed.iter_mut().zip(r) {
-                    *c &= !w;
-                }
-            }
-        }
         // Below the neighbourhood of `pos` (which meshes again anyway).
         let mut y = pos.0.y - 2;
         let lowest = self

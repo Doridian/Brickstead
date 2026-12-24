@@ -108,6 +108,7 @@ fn messages_round_trip_on_the_wire() {
             z: i32::MAX,
             top: -1,
             layer: Layer::Hell,
+            buried: 0,
         },
         ServerMsg::Section {
             pos: section_in(1, -2, 3),
@@ -120,7 +121,7 @@ fn messages_round_trip_on_the_wire() {
         ServerMsg::ForgetColumn {
             x: 9,
             z: -9,
-            layer: Layer::Void,
+            layer: Layer::Deep(3),
         },
     ];
     for m in server {

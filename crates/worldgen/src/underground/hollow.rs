@@ -243,12 +243,12 @@ pub(super) enum Kind {
 }
 
 /// How much a tunnel's radius wobbles, as a share of it.
-pub(super) const TUBE_WOBBLE: f64 = 0.25;
+pub(crate) const TUBE_WOBBLE: f64 = 0.25;
 
 #[derive(Clone, Debug)]
 pub struct Hollow {
-    pub(super) lo: DVec3,
-    pub(super) hi: DVec3,
+    pub(crate) lo: DVec3,
+    pub(crate) hi: DVec3,
     pub(super) kind: Kind,
     /// Carved even close under (or over) the surface.
     pub(crate) roofless: bool,
@@ -272,7 +272,7 @@ pub struct Hollow {
 }
 
 impl Hollow {
-    pub(super) fn tube(a: DVec3, b: DVec3, ra: f64, rb: f64, seed: u64) -> Self {
+    pub(crate) fn tube(a: DVec3, b: DVec3, ra: f64, rb: f64, seed: u64) -> Self {
         let r = ra.max(rb) * (1.0 + TUBE_WOBBLE);
         Self {
             lo: a.min(b) - r,
@@ -378,7 +378,7 @@ impl Hollow {
         }
     }
 
-    pub(super) fn contains(&self, p: DVec3) -> bool {
+    pub(crate) fn contains(&self, p: DVec3) -> bool {
         !p.cmplt(self.lo).any() && !p.cmpge(self.hi).any() && self.line(p.x, p.z).contains(p.y)
     }
 
@@ -556,6 +556,20 @@ impl Hollow {
     pub(super) fn top_point(&self) -> DVec3 {
         let (x, y, z) = self.top();
         DVec3::new(x as f64, y as f64, z as f64)
+    }
+
+    /// The middle of its axis.
+    pub(crate) fn middle(&self) -> DVec3 {
+        match &self.kind {
+            &Kind::Tube { a, b, .. } => (a + b) / 2.0,
+            Kind::Cavern(c) => c.c,
+            _ => (self.lo + self.hi) / 2.0,
+        }
+    }
+
+    /// Whether there's water or lava in it, molten or not.
+    pub(crate) fn is_filled(&self) -> bool {
+        self.wet || self.water.is_some() || self.lava.is_some()
     }
 
     /// The lowest point it can reach, in units.

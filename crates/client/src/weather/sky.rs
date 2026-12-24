@@ -67,23 +67,33 @@ pub fn firelight(mut sky: Sky, view: &View) -> Sky {
 /// The haze of the sky islands' realm, and of the depths.
 const SPACE_HAZE: Vec3 = Vec3::new(0.15, 0.10, 0.30);
 const SMOKE: Vec3 = Vec3::new(0.20, 0.03, 0.01);
+/// What's at the end of a tunnel in the deep, and the haze near a chimney.
+const DARK: Vec3 = Vec3::new(0.008, 0.008, 0.011);
+const WARM_HAZE: Vec3 = Vec3::new(0.11, 0.022, 0.006);
 
 /// How bright it is under the depths' roof.
 const UNDER_ROOF: f32 = 1.9;
 
 /// The sky at height `y`, on into the realms: over the clouds it's
 /// always bright enough to see by, however late; down in the depths
-/// there's no sun, only the glow of what burns, and thick smoke.
-pub fn realm_sky(mut sky: Sky, fog: f32, y: f64) -> (Sky, f32) {
+/// there's no sun, only the glow of what burns, and thick smoke. In the
+/// rock over them it's dark, and hazy where it's `warm` (0 to 1) by a
+/// chimney.
+pub fn realm_sky(mut sky: Sky, fog: f32, y: f64, warm: f32) -> (Sky, f32) {
     let (above, below) = realms::depth(y);
+    let buried = realms::buried(y);
     let ease = |from: f32, to: f32, k: f32| from + (to - from) * k;
-    sky.colour = sky.colour.lerp(SPACE_HAZE, above).lerp(SMOKE, below);
+    let rock = DARK.lerp(WARM_HAZE, warm);
+    sky.colour = (sky.colour.lerp(SPACE_HAZE, above))
+        .lerp(rock, buried)
+        .lerp(SMOKE, below);
+    let fog = fog + 5.0 * warm * buried * (1.0 - below);
     // (Under the roof only what's round it lights anything.)
     let roofed = 1.0 - smoothstep(realms::ROOF_TOP, realms::ROOF_TOP + 900.0, y) as f32;
     let deep = ease(0.75, UNDER_ROOF, roofed);
     sky.ambient = ease(ease(sky.ambient, sky.ambient.max(0.7), above), deep, below);
-    sky.sun *= 1.0 - below;
-    sky.dusk *= (1.0 - above) * (1.0 - below);
+    sky.sun *= 1.0 - buried;
+    sky.dusk *= (1.0 - above) * (1.0 - buried);
     sky.light = sky.light.lerp(Vec3::ONE, above);
     let fog = ease(ease(fog, 0.6 * fog, above), 4.0, below);
     (sky, fog + 3.5 * realms::veil(y))

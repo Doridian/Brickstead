@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use glam::I64Vec3;
 use superbrick_common::lattice::{SECTION_SIZE, SectionPos};
-use superbrick_common::layer::Slab;
+use superbrick_common::layer::{Mask, Slab};
 use superbrick_common::protocol::{Kept, PlayerId};
 use superbrick_common::quick::{Many, Map, Set};
 use superbrick_common::rules::Rules;
@@ -43,6 +43,7 @@ pub mod lan;
 pub mod listing;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod net;
+mod old_void;
 mod physics;
 mod tearing;
 
@@ -75,6 +76,7 @@ mod sun;
 mod survival;
 mod upkeep;
 mod upright;
+mod waiting;
 mod wildlife;
 mod wings;
 
@@ -141,6 +143,8 @@ pub struct Server {
     clients: Vec<Client>,
     /// Column bounds cache, (lo, hi) in sections.
     columns: Many<Slab, (i32, i32)>,
+    /// Which sections of the deep have something to show, cached.
+    shown: Many<Slab, Mask>,
     /// The lowest and highest sections changed in each slab, cached.
     built: Many<Slab, Option<(i32, i32)>>,
     /// The server's copy of the sections edits have needed so far.
@@ -265,6 +269,7 @@ impl Server {
             saves,
             clients: Vec::new(),
             columns: Many::default(),
+            shown: Many::default(),
             built: Many::default(),
             world: World::new(),
             loaded: Set::default(),
@@ -302,13 +307,16 @@ impl Server {
             post: None,
         };
         for it in constructs.list {
-            // (Those turn with nobody there.)
-            if it.turns {
+            // (Those that turn do with nobody there. What's in the deep may
+            // have been left there before it was rock.)
+            if it.turns || old_void::reaches_in(&it) {
                 server.fetch(it);
             } else {
                 server.away.put(it);
             }
         }
+        server.dig_out_constructs();
+        server.dig_out_bags();
         server
     }
 
@@ -352,6 +360,7 @@ impl Server {
         for i in 0..self.clients.len() {
             self.hear(i);
         }
+        self.make_waiting();
         self.times.done("messages");
         self.encoded = 0;
         for i in 0..self.clients.len() {

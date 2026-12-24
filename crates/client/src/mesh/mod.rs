@@ -33,6 +33,7 @@ use superbrick_common::shape::{
 use superbrick_common::world::World;
 
 mod key;
+pub mod rock;
 mod side;
 mod turning;
 mod water;
@@ -453,6 +454,7 @@ pub fn mesh_section_with(
 
     let origin = pos.origin();
     hide_covered(reg, world, origin, extent, &mut layers);
+    rock::hide(reg, world, pos, &mut layers);
     let mut out = SectionMesh::default();
     let mut clear = SectionMesh::default();
     let mut glass = SectionMesh::default();

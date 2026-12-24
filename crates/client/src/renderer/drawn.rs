@@ -93,7 +93,7 @@ impl World {
     fn far_mark(&self, key: &LodKey) -> Option<f32> {
         match key.level {
             // (A layer too far up or down has no full detail to give way to.)
-            _ if !self.detail[key.layer as usize] => None,
+            _ if !self.detail[key.layer.index()] => None,
             1 if !(self.whole).contains(&(key.layer, glam::IVec2::new(key.x, key.z))) => {
                 Some(STAND_IN_MARK)
             }

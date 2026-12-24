@@ -44,7 +44,7 @@ Every colour is of a material (`common/src/survival/material.rs`): earth, sand a
 
     seconds = hardness of its material × size^(2/3)
 
-so a big brick takes longer, but gives more for the time. An earth 2 × 4 takes half a second, a stone one 1.2 s. Parts take 0.4 s whatever their size. Bedrock (what the land has that's black) can't be mined.
+so a big brick takes longer, but gives more for the time. An earth 2 × 4 takes half a second, a stone one 1.2 s. Parts take 0.4 s whatever their size. The rock of the deep, between the ground and hell, is the hardest there is: four seconds for a 2 × 4 at its top, and six by the time one's down at hell (only where it lies: built again somewhere else it's as at the top). All of it can be mined. Bedrock (what the land has that's black, at the bottom of the world) can't be.
 
 The basic set is a pickaxe (stone, metal, glass, crystal), a shovel (earth, sand, snow), an axe (wood, plants) and a hammer (plastic and parts). The right one comes to hand by itself: nobody loses one, so having to choose would only be another key to press. Others see it at work.
 

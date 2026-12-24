@@ -12,7 +12,7 @@ use std::sync::{Arc, Condvar};
 
 use glam::IVec2;
 use superbrick_common::lattice::SectionPos;
-use superbrick_common::layer::Slab;
+use superbrick_common::layer::{Mask, Slab};
 use superbrick_common::power::{Part, Roles};
 use superbrick_common::section::Section;
 use superbrick_common::shape::ShapeRegistry;
@@ -26,7 +26,8 @@ use crate::ground::{self, Changed, Tile};
 /// What to work out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Job {
-    /// The lowest and highest sections of a column.
+    /// The lowest and highest sections of a column, or in the deep which
+    /// have anything to show.
     Bounds(Slab),
     /// All of a section.
     Whole(SectionPos),
@@ -57,6 +58,7 @@ pub struct Skywards {
 
 pub enum Done {
     Bounds(Slab, (i32, i32)),
+    Shown(Slab, Mask),
     /// With its electrical parts, for the grid.
     Whole(SectionPos, Box<Section>, Vec<Part>),
     /// Only its parts.
@@ -110,6 +112,9 @@ impl Ahead {
                 let roles = Roles::new(&reg);
                 while let Some((job, changed, mut up)) = next_job(&queue) {
                     let done = match job {
+                        Job::Bounds(col) if col.0.is_deep() => {
+                            Done::Shown(col, wg.deep_shown(col.0, col.1.x, col.1.y))
+                        }
                         Job::Bounds(col) => {
                             let (layer, at) = col;
                             Done::Bounds(col, wg.layer_bounds(layer, at.x, at.y))

@@ -44,6 +44,9 @@ struct Around {
     high: f32,
     sky: f32,
     hell: f32,
+    /// How near a chimney of the deep is, whose fire's heard through the
+    /// rock.
+    warm: f32,
     under: bool,
 }
 
@@ -51,6 +54,8 @@ struct Around {
 pub struct Soundscape {
     around: Around,
     look: f64,
+    /// `Around::warm`, eased: it's seen as haze as well.
+    warm: f32,
     /// Seconds, for what's alive to grow louder and softer by.
     secs: f64,
     now: Mix,
@@ -142,7 +147,13 @@ impl Around {
         ];
         let lava = spots.iter().filter_map(|&(x, z)| lava(x, z));
         a.lava = lava.min_by(f64::total_cmp).map_or(0.0, |d| near(d, 250.0));
+        a.warm = wg.chimney_warmth(at) as f32;
         if a.sky.max(a.hell) >= 1.0 {
+            return a;
+        }
+        if realms::buried(at.y) >= 1.0 {
+            // (Nothing of the land is heard down there.)
+            a.deep = 1.0;
             return a;
         }
         let ground = terrain.ground(at.x, at.z).max(SEA_LEVEL as f64);
@@ -278,9 +289,12 @@ impl Around {
         // (These are loud enough to be heard in caves too.)
         set(Ambience::Stream, 0.6 * self.stream * world * indoors);
         set(Ambience::Waterfall, 0.9 * self.falls);
-        set(Ambience::Lava, 0.7 * self.lava);
+        set(
+            Ambience::Lava,
+            (0.7 * self.lava).max(0.25 * self.warm * world),
+        );
         set(Ambience::Cave, 0.6 * self.deep * world);
-        set(Ambience::Depths, 0.8 * self.hell);
+        set(Ambience::Depths, 0.8 * self.hell.max(0.6 * self.warm));
         set(Ambience::Heights, 0.6 * self.sky);
         mix
     }
@@ -340,13 +354,18 @@ impl Around {
             (Sound::Chime, 1.5 * on(&[Magical]) * life + 0.6 * self.sky),
             (Sound::Drip, 7.0 * self.deep * world),
             (Sound::Rockfall, 0.7 * self.deep * world),
-            (Sound::Groan, 1.5 * self.hell),
+            (Sound::Groan, 1.5 * self.hell.max(0.8 * self.warm)),
         ];
         calls.into_iter().filter(|c| c.1 > 0.0).collect()
     }
 }
 
 impl Soundscape {
+    /// How near a chimney of the deep is, 0 to 1.
+    pub fn warm(&self) -> f32 {
+        self.warm
+    }
+
     /// `dt` seconds on, heard at `at`, with the feet of `falls` near by:
     /// how loud each ambience is now.
     pub fn update(
@@ -358,6 +377,7 @@ impl Soundscape {
         terrain: &Terrain,
     ) -> Mix {
         self.look -= dt;
+        self.warm += (self.around.warm - self.warm) * (1.5 * dt as f32).min(1.0);
         if self.look < 0.0 {
             self.look = LOOK;
             self.around = Around::look(at, falls, terrain);

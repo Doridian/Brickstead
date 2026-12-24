@@ -25,7 +25,8 @@ impl Terrain {
     /// whatever's meshed again later.
     pub(super) fn update_whole(&mut self) {
         let new: Vec<Slab> = (self.columns.keys())
-            .filter(|c| !self.whole.contains(c))
+            // (There's no far terrain of the deep to stand in for it.)
+            .filter(|c| !c.0.is_deep() && !self.whole.contains(c))
             .copied()
             .collect();
         if new.is_empty() {
@@ -91,7 +92,7 @@ impl Terrain {
         // so hovering there doesn't swap sets over and over.)
         let was = self.lod_centre.map(|(_, detail, shown)| (detail, shown));
         let detail = Layer::ALL.map(|l| {
-            let slack = if was.is_some_and(|w| w.0[l as usize]) {
+            let slack = if was.is_some_and(|w| w.0[l.index()]) {
                 DETAIL_MARGIN / 2.0
             } else {
                 0.0
@@ -100,7 +101,7 @@ impl Terrain {
         });
         let shown = Layer::ALL.map(|l| {
             l.seen_from(cam.y)
-                || was.is_some_and(|w| w.1[l as usize])
+                || was.is_some_and(|w| w.1[l.index()])
                     && [-DETAIL_MARGIN, DETAIL_MARGIN]
                         .iter()
                         .any(|d| l.seen_from(cam.y + d))
@@ -110,7 +111,7 @@ impl Terrain {
             self.detail = detail;
             self.lod_wanted = Layer::ALL
                 .into_iter()
-                .filter(|&l| shown[l as usize])
+                .filter(|&l| shown[l.index()])
                 .flat_map(|l| lod::select(l, cam))
                 .collect();
             let mut queue: Vec<LodKey> = self

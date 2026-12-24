@@ -18,11 +18,13 @@ use superbrick_common::threads::OnceLock;
 mod parts;
 mod rock;
 mod ruins;
+mod shaft;
 #[cfg(test)]
 mod tests;
 
 pub(crate) use parts::gaps_near;
 use parts::*;
+pub use parts::{way_in, ways};
 pub use rock::*;
 
 const RIFT_SALT: u64 = 0x4e11_0000_0000_0051;
@@ -90,8 +92,10 @@ pub struct Rock {
     /// The floor and ceiling of the roof's caves.
     pub loft: i64,
     pub vault: i64,
-    /// The top of it all.
+    /// The top of it all: the deep's rock goes on from there.
     pub crust: i64,
+    /// From where on up it's of the deep already.
+    shell_from: i64,
     pub kind: Burnt,
     /// How much of its kind it is: 1 well inside, down to a half (or, of
     /// ash, less) where it runs over into another.
@@ -176,9 +180,19 @@ impl Rock {
             one(self.roof, self.loft, colour::CINDER, self.under),
             one(self.vault, self.crust, self.shell, lower(self.under)),
         ];
+        // (What's up in a way in is too dark to see.)
+        let up = (self.roof == self.crust).then(|| {
+            one(
+                self.crust,
+                self.crust + COURSE,
+                self.shell,
+                colour::DEEP_ROCK_HOT,
+            )
+        });
+        let all = all.into_iter().chain(up);
         // Those that meet are one.
         let mut out: Vec<Slab> = Vec::with_capacity(4);
-        for s in all.into_iter().filter(|s| s.lo < s.hi) {
+        for s in all.filter(|s| s.lo < s.hi) {
             match out.last_mut() {
                 Some(l) if l.hi >= s.lo => {
                     l.hi = s.hi;
@@ -356,6 +370,8 @@ pub(super) fn hell(wg: &WorldGen, reg: &ShapeRegistry, origin: I64Vec3) -> Secti
         city::each_ruin(wg, reg, ranges, |piece| pieces.push(piece));
     }
     let bare = pieces.is_empty() && limbs.is_empty();
+    let shelves = shaft::Shelves::near(wg.seed, origin);
+    let bare = bare && shelves.is_empty();
     if bare && rocks.iter().all(nothing) && !features.iter().any(|f| near(&f)) {
         return Section::new();
     }
@@ -390,7 +406,36 @@ pub(super) fn hell(wg: &WorldGen, reg: &ShapeRegistry, origin: I64Vec3) -> Secti
         fill(ABYSS, r.deep, COURSE, r.floor(), colour::BLACK);
         fill(r.lid, r.land, thick, r.top, r.rock(r.lid));
         fill(r.roof, r.loft, COURSE, colour::CINDER, r.under);
-        fill(r.vault, r.crust, COURSE, r.shell, r.rock(r.vault));
+        // Hell's own rock, then the deep's.
+        let own = r.shell_from.clamp(r.vault, r.crust);
+        let own = own.div_euclid(COURSE) * COURSE;
+        fill(r.vault, own.max(r.vault), COURSE, r.shell, r.rock(r.vault));
+        let from = own.max(r.vault);
+        if from < r.crust && from < hi && r.crust > lo {
+            let last = std::cell::Cell::new((i64::MIN, colour::BLACK));
+            c.column(sx, sz, from, r.crust, |y| {
+                let course = (y - lo) / COURSE;
+                if last.get().0 != course {
+                    // (As one brick of it would be.)
+                    let slot = |s: i64| s.div_euclid(4) * 4 * STUD;
+                    let at = I64Vec3::new(slot(sx), lo + course * COURSE, slot(sz));
+                    last.set((course, super::deep::plain(wg.seed, at.as_dvec3())));
+                }
+                last.get().1
+            });
+        }
+        if r.edge < 0.0 && r.roof == r.crust {
+            let at = I64Vec3::new(sx * STUD, 0, sz * STUD);
+            for (from, to) in shelves.over(at.as_dvec3().xz()) {
+                if from < hi && to > lo {
+                    c.column(sx, sz, from, to, |y| {
+                        let slot = |s: i64| s.div_euclid(4) * 4 * STUD;
+                        let at = I64Vec3::new(slot(sx), y.div_euclid(COURSE) * COURSE, slot(sz));
+                        super::deep::glowing(wg.seed, at.as_dvec3())
+                    });
+                }
+            }
+        }
         if r.flooded() {
             c.pour(sx, sz, r.deep, UNDER_LEVEL.min(r.lid), Fluid::Lava);
         }

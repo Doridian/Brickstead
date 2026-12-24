@@ -573,6 +573,18 @@ pub const COLOURS: &[ColourDef] = &[
         name: "dark_rust",
         rgb: [70, 32, 28],
     },
+    ColourDef {
+        name: "deep_rock",
+        rgb: [70, 74, 86],
+    },
+    ColourDef {
+        name: "dark_deep_rock",
+        rgb: [48, 50, 60],
+    },
+    ColourDef {
+        name: "hot_deep_rock",
+        rgb: [98, 54, 46],
+    },
 ];
 
 /// How the fluids besides water are drawn (`water::Fluid`). Not for
@@ -646,6 +658,10 @@ pub const CACTUS: Colour = Colour(113);
 /// Iron that's been left to rust, and where it's done so longest.
 pub const RUST: Colour = Colour(114);
 pub const RUST_DARK: Colour = Colour(115);
+/// The hard rock of the deep, its darker beds, and where it's hot.
+pub const DEEP_ROCK: Colour = Colour(116);
+pub const DEEP_ROCK_DARK: Colour = Colour(117);
+pub const DEEP_ROCK_HOT: Colour = Colour(118);
 
 /// How a colour's bricks are moulded. Most are the plain shiny plastic;
 /// materials have a surface that suits them, like the grained and ribbed
@@ -690,7 +706,8 @@ pub fn finish(c: Colour) -> Finish {
         SAND | RED_SAND | SOIL | ASH | ASPHALT | CINDER | SCORCHED | RUST | RUST_DARK => {
             Finish::Grainy
         }
-        ROCK | ROCK_LIGHT | BASALT | SANDSTONE | LAVA_CRUST => Finish::Stone,
+        ROCK | ROCK_LIGHT | BASALT | SANDSTONE | LAVA_CRUST | DEEP_ROCK | DEEP_ROCK_DARK
+        | DEEP_ROCK_HOT => Finish::Stone,
         BARK | BARK_DARK => Finish::Bark,
         BIRCH => Finish::Birch,
         // (A palm's is all fibres.)
@@ -787,11 +804,13 @@ mod tests {
             (CACTUS, "cactus"),
             (RUST, "rust"),
             (RUST_DARK, "dark_rust"),
+            (DEEP_ROCK, "deep_rock"),
+            (DEEP_ROCK_HOT, "hot_deep_rock"),
         ] {
             assert_eq!(get(c).unwrap().name, name);
             assert!(is_buildable(c));
         }
-        assert_eq!(COLOURS.len(), RUST_DARK.0 as usize + 1);
+        assert_eq!(COLOURS.len(), DEEP_ROCK_HOT.0 as usize + 1);
         assert!(!is_buildable(LAVA) && !is_buildable(AETHER));
         assert_eq!(finish(RED), Finish::Gloss);
         assert_eq!(finish(BARK), Finish::Bark);

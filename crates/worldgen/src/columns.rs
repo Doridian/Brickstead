@@ -236,6 +236,29 @@ impl Heights {
         }
     }
 
+    /// Those round a section of the deep: rock all the way up.
+    pub fn buried(wg: &WorldGen, origin: I64Vec3) -> Self {
+        // (Halved, so that nothing worked out from it overflows.)
+        const UP: i64 = i64::MAX / 2;
+        let width = (SIZE + 2 * MAX_SLOT) / STUD;
+        let n = (width * width) as usize;
+        Self {
+            x0: origin.x - MAX_SLOT,
+            z0: origin.z - MAX_SLOT,
+            width,
+            data: vec![UP; n],
+            biomes: OnceLock::new(),
+            seed: wg.seed,
+            carves: Vec::new(),
+            rocky: vec![false; n],
+            slope: vec![0; n],
+            built: vec![false; n],
+            water: vec![SEA_LEVEL; n],
+            max: UP,
+            hollows: OnceLock::new(),
+        }
+    }
+
     /// What answers which cells of the area are hollowed out.
     pub fn carver<'a>(&self, wg: &'a WorldGen) -> Carver<'a> {
         let (x, z) = self.region();

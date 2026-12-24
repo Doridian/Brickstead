@@ -126,6 +126,7 @@ mod tests {
                 z: at.z,
                 top: at.y + 1,
                 layer: Layer::of(at.y),
+                buried: 0,
             };
             t.handle(top, &mut |_| {});
             for y in -1..=1 {

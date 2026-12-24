@@ -270,6 +270,8 @@ impl Terrain {
         for n in neighbourhood(pos) {
             if let Some(s) = self.world.section_arc(n) {
                 snapshot.insert_section(n, self.power.as_drawn(n, s, &self.ctx.reg));
+            } else if let Some(rock) = self.stand_in(n, pos) {
+                snapshot.insert_section(n, rock.clone());
             }
         }
         snapshot

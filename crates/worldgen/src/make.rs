@@ -4,7 +4,7 @@
 use glam::I64Vec3;
 use superbrick_common::colour;
 use superbrick_common::lattice::{LocalPos, SectionPos, WorldBox};
-use superbrick_common::layer::Layer;
+use superbrick_common::layer::{HELL_TOP, Layer};
 use superbrick_common::orientation::Orientation;
 use superbrick_common::section::{BrickFlags, Section, SectionBrick};
 use superbrick_common::shape::{BrickKind, ShapeId, ShapeRegistry};
@@ -15,9 +15,10 @@ use super::cells::Cells;
 use super::columns::Heights;
 use super::features::Piece;
 use super::ground::{self, Ground};
+use super::realms::DeepBed;
 use super::{
-    COURSE, FLOOR, MAX_SLOT, PLATE, SEA_LEVEL, SIZE, STUD, WorldGen, city, cover, roads,
-    structures, towns, underground, volcano,
+    COURSE, MAX_SLOT, PLATE, SEA_LEVEL, SIZE, STUD, WorldGen, city, cover, roads, structures,
+    towns, underground, volcano,
 };
 
 /// Bricks laid so far, of those in the section at `origin`.
@@ -102,9 +103,6 @@ impl WorldGen {
         if Layer::of(pos.0.y) != Layer::Ground {
             return self.generate_realm(reg, pos);
         }
-        if origin.y + SIZE <= FLOOR {
-            return Section::new();
-        }
         let heights = Heights::near(self, origin);
         if self.is_air(origin, &heights) {
             return Section::new();
@@ -116,7 +114,7 @@ impl WorldGen {
         let built = self.build(reg, &mut bricks);
 
         // The courses the section has some of.
-        let first = origin.y.max(FLOOR).div_euclid(COURSE);
+        let first = origin.y.div_euclid(COURSE);
         let last = (origin.y + SIZE - 1).div_euclid(COURSE);
         let (xs, zs) = heights.region();
         let carver = heights.carver(self);
@@ -128,6 +126,7 @@ impl WorldGen {
             open: &hollowed.open,
             carver: &carver,
             volcanic: volcano::covers(self.seed, xs, zs, STUD),
+            deep: (Layer::of(pos.0.y - 1).is_deep()).then(|| DeepBed::near(self, origin)),
         };
         let mut lay = |p, shape, orient, colour| {
             bricks.put((p, shape, orient, colour), BrickFlags::NATURAL);
@@ -160,6 +159,49 @@ impl WorldGen {
             }
         });
         out
+    }
+
+    /// The section of the deep at `origin`: laid as the ground is, so that
+    /// one goes on from the other.
+    pub(super) fn generate_deep(&self, reg: &ShapeRegistry, origin: I64Vec3) -> Section {
+        let deep = DeepBed::near(self, origin);
+        let heights = Heights::buried(self, origin);
+        let carver = underground::Carver::of(self, deep.hollows().into());
+        let first = origin.y.div_euclid(COURSE);
+        let last = (origin.y + SIZE - 1).div_euclid(COURSE);
+        let mut hollowed = hollow(&heights, &carver, (first * COURSE, (last + 1) * COURSE));
+        if origin.y == HELL_TOP {
+            // Hell's rock ends between two courses: what's of the lower one
+            // up here is laid in plates.
+            let (xs, zs) = heights.region();
+            let taken = (first * COURSE / PLATE, HELL_TOP / PLATE);
+            if hollowed.open.is_empty() {
+                let ys = (first * COURSE, (last + 1) * COURSE);
+                hollowed.open = Cells::new(xs, ys, zs, true);
+            }
+            for z in (zs.0 / STUD)..(zs.1 / STUD) {
+                for x in (xs.0 / STUD)..(xs.1 / STUD) {
+                    hollowed.open.fill(x, z, taken);
+                }
+            }
+        }
+        let ground = Ground {
+            wg: self,
+            origin,
+            heights: &heights,
+            open: &hollowed.open,
+            carver: &carver,
+            volcanic: false,
+            deep: Some(deep),
+        };
+        let mut bricks = Bricks {
+            origin,
+            all: Vec::with_capacity(8192),
+        };
+        ground.lay((first, last), &mut |p, shape, orient, colour| {
+            bricks.put((p, shape, orient, colour), BrickFlags::NATURAL);
+        });
+        Section::of(reg, bricks.all)
     }
 
     /// All that's built in the section `bricks` are of.
@@ -213,7 +255,7 @@ impl WorldGen {
         let layer = Layer::of(lowest.div_euclid(SIZE) as i32);
         let top = match layer {
             // No sun gets down there.
-            Layer::Hell | Layer::Void => {
+            Layer::Hell | Layer::Deep(_) => {
                 points.iter_mut().for_each(|p| p.shaded = true);
                 return;
             }

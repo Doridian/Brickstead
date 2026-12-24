@@ -3,11 +3,11 @@
 
 use glam::IVec2;
 use superbrick_common::lattice::{SECTION_SIZE, SectionPos};
-use superbrick_common::layer::{Layer, Slab};
+use superbrick_common::layer::{self, Layer, Mask, Slab};
 use superbrick_common::protocol::{self, SectionData, ServerMsg};
 use superbrick_worldgen::GEN_VERSION;
 
-use crate::players::{BEHIND, Client};
+use crate::players::{BEHIND, Client, Sent};
 use crate::{ENCODED_PER_TICK, SECTIONS_PER_TICK, SURVEYED_AHEAD, Server};
 
 /// Whether a changed section was loaded, and its version.
@@ -38,6 +38,10 @@ impl Server {
                 break;
             };
             let (layer, at) = col;
+            if layer.is_deep() {
+                budget = budget.saturating_sub(self.send_storey(i, col).max(1));
+                continue;
+            }
             let first = layer.span().0;
             // Down to one below the lowest surface section of this column
             // and its neighbours, so every surface section a client meshes
@@ -62,30 +66,94 @@ impl Server {
                 z: at.y,
                 top,
                 layer,
+                buried: 0,
             });
             // (None of an empty one.)
             for y in lo.min(top.max(first))..=top {
                 let pos = protocol::section_in(at.x, y, at.y);
-                let data = self.section_data(pos);
-                self.clients[i].send(ServerMsg::Section { pos, data });
-                self.grid.want(pos);
+                self.send_section(i, pos);
             }
             budget = budget.saturating_sub((top - lo + 1).max(1) as usize);
-            self.clients[i].sent.insert(col, lo.min(top.max(first)));
+            self.clients[i]
+                .sent
+                .insert(col, Sent::DownTo(lo.min(top.max(first))));
         }
     }
 
-    /// After an edit in `section`, make sure clients have everything below
-    /// it that can now show: digging down exposes the section underneath,
-    /// which needs its own lower neighbours to be meshed.
+    /// Send client `i` a storey of the deep: what's to be seen there, or
+    /// got at from where they are. The rest is solid rock, which they're
+    /// told. How many sections that was.
+    fn send_storey(&mut self, i: usize, col: Slab) -> usize {
+        let (layer, at) = col;
+        let mut bare = self.shown(col) | self.clients[i].round_in(layer, at);
+        // What players have changed, and what's next to that: in the storeys
+        // (or the ground, or hell) over and under it too.
+        let (first, last) = layer.span();
+        for y in [first - 1, first, last + 1] {
+            for d in (-1..=1).flat_map(|z| (-1..=1).map(move |x| IVec2::new(x, z))) {
+                if let Some((lo, hi)) = self.built((Layer::of(y), at + d)) {
+                    bare |= layer::mask(layer, lo.saturating_sub(1), hi.saturating_add(1));
+                }
+            }
+        }
+        self.clients[i].send(ServerMsg::Column {
+            x: at.x,
+            z: at.y,
+            top: last,
+            layer,
+            buried: layer::WHOLE_STOREY & !bare,
+        });
+        self.clients[i].sent.insert(col, Sent::Of(0));
+        self.lay_bare(i, col, bare);
+        bare.count_ones() as usize
+    }
+
+    /// Send client `i` those of the sections `bare` they lack, of a storey
+    /// they have.
+    fn lay_bare(&mut self, i: usize, col: Slab, bare: Mask) {
+        let Some(&Sent::Of(has)) = self.clients[i].sent.get(&col) else {
+            return;
+        };
+        let lacks = bare & !has;
+        if lacks == 0 {
+            return;
+        }
+        let (first, last) = col.0.span();
+        for y in (first..=last).filter(|y| lacks & 1 << (y - first) != 0) {
+            self.send_section(i, protocol::section_in(col.1.x, y, col.1.y));
+        }
+        self.clients[i].sent.insert(col, Sent::Of(has | bare));
+    }
+
+    fn send_section(&mut self, i: usize, pos: SectionPos) {
+        let data = self.section_data(pos);
+        self.clients[i].send(ServerMsg::Section { pos, data });
+        self.grid.want(pos);
+    }
+
+    /// After an edit in `section`, make sure clients have everything round
+    /// and below it that can now show: digging down exposes the section
+    /// underneath, which needs its own lower neighbours to be meshed.
     pub(crate) fn deepen(&mut self, section: SectionPos) {
-        let layer = Layer::of(section.0.y);
-        let floor = (section.0.y - 2).max(layer.span().0);
+        let y = section.0.y;
+        let (over, layer, under) = (Layer::of(y + 1), Layer::of(y), Layer::of(y - 1));
+        let floor = (y - 2).max(layer.span().0);
         for i in 0..self.clients.len() {
             for dz in -1..=1 {
                 for dx in -1..=1 {
                     let at = IVec2::new(section.0.x + dx, section.0.z + dz);
-                    self.send_down(i, (layer, at), floor);
+                    if !layer.is_deep() {
+                        self.send_down(i, (layer, at), floor);
+                    }
+                    if layer.is_deep() && !over.is_deep() {
+                        self.send_down(i, (over, at), y + 1);
+                    }
+                    let mut last = None;
+                    for l in [under, layer, over] {
+                        if l.is_deep() && last.replace(l) != Some(l) {
+                            self.lay_bare(i, (l, at), layer::mask(l, y - 1, y + 1));
+                        }
+                    }
                 }
             }
         }
@@ -93,31 +161,44 @@ impl Server {
 
     /// Send client `i` the rest of a slab it has part of, down to `floor`.
     pub(crate) fn send_down(&mut self, i: usize, col: Slab, floor: i32) {
-        let Some(&lo) = self.clients[i].sent.get(&col) else {
+        let Some(&Sent::DownTo(lo)) = self.clients[i].sent.get(&col) else {
             return;
         };
         for y in (floor..lo).rev() {
-            let pos = protocol::section_in(col.1.x, y, col.1.y);
-            let data = self.section_data(pos);
-            self.clients[i].send(ServerMsg::Section { pos, data });
-            self.grid.want(pos);
+            self.send_section(i, protocol::section_in(col.1.x, y, col.1.y));
         }
         if floor < lo {
-            self.clients[i].sent.insert(col, floor);
+            self.clients[i].sent.insert(col, Sent::DownTo(floor));
         }
     }
 
     /// Client `i` has moved to another section: send what of the slabs it
-    /// has it now needs, further down.
+    /// has it now needs, further down or behind the rock round it.
     pub(crate) fn follow_down(&mut self, i: usize) {
         let c = &self.clients[i];
-        let more: Vec<(Slab, i32)> = (c.sent.iter())
-            .map(|(&col, &lo)| (col, lo, c.down_to(col).max(col.0.span().0)))
-            .filter(|&(_, lo, to)| to < lo)
-            .map(|(col, _, to)| (col, to))
-            .collect();
-        for (col, to) in more {
+        let mut down = Vec::new();
+        let mut bare = Vec::new();
+        for (&col, &has) in &c.sent {
+            match has {
+                Sent::DownTo(lo) => {
+                    let to = c.down_to(col).max(col.0.span().0);
+                    if to < lo {
+                        down.push((col, to));
+                    }
+                }
+                Sent::Of(has) => {
+                    let round = c.round_in(col.0, col.1);
+                    if round & !has != 0 {
+                        bare.push((col, round));
+                    }
+                }
+            }
+        }
+        for (col, to) in down {
             self.send_down(i, col, to);
+        }
+        for (col, round) in bare {
+            self.lay_bare(i, col, round);
         }
     }
 
@@ -160,7 +241,7 @@ pub(crate) fn retarget(c: &mut Client, centre: IVec2, y: f64) {
         .sent
         .keys()
         .copied()
-        .filter(|&(layer, col)| !near[layer as usize] || !within(col, c.radius + 1))
+        .filter(|&(layer, col)| !near[layer.index()] || !within(col, c.radius + 1))
         .collect();
     for col in forget {
         c.sent.remove(&col);
@@ -173,7 +254,7 @@ pub(crate) fn retarget(c: &mut Client, centre: IVec2, y: f64) {
     let r = c.radius;
     c.pending = Layer::ALL
         .into_iter()
-        .filter(|&l| near[l as usize])
+        .filter(|&l| near[l.index()])
         .flat_map(|l| (-r..=r).flat_map(move |z| (-r..=r).map(move |x| (l, IVec2::new(x, z)))))
         .map(|(l, d)| (l, centre + d))
         .filter(|col| within(col.1, r) && !c.sent.contains_key(col))

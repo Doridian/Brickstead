@@ -202,9 +202,10 @@ impl Server {
         exists(at) && (!self.survives(i) || (self.alive(i) && self.near(i, at, far)))
     }
 
-    /// Client `i` asks for an edit: in survival it may have to wait till
-    /// they can have done it, and takes or gives what it's made of.
-    pub(crate) fn asks(&mut self, i: usize, seq: u32, op: EditOp) {
+    /// Client `i` asks for an edit, and its land is there: in survival it
+    /// may have to wait till they can have done it, and takes or gives what
+    /// it's made of.
+    pub(crate) fn asks_now(&mut self, i: usize, seq: u32, op: EditOp) {
         if !self.survives(i) {
             self.edit(i, seq, op);
             return;
@@ -229,6 +230,9 @@ impl Server {
     /// The edits of client `i` that wait won't be made.
     fn refuse_late(&mut self, i: usize) {
         for (_, seq, _) in std::mem::take(&mut self.clients[i].at_work.late) {
+            self.refuse(i, seq);
+        }
+        for seq in self.clients[i].waiting.drain() {
             self.refuse(i, seq);
         }
     }
@@ -484,6 +488,34 @@ impl Server {
             opens: self.ticks + OWN,
         });
         self.tell_dropped();
+    }
+
+    /// The last bag moved to `p`, and where they all lie, for tests.
+    #[cfg(test)]
+    pub(crate) fn lay_bag(&mut self, p: DVec3) {
+        self.lives.dropped.last_mut().expect("a bag").at = p.to_array();
+        self.lives.unsaved = true;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn bags(&self) -> Vec<DVec3> {
+        let at = |d: &Dropped| DVec3::from_array(d.at);
+        self.lives.dropped.iter().map(at).collect()
+    }
+
+    /// Bags that lay in what's rock by now (`old_void.rs`) are put on the
+    /// ground over them: shut in down there nobody would find them.
+    pub(crate) fn dig_out_bags(&mut self) {
+        for d in 0..self.lives.dropped.len() {
+            let at = DVec3::from_array(self.lives.dropped[d].at);
+            if !self.is_shut_in(at + DVec3::Y * 10.0) {
+                continue;
+            }
+            let ground = self.wg.surface_height(at.x as i64, at.z as i64);
+            let up = self.comes_down(at.with_y(ground as f64 + 200.0));
+            self.lives.dropped[d].at = up.to_array();
+            self.lives.unsaved = true;
+        }
     }
 
     /// Where a bag dropped at `p` comes to lie: on what's under it, solid or

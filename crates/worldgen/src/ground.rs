@@ -12,9 +12,10 @@ use super::biome::{self, Biome};
 use super::cells::{Bits, Cells};
 use super::columns::Heights;
 use super::noise;
+use super::realms::DeepBed;
 use super::{
-    BEDROCK, COURSE, DEEP, DEEP_SALT, DEEP_STONE, DIRT_DEPTH, FLOOR, GRASS_DEPTH, PLATE, SEA_LEVEL,
-    SIZE, STUD, WorldGen, relief, underground, volcano,
+    COURSE, DEEP, DEEP_SALT, DEEP_STONE, DIRT_DEPTH, GRASS_DEPTH, PLATE, SEA_LEVEL, SIZE, STUD,
+    WorldGen, relief, underground, volcano,
 };
 
 /// Piece footprints (studs in x, z) tried when splitting a slot, largest first.
@@ -157,6 +158,8 @@ pub(crate) struct Ground<'a> {
     pub carver: &'a underground::Carver<'a>,
     /// Whether some of it is a volcano's cone.
     pub volcanic: bool,
+    /// The deep's rock, where some of the section may be of that.
+    pub deep: Option<DeepBed>,
 }
 
 impl Ground<'_> {
@@ -203,12 +206,17 @@ impl Ground<'_> {
     /// Stone's colour for a piece at `p`, `size` across, its top at `top`:
     /// tinted by a cave near, or ore, or as it is there.
     fn deep_colour(&self, p: I64Vec3, size: (i64, i64), top: i64) -> Colour {
-        if p.y < FLOOR + BEDROCK {
-            return colour::BLACK;
+        if let Some(c) = self.of_the_deep(p, size) {
+            return c;
         }
         self.tint(p, size, top)
             .or_else(|| underground::ore(self.wg, p))
             .unwrap_or_else(|| self.stone(p))
+    }
+
+    /// The colour of a piece at `p`, `size` across, if it's of the deep.
+    fn of_the_deep(&self, p: I64Vec3, size: (i64, i64)) -> Option<Colour> {
+        self.deep.as_ref()?.colour(self.wg, p, size)
     }
 
     /// The tint of walls by the middle of a piece's top.
@@ -221,13 +229,10 @@ impl Ground<'_> {
     }
 
     /// Plain stone at `p`: grey, then basalt in the deep layers (and
-    /// inside volcanoes), and black bedrock at the bottom of the world.
+    /// inside volcanoes).
     fn stone(&self, p: I64Vec3) -> Colour {
         const ROLL: [(f64, f64); 2] = [(1400.0, 160.0), (300.0, 40.0)];
         const MOST: i64 = 200;
-        if p.y < FLOOR + BEDROCK {
-            return colour::BLACK;
-        }
         if self.volcanic
             && let Some(c) = volcano::stone(self.wg.seed, p.x, p.y, p.z)
         {
@@ -315,8 +320,9 @@ impl Ground<'_> {
         let size = (sx * STUD, sz * STUD);
         if depth >= DIRT_DEPTH && !self.volcanic {
             // (Deeper, the ground is the same in all.)
-            let tint = self.tint(p, size, top);
-            return tint
+            return self
+                .of_the_deep(p, size)
+                .or_else(|| self.tint(p, size, top))
                 .or_else(|| underground::ore(self.wg, p))
                 .unwrap_or_else(|| self.stone(p));
         }

@@ -6,7 +6,7 @@ use glam::{DVec3, IVec3};
 
 use crate::cable::Cable;
 use crate::lattice::SectionPos;
-use crate::layer::Layer;
+use crate::layer::{Layer, Mask};
 use crate::survival::bag::Bag;
 use crate::survival::health::Harm;
 
@@ -188,11 +188,15 @@ pub enum ServerMsg {
     /// Sent before any section of the column. This goes for the part of
     /// the column in `layer`: each layer comes (and is forgotten) by
     /// itself, as the client gets near it.
+    /// `buried`: in the deep, the sections of it that are solid rock with
+    /// nothing to show, which aren't sent unless that changes, or the
+    /// player comes near.
     Column {
         x: i32,
         z: i32,
         top: i32,
         layer: Layer,
+        buried: Mask,
     },
     Section {
         pos: SectionPos,

@@ -34,7 +34,7 @@ fn a_roof_closes_over_the_depths() {
             let r = hell_ground(seed, x, z);
             let up = [r.deep, r.lid, r.land, r.roof, r.loft, r.vault, r.crust];
             assert!(up.is_sorted() && r.deep >= ABYSS, "{r:?}");
-            assert!(r.crust < (HELL_TO as i64 + 1) * SIZE, "{r:?}");
+            assert_eq!(r.crust, HELL_TOP, "{r:?}");
             open += (r.vault == r.crust) as i64;
             caves += (r.loft < r.vault) as i64;
             if r.land < r.roof {
@@ -312,4 +312,152 @@ fn far_depths_match() {
         assert!(off * 25 < n, "cell {cell}: {off} of {n} aren't as high");
         assert!(holes * 50 < n, "cell {cell}: {holes} of {n} aren't as open");
     }
+}
+
+/// Whoever falls into a way in comes down on shelf after shelf, and there's
+/// room past each of them for somebody to get through.
+#[test]
+fn ways_in_have_shelves_to_land_on() {
+    const STEP: i64 = 20;
+    const SIDE: i64 = 32;
+    // As wide and as tall as a person, in steps.
+    const TALL: i64 = 4;
+    const WIDE: i64 = 2;
+    let (mut falls, mut shut, mut ways) = (Vec::new(), 0, 0);
+    for (seed, gx, gz) in (0..24).map(|k| ([55, 7][k as usize % 2], k % 5 - 2, k / 5 - 2)) {
+        let (at, _) = way_in(seed, gx, gz);
+        let (top, bottom) = (HELL_TOP - 100, LAVA_LEVEL + ROOF as i64 + 200);
+        let levels = (top - bottom) / STEP;
+        let corner = at.as_i64vec2() - STEP * SIDE / 2;
+        // Every section that's in it, for its shelves.
+        let shelves: Vec<_> = (corner.y.div_euclid(SIZE)
+            ..=(corner.y + STEP * SIDE).div_euclid(SIZE))
+            .flat_map(|z| {
+                (corner.x.div_euclid(SIZE)..=(corner.x + STEP * SIDE).div_euclid(SIZE))
+                    .map(move |x| (x, z))
+            })
+            .flat_map(|(x, z)| {
+                (bottom.div_euclid(SIZE)..=top.div_euclid(SIZE)).map(move |y| {
+                    (
+                        (x, z),
+                        shaft::Shelves::near(seed, I64Vec3::new(x, y, z) * SIZE),
+                    )
+                })
+            })
+            .collect();
+        let mut open = vec![false; (SIDE * SIDE * levels) as usize];
+        let index = |i: i64, j: i64, k: i64| (k * SIDE * SIDE + j * SIDE + i) as usize;
+        for (i, j) in (0..SIDE * SIDE).map(|n| (n % SIDE, n / SIDE)) {
+            let p = corner + STEP * glam::I64Vec2::new(i, j);
+            if hell_ground(seed, p.x, p.y).edge >= 0.0 {
+                continue;
+            }
+            let own = (p.x.div_euclid(SIZE), p.y.div_euclid(SIZE));
+            let rock: Vec<_> = (shelves.iter().filter(|s| s.0 == own))
+                .flat_map(|s| s.1.over(p.as_dvec2()))
+                .collect();
+            let mut fell = 0;
+            for k in (0..levels).rev() {
+                let y = bottom + k * STEP;
+                let free = !rock.iter().any(|r| r.0 < y + STEP && r.1 > y);
+                open[index(i, j, k)] = free;
+                if free {
+                    fell += STEP;
+                } else if fell > 0 {
+                    falls.push(fell);
+                    fell = 0;
+                }
+            }
+            falls.push(fell);
+        }
+        // Down from the top, through wherever there's room.
+        let room = |i: i64, j: i64, k: i64| {
+            (0..WIDE).all(|a| {
+                (0..WIDE)
+                    .all(|b| (0..TALL).all(|c| k + c >= levels || open[index(i + a, j + b, k + c)]))
+            })
+        };
+        let mut seen = vec![false; open.len()];
+        let mut next: Vec<_> = (0..(SIDE - WIDE) * (SIDE - WIDE))
+            .map(|n| (n % (SIDE - WIDE), n / (SIDE - WIDE), levels - TALL))
+            .filter(|&(i, j, k)| room(i, j, k))
+            .collect();
+        let mut through = false;
+        while let Some((i, j, k)) = next.pop() {
+            if std::mem::replace(&mut seen[index(i, j, k)], true) {
+                continue;
+            }
+            through |= k == 0;
+            for (a, b, c) in [
+                (1, 0, 0),
+                (-1, 0, 0),
+                (0, 1, 0),
+                (0, -1, 0),
+                (0, 0, 1),
+                (0, 0, -1),
+            ] {
+                let (i, j, k) = (i + a, j + b, k + c);
+                let within = (0..SIDE - WIDE).contains(&i)
+                    && (0..SIDE - WIDE).contains(&j)
+                    && (0..=levels - TALL).contains(&k);
+                if within && room(i, j, k) {
+                    next.push((i, j, k));
+                }
+            }
+        }
+        ways += 1;
+        shut += !through as i32;
+    }
+    falls.sort();
+    let of = |k: usize| falls[falls.len() * k / 100];
+    let worst = falls[falls.len() - 1];
+    println!(
+        "falls: median {}, 90% {}, 99% {}, worst {worst}; {shut} of {ways} shut %",
+        of(50),
+        of(90),
+        of(99)
+    );
+    assert_eq!(shut, 0);
+    assert!(of(90) < 900 && worst < 2000);
+}
+
+/// No chimney comes down on a ruined city's houses, streets or iron, all of
+/// which stands clear of the roof; and over that is the deep, as anywhere.
+#[test]
+fn ways_in_keep_clear_of_ruined_cities() {
+    let (reg, wg) = wg();
+    let seed = wg.seed;
+    let (mut shafts, mut pieces) = (0, 0);
+    let half = Round::WAYS / 2.0;
+    for k in 0..12 {
+        let from = (k as f64 * 9000.0 - 50_000.0, k as f64 * 5000.0);
+        let Some((x, z)) = crate::realms::nearest_ruin(seed, from.0, from.1) else {
+            continue;
+        };
+        let p = DVec2::new(x, z);
+        for (gx, gz) in ways(p - half, p + half, 0.0) {
+            let (at, r) = way_in(seed, gx, gz);
+            if city::ruins(seed, at.x, at.y) < -0.02 {
+                continue;
+            }
+            shafts += 1;
+            let side = |v: f64| ((v - 2.0 * r) as i64, (v + 2.0 * r) as i64);
+            let mut clear = |x: i64, z: i64, top: i64| {
+                let rock = hell_ground(seed, x, z);
+                assert_eq!(rock.crust, HELL_TOP);
+                assert!(rock.roof < rock.crust, "in a way in: {x} {top} {z}");
+                assert!(rock.roof >= top, "{top} in the roof at {x} {z}: {rock:?}");
+                pieces += 1;
+            };
+            let all = [side(at.x), (ABYSS, HELL_TOP), side(at.y)];
+            city::each_ruin(&wg, &reg, all, |(p, shape, orient, _)| {
+                let end = p + wg.structures.size(shape, orient).as_i64vec3();
+                for (x, z) in [(p.x, p.z), (end.x - 1, end.z - 1)] {
+                    clear(x, z, end.y);
+                }
+            });
+        }
+    }
+    println!("{shafts} shafts in cities, {pieces} looked at");
+    assert!(shafts >= 5 && pieces > 1000, "{shafts} {pieces}");
 }

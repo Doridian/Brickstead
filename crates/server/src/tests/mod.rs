@@ -26,6 +26,7 @@ mod away;
 mod constructs;
 mod contraptions;
 mod crafts;
+mod deep;
 mod driving;
 mod edits;
 mod falling;
@@ -415,6 +416,11 @@ fn put_at(server: &mut Server, at: I64Vec3) -> SectionPos {
         flags: Default::default(),
         state: 0,
     };
+    // (Down in the deep there's rock in the way.)
+    for o in server.world.overlapping(&server.reg, &brick) {
+        let r = server.world.find(&server.reg, o.key()).unwrap();
+        server.world.remove(&server.reg, r);
+    }
     server.world.place(&server.reg, brick).unwrap();
     server.touched(pos);
     pos

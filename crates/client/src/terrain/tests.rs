@@ -629,7 +629,7 @@ fn a_layers_edge_meshes_without_the_next() {
             let at = IVec2::new(x, z);
             // The ground's here, but only from its third section up.
             t.columns.insert((Layer::Ground, at), 0);
-            t.columns.insert((Layer::Void, at), first - 1);
+            t.columns.insert((Layer::Deep(16), at), first - 1);
             t.known.insert(SectionPos(IVec3::new(x, first + 2, z)));
             for y in first - 3..first {
                 t.known.insert(SectionPos(IVec3::new(x, y, z)));

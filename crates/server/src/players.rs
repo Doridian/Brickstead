@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use glam::{DVec3, I64Vec3, IVec2, IVec3};
 use superbrick_common::auth::Player;
 use superbrick_common::lattice::{SECTION_SIZE, SectionPos};
-use superbrick_common::layer::{Layer, Slab};
+use superbrick_common::layer::{self, Layer, Mask, Slab};
 use superbrick_common::protocol::{
     self, ClientEnd, ClientMsg, EditOp, HandLight, Holding, PlayerId, PlayerState, Posture,
     ServerEnd, ServerMsg,
@@ -57,12 +57,15 @@ pub(crate) struct Client {
     pub centre: Option<IVec2>,
     /// The section it's in.
     pub at: Option<IVec3>,
+    /// The first and last sections they could get at from where they are,
+    /// and one further to show those with.
+    pub round: Option<(IVec3, IVec3)>,
     /// The layers it's near enough, up and down, to be sent.
     pub near: [bool; Layer::ALL.len()],
     /// How far off columns are sent, and forgotten one further.
     pub radius: i32,
-    /// Columns sent (completely or in part), with the lowest section sent.
-    pub sent: HashMap<Slab, i32>,
+    /// Columns sent (completely or in part), and how much of each.
+    pub sent: HashMap<Slab, Sent>,
     /// Columns still to send, nearest first.
     pub pending: Vec<Slab>,
     /// Not there any more: seen off at the end of the tick's messages.
@@ -77,11 +80,25 @@ pub(crate) struct Client {
     pub pasted: Option<u64>,
     /// What they're mining, and all else survival needs to know.
     pub at_work: AtWork,
+    pub waiting: crate::waiting::Waiting,
     /// What's to be sent.
     pub out: Vec<ServerMsg>,
     /// Who sends it, if they're not in this same process: then it's quick.
     pub post: Option<Post>,
 }
+
+/// What a client has of a slab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Sent {
+    /// All from this section up.
+    DownTo(i32),
+    /// These of a storey of the deep.
+    Of(Mask),
+}
+
+/// How far (units) somebody could change the world from where their eye is,
+/// and a bit to spare.
+const ARM: f64 = 200.0;
 
 impl Drop for Client {
     /// What was said to them last (why they're hung up on) still goes.
@@ -141,7 +158,27 @@ impl Client {
             {
                 at.y - 2
             }
+            // (Up through the last of the deep into the ground.)
+            Some(at) if Layer::of(at.y).is_deep() && self.has_round(col.1) => match self.round {
+                Some((lo, hi)) if Layer::of(hi.y) == col.0 => lo.y,
+                _ => i32::MAX,
+            },
             _ => i32::MAX,
+        }
+    }
+
+    /// Whether column `at` is in their `round`.
+    fn has_round(&self, at: IVec2) -> bool {
+        self.round
+            .is_some_and(|(lo, hi)| (lo.x..=hi.x).contains(&at.x) && (lo.z..=hi.z).contains(&at.y))
+    }
+
+    /// The sections of a storey of the deep that are in their `round`: solid
+    /// or not, they're what there is behind what's being dug.
+    pub(crate) fn round_in(&self, storey: Layer, at: IVec2) -> Mask {
+        match self.round {
+            Some((lo, hi)) if self.has_round(at) => layer::mask(storey, lo.y, hi.y),
+            _ => 0,
         }
     }
 }
@@ -182,6 +219,7 @@ impl Server {
             players: Vec::new(),
             centre: None,
             at: None,
+            round: None,
             near: [false; Layer::ALL.len()],
             radius: STREAM_RADIUS,
             sent: HashMap::new(),
@@ -192,6 +230,7 @@ impl Server {
             righted: None,
             pasted: None,
             at_work: AtWork::default(),
+            waiting: Default::default(),
             out: Vec::new(),
             post,
         });
@@ -466,6 +505,8 @@ impl Server {
             self.clients[i].yaw = s.yaw;
         }
         let spawn = seen.map_or_else(|| self.free_spawn(i), |s| DVec3::from_array(s.pos));
+        let freed = seen.and_then(|_| self.out_of_the_rock(i, spawn));
+        let spawn = freed.unwrap_or(spawn);
         self.clients[i].send(ServerMsg::Welcome {
             seed,
             gen_version: GEN_VERSION,
@@ -476,6 +517,10 @@ impl Server {
         });
         let rules = self.rules_for(i);
         self.clients[i].send(ServerMsg::Rules(rules));
+        if freed.is_some() {
+            let line = "there's rock where you were: you've been brought out of it";
+            self.clients[i].send(ServerMsg::Chat(line.into()));
+        }
         if rules.survival() {
             // They're there whatever they say next.
             self.moved(i, spawn);
@@ -572,9 +617,13 @@ impl Server {
             c.near = near;
             retarget(c, centre, p.y);
         }
-        if c.at != Some(s) {
-            c.at = Some(s);
+        let section = |p: DVec3| SectionPos::containing(p.floor().as_i64vec3()).0;
+        let round = (section(p - ARM) - 1, section(p + ARM) + 1);
+        let moved = c.at.replace(s) != Some(s);
+        if c.round.replace(round) != Some(round) || moved {
             self.follow_down(i);
+        }
+        if moved {
             self.make_round(s);
         }
     }

@@ -29,6 +29,7 @@ mod tests;
 pub use carver::{Carver, ore};
 pub use furnish::for_each;
 pub use hollow::Hollow;
+pub(crate) use hollow::TUBE_WOBBLE;
 pub use mine::{Mine, mine};
 
 use caves::{SUNKEN_REACH, cavern, caves, cuts_river, found, mouth, sea_mouth, sunken, under_sea};
@@ -75,7 +76,7 @@ const ORE_SALT: u64 = 0x07e5_0000_0000_0033;
 /// Sixteen headings around a circle, as (x, z), so worms turn without
 /// trigonometry (which isn't bit-identical across platforms).
 const H: f64 = std::f64::consts::FRAC_1_SQRT_2;
-const HEADINGS: [(f64, f64); 16] = [
+pub(crate) const HEADINGS: [(f64, f64); 16] = [
     (1.0, 0.0),
     (0.92388, 0.38268),
     (H, H),
@@ -143,5 +144,21 @@ pub fn hollows(wg: &WorldGen, x: (i64, i64), z: (i64, i64)) -> Vec<Hollow> {
     }
     out.extend(super::city::hollows(wg.seed, x, z));
     out.extend(super::roads::hollows(wg.seed, x, z));
+    out.extend(super::realms::chimneys_above(wg, x, z));
+    out
+}
+
+/// The caves that reach into x0..x1, z0..z1, and nothing else.
+pub(crate) fn caves_in(wg: &WorldGen, x: (i64, i64), z: (i64, i64)) -> Vec<Hollow> {
+    let cells = |(a, b): (i64, i64)| (a - CAVE).div_euclid(CAVE)..=(b + CAVE).div_euclid(CAVE);
+    let mut out = Vec::new();
+    for (cx, cz) in cells(z).flat_map(|cz| cells(x).map(move |cx| (cx, cz))) {
+        out.extend(
+            caves(wg, cx, cz)
+                .iter()
+                .filter(|h| h.overlaps(x, z))
+                .cloned(),
+        );
+    }
     out
 }

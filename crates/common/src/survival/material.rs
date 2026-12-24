@@ -1,6 +1,7 @@
 //! What each colour is made of, and how long it takes to mine.
 
 use crate::colour::{self, *};
+use crate::layer::{FLOOR, HELL_TOP};
 use crate::section::BrickFlags;
 use crate::shape::{BrickShape, Colour};
 use crate::world::Brick;
@@ -14,6 +15,8 @@ pub enum Material {
     Stone,
     /// The dark rock deep down.
     DeepStone,
+    /// The rock of the deep, between the ground and hell.
+    HardStone,
     Metal,
     /// Glass, ice and crystal.
     Glass,
@@ -50,6 +53,7 @@ impl Material {
             ROCK | ROCK_LIGHT | SANDSTONE | LIGHT_GREY | DARK_GREY | ASPHALT | CINDER
             | GOLD_ORE | IRON_ORE => Self::Stone,
             BASALT | OBSIDIAN | MAGMA | LAVA_CRUST => Self::DeepStone,
+            DEEP_ROCK | DEEP_ROCK_DARK | DEEP_ROCK_HOT => Self::HardStone,
             GOLD | COPPER | METAL | RUST | RUST_DARK => Self::Metal,
             _ if colour::is_glass(c) || colour::is_crystal(c) => Self::Glass,
             _ => Self::Plastic,
@@ -67,6 +71,7 @@ impl Material {
             Self::Plastic => 0.8,
             Self::Stone => 1.2,
             Self::DeepStone => 2.0,
+            Self::HardStone => 4.0,
             Self::Metal => 2.4,
         }
     }
@@ -76,7 +81,9 @@ impl Material {
             Self::Earth | Self::Sand => Tool::Shovel,
             Self::Plant | Self::Wood => Tool::Axe,
             Self::Plastic => Tool::Hammer,
-            Self::Stone | Self::DeepStone | Self::Metal | Self::Glass => Tool::Pickaxe,
+            Self::Stone | Self::DeepStone | Self::HardStone | Self::Metal | Self::Glass => {
+                Tool::Pickaxe
+            }
         }
     }
 }
@@ -89,18 +96,31 @@ pub fn bulk(shape: &BrickShape) -> u32 {
     ((all + PLATE - 1) / PLATE).clamp(1, u32::MAX as i64) as u32
 }
 
+/// How much harder the deep's rock is at height `y` than at its top: by half,
+/// at the bottom.
+fn pressed(y: i64) -> f32 {
+    let down = (FLOOR - y) as f32 / (FLOOR - HELL_TOP) as f32;
+    1.0 + 0.5 * down.clamp(0.0, 1.0)
+}
+
 /// Seconds it takes to mine `brick`, with the tool for it; none if it
 /// can't be: bedrock, which is all the land has that's black.
 pub fn seconds(shape: &BrickShape, brick: &Brick) -> Option<f32> {
     let c = brick.kind.colour;
-    if c == BLACK && brick.flags.contains(BrickFlags::NATURAL) {
+    let natural = brick.flags.contains(BrickFlags::NATURAL);
+    if c == BLACK && natural {
         return None;
     }
     if !matches!(super::bag::cost(shape), super::bag::Cost::Own(_)) {
         return Some(PART);
     }
     let size = (bulk(shape) as f32 / USUAL).powf(2.0 / 3.0);
-    Some(Material::of(c).hardness() * size)
+    let of = Material::of(c);
+    let pressed = match of {
+        Material::HardStone if natural => pressed(brick.pos.y),
+        _ => 1.0,
+    };
+    Some(of.hardness() * pressed * size)
 }
 
 /// The tool for it.
@@ -151,7 +171,7 @@ mod tests {
                 if c == BLACK && flags == BrickFlags::NATURAL {
                     assert_eq!(t, None);
                 } else {
-                    assert!((0.1..4.0).contains(&t.unwrap()), "{}", def.name);
+                    assert!((0.1..=4.0).contains(&t.unwrap()), "{}", def.name);
                 }
             }
         }
@@ -164,5 +184,28 @@ mod tests {
         let (small, big) = (t("brick_2x4"), t("brick_4x8"));
         assert!(big > 2.0 * small && big < 4.0 * small);
         assert!((small - 1.2).abs() < 1e-6);
+    }
+
+    /// Twice as long as basalt at its top, and half as long again at its
+    /// bottom; but built with, it's the same everywhere.
+    #[test]
+    fn the_deep_is_hard_and_harder_further_down() {
+        let reg = ShapeRegistry::builtin();
+        let shape = reg.by_name("brick_2x4").unwrap();
+        let at = |colour, y, flags| {
+            let brick = Brick {
+                kind: BrickKind { shape, colour },
+                pos: glam::I64Vec3::new(0, y, 0),
+                orient: Default::default(),
+                flags,
+                state: 0,
+            };
+            seconds(reg.get(shape).unwrap(), &brick).unwrap()
+        };
+        let natural = |y| at(DEEP_ROCK, y, BrickFlags::NATURAL);
+        assert_eq!(natural(FLOOR), 2.0 * at(BASALT, FLOOR, BrickFlags::NATURAL));
+        assert!(natural(-25_000) > natural(-4000) + 0.5);
+        assert_eq!(natural(HELL_TOP), 6.0);
+        assert_eq!(at(DEEP_ROCK, HELL_TOP, BrickFlags::default()), 4.0);
     }
 }

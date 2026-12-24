@@ -1,10 +1,11 @@
 //! The realms over and under the world: islands floating in the sky far
-//! above the clouds, and a burning land far below the bedrock. They're
-//! part of the one world, with only empty air in between: a player can
-//! fly there, or build a staircase. What's streamed goes by how near it
-//! is, up and down too, in slabs ([`Layer`]).
+//! above the clouds, and a burning land far below the ground. They're part
+//! of the one world, with only empty air in between it and the one, and
+//! hard rock (`deep`) before the other: a player can fly there, build a
+//! staircase or dig. What's streamed goes by how near it is, up and down
+//! too, in slabs ([`Layer`]).
 //!
-//! Both are drawn on a [`Canvas`], a section's worth of cells a stud
+//! The islands and hell are drawn on a [`Canvas`], a section's worth of cells a stud
 //! across and a plate high: first the ground, column by column, then what
 //! stands on it, each thing whole (and clipped), so sections agree along
 //! their borders. The canvas is then laid in bricks: the largest that fit,
@@ -21,13 +22,19 @@ use super::{COURSE, FLOOR, PLATE, SIZE, STUD, WorldGen};
 use superbrick_common::cable::{Cable, CableKind, LocalCable};
 use superbrick_common::colour;
 use superbrick_common::lattice::{LocalPos, SectionPos};
-use superbrick_common::layer::{HELL_FROM, HELL_NEAR, HELL_TO, Layer, SKY_FROM, SKY_NEAR, SKY_TO};
+use superbrick_common::layer::{
+    HELL_FROM, HELL_NEAR, HELL_TO, HELL_TOP, Layer, SKY_FROM, SKY_NEAR, SKY_TO,
+};
 use superbrick_common::orientation::{Dir, Orientation};
 use superbrick_common::section::{BrickFlags, Section, SectionBrick};
 use superbrick_common::shape::{BrickKind, Colour, ShapeRegistry};
 use superbrick_common::water::{Fluid, Q, RISE, Span, Water};
 
+mod deep;
 mod hell;
+
+pub(crate) use deep::{Bed as DeepBed, above as chimneys_above};
+pub use deep::{Chimney, End, Lining, Pocket, Stretch, WARM, chimney, chimneys, pocket, warmth};
 
 pub(crate) use hell::gaps_near;
 use hell::hell;
@@ -86,17 +93,23 @@ pub fn depth(y: f64) -> (f32, f32) {
         let t = ((y - from) / (to - from)).clamp(0.0, 1.0);
         (t * t * (3.0 - 2.0 * t)) as f32
     };
+    // (Hell's glow comes a little way up into the deep.)
     (
         ease(14_000.0, SKY_NEAR),
-        ease(FLOOR as f64 - 50.0, HELL_NEAR),
+        ease(HELL_NEAR, HELL_TOP as f64 + 100.0),
     )
 }
 
 /// How much of the world's weather there is at height `y`, 1 to 0: none in
-/// the realms over and under it, which have none of their own.
+/// the realms over and under it, nor in the rock before the lower one.
 pub fn weather(y: f64) -> f32 {
-    let (above, below) = depth(y);
-    1.0 - (above + below).min(1.0)
+    1.0 - (depth(y).0 + buried(y)).min(1.0)
+}
+
+/// How far out of reach of the sun, the sky and all that's under it height
+/// `y` is, 0 to 1: all of the way in the deep.
+pub fn buried(y: f64) -> f32 {
+    smooth(0.0, 1.0, (FLOOR as f64 - 50.0 - y) / 1200.0) as f32
 }
 
 /// How thick the veil of haze is between the world and the sky islands at
@@ -129,6 +142,7 @@ impl WorldGen {
         match Layer::of(pos.0.y) {
             Layer::Sky if pos.0.y <= SKY_TO => sky(self, reg, pos.origin()),
             Layer::Hell if pos.0.y >= HELL_FROM => hell(self, reg, pos.origin()),
+            Layer::Deep(_) => self.generate_deep(reg, pos.origin()),
             _ => Section::new(),
         }
     }
@@ -140,7 +154,8 @@ impl WorldGen {
         let first = layer.span().0;
         match layer {
             Layer::Ground => self.column_bounds(x, z),
-            Layer::Void | Layer::Air => (first, first - 1),
+            Layer::Deep(_) => layer.span(),
+            Layer::Air => (first, first - 1),
             Layer::Sky => {
                 let (ox, oz) = (x as i64 * SIZE, z as i64 * SIZE);
                 let reach = FEATURE_REACH;

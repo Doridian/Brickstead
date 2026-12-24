@@ -58,7 +58,8 @@ fn golden() {
     // an arch, a flooded cave under the sea, a rope bridge, crystals on an
     // island, the depths, fungus down there, where a great island's river
     // pours off its edge, two bridges between islands: hung, and an
-    // arch, a city, the village by spawn, and a tunnel's front.
+    // arch, a city, the village by spawn, and a tunnel's front. And the deep:
+    // chimneys low and high, its rock, where the ground ends, and a way in.
     for (k, p) in [
         I64Vec3::new(-5948, 600, -26863),
         I64Vec3::new(-13211, -2600, -19559),
@@ -75,6 +76,11 @@ fn golden() {
         I64Vec3::new(5400, -60, 32_400),
         I64Vec3::new(2700, 110, 1500),
         I64Vec3::new(-20_500, 200, 2700),
+        I64Vec3::new(1780, -46_910, 1994),
+        I64Vec3::new(2791, -900, 2141),
+        I64Vec3::new(5000, -20_000, 5000),
+        I64Vec3::new(700, FLOOR - 40, 700),
+        I64Vec3::new(2187, -48_600, 2106),
     ]
     .into_iter()
     .enumerate()
@@ -84,7 +90,7 @@ fn golden() {
     }
     assert_eq!(GEN_VERSION, 2);
     assert_eq!(
-        hash, 0xb546_3a13_a58e_945a,
+        hash, 0x8b59_ef51_5890_98f6,
         "worldgen output changed: {hash:#x}"
     );
 }
@@ -152,18 +158,11 @@ fn empty_above_solid_below() {
     // Deep down the stone is basalt.
     assert!(deep.iter().any(|(_, b)| b.kind.colour == colour::BASALT));
 
-    // The world ends at its floor, on black bedrock.
+    // It goes on into the deep's rock, with no bedrock between.
     let floor = SectionPos::containing(I64Vec3::new(0, FLOOR, 0));
     let bottom = wg.generate(&reg, floor);
-    assert!(!bottom.is_empty());
-    for (_, b) in bottom.iter() {
-        let y = floor.origin().y + b.pos.get().y as i64;
-        assert!(y >= FLOOR, "{y}");
-        if y < FLOOR + BEDROCK {
-            assert_eq!(b.kind.colour, colour::BLACK);
-        }
-    }
-    assert!(wg.generate(&reg, SectionPos(floor.0 - IVec3::Y)).is_empty());
+    let of = |c| bottom.iter().any(|(_, b)| b.kind.colour == c);
+    assert!(of(colour::BASALT) && of(colour::DEEP_ROCK) && !of(colour::BLACK));
 }
 
 /// The top of every stud column is the surface height rounded to the

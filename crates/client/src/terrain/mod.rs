@@ -13,6 +13,7 @@
 //! again. If a version doesn't match, the client asks for the column anew.
 
 mod again;
+mod buried;
 mod constructs;
 mod edits;
 mod far;
@@ -30,7 +31,7 @@ use glam::{DVec3, I64Vec3, IVec2, IVec3, Vec3};
 use superbrick_common::cable::{Cable, Mooring};
 use superbrick_common::connect;
 use superbrick_common::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE, SectionPos, UnitBox, WorldBox};
-use superbrick_common::layer::{Layer, Slab, slab as column};
+use superbrick_common::layer::{GROUND_FROM, Layer, Mask, Slab, slab as column};
 use superbrick_common::orientation::Dir;
 use superbrick_common::protocol::{
     ClientMsg, EditOp, SectionData, ServerMsg, WaterColumn, WireBrick,
@@ -122,6 +123,10 @@ pub struct Terrain {
     pub(crate) world: World,
     /// Top section of each column the server has announced.
     pub(crate) columns: Map<Slab, i32>,
+    /// Those of the deep's sections it says it doesn't send, and the ones
+    /// changed by players that it's sent since (`buried.rs`).
+    buried: Map<Slab, Mask>,
+    bared: Set<SectionPos>,
     /// Columns the server has let go of, to be forgotten.
     going: Set<Slab>,
     /// Sections received but not yet handed to a job.
@@ -203,7 +208,7 @@ pub struct Terrain {
 const SHOW_BUDGET: Duration = Duration::from_millis(2);
 
 /// Something about each layer.
-pub type Detail = [bool; Layer::ALL.len()];
+pub type Detail = [bool; Layer::COUNT];
 
 impl Terrain {
     pub fn new(seed: u64) -> Self {
@@ -245,6 +250,8 @@ impl Terrain {
             constructs: Map::default(),
             world: World::new(),
             columns: Map::default(),
+            buried: Map::default(),
+            bared: Set::default(),
             going: Set::default(),
             incoming: VecDeque::new(),
             loading: Set::default(),
@@ -289,12 +296,17 @@ impl Terrain {
         }
         self.forget_going(emit);
         match msg {
-            ServerMsg::Column { x, z, top, layer } => {
-                self.columns.insert((layer, IVec2::new(x, z)), top);
-                self.dirty = true;
-                self.look_whole = true;
+            ServerMsg::Column {
+                x,
+                z,
+                top,
+                layer,
+                buried,
+            } => self.announced((layer, IVec2::new(x, z)), top, buried),
+            ServerMsg::Section { pos, data } => {
+                self.unearthed(pos, &data);
+                self.incoming.push_back((pos, data));
             }
-            ServerMsg::Section { pos, data } => self.incoming.push_back((pos, data)),
             ServerMsg::Lit {
                 reset,
                 lamps_on,
@@ -474,9 +486,13 @@ impl Terrain {
         let going = std::mem::take(&mut self.going);
         self.look_whole = true;
         self.columns.retain(|col, _| !going.contains(col));
+        self.buried.retain(|col, _| !going.contains(col));
+        // (What waited for some of it needn't any more.)
+        self.dirty = true;
         self.whole.retain(|col| !going.contains(col));
         let here = |p: &SectionPos| going.contains(&column(*p));
         self.incoming.retain(|(p, _)| !here(p));
+        self.bared.retain(|p| !here(p));
         // In-flight jobs for it are discarded when they finish.
         self.loading.retain(|p| !here(p));
         self.meshing.retain(|p| !here(p));
@@ -527,11 +543,18 @@ impl Terrain {
         for n in beside {
             self.relight(n);
         }
-        if roof == [0; 16] {
+        // What's under it was lit as open to the sky, or in the deep as
+        // covered.
+        let as_was = if layer.is_deep() || pos.0.y == GROUND_FROM {
+            [u64::MAX; 16]
+        } else {
+            [0; 16]
+        };
+        if roof == as_was {
             return;
         }
         // (Most often there's no layer just under it here.)
-        let below = (layer as usize).checked_sub(1).map(|i| Layer::ALL[i]);
+        let below = layer.index().checked_sub(1).map(|i| Layer::ALL[i]);
         let at = IVec2::new(pos.0.x, pos.0.z);
         let mut around = (-1..=1).flat_map(|z| (-1..=1).map(move |x| at + IVec2::new(x, z)));
         if !below.is_some_and(|l| around.any(|c| self.columns.contains_key(&(l, c)))) {
@@ -574,6 +597,7 @@ impl Terrain {
                     self.unmeshed.insert(pos);
                     self.dirty = true;
                     self.turns.arrived();
+                    self.laid_bare(pos);
                     self.arrived(pos, roof);
                     for (from_version, op) in self.pending_edits.remove(&pos).unwrap_or_default() {
                         self.apply(pos, from_version, op, &mut emit);
@@ -719,9 +743,11 @@ impl Terrain {
         let known = |n: SectionPos| {
             // (What isn't here of another layer may never come: it's too far
             // off to matter, or too deep in it. If it does, it has this
-            // meshed again: `arrived`.)
+            // meshed again: `arrived`. In the deep those on their way are
+            // waited for.)
             self.known.contains(&n)
-                || Layer::of(n.0.y) != Layer::of(pos.0.y)
+                || self.is_buried(n)
+                || Layer::of(n.0.y) != Layer::of(pos.0.y) && !self.is_coming(n)
                 || self.columns.get(&column(n)).is_some_and(|&top| n.0.y > top)
         };
         neighbourhood(pos).all(known)
@@ -735,32 +761,11 @@ impl Terrain {
 
     /// What's covered above `pos`'s neighbourhood, per column around it.
     fn roofs_over(&self, pos: SectionPos) -> Roofs {
-        let mut out = [[0; 16]; 9];
         let layer = Layer::of(pos.0.y);
-        for dz in -1..=1 {
-            for dx in -1..=1 {
-                let roof = &mut out[((dz + 1) * 3 + dx + 1) as usize];
-                let (x, z) = (pos.0.x + dx, pos.0.z + dz);
-                let top = self
-                    .columns
-                    .get(&(layer, IVec2::new(x, z)))
-                    .copied()
-                    .unwrap_or(pos.0.y);
-                // And what's in the layer above, if it's here.
-                let over = layer.above().and_then(|l| {
-                    let top = *self.columns.get(&(l, IVec2::new(x, z)))?;
-                    Some(l.span().0.max(pos.0.y + 2)..=top)
-                });
-                for y in (pos.0.y + 2..=top).chain(over.into_iter().flatten()) {
-                    if let Some(r) = self.roofs.get(&SectionPos(IVec3::new(x, y, z))) {
-                        for (o, w) in roof.iter_mut().zip(r) {
-                            *o |= w;
-                        }
-                    }
-                }
-            }
-        }
-        out
+        std::array::from_fn(|k| {
+            let (x, z) = (pos.0.x + k as i32 % 3 - 1, pos.0.z + k as i32 / 3 - 1);
+            self.covered(x, z, pos.0.y + 2, layer)
+        })
     }
 }
 

@@ -5,7 +5,7 @@ use glam::{I64Vec3, IVec2, IVec3, swizzles::Vec3Swizzles as _};
 use superbrick_common::compress;
 use superbrick_common::encode::{self, SectionMeta};
 use superbrick_common::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE, SectionPos, WorldBox};
-use superbrick_common::layer::{Slab, slab};
+use superbrick_common::layer::{Mask, Slab, slab};
 use superbrick_common::quick::Set;
 use superbrick_common::section::Section;
 use superbrick_common::shape::ShapeRegistry;
@@ -29,6 +29,9 @@ impl Server {
             match done {
                 Done::Bounds(col, bounds) => {
                     self.columns.insert(col, bounds);
+                }
+                Done::Shown(col, shown) => {
+                    self.shown.insert(col, shown);
                 }
                 Done::Built(pos, parts) => {
                     if fresh(self, &pos) && !self.grid.has(pos) {
@@ -58,6 +61,13 @@ impl Server {
             return true; // As it goes.
         };
         let (layer, at) = col;
+        if layer.is_deep() {
+            let known = self.shown.contains_key(&col);
+            if !known {
+                ahead.ask(Job::Bounds(col));
+            }
+            return known;
+        }
         let mut known = true;
         for z in -1..=1 {
             for x in -1..=1 {
@@ -136,6 +146,10 @@ impl Server {
             if self.loaded.contains(&pos) || self.take_in_air(pos) {
                 continue;
             }
+            self.settle_round(pos);
+            if self.loaded.contains(&pos) {
+                continue;
+            }
             let saved = (self.saves.as_mut()).is_some_and(|s| !matches!(s.load(pos), Ok(None)));
             if saved || self.modified.contains(&pos) {
                 self.load(pos);
@@ -156,6 +170,10 @@ impl Server {
 
     /// Bring a section into `world`: from the saves, else the generator.
     pub(crate) fn load(&mut self, pos: SectionPos) {
+        if self.loaded.contains(&pos) {
+            return;
+        }
+        self.settle_round(pos);
         if !self.loaded.insert(pos) {
             return;
         }
@@ -201,6 +219,17 @@ impl Server {
             .map_err(|e| e.to_string())
             .and_then(|raw| encode::decode(&raw, &self.reg).map_err(|e| e.to_string()));
         match decoded {
+            Ok((section, meta)) if meta.gen_version < GEN_VERSION => {
+                let version = section.version();
+                let section = self.sunk(pos, section, meta.gen_version)?;
+                // (Most are as they were.)
+                let blob = if section.version() == version {
+                    blob
+                } else {
+                    self.sunk_blob(&section)
+                };
+                Some((blob, section))
+            }
             Ok((section, _)) => Some((blob, section)),
             Err(err) => {
                 log::error!("decoding saved section {:?}: {err}", pos.0);
@@ -237,7 +266,7 @@ impl Server {
             return range;
         }
         let (layer, at) = col;
-        let mut range = None;
+        let (mut range, mut old) = (None, None);
         // (Those saved are found there: no need to go through all.)
         let changed = match self.saves {
             Some(_) => &self.unsaved,
@@ -250,6 +279,7 @@ impl Server {
             let (from, to) = layer.span();
             match saves.saved_range(at.x, at.y, from, to) {
                 Ok(saved) => {
+                    old = saved;
                     for y in saved.into_iter().flat_map(|(lo, hi)| [lo, hi]) {
                         range = wider(range, y);
                     }
@@ -258,7 +288,10 @@ impl Server {
             }
         }
         self.built.insert(col, range);
-        range
+        if let Some(saved) = old {
+            self.settle_old(col, saved);
+        }
+        self.built.get(&col).copied().flatten()
     }
 
     /// `section` has been changed: its slab reaches at least there.
@@ -320,6 +353,7 @@ impl Server {
         let is_near = |at: IVec2| near.contains(&square(at));
         self.columns.sift(turn, |col| is_near(col.1));
         self.built.sift(turn, |col| is_near(col.1));
+        self.shown.sift(turn, |col| is_near(col.1));
 
         // Wires go all together, or those left would have the others looked
         // at again. Ones that players changed stay: what's built goes on
@@ -353,6 +387,17 @@ impl Server {
         let bounds = self.wg.layer_bounds(col.0, col.1.x, col.1.y);
         self.columns.insert(col, bounds);
         bounds
+    }
+
+    /// The sections of a storey of the deep that have something to show as
+    /// they're generated, cached.
+    pub(crate) fn shown(&mut self, col: Slab) -> Mask {
+        if let Some(&shown) = self.shown.get(&col) {
+            return shown;
+        }
+        let shown = self.wg.deep_shown(col.0, col.1.x, col.1.y);
+        self.shown.insert(col, shown);
+        shown
     }
 }
 
