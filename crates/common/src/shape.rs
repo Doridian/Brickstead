@@ -27,6 +27,8 @@ pub struct Colour(pub u16);
 /// always the first.
 pub const TORCH: &str = "torch";
 pub const TORCH_ON_WALL: &str = "torch_on_wall";
+/// What hangs from the ceilings of wet caves, and may drip.
+pub const STALACTITES: [&str; 2] = ["stalactite_1x1", "stalactite_2x2"];
 
 /// What a brick is: its shape plus its colour.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

@@ -56,7 +56,9 @@ pub(super) fn flood(wg: &WorldGen, cx: i64, cz: i64, caves: &mut [Hollow]) {
         } else {
             range(h, 3 * system + 2, 25, 65) as f64 / 100.0
         };
-        let mut level = (low + (high - low) * share) as i64;
+        // (Under where it runs into others, too.)
+        let brim = own.iter().map(|c| c.brim).fold(f64::MAX, f64::min);
+        let mut level = (low + (high - low) * share).min(brim - 6.0) as i64;
         // Well under the ground anywhere over it or right beside it: by a
         // cliff, or under an overhang, that can be lower than its roof.
         const APART: i64 = 2 * STUD;
@@ -221,139 +223,14 @@ pub(super) fn under_sea(wg: &WorldGen, points: impl IntoIterator<Item = DVec3>) 
         .any(|p| wg.surface_height(p.x as i64, p.z as i64) < SEA_LEVEL)
 }
 
-/// A winding tunnel from `p` heading `heading` for `steps` stretches,
-/// each a little wider or narrower than the last, from draws of `hw`.
-pub(super) fn worm(
-    hw: u64,
-    mut p: DVec3,
-    mut heading: usize,
-    steps: u64,
-    out: &mut Vec<Hollow>,
-) -> Vec<DVec3> {
-    let mut r = range(hw, 5, 40, 80) as f64;
-    let mut axis = vec![p];
-    for s in 0..steps {
-        let len = range(hw, 10 + s, 90, 160) as f64;
-        heading = (heading + [15, 0, 1, 1, 15][(rnd(hw, 20 + s) % 5) as usize]) % 16;
-        let (dx, dz) = HEADINGS[heading];
-        let dy = range(hw, 30 + s, -45, 46) as f64;
-        let q = p + DVec3::new(dx * len, dy, dz * len);
-        let next = (r + range(hw, 50 + s, -18, 19) as f64).clamp(28.0, 95.0);
-        out.push(Hollow::tube(p, q, r, next, rnd(hw, 60 + s)));
-        p = q;
-        r = next;
-        axis.push(p);
-    }
-    axis
-}
-
+/// The caves of cell (cx, cz), before any have water or lava in them.
 pub(super) fn plan_caves(wg: &WorldGen, cx: i64, cz: i64) -> Vec<Hollow> {
     let h = hash2(wg.seed ^ CAVE_SALT, cx, cz);
     let (ox, oz) = (cx * CAVE, cz * CAVE);
-    let mut out = Vec::new();
-    // Now and then a cavern, deep down; a third of them (all of them in
-    // magical woods) full of crystals.
-    let mut hall = None;
-    if h >> 40 & 3 == 0 {
-        let (x, z) = (
-            ox + range(h, 50, 300, CAVE - 300),
-            oz + range(h, 51, 300, CAVE - 300),
-        );
-        let ground = wg.surface_height(x, z);
-        let r = DVec3::new(
-            range(h, 52, 160, 380) as f64,
-            range(h, 53, 90, 170) as f64,
-            range(h, 54, 160, 380) as f64,
-        );
-        let c = DVec3::new(
-            x as f64,
-            (ground - 600 - range(h, 55, 0, 400)) as f64,
-            z as f64,
-        );
-        let magic = wg.biome(x, z) == crate::Biome::Magical;
-        let shade = if h >> 46 & 1 == 0 {
-            colour::PURPLE
-        } else {
-            colour::DARK_BLUE
-        };
-        let tint = (magic || h >> 44 & 3 == 0).then_some(shade);
-        let cav = cavern(h, 200, c, r, 0.55, h >> 42 & 1 == 0);
-        let mut hollow = Hollow::cavern(cav, tint);
-        let lobes = cav.lobes[..cav.n].iter().map(|&(o, _)| c + o);
-        hollow.wet = under_sea(wg, lobes);
-        hollow.system = 1;
-        hall = Some((c, cav.floor, hollow.wet));
-        out.push(hollow);
-    }
-    // Worms: a few winding tunnels, each within reach of its start; some
-    // fork. The first leads out of the cavern, if there is one.
-    for w in 0..(h % 3 + hall.is_some() as u64) {
-        let hw = rnd(h, 100 + w);
-        let (sx, sz) = (ox + range(hw, 1, 0, CAVE), oz + range(hw, 2, 0, CAVE));
-        let ground = wg.surface_height(sx, sz);
-        let depth = range(hw, 3, 150, 750);
-        let start = match hall {
-            Some((c, floor, _)) if w == 0 => DVec3::new(c.x, floor + 50.0, c.z),
-            _ => DVec3::new(sx as f64, (ground - depth) as f64, sz as f64),
-        };
-        let heading = range(hw, 4, 0, 16) as usize;
-        let first = out.len();
-        let axis = worm(hw, start, heading, 6, &mut out);
-        // Half of them fork partway, off to one side.
-        if rnd(hw, 41).is_multiple_of(2) {
-            let at = axis[range(hw, 42, 2, 5) as usize];
-            let turn = [4, 12][(rnd(hw, 43) % 2) as usize];
-            let more = worm(rnd(hw, 44), at, (heading + turn) % 16, 3, &mut out);
-            let _ = more;
-        }
-        let mut wet = hall.is_some_and(|h| h.2 && w == 0);
-        wet |= under_sea(wg, out[first..].iter().map(|t| t.top_point()));
-        // A third of them open to the sky: a tunnel climbing back from the
-        // start, away from where the worm heads, to the hillside.
-        if rnd(hw, 40).is_multiple_of(3) && !wet {
-            let (dx, dz) = HEADINGS[(heading + 8) % 16];
-            if let Some(m) = mouth(wg, (cx, cz), start, (dx, dz), range(hw, 5, 40, 80) as f64) {
-                out.push(m);
-            }
-        }
-        // Half the wet ones climb to the seabed and open into the sea.
-        if wet && rnd(hw, 45).is_multiple_of(2) {
-            let (dx, dz) = HEADINGS[(heading + 8) % 16];
-            if let Some(m) = sea_mouth(wg, (cx, cz), start, (dx, dz), range(hw, 5, 40, 80) as f64) {
-                out.push(m);
-            }
-        }
-        for t in &mut out[first..] {
-            t.wet = wet;
-            // (The first is the cavern's, if there's one.)
-            t.system = 1 + w;
-        }
-        // The cavern and the tunnel out of it are one: wet or dry alike.
-        if wet && w == 0 && hall.is_some() {
-            out[0].wet = true;
-        }
-    }
-    // A third of cells have a fissure: a tall crack in the rock.
-    if h >> 36 & 3 == 1 {
-        let (x, z) = (
-            ox + range(h, 70, 100, CAVE - 100),
-            oz + range(h, 71, 100, CAVE - 100),
-        );
-        let ground = wg.surface_height(x, z);
-        let height = range(h, 72, 120, 320) as f64;
-        let mid = (ground - ROOF - 40) as f64 - height - range(h, 73, 0, 400) as f64;
-        let (dx, dz) = HEADINGS[range(h, 74, 0, 16) as usize];
-        let len = range(h, 75, 300, 750) as f64;
-        let a = DVec3::new(x as f64, mid, z as f64);
-        let dir = DVec3::new(dx, 0.0, dz);
-        let mut f = Hollow::fissure(a, dir, len, range(h, 76, 12, 26) as f64, height, rnd(h, 77));
-        f.system = 8;
-        f.wet = under_sea(wg, [a, a + dir * (len / 2.0), a + dir * len]);
-        out.push(f);
-    }
+    let mut out = network::plan(wg, (cx, cz));
     // Rarely, far down in the deep layers, a great cavern with a lake of
-    // lava across its floor.
-    if h >> 48 & 15 == 0 {
+    // lava across its floor: where there are caves for a way down to it.
+    if h >> 48 & 7 == 0 && network::hub(wg, cx, cz).is_some() {
         let (x, z) = (
             ox + range(h, 60, 200, CAVE - 200),
             oz + range(h, 61, 200, CAVE - 200),
@@ -367,6 +244,7 @@ pub(super) fn plan_caves(wg: &WorldGen, cx: i64, cz: i64) -> Vec<Hollow> {
         let mut cav = Hollow::cavern(cavern(h, 300, c, r, 0.85, true), None);
         let level = (c.y - r.y * 0.4) as i64;
         cav.lava = Some(level.div_euclid(PLATE) as f64 * PLATE as f64);
+        out.extend(network::to_lava(wg, (cx, cz), &cav));
         out.push(cav);
     }
     // Sinkholes: what would run into one isn't there.
@@ -443,22 +321,32 @@ pub(super) fn found(h: &Hollow, (cx, cz): (i64, i64)) -> bool {
     within(h.lo.x, h.hi.x, cx) && within(h.lo.z, h.hi.z, cz)
 }
 
-/// A cave mouth from `start` up towards heading (dx, dz): the first point
-/// on a slope of about 1 in 2 that's in the open, a little above the
-/// ground, and not in a town or under the sea; or none within reach.
+/// A way from `start` up towards heading (dx, dz) to a cave mouth, the last
+/// of it open to the sky: to the first point on a slope of about 1 in 2
+/// that's in the open, a little above the ground, and not in a town or
+/// under the sea; or none within reach.
 pub(super) fn mouth(
     wg: &WorldGen,
     cell: (i64, i64),
     start: DVec3,
     (dx, dz): (f64, f64),
     r: f64,
-) -> Option<Hollow> {
+) -> Option<Vec<Hollow>> {
+    const STEP: f64 = 50.0;
+    let at = |step: i64| {
+        let run = step as f64 * STEP;
+        start + DVec3::new(dx * run, run * 0.55, dz * run)
+    };
+    // The last step so far that's deep enough to have a roof.
+    let mut deep = 0;
     for step in 1..=24 {
-        let run = step as f64 * 50.0;
-        let q = start + DVec3::new(dx * run, run * 0.55, dz * run);
+        let q = at(step);
         let (x, z) = (q.x as i64, q.z as i64);
         let ground = wg.surface_height(x, z);
         if q.y < (ground + r as i64 / 3) as f64 {
+            if deep == step - 1 && ground as f64 - q.y > ROOF as f64 + 1.4 * r {
+                deep = step;
+            }
             continue;
         }
         let wet = ground < SEA_LEVEL + BEACH_HEIGHT;
@@ -468,12 +356,28 @@ pub(super) fn mouth(
         if wet || built {
             return None;
         }
-        let mut h = Hollow::tube(start, q, r, r * 0.8, mix(start.x.to_bits() ^ q.z.to_bits()));
-        h.roofless = true;
-        if !found(&h, cell) || cuts_river(wg, &h) {
-            return None;
+        let seed = mix(start.x.to_bits() ^ q.z.to_bits());
+        // Bent where it's deep, off to a side.
+        let mut points = vec![start];
+        if deep >= 4 {
+            let by = range(seed, 1, -110, 111) as f64;
+            points.push(at(deep / 2) + DVec3::new(-dz * by, -20.0, dx * by));
         }
-        return Some(h);
+        if deep >= 2 {
+            points.push(at(deep));
+        }
+        points.push(q);
+        let last = points.len() - 2;
+        let ways: Vec<Hollow> = (0..=last)
+            .map(|k| {
+                let end = if k == last { r * 0.8 } else { r };
+                let mut h = Hollow::tube(points[k], points[k + 1], r, end, rnd(seed, k as u64));
+                h.roofless = k == last;
+                h
+            })
+            .collect();
+        let ok = |h: &Hollow| found(h, cell) && !(h.roofless && cuts_river(wg, h));
+        return ways.iter().all(ok).then_some(ways);
     }
     None
 }

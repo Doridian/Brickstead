@@ -1,5 +1,7 @@
 //! Castles.
 
+use superbrick_common::shape::TORCH;
+
 use super::*;
 
 /// A castle: towers with pointed roofs at the corners joined by walls with
@@ -75,7 +77,7 @@ pub(super) fn castle(b: &mut Build, t: &Town, sides: [bool; 4]) {
                 } else {
                     at(inner, j + dk)
                 };
-                b.put("round_brick_1x1", x, top, z, 0, colour::FLAME);
+                b.put(TORCH, x, top, z, 0, colour::FLAME);
             }
         }
     }

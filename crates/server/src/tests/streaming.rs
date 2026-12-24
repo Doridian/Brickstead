@@ -66,17 +66,21 @@ fn going_very_far_at_once_forgets_everything_too() {
 
 #[test]
 fn digging_down_streams_the_sections_below() {
-    let mut server = Server::new(1, None);
+    let mut server = Server::new(2, None);
     let a = join(&mut server, DVec3::ZERO);
     server.tick();
-    let lowest = drain(&a)
-        .iter()
-        .filter_map(|m| match m {
-            ServerMsg::Section { pos, .. } if pos.0.x == 0 && pos.0.z == 0 => Some(pos.0.y),
+    let sections = |msgs: &[ServerMsg]| -> HashSet<SectionPos> {
+        let pos = msgs.iter().filter_map(|m| match m {
+            ServerMsg::Section { pos, .. } => Some(*pos),
             _ => None,
-        })
-        .min()
-        .unwrap();
+        });
+        pos.collect()
+    };
+    let had = sections(&drain(&a));
+    let own = had.iter().filter(|pos| pos.0.x == 0 && pos.0.z == 0);
+    let lowest = own.map(|pos| pos.0.y).min().unwrap();
+    let first = superbrick_common::layer::Layer::of(lowest).span().0;
+    assert!(lowest - 2 >= first, "a cave goes down to the bottom here");
 
     // Remove a natural brick from the lowest section sent.
     let pos = protocol::section_in(0, lowest, 0);
@@ -96,20 +100,13 @@ fn digging_down_streams_the_sections_below() {
     let msgs = drain(&a);
     assert_eq!(edits(&msgs).len(), 1);
     // Two more sections below, in all nine columns around it.
-    let below: HashSet<_> = msgs
-        .iter()
-        .filter_map(|m| match m {
-            ServerMsg::Section { pos, .. } => Some(*pos),
-            _ => None,
-        })
-        .collect();
+    // (Where a cave goes down there, they had them.)
+    let below = sections(&msgs);
     for dz in -1..=1 {
         for dx in -1..=1 {
             for y in [lowest - 2, lowest - 1] {
-                assert!(
-                    below.contains(&protocol::section_in(dx, y, dz)),
-                    "{dx},{y},{dz}"
-                );
+                let pos = protocol::section_in(dx, y, dz);
+                assert!(below.contains(&pos) != had.contains(&pos), "{dx},{y},{dz}");
             }
         }
     }

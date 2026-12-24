@@ -65,6 +65,10 @@ fn every_biome_has_its_features() {
             let (cx, cz) = (cx * 5, cz * 5);
             let (x, z) = (cx * structures::CELL, cz * structures::CELL);
             biomes.insert(wg.biome(x, z));
+            // (Nothing's built where a cave comes out.)
+            if structures::kept_clear(&wg, cx, cz) {
+                continue;
+            }
             let grove = groves::grove(&wg, cx, cz);
             let pieces = match structures::standing(&wg, cx, cz) {
                 pieces if pieces.is_empty() => grove.pieces.clone(),

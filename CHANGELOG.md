@@ -7,7 +7,8 @@ What's new for those who play, or run a server. Versions with only small fixes a
 - **Seasons.** Leaves turn and fall, snow lies in winter, trees blossom in spring, and the days grow longer and shorter. A year is 32 days of the game. The rule `seasons` turns them off.
 - **Jet engines and wings.** Anything flat on a vehicle is a wing: once it's fast enough, it flies.
 - **Copy what you've built** in creative: Control C, X and V copy, cut and set down a vehicle or anything else that's loose. The inventory has a hovercraft, a buggy, a cart, a helicopter and a jet ready to go.
-- **Caves are dark**, so there are torches to put up and lights to hold.
+- **Caves to get lost in**: they join up into halls and galleries on two levels, with more than one way out, and some have stalactites and stalagmites. Bats roost there and fly up when you come near.
+- **Caves are dark**, so there are torches to put up and lights to hold. Castles, vaults and mines have torches of their own.
 - **Burnt cities in hell**: towers with open floors to climb through, some still on fire, over streets that rusty iron grows across. `/find ruins` says where one is.
 - **Foes** for those who play for survival: rust hounds, cinders and wreckers in hell, and now and then a witch or a wizard over the sky islands. They're there in new worlds. In others the rule `hostiles` turns them on, and `ravages` says what they may break.
 - **Airstrips** out in the country, with hangars, a tower and a runway.

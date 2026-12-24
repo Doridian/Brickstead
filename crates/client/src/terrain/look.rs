@@ -92,6 +92,37 @@ impl Terrain {
         Some((self.world.get(hit.brick)?, hit.face, hit.t))
     }
 
+    /// The tips of the stalactites within `far` of `eye` that drip, which is
+    /// one in four, and how high what's under each is.
+    pub fn dripping(&self, eye: DVec3, far: f64) -> Vec<(DVec3, f64)> {
+        let reg = &self.ctx.reg;
+        let ids = superbrick_common::shape::STALACTITES.map(|name| reg.by_name(name));
+        let region = WorldBox {
+            min: (eye - far).floor().as_i64vec3(),
+            max: (eye + far).ceil().as_i64vec3(),
+        };
+        let mut tips = Vec::new();
+        self.world.query(reg, region, |_, b| {
+            let own = superbrick_worldgen::noise::hash3(0xd21, b.pos.x, b.pos.y, b.pos.z);
+            if !own.is_multiple_of(4) || !ids.contains(&Some(b.kind.shape)) {
+                return;
+            }
+            let boxes = reg.get(b.kind.shape).map(|s| s.placed_boxes(b.orient));
+            let lowest = (boxes.into_iter().flatten())
+                .map(|bx| bx.to_world(b.pos))
+                .min_by_key(|bx| bx.min.y);
+            if let Some(tip) = lowest {
+                let middle = (tip.min + tip.max).as_dvec3() / 2.0;
+                tips.push(middle.with_y(tip.min.y as f64 - 1.0));
+            }
+        });
+        let floor = |tip: DVec3| {
+            let t = (self.raycast_firm(tip, DVec3::NEG_Y, 600.0)).map_or(600.0, |hit| hit.2);
+            tip.y - t
+        };
+        tips.into_iter().map(|t| (t, floor(t))).collect()
+    }
+
     /// Every occupancy box of the bricks whose bounds meet `region`: what
     /// walking collides with. (Plants don't: they give way.)
     pub fn solid_boxes(&self, region: WorldBox, mut f: impl FnMut(WorldBox)) {

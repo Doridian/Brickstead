@@ -1,5 +1,8 @@
-//! What's found down there: timbers, lamps, rails and carts in mines,
-//! crystals and stalagmites in caverns.
+//! What's found down there: timbers, torches, rails and carts in mines,
+//! crystals in caverns, and dripstone in the caves that have it.
+
+use superbrick_common::orientation::Dir;
+use superbrick_common::shape::TORCH_ON_WALL;
 
 use super::*;
 
@@ -54,7 +57,7 @@ impl<'a, 'b> Group<'a, 'b> {
     }
 }
 
-/// The pieces inside a mine: timbers with lamps, rails, carts, chests,
+/// The pieces inside a mine: timbers with torches, rails, carts, chests,
 /// and the crystals of its cavern.
 fn mine_pieces(wg: &WorldGen, mx: i64, mz: i64) -> Arc<Vec<Piece>> {
     static KEPT: Kept<Arc<Vec<Piece>>> = Kept::new(512);
@@ -163,17 +166,22 @@ fn frame(
         timber,
     );
     if lamp {
-        let (mx, mz) = ((x0 + x1) / 2, (z0 + z1) / 2);
-        let (lx, lz) = (
-            (mx - STUD / 2).div_euclid(STUD) * STUD,
-            (mz - STUD / 2).div_euclid(STUD) * STUD,
-        );
+        // A torch on one of the posts, on the side towards the other.
+        let across_x = x1 - x0 > z1 - z0;
+        let (side, at) = match (across_x, chance(hash2(floor as u64, x0, z0), 0, 50)) {
+            (true, true) => (Dir::NegX, (x0 + STUD, z0)),
+            (true, false) => (Dir::PosX, (far_x - STUD, z0)),
+            (false, true) => (Dir::NegZ, (x0, z0 + STUD)),
+            (false, false) => (Dir::PosZ, (x0, far_z - STUD)),
+        };
+        let yaw = (0..4).find(|&k| Orientation::yaw(k).apply_dir(Dir::NegZ) == side);
+        let y = floor + 2 * COURSE;
         g.put(
-            "round_plate_1x1",
-            lx,
-            floor + 5 * COURSE - PLATE,
-            lz,
-            0,
+            TORCH_ON_WALL,
+            at.0,
+            y,
+            at.1,
+            yaw.unwrap_or(0),
             colour::FLAME,
         );
     }
@@ -288,11 +296,14 @@ fn cart(
     g.finish(out);
 }
 
-/// Crystals in a tinted cavern, stalagmites in a plain one.
+/// Crystals in a tinted cavern, and spikes of basalt round a lake of lava.
 fn cavern_pieces(carver: &Carver, s: &Shapes, h: &Hollow, seed: u64, out: &mut Vec<Piece>) {
     let Kind::Cavern(cav) = &h.kind else {
         return;
     };
+    if h.tint.is_none() && h.lava.is_none() {
+        return;
+    }
     let c = cav.c;
     // One colour to a cavern, that goes with its walls.
     let crystals = h.tint.map(|t| {
@@ -348,16 +359,16 @@ fn cavern_pieces(carver: &Carver, s: &Shapes, h: &Hollow, seed: u64, out: &mut V
                             c,
                         ),
                         None => g.stand(
-                            if big { "cone_2x2" } else { "cone_1x1" },
+                            if big {
+                                "stalagmite_2x2"
+                            } else {
+                                "stalagmite_1x1"
+                            },
                             x,
                             y,
                             z,
                             0,
-                            if h.lava.is_some() {
-                                colour::BASALT
-                            } else {
-                                colour::LIGHT_GREY
-                            },
+                            colour::BASALT,
                         ),
                     }
                     g.finish(out);
@@ -408,6 +419,11 @@ pub fn for_each(
             {
                 each(&cavern_furnishings(wg, cx, cz));
             }
+        }
+    }
+    for cz in z.0.div_euclid(CAVE)..=(z.1 - 1).div_euclid(CAVE) {
+        for cx in x.0.div_euclid(CAVE)..=(x.1 - 1).div_euclid(CAVE) {
+            each(&drip::pieces(wg, cx, cz));
         }
     }
 }

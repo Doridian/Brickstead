@@ -1,5 +1,6 @@
 //! Flocks of birds passing over, now and then, by day and in fair weather:
-//! starlings swarming, gulls by the sea, and geese in a V.
+//! starlings swarming, gulls by the sea, and geese in a V; at dusk bats, that
+//! hang in caves by day (`bats.rs`).
 //!
 //! Scenery only: each player's are their own, as leaves on the wind are.
 //! A flock follows a point that flies past; each bird also keeps clear of
@@ -12,6 +13,8 @@ use glam::{DQuat, DVec3, Vec3};
 use superbrick_common::colour as c;
 use superbrick_common::shape::Colour;
 use superbrick_worldgen::SEA_LEVEL;
+
+mod bats;
 
 use crate::avatar::{MIDDLE_AT, Model};
 use crate::mesh::SectionMesh;
@@ -34,6 +37,8 @@ enum Kind {
     Goose,
     /// Few, and going round where the air goes up.
     Buzzard,
+    /// All over the place, at dusk and before dawn.
+    Bat,
 }
 
 struct Traits {
@@ -53,7 +58,13 @@ struct Traits {
 }
 
 impl Kind {
-    const ALL: [Kind; 4] = [Kind::Starling, Kind::Gull, Kind::Goose, Kind::Buzzard];
+    const ALL: [Kind; 5] = [
+        Kind::Starling,
+        Kind::Gull,
+        Kind::Goose,
+        Kind::Buzzard,
+        Kind::Bat,
+    ];
     /// Parts to a bird: its body and its wings, right and left.
     const PARTS: usize = 3;
 
@@ -95,6 +106,15 @@ impl Kind {
                 over: 1100.0,
                 winds: 0.0,
             },
+            Kind::Bat => Traits {
+                many: (14, 32),
+                speed: 210.0,
+                room: 34.0,
+                beat: 8.0,
+                glide: 0.0,
+                over: 230.0,
+                winds: 1.3,
+            },
         }
     }
 
@@ -106,6 +126,7 @@ impl Kind {
             Kind::Gull => (14.0, 7.0, [c::WHITE, c::LIGHT_GREY, c::DARK_GREY]),
             Kind::Goose => (15.0, 10.0, [c::BROWN, c::DARK_TAN, c::DARK_GREY]),
             Kind::Buzzard => (19.0, 8.0, [c::BROWN, c::BROWN, c::BLACK]),
+            Kind::Bat => (14.0, 6.0, [c::BROWN, c::BLACK, c::BLACK]),
         }
     }
 
@@ -138,7 +159,9 @@ impl Kind {
         );
         let wing = |side: f32| {
             let mut m = Model::default();
-            let deep = 0.42 * long.min(0.6 * span);
+            // (Bats' are all skin, from the shoulder to the legs.)
+            let broad = if self == Kind::Bat { 1.0 } else { 0.42 };
+            let deep = broad * long.min(0.6 * span);
             // Swept back towards the tips.
             let ring = |t: f32| {
                 let half = deep * (1.0 - 0.8 * t * t);
@@ -198,7 +221,22 @@ pub struct Flocks {
     next_round: f64,
     /// Calls, and where from, since last taken.
     heard: Vec<(Sound, DVec3)>,
-    rng: u64,
+    rng: Random,
+    bats: bats::Bats,
+}
+
+/// Random numbers.
+#[derive(Default)]
+struct Random(u64);
+
+impl Random {
+    /// One from 0 to 1.
+    fn chance(&mut self) -> f64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 11) as f64 / (1u64 << 53) as f64
+    }
 }
 
 /// How far off (units) birds are seen going round in rising air, how wide
@@ -227,6 +265,12 @@ impl Out {
     fn fair(&self) -> bool {
         (0.25..0.77).contains(&self.hour) && self.foul < 0.25
     }
+
+    /// Whether bats are out hunting.
+    fn dusk(&self) -> bool {
+        let hours = [0.76..0.86, 0.17..0.23];
+        hours.iter().any(|h| h.contains(&self.hour)) && self.foul < 0.25
+    }
 }
 
 impl Flocks {
@@ -234,7 +278,7 @@ impl Flocks {
     pub fn new(first: usize, seed: u64) -> (Self, Vec<SectionMesh>) {
         let mut flocks = Self {
             first,
-            rng: seed | 1,
+            rng: Random(seed | 1),
             ..Self::default()
         };
         flocks.next = 40.0 + 120.0 * flocks.chance();
@@ -244,17 +288,16 @@ impl Flocks {
 
     pub fn clear(&mut self) {
         self.all.clear();
+        self.bats.clear();
     }
 
     fn chance(&mut self) -> f64 {
-        self.rng ^= self.rng << 13;
-        self.rng ^= self.rng >> 7;
-        self.rng ^= self.rng << 17;
-        (self.rng >> 11) as f64 / (1u64 << 53) as f64
+        self.rng.chance()
     }
 
     /// `dt` seconds on, seen from `eye`.
     pub fn step(&mut self, dt: f64, eye: DVec3, out: &Out, terrain: &Terrain) {
+        (self.bats).step(dt, eye, terrain, &mut self.rng, &mut self.heard);
         if !SKY.contains(&eye.y) {
             self.all.clear();
             return;
@@ -271,6 +314,11 @@ impl Flocks {
                 };
                 let from = self.chance() * TAU;
                 self.come(kind, eye, from, FROM, ground);
+            } else if self.all.len() < 2 && out.dusk() {
+                // (They're no higher than the trees, and seen only near by.)
+                self.next *= 0.3;
+                let from = self.chance() * TAU;
+                self.come(Kind::Bat, eye, from, 1500.0, ground);
             }
         }
         for k in 0..self.all.len() {
@@ -284,6 +332,7 @@ impl Flocks {
                     Kind::Gull => (Sound::Gull, 5.0),
                     Kind::Goose => (Sound::Goose, 2.5),
                     Kind::Buzzard => (Sound::Eagle, 25.0),
+                    Kind::Bat => continue,
                 };
                 f.call = every * (0.5 + chance);
                 let bird = &f.birds[(who * f.birds.len() as f64) as usize];
@@ -334,9 +383,11 @@ impl Flocks {
         std::mem::take(&mut self.heard)
     }
 
-    /// Dev aid: flocks of all kinds ahead, again and again
+    /// Dev aid: flocks of all kinds ahead, again and again, and bats in all
+    /// caves
     /// (SUPERBRICK_FLOCKS=1).
     pub fn all_come(&mut self, eye: DVec3, yaw: f64, terrain: &Terrain) {
+        self.bats.everywhere = true;
         self.all.retain(|f| f.age < 3.5);
         if self.all.is_empty() {
             for (k, kind) in Kind::ALL.into_iter().take(3).enumerate() {
@@ -397,34 +448,49 @@ impl Flocks {
 
     /// Their parts, to be drawn.
     pub fn placed(&self) -> impl Iterator<Item = Placed> {
-        self.all.iter().flat_map(move |f| {
-            let kind = Kind::ALL.iter().position(|&k| k == f.kind).unwrap_or(0);
-            let first = self.first + kind * Kind::PARTS;
-            let t = f.kind.traits();
-            // (There from nothing, far off.)
-            let size = (f.age / 1.5).min(1.0);
-            f.birds.iter().flat_map(move |b| {
-                let v = b.vel.normalize_or(DVec3::NEG_Z);
-                let body = DQuat::from_rotation_y((-v.x).atan2(-v.z))
-                    * DQuat::from_rotation_x(v.y.clamp(-1.0, 1.0).asin())
-                    * DQuat::from_rotation_z(b.bank);
-                // Beating its wings, or holding them out.
-                let turn = (f.age * 0.35 + 7.0 * b.own).fract();
-                let beats = ((turn - t.glide) * 8.0).clamp(0.0, 1.0);
-                let up = 0.12 + beats * (0.1 + 0.65 * (b.beat * TAU).sin());
-                (0..Kind::PARTS).map(move |k| {
-                    let rot = match k {
-                        0 => body,
-                        1 => body * DQuat::from_rotation_z(up),
-                        _ => body * DQuat::from_rotation_z(-up),
-                    };
-                    // Meshed about their joints, in the middle of the mesh.
-                    let at = b.at - rot * DVec3::splat(MIDDLE_AT) * size;
-                    (first + k, at, size as f32, rot)
+        let hanging = self.bats.poses();
+        let first = self.first_of(Kind::Bat);
+        let hanging = hanging.flat_map(move |p| parts(first, p.at, 1.0, p.rot, p.wings));
+        (self.all.iter())
+            .flat_map(move |f| {
+                let first = self.first_of(f.kind);
+                let t = f.kind.traits();
+                // (There from nothing, far off.)
+                let size = (f.age / 1.5).min(1.0);
+                f.birds.iter().flat_map(move |b| {
+                    let v = b.vel.normalize_or(DVec3::NEG_Z);
+                    let body = DQuat::from_rotation_y((-v.x).atan2(-v.z))
+                        * DQuat::from_rotation_x(v.y.clamp(-1.0, 1.0).asin())
+                        * DQuat::from_rotation_z(b.bank);
+                    // Beating its wings, or holding them out.
+                    let turn = (f.age * 0.35 + 7.0 * b.own).fract();
+                    let beats = ((turn - t.glide) * 8.0).clamp(0.0, 1.0);
+                    let up = 0.12 + beats * (0.1 + 0.65 * (b.beat * TAU).sin());
+                    parts(first, b.at, size, body, up)
                 })
             })
-        })
+            .chain(hanging)
     }
+
+    fn first_of(&self, kind: Kind) -> usize {
+        let kind = Kind::ALL.iter().position(|&k| k == kind).unwrap_or(0);
+        self.first + kind * Kind::PARTS
+    }
+}
+
+/// The parts, from `first` on, of one at `at` turned as `body`, its wings up
+/// by so many radians.
+fn parts(first: usize, at: DVec3, size: f64, body: DQuat, up: f64) -> impl Iterator<Item = Placed> {
+    (0..Kind::PARTS).map(move |k| {
+        let rot = match k {
+            0 => body,
+            1 => body * DQuat::from_rotation_z(up),
+            _ => body * DQuat::from_rotation_z(-up),
+        };
+        // Meshed about their joints, in the middle of the mesh.
+        let at = at - rot * DVec3::splat(MIDDLE_AT) * size;
+        (first + k, at, size as f32, rot)
+    })
 }
 
 impl Flock {
@@ -559,7 +625,9 @@ mod tests {
         // (Ground that's far higher than where they came.)
         for f in flown(9.0, 800.0) {
             let near = f.lead.with_y(0.0).length();
-            assert!(near < FROM - 800.0, "{:?} came no nearer: {near}", f.kind);
+            // (Bats flit about, and take their time.)
+            let on = if f.kind == Kind::Bat { 80.0 } else { 800.0 };
+            assert!(near < FROM - on, "{:?} came no nearer: {near}", f.kind);
             for b in &f.birds {
                 assert!(b.at.y > 900.0, "{:?} at {}", f.kind, b.at.y);
             }
@@ -572,6 +640,13 @@ mod tests {
         assert!(out(0.5, 0.0));
         assert!(!out(0.9, 0.0));
         assert!(!out(0.5, 0.8));
+        assert!(
+            Out {
+                hour: 0.8,
+                foul: 0.0
+            }
+            .dusk()
+        );
     }
 
     #[test]

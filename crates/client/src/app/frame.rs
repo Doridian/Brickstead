@@ -655,6 +655,7 @@ impl App {
             if let Some(t) = self.session.terrain() {
                 self.particles.lava(self.camera.pos, t, &vents, dt);
                 self.particles.jets(self.camera.pos, t.jets(), dt);
+                self.particles.drips(self.camera.pos, t, dt);
             }
         }
         let bits = self.particles.mesh();

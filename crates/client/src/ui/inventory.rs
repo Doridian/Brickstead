@@ -100,6 +100,7 @@ fn category(name: &str) -> usize {
         "trunk_",
         "palm_trunk",
         "crystal_",
+        "stala",
     ]) {
         5
     } else if starts(&["coin", "gold_"]) {

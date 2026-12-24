@@ -84,7 +84,7 @@ fn golden() {
     }
     assert_eq!(GEN_VERSION, 2);
     assert_eq!(
-        hash, 0x290d_e41c_f74f_9415,
+        hash, 0xb546_3a13_a58e_945a,
         "worldgen output changed: {hash:#x}"
     );
 }
@@ -167,7 +167,7 @@ fn empty_above_solid_below() {
 }
 
 /// The top of every stud column is the surface height rounded to the
-/// nearest plate.
+/// nearest plate, but for where a cave comes out.
 #[test]
 fn surface_follows_height_field() {
     let reg = ShapeRegistry::builtin();
@@ -184,12 +184,16 @@ fn surface_follows_height_field() {
     }
     let origin = centre.origin();
     let (lo, hi) = (origin.y - 2 * SIZE, origin.y + 3 * SIZE);
+    let (xs, zs) = ((origin.x, origin.x + SIZE), (origin.z, origin.z + SIZE));
+    let carver = underground::Carver::new(&wg, xs, zs);
     let mut checked = 0;
     for cz in 0..SIZE / STUD {
         for cx in (0..SIZE / STUD).step_by(3) {
             let (x, z) = (origin.x + cx * STUD, origin.z + cz * STUD);
             let h = wg.surface_height(x + STUD / 2, z + STUD / 2);
-            if h < lo + COURSE || h >= hi - COURSE {
+            let top = (h + PLATE / 2).div_euclid(PLATE) * PLATE;
+            // (Nor where a cave comes out.)
+            if h < lo + COURSE || h >= hi - COURSE || carver.open(x, top - PLATE, z) {
                 continue;
             }
             let column = superbrick_common::lattice::WorldBox {

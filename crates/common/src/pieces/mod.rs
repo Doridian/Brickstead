@@ -134,5 +134,9 @@ pub fn all() -> Vec<BrickShape> {
         flashlight(),
         rebar("rebar", false),
         rebar("rebar_bent", true),
+        dripstone("stalagmite_1x1", 1, 2 * B, false),
+        dripstone("stalagmite_2x2", 2, 5 * B, false),
+        dripstone(crate::shape::STALACTITES[0], 1, 2 * B, true),
+        dripstone(crate::shape::STALACTITES[1], 2, 5 * B, true),
     ]
 }

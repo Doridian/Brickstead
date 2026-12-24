@@ -264,6 +264,8 @@ pub struct Hollow {
     pub(crate) wet: bool,
     /// Under the land, how high water stands in it, if it does.
     pub(super) water: Option<i64>,
+    /// Water that stands in it is under this: where others come into it.
+    pub(super) brim: f64,
     /// Which of its cell's caves it's part of: those run into each other,
     /// so water stands as high in all of them.
     pub(super) system: u64,
@@ -282,6 +284,7 @@ impl Hollow {
             molten: false,
             wet: false,
             water: None,
+            brim: f64::MAX,
             system: 0,
         }
     }
@@ -305,6 +308,7 @@ impl Hollow {
             molten: false,
             wet: false,
             water: None,
+            brim: f64::MAX,
             system: 0,
         }
     }
@@ -336,6 +340,7 @@ impl Hollow {
             molten: false,
             wet: false,
             water: None,
+            brim: f64::MAX,
             system: 0,
         }
     }
@@ -351,6 +356,7 @@ impl Hollow {
             molten: false,
             wet: false,
             water: None,
+            brim: f64::MAX,
             system: 0,
         }
     }

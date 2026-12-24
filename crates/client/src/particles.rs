@@ -6,6 +6,7 @@
 //! - bubbles rising from the lava of volcanoes under the sea, wobbling up
 //!   to the surface, where they pop;
 //! - smoke drifting up out of volcanoes' craters on land;
+//! - drops falling from some of the stalactites in caves;
 //! - spray jumping up white where a river's water lands below a fall;
 //! - what the wind carries off: leaves from the trees, a few on a fair day
 //!   and many in a storm, tumbling along until they land; in a gale bits of
@@ -46,6 +47,8 @@ enum Kind {
     Blob,
     /// The fire out of a jet.
     Flame,
+    /// A drop of water, till it lands at that height.
+    Drop(f64),
 }
 
 /// A volcano's lava pool, as particles see it: its middle, its radius
@@ -97,6 +100,10 @@ const SPARK_LIFE: f64 = 2.4;
 const BLOB_LIFE: f64 = 1.6;
 const FLAME_LIFE: f64 = 0.16;
 const DRIFT_LIFE: f64 = 1.6;
+/// How near (units) stalactites are that are seen to drip, and how often one
+/// does (seconds, on the whole).
+const DRIPS_WITHIN: f64 = 320.0;
+const DRIPS_EVERY: f64 = 3.5;
 const LEAVES: usize = 210;
 const BLOWN_FROM: f64 = 480.0;
 /// How far off (units, along an axis) particles are drawn (`mesh`).
@@ -126,6 +133,7 @@ impl Particle {
             Kind::Spark => SPARK_LIFE,
             Kind::Blob => BLOB_LIFE,
             Kind::Flame => FLAME_LIFE,
+            Kind::Drop(_) => 3.0,
         }
     }
 
@@ -142,6 +150,7 @@ impl Particle {
             Kind::Spark => 2.0 * (1.0 - self.age / SPARK_LIFE).sqrt(),
             Kind::Blob => 2.0 + 3.0 * (1.0 - self.age / BLOB_LIFE),
             Kind::Flame => 10.0 * (1.0 - self.age / FLAME_LIFE),
+            Kind::Drop(_) => 2.0,
         }
     }
 
@@ -171,6 +180,11 @@ pub struct Particles {
     focus: Option<DVec3>,
     /// The wind (units a second).
     wind: DVec3,
+    /// The tips of the stalactites that drip near the camera, what the drops
+    /// land on, and seconds till each one's next.
+    tips: Vec<(DVec3, f64, f64)>,
+    /// Seconds till they're looked for again.
+    look: f64,
 }
 
 impl Particles {
@@ -241,6 +255,7 @@ impl Particles {
                 }
                 Kind::Blob => p.vel.y -= 0.5 * GRAVITY * dt,
                 Kind::Flame => {}
+                Kind::Drop(_) => p.vel.y -= GRAVITY * dt,
                 Kind::Spark => {
                     // Up on the hot air, each its own way.
                     let own = p.vel.z * 0.05 + p.age * 3.0;
@@ -272,8 +287,45 @@ impl Particles {
             p.age += dt;
         }
         let surface = SEA_LEVEL as f64 - 2.0;
-        self.list
-            .retain(|p| p.age < p.life() && !(p.kind == Kind::Bubble && p.pos.y >= surface));
+        self.list.retain(|p| {
+            let there = match p.kind {
+                Kind::Bubble => p.pos.y >= surface,
+                Kind::Drop(floor) => p.pos.y < floor,
+                _ => false,
+            };
+            p.age < p.life() && !there
+        });
+    }
+
+    /// Drops falling from some of the stalactites near the camera at `cam`,
+    /// for `dt` seconds.
+    pub fn drips(&mut self, cam: DVec3, terrain: &crate::terrain::Terrain, dt: f64) {
+        self.look -= dt;
+        if self.look < 0.0 {
+            // (Looking takes some time, and they don't go anywhere.)
+            self.look = 1.5;
+            let was = std::mem::take(&mut self.tips);
+            for (tip, floor) in terrain.dripping(cam, DRIPS_WITHIN) {
+                let wait = was.iter().find(|w| w.0 == tip).map(|w| w.2);
+                let wait = wait.unwrap_or_else(|| DRIPS_EVERY * self.next());
+                self.tips.push((tip, floor, wait));
+            }
+        }
+        let mut tips = std::mem::take(&mut self.tips);
+        for (tip, floor, wait) in &mut tips {
+            *wait -= dt;
+            if *wait < 0.0 && self.list.len() < MAX {
+                *wait = DRIPS_EVERY * (0.4 + self.next());
+                self.list.push(Particle {
+                    pos: *tip,
+                    vel: DVec3::ZERO,
+                    age: 0.0,
+                    colour: colour::GLASS.0,
+                    kind: Kind::Drop(*floor),
+                });
+            }
+        }
+        self.tips = tips;
     }
 
     /// Lava flung out of an angry volcano, in bursts.

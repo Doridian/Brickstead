@@ -16,9 +16,11 @@
 
 mod carver;
 mod caves;
+mod drip;
 mod furnish;
 mod hollow;
 mod mine;
+mod network;
 #[cfg(test)]
 mod survey;
 #[cfg(test)]
@@ -29,7 +31,7 @@ pub use furnish::for_each;
 pub use hollow::Hollow;
 pub use mine::{Mine, mine};
 
-use caves::{SUNKEN_REACH, cavern, caves, cuts_river, sunken};
+use caves::{SUNKEN_REACH, cavern, caves, cuts_river, found, mouth, sea_mouth, sunken, under_sea};
 use hollow::{Cavern, Kind, LOBES};
 use mine::{may_have_mine, mine_cells};
 
@@ -40,10 +42,11 @@ use glam::{DVec2, DVec3, I64Vec3};
 
 use super::features::{Build, Piece};
 use super::kept::Kept;
-use super::noise::{Upright, gradient2, hash2, mix, range, rnd};
+use super::noise::{Upright, chance, gradient2, hash2, mix, range, rnd};
 use super::structures::{CELL, Shapes};
 use super::{BEACH_HEIGHT, COURSE, PLATE, SEA_LEVEL, STUD, WorldGen};
 use superbrick_common::colour;
+use superbrick_common::orientation::Orientation;
 use superbrick_common::shape::Colour;
 
 /// Natural hollows keep at least this much ground over them.

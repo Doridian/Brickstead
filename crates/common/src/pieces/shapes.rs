@@ -187,6 +187,47 @@ pub(super) fn cone(name: &str, studs: i32, h: i32, top_r: i32) -> BrickShape {
     )
 }
 
+/// What dripping water leaves in a cave, `studs` across (1 or 2) and `h`
+/// tall: a rough spike up from the floor, or `hangs` down by studs that go
+/// into the ceiling.
+pub(super) fn dripstone(name: &str, studs: i32, h: i32, hangs: bool) -> BrickShape {
+    let w = studs * S;
+    let c = w / 2;
+    // From the foot to the tip, in tenths of each: thinner in rings.
+    let rings = [
+        (0, 10),
+        (1, 8),
+        (3, 7),
+        (4, 5),
+        (6, 4),
+        (7, 3),
+        (9, 2),
+        (10, 0),
+    ];
+    let mut rings: Vec<_> = (rings.iter())
+        .map(|&(up, out)| (h * up / 10, round(c, c, c * out / 10)))
+        .collect();
+    let thin = c / 2;
+    let mut solid = vec![
+        bx(c / 4, 0, c / 4, w - c / 4, h / 10, w - c / 4),
+        bx(thin, 0, thin, w - thin, h * 4 / 10, w - thin),
+    ];
+    if hangs {
+        rings.iter_mut().for_each(|r| r.0 = h - r.0);
+        rings.reverse();
+        for b in &mut solid {
+            (b.min.y, b.max.y) = (h - b.max.y, h - b.min.y);
+        }
+    }
+    special(
+        name,
+        vec![bx(0, 0, 0, w, h, w)],
+        solid,
+        loft(c, c, &rings),
+        connectors(studs, studs, hangs.then_some(h), !hangs),
+    )
+}
+
 /// A dome `studs` across, `h` tall: a rounded cap on anti-studs.
 pub(super) fn dome(name: &str, studs: i32, h: i32) -> BrickShape {
     let w = studs * S;

@@ -1,6 +1,8 @@
 //! What towns are put together from: walls, roofs, lamps, trees, fountains and
 //! banks.
 
+use superbrick_common::shape::TORCH;
+
 use super::*;
 
 /// A ground plan: what covers each stud cell of a town's square.
@@ -353,7 +355,7 @@ pub(crate) fn bank(wg: &WorldGen, b: &mut Build, y: i64, x: i64, z: i64) {
     treasure(&mut v, x + 13 * STUD, floor, z + 7 * STUD);
     for (cx, cz) in [(2, 3), (18, 3), (2, 16), (18, 16)] {
         v.put(
-            "round_brick_1x1",
+            TORCH,
             x + (cx - 1) * STUD,
             floor,
             z + cz * STUD,

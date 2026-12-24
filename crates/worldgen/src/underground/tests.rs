@@ -157,12 +157,15 @@ fn rivers_dont_stand_by_open_caves() {
                 continue;
             }
             ways += 1;
+            let (tx, _, tz) = h.top();
+            near += (-3..=3)
+                .any(|j| (-3..=3).any(|i| wg.river(tx + i * 100, tz + j * 100).is_some()))
+                as usize;
             for z in (h.lo.z as i64..h.hi.z as i64).step_by(10) {
                 for x in (h.lo.x as i64..h.hi.x as i64).step_by(10) {
                     let Some((_, top)) = h.column(x as f64, z as f64) else {
                         continue;
                     };
-                    near += wg.river(x, z).is_some() as usize;
                     let bed = wg.surface_height(x, z);
                     let wet = bed > SEA_LEVEL && wg.water_level(x, z) > bed;
                     assert!(!wet || top < bed as f64, "open to a river at {x}, {z}");
@@ -205,6 +208,23 @@ fn sea_caves_are_flooded() {
         }
     }
     assert!(checked >= 5, "only {checked} points under the seabed");
+}
+
+/// Water in a cave that's open to the sea has no dry cave beside it.
+#[test]
+fn no_dry_cave_opens_on_a_flooded_one() {
+    let reg = ShapeRegistry::builtin();
+    let wg = WorldGen::new(SEED, &reg);
+    let r = 6000;
+    let all = hollows(&wg, (-r, r), (-r, r));
+    let wet: Vec<&Hollow> = all.iter().filter(|h| h.wet).collect();
+    let met = (all.iter())
+        .filter(|h| !h.wet && !h.is_room())
+        .filter(|h| wet.iter().any(|w| h.meets(w, SEA_LEVEL)))
+        .count();
+    eprintln!("{met} of {} meet one of {} wet ones", all.len(), wet.len());
+    assert!(wet.len() > 20);
+    assert_eq!(met, 0);
 }
 
 /// Caverns aren't ellipsoids: their walls are rough (many columns
@@ -389,8 +409,12 @@ fn cave_cameras() {
         let (dx, dz) = HEADINGS[best];
         // Step back to the far side so the view takes in the whole run.
         let yaw = (-dx).atan2(-dz).to_degrees();
+        let c = |v: f64| (v as i64).div_euclid(CAVE);
+        let drips = drip::pieces(&wg, c(eye.x), c(eye.z));
+        let near = |p: &&Piece| p.0.as_dvec3().distance(eye) < far.min(400.0);
+        let drips = drips.iter().filter(near).count();
         println!(
-            "{label} view {far:.0}: SUPERBRICK_CAMERA=\"{:.0},{:.0},{:.0},{yaw:.0},-5\" ground {}",
+            "{label} view {far:.0}, {drips} dripstones: SUPERBRICK_CAMERA=\"{:.0},{:.0},{:.0},{yaw:.0},-5\" ground {}",
             eye.x,
             eye.y - eye0 as f64,
             eye.z,

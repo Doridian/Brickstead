@@ -55,8 +55,8 @@ fn the_mine_by_spawn_is_furnished() {
         "no timbers: {kinds:?}"
     );
     assert!(
-        has("round_plate_1x1", superbrick_common::colour::FLAME),
-        "no lamps: {kinds:?}"
+        has("torch_on_wall", superbrick_common::colour::FLAME),
+        "no torches: {kinds:?}"
     );
     assert!(
         has("tile_1x2", superbrick_common::colour::DARK_GREY),

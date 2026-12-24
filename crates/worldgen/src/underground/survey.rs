@@ -376,3 +376,22 @@ fn cave_survey() {
         survey(&WorldGen::new(seed, &reg), at, 5000, true);
     }
 }
+
+/// Most of what's hollow can be got at from outside, on by-ways as well as
+/// one way, and far in on foot.
+#[test]
+fn caves_hang_together() {
+    let wg = WorldGen::new(1, &ShapeRegistry::builtin());
+    let s = Survey::of(&wg, (0, -30_000), 3500);
+    let (of, sizes) = s.pieces();
+    let mut out = vec![false; sizes.len()];
+    s.spans.iter().zip(&of).for_each(|(s, &k)| out[k] |= s.out);
+    let open: f64 = (sizes.iter().zip(&out))
+        .filter(|(_, o)| **o)
+        .map(|(v, _)| v)
+        .sum();
+    let all: f64 = sizes.iter().sum();
+    assert!(open > 0.7 * all, "{open:.0} of {all:.0} m³ have a way out");
+    let far = s.walked().into_iter().flatten().max().unwrap_or(0) / 100;
+    assert!(far > 40, "only {far} m in on foot");
+}
