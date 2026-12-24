@@ -15,7 +15,11 @@ const BIG: (i64, i64) = (-30_000, -52_000);
 /// The districts for some way round the big city.
 fn around_big() -> Vec<Arc<District>> {
     let (x, z) = (BIG.0 / STUD, BIG.1 / STUD);
-    districts_in(SEED, (x - 1100, x + 1100), (z - 1100, z + 1100))
+    districts_in(
+        Site::above(SEED),
+        (x - 1100, x + 1100),
+        (z - 1100, z + 1100),
+    )
 }
 
 #[test]
@@ -334,7 +338,7 @@ fn ports_stand() {
         let wg = WorldGen::new(seed, &reg);
         let mut n = 0;
         for k in 0..36 {
-            let d = plan::district(seed, i + k % 6 - 2, j + k / 6 - 2);
+            let d = plan::district(Site::above(seed), i + k % 6 - 2, j + k / 6 - 2);
             for b in d.blocks.iter().filter(|b| b.used == Use::Harbour) {
                 let port = docks(seed, b).is_some_and(|d| d.trade() == Trade::Freight);
                 if !port || n >= 3 {

@@ -73,7 +73,7 @@ pub struct Mass {
 /// height by side `k` of the block (low z, high z, low x, high x) at a place
 /// along it.
 pub fn divide(
-    seed: u64,
+    site: Site,
     at: Rect,
     u: f64,
     core: f64,
@@ -81,6 +81,7 @@ pub fn divide(
     h: u64,
     front: impl Fn(usize, i64) -> i64,
 ) -> Vec<Lot> {
+    let seed = site.seed;
     let (cx, cz) = at.middle();
     let works = region::works(seed, (cx * STUD) as f64, (cz * STUD) as f64);
     // What there is, and how wide lots for it are.
@@ -172,7 +173,7 @@ pub fn divide(
             let hl = rnd(hr, 100 + k as u64);
             let what = fit(pick(hl, 1, kinds), b - a, depth, side);
             // A bank here and there among the offices.
-            let bank = core > 0.2 && side == 0 && b - a >= 22 && depth >= 24;
+            let bank = !site.below && core > 0.2 && side == 0 && b - a >= 22 && depth >= 24;
             let what = if bank && chance(hl, 2, 3) {
                 What::Bank
             } else {
@@ -183,7 +184,12 @@ pub fn divide(
                 turn: [0, 2, 1, 3][side],
                 y: front(side, mid),
                 what,
-                storeys: storeys(what, core, u, hl),
+                storeys: if site.below {
+                    // (There's a roof over it all.)
+                    storeys(what, core, u, hl).min(below::STOREYS)
+                } else {
+                    storeys(what, core, u, hl)
+                },
                 look: look(seed, rect, what, hl),
                 hash: hl,
             });
@@ -350,7 +356,7 @@ impl Lot {
     }
 
     /// Where a box at (x, z) on it, `w` by `d`, lies in the world.
-    fn placed(&self, (x, z): (i64, i64), (w, d): (i64, i64)) -> Rect {
+    pub(super) fn placed(&self, (x, z): (i64, i64), (w, d): (i64, i64)) -> Rect {
         let (lw, ld) = self.size();
         let (x, z, w, d) = match self.turn {
             0 => (x, z, w, d),

@@ -29,10 +29,11 @@ use superbrick_common::water::{Fluid, Q, RISE, Span, Water};
 
 mod hell;
 
+pub(crate) use hell::gaps_near;
 use hell::hell;
 pub use hell::{
     Burnt, ROOF_TOP, Rock, Slab as Bed, UNDER_LEVEL, falls_far, hell_far, hell_features,
-    hell_ground, lava_level,
+    hell_ground, iron_far, lava_level,
 };
 
 mod bridges;
@@ -62,10 +63,20 @@ const DEEP_SALT: u64 = 0x4e11_0000_0000_0044;
 pub const LAVA_LEVEL: i64 = HELL_FROM as i64 * SIZE + 1760;
 pub const ABYSS: i64 = HELL_FROM as i64 * SIZE;
 
-/// Whether (x, z) is in one of the ruined cities of the depths.
+/// Whether (x, z) is in one of the ruined cities of the depths, or on its
+/// edge: a few noises, so cheap to ask. (What's there is on the open land,
+/// at `hell_ground(seed, x, z).land`.)
 pub fn ruin_at(seed: u64, x: f64, z: f64) -> bool {
-    // (Stands in for the cities' own.)
-    gradient2(seed ^ HELL_SALT.rotate_left(9), x / 9000.0, z / 9000.0) > 0.2
+    super::city::ruins(seed, x, z) > 0.0
+}
+
+/// The nearest place to (x, z) well inside a ruined city.
+pub fn nearest_ruin(seed: u64, x: f64, z: f64) -> Option<(f64, f64)> {
+    super::biome::ring(x, z, |x, z| {
+        let near = [(0, 0), (900, 0), (-900, 0), (0, 900), (0, -900)];
+        near.iter()
+            .all(|&(i, j)| ruin_at(seed, x + i as f64, z + j as f64))
+    })
 }
 
 /// How far into the sky, and into the depths, height `y` is: 0 to 1 each,

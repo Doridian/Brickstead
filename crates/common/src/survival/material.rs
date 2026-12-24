@@ -50,7 +50,7 @@ impl Material {
             ROCK | ROCK_LIGHT | SANDSTONE | LIGHT_GREY | DARK_GREY | ASPHALT | CINDER
             | GOLD_ORE | IRON_ORE => Self::Stone,
             BASALT | OBSIDIAN | MAGMA | LAVA_CRUST => Self::DeepStone,
-            GOLD | COPPER | METAL => Self::Metal,
+            GOLD | COPPER | METAL | RUST | RUST_DARK => Self::Metal,
             _ if colour::is_glass(c) || colour::is_crystal(c) => Self::Glass,
             _ => Self::Plastic,
         }

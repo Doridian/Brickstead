@@ -565,6 +565,14 @@ pub const COLOURS: &[ColourDef] = &[
         name: "cactus",
         rgb: [46, 116, 62],
     },
+    ColourDef {
+        name: "rust",
+        rgb: [130, 48, 32],
+    },
+    ColourDef {
+        name: "dark_rust",
+        rgb: [70, 32, 28],
+    },
 ];
 
 /// How the fluids besides water are drawn (`water::Fluid`). Not for
@@ -635,6 +643,9 @@ pub const GOLD_ORE: Colour = Colour(111);
 pub const IRON_ORE: Colour = Colour(112);
 /// A cactus's skin.
 pub const CACTUS: Colour = Colour(113);
+/// Iron that's been left to rust, and where it's done so longest.
+pub const RUST: Colour = Colour(114);
+pub const RUST_DARK: Colour = Colour(115);
 
 /// How a colour's bricks are moulded. Most are the plain shiny plastic;
 /// materials have a surface that suits them, like the grained and ribbed
@@ -676,7 +687,9 @@ pub enum Finish {
 /// The finish of bricks of this colour.
 pub fn finish(c: Colour) -> Finish {
     match c {
-        SAND | RED_SAND | SOIL | ASH | ASPHALT | CINDER | SCORCHED => Finish::Grainy,
+        SAND | RED_SAND | SOIL | ASH | ASPHALT | CINDER | SCORCHED | RUST | RUST_DARK => {
+            Finish::Grainy
+        }
         ROCK | ROCK_LIGHT | BASALT | SANDSTONE | LAVA_CRUST => Finish::Stone,
         BARK | BARK_DARK => Finish::Bark,
         BIRCH => Finish::Birch,
@@ -772,11 +785,13 @@ mod tests {
             (GOLD_ORE, "gold_ore"),
             (IRON_ORE, "iron_ore"),
             (CACTUS, "cactus"),
+            (RUST, "rust"),
+            (RUST_DARK, "dark_rust"),
         ] {
             assert_eq!(get(c).unwrap().name, name);
             assert!(is_buildable(c));
         }
-        assert_eq!(COLOURS.len(), CACTUS.0 as usize + 1);
+        assert_eq!(COLOURS.len(), RUST_DARK.0 as usize + 1);
         assert!(!is_buildable(LAVA) && !is_buildable(AETHER));
         assert_eq!(finish(RED), Finish::Gloss);
         assert_eq!(finish(BARK), Finish::Bark);

@@ -12,13 +12,16 @@
 //! piece of rock: holes are each in one piece, and keep clear of others.
 
 use super::*;
+use crate::city;
 use superbrick_common::threads::OnceLock;
 
 mod parts;
 mod rock;
+mod ruins;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use parts::gaps_near;
 use parts::*;
 pub use rock::*;
 
@@ -106,6 +109,17 @@ pub struct Rock {
     patch: f64,
     /// Lava that falls here, from and to where.
     fall: Option<(i64, i64)>,
+    /// A ruined city's street or lot, if it's one.
+    pub ruin: Option<Ruined>,
+}
+
+/// What's on the land in a ruined city.
+#[derive(Clone, Copy, Debug)]
+pub struct Ruined {
+    /// What a street's still tiled with there.
+    tile: Option<Colour>,
+    /// Up to where rubble lies.
+    heap: i64,
 }
 
 /// Rock of a column, from the bottom up: from and to, and what colour it
@@ -123,6 +137,11 @@ impl Rock {
     /// Whether there's a sea of lava here.
     pub fn sea(&self) -> bool {
         self.land < LAVA_LEVEL && self.lid < self.land
+    }
+
+    /// Whether a ruined city's street or a house is there, or was.
+    fn paved(&self) -> bool {
+        self.ruin.is_some() && self.top != colour::ASH
     }
 
     /// Whether the lower caves are flooded here.
@@ -252,7 +271,7 @@ pub fn hell_features(seed: u64, x: (i64, i64), z: (i64, i64), mut f: impl FnMut(
                 });
             }
             let ground = rock.land;
-            if ground < LAVA_LEVEL + 4 * COURSE || rock.edge < 130.0 {
+            if ground < LAVA_LEVEL + 4 * COURSE || rock.edge < 130.0 || rock.paved() {
                 continue;
             }
             let foot = (ground + PLATE / 2).div_euclid(PLATE) * PLATE;
@@ -311,7 +330,11 @@ pub fn hell_features(seed: u64, x: (i64, i64), z: (i64, i64), mut f: impl FnMut(
 
 pub(super) fn hell(wg: &WorldGen, reg: &ShapeRegistry, origin: I64Vec3) -> Section {
     let columns = Columns::at(wg.seed, origin);
-    let Columns { rocks, features } = columns.get().expect("worked out");
+    let Columns {
+        rocks,
+        features,
+        limbs,
+    } = columns.get().expect("worked out");
     let (lo, hi) = (origin.y, origin.y + SIZE);
     let nothing = |r: &Rock| {
         let open = |a: i64, b: i64| a <= lo && b >= hi;
@@ -319,7 +342,21 @@ pub(super) fn hell(wg: &WorldGen, reg: &ShapeRegistry, origin: I64Vec3) -> Secti
     };
     let near =
         |f: &&Feature| f.at.y - 100.0 < hi as f64 && f.at.y + FEATURE_TALL as f64 > lo as f64;
-    if rocks.iter().all(nothing) && !features.iter().any(|f| near(&f)) {
+    let limbs: Vec<city::Limb> = (limbs.iter())
+        .filter(|l| {
+            let (from, to) = l.bounds();
+            from.y < hi as f64 && to.y > lo as f64
+        })
+        .copied()
+        .collect();
+    let mut pieces = Vec::new();
+    if rocks.iter().any(|r| r.ruin.is_some()) {
+        let of = |v: i64| (v, v + SIZE);
+        let ranges = [of(origin.x), (lo, hi), of(origin.z)];
+        city::each_ruin(wg, reg, ranges, |piece| pieces.push(piece));
+    }
+    let bare = pieces.is_empty() && limbs.is_empty();
+    if bare && rocks.iter().all(nothing) && !features.iter().any(|f| near(&f)) {
         return Section::new();
     }
     let mut c = Canvas::new(origin);
@@ -378,6 +415,7 @@ pub(super) fn hell(wg: &WorldGen, reg: &ShapeRegistry, origin: I64Vec3) -> Secti
             c.pour(sx, sz, from, to, Fluid::Lava);
         }
     }
+    let built = ruins::draw(wg, &mut c, rocks, pieces, &limbs);
     for f in features.iter().filter(near) {
         c.stand(f, |x, z| {
             let k = (z - origin.z).div_euclid(STUD) * N + (x - origin.x).div_euclid(STUD);
@@ -385,7 +423,11 @@ pub(super) fn hell(wg: &WorldGen, reg: &ShapeRegistry, origin: I64Vec3) -> Secti
             [r.deep, r.land, r.loft]
         });
     }
-    c.build(wg, reg)
+    let mut out = c.build(wg, reg);
+    for piece in built {
+        out.insert(reg, piece);
+    }
+    out
 }
 
 /// The far terrain of the depths: the rock at each of `n` by `n` points
@@ -399,6 +441,29 @@ pub fn hell_far(seed: u64, (x, z): (i64, i64), n: i64, cell: i64) -> Vec<Vec<Sla
                 .collect()
         })
         .collect()
+}
+
+/// The iron that grows in ruined cities in a box, where it's thicker than
+/// `least`, from far off: boxes, and their colours.
+pub fn iron_far(
+    seed: u64,
+    x: (i64, i64),
+    z: (i64, i64),
+    least: f64,
+    mut f: impl FnMut(DVec3, DVec3, Colour),
+) {
+    city::ruin_roots(seed, x, z, |l| {
+        let r = l.thick.0.max(l.thick.1);
+        if r >= least {
+            // (Thinner than its corners, or it'd look twice as thick.)
+            let r = r * 0.6;
+            f(
+                l.from.min(l.to) - r,
+                l.from.max(l.to) + r,
+                colour::RUST_DARK,
+            );
+        }
+    });
 }
 
 /// The lava falling in a box, from far off: from and to.

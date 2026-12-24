@@ -12,6 +12,9 @@ pub(super) struct Canvas {
     pub(super) origin: I64Vec3,
     /// Colour + 1, or 0: by x, then z, then y.
     pub(super) cells: Vec<u16>,
+    /// The cells that something of its own pieces is in, if there's any:
+    /// nothing's drawn there.
+    blocked: Vec<bool>,
     water: Water,
     /// Special pieces to stand in it where there's room: which, its corner
     /// (units), and its colour.
@@ -27,6 +30,7 @@ impl Canvas {
         Self {
             origin,
             cells: vec![0; (N * N * H) as usize],
+            blocked: Vec::new(),
             water: Water::default(),
             loose: Vec::new(),
             foot: None,
@@ -58,8 +62,37 @@ impl Canvas {
                 .clamp(0, H)
         };
         for k in plate(lo)..plate(hi) {
-            self.cells[Self::at(i, k, j)] = colour(self.origin.y + k * PLATE).0 + 1;
+            let at = Self::at(i, k, j);
+            if !self.is_blocked(at) {
+                self.cells[at] = colour(self.origin.y + k * PLATE).0 + 1;
+            }
         }
+    }
+
+    fn is_blocked(&self, at: usize) -> bool {
+        !self.blocked.is_empty() && self.blocked[at]
+    }
+
+    /// Keep the cells a piece from `lo` to `hi` is in clear.
+    pub(super) fn block(&mut self, lo: I64Vec3, hi: I64Vec3) {
+        if self.blocked.is_empty() {
+            self.blocked = vec![false; self.cells.len()];
+        }
+        let unit = I64Vec3::new(STUD, PLATE, STUD);
+        let a = (lo - self.origin).div_euclid(unit).max(I64Vec3::ZERO);
+        let b = (hi - self.origin + unit - 1).div_euclid(unit);
+        let b = b.min(I64Vec3::new(N, H, N));
+        for (y, z) in (a.y..b.y).flat_map(|y| (a.z..b.z).map(move |z| (y, z))) {
+            for x in a.x..b.x {
+                self.blocked[Self::at(x, y, z)] = true;
+            }
+        }
+    }
+
+    /// Whether there's nothing in a cell of the section.
+    pub(super) fn free(&self, x: i64, y: i64, z: i64) -> bool {
+        let at = Self::at(x, y, z);
+        self.cells[at] == 0 && !self.is_blocked(at)
     }
 
     /// Empty the column of cells at world stud (x, z) between two heights.
@@ -130,6 +163,9 @@ impl Canvas {
             for z in a.z..b.z {
                 for x in a.x..b.x {
                     let p = o + (I64Vec3::new(x, y, z).as_dvec3() + 0.5) * cell;
+                    if self.is_blocked(Self::at(x, y, z)) {
+                        continue;
+                    }
                     if let Some(c) = f(p) {
                         self.cells[Self::at(x, y, z)] = c.0 + 1;
                     }

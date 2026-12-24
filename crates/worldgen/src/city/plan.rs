@@ -8,11 +8,15 @@
 //!
 //! A district is planned from its place alone, so any section can ask. All
 //! here is in studs, but heights, which are in units.
+//!
+//! The ruined cities of the depths are planned the same (`Site`): only where
+//! they are and what the ground's like there is asked elsewhere (`below`).
 
 use std::sync::Arc;
 
+use super::Site;
 use super::lots::{self, Lot};
-use super::region;
+use super::{below, region};
 use crate::kept::Kept;
 use crate::noise::{chance, hash2, range, rnd};
 use crate::{COURSE, PLATE, SEA_LEVEL, STUD, biome, harbour, rivers};
@@ -78,8 +82,8 @@ impl Line {
 }
 
 /// The `i`th of those that run along x (or z).
-pub fn line(seed: u64, along_x: bool, i: i64) -> Line {
-    let h = hash2(seed ^ LINE_SALT, i, along_x as i64);
+pub fn line(site: Site, along_x: bool, i: i64) -> Line {
+    let h = hash2(site.seed ^ LINE_SALT, i, along_x as i64);
     Line {
         lo: i * PITCH + range(h, 0, -STRAY / 4, STRAY / 4 + 1) * 4,
         // One in three has trees down the middle.
@@ -88,11 +92,11 @@ pub fn line(seed: u64, along_x: bool, i: i64) -> Line {
 }
 
 /// The last boulevard along x (or z) whose low side isn't past `v`.
-pub fn line_at(seed: u64, along_x: bool, v: i64) -> i64 {
+pub fn line_at(site: Site, along_x: bool, v: i64) -> i64 {
     let i = v.div_euclid(PITCH);
-    if line(seed, along_x, i).lo > v {
+    if line(site, along_x, i).lo > v {
         i - 1
-    } else if line(seed, along_x, i + 1).lo <= v {
+    } else if line(site, along_x, i + 1).lo <= v {
         i + 1
     } else {
         i
@@ -105,8 +109,12 @@ fn smooth(t: f64) -> f64 {
 }
 
 /// The city's ground at a place (units), where nothing makes it level.
-pub fn level(seed: u64, x: i64, z: i64) -> f64 {
+pub fn level(site: Site, x: i64, z: i64) -> f64 {
     let at = |v: i64| (v * STUD) as f64;
+    let seed = site.seed;
+    if site.below {
+        return below::level(seed, at(x), at(z));
+    }
     let land = biome::land_height(seed, at(x), at(z));
     if land > LOW as f64 {
         return land;
@@ -114,30 +122,44 @@ pub fn level(seed: u64, x: i64, z: i64) -> f64 {
     land.max(harbour::quay(seed, at(x), at(z)))
 }
 
-fn is_urban(seed: u64, x: i64, z: i64) -> bool {
-    urban(seed, x, z) > 0.0
+fn is_urban(site: Site, x: i64, z: i64) -> bool {
+    urban(site, x, z) > 0.0
 }
 
 /// Whether the land's gentle there: past a city's edge, cliffs start.
-fn is_tame(seed: u64, x: i64, z: i64) -> bool {
-    urban(seed, x, z) >= region::TAMED
+fn is_tame(site: Site, x: i64, z: i64) -> bool {
+    urban(site, x, z) >= region::TAMED
 }
 
-fn urban(seed: u64, x: i64, z: i64) -> f64 {
-    region::urban(seed, (x * STUD) as f64, (z * STUD) as f64)
+fn urban(site: Site, x: i64, z: i64) -> f64 {
+    let (x, z) = ((x * STUD) as f64, (z * STUD) as f64);
+    if site.below {
+        below::urban(site.seed, x, z)
+    } else {
+        region::urban(site.seed, x, z)
+    }
+}
+
+/// How much of a centre a place (units) is that's `urban` by so much.
+fn centre(site: Site, x: f64, z: f64, urban: f64) -> f64 {
+    if site.below {
+        below::centre(site.seed, x, z, urban)
+    } else {
+        region::centre(site.seed, x, z, urban)
+    }
 }
 
 /// A boulevard's height at `t` along it: flat where it crosses another.
-pub fn line_height(seed: u64, along_x: bool, i: i64, t: i64) -> i64 {
-    let mid = line(seed, along_x, i).middle();
+pub fn line_height(site: Site, along_x: bool, i: i64, t: i64) -> i64 {
+    let mid = line(site, along_x, i).middle();
     let at = |t: i64| if along_x { (t, mid) } else { (mid, t) };
-    let k = line_at(seed, !along_x, t);
-    let (a, b) = (line(seed, !along_x, k), line(seed, !along_x, k + 1));
-    let mut h = level(seed, at(t).0, at(t).1);
+    let k = line_at(site, !along_x, t);
+    let (a, b) = (line(site, !along_x, k), line(site, !along_x, k + 1));
+    let mut h = level(site, at(t).0, at(t).1);
     for (off, cross) in [(t - a.lo - a.w, a), (b.lo - t, b)] {
         if off < EASE {
             let (x, z) = at(cross.middle());
-            h += (level(seed, x, z) - h) * (1.0 - smooth(off as f64 / EASE as f64));
+            h += (level(site, x, z) - h) * (1.0 - smooth(off as f64 / EASE as f64));
         }
     }
     h.floor() as i64
@@ -216,7 +238,21 @@ impl Street {
 
     /// Close gaps in it: with a bridge, where a river makes them. (What's
     /// by a river and can't be bridged isn't there: no street's a dam.)
-    fn bridge(&mut self, seed: u64) {
+    fn bridge(&mut self, site: Site) {
+        if site.below {
+            // Nobody's left to build any: it breaks off where the ground does.
+            for k in 0..self.live.len() {
+                let (x, z) = self.place(k as i64 * STEP, 0);
+                let (w, d) = if self.along_x {
+                    (STEP, self.width())
+                } else {
+                    (self.width(), STEP)
+                };
+                self.live[k] &= below::sound(site.seed, Rect { x, z, w, d }, 0.0);
+            }
+            return;
+        }
+        let seed = site.seed;
         let river = |s: &Self, k: usize| {
             let mid = k as i64 * STEP + STEP / 2;
             let across = s.width() / 4;
@@ -249,7 +285,7 @@ impl Street {
             }
             let tame = |k: usize| {
                 let (x, z) = self.place(k as i64 * STEP, self.width() / 2);
-                is_tame(seed, x, z)
+                is_tame(site, x, z)
             };
             if !(from..k).all(tame) {
                 continue;
@@ -352,7 +388,7 @@ type Sides = [Side; 4];
 
 #[derive(Debug)]
 pub struct District {
-    seed: u64,
+    site: Site,
     i: i64,
     j: i64,
     /// All of it: with the boulevards on its low sides, not those on its
@@ -387,34 +423,34 @@ pub enum Found<'a> {
 
 static DISTRICTS: Kept<Arc<District>> = Kept::new(2048);
 
-type Last = Option<(u64, Rect, Option<Arc<District>>)>;
+type Last = Option<(Site, Rect, Option<Arc<District>>)>;
 std::thread_local! {
     /// The last one asked about: mostly the next is the same.
     static LAST: std::cell::RefCell<Last> = const { std::cell::RefCell::new(None) };
 }
 
 /// The district (x, z) is in, if there's anything of a city in it.
-pub fn district_at(seed: u64, x: i64, z: i64) -> Option<Arc<District>> {
+pub fn district_at(site: Site, x: i64, z: i64) -> Option<Arc<District>> {
     if let Some(d) = LAST.with(|l| {
         let l = l.borrow();
         let (s, at, d) = l.as_ref()?;
-        (*s == seed && at.holds(x, z)).then(|| d.clone())
+        (*s == site && at.holds(x, z)).then(|| d.clone())
     }) {
         return d;
     }
-    let (i, j) = (line_at(seed, false, x), line_at(seed, true, z));
-    let d = district(seed, i, j);
+    let (i, j) = (line_at(site, false, x), line_at(site, true, z));
+    let d = district(site, i, j);
     let some = d.any().then(|| d.clone());
-    LAST.with(|l| *l.borrow_mut() = Some((seed, d.at, some.clone())));
+    LAST.with(|l| *l.borrow_mut() = Some((site, d.at, some.clone())));
     some
 }
 
 /// Every district with something of a city that's over x.0..x.1, z.0..z.1.
-pub fn districts_in(seed: u64, x: (i64, i64), z: (i64, i64)) -> Vec<Arc<District>> {
+pub fn districts_in(site: Site, x: (i64, i64), z: (i64, i64)) -> Vec<Arc<District>> {
     let mut out = Vec::new();
-    for j in line_at(seed, true, z.0)..=line_at(seed, true, z.1 - 1) {
-        for i in line_at(seed, false, x.0)..=line_at(seed, false, x.1 - 1) {
-            let d = district(seed, i, j);
+    for j in line_at(site, true, z.0)..=line_at(site, true, z.1 - 1) {
+        for i in line_at(site, false, x.0)..=line_at(site, false, x.1 - 1) {
+            let d = district(site, i, j);
             if d.any() {
                 out.push(d);
             }
@@ -423,14 +459,14 @@ pub fn districts_in(seed: u64, x: (i64, i64), z: (i64, i64)) -> Vec<Arc<District
     out
 }
 
-pub fn district(seed: u64, i: i64, j: i64) -> Arc<District> {
-    DISTRICTS.get((seed, i, j), || Arc::new(District::plan(seed, i, j)))
+pub fn district(site: Site, i: i64, j: i64) -> Arc<District> {
+    DISTRICTS.get((site.key(), i, j), || Arc::new(District::plan(site, i, j)))
 }
 
 impl District {
-    fn plan(seed: u64, i: i64, j: i64) -> Self {
-        let (x, z) = (line(seed, false, i), line(seed, true, j));
-        let (x1, z1) = (line(seed, false, i + 1), line(seed, true, j + 1));
+    fn plan(site: Site, i: i64, j: i64) -> Self {
+        let (x, z) = (line(site, false, i), line(site, true, j));
+        let (x1, z1) = (line(site, false, i + 1), line(site, true, j + 1));
         let at = Rect {
             x: x.lo,
             z: z.lo,
@@ -438,7 +474,7 @@ impl District {
             d: z1.lo - z.lo,
         };
         let mut d = Self {
-            seed,
+            site,
             i,
             j,
             at,
@@ -455,7 +491,7 @@ impl District {
         const N: i64 = 6;
         let near = (-1..=N)
             .flat_map(|b| (-1..=N).map(move |a| (a, b)))
-            .any(|(a, b)| is_urban(seed, at.x + at.w * a / (N - 1), at.z + at.d * b / (N - 1)));
+            .any(|(a, b)| is_urban(site, at.x + at.w * a / (N - 1), at.z + at.d * b / (N - 1)));
         if !near {
             return d;
         }
@@ -471,7 +507,7 @@ impl District {
             Side::Line(false, i),
             Side::Line(false, i + 1),
         ];
-        d.root = d.grow(inner, sides, hash2(seed ^ SALT, i, j));
+        d.root = d.grow(inner, sides, hash2(site.seed ^ SALT, i, j));
         // Streets are there where blocks are, those cut last first: the
         // ones before them end at them.
         for k in (0..d.streets.len()).rev() {
@@ -485,7 +521,7 @@ impl District {
                 })
                 .collect();
             d.streets[k].live = live;
-            d.streets[k].bridge(seed);
+            d.streets[k].bridge(site);
         }
         d
     }
@@ -545,6 +581,12 @@ impl District {
         }
     }
 
+    /// What's at (x, z), if that's between its boulevards.
+    pub fn find_near(&self, x: i64, z: i64) -> Option<Found<'_>> {
+        let within = x >= self.at.x + self.wx && z >= self.at.z + self.wz && self.at.holds(x, z);
+        within.then(|| self.inner(x, z)).flatten()
+    }
+
     /// What's at (x, z), which is in the district.
     pub fn find(&self, x: i64, z: i64) -> Option<Found<'_>> {
         let (a, b) = (x - self.at.x < self.wx, z - self.at.z < self.wz);
@@ -558,10 +600,10 @@ impl District {
 
     pub fn frame(&self) -> &Frame {
         self.frame.get_or_init(|| {
-            let (seed, i, j) = (self.seed, self.i, self.j);
-            let west = district(seed, i - 1, j);
-            let north = district(seed, i, j - 1);
-            let over = district(seed, i - 1, j - 1);
+            let (site, i, j) = (self.site, self.i, self.j);
+            let west = district(site, i - 1, j);
+            let north = district(site, i, j - 1);
+            let over = district(site, i - 1, j - 1);
             let live = |x: i64, z: i64| {
                 let d = match (x < self.at.x, z < self.at.z) {
                     (true, true) => &*over,
@@ -588,13 +630,13 @@ impl District {
                     }
                 };
                 let (k, t0) = if along_x { (j, at.x) } else { (i, at.z) };
-                let mut s = Street::new(along_x, at, |s| line_height(seed, along_x, k, t0 + s));
+                let mut s = Street::new(along_x, at, |s| line_height(site, along_x, k, t0 + s));
                 for n in 0..s.live.len() {
                     let mid = n as i64 * STEP + STEP / 2;
                     let sides = [s.place(mid, -1), s.place(mid, s.width())];
                     s.live[n] = sides.into_iter().any(|(x, z)| live(x, z));
                 }
-                s.bridge(seed);
+                s.bridge(site);
                 s
             };
             let streets = [own(false), own(true)];
@@ -603,9 +645,9 @@ impl District {
             let there = [(x0 - 1, z0 - 1), (x1, z0 - 1), (x0 - 1, z1), (x1, z1)]
                 .into_iter()
                 .any(|(x, z)| live(x, z))
-                && !by_river(seed, self.crossing());
-            let mid = line(seed, true, j).middle();
-            let h = level(seed, line(seed, false, i).middle(), mid);
+                && !by_river(site, self.crossing());
+            let mid = line(site, true, j).middle();
+            let h = level(site, line(site, false, i).middle(), mid);
             let h = (h.floor() as i64 + PLATE / 2).div_euclid(PLATE) * PLATE;
             Frame {
                 streets,
@@ -616,7 +658,7 @@ impl District {
 
     fn height_at(&self, side: Side, t: i64) -> i64 {
         match side {
-            Side::Line(along_x, i) => line_height(self.seed, along_x, i, t),
+            Side::Line(along_x, i) => line_height(self.site, along_x, i, t),
             Side::Street(k) => {
                 let s = &self.streets[k];
                 s.height(t - if s.along_x { s.at.x } else { s.at.z })
@@ -627,16 +669,16 @@ impl District {
     /// Plan what's in `at`: a block, or a street through it and what's
     /// either side.
     fn grow(&mut self, at: Rect, sides: Sides, h: u64) -> usize {
-        let seed = self.seed;
+        let site = self.site;
         let (cx, cz) = at.middle();
-        let u = urban(seed, cx, cz);
+        let u = urban(site, cx, cz);
         let big = at.w.max(at.d);
         let whole = at.w.min(at.d);
-        let core = region::centre(seed, (cx * STUD) as f64, (cz * STUD) as f64, u);
+        let core = centre(site, (cx * STUD) as f64, (cz * STUD) as f64, u);
         // Out of the city altogether?
         let ends = |v: i64, n: i64| [v, v + n / 2, v + n];
         let some = (ends(at.x, at.w).into_iter())
-            .any(|x| ends(at.z, at.d).into_iter().any(|z| is_urban(seed, x, z)));
+            .any(|x| ends(at.z, at.d).into_iter().any(|z| is_urban(site, x, z)));
         // Now and then a big piece stays whole, for a park.
         let park = u > 0.02 && whole >= 56 && big <= 130 && chance(h, 1, 9);
         let target = if u < 0.07 {
@@ -652,7 +694,7 @@ impl District {
             8
         };
         // By a river it's cut up small, so little of it goes to waste.
-        let target = if big > 40 && some && by_river(seed, at) {
+        let target = if big > 40 && some && by_river(site, at) {
             40
         } else {
             target
@@ -684,9 +726,9 @@ impl District {
         let ease = EASE.min(len / 2) as f64;
         let ground = |s: i64| {
             if along_x {
-                level(seed, at.x + s, mid)
+                level(site, at.x + s, mid)
             } else {
-                level(seed, mid, at.z + s)
+                level(site, mid, at.z + s)
             }
         };
         let off = [to[0] - ground(0), to[1] - ground(len)];
@@ -722,7 +764,7 @@ impl District {
     }
 
     fn block(&self, at: Rect, sides: Sides, u: f64, core: f64, park: bool, h: u64) -> Block {
-        let seed = self.seed;
+        let site = self.site;
         let (cx, cz) = at.middle();
         let mut out = Block {
             at,
@@ -737,14 +779,17 @@ impl District {
         let gentle = [at.x - 20, cx, x1 + 20].into_iter().all(|x| {
             [at.z - 20, cz, z1 + 20]
                 .into_iter()
-                .all(|z| is_tame(seed, x, z))
+                .all(|z| is_tame(site, x, z))
         });
         if u <= 0.0 || !gentle {
             return out;
         }
-        if !dry(seed, at) {
-            let bed = biome::land_height(seed, (cx * STUD) as f64, (cz * STUD) as f64) as i64;
-            if bed < SEA_LEVEL - 2 * COURSE && !by_river(seed, at) {
+        if !dry(site, at) {
+            if site.below {
+                return out;
+            }
+            let bed = biome::land_height(site.seed, (cx * STUD) as f64, (cz * STUD) as f64) as i64;
+            if bed < SEA_LEVEL - 2 * COURSE && !by_river(site, at) {
                 out.used = Use::Harbour;
                 (out.low, out.top) = (i64::MIN, SEA_LEVEL + 50 * COURSE);
             }
@@ -752,16 +797,16 @@ impl District {
         }
         // Heights at its corners and middle.
         let mut tops = [(at.x, at.z), (x1, at.z), (at.x, z1), (x1, z1), at.middle()]
-            .map(|(x, z)| level(seed, x, z) as i64);
+            .map(|(x, z)| level(site, x, z) as i64);
         tops.sort_unstable();
         out.low = tops[0] - 4 * COURSE;
         out.top = tops[4] + 4 * COURSE;
         let level_enough = tops[4] - tops[0] <= 2 * COURSE;
-        let coast = shore(seed, at);
+        let coast = shore(site, at);
         let fields = u < 0.05 && chance(h, 10, ((0.05 - u) * 1400.0) as u64);
         if park || fields {
-            let pond = (park && at.w.min(at.d) >= 64 && chance(h, 11, 70))
-                .then(|| pond(seed, at, h))
+            let pond = (park && at.w.min(at.d) >= 64 && !site.below && chance(h, 11, 70))
+                .then(|| pond(site, at, h))
                 .flatten();
             out.used = if park { Use::Park(pond) } else { Use::Green };
             out.top += 12 * COURSE;
@@ -779,7 +824,7 @@ impl District {
         }
         out.used = Use::Lots;
         let front = |k: usize, t: i64| round_course(self.height_at(sides[k], t));
-        out.lots = lots::divide(seed, at, u, core, coast, h, front);
+        out.lots = lots::divide(site, at, u, core, coast, h, front);
         for l in &out.lots {
             out.top = out.top.max(l.top());
             out.low = out.low.min(l.y);
@@ -793,9 +838,12 @@ pub fn round_course(h: i64) -> i64 {
 }
 
 /// Whether there's land enough under `at` to build on, and no river.
-fn dry(seed: u64, at: Rect) -> bool {
+fn dry(site: Site, at: Rect) -> bool {
+    if site.below {
+        return below::sound(site.seed, at, 120.0);
+    }
     let land = |x: i64, z: i64| {
-        biome::land_height(seed, (x * STUD) as f64, (z * STUD) as f64) - SEA_LEVEL as f64
+        biome::land_height(site.seed, (x * STUD) as f64, (z * STUD) as f64) - SEA_LEVEL as f64
     };
     let (cx, cz) = at.middle();
     let (x1, z1) = (at.x + at.w, at.z + at.d);
@@ -807,22 +855,28 @@ fn dry(seed: u64, at: Rect) -> bool {
     {
         return false;
     }
-    !by_river(seed, at)
+    !by_river(site, at)
 }
 
-fn by_river(seed: u64, at: Rect) -> bool {
+fn by_river(site: Site, at: Rect) -> bool {
     const EVERY: i64 = 8;
+    if site.below {
+        return false;
+    }
     (0..=at.d / EVERY).any(|j| {
         (0..=at.w / EVERY).any(|i| {
             let (x, z) = ((at.x + i * EVERY) * STUD, (at.z + j * EVERY) * STUD);
-            rivers::at(seed, x as f64, z as f64).is_some_and(|r| r.off < r.width + 50.0)
+            rivers::at(site.seed, x as f64, z as f64).is_some_and(|r| r.off < r.width + 50.0)
         })
     })
 }
 
 /// Whether the sea (or a lake) is right by `at`.
-fn shore(seed: u64, at: Rect) -> bool {
+fn shore(site: Site, at: Rect) -> bool {
     const OUT: i64 = 28;
+    if site.below {
+        return false;
+    }
     let (cx, cz) = at.middle();
     [
         (at.x - OUT, cz),
@@ -831,17 +885,19 @@ fn shore(seed: u64, at: Rect) -> bool {
         (cx, at.z + at.d + OUT),
     ]
     .into_iter()
-    .any(|(x, z)| biome::land_height(seed, (x * STUD) as f64, (z * STUD) as f64) < SEA_LEVEL as f64)
+    .any(|(x, z)| {
+        biome::land_height(site.seed, (x * STUD) as f64, (z * STUD) as f64) < SEA_LEVEL as f64
+    })
 }
 
 /// A park's pond, where the ground's near enough level: its middle, half
 /// its size, and its water's level.
-fn pond(seed: u64, at: Rect, h: u64) -> Option<(i64, i64, i64, i64)> {
+fn pond(site: Site, at: Rect, h: u64) -> Option<(i64, i64, i64, i64)> {
     let r = (at.w.min(at.d) / 5).min(range(h, 20, 9, 17));
     let (cx, cz) = at.middle();
     let (cx, cz) = (cx + range(h, 21, -6, 7), cz + range(h, 22, -6, 7));
     let round = [(-1, 0), (1, 0), (0, -1), (0, 1), (0, 0)];
-    let tops = round.map(|(i, j)| level(seed, cx + i * r, cz + j * r) as i64);
+    let tops = round.map(|(i, j)| level(site, cx + i * r, cz + j * r) as i64);
     let (lo, hi) = (tops.iter().min()?, tops.iter().max()?);
     (hi - lo <= 3 * COURSE).then(|| (cx, cz, r, lo.div_euclid(PLATE) * PLATE - PLATE))
 }

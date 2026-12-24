@@ -1,6 +1,7 @@
 //! The depths from afar: slabs of rock and lava, one over the other.
 
 use super::*;
+use superbrick_worldgen::city;
 
 /// Cells per node side, with a one-cell border.
 const B: i64 = CELLS as i64 + 2;
@@ -79,6 +80,14 @@ pub(super) fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
                 cuboid(a, b, c);
             }
         });
+    }
+    // What stands of the ruined cities, and the biggest of what grows there.
+    city::ruin_masses(wg.seed(), xs, zs, cell.max(80), |m| {
+        let (a, b) = (m.min.as_dvec3(), m.max.as_dvec3());
+        cuboid(a, b, m.wall);
+    });
+    if key.level <= TREE_LEVEL {
+        realms::iron_far(wg.seed(), xs, zs, (cell as f64 * 0.3).max(11.0), cuboid);
     }
     let faces = Some(crate::mesh::by_face(&mut quads));
     LodMesh {

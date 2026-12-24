@@ -246,8 +246,9 @@ impl Pier {
             let size = pick(h, 3, 0.0, 1.0);
             let waist = 34.0 + 150.0 * size * size * size;
             let foot = waist * 1.5 + pick(h, 4, 130.0, 300.0);
-            // None in a hole, or on its edge.
-            let clear = rifts_near(seed, at).all(|r| r.off(at).0 > foot + 60.0)
+            // None in a hole, or on its edge, nor in a city.
+            let clear = city::ruins(seed, at.x, at.y) < -0.02
+                && rifts_near(seed, at).all(|r| r.off(at).0 > foot + 60.0)
                 && shafts_near(seed, at).all(|s| s.at.distance(at) > s.r * 1.35 + foot + 60.0)
                 && grid(at, at, 0.0, Round::DOMES)
                     .filter_map(|(x, z)| Round::dome(seed, x, z))
@@ -408,6 +409,32 @@ impl Near {
             .filter(|f| f.at.distance(f.at.clamp(lo, hi)) < reach)
             .collect();
         out
+    }
+}
+
+/// The holes right through the land and the roof near a box: what nothing
+/// can be built over, or under.
+pub(crate) struct Gaps {
+    rifts: Vec<Rift>,
+    shafts: Vec<Round>,
+}
+
+pub(crate) fn gaps_near(seed: u64, lo: DVec2, hi: DVec2) -> Gaps {
+    let Near { rifts, shafts, .. } = Near::without_falls(seed, lo, hi);
+    Gaps { rifts, shafts }
+}
+
+impl Gaps {
+    pub fn is_empty(&self) -> bool {
+        self.rifts.is_empty() && self.shafts.is_empty()
+    }
+
+    /// How far `p` is from the edge of the nearest, less than nothing in it.
+    pub fn off(&self, p: DVec2) -> f64 {
+        let rifts = self.rifts.iter().map(|r| r.off(p).0);
+        rifts
+            .chain(self.shafts.iter().map(|s| s.off(p)))
+            .fold(REACH, f64::min)
     }
 }
 

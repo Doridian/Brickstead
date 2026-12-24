@@ -426,3 +426,50 @@ fn box_faces(b: UnitBox) -> impl Iterator<Item = ShapeFace> {
         })
     })
 }
+
+/// A steel bar out of broken concrete, ribbed, two bricks high; or `bent`
+/// over to +x.
+pub(super) fn rebar(name: &str, bent: bool) -> BrickShape {
+    let c = S / 2;
+    let p = IVec3::new;
+    // The lump it's cast in.
+    let mut faces = loft(c, c, &[(0, round(c, c, 4)), (P - 1, round(c, c, 3))]);
+    // How thick it is on its way, each a point and which way's across there.
+    let mut way = vec![(p(c, 0, c), p(1, 0, 0), 2)];
+    let ribs = if bent { 1 } else { 3 };
+    for k in 1..=ribs {
+        let y = 6 * k;
+        way.extend([(y - 1, 2), (y, 3), (y + 1, 2)].map(|(y, r)| (p(c, y, c), p(1, 0, 0), r)));
+    }
+    let boxes = if bent {
+        way.extend([
+            (p(c, 11, c), p(1, 0, 0), 2),
+            (p(c + 4, 18, c), p(1, -1, 0), 2),
+            (p(c + 12, 21, c), p(0, -1, 0), 2),
+        ]);
+        vec![
+            bx(0, 0, 0, S, P, S),
+            bx(3, P, 3, 7, 13, 7),
+            bx(3, 13, 3, 18, 2 * B, 7),
+        ]
+    } else {
+        way.push((p(c, 2 * B, c), p(1, 0, 0), 2));
+        vec![bx(0, 0, 0, S, P, S), bx(3, P, 3, 7, 2 * B, 7)]
+    };
+    let ends = |&(at, across, r): &(IVec3, IVec3, i32)| {
+        [(1, 1), (1, -1), (-1, -1), (-1, 1)].map(|(a, z)| at + across * a * r + p(0, 0, z * r))
+    };
+    for w in way.windows(2) {
+        let (a, b) = (ends(&w[0]), ends(&w[1]));
+        for k in 0..4 {
+            let j = (k + 1) % 4;
+            let corners = [a[k], a[j], b[j], b[k]];
+            let out = a[k] + a[j] - 2 * w[0].0;
+            faces.push(ShapeFace::facing(corners, 0, out));
+        }
+    }
+    let last = way.last().expect("some");
+    let on = last.0 - way[way.len() - 2].0;
+    faces.push(ShapeFace::facing(ends(last), 0, on));
+    special(name, boxes, vec![], faces, connectors(1, 1, None, true))
+}

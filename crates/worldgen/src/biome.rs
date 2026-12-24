@@ -444,7 +444,7 @@ pub fn nearest(seed: u64, x: f64, z: f64, want: Biome) -> Option<(f64, f64)> {
 
 /// The first place that `is` what's wanted, looking round (x, z) further and
 /// further out, some kilometres.
-fn ring(x: f64, z: f64, is: impl Fn(f64, f64) -> bool) -> Option<(f64, f64)> {
+pub(crate) fn ring(x: f64, z: f64, is: impl Fn(f64, f64) -> bool) -> Option<(f64, f64)> {
     const STEP: f64 = 1500.0;
     (0..400i64).find_map(|r| {
         let far = r as f64 * STEP;

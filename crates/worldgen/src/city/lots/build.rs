@@ -73,7 +73,7 @@ impl Ground<'_, '_> {
 
 /// A parked car at a corner, eight studs long along z, its nose at the low
 /// end: a saloon, a van or a pickup, by `h`. (A stand under it holds it.)
-fn car(b: &mut Build, (x, y, z): (i64, i64, i64), h: u64, c: Colour) {
+pub fn car(b: &mut Build, (x, y, z): (i64, i64, i64), h: u64, c: Colour) {
     let mut put = |name: &str, dx: i64, up: i64, dz: i64, yaw: u8, colour| {
         b.put(name, x + dx * STUD, y + up, z + dz * STUD, yaw, colour);
     };

@@ -9,7 +9,7 @@
 use glam::I64Vec3;
 
 use super::plan::Rect;
-use super::region;
+use super::{Site, below, region};
 use crate::features::{Build, Piece};
 use crate::harbour::Frame;
 use crate::noise::hash2;
@@ -20,10 +20,12 @@ use superbrick_common::colour;
 use superbrick_common::shape::Colour;
 
 mod build;
+mod gut;
 mod look;
 mod walls;
 
 pub use build::*;
+pub use gut::*;
 pub use look::*;
 use walls::*;
 
@@ -81,5 +83,5 @@ pub struct Lot {
     pub what: What,
     storeys: i64,
     look: Look,
-    hash: u64,
+    pub hash: u64,
 }

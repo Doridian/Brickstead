@@ -84,7 +84,7 @@ fn category(name: &str) -> usize {
         2
     } else if starts(&["slope_"]) {
         3
-    } else if starts(&["round_", "cone_", "dome_", "dish_"]) {
+    } else if starts(&["round_", "cone_", "dome_", "dish_", "rebar"]) {
         4
     } else if starts(&[
         "flower",

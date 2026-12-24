@@ -18,6 +18,7 @@ pub(super) fn rock_at(seed: u64, x: i64, z: i64, cell: i64, near: &Near) -> Rock
         p: DVec2::new(x as f64, z as f64),
         cell,
         near,
+        urban: city::ruins(seed, x as f64, z as f64),
     };
     let holes = spot.holes();
     let up = spot.height(&holes);
@@ -46,7 +47,20 @@ pub(super) fn rock_at(seed: u64, x: i64, z: i64, cell: i64, near: &Near) -> Rock
     let vault = whole(vault).max(loft);
     let crust = whole(crust).max(vault);
 
-    let (patch, [top, under, shell]) = spot.colours(&of, land - LAVA_LEVEL, spout, holes.hole);
+    let (patch, [mut top, under, shell]) = spot.colours(&of, land - LAVA_LEVEL, spout, holes.hole);
+    // What a city's made of the ground, where that's whole.
+    let whole = holes.pit > 0.0 && holes.hole > 0.0;
+    let city = (spot.urban > -0.05 && whole)
+        .then(|| city::ruined_ground(seed, x, z, cell > 0))
+        .flatten();
+    let mut land = land;
+    let ruin = city.map(|g| {
+        (land, top) = (g.height.max(lid), g.top);
+        Ruined {
+            tile: g.tile,
+            heap: g.heap,
+        }
+    });
     let fall = falls.and_then(|(high, low)| {
         let to = if low { UNDER_LEVEL } else { LAVA_LEVEL };
         let from = if high { roof } else { lid };
@@ -69,6 +83,7 @@ pub(super) fn rock_at(seed: u64, x: i64, z: i64, cell: i64, near: &Near) -> Rock
         edge: holes.pit.min(holes.hole),
         patch,
         fall,
+        ruin,
     }
 }
 
@@ -80,6 +95,8 @@ struct Spot<'a> {
     p: DVec2,
     cell: i64,
     near: &'a Near,
+    /// How far into a ruined city it is.
+    urban: f64,
 }
 
 /// Where it's broken through.
@@ -184,6 +201,13 @@ impl Spot<'_> {
         let up = up + (up.max(190.0) - up) * mound;
         let bank = |v: f64| 24.0 * smooth(3.0, 40.0, v);
         let up = up + bank(up) - bank(-up);
+        // (A city was built on level ground.)
+        let own = city::ruined_land(self.urban);
+        let up = if own > 0.0 {
+            up + (city::ruins_level(seed, p.x, p.y) - LAVA_LEVEL as f64 - up) * own
+        } else {
+            up
+        };
         // (What's under the lava can't be seen: it's no deeper than it need be.)
         if up < 0.0 {
             260.0 * up / (260.0 - up)
@@ -199,9 +223,11 @@ impl Spot<'_> {
         let a = wave(1, 3600.0) + rough(2);
         let b = wave(3, 3000.0) + rough(4);
         // How much of each there is; it's what there's most of.
-        let basalt = smooth(0.0, 0.3, -a);
-        let crimson = smooth(0.0, 0.3, a);
-        let glass = smooth(0.0, 0.3, b) * (1.0 - basalt) * (1.0 - crimson);
+        // (All a city left is ash.)
+        let bare = 1.0 - city::ruined_land(self.urban);
+        let basalt = smooth(0.0, 0.3, -a) * bare;
+        let crimson = smooth(0.0, 0.3, a) * bare;
+        let glass = smooth(0.0, 0.3, b) * (1.0 - basalt) * (1.0 - crimson) * bare;
         let ash = 1.0 - basalt.max(crimson).max(glass);
         let (kind, much) = if basalt > 0.5 {
             (Burnt::Basalt, basalt)
@@ -337,6 +363,8 @@ impl Spot<'_> {
             }
         }
         roof -= 90.0 * spout * spout;
+        // Over a city it's high enough for all that stands there.
+        roof += (city::ruins_roof() - roof).max(0.0) * smooth(-0.04, 0.05, self.urban);
         // The land falls away towards a hole in it, the roof rises to one.
         land -= 70.0 * lip(pit, 150.0);
         let rise = 170.0 * lip(split, 240.0) + 330.0 * lip(hole, 260.0);
@@ -572,6 +600,8 @@ pub(super) struct Columns {
     pub(super) rocks: Vec<Rock>,
     /// What stands there, or reaches in.
     pub(super) features: Vec<Feature>,
+    /// The iron that grows there.
+    pub(super) limbs: Vec<city::Limb>,
 }
 
 impl Columns {
@@ -593,7 +623,13 @@ impl Columns {
             let (x, z) = (origin.x, origin.z);
             let mut features = Vec::new();
             hell_features(seed, (x, x + SIZE), (z, z + SIZE), |f| features.push(f));
-            Self { rocks, features }
+            let mut limbs = Vec::new();
+            city::ruin_roots(seed, (x, x + SIZE), (z, z + SIZE), |l| limbs.push(*l));
+            Self {
+                rocks,
+                features,
+                limbs,
+            }
         });
         kept
     }

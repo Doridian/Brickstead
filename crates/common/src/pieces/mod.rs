@@ -132,5 +132,7 @@ pub fn all() -> Vec<BrickShape> {
         torch(),
         torch_on_wall(),
         flashlight(),
+        rebar("rebar", false),
+        rebar("rebar_bent", true),
     ]
 }

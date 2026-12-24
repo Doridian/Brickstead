@@ -6,9 +6,11 @@
 //! pieces in a section (`for_each`), and what's seen from afar (`masses`,
 //! `trees`, `lamps`).
 
+mod below;
 mod lots;
 mod plan;
 mod region;
+mod ruin;
 #[cfg(test)]
 mod tests;
 
@@ -32,8 +34,39 @@ use super::{COURSE, PLATE, SIZE, STUD, WorldGen, roads};
 use superbrick_common::colour;
 use superbrick_common::shape::Colour;
 
+pub(crate) use self::below::{
+    level as ruins_level, roof as ruins_roof, tamed as ruined_land, urban as ruins,
+};
 pub use self::lots::Mass;
 pub use self::region::{HOME, land, tamed, urban};
+pub use self::ruin::masses as ruin_masses;
+pub(crate) use self::ruin::{
+    Limb, for_each as each_ruin, ground as ruined_ground, roots as ruin_roots,
+};
+
+/// Which city: one on the ground, or one of those in the depths (`below`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Site {
+    pub seed: u64,
+    pub below: bool,
+}
+
+impl Site {
+    const fn above(seed: u64) -> Self {
+        Self { seed, below: false }
+    }
+
+    /// What to keep its plans by.
+    fn key(self) -> u64 {
+        if self.below {
+            super::noise::mix(self.seed ^ BELOW_SALT)
+        } else {
+            self.seed
+        }
+    }
+}
+
+const BELOW_SALT: u64 = 0xc171_0000_0000_0097;
 
 /// Street lamps are this many studs apart, on alternate sides.
 const LAMPS: i64 = 24;
@@ -80,18 +113,19 @@ fn to_plate(h: i64) -> i64 {
 /// What's made of the column at (x, z) (units), if it's in a city's streets
 /// or blocks.
 pub fn spot(seed: u64, x: i64, z: i64) -> Option<Spot> {
+    let site = Site::above(seed);
     if (x.abs().max(z.abs()) as f64) < HOME.0 * 0.7 {
         return None;
     }
     let (x, z) = (studs(x), studs(z));
-    let district = district_at(seed, x, z)?;
+    let district = district_at(site, x, z)?;
     match district.find(x, z)? {
         Found::Street(s) => {
             let (t, a) = s.along(x, z);
             if !s.is_live(t) {
                 return None;
             }
-            let paved = marking(seed, s, x, z, t, a);
+            let paved = marking(site, s, x, z, t, a);
             let spot = Spot {
                 paved,
                 colour: paved.unwrap_or(colour::TURF),
@@ -115,7 +149,7 @@ pub fn spot(seed: u64, x: i64, z: i64) -> Option<Spot> {
             let h = h?;
             let (i, j) = (x - district.at.x, z - district.at.z);
             let (wx, wz) = district.widths();
-            let c = kerbed(seed, x, z, (i, wx), (j, wz));
+            let c = kerbed(site, x, z, (i, wx), (j, wz));
             Some(Spot {
                 height: Some(h),
                 paved: Some(c),
@@ -124,7 +158,7 @@ pub fn spot(seed: u64, x: i64, z: i64) -> Option<Spot> {
                 ..TURF
             })
         }
-        Found::Block(b) => block_spot(seed, b, x, z),
+        Found::Block(b) => block_spot(site, b, x, z),
     }
 }
 
@@ -178,10 +212,10 @@ fn docks(seed: u64, b: &Block) -> Option<Arc<Docks>> {
     })
 }
 
-fn block_spot(seed: u64, b: &Block, x: i64, z: i64) -> Option<Spot> {
+fn block_spot(site: Site, b: &Block, x: i64, z: i64) -> Option<Spot> {
     match b.used {
         Use::Wild => None,
-        Use::Harbour => docks(seed, b)?.deck(x, z).map(|(h, colour)| Spot {
+        Use::Harbour => docks(site.seed, b)?.deck(x, z).map(|(h, colour)| Spot {
             deck: Some(h),
             colour,
             built: true,
@@ -203,7 +237,7 @@ fn block_spot(seed: u64, b: &Block, x: i64, z: i64) -> Option<Spot> {
             ..TURF
         }),
         Use::Green | Use::Park(_) => {
-            let ground = to_plate(plan::level(seed, x, z) as i64);
+            let ground = to_plate(plan::level(site, x, z) as i64);
             let own = Spot {
                 height: Some(ground),
                 ..TURF
@@ -260,8 +294,8 @@ fn on_path(b: &Block, x: i64, z: i64) -> bool {
 
 /// What's just off a street's side is another street's roadway, so there's
 /// no sidewalk between.
-fn opens(seed: u64, x: i64, z: i64) -> bool {
-    let Some(d) = district_at(seed, x, z) else {
+fn opens(site: Site, x: i64, z: i64) -> bool {
+    let Some(d) = district_at(site, x, z) else {
         return false;
     };
     match d.find(x, z) {
@@ -274,7 +308,7 @@ fn opens(seed: u64, x: i64, z: i64) -> bool {
 }
 
 /// A sidewalk along the sides of a crossing but where streets go on.
-fn kerbed(seed: u64, x: i64, z: i64, (i, wx): (i64, i64), (j, wz): (i64, i64)) -> Colour {
+fn kerbed(site: Site, x: i64, z: i64, (i, wx): (i64, i64), (j, wz): (i64, i64)) -> Colour {
     let side = |i: i64, w: i64| match i {
         i if i < WALK => Some(-i - 1),
         i if i >= w - WALK => Some(w - i),
@@ -282,19 +316,19 @@ fn kerbed(seed: u64, x: i64, z: i64, (i, wx): (i64, i64), (j, wz): (i64, i64)) -
     };
     match (side(i, wx), side(j, wz)) {
         (Some(_), Some(_)) => colour::LIGHT_GREY,
-        (Some(by), None) if !opens(seed, x + by, z) => colour::LIGHT_GREY,
-        (None, Some(by)) if !opens(seed, x, z + by) => colour::LIGHT_GREY,
+        (Some(by), None) if !opens(site, x + by, z) => colour::LIGHT_GREY,
+        (None, Some(by)) if !opens(site, x, z + by) => colour::LIGHT_GREY,
         _ => colour::ASPHALT,
     }
 }
 
 /// What a street is paved with `t` along it and `a` across, at (x, z).
-fn marking(seed: u64, s: &Street, x: i64, z: i64, t: i64, a: i64) -> Option<Colour> {
+fn marking(site: Site, s: &Street, x: i64, z: i64, t: i64, a: i64) -> Option<Colour> {
     let w = s.width();
     if a < WALK || a >= w - WALK {
         let beyond = if a < WALK { -1 } else { w };
         let (ox, oz) = s.place(t, beyond);
-        return Some(if opens(seed, ox, oz) {
+        return Some(if opens(site, ox, oz) {
             colour::ASPHALT
         } else {
             colour::LIGHT_GREY
@@ -327,7 +361,7 @@ fn marking(seed: u64, s: &Street, x: i64, z: i64, t: i64, a: i64) -> Option<Colo
 /// Whether anything of a city's is in x.0..x.1, z.0..z.1 (units).
 pub fn covers(seed: u64, x: (i64, i64), z: (i64, i64)) -> bool {
     let (x, z) = around(x, z, 2);
-    districts_in(seed, x, z).iter().any(|d| {
+    districts_in(Site::above(seed), x, z).iter().any(|d| {
         d.blocks
             .iter()
             .any(|b| b.at.meets(x, z) && (b.live() || docks(seed, b).is_some()))
@@ -372,7 +406,7 @@ pub fn near(seed: u64, x: (i64, i64), z: (i64, i64)) -> bool {
 pub fn hollows(seed: u64, x: (i64, i64), z: (i64, i64)) -> Vec<Hollow> {
     let mut out = Vec::new();
     let (xs, zs) = around(x, z, 0);
-    for d in districts_in(seed, xs, zs) {
+    for d in districts_in(Site::above(seed), xs, zs) {
         for b in d.blocks.iter().filter(|b| b.at.meets(xs, zs)) {
             for at in b.lots.iter().filter_map(|l| l.vault()) {
                 let (stairs, vault) = towns::bank_digs(at.x, at.z, at.y);
@@ -388,7 +422,7 @@ pub fn hollows(seed: u64, x: (i64, i64), z: (i64, i64)) -> Vec<Hollow> {
 /// little over it.
 pub fn top_in(seed: u64, x: (i64, i64), z: (i64, i64)) -> Option<i64> {
     let (xs, zs) = around(x, z, 2);
-    districts_in(seed, xs, zs)
+    districts_in(Site::above(seed), xs, zs)
         .iter()
         .flat_map(|d| {
             let blocks = d.blocks.iter().filter(|b| b.at.meets(xs, zs));
@@ -406,7 +440,7 @@ pub fn top_in(seed: u64, x: (i64, i64), z: (i64, i64)) -> Option<i64> {
 /// Every building and the like in an area, as seen from afar.
 pub fn masses(seed: u64, x: (i64, i64), z: (i64, i64), mut f: impl FnMut(Mass)) {
     let (xs, zs) = around(x, z, 0);
-    for d in districts_in(seed, xs, zs) {
+    for d in districts_in(Site::above(seed), xs, zs) {
         for b in d.blocks.iter().filter(|b| b.at.meets(xs, zs)) {
             for l in b.lots.iter().filter(|l| l.at.meets(xs, zs)) {
                 l.masses(&mut f);
@@ -434,7 +468,7 @@ pub fn berths(
 ) -> Vec<harbour::Berth> {
     let (xs, zs) = around(x, z, 0);
     let mut out = Vec::new();
-    for d in districts_in(wg.seed, xs, zs) {
+    for d in districts_in(Site::above(wg.seed), xs, zs) {
         for b in d.blocks.iter().filter(|b| b.at.meets(xs, zs)) {
             if let Some(docks) = docks(wg.seed, b) {
                 out.extend(docks.berths(wg, reg));
@@ -447,9 +481,9 @@ pub fn berths(
 /// The lights of a city in an area, and how strong.
 pub fn lamps(seed: u64, x: (i64, i64), z: (i64, i64), mut f: impl FnMut(I64Vec3, f32)) {
     let (xs, zs) = around(x, z, 0);
-    for d in districts_in(seed, xs, zs) {
+    for d in districts_in(Site::above(seed), xs, zs) {
         for s in streets(&d).filter(|s| s.at.meets(xs, zs)) {
-            each_lamp(seed, s, |lx, lz, y| {
+            each_lamp(Site::above(seed), s, |lx, lz, y| {
                 let at = I64Vec3::new(lx * STUD, y + towns::LAMP_UP, lz * STUD);
                 if (x.0..x.1).contains(&at.x) && (z.0..z.1).contains(&at.z) {
                     f(at + I64Vec3::new(STUD, COURSE, STUD) / 2, 1.0);
@@ -468,7 +502,7 @@ pub fn lamps(seed: u64, x: (i64, i64), z: (i64, i64), mut f: impl FnMut(I64Vec3,
     }
 }
 
-fn each_lamp(seed: u64, s: &Street, mut f: impl FnMut(i64, i64, i64)) {
+fn each_lamp(site: Site, s: &Street, mut f: impl FnMut(i64, i64, i64)) {
     let w = s.width();
     for k in 0..s.len() / LAMPS {
         let t = LAMPS / 2 + k * LAMPS;
@@ -476,7 +510,7 @@ fn each_lamp(seed: u64, s: &Street, mut f: impl FnMut(i64, i64, i64)) {
         let beyond = if k % 2 == 0 { -1 } else { w };
         let mouth = (-3..=3).any(|i| {
             let (x, z) = s.place(t + i, beyond);
-            opens(seed, x, z)
+            opens(site, x, z)
         });
         if s.is_live(t) && s.deck(t).is_none() && t + 3 < s.len() && !mouth {
             let (x, z) = s.place(t, a);
@@ -488,7 +522,7 @@ fn each_lamp(seed: u64, s: &Street, mut f: impl FnMut(i64, i64, i64)) {
 /// The trees of a city in an area, for drawing far away.
 pub fn trees(wg: &WorldGen, x: (i64, i64), z: (i64, i64), mut f: impl FnMut(Tree)) {
     let (xs, zs) = around(x, z, 0);
-    for d in districts_in(wg.seed, xs, zs) {
+    for d in districts_in(Site::above(wg.seed), xs, zs) {
         for b in d.blocks.iter().filter(|b| b.at.meets(xs, zs)) {
             each_tree(wg, b, |t| {
                 if (x.0..x.1).contains(&t.x) && (z.0..z.1).contains(&t.z) {
@@ -520,7 +554,9 @@ fn each_tree(wg: &WorldGen, b: &Block, mut f: impl FnMut(Tree)) {
             // clear of paths and water.
             let (tx, tz) = (x + wide / 2 - 1, z + wide / 2 - 1);
             let free = (-1..=2).all(|j| {
-                (-1..=2).all(|i| block_spot(wg.seed, b, tx + i, tz + j).is_some_and(|s| !s.built))
+                (-1..=2).all(|i| {
+                    block_spot(Site::above(wg.seed), b, tx + i, tz + j).is_some_and(|s| !s.built)
+                })
             });
             if !free {
                 continue;
@@ -589,7 +625,7 @@ pub fn for_each(
 ) {
     let seed = wg.seed;
     let (xs, zs) = around(x, z, 0);
-    let districts = districts_in(seed, xs, zs);
+    let districts = districts_in(Site::above(seed), xs, zs);
     if districts.is_empty() {
         return;
     }
@@ -648,7 +684,10 @@ fn build(wg: &WorldGen, b: &Block) -> Vec<Piece> {
                     .out
                     .iter()
                     .all(|p| (p.0.x, p.0.z) != (x * STUD, z * STUD));
-                if clear && first && block_spot(wg.seed, b, x, z).is_some_and(|s| !s.built) {
+                if clear
+                    && first
+                    && block_spot(Site::above(wg.seed), b, x, z).is_some_and(|s| !s.built)
+                {
                     let bed = hash2(b.hash, x.div_euclid(12), z.div_euclid(12));
                     let c = pick(
                         bed,
@@ -673,9 +712,9 @@ fn paving(wg: &WorldGen, cx: i64, cz: i64) -> Vec<Piece> {
     let mut b = Build::new(&wg.structures);
     // Where something stands on the street in place of tiles.
     let mut taken: Vec<plan::Rect> = Vec::new();
-    for d in districts_in(seed, xs, zs) {
+    for d in districts_in(Site::above(seed), xs, zs) {
         for s in streets(&d).filter(|s| s.at.meets(xs, zs)) {
-            each_lamp(seed, s, |x, z, y| {
+            each_lamp(Site::above(seed), s, |x, z, y| {
                 taken.push(plan::Rect { x, z, w: 1, d: 1 });
                 towns::street_lamp(&mut b, x * STUD, y, z * STUD);
             });
@@ -703,7 +742,7 @@ fn paving(wg: &WorldGen, cx: i64, cz: i64) -> Vec<Piece> {
         }
         let colour = spot.paved?;
         if let Some(h) = spot.deck {
-            let d = district_at(seed, sx, sz)?;
+            let d = district_at(Site::above(seed), sx, sz)?;
             let Some(Found::Street(s)) = d.find(sx, sz) else {
                 return None;
             };
@@ -750,7 +789,7 @@ fn piers(wg: &WorldGen, b: &mut Build, s: &Street) {
 /// Whether a city's street is at (x, z) (units).
 pub fn on_street(seed: u64, x: i64, z: i64) -> bool {
     let (x, z) = (studs(x), studs(z));
-    let Some(d) = district_at(seed, x, z) else {
+    let Some(d) = district_at(Site::above(seed), x, z) else {
         return false;
     };
     match d.find(x, z) {
@@ -771,9 +810,9 @@ pub fn gate(seed: u64, x0: i64, z0: i64, size: i64) -> Option<(Town, [bool; 2])>
     // The boulevards' middles nearest the middle of the area, in it.
     let near = |along_x: bool, lo: i64| {
         let m = studs(lo + size / 2);
-        let i = plan::line_at(seed, along_x, m);
+        let i = plan::line_at(Site::above(seed), along_x, m);
         [i, i + 1]
-            .map(|i| plan::line(seed, along_x, i).middle())
+            .map(|i| plan::line(Site::above(seed), along_x, i).middle())
             .into_iter()
             .filter(|&v| (studs(lo) + 16..studs(lo + size) - 16).contains(&v))
             .min_by_key(|v| (v - m).abs())
@@ -787,7 +826,7 @@ pub fn gate(seed: u64, x0: i64, z0: i64, size: i64) -> Option<(Town, [bool; 2])>
         z.unwrap_or(studs(z0 + size / 2) / 2 * 2) * STUD,
     );
     on_street(seed, gx, gz).then(|| {
-        let ground = plan::level(seed, studs(gx), studs(gz)) as i64;
+        let ground = plan::level(Site::above(seed), studs(gx), studs(gz)) as i64;
         (Town::gate(gx, gz, ground), [z.is_some(), x.is_some()])
     })
 }
