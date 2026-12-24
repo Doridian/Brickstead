@@ -29,6 +29,7 @@ mod driving;
 mod edits;
 mod falling;
 mod flowing;
+mod foes;
 mod harbour;
 mod long_ticks;
 mod players;

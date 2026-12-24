@@ -19,7 +19,7 @@ use superbrick_common::shape::ShapeRegistry;
 use superbrick_common::threads::Mutex;
 use superbrick_common::water::{Fluid, Q};
 use superbrick_common::{colour, compress, encode, protocol};
-use superbrick_worldgen::WorldGen;
+use superbrick_worldgen::{WorldGen, realms};
 
 const STUD: i64 = 10;
 const SIDE: i64 = SECTION_SIZE as i64 / STUD;
@@ -62,6 +62,8 @@ pub struct Tile {
     /// Other places to look out from: the tops of posts, and the edges of
     /// roofs.
     pub lookouts: Vec<I64Vec3>,
+    /// Somebody's dug or built here.
+    pub touched: bool,
 }
 
 impl Tile {
@@ -92,6 +94,7 @@ impl Tile {
             trunks: Vec::new(),
             perches: Vec::new(),
             lookouts: Vec::new(),
+            touched: false,
         }
     }
 
@@ -119,6 +122,61 @@ enum Kind {
     Bark,
     Leaves,
     Other,
+    /// Hell's roof.
+    Rock,
+}
+
+/// Hell is between a floor and a roof of rock, and its map is of the open
+/// land there. That's never lower than the sea of lava, and this far (units)
+/// over it is its roof wherever that is.
+const HELL: (i64, i64) = (realms::LAVA_LEVEL, realms::LAVA_LEVEL + HELL_TALL);
+const HELL_TALL: i64 = 2560;
+/// Heights (plates) of that in a word.
+const WORD: usize = 64;
+const PLATE: i64 = 4;
+const WORDS: usize = (HELL_TALL / PLATE) as usize / WORD;
+/// Gaps lower than this (plates) are only cracks: its land is what's under
+/// the first that isn't.
+const CRACK: usize = 6;
+
+/// Where there's rock over each stud column of hell's open land: a bit for
+/// each plate of height. (Noting each brick, as is done for what's built,
+/// would take a hundred times the room: it's solid.)
+struct Cavern(Vec<[u64; WORDS]>);
+
+impl Cavern {
+    fn new() -> Self {
+        Self(vec![[0; WORDS]; (WIDE * WIDE) as usize])
+    }
+
+    /// There's rock in stud column `k` between these heights (units).
+    fn fill(&mut self, k: usize, from: i64, to: i64) {
+        let plate = |y: i64| ((y - HELL.0).clamp(0, HELL_TALL) / PLATE) as usize;
+        for p in plate(from)..plate(to) {
+            self.0[k][p / WORD] |= 1 << (p % WORD);
+        }
+    }
+
+    /// The land (units) at stud column `k` and the roof over it. None over
+    /// the sea of lava, or a hole.
+    fn land(&self, k: usize) -> Option<(i64, Option<i64>)> {
+        let rock = |p: usize| self.0[k][p / WORD] >> (p % WORD) & 1 == 1;
+        let all = WORDS * WORD;
+        if !rock(0) {
+            return None;
+        }
+        let mut top = 0;
+        while top < all {
+            top += (top..all).take_while(|&p| rock(p)).count();
+            let gap = (top..all).take_while(|&p| !rock(p)).count();
+            let y = |p: usize| HELL.0 + p as i64 * PLATE;
+            if gap >= CRACK || top + gap == all {
+                return Some((y(top), (top + gap < all).then(|| y(top + gap))));
+            }
+            top += gap;
+        }
+        Some((HELL.1, None))
+    }
 }
 
 /// What a column's sections put where, over the column and what lies past
@@ -132,6 +190,7 @@ struct Stuff {
     /// Water, and other fluids: the same, and whether it's water.
     fluids: Vec<(u16, i32, i32, bool)>,
     flowers: Vec<I64Vec3>,
+    touched: bool,
 }
 
 /// A section that isn't as generated: as the server has it, or as saved.
@@ -205,7 +264,9 @@ fn survey(
         standing: Vec::new(),
         fluids: Vec::new(),
         flowers: Vec::new(),
+        touched: !given.is_empty(),
     };
+    let mut cavern = (slab.0 == Layer::Hell).then(Cavern::new);
     let (layer, at) = slab;
     let (mut lo, mut hi) = wg.layer_bounds(layer, at.x, at.y);
     if layer == Layer::Ground {
@@ -218,6 +279,11 @@ fn survey(
             .min()
             .expect("some");
         lo = lo.max((lowest - 80).div_euclid(SECTION_SIZE as i64) as i32);
+    }
+    if layer == Layer::Hell {
+        // Only as far as its open land and the roof's underside.
+        let section = |y: i64| y.div_euclid(SECTION_SIZE as i64) as i32;
+        (lo, hi) = (section(HELL.0 - 1), section(HELL.1 - 1));
     }
     let mut given: HashMap<i32, Given> = given.into_iter().collect();
     // As far as anyone's dug or built, within reason.
@@ -247,14 +313,29 @@ fn survey(
             reg,
             pos,
             if section.is_empty() { &empty } else { section },
+            cavern.as_mut(),
             &mut out,
         );
+    }
+    for k in 0..out.ground.len() {
+        if let Some((land, roof)) = cavern.as_ref().and_then(|c| c.land(k)) {
+            out.ground[k] = land as i32;
+            // (How thick it is, is no matter.)
+            let up = |roof: i64| (k as u16, roof as i32, roof as i32 + 1, Kind::Rock);
+            out.standing.extend(roof.map(up));
+        }
     }
     out
 }
 
 /// Note what's in `section`.
-fn look(reg: &ShapeRegistry, pos: SectionPos, section: &Section, out: &mut Stuff) {
+fn look(
+    reg: &ShapeRegistry,
+    pos: SectionPos,
+    section: &Section,
+    mut cavern: Option<&mut Cavern>,
+    out: &mut Stuff,
+) {
     let base = pos.origin().y as i32;
     for (_, b) in section.iter() {
         let Some(shape) = reg.get(b.kind.shape) else {
@@ -288,7 +369,9 @@ fn look(reg: &ShapeRegistry, pos: SectionPos, section: &Section, out: &mut Stuff
             for z in u.min.z.div_euclid(stud)..=(u.max.z - 1).div_euclid(stud) {
                 for x in xs.clone() {
                     let k = x as usize + z as usize * WIDE as usize;
-                    if natural {
+                    if let Some(c) = cavern.as_mut().filter(|_| natural) {
+                        c.fill(k, (base + u.min.y) as i64, (base + u.max.y) as i64);
+                    } else if natural {
                         out.ground[k] = out.ground[k].max(base + u.max.y);
                     } else {
                         let (from, to) = (base + u.min.y, base + u.max.y);
@@ -377,7 +460,7 @@ fn put_together(slab: Slab, parts: &[Arc<Stuff>]) -> Tile {
                     roof = Some(lo);
                 }
             }
-            if hi > top {
+            if hi > top && kind != Kind::Rock {
                 (top, leafy) = (hi, kind == Kind::Leaves);
             }
         }
@@ -476,6 +559,7 @@ fn put_together(slab: Slab, parts: &[Arc<Stuff>]) -> Tile {
         trunks,
         perches: thin(perches),
         lookouts: [thin(posts), thin(edges)].concat(),
+        touched: parts.iter().any(|p| p.touched),
     }
 }
 
@@ -519,6 +603,43 @@ mod tests {
         }
         assert!(right * 10 > open * 7, "{right} of {open}");
         assert!(trunks > 0 && perches > 0, "{trunks} {perches}");
+    }
+
+    /// In hell it's the open land between the floor and the roof, as that's
+    /// laid; over the sea of lava there's none.
+    #[test]
+    fn the_map_of_hell_is_its_open_land() {
+        let reg = ShapeRegistry::builtin();
+        let wg = WorldGen::new(55, &reg);
+        let store = Store::default();
+        let (mut land, mut right, mut under, mut sea) = (0, 0, 0, 0);
+        for at in [IVec2::new(0, 0), IVec2::new(7, 3), IVec2::new(-9, 12)] {
+            let t = tile(&wg, &reg, &store, (Layer::Hell, at), Changed::default());
+            assert!(!t.touched);
+            for (x, z) in (0..SIDE).flat_map(|z| (0..SIDE).map(move |x| (x, z))) {
+                let c = t.cell(x as usize, z as usize);
+                let (wx, wz) = (at.x as i64 * SIDE + x, at.y as i64 * SIDE + z);
+                let rock = realms::hell_ground(55, wx * STUD, wz * STUD);
+                if rock.sea() {
+                    sea += (c.ground == NONE) as i32;
+                    continue;
+                }
+                if rock.land < HELL.0 + 20 || rock.land == rock.roof || c.ground == NONE {
+                    continue;
+                }
+                land += 1;
+                let high = t.base + c.ground as i64 - rock.land;
+                let roofed = c.roof != NONE && (t.base + c.roof as i64 - rock.roof).abs() <= 8;
+                right += (high.abs() <= 8) as i32;
+                under += roofed as i32;
+            }
+        }
+        // (Things stand here and there, and hang from the roof.)
+        assert!(land > 1000 && sea > 0, "{land} {sea}");
+        assert!(
+            right.min(under) * 10 > land * 6,
+            "{right}, {under} of {land}"
+        );
     }
 
     /// What's been built is part of it: a wall is higher ground, a roof

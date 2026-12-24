@@ -185,6 +185,49 @@ impl Kind for Species {
                 murmur: murmur(5.0, Sound::Bee),
                 ..BEAST
             },
+            Self::RustHound => Ways {
+                reach: -0.7,
+                tail: 0.3,
+                cries: &[
+                    (Act::Alert, Sound::Growl),
+                    (Act::Warn, Sound::Growl),
+                    (Act::Pounce, Sound::Scrape),
+                    (Act::Flinch, Sound::Glance),
+                    (Act::Crumble, Sound::Rockfall),
+                ],
+                murmur: murmur(9.0, Sound::Scrape),
+                ..BEAST
+            },
+            Self::Wrecker => Ways {
+                reach: -0.5,
+                tail: 0.0,
+                cries: &[
+                    (Act::Alert, Sound::Groan),
+                    (Act::Smash, Sound::Groan),
+                    (Act::Crumble, Sound::Rockfall),
+                ],
+                murmur: murmur(12.0, Sound::Groan),
+                ..BEAST
+            },
+            Self::Cinder => Ways {
+                cries: &[
+                    (Act::Cast, Sound::SkunkSpray),
+                    (Act::Strike, Sound::Throw),
+                    (Act::Flinch, Sound::Glance),
+                    (Act::Crumble, Sound::Rockfall),
+                ],
+                ..BEAST
+            },
+            Self::Witch => Ways {
+                cries: &[
+                    (Act::Cast, Sound::Chime),
+                    (Act::Strike, Sound::Swing),
+                    (Act::Flinch, Sound::Rustle),
+                    (Act::Crumble, Sound::Chime),
+                ],
+                murmur: murmur(20.0, Sound::Wing),
+                ..BEAST
+            },
             Self::Fish | Self::Crab | Self::Hive | Self::Butterfly => BEAST,
         }
     }

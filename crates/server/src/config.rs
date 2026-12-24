@@ -85,6 +85,8 @@ public = false
 # storms = "push"         # tornadoes and hurricanes: or "off", "damage"
 # death = "keep"          # the bag of whoever dies: or "drop"
 # fighting = false        # whether players can hurt each other
+# hostiles = false        # whether there are foes, in survival
+# ravages = "nothing"     # what those break: or "builds", "everything"
 "#;
 
 /// Longest name and description shown.

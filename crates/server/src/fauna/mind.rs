@@ -40,6 +40,7 @@ impl Holds for Act {
             self,
             Hide | Pounce | Eat | Sleep | Huddle | Bow | Roll | Swat | Shake | Stalk
         ) || matches!(self, Charge | Strike | Stamp | Spray | Curl | Warn)
+            || matches!(self, Cast | Smash | Flinch | Crumble)
     }
 }
 
@@ -160,6 +161,10 @@ impl Fauna {
         use Species::*;
         if g.species == Bee {
             return; // Each for itself.
+        }
+        if g.species.hostile() {
+            self.plan_foes(g, lead, now);
+            return;
         }
         let at = self.animals[lead].at;
         let (night, wet) = (now.late(g.species), self.wet(at));
@@ -458,7 +463,9 @@ impl Fauna {
             if a.pet.is_some() {
                 self.pet(i, now);
             } else if let Some(mut g) = self.groups.remove(&a.group) {
-                if g.charge.is_some() {
+                if a.fight.is_some() {
+                    self.foe(i, &mut g, now);
+                } else if g.charge.is_some() {
                     self.charging(i, &mut g, now);
                 } else {
                     self.think_one(i, &g, now);
@@ -481,7 +488,8 @@ impl Fauna {
                 let (id, at, m) = (a.id, a.at, medium(a.species));
                 let wide = a.body().map_or(0.0, |b| super::body::width(&b));
                 a.stuck = 0;
-                if (a.pet.is_none() && a.rank > 0) || at.distance(aim) > 1600.0 {
+                let follows = a.pet.is_none() && a.fight.is_none() && a.rank > 0;
+                if follows || at.distance(aim) > 1600.0 {
                     a.aim = None;
                 } else if !self.finder.ask(id, m, wide, at, aim) {
                     self.animals[i].stuck = 20;
@@ -549,7 +557,7 @@ impl Fauna {
             Mind::Squirrel => self.squirrel(i, g, now),
             Mind::Bee => self.bee(i, g, now),
             Mind::Butterfly => self.butterfly(i, g, now),
-            Mind::None => {}
+            Mind::Foe | Mind::None => {}
         }
     }
 

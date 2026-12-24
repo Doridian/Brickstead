@@ -169,6 +169,8 @@ pub(crate) struct AtWork {
     safe_until: u64,
     waits_since: Option<u64>,
     hit_at: u64,
+    /// When they last built or mined something.
+    pub built_at: Option<u64>,
 }
 
 impl Server {
@@ -290,6 +292,7 @@ impl Server {
         let bag = &mut self.lives.all.entry(player).or_default().bag;
         let work = &mut self.clients[i].at_work;
         work.bag_unsent = true;
+        work.built_at = Some(self.ticks);
         self.lives.unsaved = true;
         if let EditOp::Place(_) = op {
             bag.spend(&self.reg, b.kind);
@@ -563,6 +566,44 @@ impl Server {
         let push = (to - from).with_y(0.0).normalize_or_zero() * PUSH + DVec3::Y * PUSH / 2.0;
         self.clients[k].send(ServerMsg::Shove(push.as_vec3().to_array()));
         self.hurt(k, Harm::Player, BLOW);
+    }
+
+    /// Client `i` hits foe `id`.
+    pub(crate) fn hit_foe(&mut self, i: usize, id: u16) {
+        if !self.rules_for(i).foes()
+            || !self.alive(i)
+            || self.ticks < self.clients[i].at_work.hit_at + BLOWS
+        {
+            return;
+        }
+        let (client, now) = (self.clients[i].id, self.fauna_now());
+        let reach = ARM + MOVED_ON / 2.0;
+        if self.fauna.strike_foe(client, id, BLOW, reach, now) {
+            let work = &mut self.clients[i].at_work;
+            work.hit_at = self.ticks;
+            (work.safe_until, work.waits_since) = (0, None);
+        }
+    }
+
+    /// Whether foes go for client `i`: not while nothing hurts them.
+    pub(crate) fn is_prey(&self, i: usize) -> bool {
+        let c = &self.clients[i];
+        let life = c.player.and_then(|p| self.lives.all.get(&p));
+        self.rules_for(i).foes()
+            && !c.gone
+            && life.is_none_or(|l| l.health.alive())
+            && self.ticks >= c.at_work.safe_until
+    }
+
+    /// Client `i` gets what's in `got`, as far as there's room.
+    pub(crate) fn put_in_bag(&mut self, i: usize, got: &mut Bag) {
+        let Some(player) = self.clients[i].player else {
+            return;
+        };
+        let bag = &mut self.lives.all.entry(player).or_default().bag;
+        bag.take_from(&self.reg, got);
+        self.lives.unsaved = true;
+        self.clients[i].at_work.bag_unsent = true;
     }
 
     /// Whether client `i` could be at `p`, going by where they were. If

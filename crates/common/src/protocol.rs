@@ -116,6 +116,8 @@ pub enum ClientMsg {
     Hit(u32),
     /// Get up by this bed from now on, after dying.
     Rest(WireBrick),
+    /// Hit this one of the foes among the animals (`Species::hostile`).
+    HitFoe(u16),
 }
 
 /// How far a player's hands reach from their eye, in units.
@@ -337,6 +339,8 @@ pub enum ServerMsg {
     Place(DVec3),
     /// The bags lying about where somebody died, all of them.
     Dropped(Vec<DVec3>),
+    /// A foe has thrown something.
+    Bolt(crate::fauna::Bolt),
 }
 
 /// Where a driver sits in their vehicle, in the construct's own frame:

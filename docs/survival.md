@@ -16,6 +16,8 @@ Each world has its rules (`common/src/rules.rs`): saved with it, sent to players
 | `seasons` (`common/src/season.rs`) | `off`, `on` | on | on | on |
 | `death` | `keep`, `drop` (the bag, where one died) | keep | keep | drop |
 | `fighting` (players hurt players) | `off`, `on` | off | off | on |
+| `hostiles` (there are foes, §8) | `off`, `on` | on in survival | off | on |
+| `ravages` (what foes break) | `nothing`, `builds`, `everything` | nothing | nothing | everything |
 
 The New world form asks for the mode; it's kept in `world.txt` till the world's first start writes its rules.
 
@@ -47,7 +49,7 @@ The client says what it starts on (`ClientMsg::Mine`) and asks for the edit when
 
 ## 4. Health
 
-Ten hearts, in halves. Lost by falling (over about 4 m, softer into water or with a glider), staying under water too long, lava and fire, being run into by something heavy and fast, animals that hit, storms, and with `fighting` on other players. They come back by themselves after 8 seconds without harm. Whoever joins or gets up again isn't hurt until 3 seconds after they have the land round them (at most 15 in all, however slow their network), unless they hit someone first. No hunger for now: it would only be a chore until there's farming and cooking to go with it.
+Ten hearts, in halves. Lost by falling (over about 4 m, softer into water or with a glider), staying under water too long, lava and fire, being run into by something heavy and fast, animals that hit, storms, foes, and with `fighting` on other players. They come back by themselves after 8 seconds without harm. Whoever joins or gets up again isn't hurt until 3 seconds after they have the land round them (at most 15 in all, however slow their network), unless they hit someone first. No hunger for now: it would only be a chore until there's farming and cooking to go with it.
 
 Falling, running out of air (20 s) and lava a player's own game says (`ClientMsg::Hurt`), as it's the one that moves them; the rest the server finds by itself.
 
@@ -75,3 +77,20 @@ The showroom's vehicles, dropped: all whole from 5 m, a wheel or two off from 7 
 ## 7. Storms
 
 `off`: tornadoes move nothing. `push`: they drag along what's loose, and whoever's on foot. `damage` (`server/src/tearing.rs`): besides, being out in more than 16 m/s without a roof costs half a heart a second; and as far as `crashes` allows, tornadoes and hurricanes tear at what's topmost here and there. The wind pulls by how wide a brick is, and joints hold by their studs: a brick held by all of its studs stays in any wind there is, one held by half of them goes at 18 m/s. Loose earth, sand and plants hold less than half as well. (With 80 things moving already nothing more comes off, or the server couldn't keep up.) So it pays to build well.
+
+## 8. Foes
+
+Animals never mean harm; foes do, and there are some only where `hostiles` is on, in survival. (In a creative world `/animal rust hound` still calls one up, and it goes for nobody.) What counts is the player's own mode, if they've one (`/gamemode`): whoever is in creative in a survival world is left alone. A world that doesn't say has none. They belong to two places, and never leave them:
+
+| Foe | Where | Hearts | What it does | How one sees it coming | What it leaves |
+|---|---|---|---|---|---|
+| Rust hound | Hell, in threes and fours | 4 | Goes round its prey, and two at a time leap: 1½ hearts | Crouches and shakes for 0.6 s | Metal, copper |
+| Cinder | Hell, one to three | 3 | Throws embers from the air: 1 heart to all within 5 studs | Its shell opens for 0.8 s; the ember takes 0.6 s or more | Lamp, gold |
+| Wrecker | Hell's ruins, by itself | 18 | Brings both arms down: 3 hearts; goes through walls where it may | Arms up for 1.1 s | Much metal and copper, a gold bar |
+| Witch, wizard | Sky islands, rare | 6 | Keeps 6 m off and throws slow stars: 1½ hearts; is elsewhere when one gets near | Wand up for 1.1 s; the star takes 0.6 s or more | Coins, gold, lamp |
+
+- **Hitting back**: the left button, with a tool in hand or none, 1½ hearts a blow, twice a second. It stops all but the wrecker in what they're about. Those in the air come down to get their breath after three throws, for 4 seconds: that's the time to go for them.
+- **Getting away**: a blow comes down where it was aimed, so a step aside does. What's thrown is aimed as it leaves. All are slower than somebody running. Those on the ground can't get at anyone four bricks up. Unseen for 8 seconds, or kept from their prey for 20, they give up and leave it for a while.
+- **When they come**: at least 20 m from the player they come near, 17 m from any other, only past 27 m in front of them; not in the first 40 seconds there, nor within a minute of building or mining something, nor for a while after some have come or one's been beaten. Never where anybody has built or dug within a column. At most 8 round a player and 60 in the world. In hell most are in the ruined cities, elsewhere there one place in seventeen will do. They're gone when nobody's near.
+- **What they break** (`ravages`, as `crashes`): a wrecker after somebody behind a wall smashes that, 8 seconds of mining a blow and 14 bricks at most; an ember what takes less than a second. All of them together break at most 40 bricks a second (60 at once, after a quiet while). It goes the way crashes do: what's lost its hold falls, and bedrock stays. With `builds`, as there, the land is spared but not the towns on it. Foes break things only on their way to somebody: where nobody is, nothing happens. A wall that didn't give is left alone for 12 seconds.
+- **Next**: something to hit harder with. A tool's as good as a hand now.

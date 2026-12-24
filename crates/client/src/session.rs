@@ -141,6 +141,7 @@ pub struct Session {
     halves: u8,
     harms: Vec<Harm>,
     crashes: Vec<Crash>,
+    bolts: Vec<superbrick_common::fauna::Bolt>,
     /// Where the server's put us, till it's taken.
     put: Option<DVec3>,
     /// Bags lying about where somebody died.
@@ -236,6 +237,7 @@ impl Session {
             halves: health::MOST,
             harms: Vec::new(),
             crashes: Vec::new(),
+            bolts: Vec::new(),
             put: None,
             dropped: Vec::new(),
             riding: None,
@@ -544,6 +546,13 @@ impl Session {
             }
             ServerMsg::Riding(ride) => self.riding = ride,
             ServerMsg::Crash(c) => self.crashes.push(c),
+            // (Nobody's drawing: those are long gone.)
+            ServerMsg::Bolt(b) => {
+                if self.bolts.len() > 1 << 8 {
+                    self.bolts.clear();
+                }
+                self.bolts.push(b);
+            }
             ServerMsg::Shove(v) => self.shove = Some(glam::Vec3::from_array(v).as_dvec3()),
             ServerMsg::Animals(news) => {
                 let (moves, sense) = self.animals_known.read(&news);
@@ -667,6 +676,11 @@ impl Session {
     /// How many half hearts we have left.
     pub fn halves(&self) -> u8 {
         self.halves
+    }
+
+    /// What foes have thrown since last asked.
+    pub fn take_bolts(&mut self) -> Vec<superbrick_common::fauna::Bolt> {
+        std::mem::take(&mut self.bolts)
     }
 
     pub fn take_crashes(&mut self) -> Vec<Crash> {

@@ -28,6 +28,7 @@ mod coming;
 mod crowd;
 mod doings;
 mod ducks;
+pub mod foes;
 mod gulls;
 mod kinds;
 mod manners;
@@ -161,6 +162,10 @@ pub struct Watcher {
     pub wet: bool,
     /// On their own feet, neither flying nor riding.
     pub afoot: bool,
+    /// Foes go for them: they're alive, and can be hurt.
+    pub prey: bool,
+    /// When they last built something (a tick).
+    pub built_at: Option<u64>,
     /// When an animal last hit them (a tick).
     hit_at: u64,
     /// When they came (a tick).
@@ -278,6 +283,8 @@ pub struct Animal {
     /// When it was last fed, if it has been.
     fed: Option<u64>,
     pub pet: Option<Pet>,
+    /// What a foe has besides (`foes/`).
+    fight: Option<Box<foes::Fight>>,
     /// Which change (`Fauna::changes`) the last in what players know of it
     /// (`Info`) was.
     rev: u32,
@@ -338,6 +345,8 @@ pub struct Group {
     stared: u64,
     /// Someone's feeding them there, until then.
     treat: Option<(DVec3, u64)>,
+    /// Whom foes are after.
+    after: Option<foes::Quarry>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -384,6 +393,7 @@ pub struct Fauna {
     caught: Vec<u16>,
     /// Blows not told of yet: whose client, and how they're pushed.
     shoves: Vec<(u32, DVec3)>,
+    pub foes: foes::Foes,
 }
 
 impl Fauna {
@@ -425,6 +435,7 @@ impl Fauna {
             caught: Vec::new(),
             peeks: Crowd::default(),
             shoves: Vec::new(),
+            foes: Default::default(),
         }
     }
 
@@ -445,6 +456,7 @@ impl Fauna {
                 w.still = if w.speed < 25.0 { w.still + dt } else { 0.0 };
                 (w.feet, w.yaw) = (seen.feet, seen.yaw);
                 (w.player, w.afoot, w.posture) = (seen.player, seen.afoot, seen.posture);
+                (w.prey, w.built_at) = (seen.prey, seen.built_at);
             }
             None => self.watchers.push(Watcher {
                 since: tick,
@@ -465,6 +477,8 @@ impl Fauna {
             still: 0.0,
             wet: false,
             afoot: true,
+            prey: false,
+            built_at: None,
             hit_at: 0,
             since: 0,
         }
@@ -493,6 +507,7 @@ impl Fauna {
             self.peeks.look(&self.animals);
         }
         self.think(now);
+        self.foes_tick(now);
         if let Some((who, way)) = self.finder.step(&self.map)
             && let Some(&i) = self.slots.get(&who)
         {
@@ -523,7 +538,12 @@ impl Fauna {
         let centres: Vec<Slab> = (self.watchers.iter())
             .filter(|w| w.speed < PASSING)
             .map(|w| tile_of(w.feet))
-            .filter(|s| matches!(s.0, Layer::Ground | Layer::Sky))
+            // (Nothing lives in hell but foes.)
+            .filter(|s| match s.0 {
+                Layer::Ground | Layer::Sky => true,
+                Layer::Hell => self.foes.on,
+                _ => false,
+            })
             .collect();
         let far = |s: &Slab| {
             let away = |c: &Slab| {
@@ -614,11 +634,17 @@ fn surface(species: Species, s: &Spot) -> f64 {
         Species::Fish => s.ground + 0.5 * s.depth(),
         Species::Duck | Species::Gull => s.footing(true),
         Species::Bee | Species::Butterfly => s.ground + 20.0,
+        Species::Cinder | Species::Witch => s.footing(true) + 60.0,
         _ => s.ground,
     }
 }
 
 impl Animal {
+    /// An animal nobody has.
+    fn is_wild(&self) -> bool {
+        self.pet.is_none() && self.fight.is_none()
+    }
+
     fn fed_within(&self, now: Now, ticks: u64) -> bool {
         self.fed.is_some_and(|t| now.tick < t + ticks)
     }

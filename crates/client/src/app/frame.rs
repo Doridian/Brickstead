@@ -442,6 +442,7 @@ impl App {
         for (at, dir) in self.animals.take_puffs() {
             self.particles.puff(at, dir);
         }
+        self.show_thrown(dt);
         self.aimed_animal = self.look_at_animal();
         // What the player sees of themselves, and what of them only casts a
         // shadow.
@@ -460,6 +461,7 @@ impl App {
         let bags: Vec<_> = (self.bags_lying())
             .map(|at| crate::tools::show::left_lying(tool_parts, at, going))
             .collect();
+        let bolts: Vec<_> = self.animals.thrown.placed().collect();
         let Some(renderer) = &mut self.renderer else {
             return;
         };
@@ -476,6 +478,7 @@ impl App {
                 .chain(own_hands)
                 .chain(bags)
                 .chain(self.animals.placed(&view, renderer.aspect()))
+                .chain(bolts)
                 .chain(self.flocks.placed()),
             own_shade,
             |p| air.as_ref().map_or(DAYLIGHT, |a| a.packed(p)),
@@ -500,6 +503,25 @@ impl App {
             far(a).total_cmp(&far(b))
         });
         renderer.set_walkers(treads);
+    }
+
+    /// What foes have thrown, and the bits that fly.
+    fn show_thrown(&mut self, dt: f64) {
+        for bolt in self.session.take_bolts() {
+            self.animals.thrown.add(bolt);
+        }
+        let me = self.camera.pos - DVec3::Y * 20.0;
+        let shown = (self.animals.thrown).step(dt, me, self.session.terrain());
+        for (at, colour) in shown.trails {
+            self.particles.chip(at, colour);
+        }
+        for (sound, at) in shown.heard {
+            self.audio.play_at(sound, at);
+        }
+        for (at, colour) in shown.bursts.into_iter().chain(self.animals.take_bits()) {
+            let round = DVec3::splat(12.0);
+            self.particles.burst(at - round, at + round, colour);
+        }
     }
 
     fn hear_chat(&mut self) {

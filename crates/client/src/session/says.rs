@@ -34,6 +34,10 @@ impl Session {
         self.send(ClientMsg::Hit(player));
     }
 
+    pub fn hit_foe(&self, foe: u16) {
+        self.send(ClientMsg::HitFoe(foe));
+    }
+
     /// Hold out food to an animal, or have a word with it if it's ours.
     pub fn greet(&self, animal: u16) {
         self.send(ClientMsg::Greet { animal });

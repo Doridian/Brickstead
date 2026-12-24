@@ -21,6 +21,7 @@ impl Animal {
         let dt = ticks as f64 / TICK_HZ as f64;
         match self.mode {
             Mode::Foot | Mode::Under => self.walk(map, ticks, tick),
+            Mode::Air if self.fight.is_some() => self.hover(map, dt),
             Mode::Air => self.fly(map, dt),
             Mode::Trunk => self.climb(dt),
         }

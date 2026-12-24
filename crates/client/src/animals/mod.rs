@@ -25,6 +25,7 @@ mod holding;
 mod kinds;
 mod models;
 mod posing;
+mod thrown;
 
 use holding::Held;
 use kinds::Kind;
@@ -36,6 +37,20 @@ const SHADOW: f64 = 60.0;
 /// From so many times as far off as they're high they're drawn in one
 /// piece: they're five to ten points high there, and their legs one or two.
 const STIFF: f64 = 90.0;
+
+/// One said to be further (units) from where it's shown than this is put
+/// there.
+const SNAPS: f64 = 400.0;
+
+/// What flies off a foe of that kind.
+fn bits_of(species: Species) -> u16 {
+    match species {
+        Species::RustHound => superbrick_common::colour::REDDISH_BROWN.0,
+        Species::Cinder => superbrick_common::colour::MAGMA.0,
+        Species::Witch => superbrick_common::colour::CRYSTAL_PINK.0,
+        _ => superbrick_common::colour::ASH.0,
+    }
+}
 
 /// Seconds an animal takes to be there when it comes into sight.
 const GROW: f64 = 0.5;
@@ -136,6 +151,11 @@ pub struct Animals {
     chorus: f64,
     /// Sounds they've made, and where.
     heard: Vec<(Sound, DVec3)>,
+    /// What foes have thrown.
+    pub thrown: thrown::Thrown,
+    /// Where bits are to fly, and of what colour: one's come to bits, or is
+    /// gone from there and elsewhere.
+    bits: Vec<(DVec3, u16)>,
     /// What skunks have let off: from where, and which way.
     puffs: Vec<(DVec3, DVec3)>,
     rng: u64,
@@ -188,6 +208,10 @@ impl Animals {
                 }
             }
         }
+        for (k, m) in models::bolts().into_iter().enumerate() {
+            all.thrown.meshes[k] = first + meshes.len();
+            meshes.push(m.0);
+        }
         (all, meshes)
     }
 
@@ -224,7 +248,7 @@ impl Animals {
                 let fly = act == 12
                     || !matches!(
                         self.rigs[self.first[&species]].gait,
-                        Gait::Beast | Gait::Bird | Gait::Crab
+                        Gait::Beast | Gait::Bird | Gait::Crab | Gait::Hover
                     );
                 let to = at + p + DVec3::Y * if fly { 16.0 } else { 0.0 };
                 p.x += wide;
@@ -237,6 +261,7 @@ impl Animals {
 
     pub fn clear(&mut self) {
         self.all.clear();
+        self.thrown.clear();
     }
 
     pub fn is_empty(&self) -> bool {
@@ -267,6 +292,19 @@ impl Animals {
                             self.heard.push((Sound::GullDive, a.at));
                         }
                         (a.act, a.acting) = (to.act, 0.0);
+                        if a.act == Act::Crumble {
+                            let mid = 0.5 * a.info.species.traits().tall;
+                            self.bits
+                                .push((a.at + DVec3::Y * mid, bits_of(a.info.species)));
+                        }
+                    }
+                    // (Here, and then there.)
+                    if a.info.species == Species::Witch && to_now.0.distance(a.at) > SNAPS {
+                        let up = DVec3::Y * 24.0;
+                        let colour = bits_of(a.info.species);
+                        self.bits
+                            .extend([a.at + up, to_now.0 + up].map(|p| (p, colour)));
+                        self.heard.push((Sound::Chime, a.at));
                     }
                     a.afloat = to.afloat;
                     a.heads_for(to_now, eye, crowd);
@@ -318,6 +356,11 @@ impl Animals {
         std::mem::take(&mut self.heard)
     }
 
+    /// Where bits fly, and of what colour.
+    pub fn take_bits(&mut self) -> Vec<(DVec3, u16)> {
+        std::mem::take(&mut self.bits)
+    }
+
     pub fn take_puffs(&mut self) -> Vec<(DVec3, DVec3)> {
         std::mem::take(&mut self.puffs)
     }
@@ -354,9 +397,26 @@ impl Animals {
 
     /// The nearest one looked at from `eye` along `dir`, within reach.
     pub fn aimed(&self, eye: DVec3, dir: DVec3, within: f64) -> Option<u16> {
+        let tame = |i: &Info| i.species.eats() || i.bond == Bond::Yours;
+        self.nearest(eye, dir, within, tame)
+    }
+
+    /// The nearest foe there, still to be beaten.
+    pub fn foe(&self, eye: DVec3, dir: DVec3, within: f64) -> Option<u16> {
+        self.nearest(eye, dir, within, |i| i.species.hostile())
+            .filter(|id| self.all[id].act != Act::Crumble)
+    }
+
+    fn nearest(
+        &self,
+        eye: DVec3,
+        dir: DVec3,
+        within: f64,
+        which: impl Fn(&Info) -> bool,
+    ) -> Option<u16> {
         self.all
             .values()
-            .filter(|a| a.info.species.eats() || a.info.bond == Bond::Yours)
+            .filter(|a| which(&a.info))
             .filter_map(|a| {
                 let t = a.info.species.traits();
                 let small = if a.info.young { 0.6 } else { 1.0 };
@@ -445,7 +505,7 @@ impl Animal {
         self.from = (self.at - DVec3::Y * self.lift, self.yaw, self.lean);
         self.to = (to.0, self.yaw + wrapped(to.1 - self.yaw), to.2);
         self.since = 0.0;
-        if to.0.distance(self.from.0) > 400.0 {
+        if to.0.distance(self.from.0) > SNAPS {
             self.from = self.to;
         }
     }
@@ -459,11 +519,11 @@ impl Animal {
     fn sound(&self, odds: f64) -> Option<Sound> {
         let (species, ways) = (self.info.species, self.info.species.ways());
         if self.acting == 0.0 {
-            if self.act == Act::Strike {
-                return Some(Sound::PawHit);
-            }
             if let Some(cry) = ways.cries.iter().find(|c| c.0 == self.act) {
                 return Some(cry.1);
+            }
+            if self.act == Act::Strike {
+                return Some(Sound::PawHit);
             }
         }
         let (every, sound) = match species {
@@ -523,6 +583,8 @@ impl Animal {
         let to = self.hold(rig);
         let quick = match self.act {
             Act::Pounce | Act::Fly | Act::Roll | Act::Strike | Act::Stamp => 14.0,
+            Act::Flinch => 20.0,
+            Act::Smash if self.acting > superbrick_common::fauna::SMASH => 24.0,
             _ => 6.5,
         };
         self.held.ease(to, ease(quick));

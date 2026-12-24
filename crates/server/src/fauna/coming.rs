@@ -17,7 +17,7 @@ use super::*;
 
 impl Fauna {
     fn wild_count(&self) -> usize {
-        self.animals.iter().filter(|a| a.pet.is_none()).count()
+        self.animals.iter().filter(|a| a.is_wild()).count()
     }
 
     /// How many wild ones there are round whichever player's nearest `p`.
@@ -26,7 +26,7 @@ impl Fauna {
         let Some(w) = self.watchers.iter().min_by_key(far) else {
             return 0;
         };
-        let near = |a: &&Animal| a.pet.is_none() && a.at.distance_squared(w.feet) < GONE * GONE;
+        let near = |a: &&Animal| a.is_wild() && a.at.distance_squared(w.feet) < GONE * GONE;
         self.animals.iter().filter(near).count()
     }
 
@@ -94,8 +94,11 @@ impl Fauna {
         let seed = now.seed;
         let b = biome::biome(seed, p.x, p.z);
         let night = now.night();
-        if tile_of(p).0 == Layer::Sky {
-            return Some((Butterfly, 1));
+        match tile_of(p).0 {
+            Layer::Sky => return Some((Butterfly, 1)),
+            // (No animals: see `foes/`.)
+            Layer::Hell => return None,
+            _ => {}
         }
         if let Some(level) = s.water {
             let sea = level == SEA_LEVEL as f64;
@@ -345,10 +348,18 @@ impl Fauna {
             Gull => (vec![variant; two(rng, 3, 6)], two(rng, 0, 2)),
             Bee | Hive => (vec![0; two(rng, 4, 6)], 0),
             Butterfly => (vec![variant; two(rng, 2, 4)], 0),
+            RustHound => (vec![variant; two(rng, 3, 4)], 0),
+            Cinder => (vec![variant; two(rng, 1, 3)], 0),
+            Wrecker | Witch => (vec![variant], 0),
         };
         let hive = matches!(species, Bee | Hive);
         let many = old.len() + young + hive as usize;
-        if !self.room(p, many) {
+        let room = if species.hostile() {
+            self.room_for_foes(p, many)
+        } else {
+            self.room(p, many)
+        };
+        if !room {
             return None;
         }
         // Those that need a tree or flowers want them near.
@@ -453,6 +464,7 @@ impl Fauna {
                 calm_until: 0,
                 stared: 0,
                 treat: None,
+                after: None,
             }),
         );
         self.next_group
@@ -502,6 +514,7 @@ impl Fauna {
             mode: match species {
                 Species::Fish => Mode::Under,
                 Species::Bee | Species::Hive | Species::Butterfly => Mode::Air,
+                Species::Cinder | Species::Witch => Mode::Air,
                 _ => Mode::Foot,
             },
             aim: None,
@@ -531,6 +544,7 @@ impl Fauna {
             spent: 0,
             fed: None,
             pet: None,
+            fight: (species.hostile()).then(|| Box::new(foes::Fight::new(species))),
             rev: 0,
             far: false,
             rough: false,

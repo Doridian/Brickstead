@@ -197,6 +197,12 @@ fn they_are_no_larger_than_the_server_thinks() {
                 // (They never do.)
                 continue;
             }
+            // (Nor do foes do any of what's done at ease. Winding up, they're
+            // off the ground or on the spot.)
+            let stalks = act == Stalk && species == Species::RustHound;
+            if species.hostile() && !stalks && !matches!(act, Idle | Alert) {
+                continue;
+            }
             // How far ahead, behind and to either side, and how low.
             let (mut nose, mut rump, mut tail, mut wide) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
             let mut low = f64::MAX;
@@ -414,4 +420,30 @@ fn what_animals_cost_a_frame() {
             place * ms
         );
     }
+}
+
+/// Going from one place to another as a witch does, there are bits at both
+/// ends; and one that's beaten comes apart, once.
+#[test]
+fn a_witch_is_gone_in_bits_and_one_beaten_comes_apart() {
+    let (mut all, _) = Animals::new(0);
+    let witch = info(Species::Witch, 0, false);
+    told(&mut all, &witch, DVec3::ZERO, Act::Idle, true);
+    all.step(0.1, DVec3::ZERO, None);
+    let there = DVec3::X * 600.0;
+    told(&mut all, &witch, there, Act::Idle, false);
+    assert_eq!(all.take_bits().len(), 2);
+    all.step(0.01, DVec3::ZERO, None);
+    assert!(all.all[&1].at.distance(there) < 1.0);
+    for _ in 0..3 {
+        told(&mut all, &witch, there, Act::Crumble, false);
+        all.step(0.1, DVec3::ZERO, None);
+    }
+    assert_eq!(all.take_bits().len(), 1);
+    // Nobody hits what's been beaten.
+    let eye = there + DVec3::new(-80.0, 22.0, 0.0);
+    assert_eq!(all.foe(eye, DVec3::X, 170.0), None);
+    told(&mut all, &witch, there, Act::Idle, false);
+    assert_eq!(all.foe(eye, DVec3::X, 170.0), Some(1));
+    assert_eq!(all.aimed(eye, DVec3::X, 170.0), None, "nor feeds it");
 }

@@ -14,8 +14,11 @@ use crate::avatar::Model;
 mod beasts;
 mod birds;
 mod cats;
+mod foes;
 mod others;
 mod small;
+
+pub use foes::bolts;
 
 /// Which part it is, for how it moves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,6 +41,8 @@ pub enum Gait {
     Fish,
     Crab,
     Bug,
+    /// In the air, hanging there.
+    Hover,
     /// Not at all.
     Still,
 }
@@ -326,5 +331,9 @@ pub fn shape(species: Species, look: u8) -> Shape {
         Species::Bee => others::bee(),
         Species::Hive => others::hive(),
         Species::Butterfly => others::butterfly(look),
+        Species::RustHound => foes::rust_hound(),
+        Species::Cinder => foes::cinder(),
+        Species::Wrecker => foes::wrecker(),
+        Species::Witch => foes::witch(look),
     }
 }

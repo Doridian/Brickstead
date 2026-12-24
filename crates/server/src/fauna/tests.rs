@@ -11,7 +11,7 @@ mod bodies;
 mod measures;
 mod people;
 
-const NOON: f64 = 0.5;
+pub(super) const NOON: f64 = 0.5;
 
 /// Animals on made land, where only those put there are, and one player,
 /// at `feet`.
@@ -25,7 +25,7 @@ struct Scene {
     blows: Vec<(u64, DVec3)>,
 }
 
-const ME: PlayerId = [7; 16];
+pub(super) const ME: PlayerId = [7; 16];
 
 impl Scene {
     fn new(map: Map, feet: DVec3) -> Self {

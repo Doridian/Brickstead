@@ -3,6 +3,8 @@
 use std::f64::consts::{PI, TAU};
 
 use super::kinds::Ways;
+use superbrick_common::fauna::SMASH;
+
 use super::*;
 use crate::sound::BARK_EVERY;
 
@@ -22,7 +24,7 @@ impl Gaited for Act {
         matches!(
             self,
             Pounce | Warn | Climb | Stalk | Roll | Bow | Shake | Strike | Stamp | Spray | Curl
-        )
+        ) || matches!(self, Cast | Smash | Flinch | Crumble)
     }
 }
 
@@ -101,6 +103,16 @@ impl Animal {
                     _ => 0.15,
                 },
                 sink: if self.act == Act::Hide { 9.0 } else { 0.0 },
+                ..stand
+            },
+            // (How far out what goes round it is, or how high its wand.)
+            Gait::Hover => Held {
+                open: match self.act {
+                    Act::Cast => 1.0,
+                    Act::Huddle => -0.45,
+                    _ => 0.0,
+                },
+                sink: if self.act == Act::Huddle { 6.0 } else { 0.0 },
                 ..stand
             },
             _ => stand,
@@ -253,6 +265,11 @@ struct Beast<'a> {
 impl Beast<'_> {
     fn held(&self) -> Held {
         let a = self.a;
+        if a.info.species.hostile()
+            && let Some(held) = self.fighting()
+        {
+            return held;
+        }
         if a.stride > 0.5 && !a.act.has_its_own_gait() {
             return self.running();
         }
@@ -261,6 +278,64 @@ impl Beast<'_> {
             .or_else(|| self.playing())
             .or_else(|| self.roused())
             .unwrap_or(self.stand)
+    }
+
+    /// How a foe shows what's coming, and takes what comes.
+    fn fighting(&self) -> Option<Held> {
+        let Self { stand, .. } = *self;
+        let a = self.a;
+        let hulk = a.info.species == Species::Wrecker;
+        Some(match a.act {
+            // Down on its forelegs, shaking, before it leaps.
+            Act::Warn if !hulk => Held {
+                hips: 0.8,
+                pitch: -0.3,
+                front: 0.95,
+                back: 0.5,
+                head: 0.45 + 0.06 * a.slow(0.11),
+                turn: 0.0,
+                tail: 1.0,
+                ..stand
+            },
+            Act::Smash => {
+                // Both arms up over its head; and down.
+                let up = (a.acting / (0.75 * SMASH)).min(1.0);
+                if a.acting < SMASH {
+                    Held {
+                        pitch: 0.55 * up,
+                        front: 2.7 * up,
+                        head: 0.3 * up,
+                        turn: 0.0,
+                        ..stand
+                    }
+                } else {
+                    Held {
+                        hips: 0.85,
+                        pitch: -0.35,
+                        front: 0.75,
+                        head: -0.4,
+                        turn: 0.0,
+                        ..stand
+                    }
+                }
+            }
+            Act::Flinch => Held {
+                pitch: 0.35,
+                head: 0.5,
+                turn: 0.5,
+                front: 0.6,
+                back: -0.3,
+                ..stand
+            },
+            Act::Crumble => Held {
+                hips: 0.4,
+                front: 1.2,
+                back: -1.2,
+                head: -0.6,
+                ..stand
+            },
+            _ => return None,
+        })
     }
 
     /// Between its front and its back legs.

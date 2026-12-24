@@ -2,9 +2,11 @@
 //! are told of them (`telling.rs`). What they do is the server's business
 //! (`fauna` there), how they look the client's (`animals/`).
 
+mod bolts;
 mod kinds;
 mod telling;
 
+pub use bolts::{Bolt, BoltKind};
 pub use kinds::Kind;
 pub use telling::{Info, Known, News, Place, SEEN, crowd, told_every};
 
@@ -40,6 +42,16 @@ pub enum Species {
     /// Where bees live: it hangs on a tree, and doesn't move.
     Hive,
     Butterfly,
+    // Those that mean harm, where the rules have them (docs/survival.md §8).
+    /// Bent rebar and rust, on four legs, in packs: hell's burnt cities.
+    RustHound,
+    /// Charred bits round something that burns, in the air. It throws
+    /// embers.
+    Cinder,
+    /// Girders and lumps of wall, and very strong.
+    Wrecker,
+    /// On a broom over the sky islands: witches, and wizards.
+    Witch,
 }
 
 /// How a kind of animal is built and how it gets about.
@@ -99,7 +111,7 @@ impl Body {
 }
 
 impl Species {
-    pub const ALL: [Species; 27] = [
+    pub const ALL: [Species; 31] = [
         Self::Bear,
         Self::Wolf,
         Self::Coyote,
@@ -127,6 +139,10 @@ impl Species {
         Self::Bee,
         Self::Hive,
         Self::Butterfly,
+        Self::RustHound,
+        Self::Cinder,
+        Self::Wrecker,
+        Self::Witch,
     ];
 
     /// What its variants are called, in order.
@@ -231,6 +247,11 @@ impl Species {
         self.kind().nocturnal
     }
 
+    /// Whether it means harm, where the rules let it: a foe, no animal.
+    pub fn hostile(self) -> bool {
+        self.kind().hostile
+    }
+
     /// The big cats: rare, and nobody's pets.
     pub fn big_cat(self) -> bool {
         self.kind().big_cat
@@ -296,10 +317,21 @@ pub enum Act {
     Spray,
     /// Rolled up in a ball.
     Curl,
+    /// Winding up to throw something: time to get out of its way.
+    Cast,
+    /// Both arms up, for as long as [`SMASH`] says, and down.
+    Smash,
+    /// Struck, and out of step for a moment.
+    Flinch,
+    /// Beaten: it falls to bits.
+    Crumble,
 }
 
+/// How long (seconds) a wrecker has its arms up before they come down.
+pub const SMASH: f64 = 1.1;
+
 impl Act {
-    pub const ALL: [Act; 29] = [
+    pub const ALL: [Act; 33] = [
         Self::Idle,
         Self::Alert,
         Self::Forage,
@@ -329,6 +361,10 @@ impl Act {
         Self::Stamp,
         Self::Spray,
         Self::Curl,
+        Self::Cast,
+        Self::Smash,
+        Self::Flinch,
+        Self::Crumble,
     ];
 }
 

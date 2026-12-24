@@ -21,6 +21,8 @@ pub enum Mind {
     Squirrel,
     Bee,
     Butterfly,
+    /// Those that mean harm (`foes/`).
+    Foe,
     /// Nothing: it only hangs there.
     None,
 }
@@ -85,6 +87,11 @@ const BIG_CAT: Ways = Ways {
     notices: 1500.0,
     sprint: ((3.0, 5.0), (7.0, 12.0)),
     looks: true,
+    ..BEAST
+};
+const FOE: Ways = Ways {
+    mind: Mind::Foe,
+    lots: 2,
     ..BEAST
 };
 const BIRD: Ways = Ways {
@@ -271,6 +278,7 @@ impl Kind for Species {
                 mind: Mind::None,
                 ..BEAST
             },
+            Self::RustHound | Self::Cinder | Self::Wrecker | Self::Witch => &FOE,
             Self::Butterfly => &Ways {
                 mind: Mind::Butterfly,
                 lots: 2,

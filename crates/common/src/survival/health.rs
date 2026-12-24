@@ -1,5 +1,7 @@
 //! How well a player is, in half hearts, and what hurts how much.
 
+use crate::fauna::Species;
+
 /// All one has: ten hearts.
 pub const MOST: u8 = 20;
 /// Seconds without harm until it mends, and per half heart then.
@@ -23,12 +25,15 @@ pub enum Harm {
     Animal,
     Storm,
     Player,
+    /// One of those that mean it (`Species::hostile`).
+    Foe(Species),
 }
 
 impl Harm {
     /// What's told everyone of somebody who died of it.
     pub fn told(self, name: &str) -> String {
         let how = match self {
+            Harm::Foe(by) => return format!("{name} {} a {}", got(by), by.called(0, false)),
             Harm::Fall => "fell too far",
             Harm::Drowning => "ran out of air",
             Harm::Heat => "got too hot",
@@ -38,6 +43,16 @@ impl Harm {
             Harm::Player => "lost a fight",
         };
         format!("{name} {how}")
+    }
+}
+
+/// What a foe does to people, in a word or two.
+pub fn got(by: Species) -> &'static str {
+    match by {
+        Species::Cinder => "was burnt by",
+        Species::Wrecker => "was flattened by",
+        Species::Witch => "was spirited away by",
+        _ => "was torn up by",
     }
 }
 

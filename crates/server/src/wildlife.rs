@@ -42,6 +42,8 @@ impl Server {
                     let walks = self.kept.get(&player).is_none_or(|k| k.walking);
                     w.afoot = (walks || self.survives(i)) && !self.constructs.iter().any(rides);
                     w.posture = c.posture;
+                    w.prey = self.is_prey(i);
+                    w.built_at = c.at_work.built_at;
                     self.fauna.see(w, dt, self.ticks);
                 }
             }
@@ -61,7 +63,9 @@ impl Server {
             }
         }
         let now = self.fauna_now();
+        self.brief_foes();
         self.fauna.tick(now);
+        self.see_to_foes();
         for (client, push) in self.fauna.take_shoves() {
             if let Some(i) = self.clients.iter().position(|c| c.id == client) {
                 self.clients[i].send(ServerMsg::Shove(push.as_vec3().to_array()));

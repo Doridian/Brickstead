@@ -39,6 +39,10 @@ impl App {
         if self.builder.empty() && button != MouseButton::Middle && !mines {
             return;
         }
+        if mines && self.hit_foe() {
+            self.spent_press();
+            return;
+        }
         // Nor does a tool build or break.
         if self.fly.gear.held().is_some() && button != MouseButton::Middle {
             return;

@@ -73,6 +73,7 @@ fn what_animals_cost() {
             let p = DVec3::new(*x, 0.0, *z) + rng.way() * rng.range(500.0, 3000.0);
             let species = Species::ALL[k / spots.len() % Species::ALL.len()];
             if let Some(s) = server.fauna.map.at(p)
+                && !species.hostile()
                 && medium(species).holds(&s)
             {
                 (server.fauna).settle(now, species, 0, p.with_y(s.ground));
@@ -287,6 +288,103 @@ fn what_a_zoo_costs() {
             "{had:7} | {mean:10.2} | {own:12.2} | {:.2} | {:.0}",
             took[took.len() * 99 / 100],
             bytes as f64 / 1000.0 / 20.0 / 4.0
+        );
+    }
+}
+
+/// What a tick costs with as many foes as there may be, all after somebody,
+/// and 40 players in hell with everything to be broken: `cargo test
+/// --release -p superbrick-server --lib -- --ignored --nocapture
+/// what_foes_cost`
+#[test]
+#[ignore = "a measurement"]
+fn what_foes_cost() {
+    use std::time::{Duration, Instant};
+    use superbrick_common::rules::{Crashes, Mode, Rules};
+    use superbrick_worldgen::realms;
+
+    let seed = 55;
+    // On open land, ten to a place.
+    let mut spots = Vec::new();
+    let mut rng = Rng::new(9);
+    while spots.len() < 4 {
+        let (x, z) = (rng.range(-3e4, 3e4), rng.range(-3e4, 3e4));
+        let rock = realms::hell_ground(seed, x as i64, z as i64);
+        if !rock.sea() && rock.roof - rock.land > 400 && realms::ruin_at(seed, x, z) {
+            spots.push(DVec3::new(x, rock.land as f64 + 55.0, z));
+        }
+    }
+    for on in [false, true] {
+        let mut server = crate::Server::new(seed, None);
+        server.work_ahead();
+        server.fauna.on = true;
+        server.set_rules(Rules {
+            hostiles: on,
+            ravages: Crashes::Everything,
+            ..Rules::new(Mode::Survival)
+        });
+        let mut ends = Vec::new();
+        for k in 0..40 {
+            let end = server.connect();
+            let player = [k as u8 + 1; 16];
+            let gen_version = GEN_VERSION;
+            end.send(ClientMsg::Hello {
+                gen_version,
+                player,
+            })
+            .unwrap();
+            let apart = way::ahead(k as f64) * 12.0 * (k / 4) as f64;
+            end.send(ClientMsg::Position(spots[k % 4] + apart)).unwrap();
+            ends.push(end);
+        }
+        let mut run = |server: &mut crate::Server, secs: usize, foes: bool| {
+            let mut took = Vec::new();
+            for t in 0..30 * secs {
+                if foes && t % 30 == 0 {
+                    let now = server.fauna_now();
+                    for k in 0..60 {
+                        let p = spots[k % 4] + rng.way() * rng.range(300.0, 1500.0);
+                        let species = Species::ALL[27 + (k + t / 30) % 4];
+                        if let Some(s) = server.fauna.map.at(p) {
+                            (server.fauna).settle(now, species, 0, p.with_y(s.ground));
+                        }
+                    }
+                    // (Nobody dies of it: there'd be nobody left to go for.)
+                    for i in 0..server.clients.len() {
+                        if let Some(l) = server.life(i) {
+                            l.health = Default::default();
+                        }
+                    }
+                }
+                let from = Instant::now();
+                server.tick();
+                took.push(from.elapsed());
+                for e in &ends {
+                    while let Ok(Some(_)) = e.try_recv() {}
+                }
+                std::thread::sleep(Duration::from_millis(3));
+            }
+            took.sort();
+            took
+        };
+        run(&mut server, 90, false);
+        let took = run(&mut server, 60, on);
+        let ms = |k: usize| took[took.len() * k / 1000].as_secs_f64() * 1000.0;
+        let all: Duration = took.iter().sum();
+        let t = Instant::now();
+        for _ in 0..3000 {
+            server.ticks += 1;
+            server.animals();
+        }
+        println!(
+            "foes {on}: {} of them, {} tiles; a tick {:.3} ms, middle {:.3}, 99% {:.3}, worst {:.3}; {:.4} ms a tick by themselves",
+            server.fauna.animals.len(),
+            server.fauna.map.tiles.len(),
+            all.as_secs_f64() * 1000.0 / took.len() as f64,
+            ms(500),
+            ms(990),
+            ms(999),
+            t.elapsed().as_secs_f64() / 3.0,
         );
     }
 }

@@ -1,0 +1,593 @@
+//! Those that mean harm (docs/survival.md §8): rust hounds, cinders and
+//! wreckers in hell, witches over the sky islands.
+//!
+//! They're animals as far as getting about, being told of and being gone
+//! when nobody's there go; what's theirs is a [`Fight`]: how much they can
+//! take, whom they're after, and the blow they're winding up. A blow is
+//! always in two steps: first it shows (`Act::Warn`, `Cast`, `Smash`), and
+//! a while later it comes down ([`Blow`]) where it was meant to, whoever's
+//! still there. What's thrown is aimed as it leaves, and slow. What comes of it in the world, harm and broken
+//! walls and what's got for beating one, is handed to the server as
+//! [`Deed`]s (`crate::foes`).
+//!
+//! A group shares what it sees and whom it's after (`plan_foes`); each then
+//! goes about it its own way (`ways.rs`). When and where they come is in
+//! `coming.rs`.
+//!
+//! **To add one**: a `Species` with `hostile` set, its `Nature` and its way
+//! here, where it comes in `coming.rs`, and its looks as any animal's.
+
+use std::collections::HashMap;
+
+use glam::DVec3;
+use superbrick_common::fauna::{Act, Bolt, BoltKind, Species};
+
+use super::mind::{act, face, go, halt};
+use super::way::{self, Look};
+use super::*;
+
+mod coming;
+mod flying;
+#[cfg(test)]
+mod tests;
+mod ways;
+
+pub use ways::BURNS;
+
+/// Most foes in the world, and round one player.
+const MOST: usize = 60;
+const ROUND: usize = 8;
+/// Most things in the air that they've thrown.
+const BOLTS: usize = 64;
+/// They forget whoever they haven't seen for so long (ticks), and whoever's
+/// got this far (units) from them, or them from where they live.
+const FORGETS: u64 = 8 * TICK_HZ as u64;
+const LOST: f64 = 3000.0;
+const STRAYS: f64 = 4500.0;
+/// Kept from somebody for this long (ticks) they leave it, for a while.
+const TIRES: u64 = 20 * TICK_HZ as u64;
+const LETS_BE: (f64, f64) = (15.0, 25.0);
+/// How long (ticks) one that's beaten takes to fall to bits, and one that's
+/// struck to be itself again.
+const CRUMBLES: u64 = 36;
+const FLINCHES: u64 = 9;
+/// A player's middle, over their feet (units).
+const MIDDLE: f64 = 30.0;
+
+/// How one of a kind is in a fight.
+#[derive(Clone, Copy, Debug)]
+pub struct Nature {
+    /// What it can take, in half hearts.
+    pub health: u8,
+    /// How far off (units) it sees somebody who stands.
+    pub sees: f64,
+    /// A blow stops it in what it's about.
+    pub flinches: bool,
+    /// It goes through walls, where it may.
+    pub breaks: bool,
+}
+
+pub fn nature(species: Species) -> Nature {
+    let it = Nature {
+        health: 8,
+        sees: 1500.0,
+        flinches: true,
+        breaks: false,
+    };
+    match species {
+        Species::Cinder => Nature {
+            health: 6,
+            sees: 1700.0,
+            ..it
+        },
+        Species::Wrecker => Nature {
+            health: 36,
+            sees: 1300.0,
+            flinches: false,
+            breaks: true,
+        },
+        Species::Witch => Nature {
+            health: 12,
+            sees: 1900.0,
+            ..it
+        },
+        _ => it,
+    }
+}
+
+/// What's about to come down.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Blow {
+    /// Off the ground, at whoever that was; then its teeth.
+    Leap,
+    Bite,
+    Throw(BoltKind),
+    /// On the ground before it, and with what's there, if it's to break.
+    Smash {
+        wall: Option<DVec3>,
+    },
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Strike {
+    blow: Blow,
+    /// When it comes down (a tick), and where.
+    lands: u64,
+    at: DVec3,
+}
+
+/// What a foe has besides what animals have.
+#[derive(Clone, Debug)]
+pub struct Fight {
+    pub health: u8,
+    strike: Option<Strike>,
+    /// It winds up again from then on.
+    ready: u64,
+    /// Out of step till then.
+    flinch: u64,
+    /// Beaten: it's gone then.
+    gone: Option<u64>,
+    /// How many it's thrown since it last had to get its breath, and till
+    /// when it does that.
+    thrown: u8,
+    spent: u64,
+    /// Walls don't give: it doesn't try before then.
+    futile: u64,
+    /// How it moves, in the air (units a second).
+    going: DVec3,
+}
+
+impl Fight {
+    pub fn new(species: Species) -> Self {
+        Self {
+            health: nature(species).health,
+            strike: None,
+            ready: 0,
+            flinch: 0,
+            gone: None,
+            thrown: 0,
+            spent: 0,
+            futile: 0,
+            going: DVec3::ZERO,
+        }
+    }
+}
+
+/// Whom a group's after.
+#[derive(Clone, Copy, Debug)]
+pub struct Quarry {
+    pub client: u32,
+    /// When one of them last saw them, and could last get at them.
+    seen: u64,
+    reached: u64,
+}
+
+/// Something thrown, on its way.
+#[derive(Clone, Copy, Debug)]
+struct Flying {
+    bolt: Bolt,
+    since: u64,
+    by: Species,
+}
+
+/// What foes have done, for the server to see to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Deed {
+    /// Client `client` is hit by a `by`: how many half hearts, and pushed
+    /// how (units a second).
+    Hurt {
+        client: u32,
+        by: Species,
+        halves: u8,
+        push: DVec3,
+    },
+    /// It'll break something there in a moment.
+    Aims {
+        at: DVec3,
+    },
+    /// Something heavy, or hot, has come down there; what's within its
+    /// strength (seconds of mining) breaks.
+    Lands {
+        at: DVec3,
+        strength: f32,
+    },
+    Throws(Bolt),
+    /// Client `client` has beaten one.
+    Beaten {
+        client: u32,
+        species: Species,
+    },
+}
+
+/// What's about them all.
+#[derive(Debug, Default)]
+pub struct Foes {
+    /// Whether they come, and whether they break things: the world's rules.
+    pub on: bool,
+    pub breaks: bool,
+    bolts: Vec<Flying>,
+    pub deeds: Vec<Deed>,
+    /// How many bricks they may break yet, for now (`crate::foes`).
+    pub spare: f32,
+    /// When some may next come near a client's player (a tick).
+    rest: HashMap<u32, u64>,
+}
+
+impl Fauna {
+    /// Whether foes come, and break things. Once they don't, those there
+    /// are go.
+    pub fn have_foes(&mut self, on: bool, breaks: bool) {
+        if self.foes.on && !on {
+            self.remove(|a| a.fight.is_some());
+            self.foes.bolts.clear();
+        }
+        (self.foes.on, self.foes.breaks) = (on, breaks);
+    }
+
+    /// Group `g` is after client `client`, as if it had just seen them.
+    #[cfg(test)]
+    pub(crate) fn set_on(&mut self, g: u16, client: u32, now: Now) {
+        let (seen, reached) = (now.tick, now.tick);
+        let g = self.groups.get_mut(&g).expect("it's there");
+        g.after = Some(Quarry {
+            client,
+            seen,
+            reached,
+        });
+    }
+
+    /// Their share of a tick, once all have thought.
+    pub(super) fn foes_tick(&mut self, now: Now) {
+        if self.foes.on && self.wild {
+            self.bring_foes(now);
+        }
+        self.bolts_fly(now);
+        for i in 0..self.animals.len() {
+            let due = |s: &Strike| s.lands <= now.tick;
+            let Some(f) = &mut self.animals[i].fight else {
+                continue;
+            };
+            if let Some(s) = f.strike.take_if(|s| due(s)) {
+                self.comes_down(i, s, now);
+            }
+        }
+        let over = |a: &Animal| {
+            let gone = a.fight.as_ref().and_then(|f| f.gone);
+            gone.is_some_and(|t| t <= now.tick)
+        };
+        if self.animals.iter().any(over) {
+            self.remove(over);
+        }
+    }
+
+    /// Client `client` hits foe `id` for `halves` half hearts. Whether they
+    /// could: how near they have to be is `reach` (units, from their eye).
+    pub fn strike_foe(&mut self, client: u32, id: u16, halves: u8, reach: f64, now: Now) -> bool {
+        let Some(&i) = self.slots.get(&id) else {
+            return false;
+        };
+        let Some(w) = self.watchers.iter().find(|w| w.client == client) else {
+            return false;
+        };
+        let eye = w.feet + DVec3::Y * w.posture.eye();
+        let a = &mut self.animals[i];
+        let t = a.species.traits();
+        // (From their eye to the nearest of it.)
+        let near = a.at.with_y(eye.y.clamp(a.at.y, a.at.y + t.tall));
+        let away = (a.at - w.feet).with_y(0.0).normalize_or(DVec3::X);
+        let Some(f) = &mut a.fight else {
+            return false;
+        };
+        if f.gone.is_some() || near.distance(eye) > reach + t.long {
+            return false;
+        }
+        f.health = f.health.saturating_sub(halves);
+        if f.health == 0 {
+            (f.strike, f.gone) = (None, Some(now.tick + CRUMBLES));
+            halt(a);
+            act(a, Act::Crumble, now, 2 * CRUMBLES);
+            let species = a.species;
+            self.foes.deeds.push(Deed::Beaten { client, species });
+            // (And then it's quiet for a while.)
+            let quiet = now.tick + self.rng.secs(45.0, 90.0);
+            let rest = self.foes.rest.entry(client).or_default();
+            *rest = (*rest).max(quiet);
+        } else if nature(a.species).flinches {
+            f.strike = None;
+            (f.flinch, f.ready) = (now.tick + FLINCHES, f.ready.max(now.tick + 2 * FLINCHES));
+            f.going += away * 160.0;
+            act(a, Act::Flinch, now, FLINCHES);
+            go(a, a.at + away * 45.0, t.run);
+        }
+        // The others know whom to go for.
+        let group = self.animals[i].group;
+        if let Some(g) = self.groups.get_mut(&group) {
+            g.calm_until = 0;
+            g.after = Some(Quarry {
+                client,
+                seen: now.tick,
+                reached: now.tick,
+            });
+        }
+        true
+    }
+
+    /// What group `g`, whose first is at `at`, is about: after somebody, or
+    /// up and down where it lives.
+    pub(super) fn plan_foes(&mut self, g: &mut Group, lead: usize, now: Now) {
+        let at = self.animals[lead].at;
+        let sees = nature(g.species).sees;
+        let near = |w: &&Watcher| w.prey && w.feet.distance(at) < LOST;
+        // Whom one of them sees, the nearest first.
+        let mut seen: Option<(f64, u32)> = None;
+        for w in self.watchers.iter().filter(near) {
+            // (Whoever they're after can't just crouch.)
+            let known = g.after.is_some_and(|q| q.client == w.client);
+            let far = if known {
+                1.3 * sees
+            } else {
+                sees * w.posture.noticed()
+            };
+            for p in self.peers(&g.members) {
+                let d = p.at.distance(w.feet);
+                // (One that goes through walls hears them behind one.)
+                let hears = self.foes.breaks && nature(p.species).breaks && known && d < 600.0;
+                if d < far
+                    && seen.is_none_or(|s| d < s.0)
+                    && (hears || self.in_sight(p.species, p.at, w))
+                {
+                    seen = Some((d, w.client));
+                }
+            }
+        }
+        let after = g.after.filter(|q| {
+            let there = self.watchers.iter().find(|w| w.client == q.client);
+            there.is_some_and(|w| near(&w))
+                && now.tick < q.seen + FORGETS
+                && now.tick < q.reached + TIRES
+                && at.distance(g.home) < STRAYS
+        });
+        if g.after.is_some() && after.is_none() {
+            // Lost them, or had enough.
+            g.after = None;
+            g.calm_until = now.tick + self.rng.secs(LETS_BE.0, LETS_BE.1);
+            g.until = 0;
+        }
+        g.after = match (after, seen) {
+            // (They keep to one, unless there's another much nearer.)
+            (Some(q), Some((_, client))) if client == q.client || now.tick > q.seen + 45 => {
+                let reached = if client == q.client {
+                    q.reached
+                } else {
+                    now.tick
+                };
+                Some(Quarry {
+                    client,
+                    seen: now.tick,
+                    reached,
+                })
+            }
+            (Some(q), _) => Some(q),
+            (None, Some((_, client))) if now.tick >= g.calm_until => {
+                // One looks up, and lets the others know.
+                let a = &mut self.animals[lead];
+                if a.mode == Mode::Foot {
+                    act(a, Act::Alert, now, 20);
+                }
+                Some(Quarry {
+                    client,
+                    seen: now.tick,
+                    reached: now.tick,
+                })
+            }
+            _ => None,
+        };
+        if g.after.is_some() || now.tick < g.until {
+            return;
+        }
+        let from = if at.distance(g.home) > 900.0 {
+            g.home
+        } else {
+            at
+        };
+        // As often as not that's towards whoever's about.
+        let nearest = (self.watchers.iter().filter(near))
+            .min_by_key(|w| w.feet.distance_squared(at) as i64)
+            .map(|w| (w.feet - at).with_y(0.0).normalize_or(DVec3::X));
+        let dir = nearest.filter(|_| self.rng.chance(0.5));
+        if let Some(p) = self.somewhere(g.species, from, dir, (150.0, 700.0), |_| true) {
+            g.goal = p;
+        }
+        g.mood = Mood::Travel;
+        g.until = now.tick + self.rng.secs(8.0, 16.0);
+    }
+
+    /// Whether nothing's between one of `species` at `at` and player `w`.
+    fn in_sight(&self, species: Species, at: DVec3, w: &Watcher) -> bool {
+        let from = at + DVec3::Y * 0.8 * species.traits().tall;
+        let to = w.feet + DVec3::Y * 0.8 * w.posture.eye();
+        let look = Look::new(&self.map, at.y);
+        let n = (from.distance(to) / 25.0).ceil().max(1.0);
+        (1..n as u32).all(|k| !in_the_way(&look, from.lerp(to, k as f64 / n), 0.0))
+    }
+
+    /// One of them thinks.
+    pub(super) fn foe(&mut self, i: usize, g: &mut Group, now: Now) {
+        let a = &mut self.animals[i];
+        let Some(f) = &a.fight else { return };
+        if f.gone.is_some() || f.strike.is_some() || now.tick < f.flinch {
+            return;
+        }
+        let w = g.after.and_then(|q| {
+            let w = self.watchers.iter().find(|w| w.client == q.client);
+            w.filter(|w| w.prey).cloned()
+        });
+        let Some(w) = w else {
+            self.wanders(i, g, now);
+            return;
+        };
+        self.animals[i].think_at = now.tick + 3;
+        match self.animals[i].species {
+            Species::RustHound => self.hound(i, g, &w, now),
+            Species::Cinder => self.cinder(i, g, &w, now),
+            Species::Wrecker => self.wrecker(i, g, &w, now),
+            _ => self.witch(i, g, &w, now),
+        }
+    }
+
+    /// `a` winds up a blow that comes down on `at` in `ticks`.
+    fn wind_up(&mut self, i: usize, blow: Blow, at: DVec3, ticks: u64, now: Now) {
+        let a = &mut self.animals[i];
+        face(a, at);
+        let what = match blow {
+            Blow::Leap | Blow::Bite => Act::Warn,
+            Blow::Throw(_) => Act::Cast,
+            Blow::Smash { .. } => Act::Smash,
+        };
+        act(a, what, now, ticks + 12);
+        if let Some(f) = &mut a.fight {
+            let lands = now.tick + ticks;
+            f.strike = Some(Strike { blow, lands, at });
+        }
+    }
+
+    /// Hurt whoever's within `reach` of `at`, and as high as that. Whether
+    /// anyone was.
+    fn hits(&mut self, by: Species, at: DVec3, reach: f64, halves: u8, hard: f64) -> bool {
+        let mut any = false;
+        for w in self.watchers.iter().filter(|w| w.prey) {
+            let mid = w.feet + DVec3::Y * MIDDLE;
+            let d = mid - at;
+            if d.with_y(0.0).length() > reach || d.y.abs() > MIDDLE + 0.6 * reach {
+                continue;
+            }
+            any = true;
+            let push = d.with_y(0.0).normalize_or_zero() * hard + DVec3::Y * 0.4 * hard;
+            self.foes.deeds.push(Deed::Hurt {
+                client: w.client,
+                by,
+                halves,
+                push,
+            });
+        }
+        any
+    }
+
+    /// What foe `i` wound up comes down.
+    fn comes_down(&mut self, i: usize, s: Strike, now: Now) {
+        let a = &mut self.animals[i];
+        let (at, species, group) = (a.at, a.species, a.group);
+        match s.blow {
+            Blow::Leap => {
+                // At where they are as it jumps, and not a step further.
+                let d = (s.at - at).with_y(0.0);
+                let far = (d.length() - 14.0).clamp(10.0, 170.0);
+                a.way.clear();
+                a.aim = Some(at + d.normalize_or(way::ahead(a.yaw)) * far);
+                a.pace = 420.0;
+                act(a, Act::Pounce, now, 17);
+                let bite = Strike {
+                    blow: Blow::Bite,
+                    lands: now.tick + 12,
+                    at: s.at,
+                };
+                if let Some(f) = &mut a.fight {
+                    f.strike = Some(bite);
+                }
+            }
+            Blow::Bite => {
+                let mouth = at + way::ahead(a.yaw) * 20.0 + DVec3::Y * 20.0;
+                act(a, Act::Strike, now, 12);
+                halt(a);
+                self.hits(species, mouth, 38.0, 3, 230.0);
+            }
+            Blow::Throw(kind) => {
+                act(a, Act::Strike, now, 12);
+                let from = at + DVec3::Y * 0.6 * species.traits().tall;
+                // (Where they are as it leaves its hand: it's on its way for
+                // long enough to be gone from there.)
+                let after = self.groups.get(&group).and_then(|g| g.after);
+                let whom = |w: &&Watcher| after.is_some_and(|q| q.client == w.client);
+                let to = self.watchers.iter().find(whom).map_or(s.at, |w| w.feet);
+                let to = match kind {
+                    BoltKind::Ember => to,
+                    BoltKind::Star => to + DVec3::Y * MIDDLE,
+                };
+                if self.foes.bolts.len() < BOLTS {
+                    let bolt = Bolt::new(kind, from, to);
+                    let since = now.tick;
+                    self.foes.bolts.push(Flying {
+                        bolt,
+                        since,
+                        by: species,
+                    });
+                    self.foes.deeds.push(Deed::Throws(bolt));
+                }
+            }
+            Blow::Smash { wall } => {
+                a.until = now.tick + 18;
+                let ground = s.at.with_y(at.y);
+                self.hits(species, ground + DVec3::Y * 20.0, 78.0, 6, 420.0);
+                self.foes.deeds.push(Deed::Lands {
+                    at: wall.unwrap_or(ground),
+                    strength: if wall.is_some() { ways::SMASHES } else { 0.0 },
+                });
+            }
+        }
+    }
+
+    /// It's no use: what foe near `at` meant to break is still there.
+    pub fn held(&mut self, at: DVec3, tick: u64) {
+        for a in &mut self.animals {
+            if a.species == Species::Wrecker
+                && a.at.distance(at) < 220.0
+                && let Some(f) = &mut a.fight
+            {
+                f.futile = tick + 12 * TICK_HZ as u64;
+            }
+        }
+    }
+
+    /// What they've thrown goes on, till it meets something.
+    fn bolts_fly(&mut self, now: Now) {
+        let mut bolts = std::mem::take(&mut self.foes.bolts);
+        bolts.retain(|b| {
+            let secs = (now.tick - b.since) as f64 / TICK_HZ as f64;
+            let at = b.bolt.at(secs);
+            let (kind, reach) = (b.bolt.kind, b.bolt.kind.reach());
+            let look = Look::new(&self.map, at.y);
+            // (Whatever it is it's thrown over, it's off the ground.)
+            let stopped = secs > 0.1 && in_the_way(&look, at, 0.0);
+            let near = |w: &Watcher| {
+                let (feet, tall) = (w.feet, w.posture.eye());
+                let mid = feet + DVec3::Y * (at.y - feet.y).clamp(0.0, tall);
+                w.prey && mid.distance(at) < 24.0
+            };
+            if !stopped && !self.watchers.iter().any(near) {
+                return secs < kind.lasts();
+            }
+            // (An ember bursts, and is hot all round.)
+            let (halves, hard) = match kind {
+                BoltKind::Ember => (2, 90.0),
+                BoltKind::Star => (3, 130.0),
+            };
+            self.hits(b.by, at, reach, halves, hard);
+            if kind == BoltKind::Ember {
+                self.foes.deeds.push(Deed::Lands {
+                    at,
+                    strength: ways::BURNS,
+                });
+            }
+            false
+        });
+        self.foes.bolts = bolts;
+    }
+}
+
+/// Whether something `tall` can't be at `p`: in the ground, in a building,
+/// or up in hell's roof. (Where there's no ground nothing's in the way.)
+fn in_the_way(look: &Look, p: DVec3, tall: f64) -> bool {
+    look.at(p).is_some_and(|s| {
+        p.y < s.ground || (p.y + tall > s.roof && s.roof < f64::MAX && p.y < s.top.max(s.roof))
+    })
+}

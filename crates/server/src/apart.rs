@@ -55,7 +55,7 @@ const DENT: f32 = 4.0;
 const PER_SECOND: f32 = 6.0;
 const MOST_BROKEN: usize = 60;
 /// How far round where it was hit the world breaks (units).
-const SPREAD: i64 = 60;
+pub(crate) const SPREAD: i64 = 60;
 
 /// Blows of less than this (joules) go unheard, but where something breaks;
 /// how many of a tick are told of, and how far off (units).
@@ -248,14 +248,19 @@ impl Server {
         }
         heard.sort_by(|a, b| b.lost.total_cmp(&a.lost));
         for c in heard.into_iter().take(MOST_HEARD) {
-            let at = DVec3::from_array(c.at);
-            for client in &mut self.clients {
-                if client.pos.is_some_and(|p| p.distance(at) < EARSHOT) {
-                    client.send(ServerMsg::Crash(c));
-                }
-            }
+            self.tell_crash(c);
         }
         self.run_over();
+    }
+
+    /// Those near enough hear `c`.
+    pub(crate) fn tell_crash(&mut self, c: Crash) {
+        let at = DVec3::from_array(c.at);
+        for client in &mut self.clients {
+            if client.pos.is_some_and(|p| p.distance(at) < EARSHOT) {
+                client.send(ServerMsg::Crash(c));
+            }
+        }
     }
 
     /// Find what holds construct `k` together, if it's not known.
@@ -435,8 +440,24 @@ impl Server {
         if self.rules.crashes == Crashes::Nothing || lost < DENT || blow.ground.is_empty() {
             return false;
         }
+        let strength = lost / PER_SECOND;
+        let gone = self.within_strength(&blow.ground, strength, MOST_BROKEN, self.rules.crashes);
+        self.break_bricks(&gone);
+        !gone.is_empty()
+    }
+
+    /// The bricks that go when something with `strength` (seconds of mining)
+    /// comes down on `points_at`: the nearest first, at most `most` of them,
+    /// and only `what` may break. Bedrock never does.
+    pub(crate) fn within_strength(
+        &mut self,
+        points_at: &[DVec3],
+        strength: f32,
+        most: usize,
+        what: Crashes,
+    ) -> Vec<Brick> {
         let round = |p: &DVec3| p.round().as_i64vec3();
-        let region = (blow.ground.iter().map(round))
+        let region = (points_at.iter().map(round))
             .map(|p| WorldBox {
                 min: p - SPREAD,
                 max: p + SPREAD,
@@ -451,10 +472,10 @@ impl Server {
         // hundreds of points at once, by thousands of bricks.
         let square = |v: DVec3| (v / SPREAD as f64).floor().as_i64vec3();
         let mut points: Map<I64Vec3, Vec<DVec3>> = Map::default();
-        for p in &blow.ground {
+        for p in points_at {
             points.entry(square(*p)).or_default().push(*p);
         }
-        let land = self.rules.crashes == Crashes::Everything;
+        let land = what == Crashes::Everything;
         let mut near: Vec<(f64, Brick, f32)> = Vec::new();
         self.world.query(&self.reg, region, |_, b| {
             let natural = b.flags.contains(BrickFlags::NATURAL);
@@ -476,23 +497,22 @@ impl Server {
                 .filter_map(|at| points.get(&at));
             let far = near_by.flatten().map(far).fold(f64::MAX, f64::min);
             if far <= SPREAD as f64 {
-                near.push((far, b, secs * PER_SECOND));
+                near.push((far, b, secs));
             }
         });
         near.sort_by(|a, b| {
             (a.0.total_cmp(&b.0)).then(a.1.pos.to_array().cmp(&b.1.pos.to_array()))
         });
-        let mut left = lost;
+        let mut left = strength;
         let mut gone = Vec::new();
         for (_, b, takes) in near {
-            if takes > left || gone.len() >= MOST_BROKEN {
+            if takes > left || gone.len() >= most {
                 break;
             }
             left -= takes;
             gone.push(b);
         }
-        self.break_bricks(&gone);
-        !gone.is_empty()
+        gone
     }
 
     /// `gone` are broken: what they held falls.

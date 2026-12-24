@@ -8,6 +8,8 @@ use superbrick_common::shape::Colour;
 use super::*;
 use crate::avatar::Model;
 
+/// How long (seconds) one that's beaten takes to come apart.
+const CRUMBLES: f64 = 1.2;
 /// How large those in one piece are meshed: a stag wouldn't fit whole.
 const WHOLE: f64 = 0.5;
 
@@ -126,6 +128,15 @@ impl Animal {
                     roll = (0.2 * self.turning).clamp(-0.5, 0.5);
                 }
             }
+            Gait::Hover => {
+                lift += 2.0 * (t * 1.9).sin();
+                // Nose down, the faster it goes, and into its turns.
+                pitch = -0.0016 * self.speed.min(200.0);
+                roll = (0.3 * self.turning).clamp(-0.45, 0.45);
+                if self.act == Act::Flinch {
+                    roll += 0.5 * (t * 30.0).sin();
+                }
+            }
             Gait::Still => {}
         }
         let body = root * y(sway) * x(pitch) * z(roll);
@@ -135,8 +146,21 @@ impl Animal {
         };
 
         out.extend(rig.parts.iter().enumerate().map(|(i, &(role, joint))| {
+            // What goes round a cinder does so, further out as it winds up.
+            let ring = matches!((rig.gait, role), (Gait::Hover, Role::Leg(_)));
+            let round = y(t * (0.9 + 2.2 * h.open.max(0.0)));
+            let joint = if ring {
+                let d = joint - rig.parts[0].1;
+                rig.parts[0].1 + round * (d * (1.0 + 0.7 * h.open))
+            } else {
+                joint
+            };
             let mut at = place(joint);
             let mut scale = size;
+            if rig.gait == Gait::Hover && i == 0 && rig.parts.len() > 3 {
+                // (And it burns the brighter, or low.)
+                scale *= 1.0 + 0.45 * h.open + 0.05 * (t * 23.0).sin();
+            }
             let turn = match role {
                 Role::Body => body,
                 Role::Head => {
@@ -158,6 +182,7 @@ impl Animal {
                     let level = level * (1.0 + 2.0 * h.head).clamp(0.0, 1.0) * self.lean;
                     body * y(h.turn) * x(h.head + nod - level) * shake
                 }
+                Role::Leg(k) if ring => body * round * x(0.5 * k as f64 + 0.7 * t),
                 Role::Leg(k) => self.leg(rig, k, (&root, &body), upright),
                 Role::Tail => match rig.gait {
                     Gait::Fish => {
@@ -169,17 +194,7 @@ impl Animal {
                         body * y(0.1 * step(0.0) * self.stride) * x(fan)
                     }
                     _ => {
-                        let wag = match self.act {
-                            Act::Eat | Act::Bow => 0.4 * (t * 9.0).sin(),
-                            Act::Stalk
-                                if self.info.species == Species::Cat
-                                    || self.info.species.big_cat() =>
-                            {
-                                0.4 * (t * 4.0).sin()
-                            }
-                            Act::Sleep | Act::Spray => 0.0,
-                            _ => 0.14 * (t * 1.7).sin() + 0.1 * self.stride * step(0.0),
-                        };
+                        let wag = self.wags();
                         // (Level, whatever its body does, but for
                         // squirrels', which stand up from it.)
                         let level = if self.info.species == Species::Squirrel {
@@ -202,16 +217,51 @@ impl Animal {
                         body * folded.slerp(spread, h.open.clamp(0.0, 1.0))
                     }
                 }
+                Role::Claw(_) if rig.gait == Gait::Hover => body * self.wand(),
                 Role::Claw(right) => {
                     let side = if right { 1.0 } else { -1.0 };
                     let snap = 0.12 * h.open * (t * 7.0 + side).sin();
                     body * x(0.95 * h.open + snap) * y(side * 0.35 * h.open)
                 }
             };
+            let mut turn = turn;
+            if self.act == Act::Crumble {
+                self.falls_apart(rig, &mut at, &mut turn, &mut scale);
+            }
             // Meshed about their joints, in the middle of the mesh.
             at -= turn * DVec3::splat(crate::avatar::MIDDLE_AT) * scale;
             (rig.first + i, at, scale as f32, turn)
         }));
+    }
+
+    /// A part of one that's beaten, on its way off and down.
+    fn falls_apart(&self, rig: &Rig, at: &mut DVec3, turn: &mut DQuat, scale: &mut f64) {
+        let p = (self.acting / CRUMBLES).min(1.0);
+        let out = (*at - self.at - DVec3::Y * 0.4 * rig.top).normalize_or(DVec3::Y);
+        *at += (out.with_y(0.0) * 45.0 + DVec3::Y * 30.0) * p;
+        at.y = (at.y - 110.0 * p * p).max(self.at.y + 2.0).min(at.y);
+        *turn = DQuat::from_axis_angle(out.any_orthonormal_vector(), 2.6 * p) * *turn;
+        *scale *= (1.0 - p * p).max(0.05);
+    }
+
+    /// The hand with the wand: up, round, and down at whoever it's for.
+    fn wand(&self) -> DQuat {
+        let up = self.held.open.max(0.0);
+        let (s, c) = (self.time * 12.0).sin_cos();
+        let round = 0.35 * up;
+        DQuat::from_rotation_y(round * s) * DQuat::from_rotation_x(1.5 * up + round * c)
+    }
+
+    /// How far to one side a beast's tail is.
+    fn wags(&self) -> f64 {
+        let t = self.time;
+        let species = self.info.species;
+        match self.act {
+            Act::Eat | Act::Bow => 0.4 * (t * 9.0).sin(),
+            Act::Stalk if species == Species::Cat || species.big_cat() => 0.4 * (t * 4.0).sin(),
+            Act::Sleep | Act::Spray => 0.0,
+            _ => 0.14 * (t * 1.7).sin() + 0.1 * self.stride * self.stepped(0.0),
+        }
     }
 
     /// How far forward (1) or back a foot is that's `off` through a stride

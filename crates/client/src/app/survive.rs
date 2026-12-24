@@ -7,6 +7,7 @@ use std::collections::VecDeque;
 
 use glam::DVec3;
 use superbrick_common::colour::COLOURS;
+use superbrick_common::fauna::Species;
 use superbrick_common::power::Key;
 use superbrick_common::protocol::{EditOp, WireBrick};
 use superbrick_common::shape::{BrickKind, Colour, ShapeId, ShapeRegistry};
@@ -375,6 +376,24 @@ impl App {
         key.is_some_and(|k| self.survive.built.contains(&k))
     }
 
+    /// Hit the foe in front, whatever's in hand. True if there's one.
+    pub(super) fn hit_foe(&mut self) -> bool {
+        if !self.session.rules().foes() || self.animals.is_empty() {
+            return false;
+        }
+        let Some(terrain) = self.session.terrain() else {
+            return false;
+        };
+        let (eye, dir) = self.aim();
+        let far = terrain.raycast(eye, dir, ARM).map_or(ARM, |h| h.2);
+        let Some(id) = self.animals.foe(eye, dir, far) else {
+            return false;
+        };
+        self.session.hit_foe(id);
+        self.audio.play(Sound::Swing, 1.0);
+        true
+    }
+
     /// Hit whoever's in front. True if anyone is.
     pub(super) fn hit_player(&mut self) -> bool {
         if !self.session.survival() || !self.session.rules().fighting {
@@ -625,6 +644,11 @@ fn how(harm: Harm) -> &'static str {
         Harm::Animal => "You got too close to the wildlife",
         Harm::Storm => "The storm took you",
         Harm::Player => "You lost a fight",
+        Harm::Foe(Species::RustHound) => "The rust hounds got you",
+        Harm::Foe(Species::Cinder) => "You were burnt to a cinder",
+        Harm::Foe(Species::Wrecker) => "The wrecker flattened you",
+        Harm::Foe(Species::Witch) => "You were spirited away",
+        Harm::Foe(_) => "Something got you",
     }
 }
 

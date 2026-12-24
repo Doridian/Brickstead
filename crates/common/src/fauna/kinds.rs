@@ -28,6 +28,8 @@ pub struct Kind {
     pub swims: bool,
     /// It takes food from people.
     pub eats: bool,
+    /// It's no animal, and means harm.
+    pub hostile: bool,
 }
 
 const KIND: Kind = Kind {
@@ -42,6 +44,13 @@ const KIND: Kind = Kind {
     big_cat: false,
     swims: false,
     eats: true,
+    hostile: false,
+};
+
+const FOE: Kind = Kind {
+    eats: false,
+    hostile: true,
+    ..KIND
 };
 
 const BIG_CAT: Kind = Kind {
@@ -100,6 +109,35 @@ impl Species {
     /// All there is to say of its kind.
     pub fn kind(self) -> &'static Kind {
         &KINDS[self as usize]
+    }
+}
+
+/// Those that mean harm. (None of them is shy. Players walk 140 units a second
+/// and run 224: on foot one gets away from all of these.)
+const fn foe(species: Species) -> Kind {
+    match species {
+        Species::RustHound => Kind {
+            variants: &["rust hound"],
+            traits: traits(30.0, 21.0, 60.0, 205.0, (13, 40, 0), 0.0),
+            body: body(33.0, 17.0, 30.0, 7.0, 7.0, 13.0),
+            ..FOE
+        },
+        Species::Cinder => Kind {
+            variants: &["cinder"],
+            traits: traits(26.0, 12.0, 45.0, 95.0, (0, 0, 0), 0.0),
+            ..FOE
+        },
+        Species::Wrecker => Kind {
+            variants: &["wrecker"],
+            traits: traits(84.0, 34.0, 55.0, 110.0, (25, 60, 0), 0.0),
+            body: body(34.0, 20.0, 20.0, 22.0, 18.0, 26.0),
+            ..FOE
+        },
+        _ => Kind {
+            variants: &["witch", "wizard"],
+            traits: traits(44.0, 24.0, 90.0, 190.0, (0, 0, 0), 0.0),
+            ..FOE
+        },
     }
 }
 
@@ -297,5 +335,6 @@ const fn kind(species: Species) -> Kind {
             eats: false,
             ..KIND
         },
+        Species::RustHound | Species::Cinder | Species::Wrecker | Species::Witch => foe(species),
     }
 }

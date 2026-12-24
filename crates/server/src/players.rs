@@ -415,6 +415,7 @@ impl Server {
             ClientMsg::Rise => self.rise(i),
             ClientMsg::Make(shape) => self.make(i, shape),
             ClientMsg::Hit(id) => self.hit(i, id),
+            ClientMsg::HitFoe(id) => self.hit_foe(i, id),
         }
     }
 

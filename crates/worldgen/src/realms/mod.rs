@@ -62,6 +62,12 @@ const DEEP_SALT: u64 = 0x4e11_0000_0000_0044;
 pub const LAVA_LEVEL: i64 = HELL_FROM as i64 * SIZE + 1760;
 pub const ABYSS: i64 = HELL_FROM as i64 * SIZE;
 
+/// Whether (x, z) is in one of the ruined cities of the depths.
+pub fn ruin_at(seed: u64, x: f64, z: f64) -> bool {
+    // (Stands in for the cities' own.)
+    gradient2(seed ^ HELL_SALT.rotate_left(9), x / 9000.0, z / 9000.0) > 0.2
+}
+
 /// How far into the sky, and into the depths, height `y` is: 0 to 1 each,
 /// for the sky, fog and light there.
 pub fn depth(y: f64) -> (f32, f32) {

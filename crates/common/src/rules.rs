@@ -32,7 +32,7 @@ choice! {
 }
 
 choice! {
-    /// What crashes and blasts break of what stands in the world.
+    /// What crashes, or foes, break of what stands in the world.
     Crashes {
         Nothing = "nothing",
         /// What players built.
@@ -74,6 +74,11 @@ pub struct Rules {
     pub fighting: bool,
     /// Whether there are seasons (`season`), or it's always summer.
     pub seasons: bool,
+    /// Whether there are foes: in survival only, as nothing hurts in a
+    /// creative world.
+    pub hostiles: bool,
+    /// What foes break of what stands in the world.
+    pub ravages: Crashes,
 }
 
 const TOUGHNESS: std::ops::RangeInclusive<f32> = 0.25..=4.0;
@@ -90,6 +95,8 @@ impl Default for Rules {
             death: Death::Keep,
             fighting: false,
             seasons: true,
+            hostiles: false,
+            ravages: Crashes::Nothing,
         }
     }
 }
@@ -107,7 +114,7 @@ fn switch(on: bool) -> &'static str {
 pub const TOLD_MAX: usize = 80;
 
 impl Rules {
-    pub const NAMES: [&str; 8] = [
+    pub const NAMES: [&str; 10] = [
         "mode",
         "breaking",
         "toughness",
@@ -116,6 +123,8 @@ impl Rules {
         "death",
         "fighting",
         "seasons",
+        "hostiles",
+        "ravages",
     ];
 
     /// Those a new world of this mode starts with.
@@ -123,6 +132,7 @@ impl Rules {
         Self {
             mode,
             breaking: true,
+            hostiles: mode == Mode::Survival,
             ..Self::default()
         }
     }
@@ -130,13 +140,22 @@ impl Rules {
     /// What somebody looking for a server wants to know of them, in short.
     pub fn told(&self) -> String {
         let mut out = self.mode.name().to_string();
-        if self.crashes != Crashes::Nothing || self.storms == Storms::Damage {
+        let ravaged = self.foes() && self.ravages != Crashes::Nothing;
+        if self.crashes != Crashes::Nothing || self.storms == Storms::Damage || ravaged {
             out += ", builds can be damaged";
         }
         if self.survival() && self.fighting {
             out += ", players can fight";
         }
+        if self.foes() {
+            out += ", hostiles";
+        }
         out
+    }
+
+    /// Whether there are any that mean harm.
+    pub fn foes(&self) -> bool {
+        self.survival() && self.hostiles
     }
 
     pub fn survival(&self) -> bool {
@@ -153,6 +172,8 @@ impl Rules {
             "death" => self.death.name().into(),
             "fighting" => switch(self.fighting).into(),
             "seasons" => switch(self.seasons).into(),
+            "hostiles" => switch(self.hostiles).into(),
+            "ravages" => self.ravages.name().into(),
             _ => return None,
         })
     }
@@ -204,6 +225,13 @@ impl Rules {
             ),
             "fighting" => flip(&mut self.fighting, value),
             "seasons" => flip(&mut self.seasons, value),
+            "hostiles" => flip(&mut self.hostiles, value),
+            "ravages" => pick(
+                &mut self.ravages,
+                Crashes::by_name(value),
+                Crashes::ALL,
+                Crashes::name,
+            ),
             _ => Err(format!("the rules are {}", Self::NAMES.join(", "))),
         }
     }
@@ -239,6 +267,8 @@ mod tests {
             ("death", "drop"),
             ("fighting", "on"),
             ("seasons", "off"),
+            ("hostiles", "off"),
+            ("ravages", "builds"),
         ] {
             rules.set(name, value).unwrap();
             assert_eq!(rules.get(name).as_deref(), Some(value));
@@ -252,6 +282,10 @@ mod tests {
         let old = Rules::from_text("name=Home\nseed=7\n");
         assert_eq!(old, Rules::default());
         assert!(!old.survival() && !old.breaking && old.crashes == Crashes::Nothing);
+        // Nor does one that's survival get foes it never said it wanted.
+        let old = Rules::from_text("mode=survival\nfighting=on\n");
+        assert!(!old.foes() && old.ravages == Crashes::Nothing);
+        assert!(Rules::new(Mode::Survival).foes() && !Rules::new(Mode::Creative).foes());
     }
 
     #[test]
@@ -271,7 +305,8 @@ mod tests {
         rules.mode = Mode::Survival;
         rules.crashes = Crashes::Everything;
         rules.fighting = true;
-        let told = "survival, builds can be damaged, players can fight";
+        rules.hostiles = true;
+        let told = "survival, builds can be damaged, players can fight, hostiles";
         // (All there can be to say, and the list has room for it.)
         assert!(told.len() <= TOLD_MAX);
         assert_eq!(rules.told(), told);
