@@ -431,6 +431,9 @@ impl App {
         let secs = self.weather_clock().map_or(0.0, |c| c.0);
         if let Some(seed) = self.session.terrain().map(|t| t.seed()) {
             self.whales.step(seed, self.camera.pos, secs);
+            for at in self.whales.take_songs() {
+                self.audio.play_at(Sound::Whale, at);
+            }
         }
         self.animals
             .step(dt, self.camera.pos, self.session.terrain());

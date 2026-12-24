@@ -44,6 +44,8 @@ struct Around {
     high: f32,
     sky: f32,
     hell: f32,
+    /// How near a heavenly city is.
+    heaven: f32,
     /// How near a chimney of the deep is, whose fire's heard through the
     /// rock.
     warm: f32,
@@ -111,6 +113,21 @@ fn near(far: f64, half: f64) -> f32 {
     (1.0 / (1.0 + (far / half).powi(2))) as f32
 }
 
+/// How near `at` is to a heavenly city: 1 in its streets.
+fn heaven(seed: u64, at: DVec3) -> f32 {
+    use realms::{Isle, isles_round};
+    (isles_round(seed, (at.x, at.z), 4000.0).into_iter())
+        .filter(|i| i.0 == Isle::City)
+        .map(|(_, ground, r)| {
+            // (`ground` is half way out from its middle, so it's not from
+            // there that it's measured but by the city's own reach.)
+            let off = (ground.with_y(0.0).distance(at.with_y(0.0)) - r).max(0.0);
+            let up = ((at.y - ground.y).abs() - 600.0).max(0.0);
+            near(off.hypot(up), 500.0)
+        })
+        .fold(0.0, f32::max)
+}
+
 impl Ambience {
     /// What's alive isn't always as loud: how much of it there is after
     /// `secs`. At times the crickets all but stop.
@@ -148,6 +165,9 @@ impl Around {
         let lava = spots.iter().filter_map(|&(x, z)| lava(x, z));
         a.lava = lava.min_by(f64::total_cmp).map_or(0.0, |d| near(d, 250.0));
         a.warm = wg.chimney_warmth(at) as f32;
+        if a.sky > 0.0 {
+            a.heaven = heaven(terrain.seed(), at);
+        }
         if a.sky.max(a.hell) >= 1.0 {
             return a;
         }
@@ -295,7 +315,11 @@ impl Around {
         );
         set(Ambience::Cave, 0.6 * self.deep * world);
         set(Ambience::Depths, 0.8 * self.hell.max(0.6 * self.warm));
-        set(Ambience::Heights, 0.6 * self.sky);
+        set(
+            Ambience::Heights,
+            0.6 * self.sky * (1.0 - 0.6 * self.heaven),
+        );
+        set(Ambience::Heaven, 0.45 * self.heaven);
         mix
     }
 

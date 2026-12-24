@@ -189,43 +189,45 @@ impl Kind for Species {
                 reach: -0.7,
                 tail: 0.3,
                 cries: &[
-                    (Act::Alert, Sound::Growl),
-                    (Act::Warn, Sound::Growl),
-                    (Act::Pounce, Sound::Scrape),
-                    (Act::Flinch, Sound::Glance),
-                    (Act::Crumble, Sound::Rockfall),
+                    (Act::Alert, Sound::HoundGrowl),
+                    (Act::Warn, Sound::HoundGrowl),
+                    (Act::Pounce, Sound::HoundLeap),
+                    (Act::Flinch, Sound::IronHit),
+                    (Act::Crumble, Sound::FallsApart),
                 ],
-                murmur: murmur(9.0, Sound::Scrape),
+                murmur: murmur(12.0, Sound::HoundGrowl),
                 ..BEAST
             },
             Self::Wrecker => Ways {
                 reach: -0.5,
                 tail: 0.0,
                 cries: &[
-                    (Act::Alert, Sound::Groan),
-                    (Act::Smash, Sound::Groan),
-                    (Act::Crumble, Sound::Rockfall),
+                    (Act::Alert, Sound::Wrecker),
+                    (Act::Smash, Sound::Creak),
+                    (Act::Flinch, Sound::IronHit),
+                    (Act::Crumble, Sound::FallsApart),
                 ],
-                murmur: murmur(12.0, Sound::Groan),
+                murmur: murmur(14.0, Sound::Wrecker),
                 ..BEAST
             },
             Self::Cinder => Ways {
                 cries: &[
-                    (Act::Cast, Sound::SkunkSpray),
+                    (Act::Cast, Sound::Kindle),
                     (Act::Strike, Sound::Throw),
-                    (Act::Flinch, Sound::Glance),
-                    (Act::Crumble, Sound::Rockfall),
+                    (Act::Flinch, Sound::IronHit),
+                    (Act::Crumble, Sound::FallsApart),
                 ],
                 ..BEAST
             },
             Self::Witch => Ways {
                 cries: &[
-                    (Act::Cast, Sound::Chime),
+                    (Act::Alert, Sound::Cackle),
+                    (Act::Cast, Sound::Cast),
                     (Act::Strike, Sound::Swing),
                     (Act::Flinch, Sound::Rustle),
                     (Act::Crumble, Sound::Chime),
                 ],
-                murmur: murmur(20.0, Sound::Wing),
+                murmur: murmur(20.0, Sound::Cackle),
                 ..BEAST
             },
             Self::Unicorn | Self::Fairy | Self::Moth => skyborn(self),
@@ -241,17 +243,19 @@ fn skyborn(species: Species) -> Ways {
         Species::Unicorn => Ways {
             reach: -2.0,
             tail: -1.15,
-            murmur: Some((70.0, Sound::Deer)),
+            cries: &[(Act::Rear, Sound::Whinny), (Act::Flee, Sound::Whinny)],
+            murmur: Some((50.0, Sound::Snort)),
             ..BEAST
         },
         Species::Fairy => Ways {
             flaps: 8.0,
-            cries: &[(Act::Bow, Sound::Chime), (Act::Roll, Sound::Chime)],
-            murmur: Some((40.0, Sound::Chime)),
+            cries: &[(Act::Bow, Sound::Fairy), (Act::Roll, Sound::Fairy)],
+            murmur: Some((40.0, Sound::Fairy)),
             ..BEAST
         },
         Species::Moth => Ways {
             flaps: 6.0,
+            murmur: Some((8.0, Sound::Moth)),
             ..BEAST
         },
         _ => BEAST,

@@ -16,7 +16,7 @@ fn rms(s: &[i16]) -> f32 {
     (sum / s.len() as f64).sqrt() as f32
 }
 
-const SOUNDS: [Sound; 51] = [
+const SOUNDS: [Sound; 70] = [
     Sound::Place { size: 0.0 },
     Sound::Break { size: 0.0 },
     Sound::Step(Ground::Brick),
@@ -68,6 +68,25 @@ const SOUNDS: [Sound; 51] = [
     Sound::Rockfall,
     Sound::Groan,
     Sound::Chime,
+    Sound::HoundGrowl,
+    Sound::HoundLeap,
+    Sound::IronHit,
+    Sound::FallsApart,
+    Sound::Kindle,
+    Sound::EmberBurst,
+    Sound::Wrecker,
+    Sound::Creak,
+    Sound::Slam,
+    Sound::Cackle,
+    Sound::Cast,
+    Sound::Blink,
+    Sound::StarBurst,
+    Sound::Whinny,
+    Sound::Snort,
+    Sound::Fairy,
+    Sound::Moth,
+    Sound::Whale,
+    Sound::Bat,
 ];
 
 #[test]

@@ -81,7 +81,11 @@ impl Thrown {
             });
             if hit || at.distance(me) < 30.0 {
                 shown.bursts.push((at, colour_of(kind)));
-                shown.heard.push((Sound::Break { size: 0.6 }, at));
+                let sound = match kind {
+                    BoltKind::Ember => Sound::EmberBurst,
+                    BoltKind::Star => Sound::StarBurst,
+                };
+                shown.heard.push((sound, at));
                 return false;
             }
             if trails && at.distance(me) < SEEN {

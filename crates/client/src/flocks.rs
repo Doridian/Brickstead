@@ -332,7 +332,7 @@ impl Flocks {
                     Kind::Gull => (Sound::Gull, 5.0),
                     Kind::Goose => (Sound::Goose, 2.5),
                     Kind::Buzzard => (Sound::Eagle, 25.0),
-                    Kind::Bat => continue,
+                    Kind::Bat => (Sound::Bat, 3.0),
                 };
                 f.call = every * (0.5 + chance);
                 let bird = &f.birds[(who * f.birds.len() as f64) as usize];

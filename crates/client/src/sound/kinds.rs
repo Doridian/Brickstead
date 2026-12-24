@@ -126,6 +126,33 @@ pub enum Sound {
     Ice,
     Groan,
     Chime,
+    // Foes': a hound's growl and leap, any of iron being struck, and falling
+    // to bits.
+    HoundGrowl,
+    HoundLeap,
+    IronHit,
+    FallsApart,
+    /// A cinder's shell opening, and its ember bursting.
+    Kindle,
+    EmberBurst,
+    /// A wrecker, raising its arms, and bringing them down.
+    Wrecker,
+    Creak,
+    Slam,
+    /// A witch or wizard, winding up a star, being elsewhere, and the star
+    /// bursting.
+    Cackle,
+    Cast,
+    Blink,
+    StarBurst,
+    // Those of the sky islands.
+    Whinny,
+    Snort,
+    Fairy,
+    Moth,
+    /// Far off between the islands.
+    Whale,
+    Bat,
 }
 
 /// Seconds from one of a fox's yaps to the next.
@@ -249,6 +276,25 @@ impl Sound {
             Sound::Ice => takes!("ice": 1 2 3 4),
             Sound::Groan => takes!("groan": 1 2 3 4 5),
             Sound::Chime => takes!("chime": 1 2 3 4 5),
+            Sound::HoundGrowl => takes!("hound_growl": 1 2 3),
+            Sound::HoundLeap => takes!("hound_leap": 1 2 3),
+            Sound::IronHit => takes!("iron_hit": 1 2 3 4),
+            Sound::FallsApart => takes!("falls_apart": 1 2 3),
+            Sound::Kindle => takes!("kindle": 1 2 3),
+            Sound::EmberBurst => takes!("ember_burst": 1 2 3),
+            Sound::Wrecker => takes!("wrecker": 1 2 3),
+            Sound::Creak => takes!("creak": 1 2 3),
+            Sound::Slam => takes!("slam": 1 2 3),
+            Sound::Cackle => takes!("cackle": 1 2 3 4),
+            Sound::Cast => takes!("cast": 1 2 3),
+            Sound::Blink => takes!("blink": 1 2 3),
+            Sound::StarBurst => takes!("star_burst": 1 2 3),
+            Sound::Whinny => takes!("whinny": 1 2 3),
+            Sound::Snort => takes!("snort": 1 2 3),
+            Sound::Fairy => takes!("fairy": 1 2 3 4),
+            Sound::Moth => takes!("moth": 1 2 3),
+            Sound::Whale => takes!("whale": 1 2 3),
+            Sound::Bat => takes!("bat": 1 2 3),
         }
     }
 
@@ -286,6 +332,10 @@ impl Sound {
             Sound::Bee => (0.2, 0.08),
             Sound::Cricket => (0.12, 0.1),
             Sound::Duckling | Sound::Squirrel | Sound::Raccoon | Sound::Deer => (0.25, 0.06),
+            Sound::Wrecker | Sound::Slam | Sound::FallsApart => (0.6, 0.08),
+            Sound::HoundGrowl | Sound::EmberBurst | Sound::StarBurst => (0.45, 0.08),
+            Sound::Fairy | Sound::Snort => (0.25, 0.1),
+            Sound::Moth | Sound::Bat => (0.12, 0.1),
             _ => (0.35, 0.05),
         }
     }
@@ -304,7 +354,10 @@ impl Sound {
             Sound::Bark | Sound::Gull | Sound::GullLong | Sound::GullAlarm | Sound::Starlings => {
                 1200.0
             }
-            Sound::Bee => 120.0,
+            Sound::Whale => 4000.0,
+            Sound::Wrecker | Sound::Slam | Sound::Cackle => 900.0,
+            Sound::Bee | Sound::Moth => 120.0,
+            Sound::Bat => 250.0,
             _ => 500.0,
         }
     }
@@ -371,6 +424,8 @@ pub enum Ambience {
     Stream,
     Waterfall,
     City,
+    /// A heavenly city's fountains and chimes.
+    Heaven,
     Cave,
     /// Far under the ground.
     Depths,
@@ -388,7 +443,7 @@ pub(super) const AMBIENCES: usize = Ambience::ALL.len();
 pub type Mix = [f32; AMBIENCES];
 
 impl Ambience {
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 21] = [
         Self::Patter,
         Self::Downpour,
         Self::Roof,
@@ -403,6 +458,7 @@ impl Ambience {
         Self::Stream,
         Self::Waterfall,
         Self::City,
+        Self::Heaven,
         Self::Cave,
         Self::Depths,
         Self::Lava,
@@ -447,6 +503,7 @@ impl Ambience {
             Self::Stream => round!("stream"),
             Self::Waterfall => round!("waterfall"),
             Self::City => round!("city"),
+            Self::Heaven => round!("heaven"),
             Self::Cave => round!("cave"),
             Self::Depths => round!("depths"),
             Self::Lava => round!("lava"),

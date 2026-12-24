@@ -107,7 +107,7 @@ impl Bats {
         }
         for r in &mut self.all {
             if r.step(dt, eye, &rock, rng) {
-                heard.push((Sound::GullFlap, r.bats[0].at));
+                heard.push((Sound::Bat, r.bats[0].at));
             }
         }
         self.all.retain(|r| {

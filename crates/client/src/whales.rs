@@ -34,7 +34,12 @@ pub struct Whales {
     first: usize,
     now: Vec<(Whale, Swims)>,
     secs: f64,
+    /// Who has just begun to sing.
+    heard: Vec<DVec3>,
 }
+
+/// Seconds from one of a whale's songs to its next.
+const SINGS: f64 = 75.0;
 
 fn v(x: f32, y: f32, z: f32) -> Vec3 {
     Vec3::new(x, y, z)
@@ -226,16 +231,28 @@ impl Whales {
     /// being at `secs`.
     pub fn step(&mut self, seed: u64, eye: DVec3, secs: f64) {
         self.now.clear();
-        self.secs = secs;
+        let was = std::mem::replace(&mut self.secs, secs);
         if eye.y < SKY_NEAR - BELOW {
             return;
         }
         for w in realms::whales(seed, (eye.x, eye.z), SEEN) {
             let at = w.at(secs);
             if at.at.distance(eye) < SEEN {
+                // Each in its own time, by the world's clock. (Not all at
+                // once when that's set.)
+                let own = (w.middle.x + w.middle.z).rem_euclid(SINGS);
+                let song = |secs: f64| ((secs + own) / SINGS).floor();
+                if song(secs) != song(was) && (0.0..1.0).contains(&(secs - was)) {
+                    self.heard.push(at.at);
+                }
                 self.now.push((w, at));
             }
         }
+    }
+
+    /// Where songs have begun since last asked.
+    pub fn take_songs(&mut self) -> Vec<DVec3> {
+        std::mem::take(&mut self.heard)
     }
 
     /// Their parts, to be drawn.
@@ -310,6 +327,26 @@ mod tests {
         let drawn: Vec<Placed> = whales.placed().collect();
         assert_eq!(drawn.len(), many * PARTS);
         assert!(drawn.iter().all(|p| (7..7 + PARTS).contains(&p.0)));
+    }
+
+    #[test]
+    fn a_whale_sings_now_and_then() {
+        let (mut whales, _) = Whales::new(0);
+        let high = SKY_NEAR + 8000.0;
+        let near = (0..40).map(|k| DVec3::new(k as f64 * 13_000.0, high, 0.0));
+        let eye = (near.into_iter())
+            .find(|&eye| {
+                whales.step(55, eye, 900.0);
+                !whales.now.is_empty()
+            })
+            .expect("a whale");
+        whales.take_songs();
+        let mut songs = 0;
+        for k in 0..(SINGS * 10.0) as usize {
+            whales.step(55, eye, 900.0 + 0.1 * k as f64);
+            songs += whales.take_songs().len();
+        }
+        assert!((1..12).contains(&songs), "{songs}");
     }
 
     #[test]

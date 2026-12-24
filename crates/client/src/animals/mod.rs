@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::f64::consts::{PI, TAU};
 
 use glam::{DQuat, DVec3};
-use superbrick_common::fauna::{Act, Bond, Info, News, Place, REACH, Species, told_every};
+use superbrick_common::fauna::{Act, Bond, Info, News, Place, REACH, SMASH, Species, told_every};
 use superbrick_worldgen::SEA_LEVEL;
 
 use crate::camera::Camera;
@@ -325,7 +325,7 @@ impl Animals {
                         let colour = bits_of(a.info.species);
                         self.bits
                             .extend([a.at + up, to_now.0 + up].map(|p| (p, colour)));
-                        self.heard.push((Sound::Chime, a.at));
+                        self.heard.push((Sound::Blink, a.at));
                     }
                     a.afloat = to.afloat;
                     a.heads_for(to_now, eye, crowd);
@@ -366,6 +366,9 @@ impl Animals {
             }
             let was = a.acting;
             a.acting += dt;
+            if a.act == Act::Smash && was < SMASH && a.acting >= SMASH && near {
+                heard.push((Sound::Slam, a.at));
+            }
             if a.act == Act::Spray && was < TAIL_UP && a.acting >= TAIL_UP && near {
                 let back = DVec3::new(a.yaw.sin(), 0.0, a.yaw.cos());
                 self.puffs.push((a.at + back * 9.0 + DVec3::Y * 9.0, back));
@@ -635,7 +638,7 @@ impl Animal {
         let quick = match self.act {
             Act::Pounce | Act::Fly | Act::Roll | Act::Strike | Act::Stamp => 14.0,
             Act::Flinch => 20.0,
-            Act::Smash if self.acting > superbrick_common::fauna::SMASH => 24.0,
+            Act::Smash if self.acting > SMASH => 24.0,
             _ => 6.5,
         };
         self.held.ease(to, ease(quick));
