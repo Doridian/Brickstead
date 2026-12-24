@@ -15,6 +15,7 @@ mod frames;
 mod pipe;
 mod player;
 pub mod running;
+pub mod works;
 
 pub use edits::*;
 pub use frames::*;
@@ -121,6 +122,8 @@ pub enum ClientMsg {
     HitFoe(u16),
     /// Something of running the server, from the menus.
     Admin(running::Admin),
+    /// Building much at once.
+    Work(works::Work),
 }
 
 /// How far a player's hands reach from their eye, in units.
@@ -355,6 +358,8 @@ pub enum ServerMsg {
     Dedicated(Vec<String>),
     /// The people asked for (`Admin::Look`), as they are now.
     People(running::People),
+    /// How a job of the client's gets on.
+    Progress(works::Progress),
     /// What came of something asked for with `Admin`.
     Done(String),
     /// Everyone who's here, by their ids, you too: sent when it changes, their

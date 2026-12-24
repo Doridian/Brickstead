@@ -322,6 +322,8 @@ fn these_screens_go_on_windows_and_phones_of_any_size() {
         (3840.0, 2160.0),
         (642.0, 1390.0),
         (1390.0, 642.0),
+        (844.0, 390.0),
+        (390.0, 844.0),
     ] {
         let mut m = paused(true, false);
         m.running.held = Some(vec!["mode".into()]);
@@ -340,5 +342,19 @@ fn these_screens_go_on_windows_and_phones_of_any_size() {
             let back = Hit::Button(Button::Back);
             assert!(m.hits.iter().any(|h| h.1 == back));
         }
+    }
+}
+
+#[test]
+fn a_finger_hits_a_row_on_a_phone_held_sideways() {
+    let mut m = paused(true, false);
+    for sheet in [Sheet::Rules, Sheet::Players] {
+        let people = sheet == Sheet::Players;
+        m.open(sheet);
+        if people {
+            answer(&mut m, vec![Listed::Address("10.0.0.1".into())], 1);
+        }
+        m.draw(Vec2::new(844.0, 390.0), true);
+        assert!(m.hits.iter().all(|h| h.0.size.y >= 40.0));
     }
 }

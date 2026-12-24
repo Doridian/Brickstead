@@ -52,6 +52,10 @@ struct Page {
     px: f32,
     /// Where it starts, in window heights, if not where the screen would.
     top: Option<f32>,
+    /// What can be in two columns is ([`Page::halves`]).
+    wide: bool,
+    /// Where those start, and how far down the first goes.
+    halves: Option<(f32, f32)>,
     /// The column everything's in, and how far down it that is.
     left: f32,
     width: f32,
@@ -73,6 +77,8 @@ impl Page {
             size,
             px,
             top,
+            wide: false,
+            halves: None,
             left: (size.x - width) / 2.0,
             width,
             y: 0.0,
@@ -88,6 +94,30 @@ impl Page {
     /// Start as far down the window as this screen usually does.
     fn start(&mut self, usual: f32) {
         self.y = (self.size.y * self.top.unwrap_or(usual)).max(self.px * 2.0);
+    }
+
+    /// On a low, wide window what follows is in the left half, up to
+    /// [`Page::other_half`], and what's after that in the right.
+    fn halves(&mut self) {
+        if self.wide {
+            let most = ui::CELL.x * self.px * COLUMN;
+            self.width = ((self.size.x - 3.0 * self.gap) / 2.0).min(most);
+            self.left = (self.size.x - self.gap) / 2.0 - self.width;
+            self.halves = Some((self.y, self.y));
+        }
+    }
+
+    fn other_half(&mut self) {
+        if let Some((top, _)) = self.halves {
+            self.halves = Some((top, self.y));
+            self.y = top;
+            self.left = (self.size.x + self.gap) / 2.0;
+        }
+    }
+
+    /// How far down it goes.
+    fn bottom(&self) -> f32 {
+        self.halves.map_or(self.y, |(_, left)| self.y.max(left))
     }
 
     /// The next row's rectangle, all across.
@@ -330,38 +360,42 @@ impl Menu {
     }
 
     fn fit(&mut self, size: Vec2, in_game: bool) -> Vec<UiRect> {
-        // As big as goes on the window: first with less room over it, then
-        // smaller. The column goes across it whole, too.
+        // As big as goes on the window: first with less room over it, then in
+        // two columns if it's a low one (a phone held sideways), then smaller. The column goes across it whole, too.
         let across = (size.x / (ui::CELL.x * NARROWEST + 2.0)).floor().max(1.0);
         let most = (size.y / 240.0).floor().clamp(2.0, 4.0).min(across);
-        for (px, top) in [
-            (most, None),
-            (most, Some(0.025)),
-            (most - 1.0, None),
-            (most - 1.0, Some(0.025)),
+        let wide = size.x > size.y * 1.6;
+        for (px, top, wide) in [
+            (most, None, false),
+            (most, Some(0.025), false),
+            (most, Some(0.025), wide),
+            (most - 1.0, None, false),
+            (most - 1.0, Some(0.025), false),
         ] {
-            let (out, bottom) = self.lay_out(size, in_game, px.max(1.0), top);
+            let (out, bottom) = self.lay_out(size, in_game, px.max(1.0), (top, wide));
             if bottom <= size.y {
                 return out;
             }
         }
-        self.lay_out(size, in_game, 1.0, Some(0.01)).0
+        self.lay_out(size, in_game, 1.0, (Some(0.01), false)).0
     }
 
     /// The same with font pixels of `px`, starting at `top` of the window's
-    /// height or where the screen usually does; and how far down it goes.
+    /// height or where the screen usually does, and `wide` or not; and how far
+    /// down it goes.
     fn lay_out(
         &mut self,
         size: Vec2,
         in_game: bool,
         px: f32,
-        top: Option<f32>,
+        (top, wide): (Option<f32>, bool),
     ) -> (Vec<UiRect>, f32) {
         self.hits.clear();
         let Some(screen) = self.screen.clone() else {
             return (Vec::new(), 0.0);
         };
         let mut page = Page::new(size, px, top, self.cursor);
+        page.wide = wide;
         // A dim veil over the game, or the sky alone.
         let veil = Rect {
             min: Vec2::ZERO,
@@ -407,8 +441,9 @@ impl Menu {
                 page.column(self, &[(Button::Ok, true)]);
             }
         }
+        let bottom = page.bottom();
         self.hits = page.hits;
-        (page.out, page.y)
+        (page.out, bottom)
     }
 
     /// What button `b` says, as things are.

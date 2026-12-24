@@ -454,6 +454,7 @@ impl Terrain {
             | ServerMsg::Dedicated(_)
             | ServerMsg::People(_)
             | ServerMsg::Done(_)
+            | ServerMsg::Progress(_)
             | ServerMsg::Here { .. }
             | ServerMsg::Riding(_) => {}
         }

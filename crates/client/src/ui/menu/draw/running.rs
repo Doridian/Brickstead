@@ -68,6 +68,8 @@ impl Page {
 
     /// How many rows a list can have with `under` pixels to go under it.
     fn rows_over(&self, under: f32, most: usize) -> usize {
+        // (Nothing's under it if that goes beside it.)
+        let under = if self.wide { 0.0 } else { under };
         // (What a list says of there being more, too, and the version.)
         let under = under + 2.0 * self.line + 9.0 * self.px;
         let rows = ((self.size.y - self.y - under) / self.row_h).floor();
@@ -155,6 +157,7 @@ impl Menu {
 
     fn rules_page(&mut self, page: &mut Page) {
         page.title("World rules", 2.0);
+        page.halves();
         let held = self.running.held.clone();
         let is_held = |name: &str| (held.iter().flatten()).any(|n| n == name);
         let under = (ABOUT + SAID) as f32 * page.line + 2.0 * (page.row_h + 2.0 * page.gap);
@@ -168,6 +171,7 @@ impl Menu {
             })
             .collect();
         page.list(&rows, self.scroll, shown, "");
+        page.other_half();
         let rule = &RULES[self.running.rule];
         page.lines(rule.about, ABOUT, PLAIN);
         let now = self.running.value(rule.name);
@@ -203,8 +207,9 @@ impl Menu {
 
     fn players_page(&mut self, page: &mut Page) {
         page.title("Players", 2.0);
+        page.halves();
         let (op, show) = (self.running.is_op(), self.running.shown());
-        if op {
+        let lists = |page: &mut Page| {
             let all = [
                 Show::Here,
                 Show::All,
@@ -217,6 +222,9 @@ impl Menu {
                 (press(p), p.label().to_string(), s == show)
             };
             page.tabs(&all.map(tab));
+        };
+        if op && !page.wide {
+            lists(page);
         }
         page.field(0, "Find by name", &self.running.find, false, Some(false));
         let under = 2.0 * (page.row_h + page.gap) + SAID as f32 * page.line + page.gap;
@@ -242,6 +250,10 @@ impl Menu {
             Some(_) => "Nobody like that",
         };
         page.list_part(&rows, count, self.scroll, shown, empty);
+        page.other_half();
+        if op && page.wide {
+            lists(page);
+        }
         if op && self.running.said.is_none() {
             let how = "Whoever hasn't been here is found by their whole name, or their id.";
             page.lines(how, SAID, PLAIN);

@@ -3,6 +3,7 @@
 use glam::DVec3;
 
 use super::running::*;
+use super::works::*;
 use super::*;
 use crate::shape::ShapeRegistry;
 
@@ -74,6 +75,12 @@ fn messages_round_trip_on_the_wire() {
             who: "Eve".into(),
             deed: Deed::Ban { why: "why".into() },
         }),
+        ClientMsg::Work(Work::Begin {
+            job: 7,
+            task: Task::Paint,
+            bricks: 20_000,
+        }),
+        ClientMsg::Work(Work::Undo { job: 7 }),
     ];
     for m in client {
         assert_eq!(from_wire::<ClientMsg>(&to_wire(&m)).unwrap(), m);

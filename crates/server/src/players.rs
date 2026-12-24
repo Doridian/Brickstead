@@ -129,6 +129,7 @@ fn does_something(msg: &ClientMsg) -> bool {
         | ClientMsg::Settle { .. }
         | ClientMsg::Cut { .. }
         | ClientMsg::Paste(_)
+        | ClientMsg::Work(_)
         | ClientMsg::Untie { .. }
         | ClientMsg::Drive(_)
         | ClientMsg::Toggle(_)
@@ -366,6 +367,7 @@ impl Server {
             ClientMsg::Settle { .. }
                 | ClientMsg::Cut { .. }
                 | ClientMsg::Paste(_)
+                | ClientMsg::Work(_)
                 | ClientMsg::Untie { .. }
                 | ClientMsg::Push { .. }
                 | ClientMsg::Greet { .. }
@@ -510,6 +512,7 @@ impl Server {
             ClientMsg::Hit(id) => self.hit(i, id),
             ClientMsg::HitFoe(id) => self.hit_foe(i, id),
             ClientMsg::Admin(ask) => self.run(i, ask),
+            ClientMsg::Work(_) => {}
         }
     }
 

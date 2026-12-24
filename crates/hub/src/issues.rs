@@ -259,7 +259,7 @@ fn body(name: &str, text: &str) -> String {
     let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
     let fence = "`".repeat(longest.max(2) + 1);
     format!(
-        "Sent with `/report`, kept as `{name}`.\n\n{fence}text\n{}\n{fence}\n",
+        "Sent from the game, kept as `{name}`.\n\n{fence}text\n{}\n{fence}\n",
         text.trim_end()
     )
 }

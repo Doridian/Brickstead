@@ -19,6 +19,7 @@ pub mod machine;
 pub mod migrate;
 pub mod orientation;
 pub mod pieces;
+pub mod plan;
 pub mod power;
 pub mod protocol;
 pub mod quick;
