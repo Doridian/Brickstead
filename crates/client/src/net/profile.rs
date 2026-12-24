@@ -16,8 +16,6 @@ use superbrick_common::hub::{self, Account};
 struct Kept {
     name: String,
     /// The hub's address, if not the one the game comes with.
-    /// (`master` in what games up to 0.2.5 saved.)
-    #[serde(alias = "master")]
     hub: Option<String>,
     account: Option<Account>,
 }
@@ -196,16 +194,6 @@ pub fn with<R>(f: impl FnOnce(&mut Profile) -> R) -> R {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_hub_set_in_an_older_game_is_kept() {
-        let old = r#"{"name":"Ann","master":"https://m.example","account":null}"#;
-        let kept: Kept = serde_json::from_str(old).unwrap();
-        assert_eq!(kept.hub.as_deref(), Some("https://m.example"));
-        let text = serde_json::to_string(&kept).unwrap();
-        let again: Kept = serde_json::from_str(&text).unwrap();
-        assert_eq!(again.hub, kept.hub);
-    }
 
     #[test]
     fn accounts_are_one_hubs() {

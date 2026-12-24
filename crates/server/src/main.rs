@@ -77,8 +77,7 @@ fn args() -> anyhow::Result<Args> {
                 let name = value()?;
                 overrides.push(Box::new(move |c| c.name = name));
             }
-            // (`--master` up to 0.2.5.)
-            "--hub" | "--master" => {
+            "--hub" => {
                 let url = value()?;
                 overrides.push(Box::new(move |c| c.hub = Some(url)));
             }

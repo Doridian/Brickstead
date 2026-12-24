@@ -32,12 +32,11 @@
 //! lets one person in, and exits. The server may be running meanwhile.
 //!
 //! In the data folder, `hub-key` signs who players are, and must be kept
-//! secret; `hub.db` holds the accounts. (Folders made up to 0.2.5 have them as
-//! `master-key` and `master.db`, and go on so.) What players say is wrong
-//! (`/report`) goes to its `reports`, or where `--reports` says.
+//! secret; `hub.db` holds the accounts. What players say is wrong (`/report`)
+//! goes to its `reports`, or where `--reports` says.
 
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -71,21 +70,9 @@ struct Args {
     settings: Settings,
 }
 
-/// `name` in `dir`, or what it was called up to 0.2.5 if that's what's there.
-/// It isn't renamed: a database is several files while it's in use, and an
-/// older version gone back to would start afresh, without the accounts.
-fn or_older(dir: &Path, name: &str, old: &str) -> PathBuf {
-    let (new, old) = (dir.join(name), dir.join(old));
-    if !new.exists() && old.exists() {
-        old
-    } else {
-        new
-    }
-}
-
 fn args() -> anyhow::Result<Args> {
     let mut listen = SocketAddr::from(([127, 0, 0, 1], 8080));
-    let mut data = or_older(Path::new(""), "hub", "master");
+    let mut data = PathBuf::from("hub");
     let (mut origin, mut behind_proxy, mut private_servers) = (None, false, false);
     let mut own_servers = Vec::new();
     let (mut reports, mut cdn) = (None, None);
@@ -145,7 +132,7 @@ async fn main() -> anyhow::Result<()> {
         invite,
         settings,
     } = args()?;
-    let accounts = or_older(&data, "hub.db", "master.db");
+    let accounts = data.join("hub.db");
     if invite {
         // Making them here would leave the server without its own.
         if !accounts.exists() {
@@ -158,7 +145,7 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
     std::fs::create_dir_all(&data).with_context(|| format!("making {}", data.display()))?;
-    let identity = Identity::load_or_create(&or_older(&data, "hub-key", "master-key"))
+    let identity = Identity::load_or_create(&data.join("hub-key"))
         .context("reading the key accounts are signed with")?;
     let db = Db::open(&accounts).context("opening the accounts")?;
     log::info!("serving {} on {listen}", settings.origin);
@@ -209,22 +196,4 @@ async fn stopped() {
     }
     #[cfg(not(unix))]
     let _ = tokio::signal::ctrl_c().await;
-}
-
-#[cfg(test)]
-mod older {
-    use super::*;
-
-    #[test]
-    fn a_folder_made_by_an_older_version_goes_on_as_it_is() {
-        let dir = std::env::temp_dir().join(format!("hub-older-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let of = |dir: &Path| or_older(dir, "hub.db", "master.db");
-        assert_eq!(of(&dir), dir.join("hub.db"));
-        std::fs::write(dir.join("master.db"), "").unwrap();
-        assert_eq!(of(&dir), dir.join("master.db"));
-        std::fs::write(dir.join("hub.db"), "").unwrap();
-        assert_eq!(of(&dir), dir.join("hub.db"));
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
 }

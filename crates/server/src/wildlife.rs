@@ -32,15 +32,14 @@ impl Server {
             let clients = &self.clients;
             (self.fauna).keep_clients(|id| clients.iter().any(|c| c.id == id && c.pos.is_some()));
             let dt = PLAYERS_INTERVAL as f64 / TICK_HZ as f64;
-            for c in &self.clients {
+            for (i, c) in self.clients.iter().enumerate() {
                 if let (Some(pos), Some(player)) = (c.pos, c.player) {
                     let feet = pos - DVec3::Y * c.posture.eye();
                     let mut w = fauna::Fauna::watcher(c.id, player, feet, c.yaw as f64);
                     let rides = |k: &Construct| k.ride.as_ref().is_some_and(|r| r.client == c.id);
                     // (In survival nobody flies, whatever they say.)
                     let walks = self.kept.get(&player).is_none_or(|k| k.walking);
-                    w.afoot =
-                        (walks || self.rules.survival()) && !self.constructs.iter().any(rides);
+                    w.afoot = (walks || self.survives(i)) && !self.constructs.iter().any(rides);
                     w.posture = c.posture;
                     self.fauna.see(w, dt, self.ticks);
                 }

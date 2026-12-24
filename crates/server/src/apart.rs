@@ -517,7 +517,8 @@ impl Server {
 
     /// Whoever's in the way of something heavy and fast is hit by it.
     fn run_over(&mut self) {
-        if !self.rules.survival() {
+        let minds: Vec<bool> = (0..self.clients.len()).map(|i| self.survives(i)).collect();
+        if !minds.contains(&true) {
             return;
         }
         for k in 0..self.constructs.len() {
@@ -531,7 +532,7 @@ impl Server {
             let driver = c.ride.as_ref().map(|r| r.client);
             for i in 0..self.clients.len() {
                 let client = &self.clients[i];
-                let Some(eye) = client.pos.filter(|_| driver != Some(client.id)) else {
+                let Some(eye) = client.pos.filter(|_| minds[i] && driver != Some(client.id)) else {
                     continue;
                 };
                 let tall = client.posture.eye();

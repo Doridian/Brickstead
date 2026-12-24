@@ -21,8 +21,6 @@ pub struct Config {
     pub public: bool,
     /// `host:port` others reach it at, if not simply where it is.
     pub address: Option<String>,
-    /// (`master` in settings written for servers up to 0.2.5.)
-    #[serde(alias = "master")]
     pub hub: Option<String>,
     /// Only players with an account at the hub get in; unless
     /// said, so if there is one.
@@ -204,11 +202,5 @@ mod tests {
             ..base
         };
         assert!(plain.checked().is_err());
-    }
-
-    #[test]
-    fn settings_for_an_older_server_still_say_its_hub() {
-        let config: Config = toml::from_str("master = \"https://m.example\"").unwrap();
-        assert_eq!(config.hub.as_deref(), Some("https://m.example"));
     }
 }

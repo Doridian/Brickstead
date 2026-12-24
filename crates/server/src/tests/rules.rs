@@ -42,3 +42,54 @@ fn rules_are_told_changed_by_ops_and_kept() {
     drop(server);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// One player can build in creative in a survival world, and goes back to
+/// surviving with what they had; the others don't notice.
+#[test]
+fn one_player_can_be_in_creative_in_a_survival_world() {
+    let mode = |end: &ClientEnd| -> Option<Mode> {
+        let all = drain(end);
+        let rules = |m: &ServerMsg| match m {
+            ServerMsg::Rules(r) => Some(r.mode),
+            _ => None,
+        };
+        all.iter().filter_map(rules).next_back()
+    };
+    let mut server = Server::new(1, None);
+    server.set_rules(Rules::new(Mode::Survival));
+    let a = join(&mut server, DVec3::ZERO);
+    let b = join(&mut server, DVec3::ZERO);
+    server.tick();
+    assert_eq!(
+        (mode(&a), mode(&b)),
+        (Some(Mode::Survival), Some(Mode::Survival))
+    );
+    let say = |server: &mut Server, s: &str| {
+        // (One line a while: the chat takes no more.)
+        for _ in 0..TICK_HZ {
+            server.tick();
+        }
+        a.send(ClientMsg::Chat(s.into())).unwrap();
+        server.tick();
+    };
+    say(&mut server, "/gamemode creative");
+    assert_eq!((mode(&a), mode(&b)), (Some(Mode::Creative), None));
+    assert!(!server.survives(0) && server.survives(1));
+    server.hurt(0, superbrick_common::survival::health::Harm::Fall, 4);
+    server.tick();
+    let hurt = |m: &ServerMsg| matches!(m, ServerMsg::Health(..));
+    assert!(!drain(&a).iter().any(hurt), "nothing hurts in creative");
+    // The world's other rules reach them as before, but not its mode.
+    server.set_rules(Rules {
+        fighting: true,
+        ..Rules::new(Mode::Survival)
+    });
+    server.tick();
+    assert_eq!(mode(&a), Some(Mode::Creative));
+    say(&mut server, "/gamemode sideways");
+    assert!(!server.survives(0));
+    say(&mut server, "/gamemode world");
+    assert!(server.survives(0));
+    let all = drain(&a);
+    assert!(all.iter().any(hurt), "they're told how they are");
+}

@@ -40,7 +40,7 @@ const HANDING: Duration = Duration::from_millis(1);
 const LATE: Duration = Duration::from_millis(400);
 
 /// Overall loudness.
-const MASTER: f32 = 0.5;
+const OVERALL: f32 = 0.5;
 /// At most this many sounds play at once (natively); more are dropped.
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_VOICES: usize = 32;
@@ -221,7 +221,7 @@ impl Audio {
         if !out.ready() {
             return;
         }
-        let volumes = volumes.map(|v| v * loud * MASTER);
+        let volumes = volumes.map(|v| v * loud * OVERALL);
         let now = Instant::now();
         for (i, what) in Ambience::ALL.into_iter().enumerate() {
             let file = what.file();
@@ -312,7 +312,7 @@ impl Audio {
         let (level, varies) = sound.level();
         let wild = if sound.wild() { self.weather } else { 1.0 };
         let mut voice = Voice {
-            volume: volume * level * wild * self.volume * MASTER,
+            volume: volume * level * wild * self.volume * OVERALL,
             pitch: 1.0,
             pan,
             delay: 0.0,

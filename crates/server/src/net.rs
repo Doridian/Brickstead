@@ -893,7 +893,7 @@ mod tests {
         let mut answered = false;
         assert!(h.until(
             &a.end,
-            |m| matches!(m, ServerMsg::Names(n) if n[0].1 == "Eve")
+            |m| matches!(m, ServerMsg::Names(n) if n.iter().any(|n| n.1 == "Eve"))
         ));
         h.until(&e.end, |m| {
             answered |= matches!(m, ServerMsg::Edit { .. } | ServerMsg::Rejected { .. });

@@ -59,6 +59,7 @@ mod driving;
 mod edits;
 mod falling;
 mod flow;
+mod gamemode;
 mod gusts;
 mod landing;
 mod players;

@@ -180,7 +180,7 @@ impl Server {
     /// Whether client `i` can do anything: not while they're dead.
     pub(crate) fn alive(&self, i: usize) -> bool {
         let life = (self.clients[i].player).and_then(|p| self.lives.all.get(&p));
-        !self.rules.survival() || life.is_none_or(|l| l.health.alive())
+        !self.survives(i) || life.is_none_or(|l| l.health.alive())
     }
 
     fn near(&self, i: usize, at: I64Vec3, far: f64) -> bool {
@@ -191,13 +191,13 @@ impl Server {
     /// Whether client `i` can get at what's at `at` with their hands.
     pub(crate) fn may_use(&self, i: usize, at: I64Vec3) -> bool {
         let far = REACH + MAX_BRICK_EXTENT as f64;
-        exists(at) && (!self.rules.survival() || (self.alive(i) && self.near(i, at, far)))
+        exists(at) && (!self.survives(i) || (self.alive(i) && self.near(i, at, far)))
     }
 
     /// Client `i` asks for an edit: in survival it may have to wait till
     /// they can have done it, and takes or gives what it's made of.
     pub(crate) fn asks(&mut self, i: usize, seq: u32, op: EditOp) {
-        if !self.rules.survival() {
+        if !self.survives(i) {
             self.edit(i, seq, op);
             return;
         }
@@ -324,7 +324,7 @@ impl Server {
 
     /// Make a part for client `i` to hold.
     pub(crate) fn make(&mut self, i: usize, shape: u16) {
-        if !self.rules.survival() || !self.alive(i) {
+        if !self.survives(i) || !self.alive(i) {
             return;
         }
         let Some(player) = self.clients[i].player else {
@@ -342,32 +342,22 @@ impl Server {
         self.clients[i].at_work.bag_unsent = true;
     }
 
-    /// Everyone's here for survival from now on.
-    pub(crate) fn begin_survival(&mut self) {
-        for i in 0..self.clients.len() {
-            if self.clients[i].player.is_some() {
-                self.tell_life(i);
-            }
-        }
-    }
-
-    /// It's creative from now on: nothing waits any more, and nobody's dead.
-    pub(crate) fn end_survival(&mut self) {
-        for i in 0..self.clients.len() {
-            self.refuse_late(i);
-            if !self.alive(i)
-                && let Some(life) = self.life(i)
-            {
-                life.health = Health::default();
-                self.lives.unsaved = true;
-            }
+    /// Client `i` is in creative from now on: nothing waits any more, and
+    /// they aren't dead.
+    pub(crate) fn end_survival(&mut self, i: usize) {
+        self.refuse_late(i);
+        if let Some(life) = self.life(i)
+            && !life.health.alive()
+        {
+            life.health = Health::default();
+            self.lives.unsaved = true;
         }
     }
 
     /// Tell client `i`, who's just come, how they are and what they have.
     pub(crate) fn tell_life(&mut self, i: usize) {
         let now = self.ticks;
-        if !self.rules.survival() {
+        if !self.survives(i) {
             return;
         }
         let Some(life) = self.life(i) else {
@@ -434,7 +424,7 @@ impl Server {
 
     /// Client `i` loses `halves` half hearts, and maybe the last.
     pub(crate) fn hurt(&mut self, i: usize, harm: Harm, halves: u8) {
-        if !self.rules.survival()
+        if !self.survives(i)
             || halves == 0
             || !self.alive(i)
             || self.ticks < self.clients[i].at_work.safe_until
@@ -552,7 +542,7 @@ impl Server {
             return;
         };
         if !self.rules.fighting
-            || !self.rules.survival()
+            || !(self.survives(i) && self.survives(k))
             || i == k
             || !(self.alive(i) && self.alive(k))
             || self.ticks < c.at_work.hit_at + BLOWS
@@ -582,7 +572,7 @@ impl Server {
         if !p.is_finite() || !exists(p.as_i64vec3()) {
             return false;
         }
-        if !self.rules.survival() {
+        if !self.survives(i) {
             return true;
         }
         if !self.alive(i) {
@@ -624,10 +614,13 @@ impl Server {
 
     /// The tick's share of it: edits that are due, mending, and bags.
     pub(crate) fn live(&mut self) {
-        if !self.rules.survival() {
+        if !(0..self.clients.len()).any(|i| self.survives(i)) {
             return;
         }
         for i in 0..self.clients.len() {
+            if !self.survives(i) {
+                continue;
+            }
             self.keep_safe(i);
             let now = self.ticks;
             let late = &mut self.clients[i].at_work.late;
@@ -670,7 +663,7 @@ impl Server {
                 let feet = eye - DVec3::Y * self.clients[i].posture.eye();
                 if feet.distance(DVec3::from_array(bag.at)) > PICKED
                     || (bag.owner != player && self.ticks < bag.opens)
-                    || !self.alive(i)
+                    || !(self.survives(i) && self.alive(i))
                 {
                     continue;
                 }

@@ -18,12 +18,9 @@ use crate::net::Door;
 /// The last known key of a hub is kept in the world folder, so
 /// that players can join while it's away.
 const KEY_FILE: &str = "hub-key";
-/// What servers up to 0.2.5 called it.
-const OLD_KEY_FILE: &str = "master-key";
 
 pub fn kept_key(dir: &Path, hub: &str) -> Option<Key> {
-    let read = |name| std::fs::read_to_string(dir.join(name)).ok();
-    let text = read(KEY_FILE).or_else(|| read(OLD_KEY_FILE))?;
+    let text = std::fs::read_to_string(dir.join(KEY_FILE)).ok()?;
     let (url, key) = text.trim().split_once(' ')?;
     (url == hub).then(|| auth::unhex(key))?
 }
@@ -201,18 +198,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_key_an_older_server_kept_still_lets_players_in() {
+    fn the_key_kept_is_one_hubs() {
         let dir = std::env::temp_dir().join(format!("kept-key-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let hub = "https://m.example";
-        let keep = |name: &str, key: Key| {
-            std::fs::write(dir.join(name), format!("{hub} {}\n", auth::hex(&key))).unwrap();
-        };
         assert_eq!(kept_key(&dir, hub), None);
-        keep(OLD_KEY_FILE, [1; 32]);
-        assert_eq!(kept_key(&dir, hub), Some([1; 32]));
-        keep(KEY_FILE, [2; 32]);
+        std::fs::write(
+            dir.join(KEY_FILE),
+            format!("{hub} {}\n", auth::hex(&[2; 32])),
+        )
+        .unwrap();
         assert_eq!(kept_key(&dir, hub), Some([2; 32]));
+        assert_eq!(kept_key(&dir, "https://other.example"), None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

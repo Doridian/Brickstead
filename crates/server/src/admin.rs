@@ -43,7 +43,7 @@ pub(crate) enum By {
 }
 
 impl By {
-    fn name(&self) -> &str {
+    pub(crate) fn name(&self) -> &str {
         match self {
             By::Console => "console",
             By::Client(_, name) => name,
@@ -53,7 +53,7 @@ impl By {
 
 const ADMIN_HELP: &str = "for ops: /kick NAME [why], /ban NAME [why], /pardon NAME, /bans, \
     /ban-ip NAME or IP, /pardon-ip IP, /allowlist [on|off], /allow NAME, /disallow NAME, \
-    /op NAME, /deop NAME, /ops, /forget NAME (free it for another), /rule NAME VALUE. A player's id does for NAME";
+    /op NAME, /deop NAME, /ops, /forget NAME (free it for another), /rule NAME VALUE, /gamemode creative|survival|world [NAME]. A player's id does for NAME";
 
 impl Server {
     /// Let `player`, who has proved who they are, in from `ip`, or say why
@@ -181,6 +181,7 @@ impl Server {
             "pardon" | "unban" => Deed::Pardon,
             "allow" => Deed::Allow,
             "disallow" => Deed::Disallow,
+            "gamemode" => return Some(self.gamemode(by, args)),
             "ops" => return Some(self.access.describe_ops()),
             "bans" => return Some(self.access.describe_bans()),
             "allowlist" => {

@@ -20,9 +20,9 @@ const LIFTS: i64 = 12;
 impl Server {
     /// Whether client `i` may cut and paste here: they're told if not.
     fn may_copy(&mut self, i: usize) -> bool {
-        let creative = !self.rules.survival();
+        let creative = !self.survives(i);
         if !creative {
-            let msg = "only creative worlds have copying".to_owned();
+            let msg = "copying is for creative mode".to_owned();
             self.clients[i].send(ServerMsg::Chat(msg));
         }
         creative && self.alive(i)

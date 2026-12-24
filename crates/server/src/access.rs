@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use superbrick_common::auth::{self, Player};
 use superbrick_common::protocol::PlayerId;
+use superbrick_common::rules::Mode;
 
 /// A player's id, written as a UUID.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -63,6 +64,16 @@ struct IpBan {
     by: String,
 }
 
+/// Someone who plays by another mode than the world's.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Moded {
+    id: Id,
+    name: String,
+    /// `Mode::name`.
+    mode: String,
+}
+
 /// `access.json`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -73,6 +84,9 @@ struct Lists {
     ops: Vec<Entry>,
     banned: Vec<Ban>,
     banned_ips: Vec<IpBan>,
+    /// (Left out when there are none: servers before 0.2.7 can't read it.)
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    modes: Vec<Moded>,
 }
 
 #[derive(Default)]
@@ -213,6 +227,23 @@ impl Access {
 
     pub fn is_op(&self, id: &PlayerId) -> bool {
         self.lists.ops.iter().any(|e| e.id.0 == *id)
+    }
+
+    /// The mode player `id` plays by, if it's their own.
+    pub fn mode_of(&self, id: &PlayerId) -> Option<Mode> {
+        let own = self.lists.modes.iter().find(|m| m.id.0 == *id)?;
+        Mode::by_name(&own.mode)
+    }
+
+    /// Have player `id` play by `mode`, or as the world does.
+    pub fn set_mode(&mut self, id: PlayerId, name: &str, mode: Option<Mode>) {
+        self.lists.modes.retain(|m| m.id.0 != id);
+        self.lists.modes.extend(mode.map(|mode| Moded {
+            id: Id(id),
+            name: name.to_string(),
+            mode: mode.name().into(),
+        }));
+        self.save();
     }
 
     /// Make `player` an op or not. False if they (weren't or) were already.
@@ -391,6 +422,22 @@ mod tests {
         assert!(a.check(&player(2, "Bob"), HOME).is_err());
         a.set_op(&eve, true);
         assert!(a.check(&eve, HOME).is_ok(), "ops needn't be on it");
+    }
+
+    /// (A server from before there were any refuses a file with them in it.)
+    #[test]
+    fn modes_are_kept_and_left_out_when_there_are_none() {
+        let mut a = Access::default();
+        let bob = player(1, "Bob");
+        let text = |a: &Access| serde_json::to_string(&a.lists).unwrap();
+        a.set_mode(bob.id, "Bob", Some(Mode::Creative));
+        let read = Access {
+            lists: serde_json::from_str(&text(&a)).unwrap(),
+            ..Default::default()
+        };
+        assert_eq!(read.mode_of(&bob.id), Some(Mode::Creative));
+        a.set_mode(bob.id, "Bob", None);
+        assert!(a.mode_of(&bob.id).is_none() && !text(&a).contains("modes"));
     }
 
     #[test]

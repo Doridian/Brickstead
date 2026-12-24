@@ -1,7 +1,6 @@
 //! The world's rules (docs/survival.md §1): kept with it, told to players,
 //! and changed by `/rule`.
 
-use superbrick_common::protocol::ServerMsg;
 use superbrick_common::rules::Rules;
 
 use crate::Server;
@@ -36,23 +35,11 @@ impl Server {
             return;
         }
         self.has_rules = true;
-        let begins = rules.survival() && !self.rules.survival();
-        if self.rules.survival() && !rules.survival() {
-            self.end_survival();
-        }
-        self.rules = rules;
+        self.change_modes(|s| s.rules = rules);
         if let Some(saves) = &mut self.saves
             && let Err(err) = saves.save_rules(rules.to_text().as_bytes())
         {
             log::error!("saving {RULES_FILE}: {err}");
-        }
-        for c in &mut self.clients {
-            if c.player.is_some() && !c.gone {
-                c.send(ServerMsg::Rules(rules));
-            }
-        }
-        if begins {
-            self.begin_survival();
         }
     }
 

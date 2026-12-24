@@ -473,8 +473,9 @@ impl Server {
             kept: self.kept.get(&player).cloned(),
             day,
         });
-        self.clients[i].send(ServerMsg::Rules(self.rules));
-        if self.rules.survival() {
+        let rules = self.rules_for(i);
+        self.clients[i].send(ServerMsg::Rules(rules));
+        if rules.survival() {
             // They're there whatever they say next.
             self.moved(i, spawn);
         }
