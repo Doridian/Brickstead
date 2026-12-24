@@ -11,6 +11,8 @@ use superbrick_common::rules::Mode;
 use winit::keyboard::{Key, NamedKey};
 
 mod draw;
+mod keys;
+mod report;
 mod servers;
 
 use crate::net::online::{self, Online, SignIn};
@@ -40,6 +42,13 @@ pub enum Action {
     Hdr,
     /// Let others on the local network into this world.
     OpenLan,
+    /// Have a report written, of what there is to see behind the menu.
+    Report,
+    SendReport {
+        text: String,
+        /// Whether what was seen goes with it.
+        shot: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -83,7 +92,16 @@ pub enum Screen {
     Settings(Box<Screen>),
     /// How much to draw; then back to the settings.
     Graphics(Box<Screen>),
+    /// Which key does what (`keys.rs`); then back to the settings.
+    Keys(Box<Screen>),
     Pause,
+    /// Saying what's wrong (`report.rs`).
+    Report {
+        text: String,
+        shot: bool,
+        /// From the pause menu, and back to it.
+        paused: bool,
+    },
     /// The server went: it's being joined again. And what was wrong with the
     /// last try, if anything's known.
     Rejoin(String),
@@ -107,6 +125,8 @@ enum Hit {
     Row(usize),
     /// A setting, by where it is in `Menu::items`.
     Setting(usize),
+    /// An action with a key, by where it is in the list of them.
+    Key(usize),
     Field(usize),
 }
 
@@ -138,12 +158,20 @@ enum Button {
     OpenPage,
     Settings,
     Graphics,
+    Keys,
+    /// The key picked back to what it was at first.
+    Reset,
     Defaults,
     OpenLan,
     Fullscreen,
     Download,
     /// What kind of game a new world is.
     Mode,
+    Report,
+    /// Whether one goes with a report.
+    Screenshot,
+    Send,
+    Cancel,
 }
 
 impl Button {
@@ -174,13 +202,20 @@ impl Button {
             Button::OpenPage => "Open the page",
             Button::Settings => "Settings",
             Button::Graphics => "Graphics",
+            Button::Keys => "Keys",
+            Button::Reset => "Reset",
             Button::Defaults => "Defaults",
             // (`Menu::lan` says if it is.)
             Button::OpenLan => "Open to LAN",
-            Button::Fullscreen => "Fullscreen (F11)",
+            // (`Menu::label` says its key.)
+            Button::Fullscreen => "Fullscreen",
             Button::Download => "Get the app",
             // (`Menu::label` says which.)
             Button::Mode => "Mode",
+            Button::Report => "Report a problem",
+            Button::Screenshot => "Include screenshot",
+            Button::Send => "Send",
+            Button::Cancel => "Cancel",
             // (`Menu::hdr` says how it's set.)
             Button::Hdr => "HDR",
         }
@@ -228,6 +263,8 @@ pub struct Menu {
     pub fill: Option<bool>,
     /// Whether it's played by touch.
     pub touch: bool,
+    /// The key being asked for.
+    asking: keys::Asking,
     /// The slider being dragged.
     sliding: Option<usize>,
     online: Online,
@@ -264,6 +301,7 @@ impl Menu {
             options: Options::load(),
             fill: None,
             touch: false,
+            asking: Default::default(),
             sliding: None,
             online: Online::default(),
             saved: Vec::new(),
@@ -302,11 +340,13 @@ impl Menu {
         }
         self.field = 0;
         self.fresh = true;
+        self.asking = Default::default();
         self.screen = Some(screen);
     }
 
     pub fn close(&mut self) {
         self.screen = None;
+        self.asking = Default::default();
         self.online.stop_looking();
         self.online.stop_signing_in();
     }
@@ -394,6 +434,7 @@ impl Menu {
             Some(Screen::Account { name, hub }) => {
                 vec![("Name", name), ("Hub (for accounts)", hub)]
             }
+            Some(Screen::Report { text, .. }) => vec![("What's wrong?", text)],
             _ => Vec::new(),
         }
     }
@@ -462,8 +503,15 @@ impl Menu {
     /// A left click where the mouse is.
     pub fn click(&mut self) -> Option<Action> {
         let c = self.cursor?;
-        let hit = self.hits.iter().find(|(r, _)| r.contains(c)).map(|h| h.1)?;
-        match hit {
+        let hit = self.hits.iter().find(|(r, _)| r.contains(c)).map(|h| h.1);
+        let asked = self.stop_asking();
+        match hit? {
+            Hit::Key(k) => {
+                if asked != Some(k) {
+                    self.ask_key(k);
+                }
+                None
+            }
             Hit::Row(k) if matches!(self.screen, Some(Screen::Servers { .. })) => {
                 let id = self.rows.get(k)?.id();
                 // As for worlds, a second click joins it.
@@ -595,13 +643,28 @@ impl Menu {
             Button::MainMenu => return Some(Action::Leave),
             Button::Hdr => return Some(Action::Hdr),
             Button::OpenLan => return Some(Action::OpenLan),
+            Button::Report => return Some(Action::Report),
+            Button::Screenshot => {
+                if let Some(Screen::Report { shot, .. }) = &mut self.screen {
+                    *shot = !*shot;
+                }
+            }
+            Button::Send => return self.send_report(),
             Button::Fullscreen => {
                 self.options.fullscreen = !self.options.fullscreen;
             }
             Button::Settings => self.show(Screen::Settings(Box::new(screen))),
             Button::Graphics => self.show(Screen::Graphics(Box::new(screen))),
+            Button::Keys => {
+                self.show(Screen::Keys(Box::new(screen)));
+                self.scroll = 0;
+            }
+            Button::Reset => self.reset_key(),
             Button::Defaults => {
-                self.options.reset(self.items());
+                match screen {
+                    Screen::Keys(_) => self.options.keys = Default::default(),
+                    _ => self.options.reset(self.items()),
+                }
                 self.options.save();
             }
             Button::Play => return self.selected().map(Action::Play),
@@ -631,7 +694,7 @@ impl Menu {
                     self.show(Screen::Delete { world });
                 }
             },
-            Button::Back => return self.back(),
+            Button::Back | Button::Cancel => return self.back(),
             Button::Mode => {
                 if let Some(Screen::Create { mode, .. }) = &mut self.screen {
                     *mode = match mode {
@@ -766,11 +829,13 @@ impl Menu {
     pub fn back(&mut self) -> Option<Action> {
         match self.screen.as_ref()? {
             Screen::Main => {}
-            Screen::Pause => return Some(Action::Resume),
+            Screen::Pause | Screen::Report { paused: false, .. } => return Some(Action::Resume),
+            Screen::Report { .. } => self.show(Screen::Pause),
             Screen::Rejoin(_) => return Some(Action::Leave),
-            Screen::Message(_, then) | Screen::Settings(then) | Screen::Graphics(then) => {
-                self.show(*then.clone())
-            }
+            Screen::Message(_, then)
+            | Screen::Settings(then)
+            | Screen::Graphics(then)
+            | Screen::Keys(then) => self.show(*then.clone()),
             Screen::Worlds => self.show(Screen::Main),
             Screen::Servers { .. } => {
                 self.online.stop_looking();
@@ -793,6 +858,9 @@ impl Menu {
 
     /// A key pressed (with the text it types), while a menu shows.
     pub fn key(&mut self, key: &Key, text: Option<&str>) -> Option<Action> {
+        if self.keys_page_key(key) {
+            return None;
+        }
         match key {
             Key::Named(NamedKey::Escape) => return self.back(),
             Key::Named(NamedKey::Enter) => {
@@ -811,8 +879,9 @@ impl Menu {
                         return None;
                     }
                     Screen::Pause => Button::Resume,
+                    Screen::Report { .. } => Button::Send,
                     Screen::Main => Button::Singleplayer,
-                    Screen::Rejoin(_) => return None,
+                    Screen::Rejoin(_) | Screen::Keys(_) => return None,
                 };
                 return self.press(main);
             }
@@ -894,16 +963,25 @@ impl Menu {
 
     /// Type `text` into the field typed into.
     pub fn paste(&mut self, text: &str) {
-        let typed: String = text.chars().filter(|c| !c.is_control()).collect();
+        // (A report has lines, and room for more.)
+        let long = self.is_reporting();
+        let typed: String = match long {
+            true => (text.replace('\t', " ").chars())
+                .filter(|&c| c == '\n' || !c.is_control())
+                .collect(),
+            false => text.chars().filter(|c| !c.is_control()).collect(),
+        };
+        let most = if long { report::MOST } else { 200 };
         if !typed.is_empty() {
             let (field, fresh) = (self.focus(), std::mem::take(&mut self.fresh));
             if let Some((_, v)) = self.fields().into_iter().nth(field)
-                && v.chars().count() < 200
+                && v.chars().count() < most
             {
                 if fresh {
                     v.clear();
                 }
-                v.extend(typed.chars().take(200));
+                let room = most - v.chars().count();
+                v.extend(typed.chars().take(room));
             }
         }
     }

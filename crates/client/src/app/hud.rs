@@ -7,6 +7,7 @@ use superbrick_common::world::{Brick, World};
 use web_time::Instant;
 
 use super::App;
+use crate::input::bindings::Act;
 use crate::mesh::mesh_section;
 use crate::ui::inventory::Carried;
 
@@ -80,6 +81,7 @@ impl App {
     /// What's been said, and where we are if that's asked for.
     pub(super) fn show_text(&mut self, now: Instant) {
         let debug = self.debug.then(|| self.debug_lines());
+        let key = self.keys().name(Act::Chat);
         // (Over the hearts, where there are any.)
         let up = if self.session.survival() {
             crate::ui::hearts::ROWS
@@ -94,7 +96,7 @@ impl App {
                 true => crate::input::touch::left_of_buttons(size, slots),
                 false => size.x,
             };
-            lines.extend(self.chat.lines(now, room));
+            lines.extend(self.chat.lines(now, room, &key));
             r.set_text(&lines);
             r.set_debug_lines(debug.unwrap_or_default());
         }
@@ -126,6 +128,7 @@ impl App {
             renderer.set_hotbar(&slots);
             self.hotbar_shown = Some(showing);
         }
+        let key = self.menu.options.keys.name(Act::Use);
         // A brick's settings, over everything else.
         if let Some(panel) = &self.panel {
             let now = terrain
@@ -133,7 +136,7 @@ impl App {
                 .find(reg, panel.brick.key())
                 .and_then(|r| terrain.world().get(r))
                 .map_or(panel.brick.state, |b| b.state);
-            renderer.set_ui(&panel.draw(renderer.size(), now));
+            renderer.set_ui(&panel.draw(renderer.size(), now, &key));
             return;
         }
         if self.touch.on && !self.inventory.is_open() {
@@ -180,6 +183,7 @@ impl App {
             (self.builder.shape(), colour),
             self.builder.hud(reg).selected,
             survival.then_some(carried),
+            &key,
         ));
         if self.icons_shown != Some(colour) {
             let icons: Vec<_> = layout

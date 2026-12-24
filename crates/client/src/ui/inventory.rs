@@ -386,7 +386,7 @@ impl Layout {
 
     /// Everything but the icons, as rectangles: the panel, its headings,
     /// cells (the hovered one lit, the selected shape and colour marked),
-    /// swatches, and the name of what's pointed at.
+    /// swatches, and the name of what's pointed at. `key` shuts it.
     pub fn draw(
         &self,
         reg: &ShapeRegistry,
@@ -394,6 +394,7 @@ impl Layout {
         selected: (ShapeId, u16),
         slot: usize,
         carried: Option<Carried>,
+        key: &str,
     ) -> Vec<UiRect> {
         const WHITE: [f32; 3] = [0.95, 0.95, 0.95];
         const GOLD: [f32; 3] = [1.0, 0.82, 0.35];
@@ -416,14 +417,14 @@ impl Layout {
         };
         ui::text(&mut out, self.title, &title, px, WHITE);
         let hint = match self.touch {
-            Some(_) => "Tap here to close",
-            None => "E or Esc to close",
+            Some(_) => "Tap here to close".into(),
+            None => format!("{key} or Esc to close"),
         };
         let hint_at = Vec2::new(
-            p.min.x + p.size.x - PAD * s - ui::text_width(hint, px),
+            p.min.x + p.size.x - PAD * s - ui::text_width(&hint, px),
             self.title.y,
         );
-        ui::text(&mut out, hint_at, hint, px, DIM);
+        ui::text(&mut out, hint_at, &hint, px, DIM);
         for &(at, name) in &self.headings {
             ui::text(&mut out, at, name, px, GOLD);
         }
@@ -753,7 +754,7 @@ mod tests {
             told: &|_| "takes 8 glass, 4 copper, 1 gold; enough for 0".into(),
         };
         let shape = reg.by_name("slope_inverted_2x2").unwrap();
-        let all = l.draw(&reg, None, (shape, 0), 0, Some(carried));
+        let all = l.draw(&reg, None, (shape, 0), 0, Some(carried), "E");
         let end = l.panel.min.x + l.panel.size.x;
         let over = all.iter().find(|r| r.rect[0] + r.rect[2] > end + 1.0);
         assert!(over.is_none(), "{over:?}, {end}");

@@ -75,14 +75,14 @@ struct App {
     camera: Camera,
     fly: FlyController,
     builder: Builder,
-    /// Our own edits, for Z (undo) and Y (redo).
+    /// Our own edits, for undoing and redoing.
     history: crate::build::History,
     chat: crate::ui::chat::Chat,
     #[cfg(not(target_arch = "wasm32"))]
     backdrop_since: Instant,
     /// What was last asked of the window.
     fullscreen_set: Option<bool>,
-    /// What Control V sets down.
+    /// What pasting sets down.
     copied: Option<superbrick_common::craft::Craft>,
     clipboard: crate::ui::clipboard::Clipboard,
     mods: crate::ui::chat::Mods,
@@ -117,6 +117,10 @@ struct App {
     inventory: crate::ui::inventory::Inventory,
     /// The settings of a brick, while they're open.
     panel: Option<crate::ui::settings::Panel>,
+    /// The player list's key is held.
+    // (Read by whatever draws the list.)
+    #[allow(dead_code)]
+    pub(super) list_held: bool,
     /// The keys key sensors read that are held.
     keys_held: crate::input::keys::Held,
     /// Gamepads, for key sensors too.
@@ -160,10 +164,10 @@ struct App {
     /// Where a cable being strung starts (§5.4): the first connector's
     /// exit, which way, and the kind of cable.
     cable_start: Option<(Exits, CableKind)>,
-    /// The axis V tipped about when the ghost was last shown, and where
+    /// The axis tipping was about when the ghost was last shown, and where
     /// the gizmo's keys are.
     ghost_tip: Dir,
-    gizmo_keys: Vec<(DVec3, char)>,
+    gizmo_keys: Vec<(DVec3, String)>,
     last_frame: Option<Instant>,
     /// Whether the pointer is locked for mouse look.
     grabbed: bool,
@@ -172,11 +176,20 @@ struct App {
     dev: dev::Dev,
     times: superbrick_common::times::Steps,
     report_said: report::Said,
+    /// What the report being written is of.
+    reporting: Option<report::Seen>,
     /// Whether there's been anything to see yet.
     #[cfg(target_arch = "wasm32")]
     shown: bool,
     /// When the last capped frame was due.
     frame_due: Option<Instant>,
+}
+
+impl App {
+    /// Which key does what.
+    fn keys(&self) -> &crate::input::bindings::Bindings {
+        &self.menu.options.keys
+    }
 }
 
 /// Frame counter for the stats shown in the window title.

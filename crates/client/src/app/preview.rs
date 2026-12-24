@@ -7,6 +7,7 @@ use superbrick_common::world::World;
 use super::App;
 use crate::build::Builder;
 use crate::cables;
+use crate::input::bindings::Act;
 use crate::mesh::{SectionMesh, mesh_section};
 use crate::ui::gizmo::{Turn, gizmo};
 
@@ -67,7 +68,7 @@ impl App {
         if brick == self.ghost && tip == self.ghost_tip {
             return;
         }
-        // Turned (R or V): drawn turning from how it was.
+        // Turned: drawn turning from how it was.
         let turned = match (self.ghost, brick) {
             (Some(old), Some(new))
                 if old.kind.shape == new.kind.shape && old.orient != new.orient =>
@@ -102,7 +103,7 @@ impl App {
                 (b.pos + bounds.max.as_i64vec3()).as_dvec3(),
             ))
         });
-        // Round it, what R and V would do to it.
+        // Round it, what the keys for that would do to it.
         let gizmo = bounds.map(|(lo, hi)| {
             gizmo(
                 lo,
@@ -111,13 +112,13 @@ impl App {
                     Turn {
                         axis: Builder::TURN_AXIS,
                         step: Orientation::yaw(1),
-                        key: 'R',
+                        key: self.menu.options.keys.name(Act::Turn),
                         colour: superbrick_common::colour::YELLOW,
                     },
                     Turn {
                         axis: tip,
                         step: crate::build::quarter_turn(tip),
-                        key: 'V',
+                        key: self.menu.options.keys.name(Act::Tip),
                         colour: superbrick_common::colour::MEDIUM_BLUE,
                     },
                 ],

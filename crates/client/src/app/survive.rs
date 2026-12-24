@@ -21,6 +21,7 @@ use winit::event::MouseButton;
 
 use super::App;
 use crate::build::REACH;
+use crate::input::bindings::Act;
 use crate::sound::Sound;
 use crate::tools::{show, struck};
 use crate::ui::hearts;
@@ -299,16 +300,24 @@ impl App {
         }
         let lines = match self.touch.on {
             true => [
-                "hold Break to mine, and build with Place",
-                "Bricks shows what you carry, and what you can build with it",
+                "hold Break to mine, and build with Place".to_string(),
+                "Bricks shows what you carry, and what you can build with it".into(),
             ],
-            false => [
-                "hold the left mouse button to mine, and build with the right one",
-                "E shows what you carry, and what you can build with it; T is for chatting",
-            ],
+            false => {
+                let keys = self.keys();
+                let (mine, build) = (keys.held(Act::Break), keys.held(Act::Place));
+                let (bag, chat) = (keys.name(Act::Use), keys.name(Act::Chat));
+                [
+                    format!("hold {mine} to mine, and build with {build}"),
+                    format!(
+                        "{bag} shows what you carry, and what you can build with it; {chat} is \
+                         for chatting"
+                    ),
+                ]
+            }
         };
         for line in lines {
-            self.chat.push(line.into());
+            self.chat.push(line);
         }
     }
 
@@ -318,17 +327,18 @@ impl App {
             return;
         };
         let word = if self.inside_player(terrain, b) {
-            "you're in the way of that: step back"
+            "you're in the way of that: step back".into()
         } else if terrain.can_place(b) {
             return;
         } else if self.touch.on {
-            "that doesn't fit there: try elsewhere, or Turn it"
+            "that doesn't fit there: try elsewhere, or Turn it".into()
         } else {
-            "that doesn't fit there: try elsewhere, or turn it with R or V"
+            let (turn, tip) = (self.keys().name(Act::Turn), self.keys().name(Act::Tip));
+            format!("that doesn't fit there: try elsewhere, or turn it with {turn} or {tip}")
         };
         if self.survive.quiet <= 0.0 {
             self.survive.quiet = SAID;
-            self.chat.push(word.into());
+            self.chat.push(word);
         }
     }
 
@@ -383,7 +393,10 @@ impl App {
                     built.pop_front();
                 }
                 if bed {
-                    let how = if self.touch.on { "tap Use" } else { "press E" };
+                    let how = match self.touch.on {
+                        true => "tap Use".into(),
+                        false => format!("press {}", self.keys().name(Act::Use)),
+                    };
                     let line = format!("look at the bed and {how}, to get up by it if you die");
                     self.chat.push(line);
                 }
@@ -610,7 +623,10 @@ impl App {
             mined: (s.mining.as_ref()).and_then(|m| Some(m.spent / m.takes?)),
             counts,
             red: s.red,
-            touch: self.touch.on,
+            up: match self.touch.on {
+                true => "Tap to get up".into(),
+                false => format!("Click or press {} to get up", self.keys().name(Act::Up)),
+            },
             dropped: self.session.rules().death == superbrick_common::rules::Death::Drop,
             dead: self.is_dead().then(|| s.died_of.map_or("", how)),
         };

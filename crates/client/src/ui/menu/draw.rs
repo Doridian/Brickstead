@@ -4,11 +4,18 @@ use glam::Vec2;
 use superbrick_common::auth;
 use superbrick_common::rules::Mode;
 
+mod keys;
+mod report;
+mod widgets;
+
+use super::report::Fate;
 use super::servers::Row;
 use super::{Button, Hit, Menu, ROWS, SERVER_ROWS, Screen};
+use crate::input::bindings::Act;
 use crate::net::online::SignIn;
 use crate::net::profile;
 use crate::ui::inventory::Rect;
+use crate::ui::options::Item;
 use crate::ui::{self, UiRect};
 use crate::worlds;
 
@@ -349,6 +356,8 @@ impl Menu {
             Screen::Pause => self.pause_page(&mut page),
             Screen::Settings(_) => self.settings_page(&mut page, "Settings"),
             Screen::Graphics(_) => self.settings_page(&mut page, "Graphics"),
+            Screen::Report { text, shot, .. } => self.report_page(&mut page, text, *shot),
+            Screen::Keys(_) => self.keys_page(&mut page),
             Screen::Worlds => self.worlds_page(&mut page),
             Screen::Servers { public } => self.servers_page(&mut page, *public),
             Screen::SignIn => self.sign_in_page(&mut page),
@@ -391,10 +400,17 @@ impl Menu {
             (Button::Fullscreen, ..) if self.touch && self.options.fullscreen => {
                 "Leave fullscreen".into()
             }
-            (Button::Fullscreen, ..) if self.options.fullscreen => "Leave fullscreen (F11)".into(),
-            // (No F11 where there are no keys.)
+            // (No key for it where there are no keys.)
             (Button::Fullscreen, ..) if self.touch => "Fullscreen".into(),
+            (Button::Fullscreen, ..) => {
+                let what = match self.options.fullscreen {
+                    true => "Leave fullscreen",
+                    false => "Fullscreen",
+                };
+                format!("{what} ({})", self.options.keys.name(Act::Fullscreen))
+            }
             (Button::OpenLan, _, Some(port)) => format!("Open to LAN, port {port}"),
+            (Button::Send, ..) if Fate::now() == Fate::Saved => "Save".into(),
             (Button::Mode, ..) => match self.screen {
                 Some(Screen::Create { mode, .. }) => format!("Mode: {}", mode.name()),
                 _ => b.label().into(),
@@ -423,6 +439,7 @@ impl Menu {
         let mut buttons = vec![
             (Button::Resume, true),
             (Button::Settings, true),
+            (Button::Report, true),
             (Button::MainMenu, true),
         ];
         if let Some(open) = self.lan {
@@ -435,10 +452,14 @@ impl Menu {
             buttons.insert(1, (Button::Fullscreen, true));
         }
         page.column(self, &buttons);
-        if self.fill == Some(true) && !self.options.fullscreen && !self.touch {
+        // (With another key for it there's nothing to look out for.)
+        let control = self.options.keys.name(Act::Sprint) == "Control";
+        if control && self.fill == Some(true) && !self.options.fullscreen && !self.touch {
             page.y += page.gap;
-            let why = "In fullscreen, Control W sprints and doesn't close the tab.";
-            page.centred(why, 1.0, [0.8, 0.85, 0.9]);
+            let forward = self.options.keys.name(Act::Forward);
+            let why =
+                format!("In fullscreen, Control {forward} sprints and doesn't close the tab.");
+            page.centred(&why, 1.0, [0.8, 0.85, 0.9]);
             page.y += page.line;
         }
     }
@@ -448,12 +469,24 @@ impl Menu {
         page.title(title, 2.0);
         for (k, &item) in self.items().iter().enumerate() {
             let (value, along) = (self.options.shown(item), self.options.along(item));
-            page.setting(k, item.label(), &value, along, self.field == k);
+            let label = match item {
+                Item::Fullscreen if !self.touch => {
+                    format!(
+                        "{} ({})",
+                        item.label(),
+                        self.options.keys.name(Act::Fullscreen)
+                    )
+                }
+                _ => item.label().into(),
+            };
+            page.setting(k, &label, &value, along, self.field == k);
         }
         page.y += page.gap;
         let mut buttons = vec![(Button::Back, true), (Button::Defaults, true)];
         match self.screen {
-            Some(Screen::Settings(_)) => buttons.push((Button::Graphics, true)),
+            Some(Screen::Settings(_)) => {
+                page.row(self, &[(Button::Graphics, true), (Button::Keys, true)]);
+            }
             _ if self.hdr.is_some() => buttons.push((Button::Hdr, true)),
             _ => {}
         }

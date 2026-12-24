@@ -175,15 +175,20 @@ pub struct Account {
 pub struct Report {
     /// Their words, and where and when it was, as Markdown.
     pub text: String,
-    /// What they saw: a PNG, in Base64.
+    /// What they saw: a PNG, in Base64, or nothing if they left it out.
     pub shot: String,
 }
+
+/// Said of a picture that isn't one. Hubs up to 0.2.7 say it of none, too,
+/// which games know them by.
+pub const NO_PNG: &str = "the picture isn't a PNG";
 
 /// The longest text and the biggest picture (bytes) a report may have.
 pub const REPORT_TEXT: usize = 8 << 10;
 pub const REPORT_SHOT: usize = 6 << 20;
 
 impl Report {
+    /// An empty `png` is none.
     pub fn new(text: String, png: &[u8]) -> Self {
         use base64::prelude::*;
         Self {
@@ -192,17 +197,20 @@ impl Report {
         }
     }
 
-    /// The picture, if it is one and not too big.
-    pub fn png(&self) -> Result<Vec<u8>, String> {
+    /// The picture, if there's one: it has to be a PNG and not too big.
+    pub fn png(&self) -> Result<Option<Vec<u8>>, String> {
         use base64::prelude::*;
+        if self.shot.is_empty() {
+            return Ok(None);
+        }
         let png = (BASE64_STANDARD.decode(&self.shot)).map_err(|_| "the picture isn't readable")?;
         if !png.starts_with(b"\x89PNG\r\n\x1a\n") {
-            return Err("the picture isn't a PNG".into());
+            return Err(NO_PNG.into());
         }
         if png.len() > REPORT_SHOT {
             return Err("the picture's too big".into());
         }
-        Ok(png)
+        Ok(Some(png))
     }
 }
 

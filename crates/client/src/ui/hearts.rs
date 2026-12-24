@@ -38,8 +38,8 @@ pub struct Shown {
     pub counts: Vec<Option<u32>>,
     /// How red the view is, from being hurt.
     pub red: f32,
-    /// They play by touch.
-    pub touch: bool,
+    /// How they get up, dead.
+    pub up: String,
     /// They're dead: what's said of it.
     pub dead: Option<&'static str>,
     /// And what they carried is left there.
@@ -79,10 +79,6 @@ pub fn draw(shown: &Shown, size: Vec2) -> Vec<UiRect> {
     if let Some(how) = shown.dead {
         out.push(UiRect::srgb(Vec2::ZERO, size, [0.12, 0.0, 0.0], 0.55));
         let mut y = size.y * 0.36;
-        let up = match shown.touch {
-            true => "Tap to get up",
-            false => "Click or press Space to get up",
-        };
         let left = match shown.dropped {
             true => "What you carried lies where you fell",
             false => "",
@@ -92,7 +88,7 @@ pub fn draw(shown: &Shown, size: Vec2) -> Vec<UiRect> {
             (how, 2.0, [1.0, 0.75, 0.7]),
             ("", 2.0, WHITE),
             (left, 2.0, WHITE),
-            (up, 2.0, WHITE),
+            (&shown.up, 2.0, WHITE),
         ] {
             let at = Vec2::new((size.x - text_width(line, px)) / 2.0, y).floor();
             text(&mut out, at, line, px, rgb);
@@ -199,7 +195,7 @@ mod tests {
         let shown = Shown {
             dead: Some("You got too close to the wildlife"),
             dropped: true,
-            touch: true,
+            up: "Tap to get up".into(),
             ..Default::default()
         };
         let size = Vec2::new(640.0, 1385.0);

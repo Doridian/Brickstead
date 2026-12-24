@@ -4,11 +4,11 @@
 use glam::Vec2;
 use superbrick_common::power::Input;
 use web_time::Instant;
-use winit::event::{ElementState, MouseButton, TouchPhase};
-use winit::keyboard::KeyCode;
+use winit::event::{MouseButton, TouchPhase};
 
 use super::App;
 use super::act::REPEAT_DELAY;
+use crate::input::bindings::Act;
 use crate::input::touch::{self, Did, InMenu, Pad};
 
 /// How far a finger drags a list for each row it goes on (pixels drawn).
@@ -69,10 +69,10 @@ impl App {
                 self.builder.select(k);
                 self.tick();
             }
-            Did::Press(Pad::Break) => return self.mouse(true, MouseButton::Left),
-            Did::Release(Pad::Break) => return self.mouse(false, MouseButton::Left),
-            Did::Press(Pad::Place) => return self.mouse(true, MouseButton::Right),
-            Did::Release(Pad::Place) => return self.mouse(false, MouseButton::Right),
+            Did::Press(Pad::Break) => self.hit(MouseButton::Left, true),
+            Did::Release(Pad::Break) => self.hit(MouseButton::Left, false),
+            Did::Press(Pad::Place) => self.hit(MouseButton::Right, true),
+            Did::Release(Pad::Place) => self.hit(MouseButton::Right, false),
             Did::Press(Pad::Use) => {
                 if self.session.riding().is_none() && self.aimed_construct().is_some() {
                     if self.aimed_seat().is_some() {
@@ -91,12 +91,12 @@ impl App {
                 if self.turning.take().is_some_and(long) {
                     self.builder.tip(self.tip_axis());
                 } else {
-                    self.builder.key(KeyCode::KeyR);
+                    self.builder.act(Act::Turn);
                 }
                 self.tick();
             }
             Did::Press(Pad::Fly) => {
-                self.fly.key(KeyCode::KeyF, ElementState::Pressed);
+                self.fly.act(Act::Fly, true);
                 self.tick();
             }
             Did::Press(Pad::Undo) => self.undo(false),

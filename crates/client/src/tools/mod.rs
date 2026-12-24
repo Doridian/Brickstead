@@ -23,6 +23,7 @@ use superbrick_common::shape::Colour;
 use superbrick_common::survival::material;
 use superbrick_common::world::Brick;
 
+use crate::input::bindings::{Act, Bindings};
 use crate::physics::{self, Aabb};
 use crate::sound::Sound;
 use crate::terrain::Terrain;
@@ -72,38 +73,41 @@ impl Tool {
     }
 
     /// What to do with it, for who hasn't held one before.
-    pub fn hint(self) -> &'static str {
+    pub fn hint(self, keys: &Bindings) -> String {
+        let (grip, ways) = (keys.grip(), keys.ways());
+        let (first, second) = (keys.click(Act::Place), keys.click(Act::Break));
+        let up = keys.name(Act::Up);
         match self {
-            Tool::Picks => {
-                "ice picks: face a wall and hold a mouse button to dig in. W A S D climb, \
-                 Space jumps off, letting go falls. For ice, snow, rock, soil and wood: \
-                 buildings take climbing claws"
-            }
-            Tool::Claws => {
-                "climbing claws: hold a mouse button at a wall to hang on, W A S D climb, \
-                 Space jumps off. They hold in bricks too, but slip on glass and metal"
-            }
-            Tool::Gloves => {
-                "gecko gloves: hold a mouse button at a wall to hang on, W A S D climb, \
-                 Space jumps off. They stick to anything, if a little slower"
-            }
-            Tool::Hook => {
-                "grappling hook: right click throws it. Once it's caught, hold right to be \
-                 pulled in, left to let out rope, W A S D to swing; Space lets go"
-            }
-            Tool::Glider => {
-                "glider: right click in the air spreads it (jump off something high). It \
-                 turns after where you look, in a bank that costs speed; look down to go \
-                 faster, up to climb and slow; right click or Space folds it"
-            }
-            Tool::Compass => {
-                "compass: the letter at the red mark on top is the way you face (N, E, S \
-                 or W). The number is how high you are over the sea, in metres"
-            }
-            Tool::Flashlight => {
-                "flashlight: right click switches it on and off, and so does L whatever \
-                 you hold. It stays on while you build and mine"
-            }
+            Tool::Picks => format!(
+                "ice picks: face a wall and hold {grip} to dig in. {ways} climb, {up} jumps \
+                 off, letting go falls. For ice, snow, rock, soil and wood: buildings take \
+                 climbing claws"
+            ),
+            Tool::Claws => format!(
+                "climbing claws: hold {grip} at a wall to hang on, {ways} climb, {up} jumps \
+                 off. They hold in bricks too, but slip on glass and metal"
+            ),
+            Tool::Gloves => format!(
+                "gecko gloves: hold {grip} at a wall to hang on, {ways} climb, {up} jumps \
+                 off. They stick to anything, if a little slower"
+            ),
+            Tool::Hook => format!(
+                "grappling hook: {first} throws it. Once it's caught, hold {first} to be \
+                 pulled in, {second} to let out rope, {ways} to swing; {up} lets go"
+            ),
+            Tool::Glider => format!(
+                "glider: {first} in the air spreads it (jump off something high). It turns \
+                 after where you look, in a bank that costs speed; look down to go faster, \
+                 up to climb and slow; {first} or {up} folds it"
+            ),
+            Tool::Compass => "compass: the letter at the red mark on top is the way you face \
+                 (N, E, S or W). The number is how high you are over the sea, in metres"
+                .into(),
+            Tool::Flashlight => format!(
+                "flashlight: {first} switches it on and off, and so does {} whatever you \
+                 hold. It stays on while you build and mine",
+                keys.name(Act::Flashlight)
+            ),
         }
     }
 

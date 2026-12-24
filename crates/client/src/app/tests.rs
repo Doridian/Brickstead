@@ -12,6 +12,7 @@ use superbrick_common::survival::bag::Bag;
 use superbrick_common::survival::health::Harm;
 
 use super::*;
+use crate::input::bindings::{Act, Bind, On};
 use crate::ui::menu::Screen;
 
 const SPAWN: DVec3 = DVec3::new(0.0, 500.0, 0.0);
@@ -125,10 +126,7 @@ fn whoever_only_looks_on_flies_and_does_nothing_else() {
     app.frame();
     assert!(!app.fly.walking && !app.inventory.is_open());
     said(&server);
-    let _ = app.fly.key(
-        winit::keyboard::KeyCode::KeyF,
-        winit::event::ElementState::Pressed,
-    );
+    let _ = app.fly.act(Act::Fly, true);
     app.set_inventory(true);
     for button in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] {
         app.click(button);
@@ -563,4 +561,63 @@ fn a_world_that_cant_be_opened_says_so() {
         panic!("nothing said");
     };
     assert!(why.contains("\"Home\" can't be opened"), "{why}");
+}
+
+#[test]
+fn the_player_list_shows_while_its_key_is_held_and_nothing_opens() {
+    let mut app = app();
+    let _server = enter(&mut app, Mode::Creative, Bag::default(), None);
+    app.grabbed = true;
+    let tab = On::from(winit::keyboard::KeyCode::Tab);
+    app.begin(app.keys().find(tab, app.mods).unwrap(), false);
+    app.frame();
+    assert!(app.list_held);
+    app.end(tab);
+    assert!(!app.list_held);
+    for opened in [Act::Chat, Act::Use] {
+        app.begin(Act::Players, false);
+        app.begin(opened, false);
+        app.frame();
+        assert!(app.busy() && !app.list_held, "{opened:?}");
+        app.chat.close();
+        app.set_inventory(false);
+    }
+    app.begin(Act::Players, false);
+    app.menu.show(Screen::Pause);
+    app.frame();
+    assert!(!app.list_held);
+}
+
+#[test]
+fn whatever_key_breaking_and_walking_are_on_they_stop_as_it_is_let_go() {
+    let mut app = app();
+    let _server = enter(&mut app, Mode::Creative, Bag::default(), None);
+    (app.grabbed, app.entered) = (true, None);
+    let code = winit::keyboard::KeyCode::KeyK;
+    let bind = Bind::new(code.into());
+    app.menu.options.keys.set(Act::Break, Some(bind));
+    app.begin(app.keys().find(bind.on, app.mods).unwrap(), false);
+    assert_eq!(app.held.map(|h| h.0), Some(MouseButton::Left));
+    app.end(bind.on);
+    assert!(app.held.is_none());
+    // The mouse button it was on does nothing now.
+    app.mouse(true, MouseButton::Left);
+    assert!(app.held.is_none());
+    app.menu.options.keys.set(Act::Break, None);
+    app.menu.options.keys.set(Act::Sprint, Some(bind));
+    app.begin(Act::Sprint, false);
+    assert!(app.fly.sprinting());
+    app.end(bind.on);
+    assert!(!app.fly.sprinting());
+}
+
+#[test]
+fn hints_in_the_chat_name_the_key_that_is_bound() {
+    let mut app = app();
+    let _server = enter(&mut app, Mode::Creative, Bag::default(), None);
+    let code = winit::keyboard::KeyCode::KeyH;
+    (app.menu.options.keys).set(Act::Settle, Some(Bind::new(code.into())));
+    app.settle();
+    let lines = app.chat.lines(Instant::now(), 1280.0, "T");
+    assert!(lines[0].0.contains("press H to set it"), "{lines:?}");
 }

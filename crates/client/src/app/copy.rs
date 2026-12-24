@@ -1,4 +1,4 @@
-//! Copying in creative worlds: Control C, X and V on vehicles and whatever
+//! Copying in creative worlds: copy, cut and paste for vehicles and whatever
 //! else is one thing, and the ready-made ones in the inventory.
 
 use glam::{DVec3, IVec3};
@@ -9,6 +9,7 @@ use superbrick_common::shape::ShapeRegistry;
 
 use super::*;
 use crate::build::REACH;
+use crate::input::bindings::Act;
 use crate::sound::Sound;
 
 /// How far in front of the player something's set down that they aren't
@@ -73,6 +74,7 @@ impl App {
             return;
         }
         let loose = self.aimed_construct().map(|c| c.0);
+        let (copy, paste) = (self.keys().name(Act::Copy), self.keys().name(Act::Paste));
         let Some(terrain) = self.session.terrain() else {
             return;
         };
@@ -84,10 +86,10 @@ impl App {
                 }
                 let n = self.copied.as_ref().map_or(0, |c| c.bricks.len());
                 let done = if cut { "cut" } else { "copied" };
-                format!("{done} {n} bricks: Control V sets them down")
+                format!("{done} {n} bricks: {paste} sets them down")
             }
             (None, Some(_)) if cut => {
-                "only what's loose can be cut: copy this with Control C".into()
+                format!("only what's loose can be cut: copy this with {copy}")
             }
             (None, Some(b)) if b.flags.contains(BrickFlags::NATURAL) => {
                 "that's the land: aim at something built".into()
@@ -96,7 +98,7 @@ impl App {
                 Some(craft) => {
                     let n = craft.bricks.len();
                     self.copied = Some(craft);
-                    format!("copied {n} bricks: Control V sets them down, loose")
+                    format!("copied {n} bricks: {paste} sets them down, loose")
                 }
                 None => format!(
                     "too big to copy: more than {} bricks",
@@ -115,8 +117,10 @@ impl App {
             return;
         }
         let Some(craft) = &self.copied else {
-            self.chat
-                .push("nothing's copied: aim at a vehicle and press Control C".into());
+            let key = self.keys().name(Act::Copy);
+            self.chat.push(format!(
+                "nothing's copied: aim at a vehicle and press {key}"
+            ));
             return;
         };
         let Some(terrain) = self.session.terrain() else {
@@ -132,7 +136,7 @@ impl App {
         }
     }
 
-    /// Set down ready-made vehicle `k`, and have Control V set down more.
+    /// Set down ready-made vehicle `k`, and have pasting set down more.
     pub(super) fn set_down_ready(&mut self, k: usize) {
         if !self.may_copy() {
             return;
@@ -145,8 +149,9 @@ impl App {
             return;
         };
         self.copied = Some(Craft::new(bricks, cables));
+        let (get_in, paste) = (self.keys().name(Act::Use), self.keys().name(Act::Paste));
         self.chat.push(format!(
-            "a {name}: {} (E on its seat gets in, Control V sets down another)",
+            "a {name}: {} ({get_in} on its seat gets in, {paste} sets down another)",
             ready::HOW[k]
         ));
         self.paste();

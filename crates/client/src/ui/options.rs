@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::graphics::{CLOUDS, DISTANCE, Graphics, LINES, SHADOWS};
+use crate::input::bindings::Bindings;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -26,6 +27,8 @@ pub struct Options {
     pub vsync: bool,
     /// Most frames a second; 0 for no limit.
     pub fps: u16,
+    /// Which key does what.
+    pub keys: Bindings,
 }
 
 impl Default for Options {
@@ -41,6 +44,7 @@ impl Default for Options {
             fullscreen: false,
             vsync: true,
             fps: 0,
+            keys: Bindings::default(),
         }
     }
 }
@@ -119,7 +123,7 @@ impl Item {
             Item::Corners => "Darker corners",
             Item::Detail => "Fine detail",
             Item::FarBlur => "Soft distance",
-            Item::Fullscreen => "Fullscreen (F11)",
+            Item::Fullscreen => "Fullscreen",
             Item::Vsync => "Wait for display (vsync)",
             Item::Fps => "Frame rate limit",
         }
@@ -200,6 +204,7 @@ impl Options {
                 graphics: self.graphics,
                 vsync: self.vsync,
                 fps: self.fps,
+                keys: self.keys,
                 ..first
             }
         };
@@ -387,5 +392,24 @@ mod tests {
         let o: Options =
             serde_json::from_str(r#"{"lines": 1, "distance": 99, "clouds": 9}"#).unwrap();
         assert_eq!(o.sane().graphics, Graphics::FULL);
+    }
+
+    #[test]
+    fn keys_are_kept_with_the_rest_and_nonsense_among_them_costs_nothing_else() {
+        use crate::input::bindings::Act;
+        let was = r#"{"volume":40,"clouds":1}"#;
+        let o: Options = serde_json::from_str(was).unwrap();
+        assert_eq!(o.keys, Bindings::default(), "there were none yet");
+        let was = r#"{"volume":40,"keys":{"use":"KeyP","dance":"KeyO","undo":"Nope","redo":7}}"#;
+        let mut o: Options = serde_json::from_str(was).unwrap();
+        assert_eq!((o.volume, o.keys.name(Act::Use)), (40, "P".into()));
+        assert_eq!(o.keys.without().count(), 0);
+        let back: Options = serde_json::from_str(&serde_json::to_string(&o).unwrap()).unwrap();
+        assert_eq!(back, o);
+        // The settings' defaults leave them alone.
+        o.reset(ITEMS);
+        assert_eq!((o.volume, o.keys), (100, back.keys));
+        let o: Options = serde_json::from_str(r#"{"volume":40,"keys":3}"#).unwrap();
+        assert_eq!((o.volume, o.keys), (40, Bindings::default()));
     }
 }

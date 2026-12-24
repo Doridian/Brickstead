@@ -10,11 +10,11 @@ use glam::DVec3;
 use superbrick_common::power::Key;
 use superbrick_common::rules::Mode;
 use web_time::Instant;
-use winit::event::{ElementState, MouseButton};
-use winit::keyboard::KeyCode;
+use winit::event::MouseButton;
 
 use super::App;
 use super::start::DEFAULT_SEED;
+use crate::input::bindings::Act;
 use crate::worlds::{self, WorldInfo};
 
 /// How long a picture of the menus waits for the world behind them.
@@ -230,35 +230,32 @@ impl App {
                 self.menu_action(crate::ui::menu::Action::Resume);
             }
             "MENU" => self.menu.show(crate::ui::menu::Screen::Pause),
+            "REPORT" => self.ask_report(false, String::new()),
+            // What Enter does in a menu: sends a report, say.
+            "ENTER" => {
+                let enter = winit::keyboard::Key::Named(winit::keyboard::NamedKey::Enter);
+                if let Some(a) = self.menu.key(&enter, None) {
+                    self.menu_action(a);
+                }
+            }
             "INV" => self.set_inventory(!self.inventory.is_open()),
             "G" => self.settle(),
             "COPY" => self.copy(false),
             "CUT" => self.copy(true),
             "PASTE" => self.paste(),
             "L" => self.flick(),
-            "C" => drop(self.builder.key(KeyCode::KeyC)),
-            "X" => drop(self.builder.key(KeyCode::KeyX)),
-            "TAB" => drop(self.builder.key(KeyCode::Tab)),
-            "R" => drop(self.builder.key(KeyCode::KeyR)),
+            "C" => drop(self.builder.act(Act::NextColour)),
+            "X" => drop(self.builder.act(Act::LastColour)),
+            "TAB" => drop(self.builder.act(Act::NextPage)),
+            "R" => drop(self.builder.act(Act::Turn)),
             "V" => self.builder.tip(self.tip_axis()),
-            "F" => drop(self.fly.key(KeyCode::KeyF, ElementState::Pressed)),
+            "F" => drop(self.fly.act(Act::Fly, true)),
             "W" => self.dev.wait_until = Some(now + Duration::from_millis(500)),
             d if d.len() == 1 && d.as_bytes()[0].is_ascii_digit() => {
-                let code = [
-                    KeyCode::Digit1,
-                    KeyCode::Digit2,
-                    KeyCode::Digit3,
-                    KeyCode::Digit4,
-                    KeyCode::Digit5,
-                    KeyCode::Digit6,
-                    KeyCode::Digit7,
-                    KeyCode::Digit8,
-                    KeyCode::Digit9,
-                ];
-                let i = (d.as_bytes()[0] - b'1') as usize;
-                if let Some(&c) = code.get(i) {
-                    self.builder.key(c);
-                }
+                self.builder.act(match d.as_bytes()[0] {
+                    b'9' => Act::EmptyHand,
+                    n => Act::Slot(n.saturating_sub(b'1')),
+                });
             }
             other => log::warn!("unknown action {other:?}"),
         }
@@ -277,6 +274,7 @@ impl App {
                     self.camera.pitch = pitch.to_radians();
                 }
             }
+            "REPORT" => self.ask_report(false, with.to_string()),
             "READY" => self.set_down_ready(with.parse().unwrap_or(0)),
             "TOOL" => {
                 let reg = self.session.terrain().map(|t| t.registry());

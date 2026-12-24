@@ -537,6 +537,6 @@ impl Server {
         self.constructs_unsaved = true;
         // What leant on it falls.
         self.wake_near(lying.bounds);
-        self.tell_client(i, "it's upright: press E again to get in");
+        self.tell_client(i, "it's upright: use it again to get in");
     }
 }

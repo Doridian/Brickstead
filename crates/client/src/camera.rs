@@ -18,8 +18,9 @@ use crate::terrain::Terrain;
 use crate::tools::{Body, Gear, Wants};
 use superbrick_common::power::{Input, Key};
 use superbrick_common::protocol::Posture;
-use winit::event::{ElementState, MouseScrollDelta};
-use winit::keyboard::KeyCode;
+use winit::event::MouseScrollDelta;
+
+use crate::input::bindings::Act;
 
 /// Near plane distance in units (1 unit ≈ 3.5 cm). The far plane is at
 /// infinity: depth is reversed, so precision doesn't suffer.
@@ -143,11 +144,11 @@ const STICK_TURN: f32 = 2.8;
 /// Pressed again within this (seconds), forward sprints.
 const TWICE: f32 = 0.3;
 
-/// Moving the camera. Flying is spectator-style: WASD moves in the look
-/// direction projected onto the horizontal plane, Space and Shift move
-/// straight up and down, Control (or forward pressed twice) sprints
-/// and Control with the scroll wheel changes the
-/// base speed. F switches to walking, with gravity and collision, where
+/// Moving the camera (keys as they are at first). Flying is
+/// spectator-style: WASD moves in the look direction projected onto the
+/// horizontal plane, Space and Shift move straight up and down, Control (or
+/// forward pressed twice) sprints and Control with the scroll wheel changes
+/// the base speed. F switches to walking, with gravity and collision, where
 /// Space jumps, Shift crouches while it's held and B lies down.
 pub struct FlyController {
     forward: bool,
@@ -271,11 +272,10 @@ impl Default for FlyController {
 }
 
 impl FlyController {
-    /// Returns whether the key is one the controller handles.
-    pub fn key(&mut self, code: KeyCode, state: ElementState) -> bool {
-        let pressed = state.is_pressed();
-        let slot = match code {
-            KeyCode::KeyW => {
+    /// Do `act`, or stop. Returns whether it's one the controller handles.
+    pub fn act(&mut self, act: Act, pressed: bool) -> bool {
+        let slot = match act {
+            Act::Forward => {
                 // (Held keys repeat.)
                 if pressed && !self.forward {
                     self.dash = self.since_forward < TWICE;
@@ -284,25 +284,25 @@ impl FlyController {
                 self.dash &= pressed;
                 &mut self.forward
             }
-            KeyCode::KeyS => &mut self.back,
-            KeyCode::KeyA => &mut self.left,
-            KeyCode::KeyD => &mut self.right,
-            KeyCode::Space => &mut self.up,
-            KeyCode::ShiftLeft | KeyCode::ShiftRight => {
+            Act::Back => &mut self.back,
+            Act::Left => &mut self.left,
+            Act::Right => &mut self.right,
+            Act::Up => &mut self.up,
+            Act::Down => {
                 if pressed && self.low == Posture::Prone {
                     // Up from lying down, as far as that.
                     self.low = Posture::Standing;
                 }
                 &mut self.down
             }
-            KeyCode::KeyB if self.walking => {
-                if pressed {
+            Act::Lie => {
+                if pressed && self.walking {
                     self.lie();
                 }
                 return true;
             }
-            KeyCode::ControlLeft | KeyCode::ControlRight => &mut self.sprint,
-            KeyCode::KeyF => {
+            Act::Sprint => &mut self.sprint,
+            Act::Fly => {
                 if pressed && !self.grounded && !self.only_flies {
                     self.walking = !self.walking;
                     self.fall = 0.0;

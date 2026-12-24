@@ -36,15 +36,15 @@ fn pressing_forward_twice_and_holding_it_sprints() {
     let mut goes = |after: f32| {
         let mut fly = FlyController::default();
         let from = camera.pos;
-        fly.key(KeyCode::KeyW, ElementState::Pressed);
-        fly.key(KeyCode::KeyW, ElementState::Released);
+        fly.act(Act::Forward, true);
+        fly.act(Act::Forward, false);
         fly.update(&mut camera, after, None);
-        fly.key(KeyCode::KeyW, ElementState::Pressed);
+        fly.act(Act::Forward, true);
         // It repeats while it's held.
-        fly.key(KeyCode::KeyW, ElementState::Pressed);
+        fly.act(Act::Forward, true);
         fly.update(&mut camera, 1.0, None);
         let gone = (camera.pos - from).length();
-        fly.key(KeyCode::KeyW, ElementState::Released);
+        fly.act(Act::Forward, false);
         assert!(!fly.dash, "letting go ends it");
         gone
     };

@@ -41,8 +41,8 @@ const GOLD: [f32; 3] = [1.0, 0.82, 0.35];
 const DIM: [f32; 3] = [0.65, 0.68, 0.74];
 const WARM: [f32; 3] = [1.0, 0.55, 0.3];
 
-const HINT: &str = "Arrows or drag to set. E or Esc: done";
-const KEYS_HINT: &str = "Press or click a key. E/Esc: done";
+const HINT: &str = "Arrows or drag to set.";
+const KEYS_HINT: &str = "Press or click a key.";
 
 /// The pieces with settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -551,7 +551,8 @@ impl Panel {
     }
 
     /// The panel for a screen `size`, showing the piece set to `state`.
-    pub fn draw(&self, size: Vec2, state: u32) -> Vec<UiRect> {
+    /// `key` shuts it.
+    pub fn draw(&self, size: Vec2, state: u32, key: &str) -> Vec<UiRect> {
         let view = view(self.kind, state);
         let l = Layout::new(size, self.kind, &view);
         let s = l.scale;
@@ -591,7 +592,13 @@ impl Panel {
             (HINT, 34.0)
         };
         let hint_at = Vec2::new(l.min.x + PAD * s, l.min.y + l.size.y - up * s);
-        ui::text(&mut out, hint_at, hint, px, DIM);
+        ui::text(
+            &mut out,
+            hint_at,
+            &format!("{hint} {key} or Esc: done"),
+            px,
+            DIM,
+        );
         out
     }
 }
@@ -669,7 +676,7 @@ mod tests {
         // Away from both, nothing.
         p.cursor = Some(Vec2::ZERO);
         assert_eq!(p.hover(size, 0), None);
-        assert!(!p.draw(size, 0).is_empty());
+        assert!(!p.draw(size, 0, "E").is_empty());
     }
 
     /// Setting a slider and reading it back agree, within limits; an

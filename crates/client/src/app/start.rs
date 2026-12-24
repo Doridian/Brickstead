@@ -76,6 +76,7 @@ impl App {
                 web_time::Duration::from_secs(1),
             ),
             report_said: Default::default(),
+            reporting: None,
             #[cfg(target_arch = "wasm32")]
             shown: false,
             frame_due: None,
@@ -120,6 +121,7 @@ impl App {
             hotbar_shown: None,
             inventory: dev::inventory(),
             panel: None,
+            list_held: false,
             keys_held: Default::default(),
             pads: crate::input::gamepad::Pads::new(),
             pad_keys: 0,
@@ -198,7 +200,7 @@ fn start_session(world: Option<&WorldInfo>) -> anyhow::Result<Session> {
 }
 
 /// The main menu, unless we're playing already, or the one asked for with
-/// SUPERBRICK_MENU=main|worlds|create|servers|public|join|account|settings|graphics|pause
+/// SUPERBRICK_MENU=main|worlds|create|servers|public|join|account|settings|graphics|keys|keys-taken|pause
 /// (?menu= in the browser), for screenshots.
 fn start_menu(playing: bool) -> Menu {
     let mut menu = if playing { Menu::closed() } else { Menu::new() };
@@ -219,6 +221,7 @@ fn start_menu(playing: bool) -> Menu {
             "account" => Screen::account(),
             "settings" => Screen::Settings(Box::new(Screen::Main)),
             "graphics" => Screen::Graphics(Box::new(Screen::Main)),
+            "keys" | "keys-taken" => Screen::Keys(Box::new(Screen::Main)),
             "join" => Screen::Join {
                 address: "example.org:4433".into(),
                 hash: String::new(),
@@ -226,6 +229,9 @@ fn start_menu(playing: bool) -> Menu {
             "pause" => Screen::Pause,
             _ => Screen::Main,
         });
+        if m == "keys-taken" {
+            menu.ask_for_taken();
+        }
     }
     menu
 }

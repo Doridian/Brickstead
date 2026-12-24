@@ -170,9 +170,9 @@ fn menus_go_where_their_buttons_say() {
     assert!(!p.is_open());
     p.show(Screen::Pause);
     p.fill = Some(true);
-    assert_eq!(click_on(&mut p, "Fullscreen (F11)"), None);
+    assert_eq!(click_on(&mut p, "Fullscreen"), None);
     assert!(p.options.fullscreen);
-    assert_eq!(click_on(&mut p, "Fullscreen (F11)"), None);
+    assert_eq!(click_on(&mut p, "Fullscreen"), None);
     assert!(!p.options.fullscreen);
     p.lan = Some(None);
     assert_eq!(click_on(&mut p, "Open to LAN"), Some(Action::OpenLan));
@@ -197,10 +197,12 @@ fn screens_fit_the_window() {
     for screen in [
         Screen::Main,
         Screen::Pause,
+        Screen::report("It fell".into(), true),
         Screen::Worlds,
         Screen::Servers { public: true },
         Screen::Settings(Box::new(Screen::Main)),
         Screen::Graphics(Box::new(Screen::Main)),
+        Screen::Keys(Box::new(Screen::Main)),
         Screen::account(),
     ] {
         m.show(screen.clone());
@@ -231,11 +233,13 @@ fn menus_go_on_a_phone_held_either_way() {
         for screen in [
             Screen::Main,
             Screen::Pause,
+            Screen::report("It fell".into(), true),
             Screen::Servers { public: false },
             Screen::Servers { public: true },
             Screen::account(),
             Screen::Settings(Box::new(Screen::Main)),
             Screen::Graphics(Box::new(Screen::Main)),
+            Screen::Keys(Box::new(Screen::Main)),
             Screen::Rejoin("This server is full".into()),
         ] {
             let mut m = Menu::new();

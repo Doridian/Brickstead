@@ -1081,7 +1081,7 @@ fn every_tool_is_a_piece_and_says_how_it_works() {
     for tool in Tool::ALL {
         assert!(reg.by_name(tool.name()).is_some());
         assert_eq!(Tool::of(tool.name()), Some(tool));
-        assert!(!tool.hint().is_empty());
+        assert!(!tool.hint(&Default::default()).is_empty());
     }
     assert_eq!(Tool::of("brick_2x4"), None);
 }

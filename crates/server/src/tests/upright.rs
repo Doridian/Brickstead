@@ -202,7 +202,7 @@ fn it_is_set_upright_wherever_it_lies() {
             }
             let was = s.pose().0;
             let (riding, said) = s.press();
-            assert!(!riding && said.contains("press E again"), "{mid}: {said}");
+            assert!(!riding && said.contains("use it again"), "{mid}: {said}");
             s.run(30);
             assert!(s.up() > 0.99, "{mid}");
             assert!(s.pose().0.distance(was) < 100.0, "{mid}: where it was");
@@ -222,7 +222,7 @@ fn every_vehicle_can_be_set_upright() {
             s.lay(DQuat::from_rotation_z(2.0 * SIDE));
         }
         let (riding, said) = s.press();
-        assert!(!riding && said.contains("press E again"), "{k}: {said}");
+        assert!(!riding && said.contains("use it again"), "{k}: {said}");
         s.run(60);
         assert!(s.up() > 0.95, "{k}");
         assert!(s.press().0, "{k}");
@@ -305,7 +305,7 @@ fn it_isnt_put_through_a_roof() {
         s.server.world.remove(&reg, r);
     }
     let said = s.press().1;
-    assert!(said.contains("press E again"), "{said}");
+    assert!(said.contains("use it again"), "{said}");
     assert!(s.up() > 0.9);
 }
 
@@ -320,7 +320,7 @@ fn by_a_wall_it_stands_up_beside_it() {
         s.pile(I64Vec3::new(wall, 0, z * 60), 60);
     }
     let (riding, said) = s.press();
-    assert!(!riding && said.contains("press E again"), "{said}");
+    assert!(!riding && said.contains("use it again"), "{said}");
     s.run(30);
     assert!(s.up() > 0.99);
     let bounds = s.server.physics.bounds(body);
@@ -376,7 +376,7 @@ fn whoever_stands_there_is_in_the_way() {
     }
     s.server.tick();
     drain(&s.a);
-    assert!(s.press().1.contains("press E again"));
+    assert!(s.press().1.contains("use it again"));
 }
 
 #[test]
@@ -412,7 +412,7 @@ fn ropes_dont_throw_it() {
         s.server.constructs[k].ropes = vec![Mooring { rope, length }];
         let (riding, said) = s.press();
         assert!(!riding);
-        assert_eq!(said.contains("press E again"), goes, "{length}: {said}");
+        assert_eq!(said.contains("use it again"), goes, "{length}: {said}");
         assert!(goes || said.contains("tied up"), "{said}");
     }
 }
@@ -432,7 +432,7 @@ fn one_set_down_on_its_side_is_set_upright_too() {
         .unwrap();
     s.a.send(ClientMsg::Board(seat)).unwrap();
     let (msgs, (riding, said)) = s.answer();
-    assert!(!riding && said.contains("press E again"), "{said}");
+    assert!(!riding && said.contains("use it again"), "{said}");
     // What's told last is what there is.
     let (id, bricks) = (msgs.iter().rev())
         .find_map(|m| match m {
@@ -463,7 +463,7 @@ fn on_steps_it_stands_on_the_highest_under_it() {
         s.pile(I64Vec3::new(60, 0, z * 60), 3);
     }
     let (_, said) = s.press();
-    assert!(said.contains("press E again"), "{said}");
+    assert!(said.contains("use it again"), "{said}");
     let bottom = s.server.physics.bounds(s.body()).min.y;
     assert!((bottom - s.top - 12).abs() <= 2, "{bottom} over {}", s.top);
     s.run(60);

@@ -11,20 +11,20 @@ use superbrick_common::shape::Colour;
 use crate::mesh::{FreeQuad, SectionMesh, pack_pos};
 
 /// A key that turns the piece: about which axis, by which step, its
-/// letter and the arc's colour.
+/// name and the arc's colour.
 pub struct Turn {
     pub axis: Dir,
     pub step: Orientation,
-    pub key: char,
+    pub key: String,
     pub colour: Colour,
 }
 
 /// The gizmo's mesh (relative to `section`'s origin) and where its keys'
-/// letters go.
+/// names go.
 pub struct Gizmo {
     pub section: SectionPos,
     pub mesh: SectionMesh,
-    pub keys: Vec<(DVec3, char)>,
+    pub keys: Vec<(DVec3, String)>,
 }
 
 /// Half the arc's thickness, in units.
@@ -164,7 +164,7 @@ pub fn gizmo(lo: DVec3, hi: DVec3, turns: &[Turn]) -> Gizmo {
         }
         // The key on the last arrowhead.
         let along = (v * end.cos() - u * end.sin()).normalize();
-        keys.push((at(end) + along * 5.0, t.key));
+        keys.push((at(end) + along * 5.0, t.key.clone()));
     }
     let mesh = SectionMesh {
         free: b.quads,

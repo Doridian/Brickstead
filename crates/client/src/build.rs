@@ -11,7 +11,8 @@ use superbrick_common::shape::{
     BrickKind, Colour, ConnectorKind, ShapeId, ShapeRegistry, TORCH, TORCH_ON_WALL,
 };
 use superbrick_common::world::Brick;
-use winit::keyboard::KeyCode;
+
+use crate::input::bindings::Act;
 
 use crate::terrain::Terrain;
 use crate::tools::Tool;
@@ -19,7 +20,7 @@ use crate::tools::Tool;
 /// How far the player can reach, in units (about 14 m).
 pub use superbrick_common::protocol::REACH;
 
-/// Shapes on the number keys, in pages that Tab switches between, each
+/// Shapes on the number keys, in pages (`Act::NextPage`), each
 /// slot in its own colour to begin with.
 const PAGES: [[(&str, Colour); 8]; 10] = {
     use superbrick_common::colour::*;
@@ -346,48 +347,43 @@ impl Builder {
         self.hotbar.clone()
     }
 
-    /// Handle a key press; returns whether it was a building key.
-    pub fn key(&mut self, code: KeyCode) -> bool {
-        let slot = match code {
-            KeyCode::Digit1 => 0,
-            KeyCode::Digit2 => 1,
-            KeyCode::Digit3 => 2,
-            KeyCode::Digit4 => 3,
-            KeyCode::Digit5 => 4,
-            KeyCode::Digit6 => 5,
-            KeyCode::Digit7 => 6,
-            KeyCode::Digit8 => 7,
-            KeyCode::Digit9 => {
+    /// Do `act`; returns whether it was one for building.
+    pub fn act(&mut self, act: Act) -> bool {
+        match act {
+            Act::Slot(k) => {
+                self.selected = (k as usize).min(self.hotbar.len() - 1);
+                self.empty = false;
+            }
+            Act::EmptyHand => {
                 self.empty = true;
-                return true;
             }
-            KeyCode::KeyR => {
+            Act::Turn => {
                 self.orient = self.orient.then(Self::TURN);
-                return true;
             }
-            KeyCode::Tab => {
+            Act::NextPage => {
                 self.pages[self.page] = std::mem::take(&mut self.hotbar);
                 self.page = (self.page + 1) % self.pages.len();
                 self.hotbar = self.pages[self.page].clone();
-                return true;
             }
-            KeyCode::KeyC | KeyCode::KeyX if !self.empty => {
-                // C forwards through the palette, X back: the selected
-                // slot's colour.
+            Act::LastPage => {
+                for _ in 1..self.pages.len() {
+                    self.act(Act::NextPage);
+                }
+            }
+            Act::NextColour | Act::LastColour if !self.empty => {
+                // Forwards through the palette or back: the selected slot's
+                // colour.
                 let n = COLOURS.len() as u16;
-                let step = if code == KeyCode::KeyC { 1 } else { n - 1 };
+                let step = if act == Act::NextColour { 1 } else { n - 1 };
                 let mut colour = (self.colour() + step) % n;
                 while !superbrick_common::colour::is_buildable(Colour(colour)) {
                     colour = (colour + step) % n;
                 }
                 self.set_colour(colour);
                 log::info!("colour: {}", COLOURS[colour as usize].name);
-                return true;
             }
             _ => return false,
-        };
-        self.selected = slot.min(self.hotbar.len() - 1);
-        self.empty = false;
+        }
         true
     }
 
@@ -408,13 +404,6 @@ impl Builder {
     pub fn tool(&self, reg: &ShapeRegistry) -> Option<Tool> {
         let shape = reg.get(self.shape()).filter(|_| !self.empty)?;
         Tool::of(&shape.name)
-    }
-
-    /// Back to the page before (Shift and Tab).
-    pub fn page_back(&mut self) {
-        for _ in 1..self.pages.len() {
-            self.key(KeyCode::Tab);
-        }
     }
 
     /// Take the shape, colour and turn of the brick under the crosshair:
@@ -798,7 +787,7 @@ mod tests {
     fn pick_puts_a_new_shape_in_the_selected_slot() {
         let reg = ShapeRegistry::builtin();
         let mut b = Builder::new(&reg);
-        b.key(KeyCode::Digit3);
+        b.act(Act::Slot(2));
         b.pick_brick(
             &reg,
             &brick_of(&reg, "flower", superbrick_common::colour::LAMP_OFF, 0),
@@ -809,7 +798,7 @@ mod tests {
         assert_eq!(b.colour(), superbrick_common::colour::LAMP.0);
         // The pick stays on its page.
         for _ in 0..PAGES.len() {
-            b.key(KeyCode::Tab);
+            b.act(Act::NextPage);
         }
         assert_eq!(b.shape(), reg.by_name("flower").unwrap());
     }
@@ -818,20 +807,20 @@ mod tests {
     fn each_slot_keeps_its_own_colour() {
         let reg = ShapeRegistry::builtin();
         let mut b = Builder::new(&reg);
-        b.key(KeyCode::Digit2);
+        b.act(Act::Slot(1));
         let second = b.colour();
-        b.key(KeyCode::Digit1);
+        b.act(Act::Slot(0));
         b.set_colour(superbrick_common::colour::PURPLE.0);
-        b.key(KeyCode::KeyC);
+        b.act(Act::NextColour);
         let first = b.colour();
         assert_ne!(first, superbrick_common::colour::PURPLE.0);
-        b.key(KeyCode::Digit2);
+        b.act(Act::Slot(1));
         assert_eq!(b.colour(), second, "the second slot didn't change");
-        b.key(KeyCode::Digit1);
+        b.act(Act::Slot(0));
         assert_eq!(b.colour(), first);
         // Through a page and back.
         for _ in 0..PAGES.len() {
-            b.key(KeyCode::Tab);
+            b.act(Act::NextPage);
         }
         assert_eq!(b.colour(), first);
         // Placing uses it.
@@ -869,9 +858,9 @@ mod tests {
         assert_eq!(b.selected, 0);
         b.scroll(1);
         assert!(b.empty, "and back");
-        b.key(KeyCode::Digit3);
+        b.act(Act::Slot(2));
         assert_eq!((b.empty, b.selected), (false, 2));
-        b.key(KeyCode::Digit9);
+        b.act(Act::EmptyHand);
         assert!(b.empty);
         b.scroll(-2);
         assert_eq!(b.selected, 1);
@@ -909,11 +898,11 @@ mod tests {
     fn a_hotbar_comes_back_as_kept() {
         let reg = ShapeRegistry::builtin();
         let mut b = Builder::new(&reg);
-        b.key(KeyCode::Tab);
-        b.key(KeyCode::Digit3);
+        b.act(Act::NextPage);
+        b.act(Act::Slot(2));
         b.set_shape(reg.by_name("brick_1x1").unwrap());
         b.set_colour(superbrick_common::colour::RED.0);
-        b.key(KeyCode::KeyR);
+        b.act(Act::Turn);
         let kept = b.kept(&reg);
         let mut back = Builder::new(&reg);
         back.restore(&reg, &kept);
@@ -929,9 +918,9 @@ mod tests {
         back.restore(&reg, &old);
         assert_eq!(back.kept(&reg), kept);
         assert_eq!(back.tool(&reg), None);
-        back.page_back();
-        back.page_back();
-        back.key(KeyCode::Digit1);
+        back.act(Act::LastPage);
+        back.act(Act::LastPage);
+        back.act(Act::Slot(0));
         assert_eq!(back.tool(&reg), Some(Tool::Picks));
 
         // The tools' page as it was handed out before gets the new ones;

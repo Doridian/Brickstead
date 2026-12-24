@@ -514,8 +514,8 @@ impl Chat {
 
     /// What to draw over the hotbar while the panel's shut, bottom line
     /// first, with each line's opacity. There's `room` for it, in pixels from
-    /// the left.
-    pub fn lines(&self, now: Instant, room: f32) -> Vec<(String, f32)> {
+    /// the left, and `key` opens the panel.
+    pub fn lines(&self, now: Instant, room: f32, key: &str) -> Vec<(String, f32)> {
         let wide = ((room - 2.0 * LEFT) / CELL_PX) as usize;
         let wide = wide.clamp(NARROWEST, WRAP);
         let mut out = Vec::new();
@@ -531,7 +531,7 @@ impl Chat {
             let mut pieces = wrap(line, wide);
             if pieces.len() > SHOWN_EACH {
                 pieces.truncate(SHOWN_EACH);
-                pieces.push("... (T to read the rest)".into());
+                pieces.push(format!("... ({key} to read the rest)"));
             }
             for piece in pieces.into_iter().rev() {
                 out.push((piece, alpha));
@@ -758,7 +758,7 @@ mod tests {
         let mut chat = Chat::default();
         chat.push("player 1 joined".into());
         chat.push("x".repeat(WRAP + 5));
-        let lines = chat.lines(Instant::now(), 1280.0);
+        let lines = chat.lines(Instant::now(), 1280.0, "T");
         assert_eq!(lines.len(), 3);
         assert_eq!(lines[0].0, "x".repeat(5));
         assert_eq!(lines[1].0.len(), WRAP);
@@ -766,20 +766,20 @@ mod tests {
         assert!(lines.iter().all(|l| l.1 == 1.0));
         // Very long ones show how they start.
         chat.push("y".repeat(CHAT_MAX));
-        let lines = chat.lines(Instant::now(), 1280.0);
+        let lines = chat.lines(Instant::now(), 1280.0, "T");
         assert!(lines[0].0.starts_with("..."));
         assert_eq!(lines[SHOWN_EACH + 1].0, "x".repeat(5));
         // Long after, nothing shows; nor over the open panel.
-        assert!(chat.lines(Instant::now() + SHOW, 1280.0).is_empty());
+        assert!(chat.lines(Instant::now() + SHOW, 1280.0, "T").is_empty());
         chat.open();
-        assert!(chat.lines(Instant::now(), 1280.0).is_empty());
+        assert!(chat.lines(Instant::now(), 1280.0, "T").is_empty());
     }
 
     #[test]
     fn lines_break_where_the_room_ends() {
         let mut chat = Chat::default();
         chat.push("hold Break to mine, and build with Place".into());
-        let lines = chat.lines(Instant::now(), 320.0);
+        let lines = chat.lines(Instant::now(), 320.0, "T");
         assert!(lines.len() > 1);
         assert!(lines.iter().all(|l| l.0.len() <= 25), "{lines:?}");
     }

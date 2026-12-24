@@ -919,8 +919,7 @@ fn one_by_one(pos: [i64; 3]) -> superbrick_common::protocol::WireBrick {
 
 #[test]
 fn walking_lands_steps_up_ledges_and_stops_at_walls() {
-    use winit::event::ElementState;
-    use winit::keyboard::KeyCode;
+    use crate::input::bindings::Act;
 
     use crate::camera::{Camera, FlyController};
 
@@ -960,7 +959,7 @@ fn walking_lands_steps_up_ledges_and_stops_at_walls() {
     // Facing +z.
     cam.yaw = std::f32::consts::PI;
     let mut fly = FlyController::default();
-    fly.key(KeyCode::KeyF, ElementState::Pressed);
+    fly.act(Act::Fly, true);
     let dt = 1.0 / 60.0;
     let run = |fly: &mut FlyController, cam: &mut Camera, secs: f64| {
         for _ in 0..(secs / dt as f64) as usize {
@@ -973,7 +972,7 @@ fn walking_lands_steps_up_ledges_and_stops_at_walls() {
 
     // Walks forward onto the ledge without jumping, off it again, and
     // stops at the wall, which is two bricks high.
-    fly.key(KeyCode::KeyW, ElementState::Pressed);
+    fly.act(Act::Forward, true);
     // The view glides up after: never more than a little a frame.
     let (mut seen, mut most) = (cam.pos.y, 0.0f64);
     for _ in 0..72 {
@@ -998,10 +997,10 @@ fn walking_lands_steps_up_ledges_and_stops_at_walls() {
     );
 
     // Jumping gets over it.
-    fly.key(KeyCode::Space, ElementState::Pressed);
+    fly.act(Act::Up, true);
     run(&mut fly, &mut cam, 0.4);
-    fly.key(KeyCode::Space, ElementState::Released);
-    fly.key(KeyCode::KeyW, ElementState::Released);
+    fly.act(Act::Up, false);
+    fly.act(Act::Forward, false);
     run(&mut fly, &mut cam, 1.0);
     assert!(cam.pos.z > 330.0, "{}", cam.pos.z);
     assert!((cam.pos.y - 174.0).abs() < 1e-6, "on the wall: {}", cam.pos);
@@ -1066,8 +1065,7 @@ fn the_sea_is_as_high_as_its_waves() {
 
 #[test]
 fn walkers_sink_slowly_in_water_and_swim_up() {
-    use winit::event::ElementState;
-    use winit::keyboard::KeyCode;
+    use crate::input::bindings::Act;
 
     use crate::camera::{Camera, FlyController};
 
@@ -1097,7 +1095,7 @@ fn walkers_sink_slowly_in_water_and_swim_up() {
     }
     let mut cam = Camera::new(DVec3::new(40.0, 400.0, 40.0));
     let mut fly = FlyController::default();
-    fly.key(KeyCode::KeyF, ElementState::Pressed);
+    fly.act(Act::Fly, true);
     let dt = 1.0 / 60.0;
     let run = |fly: &mut FlyController, cam: &mut Camera, secs: f64| {
         let mut lowest = f64::MAX;
@@ -1117,7 +1115,7 @@ fn walkers_sink_slowly_in_water_and_swim_up() {
     run(&mut fly, &mut cam, 5.0);
     assert!((cam.pos.y - 150.0).abs() < 1e-6, "{}", cam.pos.y);
     // Space swims back up to the surface.
-    fly.key(KeyCode::Space, ElementState::Pressed);
+    fly.act(Act::Up, true);
     run(&mut fly, &mut cam, 3.0);
     assert!(cam.pos.y > 220.0 + 50.0 - 56.0, "{}", cam.pos.y);
 }

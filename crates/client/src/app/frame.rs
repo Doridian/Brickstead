@@ -48,6 +48,7 @@ impl App {
             .last_frame
             .map_or(0.0, |last| (now - last).as_secs_f32().min(MAX_DT));
         self.last_frame = Some(now);
+        self.list_held &= self.pointer_locked() && !self.busy();
         let secs = dt as f64;
         let t = (now - self.started).as_secs_f64();
 
@@ -118,6 +119,7 @@ impl App {
             );
             crate::web::page::loaded();
         }
+        self.show_report();
         self.say_reports();
         self.show_title(now);
         if let Some(said) = self.times.end() {
@@ -299,11 +301,7 @@ impl App {
                         (at.eye + DVec3::Y * LABEL_ABOVE_EYE, self.session.name(id))
                     }),
                 )
-                .chain(
-                    self.gizmo_keys
-                        .iter()
-                        .map(|&(at, key)| (at, key.to_string())),
-                ),
+                .chain(self.gizmo_keys.iter().map(|(at, key)| (*at, key.clone()))),
         );
         renderer.advance(dt);
         self.session.constructs_drawn(renderer.constructs_drawn());

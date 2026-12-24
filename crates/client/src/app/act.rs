@@ -10,6 +10,7 @@ use winit::event::MouseButton;
 
 use super::App;
 use crate::build::REACH;
+use crate::input::bindings::Act;
 use crate::sound::Sound;
 
 /// Holding a mouse button breaks or places again after `REPEAT_DELAY`,
@@ -18,7 +19,7 @@ pub(super) const REPEAT_DELAY: Duration = Duration::from_millis(350);
 pub(super) const REPEAT_EVERY: Duration = Duration::from_millis(200);
 
 impl App {
-    /// Make an edit of our own, which Z can undo.
+    /// Make an edit of our own, which can be undone.
     pub(super) fn edit(&mut self, op: EditOp) {
         self.edit_sound(op);
         if self.session.edit(op) {
@@ -70,8 +71,10 @@ impl App {
                     self.builder.pick_brick(t.registry(), &brick);
                 }
             } else {
-                self.chat
-                    .push("that's loose: press G to set it into the world first".into());
+                let key = self.keys().name(Act::Settle);
+                self.chat.push(format!(
+                    "that's loose: press {key} to set it into the world first"
+                ));
             }
             return;
         }
@@ -194,7 +197,7 @@ impl App {
         }
     }
 
-    /// Undo (Z) or redo (Y) our own last edit.
+    /// Undo or redo our own last edit.
     pub(super) fn undo(&mut self, redo: bool) {
         let op = if redo {
             self.history.redo()
@@ -244,7 +247,9 @@ impl App {
             return;
         }
         let Some((construct, seat)) = self.aimed_seat() else {
-            self.chat.push("aim at a seat and press E to drive".into());
+            let key = self.keys().name(Act::Use);
+            self.chat
+                .push(format!("aim at a seat and press {key} to drive"));
             return;
         };
         match construct {
@@ -261,9 +266,12 @@ impl App {
                 self.session.settle(id);
                 self.audio.play(Sound::Place { size: 1.0 }, 1.0);
             }
-            None => self
-                .chat
-                .push("aim at something loose and press G to set it into the world".into()),
+            None => {
+                let key = self.keys().name(Act::Settle);
+                self.chat.push(format!(
+                    "aim at something loose and press {key} to set it into the world"
+                ));
+            }
         }
     }
 
@@ -294,7 +302,7 @@ impl App {
         }
         if self.fly.gear.hold(Some(tool)) && !self.tools_known.contains(&tool) {
             self.tools_known.push(tool);
-            self.chat.push(tool.hint().into());
+            self.chat.push(tool.hint(self.keys()));
         }
         if let Some(why) = self.fly.gear.take_word() {
             self.chat.push(why);
@@ -331,7 +339,7 @@ impl App {
         self.fly.gear.light_up(torch, flashlight);
     }
 
-    /// L: the flashlight on or off, whatever's in hand.
+    /// The flashlight on or off, whatever's in hand.
     pub(super) fn flick(&mut self) {
         if self.has_flashlight() {
             self.fly.gear.flick();

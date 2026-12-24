@@ -66,6 +66,12 @@ impl App {
                     )),
                 }
             }
+            Action::Report => self.ask_report(true, String::new()),
+            Action::SendReport { text, shot } => {
+                self.menu.close();
+                self.set_grab(true);
+                self.send_report(&text, shot);
+            }
             Action::Hdr => {
                 if let Some(r) = &mut self.renderer
                     && let Some(peak) = r.hdr()

@@ -1,5 +1,5 @@
 //! What players say is wrong (`/report`), kept for whoever runs this to look
-//! into: a folder each, with `report.md` and `shot.png`.
+//! into: a folder each, with `report.md` and, unless the player left it out, `shot.png`.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -80,7 +80,10 @@ pub fn keep(
         auth::uuid(&user.id)
     );
     let text = from + &text;
-    let mut files = vec![("shot.png", &png[..]), ("report.md", text.as_bytes())];
+    let mut files = vec![("report.md", text.as_bytes())];
+    if let Some(png) = &png {
+        files.push(("shot.png", png));
+    }
     if file {
         // Last, when all there is to file is there.
         files.push((issues::MARK, issues::WAITING.as_bytes()));

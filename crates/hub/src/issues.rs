@@ -156,8 +156,14 @@ impl Forge {
             return Ok(());
         };
         note(&format!("{number} {url}\n"))?;
-        let picture = std::fs::read(dir.join("shot.png")).map_err(away)?;
-        match self.attach(number, &picture) {
+        let picture = dir.join("shot.png");
+        let attached = match std::fs::read(&picture) {
+            Ok(png) => self.attach(number, &png),
+            // (Some leave it out.)
+            Err(_) if !picture.exists() => Ok(()),
+            Err(err) => Err(away(err)),
+        };
+        match attached {
             Ok(()) => log::info!("the report {name} is {url}"),
             Err(Trouble::Refused(why)) => log::error!("{url} is without its picture: {why}"),
             Err(away) => return Err(away),
@@ -336,13 +342,17 @@ mod tests {
 
         /// A report by Ann, waiting to be filed or not.
         fn report(&self, waiting: bool) -> PathBuf {
+            self.report_with(PNG, waiting)
+        }
+
+        fn report_with(&self, png: &[u8], waiting: bool) -> PathBuf {
             let ann = User {
                 id: [1; 16],
                 name: "Ann".into(),
                 renamed: 0,
             };
             let text = "# Report, today\n\na wall fell on @bob, see #3\n\n```\nX=1\n```\n";
-            let report = Report::new(text.into(), PNG);
+            let report = Report::new(text.into(), png);
             keep(&self.root, &ann, &report, 1000, waiting).ok().unwrap()
         }
     }
@@ -381,6 +391,18 @@ mod tests {
         assert!(got[1].2.windows(PNG.len()).any(|w| w == PNG));
         assert_eq!(mark(&dir), "https://forge.example/a/b/issues/7\n");
         assert_eq!(mark(&old), "", "kept before there was a repository");
+    }
+
+    #[test]
+    fn a_report_without_a_picture_becomes_an_issue_without_one() {
+        let place = Place::new();
+        let dir = place.report_with(b"", true);
+        assert!(!dir.join("shot.png").exists());
+        for _ in 0..2 {
+            place.forge().file_all(&place.root);
+        }
+        assert_eq!(place.fake.lock().unwrap().got.len(), 1);
+        assert_eq!(mark(&dir), "https://forge.example/a/b/issues/7\n");
     }
 
     #[test]

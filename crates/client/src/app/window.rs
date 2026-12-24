@@ -13,6 +13,7 @@ use winit::window::{CursorGrabMode, Window, WindowId};
 
 use super::act::REPEAT_DELAY;
 use super::{App, UserEvent};
+use crate::input::bindings::{Act, On};
 use crate::renderer::Renderer;
 
 /// Clicks do nothing in a world just entered till it has loaded, or for
@@ -157,6 +158,8 @@ impl App {
         if self.menu.is_open() {
             if !pressed {
                 self.menu.release();
+            } else if !self.touch.on && self.menu.take_button(button, self.mods) {
+                self.tick();
             } else if left && let Some(a) = self.menu.click() {
                 return self.menu_action(a);
             }
@@ -168,8 +171,8 @@ impl App {
             if pressed {
                 self.get_up();
             }
-        } else if self.panel.is_some() {
-            if let (true, Some(size)) = (left, size) {
+        } else if self.panel.is_some() && left {
+            if let Some(size) = size {
                 self.set_panel(|p, state| {
                     if pressed {
                         p.press(size, state)
@@ -180,48 +183,70 @@ impl App {
                 });
             }
         } else if !pressed {
+            self.end(button.into());
+        } else if self.inventory.is_open() && left {
+            self.inventory_click();
+        } else if left && !self.pointer_locked() {
+            self.set_grab(true);
+        } else if let Some(act) = self.keys().find(button.into(), self.mods) {
+            if self.panel.is_none() {
+                self.begin(act, false);
+            } else if act == Act::Use {
+                self.open_panel(None);
+            }
+        }
+        false
+    }
+
+    /// Breaking (left), placing (right) or picking (middle), whatever key
+    /// that's on: begun or ended.
+    pub(super) fn hit(&mut self, button: MouseButton, pressed: bool) {
+        if !pressed {
             self.tool_button(button, false);
             if self.held.is_some_and(|(b, _)| b == button) {
                 self.held = None;
             }
-        } else if self.inventory.is_open() {
-            if left {
-                self.inventory_click();
-            }
-        } else if !self.pointer_locked() {
-            if left {
-                self.set_grab(true);
-            }
-        } else {
-            let early = |t: Instant| t.elapsed() < ENTER_DELAY && !self.session.is_loaded();
-            if self.entered.is_some_and(early) {
-                return false;
-            }
-            self.entered = None;
-            if self.fly.gear.held().is_some() && button != MouseButton::Middle {
-                self.tool_button(button, true);
-                return false;
-            }
-            self.click(button);
-            if matches!(button, MouseButton::Left | MouseButton::Right) {
-                self.held = Some((button, Instant::now() + REPEAT_DELAY));
-            }
+            return;
         }
-        false
+        let early = |t: Instant| t.elapsed() < ENTER_DELAY && !self.session.is_loaded();
+        if self.entered.is_some_and(early) {
+            return;
+        }
+        self.entered = None;
+        if self.fly.gear.held().is_some() && button != MouseButton::Middle {
+            self.tool_button(button, true);
+            return;
+        }
+        self.click(button);
+        if matches!(button, MouseButton::Left | MouseButton::Right) {
+            self.held = Some((button, Instant::now() + REPEAT_DELAY));
+        }
     }
 
     /// A key pressed or let go: for what's open, or else for playing. True
     /// if that quits the game.
     fn keyboard(&mut self, event: &KeyEvent) -> bool {
         let pressed = event.state == ElementState::Pressed;
+        let code = match event.physical_key {
+            PhysicalKey::Code(code) => Some(code),
+            PhysicalKey::Unidentified(_) => None,
+        };
         // (Held, it's to leave a browser's fullscreen, not to pause and go
         // on over and over.)
-        if event.repeat && event.physical_key == PhysicalKey::Code(KeyCode::Escape) {
+        if event.repeat && code == Some(KeyCode::Escape) {
             return false;
         }
+        if self.menu.is_asking() {
+            if !event.repeat && self.menu.take_key(code, pressed, self.mods) {
+                self.tick();
+            }
+            return false;
+        }
+        let on = code.map(On::from);
+        let act = on.and_then(|on| self.keys().find(on, self.mods));
         // (In a browser too: filled by its own F11 it wouldn't let us have
-        // its keys.)
-        if event.physical_key == PhysicalKey::Code(KeyCode::F11) {
+        // its keys. On a key that types it's only for playing.)
+        if act == Some(Act::Fullscreen) && (!self.busy() || on.is_some_and(On::is_apart)) {
             if pressed && !event.repeat {
                 self.menu.options.fullscreen = !self.menu.options.fullscreen;
                 self.menu.options.save();
@@ -231,13 +256,13 @@ impl App {
         if self.menu.is_open() {
             return self.menu_key(event);
         }
-        let PhysicalKey::Code(code) = event.physical_key else {
+        let (Some(code), Some(on)) = (code, on) else {
             return false;
         };
         self.keys_held.key(code, pressed);
         let fresh = pressed && !event.repeat;
         if self.panel.is_some() {
-            if fresh && matches!(code, KeyCode::KeyE | KeyCode::Escape) {
+            if fresh && (act == Some(Act::Use) || code == KeyCode::Escape) {
                 self.open_panel(None);
             } else if pressed {
                 self.panel_key(code, event.repeat);
@@ -246,38 +271,83 @@ impl App {
             if pressed {
                 self.chat_key(code, event.text.as_deref());
             }
-        } else if fresh && self.pointer_locked() && matches!(code, KeyCode::KeyT | KeyCode::Enter) {
-            self.chat.open();
-            // The mouse is for the chat now, as in a menu.
-            self.held = None;
-            self.fly.release_all();
-            self.set_grab(false);
-        } else if fresh && code == KeyCode::Space && self.is_dead() {
-            self.get_up();
-        } else if fresh && code == KeyCode::F3 {
-            self.debug = !self.debug;
-        } else if fresh && code == KeyCode::F5 {
-            self.view = self.view.next();
-        } else if self.inventory.is_open() {
-            // The hotbar keys still work, the walking ones don't.
-            if fresh && matches!(code, KeyCode::KeyE | KeyCode::Escape) {
+        } else if !pressed {
+            self.end(on);
+        } else if code == KeyCode::Escape {
+            if self.inventory.is_open() {
                 self.set_inventory(false);
-            } else if fresh && self.builder.key(code) {
-                self.tick();
+            } else {
+                self.set_grab(false);
+                self.fly.release_all();
+                self.pause();
             }
-        } else if self.is_dead() && code != KeyCode::Escape {
-            // (The dead do nothing.)
-        } else if fresh && code == KeyCode::KeyE && !self.pointer_locked() {
-            // With the pointer already free (after Escape, say).
-            self.set_inventory(true);
-        } else if code == KeyCode::Escape && pressed {
-            self.set_grab(false);
-            self.fly.release_all();
-            self.pause();
-        } else if self.pointer_locked() && !self.fly.key(code, event.state) && fresh {
-            self.play_key(code);
+        } else if let Some(act) = act {
+            self.begin(act, event.repeat);
         }
         false
+    }
+
+    /// The key for `act` was pressed in the world or the inventory, or it's
+    /// held and `repeat`s.
+    pub(super) fn begin(&mut self, act: Act, repeat: bool) {
+        let locked = self.pointer_locked();
+        if repeat && !act.moves() {
+            return;
+        }
+        match act {
+            Act::Chat | Act::ChatToo if locked => {
+                self.chat.open();
+                // The mouse is for the chat now, as in a menu.
+                self.held = None;
+                self.fly.release_all();
+                self.set_grab(false);
+            }
+            Act::Players if locked => self.list_held = true,
+            Act::Up if self.is_dead() => {
+                if !repeat {
+                    self.get_up();
+                }
+            }
+            Act::Debug => self.debug = !self.debug,
+            Act::View => self.view = self.view.next(),
+            Act::Report => self.ask_report(false, String::new()),
+            // The hotbar's keys still work there, the walking ones don't.
+            Act::Use if self.inventory.is_open() => self.set_inventory(false),
+            _ if self.inventory.is_open() => {
+                if self.builder.act(act) {
+                    self.tick();
+                }
+            }
+            // (The dead do nothing.)
+            _ if self.is_dead() => {}
+            // With the pointer already free (after Escape, say).
+            Act::Use if !locked => self.set_inventory(true),
+            _ if !locked => {}
+            Act::Break => self.hit(MouseButton::Left, true),
+            Act::Place => self.hit(MouseButton::Right, true),
+            Act::Pick => self.hit(MouseButton::Middle, true),
+            _ => {
+                if !self.fly.act(act, true) {
+                    self.play(act);
+                }
+            }
+        }
+    }
+
+    /// `on` was let go, and with it whatever it's held for.
+    pub(super) fn end(&mut self, on: On) {
+        let keys = *self.keys();
+        for act in keys.all_on(on) {
+            match act {
+                Act::Break => self.hit(MouseButton::Left, false),
+                Act::Place => self.hit(MouseButton::Right, false),
+                Act::Players => self.list_held = false,
+                _ if act.moves() => {
+                    self.fly.act(act, false);
+                }
+                _ => {}
+            }
+        }
     }
 
     /// A key in the menu. True if that quits the game.
@@ -309,38 +379,34 @@ impl App {
         }
     }
 
-    /// A key pressed while playing, other than those for getting about.
-    fn play_key(&mut self, code: KeyCode) {
-        match code {
+    /// Do what's done once at a press, other than getting about.
+    fn play(&mut self, act: Act) {
+        match act {
             // (There's nothing for them to do but look.)
-            _ if self.session.looks_on() && !matches!(code, KeyCode::KeyL | KeyCode::KeyM) => {}
-            KeyCode::KeyC if self.mods.control => self.copy(false),
-            KeyCode::KeyX if self.mods.control => self.copy(true),
-            KeyCode::KeyV if self.mods.control => self.paste(),
-            KeyCode::Tab if self.mods.shift => {
-                self.builder.page_back();
-                self.tick();
-            }
-            KeyCode::KeyZ => self.undo(false),
-            KeyCode::KeyY => self.undo(true),
-            KeyCode::KeyE => {
+            _ if self.session.looks_on() && !matches!(act, Act::Flashlight | Act::Mute) => {}
+            Act::Copy => self.copy(false),
+            Act::Cut => self.copy(true),
+            Act::Paste => self.paste(),
+            Act::Undo => self.undo(false),
+            Act::Redo => self.undo(true),
+            Act::Use => {
                 if !self.use_aimed() {
                     self.set_inventory(true);
                 }
             }
-            KeyCode::KeyG => self.settle(),
-            KeyCode::KeyL => self.flick(),
-            KeyCode::KeyV => {
+            Act::Settle => self.settle(),
+            Act::Flashlight => self.flick(),
+            Act::Tip => {
                 self.builder.tip(self.tip_axis());
                 self.tick();
             }
-            KeyCode::KeyM => {
+            Act::Mute => {
                 self.audio.muted = !self.audio.muted;
                 let state = if self.audio.muted { "off" } else { "on" };
                 self.chat.push(format!("sound {state}"));
             }
             _ => {
-                if self.builder.key(code) {
+                if self.builder.act(act) {
                     self.tick();
                 }
             }
@@ -355,7 +421,7 @@ impl App {
         } else if self.menu.is_open() {
             self.menu.scroll(by);
         } else if (self.fly.sprinting() || self.session.looks_on()) && !self.inventory.is_open() {
-            // Control and the wheel: how fast to fly. (Without a hotbar, the
+            // Sprinting, the wheel says how fast to fly. (Without a hotbar, the
             // wheel alone.)
             self.fly.scroll(delta);
         } else {
@@ -372,6 +438,7 @@ impl App {
     /// The window's no longer what's typed in.
     fn unfocused(&mut self) {
         self.held = None;
+        self.list_held = false;
         self.keys_held.clear();
         let was = self.grabbed;
         self.set_grab(false);

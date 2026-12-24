@@ -660,7 +660,7 @@ fn reports_are_kept_with_who_sent_them() {
 
     let refused = [
         Report::new("too big".into(), &png(REPORT_SHOT + 1)),
-        Report::new("no picture".into(), b"<script>"),
+        Report::new("no PNG".into(), b"<script>"),
         Report::new("x".repeat(REPORT_TEXT + 1), &png(9)),
     ];
     for r in &refused {
@@ -668,17 +668,24 @@ fn reports_are_kept_with_who_sent_them() {
     }
     assert_eq!(kept(), 1);
 
+    // Some leave the picture out.
+    send(&Report::new("no picture".into(), b"")).unwrap();
+    assert_eq!(kept(), 2);
+    let pictures = std::fs::read_dir(&site.reports).unwrap();
+    let pictures = pictures.filter(|d| d.as_ref().unwrap().path().join("shot.png").exists());
+    assert_eq!(pictures.count(), 1);
+
     // From the game on the site, by who's signed in there.
     let small = Report::new("hm".into(), &png(9));
     let site_path = paths::SITE_REPORT;
     let signed = json!(Signed::new(&game, &site.url, site_path, &small));
     ann.post::<()>(site_path, signed.clone()).unwrap();
-    assert_eq!(kept(), 2);
+    assert_eq!(kept(), 3);
     let evil = ann.call_from::<()>("https://evil.example", site_path, Some(signed.clone()));
     assert!(evil.unwrap_err().contains("only from this site"));
     ann.post::<()>(paths::LOGOUT, json!({})).unwrap();
     assert!(ann.post::<()>(site_path, signed).is_err());
-    assert_eq!(kept(), 2);
+    assert_eq!(kept(), 3);
 }
 
 /// A real server is listed once it has been reached; one that only says
