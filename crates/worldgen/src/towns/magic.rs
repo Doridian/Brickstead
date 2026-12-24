@@ -110,6 +110,19 @@ pub(super) fn magic(b: &mut Build, t: &Town) {
     plan.tile(b, t);
 }
 
+/// The floor of a house `w` studs square, out to the front of its door.
+fn floor(b: &mut Build, (x, y, z): (i64, i64, i64), w: i64, c: Colour) {
+    let mut mask = vec![true; ((w - 2) * (w - 2)) as usize];
+    b.cover(
+        (x + STUD, y, z + STUD),
+        (w - 2, w - 2),
+        &mut mask,
+        ("tile", TILES),
+        c,
+    );
+    sill(b, (x, y, z), w, 2, c);
+}
+
 /// A square tower `w` studs wide and `courses` tall, with slit windows,
 /// a door, and a cone roof.
 pub(crate) fn tower(
@@ -120,6 +133,7 @@ pub(crate) fn tower(
     roof: Colour,
     h: u64,
 ) {
+    floor(b, (x, y, z), w, stone);
     for c in 0..courses {
         let window = c % 6 == 2 || c % 6 == 3;
         wall_course(
@@ -152,6 +166,7 @@ pub(crate) fn tower(
 /// A round-ish house with a door, windows and a spotted mushroom cap.
 fn mushroom_house(b: &mut Build, x: i64, y: i64, z: i64, h: u64) {
     let (wx, wz) = (x + 2 * STUD, z + 2 * STUD);
+    floor(b, (wx, y, wz), 8, colour::TAN);
     for c in 0..6 {
         let window = c == 2 || c == 3;
         wall_course(

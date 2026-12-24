@@ -68,7 +68,7 @@ pub(super) fn followers(parts: &[(Train, bool, bool)]) -> Vec<Option<(usize, f64
             }
             let j = lead(root, true).or_else(|| lead(root, false))?;
             let (_, by) = parts[j].0?;
-            (by != 0.0).then(|| (j, (ratio / by) as f64))
+            (by != 0.0).then_some((j, (ratio / by) as f64))
         })
         .collect()
 }

@@ -284,7 +284,8 @@ pub fn square(wg: &WorldGen, at: Rect, y: i64, h: u64) -> Vec<Piece> {
     }
     let (cx, cz) = (w / 2 - 4, d / 2 - 4);
     g.paint(cx, cz, 8, 8, None);
-    if chance(h, 2, 70) {
+    let fountain = chance(h, 2, 70);
+    if fountain {
         towns::fountain(g.b, cx * STUD, y, cz * STUD);
     } else {
         let stone = pick(h, 3, &[colour::TAN, colour::WHITE, colour::DARK_RED]);
@@ -297,10 +298,14 @@ pub fn square(wg: &WorldGen, at: Rect, y: i64, h: u64) -> Vec<Piece> {
             h,
         );
     }
-    // Stalls down two sides, clear of the trees and the middle.
+    // Stalls down two sides, clear of the trees, the middle and the way to
+    // the tower's door, at the low z side.
     for x in (8..=w - 12).step_by(8) {
         for z in [3, d - 7] {
             if z + 5 > cz && z < cz + 9 || !chance(h, (10 + x * 2 + (z > 3) as i64) as u64, 60) {
+                continue;
+            }
+            if !fountain && z < cz && x < cx + 6 && x + 4 > cx + 2 {
                 continue;
             }
             for (i, j) in [(0, 0), (3, 0), (0, 3), (3, 3)] {

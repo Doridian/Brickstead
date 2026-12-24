@@ -352,3 +352,56 @@ fn ports_stand() {
         assert!(n > 0, "{seed}: no ports");
     }
 }
+
+#[test]
+fn a_clock_towers_door_can_be_walked_through() {
+    let reg = ShapeRegistry::builtin();
+    let wg = WorldGen::new(SEED, &reg);
+    let mut towers = 0;
+    for h in 0..200 {
+        let side = 32 + 4 * (h as i64 % 5);
+        let at = plan::Rect {
+            x: 0,
+            z: 0,
+            w: side,
+            d: side,
+        };
+        let hash = rnd(SEED, h);
+        let out = lots::square(&wg, at, 0, hash);
+        let boxes: Vec<_> = (out.iter())
+            .filter_map(|p| {
+                let b = reg.get(p.1)?.placed_bounds(p.2);
+                Some(b.to_world(p.0))
+            })
+            .collect();
+        // (A tower is far higher than all else.)
+        if boxes.iter().all(|b| b.max.y < 150) {
+            continue;
+        }
+        towers += 1;
+        // Its door is two studs wide, in the middle of the low z side.
+        let (x, z) = ((side / 2 - 1) * STUD, (side / 2 - 4) * STUD);
+        let door = (x + 1, x + 2 * STUD - 1);
+        assert!(
+            !boxes.iter().any(|b| {
+                b.min.x < door.1
+                    && b.max.x > door.0
+                    && b.min.z < z
+                    && b.max.z > STUD
+                    && b.max.y > 12
+            }),
+            "{h}: something's before the door"
+        );
+        for dz in 0..4 {
+            let (x, z) = (x + 5, z + dz * STUD + 5);
+            let floor = |b: &superbrick_common::lattice::WorldBox| {
+                b.min.y == 0
+                    && b.max.y <= 6
+                    && (b.min.x..b.max.x).contains(&x)
+                    && (b.min.z..b.max.z).contains(&z)
+            };
+            assert!(boxes.iter().any(floor), "{h}: no floor {dz} studs in");
+        }
+    }
+    assert!(towers > 20, "{towers}");
+}

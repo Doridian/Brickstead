@@ -2,6 +2,10 @@
 
 What's new for those who play, or run a server. Versions with only small fixes aren't listed.
 
+## Next
+
+- **Land nobody has changed is generated anew**, for floors in every doorway of towers, mushroom houses and banks, and for market stalls that keep clear of a clock tower's door. What you've built stays as it is.
+
 ## 0.2.7 (2026-12-24)
 
 - **Seasons.** Leaves turn and fall, snow lies in winter, trees blossom in spring, and the days grow longer and shorter. A year is 32 days of the game. The rule `seasons` turns them off.

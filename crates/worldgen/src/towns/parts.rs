@@ -312,6 +312,7 @@ pub(crate) fn bank(wg: &WorldGen, b: &mut Build, y: i64, x: i64, z: i64) {
         ("tile", TILES),
         colour::WHITE,
     );
+    sill(b, (x, y, z), 20, 2, colour::WHITE);
     building(
         b,
         (x, y, z),
