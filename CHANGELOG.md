@@ -7,6 +7,7 @@ What's new for those who play, or run a server. Versions with only small fixes a
 - **Land nobody has changed is generated anew**, for floors in every doorway of towers, mushroom houses and banks, and for market stalls that keep clear of a clock tower's door. What you've built stays as it is.
 - **Lamps on vehicles light the way**: headlights shine forwards, and a lantern on a mast all round.
 - **Others' torches and flashlights** no longer shine through walls, and cast shadows.
+- Coming to a place where a great many loose things lie no longer makes the server stutter.
 
 ## 0.2.7 (2026-12-24)
 

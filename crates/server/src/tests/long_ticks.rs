@@ -68,9 +68,21 @@ fn worked() -> Duration {
 /// Run for `n` ticks and say how long they took, and of the longest what in
 /// it did.
 fn run(what: &str, server: &mut Server, ends: &[ClientEnd], n: u32) {
+    run_with(what, server, ends, n, |_, _| ());
+}
+
+/// The same, with something done before each tick.
+fn run_with(
+    what: &str,
+    server: &mut Server,
+    ends: &[ClientEnd],
+    n: u32,
+    mut before: impl FnMut(&Server, u32),
+) {
     let mut sent = 0;
     let mut ticks = Vec::new();
     for k in 0..n {
+        before(server, k);
         let (since, busy) = (Instant::now(), worked());
         server.tick();
         let (took, busy) = (since.elapsed(), worked() - busy);
@@ -325,4 +337,47 @@ fn much_has_been_built() {
     run("everyone goes elsewhere", &mut server, &ends, 300);
     drop(server);
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Walls and bits of them lie close together, `n` in all, and one player of
+/// 40 comes back to them from far off: at once, then flying.
+#[test]
+#[ignore = "a measurement"]
+fn someone_comes_near_many_loose_things() {
+    const HERE: i64 = 100_000;
+    for n in [0i64, 100, 400, 1200] {
+        let (mut server, ends) = world(1, None, 40);
+        // (Bits broken off would keep the others from being put away.)
+        server.set_rules(Rules {
+            breaking: false,
+            ..Rules::new(Mode::Creative)
+        });
+        let go = |server: &Server, off: f64| {
+            let y = server.wg.surface_height(HERE, 0) as f64 + 600.0;
+            let at = DVec3::new(HERE as f64 + off, y, 0.0);
+            ends[0].send(ClientMsg::Position(at)).unwrap();
+        };
+        go(&server, 0.0);
+        settle_down(&mut server, &ends);
+        for k in 0..n {
+            let (x, z) = (HERE + (k % 20) * 150 - 1500, (k / 20) * 100 - 1500);
+            let bricks = [2, 6, 12, 40][k as usize % 4];
+            super::months::wreck(&mut server, (x, z), bricks);
+        }
+        run("they come to rest", &mut server, &ends, 900);
+        // (Units a second.)
+        for speed in [f64::INFINITY, 2000.0] {
+            go(&server, 100_000.0);
+            run("nobody there", &mut server, &ends, 900);
+            assert_eq!(server.constructs.len(), 0, "all are away");
+            let what = format!("somebody comes to {n} things, at {speed}");
+            let far = if speed.is_finite() { 30_000.0 } else { 0.0 };
+            run_with(&what, &mut server, &ends, 540, |server, k| {
+                let gone = f64::from(k) / f64::from(TICK_HZ);
+                let off = if far > 0.0 { far - speed * gone } else { 0.0 };
+                go(server, off.max(0.0));
+            });
+            assert_eq!(server.constructs.len(), n as usize);
+        }
+    }
 }

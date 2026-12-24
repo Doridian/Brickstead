@@ -37,11 +37,17 @@ const FETCHED: f64 = 4.0 * WATCHED;
 const SEEN: f64 = 300.0;
 /// How much further than that everyone has to be for it to be put away.
 const LEFT: f64 = 1.25;
-/// Fetched at once however many there are: what lies on top of others falls
-/// if they come later, and from [`WATCHED`] on it isn't held.
+/// Those with some of them as near as this are fetched first, the nearest
+/// before the others, and in as few ticks as can be: what lies on top of
+/// others would fall if they came later, so till all are there none's let go
+/// (`Server::let_go_near`).
 const AT_ONCE: f64 = 1.5 * WATCHED;
-/// Else so many each time it's looked: each is told to everyone.
+/// So many of them a tick: at some 40 µs each to read, make and tell of.
+const NEAR_A_TIME: usize = 100;
+/// Of the others so many each time it's looked: each is told to everyone.
 const A_TIME: usize = 24;
+/// Put away each time it's looked, at about as much each.
+const LEAVE_A_TIME: usize = 100;
 /// How often (ticks) it's looked who has come near what, and who's left.
 const COMING: u64 = 6;
 const LEAVING: u64 = 60;
@@ -59,6 +65,14 @@ pub(crate) struct Away {
     /// The last stamp there is, and the last that may be in a file.
     stamps: u64,
     filed: u64,
+    /// Whether there's more to be fetched from right by somebody.
+    pub coming: bool,
+}
+
+/// How many may yet be fetched this tick, of those near and of the others.
+struct Most {
+    near: usize,
+    others: usize,
 }
 
 /// A copy in a file of what isn't there any more.
@@ -211,33 +225,51 @@ impl Away {
         before - self.all().count()
     }
 
-    /// Take out those to be fetched for someone at `p`, `most` of them but
-    /// for the nearest.
-    fn take_near(&mut self, p: DVec3, most: &mut usize) -> Vec<Stored> {
-        let mut out = Vec::new();
-        for (&size, squares) in &mut self.sizes {
+    /// Take out those to be fetched for someone at `p`, the nearest first, as
+    /// many as there may be yet.
+    fn take_near(&mut self, p: DVec3, most: &mut Most) -> Vec<Stored> {
+        let mut near = Vec::new();
+        for (&size, squares) in &self.sizes {
             let mid = square(size, p);
             for d in (-1..=1).flat_map(|x| (-1..=1).map(move |z| IVec2::new(x, z))) {
-                let Some(all) = squares.get_mut(&(mid + d)) else {
-                    continue;
-                };
-                let had = out.len();
-                out.extend(all.extract_if(.., |it| {
+                for it in squares.get(&(mid + d)).into_iter().flatten() {
                     let far = (DVec3::from_array(it.at) - p).with_y(0.0).length();
-                    let comes = far < AT_ONCE || far < seen_from(it.reach) && *most > 0;
-                    *most = most.saturating_sub(usize::from(comes));
-                    comes
-                }));
-                // (One put away since the last save isn't in a file.)
-                for it in out[had..].iter().filter(|it| it.stamp <= self.filed) {
-                    let (it, told) = (it.clone(), false);
-                    let key = (it.id, file(size, mid + d));
-                    self.leaving.insert(key, Leaving { it, told });
-                }
-                if all.is_empty() {
-                    squares.remove(&(mid + d));
+                    // (To its edge: one may be stood on far from its middle.)
+                    let gap = far - it.reach;
+                    if gap < AT_ONCE || far < seen_from(it.reach) {
+                        near.push((gap, it.id, (size, mid + d)));
+                    }
                 }
             }
+        }
+        near.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        let mut out = Vec::new();
+        for (gap, id, (size, at)) in near {
+            let is_near = gap < AT_ONCE;
+            let left = if is_near {
+                &mut most.near
+            } else {
+                &mut most.others
+            };
+            if *left == 0 {
+                self.coming |= is_near;
+                continue;
+            }
+            *left -= 1;
+            let squares = self.sizes.get_mut(&size).expect("just seen");
+            let all = squares.get_mut(&at).expect("just seen");
+            let k = all.iter().position(|it| it.id == id).expect("just seen");
+            let it = all.swap_remove(k);
+            if all.is_empty() {
+                squares.remove(&at);
+            }
+            // (One put away since the last save isn't in a file.)
+            if it.stamp <= self.filed {
+                let (it, told) = (it.clone(), false);
+                let key = (it.id, file(size, at));
+                self.leaving.insert(key, Leaving { it, told });
+            }
+            out.push(it);
         }
         out
     }
@@ -262,9 +294,16 @@ impl Away {
 impl Server {
     /// Fetch what someone's come near, and put away what all have left.
     pub(crate) fn tend_away(&mut self) {
-        if self.ticks.is_multiple_of(COMING) {
-            let mut most = A_TIME;
-            for i in 0..self.clients.len() {
+        let look = self.ticks.is_multiple_of(COMING);
+        if std::mem::take(&mut self.away.coming) || look {
+            let mut most = Most {
+                near: NEAR_A_TIME,
+                others: if look { A_TIME } else { 0 },
+            };
+            // (Not always the same player's first.)
+            let n = self.clients.len();
+            let first = self.ticks as usize;
+            for i in (0..n).map(|k| (first + k) % n) {
                 if let Some(p) = self.clients[i].pos {
                     for it in self.away.take_near(p, &mut most) {
                         self.fetch(it);
@@ -314,16 +353,23 @@ impl Server {
             let near = |p: DVec3| (p - at).with_y(0.0).length() < far;
             !stays && !s.clients.iter().any(|c| c.pos.is_none_or(near))
         };
-        let far: Vec<_> = (self.constructs.iter())
-            .filter(|c| is_far(self, c))
-            .map(|c| c.body)
+        // What it touches, maybe lying on it, goes with it or it stays. (Or a
+        // bit later: nobody's near, so till then it's held.)
+        let stay: Set<u32> = (self.constructs.iter())
+            .filter(|c| !is_far(self, c))
+            .map(|c| self.physics.yard_of(c.body))
             .collect();
+        let mut most = LEAVE_A_TIME;
         for k in (0..self.constructs.len()).rev() {
-            let body = self.constructs[k].body;
-            // What it touches, maybe lying on it, goes with it or it stays.
-            if !far.contains(&body) || !self.physics.beside(body).all(|b| far.contains(&b)) {
+            if stay.contains(&self.physics.yard_of(self.constructs[k].body)) {
                 continue;
             }
+            if most == 0 {
+                // (Or what it rests on, going, would wake it.)
+                self.physics.hold_saved(self.constructs[k].body);
+                continue;
+            }
+            most -= 1;
             let c = self.constructs.remove(k);
             self.away.put(c.stored(&self.physics, &self.reg));
             self.take_away(&c);

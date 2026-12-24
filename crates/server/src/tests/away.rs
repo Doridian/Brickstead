@@ -348,3 +348,107 @@ fn what_is_gone_soon_after_it_was_fetched_stays_gone() {
     drop(server);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// Stacks of three bricks each, close together: more than are fetched, put
+/// away or let go of in a tick, and one's half there after the first.
+const STACKS: i64 = 80;
+
+fn stacks(saves: Option<Box<dyn Saves>>) -> (Server, ClientEnd) {
+    let mut server = Server::new(1, saves);
+    let spawn = server.spawn();
+    let a = join(&mut server, spawn);
+    let up = server.wg.surface_height(0, 0).div_euclid(4) * 4 + 1000;
+    let (id, red) = (Orientation::IDENTITY, superbrick_common::colour::RED);
+    for k in 0..STACKS {
+        let floor = I64Vec3::new(k % 10 * 100, up, k / 10 * 100);
+        put_piece(&mut server, "plate_8x8", red, id, floor, true);
+        for n in 0..3 {
+            let at = floor + I64Vec3::new(20, 4 + 12 * n, 20);
+            let b = piece(&server.reg, "brick_2x4", red, id, at);
+            server.add_construct(vec![b], Vec::new(), HashMap::new(), None);
+        }
+    }
+    for _ in 0..240 {
+        server.tick();
+    }
+    drain(&a);
+    (server, a)
+}
+
+fn held(server: &Server) -> usize {
+    let held = |c: &&crate::constructs::Construct| server.physics.is_held(c.body);
+    server.constructs.iter().filter(held).count()
+}
+
+#[test]
+fn many_things_come_and_go_a_few_a_tick_and_stacks_of_them_stay_as_they_were() {
+    let (mut server, a) = stacks(None);
+    let were = what_there_is(&server);
+    let spawn = server.spawn();
+    a.send(ClientMsg::Position(spawn + DVec3::X * FAR)).unwrap();
+    let mut left = were.len();
+    while left > 0 {
+        server.tick();
+        let now = server.constructs.len();
+        assert!(left - now <= 100, "{left}, then {now}");
+        assert_eq!(now + server.away.all().count(), were.len());
+        left = now;
+    }
+    a.send(ClientMsg::Position(spawn)).unwrap();
+    let (mut had, mut waited, mut ticks) = (0, 0, 0);
+    while had < were.len() || waited > 0 {
+        server.tick();
+        ticks += 1;
+        assert!(ticks < 60, "{had} there, {waited} of them held");
+        let (now, still) = (server.constructs.len(), held(&server));
+        assert!(now - had <= 100, "{had}, then {now}");
+        if now < were.len() {
+            assert_eq!(still, now, "what others lie on isn't there yet");
+        }
+        let loose = (now - still) - (had - waited);
+        assert!(loose <= 8, "{loose} let go");
+        // None that's still away is nearer than one that's there.
+        let off = |at: DVec3| (at - spawn).with_y(0.0).length();
+        let there = server.constructs.iter();
+        let furthest = there.map(|c| off(server.physics.pose(c.body).0));
+        let away = server.away.all().map(|it| off(DVec3::from_array(it.at)));
+        let next = away.fold(f64::INFINITY, f64::min);
+        assert!(furthest.fold(0.0, f64::max) <= next + 1.0);
+        (had, waited) = (now, still);
+    }
+    for _ in 0..240 {
+        server.tick();
+    }
+    assert_same(&what_there_is(&server), &were);
+}
+
+/// Stopped while only some of them have come, or have gone.
+#[test]
+fn a_server_stopped_while_many_things_come_or_go_has_each_once() {
+    let (dir, saves) = temp_saves("away-many");
+    let (mut server, a) = stacks(Some(saves()));
+    let were = what_there_is(&server);
+    server.save();
+    let some = |s: &Server| (1..were.len()).contains(&s.constructs.len());
+    a.send(ClientMsg::Position(server.spawn() + DVec3::X * FAR))
+        .unwrap();
+    while !some(&server) {
+        server.tick();
+    }
+    drop((server, a));
+    let mut server = Server::new(1, Some(saves()));
+    let near = server.spawn();
+    let a = join(&mut server, near);
+    while !some(&server) {
+        server.tick();
+    }
+    // (Saved on the way in, and once more as it stops.)
+    server.save();
+    server.tick();
+    drop((server, a));
+    let mut server = Server::new(1, Some(saves()));
+    server.fetch_all();
+    assert_same(&what_there_is(&server), &were);
+    drop(server);
+    let _ = std::fs::remove_dir_all(dir);
+}

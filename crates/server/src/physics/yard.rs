@@ -269,17 +269,15 @@ impl Yard {
             .sum()
     }
 
-    /// Whether anything in it moves, or may start to.
+    /// Whether anything in it moves, or may start to: nothing that's held.
     pub fn is_awake(&self, around: &Around) -> bool {
-        self.disturbed
-            || self.bodies.values().any(|b| {
-                let body = &self.rapier.bodies[b.handle];
-                !b.held
-                    && (!body.is_sleeping()
-                        || b.afloat
-                        || b.driver.is_some()
-                        || b.wet && self.feel(b, around).moves())
-            })
+        self.bodies.values().filter(|b| !b.held).any(|b| {
+            self.disturbed
+                || !self.rapier.bodies[b.handle].is_sleeping()
+                || b.afloat
+                || b.driver.is_some()
+                || b.wet && self.feel(b, around).moves()
+        })
     }
 
     fn feel(&self, b: &Loose, around: &Around) -> Felt {

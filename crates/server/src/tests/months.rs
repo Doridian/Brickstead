@@ -150,7 +150,7 @@ fn takes_stock(what: &str, server: Server, dir: &Path, off: i64) -> Server {
 }
 
 /// A wall of about `n` bricks, come loose, that lies at (x, z).
-fn wreck(server: &mut Server, (x, z): (i64, i64), n: i64) {
+pub(super) fn wreck(server: &mut Server, (x, z): (i64, i64), n: i64) {
     let up = server.wg.surface_height(x, z) + 8;
     let reg = server.physics.reg.clone();
     let bricks = (0..n)

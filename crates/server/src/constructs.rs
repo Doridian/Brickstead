@@ -13,9 +13,10 @@ use superbrick_common::shape::ShapeRegistry;
 use superbrick_common::world::Brick;
 
 use crate::driving::Driving;
-use crate::physics::Physics;
+use crate::physics::{BodyId, Physics};
 use crate::rotor;
 use crate::saving::{SavedConstruct, Stored};
+use crate::sections::sections_round;
 use crate::{FORGET_RADIUS, Server};
 
 /// Bricks out of the world, moving as one rigid body: they fell, or are a
@@ -29,7 +30,7 @@ pub(crate) struct Construct {
     pub joints: Option<crate::apart::Studs>,
     /// The point its pose turns around, in units.
     pub centre: I64Vec3,
-    pub body: crate::physics::BodyId,
+    pub body: BodyId,
     /// Whether clients were last told where it is as it fell asleep.
     pub asleep: bool,
     /// Who's driving it, if it's a vehicle being driven.
@@ -220,6 +221,11 @@ impl Construct {
 /// are held still: as far as anyone's sent the world.
 pub(crate) const WATCHED: f64 = (FORGET_RADIUS * SECTION_SIZE) as f64;
 
+/// How many held ones are let go in a tick at most, and of how many it's
+/// looked whether they can be.
+const LET_GO: usize = 8;
+const LOOKED_AT: usize = 64;
+
 /// Every how many ticks a client is told where a moving construct is that's
 /// `far` (units) from it: each while it's over ground the client has, and
 /// less often past that.
@@ -394,17 +400,21 @@ impl Server {
     pub(crate) fn step_constructs(&mut self) {
         // Nobody near to see it, a construct waits: one afloat would never
         // rest otherwise.
+        let mut waiting = Vec::new();
         for c in &self.constructs {
             let (at, _) = self.physics.pose(c.body);
-            let near = |p: DVec3| (p - at).with_y(0.0).length() < WATCHED;
-            // (Someone who hasn't said where they are may be.)
-            let watched = (self.clients.iter()).any(|c| c.pos.is_none_or(near));
-            if watched || c.ride.is_some() || c.rotor.is_some() {
+            // (Someone who hasn't said where they are may be near.)
+            let off = |p: Option<DVec3>| p.map_or(0.0, |p| (p - at).with_y(0.0).length());
+            if c.ride.is_some() || c.rotor.is_some() {
                 self.physics.let_go(c.body);
-            } else {
+            } else if !self.clients.iter().any(|c| off(c.pos) < WATCHED) {
                 self.physics.hold(c.body);
+            } else if self.physics.is_held(c.body) {
+                let nearest = self.clients.iter().map(|c| off(c.pos));
+                waiting.push((nearest.fold(f64::INFINITY, f64::min), c.body));
             }
         }
+        self.let_go_near(waiting);
         self.blow();
         self.times.done("wind");
         self.physics
@@ -455,6 +465,34 @@ impl Server {
         }
 
         self.tell_motions();
+    }
+
+    /// Let go of held bodies someone's come near, each given how far off they
+    /// are: the nearest first and a few a tick, once the land round them is
+    /// made. Each needs the ground under it, and is awake till it's found to
+    /// be at rest: 400 at once made a tick of 150 to 300 ms.
+    fn let_go_near(&mut self, mut waiting: Vec<(f64, BodyId)>) {
+        // (What one lies on may not be there yet.)
+        if self.away.coming {
+            return;
+        }
+        waiting.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        let mut most = LET_GO;
+        for (_, body) in waiting.into_iter().take(LOOKED_AT) {
+            let mut ready = true;
+            for part in self.physics.surroundings(self.physics.bounds(body)) {
+                for pos in sections_round(part) {
+                    ready &= self.is_ready(pos);
+                }
+            }
+            if ready {
+                self.physics.let_go(body);
+                most -= 1;
+            }
+            if most == 0 {
+                break;
+            }
+        }
     }
 
     /// Tell clients where the constructs that move are now: those near

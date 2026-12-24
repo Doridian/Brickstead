@@ -204,6 +204,14 @@ Motors turn axles, and what's on an axle turns with it (`common/src/kinetic.rs`,
   | 8000 | 30 to 39, 50, 26 to 30 | 0.8 to 1.9, 2.5 to 6, 2 to 5 |
   | 8000, none near anyone | | 0.35, 0.5, 0.2 (as with none at all) |
 
+  Coming back to many of them at once is spread over ticks, as none may take long: what's within 77 m is fetched the nearest first, 100 a tick, and held still till all of it's there, so that nothing falls for want of what it lies on. Then 8 a tick are let go, the nearest first, once the land round them is made: that's what takes the time (finding the ground under each and seeing that it's at rest), not reading them. They're put away 100 at a time too. The longest ticks of `someone_comes_near_many_loose_things` (`server/src/tests/long_ticks.rs`: 40 players, one of them coming to a field of wrecks at once; milliseconds):
+
+  | Constructs | All at once: coming, leaving | Spread out |
+  |---|---|---|
+  | 100 | 28, 3 | 10, 3 |
+  | 400 | 202, 15 | 21, 7 |
+  | 1200 | 237, 177 | 45, 55 |
+
   They're saved in 64 files by where they are (`away.N.bin`), and only those with one more or less in them are written; those near players are in `constructs.bin`, written when one of them moves. The browser writes files one after the other and may be stopped between any two, so the order counts: first those of what's away, then `constructs.bin`, which wins where a thing is in both. What's been fetched stays in its file until a `constructs.bin` that lists it as gone from there is written for sure (`tests/stopped.rs` stops after each file in turn).
 - **(later)** Joints (hinge, axle, slider, turntable) connect constructs to each other or to the world, for Technic-style mechanisms. Wheels, propellers and turntables do without (§5.5).
 - Physics uses Rapier (pure Rust, works in wasm). Construct colliders are greedy-merged boxes from brick collision boxes. World collision is built lazily, only near dynamic bodies.

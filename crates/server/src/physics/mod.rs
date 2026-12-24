@@ -401,10 +401,9 @@ impl Physics {
         units::gv(self.body(h).angvel()).as_dvec3()
     }
 
-    /// The others by body `h`, that it may touch.
-    pub fn beside(&self, h: BodyId) -> impl Iterator<Item = BodyId> {
-        let all = self.yard(h).bodies.keys().copied();
-        all.filter(move |&b| b != h)
+    /// The yard body `h` is in: it touches nothing in any other.
+    pub fn yard_of(&self, h: BodyId) -> u32 {
+        self.of[&h]
     }
 
     pub fn remove_body(&mut self, h: BodyId) {
